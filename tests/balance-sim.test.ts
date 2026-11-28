@@ -43,10 +43,24 @@ describe('Nightcodex headless balance simulator', () => {
     expect(runA.runHash).toBe(runB.runHash);
     expect(runA.trace).toEqual(runB.trace);
     expect(runA.trace.length).toBeGreaterThan(0);
-    expect(runA.maxFloor).toBe(3);
+    expect(runA.maxFloor).toBe(5);
     expect(runA.floorReached).toBeGreaterThanOrEqual(1);
-    expect(runA.floorReached).toBeLessThanOrEqual(3);
+    expect(runA.floorReached).toBeLessThanOrEqual(5);
     expect(runA.squadSpeciesIds.length).toBeGreaterThanOrEqual(3);
+
+    const floor3Run = simulateRun(CODEX_DATASET, 10001, { maxFloor: 3 });
+    expect(floor3Run.maxFloor).toBe(3);
+    expect(floor3Run.floorReached).toBeGreaterThanOrEqual(1);
+    expect(floor3Run.floorReached).toBeLessThanOrEqual(3);
+
+    const floor3Batch = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 40), { maxFloor: 3 });
+    expect(floor3Batch.maxFloor).toBe(3);
+    expect(floor3Batch.floorStats).toHaveLength(3);
+    const floor3Md = formatReportMarkdown(floor3Batch);
+    expect(floor3Md).toContain('| Floor 1 |');
+    expect(floor3Md).toContain('| Floor 2 |');
+    expect(floor3Md).toContain('| Floor 3 |');
+    expect(floor3Md).not.toContain('| Floor 4 |');
 
     const shortRun = simulateRun(CODEX_DATASET, 10001, { maxFloor: 2 });
     expect(shortRun.maxFloor).toBe(2);
@@ -95,7 +109,12 @@ describe('Nightcodex headless balance simulator', () => {
       expect(lastFloorRow.cumulativeSurvivalRate).toBeCloseTo(reportA.clearRate, 8);
     }
 
-    // Every species, relic, and skill in Round-1 dataset must be exercised in 1000 runs
+    // Every species, relic, and skill in the live 5-floor dataset must be exercised with zero outlier flags
+    expect(reportA.maxFloor).toBe(5);
+    expect(reportA.speciesStats).toHaveLength(24);
+    expect(reportA.relicStats).toHaveLength(20);
+    expect(reportA.skillStats).toHaveLength(60);
+    expect(reportA.flags).toEqual([]);
     for (const sp of reportA.speciesStats) {
       expect(sp.picks).toBeGreaterThan(0);
     }
@@ -112,6 +131,8 @@ describe('Nightcodex headless balance simulator', () => {
     expect(md).toContain('| Floor 1 |');
     expect(md).toContain('| Floor 2 |');
     expect(md).toContain('| Floor 3 |');
+    expect(md).toContain('| Floor 4 |');
+    expect(md).toContain('| Floor 5 |');
     expect(md).toContain('## Species Performance');
     expect(md).toContain('## Relic Performance');
     expect(md.indexOf('## Per-Floor Mortality')).toBeLessThan(md.indexOf('## Species Performance'));
@@ -536,25 +557,33 @@ describe('Nightcodex headless balance simulator', () => {
     expect(lullaby).toBeDefined();
     expect(lullaby?.cost).toEqual({ type: 'cooldown', value: 2 });
 
-    // Simulate echo_well squad with trace and confirm 空井安魂 never casts on consecutive player turns
-    const run = simulateRun(CODEX_DATASET, 7777, {
-      maxFloor: 2,
-      recordTrace: true,
-      startingSpeciesIds: ['echo_well', 'seal_stele', 'corrode_moss'],
-    });
+    // Simulate echo_well squads with trace across multiple seeds and confirm 空井安魂 never casts on consecutive turns
+    let totalLullabyCount = 0;
+    for (const seed of createSeedRange(7777, 10)) {
+      const run = simulateRun(CODEX_DATASET, seed, {
+        maxFloor: 3,
+        recordTrace: true,
+        startingSpeciesIds: ['echo_well', 'seal_stele', 'corrode_moss'],
+      });
 
-    const playerCastLines = run.trace.filter((line) => line.includes('[player]') && line.includes('施放'));
-    let lullabyCount = 0;
-    let prevWasLullaby = false;
-    for (const line of playerCastLines) {
-      const isLullaby = line.includes('空井安魂');
-      if (isLullaby) {
-        lullabyCount += 1;
-        expect(prevWasLullaby).toBe(false);
+      let prevWasLullaby = false;
+      for (const line of run.trace) {
+        if (line.startsWith('=== Battle')) {
+          prevWasLullaby = false;
+          continue;
+        }
+        if (!(line.includes('[player]') && line.includes('施放'))) {
+          continue;
+        }
+        const isLullaby = line.includes('空井安魂');
+        if (isLullaby) {
+          totalLullabyCount += 1;
+          expect(prevWasLullaby).toBe(false);
+        }
+        prevWasLullaby = isLullaby;
       }
-      prevWasLullaby = isLullaby;
     }
-    expect(lullabyCount).toBeGreaterThan(0);
+    expect(totalLullabyCount).toBeGreaterThan(0);
   });
 
   it('allows bonding boss rare species when bondCondition is met, and only credits skill.element for element_counter_hit', () => {
