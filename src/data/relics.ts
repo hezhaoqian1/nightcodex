@@ -15,10 +15,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.15,
+      value: 1.16,
     },
     benefitText: '蚀渊族每次施加「腐蚀」额外 +1 层，加速叠蚀破甲与引爆',
-    drawbackText: '炉瘴侵身，全队承受的所有伤害提高 15%，迫使速战或靠护盾周转',
+    drawbackText: '炉瘴侵身，全队承受的所有伤害提高 16%，迫使速战或靠护盾周转',
     lore: '残殿祭坛边拾得的绿锈香炉，炉灰仍带着蚀骨余温。',
   },
   {
@@ -53,11 +53,11 @@ export const RELICS: readonly RelicDef[] = [
       value: 0.6,
     },
     drawback: {
-      type: 'max_hp_mult',
-      value: 0.92,
+      type: 'bond_rate_bonus',
+      value: -0.16,
     },
     benefitText: '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 60%（×1.60）',
-    drawbackText: '空鸣震心，全队最大气血上限降低 8%，必须借换人节奏规避正面承伤',
+    drawbackText: '断铎凄鸣惊散夜兽灵息，结契成功率降低 16%，放弃和平收编改打高频换人回声清场流',
     lore: '断檐下悬了百年的缺口铜铃，风停后余响仍绕梁三息。',
   },
   {
@@ -329,14 +329,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['bond', 'calm', 'echo', 'seal', 'control'],
     benefit: {
       type: 'hostility_delta',
-      value: -16,
+      value: -12,
     },
     drawback: {
       type: 'damage_mult',
-      value: 0.88,
+      value: 0.84,
     },
-    benefitText: '井铃清响涤荡戾气，敌方开场初始敌意大幅降低 16 点，专治高怒稀有兽并缓解结契失手后的狂躁',
-    drawbackText: '摇铃息怒须收杀锋，全队直接伤害降低 12%（引爆结算不受减成），迫使从猛攻转向安抚收编',
+    benefitText: '井铃清响涤荡戾气，敌方开场初始敌意降低 12 点，专治高怒稀有兽并缓解结契失手后的狂躁',
+    drawbackText: '摇铃息怒须收杀锋，全队直接伤害降低 16%（引爆结算不受减成），迫使从猛攻转向安抚收编',
     lore: '从荒院枯井绳索上解下的绿锈小铜铃，轻晃一声便如井水回澜般抚平躁意。',
   },
   {
@@ -724,10 +724,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'damage_mult',
-      value: 0.86,
+      value: 0.83,
     },
     benefitText: '每当击破敌方护盾，立刻额外施加 2 层「虚弱」，拆盾瞬间叠厚虚弱大幅拉升结契与控攻收益',
-    drawbackText: '刻意磨钝锋刃以防误杀，全队直接伤害降低 14%（引爆结算不受此减成），面对无盾高血敌阵斩杀变慢',
+    drawbackText: '刻意磨钝锋刃以防误杀，全队直接伤害降低 17%（引爆结算不受此减成），面对无盾高血敌阵斩杀变慢',
     lore: '刃口刻意磨钝的青铜石凿，专裂石甲而不伤兽脉，是旧时驯兽师留手破障的巧器。',
   },
   {

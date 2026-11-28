@@ -388,7 +388,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
       effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 6000 } }],
-      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 800, target: 'self' } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1600 } },
     });
 
     // Affixes mapping
