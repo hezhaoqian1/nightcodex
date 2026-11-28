@@ -16,10 +16,14 @@ import {
   createRun,
   stateHash,
   step,
+  type ContentPack,
   type Direction,
+  type Element,
   type Input,
   type Loadout,
   type RunState,
+  type StarterCreatureSpec,
+  type WuXingRelation,
 } from '../src/sim/index';
 
 function collectNonIntegerNumbers(value: unknown, path = 'CONTENT_PACK'): string[] {
@@ -176,7 +180,27 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(chime?.bondCondition).toEqual({ kind: 'advantage_hits', value: 1 });
 
     const kiln = byId.get('ember_kiln');
-    expect(kiln?.bondCondition).toEqual({ kind: 'hp_below_pct', value: 5000 });
+    expect(kiln?.bondCondition).toEqual({ kind: 'hp_below_pct', value: 50 });
+
+    const brazier = byId.get('ember_brazier');
+    expect(brazier?.bondCondition).toEqual({ kind: 'hp_below_pct', value: 50 });
+    expect(brazier?.startingShield).toBe(14);
+    expect(brazier?.basePactBp).toBe(1900);
+
+    // Every species exports exact integer basePactBp and optional startingShield
+    for (const src of CODEX_DATASET.species) {
+      const mapped = byId.get(src.id);
+      expect(mapped?.basePactBp).toBe(Math.round(src.baseBondRate * 10000));
+      if (src.startingShield !== undefined && src.startingShield > 0) {
+        expect(mapped?.startingShield).toBe(src.startingShield);
+      } else {
+        expect(mapped !== undefined && 'startingShield' in mapped).toBe(false);
+      }
+    }
+    expect(byId.get('seal_stele')?.startingShield).toBe(22);
+    expect(byId.get('seal_script')?.startingShield).toBe(22);
+    expect(byId.get('corrode_salt')?.startingShield).toBe(16);
+    expect(byId.get('seal_edict')?.startingShield).toBe(26);
   });
 
   it('maps skills accurately including target normalization, integer bp costs, effects, and status payloads', () => {
@@ -235,21 +259,22 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(byId.get('corrode_spore')?.clan).toBe('corrode');
 
     // Effect & power extraction across skill archetypes
+    // Attack & strip_shield skills scale by 8x into src/sim integer ATK% (100 = 1.0x ATK)
     expect(byId.get('corrode_rend')).toMatchObject({
       effect: 'strip_shield',
-      power: 14,
+      power: 112,
       statusId: 'corrode',
       statusStacks: 1,
     });
     expect(byId.get('echo_bell')).toMatchObject({
       effect: 'damage',
-      power: 16,
+      power: 128,
       statusId: 'echo',
       statusStacks: 1,
     });
     expect(byId.get('seal_aegis')).toMatchObject({
       effect: 'damage',
-      power: 14,
+      power: 112,
       weaknessStacks: 2,
     });
     expect(byId.get('seal_bulwark')).toMatchObject({
@@ -696,7 +721,13 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(m0?.speciesId).toBe('corrode_moss');
     expect(m0?.element).toBe(mossDef?.element);
     expect(m0?.clan).toBe(mossDef?.clan);
-    expect(m0?.row).toBe(mossDef?.preferredRow);
+    // Locked API.md party formation invariant: active slot 0 is front, bench slots 1..2 are back
+    expect(m0?.row).toBe('front');
+    expect(m1?.row).toBe('back');
+    expect(m2?.row).toBe('back');
+    expect(m0?.shield).toBe(0);
+    expect(m1?.shield).toBe(22);
+    expect(m2?.shield).toBe(0);
     expect(m0?.maxHp).toBe(mossDef?.baseStats.maxHp);
     expect(m0?.atk).toBe(mossDef?.baseStats.atk);
     expect(m0?.def).toBe(mossDef?.baseStats.def);
@@ -727,7 +758,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       expect(floor1Pool.has(enc.speciesId)).toBe(true);
     }
 
-    // Step through real moves/waits/switches and verify deterministic stateHash & JSON round-trip
+    // Step through real moves/waits/switches with CONTENT_PACK and verify deterministic stateHash & JSON round-trip
     const dirs: readonly Direction[] = ['right', 'down', 'left', 'up'];
     let stateA: RunState = runA0;
     let stateB: RunState = runB0;
@@ -742,8 +773,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
               ? { type: 'wait' }
               : { type: 'move', dir: dirs[i % dirs.length] as Direction };
 
-      stateA = step(stateA, input);
-      stateB = step(stateB, input);
+      stateA = step(stateA, input, CONTENT_PACK);
+      stateB = step(stateB, input, CONTENT_PACK);
       expect(stateHash(stateA)).toBe(stateHash(stateB));
       expect(stateHash(stateA)).toMatch(/^[0-9a-f]{32}$/);
     }
@@ -762,9 +793,239 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
               ? { type: 'wait' }
               : { type: 'move', dir: dirs[(i + 1) % dirs.length] as Direction };
 
-      stateA = step(stateA, input);
-      restored = step(restored, input);
+      stateA = step(stateA, input, CONTENT_PACK);
+      restored = step(restored, input, CONTENT_PACK);
       expect(stateHash(restored)).toBe(stateHash(stateA));
     }
+  });
+
+  it('executes all 60 CONTENT_PACK skills, starting shields, and live pactFactors end-to-end in src/sim battle', () => {
+    const WUXING_COUNTERS: Readonly<Record<Element, Element>> = {
+      metal: 'wood',
+      wood: 'earth',
+      earth: 'water',
+      water: 'fire',
+      fire: 'metal',
+    };
+
+    const getExpectedRelation = (atkEl: Element, defEl: Element): WuXingRelation => {
+      if (WUXING_COUNTERS[atkEl] === defEl) return 'advantage';
+      if (WUXING_COUNTERS[defEl] === atkEl) return 'disadvantage';
+      return 'neutral';
+    };
+
+    const getExpectedDamage = (
+      atk: number,
+      skillPower: number,
+      atkEl: Element,
+      def: number,
+      defEl: Element,
+    ): number => {
+      const power = skillPower > 0 ? Math.floor(skillPower) : 100;
+      const raw = Math.max(1, Math.floor((atk * power) / 100) - Math.floor(def / 2));
+      const rel = getExpectedRelation(atkEl, defEl);
+      const wuxingBp = rel === 'advantage' ? 13500 : rel === 'disadvantage' ? 7500 : 10000;
+      return Math.max(1, Math.floor((raw * wuxingBp) / 10000));
+    };
+
+    const findNextStepToward = (state: RunState, tx: number, ty: number): Direction | null => {
+      const { width, height, tiles, playerPos } = state.dungeon;
+      const startKey = playerPos.y * width + playerPos.x;
+      const targetKey = ty * width + tx;
+      if (startKey === targetKey) return null;
+
+      const moves: readonly { readonly dir: Direction; readonly dx: number; readonly dy: number }[] = [
+        { dir: 'up', dx: 0, dy: -1 },
+        { dir: 'down', dx: 0, dy: 1 },
+        { dir: 'left', dx: -1, dy: 0 },
+        { dir: 'right', dx: 1, dy: 0 },
+      ];
+      const visited = new Set<number>([startKey]);
+      const queue: { readonly x: number; readonly y: number; readonly firstDir: Direction }[] = [];
+
+      for (const m of moves) {
+        const nx = playerPos.x + m.dx;
+        const ny = playerPos.y + m.dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const key = ny * width + nx;
+        if (tiles[key] === 'wall') continue;
+        if (key === targetKey) return m.dir;
+        visited.add(key);
+        queue.push({ x: nx, y: ny, firstDir: m.dir });
+      }
+
+      let head = 0;
+      while (head < queue.length) {
+        const curr = queue[head];
+        head += 1;
+        if (curr === undefined) break;
+        for (const m of moves) {
+          const nx: number = curr.x + m.dx;
+          const ny: number = curr.y + m.dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          const key: number = ny * width + nx;
+          if (visited.has(key) || tiles[key] === 'wall') continue;
+          if (key === targetKey) return curr.firstDir;
+          visited.add(key);
+          queue.push({ x: nx, y: ny, firstDir: curr.firstDir });
+        }
+      }
+      return null;
+    };
+
+    const walkIntoBattle = (
+      seed: number,
+      starterParty: readonly StarterCreatureSpec[],
+      content: ContentPack,
+    ): RunState => {
+      let state = createRun(seed, { starterParty, content });
+      for (let guard = 0; guard < 120 && state.phase === 'explore'; guard += 1) {
+        const targetEnc = state.dungeon.encounters.find((e) => !e.resolved);
+        expect(targetEnc).toBeDefined();
+        if (targetEnc === undefined) break;
+        const dir = findNextStepToward(state, targetEnc.pos.x, targetEnc.pos.y);
+        expect(dir).not.toBeNull();
+        if (dir === null) break;
+        state = step(state, { type: 'move', dir }, content);
+      }
+      expect(state.phase).toBe('battle');
+      expect(state.battle).not.toBeNull();
+      return state;
+    };
+
+    // 1. Exercise ALL 24 species & ALL 60 unique skills in live src/sim battle
+    const skillById = new Map(CONTENT_PACK.skills.map((sk) => [sk.id, sk]));
+    const executedSkillIds = new Set<string>();
+    let activeAttackOrStripCount = 0;
+    let activeNonDamageCount = 0;
+    let passiveSkillCount = 0;
+
+    for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
+      const sp = CONTENT_PACK.species[i];
+      if (sp === undefined) continue;
+      const battleState = walkIntoBattle(41001 + i, [{ speciesId: sp.id }], CONTENT_PACK);
+      const actor = battleState.party.members[0];
+      const enemy = battleState.battle?.enemies[0];
+      expect(actor?.speciesId).toBe(sp.id);
+      expect(enemy).toBeDefined();
+      if (actor === undefined || enemy === undefined) continue;
+
+      for (let skillIdx = 0; skillIdx < actor.skillIds.length; skillIdx += 1) {
+        const expectedSkillId = actor.skillIds[skillIdx];
+        expect(expectedSkillId).toBeDefined();
+        if (expectedSkillId === undefined) continue;
+        const skillDef = skillById.get(expectedSkillId);
+        expect(skillDef).toBeDefined();
+        if (skillDef === undefined) continue;
+
+        const afterCast = step(battleState, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
+        const replayCast = step(battleState, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
+        expect(stateHash(afterCast)).toBe(stateHash(replayCast));
+
+        // Zero action_ignored & engine reads exact skillId, element, and power from CONTENT_PACK
+        expect(afterCast.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+        const attackEv = afterCast.lastEvents.find(
+          (ev) => ev.type === 'attack_resolved' && ev.actorUid === actor.uid,
+        );
+        expect(attackEv).toBeDefined();
+        if (attackEv !== undefined && attackEv.type === 'attack_resolved') {
+          expect(attackEv.skillId).toBe(expectedSkillId);
+          expect(attackEv.relation).toBe(getExpectedRelation(skillDef.element, enemy.element));
+          const expectedTotal = getExpectedDamage(
+            actor.atk,
+            skillDef.power,
+            skillDef.element,
+            enemy.def,
+            enemy.element,
+          );
+          expect(attackEv.damage + attackEv.blockedByShield).toBe(
+            Math.min(enemy.hp + enemy.shield, expectedTotal),
+          );
+        }
+
+        if (!executedSkillIds.has(expectedSkillId)) {
+          executedSkillIds.add(expectedSkillId);
+          if (skillDef.trigger !== 'active') {
+            passiveSkillCount += 1;
+          } else if (skillDef.effect === 'damage' || skillDef.effect === 'strip_shield') {
+            activeAttackOrStripCount += 1;
+          } else {
+            activeNonDamageCount += 1;
+          }
+        }
+      }
+    }
+
+    expect(executedSkillIds.size).toBe(60);
+    expect(activeAttackOrStripCount + activeNonDamageCount + passiveSkillCount).toBe(60);
+    expect(activeAttackOrStripCount).toBe(42);
+    expect(activeNonDamageCount).toBe(5);
+    expect(passiveSkillCount).toBe(13);
+
+    // 2. Live shield_broken bondCondition & sameClanCount + basePactBp on seal_edict (startingShield: 26)
+    const edictPack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'seal_edict', weight: 10, tier: 'common' }],
+    };
+    let edictBattle = walkIntoBattle(
+      51001,
+      [{ speciesId: 'corrode_thorn' }, { speciesId: 'seal_stele' }],
+      edictPack,
+    );
+    expect(edictBattle.battle?.enemies[0]?.speciesId).toBe('seal_edict');
+    expect(edictBattle.battle?.enemies[0]?.shield).toBe(26);
+    expect(edictBattle.battle?.pactFactors.breakdown.baseBp).toBe(2000);
+    expect(edictBattle.battle?.pactFactors.sameClanCount).toBe(1);
+    expect(edictBattle.battle?.pactFactors.breakdown.sameClanBp).toBe(800);
+    expect(edictBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'shield_broken' });
+    expect(edictBattle.battle?.pactFactors.conditionMet).toBe(false);
+
+    // Break seal_edict's 26 shield with corrode_thorn's wood attack (corrode_gall, power 168%, 1.35x vs earth)
+    let brokeShield = false;
+    for (let turn = 0; turn < 5 && edictBattle.phase === 'battle'; turn += 1) {
+      edictBattle = step(edictBattle, { type: 'use_skill', skillIndex: 1 }, edictPack);
+      if (edictBattle.lastEvents.some((ev) => ev.type === 'shield_broken')) {
+        brokeShield = true;
+        break;
+      }
+    }
+    expect(brokeShield).toBe(true);
+    expect(edictBattle.battle?.enemyShieldBroken).toBe(true);
+    expect(edictBattle.battle?.pactFactors.conditionMet).toBe(true);
+
+    // Battle switch_active updates front/back rows & consumes player turn (advancing turn counter)
+    const turnBeforeSwitch = edictBattle.battle?.turn ?? 0;
+    const afterSwitch = step(edictBattle, { type: 'switch_active', memberIndex: 1 }, edictPack);
+    expect(afterSwitch.party.activeIndex).toBe(1);
+    expect(afterSwitch.party.members[0]?.row).toBe('back');
+    expect(afterSwitch.party.members[1]?.row).toBe('front');
+    expect(afterSwitch.battle?.turn).toBe(turnBeforeSwitch + 1);
+
+    // 3. Live hp_below_pct (value: 50, NOT 5000) bondCondition on ember_kiln
+    const kilnPack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'ember_kiln', weight: 10, tier: 'common' }],
+    };
+    let kilnBattle = walkIntoBattle(52001, [{ speciesId: 'corrode_thorn' }], kilnPack);
+    expect(kilnBattle.battle?.enemies[0]?.speciesId).toBe('ember_kiln');
+    expect(kilnBattle.battle?.pactFactors.breakdown.baseBp).toBe(1800);
+    expect(kilnBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'hp_below_pct', value: 50 });
+    expect(kilnBattle.battle?.pactFactors.conditionMet).toBe(false);
+
+    let kilnConditionMet = false;
+    for (let turn = 0; turn < 8 && kilnBattle.phase === 'battle'; turn += 1) {
+      kilnBattle = step(kilnBattle, { type: 'use_skill', skillIndex: 1 }, kilnPack);
+      if (kilnBattle.battle?.pactFactors.conditionMet === true) {
+        kilnConditionMet = true;
+        break;
+      }
+    }
+    expect(kilnConditionMet).toBe(true);
+
+    // Explicitly track current M0-C engine boundary for attempt_pact (pending M1 pact resolution)
+    const pactAttempt = step(kilnBattle, { type: 'attempt_pact' }, kilnPack);
+    expect(pactAttempt.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_module_pending' },
+    ]);
   });
 });

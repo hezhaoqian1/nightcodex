@@ -42,6 +42,9 @@ const BP_SCALE = 10000;
 const DEFAULT_STATUS_DURATION = 3;
 // Reference hp_pct skill cost (12%) used to project self_hp_cost_mult into bounded v1 heal/drain bp.
 const RELIC_REF_HP_PCT_COST = 0.12;
+// Converts flat attack/strip skill power (4..41; standard zero-cost attack 12..15)
+// into src/sim integer ATK percentage (100 = 1.0x ATK, so 12 -> 96%, 15 -> 120%, 26 -> 208%).
+const SKILL_ATTACK_PCT_PER_FLAT = 8;
 
 // Reference scaling used to convert flat affix statMods into integer basis points (10000 = 100%).
 const AFFIX_FLAT_HP_BP = 100;
@@ -102,8 +105,8 @@ function mapBondCondition(condition: BondCondition): PactConditionDef {
       return { kind: 'advantage_hits', value: 1 };
     case 'min_floor':
       // Floor availability is already enforced by FloorEncounterEntry.floorMin;
-      // in-battle v1 PactConditionDef maps min_floor to weakening the target below 50% HP (5000 bp).
-      return { kind: 'hp_below_pct', value: 5000 };
+      // in-battle v1 PactConditionDef locks hp_below_pct.value to integer percent 0..100 (50 = 50% HP).
+      return { kind: 'hp_below_pct', value: 50 };
     default: {
       const _exhaustive: never = condition;
       return _exhaustive;
@@ -133,6 +136,10 @@ function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
       def: Math.max(0, toInt(species.stats.def)),
       spd: Math.max(1, toInt(species.stats.spd)),
     },
+    ...(species.startingShield !== undefined && species.startingShield > 0
+      ? { startingShield: toInt(species.startingShield) }
+      : {}),
+    basePactBp: Math.max(0, toBp(species.baseBondRate)),
     skillIds: [...species.skillIds],
     baseHostility: Math.max(0, toInt(species.baseHostility)),
     visualSeed: computeVisualSeed(species.id),
@@ -268,10 +275,10 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
 
   if (firstEffectKind === 'strip_shield' && stripShieldPower > 0) {
     effect = 'strip_shield';
-    power = Math.max(0, toInt(stripShieldPower));
+    power = Math.max(1, toInt(stripShieldPower * SKILL_ATTACK_PCT_PER_FLAT));
   } else if (damagePower + detonateDamagePower > 0) {
     effect = 'damage';
-    power = Math.max(0, toInt(damagePower + detonateDamagePower));
+    power = Math.max(1, toInt((damagePower + detonateDamagePower) * SKILL_ATTACK_PCT_PER_FLAT));
   } else if (shieldPower + detonateShieldPower > 0) {
     effect = 'shield';
     power = Math.max(0, toInt(shieldPower + detonateShieldPower));
@@ -542,7 +549,7 @@ function mapRelic(relic: DataRelicDef): SimRelicDef {
     };
     downsideEffect = {
       hook: 'on_damaged',
-      op: { op: 'reduce_damage_taken_bp', value: -toBp(1 - relic.drawback.value) },
+      op: { op: 'reduce_damage_taken_bp', value: toBp(relic.drawback.value - 1) },
     };
   } else {
     primaryEffect = mapRelicModifierToEffect(relic.benefit);
