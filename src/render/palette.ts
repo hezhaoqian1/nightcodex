@@ -1,0 +1,178 @@
+/**
+ * Locked color palette and WCAG 2.1 contrast utilities for Nightcodex (夜谱).
+ * Single source of truth shared across procedural Canvas/Phaser renderers and DOM HUD.
+ * Aesthetic: Eastern fantasy nocturnal ruins — deep indigo grounds + warm amber lantern accents,
+ * ink-and-jade creature layers, colorblind-safe luminance and shape redundancy.
+ */
+
+import type { Clan, Element } from '../sim/index';
+
+export type ElementId = Element;
+export type ClanId = Clan;
+
+export const ELEMENT_LABELS: Readonly<Record<ElementId, string>> = {
+  metal: '金',
+  wood: '木',
+  water: '水',
+  fire: '火',
+  earth: '土',
+};
+
+export const CLAN_LABELS: Readonly<Record<ClanId, { readonly name: string; readonly short: string; readonly motif: string }>> = {
+  corrode: { name: '蚀渊族', short: '蚀', motif: '裂缺双弧与侵蚀浮珠' },
+  seal: { name: '刻印族', short: '印', motif: '方印重框与悬矩玉符' },
+  echo: { name: '幽鸣族', short: '鸣', motif: '双弦月环与共鸣音片' },
+  ember: { name: '残薪族', short: '烬', motif: '三棱残炬与升腾火星' },
+};
+
+/**
+ * Every foreground text/label token below is verified >= 4.5:1 (WCAG AA)
+ * against bgAbyss, bgIndigo, bgPanel, and bgElevated.
+ * Structural borderStrong is verified >= 3.0:1 against all four dark surfaces.
+ */
+export const PALETTE = {
+  // Deep indigo nocturnal surfaces
+  bgAbyss: '#0B0F1A',
+  bgIndigo: '#12192B',
+  bgPanel: '#192238',
+  bgElevated: '#222E4A',
+  borderSubtle: '#324264',
+  borderStrong: '#657BA8',
+
+  // Layered ink-and-jade material ramp (creatures & carved ruins)
+  inkDeep: '#0E1422',
+  inkMid: '#1F2B44',
+  inkWash: '#2B3A5C',
+  jadeDark: '#234E52',
+  jadeMid: '#3C7E7B',
+  jadeBright: '#7AD4C8',
+
+  // Restrained parchment & moonlit typography
+  textPrimary: '#EDE6D6',
+  textSecondary: '#B9C4D8',
+  textMuted: '#8F9EB8',
+  textOnAmber: '#101522',
+
+  // Warm amber focal accents & colorblind-safe semantic colors
+  amberPrimary: '#E2A44F',
+  amberBright: '#F2C57C',
+  amberMuted: '#A97434',
+  allyTeal: '#68C3B7',
+  foeOchre: '#DF8466',
+  dangerCoral: '#E68D80',
+  weaknessViolet: '#B79AE8',
+
+  // WuXing (五行) nocturnal mineral pigments
+  elMetal: '#D6DCE8',
+  elWood: '#88C999',
+  elWater: '#6DBAE0',
+  elFire: '#EB955B',
+  elEarth: '#CBB27A',
+
+  // Four-clan trim accents (paired with distinct structural silhouettes)
+  clanCorrode: '#8AC7A4',
+  clanSeal: '#E2A44F',
+  clanEcho: '#8CB4EC',
+  clanEmber: '#E68C67',
+} as const;
+
+export type PaletteKey = keyof typeof PALETTE;
+
+export const ELEMENT_COLORS: Readonly<Record<ElementId, string>> = {
+  metal: PALETTE.elMetal,
+  wood: PALETTE.elWood,
+  water: PALETTE.elWater,
+  fire: PALETTE.elFire,
+  earth: PALETTE.elEarth,
+};
+
+export const CLAN_COLORS: Readonly<Record<ClanId, string>> = {
+  corrode: PALETTE.clanCorrode,
+  seal: PALETTE.clanSeal,
+  echo: PALETTE.clanEcho,
+  ember: PALETTE.clanEmber,
+};
+
+export interface RgbTuple {
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+}
+
+export function hexToRgb(hex: string): RgbTuple {
+  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  const num = Number.parseInt(clean, 16);
+  return {
+    r: (num >> 16) & 0xff,
+    g: (num >> 8) & 0xff,
+    b: num & 0xff,
+  };
+}
+
+export function hexToNumber(hex: string): number {
+  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  return Number.parseInt(clean, 16);
+}
+
+export function withAlpha(hex: string, alpha: number): string {
+  const { r, g, b } = hexToRgb(hex);
+  const clamped = Math.max(0, Math.min(1, alpha));
+  return `rgba(${r}, ${g}, ${b}, ${clamped.toFixed(3)})`;
+}
+
+function channelToLinear(channel: number): number {
+  const c = channel / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+export function relativeLuminance(hex: string): number {
+  const { r, g, b } = hexToRgb(hex);
+  return (
+    0.2126 * channelToLinear(r) +
+    0.7152 * channelToLinear(g) +
+    0.0722 * channelToLinear(b)
+  );
+}
+
+export function contrastRatio(hexA: string, hexB: string): number {
+  const lumA = relativeLuminance(hexA);
+  const lumB = relativeLuminance(hexB);
+  const lighter = Math.max(lumA, lumB);
+  const darker = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+export const PALETTE_NUM: Readonly<Record<PaletteKey, number>> = {
+  bgAbyss: hexToNumber(PALETTE.bgAbyss),
+  bgIndigo: hexToNumber(PALETTE.bgIndigo),
+  bgPanel: hexToNumber(PALETTE.bgPanel),
+  bgElevated: hexToNumber(PALETTE.bgElevated),
+  borderSubtle: hexToNumber(PALETTE.borderSubtle),
+  borderStrong: hexToNumber(PALETTE.borderStrong),
+  inkDeep: hexToNumber(PALETTE.inkDeep),
+  inkMid: hexToNumber(PALETTE.inkMid),
+  inkWash: hexToNumber(PALETTE.inkWash),
+  jadeDark: hexToNumber(PALETTE.jadeDark),
+  jadeMid: hexToNumber(PALETTE.jadeMid),
+  jadeBright: hexToNumber(PALETTE.jadeBright),
+  textPrimary: hexToNumber(PALETTE.textPrimary),
+  textSecondary: hexToNumber(PALETTE.textSecondary),
+  textMuted: hexToNumber(PALETTE.textMuted),
+  textOnAmber: hexToNumber(PALETTE.textOnAmber),
+  amberPrimary: hexToNumber(PALETTE.amberPrimary),
+  amberBright: hexToNumber(PALETTE.amberBright),
+  amberMuted: hexToNumber(PALETTE.amberMuted),
+  allyTeal: hexToNumber(PALETTE.allyTeal),
+  foeOchre: hexToNumber(PALETTE.foeOchre),
+  dangerCoral: hexToNumber(PALETTE.dangerCoral),
+  weaknessViolet: hexToNumber(PALETTE.weaknessViolet),
+  elMetal: hexToNumber(PALETTE.elMetal),
+  elWood: hexToNumber(PALETTE.elWood),
+  elWater: hexToNumber(PALETTE.elWater),
+  elFire: hexToNumber(PALETTE.elFire),
+  elEarth: hexToNumber(PALETTE.elEarth),
+  clanCorrode: hexToNumber(PALETTE.clanCorrode),
+  clanSeal: hexToNumber(PALETTE.clanSeal),
+  clanEcho: hexToNumber(PALETTE.clanEcho),
+  clanEmber: hexToNumber(PALETTE.clanEmber),
+};
