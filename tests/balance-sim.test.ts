@@ -1,0 +1,974 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CODEX_DATASET,
+  RELICS_BY_ID,
+  SKILLS_BY_ID,
+  SPECIES_BY_ID,
+  getElementMultiplier,
+  type CodexDataset,
+  type Element,
+  type RelicDef,
+  type SkillDef,
+  type SpeciesDef,
+  type StatusId,
+} from '../src/data/index';
+import {
+  applyBondFailure,
+  computeRawSkillDamage,
+  createSeedRange,
+  evaluateBondChance,
+  formatReportMarkdown,
+  runBatchSimulation,
+  simulateRun,
+  type BondTargetSnapshot,
+} from '../tools/balance/sim';
+
+function makeEmptyStatuses(): Record<StatusId, number> {
+  return {
+    corrode: 0,
+    seal: 0,
+    echo: 0,
+    ember: 0,
+    weakness: 0,
+    vulnerable: 0,
+    charge_lock: 0,
+  };
+}
+
+describe('Nightcodex headless balance simulator', () => {
+  it('runs a single seeded run with trace and respects maxFloor option', () => {
+    const runA = simulateRun(CODEX_DATASET, 10001, { recordTrace: true });
+    const runB = simulateRun(CODEX_DATASET, 10001, { recordTrace: true });
+
+    expect(runA.runHash).toBe(runB.runHash);
+    expect(runA.trace).toEqual(runB.trace);
+    expect(runA.trace.length).toBeGreaterThan(0);
+    expect(runA.maxFloor).toBe(3);
+    expect(runA.floorReached).toBeGreaterThanOrEqual(1);
+    expect(runA.floorReached).toBeLessThanOrEqual(3);
+    expect(runA.squadSpeciesIds.length).toBeGreaterThanOrEqual(3);
+
+    const shortRun = simulateRun(CODEX_DATASET, 10001, { maxFloor: 2 });
+    expect(shortRun.maxFloor).toBe(2);
+    expect(shortRun.floorReached).toBeLessThanOrEqual(2);
+  });
+
+  it('produces bit-identical hash and metrics across repeated 1000-seed batch runs', () => {
+    const seeds = createSeedRange(10001, 1000);
+    const reportA = runBatchSimulation(CODEX_DATASET, seeds);
+    const reportB = runBatchSimulation(CODEX_DATASET, seeds);
+
+    expect(reportA.seedCount).toBe(1000);
+    expect(reportA.resultHash).toBe(reportB.resultHash);
+    expect(reportA.clearRate).toBe(reportB.clearRate);
+    expect(reportA.floor3MortalityRate).toBe(reportB.floor3MortalityRate);
+    expect(reportA.avgFloorReached).toBe(reportB.avgFloorReached);
+    expect(reportA.avgTurnsPerBattle).toBe(reportB.avgTurnsPerBattle);
+    expect(reportA.bondAttemptRate).toBe(reportB.bondAttemptRate);
+    expect(reportA.bondSuccessRate).toBe(reportB.bondSuccessRate);
+    expect(reportA.floorStats).toEqual(reportB.floorStats);
+    expect(reportA.speciesStats).toEqual(reportB.speciesStats);
+    expect(reportA.relicStats).toEqual(reportB.relicStats);
+    expect(reportA.skillStats).toEqual(reportB.skillStats);
+
+    // Per-floor mortality table invariants
+    expect(reportA.floorStats).toHaveLength(reportA.maxFloor);
+    let expectedEntered = reportA.seedCount;
+    let totalDeaths = 0;
+    for (const row of reportA.floorStats) {
+      expect(row.enteredRuns).toBe(expectedEntered);
+      expect(row.deathsOnFloor).toBeGreaterThanOrEqual(0);
+      expect(row.deathsOnFloor).toBeLessThanOrEqual(row.enteredRuns);
+      expect(row.floorMortalityRate).toBeCloseTo(
+        row.enteredRuns > 0 ? row.deathsOnFloor / row.enteredRuns : 0,
+        8,
+      );
+      const survived = row.enteredRuns - row.deathsOnFloor;
+      expect(row.cumulativeSurvivalRate).toBeCloseTo(survived / reportA.seedCount, 8);
+      expectedEntered = survived;
+      totalDeaths += row.deathsOnFloor;
+    }
+    expect(totalDeaths).toBe(Math.round(reportA.seedCount * (1 - reportA.clearRate)));
+    const lastFloorRow = reportA.floorStats[reportA.floorStats.length - 1];
+    expect(lastFloorRow).toBeDefined();
+    if (lastFloorRow !== undefined) {
+      expect(lastFloorRow.cumulativeSurvivalRate).toBeCloseTo(reportA.clearRate, 8);
+    }
+
+    // Every species, relic, and skill in Round-1 dataset must be exercised in 1000 runs
+    for (const sp of reportA.speciesStats) {
+      expect(sp.picks).toBeGreaterThan(0);
+    }
+    for (const relic of reportA.relicStats) {
+      expect(relic.picks).toBeGreaterThan(0);
+    }
+    for (const skill of reportA.skillStats) {
+      expect(skill.useCount).toBeGreaterThan(0);
+    }
+
+    const md = formatReportMarkdown(reportA);
+    expect(md).toContain(reportA.resultHash);
+    expect(md).toContain('## Per-Floor Mortality');
+    expect(md).toContain('| Floor 1 |');
+    expect(md).toContain('| Floor 2 |');
+    expect(md).toContain('| Floor 3 |');
+    expect(md).toContain('## Species Performance');
+    expect(md).toContain('## Relic Performance');
+    expect(md.indexOf('## Per-Floor Mortality')).toBeLessThan(md.indexOf('## Species Performance'));
+  });
+
+  it('produces different hashes for different seed sets', () => {
+    const rep1 = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 60));
+    const rep2 = runBatchSimulation(CODEX_DATASET, createSeedRange(20001, 60));
+    expect(rep1.resultHash).not.toBe(rep2.resultHash);
+  });
+
+  it('computes bonding chance, breakdown, rare bond conditions, and non-fleeing hostility escalation accurately', () => {
+    const moss = SPECIES_BY_ID.get('corrode_moss');
+    const abyss = SPECIES_BY_ID.get('corrode_abyss');
+    const script = SPECIES_BY_ID.get('seal_script');
+    const chime = SPECIES_BY_ID.get('echo_chime');
+    const kiln = SPECIES_BY_ID.get('ember_kiln');
+    expect(moss).toBeDefined();
+    expect(abyss).toBeDefined();
+    expect(script).toBeDefined();
+    expect(chime).toBeDefined();
+    expect(kiln).toBeDefined();
+    if (!moss || !abyss || !script || !chime || !kiln) return;
+
+    // 1. Exact formula breakdown on common species
+    const mossStatuses = makeEmptyStatuses();
+    mossStatuses.weakness = 2;
+    const mossSnap: BondTargetSnapshot = {
+      species: moss,
+      hostility: 20,
+      statuses: mossStatuses,
+      shieldBroken: false,
+      hitByElements: new Set<Element>(),
+    };
+    const mossEval = evaluateBondChance(mossSnap, 1, 1, 0.14);
+    expect(mossEval.conditionMet).toBe(true);
+    expect(mossEval.breakdown.baseRate).toBeCloseTo(moss.baseBondRate, 6);
+    expect(mossEval.breakdown.weaknessBonus).toBeCloseTo(0.16, 6);
+    expect(mossEval.breakdown.sameClanBonus).toBeCloseTo(0.08, 6);
+    expect(mossEval.breakdown.hostilityPenalty).toBeCloseTo(0.1, 6);
+    expect(mossEval.breakdown.relicBonus).toBeCloseTo(0.14, 6);
+    const expectedRaw = moss.baseBondRate + 0.16 + 0.08 - 0.1 + 0.14;
+    expect(mossEval.chance).toBeCloseTo(Math.min(0.95, Math.max(0.05, expectedRaw)), 6);
+
+    // 2. Bond failure increases hostility by +15 and buffs rageMult by +10% (never flees)
+    const mutableTarget = { hostility: 20, rageMult: 1.0 };
+    applyBondFailure(mutableTarget);
+    expect(mutableTarget.hostility).toBe(35);
+    expect(mutableTarget.rageMult).toBeCloseTo(1.1, 4);
+    const afterFailEval = evaluateBondChance(
+      { ...mossSnap, hostility: mutableTarget.hostility },
+      1,
+      1,
+      0.14,
+    );
+    expect(afterFailEval.chance).toBeLessThan(mossEval.chance);
+
+    // 3. Rare species bondCondition gates chance === 0 until satisfied
+    // min_weakness (corrode_abyss requires 3 weakness)
+    const abyssStatuses = makeEmptyStatuses();
+    abyssStatuses.weakness = 2;
+    const abyssBlocked = evaluateBondChance(
+      { species: abyss, hostility: 40, statuses: abyssStatuses, shieldBroken: false, hitByElements: new Set() },
+      1,
+      3,
+      0,
+    );
+    expect(abyssBlocked.conditionMet).toBe(false);
+    expect(abyssBlocked.chance).toBe(0);
+    abyssStatuses.weakness = 3;
+    const abyssOpen = evaluateBondChance(
+      { species: abyss, hostility: 40, statuses: abyssStatuses, shieldBroken: false, hitByElements: new Set() },
+      1,
+      3,
+      0,
+    );
+    expect(abyssOpen.conditionMet).toBe(true);
+    expect(abyssOpen.chance).toBeGreaterThan(0);
+
+    // shield_broken (seal_script)
+    const scriptBlocked = evaluateBondChance(
+      { species: script, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set() },
+      1,
+      2,
+      0,
+    );
+    expect(scriptBlocked.conditionMet).toBe(false);
+    const scriptOpen = evaluateBondChance(
+      { species: script, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: true, hitByElements: new Set() },
+      1,
+      2,
+      0,
+    );
+    expect(scriptOpen.conditionMet).toBe(true);
+
+    // element_counter_hit (echo_chime requires wood hit)
+    const chimeBlocked = evaluateBondChance(
+      { species: chime, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set(['fire']) },
+      1,
+      3,
+      0,
+    );
+    expect(chimeBlocked.conditionMet).toBe(false);
+    const chimeOpen = evaluateBondChance(
+      { species: chime, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set(['wood']) },
+      1,
+      3,
+      0,
+    );
+    expect(chimeOpen.conditionMet).toBe(true);
+
+    // min_floor (ember_kiln requires floor >= 3)
+    const kilnBlocked = evaluateBondChance(
+      { species: kiln, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set() },
+      1,
+      2,
+      0,
+    );
+    expect(kilnBlocked.conditionMet).toBe(false);
+    const kilnOpen = evaluateBondChance(
+      { species: kiln, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set() },
+      1,
+      3,
+      0,
+    );
+    expect(kilnOpen.conditionMet).toBe(true);
+  });
+
+  it('exercises elemental multipliers and relic trade-offs during fixed-squad runs', () => {
+    expect(getElementMultiplier('metal', 'wood')).toBe(1.35);
+    expect(getElementMultiplier('wood', 'metal')).toBe(0.75);
+
+    const withoutRelic = simulateRun(CODEX_DATASET, 4242, {
+      startingSpeciesIds: ['corrode_moss', 'seal_stele', 'ember_candle'],
+    });
+    const withRelic = simulateRun(CODEX_DATASET, 4242, {
+      startingSpeciesIds: ['corrode_moss', 'seal_stele', 'ember_candle'],
+      startingRelicIds: ['relic_ember_wick', 'relic_moss_gourd'],
+    });
+
+    expect(withRelic.acquiredRelicIds).toContain('relic_ember_wick');
+    expect(withRelic.acquiredRelicIds).toContain('relic_moss_gourd');
+    expect(withRelic.runHash).not.toBe(withoutRelic.runHash);
+  });
+
+  it('prevents multi-hit skills from double-dipping ATK compared to equivalent single-hit power', () => {
+    // Formula check: 2 hits of power 8 scale identically to 1 hit of power 16
+    expect(computeRawSkillDamage(20, 8, 1) * 2).toBeCloseTo(computeRawSkillDamage(20, 16, 1), 6);
+    expect(computeRawSkillDamage(20, 7, 1) * 2).toBeCloseTo(computeRawSkillDamage(20, 14, 1), 6);
+    // Low-power passives scale ATK down proportionally instead of full 0.65 * ATK
+    expect(computeRawSkillDamage(20, 4, 1)).toBeCloseTo(4 + 20 * 0.1625, 6);
+
+    const makeDataset = (skill: SkillDef): CodexDataset => {
+      const enemyTap: SkillDef = {
+        id: 'test_enemy_tap',
+        name: '轻击',
+        clan: 'universal',
+        element: 'water',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 2 }],
+        tags: ['test'],
+        description: '测试轻击。',
+      };
+      const hero: SpeciesDef = {
+        id: 'test_hero',
+        name: '测验印兽',
+        clan: 'seal',
+        element: 'water',
+        rarity: 'common',
+        role: 'striker',
+        preferredRow: 'front',
+        stats: { hp: 200, atk: 20, def: 10, spd: 20 },
+        skillIds: [skill.id, skill.id, skill.id],
+        weaknessNote: '测试。',
+        weaknessTags: ['low_def'],
+        baseBondRate: 0.2,
+        baseHostility: 60,
+        lore: '测试。',
+      };
+      const dummy: SpeciesDef = {
+        id: 'test_dummy',
+        name: '测验蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        rarity: 'common',
+        role: 'tank',
+        preferredRow: 'front',
+        stats: { hp: 180, atk: 4, def: 20, spd: 1 },
+        skillIds: [enemyTap.id, enemyTap.id, enemyTap.id],
+        weaknessNote: '测试。',
+        weaknessTags: ['low_spd'],
+        baseBondRate: 0.15,
+        baseHostility: 60,
+        lore: '测试。',
+      };
+      return {
+        species: [hero, dummy],
+        skills: [skill, enemyTap],
+        relics: [],
+        affixes: [],
+        encounters: [
+          {
+            id: 'enc_test',
+            name: '测试房',
+            floorMin: 1,
+            floorMax: 1,
+            kind: 'normal',
+            weight: 10,
+            enemies: [{ speciesId: dummy.id, row: 'front', levelScale: 1 }],
+            allowEvade: false,
+            rewardRelicChoices: 0,
+          },
+        ],
+      };
+    };
+
+    const singleHitSkill: SkillDef = {
+      id: 'test_single_16',
+      name: '单段重击',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 16, hits: 1 }],
+      tags: ['test'],
+      description: '单段16。',
+    };
+    const doubleHitSkill: SkillDef = {
+      id: 'test_double_8',
+      name: '双段轻击',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 8, hits: 2 }],
+      tags: ['test'],
+      description: '双段8。',
+    };
+
+    const resSingle = simulateRun(makeDataset(singleHitSkill), 101, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_hero', 'test_hero', 'test_hero'],
+    });
+    const resDouble = simulateRun(makeDataset(doubleHitSkill), 101, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_hero', 'test_hero', 'test_hero'],
+    });
+
+    const singlePerCast =
+      (resSingle.skillDamageDealt['test_single_16'] ?? 0) /
+      Math.max(1, resSingle.skillUseCount['test_single_16'] ?? 0);
+    const doublePerCast =
+      (resDouble.skillDamageDealt['test_double_8'] ?? 0) /
+      Math.max(1, resDouble.skillUseCount['test_double_8'] ?? 0);
+
+    expect(singlePerCast).toBeGreaterThan(10);
+    expect(Math.abs(doublePerCast - singlePerCast)).toBeLessThanOrEqual(1.5);
+  });
+
+  it('applies back-row 0.85x AoE cover only when a living frontliner exists, and never on solo active player beasts', () => {
+    const aoeSkill: SkillDef = {
+      id: 'test_aoe',
+      name: '横扫波',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_all',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 20 }],
+      tags: ['test'],
+      description: '群体测试。',
+    };
+    const weakTap: SkillDef = {
+      id: 'test_weak_tap',
+      name: '轻敲',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 1 }],
+      tags: ['test'],
+      description: '敌方轻敲。',
+    };
+    const hero: SpeciesDef = {
+      id: 'test_aoe_hero',
+      name: '测验印兽',
+      clan: 'seal',
+      element: 'water',
+      rarity: 'common',
+      role: 'striker',
+      preferredRow: 'front',
+      stats: { hp: 300, atk: 20, def: 10, spd: 20 },
+      skillIds: [aoeSkill.id, aoeSkill.id, aoeSkill.id],
+      weaknessNote: '测试。',
+      weaknessTags: ['low_def'],
+      baseBondRate: 0.15,
+      baseHostility: 60,
+      lore: '测试。',
+    };
+    const targetDummy: SpeciesDef = {
+      id: 'test_cover_dummy',
+      name: '测验蚀兽',
+      clan: 'corrode',
+      element: 'water',
+      rarity: 'common',
+      role: 'tank',
+      preferredRow: 'back',
+      stats: { hp: 200, atk: 4, def: 10, spd: 1 },
+      skillIds: [weakTap.id, weakTap.id, weakTap.id],
+      weaknessNote: '测试。',
+      weaknessTags: ['low_spd'],
+      baseBondRate: 0.15,
+      baseHostility: 60,
+      lore: '测试。',
+    };
+
+    const buildEnemyFormationDataset = (rows: readonly ['front' | 'back', 'front' | 'back']): CodexDataset => ({
+      species: [hero, targetDummy],
+      skills: [aoeSkill, weakTap],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_cover',
+          name: '掩护测试',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [
+            { speciesId: targetDummy.id, row: rows[0], levelScale: 1 },
+            { speciesId: targetDummy.id, row: rows[1], levelScale: 1 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+      ],
+    });
+
+    // With [front, back], backliner gets 0.85x cover until front dies -> lower avg dmg per AoE cast than [back, back]
+    const withFrontCover = simulateRun(buildEnemyFormationDataset(['front', 'back']), 202, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_aoe_hero', 'test_aoe_hero', 'test_aoe_hero'],
+    });
+    const withoutFrontCover = simulateRun(buildEnemyFormationDataset(['back', 'back']), 202, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_aoe_hero', 'test_aoe_hero', 'test_aoe_hero'],
+    });
+
+    const dmgPerCastCovered =
+      (withFrontCover.skillDamageDealt['test_aoe'] ?? 0) /
+      Math.max(1, withFrontCover.skillUseCount['test_aoe'] ?? 0);
+    const dmgPerCastUncovered =
+      (withoutFrontCover.skillDamageDealt['test_aoe'] ?? 0) /
+      Math.max(1, withoutFrontCover.skillUseCount['test_aoe'] ?? 0);
+
+    // Without a living frontliner, both backliners take full 1.0x damage; with a frontliner, backliner takes 0.85x
+    expect(dmgPerCastCovered).toBeLessThan(dmgPerCastUncovered);
+    // Exact check: uncovered takes 2 * 26 = 52 per cast (raw = 20+13 = 33, defFactor = 0.8 -> 26), covered takes 26 + 22 = 48 while both live
+    expect(dmgPerCastUncovered).toBeCloseTo(52, 0);
+    expect(dmgPerCastCovered).toBeLessThan(50);
+
+    // Solo active player beast in preferredRow='back' must NOT get 0.85x cover against enemy AoE
+    const buildSoloPlayerDataset = (playerRow: 'front' | 'back'): CodexDataset => {
+      const playerSp: SpeciesDef = {
+        ...hero,
+        id: 'test_player_row',
+        preferredRow: playerRow,
+        stats: { hp: 80, atk: 8, def: 10, spd: 5 },
+        skillIds: [weakTap.id, weakTap.id, weakTap.id],
+      };
+      const enemySp: SpeciesDef = {
+        ...targetDummy,
+        id: 'test_enemy_aoe',
+        preferredRow: 'front',
+        stats: { hp: 400, atk: 20, def: 10, spd: 20 },
+        skillIds: [aoeSkill.id, aoeSkill.id, aoeSkill.id],
+      };
+      return {
+        species: [playerSp, enemySp],
+        skills: [aoeSkill, weakTap],
+        relics: [],
+        affixes: [],
+        encounters: [
+          {
+            id: 'enc_player_row',
+            name: '单兽承伤测试',
+            floorMin: 1,
+            floorMax: 1,
+            kind: 'normal',
+            weight: 10,
+            enemies: [{ speciesId: enemySp.id, row: 'front', levelScale: 1 }],
+            allowEvade: false,
+            rewardRelicChoices: 0,
+          },
+        ],
+      };
+    };
+
+    const frontPlayerRun = simulateRun(buildSoloPlayerDataset('front'), 303, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_player_row', 'test_player_row', 'test_player_row'],
+    });
+    const backPlayerRun = simulateRun(buildSoloPlayerDataset('back'), 303, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_player_row', 'test_player_row', 'test_player_row'],
+    });
+
+    expect(frontPlayerRun.cleared).toBe(false);
+    expect(backPlayerRun.cleared).toBe(false);
+    expect(backPlayerRun.totalTurns).toBe(frontPlayerRun.totalTurns);
+    expect(backPlayerRun.speciesDamageDealt).toEqual(frontPlayerRun.speciesDamageDealt);
+  });
+
+  it('prevents echo_lullaby from looping every turn via cooldown 2', () => {
+    const lullaby = SKILLS_BY_ID.get('echo_lullaby');
+    expect(lullaby).toBeDefined();
+    expect(lullaby?.cost).toEqual({ type: 'cooldown', value: 2 });
+
+    // Simulate echo_well squad with trace and confirm 空井安魂 never casts on consecutive player turns
+    const run = simulateRun(CODEX_DATASET, 7777, {
+      maxFloor: 2,
+      recordTrace: true,
+      startingSpeciesIds: ['echo_well', 'seal_stele', 'corrode_moss'],
+    });
+
+    const playerCastLines = run.trace.filter((line) => line.includes('[player]') && line.includes('施放'));
+    let lullabyCount = 0;
+    let prevWasLullaby = false;
+    for (const line of playerCastLines) {
+      const isLullaby = line.includes('空井安魂');
+      if (isLullaby) {
+        lullabyCount += 1;
+        expect(prevWasLullaby).toBe(false);
+      }
+      prevWasLullaby = isLullaby;
+    }
+    expect(lullabyCount).toBeGreaterThan(0);
+  });
+
+  it('allows bonding boss rare species when bondCondition is met, and only credits skill.element for element_counter_hit', () => {
+    const emberKiln = SPECIES_BY_ID.get('ember_kiln');
+    const echoChime = SPECIES_BY_ID.get('echo_chime');
+    const moss = SPECIES_BY_ID.get('corrode_moss');
+    const well = SPECIES_BY_ID.get('echo_well');
+    expect(emberKiln).toBeDefined();
+    expect(echoChime).toBeDefined();
+    expect(moss).toBeDefined();
+    expect(well).toBeDefined();
+    if (!emberKiln || !echoChime || !moss || !well) return;
+
+    // 1. Boss bonding test: ember_kiln (min_floor: 3) in a floor 3 kind='boss' encounter
+    const highBondRelic: RelicDef = {
+      id: 'test_high_bond_relic',
+      name: '测验契绳',
+      category: 'bond',
+      rarity: 'rare',
+      synergyTags: ['bond'],
+      benefit: { type: 'bond_rate_bonus', value: 0.7 },
+      drawback: { type: 'damage_mult', value: 0.9 },
+      benefitText: '测试结契加成。',
+      drawbackText: '测试减伤。',
+      lore: '测试。',
+    };
+    const gentleSkill: SkillDef = {
+      id: 'test_gentle_hit',
+      name: '轻触',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 4 }],
+      tags: ['test'],
+      description: '轻触。',
+    };
+    const floorFiller: SpeciesDef = {
+      ...moss,
+      id: 'test_slime',
+      stats: { hp: 20, atk: 4, def: 2, spd: 1 },
+      skillIds: [gentleSkill.id, gentleSkill.id, gentleSkill.id],
+    };
+    const bossDataset: CodexDataset = {
+      species: [...CODEX_DATASET.species, floorFiller],
+      skills: [...CODEX_DATASET.skills, gentleSkill],
+      relics: [...CODEX_DATASET.relics, highBondRelic],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_f1_fill',
+          name: '一层小怪',
+          floorMin: 1,
+          floorMax: 2,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: floorFiller.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 0,
+        },
+        {
+          id: 'enc_f3_normal_fill',
+          name: '三层小怪',
+          floorMin: 3,
+          floorMax: 3,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: floorFiller.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 0,
+        },
+        {
+          id: 'enc_f3_boss_kiln_test',
+          name: '古窑首领测验',
+          floorMin: 3,
+          floorMax: 3,
+          kind: 'boss',
+          weight: 10,
+          enemies: [{ speciesId: emberKiln.id, row: 'front', levelScale: 0.55 }],
+          allowEvade: false,
+          rewardRelicChoices: 3,
+        },
+      ],
+    };
+
+    const bossRun = simulateRun(bossDataset, 505, {
+      maxFloor: 3,
+      startingSpeciesIds: ['corrode_moss', 'echo_well', 'seal_stele'],
+      startingRelicIds: [highBondRelic.id],
+    });
+    expect(bossRun.cleared).toBe(true);
+    expect(bossRun.bondedSpeciesIds).toContain('ember_kiln');
+
+    // 2. element_counter_hit only credits skill.element (NOT attacker.species.element)
+    const buildCounterDataset = (speciesElement: Element, skillElement: Element): CodexDataset => {
+      const testSkill: SkillDef = {
+        id: 'test_elem_skill',
+        name: '测验击',
+        clan: 'universal',
+        element: skillElement,
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 4 }],
+        tags: ['test'],
+        description: '元素测试技。',
+      };
+      const tester: SpeciesDef = {
+        id: 'test_elem_attacker',
+        name: '测验鸣兽',
+        clan: 'echo',
+        element: speciesElement,
+        rarity: 'common',
+        role: 'skirmisher',
+        preferredRow: 'front',
+        stats: { hp: 260, atk: 8, def: 15, spd: 20 },
+        skillIds: [testSkill.id, testSkill.id, testSkill.id],
+        weaknessNote: '测试。',
+        weaknessTags: ['low_atk'],
+        baseBondRate: 0.2,
+        baseHostility: 60,
+        lore: '测试。',
+      };
+      const chimeTarget: SpeciesDef = {
+        ...echoChime,
+        stats: { hp: 220, atk: 6, def: 12, spd: 5 },
+        skillIds: [gentleSkill.id, gentleSkill.id, gentleSkill.id],
+      };
+      return {
+        species: [tester, chimeTarget],
+        skills: [testSkill, gentleSkill],
+        relics: [highBondRelic],
+        affixes: [],
+        encounters: [
+          {
+            id: 'enc_chime_test',
+            name: '磬鸣测验',
+            floorMin: 1,
+            floorMax: 1,
+            kind: 'normal',
+            weight: 10,
+            enemies: [{ speciesId: chimeTarget.id, row: 'front', levelScale: 1 }],
+            allowEvade: false,
+            rewardRelicChoices: 0,
+          },
+        ],
+      };
+    };
+
+    // Wood species using a FIRE skill must NOT satisfy echo_chime's wood element_counter_hit
+    const wrongSkillElemRun = simulateRun(buildCounterDataset('wood', 'fire'), 606, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_elem_attacker', 'test_elem_attacker', 'test_elem_attacker'],
+      startingRelicIds: [highBondRelic.id],
+    });
+    expect(wrongSkillElemRun.bondAttempts).toBe(0);
+    expect(wrongSkillElemRun.bondedSpeciesIds).not.toContain('echo_chime');
+
+    // Fire species using a WOOD skill MUST satisfy echo_chime's wood element_counter_hit and bond it
+    const rightSkillElemRun = simulateRun(buildCounterDataset('fire', 'wood'), 606, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_elem_attacker', 'test_elem_attacker', 'test_elem_attacker'],
+      startingRelicIds: [highBondRelic.id],
+    });
+    expect(rightSkillElemRun.bondAttempts).toBeGreaterThan(0);
+    expect(rightSkillElemRun.bondedSpeciesIds).toContain('echo_chime');
+  });
+
+  it('exempts detonate_status damage from relic_seal_tablet global direct-damage penalty', () => {
+    const sealTablet = RELICS_BY_ID.get('relic_seal_tablet');
+    expect(sealTablet).toBeDefined();
+    if (!sealTablet) return;
+
+    const enemyTap: SkillDef = {
+      id: 'test_det_tap',
+      name: '轻敲',
+      clan: 'universal',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 1 }],
+      tags: ['test'],
+      description: '敌方轻敲。',
+    };
+    const directHit: SkillDef = {
+      id: 'test_direct_hit',
+      name: '直击测试',
+      clan: 'universal',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 20 }],
+      tags: ['test'],
+      description: '直击。',
+    };
+    const applyCorrodeOnly: SkillDef = {
+      id: 'test_apply_corrode',
+      name: '铺蚀测试',
+      clan: 'corrode',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } }],
+      tags: ['test'],
+      description: '仅铺蚀。',
+    };
+    const detonateCorrode: SkillDef = {
+      id: 'test_detonate_corrode',
+      name: '爆蚀测试',
+      clan: 'corrode',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'stacks', statusId: 'corrode', value: 2, from: 'target' },
+      effects: [
+        {
+          kind: 'detonate_status',
+          detonate: {
+            statusId: 'corrode',
+            from: 'target',
+            consumeAll: true,
+            powerPerStack: 10,
+            bonusEffect: 'damage',
+          },
+        },
+      ],
+      tags: ['test'],
+      description: '引爆腐蚀。',
+    };
+
+    const makeDetDataset = (skillIds: readonly [string, string, string]): CodexDataset => {
+      // Non-seal clan so relic_seal_tablet's +1 seal benefit does not alter stack count
+      const attacker: SpeciesDef = {
+        id: 'test_det_hero',
+        name: '测验蚀兽',
+        clan: 'corrode',
+        element: 'earth',
+        rarity: 'common',
+        role: 'striker',
+        preferredRow: 'front',
+        stats: { hp: 300, atk: 20, def: 10, spd: 20 },
+        skillIds,
+        weaknessNote: '测试。',
+        weaknessTags: ['low_def'],
+        baseBondRate: 0.15,
+        baseHostility: 60,
+        lore: '测试。',
+      };
+      const target: SpeciesDef = {
+        id: 'test_det_target',
+        name: '测验印兽',
+        clan: 'seal',
+        element: 'earth',
+        rarity: 'common',
+        role: 'tank',
+        preferredRow: 'front',
+        stats: { hp: 140, atk: 4, def: 10, spd: 1 },
+        skillIds: [enemyTap.id, enemyTap.id, enemyTap.id],
+        weaknessNote: '测试。',
+        weaknessTags: ['low_spd'],
+        baseBondRate: 0.15,
+        baseHostility: 60,
+        lore: '测试。',
+      };
+      return {
+        species: [attacker, target],
+        skills: [enemyTap, directHit, applyCorrodeOnly, detonateCorrode],
+        relics: [sealTablet],
+        affixes: [],
+        encounters: [
+          {
+            id: 'enc_det_test',
+            name: '引爆测验',
+            floorMin: 1,
+            floorMax: 1,
+            kind: 'normal',
+            weight: 10,
+            enemies: [{ speciesId: target.id, row: 'front', levelScale: 1 }],
+            allowEvade: false,
+            rewardRelicChoices: 0,
+          },
+        ],
+      };
+    };
+
+    // 1. Direct hit IS penalized by relic_seal_tablet's drawback
+    const directDs = makeDetDataset(['test_direct_hit', 'test_direct_hit', 'test_direct_hit']);
+    const directBase = simulateRun(directDs, 808, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_det_hero', 'test_det_hero', 'test_det_hero'],
+    });
+    const directWithTablet = simulateRun(directDs, 808, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_det_hero', 'test_det_hero', 'test_det_hero'],
+      startingRelicIds: ['relic_seal_tablet'],
+    });
+    const baseDirectPerCast =
+      (directBase.skillDamageDealt['test_direct_hit'] ?? 0) /
+      Math.max(1, directBase.skillUseCount['test_direct_hit'] ?? 0);
+    const tabletDirectPerCast =
+      (directWithTablet.skillDamageDealt['test_direct_hit'] ?? 0) /
+      Math.max(1, directWithTablet.skillUseCount['test_direct_hit'] ?? 0);
+    expect(tabletDirectPerCast).toBeLessThan(baseDirectPerCast);
+
+    // 2. detonate_status damage is NOT penalized by relic_seal_tablet
+    const detDs = makeDetDataset(['test_apply_corrode', 'test_detonate_corrode', 'test_apply_corrode']);
+    const detBase = simulateRun(detDs, 808, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_det_hero', 'test_det_hero', 'test_det_hero'],
+    });
+    const detWithTablet = simulateRun(detDs, 808, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_det_hero', 'test_det_hero', 'test_det_hero'],
+      startingRelicIds: ['relic_seal_tablet'],
+    });
+    const baseDetPerCast =
+      (detBase.skillDamageDealt['test_detonate_corrode'] ?? 0) /
+      Math.max(1, detBase.skillUseCount['test_detonate_corrode'] ?? 0);
+    const tabletDetPerCast =
+      (detWithTablet.skillDamageDealt['test_detonate_corrode'] ?? 0) /
+      Math.max(1, detWithTablet.skillUseCount['test_detonate_corrode'] ?? 0);
+    expect(baseDetPerCast).toBeGreaterThan(10);
+    expect(tabletDetPerCast).toBe(baseDetPerCast);
+  });
+
+  it('does not award a post-victory phantom relic after clearing the final boss', () => {
+    // 1. Controlled 1-floor dataset with only a final boss offering 3 relic choices
+    const strikeSkill: SkillDef = {
+      id: 'test_fin_strike',
+      name: '终结击',
+      clan: 'universal',
+      element: 'fire',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 40 }],
+      tags: ['test'],
+      description: '测试高伤。',
+    };
+    const hero: SpeciesDef = {
+      id: 'test_fin_hero',
+      name: '测验烬兽',
+      clan: 'ember',
+      element: 'fire',
+      rarity: 'common',
+      role: 'striker',
+      preferredRow: 'front',
+      stats: { hp: 200, atk: 24, def: 12, spd: 20 },
+      skillIds: [strikeSkill.id, strikeSkill.id, strikeSkill.id],
+      weaknessNote: '测试。',
+      weaknessTags: ['low_def'],
+      baseBondRate: 0.2,
+      baseHostility: 60,
+      lore: '测试。',
+    };
+    const bossTarget: SpeciesDef = {
+      id: 'test_fin_boss',
+      name: '测验印兽',
+      clan: 'seal',
+      element: 'wood',
+      rarity: 'boss',
+      role: 'tank',
+      preferredRow: 'front',
+      stats: { hp: 40, atk: 4, def: 4, spd: 1 },
+      skillIds: [strikeSkill.id, strikeSkill.id, strikeSkill.id],
+      weaknessNote: '测试。',
+      weaknessTags: ['low_spd'],
+      baseBondRate: 0.15,
+      baseHostility: 60,
+      bondCondition: { type: 'min_floor', floor: 3, description: '测试条件' },
+      lore: '测试。',
+    };
+    const finalBossOnlyDataset: CodexDataset = {
+      species: [hero, bossTarget],
+      skills: [strikeSkill],
+      relics: CODEX_DATASET.relics,
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_final_boss_only',
+          name: '终局首领',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'boss',
+          weight: 10,
+          enemies: [{ speciesId: bossTarget.id, row: 'front', levelScale: 1 }],
+          allowEvade: false,
+          rewardRelicChoices: 3,
+        },
+      ],
+    };
+
+    const singleBossRun = simulateRun(finalBossOnlyDataset, 909, {
+      maxFloor: 1,
+      startingSpeciesIds: ['test_fin_hero', 'test_fin_hero', 'test_fin_hero'],
+    });
+    expect(singleBossRun.cleared).toBe(true);
+    expect(singleBossRun.acquiredRelicIds).toEqual([]);
+
+    // 2. Live 3-floor CODEX_DATASET: cleared runs never gain a relic from the Floor 3 final boss
+    let verifiedClearedRuns = 0;
+    for (const seed of createSeedRange(10001, 40)) {
+      const res = simulateRun(CODEX_DATASET, seed, { maxFloor: 3 });
+      if (!res.cleared) continue;
+      verifiedClearedRuns += 1;
+      const nonFinalBossWins = res.battles.filter(
+        (b) => b.outcome === 'win' && !(b.floor === res.maxFloor && b.kind === 'boss'),
+      ).length;
+      expect(res.acquiredRelicIds.length).toBeLessThanOrEqual(nonFinalBossWins);
+    }
+    expect(verifiedClearedRuns).toBeGreaterThan(0);
+  });
+});
