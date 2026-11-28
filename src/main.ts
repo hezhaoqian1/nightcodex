@@ -62,22 +62,23 @@ const COLORS = {
   mapCorner: 0x3b4d6b,
 
   unexplored: 0x06080d,
-  fogWall: 0x18202e,
-  fogWallEdge: 0x202b3d,
-  fogFloor: 0x0e131d,
-  fogCorridor: 0x0b1019,
-  fogStairsUnlocked: 0x35594d,
-  fogStairsLocked: 0x5c3030,
-  fogShrine: 0x6b542f,
-  fogShrineStroke: 0x8a6d3d,
+  fogWall: 0x242e40,
+  fogWallEdge: 0x303e56,
+  fogFloor: 0x151b26,
+  fogFloorStroke: 0x1d2534,
+  fogCorridor: 0x111722,
+  fogStairsUnlocked: 0x3f6e5f,
+  fogStairsLocked: 0x6e3939,
+  fogShrine: 0x806538,
+  fogShrineStroke: 0xa6844b,
 
-  visWall: 0x3d4b63,
-  visWallBevel: 0x556785,
-  visWallShadow: 0x2a3548,
-  visFloor: 0x222c40,
-  visFloorStroke: 0x2b374f,
-  visCorridor: 0x1b2436,
-  visCorridorStroke: 0x232f45,
+  visWall: 0x42526d,
+  visWallBevel: 0x5c7091,
+  visWallShadow: 0x2e3b50,
+  visFloor: 0x253046,
+  visFloorStroke: 0x303e59,
+  visCorridor: 0x1e283c,
+  visCorridorStroke: 0x28354f,
   fovEdge: 0x9ec5e6,
 
   stairsUnlocked: 0x6bc4a6,
@@ -1223,11 +1224,15 @@ class ExploreScene extends Phaser.Scene {
     if (tile === 'corridor') {
       gfx.fillStyle(COLORS.fogCorridor, 1);
       gfx.fillRect(px, py, size, size);
+      gfx.lineStyle(1, COLORS.fogFloorStroke, 0.45);
+      gfx.strokeRect(px + 0.5, py + 0.5, size - 1, size - 1);
       return;
     }
 
     gfx.fillStyle(COLORS.fogFloor, 1);
     gfx.fillRect(px, py, size, size);
+    gfx.lineStyle(1, COLORS.fogFloorStroke, 0.55);
+    gfx.strokeRect(px + 0.5, py + 0.5, size - 1, size - 1);
 
     if (tile === 'stairs_down') {
       const cx = px + size / 2;
