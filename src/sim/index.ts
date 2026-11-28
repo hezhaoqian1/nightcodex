@@ -2,6 +2,7 @@ import {
   DEFAULT_MAX_CHARGE,
   createEnemyCreature,
   createInitialBattleState,
+  handleAttemptPact,
   handleBattleSwitch,
   handleUseSkill,
   resolveFallbackSpeciesProfile,
@@ -28,6 +29,7 @@ import type {
   Input,
   Loadout,
   PartyState,
+  RelicInstance,
   RngState,
   RunState,
   RunStats,
@@ -40,6 +42,23 @@ const FIXED_STEP_MS = 50;
 const DEFAULT_MAX_FLOORS = 6;
 const DEFAULT_TOTAL_SPECIES = 48;
 const FLEE_HOSTILITY_DELTA = 10;
+const SHRINE_HEAL_LIVING_BP = 4000;
+const SHRINE_REVIVE_BP = 3000;
+const SHRINE_HOSTILITY_RELIEF = 10;
+const DESCEND_HEAL_LIVING_BP = 3500;
+const DESCEND_REVIVE_BP = 3000;
+const FLOOR_GROWTH_MAX_HP = 4;
+const FLOOR_GROWTH_ATK = 2;
+const FLOOR_GROWTH_DEF = 1;
+
+const FALLBACK_SHRINE_RELIC_IDS: readonly string[] = [
+  'relic_moon_lantern',
+  'relic_jade_bell',
+  'relic_pact_incense',
+  'relic_ruin_seal',
+  'relic_ember_hearth',
+  'relic_echo_chime',
+];
 
 export type {
   AffixDef,
@@ -208,8 +227,20 @@ function resetCreatureForRestart(
   partyIndex: number,
   content?: ContentPack,
 ): CreatureInstance {
-  const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
   const speciesDef = content?.species.find((s) => s.id === member.speciesId);
+  if (speciesDef !== undefined) {
+    return createStarterCreature(
+      { speciesId: member.speciesId, affixes: member.affixes },
+      uidSeed,
+      partyIndex,
+      content,
+    );
+  }
+  const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
+  const gainedLevels = Math.max(0, Math.floor(member.level) - 1);
+  const baseMaxHp = Math.max(1, member.maxHp - gainedLevels * FLOOR_GROWTH_MAX_HP);
+  const baseAtk = Math.max(1, member.atk - gainedLevels * FLOOR_GROWTH_ATK);
+  const baseDef = Math.max(0, member.def - gainedLevels * FLOOR_GROWTH_DEF);
   return {
     uid: `beast_${suffix}`,
     speciesId: member.speciesId,
@@ -217,11 +248,11 @@ function resetCreatureForRestart(
     clan: member.clan,
     row: partyIndex === 0 ? 'front' : 'back',
     level: 1,
-    hp: member.maxHp,
-    maxHp: member.maxHp,
-    shield: resolveStartingShield(speciesDef),
-    atk: member.atk,
-    def: member.def,
+    hp: baseMaxHp,
+    maxHp: baseMaxHp,
+    shield: 0,
+    atk: baseAtk,
+    def: baseDef,
     spd: member.spd,
     charge: 1,
     maxCharge: DEFAULT_MAX_CHARGE,
@@ -231,6 +262,151 @@ function resetCreatureForRestart(
     affixes: [...member.affixes],
     statuses: [],
   };
+}
+
+function applyShrineBlessing(
+  party: PartyState,
+  relics: readonly RelicInstance[],
+  rngState: RngState,
+  events: SimEvent[],
+  content?: ContentPack,
+): {
+  readonly party: PartyState;
+  readonly relics: readonly RelicInstance[];
+  readonly rngState: RngState;
+} {
+  let partyChanged = false;
+  const healedMembers = party.members.map((member) => {
+    if (member.hp >= member.maxHp) {
+      return member;
+    }
+    const ratioBp = member.hp <= 0 ? SHRINE_REVIVE_BP : SHRINE_HEAL_LIVING_BP;
+    const healAmount = Math.min(
+      member.maxHp - member.hp,
+      Math.max(1, Math.floor((member.maxHp * ratioBp) / 10000)),
+    );
+    if (healAmount <= 0) {
+      return member;
+    }
+    partyChanged = true;
+    const resultingHp = member.hp + healAmount;
+    events.push({
+      type: 'heal_resolved',
+      actorUid: member.uid,
+      targetUid: member.uid,
+      amount: healAmount,
+      resultingHp,
+    });
+    return { ...member, hp: resultingHp };
+  });
+
+  const heldIds = new Set(relics.map((r) => r.id));
+  const rawPool =
+    content !== undefined && content.relics.length > 0
+      ? content.relics.map((r) => r.id)
+      : FALLBACK_SHRINE_RELIC_IDS;
+  const available: string[] = [];
+  const seenCandidates = new Set<string>();
+  for (const rawId of rawPool) {
+    const trimmed = rawId.trim();
+    if (trimmed.length > 0 && !heldIds.has(trimmed) && !seenCandidates.has(trimmed)) {
+      seenCandidates.add(trimmed);
+      available.push(trimmed);
+    }
+  }
+
+  let nextRelics = relics;
+  let nextRngState = rngState;
+  if (available.length > 0) {
+    const draw = nextUint32(rngState);
+    nextRngState = draw.state;
+    const chosenId = available[draw.value % available.length];
+    if (chosenId !== undefined) {
+      nextRelics = [
+        ...relics,
+        {
+          id: chosenId,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ];
+    }
+  }
+
+  return {
+    party: partyChanged ? { ...party, members: healedMembers } : party,
+    relics: nextRelics,
+    rngState: nextRngState,
+  };
+}
+
+function advancePartyOnDescend(party: PartyState, events: SimEvent[]): PartyState {
+  const members = party.members.map((member) => {
+    const wasUndamaged = member.hp >= member.maxHp;
+    const wasFainted = member.hp <= 0;
+    const nextMaxHp = member.maxHp + FLOOR_GROWTH_MAX_HP;
+    const nextAtk = member.atk + FLOOR_GROWTH_ATK;
+    const nextDef = member.def + FLOOR_GROWTH_DEF;
+    const nextLevel = member.level + 1;
+
+    if (wasUndamaged) {
+      return {
+        ...member,
+        level: nextLevel,
+        maxHp: nextMaxHp,
+        hp: nextMaxHp,
+        atk: nextAtk,
+        def: nextDef,
+        weakness: 0,
+      };
+    }
+
+    const baseHpAfterGrowth = wasFainted ? 0 : member.hp + FLOOR_GROWTH_MAX_HP;
+    const healBp = wasFainted ? DESCEND_REVIVE_BP : DESCEND_HEAL_LIVING_BP;
+    const healAmount = Math.min(
+      nextMaxHp - baseHpAfterGrowth,
+      Math.max(1, Math.floor((nextMaxHp * healBp) / 10000)),
+    );
+    const resultingHp = baseHpAfterGrowth + healAmount;
+    if (healAmount > 0) {
+      events.push({
+        type: 'heal_resolved',
+        actorUid: member.uid,
+        targetUid: member.uid,
+        amount: healAmount,
+        resultingHp,
+      });
+    }
+
+    return {
+      ...member,
+      level: nextLevel,
+      maxHp: nextMaxHp,
+      hp: resultingHp,
+      atk: nextAtk,
+      def: nextDef,
+      weakness: 0,
+    };
+  });
+
+  return {
+    ...party,
+    members: syncPartyRows(members, party.activeIndex),
+  };
+}
+
+function calmFledEncounter(floor: DungeonFloor, encounterId: string): DungeonFloor {
+  let changed = false;
+  const encounters = floor.encounters.map((enc) => {
+    if (enc.id === encounterId && !enc.resolved && enc.aiState === 'chasing') {
+      changed = true;
+      return { ...enc, aiState: 'idle' as const };
+    }
+    return enc;
+  });
+  return changed ? { ...floor, encounters } : floor;
 }
 
 function createInitialParty(members: readonly CreatureInstance[]): PartyState {
@@ -330,7 +506,9 @@ function cloneCodexWithStarters(
 }
 
 function recordSpeciesSeen(codex: CodexSnapshot, speciesId: string): CodexSnapshot {
-  const existing = codex.entries[speciesId];
+  const existing = Object.prototype.hasOwnProperty.call(codex.entries, speciesId)
+    ? codex.entries[speciesId]
+    : undefined;
   const updatedEntry: CodexEntry =
     existing === undefined
       ? {
@@ -586,6 +764,13 @@ function handleDescend(
   const nextFloor = state.floor + 1;
   const cursor = createRngCursor(state.rngState);
   const nextDungeon = generateDungeonFloor(cursor, buildDungeonConfig(nextFloor, content));
+  const descendEvents: SimEvent[] = [];
+  const grownParty = advancePartyOnDescend(state.party, descendEvents);
+  descendEvents.push({
+    type: 'floor_descended',
+    floor: nextFloor,
+    isBossFloor: nextDungeon.isBossFloor,
+  });
 
   return {
     ...state,
@@ -594,17 +779,12 @@ function handleDescend(
     floor: nextFloor,
     floorHostility: 0,
     dungeon: nextDungeon,
+    party: grownParty,
     stats: {
       ...state.stats,
       maxFloorReached: Math.max(state.stats.maxFloorReached, nextFloor),
     },
-    lastEvents: [
-      {
-        type: 'floor_descended',
-        floor: nextFloor,
-        isBossFloor: nextDungeon.isBossFloor,
-      },
-    ],
+    lastEvents: descendEvents,
   };
 }
 
@@ -721,17 +901,33 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             floor: state.floor,
           },
         ];
+        let shrineState = state;
+        let nextRngState = state.rngState;
         if (moveResult.shrineId !== undefined) {
           events.push({
             type: 'shrine_claimed',
             shrineId: moveResult.shrineId,
             pos: claimedFloor.playerPos,
           });
+          const blessing = applyShrineBlessing(
+            state.party,
+            state.relics,
+            state.rngState,
+            events,
+            content,
+          );
+          nextRngState = blessing.rngState;
+          shrineState = {
+            ...state,
+            floorHostility: Math.max(0, state.floorHostility - SHRINE_HOSTILITY_RELIEF),
+            party: blessing.party,
+            relics: blessing.relics,
+          };
         }
         return advanceEncountersAndMaybeEngage(
-          state,
+          shrineState,
           claimedFloor,
-          state.rngState,
+          nextRngState,
           nextTick,
           state.stats.stepsTaken + 1,
           events,
@@ -851,6 +1047,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         tick: nextTick,
         phase: 'explore',
         floorHostility: state.floorHostility + FLEE_HOSTILITY_DELTA,
+        dungeon: calmFledEncounter(state.dungeon, state.battle.encounterId),
         battle: null,
         stats: {
           ...state.stats,
@@ -868,10 +1065,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
     }
 
     case 'attempt_pact': {
-      if (state.phase !== 'battle' || state.battle === null) {
-        return withIgnored(state, nextTick, input, 'not_in_battle_phase');
-      }
-      return withIgnored(state, nextTick, input, 'pact_module_pending');
+      return handleAttemptPact(state, input, nextTick, content);
     }
 
     case 'choose_reward': {

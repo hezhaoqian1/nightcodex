@@ -101,9 +101,13 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 - `DungeonRelicMod`:
   `{ visionRadiusDelta?: number, extraShrines?: number, revealStairsOnEnter?: boolean, floorHostilityDelta?: number }`
 
-### Pact (结契) Transparency Formula (Integer Basis Points)
+### Pact (结契) Transparency Formula, Weakness Stacking & Enrage (Integer Basis Points)
 `PactFactors` exposes every component of pact odds as integer basis points (`0..10000`, clamped to `500..9500`):
-- `weakness`: current weakness stacks on target
+- `weakness`: current weakness stacks on target (`0..5`). Weakness accumulates on surviving enemy targets via:
+  - WuXing `'advantage'` hit (`+1` stack),
+  - breaking a positive enemy shield (`+2` stacks),
+  - fallback `skillIndex: 1` (`'probe_weakness'`, power `65`, `+1` stack) or any `ContentPack` skill with `weaknessStacks > 0` / `effect: 'apply_weakness'`.
+  - Emits `weakness_applied` (`{ targetUid, stacks, totalWeakness }`) whenever stacks increase.
 - `sameClanCount`: count of living party beasts sharing the target's `clan`
 - `hostility`: effective hostility (`floorHostility + target.hostility`)
 - `breakdown`: `{ baseBp, weaknessBp, sameClanBp, hostilityPenaltyBp }`
@@ -111,6 +115,17 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 - `chanceBp`: `clampInt(baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp, 500, 9500)`
 - `bondCondition: PactConditionDef | null` (`'none' | 'shield_broken' | 'min_weakness' | 'clear_adds' | 'advantage_hits' | 'hp_below_pct'`, optional `value`). Unit lock: for `kind: 'hp_below_pct'`, `value` is an integer `0..100` percent (default `50`, satisfied when `hp * 100 < maxHp * value`).
 - `conditionMet: boolean`
+- **Deterministic Pact Attempt (`'attempt_pact'`)**:
+  - Rejects without consuming turn or RNG when `!conditionMet` (`action_ignored: 'pact_condition_not_met'`) or `pactAttempts >= maxPactAttempts` (`'pact_attempts_exhausted'`).
+  - Draws `rollBp = nextUint32 % 10000` (`succeeded = rollBp < chanceBp`), emits `pact_attempted` and `pact_resolved`.
+  - **On success**: records target in `codex` (and `stats.newlyPactedSpeciesIds` if first capture), recruits an un-enraged copy into `'back'` row if `party.members.length < 3`, marks target defeated, and exits to `'explore'` (unlocking boss stairs & applying `15%` living post-battle breather recovery) once no enemies remain.
+  - **On failure (Enrage)**: increments `battle.enemyEnrageStacks`, boosts target `atk` `+25%` (min `+2`), `def` `+15%` (min `+1`), `hostility + 15`, `floorHostility + 5`, emits `pact_resolved` (`succeeded: false, enraged: true`), and immediately executes the enraged enemy counter-attack turn (`battle.turn + 1`).
+
+### End-to-End Run Progression (Shrine, Battle Recovery, Floor Descent & Victory)
+- **Post-Battle Breather**: Winning/pacting a battle recovers `15%` `maxHp` (min `1`) for living wounded party members (emitting `heal_resolved` before `phase_changed`), resolves the dungeon encounter, and auto-unlocks boss-floor stairs when all floor bosses are resolved.
+- **Shrine Claim (`shrine_claimed`)**: Heals living wounded beasts `+40%` `maxHp`, revives fainted beasts to `30%` `maxHp` (emitting `heal_resolved`), reduces `floorHostility` by `10` (min `0`), and deterministically awards an unheld `RelicInstance`.
+- **Floor Descent (`descend` / `interact` on unlocked stairs)**: Advances `floor + 1`, resets `floorHostility` to `0`, scales party members (`level + 1`, `maxHp + 4`, `atk + 2`, `def + 1`), heals wounded (`+35%` new `maxHp`) and revives fainted (`30%` new `maxHp`), and generates the next floor (boss every 3rd floor). Descending from `floor >= maxFloors` transitions cleanly to `phase: 'victory'`.
+- **Restart (`restart`)**: Resets party to fresh Level 1 baseline stats and Floor 1 while preserving `codex`.
 
 ---
 

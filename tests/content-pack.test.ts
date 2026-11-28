@@ -1022,10 +1022,18 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     }
     expect(kilnConditionMet).toBe(true);
 
-    // Explicitly track current M0-C engine boundary for attempt_pact (pending M1 pact resolution)
+    // Verify live M1 attempt_pact executes deterministically on ember_kiln once hp_below_pct condition is met
     const pactAttempt = step(kilnBattle, { type: 'attempt_pact' }, kilnPack);
-    expect(pactAttempt.lastEvents).toEqual([
-      { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_module_pending' },
-    ]);
+    expect(pactAttempt.stats.pactsAttempted).toBe(1);
+    expect(
+      pactAttempt.lastEvents.some(
+        (ev) => ev.type === 'pact_attempted' && ev.speciesId === 'ember_kiln',
+      ),
+    ).toBe(true);
+    expect(
+      pactAttempt.lastEvents.some(
+        (ev) => ev.type === 'pact_resolved' && ev.speciesId === 'ember_kiln',
+      ),
+    ).toBe(true);
   });
 });
