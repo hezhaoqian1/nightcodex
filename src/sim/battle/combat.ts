@@ -1,8 +1,11 @@
 import { markEncounterResolved } from '../dungeon';
+import { createRngCursor } from '../rng';
 import type {
   BattleRow,
   BattleState,
   Clan,
+  CodexEntry,
+  CodexSnapshot,
   ContentPack,
   CreatureInstance,
   Element,
@@ -12,6 +15,7 @@ import type {
   PactConditionDef,
   PactFactors,
   PartyState,
+  RngState,
   RunState,
   SimEvent,
   WuXingRelation,
@@ -20,9 +24,12 @@ import { resolveWuXingRelation, rowDamageWeightBp, wuxingMultiplierBp } from './
 
 export const DEFAULT_MAX_CHARGE = 4;
 export const DEFAULT_MAX_PACT_ATTEMPTS = 3;
+export const MAX_WEAKNESS_STACKS = 5;
 
 const DEFAULT_SKILL_ID = 'basic_strike';
+const PROBE_WEAKNESS_SKILL_ID = 'probe_weakness';
 const DEFAULT_SKILL_POWER = 100;
+const PROBE_WEAKNESS_POWER = 65;
 const DEFAULT_BASE_PACT_BP = 2500;
 const WEAKNESS_PACT_BP = 800;
 const SAME_CLAN_PACT_BP = 800;
@@ -30,6 +37,11 @@ const HOSTILITY_PENALTY_BP = 50;
 const MIN_PACT_BP = 500;
 const MAX_PACT_BP = 9500;
 const COMBINED_BP_SCALE = 100000000;
+const POST_BATTLE_HEAL_BP = 1500;
+const PACT_FAIL_ENEMY_HOSTILITY_DELTA = 15;
+const PACT_FAIL_FLOOR_HOSTILITY_DELTA = 5;
+const PACT_FAIL_ATK_MULT_BP = 12500;
+const PACT_FAIL_DEF_MULT_BP = 11500;
 
 const ELEMENTS: readonly Element[] = ['metal', 'wood', 'water', 'fire', 'earth'];
 const CLANS: readonly Clan[] = ['corrode', 'seal', 'echo', 'ember'];
@@ -72,6 +84,7 @@ interface AttackSpec {
   readonly skillId: string;
   readonly element: Element;
   readonly power: number;
+  readonly weaknessStacks: number;
 }
 
 interface DamageApplication {
@@ -173,10 +186,23 @@ function resolveAttackSpecById(
     skillDef !== undefined && Number.isFinite(skillDef.power) && skillDef.power > 0
       ? Math.floor(skillDef.power)
       : DEFAULT_SKILL_POWER;
+  let weaknessStacks = 0;
+  if (skillDef !== undefined) {
+    if (
+      skillDef.weaknessStacks !== undefined &&
+      Number.isFinite(skillDef.weaknessStacks) &&
+      skillDef.weaknessStacks > 0
+    ) {
+      weaknessStacks = Math.floor(skillDef.weaknessStacks);
+    } else if (skillDef.effect === 'apply_weakness') {
+      weaknessStacks = 1;
+    }
+  }
   return {
     skillId,
     element: skillDef?.element ?? actor.element,
     power,
+    weaknessStacks,
   };
 }
 
@@ -189,9 +215,23 @@ function resolveSkillSpec(
     return null;
   }
   if (actor.skillIds.length === 0) {
-    return skillIndex === 0
-      ? { skillId: DEFAULT_SKILL_ID, element: actor.element, power: DEFAULT_SKILL_POWER }
-      : null;
+    if (skillIndex === 0) {
+      return {
+        skillId: DEFAULT_SKILL_ID,
+        element: actor.element,
+        power: DEFAULT_SKILL_POWER,
+        weaknessStacks: 0,
+      };
+    }
+    if (skillIndex === 1) {
+      return {
+        skillId: PROBE_WEAKNESS_SKILL_ID,
+        element: actor.element,
+        power: PROBE_WEAKNESS_POWER,
+        weaknessStacks: 1,
+      };
+    }
+    return null;
   }
   if (skillIndex >= actor.skillIds.length) {
     return null;
@@ -201,6 +241,158 @@ function resolveSkillSpec(
 
 function resolveEnemyAttackSpec(enemy: CreatureInstance, content?: ContentPack): AttackSpec {
   return resolveAttackSpecById(enemy, enemy.skillIds[0] ?? DEFAULT_SKILL_ID, content);
+}
+
+function applyPostBattleRecovery(party: PartyState, events: SimEvent[]): PartyState {
+  let changed = false;
+  const members = party.members.map((member) => {
+    if (member.hp <= 0 || member.hp >= member.maxHp) {
+      return member;
+    }
+    const healAmount = Math.min(
+      member.maxHp - member.hp,
+      Math.max(1, Math.floor((member.maxHp * POST_BATTLE_HEAL_BP) / 10000)),
+    );
+    if (healAmount <= 0) {
+      return member;
+    }
+    changed = true;
+    const resultingHp = member.hp + healAmount;
+    events.push({
+      type: 'heal_resolved',
+      actorUid: member.uid,
+      targetUid: member.uid,
+      amount: healAmount,
+      resultingHp,
+    });
+    return {
+      ...member,
+      hp: resultingHp,
+    };
+  });
+  return changed ? { ...party, members } : party;
+}
+
+function recordSpeciesPacted(
+  codex: CodexSnapshot,
+  speciesId: string,
+): { readonly codex: CodexSnapshot; readonly isNewlyPacted: boolean } {
+  const existing = Object.prototype.hasOwnProperty.call(codex.entries, speciesId)
+    ? codex.entries[speciesId]
+    : undefined;
+  const isNewlyPacted = existing === undefined || existing.pactedCount === 0;
+  const updatedEntry: CodexEntry =
+    existing === undefined
+      ? {
+          speciesId,
+          seenCount: 1,
+          pactedCount: 1,
+          discoveredAffixes: [],
+        }
+      : {
+          speciesId: existing.speciesId,
+          seenCount: Math.max(1, existing.seenCount),
+          pactedCount: existing.pactedCount + 1,
+          discoveredAffixes: [...existing.discoveredAffixes],
+        };
+
+  const nextEntries: Record<string, CodexEntry> = {
+    ...codex.entries,
+    [speciesId]: updatedEntry,
+  };
+  let pactedSpeciesCount = 0;
+  for (const key of Object.keys(nextEntries)) {
+    const entry = nextEntries[key];
+    if (entry !== undefined && entry.pactedCount > 0) {
+      pactedSpeciesCount += 1;
+    }
+  }
+  const globalBonusBp =
+    codex.totalSpeciesCount > 0
+      ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / codex.totalSpeciesCount))
+      : 0;
+
+  return {
+    codex: {
+      entries: nextEntries,
+      pactedSpeciesCount,
+      totalSpeciesCount: codex.totalSpeciesCount,
+      globalBonusBp,
+    },
+    isNewlyPacted,
+  };
+}
+
+function createRecruitedCreature(
+  target: CreatureInstance,
+  encounter: EncounterNode | undefined,
+  floor: number,
+  uidSeed: number,
+  content?: ContentPack,
+): CreatureInstance {
+  const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
+  const speciesDef = content?.species.find((s) => s.id === target.speciesId);
+
+  let maxHp: number;
+  let atk: number;
+  let def: number;
+  let spd: number;
+  let level: number;
+  let skillIds: readonly string[];
+
+  if (speciesDef !== undefined) {
+    maxHp = Math.max(1, Math.floor(speciesDef.baseStats.maxHp));
+    atk = Math.max(1, Math.floor(speciesDef.baseStats.atk));
+    def = Math.max(0, Math.floor(speciesDef.baseStats.def));
+    spd = Math.max(1, Math.floor(speciesDef.baseStats.spd));
+    level = 1;
+    skillIds = [...speciesDef.skillIds];
+  } else {
+    // Recompute clean un-enraged base stats matching floor tier so failed pacts cannot inflate recruited stats.
+    const tier = encounter?.tier ?? 'common';
+    level = Math.max(1, floor);
+    if (tier === 'boss') {
+      maxHp = 72 + floor * 12;
+      atk = 13 + floor * 3;
+      def = 8 + floor * 2;
+      spd = 9 + floor;
+    } else if (tier === 'elite') {
+      maxHp = 44 + floor * 8;
+      atk = 10 + floor * 2;
+      def = 6 + floor;
+      spd = 8 + floor;
+    } else {
+      maxHp = 28 + floor * 6;
+      atk = 7 + floor * 2;
+      def = 4 + floor;
+      spd = 7 + floor;
+    }
+    skillIds = [];
+  }
+
+  const startHp = Math.max(1, Math.min(maxHp, Math.max(Math.floor(maxHp / 2), target.hp)));
+
+  return {
+    uid: `beast_${suffix}`,
+    speciesId: target.speciesId,
+    element: target.element,
+    clan: target.clan,
+    row: 'back',
+    level,
+    hp: startHp,
+    maxHp,
+    shield: 0,
+    atk,
+    def,
+    spd,
+    charge: 1,
+    maxCharge: DEFAULT_MAX_CHARGE,
+    weakness: 0,
+    hostility: 0,
+    skillIds,
+    affixes: [...target.affixes],
+    statuses: [],
+  };
 }
 
 export function createEnemyCreature(
@@ -450,6 +642,17 @@ export function createInitialBattleState(
   };
 }
 
+interface CounterTurnOverrides {
+  readonly rngState?: RngState;
+  readonly floorHostility?: number;
+  readonly enemyEnrageStacks?: number;
+  readonly pactAttempts?: number;
+  readonly codex?: CodexSnapshot;
+  readonly pactsAttempted?: number;
+  readonly pactsSucceeded?: number;
+  readonly newlyPactedSpeciesIds?: readonly string[];
+}
+
 function runEnemyCounterAttackTurn(
   state: RunState,
   battle: BattleState,
@@ -460,12 +663,22 @@ function runEnemyCounterAttackTurn(
   damageDealt: number,
   events: SimEvent[],
   content?: ContentPack,
+  overrides?: CounterTurnOverrides,
 ): RunState {
   let partyMembers: readonly CreatureInstance[] = initialParty.members;
   let activeIndex = initialParty.activeIndex;
   let damageTaken = state.stats.damageTaken;
   let creaturesLost = state.stats.creaturesLost;
   const targetRow = resolveEnemyTargetRow(battle.turn);
+  const rngState = overrides?.rngState ?? state.rngState;
+  const floorHostility = overrides?.floorHostility ?? state.floorHostility;
+  const enemyEnrageStacks = overrides?.enemyEnrageStacks ?? battle.enemyEnrageStacks;
+  const pactAttempts = overrides?.pactAttempts ?? battle.pactAttempts;
+  const codex = overrides?.codex ?? state.codex;
+  const pactsAttempted = overrides?.pactsAttempted ?? state.stats.pactsAttempted;
+  const pactsSucceeded = overrides?.pactsSucceeded ?? state.stats.pactsSucceeded;
+  const newlyPactedSpeciesIds =
+    overrides?.newlyPactedSpeciesIds ?? state.stats.newlyPactedSpeciesIds;
 
   for (const enemy of enemies) {
     if (enemy.hp <= 0) {
@@ -543,15 +756,21 @@ function runEnemyCounterAttackTurn(
         return {
           ...state,
           tick: nextTick,
+          rngState,
           phase: 'gameover',
+          floorHostility,
           party: {
             ...initialParty,
             members: partyMembers,
             activeIndex,
           },
+          codex,
           battle: null,
           stats: {
             ...state.stats,
+            pactsAttempted,
+            pactsSucceeded,
+            newlyPactedSpeciesIds,
             damageDealt,
             damageTaken,
             creaturesLost,
@@ -584,12 +803,14 @@ function runEnemyCounterAttackTurn(
     turn: nextTurn,
     enemies,
     enemyIntents: buildEnemyIntents(enemies, activePlayer, nextTurn, content),
+    enemyEnrageStacks,
     enemyShieldBroken,
+    pactAttempts,
     pactTargetUid: primaryEnemy?.uid ?? null,
     pactFactors: computePactFactors(
       primaryEnemy,
       nextParty,
-      state.floorHostility,
+      floorHostility,
       battle.isBoss,
       enemyShieldBroken,
       livingEnemies.length,
@@ -601,10 +822,16 @@ function runEnemyCounterAttackTurn(
   return {
     ...state,
     tick: nextTick,
+    rngState,
+    floorHostility,
     party: nextParty,
+    codex,
     battle: nextBattle,
     stats: {
       ...state.stats,
+      pactsAttempted,
+      pactsSucceeded,
+      newlyPactedSpeciesIds,
       damageDealt,
       damageTaken,
       creaturesLost,
@@ -669,9 +896,7 @@ export function handleUseSkill(
     target.row,
   );
   const dmg = applyDamageToUnit(target, calc.totalDamage);
-  const nextEnemies = battle.enemies.map((enemy, idx) =>
-    idx === targetIdx ? dmg.updatedTarget : enemy,
-  );
+  let updatedEnemy = dmg.updatedTarget;
   const damageDealt = state.stats.damageDealt + dmg.hpDamage;
   const events: SimEvent[] = [
     {
@@ -691,19 +916,51 @@ export function handleUseSkill(
     enemyShieldBroken = true;
     events.push({ type: 'shield_broken', targetUid: target.uid });
   }
+
+  // Stack weakness cleanly on surviving enemies via probe skill (+1), WuXing advantage (+1), and shield break (+2).
+  if (!dmg.fainted && updatedEnemy.hp > 0) {
+    const rawWeaknessGain =
+      skillSpec.weaknessStacks +
+      (calc.relation === 'advantage' ? 1 : 0) +
+      (dmg.shieldBroken ? 2 : 0);
+    const addedWeakness = Math.min(
+      Math.max(0, MAX_WEAKNESS_STACKS - updatedEnemy.weakness),
+      rawWeaknessGain,
+    );
+    if (addedWeakness > 0) {
+      const totalWeakness = updatedEnemy.weakness + addedWeakness;
+      updatedEnemy = {
+        ...updatedEnemy,
+        weakness: totalWeakness,
+      };
+      events.push({
+        type: 'weakness_applied',
+        targetUid: target.uid,
+        stacks: addedWeakness,
+        totalWeakness,
+      });
+    }
+  }
+
   if (dmg.fainted) {
     events.push({ type: 'unit_fainted', uid: target.uid, side: 'enemy' });
   }
 
+  const nextEnemies = battle.enemies.map((enemy, idx) =>
+    idx === targetIdx ? updatedEnemy : enemy,
+  );
+
   const hasLivingEnemy = nextEnemies.some((enemy) => enemy.hp > 0);
   if (!hasLivingEnemy) {
     const resolvedDungeon = markEncounterResolved(state.dungeon, battle.encounterId);
+    const recoveredParty = applyPostBattleRecovery(state.party, events);
     events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
     return {
       ...state,
       tick: nextTick,
       phase: 'explore',
       dungeon: resolvedDungeon,
+      party: recoveredParty,
       battle: null,
       stats: {
         ...state.stats,
@@ -724,6 +981,204 @@ export function handleUseSkill(
     damageDealt,
     events,
     content,
+  );
+}
+
+export function handleAttemptPact(
+  state: RunState,
+  input: Extract<Input, { readonly type: 'attempt_pact' }>,
+  nextTick: number,
+  content?: ContentPack,
+): RunState {
+  if (state.phase !== 'battle' || state.battle === null) {
+    return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
+  }
+
+  const battle = state.battle;
+  if (battle.pactAttempts >= battle.maxPactAttempts) {
+    return ignoreAction(state, nextTick, input, 'pact_attempts_exhausted');
+  }
+
+  let targetIdx: number;
+  if (input.targetIndex === undefined) {
+    targetIdx = battle.enemies.findIndex((enemy) => enemy.hp > 0);
+    if (targetIdx === -1) {
+      return ignoreAction(state, nextTick, input, 'no_living_enemy');
+    }
+  } else {
+    if (
+      !Number.isInteger(input.targetIndex) ||
+      input.targetIndex < 0 ||
+      input.targetIndex >= battle.enemies.length
+    ) {
+      return ignoreAction(state, nextTick, input, 'target_index_out_of_bounds');
+    }
+    const chosen = battle.enemies[input.targetIndex];
+    if (chosen === undefined || chosen.hp <= 0) {
+      return ignoreAction(state, nextTick, input, 'target_fainted');
+    }
+    targetIdx = input.targetIndex;
+  }
+
+  const target = battle.enemies[targetIdx];
+  if (target === undefined || target.hp <= 0) {
+    return ignoreAction(state, nextTick, input, 'no_living_enemy');
+  }
+
+  const livingCount = battle.enemies.filter((enemy) => enemy.hp > 0).length;
+  const factors = computePactFactors(
+    target,
+    state.party,
+    state.floorHostility,
+    battle.isBoss,
+    battle.enemyShieldBroken,
+    livingCount,
+    content,
+  );
+  if (!factors.conditionMet) {
+    return ignoreAction(state, nextTick, input, 'pact_condition_not_met');
+  }
+
+  const cursor = createRngCursor(state.rngState);
+  const rollBp = cursor.nextUint32() % 10000;
+  const succeeded = rollBp < factors.chanceBp;
+  const nextPactAttempts = battle.pactAttempts + 1;
+  const nextStatsPactsAttempted = state.stats.pactsAttempted + 1;
+
+  const events: SimEvent[] = [
+    {
+      type: 'pact_attempted',
+      speciesId: target.speciesId,
+      targetUid: target.uid,
+      chanceBp: factors.chanceBp,
+    },
+  ];
+
+  if (succeeded) {
+    events.push({
+      type: 'pact_resolved',
+      speciesId: target.speciesId,
+      succeeded: true,
+      chanceBp: factors.chanceBp,
+      enraged: false,
+    });
+
+    const codexUpdate = recordSpeciesPacted(state.codex, target.speciesId);
+    const newlyPactedSpeciesIds =
+      codexUpdate.isNewlyPacted && !state.stats.newlyPactedSpeciesIds.includes(target.speciesId)
+        ? [...state.stats.newlyPactedSpeciesIds, target.speciesId]
+        : state.stats.newlyPactedSpeciesIds;
+    const nextStatsPactsSucceeded = state.stats.pactsSucceeded + 1;
+
+    let nextParty = state.party;
+    if (state.party.members.length < state.party.maxSize) {
+      const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
+      const recruited = createRecruitedCreature(
+        target,
+        encounterNode,
+        state.floor,
+        cursor.nextUint32(),
+        content,
+      );
+      nextParty = {
+        ...state.party,
+        members: syncPartyRows([...state.party.members, recruited], state.party.activeIndex),
+      };
+    }
+
+    const nextEnemies = battle.enemies.map((enemy, idx) =>
+      idx === targetIdx ? { ...enemy, hp: 0, shield: 0 } : enemy,
+    );
+    const hasLivingEnemy = nextEnemies.some((enemy) => enemy.hp > 0);
+    if (!hasLivingEnemy) {
+      const resolvedDungeon = markEncounterResolved(state.dungeon, battle.encounterId);
+      const recoveredParty = applyPostBattleRecovery(nextParty, events);
+      events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
+      return {
+        ...state,
+        tick: nextTick,
+        rngState: cursor.getState(),
+        phase: 'explore',
+        dungeon: resolvedDungeon,
+        party: recoveredParty,
+        codex: codexUpdate.codex,
+        battle: null,
+        stats: {
+          ...state.stats,
+          battlesWon: state.stats.battlesWon + 1,
+          pactsAttempted: nextStatsPactsAttempted,
+          pactsSucceeded: nextStatsPactsSucceeded,
+          newlyPactedSpeciesIds,
+        },
+        lastEvents: events,
+      };
+    }
+
+    return runEnemyCounterAttackTurn(
+      state,
+      battle,
+      nextEnemies,
+      battle.enemyShieldBroken,
+      nextParty,
+      nextTick,
+      state.stats.damageDealt,
+      events,
+      content,
+      {
+        rngState: cursor.getState(),
+        pactAttempts: nextPactAttempts,
+        codex: codexUpdate.codex,
+        pactsAttempted: nextStatsPactsAttempted,
+        pactsSucceeded: nextStatsPactsSucceeded,
+        newlyPactedSpeciesIds,
+      },
+    );
+  }
+
+  // Failed pact enrages the target: ATK +25% (min +2), DEF +15% (min +1), hostility +15, floorHostility +5.
+  const enragedAtk = Math.max(
+    target.atk + 2,
+    Math.floor((target.atk * PACT_FAIL_ATK_MULT_BP) / 10000),
+  );
+  const enragedDef = Math.max(
+    target.def + 1,
+    Math.floor((target.def * PACT_FAIL_DEF_MULT_BP) / 10000),
+  );
+  const enragedTarget: CreatureInstance = {
+    ...target,
+    atk: enragedAtk,
+    def: enragedDef,
+    hostility: target.hostility + PACT_FAIL_ENEMY_HOSTILITY_DELTA,
+  };
+  const enragedEnemies = battle.enemies.map((enemy, idx) =>
+    idx === targetIdx ? enragedTarget : enemy,
+  );
+
+  events.push({
+    type: 'pact_resolved',
+    speciesId: target.speciesId,
+    succeeded: false,
+    chanceBp: factors.chanceBp,
+    enraged: true,
+  });
+
+  return runEnemyCounterAttackTurn(
+    state,
+    battle,
+    enragedEnemies,
+    battle.enemyShieldBroken,
+    state.party,
+    nextTick,
+    state.stats.damageDealt,
+    events,
+    content,
+    {
+      rngState: cursor.getState(),
+      floorHostility: state.floorHostility + PACT_FAIL_FLOOR_HOSTILITY_DELTA,
+      enemyEnrageStacks: battle.enemyEnrageStacks + 1,
+      pactAttempts: nextPactAttempts,
+      pactsAttempted: nextStatsPactsAttempted,
+    },
   );
 }
 

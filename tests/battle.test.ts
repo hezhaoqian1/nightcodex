@@ -391,12 +391,7 @@ describe('in-battle switch turn consumption & validation', () => {
       { type: 'action_ignored', inputType: 'switch_active', reason: 'member_fainted' },
     ]);
 
-    // Pact stays deferred with pact_module_pending; invalid skillIndex is ignored cleanly.
-    const pactPending = step(afterSwitch, { type: 'attempt_pact' });
-    expect(pactPending.lastEvents).toEqual([
-      { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_module_pending' },
-    ]);
-
+    // Invalid skillIndex >= 2 is ignored cleanly without consuming turn (fallback has skill 0 strike & skill 1 probe_weakness).
     const badSkill = step(afterSwitch, { type: 'use_skill', skillIndex: 2 });
     expect(badSkill.battle?.turn).toBe(2);
     expect(badSkill.lastEvents).toEqual([
@@ -513,21 +508,22 @@ describe('attack, shield break, faint, victory, and Floor 3 boss stairs unlock',
     const expectedEnemyDmg = battleState.battle?.enemyIntents[0]?.estimatedDamage ?? -1;
     const playerHpBefore = battleState.party.members[0]?.hp ?? 0;
 
-    // Turn 1: fire (atk 24) vs metal (def 8, shield 20) -> raw 20, 1.35x => 27 total dmg:
-    // 20 blocked by shield -> shield breaks -> 7 HP damage!
+    // Turn 1: iron_striker descended 2 floors (F1->F2->F3, atk 24 -> 28) vs metal (def 8, shield 20)
+    // raw = 28 - 4 = 24, 1.35x => 32 total dmg: 20 blocked by shield -> shield breaks -> 12 HP damage (65 -> 53)!
     battleState = step(deepFreeze(battleState), { type: 'use_skill', skillIndex: 0 }, content);
     expect(battleState.phase).toBe('battle');
     expect(battleState.battle?.enemyShieldBroken).toBe(true);
     expect(battleState.battle?.enemies[0]?.shield).toBe(0);
-    expect(battleState.battle?.enemies[0]?.hp).toBe(58);
+    expect(battleState.battle?.enemies[0]?.hp).toBe(53);
+    expect(battleState.battle?.enemies[0]?.weakness).toBe(3);
     expect(battleState.battle?.pactFactors.conditionMet).toBe(true);
-    expect(battleState.stats.damageDealt).toBe(7);
+    expect(battleState.stats.damageDealt).toBe(12);
 
     const playerHit = battleState.lastEvents[0];
     expect(playerHit).toMatchObject({
       type: 'attack_resolved',
       skillId: 'flame_cleave',
-      damage: 7,
+      damage: 12,
       blockedByShield: 20,
       relation: 'advantage',
       isCrit: false,
@@ -535,6 +531,12 @@ describe('attack, shield break, faint, victory, and Floor 3 boss stairs unlock',
     expect(battleState.lastEvents[1]).toEqual({
       type: 'shield_broken',
       targetUid: battleState.battle?.enemies[0]?.uid,
+    });
+    expect(battleState.lastEvents[2]).toEqual({
+      type: 'weakness_applied',
+      targetUid: battleState.battle?.enemies[0]?.uid,
+      stacks: 3,
+      totalWeakness: 3,
     });
     expect(playerHpBefore - (battleState.party.members[0]?.hp ?? 0)).toBe(expectedEnemyDmg);
 
@@ -1376,5 +1378,778 @@ describe('telegraphed back-row sweep intent (targetRow: front vs all) & canonica
       clan: 'seal',
     });
     expect(resolveFallbackSpeciesProfile('toString')).toBeUndefined();
+  });
+});
+
+describe('weakness stacking, deterministic pact attempt, failure enrage, and capture progression', () => {
+  it('stacks weakness via probe_weakness (skillIndex 1), WuXing advantage (+1), and shield break (+2) up to cap 5, visibly lifting pact chanceBp', () => {
+    const content: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('water_tamer', 'water', 'echo', {
+          baseStats: { maxHp: 180, atk: 14, def: 10, spd: 10 },
+          skillIds: [],
+        }),
+        makeSpecies('fire_target', 'fire', 'ember', {
+          baseStats: { maxHp: 220, atk: 8, def: 6, spd: 7 },
+          startingShield: 10,
+          basePactBp: 2500,
+          baseHostility: 10,
+        }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'fire_target', weight: 5, tier: 'common' },
+      ],
+    };
+
+    const run = createRun(4242, { starterParty: [{ speciesId: 'water_tamer' }], content });
+    const { state: battled } = walkIntoEncounter(run, content);
+    expect(battled.phase).toBe('battle');
+    expect(battled.battle?.enemies[0]?.weakness).toBe(0);
+    // base 2500 + weakness 0 + sameClan 0 - hostility(10)*50 = 2000 bp (20%)
+    expect(battled.battle?.pactFactors.chanceBp).toBe(2000);
+
+    // Turn 1: probe_weakness (skillIndex 1, power 65, +1 weakness) + water>fire advantage (+1) + shield break (+2) = +4 weakness!
+    // raw = floor(14 * 65 / 100) - floor(6 / 2) = 9 - 3 = 6; adv 1.35x -> 8 (not breaking shield 10 yet!)
+    // So Turn 1 deals 8 shield dmg (2 shield left) and adds +2 weakness (probe +1, advantage +1)!
+    const afterProbe1 = step(deepFreeze(battled), { type: 'use_skill', skillIndex: 1 }, content);
+    expect(afterProbe1.battle?.enemies[0]?.shield).toBe(2);
+    expect(afterProbe1.battle?.enemies[0]?.weakness).toBe(2);
+    expect(afterProbe1.battle?.pactFactors.breakdown.weaknessBp).toBe(1600);
+    expect(afterProbe1.battle?.pactFactors.chanceBp).toBe(3600);
+    expect(
+      afterProbe1.lastEvents.some(
+        (ev) => ev.type === 'weakness_applied' && ev.stacks === 2 && ev.totalWeakness === 2,
+      ),
+    ).toBe(true);
+
+    // Turn 2: probe_weakness breaks remaining 2 shield -> +1 probe +1 adv +2 shield break = +4 raw, capped at MAX_WEAKNESS_STACKS (5) => +3 added!
+    const afterProbe2 = step(
+      deepFreeze(afterProbe1),
+      { type: 'use_skill', skillIndex: 1 },
+      content,
+    );
+    expect(afterProbe2.battle?.enemyShieldBroken).toBe(true);
+    expect(afterProbe2.battle?.enemies[0]?.weakness).toBe(5);
+    expect(afterProbe2.battle?.pactFactors.breakdown.weaknessBp).toBe(4000);
+    expect(afterProbe2.battle?.pactFactors.chanceBp).toBe(6000);
+    expect(
+      afterProbe2.lastEvents.some(
+        (ev) => ev.type === 'weakness_applied' && ev.stacks === 3 && ev.totalWeakness === 5,
+      ),
+    ).toBe(true);
+
+    // Turn 3: weakness is capped at 5 (no extra weakness_applied emitted)
+    const afterProbe3 = step(
+      deepFreeze(afterProbe2),
+      { type: 'use_skill', skillIndex: 1 },
+      content,
+    );
+    expect(afterProbe3.battle?.enemies[0]?.weakness).toBe(5);
+    expect(afterProbe3.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(false);
+  });
+
+  it('enforces bondCondition gate without wasting turns, enrages on pact failure (ATK/DEF/hostility spike + higher counter-attack), and exhausts attempts cleanly', () => {
+    const content: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('durable_hero', 'earth', 'seal', {
+          baseStats: { maxHp: 300, atk: 10, def: 10, spd: 8 },
+          skillIds: [],
+        }),
+        makeSpecies('proud_foe', 'metal', 'corrode', {
+          baseStats: { maxHp: 200, atk: 12, def: 8, spd: 8 },
+          startingShield: 15,
+          basePactBp: 500, // floor to 500 bp (5%) so attempts deterministically fail across tested seeds
+          baseHostility: 40,
+          bondCondition: { kind: 'shield_broken' },
+        }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'proud_foe', weight: 5, tier: 'common' },
+      ],
+    };
+
+    const run = createRun(7070, { starterParty: [{ speciesId: 'durable_hero' }], content });
+    const { state: battled } = walkIntoEncounter(run, content);
+    expect(battled.phase).toBe('battle');
+    expect(battled.battle?.pactFactors.conditionMet).toBe(false);
+
+    // Attempt pact before breaking shield -> rejected without consuming turn, attempt, or RNG!
+    const blockedPact = step(deepFreeze(battled), { type: 'attempt_pact' }, content);
+    expect(blockedPact.battle?.turn).toBe(1);
+    expect(blockedPact.battle?.pactAttempts).toBe(0);
+    expect(blockedPact.rngState).toEqual(battled.rngState);
+    expect(blockedPact.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_not_met' },
+    ]);
+
+    // Select a deterministic seed whose pact roll fails cleanly (500 bp = 5% chance), then capture baselines from that exact state.
+    let readyState = battled;
+    for (let i = 0; i < 6 && !readyState.battle?.pactFactors.conditionMet; i += 1) {
+      readyState = step(deepFreeze(readyState), { type: 'use_skill', skillIndex: 0 }, content);
+    }
+    expect(readyState.battle?.pactFactors.conditionMet).toBe(true);
+
+    let failedState = step(deepFreeze(readyState), { type: 'attempt_pact' }, content);
+    if (failedState.phase !== 'battle') {
+      const altRun = createRun(7071, { starterParty: [{ speciesId: 'durable_hero' }], content });
+      let altBattle = walkIntoEncounter(altRun, content).state;
+      for (let i = 0; i < 6 && !altBattle.battle?.pactFactors.conditionMet; i += 1) {
+        altBattle = step(deepFreeze(altBattle), { type: 'use_skill', skillIndex: 0 }, content);
+      }
+      readyState = altBattle;
+      failedState = step(deepFreeze(readyState), { type: 'attempt_pact' }, content);
+    }
+
+    const enemyBefore = readyState.battle?.enemies[0] as CreatureInstance;
+    const baseAtk = enemyBefore.atk;
+    const baseDef = enemyBefore.def;
+    const baseHostility = enemyBefore.hostility;
+    const floorHostilityBefore = readyState.floorHostility;
+    const intentDmgBefore = readyState.battle?.enemyIntents[0]?.estimatedDamage ?? 0;
+
+    expect(failedState.phase).toBe('battle');
+    expect(failedState.battle?.enemyEnrageStacks).toBe(1);
+    expect(failedState.battle?.pactAttempts).toBe(1);
+    expect(failedState.stats.pactsAttempted).toBe(1);
+    expect(failedState.stats.pactsSucceeded).toBe(0);
+    expect(failedState.floorHostility).toBe(floorHostilityBefore + 5);
+
+    const enragedEnemy = failedState.battle?.enemies[0] as CreatureInstance;
+    expect(enragedEnemy.atk).toBeGreaterThanOrEqual(baseAtk + 2);
+    expect(enragedEnemy.def).toBeGreaterThanOrEqual(baseDef + 1);
+    expect(enragedEnemy.hostility).toBe(baseHostility + 15);
+    expect((failedState.battle?.enemyIntents[0]?.estimatedDamage ?? 0)).toBeGreaterThan(
+      intentDmgBefore,
+    );
+    expect(failedState.lastEvents.some((ev) => ev.type === 'pact_attempted')).toBe(true);
+    expect(
+      failedState.lastEvents.some(
+        (ev) => ev.type === 'pact_resolved' && ev.succeeded === false && ev.enraged === true,
+      ),
+    ).toBe(true);
+    expect(
+      failedState.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === enragedEnemy.uid,
+      ),
+    ).toBe(true);
+
+    // Exhaust remaining pact attempts -> further attempt_pact is ignored without consuming turn, attempt, or RNG.
+    const exhausted: RunState = deepFreeze({
+      ...failedState,
+      battle: {
+        ...failedState.battle!,
+        pactAttempts: failedState.battle!.maxPactAttempts,
+      },
+    });
+    const overLimit = step(exhausted, { type: 'attempt_pact' }, content);
+    expect(overLimit.battle?.turn).toBe(exhausted.battle?.turn);
+    expect(overLimit.battle?.pactAttempts).toBe(exhausted.battle?.pactAttempts);
+    expect(overLimit.rngState).toEqual(exhausted.rngState);
+    expect(overLimit.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_attempts_exhausted' },
+    ]);
+  });
+
+  it('succeeds deterministically on high pact chance, updates codex & newlyPactedSpeciesIds, recruits un-enraged beast, deduplicates re-pacts, and unlocks boss stairs on boss pact', () => {
+    const content: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('echo_lead', 'water', 'echo', {
+          baseStats: { maxHp: 160, atk: 24, def: 10, spd: 10 },
+          skillIds: [],
+        }),
+        makeSpecies('echo_friend', 'water', 'echo', {
+          baseStats: { maxHp: 90, atk: 12, def: 6, spd: 9 },
+          basePactBp: 9500, // high 95% base + sameClan 800 -> clamped 9500 bp
+          baseHostility: 0,
+        }),
+        makeSpecies('boss_pactable', 'fire', 'echo', {
+          rarity: 'boss',
+          baseStats: { maxHp: 120, atk: 12, def: 6, spd: 8 },
+          startingShield: 10,
+          basePactBp: 9500,
+          baseHostility: 0,
+          bondCondition: { kind: 'shield_broken' },
+        }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 2, speciesId: 'echo_friend', weight: 5, tier: 'common' },
+        { floorMin: 3, floorMax: 3, speciesId: 'boss_pactable', weight: 5, tier: 'boss' },
+      ],
+    };
+
+    // Start with 1 beast so pacting recruits echo_friend into slot 2!
+    const start = createRun(5150, { starterParty: [{ speciesId: 'echo_lead' }], content });
+    const { state: battled } = walkIntoEncounter(start, content);
+    expect(battled.party.members).toHaveLength(1);
+    expect(battled.battle?.pactFactors.sameClanCount).toBe(1);
+    expect(battled.battle?.pactFactors.chanceBp).toBe(9500);
+
+    // Manually pre-boost enemy ATK & enrage to verify recruited copy NEVER inherits temporary enrage stats!
+    const enragedBeforeSuccess: RunState = deepFreeze({
+      ...battled,
+      battle: {
+        ...battled.battle!,
+        enemyEnrageStacks: 2,
+        enemies: battled.battle!.enemies.map((e) => ({ ...e, atk: 99, def: 88, hp: 50 })),
+      },
+    });
+
+    const pacted = step(enragedBeforeSuccess, { type: 'attempt_pact' }, content);
+    expect(pacted.phase).toBe('explore');
+    expect(pacted.battle).toBeNull();
+    expect(pacted.stats.battlesWon).toBe(1);
+    expect(pacted.stats.pactsAttempted).toBe(1);
+    expect(pacted.stats.pactsSucceeded).toBe(1);
+    expect(pacted.stats.newlyPactedSpeciesIds).toEqual(['echo_friend']);
+    expect(pacted.codex.entries['echo_friend']?.pactedCount).toBe(1);
+    expect(pacted.codex.pactedSpeciesCount).toBe(2);
+    expect(pacted.party.members).toHaveLength(2);
+
+    const recruited = pacted.party.members[1];
+    expect(recruited?.speciesId).toBe('echo_friend');
+    expect(recruited?.row).toBe('back');
+    expect(recruited?.level).toBe(1);
+    expect(recruited?.uid).toMatch(/^beast_/);
+    // Clean base stats (not inflated 99/88 from enrage!)
+    expect(recruited?.atk).toBe(12);
+    expect(recruited?.def).toBe(6);
+    expect(recruited?.weakness).toBe(0);
+    expect(recruited?.hostility).toBe(0);
+    expect(
+      pacted.lastEvents.some(
+        (ev) => ev.type === 'pact_resolved' && ev.succeeded === true && ev.enraged === false,
+      ),
+    ).toBe(true);
+    expect(pacted.lastEvents[pacted.lastEvents.length - 1]).toEqual({
+      type: 'phase_changed',
+      from: 'battle',
+      to: 'explore',
+    });
+
+    // Re-pact another echo_friend -> pactedCount increments to 2, pactedSpeciesCount stays 2, newlyPactedSpeciesIds deduplicated!
+    const { state: secondBattle } = walkIntoEncounter(pacted, content);
+    expect(secondBattle.phase).toBe('battle');
+    const rePacted = step(deepFreeze(secondBattle), { type: 'attempt_pact' }, content);
+    expect(rePacted.phase).toBe('explore');
+    expect(rePacted.codex.entries['echo_friend']?.pactedCount).toBe(2);
+    expect(rePacted.codex.pactedSpeciesCount).toBe(2);
+    expect(rePacted.stats.newlyPactedSpeciesIds).toEqual(['echo_friend']);
+
+    // Descend to Floor 3, break Floor 3 Boss shield, pact the Boss -> unlocks Floor 3 stairs & recruits Lv.1 baseStats cleanly even on 2-arg restart!
+    let floor3 = pacted;
+    for (const _ of [2, 3]) {
+      floor3 = step(
+        deepFreeze({
+          ...floor3,
+          dungeon: { ...floor3.dungeon, playerPos: floor3.dungeon.stairsPos, stairsUnlocked: true },
+        }),
+        { type: 'descend' },
+        content,
+      );
+    }
+    expect(floor3.floor).toBe(3);
+    expect(floor3.dungeon.stairsUnlocked).toBe(false);
+    const bossNode = floor3.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved);
+    expect(bossNode).toBeDefined();
+    const bossApproachDirs: readonly { readonly dx: number; readonly dy: number; readonly dir: Direction }[] = [
+      { dx: 0, dy: 1, dir: 'up' },
+      { dx: 0, dy: -1, dir: 'down' },
+      { dx: 1, dy: 0, dir: 'left' },
+      { dx: -1, dy: 0, dir: 'right' },
+    ];
+    const bossSpot =
+      bossNode !== undefined
+        ? bossApproachDirs.find((d) => {
+            const x = bossNode.pos.x + d.dx;
+            const y = bossNode.pos.y + d.dy;
+            return (
+              x >= 0 &&
+              x < floor3.dungeon.width &&
+              y >= 0 &&
+              y < floor3.dungeon.height &&
+              floor3.dungeon.tiles[y * floor3.dungeon.width + x] !== 'wall' &&
+              !floor3.dungeon.encounters.some((e) => !e.resolved && e.pos.x === x && e.pos.y === y)
+            );
+          })
+        : undefined;
+    expect(bossSpot).toBeDefined();
+    const beforeBossFight: RunState = deepFreeze({
+      ...floor3,
+      dungeon: {
+        ...floor3.dungeon,
+        playerPos: {
+          x: (bossNode?.pos.x ?? 0) + (bossSpot?.dx ?? 0),
+          y: (bossNode?.pos.y ?? 0) + (bossSpot?.dy ?? 0),
+        },
+      },
+    });
+    const bossFight = step(beforeBossFight, { type: 'move', dir: bossSpot!.dir }, content);
+    expect(bossFight.phase).toBe('battle');
+    expect(bossFight.battle?.isBoss).toBe(true);
+    // Turn 1: water > fire breaks boss 10 shield!
+    const bossBroken = step(deepFreeze(bossFight), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(bossBroken.battle?.enemyShieldBroken).toBe(true);
+    expect(bossBroken.battle?.pactFactors.conditionMet).toBe(true);
+    // Pact the Boss!
+    const bossPacted = step(deepFreeze(bossBroken), { type: 'attempt_pact' }, content);
+    expect(bossPacted.phase).toBe('explore');
+    expect(bossPacted.dungeon.stairsUnlocked).toBe(true);
+    expect(bossPacted.codex.entries['boss_pactable']?.pactedCount).toBe(1);
+    expect(bossPacted.stats.newlyPactedSpeciesIds).toContain('boss_pactable');
+    const bossRecruit = bossPacted.party.members[2];
+    expect(bossRecruit?.speciesId).toBe('boss_pactable');
+    expect(bossRecruit?.level).toBe(1);
+    expect(bossRecruit?.maxHp).toBe(120);
+    expect(bossRecruit?.atk).toBe(12);
+    expect(bossRecruit?.def).toBe(6);
+
+    // 2-argument restart (without ContentPack) MUST preserve bossRecruit's exact Lv.1 baseStats (regression for level/floor mismatch)!
+    const restarted2Arg = step(deepFreeze(bossPacted), { type: 'restart', seed: 5155 });
+    const bossAfter2ArgRestart = restarted2Arg.party.members.find(
+      (m) => m.speciesId === 'boss_pactable',
+    );
+    expect(bossAfter2ArgRestart?.level).toBe(1);
+    expect(bossAfter2ArgRestart?.maxHp).toBe(120);
+    expect(bossAfter2ArgRestart?.atk).toBe(12);
+    expect(bossAfter2ArgRestart?.def).toBe(6);
+  });
+
+  it('covers invalid attempt_pact inputs, multi-enemy pact success & failure, shrine heal/revive/dedup, descend heal/revive, and flee aggro calm', () => {
+    const content: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('multi_hero', 'water', 'echo', {
+          baseStats: { maxHp: 120, atk: 14, def: 8, spd: 10 },
+          skillIds: [],
+        }),
+        makeSpecies('multi_ally', 'wood', 'corrode', {
+          baseStats: { maxHp: 100, atk: 12, def: 6, spd: 8 },
+          skillIds: [],
+        }),
+        makeSpecies('multi_e0', 'water', 'echo', {
+          baseStats: { maxHp: 80, atk: 10, def: 5, spd: 7 },
+          basePactBp: 9500,
+          baseHostility: 0,
+        }),
+        makeSpecies('multi_e1', 'metal', 'seal', {
+          baseStats: { maxHp: 90, atk: 12, def: 6, spd: 7 },
+          basePactBp: 500,
+          baseHostility: 40,
+        }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [
+        {
+          id: '  relic_trimmed  ',
+          name: '修剪遗物',
+          description: '去空白与去重校验。',
+          category: 'dungeon',
+          rarity: 'common',
+          synergyTags: [],
+          upsideSummary: '无',
+          downsideSummary: '无',
+          effects: [],
+        },
+        {
+          id: 'relic_trimmed',
+          name: '重复遗物',
+          description: '重复项。',
+          category: 'dungeon',
+          rarity: 'common',
+          synergyTags: [],
+          upsideSummary: '无',
+          downsideSummary: '无',
+          effects: [],
+        },
+      ],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'multi_e0', weight: 5, tier: 'common' },
+      ],
+    };
+
+    const start = createRun(6161, {
+      starterParty: [{ speciesId: 'multi_hero' }, { speciesId: 'multi_ally' }],
+      content,
+    });
+
+    // 1. attempt_pact outside battle -> not_in_battle_phase without advancing RNG
+    const outOfBattle = step(deepFreeze(start), { type: 'attempt_pact' }, content);
+    expect(outOfBattle.rngState).toEqual(start.rngState);
+    expect(outOfBattle.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'attempt_pact', reason: 'not_in_battle_phase' },
+    ]);
+
+    // 2. Multi-enemy invalid targetIndex + success on enemy 0 + failure/enrage on enemy 1
+    const { state: singleBattle } = walkIntoEncounter(start, content);
+    const e0 = singleBattle.battle!.enemies[0]!;
+    const e1: CreatureInstance = {
+      ...e0,
+      uid: 'enemy_second',
+      speciesId: 'multi_e1',
+      element: 'metal',
+      clan: 'seal',
+      hp: 90,
+      maxHp: 90,
+      atk: 12,
+      def: 6,
+      hostility: 40,
+    };
+    const multiBattle: RunState = deepFreeze({
+      ...singleBattle,
+      battle: {
+        ...singleBattle.battle!,
+        enemies: [e0, e1],
+        pactTargetUid: e0.uid,
+      },
+    });
+
+    for (const badIdx of [-1, 0.5, 2, Number.NaN]) {
+      const bad = step(multiBattle, { type: 'attempt_pact', targetIndex: badIdx }, content);
+      expect(bad.battle?.turn).toBe(multiBattle.battle?.turn);
+      expect(bad.battle?.pactAttempts).toBe(0);
+      expect(bad.rngState).toEqual(multiBattle.rngState);
+      expect(bad.lastEvents).toEqual([
+        { type: 'action_ignored', inputType: 'attempt_pact', reason: 'target_index_out_of_bounds' },
+      ]);
+    }
+
+    // Pact enemy 0 (95% chance) while enemy 1 survives -> recruits enemy 0 into slot 3, shifts pactTargetUid to e1, e1 counter-attacks!
+    const afterPactE0 = step(multiBattle, { type: 'attempt_pact', targetIndex: 0 }, content);
+    expect(afterPactE0.phase).toBe('battle');
+    expect(afterPactE0.party.members).toHaveLength(3);
+    expect(afterPactE0.party.members[2]?.speciesId).toBe('multi_e0');
+    expect(afterPactE0.party.members[2]?.row).toBe('back');
+    expect(afterPactE0.codex.entries['multi_e0']?.pactedCount).toBe(1);
+    expect(afterPactE0.battle?.enemies[0]?.hp).toBe(0);
+    expect(afterPactE0.battle?.pactTargetUid).toBe(e1.uid);
+    expect(
+      afterPactE0.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === e1.uid,
+      ),
+    ).toBe(true);
+
+    // Targeting fainted enemy 0 now returns target_fainted without consuming turn or RNG
+    const faintedTarget = step(deepFreeze(afterPactE0), { type: 'attempt_pact', targetIndex: 0 }, content);
+    expect(faintedTarget.battle?.turn).toBe(afterPactE0.battle?.turn);
+    expect(faintedTarget.rngState).toEqual(afterPactE0.rngState);
+    expect(faintedTarget.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'attempt_pact', reason: 'target_fainted' },
+    ]);
+
+    // Failing pact on enemy 1 (500 bp = 5%) enrages enemy 1 specifically
+    const failedE1 = step(deepFreeze(afterPactE0), { type: 'attempt_pact', targetIndex: 1 }, content);
+    expect(failedE1.phase).toBe('battle');
+    expect(failedE1.battle?.enemyEnrageStacks).toBe(1);
+    expect(failedE1.battle?.enemies[1]?.atk).toBeGreaterThanOrEqual(14);
+    expect(failedE1.battle?.enemies[1]?.hostility).toBe(55);
+
+    // 3. Flee calms chasing encounter back to 'idle'
+    const chasingBattle: RunState = deepFreeze({
+      ...singleBattle,
+      dungeon: {
+        ...singleBattle.dungeon,
+        encounters: singleBattle.dungeon.encounters.map((enc) =>
+          enc.id === singleBattle.battle?.encounterId ? { ...enc, aiState: 'chasing' as const } : enc,
+        ),
+      },
+    });
+    const fled = step(chasingBattle, { type: 'flee' }, content);
+    expect(fled.phase).toBe('explore');
+    expect(
+      fled.dungeon.encounters.find((enc) => enc.id === singleBattle.battle?.encounterId)?.aiState,
+    ).toBe('idle');
+
+    // 4. Shrine heals wounded (+40%), revives fainted (0 -> 30%), reduces floorHostility by 10 (clamped at 0), and trims/dedupes relic ID
+    const targetShrine = start.dungeon.shrines.find((s) => !s.claimed);
+    expect(targetShrine).toBeDefined();
+    if (targetShrine !== undefined) {
+      const shrineDirs: readonly { readonly dx: number; readonly dy: number; readonly dir: Direction }[] = [
+        { dx: 0, dy: 1, dir: 'up' },
+        { dx: 0, dy: -1, dir: 'down' },
+        { dx: 1, dy: 0, dir: 'left' },
+        { dx: -1, dy: 0, dir: 'right' },
+      ];
+      const spot = shrineDirs.find((d) => {
+        const x = targetShrine.pos.x + d.dx;
+        const y = targetShrine.pos.y + d.dy;
+        return (
+          x >= 0 &&
+          x < start.dungeon.width &&
+          y >= 0 &&
+          y < start.dungeon.height &&
+          start.dungeon.tiles[y * start.dungeon.width + x] !== 'wall' &&
+          !start.dungeon.encounters.some((e) => !e.resolved && e.pos.x === x && e.pos.y === y)
+        );
+      });
+      expect(spot).toBeDefined();
+      if (spot !== undefined) {
+        const woundedBeforeShrine: RunState = deepFreeze({
+          ...start,
+          floorHostility: 7,
+          dungeon: {
+            ...start.dungeon,
+            playerPos: { x: targetShrine.pos.x + spot.dx, y: targetShrine.pos.y + spot.dy },
+          },
+          party: {
+            ...start.party,
+            members: [
+              { ...start.party.members[0]!, hp: 40 }, // wounded (max 120 -> +48 => 88)
+              { ...start.party.members[1]!, hp: 0 }, // fainted (max 100 -> revive 30)
+            ],
+          },
+        });
+        const afterShrine = step(woundedBeforeShrine, { type: 'move', dir: spot.dir }, content);
+        expect(afterShrine.floorHostility).toBe(0);
+        expect(afterShrine.party.members[0]?.hp).toBe(88);
+        expect(afterShrine.party.members[1]?.hp).toBe(30);
+        expect(afterShrine.relics).toEqual([
+          { id: 'relic_trimmed', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ]);
+        expect(afterShrine.lastEvents.filter((ev) => ev.type === 'heal_resolved')).toHaveLength(2);
+      }
+    }
+
+    // 5. Floor descent heals wounded (+35%) & revives fainted (30%) while preserving activeIndex & rows
+    const woundedOnStairs: RunState = deepFreeze({
+      ...start,
+      dungeon: {
+        ...start.dungeon,
+        playerPos: start.dungeon.stairsPos,
+        stairsUnlocked: true,
+      },
+      party: {
+        ...start.party,
+        activeIndex: 0,
+        members: [
+          { ...start.party.members[0]!, hp: 20, row: 'front' }, // nextMaxHp 124 -> 24 + floor(124*0.35)=43 => 67
+          { ...start.party.members[1]!, hp: 0, row: 'back' }, // nextMaxHp 104 -> revive floor(104*0.30)=31
+        ],
+      },
+    });
+    const descended = step(woundedOnStairs, { type: 'descend' }, content);
+    expect(descended.floor).toBe(2);
+    expect(descended.party.activeIndex).toBe(0);
+    expect(descended.party.members[0]?.row).toBe('front');
+    expect(descended.party.members[1]?.row).toBe('back');
+    expect(descended.party.members[0]?.hp).toBe(67);
+    expect(descended.party.members[1]?.hp).toBe(31);
+    expect(descended.lastEvents.filter((ev) => ev.type === 'heal_resolved')).toHaveLength(2);
+    expect(descended.lastEvents[descended.lastEvents.length - 1]).toEqual({
+      type: 'floor_descended',
+      floor: 2,
+      isBossFloor: false,
+    });
+  });
+});
+
+describe('end-to-end full run loop (Floor 1 -> Shrine -> Battle -> Descend Growth -> Boss Unlock -> Final Victory -> Restart)', () => {
+  it('completes an entire multi-floor run with zero dead ends, shrine heal+relic, floor scaling, boss stairs unlock, codex persistence on restart, and identical deterministic replay', () => {
+    const content: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('runner_water', 'water', 'echo', {
+          baseStats: { maxHp: 70, atk: 18, def: 8, spd: 10 },
+          skillIds: [],
+        }),
+        makeSpecies('runner_wood', 'wood', 'corrode', {
+          baseStats: { maxHp: 70, atk: 18, def: 8, spd: 10 },
+          skillIds: [],
+        }),
+        makeSpecies('runner_fire', 'fire', 'ember', {
+          baseStats: { maxHp: 70, atk: 18, def: 8, spd: 10 },
+          skillIds: [],
+        }),
+        makeSpecies('wild_f1', 'fire', 'ember', {
+          baseStats: { maxHp: 30, atk: 8, def: 4, spd: 7 },
+          basePactBp: 9500,
+          baseHostility: 0,
+        }),
+        makeSpecies('boss_f3', 'metal', 'seal', {
+          rarity: 'boss',
+          baseStats: { maxHp: 45, atk: 12, def: 6, spd: 8 },
+          startingShield: 12,
+          basePactBp: 2000,
+          bondCondition: { kind: 'shield_broken' },
+        }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [
+        {
+          id: 'relic_test_lantern',
+          name: '夜灯',
+          description: '遗迹提灯。',
+          category: 'dungeon',
+          rarity: 'common',
+          synergyTags: ['vision'],
+          upsideSummary: '照明',
+          downsideSummary: '无',
+          effects: [],
+        },
+        {
+          id: 'relic_test_bell',
+          name: '古铃',
+          description: '古庭回声铃。',
+          category: 'pact',
+          rarity: 'common',
+          synergyTags: ['echo'],
+          upsideSummary: '安抚',
+          downsideSummary: '无',
+          effects: [],
+        },
+      ],
+      encounters: [
+        { floorMin: 1, floorMax: 3, speciesId: 'wild_f1', weight: 5, tier: 'common' },
+        { floorMin: 3, floorMax: 3, speciesId: 'boss_f3', weight: 5, tier: 'boss' },
+      ],
+    };
+
+    const loadout = {
+      starterParty: [
+        { speciesId: 'runner_water' },
+        { speciesId: 'runner_wood' },
+        { speciesId: 'runner_fire' },
+      ],
+      maxFloors: 3,
+      content,
+    };
+
+    let state = deepFreeze(createRun(20261130, loadout));
+    const inputs: Input[] = [];
+    const dispatch = (input: Input): void => {
+      inputs.push(input);
+      state = deepFreeze(step(state, input, content));
+    };
+
+    const walkTowardPoint = (
+      targetFn: (floor: DungeonFloor) => Point | null,
+      stopCondition: (s: RunState) => boolean,
+    ): void => {
+      for (let guard = 0; guard < 200 && !stopCondition(state); guard += 1) {
+        if (state.phase === 'battle') {
+          // Use WuXing counter / basic strike until battle resolves
+          dispatch({ type: 'use_skill', skillIndex: 0 });
+          continue;
+        }
+        const target = targetFn(state.dungeon);
+        if (target === null) break;
+        const dir = findNextDirToward(state.dungeon, target);
+        if (dir === null) break;
+        dispatch({ type: 'move', dir });
+      }
+    };
+
+    // 1. Floor 1: Walk into a wild beast, probe weakness, pact it (records in codex since party is 3/3), and verify breather heal!
+    const f1Beast = state.dungeon.encounters.find((e) => !e.resolved);
+    expect(f1Beast).toBeDefined();
+    walkTowardPoint(
+      (floor) => floor.encounters.find((e) => e.id === f1Beast?.id && !e.resolved)?.pos ?? null,
+      (s) => s.phase === 'battle',
+    );
+    expect(state.phase).toBe('battle');
+    dispatch({ type: 'use_skill', skillIndex: 1 }); // probe_weakness -> raises weakness & takes 1 enemy hit
+    expect(state.phase).toBe('battle');
+    const hpAfterHit = state.party.members[0]?.hp ?? 0;
+    expect(hpAfterHit).toBeLessThan(70);
+    dispatch({ type: 'attempt_pact' });
+    expect(state.phase).toBe('explore');
+    expect(state.stats.pactsAttempted).toBe(1);
+    expect(state.stats.pactsSucceeded).toBe(1);
+    expect(state.stats.newlyPactedSpeciesIds).toEqual(['wild_f1']);
+    expect(state.codex.entries['wild_f1']?.pactedCount).toBe(1);
+    expect(state.codex.pactedSpeciesCount).toBe(4);
+    expect(state.stats.battlesWon).toBeGreaterThanOrEqual(1);
+    // Post-battle breather healed front beast
+    expect((state.party.members[0]?.hp ?? 0)).toBeGreaterThan(hpAfterHit);
+
+    // 2. Floor 1: Claim a Shrine -> verify relic awarded!
+    const f1Shrine = state.dungeon.shrines.find((s) => !s.claimed);
+    expect(f1Shrine).toBeDefined();
+    walkTowardPoint(
+      (floor) => floor.shrines.find((s) => s.id === f1Shrine?.id && !s.claimed)?.pos ?? null,
+      (s) => s.dungeon.shrines.find((sh) => sh.id === f1Shrine?.id)?.claimed === true,
+    );
+    expect(state.relics.length).toBeGreaterThanOrEqual(1);
+    expect(state.relics[0]?.active).toBe(true);
+
+    // 3. Descend Floor 1 -> Floor 2 -> Floor 3 (verify party growth + level scaling!)
+    for (const targetFloor of [2, 3]) {
+      walkTowardPoint(
+        (floor) => floor.stairsPos,
+        (s) =>
+          s.phase === 'explore' &&
+          s.dungeon.playerPos.x === s.dungeon.stairsPos.x &&
+          s.dungeon.playerPos.y === s.dungeon.stairsPos.y,
+      );
+      expect(state.phase).toBe('explore');
+      dispatch({ type: 'interact' });
+      expect(state.floor).toBe(targetFloor);
+    }
+
+    expect(state.floor).toBe(3);
+    expect(state.dungeon.isBossFloor).toBe(true);
+    expect(state.dungeon.stairsUnlocked).toBe(false);
+    expect(state.party.members[0]?.level).toBe(3);
+    expect(state.party.members[0]?.maxHp).toBe(78); // 70 + 2 * 4
+    expect(state.party.members[0]?.atk).toBe(22); // 18 + 2 * 2
+    expect(state.party.members[0]?.def).toBe(10); // 8 + 2 * 1
+
+    // 4. Floor 3 Boss: Switch to Fire counter (#3), defeat Boss -> stairs unlock!
+    if (state.party.activeIndex !== 2 && (state.party.members[2]?.hp ?? 0) > 0) {
+      dispatch({ type: 'switch_active', memberIndex: 2 });
+    }
+    walkTowardPoint(
+      (floor) => floor.encounters.find((e) => e.tier === 'boss' && !e.resolved)?.pos ?? null,
+      (s) => s.dungeon.stairsUnlocked === true,
+    );
+    expect(state.dungeon.stairsUnlocked).toBe(true);
+
+    // 5. Walk to unlocked Final Floor stairs and descend -> VICTORY!
+    walkTowardPoint(
+      (floor) => floor.stairsPos,
+      (s) =>
+        s.phase === 'explore' &&
+        s.dungeon.playerPos.x === s.dungeon.stairsPos.x &&
+        s.dungeon.playerPos.y === s.dungeon.stairsPos.y,
+    );
+    dispatch({ type: 'interact' });
+    expect(state.phase).toBe('victory');
+    expect(state.stats.maxFloorReached).toBe(3);
+
+    // 6. Restart after Victory -> fresh Lv.1 stats on Floor 1 while preserving codex!
+    const pactedBeforeRestart = state.codex.pactedSpeciesCount;
+    dispatch({ type: 'restart', seed: 20261201 });
+    expect(state.phase).toBe('explore');
+    expect(state.floor).toBe(1);
+    expect(state.relics).toEqual([]);
+    expect(state.party.members[0]?.level).toBe(1);
+    expect(state.party.members[0]?.maxHp).toBe(70);
+    expect(state.party.members[0]?.atk).toBe(18);
+    expect(state.party.members[0]?.def).toBe(8);
+    expect(state.codex.pactedSpeciesCount).toBe(pactedBeforeRestart);
+
+    // 7. Full multi-floor deterministic replay + mid-run JSON round-trip yields identical hash!
+    let replay = deepFreeze(createRun(20261130, loadout));
+    const midIdx = Math.floor(inputs.length / 2);
+    for (let i = 0; i < inputs.length; i += 1) {
+      replay = deepFreeze(step(replay, inputs[i] as Input, content));
+      if (i === midIdx) {
+        replay = deepFreeze(JSON.parse(JSON.stringify(replay)) as RunState);
+      }
+    }
+    expect(stateHash(replay)).toBe(stateHash(state));
   });
 });
