@@ -1,0 +1,743 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CONTENT_PACK,
+  CONTENT_PACK_VERSION,
+  buildContentPack,
+  computeVisualSeed,
+} from '../src/data/content-pack';
+import {
+  CODEX_DATASET,
+  findForbiddenTerm,
+  type CodexDataset,
+  type RelicModifier,
+  type SpeciesDef as DataSpeciesDef,
+} from '../src/data/index';
+import {
+  createRun,
+  stateHash,
+  step,
+  type Direction,
+  type Input,
+  type Loadout,
+  type RunState,
+} from '../src/sim/index';
+
+function collectNonIntegerNumbers(value: unknown, path = 'CONTENT_PACK'): string[] {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || !Number.isInteger(value) || Object.is(value, -0)) {
+      return [`${path}=${String(value)}`];
+    }
+    return [];
+  }
+  if (Array.isArray(value)) {
+    const issues: string[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      issues.push(...collectNonIntegerNumbers(value[i], `${path}[${String(i)}]`));
+    }
+    return issues;
+  }
+  if (value !== null && typeof value === 'object') {
+    const issues: string[] = [];
+    for (const [key, entry] of Object.entries(value)) {
+      issues.push(...collectNonIntegerNumbers(entry, `${path}.${key}`));
+    }
+    return issues;
+  }
+  return [];
+}
+
+function collectForbiddenStrings(value: unknown, path = 'CONTENT_PACK'): string[] {
+  if (typeof value === 'string') {
+    const match = findForbiddenTerm(value);
+    return match !== null ? [`${path}: ${match}`] : [];
+  }
+  if (Array.isArray(value)) {
+    const issues: string[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      issues.push(...collectForbiddenStrings(value[i], `${path}[${String(i)}]`));
+    }
+    return issues;
+  }
+  if (value !== null && typeof value === 'object') {
+    const issues: string[] = [];
+    for (const [key, entry] of Object.entries(value)) {
+      issues.push(...collectForbiddenStrings(entry, `${path}.${key}`));
+    }
+    return issues;
+  }
+  return [];
+}
+
+describe('ContentPack adapter (src/data/content-pack.ts)', () => {
+  it('builds CONTENT_PACK v1 with matching counts, unique IDs, zero floats, and clean JSON round-trip', () => {
+    expect(CONTENT_PACK.version).toBe(1);
+    expect(CONTENT_PACK.version).toBe(CONTENT_PACK_VERSION);
+
+    expect(CONTENT_PACK.species.length).toBe(CODEX_DATASET.species.length);
+    expect(CONTENT_PACK.skills.length).toBe(CODEX_DATASET.skills.length);
+    expect(CONTENT_PACK.relics.length).toBe(CODEX_DATASET.relics.length);
+    expect(CONTENT_PACK.affixes.length).toBe(CODEX_DATASET.affixes.length);
+    expect(CONTENT_PACK.encounters.length).toBeGreaterThan(0);
+
+    // Unique IDs across every collection
+    const speciesIds = new Set(CONTENT_PACK.species.map((s) => s.id));
+    const skillIds = new Set(CONTENT_PACK.skills.map((s) => s.id));
+    const relicIds = new Set(CONTENT_PACK.relics.map((r) => r.id));
+    const affixIds = new Set(CONTENT_PACK.affixes.map((a) => a.id));
+
+    expect(speciesIds.size).toBe(CONTENT_PACK.species.length);
+    expect(skillIds.size).toBe(CONTENT_PACK.skills.length);
+    expect(relicIds.size).toBe(CONTENT_PACK.relics.length);
+    expect(affixIds.size).toBe(CONTENT_PACK.affixes.length);
+
+    // Cross-references resolve cleanly
+    for (const sp of CONTENT_PACK.species) {
+      expect(sp.skillIds.length).toBeGreaterThanOrEqual(1);
+      for (const skillId of sp.skillIds) {
+        expect(skillIds.has(skillId)).toBe(true);
+      }
+    }
+    for (const enc of CONTENT_PACK.encounters) {
+      expect(speciesIds.has(enc.speciesId)).toBe(true);
+      expect(enc.floorMin).toBeGreaterThanOrEqual(1);
+      expect(enc.floorMax).toBeGreaterThanOrEqual(enc.floorMin);
+      expect(enc.weight).toBeGreaterThan(0);
+    }
+
+    // Zero floats, zero -0, zero NaN/Infinity anywhere in ContentPack
+    expect(collectNonIntegerNumbers(CONTENT_PACK)).toEqual([]);
+
+    // Zero forbidden originality terms
+    expect(collectForbiddenStrings(CONTENT_PACK)).toEqual([]);
+
+    // Deterministic rebuild & exact JSON round-trip equivalence
+    const rebuilt = buildContentPack(CODEX_DATASET);
+    expect(rebuilt).toEqual(CONTENT_PACK);
+    const roundTripped: unknown = JSON.parse(JSON.stringify(CONTENT_PACK));
+    expect(roundTripped).toEqual(CONTENT_PACK);
+  });
+
+  it('produces deterministic procedural visual seeds, semantic tokens, titles, and pact conditions for species', () => {
+    const silhouetteRe =
+      /^(corrode|seal|echo|ember)_(tank|striker|breaker|debuff|controller|support|skirmisher|bruiser)$/;
+    const accentRe = /^clan_(corrode|seal|echo|ember)_(metal|wood|water|fire|earth)$/;
+    const seenSeeds = new Set<number>();
+
+    for (const sp of CONTENT_PACK.species) {
+      expect(Number.isInteger(sp.visualSeed)).toBe(true);
+      expect(sp.visualSeed).toBeGreaterThanOrEqual(1);
+      expect(sp.visualSeed).toBeLessThanOrEqual(0xffffffff);
+      expect(sp.visualSeed).toBe(computeVisualSeed(sp.id));
+      seenSeeds.add(sp.visualSeed);
+
+      expect(sp.silhouetteId).toMatch(silhouetteRe);
+      expect(sp.accentToken).toMatch(accentRe);
+      expect(sp.title).toMatch(/^[\u4e00-\u9fff]{2}·[\u4e00-\u9fff]{2}$/);
+      expect(sp.description).toContain('（弱点：');
+      expect(sp.baseStats.maxHp).toBeGreaterThan(0);
+      expect(sp.baseStats.atk).toBeGreaterThan(0);
+      expect(sp.baseStats.def).toBeGreaterThanOrEqual(0);
+      expect(sp.baseStats.spd).toBeGreaterThan(0);
+    }
+    expect(seenSeeds.size).toBe(CONTENT_PACK.species.length);
+
+    // Concrete spot-checks for core starter species & all 4 bond condition variants
+    const byId = new Map(CONTENT_PACK.species.map((s) => [s.id, s]));
+
+    const moss = byId.get('corrode_moss');
+    expect(moss).toBeDefined();
+    expect(moss?.title).toBe('蚀渊·减益');
+    expect(moss?.silhouetteId).toBe('corrode_debuff');
+    expect(moss?.accentToken).toBe('clan_corrode_wood');
+    expect(moss !== undefined && 'bondCondition' in moss).toBe(false);
+
+    const stele = byId.get('seal_stele');
+    expect(stele?.title).toBe('刻印·承伤');
+    expect(stele?.silhouetteId).toBe('seal_tank');
+    expect(stele?.accentToken).toBe('clan_seal_earth');
+
+    const eave = byId.get('echo_eave');
+    expect(eave?.title).toBe('幽鸣·游击');
+    expect(eave?.silhouetteId).toBe('echo_skirmisher');
+    expect(eave?.accentToken).toBe('clan_echo_metal');
+
+    const candle = byId.get('ember_candle');
+    expect(candle?.title).toBe('残薪·强攻');
+    expect(candle?.silhouetteId).toBe('ember_striker');
+    expect(candle?.accentToken).toBe('clan_ember_fire');
+
+    const abyss = byId.get('corrode_abyss');
+    expect(abyss?.bondCondition).toEqual({ kind: 'min_weakness', value: 3 });
+
+    const script = byId.get('seal_script');
+    expect(script?.bondCondition).toEqual({ kind: 'shield_broken' });
+
+    const chime = byId.get('echo_chime');
+    expect(chime?.bondCondition).toEqual({ kind: 'advantage_hits', value: 1 });
+
+    const kiln = byId.get('ember_kiln');
+    expect(kiln?.bondCondition).toEqual({ kind: 'hp_below_pct', value: 5000 });
+  });
+
+  it('maps skills accurately including target normalization, integer bp costs, effects, and status payloads', () => {
+    const validTargets = new Set(['enemy_active', 'enemy_all', 'self', 'ally_active', 'ally_all']);
+    const validEffects = new Set([
+      'damage',
+      'shield',
+      'heal',
+      'apply_weakness',
+      'apply_status',
+      'buff_atk',
+      'buff_def',
+      'strip_shield',
+      'move_row',
+    ]);
+
+    for (const sk of CONTENT_PACK.skills) {
+      expect(validTargets.has(sk.target)).toBe(true);
+      expect(validEffects.has(sk.effect)).toBe(true);
+      expect(Number.isInteger(sk.power)).toBe(true);
+      expect(sk.power).toBeGreaterThanOrEqual(0);
+      expect(Number.isInteger(sk.cost.amount)).toBe(true);
+      expect(sk.cost.amount).toBeGreaterThanOrEqual(0);
+      if (sk.target === 'enemy_active' || sk.target === 'enemy_all') {
+        expect(sk.effect).not.toBe('heal');
+      }
+    }
+
+    const byId = new Map(CONTENT_PACK.skills.map((s) => [s.id, s]));
+
+    // enemy_single / enemy_front / enemy_back -> enemy_active
+    expect(byId.get('corrode_spore')?.target).toBe('enemy_active');
+    expect(byId.get('corrode_rend')?.target).toBe('enemy_active');
+    expect(byId.get('echo_bell')?.target).toBe('enemy_active');
+
+    // hp_pct cost -> integer basis points (10000 = 100%)
+    expect(byId.get('ember_sear')?.cost).toEqual({ type: 'hp_pct', amount: 1200 });
+    expect(byId.get('ember_furnace')?.cost).toEqual({ type: 'hp_pct', amount: 1500 });
+
+    // stacks, charge, cooldown, none costs
+    expect(byId.get('corrode_bloom')?.cost).toEqual({
+      type: 'stacks',
+      amount: 2,
+      statusId: 'corrode',
+    });
+    expect(byId.get('corrode_miasma')?.cost).toEqual({ type: 'charge', amount: 2 });
+    expect(byId.get('seal_bulwark')?.cost).toEqual({ type: 'cooldown', amount: 2 });
+    expect(byId.get('corrode_spore')?.cost).toEqual({ type: 'none', amount: 0 });
+
+    // Universal skills omit clan; clan skills keep clan
+    const mossDew = byId.get('uni_moss_dew');
+    expect(mossDew).toBeDefined();
+    expect(mossDew !== undefined && 'clan' in mossDew).toBe(false);
+    expect(mossDew?.effect).toBe('apply_weakness');
+    expect(mossDew?.weaknessStacks).toBe(2);
+    expect(byId.get('corrode_spore')?.clan).toBe('corrode');
+
+    // Effect & power extraction across skill archetypes
+    expect(byId.get('corrode_rend')).toMatchObject({
+      effect: 'strip_shield',
+      power: 14,
+      statusId: 'corrode',
+      statusStacks: 1,
+    });
+    expect(byId.get('echo_bell')).toMatchObject({
+      effect: 'damage',
+      power: 16,
+      statusId: 'echo',
+      statusStacks: 1,
+    });
+    expect(byId.get('seal_aegis')).toMatchObject({
+      effect: 'shield',
+      power: 18,
+      weaknessStacks: 2,
+    });
+    expect(byId.get('echo_lullaby')).toMatchObject({
+      effect: 'heal',
+      power: 16,
+      target: 'ally_all',
+    });
+    expect(byId.get('ember_flare')).toMatchObject({
+      effect: 'apply_status',
+      power: 0,
+      statusId: 'ember',
+      statusStacks: 1,
+    });
+
+    // Enemy-targeted skill with apply_status + secondary self-heal must map to apply_status, not heal
+    const syntheticSkillPack = buildContentPack({
+      species: [],
+      relics: [],
+      affixes: [],
+      encounters: [],
+      skills: [
+        {
+          id: 'syn_enemy_status_heal',
+          name: '试水反韵',
+          clan: 'universal',
+          element: 'water',
+          trigger: 'on_hit',
+          target: 'enemy_single',
+          cost: { type: 'none' },
+          effects: [
+            { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'target' } },
+            { kind: 'calm_hostility', hostilityDelta: -8 },
+            { kind: 'heal', power: 6 },
+          ],
+          tags: ['universal'],
+          description: '受击触发测试技。',
+        },
+      ],
+    });
+    expect(syntheticSkillPack.skills[0]).toMatchObject({
+      target: 'enemy_active',
+      effect: 'apply_status',
+      power: 0,
+      statusId: 'echo',
+      statusStacks: 1,
+    });
+  });
+
+  it('maps relics and affixes to strictly typed integer TriggeredEffect, DungeonRelicMod, and AffixStatMod', () => {
+    const relicById = new Map(CONTENT_PACK.relics.map((r) => [r.id, r]));
+
+    // Category mapping: bond -> pact
+    for (const src of CODEX_DATASET.relics) {
+      const mapped = relicById.get(src.id);
+      expect(mapped).toBeDefined();
+      const expectedCategory = src.category === 'bond' ? 'pact' : src.category;
+      expect(mapped?.category).toBe(expectedCategory);
+      expect(mapped?.effects.length).toBeGreaterThanOrEqual(1);
+      expect(mapped?.downside).toBeDefined();
+    }
+
+    // Spot-check exact integer bp conversion & dungeonMod
+    expect(relicById.get('relic_ember_wick')).toMatchObject({
+      category: 'combat',
+      effects: [{ hook: 'on_hit', op: { op: 'add_damage_bp', value: 2500 } }],
+      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1600 } },
+    });
+    expect(relicById.get('relic_vermilion_cord')).toMatchObject({
+      category: 'pact',
+      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1500 } },
+    });
+    expect(relicById.get('relic_night_lantern')).toMatchObject({
+      category: 'dungeon',
+      effects: [{ hook: 'on_floor_enter', op: { op: 'heal_hp_bp', value: 800, target: 'party' } }],
+      downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 14 } },
+      dungeonMod: { visionRadiusDelta: 1, floorHostilityDelta: 14 },
+    });
+    expect(relicById.get('relic_fracture_mirror')).toMatchObject({
+      category: 'pact',
+      effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
+      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1200 } },
+    });
+    expect(relicById.get('relic_echo_bell')).toMatchObject({
+      category: 'combat',
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 3500 } }],
+      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
+    });
+
+    // Affixes mapping
+    const affixById = new Map(CONTENT_PACK.affixes.map((a) => [a.id, a]));
+    expect(affixById.get('affix_stone_shell')).toMatchObject({
+      statMod: { maxHpBp: 800, defBp: 2400, spdFlat: -2 },
+      effects: [{ hook: 'on_battle_start', op: { op: 'add_shield', amount: 6, target: 'self' } }],
+    });
+    expect(affixById.get('affix_deep_miasma')).toMatchObject({
+      clanAffinity: 'corrode',
+      statMod: { maxHpBp: 600, atkBp: 600, spdFlat: -1 },
+      effects: [
+        {
+          hook: 'on_hit',
+          op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 3, target: 'enemy' },
+        },
+      ],
+    });
+    expect(affixById.get('affix_spirit_calm')).toMatchObject({
+      statMod: { maxHpBp: 1200, atkBp: -1000, defBp: 1600, pactBonusBp: 500 },
+      effects: [{ hook: 'on_hit', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
+    });
+    expect(affixById.get('affix_smoldering')).toMatchObject({
+      clanAffinity: 'ember',
+      statMod: { maxHpBp: -1000, atkBp: 3000 },
+      effects: [
+        {
+          hook: 'on_hit',
+          op: { op: 'apply_status', statusId: 'ember', stacks: 1, duration: 3, target: 'self' },
+        },
+      ],
+    });
+
+    // Exhaustive coverage of all 13 RelicModifier types (plus negative/positive symmetry)
+    const allModifierPairs: readonly { readonly benefit: RelicModifier; readonly drawback: RelicModifier }[] = [
+      {
+        benefit: { type: 'start_shield', value: 12 },
+        drawback: { type: 'self_hp_cost_mult', value: 1.25 },
+      },
+      {
+        benefit: { type: 'start_charge', value: 1 },
+        drawback: { type: 'start_shield', value: -5 },
+      },
+      {
+        benefit: { type: 'max_hp_mult', value: 1.2 },
+        drawback: { type: 'start_charge', value: -1 },
+      },
+      {
+        benefit: { type: 'self_hp_cost_mult', value: 0.75 },
+        drawback: { type: 'evade_cost_delta', value: 0.1 },
+      },
+      {
+        benefit: { type: 'hostility_delta', value: -10 },
+        drawback: { type: 'heal_between_floors', value: -0.05 },
+      },
+      {
+        benefit: { type: 'clan_status_bonus', statusId: 'weakness', value: 1 },
+        drawback: { type: 'weakness_on_break', value: -1 },
+      },
+      {
+        benefit: { type: 'incoming_damage_mult', value: 0.88 },
+        drawback: { type: 'clan_status_bonus', statusId: 'corrode', value: -1 },
+      },
+    ];
+
+    const syntheticRelicDataset: CodexDataset = {
+      species: [],
+      skills: [],
+      affixes: [],
+      encounters: [],
+      relics: allModifierPairs.map((pair, idx) => ({
+        id: `synthetic_relic_${String(idx)}`,
+        name: '玄玉残符',
+        category: idx % 3 === 0 ? 'combat' : idx % 3 === 1 ? 'dungeon' : 'bond',
+        rarity: 'uncommon',
+        synergyTags: ['test'],
+        benefit: pair.benefit,
+        drawback: pair.drawback,
+        benefitText: '测试增益',
+        drawbackText: '测试代价',
+        lore: '测试遗物残片。',
+      })),
+    };
+
+    const syntheticPack = buildContentPack(syntheticRelicDataset);
+    expect(syntheticPack.relics.length).toBe(allModifierPairs.length);
+    expect(collectNonIntegerNumbers(syntheticPack)).toEqual([]);
+    expect(syntheticPack.relics[0]?.effects[0]).toEqual({
+      hook: 'on_battle_start',
+      op: { op: 'add_shield', amount: 12, target: 'ally_active' },
+    });
+    expect(syntheticPack.relics[0]?.downside).toEqual({
+      hook: 'on_hit',
+      op: { op: 'drain_hp_bp', value: 300, target: 'self' },
+    });
+    expect(syntheticPack.relics[3]?.effects[0]).toEqual({
+      hook: 'on_hit',
+      op: { op: 'heal_hp_bp', value: 300, target: 'self' },
+    });
+    expect(syntheticPack.relics[3]?.dungeonMod).toEqual({ visionRadiusDelta: -1 });
+    expect(syntheticPack.relics[4]?.dungeonMod).toEqual({ floorHostilityDelta: -10 });
+
+    // Regression: self_hp_cost_mult scales against reference hp_pct cost (not raw 4500 bp per hit)
+    const bloodBowl = relicById.get('relic_blood_wick_bowl');
+    expect(bloodBowl?.effects[0]).toEqual({
+      hook: 'on_hit',
+      op: { op: 'heal_hp_bp', value: 540, target: 'self' },
+    });
+
+    // Regression: scoped vs global damage_mult (relic_cold_iron_awl) must not collapse into pure upside
+    const coldAwl = relicById.get('relic_cold_iron_awl');
+    expect(coldAwl?.effects[0]).toEqual({
+      hook: 'on_hit',
+      op: { op: 'add_damage_bp', value: 2136 },
+    });
+    expect(coldAwl?.downside).toEqual({
+      hook: 'on_damaged',
+      op: { op: 'reduce_damage_taken_bp', value: -1800 },
+    });
+
+    // Invariant across all live relics: primary effect and downside must never share the same (hook, op)
+    for (const relic of CONTENT_PACK.relics) {
+      const primary = relic.effects[0];
+      expect(primary).toBeDefined();
+      expect(relic.downside).toBeDefined();
+      if (primary !== undefined && relic.downside !== undefined) {
+        const sameHookAndOp =
+          primary.hook === relic.downside.hook && primary.op.op === relic.downside.op.op;
+        expect(sameHookAndOp).toBe(false);
+      }
+    }
+  });
+
+  it('flattens and deduplicates encounters by (floorMin, floorMax, speciesId, tier) and scales dynamically to 0 or 48+ species', () => {
+    // 1. Live dataset deduplication invariant: keys unique & total weight matches valid source slot weights
+    const encKeys = new Set<string>();
+    let mappedTotalWeight = 0;
+    for (const enc of CONTENT_PACK.encounters) {
+      const key = `${String(enc.floorMin)}|${String(enc.floorMax)}|${enc.speciesId}|${enc.tier}`;
+      expect(encKeys.has(key)).toBe(false);
+      encKeys.add(key);
+      mappedTotalWeight += enc.weight;
+    }
+
+    let expectedTotalWeight = 0;
+    for (const enc of CODEX_DATASET.encounters) {
+      if (Number.isFinite(enc.weight) && enc.weight > 0) {
+        expectedTotalWeight += Math.max(1, Math.round(enc.weight)) * enc.enemies.length;
+      }
+    }
+    expect(mappedTotalWeight).toBe(expectedTotalWeight);
+
+    // 2. Controlled synthetic encounter deduplication & tier mapping
+    const dedupPack = buildContentPack({
+      species: [],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_a',
+          name: '试炼甲',
+          floorMin: 1,
+          floorMax: 2,
+          kind: 'normal',
+          weight: 20,
+          enemies: [
+            { speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 },
+            { speciesId: 'echo_eave', row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_b',
+          name: '试炼乙',
+          floorMin: 1,
+          floorMax: 2,
+          kind: 'normal',
+          weight: 15,
+          enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_c',
+          name: '试炼精锐',
+          floorMin: 1,
+          floorMax: 2,
+          kind: 'elite',
+          weight: 10,
+          enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.6 }],
+          allowEvade: true,
+          rewardRelicChoices: 2,
+        },
+        {
+          id: 'enc_boss',
+          name: '试炼首领',
+          floorMin: 3,
+          floorMax: 3,
+          kind: 'boss',
+          weight: 50,
+          enemies: [{ speciesId: 'ember_kiln', row: 'front', levelScale: 0.8 }],
+          allowEvade: false,
+          rewardRelicChoices: 3,
+        },
+        {
+          id: 'enc_invalid_zero',
+          name: '零权测试',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 0,
+          enemies: [{ speciesId: 'should_skip', row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+
+    expect(dedupPack.encounters).toEqual([
+      { floorMin: 1, floorMax: 2, speciesId: 'corrode_moss', weight: 35, tier: 'common' },
+      { floorMin: 1, floorMax: 2, speciesId: 'echo_eave', weight: 20, tier: 'common' },
+      { floorMin: 1, floorMax: 2, speciesId: 'corrode_moss', weight: 10, tier: 'elite' },
+      { floorMin: 3, floorMax: 3, speciesId: 'ember_kiln', weight: 50, tier: 'boss' },
+    ]);
+
+    // 3. Empty dataset edge case
+    const emptyPack = buildContentPack({
+      species: [],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [],
+    });
+    expect(emptyPack).toEqual({
+      version: 1,
+      species: [],
+      skills: [],
+      affixes: [],
+      relics: [],
+      encounters: [],
+    });
+
+    // 4. Dynamic scaling to 48 species without any hardcoded lists + zero input aliasing
+    const templateSpecies = CODEX_DATASET.species[0];
+    expect(templateSpecies).toBeDefined();
+    if (templateSpecies === undefined) return;
+
+    const expandedSpecies: DataSpeciesDef[] = [];
+    for (let i = 0; i < 48; i += 1) {
+      expandedSpecies.push({
+        ...templateSpecies,
+        id: `expanded_beast_${String(i)}`,
+        skillIds: [...templateSpecies.skillIds] as [string, string, string],
+      });
+    }
+    const expandedPack = buildContentPack({
+      ...CODEX_DATASET,
+      species: expandedSpecies,
+    });
+    expect(expandedPack.species.length).toBe(48);
+    expect(new Set(expandedPack.species.map((s) => s.visualSeed)).size).toBe(48);
+    expect(collectNonIntegerNumbers(expandedPack)).toEqual([]);
+
+    // Mutating input array after buildContentPack must not affect built pack
+    const firstMutableSkillIds = expandedSpecies[0]?.skillIds as string[] | undefined;
+    firstMutableSkillIds?.push('mutated_skill');
+    expect(expandedPack.species[0]?.skillIds.includes('mutated_skill')).toBe(false);
+  });
+
+  it('integrates end-to-end with src/sim/index createRun, step, and deterministic stateHash', () => {
+    const bareLoadout: Loadout = {
+      starterParty: [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'seal_stele' },
+        { speciesId: 'echo_eave' },
+      ],
+      content: CONTENT_PACK,
+    };
+    const bareRunA = createRun(20261128, bareLoadout);
+    const bareRunB = createRun(20261128, bareLoadout);
+    expect(stateHash(bareRunA)).toBe(stateHash(bareRunB));
+    expect(bareRunA.party.members.map((m) => m.speciesId)).toEqual([
+      'corrode_moss',
+      'seal_stele',
+      'echo_eave',
+    ]);
+    for (const member of bareRunA.party.members) {
+      const def = CONTENT_PACK.species.find((s) => s.id === member.speciesId);
+      expect(def).toBeDefined();
+      expect(member.maxHp).toBe(def?.baseStats.maxHp);
+      expect(member.atk).toBe(def?.baseStats.atk);
+      expect(member.def).toBe(def?.baseStats.def);
+      expect(member.spd).toBe(def?.baseStats.spd);
+      expect(member.skillIds).toEqual(def?.skillIds);
+    }
+
+    const loadout: Loadout = {
+      starterParty: [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'seal_stele', affixes: ['affix_stone_shell'] },
+        { speciesId: 'echo_eave', affixes: ['affix_sharp_fang'] },
+      ],
+      content: CONTENT_PACK,
+    };
+
+    const runA0 = createRun(20261128, loadout);
+    const runB0 = createRun(20261128, loadout);
+    const runOther0 = createRun(20261129, loadout);
+
+    expect(stateHash(runA0)).toBe(stateHash(runB0));
+    expect(stateHash(runA0)).not.toBe(stateHash(runOther0));
+
+    // Verify party species, stats, skills, and affix mods were genuinely populated from CONTENT_PACK
+    expect(runA0.codex.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
+    expect(runA0.party.members.length).toBe(3);
+
+    const mossDef = CONTENT_PACK.species.find((s) => s.id === 'corrode_moss');
+    const steleDef = CONTENT_PACK.species.find((s) => s.id === 'seal_stele');
+    const eaveDef = CONTENT_PACK.species.find((s) => s.id === 'echo_eave');
+    expect(mossDef).toBeDefined();
+    expect(steleDef).toBeDefined();
+    expect(eaveDef).toBeDefined();
+
+    const m0 = runA0.party.members[0];
+    const m1 = runA0.party.members[1];
+    const m2 = runA0.party.members[2];
+
+    expect(m0?.speciesId).toBe('corrode_moss');
+    expect(m0?.element).toBe(mossDef?.element);
+    expect(m0?.clan).toBe(mossDef?.clan);
+    expect(m0?.row).toBe(mossDef?.preferredRow);
+    expect(m0?.maxHp).toBe(mossDef?.baseStats.maxHp);
+    expect(m0?.atk).toBe(mossDef?.baseStats.atk);
+    expect(m0?.def).toBe(mossDef?.baseStats.def);
+    expect(m0?.spd).toBe(mossDef?.baseStats.spd);
+    expect(m0?.skillIds).toEqual(mossDef?.skillIds);
+
+    // affix_stone_shell applies maxHpBp: +800, defBp: +2400, spdFlat: -2
+    expect(m1?.speciesId).toBe('seal_stele');
+    expect(m1?.maxHp).toBeGreaterThan(steleDef?.baseStats.maxHp ?? 0);
+    expect(m1?.def).toBeGreaterThan(steleDef?.baseStats.def ?? 0);
+    expect(m1?.spd).toBe((steleDef?.baseStats.spd ?? 0) - 2);
+    expect(m1?.skillIds).toEqual(steleDef?.skillIds);
+
+    // affix_sharp_fang applies atkBp: +1500, defBp: -1600
+    expect(m2?.speciesId).toBe('echo_eave');
+    expect(m2?.atk).toBeGreaterThan(eaveDef?.baseStats.atk ?? 0);
+    expect(m2?.def).toBeLessThan(eaveDef?.baseStats.def ?? 0);
+    expect(m2?.skillIds).toEqual(eaveDef?.skillIds);
+
+    // Floor 1 spawned encounters all come from CONTENT_PACK Floor 1 pool
+    const floor1Pool = new Set(
+      CONTENT_PACK.encounters
+        .filter((e) => e.floorMin <= 1 && e.floorMax >= 1 && e.tier !== 'boss')
+        .map((e) => e.speciesId),
+    );
+    expect(runA0.dungeon.encounters.length).toBeGreaterThan(0);
+    for (const enc of runA0.dungeon.encounters) {
+      expect(floor1Pool.has(enc.speciesId)).toBe(true);
+    }
+
+    // Step through real moves/waits/switches and verify deterministic stateHash & JSON round-trip
+    const dirs: readonly Direction[] = ['right', 'down', 'left', 'up'];
+    let stateA: RunState = runA0;
+    let stateB: RunState = runB0;
+
+    for (let i = 0; i < 20; i += 1) {
+      const input: Input =
+        stateA.phase === 'battle'
+          ? { type: 'flee' }
+          : i === 4
+            ? { type: 'switch_active', memberIndex: 1 }
+            : i % 4 === 0
+              ? { type: 'wait' }
+              : { type: 'move', dir: dirs[i % dirs.length] as Direction };
+
+      stateA = step(stateA, input);
+      stateB = step(stateB, input);
+      expect(stateHash(stateA)).toBe(stateHash(stateB));
+      expect(stateHash(stateA)).toMatch(/^[0-9a-f]{32}$/);
+    }
+
+    // JSON round-trip determinism across 20 further steps
+    let restored = JSON.parse(JSON.stringify(stateA)) as RunState;
+    expect(stateHash(restored)).toBe(stateHash(stateA));
+
+    for (let i = 0; i < 20; i += 1) {
+      const input: Input =
+        stateA.phase === 'battle'
+          ? { type: 'flee' }
+          : i === 10
+            ? { type: 'switch_active', memberIndex: 2 }
+            : i % 3 === 0
+              ? { type: 'wait' }
+              : { type: 'move', dir: dirs[(i + 1) % dirs.length] as Direction };
+
+      stateA = step(stateA, input);
+      restored = step(restored, input);
+      expect(stateHash(restored)).toBe(stateHash(stateA));
+    }
+  });
+});

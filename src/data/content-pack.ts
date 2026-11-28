@@ -1,0 +1,719 @@
+import type {
+  AffixDef as SimAffixDef,
+  AffixStatMod,
+  Clan,
+  ContentPack,
+  DungeonRelicMod,
+  EncounterTier,
+  FloorEncounterEntry,
+  PactConditionDef,
+  RelicCategory as SimRelicCategory,
+  RelicDef as SimRelicDef,
+  SkillCost as SimSkillCost,
+  SkillDef as SimSkillDef,
+  SkillEffectKind,
+  SkillTarget as SimSkillTarget,
+  SpeciesDef as SimSpeciesDef,
+  TriggeredEffect,
+} from '../sim/index';
+import { CODEX_DATASET } from './index';
+import type {
+  AffixDef as DataAffixDef,
+  BondCondition,
+  ClanId,
+  CodexDataset,
+  EncounterDef as DataEncounterDef,
+  RelicCategory as DataRelicCategory,
+  RelicDef as DataRelicDef,
+  RelicModifier,
+  SkillCost as DataSkillCost,
+  SkillDef as DataSkillDef,
+  SkillTarget as DataSkillTarget,
+  SpeciesDef as DataSpeciesDef,
+  SpeciesRole,
+  StatusId,
+} from './types';
+
+export const CONTENT_PACK_VERSION = 1;
+
+const FNV1A_OFFSET_BASIS = 0x811c9dc5;
+const FNV1A_PRIME = 0x01000193;
+const BP_SCALE = 10000;
+const DEFAULT_STATUS_DURATION = 3;
+// Reference hp_pct skill cost (12%) used to project self_hp_cost_mult into bounded v1 heal/drain bp.
+const RELIC_REF_HP_PCT_COST = 0.12;
+
+// Reference scaling used to convert flat affix statMods into integer basis points (10000 = 100%).
+const AFFIX_FLAT_HP_BP = 100;
+const AFFIX_FLAT_ATK_BP = 500;
+const AFFIX_FLAT_DEF_BP = 800;
+const AFFIX_REF_SPD = 12;
+const AFFIX_GUARD_SHIELD = 6;
+const AFFIX_BOND_PACT_BP = 500;
+
+const CLAN_TITLE_ZH: Readonly<Record<ClanId, string>> = {
+  corrode: '蚀渊',
+  seal: '刻印',
+  echo: '幽鸣',
+  ember: '残薪',
+};
+
+const ROLE_TITLE_ZH: Readonly<Record<SpeciesRole, string>> = {
+  tank: '承伤',
+  striker: '强攻',
+  breaker: '破盾',
+  debuff: '减益',
+  controller: '控场',
+  support: '辅助',
+  skirmisher: '游击',
+  bruiser: '缠斗',
+};
+
+const CLAN_SET: ReadonlySet<string> = new Set<Clan>(['corrode', 'seal', 'echo', 'ember']);
+
+function toInt(value: number): number {
+  const rounded = Math.round(value);
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function toBp(fraction: number): number {
+  return toInt(fraction * BP_SCALE);
+}
+
+/**
+ * Deterministic positive uint32 FNV-1a hash of a species ID for procedural visuals.
+ */
+export function computeVisualSeed(speciesId: string): number {
+  let hash = FNV1A_OFFSET_BASIS;
+  for (let i = 0; i < speciesId.length; i += 1) {
+    hash ^= speciesId.charCodeAt(i);
+    hash = Math.imul(hash, FNV1A_PRIME) >>> 0;
+  }
+  return hash === 0 ? 1 : hash;
+}
+
+function mapBondCondition(condition: BondCondition): PactConditionDef {
+  switch (condition.type) {
+    case 'shield_broken':
+      return { kind: 'shield_broken' };
+    case 'min_weakness':
+      return { kind: 'min_weakness', value: Math.max(1, toInt(condition.stacks)) };
+    case 'element_counter_hit':
+      return { kind: 'advantage_hits', value: 1 };
+    case 'min_floor':
+      // Floor availability is already enforced by FloorEncounterEntry.floorMin;
+      // in-battle v1 PactConditionDef maps min_floor to weakening the target below 50% HP (5000 bp).
+      return { kind: 'hp_below_pct', value: 5000 };
+    default: {
+      const _exhaustive: never = condition;
+      return _exhaustive;
+    }
+  }
+}
+
+function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
+  const title = `${CLAN_TITLE_ZH[species.clan]}·${ROLE_TITLE_ZH[species.role]}`;
+  const description =
+    species.weaknessNote.trim().length > 0
+      ? `${species.lore}（弱点：${species.weaknessNote}）`
+      : species.lore;
+
+  const mapped: SimSpeciesDef = {
+    id: species.id,
+    name: species.name,
+    title,
+    description,
+    element: species.element,
+    clan: species.clan,
+    rarity: species.rarity,
+    preferredRow: species.preferredRow,
+    baseStats: {
+      maxHp: Math.max(1, toInt(species.stats.hp)),
+      atk: Math.max(1, toInt(species.stats.atk)),
+      def: Math.max(0, toInt(species.stats.def)),
+      spd: Math.max(1, toInt(species.stats.spd)),
+    },
+    skillIds: [...species.skillIds],
+    baseHostility: Math.max(0, toInt(species.baseHostility)),
+    visualSeed: computeVisualSeed(species.id),
+    silhouetteId: `${species.clan}_${species.role}`,
+    accentToken: `clan_${species.clan}_${species.element}`,
+    ...(species.bondCondition !== undefined
+      ? { bondCondition: mapBondCondition(species.bondCondition) }
+      : {}),
+  };
+
+  return mapped;
+}
+
+function mapSkillTarget(target: DataSkillTarget): SimSkillTarget {
+  switch (target) {
+    case 'enemy_single':
+    case 'enemy_front':
+    case 'enemy_back':
+      return 'enemy_active';
+    case 'enemy_all':
+      return 'enemy_all';
+    case 'self':
+      return 'self';
+    case 'ally_all':
+      return 'ally_all';
+    default: {
+      const _exhaustive: never = target;
+      return _exhaustive;
+    }
+  }
+}
+
+function mapSkillCost(cost: DataSkillCost): SimSkillCost {
+  switch (cost.type) {
+    case 'none':
+      return { type: 'none', amount: 0 };
+    case 'charge':
+      return { type: 'charge', amount: Math.max(0, toInt(cost.value)) };
+    case 'cooldown':
+      return { type: 'cooldown', amount: Math.max(0, toInt(cost.value)) };
+    case 'hp_pct':
+      return { type: 'hp_pct', amount: Math.max(0, toBp(cost.value)) };
+    case 'stacks':
+      return {
+        type: 'stacks',
+        amount: Math.max(0, toInt(cost.value)),
+        statusId: cost.statusId,
+      };
+    default: {
+      const _exhaustive: never = cost;
+      return _exhaustive;
+    }
+  }
+}
+
+function mapSkill(skill: DataSkillDef): SimSkillDef {
+  let stripShieldPower = 0;
+  let damagePower = 0;
+  let shieldPower = 0;
+  let healPower = 0;
+  let detonateDamagePower = 0;
+  let detonateShieldPower = 0;
+  let chargeGainPower = 0;
+  let hasCalmHostility = false;
+
+  let weaknessStacks = 0;
+  let primaryStatusId: StatusId | undefined;
+  let primaryStatusStacks = 0;
+
+  for (const eff of skill.effects) {
+    switch (eff.kind) {
+      case 'strip_shield':
+        stripShieldPower += eff.power ?? 0;
+        break;
+      case 'damage':
+        damagePower += (eff.power ?? 0) * (eff.hits ?? 1);
+        break;
+      case 'shield':
+        shieldPower += eff.power ?? 0;
+        break;
+      case 'heal':
+        healPower += eff.power ?? 0;
+        break;
+      case 'apply_status': {
+        if (eff.status !== undefined) {
+          const stacks = Math.max(0, toInt(eff.status.stacks));
+          if (eff.status.statusId === 'weakness') {
+            weaknessStacks += stacks;
+          } else if (primaryStatusId === undefined) {
+            primaryStatusId = eff.status.statusId;
+            primaryStatusStacks = stacks;
+          } else if (primaryStatusId === eff.status.statusId) {
+            primaryStatusStacks += stacks;
+          }
+        }
+        break;
+      }
+      case 'detonate_status': {
+        if (eff.detonate !== undefined) {
+          const baselineStacks =
+            skill.cost.type === 'stacks' && skill.cost.statusId === eff.detonate.statusId
+              ? Math.max(1, toInt(skill.cost.value))
+              : 2;
+          const totalDetonatePower = eff.detonate.powerPerStack * baselineStacks;
+          if (eff.detonate.bonusEffect === 'shield') {
+            detonateShieldPower += totalDetonatePower;
+          } else {
+            detonateDamagePower += totalDetonatePower;
+            if (eff.detonate.bonusEffect === 'weakness') {
+              weaknessStacks += 1;
+            }
+          }
+        }
+        break;
+      }
+      case 'gain_charge':
+        chargeGainPower += eff.chargeGain ?? 1;
+        break;
+      case 'calm_hostility':
+        hasCalmHostility = true;
+        break;
+      default: {
+        const _exhaustive: never = eff.kind;
+        void _exhaustive;
+        break;
+      }
+    }
+  }
+
+  const firstEffectKind = skill.effects[0]?.kind;
+  let effect: SkillEffectKind;
+  let power: number;
+
+  if (firstEffectKind === 'strip_shield' && stripShieldPower > 0) {
+    effect = 'strip_shield';
+    power = Math.max(0, toInt(stripShieldPower));
+  } else if (damagePower + detonateDamagePower > 0) {
+    effect = 'damage';
+    power = Math.max(0, toInt(damagePower + detonateDamagePower));
+  } else if (shieldPower + detonateShieldPower > 0) {
+    effect = 'shield';
+    power = Math.max(0, toInt(shieldPower + detonateShieldPower));
+  } else if (healPower > 0 && (skill.target === 'self' || skill.target === 'ally_all')) {
+    effect = 'heal';
+    power = Math.max(0, toInt(healPower));
+  } else if (weaknessStacks > 0) {
+    effect = 'apply_weakness';
+    power = 0;
+  } else if (primaryStatusId !== undefined) {
+    effect = 'apply_status';
+    power = 0;
+  } else if (healPower > 0) {
+    effect = 'heal';
+    power = Math.max(0, toInt(healPower));
+  } else if (chargeGainPower > 0) {
+    effect = 'buff_atk';
+    power = Math.max(1, toInt(chargeGainPower));
+  } else if (hasCalmHostility) {
+    effect = 'apply_weakness';
+    power = 0;
+  } else {
+    effect = 'apply_status';
+    power = 0;
+  }
+
+  return {
+    id: skill.id,
+    name: skill.name,
+    description: skill.description,
+    element: skill.element,
+    ...(skill.clan !== 'universal' ? { clan: skill.clan } : {}),
+    trigger: skill.trigger,
+    target: mapSkillTarget(skill.target),
+    effect,
+    power,
+    cost: mapSkillCost(skill.cost),
+    ...(weaknessStacks > 0 ? { weaknessStacks } : {}),
+    ...(primaryStatusId !== undefined && primaryStatusStacks > 0
+      ? { statusId: primaryStatusId, statusStacks: primaryStatusStacks }
+      : {}),
+  };
+}
+
+function mapRelicCategory(category: DataRelicCategory): SimRelicCategory {
+  switch (category) {
+    case 'bond':
+      return 'pact';
+    case 'combat':
+      return 'combat';
+    case 'dungeon':
+      return 'dungeon';
+    default: {
+      const _exhaustive: never = category;
+      return _exhaustive;
+    }
+  }
+}
+
+function mapRelicModifierToEffect(mod: RelicModifier): TriggeredEffect {
+  switch (mod.type) {
+    case 'damage_mult':
+      return {
+        hook: 'on_hit',
+        op: { op: 'add_damage_bp', value: toBp(mod.value - 1) },
+      };
+    case 'incoming_damage_mult':
+      // Positive reduce_damage_taken_bp reduces incoming damage; negative increases incoming damage.
+      return {
+        hook: 'on_damaged',
+        op: { op: 'reduce_damage_taken_bp', value: toBp(1 - mod.value) },
+      };
+    case 'clan_status_bonus': {
+      const statusId: StatusId = mod.statusId ?? mod.clan ?? 'corrode';
+      if (mod.value < 0) {
+        return {
+          hook: 'on_hit',
+          op: {
+            op: 'apply_weakness',
+            stacks: Math.max(1, toInt(Math.abs(mod.value))),
+            target: 'self',
+          },
+        };
+      }
+      const stacks = Math.max(1, toInt(mod.value));
+      if (statusId === 'weakness') {
+        return {
+          hook: 'on_hit',
+          op: { op: 'apply_weakness', stacks, target: 'enemy' },
+        };
+      }
+      return {
+        hook: 'on_hit',
+        op: {
+          op: 'apply_status',
+          statusId,
+          stacks,
+          duration: DEFAULT_STATUS_DURATION,
+          target: statusId === 'ember' ? 'self' : 'enemy',
+        },
+      };
+    }
+    case 'bond_rate_bonus':
+      return {
+        hook: 'on_pact_calc',
+        op: { op: 'modify_pact_bp', value: toBp(mod.value) },
+      };
+    case 'hostility_delta':
+      return {
+        hook: 'on_battle_start',
+        op: { op: 'modify_hostility', delta: toInt(mod.value) },
+      };
+    case 'start_shield':
+      if (mod.value >= 0) {
+        return {
+          hook: 'on_battle_start',
+          op: { op: 'add_shield', amount: toInt(mod.value), target: 'ally_active' },
+        };
+      }
+      return {
+        hook: 'on_battle_start',
+        op: {
+          op: 'drain_hp_bp',
+          value: Math.max(100, toInt(Math.abs(mod.value) * AFFIX_FLAT_HP_BP)),
+          target: 'self',
+        },
+      };
+    case 'start_charge':
+      if (mod.value >= 0) {
+        return {
+          hook: 'on_battle_start',
+          op: { op: 'gain_charge', amount: toInt(mod.value), target: 'self' },
+        };
+      }
+      return {
+        hook: 'on_battle_start',
+        op: {
+          op: 'apply_status',
+          statusId: 'charge_lock',
+          stacks: Math.max(1, toInt(Math.abs(mod.value))),
+          duration: 1,
+          target: 'self',
+        },
+      };
+    case 'max_hp_mult':
+      if (mod.value < 1) {
+        return {
+          hook: 'on_battle_start',
+          op: { op: 'drain_hp_bp', value: toBp(1 - mod.value), target: 'self' },
+        };
+      }
+      return {
+        hook: 'on_battle_start',
+        op: { op: 'heal_hp_bp', value: toBp(mod.value - 1), target: 'party' },
+      };
+    case 'heal_between_floors':
+      if (mod.value >= 0) {
+        return {
+          hook: 'on_floor_enter',
+          op: { op: 'heal_hp_bp', value: toBp(mod.value), target: 'party' },
+        };
+      }
+      return {
+        hook: 'on_floor_enter',
+        op: { op: 'drain_hp_bp', value: toBp(Math.abs(mod.value)), target: 'self' },
+      };
+    case 'evade_cost_delta':
+      if (mod.value <= 0) {
+        return {
+          hook: 'on_floor_enter',
+          op: { op: 'heal_hp_bp', value: toBp(Math.abs(mod.value)), target: 'party' },
+        };
+      }
+      return {
+        hook: 'on_floor_enter',
+        op: { op: 'drain_hp_bp', value: toBp(mod.value), target: 'self' },
+      };
+    case 'echo_ratio_bonus':
+      return {
+        hook: 'on_turn_end',
+        op: { op: 'add_damage_bp', value: toBp(mod.value) },
+      };
+    case 'self_hp_cost_mult':
+      if (mod.value < 1) {
+        return {
+          hook: 'on_hit',
+          op: {
+            op: 'heal_hp_bp',
+            value: Math.max(1, toBp((1 - mod.value) * RELIC_REF_HP_PCT_COST)),
+            target: 'self',
+          },
+        };
+      }
+      return {
+        hook: 'on_hit',
+        op: {
+          op: 'drain_hp_bp',
+          value: Math.max(1, toBp((mod.value - 1) * RELIC_REF_HP_PCT_COST)),
+          target: 'self',
+        },
+      };
+    case 'weakness_on_break':
+      if (mod.value >= 0) {
+        return {
+          hook: 'on_break',
+          op: { op: 'apply_weakness', stacks: Math.max(1, toInt(mod.value)), target: 'enemy' },
+        };
+      }
+      return {
+        hook: 'on_break',
+        op: {
+          op: 'apply_weakness',
+          stacks: Math.max(1, toInt(Math.abs(mod.value))),
+          target: 'self',
+        },
+      };
+    default: {
+      const _exhaustive: never = mod.type;
+      return _exhaustive;
+    }
+  }
+}
+
+function buildDungeonRelicMod(relic: DataRelicDef): DungeonRelicMod | undefined {
+  let visionRadiusDelta = 0;
+  let floorHostilityDelta = 0;
+
+  for (const mod of [relic.benefit, relic.drawback]) {
+    if (mod.type === 'evade_cost_delta') {
+      if (mod.value < 0) {
+        visionRadiusDelta += 1;
+      } else if (mod.value > 0) {
+        visionRadiusDelta -= 1;
+      }
+    } else if (mod.type === 'hostility_delta') {
+      floorHostilityDelta += toInt(mod.value);
+    }
+  }
+
+  if (visionRadiusDelta === 0 && floorHostilityDelta === 0) {
+    return undefined;
+  }
+
+  return {
+    ...(visionRadiusDelta !== 0 ? { visionRadiusDelta } : {}),
+    ...(floorHostilityDelta !== 0 ? { floorHostilityDelta } : {}),
+  };
+}
+
+function mapRelic(relic: DataRelicDef): SimRelicDef {
+  const dungeonMod = buildDungeonRelicMod(relic);
+  const isScopedVsGlobalDamage =
+    relic.benefit.type === 'damage_mult' &&
+    (relic.benefit.element !== undefined || relic.benefit.clan !== undefined) &&
+    relic.drawback.type === 'damage_mult' &&
+    relic.drawback.element === undefined &&
+    relic.drawback.clan === undefined;
+
+  let primaryEffect: TriggeredEffect;
+  let downsideEffect: TriggeredEffect;
+
+  if (isScopedVsGlobalDamage) {
+    // v1 AtomicOp add_damage_bp lacks element/clan filters; project net scoped upside
+    // (benefit * drawback - 1) and map the unscoped penalty to a distinct non-cancelling hook.
+    primaryEffect = {
+      hook: 'on_hit',
+      op: { op: 'add_damage_bp', value: toBp(relic.benefit.value * relic.drawback.value - 1) },
+    };
+    downsideEffect = {
+      hook: 'on_damaged',
+      op: { op: 'reduce_damage_taken_bp', value: -toBp(1 - relic.drawback.value) },
+    };
+  } else {
+    primaryEffect = mapRelicModifierToEffect(relic.benefit);
+    downsideEffect = mapRelicModifierToEffect(relic.drawback);
+  }
+
+  return {
+    id: relic.id,
+    name: relic.name,
+    description: relic.lore,
+    category: mapRelicCategory(relic.category),
+    rarity: relic.rarity,
+    synergyTags: [...relic.synergyTags],
+    upsideSummary: relic.benefitText,
+    downsideSummary: relic.drawbackText,
+    effects: [primaryEffect],
+    ...(dungeonMod !== undefined ? { dungeonMod } : {}),
+    downside: downsideEffect,
+  };
+}
+
+function isClan(value: string | undefined): value is Clan {
+  return value !== undefined && CLAN_SET.has(value);
+}
+
+function mapAffix(affix: DataAffixDef): SimAffixDef {
+  const maxHpBp = toInt(
+    (affix.statMods.hp ?? 0) * AFFIX_FLAT_HP_BP + (affix.statPctMods?.hp ?? 0) * BP_SCALE,
+  );
+  const atkBp = toInt(
+    (affix.statMods.atk ?? 0) * AFFIX_FLAT_ATK_BP + (affix.statPctMods?.atk ?? 0) * BP_SCALE,
+  );
+  const defBp = toInt(
+    (affix.statMods.def ?? 0) * AFFIX_FLAT_DEF_BP + (affix.statPctMods?.def ?? 0) * BP_SCALE,
+  );
+  const spdFlat = toInt(
+    (affix.statMods.spd ?? 0) + (affix.statPctMods?.spd ?? 0) * AFFIX_REF_SPD,
+  );
+  const pactBonusBp = affix.bonusTag === 'bond' ? AFFIX_BOND_PACT_BP : 0;
+
+  const statMod: AffixStatMod = {
+    ...(maxHpBp !== 0 ? { maxHpBp } : {}),
+    ...(atkBp !== 0 ? { atkBp } : {}),
+    ...(defBp !== 0 ? { defBp } : {}),
+    ...(spdFlat !== 0 ? { spdFlat } : {}),
+    ...(pactBonusBp !== 0 ? { pactBonusBp } : {}),
+  };
+  const hasStatMod = Object.keys(statMod).length > 0;
+
+  const effects: TriggeredEffect[] = [];
+  if (affix.bonusTag === 'guard') {
+    effects.push({
+      hook: 'on_battle_start',
+      op: { op: 'add_shield', amount: AFFIX_GUARD_SHIELD, target: 'self' },
+    });
+  }
+  if (affix.bonusStatus !== undefined) {
+    if (affix.bonusStatus === 'weakness') {
+      effects.push({
+        hook: 'on_hit',
+        op: { op: 'apply_weakness', stacks: 1, target: 'enemy' },
+      });
+    } else {
+      effects.push({
+        hook: 'on_hit',
+        op: {
+          op: 'apply_status',
+          statusId: affix.bonusStatus,
+          stacks: 1,
+          duration: DEFAULT_STATUS_DURATION,
+          target: affix.bonusStatus === 'ember' ? 'self' : 'enemy',
+        },
+      });
+    }
+  }
+
+  const clanAffinity: Clan | undefined = isClan(affix.bonusTag)
+    ? affix.bonusTag
+    : isClan(affix.bonusStatus)
+      ? affix.bonusStatus
+      : undefined;
+
+  return {
+    id: affix.id,
+    name: affix.name,
+    description: affix.description,
+    rarity: affix.rarity,
+    ...(clanAffinity !== undefined ? { clanAffinity } : {}),
+    ...(hasStatMod ? { statMod } : {}),
+    ...(effects.length > 0 ? { effects } : {}),
+  };
+}
+
+function mapEncounterTier(kind: DataEncounterDef['kind']): EncounterTier {
+  switch (kind) {
+    case 'normal':
+      return 'common';
+    case 'elite':
+      return 'elite';
+    case 'boss':
+      return 'boss';
+    default: {
+      const _exhaustive: never = kind;
+      return _exhaustive;
+    }
+  }
+}
+
+interface MutableEncounterEntry {
+  readonly floorMin: number;
+  readonly floorMax: number;
+  readonly speciesId: string;
+  readonly tier: EncounterTier;
+  weight: number;
+}
+
+function mapEncounters(encounters: readonly DataEncounterDef[]): readonly FloorEncounterEntry[] {
+  const deduped = new Map<string, MutableEncounterEntry>();
+
+  for (const enc of encounters) {
+    if (!Number.isFinite(enc.weight) || enc.weight <= 0) {
+      continue;
+    }
+    const floorMin = Math.max(1, toInt(enc.floorMin));
+    const floorMax = Math.max(floorMin, toInt(enc.floorMax));
+    const tier = mapEncounterTier(enc.kind);
+    const weight = Math.max(1, toInt(enc.weight));
+
+    for (const slot of enc.enemies) {
+      const speciesId = slot.speciesId.trim();
+      if (speciesId.length === 0) {
+        continue;
+      }
+      const key = `${String(floorMin)}|${String(floorMax)}|${speciesId}|${tier}`;
+      const existing = deduped.get(key);
+      if (existing !== undefined) {
+        existing.weight += weight;
+      } else {
+        deduped.set(key, {
+          floorMin,
+          floorMax,
+          speciesId,
+          tier,
+          weight,
+        });
+      }
+    }
+  }
+
+  const entries: FloorEncounterEntry[] = [];
+  for (const entry of deduped.values()) {
+    entries.push({
+      floorMin: entry.floorMin,
+      floorMax: entry.floorMax,
+      speciesId: entry.speciesId,
+      weight: entry.weight,
+      tier: entry.tier,
+    });
+  }
+  return entries;
+}
+
+export function buildContentPack(dataset: CodexDataset): ContentPack {
+  return {
+    version: CONTENT_PACK_VERSION,
+    species: dataset.species.map(mapSpecies),
+    skills: dataset.skills.map(mapSkill),
+    affixes: dataset.affixes.map(mapAffix),
+    relics: dataset.relics.map(mapRelic),
+    encounters: mapEncounters(dataset.encounters),
+  };
+}
+
+export const CONTENT_PACK: ContentPack = buildContentPack(CODEX_DATASET);
