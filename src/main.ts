@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { CONTENT_PACK } from './data/content-pack';
 import {
   createRun,
   stateHash,
@@ -13,6 +14,7 @@ import {
   type EncounterTier,
   type EnemyIntent,
   type Input,
+  type PactConditionDef,
   type Point,
   type RunPhase,
   type RunState,
@@ -53,12 +55,39 @@ const MAX_BATTLE_ENEMIES = 3;
 const MAX_PARTY_SLOTS = 3;
 
 const DEFAULT_SEED = 20261128;
+const DEFAULT_RUN_FLOORS = 5;
 
 const DEFAULT_STARTER_PARTY: readonly StarterCreatureSpec[] = [
-  { speciesId: 'starter_echo' },
-  { speciesId: 'starter_corrode' },
-  { speciesId: 'starter_ember' },
+  { speciesId: 'echo_eave' },
+  { speciesId: 'corrode_moss' },
+  { speciesId: 'ember_candle' },
 ];
+
+const SPECIES_NAME_BY_ID: ReadonlyMap<string, string> = new Map(
+  CONTENT_PACK.species.map((s) => [s.id, s.name]),
+);
+const SKILL_DEF_BY_ID = new Map(CONTENT_PACK.skills.map((s) => [s.id, s]));
+const RELIC_NAME_BY_ID: ReadonlyMap<string, string> = new Map(
+  CONTENT_PACK.relics.map((r) => [r.id, r.name]),
+);
+
+function getSpeciesName(speciesId: string): string {
+  return SPECIES_NAME_BY_ID.get(speciesId) ?? speciesId;
+}
+
+function getSkillName(skillId: string): string {
+  if (skillId === 'basic_strike') {
+    return '基础击';
+  }
+  if (skillId === 'probe_weakness') {
+    return '压制破绽';
+  }
+  return SKILL_DEF_BY_ID.get(skillId)?.name ?? skillId;
+}
+
+function getRelicName(relicId: string): string {
+  return RELIC_NAME_BY_ID.get(relicId) ?? relicId;
+}
 
 const FONT_SERIF = '"Songti SC", "Noto Serif SC", "STSong", Georgia, serif';
 const FONT_MONO =
@@ -156,6 +185,18 @@ const COLORS = {
   battleActionFrontFill: 0x142b26,
   battleActionBenchFill: 0x131c2b,
   battleActionDisabledFill: 0x0d121b,
+  battleCardEnragedFill: 0x220d10,
+  battleCardEnragedBorder: 0xe85040,
+  battlePactFill: 0x0d1522,
+  battlePactBorder: 0x2d405c,
+  battlePactReadyBorder: 0x6bc4a6,
+  battlePactTrack: 0x161f2e,
+  battleEnrageBannerFill: 0x2b1014,
+  battleWeakBannerFill: 0x102421,
+  resolvedAsh: 0x364359,
+  resolvedPactSeal: 0x3b7a68,
+  settlementFill: 0x0b101a,
+  settlementSubFill: 0x101725,
 } as const;
 
 const TEXT_COLORS = {
@@ -175,6 +216,8 @@ const TEXT_COLORS = {
   battleAmber: '#f2a359',
   battleAmberSoft: '#e6bc8a',
   battleShield: '#88b8e0',
+  battleEnrage: '#ff6f5c',
+  battleEnrageSoft: '#f2a599',
   alertActive: '#e8735a',
   alertCalm: '#6f7f99',
   footer: '#8c9cb5',
@@ -279,6 +322,25 @@ interface EnemyCardWidgets {
   readonly intentSubText: Phaser.GameObjects.Text;
 }
 
+interface PactCardWidgets {
+  readonly titleText: Phaser.GameObjects.Text;
+  readonly chanceText: Phaser.GameObjects.Text;
+  readonly factorRow1Text: Phaser.GameObjects.Text;
+  readonly factorRow2Text: Phaser.GameObjects.Text;
+  readonly statusText: Phaser.GameObjects.Text;
+  readonly actionText: Phaser.GameObjects.Text;
+}
+
+interface SettlementWidgets {
+  readonly titleText: Phaser.GameObjects.Text;
+  readonly subtitleText: Phaser.GameObjects.Text;
+  readonly statsLeftText: Phaser.GameObjects.Text;
+  readonly statsRightText: Phaser.GameObjects.Text;
+  readonly codexTitleText: Phaser.GameObjects.Text;
+  readonly codexBodyText: Phaser.GameObjects.Text;
+  readonly ctaText: Phaser.GameObjects.Text;
+}
+
 interface PartyCardWidgets {
   readonly roleText: Phaser.GameObjects.Text;
   readonly hitPillText: Phaser.GameObjects.Text;
@@ -302,6 +364,7 @@ interface PartyHitRecord {
 interface PlayerHitRecord {
   readonly actorIndex: number;
   readonly targetUid: string;
+  readonly skillId: string;
   readonly hpDamage: number;
   readonly blockedByShield: number;
   readonly relation: WuXingRelation;
@@ -311,6 +374,13 @@ interface PlayerHitRecord {
 interface SwitchRecord {
   readonly fromIndex: number;
   readonly toIndex: number;
+}
+
+interface PactOutcomeRecord {
+  readonly speciesId: string;
+  readonly succeeded: boolean;
+  readonly chanceBp: number;
+  readonly enraged: boolean;
 }
 
 interface StepCombatAnalysis {
@@ -324,6 +394,12 @@ interface StepCombatAnalysis {
   readonly autoSwitches: readonly SwitchRecord[];
   readonly ignoredReason: string | null;
   readonly fleeBlocked: boolean;
+  readonly weaknessApplied: number;
+  readonly weaknessTotal: number;
+  readonly pactOutcome: PactOutcomeRecord | null;
+  readonly healTotal: number;
+  readonly shrineClaimed: boolean;
+  readonly floorDescended: boolean;
 }
 
 function resolveWuXingMatchup(attacker: Element, defender: Element): WuXingRelation {
@@ -433,6 +509,51 @@ function didHitCauseFaint(
   return false;
 }
 
+function formatBondCondition(condition: PactConditionDef | null): string {
+  if (condition === null || condition.kind === 'none') {
+    return '无特殊前置条件';
+  }
+  switch (condition.kind) {
+    case 'shield_broken':
+      return '需先击破敌方护盾';
+    case 'min_weakness':
+      return `需虚弱达 ${String(condition.value ?? 1)} 层`;
+    case 'clear_adds':
+      return '需先清空其余随从';
+    case 'hp_below_pct':
+      return `需敌血降至 ${String(condition.value ?? 50)}% 以下`;
+    case 'advantage_hits':
+      return `需五行克制命中 ${String(condition.value ?? 1)} 次`;
+    default: {
+      const _exhaustive: never = condition.kind;
+      return _exhaustive;
+    }
+  }
+}
+
+function pactChanceColor(chanceBp: number): { readonly hex: number; readonly text: string } {
+  if (chanceBp >= 5500) {
+    return { hex: COLORS.stairsUnlocked, text: TEXT_COLORS.logJade };
+  }
+  if (chanceBp >= 3000) {
+    return { hex: COLORS.shrineAmber, text: TEXT_COLORS.battleAmber };
+  }
+  return { hex: COLORS.chasingFill, text: TEXT_COLORS.logAlert };
+}
+
+function formatBpPct(bp: number): string {
+  const safe = Math.max(0, Math.floor(bp));
+  const whole = Math.floor(safe / 100);
+  const rem = safe % 100;
+  if (rem === 0) {
+    return `${String(whole)}%`;
+  }
+  if (rem % 10 === 0) {
+    return `${String(whole)}.${String(rem / 10)}%`;
+  }
+  return `${String(whole)}.${String(rem).padStart(2, '0')}%`;
+}
+
 function analyzeLastStepCombat(state: RunState, initialFrontIndex: number): StepCombatAnalysis {
   const backRowEventIndices = new Set<number>();
   const backRowHitByUid = new Map<string, PartyHitRecord>();
@@ -452,6 +573,12 @@ function analyzeLastStepCombat(state: RunState, initialFrontIndex: number): Step
   const autoSwitches: SwitchRecord[] = [];
   let ignoredReason: string | null = null;
   let fleeBlocked = false;
+  let weaknessApplied = 0;
+  let weaknessTotal = 0;
+  let pactOutcome: PactOutcomeRecord | null = null;
+  let healTotal = 0;
+  let shrineClaimed = false;
+  let floorDescended = false;
 
   for (let i = 0; i < state.lastEvents.length; i += 1) {
     const event = state.lastEvents[i];
@@ -473,6 +600,32 @@ function analyzeLastStepCombat(state: RunState, initialFrontIndex: number): Step
     }
     if (event.type === 'fled' && !event.succeeded) {
       fleeBlocked = true;
+      continue;
+    }
+    if (event.type === 'weakness_applied') {
+      weaknessApplied += event.stacks;
+      weaknessTotal = event.totalWeakness;
+      continue;
+    }
+    if (event.type === 'pact_resolved') {
+      pactOutcome = {
+        speciesId: event.speciesId,
+        succeeded: event.succeeded,
+        chanceBp: event.chanceBp,
+        enraged: event.enraged,
+      };
+      continue;
+    }
+    if (event.type === 'heal_resolved') {
+      healTotal += event.amount;
+      continue;
+    }
+    if (event.type === 'shrine_claimed') {
+      shrineClaimed = true;
+      continue;
+    }
+    if (event.type === 'floor_descended') {
+      floorDescended = true;
       continue;
     }
     if (event.type !== 'attack_resolved') {
@@ -512,6 +665,7 @@ function analyzeLastStepCombat(state: RunState, initialFrontIndex: number): Step
       playerHits.push({
         actorIndex: actorPartyIdx,
         targetUid: event.targetUid,
+        skillId: event.skillId,
         hpDamage: event.damage,
         blockedByShield: event.blockedByShield,
         relation: event.relation,
@@ -531,6 +685,12 @@ function analyzeLastStepCombat(state: RunState, initialFrontIndex: number): Step
     autoSwitches,
     ignoredReason,
     fleeBlocked,
+    weaknessApplied,
+    weaknessTotal,
+    pactOutcome,
+    healTotal,
+    shrineClaimed,
+    floorDescended,
   };
 }
 
@@ -550,6 +710,26 @@ function resolveInitialSeed(): number {
   const parsed = Number.parseInt(trimmed, 10);
   if (!Number.isSafeInteger(parsed)) {
     return DEFAULT_SEED;
+  }
+  return parsed;
+}
+
+function resolveInitialMaxFloors(): number | undefined {
+  if (typeof window === 'undefined') {
+    return undefined;
+  }
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('floors');
+  if (raw === null) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return undefined;
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 12) {
+    return undefined;
   }
   return parsed;
 }
@@ -611,9 +791,9 @@ function formatActionIgnored(state: RunState, reason: string): string {
         return '请先完成择赏';
       }
       if (state.phase === 'battle' && state.battle?.isBoss === true) {
-        return '激战镇守中：[Space/J] 出招 · [1-3] 换人';
+        return '激战镇守中：[Space/J] 强攻 · [K] 压制 · [P] 结契 · [1-3] 换人';
       }
-      return '激战中：[Space/J] 出招 · [1-3] 换人 · [F] 撤退';
+      return '激战中：[Space/J] 强攻 · [K] 压制 · [P] 结契 · [1-3] 换人 · [F] 撤退';
     case 'not_in_battle_phase':
       return '当前未处于遭遇战';
     case 'not_on_stairs':
@@ -637,6 +817,10 @@ function formatActionIgnored(state: RunState, reason: string): string {
     case 'no_living_enemy':
     case 'target_fainted':
       return '目标敌兽已倒下';
+    case 'pact_condition_not_met':
+      return '结契条件尚未达成，尚不可结契';
+    case 'pact_attempts_exhausted':
+      return '本场结契次数已耗尽';
     default:
       return `操作未生效（${truncateText(reason, 12)}）`;
   }
@@ -676,13 +860,16 @@ class ExploreScene extends Phaser.Scene {
   private runState: RunState;
   private eventLog: LogEntry[] = [];
   private chasingTrails = new Map<string, Point[]>();
+  private pactedEncounterIds = new Set<string>();
   private lastEncounterInitiatedBy: 'player' | 'enemy' | null = null;
+  private bossJustUnlockedStairs = false;
   private lastStepCombat: StepCombatAnalysis;
 
   private mapGraphics: Phaser.GameObjects.Graphics | null = null;
   private overlayGraphics: Phaser.GameObjects.Graphics | null = null;
   private legendGraphics: Phaser.GameObjects.Graphics | null = null;
   private battleGraphics: Phaser.GameObjects.Graphics | null = null;
+  private settlementGraphics: Phaser.GameObjects.Graphics | null = null;
 
   private headerStatusText: Phaser.GameObjects.Text | null = null;
   private headerChasingText: Phaser.GameObjects.Text | null = null;
@@ -707,17 +894,23 @@ class ExploreScene extends Phaser.Scene {
   private battleSubText: Phaser.GameObjects.Text | null = null;
   private battleIntentPillText: Phaser.GameObjects.Text | null = null;
   private battleEnemyCards: EnemyCardWidgets[] = [];
+  private battlePactCard: PactCardWidgets | null = null;
   private battleFeedbackPrimaryText: Phaser.GameObjects.Text | null = null;
   private battleFeedbackSecondaryText: Phaser.GameObjects.Text | null = null;
   private battlePartyCards: PartyCardWidgets[] = [];
   private battleActionHintText: Phaser.GameObjects.Text | null = null;
 
+  private settlementWidgets: SettlementWidgets | null = null;
+
   private footerText: Phaser.GameObjects.Text | null = null;
 
   constructor() {
     super({ key: 'ExploreScene' });
+    const maxFloors = resolveInitialMaxFloors() ?? DEFAULT_RUN_FLOORS;
     this.runState = createRun(resolveInitialSeed(), {
       starterParty: DEFAULT_STARTER_PARTY,
+      maxFloors,
+      content: CONTENT_PACK,
     });
     this.lastStepCombat = analyzeLastStepCombat(this.runState, this.runState.party.activeIndex);
     this.appendEventsFromState(this.runState, this.lastStepCombat);
@@ -729,6 +922,7 @@ class ExploreScene extends Phaser.Scene {
     this.createSidePanelWidgets();
     this.createMapLayers();
     this.createBattleLayer();
+    this.createSettlementLayer();
     this.createFooterBar();
     this.bindKeyboard();
     this.renderState();
@@ -1036,8 +1230,63 @@ class ExploreScene extends Phaser.Scene {
       });
     }
 
+    this.battlePactCard = {
+      titleText: this.add
+        .text(0, 0, '', {
+          fontFamily: FONT_SERIF,
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: TEXT_COLORS.section,
+        })
+        .setOrigin(0, 0)
+        .setVisible(false),
+      chanceText: this.add
+        .text(0, 0, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '20px',
+          fontStyle: 'bold',
+          color: TEXT_COLORS.logJade,
+        })
+        .setOrigin(1, 0)
+        .setVisible(false),
+      factorRow1Text: this.add
+        .text(0, 0, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '12px',
+          color: TEXT_COLORS.body,
+        })
+        .setOrigin(0, 0)
+        .setVisible(false),
+      factorRow2Text: this.add
+        .text(0, 0, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '12px',
+          color: TEXT_COLORS.body,
+        })
+        .setOrigin(0, 0)
+        .setVisible(false),
+      statusText: this.add
+        .text(0, 0, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: TEXT_COLORS.battleAmber,
+        })
+        .setOrigin(0, 0)
+        .setVisible(false),
+      actionText: this.add
+        .text(0, 0, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: TEXT_COLORS.logJadeBright,
+        })
+        .setOrigin(0.5, 0.5)
+        .setVisible(false),
+    };
+
     this.battleFeedbackPrimaryText = this.add
-      .text(MAP_BOX_X + 32, MAP_BOX_Y + 257, '', {
+      .text(MAP_BOX_X + 32, MAP_BOX_Y + 254, '', {
         fontFamily: FONT_MONO,
         fontSize: '13px',
         color: TEXT_COLORS.bodyBright,
@@ -1046,7 +1295,7 @@ class ExploreScene extends Phaser.Scene {
       .setVisible(false);
 
     this.battleFeedbackSecondaryText = this.add
-      .text(MAP_BOX_X + 34, MAP_BOX_Y + 302, '', {
+      .text(MAP_BOX_X + 34, MAP_BOX_Y + 296, '', {
         fontFamily: FONT_MONO,
         fontSize: '12px',
         color: TEXT_COLORS.footer,
@@ -1130,13 +1379,85 @@ class ExploreScene extends Phaser.Scene {
     }
 
     this.battleActionHintText = this.add
-      .text(MAP_BOX_X + MAP_BOX_W / 2, MAP_BOX_Y + MAP_BOX_H - 29, '', {
+      .text(MAP_BOX_X + MAP_BOX_W / 2, MAP_BOX_Y + MAP_BOX_H - 41, '', {
         fontFamily: FONT_MONO,
         fontSize: '12px',
         color: TEXT_COLORS.logNormal,
       })
       .setOrigin(0.5, 0.5)
       .setVisible(false);
+  }
+
+  private createSettlementLayer(): void {
+    this.settlementGraphics = this.add.graphics();
+
+    const cx = MAP_BOX_X + MAP_BOX_W / 2;
+    const panelY = MAP_BOX_Y + 86;
+
+    this.settlementWidgets = {
+      titleText: this.add
+        .text(cx, panelY + 38, '', {
+          fontFamily: FONT_SERIF,
+          fontSize: '26px',
+          fontStyle: 'bold',
+          color: TEXT_COLORS.title,
+        })
+        .setOrigin(0.5, 0.5)
+        .setVisible(false),
+      subtitleText: this.add
+        .text(cx, panelY + 76, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '13px',
+          color: TEXT_COLORS.body,
+        })
+        .setOrigin(0.5, 0.5)
+        .setVisible(false),
+      statsLeftText: this.add
+        .text(cx - 296, panelY + 118, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '13px',
+          color: TEXT_COLORS.bodyBright,
+          lineSpacing: 11,
+        })
+        .setOrigin(0, 0)
+        .setVisible(false),
+      statsRightText: this.add
+        .text(cx + 16, panelY + 118, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '13px',
+          color: TEXT_COLORS.bodyBright,
+          lineSpacing: 11,
+        })
+        .setOrigin(0, 0)
+        .setVisible(false),
+      codexTitleText: this.add
+        .text(cx - 296, panelY + 250, '', {
+          fontFamily: FONT_SERIF,
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: TEXT_COLORS.logJade,
+        })
+        .setOrigin(0, 0)
+        .setVisible(false),
+      codexBodyText: this.add
+        .text(cx - 296, panelY + 276, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '12px',
+          color: TEXT_COLORS.body,
+          lineSpacing: 8,
+        })
+        .setOrigin(0, 0)
+        .setVisible(false),
+      ctaText: this.add
+        .text(cx, panelY + 372, '', {
+          fontFamily: FONT_MONO,
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: TEXT_COLORS.logJadeBright,
+        })
+        .setOrigin(0.5, 0.5)
+        .setVisible(false),
+    };
   }
 
   private createFooterBar(): void {
@@ -1176,6 +1497,12 @@ class ExploreScene extends Phaser.Scene {
       }
       if (code === 'Space' || code === 'Enter' || code === 'KeyJ') {
         return { type: 'use_skill', skillIndex: 0 };
+      }
+      if (code === 'KeyK') {
+        return { type: 'use_skill', skillIndex: 1 };
+      }
+      if (code === 'KeyP') {
+        return { type: 'attempt_pact' };
       }
       if (code === 'Digit1') {
         return { type: 'switch_active', memberIndex: 0 };
@@ -1231,8 +1558,12 @@ class ExploreScene extends Phaser.Scene {
   }
 
   private dispatch(input: Input): void {
-    const prevFrontIndex = this.runState.party.activeIndex;
-    const nextState = step(this.runState, input);
+    const prevState = this.runState;
+    const prevFrontIndex = prevState.party.activeIndex;
+    const prevBattleEncounterId = prevState.battle?.encounterId ?? null;
+    const prevStairsUnlocked = prevState.dungeon.stairsUnlocked;
+    const prevFloor = prevState.floor;
+    const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
     if (input.type === 'restart') {
       this.eventLog = [];
@@ -1240,6 +1571,19 @@ class ExploreScene extends Phaser.Scene {
     const initialFront =
       input.type === 'restart' ? nextState.party.activeIndex : prevFrontIndex;
     this.lastStepCombat = analyzeLastStepCombat(nextState, initialFront);
+    this.bossJustUnlockedStairs =
+      input.type !== 'restart' &&
+      nextState.floor === prevFloor &&
+      nextState.dungeon.isBossFloor &&
+      !prevStairsUnlocked &&
+      nextState.dungeon.stairsUnlocked;
+    if (
+      prevBattleEncounterId !== null &&
+      this.lastStepCombat.pactOutcome?.succeeded === true &&
+      nextState.phase === 'explore'
+    ) {
+      this.pactedEncounterIds.add(prevBattleEncounterId);
+    }
     this.updatePresentationState(input, nextState);
     this.appendEventsFromState(nextState, this.lastStepCombat);
     this.renderState();
@@ -1249,6 +1593,7 @@ class ExploreScene extends Phaser.Scene {
     const descended = nextState.lastEvents.some((event) => event.type === 'floor_descended');
     if (input.type === 'restart' || descended) {
       this.chasingTrails.clear();
+      this.pactedEncounterIds.clear();
       this.lastEncounterInitiatedBy = null;
     }
 
@@ -1369,7 +1714,10 @@ class ExploreScene extends Phaser.Scene {
           return null;
         }
         const node = state.dungeon.encounters.find((e) => e.id === event.encounterId);
-        const label = truncateText(node?.speciesId ?? event.encounterId, 11);
+        const label = truncateText(
+          node !== undefined ? getSpeciesName(node.speciesId) : event.encounterId,
+          11,
+        );
 
         if (!toVisible) {
           return {
@@ -1395,7 +1743,7 @@ class ExploreScene extends Phaser.Scene {
       case 'encounter_triggered': {
         const verb = event.initiatedBy === 'enemy' ? '遭追袭' : '迎面遭遇';
         return {
-          text: `${prefix}${verb} ${truncateText(event.speciesId, 13)}`,
+          text: `${prefix}${verb} ${truncateText(getSpeciesName(event.speciesId), 13)}`,
           color: TEXT_COLORS.logDanger,
         };
       }
@@ -1414,7 +1762,7 @@ class ExploreScene extends Phaser.Scene {
 
       case 'boss_appeared':
         return {
-          text: `${prefix}镇守异兽现身：${truncateText(event.speciesId, 11)}`,
+          text: `${prefix}镇守异兽现身：${truncateText(getSpeciesName(event.speciesId), 11)}`,
           color: TEXT_COLORS.logDanger,
         };
 
@@ -1486,6 +1834,7 @@ class ExploreScene extends Phaser.Scene {
 
         const relShort = formatRelationShort(event.relation);
         const relTag = relShort.length > 0 ? `(${relShort})` : '';
+        const verb = truncateText(getSkillName(event.skillId), 6);
         const color =
           event.relation === 'advantage'
             ? TEXT_COLORS.logJade
@@ -1493,7 +1842,7 @@ class ExploreScene extends Phaser.Scene {
               ? TEXT_COLORS.logAlert
               : TEXT_COLORS.logNormal;
         return {
-          text: `${prefix}我方出招 ${dmgText}${relTag}`,
+          text: `${prefix}${verb} ${dmgText}${relTag}`,
           color,
         };
       }
@@ -1536,14 +1885,14 @@ class ExploreScene extends Phaser.Scene {
 
       case 'pact_attempted':
         return {
-          text: `${prefix}尝试结契 ${truncateText(event.speciesId, 10)}（${String(Math.floor(event.chanceBp / 100))}%）`,
+          text: `${prefix}尝试结契 ${truncateText(getSpeciesName(event.speciesId), 10)}（${formatBpPct(event.chanceBp)}）`,
           color: TEXT_COLORS.logAmber,
         };
 
       case 'pact_resolved':
         return {
-          text: `${prefix}结契 ${truncateText(event.speciesId, 10)} ${event.succeeded ? '成功' : '未果'}`,
-          color: event.succeeded ? TEXT_COLORS.logJade : TEXT_COLORS.logAlert,
+          text: `${prefix}结契 ${truncateText(getSpeciesName(event.speciesId), 10)} ${event.succeeded ? '成功入谱!' : event.enraged ? '未果(敌激怒!)' : '未果'}`,
+          color: event.succeeded ? TEXT_COLORS.logJade : TEXT_COLORS.battleEnrage,
         };
 
       case 'unit_fainted':
@@ -1572,6 +1921,7 @@ class ExploreScene extends Phaser.Scene {
     this.renderSidePanel();
     this.renderOverlays();
     this.renderBattleInterface();
+    this.renderSettlementOverlay();
     this.renderFooterBar();
   }
 
@@ -1744,6 +2094,32 @@ class ExploreScene extends Phaser.Scene {
 
     // Pass 2b: Chasing beast movement trails (strictly clipped to currently visible tiles)
     this.drawChasingTrails(gfx, dungeon, originX, originY, tileSize);
+
+    // Pass 2c: Resolved encounter remnants (subtle ash cross for defeated, jade seal ring for pacted)
+    for (const encounter of dungeon.encounters) {
+      if (!encounter.resolved) {
+        continue;
+      }
+      const vis = isTileVisible(dungeon, encounter.pos);
+      const exp = isTileExplored(dungeon, encounter.pos);
+      if (!vis && !exp) {
+        continue;
+      }
+      const cx = originX + encounter.pos.x * tileSize + tileSize / 2;
+      const cy = originY + encounter.pos.y * tileSize + tileSize / 2;
+      const alpha = vis ? 0.78 : 0.42;
+      if (this.pactedEncounterIds.has(encounter.id)) {
+        gfx.lineStyle(1.3, COLORS.resolvedPactSeal, alpha);
+        gfx.strokeCircle(cx, cy, tileSize * 0.24);
+        gfx.fillStyle(COLORS.stairsUnlocked, alpha * 0.85);
+        gfx.fillCircle(cx, cy, Math.max(1.5, tileSize * 0.08));
+      } else {
+        const r = Math.max(2.5, tileSize * 0.19);
+        gfx.lineStyle(1.3, COLORS.resolvedAsh, alpha);
+        gfx.lineBetween(cx - r, cy - r, cx + r, cy + r);
+        gfx.lineBetween(cx + r, cy - r, cx - r, cy + r);
+      }
+    }
 
     // Pass 3: Wild beasts (STRICTLY hidden in unexplored and fog; only drawn when visible!)
     for (const encounter of dungeon.encounters) {
@@ -2058,8 +2434,13 @@ class ExploreScene extends Phaser.Scene {
       dungeon.playerPos.y === dungeon.stairsPos.y;
 
     let stairsLine: string;
+    const isFinalFloor = this.runState.floor >= this.runState.maxFloors;
     if (onStairs) {
-      stairsLine = dungeon.stairsUnlocked ? '★ 脚下石阶 [E]下探' : '石阶封印（镇守阻路）';
+      stairsLine = dungeon.stairsUnlocked
+        ? isFinalFloor
+          ? '★ 终层石阶 [E]踏破夜墟'
+          : '★ 脚下石阶 [E]下探'
+        : '石阶封印（镇守阻路）';
     } else if (!stairsExplored) {
       stairsLine = dungeon.stairsUnlocked ? '已开启（迷雾未探明）' : '封印中（迷雾未探明）';
     } else {
@@ -2068,6 +2449,7 @@ class ExploreScene extends Phaser.Scene {
     }
 
     const activeBeasts = dungeon.encounters.filter((e) => !e.resolved).length;
+    const clearedBeasts = dungeon.encounters.length - activeBeasts;
     const unclaimedShrines = dungeon.shrines.filter((s) => !s.claimed).length;
 
     const aliveCount = party.members.filter((m) => m.hp > 0).length;
@@ -2075,15 +2457,15 @@ class ExploreScene extends Phaser.Scene {
     const activeMember = party.members[party.activeIndex];
     const partyLine =
       activeMember !== undefined
-        ? `${String(aliveCount)}/${String(totalCount)} 存活 · 主战 HP ${String(activeMember.hp)}/${String(activeMember.maxHp)}`
-        : `${String(aliveCount)}/${String(totalCount)} 存活 · 无主战`;
+        ? `${String(aliveCount)}/${String(totalCount)} 存 · Lv.${String(activeMember.level)} HP ${String(activeMember.hp)}/${String(activeMember.maxHp)}`
+        : `${String(aliveCount)}/${String(totalCount)} 存 · 无主战`;
 
     this.overviewText.setText(
       [
-        `状态：${PHASE_LABELS[this.runState.phase]}   视距：${String(dungeon.visionRadius)} 格`,
-        `坐标：(${String(dungeon.playerPos.x)}, ${String(dungeon.playerPos.y)})   已探：${String(exploredPct)}%`,
+        `状态：${PHASE_LABELS[this.runState.phase]}  ·  兽谱 ${String(this.runState.codex.pactedSpeciesCount)}/${String(this.runState.codex.totalSpeciesCount)}`,
+        `坐标：(${String(dungeon.playerPos.x)}, ${String(dungeon.playerPos.y)})  ·  已探 ${String(exploredPct)}%`,
         `石阶：${stairsLine}`,
-        `异兽：${String(activeBeasts)} 只   祭坛：${String(unclaimedShrines)} 座`,
+        `异兽：余${String(activeBeasts)}(清${String(clearedBeasts)}) · 祭坛${String(unclaimedShrines)} · 遗物${String(this.runState.relics.length)}`,
         `编队：${partyLine}`,
       ].join('\n'),
     );
@@ -2171,7 +2553,7 @@ class ExploreScene extends Phaser.Scene {
       }
       const { encounter, distance } = entry;
       const tierTag = TIER_LABELS[encounter.tier];
-      const species = truncateText(encounter.speciesId, 15);
+      const species = truncateText(getSpeciesName(encounter.speciesId), 12);
 
       if (encounter.aiState === 'chasing') {
         rowText.setText(`◆[追击] ${species}[${tierTag}] 距${String(distance)}`);
@@ -2229,21 +2611,23 @@ class ExploreScene extends Phaser.Scene {
   private formatBattlePanelText(battle: BattleState): string {
     const enemy = battle.enemies.find((e) => e.hp > 0) ?? battle.enemies[0];
     if (enemy === undefined) {
-      return '敌情未知\n[Space/J] 出招 · [1-3] 换人';
+      return '敌情未知\n[Space/J] 强攻 · [K] 压制 · [P] 结契';
     }
 
-    const pactPct = Math.round(battle.pactFactors.chanceBp / 100);
-    const condSuffix = battle.pactFactors.conditionMet ? '' : '（条件未成）';
+    const pactPctStr = formatBpPct(battle.pactFactors.chanceBp);
+    const condSuffix = battle.pactFactors.conditionMet ? '' : '（未成）';
+    const enrageTag =
+      battle.enemyEnrageStacks > 0 ? ` 🔥激怒×${String(battle.enemyEnrageStacks)}` : '';
     const bossTag = battle.isBoss ? ' [镇守]' : '';
     const actionLine = battle.isBoss
-      ? '[Space/J] 出招 · [1-3] 换人'
-      : '[Space/J] 出招 · [1-3] 换 · [F] 撤';
+      ? '[J]攻 [K]压制 [P]结契 [1-3]换'
+      : '[J]攻 [K]压 [P]契 [1-3]换 [F]撤';
 
     return [
-      `敌兽：${truncateText(enemy.speciesId, 18)}${bossTag}`,
-      `气血：${String(enemy.hp)}/${String(enemy.maxHp)}   护盾：${String(enemy.shield)}`,
-      `五行：${ELEMENT_LABELS[enemy.element]}   氏族：${CLAN_LABELS[enemy.clan]}   回合：${String(battle.turn)}`,
-      `结契率：${String(pactPct)}%${condSuffix}`,
+      `敌兽：${truncateText(getSpeciesName(enemy.speciesId), 14)}${bossTag}`,
+      `气血：${String(enemy.hp)}/${String(enemy.maxHp)}  盾:${String(enemy.shield)}  虚:${String(enemy.weakness)}/5`,
+      `五行：${ELEMENT_LABELS[enemy.element]}  氏族：${CLAN_LABELS[enemy.clan]}${enrageTag}`,
+      `结契：${pactPctStr}${condSuffix} (余${String(Math.max(0, battle.maxPactAttempts - battle.pactAttempts))}/${String(battle.maxPactAttempts)})`,
       actionLine,
     ].join('\n');
   }
@@ -2331,49 +2715,72 @@ class ExploreScene extends Phaser.Scene {
     gfx.clear();
 
     const { dungeon, phase } = this.runState;
+    const combat = this.lastStepCombat;
 
-    const showBanner = phase === 'victory' || phase === 'gameover';
-    if (showBanner && this.bannerTitleText !== null && this.bannerDetailText !== null) {
-      let title = '';
-      let detail = '';
-      let detailColor: string = TEXT_COLORS.logJade;
-      let borderColor: number = COLORS.bannerBorderVictory;
-      let accentColor: number = COLORS.stairsUnlocked;
+    // Non-blocking explore milestone toast (boss unlock, pact success, shrine claim, floor descend)
+    let toastTitle = '';
+    let toastDetail = '';
+    let toastDetailColor: string = TEXT_COLORS.logJade;
+    let toastBorder: number = COLORS.bannerBorderVictory;
+    let toastAccent: number = COLORS.stairsUnlocked;
 
-      if (phase === 'victory') {
-        title = '【凯旋】夜墟终层已踏破！';
-        detail = `胜场 ${String(this.runState.stats.battlesWon)} · 总步数 ${String(this.runState.stats.stepsTaken)} · 深入第 ${String(this.runState.stats.maxFloorReached)} 层 · 按 [R] 开启新局`;
-        detailColor = TEXT_COLORS.logJade;
-        borderColor = COLORS.bannerBorderVictory;
-        accentColor = COLORS.stairsUnlocked;
-      } else {
-        title = '【陨落】夜行探查失利';
-        detail = `止步第 ${String(this.runState.floor)} 层 · 胜场 ${String(this.runState.stats.battlesWon)} · 总步数 ${String(this.runState.stats.stepsTaken)} · 按 [R] 重开`;
-        detailColor = TEXT_COLORS.logDanger;
-        borderColor = COLORS.bannerBorderGameover;
-        accentColor = COLORS.bannerBorderGameover;
+    if (phase === 'explore') {
+      if (this.bossJustUnlockedStairs) {
+        const isFinal = this.runState.floor >= this.runState.maxFloors;
+        const stairsLoc = isTileExplored(dungeon, dungeon.stairsPos)
+          ? `(${String(dungeon.stairsPos.x)},${String(dungeon.stairsPos.y)})`
+          : '本层石阶处';
+        toastTitle = '★ 镇守已除 · 石阶封印解除！';
+        toastDetail = `请前往 ${stairsLoc} 按 [E] ${isFinal ? '踏破夜墟、凯旋归庭' : '下探更深层'}${combat.healTotal > 0 ? ` · 战后休整 +${String(combat.healTotal)} HP` : ''}`;
+      } else if (combat.pactOutcome?.succeeded === true) {
+        toastTitle = `✦ 结契成功 · ${truncateText(getSpeciesName(combat.pactOutcome.speciesId), 14)} 已入兽谱！`;
+        toastDetail = `兽谱进度 ${String(this.runState.codex.pactedSpeciesCount)}/${String(this.runState.codex.totalSpeciesCount)} · 胜场 ${String(this.runState.stats.battlesWon)}${combat.healTotal > 0 ? ` · 战后休整 +${String(combat.healTotal)} HP` : ''}`;
+      } else if (combat.shrineClaimed) {
+        const latestRelic = this.runState.relics[this.runState.relics.length - 1];
+        const relicNote =
+          latestRelic !== undefined
+            ? `获得遗物「${getRelicName(latestRelic.id)}」`
+            : '全遗物已齐备';
+        toastTitle = '✦ 启封遗物祭坛 · 敌意缓和';
+        toastDetail = `${relicNote}${combat.healTotal > 0 ? ` · 全队回复 +${String(combat.healTotal)} HP` : ' · 队内气血已满'}`;
+        toastDetailColor = TEXT_COLORS.logAmber;
+        toastBorder = COLORS.shrineAmber;
+        toastAccent = COLORS.shrineAmber;
+      } else if (combat.floorDescended) {
+        const lvl = this.runState.party.members[0]?.level ?? this.runState.floor;
+        toastTitle = `✦ 踏入第 ${String(this.runState.floor)}/${String(this.runState.maxFloors)} 层${dungeon.isBossFloor ? ' · 镇守之层' : ''}`;
+        toastDetail = `全队成长 Lv.${String(lvl)} (HP+4 攻+2 防+1)${combat.healTotal > 0 ? ` · 回复 +${String(combat.healTotal)} HP` : ''}${dungeon.isBossFloor ? ' · 需破镇守以启石阶' : ''}`;
       }
+    }
 
-      this.bannerTitleText.setText(title).setVisible(true);
-      this.bannerDetailText.setText(detail).setColor(detailColor).setVisible(true);
+    const onStairs =
+      phase === 'explore' &&
+      dungeon.playerPos.x === dungeon.stairsPos.x &&
+      dungeon.playerPos.y === dungeon.stairsPos.y;
+
+    if (
+      toastTitle.length > 0 &&
+      this.bannerTitleText !== null &&
+      this.bannerDetailText !== null
+    ) {
+      this.bannerTitleText.setText(toastTitle).setVisible(true);
+      this.bannerDetailText.setText(toastDetail).setColor(toastDetailColor).setVisible(true);
 
       const contentW = Math.max(this.bannerTitleText.width, this.bannerDetailText.width);
       const bannerW = Math.max(360, Math.min(MAP_BOX_W - 24, Math.ceil(contentW) + 32));
       const bannerH = 62;
       const bannerX = MAP_BOX_X + 12;
-      // Place in top-left if player is in the lower half, bottom-left if player is in the upper half,
-      // keeping the player, caught-up beast, and pursuit trail unobstructed underneath.
-      const placeTop = dungeon.playerPos.y >= dungeon.height / 2;
+      const placeTop = onStairs || dungeon.playerPos.y >= dungeon.height / 2;
       const bannerY = placeTop ? MAP_BOX_Y + 12 : MAP_BOX_Y + MAP_BOX_H - bannerH - 12;
 
       this.bannerTitleText.setPosition(bannerX + 14, bannerY + 10);
       this.bannerDetailText.setPosition(bannerX + 14, bannerY + 36);
 
-      gfx.fillStyle(COLORS.bannerFill, 0.9);
+      gfx.fillStyle(COLORS.bannerFill, 0.92);
       gfx.fillRect(bannerX, bannerY, bannerW, bannerH);
-      gfx.lineStyle(1.5, borderColor, 0.95);
+      gfx.lineStyle(1.5, toastBorder, 0.95);
       gfx.strokeRect(bannerX + 0.75, bannerY + 0.75, bannerW - 1.5, bannerH - 1.5);
-      gfx.fillStyle(accentColor, 0.95);
+      gfx.fillStyle(toastAccent, 0.95);
       gfx.fillRect(bannerX + 2, bannerY + 2, 3, bannerH - 4);
     } else {
       this.bannerTitleText?.setVisible(false);
@@ -2381,15 +2788,13 @@ class ExploreScene extends Phaser.Scene {
     }
 
     // Contextual bottom-center pill when standing on stairs during exploration
-    const onStairs =
-      phase === 'explore' &&
-      dungeon.playerPos.x === dungeon.stairsPos.x &&
-      dungeon.playerPos.y === dungeon.stairsPos.y;
-
     if (onStairs && this.stairsHintText !== null) {
+      const isFinalFloor = this.runState.floor >= this.runState.maxFloors;
       const hint = dungeon.stairsUnlocked
-        ? '★ 已立于石阶之上 · 按 [E] 或 [Enter] 下探深层'
-        : '石阶被镇守封印 · 尚不可下探';
+        ? isFinalFloor
+          ? '★ 终层石阶已启 · 按 [E] 或 [Enter] 踏破夜墟、凯旋归庭！'
+          : '★ 已立于石阶之上 · 按 [E] 或 [Enter] 下探深层'
+        : '石阶被镇守封印 · 请先击败或结契本层镇守异兽';
       const color = dungeon.stairsUnlocked ? TEXT_COLORS.logJade : TEXT_COLORS.logDanger;
       const border = dungeon.stairsUnlocked ? COLORS.stairsUnlocked : COLORS.stairsLocked;
 
@@ -2415,6 +2820,15 @@ class ExploreScene extends Phaser.Scene {
     this.battleFeedbackPrimaryText?.setVisible(visible);
     this.battleFeedbackSecondaryText?.setVisible(visible);
     this.battleActionHintText?.setVisible(visible);
+
+    if (this.battlePactCard !== null) {
+      this.battlePactCard.titleText.setVisible(visible);
+      this.battlePactCard.chanceText.setVisible(visible);
+      this.battlePactCard.factorRow1Text.setVisible(visible);
+      this.battlePactCard.factorRow2Text.setVisible(visible);
+      this.battlePactCard.statusText.setVisible(visible);
+      this.battlePactCard.actionText.setVisible(visible);
+    }
 
     for (const card of this.battleEnemyCards) {
       card.titleText.setVisible(visible);
@@ -2450,14 +2864,24 @@ class ExploreScene extends Phaser.Scene {
       return;
     }
 
+    const isEnraged = battle.enemyEnrageStacks > 0;
+
     // Outer arena card covering the 924x588 main viewport cleanly
     gfx.fillStyle(COLORS.battleArenaFill, 0.98);
     gfx.fillRect(MAP_BOX_X, MAP_BOX_Y, MAP_BOX_W, MAP_BOX_H);
-    gfx.lineStyle(1.5, COLORS.battleArenaBorder, 1);
+    gfx.lineStyle(
+      isEnraged ? 2 : 1.5,
+      isEnraged ? COLORS.battleCardEnragedBorder : COLORS.battleArenaBorder,
+      1,
+    );
     gfx.strokeRect(MAP_BOX_X + 0.75, MAP_BOX_Y + 0.75, MAP_BOX_W - 1.5, MAP_BOX_H - 1.5);
 
     // Subtle Oriental corner accents
-    const cornerColor = battle.isBoss ? COLORS.battleCardBossBorder : COLORS.mapCorner;
+    const cornerColor = isEnraged
+      ? COLORS.battleCardEnragedBorder
+      : battle.isBoss
+        ? COLORS.battleCardBossBorder
+        : COLORS.mapCorner;
     const cornerLen = 14;
     const rightX = MAP_BOX_X + MAP_BOX_W;
     const bottomY = MAP_BOX_Y + MAP_BOX_H;
@@ -2478,28 +2902,34 @@ class ExploreScene extends Phaser.Scene {
     gfx.lineBetween(MAP_BOX_X + 2, MAP_BOX_Y + 44, rightX - 2, MAP_BOX_Y + 44);
 
     // Header accent tick
-    gfx.fillStyle(battle.isBoss ? COLORS.chasingFill : COLORS.chasingRing, 0.95);
+    gfx.fillStyle(
+      isEnraged || battle.isBoss ? COLORS.chasingFill : COLORS.chasingRing,
+      0.95,
+    );
     gfx.fillRect(MAP_BOX_X + 16, MAP_BOX_Y + 15, 3, 16);
 
     const battleLabel = battle.isBoss ? '镇守战' : '遭遇战';
     if (this.battleTitleText !== null) {
       this.battleTitleText
         .setText(`${battleLabel} · 第 ${String(battle.turn)} 回合`)
-        .setColor(battle.isBoss ? TEXT_COLORS.logAlert : TEXT_COLORS.title)
+        .setColor(battle.isBoss || isEnraged ? TEXT_COLORS.logAlert : TEXT_COLORS.title)
         .setVisible(true);
     }
 
     if (this.battleSubText !== null) {
-      const pactPct = Math.round(battle.pactFactors.chanceBp / 100);
       const entryPrefix =
         battle.turn === 1 && this.lastEncounterInitiatedBy === 'enemy' ? '遭敌追袭 · ' : '';
+      const enrageTag = isEnraged ? ` · 🔥激怒×${String(battle.enemyEnrageStacks)}` : '';
       const subX =
         this.battleTitleText !== null
-          ? this.battleTitleText.x + Math.ceil(this.battleTitleText.width) + 18
+          ? this.battleTitleText.x + Math.ceil(this.battleTitleText.width) + 16
           : MAP_BOX_X + 216;
       this.battleSubText
         .setPosition(subX, MAP_BOX_Y + 23)
-        .setText(`${entryPrefix}第 ${String(this.runState.floor)} 层 · 结契率 ${String(pactPct)}%`)
+        .setColor(isEnraged ? TEXT_COLORS.battleEnrage : TEXT_COLORS.footer)
+        .setText(
+          `${entryPrefix}第 ${String(this.runState.floor)}/${String(this.runState.maxFloors)} 层 · 兽谱 ${String(this.runState.codex.pactedSpeciesCount)}/${String(this.runState.codex.totalSpeciesCount)}${enrageTag}`,
+        )
         .setVisible(true);
     }
 
@@ -2510,7 +2940,13 @@ class ExploreScene extends Phaser.Scene {
         : '敌方意图：猛击前锋（承伤 100%）';
       this.battleIntentPillText
         .setText(pillLabel)
-        .setColor(hasSweepIntent ? TEXT_COLORS.battleAmber : TEXT_COLORS.body)
+        .setColor(
+          isEnraged
+            ? TEXT_COLORS.battleEnrage
+            : hasSweepIntent
+              ? TEXT_COLORS.battleAmber
+              : TEXT_COLORS.body,
+        )
         .setVisible(true);
 
       const pillW = Math.ceil(this.battleIntentPillText.width) + 22;
@@ -2518,32 +2954,44 @@ class ExploreScene extends Phaser.Scene {
       const pillX = MAP_BOX_X + MAP_BOX_W - 15 - pillW;
       const pillY = MAP_BOX_Y + 10;
       gfx.fillStyle(
-        hasSweepIntent ? COLORS.battleIntentSweepFill : COLORS.battleIntentFrontFill,
+        isEnraged
+          ? COLORS.battleEnrageBannerFill
+          : hasSweepIntent
+            ? COLORS.battleIntentSweepFill
+            : COLORS.battleIntentFrontFill,
         1,
       );
       gfx.fillRect(pillX, pillY, pillW, pillH);
       gfx.lineStyle(
-        hasSweepIntent ? 1.4 : 1,
-        hasSweepIntent ? COLORS.battleIntentSweepBorder : COLORS.battleIntentFrontBorder,
+        isEnraged || hasSweepIntent ? 1.5 : 1,
+        isEnraged
+          ? COLORS.battleCardEnragedBorder
+          : hasSweepIntent
+            ? COLORS.battleIntentSweepBorder
+            : COLORS.battleIntentFrontBorder,
         0.95,
       );
       gfx.strokeRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1);
     }
 
-    const leadEnemy = battle.enemies.find((e) => e.hp > 0) ?? battle.enemies[0];
+    const leadEnemy =
+      battle.enemies.find((e) => e.uid === battle.pactTargetUid && e.hp > 0) ??
+      battle.enemies.find((e) => e.hp > 0) ??
+      battle.enemies[0];
 
-    // Zone 2: Top-Center Enemy Card(s)
+    // Zone 2: Side-by-Side Enemy Card(s) (Left) + Dedicated Pact Meter & 3-Factor Breakdown (Right)
     this.renderBattleEnemies(gfx, battle);
+    this.renderBattlePactCard(gfx, battle, leadEnemy);
 
-    // Zone 3: Middle Combat Feedback Strip
+    // Zone 3: Middle Combat & Enrage Feedback Strip
     this.renderBattleFeedback(gfx, battle, leadEnemy);
 
     // Zone 4: Bottom 3-Beast Formation Row
     this.renderBattlePartyCards(gfx, leadEnemy);
 
-    // Zone 5: Bottom Arena Action Hint Bar
+    // Zone 5: Bottom Arena Action Hint Bar (Y = 588..622, clean margin inside 646)
     const hintX = MAP_BOX_X + 18;
-    const hintY = MAP_BOX_Y + MAP_BOX_H - 46;
+    const hintY = MAP_BOX_Y + MAP_BOX_H - 58;
     const hintW = MAP_BOX_W - 36;
     const hintH = 34;
     gfx.fillStyle(COLORS.battleArenaHeader, 0.96);
@@ -2553,9 +3001,10 @@ class ExploreScene extends Phaser.Scene {
 
     if (this.battleActionHintText !== null) {
       const hintLine = battle.isBoss
-        ? '[Space / Enter / J] 前锋出招   ·   [1 / 2 / 3] 换入前锋（消耗回合）   ·   镇守战不可撤退   ·   [R] 重开'
-        : '[Space / Enter / J] 前锋出招   ·   [1 / 2 / 3] 换入前锋（消耗回合）   ·   [F] 撤退 (+10敌意)   ·   [R] 重开';
-      this.battleActionHintText.setText(hintLine).setVisible(true);
+        ? '[Space/J] 强攻  ·  [K] 压制叠虚弱  ·  [P] 尝试结契  ·  [1/2/3] 换人(耗回合)  ·  镇守不可撤退  ·  [R] 重开'
+        : '[Space/J] 强攻  ·  [K] 压制叠虚弱  ·  [P] 尝试结契  ·  [1/2/3] 换人(耗回合)  ·  [F] 撤退 (+10敌意)  ·  [R] 重开';
+      this.battleActionHintText.setPosition(MAP_BOX_X + MAP_BOX_W / 2, hintY + hintH / 2).setVisible(true);
+      fitTextToWidth(this.battleActionHintText, hintLine, hintW - 20);
     }
   }
 
@@ -2568,13 +3017,15 @@ class ExploreScene extends Phaser.Scene {
       (e) => e.id === battle.encounterId,
     );
     const baseTier: EncounterTier = encounterNode?.tier ?? (battle.isBoss ? 'boss' : 'common');
+    const isEnraged = battle.enemyEnrageStacks > 0;
 
-    const cardH = 166;
-    const cardY = MAP_BOX_Y + 60;
-    const cardW = count <= 1 ? 640 : count === 2 ? 436 : 286;
-    const gap = count === 2 ? 16 : 14;
-    const totalW = count > 0 ? count * cardW + (count - 1) * gap : 0;
-    const startX = Math.floor(MAP_BOX_X + (MAP_BOX_W - totalW) / 2);
+    // Left Zone of Top Row: X = 38..532 (W = 494), Y = 110..286 (H = 176)
+    const zoneX = MAP_BOX_X + 18;
+    const zoneW = 494;
+    const cardY = MAP_BOX_Y + 52;
+    const cardH = 176;
+    const gap = count >= 3 ? 8 : 12;
+    const cardW = count <= 1 ? zoneW : Math.floor((zoneW - gap * (count - 1)) / count);
 
     for (let i = 0; i < MAX_BATTLE_ENEMIES; i += 1) {
       const widgets = this.battleEnemyCards[i];
@@ -2592,65 +3043,81 @@ class ExploreScene extends Phaser.Scene {
         continue;
       }
 
-      const cardX = startX + i * (cardW + gap);
+      const cardX = zoneX + i * (cardW + gap);
       const isFainted = enemy.hp <= 0;
       const tier: EncounterTier = i === 0 ? baseTier : 'common';
       const isBossCard = tier === 'boss';
+      const enragedCard = !isFainted && isEnraged;
 
       const cardFill = isFainted
         ? COLORS.battleCardFaintedFill
-        : isBossCard
-          ? COLORS.battleCardBossFill
-          : COLORS.battleCardFill;
+        : enragedCard
+          ? COLORS.battleCardEnragedFill
+          : isBossCard
+            ? COLORS.battleCardBossFill
+            : COLORS.battleCardFill;
       const cardBorder = isFainted
         ? COLORS.battleCardFaintedBorder
-        : isBossCard
-          ? COLORS.battleCardBossBorder
-          : COLORS.battleCardBorder;
+        : enragedCard
+          ? COLORS.battleCardEnragedBorder
+          : isBossCard
+            ? COLORS.battleCardBossBorder
+            : COLORS.battleCardBorder;
 
       gfx.fillStyle(cardFill, 1);
       gfx.fillRect(cardX, cardY, cardW, cardH);
-      gfx.lineStyle(isBossCard ? 1.6 : 1.2, cardBorder, 0.95);
+      gfx.lineStyle(enragedCard ? 2 : isBossCard ? 1.6 : 1.2, cardBorder, 0.98);
       gfx.strokeRect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
 
-      const speciesMax = count >= 3 ? 13 : 22;
-      const titleColor = isFainted
-        ? TEXT_COLORS.subtle
-        : isBossCard
-          ? TEXT_COLORS.logAlert
-          : TEXT_COLORS.title;
-      widgets.titleText
-        .setPosition(cardX + 16, cardY + 12)
-        .setText(`${truncateText(enemy.speciesId, speciesMax)}  [${TIER_LABELS[tier]}]`)
-        .setColor(titleColor)
-        .setVisible(true);
+      if (enragedCard) {
+        gfx.fillStyle(COLORS.battleCardEnragedBorder, 0.9);
+        gfx.fillRect(cardX + 2, cardY + 2, cardW - 4, 3);
+      }
 
-      const badgeLabel =
-        count >= 3
+      const badgeLabel = enragedCard
+        ? count >= 2
+          ? `🔥×${String(battle.enemyEnrageStacks)}`
+          : `🔥 激怒×${String(battle.enemyEnrageStacks)} · ${ELEMENT_LABELS[enemy.element]}/${CLAN_LABELS[enemy.clan]}`
+        : count >= 2
           ? `${ELEMENT_LABELS[enemy.element]}·${CLAN_LABELS[enemy.clan]}`
           : `五行·${ELEMENT_LABELS[enemy.element]}  |  氏族·${CLAN_LABELS[enemy.clan]}`;
       widgets.badgeText
-        .setPosition(cardX + cardW - 16, cardY + 14)
+        .setPosition(cardX + cardW - 14, cardY + 14)
         .setText(badgeLabel)
-        .setColor(isFainted ? TEXT_COLORS.subtle : ELEMENT_TEXT_COLORS[enemy.element])
+        .setColor(
+          isFainted
+            ? TEXT_COLORS.subtle
+            : enragedCard
+              ? TEXT_COLORS.battleEnrage
+              : ELEMENT_TEXT_COLORS[enemy.element],
+        )
         .setVisible(true);
 
-      const statsLine =
-        count >= 3
-          ? `攻${String(enemy.atk)} 防${String(enemy.def)} 速${String(enemy.spd)}${enemy.weakness > 0 ? ` 破${String(enemy.weakness)}` : ''}`
-          : `攻 ${String(enemy.atk)} · 防 ${String(enemy.def)} · 速 ${String(enemy.spd)}${enemy.weakness > 0 ? ` · 破绽 ${String(enemy.weakness)}` : ''}`;
-      widgets.statsText
-        .setPosition(cardX + 16, cardY + 38)
-        .setText(statsLine)
-        .setColor(isFainted ? TEXT_COLORS.subtle : TEXT_COLORS.logNormal)
+      const titleColor = isFainted
+        ? TEXT_COLORS.subtle
+        : enragedCard
+          ? TEXT_COLORS.battleEnrage
+          : isBossCard
+            ? TEXT_COLORS.logAlert
+            : TEXT_COLORS.title;
+      const titleMaxW = Math.max(40, cardW - 28 - Math.ceil(widgets.badgeText.width) - 8);
+      widgets.titleText
+        .setFontSize(count >= 2 ? '13px' : '16px')
+        .setPosition(cardX + 14, cardY + 12)
+        .setColor(titleColor)
         .setVisible(true);
+      fitTextToWidth(
+        widgets.titleText,
+        `${getSpeciesName(enemy.speciesId)} [${TIER_LABELS[tier]}]`,
+        titleMaxW,
+      );
 
       const hpLine =
-        count >= 3
-          ? `HP ${String(enemy.hp)}/${String(enemy.maxHp)}${enemy.shield > 0 ? `+盾${String(enemy.shield)}` : ''}`
+        count >= 2
+          ? `${String(enemy.hp)}/${String(enemy.maxHp)}${enemy.shield > 0 ? `+${String(enemy.shield)}` : ''}`
           : `HP ${String(enemy.hp)} / ${String(enemy.maxHp)}${enemy.shield > 0 ? `  + 盾 ${String(enemy.shield)}` : ''}`;
       widgets.hpText
-        .setPosition(cardX + cardW - 16, cardY + 38)
+        .setPosition(cardX + cardW - 14, cardY + 38)
         .setText(hpLine)
         .setColor(
           isFainted
@@ -2661,10 +3128,30 @@ class ExploreScene extends Phaser.Scene {
         )
         .setVisible(true);
 
+      const atkTag = enragedCard ? `${String(enemy.atk)}↑` : String(enemy.atk);
+      const defTag = enragedCard ? `${String(enemy.def)}↑` : String(enemy.def);
+      const weakTag = enemy.weakness > 0 ? ` · 虚弱 ${String(enemy.weakness)}/5` : '';
+      const statsLine =
+        count >= 2
+          ? `攻${atkTag} 防${defTag}${enemy.weakness > 0 ? ` 虚${String(enemy.weakness)}` : ''}`
+          : `攻 ${atkTag} · 防 ${defTag} · 速 ${String(enemy.spd)}${weakTag}`;
+      const statsMaxW = Math.max(40, cardW - 28 - Math.ceil(widgets.hpText.width) - 8);
+      widgets.statsText
+        .setPosition(cardX + 14, cardY + 38)
+        .setColor(
+          isFainted
+            ? TEXT_COLORS.subtle
+            : enragedCard
+              ? TEXT_COLORS.battleEnrageSoft
+              : TEXT_COLORS.logNormal,
+        )
+        .setVisible(true);
+      fitTextToWidth(widgets.statsText, statsLine, statsMaxW);
+
       // HP Bar
-      const barX = cardX + 16;
+      const barX = cardX + 14;
       const barY = cardY + 60;
-      const barW = cardW - 32;
+      const barW = cardW - 28;
       const barH = 14;
       gfx.fillStyle(COLORS.battleHpTrack, 1);
       gfx.fillRect(barX, barY, barW, barH);
@@ -2690,10 +3177,10 @@ class ExploreScene extends Phaser.Scene {
       }
 
       // Telegraphed Current-Turn Intent Box (read strictly from battle.enemyIntents)
-      const boxX = cardX + 14;
+      const boxX = cardX + 12;
       const boxY = cardY + 94;
-      const boxW = cardW - 28;
-      const boxH = 58;
+      const boxW = cardW - 24;
+      const boxH = 70;
       const intent: EnemyIntent | undefined = battle.enemyIntents.find(
         (item) => item.actorUid === enemy.uid,
       );
@@ -2704,28 +3191,47 @@ class ExploreScene extends Phaser.Scene {
         gfx.lineStyle(1, COLORS.battleCardFaintedBorder, 1);
         gfx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
         widgets.intentTitleText
-          .setPosition(boxX + 12, boxY + 12)
-          .setText(isFainted ? '敌兽已力竭倒下' : '本回合意图：蓄势待发')
+          .setPosition(boxX + 12, boxY + 14)
           .setColor(TEXT_COLORS.subtle)
           .setVisible(true);
+        fitTextToWidth(
+          widgets.intentTitleText,
+          isFainted ? '敌兽已退出战阵' : '本回合意图：蓄势待发',
+          boxW - 20,
+        );
         widgets.intentSubText.setVisible(false);
         continue;
       }
 
       const isSweep = intent.targetRow === 'all';
-      gfx.fillStyle(isSweep ? COLORS.battleIntentSweepFill : COLORS.battleIntentFrontFill, 1);
+      gfx.fillStyle(
+        enragedCard
+          ? COLORS.battleEnrageBannerFill
+          : isSweep
+            ? COLORS.battleIntentSweepFill
+            : COLORS.battleIntentFrontFill,
+        1,
+      );
       gfx.fillRect(boxX, boxY, boxW, boxH);
       gfx.lineStyle(
-        isSweep ? 1.6 : 1,
-        isSweep ? COLORS.battleIntentSweepBorder : COLORS.battleIntentFrontBorder,
+        enragedCard || isSweep ? 1.6 : 1,
+        enragedCard
+          ? COLORS.battleCardEnragedBorder
+          : isSweep
+            ? COLORS.battleIntentSweepBorder
+            : COLORS.battleIntentFrontBorder,
         0.95,
       );
       gfx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
       gfx.fillStyle(
-        isSweep ? COLORS.battleIntentSweepBorder : COLORS.battleIntentFrontAccent,
+        enragedCard
+          ? COLORS.battleCardEnragedBorder
+          : isSweep
+            ? COLORS.battleIntentSweepBorder
+            : COLORS.battleIntentFrontAccent,
         0.95,
       );
-      gfx.fillRect(boxX + 2, boxY + 2, isSweep ? 4 : 3, boxH - 4);
+      gfx.fillRect(boxX + 2, boxY + 2, enragedCard || isSweep ? 4 : 3, boxH - 4);
 
       const est = String(intent.estimatedDamage);
       let intentTitle: string;
@@ -2733,34 +3239,203 @@ class ExploreScene extends Phaser.Scene {
       if (isSweep) {
         intentTitle =
           count <= 1
-            ? `⚠ 本回合意图：横扫前后排（前锋预计 ${est} 伤 · 后援波及 60%）`
-            : count === 2
-              ? `⚠ 横扫前后排（前锋预计 ${est} 伤 · 后援 60%）`
-              : `⚠ 横扫前后排（前 ${est} · 后 60%）`;
-        intentSub =
-          count >= 3
+            ? `⚠ 本回合意图：横扫前后排（前锋预计 ${est} 伤 · 后援 60%）`
+            : `⚠ 横扫（前${est} · 后60%）`;
+        intentSub = enragedCard
+          ? `🔥 激怒 ×${String(battle.enemyEnrageStacks)} 加成中！全员承伤均已跃升！`
+          : count >= 2
             ? '全员受击 · 可换人抵挡'
-            : '全员受击！可按 [1/2/3] 换克制属性或高血量异兽上阵抵挡';
+            : '全员受击！可按 [1/2/3] 换克制属性或高血量异兽抵挡';
       } else {
         intentTitle =
-          count >= 3
-            ? `猛击前锋（预计 ${est} 伤）`
-            : `本回合意图：猛击前锋（预计 ${est} 伤）`;
-        intentSub =
-          count >= 3
+          count >= 2 ? `猛击前锋（预计 ${est} 伤）` : `本回合意图：猛击前锋（预计 ${est} 伤）`;
+        intentSub = enragedCard
+          ? `🔥 激怒 ×${String(battle.enemyEnrageStacks)} 加成中！本次反击伤害已跃升！`
+          : count >= 2
             ? '仅命中前锋（100%）'
             : '仅命中主战前锋（承伤 100%） · 后援不受波及';
       }
 
       widgets.intentTitleText
-        .setPosition(boxX + 14, boxY + 10)
-        .setText(intentTitle)
-        .setColor(isSweep ? TEXT_COLORS.battleAmber : TEXT_COLORS.bodyBright)
+        .setPosition(boxX + 12, boxY + 12)
+        .setColor(
+          enragedCard
+            ? TEXT_COLORS.battleEnrage
+            : isSweep
+              ? TEXT_COLORS.battleAmber
+              : TEXT_COLORS.bodyBright,
+        )
         .setVisible(true);
+      fitTextToWidth(widgets.intentTitleText, intentTitle, boxW - 20);
+
       widgets.intentSubText
-        .setPosition(boxX + 14, boxY + 34)
-        .setText(intentSub)
-        .setColor(isSweep ? TEXT_COLORS.battleAmberSoft : TEXT_COLORS.muted)
+        .setPosition(boxX + 12, boxY + 40)
+        .setColor(
+          enragedCard
+            ? TEXT_COLORS.battleEnrageSoft
+            : isSweep
+              ? TEXT_COLORS.battleAmberSoft
+              : TEXT_COLORS.muted,
+        )
+        .setVisible(true);
+      fitTextToWidth(widgets.intentSubText, intentSub, boxW - 20);
+    }
+  }
+
+  private renderBattlePactCard(
+    gfx: Phaser.GameObjects.Graphics,
+    battle: BattleState,
+    leadEnemy: CreatureInstance | undefined,
+  ): void {
+    const widgets = this.battlePactCard;
+    if (widgets === null) {
+      return;
+    }
+
+    // Right Zone of Top Row: X = 544..926 (W = 382), Y = 110..286 (H = 176)
+    const cardX = MAP_BOX_X + 524;
+    const cardY = MAP_BOX_Y + 52;
+    const cardW = 382;
+    const cardH = 176;
+
+    const factors = battle.pactFactors;
+    const { breakdown } = factors;
+    const chanceStr = formatBpPct(factors.chanceBp);
+    const baseStr = formatBpPct(breakdown.baseBp);
+    const weakStr = formatBpPct(breakdown.weaknessBp);
+    const clanStr = formatBpPct(breakdown.sameClanBp);
+    const penStr = formatBpPct(breakdown.hostilityPenaltyBp);
+    const remainingAttempts = Math.max(0, battle.maxPactAttempts - battle.pactAttempts);
+    const hasBondCond = factors.bondCondition !== null && factors.bondCondition.kind !== 'none';
+    const canAttempt =
+      leadEnemy !== undefined &&
+      leadEnemy.hp > 0 &&
+      factors.conditionMet &&
+      remainingAttempts > 0;
+    const isEnraged = battle.enemyEnrageStacks > 0;
+    const chancePalette = pactChanceColor(factors.chanceBp);
+
+    const cardBorder = isEnraged
+      ? COLORS.battleCardEnragedBorder
+      : canAttempt && factors.chanceBp >= 5500
+        ? COLORS.battlePactReadyBorder
+        : COLORS.battlePactBorder;
+
+    gfx.fillStyle(COLORS.battlePactFill, 1);
+    gfx.fillRect(cardX, cardY, cardW, cardH);
+    gfx.lineStyle(isEnraged || (canAttempt && factors.chanceBp >= 5500) ? 1.6 : 1.2, cardBorder, 0.95);
+    gfx.strokeRect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
+
+    widgets.titleText
+      .setPosition(cardX + 14, cardY + 13)
+      .setText(`结契成功率 · 余 ${String(remainingAttempts)}/${String(battle.maxPactAttempts)} 次`)
+      .setColor(TEXT_COLORS.section)
+      .setVisible(true);
+
+    widgets.chanceText
+      .setPosition(cardX + cardW - 14, cardY + 9)
+      .setText(chanceStr)
+      .setColor(chancePalette.text)
+      .setVisible(true);
+
+    // Visual Pact Probability Bar (0..100%) with 50% midpoint guide tick
+    const barX = cardX + 14;
+    const barY = cardY + 38;
+    const barW = cardW - 28;
+    const barH = 12;
+    gfx.fillStyle(COLORS.battlePactTrack, 1);
+    gfx.fillRect(barX, barY, barW, barH);
+    gfx.lineStyle(1, COLORS.battleHpTrackBorder, 0.9);
+    gfx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+    const fillRatio = Math.max(0, Math.min(1, factors.chanceBp / 10000));
+    const fillW = Math.floor((barW - 2) * fillRatio);
+    if (fillW > 0) {
+      gfx.fillStyle(chancePalette.hex, 1);
+      gfx.fillRect(barX + 1, barY + 1, fillW, barH - 2);
+    }
+    const midTickX = Math.floor(barX + barW / 2);
+    gfx.lineStyle(1, COLORS.mapCorner, 0.85);
+    gfx.lineBetween(midTickX, barY - 2, midTickX, barY + barH + 2);
+
+    // Transparent 3-Factor Breakdown Lines
+    widgets.factorRow1Text
+      .setPosition(cardX + 14, cardY + 58)
+      .setColor(factors.weakness > 0 ? TEXT_COLORS.logJadeBright : TEXT_COLORS.body)
+      .setVisible(true);
+    fitTextToWidth(
+      widgets.factorRow1Text,
+      `基础 ${baseStr}   ·   虚弱 ${String(factors.weakness)}/5层 (+${weakStr})`,
+      barW,
+    );
+
+    widgets.factorRow2Text
+      .setPosition(cardX + 14, cardY + 79)
+      .setColor(isEnraged ? TEXT_COLORS.battleEnrageSoft : TEXT_COLORS.body)
+      .setVisible(true);
+    fitTextToWidth(
+      widgets.factorRow2Text,
+      `同族 ${String(factors.sameClanCount)}只 (+${clanStr})   ·   敌意 ${String(factors.hostility)} (-${penStr})`,
+      barW,
+    );
+
+    // Condition / Enrage / Decision Advice Line
+    let statusLine: string;
+    let statusColor: string;
+    if (remainingAttempts <= 0) {
+      statusLine = isEnraged
+        ? `🔥 激怒×${String(battle.enemyEnrageStacks)} · 本场结契次数已耗尽，请直接击破`
+        : '本场结契次数已耗尽，请直接击破敌兽';
+      statusColor = isEnraged ? TEXT_COLORS.battleEnrage : TEXT_COLORS.muted;
+    } else if (hasBondCond && !factors.conditionMet) {
+      statusLine = `✗ 前置条件：${formatBondCondition(factors.bondCondition)}`;
+      statusColor = TEXT_COLORS.battleAmber;
+    } else if (isEnraged) {
+      statusLine = `🔥 失败激怒×${String(battle.enemyEnrageStacks)}！攻防↑ 敌意暴涨，再抓需谨慎`;
+      statusColor = TEXT_COLORS.battleEnrage;
+    } else if (hasBondCond && factors.conditionMet) {
+      statusLine = `✓ 条件达成：${formatBondCondition(factors.bondCondition)}`;
+      statusColor = TEXT_COLORS.logJade;
+    } else if (factors.chanceBp >= 5500) {
+      statusLine = '✦ 概率充裕，此刻按 [P] 结契划算！';
+      statusColor = TEXT_COLORS.logJade;
+    } else {
+      statusLine = '可先按 [K] 压制破绽或克制技叠虚弱';
+      statusColor = TEXT_COLORS.battleAmberSoft;
+    }
+
+    widgets.statusText
+      .setPosition(cardX + 14, cardY + 104)
+      .setColor(statusColor)
+      .setVisible(true);
+    fitTextToWidth(widgets.statusText, statusLine, barW);
+
+    // Bottom Action Cue Pill
+    const actX = cardX + 14;
+    const actY = cardY + 132;
+    const actW = cardW - 28;
+    const actH = 32;
+    if (canAttempt) {
+      const highChance = factors.chanceBp >= 5500;
+      gfx.fillStyle(highChance ? COLORS.battleActionFrontFill : COLORS.battleActionBenchFill, 1);
+      gfx.fillRect(actX, actY, actW, actH);
+      gfx.lineStyle(1.3, highChance ? COLORS.battlePactReadyBorder : COLORS.battleCardHitBorder, 0.95);
+      gfx.strokeRect(actX + 0.5, actY + 0.5, actW - 1, actH - 1);
+      widgets.actionText
+        .setPosition(actX + actW / 2, actY + actH / 2)
+        .setText(`[P] 尝试结契 · 成功率 ${chanceStr}`)
+        .setColor(highChance ? TEXT_COLORS.logJadeBright : TEXT_COLORS.battleAmber)
+        .setVisible(true);
+    } else {
+      gfx.fillStyle(COLORS.battleActionDisabledFill, 1);
+      gfx.fillRect(actX, actY, actW, actH);
+      gfx.lineStyle(1, COLORS.battleCardFaintedBorder, 0.9);
+      gfx.strokeRect(actX + 0.5, actY + 0.5, actW - 1, actH - 1);
+      const disabledLabel =
+        remainingAttempts <= 0 ? '本场结契次数已耗尽' : '[P] 需先满足前置条件方可结契';
+      widgets.actionText
+        .setPosition(actX + actW / 2, actY + actH / 2)
+        .setText(disabledLabel)
+        .setColor(TEXT_COLORS.subtle)
         .setVisible(true);
     }
   }
@@ -2773,16 +3448,24 @@ class ExploreScene extends Phaser.Scene {
     const stripX = MAP_BOX_X + 18;
     const stripW = MAP_BOX_W - 36;
     const combat = this.lastStepCombat;
+    const pactFailed = combat.pactOutcome !== null && !combat.pactOutcome.succeeded;
 
-    // Line 1: Player action + enemy front counter-attack summary
-    const row1Y = MAP_BOX_Y + 238;
-    const row1H = 38;
-    gfx.fillStyle(COLORS.battleFeedbackFill, 1);
+    // Line 1 (Y = 294..330, H = 36): Player action / Pact failure enrage alert + enemy front counter-attack
+    const row1Y = MAP_BOX_Y + 236;
+    const row1H = 36;
+    gfx.fillStyle(pactFailed ? COLORS.battleEnrageBannerFill : COLORS.battleFeedbackFill, 1);
     gfx.fillRect(stripX, row1Y, stripW, row1H);
-    gfx.lineStyle(1, COLORS.battleFeedbackBorder, 1);
+    gfx.lineStyle(
+      pactFailed ? 1.8 : 1,
+      pactFailed ? COLORS.battleCardEnragedBorder : COLORS.battleFeedbackBorder,
+      1,
+    );
     gfx.strokeRect(stripX + 0.5, row1Y + 0.5, stripW - 1, row1H - 1);
-    gfx.fillStyle(COLORS.playerGlow, 0.85);
-    gfx.fillRect(stripX + 2, row1Y + 2, 3, row1H - 4);
+    gfx.fillStyle(
+      pactFailed ? COLORS.battleCardEnragedBorder : COLORS.playerGlow,
+      pactFailed ? 1 : 0.85,
+    );
+    gfx.fillRect(stripX + 2, row1Y + 2, pactFailed ? 5 : 3, row1H - 4);
 
     let line1Text = '';
     let line1Color: string = TEXT_COLORS.bodyBright;
@@ -2793,6 +3476,31 @@ class ExploreScene extends Phaser.Scene {
     } else if (combat.ignoredReason !== null) {
       line1Text = `操作提示：${formatActionIgnored(this.runState, combat.ignoredReason)}（未消耗回合）`;
       line1Color = TEXT_COLORS.logAmber;
+    } else if (pactFailed && combat.pactOutcome !== null) {
+      const pctStr = formatBpPct(combat.pactOutcome.chanceBp);
+      const enrageDetail = combat.pactOutcome.enraged
+        ? `陷入激怒×${String(battle.enemyEnrageStacks)}（攻↑ 防↑ 敌意+20）`
+        : '挣脱了结契';
+      const segments: string[] = [
+        `🔥 结契未果(${pctStr})！${truncateText(getSpeciesName(combat.pactOutcome.speciesId), 10)}${enrageDetail}`,
+      ];
+      if (combat.frontHits.length > 0) {
+        const frontParts = combat.frontHits.map((hit) => {
+          const dmgPart = formatHitAmount(hit.hpDamage, hit.blockedByShield);
+          const relShort = formatEnemyHitRelationShort(hit.relation);
+          return `#${String(hit.memberIndex + 1)} ${dmgPart}${relShort.length > 0 ? `(${relShort})` : ''}`;
+        });
+        segments.push(`当场反扑前锋 ${frontParts.join('、')}`);
+      }
+      if (combat.autoSwitches.length > 0) {
+        segments.push(
+          combat.autoSwitches
+            .map((sw) => `#${String(sw.fromIndex + 1)}力竭→#${String(sw.toIndex + 1)}顶替`)
+            .join('，'),
+        );
+      }
+      line1Text = segments.join('  |  ');
+      line1Color = TEXT_COLORS.battleEnrage;
     } else if (
       combat.playerHits.length > 0 ||
       combat.manualSwitch !== null ||
@@ -2806,20 +3514,29 @@ class ExploreScene extends Phaser.Scene {
       const compactLine1 = hasAutoSwitches || combat.frontHits.length > 1;
       if (firstHit !== undefined) {
         const targetEnemy = battle.enemies.find((e) => e.uid === firstHit.targetUid);
-        const targetName = truncateText(targetEnemy?.speciesId ?? '敌兽', compactLine1 ? 12 : 15);
+        const targetName = truncateText(
+          targetEnemy !== undefined ? getSpeciesName(targetEnemy.speciesId) : '敌兽',
+          compactLine1 ? 10 : 12,
+        );
         const actorTag = firstHit.actorIndex >= 0 ? `#${String(firstHit.actorIndex + 1)}` : '';
+        const verb = truncateText(getSkillName(firstHit.skillId), 6);
         const dmgPart = formatHitAmount(firstHit.hpDamage, firstHit.blockedByShield);
         const relText = compactLine1
           ? formatRelationShort(firstHit.relation)
           : formatRelationDetail(firstHit.relation);
         const relParen = relText.length > 0 ? `(${relText})` : '';
         const breakSuffix = firstHit.shieldBroken ? '·破盾!' : '';
+        const weakSuffix =
+          combat.weaknessApplied > 0 ? `·虚弱+${String(combat.weaknessApplied)}` : '';
         segments.push(
-          `我方${actorTag}→${targetName} ${dmgPart}${relParen}${breakSuffix}`,
+          `我方${actorTag}${verb}→${targetName} ${dmgPart}${relParen}${breakSuffix}${weakSuffix}`,
         );
       } else if (combat.manualSwitch !== null) {
         const switchedTo = this.runState.party.members[combat.manualSwitch.toIndex];
-        const toName = truncateText(switchedTo?.speciesId ?? '异兽', 14);
+        const toName = truncateText(
+          switchedTo !== undefined ? getSpeciesName(switchedTo.speciesId) : '异兽',
+          10,
+        );
         segments.push(
           `换人：#${String(combat.manualSwitch.toIndex + 1)} ${toName} 任前锋(耗回合)`,
         );
@@ -2859,23 +3576,27 @@ class ExploreScene extends Phaser.Scene {
             : '迎面遭遇';
       const enemyLabel =
         leadEnemy !== undefined
-          ? `${truncateText(leadEnemy.speciesId, 16)}（${ELEMENT_LABELS[leadEnemy.element]}/${CLAN_LABELS[leadEnemy.clan]}）`
+          ? `${truncateText(getSpeciesName(leadEnemy.speciesId), 12)}（${ELEMENT_LABELS[leadEnemy.element]}/${CLAN_LABELS[leadEnemy.clan]}）`
           : '野生异兽';
       const activeLabel =
         activeMember !== undefined
-          ? `#${String(activeIdx + 1)} ${truncateText(activeMember.speciesId, 14)}`
+          ? `#${String(activeIdx + 1)} ${truncateText(getSpeciesName(activeMember.speciesId), 10)}`
           : '前锋';
-      line1Text = `${entryVerb}：${enemyLabel}  ·  ${activeLabel} 迎战，请择机出招或换人`;
+      line1Text = `${entryVerb}：${enemyLabel}  ·  ${activeLabel} 迎战，可 [J]强攻 / [K]压制叠虚弱 / [P]结契`;
     }
 
     if (this.battleFeedbackPrimaryText !== null) {
-      this.battleFeedbackPrimaryText.setColor(line1Color).setVisible(true);
+      this.battleFeedbackPrimaryText
+        .setPosition(MAP_BOX_X + 32, row1Y + row1H / 2)
+        .setFontStyle(pactFailed ? 'bold' : 'normal')
+        .setColor(line1Color)
+        .setVisible(true);
       fitTextToWidth(this.battleFeedbackPrimaryText, line1Text, stripW - 28);
     }
 
-    // Line 2: Unmistakable Back-Row Hit Callout OR WuXing Hint Strip
-    const row2Y = MAP_BOX_Y + 282;
-    const row2H = 40;
+    // Line 2 (Y = 336..372, H = 36): Priority 1 Back-Row Splash -> 2 Enrage Consequence -> 3 Weakness Gain -> 4 Tip
+    const row2Y = MAP_BOX_Y + 278;
+    const row2H = 36;
     const hasBackHits = combat.backRowHits.length > 0;
 
     if (hasBackHits) {
@@ -2891,10 +3612,11 @@ class ExploreScene extends Phaser.Scene {
         const relShort = formatEnemyHitRelationShort(hit.relation);
         const relTag = relShort.length > 0 ? `(${relShort})` : '';
         const faintTag = hit.fainted ? '[力竭]' : '';
-        return `#${String(hit.memberIndex + 1)} ${truncateText(hit.member.speciesId, 15)} ${dmg}${relTag}${faintTag}`;
+        return `#${String(hit.memberIndex + 1)} ${truncateText(getSpeciesName(hit.member.speciesId), 10)} ${dmg}${relTag}${faintTag}`;
       });
       if (this.battleFeedbackSecondaryText !== null) {
         this.battleFeedbackSecondaryText
+          .setPosition(MAP_BOX_X + 34, row2Y + row2H / 2)
           .setFontSize('13px')
           .setFontStyle('bold')
           .setColor(TEXT_COLORS.battleAmber)
@@ -2902,6 +3624,62 @@ class ExploreScene extends Phaser.Scene {
         fitTextToWidth(
           this.battleFeedbackSecondaryText,
           `⚠ 后援波及(60%)：${parts.join('   ')}`,
+          stripW - 30,
+        );
+      }
+    } else if (pactFailed && combat.pactOutcome?.enraged === true) {
+      gfx.fillStyle(COLORS.battleEnrageBannerFill, 0.92);
+      gfx.fillRect(stripX, row2Y, stripW, row2H);
+      gfx.lineStyle(1.4, COLORS.battleCardEnragedBorder, 0.95);
+      gfx.strokeRect(stripX + 0.7, row2Y + 0.7, stripW - 1.4, row2H - 1.4);
+      gfx.fillStyle(COLORS.battleCardEnragedBorder, 0.95);
+      gfx.fillRect(stripX + 2, row2Y + 2, 4, row2H - 4);
+
+      const rem = Math.max(0, battle.maxPactAttempts - battle.pactAttempts);
+      const nextPctStr = formatBpPct(battle.pactFactors.chanceBp);
+      const advice =
+        rem > 0
+          ? `余 ${String(rem)} 次，可先 [K] 叠虚弱或直接击破`
+          : '本场结契次数已耗尽，请直接击破';
+      if (this.battleFeedbackSecondaryText !== null) {
+        this.battleFeedbackSecondaryText
+          .setPosition(MAP_BOX_X + 34, row2Y + row2H / 2)
+          .setFontSize('12px')
+          .setFontStyle('bold')
+          .setColor(TEXT_COLORS.battleEnrageSoft)
+          .setVisible(true);
+        fitTextToWidth(
+          this.battleFeedbackSecondaryText,
+          `🔥 激怒后果：敌兽攻+25%/防+15%、敌意+20 至 ${String(battle.pactFactors.hostility)}（当前结契率 ${nextPctStr} · ${advice}）`,
+          stripW - 30,
+        );
+      }
+    } else if (combat.weaknessApplied > 0) {
+      gfx.fillStyle(COLORS.battleWeakBannerFill, 1);
+      gfx.fillRect(stripX, row2Y, stripW, row2H);
+      gfx.lineStyle(1.3, COLORS.battlePactReadyBorder, 0.95);
+      gfx.strokeRect(stripX + 0.65, row2Y + 0.65, stripW - 1.3, row2H - 1.3);
+      gfx.fillStyle(COLORS.battlePactReadyBorder, 0.95);
+      gfx.fillRect(stripX + 2, row2Y + 2, 4, row2H - 4);
+
+      const nextPctStr = formatBpPct(battle.pactFactors.chanceBp);
+      const canPactNow =
+        battle.pactFactors.conditionMet && battle.pactAttempts < battle.maxPactAttempts;
+      const pactTail = canPactNow
+        ? '可按 [P] 尝试结契'
+        : battle.pactAttempts >= battle.maxPactAttempts
+          ? '本场结契次数已耗尽'
+          : '需先满足前置条件方可结契';
+      if (this.battleFeedbackSecondaryText !== null) {
+        this.battleFeedbackSecondaryText
+          .setPosition(MAP_BOX_X + 34, row2Y + row2H / 2)
+          .setFontSize('12px')
+          .setFontStyle('bold')
+          .setColor(TEXT_COLORS.logJadeBright)
+          .setVisible(true);
+        fitTextToWidth(
+          this.battleFeedbackSecondaryText,
+          `✦ 虚弱叠加 +${String(combat.weaknessApplied)}（共 ${String(combat.weaknessTotal)}/5 层）→ 结契成功率已升至 ${nextPctStr}（${pactTail}）`,
           stripW - 30,
         );
       }
@@ -2915,13 +3693,16 @@ class ExploreScene extends Phaser.Scene {
 
       if (this.battleFeedbackSecondaryText !== null) {
         this.battleFeedbackSecondaryText
+          .setPosition(MAP_BOX_X + 34, row2Y + row2H / 2)
           .setFontSize('12px')
           .setFontStyle('normal')
           .setColor(TEXT_COLORS.footer)
-          .setText(
-            '五行克制：金 > 木 > 土 > 水 > 火 > 金  ·  克制 1.35× / 均势 1.0× / 被克 0.75×  ·  阵型：前锋 100% / 后援 60%',
-          )
           .setVisible(true);
+        fitTextToWidth(
+          this.battleFeedbackSecondaryText,
+          '五行：金>木>土>水>火>金 (1.35×/0.75×)  ·  [K] 压制叠虚弱  ·  [P] 结契  ·  前锋 100% / 后援 60%',
+          stripW - 30,
+        );
       }
     }
   }
@@ -2937,7 +3718,7 @@ class ExploreScene extends Phaser.Scene {
     const cardH = 194;
     const gap = 15;
     const startX = MAP_BOX_X + 18;
-    const cardY = MAP_BOX_Y + 338;
+    const cardY = MAP_BOX_Y + 324;
 
     for (let i = 0; i < MAX_PARTY_SLOTS; i += 1) {
       const widgets = this.battlePartyCards[i];
@@ -3029,17 +3810,28 @@ class ExploreScene extends Phaser.Scene {
         widgets.hitPillText.setVisible(false);
       }
 
-      // Species + Element/Clan
+      // Species + Element/Clan (+ 同族 indicator when boosting Pact odds!)
       widgets.nameText
         .setPosition(cardX + 12, cardY + 42)
-        .setText(truncateText(member.speciesId, 15))
+        .setText(truncateText(getSpeciesName(member.speciesId), 10))
         .setColor(isFainted ? TEXT_COLORS.subtle : TEXT_COLORS.title)
         .setVisible(true);
 
+      const sameClanBonus =
+        !isFainted && leadEnemy !== undefined && member.clan === leadEnemy.clan;
+      const clanLabel = sameClanBonus
+        ? `${ELEMENT_LABELS[member.element]}·${CLAN_LABELS[member.clan]} 同族+8%`
+        : `${ELEMENT_LABELS[member.element]} · ${CLAN_LABELS[member.clan]}`;
       widgets.elementText
         .setPosition(cardX + cardW - 12, cardY + 44)
-        .setText(`${ELEMENT_LABELS[member.element]} · ${CLAN_LABELS[member.clan]}`)
-        .setColor(isFainted ? TEXT_COLORS.subtle : ELEMENT_TEXT_COLORS[member.element])
+        .setText(clanLabel)
+        .setColor(
+          isFainted
+            ? TEXT_COLORS.subtle
+            : sameClanBonus
+              ? TEXT_COLORS.logJade
+              : ELEMENT_TEXT_COLORS[member.element],
+        )
         .setVisible(true);
 
       // Live WuXing Matchup Tag vs Lead Living Enemy + Per-Card Hit Callout
@@ -3122,15 +3914,17 @@ class ExploreScene extends Phaser.Scene {
         gfx.fillRect(barX, shY, Math.max(3, Math.floor(barW * shRatio)), 4);
       }
 
-      // Exact HP + ATK/DEF readout
-      const shieldSuffix = member.shield > 0 ? ` · 盾${String(member.shield)}` : '';
+      // Exact HP + ATK/DEF + Level readout
+      const shieldSuffix = member.shield > 0 ? ` 盾${String(member.shield)}` : '';
       widgets.statsText
         .setPosition(cardX + 12, cardY + 120)
-        .setText(
-          `HP ${String(member.hp)}/${String(member.maxHp)} · 攻${String(member.atk)} 防${String(member.def)}${shieldSuffix}`,
-        )
         .setColor(isFainted ? TEXT_COLORS.subtle : TEXT_COLORS.body)
         .setVisible(true);
+      fitTextToWidth(
+        widgets.statsText,
+        `HP ${String(member.hp)}/${String(member.maxHp)} · 攻${String(member.atk)} 防${String(member.def)}${shieldSuffix} · Lv.${String(member.level)}`,
+        cardW - 24,
+      );
 
       // Bottom Action Cue Pill
       const actX = cardX + 12;
@@ -3142,12 +3936,33 @@ class ExploreScene extends Phaser.Scene {
         gfx.fillRect(actX, actY, actW, actH);
         gfx.lineStyle(1.2, COLORS.battleCardActiveBorder, 0.95);
         gfx.strokeRect(actX + 0.5, actY + 0.5, actW - 1, actH - 1);
+        let frontCue: string;
+        if (member.skillIds.length === 0) {
+          frontCue = '[J]强攻  ·  [K]压制(虚+1)';
+        } else {
+          const sk0Name = truncateText(getSkillName(member.skillIds[0] ?? 'basic_strike'), 5);
+          const sk1Id = member.skillIds[1];
+          if (sk1Id === undefined) {
+            frontCue = `[Space / J] ${sk0Name}`;
+          } else {
+            const sk1Def = SKILL_DEF_BY_ID.get(sk1Id);
+            const sk1WeakStacks =
+              sk1Def?.weaknessStacks !== undefined && sk1Def.weaknessStacks > 0
+                ? Math.floor(sk1Def.weaknessStacks)
+                : sk1Def?.effect === 'apply_weakness'
+                  ? 1
+                  : 0;
+            const sk1WeakTag = sk1WeakStacks > 0 ? `(虚+${String(sk1WeakStacks)})` : '';
+            const sk1Name = truncateText(getSkillName(sk1Id), 5);
+            frontCue = `[J]${sk0Name}  ·  [K]${sk1Name}${sk1WeakTag}`;
+          }
+        }
         widgets.actionText
           .setPosition(cardX + cardW / 2, actY + actH / 2)
-          .setText('[Space / J] 出招攻击')
           .setColor(TEXT_COLORS.logJadeBright)
           .setFontStyle('bold')
           .setVisible(true);
+        fitTextToWidth(widgets.actionText, frontCue, actW - 12);
       } else if (!isFainted) {
         gfx.fillStyle(COLORS.battleActionBenchFill, 1);
         gfx.fillRect(actX, actY, actW, actH);
@@ -3178,6 +3993,136 @@ class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private setSettlementVisible(visible: boolean): void {
+    const w = this.settlementWidgets;
+    if (w === null) {
+      return;
+    }
+    w.titleText.setVisible(visible);
+    w.subtitleText.setVisible(visible);
+    w.statsLeftText.setVisible(visible);
+    w.statsRightText.setVisible(visible);
+    w.codexTitleText.setVisible(visible);
+    w.codexBodyText.setVisible(visible);
+    w.ctaText.setVisible(visible);
+  }
+
+  private renderSettlementOverlay(): void {
+    const gfx = this.settlementGraphics;
+    const w = this.settlementWidgets;
+    if (gfx === null || w === null) {
+      return;
+    }
+    gfx.clear();
+
+    const { phase, stats, codex, relics } = this.runState;
+    if (phase !== 'victory' && phase !== 'gameover') {
+      this.setSettlementVisible(false);
+      return;
+    }
+
+    const isVictory = phase === 'victory';
+    const borderColor = isVictory ? COLORS.bannerBorderVictory : COLORS.bannerBorderGameover;
+    const accentTextColor = isVictory ? TEXT_COLORS.logJade : TEXT_COLORS.logAlert;
+
+    // Dimmed full-viewport veil
+    gfx.fillStyle(COLORS.unexplored, 0.8);
+    gfx.fillRect(MAP_BOX_X, MAP_BOX_Y, MAP_BOX_W, MAP_BOX_H);
+
+    // Ceremonial centered Settlement Card (680 x 416)
+    const panelW = 680;
+    const panelH = 416;
+    const panelX = Math.floor(MAP_BOX_X + (MAP_BOX_W - panelW) / 2);
+    const panelY = MAP_BOX_Y + 86;
+
+    gfx.fillStyle(COLORS.settlementFill, 0.98);
+    gfx.fillRect(panelX, panelY, panelW, panelH);
+    gfx.lineStyle(2, borderColor, 0.98);
+    gfx.strokeRect(panelX + 1, panelY + 1, panelW - 2, panelH - 2);
+    gfx.fillStyle(borderColor, 0.95);
+    gfx.fillRect(panelX + 2, panelY + 2, panelW - 4, 4);
+
+    // Stats Box
+    gfx.fillStyle(COLORS.settlementSubFill, 1);
+    gfx.fillRect(panelX + 28, panelY + 102, panelW - 56, 126);
+    gfx.lineStyle(1, COLORS.battleArenaDivider, 1);
+    gfx.strokeRect(panelX + 28.5, panelY + 102.5, panelW - 57, 125);
+
+    // Codex Persistence Box
+    gfx.fillStyle(COLORS.settlementSubFill, 1);
+    gfx.fillRect(panelX + 28, panelY + 238, panelW - 56, 102);
+    gfx.lineStyle(1, COLORS.battlePactReadyBorder, 0.65);
+    gfx.strokeRect(panelX + 28.5, panelY + 238.5, panelW - 57, 101);
+
+    // CTA Pill
+    const ctaW = 360;
+    const ctaH = 38;
+    const ctaX = Math.floor(panelX + (panelW - ctaW) / 2);
+    const ctaY = panelY + 353;
+    gfx.fillStyle(isVictory ? COLORS.battleActionFrontFill : COLORS.battleEnrageBannerFill, 1);
+    gfx.fillRect(ctaX, ctaY, ctaW, ctaH);
+    gfx.lineStyle(1.4, borderColor, 0.95);
+    gfx.strokeRect(ctaX + 0.7, ctaY + 0.7, ctaW - 1.4, ctaH - 1.4);
+
+    w.titleText
+      .setText(isVictory ? '【夜墟踏破 · 凯旋归庭】' : '【夜行陨落 · 归返地面】')
+      .setColor(accentTextColor)
+      .setVisible(true);
+
+    const subLine = isVictory
+      ? `已踏破全部 ${String(this.runState.maxFloors)} 层夜墟遗迹，满载兽谱荣归地面。`
+      : `止步第 ${String(stats.deathFloor ?? this.runState.floor)} 层 · 陨落于 ${truncateText(getSpeciesName(stats.deathCause ?? '未知异兽'), 12)} 之手（兽谱已妥善留存）`;
+    w.subtitleText.setText(subLine).setColor(TEXT_COLORS.body).setVisible(true);
+
+    w.statsLeftText
+      .setText(
+        [
+          `深入层数：${String(stats.maxFloorReached)} / ${String(this.runState.maxFloors)} 层`,
+          `胜场解围：${String(stats.battlesWon)} 场`,
+          `结契战绩：${String(stats.pactsSucceeded)} / ${String(stats.pactsAttempted)} 次`,
+          `总输出伤：${String(stats.damageDealt)} 点`,
+        ].join('\n'),
+      )
+      .setVisible(true);
+
+    w.statsRightText
+      .setText(
+        [
+          `行走步数：${String(stats.stepsTaken)} 步`,
+          `撤退避战：${String(stats.encountersAvoided)} 次`,
+          `持有遗物：${String(relics.length)} 件`,
+          `承伤折损：${String(stats.damageTaken)} 点（力竭 ${String(stats.creaturesLost)} 次）`,
+        ].join('\n'),
+      )
+      .setVisible(true);
+
+    const bonusPctStr = (codex.globalBonusBp / 100).toFixed(1);
+    w.codexTitleText
+      .setText(
+        `兽谱留存 · 已收录 ${String(codex.pactedSpeciesCount)} / ${String(codex.totalSpeciesCount)} 种（全局加成 +${bonusPctStr}%）`,
+      )
+      .setVisible(true);
+
+    const newPactList =
+      stats.newlyPactedSpeciesIds.length > 0
+        ? stats.newlyPactedSpeciesIds.map((id) => getSpeciesName(id)).join('、')
+        : '本局暂无新种入谱（可在战斗中用 [K] 叠虚弱后按 [P] 结契）';
+    const relicList =
+      relics.length > 0 ? relics.map((r) => getRelicName(r.id)).join('、') : '本局未启封遗物';
+    const codexMaxW = panelW - 88;
+    w.codexBodyText.setVisible(true);
+    fitTextToWidth(w.codexBodyText, `本局新入谱：${newPactList}`, codexMaxW);
+    const fittedLine1 = w.codexBodyText.text;
+    fitTextToWidth(w.codexBodyText, `本局遗物录：${relicList}`, codexMaxW);
+    const fittedLine2 = w.codexBodyText.text;
+    w.codexBodyText.setText(`${fittedLine1}\n${fittedLine2}`);
+
+    w.ctaText
+      .setText('[R] 携带兽谱开启下一夜下潜')
+      .setColor(isVictory ? TEXT_COLORS.logJadeBright : TEXT_COLORS.battleAmber)
+      .setVisible(true);
+  }
+
   private renderFooterBar(): void {
     if (this.footerText === null) {
       return;
@@ -3186,15 +4131,15 @@ class ExploreScene extends Phaser.Scene {
     if (phase === 'battle' && battle !== null) {
       this.footerText.setText(
         battle.isBoss
-          ? '镇守战 · Space / Enter / J：前锋出招   ·   1 / 2 / 3：换入前锋（消耗回合）   ·   镇守不可撤退   ·   R：重开'
-          : '遭遇战 · Space / Enter / J：前锋出招   ·   1 / 2 / 3：换入前锋（消耗回合）   ·   F：撤退 (+10敌意)   ·   R：重开',
+          ? '镇守战 · Space/J：强攻  ·  K：压制叠虚弱  ·  P：尝试结契  ·  1/2/3：换人(耗回合)  ·  R：重开'
+          : '遭遇战 · Space/J：强攻  ·  K：压制叠虚弱  ·  P：尝试结契  ·  1/2/3：换人(耗回合)  ·  F：撤退  ·  R：重开',
       );
       this.footerText.setColor(TEXT_COLORS.battleAmberSoft);
       return;
     }
 
     if (phase === 'victory' || phase === 'gameover') {
-      this.footerText.setText('本局已结 · 按 [R] 重新踏入夜墟');
+      this.footerText.setText('本局已结 · 兽谱已留存 · 按 [R] 开启下一夜下潜');
       this.footerText.setColor(
         phase === 'victory' ? TEXT_COLORS.logJade : TEXT_COLORS.logAlert,
       );
