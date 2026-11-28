@@ -19,6 +19,8 @@ export {
   createInitialBattleState,
   handleBattleSwitch,
   handleUseSkill,
+  resolveFallbackSpeciesProfile,
   syncPartyRows,
   type DamageCalculation,
+  type FallbackSpeciesProfile,
 } from './combat';

@@ -50,11 +50,16 @@ All M1+ batch/Monte Carlo balance harnesses in `tools/balance/**` MUST drive run
   - `'advantage'`: **`13500` bp** (`1.35×`)
   - `'neutral'`: **`10000` bp** (`1.00×`)
   - `'disadvantage'`: **`7500` bp** (`0.75×`)
-- **3-Beast Party & Front/Back Row Weights**:
-  - `PartyState` holds up to 3 creatures (`activeIndex` is `'front'`, all other slots are `'back'`).
-  - Row damage weights: `'front'` = **`10000` bp** (`100%`), `'back'` = **`6000` bp** (`60%`). Single-target enemy attacks strike the active `'front'` beast.
-  - Switching (`'switch_active'`) in `'battle'` swaps `'front'`/`'back'` rows, emits `active_switched`, and **consumes the player's turn** — immediately executing living enemies' counter-attacks against the new `'front'` beast and advancing `battle.turn + 1`.
+- **3-Beast Party, Row Weights & Telegraphed Sweep Intent (`targetRow`)**:
+  - `PartyState` holds up to 3 creatures (`activeIndex` is `'front'`, all other slots are `'back'`). `createRun` ALWAYS initializes `party.activeIndex = 0`, `party.members[0].row = 'front'`, and `party.members[1..2].row = 'back'`.
+  - Row damage weights: `'front'` = **`10000` bp** (`100%`), `'back'` = **`6000` bp** (`60%`).
+  - **Alternating Telegraphed Enemy Intent (`EnemyIntent.targetRow`)**:
+    - Odd turns (`battle.turn % 2 === 1`): `targetRow: 'front'` — hits only the active `'front'` beast at `10000` bp (`100%`); back-row beasts take `0` damage.
+    - Even turns (`battle.turn % 2 === 0`): `targetRow: 'all'` — executes a two-row sweep hitting the active `'front'` beast at `10000` bp (`100%`) AND every living `'back'` beast (in ascending party index order) at `6000` bp (`60%`), emitting a separate `attack_resolved` (plus `shield_broken` / `unit_fainted` if applicable) per target hit.
+    - `EnemyIntent.estimatedDamage` always reflects the front-row damage against the current active beast and strictly matches the turn about to execute. Auto-switch or `'gameover'` resolution runs strictly after all targets of that enemy's sweep resolve, so a promoted bench beast is never double-hit by the same sweep; if only a back-row beast faints, `activeIndex` stays on the surviving front beast.
+  - Switching (`'switch_active'`) in `'battle'` swaps `'front'`/`'back'` rows, emits `active_switched`, and **consumes the player's turn** — immediately executing living enemies' telegraphed counter-attack (`'front'` on odd turns, `'all'` sweep on even turns) against the updated formation and advancing `battle.turn + 1`.
 - **Pure Integer Attack Formula (ZERO floats)**:
+  - `SkillDef.power` is an integer percentage (`100 = 1.0x ATK`, default `100`).
   - `raw = Math.max(1, Math.floor((actor.atk * power) / 100) - Math.floor(target.def / 2))`
   - `totalDmg = Math.max(1, Math.floor((raw * wuxingBp * rowBp) / 100000000))`
   - Shield absorbs damage first (`blockedByShield = Math.min(target.shield, totalDmg)`), then HP (`hpDamage = Math.min(target.hp, totalDmg - blockedByShield)`). Reducing a positive shield to `0` emits `shield_broken` (and sets `battle.enemyShieldBroken = true` for enemy targets).
@@ -104,7 +109,7 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 - `breakdown`: `{ baseBp, weaknessBp, sameClanBp, hostilityPenaltyBp }`
   - Default baseline: `baseBp = speciesDef?.basePactBp ?? 2500`, `weaknessBp = weakness * 800`, `sameClanBp = sameClanCount * 800`, `hostilityPenaltyBp = hostility * 50`
 - `chanceBp`: `clampInt(baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp, 500, 9500)`
-- `bondCondition: PactConditionDef | null` (`'none' | 'shield_broken' | 'min_weakness' | 'clear_adds' | 'advantage_hits' | 'hp_below_pct'`, optional `value`)
+- `bondCondition: PactConditionDef | null` (`'none' | 'shield_broken' | 'min_weakness' | 'clear_adds' | 'advantage_hits' | 'hp_below_pct'`, optional `value`). Unit lock: for `kind: 'hp_below_pct'`, `value` is an integer `0..100` percent (default `50`, satisfied when `hp * 100 < maxHp * value`).
 - `conditionMet: boolean`
 
 ---
@@ -176,6 +181,12 @@ import type { ContentPack, SpeciesDef, SkillDef, AffixDef, RelicDef, FloorEncoun
 - **`AffixDef`**: `{ id, name, description, rarity, clanAffinity?, statMod?: { maxHpBp?, atkBp?, defBp?, spdFlat?, pactBonusBp? }, effects?: readonly TriggeredEffect[], downside?: TriggeredEffect }`.
 - **`RelicDef`**: `{ id, name, description, category, rarity, synergyTags, upsideSummary, downsideSummary, effects: readonly TriggeredEffect[], dungeonMod?: DungeonRelicMod, downside?: TriggeredEffect }`.
 - **`FloorEncounterEntry`**: `{ floorMin, floorMax, speciesId, weight, tier: 'common' | 'elite' | 'boss', minPartyLevel? }`.
+- **Locked Unit & Formation Guarantees (for `mon-content` & `mon-ui`)**:
+  - `PactConditionDef` (`kind: 'hp_below_pct'`): `value` is integer `0..100` percent (default `50`; strictly `hp * 100 < maxHp * value`).
+  - `SkillDef.power`: integer percentage (`100 = 1.0x ATK`).
+  - `createRun` initial row guarantee: `party.members[0].row === 'front'` (`activeIndex === 0`) and `party.members[1..2].row === 'back'`.
+  - Fallback starter profiles (when `content` omits species): `starter_echo` (`water`/`echo`), `starter_corrode` (`wood`/`corrode`), `starter_ember` (`fire`/`ember`), `starter_seal` (`earth`/`seal`); unknown IDs default to `water`/`echo`.
+  - Telegraphed sweep cadence: `battle.enemyIntents[i].targetRow` alternates `'front'` on odd turns (`turn % 2 === 1`) and `'all'` on even turns (`turn % 2 === 0`, front `10000` bp + back `6000` bp).
 
 All content IDs, prose, comments, and assets MUST follow Nightcodex originality guidelines (Oriental fantasy, nightscape, ancient ruins; creatures are 兽, codex is 兽谱).
 

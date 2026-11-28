@@ -4,6 +4,7 @@ import {
   createInitialBattleState,
   handleBattleSwitch,
   handleUseSkill,
+  resolveFallbackSpeciesProfile,
   syncPartyRows,
 } from './battle';
 import {
@@ -175,11 +176,14 @@ function createStarterCreature(
   const def = Math.max(0, Math.floor((baseDef * (10000 + defBp)) / 10000));
   const spd = Math.max(1, Math.floor(baseSpd + spdFlat));
 
+  const fallbackProfile =
+    speciesDef === undefined ? resolveFallbackSpeciesProfile(speciesId) : undefined;
+
   return {
     uid: `beast_${suffix}`,
     speciesId,
-    element: speciesDef?.element ?? 'water',
-    clan: speciesDef?.clan ?? 'echo',
+    element: speciesDef?.element ?? fallbackProfile?.element ?? 'water',
+    clan: speciesDef?.clan ?? fallbackProfile?.clan ?? 'echo',
     row: partyIndex === 0 ? 'front' : 'back',
     level: 1,
     hp: maxHp,

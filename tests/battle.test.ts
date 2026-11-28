@@ -5,9 +5,11 @@ import {
   WUXING_ADVANTAGE_BP,
   WUXING_DISADVANTAGE_BP,
   WUXING_NEUTRAL_BP,
+  buildEnemyIntents,
   calculateAttackDamage,
   computePactFactors,
   createEnemyCreature,
+  resolveFallbackSpeciesProfile,
   resolveWuXingRelation,
   rowDamageWeightBp,
   wuxingMultiplierBp,
@@ -997,5 +999,382 @@ describe('deep-freeze purity & deterministic full battle replay', () => {
       pack,
     );
     expect(weaknessMet.conditionMet).toBe(true);
+  });
+});
+
+describe('telegraphed back-row sweep intent (targetRow: front vs all) & canonical starter fallback profiles', () => {
+  it('alternates targetRow between front (odd turns) and all (even turns), hitting front at 100% and back at 60% with per-target attack_resolved events', () => {
+    const content: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('ally_a', 'water', 'echo', {
+          baseStats: { maxHp: 100, atk: 10, def: 8, spd: 8 },
+        }),
+        makeSpecies('ally_b', 'water', 'echo', {
+          baseStats: { maxHp: 100, atk: 10, def: 8, spd: 8 },
+        }),
+        makeSpecies('ally_c', 'water', 'echo', {
+          baseStats: { maxHp: 100, atk: 10, def: 8, spd: 8 },
+        }),
+        makeSpecies('sweep_foe', 'water', 'echo', {
+          baseStats: { maxHp: 300, atk: 24, def: 8, spd: 8 },
+        }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'sweep_foe', weight: 5, tier: 'common' },
+      ],
+    };
+
+    const start = createRun(8080, {
+      starterParty: [{ speciesId: 'ally_a' }, { speciesId: 'ally_b' }, { speciesId: 'ally_c' }],
+      content,
+    });
+    expect(start.party.members.map((m) => m.row)).toEqual(['front', 'back', 'back']);
+
+    const { state: turn1State } = walkIntoEncounter(start, content);
+    expect(turn1State.phase).toBe('battle');
+    expect(turn1State.battle?.turn).toBe(1);
+    expect(turn1State.battle?.enemyIntents[0]?.targetRow).toBe('front');
+    // raw = 24 - 4 = 20; neutral water vs water, front 10000 bp -> 20
+    expect(turn1State.battle?.enemyIntents[0]?.estimatedDamage).toBe(20);
+
+    const foeUid = turn1State.battle?.enemies[0]?.uid ?? '';
+    const m0Uid = turn1State.party.members[0]?.uid ?? '';
+    const m1Uid = turn1State.party.members[1]?.uid ?? '';
+    const m2Uid = turn1State.party.members[2]?.uid ?? '';
+
+    // Direct buildEnemyIntents cadence check
+    const directTurn1 = buildEnemyIntents(
+      turn1State.battle?.enemies ?? [],
+      turn1State.party.members[0],
+      1,
+      content,
+    );
+    const directTurn2 = buildEnemyIntents(
+      turn1State.battle?.enemies ?? [],
+      turn1State.party.members[0],
+      2,
+      content,
+    );
+    expect(directTurn1[0]?.targetRow).toBe('front');
+    expect(directTurn2[0]?.targetRow).toBe('all');
+
+    // Turn 1 (odd -> 'front'): only active front beast takes damage; back-row beasts keep full HP
+    const turn2State = step(deepFreeze(turn1State), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(turn2State.phase).toBe('battle');
+    expect(turn2State.party.members[0]?.hp).toBe(80);
+    expect(turn2State.party.members[1]?.hp).toBe(100);
+    expect(turn2State.party.members[2]?.hp).toBe(100);
+
+    const turn1EnemyHits = turn2State.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === foeUid,
+    );
+    expect(turn1EnemyHits).toHaveLength(1);
+    expect(turn1EnemyHits[0]).toMatchObject({ targetUid: m0Uid, damage: 20 });
+
+    // Turn 2 intent telegraphs two-row sweep ('all') with front estimatedDamage = 20
+    expect(turn2State.battle?.turn).toBe(2);
+    expect(turn2State.battle?.enemyIntents[0]?.targetRow).toBe('all');
+    expect(turn2State.battle?.enemyIntents[0]?.estimatedDamage).toBe(20);
+
+    // Turn 2 (even -> 'all'): front takes 20 (100%), each back takes 12 (60%), separate attack_resolved each
+    const turn3State = step(deepFreeze(turn2State), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(turn3State.phase).toBe('battle');
+    expect(turn3State.party.members[0]?.hp).toBe(60);
+    expect(turn3State.party.members[1]?.hp).toBe(88);
+    expect(turn3State.party.members[2]?.hp).toBe(88);
+    expect(turn3State.stats.damageTaken).toBe(20 + 20 + 12 + 12);
+
+    const turn2EnemyHits = turn3State.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === foeUid,
+    );
+    expect(turn2EnemyHits).toHaveLength(3);
+    expect(
+      turn2EnemyHits.map((ev) =>
+        ev.type === 'attack_resolved' ? { targetUid: ev.targetUid, damage: ev.damage } : null,
+      ),
+    ).toEqual([
+      { targetUid: m0Uid, damage: 20 },
+      { targetUid: m1Uid, damage: 12 },
+      { targetUid: m2Uid, damage: 12 },
+    ]);
+    const frontHitDmg =
+      turn2EnemyHits[0]?.type === 'attack_resolved' ? turn2EnemyHits[0].damage : 0;
+    const backHitDmg =
+      turn2EnemyHits[1]?.type === 'attack_resolved' ? turn2EnemyHits[1].damage : 0;
+    expect(backHitDmg).toBeLessThan(frontHitDmg);
+
+    // Turn 3 telegraphs 'front' again
+    expect(turn3State.battle?.turn).toBe(3);
+    expect(turn3State.battle?.enemyIntents[0]?.targetRow).toBe('front');
+
+    const turn4State = step(deepFreeze(turn3State), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(turn4State.party.members[0]?.hp).toBe(40);
+    expect(turn4State.party.members[1]?.hp).toBe(88);
+    expect(turn4State.party.members[2]?.hp).toBe(88);
+    expect(turn4State.battle?.turn).toBe(4);
+    expect(turn4State.battle?.enemyIntents[0]?.targetRow).toBe('all');
+
+    // Switching to index 1 on Turn 4 ('all'): hits new active front (index 1) first, then bench indices 0, 2
+    const turn5State = step(
+      deepFreeze(turn4State),
+      { type: 'switch_active', memberIndex: 1 },
+      content,
+    );
+    expect(turn5State.party.activeIndex).toBe(1);
+    expect(turn5State.party.members[1]?.hp).toBe(68);
+    expect(turn5State.party.members[0]?.hp).toBe(28);
+    expect(turn5State.party.members[2]?.hp).toBe(76);
+    const turn4EnemyHits = turn5State.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === foeUid,
+    );
+    expect(
+      turn4EnemyHits.map((ev) =>
+        ev.type === 'attack_resolved' ? { targetUid: ev.targetUid, damage: ev.damage } : null,
+      ),
+    ).toEqual([
+      { targetUid: m1Uid, damage: 20 },
+      { targetUid: m0Uid, damage: 12 },
+      { targetUid: m2Uid, damage: 12 },
+    ]);
+  });
+
+  it('handles back-row faint during Turn 2 sweep while front survives and keeps activeIndex unchanged', () => {
+    const content: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('front_tank', 'water', 'echo', {
+          baseStats: { maxHp: 100, atk: 10, def: 8, spd: 8 },
+        }),
+        makeSpecies('fragile_back', 'water', 'echo', {
+          baseStats: { maxHp: 8, atk: 10, def: 8, spd: 8 },
+        }),
+        makeSpecies('steady_back', 'water', 'echo', {
+          baseStats: { maxHp: 100, atk: 10, def: 8, spd: 8 },
+        }),
+        makeSpecies('sweep_hound', 'water', 'echo', {
+          baseStats: { maxHp: 300, atk: 24, def: 8, spd: 8 },
+        }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'sweep_hound', weight: 5, tier: 'common' },
+      ],
+    };
+
+    const start = createRun(8081, {
+      starterParty: [
+        { speciesId: 'front_tank' },
+        { speciesId: 'fragile_back' },
+        { speciesId: 'steady_back' },
+      ],
+      content,
+    });
+    const { state: turn1 } = walkIntoEncounter(start, content);
+    const turn2 = step(deepFreeze(turn1), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(turn2.party.members[1]?.hp).toBe(8);
+    expect(turn2.battle?.enemyIntents[0]?.targetRow).toBe('all');
+
+    const turn3 = step(deepFreeze(turn2), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(turn3.phase).toBe('battle');
+    expect(turn3.party.activeIndex).toBe(0);
+    expect(turn3.party.members[0]?.row).toBe('front');
+    expect(turn3.party.members[0]?.hp).toBe(60);
+    expect(turn3.party.members[1]?.hp).toBe(0);
+    expect(turn3.party.members[2]?.hp).toBe(88);
+    expect(turn3.stats.creaturesLost).toBe(1);
+    expect(
+      turn3.lastEvents.some(
+        (ev) =>
+          ev.type === 'unit_fainted' &&
+          ev.side === 'player' &&
+          ev.uid === turn1.party.members[1]?.uid,
+      ),
+    ).toBe(true);
+    expect(turn3.lastEvents.some((ev) => ev.type === 'active_switched')).toBe(false);
+
+    // Subsequent Turn 4 sweep skips the fainted back-row beast cleanly
+    const foeUid = turn1.battle?.enemies[0]?.uid ?? '';
+    const turn4 = step(deepFreeze(turn3), { type: 'use_skill', skillIndex: 0 }, content);
+    const turn5 = step(deepFreeze(turn4), { type: 'use_skill', skillIndex: 0 }, content);
+    const turn4Hits = turn5.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === foeUid,
+    );
+    expect(turn4Hits).toHaveLength(2);
+    expect(
+      turn4Hits.map((ev) => (ev.type === 'attack_resolved' ? ev.targetUid : '')),
+    ).toEqual([turn1.party.members[0]?.uid, turn1.party.members[2]?.uid]);
+  });
+
+  it('resolves simultaneous front + back faint on Turn 2 sweep without double-hitting promoted bench beast, cleanly triggering auto-switch or gameover', () => {
+    const content: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('front_fragile', 'water', 'echo', {
+          baseStats: { maxHp: 30, atk: 10, def: 8, spd: 8 },
+        }),
+        makeSpecies('back_fragile', 'water', 'echo', {
+          baseStats: { maxHp: 10, atk: 10, def: 8, spd: 8 },
+        }),
+        makeSpecies('back_survivor', 'water', 'echo', {
+          baseStats: { maxHp: 100, atk: 10, def: 8, spd: 8 },
+        }),
+        makeSpecies('sweep_warden', 'water', 'echo', {
+          baseStats: { maxHp: 300, atk: 24, def: 8, spd: 8 },
+        }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'sweep_warden', weight: 5, tier: 'common' },
+      ],
+    };
+
+    // Case A: Front + back_1 both faint on Turn 2 sweep; back_2 takes ONLY one 60% hit (12 dmg) and promotes cleanly
+    const autoSwitchRun = createRun(8082, {
+      starterParty: [
+        { speciesId: 'front_fragile' },
+        { speciesId: 'back_fragile' },
+        { speciesId: 'back_survivor' },
+      ],
+      content,
+    });
+    const { state: asTurn1 } = walkIntoEncounter(autoSwitchRun, content);
+    const foeUid = asTurn1.battle?.enemies[0]?.uid ?? '';
+    const m0Uid = asTurn1.party.members[0]?.uid ?? '';
+    const m1Uid = asTurn1.party.members[1]?.uid ?? '';
+    const m2Uid = asTurn1.party.members[2]?.uid ?? '';
+
+    const asTurn2 = step(deepFreeze(asTurn1), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(asTurn2.party.members[0]?.hp).toBe(10);
+    expect(asTurn2.party.members[1]?.hp).toBe(10);
+    expect(asTurn2.party.members[2]?.hp).toBe(100);
+    expect(asTurn2.battle?.enemyIntents[0]?.targetRow).toBe('all');
+
+    const asTurn3 = step(deepFreeze(asTurn2), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(asTurn3.phase).toBe('battle');
+    expect(asTurn3.party.members[0]?.hp).toBe(0);
+    expect(asTurn3.party.members[1]?.hp).toBe(0);
+    expect(asTurn3.party.members[2]?.hp).toBe(88);
+    expect(asTurn3.party.activeIndex).toBe(2);
+    expect(asTurn3.party.members[0]?.row).toBe('back');
+    expect(asTurn3.party.members[1]?.row).toBe('back');
+    expect(asTurn3.party.members[2]?.row).toBe('front');
+    expect(asTurn3.stats.creaturesLost).toBe(2);
+
+    const survivorHits = asTurn3.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === foeUid && ev.targetUid === m2Uid,
+    );
+    expect(survivorHits).toHaveLength(1);
+    expect(survivorHits[0]).toMatchObject({ damage: 12 });
+
+    const faintIdx0 = asTurn3.lastEvents.findIndex(
+      (ev) => ev.type === 'unit_fainted' && ev.uid === m0Uid,
+    );
+    const faintIdx1 = asTurn3.lastEvents.findIndex(
+      (ev) => ev.type === 'unit_fainted' && ev.uid === m1Uid,
+    );
+    const switchIdx = asTurn3.lastEvents.findIndex(
+      (ev) => ev.type === 'active_switched' && ev.fromIndex === 0 && ev.toIndex === 2,
+    );
+    expect(faintIdx0).toBeGreaterThan(-1);
+    expect(faintIdx1).toBeGreaterThan(faintIdx0);
+    expect(switchIdx).toBeGreaterThan(faintIdx1);
+
+    // Case B: Simultaneous front + back wipe on Turn 2 sweep -> immediate gameover
+    const wipeRun = createRun(8083, {
+      starterParty: [{ speciesId: 'front_fragile' }, { speciesId: 'back_fragile' }],
+      content,
+    });
+    const { state: wipeTurn1 } = walkIntoEncounter(wipeRun, content);
+    const wipeTurn2 = step(deepFreeze(wipeTurn1), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(wipeTurn2.party.members[0]?.hp).toBe(10);
+    expect(wipeTurn2.party.members[1]?.hp).toBe(10);
+
+    const gameOver = step(deepFreeze(wipeTurn2), { type: 'use_skill', skillIndex: 0 }, content);
+    expect(gameOver.phase).toBe('gameover');
+    expect(gameOver.battle).toBeNull();
+    expect(gameOver.stats.creaturesLost).toBe(2);
+    expect(gameOver.stats.damageTaken).toBe(40);
+    expect(gameOver.stats.deathFloor).toBe(1);
+    expect(gameOver.stats.deathCause).toBe('sweep_warden');
+    expect(
+      gameOver.lastEvents.some(
+        (ev) => ev.type === 'unit_fainted' && ev.uid === wipeTurn1.party.members[0]?.uid,
+      ),
+    ).toBe(true);
+    expect(
+      gameOver.lastEvents.some(
+        (ev) => ev.type === 'unit_fainted' && ev.uid === wipeTurn1.party.members[1]?.uid,
+      ),
+    ).toBe(true);
+    expect(gameOver.lastEvents.some((ev) => ev.type === 'active_switched')).toBe(false);
+    expect(gameOver.lastEvents[gameOver.lastEvents.length - 1]).toEqual({
+      type: 'phase_changed',
+      from: 'battle',
+      to: 'gameover',
+    });
+  });
+
+  it('assigns canonical 3-element starter fallback profiles (starter_echo, starter_corrode, starter_ember, starter_seal) in createRun without ContentPack', () => {
+    const trio = createRun(9090, {
+      starterParty: [
+        { speciesId: 'starter_echo' },
+        { speciesId: 'starter_corrode' },
+        { speciesId: 'starter_ember' },
+      ],
+    });
+    expect(
+      trio.party.members.map((m) => ({
+        speciesId: m.speciesId,
+        element: m.element,
+        clan: m.clan,
+        row: m.row,
+      })),
+    ).toEqual([
+      { speciesId: 'starter_echo', element: 'water', clan: 'echo', row: 'front' },
+      { speciesId: 'starter_corrode', element: 'wood', clan: 'corrode', row: 'back' },
+      { speciesId: 'starter_ember', element: 'fire', clan: 'ember', row: 'back' },
+    ]);
+
+    const sealAndUnknown = createRun(9091, {
+      starterParty: [{ speciesId: 'starter_seal' }, { speciesId: 'unknown_starter_id' }],
+    });
+    expect(sealAndUnknown.party.members[0]).toMatchObject({
+      speciesId: 'starter_seal',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+    });
+    expect(sealAndUnknown.party.members[1]).toMatchObject({
+      speciesId: 'unknown_starter_id',
+      element: 'water',
+      clan: 'echo',
+      row: 'back',
+    });
+
+    expect(resolveFallbackSpeciesProfile('starter_echo')).toEqual({
+      element: 'water',
+      clan: 'echo',
+    });
+    expect(resolveFallbackSpeciesProfile('starter_corrode')).toEqual({
+      element: 'wood',
+      clan: 'corrode',
+    });
+    expect(resolveFallbackSpeciesProfile('starter_ember')).toEqual({
+      element: 'fire',
+      clan: 'ember',
+    });
+    expect(resolveFallbackSpeciesProfile('starter_seal')).toEqual({
+      element: 'earth',
+      clan: 'seal',
+    });
+    expect(resolveFallbackSpeciesProfile('toString')).toBeUndefined();
   });
 });

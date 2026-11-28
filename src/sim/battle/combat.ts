@@ -34,15 +34,34 @@ const COMBINED_BP_SCALE = 100000000;
 const ELEMENTS: readonly Element[] = ['metal', 'wood', 'water', 'fire', 'earth'];
 const CLANS: readonly Clan[] = ['corrode', 'seal', 'echo', 'ember'];
 
-const FALLBACK_SPECIES_PROFILE: Readonly<
-  Record<string, { readonly element: Element; readonly clan: Clan }>
-> = {
+export interface FallbackSpeciesProfile {
+  readonly element: Element;
+  readonly clan: Clan;
+}
+
+const FALLBACK_SPECIES_PROFILE: Readonly<Record<string, FallbackSpeciesProfile>> = {
+  starter_echo: { element: 'water', clan: 'echo' },
+  starter_corrode: { element: 'wood', clan: 'corrode' },
+  starter_ember: { element: 'fire', clan: 'ember' },
+  starter_seal: { element: 'earth', clan: 'seal' },
   wild_corrode_01: { element: 'wood', clan: 'corrode' },
   wild_seal_01: { element: 'earth', clan: 'seal' },
   wild_echo_01: { element: 'water', clan: 'echo' },
   wild_ember_01: { element: 'fire', clan: 'ember' },
   boss_ruin_warden: { element: 'metal', clan: 'seal' },
 };
+
+export function resolveFallbackSpeciesProfile(
+  speciesId: string,
+): FallbackSpeciesProfile | undefined {
+  return Object.prototype.hasOwnProperty.call(FALLBACK_SPECIES_PROFILE, speciesId)
+    ? FALLBACK_SPECIES_PROFILE[speciesId]
+    : undefined;
+}
+
+function resolveEnemyTargetRow(turn: number): BattleRow | 'all' {
+  return turn % 2 === 0 ? 'all' : 'front';
+}
 
 export interface DamageCalculation {
   readonly relation: WuXingRelation;
@@ -219,7 +238,7 @@ export function createEnemyCreature(
     hostility = Math.max(0, Math.floor(speciesDef.baseHostility));
     skillIds = speciesDef.skillIds.length > 0 ? [...speciesDef.skillIds] : [DEFAULT_SKILL_ID];
   } else {
-    const profile = FALLBACK_SPECIES_PROFILE[encounter.speciesId];
+    const profile = resolveFallbackSpeciesProfile(encounter.speciesId);
     if (profile !== undefined) {
       element = profile.element;
       clan = profile.clan;
@@ -280,8 +299,10 @@ export function createEnemyCreature(
 export function buildEnemyIntents(
   enemies: readonly CreatureInstance[],
   activePlayer: CreatureInstance | undefined,
+  turn: number,
   content?: ContentPack,
 ): readonly EnemyIntent[] {
+  const targetRow = resolveEnemyTargetRow(turn);
   const intents: EnemyIntent[] = [];
   for (const enemy of enemies) {
     if (enemy.hp <= 0) {
@@ -303,7 +324,7 @@ export function buildEnemyIntents(
       actorUid: enemy.uid,
       skillId: spec.skillId,
       targetSide: 'player',
-      targetRow: 'front',
+      targetRow,
       estimatedDamage,
     });
   }
@@ -417,7 +438,7 @@ export function createInitialBattleState(
     turn: 1,
     encounterId: encounter.id,
     enemies,
-    enemyIntents: buildEnemyIntents(enemies, activePlayer, content),
+    enemyIntents: buildEnemyIntents(enemies, activePlayer, 1, content),
     enemyEnrageStacks: 0,
     enemyShieldBroken: false,
     pactAttempts: 0,
@@ -444,6 +465,7 @@ function runEnemyCounterAttackTurn(
   let activeIndex = initialParty.activeIndex;
   let damageTaken = state.stats.damageTaken;
   let creaturesLost = state.stats.creaturesLost;
+  const targetRow = resolveEnemyTargetRow(battle.turn);
 
   for (const enemy of enemies) {
     if (enemy.hp <= 0) {
@@ -454,40 +476,67 @@ function runEnemyCounterAttackTurn(
       break;
     }
 
-    const spec = resolveEnemyAttackSpec(enemy, content);
-    const calc = calculateAttackDamage(
-      enemy.atk,
-      spec.power,
-      spec.element,
-      activeMember.def,
-      activeMember.element,
-      activeMember.row,
-    );
-    const dmg = applyDamageToUnit(activeMember, calc.totalDamage);
-    partyMembers = partyMembers.map((member, idx) =>
-      idx === activeIndex ? dmg.updatedTarget : member,
-    );
-    damageTaken += dmg.hpDamage;
-
-    events.push({
-      type: 'attack_resolved',
-      actorUid: enemy.uid,
-      targetUid: activeMember.uid,
-      skillId: spec.skillId,
-      damage: dmg.hpDamage,
-      relation: calc.relation,
-      isCrit: false,
-      blockedByShield: dmg.blockedByShield,
-    });
-
-    if (dmg.shieldBroken) {
-      events.push({ type: 'shield_broken', targetUid: activeMember.uid });
+    const targetIndices: number[] = [activeIndex];
+    if (targetRow === 'all') {
+      for (let i = 0; i < partyMembers.length; i += 1) {
+        if (i === activeIndex) {
+          continue;
+        }
+        const benchMember = partyMembers[i];
+        if (benchMember !== undefined && benchMember.hp > 0) {
+          targetIndices.push(i);
+        }
+      }
     }
 
-    if (dmg.fainted) {
-      creaturesLost += 1;
-      events.push({ type: 'unit_fainted', uid: activeMember.uid, side: 'player' });
+    const spec = resolveEnemyAttackSpec(enemy, content);
+    let activeFainted = false;
 
+    for (const targetIdx of targetIndices) {
+      const targetMember = partyMembers[targetIdx];
+      if (targetMember === undefined || targetMember.hp <= 0) {
+        continue;
+      }
+
+      const calc = calculateAttackDamage(
+        enemy.atk,
+        spec.power,
+        spec.element,
+        targetMember.def,
+        targetMember.element,
+        targetMember.row,
+      );
+      const dmg = applyDamageToUnit(targetMember, calc.totalDamage);
+      partyMembers = partyMembers.map((member, idx) =>
+        idx === targetIdx ? dmg.updatedTarget : member,
+      );
+      damageTaken += dmg.hpDamage;
+
+      events.push({
+        type: 'attack_resolved',
+        actorUid: enemy.uid,
+        targetUid: targetMember.uid,
+        skillId: spec.skillId,
+        damage: dmg.hpDamage,
+        relation: calc.relation,
+        isCrit: false,
+        blockedByShield: dmg.blockedByShield,
+      });
+
+      if (dmg.shieldBroken) {
+        events.push({ type: 'shield_broken', targetUid: targetMember.uid });
+      }
+
+      if (dmg.fainted) {
+        creaturesLost += 1;
+        events.push({ type: 'unit_fainted', uid: targetMember.uid, side: 'player' });
+        if (targetIdx === activeIndex) {
+          activeFainted = true;
+        }
+      }
+    }
+
+    if (activeFainted) {
       const nextAliveIndex = partyMembers.findIndex((member) => member.hp > 0);
       if (nextAliveIndex === -1) {
         events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
@@ -528,12 +577,13 @@ function runEnemyCounterAttackTurn(
   const livingEnemies = enemies.filter((enemy) => enemy.hp > 0);
   const primaryEnemy = livingEnemies[0] ?? null;
   const activePlayer = nextParty.members[nextParty.activeIndex];
+  const nextTurn = battle.turn + 1;
 
   const nextBattle: BattleState = {
     ...battle,
-    turn: battle.turn + 1,
+    turn: nextTurn,
     enemies,
-    enemyIntents: buildEnemyIntents(enemies, activePlayer, content),
+    enemyIntents: buildEnemyIntents(enemies, activePlayer, nextTurn, content),
     enemyShieldBroken,
     pactTargetUid: primaryEnemy?.uid ?? null,
     pactFactors: computePactFactors(
