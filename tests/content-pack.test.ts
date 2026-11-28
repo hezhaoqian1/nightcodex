@@ -1035,5 +1035,139 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         (ev) => ev.type === 'pact_resolved' && ev.speciesId === 'ember_kiln',
       ),
     ).toBe(true);
+
+    // 4. Live weakness stacking (skill weaknessStacks + WuXing advantage) -> min_weakness flip -> pact success & fail-enrage
+    const abyssPack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'corrode_abyss', weight: 10, tier: 'common' }],
+    };
+    let abyssBattle = walkIntoBattle(
+      53001,
+      [{ speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }],
+      abyssPack,
+    );
+    expect(abyssBattle.battle?.enemies[0]?.speciesId).toBe('corrode_abyss');
+    expect(abyssBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'min_weakness', value: 3 });
+    expect(abyssBattle.battle?.pactFactors.conditionMet).toBe(false);
+
+    // Attempting pact before min_weakness >= 3 must return pact_condition_not_met without consuming attempt, turn, or RNG
+    const blockedPact = step(abyssBattle, { type: 'attempt_pact' }, abyssPack);
+    expect(blockedPact.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_not_met' },
+    ]);
+    expect(blockedPact.stats.pactsAttempted).toBe(0);
+    expect(blockedPact.battle?.pactAttempts).toBe(0);
+    expect(blockedPact.battle?.turn).toBe(abyssBattle.battle?.turn);
+    expect(blockedPact.rngState).toBe(abyssBattle.rngState);
+
+    // Cast uni_moss_dew (skillIndex 2 on corrode_moss, weaknessStacks: 2) twice to stack weakness >= 3
+    abyssBattle = step(abyssBattle, { type: 'use_skill', skillIndex: 2 }, abyssPack);
+    expect(abyssBattle.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(true);
+    expect(abyssBattle.battle?.enemies[0]?.weakness).toBe(2);
+    expect(abyssBattle.battle?.pactFactors.conditionMet).toBe(false);
+
+    abyssBattle = step(abyssBattle, { type: 'use_skill', skillIndex: 2 }, abyssPack);
+    expect(abyssBattle.battle?.enemies[0]?.weakness).toBeGreaterThanOrEqual(3);
+    expect(abyssBattle.battle?.pactFactors.conditionMet).toBe(true);
+
+    // Probe deterministic seeds to verify BOTH live pact success (codex/party recruit) AND fail-enrage (+ATK/+DEF/+hostility + counterattack)
+    let observedPactSuccess = false;
+    let observedPactFailEnrage = false;
+    for (let offset = 0; offset < 40 && (!observedPactSuccess || !observedPactFailEnrage); offset += 1) {
+      let trial = walkIntoBattle(
+        54000 + offset,
+        [{ speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }],
+        abyssPack,
+      );
+      trial = step(trial, { type: 'use_skill', skillIndex: 2 }, abyssPack);
+      trial = step(trial, { type: 'use_skill', skillIndex: 2 }, abyssPack);
+      if (trial.phase !== 'battle' || trial.battle?.pactFactors.conditionMet !== true) continue;
+      const beforeTurn = trial.battle.turn;
+      const beforeAtk = trial.battle.enemies[0]?.atk ?? 0;
+      const beforeDef = trial.battle.enemies[0]?.def ?? 0;
+      const beforeHostility = trial.battle.enemies[0]?.hostility ?? 0;
+      const resolved = step(trial, { type: 'attempt_pact' }, abyssPack);
+      const pactEv = resolved.lastEvents.find((ev) => ev.type === 'pact_resolved');
+      if (pactEv !== undefined && pactEv.type === 'pact_resolved') {
+        if (pactEv.succeeded) {
+          observedPactSuccess = true;
+          expect(resolved.phase).toBe('explore');
+          expect(resolved.stats.pactsSucceeded).toBe(1);
+          expect(resolved.stats.newlyPactedSpeciesIds).toContain('corrode_abyss');
+          expect(resolved.party.members.some((m) => m.speciesId === 'corrode_abyss')).toBe(true);
+        } else if (resolved.phase === 'battle' && resolved.battle !== null) {
+          observedPactFailEnrage = true;
+          expect(pactEv.enraged).toBe(true);
+          expect(resolved.battle.enemyEnrageStacks).toBe(1);
+          expect(resolved.battle.turn).toBe(beforeTurn + 1);
+          expect(resolved.battle.enemies[0]?.atk).toBeGreaterThan(beforeAtk);
+          expect(resolved.battle.enemies[0]?.def).toBeGreaterThan(beforeDef);
+          expect(resolved.battle.enemies[0]?.hostility).toBe(beforeHostility + 15);
+          expect(resolved.floorHostility).toBe(trial.floorHostility + 5);
+          expect(resolved.lastEvents.some((ev) => ev.type === 'attack_resolved')).toBe(true);
+        }
+      }
+    }
+    expect(observedPactSuccess).toBe(true);
+    expect(observedPactFailEnrage).toBe(true);
+
+    // 5. Verify live multi-floor progression (battle win -> descend with Lv+1 growth -> restart preserving non-starter codex)
+    let prog = createRun(61001, {
+      starterParty: [{ speciesId: 'ember_brazier' }, { speciesId: 'corrode_thorn' }, { speciesId: 'echo_tide' }],
+      content: CONTENT_PACK,
+      maxFloors: 2,
+      codex: {
+        entries: {
+          corrode_abyss: {
+            speciesId: 'corrode_abyss',
+            seenCount: 2,
+            pactedCount: 1,
+            discoveredAffixes: [],
+          },
+        },
+        pactedSpeciesCount: 1,
+        totalSpeciesCount: CONTENT_PACK.species.length,
+        globalBonusBp: 0,
+      },
+    });
+    const initialMaxHp = prog.party.members[0]?.maxHp ?? 0;
+    expect(prog.party.members[0]?.level).toBe(1);
+    expect(prog.codex.pactedSpeciesCount).toBe(4);
+    expect(prog.codex.entries['corrode_abyss']?.pactedCount).toBe(1);
+
+    // First engage and defeat a Floor 1 encounter, then navigate to stairs and descend
+    for (let guard = 0; guard < 240 && prog.floor === 1; guard += 1) {
+      if (prog.phase === 'battle') {
+        prog = step(prog, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+      } else if (prog.stats.battlesWon === 0 && prog.dungeon.encounters.some((e) => !e.resolved)) {
+        const enemy = prog.dungeon.encounters.find((e) => !e.resolved)!;
+        const dir = findNextStepToward(prog, enemy.pos.x, enemy.pos.y);
+        expect(dir).not.toBeNull();
+        if (dir === null) break;
+        prog = step(prog, { type: 'move', dir }, CONTENT_PACK);
+      } else if (
+        prog.dungeon.playerPos.x === prog.dungeon.stairsPos.x &&
+        prog.dungeon.playerPos.y === prog.dungeon.stairsPos.y
+      ) {
+        prog = step(prog, { type: 'descend' }, CONTENT_PACK);
+      } else {
+        const dir = findNextStepToward(prog, prog.dungeon.stairsPos.x, prog.dungeon.stairsPos.y);
+        expect(dir).not.toBeNull();
+        if (dir === null) break;
+        prog = step(prog, { type: 'move', dir }, CONTENT_PACK);
+      }
+    }
+    expect(prog.stats.battlesWon).toBeGreaterThanOrEqual(1);
+    expect(prog.floor).toBe(2);
+    expect(prog.stats.maxFloorReached).toBe(2);
+    expect(prog.party.members[0]?.level).toBe(2);
+    expect(prog.party.members[0]?.maxHp).toBeGreaterThan(initialMaxHp);
+
+    const restarted = step(prog, { type: 'restart', seed: 61002 }, CONTENT_PACK);
+    expect(restarted.floor).toBe(1);
+    expect(restarted.party.members[0]?.level).toBe(1);
+    expect(restarted.party.members[0]?.shield).toBe(14);
+    expect(restarted.codex.pactedSpeciesCount).toBe(4);
+    expect(restarted.codex.entries['corrode_abyss']?.pactedCount).toBe(1);
   });
 });

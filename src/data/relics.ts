@@ -313,11 +313,11 @@ export const RELICS: readonly RelicDef[] = [
       value: -12,
     },
     drawback: {
-      type: 'evade_cost_delta',
-      value: 0.08,
+      type: 'heal_between_floors',
+      value: -0.18,
     },
     benefitText: '沉香先入暗廊安抚兽魂，敌方开场初始敌意降低 12 点，让沿途遭遇更温和易结契',
-    drawbackText: '持盂徐行难以脱身，避开遭遇时的行军气血损耗额外提高 8%（升至 18%），几乎断绝中途逃避退路',
+    drawbackText: '残烟涩脉隔绝草木清露，每层推进时的休整回血骤减 18%（仅余 4%），迫使借高频结契换入满血新兽维持续航',
     lore: '青铜三足矮身香盂，余灰里埋着旧庙残香，烟缕过处躁兽皆低首敛爪。',
   },
   // ==================== 新增结契遗物 (bond +3 -> 共 5) ====================

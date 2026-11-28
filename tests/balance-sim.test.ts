@@ -113,21 +113,16 @@ describe('Nightcodex headless balance simulator', () => {
     }
 
     // Every species, relic, and skill in the live 5-floor dataset must be exercised;
-    // zero unused/dominant/weak-relic flags, and weak_species flags match the exact unbiased -6pp rule.
+    // locked 06:44 director balance targets: F1-3 mortality 30%~45%, fresh clear 5%~15%, zero flags.
     expect(reportA.maxFloor).toBe(5);
     expect(reportA.speciesStats).toHaveLength(24);
     expect(reportA.relicStats).toHaveLength(40);
     expect(reportA.skillStats).toHaveLength(60);
-    expect(reportA.flags.filter((f) => f.kind !== 'weak_species')).toEqual([]);
-    const expectedWeakSpeciesIds = reportA.speciesStats
-      .filter((sp) => sp.picks >= 20 && sp.winRateDelta < -0.06)
-      .map((sp) => sp.id)
-      .sort();
-    const actualWeakSpeciesIds = reportA.flags
-      .filter((f) => f.kind === 'weak_species')
-      .map((f) => f.targetId)
-      .sort();
-    expect(actualWeakSpeciesIds).toEqual(expectedWeakSpeciesIds);
+    expect(reportA.floor3MortalityRate).toBeGreaterThanOrEqual(0.3);
+    expect(reportA.floor3MortalityRate).toBeLessThanOrEqual(0.45);
+    expect(reportA.clearRate).toBeGreaterThanOrEqual(0.05);
+    expect(reportA.clearRate).toBeLessThanOrEqual(0.15);
+    expect(reportA.flags).toEqual([]);
 
     let totalStarterOnFieldRuns = 0;
     let totalStarterOnFieldWins = 0;
@@ -1541,5 +1536,54 @@ describe('Nightcodex headless balance simulator', () => {
         8,
       );
     }
+  });
+
+  it('guarantees fresh-run solvability across 25 fixed seeds without making random drafts free wins', () => {
+    const seeds = createSeedRange(10001, 25);
+    const counterSquads: readonly (readonly [string, string, string])[] = [
+      ['corrode_abyss', 'echo_chime', 'seal_stele'],
+      ['corrode_fume', 'echo_well', 'seal_edict'],
+      ['ember_brazier', 'echo_chime', 'seal_script'],
+      ['ember_kiln', 'corrode_thorn', 'echo_tide'],
+      ['seal_edict', 'echo_chime', 'corrode_abyss'],
+      ['echo_tide', 'ember_phosphor', 'seal_script'],
+      ['corrode_rust', 'echo_bamboo', 'ember_kiln'],
+      ['seal_jade', 'echo_chime', 'ember_brazier'],
+      ['corrode_abyss', 'seal_vermilion', 'echo_well'],
+      ['ember_candle', 'corrode_salt', 'seal_edict'],
+      ['corrode_moss', 'corrode_abyss', 'echo_well'],
+      ['corrode_moss', 'corrode_rust', 'echo_tide'],
+      ['corrode_moss', 'corrode_abyss', 'seal_stele'],
+    ];
+
+    let defaultBlindClears = 0;
+    const unsolvedSeeds: number[] = [];
+
+    for (const seed of seeds) {
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, codexCompletionBonus: 0 }).cleared) {
+        defaultBlindClears += 1;
+      }
+      let solvable = false;
+      for (const squad of counterSquads) {
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            codexCompletionBonus: 0,
+            startingSpeciesIds: squad,
+          }).cleared
+        ) {
+          solvable = true;
+          break;
+        }
+      }
+      if (!solvable) {
+        unsolvedSeeds.push(seed);
+      }
+    }
+
+    // Random blind novice drafts should be challenging (not free wins), yet every seed has a clean fresh-file solution.
+    expect(defaultBlindClears).toBeGreaterThanOrEqual(1);
+    expect(defaultBlindClears).toBeLessThanOrEqual(8);
+    expect(unsolvedSeeds).toEqual([]);
   });
 });
