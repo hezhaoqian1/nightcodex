@@ -101,16 +101,32 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 - `DungeonRelicMod`:
   `{ visionRadiusDelta?: number, extraShrines?: number, revealStairsOnEnter?: boolean, floorHostilityDelta?: number }`
 
-### Pact (结契) Transparency Formula (Integer Basis Points)
+### Pact (结契) Transparency Formula, Weakness Stacking & Enrage (Integer Basis Points)
 `PactFactors` exposes every component of pact odds as integer basis points (`0..10000`, clamped to `500..9500`):
-- `weakness`: current weakness stacks on target
+- `weakness`: current weakness stacks on target (`0..5`). Weakness accumulates on surviving enemy targets via:
+  - WuXing `'advantage'` hit (`+1` stack),
+  - breaking a positive enemy shield (`+2` stacks),
+  - fallback `skillIndex: 1` (`'probe_weakness'`, power `65`, `+1` stack) or any `ContentPack` skill with `weaknessStacks > 0` / `effect: 'apply_weakness'`.
+  - Emits `weakness_applied` (`{ targetUid, stacks, totalWeakness }`) whenever stacks increase.
 - `sameClanCount`: count of living party beasts sharing the target's `clan`
 - `hostility`: effective hostility (`floorHostility + target.hostility`)
 - `breakdown`: `{ baseBp, weaknessBp, sameClanBp, hostilityPenaltyBp }`
   - Default baseline: `baseBp = speciesDef?.basePactBp ?? 2500`, `weaknessBp = weakness * 800`, `sameClanBp = sameClanCount * 800`, `hostilityPenaltyBp = hostility * 50`
 - `chanceBp`: `clampInt(baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp, 500, 9500)`
-- `bondCondition: PactConditionDef | null` (`'none' | 'shield_broken' | 'min_weakness' | 'clear_adds' | 'advantage_hits' | 'hp_below_pct'`, optional `value`). Unit lock: for `kind: 'hp_below_pct'`, `value` is an integer `0..100` percent (default `50`, satisfied when `hp * 100 < maxHp * value`).
+- `bondCondition: PactConditionDef | null` (`'none' | 'shield_broken' | 'min_weakness' | 'clear_adds' | 'advantage_hits' | 'hp_below_pct'`, optional `value`). Unit lock: for `kind: 'hp_below_pct'`, `value` is an integer `0..100` percent (default `50`, satisfied when `hp * 100 < maxHp * value`); for `kind: 'advantage_hits'`, `value` is the minimum cumulative battle-level WuXing-advantage hits (`battle.enemyAdvantageHits >= Math.max(1, value ?? 1)`).
 - `conditionMet: boolean`
+- **Deterministic Pact Attempt (`'attempt_pact'`)**:
+  - Rejects without consuming turn or RNG when `!conditionMet` (`action_ignored: 'pact_condition_not_met'`) or `pactAttempts >= maxPactAttempts` (`'pact_attempts_exhausted'`).
+  - Draws `rollBp = nextUint32 % 10000` (`succeeded = rollBp < chanceBp`), emits `pact_attempted` and `pact_resolved`.
+  - **On success**: records target in `codex` (and `stats.newlyPactedSpeciesIds` if first capture), recruits an un-enraged copy into `'back'` row if `party.members.length < 3`, marks target defeated, and exits to `'explore'` (unlocking boss stairs & applying `10%` living post-battle breather recovery) once no enemies remain.
+  - **On failure (Enrage)**: increments `battle.enemyEnrageStacks`, boosts target `atk` `+25%` (min `+2`), `def` `+15%` (min `+1`), `hostility + 15`, `floorHostility + 5`, emits `pact_resolved` (`succeeded: false, enraged: true`), and immediately executes the enraged enemy counter-attack turn (`battle.turn + 1`).
+
+### End-to-End Run Progression (Shrine, Battle Recovery, Floor Descent & Victory)
+- **Post-Battle Breather**: Winning/pacting a battle recovers `10%` `maxHp` (min `1`) for living wounded party members (emitting `heal_resolved` before `phase_changed`), resolves the dungeon encounter, and auto-unlocks boss-floor stairs when all floor bosses are resolved.
+- **Shrine Claim (`shrine_claimed`)**: Heals living wounded beasts `+30%` `maxHp`, revives fainted beasts to `30%` `maxHp` (emitting `heal_resolved`), reduces `floorHostility` by `10` (min `0`), and deterministically awards an unheld `RelicInstance`.
+- **Floor Descent (`descend` / `interact` on unlocked stairs)**: Advances `floor + 1`, resets `floorHostility` to `0`, scales party members (`level + 1`, `maxHp + 3`, `atk + 1`, `def + 1`), heals wounded (`+25%` new `maxHp`) and revives fainted (`30%` new `maxHp`), and generates the next floor (boss every 3rd floor, plus final-floor Guardian Boss when `maxFloors >= 5 && floor === maxFloors`). Descending from `floor >= maxFloors` transitions cleanly to `phase: 'victory'`.
+- **Enemy Floor/Tier Scaling**: Floor 1 `ContentPack` `common`/`elite` encounters use exact `1.00×` `baseStats` & `startingShield`. From Floor 2 onward, `ContentPack` enemies scale deterministically in integer basis points by depth (`+13%` HP / `+11%` ATK / `+8%` DEF per floor above F1, capped at +20 floors) and tier (`elite` `+12%/+8%/+5%` + shield bonus; `boss` `+35%/+18%/+12%` + late-floor shield bonus from F4+).
+- **Restart (`restart`)**: Resets party to fresh Level 1 baseline stats and Floor 1 while preserving `codex`.
 
 ---
 
@@ -141,14 +157,14 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 | `party` | `PartyState` | Expedition beasts (`members` up to `maxSize: 3`, `activeIndex`). `members[activeIndex].row === 'front'`, bench members `'back'`. Starters begin with `charge: 1`, `maxCharge: 4`. |
 | `relics` | `readonly RelicInstance[]` | Held relics (`{ id, active, charges, maxCharges, triggeredCount }`). |
 | `codex` | `CodexSnapshot` | Integer codex snapshot (`entries`, `pactedSpeciesCount`, `totalSpeciesCount`, `globalBonusBp`). Preserved across `'restart'`. |
-| `battle` | `BattleState \| null` | Active battle state (`turn`, `encounterId`, `enemies[]`, `enemyIntents[]`, `enemyEnrageStacks`, `enemyShieldBroken`, `pactAttempts`, `maxPactAttempts`, `pactTargetUid`, `pactFactors`, `awaitingAction`, `isBoss`) or `null`. |
+| `battle` | `BattleState \| null` | Active battle state (`turn`, `encounterId`, `enemies[]`, `enemyIntents[]`, `enemyEnrageStacks`, `enemyShieldBroken`, `enemyAdvantageHits`, `pactAttempts`, `maxPactAttempts`, `pactTargetUid`, `pactFactors`, `awaitingAction`, `isBoss`) or `null`. |
 | `stats` | `RunStats` | Cumulative run telemetry (`stepsTaken`, `battlesWon`, `pactsAttempted`, `pactsSucceeded`, `newlyPactedSpeciesIds`, `encountersAvoided`, `creaturesLost`, `damageDealt`, `damageTaken`, `maxFloorReached`, `deathFloor`, `deathCause`). |
 | `lastEvents` | `readonly SimEvent[]` | Ordered events emitted by the most recent `createRun` or `step` call. |
 
 ### `DungeonFloor` & Chasing Beasts
 - Each `EncounterNode` contains `{ id, speciesId, pos, tier, aiState: 'idle' | 'chasing', aggroRadius, resolved }`.
 - On every successful `'move'` (open floor, stairs, or shrine) and `'wait'`, unresolved beasts run `advanceEncounters(floor)`: idle beasts spotting the player within `aggroRadius` switch to `'chasing'`, chase beasts step 1 tile closer deterministically, and any beast reaching the player engages combat (`initiatedBy: 'enemy'`).
-- On boss floors (`floor % 3 === 0`), `stairsUnlocked` starts `false` until the floor boss is resolved; attempting `'descend'` or `'interact'` on locked stairs emits `action_ignored` (`'boss_locks_stairs'`).
+- On boss floors (`floor % 3 === 0` or `maxFloors >= 5 && floor === maxFloors`), `stairsUnlocked` starts `false` until the floor boss is resolved; attempting `'descend'` or `'interact'` on locked stairs emits `action_ignored` (`'boss_locks_stairs'`).
 
 ### `Input` Discriminated Union
 | `type` | Payload | Behavior |

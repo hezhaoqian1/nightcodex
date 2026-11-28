@@ -279,6 +279,7 @@ export interface BattleState {
   readonly enemyIntents: readonly EnemyIntent[];
   readonly enemyEnrageStacks: number;
   readonly enemyShieldBroken: boolean;
+  readonly enemyAdvantageHits: number;
   readonly pactAttempts: number;
   readonly maxPactAttempts: number;
   readonly pactTargetUid: string | null;

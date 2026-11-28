@@ -12,11 +12,13 @@ export {
 export {
   DEFAULT_MAX_CHARGE,
   DEFAULT_MAX_PACT_ATTEMPTS,
+  MAX_WEAKNESS_STACKS,
   buildEnemyIntents,
   calculateAttackDamage,
   computePactFactors,
   createEnemyCreature,
   createInitialBattleState,
+  handleAttemptPact,
   handleBattleSwitch,
   handleUseSkill,
   resolveFallbackSpeciesProfile,

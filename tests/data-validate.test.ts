@@ -58,11 +58,12 @@ describe('CodexDataset static validation', () => {
     expect(result.errors).toEqual([]);
     expect(result.warnings).toEqual([]);
     expect(result.ok).toBe(true);
-    expect(result.summary.speciesCount).toBe(12);
-    expect(result.summary.skillCount).toBe(30);
-    expect(result.summary.relicCount).toBe(8);
-    expect(result.summary.affixCount).toBe(8);
-    expect(result.summary.maxFloor).toBeGreaterThanOrEqual(3);
+    expect(result.summary.speciesCount).toBe(24);
+    expect(result.summary.skillCount).toBe(60);
+    expect(result.summary.relicCount).toBe(40);
+    expect(result.summary.affixCount).toBe(40);
+    expect(result.summary.encounterCount).toBe(27);
+    expect(result.summary.maxFloor).toBe(5);
   });
 
   it('enforces the five-element counter cycle and 1.35 / 0.75 / 1.0 multipliers', () => {
