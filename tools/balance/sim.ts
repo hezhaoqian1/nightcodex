@@ -221,6 +221,7 @@ export interface RunResult {
   readonly bondAttempts: number;
   readonly bondSuccesses: number;
   readonly speciesDamageDealt: Readonly<Record<string, number>>;
+  readonly speciesActiveTurns: Readonly<Record<string, number>>;
   readonly skillUseCount: Readonly<Record<string, number>>;
   readonly skillDamageDealt: Readonly<Record<string, number>>;
   readonly trace: readonly string[];
@@ -236,6 +237,13 @@ export interface SpeciesReportRow {
   readonly pickRate: number;
   readonly wins: number;
   readonly winRate: number;
+  readonly winRateDelta: number;
+  readonly onFieldRuns: number;
+  readonly onFieldRate: number;
+  readonly onFieldWins: number;
+  readonly onFieldWinRate: number;
+  readonly onFieldWinContrib: number;
+  readonly avgOnFieldTurns: number;
   readonly avgDamageDealt: number;
 }
 
@@ -263,8 +271,10 @@ export interface BalanceFlag {
   readonly kind:
     | 'unused_species'
     | 'dominant_species'
+    | 'weak_species'
     | 'unused_relic'
     | 'dominant_relic'
+    | 'weak_relic'
     | 'unused_skill';
   readonly targetId: string;
   readonly message: string;
@@ -284,6 +294,7 @@ export interface BatchReport {
   readonly resultHash: string;
   readonly floor3MortalityRate: number;
   readonly clearRate: number;
+  readonly starterOnFieldBaselineWinRate: number;
   readonly avgFloorReached: number;
   readonly avgTurnsPerBattle: number;
   readonly bondAttemptRate: number;
@@ -292,6 +303,8 @@ export interface BatchReport {
   readonly speciesStats: readonly SpeciesReportRow[];
   readonly relicStats: readonly RelicReportRow[];
   readonly skillStats: readonly SkillReportRow[];
+  readonly bottomSpecies: readonly SpeciesReportRow[];
+  readonly bottomRelics: readonly RelicReportRow[];
   readonly flags: readonly BalanceFlag[];
 }
 
@@ -827,6 +840,7 @@ interface BattleContext {
   readonly trace: string[];
   readonly recordTrace: boolean;
   readonly speciesDamageDealt: Record<string, number>;
+  readonly speciesActiveTurns: Record<string, number>;
   readonly skillUseCount: Record<string, number>;
   readonly skillDamageDealt: Record<string, number>;
   bondAttempts: number;
@@ -1662,6 +1676,8 @@ function runBattle(
         // 1. Check tactical swap
         const swapIdx = chooseSwapTargetIndex(ctx, actor);
         if (swapIdx !== -1) {
+          ctx.speciesActiveTurns[actor.species.id] =
+            (ctx.speciesActiveTurns[actor.species.id] ?? 0) + 1;
           dischargeEcho(ctx, actor, 0);
           ctx.activePlayerIndex = swapIdx;
           const incoming = ctx.playerSquad[swapIdx];
@@ -1677,6 +1693,8 @@ function runBattle(
         // 2. Check bonding opportunity
         const bondCandidate = chooseBondCandidate(ctx, actor, encounter.kind);
         if (bondCandidate !== undefined) {
+          ctx.speciesActiveTurns[actor.species.id] =
+            (ctx.speciesActiveTurns[actor.species.id] ?? 0) + 1;
           battleBondAttempts += 1;
           ctx.bondAttempts += 1;
           const success = ctx.rng.next() < bondCandidate.evaluation.chance;
@@ -1705,6 +1723,8 @@ function runBattle(
         // 3. Cast best active skill
         const chosenSkill = chooseBestActiveSkill(ctx, actor, ctx.enemies);
         if (chosenSkill !== undefined) {
+          ctx.speciesActiveTurns[actor.species.id] =
+            (ctx.speciesActiveTurns[actor.species.id] ?? 0) + 1;
           executeSkill(ctx, actor, chosenSkill, 0);
         }
       } else {
@@ -1811,6 +1831,7 @@ export function simulateRun(
   const trace: string[] = [];
   const battles: RunBattleSummary[] = [];
   const speciesDamageDealt: Record<string, number> = {};
+  const speciesActiveTurns: Record<string, number> = {};
   const skillUseCount: Record<string, number> = {};
   const skillDamageDealt: Record<string, number> = {};
   const bondedSpeciesIds: string[] = [];
@@ -1911,6 +1932,7 @@ export function simulateRun(
         trace,
         recordTrace,
         speciesDamageDealt,
+        speciesActiveTurns,
         skillUseCount,
         skillDamageDealt,
         bondAttempts: 0,
@@ -2061,6 +2083,7 @@ export function simulateRun(
     bondAttempts: totalBondAttempts,
     bondSuccesses: totalBondSuccesses,
     speciesDamageDealt,
+    speciesActiveTurns,
     skillUseCount,
     skillDamageDealt,
     trace,
@@ -2086,6 +2109,8 @@ export function runBatchSimulation(
   let runsWithBondAttempt = 0;
   let runsWithRelic = 0;
   let clearsWithRelic = 0;
+  let totalStarterOnFieldRuns = 0;
+  let totalStarterOnFieldWins = 0;
 
   const floorEntered = new Map<number, number>();
   const floorDeaths = new Map<number, number>();
@@ -2093,6 +2118,9 @@ export function runBatchSimulation(
   const speciesPicks = new Map<string, number>();
   const speciesWins = new Map<string, number>();
   const speciesDmg = new Map<string, number>();
+  const speciesOnFieldRuns = new Map<string, number>();
+  const speciesOnFieldWins = new Map<string, number>();
+  const speciesActiveTurnTotal = new Map<string, number>();
 
   const relicPicks = new Map<string, number>();
   const relicWins = new Map<string, number>();
@@ -2150,6 +2178,18 @@ export function runBatchSimulation(
         speciesDmg.set(spId, (speciesDmg.get(spId) ?? 0) + dmg);
       }
     }
+    for (const spId of starterSet) {
+      const activeTurns = res.speciesActiveTurns[spId] ?? 0;
+      if (activeTurns > 0) {
+        totalStarterOnFieldRuns += 1;
+        speciesOnFieldRuns.set(spId, (speciesOnFieldRuns.get(spId) ?? 0) + 1);
+        speciesActiveTurnTotal.set(spId, (speciesActiveTurnTotal.get(spId) ?? 0) + activeTurns);
+        if (res.cleared) {
+          totalStarterOnFieldWins += 1;
+          speciesOnFieldWins.set(spId, (speciesOnFieldWins.get(spId) ?? 0) + 1);
+        }
+      }
+    }
 
     for (const rId of res.acquiredRelicIds) {
       relicPicks.set(rId, (relicPicks.get(rId) ?? 0) + 1);
@@ -2168,6 +2208,7 @@ export function runBatchSimulation(
 
   const safeDiv = (num: number, den: number): number => (den > 0 ? num / den : 0);
   const clearRate = safeDiv(clearedCount, seedCount);
+  const starterOnFieldBaselineWinRate = safeDiv(totalStarterOnFieldWins, totalStarterOnFieldRuns);
   const relicCohortClearRate = safeDiv(clearsWithRelic, runsWithRelic);
   const floor3MortalityRate = safeDiv(diedInFirst3Count, seedCount);
   const avgFloorReached = safeDiv(totalFloorReached, seedCount);
@@ -2192,7 +2233,12 @@ export function runBatchSimulation(
   const speciesStats: SpeciesReportRow[] = dataset.species.map((sp) => {
     const picks = speciesPicks.get(sp.id) ?? 0;
     const wins = speciesWins.get(sp.id) ?? 0;
+    const winRate = safeDiv(wins, picks);
     const dmg = speciesDmg.get(sp.id) ?? 0;
+    const onFieldRuns = speciesOnFieldRuns.get(sp.id) ?? 0;
+    const onFieldWins = speciesOnFieldWins.get(sp.id) ?? 0;
+    const onFieldWinRate = safeDiv(onFieldWins, onFieldRuns);
+    const totalActiveTurns = speciesActiveTurnTotal.get(sp.id) ?? 0;
     return {
       id: sp.id,
       name: sp.name,
@@ -2201,7 +2247,14 @@ export function runBatchSimulation(
       picks,
       pickRate: safeDiv(picks, seedCount),
       wins,
-      winRate: safeDiv(wins, picks),
+      winRate,
+      winRateDelta: picks > 0 ? winRate - clearRate : 0,
+      onFieldRuns,
+      onFieldRate: safeDiv(onFieldRuns, seedCount),
+      onFieldWins,
+      onFieldWinRate,
+      onFieldWinContrib: onFieldRuns > 0 ? onFieldWinRate - starterOnFieldBaselineWinRate : 0,
+      avgOnFieldTurns: safeDiv(totalActiveTurns, onFieldRuns),
       avgDamageDealt: safeDiv(dmg, picks),
     };
   });
@@ -2251,6 +2304,33 @@ export function runBatchSimulation(
     };
   });
 
+  const bottomSpecies: readonly SpeciesReportRow[] = [...speciesStats]
+    .sort((a, b) => {
+      if (a.winRateDelta !== b.winRateDelta) {
+        return a.winRateDelta - b.winRateDelta;
+      }
+      if (a.onFieldWinContrib !== b.onFieldWinContrib) {
+        return a.onFieldWinContrib - b.onFieldWinContrib;
+      }
+      if (a.pickRate !== b.pickRate) {
+        return a.pickRate - b.pickRate;
+      }
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    })
+    .slice(0, 3);
+
+  const bottomRelics: readonly RelicReportRow[] = [...relicStats]
+    .sort((a, b) => {
+      if (a.winRateDelta !== b.winRateDelta) {
+        return a.winRateDelta - b.winRateDelta;
+      }
+      if (a.pickRate !== b.pickRate) {
+        return a.pickRate - b.pickRate;
+      }
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    })
+    .slice(0, 3);
+
   const flags: BalanceFlag[] = [];
   if (seedCount >= 50) {
     for (const sp of speciesStats) {
@@ -2267,6 +2347,13 @@ export function runBatchSimulation(
           message: `Species ${sp.name} (${sp.id}) winRate ${(sp.winRate * 100).toFixed(1)}% exceeds baseline by >18pp.`,
         });
       }
+      if (seedCount >= 200 && sp.picks >= 20 && sp.winRateDelta < -0.06) {
+        flags.push({
+          kind: 'weak_species',
+          targetId: sp.id,
+          message: `Species ${sp.name} (${sp.id}) starter winRateDelta ${signedPp(sp.winRateDelta)} (${sp.picks} picks, on-field ${signedPp(sp.onFieldWinContrib)} across ${sp.onFieldRuns} runs) is >6pp below baseline.`,
+        });
+      }
     }
     for (const r of relicStats) {
       if (r.picks === 0) {
@@ -2280,6 +2367,13 @@ export function runBatchSimulation(
           kind: 'dominant_relic',
           targetId: r.id,
           message: `Relic ${r.name} (${r.id}) winRateDelta +${(r.winRateDelta * 100).toFixed(1)}pp is potentially over-tuned.`,
+        });
+      }
+      if (seedCount >= 200 && r.picks >= 20 && r.winRateDelta < -0.08) {
+        flags.push({
+          kind: 'weak_relic',
+          targetId: r.id,
+          message: `Relic ${r.name} (${r.id}) winRateDelta ${(r.winRateDelta * 100).toFixed(1)}pp (${r.picks} picks) is >8pp below baseline.`,
         });
       }
     }
@@ -2304,6 +2398,7 @@ export function runBatchSimulation(
     resultHash,
     floor3MortalityRate,
     clearRate,
+    starterOnFieldBaselineWinRate,
     avgFloorReached,
     avgTurnsPerBattle,
     bondAttemptRate,
@@ -2312,12 +2407,28 @@ export function runBatchSimulation(
     speciesStats,
     relicStats,
     skillStats,
+    bottomSpecies,
+    bottomRelics,
     flags,
   };
 }
 
 function pct(v: number): string {
   return `${(v * 100).toFixed(1)}%`;
+}
+
+function signedPct(v: number): string {
+  const scaled = v * 100;
+  const normalized = Math.abs(scaled) < 0.05 ? 0 : scaled;
+  const sign = normalized >= 0 ? '+' : '';
+  return `${sign}${normalized.toFixed(1)}%`;
+}
+
+function signedPp(v: number): string {
+  const scaled = v * 100;
+  const normalized = Math.abs(scaled) < 0.05 ? 0 : scaled;
+  const sign = normalized >= 0 ? '+' : '';
+  return `${sign}${normalized.toFixed(1)}pp`;
 }
 
 export function formatReportMarkdown(report: BatchReport): string {
@@ -2327,6 +2438,7 @@ export function formatReportMarkdown(report: BatchReport): string {
   lines.push(`- **Result Hash**: \`${report.resultHash}\``);
   lines.push(`- **Floor 1–3 Mortality Rate**: ${pct(report.floor3MortalityRate)}`);
   lines.push(`- **Full Clear Rate (Floor ${report.maxFloor})**: ${pct(report.clearRate)}`);
+  lines.push(`- **Starter On-Field Baseline Win Rate**: ${pct(report.starterOnFieldBaselineWinRate)}`);
   lines.push(`- **Avg Floor Reached**: ${report.avgFloorReached.toFixed(2)}`);
   lines.push(`- **Avg Turns / Battle**: ${report.avgTurnsPerBattle.toFixed(2)}`);
   lines.push(`- **Bond Attempt Rate**: ${pct(report.bondAttemptRate)} (Success: ${pct(report.bondSuccessRate)})`);
@@ -2342,12 +2454,36 @@ export function formatReportMarkdown(report: BatchReport): string {
   }
   lines.push('');
 
+  lines.push('## Weakest Content Audit (Bottom 3 Species & Relics)');
+  lines.push('### Bottom 3 Species (Rework / Cut Candidates)');
+  lines.push(
+    '| Rank | Species | Clan | Rarity | Pick% | Win% | Starter Δpp | OnField% | OnField Win% | OnField Δpp | AvgTurns | AvgDmg |',
+  );
+  lines.push('|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|');
+  for (const [idx, sp] of report.bottomSpecies.entries()) {
+    lines.push(
+      `| #${idx + 1} | ${sp.name} (\`${sp.id}\`) | ${sp.clan} | ${sp.rarity} | ${pct(sp.pickRate)} | ${pct(sp.winRate)} | ${signedPp(sp.winRateDelta)} | ${pct(sp.onFieldRate)} | ${pct(sp.onFieldWinRate)} | ${signedPp(sp.onFieldWinContrib)} | ${sp.avgOnFieldTurns.toFixed(1)} | ${sp.avgDamageDealt.toFixed(1)} |`,
+    );
+  }
+  lines.push('');
+  lines.push('### Bottom 3 Relics');
+  lines.push('| Rank | Relic | Category | Pick% | Win% | Delta | Percentile |');
+  lines.push('|---:|---|---|---:|---:|---:|---:|');
+  for (const [idx, r] of report.bottomRelics.entries()) {
+    lines.push(
+      `| #${idx + 1} | ${r.name} (\`${r.id}\`) | ${r.category} | ${pct(r.pickRate)} | ${pct(r.winRate)} | ${signedPct(r.winRateDelta)} | P${r.percentile} |`,
+    );
+  }
+  lines.push('');
+
   lines.push('## Species Performance');
-  lines.push('| Species | Clan | Rarity | Picks | Pick% | Win% | AvgDmg |');
-  lines.push('|---|---|---|---:|---:|---:|---:|');
+  lines.push(
+    '| Species | Clan | Rarity | Picks | Pick% | Win% | Starter Δpp | OnField% | OnField Δpp | AvgTurns | AvgDmg |',
+  );
+  lines.push('|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const sp of report.speciesStats) {
     lines.push(
-      `| ${sp.name} (\`${sp.id}\`) | ${sp.clan} | ${sp.rarity} | ${sp.picks} | ${pct(sp.pickRate)} | ${pct(sp.winRate)} | ${sp.avgDamageDealt.toFixed(1)} |`,
+      `| ${sp.name} (\`${sp.id}\`) | ${sp.clan} | ${sp.rarity} | ${sp.picks} | ${pct(sp.pickRate)} | ${pct(sp.winRate)} | ${signedPp(sp.winRateDelta)} | ${pct(sp.onFieldRate)} | ${signedPp(sp.onFieldWinContrib)} | ${sp.avgOnFieldTurns.toFixed(1)} | ${sp.avgDamageDealt.toFixed(1)} |`,
     );
   }
   lines.push('');
@@ -2356,9 +2492,8 @@ export function formatReportMarkdown(report: BatchReport): string {
   lines.push('| Relic | Category | Picks | Pick% | Win% | Delta | Percentile |');
   lines.push('|---|---|---:|---:|---:|---:|---:|');
   for (const r of report.relicStats) {
-    const deltaSign = r.winRateDelta >= 0 ? '+' : '';
     lines.push(
-      `| ${r.name} (\`${r.id}\`) | ${r.category} | ${r.picks} | ${pct(r.pickRate)} | ${pct(r.winRate)} | ${deltaSign}${pct(r.winRateDelta)} | P${r.percentile} |`,
+      `| ${r.name} (\`${r.id}\`) | ${r.category} | ${r.picks} | ${pct(r.pickRate)} | ${pct(r.winRate)} | ${signedPct(r.winRateDelta)} | P${r.percentile} |`,
     );
   }
   lines.push('');
