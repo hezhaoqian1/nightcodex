@@ -43,10 +43,24 @@ describe('Nightcodex headless balance simulator', () => {
     expect(runA.runHash).toBe(runB.runHash);
     expect(runA.trace).toEqual(runB.trace);
     expect(runA.trace.length).toBeGreaterThan(0);
-    expect(runA.maxFloor).toBe(3);
+    expect(runA.maxFloor).toBe(5);
     expect(runA.floorReached).toBeGreaterThanOrEqual(1);
-    expect(runA.floorReached).toBeLessThanOrEqual(3);
+    expect(runA.floorReached).toBeLessThanOrEqual(5);
     expect(runA.squadSpeciesIds.length).toBeGreaterThanOrEqual(3);
+
+    const floor3Run = simulateRun(CODEX_DATASET, 10001, { maxFloor: 3 });
+    expect(floor3Run.maxFloor).toBe(3);
+    expect(floor3Run.floorReached).toBeGreaterThanOrEqual(1);
+    expect(floor3Run.floorReached).toBeLessThanOrEqual(3);
+
+    const floor3Batch = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 40), { maxFloor: 3 });
+    expect(floor3Batch.maxFloor).toBe(3);
+    expect(floor3Batch.floorStats).toHaveLength(3);
+    const floor3Md = formatReportMarkdown(floor3Batch);
+    expect(floor3Md).toContain('| Floor 1 |');
+    expect(floor3Md).toContain('| Floor 2 |');
+    expect(floor3Md).toContain('| Floor 3 |');
+    expect(floor3Md).not.toContain('| Floor 4 |');
 
     const shortRun = simulateRun(CODEX_DATASET, 10001, { maxFloor: 2 });
     expect(shortRun.maxFloor).toBe(2);
@@ -61,6 +75,7 @@ describe('Nightcodex headless balance simulator', () => {
     expect(reportA.seedCount).toBe(1000);
     expect(reportA.resultHash).toBe(reportB.resultHash);
     expect(reportA.clearRate).toBe(reportB.clearRate);
+    expect(reportA.starterOnFieldBaselineWinRate).toBe(reportB.starterOnFieldBaselineWinRate);
     expect(reportA.floor3MortalityRate).toBe(reportB.floor3MortalityRate);
     expect(reportA.avgFloorReached).toBe(reportB.avgFloorReached);
     expect(reportA.avgTurnsPerBattle).toBe(reportB.avgTurnsPerBattle);
@@ -70,6 +85,8 @@ describe('Nightcodex headless balance simulator', () => {
     expect(reportA.speciesStats).toEqual(reportB.speciesStats);
     expect(reportA.relicStats).toEqual(reportB.relicStats);
     expect(reportA.skillStats).toEqual(reportB.skillStats);
+    expect(reportA.bottomSpecies).toEqual(reportB.bottomSpecies);
+    expect(reportA.bottomRelics).toEqual(reportB.bottomRelics);
 
     // Per-floor mortality table invariants
     expect(reportA.floorStats).toHaveLength(reportA.maxFloor);
@@ -95,10 +112,55 @@ describe('Nightcodex headless balance simulator', () => {
       expect(lastFloorRow.cumulativeSurvivalRate).toBeCloseTo(reportA.clearRate, 8);
     }
 
-    // Every species, relic, and skill in Round-1 dataset must be exercised in 1000 runs
+    // Every species, relic, and skill in the live 5-floor dataset must be exercised;
+    // zero unused/dominant/weak-relic flags, and weak_species flags match the exact unbiased -6pp rule.
+    expect(reportA.maxFloor).toBe(5);
+    expect(reportA.speciesStats).toHaveLength(24);
+    expect(reportA.relicStats).toHaveLength(40);
+    expect(reportA.skillStats).toHaveLength(60);
+    expect(reportA.flags.filter((f) => f.kind !== 'weak_species')).toEqual([]);
+    const expectedWeakSpeciesIds = reportA.speciesStats
+      .filter((sp) => sp.picks >= 20 && sp.winRateDelta < -0.06)
+      .map((sp) => sp.id)
+      .sort();
+    const actualWeakSpeciesIds = reportA.flags
+      .filter((f) => f.kind === 'weak_species')
+      .map((f) => f.targetId)
+      .sort();
+    expect(actualWeakSpeciesIds).toEqual(expectedWeakSpeciesIds);
+
+    let totalStarterOnFieldRuns = 0;
+    let totalStarterOnFieldWins = 0;
+    let weightedStarterDeltaSum = 0;
+    let weightedOnFieldContribSum = 0;
     for (const sp of reportA.speciesStats) {
       expect(sp.picks).toBeGreaterThan(0);
+      expect(sp.winRateDelta).toBeCloseTo(sp.winRate - reportA.clearRate, 8);
+      expect(sp.onFieldRuns).toBeGreaterThan(0);
+      expect(sp.onFieldRuns).toBeLessThanOrEqual(sp.picks);
+      expect(sp.onFieldRuns).toBeLessThanOrEqual(reportA.seedCount);
+      expect(sp.onFieldRate).toBeCloseTo(sp.onFieldRuns / reportA.seedCount, 8);
+      expect(sp.onFieldRate).toBeLessThanOrEqual(sp.pickRate + 1e-12);
+      expect(sp.onFieldWins).toBeGreaterThanOrEqual(0);
+      expect(sp.onFieldWins).toBeLessThanOrEqual(sp.onFieldRuns);
+      expect(sp.onFieldWins).toBeLessThanOrEqual(sp.wins);
+      expect(sp.onFieldWinRate).toBeCloseTo(sp.onFieldWins / sp.onFieldRuns, 8);
+      expect(sp.onFieldWinContrib).toBeCloseTo(
+        sp.onFieldWinRate - reportA.starterOnFieldBaselineWinRate,
+        8,
+      );
+      expect(sp.avgOnFieldTurns).toBeGreaterThan(0);
+      totalStarterOnFieldRuns += sp.onFieldRuns;
+      totalStarterOnFieldWins += sp.onFieldWins;
+      weightedStarterDeltaSum += sp.picks * sp.winRateDelta;
+      weightedOnFieldContribSum += sp.onFieldRuns * sp.onFieldWinContrib;
     }
+    expect(reportA.starterOnFieldBaselineWinRate).toBeCloseTo(
+      totalStarterOnFieldWins / totalStarterOnFieldRuns,
+      8,
+    );
+    expect(weightedStarterDeltaSum).toBeCloseTo(0, 8);
+    expect(weightedOnFieldContribSum).toBeCloseTo(0, 8);
     for (const relic of reportA.relicStats) {
       expect(relic.picks).toBeGreaterThan(0);
     }
@@ -106,15 +168,74 @@ describe('Nightcodex headless balance simulator', () => {
       expect(skill.useCount).toBeGreaterThan(0);
     }
 
+    // Weakest content audit invariants: Bottom 3 species sorted ascending by unbiased winRateDelta
+    expect(reportA.bottomSpecies).toHaveLength(3);
+    for (let i = 1; i < reportA.bottomSpecies.length; i += 1) {
+      const prev = reportA.bottomSpecies[i - 1];
+      const curr = reportA.bottomSpecies[i];
+      expect(prev).toBeDefined();
+      expect(curr).toBeDefined();
+      if (prev !== undefined && curr !== undefined) {
+        expect(prev.winRateDelta).toBeLessThanOrEqual(curr.winRateDelta);
+        if (prev.winRateDelta === curr.winRateDelta) {
+          expect(prev.onFieldWinContrib).toBeLessThanOrEqual(curr.onFieldWinContrib);
+        }
+      }
+    }
+    const bottomSpeciesIds = new Set(reportA.bottomSpecies.map((sp) => sp.id));
+    const thirdWeakestSpecies = reportA.bottomSpecies[2];
+    expect(thirdWeakestSpecies).toBeDefined();
+    if (thirdWeakestSpecies !== undefined) {
+      for (const sp of reportA.speciesStats) {
+        if (!bottomSpeciesIds.has(sp.id)) {
+          expect(sp.winRateDelta).toBeGreaterThanOrEqual(thirdWeakestSpecies.winRateDelta);
+        }
+      }
+    }
+
+    expect(reportA.bottomRelics).toHaveLength(3);
+    for (let i = 1; i < reportA.bottomRelics.length; i += 1) {
+      const prev = reportA.bottomRelics[i - 1];
+      const curr = reportA.bottomRelics[i];
+      expect(prev).toBeDefined();
+      expect(curr).toBeDefined();
+      if (prev !== undefined && curr !== undefined) {
+        expect(prev.winRateDelta).toBeLessThanOrEqual(curr.winRateDelta);
+      }
+    }
+    const bottomRelicIds = new Set(reportA.bottomRelics.map((r) => r.id));
+    const thirdWeakestRelic = reportA.bottomRelics[2];
+    expect(thirdWeakestRelic).toBeDefined();
+    if (thirdWeakestRelic !== undefined) {
+      for (const r of reportA.relicStats) {
+        if (!bottomRelicIds.has(r.id)) {
+          expect(r.winRateDelta).toBeGreaterThanOrEqual(thirdWeakestRelic.winRateDelta);
+        }
+      }
+    }
+
     const md = formatReportMarkdown(reportA);
     expect(md).toContain(reportA.resultHash);
+    expect(md).toContain('Starter On-Field Baseline Win Rate');
     expect(md).toContain('## Per-Floor Mortality');
+    expect(md).toContain('## Weakest Content Audit (Bottom 3 Species & Relics)');
+    expect(md).toContain('### Bottom 3 Species (Rework / Cut Candidates)');
+    expect(md).toContain('### Bottom 3 Relics');
     expect(md).toContain('| Floor 1 |');
     expect(md).toContain('| Floor 2 |');
     expect(md).toContain('| Floor 3 |');
+    expect(md).toContain('| Floor 4 |');
+    expect(md).toContain('| Floor 5 |');
     expect(md).toContain('## Species Performance');
+    expect(md).toContain('Starter Δpp');
+    expect(md).toContain('OnField Δpp');
     expect(md).toContain('## Relic Performance');
-    expect(md.indexOf('## Per-Floor Mortality')).toBeLessThan(md.indexOf('## Species Performance'));
+    expect(md.indexOf('## Per-Floor Mortality')).toBeLessThan(
+      md.indexOf('## Weakest Content Audit (Bottom 3 Species & Relics)'),
+    );
+    expect(md.indexOf('## Weakest Content Audit (Bottom 3 Species & Relics)')).toBeLessThan(
+      md.indexOf('## Species Performance'),
+    );
   });
 
   it('produces different hashes for different seed sets', () => {
@@ -536,25 +657,33 @@ describe('Nightcodex headless balance simulator', () => {
     expect(lullaby).toBeDefined();
     expect(lullaby?.cost).toEqual({ type: 'cooldown', value: 2 });
 
-    // Simulate echo_well squad with trace and confirm 空井安魂 never casts on consecutive player turns
-    const run = simulateRun(CODEX_DATASET, 7777, {
-      maxFloor: 2,
-      recordTrace: true,
-      startingSpeciesIds: ['echo_well', 'seal_stele', 'corrode_moss'],
-    });
+    // Simulate echo_well squads with trace across multiple seeds and confirm 空井安魂 never casts on consecutive turns
+    let totalLullabyCount = 0;
+    for (const seed of createSeedRange(7777, 10)) {
+      const run = simulateRun(CODEX_DATASET, seed, {
+        maxFloor: 3,
+        recordTrace: true,
+        startingSpeciesIds: ['echo_well', 'seal_stele', 'corrode_moss'],
+      });
 
-    const playerCastLines = run.trace.filter((line) => line.includes('[player]') && line.includes('施放'));
-    let lullabyCount = 0;
-    let prevWasLullaby = false;
-    for (const line of playerCastLines) {
-      const isLullaby = line.includes('空井安魂');
-      if (isLullaby) {
-        lullabyCount += 1;
-        expect(prevWasLullaby).toBe(false);
+      let prevWasLullaby = false;
+      for (const line of run.trace) {
+        if (line.startsWith('=== Battle')) {
+          prevWasLullaby = false;
+          continue;
+        }
+        if (!(line.includes('[player]') && line.includes('施放'))) {
+          continue;
+        }
+        const isLullaby = line.includes('空井安魂');
+        if (isLullaby) {
+          totalLullabyCount += 1;
+          expect(prevWasLullaby).toBe(false);
+        }
+        prevWasLullaby = isLullaby;
       }
-      prevWasLullaby = isLullaby;
     }
-    expect(lullabyCount).toBeGreaterThan(0);
+    expect(totalLullabyCount).toBeGreaterThan(0);
   });
 
   it('allows bonding boss rare species when bondCondition is met, and only credits skill.element for element_counter_hit', () => {
@@ -970,5 +1099,447 @@ describe('Nightcodex headless balance simulator', () => {
       expect(res.acquiredRelicIds.length).toBeLessThanOrEqual(nonFinalBossWins);
     }
     expect(verifiedClearedRuns).toBeGreaterThan(0);
+  });
+
+  it('tracks speciesActiveTurns per player action turn (cast, bond, swap) across simulated runs', () => {
+    let sawSwap = false;
+    let sawBond = false;
+    let sawCast = false;
+
+    for (const seed of createSeedRange(10001, 25)) {
+      const run = simulateRun(CODEX_DATASET, seed, { recordTrace: true });
+      const entries = Object.entries(run.speciesActiveTurns);
+      expect(entries.length).toBeGreaterThan(0);
+
+      const squadSet = new Set(run.squadSpeciesIds);
+      let trackedTurns = 0;
+      for (const [speciesId, activeTurns] of entries) {
+        expect(squadSet.has(speciesId)).toBe(true);
+        expect(Number.isInteger(activeTurns)).toBe(true);
+        expect(activeTurns).toBeGreaterThan(0);
+        trackedTurns += activeTurns;
+      }
+
+      let tracedPlayerActions = 0;
+      for (const line of run.trace) {
+        if (line.startsWith('  [Swap] ')) {
+          sawSwap = true;
+          tracedPlayerActions += 1;
+        } else if (line.startsWith('  [Bond OK] ') || line.startsWith('  [Bond FAIL] ')) {
+          sawBond = true;
+          tracedPlayerActions += 1;
+        } else if (line.startsWith('  [player] ')) {
+          sawCast = true;
+          tracedPlayerActions += 1;
+        }
+      }
+
+      expect(trackedTurns).toBe(tracedPlayerActions);
+      expect(trackedTurns).toBeLessThanOrEqual(run.totalTurns);
+    }
+
+    expect(sawSwap).toBe(true);
+    expect(sawBond).toBe(true);
+    expect(sawCast).toBe(true);
+  });
+
+  it('flags weak_species and weak_relic when seedCount >= 200 and ranks weakest content first', () => {
+    const strongStrike: SkillDef = {
+      id: 'test_weak_strong_hit',
+      name: '重击',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 26 }],
+      tags: ['test'],
+      description: '强力直击。',
+    };
+    const dudTap: SkillDef = {
+      id: 'test_weak_dud_tap',
+      name: '微击',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 1 }],
+      tags: ['test'],
+      description: '极弱轻击。',
+    };
+    const bossHit: SkillDef = {
+      id: 'test_weak_boss_hit',
+      name: '重压',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 22 }],
+      tags: ['test'],
+      description: '首领重压。',
+    };
+
+    const makeStrongSpecies = (id: string, name: string): SpeciesDef => ({
+      id,
+      name,
+      clan: 'seal',
+      element: 'water',
+      rarity: 'common',
+      role: 'striker',
+      preferredRow: 'front',
+      stats: { hp: 100, atk: 20, def: 10, spd: 12 },
+      skillIds: [strongStrike.id, strongStrike.id, strongStrike.id],
+      weaknessNote: '测试。',
+      weaknessTags: ['low_def'],
+      baseBondRate: 0.05,
+      baseHostility: 90,
+      lore: '测试。',
+    });
+
+    const deadweightSpecies: SpeciesDef = {
+      id: 'test_deadweight_sp',
+      name: '朽木兽',
+      clan: 'corrode',
+      element: 'water',
+      rarity: 'common',
+      role: 'support',
+      preferredRow: 'front',
+      stats: { hp: 24, atk: 4, def: 2, spd: 25 },
+      skillIds: [dudTap.id, dudTap.id, dudTap.id],
+      weaknessNote: '测试弱兽。',
+      weaknessTags: ['low_hp'],
+      baseBondRate: 0.05,
+      baseHostility: 90,
+      lore: '测试。',
+    };
+
+    const floor1Mob: SpeciesDef = {
+      id: 'test_weak_f1_mob',
+      name: '一层哨怪',
+      clan: 'echo',
+      element: 'water',
+      rarity: 'rare',
+      role: 'skirmisher',
+      preferredRow: 'front',
+      stats: { hp: 100, atk: 20, def: 10, spd: 12 },
+      skillIds: [strongStrike.id, strongStrike.id, strongStrike.id],
+      weaknessNote: '测试。',
+      weaknessTags: ['low_hp'],
+      baseBondRate: 0.05,
+      baseHostility: 95,
+      bondCondition: { type: 'min_floor', floor: 5, description: '测试禁契' },
+      lore: '测试。',
+    };
+
+    const floor2Boss: SpeciesDef = {
+      id: 'test_weak_f2_boss',
+      name: '二层考官',
+      clan: 'ember',
+      element: 'water',
+      rarity: 'boss',
+      role: 'striker',
+      preferredRow: 'front',
+      stats: { hp: 110, atk: 20, def: 10, spd: 10 },
+      skillIds: [bossHit.id, bossHit.id, bossHit.id],
+      weaknessNote: '测试。',
+      weaknessTags: ['low_spd'],
+      baseBondRate: 0.05,
+      baseHostility: 95,
+      bondCondition: { type: 'min_floor', floor: 5, description: '测试禁契' },
+      lore: '测试。',
+    };
+
+    const makeGoodRelic = (id: string, name: string): RelicDef => ({
+      id,
+      name,
+      category: 'combat',
+      rarity: 'common',
+      synergyTags: ['seal'],
+      benefit: { type: 'damage_mult', value: 1.15 },
+      drawback: { type: 'hostility_delta', value: 2 },
+      benefitText: '测试增伤。',
+      drawbackText: '测试微增敌意。',
+      lore: '测试。',
+    });
+
+    const sabotagingRelic: RelicDef = {
+      id: 'test_sabotage_relic',
+      name: '裂心破器',
+      category: 'combat',
+      rarity: 'common',
+      synergyTags: ['corrode'],
+      benefit: { type: 'hostility_delta', value: -2 },
+      drawback: { type: 'incoming_damage_mult', value: 2.8 },
+      benefitText: '测试微减敌意。',
+      drawbackText: '测试承伤大增。',
+      lore: '测试。',
+    };
+
+    const dataset: CodexDataset = {
+      species: [
+        makeStrongSpecies('test_strong_a', '甲兽'),
+        makeStrongSpecies('test_strong_b', '乙兽'),
+        makeStrongSpecies('test_strong_c', '丙兽'),
+        makeStrongSpecies('test_strong_d', '丁兽'),
+        makeStrongSpecies('test_strong_e', '戊兽'),
+        deadweightSpecies,
+        floor1Mob,
+        floor2Boss,
+      ],
+      skills: [strongStrike, dudTap, bossHit],
+      relics: [
+        makeGoodRelic('test_good_relic_a', '良器甲'),
+        makeGoodRelic('test_good_relic_b', '良器乙'),
+        makeGoodRelic('test_good_relic_c', '良器丙'),
+        sabotagingRelic,
+      ],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_weak_f1',
+          name: '一层哨房',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: floor1Mob.id, row: 'front', levelScale: 0.3 }],
+          allowEvade: false,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_weak_f2_boss',
+          name: '二层首领',
+          floorMin: 2,
+          floorMax: 2,
+          kind: 'boss',
+          weight: 10,
+          enemies: [{ speciesId: floor2Boss.id, row: 'front', levelScale: 1, extraShield: 230 }],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+      ],
+    };
+
+    const report200 = runBatchSimulation(dataset, createSeedRange(5001, 200), { maxFloor: 2 });
+    const deadweightRow = report200.speciesStats.find((sp) => sp.id === 'test_deadweight_sp');
+    const sabotageRow = report200.relicStats.find((r) => r.id === 'test_sabotage_relic');
+
+    expect(deadweightRow).toBeDefined();
+    expect(sabotageRow).toBeDefined();
+    if (deadweightRow !== undefined) {
+      expect(deadweightRow.picks).toBeGreaterThanOrEqual(20);
+      expect(deadweightRow.winRateDelta).toBeLessThan(-0.06);
+      expect(deadweightRow.onFieldRuns).toBeGreaterThanOrEqual(20);
+      expect(deadweightRow.onFieldRuns).toBeLessThanOrEqual(deadweightRow.picks);
+      expect(deadweightRow.onFieldWinContrib).toBeCloseTo(
+        deadweightRow.onFieldWinRate - report200.starterOnFieldBaselineWinRate,
+        8,
+      );
+      expect(deadweightRow.onFieldWinContrib).toBeLessThan(-0.06);
+    }
+    if (sabotageRow !== undefined) {
+      expect(sabotageRow.picks).toBeGreaterThanOrEqual(20);
+      expect(sabotageRow.winRateDelta).toBeLessThan(-0.08);
+    }
+
+    expect(report200.bottomSpecies).toHaveLength(3);
+    expect(report200.bottomSpecies[0]?.id).toBe('test_deadweight_sp');
+    expect(report200.bottomRelics).toHaveLength(3);
+    expect(report200.bottomRelics[0]?.id).toBe('test_sabotage_relic');
+
+    expect(
+      report200.flags.some((f) => f.kind === 'weak_species' && f.targetId === 'test_deadweight_sp'),
+    ).toBe(true);
+    expect(
+      report200.flags.some((f) => f.kind === 'weak_relic' && f.targetId === 'test_sabotage_relic'),
+    ).toBe(true);
+
+    // Below the 200-run sample threshold, weak_species and weak_relic flags must not fire
+    const report100 = runBatchSimulation(dataset, createSeedRange(5001, 100), { maxFloor: 2 });
+    expect(report100.flags.some((f) => f.kind === 'weak_species' || f.kind === 'weak_relic')).toBe(
+      false,
+    );
+  });
+
+  it('excludes mid-run bonded recruits from starter onFieldRuns, onFieldWins, and avgOnFieldTurns', () => {
+    const cleanStrike: SkillDef = {
+      id: 'test_bond_clean_strike',
+      name: '清击',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 30 }],
+      tags: ['test'],
+      description: '稳定直击。',
+    };
+    const gentleTap: SkillDef = {
+      id: 'test_bond_gentle_tap',
+      name: '微触',
+      clan: 'universal',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 2 }],
+      tags: ['test'],
+      description: '极轻伤害。',
+    };
+    const makeStarter = (id: string, name: string): SpeciesDef => ({
+      id,
+      name,
+      clan: 'seal',
+      element: 'water',
+      rarity: 'common',
+      role: 'striker',
+      preferredRow: 'front',
+      stats: { hp: 160, atk: 20, def: 12, spd: 20 },
+      skillIds: [cleanStrike.id, cleanStrike.id, cleanStrike.id],
+      weaknessNote: '测试。',
+      weaknessTags: ['low_def'],
+      baseBondRate: 0.1,
+      baseHostility: 90,
+      lore: '测试。',
+    });
+    const rareRecruit: SpeciesDef = {
+      id: 'test_bonded_rare_recruit',
+      name: '契募稀兽',
+      clan: 'seal',
+      element: 'water',
+      rarity: 'rare',
+      role: 'striker',
+      preferredRow: 'front',
+      stats: { hp: 200, atk: 24, def: 14, spd: 12 },
+      skillIds: [cleanStrike.id, cleanStrike.id, cleanStrike.id],
+      weaknessNote: '测试结契目标。',
+      weaknessTags: ['low_spd'],
+      baseBondRate: 0.95,
+      baseHostility: 0,
+      lore: '测试。',
+    };
+    const floor2Dummy: SpeciesDef = {
+      id: 'test_bond_f2_dummy',
+      name: '二层木桩',
+      clan: 'corrode',
+      element: 'water',
+      rarity: 'boss',
+      role: 'tank',
+      preferredRow: 'front',
+      stats: { hp: 55, atk: 4, def: 6, spd: 4 },
+      skillIds: [gentleTap.id, gentleTap.id, gentleTap.id],
+      weaknessNote: '测试。',
+      weaknessTags: ['low_spd'],
+      baseBondRate: 0.05,
+      baseHostility: 95,
+      bondCondition: { type: 'min_floor', floor: 5, description: '测试禁契' },
+      lore: '测试。',
+    };
+
+    const dataset: CodexDataset = {
+      species: [
+        makeStarter('test_bond_starter_a', '初兽甲'),
+        makeStarter('test_bond_starter_b', '初兽乙'),
+        makeStarter('test_bond_starter_c', '初兽丙'),
+        rareRecruit,
+        floor2Dummy,
+      ],
+      skills: [cleanStrike, gentleTap],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_bond_f1',
+          name: '一层结契房',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: rareRecruit.id, row: 'front', levelScale: 0.8 }],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+        {
+          id: 'enc_bond_f2',
+          name: '二层验证房',
+          floorMin: 2,
+          floorMax: 2,
+          kind: 'boss',
+          weight: 10,
+          enemies: [{ speciesId: floor2Dummy.id, row: 'front', levelScale: 1 }],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+      ],
+    };
+
+    const seeds = createSeedRange(8001, 20);
+    const fixedOptions = {
+      maxFloor: 2,
+      startingSpeciesIds: [
+        'test_bond_starter_a',
+        'test_bond_starter_b',
+        'test_bond_starter_c',
+      ] as const,
+    };
+
+    // Confirm bonded rare recruit actually enters combat and deals damage on Floor 2 in individual runs
+    let runsWithActiveBondedRecruit = 0;
+    for (const seed of seeds) {
+      const run = simulateRun(dataset, seed, fixedOptions);
+      if (
+        run.cleared &&
+        run.bondedSpeciesIds.includes(rareRecruit.id) &&
+        (run.speciesActiveTurns[rareRecruit.id] ?? 0) > 0 &&
+        (run.speciesDamageDealt[rareRecruit.id] ?? 0) > 0
+      ) {
+        runsWithActiveBondedRecruit += 1;
+      }
+    }
+    expect(runsWithActiveBondedRecruit).toBeGreaterThanOrEqual(15);
+
+    // Batch aggregation MUST keep bonded-only recruits at 0 starter onFieldRuns / onFieldWins / turns
+    const batch = runBatchSimulation(dataset, seeds, fixedOptions);
+    const recruitRow = batch.speciesStats.find((sp) => sp.id === rareRecruit.id);
+    expect(recruitRow).toBeDefined();
+    if (recruitRow !== undefined) {
+      expect(recruitRow.picks).toBe(0);
+      expect(recruitRow.onFieldRuns).toBe(0);
+      expect(recruitRow.onFieldWins).toBe(0);
+      expect(recruitRow.onFieldRate).toBe(0);
+      expect(recruitRow.onFieldWinRate).toBe(0);
+      expect(recruitRow.onFieldWinContrib).toBe(0);
+      expect(recruitRow.avgOnFieldTurns).toBe(0);
+      expect(recruitRow.avgDamageDealt).toBe(0);
+    }
+
+    // Live CODEX_DATASET check: mid-run non-starter recruits do take active turns,
+    // yet every species in batch aggregation obeys onFieldRuns <= picks and exact baseline centering.
+    const liveSeeds = createSeedRange(10001, 200);
+    let sawLiveNonStarterActive = false;
+    for (const seed of liveSeeds) {
+      const run = simulateRun(CODEX_DATASET, seed);
+      const starterIds = new Set(run.startingSpeciesIds);
+      for (const [spId, turns] of Object.entries(run.speciesActiveTurns)) {
+        if (!starterIds.has(spId) && turns > 0) {
+          sawLiveNonStarterActive = true;
+          break;
+        }
+      }
+      if (sawLiveNonStarterActive) break;
+    }
+    expect(sawLiveNonStarterActive).toBe(true);
+
+    const liveBatch = runBatchSimulation(CODEX_DATASET, liveSeeds);
+    for (const sp of liveBatch.speciesStats) {
+      expect(sp.onFieldRuns).toBeLessThanOrEqual(sp.picks);
+      expect(sp.onFieldWins).toBeLessThanOrEqual(sp.wins);
+      expect(sp.onFieldWinContrib).toBeCloseTo(
+        sp.onFieldRuns > 0 ? sp.onFieldWinRate - liveBatch.starterOnFieldBaselineWinRate : 0,
+        8,
+      );
+    }
   });
 });
