@@ -1,0 +1,2093 @@
+import { describe, expect, it } from 'vitest';
+import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../src/render/coords';
+import type { ElementId } from '../src/render/palette';
+import {
+  BattleVfxDirector,
+  VFX_TIMING_MS,
+  type UnitVfxTransform,
+  type VfxTriggerContext,
+} from '../src/render/vfx';
+import type { BattleEventKind, BattleEventView } from '../src/ui/viewModel';
+
+interface RecordedGradientStop {
+  readonly offset: number;
+  readonly color: string;
+}
+
+interface MockGradient {
+  readonly kind: 'linear' | 'radial';
+  readonly stops: RecordedGradientStop[];
+  addColorStop(offset: number, color: string): void;
+}
+
+type PaintStyle = string | MockGradient;
+
+interface RecordedFillRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly fillStyle: PaintStyle;
+  readonly globalAlpha: number;
+}
+
+interface RecordedFill {
+  readonly fillStyle: PaintStyle;
+  readonly globalAlpha: number;
+  readonly lastRect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number } | null;
+}
+
+interface RecordedText {
+  readonly op: 'fillText' | 'strokeText';
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
+  readonly maxWidth: number | undefined;
+  readonly font: string;
+  readonly fillStyle: PaintStyle;
+  readonly strokeStyle: PaintStyle;
+}
+
+interface RecordedArc {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly startAngle: number;
+  readonly endAngle: number;
+}
+
+interface CanvasStateFrame {
+  fillStyle: PaintStyle;
+  strokeStyle: PaintStyle;
+  font: string;
+  globalAlpha: number;
+  globalCompositeOperation: string;
+  lineWidth: number;
+  lineCap: string;
+  lineJoin: string;
+  miterLimit: number;
+  textAlign: string;
+  textBaseline: string;
+}
+
+interface RecordedCanvas2D {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly ops: string[];
+  readonly fonts: string[];
+  readonly texts: RecordedText[];
+  readonly fillRects: RecordedFillRect[];
+  readonly fills: RecordedFill[];
+  readonly arcs: RecordedArc[];
+  readonly translates: Point2D[];
+  readonly nonFiniteCalls: string[];
+  readonly domainViolations: string[];
+  readonly saveDepth: () => number;
+  readonly minSaveDepth: () => number;
+}
+
+const IDENTITY_TRANSFORM: UnitVfxTransform = {
+  offsetX: 0,
+  offsetY: 0,
+  scaleX: 1,
+  scaleY: 1,
+  hitFlash: 0,
+  alpha: 1,
+};
+
+const ALL_EVENT_KINDS: readonly BattleEventKind[] = [
+  'hit',
+  'crit',
+  'miss',
+  'shield_break',
+  'weakness_add',
+  'heal',
+  'bind_attempt',
+  'bind_success',
+  'bind_fail_rage',
+  'swap',
+  'boss_intro',
+];
+
+const ALL_ELEMENTS: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+
+function describeStyle(style: PaintStyle): string {
+  if (typeof style === 'string') {
+    return style;
+  }
+  const stops = style.stops.map((s) => `${s.offset}:${s.color}`).join(',');
+  return `${style.kind}Grad(${stops})`;
+}
+
+function isPureWhiteStyle(style: PaintStyle): boolean {
+  if (typeof style !== 'string') {
+    return style.stops.some((stop) => isPureWhiteStyle(stop.color));
+  }
+  const compact = style.trim().toLowerCase().replace(/\s+/g, '');
+  if (
+    compact === '#fff' ||
+    compact === '#ffff' ||
+    compact === '#ffffff' ||
+    compact === 'white' ||
+    compact === 'rgb(255,255,255)' ||
+    compact.startsWith('rgba(255,255,255,') ||
+    compact === 'hsl(0,0%,100%)' ||
+    compact.startsWith('hsla(0,0%,100%,')
+  ) {
+    return true;
+  }
+  if (/^#ffffff[0-9a-f]{2}$/.test(compact)) {
+    return true;
+  }
+  const spaced = style.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (/^rgba?\(255 255 255(?: \/ [^)]+)?\)$/.test(spaced)) {
+    return true;
+  }
+  return false;
+}
+
+function parseFontPx(font: string): number | null {
+  const match = /(?:^|\s)(-?\d+(?:\.\d+)?)px(?:\s|\/|$)/i.exec(font);
+  if (!match || match[1] === undefined) {
+    return null;
+  }
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function createRecordingCanvas2D(): RecordedCanvas2D {
+  const ops: string[] = [];
+  const fonts: string[] = [];
+  const texts: RecordedText[] = [];
+  const fillRects: RecordedFillRect[] = [];
+  const fills: RecordedFill[] = [];
+  const arcs: RecordedArc[] = [];
+  const translates: Point2D[] = [];
+  const nonFiniteCalls: string[] = [];
+  const domainViolations: string[] = [];
+
+  let depth = 0;
+  let minDepth = 0;
+  let lastPathRect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number } | null =
+    null;
+
+  let currentState: CanvasStateFrame = {
+    fillStyle: '#000000',
+    strokeStyle: '#000000',
+    font: '12px sans-serif',
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    miterLimit: 10,
+    textAlign: 'start',
+    textBaseline: 'alphabetic',
+  };
+  const stateStack: CanvasStateFrame[] = [];
+
+  const checkFinite = (label: string, values: readonly number[]): void => {
+    for (let i = 0; i < values.length; i++) {
+      const v = values[i];
+      if (v === undefined || !Number.isFinite(v)) {
+        nonFiniteCalls.push(`${label}[${i}]=${String(v)}`);
+      }
+    }
+  };
+
+  const makeGrad = (kind: 'linear' | 'radial', coords: readonly number[]): MockGradient => {
+    checkFinite(`${kind}Gradient`, coords);
+    if (kind === 'radial') {
+      const r0 = coords[2] ?? 0;
+      const r1 = coords[5] ?? 0;
+      if (r0 < 0 || r1 < 0) {
+        domainViolations.push(`radialGradient negative radius r0=${r0}, r1=${r1}`);
+      }
+    }
+    const stops: RecordedGradientStop[] = [];
+    ops.push(`${kind}Gradient(${coords.join(',')})`);
+    return {
+      kind,
+      stops,
+      addColorStop(offset: number, color: string): void {
+        checkFinite('addColorStop', [offset]);
+        if (offset < 0 || offset > 1) {
+          domainViolations.push(`addColorStop offset out of [0,1]: ${offset}`);
+        }
+        stops.push({ offset, color });
+        ops.push(`addColorStop(${offset},${color})`);
+      },
+    };
+  };
+
+  const mock = {
+    get fillStyle(): PaintStyle {
+      return currentState.fillStyle;
+    },
+    set fillStyle(value: PaintStyle) {
+      currentState.fillStyle = value;
+    },
+    get strokeStyle(): PaintStyle {
+      return currentState.strokeStyle;
+    },
+    set strokeStyle(value: PaintStyle) {
+      currentState.strokeStyle = value;
+    },
+    get font(): string {
+      return currentState.font;
+    },
+    set font(value: string) {
+      currentState.font = value;
+      fonts.push(value);
+      ops.push(`font(${value})`);
+    },
+    get globalAlpha(): number {
+      return currentState.globalAlpha;
+    },
+    set globalAlpha(value: number) {
+      checkFinite('globalAlpha', [value]);
+      if (value < 0 || value > 1) {
+        domainViolations.push(`globalAlpha out of [0,1]: ${value}`);
+      }
+      currentState.globalAlpha = value;
+      ops.push(`globalAlpha(${value})`);
+    },
+    get globalCompositeOperation(): string {
+      return currentState.globalCompositeOperation;
+    },
+    set globalCompositeOperation(value: string) {
+      currentState.globalCompositeOperation = value;
+      ops.push(`globalCompositeOperation(${value})`);
+    },
+    get lineWidth(): number {
+      return currentState.lineWidth;
+    },
+    set lineWidth(value: number) {
+      checkFinite('lineWidth', [value]);
+      if (value <= 0) {
+        domainViolations.push(`lineWidth non-positive: ${value}`);
+      }
+      currentState.lineWidth = value;
+    },
+    get lineCap(): string {
+      return currentState.lineCap;
+    },
+    set lineCap(value: string) {
+      currentState.lineCap = value;
+    },
+    get lineJoin(): string {
+      return currentState.lineJoin;
+    },
+    set lineJoin(value: string) {
+      currentState.lineJoin = value;
+    },
+    get miterLimit(): number {
+      return currentState.miterLimit;
+    },
+    set miterLimit(value: number) {
+      checkFinite('miterLimit', [value]);
+      if (value <= 0) {
+        domainViolations.push(`miterLimit non-positive: ${value}`);
+      }
+      currentState.miterLimit = value;
+    },
+    get textAlign(): string {
+      return currentState.textAlign;
+    },
+    set textAlign(value: string) {
+      currentState.textAlign = value;
+    },
+    get textBaseline(): string {
+      return currentState.textBaseline;
+    },
+    set textBaseline(value: string) {
+      currentState.textBaseline = value;
+    },
+    save(): void {
+      depth += 1;
+      stateStack.push({ ...currentState });
+      ops.push('save');
+    },
+    restore(): void {
+      depth -= 1;
+      if (depth < minDepth) {
+        minDepth = depth;
+      }
+      const prev = stateStack.pop();
+      if (prev !== undefined) {
+        currentState = prev;
+      }
+      ops.push('restore');
+    },
+    translate(x: number, y: number): void {
+      checkFinite('translate', [x, y]);
+      translates.push({ x, y });
+      ops.push(`translate(${x},${y})`);
+    },
+    scale(x: number, y: number): void {
+      checkFinite('scale', [x, y]);
+      ops.push(`scale(${x},${y})`);
+    },
+    rotate(a: number): void {
+      checkFinite('rotate', [a]);
+      ops.push(`rotate(${a})`);
+    },
+    beginPath(): void {
+      lastPathRect = null;
+      ops.push('beginPath');
+    },
+    closePath(): void {
+      ops.push('closePath');
+    },
+    moveTo(x: number, y: number): void {
+      checkFinite('moveTo', [x, y]);
+      ops.push(`moveTo(${x},${y})`);
+    },
+    lineTo(x: number, y: number): void {
+      checkFinite('lineTo', [x, y]);
+      ops.push(`lineTo(${x},${y})`);
+    },
+    arc(
+      x: number,
+      y: number,
+      radius: number,
+      startAngle: number,
+      endAngle: number,
+      counterclockwise?: boolean,
+    ): void {
+      checkFinite('arc', [x, y, radius, startAngle, endAngle]);
+      if (radius < 0) {
+        domainViolations.push(`arc negative radius: ${radius}`);
+      }
+      arcs.push({ x, y, radius, startAngle, endAngle });
+      ops.push(`arc(${x},${y},${radius},${startAngle},${endAngle},${counterclockwise === true})`);
+    },
+    ellipse(
+      x: number,
+      y: number,
+      rx: number,
+      ry: number,
+      rotation: number,
+      startAngle: number,
+      endAngle: number,
+      counterclockwise?: boolean,
+    ): void {
+      checkFinite('ellipse', [x, y, rx, ry, rotation, startAngle, endAngle]);
+      if (rx < 0 || ry < 0) {
+        domainViolations.push(`ellipse negative radius rx=${rx}, ry=${ry}`);
+      }
+      ops.push(
+        `ellipse(${x},${y},${rx},${ry},${rotation},${startAngle},${endAngle},${counterclockwise === true})`,
+      );
+    },
+    bezierCurveTo(
+      cp1x: number,
+      cp1y: number,
+      cp2x: number,
+      cp2y: number,
+      x: number,
+      y: number,
+    ): void {
+      checkFinite('bezierCurveTo', [cp1x, cp1y, cp2x, cp2y, x, y]);
+      ops.push(`bezierCurveTo(${cp1x},${cp1y},${cp2x},${cp2y},${x},${y})`);
+    },
+    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+      checkFinite('quadraticCurveTo', [cpx, cpy, x, y]);
+      ops.push(`quadraticCurveTo(${cpx},${cpy},${x},${y})`);
+    },
+    rect(x: number, y: number, w: number, h: number): void {
+      checkFinite('rect', [x, y, w, h]);
+      lastPathRect = { x, y, w, h };
+      ops.push(`rect(${x},${y},${w},${h})`);
+    },
+    clip(): void {
+      ops.push('clip');
+    },
+    stroke(): void {
+      ops.push(
+        `stroke(${describeStyle(currentState.strokeStyle)},${currentState.lineWidth},${currentState.lineCap},${currentState.lineJoin},${currentState.miterLimit})`,
+      );
+    },
+    fill(fillRule?: CanvasFillRule): void {
+      fills.push({
+        fillStyle: currentState.fillStyle,
+        globalAlpha: currentState.globalAlpha,
+        lastRect: lastPathRect,
+      });
+      ops.push(`fill(${describeStyle(currentState.fillStyle)},${fillRule ?? 'nonzero'})`);
+    },
+    strokeRect(x: number, y: number, w: number, h: number): void {
+      checkFinite('strokeRect', [x, y, w, h]);
+      ops.push(
+        `strokeRect(${x},${y},${w},${h},${describeStyle(currentState.strokeStyle)},${currentState.lineWidth})`,
+      );
+    },
+    fillRect(x: number, y: number, w: number, h: number): void {
+      checkFinite('fillRect', [x, y, w, h]);
+      fillRects.push({
+        x,
+        y,
+        w,
+        h,
+        fillStyle: currentState.fillStyle,
+        globalAlpha: currentState.globalAlpha,
+      });
+      ops.push(`fillRect(${x},${y},${w},${h},${describeStyle(currentState.fillStyle)})`);
+    },
+    clearRect(x: number, y: number, w: number, h: number): void {
+      checkFinite('clearRect', [x, y, w, h]);
+      ops.push(`clearRect(${x},${y},${w},${h})`);
+    },
+    setLineDash(segments: readonly number[]): void {
+      checkFinite('setLineDash', segments);
+      for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        if (seg !== undefined && seg < 0) {
+          domainViolations.push(`setLineDash negative segment: ${seg}`);
+        }
+      }
+      ops.push(`setLineDash(${segments.join(',')})`);
+    },
+    measureText(text: string): { readonly width: number } {
+      const px = parseFontPx(currentState.font) ?? VIEWPORT.minFontPx;
+      return { width: text.length * px * 0.65 };
+    },
+    fillText(text: string, x: number, y: number, maxWidth?: number): void {
+      checkFinite('fillText', maxWidth !== undefined ? [x, y, maxWidth] : [x, y]);
+      fonts.push(currentState.font);
+      texts.push({
+        op: 'fillText',
+        text,
+        x,
+        y,
+        maxWidth,
+        font: currentState.font,
+        fillStyle: currentState.fillStyle,
+        strokeStyle: currentState.strokeStyle,
+      });
+      ops.push(
+        `fillText(${text},${x},${y},${maxWidth ?? ''},${currentState.font},${currentState.textAlign},${currentState.textBaseline},${describeStyle(currentState.fillStyle)})`,
+      );
+    },
+    strokeText(text: string, x: number, y: number, maxWidth?: number): void {
+      checkFinite('strokeText', maxWidth !== undefined ? [x, y, maxWidth] : [x, y]);
+      fonts.push(currentState.font);
+      texts.push({
+        op: 'strokeText',
+        text,
+        x,
+        y,
+        maxWidth,
+        font: currentState.font,
+        fillStyle: currentState.fillStyle,
+        strokeStyle: currentState.strokeStyle,
+      });
+      ops.push(
+        `strokeText(${text},${x},${y},${maxWidth ?? ''},${currentState.font},${currentState.textAlign},${currentState.textBaseline},${describeStyle(currentState.strokeStyle)})`,
+      );
+    },
+    createLinearGradient(x0: number, y0: number, x1: number, y1: number): MockGradient {
+      return makeGrad('linear', [x0, y0, x1, y1]);
+    },
+    createRadialGradient(
+      x0: number,
+      y0: number,
+      r0: number,
+      x1: number,
+      y1: number,
+      r1: number,
+    ): MockGradient {
+      return makeGrad('radial', [x0, y0, r0, x1, y1, r1]);
+    },
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+  };
+
+  return {
+    ctx: mock as unknown as CanvasRenderingContext2D,
+    ops,
+    fonts,
+    texts,
+    fillRects,
+    fills,
+    arcs,
+    translates,
+    nonFiniteCalls,
+    domainViolations,
+    saveDepth: () => depth,
+    minSaveDepth: () => minDepth,
+  };
+}
+
+function makeEvent(
+  overrides: Partial<BattleEventView> & { readonly id: string; readonly kind: BattleEventKind },
+): BattleEventView {
+  return {
+    id: overrides.id,
+    kind: overrides.kind,
+    sourceId: overrides.sourceId !== undefined ? overrides.sourceId : 'ally_1',
+    targetId: overrides.targetId !== undefined ? overrides.targetId : 'foe_1',
+    value: overrides.value !== undefined ? overrides.value : 42,
+    effectiveness: overrides.effectiveness !== undefined ? overrides.effectiveness : null,
+    label: overrides.label !== undefined ? overrides.label : overrides.kind,
+  };
+}
+
+function assertFrameInvariants(
+  rec: RecordedCanvas2D,
+  width: number,
+  height: number,
+): void {
+  expect(rec.saveDepth()).toBe(0);
+  expect(rec.minSaveDepth()).toBe(0);
+  expect(rec.nonFiniteCalls).toEqual([]);
+  expect(rec.domainViolations).toEqual([]);
+
+  for (const font of rec.fonts) {
+    const px = parseFontPx(font);
+    expect(px, `Unparseable canvas font: ${font}`).not.toBeNull();
+    expect(px ?? 0, `Canvas font below 12px redline: ${font}`).toBeGreaterThanOrEqual(
+      VIEWPORT.minFontPx,
+    );
+  }
+
+  for (const rect of rec.fillRects) {
+    const coversCanvas = Math.abs(rect.w) >= width * 0.9 && Math.abs(rect.h) >= height * 0.9;
+    const isWhite = isPureWhiteStyle(rect.fillStyle);
+    expect(coversCanvas && isWhite, 'Forbidden full-screen pure white flash detected').toBe(false);
+    expect(isWhite, `Forbidden pure white fillRect detected: ${describeStyle(rect.fillStyle)}`).toBe(
+      false,
+    );
+  }
+
+  for (const fill of rec.fills) {
+    const isWhite = isPureWhiteStyle(fill.fillStyle);
+    const coversCanvas =
+      fill.lastRect !== null &&
+      Math.abs(fill.lastRect.w) >= width * 0.9 &&
+      Math.abs(fill.lastRect.h) >= height * 0.9;
+    expect(coversCanvas && isWhite, 'Forbidden full-screen pure white path fill detected').toBe(
+      false,
+    );
+    expect(isWhite, `Forbidden pure white fill() detected: ${describeStyle(fill.fillStyle)}`).toBe(
+      false,
+    );
+  }
+}
+
+describe('BattleVfxDirector — All 11 BattleEventKinds & rendering invariants', () => {
+  it('steps and draws every BattleEventKind with balanced save/restore, >=12px fonts, zero white flashes, zero NaN, and full expiry', () => {
+    const scenarios: readonly {
+      readonly name: string;
+      readonly event: BattleEventView;
+      readonly ctx?: VfxTriggerContext;
+      readonly expectedText: string | null;
+    }[] = [
+      {
+        name: 'hit (neutral)',
+        event: makeEvent({ id: 'ev_hit_neutral', kind: 'hit', value: 36, effectiveness: 'neutral' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+        expectedText: '36',
+      },
+      {
+        name: 'hit (advantage)',
+        event: makeEvent({ id: 'ev_hit_adv', kind: 'hit', value: 58, effectiveness: 'advantage' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'wood' },
+        expectedText: '58 克▲',
+      },
+      {
+        name: 'hit (disadvantage)',
+        event: makeEvent({ id: 'ev_hit_disadv', kind: 'hit', value: 19, effectiveness: 'disadvantage' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water' },
+        expectedText: '19 阻▼',
+      },
+      {
+        name: 'crit',
+        event: makeEvent({ id: 'ev_crit', kind: 'crit', value: 94, effectiveness: 'advantage' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+        expectedText: '94 暴击 克▲',
+      },
+      {
+        name: 'miss',
+        event: makeEvent({ id: 'ev_miss', kind: 'miss', value: null }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+        expectedText: '闪避',
+      },
+      {
+        name: 'shield_break',
+        event: makeEvent({ id: 'ev_break', kind: 'shield_break', value: null }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+        expectedText: '破盾',
+      },
+      {
+        name: 'weakness_add',
+        event: makeEvent({ id: 'ev_weak', kind: 'weakness_add', value: 2 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+        expectedText: '弱+2',
+      },
+      {
+        name: 'heal',
+        event: makeEvent({ id: 'ev_heal', kind: 'heal', targetId: 'ally_1', value: 30 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.allyFront },
+        expectedText: '+30',
+      },
+      {
+        name: 'bind_attempt',
+        event: makeEvent({ id: 'ev_bind_try', kind: 'bind_attempt', value: 68 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront, bindChancePct: 68 },
+        expectedText: null,
+      },
+      {
+        name: 'bind_success',
+        event: makeEvent({ id: 'ev_bind_ok', kind: 'bind_success', value: 74 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront, codexButtonPos: { x: 1060, y: 24 } },
+        expectedText: '结契成功 · 入谱',
+      },
+      {
+        name: 'bind_fail_rage',
+        event: makeEvent({ id: 'ev_bind_fail', kind: 'bind_fail_rage', value: 35 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+        expectedText: '结契失败 · 激怒',
+      },
+      {
+        name: 'swap',
+        event: makeEvent({ id: 'ev_swap', kind: 'swap', sourceId: 'ally_1', targetId: 'ally_2', value: 1 }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.allyBack },
+        expectedText: '换阵',
+      },
+      {
+        name: 'boss_intro',
+        event: makeEvent({
+          id: 'ev_boss',
+          kind: 'boss_intro',
+          sourceId: null,
+          targetId: null,
+          value: 3,
+          label: '第 3 层 · 镇碑兽尊',
+        }),
+        expectedText: '第 3 层 · 镇碑兽尊',
+      },
+    ];
+
+    // Confirm our scenario list exhaustively covers all 11 BattleEventKinds.
+    const coveredKinds = new Set(scenarios.map((s) => s.event.kind));
+    for (const kind of ALL_EVENT_KINDS) {
+      expect(coveredKinds.has(kind), `Missing BattleEventKind coverage: ${kind}`).toBe(true);
+    }
+
+    for (const scenario of scenarios) {
+      const director = new BattleVfxDirector();
+      director.trigger(scenario.event, scenario.ctx);
+      expect(director.getActiveEffectCount(), `${scenario.name} should spawn active effects`).toBeGreaterThan(0);
+
+      let drewContent = false;
+      let sawExpectedText = scenario.expectedText === null;
+      let fontsChecked = 0;
+      // Step 125 frames at 16ms (2000ms total > longest 1450ms boss_intro).
+      for (let frame = 0; frame <= 125; frame++) {
+        const rec = createRecordingCanvas2D();
+        director.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+        assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+        fontsChecked += rec.fonts.length;
+        if (rec.ops.length > 2) {
+          drewContent = true;
+        }
+        if (
+          scenario.expectedText !== null &&
+          rec.texts.some((t) => t.text === scenario.expectedText)
+        ) {
+          sawExpectedText = true;
+        }
+        director.update(0.016);
+      }
+
+      expect(drewContent, `${scenario.name} never rendered visible draw ops`).toBe(true);
+      expect(
+        sawExpectedText,
+        `${scenario.name} never rendered expected text "${scenario.expectedText ?? ''}"`,
+      ).toBe(true);
+      if (scenario.expectedText !== null) {
+        expect(fontsChecked, `${scenario.name} must record verified fonts`).toBeGreaterThan(0);
+      }
+      expect(director.getActiveEffectCount(), `${scenario.name} effects did not expire`).toBe(0);
+      expect(director.getActiveParticleCount(), `${scenario.name} particles did not expire`).toBe(0);
+      expect(director.getHitstopRemainingMs(), `${scenario.name} hitstop did not expire`).toBe(0);
+      expect(director.getCameraOffset()).toEqual({ x: 0, y: 0 });
+    }
+
+    // Mid-hitstop impact visibility: frozen crit + shield_break burst particles and normal-motion
+    // callouts must render at crisp full contrast right during the 22ms impact freeze frame.
+    const impactDir = new BattleVfxDirector();
+    impactDir.trigger(
+      makeEvent({
+        id: 'ev_mid_hitstop_crit',
+        kind: 'crit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 84,
+        effectiveness: 'advantage',
+      }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+    );
+    impactDir.trigger(
+      makeEvent({
+        id: 'ev_mid_hitstop_break',
+        kind: 'shield_break',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: null,
+      }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    impactDir.update(0.022);
+    expect(impactDir.getHitstopRemainingMs()).toBeGreaterThan(50);
+    const impactRec = createRecordingCanvas2D();
+    impactDir.draw(impactRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(impactRec, VIEWPORT.width, VIEWPORT.height);
+    // All 34 burst particles (14 crit + 20 hex_shard) must draw visibly during hitstop (not skipped at alpha 0).
+    expect(impactRec.fills.length).toBeGreaterThanOrEqual(34);
+    expect(impactRec.texts.some((t) => t.text === '84 暴击 克▲')).toBe(true);
+    expect(impactRec.texts.some((t) => t.text === '破盾')).toBe(true);
+
+    // Verify all 11 BattleEventKinds also work cleanly when VfxTriggerContext is omitted.
+    const defaultCtxDir = new BattleVfxDirector();
+    for (const kind of ALL_EVENT_KINDS) {
+      defaultCtxDir.trigger(makeEvent({ id: `ev_default_ctx_${kind}`, kind }));
+    }
+    for (let step = 0; step < 30; step++) {
+      const rec = createRecordingCanvas2D();
+      defaultCtxDir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+      assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+      defaultCtxDir.update(0.06);
+    }
+    expect(defaultCtxDir.getActiveEffectCount()).toBe(0);
+    expect(defaultCtxDir.getActiveParticleCount()).toBe(0);
+
+    // Exercise all 5 WuXing element emblems inside crit callouts to verify zero NaN & balanced context.
+    for (const element of ALL_ELEMENTS) {
+      const director = new BattleVfxDirector();
+      director.trigger(makeEvent({ id: `ev_el_${element}`, kind: 'crit', value: 77 }), {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element,
+      });
+      director.update(0.08);
+      const rec = createRecordingCanvas2D();
+      director.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+      assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+      expect(rec.texts.some((t) => t.text === '77 暴击')).toBe(true);
+    }
+  });
+
+  it('guards degenerate update(dt), draw(width, height), tiny viewports, huge dt jumps, and non-finite/null inputs without exceptions or NaN', () => {
+    const director = new BattleVfxDirector();
+
+    // Degenerate updates on an idle director are safe no-ops.
+    director.update(0);
+    director.update(-1);
+    director.update(Number.NaN);
+    expect(director.getActiveEffectCount()).toBe(0);
+    expect(director.getActiveParticleCount()).toBe(0);
+
+    // Non-finite trigger positions & values fall back cleanly.
+    director.trigger(
+      makeEvent({
+        id: 'ev_degenerate_ctx',
+        kind: 'crit',
+        value: Number.NaN,
+      }),
+      {
+        sourcePos: { x: Number.NaN, y: Number.POSITIVE_INFINITY },
+        targetPos: { x: Number.NEGATIVE_INFINITY, y: Number.NaN },
+        codexButtonPos: { x: Number.NaN, y: Number.NaN },
+        bindChancePct: Number.NaN,
+      },
+    );
+    // Coincident sourcePos === targetPos must not divide by zero in normalizeDirection.
+    director.trigger(
+      makeEvent({ id: 'ev_coincident', kind: 'hit', value: null, label: '' }),
+      { sourcePos: { x: 500, y: 300 }, targetPos: { x: 500, y: 300 } },
+    );
+    // Null numeric values fall back to readable labels without NaN.
+    director.trigger(makeEvent({ id: 'ev_null_heal', kind: 'heal', value: null }));
+    director.trigger(makeEvent({ id: 'ev_null_weak', kind: 'weakness_add', value: null }));
+    director.trigger(makeEvent({ id: 'ev_deg_boss', kind: 'boss_intro', sourceId: null, targetId: null, label: '碑灵' }));
+
+    const effectsBefore = director.getActiveEffectCount();
+    const particlesBefore = director.getActiveParticleCount();
+    const hitstopBefore = director.getHitstopRemainingMs();
+
+    // Degenerate update steps must safely no-op without mutating or corrupting state.
+    director.update(0);
+    director.update(-1);
+    director.update(Number.NaN);
+    director.update(Number.POSITIVE_INFINITY);
+    director.update(Number.NEGATIVE_INFINITY);
+
+    expect(director.getActiveEffectCount()).toBe(effectsBefore);
+    expect(director.getActiveParticleCount()).toBe(particlesBefore);
+    expect(director.getHitstopRemainingMs()).toBe(hitstopBefore);
+    expect(director.getUnitTransform('')).toEqual(IDENTITY_TRANSFORM);
+
+    // Degenerate canvas dimensions must cleanly no-op with balanced saveDepth === 0.
+    const degRec = createRecordingCanvas2D();
+    director.draw(degRec.ctx, 0, 0);
+    director.draw(degRec.ctx, -1280, 720);
+    director.draw(degRec.ctx, 1280, -10);
+    director.draw(degRec.ctx, Number.NaN, 720);
+    director.draw(degRec.ctx, 1280, Number.POSITIVE_INFINITY);
+    expect(degRec.ops).toEqual([]);
+    expect(degRec.saveDepth()).toBe(0);
+    expect(degRec.nonFiniteCalls).toEqual([]);
+
+    // Valid draw + tiny viewport (10x10 where minX > maxX) must emit zero NaN or domain violations.
+    director.update(0.45);
+    const validRec = createRecordingCanvas2D();
+    director.draw(validRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(validRec, VIEWPORT.width, VIEWPORT.height);
+    expect(validRec.texts.some((t) => t.text === '暴击')).toBe(true);
+    expect(validRec.texts.some((t) => t.text === '命中')).toBe(true);
+    expect(validRec.texts.some((t) => t.text === '+回复')).toBe(true);
+    expect(validRec.texts.some((t) => t.text === '弱+1')).toBe(true);
+
+    const tinyRec = createRecordingCanvas2D();
+    director.draw(tinyRec.ctx, 10, 10);
+    assertFrameInvariants(tinyRec, 10, 10);
+    expect(tinyRec.ops.length).toBeGreaterThan(2);
+
+    // Huge single-step delta (e.g. tab resume after 10s) expires everything cleanly with zero NaN.
+    director.update(10);
+    expect(director.getActiveEffectCount()).toBe(0);
+    expect(director.getActiveParticleCount()).toBe(0);
+    expect(director.getHitstopRemainingMs()).toBe(0);
+    expect(director.getCameraOffset()).toEqual({ x: 0, y: 0 });
+    expect(director.getUnitTransform('ally_1')).toEqual(IDENTITY_TRANSFORM);
+    expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+  });
+
+  it('drives distinct unit kinematics and callouts for miss, heal, weakness_add, and swap', () => {
+    // Miss: zero hitstop, zero camera shake, zero hitFlash, sidestep settles cleanly.
+    const missDir = new BattleVfxDirector();
+    missDir.trigger(makeEvent({ id: 'ev_miss_detail', kind: 'miss', targetId: 'foe_1', value: null }));
+    expect(missDir.getHitstopRemainingMs()).toBe(0);
+    expect(missDir.getCameraOffset()).toEqual({ x: 0, y: 0 });
+    expect(missDir.getUnitTransform('foe_1').hitFlash).toBe(0);
+    missDir.update(0.07);
+    const missMid = missDir.getUnitTransform('foe_1');
+    expect(Math.hypot(missMid.offsetX, missMid.offsetY)).toBeGreaterThan(0);
+    const missRec = createRecordingCanvas2D();
+    missDir.draw(missRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(missRec, VIEWPORT.width, VIEWPORT.height);
+    expect(missRec.texts.some((t) => t.text === '闪避')).toBe(true);
+    missDir.update(0.1);
+    expect(missDir.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+
+    // Heal: upward lift transform, 9 particles, +N callout.
+    const healDir = new BattleVfxDirector();
+    healDir.trigger(makeEvent({ id: 'ev_heal_detail', kind: 'heal', targetId: 'ally_1', value: 28 }));
+    expect(healDir.getActiveParticleCount()).toBe(9);
+    healDir.update(0.15);
+    const healMid = healDir.getUnitTransform('ally_1');
+    expect(healMid.offsetY).toBeLessThan(0);
+    expect(healMid.scaleY).toBeGreaterThan(1);
+    const healRec = createRecordingCanvas2D();
+    healDir.draw(healRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(healRec, VIEWPORT.width, VIEWPORT.height);
+    expect(healRec.texts.some((t) => t.text === '+28')).toBe(true);
+    healDir.update(0.2);
+    expect(healDir.getUnitTransform('ally_1')).toEqual(IDENTITY_TRANSFORM);
+
+    // Weakness add: 6 particles, 弱+N callout.
+    const weakDir = new BattleVfxDirector();
+    weakDir.trigger(makeEvent({ id: 'ev_weak_detail', kind: 'weakness_add', targetId: 'foe_1', value: 2 }));
+    expect(weakDir.getActiveParticleCount()).toBe(6);
+    weakDir.update(0.1);
+    const weakRec = createRecordingCanvas2D();
+    weakDir.draw(weakRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(weakRec, VIEWPORT.width, VIEWPORT.height);
+    expect(weakRec.texts.some((t) => t.text === '弱+2')).toBe(true);
+
+    // Swap: retreating source shrinks & arcs, entering target scales up from 0.78 -> 1, settles to identity.
+    const swapDir = new BattleVfxDirector();
+    swapDir.trigger(
+      makeEvent({ id: 'ev_swap_detail', kind: 'swap', sourceId: 'ally_1', targetId: 'ally_2', value: 1 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.allyBack },
+    );
+    expect(swapDir.getActiveParticleCount()).toBe(6);
+    swapDir.update(0.075);
+    const retreating = swapDir.getUnitTransform('ally_1');
+    const entering = swapDir.getUnitTransform('ally_2');
+    expect(retreating.scaleX).toBeLessThan(1);
+    expect(retreating.alpha).toBeLessThan(1);
+    expect(Math.hypot(retreating.offsetX, retreating.offsetY)).toBeGreaterThan(0);
+    expect(entering.scaleX).toBeLessThan(1);
+    expect(Math.hypot(entering.offsetX, entering.offsetY)).toBeGreaterThan(0);
+    const swapRec = createRecordingCanvas2D();
+    swapDir.draw(swapRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(swapRec, VIEWPORT.width, VIEWPORT.height);
+    expect(swapRec.texts.some((t) => t.text === '换阵')).toBe(true);
+    swapDir.update(0.2);
+    expect(swapDir.getUnitTransform('ally_1')).toEqual(IDENTITY_TRANSFORM);
+    expect(swapDir.getUnitTransform('ally_2')).toEqual(IDENTITY_TRANSFORM);
+  });
+
+  it('de-overlaps stacked simultaneous callouts, clamps edge callouts inside viewport safePadding, and handles minimal Canvas2D contexts without optional methods', () => {
+    // 1. Multiple simultaneous hits at the same position de-overlap vertically.
+    const stackDir = new BattleVfxDirector();
+    for (let i = 0; i < 3; i++) {
+      stackDir.trigger(
+        makeEvent({ id: `ev_stack_${i}`, kind: 'hit', value: 10 + i, effectiveness: 'neutral' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+      );
+    }
+    stackDir.update(0.15);
+    const stackRec = createRecordingCanvas2D();
+    stackDir.draw(stackRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(stackRec, VIEWPORT.width, VIEWPORT.height);
+    // Callouts translate to (drawX, drawY) right before drawing text; capture callout translates.
+    const calloutYs = stackRec.translates.slice(-3).map((pt) => pt.y);
+    expect(calloutYs.length).toBe(3);
+    expect(Math.abs((calloutYs[0] ?? 0) - (calloutYs[1] ?? 0))).toBeGreaterThanOrEqual(20);
+    expect(Math.abs((calloutYs[1] ?? 0) - (calloutYs[2] ?? 0))).toBeGreaterThanOrEqual(20);
+
+    // 2. Corner targetPos callouts clamp cleanly within [safePadding, width/height - safePadding].
+    const cornerDir = new BattleVfxDirector();
+    cornerDir.trigger(makeEvent({ id: 'ev_corner_tl', kind: 'crit', value: 999 }), {
+      sourcePos: { x: 100, y: 100 },
+      targetPos: { x: 0, y: 0 },
+    });
+    cornerDir.trigger(makeEvent({ id: 'ev_corner_br', kind: 'heal', value: 888 }), {
+      targetPos: { x: VIEWPORT.width, y: VIEWPORT.height },
+    });
+    cornerDir.update(0.15);
+    const cornerRec = createRecordingCanvas2D();
+    cornerDir.draw(cornerRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(cornerRec, VIEWPORT.width, VIEWPORT.height);
+    const cornerCalloutPts = cornerRec.translates.slice(-2);
+    for (const pt of cornerCalloutPts) {
+      expect(pt.x).toBeGreaterThanOrEqual(VIEWPORT.safePadding);
+      expect(pt.x).toBeLessThanOrEqual(VIEWPORT.width - VIEWPORT.safePadding);
+      expect(pt.y).toBeGreaterThanOrEqual(VIEWPORT.safePadding);
+      expect(pt.y).toBeLessThanOrEqual(VIEWPORT.height - VIEWPORT.safePadding);
+    }
+
+    // 3. Minimal Canvas2D context lacking optional ellipse / setLineDash / measureText / createRadialGradient
+    //    must still balance save()/restore() depth === 0 and draw without throwing.
+    const minimalDir = new BattleVfxDirector();
+    minimalDir.trigger(makeEvent({ id: 'ev_min_heal', kind: 'heal', value: 24 }));
+    minimalDir.trigger(makeEvent({ id: 'ev_min_swap', kind: 'swap', sourceId: 'ally_1', targetId: 'ally_2' }));
+    minimalDir.trigger(makeEvent({ id: 'ev_min_boss', kind: 'boss_intro', sourceId: null, targetId: null, label: '古庭首领' }));
+    minimalDir.update(0.45);
+
+    let minDepth = 0;
+    let lowestDepth = 0;
+    let drawOps = 0;
+    const minimalMock = {
+      fillStyle: '#000000',
+      strokeStyle: '#000000',
+      font: '12px sans-serif',
+      globalAlpha: 1,
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      textAlign: 'start',
+      textBaseline: 'alphabetic',
+      save(): void {
+        minDepth += 1;
+        drawOps += 1;
+      },
+      restore(): void {
+        minDepth -= 1;
+        if (minDepth < lowestDepth) lowestDepth = minDepth;
+        drawOps += 1;
+      },
+      translate(): void { drawOps += 1; },
+      scale(): void { drawOps += 1; },
+      rotate(): void { drawOps += 1; },
+      beginPath(): void { drawOps += 1; },
+      closePath(): void { drawOps += 1; },
+      moveTo(): void { drawOps += 1; },
+      lineTo(): void { drawOps += 1; },
+      arc(): void { drawOps += 1; },
+      rect(): void { drawOps += 1; },
+      clip(): void { drawOps += 1; },
+      stroke(): void { drawOps += 1; },
+      fill(): void { drawOps += 1; },
+      fillRect(): void { drawOps += 1; },
+      strokeRect(): void { drawOps += 1; },
+      fillText(): void { drawOps += 1; },
+      strokeText(): void { drawOps += 1; },
+    };
+    minimalDir.draw(minimalMock as unknown as CanvasRenderingContext2D, VIEWPORT.width, VIEWPORT.height);
+    expect(minDepth).toBe(0);
+    expect(lowestDepth).toBe(0);
+    expect(drawOps).toBeGreaterThan(20);
+  });
+});
+
+describe('BattleVfxDirector — Exact combat juice timing (VFX_TIMING_MS)', () => {
+  it('applies exact hitstopLight (45ms), hitstopCrit (75ms), and hitstopBreak (95ms) durations and preserves max hitstop', () => {
+    const hitDir = new BattleVfxDirector();
+    hitDir.trigger(makeEvent({ id: 'ev_timing_hit', kind: 'hit', effectiveness: 'neutral' }));
+    expect(hitDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopLight);
+    expect(hitDir.getHitstopRemainingMs()).toBe(45);
+
+    const advHitDir = new BattleVfxDirector();
+    advHitDir.trigger(makeEvent({ id: 'ev_timing_adv', kind: 'hit', effectiveness: 'advantage' }));
+    expect(advHitDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopCrit);
+    expect(advHitDir.getHitstopRemainingMs()).toBe(75);
+
+    const critDir = new BattleVfxDirector();
+    critDir.trigger(makeEvent({ id: 'ev_timing_crit', kind: 'crit' }));
+    expect(critDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopCrit);
+    expect(critDir.getHitstopRemainingMs()).toBe(75);
+
+    const breakDir = new BattleVfxDirector();
+    breakDir.trigger(makeEvent({ id: 'ev_timing_break', kind: 'shield_break' }));
+    expect(breakDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopBreak);
+    expect(breakDir.getHitstopRemainingMs()).toBe(95);
+
+    // A lighter hit triggered during a heavier shield_break hitstop must not shorten it.
+    breakDir.trigger(makeEvent({ id: 'ev_timing_follow_hit', kind: 'hit', effectiveness: 'neutral' }));
+    expect(breakDir.getHitstopRemainingMs()).toBe(95);
+
+    // Exact hitstop consumption reaches 0 after 95ms.
+    breakDir.update(0.05);
+    expect(breakDir.getHitstopRemainingMs()).toBeCloseTo(45, 5);
+    breakDir.update(0.045);
+    expect(breakDir.getHitstopRemainingMs()).toBe(0);
+  });
+
+  it('keeps target hitFlash > 0 during [0, 33ms) and drops it to 0 at >= 34ms even while hitstop remains active (and refreshes cleanly on re-hit)', () => {
+    const cases: readonly {
+      readonly kind: 'hit' | 'crit' | 'shield_break';
+      readonly expectedHitstopMs: number;
+    }[] = [
+      { kind: 'hit', expectedHitstopMs: VFX_TIMING_MS.hitstopLight },
+      { kind: 'crit', expectedHitstopMs: VFX_TIMING_MS.hitstopCrit },
+      { kind: 'shield_break', expectedHitstopMs: VFX_TIMING_MS.hitstopBreak },
+    ];
+
+    for (const c of cases) {
+      const director = new BattleVfxDirector();
+      director.trigger(
+        makeEvent({
+          id: `ev_flash_${c.kind}`,
+          kind: c.kind,
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          effectiveness: 'neutral',
+        }),
+      );
+
+      // 0ms: target hitFlash strictly positive, attacker hitFlash strictly 0, hitstop at full budget.
+      expect(director.getHitstopRemainingMs()).toBe(c.expectedHitstopMs);
+      expect(director.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+      expect(director.getUnitTransform('ally_1').hitFlash).toBe(0);
+
+      // 16ms: still inside [0, 33ms) real-time window.
+      director.update(0.016);
+      expect(director.getHitstopRemainingMs()).toBeGreaterThan(0);
+      expect(director.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+
+      // 32ms: still strictly < 33ms.
+      director.update(0.016);
+      expect(director.getHitstopRemainingMs()).toBeGreaterThan(0);
+      expect(director.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+
+      // 34ms: hitFlash expires to 0 even though hitstop (45/75/95ms) is still active!
+      director.update(0.002);
+      expect(director.getHitstopRemainingMs()).toBeCloseTo(c.expectedHitstopMs - 34, 4);
+      expect(director.getHitstopRemainingMs()).toBeGreaterThan(0);
+      expect(director.getUnitTransform('foe_1').hitFlash).toBe(0);
+    }
+
+    // Re-hitting the same target at 20ms resets its 33ms hitFlash timer cleanly.
+    const refreshDir = new BattleVfxDirector();
+    refreshDir.trigger(makeEvent({ id: 'ev_flash_re_1', kind: 'hit', targetId: 'foe_1', effectiveness: 'neutral' }));
+    refreshDir.update(0.02); // 20ms elapsed
+    expect(refreshDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    refreshDir.trigger(makeEvent({ id: 'ev_flash_re_2', kind: 'hit', targetId: 'foe_1', effectiveness: 'neutral' }));
+    refreshDir.update(0.02); // 20ms after second hit (40ms after first) -> still flashing
+    expect(refreshDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    refreshDir.update(0.014); // 34ms after second hit -> cleared
+    expect(refreshDir.getUnitTransform('foe_1').hitFlash).toBe(0);
+  });
+
+  it('freezes attacker lunge and target recoil during hitstop, drives forward/back kinematics, and settles strictly to identity', () => {
+    const director = new BattleVfxDirector();
+    // Use diagonal positions so both X and Y axes of lunge and recoil are strictly non-zero.
+    director.trigger(
+      makeEvent({
+        id: 'ev_lunge_recoil',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        effectiveness: 'neutral',
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBack,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      },
+    );
+
+    const lungeAt0 = director.getUnitTransform('ally_1');
+    const recoilAt0 = director.getUnitTransform('foe_1');
+    expect(lungeAt0.offsetX).toBeGreaterThan(0);
+    expect(lungeAt0.offsetY).toBeGreaterThan(0);
+    expect(lungeAt0.scaleX).toBeGreaterThan(1);
+    expect(lungeAt0.scaleY).toBeLessThan(1);
+    expect(lungeAt0.hitFlash).toBe(0);
+
+    expect(recoilAt0.offsetX).toBeGreaterThan(0);
+    expect(recoilAt0.offsetY).toBeGreaterThan(0);
+    expect(recoilAt0.scaleX).toBeLessThan(1);
+    expect(recoilAt0.scaleY).toBeGreaterThan(1);
+    expect(recoilAt0.hitFlash).toBeGreaterThan(0);
+
+    // At 34ms, hitstop (45ms) is still active so lunge and recoil remain frozen at frame-0 contact pose,
+    // while real-time hitFlash has already cleared to 0.
+    director.update(0.034);
+    expect(director.getHitstopRemainingMs()).toBeGreaterThan(0);
+    const lungeFrozen = director.getUnitTransform('ally_1');
+    const recoilFrozen = director.getUnitTransform('foe_1');
+    expect(lungeFrozen.offsetX).toBeCloseTo(lungeAt0.offsetX, 6);
+    expect(lungeFrozen.offsetY).toBeCloseTo(lungeAt0.offsetY, 6);
+    expect(recoilFrozen.offsetX).toBeCloseTo(recoilAt0.offsetX, 6);
+    expect(recoilFrozen.offsetY).toBeCloseTo(recoilAt0.offsetY, 6);
+    expect(recoilFrozen.hitFlash).toBe(0);
+
+    // Advance past 45ms hitstop + 60ms sim time (total 105ms):
+    // lunge (80ms out) drives deeper forward; recoil (160ms total, peak 25.6ms) recovers back toward 0.
+    director.update(0.071);
+    expect(director.getHitstopRemainingMs()).toBe(0);
+    const lungeMoving = director.getUnitTransform('ally_1');
+    const recoilMoving = director.getUnitTransform('foe_1');
+    expect(lungeMoving.offsetX).toBeGreaterThan(lungeAt0.offsetX);
+    expect(lungeMoving.offsetY).toBeGreaterThan(lungeAt0.offsetY);
+    expect(recoilMoving.offsetX).toBeLessThan(recoilAt0.offsetX);
+    expect(recoilMoving.offsetY).toBeLessThan(recoilAt0.offsetY);
+
+    // At hitstop + 165ms (210ms total): recoil (160ms) has settled to identity while lunge (220ms) is still returning.
+    director.update(0.105);
+    expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+    expect(director.getUnitTransform('ally_1').offsetX).toBeGreaterThan(0);
+
+    // At hitstop + 225ms (270ms total): lunge has also settled strictly to identity.
+    director.update(0.06);
+    expect(director.getUnitTransform('ally_1')).toEqual(IDENTITY_TRANSFORM);
+    expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+
+    // Crit drives stronger lunge/recoil than neutral hit and also settles to identity.
+    const critDir = new BattleVfxDirector();
+    critDir.trigger(
+      makeEvent({ id: 'ev_crit_kin', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBack, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    expect(critDir.getUnitTransform('ally_1').offsetX).toBeGreaterThan(lungeAt0.offsetX);
+    expect(critDir.getUnitTransform('foe_1').offsetX).toBeGreaterThan(recoilAt0.offsetX);
+    critDir.update(0.4);
+    expect(critDir.getUnitTransform('ally_1')).toEqual(IDENTITY_TRANSFORM);
+    expect(critDir.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+  });
+});
+
+describe('BattleVfxDirector — Hard 80-particle pool cap & FIFO ring recycling', () => {
+  it('never exceeds 80 active particles when spamming 25+ simultaneous heavy events (and clamps maxParticles > 80)', () => {
+    const defaultDirector = new BattleVfxDirector();
+    const oversizedDirector = new BattleVfxDirector({ maxParticles: 240 });
+    const heavyKinds: readonly ('crit' | 'shield_break' | 'bind_success')[] = [
+      'crit',
+      'shield_break',
+      'bind_success',
+    ];
+
+    for (let i = 0; i < 27; i++) {
+      const kind = heavyKinds[i % heavyKinds.length] ?? 'crit';
+      const ev = makeEvent({ id: `ev_spam_${i}`, kind, value: 80 + i });
+      defaultDirector.trigger(ev);
+      oversizedDirector.trigger(ev);
+
+      expect(defaultDirector.getActiveParticleCount()).toBeLessThanOrEqual(80);
+      expect(oversizedDirector.getActiveParticleCount()).toBeLessThanOrEqual(80);
+    }
+
+    expect(defaultDirector.getActiveParticleCount()).toBe(80);
+    expect(oversizedDirector.getActiveParticleCount()).toBe(80);
+
+    // Stepping and drawing at full saturation remains bounded and drains cleanly to 0.
+    for (let frame = 0; frame < 60; frame++) {
+      const rec = createRecordingCanvas2D();
+      defaultDirector.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+      assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+      defaultDirector.update(0.02);
+      expect(defaultDirector.getActiveParticleCount()).toBeLessThanOrEqual(80);
+    }
+    expect(defaultDirector.getActiveParticleCount()).toBe(0);
+    expect(defaultDirector.getActiveEffectCount()).toBe(0);
+  });
+
+  it('enforces a custom smaller maxParticles cap (12) and reclaims slots in true FIFO ring order (with wrap-around)', () => {
+    // 1. Staggered ages: oldest (highest lifetime progress) slots are recycled first.
+    const staggered = new BattleVfxDirector({ maxParticles: 12 });
+    // heal spawns 9 particles (duration 360ms, no hitstop freeze).
+    staggered.trigger(makeEvent({ id: 'ev_cap_heal_1', kind: 'heal', value: 20 }));
+    expect(staggered.getActiveParticleCount()).toBe(9);
+
+    staggered.update(0.1); // 9 heal particles now at age 100ms (260ms left).
+    // bind_fail_rage spawns 8 particles (duration 380ms, no hitstop freeze):
+    // 3 take inactive slots, 5 recycle the oldest heal slots -> total capped at 12.
+    staggered.trigger(makeEvent({ id: 'ev_cap_rage_1', kind: 'bind_fail_rage', value: 40 }));
+    expect(staggered.getActiveParticleCount()).toBe(12);
+
+    // Advance 265ms: the 4 surviving heal particles reach 365ms >= 360ms and expire;
+    // all 8 newer bind_fail_rage particles (age 265ms < 380ms) must still be alive.
+    staggered.update(0.265);
+    expect(staggered.getActiveParticleCount()).toBe(8);
+
+    // Advance 125ms: all 8 bind_fail_rage particles reach 390ms >= 380ms and expire cleanly.
+    staggered.update(0.125);
+    expect(staggered.getActiveParticleCount()).toBe(0);
+
+    // 2. True FIFO ordering (distinguishable from LIFO / random) on equal-age saturation:
+    //    Batch A (weakness_add): 6 particles, duration 300ms -> fills slots [0..5], cursor = 6.
+    //    Batch B (swap):         6 particles, duration 280ms -> fills slots [6..11], cursor wraps to 0.
+    //    Batch C (bind_fail_rage): 8 particles, duration 380ms at age 0:
+    //      Under FIFO from cursor 0: overwrites ALL 6 of Batch A [0..5] + 2 of Batch B [6..7], cursor = 8,
+    //      leaving 4 Batch B (280ms) + 8 Batch C (380ms).
+    //      (Under LIFO, Batch B [6..11] would be evicted first, leaving 4 Batch A (300ms) alive at 285ms -> 12!)
+    const fifo = new BattleVfxDirector({ maxParticles: 12 });
+    fifo.trigger(makeEvent({ id: 'ev_fifo_a', kind: 'weakness_add', value: 1 }));
+    fifo.trigger(makeEvent({ id: 'ev_fifo_b', kind: 'swap', sourceId: 'ally_1', targetId: 'ally_2' }));
+    expect(fifo.getActiveParticleCount()).toBe(12);
+    fifo.trigger(makeEvent({ id: 'ev_fifo_c', kind: 'bind_fail_rage', value: 25 }));
+    expect(fifo.getActiveParticleCount()).toBe(12);
+
+    // At 285ms: all 4 surviving Batch B (280ms) particles expire -> strictly 8 Batch C survive.
+    fifo.update(0.285);
+    expect(fifo.getActiveParticleCount()).toBe(8);
+    // At 385ms: all 8 Batch C (380ms) particles expire cleanly.
+    fifo.update(0.1);
+    expect(fifo.getActiveParticleCount()).toBe(0);
+
+    // 3. Ring cursor wrap-around across slot boundary (8 -> 11 -> 0 -> 1):
+    //    After A [0..5] + B [6..11] + C [0..7] (cursor = 8), triggering Batch D (weakness_add, 6 particles, 300ms)
+    //    must overwrite remaining 4 Batch B [8..11] AND wrap around to overwrite oldest 2 Batch C [0..1],
+    //    leaving 6 Batch C (380ms) + 6 Batch D (300ms) and ZERO Batch B (280ms).
+    const wrap = new BattleVfxDirector({ maxParticles: 12 });
+    wrap.trigger(makeEvent({ id: 'ev_wrap_a', kind: 'weakness_add', value: 1 }));
+    wrap.trigger(makeEvent({ id: 'ev_wrap_b', kind: 'swap', sourceId: 'ally_1', targetId: 'ally_2' }));
+    wrap.trigger(makeEvent({ id: 'ev_wrap_c', kind: 'bind_fail_rage', value: 25 }));
+    wrap.trigger(makeEvent({ id: 'ev_wrap_d', kind: 'weakness_add', value: 2 }));
+    expect(wrap.getActiveParticleCount()).toBe(12);
+
+    // At 285ms: zero Batch B (280ms) slots remained, so all 12 (6 C + 6 D) are still alive.
+    wrap.update(0.285);
+    expect(wrap.getActiveParticleCount()).toBe(12);
+    // At 310ms: all 6 Batch D (300ms) expire -> exactly 6 un-overwritten Batch C (380ms) remain.
+    wrap.update(0.025);
+    expect(wrap.getActiveParticleCount()).toBe(6);
+    // At 390ms: all remaining Batch C expire.
+    wrap.update(0.08);
+    expect(wrap.getActiveParticleCount()).toBe(0);
+
+    // 4. Zero and negative maxParticles gracefully disable particles without exceptions.
+    for (const cap of [0, -5]) {
+      const zeroCap = new BattleVfxDirector({ maxParticles: cap });
+      zeroCap.trigger(makeEvent({ id: `ev_zero_${cap}`, kind: 'shield_break' }));
+      expect(zeroCap.getActiveParticleCount()).toBe(0);
+      zeroCap.update(0.05);
+      const rec = createRecordingCanvas2D();
+      zeroCap.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+      assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+    }
+  });
+});
+
+describe('BattleVfxDirector — Reduced motion accessibility', () => {
+  it('scales camera shake magnitude to <= 0.31x for { reducedMotion: true } on crit and shield_break (and clamps stacked shakes)', () => {
+    const events: readonly BattleEventView[] = [
+      makeEvent({ id: 'ev_rm_crit', kind: 'crit', value: 88 }),
+      makeEvent({ id: 'ev_rm_break', kind: 'shield_break', value: null }),
+    ];
+
+    for (const ev of events) {
+      const normal = new BattleVfxDirector();
+      const reduced = new BattleVfxDirector({ reducedMotion: true });
+
+      normal.trigger(ev);
+      reduced.trigger(ev);
+
+      let sampledStrong = 0;
+      const stepSec = 0.016;
+      for (let step = 0; step < 12; step++) {
+        const normOff = normal.getCameraOffset();
+        const redOff = reduced.getCameraOffset();
+        const normMag = Math.hypot(normOff.x, normOff.y);
+        const redMag = Math.hypot(redOff.x, redOff.y);
+
+        if (normMag > 0) {
+          expect(redMag).toBeLessThanOrEqual(normMag * 0.31);
+          expect(redMag).toBeGreaterThanOrEqual(normMag * 0.29);
+          if (normMag > 0.05) {
+            sampledStrong += 1;
+          }
+        } else {
+          expect(redMag).toBe(0);
+        }
+
+        normal.update(stepSec);
+        reduced.update(stepSec);
+      }
+
+      expect(sampledStrong).toBeGreaterThanOrEqual(6);
+    }
+
+    // Overlapping heavy shakes clamp cleanly and preserve the <= 0.31x reduced-motion ratio.
+    const stackedNormal = new BattleVfxDirector();
+    const stackedReduced = new BattleVfxDirector({ reducedMotion: true });
+    for (let i = 0; i < 6; i++) {
+      const ev = makeEvent({ id: `ev_stack_shake_${i}`, kind: 'shield_break' });
+      stackedNormal.trigger(ev);
+      stackedReduced.trigger(ev);
+    }
+    const sn = stackedNormal.getCameraOffset();
+    const sr = stackedReduced.getCameraOffset();
+    expect(Math.abs(sn.x)).toBeLessThanOrEqual(6);
+    expect(Math.abs(sn.y)).toBeLessThanOrEqual(6);
+    expect(Math.hypot(sr.x, sr.y)).toBeLessThanOrEqual(Math.hypot(sn.x, sn.y) * 0.31);
+  });
+
+  it('applies dynamic setReducedMotion(true/false) immediately to shakes, tremor, rage_surge, callouts, and boss_intro', () => {
+    for (const kind of ['crit', 'shield_break'] as const) {
+      const director = new BattleVfxDirector();
+      director.trigger(makeEvent({ id: `ev_dyn_rm_${kind}`, kind }));
+
+      for (let step = 0; step < 4; step++) {
+        director.update(0.02);
+        const normalOff = director.getCameraOffset();
+        const normalMag = Math.hypot(normalOff.x, normalOff.y);
+        if (normalMag > 0.05) {
+          director.setReducedMotion(true);
+          const reducedOff = director.getCameraOffset();
+          const reducedMag = Math.hypot(reducedOff.x, reducedOff.y);
+          expect(reducedMag).toBeLessThanOrEqual(normalMag * 0.31);
+          expect(reducedMag).toBeGreaterThanOrEqual(normalMag * 0.29);
+
+          director.setReducedMotion(false);
+          const restoredOff = director.getCameraOffset();
+          expect(Math.hypot(restoredOff.x, restoredOff.y)).toBeCloseTo(normalMag, 6);
+        }
+      }
+    }
+
+    // Reduced motion scales bind_tremor and rage_surge horizontal tremor to <= 0.31x.
+    const tremorNormal = new BattleVfxDirector();
+    const tremorReduced = new BattleVfxDirector({ reducedMotion: true });
+    const bindEv = makeEvent({ id: 'ev_rm_tremor', kind: 'bind_attempt', targetId: 'foe_1', value: 65 });
+    tremorNormal.trigger(bindEv);
+    tremorReduced.trigger(bindEv);
+    tremorNormal.update(0.47);
+    tremorReduced.update(0.47);
+
+    const tn = tremorNormal.getUnitTransform('foe_1');
+    const tr = tremorReduced.getUnitTransform('foe_1');
+    const tnMag = Math.hypot(tn.offsetX, tn.offsetY);
+    const trMag = Math.hypot(tr.offsetX, tr.offsetY);
+    expect(tnMag).toBeGreaterThan(0.1);
+    expect(trMag).toBeLessThanOrEqual(tnMag * 0.31);
+
+    const rageNormal = new BattleVfxDirector();
+    const rageReduced = new BattleVfxDirector({ reducedMotion: true });
+    const rageEv = makeEvent({ id: 'ev_rm_rage', kind: 'bind_fail_rage', targetId: 'foe_1', value: 30 });
+    rageNormal.trigger(rageEv);
+    rageReduced.trigger(rageEv);
+    rageNormal.update(0.11);
+    rageReduced.update(0.11);
+    const rnX = Math.abs(rageNormal.getUnitTransform('foe_1').offsetX);
+    const rrX = Math.abs(rageReduced.getUnitTransform('foe_1').offsetX);
+    expect(rnX).toBeGreaterThan(0.05);
+    expect(rrX).toBeLessThanOrEqual(rnX * 0.31);
+
+    // Side-by-side callout contrast: normal motion hops upward & bounces scale != 1,
+    // whereas reduced motion fades gently in place at scale(1,1) with constant Y.
+    const calloutEv = makeEvent({ id: 'ev_rm_callout', kind: 'miss', targetId: 'foe_1', value: null });
+    const calloutNormal = new BattleVfxDirector();
+    const calloutReduced = new BattleVfxDirector({ reducedMotion: true });
+    calloutNormal.trigger(calloutEv);
+    calloutReduced.trigger(calloutEv);
+
+    calloutNormal.update(0.05);
+    calloutReduced.update(0.05);
+    const normEarly = createRecordingCanvas2D();
+    const redEarly = createRecordingCanvas2D();
+    calloutNormal.draw(normEarly.ctx, VIEWPORT.width, VIEWPORT.height);
+    calloutReduced.draw(redEarly.ctx, VIEWPORT.width, VIEWPORT.height);
+
+    calloutNormal.update(0.15);
+    calloutReduced.update(0.15);
+    const normMid = createRecordingCanvas2D();
+    const redMid = createRecordingCanvas2D();
+    calloutNormal.draw(normMid.ctx, VIEWPORT.width, VIEWPORT.height);
+    calloutReduced.draw(redMid.ctx, VIEWPORT.width, VIEWPORT.height);
+
+    const normEarlyY = normEarly.translates[normEarly.translates.length - 1]?.y ?? 0;
+    const normMidY = normMid.translates[normMid.translates.length - 1]?.y ?? 0;
+    const redEarlyY = redEarly.translates[redEarly.translates.length - 1]?.y ?? 0;
+    const redMidY = redMid.translates[redMid.translates.length - 1]?.y ?? 0;
+
+    expect(normMidY).toBeLessThan(normEarlyY - 2);
+    expect(normEarly.ops).not.toContain('scale(1,1)');
+    expect(redMidY).toBeCloseTo(redEarlyY, 5);
+    expect(redEarly.ops).toContain('scale(1,1)');
+
+    // Reduced motion unfolds the boss_intro ink band at full width immediately rather than sweeping horizontally.
+    const bossEv = makeEvent({ id: 'ev_rm_boss', kind: 'boss_intro', sourceId: null, targetId: null, label: '古庭首领' });
+    const bossNormal = new BattleVfxDirector();
+    const bossReduced = new BattleVfxDirector({ reducedMotion: true });
+    bossNormal.trigger(bossEv);
+    bossReduced.trigger(bossEv);
+    bossNormal.update(0.38); // 30ms into 140ms band unfold
+    bossReduced.update(0.38);
+    const bnRec = createRecordingCanvas2D();
+    const brRec = createRecordingCanvas2D();
+    bossNormal.draw(bnRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    bossReduced.draw(brRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    const bnBand = bnRec.fillRects.find((r) => r.h >= 96 && r.h <= 116);
+    const brBand = brRec.fillRects.find((r) => r.h >= 96 && r.h <= 116);
+    expect(bnBand).toBeDefined();
+    expect(brBand).toBeDefined();
+    expect(bnBand?.w ?? 0).toBeLessThan(VIEWPORT.width);
+    expect(brBand?.w ?? 0).toBe(VIEWPORT.width);
+  });
+});
+
+describe('BattleVfxDirector — Eastern binding ritual handoff & targetId: null resilience', () => {
+  it('runs bind_attempt converging rings + delayed tremor and hands off cleanly to bind_success with dissolve & flying codex shards', () => {
+    const director = new BattleVfxDirector();
+    const targetPos = BATTLE_STAGE_SLOTS.foeFront;
+    const codexPos: Point2D = { x: 1110, y: 28 };
+    const totalFlightDist = Math.hypot(codexPos.x - targetPos.x, codexPos.y - targetPos.y);
+
+    director.trigger(
+      makeEvent({ id: 'ev_bind_seq_try', kind: 'bind_attempt', targetId: 'foe_1', value: 76 }),
+      { targetPos, bindChancePct: 76 },
+    );
+
+    // Early convergence (10ms): 12 converging sparks active, outer ring wide, tremor not yet started (< 420ms).
+    director.update(0.01);
+    expect(director.getActiveParticleCount()).toBe(12);
+    expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+    const recEarly = createRecordingCanvas2D();
+    director.draw(recEarly.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(recEarly, VIEWPORT.width, VIEWPORT.height);
+    const maxRadiusEarly = Math.max(...recEarly.arcs.map((a) => a.radius));
+    expect(maxRadiusEarly).toBeGreaterThan(95);
+
+    // Lock hold (460ms): converging sparks finished, ring converged tighter, tremor actively oscillating target.
+    director.update(0.45);
+    expect(director.getActiveParticleCount()).toBe(0);
+    const tremor = director.getUnitTransform('foe_1');
+    expect(Math.hypot(tremor.offsetX, tremor.offsetY)).toBeGreaterThan(0);
+    const recHold = createRecordingCanvas2D();
+    director.draw(recHold.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(recHold, VIEWPORT.width, VIEWPORT.height);
+    const maxRadiusHold = Math.max(...recHold.arcs.map((a) => a.radius));
+    expect(maxRadiusHold).toBeLessThan(maxRadiusEarly - 25);
+
+    // Handoff to bind_success: clears attempt & tremor, dissolves foe_1, spawns 16 motes + 12 flying codex shards.
+    director.trigger(
+      makeEvent({ id: 'ev_bind_seq_ok', kind: 'bind_success', targetId: 'foe_1', value: 76 }),
+      { targetPos, codexButtonPos: codexPos },
+    );
+    expect(director.getActiveParticleCount()).toBe(28);
+
+    // Mid-flight (200ms < 215ms arrival ripple onset): unit dissolving AND all 12 codex shards actively
+    // arcing significantly closer to codexPos than targetPos.
+    director.update(0.2);
+    const dissolve = director.getUnitTransform('foe_1');
+    expect(dissolve.alpha).toBeLessThan(1);
+    expect(dissolve.scaleX).toBeLessThan(1);
+    expect(dissolve.scaleY).toBeLessThan(1);
+    expect(dissolve.offsetY).toBeLessThan(0);
+
+    const recMidFlight = createRecordingCanvas2D();
+    director.draw(recMidFlight.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(recMidFlight, VIEWPORT.width, VIEWPORT.height);
+    const flyingShards = recMidFlight.translates.filter((pt) => {
+      const distToCodex = Math.hypot(pt.x - codexPos.x, pt.y - codexPos.y);
+      return distToCodex < totalFlightDist * 0.55 && pt.x > targetPos.x + 80 && pt.y < targetPos.y - 80;
+    });
+    expect(flyingShards.length).toBeGreaterThanOrEqual(12);
+
+    // Arrival phase (230ms > 50% of 430ms): arrival ripple renders at codexPos and callout renders.
+    director.update(0.03);
+    const recSuccess = createRecordingCanvas2D();
+    director.draw(recSuccess.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(recSuccess, VIEWPORT.width, VIEWPORT.height);
+    expect(recSuccess.texts.some((t) => t.text === '结契成功 · 入谱')).toBe(true);
+    expect(
+      recSuccess.translates.some(
+        (pt) => Math.abs(pt.x - codexPos.x) < 0.01 && Math.abs(pt.y - codexPos.y) < 0.01,
+      ),
+    ).toBe(true);
+
+    // Complete expiry after calloutTotal (720ms).
+    director.update(0.55);
+    expect(director.getActiveEffectCount()).toBe(0);
+    expect(director.getActiveParticleCount()).toBe(0);
+    expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+  });
+
+  it('clamps out-of-range bindChancePct values cleanly and handles standalone targetId: null bind resolutions', () => {
+    // Out-of-range bindChancePct (-20 vs 0, 150 vs 100) produce identical visuals with zero NaN.
+    for (const [rawPct, clampedPct] of [[-20, 0], [150, 100]] as const) {
+      const dirRaw = new BattleVfxDirector();
+      const dirClamped = new BattleVfxDirector();
+      const ev = makeEvent({ id: `ev_clamp_bind_${clampedPct}`, kind: 'bind_attempt', targetId: 'foe_1', value: 50 });
+      dirRaw.trigger(ev, { targetPos: BATTLE_STAGE_SLOTS.foeFront, bindChancePct: rawPct });
+      dirClamped.trigger(ev, { targetPos: BATTLE_STAGE_SLOTS.foeFront, bindChancePct: clampedPct });
+      dirRaw.update(0.5);
+      dirClamped.update(0.5);
+      const recRaw = createRecordingCanvas2D();
+      const recClamped = createRecordingCanvas2D();
+      dirRaw.draw(recRaw.ctx, VIEWPORT.width, VIEWPORT.height);
+      dirClamped.draw(recClamped.ctx, VIEWPORT.width, VIEWPORT.height);
+      assertFrameInvariants(recRaw, VIEWPORT.width, VIEWPORT.height);
+      expect(recRaw.ops).toEqual(recClamped.ops);
+    }
+
+    // Standalone bind_success(targetId: null) & bind_fail_rage(targetId: null) with no prior bind_attempt.
+    for (const kind of ['bind_success', 'bind_fail_rage'] as const) {
+      const dir = new BattleVfxDirector();
+      dir.trigger(
+        makeEvent({ id: `ev_standalone_${kind}`, kind, sourceId: null, targetId: null, value: 55 }),
+        { targetPos: BATTLE_STAGE_SLOTS.foeFront, codexButtonPos: { x: 1060, y: 24 } },
+      );
+      expect(dir.getActiveParticleCount()).toBe(kind === 'bind_success' ? 28 : 8);
+      dir.update(0.22);
+      const rec = createRecordingCanvas2D();
+      dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+      assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+      dir.update(0.6);
+      expect(dir.getActiveEffectCount()).toBe(0);
+      expect(dir.getActiveParticleCount()).toBe(0);
+    }
+  });
+
+  it('clears active bind_attempt tremor & sparks and flies codex shards when bind_success arrives with targetId: null (liveAdapter projection)', () => {
+    const targetPos = BATTLE_STAGE_SLOTS.foeFront;
+    const codexPos: Point2D = { x: 1060, y: 24 };
+    const totalFlightDist = Math.hypot(codexPos.x - targetPos.x, codexPos.y - targetPos.y);
+
+    // 1. Early handoff (100ms, while 12 converge_spark particles are still active):
+    //    bind_success(targetId: null) must clear all 12 sparks so count becomes 28, not 40.
+    const earlyDir = new BattleVfxDirector();
+    earlyDir.trigger(
+      makeEvent({ id: 'ev_live_bind_try_early', kind: 'bind_attempt', targetId: 'foe_1', value: 82 }),
+      { targetPos, bindChancePct: 82 },
+    );
+    earlyDir.update(0.1);
+    expect(earlyDir.getActiveParticleCount()).toBe(12);
+    earlyDir.trigger(
+      makeEvent({
+        id: 'ev_live_bind_ok_early',
+        kind: 'bind_success',
+        sourceId: null,
+        targetId: null,
+        value: 82,
+        label: '结契成功 · 入谱',
+      }),
+      { targetPos, codexButtonPos: codexPos },
+    );
+    expect(earlyDir.getActiveParticleCount()).toBe(28);
+
+    // 2. Hold-phase handoff (460ms, while bind_tremor is actively oscillating foe_1):
+    //    bind_success(targetId: null) must clear active tremor, fly 12 codex shards, render arrival ripple, and expire cleanly.
+    const director = new BattleVfxDirector();
+    director.trigger(
+      makeEvent({ id: 'ev_live_bind_try', kind: 'bind_attempt', targetId: 'foe_1', value: 82 }),
+      { targetPos, bindChancePct: 82 },
+    );
+    director.update(0.46);
+    const activeTremor = director.getUnitTransform('foe_1');
+    expect(Math.hypot(activeTremor.offsetX, activeTremor.offsetY)).toBeGreaterThan(0);
+
+    director.trigger(
+      makeEvent({
+        id: 'ev_live_bind_ok',
+        kind: 'bind_success',
+        sourceId: null,
+        targetId: null,
+        value: 82,
+        label: '结契成功 · 入谱',
+      }),
+      { targetPos, codexButtonPos: codexPos },
+    );
+
+    expect(director.getActiveParticleCount()).toBe(28);
+    // Tremor from bind_attempt must no longer oscillate foe_1 horizontally.
+    expect(director.getUnitTransform('foe_1').offsetX).toBe(0);
+
+    // Mid-flight (200ms): all 12 codex shards are arcing toward codexPos.
+    director.update(0.2);
+    const recFlight = createRecordingCanvas2D();
+    director.draw(recFlight.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(recFlight, VIEWPORT.width, VIEWPORT.height);
+    const flyingShards = recFlight.translates.filter((pt) => {
+      const distToCodex = Math.hypot(pt.x - codexPos.x, pt.y - codexPos.y);
+      return distToCodex < totalFlightDist * 0.55 && pt.x > targetPos.x + 80 && pt.y < targetPos.y - 80;
+    });
+    expect(flyingShards.length).toBeGreaterThanOrEqual(12);
+
+    // Arrival (230ms): arrival ripple at codexPos + callout rendered.
+    director.update(0.03);
+    const rec = createRecordingCanvas2D();
+    director.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+    expect(rec.texts.some((t) => t.text === '结契成功 · 入谱')).toBe(true);
+    expect(
+      rec.translates.some(
+        (pt) => Math.abs(pt.x - codexPos.x) < 0.01 && Math.abs(pt.y - codexPos.y) < 0.01,
+      ),
+    ).toBe(true);
+
+    // Everything expires back to 0 cleanly.
+    director.update(0.6);
+    expect(director.getActiveEffectCount()).toBe(0);
+    expect(director.getActiveParticleCount()).toBe(0);
+  });
+
+  it('dissolves the previously targeted unit when bind_success follows bind_attempt with targetId: null (liveAdapter projection)', () => {
+    const director = new BattleVfxDirector();
+
+    director.trigger(
+      makeEvent({ id: 'ev_null_dissolve_try', kind: 'bind_attempt', targetId: 'foe_1', value: 80 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, bindChancePct: 80 },
+    );
+    director.trigger(
+      makeEvent({
+        id: 'ev_null_dissolve_ok',
+        kind: 'bind_success',
+        sourceId: null,
+        targetId: null,
+        value: 80,
+        label: '结契成功 · 入谱',
+      }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, codexButtonPos: { x: 1060, y: 24 } },
+    );
+
+    director.update(0.2);
+    const dissolve = director.getUnitTransform('foe_1');
+    expect(dissolve.alpha).toBeLessThan(1);
+    expect(dissolve.scaleX).toBeLessThan(1);
+    expect(dissolve.scaleY).toBeLessThan(1);
+    expect(dissolve.offsetY).toBeLessThan(0);
+
+    director.update(0.6);
+    expect(director.getActiveEffectCount()).toBe(0);
+    expect(director.getActiveParticleCount()).toBe(0);
+    expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+  });
+
+  it('handles bind_fail_rage by clearing tremor and triggering rage surge, camera shake, shards, and callout', () => {
+    const director = new BattleVfxDirector();
+    director.trigger(
+      makeEvent({ id: 'ev_fail_try', kind: 'bind_attempt', targetId: 'foe_1', value: 45 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, bindChancePct: 45 },
+    );
+    director.update(0.46);
+    expect(
+      Math.hypot(director.getUnitTransform('foe_1').offsetX, director.getUnitTransform('foe_1').offsetY),
+    ).toBeGreaterThan(0);
+
+    director.trigger(
+      makeEvent({ id: 'ev_fail_rage', kind: 'bind_fail_rage', targetId: 'foe_1', value: 45 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+
+    // Immediate camera shake and 8 coral/ochre rage shards.
+    const shake = director.getCameraOffset();
+    expect(Math.hypot(shake.x, shake.y)).toBeGreaterThan(0);
+    expect(director.getActiveParticleCount()).toBe(8);
+
+    // Mid rage_surge (130ms of 260ms): target swells (scaleX/scaleY > 1) and draws callout.
+    director.update(0.13);
+    const surge = director.getUnitTransform('foe_1');
+    expect(surge.scaleX).toBeGreaterThan(1);
+    expect(surge.scaleY).toBeGreaterThan(1);
+
+    const rec = createRecordingCanvas2D();
+    director.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+    expect(rec.texts.some((t) => t.text === '结契失败 · 激怒')).toBe(true);
+
+    // Expires cleanly back to 0.
+    director.update(0.65);
+    expect(director.getActiveEffectCount()).toBe(0);
+    expect(director.getActiveParticleCount()).toBe(0);
+    expect(director.getCameraOffset()).toEqual({ x: 0, y: 0 });
+    expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+
+    // Also resilient when bind_fail_rage arrives with targetId: null: clears tremor & sparks, shakes, emits callout.
+    const nullFailDir = new BattleVfxDirector();
+    nullFailDir.trigger(
+      makeEvent({ id: 'ev_null_fail_try', kind: 'bind_attempt', targetId: 'foe_2', value: 30 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    nullFailDir.update(0.46);
+    expect(
+      Math.hypot(nullFailDir.getUnitTransform('foe_2').offsetX, nullFailDir.getUnitTransform('foe_2').offsetY),
+    ).toBeGreaterThan(0);
+
+    nullFailDir.trigger(
+      makeEvent({
+        id: 'ev_null_fail_rage',
+        kind: 'bind_fail_rage',
+        sourceId: null,
+        targetId: null,
+        value: 30,
+        label: '结契失败 · 激怒',
+      }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    expect(nullFailDir.getUnitTransform('foe_2').offsetY).toBe(0);
+    expect(Math.hypot(nullFailDir.getCameraOffset().x, nullFailDir.getCameraOffset().y)).toBeGreaterThan(0);
+    expect(nullFailDir.getActiveParticleCount()).toBe(8);
+    nullFailDir.update(0.13);
+    const nullFailRec = createRecordingCanvas2D();
+    nullFailDir.draw(nullFailRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(nullFailRec, VIEWPORT.width, VIEWPORT.height);
+    expect(nullFailRec.texts.some((t) => t.text === '结契失败 · 激怒')).toBe(true);
+    nullFailDir.update(0.7);
+    expect(nullFailDir.getActiveEffectCount()).toBe(0);
+    expect(nullFailDir.getActiveParticleCount()).toBe(0);
+  });
+
+  it('triggers rage_surge on the previously targeted unit when bind_fail_rage follows bind_attempt with targetId: null (liveAdapter projection)', () => {
+    const director = new BattleVfxDirector();
+    director.trigger(
+      makeEvent({ id: 'ev_null_rage_try', kind: 'bind_attempt', targetId: 'foe_2', value: 35 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, bindChancePct: 35 },
+    );
+    director.trigger(
+      makeEvent({
+        id: 'ev_null_rage_fail',
+        kind: 'bind_fail_rage',
+        sourceId: null,
+        targetId: null,
+        value: 35,
+        label: '结契失败 · 激怒',
+      }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+
+    director.update(0.13);
+    const surge = director.getUnitTransform('foe_2');
+    expect(surge.scaleX).toBeGreaterThan(1);
+    expect(surge.scaleY).toBeGreaterThan(1);
+  });
+});
+
+describe('BattleVfxDirector — Boss entrance staging, skipBossIntro(), and clear()', () => {
+  it('renders vignette, ceremonial banner & title, fades out smoothly, and completes at exact bossIntroTotal (1450ms)', () => {
+    const director = new BattleVfxDirector();
+    director.trigger(
+      makeEvent({
+        id: 'ev_boss_stage',
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: null,
+        value: 6,
+        label: '第 6 层 · 古庭碑灵',
+      }),
+    );
+    expect(director.getActiveEffectCount()).toBe(1);
+
+    // Triggering a second boss_intro replaces the prior one without double-stacking.
+    director.trigger(
+      makeEvent({
+        id: 'ev_boss_stage_2',
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: null,
+        value: 6,
+        label: '第 6 层 · 镇庭首领',
+      }),
+    );
+    expect(director.getActiveEffectCount()).toBe(1);
+
+    // Vignette ramp phase (150ms < 350ms): full-canvas dark radial vignette, no banner title yet.
+    director.update(0.15);
+    const recRamp = createRecordingCanvas2D();
+    director.draw(recRamp.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(recRamp, VIEWPORT.width, VIEWPORT.height);
+    expect(
+      recRamp.fillRects.some((r) => r.w === VIEWPORT.width && r.h === VIEWPORT.height),
+    ).toBe(true);
+    expect(recRamp.texts.length).toBe(0);
+
+    // Hold phase (600ms total): ceremonial badge + boss title both rendered with >= 12px fonts.
+    director.update(0.45);
+    const recHold = createRecordingCanvas2D();
+    director.draw(recHold.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(recHold, VIEWPORT.width, VIEWPORT.height);
+    expect(recHold.texts.some((t) => t.text === '镇庭首领')).toBe(true);
+    expect(recHold.texts.some((t) => t.text === '第 6 层 · 镇庭首领')).toBe(true);
+
+    // Fade-out phase (1200ms total, inside 950..1450ms): banner still drawn cleanly with reduced alpha.
+    director.update(0.6);
+    const recFade = createRecordingCanvas2D();
+    director.draw(recFade.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(recFade, VIEWPORT.width, VIEWPORT.height);
+    expect(recFade.texts.some((t) => t.text === '第 6 层 · 镇庭首领')).toBe(true);
+    const fadeBand = recFade.fillRects.find((r) => r.h >= 96 && r.h <= 116);
+    expect(fadeBand).toBeDefined();
+    expect(fadeBand?.globalAlpha ?? 1).toBeLessThan(1);
+
+    // Still active just before 1450ms (1440ms).
+    director.update(0.24);
+    expect(director.getActiveEffectCount()).toBe(1);
+
+    // Completes right at VFX_TIMING_MS.bossIntroTotal (1450ms).
+    director.update(0.01);
+    expect(VFX_TIMING_MS.bossIntroTotal).toBe(1450);
+    expect(director.getActiveEffectCount()).toBe(0);
+
+    // Blank label safely falls back to default ceremonial title.
+    director.trigger(
+      makeEvent({
+        id: 'ev_boss_blank',
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: null,
+        label: '   ',
+      }),
+    );
+    director.update(0.5);
+    const recBlank = createRecordingCanvas2D();
+    director.draw(recBlank.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(recBlank, VIEWPORT.width, VIEWPORT.height);
+    expect(recBlank.texts.some((t) => t.text === '镇庭首领')).toBe(true);
+  });
+
+  it('skipBossIntro() cancels boss_intro immediately without disturbing unrelated active effects (and is idempotent)', () => {
+    const director = new BattleVfxDirector();
+    director.trigger(
+      makeEvent({
+        id: 'ev_unrelated_crit',
+        kind: 'crit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 75,
+      }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBack, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    director.trigger(
+      makeEvent({
+        id: 'ev_boss_skip',
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: null,
+        label: '镇庭巨像',
+      }),
+    );
+
+    director.update(0.01);
+    const effectsBefore = director.getActiveEffectCount();
+    const particlesBefore = director.getActiveParticleCount();
+    const hitstopBefore = director.getHitstopRemainingMs();
+    const cameraBefore = director.getCameraOffset();
+    const allyBefore = director.getUnitTransform('ally_1');
+    const foeBefore = director.getUnitTransform('foe_1');
+
+    expect(particlesBefore).toBeGreaterThan(0);
+    expect(hitstopBefore).toBeGreaterThan(0);
+
+    director.skipBossIntro();
+
+    expect(director.getActiveEffectCount()).toBe(effectsBefore - 1);
+    expect(director.getActiveParticleCount()).toBe(particlesBefore);
+    expect(director.getHitstopRemainingMs()).toBe(hitstopBefore);
+    expect(director.getCameraOffset()).toEqual(cameraBefore);
+    expect(director.getUnitTransform('ally_1')).toEqual(allyBefore);
+    expect(director.getUnitTransform('foe_1')).toEqual(foeBefore);
+
+    // Second skipBossIntro() when no boss_intro is active must be a pure no-op.
+    director.skipBossIntro();
+    expect(director.getActiveEffectCount()).toBe(effectsBefore - 1);
+    expect(director.getActiveParticleCount()).toBe(particlesBefore);
+
+    // Subsequent draw omits boss vignette/banner while keeping the crit callout & particles intact.
+    director.update(0.08);
+    const rec = createRecordingCanvas2D();
+    director.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+    expect(rec.texts.some((t) => t.text === '镇庭巨像')).toBe(false);
+    expect(rec.fillRects.some((r) => r.w === VIEWPORT.width && r.h === VIEWPORT.height)).toBe(false);
+    expect(rec.texts.some((t) => t.text.includes('75'))).toBe(true);
+  });
+
+  it('clear() resets all state to zero and leaves the director cleanly reusable', () => {
+    const director = new BattleVfxDirector();
+    director.trigger(makeEvent({ id: 'ev_clr_boss', kind: 'boss_intro', sourceId: null, targetId: null, label: '镇庭首领' }));
+    director.trigger(makeEvent({ id: 'ev_clr_break', kind: 'shield_break', targetId: 'foe_1' }));
+    director.trigger(makeEvent({ id: 'ev_clr_hit', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }));
+
+    expect(director.getActiveEffectCount()).toBeGreaterThan(0);
+    expect(director.getActiveParticleCount()).toBeGreaterThan(0);
+    expect(director.getHitstopRemainingMs()).toBeGreaterThan(0);
+    expect(Math.hypot(director.getCameraOffset().x, director.getCameraOffset().y)).toBeGreaterThan(0);
+
+    director.clear();
+
+    expect(director.getActiveEffectCount()).toBe(0);
+    expect(director.getActiveParticleCount()).toBe(0);
+    expect(director.getHitstopRemainingMs()).toBe(0);
+    expect(director.getCameraOffset()).toEqual({ x: 0, y: 0 });
+    expect(director.getUnitTransform('ally_1')).toEqual(IDENTITY_TRANSFORM);
+    expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+
+    const emptyRec = createRecordingCanvas2D();
+    director.draw(emptyRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(emptyRec, VIEWPORT.width, VIEWPORT.height);
+    expect(emptyRec.ops).toEqual(['save', 'restore']);
+
+    // Reusable after clear().
+    director.trigger(makeEvent({ id: 'ev_after_clear', kind: 'heal', targetId: 'ally_1', value: 22 }));
+    expect(director.getActiveParticleCount()).toBe(9);
+    director.update(0.8);
+    expect(director.getActiveEffectCount()).toBe(0);
+    expect(director.getActiveParticleCount()).toBe(0);
+  });
+});
+
+describe('BattleVfxDirector — Deterministic visual RNG', () => {
+  it('produces byte-for-byte identical recorded Canvas2D draw sequences and camera offsets across two fresh directors (and after clear())', () => {
+    const dirA = new BattleVfxDirector();
+    const dirB = new BattleVfxDirector();
+    const dirCleared = new BattleVfxDirector();
+
+    // Advance dirCleared's internal particleCursor & state heavily, then clear() to verify full deterministic reset.
+    for (let i = 0; i < 6; i++) {
+      dirCleared.trigger(makeEvent({ id: `warmup_${i}`, kind: 'shield_break' }));
+    }
+    dirCleared.update(0.05);
+    dirCleared.clear();
+
+    const timeline: readonly {
+      readonly frame: number;
+      readonly event: BattleEventView;
+      readonly ctx?: VfxTriggerContext;
+    }[] = [
+      {
+        frame: 0,
+        event: makeEvent({ id: 'det_01_boss', kind: 'boss_intro', sourceId: null, targetId: null, label: '第 3 层 · 镇碑首领' }),
+      },
+      {
+        frame: 3,
+        event: makeEvent({ id: 'det_02_hit', kind: 'hit', value: 44, effectiveness: 'advantage' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyBack, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+      },
+      {
+        frame: 7,
+        event: makeEvent({ id: 'det_03_break', kind: 'shield_break', value: null }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+      },
+      {
+        frame: 12,
+        event: makeEvent({ id: 'det_04_weak', kind: 'weakness_add', value: 2 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+      },
+      {
+        frame: 16,
+        event: makeEvent({ id: 'det_05_crit', kind: 'crit', value: 92, effectiveness: 'advantage' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+      },
+      {
+        frame: 22,
+        event: makeEvent({ id: 'det_06_heal', kind: 'heal', targetId: 'ally_1', value: 25 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.allyFront },
+      },
+      {
+        frame: 26,
+        event: makeEvent({ id: 'det_07_swap', kind: 'swap', sourceId: 'ally_1', targetId: 'ally_2', value: 1 }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.allyBack },
+      },
+      {
+        frame: 30,
+        event: makeEvent({ id: 'det_08_bind_try', kind: 'bind_attempt', targetId: 'foe_1', value: 70 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront, bindChancePct: 70 },
+      },
+      {
+        frame: 40,
+        event: makeEvent({ id: 'det_09_bind_ok', kind: 'bind_success', targetId: 'foe_1', value: 70 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront, codexButtonPos: { x: 1060, y: 24 } },
+      },
+      {
+        frame: 45,
+        event: makeEvent({ id: 'det_10_miss', kind: 'miss', targetId: 'ally_2', value: null }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.allyFront },
+      },
+      {
+        frame: 48,
+        event: makeEvent({ id: 'det_11_bind_fail', kind: 'bind_fail_rage', targetId: 'foe_1', value: 30 }),
+        ctx: { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+      },
+    ];
+
+    let totalOpsCompared = 0;
+    for (let frame = 0; frame < 80; frame++) {
+      for (const item of timeline) {
+        if (item.frame === frame) {
+          dirA.trigger(item.event, item.ctx);
+          dirB.trigger(item.event, item.ctx);
+          dirCleared.trigger(item.event, item.ctx);
+        }
+      }
+
+      const recA = createRecordingCanvas2D();
+      const recB = createRecordingCanvas2D();
+      const recCleared = createRecordingCanvas2D();
+      dirA.draw(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+      dirB.draw(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+      dirCleared.draw(recCleared.ctx, VIEWPORT.width, VIEWPORT.height);
+
+      assertFrameInvariants(recA, VIEWPORT.width, VIEWPORT.height);
+      expect(recA.ops).toEqual(recB.ops);
+      expect(recA.ops).toEqual(recCleared.ops);
+      expect(dirA.getCameraOffset()).toEqual(dirB.getCameraOffset());
+      expect(dirA.getCameraOffset()).toEqual(dirCleared.getCameraOffset());
+      expect(dirA.getUnitTransform('ally_1')).toEqual(dirB.getUnitTransform('ally_1'));
+      expect(dirA.getUnitTransform('foe_1')).toEqual(dirB.getUnitTransform('foe_1'));
+      expect(dirA.getActiveEffectCount()).toBe(dirB.getActiveEffectCount());
+      expect(dirA.getActiveParticleCount()).toBe(dirB.getActiveParticleCount());
+      expect(dirA.getHitstopRemainingMs()).toBe(dirB.getHitstopRemainingMs());
+      totalOpsCompared += recA.ops.length;
+
+      dirA.update(0.02);
+      dirB.update(0.02);
+      dirCleared.update(0.02);
+    }
+
+    expect(totalOpsCompared).toBeGreaterThan(2000);
+  });
+
+  it('produces distinct visual sequences for different event.id seeds', () => {
+    const dirA = new BattleVfxDirector();
+    const dirB = new BattleVfxDirector();
+
+    dirA.trigger(makeEvent({ id: 'seed_alpha_001', kind: 'crit', value: 60 }));
+    dirB.trigger(makeEvent({ id: 'seed_beta_999', kind: 'crit', value: 60 }));
+
+    dirA.update(0.09);
+    dirB.update(0.09);
+
+    const recA = createRecordingCanvas2D();
+    const recB = createRecordingCanvas2D();
+    dirA.draw(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dirB.draw(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+
+    expect(recA.ops).not.toEqual(recB.ops);
+    expect(dirA.getCameraOffset()).not.toEqual(dirB.getCameraOffset());
+  });
+});
