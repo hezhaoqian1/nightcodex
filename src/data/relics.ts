@@ -131,7 +131,7 @@ export const RELICS: readonly RelicDef[] = [
       value: 0.85,
     },
     benefitText: '结契成功率额外提高 18%，适合围绕叠虚弱与收服扩编组建契约流',
-    drawbackText: '留手结契削弱杀意，全队造成伤害降低 15%，正面斩杀明显变慢',
+    drawbackText: '留手结契削弱杀意，全队直接伤害降低 15%（引爆结算不受此减成），正面斩杀明显变慢',
     lore: '浸过陈年朱砂的细麻绳，绕腕三匝即可安抚焦躁的兽魂。',
   },
   {
