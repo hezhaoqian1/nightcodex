@@ -1,0 +1,188 @@
+# Nightcodex (`src/sim`) Locked v1 Interface Contract
+
+> Maintained by `mon-core`. This document is the authoritative v1 contract for `mon-content` and `mon-ui`. Any breaking change to exported functions, `Input`, `SimEvent`, or `RunState` fields must be announced in `SYNC.md` before merging.
+
+---
+
+## 1. Public Entry Point, Import Boundary & Path Ownership
+
+### Import Boundary
+External modules (`src/data/**`, `src/scenes/**`, `src/render/**`, `src/ui/**`, `src/audio/**`, `src/main.ts`, and `tools/**`) MUST import **only** from `src/sim/index.ts` (or `src/sim`). Deep imports into `src/sim/rng`, `src/sim/hash`, `src/sim/types`, `src/sim/dungeon`, or `src/sim/battle` are forbidden and enforced by automated tests.
+
+### Path Ownership
+| Owner | Owned Paths | Responsibility |
+| --- | --- | --- |
+| `mon-core` | `src/sim/**` (including `src/sim/dungeon/**`, `src/sim/battle/**`), `tests/**`, root configs, `docs/API.md` | Pure deterministic simulation, RNG, canonical hashing, procedural dungeon, combat/pact rules, integration & CI gates. |
+| `mon-content` | `src/data/**`, `tools/balance/**`, `docs/CODEX.md` | Static `ContentPack` data (兽 species, skills, affixes, relics, floor encounter tables), headless balance simulation scripts, codex design docs. |
+| `mon-ui` | `src/scenes/**`, `src/render/**`, `src/ui/**`, `src/audio/**`, `docs/ART.md` | All Phaser scenes (explore, battle, reward, codex), procedural rendering, HUD/UI, WebAudio synthesis, art direction docs. |
+
+### Single-Simulator Rule (`tools/balance/**`)
+All M1+ batch/Monte Carlo balance harnesses in `tools/balance/**` MUST drive runs exclusively through `createRun` and `step` imported from `src/sim/index.ts`. Never duplicate damage, pact, or dungeon logic in `tools/balance/**`, and never deep-import `src/sim/*`.
+
+---
+
+## 2. Exported Runtime API (`src/sim/index.ts`)
+
+`src/sim/index.ts` exposes **strictly 3 runtime functions** (plus `export type` re-exports of the full v1 type contract):
+
+| Export | Signature | Contract |
+| --- | --- | --- |
+| `createRun` | `(seed: number, loadout: Loadout) => RunState` | Creates a deterministic initial `RunState` at `tick: 0`, `floor: 1`, `phase: 'explore'`, with a generated Floor 1 `DungeonFloor`. Deep-clones external inputs so mutating `loadout` later has no effect. Does NOT store `ContentPack` in `RunState`. |
+| `step` | `(state: RunState, input: Input) => RunState` | Pure discrete state transition advancing `tick` by `+1`. Never mutates `state` or `input`. |
+| `stateHash` | `(state: RunState) => string` | Returns a deterministic 32-char lowercase hex digest (4-lane 32-bit `Math.imul` FNV-1a + Murmur3 `fmix32`, 128-bit, zero `BigInt` allocations). Invariant to key order, `-0/+0`, and JSON round-trip (`undefined` object properties omitted). Rejects `NaN`/`Infinity` (`RangeError`) and `Map`/`Set`/`Date`/`RegExp`/`ArrayBuffer`/TypedArrays/circular refs (`TypeError`). |
+
+### Discrete Logical Step Model
+- The simulation advances **strictly on discrete player inputs** (`Input`). There is **NO** 20 Hz idle `{ type: 'tick' }` action.
+- `RunState.fixedStepMs` (`50`) is preserved as a logical timing reference on state, while Phaser `update(_time, delta)` drives **local presentation animations, tweens, particles, and VFX only** — never calling `step()` or `stateHash()` on idle frames.
+- `step(state, input)` ALWAYS increments `tick` by `1`, including on `'restart'` (monotonic replay clock).
+- Every random decision uses the explicit `xoshiro128**` state stored in `RunState.rngState`. Replaying the same `(seed, loadout, Input[])` — even across `JSON.parse(JSON.stringify(state))` save/load boundaries — produces an identical `stateHash` on every step.
+- **Zero floats & zero display prose in `RunState`**: All percentages and multipliers inside runtime state use integer **basis points (`bp`, where `10000 === 100%`)**. Display names, titles, flavor text, and hints live in `ContentPack` (`src/data/**`) and are resolved by the presentation layer via IDs (`speciesId`, `skillId`, `affixes`, `relic.id`, `bondCondition`).
+
+---
+
+## 3. Locked Domain Enums & Core Formulas
+
+### WuXing (五行) Cycle & Integer Basis-Point Multipliers
+- `Element`: `'metal' | 'wood' | 'water' | 'fire' | 'earth'`
+- `WuXingRelation`: `'advantage' | 'neutral' | 'disadvantage'`
+- Advantage cycle: **`metal > wood > earth > water > fire > metal`** (金克木、木克土、土克水、水克火、火克金).
+- Integer multiplier table:
+  - `'advantage'`: **`13500` bp** (`1.35×`)
+  - `'neutral'`: **`10000` bp** (`1.00×`)
+  - `'disadvantage'`: **`7500` bp** (`0.75×`)
+
+### Four Clans (四族系) & General Enums
+- `Clan`: `'corrode' | 'seal' | 'echo' | 'ember'` (腐蚀 / 叠印 / 回声 / 薪火)
+- `BattleRow`: `'front' | 'back'`
+- `RunPhase`: `'explore' | 'battle' | 'reward' | 'gameover' | 'victory'`
+- `Rarity`: `'common' | 'uncommon' | 'rare' | 'boss'`
+- `Direction`: `'up' | 'down' | 'left' | 'right'`
+- `EncounterTier`: `'common' | 'elite' | 'boss'`
+- `EncounterAiState`: `'idle' | 'chasing'`
+- `TileKind`: `'wall' | 'floor' | 'corridor' | 'stairs_down'`
+- `RoomKind`: `'spawn' | 'normal' | 'shrine' | 'stairs'`
+- `RngState`: `readonly [number, number, number, number]`
+
+### Skills (`SkillDef`)
+- `SkillTrigger`: `'active' | 'on_enter' | 'on_hit' | 'on_turn_end' | 'on_break'`
+- `SkillTarget`: `'enemy_active' | 'enemy_all' | 'self' | 'ally_active' | 'ally_all'`
+- `SkillEffectKind`: `'damage' | 'shield' | 'heal' | 'apply_weakness' | 'apply_status' | 'buff_atk' | 'buff_def' | 'strip_shield' | 'move_row'`
+- `SkillCost`: `{ type: 'none' | 'charge' | 'hp_pct' | 'cooldown' | 'stacks', amount: number, statusId?: string }`
+
+### Bounded `EffectHook` × `AtomicOp` (Affixes & Relics)
+Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect = { hook: EffectHook, op: AtomicOp }` (and optional `DungeonRelicMod`). Untyped string bags or `Record<string, number>` effect maps are forbidden.
+
+- `EffectHook`:
+  `'on_battle_start' | 'on_enter' | 'on_hit' | 'on_damaged' | 'on_break' | 'on_turn_end' | 'on_pact_calc' | 'on_pact_fail' | 'on_pact_success' | 'on_floor_enter'`
+- `AtomicOp` union:
+  - `{ op: 'add_damage_bp', value: number }`
+  - `{ op: 'reduce_damage_taken_bp', value: number }`
+  - `{ op: 'modify_pact_bp', value: number }`
+  - `{ op: 'apply_weakness', stacks: number, target: 'enemy' | 'self' }`
+  - `{ op: 'apply_status', statusId: string, stacks: number, duration: number, target: 'enemy' | 'self' }`
+  - `{ op: 'add_shield', amount: number, target: 'self' | 'ally_active' }`
+  - `{ op: 'heal_hp_bp', value: number, target: 'self' | 'party' }`
+  - `{ op: 'drain_hp_bp', value: number, target: 'self' }`
+  - `{ op: 'gain_charge', amount: number, target: 'self' }`
+  - `{ op: 'modify_hostility', delta: number }`
+- `DungeonRelicMod`:
+  `{ visionRadiusDelta?: number, extraShrines?: number, revealStairsOnEnter?: boolean, floorHostilityDelta?: number }`
+
+### Pact (结契) Transparency Formula (Integer Basis Points)
+`PactFactors` exposes every component of pact odds as integer basis points (`0..10000`, clamped to `500..9500`):
+- `weakness`: current weakness stacks on target
+- `sameClanCount`: count of living party beasts sharing the target's `clan`
+- `hostility`: effective hostility (`floorHostility + target.hostility`)
+- `breakdown`: `{ baseBp, weaknessBp, sameClanBp, hostilityPenaltyBp }`
+  - Default baseline: `baseBp = 2500`, `weaknessBp = weakness * 1000`, `sameClanBp = sameClanCount * 800`, `hostilityPenaltyBp = hostility * 50`
+- `chanceBp`: `clampInt(baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp, 500, 9500)`
+- `bondCondition: PactConditionDef | null` (`'none' | 'shield_broken' | 'min_weakness' | 'clear_adds' | 'advantage_hits' | 'hp_below_pct'`, optional `value`)
+- `conditionMet: boolean`
+
+---
+
+## 4. Runtime State Contract (`RunState`, `Input`, `SimEvent`)
+
+### `Loadout`
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `starterParty` | `readonly StarterCreatureSpec[]` | Yes | `1..3` starting beasts (`{ speciesId, affixes? }`). Each `speciesId` must be non-empty. |
+| `content` | `ContentPack` | No | Optional static definitions used during `createRun` to resolve starter stats/skills/affixes and Floor 1 encounter pool. Never persisted into `RunState`. |
+| `codex` | `CodexSnapshot` | No | Persistent codex (兽谱) carried from hub. Deep-cloned by `createRun`. |
+| `unlockedRelicIds` | `readonly string[]` | No | Meta-unlocked relic IDs eligible for floor generation/rewards. |
+| `maxFloors` | `number` | No | Target run depth (positive integer; defaults to `6`, with boss floors every 3rd floor: F3 & F6). |
+
+### `RunState`
+| Field | Type | Description |
+| --- | --- | --- |
+| `version` | `1` | Schema version for serialization & replay verification. |
+| `seed` | `number` | Normalized uint32 run seed (`(seed \| 0) >>> 0`). |
+| `tick` | `number` | Monotonic discrete step counter (`0` on `createRun`, `+1` per `step`). |
+| `fixedStepMs` | `number` | Logical reference step (`50`). |
+| `rngState` | `RngState` | Explicit `xoshiro128**` PRNG 4-tuple. |
+| `phase` | `RunPhase` | Current phase (`'explore' \| 'battle' \| 'reward' \| 'gameover' \| 'victory'`). |
+| `floor` | `number` | Current dungeon depth (`1..maxFloors`). |
+| `maxFloors` | `number` | Run target depth (default `6`). |
+| `floorHostility` | `number` | Current floor hostility pressure (resets to `0` on descend; increases by `+10` on retreat). |
+| `dungeon` | `DungeonFloor` | Full procedural floor grid (`width`, `height`, `floorIndex`, `isBossFloor`, `stairsUnlocked`, `tiles`, `rooms`, `playerPos`, `stairsPos`, `encounters`, `shrines`, `visionRadius`, `visible`, `explored`). |
+| `party` | `PartyState` | Expedition beasts (`members` up to `maxSize: 3`, `activeIndex`). Starters begin with `charge: 1`. |
+| `relics` | `readonly RelicInstance[]` | Held relics (`{ id, charges, triggeredCount }`). |
+| `codex` | `CodexSnapshot` | Integer codex snapshot (`entries`, `pactedSpeciesCount`, `totalSpeciesCount`, `globalBonusBp`). Preserved across `'restart'`. |
+| `battle` | `BattleState \| null` | Active battle state (`turn`, `encounterId`, `enemies[]`, `enemyIntents[]`, `enemyEnrageStacks`, `enemyShieldBroken`, `pactAttempts`, `maxPactAttempts`, `pactFactors`, `awaitingAction`, `isBoss`) or `null`. |
+| `stats` | `RunStats` | Cumulative run telemetry (`stepsTaken`, `battlesWon`, `pactsAttempted`, `pactsSucceeded`, `encountersAvoided`, `creaturesLost`, `damageDealt`, `damageTaken`, `maxFloorReached`, `deathFloor`, `deathCause`). |
+| `lastEvents` | `readonly SimEvent[]` | Ordered events emitted by the most recent `createRun` or `step` call. |
+
+### `DungeonFloor` & Chasing Beasts
+- Each `EncounterNode` contains `{ id, speciesId, pos, tier, aiState: 'idle' | 'chasing', aggroRadius, resolved }`.
+- On every successful `'move'` (open floor, stairs, or shrine) and `'wait'`, unresolved beasts run `advanceEncounters(floor)`: idle beasts spotting the player within `aggroRadius` switch to `'chasing'`, chase beasts step 1 tile closer deterministically, and any beast reaching the player engages combat (`initiatedBy: 'enemy'`).
+- On boss floors (`floor % 3 === 0`), `stairsUnlocked` starts `false` until the floor boss is resolved; attempting `'descend'` or `'interact'` on locked stairs emits `action_ignored` (`'boss_locks_stairs'`).
+
+### `Input` Discriminated Union
+| `type` | Payload | Behavior |
+| --- | --- | --- |
+| `'move'` | `dir: Direction` | Moves 1 tile in `'explore'`. Blocked wall emits `move_blocked` without advancing encounters or `stepsTaken`. Bumping an unresolved beast enters `'battle'` (`initiatedBy: 'player'`). Stepping on an unclaimed shrine marks it claimed and emits `shrine_claimed`. Open/stairs/shrine moves increment `stepsTaken` and advance encounters. |
+| `'wait'` | — | Passes 1 exploration turn (`stepsTaken + 1`, advances RNG, emits `waited`, advances encounters). |
+| `'interact'` | — | In `'explore'`, descends if standing on `stairsPos` (respecting `stairsUnlocked`), otherwise emits `interacted`. |
+| `'use_skill'` | `skillIndex: number, targetIndex?: number` | Uses active beast's skill in `'battle'`. |
+| `'switch_active'` | `memberIndex: number` | Switches active party beast in `'explore'` or `'battle'` if in bounds, alive, and not already active. |
+| `'attempt_pact'` | `targetIndex?: number` | Attempts a pact (结契) with target enemy in `'battle'`. |
+| `'flee'` | — | Retreats from a non-boss battle (`floorHostility + 10`, `encountersAvoided + 1`, returns to `'explore'`). Boss battles emit `fled` with `succeeded: false` and remain in battle. |
+| `'choose_reward'` | `optionIndex: number` | Selects a reward option in `'reward'`. |
+| `'descend'` | — | Requires standing on `stairsPos` with `stairsUnlocked === true`; advances floor (resetting `floorHostility` and generating the next floor) or transitions to `'victory'` when `floor >= maxFloors`. |
+| `'restart'` | `seed?: number` | Starts a fresh Floor 1 run preserving `codex` and incrementing `tick` monotonically. |
+
+### `SimEvent` Discriminated Union
+`run_started` · `run_restarted` · `phase_changed` · `moved` · `move_blocked` · `encounter_moved` · `encounter_triggered` · `shrine_claimed` · `waited` · `interacted` · `floor_descended` · `boss_appeared` · `attack_resolved` · `shield_broken` · `weakness_applied` · `status_applied` · `active_switched` · `pact_resolved` · `unit_fainted` · `fled` · `reward_chosen` · `action_ignored`.
+
+---
+
+## 5. Content Authoring Contract for `mon-content` (`src/data/**`)
+
+Import types strictly from `../sim/index`:
+```ts
+import type { ContentPack, SpeciesDef, SkillDef, AffixDef, RelicDef, FloorEncounterEntry } from '../sim/index';
+```
+
+- **`SpeciesDef`**: `{ id, name, title, description, element, clan, rarity, preferredRow, baseStats: { maxHp, atk, def, spd }, skillIds, baseHostility, bondCondition?, visualSeed, silhouetteId, accentToken }`.
+- **`SkillDef`**: `{ id, name, description, element, clan?, trigger, target, effect, power, cost, weaknessStacks?, statusId?, statusStacks? }`.
+- **`AffixDef`**: `{ id, name, description, rarity, clanAffinity?, statMod?: { maxHpBp?, atkBp?, defBp?, spdFlat?, pactBonusBp? }, effects?: readonly TriggeredEffect[], downside?: TriggeredEffect }`.
+- **`RelicDef`**: `{ id, name, description, category, rarity, synergyTags, upsideSummary, downsideSummary, effects: readonly TriggeredEffect[], dungeonMod?: DungeonRelicMod, downside?: TriggeredEffect }`.
+- **`FloorEncounterEntry`**: `{ floorMin, floorMax, speciesId, weight, tier: 'common' | 'elite' | 'boss', minPartyLevel? }`.
+
+All content IDs, prose, comments, and assets MUST follow Nightcodex originality guidelines (Oriental fantasy, nightscape, ancient ruins; creatures are 兽, codex is 兽谱).
+
+---
+
+## 6. Presentation Guidelines for `mon-ui` (`src/scenes/**`, `src/render/**`, `src/ui/**`, `src/audio/**`)
+
+1. **Single immutable `RunState` owner**:
+   ```ts
+   import { createRun, step, stateHash, type Input, type RunState } from '../sim/index';
+
+   let state: RunState = createRun(seed, { starterParty: [{ speciesId: 'starter_echo' }], content });
+   ```
+   Never mutate `state` or any nested field. Dispatch discrete player actions via `state = step(state, input)`.
+2. **Queue `state.lastEvents` for presentation**: Push `state.lastEvents` into a visual/audio presentation queue (camera shake, attack lunge, shield break flash, beast chase step tween, hitstop) while `update(_time, delta)` interpolates visual actors smoothly without calling `step()`.
+3. **Bake procedural textures in `create()`**: Pre-generate silhouette sprites, ruin tiles, lantern lightmaps, and sigil icons into Phaser's texture cache once during scene `create()` using `SpeciesDef.visualSeed`, `silhouetteId`, and `accentToken`. Never allocate `Canvas` textures or call `stateHash()` inside `update()`.
+4. **Lazy-resume WebAudio**: Create or resume the `AudioContext` strictly inside the first user gesture (`keydown` / `pointerdown`) to comply with browser autoplay policies.
+5. **Resolve display strings from `ContentPack`**: Map `speciesId`, `skillId`, `affixes`, `relic.id`, and `pactFactors.bondCondition` to localized UI text in the presentation layer — `RunState` intentionally carries zero prose.

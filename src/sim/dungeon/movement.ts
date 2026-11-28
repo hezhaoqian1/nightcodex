@@ -1,0 +1,392 @@
+/**
+ * Pure grid movement, bump-to-engage interaction resolution, and deterministic
+ * 4-directional BFS pathfinding for nocturnal ruin floors.
+ */
+
+import { updateFloorVisibility } from './fov';
+import { isWalkable, tileAt } from './generator';
+import type {
+  AdvanceEncountersResult,
+  Direction,
+  DungeonFloor,
+  EncounterNode,
+  EncounterStepEvent,
+  FindPathOptions,
+  MoveResult,
+  Point,
+} from './types';
+
+function manhattan(a: Point, b: Point): number {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
+const DIRECTION_DELTAS: Readonly<Record<Direction, Point>> = {
+  up: { x: 0, y: -1 },
+  right: { x: 1, y: 0 },
+  down: { x: 0, y: 1 },
+  left: { x: -1, y: 0 },
+};
+
+/** Fixed clockwise BFS neighbor order: up, right, down, left. */
+const BFS_NEIGHBORS: readonly Point[] = [
+  { x: 0, y: -1 },
+  { x: 1, y: 0 },
+  { x: 0, y: 1 },
+  { x: -1, y: 0 },
+];
+
+/**
+ * Purely moves the player one step in `dir`.
+ *
+ * Conventions:
+ * - Out-of-bounds or `'wall'` tile -> `moved: false`, `outcome: 'blocked'`.
+ * - Unresolved encounter on target tile -> **bump-to-engage**: player stays on
+ *   their previous tile (`moved: false`, `outcome: 'encounter'`) so fleeing or
+ *   probing pact conditions leaves the player on a valid open tile. Resolved
+ *   encounters are walked over freely.
+ * - Unclaimed shrine on target tile -> player steps onto the tile (`moved: true`,
+ *   `outcome: 'shrine'`, FOV updated). Shrine remains unclaimed until the outer
+ *   run state commits the player's choice via `markShrineClaimed`.
+ * - `'stairs_down'` on target tile -> player steps onto the tile (`moved: true`,
+ *   `outcome: 'stairs'`, FOV updated).
+ * - Open floor/corridor -> player steps onto the tile (`moved: true`,
+ *   `outcome: 'moved'`, FOV updated).
+ */
+export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
+  const delta = DIRECTION_DELTAS[dir];
+  const targetX = floor.playerPos.x + delta.x;
+  const targetY = floor.playerPos.y + delta.y;
+
+  if (!isWalkable(floor, targetX, targetY)) {
+    return {
+      floor,
+      moved: false,
+      outcome: 'blocked',
+    };
+  }
+
+  const encounter = floor.encounters.find(
+    (e) => !e.resolved && e.pos.x === targetX && e.pos.y === targetY,
+  );
+  if (encounter !== undefined) {
+    return {
+      floor,
+      moved: false,
+      outcome: 'encounter',
+      encounterId: encounter.id,
+    };
+  }
+
+  const movedFloor = updateFloorVisibility({
+    ...floor,
+    playerPos: { x: targetX, y: targetY },
+  });
+
+  const shrine = movedFloor.shrines.find(
+    (s) => !s.claimed && s.pos.x === targetX && s.pos.y === targetY,
+  );
+  if (shrine !== undefined) {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'shrine',
+      shrineId: shrine.id,
+    };
+  }
+
+  if (tileAt(movedFloor, targetX, targetY) === 'stairs_down') {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'stairs',
+    };
+  }
+
+  return {
+    floor: movedFloor,
+    moved: true,
+    outcome: 'moved',
+  };
+}
+
+/**
+ * Pure helper to mark an encounter resolved (e.g. defeated, pacted, or dismissed).
+ * Automatically unlocks stairs once all `'boss'` encounters on the floor are resolved.
+ * Never mutates the input floor.
+ */
+export function markEncounterResolved(
+  floor: DungeonFloor,
+  encounterId: string,
+): DungeonFloor {
+  const idx = floor.encounters.findIndex((e) => e.id === encounterId);
+  if (idx === -1) {
+    return floor;
+  }
+  const existing = floor.encounters[idx];
+  if (existing === undefined || existing.resolved) {
+    return floor;
+  }
+  const encounters = floor.encounters.map((e, i) =>
+    i === idx ? { ...e, resolved: true } : e,
+  );
+  const stairsUnlocked = floor.stairsUnlocked
+    ? true
+    : !encounters.some((e) => e.tier === 'boss' && !e.resolved);
+  return {
+    ...floor,
+    encounters,
+    stairsUnlocked,
+  };
+}
+
+/**
+ * Pure helper to mark a relic shrine claimed.
+ * Never mutates the input floor.
+ */
+export function markShrineClaimed(
+  floor: DungeonFloor,
+  shrineId: string,
+): DungeonFloor {
+  const idx = floor.shrines.findIndex((s) => s.id === shrineId);
+  if (idx === -1) {
+    return floor;
+  }
+  const existing = floor.shrines[idx];
+  if (existing === undefined || existing.claimed) {
+    return floor;
+  }
+  const shrines = floor.shrines.map((s, i) =>
+    i === idx ? { ...s, claimed: true } : s,
+  );
+  return {
+    ...floor,
+    shrines,
+  };
+}
+
+/**
+ * Deterministic 4-directional shortest-path BFS with fixed neighbor order
+ * (`up`, `right`, `down`, `left`).
+ *
+ * Returns the inclusive path `[from, ..., to]` or `null` if either endpoint is
+ * unwalkable/out-of-bounds or no path exists.
+ */
+export function findPath(
+  floor: DungeonFloor,
+  from: Point,
+  to: Point,
+  options?: FindPathOptions,
+): readonly Point[] | null {
+  if (!isWalkable(floor, from.x, from.y) || !isWalkable(floor, to.x, to.y)) {
+    return null;
+  }
+
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  const startIdx = from.y * width + from.x;
+  const goalIdx = to.y * width + to.x;
+
+  let blockedEncounters: Uint8Array | null = null;
+  if (options?.avoidEncounters === true) {
+    const ignoreId = options.ignoreEncounterId;
+    blockedEncounters = new Uint8Array(total);
+    for (const enc of floor.encounters) {
+      if (
+        !enc.resolved &&
+        enc.id !== ignoreId &&
+        enc.pos.x >= 0 &&
+        enc.pos.x < width &&
+        enc.pos.y >= 0 &&
+        enc.pos.y < height
+      ) {
+        const eIdx = enc.pos.y * width + enc.pos.x;
+        blockedEncounters[eIdx] = 1;
+      }
+    }
+    if (goalIdx !== startIdx && blockedEncounters[goalIdx] === 1) {
+      return null;
+    }
+  }
+
+  if (startIdx === goalIdx) {
+    return [{ x: from.x, y: from.y }];
+  }
+
+  const parent = new Int32Array(total);
+  parent.fill(-1);
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
+
+  let head = 0;
+  let tail = 0;
+  visited[startIdx] = 1;
+  queue[tail++] = startIdx;
+
+  let found = false;
+  while (head < tail) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    if (cur === goalIdx) {
+      found = true;
+      break;
+    }
+
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+
+    for (const d of BFS_NEIGHBORS) {
+      const nx = cx + d.x;
+      const ny = cy + d.y;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (visited[nIdx] === 1) {
+        continue;
+      }
+      const tile = floor.tiles[nIdx];
+      if (tile === undefined || tile === 'wall') {
+        continue;
+      }
+      if (blockedEncounters !== null && blockedEncounters[nIdx] === 1) {
+        continue;
+      }
+      visited[nIdx] = 1;
+      parent[nIdx] = cur;
+      queue[tail++] = nIdx;
+    }
+  }
+
+  if (!found) {
+    return null;
+  }
+
+  const reversed: Point[] = [];
+  let cursor = goalIdx;
+  while (cursor !== -1) {
+    reversed.push({
+      x: cursor % width,
+      y: Math.trunc(cursor / width),
+    });
+    if (cursor === startIdx) {
+      break;
+    }
+    cursor = parent[cursor] ?? -1;
+  }
+  reversed.reverse();
+  return reversed;
+}
+
+/**
+ * Deterministically advances all unresolved encounters on `floor` by one turn.
+ *
+ * Behavior (iterating unresolved encounters in array order):
+ * - `'idle'` encounters check if they are visible to the player (`floor.visible`,
+ *   symmetric FOV) and within Manhattan distance `<= enc.aggroRadius`. If spotted,
+ *   they transition to `'chasing'`.
+ * - `'chasing'` encounters engage immediately (`triggeredEncounterId`) when
+ *   Manhattan distance to `floor.playerPos` is 1, stopping further encounter
+ *   advancement for this turn. Otherwise they step 1 tile along the shortest
+ *   4-directional BFS path toward `floor.playerPos`, treating other unresolved
+ *   encounters as impassable so two beasts never occupy the same tile.
+ *
+ * Pure function: never mutates the input floor.
+ */
+export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult {
+  const nextEncounters: EncounterNode[] = floor.encounters.slice();
+  const movedEncounters: EncounterStepEvent[] = [];
+  let changed = false;
+  let triggeredEncounterId: string | undefined;
+
+  for (let i = 0; i < nextEncounters.length; i++) {
+    const enc = nextEncounters[i];
+    if (enc === undefined || enc.resolved) {
+      continue;
+    }
+
+    const dist = manhattan(enc.pos, floor.playerPos);
+    let aiState = enc.aiState;
+
+    if (aiState === 'idle') {
+      const inBounds =
+        enc.pos.x >= 0 &&
+        enc.pos.x < floor.width &&
+        enc.pos.y >= 0 &&
+        enc.pos.y < floor.height;
+      const isVisible =
+        inBounds && floor.visible[enc.pos.y * floor.width + enc.pos.x] === true;
+      if (isVisible && dist <= enc.aggroRadius) {
+        aiState = 'chasing';
+        nextEncounters[i] = { ...enc, aiState };
+        changed = true;
+      }
+    }
+
+    if (aiState === 'chasing') {
+      if (dist <= 1) {
+        triggeredEncounterId = enc.id;
+        break;
+      }
+
+      const workingFloor: DungeonFloor = {
+        ...floor,
+        encounters: nextEncounters,
+      };
+      const path =
+        findPath(workingFloor, enc.pos, floor.playerPos, {
+          avoidEncounters: true,
+          ignoreEncounterId: enc.id,
+        }) ?? findPath(workingFloor, enc.pos, floor.playerPos);
+
+      const nextStep = path !== null && path.length >= 2 ? path[1] : undefined;
+      if (
+        nextStep !== undefined &&
+        (nextStep.x !== floor.playerPos.x || nextStep.y !== floor.playerPos.y)
+      ) {
+        const occupiedByOther = nextEncounters.some(
+          (other) =>
+            !other.resolved &&
+            other.id !== enc.id &&
+            other.pos.x === nextStep.x &&
+            other.pos.y === nextStep.y,
+        );
+        if (!occupiedByOther) {
+          const from: Point = { x: enc.pos.x, y: enc.pos.y };
+          const to: Point = { x: nextStep.x, y: nextStep.y };
+          nextEncounters[i] = {
+            ...enc,
+            aiState: 'chasing',
+            pos: to,
+          };
+          changed = true;
+          movedEncounters.push({
+            encounterId: enc.id,
+            from,
+            to,
+            aiState: 'chasing',
+          });
+        }
+      }
+    }
+  }
+
+  const nextFloor: DungeonFloor = changed
+    ? { ...floor, encounters: nextEncounters }
+    : floor;
+
+  if (triggeredEncounterId !== undefined) {
+    return {
+      floor: nextFloor,
+      movedEncounters,
+      triggeredEncounterId,
+    };
+  }
+
+  return {
+    floor: nextFloor,
+    movedEncounters,
+  };
+}

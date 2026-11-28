@@ -1,0 +1,438 @@
+import type {
+  Direction,
+  DungeonFloor,
+  EncounterAiState,
+  EncounterNode,
+  EncounterTier,
+  Point,
+  Room,
+  RoomKind,
+  ShrineNode,
+  TileKind,
+} from './dungeon';
+import type { RngState } from './rng';
+
+export type {
+  Direction,
+  DungeonFloor,
+  EncounterAiState,
+  EncounterNode,
+  EncounterTier,
+  Point,
+  RngState,
+  Room,
+  RoomKind,
+  ShrineNode,
+  TileKind,
+};
+
+export type Element = 'metal' | 'wood' | 'water' | 'fire' | 'earth';
+
+export type WuXingRelation = 'advantage' | 'neutral' | 'disadvantage';
+
+export type Clan = 'corrode' | 'seal' | 'echo' | 'ember';
+
+export type BattleRow = 'front' | 'back';
+
+export type RunPhase = 'explore' | 'battle' | 'reward' | 'gameover' | 'victory';
+
+export type Rarity = 'common' | 'uncommon' | 'rare' | 'boss';
+
+export type SkillTrigger = 'active' | 'on_enter' | 'on_hit' | 'on_turn_end' | 'on_break';
+
+export type SkillTarget =
+  | 'enemy_active'
+  | 'enemy_all'
+  | 'self'
+  | 'ally_active'
+  | 'ally_all';
+
+export type SkillEffectKind =
+  | 'damage'
+  | 'shield'
+  | 'heal'
+  | 'apply_weakness'
+  | 'apply_status'
+  | 'buff_atk'
+  | 'buff_def'
+  | 'strip_shield'
+  | 'move_row';
+
+export interface SkillCost {
+  readonly type: 'none' | 'charge' | 'hp_pct' | 'cooldown' | 'stacks';
+  readonly amount: number;
+  readonly statusId?: string;
+}
+
+export interface SkillDef {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly element: Element;
+  readonly clan?: Clan;
+  readonly trigger: SkillTrigger;
+  readonly target: SkillTarget;
+  readonly effect: SkillEffectKind;
+  readonly power: number;
+  readonly cost: SkillCost;
+  readonly weaknessStacks?: number;
+  readonly statusId?: string;
+  readonly statusStacks?: number;
+}
+
+export type EffectHook =
+  | 'on_battle_start'
+  | 'on_enter'
+  | 'on_hit'
+  | 'on_damaged'
+  | 'on_break'
+  | 'on_turn_end'
+  | 'on_pact_calc'
+  | 'on_pact_fail'
+  | 'on_pact_success'
+  | 'on_floor_enter';
+
+export type AtomicOp =
+  | { readonly op: 'add_damage_bp'; readonly value: number }
+  | { readonly op: 'reduce_damage_taken_bp'; readonly value: number }
+  | { readonly op: 'modify_pact_bp'; readonly value: number }
+  | { readonly op: 'apply_weakness'; readonly stacks: number; readonly target: 'enemy' | 'self' }
+  | {
+      readonly op: 'apply_status';
+      readonly statusId: string;
+      readonly stacks: number;
+      readonly duration: number;
+      readonly target: 'enemy' | 'self';
+    }
+  | { readonly op: 'add_shield'; readonly amount: number; readonly target: 'self' | 'ally_active' }
+  | { readonly op: 'heal_hp_bp'; readonly value: number; readonly target: 'self' | 'party' }
+  | { readonly op: 'drain_hp_bp'; readonly value: number; readonly target: 'self' }
+  | { readonly op: 'gain_charge'; readonly amount: number; readonly target: 'self' }
+  | { readonly op: 'modify_hostility'; readonly delta: number };
+
+export interface TriggeredEffect {
+  readonly hook: EffectHook;
+  readonly op: AtomicOp;
+}
+
+export interface DungeonRelicMod {
+  readonly visionRadiusDelta?: number;
+  readonly extraShrines?: number;
+  readonly revealStairsOnEnter?: boolean;
+  readonly floorHostilityDelta?: number;
+}
+
+export interface PactConditionDef {
+  readonly kind:
+    | 'none'
+    | 'shield_broken'
+    | 'min_weakness'
+    | 'clear_adds'
+    | 'advantage_hits'
+    | 'hp_below_pct';
+  readonly value?: number;
+}
+
+export interface CreatureBaseStats {
+  readonly maxHp: number;
+  readonly atk: number;
+  readonly def: number;
+  readonly spd: number;
+}
+
+export interface SpeciesDef {
+  readonly id: string;
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+  readonly element: Element;
+  readonly clan: Clan;
+  readonly rarity: Rarity;
+  readonly preferredRow: BattleRow;
+  readonly baseStats: CreatureBaseStats;
+  readonly skillIds: readonly string[];
+  readonly baseHostility: number;
+  readonly bondCondition?: PactConditionDef;
+  readonly visualSeed: number;
+  readonly silhouetteId: string;
+  readonly accentToken: string;
+}
+
+export interface AffixStatMod {
+  readonly maxHpBp?: number;
+  readonly atkBp?: number;
+  readonly defBp?: number;
+  readonly spdFlat?: number;
+  readonly pactBonusBp?: number;
+}
+
+export interface AffixDef {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly rarity: Rarity;
+  readonly clanAffinity?: Clan;
+  readonly statMod?: AffixStatMod;
+  readonly effects?: readonly TriggeredEffect[];
+  readonly downside?: TriggeredEffect;
+}
+
+export type RelicCategory = 'combat' | 'dungeon' | 'pact';
+
+export interface RelicDef {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly category: RelicCategory;
+  readonly rarity: Rarity;
+  readonly synergyTags: readonly string[];
+  readonly upsideSummary: string;
+  readonly downsideSummary: string;
+  readonly effects: readonly TriggeredEffect[];
+  readonly dungeonMod?: DungeonRelicMod;
+  readonly downside?: TriggeredEffect;
+}
+
+export interface FloorEncounterEntry {
+  readonly floorMin: number;
+  readonly floorMax: number;
+  readonly speciesId: string;
+  readonly weight: number;
+  readonly tier: EncounterTier;
+  readonly minPartyLevel?: number;
+}
+
+export interface ContentPack {
+  readonly version: number;
+  readonly species: readonly SpeciesDef[];
+  readonly skills: readonly SkillDef[];
+  readonly affixes: readonly AffixDef[];
+  readonly relics: readonly RelicDef[];
+  readonly encounters: readonly FloorEncounterEntry[];
+}
+
+export interface StatusEffectState {
+  readonly id: string;
+  readonly stacks: number;
+  readonly duration: number;
+}
+
+export interface CreatureInstance {
+  readonly uid: string;
+  readonly speciesId: string;
+  readonly element: Element;
+  readonly clan: Clan;
+  readonly row: BattleRow;
+  readonly level: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly shield: number;
+  readonly atk: number;
+  readonly def: number;
+  readonly spd: number;
+  readonly charge: number;
+  readonly weakness: number;
+  readonly hostility: number;
+  readonly skillIds: readonly string[];
+  readonly affixes: readonly string[];
+  readonly statuses: readonly StatusEffectState[];
+}
+
+export interface PartyState {
+  readonly members: readonly CreatureInstance[];
+  readonly activeIndex: number;
+  readonly maxSize: 3;
+}
+
+export interface PactBreakdown {
+  readonly baseBp: number;
+  readonly weaknessBp: number;
+  readonly sameClanBp: number;
+  readonly hostilityPenaltyBp: number;
+}
+
+export interface PactFactors {
+  readonly weakness: number;
+  readonly sameClanCount: number;
+  readonly hostility: number;
+  readonly chanceBp: number;
+  readonly breakdown: PactBreakdown;
+  readonly bondCondition: PactConditionDef | null;
+  readonly conditionMet: boolean;
+}
+
+export interface EnemyIntent {
+  readonly actorUid: string;
+  readonly skillId: string;
+  readonly targetSide: 'player' | 'enemy';
+  readonly targetRow: BattleRow | 'all';
+  readonly estimatedDamage: number;
+}
+
+export interface BattleState {
+  readonly turn: number;
+  readonly encounterId: string;
+  readonly enemies: readonly CreatureInstance[];
+  readonly enemyIntents: readonly EnemyIntent[];
+  readonly enemyEnrageStacks: number;
+  readonly enemyShieldBroken: boolean;
+  readonly pactAttempts: number;
+  readonly maxPactAttempts: number;
+  readonly pactFactors: PactFactors;
+  readonly awaitingAction: 'player' | 'enemy' | 'resolved';
+  readonly isBoss: boolean;
+}
+
+export interface RelicInstance {
+  readonly id: string;
+  readonly charges: number;
+  readonly triggeredCount: number;
+}
+
+export interface CodexEntry {
+  readonly speciesId: string;
+  readonly seenCount: number;
+  readonly pactedCount: number;
+  readonly discoveredAffixes: readonly string[];
+}
+
+export interface CodexSnapshot {
+  readonly entries: Readonly<Record<string, CodexEntry>>;
+  readonly pactedSpeciesCount: number;
+  readonly totalSpeciesCount: number;
+  readonly globalBonusBp: number;
+}
+
+export interface RunStats {
+  readonly stepsTaken: number;
+  readonly battlesWon: number;
+  readonly pactsAttempted: number;
+  readonly pactsSucceeded: number;
+  readonly encountersAvoided: number;
+  readonly creaturesLost: number;
+  readonly damageDealt: number;
+  readonly damageTaken: number;
+  readonly maxFloorReached: number;
+  readonly deathFloor: number | null;
+  readonly deathCause: string | null;
+}
+
+export interface StarterCreatureSpec {
+  readonly speciesId: string;
+  readonly affixes?: readonly string[];
+}
+
+export interface Loadout {
+  readonly starterParty: readonly StarterCreatureSpec[];
+  readonly content?: ContentPack;
+  readonly codex?: CodexSnapshot;
+  readonly unlockedRelicIds?: readonly string[];
+  readonly maxFloors?: number;
+}
+
+export type Input =
+  | { readonly type: 'move'; readonly dir: Direction }
+  | { readonly type: 'wait' }
+  | { readonly type: 'interact' }
+  | { readonly type: 'use_skill'; readonly skillIndex: number; readonly targetIndex?: number }
+  | { readonly type: 'switch_active'; readonly memberIndex: number }
+  | { readonly type: 'attempt_pact'; readonly targetIndex?: number }
+  | { readonly type: 'flee' }
+  | { readonly type: 'choose_reward'; readonly optionIndex: number }
+  | { readonly type: 'descend' }
+  | { readonly type: 'restart'; readonly seed?: number };
+
+export type SimEvent =
+  | {
+      readonly type: 'run_started';
+      readonly seed: number;
+      readonly starterSpeciesIds: readonly string[];
+    }
+  | { readonly type: 'run_restarted'; readonly seed: number }
+  | { readonly type: 'phase_changed'; readonly from: RunPhase; readonly to: RunPhase }
+  | {
+      readonly type: 'moved';
+      readonly dir: Direction;
+      readonly from: Point;
+      readonly to: Point;
+      readonly floor: number;
+    }
+  | { readonly type: 'move_blocked'; readonly dir: Direction; readonly pos: Point }
+  | {
+      readonly type: 'encounter_moved';
+      readonly encounterId: string;
+      readonly from: Point;
+      readonly to: Point;
+      readonly aiState: EncounterAiState;
+    }
+  | {
+      readonly type: 'encounter_triggered';
+      readonly encounterId: string;
+      readonly speciesId: string;
+      readonly tier: EncounterTier;
+      readonly initiatedBy: 'player' | 'enemy';
+    }
+  | { readonly type: 'shrine_claimed'; readonly shrineId: string; readonly pos: Point }
+  | { readonly type: 'waited'; readonly tick: number }
+  | { readonly type: 'interacted'; readonly floor: number; readonly pos: Point }
+  | { readonly type: 'floor_descended'; readonly floor: number; readonly isBossFloor: boolean }
+  | {
+      readonly type: 'boss_appeared';
+      readonly encounterId: string;
+      readonly speciesId: string;
+      readonly floor: number;
+    }
+  | {
+      readonly type: 'attack_resolved';
+      readonly actorUid: string;
+      readonly targetUid: string;
+      readonly skillId: string;
+      readonly damage: number;
+      readonly relation: WuXingRelation;
+      readonly isCrit: boolean;
+      readonly blockedByShield: number;
+    }
+  | { readonly type: 'shield_broken'; readonly targetUid: string }
+  | {
+      readonly type: 'weakness_applied';
+      readonly targetUid: string;
+      readonly stacks: number;
+      readonly totalWeakness: number;
+    }
+  | {
+      readonly type: 'status_applied';
+      readonly targetUid: string;
+      readonly statusId: string;
+      readonly stacks: number;
+    }
+  | { readonly type: 'active_switched'; readonly fromIndex: number; readonly toIndex: number }
+  | {
+      readonly type: 'pact_resolved';
+      readonly speciesId: string;
+      readonly succeeded: boolean;
+      readonly chanceBp: number;
+      readonly enraged: boolean;
+    }
+  | { readonly type: 'unit_fainted'; readonly uid: string; readonly side: 'player' | 'enemy' }
+  | { readonly type: 'fled'; readonly succeeded: boolean; readonly hostilityDelta: number }
+  | { readonly type: 'reward_chosen'; readonly optionIndex: number }
+  | { readonly type: 'action_ignored'; readonly inputType: Input['type']; readonly reason: string };
+
+export interface RunState {
+  readonly version: 1;
+  readonly seed: number;
+  readonly tick: number;
+  readonly fixedStepMs: number;
+  readonly rngState: RngState;
+  readonly phase: RunPhase;
+  readonly floor: number;
+  readonly maxFloors: number;
+  readonly floorHostility: number;
+  readonly dungeon: DungeonFloor;
+  readonly party: PartyState;
+  readonly relics: readonly RelicInstance[];
+  readonly codex: CodexSnapshot;
+  readonly battle: BattleState | null;
+  readonly stats: RunStats;
+  readonly lastEvents: readonly SimEvent[];
+}

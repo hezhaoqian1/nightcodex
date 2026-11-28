@@ -1,0 +1,109 @@
+/**
+ * Core data types for procedural nocturnal ruin dungeon floors.
+ * All floor state is strictly JSON-serializable (no Map/Set/class instances)
+ * so deterministic hashing and save serialization work without custom codecs.
+ */
+
+export interface DungeonRng {
+  nextFloat(): number;
+  nextInt(min: number, maxInclusive: number): number;
+}
+
+export type TileKind = 'wall' | 'floor' | 'corridor' | 'stairs_down';
+
+export type Direction = 'up' | 'down' | 'left' | 'right';
+
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+export type RoomKind = 'spawn' | 'normal' | 'shrine' | 'stairs';
+
+export interface Room {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly center: Point;
+  readonly kind: RoomKind;
+}
+
+export type EncounterTier = 'common' | 'elite' | 'boss';
+
+export type EncounterAiState = 'idle' | 'chasing';
+
+export interface EncounterNode {
+  readonly id: string;
+  readonly speciesId: string;
+  readonly pos: Point;
+  readonly tier: EncounterTier;
+  readonly aiState: EncounterAiState;
+  readonly aggroRadius: number;
+  readonly resolved: boolean;
+}
+
+export interface ShrineNode {
+  readonly id: string;
+  readonly pos: Point;
+  readonly claimed: boolean;
+}
+
+export interface DungeonFloor {
+  readonly width: number;
+  readonly height: number;
+  readonly floorIndex: number;
+  readonly isBossFloor: boolean;
+  readonly stairsUnlocked: boolean;
+  readonly tiles: readonly TileKind[];
+  readonly rooms: readonly Room[];
+  readonly playerPos: Point;
+  readonly stairsPos: Point;
+  readonly encounters: readonly EncounterNode[];
+  readonly shrines: readonly ShrineNode[];
+  readonly visionRadius: number;
+  readonly visible: readonly boolean[];
+  readonly explored: readonly boolean[];
+}
+
+export interface DungeonConfig {
+  readonly width?: number;
+  readonly height?: number;
+  readonly floorIndex?: number;
+  readonly visionRadius?: number;
+  readonly targetRooms?: number;
+  readonly isBossFloor?: boolean;
+  readonly speciesPool?: readonly string[];
+  readonly bossSpeciesId?: string;
+}
+
+export type MoveOutcome = 'moved' | 'blocked' | 'encounter' | 'shrine' | 'stairs';
+
+export interface MoveResult {
+  readonly floor: DungeonFloor;
+  readonly moved: boolean;
+  readonly outcome: MoveOutcome;
+  readonly encounterId?: string;
+  readonly shrineId?: string;
+}
+
+export interface EncounterStepEvent {
+  readonly encounterId: string;
+  readonly from: Point;
+  readonly to: Point;
+  readonly aiState: EncounterAiState;
+}
+
+export interface AdvanceEncountersResult {
+  readonly floor: DungeonFloor;
+  readonly movedEncounters: readonly EncounterStepEvent[];
+  readonly triggeredEncounterId?: string;
+}
+
+export interface FindPathOptions {
+  /** When true, intermediate unresolved encounters are treated as impassable. */
+  readonly avoidEncounters?: boolean;
+  /** Optional encounter ID to ignore when avoidEncounters is true (e.g. the moving beast itself). */
+  readonly ignoreEncounterId?: string;
+}
