@@ -415,12 +415,13 @@ describe('sim/index (createRun, step, stateHash)', () => {
     expect(starter?.speciesId).toBe('echo_owl');
     expect(starter?.element).toBe('water');
     expect(starter?.clan).toBe('echo');
-    expect(starter?.row).toBe('back');
+    expect(starter?.row).toBe('front');
     expect(starter?.maxHp).toBe(44); // 40 * 1.1
     expect(starter?.hp).toBe(44);
     expect(starter?.atk).toBe(15); // 12 * 1.25
     expect(starter?.spd).toBe(13); // 11 + 2
     expect(starter?.charge).toBe(1);
+    expect(starter?.maxCharge).toBe(4);
     expect(starter?.skillIds).toEqual(['echo_pulse', 'mist_veil']);
     expect(starter?.affixes).toEqual(['affix_keen']);
 
@@ -433,6 +434,7 @@ describe('sim/index (createRun, step, stateHash)', () => {
     expect(run.codex.globalBonusBp).toBe(Math.floor((2 * 1000) / 48));
     expect(run.codex.entries['echo_owl']?.discoveredAffixes).toEqual(['affix_keen']);
     expect(run.stats.encountersAvoided).toBe(0);
+    expect(run.stats.newlyPactedSpeciesIds).toEqual([]);
     expect(run.stats.deathFloor).toBeNull();
     expect(run.stats.deathCause).toBeNull();
     expect(run.lastEvents).toEqual([
@@ -931,6 +933,8 @@ describe('sim/index (createRun, step, stateHash)', () => {
 
     const switched = step(multiPartyState, { type: 'switch_active', memberIndex: 1 });
     expect(switched.party.activeIndex).toBe(1);
+    expect(switched.party.members[0]?.row).toBe('back');
+    expect(switched.party.members[1]?.row).toBe('front');
     expect(switched.lastEvents).toEqual([
       { type: 'active_switched', fromIndex: 0, toIndex: 1 },
     ]);

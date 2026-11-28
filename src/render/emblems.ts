@@ -1,0 +1,958 @@
+/**
+ * Procedural 1-bit-legible Canvas2D emblems, clan seals, WuXing (五行) marks,
+ * dungeon room markers, and combat status glyphs for Nightcodex (夜谱).
+ *
+ * Design principles:
+ * - Pure Canvas2D drawing only — zero game logic, zero external assets.
+ * - Every glyph is unmistakably distinct by shape alone at 16px, 24px, 32px, and 64px,
+ *   including strict 1-bit monochrome mode (`monochrome: true`).
+ * - Top-left origin (+X right, +Y down); all emblems are centered at (cx, cy) and
+ *   contained within [cx - size / 2, cx + size / 2] x [cy - size / 2, cy + size / 2].
+ */
+
+import type { RelicCategory } from '../sim/index';
+import type { RoomMarker } from './coords';
+import {
+  CLAN_COLORS,
+  ELEMENT_COLORS,
+  PALETTE,
+  withAlpha,
+  type ClanId,
+  type ElementId,
+} from './palette';
+
+export interface EmblemOptions {
+  readonly color?: string;
+  readonly monochrome?: boolean;
+  readonly lineWidth?: number;
+}
+
+export type StatusGlyphKind = 'shield' | 'weakness' | 'hostility' | 'charge' | 'ally' | 'foe';
+
+interface DrawMetrics {
+  readonly r: number;
+  readonly lw: number;
+  readonly primary: string;
+  readonly monochrome: boolean;
+}
+
+const ROOM_MARKER_COLORS: Readonly<Record<Exclude<RoomMarker, 'none'>, string>> = {
+  entrance: PALETTE.textPrimary,
+  encounter: PALETTE.foeOchre,
+  relic: PALETTE.jadeBright,
+  sanctuary: PALETTE.allyTeal,
+  exit: PALETTE.amberBright,
+  boss: PALETTE.dangerCoral,
+};
+
+const STATUS_GLYPH_COLORS: Readonly<Record<StatusGlyphKind, string>> = {
+  shield: PALETTE.allyTeal,
+  weakness: PALETTE.weaknessViolet,
+  hostility: PALETTE.foeOchre,
+  charge: PALETTE.amberBright,
+  ally: PALETTE.allyTeal,
+  foe: PALETTE.foeOchre,
+};
+
+function assertNever(_value: never): void {
+  void _value;
+}
+
+function isDrawable(cx: number, cy: number, size: number): boolean {
+  return (
+    Number.isFinite(cx) &&
+    Number.isFinite(cy) &&
+    Number.isFinite(size) &&
+    size > 0
+  );
+}
+
+function resolvePrimaryColor(defaultColor: string, options?: EmblemOptions): string {
+  if (options?.monochrome) {
+    return options.color ?? PALETTE.textPrimary;
+  }
+  return options?.color ?? defaultColor;
+}
+
+function resolveLineWidth(size: number, options?: EmblemOptions): number {
+  if (
+    options?.lineWidth !== undefined &&
+    Number.isFinite(options.lineWidth) &&
+    options.lineWidth > 0
+  ) {
+    return options.lineWidth;
+  }
+  return Math.max(1.5, size * 0.095);
+}
+
+function withEmblemContext(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  defaultColor: string,
+  options: EmblemOptions | undefined,
+  draw: (metrics: DrawMetrics) => void,
+): void {
+  if (!isDrawable(cx, cy, size)) {
+    return;
+  }
+
+  const monochrome = options?.monochrome === true;
+  const primary = resolvePrimaryColor(defaultColor, options);
+  const lw = resolveLineWidth(size, options);
+  const r = size * 0.42;
+
+  ctx.save();
+  try {
+    ctx.translate(cx, cy);
+    ctx.strokeStyle = primary;
+    ctx.fillStyle = primary;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'miter';
+    ctx.miterLimit = 2.6;
+    if (typeof ctx.setLineDash === 'function') {
+      ctx.setLineDash([]);
+    }
+    draw({ r, lw, primary, monochrome });
+  } finally {
+    ctx.restore();
+  }
+}
+
+function traceDiamond(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  halfW: number,
+  halfH: number,
+): void {
+  ctx.moveTo(cx, cy - halfH);
+  ctx.lineTo(cx + halfW, cy);
+  ctx.lineTo(cx, cy + halfH);
+  ctx.lineTo(cx - halfW, cy);
+  ctx.closePath();
+}
+
+/**
+ * Draw a clan seal emblem (蚀渊 / 刻印 / 幽鸣 / 残薪) centered at (cx, cy).
+ */
+export function drawClanEmblem(
+  ctx: CanvasRenderingContext2D,
+  clan: ClanId,
+  cx: number,
+  cy: number,
+  size: number,
+  options?: EmblemOptions,
+): void {
+  const defaultColor = CLAN_COLORS[clan] ?? PALETTE.textPrimary;
+
+  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+    switch (clan) {
+      case 'corrode': {
+        // Split opposing crescent arcs with a wide erosion cleft on the right
+        // and 2 offset erosion beads floating outside the breach.
+        const ox = -0.16 * r;
+        const arcR = 0.78 * r;
+        ctx.lineCap = 'butt';
+        ctx.lineWidth = lw * 1.12;
+
+        // Upper opposing crescent arc (left split at ~198 deg, right cleft at ~-40 deg)
+        ctx.beginPath();
+        ctx.arc(ox, 0, arcR, Math.PI * 1.10, -Math.PI * 0.22, false);
+        ctx.stroke();
+
+        // Lower opposing crescent arc (right cleft at ~+40 deg, left split at ~162 deg)
+        ctx.beginPath();
+        ctx.arc(ox, 0, arcR, Math.PI * 0.22, Math.PI * 0.90, false);
+        ctx.stroke();
+
+        // Two offset floating erosion beads outside the right cleft
+        const beadLargeR = Math.max(1.25, 0.21 * r);
+        const beadSmallR = Math.max(1.05, 0.15 * r);
+
+        ctx.beginPath();
+        ctx.arc(ox + 0.94 * r, -0.26 * r, beadLargeR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(ox + 0.72 * r, 0.30 * r, beadSmallR, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'seal': {
+        // Outer mitered square seal frame + inner concentric square stamp +
+        // two vertical hanging jade tablet marks flanking left and right.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+        const isSmall = r < 7.8;
+
+        const outerHalf = (isSmall ? 0.48 : 0.56) * r;
+        ctx.strokeRect(-outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
+
+        // Inner concentric square stamp
+        const innerHalf = (isSmall ? 0.19 : 0.22) * r;
+        ctx.fillRect(-innerHalf, -innerHalf, innerHalf * 2, innerHalf * 2);
+
+        // Left & right vertical tablet marks (crisp straight bars at <= 18px to avoid blur)
+        const tabX = (isSmall ? 0.96 : 0.94) * r;
+        const tabHalfH = 0.52 * r;
+        ctx.lineWidth = Math.max(1.2, lw * 0.85);
+
+        if (isSmall) {
+          for (const dir of [-1, 1] as const) {
+            ctx.beginPath();
+            ctx.moveTo(dir * tabX, -tabHalfH);
+            ctx.lineTo(dir * tabX, tabHalfH);
+            ctx.stroke();
+          }
+        } else {
+          const notchOut = 1.04 * r;
+          const notchY = 0.18 * r;
+          for (const dir of [-1, 1] as const) {
+            ctx.beginPath();
+            ctx.moveTo(dir * tabX, -tabHalfH);
+            ctx.lineTo(dir * tabX, -notchY);
+            ctx.lineTo(dir * notchOut, 0);
+            ctx.lineTo(dir * tabX, notchY);
+            ctx.lineTo(dir * tabX, tabHalfH);
+            ctx.stroke();
+          }
+        }
+        break;
+      }
+
+      case 'echo': {
+        // Twin offset crescent resonance rings cradling a small centered diamond core
+        // + 2 symmetrical horizontal chime ticks at top and bottom.
+        ctx.lineCap = 'round';
+        const ringR = 0.86 * r;
+        const offsetX = 0.14 * r;
+
+        // Left crescent resonance arc (center offset right)
+        ctx.beginPath();
+        ctx.arc(offsetX, 0, ringR, Math.PI * 0.74, Math.PI * 1.26, false);
+        ctx.stroke();
+
+        // Right crescent resonance arc (center offset left)
+        ctx.beginPath();
+        ctx.arc(-offsetX, 0, ringR, -Math.PI * 0.26, Math.PI * 0.26, false);
+        ctx.stroke();
+
+        // Centered solid diamond core
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0, 0.27 * r, 0.34 * r);
+        ctx.fill();
+
+        // Two symmetrical top & bottom chime ticks
+        const tickW = 0.28 * r;
+        const tickY = 0.86 * r;
+        ctx.beginPath();
+        ctx.moveTo(-tickW, -tickY);
+        ctx.lineTo(tickW, -tickY);
+        ctx.moveTo(-tickW, tickY);
+        ctx.lineTo(tickW, tickY);
+        ctx.stroke();
+        break;
+      }
+
+      case 'ember': {
+        // Crisp three-pointed upward triangular brazier/flame crown over a horizontal
+        // ember bar + 1 floating diamond spark above.
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+        const isSmall = r < 7.8;
+
+        // Floating diamond spark above center peak (scaled up at <= 18px for crisp 1-bit weight)
+        ctx.beginPath();
+        traceDiamond(
+          ctx,
+          0,
+          (isSmall ? -0.86 : -0.82) * r,
+          (isSmall ? 0.23 : 0.17) * r,
+          (isSmall ? 0.27 : 0.22) * r,
+        );
+        ctx.fill();
+
+        // Three-pointed upward triangular brazier/flame crown
+        const sideW = (isSmall ? 0.86 : 0.76) * r;
+        const tipX = (isSmall ? 0.78 : 0.68) * r;
+        const centerPeakY = (isSmall ? -0.46 : -0.40) * r;
+        const sidePeakY = (isSmall ? -0.28 : -0.22) * r;
+        const baseY = (isSmall ? 0.48 : 0.44) * r;
+        ctx.beginPath();
+        ctx.moveTo(-sideW, baseY);
+        ctx.lineTo(-tipX, sidePeakY);
+        ctx.lineTo(-0.28 * r, 0.08 * r);
+        ctx.lineTo(0, centerPeakY);
+        ctx.lineTo(0.28 * r, 0.08 * r);
+        ctx.lineTo(tipX, sidePeakY);
+        ctx.lineTo(sideW, baseY);
+        ctx.closePath();
+        ctx.fill();
+
+        // Horizontal ember base bar
+        const barY = 0.82 * r;
+        ctx.lineWidth = Math.max(1.5, lw * 1.1);
+        ctx.beginPath();
+        ctx.moveTo(-0.88 * r, barY);
+        ctx.lineTo(0.88 * r, barY);
+        ctx.stroke();
+        break;
+      }
+
+      default:
+        assertNever(clan);
+    }
+  });
+}
+
+/**
+ * Draw a WuXing (五行: 金/木/水/火/土) element emblem centered at (cx, cy).
+ */
+export function drawElementEmblem(
+  ctx: CanvasRenderingContext2D,
+  element: ElementId,
+  cx: number,
+  cy: number,
+  size: number,
+  options?: EmblemOptions,
+): void {
+  const defaultColor = ELEMENT_COLORS[element] ?? PALETTE.textPrimary;
+
+  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+    switch (element) {
+      case 'metal': {
+        // Sharp faceted vertical blade-diamond with crisp cross-guard notch.
+        // Vertical tips clamped to +/-0.86r with +/-0.46r shoulders so symmetric
+        // miter joins stay strictly inside [-size/2, +size/2] without beveling.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        ctx.beginPath();
+        ctx.moveTo(0, -0.86 * r);
+        ctx.lineTo(0.46 * r, -0.04 * r);
+        ctx.lineTo(0, 0.86 * r);
+        ctx.lineTo(-0.46 * r, -0.04 * r);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Crisp horizontal cross-guard notch across the lower blade
+        const guardY = 0.34 * r;
+        ctx.beginPath();
+        ctx.moveTo(-0.74 * r, guardY);
+        ctx.lineTo(0.74 * r, guardY);
+        ctx.stroke();
+        break;
+      }
+
+      case 'wood': {
+        // Central vertical bamboo/sprout spine with two symmetrical upward angled leaf-chevrons.
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'miter';
+
+        // Vertical spine
+        ctx.beginPath();
+        ctx.moveTo(0, -0.92 * r);
+        ctx.lineTo(0, 0.92 * r);
+        ctx.stroke();
+
+        // Upper symmetrical upward leaf-chevron
+        ctx.beginPath();
+        ctx.moveTo(-0.60 * r, -0.56 * r);
+        ctx.lineTo(0, -0.08 * r);
+        ctx.lineTo(0.60 * r, -0.56 * r);
+        ctx.stroke();
+
+        // Lower symmetrical upward leaf-chevron
+        ctx.beginPath();
+        ctx.moveTo(-0.82 * r, 0.04 * r);
+        ctx.lineTo(0, 0.56 * r);
+        ctx.lineTo(0.82 * r, 0.04 * r);
+        ctx.stroke();
+        break;
+      }
+
+      case 'water': {
+        // Graceful tear/drop core above wavy crest arc(s).
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const isSmall = r < 7.8;
+
+        // Solid teardrop core at top
+        const dropBottomY = (isSmall ? -0.08 : -0.14) * r;
+        ctx.beginPath();
+        ctx.moveTo(0, -0.96 * r);
+        ctx.bezierCurveTo(
+          0.38 * r,
+          -0.54 * r,
+          0.42 * r,
+          dropBottomY - 0.04 * r,
+          0,
+          dropBottomY,
+        );
+        ctx.bezierCurveTo(
+          -0.42 * r,
+          dropBottomY - 0.04 * r,
+          -0.38 * r,
+          -0.54 * r,
+          0,
+          -0.96 * r,
+        );
+        ctx.closePath();
+        ctx.fill();
+
+        if (isSmall) {
+          // Single bold double-crest wave at <= 18px so bottom pixels never crowd or blur
+          ctx.beginPath();
+          ctx.moveTo(-0.90 * r, 0.56 * r);
+          ctx.quadraticCurveTo(-0.45 * r, 0.24 * r, 0, 0.54 * r);
+          ctx.quadraticCurveTo(0.45 * r, 0.84 * r, 0.90 * r, 0.48 * r);
+          ctx.stroke();
+        } else {
+          // Upper wavy crest arc
+          ctx.beginPath();
+          ctx.moveTo(-0.88 * r, 0.36 * r);
+          ctx.quadraticCurveTo(-0.44 * r, 0.10 * r, 0, 0.34 * r);
+          ctx.quadraticCurveTo(0.44 * r, 0.58 * r, 0.88 * r, 0.30 * r);
+          ctx.stroke();
+
+          // Lower stacked wavy crest arc (kept inside bounds)
+          ctx.beginPath();
+          ctx.moveTo(-0.72 * r, 0.78 * r);
+          ctx.quadraticCurveTo(-0.36 * r, 0.54 * r, 0, 0.76 * r);
+          ctx.quadraticCurveTo(0.36 * r, 0.94 * r, 0.72 * r, 0.72 * r);
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case 'fire': {
+        // Layered double-tongue lantern flame (outer pointed silhouette +
+        // genuinely transparent inner hollow cutout flame via evenodd fill).
+        ctx.beginPath();
+
+        // Outer double-tongue lantern flame contour
+        ctx.moveTo(0.06 * r, -0.96 * r);
+        ctx.bezierCurveTo(
+          0.42 * r,
+          -0.56 * r,
+          0.84 * r,
+          -0.16 * r,
+          0.76 * r,
+          0.34 * r,
+        );
+        ctx.bezierCurveTo(
+          0.68 * r,
+          0.78 * r,
+          0.34 * r,
+          0.96 * r,
+          0,
+          0.96 * r,
+        );
+        ctx.bezierCurveTo(
+          -0.44 * r,
+          0.96 * r,
+          -0.82 * r,
+          0.68 * r,
+          -0.82 * r,
+          0.22 * r,
+        );
+        ctx.bezierCurveTo(
+          -0.82 * r,
+          -0.06 * r,
+          -0.74 * r,
+          -0.28 * r,
+          -0.56 * r,
+          -0.50 * r,
+        );
+        ctx.bezierCurveTo(
+          -0.48 * r,
+          -0.28 * r,
+          -0.36 * r,
+          -0.16 * r,
+          -0.24 * r,
+          -0.20 * r,
+        );
+        ctx.bezierCurveTo(
+          -0.14 * r,
+          -0.50 * r,
+          -0.08 * r,
+          -0.76 * r,
+          0.06 * r,
+          -0.96 * r,
+        );
+        ctx.closePath();
+
+        // Inner hollow cutout flame contour
+        ctx.moveTo(0.04 * r, -0.14 * r);
+        ctx.bezierCurveTo(
+          0.32 * r,
+          0.12 * r,
+          0.38 * r,
+          0.42 * r,
+          0.24 * r,
+          0.56 * r,
+        );
+        ctx.bezierCurveTo(
+          0.14 * r,
+          0.66 * r,
+          -0.12 * r,
+          0.66 * r,
+          -0.24 * r,
+          0.56 * r,
+        );
+        ctx.bezierCurveTo(
+          -0.38 * r,
+          0.42 * r,
+          -0.28 * r,
+          0.12 * r,
+          0.04 * r,
+          -0.14 * r,
+        );
+        ctx.closePath();
+
+        ctx.fill('evenodd');
+        break;
+      }
+
+      case 'earth': {
+        // Stepped trapezoidal ritual altar: wide base slab, middle stone block, flat capstone.
+        // Tier 1: wide base slab
+        ctx.beginPath();
+        ctx.moveTo(-0.84 * r, 0.44 * r);
+        ctx.lineTo(0.84 * r, 0.44 * r);
+        ctx.lineTo(0.96 * r, 0.86 * r);
+        ctx.lineTo(-0.96 * r, 0.86 * r);
+        ctx.closePath();
+        ctx.fill();
+
+        // Tier 2: middle stone block
+        ctx.beginPath();
+        ctx.moveTo(-0.56 * r, -0.20 * r);
+        ctx.lineTo(0.56 * r, -0.20 * r);
+        ctx.lineTo(0.68 * r, 0.22 * r);
+        ctx.lineTo(-0.68 * r, 0.22 * r);
+        ctx.closePath();
+        ctx.fill();
+
+        // Tier 3: flat capstone
+        const capH = Math.max(lw, 0.36 * r);
+        const capBottomY = -0.42 * r;
+        const capTopY = Math.max(-0.88 * r, capBottomY - capH);
+        ctx.beginPath();
+        ctx.moveTo(-0.36 * r, capTopY);
+        ctx.lineTo(0.36 * r, capTopY);
+        ctx.lineTo(0.42 * r, capBottomY);
+        ctx.lineTo(-0.42 * r, capBottomY);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+
+      default:
+        assertNever(element);
+    }
+  });
+}
+
+/**
+ * Draw a colorblind-safe dungeon room marker centered at (cx, cy).
+ * Passing `marker = 'none'` is an explicit no-op.
+ */
+export function drawRoomMarker(
+  ctx: CanvasRenderingContext2D,
+  marker: RoomMarker,
+  cx: number,
+  cy: number,
+  size: number,
+  options?: EmblemOptions,
+): void {
+  if (marker === 'none') {
+    return;
+  }
+
+  const defaultColor = ROOM_MARKER_COLORS[marker] ?? PALETTE.textPrimary;
+
+  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw, primary, monochrome }) => {
+    switch (marker) {
+      case 'entrance': {
+        // Square-lintel Eastern stone gate (distinct from curved exit stair arch even at 12px).
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        const topY = -0.66 * r;
+        const lintelY = -0.34 * r;
+        const pillarX = 0.56 * r;
+        const baseY = 0.82 * r;
+
+        // Top overhanging stone beam & lower tie-beam
+        ctx.beginPath();
+        ctx.moveTo(-0.90 * r, topY);
+        ctx.lineTo(0.90 * r, topY);
+        ctx.moveTo(-0.68 * r, lintelY);
+        ctx.lineTo(0.68 * r, lintelY);
+        // Twin vertical stone pillars
+        ctx.moveTo(-pillarX, topY);
+        ctx.lineTo(-pillarX, baseY);
+        ctx.moveTo(pillarX, topY);
+        ctx.lineTo(pillarX, baseY);
+        ctx.stroke();
+        break;
+      }
+
+      case 'encounter': {
+        // Sharp notched downward chevron cradling crossed blades.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        // Sharp downward outer chevron
+        ctx.beginPath();
+        ctx.moveTo(-0.86 * r, -0.16 * r);
+        ctx.lineTo(0, 0.88 * r);
+        ctx.lineTo(0.86 * r, -0.16 * r);
+        ctx.stroke();
+
+        // Crossed upper blades forming a notched combat silhouette
+        ctx.lineWidth = Math.max(1.3, lw * 0.9);
+        ctx.beginPath();
+        ctx.moveTo(-0.58 * r, -0.78 * r);
+        ctx.lineTo(0.32 * r, 0.14 * r);
+        ctx.moveTo(0.58 * r, -0.78 * r);
+        ctx.lineTo(-0.32 * r, 0.14 * r);
+        ctx.stroke();
+        break;
+      }
+
+      case 'relic': {
+        // Hollow rotated diamond with glowing inner dot.
+        ctx.lineJoin = 'miter';
+
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0, 0.90 * r, 0.90 * r);
+        ctx.stroke();
+
+        const dotR = Math.max(1.4, 0.21 * r);
+        if (!monochrome) {
+          ctx.fillStyle = withAlpha(primary, 0.28);
+          ctx.beginPath();
+          ctx.arc(0, 0, dotR * 1.85, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        ctx.beginPath();
+        ctx.arc(0, 0, dotR, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'sanctuary': {
+        // Calm 4-point lantern star inside an unbroken circle.
+        ctx.beginPath();
+        ctx.arc(0, 0, 0.90 * r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const outerStar = 0.58 * r;
+        const innerStar = 0.17 * r;
+        ctx.beginPath();
+        ctx.moveTo(0, -outerStar);
+        ctx.lineTo(innerStar, -innerStar);
+        ctx.lineTo(outerStar, 0);
+        ctx.lineTo(innerStar, innerStar);
+        ctx.lineTo(0, outerStar);
+        ctx.lineTo(-innerStar, innerStar);
+        ctx.lineTo(-outerStar, 0);
+        ctx.lineTo(-innerStar, -innerStar);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+
+      case 'exit': {
+        // Stepped descending stair glyph framed by an arch.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        const archR = 0.84 * r;
+        const springY = -0.06 * r;
+        ctx.beginPath();
+        ctx.moveTo(-archR, 0.84 * r);
+        ctx.lineTo(-archR, springY);
+        ctx.arc(0, springY, archR, Math.PI, 0, false);
+        ctx.lineTo(archR, 0.84 * r);
+        ctx.stroke();
+
+        // 3-step descending staircase inside the arch
+        ctx.lineWidth = Math.max(1.3, lw * 0.86);
+        ctx.beginPath();
+        ctx.moveTo(-0.48 * r, -0.10 * r);
+        ctx.lineTo(-0.14 * r, -0.10 * r);
+        ctx.lineTo(-0.14 * r, 0.28 * r);
+        ctx.lineTo(0.20 * r, 0.28 * r);
+        ctx.lineTo(0.20 * r, 0.66 * r);
+        ctx.lineTo(0.50 * r, 0.66 * r);
+        ctx.stroke();
+        break;
+      }
+
+      case 'boss': {
+        // Horned hexagonal ritual seal with inner eye/diamond core.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        // Hexagonal ritual frame centered slightly low to give horns vertical headroom
+        ctx.beginPath();
+        ctx.moveTo(-0.44 * r, -0.50 * r);
+        ctx.lineTo(0.44 * r, -0.50 * r);
+        ctx.lineTo(0.82 * r, 0.14 * r);
+        ctx.lineTo(0.44 * r, 0.78 * r);
+        ctx.lineTo(-0.44 * r, 0.78 * r);
+        ctx.lineTo(-0.82 * r, 0.14 * r);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Symmetrical ritual horns rising from the upper hexagonal corners
+        ctx.beginPath();
+        ctx.moveTo(-0.44 * r, -0.50 * r);
+        ctx.lineTo(-0.76 * r, -0.94 * r);
+        ctx.moveTo(0.44 * r, -0.50 * r);
+        ctx.lineTo(0.76 * r, -0.94 * r);
+        ctx.stroke();
+
+        // Inner eye/diamond core (amberPrimary by default, strictly 1-bit in monochrome)
+        const coreColor =
+          monochrome || options?.color !== undefined ? primary : PALETTE.amberPrimary;
+        ctx.fillStyle = coreColor;
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0.14 * r, 0.36 * r, 0.26 * r);
+        ctx.fill();
+        break;
+      }
+
+      default:
+        assertNever(marker);
+    }
+  });
+}
+
+/**
+ * Draw a combat / HUD status glyph (shield, weakness, hostility, charge, ally, foe)
+ * centered at (cx, cy).
+ */
+export function drawStatusGlyph(
+  ctx: CanvasRenderingContext2D,
+  kind: StatusGlyphKind,
+  cx: number,
+  cy: number,
+  size: number,
+  options?: EmblemOptions,
+): void {
+  const defaultColor = STATUS_GLYPH_COLORS[kind] ?? PALETTE.textPrimary;
+
+  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+    switch (kind) {
+      case 'shield': {
+        // Hexagonal jade ward buckler with vertical central rib.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        ctx.beginPath();
+        ctx.moveTo(0, -0.94 * r);
+        ctx.lineTo(0.76 * r, -0.46 * r);
+        ctx.lineTo(0.70 * r, 0.34 * r);
+        ctx.lineTo(0, 0.94 * r);
+        ctx.lineTo(-0.70 * r, 0.34 * r);
+        ctx.lineTo(-0.76 * r, -0.46 * r);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Central ward ridge
+        ctx.lineWidth = Math.max(1.3, lw * 0.88);
+        ctx.beginPath();
+        ctx.moveTo(0, -0.42 * r);
+        ctx.lineTo(0, 0.44 * r);
+        ctx.stroke();
+        break;
+      }
+
+      case 'weakness': {
+        // Fractured hollow circle with downward crack chevron.
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+
+        const ringR = 0.86 * r;
+        // Left fractured arc
+        ctx.beginPath();
+        ctx.arc(0, 0, ringR, Math.PI * 0.70, Math.PI * 1.36, false);
+        ctx.stroke();
+
+        // Right fractured arc
+        ctx.beginPath();
+        ctx.arc(0, 0, ringR, -Math.PI * 0.36, Math.PI * 0.30, false);
+        ctx.stroke();
+
+        // Downward crack chevron in the center
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-0.40 * r, -0.14 * r);
+        ctx.lineTo(0, 0.46 * r);
+        ctx.lineTo(0.40 * r, -0.14 * r);
+        ctx.stroke();
+        break;
+      }
+
+      case 'hostility': {
+        // Sharp upward dual-fang / spiked crest.
+        ctx.beginPath();
+        ctx.moveTo(-0.56 * r, -0.94 * r);
+        ctx.lineTo(-0.16 * r, 0.08 * r);
+        ctx.lineTo(0, -0.24 * r);
+        ctx.lineTo(0.16 * r, 0.08 * r);
+        ctx.lineTo(0.56 * r, -0.94 * r);
+        ctx.lineTo(0.84 * r, 0.30 * r);
+        ctx.lineTo(0.36 * r, 0.82 * r);
+        ctx.lineTo(0, 0.48 * r);
+        ctx.lineTo(-0.36 * r, 0.82 * r);
+        ctx.lineTo(-0.84 * r, 0.30 * r);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+
+      case 'charge': {
+        // Geometric vertical lantern bolt / stacked twin diamonds.
+        ctx.beginPath();
+        traceDiamond(ctx, 0, -0.52 * r, 0.48 * r, 0.44 * r);
+        traceDiamond(ctx, 0, 0.52 * r, 0.48 * r, 0.44 * r);
+        ctx.fill();
+        break;
+      }
+
+      case 'ally': {
+        // Upward solid jade chevron inside a complete ring.
+        ctx.beginPath();
+        ctx.arc(0, 0, 0.90 * r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, -0.52 * r);
+        ctx.lineTo(0.52 * r, 0.24 * r);
+        ctx.lineTo(0.34 * r, 0.44 * r);
+        ctx.lineTo(0, 0.02 * r);
+        ctx.lineTo(-0.34 * r, 0.44 * r);
+        ctx.lineTo(-0.52 * r, 0.24 * r);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+
+      case 'foe': {
+        // Downward hollow notched triangle.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        ctx.beginPath();
+        ctx.moveTo(-0.86 * r, -0.66 * r);
+        ctx.lineTo(-0.28 * r, -0.66 * r);
+        ctx.lineTo(0, -0.24 * r);
+        ctx.lineTo(0.28 * r, -0.66 * r);
+        ctx.lineTo(0.86 * r, -0.66 * r);
+        ctx.lineTo(0, 0.88 * r);
+        ctx.closePath();
+        ctx.stroke();
+        break;
+      }
+
+      default:
+        assertNever(kind);
+    }
+  });
+}
+
+const RELIC_CATEGORY_COLORS: Readonly<Record<RelicCategory, string>> = {
+  combat: PALETTE.amberPrimary,
+  dungeon: PALETTE.elWater,
+  pact: PALETTE.weaknessViolet,
+};
+
+/**
+ * Draw a compact 1-bit-legible geometric emblem for a relic category
+ * (`combat` blade-diamond, `dungeon` carved lantern, `pact` concentric seal ring).
+ */
+export function drawRelicCategoryEmblem(
+  ctx: CanvasRenderingContext2D,
+  category: RelicCategory,
+  cx: number,
+  cy: number,
+  size: number,
+  options?: EmblemOptions,
+): void {
+  const defaultColor = RELIC_CATEGORY_COLORS[category] ?? PALETTE.textPrimary;
+
+  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+    switch (category) {
+      case 'combat': {
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+        ctx.beginPath();
+        ctx.moveTo(-0.74 * r, -0.74 * r);
+        ctx.lineTo(0.74 * r, 0.74 * r);
+        ctx.moveTo(0.74 * r, -0.74 * r);
+        ctx.lineTo(-0.74 * r, 0.74 * r);
+        ctx.stroke();
+
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0, 0.36 * r, 0.36 * r);
+        ctx.fill();
+        break;
+      }
+
+      case 'dungeon': {
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+        // Stone lantern eaves + rectangular lantern body + base plinth
+        ctx.beginPath();
+        ctx.moveTo(-0.82 * r, -0.44 * r);
+        ctx.lineTo(0, -0.88 * r);
+        ctx.lineTo(0.82 * r, -0.44 * r);
+        ctx.closePath();
+        ctx.stroke();
+
+        ctx.strokeRect(-0.46 * r, -0.40 * r, 0.92 * r, 0.88 * r);
+
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0.04 * r, 0.22 * r, 0.24 * r);
+        ctx.fill();
+
+        ctx.lineWidth = Math.max(1.3, lw);
+        ctx.beginPath();
+        ctx.moveTo(-0.72 * r, 0.80 * r);
+        ctx.lineTo(0.72 * r, 0.80 * r);
+        ctx.stroke();
+        break;
+      }
+
+      case 'pact': {
+        ctx.beginPath();
+        ctx.arc(0, 0, 0.86 * r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.lineWidth = Math.max(1.2, lw * 0.82);
+        ctx.beginPath();
+        ctx.arc(0, 0, 0.44 * r, -Math.PI * 0.85, Math.PI * 0.65, false);
+        ctx.stroke();
+
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0, 0.18 * r, 0.18 * r);
+        ctx.fill();
+        break;
+      }
+
+      default:
+        assertNever(category);
+    }
+  });
+}

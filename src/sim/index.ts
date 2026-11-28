@@ -1,4 +1,13 @@
 import {
+  DEFAULT_MAX_CHARGE,
+  createEnemyCreature,
+  createInitialBattleState,
+  handleBattleSwitch,
+  handleUseSkill,
+  resolveFallbackSpeciesProfile,
+  syncPartyRows,
+} from './battle';
+import {
   advanceEncounters,
   generateDungeonFloor,
   markShrineClaimed,
@@ -12,18 +21,12 @@ import { stateHash as computeStateHash } from './hash';
 import { createRngCursor, createRngState, nextUint32, normalizeSeed } from './rng';
 import type {
   AffixDef,
-  BattleState,
-  Clan,
   CodexEntry,
   CodexSnapshot,
   ContentPack,
   CreatureInstance,
-  Element,
-  EnemyIntent,
   Input,
   Loadout,
-  PactConditionDef,
-  PactFactors,
   PartyState,
   RngState,
   RunState,
@@ -36,11 +39,7 @@ import type {
 const FIXED_STEP_MS = 50;
 const DEFAULT_MAX_FLOORS = 6;
 const DEFAULT_TOTAL_SPECIES = 48;
-const DEFAULT_MAX_PACT_ATTEMPTS = 3;
 const FLEE_HOSTILITY_DELTA = 10;
-
-const ELEMENTS: readonly Element[] = ['metal', 'wood', 'water', 'fire', 'earth'];
-const CLANS: readonly Clan[] = ['corrode', 'seal', 'echo', 'ember'];
 
 export type {
   AffixDef,
@@ -96,26 +95,8 @@ export type {
   WuXingRelation,
 } from './types';
 
-function clampInt(value: number, min: number, max: number): number {
-  if (value < min) {
-    return min;
-  }
-  if (value > max) {
-    return max;
-  }
-  return Math.floor(value);
-}
-
 function applyBp(base: number, bp: number): number {
   return Math.max(1, Math.floor((base * (10000 + bp)) / 10000));
-}
-
-function hashSpeciesId(speciesId: string): number {
-  let acc = 0;
-  for (let i = 0; i < speciesId.length; i += 1) {
-    acc = (Math.imul(acc, 31) + speciesId.charCodeAt(i)) >>> 0;
-  }
-  return acc;
 }
 
 function createInitialStats(): RunStats {
@@ -124,6 +105,7 @@ function createInitialStats(): RunStats {
     battlesWon: 0,
     pactsAttempted: 0,
     pactsSucceeded: 0,
+    newlyPactedSpeciesIds: [],
     encountersAvoided: 0,
     creaturesLost: 0,
     damageDealt: 0,
@@ -148,9 +130,17 @@ function sanitizeAffixes(affixes: readonly string[] | undefined): readonly strin
   return result;
 }
 
+function resolveStartingShield(speciesDef: SpeciesDef | undefined): number {
+  if (speciesDef?.startingShield !== undefined && Number.isFinite(speciesDef.startingShield)) {
+    return Math.max(0, Math.floor(speciesDef.startingShield));
+  }
+  return 0;
+}
+
 function createStarterCreature(
   spec: StarterCreatureSpec,
   uidSeed: number,
+  partyIndex: number,
   content?: ContentPack,
 ): CreatureInstance {
   const speciesId = spec.speciesId.trim();
@@ -186,20 +176,24 @@ function createStarterCreature(
   const def = Math.max(0, Math.floor((baseDef * (10000 + defBp)) / 10000));
   const spd = Math.max(1, Math.floor(baseSpd + spdFlat));
 
+  const fallbackProfile =
+    speciesDef === undefined ? resolveFallbackSpeciesProfile(speciesId) : undefined;
+
   return {
     uid: `beast_${suffix}`,
     speciesId,
-    element: speciesDef?.element ?? 'water',
-    clan: speciesDef?.clan ?? 'echo',
-    row: speciesDef?.preferredRow ?? 'front',
+    element: speciesDef?.element ?? fallbackProfile?.element ?? 'water',
+    clan: speciesDef?.clan ?? fallbackProfile?.clan ?? 'echo',
+    row: partyIndex === 0 ? 'front' : 'back',
     level: 1,
     hp: maxHp,
     maxHp,
-    shield: 0,
+    shield: resolveStartingShield(speciesDef),
     atk,
     def,
     spd,
     charge: 1,
+    maxCharge: DEFAULT_MAX_CHARGE,
     weakness: 0,
     hostility: speciesDef !== undefined ? Math.max(0, Math.floor(speciesDef.baseHostility)) : 0,
     skillIds: speciesDef !== undefined ? [...speciesDef.skillIds] : [],
@@ -208,22 +202,29 @@ function createStarterCreature(
   };
 }
 
-function resetCreatureForRestart(member: CreatureInstance, uidSeed: number): CreatureInstance {
+function resetCreatureForRestart(
+  member: CreatureInstance,
+  uidSeed: number,
+  partyIndex: number,
+  content?: ContentPack,
+): CreatureInstance {
   const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
+  const speciesDef = content?.species.find((s) => s.id === member.speciesId);
   return {
     uid: `beast_${suffix}`,
     speciesId: member.speciesId,
     element: member.element,
     clan: member.clan,
-    row: member.row,
+    row: partyIndex === 0 ? 'front' : 'back',
     level: 1,
     hp: member.maxHp,
     maxHp: member.maxHp,
-    shield: 0,
+    shield: resolveStartingShield(speciesDef),
     atk: member.atk,
     def: member.def,
     spd: member.spd,
     charge: 1,
+    maxCharge: DEFAULT_MAX_CHARGE,
     weakness: 0,
     hostility: member.hostility,
     skillIds: [...member.skillIds],
@@ -234,7 +235,7 @@ function resetCreatureForRestart(member: CreatureInstance, uidSeed: number): Cre
 
 function createInitialParty(members: readonly CreatureInstance[]): PartyState {
   return {
-    members,
+    members: syncPartyRows(members, 0),
     activeIndex: 0,
     maxSize: 3,
   };
@@ -417,106 +418,6 @@ function buildDungeonConfig(floorIndex: number, content?: ContentPack): DungeonC
   };
 }
 
-function createEnemyCreature(
-  encounter: EncounterNode,
-  floor: number,
-  uidSeed: number,
-): CreatureInstance {
-  const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
-  const speciesHash = hashSpeciesId(encounter.speciesId);
-  const element = ELEMENTS[speciesHash % ELEMENTS.length] ?? 'fire';
-  const clan = CLANS[(speciesHash >>> 3) % CLANS.length] ?? 'ember';
-
-  let maxHp: number;
-  let atk: number;
-  let def: number;
-  let spd: number;
-  let shield: number;
-  let hostility: number;
-
-  if (encounter.tier === 'boss') {
-    maxHp = 72 + floor * 12;
-    atk = 13 + floor * 3;
-    def = 8 + floor * 2;
-    spd = 9 + floor;
-    shield = 20;
-    hostility = 50;
-  } else if (encounter.tier === 'elite') {
-    maxHp = 44 + floor * 8;
-    atk = 10 + floor * 2;
-    def = 6 + floor;
-    spd = 8 + floor;
-    shield = 10;
-    hostility = 35;
-  } else {
-    maxHp = 28 + floor * 6;
-    atk = 7 + floor * 2;
-    def = 4 + floor;
-    spd = 7 + floor;
-    shield = 0;
-    hostility = 20;
-  }
-
-  return {
-    uid: `enemy_${suffix}`,
-    speciesId: encounter.speciesId,
-    element,
-    clan,
-    row: 'front',
-    level: floor,
-    hp: maxHp,
-    maxHp,
-    shield,
-    atk,
-    def,
-    spd,
-    charge: 1,
-    weakness: 0,
-    hostility,
-    skillIds: ['basic_strike'],
-    affixes: [],
-    statuses: [],
-  };
-}
-
-function computeInitialPactFactors(
-  enemy: CreatureInstance,
-  party: PartyState,
-  floorHostility: number,
-  isBoss: boolean,
-): PactFactors {
-  let sameClanCount = 0;
-  for (const member of party.members) {
-    if (member.hp > 0 && member.clan === enemy.clan) {
-      sameClanCount += 1;
-    }
-  }
-
-  const weakness = enemy.weakness;
-  const hostility = Math.max(0, floorHostility + enemy.hostility);
-  const baseBp = 2500;
-  const weaknessBp = weakness * 1000;
-  const sameClanBp = sameClanCount * 800;
-  const hostilityPenaltyBp = hostility * 50;
-  const chanceBp = clampInt(baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp, 500, 9500);
-  const bondCondition: PactConditionDef | null = isBoss ? { kind: 'shield_broken' } : null;
-
-  return {
-    weakness,
-    sameClanCount,
-    hostility,
-    chanceBp,
-    breakdown: {
-      baseBp,
-      weaknessBp,
-      sameClanBp,
-      hostilityPenaltyBp,
-    },
-    bondCondition,
-    conditionMet: !isBoss,
-  };
-}
-
 function mapEncounterMoves(moves: readonly EncounterStepEvent[]): SimEvent[] {
   const events: SimEvent[] = [];
   for (const move of moves) {
@@ -540,34 +441,18 @@ function enterBattle(
   encounter: EncounterNode,
   initiatedBy: 'player' | 'enemy',
   priorEvents: readonly SimEvent[],
+  content?: ContentPack,
 ): RunState {
   const uidDraw = nextUint32(rngState);
   const isBoss = encounter.tier === 'boss';
-  const enemy = createEnemyCreature(encounter, state.floor, uidDraw.value);
-  const enemyIntents: readonly EnemyIntent[] = [
-    {
-      actorUid: enemy.uid,
-      skillId: enemy.skillIds[0] ?? 'basic_strike',
-      targetSide: 'player',
-      targetRow: 'front',
-      estimatedDamage: enemy.atk,
-    },
-  ];
-  const pactFactors = computeInitialPactFactors(enemy, state.party, state.floorHostility, isBoss);
-
-  const battle: BattleState = {
-    turn: 1,
-    encounterId: encounter.id,
-    enemies: [enemy],
-    enemyIntents,
-    enemyEnrageStacks: 0,
-    enemyShieldBroken: false,
-    pactAttempts: 0,
-    maxPactAttempts: DEFAULT_MAX_PACT_ATTEMPTS,
-    pactFactors,
-    awaitingAction: 'player',
-    isBoss,
-  };
+  const enemy = createEnemyCreature(encounter, state.floor, uidDraw.value, content);
+  const battle = createInitialBattleState(
+    encounter,
+    enemy,
+    state.party,
+    state.floorHostility,
+    content,
+  );
 
   const events: SimEvent[] = [
     ...priorEvents,
@@ -616,6 +501,7 @@ function advanceEncountersAndMaybeEngage(
   nextTick: number,
   nextStepsTaken: number,
   baseEvents: readonly SimEvent[],
+  content?: ContentPack,
 ): RunState {
   const encounterStep = advanceEncounters(dungeon);
   const events: SimEvent[] = [
@@ -637,6 +523,7 @@ function advanceEncountersAndMaybeEngage(
         triggered,
         'enemy',
         events,
+        content,
       );
     }
   }
@@ -675,7 +562,12 @@ function isStandingOnStairs(dungeon: DungeonFloor): boolean {
   );
 }
 
-function handleDescend(state: RunState, nextTick: number, input: Input): RunState {
+function handleDescend(
+  state: RunState,
+  nextTick: number,
+  input: Input,
+  content?: ContentPack,
+): RunState {
   if (!isStandingOnStairs(state.dungeon)) {
     return withIgnored(state, nextTick, input, 'not_on_stairs');
   }
@@ -693,7 +585,7 @@ function handleDescend(state: RunState, nextTick: number, input: Input): RunStat
 
   const nextFloor = state.floor + 1;
   const cursor = createRngCursor(state.rngState);
-  const nextDungeon = generateDungeonFloor(cursor, buildDungeonConfig(nextFloor));
+  const nextDungeon = generateDungeonFloor(cursor, buildDungeonConfig(nextFloor, content));
 
   return {
     ...state,
@@ -739,8 +631,11 @@ export function createRun(seed: number, loadout: Loadout): RunState {
 
   const cursor = createRngCursor(createRngState(normalizedSeed));
   const members: CreatureInstance[] = [];
-  for (const spec of loadout.starterParty) {
-    members.push(createStarterCreature(spec, cursor.nextUint32(), loadout.content));
+  for (let i = 0; i < loadout.starterParty.length; i += 1) {
+    const spec = loadout.starterParty[i];
+    if (spec !== undefined) {
+      members.push(createStarterCreature(spec, cursor.nextUint32(), i, loadout.content));
+    }
   }
 
   const dungeon = generateDungeonFloor(cursor, buildDungeonConfig(1, loadout.content));
@@ -772,7 +667,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   };
 }
 
-export function step(state: RunState, input: Input): RunState {
+export function step(state: RunState, input: Input, content?: ContentPack): RunState {
   const nextTick = state.tick + 1;
 
   switch (input.type) {
@@ -808,6 +703,7 @@ export function step(state: RunState, input: Input): RunState {
           encounter,
           'player',
           [],
+          content,
         );
       }
 
@@ -839,6 +735,7 @@ export function step(state: RunState, input: Input): RunState {
           nextTick,
           state.stats.stepsTaken + 1,
           events,
+          content,
         );
       }
 
@@ -856,6 +753,7 @@ export function step(state: RunState, input: Input): RunState {
         nextTick,
         state.stats.stepsTaken + 1,
         [movedEvent],
+        content,
       );
     }
 
@@ -871,6 +769,7 @@ export function step(state: RunState, input: Input): RunState {
         nextTick,
         state.stats.stepsTaken + 1,
         [{ type: 'waited', tick: nextTick }],
+        content,
       );
     }
 
@@ -879,7 +778,7 @@ export function step(state: RunState, input: Input): RunState {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
       }
       if (isStandingOnStairs(state.dungeon)) {
-        return handleDescend(state, nextTick, input);
+        return handleDescend(state, nextTick, input, content);
       }
       return {
         ...state,
@@ -898,7 +797,7 @@ export function step(state: RunState, input: Input): RunState {
       if (state.phase !== 'explore') {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
       }
-      return handleDescend(state, nextTick, input);
+      return handleDescend(state, nextTick, input, content);
     }
 
     case 'switch_active': {
@@ -917,14 +816,22 @@ export function step(state: RunState, input: Input): RunState {
         return withIgnored(state, nextTick, input, 'member_fainted');
       }
       const fromIndex = state.party.activeIndex;
+      const switchedParty: PartyState = {
+        ...state.party,
+        activeIndex: idx,
+        members: syncPartyRows(state.party.members, idx),
+      };
+      const switchEvent: SimEvent = { type: 'active_switched', fromIndex, toIndex: idx };
+
+      if (state.phase === 'battle' && state.battle !== null) {
+        return handleBattleSwitch(state, switchedParty, nextTick, switchEvent, content);
+      }
+
       return {
         ...state,
         tick: nextTick,
-        party: {
-          ...state.party,
-          activeIndex: idx,
-        },
-        lastEvents: [{ type: 'active_switched', fromIndex, toIndex: idx }],
+        party: switchedParty,
+        lastEvents: [switchEvent],
       };
     }
 
@@ -956,12 +863,15 @@ export function step(state: RunState, input: Input): RunState {
       };
     }
 
-    case 'use_skill':
+    case 'use_skill': {
+      return handleUseSkill(state, input, nextTick, content);
+    }
+
     case 'attempt_pact': {
       if (state.phase !== 'battle' || state.battle === null) {
         return withIgnored(state, nextTick, input, 'not_in_battle_phase');
       }
-      return withIgnored(state, nextTick, input, 'battle_module_pending');
+      return withIgnored(state, nextTick, input, 'pact_module_pending');
     }
 
     case 'choose_reward': {
@@ -981,10 +891,12 @@ export function step(state: RunState, input: Input): RunState {
       const sourceMembers = state.party.members.slice(0, 3);
       const members: CreatureInstance[] =
         sourceMembers.length > 0
-          ? sourceMembers.map((member) => resetCreatureForRestart(member, cursor.nextUint32()))
-          : [createStarterCreature({ speciesId: 'starter_echo' }, cursor.nextUint32())];
+          ? sourceMembers.map((member, index) =>
+              resetCreatureForRestart(member, cursor.nextUint32(), index, content),
+            )
+          : [createStarterCreature({ speciesId: 'starter_echo' }, cursor.nextUint32(), 0, content)];
 
-      const dungeon = generateDungeonFloor(cursor, buildDungeonConfig(1));
+      const dungeon = generateDungeonFloor(cursor, buildDungeonConfig(1, content));
 
       return {
         version: 1,
@@ -999,7 +911,7 @@ export function step(state: RunState, input: Input): RunState {
         dungeon,
         party: createInitialParty(members),
         relics: [],
-        codex: cloneCodexWithStarters(state.codex, members),
+        codex: cloneCodexWithStarters(state.codex, members, content?.species.length),
         battle: null,
         stats: createInitialStats(),
         lastEvents: [{ type: 'run_restarted', seed: nextSeed }],
