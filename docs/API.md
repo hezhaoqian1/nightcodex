@@ -28,7 +28,7 @@ All M1+ batch/Monte Carlo balance harnesses in `tools/balance/**` MUST drive run
 | Export | Signature | Contract |
 | --- | --- | --- |
 | `createRun` | `(seed: number, loadout: Loadout) => RunState` | Creates a deterministic initial `RunState` at `tick: 0`, `floor: 1`, `phase: 'explore'`, with a generated Floor 1 `DungeonFloor`. Deep-clones external inputs so mutating `loadout` later has no effect. Does NOT store `ContentPack` in `RunState`. |
-| `step` | `(state: RunState, input: Input) => RunState` | Pure discrete state transition advancing `tick` by `+1`. Never mutates `state` or `input`. |
+| `step` | `(state: RunState, input: Input, content?: ContentPack) => RunState` | Pure discrete state transition advancing `tick` by `+1`. Never mutates `state` or `input`. Optional `content` resolves species/skill definitions and next-floor encounters without persisting `ContentPack` in `RunState` (100% compatible with 2-argument callers). |
 | `stateHash` | `(state: RunState) => string` | Returns a deterministic 32-char lowercase hex digest (4-lane 32-bit `Math.imul` FNV-1a + Murmur3 `fmix32`, 128-bit, zero `BigInt` allocations). Invariant to key order, `-0/+0`, and JSON round-trip (`undefined` object properties omitted). Rejects `NaN`/`Infinity` (`RangeError`) and `Map`/`Set`/`Date`/`RegExp`/`ArrayBuffer`/TypedArrays/circular refs (`TypeError`). |
 
 ### Discrete Logical Step Model
@@ -42,14 +42,22 @@ All M1+ batch/Monte Carlo balance harnesses in `tools/balance/**` MUST drive run
 
 ## 3. Locked Domain Enums & Core Formulas
 
-### WuXing (五行) Cycle & Integer Basis-Point Multipliers
+### WuXing (五行) Cycle, Row Weights & Pure Integer Combat Skeleton
 - `Element`: `'metal' | 'wood' | 'water' | 'fire' | 'earth'`
 - `WuXingRelation`: `'advantage' | 'neutral' | 'disadvantage'`
 - Advantage cycle: **`metal > wood > earth > water > fire > metal`** (金克木、木克土、土克水、水克火、火克金).
-- Integer multiplier table:
+- Integer WuXing multiplier table:
   - `'advantage'`: **`13500` bp** (`1.35×`)
   - `'neutral'`: **`10000` bp** (`1.00×`)
   - `'disadvantage'`: **`7500` bp** (`0.75×`)
+- **3-Beast Party & Front/Back Row Weights**:
+  - `PartyState` holds up to 3 creatures (`activeIndex` is `'front'`, all other slots are `'back'`).
+  - Row damage weights: `'front'` = **`10000` bp** (`100%`), `'back'` = **`6000` bp** (`60%`). Single-target enemy attacks strike the active `'front'` beast.
+  - Switching (`'switch_active'`) in `'battle'` swaps `'front'`/`'back'` rows, emits `active_switched`, and **consumes the player's turn** — immediately executing living enemies' counter-attacks against the new `'front'` beast and advancing `battle.turn + 1`.
+- **Pure Integer Attack Formula (ZERO floats)**:
+  - `raw = Math.max(1, Math.floor((actor.atk * power) / 100) - Math.floor(target.def / 2))`
+  - `totalDmg = Math.max(1, Math.floor((raw * wuxingBp * rowBp) / 100000000))`
+  - Shield absorbs damage first (`blockedByShield = Math.min(target.shield, totalDmg)`), then HP (`hpDamage = Math.min(target.hp, totalDmg - blockedByShield)`). Reducing a positive shield to `0` emits `shield_broken` (and sets `battle.enemyShieldBroken = true` for enemy targets).
 
 ### Four Clans (四族系) & General Enums
 - `Clan`: `'corrode' | 'seal' | 'echo' | 'ember'` (腐蚀 / 叠印 / 回声 / 薪火)
@@ -94,7 +102,7 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 - `sameClanCount`: count of living party beasts sharing the target's `clan`
 - `hostility`: effective hostility (`floorHostility + target.hostility`)
 - `breakdown`: `{ baseBp, weaknessBp, sameClanBp, hostilityPenaltyBp }`
-  - Default baseline: `baseBp = 2500`, `weaknessBp = weakness * 1000`, `sameClanBp = sameClanCount * 800`, `hostilityPenaltyBp = hostility * 50`
+  - Default baseline: `baseBp = speciesDef?.basePactBp ?? 2500`, `weaknessBp = weakness * 800`, `sameClanBp = sameClanCount * 800`, `hostilityPenaltyBp = hostility * 50`
 - `chanceBp`: `clampInt(baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp, 500, 9500)`
 - `bondCondition: PactConditionDef | null` (`'none' | 'shield_broken' | 'min_weakness' | 'clear_adds' | 'advantage_hits' | 'hp_below_pct'`, optional `value`)
 - `conditionMet: boolean`
@@ -125,11 +133,11 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 | `maxFloors` | `number` | Run target depth (default `6`). |
 | `floorHostility` | `number` | Current floor hostility pressure (resets to `0` on descend; increases by `+10` on retreat). |
 | `dungeon` | `DungeonFloor` | Full procedural floor grid (`width`, `height`, `floorIndex`, `isBossFloor`, `stairsUnlocked`, `tiles`, `rooms`, `playerPos`, `stairsPos`, `encounters`, `shrines`, `visionRadius`, `visible`, `explored`). |
-| `party` | `PartyState` | Expedition beasts (`members` up to `maxSize: 3`, `activeIndex`). Starters begin with `charge: 1`. |
-| `relics` | `readonly RelicInstance[]` | Held relics (`{ id, charges, triggeredCount }`). |
+| `party` | `PartyState` | Expedition beasts (`members` up to `maxSize: 3`, `activeIndex`). `members[activeIndex].row === 'front'`, bench members `'back'`. Starters begin with `charge: 1`, `maxCharge: 4`. |
+| `relics` | `readonly RelicInstance[]` | Held relics (`{ id, active, charges, maxCharges, triggeredCount }`). |
 | `codex` | `CodexSnapshot` | Integer codex snapshot (`entries`, `pactedSpeciesCount`, `totalSpeciesCount`, `globalBonusBp`). Preserved across `'restart'`. |
-| `battle` | `BattleState \| null` | Active battle state (`turn`, `encounterId`, `enemies[]`, `enemyIntents[]`, `enemyEnrageStacks`, `enemyShieldBroken`, `pactAttempts`, `maxPactAttempts`, `pactFactors`, `awaitingAction`, `isBoss`) or `null`. |
-| `stats` | `RunStats` | Cumulative run telemetry (`stepsTaken`, `battlesWon`, `pactsAttempted`, `pactsSucceeded`, `encountersAvoided`, `creaturesLost`, `damageDealt`, `damageTaken`, `maxFloorReached`, `deathFloor`, `deathCause`). |
+| `battle` | `BattleState \| null` | Active battle state (`turn`, `encounterId`, `enemies[]`, `enemyIntents[]`, `enemyEnrageStacks`, `enemyShieldBroken`, `pactAttempts`, `maxPactAttempts`, `pactTargetUid`, `pactFactors`, `awaitingAction`, `isBoss`) or `null`. |
+| `stats` | `RunStats` | Cumulative run telemetry (`stepsTaken`, `battlesWon`, `pactsAttempted`, `pactsSucceeded`, `newlyPactedSpeciesIds`, `encountersAvoided`, `creaturesLost`, `damageDealt`, `damageTaken`, `maxFloorReached`, `deathFloor`, `deathCause`). |
 | `lastEvents` | `readonly SimEvent[]` | Ordered events emitted by the most recent `createRun` or `step` call. |
 
 ### `DungeonFloor` & Chasing Beasts
@@ -143,8 +151,8 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 | `'move'` | `dir: Direction` | Moves 1 tile in `'explore'`. Blocked wall emits `move_blocked` without advancing encounters or `stepsTaken`. Bumping an unresolved beast enters `'battle'` (`initiatedBy: 'player'`). Stepping on an unclaimed shrine marks it claimed and emits `shrine_claimed`. Open/stairs/shrine moves increment `stepsTaken` and advance encounters. |
 | `'wait'` | — | Passes 1 exploration turn (`stepsTaken + 1`, advances RNG, emits `waited`, advances encounters). |
 | `'interact'` | — | In `'explore'`, descends if standing on `stairsPos` (respecting `stairsUnlocked`), otherwise emits `interacted`. |
-| `'use_skill'` | `skillIndex: number, targetIndex?: number` | Uses active beast's skill in `'battle'`. |
-| `'switch_active'` | `memberIndex: number` | Switches active party beast in `'explore'` or `'battle'` if in bounds, alive, and not already active. |
+| `'use_skill'` | `skillIndex: number, targetIndex?: number` | Uses active front-row beast's skill in `'battle'` against target living enemy (defaulting to first living enemy), resolves pure integer WuXing + row + shield damage, ends battle on enemy wipe (marking dungeon encounter resolved), or runs enemy counter-attack turn (`battle.turn + 1`) with auto-switch on ally faint / `'gameover'` on party wipe. |
+| `'switch_active'` | `memberIndex: number` | Switches active party beast and syncs `'front'`/`'back'` rows if in bounds, alive, and not already active. In `'battle'`, consumes the player's turn and runs enemy counter-attacks (`battle.turn + 1`). |
 | `'attempt_pact'` | `targetIndex?: number` | Attempts a pact (结契) with target enemy in `'battle'`. |
 | `'flee'` | — | Retreats from a non-boss battle (`floorHostility + 10`, `encountersAvoided + 1`, returns to `'explore'`). Boss battles emit `fled` with `succeeded: false` and remain in battle. |
 | `'choose_reward'` | `optionIndex: number` | Selects a reward option in `'reward'`. |
@@ -152,7 +160,7 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 | `'restart'` | `seed?: number` | Starts a fresh Floor 1 run preserving `codex` and incrementing `tick` monotonically. |
 
 ### `SimEvent` Discriminated Union
-`run_started` · `run_restarted` · `phase_changed` · `moved` · `move_blocked` · `encounter_moved` · `encounter_triggered` · `shrine_claimed` · `waited` · `interacted` · `floor_descended` · `boss_appeared` · `attack_resolved` · `shield_broken` · `weakness_applied` · `status_applied` · `active_switched` · `pact_resolved` · `unit_fainted` · `fled` · `reward_chosen` · `action_ignored`.
+`run_started` · `run_restarted` · `phase_changed` · `moved` · `move_blocked` · `encounter_moved` · `encounter_triggered` · `shrine_claimed` · `waited` · `interacted` · `floor_descended` · `boss_appeared` · `attack_resolved` · `heal_resolved` · `attack_missed` · `shield_broken` · `weakness_applied` · `status_applied` · `active_switched` · `pact_attempted` · `pact_resolved` · `unit_fainted` · `fled` · `reward_chosen` · `action_ignored`.
 
 ---
 
@@ -163,7 +171,7 @@ Import types strictly from `../sim/index`:
 import type { ContentPack, SpeciesDef, SkillDef, AffixDef, RelicDef, FloorEncounterEntry } from '../sim/index';
 ```
 
-- **`SpeciesDef`**: `{ id, name, title, description, element, clan, rarity, preferredRow, baseStats: { maxHp, atk, def, spd }, skillIds, baseHostility, bondCondition?, visualSeed, silhouetteId, accentToken }`.
+- **`SpeciesDef`**: `{ id, name, title, description, element, clan, rarity, preferredRow, baseStats: { maxHp, atk, def, spd }, startingShield?, basePactBp?, skillIds, baseHostility, bondCondition?, visualSeed, silhouetteId, accentToken }`.
 - **`SkillDef`**: `{ id, name, description, element, clan?, trigger, target, effect, power, cost, weaknessStacks?, statusId?, statusStacks? }`.
 - **`AffixDef`**: `{ id, name, description, rarity, clanAffinity?, statMod?: { maxHpBp?, atkBp?, defBp?, spdFlat?, pactBonusBp? }, effects?: readonly TriggeredEffect[], downside?: TriggeredEffect }`.
 - **`RelicDef`**: `{ id, name, description, category, rarity, synergyTags, upsideSummary, downsideSummary, effects: readonly TriggeredEffect[], dungeonMod?: DungeonRelicMod, downside?: TriggeredEffect }`.

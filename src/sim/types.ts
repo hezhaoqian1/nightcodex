@@ -150,6 +150,8 @@ export interface SpeciesDef {
   readonly rarity: Rarity;
   readonly preferredRow: BattleRow;
   readonly baseStats: CreatureBaseStats;
+  readonly startingShield?: number;
+  readonly basePactBp?: number;
   readonly skillIds: readonly string[];
   readonly baseHostility: number;
   readonly bondCondition?: PactConditionDef;
@@ -231,6 +233,7 @@ export interface CreatureInstance {
   readonly def: number;
   readonly spd: number;
   readonly charge: number;
+  readonly maxCharge: number;
   readonly weakness: number;
   readonly hostility: number;
   readonly skillIds: readonly string[];
@@ -278,6 +281,7 @@ export interface BattleState {
   readonly enemyShieldBroken: boolean;
   readonly pactAttempts: number;
   readonly maxPactAttempts: number;
+  readonly pactTargetUid: string | null;
   readonly pactFactors: PactFactors;
   readonly awaitingAction: 'player' | 'enemy' | 'resolved';
   readonly isBoss: boolean;
@@ -285,7 +289,9 @@ export interface BattleState {
 
 export interface RelicInstance {
   readonly id: string;
+  readonly active: boolean;
   readonly charges: number;
+  readonly maxCharges: number | null;
   readonly triggeredCount: number;
 }
 
@@ -308,6 +314,7 @@ export interface RunStats {
   readonly battlesWon: number;
   readonly pactsAttempted: number;
   readonly pactsSucceeded: number;
+  readonly newlyPactedSpeciesIds: readonly string[];
   readonly encountersAvoided: number;
   readonly creaturesLost: number;
   readonly damageDealt: number;
@@ -392,6 +399,19 @@ export type SimEvent =
       readonly isCrit: boolean;
       readonly blockedByShield: number;
     }
+  | {
+      readonly type: 'heal_resolved';
+      readonly actorUid: string;
+      readonly targetUid: string;
+      readonly amount: number;
+      readonly resultingHp: number;
+    }
+  | {
+      readonly type: 'attack_missed';
+      readonly actorUid: string;
+      readonly targetUid: string;
+      readonly skillId: string;
+    }
   | { readonly type: 'shield_broken'; readonly targetUid: string }
   | {
       readonly type: 'weakness_applied';
@@ -406,6 +426,12 @@ export type SimEvent =
       readonly stacks: number;
     }
   | { readonly type: 'active_switched'; readonly fromIndex: number; readonly toIndex: number }
+  | {
+      readonly type: 'pact_attempted';
+      readonly speciesId: string;
+      readonly targetUid: string;
+      readonly chanceBp: number;
+    }
   | {
       readonly type: 'pact_resolved';
       readonly speciesId: string;

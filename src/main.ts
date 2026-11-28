@@ -854,6 +854,18 @@ class ExploreScene extends Phaser.Scene {
           color: TEXT_COLORS.logNormal,
         };
 
+      case 'heal_resolved':
+        return {
+          text: `${prefix}回复 ${String(event.amount)} 点气血`,
+          color: TEXT_COLORS.logJade,
+        };
+
+      case 'attack_missed':
+        return {
+          text: `${prefix}出招落空`,
+          color: TEXT_COLORS.muted,
+        };
+
       case 'shield_broken':
         return {
           text: `${prefix}护盾碎裂`,
@@ -876,6 +888,12 @@ class ExploreScene extends Phaser.Scene {
         return {
           text: `${prefix}切换出战兽 #${String(event.toIndex + 1)}`,
           color: TEXT_COLORS.logJade,
+        };
+
+      case 'pact_attempted':
+        return {
+          text: `${prefix}尝试结契 ${truncateText(event.speciesId, 10)}（${String(Math.floor(event.chanceBp / 100))}%）`,
+          color: TEXT_COLORS.logAmber,
         };
 
       case 'pact_resolved':
