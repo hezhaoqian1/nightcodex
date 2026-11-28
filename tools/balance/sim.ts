@@ -1,0 +1,2432 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  CODEX_DATASET,
+  getElementMultiplier,
+  type AffixDef,
+  type BattleRow,
+  type ClanId,
+  type CodexDataset,
+  type Element,
+  type EncounterDef,
+  type Rarity,
+  type RelicCategory,
+  type RelicDef,
+  type RelicModifier,
+  type SkillDef,
+  type SkillEffect,
+  type SpeciesDef,
+  type StatusId,
+} from '../../src/data/index';
+
+export interface SeededRng {
+  next(): number;
+  nextInt(maxExclusive: number): number;
+  pick<T>(items: readonly T[]): T;
+  pickWeighted<T>(items: readonly T[], weightOf: (item: T) => number): T;
+}
+
+export function createRng(seed: number): SeededRng {
+  let state = seed >>> 0;
+
+  const next = (): number => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const nextInt = (maxExclusive: number): number => {
+    if (maxExclusive <= 1) {
+      return 0;
+    }
+    return Math.floor(next() * maxExclusive);
+  };
+
+  const pick = <T>(items: readonly T[]): T => {
+    if (items.length === 0) {
+      throw new Error('Cannot pick from an empty array.');
+    }
+    const idx = nextInt(items.length);
+    const chosen = items[idx];
+    if (chosen === undefined) {
+      throw new Error(`Invalid RNG index ${idx}.`);
+    }
+    return chosen;
+  };
+
+  const pickWeighted = <T>(items: readonly T[], weightOf: (item: T) => number): T => {
+    if (items.length === 0) {
+      throw new Error('Cannot weighted-pick from an empty array.');
+    }
+    let total = 0;
+    for (const item of items) {
+      total += Math.max(0, weightOf(item));
+    }
+    if (total <= 0) {
+      return pick(items);
+    }
+    let roll = next() * total;
+    for (const item of items) {
+      roll -= Math.max(0, weightOf(item));
+      if (roll <= 0) {
+        return item;
+      }
+    }
+    const last = items[items.length - 1];
+    if (last === undefined) {
+      throw new Error('Unexpected empty array in pickWeighted.');
+    }
+    return last;
+  };
+
+  return { next, nextInt, pick, pickWeighted };
+}
+
+export function fnv1aHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= (c + i) & 0xffff;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+export function createSeedRange(start: number, count: number): number[] {
+  const seeds: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    seeds.push(start + i);
+  }
+  return seeds;
+}
+
+export interface BondBreakdown {
+  readonly baseRate: number;
+  readonly weaknessBonus: number;
+  readonly sameClanBonus: number;
+  readonly hostilityPenalty: number;
+  readonly relicBonus: number;
+  readonly affixBonus: number;
+  readonly rawChance: number;
+  readonly clampedChance: number;
+}
+
+export interface BondEvaluation {
+  readonly chance: number;
+  readonly conditionMet: boolean;
+  readonly breakdown: BondBreakdown;
+}
+
+export interface BondTargetSnapshot {
+  readonly species: SpeciesDef;
+  readonly hostility: number;
+  readonly statuses: Readonly<Record<StatusId, number>>;
+  readonly shieldBroken: boolean;
+  readonly hitByElements: ReadonlySet<Element>;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export function evaluateBondChance(
+  target: BondTargetSnapshot,
+  sameClanCount: number,
+  floor: number,
+  relicBondBonus: number,
+  affixBondBonus = 0,
+): BondEvaluation {
+  const baseRate = target.species.baseBondRate;
+  const weaknessBonus = target.statuses.weakness * 0.08;
+  const sameClanBonus = sameClanCount * 0.08;
+  const hostilityPenalty = target.hostility * 0.005;
+  const rawChance =
+    baseRate + weaknessBonus + sameClanBonus - hostilityPenalty + relicBondBonus + affixBondBonus;
+  const clampedChance = clamp(rawChance, 0.05, 0.95);
+
+  let conditionMet = true;
+  const cond = target.species.bondCondition;
+  if (cond !== undefined) {
+    switch (cond.type) {
+      case 'shield_broken':
+        conditionMet = target.shieldBroken;
+        break;
+      case 'min_weakness':
+        conditionMet = target.statuses.weakness >= cond.stacks;
+        break;
+      case 'min_floor':
+        conditionMet = floor >= cond.floor;
+        break;
+      case 'element_counter_hit':
+        conditionMet = target.hitByElements.has(cond.element);
+        break;
+    }
+  }
+
+  return {
+    chance: conditionMet ? clampedChance : 0,
+    conditionMet,
+    breakdown: {
+      baseRate,
+      weaknessBonus,
+      sameClanBonus,
+      hostilityPenalty,
+      relicBonus: relicBondBonus,
+      affixBonus: affixBondBonus,
+      rawChance,
+      clampedChance,
+    },
+  };
+}
+
+export function applyBondFailure(target: { hostility: number; rageMult: number }): void {
+  target.hostility += 15;
+  target.rageMult = Number((target.rageMult * 1.1).toFixed(4));
+}
+
+export interface SimRunOptions {
+  readonly maxFloor?: number;
+  readonly codexCompletionBonus?: number;
+  readonly recordTrace?: boolean;
+  readonly startingSpeciesIds?: readonly [string, string, string];
+  readonly startingRelicIds?: readonly string[];
+}
+
+export interface RunBattleSummary {
+  readonly floor: number;
+  readonly encounterId: string;
+  readonly kind: 'normal' | 'elite' | 'boss';
+  readonly outcome: 'win' | 'loss' | 'evade';
+  readonly turns: number;
+  readonly bondAttempts: number;
+  readonly bondSuccesses: number;
+}
+
+export interface RunResult {
+  readonly seed: number;
+  readonly cleared: boolean;
+  readonly floorReached: number;
+  readonly maxFloor: number;
+  readonly diedOnFloor: number | null;
+  readonly startingSpeciesIds: readonly string[];
+  readonly squadSpeciesIds: readonly string[];
+  readonly acquiredRelicIds: readonly string[];
+  readonly bondedSpeciesIds: readonly string[];
+  readonly battles: readonly RunBattleSummary[];
+  readonly totalTurns: number;
+  readonly bondAttempts: number;
+  readonly bondSuccesses: number;
+  readonly speciesDamageDealt: Readonly<Record<string, number>>;
+  readonly skillUseCount: Readonly<Record<string, number>>;
+  readonly skillDamageDealt: Readonly<Record<string, number>>;
+  readonly trace: readonly string[];
+  readonly runHash: string;
+}
+
+export interface SpeciesReportRow {
+  readonly id: string;
+  readonly name: string;
+  readonly clan: ClanId;
+  readonly rarity: Rarity;
+  readonly picks: number;
+  readonly pickRate: number;
+  readonly wins: number;
+  readonly winRate: number;
+  readonly avgDamageDealt: number;
+}
+
+export interface RelicReportRow {
+  readonly id: string;
+  readonly name: string;
+  readonly category: RelicCategory;
+  readonly picks: number;
+  readonly pickRate: number;
+  readonly wins: number;
+  readonly winRate: number;
+  readonly winRateDelta: number;
+  readonly percentile: number;
+}
+
+export interface SkillReportRow {
+  readonly id: string;
+  readonly name: string;
+  readonly clan: ClanId | 'universal';
+  readonly useCount: number;
+  readonly avgDamage: number;
+}
+
+export interface BalanceFlag {
+  readonly kind:
+    | 'unused_species'
+    | 'dominant_species'
+    | 'unused_relic'
+    | 'dominant_relic'
+    | 'unused_skill';
+  readonly targetId: string;
+  readonly message: string;
+}
+
+export interface FloorReportRow {
+  readonly floor: number;
+  readonly enteredRuns: number;
+  readonly deathsOnFloor: number;
+  readonly floorMortalityRate: number;
+  readonly cumulativeSurvivalRate: number;
+}
+
+export interface BatchReport {
+  readonly seedCount: number;
+  readonly maxFloor: number;
+  readonly resultHash: string;
+  readonly floor3MortalityRate: number;
+  readonly clearRate: number;
+  readonly avgFloorReached: number;
+  readonly avgTurnsPerBattle: number;
+  readonly bondAttemptRate: number;
+  readonly bondSuccessRate: number;
+  readonly floorStats: readonly FloorReportRow[];
+  readonly speciesStats: readonly SpeciesReportRow[];
+  readonly relicStats: readonly RelicReportRow[];
+  readonly skillStats: readonly SkillReportRow[];
+  readonly flags: readonly BalanceFlag[];
+}
+
+interface CombatUnit {
+  readonly side: 'player' | 'enemy';
+  readonly slotIndex: number;
+  readonly species: SpeciesDef;
+  readonly affixes: readonly AffixDef[];
+  readonly skills: readonly SkillDef[];
+  row: BattleRow;
+  maxHp: number;
+  hp: number;
+  baseAtk: number;
+  baseDef: number;
+  baseSpd: number;
+  powerScale: number;
+  rageMult: number;
+  shield: number;
+  shieldBroken: boolean;
+  charge: number;
+  hostility: number;
+  bondFailCount: number;
+  bonded: boolean;
+  pendingEchoDamage: number;
+  onHitTriggeredThisTurn: boolean;
+  readonly statuses: Record<StatusId, number>;
+  readonly cooldowns: Map<string, number>;
+  readonly hitByElements: Set<Element>;
+  readonly usedAffixStatusBonus: Set<StatusId>;
+}
+
+function createEmptyStatuses(): Record<StatusId, number> {
+  return {
+    corrode: 0,
+    seal: 0,
+    echo: 0,
+    ember: 0,
+    weakness: 0,
+    vulnerable: 0,
+    charge_lock: 0,
+  };
+}
+
+interface RelicAggregates {
+  readonly allModifiers: readonly RelicModifier[];
+  readonly incomingDamageMult: number;
+  readonly maxHpMult: number;
+  readonly startShield: number;
+  readonly startCharge: number;
+  readonly bondRateBonus: number;
+  readonly hostilityDelta: number;
+  readonly healBetweenFloors: number;
+  readonly evadeCostDelta: number;
+  readonly selfHpCostMult: number;
+  readonly weaknessOnBreak: number;
+}
+
+function aggregateRelics(relics: readonly RelicDef[]): RelicAggregates {
+  const allModifiers: RelicModifier[] = [];
+  for (const relic of relics) {
+    allModifiers.push(relic.benefit);
+    allModifiers.push(relic.drawback);
+  }
+
+  let incomingDamageMult = 1;
+  let maxHpMult = 1;
+  let startShield = 0;
+  let startCharge = 0;
+  let bondRateBonus = 0;
+  let hostilityDelta = 0;
+  let healBetweenFloors = 0;
+  let evadeCostDelta = 0;
+  let selfHpCostMult = 1;
+  let weaknessOnBreak = 0;
+
+  for (const mod of allModifiers) {
+    switch (mod.type) {
+      case 'incoming_damage_mult':
+        incomingDamageMult *= mod.value;
+        break;
+      case 'max_hp_mult':
+        maxHpMult *= mod.value;
+        break;
+      case 'start_shield':
+        startShield += mod.value;
+        break;
+      case 'start_charge':
+        startCharge += mod.value;
+        break;
+      case 'bond_rate_bonus':
+        bondRateBonus += mod.value;
+        break;
+      case 'hostility_delta':
+        hostilityDelta += mod.value;
+        break;
+      case 'heal_between_floors':
+        healBetweenFloors += mod.value;
+        break;
+      case 'evade_cost_delta':
+        evadeCostDelta += mod.value;
+        break;
+      case 'self_hp_cost_mult':
+        selfHpCostMult *= mod.value;
+        break;
+      case 'weakness_on_break':
+        weaknessOnBreak += mod.value;
+        break;
+      case 'damage_mult':
+      case 'clan_status_bonus':
+      case 'echo_ratio_bonus':
+        break;
+    }
+  }
+
+  return {
+    allModifiers,
+    incomingDamageMult,
+    maxHpMult,
+    startShield,
+    startCharge,
+    bondRateBonus,
+    hostilityDelta,
+    healBetweenFloors,
+    evadeCostDelta,
+    selfHpCostMult,
+    weaknessOnBreak,
+  };
+}
+
+function getScopedDamageMult(
+  relicAgg: RelicAggregates,
+  clan: ClanId,
+  element: Element,
+  isDetonation = false,
+): number {
+  let mult = 1;
+  for (const mod of relicAgg.allModifiers) {
+    if (mod.type !== 'damage_mult') {
+      continue;
+    }
+    const isGlobal = mod.clan === undefined && mod.element === undefined;
+    if (isGlobal && isDetonation && mod.value < 1) {
+      continue;
+    }
+    if (mod.clan !== undefined && mod.clan !== clan) {
+      continue;
+    }
+    if (mod.element !== undefined && mod.element !== element) {
+      continue;
+    }
+    mult *= mod.value;
+  }
+  return mult;
+}
+
+function getClanStatusBonus(
+  relicAgg: RelicAggregates,
+  clan: ClanId,
+  statusId: StatusId,
+): number {
+  let bonus = 0;
+  for (const mod of relicAgg.allModifiers) {
+    if (mod.type !== 'clan_status_bonus') {
+      continue;
+    }
+    if (mod.clan !== undefined && mod.clan !== clan) {
+      continue;
+    }
+    if (mod.statusId !== undefined && mod.statusId !== statusId) {
+      continue;
+    }
+    bonus += mod.value;
+  }
+  return bonus;
+}
+
+function getEchoRatioBonus(relicAgg: RelicAggregates, clan: ClanId): number {
+  let bonus = 0;
+  for (const mod of relicAgg.allModifiers) {
+    if (mod.type !== 'echo_ratio_bonus') {
+      continue;
+    }
+    if (mod.clan !== undefined && mod.clan !== clan) {
+      continue;
+    }
+    bonus += mod.value;
+  }
+  return bonus;
+}
+
+function buildSkillsForSpecies(
+  species: SpeciesDef,
+  skillMap: ReadonlyMap<string, SkillDef>,
+): readonly SkillDef[] {
+  const list: SkillDef[] = [];
+  for (const id of species.skillIds) {
+    const skill = skillMap.get(id);
+    if (skill !== undefined) {
+      list.push(skill);
+    }
+  }
+  return list;
+}
+
+function rollAffixesForBeast(dataset: CodexDataset, rng: SeededRng): readonly AffixDef[] {
+  if (dataset.affixes.length === 0) {
+    return [];
+  }
+  const count = rng.next() < 0.45 && dataset.affixes.length >= 2 ? 2 : 1;
+  const chosen: AffixDef[] = [];
+  const used = new Set<string>();
+  for (let i = 0; i < count; i += 1) {
+    const pool = dataset.affixes.filter((a) => !used.has(a.id));
+    if (pool.length === 0) {
+      break;
+    }
+    const picked = rng.pickWeighted(pool, (a) => {
+      if (a.rarity === 'common') return 5;
+      if (a.rarity === 'uncommon') return 3;
+      return 1.5;
+    });
+    used.add(picked.id);
+    chosen.push(picked);
+  }
+  return chosen;
+}
+
+function createPlayerUnit(
+  slotIndex: number,
+  species: SpeciesDef,
+  affixes: readonly AffixDef[],
+  skillMap: ReadonlyMap<string, SkillDef>,
+  codexBonus: number,
+): CombatUnit {
+  let hp = species.stats.hp;
+  let atk = species.stats.atk;
+  let def = species.stats.def;
+  let spd = species.stats.spd;
+
+  let hpPct = codexBonus;
+  let atkPct = codexBonus;
+  let defPct = codexBonus;
+  let spdPct = 0;
+
+  for (const affix of affixes) {
+    hp += affix.statMods.hp ?? 0;
+    atk += affix.statMods.atk ?? 0;
+    def += affix.statMods.def ?? 0;
+    spd += affix.statMods.spd ?? 0;
+    hpPct += affix.statPctMods?.hp ?? 0;
+    atkPct += affix.statPctMods?.atk ?? 0;
+    defPct += affix.statPctMods?.def ?? 0;
+    spdPct += affix.statPctMods?.spd ?? 0;
+  }
+
+  const maxHp = Math.max(24, Math.round(hp * (1 + hpPct)));
+  return {
+    side: 'player',
+    slotIndex,
+    species,
+    affixes,
+    skills: buildSkillsForSpecies(species, skillMap),
+    row: species.preferredRow,
+    maxHp,
+    hp: maxHp,
+    baseAtk: Math.max(4, Math.round(atk * (1 + atkPct))),
+    baseDef: Math.max(2, Math.round(def * (1 + defPct))),
+    baseSpd: Math.max(2, Math.round(spd * (1 + spdPct))),
+    powerScale: 1,
+    rageMult: 1,
+    shield: (species.startingShield ?? 0) + getAffixStartingShieldBonus(affixes),
+    shieldBroken: false,
+    charge: 0,
+    hostility: 0,
+    bondFailCount: 0,
+    bonded: false,
+    pendingEchoDamage: 0,
+    onHitTriggeredThisTurn: false,
+    statuses: createEmptyStatuses(),
+    cooldowns: new Map<string, number>(),
+    hitByElements: new Set<Element>(),
+    usedAffixStatusBonus: new Set<StatusId>(),
+  };
+}
+
+function createEnemyUnit(
+  slotIndex: number,
+  species: SpeciesDef,
+  row: BattleRow,
+  levelScale: number,
+  extraShield: number,
+  hostilityDelta: number,
+  skillMap: ReadonlyMap<string, SkillDef>,
+): CombatUnit {
+  const maxHp = Math.max(20, Math.round(species.stats.hp * levelScale));
+  const shield = Math.max(0, Math.round((species.startingShield ?? 0) * levelScale) + extraShield);
+  return {
+    side: 'enemy',
+    slotIndex,
+    species,
+    affixes: [],
+    skills: buildSkillsForSpecies(species, skillMap),
+    row,
+    maxHp,
+    hp: maxHp,
+    baseAtk: Math.max(4, Math.round(species.stats.atk * levelScale)),
+    baseDef: Math.max(2, Math.round(species.stats.def * levelScale)),
+    baseSpd: Math.max(2, Math.round(species.stats.spd * (0.9 + 0.1 * levelScale))),
+    powerScale: levelScale,
+    rageMult: 1,
+    shield,
+    shieldBroken: false,
+    charge: 0,
+    hostility: Math.max(0, species.baseHostility + hostilityDelta),
+    bondFailCount: 0,
+    bonded: false,
+    pendingEchoDamage: 0,
+    onHitTriggeredThisTurn: false,
+    statuses: createEmptyStatuses(),
+    cooldowns: new Map<string, number>(),
+    hitByElements: new Set<Element>(),
+    usedAffixStatusBonus: new Set<StatusId>(),
+  };
+}
+
+function isAlive(unit: CombatUnit): boolean {
+  return unit.hp > 0 && !unit.bonded;
+}
+
+function effectiveAtk(unit: CombatUnit): number {
+  return unit.baseAtk * unit.rageMult;
+}
+
+function effectiveDef(unit: CombatUnit): number {
+  const raw = unit.baseDef * unit.rageMult;
+  const corrodeShred = Math.min(raw * 0.6, unit.statuses.corrode * 1.5);
+  return Math.max(1, raw - corrodeShred);
+}
+
+function effectiveSpd(unit: CombatUnit): number {
+  const sealSlow = unit.statuses.seal >= 3 ? Math.min(4, unit.statuses.seal - 2) : 0;
+  return Math.max(1, unit.baseSpd - sealSlow);
+}
+
+export function computeRawSkillDamage(
+  attackerAtk: number,
+  basePower: number,
+  powerScale = 1,
+): number {
+  const atkCoeff = Math.min(0.65, (basePower / 16) * 0.65);
+  return basePower * powerScale + attackerAtk * atkCoeff;
+}
+
+function scaleSupportPoints(unit: CombatUnit, power: number): number {
+  return Math.max(1, Math.round(power * unit.powerScale));
+}
+
+function getAffixStartingShieldBonus(affixes: readonly AffixDef[]): number {
+  let bonus = 0;
+  for (const affix of affixes) {
+    if (affix.bonusTag === 'guard') {
+      bonus += 6;
+    }
+  }
+  return bonus;
+}
+
+function getAffixBondBonus(unit: CombatUnit): number {
+  let bonus = 0;
+  for (const affix of unit.affixes) {
+    if (affix.bonusTag === 'bond') {
+      bonus += 0.05;
+    }
+  }
+  return bonus;
+}
+
+function consumeAffixStatusBonus(unit: CombatUnit, statusId: StatusId): number {
+  if (unit.usedAffixStatusBonus.has(statusId)) {
+    return 0;
+  }
+  for (const affix of unit.affixes) {
+    if (affix.bonusStatus === statusId) {
+      unit.usedAffixStatusBonus.add(statusId);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+function getDatasetMaxFloor(dataset: CodexDataset): number {
+  let maxFloor = 1;
+  for (const enc of dataset.encounters) {
+    if (enc.floorMax > maxFloor) {
+      maxFloor = enc.floorMax;
+    }
+  }
+  return maxFloor;
+}
+
+function draftStartingSquad(
+  dataset: CodexDataset,
+  rng: SeededRng,
+  startingIds?: readonly [string, string, string],
+): readonly SpeciesDef[] {
+  const byId = new Map<string, SpeciesDef>();
+  for (const sp of dataset.species) {
+    byId.set(sp.id, sp);
+  }
+  if (startingIds !== undefined) {
+    const resolved: SpeciesDef[] = [];
+    for (const id of startingIds) {
+      const sp = byId.get(id);
+      if (sp === undefined) {
+        throw new Error(`Unknown starting species ID "${id}".`);
+      }
+      resolved.push(sp);
+    }
+    return resolved;
+  }
+
+  const squad: SpeciesDef[] = [];
+  const used = new Set<string>();
+  const targetSize = Math.min(3, dataset.species.length);
+
+  for (let i = 0; i < targetSize; i += 1) {
+    const pool = dataset.species.filter((sp) => !used.has(sp.id));
+    if (pool.length === 0) {
+      break;
+    }
+    const picked = rng.pickWeighted(pool, (sp) => {
+      if (sp.rarity === 'common') return 4.5;
+      if (sp.rarity === 'uncommon') return 3.0;
+      if (sp.rarity === 'rare') return 1.4;
+      return 0.5;
+    });
+    used.add(picked.id);
+    squad.push(picked);
+  }
+  return squad;
+}
+
+function scoreRelicForSquad(
+  relic: RelicDef,
+  squad: readonly CombatUnit[],
+  rng: SeededRng,
+): number {
+  const clanSet = new Set<ClanId>(squad.map((u) => u.species.clan));
+  let score = 1.0 + rng.next() * 1.1;
+  for (const tag of relic.synergyTags) {
+    if (tag === 'corrode' || tag === 'seal' || tag === 'echo' || tag === 'ember') {
+      if (clanSet.has(tag)) {
+        score += 1.4;
+      }
+    }
+  }
+  if (relic.category === 'dungeon' || relic.category === 'bond') {
+    score += 0.55;
+  }
+  return score;
+}
+
+function isSkillAffordable(
+  caster: CombatUnit,
+  skill: SkillDef,
+  primaryTarget: CombatUnit | undefined,
+  selfHpCostMult: number,
+): boolean {
+  switch (skill.cost.type) {
+    case 'none':
+      return true;
+    case 'charge':
+      return caster.charge >= skill.cost.value;
+    case 'hp_pct': {
+      const hpCost = Math.max(1, Math.round(caster.maxHp * skill.cost.value * selfHpCostMult));
+      return caster.hp > hpCost;
+    }
+    case 'cooldown':
+      return (caster.cooldowns.get(skill.id) ?? 0) === 0;
+    case 'stacks': {
+      const holder = skill.cost.from === 'self' ? caster : primaryTarget;
+      if (holder === undefined) {
+        return false;
+      }
+      return holder.statuses[skill.cost.statusId] >= skill.cost.value;
+    }
+  }
+}
+
+function resolveTargets(
+  caster: CombatUnit,
+  skill: SkillDef,
+  allies: readonly CombatUnit[],
+  enemies: readonly CombatUnit[],
+): readonly CombatUnit[] {
+  const livingAllies = allies.filter(isAlive);
+  const livingEnemies = enemies.filter(isAlive);
+  if (livingEnemies.length === 0 && skill.target.startsWith('enemy')) {
+    return [];
+  }
+
+  switch (skill.target) {
+    case 'self':
+      return isAlive(caster) ? [caster] : [];
+    case 'ally_all':
+      return livingAllies;
+    case 'enemy_all':
+      return livingEnemies;
+    case 'enemy_front': {
+      const front = livingEnemies.filter((e) => e.row === 'front');
+      return front.length > 0 ? front : livingEnemies;
+    }
+    case 'enemy_back': {
+      const back = livingEnemies.filter((e) => e.row === 'back');
+      return back.length > 0 ? back : livingEnemies;
+    }
+    case 'enemy_single': {
+      const front = livingEnemies.filter((e) => e.row === 'front');
+      const pool = front.length > 0 ? front : livingEnemies;
+      const first = pool[0];
+      return first !== undefined ? [first] : [];
+    }
+  }
+}
+
+interface BattleContext {
+  readonly floor: number;
+  readonly relicAgg: RelicAggregates;
+  readonly playerSquad: CombatUnit[];
+  activePlayerIndex: number;
+  readonly enemies: CombatUnit[];
+  readonly rng: SeededRng;
+  readonly trace: string[];
+  readonly recordTrace: boolean;
+  readonly speciesDamageDealt: Record<string, number>;
+  readonly skillUseCount: Record<string, number>;
+  readonly skillDamageDealt: Record<string, number>;
+  bondAttempts: number;
+  bondSuccesses: number;
+  readonly bondedSpecies: SpeciesDef[];
+}
+
+function addDamageRecord(record: Record<string, number>, key: string, amount: number): void {
+  record[key] = (record[key] ?? 0) + amount;
+}
+
+function getActivePlayer(ctx: BattleContext): CombatUnit | undefined {
+  const active = ctx.playerSquad[ctx.activePlayerIndex];
+  if (active !== undefined && isAlive(active)) {
+    return active;
+  }
+  const replacementIdx = ctx.playerSquad.findIndex(isAlive);
+  if (replacementIdx === -1) {
+    return undefined;
+  }
+  ctx.activePlayerIndex = replacementIdx;
+  const replacement = ctx.playerSquad[replacementIdx];
+  if (replacement !== undefined && ctx.enemies.some(isAlive)) {
+    if (ctx.recordTrace) {
+      ctx.trace.push(`  [Enter] ${replacement.species.name} 替补登场`);
+    }
+    triggerPassiveSkills(ctx, replacement, 'on_enter', ctx.enemies.find(isAlive), 0);
+  }
+  return replacement;
+}
+
+function triggerPassiveSkills(
+  ctx: BattleContext,
+  unit: CombatUnit,
+  trigger: 'on_enter' | 'on_hit' | 'on_turn_end' | 'on_break',
+  primaryOpponent: CombatUnit | undefined,
+  depth: number,
+): void {
+  if (depth > 2 || !isAlive(unit)) {
+    return;
+  }
+  const selfHpCostMult = unit.side === 'player' ? ctx.relicAgg.selfHpCostMult : 1;
+  for (const skill of unit.skills) {
+    if (skill.trigger !== trigger) {
+      continue;
+    }
+    if (!isSkillAffordable(unit, skill, primaryOpponent, selfHpCostMult)) {
+      continue;
+    }
+    executeSkill(ctx, unit, skill, depth + 1, primaryOpponent);
+  }
+}
+
+function applyDamageHit(
+  ctx: BattleContext,
+  attacker: CombatUnit,
+  defender: CombatUnit,
+  skill: SkillDef,
+  basePower: number,
+  pierceShield: boolean,
+  depth: number,
+  isDetonation = false,
+): number {
+  if (!isAlive(defender)) {
+    return 0;
+  }
+
+  const elemMult = getElementMultiplier(skill.element, defender.species.element);
+  const hasLivingFront =
+    defender.side === 'player'
+      ? false
+      : ctx.enemies.some((e) => isAlive(e) && e.row === 'front');
+  const rowMult =
+    defender.row === 'back' && hasLivingFront && skill.target === 'enemy_all' ? 0.85 : 1.0;
+  const vulnMult = 1 + Math.min(0.48, defender.statuses.vulnerable * 0.12);
+  const weakMult = 1 - Math.min(0.35, attacker.statuses.weakness * 0.07);
+  const missingHpRatio = clamp(1 - attacker.hp / attacker.maxHp, 0, 1);
+  const emberMult =
+    attacker.species.clan === 'ember' || skill.clan === 'ember'
+      ? 1 + missingHpRatio * 0.25 + Math.min(5, attacker.statuses.ember) * 0.06
+      : 1.0;
+
+  const relicOffenseMult =
+    attacker.side === 'player'
+      ? getScopedDamageMult(ctx.relicAgg, attacker.species.clan, skill.element, isDetonation)
+      : 1.0;
+  const relicDefenseMult =
+    defender.side === 'player' ? ctx.relicAgg.incomingDamageMult : 1.0;
+
+  const defFactor = 100 / (100 + effectiveDef(defender) * 2.5);
+  const rawDamage =
+    computeRawSkillDamage(effectiveAtk(attacker), basePower, attacker.powerScale) *
+    defFactor *
+    elemMult *
+    rowMult *
+    vulnMult *
+    weakMult *
+    emberMult *
+    relicOffenseMult *
+    relicDefenseMult;
+
+  const finalDamage = Math.max(1, Math.round(rawDamage));
+  defender.hitByElements.add(skill.element);
+
+  const hadShield = defender.shield > 0;
+  let remaining = finalDamage;
+
+  if (!pierceShield && defender.shield > 0) {
+    const absorbed = Math.min(defender.shield, remaining);
+    defender.shield -= absorbed;
+    remaining -= absorbed;
+  }
+
+  const hpBefore = defender.hp;
+  defender.hp = Math.max(0, defender.hp - remaining);
+  const hpLost = hpBefore - defender.hp;
+
+  if (attacker.side === 'player') {
+    addDamageRecord(ctx.speciesDamageDealt, attacker.species.id, finalDamage);
+    addDamageRecord(ctx.skillDamageDealt, skill.id, finalDamage);
+  }
+
+  if (hadShield && defender.shield === 0) {
+    defender.shieldBroken = true;
+    if (attacker.side === 'player' && ctx.relicAgg.weaknessOnBreak > 0) {
+      defender.statuses.weakness += ctx.relicAgg.weaknessOnBreak;
+    }
+    triggerPassiveSkills(ctx, attacker, 'on_break', defender, depth + 1);
+  }
+
+  if (hpLost > 0 && isAlive(defender) && !defender.onHitTriggeredThisTurn) {
+    defender.onHitTriggeredThisTurn = true;
+    triggerPassiveSkills(ctx, defender, 'on_hit', attacker, depth + 1);
+  }
+
+  return finalDamage;
+}
+
+function applyStatusEffect(
+  ctx: BattleContext,
+  caster: CombatUnit,
+  target: CombatUnit,
+  statusId: StatusId,
+  baseStacks: number,
+): void {
+  if (!isAlive(target)) {
+    return;
+  }
+  let stacks = baseStacks;
+  if (caster.side === 'player') {
+    stacks += getClanStatusBonus(ctx.relicAgg, caster.species.clan, statusId);
+    stacks += consumeAffixStatusBonus(caster, statusId);
+  }
+  const finalStacks = Math.max(1, Math.round(stacks));
+  target.statuses[statusId] += finalStacks;
+}
+
+function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): void {
+  if (source.pendingEchoDamage <= 0) {
+    return;
+  }
+  const opponents =
+    source.side === 'player'
+      ? ctx.enemies.filter(isAlive)
+      : (() => {
+          const active = getActivePlayer(ctx);
+          return active !== undefined ? [active] : [];
+        })();
+
+  if (opponents.length === 0) {
+    source.pendingEchoDamage = 0;
+    return;
+  }
+
+  const ratioBonus =
+    source.side === 'player' ? getEchoRatioBonus(ctx.relicAgg, source.species.clan) : 0;
+  const totalEcho = Math.max(1, Math.round(source.pendingEchoDamage * (1 + ratioBonus)));
+
+  const target = opponents[0];
+  if (target !== undefined) {
+    const hadShield = target.shield > 0;
+    let rem = totalEcho;
+    if (target.shield > 0) {
+      const absorbed = Math.min(target.shield, rem);
+      target.shield -= absorbed;
+      rem -= absorbed;
+    }
+    target.hp = Math.max(0, target.hp - rem);
+    if (source.side === 'player') {
+      addDamageRecord(ctx.speciesDamageDealt, source.species.id, totalEcho);
+    }
+    if (hadShield && target.shield === 0) {
+      target.shieldBroken = true;
+      if (source.side === 'player' && ctx.relicAgg.weaknessOnBreak > 0) {
+        target.statuses.weakness += ctx.relicAgg.weaknessOnBreak;
+      }
+      triggerPassiveSkills(ctx, source, 'on_break', target, depth + 1);
+    }
+    if (ctx.recordTrace) {
+      ctx.trace.push(
+        `  [Echo] ${source.species.name} 回声结算对 ${target.species.name} 造成 ${totalEcho} 伤害`,
+      );
+    }
+  }
+
+  source.pendingEchoDamage = 0;
+}
+
+function executeSkill(
+  ctx: BattleContext,
+  caster: CombatUnit,
+  skill: SkillDef,
+  depth: number,
+  overrideSingleOpponent?: CombatUnit,
+): void {
+  const allies =
+    caster.side === 'player' ? ctx.playerSquad : ctx.enemies;
+  const opponents =
+    caster.side === 'player'
+      ? ctx.enemies
+      : (() => {
+          const active = getActivePlayer(ctx);
+          return active !== undefined ? [active] : [];
+        })();
+  const resolvedTargets = resolveTargets(caster, skill, allies, opponents);
+  const targets =
+    skill.target === 'enemy_single' &&
+    overrideSingleOpponent !== undefined &&
+    isAlive(overrideSingleOpponent) &&
+    overrideSingleOpponent.side !== caster.side
+      ? [overrideSingleOpponent]
+      : resolvedTargets;
+  const primaryTarget = targets[0];
+
+  // Pay skill cost
+  const selfHpCostMult = caster.side === 'player' ? ctx.relicAgg.selfHpCostMult : 1;
+  let stacksConsumedByDetonate = false;
+  if (skill.cost.type === 'stacks') {
+    for (const eff of skill.effects) {
+      if (
+        eff.kind === 'detonate_status' &&
+        eff.detonate !== undefined &&
+        eff.detonate.statusId === skill.cost.statusId &&
+        eff.detonate.from === skill.cost.from
+      ) {
+        stacksConsumedByDetonate = true;
+        break;
+      }
+    }
+  }
+
+  switch (skill.cost.type) {
+    case 'none':
+      break;
+    case 'charge':
+      caster.charge = Math.max(0, caster.charge - skill.cost.value);
+      break;
+    case 'hp_pct': {
+      const hpCost = Math.max(1, Math.round(caster.maxHp * skill.cost.value * selfHpCostMult));
+      caster.hp = Math.max(1, caster.hp - hpCost);
+      break;
+    }
+    case 'cooldown':
+      caster.cooldowns.set(skill.id, skill.cost.value);
+      break;
+    case 'stacks':
+      if (!stacksConsumedByDetonate) {
+        const holder = skill.cost.from === 'self' ? caster : primaryTarget;
+        if (holder !== undefined) {
+          holder.statuses[skill.cost.statusId] = Math.max(
+            0,
+            holder.statuses[skill.cost.statusId] - skill.cost.value,
+          );
+        }
+      }
+      break;
+  }
+
+  if (caster.side === 'player') {
+    ctx.skillUseCount[skill.id] = (ctx.skillUseCount[skill.id] ?? 0) + 1;
+  }
+
+  if (ctx.recordTrace && depth === 0) {
+    ctx.trace.push(`  [${caster.side}] ${caster.species.name} 施放「${skill.name}」`);
+  }
+
+  for (const eff of skill.effects) {
+    resolveEffect(ctx, caster, skill, eff, targets, allies, opponents, depth);
+  }
+
+  if (skill.chargeGain !== undefined && skill.chargeGain > 0 && caster.statuses.charge_lock === 0) {
+    caster.charge += skill.chargeGain;
+  }
+}
+
+function resolveEffect(
+  ctx: BattleContext,
+  caster: CombatUnit,
+  skill: SkillDef,
+  eff: SkillEffect,
+  targets: readonly CombatUnit[],
+  allies: readonly CombatUnit[],
+  opponents: readonly CombatUnit[],
+  depth: number,
+): void {
+  switch (eff.kind) {
+    case 'damage': {
+      const hits = eff.hits ?? 1;
+      const power = eff.power ?? 10;
+      const pierce = eff.pierceShield ?? false;
+      const targetDivisor = Math.max(1, targets.length);
+      for (const target of targets) {
+        let totalDealt = 0;
+        for (let h = 0; h < hits; h += 1) {
+          if (!isAlive(target)) {
+            break;
+          }
+          totalDealt += applyDamageHit(
+            ctx,
+            caster,
+            target,
+            skill,
+            power,
+            pierce,
+            depth,
+            false,
+          );
+        }
+        if (eff.echoRatio !== undefined && eff.echoRatio > 0 && totalDealt > 0) {
+          caster.pendingEchoDamage += Math.max(
+            1,
+            Math.round((totalDealt * eff.echoRatio) / targetDivisor),
+          );
+        }
+      }
+      break;
+    }
+    case 'shield': {
+      const amount = scaleSupportPoints(caster, eff.power ?? 12);
+      const recipients =
+        skill.target === 'ally_all' ? allies.filter(isAlive) : [caster];
+      for (const r of recipients) {
+        r.shield += amount;
+      }
+      break;
+    }
+    case 'heal': {
+      const amount = scaleSupportPoints(caster, eff.power ?? 14);
+      const recipients =
+        skill.target === 'ally_all' ? allies.filter(isAlive) : [caster];
+      for (const r of recipients) {
+        r.hp = Math.min(r.maxHp, r.hp + amount);
+      }
+      break;
+    }
+    case 'apply_status': {
+      if (eff.status === undefined) {
+        break;
+      }
+      const { statusId, stacks, target: statusTarget } = eff.status;
+      if (statusTarget === 'self') {
+        applyStatusEffect(ctx, caster, caster, statusId, stacks);
+      } else if (statusTarget === 'ally_all') {
+        for (const ally of allies.filter(isAlive)) {
+          applyStatusEffect(ctx, caster, ally, statusId, stacks);
+        }
+      } else if (statusTarget === 'enemy_all') {
+        for (const opp of opponents.filter(isAlive)) {
+          applyStatusEffect(ctx, caster, opp, statusId, stacks);
+        }
+      } else {
+        for (const t of targets) {
+          applyStatusEffect(ctx, caster, t, statusId, stacks);
+        }
+      }
+      break;
+    }
+    case 'detonate_status': {
+      const det = eff.detonate;
+      if (det === undefined) {
+        break;
+      }
+      const detTargets = targets.length > 0 ? targets : [caster];
+      const bonus = det.bonusEffect ?? 'damage';
+      if (det.from === 'self') {
+        const stacks = caster.statuses[det.statusId];
+        if (stacks <= 0) {
+          break;
+        }
+        caster.statuses[det.statusId] = det.consumeAll ? 0 : Math.max(0, stacks - 1);
+        const totalPower = stacks * det.powerPerStack;
+        if (bonus === 'shield') {
+          caster.shield += scaleSupportPoints(caster, totalPower);
+        } else {
+          for (const target of detTargets) {
+            if (isAlive(target) && target.side !== caster.side) {
+              applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true);
+              if (bonus === 'weakness') {
+                applyStatusEffect(ctx, caster, target, 'weakness', Math.max(1, Math.min(3, stacks)));
+              }
+            }
+          }
+        }
+        break;
+      }
+
+      for (const target of detTargets) {
+        const stacks = target.statuses[det.statusId];
+        if (stacks <= 0) {
+          continue;
+        }
+        target.statuses[det.statusId] = det.consumeAll ? 0 : Math.max(0, stacks - 1);
+        const totalPower = stacks * det.powerPerStack;
+        if (bonus === 'shield') {
+          caster.shield += scaleSupportPoints(caster, totalPower);
+        } else if (bonus === 'weakness') {
+          if (isAlive(target) && target.side !== caster.side) {
+            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true);
+            applyStatusEffect(ctx, caster, target, 'weakness', Math.max(1, Math.min(3, stacks)));
+          }
+        } else {
+          if (isAlive(target) && target.side !== caster.side) {
+            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true);
+          }
+        }
+      }
+      break;
+    }
+    case 'gain_charge': {
+      const gain = eff.chargeGain ?? 1;
+      const recipients =
+        skill.target === 'ally_all' ? allies.filter(isAlive) : [caster];
+      for (const r of recipients) {
+        if (r.statuses.charge_lock === 0) {
+          r.charge += gain;
+        }
+      }
+      break;
+    }
+    case 'strip_shield': {
+      for (const t of targets) {
+        if (!isAlive(t) || t.shield <= 0) {
+          continue;
+        }
+        const stripAmt =
+          eff.power !== undefined ? scaleSupportPoints(caster, eff.power) : t.shield;
+        t.shield = Math.max(0, t.shield - stripAmt);
+        if (t.shield === 0) {
+          t.shieldBroken = true;
+          if (caster.side === 'player' && ctx.relicAgg.weaknessOnBreak > 0) {
+            t.statuses.weakness += ctx.relicAgg.weaknessOnBreak;
+          }
+          triggerPassiveSkills(ctx, caster, 'on_break', t, depth + 1);
+        }
+      }
+      break;
+    }
+    case 'calm_hostility': {
+      const rawDelta = eff.hostilityDelta ?? -12;
+      const reduction = Math.abs(rawDelta);
+      const calmTargets =
+        skill.target === 'self' || skill.target === 'ally_all'
+          ? opponents.filter(isAlive)
+          : targets.filter(isAlive);
+      for (const t of calmTargets) {
+        t.hostility = Math.max(0, t.hostility - reduction);
+      }
+      break;
+    }
+  }
+}
+
+function chooseBestActiveSkill(
+  ctx: BattleContext,
+  unit: CombatUnit,
+  opponents: readonly CombatUnit[],
+): SkillDef | undefined {
+  const livingOpponents = opponents.filter(isAlive);
+  const frontOpp = livingOpponents.find((o) => o.row === 'front') ?? livingOpponents[0];
+  const backOpp = livingOpponents.find((o) => o.row === 'back') ?? frontOpp;
+  const selfHpCostMult = unit.side === 'player' ? ctx.relicAgg.selfHpCostMult : 1;
+
+  const affordable = unit.skills.filter((sk) => {
+    const primaryOpp = sk.target === 'enemy_back' ? backOpp : frontOpp;
+    return sk.trigger === 'active' && isSkillAffordable(unit, sk, primaryOpp, selfHpCostMult);
+  });
+  if (affordable.length === 0) {
+    return undefined;
+  }
+
+  let bestSkill = affordable[0];
+  let bestScore = -Infinity;
+
+  for (const sk of affordable) {
+    let score = 0;
+    const primaryOpp = sk.target === 'enemy_back' ? backOpp : frontOpp;
+    const elemMult =
+      primaryOpp !== undefined ? getElementMultiplier(sk.element, primaryOpp.species.element) : 1.0;
+
+    for (const eff of sk.effects) {
+      switch (eff.kind) {
+        case 'damage': {
+          const hits = eff.hits ?? 1;
+          const pwr =
+            computeRawSkillDamage(effectiveAtk(unit), eff.power ?? 10, unit.powerScale) *
+            hits *
+            elemMult;
+          const aoeBonus = sk.target === 'enemy_all' ? Math.min(1.6, 0.8 + livingOpponents.length * 0.4) : 1;
+          score += pwr * 0.9 * aoeBonus;
+          if (eff.echoRatio !== undefined) {
+            score += eff.echoRatio * 10;
+          }
+          break;
+        }
+        case 'detonate_status': {
+          if (eff.detonate !== undefined) {
+            const holder = eff.detonate.from === 'self' ? unit : primaryOpp;
+            const stacks = holder?.statuses[eff.detonate.statusId] ?? 0;
+            score += stacks > 0 ? stacks * eff.detonate.powerPerStack * 3.5 : -10;
+          }
+          break;
+        }
+        case 'apply_status': {
+          if (eff.status !== undefined) {
+            const st = eff.status.statusId;
+            const targetCount =
+              eff.status.target === 'enemy_all' ? Math.max(1, livingOpponents.length) : 1;
+            if (st === 'charge_lock') {
+              const unlocked = (primaryOpp?.statuses.charge_lock ?? 0) === 0;
+              score += eff.status.stacks * targetCount * (unlocked ? 14 : 3);
+            } else if (st === 'corrode' || st === 'seal' || st === 'weakness' || st === 'vulnerable') {
+              const current = primaryOpp?.statuses[st] ?? 0;
+              score += eff.status.stacks * targetCount * (current < 3 ? 8 : 3.5);
+            } else {
+              score += eff.status.stacks * targetCount * 6;
+            }
+          }
+          break;
+        }
+        case 'strip_shield':
+          score += primaryOpp !== undefined && primaryOpp.shield > 0 ? 22 : -4;
+          break;
+        case 'heal':
+          score += unit.hp / unit.maxHp < 0.72 ? 26 : 4;
+          break;
+        case 'shield': {
+          const shieldAmt = eff.power ?? 12;
+          score += unit.shield < 18 ? shieldAmt * 1.1 : shieldAmt * 0.75;
+          break;
+        }
+        case 'gain_charge':
+          score += unit.statuses.charge_lock === 0 && unit.charge < 2 ? 11 : 1;
+          break;
+        case 'calm_hostility':
+          score += primaryOpp !== undefined && primaryOpp.hostility > 20 ? 10 : 1;
+          break;
+      }
+    }
+
+    if (sk.chargeGain !== undefined && sk.chargeGain > 0 && unit.statuses.charge_lock === 0) {
+      const hasHighChargePayoff = unit.skills.some(
+        (other) => other.cost.type === 'charge' && other.cost.value >= 2,
+      );
+      score += sk.chargeGain * (hasHighChargePayoff && unit.charge < 2 ? 7 : 3);
+    }
+
+    if (sk.cost.type === 'hp_pct' && unit.hp / unit.maxHp < 0.35) {
+      score -= 10;
+    }
+    if (sk.cost.type === 'charge' && sk.cost.value === 1) {
+      const hasTwoChargePayoff = unit.skills.some(
+        (other) => other.cost.type === 'charge' && other.cost.value >= 2,
+      );
+      if (hasTwoChargePayoff && (primaryOpp?.statuses.seal ?? 0) >= 1) {
+        score -= 8;
+      }
+    }
+    if (sk.cost.type === 'none') {
+      score += 0.5;
+    }
+
+    // Small deterministic tie-breaker so equally scored skills vary cleanly across runs
+    score += ctx.rng.next() * 2.5;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestSkill = sk;
+    }
+  }
+
+  return bestSkill;
+}
+
+function chooseSwapTargetIndex(ctx: BattleContext, active: CombatUnit): number {
+  const livingEnemies = ctx.enemies.filter(isAlive);
+  const frontEnemy = livingEnemies.find((e) => e.row === 'front') ?? livingEnemies[0];
+  if (frontEnemy === undefined) {
+    return -1;
+  }
+
+  const activeThreat = getElementMultiplier(frontEnemy.species.element, active.species.element);
+  const lowHp = active.hp / active.maxHp < 0.28;
+  const shouldConsiderSwap = lowHp || activeThreat > 1.0 || active.pendingEchoDamage > 6;
+  if (!shouldConsiderSwap) {
+    return -1;
+  }
+
+  let bestIdx = -1;
+  let bestScore = -Infinity;
+
+  for (const [idx, candidate] of ctx.playerSquad.entries()) {
+    if (idx === ctx.activePlayerIndex || !isAlive(candidate)) {
+      continue;
+    }
+    const candHpRatio = candidate.hp / candidate.maxHp;
+    if (candHpRatio < 0.35 && !lowHp) {
+      continue;
+    }
+    const offense = getElementMultiplier(candidate.species.element, frontEnemy.species.element);
+    const defense = getElementMultiplier(frontEnemy.species.element, candidate.species.element);
+    const score = offense * 2 - defense * 2 + candHpRatio * 1.8;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  }
+
+  if (bestIdx === -1) {
+    return -1;
+  }
+  const activeScore =
+    getElementMultiplier(active.species.element, frontEnemy.species.element) * 2 -
+    activeThreat * 2 +
+    (active.hp / active.maxHp) * 1.8;
+
+  return bestScore > activeScore + 0.9 ? bestIdx : -1;
+}
+
+function chooseBondCandidate(
+  ctx: BattleContext,
+  active: CombatUnit,
+  encounterKind: 'normal' | 'elite' | 'boss',
+): { readonly target: CombatUnit; readonly evaluation: BondEvaluation } | undefined {
+  const livingEnemies = ctx.enemies.filter(isAlive);
+  let best: { readonly target: CombatUnit; readonly evaluation: BondEvaluation } | undefined;
+
+  for (const enemy of livingEnemies) {
+    if (enemy.bondFailCount >= 2) {
+      continue;
+    }
+    const sameClanCount = ctx.playerSquad.filter((u) => u.species.clan === enemy.species.clan).length;
+    const evaluation = evaluateBondChance(
+      enemy,
+      sameClanCount,
+      ctx.floor,
+      ctx.relicAgg.bondRateBonus,
+      getAffixBondBonus(active),
+    );
+    if (!evaluation.conditionMet) {
+      continue;
+    }
+    if (active.hp / active.maxHp < 0.45 && evaluation.chance < 0.65) {
+      continue;
+    }
+    const threshold =
+      encounterKind === 'boss'
+        ? 0.45
+        : enemy.species.rarity === 'rare'
+          ? 0.34
+          : 0.48;
+    if (evaluation.chance >= threshold && (best === undefined || evaluation.chance > best.evaluation.chance)) {
+      best = { target: enemy, evaluation };
+    }
+  }
+
+  return best;
+}
+
+function processEndOfTurnEffects(ctx: BattleContext, unit: CombatUnit): void {
+  if (!isAlive(unit)) {
+    return;
+  }
+
+  // Corrode DoT
+  if (unit.statuses.corrode > 0) {
+    const dot =
+      unit.side === 'player'
+        ? Math.max(1, Math.round(unit.statuses.corrode * 3 * 0.75))
+        : unit.statuses.corrode * 3;
+    const hadShield = unit.shield > 0;
+    let rem = dot;
+    if (unit.shield > 0) {
+      const absorbed = Math.min(unit.shield, rem);
+      unit.shield -= absorbed;
+      rem -= absorbed;
+    }
+    if (hadShield && unit.shield === 0) {
+      unit.shieldBroken = true;
+      if (unit.side === 'enemy' && ctx.relicAgg.weaknessOnBreak > 0) {
+        unit.statuses.weakness += ctx.relicAgg.weaknessOnBreak;
+      }
+    }
+    unit.hp = Math.max(0, unit.hp - rem);
+    unit.statuses.corrode = Math.max(0, unit.statuses.corrode - 1);
+  }
+
+  if (!isAlive(unit)) {
+    return;
+  }
+
+  // Pending Echo discharge
+  dischargeEcho(ctx, unit, 0);
+
+  // Passive on_turn_end skills
+  const opp =
+    unit.side === 'player'
+      ? ctx.enemies.find(isAlive)
+      : getActivePlayer(ctx);
+  triggerPassiveSkills(ctx, unit, 'on_turn_end', opp, 0);
+
+  // Decay transient debuffs & cooldowns
+  if (unit.statuses.vulnerable > 0) {
+    unit.statuses.vulnerable -= 1;
+  }
+  if (unit.statuses.charge_lock > 0) {
+    unit.statuses.charge_lock -= 1;
+  }
+  for (const [skillId, cd] of unit.cooldowns.entries()) {
+    if (cd <= 1) {
+      unit.cooldowns.delete(skillId);
+    } else {
+      unit.cooldowns.set(skillId, cd - 1);
+    }
+  }
+}
+
+function runBattle(
+  ctx: BattleContext,
+  encounter: EncounterDef,
+): RunBattleSummary {
+  const activeStart = getActivePlayer(ctx);
+  if (activeStart === undefined) {
+    return {
+      floor: ctx.floor,
+      encounterId: encounter.id,
+      kind: encounter.kind,
+      outcome: 'loss',
+      turns: 0,
+      bondAttempts: 0,
+      bondSuccesses: 0,
+    };
+  }
+
+  // Battle start setup for player squad
+  for (const unit of ctx.playerSquad) {
+    unit.statuses.corrode = 0;
+    unit.statuses.seal = 0;
+    unit.statuses.echo = 0;
+    unit.statuses.ember = 0;
+    unit.statuses.weakness = 0;
+    unit.statuses.vulnerable = 0;
+    unit.statuses.charge_lock = 0;
+    unit.pendingEchoDamage = 0;
+    unit.shieldBroken = false;
+    unit.onHitTriggeredThisTurn = false;
+    unit.cooldowns.clear();
+    unit.hitByElements.clear();
+    unit.usedAffixStatusBonus.clear();
+    unit.charge = Math.max(0, ctx.relicAgg.startCharge);
+    unit.shield = Math.max(
+      0,
+      (unit.species.startingShield ?? 0) + getAffixStartingShieldBonus(unit.affixes),
+    );
+  }
+  activeStart.shield = Math.max(0, activeStart.shield + ctx.relicAgg.startShield);
+
+  if (ctx.recordTrace) {
+    ctx.trace.push(
+      `Floor ${ctx.floor} [${encounter.kind}] ${encounter.name} (${ctx.enemies.map((e) => e.species.name).join(' + ')})`,
+    );
+  }
+
+  // Fire on_enter skills at battle start
+  triggerPassiveSkills(ctx, activeStart, 'on_enter', ctx.enemies[0], 0);
+  for (const enemy of ctx.enemies) {
+    triggerPassiveSkills(ctx, enemy, 'on_enter', activeStart, 0);
+  }
+
+  let turns = 0;
+  let battleBondAttempts = 0;
+  let battleBondSuccesses = 0;
+  const maxTurns = 30;
+
+  while (turns < maxTurns) {
+    const activePlayer = getActivePlayer(ctx);
+    const livingEnemies = ctx.enemies.filter(isAlive);
+    if (activePlayer === undefined || livingEnemies.length === 0) {
+      break;
+    }
+
+    turns += 1;
+    for (const u of ctx.playerSquad) {
+      u.onHitTriggeredThisTurn = false;
+    }
+    for (const e of ctx.enemies) {
+      e.onHitTriggeredThisTurn = false;
+    }
+    const actors: CombatUnit[] = [activePlayer, ...livingEnemies];
+    actors.sort((a, b) => {
+      const diff = effectiveSpd(b) - effectiveSpd(a);
+      if (diff !== 0) {
+        return diff;
+      }
+      if (a.side !== b.side) {
+        return a.side === 'player' ? -1 : 1;
+      }
+      return a.slotIndex - b.slotIndex;
+    });
+
+    for (const actor of actors) {
+      if (!isAlive(actor)) {
+        continue;
+      }
+      const currentActive = getActivePlayer(ctx);
+      if (currentActive === undefined || ctx.enemies.every((e) => !isAlive(e))) {
+        break;
+      }
+
+      if (actor.side === 'player') {
+        if (actor !== currentActive) {
+          continue;
+        }
+        // 1. Check tactical swap
+        const swapIdx = chooseSwapTargetIndex(ctx, actor);
+        if (swapIdx !== -1) {
+          dischargeEcho(ctx, actor, 0);
+          ctx.activePlayerIndex = swapIdx;
+          const incoming = ctx.playerSquad[swapIdx];
+          if (incoming !== undefined) {
+            if (ctx.recordTrace) {
+              ctx.trace.push(`  [Swap] ${actor.species.name} -> ${incoming.species.name}`);
+            }
+            triggerPassiveSkills(ctx, incoming, 'on_enter', ctx.enemies.find(isAlive), 0);
+          }
+          continue;
+        }
+
+        // 2. Check bonding opportunity
+        const bondCandidate = chooseBondCandidate(ctx, actor, encounter.kind);
+        if (bondCandidate !== undefined) {
+          battleBondAttempts += 1;
+          ctx.bondAttempts += 1;
+          const success = ctx.rng.next() < bondCandidate.evaluation.chance;
+          if (success) {
+            bondCandidate.target.bonded = true;
+            battleBondSuccesses += 1;
+            ctx.bondSuccesses += 1;
+            ctx.bondedSpecies.push(bondCandidate.target.species);
+            if (ctx.recordTrace) {
+              ctx.trace.push(
+                `  [Bond OK] 结契成功 ${bondCandidate.target.species.name} (p=${(bondCandidate.evaluation.chance * 100).toFixed(0)}%)`,
+              );
+            }
+          } else {
+            bondCandidate.target.bondFailCount += 1;
+            applyBondFailure(bondCandidate.target);
+            if (ctx.recordTrace) {
+              ctx.trace.push(
+                `  [Bond FAIL] 结契失败 ${bondCandidate.target.species.name}，敌意升至 ${bondCandidate.target.hostility}`,
+              );
+            }
+          }
+          continue;
+        }
+
+        // 3. Cast best active skill
+        const chosenSkill = chooseBestActiveSkill(ctx, actor, ctx.enemies);
+        if (chosenSkill !== undefined) {
+          executeSkill(ctx, actor, chosenSkill, 0);
+        }
+      } else {
+        const chosenSkill = chooseBestActiveSkill(ctx, actor, [currentActive]);
+        if (chosenSkill !== undefined) {
+          executeSkill(ctx, actor, chosenSkill, 0);
+        }
+      }
+    }
+
+    // End of round effects
+    const endActive = getActivePlayer(ctx);
+    if (endActive !== undefined) {
+      processEndOfTurnEffects(ctx, endActive);
+    }
+    for (const enemy of ctx.enemies) {
+      processEndOfTurnEffects(ctx, enemy);
+    }
+  }
+
+  const playerAlive = ctx.playerSquad.some(isAlive);
+  const enemiesDefeated = ctx.enemies.every((e) => !isAlive(e));
+  const outcome: 'win' | 'loss' = playerAlive && enemiesDefeated ? 'win' : 'loss';
+
+  return {
+    floor: ctx.floor,
+    encounterId: encounter.id,
+    kind: encounter.kind,
+    outcome,
+    turns,
+    bondAttempts: battleBondAttempts,
+    bondSuccesses: battleBondSuccesses,
+  };
+}
+
+function rarityRank(rarity: Rarity): number {
+  switch (rarity) {
+    case 'common':
+      return 1;
+    case 'uncommon':
+      return 2;
+    case 'rare':
+      return 3;
+    case 'boss':
+      return 4;
+  }
+}
+
+function applyMaxHpRelicAdjustment(squad: CombatUnit[], oldMult: number, newMult: number): void {
+  if (oldMult === newMult || oldMult <= 0) {
+    return;
+  }
+  const ratio = newMult / oldMult;
+  for (const unit of squad) {
+    const nextMax = Math.max(20, Math.round(unit.maxHp * ratio));
+    unit.maxHp = nextMax;
+    unit.hp = Math.min(nextMax, Math.max(unit.hp > 0 ? 1 : 0, Math.round(unit.hp * ratio)));
+  }
+}
+
+export function simulateRun(
+  dataset: CodexDataset,
+  seed: number,
+  options?: SimRunOptions,
+): RunResult {
+  const rng = createRng(seed);
+  const effectiveMaxFloor = options?.maxFloor ?? getDatasetMaxFloor(dataset);
+  const codexBonus = options?.codexCompletionBonus ?? 0;
+  const recordTrace = options?.recordTrace ?? false;
+
+  const speciesMap = new Map<string, SpeciesDef>();
+  for (const sp of dataset.species) {
+    speciesMap.set(sp.id, sp);
+  }
+  const skillMap = new Map<string, SkillDef>();
+  for (const sk of dataset.skills) {
+    skillMap.set(sk.id, sk);
+  }
+  const relicMap = new Map<string, RelicDef>();
+  for (const r of dataset.relics) {
+    relicMap.set(r.id, r);
+  }
+
+  const startingSpecies = draftStartingSquad(dataset, rng, options?.startingSpeciesIds);
+  const playerSquad: CombatUnit[] = startingSpecies.map((sp, idx) =>
+    createPlayerUnit(idx, sp, rollAffixesForBeast(dataset, rng), skillMap, codexBonus),
+  );
+
+  const ownedRelics: RelicDef[] = [];
+  const ownedRelicIds = new Set<string>();
+  if (options?.startingRelicIds !== undefined) {
+    for (const rId of options.startingRelicIds) {
+      const r = relicMap.get(rId);
+      if (r !== undefined && !ownedRelicIds.has(r.id)) {
+        ownedRelicIds.add(r.id);
+        ownedRelics.push(r);
+      }
+    }
+  }
+
+  let relicAgg = aggregateRelics(ownedRelics);
+  applyMaxHpRelicAdjustment(playerSquad, 1, relicAgg.maxHpMult);
+
+  const trace: string[] = [];
+  const battles: RunBattleSummary[] = [];
+  const speciesDamageDealt: Record<string, number> = {};
+  const skillUseCount: Record<string, number> = {};
+  const skillDamageDealt: Record<string, number> = {};
+  const bondedSpeciesIds: string[] = [];
+  const squadSpeciesHistory = new Set<string>(startingSpecies.map((s) => s.id));
+
+  let floorReached = 1;
+  let diedOnFloor: number | null = null;
+  let totalTurns = 0;
+  let totalBondAttempts = 0;
+  let totalBondSuccesses = 0;
+
+  for (let floor = 1; floor <= effectiveMaxFloor; floor += 1) {
+    floorReached = floor;
+    const covering = dataset.encounters.filter(
+      (e) => e.floorMin <= floor && floor <= e.floorMax,
+    );
+    const normals = covering.filter((e) => e.kind === 'normal');
+    const nonBosses = covering.filter((e) => e.kind !== 'boss');
+    const bosses = covering.filter((e) => e.kind === 'boss');
+
+    const roomEncounters: EncounterDef[] = [];
+    const isBossFloor = (floor % 3 === 0 || floor === effectiveMaxFloor) && bosses.length > 0;
+    if (isBossFloor) {
+      if (nonBosses.length > 0) {
+        roomEncounters.push(rng.pickWeighted(nonBosses, (e) => e.weight));
+      }
+      roomEncounters.push(rng.pickWeighted(bosses, (e) => e.weight));
+    } else if (nonBosses.length > 0) {
+      const pool = floor === 1 && normals.length > 0 && rng.next() < 0.7 ? normals : nonBosses;
+      roomEncounters.push(rng.pickWeighted(pool, (e) => e.weight));
+    }
+
+    let evadesUsedOnFloor = 0;
+
+    for (const enc of roomEncounters) {
+      // Decide evade on non-boss rooms if squad HP is low (max 1 evade per floor)
+      const livingSquad = playerSquad.filter(isAlive);
+      const avgHpRatio =
+        livingSquad.length > 0
+          ? livingSquad.reduce((acc, u) => acc + u.hp / u.maxHp, 0) / livingSquad.length
+          : 0;
+      const evadeCost = clamp(0.1 + relicAgg.evadeCostDelta, 0, 0.25);
+      const evadeThreshold = evadeCost <= 0.04 ? 0.62 : 0.42;
+
+      if (
+        enc.kind !== 'boss' &&
+        enc.allowEvade &&
+        evadesUsedOnFloor < 1 &&
+        avgHpRatio < evadeThreshold &&
+        avgHpRatio > 0
+      ) {
+        evadesUsedOnFloor += 1;
+        for (const u of livingSquad) {
+          const loss = Math.round(u.maxHp * evadeCost);
+          u.hp = Math.max(1, u.hp - loss);
+        }
+        battles.push({
+          floor,
+          encounterId: enc.id,
+          kind: enc.kind,
+          outcome: 'evade',
+          turns: 0,
+          bondAttempts: 0,
+          bondSuccesses: 0,
+        });
+        if (recordTrace) {
+          trace.push(`Floor ${floor} [Evade] 避开 ${enc.name} (损耗 ${(evadeCost * 100).toFixed(0)}% 气血)`);
+        }
+        continue;
+      }
+
+      const enemies: CombatUnit[] = [];
+      for (const [slotIdx, slot] of enc.enemies.entries()) {
+        const sp = speciesMap.get(slot.speciesId);
+        if (sp === undefined) {
+          continue;
+        }
+        enemies.push(
+          createEnemyUnit(
+            slotIdx,
+            sp,
+            slot.row,
+            slot.levelScale,
+            slot.extraShield ?? 0,
+            relicAgg.hostilityDelta,
+            skillMap,
+          ),
+        );
+      }
+
+      const ctx: BattleContext = {
+        floor,
+        relicAgg,
+        playerSquad,
+        activePlayerIndex: Math.max(0, playerSquad.findIndex(isAlive)),
+        enemies,
+        rng,
+        trace,
+        recordTrace,
+        speciesDamageDealt,
+        skillUseCount,
+        skillDamageDealt,
+        bondAttempts: 0,
+        bondSuccesses: 0,
+        bondedSpecies: [],
+      };
+
+      const summary = runBattle(ctx, enc);
+      battles.push(summary);
+      totalTurns += summary.turns;
+      totalBondAttempts += summary.bondAttempts;
+      totalBondSuccesses += summary.bondSuccesses;
+
+      // Integrate bonded beasts into squad if an ally fainted or is lower rarity
+      for (const bondedSp of ctx.bondedSpecies) {
+        bondedSpeciesIds.push(bondedSp.id);
+        const faintedIdx = playerSquad.findIndex((u) => !isAlive(u));
+        if (faintedIdx !== -1) {
+          const recruit = createPlayerUnit(
+            faintedIdx,
+            bondedSp,
+            rollAffixesForBeast(dataset, rng),
+            skillMap,
+            codexBonus,
+          );
+          applyMaxHpRelicAdjustment([recruit], 1, relicAgg.maxHpMult);
+          playerSquad[faintedIdx] = recruit;
+          squadSpeciesHistory.add(bondedSp.id);
+        } else {
+          let weakestIdx = -1;
+          let weakestScore = Infinity;
+          for (const [idx, u] of playerSquad.entries()) {
+            const rankScore = rarityRank(u.species.rarity) * 100 + (u.hp / u.maxHp) * 50;
+            if (rankScore < weakestScore) {
+              weakestScore = rankScore;
+              weakestIdx = idx;
+            }
+          }
+          const weakest = weakestIdx !== -1 ? playerSquad[weakestIdx] : undefined;
+          if (
+            weakest !== undefined &&
+            rarityRank(bondedSp.rarity) > rarityRank(weakest.species.rarity)
+          ) {
+            const recruit = createPlayerUnit(
+              weakestIdx,
+              bondedSp,
+              rollAffixesForBeast(dataset, rng),
+              skillMap,
+              codexBonus,
+            );
+            applyMaxHpRelicAdjustment([recruit], 1, relicAgg.maxHpMult);
+            playerSquad[weakestIdx] = recruit;
+            squadSpeciesHistory.add(bondedSp.id);
+          }
+        }
+      }
+
+      if (summary.outcome === 'loss') {
+        diedOnFloor = floor;
+        break;
+      }
+
+      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss)
+      const isFinalBoss = floor === effectiveMaxFloor && enc.kind === 'boss';
+      if (!isFinalBoss && enc.rewardRelicChoices > 0) {
+        const availableRelics = dataset.relics.filter((r) => !ownedRelicIds.has(r.id));
+        if (availableRelics.length > 0) {
+          const choices: RelicDef[] = [];
+          const pool = [...availableRelics];
+          const numChoices = Math.min(enc.rewardRelicChoices, pool.length);
+          for (let c = 0; c < numChoices; c += 1) {
+            const pickIdx = rng.nextInt(pool.length);
+            const picked = pool.splice(pickIdx, 1)[0];
+            if (picked !== undefined) {
+              choices.push(picked);
+            }
+          }
+          let bestRelic: RelicDef | undefined;
+          let bestScore = -Infinity;
+          for (const candidate of choices) {
+            const score = scoreRelicForSquad(candidate, playerSquad, rng);
+            if (score > bestScore) {
+              bestScore = score;
+              bestRelic = candidate;
+            }
+          }
+          if (bestRelic !== undefined) {
+            const oldMaxHpMult = relicAgg.maxHpMult;
+            ownedRelicIds.add(bestRelic.id);
+            ownedRelics.push(bestRelic);
+            relicAgg = aggregateRelics(ownedRelics);
+            applyMaxHpRelicAdjustment(playerSquad, oldMaxHpMult, relicAgg.maxHpMult);
+            if (recordTrace) {
+              trace.push(`  [Relic] 获得遗物「${bestRelic.name}」`);
+            }
+          }
+        }
+      }
+    }
+
+    if (diedOnFloor !== null) {
+      break;
+    }
+
+    // Between-floor recovery (living units only; fainted units stay fainted)
+    if (floor < effectiveMaxFloor) {
+      const healPct = clamp(0.22 + relicAgg.healBetweenFloors, 0, 0.65);
+      for (const u of playerSquad) {
+        if (isAlive(u)) {
+          u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * healPct));
+        }
+      }
+    }
+  }
+
+  const cleared = diedOnFloor === null;
+  const startingSpeciesIds = startingSpecies.map((s) => s.id);
+  const squadSpeciesIds = Array.from(squadSpeciesHistory);
+  const acquiredRelicIds = ownedRelics.map((r) => r.id);
+
+  const hashPayload = [
+    seed,
+    cleared ? 1 : 0,
+    floorReached,
+    diedOnFloor ?? 0,
+    totalTurns,
+    totalBondAttempts,
+    totalBondSuccesses,
+    startingSpeciesIds.join(','),
+    squadSpeciesIds.join(','),
+    acquiredRelicIds.join(','),
+    bondedSpeciesIds.join(','),
+    battles.map((b) => `${b.floor}:${b.encounterId}:${b.outcome}:${b.turns}`).join('|'),
+  ].join('#');
+
+  return {
+    seed,
+    cleared,
+    floorReached,
+    maxFloor: effectiveMaxFloor,
+    diedOnFloor,
+    startingSpeciesIds,
+    squadSpeciesIds,
+    acquiredRelicIds,
+    bondedSpeciesIds,
+    battles,
+    totalTurns,
+    bondAttempts: totalBondAttempts,
+    bondSuccesses: totalBondSuccesses,
+    speciesDamageDealt,
+    skillUseCount,
+    skillDamageDealt,
+    trace,
+    runHash: fnv1aHash(hashPayload),
+  };
+}
+
+export function runBatchSimulation(
+  dataset: CodexDataset,
+  seeds: readonly number[],
+  options?: SimRunOptions,
+): BatchReport {
+  const effectiveMaxFloor = options?.maxFloor ?? getDatasetMaxFloor(dataset);
+  const seedCount = seeds.length;
+
+  let clearedCount = 0;
+  let diedInFirst3Count = 0;
+  let totalFloorReached = 0;
+  let totalCombatBattles = 0;
+  let totalTurns = 0;
+  let totalBondAttempts = 0;
+  let totalBondSuccesses = 0;
+  let runsWithBondAttempt = 0;
+  let runsWithRelic = 0;
+  let clearsWithRelic = 0;
+
+  const floorEntered = new Map<number, number>();
+  const floorDeaths = new Map<number, number>();
+
+  const speciesPicks = new Map<string, number>();
+  const speciesWins = new Map<string, number>();
+  const speciesDmg = new Map<string, number>();
+
+  const relicPicks = new Map<string, number>();
+  const relicWins = new Map<string, number>();
+
+  const skillUses = new Map<string, number>();
+  const skillDmg = new Map<string, number>();
+
+  const runHashes: string[] = [];
+
+  for (const seed of seeds) {
+    const res = simulateRun(dataset, seed, { ...options, recordTrace: false });
+    runHashes.push(res.runHash);
+
+    for (let floor = 1; floor <= Math.min(effectiveMaxFloor, res.floorReached); floor += 1) {
+      floorEntered.set(floor, (floorEntered.get(floor) ?? 0) + 1);
+    }
+    if (res.diedOnFloor !== null) {
+      floorDeaths.set(res.diedOnFloor, (floorDeaths.get(res.diedOnFloor) ?? 0) + 1);
+    }
+
+    if (res.cleared) {
+      clearedCount += 1;
+    }
+    if (res.diedOnFloor !== null && res.diedOnFloor <= 3) {
+      diedInFirst3Count += 1;
+    }
+    if (res.acquiredRelicIds.length > 0) {
+      runsWithRelic += 1;
+      if (res.cleared) {
+        clearsWithRelic += 1;
+      }
+    }
+    totalFloorReached += res.floorReached;
+    totalTurns += res.totalTurns;
+    totalBondAttempts += res.bondAttempts;
+    totalBondSuccesses += res.bondSuccesses;
+    if (res.bondAttempts > 0) {
+      runsWithBondAttempt += 1;
+    }
+    for (const b of res.battles) {
+      if (b.outcome !== 'evade') {
+        totalCombatBattles += 1;
+      }
+    }
+
+    const starterSet = new Set(res.startingSpeciesIds);
+    for (const spId of res.startingSpeciesIds) {
+      speciesPicks.set(spId, (speciesPicks.get(spId) ?? 0) + 1);
+      if (res.cleared) {
+        speciesWins.set(spId, (speciesWins.get(spId) ?? 0) + 1);
+      }
+    }
+    for (const [spId, dmg] of Object.entries(res.speciesDamageDealt)) {
+      if (starterSet.has(spId)) {
+        speciesDmg.set(spId, (speciesDmg.get(spId) ?? 0) + dmg);
+      }
+    }
+
+    for (const rId of res.acquiredRelicIds) {
+      relicPicks.set(rId, (relicPicks.get(rId) ?? 0) + 1);
+      if (res.cleared) {
+        relicWins.set(rId, (relicWins.get(rId) ?? 0) + 1);
+      }
+    }
+
+    for (const [skId, cnt] of Object.entries(res.skillUseCount)) {
+      skillUses.set(skId, (skillUses.get(skId) ?? 0) + cnt);
+    }
+    for (const [skId, dmg] of Object.entries(res.skillDamageDealt)) {
+      skillDmg.set(skId, (skillDmg.get(skId) ?? 0) + dmg);
+    }
+  }
+
+  const safeDiv = (num: number, den: number): number => (den > 0 ? num / den : 0);
+  const clearRate = safeDiv(clearedCount, seedCount);
+  const relicCohortClearRate = safeDiv(clearsWithRelic, runsWithRelic);
+  const floor3MortalityRate = safeDiv(diedInFirst3Count, seedCount);
+  const avgFloorReached = safeDiv(totalFloorReached, seedCount);
+  const avgTurnsPerBattle = safeDiv(totalTurns, totalCombatBattles);
+  const bondAttemptRate = safeDiv(runsWithBondAttempt, seedCount);
+  const bondSuccessRate = safeDiv(totalBondSuccesses, totalBondAttempts);
+
+  const floorStats: FloorReportRow[] = [];
+  for (let floor = 1; floor <= effectiveMaxFloor; floor += 1) {
+    const enteredRuns = floorEntered.get(floor) ?? 0;
+    const deathsOnFloor = floorDeaths.get(floor) ?? 0;
+    const survivedAfterFloor = Math.max(0, enteredRuns - deathsOnFloor);
+    floorStats.push({
+      floor,
+      enteredRuns,
+      deathsOnFloor,
+      floorMortalityRate: safeDiv(deathsOnFloor, enteredRuns),
+      cumulativeSurvivalRate: safeDiv(survivedAfterFloor, seedCount),
+    });
+  }
+
+  const speciesStats: SpeciesReportRow[] = dataset.species.map((sp) => {
+    const picks = speciesPicks.get(sp.id) ?? 0;
+    const wins = speciesWins.get(sp.id) ?? 0;
+    const dmg = speciesDmg.get(sp.id) ?? 0;
+    return {
+      id: sp.id,
+      name: sp.name,
+      clan: sp.clan,
+      rarity: sp.rarity,
+      picks,
+      pickRate: safeDiv(picks, seedCount),
+      wins,
+      winRate: safeDiv(wins, picks),
+      avgDamageDealt: safeDiv(dmg, picks),
+    };
+  });
+
+  const rawRelics = dataset.relics.map((r) => {
+    const picks = relicPicks.get(r.id) ?? 0;
+    const wins = relicWins.get(r.id) ?? 0;
+    const winRate = safeDiv(wins, picks);
+    return {
+      id: r.id,
+      name: r.name,
+      category: r.category,
+      picks,
+      pickRate: safeDiv(picks, seedCount),
+      wins,
+      winRate,
+      winRateDelta: picks > 0 ? winRate - relicCohortClearRate : 0,
+    };
+  });
+
+  const pickedDeltas = rawRelics
+    .filter((r) => r.picks > 0)
+    .map((r) => r.winRateDelta)
+    .sort((a, b) => a - b);
+
+  const relicStats: RelicReportRow[] = rawRelics.map((r) => {
+    let percentile = 0;
+    if (r.picks > 0 && pickedDeltas.length > 0) {
+      const belowOrEqual = pickedDeltas.filter((d) => d <= r.winRateDelta).length;
+      percentile = Math.round((belowOrEqual / pickedDeltas.length) * 100);
+    }
+    return {
+      ...r,
+      percentile,
+    };
+  });
+
+  const skillStats: SkillReportRow[] = dataset.skills.map((sk) => {
+    const useCount = skillUses.get(sk.id) ?? 0;
+    const dmg = skillDmg.get(sk.id) ?? 0;
+    return {
+      id: sk.id,
+      name: sk.name,
+      clan: sk.clan,
+      useCount,
+      avgDamage: safeDiv(dmg, useCount),
+    };
+  });
+
+  const flags: BalanceFlag[] = [];
+  if (seedCount >= 50) {
+    for (const sp of speciesStats) {
+      if (sp.picks === 0) {
+        flags.push({
+          kind: 'unused_species',
+          targetId: sp.id,
+          message: `Species ${sp.name} (${sp.id}) was never picked across ${seedCount} runs.`,
+        });
+      } else if (sp.winRate - clearRate > 0.18) {
+        flags.push({
+          kind: 'dominant_species',
+          targetId: sp.id,
+          message: `Species ${sp.name} (${sp.id}) winRate ${(sp.winRate * 100).toFixed(1)}% exceeds baseline by >18pp.`,
+        });
+      }
+    }
+    for (const r of relicStats) {
+      if (r.picks === 0) {
+        flags.push({
+          kind: 'unused_relic',
+          targetId: r.id,
+          message: `Relic ${r.name} (${r.id}) was never acquired across ${seedCount} runs.`,
+        });
+      } else if (r.winRateDelta > 0.15) {
+        flags.push({
+          kind: 'dominant_relic',
+          targetId: r.id,
+          message: `Relic ${r.name} (${r.id}) winRateDelta +${(r.winRateDelta * 100).toFixed(1)}pp is potentially over-tuned.`,
+        });
+      }
+    }
+    for (const sk of skillStats) {
+      if (sk.useCount === 0) {
+        flags.push({
+          kind: 'unused_skill',
+          targetId: sk.id,
+          message: `Skill ${sk.name} (${sk.id}) was never triggered across ${seedCount} runs.`,
+        });
+      }
+    }
+  }
+
+  const resultHash = fnv1aHash(
+    `${seedCount}|${effectiveMaxFloor}|${clearRate.toFixed(6)}|${floor3MortalityRate.toFixed(6)}|${runHashes.join(',')}`,
+  );
+
+  return {
+    seedCount,
+    maxFloor: effectiveMaxFloor,
+    resultHash,
+    floor3MortalityRate,
+    clearRate,
+    avgFloorReached,
+    avgTurnsPerBattle,
+    bondAttemptRate,
+    bondSuccessRate,
+    floorStats,
+    speciesStats,
+    relicStats,
+    skillStats,
+    flags,
+  };
+}
+
+function pct(v: number): string {
+  return `${(v * 100).toFixed(1)}%`;
+}
+
+export function formatReportMarkdown(report: BatchReport): string {
+  const lines: string[] = [];
+  lines.push(`# Nightcodex Balance Simulation Report (N=${report.seedCount}, MaxFloor=${report.maxFloor})`);
+  lines.push('');
+  lines.push(`- **Result Hash**: \`${report.resultHash}\``);
+  lines.push(`- **Floor 1–3 Mortality Rate**: ${pct(report.floor3MortalityRate)}`);
+  lines.push(`- **Full Clear Rate (Floor ${report.maxFloor})**: ${pct(report.clearRate)}`);
+  lines.push(`- **Avg Floor Reached**: ${report.avgFloorReached.toFixed(2)}`);
+  lines.push(`- **Avg Turns / Battle**: ${report.avgTurnsPerBattle.toFixed(2)}`);
+  lines.push(`- **Bond Attempt Rate**: ${pct(report.bondAttemptRate)} (Success: ${pct(report.bondSuccessRate)})`);
+  lines.push('');
+
+  lines.push('## Per-Floor Mortality');
+  lines.push('| Floor | Entered | Deaths | Floor Mortality% | Cumulative Survival% |');
+  lines.push('|---:|---:|---:|---:|---:|');
+  for (const row of report.floorStats) {
+    lines.push(
+      `| Floor ${row.floor} | ${row.enteredRuns} | ${row.deathsOnFloor} | ${pct(row.floorMortalityRate)} | ${pct(row.cumulativeSurvivalRate)} |`,
+    );
+  }
+  lines.push('');
+
+  lines.push('## Species Performance');
+  lines.push('| Species | Clan | Rarity | Picks | Pick% | Win% | AvgDmg |');
+  lines.push('|---|---|---|---:|---:|---:|---:|');
+  for (const sp of report.speciesStats) {
+    lines.push(
+      `| ${sp.name} (\`${sp.id}\`) | ${sp.clan} | ${sp.rarity} | ${sp.picks} | ${pct(sp.pickRate)} | ${pct(sp.winRate)} | ${sp.avgDamageDealt.toFixed(1)} |`,
+    );
+  }
+  lines.push('');
+
+  lines.push('## Relic Performance');
+  lines.push('| Relic | Category | Picks | Pick% | Win% | Delta | Percentile |');
+  lines.push('|---|---|---:|---:|---:|---:|---:|');
+  for (const r of report.relicStats) {
+    const deltaSign = r.winRateDelta >= 0 ? '+' : '';
+    lines.push(
+      `| ${r.name} (\`${r.id}\`) | ${r.category} | ${r.picks} | ${pct(r.pickRate)} | ${pct(r.winRate)} | ${deltaSign}${pct(r.winRateDelta)} | P${r.percentile} |`,
+    );
+  }
+  lines.push('');
+
+  lines.push('## Top / Low Skill Usage');
+  lines.push('| Skill | Clan | Uses | AvgDmg |');
+  lines.push('|---|---|---:|---:|');
+  for (const sk of report.skillStats) {
+    lines.push(`| ${sk.name} (\`${sk.id}\`) | ${sk.clan} | ${sk.useCount} | ${sk.avgDamage.toFixed(1)} |`);
+  }
+
+  if (report.flags.length > 0) {
+    lines.push('');
+    lines.push('## Balance Flags');
+    for (const flag of report.flags) {
+      lines.push(`- [${flag.kind}] ${flag.message}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function parseNumericFlag(args: readonly string[], prefix: string, fallback: number): number {
+  for (const arg of args) {
+    if (arg.startsWith(prefix)) {
+      const parsed = Number(arg.slice(prefix.length));
+      if (Number.isFinite(parsed)) {
+        return parsed;
+      }
+    }
+  }
+  return fallback;
+}
+
+function runCli(): void {
+  const args = process.argv.slice(2);
+  const single = args.includes('--single');
+  const runs = Math.max(1, Math.floor(parseNumericFlag(args, '--runs=', 1000)));
+  const seed = Math.floor(parseNumericFlag(args, '--seed=', 10001));
+  const maxFloorArg = parseNumericFlag(args, '--max-floor=', 0);
+  const codexBonus = parseNumericFlag(args, '--codex-bonus=', 0);
+  const options: SimRunOptions = {
+    ...(maxFloorArg > 0 ? { maxFloor: Math.floor(maxFloorArg) } : {}),
+    codexCompletionBonus: codexBonus,
+    recordTrace: single,
+  };
+
+  if (single) {
+    const res = simulateRun(CODEX_DATASET, seed, options);
+    console.log(`=== Single Run Trace (seed=${res.seed}, hash=${res.runHash}) ===`);
+    console.log(
+      `Cleared: ${res.cleared} | Floor: ${res.floorReached}/${res.maxFloor} | Squad: ${res.squadSpeciesIds.join(', ')} | Relics: ${res.acquiredRelicIds.join(', ') || 'none'}`,
+    );
+    for (const line of res.trace) {
+      console.log(line);
+    }
+    return;
+  }
+
+  const seeds = createSeedRange(seed, runs);
+  const report = runBatchSimulation(CODEX_DATASET, seeds, options);
+  console.log(formatReportMarkdown(report));
+}
+
+const entryArg = process.argv[1];
+const isMain =
+  entryArg !== undefined && import.meta.url === pathToFileURL(resolve(entryArg)).href;
+
+if (isMain) {
+  runCli();
+}
