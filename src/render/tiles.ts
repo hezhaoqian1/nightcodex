@@ -1,0 +1,1271 @@
+/**
+ * Procedural Eastern-fantasy nocturnal ruin dungeon tiles, architectural depth,
+ * lantern illumination, diegetic room seals, fog-of-war, and player token renderer
+ * for Nightcodex (夜谱).
+ *
+ * Pure presentation layer: strictly deterministic visual hashing (no gameplay RNG,
+ * no simulation logic, zero external assets).
+ */
+
+import { PALETTE, withAlpha } from './palette';
+import {
+  TILE_METRICS,
+  createVisualRng,
+  hashVisualSeed,
+  type FogState,
+  type RoomMarker,
+} from './coords';
+import { drawRoomMarker } from './emblems';
+
+export interface DungeonRenderCell {
+  readonly x: number;
+  readonly y: number;
+  readonly walkable: boolean;
+  readonly fog: FogState;
+  readonly marker: RoomMarker;
+  readonly hasLantern: boolean;
+}
+
+export interface DungeonRenderView {
+  readonly width: number;
+  readonly height: number;
+  readonly playerX: number;
+  readonly playerY: number;
+  readonly cells: readonly DungeonRenderCell[];
+}
+
+export interface TileRenderInput {
+  readonly gridX: number;
+  readonly gridY: number;
+  readonly walkable: boolean;
+  readonly fog: FogState;
+  readonly marker: RoomMarker;
+  readonly hasLantern: boolean;
+}
+
+type ActiveRoomMarker = Exclude<RoomMarker, 'none'>;
+
+interface MarkerSealStyle {
+  readonly ringAccent: string;
+  /** Present only on seals that emit a pulsing nocturnal floor aura (`exit`, `boss`). */
+  readonly glowColor?: string;
+}
+
+interface Anchor2D {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** Subtle slab wash alphas blended over `PALETTE.bgIndigo` using `PALETTE.bgPanel`. */
+const FLOOR_WASH_ALPHAS = [0, 0.28, 0.54] as const;
+
+const MARKER_SEAL_STYLES: Readonly<Record<ActiveRoomMarker, MarkerSealStyle>> = {
+  entrance: { ringAccent: PALETTE.borderStrong },
+  encounter: { ringAccent: PALETTE.foeOchre },
+  relic: { ringAccent: PALETTE.jadeBright },
+  sanctuary: { ringAccent: PALETTE.jadeBright },
+  exit: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
+  boss: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
+};
+
+function normalizeTime(timeSec?: number): number {
+  return typeof timeSec === 'number' && Number.isFinite(timeSec) ? timeSec : 0;
+}
+
+function pickFloorWashAlpha(rng: () => number): number {
+  const idx = Math.floor(rng() * FLOOR_WASH_ALPHAS.length);
+  return FLOOR_WASH_ALPHAS[idx] ?? 0;
+}
+
+function getVisualPhase(tag: string, gridX: number, gridY: number): number {
+  return (hashVisualSeed(`${tag}:${gridX}:${gridY}`) % 6283) / 1000;
+}
+
+function getLanternAnchor(walkable: boolean, x: number, y: number, size: number): Anchor2D {
+  if (walkable) {
+    return {
+      x: x + size * 0.84,
+      y: y + size * 0.17,
+    };
+  }
+  return {
+    x: x + size * 0.5,
+    y: y + size * 0.66,
+  };
+}
+
+function fillScaledEllipse(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+): void {
+  if (rx <= 0 || ry <= 0) {
+    return;
+  }
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(1, ry / rx);
+  ctx.beginPath();
+  ctx.arc(0, 0, rx, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawHiddenTile(
+  ctx: CanvasRenderingContext2D,
+  tile: TileRenderInput,
+  x: number,
+  y: number,
+  size: number,
+): void {
+  ctx.fillStyle = PALETTE.bgAbyss;
+  ctx.fillRect(x, y, size, size);
+
+  // Barely perceptible ink-mist vignette so unexplored abyss feels nocturnal rather than flat.
+  const rng = createVisualRng(hashVisualSeed(`fog:${tile.gridX}:${tile.gridY}`));
+  const mistCx = x + size * (0.3 + rng() * 0.4);
+  const mistCy = y + size * (0.3 + rng() * 0.4);
+  const mistRadius = Math.max(1, size * 0.72);
+  const mist = ctx.createRadialGradient(mistCx, mistCy, 0, mistCx, mistCy, mistRadius);
+  mist.addColorStop(0, withAlpha(PALETTE.inkMid, 0.065));
+  mist.addColorStop(0.6, withAlpha(PALETTE.inkDeep, 0.035));
+  mist.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+  ctx.fillStyle = mist;
+  ctx.fillRect(x, y, size, size);
+}
+
+function drawFlagstoneSlabBevel(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  inset: number,
+): void {
+  if (sw <= inset * 2.4 || sh <= inset * 2.4) {
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(sx + inset, sy + sh - inset * 0.65);
+  ctx.lineTo(sx + inset, sy + inset);
+  ctx.lineTo(sx + sw - inset * 0.65, sy + inset);
+  ctx.stroke();
+}
+
+function drawFlagstoneFloor(
+  ctx: CanvasRenderingContext2D,
+  tile: TileRenderInput,
+  x: number,
+  y: number,
+  size: number,
+): void {
+  const scale = size / TILE_METRICS.size;
+  const mortarW = Math.max(1, TILE_METRICS.mortarWidth * scale);
+  const rng = createVisualRng(hashVisualSeed(`floor:${tile.gridX}:${tile.gridY}`));
+
+  // Seeded base indigo courtyard stone derived purely from PALETTE tokens.
+  ctx.fillStyle = PALETTE.bgIndigo;
+  ctx.fillRect(x, y, size, size);
+
+  // Staggered running-bond courtyard flagstone joints.
+  const rowSplitRatio = 0.44 + rng() * 0.14;
+  const parity = (tile.gridX + tile.gridY) & 1;
+  const topSplitRatio = parity === 0 ? 0.24 + rng() * 0.22 : 0.54 + rng() * 0.22;
+  const botSplitRatio = parity === 0 ? 0.56 + rng() * 0.22 : 0.22 + rng() * 0.22;
+
+  const splitY = y + size * rowSplitRatio;
+  const topSplitX = x + size * topSplitRatio;
+  const botSplitX = x + size * botSplitRatio;
+
+  const slabs: readonly (readonly [number, number, number, number])[] = [
+    [x, y, topSplitX - x, splitY - y],
+    [topSplitX, y, x + size - topSplitX, splitY - y],
+    [x, splitY, botSplitX - x, y + size - splitY],
+    [botSplitX, splitY, x + size - botSplitX, y + size - splitY],
+  ];
+
+  // Subtle per-slab tonal variation overlaid onto the bgIndigo base using PALETTE.bgPanel.
+  for (const slab of slabs) {
+    const wash = pickFloorWashAlpha(rng);
+    if (wash > 0) {
+      ctx.fillStyle = withAlpha(PALETTE.bgPanel, wash);
+      ctx.fillRect(slab[0], slab[1], slab[2], slab[3]);
+    }
+  }
+
+  // Subtle upper-left moonlit bevel hairline inside each stone slab.
+  const bevelInset = mortarW * 0.9;
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.25);
+  ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  for (const slab of slabs) {
+    drawFlagstoneSlabBevel(ctx, slab[0], slab[1], slab[2], slab[3], bevelInset);
+  }
+
+  // Clean thin mortar grooves between staggered flagstones.
+  const halfMortar = mortarW * 0.5;
+  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.55);
+  ctx.lineWidth = mortarW;
+  ctx.beginPath();
+  ctx.moveTo(x, y + halfMortar);
+  ctx.lineTo(x + size, y + halfMortar);
+  ctx.moveTo(x + halfMortar, y);
+  ctx.lineTo(x + halfMortar, y + size);
+  ctx.moveTo(x, splitY);
+  ctx.lineTo(x + size, splitY);
+  ctx.moveTo(topSplitX, y);
+  ctx.lineTo(topSplitX, splitY);
+  ctx.moveTo(botSplitX, splitY);
+  ctx.lineTo(botSplitX, y + size);
+  ctx.stroke();
+
+  // Independent deterministic rolls for weathered stone cracks (~22%) and moss flecks (~14%).
+  const crackRoll = rng();
+  const mossRoll = rng();
+
+  if (crackRoll < 0.22) {
+    const anchorPick = Math.floor(rng() * 4);
+    let px = topSplitX;
+    let py = splitY;
+    if (anchorPick === 1) {
+      px = botSplitX;
+      py = splitY;
+    } else if (anchorPick === 2) {
+      px = x + size * (0.14 + rng() * 0.16);
+      py = splitY;
+    } else if (anchorPick === 3) {
+      px = topSplitX;
+      py = y + size * (0.14 + rng() * 0.18);
+    }
+
+    const pts: Anchor2D[] = [{ x: px, y: py }];
+    let angle = rng() * Math.PI * 2;
+    const steps = 3 + (rng() < 0.45 ? 1 : 0);
+    for (let i = 0; i < steps; i++) {
+      const segLen = size * (0.065 + rng() * 0.055);
+      angle += (rng() - 0.5) * 1.05;
+      px = Math.max(x + mortarW, Math.min(x + size - mortarW, px + Math.cos(angle) * segLen));
+      py = Math.max(y + mortarW, Math.min(y + size - mortarW, py + Math.sin(angle) * segLen));
+      pts.push({ x: px, y: py });
+    }
+
+    const firstPt = pts[0];
+    if (firstPt !== undefined) {
+      const lipOffset = 0.65 * scale;
+      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.14);
+      ctx.lineWidth = Math.max(0.7, 0.8 * scale);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(firstPt.x + lipOffset, firstPt.y + lipOffset);
+      for (let i = 1; i < pts.length; i++) {
+        const pt = pts[i];
+        if (pt !== undefined) {
+          ctx.lineTo(pt.x + lipOffset, pt.y + lipOffset);
+        }
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.5);
+      ctx.lineWidth = Math.max(0.75, 0.95 * scale);
+      ctx.beginPath();
+      ctx.moveTo(firstPt.x, firstPt.y);
+      for (let i = 1; i < pts.length; i++) {
+        const pt = pts[i];
+        if (pt !== undefined) {
+          ctx.lineTo(pt.x, pt.y);
+        }
+      }
+
+      // Occasional tiny secondary hairline fork.
+      const branchOrigin = pts[1];
+      if (branchOrigin !== undefined && rng() < 0.5) {
+        const forkAngle = angle + (rng() < 0.5 ? 0.78 : -0.78);
+        const forkLen = size * (0.05 + rng() * 0.045);
+        ctx.moveTo(branchOrigin.x, branchOrigin.y);
+        ctx.lineTo(
+          branchOrigin.x + Math.cos(forkAngle) * forkLen,
+          branchOrigin.y + Math.sin(forkAngle) * forkLen,
+        );
+      }
+      ctx.stroke();
+    }
+  }
+
+  if (mossRoll < 0.14) {
+    const cornerPick = Math.floor(rng() * 4);
+    let mx = topSplitX;
+    let my = splitY;
+    if (cornerPick === 1) {
+      mx = botSplitX;
+      my = splitY;
+    } else if (cornerPick === 2) {
+      mx = x + mortarW * 1.4;
+      my = splitY;
+    } else if (cornerPick === 3) {
+      mx = topSplitX;
+      my = y + mortarW * 1.4;
+    }
+
+    const fleckCount = 3 + Math.floor(rng() * 3);
+    for (let i = 0; i < fleckCount; i++) {
+      const fx = mx + (rng() - 0.5) * size * 0.15;
+      const fy = my + (rng() - 0.5) * size * 0.12;
+      const rx = Math.max(0.8, size * (0.02 + rng() * 0.024));
+      const ry = Math.max(0.7, size * (0.015 + rng() * 0.018));
+      ctx.fillStyle =
+        i === fleckCount - 1
+          ? withAlpha(PALETTE.jadeMid, 0.24)
+          : withAlpha(PALETTE.jadeDark, 0.36);
+      fillScaledEllipse(ctx, fx, fy, rx, ry);
+    }
+  }
+}
+
+function drawWallCapRelief(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  capH: number,
+  scale: number,
+  variant: number,
+): void {
+  const padX = size * 0.16;
+  const padY = capH * 0.24;
+  const rx = x + padX;
+  const ry = y + padY;
+  const rw = size - padX * 2;
+  const rh = capH - padY * 2;
+  if (rw < 6 || rh < 4) {
+    return;
+  }
+
+  const grooveWidth = Math.max(0.9, 1.05 * scale);
+  const drawGroovePath = (offset: number): void => {
+    ctx.beginPath();
+    if (variant === 0) {
+      // Recessed Eastern carved cartouche with notched corner shoulders.
+      const notch = Math.min(rw, rh) * 0.24;
+      ctx.moveTo(rx + notch + offset, ry + offset);
+      ctx.lineTo(rx + rw - notch + offset, ry + offset);
+      ctx.lineTo(rx + rw - notch + offset, ry + notch + offset);
+      ctx.lineTo(rx + rw + offset, ry + notch + offset);
+      ctx.lineTo(rx + rw + offset, ry + rh - notch + offset);
+      ctx.lineTo(rx + rw - notch + offset, ry + rh - notch + offset);
+      ctx.lineTo(rx + rw - notch + offset, ry + rh + offset);
+      ctx.lineTo(rx + notch + offset, ry + rh + offset);
+      ctx.lineTo(rx + notch + offset, ry + rh - notch + offset);
+      ctx.lineTo(rx + offset, ry + rh - notch + offset);
+      ctx.lineTo(rx + offset, ry + notch + offset);
+      ctx.lineTo(rx + notch + offset, ry + notch + offset);
+      ctx.closePath();
+    } else {
+      // Twin horizontal key-groove brackets.
+      const hook = Math.min(rw, rh) * 0.28;
+      ctx.moveTo(rx + offset, ry + hook + offset);
+      ctx.lineTo(rx + offset, ry + offset);
+      ctx.lineTo(rx + rw + offset, ry + offset);
+      ctx.lineTo(rx + rw + offset, ry + hook + offset);
+
+      ctx.moveTo(rx + offset, ry + rh - hook + offset);
+      ctx.lineTo(rx + offset, ry + rh + offset);
+      ctx.lineTo(rx + rw + offset, ry + rh + offset);
+      ctx.lineTo(rx + rw + offset, ry + rh - hook + offset);
+    }
+    ctx.stroke();
+  };
+
+  ctx.lineCap = 'square';
+  ctx.lineJoin = 'miter';
+  ctx.lineWidth = grooveWidth;
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.3);
+  drawGroovePath(0.8 * scale);
+
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.5);
+  drawGroovePath(0);
+}
+
+function drawCarvedRuinWall(
+  ctx: CanvasRenderingContext2D,
+  tile: TileRenderInput,
+  x: number,
+  y: number,
+  size: number,
+): void {
+  const scale = size / TILE_METRICS.size;
+  const bevelH = TILE_METRICS.bevelHeight * scale;
+  const rng = createVisualRng(hashVisualSeed(`wall:${tile.gridX}:${tile.gridY}`));
+
+  const capH = size * 0.68;
+  const faceY = y + capH;
+  const faceH = size - capH;
+
+  // 1. South-facing darker indigo masonry wall face.
+  ctx.fillStyle = PALETTE.bgPanel;
+  ctx.fillRect(x, faceY, size, faceH);
+
+  // Subtle architectural vertical depth shading on the masonry face.
+  const faceShade = ctx.createLinearGradient(x, faceY, x, y + size);
+  faceShade.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0.42));
+  faceShade.addColorStop(0.28, withAlpha(PALETTE.bgPanel, 0));
+  faceShade.addColorStop(0.7, withAlpha(PALETTE.inkDeep, 0.25));
+  faceShade.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
+  ctx.fillStyle = faceShade;
+  ctx.fillRect(x, faceY, size, faceH);
+
+  // Seeded carved brick seams across the wall face.
+  const faceMidY = faceY + faceH * (0.46 + rng() * 0.1);
+  const topBrickX = x + size * (0.28 + rng() * 0.44);
+  const botBrickX1 = x + size * (0.18 + rng() * 0.2);
+  const botBrickX2 = x + size * (0.62 + rng() * 0.2);
+
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.24);
+  ctx.lineWidth = Math.max(0.75, 0.85 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x + scale, faceMidY + scale);
+  ctx.lineTo(x + size - scale, faceMidY + scale);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.64);
+  ctx.lineWidth = Math.max(1, 1.15 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x, faceMidY);
+  ctx.lineTo(x + size, faceMidY);
+  ctx.moveTo(topBrickX, faceY);
+  ctx.lineTo(topBrickX, faceMidY);
+  ctx.moveTo(botBrickX1, faceMidY);
+  ctx.lineTo(botBrickX1, y + size);
+  ctx.moveTo(botBrickX2, faceMidY);
+  ctx.lineTo(botBrickX2, y + size);
+  ctx.stroke();
+
+  // 2. Raised top stone coping cap.
+  ctx.fillStyle = PALETTE.inkWash;
+  ctx.fillRect(x, y, size, capH);
+
+  const capShade = ctx.createLinearGradient(x, y, x, faceY);
+  capShade.addColorStop(0, withAlpha(PALETTE.borderStrong, 0.14));
+  capShade.addColorStop(0.45, withAlpha(PALETTE.inkWash, 0));
+  capShade.addColorStop(1, withAlpha(PALETTE.inkDeep, 0.22));
+  ctx.fillStyle = capShade;
+  ctx.fillRect(x, y, size, capH);
+
+  // Seeded ashlar stone seams on the wall coping cap.
+  const capSplitX = x + size * (0.3 + rng() * 0.4);
+  const hasSecondarySeam = rng() < 0.45;
+  const secondarySeamY = y + capH * (0.4 + rng() * 0.22);
+
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.3);
+  ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+  ctx.beginPath();
+  ctx.moveTo(capSplitX + scale, y + scale);
+  ctx.lineTo(capSplitX + scale, faceY - scale);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.56);
+  ctx.lineWidth = Math.max(1, 1.15 * scale);
+  ctx.beginPath();
+  ctx.moveTo(capSplitX, y);
+  ctx.lineTo(capSplitX, faceY);
+  if (hasSecondarySeam) {
+    ctx.moveTo(x, secondarySeamY);
+    ctx.lineTo(capSplitX, secondarySeamY);
+  }
+  ctx.stroke();
+
+  // Occasional subtle ancient geometric relief groove on wall caps.
+  const reliefRoll = rng();
+  const reliefVariant = rng() < 0.55 ? 0 : 1;
+  if (reliefRoll < 0.42) {
+    drawWallCapRelief(ctx, x, y, size, capH, scale, reliefVariant);
+  }
+
+  // Crisp upper & side moonlit stone highlight edges for unmistakable 2.5D depth.
+  const edgeW = Math.max(1, 1.25 * scale);
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.55);
+  ctx.lineWidth = edgeW;
+  ctx.beginPath();
+  ctx.moveTo(x + edgeW * 0.5, y);
+  ctx.lineTo(x + edgeW * 0.5, faceY);
+  ctx.moveTo(x + size - edgeW * 0.5, y);
+  ctx.lineTo(x + size - edgeW * 0.5, faceY);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.72);
+  ctx.lineWidth = Math.max(1.2, 1.45 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x, y + scale * 0.75);
+  ctx.lineTo(x + size, y + scale * 0.75);
+  ctx.stroke();
+
+  // Front coping overhang highlight lip + crisp underside shadow line.
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.68);
+  ctx.lineWidth = Math.max(1.1, 1.25 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x, faceY - scale * 0.65);
+  ctx.lineTo(x + size, faceY - scale * 0.65);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+  ctx.lineWidth = Math.max(1.3, 1.75 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x, faceY + scale * 0.8);
+  ctx.lineTo(x + size, faceY + scale * 0.8);
+  ctx.stroke();
+
+  // Grounding drop shadow along the bottom edge of the wall.
+  const shadowH = Math.max(2, Math.min(faceH * 0.55, bevelH * 0.75));
+  const dropShadow = ctx.createLinearGradient(x, y + size - shadowH, x, y + size);
+  dropShadow.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+  dropShadow.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.8));
+  ctx.fillStyle = dropShadow;
+  ctx.fillRect(x, y + size - shadowH, size, shadowH);
+
+  // Rare tiny moss fleck tucked into brick mortar (~12%).
+  if (rng() < 0.12) {
+    ctx.fillStyle = withAlpha(PALETTE.jadeDark, 0.34);
+    fillScaledEllipse(
+      ctx,
+      topBrickX + (rng() - 0.5) * size * 0.08,
+      faceMidY,
+      Math.max(0.9, size * 0.03),
+      Math.max(0.7, size * 0.018),
+    );
+  }
+}
+
+function drawFloorRoomSeal(
+  ctx: CanvasRenderingContext2D,
+  tile: TileRenderInput,
+  x: number,
+  y: number,
+  size: number,
+  timeSec: number,
+): void {
+  if (tile.marker === 'none') {
+    return;
+  }
+
+  const style = MARKER_SEAL_STYLES[tile.marker];
+  const scale = size / TILE_METRICS.size;
+  const cx = x + size * 0.5;
+  const cy = y + size * 0.5;
+  const ringR = size * 0.34;
+  const isVisible = tile.fog === 'visible';
+  const pulses = style.glowColor !== undefined;
+  const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
+  const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
+
+  // Soft pulsing aura beneath exit and boss seals.
+  if (style.glowColor !== undefined && isVisible) {
+    const auraR = Math.max(1, size * (0.41 + 0.05 * pulse));
+    const aura = ctx.createRadialGradient(cx, cy, ringR * 0.25, cx, cy, auraR);
+    aura.addColorStop(0, withAlpha(style.glowColor, 0.16 + 0.14 * pulse));
+    aura.addColorStop(0.65, withAlpha(style.glowColor, 0.06 + 0.06 * pulse));
+    aura.addColorStop(1, withAlpha(style.glowColor, 0));
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Recessed circular stone medallion well carved into the flagstone.
+  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.34);
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Engraved outer stone groove + subtle bevel rim.
+  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+  ctx.lineWidth = Math.max(1.4, 2.0 * scale);
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.44);
+  ctx.lineWidth = Math.max(0.85, 1.0 * scale);
+  ctx.beginPath();
+  ctx.arc(cx, cy, Math.max(1, ringR - 1.2 * scale), 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Semantic inlaid ring inside the engraved stone groove.
+  const inlayAlpha = pulses ? 0.44 + 0.38 * pulse : 0.48;
+  ctx.strokeStyle = withAlpha(style.ringAccent, inlayAlpha);
+  ctx.lineWidth = Math.max(1, 1.15 * scale);
+  ctx.beginPath();
+  ctx.arc(cx, cy, ringR * 0.85, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Four subtle cardinal bronze astrolabe ticks.
+  const tickInner = ringR * 0.84;
+  const tickOuter = ringR * 1.04;
+  ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.56 + 0.32 * pulse : 0.42);
+  ctx.lineWidth = Math.max(1, 1.15 * scale);
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - tickOuter);
+  ctx.lineTo(cx, cy - tickInner);
+  ctx.moveTo(cx, cy + tickInner);
+  ctx.lineTo(cx, cy + tickOuter);
+  ctx.moveTo(cx - tickOuter, cy);
+  ctx.lineTo(cx - tickInner, cy);
+  ctx.moveTo(cx + tickInner, cy);
+  ctx.lineTo(cx + tickOuter, cy);
+  ctx.stroke();
+
+  // Boss seal gains an additional segmented amber outer crest ring.
+  if (tile.marker === 'boss') {
+    const outerR = Math.min(size * 0.46, ringR * (1.16 + 0.04 * pulse));
+    ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.35 + 0.35 * pulse);
+    ctx.lineWidth = Math.max(1, 1.2 * scale);
+    const segmentSpan = Math.PI * 0.28;
+    for (let i = 0; i < 4; i++) {
+      const start = i * (Math.PI * 0.5) + Math.PI * 0.11;
+      ctx.beginPath();
+      ctx.arc(cx, cy, outerR, start, start + segmentSpan);
+      ctx.stroke();
+    }
+  }
+
+  // Centered shared room emblem (omit color override so multi-tone emblems like boss keep their amber core).
+  ctx.save();
+  drawRoomMarker(ctx, tile.marker, cx, cy, size * 0.48, {
+    lineWidth: Math.max(1.35, 1.7 * scale),
+  });
+  ctx.restore();
+}
+
+function drawLanternSconce(
+  ctx: CanvasRenderingContext2D,
+  tile: TileRenderInput,
+  x: number,
+  y: number,
+  size: number,
+  timeSec: number,
+): void {
+  const scale = size / TILE_METRICS.size;
+  const anchor = getLanternAnchor(tile.walkable, x, y, size);
+  const isVisible = tile.fog === 'visible';
+  const phase = getVisualPhase('lantern', tile.gridX, tile.gridY);
+  const breath = isVisible ? Math.sin(timeSec * 2.4 + phase) : 0;
+
+  const lx = anchor.x;
+  const ly = anchor.y;
+  const halfW = size * 0.088;
+  const halfH = size * 0.088;
+
+  // Compact local warm ember halo inside the tile.
+  if (isVisible) {
+    const glowR = Math.max(1, size * (0.24 + 0.025 * breath));
+    const glow = ctx.createRadialGradient(lx, ly, 0, lx, ly, glowR);
+    glow.addColorStop(0, withAlpha(PALETTE.amberBright, 0.34 + 0.05 * breath));
+    glow.addColorStop(0.42, withAlpha(PALETTE.amberPrimary, 0.18 + 0.03 * breath));
+    glow.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(lx, ly, glowR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ground / sconce shadow.
+  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.62);
+  fillScaledEllipse(ctx, lx, ly + halfH * 0.95, halfW * 1.12, halfH * 0.45);
+
+  // Carved dark stone plinth base.
+  ctx.fillStyle = PALETTE.inkDeep;
+  ctx.fillRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.72);
+  ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+  ctx.strokeRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
+
+  // Carved stone lantern housing box.
+  ctx.fillStyle = PALETTE.bgElevated;
+  ctx.fillRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.75);
+  ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+  ctx.strokeRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
+
+  // Miniature upturned Eastern stone pavilion eaves cap.
+  ctx.fillStyle = PALETTE.inkWash;
+  ctx.beginPath();
+  ctx.moveTo(lx, ly - halfH * 1.12);
+  ctx.lineTo(lx + halfW * 1.16, ly - halfH * 0.42);
+  ctx.lineTo(lx - halfW * 1.16, ly - halfH * 0.42);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.78);
+  ctx.lineWidth = Math.max(0.8, 0.9 * scale);
+  ctx.stroke();
+
+  // Glowing warm amber core: amberBright inside amberPrimary.
+  const coreScale = 0.94 + 0.08 * breath;
+  const outerCoreR = Math.max(1.2, size * 0.056 * coreScale);
+  const innerCoreR = Math.max(0.8, size * 0.03 * coreScale);
+
+  ctx.fillStyle = isVisible ? PALETTE.amberPrimary : PALETTE.amberMuted;
+  ctx.beginPath();
+  ctx.arc(lx, ly, outerCoreR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = isVisible ? PALETTE.amberBright : PALETTE.amberPrimary;
+  ctx.beginPath();
+  ctx.arc(lx, ly, innerCoreR, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+export function drawDungeonTile(
+  ctx: CanvasRenderingContext2D,
+  tile: TileRenderInput,
+  x: number,
+  y: number,
+  size: number,
+  timeSec?: number,
+): void {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(size) || size <= 0) {
+    return;
+  }
+
+  const t = normalizeTime(timeSec);
+
+  ctx.save();
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash([]);
+  }
+  ctx.beginPath();
+  ctx.rect(x, y, size, size);
+  ctx.clip();
+
+  if (tile.fog === 'hidden') {
+    drawHiddenTile(ctx, tile, x, y, size);
+    ctx.restore();
+    return;
+  }
+
+  if (tile.walkable) {
+    drawFlagstoneFloor(ctx, tile, x, y, size);
+  } else {
+    drawCarvedRuinWall(ctx, tile, x, y, size);
+  }
+
+  if (tile.marker !== 'none') {
+    drawFloorRoomSeal(ctx, tile, x, y, size, t);
+  }
+
+  if (tile.hasLantern) {
+    drawLanternSconce(ctx, tile, x, y, size, t);
+  }
+
+  if (tile.fog === 'explored') {
+    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.62);
+    ctx.fillRect(x, y, size, size);
+  }
+
+  ctx.restore();
+}
+
+export function drawPlayerToken(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  timeSec?: number,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(size) || size <= 0) {
+    return;
+  }
+
+  const t = normalizeTime(timeSec);
+  const scale = size / TILE_METRICS.size;
+  const radius = size * 0.42;
+  const pulse = Math.sin(t * 2.4);
+  const bobY = pulse * (size * 0.014);
+
+  ctx.save();
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash([]);
+  }
+
+  // Soft immediate warm lantern aura grounding the bearer on the floor.
+  const auraR = Math.max(1, radius * (1.18 + 0.06 * pulse));
+  const aura = ctx.createRadialGradient(cx, cy, radius * 0.14, cx, cy, auraR);
+  aura.addColorStop(0, withAlpha(PALETTE.amberPrimary, 0.24 + 0.04 * pulse));
+  aura.addColorStop(0.58, withAlpha(PALETTE.amberMuted, 0.09 + 0.02 * pulse));
+  aura.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Ground contact shadow beneath the hooded silhouette.
+  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.66);
+  fillScaledEllipse(ctx, cx, cy + radius * 0.72, radius * 0.58, radius * 0.22);
+
+  // Subtle directional compass halo ring.
+  const haloR = radius * (0.9 + 0.03 * pulse);
+  ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.48 + 0.08 * pulse);
+  ctx.lineWidth = Math.max(1, 1.2 * scale);
+  ctx.beginPath();
+  ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // North directional chevron + subtle E/S/W anchor ticks on the halo ring.
+  const chevronTipY = cy - haloR - radius * 0.16;
+  const chevronBaseY = cy - haloR + radius * 0.04;
+  const chevronHalfW = radius * 0.15;
+  ctx.fillStyle = PALETTE.amberBright;
+  ctx.beginPath();
+  ctx.moveTo(cx, chevronTipY);
+  ctx.lineTo(cx + chevronHalfW, chevronBaseY);
+  ctx.lineTo(cx, chevronBaseY - radius * 0.05);
+  ctx.lineTo(cx - chevronHalfW, chevronBaseY);
+  ctx.closePath();
+  ctx.fill();
+
+  const tickLen = radius * 0.1;
+  ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.65);
+  ctx.lineWidth = Math.max(1, 1.1 * scale);
+  ctx.beginPath();
+  ctx.moveTo(cx - haloR - tickLen * 0.4, cy);
+  ctx.lineTo(cx - haloR + tickLen * 0.6, cy);
+  ctx.moveTo(cx + haloR - tickLen * 0.6, cy);
+  ctx.lineTo(cx + haloR + tickLen * 0.4, cy);
+  ctx.moveTo(cx, cy + haloR - tickLen * 0.6);
+  ctx.lineTo(cx, cy + haloR + tickLen * 0.4);
+  ctx.stroke();
+
+  // Deep indigo hooded Eastern diamond silhouette bordered in bright warm amber.
+  const bodyCy = cy + bobY;
+  const topY = bodyCy - radius * 0.76;
+  const shoulderY = bodyCy - radius * 0.16;
+  const waistY = bodyCy + radius * 0.18;
+  const botY = bodyCy + radius * 0.7;
+
+  const cloakGrad = ctx.createLinearGradient(cx, topY, cx, botY);
+  cloakGrad.addColorStop(0, PALETTE.bgElevated);
+  cloakGrad.addColorStop(0.45, PALETTE.bgPanel);
+  cloakGrad.addColorStop(1, PALETTE.inkDeep);
+
+  ctx.beginPath();
+  ctx.moveTo(cx, topY);
+  ctx.lineTo(cx + radius * 0.42, shoulderY);
+  ctx.lineTo(cx + radius * 0.6, waistY);
+  ctx.lineTo(cx, botY);
+  ctx.lineTo(cx - radius * 0.6, waistY);
+  ctx.lineTo(cx - radius * 0.42, shoulderY);
+  ctx.closePath();
+  ctx.fillStyle = cloakGrad;
+  ctx.fill();
+
+  // Inner hooded lapel facet for crisp geometric structure.
+  ctx.beginPath();
+  ctx.moveTo(cx, bodyCy - radius * 0.56);
+  ctx.lineTo(cx + radius * 0.34, bodyCy + radius * 0.04);
+  ctx.lineTo(cx, bodyCy + radius * 0.48);
+  ctx.lineTo(cx - radius * 0.34, bodyCy + radius * 0.04);
+  ctx.closePath();
+  ctx.fillStyle = withAlpha(PALETTE.inkWash, 0.72);
+  ctx.fill();
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.5);
+  ctx.lineWidth = Math.max(0.85, 0.95 * scale);
+  ctx.stroke();
+
+  // Bright warm amber outer silhouette border.
+  ctx.beginPath();
+  ctx.moveTo(cx, topY);
+  ctx.lineTo(cx + radius * 0.42, shoulderY);
+  ctx.lineTo(cx + radius * 0.6, waistY);
+  ctx.lineTo(cx, botY);
+  ctx.lineTo(cx - radius * 0.6, waistY);
+  ctx.lineTo(cx - radius * 0.42, shoulderY);
+  ctx.closePath();
+  ctx.strokeStyle = PALETTE.amberBright;
+  ctx.lineWidth = Math.max(1.5, 1.9 * scale);
+  ctx.lineJoin = 'miter';
+  ctx.stroke();
+
+  // Glowing central amber lantern core held at chest center.
+  const coreY = bodyCy + radius * 0.05;
+  const corePulse = 0.94 + 0.08 * pulse;
+  const coreGlowR = Math.max(1, radius * 0.44 * corePulse);
+
+  const coreGlow = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, coreGlowR);
+  coreGlow.addColorStop(0, withAlpha(PALETTE.amberBright, 0.65));
+  coreGlow.addColorStop(0.5, withAlpha(PALETTE.amberPrimary, 0.26));
+  coreGlow.addColorStop(1, withAlpha(PALETTE.amberPrimary, 0));
+  ctx.fillStyle = coreGlow;
+  ctx.beginPath();
+  ctx.arc(cx, coreY, coreGlowR, 0, Math.PI * 2);
+  ctx.fill();
+
+  const coreW = radius * 0.21 * corePulse;
+  const coreH = radius * 0.27 * corePulse;
+  ctx.beginPath();
+  ctx.moveTo(cx, coreY - coreH);
+  ctx.lineTo(cx + coreW, coreY);
+  ctx.lineTo(cx, coreY + coreH);
+  ctx.lineTo(cx - coreW, coreY);
+  ctx.closePath();
+  ctx.fillStyle = PALETTE.amberPrimary;
+  ctx.fill();
+
+  const innerW = coreW * 0.6;
+  const innerH = coreH * 0.62;
+  ctx.beginPath();
+  ctx.moveTo(cx, coreY - innerH);
+  ctx.lineTo(cx + innerW, coreY);
+  ctx.lineTo(cx, coreY + innerH);
+  ctx.lineTo(cx - innerW, coreY);
+  ctx.closePath();
+  ctx.fillStyle = PALETTE.amberBright;
+  ctx.fill();
+
+  // Warm parchment incandescent heart spark (never pure white).
+  ctx.fillStyle = PALETTE.textPrimary;
+  ctx.beginPath();
+  ctx.arc(cx, coreY, Math.max(1, radius * 0.065), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Tiny bronze lantern cap ticks above and below the core.
+  ctx.strokeStyle = PALETTE.amberMuted;
+  ctx.lineWidth = Math.max(1, 1.15 * scale);
+  ctx.beginPath();
+  ctx.moveTo(cx - coreW * 0.55, coreY - coreH - scale * 0.7);
+  ctx.lineTo(cx + coreW * 0.55, coreY - coreH - scale * 0.7);
+  ctx.moveTo(cx - coreW * 0.55, coreY + coreH + scale * 0.7);
+  ctx.lineTo(cx + coreW * 0.55, coreY + coreH + scale * 0.7);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function cellKey(x: number, y: number): string {
+  return `${x},${y}`;
+}
+
+function drawCorridorDepthPass(
+  ctx: CanvasRenderingContext2D,
+  onScreenCells: readonly DungeonRenderCell[],
+  cellLookup: ReadonlyMap<string, DungeonRenderCell>,
+  originX: number,
+  originY: number,
+  tileSize: number,
+): void {
+  const scale = tileSize / TILE_METRICS.size;
+  const rimWidth = Math.max(1.2, 1.6 * scale);
+  const northShadowH = tileSize * 0.16;
+  const westShadowW = tileSize * 0.1;
+  const mistFeather = tileSize * 0.14;
+
+  ctx.save();
+  ctx.lineCap = 'butt';
+
+  for (const cell of onScreenCells) {
+    if (cell.fog === 'hidden') {
+      continue;
+    }
+
+    const tx = originX + cell.x * tileSize;
+    const ty = originY + cell.y * tileSize;
+    const isVisible = cell.fog === 'visible';
+
+    const north = cellLookup.get(cellKey(cell.x, cell.y - 1));
+    const south = cellLookup.get(cellKey(cell.x, cell.y + 1));
+    const west = cellLookup.get(cellKey(cell.x - 1, cell.y));
+    const east = cellLookup.get(cellKey(cell.x + 1, cell.y));
+
+    if (!cell.walkable) {
+      // Accentuate moonlit border edges where carved walls meet walkable corridors.
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, isVisible ? 0.82 : 0.3);
+      ctx.lineWidth = rimWidth;
+      ctx.beginPath();
+      if (north !== undefined && north.walkable && north.fog !== 'hidden') {
+        ctx.moveTo(tx, ty + rimWidth * 0.5);
+        ctx.lineTo(tx + tileSize, ty + rimWidth * 0.5);
+      }
+      if (south !== undefined && south.walkable && south.fog !== 'hidden') {
+        ctx.moveTo(tx, ty + tileSize - rimWidth * 0.5);
+        ctx.lineTo(tx + tileSize, ty + tileSize - rimWidth * 0.5);
+      }
+      if (west !== undefined && west.walkable && west.fog !== 'hidden') {
+        ctx.moveTo(tx + rimWidth * 0.5, ty);
+        ctx.lineTo(tx + rimWidth * 0.5, ty + tileSize);
+      }
+      if (east !== undefined && east.walkable && east.fog !== 'hidden') {
+        ctx.moveTo(tx + tileSize - rimWidth * 0.5, ty);
+        ctx.lineTo(tx + tileSize - rimWidth * 0.5, ty + tileSize);
+      }
+      ctx.stroke();
+    } else {
+      // Cast subtle architectural wall shadows onto adjacent walkable flagstones.
+      if (north !== undefined && !north.walkable && north.fog !== 'hidden') {
+        const shadow = ctx.createLinearGradient(tx, ty, tx, ty + northShadowH);
+        shadow.addColorStop(0, withAlpha(PALETTE.bgAbyss, isVisible ? 0.48 : 0.22));
+        shadow.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+        ctx.fillStyle = shadow;
+        ctx.fillRect(tx, ty, tileSize, northShadowH);
+      }
+      if (west !== undefined && !west.walkable && west.fog !== 'hidden') {
+        const shadow = ctx.createLinearGradient(tx, ty, tx + westShadowW, ty);
+        shadow.addColorStop(0, withAlpha(PALETTE.bgAbyss, isVisible ? 0.26 : 0.14));
+        shadow.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+        ctx.fillStyle = shadow;
+        ctx.fillRect(tx, ty, westShadowW, tileSize);
+      }
+    }
+
+    // Soft nocturnal ink-mist feather along edges bordering hidden or explored fog.
+    const mistAlpha = isVisible ? 0.34 : 0.22;
+    const exploredFeatherAlpha = 0.22;
+    const edgeMistAlpha = (neighbor: DungeonRenderCell | undefined): number => {
+      if (neighbor === undefined) return 0;
+      if (neighbor.fog === 'hidden') return mistAlpha;
+      if (isVisible && neighbor.fog === 'explored') return exploredFeatherAlpha;
+      return 0;
+    };
+
+    const northMist = edgeMistAlpha(north);
+    if (northMist > 0) {
+      const grad = ctx.createLinearGradient(tx, ty, tx, ty + mistFeather);
+      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, northMist));
+      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(tx, ty, tileSize, mistFeather);
+    }
+    const southMist = edgeMistAlpha(south);
+    if (southMist > 0) {
+      const grad = ctx.createLinearGradient(tx, ty + tileSize, tx, ty + tileSize - mistFeather);
+      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, southMist));
+      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(tx, ty + tileSize - mistFeather, tileSize, mistFeather);
+    }
+    const westMist = edgeMistAlpha(west);
+    if (westMist > 0) {
+      const grad = ctx.createLinearGradient(tx, ty, tx + mistFeather, ty);
+      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, westMist));
+      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(tx, ty, mistFeather, tileSize);
+    }
+    const eastMist = edgeMistAlpha(east);
+    if (eastMist > 0) {
+      const grad = ctx.createLinearGradient(tx + tileSize, ty, tx + tileSize - mistFeather, ty);
+      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, eastMist));
+      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(tx + tileSize - mistFeather, ty, mistFeather, tileSize);
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawLanternLightPool(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  peakAlpha: number,
+): void {
+  if (radius <= 0 || peakAlpha <= 0) {
+    return;
+  }
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+  grad.addColorStop(0, withAlpha(PALETTE.amberBright, peakAlpha));
+  grad.addColorStop(0.28, withAlpha(PALETTE.amberPrimary, peakAlpha * 0.68));
+  grad.addColorStop(0.62, withAlpha(PALETTE.amberMuted, peakAlpha * 0.28));
+  grad.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawViewportVignette(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+): void {
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  const innerR = Math.max(1, Math.min(width, height) * 0.36);
+  const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
+
+  const vignette = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+  vignette.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+  vignette.addColorStop(0.62, withAlpha(PALETTE.bgAbyss, 0.08));
+  vignette.addColorStop(0.86, withAlpha(PALETTE.bgAbyss, 0.34));
+  vignette.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.62));
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, width, height);
+}
+
+export function drawDungeonViewport(
+  ctx: CanvasRenderingContext2D,
+  dungeon: DungeonRenderView,
+  width: number,
+  height: number,
+  timeSec?: number,
+): void {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return;
+  }
+
+  const t = normalizeTime(timeSec);
+
+  ctx.save();
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash([]);
+  }
+  ctx.beginPath();
+  ctx.rect(0, 0, width, height);
+  ctx.clip();
+
+  // Solid nocturnal abyss backdrop.
+  ctx.fillStyle = PALETTE.bgAbyss;
+  ctx.fillRect(0, 0, width, height);
+
+  if (
+    !Number.isFinite(dungeon.width) ||
+    !Number.isFinite(dungeon.height) ||
+    dungeon.width <= 0 ||
+    dungeon.height <= 0
+  ) {
+    drawViewportVignette(ctx, width, height);
+    ctx.restore();
+    return;
+  }
+
+  const rawTileSize = Math.floor(
+    Math.min((width * 0.72) / dungeon.width, (height * 0.76) / dungeon.height),
+  );
+  const tileSize = Math.max(48, Math.min(64, rawTileSize));
+
+  const hasValidPlayer = Number.isFinite(dungeon.playerX) && Number.isFinite(dungeon.playerY);
+  const focusX = hasValidPlayer ? dungeon.playerX : (dungeon.width - 1) * 0.5;
+  const focusY = hasValidPlayer ? dungeon.playerY : (dungeon.height - 1) * 0.5;
+
+  const originX = Math.round(width * 0.5 - (focusX + 0.5) * tileSize);
+  const originY = Math.round(height * 0.5 - (focusY + 0.5) * tileSize);
+
+  const cellLookup = new Map<string, DungeonRenderCell>();
+  const onScreenCells: DungeonRenderCell[] = [];
+  const visibleWalkableCells: DungeonRenderCell[] = [];
+  const visibleWallCells: DungeonRenderCell[] = [];
+  const activeLanternCells: DungeonRenderCell[] = [];
+  const lightCullMargin = tileSize * (TILE_METRICS.lanternRadiusTiles + 1);
+
+  for (const cell of dungeon.cells) {
+    cellLookup.set(cellKey(cell.x, cell.y), cell);
+
+    const tx = originX + cell.x * tileSize;
+    const ty = originY + cell.y * tileSize;
+
+    const inViewport =
+      tx + tileSize > 0 && tx < width && ty + tileSize > 0 && ty < height;
+    if (inViewport) {
+      onScreenCells.push(cell);
+      if (cell.fog === 'visible') {
+        if (cell.walkable) {
+          visibleWalkableCells.push(cell);
+        } else {
+          visibleWallCells.push(cell);
+        }
+      }
+    }
+
+    if (
+      cell.fog === 'visible' &&
+      cell.hasLantern &&
+      tx + tileSize + lightCullMargin > 0 &&
+      tx - lightCullMargin < width &&
+      ty + tileSize + lightCullMargin > 0 &&
+      ty - lightCullMargin < height
+    ) {
+      activeLanternCells.push(cell);
+    }
+  }
+
+  // Pass 1: Render visible-viewport dungeon tiles.
+  for (const cell of onScreenCells) {
+    const tx = originX + cell.x * tileSize;
+    const ty = originY + cell.y * tileSize;
+    drawDungeonTile(
+      ctx,
+      {
+        gridX: cell.x,
+        gridY: cell.y,
+        walkable: cell.walkable,
+        fog: cell.fog,
+        marker: cell.marker,
+        hasLantern: cell.hasLantern,
+      },
+      tx,
+      ty,
+      tileSize,
+      t,
+    );
+  }
+
+  // Pass 2: Wall-to-floor architectural rims, cast wall shadows, and soft fog edges.
+  drawCorridorDepthPass(ctx, onScreenCells, cellLookup, originX, originY, tileSize);
+
+  // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
+  const playerCx = originX + (focusX + 0.5) * tileSize;
+  const playerCy = originY + (focusY + 0.5) * tileSize;
+  const playerCell = hasValidPlayer
+    ? cellLookup.get(cellKey(Math.round(dungeon.playerX), Math.round(dungeon.playerY)))
+    : undefined;
+  const showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
+
+  const drawLightPoolsForClip = (cells: readonly DungeonRenderCell[], intensityScale: number): void => {
+    if (cells.length === 0) return;
+    ctx.save();
+    ctx.beginPath();
+    for (const cell of cells) {
+      ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+    }
+    ctx.clip();
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (const lanternCell of activeLanternCells) {
+      const tx = originX + lanternCell.x * tileSize;
+      const ty = originY + lanternCell.y * tileSize;
+      const anchor = getLanternAnchor(lanternCell.walkable, tx, ty, tileSize);
+      const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
+      const breath = Math.sin(t * 2.4 + phase);
+      const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
+      const peakAlpha = (0.145 + 0.024 * breath) * intensityScale;
+      drawLanternLightPool(ctx, anchor.x, anchor.y, radius, peakAlpha);
+    }
+
+    if (showPlayerLight) {
+      const playerBreath = Math.sin(t * 2.4);
+      const playerLightR =
+        tileSize * (TILE_METRICS.lanternRadiusTiles * 0.94) * (0.96 + 0.04 * playerBreath);
+      const playerPeakAlpha = (0.165 + 0.025 * playerBreath) * intensityScale;
+      drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
+    }
+
+    ctx.restore();
+  };
+
+  if (activeLanternCells.length > 0 || showPlayerLight) {
+    // Full warm lantern pool on walkable stone; restrained 0.34x graze on wall caps to prevent grey blowout.
+    drawLightPoolsForClip(visibleWalkableCells, 1.0);
+    drawLightPoolsForClip(visibleWallCells, 0.34);
+  }
+
+  // Pass 4: Soft nocturnal edge vignette framing the stage.
+  drawViewportVignette(ctx, width, height);
+
+  // Pass 5: Player lantern-bearer token rendered cleanly on top.
+  if (hasValidPlayer) {
+    drawPlayerToken(ctx, playerCx, playerCy, tileSize, t);
+  }
+
+  ctx.restore();
+}

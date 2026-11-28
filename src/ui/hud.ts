@@ -1,0 +1,1181 @@
+/**
+ * Permanent Compact HUD for Nightcodex (夜谱).
+ *
+ * Strictly presentation-only:
+ * - Reads immutable `UiViewModel` snapshots; zero game logic, zero probability calculation.
+ * - Permanent layout: Top Bar, Top-Right Minimap (小地图), Bottom-Left 3-Slot Party Strip (队伍栏),
+ *   Bottom-Right Relic Bar (遗物栏), and contextual Battle Binding Telemetry Bar.
+ * - Colorblind-safe: combines PALETTE hues with procedural Canvas emblems, geometric glyphs,
+ *   diagonal stripes, and explicit Chinese text labels.
+ */
+
+import { SPRITE_SIZES } from '../render/coords';
+import { drawCreature } from '../render/creatures';
+import {
+  drawClanEmblem,
+  drawElementEmblem,
+  drawRelicCategoryEmblem,
+  drawRoomMarker,
+  drawStatusGlyph,
+} from '../render/emblems';
+import {
+  CLAN_LABELS,
+  ELEMENT_LABELS,
+  PALETTE,
+  withAlpha,
+} from '../render/palette';
+import type {
+  BindingTelemetryView,
+  DungeonView,
+  RelicView,
+  RoomMarker,
+  UiActionHandlers,
+  UiViewModel,
+  UnitView,
+} from './viewModel';
+
+export interface HudUpdateOptions {
+  readonly isPreview?: boolean;
+}
+
+export interface HudController {
+  update(vm: UiViewModel, options?: HudUpdateOptions): void;
+  destroy(): void;
+}
+
+const MINIMAP_DESKTOP_W = 164;
+const MINIMAP_DESKTOP_H = 126;
+const MINIMAP_COMPACT_W = 152;
+const MINIMAP_COMPACT_H = 112;
+const PARTY_SLOT_COUNT = 3;
+
+const RELIC_CATEGORY_LABELS: Readonly<Record<RelicView['category'], string>> = {
+  combat: '战斗遗物',
+  dungeon: '地牢遗物',
+  pact: '结契遗物',
+};
+
+function getMinimapCssSize(): { readonly w: number; readonly h: number } {
+  if (
+    typeof window !== 'undefined' &&
+    (window.innerWidth <= 1120 || window.innerHeight <= 680)
+  ) {
+    return { w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H };
+  }
+  return { w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H };
+}
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) {
+    el.className = className;
+  }
+  if (text !== undefined) {
+    el.textContent = text;
+  }
+  return el;
+}
+
+function getHiDpiRatio(): number {
+  const raw = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return 1;
+  }
+  return Math.min(raw, 2);
+}
+
+function prepareCanvas(
+  canvas: HTMLCanvasElement,
+  cssWidth: number,
+  cssHeight: number,
+): CanvasRenderingContext2D | null {
+  const dpr = getHiDpiRatio();
+  const targetW = Math.max(1, Math.round(cssWidth * dpr));
+  const targetH = Math.max(1, Math.round(cssHeight * dpr));
+
+  if (canvas.width !== targetW) {
+    canvas.width = targetW;
+  }
+  if (canvas.height !== targetH) {
+    canvas.height = targetH;
+  }
+  canvas.style.width = `${cssWidth}px`;
+  canvas.style.height = `${cssHeight}px`;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssWidth, cssHeight);
+  return ctx;
+}
+
+function clampPct(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, value));
+}
+
+function safeInt(value: number, min = 0, fallback = min): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.round(value));
+}
+
+function safeSignedInt(value: number, fallback = 0): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.round(value);
+}
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  return target.isContentEditable;
+}
+
+function drawPlayerDiamond(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  withHalo: boolean,
+): void {
+  ctx.save();
+  try {
+    if (withHalo) {
+      ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.28);
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - radius);
+    ctx.lineTo(cx + radius, cy);
+    ctx.lineTo(cx, cy + radius);
+    ctx.lineTo(cx - radius, cy);
+    ctx.closePath();
+    ctx.fillStyle = PALETTE.amberBright;
+    ctx.fill();
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = PALETTE.inkDeep;
+    ctx.stroke();
+
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(1, radius * 0.26), 0, Math.PI * 2);
+    ctx.fill();
+  } finally {
+    ctx.restore();
+  }
+}
+
+function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
+  const { w: minimapW, h: minimapH } = getMinimapCssSize();
+  const ctx = prepareCanvas(canvas, minimapW, minimapH);
+  if (!ctx) {
+    return;
+  }
+
+  ctx.fillStyle = PALETTE.bgAbyss;
+  ctx.fillRect(0, 0, minimapW, minimapH);
+
+  const cols = safeInt(dungeon.width, 1);
+  const rows = safeInt(dungeon.height, 1);
+  const pad = 6;
+  const rawCellSize = Math.min((minimapW - pad * 2) / cols, (minimapH - pad * 2) / rows);
+  const cellSize = rawCellSize >= 4 ? Math.floor(rawCellSize) : Math.max(1, rawCellSize);
+  const gridW = cols * cellSize;
+  const gridH = rows * cellSize;
+  const offsetX = Math.floor((minimapW - gridW) / 2);
+  const offsetY = Math.floor((minimapH - gridH) / 2);
+
+  // Subtle architectural grid frame
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.7);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(offsetX - 0.5, offsetY - 0.5, gridW + 1, gridH + 1);
+
+  for (const cell of dungeon.cells) {
+    if (
+      !Number.isFinite(cell.x) ||
+      !Number.isFinite(cell.y) ||
+      cell.x < 0 ||
+      cell.x >= cols ||
+      cell.y < 0 ||
+      cell.y >= rows
+    ) {
+      continue;
+    }
+    const px = offsetX + cell.x * cellSize;
+    const py = offsetY + cell.y * cellSize;
+
+    if (cell.fog === 'hidden') {
+      ctx.fillStyle = PALETTE.bgAbyss;
+      ctx.fillRect(px, py, cellSize, cellSize);
+      continue;
+    }
+
+    if (!cell.walkable) {
+      ctx.fillStyle = cell.fog === 'visible' ? PALETTE.inkWash : PALETTE.inkMid;
+      ctx.fillRect(px, py, cellSize, cellSize);
+      if (cellSize >= 5) {
+        ctx.strokeStyle =
+          cell.fog === 'visible'
+            ? withAlpha(PALETTE.borderStrong, 0.65)
+            : withAlpha(PALETTE.borderSubtle, 0.75);
+        ctx.lineWidth = 0.75;
+        ctx.strokeRect(px + 0.5, py + 0.5, Math.max(1, cellSize - 1), Math.max(1, cellSize - 1));
+      }
+      continue;
+    }
+
+    // Walkable chamber / corridor cell
+    if (cell.fog === 'visible') {
+      ctx.fillStyle = cell.hasLantern ? PALETTE.bgElevated : PALETTE.bgPanel;
+    } else {
+      ctx.fillStyle = PALETTE.bgIndigo;
+    }
+    ctx.fillRect(px, py, cellSize, cellSize);
+
+    if (cell.fog === 'visible' && cell.hasLantern) {
+      ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.18);
+      ctx.fillRect(px, py, cellSize, cellSize);
+    }
+
+    if (cellSize >= 5) {
+      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, cell.fog === 'visible' ? 0.5 : 0.35);
+      ctx.lineWidth = 0.5;
+      ctx.strokeRect(px + 0.25, py + 0.25, Math.max(1, cellSize - 0.5), Math.max(1, cellSize - 0.5));
+    }
+
+    if (cell.marker !== 'none') {
+      const cx = px + cellSize / 2;
+      const cy = py + cellSize / 2;
+      const markerSize = Math.min(Math.max(4, cellSize * 0.86), Math.max(6, cellSize * 1.35));
+      ctx.save();
+      if (cell.fog === 'explored' && cell.marker === 'encounter') {
+        ctx.globalAlpha = 0.72;
+      }
+      drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
+      ctx.restore();
+    }
+  }
+
+  // Player lantern diamond indicator (always crisp on top)
+  if (
+    Number.isFinite(dungeon.playerX) &&
+    Number.isFinite(dungeon.playerY) &&
+    dungeon.playerX >= 0 &&
+    dungeon.playerX < cols &&
+    dungeon.playerY >= 0 &&
+    dungeon.playerY < rows
+  ) {
+    const playerCx = offsetX + dungeon.playerX * cellSize + cellSize / 2;
+    const playerCy = offsetY + dungeon.playerY * cellSize + cellSize / 2;
+    drawPlayerDiamond(ctx, playerCx, playerCy, Math.max(2.5, Math.min(4.8, cellSize * 0.34)), true);
+  }
+}
+
+interface PartySlotRefs {
+  readonly button: HTMLButtonElement;
+  readonly activeSeal: HTMLSpanElement;
+  readonly contentWrap: HTMLDivElement;
+  readonly emptyLabel: HTMLSpanElement;
+  readonly portraitCanvas: HTMLCanvasElement;
+  readonly nameEl: HTMLSpanElement;
+  readonly rowChip: HTMLSpanElement;
+  readonly elementCanvas: HTMLCanvasElement;
+  readonly elementLabel: HTMLSpanElement;
+  readonly clanCanvas: HTMLCanvasElement;
+  readonly clanLabel: HTMLSpanElement;
+  readonly hpText: HTMLSpanElement;
+  readonly shieldWrap: HTMLSpanElement;
+  readonly shieldCanvas: HTMLCanvasElement;
+  readonly shieldText: HTMLSpanElement;
+  readonly hpBar: HTMLDivElement;
+  readonly shieldBar: HTMLDivElement;
+  readonly weaknessBadge: HTMLSpanElement;
+  readonly weaknessCanvas: HTMLCanvasElement;
+  readonly weaknessText: HTMLSpanElement;
+  readonly chargeBadge: HTMLSpanElement;
+  readonly chargeCanvas: HTMLCanvasElement;
+  readonly chargeText: HTMLSpanElement;
+}
+
+function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySlotRefs {
+  const button = createEl('button', 'nc-party-slot nc-party-slot--empty');
+  button.type = 'button';
+  button.dataset.slotIndex = String(index);
+  button.disabled = true;
+
+  const activeSeal = createEl('span', 'nc-active-seal', '主战');
+  activeSeal.hidden = true;
+  button.appendChild(activeSeal);
+
+  const emptyLabel = createEl('span', undefined, `空位 ${index + 1}`);
+  button.appendChild(emptyLabel);
+
+  const contentWrap = createEl('div');
+  contentWrap.style.display = 'none';
+  contentWrap.style.flexDirection = 'column';
+  contentWrap.style.gap = '6px';
+  contentWrap.style.width = '100%';
+
+  // Header: 32px creature canvas + identity
+  const header = createEl('div', 'nc-slot-header');
+  const portraitWrap = createEl('div', 'nc-slot-portrait');
+  const portraitCanvas = createEl('canvas', 'nc-canvas-icon');
+  portraitWrap.appendChild(portraitCanvas);
+  header.appendChild(portraitWrap);
+
+  const identity = createEl('div', 'nc-slot-identity');
+  const nameRow = createEl('div', 'nc-slot-name-row');
+  const nameEl = createEl('span', 'nc-slot-name');
+  const rowChip = createEl('span', 'nc-row-chip');
+  nameRow.appendChild(nameEl);
+  nameRow.appendChild(rowChip);
+  identity.appendChild(nameRow);
+
+  const emblemsRow = createEl('div', 'nc-slot-emblems');
+
+  const elTag = createEl('span', 'nc-emblem-tag');
+  const elementCanvas = createEl('canvas', 'nc-canvas-icon');
+  const elementLabel = createEl('span');
+  elTag.appendChild(elementCanvas);
+  elTag.appendChild(elementLabel);
+
+  const clanTag = createEl('span', 'nc-emblem-tag');
+  const clanCanvas = createEl('canvas', 'nc-canvas-icon');
+  const clanLabel = createEl('span');
+  clanTag.appendChild(clanCanvas);
+  clanTag.appendChild(clanLabel);
+
+  emblemsRow.appendChild(elTag);
+  emblemsRow.appendChild(clanTag);
+  identity.appendChild(emblemsRow);
+  header.appendChild(identity);
+  contentWrap.appendChild(header);
+
+  // Vitals: dual HP + Shield readout & bar
+  const vitalBlock = createEl('div', 'nc-vital-block');
+  const vitalReadout = createEl('div', 'nc-vital-readout nc-num');
+  const hpText = createEl('span', 'nc-hp-text');
+  const shieldWrap = createEl('span', 'nc-emblem-tag nc-shield-text');
+  shieldWrap.hidden = true;
+  const shieldCanvas = createEl('canvas', 'nc-canvas-icon');
+  const shieldText = createEl('span');
+  shieldWrap.appendChild(shieldCanvas);
+  shieldWrap.appendChild(shieldText);
+  vitalReadout.appendChild(hpText);
+  vitalReadout.appendChild(shieldWrap);
+  vitalBlock.appendChild(vitalReadout);
+
+  const barTrack = createEl('div', 'nc-bar-track');
+  const hpBar = createEl('div', 'nc-bar-hp');
+  const shieldBar = createEl('div', 'nc-bar-shield');
+  barTrack.appendChild(hpBar);
+  barTrack.appendChild(shieldBar);
+  vitalBlock.appendChild(barTrack);
+  contentWrap.appendChild(vitalBlock);
+
+  // Status badges: Weakness + Charge
+  const statusRow = createEl('div', 'nc-slot-status-row');
+
+  const weaknessBadge = createEl('span', 'nc-status-badge nc-num');
+  const weaknessCanvas = createEl('canvas', 'nc-canvas-icon');
+  const weaknessText = createEl('span');
+  weaknessBadge.appendChild(weaknessCanvas);
+  weaknessBadge.appendChild(weaknessText);
+
+  const chargeBadge = createEl('span', 'nc-status-badge nc-num');
+  const chargeCanvas = createEl('canvas', 'nc-canvas-icon');
+  const chargeText = createEl('span');
+  chargeBadge.appendChild(chargeCanvas);
+  chargeBadge.appendChild(chargeText);
+
+  statusRow.appendChild(weaknessBadge);
+  statusRow.appendChild(chargeBadge);
+  contentWrap.appendChild(statusRow);
+
+  button.appendChild(contentWrap);
+
+  button.addEventListener('click', () => {
+    if (!button.disabled) {
+      onSelect(index);
+    }
+  });
+
+  return {
+    button,
+    activeSeal,
+    contentWrap,
+    emptyLabel,
+    portraitCanvas,
+    nameEl,
+    rowChip,
+    elementCanvas,
+    elementLabel,
+    clanCanvas,
+    clanLabel,
+    hpText,
+    shieldWrap,
+    shieldCanvas,
+    shieldText,
+    hpBar,
+    shieldBar,
+    weaknessBadge,
+    weaknessCanvas,
+    weaknessText,
+    chargeBadge,
+    chargeCanvas,
+    chargeText,
+  };
+}
+
+function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index: number): void {
+  if (!unit) {
+    slot.button.className = 'nc-party-slot nc-party-slot--empty';
+    slot.button.disabled = true;
+    slot.button.removeAttribute('aria-pressed');
+    slot.button.setAttribute('aria-label', `空位 ${index + 1}`);
+    slot.activeSeal.hidden = true;
+    slot.emptyLabel.hidden = false;
+    slot.contentWrap.style.display = 'none';
+    return;
+  }
+
+  const safeHp = safeInt(unit.hp, 0);
+  const safeMaxHp = safeInt(unit.maxHp, 1);
+  const safeShield = safeInt(unit.shield, 0);
+
+  slot.button.disabled = false;
+  slot.button.className = unit.isActive
+    ? 'nc-party-slot nc-party-slot--active'
+    : 'nc-party-slot';
+  slot.button.setAttribute('aria-pressed', String(unit.isActive));
+  slot.button.setAttribute(
+    'aria-label',
+    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}`,
+  );
+  slot.activeSeal.hidden = !unit.isActive;
+  slot.emptyLabel.hidden = true;
+  slot.contentWrap.style.display = 'flex';
+
+  // 32x32 live procedural creature portrait
+  const iconSize = SPRITE_SIZES.icon;
+  const pCtx = prepareCanvas(slot.portraitCanvas, iconSize, iconSize);
+  if (pCtx) {
+    drawCreature(
+      pCtx,
+      {
+        speciesId: unit.speciesId,
+        clan: unit.clan,
+        element: unit.element,
+        affixes: unit.affixes.map((a) => a.id),
+        isBoss: unit.isBoss,
+        facing: 'right',
+      },
+      iconSize / 2,
+      iconSize / 2,
+      iconSize,
+      0,
+    );
+  }
+
+  slot.nameEl.textContent = unit.name;
+  slot.rowChip.textContent = unit.row === 'front' ? '前排' : '后排';
+  slot.rowChip.className =
+    unit.row === 'front' ? 'nc-row-chip nc-row-chip--front' : 'nc-row-chip';
+
+  // 16px WuXing & Clan emblems
+  const embSize = SPRITE_SIZES.emblemSmall;
+  const elCtx = prepareCanvas(slot.elementCanvas, embSize, embSize);
+  if (elCtx) {
+    drawElementEmblem(elCtx, unit.element, embSize / 2, embSize / 2, embSize);
+  }
+  slot.elementLabel.textContent = ELEMENT_LABELS[unit.element];
+
+  const clanCtx = prepareCanvas(slot.clanCanvas, embSize, embSize);
+  if (clanCtx) {
+    drawClanEmblem(clanCtx, unit.clan, embSize / 2, embSize / 2, embSize);
+  }
+  slot.clanLabel.textContent = CLAN_LABELS[unit.clan].short;
+
+  // Dual HP + Shield bars & tabular readout
+  slot.hpText.textContent = `${safeHp}/${safeMaxHp}`;
+
+  if (safeShield > 0) {
+    slot.shieldWrap.hidden = false;
+    slot.shieldText.textContent = `+${safeShield}`;
+    const shCtx = prepareCanvas(slot.shieldCanvas, 12, 12);
+    if (shCtx) {
+      drawStatusGlyph(shCtx, 'shield', 6, 6, 12, { color: PALETTE.jadeBright });
+    }
+  } else {
+    slot.shieldWrap.hidden = true;
+  }
+
+  const denom = Math.max(safeMaxHp, safeHp + safeShield);
+  const hpPct = clampPct((safeHp / denom) * 100);
+  const shieldPct = clampPct(Math.min(100 - hpPct, (safeShield / denom) * 100));
+
+  slot.hpBar.style.width = `${hpPct.toFixed(1)}%`;
+  slot.hpBar.className =
+    safeHp / safeMaxHp <= 0.3 ? 'nc-bar-hp nc-bar-hp--low' : 'nc-bar-hp';
+  slot.shieldBar.style.width = `${shieldPct.toFixed(1)}%`;
+  slot.shieldBar.hidden = safeShield <= 0;
+
+  // Weakness badge (hidden at 0 stacks to eliminate scanning clutter)
+  const safeWeak = safeInt(unit.weakness, 0);
+  slot.weaknessBadge.hidden = safeWeak <= 0;
+  if (safeWeak > 0) {
+    slot.weaknessText.textContent = `虚弱 ${safeWeak}`;
+    slot.weaknessBadge.className = 'nc-status-badge nc-status-badge--weakness nc-num';
+    const weakCtx = prepareCanvas(slot.weaknessCanvas, 13, 13);
+    if (weakCtx) {
+      drawStatusGlyph(weakCtx, 'weakness', 6.5, 6.5, 13, {
+        color: PALETTE.weaknessViolet,
+      });
+    }
+  }
+
+  // Charge badge (supports null maxCharge when live sim does not expose charge cap yet)
+  const safeCharge = safeInt(unit.charge, 0);
+  const safeMaxCharge = unit.maxCharge !== null ? safeInt(unit.maxCharge, 1) : null;
+  const isChargeFull = safeMaxCharge !== null && safeCharge >= safeMaxCharge;
+  slot.chargeText.textContent =
+    safeMaxCharge !== null ? `充能 ${safeCharge}/${safeMaxCharge}` : `充能 ${safeCharge}`;
+  slot.chargeBadge.className = isChargeFull
+    ? 'nc-status-badge nc-status-badge--charge-full nc-num'
+    : 'nc-status-badge nc-num';
+  const chCtx = prepareCanvas(slot.chargeCanvas, 13, 13);
+  if (chCtx) {
+    drawStatusGlyph(chCtx, 'charge', 6.5, 6.5, 13, {
+      color: isChargeFull ? PALETTE.amberBright : PALETTE.textSecondary,
+    });
+  }
+}
+
+interface LegendEntry {
+  readonly label: string;
+  readonly marker: RoomMarker | 'player';
+}
+
+const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
+  { label: '我方', marker: 'player' },
+  { label: '遭遇', marker: 'encounter' },
+  { label: '遗物', marker: 'relic' },
+  { label: '憩息', marker: 'sanctuary' },
+  { label: '出口', marker: 'exit' },
+  { label: '首领', marker: 'boss' },
+];
+
+function buildMinimapLegend(): HTMLDivElement {
+  const legend = createEl('div', 'nc-minimap-legend');
+  for (const entry of MINIMAP_LEGEND_ENTRIES) {
+    const item = createEl('span', 'nc-legend-item');
+    const iconCanvas = createEl('canvas', 'nc-legend-canvas');
+    const ctx = prepareCanvas(iconCanvas, 12, 12);
+    if (ctx) {
+      if (entry.marker === 'player') {
+        drawPlayerDiamond(ctx, 6, 6, 4.5, false);
+      } else {
+        drawRoomMarker(ctx, entry.marker, 6, 6, 11);
+      }
+    }
+    const label = createEl('span', undefined, entry.label);
+    item.appendChild(iconCanvas);
+    item.appendChild(label);
+    legend.appendChild(item);
+  }
+  return legend;
+}
+
+/**
+ * Mounts the permanent Nightcodex compact HUD into `container`.
+ */
+export function mountHud(
+  container: HTMLElement,
+  handlers?: UiActionHandlers,
+): HudController {
+  let destroyed = false;
+  let currentRelics: readonly RelicView[] = [];
+  let hoveredRelicId: string | null = null;
+  let pinnedRelicId: string | null = null;
+
+  const root = createEl('div', 'nc-hud');
+  root.setAttribute('aria-label', '夜谱常驻状态栏');
+
+  // =========================================================================
+  // 1. Top Bar
+  // =========================================================================
+  const topBar = createEl('header', 'nc-topbar');
+
+  const topLeft = createEl('div', 'nc-topbar-left');
+  const floorBadge = createEl('span', 'nc-floor-badge nc-num', '第 1/5 层');
+  const floorTitle = createEl('span', 'nc-floor-title', '');
+  const turnPill = createEl('span', 'nc-meta-pill');
+  const turnLabel = createEl('span', undefined, '回合');
+  const turnValue = createEl('strong', 'nc-num', '0');
+  turnPill.appendChild(turnLabel);
+  turnPill.appendChild(turnValue);
+
+  const seedPill = createEl('span', 'nc-meta-pill nc-num', '');
+  topLeft.appendChild(floorBadge);
+  topLeft.appendChild(floorTitle);
+  topLeft.appendChild(turnPill);
+  topLeft.appendChild(seedPill);
+
+  const topRight = createEl('div', 'nc-topbar-right');
+  const previewBadge = createEl('span', 'nc-preview-badge', '预览态');
+  previewBadge.hidden = true;
+
+  const codexBtn = createEl('button', 'nc-btn nc-btn--amber');
+  codexBtn.type = 'button';
+  const codexBtnText = createEl('span', undefined, '兽谱 (0/0)');
+  const codexBtnPct = createEl('span', 'nc-codex-btn-pct nc-num', '0%');
+  const codexBtnKey = createEl('span', 'nc-num', '[C]');
+  codexBtn.appendChild(codexBtnText);
+  codexBtn.appendChild(codexBtnPct);
+  codexBtn.appendChild(codexBtnKey);
+
+  const muteBtn = createEl('button', 'nc-btn');
+  muteBtn.type = 'button';
+  muteBtn.setAttribute('aria-pressed', 'false');
+  muteBtn.textContent = '♪ 音效 [M]';
+
+  topRight.appendChild(previewBadge);
+  topRight.appendChild(codexBtn);
+  topRight.appendChild(muteBtn);
+
+  topBar.appendChild(topLeft);
+  topBar.appendChild(topRight);
+  root.appendChild(topBar);
+
+  // =========================================================================
+  // 2. Top-Right Minimap Panel
+  // =========================================================================
+  const minimapPanel = createEl('section', 'nc-minimap-panel nc-panel-frame');
+  minimapPanel.setAttribute('aria-label', '地牢小地图');
+
+  const minimapHeader = createEl('div', 'nc-minimap-header');
+  const minimapTitle = createEl('span', 'nc-minimap-title', '小地图');
+  const minimapCoord = createEl('span', 'nc-minimap-coord nc-num', '(0, 0)');
+  minimapHeader.appendChild(minimapTitle);
+  minimapHeader.appendChild(minimapCoord);
+
+  const minimapFrame = createEl('div', 'nc-minimap-frame');
+  const minimapCanvas = createEl('canvas', 'nc-minimap-canvas');
+  minimapFrame.appendChild(minimapCanvas);
+
+  const minimapLegend = buildMinimapLegend();
+
+  minimapPanel.appendChild(minimapHeader);
+  minimapPanel.appendChild(minimapFrame);
+  minimapPanel.appendChild(minimapLegend);
+  root.appendChild(minimapPanel);
+
+  // =========================================================================
+  // 3. Battle Binding Telemetry Bar (contextual: shown only with battle.binding)
+  // =========================================================================
+  const bindingBar = createEl('section', 'nc-binding-bar');
+  bindingBar.hidden = true;
+  bindingBar.setAttribute('aria-label', '结契概率面板');
+
+  const bindingTop = createEl('div', 'nc-binding-top');
+  const bindingTargetWrap = createEl('div', 'nc-binding-target');
+  const bindingTargetPrefix = createEl('span', undefined, '结契目标');
+  const bindingTargetName = createEl('span', 'nc-binding-target-name', '');
+  const bindingTurnTag = createEl('span', 'nc-meta-pill nc-num', '');
+  bindingTargetWrap.appendChild(bindingTargetPrefix);
+  bindingTargetWrap.appendChild(bindingTargetName);
+  bindingTargetWrap.appendChild(bindingTurnTag);
+
+  const bindingChanceWrap = createEl('div', 'nc-binding-chance');
+  const bindingChanceLabel = createEl('span', undefined, '结契成功率');
+  const bindingChanceVal = createEl('span', 'nc-binding-chance-value nc-num', '0%');
+  bindingChanceWrap.appendChild(bindingChanceLabel);
+  bindingChanceWrap.appendChild(bindingChanceVal);
+
+  bindingTop.appendChild(bindingTargetWrap);
+  bindingTop.appendChild(bindingChanceWrap);
+
+  const bindingTrack = createEl('div', 'nc-binding-meter-track');
+  bindingTrack.setAttribute('role', 'progressbar');
+  bindingTrack.setAttribute('aria-valuemin', '0');
+  bindingTrack.setAttribute('aria-valuemax', '100');
+  bindingTrack.setAttribute('aria-valuenow', '0');
+  const bindingFill = createEl('div', 'nc-binding-meter-fill');
+  bindingTrack.appendChild(bindingFill);
+
+  const bindingBottom = createEl('div', 'nc-binding-bottom');
+  const bindingFactors = createEl('div', 'nc-binding-factors');
+
+  const factorWeakChip = createEl('span', 'nc-factor-chip nc-factor-chip--pos nc-num');
+  const factorWeakCanvas = createEl('canvas', 'nc-canvas-icon');
+  const factorWeakText = createEl('span');
+  factorWeakChip.appendChild(factorWeakCanvas);
+  factorWeakChip.appendChild(factorWeakText);
+
+  const factorClanChip = createEl('span', 'nc-factor-chip nc-factor-chip--clan nc-num');
+  const factorClanText = createEl('span');
+  factorClanChip.appendChild(factorClanText);
+
+  const factorHostChip = createEl('span', 'nc-factor-chip nc-factor-chip--neg nc-num');
+  const factorHostCanvas = createEl('canvas', 'nc-canvas-icon');
+  const factorHostText = createEl('span');
+  factorHostChip.appendChild(factorHostCanvas);
+  factorHostChip.appendChild(factorHostText);
+
+  bindingFactors.appendChild(factorWeakChip);
+  bindingFactors.appendChild(factorClanChip);
+  bindingFactors.appendChild(factorHostChip);
+
+  const conditionPill = createEl('span', 'nc-condition-pill');
+  conditionPill.hidden = true;
+
+  bindingBottom.appendChild(bindingFactors);
+  bindingBottom.appendChild(conditionPill);
+
+  bindingBar.appendChild(bindingTop);
+  bindingBar.appendChild(bindingTrack);
+  bindingBar.appendChild(bindingBottom);
+
+  // =========================================================================
+  // 4. Bottom Region: Binding Bar stacked cleanly above 3-Slot Party + Relic Dock
+  // =========================================================================
+  const bottomRegion = createEl('div', 'nc-bottom-region');
+  bottomRegion.appendChild(bindingBar);
+
+  const bottomDock = createEl('div', 'nc-bottom-dock');
+
+  const partyStrip = createEl('section', 'nc-party-strip');
+  partyStrip.setAttribute('aria-label', '队伍栏');
+  const partySlots: PartySlotRefs[] = [];
+  for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
+    const slot = buildPartySlot(i, (idx) => {
+      handlers?.onSelectPartySlot?.(idx);
+    });
+    partySlots.push(slot);
+    partyStrip.appendChild(slot.button);
+  }
+
+  const relicPanel = createEl('section', 'nc-relic-panel nc-panel-frame');
+  relicPanel.setAttribute('aria-label', '遗物栏');
+
+  const relicHeader = createEl('div', 'nc-relic-header');
+  const relicTitle = createEl('span', 'nc-relic-title', '遗物栏');
+  const relicCount = createEl('span', 'nc-relic-count nc-num', '0 件');
+  relicHeader.appendChild(relicTitle);
+  relicHeader.appendChild(relicCount);
+
+  const relicList = createEl('div', 'nc-relic-list');
+
+  // Accessible Relic Popover anchored above the relic panel
+  const relicPopover = createEl('div', 'nc-relic-popover');
+  relicPopover.setAttribute('role', 'tooltip');
+  relicPopover.hidden = true;
+
+  const popHead = createEl('div', 'nc-relic-pop-head');
+  const popName = createEl('span', 'nc-relic-pop-name');
+  const popCat = createEl('span', 'nc-relic-pop-cat');
+  popHead.appendChild(popName);
+  popHead.appendChild(popCat);
+
+  const popUpsideRow = createEl('div', 'nc-relic-pop-row nc-relic-pop-row--upside');
+  const popUpsideTag = createEl('span', 'nc-relic-pop-tag nc-relic-pop-tag--upside', '▲ 增益');
+  const popUpsideDesc = createEl('span', 'nc-relic-pop-desc');
+  popUpsideRow.appendChild(popUpsideTag);
+  popUpsideRow.appendChild(popUpsideDesc);
+
+  const popDownsideRow = createEl('div', 'nc-relic-pop-row nc-relic-pop-row--downside');
+  const popDownsideTag = createEl('span', 'nc-relic-pop-tag nc-relic-pop-tag--downside', '▼ 代价');
+  const popDownsideDesc = createEl('span', 'nc-relic-pop-desc');
+  popDownsideRow.appendChild(popDownsideTag);
+  popDownsideRow.appendChild(popDownsideDesc);
+
+  const popFoot = createEl('div', 'nc-relic-pop-foot nc-num');
+  const popChargeInfo = createEl('span');
+  const popStateInfo = createEl('span');
+  popFoot.appendChild(popChargeInfo);
+  popFoot.appendChild(popStateInfo);
+
+  relicPopover.appendChild(popHead);
+  relicPopover.appendChild(popUpsideRow);
+  relicPopover.appendChild(popDownsideRow);
+  relicPopover.appendChild(popFoot);
+
+  relicPanel.appendChild(relicPopover);
+  relicPanel.appendChild(relicHeader);
+  relicPanel.appendChild(relicList);
+
+  bottomDock.appendChild(partyStrip);
+  bottomDock.appendChild(relicPanel);
+  bottomRegion.appendChild(bottomDock);
+  root.appendChild(bottomRegion);
+
+  // =========================================================================
+  // Relic Inspection & Popover Rendering (event-delegated, zero listener leaks)
+  // =========================================================================
+  function getActiveRelicId(): string | null {
+    return pinnedRelicId ?? hoveredRelicId;
+  }
+
+  function syncRelicPopover(): void {
+    const activeId = getActiveRelicId();
+    const relic = activeId ? currentRelics.find((r) => r.id === activeId) : undefined;
+
+    for (const child of Array.from(relicList.children)) {
+      if (child instanceof HTMLButtonElement) {
+        const isSelected = relic !== undefined && child.dataset.relicId === relic.id;
+        child.classList.toggle('nc-relic-slot--selected', isSelected);
+        child.setAttribute('aria-expanded', String(isSelected));
+      }
+    }
+
+    if (!relic) {
+      relicPopover.hidden = true;
+      return;
+    }
+
+    popName.textContent = relic.name;
+    popCat.textContent = RELIC_CATEGORY_LABELS[relic.category];
+    popUpsideDesc.textContent = relic.upside;
+    popDownsideDesc.textContent = relic.downside;
+    const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
+    popChargeInfo.textContent =
+      safeCharges === null
+        ? '充能：被动常驻'
+        : safeCharges > 0
+          ? `剩余充能：${safeCharges}`
+          : '充能：已耗尽';
+    popStateInfo.textContent = relic.active ? '● 生效中' : '○ 未激活';
+    relicPopover.hidden = false;
+  }
+
+  function renderRelics(relics: readonly RelicView[]): void {
+    currentRelics = relics;
+    relicCount.textContent = `${relics.length} 件`;
+
+    if (pinnedRelicId && !relics.some((r) => r.id === pinnedRelicId)) {
+      pinnedRelicId = null;
+    }
+    if (hoveredRelicId && !relics.some((r) => r.id === hoveredRelicId)) {
+      hoveredRelicId = null;
+    }
+
+    relicList.replaceChildren();
+
+    if (relics.length === 0) {
+      const empty = createEl('span', 'nc-relic-empty', '暂未持有遗物');
+      relicList.appendChild(empty);
+      syncRelicPopover();
+      return;
+    }
+
+    for (const relic of relics) {
+      const btn = createEl(
+        'button',
+        `nc-relic-slot nc-relic-slot--${relic.category}${relic.active ? '' : ' nc-relic-slot--inactive'}`,
+      );
+      btn.type = 'button';
+      btn.dataset.relicId = relic.id;
+      btn.setAttribute(
+        'aria-label',
+        `${relic.name}（${RELIC_CATEGORY_LABELS[relic.category]}），增益：${relic.upside}，代价：${relic.downside}`,
+      );
+
+      const iconCanvas = createEl('canvas', 'nc-relic-canvas');
+      const iconCtx = prepareCanvas(iconCanvas, 24, 24);
+      if (iconCtx) {
+        drawRelicCategoryEmblem(iconCtx, relic.category, 12, 12, 22, {
+          color: relic.active ? undefined : PALETTE.textSecondary,
+        });
+      }
+      btn.appendChild(iconCanvas);
+
+      if (relic.charges !== null) {
+        const count = safeInt(relic.charges, 0);
+        const badge = createEl(
+          'span',
+          count > 0 ? 'nc-relic-charge nc-num' : 'nc-relic-charge nc-relic-charge--empty nc-num',
+          String(count),
+        );
+        btn.appendChild(badge);
+      }
+
+      relicList.appendChild(btn);
+    }
+
+    syncRelicPopover();
+  }
+
+  function findRelicButton(target: EventTarget | null): HTMLButtonElement | null {
+    if (!(target instanceof Element)) {
+      return null;
+    }
+    const found = target.closest('button[data-relic-id]');
+    return found instanceof HTMLButtonElement ? found : null;
+  }
+
+  const onRelicClick = (event: MouseEvent): void => {
+    const btn = findRelicButton(event.target);
+    if (!btn) {
+      return;
+    }
+    const relicId = btn.dataset.relicId ?? null;
+    if (!relicId) {
+      return;
+    }
+    if (pinnedRelicId === relicId) {
+      pinnedRelicId = null;
+      hoveredRelicId = null;
+    } else {
+      pinnedRelicId = relicId;
+    }
+    syncRelicPopover();
+    handlers?.onSelectRelic?.(relicId);
+  };
+
+  const onRelicPointerOver = (event: MouseEvent): void => {
+    const btn = findRelicButton(event.target);
+    if (!btn) {
+      return;
+    }
+    hoveredRelicId = btn.dataset.relicId ?? null;
+    syncRelicPopover();
+  };
+
+  const onRelicPanelPointerOut = (event: MouseEvent): void => {
+    const related = event.relatedTarget;
+    if (related instanceof Node && relicPanel.contains(related)) {
+      return;
+    }
+    hoveredRelicId = null;
+    syncRelicPopover();
+  };
+
+  const onRelicFocusIn = (event: FocusEvent): void => {
+    const btn = findRelicButton(event.target);
+    if (!btn) {
+      return;
+    }
+    hoveredRelicId = btn.dataset.relicId ?? null;
+    syncRelicPopover();
+  };
+
+  const onRelicPanelFocusOut = (event: FocusEvent): void => {
+    const related = event.relatedTarget;
+    if (related instanceof Node && relicPanel.contains(related)) {
+      return;
+    }
+    hoveredRelicId = null;
+    syncRelicPopover();
+  };
+
+  relicList.addEventListener('click', onRelicClick);
+  relicList.addEventListener('mouseover', onRelicPointerOver);
+  relicPanel.addEventListener('mouseout', onRelicPanelPointerOut);
+  relicList.addEventListener('focusin', onRelicFocusIn);
+  relicPanel.addEventListener('focusout', onRelicPanelFocusOut);
+
+  // =========================================================================
+  // Battle Binding Telemetry Renderer
+  // =========================================================================
+  function renderBinding(binding: BindingTelemetryView | null, battleTurn: number | null): void {
+    if (!binding) {
+      bindingBar.hidden = true;
+      return;
+    }
+
+    bindingBar.hidden = false;
+    bindingTargetName.textContent = binding.targetName;
+    bindingTurnTag.textContent =
+      battleTurn !== null ? `战斗第 ${safeInt(battleTurn, 0)} 回合` : '';
+    bindingTurnTag.hidden = battleTurn === null;
+
+    const chance = clampPct(safeInt(binding.chancePct, 0));
+    bindingChanceVal.textContent = `${chance}%`;
+    bindingTrack.setAttribute('aria-valuenow', String(chance));
+    bindingFill.style.width = `${chance}%`;
+
+    const { breakdown } = binding;
+    const weakBonus = safeSignedInt(breakdown.weaknessBonusPct, 0);
+    const sameClanCount = safeInt(breakdown.sameClanCount, 0);
+    const sameClanBonus = safeSignedInt(breakdown.sameClanBonusPct, 0);
+    const hostilityPenalty = Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0));
+
+    factorWeakText.textContent = `▲ 虚弱 ${weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus)}%`;
+    const fwCtx = prepareCanvas(factorWeakCanvas, 13, 13);
+    if (fwCtx) {
+      drawStatusGlyph(fwCtx, 'weakness', 6.5, 6.5, 13, { color: PALETTE.allyTeal });
+    }
+
+    factorClanText.textContent = `▲ 同族×${sameClanCount} ${sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus)}%`;
+
+    factorHostText.textContent = `▼ 敌意 -${hostilityPenalty}%`;
+    const fhCtx = prepareCanvas(factorHostCanvas, 13, 13);
+    if (fhCtx) {
+      drawStatusGlyph(fhCtx, 'hostility', 6.5, 6.5, 13, { color: PALETTE.dangerCoral });
+    }
+
+    if (binding.bondConditionLabel) {
+      conditionPill.hidden = false;
+      if (binding.conditionMet) {
+        conditionPill.className = 'nc-condition-pill nc-condition-pill--met';
+        conditionPill.textContent = `✓ 条件达成：${binding.bondConditionLabel}`;
+      } else {
+        conditionPill.className = 'nc-condition-pill nc-condition-pill--unmet';
+        conditionPill.textContent = `✕ 未满足：${binding.bondConditionLabel}`;
+      }
+    } else {
+      conditionPill.hidden = true;
+    }
+  }
+
+  // =========================================================================
+  // Topbar & Global Listeners (cleaned up on destroy)
+  // =========================================================================
+  const onCodexClick = (): void => {
+    handlers?.onOpenCodex?.();
+  };
+
+  const onMuteClick = (): void => {
+    handlers?.onToggleMute?.();
+  };
+
+  const onDocumentPointerDown = (event: MouseEvent): void => {
+    if (!pinnedRelicId) {
+      return;
+    }
+    if (event.target instanceof Node && relicPanel.contains(event.target)) {
+      return;
+    }
+    pinnedRelicId = null;
+    hoveredRelicId = null;
+    syncRelicPopover();
+  };
+
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented || event.repeat) {
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    if (isEditableEventTarget(event.target)) {
+      return;
+    }
+
+    if (event.key === 'Escape' && (pinnedRelicId !== null || hoveredRelicId !== null)) {
+      event.preventDefault();
+      pinnedRelicId = null;
+      hoveredRelicId = null;
+      syncRelicPopover();
+      return;
+    }
+
+    const keyLower = event.key.toLowerCase();
+    if (keyLower === 'c') {
+      handlers?.onOpenCodex?.();
+    } else if (keyLower === 'm') {
+      handlers?.onToggleMute?.();
+    }
+  };
+
+  codexBtn.addEventListener('click', onCodexClick);
+  muteBtn.addEventListener('click', onMuteClick);
+  document.addEventListener('mousedown', onDocumentPointerDown);
+  window.addEventListener('keydown', onWindowKeyDown);
+
+  container.appendChild(root);
+
+  // =========================================================================
+  // Controller API
+  // =========================================================================
+  function update(vm: UiViewModel, options?: HudUpdateOptions): void {
+    if (destroyed) {
+      return;
+    }
+
+    const safeFloor = safeInt(vm.dungeon.floor, 1);
+    const safeMaxFloor = safeInt(vm.dungeon.maxFloor, 1);
+    const safeTurn = safeInt(vm.dungeon.turn, 0);
+    const safePlayerX = safeInt(vm.dungeon.playerX, 0);
+    const safePlayerY = safeInt(vm.dungeon.playerY, 0);
+    const safeBoundCount = safeInt(vm.codex.boundSpeciesCount, 0);
+    const safeTotalSpecies = safeInt(vm.codex.totalSpecies, 0);
+    const safeCompletionPct = clampPct(safeInt(vm.codex.completionPct, 0));
+
+    // Top bar
+    floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
+    floorTitle.textContent = vm.dungeon.floorTitle;
+    turnValue.textContent = String(safeTurn);
+    seedPill.textContent = vm.seedLabel;
+    seedPill.hidden = vm.seedLabel.trim().length === 0;
+
+    previewBadge.hidden = options?.isPreview !== true;
+
+    codexBtnText.textContent = `兽谱 (${safeBoundCount}/${safeTotalSpecies})`;
+    codexBtnPct.textContent = `${safeCompletionPct}%`;
+    codexBtn.setAttribute(
+      'aria-label',
+      `打开兽谱，已结契 ${safeBoundCount}/${safeTotalSpecies}，完成度 ${safeCompletionPct}%`,
+    );
+
+    muteBtn.textContent = vm.audioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
+    muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
+    muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
+
+    // Minimap
+    minimapCoord.textContent = `(${safePlayerX}, ${safePlayerY})`;
+    renderMinimap(minimapCanvas, vm.dungeon);
+
+    // Party 3 fixed slots
+    for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
+      const slot = partySlots[i];
+      if (slot) {
+        updatePartySlot(slot, vm.party[i], i);
+      }
+    }
+
+    // Relics
+    renderRelics(vm.relics);
+
+    // Contextual Battle Binding Telemetry
+    renderBinding(vm.battle?.binding ?? null, vm.battle ? vm.battle.turn : null);
+  }
+
+  function destroy(): void {
+    if (destroyed) {
+      return;
+    }
+    destroyed = true;
+    codexBtn.removeEventListener('click', onCodexClick);
+    muteBtn.removeEventListener('click', onMuteClick);
+    relicList.removeEventListener('click', onRelicClick);
+    relicList.removeEventListener('mouseover', onRelicPointerOver);
+    relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
+    relicList.removeEventListener('focusin', onRelicFocusIn);
+    relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
+    document.removeEventListener('mousedown', onDocumentPointerDown);
+    window.removeEventListener('keydown', onWindowKeyDown);
+    root.remove();
+  }
+
+  return { update, destroy };
+}
