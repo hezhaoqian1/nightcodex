@@ -213,7 +213,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(byId.get('echo_bell')?.target).toBe('enemy_active');
 
     // hp_pct cost -> integer basis points (10000 = 100%)
-    expect(byId.get('ember_sear')?.cost).toEqual({ type: 'hp_pct', amount: 1200 });
+    expect(byId.get('ember_sear')?.cost).toEqual({ type: 'hp_pct', amount: 1000 });
     expect(byId.get('ember_furnace')?.cost).toEqual({ type: 'hp_pct', amount: 1500 });
 
     // stacks, charge, cooldown, none costs
@@ -248,9 +248,15 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       statusStacks: 1,
     });
     expect(byId.get('seal_aegis')).toMatchObject({
-      effect: 'shield',
-      power: 18,
+      effect: 'damage',
+      power: 14,
       weaknessStacks: 2,
+    });
+    expect(byId.get('seal_bulwark')).toMatchObject({
+      effect: 'shield',
+      power: 22,
+      statusId: 'seal',
+      statusStacks: 1,
     });
     expect(byId.get('echo_lullaby')).toMatchObject({
       effect: 'heal',
@@ -314,13 +320,23 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Spot-check exact integer bp conversion & dungeonMod
     expect(relicById.get('relic_ember_wick')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_hit', op: { op: 'add_damage_bp', value: 2500 } }],
-      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1600 } },
+      effects: [
+        {
+          hook: 'on_hit',
+          op: { op: 'apply_status', statusId: 'ember', stacks: 1, duration: 3, target: 'self' },
+        },
+      ],
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1400, target: 'self' } },
     });
     expect(relicById.get('relic_vermilion_cord')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
       downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1500 } },
+    });
+    expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
+      category: 'pact',
+      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2000 } }],
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1800, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -328,15 +344,26 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 14 } },
       dungeonMod: { visionRadiusDelta: 1, floorHostilityDelta: 14 },
     });
+    expect(relicById.get('relic_night_oil_lamp')).toMatchObject({
+      category: 'dungeon',
+      effects: [{ hook: 'on_battle_start', op: { op: 'gain_charge', amount: 1, target: 'self' } }],
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1000, target: 'self' } },
+      dungeonMod: { visionRadiusDelta: -1 },
+    });
     expect(relicById.get('relic_fracture_mirror')).toMatchObject({
       category: 'pact',
-      effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
-      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1200 } },
+      effects: [{ hook: 'on_hit', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1600 } },
+    });
+    expect(relicById.get('relic_shatter_net')).toMatchObject({
+      category: 'pact',
+      effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
+      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 1800, target: 'self' } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 3500 } }],
-      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 4500 } }],
+      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 1200, target: 'self' } },
     });
 
     // Affixes mapping
