@@ -1,0 +1,423 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CODEX_DATASET,
+  ELEMENTS,
+  ELEMENT_COUNTER,
+  ELEMENT_WEAKNESS,
+  computeStatBudget,
+  getElementMultiplier,
+  validateDataset,
+  type CodexDataset,
+  type RelicDef,
+  type SkillDef,
+  type SpeciesDef,
+} from '../src/data/index';
+
+function cloneDataset(base: CodexDataset): {
+  species: SpeciesDef[];
+  skills: SkillDef[];
+  relics: RelicDef[];
+  affixes: CodexDataset['affixes'][number][];
+  encounters: CodexDataset['encounters'][number][];
+} {
+  return {
+    species: base.species.map((s) => ({
+      ...s,
+      stats: { ...s.stats },
+      skillIds: [...s.skillIds] as [string, string, string],
+      weaknessTags: [...s.weaknessTags],
+      ...(s.bondCondition !== undefined ? { bondCondition: { ...s.bondCondition } } : {}),
+    })),
+    skills: base.skills.map((sk) => ({
+      ...sk,
+      cost: { ...sk.cost },
+      effects: sk.effects.map((e) => ({ ...e })),
+      tags: [...sk.tags],
+    })),
+    relics: base.relics.map((r) => ({
+      ...r,
+      synergyTags: [...r.synergyTags],
+      benefit: { ...r.benefit },
+      drawback: { ...r.drawback },
+    })),
+    affixes: base.affixes.map((a) => ({
+      ...a,
+      statMods: { ...a.statMods },
+      ...(a.statPctMods !== undefined ? { statPctMods: { ...a.statPctMods } } : {}),
+    })),
+    encounters: base.encounters.map((enc) => ({
+      ...enc,
+      enemies: enc.enemies.map((slot) => ({ ...slot })),
+    })),
+  };
+}
+
+describe('CodexDataset static validation', () => {
+  it('validates the live CODEX_DATASET with zero errors and zero warnings', () => {
+    const result = validateDataset(CODEX_DATASET);
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.summary.speciesCount).toBe(12);
+    expect(result.summary.skillCount).toBe(30);
+    expect(result.summary.relicCount).toBe(8);
+    expect(result.summary.affixCount).toBe(8);
+    expect(result.summary.maxFloor).toBeGreaterThanOrEqual(3);
+  });
+
+  it('enforces the five-element counter cycle and 1.35 / 0.75 / 1.0 multipliers', () => {
+    for (const elem of ELEMENTS) {
+      const target = ELEMENT_COUNTER[elem];
+      expect(ELEMENT_WEAKNESS[target]).toBe(elem);
+      expect(getElementMultiplier(elem, target)).toBe(1.35);
+      expect(getElementMultiplier(target, elem)).toBe(0.75);
+      expect(getElementMultiplier(elem, elem)).toBe(1.0);
+    }
+    expect(getElementMultiplier('metal', 'earth')).toBe(1.0);
+    expect(computeStatBudget({ hp: 80, atk: 15, def: 12, spd: 10 })).toBe(89);
+  });
+
+  it('catches duplicate IDs within a collection', () => {
+    const broken = cloneDataset(CODEX_DATASET);
+    const first = broken.relics[0];
+    const second = broken.relics[1];
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    if (first === undefined || second === undefined) return;
+    broken.relics[1] = { ...second, id: first.id };
+
+    const result = validateDataset(broken);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.code === 'DUPLICATE_ID')).toBe(true);
+  });
+
+  it('catches broken skill references and orphan skills', () => {
+    const broken = cloneDataset(CODEX_DATASET);
+    const sp = broken.species[0];
+    expect(sp).toBeDefined();
+    if (sp === undefined) return;
+    broken.species[0] = {
+      ...sp,
+      skillIds: [sp.skillIds[0], 'nonexistent_skill_id', sp.skillIds[2]],
+    };
+
+    const result = validateDataset(broken);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.code === 'BROKEN_SKILL_REF')).toBe(true);
+    expect(result.errors.some((e) => e.code === 'ORPHAN_SKILL')).toBe(true);
+  });
+
+  it('catches forbidden originality red-line terms anywhere in dataset strings', () => {
+    const brokenEn = cloneDataset(CODEX_DATASET);
+    const sp = brokenEn.species[0];
+    expect(sp).toBeDefined();
+    if (sp === undefined) return;
+    const forbiddenEn = ['po', 'ke', 'mon'].join('');
+    brokenEn.species[0] = { ...sp, lore: `遗迹里绝不该出现 ${forbiddenEn} 的残影。` };
+
+    const resEn = validateDataset(brokenEn);
+    expect(resEn.ok).toBe(false);
+    expect(resEn.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+
+    const brokenZh = cloneDataset(CODEX_DATASET);
+    const relic = brokenZh.relics[0];
+    expect(relic).toBeDefined();
+    if (relic === undefined) return;
+    const forbiddenZh = ['\u7cbe', '\u7075', '\u7403'].join('');
+    brokenZh.relics[0] = { ...relic, lore: `不可出现${forbiddenZh}字样。` };
+
+    const resZh = validateDataset(brokenZh);
+    expect(resZh.ok).toBe(false);
+    expect(resZh.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+  });
+
+  it('catches species missing weaknessNote or weaknessTags', () => {
+    const broken = cloneDataset(CODEX_DATASET);
+    const sp = broken.species[0];
+    expect(sp).toBeDefined();
+    if (sp === undefined) return;
+    broken.species[0] = { ...sp, weaknessNote: '   ', weaknessTags: [] };
+
+    const result = validateDataset(broken);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.code === 'MISSING_WEAKNESS_NOTE')).toBe(true);
+    expect(result.errors.some((e) => e.code === 'MISSING_WEAKNESS_TAGS')).toBe(true);
+  });
+
+  it('catches species with wrong clan suffix', () => {
+    const broken = cloneDataset(CODEX_DATASET);
+    const sp = broken.species[0];
+    expect(sp).toBeDefined();
+    if (sp === undefined) return;
+    // sp.clan is 'corrode' (expects 蚀兽), give it 烬兽 instead
+    broken.species[0] = { ...sp, name: '苔烬兽' };
+
+    const result = validateDataset(broken);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.code === 'INVALID_CLAN_SUFFIX')).toBe(true);
+  });
+
+  it('catches skill with 5-character Chinese name', () => {
+    const broken = cloneDataset(CODEX_DATASET);
+    const sk = broken.skills[0];
+    expect(sk).toBeDefined();
+    if (sk === undefined) return;
+    broken.skills[0] = { ...sk, name: '蚀苔冷雾斩' };
+
+    const result = validateDataset(broken);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.code === 'INVALID_SKILL_NAME')).toBe(true);
+  });
+
+  it('catches pure-upside relics with zero or no-op drawback', () => {
+    const brokenZero = cloneDataset(CODEX_DATASET);
+    const relic0 = brokenZero.relics[0];
+    expect(relic0).toBeDefined();
+    if (relic0 === undefined) return;
+    brokenZero.relics[0] = {
+      ...relic0,
+      drawback: { type: 'hostility_delta', value: 0 },
+    };
+
+    const resZero = validateDataset(brokenZero);
+    expect(resZero.ok).toBe(false);
+    expect(resZero.errors.some((e) => e.code === 'ZERO_RELIC_DRAWBACK')).toBe(true);
+
+    const brokenNoop = cloneDataset(CODEX_DATASET);
+    const relic1 = brokenNoop.relics[1];
+    expect(relic1).toBeDefined();
+    if (relic1 === undefined) return;
+    brokenNoop.relics[1] = {
+      ...relic1,
+      drawback: { type: 'damage_mult', value: 1 },
+    };
+
+    const resNoop = validateDataset(brokenNoop);
+    expect(resNoop.ok).toBe(false);
+    expect(resNoop.errors.some((e) => e.code === 'NOOP_RELIC_DRAWBACK')).toBe(true);
+  });
+
+  it('catches relics with disguised upside drawbacks or inverted benefits', () => {
+    const disguisedMult = cloneDataset(CODEX_DATASET);
+    const r0 = disguisedMult.relics[0];
+    expect(r0).toBeDefined();
+    if (r0 === undefined) return;
+    disguisedMult.relics[0] = {
+      ...r0,
+      drawback: { type: 'damage_mult', value: 1.2 },
+    };
+
+    const resMult = validateDataset(disguisedMult);
+    expect(resMult.ok).toBe(false);
+    expect(resMult.errors.some((e) => e.code === 'WRONG_RELIC_DRAWBACK_DIRECTION')).toBe(true);
+
+    const disguisedHostility = cloneDataset(CODEX_DATASET);
+    const r4 = disguisedHostility.relics[4];
+    expect(r4).toBeDefined();
+    if (r4 === undefined) return;
+    disguisedHostility.relics[4] = {
+      ...r4,
+      drawback: { type: 'hostility_delta', value: -10 },
+    };
+
+    const resHostility = validateDataset(disguisedHostility);
+    expect(resHostility.ok).toBe(false);
+    expect(resHostility.errors.some((e) => e.code === 'WRONG_RELIC_DRAWBACK_DIRECTION')).toBe(true);
+
+    const invertedBenefit = cloneDataset(CODEX_DATASET);
+    const r3 = invertedBenefit.relics[3];
+    expect(r3).toBeDefined();
+    if (r3 === undefined) return;
+    invertedBenefit.relics[3] = {
+      ...r3,
+      benefit: { type: 'damage_mult', clan: 'ember', value: 0.8 },
+    };
+
+    const resBenefit = validateDataset(invertedBenefit);
+    expect(resBenefit.ok).toBe(false);
+    expect(resBenefit.errors.some((e) => e.code === 'WRONG_RELIC_BENEFIT_DIRECTION')).toBe(true);
+  });
+
+  it('catches rare species missing bondCondition', () => {
+    const broken = cloneDataset(CODEX_DATASET);
+    const rareIdx = broken.species.findIndex((s) => s.rarity === 'rare');
+    expect(rareIdx).toBeGreaterThanOrEqual(0);
+    const rareSp = broken.species[rareIdx];
+    expect(rareSp).toBeDefined();
+    if (rareSp === undefined) return;
+    const { bondCondition: _omitted, ...withoutCondition } = rareSp;
+    void _omitted;
+    broken.species[rareIdx] = withoutCondition;
+
+    const result = validateDataset(broken);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.code === 'MISSING_BOND_CONDITION')).toBe(true);
+  });
+
+  it('catches deadlock species lacking any zero-cost active skill', () => {
+    const broken = cloneDataset(CODEX_DATASET);
+    const sp = broken.species[0];
+    expect(sp).toBeDefined();
+    if (sp === undefined) return;
+    const paidSkills = broken.skills.filter((sk) => sk.cost.type !== 'none');
+    const s0 = paidSkills[0];
+    const s1 = paidSkills[1];
+    const s2 = paidSkills[2];
+    expect(s0).toBeDefined();
+    expect(s1).toBeDefined();
+    expect(s2).toBeDefined();
+    if (s0 === undefined || s1 === undefined || s2 === undefined) return;
+    broken.species[0] = {
+      ...sp,
+      skillIds: [s0.id, s1.id, s2.id],
+    };
+
+    const result = validateDataset(broken);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.code === 'SPECIES_NO_ZERO_COST_ACTIVE')).toBe(true);
+  });
+
+  it('catches floor divisible by 3 missing a boss encounter and omnipotent species', () => {
+    const brokenBoss = cloneDataset(CODEX_DATASET);
+    brokenBoss.encounters = brokenBoss.encounters.filter((e) => e.kind !== 'boss');
+
+    const resBoss = validateDataset(brokenBoss);
+    expect(resBoss.ok).toBe(false);
+    expect(resBoss.errors.some((e) => e.code === 'FLOOR_MISSING_BOSS')).toBe(true);
+
+    const brokenOmni = cloneDataset(CODEX_DATASET);
+    const sp = brokenOmni.species[0];
+    expect(sp).toBeDefined();
+    if (sp === undefined) return;
+    brokenOmni.species[0] = {
+      ...sp,
+      rarity: 'boss',
+      stats: { hp: 120, atk: 24, def: 20, spd: 18 },
+      bondCondition: { type: 'min_floor', floor: 3, description: '测试条件' },
+    };
+
+    const resOmni = validateDataset(brokenOmni);
+    expect(resOmni.ok).toBe(false);
+    expect(resOmni.errors.some((e) => e.code === 'OMNIPOTENT_SPECIES')).toBe(true);
+  });
+
+  it('catches invalid encounter kind', () => {
+    const broken = cloneDataset(CODEX_DATASET);
+    const enc = broken.encounters[0];
+    expect(enc).toBeDefined();
+    if (enc === undefined) return;
+    broken.encounters[0] = {
+      ...enc,
+      kind: 'ambush' as unknown as 'normal',
+    };
+
+    const result = validateDataset(broken);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.code === 'INVALID_ENCOUNTER_KIND')).toBe(true);
+  });
+
+  it('catches missing power on damage/shield/heal, positive hostilityDelta, invalid gain_charge, and out-of-range echoRatio', () => {
+    const brokenPower = cloneDataset(CODEX_DATASET);
+    const dmgSkillIdx = brokenPower.skills.findIndex((sk) =>
+      sk.effects.some((e) => e.kind === 'damage'),
+    );
+    expect(dmgSkillIdx).toBeGreaterThanOrEqual(0);
+    const dmgSkill = brokenPower.skills[dmgSkillIdx];
+    if (dmgSkill === undefined) return;
+    brokenPower.skills[dmgSkillIdx] = {
+      ...dmgSkill,
+      effects: dmgSkill.effects.map((e) => {
+        if (e.kind !== 'damage') return e;
+        const { power: _omitted, ...rest } = e;
+        void _omitted;
+        return rest;
+      }),
+    };
+    const resPower = validateDataset(brokenPower);
+    expect(resPower.ok).toBe(false);
+    expect(resPower.errors.some((e) => e.code === 'MISSING_EFFECT_POWER')).toBe(true);
+
+    const brokenHostility = cloneDataset(CODEX_DATASET);
+    const calmSkillIdx = brokenHostility.skills.findIndex((sk) =>
+      sk.effects.some((e) => e.kind === 'calm_hostility'),
+    );
+    expect(calmSkillIdx).toBeGreaterThanOrEqual(0);
+    const calmSkill = brokenHostility.skills[calmSkillIdx];
+    if (calmSkill === undefined) return;
+    brokenHostility.skills[calmSkillIdx] = {
+      ...calmSkill,
+      effects: calmSkill.effects.map((e) =>
+        e.kind === 'calm_hostility' ? { ...e, hostilityDelta: 10 } : e,
+      ),
+    };
+    const resHostility = validateDataset(brokenHostility);
+    expect(resHostility.ok).toBe(false);
+    expect(resHostility.errors.some((e) => e.code === 'INVALID_HOSTILITY_DELTA')).toBe(true);
+
+    const brokenChargeAndEcho = cloneDataset(CODEX_DATASET);
+    const chargeSkillIdx = brokenChargeAndEcho.skills.findIndex((sk) =>
+      sk.effects.some((e) => e.kind === 'gain_charge'),
+    );
+    const echoSkillIdx = brokenChargeAndEcho.skills.findIndex((sk) =>
+      sk.effects.some((e) => e.echoRatio !== undefined),
+    );
+    expect(chargeSkillIdx).toBeGreaterThanOrEqual(0);
+    expect(echoSkillIdx).toBeGreaterThanOrEqual(0);
+    const chargeSkill = brokenChargeAndEcho.skills[chargeSkillIdx];
+    const echoSkill = brokenChargeAndEcho.skills[echoSkillIdx];
+    if (chargeSkill === undefined || echoSkill === undefined) return;
+    brokenChargeAndEcho.skills[chargeSkillIdx] = {
+      ...chargeSkill,
+      effects: chargeSkill.effects.map((e) =>
+        e.kind === 'gain_charge' ? { ...e, chargeGain: 0 } : e,
+      ),
+    };
+    brokenChargeAndEcho.skills[echoSkillIdx] = {
+      ...echoSkill,
+      effects: echoSkill.effects.map((e) =>
+        e.echoRatio !== undefined ? { ...e, echoRatio: 1.5 } : e,
+      ),
+    };
+    const resChargeEcho = validateDataset(brokenChargeAndEcho);
+    expect(resChargeEcho.ok).toBe(false);
+    expect(resChargeEcho.errors.some((e) => e.code === 'INVALID_CHARGE_GAIN')).toBe(true);
+    expect(resChargeEcho.errors.some((e) => e.code === 'INVALID_ECHO_RATIO')).toBe(true);
+  });
+
+  it('catches species lacking a stat shortboard or having fewer than 2 active skills', () => {
+    const brokenShortboard = cloneDataset(CODEX_DATASET);
+    const sp0 = brokenShortboard.species[1];
+    expect(sp0).toBeDefined();
+    if (sp0 === undefined) return;
+    // Budget = 96/4 + 16*2 + 13*2 + 12*1.5 = 24 + 32 + 26 + 18 = 100 (valid uncommon budget, not omnipotent, no shortboard)
+    brokenShortboard.species[1] = {
+      ...sp0,
+      stats: { hp: 96, atk: 16, def: 13, spd: 12 },
+    };
+    const resShortboard = validateDataset(brokenShortboard);
+    expect(resShortboard.ok).toBe(false);
+    expect(resShortboard.errors.some((e) => e.code === 'MISSING_STAT_SHORTBOARD')).toBe(true);
+
+    const brokenActives = cloneDataset(CODEX_DATASET);
+    const sp1 = brokenActives.species[0];
+    expect(sp1).toBeDefined();
+    if (sp1 === undefined) return;
+    const passives = brokenActives.skills.filter((sk) => sk.trigger !== 'active');
+    const zeroActive = brokenActives.skills.find(
+      (sk) => sk.trigger === 'active' && sk.cost.type === 'none',
+    );
+    const p0 = passives[0];
+    const p1 = passives[1];
+    expect(zeroActive).toBeDefined();
+    expect(p0).toBeDefined();
+    expect(p1).toBeDefined();
+    if (zeroActive === undefined || p0 === undefined || p1 === undefined) return;
+    brokenActives.species[0] = {
+      ...sp1,
+      skillIds: [zeroActive.id, p0.id, p1.id],
+    };
+    const resActives = validateDataset(brokenActives);
+    expect(resActives.ok).toBe(false);
+    expect(resActives.errors.some((e) => e.code === 'SPECIES_INSUFFICIENT_ACTIVE_SKILLS')).toBe(true);
+  });
+});
