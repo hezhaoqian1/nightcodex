@@ -37,7 +37,19 @@ const HOSTILITY_PENALTY_BP = 50;
 const MIN_PACT_BP = 500;
 const MAX_PACT_BP = 9500;
 const COMBINED_BP_SCALE = 100000000;
-const POST_BATTLE_HEAL_BP = 1500;
+const POST_BATTLE_HEAL_BP = 1000;
+const ENEMY_FLOOR_HP_STEP_BP = 1300;
+const ENEMY_FLOOR_ATK_STEP_BP = 1100;
+const ENEMY_FLOOR_DEF_STEP_BP = 800;
+const ENEMY_ELITE_HP_BP = 11200;
+const ENEMY_ELITE_ATK_BP = 10800;
+const ENEMY_ELITE_DEF_BP = 10500;
+const ENEMY_BOSS_HP_BP = 13500;
+const ENEMY_BOSS_ATK_BP = 11800;
+const ENEMY_BOSS_DEF_BP = 11200;
+const ENEMY_ELITE_SHIELD_STEP = 3;
+const ENEMY_BOSS_LATE_SHIELD_STEP = 6;
+const MAX_ENEMY_SCALE_FLOOR_DELTA = 20;
 const PACT_FAIL_ENEMY_HOSTILITY_DELTA = 15;
 const PACT_FAIL_FLOOR_HOSTILITY_DELTA = 5;
 const PACT_FAIL_ATK_MULT_BP = 12500;
@@ -350,22 +362,24 @@ function createRecruitedCreature(
   } else {
     // Recompute clean un-enraged base stats matching floor tier so failed pacts cannot inflate recruited stats.
     const tier = encounter?.tier ?? 'common';
-    level = Math.max(1, floor);
+    const safeFloor = clampInt(floor, 1, Number.MAX_SAFE_INTEGER);
+    const scaledFloor = 1 + clampInt(safeFloor - 1, 0, MAX_ENEMY_SCALE_FLOOR_DELTA);
+    level = scaledFloor;
     if (tier === 'boss') {
-      maxHp = 72 + floor * 12;
-      atk = 13 + floor * 3;
-      def = 8 + floor * 2;
-      spd = 9 + floor;
+      maxHp = 72 + scaledFloor * 12;
+      atk = 13 + scaledFloor * 3;
+      def = 8 + scaledFloor * 2;
+      spd = 9 + scaledFloor;
     } else if (tier === 'elite') {
-      maxHp = 44 + floor * 8;
-      atk = 10 + floor * 2;
-      def = 6 + floor;
-      spd = 8 + floor;
+      maxHp = 44 + scaledFloor * 8;
+      atk = 10 + scaledFloor * 2;
+      def = 6 + scaledFloor;
+      spd = 8 + scaledFloor;
     } else {
-      maxHp = 28 + floor * 6;
-      atk = 7 + floor * 2;
-      def = 4 + floor;
-      spd = 7 + floor;
+      maxHp = 28 + scaledFloor * 6;
+      atk = 7 + scaledFloor * 2;
+      def = 4 + scaledFloor;
+      spd = 7 + scaledFloor;
     }
     skillIds = [];
   }
@@ -395,6 +409,17 @@ function createRecruitedCreature(
   };
 }
 
+function scaleEnemyStat(
+  base: number,
+  floorBp: number,
+  tierBp: number,
+  minValue: number,
+): number {
+  const afterFloor = Math.floor((base * floorBp) / 10000);
+  const afterTier = Math.floor((afterFloor * tierBp) / 10000);
+  return Math.max(minValue, afterTier);
+}
+
 export function createEnemyCreature(
   encounter: EncounterNode,
   floor: number,
@@ -414,19 +439,40 @@ export function createEnemyCreature(
   let hostility: number;
   let skillIds: readonly string[];
 
+  const safeFloor = clampInt(floor, 1, Number.MAX_SAFE_INTEGER);
+  const floorDelta = clampInt(safeFloor - 1, 0, MAX_ENEMY_SCALE_FLOOR_DELTA);
+  const scaledFloor = 1 + floorDelta;
   const defaultShield = encounter.tier === 'boss' ? 20 : encounter.tier === 'elite' ? 10 : 0;
 
   if (speciesDef !== undefined) {
-    element = speciesDef.element;
-    clan = speciesDef.clan;
-    maxHp = Math.max(1, Math.floor(speciesDef.baseStats.maxHp));
-    atk = Math.max(1, Math.floor(speciesDef.baseStats.atk));
-    def = Math.max(0, Math.floor(speciesDef.baseStats.def));
-    spd = Math.max(1, Math.floor(speciesDef.baseStats.spd));
-    shield =
+    const floorHpBp = 10000 + floorDelta * ENEMY_FLOOR_HP_STEP_BP;
+    const floorAtkBp = 10000 + floorDelta * ENEMY_FLOOR_ATK_STEP_BP;
+    const floorDefBp = 10000 + floorDelta * ENEMY_FLOOR_DEF_STEP_BP;
+    const isScaledElite = safeFloor >= 2 && encounter.tier === 'elite';
+    const isBossTier = encounter.tier === 'boss';
+    const tierHpBp = isBossTier ? ENEMY_BOSS_HP_BP : isScaledElite ? ENEMY_ELITE_HP_BP : 10000;
+    const tierAtkBp = isBossTier ? ENEMY_BOSS_ATK_BP : isScaledElite ? ENEMY_ELITE_ATK_BP : 10000;
+    const tierDefBp = isBossTier ? ENEMY_BOSS_DEF_BP : isScaledElite ? ENEMY_ELITE_DEF_BP : 10000;
+    const baseMaxHp = Math.max(1, Math.floor(speciesDef.baseStats.maxHp));
+    const baseAtk = Math.max(1, Math.floor(speciesDef.baseStats.atk));
+    const baseDef = Math.max(0, Math.floor(speciesDef.baseStats.def));
+    const baseShield =
       speciesDef.startingShield !== undefined && Number.isFinite(speciesDef.startingShield)
         ? Math.max(0, Math.floor(speciesDef.startingShield))
         : defaultShield;
+    const bonusShield = isBossTier
+      ? Math.max(0, floorDelta - 2) * ENEMY_BOSS_LATE_SHIELD_STEP
+      : isScaledElite
+        ? floorDelta * ENEMY_ELITE_SHIELD_STEP
+        : 0;
+
+    element = speciesDef.element;
+    clan = speciesDef.clan;
+    maxHp = scaleEnemyStat(baseMaxHp, floorHpBp, tierHpBp, 1);
+    atk = scaleEnemyStat(baseAtk, floorAtkBp, tierAtkBp, 1);
+    def = scaleEnemyStat(baseDef, floorDefBp, tierDefBp, 0);
+    spd = Math.max(1, Math.floor(speciesDef.baseStats.spd));
+    shield = baseShield + bonusShield;
     hostility = Math.max(0, Math.floor(speciesDef.baseHostility));
     skillIds = speciesDef.skillIds.length > 0 ? [...speciesDef.skillIds] : [DEFAULT_SKILL_ID];
   } else {
@@ -441,24 +487,24 @@ export function createEnemyCreature(
     }
 
     if (encounter.tier === 'boss') {
-      maxHp = 72 + floor * 12;
-      atk = 13 + floor * 3;
-      def = 8 + floor * 2;
-      spd = 9 + floor;
+      maxHp = 72 + scaledFloor * 12;
+      atk = 13 + scaledFloor * 3;
+      def = 8 + scaledFloor * 2;
+      spd = 9 + scaledFloor;
       shield = 20;
       hostility = 50;
     } else if (encounter.tier === 'elite') {
-      maxHp = 44 + floor * 8;
-      atk = 10 + floor * 2;
-      def = 6 + floor;
-      spd = 8 + floor;
+      maxHp = 44 + scaledFloor * 8;
+      atk = 10 + scaledFloor * 2;
+      def = 6 + scaledFloor;
+      spd = 8 + scaledFloor;
       shield = 10;
       hostility = 35;
     } else {
-      maxHp = 28 + floor * 6;
-      atk = 7 + floor * 2;
-      def = 4 + floor;
-      spd = 7 + floor;
+      maxHp = 28 + scaledFloor * 6;
+      atk = 7 + scaledFloor * 2;
+      def = 4 + scaledFloor;
+      spd = 7 + scaledFloor;
       shield = 0;
       hostility = 20;
     }
@@ -471,7 +517,7 @@ export function createEnemyCreature(
     element,
     clan,
     row: 'front',
-    level: floor,
+    level: safeFloor,
     hp: maxHp,
     maxHp,
     shield,
@@ -528,6 +574,7 @@ function evaluateBondCondition(
   targetEnemy: CreatureInstance | null,
   enemyShieldBroken: boolean,
   livingEnemyCount: number,
+  enemyAdvantageHits: number,
 ): boolean {
   if (condition === null || condition.kind === 'none') {
     return true;
@@ -536,10 +583,23 @@ function evaluateBondCondition(
     return enemyShieldBroken;
   }
   if (condition.kind === 'min_weakness') {
-    return (targetEnemy?.weakness ?? 0) >= (condition.value ?? 1);
+    return (targetEnemy?.weakness ?? 0) >= Math.max(1, Math.floor(condition.value ?? 1));
   }
   if (condition.kind === 'clear_adds') {
     return livingEnemyCount <= 1;
+  }
+  if (condition.kind === 'advantage_hits') {
+    if (targetEnemy === null) {
+      return false;
+    }
+    const required =
+      condition.value !== undefined && Number.isFinite(condition.value)
+        ? Math.max(1, Math.floor(condition.value))
+        : 1;
+    const safeAdvantageHits = Number.isFinite(enemyAdvantageHits)
+      ? Math.max(0, Math.floor(enemyAdvantageHits))
+      : 0;
+    return safeAdvantageHits >= required;
   }
   if (condition.kind === 'hp_below_pct') {
     if (targetEnemy === null || targetEnemy.maxHp <= 0) {
@@ -558,6 +618,7 @@ export function computePactFactors(
   enemyShieldBroken: boolean,
   livingEnemyCount: number,
   content?: ContentPack,
+  enemyAdvantageHits = 0,
 ): PactFactors {
   let sameClanCount = 0;
   if (targetEnemy !== null) {
@@ -598,6 +659,7 @@ export function computePactFactors(
     targetEnemy,
     enemyShieldBroken,
     livingEnemyCount,
+    enemyAdvantageHits,
   );
 
   return {
@@ -633,10 +695,11 @@ export function createInitialBattleState(
     enemyIntents: buildEnemyIntents(enemies, activePlayer, 1, content),
     enemyEnrageStacks: 0,
     enemyShieldBroken: false,
+    enemyAdvantageHits: 0,
     pactAttempts: 0,
     maxPactAttempts: DEFAULT_MAX_PACT_ATTEMPTS,
     pactTargetUid: enemy.uid,
-    pactFactors: computePactFactors(enemy, party, floorHostility, isBoss, false, 1, content),
+    pactFactors: computePactFactors(enemy, party, floorHostility, isBoss, false, 1, content, 0),
     awaitingAction: 'player',
     isBoss,
   };
@@ -658,6 +721,7 @@ function runEnemyCounterAttackTurn(
   battle: BattleState,
   enemies: readonly CreatureInstance[],
   enemyShieldBroken: boolean,
+  enemyAdvantageHits: number,
   initialParty: PartyState,
   nextTick: number,
   damageDealt: number,
@@ -805,6 +869,7 @@ function runEnemyCounterAttackTurn(
     enemyIntents: buildEnemyIntents(enemies, activePlayer, nextTurn, content),
     enemyEnrageStacks,
     enemyShieldBroken,
+    enemyAdvantageHits,
     pactAttempts,
     pactTargetUid: primaryEnemy?.uid ?? null,
     pactFactors: computePactFactors(
@@ -815,6 +880,7 @@ function runEnemyCounterAttackTurn(
       enemyShieldBroken,
       livingEnemies.length,
       content,
+      enemyAdvantageHits,
     ),
     awaitingAction: 'player',
   };
@@ -917,6 +983,9 @@ export function handleUseSkill(
     events.push({ type: 'shield_broken', targetUid: target.uid });
   }
 
+  const enemyAdvantageHits =
+    calc.relation === 'advantage' ? battle.enemyAdvantageHits + 1 : battle.enemyAdvantageHits;
+
   // Stack weakness cleanly on surviving enemies via probe skill (+1), WuXing advantage (+1), and shield break (+2).
   if (!dmg.fainted && updatedEnemy.hp > 0) {
     const rawWeaknessGain =
@@ -976,6 +1045,7 @@ export function handleUseSkill(
     battle,
     nextEnemies,
     enemyShieldBroken,
+    enemyAdvantageHits,
     state.party,
     nextTick,
     damageDealt,
@@ -1034,6 +1104,7 @@ export function handleAttemptPact(
     battle.enemyShieldBroken,
     livingCount,
     content,
+    battle.enemyAdvantageHits,
   );
   if (!factors.conditionMet) {
     return ignoreAction(state, nextTick, input, 'pact_condition_not_met');
@@ -1119,6 +1190,7 @@ export function handleAttemptPact(
       battle,
       nextEnemies,
       battle.enemyShieldBroken,
+      battle.enemyAdvantageHits,
       nextParty,
       nextTick,
       state.stats.damageDealt,
@@ -1167,6 +1239,7 @@ export function handleAttemptPact(
     battle,
     enragedEnemies,
     battle.enemyShieldBroken,
+    battle.enemyAdvantageHits,
     state.party,
     nextTick,
     state.stats.damageDealt,
@@ -1203,6 +1276,7 @@ export function handleBattleSwitch(
     state.battle,
     state.battle.enemies,
     state.battle.enemyShieldBroken,
+    state.battle.enemyAdvantageHits,
     switchedParty,
     nextTick,
     state.stats.damageDealt,

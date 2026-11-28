@@ -19,16 +19,18 @@ import {
   type EncounterStepEvent,
 } from './dungeon';
 import { stateHash as computeStateHash } from './hash';
-import { createRngCursor, createRngState, nextUint32, normalizeSeed } from './rng';
+import { createRngCursor, createRngState, nextUint32, normalizeSeed, type RngCursor } from './rng';
 import type {
   AffixDef,
   CodexEntry,
   CodexSnapshot,
   ContentPack,
   CreatureInstance,
+  FloorEncounterEntry,
   Input,
   Loadout,
   PartyState,
+  Rarity,
   RelicInstance,
   RngState,
   RunState,
@@ -42,13 +44,13 @@ const FIXED_STEP_MS = 50;
 const DEFAULT_MAX_FLOORS = 6;
 const DEFAULT_TOTAL_SPECIES = 48;
 const FLEE_HOSTILITY_DELTA = 10;
-const SHRINE_HEAL_LIVING_BP = 4000;
+const SHRINE_HEAL_LIVING_BP = 3000;
 const SHRINE_REVIVE_BP = 3000;
 const SHRINE_HOSTILITY_RELIEF = 10;
-const DESCEND_HEAL_LIVING_BP = 3500;
+const DESCEND_HEAL_LIVING_BP = 2500;
 const DESCEND_REVIVE_BP = 3000;
-const FLOOR_GROWTH_MAX_HP = 4;
-const FLOOR_GROWTH_ATK = 2;
+const FLOOR_GROWTH_MAX_HP = 3;
+const FLOOR_GROWTH_ATK = 1;
 const FLOOR_GROWTH_DEF = 1;
 
 const FALLBACK_SHRINE_RELIC_IDS: readonly string[] = [
@@ -533,8 +535,53 @@ function recordSpeciesSeen(codex: CodexSnapshot, speciesId: string): CodexSnapsh
   );
 }
 
-function buildDungeonConfig(floorIndex: number, content?: ContentPack): DungeonConfig {
-  const isBossFloor = floorIndex % 3 === 0;
+function selectPreferredBossEntries(
+  entries: readonly FloorEncounterEntry[],
+  rarityById: ReadonlyMap<string, Rarity>,
+): readonly FloorEncounterEntry[] {
+  const bossRarity = entries.filter((entry) => rarityById.get(entry.speciesId.trim()) === 'boss');
+  if (bossRarity.length > 0) {
+    return bossRarity;
+  }
+  const rareRarity = entries.filter((entry) => rarityById.get(entry.speciesId.trim()) === 'rare');
+  if (rareRarity.length > 0) {
+    return rareRarity;
+  }
+  return entries;
+}
+
+function pickWeightedSpeciesId(
+  entries: readonly FloorEncounterEntry[],
+  cursor?: RngCursor,
+): string | undefined {
+  const weighted: string[] = [];
+  for (const entry of entries) {
+    const speciesId = entry.speciesId.trim();
+    if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
+      continue;
+    }
+    const weight = Math.max(1, Math.min(20, Math.floor(entry.weight)));
+    for (let w = 0; w < weight; w += 1) {
+      weighted.push(speciesId);
+    }
+  }
+  const first = weighted[0];
+  if (first === undefined) {
+    return undefined;
+  }
+  if (cursor === undefined || weighted.every((id) => id === first)) {
+    return first;
+  }
+  return weighted[cursor.nextInt(0, weighted.length - 1)] ?? first;
+}
+
+function buildDungeonConfig(
+  floorIndex: number,
+  maxFloors: number,
+  content?: ContentPack,
+  cursor?: RngCursor,
+): DungeonConfig {
+  const isBossFloor = floorIndex % 3 === 0 || (maxFloors >= 5 && floorIndex === maxFloors);
   if (content === undefined || content.encounters.length === 0) {
     return {
       floorIndex,
@@ -543,28 +590,52 @@ function buildDungeonConfig(floorIndex: number, content?: ContentPack): DungeonC
   }
 
   const speciesPool: string[] = [];
-  let bossSpeciesId: string | undefined;
+  const bossEntries: FloorEncounterEntry[] = [];
+  const eliteEntries: FloorEncounterEntry[] = [];
+  const commonEntries: FloorEncounterEntry[] = [];
 
   for (const entry of content.encounters) {
     if (floorIndex < entry.floorMin || floorIndex > entry.floorMax) {
       continue;
     }
     const speciesId = entry.speciesId.trim();
-    if (speciesId.length === 0) {
+    if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
     if (entry.tier === 'boss') {
-      if (bossSpeciesId === undefined) {
-        bossSpeciesId = speciesId;
-      }
+      bossEntries.push(entry);
     } else {
-      if (!Number.isFinite(entry.weight) || entry.weight <= 0) {
-        continue;
+      if (entry.tier === 'elite') {
+        eliteEntries.push(entry);
+      } else {
+        commonEntries.push(entry);
       }
       const weight = Math.max(1, Math.min(20, Math.floor(entry.weight)));
       for (let w = 0; w < weight; w += 1) {
         speciesPool.push(speciesId);
       }
+    }
+  }
+
+  let bossSpeciesId: string | undefined;
+  if (isBossFloor) {
+    const rarityById = new Map<string, Rarity>();
+    for (const sp of content.species) {
+      if (!rarityById.has(sp.id)) {
+        rarityById.set(sp.id, sp.rarity);
+      }
+    }
+    const preferredTierEntries =
+      bossEntries.length > 0
+        ? bossEntries
+        : eliteEntries.length > 0
+          ? eliteEntries
+          : commonEntries;
+    if (preferredTierEntries.length > 0) {
+      bossSpeciesId = pickWeightedSpeciesId(
+        selectPreferredBossEntries(preferredTierEntries, rarityById),
+        cursor,
+      );
     }
   }
 
@@ -763,7 +834,10 @@ function handleDescend(
 
   const nextFloor = state.floor + 1;
   const cursor = createRngCursor(state.rngState);
-  const nextDungeon = generateDungeonFloor(cursor, buildDungeonConfig(nextFloor, content));
+  const nextDungeon = generateDungeonFloor(
+    cursor,
+    buildDungeonConfig(nextFloor, state.maxFloors, content, cursor),
+  );
   const descendEvents: SimEvent[] = [];
   const grownParty = advancePartyOnDescend(state.party, descendEvents);
   descendEvents.push({
@@ -818,7 +892,10 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     }
   }
 
-  const dungeon = generateDungeonFloor(cursor, buildDungeonConfig(1, loadout.content));
+  const dungeon = generateDungeonFloor(
+    cursor,
+    buildDungeonConfig(1, maxFloors, loadout.content, cursor),
+  );
   const starterSpeciesIds = members.map((m) => m.speciesId);
 
   return {
@@ -1090,7 +1167,10 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             )
           : [createStarterCreature({ speciesId: 'starter_echo' }, cursor.nextUint32(), 0, content)];
 
-      const dungeon = generateDungeonFloor(cursor, buildDungeonConfig(1, content));
+      const dungeon = generateDungeonFloor(
+        cursor,
+        buildDungeonConfig(1, state.maxFloors, content, cursor),
+      );
 
       return {
         version: 1,

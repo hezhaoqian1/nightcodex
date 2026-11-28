@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { stateHash as hashValue } from '../src/sim/hash';
 import {
   BACK_ROW_DAMAGE_BP,
   FRONT_ROW_DAMAGE_BP,
@@ -508,22 +510,23 @@ describe('attack, shield break, faint, victory, and Floor 3 boss stairs unlock',
     const expectedEnemyDmg = battleState.battle?.enemyIntents[0]?.estimatedDamage ?? -1;
     const playerHpBefore = battleState.party.members[0]?.hp ?? 0;
 
-    // Turn 1: iron_striker descended 2 floors (F1->F2->F3, atk 24 -> 28) vs metal (def 8, shield 20)
-    // raw = 28 - 4 = 24, 1.35x => 32 total dmg: 20 blocked by shield -> shield breaks -> 12 HP damage (65 -> 53)!
+    // Turn 1: iron_striker descended 2 floors (F1->F2->F3, atk 24 -> 26) vs F3 boss_warden (base 65/12/8, scaled 109 HP / 10 DEF, shield 20)
+    // raw = 26 - floor(10 / 2) = 21, fire>metal 1.35x => 28 total dmg: 20 blocked by shield -> shield breaks -> 8 HP damage (109 -> 101)!
     battleState = step(deepFreeze(battleState), { type: 'use_skill', skillIndex: 0 }, content);
     expect(battleState.phase).toBe('battle');
     expect(battleState.battle?.enemyShieldBroken).toBe(true);
+    expect(battleState.battle?.enemyAdvantageHits).toBe(1);
     expect(battleState.battle?.enemies[0]?.shield).toBe(0);
-    expect(battleState.battle?.enemies[0]?.hp).toBe(53);
+    expect(battleState.battle?.enemies[0]?.hp).toBe(101);
     expect(battleState.battle?.enemies[0]?.weakness).toBe(3);
     expect(battleState.battle?.pactFactors.conditionMet).toBe(true);
-    expect(battleState.stats.damageDealt).toBe(12);
+    expect(battleState.stats.damageDealt).toBe(8);
 
     const playerHit = battleState.lastEvents[0];
     expect(playerHit).toMatchObject({
       type: 'attack_resolved',
       skillId: 'flame_cleave',
-      damage: 12,
+      damage: 8,
       blockedByShield: 20,
       relation: 'advantage',
       isCrit: false,
@@ -1872,7 +1875,7 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
       fled.dungeon.encounters.find((enc) => enc.id === singleBattle.battle?.encounterId)?.aiState,
     ).toBe('idle');
 
-    // 4. Shrine heals wounded (+40%), revives fainted (0 -> 30%), reduces floorHostility by 10 (clamped at 0), and trims/dedupes relic ID
+    // 4. Shrine heals wounded (+30%), revives fainted (0 -> 30%), reduces floorHostility by 10 (clamped at 0), and trims/dedupes relic ID
     const targetShrine = start.dungeon.shrines.find((s) => !s.claimed);
     expect(targetShrine).toBeDefined();
     if (targetShrine !== undefined) {
@@ -1906,14 +1909,14 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
           party: {
             ...start.party,
             members: [
-              { ...start.party.members[0]!, hp: 40 }, // wounded (max 120 -> +48 => 88)
+              { ...start.party.members[0]!, hp: 40 }, // wounded (max 120 -> +36 => 76)
               { ...start.party.members[1]!, hp: 0 }, // fainted (max 100 -> revive 30)
             ],
           },
         });
         const afterShrine = step(woundedBeforeShrine, { type: 'move', dir: spot.dir }, content);
         expect(afterShrine.floorHostility).toBe(0);
-        expect(afterShrine.party.members[0]?.hp).toBe(88);
+        expect(afterShrine.party.members[0]?.hp).toBe(76);
         expect(afterShrine.party.members[1]?.hp).toBe(30);
         expect(afterShrine.relics).toEqual([
           { id: 'relic_trimmed', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
@@ -1922,7 +1925,7 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
       }
     }
 
-    // 5. Floor descent heals wounded (+35%) & revives fainted (30%) while preserving activeIndex & rows
+    // 5. Floor descent heals wounded (+25%) & revives fainted (30%) while preserving activeIndex & rows
     const woundedOnStairs: RunState = deepFreeze({
       ...start,
       dungeon: {
@@ -1934,8 +1937,8 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
         ...start.party,
         activeIndex: 0,
         members: [
-          { ...start.party.members[0]!, hp: 20, row: 'front' }, // nextMaxHp 124 -> 24 + floor(124*0.35)=43 => 67
-          { ...start.party.members[1]!, hp: 0, row: 'back' }, // nextMaxHp 104 -> revive floor(104*0.30)=31
+          { ...start.party.members[0]!, hp: 20, row: 'front' }, // nextMaxHp 123 -> 23 + floor(123*0.25)=30 => 53
+          { ...start.party.members[1]!, hp: 0, row: 'back' }, // nextMaxHp 103 -> revive floor(103*0.30)=30
         ],
       },
     });
@@ -1944,8 +1947,8 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
     expect(descended.party.activeIndex).toBe(0);
     expect(descended.party.members[0]?.row).toBe('front');
     expect(descended.party.members[1]?.row).toBe('back');
-    expect(descended.party.members[0]?.hp).toBe(67);
-    expect(descended.party.members[1]?.hp).toBe(31);
+    expect(descended.party.members[0]?.hp).toBe(53);
+    expect(descended.party.members[1]?.hp).toBe(30);
     expect(descended.lastEvents.filter((ev) => ev.type === 'heal_resolved')).toHaveLength(2);
     expect(descended.lastEvents[descended.lastEvents.length - 1]).toEqual({
       type: 'floor_descended',
@@ -2103,8 +2106,8 @@ describe('end-to-end full run loop (Floor 1 -> Shrine -> Battle -> Descend Growt
     expect(state.dungeon.isBossFloor).toBe(true);
     expect(state.dungeon.stairsUnlocked).toBe(false);
     expect(state.party.members[0]?.level).toBe(3);
-    expect(state.party.members[0]?.maxHp).toBe(78); // 70 + 2 * 4
-    expect(state.party.members[0]?.atk).toBe(22); // 18 + 2 * 2
+    expect(state.party.members[0]?.maxHp).toBe(76); // 70 + 2 * 3
+    expect(state.party.members[0]?.atk).toBe(20); // 18 + 2 * 1
     expect(state.party.members[0]?.def).toBe(10); // 8 + 2 * 1
 
     // 4. Floor 3 Boss: Switch to Fire counter (#3), defeat Boss -> stairs unlock!
@@ -2151,5 +2154,453 @@ describe('end-to-end full run loop (Floor 1 -> Shrine -> Battle -> Descend Growt
       }
     }
     expect(stateHash(replay)).toBe(stateHash(state));
+  });
+});
+
+describe('M2-A: advantage_hits bond condition, final-floor guardian boss lock, and F2-F5 enemy scaling', () => {
+  it('tracks enemyAdvantageHits cleanly, unlocks advantage_hits bondCondition for echo_chime & echo_tide, and enforces multi-hit thresholds', () => {
+    // 1. Multi-hit advantage_hits (value: 2): neutral hits do not count; 1st advantage hit keeps conditionMet false; 2nd flips true.
+    const multiHitPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('neutral_metal', 'metal', 'echo', {
+          baseStats: { maxHp: 160, atk: 12, def: 10, spd: 10 },
+          skillIds: [],
+        }),
+        makeSpecies('counter_wood', 'wood', 'corrode', {
+          baseStats: { maxHp: 160, atk: 12, def: 10, spd: 10 },
+          skillIds: [],
+        }),
+        makeSpecies('earth_chime_test', 'earth', 'echo', {
+          rarity: 'rare',
+          baseStats: { maxHp: 200, atk: 8, def: 6, spd: 8 },
+          basePactBp: 9500,
+          baseHostility: 0,
+          bondCondition: { kind: 'advantage_hits', value: 2 },
+        }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'earth_chime_test', weight: 5, tier: 'common' },
+      ],
+    };
+
+    const run = createRun(7711, {
+      starterParty: [{ speciesId: 'neutral_metal' }, { speciesId: 'counter_wood' }],
+      content: multiHitPack,
+    });
+    const { state: inBattle } = walkIntoEncounter(run, multiHitPack);
+    expect(inBattle.battle?.enemyAdvantageHits).toBe(0);
+    expect(inBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'advantage_hits', value: 2 });
+    expect(inBattle.battle?.pactFactors.conditionMet).toBe(false);
+
+    // When targetEnemy is null, bondCondition defaults to null (trivially met).
+    expect(
+      computePactFactors(null, inBattle.party, 0, false, false, 0, multiHitPack, 5).conditionMet,
+    ).toBe(true);
+    const foeRef = inBattle.battle!.enemies[0]!;
+    expect(
+      computePactFactors(foeRef, inBattle.party, 0, false, false, 1, multiHitPack, 1).conditionMet,
+    ).toBe(false);
+    expect(
+      computePactFactors(foeRef, inBattle.party, 0, false, false, 1, multiHitPack, 2).conditionMet,
+    ).toBe(true);
+    // Non-finite enemyAdvantageHits (NaN / Infinity / -Infinity) must sanitize to 0 and never satisfy advantage_hits!
+    expect(
+      computePactFactors(foeRef, inBattle.party, 0, false, false, 1, multiHitPack, Number.NaN)
+        .conditionMet,
+    ).toBe(false);
+    expect(
+      computePactFactors(
+        foeRef,
+        inBattle.party,
+        0,
+        false,
+        false,
+        1,
+        multiHitPack,
+        Number.POSITIVE_INFINITY,
+      ).conditionMet,
+    ).toBe(false);
+    expect(
+      computePactFactors(
+        foeRef,
+        inBattle.party,
+        0,
+        false,
+        false,
+        1,
+        multiHitPack,
+        Number.NEGATIVE_INFINITY,
+      ).conditionMet,
+    ).toBe(false);
+
+    // Zero / undefined / NaN advantage_hits value all clamp required threshold to >= 1
+    for (const badCondition of [
+      { kind: 'advantage_hits' as const, value: 0 },
+      { kind: 'advantage_hits' as const },
+      { kind: 'advantage_hits' as const, value: Number.NaN },
+    ]) {
+      const edgePack: ContentPack = {
+        ...multiHitPack,
+        species: multiHitPack.species.map((s) =>
+          s.id === 'earth_chime_test' ? { ...s, bondCondition: badCondition } : s,
+        ),
+      };
+      expect(
+        computePactFactors(foeRef, inBattle.party, 0, false, false, 1, edgePack, 0).conditionMet,
+      ).toBe(false);
+      expect(
+        computePactFactors(foeRef, inBattle.party, 0, false, false, 1, edgePack, 1).conditionMet,
+      ).toBe(true);
+    }
+
+    // Neutral hit (metal vs earth) leaves enemyAdvantageHits === 0 and attempt_pact rejected without consuming turn or RNG!
+    const afterNeutral = step(deepFreeze(inBattle), { type: 'use_skill', skillIndex: 0 }, multiHitPack);
+    expect(afterNeutral.battle?.enemyAdvantageHits).toBe(0);
+    expect(afterNeutral.battle?.pactFactors.conditionMet).toBe(false);
+    const blocked = step(deepFreeze(afterNeutral), { type: 'attempt_pact' }, multiHitPack);
+    expect(blocked.battle?.turn).toBe(afterNeutral.battle?.turn);
+    expect(blocked.rngState).toEqual(afterNeutral.rngState);
+    expect(blocked.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_not_met' },
+    ]);
+
+    // Switch to counter_wood -> preserves enemyAdvantageHits === 0
+    const afterSwitch = step(
+      deepFreeze(afterNeutral),
+      { type: 'switch_active', memberIndex: 1 },
+      multiHitPack,
+    );
+    expect(afterSwitch.battle?.enemyAdvantageHits).toBe(0);
+
+    // 1st wood > earth hit -> enemyAdvantageHits === 1, still below threshold 2
+    const afterAdv1 = step(deepFreeze(afterSwitch), { type: 'use_skill', skillIndex: 0 }, multiHitPack);
+    expect(afterAdv1.battle?.enemyAdvantageHits).toBe(1);
+    expect(afterAdv1.battle?.pactFactors.conditionMet).toBe(false);
+
+    // JSON round-trip preserves enemyAdvantageHits and stateHash identically
+    const roundTripped = JSON.parse(JSON.stringify(afterAdv1)) as RunState;
+    expect(stateHash(roundTripped)).toBe(stateHash(afterAdv1));
+    expect(roundTripped.battle?.enemyAdvantageHits).toBe(1);
+
+    // 2nd wood > earth hit -> enemyAdvantageHits === 2 -> conditionMet flips true!
+    const afterAdv2 = step(deepFreeze(roundTripped), { type: 'use_skill', skillIndex: 0 }, multiHitPack);
+    expect(afterAdv2.battle?.enemyAdvantageHits).toBe(2);
+    expect(afterAdv2.battle?.pactFactors.conditionMet).toBe(true);
+
+    // enemyAdvantageHits is preserved across failed attempt_pact (enrage turn) and multi-enemy pact success
+    const lowOddsPack: ContentPack = {
+      ...multiHitPack,
+      species: multiHitPack.species.map((s) =>
+        s.id === 'earth_chime_test' ? { ...s, basePactBp: 500, baseHostility: 40 } : s,
+      ),
+    };
+    const afterFailEnrage = step(deepFreeze(afterAdv2), { type: 'attempt_pact' }, lowOddsPack);
+    expect(afterFailEnrage.phase).toBe('battle');
+    expect(afterFailEnrage.battle?.enemyEnrageStacks).toBe(1);
+    expect(afterFailEnrage.battle?.enemyAdvantageHits).toBe(2);
+    expect(afterFailEnrage.battle?.pactFactors.conditionMet).toBe(true);
+    const twoEnemyAdvantageBattle: RunState = deepFreeze({
+      ...afterAdv2,
+      battle: {
+        ...afterAdv2.battle!,
+        enemies: [
+          afterAdv2.battle!.enemies[0]!,
+          { ...afterAdv2.battle!.enemies[0]!, uid: 'enemy_chime_2' },
+        ],
+      },
+    });
+    const afterMultiPact = step(
+      twoEnemyAdvantageBattle,
+      { type: 'attempt_pact', targetIndex: 0 },
+      multiHitPack,
+    );
+    expect(afterMultiPact.phase).toBe('battle');
+    expect(afterMultiPact.battle?.enemyAdvantageHits).toBe(2);
+    expect(afterMultiPact.battle?.pactFactors.conditionMet).toBe(true);
+
+    const pacted = step(deepFreeze(afterAdv2), { type: 'attempt_pact' }, multiHitPack);
+    expect(pacted.phase).toBe('explore');
+    expect(pacted.stats.pactsSucceeded).toBe(1);
+    expect(pacted.codex.entries['earth_chime_test']?.pactedCount).toBe(1);
+
+    // 2. Live CONTENT_PACK echo_chime (earth, wood-counter) & echo_tide (water, earth-counter) both become pactable!
+    const chimePack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'echo_chime', weight: 10, tier: 'common' }],
+    };
+    const chimeRun = createRun(7712, {
+      starterParty: [{ speciesId: 'corrode_moss' }], // wood > earth
+      content: chimePack,
+    });
+    const { state: chimeBattle } = walkIntoEncounter(chimeRun, chimePack);
+    expect(chimeBattle.battle?.enemies[0]?.speciesId).toBe('echo_chime');
+    expect(chimeBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'advantage_hits', value: 1 });
+    expect(chimeBattle.battle?.pactFactors.conditionMet).toBe(false);
+
+    const chimeAfterWoodHit = step(
+      deepFreeze(chimeBattle),
+      { type: 'use_skill', skillIndex: 0 }, // corrode_spore (wood) vs echo_chime (earth)
+      chimePack,
+    );
+    expect(chimeAfterWoodHit.battle?.enemyAdvantageHits).toBe(1);
+    expect(chimeAfterWoodHit.battle?.pactFactors.conditionMet).toBe(true);
+    const chimePact = step(deepFreeze(chimeAfterWoodHit), { type: 'attempt_pact' }, chimePack);
+    expect(chimePact.stats.pactsAttempted).toBe(1);
+    expect(chimePact.lastEvents.some((ev) => ev.type === 'pact_attempted' && ev.speciesId === 'echo_chime')).toBe(
+      true,
+    );
+
+    const tidePack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'echo_tide', weight: 10, tier: 'common' }],
+    };
+    const tideRun = createRun(7713, {
+      starterParty: [{ speciesId: 'seal_stele' }], // earth > water
+      content: tidePack,
+    });
+    const { state: tideBattle } = walkIntoEncounter(tideRun, tidePack);
+    expect(tideBattle.battle?.enemies[0]?.speciesId).toBe('echo_tide');
+    expect(tideBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'advantage_hits', value: 1 });
+    expect(tideBattle.battle?.pactFactors.conditionMet).toBe(false);
+
+    const tideAfterEarthHit = step(
+      deepFreeze(tideBattle),
+      { type: 'use_skill', skillIndex: 0 }, // seal_etch (earth) vs echo_tide (water)
+      tidePack,
+    );
+    expect(tideAfterEarthHit.battle?.enemyAdvantageHits).toBe(1);
+    expect(tideAfterEarthHit.battle?.pactFactors.conditionMet).toBe(true);
+    const tidePact = step(deepFreeze(tideAfterEarthHit), { type: 'attempt_pact' }, tidePack);
+    expect(tidePact.stats.pactsAttempted).toBe(1);
+    expect(tidePact.lastEvents.some((ev) => ev.type === 'pact_attempted' && ev.speciesId === 'echo_tide')).toBe(
+      true,
+    );
+  });
+
+  it('locks final Floor 5 stairs behind a promoted rare Guardian Boss, filters Floor 3 bosses to rare species, and preserves non-boss short runs', () => {
+    const f3AllowedBosses = new Set(['corrode_abyss', 'ember_kiln', 'corrode_fume']);
+    const f5AllowedGuardians = new Set(['corrode_fume', 'corrode_abyss', 'ember_brazier', 'seal_edict']);
+    const seenF3Bosses = new Set<string>();
+    const seenF5Bosses = new Set<string>();
+
+    for (let i = 0; i < 16; i += 1) {
+      let state = createRun(8800 + i, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+
+      for (const expectedFloor of [2, 3, 4, 5]) {
+        state = step(
+          deepFreeze({
+            ...state,
+            dungeon: {
+              ...state.dungeon,
+              playerPos: state.dungeon.stairsPos,
+              stairsUnlocked: true,
+            },
+          }),
+          { type: 'descend' },
+          CONTENT_PACK,
+        );
+        expect(state.floor).toBe(expectedFloor);
+        if (expectedFloor === 3) {
+          expect(state.dungeon.isBossFloor).toBe(true);
+          expect(state.dungeon.stairsUnlocked).toBe(false);
+          const f3Boss = state.dungeon.encounters.find((e) => e.tier === 'boss');
+          expect(f3Boss).toBeDefined();
+          expect(f3AllowedBosses.has(f3Boss!.speciesId)).toBe(true);
+          seenF3Bosses.add(f3Boss!.speciesId);
+        } else if (expectedFloor === 5) {
+          expect(state.dungeon.isBossFloor).toBe(true);
+          expect(state.dungeon.stairsUnlocked).toBe(false);
+          const f5Boss = state.dungeon.encounters.find((e) => e.tier === 'boss');
+          expect(f5Boss).toBeDefined();
+          expect(f5AllowedGuardians.has(f5Boss!.speciesId)).toBe(true);
+          seenF5Bosses.add(f5Boss!.speciesId);
+
+          // Standing on Floor 5 stairs before defeating Final Guardian is blocked by boss_locks_stairs!
+          const blockedExit = step(
+            deepFreeze({
+              ...state,
+              dungeon: { ...state.dungeon, playerPos: state.dungeon.stairsPos },
+            }),
+            { type: 'descend' },
+            CONTENT_PACK,
+          );
+          expect(blockedExit.phase).toBe('explore');
+          expect(blockedExit.lastEvents).toEqual([
+            { type: 'action_ignored', inputType: 'descend', reason: 'boss_locks_stairs' },
+          ]);
+        } else {
+          expect(state.dungeon.isBossFloor).toBe(false);
+          expect(state.dungeon.stairsUnlocked).toBe(true);
+        }
+      }
+    }
+
+    // Multiple seeds actually rotate across distinct bosses rather than always hardcoding the first entry
+    expect(seenF3Bosses.size).toBeGreaterThanOrEqual(2);
+    expect(seenF5Bosses.size).toBeGreaterThanOrEqual(2);
+
+    // Short 2-floor runs stay non-boss on Floor 2 (maxFloors >= 5 guard)
+    const shortStart = createRun(8900, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 2,
+      content: CONTENT_PACK,
+    });
+    const shortFloor2 = step(
+      deepFreeze({
+        ...shortStart,
+        dungeon: { ...shortStart.dungeon, playerPos: shortStart.dungeon.stairsPos },
+      }),
+      { type: 'descend' },
+      CONTENT_PACK,
+    );
+    expect(shortFloor2.floor).toBe(2);
+    expect(shortFloor2.dungeon.isBossFloor).toBe(false);
+    expect(shortFloor2.dungeon.stairsUnlocked).toBe(true);
+
+    // Restart preserves maxFloors: 5 cleanly, and invalid boss weights (<= 0 / NaN) are excluded while duplicate species use first-wins rarity
+    const fiveFloorRun = createRun(8901, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const restartedFive = step(deepFreeze(fiveFloorRun), { type: 'restart', seed: 8902 }, CONTENT_PACK);
+    expect(restartedFive.maxFloors).toBe(5);
+    expect(restartedFive.floor).toBe(1);
+    expect(restartedFive.dungeon.isBossFloor).toBe(false);
+
+    const filteredBossPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('dup_boss', 'fire', 'ember', { rarity: 'boss' }),
+        makeSpecies('dup_boss', 'fire', 'ember', { rarity: 'common' }), // duplicate later entry must NOT overwrite first-wins 'boss' rarity
+        makeSpecies('competing_rare_boss', 'earth', 'seal', { rarity: 'rare' }),
+        makeSpecies('disabled_boss', 'water', 'echo', { rarity: 'boss' }),
+        makeSpecies('common_add', 'wood', 'corrode', { rarity: 'common' }),
+      ],
+      skills: [],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 3, speciesId: 'common_add', weight: 5, tier: 'common' },
+        { floorMin: 3, floorMax: 3, speciesId: 'disabled_boss', weight: 0, tier: 'boss' },
+        { floorMin: 3, floorMax: 3, speciesId: 'disabled_boss', weight: Number.NaN, tier: 'boss' },
+        { floorMin: 3, floorMax: 3, speciesId: 'competing_rare_boss', weight: 20, tier: 'boss' },
+        { floorMin: 3, floorMax: 3, speciesId: 'dup_boss', weight: 1, tier: 'boss' },
+      ],
+    };
+    let filteredState = createRun(8903, {
+      starterParty: [{ speciesId: 'dup_boss' }],
+      maxFloors: 3,
+      content: filteredBossPack,
+    });
+    for (const _ of [2, 3]) {
+      filteredState = step(
+        deepFreeze({
+          ...filteredState,
+          dungeon: {
+            ...filteredState.dungeon,
+            playerPos: filteredState.dungeon.stairsPos,
+            stairsUnlocked: true,
+          },
+        }),
+        { type: 'descend' },
+        filteredBossPack,
+      );
+    }
+    expect(filteredState.dungeon.encounters.find((e) => e.tier === 'boss')?.speciesId).toBe(
+      'dup_boss',
+    );
+  });
+
+  it('keeps Floor 1 ContentPack enemies at exact 1.0x baseStats while monotonically scaling Floor 2-5 common/elite/boss enemies and bounding extreme floors', () => {
+    const baseEnc = (tier: 'common' | 'elite' | 'boss') => ({
+      id: `enc_${tier}`,
+      speciesId: 'ember_brazier',
+      pos: { x: 2, y: 2 },
+      tier,
+      aiState: 'idle' as const,
+      aggroRadius: 6,
+      resolved: false,
+    });
+    const brazierDef = CONTENT_PACK.species.find((s) => s.id === 'ember_brazier')!;
+
+    // Floor 1 common & elite stay exact 1.0x baseStats & exact startingShield
+    const f1Common = createEnemyCreature(baseEnc('common'), 1, 1001, CONTENT_PACK);
+    const f1Elite = createEnemyCreature(baseEnc('elite'), 1, 1002, CONTENT_PACK);
+    expect(f1Common.maxHp).toBe(brazierDef.baseStats.maxHp);
+    expect(f1Common.atk).toBe(brazierDef.baseStats.atk);
+    expect(f1Common.def).toBe(brazierDef.baseStats.def);
+    expect(f1Common.shield).toBe(brazierDef.startingShield);
+    expect(f1Elite.maxHp).toBe(brazierDef.baseStats.maxHp);
+    expect(f1Elite.atk).toBe(brazierDef.baseStats.atk);
+    expect(f1Elite.def).toBe(brazierDef.baseStats.def);
+    expect(f1Elite.shield).toBe(brazierDef.startingShield);
+
+    // Floors 2..5 scale strictly upward for common, elite, and boss tiers
+    const f3Boss = createEnemyCreature(baseEnc('boss'), 3, 1003, CONTENT_PACK);
+    const f4Common = createEnemyCreature(baseEnc('common'), 4, 1004, CONTENT_PACK);
+    const f5Common = createEnemyCreature(baseEnc('common'), 5, 1005, CONTENT_PACK);
+    const f5Elite = createEnemyCreature(baseEnc('elite'), 5, 1006, CONTENT_PACK);
+    const f5Boss = createEnemyCreature(baseEnc('boss'), 5, 1007, CONTENT_PACK);
+
+    expect(f4Common.maxHp).toBeGreaterThan(f1Common.maxHp);
+    expect(f5Common.maxHp).toBeGreaterThan(f4Common.maxHp);
+    expect(f5Common.atk).toBeGreaterThan(f4Common.atk);
+    expect(f5Elite.maxHp).toBeGreaterThan(f5Common.maxHp);
+    expect(f5Elite.shield).toBe((brazierDef.startingShield ?? 0) + 12);
+    expect(f3Boss.shield).toBe(brazierDef.startingShield);
+    expect(f5Boss.maxHp).toBeGreaterThan(f3Boss.maxHp);
+    expect(f5Boss.atk).toBeGreaterThan(f3Boss.atk);
+    expect(f5Boss.shield).toBe((brazierDef.startingShield ?? 0) + 12);
+
+    // Non-finite, negative, fractional, and extreme floors sanitize level & stats cleanly on BOTH ContentPack and fallback branches
+    const nanFloor = createEnemyCreature(baseEnc('common'), Number.NaN, 1008, CONTENT_PACK);
+    const negFloor = createEnemyCreature(baseEnc('common'), -3, 1009, CONTENT_PACK);
+    const fracFloor = createEnemyCreature(baseEnc('common'), 2.9, 1010, CONTENT_PACK);
+    const hugeFloor = createEnemyCreature(baseEnc('boss'), 999, 1011, CONTENT_PACK);
+    expect(nanFloor.level).toBe(1);
+    expect(nanFloor.maxHp).toBe(brazierDef.baseStats.maxHp);
+    expect(negFloor.level).toBe(1);
+    expect(negFloor.maxHp).toBe(brazierDef.baseStats.maxHp);
+    expect(fracFloor.level).toBe(2);
+    expect(Number.isSafeInteger(hugeFloor.level)).toBe(true);
+    expect(Number.isSafeInteger(hugeFloor.maxHp)).toBe(true);
+    expect(Number.isSafeInteger(hugeFloor.shield)).toBe(true);
+    expect(hugeFloor.shield).toBeLessThanOrEqual((brazierDef.startingShield ?? 0) + 18 * 6);
+
+    const fbNan = createEnemyCreature(baseEnc('common'), Number.NaN, 1012);
+    const fbNeg = createEnemyCreature(baseEnc('common'), -10, 1013);
+    const fbFrac = createEnemyCreature(baseEnc('common'), 2.5, 1014);
+    const fbOverflow = createEnemyCreature(baseEnc('boss'), 1e308, 1015);
+    for (const unit of [nanFloor, negFloor, fracFloor, hugeFloor, fbNan, fbNeg, fbFrac, fbOverflow]) {
+      expect(Number.isSafeInteger(unit.level)).toBe(true);
+      expect(unit.level).toBeGreaterThanOrEqual(1);
+      expect(Number.isSafeInteger(unit.hp)).toBe(true);
+      expect(unit.hp).toBeGreaterThanOrEqual(1);
+      expect(Number.isSafeInteger(unit.maxHp)).toBe(true);
+      expect(Number.isSafeInteger(unit.atk)).toBe(true);
+      expect(Number.isSafeInteger(unit.def)).toBe(true);
+      expect(Number.isSafeInteger(unit.spd)).toBe(true);
+      expect(hashValue(unit)).toMatch(/^[0-9a-f]{32}$/);
+    }
+    expect(fbNan.level).toBe(1);
+    expect(fbNan.maxHp).toBe(34); // 28 + 1 * 6
+    expect(fbNeg.level).toBe(1);
+    expect(fbNeg.maxHp).toBe(34);
+    expect(fbFrac.level).toBe(2);
+    expect(fbFrac.maxHp).toBe(40); // 28 + 2 * 6
+    expect(fbOverflow.maxHp).toBe(72 + 21 * 12); // capped at scaledFloor 21
   });
 });
