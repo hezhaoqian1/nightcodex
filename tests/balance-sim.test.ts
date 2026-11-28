@@ -116,7 +116,7 @@ describe('Nightcodex headless balance simulator', () => {
     // zero unused/dominant/weak-relic flags, and weak_species flags match the exact unbiased -6pp rule.
     expect(reportA.maxFloor).toBe(5);
     expect(reportA.speciesStats).toHaveLength(24);
-    expect(reportA.relicStats).toHaveLength(20);
+    expect(reportA.relicStats).toHaveLength(40);
     expect(reportA.skillStats).toHaveLength(60);
     expect(reportA.flags.filter((f) => f.kind !== 'weak_species')).toEqual([]);
     const expectedWeakSpeciesIds = reportA.speciesStats

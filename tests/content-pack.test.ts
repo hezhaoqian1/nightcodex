@@ -365,9 +365,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
-      effects: [{ hook: 'on_floor_enter', op: { op: 'heal_hp_bp', value: 800, target: 'party' } }],
-      downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 14 } },
-      dungeonMod: { visionRadiusDelta: 1, floorHostilityDelta: 14 },
+      effects: [{ hook: 'on_floor_enter', op: { op: 'heal_hp_bp', value: 500, target: 'party' } }],
+      downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 20 } },
+      dungeonMod: { visionRadiusDelta: 1, floorHostilityDelta: 20 },
     });
     expect(relicById.get('relic_night_oil_lamp')).toMatchObject({
       category: 'dungeon',
@@ -387,8 +387,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 4500 } }],
-      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 1200, target: 'self' } },
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 6000 } }],
+      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 800, target: 'self' } },
     });
 
     // Affixes mapping

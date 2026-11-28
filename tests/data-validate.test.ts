@@ -60,8 +60,8 @@ describe('CodexDataset static validation', () => {
     expect(result.ok).toBe(true);
     expect(result.summary.speciesCount).toBe(24);
     expect(result.summary.skillCount).toBe(60);
-    expect(result.summary.relicCount).toBe(20);
-    expect(result.summary.affixCount).toBe(20);
+    expect(result.summary.relicCount).toBe(40);
+    expect(result.summary.affixCount).toBe(40);
     expect(result.summary.encounterCount).toBe(27);
     expect(result.summary.maxFloor).toBe(5);
   });
