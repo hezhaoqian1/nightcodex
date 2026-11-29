@@ -699,7 +699,11 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
         ...previewVm.codex.entries.slice(1),
       ],
     });
-    expect(dom.host.findByClass('nc-codex-card')).not.toBe(firstCard);
+    const affixNames = dom.host
+      .findAll((el) => el.className.split(/\s+/).includes('nc-affix-name'))
+      .map((el) => el.textContent);
+    expect(affixNames).toContain('新见词条');
+    expect(dom.host.findByClass('nc-codex-card')).toBe(firstCard);
 
     // HUD exposes .nc-codex-btn for dynamic bind_success projection across 640p/720p/1080p
     expect(dom.host.findByClass('nc-codex-btn')).not.toBeNull();
@@ -764,8 +768,8 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     expect(warnBlock).not.toContain('760px');
 
     const exploreCoach = extractBlock('.nc-coach-strip--explore');
-    const bottomMatch = /bottom:\s*(\d+)px/.exec(exploreCoach);
-    expect(Number(bottomMatch?.[1] ?? 0)).toBeGreaterThanOrEqual(166);
+    expect(exploreCoach).toContain('top: calc(var(--nc-topbar-h) + 10px)');
+    expect(exploreCoach).not.toMatch(/bottom:\s*\d+px/);
   });
 
   // H4 + H5 + L2: Idle redraw pause rules, dynamic 720p/1080p/640p DOM-to-canvas projection, and shared mini-plate rect
@@ -942,8 +946,8 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
   // Round 2 [C-1] + [C-2] + [C-3] + [C-4]: Explored wall rim contrast >= 3.0:1 and zero subtle-border/opacity violations
   it('enforces >= 3.0:1 explored wall rims, non-dimmed disabled button borders, standalone strong borders, and bright amber codex pct', () => {
     const tilesSrc = fs.readFileSync(path.resolve('src/render/tiles.ts'), 'utf8');
-    const rimMatch = /withAlpha\(PALETTE\.borderStrong,\s*isVisible\s*\?\s*0\.82\s*:\s*(0\.\d+)\)/.exec(tilesSrc);
-    expect(Number.parseFloat(rimMatch?.[1] ?? '0')).toBeGreaterThanOrEqual(0.72);
+    const rimMatch = /withAlpha\(PALETTE\.textMuted,\s*isVisible\s*\?\s*0\.96\s*:\s*(0\.\d+)\)/.exec(tilesSrc);
+    expect(Number.parseFloat(rimMatch?.[1] ?? '0')).toBeGreaterThanOrEqual(0.85);
 
     const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
     const extractBlock = (selector: string): string => {
@@ -1158,7 +1162,7 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
 
       expect(boundCards.length).toBe(5);
       expect(seenCards.length).toBe(3);
-      expect(undiscoveredCards.length).toBe(4);
+      expect(undiscoveredCards.length).toBe(CONTENT_PACK.species.length - 8);
       expect(boundCards.every((c) => c.className.includes('nc-codex-card--bound'))).toBe(true);
       expect(seenCards.every((c) => c.className.includes('nc-codex-card--seen'))).toBe(true);
       expect(undiscoveredCards.every((c) => c.className.includes('nc-codex-card--undiscovered'))).toBe(true);
@@ -1216,7 +1220,7 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
       }
       expect(
         dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-codex-card--undiscovered')).length,
-      ).toBe(4);
+      ).toBe(CONTENT_PACK.species.length - 8);
       const selectedAfterLocate = dom.host.findByClass('nc-codex-card--selected');
       expect(selectedAfterLocate?.dataset.speciesId).toBe(snap.codex.nextTarget?.speciesId);
 
@@ -1694,5 +1698,137 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
         }
       }
     }
+  });
+
+  it('reproduces and locks down strict R6 RedTeam audit findings: 24-species preview parity, above-the-fold playstyleTip, non-overlapping popovers, WCAG contrast, and O(1) Codex card reuse', () => {
+    // 1. Finding 4: Preview Codex & Settlement must align with confirmed 24-species roster and never self-contradict (entries.length === totalSpecies)
+    const previewDungeon = createPreviewViewModelSource('dungeon').getSnapshot();
+    const previewSettlement = createPreviewViewModelSource('settlement').getSnapshot();
+    expect(previewDungeon.codex.totalSpecies).toBe(CONTENT_PACK.species.length);
+    expect(previewDungeon.codex.entries.length).toBe(previewDungeon.codex.totalSpecies);
+    expect(previewSettlement.settlement?.codexTotalSpecies).toBe(CONTENT_PACK.species.length);
+    const boundPreview = previewDungeon.codex.entries.filter((e) => e.boundCount > 0);
+    expect(boundPreview.length).toBe(previewDungeon.codex.boundSpeciesCount);
+    expect(boundPreview.every((e) => e.baseStats !== undefined && (e.skills?.length ?? 0) >= 2)).toBe(true);
+
+    // 2. Finding 3: Live Codex splits 【玩法说明】 and 弱点 cleanly onto CodexEntryView and renders playstyle highlight ABOVE 固有技能
+    const run = createRun(3, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+    });
+    const liveVm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+    const mossEntry = liveVm.codex.entries.find((e) => e.speciesId === 'corrode_moss') as
+      | (typeof liveVm.codex.entries[number] & { playstyleTip?: string; weaknessNote?: string })
+      | undefined;
+    expect(mossEntry?.playstyleTip?.length ?? 0).toBeGreaterThan(8);
+    expect(mossEntry?.weaknessNote?.length ?? 0).toBeGreaterThan(2);
+
+    // 3. Finding 3 + Finding 6: Codex renders playstyle card before skills, strips duplicate 【玩法说明】 from lore DOM, AND reuses cached card nodes across filter clicks
+    const dom = installFakeDom();
+    try {
+      const codex = mountCodexModal(dom.host as unknown as HTMLElement);
+      codex.open(liveVm.codex);
+      const detailPane = dom.host.findByClass('nc-codex-detail-pane');
+      const playstyleEl = detailPane?.findByClass('nc-codex-playstyle-card');
+      const skillListEl = detailPane?.findByClass('nc-codex-skill-list');
+      expect(playstyleEl).not.toBeNull();
+      expect(skillListEl).not.toBeNull();
+      expect(detailPane?.findByClass('nc-detail-lore')?.textContent ?? '').not.toContain('【玩法说明】');
+      // Playstyle section must precede innate skill list in detail pane child order
+      const detailChildren = detailPane?.children ?? [];
+      const playstyleIdx = detailChildren.findIndex((c) => c.findByClass('nc-codex-playstyle-card') !== null || c === playstyleEl);
+      const skillsIdx = detailChildren.findIndex((c) => c.findByClass('nc-codex-skill-list') !== null || c === skillListEl);
+      expect(playstyleIdx).toBeGreaterThanOrEqual(0);
+      expect(skillsIdx).toBeGreaterThan(playstyleIdx);
+
+      // Caching check: switching floor filter 1层 -> 全部 must reuse the exact same bound card DOM node
+      const firstCardBefore = dom.host.findByClass('nc-codex-card');
+      expect(firstCardBefore).not.toBeNull();
+      const filterBtns = dom.host.findAll((el) => el.dataset.filterKind === 'floor');
+      const floor1Btn = filterBtns.find((b) => b.dataset.filterValue === '1');
+      const floorAllBtn = filterBtns.find((b) => b.dataset.filterValue === 'all');
+      const filterBar = dom.host.findByClass('nc-codex-filters');
+      const filterListeners =
+        (filterBar as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })
+          ?.listeners ?? [];
+      if (floor1Btn && floorAllBtn) {
+        const orig1 = floor1Btn.closest.bind(floor1Btn);
+        const origAll = floorAllBtn.closest.bind(floorAllBtn);
+        floor1Btn.closest = () => floor1Btn;
+        floorAllBtn.closest = () => floorAllBtn;
+        for (const l of filterListeners) if (l.type === 'click') l.listener({ target: floor1Btn });
+        for (const l of filterListeners) if (l.type === 'click') l.listener({ target: floorAllBtn });
+        floor1Btn.closest = orig1;
+        floorAllBtn.closest = origAll;
+      }
+      const firstCardAfter = dom.host.findByClass('nc-codex-card');
+      expect(firstCardAfter).toBe(firstCardBefore);
+      codex.destroy();
+
+      // 4. Finding 1 & 2: Opening skill or relic popover sets HUD root suppression class so coach strip never collides
+      const hud = mountHud(dom.host as unknown as HTMLElement, {
+        onUseSkill: vi.fn(),
+        onAttemptPact: vi.fn(),
+        onCycleTarget: vi.fn(),
+      });
+      const previewBattle = createPreviewViewModelSource('battle').getSnapshot();
+      hud.update(
+        {
+          ...previewBattle,
+          battle: {
+            ...previewBattle.battle!,
+            activeSkills: [
+              {
+                id: 'echo_bell',
+                name: '檐铃惊夜',
+                keyHint: 'J',
+                skillIndex: 0,
+                rowTarget: 'back',
+                castable: true,
+                description: '越排连斩后排敌兽。',
+              },
+            ],
+          },
+        },
+        { isPreview: false },
+      );
+      const hudRoot = dom.host.findByClass('nc-hud');
+      const wrap0 = dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-skill-slot'))[0]!;
+      const actionsEl = dom.host.findByClass('nc-battle-actions');
+      const actionsListeners =
+        (actionsEl as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })
+          ?.listeners ?? [];
+      const origWrapClosest = wrap0.closest.bind(wrap0);
+      wrap0.closest = (sel?: string) => (sel?.includes('data-skill-slot') ? wrap0 : null);
+      for (const l of actionsListeners) if (l.type === 'mouseover') l.listener({ target: wrap0 });
+      expect(hudRoot?.className).toContain('nc-hud--skill-open');
+      for (const l of actionsListeners) if (l.type === 'mouseout') l.listener({ target: wrap0, relatedTarget: null });
+      expect(hudRoot?.className).not.toContain('nc-hud--skill-open');
+      wrap0.closest = origWrapClosest;
+
+      const relicListEl = dom.host.findByClass('nc-relic-list');
+      const relicSlot0 = dom.host.findByClass('nc-relic-slot')!;
+      const origRelicClosest = relicSlot0.closest.bind(relicSlot0);
+      relicSlot0.closest = () => relicSlot0;
+      const relicListeners =
+        (relicListEl as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })
+          ?.listeners ?? [];
+      for (const l of relicListeners) if (l.type === 'click') l.listener({ target: relicSlot0 });
+      expect(hudRoot?.className).toContain('nc-hud--relic-open');
+      for (const l of relicListeners) if (l.type === 'click') l.listener({ target: relicSlot0 });
+      expect(hudRoot?.className).not.toContain('nc-hud--relic-open');
+      relicSlot0.closest = origRelicClosest;
+      hud.destroy();
+    } finally {
+      dom.restore();
+    }
+
+    // 5. Finding 1, 2, 5, 7 CSS invariants: non-overlapping popover anchoring, WCAG skipped-badge bg, disabled box-shadow reset, explore coach bottom
+    const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
+    expect(css).toMatch(/\.nc-skill-popover\s*\{[\s\S]*?left:\s*calc\(100%\s*\+\s*12px\)/);
+    expect(css).not.toMatch(/\.nc-relic-popover\s*\{[^}]*width:\s*340px/);
+    expect(css).toMatch(/\.nc-btn:disabled,\s*\.nc-btn--active:disabled\s*\{[^}]*box-shadow:\s*none/);
+    expect(css).toMatch(/\.nc-codex-card-bound--skipped\s*\{[^}]*background:\s*var\(--nc-ink-deep\)/);
+    expect(css).toMatch(/\.nc-coach-strip--explore\s*\{[^}]*top:\s*calc\(var\(--nc-topbar-h\)\s*\+\s*10px\)/);
   });
 });

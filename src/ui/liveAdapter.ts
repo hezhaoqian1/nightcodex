@@ -821,6 +821,34 @@ function projectCodexSpeciesSkills(
   return out;
 }
 
+function extractCodexNotes(rawDescription: string): {
+  readonly playstyleTip?: string;
+  readonly weaknessNote?: string;
+} {
+  let working = rawDescription.trim();
+  let weaknessNote: string | undefined;
+  const weakStart = working.lastIndexOf('（弱点：');
+  if (weakStart >= 0 && working.endsWith('）')) {
+    const cleaned = working.slice(weakStart + '（弱点：'.length, -1).trim();
+    if (cleaned.length > 0) {
+      weaknessNote = cleaned;
+    }
+    working = working.slice(0, weakStart).trim();
+  }
+  let playstyleTip: string | undefined;
+  const playIdx = working.indexOf('【玩法说明】');
+  if (playIdx >= 0) {
+    const cleaned = working.slice(playIdx + '【玩法说明】'.length).trim();
+    if (cleaned.length > 0) {
+      playstyleTip = cleaned;
+    }
+  }
+  return {
+    ...(playstyleTip !== undefined ? { playstyleTip } : {}),
+    ...(weaknessNote !== undefined ? { weaknessNote } : {}),
+  };
+}
+
 function projectCodex(state: RunState, index: ContentIndex): CodexView {
   const { codex } = state;
   const addedIds = new Set<string>();
@@ -833,6 +861,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     const discovered = rec !== undefined && (rec.seenCount > 0 || rec.pactedCount > 0);
     const habitat = formatHabitat(index.habitatBySpecies.get(sp.id));
     const speciesSkills = discovered ? projectCodexSpeciesSkills(sp.skillIds, index) : [];
+    const notes = discovered ? extractCodexNotes(sp.description) : {};
     entries.push({
       speciesId: sp.id,
       name: sp.name,
@@ -854,6 +883,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
               spd: safeNonNegInt(sp.baseStats.spd, 1),
             },
             skills: speciesSkills,
+            ...notes,
           }
         : {}),
     });

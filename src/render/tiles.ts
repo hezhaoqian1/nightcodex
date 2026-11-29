@@ -779,16 +779,24 @@ export function drawPlayerToken(
     ctx.setLineDash([]);
   }
 
-  // Soft immediate warm lantern aura grounding the bearer on the floor.
+  // Soft immediate warm lantern aura grounding the bearer on the floor (reuses cached glow sprite when available).
   const auraR = Math.max(1, radius * (1.18 + 0.06 * pulse));
-  const aura = ctx.createRadialGradient(cx, cy, radius * 0.14, cx, cy, auraR);
-  aura.addColorStop(0, withAlpha(PALETTE.amberPrimary, 0.24 + 0.04 * pulse));
-  aura.addColorStop(0.58, withAlpha(PALETTE.amberMuted, 0.09 + 0.02 * pulse));
-  aura.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
-  ctx.fillStyle = aura;
-  ctx.beginPath();
-  ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
-  ctx.fill();
+  const glowSprite = getLanternGlowSprite();
+  if (glowSprite !== null && typeof ctx.drawImage === 'function') {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = prevAlpha * (0.62 + 0.1 * pulse);
+    ctx.drawImage(glowSprite, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
+    ctx.globalAlpha = prevAlpha;
+  } else {
+    const aura = ctx.createRadialGradient(cx, cy, radius * 0.14, cx, cy, auraR);
+    aura.addColorStop(0, withAlpha(PALETTE.amberPrimary, 0.24 + 0.04 * pulse));
+    aura.addColorStop(0.58, withAlpha(PALETTE.amberMuted, 0.09 + 0.02 * pulse));
+    aura.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // Ground contact shadow beneath the hooded silhouette.
   ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.66);
@@ -877,19 +885,26 @@ export function drawPlayerToken(
   ctx.lineJoin = 'miter';
   ctx.stroke();
 
-  // Glowing central amber lantern core held at chest center.
+  // Glowing central amber lantern core held at chest center (reuses cached glow sprite when available).
   const coreY = bodyCy + radius * 0.05;
   const corePulse = 0.94 + 0.08 * pulse;
   const coreGlowR = Math.max(1, radius * 0.44 * corePulse);
 
-  const coreGlow = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, coreGlowR);
-  coreGlow.addColorStop(0, withAlpha(PALETTE.amberBright, 0.65));
-  coreGlow.addColorStop(0.5, withAlpha(PALETTE.amberPrimary, 0.26));
-  coreGlow.addColorStop(1, withAlpha(PALETTE.amberPrimary, 0));
-  ctx.fillStyle = coreGlow;
-  ctx.beginPath();
-  ctx.arc(cx, coreY, coreGlowR, 0, Math.PI * 2);
-  ctx.fill();
+  if (glowSprite !== null && typeof ctx.drawImage === 'function') {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = prevAlpha * 0.95;
+    ctx.drawImage(glowSprite, cx - coreGlowR, coreY - coreGlowR, coreGlowR * 2, coreGlowR * 2);
+    ctx.globalAlpha = prevAlpha;
+  } else {
+    const coreGlow = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, coreGlowR);
+    coreGlow.addColorStop(0, withAlpha(PALETTE.amberBright, 0.65));
+    coreGlow.addColorStop(0.5, withAlpha(PALETTE.amberPrimary, 0.26));
+    coreGlow.addColorStop(1, withAlpha(PALETTE.amberPrimary, 0));
+    ctx.fillStyle = coreGlow;
+    ctx.beginPath();
+    ctx.arc(cx, coreY, coreGlowR, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   const coreW = radius * 0.21 * corePulse;
   const coreH = radius * 0.27 * corePulse;
@@ -968,8 +983,8 @@ function drawCorridorDepthPass(
     const east = cellLookup.get(cellKey(cell.x + 1, cell.y));
 
     if (!cell.walkable) {
-      // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.0:1 WCAG AA even in explored fog).
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, isVisible ? 0.82 : 0.74);
+      // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.3:1 WCAG AA vs both bgPanel & inkWash).
+      ctx.strokeStyle = withAlpha(PALETTE.textMuted, isVisible ? 0.96 : 0.88);
       ctx.lineWidth = rimWidth;
       ctx.beginPath();
       if (north !== undefined && north.walkable && north.fog !== 'hidden') {

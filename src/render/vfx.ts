@@ -569,6 +569,8 @@ export class BattleVfxDirector {
     compactInPlace(this.stageEffects, (effect) => effect.kind !== 'boss_intro');
   }
 
+  private bossVignetteCache: { canvas: HTMLCanvasElement; w: number; h: number } | null = null;
+
   public clear(): void {
     this.hitstopRemainingMs = 0;
     this.stageEffects.length = 0;
@@ -576,6 +578,11 @@ export class BattleVfxDirector {
     this.shakes.length = 0;
     this.unitMotions.length = 0;
     this.hitFlashes.length = 0;
+    if (this.bossVignetteCache !== null) {
+      this.bossVignetteCache.canvas.width = 0;
+      this.bossVignetteCache.canvas.height = 0;
+      this.bossVignetteCache = null;
+    }
 
     for (let i = 0; i < this.particleCapacity; i++) {
       const slot = this.particles[i];
@@ -2973,19 +2980,52 @@ export class BattleVfxDirector {
 
     if (vignetteAlpha > 0.005) {
       ctx.save();
-      if (typeof ctx.createRadialGradient === 'function') {
-        const cx = width * 0.5;
-        const cy = height * 0.5;
-        const innerR = Math.min(width, height) * 0.24;
-        const outerR = Math.hypot(cx, cy);
-        const grad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-        grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-        grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, vignetteAlpha));
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, width, height);
-      } else {
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, vignetteAlpha * 0.55);
-        ctx.fillRect(0, 0, width, height);
+      let drewCached = false;
+      if (typeof document !== 'undefined' && typeof ctx.drawImage === 'function') {
+        if (
+          this.bossVignetteCache === null ||
+          this.bossVignetteCache.w !== width ||
+          this.bossVignetteCache.h !== height
+        ) {
+          const off = this.bossVignetteCache?.canvas ?? document.createElement('canvas');
+          off.width = width;
+          off.height = height;
+          const offCtx = off.getContext('2d');
+          if (offCtx && typeof offCtx.createRadialGradient === 'function') {
+            const cx = width * 0.5;
+            const cy = height * 0.5;
+            const innerR = Math.min(width, height) * 0.24;
+            const outerR = Math.hypot(cx, cy);
+            const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+            grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+            grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
+            offCtx.clearRect(0, 0, width, height);
+            offCtx.fillStyle = grad;
+            offCtx.fillRect(0, 0, width, height);
+            this.bossVignetteCache = { canvas: off, w: width, h: height };
+          }
+        }
+        if (this.bossVignetteCache !== null) {
+          ctx.globalAlpha *= clamp(vignetteAlpha / 0.72, 0, 1);
+          ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
+          drewCached = true;
+        }
+      }
+      if (!drewCached) {
+        if (typeof ctx.createRadialGradient === 'function') {
+          const cx = width * 0.5;
+          const cy = height * 0.5;
+          const innerR = Math.min(width, height) * 0.24;
+          const outerR = Math.hypot(cx, cy);
+          const grad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+          grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+          grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, vignetteAlpha));
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, width, height);
+        } else {
+          ctx.fillStyle = withAlpha(PALETTE.bgAbyss, vignetteAlpha * 0.55);
+          ctx.fillRect(0, 0, width, height);
+        }
       }
       ctx.restore();
     }
