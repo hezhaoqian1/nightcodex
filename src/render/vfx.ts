@@ -8,8 +8,9 @@
  * - Deterministic visual randomness via `hashVisualSeed(event.id)` + `createVisualRng`.
  * - Photosensitivity safe: NEVER flashes full-screen white (`#FFFFFF`); hit-flash ONLY
  *   drives per-unit warm parchment/amber silhouette overlay (`hitFlash: 0..1`) for strictly 33ms.
- * - `reducedMotion`: cuts camera shake amplitude by 70% (`* 0.30`) and converts bouncy
- *   callouts into gentle fade-in-place.
+ * - `reducedMotion`: suppresses screen shake (`0`), hit-flash strobes (`0`), and decorative
+ *   particle floods while preserving positional battle motions (lunge/recoil/swap/defeat) and
+ *   converting bouncy callouts into gentle fade-in-place.
  * - Hard particle pool cap of 80 pre-allocated slots with zero per-frame GC churn.
  * - Every rendered Canvas2D text uses >= 12px font size with dark ink stroke halo.
  */
@@ -66,7 +67,7 @@ export const VFX_TIMING_MS = {
 
 const HARD_MAX_PARTICLES = 80;
 const TIME_EPSILON_MS = 0.0001;
-const REDUCED_MOTION_SHAKE_FACTOR = 0.3;
+const REDUCED_MOTION_SHAKE_FACTOR = 0;
 const DEFAULT_CODEX_BUTTON_POS: Point2D = Object.freeze({ x: 1060, y: 24 });
 const ZERO_POINT: Point2D = Object.freeze({ x: 0, y: 0 });
 const IDENTITY_TRANSFORM: UnitVfxTransform = Object.freeze({
@@ -676,20 +677,22 @@ export class BattleVfxDirector {
     let isFainting = false;
     let touched = false;
 
-    for (let i = 0; i < this.hitFlashes.length; i++) {
-      const flash = this.hitFlashes[i];
-      if (
-        flash !== undefined &&
-        flash.unitId === unitId &&
-        flash.ageMs >= 0 &&
-        flash.ageMs < flash.durationMs
-      ) {
-        const p = clamp(flash.ageMs / flash.durationMs, 0, 1);
-        const val = 1 - p * 0.25;
-        if (val > hitFlash) {
-          hitFlash = val;
+    if (!this.reducedMotion) {
+      for (let i = 0; i < this.hitFlashes.length; i++) {
+        const flash = this.hitFlashes[i];
+        if (
+          flash !== undefined &&
+          flash.unitId === unitId &&
+          flash.ageMs >= 0 &&
+          flash.ageMs < flash.durationMs
+        ) {
+          const p = clamp(flash.ageMs / flash.durationMs, 0, 1);
+          const val = 1 - p * 0.25;
+          if (val > hitFlash) {
+            hitFlash = val;
+          }
+          touched = true;
         }
-        touched = true;
       }
     }
 
@@ -2915,7 +2918,7 @@ export class BattleVfxDirector {
   // ---------------------------------------------------------------------------
 
   private drawParticles(ctx: CanvasRenderingContext2D): void {
-    if (this.activeParticleCount === 0) {
+    if (this.activeParticleCount === 0 || this.reducedMotion) {
       return;
     }
 

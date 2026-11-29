@@ -27,12 +27,17 @@ import {
   computeBackFoeMiniPlateRect,
   computeEncounterStatusPillY,
   interpolateStepGlide,
+  loadStoredMotionMode,
   projectDomRectToCanvas,
+  resolveEffectiveMotionMode,
   resolveExploreOnboardingHint,
+  resolveReducedStimulus,
   resolveSkillDispatchTargetIndex,
+  saveStoredMotionMode,
   shouldIdleRedrawStage,
   shouldPreventStageKeyDefault,
   stepTrailingBarValue,
+  type MotionMode,
 } from './sceneHelpers';
 import {
   clearRunSave,
@@ -611,6 +616,8 @@ export class ExploreScene extends Phaser.Scene {
   private readonly uiContainerOption: HTMLElement | undefined;
   private readonly previewScenario: PreviewScenario | null;
   private readonly isPreview: boolean;
+  private osReducedMotion: boolean;
+  private storedMotionChoice: MotionMode | null;
   private reducedMotion: boolean;
   private reducedMotionMql: MediaQueryList | null = null;
   private audio: NightcodexAudio;
@@ -750,27 +757,41 @@ export class ExploreScene extends Phaser.Scene {
   };
 
   private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
-    this.reducedMotion = event.matches;
-    this.vfx.setReducedMotion(event.matches);
-    if (event.matches) {
-      this.playerGlideFrom = null;
-      this.playerGlideTo = null;
-      this.playerGlideElapsedSec = 0;
-      this.playerGlideLinear = false;
-      this.encounterGlides.clear();
+    this.osReducedMotion = event.matches;
+    this.syncMotionStimulusMode();
+  };
+
+  private syncMotionStimulusMode(): void {
+    this.reducedMotion = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
+    this.vfx.setReducedMotion(this.reducedMotion);
+    if (this.reducedMotion) {
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
     }
+    this.refreshViewModel();
     this.stageDirty = true;
-  };
+  }
+
+  private toggleMotionMode(): void {
+    const effective = resolveEffectiveMotionMode(this.storedMotionChoice, this.osReducedMotion);
+    const next: MotionMode = effective === 'full' ? 'reduced' : 'full';
+    this.storedMotionChoice = next;
+    if (!this.isPreview) {
+      saveStoredMotionMode(next);
+    }
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.syncMotionStimulusMode();
+  }
 
   constructor(options?: ExploreSceneOptions) {
     super({ key: 'ExploreScene' });
     this.uiContainerOption = options?.uiContainer;
     this.previewScenario = resolvePreviewScenario();
     this.isPreview = this.previewScenario !== null;
-    this.reducedMotion = detectReducedMotion();
+    this.osReducedMotion = detectReducedMotion();
+    this.storedMotionChoice = this.isPreview ? 'full' : loadStoredMotionMode();
+    this.reducedMotion = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
     this.audio = new NightcodexAudio();
     this.vfx = new BattleVfxDirector({ reducedMotion: this.reducedMotion });
 
@@ -960,6 +981,10 @@ export class ExploreScene extends Phaser.Scene {
           this.unlockAudioIfNeeded();
           this.toggleMute();
         },
+        onToggleMotionMode: () => {
+          this.unlockAudioIfNeeded();
+          this.toggleMotionMode();
+        },
         onUseSkill: (skillIndex: number) => {
           this.unlockAudioIfNeeded();
           if (
@@ -1080,7 +1105,8 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       this.reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
-      this.reducedMotion = this.reducedMotionMql.matches;
+      this.osReducedMotion = this.reducedMotionMql.matches;
+      this.reducedMotion = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
       this.vfx.setReducedMotion(this.reducedMotion);
       this.reducedMotionMql.addEventListener?.('change', this.handleReducedMotionChange);
     }
@@ -1127,37 +1153,25 @@ export class ExploreScene extends Phaser.Scene {
         this.stageDirty = true;
       }
     }
+    // Spatial walk & roamer glides ALWAYS run smoothly even when OS prefers-reduced-motion is active
     if (this.playerGlideFrom !== null && this.playerGlideTo !== null) {
-      if (this.reducedMotion) {
+      this.playerGlideElapsedSec += dtSec;
+      const graceSec = this.heldMoveDirs.length > 0 ? 0.025 : 0;
+      if (this.playerGlideElapsedSec >= PLAYER_STEP_GLIDE_SEC + graceSec) {
         this.playerGlideFrom = null;
         this.playerGlideTo = null;
         this.playerGlideElapsedSec = 0;
         this.playerGlideLinear = false;
         this.stageDirty = true;
-      } else {
-        this.playerGlideElapsedSec += dtSec;
-        const graceSec = this.heldMoveDirs.length > 0 ? 0.025 : 0;
-        if (this.playerGlideElapsedSec >= PLAYER_STEP_GLIDE_SEC + graceSec) {
-          this.playerGlideFrom = null;
-          this.playerGlideTo = null;
-          this.playerGlideElapsedSec = 0;
-          this.playerGlideLinear = false;
-          this.stageDirty = true;
-        }
       }
     }
 
     if (this.encounterGlides.size > 0) {
-      if (this.reducedMotion) {
-        this.encounterGlides.clear();
-        this.stageDirty = true;
-      } else {
-        for (const [encId, glide] of this.encounterGlides.entries()) {
-          glide.elapsedSec += dtSec;
-          if (glide.elapsedSec >= glide.durationSec) {
-            this.encounterGlides.delete(encId);
-            this.stageDirty = true;
-          }
+      for (const [encId, glide] of this.encounterGlides.entries()) {
+        glide.elapsedSec += dtSec;
+        if (glide.elapsedSec >= glide.durationSec) {
+          this.encounterGlides.delete(encId);
+          this.stageDirty = true;
         }
       }
     }
@@ -1552,9 +1566,16 @@ export class ExploreScene extends Phaser.Scene {
       this.lastDungeonSource = this.currentVm.dungeon;
       this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
     }
+    const effectiveMotionMode = resolveEffectiveMotionMode(
+      this.storedMotionChoice,
+      this.osReducedMotion,
+    );
     this.hud?.update(this.currentVm, {
       isPreview: this.isPreview,
       inBattleOutro: this.battleOutroRemainingSec > 0,
+      motionMode: effectiveMotionMode,
+      reducedStimulus: this.reducedMotion,
+      osReducedMotion: this.osReducedMotion && this.storedMotionChoice === null,
     });
     this.settlementOverlay?.update(
       this.currentVm.settlement,
@@ -1608,11 +1629,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private getCurrentPlayerVisualPos(fallback: Point): Point2D {
-    if (
-      !this.reducedMotion &&
-      this.playerGlideFrom !== null &&
-      this.playerGlideTo !== null
-    ) {
+    if (this.playerGlideFrom !== null && this.playerGlideTo !== null) {
       return interpolateStepGlide(
         this.playerGlideFrom,
         this.playerGlideTo,
@@ -1626,9 +1643,6 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private getEncounterVisualPos(encounterId: string, fallback: Point): Point2D {
-    if (this.reducedMotion) {
-      return { x: fallback.x, y: fallback.y };
-    }
     const glide = this.encounterGlides.get(encounterId);
     if (glide === undefined) {
       return { x: fallback.x, y: fallback.y };
@@ -2019,7 +2033,6 @@ export class ExploreScene extends Phaser.Scene {
       this.settlementBackdropKey = '';
       this.vfx.clear();
     } else if (
-      !this.reducedMotion &&
       prevState.phase === 'explore' &&
       nextState.phase === 'explore' &&
       manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
@@ -2114,7 +2127,7 @@ export class ExploreScene extends Phaser.Scene {
         continue;
       }
       if (ev.type === 'encounter_moved') {
-        if (!this.reducedMotion && nextState.phase === 'explore') {
+        if (nextState.phase === 'explore') {
           const curEncVis = this.getEncounterVisualPos(ev.encounterId, ev.from);
           this.encounterGlides.set(ev.encounterId, {
             fromX: curEncVis.x,
@@ -2523,7 +2536,6 @@ export class ExploreScene extends Phaser.Scene {
         : [];
     const playerPos: Point = { x: vm.dungeon.playerX, y: vm.dungeon.playerY };
     const isStepGliding =
-      !this.reducedMotion &&
       this.playerGlideFrom !== null &&
       this.playerGlideTo !== null &&
       samePoint(this.playerGlideTo, playerPos);

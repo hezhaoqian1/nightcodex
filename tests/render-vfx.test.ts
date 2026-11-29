@@ -1368,10 +1368,10 @@ describe('BattleVfxDirector — Hard 80-particle pool cap & FIFO ring recycling'
 });
 
 describe('BattleVfxDirector — Reduced motion accessibility', () => {
-  it('scales camera shake magnitude to <= 0.31x for { reducedMotion: true } on crit and shield_break (and clamps stacked shakes)', () => {
+  it('suppresses camera shake, hit-flash strobes, and decorative particle draws for { reducedMotion: true } while preserving positional lunge/recoil/defeat motions', () => {
     const events: readonly BattleEventView[] = [
-      makeEvent({ id: 'ev_rm_crit', kind: 'crit', value: 88 }),
-      makeEvent({ id: 'ev_rm_break', kind: 'shield_break', value: null }),
+      makeEvent({ id: 'ev_rm_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 88 }),
+      makeEvent({ id: 'ev_rm_break', kind: 'shield_break', targetId: 'foe_1', value: null }),
     ];
 
     for (const ev of events) {
@@ -1389,14 +1389,9 @@ describe('BattleVfxDirector — Reduced motion accessibility', () => {
         const normMag = Math.hypot(normOff.x, normOff.y);
         const redMag = Math.hypot(redOff.x, redOff.y);
 
-        if (normMag > 0) {
-          expect(redMag).toBeLessThanOrEqual(normMag * 0.31);
-          expect(redMag).toBeGreaterThanOrEqual(normMag * 0.29);
-          if (normMag > 0.05) {
-            sampledStrong += 1;
-          }
-        } else {
-          expect(redMag).toBe(0);
+        expect(redMag).toBe(0);
+        if (normMag > 0.05) {
+          sampledStrong += 1;
         }
 
         normal.update(stepSec);
@@ -1406,7 +1401,26 @@ describe('BattleVfxDirector — Reduced motion accessibility', () => {
       expect(sampledStrong).toBeGreaterThanOrEqual(6);
     }
 
-    // Overlapping heavy shakes clamp cleanly and preserve the <= 0.31x reduced-motion ratio.
+    // Hit flash strobe is suppressed under reducedMotion, while positional lunge & recoil remain full amplitude.
+    const hitNormal = new BattleVfxDirector();
+    const hitReduced = new BattleVfxDirector({ reducedMotion: true });
+    const hitEv = makeEvent({ id: 'ev_rm_hit', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 18 });
+    hitNormal.trigger(hitEv, { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront });
+    hitReduced.trigger(hitEv, { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront });
+    hitNormal.update(0.03);
+    hitReduced.update(0.03);
+    expect(hitNormal.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    expect(hitReduced.getUnitTransform('foe_1').hitFlash).toBe(0);
+    expect(hitReduced.getUnitTransform('ally_1').offsetX).toBeCloseTo(
+      hitNormal.getUnitTransform('ally_1').offsetX,
+      5,
+    );
+    expect(hitReduced.getUnitTransform('foe_1').offsetX).toBeCloseTo(
+      hitNormal.getUnitTransform('foe_1').offsetX,
+      5,
+    );
+
+    // Overlapping heavy shakes stay strictly 0 under reducedMotion.
     const stackedNormal = new BattleVfxDirector();
     const stackedReduced = new BattleVfxDirector({ reducedMotion: true });
     for (let i = 0; i < 6; i++) {
@@ -1418,7 +1432,7 @@ describe('BattleVfxDirector — Reduced motion accessibility', () => {
     const sr = stackedReduced.getCameraOffset();
     expect(Math.abs(sn.x)).toBeLessThanOrEqual(6);
     expect(Math.abs(sn.y)).toBeLessThanOrEqual(6);
-    expect(Math.hypot(sr.x, sr.y)).toBeLessThanOrEqual(Math.hypot(sn.x, sn.y) * 0.31);
+    expect(Math.hypot(sr.x, sr.y)).toBe(0);
   });
 
   it('applies dynamic setReducedMotion(true/false) immediately to shakes, tremor, rage_surge, callouts, and boss_intro', () => {
@@ -1433,9 +1447,7 @@ describe('BattleVfxDirector — Reduced motion accessibility', () => {
         if (normalMag > 0.05) {
           director.setReducedMotion(true);
           const reducedOff = director.getCameraOffset();
-          const reducedMag = Math.hypot(reducedOff.x, reducedOff.y);
-          expect(reducedMag).toBeLessThanOrEqual(normalMag * 0.31);
-          expect(reducedMag).toBeGreaterThanOrEqual(normalMag * 0.29);
+          expect(Math.hypot(reducedOff.x, reducedOff.y)).toBe(0);
 
           director.setReducedMotion(false);
           const restoredOff = director.getCameraOffset();
@@ -1444,7 +1456,7 @@ describe('BattleVfxDirector — Reduced motion accessibility', () => {
       }
     }
 
-    // Reduced motion scales bind_tremor and rage_surge horizontal tremor to <= 0.31x.
+    // Reduced motion zeroes bind_tremor and rage_surge high-frequency tremor.
     const tremorNormal = new BattleVfxDirector();
     const tremorReduced = new BattleVfxDirector({ reducedMotion: true });
     const bindEv = makeEvent({ id: 'ev_rm_tremor', kind: 'bind_attempt', targetId: 'foe_1', value: 65 });
@@ -1458,7 +1470,7 @@ describe('BattleVfxDirector — Reduced motion accessibility', () => {
     const tnMag = Math.hypot(tn.offsetX, tn.offsetY);
     const trMag = Math.hypot(tr.offsetX, tr.offsetY);
     expect(tnMag).toBeGreaterThan(0.1);
-    expect(trMag).toBeLessThanOrEqual(tnMag * 0.31);
+    expect(trMag).toBe(0);
 
     const rageNormal = new BattleVfxDirector();
     const rageReduced = new BattleVfxDirector({ reducedMotion: true });
@@ -1470,7 +1482,7 @@ describe('BattleVfxDirector — Reduced motion accessibility', () => {
     const rnX = Math.abs(rageNormal.getUnitTransform('foe_1').offsetX);
     const rrX = Math.abs(rageReduced.getUnitTransform('foe_1').offsetX);
     expect(rnX).toBeGreaterThan(0.05);
-    expect(rrX).toBeLessThanOrEqual(rnX * 0.31);
+    expect(rrX).toBe(0);
 
     // Side-by-side callout contrast: normal motion hops upward & bounces scale != 1,
     // whereas reduced motion fades gently in place at scale(1,1) with constant Y.

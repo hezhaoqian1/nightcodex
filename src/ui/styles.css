@@ -2265,6 +2265,22 @@
   animation: nc-panel-enter 200ms var(--nc-ease-ink);
 }
 
+.nc-motion-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-hud--reduced-motion .nc-btn--coach-pulse {
+  animation: none;
+  box-shadow: 0 0 0 2px var(--nc-amber-bright);
+}
+
+.nc-hud--reduced-motion .nc-btn,
+.nc-hud--reduced-motion .nc-party-slot,
+.nc-hud--reduced-motion .nc-relic-slot {
+  transition-duration: 0.01ms !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nc-btn--coach-pulse {
     animation: none;
