@@ -56,6 +56,29 @@ interface Anchor2D {
   readonly y: number;
 }
 
+/** Shared empty dash array to avoid per-frame [] allocations in setLineDash resets. */
+const EMPTY_LINE_DASH: number[] = [];
+
+/** Reusable mutable TileRenderInput scratch record for synchronous single-tile draw passes. */
+const SCRATCH_TILE_INPUT: {
+  gridX: number;
+  gridY: number;
+  walkable: boolean;
+  fog: FogState;
+  marker: RoomMarker;
+  hasLantern: boolean;
+} = {
+  gridX: 0,
+  gridY: 0,
+  walkable: false,
+  fog: 'hidden',
+  marker: 'none',
+  hasLantern: false,
+};
+
+/** Reusable mutable lantern anchor scratch record (consumed synchronously by callers). */
+const SCRATCH_LANTERN_ANCHOR: { x: number; y: number } = { x: 0, y: 0 };
+
 /** Subtle slab wash alphas blended over `PALETTE.bgIndigo` using `PALETTE.bgPanel`. */
 const FLOOR_WASH_ALPHAS = [0, 0.28, 0.54] as const;
 
@@ -83,15 +106,13 @@ function getVisualPhase(tag: string, gridX: number, gridY: number): number {
 
 function getLanternAnchor(walkable: boolean, x: number, y: number, size: number): Anchor2D {
   if (walkable) {
-    return {
-      x: x + size * 0.84,
-      y: y + size * 0.17,
-    };
+    SCRATCH_LANTERN_ANCHOR.x = x + size * 0.84;
+    SCRATCH_LANTERN_ANCHOR.y = y + size * 0.17;
+  } else {
+    SCRATCH_LANTERN_ANCHOR.x = x + size * 0.5;
+    SCRATCH_LANTERN_ANCHOR.y = y + size * 0.66;
   }
-  return {
-    x: x + size * 0.5,
-    y: y + size * 0.66,
-  };
+  return SCRATCH_LANTERN_ANCHOR;
 }
 
 function fillScaledEllipse(
@@ -757,7 +778,7 @@ export function drawDungeonTile(
 
   ctx.save();
   if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash([]);
+    ctx.setLineDash(EMPTY_LINE_DASH);
   }
   ctx.beginPath();
   ctx.rect(x, y, size, size);
@@ -810,7 +831,7 @@ export function drawPlayerToken(
 
   ctx.save();
   if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash([]);
+    ctx.setLineDash(EMPTY_LINE_DASH);
   }
 
   // Soft immediate warm lantern aura grounding the bearer on the floor (reuses cached glow sprite when available).
@@ -1487,7 +1508,7 @@ export function drawDungeonViewport(
 
   ctx.save();
   if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash([]);
+    ctx.setLineDash(EMPTY_LINE_DASH);
   }
   ctx.beginPath();
   ctx.rect(0, 0, width, height);
@@ -1662,7 +1683,7 @@ export function drawDungeonViewport(
     const targetCtx = staticCtx ?? ctx;
     targetCtx.save();
     if (typeof targetCtx.setLineDash === 'function') {
-      targetCtx.setLineDash([]);
+      targetCtx.setLineDash(EMPTY_LINE_DASH);
     }
     targetCtx.fillStyle = PALETTE.bgAbyss;
     targetCtx.fillRect(0, 0, bufW, bufH);
@@ -1674,24 +1695,16 @@ export function drawDungeonViewport(
       }
       const tx = drawOriginX + cell.x * tileSize;
       const ty = drawOriginY + cell.y * tileSize;
-      drawDungeonTile(
-        targetCtx,
-        {
-          gridX: cell.x,
-          gridY: cell.y,
-          walkable: cell.walkable,
-          fog: cell.fog,
-          marker:
-            cell.fog === 'visible' && (cell.marker === 'exit' || cell.marker === 'boss')
-              ? 'none'
-              : cell.marker,
-          hasLantern: cell.fog === 'visible' ? false : cell.hasLantern,
-        },
-        tx,
-        ty,
-        tileSize,
-        0,
-      );
+      SCRATCH_TILE_INPUT.gridX = cell.x;
+      SCRATCH_TILE_INPUT.gridY = cell.y;
+      SCRATCH_TILE_INPUT.walkable = cell.walkable;
+      SCRATCH_TILE_INPUT.fog = cell.fog;
+      SCRATCH_TILE_INPUT.marker =
+        cell.fog === 'visible' && (cell.marker === 'exit' || cell.marker === 'boss')
+          ? 'none'
+          : cell.marker;
+      SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
+      drawDungeonTile(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
     }
 
     // Pass 2: Wall-to-floor architectural rims, cast wall shadows, and soft fog edges.
@@ -1732,21 +1745,13 @@ export function drawDungeonViewport(
   for (const cell of animatedSealCells) {
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
-    drawFloorRoomSeal(
-      ctx,
-      {
-        gridX: cell.x,
-        gridY: cell.y,
-        walkable: cell.walkable,
-        fog: cell.fog,
-        marker: cell.marker,
-        hasLantern: cell.hasLantern,
-      },
-      tx,
-      ty,
-      tileSize,
-      t,
-    );
+    SCRATCH_TILE_INPUT.gridX = cell.x;
+    SCRATCH_TILE_INPUT.gridY = cell.y;
+    SCRATCH_TILE_INPUT.walkable = cell.walkable;
+    SCRATCH_TILE_INPUT.fog = cell.fog;
+    SCRATCH_TILE_INPUT.marker = cell.marker;
+    SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+    drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
   }
   for (const cell of animatedLanternSconceCells) {
     const tx = originX + cell.x * tileSize;
@@ -1755,21 +1760,13 @@ export function drawDungeonViewport(
     ctx.beginPath();
     ctx.rect(tx, ty, tileSize, tileSize);
     ctx.clip();
-    drawLanternSconce(
-      ctx,
-      {
-        gridX: cell.x,
-        gridY: cell.y,
-        walkable: cell.walkable,
-        fog: cell.fog,
-        marker: cell.marker,
-        hasLantern: cell.hasLantern,
-      },
-      tx,
-      ty,
-      tileSize,
-      t,
-    );
+    SCRATCH_TILE_INPUT.gridX = cell.x;
+    SCRATCH_TILE_INPUT.gridY = cell.y;
+    SCRATCH_TILE_INPUT.walkable = cell.walkable;
+    SCRATCH_TILE_INPUT.fog = cell.fog;
+    SCRATCH_TILE_INPUT.marker = cell.marker;
+    SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+    drawLanternSconce(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
     ctx.restore();
   }
 

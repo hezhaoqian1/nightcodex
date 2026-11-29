@@ -744,7 +744,20 @@ export function mountCodexModal(
     if (destroyed || !openState) {
       return;
     }
-    scheduleDetailScrollCue();
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      if (detailScrollRafId !== null) {
+        return;
+      }
+      detailScrollRafId = window.requestAnimationFrame(() => {
+        detailScrollRafId = null;
+        syncDetailScrollCue();
+      });
+    } else {
+      syncDetailScrollCue();
+    }
   };
 
   function renderDetailPanel(entry: CodexEntryView | null): void {
@@ -2075,6 +2088,8 @@ export function mountCodexModal(
     }
     destroyed = true;
     openState = false;
+    previouslyFocused = null;
+    currentCodex = null;
     filterBar.removeEventListener('click', onFilterClick);
     searchInput.removeEventListener('input', onSearchInput);
     searchClearBtn.removeEventListener('click', onSearchClearClick);

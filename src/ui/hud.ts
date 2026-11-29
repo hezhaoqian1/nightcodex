@@ -3028,6 +3028,10 @@ export function mountHud(
     clearRelicList();
     lastFloorTelemetryRef = undefined;
     lastFloorTelemetrySignature = '';
+    lastDungeonView = null;
+    lastMinimapDungeonRef = null;
+    currentRelics = [];
+    currentActiveSkills = [];
     releaseCanvas(minimapCanvas);
     releaseCanvas(factorWeakCanvas);
     releaseCanvas(factorHostCanvas);
