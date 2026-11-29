@@ -199,7 +199,9 @@ describe('M0-D dual-slot local save (nightcodex.meta.v1 + nightcodex.run.v1)', (
         ...rawRun.state,
         party: {
           ...rawRun.state.party,
-          members: rawRun.state.party.members.map((m, i) => (i === 0 ? { ...m, hp: 999 } : m)),
+          members: rawRun.state.party.members.map((m, i) =>
+            i === 0 ? { ...m, hp: Math.max(1, m.hp - 1) } : m,
+          ),
         },
       },
     };
@@ -425,5 +427,126 @@ describe('M0-D dual-slot local save (nightcodex.meta.v1 + nightcodex.run.v1)', (
     expect(futureMetaPlan.mode).toBe('resume');
     expect(futureMetaPlan.persistRun).toBe(true);
     expect(futureMetaPlan.persistMeta).toBe(false);
+  });
+
+  it('rejects deeply corrupted run/meta payloads even when paired with a matching stateHash', () => {
+    const storage = new MemoryStorage();
+    const baseBattle = advanceIntoBattle(6161);
+    expect(baseBattle.phase).toBe('battle');
+
+    const expectCorrupted = (mutatedState: unknown, label: string): void => {
+      const payload = {
+        schemaVersion: SAVE_SCHEMA_VERSION,
+        savedAt: 1000,
+        stateHash: stateHash(mutatedState as RunState),
+        state: mutatedState,
+      };
+      storage.setItem(RUN_STORAGE_KEY, JSON.stringify(payload));
+      const res = loadRunSave(storage);
+      expect(res.status, label).toBe('corrupted');
+      expect(storage.store.has(RUN_STORAGE_KEY), `${label} cleared`).toBe(false);
+    };
+
+    // 1. Null enemy in battle.enemies & all-dead enemies in battle
+    expectCorrupted(
+      { ...baseBattle, battle: { ...baseBattle.battle!, enemies: [null] } },
+      'null enemy',
+    );
+    expectCorrupted(
+      {
+        ...baseBattle,
+        battle: {
+          ...baseBattle.battle!,
+          enemies: baseBattle.battle!.enemies.map((e) => ({ ...e, hp: 0 })),
+        },
+      },
+      'all enemies dead',
+    );
+    expectCorrupted(
+      { ...baseBattle, battle: { ...baseBattle.battle!, enemyIntents: [null] } },
+      'null intent',
+    );
+    expectCorrupted(
+      { ...baseBattle, battle: { ...baseBattle.battle!, pactFactors: {} } },
+      'empty pactFactors',
+    );
+
+    // 2. Corrupted creature fields (null statuses, hp > maxHp, dead active beast in resumable phase)
+    expectCorrupted(
+      {
+        ...baseBattle,
+        party: {
+          ...baseBattle.party,
+          members: baseBattle.party.members.map((m, i) => (i === 0 ? { ...m, statuses: null } : m)),
+        },
+      },
+      'null statuses',
+    );
+    expectCorrupted(
+      {
+        ...baseBattle,
+        party: {
+          ...baseBattle.party,
+          members: baseBattle.party.members.map((m, i) => (i === 0 ? { ...m, hp: m.maxHp + 10 } : m)),
+        },
+      },
+      'hp exceeds maxHp',
+    );
+    expectCorrupted(
+      {
+        ...baseBattle,
+        party: {
+          ...baseBattle.party,
+          members: baseBattle.party.members.map((m, i) => (i === 0 ? { ...m, hp: 0 } : m)),
+        },
+      },
+      'dead active creature in battle',
+    );
+
+    // 3. Corrupted dungeon/relics/stats/-0/spoofed codex summary
+    expectCorrupted(
+      { ...baseBattle, dungeon: { ...baseBattle.dungeon, playerPos: { x: -1, y: 999 } } },
+      'out-of-bounds playerPos',
+    );
+    expectCorrupted(
+      { ...baseBattle, dungeon: { ...baseBattle.dungeon, encounters: [null] } },
+      'null encounter',
+    );
+    expectCorrupted({ ...baseBattle, relics: [null] }, 'null relic');
+    expectCorrupted(
+      { ...baseBattle, stats: { stepsTaken: 0, maxFloorReached: 1 } },
+      'missing stats fields',
+    );
+    expectCorrupted({ ...baseBattle, floorHostility: 1.5 }, 'float floorHostility');
+    expectCorrupted(
+      {
+        ...baseBattle,
+        codex: { ...baseBattle.codex, pactedSpeciesCount: 999, globalBonusBp: 999999 },
+      },
+      'spoofed codex summary',
+    );
+
+    // 4. Raw JSON `-0` on tick or floorHostility rejected cleanly
+    const rawValidJson = JSON.stringify({
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      savedAt: 1000,
+      stateHash: stateHash({ ...baseBattle, floorHostility: 0 }),
+      state: { ...baseBattle, floorHostility: 0 },
+    });
+    storage.setItem(RUN_STORAGE_KEY, rawValidJson.replace('"floorHostility":0', '"floorHostility":-0'));
+    expect(loadRunSave(storage).status).toBe('corrupted');
+
+    // 5. mergeMetaFromRun recomputes codex summary monotonically even when prev === null
+    const spoofedRun: RunState = {
+      ...baseBattle,
+      codex: {
+        ...baseBattle.codex,
+        pactedSpeciesCount: 999,
+        globalBonusBp: 999999,
+      },
+    };
+    const sanitizedMeta = mergeMetaFromRun(null, spoofedRun);
+    expect(sanitizedMeta.codex.pactedSpeciesCount).toBe(3);
+    expect(sanitizedMeta.codex.globalBonusBp).toBeLessThanOrEqual(1000);
   });
 });

@@ -467,6 +467,14 @@ function mergeAffixList(
   return merged;
 }
 
+function isUnsafeCodexKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+function safeNonNegCodexInt(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
 function cloneCodexWithStarters(
   codex: CodexSnapshot | undefined,
   starters: readonly { readonly speciesId: string; readonly affixes: readonly string[] }[],
@@ -476,12 +484,15 @@ function cloneCodexWithStarters(
 
   if (codex !== undefined) {
     for (const key of Object.keys(codex.entries)) {
+      if (isUnsafeCodexKey(key)) {
+        continue;
+      }
       const entry = codex.entries[key];
       if (entry !== undefined) {
         clonedEntries[key] = {
           speciesId: entry.speciesId,
-          seenCount: Math.max(0, Math.floor(entry.seenCount)),
-          pactedCount: Math.max(0, Math.floor(entry.pactedCount)),
+          seenCount: safeNonNegCodexInt(entry.seenCount),
+          pactedCount: safeNonNegCodexInt(entry.pactedCount),
           discoveredAffixes: [...entry.discoveredAffixes],
         };
       }
@@ -489,7 +500,12 @@ function cloneCodexWithStarters(
   }
 
   for (const starter of starters) {
-    const existing = clonedEntries[starter.speciesId];
+    if (isUnsafeCodexKey(starter.speciesId)) {
+      continue;
+    }
+    const existing = Object.prototype.hasOwnProperty.call(clonedEntries, starter.speciesId)
+      ? clonedEntries[starter.speciesId]
+      : undefined;
     if (existing === undefined) {
       clonedEntries[starter.speciesId] = {
         speciesId: starter.speciesId,
@@ -973,58 +989,58 @@ function enterBattle(
     enterDamageDealt = passiveState.damageDealt;
     enterDamageTaken = passiveState.damageTaken;
     enterCreaturesLost = passiveState.creaturesLost;
+  }
 
-    if (!nextParty.members.some((m) => m.hp > 0)) {
-      events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
-      return {
-        ...state,
-        tick: nextTick,
-        rngState: cursor.getState(),
-        phase: 'gameover',
-        dungeon,
-        party: nextParty,
-        codex: nextCodex,
-        battle: null,
-        stats: {
-          ...state.stats,
-          stepsTaken: nextStepsTaken,
-          damageDealt: enterDamageDealt,
-          damageTaken: enterDamageTaken,
-          creaturesLost: enterCreaturesLost,
-          deathFloor: state.floor,
-          deathCause: encounter.speciesId,
-        },
-        lastEvents: events,
-      };
-    }
+  if (!nextParty.members.some((m) => m.hp > 0)) {
+    events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
+    return {
+      ...state,
+      tick: nextTick,
+      rngState: cursor.getState(),
+      phase: 'gameover',
+      dungeon,
+      party: nextParty,
+      codex: nextCodex,
+      battle: null,
+      stats: {
+        ...state.stats,
+        stepsTaken: nextStepsTaken,
+        damageDealt: enterDamageDealt,
+        damageTaken: enterDamageTaken,
+        creaturesLost: enterCreaturesLost,
+        deathFloor: state.floor,
+        deathCause: encounter.speciesId,
+      },
+      lastEvents: events,
+    };
+  }
 
-    if (!enemies.some((e) => e.hp > 0)) {
-      const resolvedDungeon = markEncounterResolved(dungeon, encounter.id);
-      const cleanedParty: PartyState = {
-        ...nextParty,
-        members: nextParty.members.map(clearBattleStatuses),
-      };
-      events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
-      return {
-        ...state,
-        tick: nextTick,
-        rngState: cursor.getState(),
-        phase: 'explore',
-        dungeon: resolvedDungeon,
-        party: cleanedParty,
-        codex: nextCodex,
-        battle: null,
-        stats: {
-          ...state.stats,
-          stepsTaken: nextStepsTaken,
-          battlesWon: state.stats.battlesWon + 1,
-          damageDealt: enterDamageDealt,
-          damageTaken: enterDamageTaken,
-          creaturesLost: enterCreaturesLost,
-        },
-        lastEvents: events,
-      };
-    }
+  if (!enemies.some((e) => e.hp > 0)) {
+    const resolvedDungeon = markEncounterResolved(dungeon, encounter.id);
+    const cleanedParty: PartyState = {
+      ...nextParty,
+      members: nextParty.members.map(clearBattleStatuses),
+    };
+    events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
+    return {
+      ...state,
+      tick: nextTick,
+      rngState: cursor.getState(),
+      phase: 'explore',
+      dungeon: resolvedDungeon,
+      party: cleanedParty,
+      codex: nextCodex,
+      battle: null,
+      stats: {
+        ...state.stats,
+        stepsTaken: nextStepsTaken,
+        battlesWon: state.stats.battlesWon + 1,
+        damageDealt: enterDamageDealt,
+        damageTaken: enterDamageTaken,
+        creaturesLost: enterCreaturesLost,
+      },
+      lastEvents: events,
+    };
   }
 
   const baseBattle = createInitialBattleState(
@@ -1203,8 +1219,9 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   }
 
   for (const spec of loadout.starterParty) {
-    if (spec.speciesId.trim().length === 0) {
-      throw new RangeError('loadout.starterParty entries must have a non-empty speciesId');
+    const trimmed = spec.speciesId.trim();
+    if (trimmed.length === 0 || isUnsafeCodexKey(trimmed)) {
+      throw new RangeError('loadout.starterParty entries must have a valid non-empty speciesId');
     }
   }
 
