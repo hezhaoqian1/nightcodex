@@ -238,9 +238,20 @@ function easeOutCubic(t: number): number {
   return 1 - u * u * u;
 }
 
+function easeOutQuint(t: number): number {
+  const u = 1 - clamp(t, 0, 1);
+  const u2 = u * u;
+  return 1 - u2 * u2 * u;
+}
+
 function easeInOutQuad(t: number): number {
   const c = clamp(t, 0, 1);
   return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) * 0.5;
+}
+
+function easeInOutCubic(t: number): number {
+  const c = clamp(t, 0, 1);
+  return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) * 0.5;
 }
 
 function easeOutQuad(t: number): number {
@@ -652,10 +663,10 @@ export class BattleVfxDirector {
           let env: number;
           if (p <= outRatio) {
             // Immediate strike-contact snap on frame 0 so hitstop freezes the
-            // attacker visibly engaged forward, then drives to peak over 80ms.
-            env = 0.55 + 0.45 * easeOutCubic(p / outRatio);
+            // attacker visibly engaged forward, then whips to peak with easeOutQuint.
+            env = 0.55 + 0.45 * easeOutQuint(p / outRatio);
           } else {
-            env = 1 - easeInOutQuad((p - outRatio) / (1 - outRatio));
+            env = 1 - easeInOutCubic((p - outRatio) / (1 - outRatio));
           }
           offsetX += m.dirX * m.distance * env;
           offsetY += m.dirY * m.distance * env;
@@ -664,14 +675,15 @@ export class BattleVfxDirector {
           break;
         }
         case 'recoil': {
-          // Sharp impact kick that settles smoothly back to neutral.
+          // Sharp impact kick with weighted cubic settle back to neutral stance.
           const peakRatio = 0.16;
           let env: number;
           if (p <= peakRatio) {
-            env = 0.72 + 0.28 * easeOutQuad(p / peakRatio);
+            env = 0.72 + 0.28 * easeOutCubic(p / peakRatio);
           } else {
             const ret = (p - peakRatio) / (1 - peakRatio);
-            env = (1 - ret) * (1 - ret);
+            const u = 1 - ret;
+            env = u * u * u;
           }
           offsetX += m.dirX * m.distance * env;
           offsetY += m.dirY * m.distance * env;
@@ -680,7 +692,7 @@ export class BattleVfxDirector {
           break;
         }
         case 'miss_sidestep': {
-          const env = Math.sin(p * Math.PI);
+          const env = Math.sin(Math.pow(p, 0.78) * Math.PI);
           offsetX += m.dirX * m.distance * env;
           offsetY += (m.dirY * m.distance - 4) * env;
           scaleX *= 1 - 0.04 * env;
@@ -688,7 +700,7 @@ export class BattleVfxDirector {
           break;
         }
         case 'swap_retreat': {
-          const e = easeInOutQuad(p);
+          const e = easeInOutCubic(p);
           const arc = Math.sin(p * Math.PI);
           offsetX += m.dirX * m.distance * e;
           offsetY += m.dirY * m.distance * e - m.arcHeight * arc;
@@ -699,7 +711,7 @@ export class BattleVfxDirector {
           break;
         }
         case 'swap_enter': {
-          const e = easeOutCubic(p);
+          const e = easeOutQuint(p);
           const remaining = 1 - e;
           const arc = Math.sin(p * Math.PI);
           offsetX += m.dirX * m.distance * remaining;
@@ -718,7 +730,7 @@ export class BattleVfxDirector {
           break;
         }
         case 'bind_dissolve': {
-          const e = easeInOutQuad(p);
+          const e = easeInOutCubic(p);
           const sc = 1 - 0.18 * e;
           scaleX *= sc;
           scaleY *= sc;
@@ -727,7 +739,7 @@ export class BattleVfxDirector {
           break;
         }
         case 'rage_surge': {
-          const env = Math.sin(p * Math.PI);
+          const env = Math.sin(Math.pow(p, 0.82) * Math.PI);
           const sc = 1 + 0.08 * env;
           scaleX *= sc;
           scaleY *= sc;
@@ -736,7 +748,7 @@ export class BattleVfxDirector {
           break;
         }
         case 'heal_lift': {
-          const env = Math.sin(p * Math.PI);
+          const env = Math.sin(Math.pow(p, 0.85) * Math.PI);
           offsetY -= m.distance * env;
           scaleY *= 1 + 0.03 * env;
           break;
@@ -2080,12 +2092,12 @@ export class BattleVfxDirector {
       return 0;
     }
     if (ageMs < 120) {
-      return -36 * easeOutCubic(clamp(ageMs / 120, 0, 1));
+      return -36 * easeOutQuint(clamp(ageMs / 120, 0, 1));
     }
     if (ageMs < 520) {
-      return -36 - 6 * clamp((ageMs - 120) / 400, 0, 1);
+      return -36 - 6 * easeOutQuad(clamp((ageMs - 120) / 400, 0, 1));
     }
-    return -42 - 6 * clamp((ageMs - 520) / Math.max(1, totalMs - 520), 0, 1);
+    return -42 - 6 * easeInOutCubic(clamp((ageMs - 520) / Math.max(1, totalMs - 520), 0, 1));
   }
 
   /**
@@ -3078,14 +3090,14 @@ export class BattleVfxDirector {
       }
       scale = 1;
     } else {
-      // 0..120ms: scale 0.8 -> 1.12 -> 1.0 & parabolic rise -36px at full contrast from frame 0
+      // 0..120ms: scale 0.8 -> 1.12 -> 1.0 & crisp quintic rise -36px at full contrast from frame 0
       if (age < 120) {
         const t = age / 120;
         alpha = 1;
-        if (t < 0.6) {
-          scale = 0.8 + 0.32 * easeOutQuad(t / 0.6);
+        if (t < 0.56) {
+          scale = 0.8 + 0.32 * easeOutCubic(t / 0.56);
         } else {
-          scale = 1.12 - 0.12 * easeInOutQuad((t - 0.6) / 0.4);
+          scale = 1.12 - 0.12 * easeOutQuint((t - 0.56) / 0.44);
         }
       } else if (age < 520) {
         scale = 1;
@@ -3093,7 +3105,7 @@ export class BattleVfxDirector {
       } else {
         const outT = clamp((age - 520) / Math.max(1, total - 520), 0, 1);
         scale = 1;
-        alpha = 1 - easeOutQuad(outT);
+        alpha = 1 - easeInOutCubic(outT);
       }
     }
 

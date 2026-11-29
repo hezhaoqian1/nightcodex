@@ -71,6 +71,10 @@
   --nc-topbar-h: 48px;
   --nc-safe-pad: 16px;
   --nc-radius: 3px;
+
+  /* Woodblock ink easing curves */
+  --nc-ease-ink: cubic-bezier(0.22, 1, 0.36, 1);
+  --nc-ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* ==========================================================================
@@ -131,7 +135,16 @@
   font-weight: 500;
   line-height: 1.25;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  transition:
+    transform 130ms var(--nc-ease-ink),
+    border-color 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink),
+    color 140ms var(--nc-ease-ink),
+    box-shadow 140ms var(--nc-ease-ink);
+}
+
+.nc-btn:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .nc-btn:hover {
@@ -684,7 +697,11 @@
   color: var(--nc-text-primary);
   font-family: var(--nc-font-sans);
   cursor: pointer;
-  transition: transform 120ms ease, border-color 120ms ease, background-color 120ms ease;
+  transition:
+    transform 180ms var(--nc-ease-ink),
+    border-color 150ms var(--nc-ease-ink),
+    background-color 150ms var(--nc-ease-ink),
+    box-shadow 180ms var(--nc-ease-ink);
 }
 
 .nc-party-slot:hover {
@@ -1330,7 +1347,7 @@
   position: absolute;
   inset: 0;
   z-index: 90;
-  padding: 20px;
+  padding: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1344,8 +1361,8 @@
 }
 
 .nc-codex-modal {
-  width: min(1140px, 100%);
-  height: min(650px, 100%);
+  width: min(1224px, 100%);
+  height: min(684px, 100%);
   display: flex;
   flex-direction: column;
   background: var(--nc-bg-indigo);
@@ -1431,7 +1448,7 @@
 .nc-codex-progress-fill {
   height: 100%;
   background: var(--nc-amber-primary);
-  transition: width 160ms ease;
+  transition: width 240ms var(--nc-ease-ink);
 }
 
 /* Filter Bar */
@@ -1439,9 +1456,9 @@
 .nc-codex-filters {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 8px 12px;
   flex-wrap: wrap;
-  padding: 10px 16px;
+  padding: 8px 16px;
   background: var(--nc-ink-deep);
   border-bottom: 1px solid var(--nc-border-subtle);
 }
@@ -1449,7 +1466,7 @@
 .nc-filter-group {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
@@ -1462,8 +1479,8 @@
 
 .nc-filter-chip {
   appearance: none;
-  min-height: 28px;
-  padding: 3px 10px;
+  min-height: 26px;
+  padding: 2px 8px;
   border-radius: var(--nc-radius);
   border: 1px solid var(--nc-border-strong);
   background: var(--nc-bg-panel);
@@ -1472,7 +1489,15 @@
   font-size: var(--nc-fs-xs);
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  transition:
+    transform 120ms var(--nc-ease-ink),
+    border-color 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink),
+    color 140ms var(--nc-ease-ink);
+}
+
+.nc-filter-chip:active {
+  transform: translateY(1px);
 }
 
 .nc-filter-chip:hover {
@@ -1504,15 +1529,15 @@
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 14px 16px;
+  padding: 12px 14px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
 }
 
 .nc-codex-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 9px;
 }
 
 .nc-codex-empty {
@@ -1527,11 +1552,11 @@
 .nc-codex-card {
   appearance: none;
   position: relative;
-  padding: 10px;
+  padding: 8px 8px 9px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   background: var(--nc-bg-panel);
   border: 1px solid var(--nc-border-strong);
   box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
@@ -1540,12 +1565,17 @@
   font-family: var(--nc-font-sans);
   text-align: center;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition:
+    transform 160ms var(--nc-ease-ink),
+    border-color 160ms var(--nc-ease-ink),
+    background-color 160ms var(--nc-ease-ink),
+    box-shadow 160ms var(--nc-ease-ink);
 }
 
 .nc-codex-card:hover {
   border-color: var(--nc-amber-primary);
   background: var(--nc-bg-elevated);
+  transform: translateY(-1px);
 }
 
 .nc-codex-card--selected {
@@ -1556,7 +1586,26 @@
 
 .nc-codex-card--undiscovered {
   border-style: dashed;
-  background: var(--nc-ink-deep);
+  border-color: var(--nc-border-strong);
+  background: #0D1321;
+}
+
+.nc-codex-card--undiscovered:hover {
+  border-color: var(--nc-amber-primary);
+  background: var(--nc-bg-indigo);
+}
+
+.nc-codex-card--undiscovered .nc-codex-card-stage {
+  border-style: dashed;
+  border-color: var(--nc-border-subtle);
+  background: var(--nc-bg-abyss);
+}
+
+.nc-codex-card--undiscovered.nc-codex-card--selected {
+  border-style: solid;
+  border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+  background: var(--nc-bg-panel);
 }
 
 .nc-codex-card-rarity {
@@ -1603,9 +1652,9 @@
 }
 
 .nc-codex-card-stage {
-  width: 72px;
-  height: 72px;
-  margin-top: 14px;
+  width: 64px;
+  height: 64px;
+  margin-top: 20px;
   border-radius: 2px;
   border: 1px solid var(--nc-border-subtle);
   background: var(--nc-bg-abyss);
@@ -1635,7 +1684,7 @@
 /* Right Detail Inspector */
 
 .nc-codex-detail-pane {
-  width: 372px;
+  width: 364px;
   flex-shrink: 0;
   overflow-y: auto;
   padding: 12px 14px;
@@ -1911,12 +1960,26 @@
   }
 
   .nc-codex-backdrop {
-    padding: 12px;
+    padding: 10px;
+  }
+
+  .nc-codex-header {
+    padding: 8px 14px;
+    gap: 10px;
+  }
+
+  .nc-codex-filters {
+    padding: 7px 14px;
+    gap: 6px 10px;
+  }
+
+  .nc-codex-grid-pane {
+    padding: 10px 12px;
   }
 
   .nc-codex-detail-pane {
-    width: 320px;
-    padding: 12px;
+    width: 316px;
+    padding: 10px 12px;
   }
 }
 
@@ -2001,15 +2064,54 @@
   animation: nc-coach-amber-pulse 1.5s ease-in-out infinite;
 }
 
+@keyframes nc-panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.nc-codex-modal,
+.nc-settlement-card {
+  animation: nc-panel-enter 200ms var(--nc-ease-ink);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nc-btn--coach-pulse {
     animation: none;
     box-shadow: 0 0 0 2px var(--nc-amber-bright);
   }
+
+  .nc-codex-modal,
+  .nc-settlement-card {
+    animation: none;
+  }
+
+  .nc-btn,
+  .nc-filter-chip,
+  .nc-codex-card,
+  .nc-party-slot,
+  .nc-relic-slot,
+  .nc-codex-progress-fill,
+  .nc-binding-meter-fill,
+  .nc-bar-hp,
+  .nc-bar-shield {
+    transition-duration: 0.01ms !important;
+  }
+
+  .nc-btn:active:not(:disabled),
+  .nc-filter-chip:active,
+  .nc-codex-card:hover {
+    transform: none !important;
+  }
 }
 
 /* ==========================================================================
-   Actionable Codex Guide Bar, Floor Habitat Tags & Acquisition Box
+   Actionable Codex Guide Bar, 3-State Visual Sections & Floor Habitat Tags
    ========================================================================== */
 
 .nc-codex-missing-num {
@@ -2045,24 +2147,189 @@
   font-size: var(--nc-fs-xs);
 }
 
+/* Three-state visual hierarchy sections: Bound -> Seen/Unbound -> Undiscovered -> Skipped */
+
+.nc-codex-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nc-codex-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-codex-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: var(--nc-radius);
+  background: rgba(14, 20, 34, 0.9);
+  border: 1px solid var(--nc-border-subtle);
+  border-left: 3px solid var(--nc-border-strong);
+}
+
+.nc-codex-section--bound .nc-codex-section-head {
+  background: rgba(24, 52, 58, 0.56);
+  border-color: rgba(104, 195, 183, 0.62);
+  border-left-color: var(--nc-ally-teal);
+}
+
+.nc-codex-section--seen .nc-codex-section-head {
+  background: rgba(66, 48, 22, 0.48);
+  border-color: rgba(226, 164, 79, 0.65);
+  border-left-color: var(--nc-amber-primary);
+}
+
+.nc-codex-section--undiscovered .nc-codex-section-head {
+  background: rgba(14, 20, 34, 0.85);
+  border-color: var(--nc-border-strong);
+  border-left-color: var(--nc-border-strong);
+}
+
+.nc-codex-section--skipped .nc-codex-section-head {
+  background: rgba(44, 24, 30, 0.52);
+  border-color: rgba(230, 141, 128, 0.62);
+  border-left-color: var(--nc-danger-coral);
+}
+
+.nc-codex-section-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nc-codex-section-title {
+  margin: 0;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--nc-text-primary);
+}
+
+.nc-codex-section--bound .nc-codex-section-title {
+  color: var(--nc-jade-bright);
+}
+
+.nc-codex-section--seen .nc-codex-section-title {
+  color: var(--nc-amber-bright);
+}
+
+.nc-codex-section--undiscovered .nc-codex-section-title {
+  color: var(--nc-text-secondary);
+}
+
+.nc-codex-section--skipped .nc-codex-section-title {
+  color: var(--nc-danger-coral);
+}
+
+.nc-codex-section-count {
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: rgba(11, 15, 26, 0.72);
+  border: 1px solid var(--nc-border-strong);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+}
+
+.nc-codex-section--bound .nc-codex-section-count {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-codex-section--seen .nc-codex-section-count {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-codex-section-sub {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-codex-section-toggle {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: var(--nc-fs-xs);
+}
+
+.nc-codex-section-collapsed-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--nc-radius);
+  border: 1px dashed var(--nc-border-strong);
+  background: rgba(11, 15, 26, 0.72);
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+/* State 1: Bound (已结契) — radiant jade craft */
 .nc-codex-card--bound {
   border-color: var(--nc-ally-teal);
+  background: linear-gradient(180deg, rgba(35, 78, 82, 0.42) 0%, rgba(18, 30, 44, 0.96) 100%);
+  box-shadow: inset 0 0 0 1px rgba(104, 195, 183, 0.32);
+}
+
+.nc-codex-card--bound:hover {
+  border-color: var(--nc-jade-bright);
+  background: linear-gradient(180deg, rgba(44, 96, 100, 0.52) 0%, rgba(22, 38, 54, 0.98) 100%);
+}
+
+.nc-codex-card--bound .nc-codex-card-stage {
+  border-color: var(--nc-jade-mid);
+  background: radial-gradient(circle at 50% 45%, rgba(60, 126, 123, 0.34) 0%, var(--nc-bg-abyss) 78%);
 }
 
 .nc-codex-card--bound.nc-codex-card--selected {
   border-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-primary),
+    0 0 0 1px var(--nc-amber-bright);
+}
+
+/* State 2: Seen & Unbound (曾遭遇·尚待结契) — warm lantern amber target */
+.nc-codex-card--seen {
+  border-color: var(--nc-amber-primary);
+  background: linear-gradient(180deg, rgba(226, 164, 79, 0.16) 0%, rgba(25, 34, 56, 0.96) 100%);
+  box-shadow: inset 0 0 0 1px rgba(226, 164, 79, 0.28);
+}
+
+.nc-codex-card--seen:hover {
+  border-color: var(--nc-amber-bright);
+  background: linear-gradient(180deg, rgba(226, 164, 79, 0.24) 0%, rgba(34, 46, 74, 0.98) 100%);
+}
+
+.nc-codex-card--seen .nc-codex-card-stage {
+  border-color: var(--nc-amber-muted);
+  background: radial-gradient(circle at 50% 45%, rgba(226, 164, 79, 0.22) 0%, var(--nc-bg-abyss) 78%);
+}
+
+.nc-codex-card--seen.nc-codex-card--selected {
+  border-color: var(--nc-amber-bright);
+  background: linear-gradient(180deg, rgba(242, 197, 124, 0.28) 0%, rgba(36, 48, 78, 0.98) 100%);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-bright),
+    0 0 0 1px var(--nc-amber-bright);
 }
 
 .nc-codex-card-bound--ok {
   border: 1px solid var(--nc-ally-teal);
   color: var(--nc-jade-bright);
-  background: rgba(35, 78, 82, 0.45);
+  background: rgba(35, 78, 82, 0.62);
 }
 
 .nc-codex-card-bound--seen {
-  border: 1px solid var(--nc-amber-primary);
-  color: var(--nc-amber-bright);
-  background: rgba(226, 164, 79, 0.16);
+  border: 1px solid var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+  background: var(--nc-amber-primary);
 }
 
 .nc-codex-card--skipped {
@@ -2072,7 +2339,9 @@
 }
 
 .nc-codex-card--skipped.nc-codex-card--selected {
+  border-style: solid;
   border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
   background: var(--nc-bg-elevated);
 }
 
@@ -2127,6 +2396,28 @@
 .nc-detail-pill--bound {
   border-color: var(--nc-ally-teal);
   color: var(--nc-jade-bright);
+  background: rgba(35, 78, 82, 0.4);
+}
+
+.nc-detail-pill--seen {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  background: rgba(226, 164, 79, 0.16);
+}
+
+.nc-detail-portrait-frame--bound {
+  border-color: var(--nc-ally-teal);
+  background: radial-gradient(circle at 50% 45%, rgba(60, 126, 123, 0.36) 0%, var(--nc-bg-abyss) 78%);
+}
+
+.nc-detail-portrait-frame--seen {
+  border-color: var(--nc-amber-primary);
+  background: radial-gradient(circle at 50% 45%, rgba(226, 164, 79, 0.24) 0%, var(--nc-bg-abyss) 78%);
+}
+
+.nc-detail-portrait-frame--undiscovered {
+  border-style: dashed;
+  background: var(--nc-bg-abyss);
 }
 
 .nc-codex-acq-box {
@@ -2134,7 +2425,7 @@
   border-radius: var(--nc-radius);
   background: rgba(18, 25, 43, 0.88);
   border: 1px solid var(--nc-border-strong);
-  border-left: 3px solid var(--nc-amber-primary);
+  border-left: 3px solid var(--nc-border-strong);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -2142,6 +2433,12 @@
 
 .nc-codex-acq-box--bound {
   border-left-color: var(--nc-ally-teal);
+  background: rgba(24, 52, 58, 0.42);
+}
+
+.nc-codex-acq-box--seen {
+  border-left-color: var(--nc-amber-primary);
+  background: rgba(66, 48, 22, 0.34);
 }
 
 .nc-codex-acq-text {
@@ -2468,15 +2765,40 @@
   }
 }
 
+@media (max-width: 1120px), (max-height: 680px) {
+  .nc-codex-guide-bar {
+    padding: 6px 14px;
+    gap: 8px;
+  }
+}
+
 /* Graceful 1920x1080 Full-HD proportions so overlays and HUD scale cleanly */
 @media (min-width: 1680px) and (min-height: 940px) {
+  .nc-minimap-panel {
+    width: 236px;
+    padding: 10px;
+  }
+
+  .nc-party-slot {
+    width: 224px;
+  }
+
+  .nc-relic-panel {
+    max-width: 540px;
+  }
+
   .nc-codex-modal {
-    width: min(1420px, 88%);
-    height: min(820px, 84%);
+    width: min(1440px, 88%);
+    height: min(840px, 85%);
+  }
+
+  .nc-codex-grid {
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: 12px;
   }
 
   .nc-codex-detail-pane {
-    width: 410px;
+    width: 416px;
     padding: 18px;
   }
 

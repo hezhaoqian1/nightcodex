@@ -213,6 +213,10 @@ class FakeElement extends FakeNode {
     return this.attributes.get(name) ?? null;
   }
 
+  public removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
   public contains(target: unknown): boolean {
     if (target === this) return true;
     for (const child of this.children) {
@@ -241,7 +245,7 @@ class FakeElement extends FakeNode {
     return this.canvasCtxSpy.ctx;
   }
 
-  public closest(): FakeElement | null {
+  public closest(_selector?: string): FakeElement | null {
     return null;
   }
 
@@ -275,11 +279,16 @@ const GLOBAL_DOM_KEYS = [
   'HTMLButtonElement',
 ] as const;
 
-function installFakeDom(): { readonly host: FakeElement; readonly restore: () => void } {
+function installFakeDom(): {
+  readonly host: FakeElement;
+  readonly windowListeners: Array<{ type: string; listener: (event: unknown) => void }>;
+  readonly restore: () => void;
+} {
   const prevDescriptors = new Map<string, PropertyDescriptor | undefined>();
   for (const key of GLOBAL_DOM_KEYS) {
     prevDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
   }
+  const windowListeners: Array<{ type: string; listener: (event: unknown) => void }> = [];
   const fakeDocument = {
     createElement(tag: string): FakeElement {
       return tag.toLowerCase() === 'button' ? new FakeButtonElement() : new FakeElement(tag);
@@ -291,8 +300,13 @@ function installFakeDom(): { readonly host: FakeElement; readonly restore: () =>
     innerWidth: 1280,
     innerHeight: 720,
     devicePixelRatio: 1,
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      windowListeners.push({ type, listener });
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      const idx = windowListeners.findIndex((e) => e.type === type && e.listener === listener);
+      if (idx >= 0) windowListeners.splice(idx, 1);
+    },
   };
   Object.defineProperty(globalThis, 'Node', { value: FakeNode, configurable: true, writable: true });
   Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
@@ -303,6 +317,7 @@ function installFakeDom(): { readonly host: FakeElement; readonly restore: () =>
   const host = new FakeElement('div');
   return {
     host,
+    windowListeners,
     restore() {
       for (const key of GLOBAL_DOM_KEYS) {
         const desc = prevDescriptors.get(key);
@@ -1120,5 +1135,166 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     const skipBtn = dom.host.findByClass('nc-codex-skip-btn');
     expect(skipBtn).not.toBeNull();
     codex.destroy();
+  });
+
+  it('separates Codex first screen into distinct 3-state sections (bound -> seen -> undiscovered -> skipped), supports collapsible mist, and scales minimap on 1920x1080 resize', () => {
+    const dom = installFakeDom();
+    try {
+      // 1. Codex 3-state section order, distinct classes & badges, collapsible mist, and auto-expand on locate
+      const codex = mountCodexModal(dom.host as unknown as HTMLElement);
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      codex.open(snap.codex);
+
+      const sections = dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-codex-section'));
+      expect(sections.map((s) => s.dataset.codexTier)).toEqual(['bound', 'seen', 'undiscovered']);
+
+      const boundCards = sections[0]?.findAll((el) => el.className.split(/\s+/).includes('nc-codex-card')) ?? [];
+      const seenCards = sections[1]?.findAll((el) => el.className.split(/\s+/).includes('nc-codex-card')) ?? [];
+      const undiscoveredCards =
+        sections[2]?.findAll((el) => el.className.split(/\s+/).includes('nc-codex-card')) ?? [];
+
+      expect(boundCards.length).toBe(5);
+      expect(seenCards.length).toBe(3);
+      expect(undiscoveredCards.length).toBe(4);
+      expect(boundCards.every((c) => c.className.includes('nc-codex-card--bound'))).toBe(true);
+      expect(seenCards.every((c) => c.className.includes('nc-codex-card--seen'))).toBe(true);
+      expect(undiscoveredCards.every((c) => c.className.includes('nc-codex-card--undiscovered'))).toBe(true);
+      expect(boundCards[0]?.findByClass('nc-codex-card-bound')?.textContent).toBe('✓ 已契');
+      expect(seenCards[0]?.findByClass('nc-codex-card-bound')?.textContent).toBe('◎ 待契');
+      expect(undiscoveredCards[0]?.findByClass('nc-codex-card-bound')?.textContent).toBe('◇ 未遇');
+      // Default selected card is the very first bound beast at top-left, never a grey undiscovered box
+      expect(boundCards[0]?.className).toContain('nc-codex-card--selected');
+
+      // Select an undiscovered card first, then collapse the undiscovered mist section -> selection must fall back to a visible card
+      const gridEl = dom.host.findByClass('nc-codex-sections');
+      const gridListeners =
+        (gridEl as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })
+          ?.listeners ?? [];
+      const firstUndiscCard = undiscoveredCards[0]!;
+      const origUndiscClosest = firstUndiscCard.closest.bind(firstUndiscCard);
+      firstUndiscCard.closest = (sel?: string) =>
+        sel?.includes('data-species-id') ? firstUndiscCard : null;
+      for (const l of gridListeners) {
+        if (l.type === 'click') l.listener({ target: firstUndiscCard });
+      }
+      firstUndiscCard.closest = origUndiscClosest;
+      expect(dom.host.findByClass('nc-codex-card--selected')?.dataset.speciesId).toBe(
+        firstUndiscCard.dataset.speciesId,
+      );
+
+      const toggleBtn = dom.host.findByClass('nc-codex-section-toggle');
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn?.getAttribute('aria-expanded')).toBe('true');
+      const origToggleClosest = toggleBtn!.closest.bind(toggleBtn!);
+      toggleBtn!.closest = (sel?: string) =>
+        sel?.includes('data-toggle-undiscovered') ? toggleBtn! : null;
+      for (const l of gridListeners) {
+        if (l.type === 'click') l.listener({ target: toggleBtn });
+      }
+      toggleBtn!.closest = origToggleClosest;
+      const afterCollapseToggle = dom.host.findByClass('nc-codex-section-toggle');
+      expect(afterCollapseToggle?.getAttribute('aria-expanded')).toBe('false');
+      expect(dom.host.findByClass('nc-codex-section-collapsed-note')).not.toBeNull();
+      expect(
+        dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-codex-card--undiscovered')).length,
+      ).toBe(0);
+      // Fallback selection must land on a visible card (first bound beast) rather than the hidden undiscovered card
+      expect(dom.host.findByClass('nc-codex-card--selected')?.dataset.speciesId).toBe(
+        boundCards[0]?.dataset.speciesId,
+      );
+
+      // Clicking "定位" auto-expands undiscovered if needed and selects nextTarget
+      const locateBtn = dom.host.findByClass('nc-codex-guide-btn');
+      const locateListeners =
+        (locateBtn as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })
+          ?.listeners ?? [];
+      for (const l of locateListeners) {
+        if (l.type === 'click') l.listener({ target: locateBtn });
+      }
+      expect(
+        dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-codex-card--undiscovered')).length,
+      ).toBe(4);
+      const selectedAfterLocate = dom.host.findByClass('nc-codex-card--selected');
+      expect(selectedAfterLocate?.dataset.speciesId).toBe(snap.codex.nextTarget?.speciesId);
+
+      // Marking the selected unbound beast as "暂不追寻" moves it into the 4th 'skipped' tier
+      const detailPane = dom.host.findByClass('nc-codex-detail-pane');
+      const skipBtn = dom.host.findByClass('nc-codex-skip-btn');
+      expect(skipBtn).not.toBeNull();
+      const origSkipClosest = skipBtn!.closest.bind(skipBtn!);
+      skipBtn!.closest = (sel?: string) =>
+        sel?.includes('data-skip-species-id') ? skipBtn! : null;
+      const detailListeners =
+        (detailPane as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })
+          ?.listeners ?? [];
+      for (const l of detailListeners) {
+        if (l.type === 'click') l.listener({ target: skipBtn });
+      }
+      skipBtn!.closest = origSkipClosest;
+      const sectionsWithSkip = dom.host.findAll((el) =>
+        el.className.split(/\s+/).includes('nc-codex-section'),
+      );
+      expect(sectionsWithSkip.map((s) => s.dataset.codexTier)).toEqual([
+        'bound',
+        'seen',
+        'undiscovered',
+        'skipped',
+      ]);
+      codex.destroy();
+
+      // 2. CSS contrast, easing, reduced-motion, badge clearance, and compact cascade assertions
+      const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+      expect(css).toContain('--nc-ease-ink:');
+      expect(css).toContain('.nc-codex-card--seen');
+      expect(css).toContain('.nc-codex-card--seen.nc-codex-card--selected');
+      expect(css).toContain('.nc-codex-card--undiscovered.nc-codex-card--selected');
+      expect(css).toMatch(/\.nc-minimap-panel\s*\{\s*width:\s*236px;/);
+      // Reduced-motion must preserve static .nc-party-slot--active elevation (never put transform: none on .nc-party-slot)
+      const rmMatch = /@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/.exec(css);
+      expect(rmMatch).not.toBeNull();
+      const rmBlock = rmMatch?.[1] ?? '';
+      expect(rmBlock).toContain('.nc-binding-meter-fill');
+      expect(rmBlock).toContain('.nc-bar-hp');
+      expect(rmBlock).not.toMatch(/\.nc-party-slot[^{]*\{[^}]*transform:\s*none/);
+      // Compact .nc-codex-guide-bar override must appear AFTER base .nc-codex-guide-bar rule so it is not shadowed
+      const baseGuideIdx = css.indexOf('.nc-codex-guide-bar {');
+      const compactGuideIdx = css.lastIndexOf('.nc-codex-guide-bar {');
+      expect(compactGuideIdx).toBeGreaterThan(baseGuideIdx);
+
+      // 3. Responsive minimap canvas scales across 1024x640 -> 1280x720 -> 1920x1080 on resize (including resize while hidden in battle)
+      const winObj = (globalThis as { window: { innerWidth: number; innerHeight: number } }).window;
+      const hud = mountHud(dom.host as unknown as HTMLElement);
+      const resizeListeners = dom.windowListeners
+        .filter((entry) => entry.type === 'resize')
+        .map((entry) => entry.listener);
+
+      winObj.innerWidth = 1024;
+      winObj.innerHeight = 640;
+      hud.update(snap, { isPreview: false });
+      const mmCanvas = dom.host.findByClass('nc-minimap-canvas');
+      expect(mmCanvas?.style.width).toBe('152px');
+      expect(mmCanvas?.style.height).toBe('112px');
+
+      winObj.innerWidth = 1280;
+      winObj.innerHeight = 720;
+      for (const fn of resizeListeners) fn({});
+      expect(mmCanvas?.style.width).toBe('164px');
+      expect(mmCanvas?.style.height).toBe('126px');
+
+      // Enter battle (minimap hidden), resize to 1920x1080, then exit battle -> minimap must repaint to 208x160
+      const battleSnap = createPreviewViewModelSource('battle').getSnapshot();
+      hud.update(battleSnap, { isPreview: false });
+      expect(dom.host.findByClass('nc-minimap-panel')?.hidden).toBe(true);
+      winObj.innerWidth = 1920;
+      winObj.innerHeight = 1080;
+      for (const fn of resizeListeners) fn({});
+      hud.update(snap, { isPreview: false });
+      expect(mmCanvas?.style.width).toBe('208px');
+      expect(mmCanvas?.style.height).toBe('160px');
+
+      hud.destroy();
+    } finally {
+      dom.restore();
+    }
   });
 });

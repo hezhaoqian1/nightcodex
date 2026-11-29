@@ -43,6 +43,8 @@ export interface HudController {
   destroy(): void;
 }
 
+const MINIMAP_FHD_W = 208;
+const MINIMAP_FHD_H = 160;
 const MINIMAP_DESKTOP_W = 164;
 const MINIMAP_DESKTOP_H = 126;
 const MINIMAP_COMPACT_W = 152;
@@ -56,11 +58,13 @@ const RELIC_CATEGORY_LABELS: Readonly<Record<RelicView['category'], string>> = {
 };
 
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
-  if (
-    typeof window !== 'undefined' &&
-    (window.innerWidth <= 1120 || window.innerHeight <= 680)
-  ) {
-    return { w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H };
+  if (typeof window !== 'undefined') {
+    if (window.innerWidth <= 1120 || window.innerHeight <= 680) {
+      return { w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H };
+    }
+    if (window.innerWidth >= 1680 && window.innerHeight >= 940) {
+      return { w: MINIMAP_FHD_W, h: MINIMAP_FHD_H };
+    }
   }
   return { w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H };
 }
@@ -1629,10 +1633,13 @@ export function mountHud(
   };
 
   const onWindowResize = (): void => {
-    if (destroyed || lastDungeonView === null || minimapPanel.hidden) {
+    if (destroyed) {
       return;
     }
     lastMinimapSignature = '';
+    if (lastDungeonView === null || minimapPanel.hidden) {
+      return;
+    }
     renderMinimap(minimapCanvas, lastDungeonView);
   };
 

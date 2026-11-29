@@ -222,15 +222,16 @@ function drawEntryCreature(
   if (!ctx) {
     return;
   }
+  const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
   drawCreature(
     ctx,
     {
       speciesId: entry.speciesId,
       clan: entry.clan,
       element: entry.element,
-      affixes: entry.discovered ? entry.signatureAffixes.map((a) => a.id) : [],
+      affixes: revealed ? entry.signatureAffixes.map((a) => a.id) : [],
       isBoss: entry.rarity === 'boss',
-      undiscovered: !entry.discovered,
+      undiscovered: !revealed,
       facing: 'right',
     },
     size / 2,
@@ -257,6 +258,8 @@ export function mountCodexModal(
   let statusFilter: StatusFilter = 'all';
   let selectedSpeciesId: string | null = null;
   let previouslyFocused: HTMLElement | null = null;
+  let undiscoveredCollapsed = false;
+  let renderedCardButtons: HTMLButtonElement[] = [];
   const skippedSpeciesIds = loadSkippedSpecies();
 
   // =========================================================================
@@ -491,16 +494,27 @@ export function mountCodexModal(
       return;
     }
 
-    const displayName = entry.discovered ? entry.name : '未知之兽';
+    const boundCount = safeInt(entry.boundCount, 0);
+    const revealed = entry.discovered || boundCount > 0;
+    const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
+    const isSeen = boundCount <= 0 && !isSkipped && entry.discovered;
+    const displayName = revealed ? entry.name : '未知之兽';
     const clanMeta = CLAN_LABELS[entry.clan];
     const roleMeta = CLAN_TACTICAL_ROLES[entry.clan];
     const elementText = ELEMENT_LABELS[entry.element];
-    const boundCount = safeInt(entry.boundCount, 0);
-    const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
 
     // Compact horizontal hero block so bond conditions & lore stay above the fold at 1280x720
     const hero = createEl('div', 'nc-detail-hero');
-    const portraitFrame = createEl('div', 'nc-detail-portrait-frame');
+    const portraitFrame = createEl(
+      'div',
+      boundCount > 0
+        ? 'nc-detail-portrait-frame nc-detail-portrait-frame--bound'
+        : isSeen
+          ? 'nc-detail-portrait-frame nc-detail-portrait-frame--seen'
+          : !revealed
+            ? 'nc-detail-portrait-frame nc-detail-portrait-frame--undiscovered'
+            : 'nc-detail-portrait-frame',
+    );
     const portraitCanvas = createEl('canvas', 'nc-canvas-icon');
     drawEntryCreature(portraitCanvas, entry, 96);
     portraitFrame.appendChild(portraitCanvas);
@@ -536,7 +550,7 @@ export function mountCodexModal(
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall,
-        { monochrome: !entry.discovered },
+        { monochrome: !revealed },
       );
     }
     clanPill.appendChild(clanCanvas);
@@ -552,7 +566,7 @@ export function mountCodexModal(
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall,
-        { monochrome: !entry.discovered },
+        { monochrome: !revealed },
       );
     }
     elPill.appendChild(elCanvas);
@@ -564,14 +578,16 @@ export function mountCodexModal(
         ? 'nc-detail-pill nc-detail-pill--bound nc-num'
         : isSkipped
           ? 'nc-detail-pill nc-detail-pill--skipped'
-          : 'nc-detail-pill nc-num',
+          : isSeen
+            ? 'nc-detail-pill nc-detail-pill--seen'
+            : 'nc-detail-pill nc-num',
       boundCount > 0
         ? `✓ 已结契 ×${boundCount}`
         : isSkipped
           ? '⊘ 已标记暂略'
-          : entry.discovered
-            ? '曾遇 · 未结契'
-            : '尚未遭遇',
+          : isSeen
+            ? '◎ 曾遇 · 尚待结契'
+            : '◇ 尚未遭遇',
     );
 
     badges.appendChild(clanPill);
@@ -622,7 +638,11 @@ export function mountCodexModal(
     const habitatDesc = entry.habitatLabel ?? '深层夜墟';
     const acqBox = createEl(
       'section',
-      boundCount > 0 ? 'nc-codex-acq-box nc-codex-acq-box--bound' : 'nc-codex-acq-box',
+      boundCount > 0
+        ? 'nc-codex-acq-box nc-codex-acq-box--bound'
+        : isSeen
+          ? 'nc-codex-acq-box nc-codex-acq-box--seen'
+          : 'nc-codex-acq-box',
     );
     acqBox.appendChild(
       createEl(
@@ -632,7 +652,9 @@ export function mountCodexModal(
           ? '收录状态 · 已入谱'
           : isSkipped
             ? '收录状态 · 刻意暂略'
-            : '结契指引 · 如何入谱',
+            : isSeen
+              ? '曾遇目标 · 结契指引'
+              : '结契指引 · 如何入谱',
       ),
     );
     const acqText =
@@ -640,8 +662,8 @@ export function mountCodexModal(
         ? `已永久收录（出没于${habitatDesc}，累计结契 ${boundCount} 次），持续为后续每局提供兽谱全局共鸣加成。`
         : isSkipped
           ? `你已将此兽标为暂略（出没于${habitatDesc}）；「下一只待契」与「待追寻」列表会自动跳过它。`
-          : entry.discovered
-            ? `出没于${habitatDesc}；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中压低血量或叠出虚弱后按 [P] 尝试结契。`
+          : isSeen
+            ? `已交锋记录档案（出没于${habitatDesc}）；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中压低血量或叠出虚弱后按 [P] 尝试结契。`
             : `建议深入${habitatDesc}探查，遭遇此族系异兽后即可解锁档案并按 [P] 尝试结契。`;
     acqBox.appendChild(createEl('p', 'nc-codex-acq-text', acqText));
     detailPane.appendChild(acqBox);
@@ -652,7 +674,7 @@ export function mountCodexModal(
     const loreText = createEl(
       'p',
       'nc-detail-lore',
-      entry.discovered
+      revealed
         ? entry.lore
         : '此兽尚隐于深层夜雾之中，遭遇后方可记录完整档案与特征词条。',
     );
@@ -664,7 +686,7 @@ export function mountCodexModal(
     affixSection.appendChild(createEl('h4', 'nc-detail-section-title', '特征词条'));
     const affixList = createEl('div', 'nc-affix-list');
 
-    if (!entry.discovered) {
+    if (!revealed) {
       const hiddenAffix = createEl('div', 'nc-affix-card');
       hiddenAffix.appendChild(createEl('span', 'nc-affix-name', '未识词条'));
       hiddenAffix.appendChild(
@@ -700,24 +722,174 @@ export function mountCodexModal(
       return;
     }
     const filtered = getFilteredEntries(currentCodex.entries);
+    const renderedIds = new Set(
+      renderedCardButtons
+        .map((card) => card.dataset.speciesId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    );
+    const visibleFiltered =
+      renderedIds.size > 0
+        ? filtered.filter((e) => renderedIds.has(e.speciesId))
+        : filtered;
+    const fallbackId = renderedCardButtons[0]?.dataset.speciesId ?? null;
     const selectedEntry =
-      filtered.find((e) => e.speciesId === selectedSpeciesId) ?? filtered[0] ?? null;
+      visibleFiltered.find((e) => e.speciesId === selectedSpeciesId) ??
+      (fallbackId !== null ? visibleFiltered.find((e) => e.speciesId === fallbackId) : undefined) ??
+      visibleFiltered[0] ??
+      filtered[0] ??
+      null;
     selectedSpeciesId = selectedEntry ? selectedEntry.speciesId : null;
 
-    for (const child of Array.from(gridContainer.children)) {
-      if (child instanceof HTMLButtonElement && child.dataset.speciesId) {
-        const isSelected = selectedSpeciesId !== null && child.dataset.speciesId === selectedSpeciesId;
-        child.classList.toggle('nc-codex-card--selected', isSelected);
-        child.setAttribute('aria-pressed', String(isSelected));
-        if (isSelected) {
-          child.setAttribute('aria-current', 'true');
-        } else {
-          child.removeAttribute('aria-current');
-        }
+    for (const card of renderedCardButtons) {
+      const isSelected = selectedSpeciesId !== null && card.dataset.speciesId === selectedSpeciesId;
+      card.classList.toggle('nc-codex-card--selected', isSelected);
+      card.setAttribute('aria-pressed', String(isSelected));
+      if (isSelected) {
+        card.setAttribute('aria-current', 'true');
+      } else {
+        card.removeAttribute('aria-current');
       }
     }
 
     renderDetailPanel(selectedEntry);
+  }
+
+  function buildCodexCard(
+    entry: CodexEntryView,
+    selectedEntry: CodexEntryView | null,
+  ): HTMLButtonElement {
+    const isSelected = selectedEntry !== null && entry.speciesId === selectedEntry.speciesId;
+    const boundCount = safeInt(entry.boundCount, 0);
+    const revealed = entry.discovered || boundCount > 0;
+    const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
+    const isSeen = boundCount <= 0 && !isSkipped && entry.discovered;
+    const isUndiscovered = boundCount <= 0 && !isSkipped && !entry.discovered;
+    const cardClasses = [
+      'nc-codex-card',
+      isSelected ? 'nc-codex-card--selected' : '',
+      boundCount > 0 ? 'nc-codex-card--bound' : '',
+      isSeen ? 'nc-codex-card--seen' : '',
+      isSkipped ? 'nc-codex-card--skipped' : '',
+      isUndiscovered ? 'nc-codex-card--undiscovered' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const card = createEl('button', cardClasses);
+    card.type = 'button';
+    card.dataset.speciesId = entry.speciesId;
+    card.setAttribute('aria-pressed', String(isSelected));
+    if (isSelected) {
+      card.setAttribute('aria-current', 'true');
+    }
+
+    const displayName = revealed ? entry.name : '未知之兽';
+    const ariaParts = [
+      displayName,
+      CLAN_LABELS[entry.clan].name,
+      CLAN_TACTICAL_ROLES[entry.clan].short,
+      `${ELEMENT_LABELS[entry.element]}行`,
+      entry.habitatLabel?.trim() ?? '',
+      boundCount > 0
+        ? `已结契 ${boundCount} 次`
+        : isSkipped
+          ? '已标记暂略'
+          : isSeen
+            ? '曾遭遇尚待结契'
+            : '尚未遭遇',
+    ].filter((part) => part.length > 0);
+    card.setAttribute('aria-label', ariaParts.join('，'));
+
+    // Rarity seal
+    const rLabel = rarityLabel(entry.rarity);
+    if (rLabel) {
+      card.appendChild(
+        createEl(
+          'span',
+          `nc-codex-card-rarity nc-codex-card-rarity--${entry.rarity}`,
+          rLabel,
+        ),
+      );
+    }
+
+    // Distinct 3-state (+ skipped) status badge: ✓ 已契 / ◎ 待契 / ◇ 未遇 / ⊘ 暂略
+    const boundPill = createEl(
+      'span',
+      boundCount > 0
+        ? 'nc-codex-card-bound nc-codex-card-bound--ok nc-num'
+        : isSkipped
+          ? 'nc-codex-card-bound nc-codex-card-bound--skipped'
+          : isSeen
+            ? 'nc-codex-card-bound nc-codex-card-bound--seen nc-num'
+            : 'nc-codex-card-bound nc-codex-card-bound--none nc-num',
+      boundCount > 0 ? '✓ 已契' : isSkipped ? '⊘ 暂略' : isSeen ? '◎ 待契' : '◇ 未遇',
+    );
+    card.appendChild(boundPill);
+
+    // 64x64 procedural Canvas creature preview
+    const stage = createEl('div', 'nc-codex-card-stage');
+    const creatureCanvas = createEl('canvas', 'nc-canvas-icon');
+    drawEntryCreature(creatureCanvas, entry, SPRITE_SIZES.card);
+    stage.appendChild(creatureCanvas);
+    card.appendChild(stage);
+
+    // Name
+    card.appendChild(createEl('span', 'nc-codex-card-name', displayName));
+
+    // 16px Clan & Element emblems
+    const metaRow = createEl('div', 'nc-codex-card-meta');
+
+    const clanTag = createEl('span', 'nc-emblem-tag');
+    const clanCanvas = createEl('canvas', 'nc-canvas-icon');
+    const clanCtx = prepareCanvas(clanCanvas, SPRITE_SIZES.emblemSmall);
+    if (clanCtx) {
+      drawClanEmblem(
+        clanCtx,
+        entry.clan,
+        SPRITE_SIZES.emblemSmall / 2,
+        SPRITE_SIZES.emblemSmall / 2,
+        SPRITE_SIZES.emblemSmall,
+        { monochrome: !revealed },
+      );
+    }
+    clanTag.appendChild(clanCanvas);
+    clanTag.appendChild(createEl('span', undefined, CLAN_LABELS[entry.clan].short));
+
+    const elTag = createEl('span', 'nc-emblem-tag');
+    const elCanvas = createEl('canvas', 'nc-canvas-icon');
+    const elCtx = prepareCanvas(elCanvas, SPRITE_SIZES.emblemSmall);
+    if (elCtx) {
+      drawElementEmblem(
+        elCtx,
+        entry.element,
+        SPRITE_SIZES.emblemSmall / 2,
+        SPRITE_SIZES.emblemSmall / 2,
+        SPRITE_SIZES.emblemSmall,
+        { monochrome: !revealed },
+      );
+    }
+    elTag.appendChild(elCanvas);
+    elTag.appendChild(createEl('span', undefined, ELEMENT_LABELS[entry.element]));
+
+    metaRow.appendChild(clanTag);
+    metaRow.appendChild(elTag);
+    card.appendChild(metaRow);
+
+    // Tactical role + floor habitat row so cards are immediately actionable, never identical grey tiles
+    const footerRow = createEl('div', 'nc-codex-card-foot');
+    footerRow.appendChild(
+      createEl(
+        'span',
+        'nc-codex-card-role',
+        entry.bondHint ? `✦ ${CLAN_TACTICAL_ROLES[entry.clan].short}` : CLAN_TACTICAL_ROLES[entry.clan].short,
+      ),
+    );
+    if (entry.habitatLabel) {
+      footerRow.appendChild(createEl('span', 'nc-codex-card-floor nc-num', entry.habitatLabel));
+    }
+    card.appendChild(footerRow);
+
+    return card;
   }
 
   function renderCodexView(): void {
@@ -783,161 +955,162 @@ export function mountCodexModal(
     syncFilterChipStates();
 
     const filtered = getFilteredEntries(currentCodex.entries);
-
-    // Keep current selection if still visible; otherwise default to first visible entry
-    const selectedEntry =
-      filtered.find((e) => e.speciesId === selectedSpeciesId) ?? filtered[0] ?? null;
-    selectedSpeciesId = selectedEntry ? selectedEntry.speciesId : null;
-
+    renderedCardButtons = [];
     gridContainer.replaceChildren();
 
     if (filtered.length === 0) {
+      gridContainer.className = 'nc-codex-grid';
       const empty = createEl('div', 'nc-codex-empty', '当前筛选条件下暂无符合的兽影。');
       empty.style.gridColumn = '1 / -1';
       gridContainer.appendChild(empty);
+      selectedSpeciesId = null;
       renderDetailPanel(null);
       return;
     }
 
-    let cardToRefocus: HTMLButtonElement | null = null;
+    const useSectionedLayout = statusFilter === 'all' || statusFilter === 'unbound';
+    const boundEntries: CodexEntryView[] = [];
+    const seenEntries: CodexEntryView[] = [];
+    const undiscoveredEntries: CodexEntryView[] = [];
+    const skippedEntries: CodexEntryView[] = [];
 
     for (const entry of filtered) {
-      const isSelected = selectedEntry !== null && entry.speciesId === selectedEntry.speciesId;
       const boundCount = safeInt(entry.boundCount, 0);
       const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
-      const cardClasses = [
-        'nc-codex-card',
-        isSelected ? 'nc-codex-card--selected' : '',
-        boundCount > 0 ? 'nc-codex-card--bound' : '',
-        isSkipped ? 'nc-codex-card--skipped' : '',
-        entry.discovered ? '' : 'nc-codex-card--undiscovered',
-      ]
-        .filter(Boolean)
-        .join(' ');
-
-      const card = createEl('button', cardClasses);
-      card.type = 'button';
-      card.dataset.speciesId = entry.speciesId;
-      card.setAttribute('aria-pressed', String(isSelected));
-      if (isSelected) {
-        card.setAttribute('aria-current', 'true');
-      }
-
-      const displayName = entry.discovered ? entry.name : '未知之兽';
-      const ariaParts = [
-        displayName,
-        CLAN_LABELS[entry.clan].name,
-        CLAN_TACTICAL_ROLES[entry.clan].short,
-        `${ELEMENT_LABELS[entry.element]}行`,
-        entry.habitatLabel?.trim() ?? '',
-        boundCount > 0
-          ? `已结契 ${boundCount} 次`
-          : isSkipped
-            ? '已标记暂略'
-            : entry.discovered
-              ? '曾遭遇未结契'
-              : '尚未遭遇',
-      ].filter((part) => part.length > 0);
-      card.setAttribute('aria-label', ariaParts.join('，'));
-
-      // Rarity seal
-      const rLabel = rarityLabel(entry.rarity);
-      if (rLabel) {
-        card.appendChild(
-          createEl(
-            'span',
-            `nc-codex-card-rarity nc-codex-card-rarity--${entry.rarity}`,
-            rLabel,
-          ),
-        );
-      }
-
-      // Clear status badge: ✓ 已契 / ⊘ 暂略 / 曾遇 / 未遇
-      const boundPill = createEl(
-        'span',
-        boundCount > 0
-          ? 'nc-codex-card-bound nc-codex-card-bound--ok nc-num'
-          : isSkipped
-            ? 'nc-codex-card-bound nc-codex-card-bound--skipped'
-            : entry.discovered
-              ? 'nc-codex-card-bound nc-codex-card-bound--seen nc-num'
-              : 'nc-codex-card-bound nc-codex-card-bound--none nc-num',
-        boundCount > 0 ? '✓ 已契' : isSkipped ? '⊘ 暂略' : entry.discovered ? '曾遇' : '未遇',
-      );
-      card.appendChild(boundPill);
-
-      // 64x64 procedural Canvas creature preview
-      const stage = createEl('div', 'nc-codex-card-stage');
-      const creatureCanvas = createEl('canvas', 'nc-canvas-icon');
-      drawEntryCreature(creatureCanvas, entry, SPRITE_SIZES.card);
-      stage.appendChild(creatureCanvas);
-      card.appendChild(stage);
-
-      // Name
-      card.appendChild(createEl('span', 'nc-codex-card-name', displayName));
-
-      // 16px Clan & Element emblems
-      const metaRow = createEl('div', 'nc-codex-card-meta');
-
-      const clanTag = createEl('span', 'nc-emblem-tag');
-      const clanCanvas = createEl('canvas', 'nc-canvas-icon');
-      const clanCtx = prepareCanvas(clanCanvas, SPRITE_SIZES.emblemSmall);
-      if (clanCtx) {
-        drawClanEmblem(
-          clanCtx,
-          entry.clan,
-          SPRITE_SIZES.emblemSmall / 2,
-          SPRITE_SIZES.emblemSmall / 2,
-          SPRITE_SIZES.emblemSmall,
-          { monochrome: !entry.discovered },
-        );
-      }
-      clanTag.appendChild(clanCanvas);
-      clanTag.appendChild(createEl('span', undefined, CLAN_LABELS[entry.clan].short));
-
-      const elTag = createEl('span', 'nc-emblem-tag');
-      const elCanvas = createEl('canvas', 'nc-canvas-icon');
-      const elCtx = prepareCanvas(elCanvas, SPRITE_SIZES.emblemSmall);
-      if (elCtx) {
-        drawElementEmblem(
-          elCtx,
-          entry.element,
-          SPRITE_SIZES.emblemSmall / 2,
-          SPRITE_SIZES.emblemSmall / 2,
-          SPRITE_SIZES.emblemSmall,
-          { monochrome: !entry.discovered },
-        );
-      }
-      elTag.appendChild(elCanvas);
-      elTag.appendChild(createEl('span', undefined, ELEMENT_LABELS[entry.element]));
-
-      metaRow.appendChild(clanTag);
-      metaRow.appendChild(elTag);
-      card.appendChild(metaRow);
-
-      // Tactical role + floor habitat row so cards are immediately actionable, never identical grey tiles
-      const footerRow = createEl('div', 'nc-codex-card-foot');
-      footerRow.appendChild(
-        createEl(
-          'span',
-          'nc-codex-card-role',
-          entry.bondHint ? `✦ ${CLAN_TACTICAL_ROLES[entry.clan].short}` : CLAN_TACTICAL_ROLES[entry.clan].short,
-        ),
-      );
-      if (entry.habitatLabel) {
-        footerRow.appendChild(createEl('span', 'nc-codex-card-floor nc-num', entry.habitatLabel));
-      }
-      card.appendChild(footerRow);
-
-      gridContainer.appendChild(card);
-
-      if (activeCardSpeciesId !== null && entry.speciesId === activeCardSpeciesId) {
-        cardToRefocus = card;
+      if (boundCount > 0) {
+        boundEntries.push(entry);
+      } else if (isSkipped) {
+        skippedEntries.push(entry);
+      } else if (entry.discovered) {
+        seenEntries.push(entry);
+      } else {
+        undiscoveredEntries.push(entry);
       }
     }
 
-    if (cardToRefocus) {
-      cardToRefocus.focus();
+    const canCollapseUndiscovered =
+      useSectionedLayout &&
+      undiscoveredEntries.length > 0 &&
+      boundEntries.length + seenEntries.length + skippedEntries.length > 0;
+    const hideUndiscoveredCards = canCollapseUndiscovered && undiscoveredCollapsed;
+
+    const orderedEntries: readonly CodexEntryView[] = useSectionedLayout
+      ? [...boundEntries, ...seenEntries, ...undiscoveredEntries, ...skippedEntries]
+      : filtered;
+    const visibleEntries: readonly CodexEntryView[] = hideUndiscoveredCards
+      ? [...boundEntries, ...seenEntries, ...skippedEntries]
+      : orderedEntries;
+
+    // Keep current selection if still visible; otherwise default to first visible card in display order
+    const selectedEntry =
+      visibleEntries.find((e) => e.speciesId === selectedSpeciesId) ??
+      visibleEntries[0] ??
+      orderedEntries[0] ??
+      null;
+    selectedSpeciesId = selectedEntry ? selectedEntry.speciesId : null;
+
+    const appendCard = (targetGrid: HTMLElement, entry: CodexEntryView): void => {
+      const card = buildCodexCard(entry, selectedEntry);
+      targetGrid.appendChild(card);
+      renderedCardButtons.push(card);
+    };
+
+    if (useSectionedLayout) {
+      gridContainer.className = 'nc-codex-sections';
+
+      const sections: readonly {
+        readonly tier: 'bound' | 'seen' | 'undiscovered' | 'skipped';
+        readonly title: string;
+        readonly subtitle: string;
+        readonly entries: readonly CodexEntryView[];
+      }[] = [
+        {
+          tier: 'bound',
+          title: '✦ 已结契入谱',
+          subtitle: '永久共鸣生效，开局即享加成',
+          entries: boundEntries,
+        },
+        {
+          tier: 'seen',
+          title: '◎ 曾遭遇 · 尚待结契',
+          subtitle: '已交锋录影，战中按 [P] 即可结契',
+          entries: seenEntries,
+        },
+        {
+          tier: 'undiscovered',
+          title: '◇ 尚未遭遇 · 夜雾未知',
+          subtitle: '依出没层级探查，首次交锋后解锁档案',
+          entries: undiscoveredEntries,
+        },
+        {
+          tier: 'skipped',
+          title: '⊘ 已标暂略',
+          subtitle: '已避开自动追寻推荐，可随时恢复',
+          entries: skippedEntries,
+        },
+      ];
+
+      for (const sec of sections) {
+        if (sec.entries.length === 0) {
+          continue;
+        }
+        const sectionEl = createEl('section', `nc-codex-section nc-codex-section--${sec.tier}`);
+        sectionEl.dataset.codexTier = sec.tier;
+        sectionEl.setAttribute('aria-label', `${sec.title}（${sec.entries.length} 种）`);
+
+        const headEl = createEl('div', 'nc-codex-section-head');
+        const titleRowEl = createEl('div', 'nc-codex-section-title-row');
+        titleRowEl.appendChild(createEl('h3', 'nc-codex-section-title', sec.title));
+        titleRowEl.appendChild(
+          createEl('span', 'nc-codex-section-count nc-num', `${sec.entries.length} 种`),
+        );
+        titleRowEl.appendChild(createEl('span', 'nc-codex-section-sub', sec.subtitle));
+        headEl.appendChild(titleRowEl);
+
+        if (sec.tier === 'undiscovered' && canCollapseUndiscovered) {
+          const toggleBtn = createEl(
+            'button',
+            'nc-btn nc-codex-section-toggle',
+            hideUndiscoveredCards ? `展开未遇 (${sec.entries.length})` : '折叠未遇',
+          );
+          toggleBtn.type = 'button';
+          toggleBtn.dataset.toggleUndiscovered = '1';
+          toggleBtn.setAttribute('aria-expanded', String(!hideUndiscoveredCards));
+          headEl.appendChild(toggleBtn);
+        }
+
+        sectionEl.appendChild(headEl);
+
+        if (sec.tier === 'undiscovered' && hideUndiscoveredCards) {
+          sectionEl.appendChild(
+            createEl(
+              'p',
+              'nc-codex-section-collapsed-note',
+              `已折叠 ${sec.entries.length} 种尚未遭遇的夜雾兽影；按层数筛选或点击「展开未遇」可随时查阅出没层级。`,
+            ),
+          );
+        } else {
+          const secGrid = createEl('div', 'nc-codex-grid');
+          for (const entry of sec.entries) {
+            appendCard(secGrid, entry);
+          }
+          sectionEl.appendChild(secGrid);
+        }
+
+        gridContainer.appendChild(sectionEl);
+      }
+    } else {
+      gridContainer.className = 'nc-codex-grid';
+      for (const entry of orderedEntries) {
+        appendCard(gridContainer, entry);
+      }
+    }
+
+    if (activeCardSpeciesId !== null) {
+      const cardToRefocus = renderedCardButtons.find(
+        (card) => card.dataset.speciesId === activeCardSpeciesId,
+      );
+      cardToRefocus?.focus();
     }
 
     renderDetailPanel(selectedEntry);
@@ -1017,6 +1190,16 @@ export function mountCodexModal(
     if (!(event.target instanceof Element)) {
       return;
     }
+    const toggleBtn = event.target.closest('button[data-toggle-undiscovered]');
+    if (toggleBtn instanceof HTMLButtonElement) {
+      undiscoveredCollapsed = !undiscoveredCollapsed;
+      renderCodexView();
+      const replacementToggle = gridContainer.querySelector?.('button[data-toggle-undiscovered]');
+      if (replacementToggle instanceof HTMLButtonElement) {
+        replacementToggle.focus();
+      }
+      return;
+    }
     const card = event.target.closest('button[data-species-id]');
     if (!(card instanceof HTMLButtonElement)) {
       return;
@@ -1047,15 +1230,13 @@ export function mountCodexModal(
     floorFilter = 'all';
     clanFilter = 'all';
     elementFilter = 'all';
+    undiscoveredCollapsed = false;
     if (statusFilter === 'bound' || statusFilter === 'skipped') {
       statusFilter = 'all';
     }
     selectedSpeciesId = targetId;
     renderCodexView();
-    const targetCard = Array.from(gridContainer.children).find(
-      (child): child is HTMLButtonElement =>
-        child instanceof HTMLButtonElement && child.dataset.speciesId === targetId,
-    );
+    const targetCard = renderedCardButtons.find((card) => card.dataset.speciesId === targetId);
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
