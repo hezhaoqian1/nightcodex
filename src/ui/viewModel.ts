@@ -32,6 +32,15 @@ export interface AffixView {
   readonly polarity: 'positive' | 'tradeoff' | 'cursed';
 }
 
+export type SkillMatchupTone = 'advantage' | 'disadvantage' | 'neutral';
+
+export interface SkillImpactPreviewView {
+  readonly targetSummary: string;
+  readonly matchupTag: string | null;
+  readonly matchupTone: SkillMatchupTone;
+  readonly effectSummary: string;
+}
+
 export interface SkillSlotView {
   readonly id: string;
   readonly name: string;
@@ -43,6 +52,7 @@ export interface SkillSlotView {
   readonly blockedReason?: string | null;
   readonly description?: string | null;
   readonly rowTarget?: RowPosition;
+  readonly impactPreview?: SkillImpactPreviewView;
 }
 
 export type StatusTone = 'corrode' | 'seal' | 'echo' | 'ember' | 'debuff';
@@ -127,6 +137,11 @@ export interface BindingTelemetryView {
   readonly targetInstanceId: string;
   readonly targetSpeciesId: string;
   readonly targetName: string;
+  readonly targetElement?: ElementId;
+  readonly targetRow?: RowPosition;
+  readonly targetShield?: number;
+  readonly targetHp?: number;
+  readonly targetMaxHp?: number;
   /** Explicit integer percentage [0..100] projected from sim `chanceBp`, never recomputed by UI. */
   readonly chancePct: number;
   readonly breakdown: BindingFactorBreakdown;
