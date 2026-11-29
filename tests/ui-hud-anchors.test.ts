@@ -364,8 +364,8 @@ describe('Battle fixed anchors & stage slot geometry invariants', () => {
     expect(backFoe0.x - backSpriteHalf).toBeGreaterThan(foeFrontRight + 24);
     // At 1024x640 (scale 0.8, 32px top letterbox), minimap bottom ~250px -> stage y = (250-32)/0.8 = 272.5
     expect(backFoe0.y - backSpriteHalf).toBeGreaterThan(274);
-    // Back foe mini-plate bottom (y + 42 + 8 + 42 = y + 92) stays well above bottom dock (y = 596)
-    expect(backFoe0.y + backSpriteHalf + 50).toBeLessThan(VIEWPORT.height - HUD_BANDS.bottomDockHeight - 60);
+    // Back foe mini-plate bottom with optional status row (y + 42 + 8 + 60 = y + 110) stays well above bottom dock (y = 596)
+    expect(backFoe0.y + backSpriteHalf + 68).toBeLessThan(VIEWPORT.height - HUD_BANDS.bottomDockHeight - 60);
 
     // 5. Ally slots have zero pairwise sprite overlap and stay within stage safe bounds
     for (const backAlly of allyBackSlots) {
@@ -492,8 +492,8 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
     const visibleActions = actionBtns.filter((b) => !b.hidden);
     expect(visibleActions.map((b) => b.textContent)).toEqual([
       '[J] 基础击',
-      '[K] 秘法 · 充2 ✕',
-      '[L] 燃焰 · 血-10%',
+      '[K] 秘法·充2 ✕',
+      '[L] 燃焰·血-10%',
       '[Tab] ◎苔蚀兽·后',
       '[P] 结契 62%',
       '[F] 撤退',

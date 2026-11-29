@@ -658,9 +658,9 @@ export class ExploreScene extends Phaser.Scene {
         Math.abs(pointer.y - entry.pos.y) <= halfHit;
       const inBackMiniPlate =
         !entry.isFront &&
-        Math.abs(pointer.x - entry.pos.x) <= 90 &&
+        Math.abs(pointer.x - entry.pos.x) <= 92 &&
         pointer.y >= entry.pos.y + entry.size * 0.5 &&
-        pointer.y <= entry.pos.y + entry.size * 0.5 + 54;
+        pointer.y <= entry.pos.y + entry.size * 0.5 + 72;
       if (inSprite || inBackMiniPlate) {
         this.selectBattleTarget(entry.slotIndex);
         return;
@@ -2471,11 +2471,18 @@ export class ExploreScene extends Phaser.Scene {
     const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
     const headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${rowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
     const intentVisual = intent !== null ? this.resolveIntentVisual(intent, false) : null;
+    const validStatuses = (foe.statuses ?? [])
+      .filter(
+        (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
+      )
+      .slice(0, 2);
 
     const headerW = ctx.measureText(headerText).width;
     const intentW = intentVisual !== null ? ctx.measureText(intentVisual.miniText).width : 0;
     const pillW = clamp(Math.ceil(Math.max(headerW, intentW)) + 18, 148, 178);
-    const pillH = intentVisual !== null ? 42 : 24;
+    const hasIntent = intentVisual !== null;
+    const hasStatuses = validStatuses.length > 0;
+    const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
     const pillX = clamp(
       Math.round(pos.x - pillW * 0.5),
       BATTLE_STAGE_SLOTS.foeFront.x + 80,
@@ -2507,23 +2514,74 @@ export class ExploreScene extends Phaser.Scene {
       pillW - 14,
     );
 
+    let nextRowY = pillY + 21.5;
     if (intentVisual !== null) {
       ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.65);
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(pillX + 8, pillY + 21.5);
-      ctx.lineTo(pillX + pillW - 6, pillY + 21.5);
+      ctx.moveTo(pillX + 8, nextRowY);
+      ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
       drawHaloText(
         ctx,
         intentVisual.miniText,
         pillX + pillW * 0.5 + 1,
-        pillY + 32,
+        nextRowY + 10.5,
         intentVisual.textColor,
         2,
         pillW - 14,
       );
+      nextRowY += 19;
+    }
+
+    if (hasStatuses) {
+      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.45);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pillX + 8, nextRowY);
+      ctx.lineTo(pillX + pillW - 6, nextRowY);
+      ctx.stroke();
+
+      const statusTokens = validStatuses.map((st) => ({
+        text: `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
+        color:
+          st.tone === 'corrode'
+            ? PALETTE.clanCorrode
+            : st.tone === 'seal'
+              ? PALETTE.amberBright
+              : st.tone === 'echo'
+                ? PALETTE.clanEcho
+                : st.tone === 'ember'
+                  ? PALETTE.clanEmber
+                  : PALETTE.dangerCoral,
+      }));
+      const gap = 8;
+      const widths = statusTokens.map((t) => Math.ceil(ctx.measureText(t.text).width));
+      const totalW = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, statusTokens.length - 1);
+      let cursorX = Math.max(pillX + 10, Math.round(pillX + (pillW - totalW) * 0.5));
+      ctx.textAlign = 'left';
+      for (let i = 0; i < statusTokens.length; i += 1) {
+        const tok = statusTokens[i];
+        if (!tok) {
+          continue;
+        }
+        const w = widths[i] ?? 0;
+        const maxRemainingW = pillX + pillW - 6 - cursorX;
+        if (i > 0 && w > maxRemainingW) {
+          break;
+        }
+        drawHaloText(
+          ctx,
+          tok.text,
+          cursorX,
+          nextRowY + 9.5,
+          tok.color,
+          2,
+          Math.max(20, maxRemainingW),
+        );
+        cursorX += Math.min(w, maxRemainingW) + gap;
+      }
     }
     ctx.restore();
   }

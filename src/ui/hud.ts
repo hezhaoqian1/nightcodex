@@ -1206,7 +1206,7 @@ export function mountHud(
         const nameLabel = sk?.name ?? fallback?.name ?? '秘技';
         const costSuffix =
           sk?.costTag !== undefined && sk.costTag !== null && sk.costTag.length > 0
-            ? ` · ${sk.costTag}`
+            ? `·${sk.costTag}`
             : '';
         const blocked = sk?.castable === false;
         btn.textContent = `[${keyLabel}] ${nameLabel}${costSuffix}${blocked ? ' ✕' : ''}`;

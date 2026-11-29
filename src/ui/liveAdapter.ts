@@ -171,6 +171,7 @@ function formatHabitat(habitat: SpeciesHabitatInfo | undefined): {
 function resolveSkillDisplayName(skillId: string, index: ContentIndex): string {
   if (skillId === 'basic_strike') return '基础击';
   if (skillId === 'probe_weakness') return '压制破绽';
+  if (skillId === 'echo_discharge') return '余响回击';
   return index.skillsById.get(skillId)?.name ?? skillId;
 }
 
@@ -293,6 +294,7 @@ const STATUS_DISPLAY: Readonly<
   corrode: { shortLabel: '蚀', tone: 'corrode' },
   seal: { shortLabel: '印', tone: 'seal' },
   echo: { shortLabel: '鸣', tone: 'echo' },
+  pending_echo: { shortLabel: '余响', tone: 'echo' },
   ember: { shortLabel: '烬', tone: 'ember' },
   weakness: { shortLabel: '虚弱', tone: 'debuff' },
   vulnerable: { shortLabel: '易伤', tone: 'debuff' },
@@ -391,8 +393,27 @@ function projectUnitSkills(
       } else if (cost.type === 'cooldown') {
         costTag = cooldownRemaining > 0 ? `冷${cooldownRemaining}` : `冷${costAmount}`;
       } else if (cost.type === 'stacks') {
-        const stLabel = cost.statusId ? resolveStatusDisplay(cost.statusId).shortLabel : '层';
+        const stId = cost.statusId?.trim() ?? '';
+        const stLabel = stId.length > 0 ? resolveStatusDisplay(stId).shortLabel : '层';
         costTag = `${stLabel}×${costAmount}`;
+        if (castable && cost.from === 'self' && stId.length > 0) {
+          const ownedStacks =
+            stId === 'weakness'
+              ? Number.isFinite(unit.weakness)
+                ? Math.max(0, Math.floor(unit.weakness))
+                : 0
+              : unit.statuses.reduce(
+                  (sum, st) =>
+                    st.id === stId && Number.isFinite(st.stacks) && st.stacks > 0
+                      ? sum + Math.floor(st.stacks)
+                      : sum,
+                  0,
+                );
+          if (ownedStacks < costAmount) {
+            castable = false;
+            blockedReason = `需自身「${stLabel}」×${costAmount}`;
+          }
+        }
       }
     }
     if (costTag === null && cooldownRemaining > 0) {
@@ -411,6 +432,24 @@ function projectUnitSkills(
     });
   }
   return slots;
+}
+
+function resolveEffectiveSpd(unit: CreatureInstance): number {
+  if (!Number.isFinite(unit.spd)) {
+    return 0;
+  }
+  const baseSpd = Math.max(0, Math.floor(unit.spd));
+  if (baseSpd <= 0) {
+    return 0;
+  }
+  let sealStacks = 0;
+  for (const st of unit.statuses) {
+    if (st.id === 'seal' && Number.isFinite(st.stacks) && st.stacks > 0) {
+      sealStacks += Math.floor(st.stacks);
+    }
+  }
+  const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
+  return Math.max(1, baseSpd - slow);
 }
 
 function projectUnit(
@@ -441,7 +480,7 @@ function projectUnit(
     hostility: unit.hostility,
     charge: unit.charge,
     maxCharge: Number.isFinite(unit.maxCharge) ? unit.maxCharge : null,
-    spd: Number.isFinite(unit.spd) ? Math.max(0, Math.floor(unit.spd)) : 0,
+    spd: resolveEffectiveSpd(unit),
     ...(statuses.length > 0 ? { statuses } : {}),
     affixes: unit.affixes.map((id) => projectAffix(id, index)),
     ...(skills.length > 0 ? { skills } : {}),
@@ -886,6 +925,8 @@ function formatWhisperForEvent(
       switch (ev.reason) {
         case 'insufficient_charge':
           return `${prefix}充能不足，无法施放该技`;
+        case 'insufficient_stacks':
+          return `${prefix}所需状态层数不足，无法施放该技`;
         case 'insufficient_hp':
           return `${prefix}气血不足，无法燃血施放`;
         case 'skill_on_cooldown':
@@ -944,29 +985,29 @@ function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyInte
     ? Math.max(0, Math.round(intent.estimatedDamage))
     : 0;
 
-  if (def?.effect === 'heal') {
-    return {
-      actorUid: intent.actorUid,
-      targetRow: intent.targetRow,
-      estimatedDamage: 0,
-      kind: 'heal',
-      skillName,
-      label: `回复 · ${skillName}（本回合无直伤）`,
-      shortLabel: `+ 回复 · ${skillName}`,
-    };
-  }
-  if (def?.effect === 'shield' || (intent.targetSide === 'enemy' && estDmg === 0)) {
-    return {
-      actorUid: intent.actorUid,
-      targetRow: intent.targetRow,
-      estimatedDamage: 0,
-      kind: 'shield',
-      skillName,
-      label: `叠盾 · ${skillName}（本回合无直伤）`,
-      shortLabel: `■ 叠盾 · ${skillName}`,
-    };
-  }
-  if (def?.effect === 'apply_weakness' || estDmg === 0) {
+  if (estDmg === 0) {
+    if (def?.effect === 'heal') {
+      return {
+        actorUid: intent.actorUid,
+        targetRow: intent.targetRow,
+        estimatedDamage: 0,
+        kind: 'heal',
+        skillName,
+        label: `回复 · ${skillName}（本回合无直伤）`,
+        shortLabel: `+ 回复 · ${skillName}`,
+      };
+    }
+    if (def?.effect === 'shield' || intent.targetSide === 'enemy') {
+      return {
+        actorUid: intent.actorUid,
+        targetRow: intent.targetRow,
+        estimatedDamage: 0,
+        kind: 'shield',
+        skillName,
+        label: `叠盾 · ${skillName}（本回合无直伤）`,
+        shortLabel: `■ 叠盾 · ${skillName}`,
+      };
+    }
     return {
       actorUid: intent.actorUid,
       targetRow: intent.targetRow,
@@ -986,6 +1027,17 @@ function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyInte
       skillName,
       label: `群攻 · 预计 ${estDmg} 伤 (后排60%)`,
       shortLabel: `▲ 群攻 ${estDmg}伤`,
+    };
+  }
+  if (intent.targetRow === 'back') {
+    return {
+      actorUid: intent.actorUid,
+      targetRow: intent.targetRow,
+      estimatedDamage: estDmg,
+      kind: 'attack',
+      skillName,
+      label: `切后排 · 预计 ${estDmg} 伤`,
+      shortLabel: `▶ 切后 ${estDmg}伤`,
     };
   }
   const strikeTag = def?.effect === 'strip_shield' ? '破盾' : '前锋';
@@ -1160,10 +1212,15 @@ function projectSettlement(
     };
   });
 
+  const rawDeathCause = state.stats.deathCause?.trim() ?? '';
   const deathCauseName =
-    state.stats.deathCause !== null && state.stats.deathCause.trim().length > 0
-      ? resolveNameWithIndex(state.stats.deathCause, index)
-      : null;
+    rawDeathCause.length === 0
+      ? null
+      : rawDeathCause === 'corrode'
+        ? '侵蚀余毒'
+        : rawDeathCause === 'passive_counter'
+          ? '被动反震'
+          : resolveNameWithIndex(rawDeathCause, index);
 
   return {
     outcome: state.phase === 'victory' ? 'victory' : 'defeat',
