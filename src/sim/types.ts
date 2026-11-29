@@ -284,6 +284,7 @@ export interface CreatureInstance {
   readonly skillIds: readonly string[];
   readonly affixes: readonly string[];
   readonly statuses: readonly StatusEffectState[];
+  readonly powerScaleBp?: number;
 }
 
 export interface PartyState {

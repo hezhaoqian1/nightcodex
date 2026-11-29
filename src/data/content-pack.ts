@@ -5,10 +5,12 @@ import type {
   ContentPack,
   DungeonRelicMod,
   EncounterTier,
+  FloorEncounterEnemySlot,
   FloorEncounterEntry,
   PactConditionDef,
   RelicCategory as SimRelicCategory,
   RelicDef as SimRelicDef,
+  SimSkillEffect,
   SkillCost as SimSkillCost,
   SkillDef as SimSkillDef,
   SkillEffectKind,
@@ -28,6 +30,7 @@ import type {
   RelicModifier,
   SkillCost as DataSkillCost,
   SkillDef as DataSkillDef,
+  SkillEffect as DataSkillEffect,
   SkillTarget as DataSkillTarget,
   SpeciesDef as DataSpeciesDef,
   SpeciesRole,
@@ -186,12 +189,92 @@ function mapSkillCost(cost: DataSkillCost): SimSkillCost {
         type: 'stacks',
         amount: Math.max(0, toInt(cost.value)),
         statusId: cost.statusId,
+        from: cost.from,
       };
     default: {
       const _exhaustive: never = cost;
       return _exhaustive;
     }
   }
+}
+
+function mapSkillEffects(effects: readonly DataSkillEffect[]): readonly SimSkillEffect[] {
+  const mapped: SimSkillEffect[] = [];
+  for (const eff of effects) {
+    switch (eff.kind) {
+      case 'damage':
+        mapped.push({
+          kind: 'damage',
+          power: Math.max(1, toInt(eff.power ?? 0)),
+          ...(eff.hits !== undefined && eff.hits > 1 ? { hits: toInt(eff.hits) } : {}),
+          ...(eff.pierceShield === true ? { pierceShield: true } : {}),
+          ...(eff.echoRatio !== undefined && eff.echoRatio > 0
+            ? { echoRatioBp: toBp(eff.echoRatio) }
+            : {}),
+        });
+        break;
+      case 'shield':
+        mapped.push({
+          kind: 'shield',
+          power: Math.max(0, toInt(eff.power ?? 0)),
+        });
+        break;
+      case 'heal':
+        mapped.push({
+          kind: 'heal',
+          power: Math.max(0, toInt(eff.power ?? 0)),
+        });
+        break;
+      case 'apply_status':
+        if (eff.status !== undefined) {
+          mapped.push({
+            kind: 'apply_status',
+            statusId: eff.status.statusId,
+            stacks: Math.max(0, toInt(eff.status.stacks)),
+            target: eff.status.target,
+          });
+        }
+        break;
+      case 'detonate_status':
+        if (eff.detonate !== undefined) {
+          mapped.push({
+            kind: 'detonate_status',
+            statusId: eff.detonate.statusId,
+            from: eff.detonate.from,
+            consumeAll: eff.detonate.consumeAll,
+            powerPerStack: Math.max(1, toInt(eff.detonate.powerPerStack)),
+            ...(eff.detonate.bonusEffect !== undefined
+              ? { bonusEffect: eff.detonate.bonusEffect }
+              : {}),
+          });
+        }
+        break;
+      case 'gain_charge':
+        mapped.push({
+          kind: 'gain_charge',
+          amount: Math.max(1, toInt(eff.chargeGain ?? 1)),
+        });
+        break;
+      case 'strip_shield':
+        mapped.push({
+          kind: 'strip_shield',
+          ...(eff.power !== undefined ? { power: Math.max(0, toInt(eff.power)) } : {}),
+        });
+        break;
+      case 'calm_hostility':
+        mapped.push({
+          kind: 'calm_hostility',
+          delta: toInt(eff.hostilityDelta ?? 0),
+        });
+        break;
+      default: {
+        const _exhaustive: never = eff.kind;
+        void _exhaustive;
+        break;
+      }
+    }
+  }
+  return mapped;
 }
 
 function mapSkill(skill: DataSkillDef): SimSkillDef {
@@ -316,6 +399,20 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
     power = 0;
   }
 
+  const rowTarget: 'front' | 'back' | undefined =
+    skill.target === 'enemy_front'
+      ? 'front'
+      : skill.target === 'enemy_back'
+        ? 'back'
+        : undefined;
+  const flatAttackPower =
+    effect === 'strip_shield'
+      ? Math.max(1, toInt(Math.max(stripShieldPower, damagePower + detonateDamagePower)))
+      : effect === 'damage'
+        ? Math.max(1, toInt(damagePower + detonateDamagePower))
+        : undefined;
+  const mappedEffects = mapSkillEffects(skill.effects);
+
   return {
     id: skill.id,
     name: skill.name,
@@ -324,13 +421,19 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
     ...(skill.clan !== 'universal' ? { clan: skill.clan } : {}),
     trigger: skill.trigger,
     target: mapSkillTarget(skill.target),
+    ...(rowTarget !== undefined ? { rowTarget } : {}),
     effect,
     power,
+    ...(flatAttackPower !== undefined ? { basePower: flatAttackPower } : {}),
+    ...(skill.chargeGain !== undefined && skill.chargeGain > 0
+      ? { chargeGain: toInt(skill.chargeGain) }
+      : {}),
     cost: mapSkillCost(skill.cost),
     ...(weaknessStacks > 0 ? { weaknessStacks } : {}),
     ...(primaryStatusId !== undefined && primaryStatusStacks > 0
       ? { statusId: primaryStatusId, statusStacks: primaryStatusStacks }
       : {}),
+    ...(mappedEffects.length > 0 ? { effects: mappedEffects } : {}),
   };
 }
 
@@ -652,7 +755,30 @@ interface MutableEncounterEntry {
   readonly speciesId: string;
   readonly tier: EncounterTier;
   partnerSpeciesId?: string;
+  encounterId?: string;
+  enemySlots?: readonly FloorEncounterEnemySlot[];
   weight: number;
+}
+
+function mapEncounterEnemySlots(
+  enemies: readonly DataEncounterDef['enemies'][number][],
+): readonly FloorEncounterEnemySlot[] {
+  const slots: FloorEncounterEnemySlot[] = [];
+  for (const slot of enemies) {
+    const speciesId = slot.speciesId.trim();
+    if (speciesId.length === 0) {
+      continue;
+    }
+    slots.push({
+      speciesId,
+      row: slot.row,
+      levelScaleBp: Math.max(1, toBp(slot.levelScale)),
+      ...(slot.extraShield !== undefined && slot.extraShield > 0
+        ? { extraShield: toInt(slot.extraShield) }
+        : {}),
+    });
+  }
+  return slots;
 }
 
 function selectEncounterSlotsForTier(
@@ -694,6 +820,8 @@ function mapEncounters(
     const floorMax = Math.max(floorMin, toInt(enc.floorMax));
     const tier = mapEncounterTier(enc.kind);
     const weight = Math.max(1, toInt(enc.weight));
+    const authoredSlots = mapEncounterEnemySlots(enc.enemies);
+    const encounterId = enc.id.trim();
 
     for (const slot of selectEncounterSlotsForTier(enc, rarityById)) {
       const speciesId = slot.speciesId.trim();
@@ -710,6 +838,12 @@ function mapEncounters(
         if (existing.partnerSpeciesId === undefined && companion !== undefined) {
           existing.partnerSpeciesId = companion;
         }
+        if (existing.encounterId === undefined && encounterId.length > 0) {
+          existing.encounterId = encounterId;
+        }
+        if (existing.enemySlots === undefined && authoredSlots.length > 0) {
+          existing.enemySlots = authoredSlots;
+        }
       } else {
         deduped.set(key, {
           floorMin,
@@ -717,6 +851,8 @@ function mapEncounters(
           speciesId,
           tier,
           ...(companion !== undefined ? { partnerSpeciesId: companion } : {}),
+          ...(encounterId.length > 0 ? { encounterId } : {}),
+          ...(authoredSlots.length > 0 ? { enemySlots: authoredSlots } : {}),
           weight,
         });
       }
@@ -733,6 +869,10 @@ function mapEncounters(
       tier: entry.tier,
       ...(entry.partnerSpeciesId !== undefined
         ? { partnerSpeciesId: entry.partnerSpeciesId }
+        : {}),
+      ...(entry.encounterId !== undefined ? { encounterId: entry.encounterId } : {}),
+      ...(entry.enemySlots !== undefined && entry.enemySlots.length > 0
+        ? { enemySlots: entry.enemySlots }
         : {}),
     });
   }

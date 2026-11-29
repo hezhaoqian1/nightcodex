@@ -135,6 +135,20 @@ function clampInt(value: number, min: number, max: number): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+function scaleSupportAmount(caster: CreatureInstance, power: number): number {
+  const safePower = clampInt(power, 1, MAX_SAFE_EFFECT_VALUE);
+  const scaleBp =
+    caster.powerScaleBp !== undefined &&
+    Number.isFinite(caster.powerScaleBp) &&
+    caster.powerScaleBp > 0
+      ? clampInt(caster.powerScaleBp, 1, 100000)
+      : 10000;
+  if (scaleBp === 10000) {
+    return safePower;
+  }
+  return Math.max(1, clampInt(Math.floor((safePower * scaleBp + 5000) / 10000), 1, MAX_SAFE_EFFECT_VALUE));
+}
+
 function addSafeShield(currentShield: number, delta: number): number {
   const safeCurrent = clampInt(currentShield, 0, MAX_SAFE_EFFECT_VALUE);
   const safeDelta = clampInt(delta, 0, MAX_SAFE_EFFECT_VALUE);
@@ -271,6 +285,7 @@ export function executeStructuredSkillEffects(
       attackerAtk: caster.atk,
       skillPower: 100,
       basePower,
+      ...(caster.powerScaleBp !== undefined ? { powerScaleBp: caster.powerScaleBp } : {}),
       attackElement: params.skillElement,
       defenderDef: target.def,
       defenderElement: target.element,
@@ -316,6 +331,13 @@ export function executeStructuredSkillEffects(
 
     if (defenderSide === 'enemy' && calc.relation === 'advantage') {
       enemyAdvantageHits += 1;
+    }
+
+    if (defenderSide === 'enemy' && !dmg.fainted && updatedTarget.hp > 0) {
+      const bonusWeakness = (calc.relation === 'advantage' ? 1 : 0) + (dmg.shieldBroken ? 2 : 0);
+      if (bonusWeakness > 0) {
+        updatedTarget = applyStatusWithEvent(updatedTarget, STATUS_WEAKNESS, bonusWeakness, events);
+      }
     }
 
     if (dmg.hpDamage > 0 && updatedTarget.hp > 0) {
@@ -383,7 +405,7 @@ export function executeStructuredSkillEffects(
       }
 
       case 'shield': {
-        const amount = clampInt(eff.power, 1, MAX_SAFE_EFFECT_VALUE);
+        const amount = scaleSupportAmount(caster, eff.power);
         if (params.skillTarget === 'ally_all') {
           for (let i = 0; i < allies.length; i += 1) {
             const ally = allies[i];
@@ -398,7 +420,7 @@ export function executeStructuredSkillEffects(
       }
 
       case 'heal': {
-        const amount = clampInt(eff.power, 1, 1000000);
+        const amount = scaleSupportAmount(caster, eff.power);
         const recipientIndices =
           params.skillTarget === 'ally_all'
             ? allies.reduce<number[]>((acc, u, idx) => {
@@ -482,7 +504,8 @@ export function executeStructuredSkillEffects(
           if (bonus === 'shield') {
             const casterNow = getCaster();
             if (casterNow !== undefined && casterNow.hp > 0) {
-              updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, totalPower) });
+              const scaledShield = scaleSupportAmount(casterNow, totalPower);
+              updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
           } else {
             for (const oppIdx of params.targetIndices) {
@@ -522,7 +545,8 @@ export function executeStructuredSkillEffects(
           if (bonus === 'shield') {
             const casterNow = getCaster();
             if (casterNow !== undefined && casterNow.hp > 0) {
-              updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, totalPower) });
+              const scaledShield = scaleSupportAmount(casterNow, totalPower);
+              updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
           } else {
             applyHitToOpponent(oppIdx, totalPower, false);
@@ -576,7 +600,7 @@ export function executeStructuredSkillEffects(
             continue;
           }
           const stripAmt =
-            eff.power !== undefined ? clampInt(eff.power, 1, 1000000) : opp.shield;
+            eff.power !== undefined ? scaleSupportAmount(caster, eff.power) : opp.shield;
           const nextShield = Math.max(0, opp.shield - stripAmt);
           opponents[oppIdx] = { ...opp, shield: nextShield };
           if (nextShield === 0) {
