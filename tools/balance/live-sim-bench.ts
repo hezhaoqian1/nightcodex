@@ -488,7 +488,10 @@ function buildSkillCandidates(
       if (cdRemaining > 0) {
         continue;
       }
-      if (skillDef.cost.type === 'charge' && actor.charge < skillDef.cost.amount) {
+      if (
+        (skillDef.cost.type === 'charge' || skillDef.cost.type === 'stacks') &&
+        actor.charge < skillDef.cost.amount
+      ) {
         continue;
       }
       if (skillDef.cost.type === 'hp_pct' && skillDef.cost.amount > 0) {

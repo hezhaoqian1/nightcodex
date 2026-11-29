@@ -44,11 +44,11 @@ const FIXED_STEP_MS = 50;
 const DEFAULT_MAX_FLOORS = 6;
 const DEFAULT_TOTAL_SPECIES = 48;
 const FLEE_HOSTILITY_DELTA = 10;
-const SHRINE_HEAL_LIVING_BP = 3000;
-const SHRINE_REVIVE_BP = 3000;
+const SHRINE_HEAL_LIVING_BP = 1500;
+const SHRINE_REVIVE_BP = 2000;
 const SHRINE_HOSTILITY_RELIEF = 10;
-const DESCEND_HEAL_LIVING_BP = 2500;
-const DESCEND_REVIVE_BP = 3000;
+const DESCEND_HEAL_LIVING_BP = 2000;
+const DESCEND_REVIVE_BP = 2500;
 const FLOOR_GROWTH_MAX_HP = 3;
 const FLOOR_GROWTH_ATK = 1;
 const FLOOR_GROWTH_DEF = 1;
@@ -681,6 +681,86 @@ function mapEncounterMoves(moves: readonly EncounterStepEvent[]): SimEvent[] {
   return events;
 }
 
+function resolvePartnerSpeciesId(
+  encounter: EncounterNode,
+  floor: number,
+  cursor: RngCursor,
+  content?: ContentPack,
+): string | undefined {
+  if (content === undefined || content.encounters.length === 0) {
+    return undefined;
+  }
+
+  const activeEntries: FloorEncounterEntry[] = [];
+  const distinctSpecies = new Set<string>();
+  let explicitPartner: string | undefined;
+
+  for (const entry of content.encounters) {
+    if (floor < entry.floorMin || floor > entry.floorMax) {
+      continue;
+    }
+    const speciesId = entry.speciesId.trim();
+    if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
+      continue;
+    }
+    activeEntries.push(entry);
+    distinctSpecies.add(speciesId);
+
+    const candidatePartner = entry.partnerSpeciesId?.trim();
+    if (
+      explicitPartner === undefined &&
+      candidatePartner !== undefined &&
+      candidatePartner.length > 0 &&
+      speciesId === encounter.speciesId &&
+      entry.tier === encounter.tier
+    ) {
+      explicitPartner = candidatePartner;
+    }
+  }
+
+  if (explicitPartner !== undefined) {
+    return explicitPartner;
+  }
+
+  for (const entry of activeEntries) {
+    const candidatePartner = entry.partnerSpeciesId?.trim();
+    if (
+      candidatePartner !== undefined &&
+      candidatePartner.length > 0 &&
+      entry.speciesId.trim() === encounter.speciesId
+    ) {
+      return candidatePartner;
+    }
+  }
+
+  if (distinctSpecies.size < 2) {
+    return undefined;
+  }
+
+  const commonDifferent = activeEntries.filter(
+    (entry) => entry.tier === 'common' && entry.speciesId.trim() !== encounter.speciesId,
+  );
+  if (commonDifferent.length > 0) {
+    return pickWeightedSpeciesId(commonDifferent, cursor);
+  }
+
+  const nonBossDifferent = activeEntries.filter(
+    (entry) => entry.tier !== 'boss' && entry.speciesId.trim() !== encounter.speciesId,
+  );
+  if (nonBossDifferent.length > 0) {
+    return pickWeightedSpeciesId(nonBossDifferent, cursor);
+  }
+
+  const anyDifferent = activeEntries.filter(
+    (entry) => entry.speciesId.trim() !== encounter.speciesId,
+  );
+  if (anyDifferent.length > 0) {
+    return pickWeightedSpeciesId(anyDifferent, cursor);
+  }
+
+  return undefined;
+}
+
 function enterBattle(
   state: RunState,
   dungeon: DungeonFloor,
@@ -692,16 +772,49 @@ function enterBattle(
   priorEvents: readonly SimEvent[],
   content?: ContentPack,
 ): RunState {
-  const uidDraw = nextUint32(rngState);
+  const cursor = createRngCursor(rngState);
   const isBoss = encounter.tier === 'boss';
-  const enemy = createEnemyCreature(encounter, state.floor, uidDraw.value, content);
+  const leadUidSeed = cursor.nextUint32();
+  const partnerSpeciesId = resolvePartnerSpeciesId(encounter, state.floor, cursor, content);
+  const hasPartner = partnerSpeciesId !== undefined;
+  const leadEnemy = createEnemyCreature(
+    encounter,
+    state.floor,
+    leadUidSeed,
+    content,
+    hasPartner ? 'duo_front' : 'solo',
+  );
+  const enemies: CreatureInstance[] = [leadEnemy];
+
+  if (partnerSpeciesId !== undefined) {
+    const partnerEncounter: EncounterNode = {
+      ...encounter,
+      id: `${encounter.id}_back`,
+      speciesId: partnerSpeciesId,
+      tier: 'common',
+    };
+    const backEnemy = createEnemyCreature(
+      partnerEncounter,
+      state.floor,
+      cursor.nextUint32(),
+      content,
+      'duo_back',
+    );
+    enemies.push(backEnemy);
+  }
+
   const battle = createInitialBattleState(
     encounter,
-    enemy,
+    enemies,
     state.party,
     state.floorHostility,
     content,
   );
+
+  let nextCodex = state.codex;
+  for (const spawned of enemies) {
+    nextCodex = recordSpeciesSeen(nextCodex, spawned.speciesId);
+  }
 
   const events: SimEvent[] = [
     ...priorEvents,
@@ -730,10 +843,10 @@ function enterBattle(
   return {
     ...state,
     tick: nextTick,
-    rngState: uidDraw.state,
+    rngState: cursor.getState(),
     phase: 'battle',
     dungeon,
-    codex: recordSpeciesSeen(state.codex, encounter.speciesId),
+    codex: nextCodex,
     battle,
     stats: {
       ...state.stats,
@@ -1088,6 +1201,10 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (target === undefined || target.hp <= 0) {
         return withIgnored(state, nextTick, input, 'member_fainted');
       }
+      if (state.phase === 'battle' && state.battle !== null) {
+        return handleBattleSwitch(state, idx, nextTick, content);
+      }
+
       const fromIndex = state.party.activeIndex;
       const switchedParty: PartyState = {
         ...state.party,
@@ -1095,10 +1212,6 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         members: syncPartyRows(state.party.members, idx),
       };
       const switchEvent: SimEvent = { type: 'active_switched', fromIndex, toIndex: idx };
-
-      if (state.phase === 'battle' && state.battle !== null) {
-        return handleBattleSwitch(state, switchedParty, nextTick, switchEvent, content);
-      }
 
       return {
         ...state,
