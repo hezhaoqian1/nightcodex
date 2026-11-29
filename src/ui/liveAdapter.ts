@@ -403,7 +403,7 @@ export function computeEnemyBondProgress(
     }
     case 'clear_adds': {
       const livingCount = (battle.enemies ?? []).filter(
-        (e) => Number.isFinite(e.hp) && e.hp > 0,
+        (e) => e !== undefined && e !== null && Number.isFinite(e.hp) && e.hp > 0,
       ).length;
       const addsRemaining = Math.max(0, livingCount - 1);
       const met = livingCount <= 1;
@@ -808,14 +808,26 @@ const WUXING_ADVANTAGE_TARGET: Readonly<Record<Element, Element>> = {
   fire: 'metal',
 };
 
+function getWuXingAdvantageTarget(element: unknown): Element | undefined {
+  if (
+    typeof element === 'string' &&
+    Object.prototype.hasOwnProperty.call(WUXING_ADVANTAGE_TARGET, element)
+  ) {
+    return WUXING_ADVANTAGE_TARGET[element as Element];
+  }
+  return undefined;
+}
+
 function resolveWuXingRelationView(
   attackElement: Element,
   defenderElement: Element,
 ): WuXingRelation {
-  if (WUXING_ADVANTAGE_TARGET[attackElement] === defenderElement) {
+  const attackTarget = getWuXingAdvantageTarget(attackElement);
+  if (attackTarget !== undefined && attackTarget === defenderElement) {
     return 'advantage';
   }
-  if (WUXING_ADVANTAGE_TARGET[defenderElement] === attackElement) {
+  const defenderTarget = getWuXingAdvantageTarget(defenderElement);
+  if (defenderTarget !== undefined && defenderTarget === attackElement) {
     return 'disadvantage';
   }
   return 'neutral';
@@ -829,6 +841,26 @@ function wuxingMultiplierBpView(relation: WuXingRelation): number {
     return WUXING_DISADVANTAGE_BP;
   }
   return WUXING_NEUTRAL_BP;
+}
+
+function isPureShieldPiercingSkill(skillDef: SkillDef | undefined): boolean {
+  const effects = skillDef?.effects;
+  if (!Array.isArray(effects) || effects.length === 0) {
+    return false;
+  }
+  let hasPiercingDamage = false;
+  for (const eff of effects) {
+    if (eff.kind === 'damage') {
+      if (eff.pierceShield === true) {
+        hasPiercingDamage = true;
+      } else {
+        return false;
+      }
+    } else if (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield') {
+      return false;
+    }
+  }
+  return hasPiercingDamage;
 }
 
 function computeUnitSwitchForecast(
@@ -845,7 +877,9 @@ function computeUnitSwitchForecast(
   if (benchHp <= 0) {
     return undefined;
   }
-  const livingEnemies = (battle.enemies ?? []).filter((e) => Number.isFinite(e.hp) && e.hp > 0);
+  const livingEnemies = (battle.enemies ?? []).filter(
+    (e): e is CreatureInstance => e !== undefined && e !== null && Number.isFinite(e.hp) && e.hp > 0,
+  );
   if (livingEnemies.length === 0) {
     return undefined;
   }
@@ -891,16 +925,22 @@ function computeUnitSwitchForecast(
   const isForcedSwitch =
     activeMember === undefined || !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
 
-  let estimatedIncomingDamage = 0;
+  let shieldableDamage = 0;
+  let piercingDamage = 0;
   if (!isForcedSwitch) {
     const livingByUid = new Map<string, CreatureInstance>();
     for (const foe of livingEnemies) {
       livingByUid.set(foe.uid, foe);
     }
+    const backPreviewTarget = (state.party.members ?? []).find(
+      (m) => m !== undefined && m !== null && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'back',
+    );
+    const activeEffSpd = Math.max(1, resolveEffectiveSpd(activeMember));
+
     for (const intent of battle.enemyIntents ?? []) {
       if (
         !intent ||
-        intent.targetSide === 'enemy' ||
+        intent.targetSide !== 'player' ||
         !Number.isFinite(intent.estimatedDamage) ||
         intent.estimatedDamage <= 0
       ) {
@@ -911,25 +951,49 @@ function computeUnitSwitchForecast(
         continue;
       }
       const rawDamage = Math.max(1, Math.round(intent.estimatedDamage));
-      const attackElement = index.skillsById.get(intent.skillId)?.element ?? actor.element;
-      const activeMultBp = wuxingMultiplierBpView(
-        resolveWuXingRelationView(attackElement, activeMember.element),
-      );
-      const benchMultBp = wuxingMultiplierBpView(
-        resolveWuXingRelationView(attackElement, benchUnit.element),
-      );
-      const adjusted = Math.max(
-        1,
-        Math.floor((rawDamage * benchMultBp + Math.floor(activeMultBp / 2)) / activeMultBp),
-      );
-      estimatedIncomingDamage += adjusted;
+      const skillDef = index.skillsById.get(intent.skillId);
+
+      let adjusted: number;
+      if (intent.targetRow === 'back') {
+        // Back-row snipe intents are precomputed by sim against the first living back-row ally.
+        // Only if benchUnit IS that back-row target AND actor outspeeds active (ties go to player)
+        // does the snipe land on benchUnit before the switch — and rawDamage already reflects benchUnit's WuXing.
+        if (backPreviewTarget === undefined || benchUnit.uid !== backPreviewTarget.uid) {
+          continue;
+        }
+        const actorEffSpd = Math.max(1, resolveEffectiveSpd(actor));
+        if (actorEffSpd <= activeEffSpd) {
+          continue;
+        }
+        adjusted = rawDamage;
+      } else {
+        const attackElement = skillDef?.element ?? actor.element;
+        const activeMultBp = wuxingMultiplierBpView(
+          resolveWuXingRelationView(attackElement, activeMember.element),
+        );
+        const benchMultBp = wuxingMultiplierBpView(
+          resolveWuXingRelationView(attackElement, benchUnit.element),
+        );
+        adjusted = Math.max(
+          1,
+          Math.floor((rawDamage * benchMultBp + Math.floor(activeMultBp / 2)) / activeMultBp),
+        );
+      }
+
+      if (isPureShieldPiercingSkill(skillDef)) {
+        piercingDamage += adjusted;
+      } else {
+        shieldableDamage += adjusted;
+      }
     }
   }
 
+  const estimatedIncomingDamage = shieldableDamage + piercingDamage;
   const benchShield = safeNonNegInt(benchUnit.shield, 0);
+  const shieldAbsorbed = isForcedSwitch ? 0 : Math.min(shieldableDamage, benchShield);
   const estimatedNetDamage = isForcedSwitch
     ? 0
-    : Math.max(0, estimatedIncomingDamage - benchShield);
+    : piercingDamage + (shieldableDamage - shieldAbsorbed);
   const heavyThreshold = Math.floor((benchHp * 45 + 99) / 100);
   const lethalRisk = !isForcedSwitch && estimatedIncomingDamage > 0 && estimatedNetDamage >= benchHp;
   const heavyDamageRisk =
@@ -994,12 +1058,19 @@ function computeUnitSwitchForecast(
     }
     tooltip = parts.join(' · ');
   } else {
-    const damageClause =
-      estimatedIncomingDamage === 0
-        ? '换入耗1回合，本回合预计承伤 0（敌方无直伤）'
-        : benchShield > 0
-          ? `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（护盾抵消 ${Math.min(estimatedIncomingDamage, benchShield)}，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`
-          : `换入耗1回合，预计承伤 ${estimatedIncomingDamage}${lethalRisk ? '（危·致死）' : ''}`;
+    let damageClause: string;
+    if (estimatedIncomingDamage === 0) {
+      damageClause = '换入耗1回合，本回合预计承伤 0（敌方无直伤）';
+    } else if (benchShield > 0 && piercingDamage > 0) {
+      damageClause =
+        shieldAbsorbed > 0
+          ? `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（含穿盾 ${piercingDamage}，护盾抵消 ${shieldAbsorbed}，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`
+          : `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（穿盾直伤无视护盾，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`;
+    } else if (benchShield > 0) {
+      damageClause = `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（护盾抵消 ${shieldAbsorbed}，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`;
+    } else {
+      damageClause = `换入耗1回合，预计承伤 ${estimatedIncomingDamage}${lethalRisk ? '（危·致死）' : ''}`;
+    }
     tooltip =
       skillsSummary.length > 0
         ? `切入「${unitName}」：${matchupSummary} · ${damageClause} · ${skillsSummary}`
@@ -2062,7 +2133,9 @@ function projectBattle(
     return null;
   }
 
-  const rawEnemies = battle.enemies ?? [];
+  const rawEnemies = (battle.enemies ?? []).filter(
+    (enemy): enemy is CreatureInstance => enemy !== undefined && enemy !== null,
+  );
   const livingFrontIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0 && enemy.row === 'front');
   const firstLivingIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0);
   const activeFoeIdx =
@@ -2364,12 +2437,14 @@ function projectWithIndex(
       ? battleEnemies[selectedTargetIndex]
       : undefined;
   const primaryEnemyTarget =
-    requestedEnemy !== undefined && requestedEnemy.hp > 0
+    requestedEnemy !== undefined && requestedEnemy !== null && requestedEnemy.hp > 0
       ? requestedEnemy
-      : battleEnemies.find((e) => e.hp > 0);
+      : battleEnemies.find((e) => e !== undefined && e !== null && e.hp > 0);
   const backRowEnemyTarget =
-    battleEnemies.find((e) => e.hp > 0 && e.row === 'back') ?? primaryEnemyTarget;
-  const hasExplicitTarget = requestedEnemy !== undefined && requestedEnemy.hp > 0;
+    battleEnemies.find((e) => e !== undefined && e !== null && e.hp > 0 && e.row === 'back') ??
+    primaryEnemyTarget;
+  const hasExplicitTarget =
+    requestedEnemy !== undefined && requestedEnemy !== null && requestedEnemy.hp > 0;
 
   const battleForecastState =
     state.phase === 'battle' && state.battle !== null ? state : undefined;

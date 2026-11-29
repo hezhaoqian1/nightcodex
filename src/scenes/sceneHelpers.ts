@@ -313,6 +313,16 @@ const WUXING_ADVANTAGE_TARGET: Readonly<Record<ElementId, ElementId>> = {
   fire: 'metal',
 };
 
+function getWuXingAdvantageTarget(element: unknown): ElementId | undefined {
+  if (
+    typeof element === 'string' &&
+    Object.prototype.hasOwnProperty.call(WUXING_ADVANTAGE_TARGET, element)
+  ) {
+    return WUXING_ADVANTAGE_TARGET[element as ElementId];
+  }
+  return undefined;
+}
+
 /**
  * Pure read-only helper returning the element of the first living enemy that has
  * WuXing advantage against `defenderElement`, or `null` when uncountered.
@@ -321,7 +331,7 @@ export function findCounteringLivingEnemyElement(
   battle: BattleState | null,
   defenderElement: ElementId,
 ): ElementId | null {
-  if (!battle) {
+  if (!battle || getWuXingAdvantageTarget(defenderElement) === undefined) {
     return null;
   }
   const enemies: readonly CreatureInstance[] = Array.isArray(battle.enemies) ? battle.enemies : [];
@@ -329,7 +339,8 @@ export function findCounteringLivingEnemyElement(
     if (!foe || !Number.isFinite(foe.hp) || foe.hp <= 0) {
       continue;
     }
-    if (WUXING_ADVANTAGE_TARGET[foe.element] === defenderElement) {
+    const foeTarget = getWuXingAdvantageTarget(foe.element);
+    if (foeTarget !== undefined && foeTarget === defenderElement) {
       return foe.element;
     }
   }

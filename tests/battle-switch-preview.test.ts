@@ -341,7 +341,7 @@ function makeCustomBattleState(
       ...base.battle!,
       enemies: opts.enemies,
       enemyIntents: opts.enemyIntents,
-      pactTargetUid: opts.enemies.find((e) => e.hp > 0)?.uid ?? null,
+      pactTargetUid: opts.enemies.find((e) => e !== undefined && e.hp > 0)?.uid ?? null,
     },
   };
 }
@@ -946,5 +946,280 @@ describe('Track C: Battle Switch-In WuXing Matchup & Incoming-Risk Forecast', ()
       const content = fs.readFileSync(path.resolve(rel), 'utf8');
       expect(findForbiddenTerm(content), `${rel} must contain zero forbidden originality terms`).toBeNull();
     }
+  });
+
+  // ===========================================================================
+  // RedTeam Review Regression Tests (Findings #1-#4)
+  // ===========================================================================
+
+  it('RedTeam #1: targetRow === "back" snipes (enc_f1_stele_eave echo_bell) respect backPreviewTarget, SPD order (+ seal slow), and never double-scale WuXing', () => {
+    const base = walkIntoFirstBattle(16780);
+    const templateFoe = base.battle!.enemies[0]!;
+    // Mirror enc_f1_stele_eave: front seal_stele (earth, buffing 0 dmg) + back echo_eave (metal, echo_bell back-row snipe)
+    const steleFoe: CreatureInstance = {
+      ...templateFoe,
+      uid: 'foe_stele',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      hp: 60,
+      maxHp: 60,
+      spd: 8,
+      statuses: [],
+    };
+    const eaveFoe: CreatureInstance = {
+      ...templateFoe,
+      uid: 'foe_eave_back',
+      speciesId: 'echo_eave',
+      element: 'metal',
+      clan: 'echo',
+      row: 'back',
+      hp: 45,
+      maxHp: 45,
+      spd: 12,
+      statuses: [],
+    };
+    const backSnipeIntents: readonly EnemyIntent[] = [
+      {
+        actorUid: 'foe_stele',
+        skillId: 'seal_bulwark',
+        targetSide: 'enemy',
+        targetRow: 'front',
+        estimatedDamage: 0,
+      },
+      {
+        actorUid: 'foe_eave_back',
+        skillId: 'echo_bell', // rowTarget: 'back', metal, computed by sim against slot 2 corrode_moss (wood)!
+        targetSide: 'player',
+        targetRow: 'back',
+        estimatedDamage: 12,
+      },
+    ];
+
+    // Case A: Player active SPD === enemy SPD (12 === 12) -> player wins speed tie, switches BEFORE echo_bell!
+    // Slot 2 moves to front, active moves to back -> echo_bell hits active in back -> 0 damage to BOTH slot 2 and slot 3!
+    const tieSpeedState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        { row: 'front', hp: 78, maxHp: 78, shield: 0, spd: 12, element: 'metal', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 9, element: 'wood', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 10, element: 'fire', statuses: [] },
+      ],
+      enemies: [steleFoe, eaveFoe],
+      enemyIntents: backSnipeIntents,
+    });
+    const tieVm = projectRunStateToViewModel(tieSpeedState, { content: CONTENT_PACK });
+    expect(tieVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    expect(tieVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+
+    // Case B: Enemy actor is FASTER than active (actor effSpd 14 > active effSpd 12) -> echo_bell fires BEFORE switch!
+    // Slot 2 (first living back-row ally === backPreviewTarget) takes exact rawDamage (12), NOT double-scaled (16)!
+    // Slot 3 (NOT backPreviewTarget) STILL takes 0!
+    const fastEnemyState = makeCustomBattleState(tieSpeedState, {
+      enemies: [steleFoe, { ...eaveFoe, spd: 14 }],
+      enemyIntents: backSnipeIntents,
+    });
+    const fastVm = projectRunStateToViewModel(fastEnemyState, { content: CONTENT_PACK });
+    expect(fastVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(12);
+    expect(fastVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(12);
+    expect(fastVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+
+    // Case C: Seal slow (4 stacks -> -2 SPD) slows active from 13 to 11 (< enemy 12) -> enemy now acts BEFORE switch!
+    const sealedActiveState = makeCustomBattleState(tieSpeedState, {
+      partyOverrides: [
+        {
+          row: 'front',
+          hp: 78,
+          maxHp: 78,
+          shield: 0,
+          spd: 13,
+          element: 'metal',
+          statuses: [{ id: 'seal', stacks: 4, duration: 2 }],
+        },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 9, element: 'wood', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 10, element: 'fire', statuses: [] },
+      ],
+      enemies: [steleFoe, { ...eaveFoe, spd: 12 }],
+      enemyIntents: backSnipeIntents,
+    });
+    const sealedActiveVm = projectRunStateToViewModel(sealedActiveState, { content: CONTENT_PACK });
+    expect(sealedActiveVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(12);
+    expect(sealedActiveVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+
+    // Case D: Seal slow (5 stacks -> -3 SPD) slows enemy from 14 to 11 (< active 12) -> player now switches FIRST -> 0 dmg!
+    const sealedEnemyState = makeCustomBattleState(fastEnemyState, {
+      enemies: [
+        steleFoe,
+        { ...eaveFoe, spd: 14, statuses: [{ id: 'seal', stacks: 5, duration: 2 }] },
+      ],
+      enemyIntents: backSnipeIntents,
+    });
+    const sealedEnemyVm = projectRunStateToViewModel(sealedEnemyState, { content: CONTENT_PACK });
+    expect(sealedEnemyVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    expect(sealedEnemyVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+  });
+
+  it('RedTeam #2: unknown/missing Element never triggers undefined === undefined false positive or emits "undefined" in copy', () => {
+    const base = walkIntoFirstBattle(16780);
+    const templateFoe = base.battle!.enemies[0]!;
+
+    const malformedElState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        { hp: 78, maxHp: 78, charge: 0, element: undefined as unknown as Element },
+        { hp: 84, maxHp: 84, element: undefined as unknown as Element },
+        { hp: 84, maxHp: 84, element: 'toString' as unknown as Element },
+      ],
+      enemies: [
+        { ...templateFoe, uid: 'foe_undef', element: undefined as unknown as Element, hp: 50, maxHp: 50, weakness: 0 },
+        { ...templateFoe, uid: 'foe_proto', element: 'void' as unknown as Element, hp: 50, maxHp: 50, weakness: 0 },
+      ],
+      enemyIntents: [
+        {
+          actorUid: 'foe_undef',
+          skillId: 'basic_strike',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 10,
+        },
+      ],
+    });
+
+    expect(
+      findCounteringLivingEnemyElement(malformedElState.battle, undefined as unknown as Element),
+    ).toBeNull();
+    expect(
+      findCounteringLivingEnemyElement(malformedElState.battle, 'void' as unknown as Element),
+    ).toBeNull();
+    expect(
+      findCounteringLivingEnemyElement(malformedElState.battle, 'toString' as unknown as Element),
+    ).toBeNull();
+
+    const vm = projectRunStateToViewModel(malformedElState, { content: CONTENT_PACK });
+    for (const benchIdx of [1, 2]) {
+      const fc = vm.party[benchIdx]?.switchForecast;
+      expect(fc).toBeDefined();
+      expect(fc?.matchup).toBe('neutral');
+      expect(fc?.counteredByEnemyElement).toBeNull();
+      expect(fc?.countersEnemyElement).toBeNull();
+      expect(fc?.tooltip).not.toContain('undefined');
+      expect(fc?.badgeLabel).toBeNull();
+    }
+
+    const hint = resolveExploreOnboardingHint(malformedElState, vm, 0, false, CONTENT_PACK);
+    expect(hint?.text).not.toContain('undefined');
+    expect(hint?.text).not.toContain('换入承伤较高');
+  });
+
+  it('RedTeam #3: pierceShield skills bypass benchShield so lethal switch-ins are never masked and tooltips report true shield absorption', () => {
+    const base = walkIntoFirstBattle(16780);
+    const templateFoe = base.battle!.enemies[0]!;
+
+    // Case A: Pure shield-piercing skill ember_furnace (earth, pierceShield: true, 30 dmg)
+    // vs bench [2] (fire, neutral vs earth) with hp: 25, shield: 40 -> shield absorbs 0 -> netDamage = 30 >= 25 -> 危·致死!
+    const pierceLethalState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        { hp: 80, maxHp: 80, shield: 0, element: 'earth' },
+        { hp: 25, maxHp: 84, shield: 40, element: 'fire' }, // earth vs fire is neutral; shield 40 must NOT block pierce!
+        { hp: 40, maxHp: 84, shield: 25, element: 'metal' }, // earth vs metal is neutral
+      ],
+      enemies: [{ ...templateFoe, uid: 'foe_furnace', element: 'earth', hp: 60, maxHp: 60 }],
+      enemyIntents: [
+        {
+          actorUid: 'foe_furnace',
+          skillId: 'ember_furnace', // pierceShield: true
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 30,
+        },
+      ],
+    });
+    const pierceLethalVm = projectRunStateToViewModel(pierceLethalState, { content: CONTENT_PACK });
+    const fc1 = pierceLethalVm.party[1]?.switchForecast;
+    expect(fc1?.estimatedIncomingDamage).toBe(30);
+    expect(fc1?.estimatedNetDamage).toBe(30);
+    expect(fc1?.lethalRisk).toBe(true);
+    expect(fc1?.highRisk).toBe(true);
+    expect(fc1?.badgeLabel).toBe('危·致死');
+    expect(fc1?.badgeTone).toBe('lethal');
+    expect(fc1?.tooltip).toContain('穿盾');
+    expect(fc1?.tooltip).not.toContain('护盾抵消 30');
+    expect(findForbiddenTerm(fc1!.tooltip)).toBeNull();
+
+    // Case B: Mixed turn — Enemy 1 casts uni_cinder_thrust (fire, pierceShield: true, 14 dmg)
+    // + Enemy 2 casts basic_strike (earth, shieldable, 20 dmg)
+    // vs bench [3] (fire, hp: 40, shield: 25):
+    // shieldAbsorbed = min(20, 25) = 20 (NOT 25!), estimatedNetDamage = 14 + (20 - 20) = 14 (NOT 34 - 25 = 9)!
+    const mixedPierceState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        { hp: 80, maxHp: 80, shield: 0, element: 'fire' },
+        { hp: 84, maxHp: 84, shield: 0, element: 'fire' },
+        { hp: 40, maxHp: 84, shield: 25, element: 'fire' },
+      ],
+      enemies: [
+        { ...templateFoe, uid: 'foe_pierce', element: 'fire', hp: 50, maxHp: 50 },
+        { ...templateFoe, uid: 'foe_normal', element: 'earth', hp: 50, maxHp: 50 },
+      ],
+      enemyIntents: [
+        {
+          actorUid: 'foe_pierce',
+          skillId: 'uni_cinder_thrust', // fire, pierceShield: true
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 14,
+        },
+        {
+          actorUid: 'foe_normal',
+          skillId: 'basic_strike', // earth, non-piercing
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 20,
+        },
+      ],
+    });
+    const mixedVm = projectRunStateToViewModel(mixedPierceState, { content: CONTENT_PACK });
+    const fc2 = mixedVm.party[2]?.switchForecast;
+    expect(fc2?.estimatedIncomingDamage).toBe(34);
+    expect(fc2?.estimatedNetDamage).toBe(14);
+    expect(fc2?.lethalRisk).toBe(false);
+    expect(fc2?.tooltip).toContain('含穿盾 14');
+    expect(fc2?.tooltip).toContain('护盾抵消 20');
+    expect(fc2?.tooltip).toContain('净伤 14');
+    expect(findForbiddenTerm(fc2!.tooltip)).toBeNull();
+  });
+
+  it('RedTeam #4: ignores non-"player" targetSide intents and survives sparse battle.enemies arrays', () => {
+    const base = walkIntoFirstBattle(16780);
+    const templateFoe = base.battle!.enemies[0]!;
+    const sparseEnemies = [
+      undefined as unknown as CreatureInstance,
+      { ...templateFoe, uid: 'foe_ok', element: 'earth' as const, hp: 50, maxHp: 50 },
+    ];
+    const malformedState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        { hp: 80, maxHp: 80, element: 'earth' },
+        { hp: 80, maxHp: 80, element: 'fire' },
+      ],
+      enemies: sparseEnemies,
+      enemyIntents: [
+        {
+          actorUid: 'foe_ok',
+          skillId: 'basic_strike',
+          targetSide: 'self' as unknown as EnemyIntent['targetSide'],
+          targetRow: 'front',
+          estimatedDamage: 99,
+        },
+      ],
+    });
+
+    expect(() => projectRunStateToViewModel(malformedState, { content: CONTENT_PACK })).not.toThrow();
+    const vm = projectRunStateToViewModel(malformedState, { content: CONTENT_PACK });
+    expect(vm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    expect(vm.party[1]?.switchForecast?.estimatedNetDamage).toBe(0);
+    expect(vm.party[1]?.switchForecast?.lethalRisk).toBe(false);
   });
 });
