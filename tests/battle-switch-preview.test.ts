@@ -358,8 +358,69 @@ describe('Track C: Battle Switch-In WuXing Matchup & Incoming-Risk Forecast', ()
     dom = null;
   });
 
-  it('seed 16780 Battle 1 warns bench [2] 苔蚀兽 (Wood vs Metal 锈蚀兽) as 遭克 ▼ with WuXing-adjusted incoming damage & marks [3] 烛烬兽 (Fire) as 克敌 ▲', () => {
-    const battle16780 = walkIntoFirstBattle(16780);
+  it('Floor 1 Battle 1 (corrode_rust Metal + ember_candle Fire) warns bench [2] 苔蚀兽 as 遭克 ▼ with WuXing-adjusted incoming damage & marks [3] 烛烬兽 (Fire) as 克敌 ▲', () => {
+    const liveBattle16780 = walkIntoFirstBattle(16780);
+    const liveVm = projectRunStateToViewModel(liveBattle16780, { content: CONTENT_PACK });
+    expect(liveVm.party[0]?.isActive).toBe(true);
+    expect(liveVm.party[0]?.switchForecast).toBeUndefined();
+    expect(liveVm.party[1]?.switchForecast).toBeDefined();
+    expect(liveVm.party[2]?.switchForecast).toBeDefined();
+
+    // Pin the exact corrode_rust (metal, 18 dmg) + ember_candle (fire, 23 dmg) duo so assertions stay invariant across 24/36/48+ species pools
+    const foeTemplate = liveBattle16780.battle!.enemies[0]!;
+    const rustFoe: CreatureInstance = {
+      ...foeTemplate,
+      uid: 'foe_rust_metal',
+      speciesId: 'corrode_rust',
+      clan: 'corrode',
+      element: 'metal',
+      row: 'front',
+      hp: 64,
+      maxHp: 64,
+      shield: 6,
+      spd: 9,
+      weakness: 0,
+      statuses: [],
+    };
+    const candleFoe: CreatureInstance = {
+      ...foeTemplate,
+      uid: 'foe_candle_fire',
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      row: 'back',
+      hp: 45,
+      maxHp: 45,
+      shield: 0,
+      spd: 11,
+      weakness: 0,
+      statuses: [],
+    };
+    const battle16780 = makeCustomBattleState(liveBattle16780, {
+      activeIndex: 0,
+      partyOverrides: [
+        { hp: 82, maxHp: 82, shield: 0, spd: 16, charge: 1 },
+        { hp: 80, maxHp: 80, shield: 0, spd: 14, charge: 1 },
+        { hp: 84, maxHp: 84, shield: 0, spd: 11, charge: 1 },
+      ],
+      enemies: [rustFoe, candleFoe],
+      enemyIntents: [
+        {
+          actorUid: rustFoe.uid,
+          skillId: 'corrode_bite',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 18,
+        },
+        {
+          actorUid: candleFoe.uid,
+          skillId: 'ember_sear',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 23,
+        },
+      ],
+    });
     const vm = projectRunStateToViewModel(battle16780, { content: CONTENT_PACK });
 
     // Active [1] 檐鸣兽 must NOT carry switchForecast
