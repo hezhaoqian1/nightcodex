@@ -356,7 +356,7 @@ function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
   const globalBonusBp = value['globalBonusBp'];
   if (
     !isNonNegSafeInt(pactedSpeciesCount) ||
-    !isNonNegSafeInt(totalSpeciesCount) ||
+    !isPositiveSafeInt(totalSpeciesCount) ||
     !isNonNegSafeInt(globalBonusBp) ||
     globalBonusBp > 1000
   ) {
@@ -423,6 +423,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !isPositiveSafeInt(value['fixedStepMs']) ||
     !isPositiveSafeInt(value['floor']) ||
     !isPositiveSafeInt(value['maxFloors']) ||
+    value['floor'] > value['maxFloors'] ||
     !isNonNegSafeInt(value['floorHostility'])
   ) {
     return false;
@@ -450,6 +451,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !isPositiveSafeInt(width) ||
     !isPositiveSafeInt(height) ||
     !isPositiveSafeInt(dungeon['floorIndex']) ||
+    dungeon['floorIndex'] !== value['floor'] ||
     typeof dungeon['isBossFloor'] !== 'boolean' ||
     typeof dungeon['stairsUnlocked'] !== 'boolean' ||
     !isPositiveSafeInt(dungeon['visionRadius']) ||
@@ -471,6 +473,10 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !isPointInBounds(dungeon['playerPos'], width, height) ||
     !isPointInBounds(dungeon['stairsPos'], width, height)
   ) {
+    return false;
+  }
+  const playerPos = dungeon['playerPos'] as { readonly x: number; readonly y: number };
+  if (tiles[playerPos.y * width + playerPos.x] === 'wall') {
     return false;
   }
 
@@ -544,6 +550,19 @@ function isValidRunStateShape(value: unknown): value is RunState {
         return false;
       }
     }
+    const encList = dungeon['encounters'] as readonly {
+      readonly id: string;
+      readonly resolved: boolean;
+      readonly tier: string;
+    }[];
+    const matchedEnc = encList.find((e) => e.id === battle['encounterId']);
+    if (
+      matchedEnc === undefined ||
+      matchedEnc.resolved ||
+      battle['isBoss'] !== (matchedEnc.tier === 'boss')
+    ) {
+      return false;
+    }
   } else if (battle !== null) {
     return false;
   }
@@ -561,6 +580,8 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !isNonNegSafeInt(stats['damageDealt']) ||
     !isNonNegSafeInt(stats['damageTaken']) ||
     !isPositiveSafeInt(stats['maxFloorReached']) ||
+    stats['maxFloorReached'] < value['floor'] ||
+    stats['maxFloorReached'] > value['maxFloors'] ||
     (stats['deathFloor'] !== null && !isPositiveSafeInt(stats['deathFloor'])) ||
     (stats['deathCause'] !== null && typeof stats['deathCause'] !== 'string')
   ) {
@@ -1195,7 +1216,10 @@ export function resolveBootPlan(
   const isFreshIsolated = query.freshMeta && !query.forceResume;
   const persistRun = !isSeedIsolated && !isFreshIsolated;
   const persistMeta =
-    !isSeedIsolated && !query.freshMeta && metaResult.status !== 'version_mismatch';
+    !isSeedIsolated &&
+    !query.freshMeta &&
+    metaResult.status !== 'version_mismatch' &&
+    metaResult.status !== 'corrupted';
 
   // Explicit `?resume=1` resumes any valid saved run verbatim.
   if (query.forceResume && runResult.status === 'ok') {

@@ -1710,6 +1710,17 @@ function dispatchClanPass(
 
 let sharedFlashScratch: HTMLCanvasElement | null = null;
 
+/**
+ * Releases the module-level creature hit-flash scratch canvas on scene teardown.
+ */
+export function disposeCreatureCaches(): void {
+  if (sharedFlashScratch !== null) {
+    sharedFlashScratch.width = 0;
+    sharedFlashScratch.height = 0;
+    sharedFlashScratch = null;
+  }
+}
+
 function renderCreatureLayers(
   ctx: CanvasRenderingContext2D,
   spec: CreatureRenderSpec,

@@ -1190,6 +1190,28 @@ interface StaticDungeonCache {
 
 let cachedStaticDungeon: StaticDungeonCache | null = null;
 
+/**
+ * Releases module-level offscreen tile/vignette/static-dungeon canvases to avoid
+ * retaining ~7.4 MB of backing buffers and detached dungeon views after unmount.
+ */
+export function disposeTileCaches(): void {
+  if (cachedLanternGlowSprite !== null) {
+    cachedLanternGlowSprite.width = 0;
+    cachedLanternGlowSprite.height = 0;
+    cachedLanternGlowSprite = null;
+  }
+  if (cachedViewportVignette !== null) {
+    cachedViewportVignette.canvas.width = 0;
+    cachedViewportVignette.canvas.height = 0;
+    cachedViewportVignette = null;
+  }
+  if (cachedStaticDungeon !== null) {
+    cachedStaticDungeon.canvas.width = 0;
+    cachedStaticDungeon.canvas.height = 0;
+    cachedStaticDungeon = null;
+  }
+}
+
 function canUseStaticViewportCache(ctx: CanvasRenderingContext2D): boolean {
   return (
     typeof document !== 'undefined' &&

@@ -8,7 +8,7 @@ import {
   VIEWPORT,
   type Point2D,
 } from '../render/coords';
-import { drawCreature } from '../render/creatures';
+import { disposeCreatureCaches, drawCreature } from '../render/creatures';
 import {
   drawClanEmblem,
   drawElementEmblem,
@@ -16,6 +16,7 @@ import {
 } from '../render/emblems';
 import { PALETTE, withAlpha, type ClanId, type ElementId } from '../render/palette';
 import {
+  disposeTileCaches,
   drawDungeonViewport,
   drawPlayerToken,
   type DungeonRenderCell,
@@ -30,6 +31,7 @@ import {
   resolveExploreOnboardingHint,
   resolveSkillDispatchTargetIndex,
   shouldIdleRedrawStage,
+  shouldPreventStageKeyDefault,
   stepTrailingBarValue,
 } from './sceneHelpers';
 import {
@@ -144,14 +146,6 @@ const KEY_TO_DIR: Readonly<Record<string, Direction>> = {
   ArrowRight: 'right',
   KeyD: 'right',
 };
-
-const PREVENT_DEFAULT_CODES: ReadonlySet<string> = new Set([
-  'ArrowUp',
-  'ArrowDown',
-  'ArrowLeft',
-  'ArrowRight',
-  'Space',
-]);
 
 function resolveBootSaveNotice(
   notice: BootSaveNotice,
@@ -887,7 +881,11 @@ export class ExploreScene extends Phaser.Scene {
         },
         onUseSkill: (skillIndex: number) => {
           this.unlockAudioIfNeeded();
-          if (!this.isPreview && !this.codexModal?.isOpen()) {
+          if (
+            !this.isPreview &&
+            !this.codexModal?.isOpen() &&
+            !this.settlementOverlay?.isOpen()
+          ) {
             const slot = this.currentVm.battle?.activeSkills?.find(
               (s) => s.skillIndex === skillIndex,
             );
@@ -905,19 +903,31 @@ export class ExploreScene extends Phaser.Scene {
         },
         onCycleTarget: () => {
           this.unlockAudioIfNeeded();
-          if (!this.isPreview && !this.codexModal?.isOpen()) {
+          if (
+            !this.isPreview &&
+            !this.codexModal?.isOpen() &&
+            !this.settlementOverlay?.isOpen()
+          ) {
             this.cycleBattleTarget();
           }
         },
         onAttemptPact: () => {
           this.unlockAudioIfNeeded();
-          if (!this.isPreview && !this.codexModal?.isOpen()) {
+          if (
+            !this.isPreview &&
+            !this.codexModal?.isOpen() &&
+            !this.settlementOverlay?.isOpen()
+          ) {
             this.dispatch({ type: 'attempt_pact' });
           }
         },
         onFlee: () => {
           this.unlockAudioIfNeeded();
-          if (!this.isPreview && !this.codexModal?.isOpen()) {
+          if (
+            !this.isPreview &&
+            !this.codexModal?.isOpen() &&
+            !this.settlementOverlay?.isOpen()
+          ) {
             this.dispatch({ type: 'flee' });
           }
         },
@@ -971,6 +981,7 @@ export class ExploreScene extends Phaser.Scene {
             this.unlockAudioIfNeeded();
             this.audio.playCue('ui-click', { variant });
           },
+          persistSkipState: !this.isPreview && this.persistMeta,
         },
       );
 
@@ -1470,14 +1481,35 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    if (this.codexModal?.isOpen()) {
-      if (event.code === 'Space') {
+    const codexOpen = this.codexModal?.isOpen() === true;
+    const settlementOpen = this.settlementOverlay?.isOpen() === true;
+    const isInteractiveTarget =
+      event.target instanceof HTMLButtonElement ||
+      (event.target instanceof HTMLElement &&
+        (event.target.tagName === 'A' ||
+          event.target.getAttribute('role') === 'button' ||
+          event.target.tabIndex >= 0));
+
+    if (codexOpen) {
+      if (
+        shouldPreventStageKeyDefault(event.code, {
+          codexOpen,
+          settlementOpen,
+          isInteractiveTarget,
+        })
+      ) {
         event.preventDefault();
       }
       return;
     }
 
-    if (PREVENT_DEFAULT_CODES.has(event.code)) {
+    if (
+      shouldPreventStageKeyDefault(event.code, {
+        codexOpen,
+        settlementOpen,
+        isInteractiveTarget,
+      })
+    ) {
       event.preventDefault();
     }
 
@@ -1549,13 +1581,13 @@ export class ExploreScene extends Phaser.Scene {
         const activeSkills = this.currentVm.battle?.activeSkills;
         if (activeSkills !== undefined) {
           const second = activeSkills[1];
-          return second !== undefined ? buildSkillInput(second, 1) : null;
+          return second !== undefined ? buildSkillInput(second, second.skillIndex) : null;
         }
         return buildSkillInput(undefined, 1);
       }
       if (code === 'KeyL') {
         const third = this.currentVm.battle?.activeSkills?.[2];
-        return third !== undefined ? buildSkillInput(third, 2) : null;
+        return third !== undefined ? buildSkillInput(third, third.skillIndex) : null;
       }
       if (code === 'KeyP') {
         return { type: 'attempt_pact' };
@@ -3686,9 +3718,13 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (this.cleanedUp) {
-      if (disposeAudio && !this.audioDisposed) {
-        this.audio.dispose();
-        this.audioDisposed = true;
+      if (disposeAudio) {
+        if (!this.audioDisposed) {
+          this.audio.dispose();
+          this.audioDisposed = true;
+        }
+        disposeTileCaches();
+        disposeCreatureCaches();
       }
       return;
     }
@@ -3741,6 +3777,8 @@ export class ExploreScene extends Phaser.Scene {
     if (disposeAudio) {
       this.audio.dispose();
       this.audioDisposed = true;
+      disposeTileCaches();
+      disposeCreatureCaches();
     } else {
       this.audio.stopAmbience();
     }

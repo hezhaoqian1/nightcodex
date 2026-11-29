@@ -243,6 +243,8 @@ function drawEntryCreature(
 
 export interface CodexModalOptions {
   readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
+  /** Whether skip-list changes persist to `localStorage` (false in preview/isolated sessions). */
+  readonly persistSkipState?: boolean;
 }
 
 /**
@@ -253,6 +255,7 @@ export function mountCodexModal(
   onClose?: () => void,
   options?: CodexModalOptions,
 ): CodexModalController {
+  const persistSkipState = options?.persistSkipState !== false;
   let destroyed = false;
   let openState = false;
   let currentCodex: CodexView | null = null;
@@ -265,7 +268,7 @@ export function mountCodexModal(
   let previouslyFocused: HTMLElement | null = null;
   let undiscoveredCollapsed = false;
   let renderedCardButtons: HTMLButtonElement[] = [];
-  const skippedSpeciesIds = loadSkippedSpecies();
+  const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
 
   // =========================================================================
   // Modal Skeleton
@@ -1184,11 +1187,15 @@ export function mountCodexModal(
     } else {
       skippedSpeciesIds.add(spId);
     }
-    saveSkippedSpecies(skippedSpeciesIds);
+    if (persistSkipState) {
+      saveSkippedSpecies(skippedSpeciesIds);
+    }
     renderCodexView();
     const replacementSkipBtn = detailPane.querySelector?.('button[data-skip-species-id]');
     if (replacementSkipBtn instanceof HTMLButtonElement) {
       replacementSkipBtn.focus();
+    } else {
+      closeBtn.focus();
     }
     options?.onUiSound?.('confirm');
   };
@@ -1322,13 +1329,27 @@ export function mountCodexModal(
     return sig;
   }
 
+  function pruneBoundFromSkipped(codex: CodexView): boolean {
+    let pruned = false;
+    for (const e of codex.entries) {
+      if (e.boundCount > 0 && skippedSpeciesIds.delete(e.speciesId)) {
+        pruned = true;
+      }
+    }
+    if (pruned && persistSkipState) {
+      saveSkippedSpecies(skippedSpeciesIds);
+    }
+    return pruned;
+  }
+
   function open(codex: CodexView): void {
     if (destroyed) {
       return;
     }
     const wasClosed = !openState;
+    const pruned = pruneBoundFromSkipped(codex);
     const nextSig = computeCodexSignature(codex);
-    const codexChanged = nextSig !== lastCodexSignature;
+    const codexChanged = pruned || nextSig !== lastCodexSignature;
     currentCodex = codex;
     if (wasClosed) {
       previouslyFocused =
@@ -1336,7 +1357,7 @@ export function mountCodexModal(
       openState = true;
       backdrop.hidden = false;
     }
-    if (wasClosed || codexChanged) {
+    if (lastCodexSignature === '' || codexChanged) {
       lastCodexSignature = nextSig;
       renderCodexView();
     }
@@ -1351,9 +1372,10 @@ export function mountCodexModal(
     if (destroyed) {
       return;
     }
+    const pruned = pruneBoundFromSkipped(codex);
     const nextSig = computeCodexSignature(codex);
     currentCodex = codex;
-    if (openState && nextSig !== lastCodexSignature) {
+    if (openState && (pruned || nextSig !== lastCodexSignature)) {
       lastCodexSignature = nextSig;
       renderCodexView();
     }
