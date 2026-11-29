@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { CODEX_DATASET } from '../src/data/index';
 import { simulateLiveRun } from '../tools/balance/live-sim-bench';
 import {
+  computePillarStatus,
+  formatParityCompactSummary,
   formatParityReportMarkdown,
   runLegacyVsRealParitySuite,
   verifyLiveBenchLockstep,
@@ -77,10 +79,10 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
 
     expect(suiteA.reportHash).toBe(suiteB.reportHash);
     expect(suiteA).toEqual(suiteB);
-    expect(suiteA.scenarioCount).toBe(6);
-    // M2-B aligned normalized_charge_gated_skill to 0 divergences (1 matched, 5 diverged)
+    expect(suiteA.scenarioCount).toBe(7);
+    // M2-B aligned normalized_charge_gated_skill to 0 divergences (1 matched, 6 diverged)
     expect(suiteA.matchedScenarioCount).toBe(1);
-    expect(suiteA.divergedScenarioCount).toBe(5);
+    expect(suiteA.divergedScenarioCount).toBe(6);
 
     // 1. raw_encounter_entry diverges immediately at Frame 0
     const rawEntry = requireScenario(suiteA.scenarios, 'raw_encounter_entry');
@@ -93,12 +95,13 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(rawFields.has('party[0].row')).toBe(true);
     expect(rawFields.has('party[0].charge')).toBe(true);
 
-    // 2. All 5 normalized_* scenarios match bit-for-bit at Frame 0
+    // 2. All 6 normalized_* scenarios match bit-for-bit at Frame 0
     const normalizedDivergingIds = [
       'normalized_basic_attack',
       'normalized_hp_pct_finisher',
       'normalized_switch_and_sweep',
       'normalized_pact_and_enrage',
+      'normalized_spd_initiative',
     ] as const;
 
     for (const id of normalizedDivergingIds) {
@@ -156,6 +159,86 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     const calmDiff = pactEnrage.fieldDiffs.find((d) => d.field === 'enemies[0].hostility');
     expect(calmDiff?.realEngine).toBe('18');
     expect(calmDiff?.standaloneSim).toBe('8');
+
+    // Scenario 7: Director Pillar 4 — non-commutative SPD initiative (slow seal_stele SPD=8 vs fast corrode_thorn SPD=14)
+    const spdInit = requireScenario(suiteA.scenarios, 'normalized_spd_initiative');
+    const spdFields = new Set(spdInit.fieldDiffs.map((d) => d.field));
+    expect(spdFields.has('party[0].hp')).toBe(true);
+    expect(spdFields.has('party[0].shield')).toBe(true);
+    expect(spdFields.has('party[0].charge')).toBe(true);
+    const spdHpDiff = spdInit.fieldDiffs.find((d) => d.field === 'party[0].hp');
+    expect(spdHpDiff?.realEngine).toBe('104');
+    expect(spdHpDiff?.standaloneSim).toBe('76');
+
+    // Explicit non-commutative differential proof: turnOrder='spd' vs 'player_first' diverge solely due to turn order
+    const spdBaseConfig = {
+      seed: 10006,
+      floor: 1,
+      starterSpeciesIds: ['seal_stele', 'corrode_moss'] as const,
+      enemySpeciesId: 'corrode_thorn',
+      mode: 'normalized_entry' as const,
+      actions: [{ type: 'use_skill' as const, skillIndex: 1 }],
+    };
+    const traceSpdOrder = runStandaloneBattleTrace(CODEX_DATASET, {
+      ...spdBaseConfig,
+      turnOrder: 'spd',
+    });
+    const tracePlayerFirst = runStandaloneBattleTrace(CODEX_DATASET, {
+      ...spdBaseConfig,
+      turnOrder: 'player_first',
+    });
+    expect(traceSpdOrder.frames[0]?.frameHash).toBe(tracePlayerFirst.frames[0]?.frameHash);
+    expect(traceSpdOrder.frames[1]?.frameHash).not.toBe(tracePlayerFirst.frames[1]?.frameHash);
+    expect(traceSpdOrder.frames[1]?.party[0]?.hp).toBe(76);
+    expect(tracePlayerFirst.frames[1]?.party[0]?.hp).toBe(104);
+    expect(traceSpdOrder.frames[1]?.party[0]?.shield).toBe(27);
+    expect(tracePlayerFirst.frames[1]?.party[0]?.shield).toBe(17);
+
+    // Pre-enemy validation gate under turnOrder='spd': rejected player input MUST NOT let faster enemies attack
+    const rejectedSpdTrace = runStandaloneBattleTrace(CODEX_DATASET, {
+      seed: 10007,
+      floor: 1,
+      starterSpeciesIds: ['ember_brazier', 'seal_stele'],
+      enemySpeciesId: 'corrode_thorn',
+      mode: 'normalized_entry',
+      turnOrder: 'spd',
+      actions: [{ type: 'use_skill', skillIndex: 1 }], // ember_molten requires charge=2, starts at charge=1
+    });
+    expect(rejectedSpdTrace.steps[0]?.actionConsumedTurn).toBe(false);
+    expect(rejectedSpdTrace.steps[0]?.actionRejectedReason).toBe('insufficient_charge');
+    expect(rejectedSpdTrace.frames[1]?.party[0]?.hp).toBe(rejectedSpdTrace.frames[0]?.party[0]?.hp);
+    expect(rejectedSpdTrace.frames[1]?.party[0]?.shield).toBe(
+      rejectedSpdTrace.frames[0]?.party[0]?.shield,
+    );
+
+    // Filtered single-scenario run & unknown scenario rejection
+    const filtered = runLegacyVsRealParitySuite(['normalized_charge_gated_skill']);
+    expect(filtered.scenarioCount).toBe(1);
+    expect(filtered.matchedScenarioCount).toBe(1);
+    expect(filtered.divergedScenarioCount).toBe(0);
+    expect(() => runLegacyVsRealParitySuite(['nonexistent_scenario'])).toThrow(/Unknown scenario/);
+
+    // Pillar board (both live=null and liveReport provided) & compact / verbose null-live formatting
+    const pillarsNoLive = computePillarStatus(null, suiteA);
+    expect(pillarsNoLive.length).toBe(5);
+    expect(pillarsNoLive.find((p) => p.id === 'skill_cost_gates')?.aligned).toBe(true);
+    expect(pillarsNoLive.find((p) => p.id === 'pillar_dual_enemies')?.aligned).toBe(false);
+    expect(pillarsNoLive.find((p) => p.id === 'pillar_spd_initiative')?.aligned).toBe(false);
+
+    const liveSample = verifyLiveBenchLockstep([10001], 2);
+    const pillarsWithLive = computePillarStatus(liveSample, suiteA);
+    expect(pillarsWithLive.length).toBe(6);
+    expect(pillarsWithLive.find((p) => p.id === 'single_sim_lockstep')?.aligned).toBe(true);
+
+    const compactMd = formatParityCompactSummary(null, suiteA);
+    expect(compactMd).toContain('| 场景 | 第几帧 | 哪个字段 | 实机 (`src/sim`) | 模拟器 (`sim.ts`) | 类别 |');
+    expect(compactMd).toContain('`enemies.length`');
+    expect(compactMd).toContain('`normalized_spd_initiative`');
+    expect(compactMd).toContain('导演支柱 4：速度先手');
+
+    const skippedVerboseMd = formatParityReportMarkdown(null, suiteA);
+    expect(skippedVerboseMd).toContain('SKIPPED (`--skip-live`)');
+    expect(skippedVerboseMd).toContain('`normalized_spd_initiative`');
 
     // Verify canonical frame hash key-order invariance & standalone trace determinism
     const traceA = runStandaloneBattleTrace(CODEX_DATASET, {

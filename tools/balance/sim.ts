@@ -2560,6 +2560,7 @@ export interface StandaloneBattleTraceConfig {
   readonly enemySpeciesId: string;
   readonly encounterId?: string;
   readonly mode: 'raw_encounter' | 'normalized_entry';
+  readonly turnOrder?: 'player_first' | 'spd';
   readonly actions: readonly LockstepBattleAction[];
 }
 
@@ -2837,6 +2838,41 @@ export function runStandaloneBattleTrace(
 
     let actionConsumedTurn = false;
     let actionRejectedReason: string | null = null;
+    const useSpdOrder = config.turnOrder === 'spd';
+
+    const runEnemyList = (enemiesToAct: readonly CombatUnit[]): void => {
+      for (const enemy of enemiesToAct) {
+        if (!isAlive(enemy) || resolvePhase() !== 'battle') {
+          continue;
+        }
+        const currentActive = getActivePlayer(ctx);
+        if (currentActive === undefined) {
+          break;
+        }
+        const chosenSkill = chooseBestActiveSkill(ctx, enemy, [currentActive]);
+        if (chosenSkill !== undefined) {
+          executeSkill(ctx, enemy, chosenSkill, 0);
+        }
+      }
+    };
+
+    const splitEnemiesBySpd = (
+      playerSpd: number,
+    ): { readonly faster: readonly CombatUnit[]; readonly slower: readonly CombatUnit[] } => {
+      const living = ctx.enemies.filter(isAlive);
+      if (!useSpdOrder) {
+        return { faster: [], slower: living };
+      }
+      const faster = living
+        .filter((e) => effectiveSpd(e) > playerSpd)
+        .sort((a, b) => effectiveSpd(b) - effectiveSpd(a));
+      const slower = living
+        .filter((e) => effectiveSpd(e) <= playerSpd)
+        .sort((a, b) => effectiveSpd(b) - effectiveSpd(a));
+      return { faster, slower };
+    };
+
+    let slowerEnemies: readonly CombatUnit[] = [];
 
     switch (action.type) {
       case 'use_skill': {
@@ -2880,21 +2916,33 @@ export function runStandaloneBattleTrace(
           break;
         }
 
-        const isOffensiveSkill = skill.effects.some(
-          (eff) =>
-            eff.kind === 'damage' ||
-            eff.kind === 'strip_shield' ||
-            eff.kind === 'detonate_status',
-        );
-        if (
-          isOffensiveSkill &&
-          primaryOpp !== undefined &&
-          getElementMultiplier(skill.element, primaryOpp.species.element) > 1.0
-        ) {
-          enemyAdvantageHits += 1;
+        const { faster, slower } = splitEnemiesBySpd(effectiveSpd(active));
+        slowerEnemies = slower;
+        if (faster.length > 0) {
+          runEnemyList(faster);
         }
 
-        executeSkill(ctx, active, skill, 0);
+        if (isAlive(active) && resolvePhase() === 'battle') {
+          const liveOppsAfterFast = ctx.enemies.filter(isAlive);
+          const frontAfterFast =
+            liveOppsAfterFast.find((e) => e.row === 'front') ?? liveOppsAfterFast[0];
+          const backAfterFast = liveOppsAfterFast.find((e) => e.row === 'back') ?? frontAfterFast;
+          const oppAfterFast = skill.target === 'enemy_back' ? backAfterFast : frontAfterFast;
+          const isOffensiveSkill = skill.effects.some(
+            (eff) =>
+              eff.kind === 'damage' ||
+              eff.kind === 'strip_shield' ||
+              eff.kind === 'detonate_status',
+          );
+          if (
+            isOffensiveSkill &&
+            oppAfterFast !== undefined &&
+            getElementMultiplier(skill.element, oppAfterFast.species.element) > 1.0
+          ) {
+            enemyAdvantageHits += 1;
+          }
+          executeSkill(ctx, active, skill, 0);
+        }
         actionConsumedTurn = true;
         break;
       }
@@ -2923,6 +2971,7 @@ export function runStandaloneBattleTrace(
           member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
         }
         triggerPassiveSkills(ctx, incoming, 'on_enter', ctx.enemies.find(isAlive), 0);
+        slowerEnemies = ctx.enemies.filter(isAlive);
         actionConsumedTurn = true;
         break;
       }
@@ -2948,34 +2997,29 @@ export function runStandaloneBattleTrace(
           actionRejectedReason = 'pact_condition_not_met';
           break;
         }
+        const { faster, slower } = splitEnemiesBySpd(effectiveSpd(active));
+        slowerEnemies = slower;
+        if (faster.length > 0) {
+          runEnemyList(faster);
+        }
         actionConsumedTurn = true;
-        ctx.bondAttempts += 1;
-        if (ctx.rng.next() < evaluation.chance) {
-          target.bonded = true;
-          ctx.bondSuccesses += 1;
-          ctx.bondedSpecies.push(target.species);
-        } else {
-          target.bondFailCount += 1;
-          applyBondFailure(target);
+        if (isAlive(active) && isAlive(target) && resolvePhase() === 'battle') {
+          ctx.bondAttempts += 1;
+          if (ctx.rng.next() < evaluation.chance) {
+            target.bonded = true;
+            ctx.bondSuccesses += 1;
+            ctx.bondedSpecies.push(target.species);
+          } else {
+            target.bondFailCount += 1;
+            applyBondFailure(target);
+          }
         }
         break;
       }
     }
 
     if (actionConsumedTurn && resolvePhase() === 'battle') {
-      for (const enemy of ctx.enemies) {
-        if (!isAlive(enemy)) {
-          continue;
-        }
-        const currentActive = getActivePlayer(ctx);
-        if (currentActive === undefined) {
-          break;
-        }
-        const chosenSkill = chooseBestActiveSkill(ctx, enemy, [currentActive]);
-        if (chosenSkill !== undefined) {
-          executeSkill(ctx, enemy, chosenSkill, 0);
-        }
-      }
+      runEnemyList(slowerEnemies);
 
       const endActive = getActivePlayer(ctx);
       if (endActive !== undefined) {
