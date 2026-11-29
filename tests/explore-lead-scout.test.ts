@@ -992,7 +992,7 @@ describe('Track F #3 — Scout pill viewport clamping, WCAG AA contrast & zero a
     const topBarRect = { x: 0, y: 0, width: VIEWPORT.width, height: 48 };
     const whisperRect = { x: 16, y: 58, width: 410, height: 32 };
     const topBannerRect = { x: 330, y: 58, width: 620, height: 60 };
-    const minimapRect = { x: VIEWPORT.width - 212, y: 58, width: 200, height: 220 };
+    const minimapRect = { x: VIEWPORT.width - 212, y: 58, width: 200, height: 255 };
     const bottomPartyRect = { x: 0, y: VIEWPORT.height - 156, width: VIEWPORT.width, height: 156 };
     const bottomPromptRect = { x: VIEWPORT.width * 0.5 - 210, y: 471, width: 420, height: 30 };
 
@@ -1035,10 +1035,10 @@ describe('Track F #3 — Scout pill viewport clamping, WCAG AA contrast & zero a
     expect(rectsOverlap(topRight, minimapRect)).toBe(false);
     expect(topRight.x + topRight.width).toBeLessThanOrEqual(VIEWPORT.width - 236);
 
-    // [P2-3] 1024×640 projected `.nc-minimap-panel` clearance:
-    // projected minimap occupies x in [1052.5, 1280], y in [65.25, 283.75] in 1280×720 stage coords
-    const compactMinimapProjected = { x: 1052.5, y: 65.25, width: 227.5, height: 218.5 };
-    for (const cy of [150, 220, 290, 340, 360]) {
+    // [P2-3] 1024×640 projected `.nc-minimap-panel` clearance (with floor telemetry ribbon):
+    // projected minimap occupies x in [1052.5, 1280], y in [65.25, 318.75] in 1280×720 stage coords
+    const compactMinimapProjected = { x: 1052.5, y: 65.25, width: 227.5, height: 253.5 };
+    for (const cy of [150, 220, 290, 340, 360, 380]) {
       const compactRight = computeRoamerScoutPillRect({
         roamerPos: { x: 14, y: 6 },
         playerPos: { x: 8, y: 8 },

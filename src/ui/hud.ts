@@ -27,6 +27,8 @@ import {
 import type {
   BattleView,
   DungeonView,
+  FloorStairsStatus,
+  FloorTelemetryView,
   RelicView,
   RoomMarker,
   SkillSlotView,
@@ -1239,6 +1241,8 @@ export function mountHud(
   let lastRelicSignature = '';
   let hasRenderedRelics = false;
   let lastMinimapSignature = '';
+  let lastFloorTelemetrySignature = '';
+  let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastMinimapDungeonRef: DungeonView | null = null;
   let lastMinimapW = 0;
   let lastMinimapH = 0;
@@ -1357,12 +1361,127 @@ export function mountHud(
   minimapFrame.appendChild(minimapCanvas);
 
   const { element: minimapLegend, canvases: legendCanvases } = buildMinimapLegend();
+  const floorTelemetryEl = createEl('div', 'nc-floor-telemetry');
+  floorTelemetryEl.hidden = true;
+  floorTelemetryEl.setAttribute(
+    'aria-label',
+    '本层目标状态（仅统计已探明区域内的未领遗物/憩息与石阶状态）',
+  );
+  floorTelemetryEl.title = '仅统计已探明区域内的未领遗物/憩息与石阶状态';
   const relicCanvases: HTMLCanvasElement[] = [];
 
   minimapPanel.appendChild(minimapHeader);
   minimapPanel.appendChild(minimapFrame);
   minimapPanel.appendChild(minimapLegend);
+  minimapPanel.appendChild(floorTelemetryEl);
   root.appendChild(minimapPanel);
+
+  function renderFloorTelemetry(telemetry: FloorTelemetryView | undefined): void {
+    if (!telemetry) {
+      if (lastFloorTelemetrySignature !== 'none' || lastFloorTelemetryRef !== undefined) {
+        lastFloorTelemetrySignature = 'none';
+        lastFloorTelemetryRef = undefined;
+        floorTelemetryEl.hidden = true;
+        floorTelemetryEl.replaceChildren();
+      }
+      return;
+    }
+
+    if (telemetry === lastFloorTelemetryRef && lastFloorTelemetrySignature !== '') {
+      return;
+    }
+
+    const safeExploredPct = clampPct(safeInt(telemetry.exploredPct, 0));
+    const safeRoamers = safeInt(telemetry.remainingRoamers, 0);
+    const safeRelics = safeInt(telemetry.discoveredUnclaimedRelics, 0);
+    const safeSanctuaries = safeInt(telemetry.discoveredUnclaimedSanctuaries, 0);
+    const stairsStatus: FloorStairsStatus =
+      telemetry.stairsStatus === 'locked_boss' || telemetry.stairsStatus === 'unlocked'
+        ? telemetry.stairsStatus
+        : 'undiscovered';
+    const fallbackStairsLabel =
+      stairsStatus === 'unlocked'
+        ? '石阶·已启'
+        : stairsStatus === 'locked_boss'
+          ? '石阶·镇守锁'
+          : '石阶·未寻';
+    const rawLabel = telemetry.stairsLabel?.trim() ?? '';
+    const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
+
+    const nextSig = `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${stairsStatus}|${safeStairsLabel}`;
+    lastFloorTelemetryRef = telemetry;
+    if (nextSig === lastFloorTelemetrySignature) {
+      return;
+    }
+    lastFloorTelemetrySignature = nextSig;
+    floorTelemetryEl.hidden = false;
+
+    const chips: HTMLSpanElement[] = [];
+
+    const exploredChip = createEl(
+      'span',
+      'nc-floor-chip nc-floor-chip--explored nc-num',
+      `探索${safeExploredPct}%`,
+    );
+    exploredChip.dataset.telemetryKind = 'explored';
+    exploredChip.title = `当前已探明本层可行走区域 ${safeExploredPct}%`;
+    chips.push(exploredChip);
+
+    const roamerChip = createEl(
+      'span',
+      safeRoamers > 0
+        ? 'nc-floor-chip nc-floor-chip--roamers nc-num'
+        : 'nc-floor-chip nc-floor-chip--roamers nc-floor-chip--clear nc-num',
+      safeRoamers > 0 ? `异兽${safeRoamers}` : '异兽已清',
+    );
+    roamerChip.dataset.telemetryKind = 'roamers';
+    roamerChip.title =
+      safeRoamers > 0
+        ? `本层尚余 ${safeRoamers} 处未解决游荡异兽`
+        : '本层游荡异兽已全部清剿';
+    chips.push(roamerChip);
+
+    if (safeRelics > 0) {
+      const relicChip = createEl(
+        'span',
+        'nc-floor-chip nc-floor-chip--relic nc-num',
+        `遗物${safeRelics}`,
+      );
+      relicChip.dataset.telemetryKind = 'relic';
+      relicChip.title = `已探明区域内尚有 ${safeRelics} 处未领取遗物祭坛`;
+      chips.push(relicChip);
+    }
+
+    if (safeSanctuaries > 0) {
+      const sanctuaryChip = createEl(
+        'span',
+        'nc-floor-chip nc-floor-chip--sanctuary nc-num',
+        `憩息${safeSanctuaries}`,
+      );
+      sanctuaryChip.dataset.telemetryKind = 'sanctuary';
+      sanctuaryChip.title = `已探明区域内尚有 ${safeSanctuaries} 处未使用憩息火盆`;
+      chips.push(sanctuaryChip);
+    }
+
+    const stairsClass =
+      stairsStatus === 'unlocked'
+        ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-unlocked'
+        : stairsStatus === 'locked_boss'
+          ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-locked'
+          : 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-undiscovered';
+    const stairsChip = createEl('span', stairsClass, safeStairsLabel);
+    stairsChip.dataset.telemetryKind = 'stairs';
+    stairsChip.dataset.stairsStatus = stairsStatus;
+    stairsChip.title =
+      stairsStatus === 'unlocked'
+        ? '下层石阶已探明并启封，可前往下探'
+        : stairsStatus === 'locked_boss'
+          ? '已探明下层石阶，需先击败或结契本层镇守首领解封'
+          : '下层石阶尚未探明';
+    chips.push(stairsChip);
+
+    floorTelemetryEl.replaceChildren(...chips);
+  }
 
   // =========================================================================
   // 2b. Non-Blocking Shrine Relic Acquisition Toast (top-center)
@@ -2772,11 +2891,16 @@ export function mountHud(
     const hideMinimapInBattle = vm.phase === 'battle' || options?.inBattleOutro === true;
     minimapPanel.hidden = hideMinimapInBattle;
     lastDungeonView = vm.dungeon;
-    if (!hideMinimapInBattle) {
+    if (hideMinimapInBattle) {
+      lastFloorTelemetryRef = undefined;
+    } else {
       minimapCoord.textContent =
-        vm.dungeon.exploredPct !== undefined
-          ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
-          : `(${safePlayerX}, ${safePlayerY})`;
+        vm.dungeon.floorTelemetry !== undefined
+          ? `(${safePlayerX}, ${safePlayerY})`
+          : vm.dungeon.exploredPct !== undefined
+            ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
+            : `(${safePlayerX}, ${safePlayerY})`;
+      renderFloorTelemetry(vm.dungeon.floorTelemetry);
       const mmSize = getMinimapCssSize();
       const dpr = getHiDpiRatio();
       const sameRefAndViewport =
@@ -2902,6 +3026,8 @@ export function mountHud(
       delete container.dataset.ncMotion;
     }
     clearRelicList();
+    lastFloorTelemetryRef = undefined;
+    lastFloorTelemetrySignature = '';
     releaseCanvas(minimapCanvas);
     releaseCanvas(factorWeakCanvas);
     releaseCanvas(factorHostCanvas);

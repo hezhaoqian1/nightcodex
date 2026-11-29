@@ -68,6 +68,7 @@ import type {
   UnitSwitchForecastView,
   UnitView,
 } from './viewModel';
+import { computeFloorTelemetry } from './floorTelemetry';
 
 export interface LiveAdapterOptions {
   readonly content?: ContentPack;
@@ -2816,7 +2817,6 @@ function projectDungeon(state: RunState): DungeonView {
 
   markerMap.set(`${dungeon.stairsPos.x},${dungeon.stairsPos.y}`, 'exit');
 
-  let exploredCount = 0;
   const cells: MinimapCellView[] = [];
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -2824,9 +2824,6 @@ function projectDungeon(state: RunState): DungeonView {
       const tile = dungeon.tiles[idx] ?? 'wall';
       const isVisible = dungeon.visible[idx] === true;
       const isExplored = dungeon.explored[idx] === true;
-      if (isExplored || isVisible) {
-        exploredCount += 1;
-      }
       const fog: FogState = isVisible ? 'visible' : isExplored ? 'explored' : 'hidden';
       const key = `${x},${y}`;
       const marker: RoomMarker = tile === 'stairs_down' ? 'exit' : (markerMap.get(key) ?? 'none');
@@ -2844,8 +2841,7 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const totalCells = width * height;
-  const exploredPct = totalCells > 0 ? Math.round((exploredCount * 100) / totalCells) : 0;
+  const floorTelemetry = computeFloorTelemetry(dungeon);
   const titleName = FLOOR_TITLES[(state.floor - 1) % FLOOR_TITLES.length] ?? '夜庭深处';
 
   return {
@@ -2858,9 +2854,10 @@ function projectDungeon(state: RunState): DungeonView {
     playerY: dungeon.playerPos.y,
     turn: state.stats.stepsTaken,
     chasingCount,
-    exploredPct,
+    exploredPct: floorTelemetry.exploredPct,
     floorHostility: state.floorHostility,
     stairsUnlocked: dungeon.stairsUnlocked,
+    floorTelemetry,
     cells,
   };
 }
