@@ -137,7 +137,7 @@ function findNextStepDirection(floor: DungeonFloor, target: Point): Direction | 
   return null;
 }
 
-function advanceIntoBattleViaBfs(initial: RunState): RunState {
+function advanceIntoBattleViaBfs(initial: RunState, content?: ContentPack): RunState {
   let state = initial;
   for (let i = 0; i < 120 && state.phase === 'explore'; i++) {
     const target = state.dungeon.encounters.find((e) => !e.resolved);
@@ -148,7 +148,7 @@ function advanceIntoBattleViaBfs(initial: RunState): RunState {
     if (!dir) {
       break;
     }
-    state = step(state, { type: 'move', dir });
+    state = step(state, { type: 'move', dir }, content);
   }
   return state;
 }
@@ -409,6 +409,136 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     // Tradeoff affixes with negative statMod must project as 'tradeoff' rather than 'positive'
     const projectedAffixes = vm.party[0]?.affixes ?? [];
     expect(projectedAffixes.some((a) => a.polarity === 'tradeoff')).toBe(true);
+  });
+
+  it('projects M2-C dual-enemy formation, typed non-damage intents, SPD turn order, and front-row promotion', () => {
+    const run = createRun(20261128, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+    });
+    const battled = advanceIntoBattleViaBfs(run, CONTENT_PACK);
+    expect(battled.phase).toBe('battle');
+    expect(battled.battle).not.toBeNull();
+    if (!battled.battle) {
+      throw new Error('Expected live CONTENT_PACK battle');
+    }
+
+    // Live Floor 1 multi-species encounter spawns front + back dual enemies
+    expect(battled.battle.enemies.length).toBe(2);
+    const vm = projectRunStateToViewModel(battled, { content: CONTENT_PACK });
+    expect(vm.battle?.foes.length).toBe(2);
+    expect(vm.battle?.livingFoeCount).toBe(2);
+    expect(vm.battle?.foes[0]?.row).toBe('front');
+    expect(vm.battle?.foes[0]?.isActive).toBe(true);
+    expect(vm.battle?.foes[1]?.row).toBe('back');
+    expect(vm.battle?.foes[1]?.isActive).toBe(false);
+
+    // Non-damage enemy intents must never claim "预计 0 伤"
+    const intents = vm.battle?.enemyIntents ?? [];
+    expect(intents.length).toBe(2);
+    for (const intent of intents) {
+      if (intent.estimatedDamage === 0) {
+        expect(['shield', 'heal', 'debuff']).toContain(intent.kind);
+        expect(intent.label).not.toContain('预计 0 伤');
+      } else {
+        expect(['attack', 'sweep']).toContain(intent.kind);
+      }
+    }
+
+    // Turn order must carry SPD and be sorted strictly by SPD desc -> ally tiebreak -> slotIndex
+    const order = vm.battle?.turnOrder ?? [];
+    expect(order.length).toBe(3);
+    for (let i = 1; i < order.length; i++) {
+      const prevSpd = order[i - 1]?.spd ?? 0;
+      const currSpd = order[i]?.spd ?? 0;
+      expect(prevSpd).toBeGreaterThanOrEqual(currSpd);
+    }
+
+    // Verify faster enemy acts first, speed tie favors ally, and typed shield/heal/debuff/sweep projection
+    const shieldSkill = CONTENT_PACK.skills.find((s) => s.effect === 'shield');
+    const healSkill = CONTENT_PACK.skills.find((s) => s.effect === 'heal');
+    const weakSkill = CONTENT_PACK.skills.find((s) => s.effect === 'apply_weakness');
+    const ally0 = battled.party.members[0];
+    const foe0 = battled.battle.enemies[0];
+    const foe1 = battled.battle.enemies[1];
+    if (!shieldSkill || !healSkill || !weakSkill || !ally0 || !foe0 || !foe1) {
+      throw new Error('Expected CONTENT_PACK skills and dual enemies');
+    }
+
+    const slowerAllyState: RunState = {
+      ...battled,
+      party: {
+        ...battled.party,
+        members: [{ ...ally0, spd: 12 }, ...battled.party.members.slice(1)],
+      },
+      battle: {
+        ...battled.battle,
+        enemies: [
+          { ...foe0, spd: 15 },
+          { ...foe1, spd: 12 },
+        ],
+        enemyIntents: [
+          {
+            actorUid: foe0.uid,
+            skillId: shieldSkill.id,
+            targetSide: 'enemy',
+            targetRow: 'front',
+            estimatedDamage: 0,
+          },
+          {
+            actorUid: foe1.uid,
+            skillId: healSkill.id,
+            targetSide: 'enemy',
+            targetRow: 'back',
+            estimatedDamage: 0,
+          },
+        ],
+      },
+    };
+    const slowerVm = projectRunStateToViewModel(slowerAllyState, { content: CONTENT_PACK });
+    // Speed order: foe0 (15) -> ally0 (12, wins tie over foe1) -> foe1 (12)
+    expect(slowerVm.battle?.turnOrder?.map((s) => s.instanceId)).toEqual([
+      foe0.uid,
+      ally0.uid,
+      foe1.uid,
+    ]);
+    expect(slowerVm.battle?.enemyIntents?.[0]?.kind).toBe('shield');
+    expect(slowerVm.battle?.enemyIntents?.[0]?.label).toContain('叠盾');
+    expect(slowerVm.battle?.enemyIntents?.[1]?.kind).toBe('heal');
+    expect(slowerVm.battle?.enemyIntents?.[1]?.label).toContain('回复');
+
+    // Verify front-row promotion when enemies[0] faints and enemies[1] promotes to front
+    const promotedState: RunState = {
+      ...battled,
+      battle: {
+        ...battled.battle,
+        enemies: [
+          { ...foe0, hp: 0, row: 'front' },
+          { ...foe1, hp: foe1.maxHp, row: 'front' },
+        ],
+        enemyIntents: [
+          {
+            actorUid: foe1.uid,
+            skillId: weakSkill.id,
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: 0,
+          },
+        ],
+      },
+      lastEvents: [{ type: 'action_ignored', inputType: 'use_skill', reason: 'target_fainted' }],
+    };
+    const promotedVm = projectRunStateToViewModel(promotedState, { content: CONTENT_PACK });
+    expect(promotedVm.battle?.livingFoeCount).toBe(1);
+    expect(promotedVm.battle?.foes[0]?.isActive).toBe(false);
+    expect(promotedVm.battle?.foes[1]?.isActive).toBe(true);
+    expect(promotedVm.battle?.turnOrder?.some((s) => s.instanceId === foe0.uid)).toBe(false);
+    expect(promotedVm.battle?.enemyIntents?.[0]?.kind).toBe('debuff');
+    expect(promotedVm.latestEventLine).toContain('目标已退场');
   });
 });
 

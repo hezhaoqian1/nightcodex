@@ -219,7 +219,7 @@
   position: absolute;
   top: calc(var(--nc-topbar-h) + 10px);
   left: var(--nc-safe-pad);
-  max-width: min(460px, calc(100% - 240px));
+  max-width: min(410px, calc(100% - 240px));
   padding: 4px 10px;
   border-radius: var(--nc-radius);
   background: rgba(11, 16, 30, 0.84);
@@ -284,7 +284,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   margin-top: 2px;
   padding-top: 5px;
   border-top: 1px solid var(--nc-border-subtle);
@@ -292,10 +292,21 @@
 
 .nc-battle-action-btn {
   min-height: 26px;
-  padding: 2px 9px;
+  padding: 2px 8px;
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);
   white-space: nowrap;
+}
+
+.nc-battle-action-btn--target {
+  border-color: var(--nc-foe-ochre);
+  color: var(--nc-amber-bright);
+  background: rgba(223, 132, 102, 0.14);
+}
+
+.nc-battle-action-btn--target:hover {
+  border-color: var(--nc-amber-bright);
+  background: rgba(226, 164, 79, 0.22);
 }
 
 .nc-battle-action-btn:disabled {
@@ -489,7 +500,7 @@
 .nc-binding-bar {
   pointer-events: auto;
   align-self: flex-start;
-  width: min(656px, 100%);
+  width: min(708px, 100%);
   padding: 8px 12px;
   display: flex;
   flex-direction: column;
@@ -1635,9 +1646,13 @@
   }
 
   .nc-binding-bar {
-    width: min(574px, 100%);
+    width: min(620px, 100%);
     padding: 6px 10px;
     gap: 4px;
+  }
+
+  .nc-battle-action-btn {
+    padding: 2px 7px;
   }
 
   .nc-relic-list {
