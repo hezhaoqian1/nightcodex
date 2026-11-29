@@ -65,6 +65,7 @@ import {
   shouldOpenPactReplaceModal,
   shouldPreventStageKeyDefault,
   stepTrailingBarValue,
+  type BackFoeMiniToken,
   type MotionMode,
   type NearbyRoamerScoutView,
 } from './sceneHelpers';
@@ -124,6 +125,7 @@ import {
   type PreviewScenario,
 } from '../ui/previewAdapter';
 import type {
+  AffixView,
   BattleEventView,
   BattleView,
   DungeonView,
@@ -131,6 +133,7 @@ import type {
   OnboardingHintView,
   RelicToastView,
   SaveNoticeView,
+  StatusEffectView,
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
@@ -439,11 +442,95 @@ function drawCornerBrackets(
   ctx.restore();
 }
 
-function resolveBattleUnits(battle: BattleView): {
+interface ResolvedBattleUnits {
   readonly allies: readonly PositionedBattleUnit[];
   readonly foes: readonly PositionedBattleUnit[];
   readonly primaryFoe: UnitView | null;
-} {
+}
+
+interface BackFoeMiniLayout {
+  readonly headerText: string;
+  readonly pillW: number;
+  readonly pillH: number;
+  readonly displayTokens: readonly BackFoeMiniToken[];
+  readonly tokenWidths: readonly number[];
+  readonly tokensTotalW: number;
+}
+
+interface PrimaryFoeStatusChip {
+  readonly text: string;
+  readonly color: string;
+}
+
+const MAX_BACK_FOE_MINI_LAYOUT_CACHE = 8;
+const MAX_MONO12_WIDTH_CACHE = 64;
+const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
+const AFFIX_IDS_CACHE = new WeakMap<readonly AffixView[], readonly string[]>();
+const EMPTY_PRIMARY_FOE_STATUS_CHIPS: readonly PrimaryFoeStatusChip[] = Object.freeze([]);
+const PRIMARY_FOE_STATUS_CHIPS_CACHE = new WeakMap<
+  readonly StatusEffectView[],
+  readonly PrimaryFoeStatusChip[]
+>();
+
+function getCachedAffixIds(affixes: readonly AffixView[]): readonly string[] {
+  if (affixes.length === 0) {
+    return EMPTY_STRING_ARRAY;
+  }
+  const cached = AFFIX_IDS_CACHE.get(affixes);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const ids = affixes.map((a) => a.id);
+  AFFIX_IDS_CACHE.set(affixes, ids);
+  return ids;
+}
+
+function getCachedPrimaryFoeStatusChips(
+  statuses: readonly StatusEffectView[] | undefined,
+): readonly PrimaryFoeStatusChip[] {
+  if (statuses === undefined || statuses.length === 0) {
+    return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+  }
+  const cached = PRIMARY_FOE_STATUS_CHIPS_CACHE.get(statuses);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let chips: PrimaryFoeStatusChip[] | null = null;
+  for (let i = 0; i < statuses.length; i += 1) {
+    const st = statuses[i];
+    if (!st) continue;
+    const trimmed = st.shortLabel.trim();
+    if (trimmed.length === 0 || !Number.isFinite(st.stacks)) continue;
+    const stStacks = Math.floor(st.stacks);
+    if (stStacks <= 0) continue;
+    const text = `${trimmed}${stStacks}${st.id === 'seal' && stStacks >= 3 ? '↓' : ''}`;
+    const color =
+      st.tone === 'corrode'
+        ? PALETTE.clanCorrode
+        : st.tone === 'seal'
+          ? PALETTE.amberBright
+          : st.tone === 'echo'
+            ? PALETTE.clanEcho
+            : st.tone === 'ember'
+              ? PALETTE.clanEmber
+              : PALETTE.dangerCoral;
+    if (chips === null) {
+      chips = [];
+    }
+    chips.push({ text, color });
+  }
+  const result = chips ?? EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+  PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, result);
+  return result;
+}
+
+let lastResolvedBattleRef: BattleView | null = null;
+let lastResolvedBattleUnits: ResolvedBattleUnits | null = null;
+
+function resolveBattleUnits(battle: BattleView): ResolvedBattleUnits {
+  if (lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
+    return lastResolvedBattleUnits;
+  }
   const allies: PositionedBattleUnit[] = [];
   const frontAllyIdx = resolveBattleFrontAllyIndex(battle.allies);
 
@@ -527,7 +614,10 @@ function resolveBattleUnits(battle: BattleView): {
     }
   }
 
-  return { allies, foes, primaryFoe };
+  const resolved: ResolvedBattleUnits = { allies, foes, primaryFoe };
+  lastResolvedBattleRef = battle;
+  lastResolvedBattleUnits = resolved;
+  return resolved;
 }
 
 function drawOctagonalPlinth(
@@ -673,6 +763,12 @@ export class ExploreScene extends Phaser.Scene {
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
   private battleEntranceExploreSprites: readonly StageEncounterSprite[] = [];
   private lastSyncedBattleHudAlpha = 1;
+  private lastSyncedHudVm: UiViewModel | null = null;
+  private lastSyncedHudStateKey = '';
+  private backFoeMiniLayoutCtx: CanvasRenderingContext2D | null = null;
+  private readonly backFoeMiniLayoutCache = new Map<string, BackFoeMiniLayout>();
+  private mono12WidthCtx: CanvasRenderingContext2D | null = null;
+  private readonly mono12WidthCache = new Map<string, number>();
   private pendingBattleStartFeedback: {
     readonly state: RunState;
     readonly vm: UiViewModel;
@@ -1835,7 +1931,7 @@ export class ExploreScene extends Phaser.Scene {
     const entranceUpdated = this.battleEntrance.update(dtSec);
     if (entranceUpdated) {
       const nextEntranceSnap = this.battleEntrance.getSnapshot();
-      let shouldSyncHud = false;
+      let needsFullHudSync = false;
       if (
         (prevEntranceScene === 'explore' && nextEntranceSnap.renderScene === 'battle') ||
         !nextEntranceSnap.active
@@ -1843,7 +1939,7 @@ export class ExploreScene extends Phaser.Scene {
         this.battleEntranceExploreVm = null;
         this.battleEntranceExploreDungeonView = null;
         this.battleEntranceExploreSprites = [];
-        shouldSyncHud = true;
+        needsFullHudSync = true;
       }
       if (
         prevEntrancePhase !== 'arrive' &&
@@ -1851,19 +1947,39 @@ export class ExploreScene extends Phaser.Scene {
       ) {
         this.flushPendingBattleStartFeedback();
       }
+      let needsAlphaOnlySync = false;
+      let nextAlpha = this.lastSyncedBattleHudAlpha;
       if (nextEntranceSnap.renderScene === 'battle') {
-        const nextAlpha = nextEntranceSnap.active ? nextEntranceSnap.hudAlpha : 1;
+        const effectiveMotionMode = resolveEffectiveMotionMode(
+          this.storedMotionChoice,
+          this.osReducedMotion,
+        );
+        const curHudStateKey = this.buildHudStateKey(effectiveMotionMode);
         if (
-          Math.abs(nextAlpha - this.lastSyncedBattleHudAlpha) >= 0.01 ||
-          (nextAlpha > 0.01 && this.lastSyncedBattleHudAlpha <= 0.01) ||
-          (nextAlpha >= 0.99 && this.lastSyncedBattleHudAlpha < 0.99) ||
-          !nextEntranceSnap.active
+          this.lastSyncedHudVm !== this.currentVm ||
+          this.lastSyncedHudStateKey !== curHudStateKey
         ) {
-          shouldSyncHud = true;
+          needsFullHudSync = true;
+        }
+        nextAlpha = nextEntranceSnap.active ? nextEntranceSnap.hudAlpha : 1;
+        if (
+          !needsFullHudSync &&
+          (Math.abs(nextAlpha - this.lastSyncedBattleHudAlpha) >= 0.01 ||
+            (nextAlpha > 0.01 && this.lastSyncedBattleHudAlpha <= 0.01) ||
+            (nextAlpha >= 0.99 && this.lastSyncedBattleHudAlpha < 0.99))
+        ) {
+          needsAlphaOnlySync = true;
         }
       }
-      if (shouldSyncHud) {
+      if (needsFullHudSync) {
         this.syncHudPresentation();
+      } else if (needsAlphaOnlySync) {
+        this.lastSyncedBattleHudAlpha = nextAlpha;
+        if (typeof this.hud?.setBattleHudAlpha === 'function') {
+          this.hud.setBattleHudAlpha(nextAlpha);
+        } else {
+          this.syncHudPresentation();
+        }
       }
       if (!nextEntranceSnap.active) {
         this.stageDirty = true;
@@ -2215,6 +2331,10 @@ export class ExploreScene extends Phaser.Scene {
     this.refreshViewModel();
   }
 
+  private buildHudStateKey(effectiveMotionMode: MotionMode): string {
+    return `${this.isPreview ? 1 : 0}|${this.battleOutroRemainingSec > 0 ? 1 : 0}|${effectiveMotionMode}|${this.reducedStimulus ? 1 : 0}|${this.osReducedMotion ? 1 : 0}`;
+  }
+
   private syncHudPresentation(): void {
     const effectiveMotionMode = resolveEffectiveMotionMode(
       this.storedMotionChoice,
@@ -2227,6 +2347,8 @@ export class ExploreScene extends Phaser.Scene {
         : this.currentVm;
     const battleHudAlpha = entSnap.active ? entSnap.hudAlpha : 1;
     this.lastSyncedBattleHudAlpha = battleHudAlpha;
+    this.lastSyncedHudVm = hudVm;
+    this.lastSyncedHudStateKey = this.buildHudStateKey(effectiveMotionMode);
     this.hud?.update(hudVm, {
       isPreview: this.isPreview,
       inBattleOutro: this.battleOutroRemainingSec > 0,
@@ -5182,7 +5304,7 @@ export class ExploreScene extends Phaser.Scene {
         speciesId: unit.speciesId,
         clan: unit.clan,
         element: unit.element,
-        affixes: unit.affixes.length > 0 ? unit.affixes.map((a) => a.id) : [],
+        affixes: getCachedAffixIds(unit.affixes),
         isBoss: unit.isBoss,
         facing: unit.side === 'ally' ? 'right' : 'left',
         hitFlash: tf.hitFlash,
@@ -5473,6 +5595,23 @@ export class ExploreScene extends Phaser.Scene {
     ctx.restore();
   }
 
+  private measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number {
+    if (this.mono12WidthCtx !== ctx) {
+      this.mono12WidthCache.clear();
+      this.mono12WidthCtx = ctx;
+    }
+    const cached = this.mono12WidthCache.get(text);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const width = Math.ceil(ctx.measureText(text).width);
+    if (this.mono12WidthCache.size >= MAX_MONO12_WIDTH_CACHE) {
+      this.mono12WidthCache.clear();
+    }
+    this.mono12WidthCache.set(text, width);
+    return width;
+  }
+
   private drawBackFoeMiniPlate(
     ctx: CanvasRenderingContext2D,
     foe: UnitView,
@@ -5490,7 +5629,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (safeHp <= 0) {
       const deadLabel = `${foe.name} · 已退场`;
-      const pillW = Math.min(176, Math.ceil(ctx.measureText(deadLabel).width) + 18);
+      const pillW = Math.min(176, this.measureMono12CeilWidth(ctx, deadLabel) + 18);
       const pillH = 22;
       const pillX = clamp(
         Math.round(pos.x - pillW * 0.5),
@@ -5519,34 +5658,96 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
-    const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
-    let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-    if (ctx.measureText(headerText).width > 160 && foe.row === 'back') {
-      headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-    }
     const intentVisual = intent !== null ? this.resolveIntentVisual(intent, false) : null;
-    const rawTokens = buildBackFoeMiniTokens(foe);
     const tokenGap = 8;
-    const rawWidths = rawTokens.map((t) => Math.ceil(ctx.measureText(t.text).width));
-    const rawTotalW =
-      rawTokens.length > 0
-        ? rawWidths.reduce((a, b) => a + b, 0) + tokenGap * Math.max(0, rawTokens.length - 1)
-        : 0;
+    if (this.backFoeMiniLayoutCtx !== ctx) {
+      this.backFoeMiniLayoutCache.clear();
+      this.backFoeMiniLayoutCtx = ctx;
+    }
+    let statusSig = '';
+    const statuses = foe.statuses;
+    if (statuses !== undefined && statuses.length > 0) {
+      for (let i = 0; i < statuses.length; i += 1) {
+        const st = statuses[i];
+        if (!st) continue;
+        statusSig += `${st.id}:${st.shortLabel}:${st.stacks}:${st.tone};`;
+      }
+    }
+    const bondBadge = foe.bondStatusBadge;
+    const bondSig = bondBadge ? `${bondBadge.label}:${bondBadge.met ? 1 : 0}` : '';
+    const intentMiniText = intentVisual !== null ? intentVisual.miniText : '';
+    const layoutKey = `${isSelectedTarget ? 1 : 0}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${foe.weakness}|${bondSig}|${statusSig}`;
 
-    const headerW = ctx.measureText(headerText).width;
-    const intentW = intentVisual !== null ? ctx.measureText(intentVisual.miniText).width : 0;
-    const pillW = clamp(Math.ceil(Math.max(headerW, intentW, rawTotalW)) + 18, 148, 178);
-    const plusBadgeW = Math.ceil(ctx.measureText('+2').width);
-    const displayTokens = fitBackFoeMiniTokens(rawTokens, rawWidths, pillW - 16, tokenGap, plusBadgeW);
-    const tokenWidths = displayTokens.map((t) => Math.ceil(ctx.measureText(t.text).width));
-    const tokensTotalW =
-      displayTokens.length > 0
-        ? tokenWidths.reduce((a, b) => a + b, 0) + tokenGap * Math.max(0, displayTokens.length - 1)
-        : 0;
-    const hasIntent = intentVisual !== null;
+    let layout = this.backFoeMiniLayoutCache.get(layoutKey);
+    if (layout === undefined) {
+      const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
+      const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
+      let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+      let headerW = ctx.measureText(headerText).width;
+      if (headerW > 160 && foe.row === 'back') {
+        headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+        headerW = ctx.measureText(headerText).width;
+      }
+      const rawTokens = buildBackFoeMiniTokens(foe);
+      const rawWidths: number[] = [];
+      let rawTotalW = 0;
+      for (let i = 0; i < rawTokens.length; i += 1) {
+        const tok = rawTokens[i];
+        const w = tok ? Math.ceil(ctx.measureText(tok.text).width) : 0;
+        rawWidths.push(w);
+        rawTotalW += w;
+      }
+      if (rawTokens.length > 1) {
+        rawTotalW += tokenGap * (rawTokens.length - 1);
+      }
+
+      const intentW = intentVisual !== null ? ctx.measureText(intentVisual.miniText).width : 0;
+      const pillW = clamp(Math.ceil(Math.max(headerW, intentW, rawTotalW)) + 18, 148, 178);
+      const plusBadgeW = this.measureMono12CeilWidth(ctx, '+2');
+      const displayTokens = fitBackFoeMiniTokens(
+        rawTokens,
+        rawWidths,
+        pillW - 16,
+        tokenGap,
+        plusBadgeW,
+      );
+      let tokenWidths: readonly number[];
+      let tokensTotalW = 0;
+      if (displayTokens === rawTokens) {
+        tokenWidths = rawWidths;
+        tokensTotalW = rawTotalW;
+      } else {
+        const fittedWidths: number[] = [];
+        for (let i = 0; i < displayTokens.length; i += 1) {
+          const tok = displayTokens[i];
+          const w = tok ? Math.ceil(ctx.measureText(tok.text).width) : 0;
+          fittedWidths.push(w);
+          tokensTotalW += w;
+        }
+        if (displayTokens.length > 1) {
+          tokensTotalW += tokenGap * (displayTokens.length - 1);
+        }
+        tokenWidths = fittedWidths;
+      }
+      const hasIntent = intentVisual !== null;
+      const hasStatuses = displayTokens.length > 0;
+      const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
+      layout = {
+        headerText,
+        pillW,
+        pillH,
+        displayTokens,
+        tokenWidths,
+        tokensTotalW,
+      };
+      if (this.backFoeMiniLayoutCache.size >= MAX_BACK_FOE_MINI_LAYOUT_CACHE) {
+        this.backFoeMiniLayoutCache.clear();
+      }
+      this.backFoeMiniLayoutCache.set(layoutKey, layout);
+    }
+
+    const { headerText, pillW, pillH, displayTokens, tokenWidths, tokensTotalW } = layout;
     const hasStatuses = displayTokens.length > 0;
-    const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
     const plateRect = computeBackFoeMiniPlateRect(pos, pillW, pillH, BATTLE_BACK_SPRITE_SIZE);
     const pillX = plateRect.x;
 
@@ -5938,63 +6139,49 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textBaseline = 'middle';
     const hpLabel = `气血 ${safeHp}/${safeMaxHp}`;
     drawHaloText(ctx, hpLabel, barX, readoutY, PALETTE.textPrimary, 2.2);
-    const hpRightBound = barX + Math.ceil(ctx.measureText(hpLabel).width) + 8;
+    const hpRightBound = barX + this.measureMono12CeilWidth(ctx, hpLabel) + 8;
 
     let rightCursor = barX + barW;
     if (safeShield > 0) {
       const shieldLabel = `盾 ${safeShield}`;
       ctx.textAlign = 'right';
       drawHaloText(ctx, shieldLabel, rightCursor, readoutY, PALETTE.allyTeal, 2.2);
-      rightCursor -= Math.ceil(ctx.measureText(shieldLabel).width) + 8;
+      rightCursor -= this.measureMono12CeilWidth(ctx, shieldLabel) + 8;
     }
 
-    const foeStatuses = (foe.statuses ?? []).filter(
-      (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
-    );
-    if (foeStatuses.length > 0) {
+    const foeStatusChips = getCachedPrimaryFoeStatusChips(foe.statuses);
+    if (foeStatusChips.length > 0) {
       let drawnStatuses = 0;
-      const maxDirect = foeStatuses.length > 2 ? 2 : foeStatuses.length;
-      const overflowReserve = foeStatuses.length > 2 ? 26 : 0;
+      const maxDirect = foeStatusChips.length > 2 ? 2 : foeStatusChips.length;
+      const overflowReserve = foeStatusChips.length > 2 ? 26 : 0;
       for (let i = 0; i < maxDirect; i += 1) {
-        const st = foeStatuses[i];
-        if (!st) continue;
-        const stStacks = Math.floor(st.stacks);
-        const stText = `${st.shortLabel.trim()}${stStacks}${st.id === 'seal' && stStacks >= 3 ? '↓' : ''}`;
-        const stW = Math.ceil(ctx.measureText(stText).width);
+        const chip = foeStatusChips[i];
+        if (!chip) continue;
+        const stW = this.measureMono12CeilWidth(ctx, chip.text);
         const chipW = stW + 8;
         const chipH = 15;
         if (rightCursor - chipW - overflowReserve < hpRightBound) {
           break;
         }
-        const stColor =
-          st.tone === 'corrode'
-            ? PALETTE.clanCorrode
-            : st.tone === 'seal'
-              ? PALETTE.amberBright
-              : st.tone === 'echo'
-                ? PALETTE.clanEcho
-                : st.tone === 'ember'
-                  ? PALETTE.clanEmber
-                  : PALETTE.dangerCoral;
         const chipX = rightCursor - chipW;
         const chipY = Math.round(readoutY - 7);
         traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 2);
         ctx.fillStyle = 'rgba(11, 15, 26, 0.9)';
         ctx.fill();
-        ctx.strokeStyle = withAlpha(stColor, 0.85);
+        ctx.strokeStyle = withAlpha(chip.color, 0.85);
         ctx.lineWidth = 1;
         ctx.stroke();
 
         ctx.textAlign = 'center';
-        drawHaloText(ctx, stText, chipX + chipW * 0.5, readoutY + 0.5, stColor, 1.8);
+        drawHaloText(ctx, chip.text, chipX + chipW * 0.5, readoutY + 0.5, chip.color, 1.8);
         rightCursor -= chipW + 4;
         drawnStatuses += 1;
       }
-      const hiddenCount = foeStatuses.length - drawnStatuses;
+      const hiddenCount = foeStatusChips.length - drawnStatuses;
       if (hiddenCount > 0) {
         ctx.textAlign = 'right';
         const overflowText = `+${hiddenCount}`;
-        const ovW = Math.ceil(ctx.measureText(overflowText).width);
+        const ovW = this.measureMono12CeilWidth(ctx, overflowText);
         if (rightCursor - ovW >= hpRightBound) {
           drawHaloText(ctx, overflowText, rightCursor, readoutY, PALETTE.textSecondary, 2);
         }
@@ -6441,6 +6628,14 @@ export class ExploreScene extends Phaser.Scene {
     this.battleEntranceExploreDungeonView = null;
     this.battleEntranceExploreSprites = [];
     this.lastSyncedBattleHudAlpha = 1;
+    this.lastSyncedHudVm = null;
+    this.lastSyncedHudStateKey = '';
+    this.backFoeMiniLayoutCache.clear();
+    this.backFoeMiniLayoutCtx = null;
+    this.mono12WidthCache.clear();
+    this.mono12WidthCtx = null;
+    lastResolvedBattleRef = null;
+    lastResolvedBattleUnits = null;
     this.pendingBattleStartFeedback = null;
     this.battleOutroView = null;
     this.battleOutroRemainingSec = 0;

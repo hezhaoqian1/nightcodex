@@ -695,14 +695,51 @@ export function mountCodexModal(
     searchClearBtn.hidden = searchQuery.length === 0;
   }
 
+  let detailScrollRafId: number | null = null;
+  let lastDetailHasMoreBelow = false;
+
+  function syncDetailScrollCue(): void {
+    if (destroyed) {
+      return;
+    }
+    const maxScroll = detailPane.scrollHeight - detailPane.clientHeight;
+    const hasMoreBelow =
+      Number.isFinite(maxScroll) &&
+      maxScroll > 4 &&
+      Number.isFinite(detailPane.scrollTop) &&
+      detailPane.scrollTop < maxScroll - 4;
+    if (hasMoreBelow !== lastDetailHasMoreBelow) {
+      lastDetailHasMoreBelow = hasMoreBelow;
+      detailPane.classList.toggle('nc-codex-detail-pane--has-more-below', hasMoreBelow);
+    }
+  }
+
+  function scheduleDetailScrollCue(): void {
+    syncDetailScrollCue();
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      if (detailScrollRafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(detailScrollRafId);
+      }
+      detailScrollRafId = window.requestAnimationFrame(() => {
+        detailScrollRafId = null;
+        syncDetailScrollCue();
+      });
+    }
+  }
+
   function renderDetailPanel(entry: CodexEntryView | null): void {
     releaseCanvases(detailCanvases);
     detailCanvases = [];
     detailPane.replaceChildren();
+    detailPane.scrollTop = 0;
 
     if (!entry) {
       const empty = createEl('div', 'nc-codex-empty', '未选中兽影，请调整筛选条件。');
       detailPane.appendChild(empty);
+      scheduleDetailScrollCue();
       return;
     }
 
@@ -1047,6 +1084,7 @@ export function mountCodexModal(
 
     affixSection.appendChild(affixList);
     detailPane.appendChild(affixSection);
+    scheduleDetailScrollCue();
   }
 
   function syncSelectedCardInPlace(): void {
@@ -1913,6 +1951,8 @@ export function mountCodexModal(
   closeBtn.addEventListener('click', onCloseBtnClick);
   guideLocateBtn.addEventListener('click', onGuideLocateClick);
   guideMissingBtn.addEventListener('click', onGuideMissingClick);
+  detailPane.addEventListener('scroll', syncDetailScrollCue);
+  window.addEventListener('resize', syncDetailScrollCue);
   window.addEventListener('keydown', onWindowKeyDown, true);
 
   container.appendChild(backdrop);
@@ -1967,6 +2007,8 @@ export function mountCodexModal(
     if (lastCodexSignature === '' || codexChanged) {
       lastCodexSignature = nextSig;
       renderCodexView();
+    } else if (wasClosed) {
+      scheduleDetailScrollCue();
     }
     const focusInsideModal =
       document.activeElement instanceof Node && modal.contains(document.activeElement);
@@ -2020,7 +2062,15 @@ export function mountCodexModal(
     closeBtn.removeEventListener('click', onCloseBtnClick);
     guideLocateBtn.removeEventListener('click', onGuideLocateClick);
     guideMissingBtn.removeEventListener('click', onGuideMissingClick);
+    detailPane.removeEventListener('scroll', syncDetailScrollCue);
+    window.removeEventListener('resize', syncDetailScrollCue);
     window.removeEventListener('keydown', onWindowKeyDown, true);
+    if (detailScrollRafId !== null) {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(detailScrollRafId);
+      }
+      detailScrollRafId = null;
+    }
     releaseCanvases(detailCanvases);
     detailCanvases = [];
     for (const cachedCard of cardCacheBySpecies.values()) {
