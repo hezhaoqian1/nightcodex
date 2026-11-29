@@ -837,4 +837,82 @@ describe('CodexDataset static validation', () => {
     }
     expect(dominated, 'No same-clan 0-cost active skill may strictly dominate another').toEqual([]);
   });
+
+  it('prevents Round-8 deep-audit structural & copy regressions (P0-4 compass dominance, P1-1 48x48 5-stat dominance, P1-6 skill clones, P1-8/9 lore & low_hp, P2-2 passive <=92, P2-3 synergyTags)', () => {
+    // 1. P1-1: Zero same-rarity 5-stat dominance across ALL 48 species (hp, atk, def, spd, startingShield)
+    const statDoms: string[] = [];
+    for (const a of CODEX_DATASET.species) {
+      for (const b of CODEX_DATASET.species) {
+        if (a.id === b.id || a.rarity !== b.rarity) continue;
+        const as = a.startingShield ?? 0;
+        const bs = b.startingShield ?? 0;
+        if (
+          a.stats.hp >= b.stats.hp &&
+          a.stats.atk >= b.stats.atk &&
+          a.stats.def >= b.stats.def &&
+          a.stats.spd >= b.stats.spd &&
+          as >= bs &&
+          (a.stats.hp > b.stats.hp ||
+            a.stats.atk > b.stats.atk ||
+            a.stats.def > b.stats.def ||
+            a.stats.spd > b.stats.spd ||
+            as > bs)
+        ) {
+          statDoms.push(`${a.id} (${a.rarity}) > ${b.id}`);
+        }
+      }
+    }
+    expect(statDoms, 'Zero same-rarity strict 5-stat species dominance across all 48 species').toEqual([]);
+
+    // 2. P0-4: relic_shadow_compass must NOT strictly dominate relic_night_lantern with a toothless <=2% bond drawback
+    const compass = CODEX_DATASET.relics.find((r) => r.id === 'relic_shadow_compass')!;
+    const lantern = CODEX_DATASET.relics.find((r) => r.id === 'relic_night_lantern')!;
+    if (compass.drawback.type === 'bond_rate_bonus') {
+      expect(
+        compass.drawback.value,
+        'If relic_shadow_compass uses bond_rate_bonus drawback while beating night_lantern on evade, penalty must be worse than lantern (-2.5% effective)',
+      ).toBeLessThanOrEqual(-0.05);
+    }
+    expect(lantern.drawback.type).toBe('hostility_delta');
+
+    // 3. P1-6: Batch 4B skills must not clone an existing same-clan skill template (same target, cost, hits, and exact effect-kind signature)
+    const effectSig = (id: string): string => {
+      const sk = CODEX_DATASET.skills.find((s) => s.id === id)!;
+      const kinds = sk.effects
+        .map((ef) => {
+          if (ef.kind === 'damage') return `dmg:h${String(ef.hits ?? 1)}:p${ef.pierceShield ? '1' : '0'}:e${ef.echoRatio ? '1' : '0'}`;
+          if (ef.kind === 'apply_status') return `st:${ef.status?.statusId ?? ''}`;
+          return ef.kind;
+        })
+        .sort()
+        .join('+');
+      const costVal = 'value' in sk.cost ? sk.cost.value : 0;
+      return `${sk.clan}|${sk.target}|${sk.cost.type}:${String(costVal)}|${kinds}`;
+    };
+    expect(effectSig('seal_engrave'), 'seal_engrave must not clone seal_vine template').not.toBe(effectSig('seal_vine'));
+    expect(effectSig('echo_beat'), 'echo_beat must not clone echo_surge template').not.toBe(effectSig('echo_surge'));
+    expect(effectSig('echo_crackle'), 'echo_crackle must not clone echo_bell template').not.toBe(effectSig('echo_bell'));
+
+    // 4. P1-8 & P2-3: relic_fracture_mirror & relic_still_incense lore must match actual drawbacks (no stale damage-reduction copy); inkstone & jade_pendant must include ember synergyTag
+    const mirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_fracture_mirror')!;
+    expect(mirror.lore, 'relic_fracture_mirror lore must not cite removed damage reduction (杀锋)').not.toContain('杀锋');
+    const stillIncense = CODEX_DATASET.relics.find((r) => r.id === 'relic_still_incense')!;
+    expect(stillIncense.lore, 'relic_still_incense lore must not cite removed damage reduction (锋芒俱敛)').not.toContain('锋芒俱敛');
+    const inkstone = CODEX_DATASET.relics.find((r) => r.id === 'relic_abyss_inkstone')!;
+    const jadePendant = CODEX_DATASET.relics.find((r) => r.id === 'relic_jade_pendant')!;
+    expect(inkstone.synergyTags, 'relic_abyss_inkstone must include ember synergyTag').toContain('ember');
+    expect(jadePendant.synergyTags, 'relic_jade_pendant must include ember synergyTag').toContain('ember');
+
+    // 5. P1-9: Any species tagged low_hp must actually satisfy CODEX.md threshold hp <= 90
+    const badLowHp = CODEX_DATASET.species
+      .filter((sp) => sp.weaknessTags.includes('low_hp') && sp.stats.hp > 90)
+      .map((sp) => `${sp.id}(hp=${String(sp.stats.hp)})`);
+    expect(badLowHp, 'All species tagged low_hp must satisfy hp <= 90 per CODEX.md').toEqual([]);
+
+    // 6. P2-2: ALL 108 skill descriptions (both active and passive) must fit <= 92 chars for UI popover safety
+    const overLen = CODEX_DATASET.skills
+      .filter((sk) => sk.description.length > 92)
+      .map((sk) => `${sk.id}(${sk.trigger}, len=${String(sk.description.length)})`);
+    expect(overLen, 'All active and passive skill descriptions must stay <= 92 chars').toEqual([]);
+  });
 });

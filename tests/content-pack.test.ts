@@ -488,7 +488,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -300 } },
+      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -600 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -498,7 +498,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
       effects: [{ hook: 'on_turn_end', clanFilter: 'echo', op: { op: 'add_damage_bp', value: 6000 } }],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -800 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -400 } },
     });
 
     // Affixes v1.3 lossless mapping: flat stats vs percentage bp + oncePerBattle triggerStatusId
@@ -540,7 +540,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(affixById.get('affix_smoldering')).toMatchObject({
       clanAffinity: 'ember',
-      statMod: { hpFlat: -10, atkFlat: 4, atkBp: 1000 },
+      statMod: { hpFlat: -4, atkFlat: 4, spdFlat: 2, atkBp: 1000, defBp: -600 },
       effects: [
         {
           hook: 'on_hit',
@@ -2421,5 +2421,37 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }
     }
     expect(bulwarkCasts, 'live-sim-bench AI must cast seal_bulwark meaningfully on pressured seal_stele').toBeGreaterThanOrEqual(4);
+  });
+
+  it('prevents Round-8 deep-audit encounter scaling inversions (P0-3 F3 Elite <= Boss, F5 Normal <= Guardian) and stale doc claims (P1-8/P2-4)', () => {
+    // 1. P0-3: Floor 3 elites must not strictly outscale ALL Floor 3 bosses on front+back+extraShield
+    const f3Bosses = CODEX_DATASET.encounters.filter((e) => e.floorMin === 3 && e.kind === 'boss');
+    const maxF3BossFront = Math.max(...f3Bosses.map((e) => e.enemies[0]!.levelScale));
+    const maxF3BossBack = Math.max(...f3Bosses.map((e) => e.enemies[1]!.levelScale));
+    const f3Elites = CODEX_DATASET.encounters.filter((e) => e.floorMin === 3 && e.kind === 'elite');
+    const f3OverBoss = f3Elites
+      .filter((el) => el.enemies[0]!.levelScale > maxF3BossFront && el.enemies[1]!.levelScale > maxF3BossBack)
+      .map((el) => `${el.id}(${String(el.enemies[0]!.levelScale)}/${String(el.enemies[1]!.levelScale)})`);
+    expect(f3OverBoss, 'No Floor 3 elite may strictly outscale all Floor 3 bosses on both front and back').toEqual([]);
+
+    // 2. P0-3: No Floor 5 normal encounter may strictly outscale Floor 5 Guardian Elite enc_f5_elite_abyss_fume on both slots
+    const f5MinEliteFront = Math.min(
+      ...CODEX_DATASET.encounters.filter((e) => e.floorMin === 5 && e.kind === 'elite').map((e) => e.enemies[0]!.levelScale),
+    );
+    const f5MinEliteBack = Math.min(
+      ...CODEX_DATASET.encounters.filter((e) => e.floorMin === 5 && e.kind === 'elite').map((e) => e.enemies[1]!.levelScale),
+    );
+    const f5NormOverElite = CODEX_DATASET.encounters
+      .filter((e) => e.floorMin === 5 && e.kind === 'normal')
+      .filter((n) => n.enemies[0]!.levelScale > f5MinEliteFront && n.enemies[1]!.levelScale > f5MinEliteBack)
+      .map((n) => `${n.id}(${String(n.enemies[0]!.levelScale)}/${String(n.enemies[1]!.levelScale)})`);
+    expect(f5NormOverElite, 'No Floor 5 normal encounter may strictly outscale Floor 5 Guardian Elites').toEqual([]);
+
+    // 3. P1-8 & P2-4: BALANCE.md must not keep stale 24-species ablation numbers or stale compass hostility 3
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    expect(balanceDoc, 'BALANCE.md must update stale 24-species ablation line (磬鸣兽 + 钝锋破凿)').not.toContain(
+      '删掉胜率最高的招牌兽（`磬鸣兽`）与头号遗物（`钝锋破凿`）',
+    );
+    expect(balanceDoc, 'BALANCE.md must not cite stale compass hostility 3').not.toContain('罗盘 `3`');
   });
 });

@@ -58,11 +58,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_smoldering',
     name: '暗燃',
     rarity: 'rare',
-    statMods: { atk: 4, hp: -10 },
-    statPctMods: { atk: 0.1 },
+    statMods: { atk: 4, spd: 2, hp: -4 },
+    statPctMods: { atk: 0.1, def: -0.06 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
-    description: '心火隐燃不灭，攻击 +4 且攻击 +10%，气血 -10，每战首次叠加「薪火」额外 +1 层。',
+    description: '心火隐燃不灭，攻击 +4 且 +10%、速度 +2，气血 -4、防御 -6%，每战首次叠加「薪火」额外 +1 层。',
   },
   {
     id: 'affix_spirit_calm',
@@ -111,9 +111,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_glass_gale',
     name: '疾羽',
     rarity: 'common',
-    statMods: { atk: 2, spd: 2, hp: -4, def: -2 },
+    statMods: { atk: 2, spd: 4, hp: -4, def: -2 },
     bonusTag: 'skirmisher',
-    description: '身轻羽疾抢攻凌厉，攻击 +2、速度 +2，气血 -4、防御 -2，极怕正面承伤。',
+    description: '身轻羽疾抢攻凌厉，攻击 +2、速度 +4，气血 -4、防御 -2，极怕正面承伤。',
   },
   // ==================== 新增精良词条 (uncommon +4 -> 共 7) ====================
   {
@@ -386,9 +386,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_steady_aura',
     name: '镇息',
     rarity: 'common',
-    statMods: { def: 4, spd: -2, atk: -2 },
+    statMods: { hp: 8, def: 3, spd: -1, atk: -1 },
     bonusTag: 'bond',
-    description: '沉稳敛锋厚甲安魂，防御 +4，速度 -2、攻击 -2，在场尝试结契时成功率额外 +5%。',
+    description: '沉稳敛锋厚甲安魂，气血 +8、防御 +3，速度 -1、攻击 -1，在场尝试结契时成功率额外 +5%。',
   },
   {
     id: 'affix_basalt_plate',
