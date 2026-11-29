@@ -398,6 +398,8 @@ interface StepCombatAnalysis {
   readonly weaknessTotal: number;
   readonly pactOutcome: PactOutcomeRecord | null;
   readonly healTotal: number;
+  readonly shieldGained: number;
+  readonly castSkillId: string | null;
   readonly shrineClaimed: boolean;
   readonly floorDescended: boolean;
 }
@@ -554,7 +556,74 @@ function formatBpPct(bp: number): string {
   return `${String(whole)}.${String(rem).padStart(2, '0')}%`;
 }
 
-function analyzeLastStepCombat(state: RunState, initialFrontIndex: number): StepCombatAnalysis {
+function hasActiveSlot2Skill(member: CreatureInstance | undefined): boolean {
+  const sk2Id = member?.skillIds[2];
+  return sk2Id !== undefined && SKILL_DEF_BY_ID.get(sk2Id)?.trigger === 'active';
+}
+
+function formatSkillCompactTag(
+  skillId: string,
+  actor: CreatureInstance,
+  skillCooldowns: Readonly<Record<string, number>>,
+): string {
+  const def = SKILL_DEF_BY_ID.get(skillId);
+  const name = truncateText(getSkillName(skillId), 4);
+  if (def === undefined) {
+    return name;
+  }
+
+  const tags: string[] = [];
+  const cdKey = `${actor.uid}:${skillId}`;
+  const rawCd = Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
+    ? skillCooldowns[cdKey]
+    : 0;
+  const cdLeft = rawCd !== undefined && Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
+
+  if (cdLeft > 0) {
+    tags.push(`冷${String(cdLeft)}✗`);
+  } else if (def.cost.type === 'cooldown' && def.cost.amount > 0) {
+    tags.push(`冷${String(Math.floor(def.cost.amount))}`);
+  } else if (def.cost.type === 'charge' && def.cost.amount > 0) {
+    const sufficient = actor.charge >= def.cost.amount;
+    tags.push(sufficient ? `充${String(def.cost.amount)}` : `充${String(def.cost.amount)}✗`);
+  } else if (def.cost.type === 'hp_pct' && def.cost.amount > 0) {
+    const hpCostBp = Math.max(0, Math.min(10000, Math.floor(def.cost.amount)));
+    const hpCost = Math.max(1, Math.floor((actor.maxHp * hpCostBp) / 10000));
+    const sufficient = actor.hp > hpCost;
+    const pctStr = formatBpPct(hpCostBp);
+    tags.push(sufficient ? `血-${pctStr}` : `血-${pctStr}✗`);
+  } else if (
+    def.cost.type === 'none' &&
+    (def.effect === 'damage' || def.effect === 'strip_shield')
+  ) {
+    tags.push('+1充');
+  }
+
+  if (def.effect === 'shield') {
+    tags.push('护盾');
+  } else if (def.effect === 'heal') {
+    tags.push('回血');
+  }
+
+  const weakStacks =
+    def.weaknessStacks !== undefined && def.weaknessStacks > 0
+      ? Math.floor(def.weaknessStacks)
+      : def.effect === 'apply_weakness'
+        ? 1
+        : 0;
+  if (weakStacks > 0) {
+    tags.push(`虚+${String(weakStacks)}`);
+  }
+
+  return tags.length > 0 ? `${name}(${tags.join('/')})` : name;
+}
+
+function analyzeLastStepCombat(
+  state: RunState,
+  initialFrontIndex: number,
+  prevPartyMembers?: readonly CreatureInstance[],
+  castSkillId?: string | null,
+): StepCombatAnalysis {
   const backRowEventIndices = new Set<number>();
   const backRowHitByUid = new Map<string, PartyHitRecord>();
   const frontHitByUid = new Map<string, PartyHitRecord>();
@@ -674,6 +743,23 @@ function analyzeLastStepCombat(state: RunState, initialFrontIndex: number): Step
     }
   }
 
+  let shieldGained = 0;
+  if (ignoredReason === null && prevPartyMembers !== undefined) {
+    for (const member of state.party.members) {
+      const prevMember = prevPartyMembers.find((m) => m.uid === member.uid);
+      if (prevMember === undefined) {
+        continue;
+      }
+      const blocked =
+        (frontHitByUid.get(member.uid)?.blockedByShield ?? 0) +
+        (backRowHitByUid.get(member.uid)?.blockedByShield ?? 0);
+      const gained = member.shield + blocked - prevMember.shield;
+      if (gained > 0) {
+        shieldGained += gained;
+      }
+    }
+  }
+
   return {
     backRowEventIndices,
     backRowHitByUid,
@@ -689,6 +775,8 @@ function analyzeLastStepCombat(state: RunState, initialFrontIndex: number): Step
     weaknessTotal,
     pactOutcome,
     healTotal,
+    shieldGained,
+    castSkillId: ignoredReason === null ? (castSkillId ?? null) : null,
     shrineClaimed,
     floorDescended,
   };
@@ -790,10 +878,15 @@ function formatActionIgnored(state: RunState, reason: string): string {
       if (state.phase === 'reward') {
         return '请先完成择赏';
       }
-      if (state.phase === 'battle' && state.battle?.isBoss === true) {
-        return '激战镇守中：[Space/J] 强攻 · [K] 压制 · [P] 结契 · [1-3] 换人';
+      if (state.phase === 'battle') {
+        const activeMember = state.party.members[state.party.activeIndex];
+        const skillHint = hasActiveSlot2Skill(activeMember) ? '[J/K/L] 出招' : '[J/K] 出招';
+        if (state.battle?.isBoss === true) {
+          return `激战镇守中：${skillHint} · [P] 结契 · [1-3] 换人`;
+        }
+        return `激战中：${skillHint} · [P] 结契 · [1-3] 换人 · [F] 撤退`;
       }
-      return '激战中：[Space/J] 强攻 · [K] 压制 · [P] 结契 · [1-3] 换人 · [F] 撤退';
+      return '激战中：[J/K/L] 出招 · [P] 结契 · [1-3] 换人 · [F] 撤退';
     case 'not_in_battle_phase':
       return '当前未处于遭遇战';
     case 'not_on_stairs':
@@ -812,6 +905,14 @@ function formatActionIgnored(state: RunState, reason: string): string {
       return '当前无存活主战异兽';
     case 'skill_index_out_of_bounds':
       return '该招式栏位不可用';
+    case 'skill_on_cooldown':
+      return '该招式冷却中，请改用其他招式或换人';
+    case 'insufficient_charge':
+      return '充能不足，先按 [J] 基础招式蓄能';
+    case 'insufficient_hp':
+      return '气血不足，无法燃血施放此招';
+    case 'passive_skill_not_castable':
+      return '该招式为被动触发技，无需主动施放';
     case 'target_index_out_of_bounds':
       return '目标敌兽栏位不可用';
     case 'no_living_enemy':
@@ -1501,6 +1602,9 @@ class ExploreScene extends Phaser.Scene {
       if (code === 'KeyK') {
         return { type: 'use_skill', skillIndex: 1 };
       }
+      if (code === 'KeyL') {
+        return { type: 'use_skill', skillIndex: 2 };
+      }
       if (code === 'KeyP') {
         return { type: 'attempt_pact' };
       }
@@ -1570,7 +1674,16 @@ class ExploreScene extends Phaser.Scene {
     }
     const initialFront =
       input.type === 'restart' ? nextState.party.activeIndex : prevFrontIndex;
-    this.lastStepCombat = analyzeLastStepCombat(nextState, initialFront);
+    const isBattleSkillUse = prevState.phase === 'battle' && input.type === 'use_skill';
+    const castSkillId = isBattleSkillUse
+      ? (prevState.party.members[prevFrontIndex]?.skillIds[input.skillIndex] ?? null)
+      : null;
+    this.lastStepCombat = analyzeLastStepCombat(
+      nextState,
+      initialFront,
+      isBattleSkillUse ? prevState.party.members : undefined,
+      castSkillId,
+    );
     this.bossJustUnlockedStairs =
       input.type !== 'restart' &&
       nextState.floor === prevFloor &&
@@ -1643,6 +1756,37 @@ class ExploreScene extends Phaser.Scene {
       (event) => event.type === 'encounter_triggered',
     );
     const hasFled = state.lastEvents.some((event) => event.type === 'fled');
+
+    if (
+      combat.playerHits.length === 0 &&
+      combat.manualSwitch === null &&
+      combat.pactOutcome === null &&
+      combat.ignoredReason === null &&
+      !combat.fleeBlocked
+    ) {
+      const prefix = state.tick > 0 ? `#${String(state.tick)} ` : '';
+      if (combat.shieldGained > 0) {
+        const skillLabel =
+          combat.castSkillId !== null ? truncateText(getSkillName(combat.castSkillId), 6) : '稳固阵势';
+        this.eventLog.push({
+          text: `${prefix}${skillLabel} 护盾 +${String(combat.shieldGained)}`,
+          color: TEXT_COLORS.logJade,
+        });
+      } else if (combat.healTotal === 0 && combat.weaknessApplied === 0 && combat.castSkillId !== null) {
+        const castDef = SKILL_DEF_BY_ID.get(combat.castSkillId);
+        if (castDef?.effect === 'heal') {
+          this.eventLog.push({
+            text: `${prefix}${truncateText(castDef.name, 6)}（全员气血已满）`,
+            color: TEXT_COLORS.logJade,
+          });
+        } else if (castDef?.effect === 'apply_weakness') {
+          this.eventLog.push({
+            text: `${prefix}${truncateText(castDef.name, 6)}（敌虚弱已满层）`,
+            color: TEXT_COLORS.logAmber,
+          });
+        }
+      }
+    }
 
     for (let i = 0; i < state.lastEvents.length; i += 1) {
       const event = state.lastEvents[i];
@@ -2619,9 +2763,15 @@ class ExploreScene extends Phaser.Scene {
     const enrageTag =
       battle.enemyEnrageStacks > 0 ? ` 🔥激怒×${String(battle.enemyEnrageStacks)}` : '';
     const bossTag = battle.isBoss ? ' [镇守]' : '';
+    const activeMember = this.runState.party.members[this.runState.party.activeIndex];
+    const hasSlot2 = hasActiveSlot2Skill(activeMember);
     const actionLine = battle.isBoss
-      ? '[J]攻 [K]压制 [P]结契 [1-3]换'
-      : '[J]攻 [K]压 [P]契 [1-3]换 [F]撤';
+      ? hasSlot2
+        ? '[J/K/L]招 [P]结契 [1-3]换'
+        : '[J]攻 [K]压制 [P]结契 [1-3]换'
+      : hasSlot2
+        ? '[J/K/L]技 [P]契 [1-3]换 [F]撤'
+        : '[J]攻 [K]压 [P]契 [1-3]换 [F]撤';
 
     return [
       `敌兽：${truncateText(getSpeciesName(enemy.speciesId), 14)}${bossTag}`,
@@ -3000,9 +3150,11 @@ class ExploreScene extends Phaser.Scene {
     gfx.strokeRect(hintX + 0.5, hintY + 0.5, hintW - 1, hintH - 1);
 
     if (this.battleActionHintText !== null) {
+      const activeMember = this.runState.party.members[this.runState.party.activeIndex];
+      const slot2Hint = hasActiveSlot2Skill(activeMember) ? '  ·  [L] 秘技' : '';
       const hintLine = battle.isBoss
-        ? '[Space/J] 强攻  ·  [K] 压制叠虚弱  ·  [P] 尝试结契  ·  [1/2/3] 换人(耗回合)  ·  镇守不可撤退  ·  [R] 重开'
-        : '[Space/J] 强攻  ·  [K] 压制叠虚弱  ·  [P] 尝试结契  ·  [1/2/3] 换人(耗回合)  ·  [F] 撤退 (+10敌意)  ·  [R] 重开';
+        ? `[Space/J] 强攻  ·  [K] 压制${slot2Hint}  ·  [P] 尝试结契  ·  [1/2/3] 换人(耗回合)  ·  镇守不可撤退  ·  [R] 重开`
+        : `[Space/J] 强攻  ·  [K] 压制${slot2Hint}  ·  [P] 尝试结契  ·  [1/2/3] 换人(耗回合)  ·  [F] 撤退(+10敌意)  ·  [R] 重开`;
       this.battleActionHintText.setPosition(MAP_BOX_X + MAP_BOX_W / 2, hintY + hintH / 2).setVisible(true);
       fitTextToWidth(this.battleActionHintText, hintLine, hintW - 20);
     }
@@ -3504,6 +3656,9 @@ class ExploreScene extends Phaser.Scene {
     } else if (
       combat.playerHits.length > 0 ||
       combat.manualSwitch !== null ||
+      combat.healTotal > 0 ||
+      combat.weaknessApplied > 0 ||
+      combat.shieldGained > 0 ||
       combat.frontHits.length > 0 ||
       combat.backRowHits.length > 0
     ) {
@@ -3540,6 +3695,32 @@ class ExploreScene extends Phaser.Scene {
         segments.push(
           `换人：#${String(combat.manualSwitch.toIndex + 1)} ${toName} 任前锋(耗回合)`,
         );
+      } else if (combat.pactOutcome === null) {
+        if (combat.healTotal > 0) {
+          const weakSuffix =
+            combat.weaknessApplied > 0
+              ? `·敌虚弱+${String(combat.weaknessApplied)}→${String(combat.weaknessTotal)}层`
+              : '';
+          segments.push(`我方施展回血技(+${String(combat.healTotal)}HP)${weakSuffix}`);
+        } else if (combat.weaknessApplied > 0) {
+          const shieldPrefix =
+            combat.shieldGained > 0 ? `护盾+${String(combat.shieldGained)}·` : '';
+          segments.push(
+            `我方${shieldPrefix}压制破绽(敌虚弱+${String(combat.weaknessApplied)}→${String(combat.weaknessTotal)}层)`,
+          );
+        } else if (combat.shieldGained > 0) {
+          segments.push(`我方稳固阵势(护盾+${String(combat.shieldGained)})`);
+        } else if (combat.frontHits.length > 0 || combat.backRowHits.length > 0) {
+          const castDef =
+            combat.castSkillId !== null ? SKILL_DEF_BY_ID.get(combat.castSkillId) : undefined;
+          if (castDef?.effect === 'heal') {
+            segments.push(`我方施展${truncateText(castDef.name, 6)}(气血已满)`);
+          } else if (castDef?.effect === 'apply_weakness') {
+            segments.push(`我方施展${truncateText(castDef.name, 6)}(敌虚弱已满层)`);
+          } else {
+            segments.push('我方稳固阵势(护盾生效)');
+          }
+        }
       }
 
       if (combat.frontHits.length > 0) {
@@ -3562,7 +3743,12 @@ class ExploreScene extends Phaser.Scene {
       line1Text = segments.join('  |  ');
       if (hasAutoSwitches) {
         line1Color = TEXT_COLORS.logAlert;
-      } else if (firstHit?.relation === 'advantage') {
+      } else if (
+        firstHit?.relation === 'advantage' ||
+        (firstHit === undefined &&
+          combat.manualSwitch === null &&
+          (combat.healTotal > 0 || combat.shieldGained > 0 || combat.weaknessApplied > 0))
+      ) {
         line1Color = TEXT_COLORS.logJadeBright;
       }
     } else {
@@ -3582,7 +3768,8 @@ class ExploreScene extends Phaser.Scene {
         activeMember !== undefined
           ? `#${String(activeIdx + 1)} ${truncateText(getSpeciesName(activeMember.speciesId), 10)}`
           : '前锋';
-      line1Text = `${entryVerb}：${enemyLabel}  ·  ${activeLabel} 迎战，可 [J]强攻 / [K]压制叠虚弱 / [P]结契`;
+      const slot2Prompt = hasActiveSlot2Skill(activeMember) ? ' / [L]秘技' : '';
+      line1Text = `${entryVerb}：${enemyLabel}  ·  ${activeLabel} 迎战，可 [J]强攻 / [K]压制${slot2Prompt} / [P]结契`;
     }
 
     if (this.battleFeedbackPrimaryText !== null) {
@@ -3914,7 +4101,7 @@ class ExploreScene extends Phaser.Scene {
         gfx.fillRect(barX, shY, Math.max(3, Math.floor(barW * shRatio)), 4);
       }
 
-      // Exact HP + ATK/DEF + Level readout
+      // Exact HP + Charge + ATK/DEF + Level readout
       const shieldSuffix = member.shield > 0 ? ` 盾${String(member.shield)}` : '';
       widgets.statsText
         .setPosition(cardX + 12, cardY + 120)
@@ -3922,48 +4109,76 @@ class ExploreScene extends Phaser.Scene {
         .setVisible(true);
       fitTextToWidth(
         widgets.statsText,
-        `HP ${String(member.hp)}/${String(member.maxHp)} · 攻${String(member.atk)} 防${String(member.def)}${shieldSuffix} · Lv.${String(member.level)}`,
+        `HP ${String(member.hp)}/${String(member.maxHp)} · 充${String(member.charge)}/${String(member.maxCharge)} · 攻${String(member.atk)} 防${String(member.def)}${shieldSuffix} · Lv.${String(member.level)}`,
         cardW - 24,
       );
 
       // Bottom Action Cue Pill
       const actX = cardX + 12;
-      const actY = cardY + 150;
       const actW = cardW - 24;
-      const actH = 30;
       if (isActiveFront) {
+        const activePrompts: string[] = [];
+        const keyLabels = ['J', 'K', 'L'] as const;
+        if (member.skillIds.length === 0) {
+          activePrompts.push('[J]强攻', '[K]压制(虚+1)');
+        } else {
+          for (
+            let slot = 0;
+            slot < Math.min(member.skillIds.length, keyLabels.length);
+            slot += 1
+          ) {
+            const skillId = member.skillIds[slot];
+            const keyLabel = keyLabels[slot];
+            if (skillId === undefined || keyLabel === undefined) {
+              continue;
+            }
+            const def = SKILL_DEF_BY_ID.get(skillId);
+            if (def !== undefined && def.trigger !== 'active') {
+              continue;
+            }
+            activePrompts.push(
+              `[${keyLabel}]${formatSkillCompactTag(skillId, member, this.runState.battle?.skillCooldowns ?? {})}`,
+            );
+          }
+          if (activePrompts.length === 0) {
+            activePrompts.push('[J]基础击');
+          }
+        }
+
+        const useTwoLines = activePrompts.length >= 3;
+        const actY = useTwoLines ? cardY + 146 : cardY + 150;
+        const actH = useTwoLines ? 38 : 30;
         gfx.fillStyle(COLORS.battleActionFrontFill, 1);
         gfx.fillRect(actX, actY, actW, actH);
         gfx.lineStyle(1.2, COLORS.battleCardActiveBorder, 0.95);
         gfx.strokeRect(actX + 0.5, actY + 0.5, actW - 1, actH - 1);
-        let frontCue: string;
-        if (member.skillIds.length === 0) {
-          frontCue = '[J]强攻  ·  [K]压制(虚+1)';
-        } else {
-          const sk0Name = truncateText(getSkillName(member.skillIds[0] ?? 'basic_strike'), 5);
-          const sk1Id = member.skillIds[1];
-          if (sk1Id === undefined) {
-            frontCue = `[Space / J] ${sk0Name}`;
-          } else {
-            const sk1Def = SKILL_DEF_BY_ID.get(sk1Id);
-            const sk1WeakStacks =
-              sk1Def?.weaknessStacks !== undefined && sk1Def.weaknessStacks > 0
-                ? Math.floor(sk1Def.weaknessStacks)
-                : sk1Def?.effect === 'apply_weakness'
-                  ? 1
-                  : 0;
-            const sk1WeakTag = sk1WeakStacks > 0 ? `(虚+${String(sk1WeakStacks)})` : '';
-            const sk1Name = truncateText(getSkillName(sk1Id), 5);
-            frontCue = `[J]${sk0Name}  ·  [K]${sk1Name}${sk1WeakTag}`;
-          }
-        }
+
         widgets.actionText
           .setPosition(cardX + cardW / 2, actY + actH / 2)
+          .setFontSize('11px')
+          .setAlign('center')
           .setColor(TEXT_COLORS.logJadeBright)
           .setFontStyle('bold')
           .setVisible(true);
-        fitTextToWidth(widgets.actionText, frontCue, actW - 12);
+
+        if (useTwoLines) {
+          const line1Raw = `${activePrompts[0] ?? ''} · ${activePrompts[1] ?? ''}`;
+          const line2Raw = activePrompts[2] ?? '';
+          fitTextToWidth(widgets.actionText, line1Raw, actW - 12);
+          const fittedLine1 = widgets.actionText.text;
+          fitTextToWidth(widgets.actionText, line2Raw, actW - 12);
+          const fittedLine2 = widgets.actionText.text;
+          widgets.actionText.setText(`${fittedLine1}\n${fittedLine2}`);
+        } else {
+          const frontCue =
+            activePrompts.length === 1
+              ? `[Space / ${activePrompts[0]?.slice(1) ?? 'J]基础击'}`
+              : activePrompts.join(' · ');
+          fitTextToWidth(widgets.actionText, frontCue, actW - 12);
+        }
       } else if (!isFainted) {
+        const actY = cardY + 150;
+        const actH = 30;
         gfx.fillStyle(COLORS.battleActionBenchFill, 1);
         gfx.fillRect(actX, actY, actW, actH);
         gfx.lineStyle(
@@ -3974,17 +4189,23 @@ class ExploreScene extends Phaser.Scene {
         gfx.strokeRect(actX + 0.5, actY + 0.5, actW - 1, actH - 1);
         widgets.actionText
           .setPosition(cardX + cardW / 2, actY + actH / 2)
+          .setFontSize('12px')
+          .setAlign('center')
           .setText(`[${slotNum}] 换入前锋（消耗回合）`)
           .setColor(highlightBackHit ? TEXT_COLORS.battleAmber : TEXT_COLORS.body)
           .setFontStyle('normal')
           .setVisible(true);
       } else {
+        const actY = cardY + 150;
+        const actH = 30;
         gfx.fillStyle(COLORS.battleActionDisabledFill, 1);
         gfx.fillRect(actX, actY, actW, actH);
         gfx.lineStyle(1, COLORS.battleCardFaintedBorder, 0.9);
         gfx.strokeRect(actX + 0.5, actY + 0.5, actW - 1, actH - 1);
         widgets.actionText
           .setPosition(cardX + cardW / 2, actY + actH / 2)
+          .setFontSize('12px')
+          .setAlign('center')
           .setText('不可出战')
           .setColor(TEXT_COLORS.subtle)
           .setFontStyle('normal')
@@ -4129,12 +4350,13 @@ class ExploreScene extends Phaser.Scene {
     }
     const { phase, battle } = this.runState;
     if (phase === 'battle' && battle !== null) {
-      this.footerText.setText(
-        battle.isBoss
-          ? '镇守战 · Space/J：强攻  ·  K：压制叠虚弱  ·  P：尝试结契  ·  1/2/3：换人(耗回合)  ·  R：重开'
-          : '遭遇战 · Space/J：强攻  ·  K：压制叠虚弱  ·  P：尝试结契  ·  1/2/3：换人(耗回合)  ·  F：撤退  ·  R：重开',
-      );
+      const activeMember = this.runState.party.members[this.runState.party.activeIndex];
+      const slot2Hint = hasActiveSlot2Skill(activeMember) ? '  ·  [L] 秘技' : '';
+      const battleFooter = battle.isBoss
+        ? `镇守战 · Space/J：强攻  ·  K：压制${slot2Hint}  ·  P：尝试结契  ·  1/2/3：换人(耗回合)  ·  R：重开`
+        : `遭遇战 · Space/J：强攻  ·  K：压制${slot2Hint}  ·  P：尝试结契  ·  1/2/3：换人(耗回合)  ·  F：撤退  ·  R：重开`;
       this.footerText.setColor(TEXT_COLORS.battleAmberSoft);
+      fitTextToWidth(this.footerText, battleFooter, CANVAS_WIDTH - 40);
       return;
     }
 
