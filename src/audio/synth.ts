@@ -1203,13 +1203,13 @@ export class NightcodexAudio {
       const oscGain = ctx.createGain();
       nodes.push(oscGain);
       setParamValue(oscGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(oscGain.gain, 0.022, t + 0.002);
-      expRampParam(oscGain.gain, MIN_EXP_GAIN, t + 0.025);
+      linearRampParam(oscGain.gain, 0.022, t + 0.003);
+      expRampParam(oscGain.gain, MIN_EXP_GAIN, t + 0.026);
 
       osc.connect(oscGain);
       oscGain.connect(dest);
       osc.start(t);
-      osc.stop(t + 0.028);
+      osc.stop(t + 0.029);
     });
   }
 
@@ -1339,13 +1339,13 @@ export class NightcodexAudio {
     const drumGain = ctx.createGain();
     nodes.push(drumGain);
     setParamValue(drumGain.gain, MIN_EXP_GAIN, t);
-    linearRampParam(drumGain.gain, 0.045 * scale, t + 0.002);
-    expRampParam(drumGain.gain, MIN_EXP_GAIN, t + 0.128);
+    linearRampParam(drumGain.gain, 0.045 * scale, t + 0.003);
+    expRampParam(drumGain.gain, MIN_EXP_GAIN, t + 0.129);
 
     drum.connect(drumGain);
     drumGain.connect(dest);
     drum.start(t);
-    drum.stop(t + 0.134);
+    drum.stop(t + 0.135);
 
     if (this.pinkNoiseBuffer !== null) {
       const { source, offset } = this.createNoiseSource(ctx, this.pinkNoiseBuffer, 0.135);

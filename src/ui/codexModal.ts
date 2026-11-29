@@ -241,12 +241,17 @@ function drawEntryCreature(
   );
 }
 
+export interface CodexModalOptions {
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
+}
+
 /**
  * Mounts the Codex (兽谱) modal overlay into `container` (initially closed).
  */
 export function mountCodexModal(
   container: HTMLElement,
   onClose?: () => void,
+  options?: CodexModalOptions,
 ): CodexModalController {
   let destroyed = false;
   let openState = false;
@@ -1159,6 +1164,7 @@ export function mountCodexModal(
     }
 
     renderCodexView();
+    options?.onUiSound?.('focus');
   };
 
   const onDetailClick = (event: MouseEvent): void => {
@@ -1184,6 +1190,7 @@ export function mountCodexModal(
     if (replacementSkipBtn instanceof HTMLButtonElement) {
       replacementSkipBtn.focus();
     }
+    options?.onUiSound?.('confirm');
   };
 
   const onGridClick = (event: MouseEvent): void => {
@@ -1198,6 +1205,7 @@ export function mountCodexModal(
       if (replacementToggle instanceof HTMLButtonElement) {
         replacementToggle.focus();
       }
+      options?.onUiSound?.('focus');
       return;
     }
     const card = event.target.closest('button[data-species-id]');
@@ -1210,6 +1218,7 @@ export function mountCodexModal(
     }
     selectedSpeciesId = speciesId;
     syncSelectedCardInPlace();
+    options?.onUiSound?.('focus');
   };
 
   const onBackdropClick = (event: MouseEvent): void => {
@@ -1245,11 +1254,13 @@ export function mountCodexModal(
       block: 'nearest',
       behavior: prefersReducedMotion ? 'auto' : 'smooth',
     });
+    options?.onUiSound?.('confirm');
   };
 
   const onGuideMissingClick = (): void => {
     statusFilter = statusFilter === 'unbound' ? 'all' : 'unbound';
     renderCodexView();
+    options?.onUiSound?.('focus');
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {

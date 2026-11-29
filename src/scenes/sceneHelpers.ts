@@ -195,3 +195,74 @@ export function resolveExploreOnboardingHint(
 
   return null;
 }
+
+/**
+ * Smooth easeOutQuint interpolation for single-tile dungeon step glides.
+ * Instantly snaps to `to` when `reducedMotion` is enabled or elapsed >= duration.
+ */
+export function interpolateStepGlide(
+  from: Point2D,
+  to: Point2D,
+  elapsedSec: number,
+  durationSec: number,
+  reducedMotion: boolean,
+): Point2D {
+  if (
+    reducedMotion ||
+    !Number.isFinite(elapsedSec) ||
+    !Number.isFinite(durationSec) ||
+    durationSec <= 0 ||
+    elapsedSec >= durationSec
+  ) {
+    return to;
+  }
+  const t = Math.max(0, Math.min(1, elapsedSec / durationSec));
+  const inv = 1 - t;
+  const inv2 = inv * inv;
+  const eased = 1 - inv2 * inv2 * inv;
+  return {
+    x: from.x + (to.x - from.x) * eased,
+    y: from.y + (to.y - from.y) * eased,
+  };
+}
+
+/**
+ * Exponentially eases a trailing damage bar down toward `target` HP after hits.
+ * Snaps immediately on heals, target changes, or when `reducedMotion` is enabled.
+ */
+export function stepTrailingBarValue(
+  displayed: number,
+  target: number,
+  dtSec: number,
+  reducedMotion: boolean,
+): number {
+  const safeTarget = Number.isFinite(target) ? Math.max(0, target) : 0;
+  if (
+    reducedMotion ||
+    !Number.isFinite(displayed) ||
+    displayed <= safeTarget ||
+    !Number.isFinite(dtSec) ||
+    dtSec <= 0
+  ) {
+    return safeTarget;
+  }
+  const factor = 1 - Math.exp(-dtSec * 10.5);
+  const next = displayed + (safeTarget - displayed) * factor;
+  return Math.abs(next - safeTarget) < 0.35 ? safeTarget : next;
+}
+
+/**
+ * Resolves the `targetIndex` sent in a `use_skill` input.
+ * When the player has NOT manually tabbed/clicked a target and casts a `rowTarget === 'back'`
+ * skill, omits `targetIndex` (`undefined`) so `src/sim` automatically snipes the back foe.
+ */
+export function resolveSkillDispatchTargetIndex(input: {
+  readonly skillRowTarget?: 'front' | 'back';
+  readonly selectedTargetIndex: number;
+  readonly hasManualTargetSelection: boolean;
+}): number | undefined {
+  if (!input.hasManualTargetSelection && input.skillRowTarget === 'back') {
+    return undefined;
+  }
+  return input.selectedTargetIndex;
+}

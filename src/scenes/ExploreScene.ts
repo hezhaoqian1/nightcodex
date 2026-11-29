@@ -25,9 +25,12 @@ import { BattleVfxDirector } from '../render/vfx';
 import {
   computeBackFoeMiniPlateRect,
   computeEncounterStatusPillY,
+  interpolateStepGlide,
   projectDomRectToCanvas,
   resolveExploreOnboardingHint,
+  resolveSkillDispatchTargetIndex,
   shouldIdleRedrawStage,
+  stepTrailingBarValue,
 } from './sceneHelpers';
 import {
   clearRunSave,
@@ -123,6 +126,7 @@ const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
 const MAX_DELTA_SEC = 0.05;
 const BATTLE_BACK_SPRITE_SIZE = 84;
 const RELIC_TOAST_DURATION_SEC = 5.0;
+const PLAYER_STEP_GLIDE_SEC = 0.115;
 
 const FONT_SERIF =
   '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "Microsoft YaHei", serif';
@@ -618,6 +622,11 @@ export class ExploreScene extends Phaser.Scene {
   private activeBattleEncounterId: string | null = null;
   private lastEncounterInitiatedBy: 'player' | 'enemy' | null = null;
   private selectedTargetIndex = 0;
+  private hasManualTargetSelection = false;
+  private playerGlideFrom: Point | null = null;
+  private playerGlideTo: Point | null = null;
+  private playerGlideElapsedSec = 0;
+  private readonly foeTrailHpByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
   private battleOutroRemainingSec = 0;
   private battleOutroHideFoePlate = false;
@@ -710,6 +719,12 @@ export class ExploreScene extends Phaser.Scene {
   private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
     this.reducedMotion = event.matches;
     this.vfx.setReducedMotion(event.matches);
+    if (event.matches) {
+      this.playerGlideFrom = null;
+      this.playerGlideTo = null;
+      this.playerGlideElapsedSec = 0;
+      this.foeTrailHpByUid.clear();
+    }
     this.stageDirty = true;
   };
 
@@ -809,7 +824,8 @@ export class ExploreScene extends Phaser.Scene {
         {
           content: CONTENT_PACK,
           getAudioMuted: () => this.audio.isMuted(),
-          getSelectedTargetIndex: () => this.selectedTargetIndex,
+          getSelectedTargetIndex: () =>
+            this.hasManualTargetSelection ? this.selectedTargetIndex : undefined,
         },
       );
     }
@@ -872,10 +888,18 @@ export class ExploreScene extends Phaser.Scene {
         onUseSkill: (skillIndex: number) => {
           this.unlockAudioIfNeeded();
           if (!this.isPreview && !this.codexModal?.isOpen()) {
+            const slot = this.currentVm.battle?.activeSkills?.find(
+              (s) => s.skillIndex === skillIndex,
+            );
+            const targetIndex = resolveSkillDispatchTargetIndex({
+              ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
+              selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
+              hasManualTargetSelection: this.hasManualTargetSelection,
+            });
             this.dispatch({
               type: 'use_skill',
               skillIndex,
-              targetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
+              ...(targetIndex !== undefined ? { targetIndex } : {}),
             });
           }
         },
@@ -937,9 +961,18 @@ export class ExploreScene extends Phaser.Scene {
         },
       });
 
-      this.codexModal = mountCodexModal(this.uiContainer, () => {
-        this.audio.playCue('ui-click', { variant: 'focus' });
-      });
+      this.codexModal = mountCodexModal(
+        this.uiContainer,
+        () => {
+          this.audio.playCue('ui-click', { variant: 'focus' });
+        },
+        {
+          onUiSound: (variant) => {
+            this.unlockAudioIfNeeded();
+            this.audio.playCue('ui-click', { variant });
+          },
+        },
+      );
 
       this.uiContainer.addEventListener('pointerdown', this.handlePointerDown);
     }
@@ -997,9 +1030,60 @@ export class ExploreScene extends Phaser.Scene {
         this.stageDirty = true;
       }
     }
+    if (this.playerGlideFrom !== null && this.playerGlideTo !== null) {
+      if (this.reducedMotion) {
+        this.playerGlideFrom = null;
+        this.playerGlideTo = null;
+        this.playerGlideElapsedSec = 0;
+        this.stageDirty = true;
+      } else {
+        this.playerGlideElapsedSec += dtSec;
+        if (this.playerGlideElapsedSec >= PLAYER_STEP_GLIDE_SEC) {
+          this.playerGlideFrom = null;
+          this.playerGlideTo = null;
+          this.playerGlideElapsedSec = 0;
+          this.stageDirty = true;
+        }
+      }
+    }
+
+    let hasActiveTrailEase = false;
+    const activeBattleForTrail = this.currentVm.battle ?? this.battleOutroView;
+    if (activeBattleForTrail !== null && this.foeTrailHpByUid.size > 0) {
+      const liveFoeIds = new Set<string>();
+      for (const foe of activeBattleForTrail.foes) {
+        liveFoeIds.add(foe.instanceId);
+        const curTrail = this.foeTrailHpByUid.get(foe.instanceId);
+        const targetHp = safeInt(foe.hp, 0);
+        if (curTrail === undefined) {
+          this.foeTrailHpByUid.set(foe.instanceId, targetHp);
+          continue;
+        }
+        const nextTrail = stepTrailingBarValue(curTrail, targetHp, dtSec, this.reducedMotion);
+        if (nextTrail !== curTrail) {
+          this.foeTrailHpByUid.set(foe.instanceId, nextTrail);
+          if (nextTrail === targetHp) {
+            this.stageDirty = true;
+          } else {
+            hasActiveTrailEase = true;
+          }
+        } else if (nextTrail > targetHp) {
+          hasActiveTrailEase = true;
+        }
+      }
+      for (const uid of this.foeTrailHpByUid.keys()) {
+        if (!liveFoeIds.has(uid)) {
+          this.foeTrailHpByUid.delete(uid);
+        }
+      }
+    }
+
     this.vfx.update(dtSec);
 
+    const isStepGliding = this.playerGlideFrom !== null && this.playerGlideTo !== null;
     const hasActiveVfx =
+      isStepGliding ||
+      hasActiveTrailEase ||
       this.battleOutroRemainingSec > 0 ||
       this.vfx.getActiveEffectCount() > 0 ||
       this.vfx.getActiveParticleCount() > 0;
@@ -1052,6 +1136,7 @@ export class ExploreScene extends Phaser.Scene {
     const firstLivingIdx = battle.foes.findIndex((f) => f.hp > 0);
     const nextIdx = livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
     this.selectedTargetIndex = nextIdx;
+    this.hasManualTargetSelection = false;
     return nextIdx;
   }
 
@@ -1083,10 +1168,15 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const target = this.runState.battle.enemies[targetIndex];
-    if (target === undefined || target.hp <= 0 || this.selectedTargetIndex === targetIndex) {
+    if (
+      target === undefined ||
+      target.hp <= 0 ||
+      (this.selectedTargetIndex === targetIndex && this.hasManualTargetSelection)
+    ) {
       return;
     }
     this.selectedTargetIndex = targetIndex;
+    this.hasManualTargetSelection = true;
     this.audio.playCue('ui-click', { variant: 'focus' });
     this.refreshViewModel();
     this.stageDirty = false;
@@ -1437,29 +1527,35 @@ export class ExploreScene extends Phaser.Scene {
       if (isRepeat) {
         return null;
       }
-      const targetIndex = this.resolveSelectedTargetIndex(this.currentVm.battle);
-      if (code === 'Space' || code === 'Enter' || code === 'KeyJ') {
+      const buildSkillInput = (
+        slot: { readonly skillIndex: number; readonly rowTarget?: 'front' | 'back' } | undefined,
+        fallbackIndex: number,
+      ): Input => {
+        const targetIndex = resolveSkillDispatchTargetIndex({
+          ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
+          selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
+          hasManualTargetSelection: this.hasManualTargetSelection,
+        });
         return {
           type: 'use_skill',
-          skillIndex: this.currentVm.battle?.activeSkills?.[0]?.skillIndex ?? 0,
-          targetIndex,
+          skillIndex: slot?.skillIndex ?? fallbackIndex,
+          ...(targetIndex !== undefined ? { targetIndex } : {}),
         };
+      };
+      if (code === 'Space' || code === 'Enter' || code === 'KeyJ') {
+        return buildSkillInput(this.currentVm.battle?.activeSkills?.[0], 0);
       }
       if (code === 'KeyK') {
         const activeSkills = this.currentVm.battle?.activeSkills;
         if (activeSkills !== undefined) {
           const second = activeSkills[1];
-          return second !== undefined
-            ? { type: 'use_skill', skillIndex: second.skillIndex, targetIndex }
-            : null;
+          return second !== undefined ? buildSkillInput(second, 1) : null;
         }
-        return { type: 'use_skill', skillIndex: 1, targetIndex };
+        return buildSkillInput(undefined, 1);
       }
       if (code === 'KeyL') {
         const third = this.currentVm.battle?.activeSkills?.[2];
-        return third !== undefined
-          ? { type: 'use_skill', skillIndex: third.skillIndex, targetIndex }
-          : null;
+        return third !== undefined ? buildSkillInput(third, 2) : null;
       }
       if (code === 'KeyP') {
         return { type: 'attempt_pact' };
@@ -1649,12 +1745,51 @@ export class ExploreScene extends Phaser.Scene {
       this.activeBattleEncounterId = null;
       this.lastEncounterInitiatedBy = null;
       this.selectedTargetIndex = 0;
+      this.hasManualTargetSelection = false;
+      this.playerGlideFrom = null;
+      this.playerGlideTo = null;
+      this.playerGlideElapsedSec = 0;
+      this.foeTrailHpByUid.clear();
       this.battleOutroView = null;
       this.battleOutroRemainingSec = 0;
       this.battleOutroHideFoePlate = false;
       this.relicToast = null;
       this.relicToastRemainingSec = 0;
       this.vfx.clear();
+    } else if (
+      !this.reducedMotion &&
+      prevState.phase === 'explore' &&
+      nextState.phase === 'explore' &&
+      manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
+    ) {
+      this.playerGlideFrom = { ...prevState.dungeon.playerPos };
+      this.playerGlideTo = { ...nextState.dungeon.playerPos };
+      this.playerGlideElapsedSec = 0;
+    } else if (
+      nextState.phase !== 'explore' ||
+      !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
+    ) {
+      this.playerGlideFrom = null;
+      this.playerGlideTo = null;
+      this.playerGlideElapsedSec = 0;
+    }
+
+    // Seed enemy trailing damage bars from pre-step HP so damage chunks slide down smoothly
+    if (this.reducedMotion) {
+      this.foeTrailHpByUid.clear();
+    } else if (prevBattleView !== null && nextState.phase === 'battle' && nextState.battle !== null) {
+      for (const prevFoe of prevBattleView.foes) {
+        const existingTrail = this.foeTrailHpByUid.get(prevFoe.instanceId);
+        const prevHp = safeInt(prevFoe.hp, 0);
+        if (existingTrail === undefined || prevHp > existingTrail) {
+          this.foeTrailHpByUid.set(prevFoe.instanceId, prevHp);
+        }
+      }
+    } else if (nextState.phase === 'battle' && nextState.battle !== null) {
+      this.foeTrailHpByUid.clear();
+      for (const foe of nextState.battle.enemies) {
+        this.foeTrailHpByUid.set(foe.uid, safeInt(foe.hp, 0));
+      }
     }
 
     if (nextState.phase !== 'explore') {
@@ -1711,6 +1846,7 @@ export class ExploreScene extends Phaser.Scene {
         this.lastEncounterInitiatedBy = ev.initiatedBy;
         this.activeBattleEncounterId = ev.encounterId;
         this.selectedTargetIndex = 0;
+        this.hasManualTargetSelection = false;
       } else if (ev.type === 'pact_resolved' && ev.succeeded) {
         pactSucceeded = true;
         if (this.activeBattleEncounterId !== null) {
@@ -1727,6 +1863,8 @@ export class ExploreScene extends Phaser.Scene {
       this.lastEncounterInitiatedBy = null;
       this.activeBattleEncounterId = null;
       this.selectedTargetIndex = 0;
+      this.hasManualTargetSelection = false;
+      this.foeTrailHpByUid.clear();
       const keepOutro =
         prevBattleView !== null &&
         nextState.phase === 'explore' &&
@@ -1969,12 +2107,17 @@ export class ExploreScene extends Phaser.Scene {
         ? this.collectVisibleEncounterSprites(vm)
         : [];
     const playerPos: Point = { x: vm.dungeon.playerX, y: vm.dungeon.playerY };
+    const isStepGliding =
+      !this.reducedMotion &&
+      this.playerGlideFrom !== null &&
+      this.playerGlideTo !== null &&
+      samePoint(this.playerGlideTo, playerPos);
     const hasAdjacentEncounter = visibleSprites.some(
       (enc) => manhattan(enc.pos, playerPos) <= 1,
     );
 
     drawDungeonViewport(ctx, this.stageDungeonView, width, height, animTime, {
-      skipPlayerToken: hasAdjacentEncounter,
+      skipPlayerToken: hasAdjacentEncounter || isStepGliding,
     });
 
     if (this.stageDungeonView.width <= 0 || this.stageDungeonView.height <= 0) {
@@ -2045,10 +2188,38 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass C: Player token top-pass if any encounter is within Manhattan distance <= 1
-    if (hasAdjacentEncounter) {
-      const playerCx = originX + (playerPos.x + 0.5) * tileSize;
-      const playerCy = originY + (playerPos.y + 0.5) * tileSize;
+    // Pass C: Player token top-pass during smooth step glide or when adjacent to an encounter
+    if (hasAdjacentEncounter || isStepGliding) {
+      const renderPos =
+        isStepGliding && this.playerGlideFrom !== null && this.playerGlideTo !== null
+          ? interpolateStepGlide(
+              this.playerGlideFrom,
+              this.playerGlideTo,
+              this.playerGlideElapsedSec,
+              PLAYER_STEP_GLIDE_SEC,
+              this.reducedMotion,
+            )
+          : playerPos;
+      const playerCx = originX + (renderPos.x + 0.5) * tileSize;
+      const playerCy = originY + (renderPos.y + 0.5) * tileSize;
+
+      if (isStepGliding && this.playerGlideFrom !== null) {
+        const fromCx = originX + (this.playerGlideFrom.x + 0.5) * tileSize;
+        const fromCy = originY + (this.playerGlideFrom.y + 0.5) * tileSize;
+        const wakeAlpha = 0.34 * (1 - clamp(this.playerGlideElapsedSec / PLAYER_STEP_GLIDE_SEC, 0, 1));
+        if (wakeAlpha > 0.02) {
+          ctx.save();
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, wakeAlpha);
+          ctx.lineWidth = Math.max(2, tileSize * 0.06);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(fromCx, fromCy);
+          ctx.lineTo(playerCx, playerCy);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
       drawPlayerToken(ctx, playerCx, playerCy, tileSize, animTime);
     }
 
@@ -3208,10 +3379,20 @@ export class ExploreScene extends Phaser.Scene {
 
     const denom = Math.max(safeMaxHp, safeHp + safeShield);
     const hpW = Math.round(barW * clamp(safeHp / denom, 0, 1));
+    const rawTrailHp = this.reducedMotion
+      ? safeHp
+      : (this.foeTrailHpByUid.get(foe.instanceId) ?? safeHp);
+    const trailW = Math.round(barW * clamp(Math.max(safeHp, rawTrailHp) / denom, 0, 1));
     const shieldW = Math.min(
       barW - hpW,
       Math.round(barW * clamp(safeShield / denom, 0, 1)),
     );
+
+    const trailStart = hpW + shieldW;
+    if (trailW > trailStart) {
+      ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.72);
+      ctx.fillRect(barX + trailStart, barY, trailW - trailStart, barH);
+    }
 
     if (hpW > 0) {
       ctx.save();
@@ -3547,6 +3728,11 @@ export class ExploreScene extends Phaser.Scene {
     this.relicToastRemainingSec = 0;
     this.chasingTrails.clear();
     this.pactedEncounterIds.clear();
+    this.foeTrailHpByUid.clear();
+    this.playerGlideFrom = null;
+    this.playerGlideTo = null;
+    this.playerGlideElapsedSec = 0;
+    this.hasManualTargetSelection = false;
     this.battleBackdropCanvas = null;
     this.battleBackdropKey = '';
     this.settlementBackdropCanvas = null;
