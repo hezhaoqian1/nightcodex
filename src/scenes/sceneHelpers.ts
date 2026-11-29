@@ -1029,8 +1029,10 @@ export function resolveExploreOnboardingHint(
 
     const members = Array.isArray(state.party?.members) ? state.party.members : [];
     const activeMember = members[state.party.activeIndex];
-    const activeFainted =
-      activeMember !== undefined && (!Number.isFinite(activeMember.hp) || activeMember.hp <= 0);
+    if (members.length === 0 || activeMember === undefined) {
+      return null;
+    }
+    const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
 
     const bindingView = snapshot.battle?.binding ?? null;
     const conditionMet = bindingView !== null ? bindingView.conditionMet : state.battle.pactFactors.conditionMet;

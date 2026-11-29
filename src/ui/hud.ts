@@ -1963,7 +1963,8 @@ export function mountHud(
       }
 
       const activeAllyUnit = battle.allies.find((a) => a.isActive);
-      const activeAllyAlive = activeAllyUnit === undefined || activeAllyUnit.hp > 0;
+      const activeAllyAlive =
+        battle.allies.length === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
       const canPact =
         activeAllyAlive && binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;

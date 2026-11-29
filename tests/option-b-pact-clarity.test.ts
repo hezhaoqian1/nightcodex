@@ -677,9 +677,7 @@ describe('Track A: Option B Pact & Onboarding UX Honesty + Battle Switch Coach',
       false,
       CONTENT_PACK,
     );
-    expect(emptyHint?.mode).toBe('battle_attack');
-    expect(emptyHint?.text).not.toContain('已现破绽');
-    expect(findForbiddenTerm(emptyHint!.text)).toBeNull();
+    expect(emptyHint).toBeNull();
 
     // Active ally with zero weakness skills (ember_candle) coaches switching to living bench [2] 苔蚀兽
     const emberActive = withPrimaryFoeState(base, {

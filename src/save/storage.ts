@@ -141,7 +141,49 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return false;
   }
   const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  if (proto !== Object.prototype && proto !== null) {
+    return false;
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
+    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
+    Object.prototype.hasOwnProperty.call(value, 'prototype')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+const MAX_SAFE_JSON_SCAN_DEPTH = 32;
+
+function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
+  if (depth > MAX_SAFE_JSON_SCAN_DEPTH || typeof value !== 'object' || value === null) {
+    return depth > MAX_SAFE_JSON_SCAN_DEPTH;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (containsUnsafeOwnKey(item, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
+    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
+    Object.prototype.hasOwnProperty.call(value, 'prototype')
+  ) {
+    return true;
+  }
+  for (const key of Object.keys(value)) {
+    if (isUnsafeKey(key)) {
+      return true;
+    }
+    if (containsUnsafeOwnKey((value as Record<string, unknown>)[key], depth + 1)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const MAX_BOUNDED_RUN_INT = 1_000_000_000;
@@ -279,7 +321,7 @@ function isValidStatusEffect(value: unknown): boolean {
 
 function isValidCreatureInstance(
   value: unknown,
-): value is { readonly uid: string; readonly hp: number } {
+): value is { readonly uid: string; readonly hp: number; readonly row: string } {
   if (!isPlainRecord(value)) {
     return false;
   }
@@ -766,8 +808,8 @@ function isValidRunStateShape(value: unknown): value is RunState {
     visible.length !== width * height ||
     explored.length !== width * height ||
     !tiles.every((t) => typeof t === 'string' && VALID_TILE_KINDS.has(t)) ||
-    !visible.every((v) => typeof v === 'boolean') ||
     !explored.every((v) => typeof v === 'boolean') ||
+    !visible.every((v, idx) => typeof v === 'boolean' && (!v || explored[idx] === true)) ||
     !Array.isArray(dungeon['rooms']) ||
     dungeon['rooms'].length > MAX_ROOMS ||
     !dungeon['rooms'].every((r) => isValidRoom(r, width, height)) ||
@@ -874,8 +916,17 @@ function isValidRunStateShape(value: unknown): value is RunState {
     seenPartyUids.add(member.uid);
   }
   if (isResumablePhase(phase as RunPhase)) {
-    const activeMember = members[activeIndex] as { readonly hp: number } | undefined;
-    if (activeMember === undefined || activeMember.hp <= 0) {
+    const activeMember = members[activeIndex] as { readonly hp: number; readonly row: string } | undefined;
+    if (activeMember === undefined || activeMember.hp <= 0 || activeMember.row !== 'front') {
+      return false;
+    }
+    let frontCount = 0;
+    for (const member of members as readonly { readonly row: string }[]) {
+      if (member.row === 'front') {
+        frontCount += 1;
+      }
+    }
+    if (frontCount !== 1) {
       return false;
     }
   }
@@ -917,6 +968,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
       !isPlainRecord(battle['skillCooldowns']) ||
       !isBoundedNonNegInt(battle['pactAttempts']) ||
       !isBoundedPositiveInt(battle['maxPactAttempts']) ||
+      (battle['pactAttempts'] as number) > (battle['maxPactAttempts'] as number) ||
       (battle['pactTargetUid'] !== null && !isValidNonEmptyId(battle['pactTargetUid'])) ||
       !isValidPactFactors(battle['pactFactors']) ||
       battle['awaitingAction'] !== 'player' ||
@@ -928,14 +980,21 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
     const enemyUidSet = new Set<string>();
     const livingEnemyUidSet = new Set<string>();
+    let hasLivingFrontEnemy = false;
     for (const enemy of battle['enemies']) {
-      if (enemyUidSet.has(enemy.uid)) {
+      if (enemyUidSet.has(enemy.uid) || seenPartyUids.has(enemy.uid)) {
         return false;
       }
       enemyUidSet.add(enemy.uid);
       if (enemy.hp > 0) {
         livingEnemyUidSet.add(enemy.uid);
+        if (enemy.row === 'front') {
+          hasLivingFrontEnemy = true;
+        }
       }
+    }
+    if (!hasLivingFrontEnemy) {
+      return false;
     }
     const seenIntentActors = new Set<string>();
     for (const intent of battle['enemyIntents'] as readonly { readonly actorUid: string }[]) {
@@ -1415,6 +1474,10 @@ export function loadMetaSave(storage?: StorageLike | null): LoadResult<MetaSaveP
     return { status: 'corrupted', reason: 'missing_schema_version' };
   }
 
+  if (containsUnsafeOwnKey(parsed)) {
+    return { status: 'corrupted', reason: 'invalid_meta_fields' };
+  }
+
   const savedAt = parsed['savedAt'];
   const codex = parsed['codex'];
   const unlockedRelicIds = parsed['unlockedRelicIds'];
@@ -1426,9 +1489,11 @@ export function loadMetaSave(storage?: StorageLike | null): LoadResult<MetaSaveP
     !isNonNegSafeInt(savedAt) ||
     !isValidCodexSnapshot(codex) ||
     !isValidSafeIdArray(unlockedRelicIds, true) ||
-    !isNonNegSafeInt(bestFloor) ||
-    !isNonNegSafeInt(runsCompleted) ||
-    !isNonNegSafeInt(runsAttempted)
+    !isBoundedNonNegInt(bestFloor) ||
+    bestFloor > 1000 ||
+    !isBoundedNonNegInt(runsCompleted) ||
+    !isBoundedNonNegInt(runsAttempted) ||
+    runsCompleted > runsAttempted
   ) {
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
@@ -1517,6 +1582,11 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
       return { status: 'version_mismatch', foundVersion: version };
     }
     return { status: 'corrupted', reason: 'missing_schema_version' };
+  }
+
+  if (containsUnsafeOwnKey(parsed)) {
+    safeRemoveItem(target, RUN_STORAGE_KEY);
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
   }
 
   const savedAt = parsed['savedAt'];
