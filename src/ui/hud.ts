@@ -689,18 +689,40 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     }
   }
 
-  // Compact clan/combat status pills (memoized, with explanatory tooltips and +N overflow)
+  // Compact clan/combat status pills (memoized, with live clan telemetry & explanatory tooltips)
   const validStatuses = (unit.statuses ?? []).filter(
     (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
   );
-  const nextStatusKey = validStatuses
-    .map(
-      (st) =>
-        `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
-    )
-    .join('|');
+  const clanTelemetry = unit.clanTelemetry;
+  const emberBonusPct =
+    unit.clan === 'ember' &&
+    clanTelemetry !== undefined &&
+    Number.isFinite(clanTelemetry.emberBonusPct) &&
+    clanTelemetry.emberBonusPct > 0
+      ? Math.floor(clanTelemetry.emberBonusPct)
+      : 0;
+  const hasEmberStatus = validStatuses.some((st) => st.id === 'ember');
+  const nextStatusKey =
+    validStatuses
+      .map(
+        (st) =>
+          `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
+      )
+      .join('|') +
+    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}`;
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
+    const formatChipText = (st: (typeof validStatuses)[number]): string => {
+      const label = st.shortLabel.trim();
+      const stacks = Math.floor(st.stacks);
+      if (st.id === 'seal' && (clanTelemetry?.sealSlow ?? 0) > 0) {
+        return `${label}${stacks}↓`;
+      }
+      if (st.id === 'ember' && emberBonusPct > 0) {
+        return `${label}${stacks} +${emberBonusPct}%`;
+      }
+      return `${label}${stacks}`;
+    };
     const describeStatus = (st: (typeof validStatuses)[number]): string => {
       const label = st.shortLabel.trim();
       const stacks = Math.floor(st.stacks);
@@ -709,16 +731,29 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           ? `（余 ${Math.floor(st.duration)} 回合）`
           : '';
       switch (st.id) {
-        case 'corrode':
-          return `${label}×${stacks}${durSuffix}：回合末持续侵蚀掉血并削弱护甲`;
-        case 'seal':
-          return `${label}×${stacks}${durSuffix}：≥3 层降低行动速度，并可被刻印技引爆`;
+        case 'corrode': {
+          const shred = clanTelemetry?.corrodeDefShred ?? 0;
+          const eot = clanTelemetry?.corrodeEotDamage ?? 0;
+          const detail =
+            eot > 0
+              ? `回合末侵蚀 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}`
+              : '回合末持续侵蚀掉血并削弱护甲';
+          return `${label}×${stacks}${durSuffix}：${detail}`;
+        }
+        case 'seal': {
+          const slow = clanTelemetry?.sealSlow ?? 0;
+          return slow > 0
+            ? `${label}×${stacks}${durSuffix}：当前缓速 -${slow} 速度，并可被刻印技引爆`
+            : `${label}×${stacks}${durSuffix}：≥3 层降低行动速度，并可被刻印技引爆`;
+        }
         case 'echo':
           return `${label}×${stacks}${durSuffix}：积蓄幽鸣共鸣，强化后续回响`;
         case 'pending_echo':
           return `${label} ${stacks}${durSuffix}：回合末将触发追加回响伤害`;
         case 'ember':
-          return `${label}×${stacks}${durSuffix}：提升残薪攻势并可供消耗爆发`;
+          return emberBonusPct > 0
+            ? `${label}×${stacks}${durSuffix}：当前残薪攻势 +${emberBonusPct}%（含失血增伤）`
+            : `${label}×${stacks}${durSuffix}：提升残薪攻势并可供消耗爆发`;
         case 'vulnerable':
           return `${label}×${stacks}${durSuffix}：受到伤害提高`;
         case 'charge_lock':
@@ -727,26 +762,39 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           return `${label}×${stacks}${durSuffix}`;
       }
     };
+    const displayChips: Array<{ readonly tone: string; readonly text: string; readonly title: string }> =
+      validStatuses.map((st) => ({
+        tone: st.tone,
+        text: formatChipText(st),
+        title: describeStatus(st),
+      }));
+    if (!hasEmberStatus && emberBonusPct > 0) {
+      displayChips.unshift({
+        tone: 'ember',
+        text: `燃势+${emberBonusPct}%`,
+        title: `残薪失血燃势：当前攻击伤害 +${emberBonusPct}%（气血越低越炽）`,
+      });
+    }
     slot.statusPillsWrap.replaceChildren();
-    if (validStatuses.length > 0) {
+    if (displayChips.length > 0) {
       slot.statusPillsWrap.hidden = false;
-      for (const st of validStatuses.slice(0, 2)) {
+      for (const item of displayChips.slice(0, 2)) {
         const chip = createEl(
           'span',
-          `nc-status-badge nc-status-badge--${st.tone} nc-num`,
-          `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
+          `nc-status-badge nc-status-badge--${item.tone} nc-num`,
+          item.text,
         );
-        chip.title = describeStatus(st);
+        chip.title = item.title;
         slot.statusPillsWrap.appendChild(chip);
       }
-      if (validStatuses.length > 2) {
-        const hiddenStatuses = validStatuses.slice(2);
+      if (displayChips.length > 2) {
+        const hiddenItems = displayChips.slice(2);
         const overflowChip = createEl(
           'span',
           'nc-status-badge nc-num',
-          `+${hiddenStatuses.length}`,
+          `+${hiddenItems.length}`,
         );
-        overflowChip.title = hiddenStatuses.map(describeStatus).join('；');
+        overflowChip.title = hiddenItems.map((it) => it.title).join('；');
         slot.statusPillsWrap.appendChild(overflowChip);
       }
     } else {

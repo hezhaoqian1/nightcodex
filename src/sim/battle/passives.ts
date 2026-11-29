@@ -15,7 +15,12 @@ import {
   computeRelicCombatProfile,
   resolveAttackerRelicModifiers,
 } from './relics';
-import { STATUS_CHARGE_LOCK, getStatusStacks, setStatusStacks } from './statuses';
+import {
+  STATUS_CHARGE_LOCK,
+  STATUS_EMBER,
+  getStatusStacks,
+  setStatusStacks,
+} from './statuses';
 
 export type PassiveTriggerKind = 'on_enter' | 'on_hit' | 'on_turn_end' | 'on_break';
 
@@ -204,7 +209,20 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     } else if (cost.type === 'hp_pct') {
       const hpCost = computePassiveHpCost(updatedOwner, cost);
       if (hpCost > 0) {
-        updatedOwner = { ...updatedOwner, hp: Math.max(1, updatedOwner.hp - hpCost) };
+        const nextHp = Math.max(1, updatedOwner.hp - hpCost);
+        const actualRecoil = updatedOwner.hp - nextHp;
+        updatedOwner = { ...updatedOwner, hp: nextHp };
+        if (actualRecoil > 0) {
+          cur.events.push({
+            type: 'status_damage',
+            targetUid: updatedOwner.uid,
+            statusId: 'ember_recoil',
+            damage: actualRecoil,
+            blockedByShield: 0,
+            remainingHp: nextHp,
+            stacks: getStatusStacks(updatedOwner, STATUS_EMBER),
+          });
+        }
       }
     } else if (isRealStackCost && !deferToDetonate && cost.statusId !== undefined) {
       const amt = clampNonNegInt(cost.amount, 99);

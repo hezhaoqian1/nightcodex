@@ -711,7 +711,22 @@ function isValidSimEvent(value: unknown): boolean {
     case 'status_applied':
       return (
         typeof value['targetUid'] === 'string' &&
+        value['targetUid'].trim().length > 0 &&
+        !isUnsafeKey(value['targetUid']) &&
         typeof value['statusId'] === 'string' &&
+        value['statusId'].trim().length > 0 &&
+        !isUnsafeKey(value['statusId']) &&
+        isNonNegSafeInt(value['stacks'])
+      );
+    case 'status_damage':
+      return (
+        typeof value['targetUid'] === 'string' &&
+        value['targetUid'].trim().length > 0 &&
+        !isUnsafeKey(value['targetUid']) &&
+        (value['statusId'] === 'corrode' || value['statusId'] === 'ember_recoil') &&
+        isNonNegSafeInt(value['damage']) &&
+        isNonNegSafeInt(value['blockedByShield']) &&
+        isNonNegSafeInt(value['remainingHp']) &&
         isNonNegSafeInt(value['stacks'])
       );
     case 'active_switched':

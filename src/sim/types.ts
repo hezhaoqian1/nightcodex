@@ -486,6 +486,15 @@ export type SimEvent =
       readonly statusId: string;
       readonly stacks: number;
     }
+  | {
+      readonly type: 'status_damage';
+      readonly targetUid: string;
+      readonly statusId: 'corrode' | 'ember_recoil';
+      readonly damage: number;
+      readonly blockedByShield: number;
+      readonly remainingHp: number;
+      readonly stacks: number;
+    }
   | { readonly type: 'active_switched'; readonly fromIndex: number; readonly toIndex: number }
   | {
       readonly type: 'pact_attempted';

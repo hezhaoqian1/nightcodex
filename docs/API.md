@@ -209,7 +209,8 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 | `'restart'` | `seed?: number` | Starts a fresh Floor 1 run preserving `codex` and incrementing `tick` monotonically. |
 
 ### `SimEvent` Discriminated Union
-`run_started` · `run_restarted` · `phase_changed` · `moved` · `move_blocked` · `encounter_moved` · `encounter_triggered` · `shrine_claimed` · `waited` · `interacted` · `floor_descended` · `boss_appeared` · `attack_resolved` · `heal_resolved` · `attack_missed` · `shield_broken` · `weakness_applied` · `status_applied` · `active_switched` · `pact_attempted` · `pact_resolved` · `unit_fainted` · `fled` · `reward_chosen` · `action_ignored`.
+`run_started` · `run_restarted` · `phase_changed` · `moved` · `move_blocked` · `encounter_moved` · `encounter_triggered` · `shrine_claimed` · `waited` · `interacted` · `floor_descended` · `boss_appeared` · `attack_resolved` · `heal_resolved` · `attack_missed` · `shield_broken` · `weakness_applied` · `status_applied` · `status_damage` · `active_switched` · `pact_attempted` · `pact_resolved` · `unit_fainted` · `fled` · `reward_chosen` · `action_ignored`.
+- **`status_damage`**: `{ type: 'status_damage', targetUid, statusId: 'corrode' | 'ember_recoil', damage, blockedByShield, remainingHp, stacks }` — emitted on end-of-turn `corrode` DoT ticks and `hp_pct` (`ember_recoil`) self-HP cost deductions so presentation can visibly animate corrosion HP drain and ember recoil.
 
 ---
 

@@ -133,6 +133,10 @@ type StageEffectKind =
   | 'miss_ghost'
   | 'frost_ring'
   | 'weakness_glyph'
+  | 'corrode_burst'
+  | 'seal_stamp'
+  | 'echo_wave'
+  | 'ember_flare'
   | 'heal_ripple'
   | 'swap_pedestal'
   | 'bind_attempt'
@@ -516,6 +520,15 @@ export class BattleVfxDirector {
         break;
       case 'weakness_add':
         this.triggerWeaknessAdd(event, targetPos, rng);
+        break;
+      case 'corrode_tick':
+        this.triggerCorrodeTick(event, targetPos, rng);
+        break;
+      case 'echo_discharge':
+        this.triggerEchoDischarge(event, sourcePos, targetPos, dir, rng);
+        break;
+      case 'ember_recoil':
+        this.triggerEmberRecoil(event, targetPos, rng);
         break;
       case 'heal':
         this.triggerHeal(event, targetPos, rng);
@@ -1309,6 +1322,94 @@ export class BattleVfxDirector {
         label: '',
         isHeavy: false,
       });
+    } else if (customLabel.startsWith('印')) {
+      this.pushStageEffect({
+        kind: 'seal_stamp',
+        ageMs: 0,
+        durationMs: 380,
+        freezeDuringHitstop: false,
+        x: targetPos.x,
+        y: targetPos.y - 12,
+        sourceX: targetPos.x,
+        sourceY: targetPos.y - 44,
+        auxX: 0,
+        auxY: 32,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.clanSeal,
+        angle: 0,
+        scale: 1,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: event.targetId,
+        label: '',
+        isHeavy: stacks >= 2,
+      });
+    } else if (customLabel.startsWith('蚀')) {
+      this.pushStageEffect({
+        kind: 'corrode_burst',
+        ageMs: 0,
+        durationMs: 360,
+        freezeDuringHitstop: false,
+        x: targetPos.x,
+        y: targetPos.y,
+        sourceX: targetPos.x,
+        sourceY: targetPos.y,
+        auxX: 0,
+        auxY: 0,
+        color: PALETTE.clanCorrode,
+        secondaryColor: PALETTE.jadeBright,
+        angle: rng() * Math.PI * 2,
+        scale: 0.85,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: event.targetId,
+        label: '',
+        isHeavy: false,
+      });
+    } else if (customLabel.startsWith('鸣') || customLabel.startsWith('余响')) {
+      this.pushStageEffect({
+        kind: 'echo_wave',
+        ageMs: 0,
+        durationMs: 360,
+        freezeDuringHitstop: false,
+        x: targetPos.x,
+        y: targetPos.y,
+        sourceX: targetPos.x,
+        sourceY: targetPos.y,
+        auxX: 0,
+        auxY: 0,
+        color: PALETTE.clanEcho,
+        secondaryColor: PALETTE.jadeBright,
+        angle: 0,
+        scale: 0.82,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: event.targetId,
+        label: '',
+        isHeavy: false,
+      });
+    } else if (customLabel.startsWith('烬')) {
+      this.pushStageEffect({
+        kind: 'ember_flare',
+        ageMs: 0,
+        durationMs: 360,
+        freezeDuringHitstop: false,
+        x: targetPos.x,
+        y: targetPos.y + 24,
+        sourceX: targetPos.x,
+        sourceY: targetPos.y + 24,
+        auxX: 0,
+        auxY: 0,
+        color: PALETTE.clanEmber,
+        secondaryColor: PALETTE.amberBright,
+        angle: 0,
+        scale: 0.85,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: event.targetId,
+        label: '',
+        isHeavy: false,
+      });
     }
 
     // 6 status-tinted micro-diamonds
@@ -1342,6 +1443,257 @@ export class BattleVfxDirector {
       calloutText,
       16,
       statusColor,
+      null,
+      false,
+      rng,
+    );
+  }
+
+  private triggerCorrodeTick(
+    event: BattleEventView,
+    targetPos: Point2D,
+    rng: () => number,
+  ): void {
+    if (event.targetId) {
+      this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash);
+      this.pushUnitMotion({
+        unitId: event.targetId,
+        kind: 'recoil',
+        ageMs: 0,
+        durationMs: 140,
+        delayMs: 0,
+        dirX: 0,
+        dirY: 1,
+        distance: 6,
+        arcHeight: 0,
+        seedPhase: 0,
+        freezeDuringHitstop: false,
+      });
+    }
+
+    this.addCameraShake(1.6, 100, rng);
+
+    this.pushStageEffect({
+      kind: 'corrode_burst',
+      ageMs: 0,
+      durationMs: 440,
+      freezeDuringHitstop: false,
+      x: targetPos.x,
+      y: targetPos.y,
+      sourceX: targetPos.x,
+      sourceY: targetPos.y,
+      auxX: 0,
+      auxY: 0,
+      color: PALETTE.clanCorrode,
+      secondaryColor: PALETTE.jadeBright,
+      angle: rng() * Math.PI * 2,
+      scale: 1.08,
+      seedPhase: rng() * Math.PI * 2,
+      bindChancePct: 0,
+      targetId: event.targetId,
+      label: '',
+      isHeavy: true,
+    });
+
+    // 9 emerald acid droplets dissolving and dripping off the corroded target
+    for (let i = 0; i < 9; i++) {
+      const slot = this.acquireParticleSlot();
+      if (!slot) break;
+      const spreadX = ((i / 8) - 0.5) * 66 + (rng() - 0.5) * 10;
+      slot.kind = 'ink_drop';
+      slot.ageMs = 0;
+      slot.durationMs = 420;
+      slot.x = targetPos.x + spreadX;
+      slot.y = targetPos.y - 16 + (rng() - 0.5) * 28;
+      slot.vx = (rng() - 0.5) * 38;
+      slot.vy = 45 + rng() * 85;
+      slot.ay = 220;
+      slot.drag = 1.6;
+      slot.size = 4.2 + rng() * 3.0;
+      slot.angle = Math.PI * 0.5;
+      slot.spin = (rng() - 0.5) * 4;
+      slot.color = i % 3 === 0 ? PALETTE.jadeBright : PALETTE.clanCorrode;
+      slot.accentColor = PALETTE.inkDeep;
+      slot.alpha = 0.96;
+      slot.freezeDuringHitstop = false;
+    }
+
+    const valStr = formatCalloutNumber(event.value);
+    const text = event.label?.trim() || (valStr ? `蚀 -${valStr}` : '蚀');
+    this.spawnCallout(
+      targetPos.x,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
+      text,
+      19,
+      PALETTE.clanCorrode,
+      null,
+      false,
+      rng,
+    );
+  }
+
+  private triggerEchoDischarge(
+    event: BattleEventView,
+    sourcePos: Point2D,
+    targetPos: Point2D,
+    dir: Point2D,
+    rng: () => number,
+  ): void {
+    this.applyHitstop(VFX_TIMING_MS.hitstopLight);
+    this.addCameraShake(2.8, 130, rng);
+
+    if (event.targetId) {
+      this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash);
+      this.pushUnitMotion({
+        unitId: event.targetId,
+        kind: 'recoil',
+        ageMs: 0,
+        durationMs: RECOIL_TOTAL_MS,
+        delayMs: 0,
+        dirX: dir.x,
+        dirY: dir.y,
+        distance: 10,
+        arcHeight: 0,
+        seedPhase: 0,
+        freezeDuringHitstop: true,
+      });
+    }
+
+    this.pushStageEffect({
+      kind: 'echo_wave',
+      ageMs: 0,
+      durationMs: 460,
+      freezeDuringHitstop: true,
+      x: targetPos.x,
+      y: targetPos.y,
+      sourceX: sourcePos.x,
+      sourceY: sourcePos.y,
+      auxX: dir.x,
+      auxY: dir.y,
+      color: PALETTE.clanEcho,
+      secondaryColor: PALETTE.jadeBright,
+      angle: Math.atan2(dir.y, dir.x),
+      scale: 1.15,
+      seedPhase: rng() * Math.PI * 2,
+      bindChancePct: 0,
+      targetId: event.targetId,
+      label: '',
+      isHeavy: true,
+    });
+
+    // 10 moonlit lunar-chime diamond resonance shards radiating symmetrically
+    for (let i = 0; i < 10; i++) {
+      const slot = this.acquireParticleSlot();
+      if (!slot) break;
+      const angle = (i / 10) * Math.PI * 2 + (rng() - 0.5) * 0.2;
+      const speed = 115 + rng() * 140;
+      slot.kind = 'diamond';
+      slot.ageMs = 0;
+      slot.durationMs = 380;
+      slot.x = targetPos.x + Math.cos(angle) * 16;
+      slot.y = targetPos.y + Math.sin(angle) * 16;
+      slot.vx = Math.cos(angle) * speed;
+      slot.vy = Math.sin(angle) * speed;
+      slot.ay = 0;
+      slot.drag = 3.4;
+      slot.size = 4.0 + rng() * 3.0;
+      slot.angle = angle;
+      slot.spin = (rng() - 0.5) * 8;
+      slot.color = i % 2 === 0 ? PALETTE.clanEcho : PALETTE.jadeBright;
+      slot.accentColor = PALETTE.inkDeep;
+      slot.alpha = 0.96;
+      slot.freezeDuringHitstop = true;
+    }
+
+    const valStr = formatCalloutNumber(event.value);
+    const text = event.label?.trim() || (valStr ? `余响 ${valStr}` : '余响');
+    this.spawnCallout(
+      targetPos.x,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 6,
+      text,
+      21,
+      PALETTE.clanEcho,
+      null,
+      false,
+      rng,
+    );
+  }
+
+  private triggerEmberRecoil(
+    event: BattleEventView,
+    targetPos: Point2D,
+    rng: () => number,
+  ): void {
+    if (event.targetId) {
+      this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash);
+      this.pushUnitMotion({
+        unitId: event.targetId,
+        kind: 'rage_surge',
+        ageMs: 0,
+        durationMs: 200,
+        delayMs: 0,
+        dirX: 1,
+        dirY: 0,
+        distance: 2,
+        arcHeight: 0,
+        seedPhase: rng() * Math.PI * 2,
+        freezeDuringHitstop: false,
+      });
+    }
+
+    this.pushStageEffect({
+      kind: 'ember_flare',
+      ageMs: 0,
+      durationMs: 420,
+      freezeDuringHitstop: false,
+      x: targetPos.x,
+      y: targetPos.y + 30,
+      sourceX: targetPos.x,
+      sourceY: targetPos.y + 30,
+      auxX: 0,
+      auxY: 0,
+      color: PALETTE.clanEmber,
+      secondaryColor: PALETTE.amberBright,
+      angle: 0,
+      scale: 1.1,
+      seedPhase: rng() * Math.PI * 2,
+      bindChancePct: 0,
+      targetId: event.targetId,
+      label: '',
+      isHeavy: true,
+    });
+
+    // 8 ascending warm ember sparks lifting from the caster's brazier
+    for (let i = 0; i < 8; i++) {
+      const slot = this.acquireParticleSlot();
+      if (!slot) break;
+      const spreadX = ((i / 7) - 0.5) * 58 + (rng() - 0.5) * 8;
+      slot.kind = 'shard';
+      slot.ageMs = 0;
+      slot.durationMs = 390;
+      slot.x = targetPos.x + spreadX;
+      slot.y = targetPos.y + 26 - rng() * 18;
+      slot.vx = (rng() - 0.5) * 34;
+      slot.vy = -(95 + rng() * 90);
+      slot.ay = -25;
+      slot.drag = 1.6;
+      slot.size = 3.8 + rng() * 2.8;
+      slot.angle = -Math.PI * 0.5;
+      slot.spin = (rng() - 0.5) * 5;
+      slot.color = i % 3 === 0 ? PALETTE.amberBright : PALETTE.clanEmber;
+      slot.accentColor = PALETTE.inkDeep;
+      slot.alpha = 0.96;
+      slot.freezeDuringHitstop = false;
+    }
+
+    const valStr = formatCalloutNumber(event.value);
+    const text = event.label?.trim() || (valStr ? `燃血 -${valStr}` : '燃血');
+    this.spawnCallout(
+      targetPos.x,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 2,
+      text,
+      18,
+      PALETTE.clanEmber,
       null,
       false,
       rng,
@@ -1998,12 +2350,12 @@ export class BattleVfxDirector {
     const intersectsHudExclusion = (candX: number, candY: number): boolean => {
       for (const dt of sampleOffsets) {
         const drawY = candY + this.computeCalloutOffsetY(dt, totalMs);
-        // Never overlap foePrimaryPlate or turnOrderRail at any point in flight
+        // Never overlap foePrimaryPlate, its sub-ribbon (y=199..219), or turnOrderRail at any point in flight
         if (
           candX + candHalfW > plateLeft - 6 &&
           candX - candHalfW < plateRight + 6 &&
           drawY + candHalfH > plate.y - 6 &&
-          drawY - candHalfH < plate.y + plate.height + 8
+          drawY - candHalfH < plate.y + plate.height + 28
         ) {
           return true;
         }
@@ -2422,6 +2774,18 @@ export class BattleVfxDirector {
       case 'weakness_glyph':
         this.drawWeaknessGlyph(ctx, effect);
         break;
+      case 'corrode_burst':
+        this.drawCorrodeBurst(ctx, effect);
+        break;
+      case 'seal_stamp':
+        this.drawSealStamp(ctx, effect);
+        break;
+      case 'echo_wave':
+        this.drawEchoWave(ctx, effect);
+        break;
+      case 'ember_flare':
+        this.drawEmberFlare(ctx, effect);
+        break;
       case 'heal_ripple':
         this.drawHealRipple(ctx, effect);
         break;
@@ -2633,6 +2997,177 @@ export class BattleVfxDirector {
     ctx.lineWidth = 1.8;
     ctx.stroke();
 
+    ctx.restore();
+  }
+
+  private drawCorrodeBurst(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const e = easeOutCubic(t);
+    const alpha = (1 - t) * (t < 0.14 ? t / 0.14 : 1);
+    if (alpha <= 0.01) return;
+
+    const r = (24 + 34 * e) * effect.scale;
+    ctx.save();
+    ctx.translate(effect.x, effect.y);
+    ctx.globalAlpha = alpha;
+    ctx.lineCap = 'round';
+
+    // Fractured twin C-crescent acid arcs echoing corrode clan silhouette
+    ctx.strokeStyle = effect.color;
+    ctx.lineWidth = effect.isHeavy ? 3.2 * (1 - t * 0.4) : 2.2 * (1 - t * 0.4);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, effect.angle + 0.35, effect.angle + Math.PI * 1.15);
+    ctx.stroke();
+
+    ctx.strokeStyle = effect.secondaryColor;
+    ctx.lineWidth = effect.isHeavy ? 2.1 : 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.72, effect.angle + Math.PI * 1.35, effect.angle + Math.PI * 2.05);
+    ctx.stroke();
+
+    // Dissolving erosion beads orbiting rim
+    const beadCount = effect.isHeavy ? 6 : 4;
+    ctx.fillStyle = effect.color;
+    for (let i = 0; i < beadCount; i += 1) {
+      const a = effect.angle + (i / beadCount) * Math.PI * 2 + t * 0.8;
+      const bx = Math.cos(a) * (r + 4 * e);
+      const by = Math.sin(a) * (r * 0.85) + 10 * t;
+      ctx.beginPath();
+      ctx.arc(bx, by, 2.8 * (1 - t * 0.45), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawSealStamp(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    const dropT = clamp(effect.ageMs / 180, 0, 1);
+    const fadeStart = effect.durationMs * 0.62;
+    const alpha =
+      effect.ageMs < fadeStart
+        ? 1
+        : 1 - clamp((effect.ageMs - fadeStart) / Math.max(1, effect.durationMs - fadeStart), 0, 1);
+    if (alpha <= 0.01) return;
+
+    const curY = effect.sourceY + effect.auxY * easeOutCubic(dropT);
+    const half = (effect.isHeavy ? 20 : 17) * (1.16 - 0.16 * easeOutCubic(dropT));
+    const cham = 5;
+
+    ctx.save();
+    ctx.translate(effect.x, curY);
+    ctx.globalAlpha = alpha;
+
+    // Chamfered square stone seal stamp frame
+    const traceStamp = (s: number, c: number): void => {
+      ctx.beginPath();
+      ctx.moveTo(-s + c, -s);
+      ctx.lineTo(s - c, -s);
+      ctx.lineTo(s, -s + c);
+      ctx.lineTo(s, s - c);
+      ctx.lineTo(s - c, s);
+      ctx.lineTo(-s + c, s);
+      ctx.lineTo(-s, s - c);
+      ctx.lineTo(-s, -s + c);
+      ctx.closePath();
+    };
+
+    traceStamp(half, cham);
+    ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.72);
+    ctx.fill();
+    ctx.strokeStyle = effect.color;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Inner jade-amber seal glyph bars
+    ctx.strokeStyle = effect.secondaryColor;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-half * 0.5, -half * 0.35);
+    ctx.lineTo(half * 0.5, -half * 0.35);
+    ctx.moveTo(0, -half * 0.5);
+    ctx.lineTo(0, half * 0.5);
+    ctx.moveTo(-half * 0.45, half * 0.35);
+    ctx.lineTo(half * 0.45, half * 0.35);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawEchoWave(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const e = easeOutCubic(t);
+    const alpha = (1 - t) * (t < 0.12 ? t / 0.12 : 1);
+    if (alpha <= 0.01) return;
+
+    ctx.save();
+    // Subtle harmonic tether line from caster to target on echo discharge
+    if (
+      effect.isHeavy &&
+      t < 0.6 &&
+      Math.hypot(effect.x - effect.sourceX, effect.y - effect.sourceY) > 24
+    ) {
+      const tetherAlpha = (1 - t / 0.6) * 0.58;
+      ctx.strokeStyle = withAlpha(effect.color, tetherAlpha);
+      ctx.lineWidth = 2;
+      setLineDashSafe(ctx, [8, 5]);
+      ctx.beginPath();
+      ctx.moveTo(effect.sourceX, effect.sourceY);
+      ctx.lineTo(effect.x, effect.y);
+      ctx.stroke();
+      setLineDashSafe(ctx, []);
+    }
+
+    // Concentric twin lunar chime ripple rings
+    ctx.translate(effect.x, effect.y);
+    const rOuter = (20 + 52 * e) * effect.scale;
+    const rInner = (12 + 34 * easeOutQuad(t)) * effect.scale;
+
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.94);
+    ctx.lineWidth = (effect.isHeavy ? 3.0 : 2.0) * (1 - t * 0.45);
+    ctx.beginPath();
+    ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.78);
+    ctx.lineWidth = 1.6 * (1 - t * 0.4);
+    ctx.beginPath();
+    ctx.arc(0, 0, rInner, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawEmberFlare(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const e = easeOutCubic(t);
+    const alpha = (1 - t) * (t < 0.14 ? t / 0.14 : 1);
+    if (alpha <= 0.01) return;
+
+    const rx = (22 + 38 * e) * effect.scale;
+    const ry = rx * 0.34;
+    ctx.save();
+    ctx.translate(effect.x, effect.y);
+
+    // Brazier ground flare ring
+    ctx.beginPath();
+    traceEllipseSafe(ctx, 0, 0, rx, ry);
+    ctx.fillStyle = withAlpha(effect.color, alpha * 0.16);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.9);
+    ctx.lineWidth = 2.2 * (1 - t * 0.45);
+    ctx.stroke();
+
+    // Rising three-pointed ember spire silhouette
+    const liftY = -26 * e;
+    const spireH = (24 + 14 * e) * effect.scale;
+    ctx.beginPath();
+    ctx.moveTo(-16, liftY + 4);
+    ctx.lineTo(-9, liftY - spireH * 0.6);
+    ctx.lineTo(-4, liftY - 2);
+    ctx.lineTo(0, liftY - spireH);
+    ctx.lineTo(4, liftY - 2);
+    ctx.lineTo(9, liftY - spireH * 0.6);
+    ctx.lineTo(16, liftY + 4);
+    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.85);
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
     ctx.restore();
   }
 

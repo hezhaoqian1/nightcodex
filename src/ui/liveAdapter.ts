@@ -50,6 +50,7 @@ import type {
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
+  UnitClanTelemetryView,
   UnitView,
 } from './viewModel';
 
@@ -373,7 +374,7 @@ function resolveStatusDisplay(statusId: string): {
 }
 
 function readUnitStatusStacks(unit: CreatureInstance | undefined, statusId: string): number {
-  if (unit === undefined || unit.hp <= 0) {
+  if (unit === undefined || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return 0;
   }
   if (statusId === 'weakness') {
@@ -617,6 +618,68 @@ function resolveEffectiveSpd(unit: CreatureInstance): number {
   return Math.max(1, baseSpd - slow);
 }
 
+function projectUnitClanTelemetry(
+  unit: CreatureInstance,
+  side: 'ally' | 'foe',
+): UnitClanTelemetryView | undefined {
+  if (!Number.isFinite(unit.hp) || unit.hp <= 0) {
+    return undefined;
+  }
+  const corrodeStacks = readUnitStatusStacks(unit, 'corrode');
+  const rawDef = Number.isFinite(unit.def) && unit.def > 0 ? Math.floor(unit.def) : 0;
+  let corrodeDefShred = 0;
+  let corrodeEotDamage = 0;
+  if (corrodeStacks > 0) {
+    const shred10 = Math.min(rawDef * 6, corrodeStacks * 15);
+    const effDef10 = Math.max(10, rawDef * 10 - shred10);
+    const effDefInt = Math.floor((effDef10 + 5) / 10);
+    corrodeDefShred = Math.max(0, rawDef - effDefInt);
+    corrodeEotDamage =
+      side === 'ally'
+        ? Math.max(1, Math.floor((corrodeStacks * 9 + 2) / 4))
+        : corrodeStacks * 3;
+  }
+
+  const sealStacks = readUnitStatusStacks(unit, 'seal');
+  const sealSlow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
+  const echoStacks = readUnitStatusStacks(unit, 'echo');
+  const pendingEcho = readUnitStatusStacks(unit, 'pending_echo');
+  const emberStacks = readUnitStatusStacks(unit, 'ember');
+
+  let emberBonusPct = 0;
+  if (unit.clan === 'ember') {
+    const maxHp = safeNonNegInt(unit.maxHp, 0);
+    const hp = Math.max(0, Math.min(maxHp, safeNonNegInt(unit.hp, 0)));
+    const missingHpBp = maxHp > 0 ? Math.floor(((maxHp - hp) * 10000) / maxHp) : 0;
+    const cappedEmber = Math.min(5, emberStacks);
+    const emberBonusBp = Math.floor((missingHpBp * 2500) / 10000) + cappedEmber * 600;
+    emberBonusPct = Math.floor((emberBonusBp + 50) / 100);
+  }
+
+  if (
+    corrodeStacks === 0 &&
+    sealStacks === 0 &&
+    echoStacks === 0 &&
+    pendingEcho === 0 &&
+    emberStacks === 0 &&
+    emberBonusPct === 0
+  ) {
+    return undefined;
+  }
+
+  return {
+    corrodeStacks,
+    corrodeDefShred,
+    corrodeEotDamage,
+    sealStacks,
+    sealSlow,
+    echoStacks,
+    pendingEcho,
+    emberStacks,
+    emberBonusPct,
+  };
+}
+
 function projectUnit(
   unit: CreatureInstance,
   side: 'ally' | 'foe',
@@ -644,6 +707,7 @@ function projectUnit(
         )
       : [];
   const statuses = projectStatuses(unit.statuses);
+  const clanTelemetry = projectUnitClanTelemetry(unit, side);
 
   return {
     instanceId: unit.uid,
@@ -664,6 +728,7 @@ function projectUnit(
     maxCharge: Number.isFinite(unit.maxCharge) ? unit.maxCharge : null,
     spd: resolveEffectiveSpd(unit),
     ...(statuses.length > 0 ? { statuses } : {}),
+    ...(clanTelemetry !== undefined ? { clanTelemetry } : {}),
     affixes: unit.affixes.map((id) => projectAffix(id, index)),
     ...(skills.length > 0 ? { skills } : {}),
   };
@@ -1009,10 +1074,28 @@ export function projectSimBattleEvents(
       case 'attack_resolved': {
         const totalImpact = ev.damage + ev.blockedByShield;
         const isEchoDischarge = ev.skillId === 'echo_discharge';
-        const hitVerb = isEchoDischarge ? '回声' : ev.isCrit ? '暴击' : '命中';
+        if (isEchoDischarge) {
+          const label =
+            ev.damage === 0 && ev.blockedByShield > 0
+              ? `回声盾 -${ev.blockedByShield}`
+              : ev.blockedByShield > 0
+                ? `回声 ${ev.damage}（破盾 ${ev.blockedByShield}）`
+                : `回声 ${ev.damage}`;
+          out.push({
+            id,
+            kind: 'echo_discharge',
+            sourceId: ev.actorUid,
+            targetId: ev.targetUid,
+            value: totalImpact,
+            effectiveness: ev.relation,
+            label,
+          });
+          break;
+        }
+        const hitVerb = ev.isCrit ? '暴击' : '命中';
         const label =
           ev.damage === 0 && ev.blockedByShield > 0
-            ? `${isEchoDischarge ? '回声盾' : '盾'} -${ev.blockedByShield}`
+            ? `盾 -${ev.blockedByShield}`
             : ev.blockedByShield > 0
               ? `${hitVerb} ${ev.damage}（破盾 ${ev.blockedByShield}）`
               : `${hitVerb} ${ev.damage}`;
@@ -1085,6 +1168,45 @@ export function projectSimBattleEvents(
           effectiveness: null,
           label: `${meta.shortLabel} +${ev.stacks}`,
         });
+        break;
+      }
+      case 'status_damage': {
+        const safeDamage = safeNonNegInt(ev.damage, 0);
+        const safeBlocked = safeNonNegInt(ev.blockedByShield, 0);
+        const totalTick = safeDamage + safeBlocked;
+        if (ev.statusId === 'corrode') {
+          if (totalTick <= 0) {
+            break;
+          }
+          const label =
+            safeDamage === 0 && safeBlocked > 0
+              ? `蚀盾 -${safeBlocked}`
+              : safeBlocked > 0
+                ? `蚀 -${safeDamage}（盾-${safeBlocked}）`
+                : `蚀 -${safeDamage}`;
+          out.push({
+            id,
+            kind: 'corrode_tick',
+            sourceId: null,
+            targetId: ev.targetUid,
+            value: totalTick,
+            effectiveness: null,
+            label,
+          });
+        } else if (ev.statusId === 'ember_recoil') {
+          if (safeDamage <= 0) {
+            break;
+          }
+          out.push({
+            id,
+            kind: 'ember_recoil',
+            sourceId: ev.targetUid,
+            targetId: ev.targetUid,
+            value: safeDamage,
+            effectiveness: null,
+            label: `燃血 -${safeDamage}`,
+          });
+        }
         break;
       }
       case 'active_switched': {
@@ -1200,6 +1322,27 @@ function formatWhisperForEvent(
       const meta = resolveStatusDisplay(ev.statusId);
       const stacks = Number.isFinite(ev.stacks) ? Math.max(1, Math.floor(ev.stacks)) : 1;
       return `${prefix}施加「${meta.shortLabel}」×${stacks}`;
+    }
+    case 'status_damage': {
+      const safeDamage = safeNonNegInt(ev.damage, 0);
+      const safeBlocked = safeNonNegInt(ev.blockedByShield, 0);
+      const safeStacks = safeNonNegInt(ev.stacks, 0);
+      if (ev.statusId === 'corrode') {
+        if (safeDamage + safeBlocked <= 0) {
+          return null;
+        }
+        if (safeDamage === 0 && safeBlocked > 0) {
+          return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 削减护盾 ${safeBlocked}`;
+        }
+        if (safeBlocked > 0) {
+          return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 掉血 ${safeDamage}（盾吸收 ${safeBlocked}）`;
+        }
+        return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 持续掉血 ${safeDamage}`;
+      }
+      if (safeDamage <= 0) {
+        return null;
+      }
+      return `${prefix}残薪燃血消耗 -${safeDamage} 气血`;
     }
     case 'attack_resolved': {
       const skillName = resolveSkillDisplayName(ev.skillId, index);
@@ -1506,6 +1649,7 @@ function projectBattle(
       isCurrent = true;
       markedFoeCurrent = true;
     }
+    const sealSlow = entry.unit.clanTelemetry?.sealSlow ?? 0;
     return {
       instanceId: entry.unit.instanceId,
       speciesId: entry.unit.speciesId,
@@ -1515,6 +1659,7 @@ function projectBattle(
       element: entry.unit.element,
       isCurrent,
       spd: entry.spd,
+      ...(sealSlow > 0 ? { sealSlow } : {}),
     };
   });
 

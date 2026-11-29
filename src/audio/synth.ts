@@ -455,7 +455,11 @@ export function mapBattleEventToSfx(
     case 'shield_break':
       return 'shield-break';
     case 'weakness_add':
+    case 'corrode_tick':
       return 'weakness-add';
+    case 'echo_discharge':
+    case 'ember_recoil':
+      return 'hit-light';
     case 'heal':
       return 'heal';
     case 'bind_attempt':

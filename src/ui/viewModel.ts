@@ -55,6 +55,18 @@ export interface StatusEffectView {
   readonly tone: StatusTone;
 }
 
+export interface UnitClanTelemetryView {
+  readonly corrodeStacks: number;
+  readonly corrodeDefShred: number;
+  readonly corrodeEotDamage: number;
+  readonly sealStacks: number;
+  readonly sealSlow: number;
+  readonly echoStacks: number;
+  readonly pendingEcho: number;
+  readonly emberStacks: number;
+  readonly emberBonusPct: number;
+}
+
 export interface UnitView {
   readonly instanceId: string;
   readonly speciesId: string;
@@ -75,6 +87,7 @@ export interface UnitView {
   readonly maxCharge: number | null;
   readonly spd?: number;
   readonly statuses?: readonly StatusEffectView[];
+  readonly clanTelemetry?: UnitClanTelemetryView;
   readonly affixes: readonly AffixView[];
   readonly skills?: readonly SkillSlotView[];
 }
@@ -196,6 +209,9 @@ export type BattleEventKind =
   | 'miss'
   | 'shield_break'
   | 'weakness_add'
+  | 'corrode_tick'
+  | 'echo_discharge'
+  | 'ember_recoil'
   | 'heal'
   | 'bind_attempt'
   | 'bind_success'
@@ -234,6 +250,7 @@ export interface TurnOrderSlotView {
   readonly element: ElementId;
   readonly isCurrent: boolean;
   readonly spd?: number;
+  readonly sealSlow?: number;
 }
 
 export interface BattleView {

@@ -1874,6 +1874,18 @@ function resolveSpeedOrderedBattleTurn(
         const hasStructuredEffects = skillSpec.effects !== undefined && skillSpec.effects.length > 0;
         // Clamp recoil to >= 1 HP if a faster enemy chipped HP before the player's speed slot.
         const spentHp = hpCost > 0 ? Math.max(1, currentActive.hp - hpCost) : currentActive.hp;
+        const actualHpRecoil = currentActive.hp - spentHp;
+        if (actualHpRecoil > 0) {
+          events.push({
+            type: 'status_damage',
+            targetUid: currentActive.uid,
+            statusId: 'ember_recoil',
+            damage: actualHpRecoil,
+            blockedByShield: 0,
+            remainingHp: spentHp,
+            stacks: getStatusStacks(currentActive, STATUS_EMBER),
+          });
+        }
         const chargeAfterSpend =
           chargeCost > 0 ? Math.max(0, currentActive.charge - chargeCost) : currentActive.charge;
         let spentActor: CreatureInstance = {
@@ -2490,6 +2502,18 @@ function resolveSpeedOrderedBattleTurn(
     }
     const enemyHasStructuredEffects = spec.effects !== undefined && spec.effects.length > 0;
     const spentEnemyHp = enemyHpCost > 0 ? Math.max(1, enemy.hp - enemyHpCost) : enemy.hp;
+    const actualEnemyRecoil = enemy.hp - spentEnemyHp;
+    if (actualEnemyRecoil > 0) {
+      events.push({
+        type: 'status_damage',
+        targetUid: enemy.uid,
+        statusId: 'ember_recoil',
+        damage: actualEnemyRecoil,
+        blockedByShield: 0,
+        remainingHp: spentEnemyHp,
+        stacks: getStatusStacks(enemy, STATUS_EMBER),
+      });
+    }
     const enemyChargeAfterSpend =
       enemyChargeCost > 0 ? Math.max(0, enemy.charge - enemyChargeCost) : enemy.charge;
     let spentEnemy: CreatureInstance = {
@@ -2924,6 +2948,15 @@ function resolveSpeedOrderedBattleTurn(
           idx === activeIndex ? corrodeTick.updatedUnit : member,
         );
         damageTaken += corrodeTick.hpDamage;
+        events.push({
+          type: 'status_damage',
+          targetUid: endActive.uid,
+          statusId: 'corrode',
+          damage: corrodeTick.hpDamage,
+          blockedByShield: corrodeTick.blockedByShield,
+          remainingHp: corrodeTick.updatedUnit.hp,
+          stacks: corrodeTick.remainingCorrode + 1,
+        });
         if (corrodeTick.shieldBroken) {
           events.push({ type: 'shield_broken', targetUid: endActive.uid });
         }
@@ -3038,6 +3071,15 @@ function resolveSpeedOrderedBattleTurn(
         if (corrodeTick.damageTotal > 0) {
           enemies = enemies.map((unit, idx) => (idx === i ? corrodeTick.updatedUnit : unit));
           damageDealt += corrodeTick.hpDamage;
+          events.push({
+            type: 'status_damage',
+            targetUid: endEnemy.uid,
+            statusId: 'corrode',
+            damage: corrodeTick.hpDamage,
+            blockedByShield: corrodeTick.blockedByShield,
+            remainingHp: corrodeTick.updatedUnit.hp,
+            stacks: corrodeTick.remainingCorrode + 1,
+          });
           if (corrodeTick.shieldBroken) {
             enemyShieldBroken = true;
             events.push({ type: 'shield_broken', targetUid: endEnemy.uid });

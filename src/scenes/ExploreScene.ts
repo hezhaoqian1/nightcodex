@@ -129,6 +129,9 @@ const MAX_DELTA_SEC = 0.05;
 const BATTLE_BACK_SPRITE_SIZE = 84;
 const RELIC_TOAST_DURATION_SEC = 5.0;
 const PLAYER_STEP_GLIDE_SEC = 0.115;
+const DASH_CORRODE_RING: number[] = [7, 5];
+const DASH_SEAL_SLOW: number[] = [4, 4];
+const DASH_EMPTY: number[] = [];
 
 const FONT_SERIF =
   '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "Microsoft YaHei", serif';
@@ -650,6 +653,7 @@ export class ExploreScene extends Phaser.Scene {
   private settlementBackdropCanvas: HTMLCanvasElement | null = null;
   private settlementBackdropKey = '';
   private hasActiveFoeTrail = false;
+  private readonly foeTrailToneByUid = new Map<string, 'corrode' | 'hit'>();
   private readonly railSpriteCache = new Map<string, HTMLCanvasElement>();
 
   private elapsedSec = 0;
@@ -720,6 +724,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideTo = null;
       this.playerGlideElapsedSec = 0;
       this.foeTrailHpByUid.clear();
+      this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
     }
     this.stageDirty = true;
@@ -1094,6 +1099,7 @@ export class ExploreScene extends Phaser.Scene {
         }
         if (!aliveInBattle) {
           this.foeTrailHpByUid.delete(uid);
+          this.foeTrailToneByUid.delete(uid);
         }
       }
       if (!hasActiveTrailEase) {
@@ -1797,6 +1803,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideTo = null;
       this.playerGlideElapsedSec = 0;
       this.foeTrailHpByUid.clear();
+      this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
       this.battleOutroView = null;
       this.battleOutroRemainingSec = 0;
@@ -1825,23 +1832,36 @@ export class ExploreScene extends Phaser.Scene {
     // Seed enemy trailing damage bars from pre-step HP so damage chunks slide down smoothly
     if (this.reducedMotion) {
       this.foeTrailHpByUid.clear();
+      this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
     } else if (prevBattleView !== null && nextState.phase === 'battle' && nextState.battle !== null) {
+      const corrodeTickedUids = new Set<string>();
+      for (const ev of nextState.lastEvents) {
+        if (ev && ev.type === 'status_damage' && ev.statusId === 'corrode' && ev.damage > 0) {
+          corrodeTickedUids.add(ev.targetUid);
+        }
+      }
       for (const prevFoe of prevBattleView.foes) {
         const existingTrail = this.foeTrailHpByUid.get(prevFoe.instanceId);
         const prevHp = safeInt(prevFoe.hp, 0);
         if (existingTrail === undefined || prevHp > existingTrail) {
           this.foeTrailHpByUid.set(prevFoe.instanceId, prevHp);
         }
+        this.foeTrailToneByUid.set(
+          prevFoe.instanceId,
+          corrodeTickedUids.has(prevFoe.instanceId) ? 'corrode' : 'hit',
+        );
       }
       this.hasActiveFoeTrail = true;
     } else if (nextState.phase === 'battle' && nextState.battle !== null) {
       this.foeTrailHpByUid.clear();
+      this.foeTrailToneByUid.clear();
       for (const foe of nextState.battle.enemies) {
         this.foeTrailHpByUid.set(foe.uid, safeInt(foe.hp, 0));
       }
       this.hasActiveFoeTrail = false;
     } else {
+      this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
     }
 
@@ -1905,7 +1925,11 @@ export class ExploreScene extends Phaser.Scene {
         if (this.activeBattleEncounterId !== null) {
           this.pactedEncounterIds.add(this.activeBattleEncounterId);
         }
-      } else if (ev.type === 'unit_fainted' || ev.type === 'attack_resolved') {
+      } else if (
+        ev.type === 'unit_fainted' ||
+        ev.type === 'attack_resolved' ||
+        ev.type === 'status_damage'
+      ) {
         hadBattleFinishStrike = true;
       } else if (ev.type === 'fled') {
         hadFlee = true;
@@ -1918,6 +1942,7 @@ export class ExploreScene extends Phaser.Scene {
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
       this.foeTrailHpByUid.clear();
+      this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
       const keepOutro =
         prevBattleView !== null &&
@@ -2723,6 +2748,9 @@ export class ExploreScene extends Phaser.Scene {
     }
     for (const entry of frontAllies) {
       this.drawBattleUnitWithPedestal(ctx, entry);
+      if (entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
+        this.drawUnitClanTelemetryRibbon(ctx, entry);
+      }
     }
     for (const entry of frontFoes) {
       const isTargeted =
@@ -2730,6 +2758,9 @@ export class ExploreScene extends Phaser.Scene {
       this.drawBattleUnitWithPedestal(ctx, entry);
       if (isTargeted) {
         this.drawTargetLockReticle(ctx, entry, true);
+      }
+      if (!hidePrimaryFoePlate && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
+        this.drawUnitClanTelemetryRibbon(ctx, entry);
       }
     }
 
@@ -2932,6 +2963,258 @@ export class ExploreScene extends Phaser.Scene {
       this.getAnimTimeSec(),
     );
     ctx.restore();
+
+    if (unit.hp > 0 && unit.clanTelemetry !== undefined) {
+      this.drawUnitClanPresenceAura(ctx, entry, tf.offsetX, tf.offsetY);
+    }
+  }
+
+  private drawUnitClanPresenceAura(
+    ctx: CanvasRenderingContext2D,
+    entry: PositionedBattleUnit,
+    offsetX: number,
+    offsetY: number,
+  ): void {
+    const t = entry.unit.clanTelemetry;
+    if (t === undefined) {
+      return;
+    }
+    const { pos, size, isFront } = entry;
+    const animTime = this.getAnimTimeSec();
+    const cx = pos.x + offsetX;
+    const cy = pos.y + offsetY;
+    const plinthY = pos.y + size * 0.37;
+    const r = size * 0.46;
+
+    ctx.save();
+
+    // 1. 蚀渊族 (corrode): fractured emerald erosion arc + falling acid droplets
+    if (t.corrodeStacks > 0) {
+      const count = Math.min(5, t.corrodeStacks);
+      ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, 0.72);
+      ctx.lineWidth = isFront ? 2 : 1.4;
+      ctx.setLineDash(DASH_CORRODE_RING);
+      ctx.beginPath();
+      ctx.ellipse(pos.x, plinthY, size * 0.52, size * 0.18, 0, 0.25, Math.PI * 1.15);
+      ctx.stroke();
+      ctx.setLineDash(DASH_EMPTY);
+
+      for (let i = 0; i < count; i += 1) {
+        const phase = this.reducedMotion ? (i + 0.5) / count : (animTime * 0.55 + i / count) % 1;
+        const spread = ((i - (count - 1) * 0.5) / Math.max(1, count - 1 || 1)) * (r * 1.15);
+        const dx = cx + spread;
+        const dy = cy - r * 0.35 + phase * (r * 1.25);
+        const dropAlpha = 0.9 * (1 - Math.abs(phase - 0.5) * 1.6);
+        if (dropAlpha > 0.08) {
+          ctx.fillStyle = withAlpha(PALETTE.clanCorrode, dropAlpha);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, dropAlpha * 0.9);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(dx, dy, isFront ? 3.2 : 2.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 2. 刻印族 (seal): carved amber square seal pips + dashed slow-shackle ring at >= 3 stacks
+    if (t.sealStacks > 0) {
+      if (t.sealSlow > 0) {
+        const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.8);
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.65 + 0.28 * pulse);
+        ctx.lineWidth = isFront ? 1.8 : 1.3;
+        ctx.setLineDash(DASH_SEAL_SLOW);
+        ctx.beginPath();
+        ctx.ellipse(pos.x, plinthY, size * 0.58, size * 0.21, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash(DASH_EMPTY);
+      }
+
+      const pips = Math.min(5, t.sealStacks);
+      const pipSize = isFront ? 7 : 5;
+      const pipGap = isFront ? 4 : 3;
+      const totalW = pips * pipSize + (pips - 1) * pipGap;
+      const startX = Math.round(pos.x - totalW * 0.5);
+      const pipY = Math.round(plinthY - (isFront ? 13 : 9));
+      const fillColor = t.sealSlow > 0 ? PALETTE.amberBright : PALETTE.clanSeal;
+      for (let i = 0; i < pips; i += 1) {
+        const px = startX + i * (pipSize + pipGap);
+        ctx.fillStyle = fillColor;
+        ctx.fillRect(px, pipY, pipSize, pipSize);
+        ctx.strokeStyle = PALETTE.inkDeep;
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(px + 0.5, pipY + 0.5, pipSize - 1, pipSize - 1);
+      }
+    }
+
+    // 3. 幽鸣族 (echo): flanking concentric moonlit-sapphire lunar chime arcs
+    if (t.echoStacks > 0 || t.pendingEcho > 0) {
+      const rings = Math.min(3, Math.max(t.echoStacks, t.pendingEcho > 0 ? 1 : 0));
+      const pulse = this.reducedMotion ? 0 : Math.sin(animTime * 3.4) * 2.5;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < rings; i += 1) {
+        const ringR = r * (0.94 + i * 0.14) + pulse;
+        const alpha = 0.72 - i * 0.16;
+        ctx.strokeStyle = withAlpha(PALETTE.clanEcho, alpha);
+        ctx.lineWidth = isFront ? 1.8 : 1.3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, -Math.PI * 0.24, Math.PI * 0.24);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, Math.PI * 0.76, Math.PI * 1.24);
+        ctx.stroke();
+      }
+    }
+
+    // 4. 残薪族 (ember): rising warm ember sparks & brazier pedestal glow
+    if (t.emberBonusPct > 0 || t.emberStacks > 0) {
+      const sparkCount = Math.min(
+        5,
+        Math.max(t.emberStacks, Math.ceil(t.emberBonusPct / 12)),
+      );
+      const glowPulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 4.5);
+      ctx.fillStyle = withAlpha(PALETTE.clanEmber, 0.1 + 0.08 * glowPulse);
+      ctx.beginPath();
+      ctx.ellipse(pos.x, plinthY, size * 0.46, size * 0.15, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let i = 0; i < sparkCount; i += 1) {
+        const phase = this.reducedMotion
+          ? (i + 0.35) / sparkCount
+          : (animTime * 0.75 + i / sparkCount) % 1;
+        const spread = ((i - (sparkCount - 1) * 0.5) / Math.max(1, sparkCount - 1 || 1)) * (r * 0.9);
+        const sx = cx + spread + (this.reducedMotion ? 0 : Math.sin(animTime * 5 + i) * 3);
+        const sy = plinthY - 4 - phase * (r * 1.45);
+        const sparkAlpha = 0.92 * (1 - phase * 0.75);
+        const sz = isFront ? 3.2 : 2.3;
+        ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.amberBright : PALETTE.clanEmber, sparkAlpha);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - sz * 1.3);
+        ctx.lineTo(sx + sz * 0.8, sy);
+        ctx.lineTo(sx, sy + sz * 1.3);
+        ctx.lineTo(sx - sz * 0.8, sy);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawUnitClanTelemetryRibbon(
+    ctx: CanvasRenderingContext2D,
+    entry: PositionedBattleUnit,
+  ): void {
+    const t = entry.unit.clanTelemetry;
+    if (t === undefined) {
+      return;
+    }
+
+    let text0 = '';
+    let color0 = '';
+    let text1 = '';
+    let color1 = '';
+    let count = 0;
+    const pushCue = (text: string, color: string): void => {
+      if (count === 0) {
+        text0 = text;
+        color0 = color;
+        count = 1;
+      } else if (count === 1) {
+        text1 = text;
+        color1 = color;
+        count = 2;
+      }
+    };
+
+    if (t.corrodeStacks > 0) {
+      const shredTag = t.corrodeDefShred > 0 ? `·破甲-${t.corrodeDefShred}` : '';
+      pushCue(`蚀×${t.corrodeStacks}${shredTag}·末-${t.corrodeEotDamage}`, PALETTE.clanCorrode);
+    }
+    if (t.sealStacks > 0) {
+      pushCue(
+        t.sealSlow > 0
+          ? `印×${t.sealStacks} · 缓速-${t.sealSlow}`
+          : `印×${t.sealStacks}（3层缓速）`,
+        t.sealSlow > 0 ? PALETTE.amberBright : PALETTE.clanSeal,
+      );
+    }
+    if (t.pendingEcho > 0) {
+      pushCue(`◎ 余响蓄能 ${t.pendingEcho}`, PALETTE.clanEcho);
+    } else if (t.echoStacks > 0) {
+      pushCue(`鸣×${t.echoStacks} · 可引爆`, PALETTE.clanEcho);
+    }
+    if (t.emberStacks > 0 || t.emberBonusPct > 0) {
+      const label =
+        t.emberStacks > 0
+          ? t.emberBonusPct > 0
+            ? `烬×${t.emberStacks} · 攻+${t.emberBonusPct}%`
+            : `烬×${t.emberStacks}`
+          : `燃势 · 攻+${t.emberBonusPct}%`;
+      pushCue(label, PALETTE.clanEmber);
+    }
+    if (count === 0) {
+      return;
+    }
+
+    // Place foe front-row ribbon directly beneath foePrimaryPlate (y=199..219, wide-open sky)
+    // and ally front-row ribbon in a single horizontal row cleanly above .nc-binding-bar (y=396..416).
+    const isFoe = entry.unit.side === 'foe';
+    const plate = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
+    const centerX = isFoe ? plate.cx : entry.pos.x;
+    const pillY = isFoe
+      ? plate.y + plate.height + 5
+      : Math.round(entry.pos.y + entry.size * 0.37 + entry.size * 0.25 + 5);
+    const maxRowW = isFoe ? plate.width : 310;
+    const pillH = 20;
+    const gap = 6;
+
+    ctx.save();
+    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const rawW0 = Math.ceil(ctx.measureText(text0).width) + 18;
+    const rawW1 = count === 2 ? Math.ceil(ctx.measureText(text1).width) + 18 : 0;
+    const maxSingleW = count === 2 ? Math.floor((maxRowW - gap) * 0.58) : maxRowW;
+    let w0 = Math.min(maxSingleW, Math.max(82, rawW0));
+    let w1 = count === 2 ? Math.min(maxRowW - gap - w0, Math.max(76, rawW1)) : 0;
+    if (count === 2 && w0 + gap + w1 > maxRowW) {
+      const scale = (maxRowW - gap) / (w0 + w1);
+      w0 = Math.floor(w0 * scale);
+      w1 = maxRowW - gap - w0;
+    }
+
+    const totalW = count === 2 ? w0 + gap + w1 : w0;
+    const startX = Math.round(centerX - totalW * 0.5);
+
+    const drawCuePill = (px: number, pw: number, text: string, color: string): void => {
+      traceRoundedRect(ctx, px, pillY, pw, pillH, 3);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = withAlpha(color, 0.88);
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = color;
+      ctx.fillRect(px + 1, pillY + 1, 3, pillH - 2);
+
+      drawHaloText(
+        ctx,
+        text,
+        px + pw * 0.5 + 1,
+        pillY + pillH * 0.5 + 0.5,
+        color,
+        2,
+        pw - 12,
+      );
+    };
+
+    drawCuePill(startX, w0, text0, color0);
+    if (count === 2 && w1 >= 48) {
+      drawCuePill(startX + w0 + gap, w1, text1, color1);
+    }
+    ctx.restore();
   }
 
   private drawBackFoeMiniPlate(
@@ -2996,8 +3279,10 @@ export class ExploreScene extends Phaser.Scene {
       if (st.shortLabel.trim().length === 0 || !Number.isFinite(st.stacks) || Math.floor(st.stacks) <= 0) {
         continue;
       }
+      const stStacks = Math.floor(st.stacks);
+      const stSuffix = st.id === 'seal' && stStacks >= 3 ? '↓' : '';
       allBackTokens.push({
-        text: `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
+        text: `${st.shortLabel.trim()}${stStacks}${stSuffix}`,
         color:
           st.tone === 'corrode'
             ? PALETTE.clanCorrode
@@ -3150,7 +3435,7 @@ export class ExploreScene extends Phaser.Scene {
           ];
 
     const showSpd = turnOrder.some((slot) => slot.spd !== undefined);
-    const slotStride = showSpd ? 74 : 40;
+    const slotStride = showSpd ? 84 : 40;
     const slotsWidth = Math.max(1, turnOrder.length) * slotStride - (showSpd ? 14 : 0);
     const turnLabel = `第 ${safeInt(battle.turn, 1)} 回合`;
     const enemyActsFirst = turnOrder[0]?.side === 'foe';
@@ -3272,20 +3557,24 @@ export class ExploreScene extends Phaser.Scene {
       ctx.restore();
 
       if (showSpd && slot.spd !== undefined) {
+        const isSealSlowed = slot.sealSlow !== undefined && slot.sealSlow > 0;
         ctx.font = `600 12px ${FONT_MONO}`;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         drawHaloText(
           ctx,
-          `速${safeInt(slot.spd, 0)}`,
-          sx + 17,
+          isSealSlowed ? `速${safeInt(slot.spd, 0)}↓` : `速${safeInt(slot.spd, 0)}`,
+          sx + 16,
           anchor.y + 0.5,
-          slot.isCurrent
+          isSealSlowed
             ? PALETTE.amberBright
-            : slot.side === 'ally'
-              ? PALETTE.allyTeal
-              : PALETTE.textSecondary,
+            : slot.isCurrent
+              ? PALETTE.amberBright
+              : slot.side === 'ally'
+                ? PALETTE.allyTeal
+                : PALETTE.textSecondary,
           2,
+          slotStride - 40,
         );
       }
 
@@ -3294,7 +3583,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.font = `600 12px ${FONT_MONO}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const arrowX = showSpd ? sx + slotStride - 19 : sx + slotStride * 0.5;
+        const arrowX = showSpd ? sx + slotStride - 18 : sx + slotStride * 0.5;
         ctx.fillText('›', arrowX, anchor.y + 0.5);
       }
     }
@@ -3428,16 +3717,18 @@ export class ExploreScene extends Phaser.Scene {
       (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
     );
     if (foeStatuses.length > 0) {
-      ctx.textAlign = 'right';
       let drawnStatuses = 0;
       const maxDirect = foeStatuses.length > 2 ? 2 : foeStatuses.length;
-      const overflowReserve = foeStatuses.length > 2 ? 24 : 0;
+      const overflowReserve = foeStatuses.length > 2 ? 26 : 0;
       for (let i = 0; i < maxDirect; i += 1) {
         const st = foeStatuses[i];
         if (!st) continue;
-        const stText = `${st.shortLabel.trim()}${Math.floor(st.stacks)}`;
+        const stStacks = Math.floor(st.stacks);
+        const stText = `${st.shortLabel.trim()}${stStacks}${st.id === 'seal' && stStacks >= 3 ? '↓' : ''}`;
         const stW = Math.ceil(ctx.measureText(stText).width);
-        if (rightCursor - stW - overflowReserve < hpRightBound) {
+        const chipW = stW + 8;
+        const chipH = 15;
+        if (rightCursor - chipW - overflowReserve < hpRightBound) {
           break;
         }
         const stColor =
@@ -3450,12 +3741,23 @@ export class ExploreScene extends Phaser.Scene {
                 : st.tone === 'ember'
                   ? PALETTE.clanEmber
                   : PALETTE.dangerCoral;
-        drawHaloText(ctx, stText, rightCursor, readoutY, stColor, 2);
-        rightCursor -= stW + 6;
+        const chipX = rightCursor - chipW;
+        const chipY = Math.round(readoutY - 7);
+        traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 2);
+        ctx.fillStyle = 'rgba(11, 15, 26, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(stColor, 0.85);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.textAlign = 'center';
+        drawHaloText(ctx, stText, chipX + chipW * 0.5, readoutY + 0.5, stColor, 1.8);
+        rightCursor -= chipW + 4;
         drawnStatuses += 1;
       }
       const hiddenCount = foeStatuses.length - drawnStatuses;
       if (hiddenCount > 0) {
+        ctx.textAlign = 'right';
         const overflowText = `+${hiddenCount}`;
         const ovW = Math.ceil(ctx.measureText(overflowText).width);
         if (rightCursor - ovW >= hpRightBound) {
@@ -3481,7 +3783,10 @@ export class ExploreScene extends Phaser.Scene {
 
     const trailStart = hpW + shieldW;
     if (trailW > trailStart) {
-      ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.72);
+      const isCorrodeTrail = this.foeTrailToneByUid.get(foe.instanceId) === 'corrode';
+      ctx.fillStyle = isCorrodeTrail
+        ? withAlpha(PALETTE.clanCorrode, 0.86)
+        : withAlpha(PALETTE.amberBright, 0.72);
       ctx.fillRect(barX + trailStart, barY, trailW - trailStart, barH);
     }
 
@@ -3503,6 +3808,17 @@ export class ExploreScene extends Phaser.Scene {
         ctx.lineTo(barX + d + barH, barY);
       }
       ctx.stroke();
+
+      // Active corrode preview segment on right edge of HP bar so players see upcoming EOT HP drop
+      const pendingCorrodeDot = foe.clanTelemetry?.corrodeEotDamage ?? 0;
+      if (pendingCorrodeDot > 0 && safeShield === 0) {
+        const dotW = Math.min(
+          hpW,
+          Math.max(4, Math.round(barW * clamp(pendingCorrodeDot / denom, 0, 1))),
+        );
+        ctx.fillStyle = withAlpha(PALETTE.clanCorrode, 0.78);
+        ctx.fillRect(barX + hpW - dotW, barY, dotW, barH);
+      }
       ctx.restore();
     }
 
@@ -3824,6 +4140,7 @@ export class ExploreScene extends Phaser.Scene {
     this.chasingTrails.clear();
     this.pactedEncounterIds.clear();
     this.foeTrailHpByUid.clear();
+    this.foeTrailToneByUid.clear();
     this.hasActiveFoeTrail = false;
     for (const badgeCanvas of this.railSpriteCache.values()) {
       badgeCanvas.width = 0;
