@@ -29,12 +29,15 @@ import {
   interpolateStepGlide,
   loadStoredMotionMode,
   projectDomRectToCanvas,
+  resolveBackRowSnipeTargetIndex,
   resolveEffectiveMotionMode,
   resolveExploreOnboardingHint,
+  resolveRecommendedPactReplaceSlot,
   resolveReducedStimulus,
   resolveSkillDispatchTargetIndex,
   saveStoredMotionMode,
   shouldIdleRedrawStage,
+  shouldOpenPactReplaceModal,
   shouldPreventStageKeyDefault,
   stepTrailingBarValue,
   type MotionMode,
@@ -61,11 +64,17 @@ import {
   type EncounterTier,
   type Input,
   type Point,
+  type Rarity,
   type RunState,
   type StarterCreatureSpec,
 } from '../sim/index';
 import { mountCodexModal, type CodexModalController } from '../ui/codexModal';
 import { mountHud, type HudController } from '../ui/hud';
+import {
+  mountPactReplaceModal,
+  type PactReplaceModalController,
+  type PactReplaceSlotOption,
+} from '../ui/pactReplaceModal';
 import {
   mountSettlementOverlay,
   type SettlementOverlayController,
@@ -128,6 +137,9 @@ const DEFAULT_STARTER_PARTY: readonly StarterCreatureSpec[] = [
   { speciesId: 'corrode_moss' },
   { speciesId: 'ember_candle' },
 ];
+const SPECIES_RARITY_BY_ID: ReadonlyMap<string, Rarity> = new Map(
+  CONTENT_PACK.species.map((sp) => [sp.id, sp.rarity]),
+);
 const MAX_TRAIL_POINTS = 6;
 const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
 const MAX_DELTA_SEC = 0.05;
@@ -673,6 +685,7 @@ export class ExploreScene extends Phaser.Scene {
   private hud: HudController | null = null;
   private settlementOverlay: SettlementOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
+  private pactReplaceModal: PactReplaceModalController | null = null;
   private onboardingDismissed = false;
   private relicToast: RelicToastView | null = null;
   private relicToastRemainingSec = 0;
@@ -714,6 +727,7 @@ export class ExploreScene extends Phaser.Scene {
     if (
       this.isPreview ||
       this.codexModal?.isOpen() ||
+      this.pactReplaceModal?.isOpen() ||
       this.currentVm.phase !== 'battle' ||
       this.currentVm.battle === null
     ) {
@@ -968,7 +982,8 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen()
+            !this.settlementOverlay?.isOpen() &&
+            !this.pactReplaceModal?.isOpen()
           ) {
             this.dispatch({ type: 'switch_active', memberIndex: slotIndex });
           }
@@ -990,7 +1005,8 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen()
+            !this.settlementOverlay?.isOpen() &&
+            !this.pactReplaceModal?.isOpen()
           ) {
             const slot = this.currentVm.battle?.activeSkills?.find(
               (s) => s.skillIndex === skillIndex,
@@ -1012,7 +1028,8 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen()
+            !this.settlementOverlay?.isOpen() &&
+            !this.pactReplaceModal?.isOpen()
           ) {
             this.cycleBattleTarget();
           }
@@ -1022,9 +1039,10 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen()
+            !this.settlementOverlay?.isOpen() &&
+            !this.pactReplaceModal?.isOpen()
           ) {
-            this.dispatch({ type: 'attempt_pact' });
+            this.requestAttemptPact();
           }
         },
         onFlee: () => {
@@ -1032,7 +1050,8 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen()
+            !this.settlementOverlay?.isOpen() &&
+            !this.pactReplaceModal?.isOpen()
           ) {
             this.dispatch({ type: 'flee' });
           }
@@ -1058,7 +1077,11 @@ export class ExploreScene extends Phaser.Scene {
         },
         onRestartRun: () => {
           this.unlockAudioIfNeeded();
-          if (!this.isPreview && !this.codexModal?.isOpen()) {
+          if (
+            !this.isPreview &&
+            !this.codexModal?.isOpen() &&
+            !this.pactReplaceModal?.isOpen()
+          ) {
             this.dispatch({ type: 'restart' });
           }
         },
@@ -1074,6 +1097,31 @@ export class ExploreScene extends Phaser.Scene {
         onOpenCodex: () => {
           this.unlockAudioIfNeeded();
           this.toggleCodex();
+        },
+      });
+
+      this.pactReplaceModal = mountPactReplaceModal(this.uiContainer, {
+        onSelectSlot: (targetIndex: number, replaceSlotIndex: number) => {
+          this.unlockAudioIfNeeded();
+          if (
+            !this.isPreview &&
+            this.runState?.phase === 'battle' &&
+            this.runState.battle !== null
+          ) {
+            this.dispatch({
+              type: 'attempt_pact',
+              targetIndex,
+              replaceSlotIndex,
+            });
+          }
+        },
+        onCancel: () => {
+          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.stageDirty = true;
+        },
+        onUiSound: (variant) => {
+          this.unlockAudioIfNeeded();
+          this.audio.playCue('ui-click', { variant });
         },
       });
 
@@ -1182,7 +1230,8 @@ export class ExploreScene extends Phaser.Scene {
       !this.isPreview &&
       this.runState?.phase === 'explore' &&
       !this.codexModal?.isOpen() &&
-      !this.settlementOverlay?.isOpen()
+      !this.settlementOverlay?.isOpen() &&
+      !this.pactReplaceModal?.isOpen()
     ) {
       this.heldMoveCooldownSec -= dtSec;
       if (this.heldMoveCooldownSec <= 0.0005) {
@@ -1258,6 +1307,7 @@ export class ExploreScene extends Phaser.Scene {
         hasActiveVfx,
         codexOpen: this.codexModal?.isOpen() === true,
         settlementOpen: isStaticPhase || this.settlementOverlay?.isOpen() === true,
+        pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
         reducedMotion: this.reducedMotion,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
@@ -1618,8 +1668,96 @@ export class ExploreScene extends Phaser.Scene {
       this.codexModal.close();
       return;
     }
+    this.pactReplaceModal?.close();
     this.clearHeldMovement();
     this.codexModal.open(this.currentVm.codex);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+  }
+
+  private requestAttemptPact(): void {
+    if (this.isPreview || this.runState === null) {
+      return;
+    }
+    const state = this.runState;
+    const battle = state.battle;
+    const activeMember = state.party.members[state.party.activeIndex];
+    const livingTargetIdx =
+      battle !== null
+        ? (() => {
+            const byUid =
+              battle.pactTargetUid !== null
+                ? battle.enemies.findIndex((e) => e.uid === battle.pactTargetUid && e.hp > 0)
+                : -1;
+            return byUid >= 0 ? byUid : battle.enemies.findIndex((e) => e.hp > 0);
+          })()
+        : -1;
+
+    const openPicker =
+      battle !== null &&
+      this.pactReplaceModal !== null &&
+      shouldOpenPactReplaceModal({
+        isPreview: this.isPreview,
+        phase: state.phase,
+        partySize: state.party.members.length,
+        partyMaxSize: state.party.maxSize,
+        hasLivingActiveMember: activeMember !== undefined && activeMember.hp > 0,
+        hasLivingEnemy: livingTargetIdx >= 0,
+        pactConditionMet: battle.pactFactors.conditionMet === true,
+        pactAttempts: battle.pactAttempts,
+        maxPactAttempts: battle.maxPactAttempts,
+      });
+
+    if (!openPicker || battle === null || this.pactReplaceModal === null) {
+      this.dispatch({ type: 'attempt_pact' });
+      return;
+    }
+
+    const targetView = this.currentVm.battle?.foes[livingTargetIdx] ?? null;
+    const bindingView = this.currentVm.battle?.binding ?? null;
+    const partyViews = this.currentVm.party;
+    const activeIdx = state.party.activeIndex;
+    const recommendedSlotIndex = resolveRecommendedPactReplaceSlot(
+      state.party.members,
+      activeIdx,
+      SPECIES_RARITY_BY_ID,
+    );
+
+    const slots: PactReplaceSlotOption[] = partyViews.map((unit, idx) => {
+      const simMember = state.party.members[idx];
+      const isLivingActive =
+        idx === activeIdx && (simMember !== undefined ? simMember.hp > 0 : unit.hp > 0);
+      return {
+        slotIndex: idx,
+        unit,
+        isLivingActive,
+        isRecommended: !isLivingActive && idx === recommendedSlotIndex,
+      };
+    });
+
+    const targetName =
+      bindingView?.targetName ??
+      targetView?.name ??
+      battle.enemies[livingTargetIdx]?.speciesId ??
+      '夜兽';
+    const chancePct =
+      bindingView?.chancePct ??
+      Math.max(0, Math.min(100, Math.round(battle.pactFactors.chanceBp / 100)));
+
+    this.clearHeldMovement();
+    this.pactReplaceModal.open({
+      targetIndex: livingTargetIdx,
+      targetName,
+      ...(targetView !== null
+        ? {
+            targetSpeciesId: targetView.speciesId,
+            targetClan: targetView.clan,
+            targetElement: targetView.element,
+          }
+        : {}),
+      chancePct,
+      slots,
+      recommendedSlotIndex,
+    });
     this.audio.playCue('ui-click', { variant: 'confirm' });
   }
 
@@ -1687,12 +1825,6 @@ export class ExploreScene extends Phaser.Scene {
 
     this.unlockAudioIfNeeded();
 
-    if (event.code === 'KeyC' && !event.repeat) {
-      event.preventDefault();
-      this.toggleCodex();
-      return;
-    }
-
     if (event.code === 'KeyM' && !event.repeat) {
       event.preventDefault();
       this.toggleMute();
@@ -1701,6 +1833,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const codexOpen = this.codexModal?.isOpen() === true;
     const settlementOpen = this.settlementOverlay?.isOpen() === true;
+    const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
     const isInteractiveTarget =
       event.target instanceof HTMLButtonElement ||
       (event.target instanceof HTMLElement &&
@@ -1708,11 +1841,32 @@ export class ExploreScene extends Phaser.Scene {
           event.target.getAttribute('role') === 'button' ||
           event.target.tabIndex >= 0));
 
+    if (pactReplaceOpen) {
+      if (
+        shouldPreventStageKeyDefault(event.code, {
+          codexOpen,
+          settlementOpen,
+          pactReplaceOpen,
+          isInteractiveTarget,
+        })
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (event.code === 'KeyC' && !event.repeat) {
+      event.preventDefault();
+      this.toggleCodex();
+      return;
+    }
+
     if (codexOpen) {
       if (
         shouldPreventStageKeyDefault(event.code, {
           codexOpen,
           settlementOpen,
+          pactReplaceOpen,
           isInteractiveTarget,
         })
       ) {
@@ -1725,6 +1879,7 @@ export class ExploreScene extends Phaser.Scene {
       shouldPreventStageKeyDefault(event.code, {
         codexOpen,
         settlementOpen,
+        pactReplaceOpen,
         isInteractiveTarget,
       })
     ) {
@@ -1773,6 +1928,10 @@ export class ExploreScene extends Phaser.Scene {
     if (input !== null) {
       if (event.code === 'Enter') {
         event.preventDefault();
+      }
+      if (input.type === 'attempt_pact') {
+        this.requestAttemptPact();
+        return;
       }
       this.dispatch(input, event.repeat);
     }
@@ -2009,6 +2168,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactReplacedMemberName = null;
     const descended = nextState.lastEvents.some((ev) => ev.type === 'floor_descended');
     if (input.type === 'restart' || descended) {
+      this.pactReplaceModal?.close();
       this.clearHeldMovement();
       this.chasingTrails.clear();
       this.encounterGlides.clear();
@@ -2183,6 +2343,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (nextState.phase !== 'battle') {
+      this.pactReplaceModal?.close();
       this.lastEncounterInitiatedBy = null;
       this.activeBattleEncounterId = null;
       this.selectedTargetIndex = 0;
@@ -3057,6 +3218,17 @@ export class ExploreScene extends Phaser.Scene {
       livingFoeCount >= 2
         ? this.resolveSelectedTargetIndex(battle)
         : -1;
+    const backSnipeTargetIdx =
+      !this.isPreview &&
+      this.currentVm.phase === 'battle' &&
+      !hidePrimaryFoePlate
+        ? resolveBackRowSnipeTargetIndex({
+            enemies: battle.foes,
+            primarySkillRowTarget: battle.activeSkills?.[0]?.rowTarget,
+            hasManualTargetSelection: this.hasManualTargetSelection,
+            ...(selectedTargetIdx >= 0 ? { selectedTargetIndex: selectedTargetIdx } : {}),
+          })
+        : null;
     const cam = this.vfx.getCameraOffset();
 
     // 2. Combat stage world (subject to damped camera shake)
@@ -3084,9 +3256,16 @@ export class ExploreScene extends Phaser.Scene {
       if (!entry || entry.isFront) continue;
       const isTargeted =
         selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
+      const isBackSnipeTarget =
+        !isTargeted &&
+        backSnipeTargetIdx !== null &&
+        entry.slotIndex === backSnipeTargetIdx &&
+        entry.unit.hp > 0;
       this.drawBattleUnitWithPedestal(ctx, entry);
       if (isTargeted) {
         this.drawTargetLockReticle(ctx, entry, false);
+      } else if (isBackSnipeTarget) {
+        this.drawBackSnipeIndicator(ctx, entry);
       }
     }
     for (let i = 0; i < allies.length; i += 1) {
@@ -3228,6 +3407,74 @@ export class ExploreScene extends Phaser.Scene {
       ctx.textBaseline = 'middle';
       drawHaloText(ctx, label, pos.x, pillY + pillH * 0.5 + 0.5, PALETTE.amberBright, 2.2);
     }
+    ctx.restore();
+  }
+
+  private drawBackSnipeIndicator(
+    ctx: CanvasRenderingContext2D,
+    entry: PositionedBattleUnit,
+  ): void {
+    const { pos, size } = entry;
+    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.2 + 1.2);
+    const pad = Math.round(size * 0.46 + pulse * 1.5);
+    const boxW = pad * 2;
+    const boxH = pad * 2;
+    const boxX = Math.round(pos.x - pad);
+    const boxY = Math.round(pos.y - pad);
+    const armLen = Math.max(9, Math.round(size * 0.13));
+
+    ctx.save();
+    // Crisp jade/cyan secondary snipe corner brackets around back-row target
+    drawCornerBrackets(ctx, boxX, boxY, boxW, boxH, armLen, PALETTE.jadeBright);
+
+    // Subtle dashed jade diamond accent around plinth (distinct from gold primary target reticle)
+    const plinthY = pos.y + size * 0.37;
+    const rx = size * 0.68;
+    const ry = size * 0.23;
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.68 + 0.24 * pulse);
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(pos.x, plinthY - ry);
+    ctx.lineTo(pos.x + rx, plinthY);
+    ctx.lineTo(pos.x, plinthY + ry);
+    ctx.lineTo(pos.x - rx, plinthY);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Compact `[J] 越排目标` pill cleanly above sprite crown (clears minimap & back mini-plate, font >= 12px)
+    const label = '[J] 越排目标';
+    ctx.font = `700 12px ${FONT_MONO}`;
+    const pillW = Math.ceil(ctx.measureText(label).width) + 14;
+    const pillH = 20;
+    const pillX = clamp(
+      Math.round(pos.x - pillW * 0.5),
+      BATTLE_STAGE_SLOTS.foeFront.x + 80,
+      VIEWPORT.width - VIEWPORT.safePadding - pillW,
+    );
+    const pillY = Math.max(274, Math.round(pos.y - size * 0.5 - pillH + 2));
+
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.jadeBright;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    ctx.fillStyle = PALETTE.allyTeal;
+    ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawHaloText(
+      ctx,
+      label,
+      pillX + pillW * 0.5 + 1,
+      pillY + pillH * 0.5 + 0.5,
+      PALETTE.jadeBright,
+      2.2,
+    );
     ctx.restore();
   }
 
@@ -4562,6 +4809,9 @@ export class ExploreScene extends Phaser.Scene {
 
     this.settlementOverlay?.destroy();
     this.settlementOverlay = null;
+
+    this.pactReplaceModal?.destroy();
+    this.pactReplaceModal = null;
 
     this.codexModal?.destroy();
     this.codexModal = null;
