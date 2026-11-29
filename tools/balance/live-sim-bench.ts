@@ -57,6 +57,16 @@ export interface LiveRunOptions {
   readonly maxFloors?: number;
   readonly starterSpeciesIds?: readonly string[];
   readonly maxSteps?: number;
+  readonly recordSteps?: boolean;
+}
+
+export interface LiveRecordedStep {
+  readonly frameIndex: number;
+  readonly input: SimInput;
+  readonly stateHash: string;
+  readonly phase: RunState['phase'];
+  readonly floor: number;
+  readonly tick: number;
 }
 
 export interface LiveRunResult {
@@ -77,6 +87,8 @@ export interface LiveRunResult {
   readonly encounteredSpeciesIds: readonly string[];
   readonly collectedRelicIds: readonly string[];
   readonly finalStateHash: string;
+  readonly initialStateHash?: string;
+  readonly recordedSteps?: readonly LiveRecordedStep[];
 }
 
 export interface LiveBenchFloorRow {
@@ -763,6 +775,10 @@ export function simulateLiveRun(
     maxFloors,
   });
 
+  const recordSteps = options?.recordSteps === true;
+  const initialStateHash = recordSteps ? stateHash(state) : undefined;
+  const recordedSteps: LiveRecordedStep[] | undefined = recordSteps ? [] : undefined;
+
   const scratch = createBfsScratch(state.dungeon.width * state.dungeon.height);
   const encounteredSpeciesSet = new Set<string>();
 
@@ -799,6 +815,16 @@ export function simulateLiveRun(
     }
 
     const nextState = step(state, nextInput, CONTENT_PACK);
+    if (recordedSteps !== undefined) {
+      recordedSteps.push({
+        frameIndex: recordedSteps.length + 1,
+        input: nextInput,
+        stateHash: stateHash(nextState),
+        phase: nextState.phase,
+        floor: nextState.floor,
+        tick: nextState.tick,
+      });
+    }
     for (const ev of nextState.lastEvents) {
       if (ev.type === 'encounter_triggered') {
         encounteredSpeciesSet.add(ev.speciesId);
@@ -842,6 +868,9 @@ export function simulateLiveRun(
     encounteredSpeciesIds,
     collectedRelicIds,
     finalStateHash: stateHash(state),
+    ...(recordSteps && initialStateHash !== undefined && recordedSteps !== undefined
+      ? { initialStateHash, recordedSteps }
+      : {}),
   };
 }
 
