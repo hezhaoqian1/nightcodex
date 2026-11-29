@@ -671,15 +671,20 @@ describe('player faint, auto-switch, gameover, and restart', () => {
       to: 'gameover',
     });
 
-    // Restart restores full-HP party on Floor 1 while preserving codex!
+    // Restart restores full-HP party on Floor 1 with carried codex.globalBonusBp applied cleanly!
+    const expectedBonusBp = gameOver.codex.globalBonusBp;
     const restarted = step(deepFreeze(gameOver), { type: 'restart', seed: 27182 }, content);
     expect(restarted.phase).toBe('explore');
     expect(restarted.floor).toBe(1);
     expect(restarted.battle).toBeNull();
     expect(restarted.party.activeIndex).toBe(0);
-    expect(restarted.party.members[0]?.hp).toBe(10);
+    expect(restarted.party.members[0]?.hp).toBe(
+      Math.floor((10 * (10000 + expectedBonusBp) + 5000) / 10000),
+    );
     expect(restarted.party.members[0]?.row).toBe('front');
-    expect(restarted.party.members[1]?.hp).toBe(12);
+    expect(restarted.party.members[1]?.hp).toBe(
+      Math.floor((12 * (10000 + expectedBonusBp) + 5000) / 10000),
+    );
     expect(restarted.party.members[1]?.row).toBe('back');
     expect(restarted.stats.deathFloor).toBeNull();
     expect(restarted.stats.deathCause).toBeNull();
@@ -2164,16 +2169,23 @@ describe('end-to-end full run loop (Floor 1 -> Shrine -> Battle -> Descend Growt
     expect(state.phase).toBe('victory');
     expect(state.stats.maxFloorReached).toBe(3);
 
-    // 6. Restart after Victory -> fresh Lv.1 stats on Floor 1 while preserving codex!
+    // 6. Restart after Victory -> fresh Lv.1 stats on Floor 1 boosted by preserved codex.globalBonusBp!
     const pactedBeforeRestart = state.codex.pactedSpeciesCount;
+    const bonusBeforeRestart = state.codex.globalBonusBp;
     dispatch({ type: 'restart', seed: 20261201 });
     expect(state.phase).toBe('explore');
     expect(state.floor).toBe(1);
     expect(state.relics).toEqual([]);
     expect(state.party.members[0]?.level).toBe(1);
-    expect(state.party.members[0]?.maxHp).toBe(70);
-    expect(state.party.members[0]?.atk).toBe(18);
-    expect(state.party.members[0]?.def).toBe(8);
+    expect(state.party.members[0]?.maxHp).toBe(
+      Math.floor((70 * (10000 + bonusBeforeRestart) + 5000) / 10000),
+    );
+    expect(state.party.members[0]?.atk).toBe(
+      Math.floor((18 * (10000 + bonusBeforeRestart) + 5000) / 10000),
+    );
+    expect(state.party.members[0]?.def).toBe(
+      Math.floor((8 * (10000 + bonusBeforeRestart) + 5000) / 10000),
+    );
     expect(state.codex.pactedSpeciesCount).toBe(pactedBeforeRestart);
 
     // 7. Full multi-floor deterministic replay + mid-run JSON round-trip yields identical hash!
@@ -6409,5 +6421,168 @@ describe('Deep RedTeam Audit Regression Suite (weakness cleanup, liveness, proto
     });
     expect(preDeadRes.partyMembers[0]?.shield).toBe(0);
     expect(getStatusStacks(preDeadRes.enemies[0]!, 'seal')).toBe(4);
+  });
+
+  it('applies carried codex.globalBonusBp and v1.3 flat affix stats cleanly to starters without compounding on restart', () => {
+    // 1. Fresh run (codex === undefined) gets 0 bonus (exact baseStats preserved for parity baseline)
+    const fresh = createRun(9901, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+    });
+    expect(fresh.party.members[0]?.maxHp).toBe(78);
+    expect(fresh.party.members[0]?.atk).toBe(15);
+    expect(fresh.party.members[0]?.def).toBe(9);
+
+    // 2. Carried codex with 12/24 pacted (500 bp = +5%) and spoofed globalBonusBp=99999 must recompute exact +5%!
+    const halfEntries: Record<string, { speciesId: string; seenCount: number; pactedCount: number; discoveredAffixes: readonly string[] }> = {};
+    for (let i = 0; i < 12; i += 1) {
+      const sp = CONTENT_PACK.species[i]!;
+      halfEntries[sp.id] = { speciesId: sp.id, seenCount: 1, pactedCount: 1, discoveredAffixes: [] };
+    }
+    const halfCodex = {
+      entries: halfEntries,
+      pactedSpeciesCount: 12,
+      totalSpeciesCount: 24,
+      globalBonusBp: 99999, // spoofed! must be ignored and recomputed as 500 bp
+    };
+    const runWithHalf = createRun(9901, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      codex: halfCodex,
+      content: CONTENT_PACK,
+    });
+    // 78 * 1.05 = 81.9 -> 82; 15 * 1.05 = 15.75 -> 16; 9 * 1.05 = 9.45 -> 9
+    expect(runWithHalf.codex.globalBonusBp).toBe(500);
+    expect(runWithHalf.party.members[0]?.maxHp).toBe(82);
+    expect(runWithHalf.party.members[0]?.hp).toBe(82);
+    expect(runWithHalf.party.members[0]?.atk).toBe(16);
+    expect(runWithHalf.party.members[0]?.def).toBe(9);
+
+    // 3. Full codex (24/24 = 1000 bp = +10%) -> 78 -> 86, 15 -> 17, 9 -> 10
+    const fullEntries: Record<string, { speciesId: string; seenCount: number; pactedCount: number; discoveredAffixes: readonly string[] }> = {};
+    for (const sp of CONTENT_PACK.species) {
+      fullEntries[sp.id] = { speciesId: sp.id, seenCount: 1, pactedCount: 1, discoveredAffixes: [] };
+    }
+    const runWithFull = createRun(9901, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: {
+        entries: fullEntries,
+        pactedSpeciesCount: 24,
+        totalSpeciesCount: 24,
+        globalBonusBp: 1000,
+      },
+      content: CONTENT_PACK,
+    });
+    expect(runWithFull.party.members[0]?.maxHp).toBe(86);
+    expect(runWithFull.party.members[0]?.atk).toBe(17);
+    expect(runWithFull.party.members[0]?.def).toBe(10);
+
+    // 4. Repeated restarts must NEVER compound codex bonus!
+    const r1 = step(deepFreeze(runWithFull), { type: 'restart', seed: 9902 }, CONTENT_PACK);
+    const r2 = step(deepFreeze(r1), { type: 'restart', seed: 9903 }, CONTENT_PACK);
+    expect(r1.party.members[0]?.maxHp).toBe(86);
+    expect(r2.party.members[0]?.maxHp).toBe(86);
+    expect(r2.party.members[0]?.atk).toBe(17);
+    expect(r2.party.members[0]?.def).toBe(10);
+
+    // 5. v1.3 AffixStatMod flat fields (hpFlat/atkFlat/defFlat) apply cleanly before bp scaling
+    const flatPack: ContentPack = {
+      ...CONTENT_PACK,
+      affixes: [
+        ...CONTENT_PACK.affixes,
+        {
+          id: 'affix_v13_flat',
+          name: 'Flat Test',
+          description: 'Flat hp/atk/def + bp',
+          rarity: 'common',
+          statMod: { hpFlat: 10, atkFlat: 2, defFlat: 1, maxHpBp: 1000 },
+        },
+      ],
+    };
+    const flatRun = createRun(9904, {
+      starterParty: [{ speciesId: 'echo_eave', affixes: ['affix_v13_flat'] }],
+      content: flatPack,
+    });
+    // (78 + 10) * 1.10 = 96.8 -> 97; 15 + 2 = 17; 9 + 1 = 10
+    expect(flatRun.party.members[0]?.maxHp).toBe(97);
+    expect(flatRun.party.members[0]?.atk).toBe(17);
+    expect(flatRun.party.members[0]?.def).toBe(10);
+
+    // 6. Adversarial resilience: malformed codex (entries: null, null entry, totalSpeciesCount <= 0),
+    // non-finite AffixStatMod fields (NaN/Infinity), huge finite overflow, and repeated restart without ContentPack!
+    const malformedNullEntries = createRun(9905, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: { entries: null, pactedSpeciesCount: 10, totalSpeciesCount: 24, globalBonusBp: 500 } as unknown as RunState['codex'],
+      content: CONTENT_PACK,
+    });
+    expect(malformedNullEntries.party.members[0]?.maxHp).toBe(78);
+
+    const malformedNullCodex = createRun(9905, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: null as unknown as RunState['codex'],
+      content: CONTENT_PACK,
+    });
+    expect(malformedNullCodex.party.members[0]?.maxHp).toBe(78);
+    expect(malformedNullCodex.codex.totalSpeciesCount).toBe(24);
+
+    const zeroTotalCodex = createRun(9906, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: {
+        entries: { echo_eave: { speciesId: 'echo_eave', seenCount: 1, pactedCount: 1, discoveredAffixes: [] }, bad: null as unknown as never },
+        pactedSpeciesCount: 1,
+        totalSpeciesCount: 0,
+        globalBonusBp: 1000,
+      },
+      content: CONTENT_PACK,
+    });
+    expect(zeroTotalCodex.codex.globalBonusBp).toBe(0);
+    expect(zeroTotalCodex.party.members[0]?.maxHp).toBe(78);
+
+    const hostileAffixPack: ContentPack = {
+      ...CONTENT_PACK,
+      affixes: [
+        ...CONTENT_PACK.affixes,
+        {
+          id: 'affix_nonfinite',
+          name: 'Hostile',
+          description: 'Non-finite statMod fields',
+          rarity: 'common',
+          statMod: {
+            hpFlat: Number.NaN,
+            atkFlat: Number.POSITIVE_INFINITY,
+            defFlat: Number.NEGATIVE_INFINITY,
+            spdFlat: Number.NaN,
+            maxHpBp: Number.POSITIVE_INFINITY,
+          },
+        },
+        {
+          id: 'affix_huge',
+          name: 'Overflow',
+          description: 'Huge finite values',
+          rarity: 'common',
+          statMod: { hpFlat: 1e305, maxHpBp: 1e305 },
+        },
+      ],
+    };
+    const safeHostileRun = createRun(9907, {
+      starterParty: [{ speciesId: 'echo_eave', affixes: ['affix_nonfinite'] }],
+      codex: halfCodex,
+      content: hostileAffixPack,
+    });
+    // Invalid affix fields ignored cleanly without wiping base stats or codex +5% bonus!
+    expect(safeHostileRun.party.members[0]?.maxHp).toBe(82);
+    expect(safeHostileRun.party.members[0]?.atk).toBe(16);
+    expect(safeHostileRun.party.members[0]?.def).toBe(9);
+    expect(safeHostileRun.party.members[0]?.spd).toBe(16);
+
+    const boundedHugeRun = createRun(9908, {
+      starterParty: [{ speciesId: 'echo_eave', affixes: ['affix_huge'] }],
+      content: hostileAffixPack,
+    });
+    expect(Number.isSafeInteger(boundedHugeRun.party.members[0]?.maxHp)).toBe(true);
+
+    const noContentRun = createRun(9909, { starterParty: [{ speciesId: 'starter_echo' }] });
+    const nc1 = step(deepFreeze(noContentRun), { type: 'restart', seed: 9910 });
+    const nc2 = step(deepFreeze(nc1), { type: 'restart', seed: 9911 });
+    expect(nc2.party.members[0]?.maxHp).toBe(nc1.party.members[0]?.maxHp);
   });
 });
