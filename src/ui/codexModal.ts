@@ -1737,8 +1737,25 @@ export function mountCodexModal(
     return cards[nextIdx] ?? null;
   };
 
+  const isEditableElement = (target: unknown): boolean => {
+    if (target === searchInput) {
+      return true;
+    }
+    if (!(target instanceof HTMLElement)) {
+      return false;
+    }
+    const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      return true;
+    }
+    return target.isContentEditable === true;
+  };
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed) {
+      return;
+    }
+    if (event.isComposing === true || event.key === 'Process') {
       return;
     }
     if (event.key === 'Escape') {
@@ -1749,7 +1766,12 @@ export function mountCodexModal(
         const prevActive = document.activeElement;
         setSearchQuery('');
         renderCodexView();
-        if (prevActive instanceof Node && !modal.contains(prevActive)) {
+        if (
+          prevActive === searchClearBtn ||
+          (prevActive instanceof Node &&
+            (!modal.contains(prevActive) ||
+              (prevActive instanceof HTMLElement && prevActive.hidden)))
+        ) {
           searchInput.focus();
         }
         options?.onUiSound?.('focus');
@@ -1762,9 +1784,11 @@ export function mountCodexModal(
       event.key === '/' &&
       !event.altKey &&
       !event.ctrlKey &&
-      !event.metaKey &&
-      document.activeElement !== searchInput
+      !event.metaKey
     ) {
+      if (isEditableElement(document.activeElement) || isEditableElement(event.target)) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       searchInput.focus();
@@ -1784,7 +1808,7 @@ export function mountCodexModal(
       renderedCardButtons.length > 0
     ) {
       const activeEl = document.activeElement;
-      if (activeEl === searchInput) {
+      if (isEditableElement(activeEl) || isEditableElement(event.target)) {
         return;
       }
       if (activeEl instanceof Node && detailPane.contains(activeEl)) {

@@ -118,6 +118,7 @@ class FakeElement extends FakeNode {
   public placeholder = '';
   public title = '';
   public tabIndex = -1;
+  public isContentEditable = false;
   public width = 0;
   public height = 0;
   public readonly style: Record<string, string> = {};
@@ -353,7 +354,14 @@ interface InstalledDom {
   readonly docState: FakeDocState;
   dispatchWindowKeyDown(
     key: string,
-    mods?: { altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+    mods?: {
+      altKey?: boolean;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
+      shiftKey?: boolean;
+      isComposing?: boolean;
+      target?: FakeElement | null;
+    },
   ): { prevented: boolean; stopped: boolean };
   restore(): void;
 }
@@ -445,9 +453,10 @@ function installFakeDom(): InstalledDom {
         ctrlKey: mods.ctrlKey === true,
         metaKey: mods.metaKey === true,
         shiftKey: mods.shiftKey === true,
+        isComposing: mods.isComposing === true,
         defaultPrevented: false,
         repeat: false,
-        target: docState.activeElement,
+        target: mods.target !== undefined ? mods.target : docState.activeElement,
         preventDefault() {
           prevented = true;
           this.defaultPrevented = true;
@@ -947,5 +956,133 @@ describe('Track D: 36→48 Species Codex Quick Search, Weakness-Skill Filter & W
     expect(stylesSrc).toContain('.nc-codex-search-clear');
     expect(stylesSrc).toContain('.nc-codex-wuxing-pill');
     expect(stylesSrc).toContain('[data-nc-motion="reduced"] .nc-codex-search-input');
+  });
+
+  it('RedTeam #1: ignores / when Codex is closed and guards generic editable elements (<textarea>, <input>, <select>, contentEditable) for both / and Arrow/Home/End', () => {
+    activeDom = installFakeDom();
+    const previewCodex = createPreviewViewModelSource('dungeon').getSnapshot().codex;
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+
+    const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+
+    // 1. Pressing '/' while Codex is CLOSED must be completely ignored
+    const closedSlash = activeDom.dispatchWindowKeyDown('/');
+    expect(closedSlash.prevented).toBe(false);
+    expect(activeDom.docState.activeElement).not.toBe(searchInput);
+
+    codex.open(previewCodex);
+
+    // 2. Generic editable elements (<textarea>, another <input>, <select>, contentEditable):
+    //    both '/' and Arrow/Home/End must NOT be hijacked!
+    const externalTextarea = new FakeElement('textarea');
+    const externalInput = new FakeElement('input');
+    const externalSelect = new FakeElement('select');
+    const externalEditable = new FakeElement('div');
+    externalEditable.isContentEditable = true;
+    const selectedBefore = activeDom.host.findByClass('nc-codex-card--selected')?.dataset.speciesId;
+
+    for (const editable of [externalTextarea, externalInput, externalSelect, externalEditable]) {
+      editable.focus();
+      const slashRes = activeDom.dispatchWindowKeyDown('/');
+      expect(slashRes.prevented, `slash on ${editable.tagName} must not be hijacked`).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(editable);
+
+      for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']) {
+        const navRes = activeDom.dispatchWindowKeyDown(key);
+        expect(navRes.prevented, `${key} on ${editable.tagName} must not be hijacked`).toBe(false);
+      }
+      expect(activeDom.host.findByClass('nc-codex-card--selected')?.dataset.speciesId).toBe(selectedBefore);
+    }
+
+    // Also guard when event.target is editable even if activeElement is null
+    activeDom.docState.activeElement = null;
+    expect(activeDom.dispatchWindowKeyDown('/', { target: externalTextarea }).prevented).toBe(false);
+    expect(activeDom.dispatchWindowKeyDown('ArrowRight', { target: externalTextarea }).prevented).toBe(false);
+
+    codex.destroy();
+  });
+
+  it('RedTeam #2: respects Chinese IME isComposing/Process on Escape and restores focus to searchInput when Escape clears query from searchClearBtn', () => {
+    activeDom = installFakeDom();
+    const previewCodex = createPreviewViewModelSource('dungeon').getSnapshot().codex;
+    const onClose = vi.fn();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, onClose, {
+      persistSkipState: false,
+    });
+    codex.open(previewCodex);
+
+    const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+    const clearBtn = activeDom.host.findByClass('nc-codex-search-clear')!;
+
+    // 1. Chinese IME composition: Escape with isComposing: true (or key === 'Process')
+    //    must neither clear search nor close Codex!
+    searchInput.focus();
+    typeSearch(searchInput, '苔蚀');
+    expect(getRenderedSpeciesIds(activeDom.host)).toEqual(['corrode_moss']);
+
+    const imeEsc = activeDom.dispatchWindowKeyDown('Escape', { isComposing: true });
+    expect(imeEsc.prevented).toBe(false);
+    expect(codex.isOpen()).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(searchInput.value).toBe('苔蚀');
+    expect(clearBtn.hidden).toBe(false);
+
+    const imeProcess = activeDom.dispatchWindowKeyDown('Process');
+    expect(imeProcess.prevented).toBe(false);
+    expect(searchInput.value).toBe('苔蚀');
+    expect(codex.isOpen()).toBe(true);
+
+    // 2. Pressing Escape while searchClearBtn is focused clears query without closing Codex
+    //    AND moves focus to searchInput (never leaves focus stranded on hidden searchClearBtn!)
+    clearBtn.focus();
+    expect(activeDom.docState.activeElement).toBe(clearBtn);
+    const escFromClear = activeDom.dispatchWindowKeyDown('Escape');
+    expect(escFromClear.prevented).toBe(true);
+    expect(codex.isOpen()).toBe(true);
+    expect(searchInput.value).toBe('');
+    expect(clearBtn.hidden).toBe(true);
+    expect(activeDom.docState.activeElement).toBe(searchInput);
+
+    codex.destroy();
+  });
+
+  it('RedTeam #3: clicking 定位 (onGuideLocateClick) resets active search + ✦ 挂弱技 to reveal and select a non-weakness unbound target', () => {
+    activeDom = installFakeDom();
+    const previewCodex = createPreviewViewModelSource('dungeon').getSnapshot().codex;
+    const codexTargetingRust: CodexView = {
+      ...previewCodex,
+      nextTarget: {
+        speciesId: 'corrode_rust',
+        floorLabel: '第 1 层',
+        summary: '第 1 层可遇「锈蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
+      },
+    };
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    codex.open(codexTargetingRust);
+
+    const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+    const clearBtn = activeDom.host.findByClass('nc-codex-search-clear')!;
+    const weaknessChip = activeDom.host
+      .findAll((el) => el.tagName === 'BUTTON' && el.classList.contains('nc-filter-chip'))
+      .find((el) => el.textContent.includes('挂弱技'))!;
+    weaknessChip.dispatchEvent({ type: 'click', target: weaknessChip });
+    typeSearch(searchInput, '苔蚀');
+    expect(getRenderedSpeciesIds(activeDom.host)).toEqual(['corrode_moss']);
+    expect(getRenderedSpeciesIds(activeDom.host)).not.toContain('corrode_rust');
+
+    const locateBtn = activeDom.host.findByClass('nc-codex-guide-btn')!;
+    locateBtn.dispatchEvent({ type: 'click', target: locateBtn });
+
+    expect(searchInput.value).toBe('');
+    expect(clearBtn.hidden).toBe(true);
+    expect(weaknessChip.getAttribute('aria-pressed')).toBe('false');
+    expect(getRenderedSpeciesIds(activeDom.host)).toContain('corrode_rust');
+    expect(activeDom.host.findByClass('nc-codex-card--selected')?.dataset.speciesId).toBe('corrode_rust');
+
+    codex.destroy();
   });
 });
