@@ -1975,6 +1975,10 @@ function resolveSpeedOrderedBattleTurn(
   const newlyAppliedCooldowns = new Map<string, number>();
   const onHitTriggeredUids = new Set<string>();
   const triggeredOnceKeys = new Set<string>(battle.triggeredOnceKeys ?? []);
+  const preserveLegacyShieldFallback =
+    battle.enemyShieldBroken && battle.brokenEnemyUids === undefined;
+  const preserveLegacyAdvantageFallback =
+    battle.enemyAdvantageHits > 0 && battle.enemyAdvantageHitsByUid === undefined;
   const brokenEnemyUids = initBrokenEnemyUids(battle.brokenEnemyUids);
   const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(battle.enemyAdvantageHitsByUid);
   const events: SimEvent[] = [];
@@ -2732,8 +2736,10 @@ function resolveSpeedOrderedBattleTurn(
         content,
         enemyAdvantageHits,
         livePactBonusBp,
-        serializeBrokenEnemyUids(brokenEnemyUids),
-        serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid),
+        preserveLegacyShieldFallback ? undefined : serializeBrokenEnemyUids(brokenEnemyUids),
+        preserveLegacyAdvantageFallback
+          ? undefined
+          : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid),
       );
       // A faster enemy (e.g., self/ally heal) may have invalidated bondCondition before our speed slot.
       if (!factors.conditionMet) {
@@ -3690,8 +3696,12 @@ function resolveSpeedOrderedBattleTurn(
   void _prevBrokenEnemyUids;
   void _prevAdvantageHitsByUid;
   const serializedOnceKeys = serializeTriggeredOnceKeys(triggeredOnceKeys);
-  const serializedBrokenEnemyUids = serializeBrokenEnemyUids(brokenEnemyUids);
-  const serializedAdvantageHitsByUid = serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid);
+  const serializedBrokenEnemyUids = preserveLegacyShieldFallback
+    ? undefined
+    : serializeBrokenEnemyUids(brokenEnemyUids);
+  const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback
+    ? undefined
+    : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid);
   const nextBattle: BattleState = {
     ...battleBase,
     turn: nextTurn,
@@ -3987,6 +3997,10 @@ export function handleBattleSwitch(
     }
     const events: SimEvent[] = [{ type: 'active_switched', fromIndex, toIndex }];
     const switchTriggeredOnceKeys = new Set<string>(state.battle.triggeredOnceKeys ?? []);
+    const preserveLegacySwitchShieldFallback =
+      state.battle.enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
+    const preserveLegacySwitchAdvantageFallback =
+      state.battle.enemyAdvantageHits > 0 && state.battle.enemyAdvantageHitsByUid === undefined;
     const switchBrokenEnemyUids = initBrokenEnemyUids(state.battle.brokenEnemyUids);
     const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(
       state.battle.enemyAdvantageHitsByUid,
@@ -4111,10 +4125,12 @@ export function handleBattleSwitch(
     void _prevSwitchBrokenEnemyUids;
     void _prevSwitchAdvantageHitsByUid;
     const serializedSwitchOnceKeys = serializeTriggeredOnceKeys(switchTriggeredOnceKeys);
-    const serializedSwitchBrokenUids = serializeBrokenEnemyUids(switchBrokenEnemyUids);
-    const serializedSwitchAdvantageHits = serializeEnemyAdvantageHitsByUid(
-      switchAdvantageHitsByUid,
-    );
+    const serializedSwitchBrokenUids = preserveLegacySwitchShieldFallback
+      ? undefined
+      : serializeBrokenEnemyUids(switchBrokenEnemyUids);
+    const serializedSwitchAdvantageHits = preserveLegacySwitchAdvantageFallback
+      ? undefined
+      : serializeEnemyAdvantageHitsByUid(switchAdvantageHitsByUid);
     return {
       ...state,
       tick: nextTick,

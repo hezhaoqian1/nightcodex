@@ -177,6 +177,7 @@ interface AudioContextConstructorHost {
 
 interface ThrottleStamp {
   readonly ctxTimeSec: number;
+  readonly baseCtxSec: number;
   readonly wallTimeMs: number;
 }
 
@@ -641,7 +642,7 @@ export class NightcodexAudio {
         : 0;
     const scheduledSec = nowCtx + delaySec;
     const shouldThrottle = THROTTLED_CUES.has(cue);
-    if (shouldThrottle && this.isCueThrottled(cue, scheduledSec)) {
+    if (shouldThrottle && this.isCueThrottled(cue, scheduledSec, nowCtx)) {
       return false;
     }
 
@@ -699,7 +700,7 @@ export class NightcodexAudio {
         }
       }
       if (shouldThrottle) {
-        this.recordCueTime(cue, scheduledSec);
+        this.recordCueTime(cue, scheduledSec, nowCtx);
       }
       return true;
     } catch {
@@ -1036,22 +1037,41 @@ export class NightcodexAudio {
     return Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0 ? ctx.currentTime : 0;
   }
 
-  private isCueThrottled(cue: SfxCueId, nowCtxSec: number): boolean {
+  private isCueThrottled(
+    cue: SfxCueId,
+    scheduledCtxSec: number,
+    currentCtxSec: number,
+  ): boolean {
     const prev = this.lastCueTime.get(cue);
     if (prev === undefined) {
       return false;
     }
-    if (nowCtxSec < prev.ctxTimeSec) {
+    // Only treat as a clock reset when the underlying AudioContext clock itself regresses.
+    if (currentCtxSec < prev.baseCtxSec) {
       return false;
     }
-    const deltaCtxMs = (nowCtxSec - prev.ctxTimeSec) * 1000;
-    const deltaWallMs = Math.max(0, Date.now() - prev.wallTimeMs);
-    const elapsedMs = deltaCtxMs > 0 ? deltaCtxMs : deltaWallMs;
-    return elapsedMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
+    const deltaCtxMs = (scheduledCtxSec - prev.ctxTimeSec) * 1000;
+    // Live advancing AudioContext clock is authoritative (never fall back to wall clock on 0ms collisions).
+    if (currentCtxSec > prev.baseCtxSec) {
+      return deltaCtxMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
+    }
+    // Frozen AudioContext clock (e.g. OfflineAudioContext / stalled audio thread): combine
+    // scheduled delay delta with wall-clock elapsed time so staggered cues neither overlap nor lock out.
+    const wallElapsedMs = Math.max(0, Date.now() - prev.wallTimeMs);
+    const effectiveDeltaMs = deltaCtxMs + wallElapsedMs;
+    return effectiveDeltaMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
   }
 
-  private recordCueTime(cue: SfxCueId, nowCtxSec: number): void {
-    this.lastCueTime.set(cue, { ctxTimeSec: nowCtxSec, wallTimeMs: Date.now() });
+  private recordCueTime(
+    cue: SfxCueId,
+    scheduledCtxSec: number,
+    currentCtxSec: number,
+  ): void {
+    this.lastCueTime.set(cue, {
+      ctxTimeSec: scheduledCtxSec,
+      baseCtxSec: currentCtxSec,
+      wallTimeMs: Date.now(),
+    });
   }
 
   /** Subtle ±3% pitch variation for rapid repeated cues (pure presentation). */

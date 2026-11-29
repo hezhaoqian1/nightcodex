@@ -1839,7 +1839,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             )
           : [
               createStarterCreature(
-                { speciesId: 'starter_echo' },
+                { speciesId: content?.species[0]?.id ?? 'starter_echo' },
                 cursor.nextUint32(),
                 0,
                 content,

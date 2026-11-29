@@ -742,8 +742,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           if (!unit.isActive) {
             const benchDetail =
               eot > 0
-                ? `后排暂不扣血（切至前排后回合末 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}）`
-                : '后排暂不扣血（切至前排后回合末侵蚀掉血并削弱护甲）';
+                ? `后排回合末仍扣 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}`
+                : '后排回合末仍持续侵蚀掉血并削弱护甲';
             return `${label}×${stacks}${durSuffix}：${benchDetail}`;
           }
           const detail =

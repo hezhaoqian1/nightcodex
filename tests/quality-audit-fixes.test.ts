@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NightcodexAudio } from '../src/audio/synth';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { drawCreature } from '../src/render/creatures';
 import { drawDungeonViewport } from '../src/render/tiles';
@@ -1890,5 +1891,360 @@ describe('Full-Stack Quality Audit Fixes (P0 / P1 / P2)', () => {
     expect(afterFlee.phase).toBe('gameover');
     expect(afterFlee.battle).toBeNull();
     expect(afterFlee.stats.deathCause).toBe('party_defeated');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-5 Audit [P1-1]: Legacy battle save upgrade preserves Enemy A bond progress
+  // ---------------------------------------------------------------------------
+  it('[R5-P1-1] preserves Enemy A shield_broken and advantage_hits progress when upgrading legacy pre-X-P2-1 battle saves', () => {
+    const battle0 = enterFirstBattle(4501, [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_bamboo' }]);
+    const template = battle0.battle!.enemies[0]!;
+    const e0: CreatureInstance = {
+      ...template,
+      uid: 'enemy_legacy_A',
+      speciesId: 'seal_script', // bondCondition: shield_broken
+      hp: 20,
+      maxHp: 100,
+      shield: 0,
+      spd: 1,
+      row: 'front',
+    };
+    const e1: CreatureInstance = {
+      ...template,
+      uid: 'enemy_legacy_B',
+      speciesId: 'corrode_moss',
+      hp: 100,
+      maxHp: 100,
+      shield: 1,
+      spd: 1,
+      row: 'back',
+    };
+    const legacyShieldRun: RunState = {
+      ...battle0,
+      party: {
+        ...battle0.party,
+        members: [
+          { ...battle0.party.members[0]!, hp: 200, maxHp: 200, atk: 30, spd: 99 },
+          { ...battle0.party.members[1]!, hp: 200, maxHp: 200, atk: 30, spd: 95 },
+        ],
+      },
+      battle: {
+        ...battle0.battle!,
+        enemies: [e0, e1],
+        enemyShieldBroken: true,
+        pactTargetUid: e0.uid,
+      },
+    };
+
+    // Breaking Enemy B on a legacy shield_broken save MUST NOT wipe Enemy A's bond progress
+    const afterBreakB = step(legacyShieldRun, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    expect(afterBreakB.battle?.brokenEnemyUids).toBeUndefined();
+    expect(afterBreakB.battle?.pactFactors.conditionMet).toBe(true);
+    const pactA = step(afterBreakB, { type: 'attempt_pact', targetIndex: 0 }, CONTENT_PACK);
+    expect(pactA.lastEvents.some((ev) => ev.type === 'pact_attempted')).toBe(true);
+
+    // Same guarantee for legacy advantage_hits save (echo_chime requires 2 advantage hits)
+    const advE0: CreatureInstance = {
+      ...e0,
+      uid: 'enemy_adv_A',
+      speciesId: 'echo_chime', // metal, bondCondition: advantage_hits: 2
+      hp: 80,
+      maxHp: 100,
+      shield: 0,
+    };
+    const advE1: CreatureInstance = {
+      ...e1,
+      uid: 'enemy_adv_B',
+      speciesId: 'seal_stele', // earth (wood > earth advantage from corrode_moss)
+      element: 'earth',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+    };
+    const legacyAdvRun: RunState = {
+      ...legacyShieldRun,
+      battle: {
+        ...legacyShieldRun.battle!,
+        enemies: [advE0, advE1],
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 2,
+        pactTargetUid: advE0.uid,
+      },
+    };
+    const afterAdvHitB = step(legacyAdvRun, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    expect(afterAdvHitB.battle?.enemyAdvantageHits).toBeGreaterThanOrEqual(3);
+    expect(afterAdvHitB.battle?.enemyAdvantageHitsByUid).toBeUndefined();
+    expect(afterAdvHitB.battle?.pactFactors.conditionMet).toBe(true);
+    const pactAdvA = step(afterAdvHitB, { type: 'attempt_pact', targetIndex: 0 }, CONTENT_PACK);
+    expect(pactAdvA.lastEvents.some((ev) => ev.type === 'pact_attempted')).toBe(true);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-5 Audit [P1-2]: HUD bench corrode tooltip matches lethal sim bench corrode
+  // ---------------------------------------------------------------------------
+  it('[R5-P1-2] warns accurately in HUD status tooltip that bench corrode still ticks HP at end of turn', () => {
+    const battle0 = enterFirstBattle(4502, [{ speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }]);
+    const benchCorroded: RunState = {
+      ...battle0,
+      party: {
+        ...battle0.party,
+        activeIndex: 0,
+        members: [
+          { ...battle0.party.members[0]!, hp: 80, maxHp: 80, row: 'front' },
+          {
+            ...battle0.party.members[1]!,
+            hp: 40,
+            maxHp: 60,
+            row: 'back',
+            statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+          },
+        ],
+      },
+    };
+    const vm = projectRunStateToViewModel(benchCorroded, { content: CONTENT_PACK });
+    activeDom = installMiniDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    hud.update(vm, { isPreview: false });
+
+    const slots = activeDom.host.findAll((el) => el.className.split(/\s+/).includes('nc-party-slot'));
+    const benchSlot = slots[1];
+    const benchBadges =
+      benchSlot?.findAll((el) => el.className.split(/\s+/).includes('nc-status-badge')) ?? [];
+    const corrodeBadge = benchBadges.find((b) => b.textContent.includes('蚀'));
+    expect(corrodeBadge).toBeDefined();
+    expect(corrodeBadge!.title).not.toContain('后排暂不扣血');
+    expect(corrodeBadge!.title).toContain('回合末');
+    expect(corrodeBadge!.title).toContain('后排');
+    hud.destroy();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-5 Audit [P1-3]: Reject phantom battle UIDs, adv-hit sum mismatch, and duplicate UIDs
+  // ---------------------------------------------------------------------------
+  it('[R5-P1-3] rejects phantom brokenEnemyUids, advantage-hit sum mismatches, phantom pactTargetUid, and duplicate unit UIDs in loadRunSave', () => {
+    const storage = createMemoryStorage();
+    const baseBattle = enterFirstBattle(4503, [{ speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }]);
+    const realEnemyUid = baseBattle.battle!.enemies[0]!.uid;
+
+    const assertCorrupted = (badRun: RunState, label: string): void => {
+      storage.setItem(
+        'nightcodex.run.v1',
+        JSON.stringify({
+          schemaVersion: 1,
+          savedAt: 1000,
+          stateHash: stateHash(badRun),
+          state: badRun,
+        }),
+      );
+      expect(loadRunSave(storage), label).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+    };
+
+    assertCorrupted(
+      {
+        ...baseBattle,
+        battle: {
+          ...baseBattle.battle!,
+          enemyShieldBroken: true,
+          brokenEnemyUids: ['phantom_enemy_uid'],
+        },
+      },
+      'phantom UID in brokenEnemyUids',
+    );
+
+    assertCorrupted(
+      {
+        ...baseBattle,
+        battle: {
+          ...baseBattle.battle!,
+          enemyAdvantageHits: 2,
+          enemyAdvantageHitsByUid: { phantom_enemy_uid: 2 },
+        },
+      },
+      'phantom UID in enemyAdvantageHitsByUid',
+    );
+
+    assertCorrupted(
+      {
+        ...baseBattle,
+        battle: {
+          ...baseBattle.battle!,
+          enemyAdvantageHits: 5,
+          enemyAdvantageHitsByUid: { [realEnemyUid]: 1 },
+        },
+      },
+      'sum mismatch in enemyAdvantageHitsByUid (1 !== 5)',
+    );
+
+    assertCorrupted(
+      {
+        ...baseBattle,
+        battle: {
+          ...baseBattle.battle!,
+          pactTargetUid: 'phantom_pact_target',
+        },
+      },
+      'phantom pactTargetUid not in battle.enemies',
+    );
+
+    const dupEnemy = baseBattle.battle!.enemies[0]!;
+    assertCorrupted(
+      {
+        ...baseBattle,
+        battle: {
+          ...baseBattle.battle!,
+          enemies: [dupEnemy, { ...dupEnemy, row: 'back' }],
+        },
+      },
+      'duplicate battle.enemies UIDs',
+    );
+
+    const dupMember = baseBattle.party.members[0]!;
+    assertCorrupted(
+      {
+        ...baseBattle,
+        party: {
+          ...baseBattle.party,
+          members: [dupMember, { ...dupMember, row: 'back' }],
+        },
+      },
+      'duplicate party.members UIDs',
+    );
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-5 Audit [P2-4]: Staggered WebAudio scheduling cannot bypass 45ms throttle
+  // ---------------------------------------------------------------------------
+  it('[R5-P2-4] keeps staggered WebAudio cues within the 45ms throttle window and never overwrites lastCueTime backward', () => {
+    let nowCtx = 10.0;
+    const noop = (): void => {};
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime: noop,
+      linearRampToValueAtTime: noop,
+      exponentialRampToValueAtTime: noop,
+      cancelScheduledValues: noop,
+    });
+    const makeNode = () => ({
+      connect: noop,
+      disconnect: noop,
+      start: noop,
+      stop: noop,
+      gain: makeParam(),
+      frequency: makeParam(),
+      Q: makeParam(),
+      detune: makeParam(),
+      threshold: makeParam(),
+      knee: makeParam(),
+      ratio: makeParam(),
+      attack: makeParam(),
+      release: makeParam(),
+      type: 'sine',
+      onended: null,
+    });
+    const fakeCtx = {
+      get currentTime() {
+        return nowCtx;
+      },
+      state: 'running',
+      sampleRate: 44100,
+      destination: {},
+      createGain: makeNode,
+      createOscillator: makeNode,
+      createBiquadFilter: makeNode,
+      createBufferSource: makeNode,
+      createDynamicsCompressor: makeNode,
+      createBuffer: (_c: number, l: number) => ({
+        duration: l / 44100,
+        getChannelData: () => new Float32Array(l),
+      }),
+      resume: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    } as unknown as AudioContext;
+
+    const audio = new NightcodexAudio({ createContext: () => fakeCtx });
+    expect(audio.unlock()).toBe(true);
+
+    // Turn 1: staggered 0ms / 55ms / 110ms -> all 3 >= 45ms apart -> allowed
+    expect([0, 0.055, 0.11].map((d) => audio.playCue('hit-light', { delaySec: d }))).toEqual([
+      true,
+      true,
+      true,
+    ]);
+
+    // Turn 2 only 20ms later: all 3 cues fall inside the 45ms window of the last scheduled cue (10.110s)
+    nowCtx = 10.02;
+    expect([0, 0.055, 0.11].map((d) => audio.playCue('hit-light', { delaySec: d }))).toEqual([
+      false,
+      false,
+      false,
+    ]);
+
+    // Turn 3 after >= 45ms past 10.110s (10.160s) -> allowed again!
+    nowCtx = 10.16;
+    expect(audio.playCue('hit-light')).toBe(true);
+
+    // Exact-timestamp (0ms collision) on a moving AudioContext clock MUST be throttled even when wall clock advanced!
+    let fakeWall = 10_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeWall);
+    try {
+      nowCtx = 20.0;
+      expect(audio.playCue('hit-light', { delaySec: 0.11 })).toBe(true); // plays at 20.110
+      nowCtx = 20.11;
+      fakeWall = 10_110;
+      expect(audio.playCue('hit-light', { delaySec: 0 })).toBe(false); // exact 0ms collision at 20.110 -> throttled!
+      nowCtx = 20.155;
+      fakeWall = 10_155;
+      expect(audio.playCue('hit-light', { delaySec: 0 })).toBe(true); // >= 45ms after 20.110 -> allowed
+
+      // Frozen AudioContext clock (e.g. OfflineAudioContext / stalled thread at 0) MUST NOT lock out forever once wall clock catches up!
+      nowCtx = 0.0;
+      fakeWall = 20_000;
+      expect([0, 0.055, 0.11].map((d) => audio.playCue('hit-light', { delaySec: d }))).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      // Still frozen 20ms later -> throttled
+      fakeWall = 20_020;
+      expect(audio.playCue('hit-light', { delaySec: 0 })).toBe(false);
+      // Still frozen 200ms later (past 110ms delay + 45ms throttle) -> unblocked!
+      fakeWall = 20_200;
+      expect(audio.playCue('hit-light', { delaySec: 0 })).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Genuine AudioContext clock reset (e.g. context recreated at 0.0s) -> allowed!
+    nowCtx = 30.0;
+    expect(audio.playCue('hit-light')).toBe(true);
+    nowCtx = 0.01;
+    expect(audio.playCue('hit-light')).toBe(true);
+    audio.dispose();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-5 Audit [P2-5]: Empty-party restart uses real ContentPack species (no phantom starter_echo)
+  // ---------------------------------------------------------------------------
+  it('[R5-P2-5] falls back to a real ContentPack species on empty-party restart without polluting codex with starter_echo', () => {
+    const base = createRun(4505, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const emptyPartyRun: RunState = {
+      ...base,
+      party: { ...base.party, members: [], activeIndex: 0 },
+    };
+    const restarted = step(emptyPartyRun, { type: 'restart' }, CONTENT_PACK);
+    const meta = mergeMetaFromRun(null, restarted, {
+      authoritativeTotalSpecies: CONTENT_PACK.species.length,
+    });
+
+    expect(restarted.party.members).toHaveLength(1);
+    const fallbackSpeciesId = restarted.party.members[0]!.speciesId;
+    expect(fallbackSpeciesId).toBe(CONTENT_PACK.species[0]!.id);
+    expect(CONTENT_PACK.species.some((s) => s.id === fallbackSpeciesId)).toBe(true);
+    expect(restarted.codex.entries['starter_echo']).toBeUndefined();
+    expect(meta.codex.entries['starter_echo']).toBeUndefined();
   });
 });
