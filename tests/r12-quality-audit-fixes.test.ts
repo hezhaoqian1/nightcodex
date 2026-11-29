@@ -245,14 +245,15 @@ describe('R12 deep quality audit fixes (P1 switch EOT lethal blind spot, P2 tile
     const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
     const benchFc = vm.party[1]?.switchForecast;
     expect(benchFc).toBeDefined();
-    expect(benchFc?.estimatedIncomingDamage).toBe(16); // 7 direct + 9 corrode
-    expect(benchFc?.estimatedNetDamage).toBe(16);
+    // R13 P1-2C real step() parity: bench corrode 4 shreds DEF (10 -> 4), rescaling uni_stone_step 7 -> 8 (+ 9 EOT corrode = 17)
+    expect(benchFc?.estimatedIncomingDamage).toBe(17);
+    expect(benchFc?.estimatedNetDamage).toBe(17);
     expect(benchFc?.lethalRisk).toBe(true);
     expect(benchFc?.badgeLabel).toBe('危·致死');
     expect(benchFc?.badgeTone).toBe('lethal');
     expect(benchFc?.tooltip).toContain('侵蚀');
 
-    // Shield absorbs across direct + corrode EOT: with shield 10 -> net = 16 - 10 = 6 < 12 (non-lethal!)
+    // Shield absorbs across direct + corrode EOT: with shield 10 -> net = 17 - 10 = 7 < 12 (non-lethal!)
     const shieldedState: RunState = {
       ...state,
       party: {
@@ -264,8 +265,9 @@ describe('R12 deep quality audit fixes (P1 switch EOT lethal blind spot, P2 tile
       },
     };
     const shieldedVm = projectRunStateToViewModel(shieldedState, { content: CONTENT_PACK });
-    expect(shieldedVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(16);
-    expect(shieldedVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(6);
+    // R13 P1-2C real step() parity: 8 direct (corrode DEF shred) + 9 corrode = 17; shield 10 -> net 7
+    expect(shieldedVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(17);
+    expect(shieldedVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(7);
     expect(shieldedVm.party[1]?.switchForecast?.lethalRisk).toBe(false);
 
     // Forced switch (active already fainted) runs 0 turns -> no EOT tick -> damage stays 0
