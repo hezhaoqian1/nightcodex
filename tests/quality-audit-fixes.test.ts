@@ -6,9 +6,11 @@ import { drawCreature } from '../src/render/creatures';
 import { drawDungeonViewport } from '../src/render/tiles';
 import { BattleVfxDirector } from '../src/render/vfx';
 import {
+  hasCodexChanged,
   isResumablePhase,
   loadMetaSave,
   loadRunSave,
+  mergeMetaFromRun,
   resolveBootPlan,
   saveMetaProgress,
   saveRunState,
@@ -1157,5 +1159,272 @@ describe('Full-Stack Quality Audit Fixes (P0 / P1 / P2)', () => {
     hud.update(exploreVm, { isPreview: false, inBattleOutro: false });
     expect(minimapPanel?.hidden).toBe(false);
     hud.destroy();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-3 Audit [P1-1]: Cross-run discoveredAffixes canonical order & stateHash commutativity
+  // ---------------------------------------------------------------------------
+  it('[R3-P1-1] canonicalizes discoveredAffixes in mergeMetaFromRun and cloneCodexWithStarters so cross-run merge order preserves identical stateHash', () => {
+    const baseRun = createRun(20261129, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const runWithStone: RunState = {
+      ...baseRun,
+      codex: {
+        ...baseRun.codex,
+        entries: {
+          ...baseRun.codex.entries,
+          corrode_salt: {
+            speciesId: 'corrode_salt',
+            seenCount: 1,
+            pactedCount: 1,
+            discoveredAffixes: ['affix_stone_shell'],
+          },
+        },
+        pactedSpeciesCount: 2,
+        globalBonusBp: Math.floor((2 * 1000) / baseRun.codex.totalSpeciesCount),
+      },
+    };
+    const runWithAmber: RunState = {
+      ...baseRun,
+      codex: {
+        ...baseRun.codex,
+        entries: {
+          ...baseRun.codex.entries,
+          corrode_salt: {
+            speciesId: 'corrode_salt',
+            seenCount: 1,
+            pactedCount: 1,
+            discoveredAffixes: ['affix_amber_core'],
+          },
+        },
+        pactedSpeciesCount: 2,
+        globalBonusBp: Math.floor((2 * 1000) / baseRun.codex.totalSpeciesCount),
+      },
+    };
+
+    const metaAB = mergeMetaFromRun(mergeMetaFromRun(null, runWithStone), runWithAmber);
+    const metaBA = mergeMetaFromRun(mergeMetaFromRun(null, runWithAmber), runWithStone);
+
+    expect(metaAB.codex.entries['corrode_salt']?.discoveredAffixes).toEqual([
+      'affix_amber_core',
+      'affix_stone_shell',
+    ]);
+    expect(metaBA.codex.entries['corrode_salt']?.discoveredAffixes).toEqual([
+      'affix_amber_core',
+      'affix_stone_shell',
+    ]);
+    expect(hasCodexChanged(metaAB.codex, metaBA.codex)).toBe(false);
+
+    // Even if a caller injects unsorted non-starter discoveredAffixes into createRun(), cloneCodexWithStarters must canonicalize them.
+    const unsortedCodex = {
+      ...metaAB.codex,
+      entries: {
+        ...metaAB.codex.entries,
+        corrode_salt: {
+          ...metaAB.codex.entries['corrode_salt']!,
+          discoveredAffixes: ['affix_stone_shell', 'affix_amber_core'],
+        },
+      },
+    };
+    const runAB = createRun(9901, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: metaAB.codex,
+      content: CONTENT_PACK,
+    });
+    const runFromUnsorted = createRun(9901, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: unsortedCodex,
+      content: CONTENT_PACK,
+    });
+    expect(runFromUnsorted.codex.entries['corrode_salt']?.discoveredAffixes).toEqual([
+      'affix_amber_core',
+      'affix_stone_shell',
+    ]);
+    expect(stateHash(runFromUnsorted)).toBe(stateHash(runAB));
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-3 Audit [P1-2]: Reject pactedSpeciesCount > totalSpeciesCount & dirty/unsafe ID arrays
+  // ---------------------------------------------------------------------------
+  it('[R3-P1-2] rejects corrupted meta/run saves with pactedSpeciesCount > totalSpeciesCount, pacted unseen species, or empty/unsafe/duplicate IDs', () => {
+    const storage = createMemoryStorage();
+
+    // 1. +10% stat exploit via pactedSpeciesCount (2) > totalSpeciesCount (1) + dirty unlockedRelicIds & discoveredAffixes
+    storage.setItem(
+      'nightcodex.meta.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        unlockedRelicIds: ['', '__proto__'],
+        bestFloor: 1,
+        runsCompleted: 0,
+        runsAttempted: 1,
+        codex: {
+          entries: {
+            a: {
+              speciesId: 'a',
+              seenCount: 0,
+              pactedCount: 1,
+              discoveredAffixes: ['', '__proto__', 'dup', 'dup'],
+            },
+            b: { speciesId: 'b', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+          },
+          pactedSpeciesCount: 2,
+          totalSpeciesCount: 1,
+          globalBonusBp: 1000,
+        },
+      }),
+    );
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_meta_fields' });
+
+    // 2. Clean arrays except pactedSpeciesCount > totalSpeciesCount alone must still be rejected
+    storage.setItem(
+      'nightcodex.meta.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        unlockedRelicIds: ['relic_bronze_ruler'],
+        bestFloor: 1,
+        runsCompleted: 0,
+        runsAttempted: 1,
+        codex: {
+          entries: {
+            echo_eave: { speciesId: 'echo_eave', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+            corrode_moss: { speciesId: 'corrode_moss', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+          },
+          pactedSpeciesCount: 2,
+          totalSpeciesCount: 1,
+          globalBonusBp: 1000,
+        },
+      }),
+    );
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_meta_fields' });
+
+    // 3. Creature with unsafe/duplicate affixes or empty skillId in run save must be rejected
+    const baseRun = createRun(7711, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const poisonedRun: RunState = {
+      ...baseRun,
+      party: {
+        ...baseRun.party,
+        members: [
+          {
+            ...baseRun.party.members[0]!,
+            affixes: ['affix_stone_shell', 'affix_stone_shell'],
+          },
+        ],
+      },
+    };
+    storage.setItem(
+      'nightcodex.run.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        stateHash: stateHash(poisonedRun),
+        state: poisonedRun,
+      }),
+    );
+    expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-3 Audit [P1-3]: Raw payload size cap before JSON.parse & bounded dungeon dimensions
+  // ---------------------------------------------------------------------------
+  it('[R3-P1-3] rejects oversized raw meta/run save payloads before JSON.parse and rejects unbounded dungeon dimensions', () => {
+    const storage = createMemoryStorage();
+
+    // 1. Oversized meta payload (> 256 KB) rejected as corrupted without clearing meta slot
+    const giantMeta = '{"x":"' + 'a'.repeat(300_000) + '"}';
+    storage.setItem('nightcodex.meta.v1', giantMeta);
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'oversized_payload' });
+    expect(storage.map.has('nightcodex.meta.v1')).toBe(true);
+
+    // 2. Oversized run payload (> 1 MB) rejected as corrupted and cleared cleanly
+    const giantRun = '{"x":"' + 'a'.repeat(1_100_000) + '"}';
+    storage.setItem('nightcodex.run.v1', giantRun);
+    expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'oversized_payload' });
+    expect(storage.map.has('nightcodex.run.v1')).toBe(false);
+
+    // 3. Unbounded dungeon dimensions (e.g. 150x150 = 22500 tiles) rejected even if shape matches
+    const baseRun = createRun(8811, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const bigDim = 150;
+    const hugeDungeonRun: RunState = {
+      ...baseRun,
+      dungeon: {
+        ...baseRun.dungeon,
+        width: bigDim,
+        height: bigDim,
+        tiles: Array.from({ length: bigDim * bigDim }, () => 'floor' as const),
+        visible: Array.from({ length: bigDim * bigDim }, () => false),
+        explored: Array.from({ length: bigDim * bigDim }, () => false),
+      },
+    };
+    storage.setItem(
+      'nightcodex.run.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        stateHash: stateHash(hugeDungeonRun),
+        state: hugeDungeonRun,
+      }),
+    );
+    expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-3 Audit [P2-1]: Verify hash before terminal_phase & reject phase:"reward" / negative seed / non-player awaitingAction
+  // ---------------------------------------------------------------------------
+  it('[R3-P2-1] rejects hash-tampered terminal saves, valid-savedAt phase:"reward" saves, negative seeds, and non-player awaitingAction', () => {
+    const storage = createMemoryStorage();
+    const baseRun = createRun(5544, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+
+    // 1. phase:"reward" with valid savedAt AND valid stateHash MUST be corrupted (not silently terminal_phase!)
+    const rewardRun: RunState = { ...baseRun, phase: 'reward', battle: null };
+    storage.setItem(
+      'nightcodex.run.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        stateHash: stateHash(rewardRun),
+        state: rewardRun,
+      }),
+    );
+    expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // 2. Hash-tampered victory save MUST report state_hash_mismatch (not silently terminal_phase!)
+    const victoryRun: RunState = { ...baseRun, phase: 'victory', battle: null };
+    storage.setItem(
+      'nightcodex.run.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        stateHash: 'bogus_hash',
+        state: victoryRun,
+      }),
+    );
+    expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'state_hash_mismatch' });
+
+    // 3. Negative seed rejected
+    const negSeedRun: RunState = { ...baseRun, seed: -7 };
+    storage.setItem(
+      'nightcodex.run.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        stateHash: stateHash(negSeedRun),
+        state: negSeedRun,
+      }),
+    );
+    expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
   });
 });

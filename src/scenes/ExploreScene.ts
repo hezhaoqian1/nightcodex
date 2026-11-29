@@ -1811,6 +1811,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleOutroHideFoePlate = false;
       this.relicToast = null;
       this.relicToastRemainingSec = 0;
+      this.battleBackdropKey = '';
+      this.settlementBackdropKey = '';
       this.vfx.clear();
     } else if (
       !this.reducedMotion &&
@@ -2642,7 +2644,8 @@ export class ExploreScene extends Phaser.Scene {
 
   private getBackdropDungeonKey(width: number, height: number): string {
     const d = this.currentVm.dungeon;
-    return `${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}`;
+    const seed = this.runState?.seed ?? '';
+    return `${seed}|${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}`;
   }
 
   private drawCachedBattleBackdrop(

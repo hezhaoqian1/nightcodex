@@ -587,14 +587,20 @@ function mergeAffixList(
 ): readonly string[] {
   const merged: string[] = [];
   for (const raw of existing) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
     const trimmed = raw.trim();
-    if (trimmed.length > 0 && !merged.includes(trimmed)) {
+    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !merged.includes(trimmed)) {
       merged.push(trimmed);
     }
   }
   for (const raw of added) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
     const trimmed = raw.trim();
-    if (trimmed.length > 0 && !merged.includes(trimmed)) {
+    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !merged.includes(trimmed)) {
       merged.push(trimmed);
     }
   }
@@ -634,7 +640,9 @@ function cloneCodexWithStarters(
             speciesId: typeof typed.speciesId === 'string' && typed.speciesId.length > 0 ? typed.speciesId : key,
             seenCount: safeNonNegCodexInt(typed.seenCount),
             pactedCount: safeNonNegCodexInt(typed.pactedCount),
-            discoveredAffixes: Array.isArray(typed.discoveredAffixes) ? [...typed.discoveredAffixes] : [],
+            discoveredAffixes: Array.isArray(typed.discoveredAffixes)
+              ? mergeAffixList([], typed.discoveredAffixes)
+              : [],
           };
         }
       }

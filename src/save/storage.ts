@@ -100,7 +100,6 @@ const VALID_TILE_KINDS: ReadonlySet<string> = new Set(['wall', 'floor', 'corrido
 const VALID_ROOM_KINDS: ReadonlySet<string> = new Set(['spawn', 'normal', 'shrine', 'stairs']);
 const VALID_ENCOUNTER_TIERS: ReadonlySet<string> = new Set(['common', 'elite', 'boss']);
 const VALID_AI_STATES: ReadonlySet<string> = new Set(['idle', 'chasing']);
-const VALID_AWAITING_ACTIONS: ReadonlySet<string> = new Set(['player', 'enemy', 'resolved']);
 const VALID_BOND_CONDITION_KINDS: ReadonlySet<string> = new Set([
   'none',
   'shield_broken',
@@ -169,8 +168,78 @@ function isPointInBounds(value: unknown, width: number, height: number): boolean
   );
 }
 
+const MAX_META_SAVE_CHARS = 256 * 1024;
+const MAX_RUN_SAVE_CHARS = 1024 * 1024;
+const MAX_DUNGEON_DIM = 128;
+const MAX_ROOMS = 256;
+const MAX_ENCOUNTERS = 256;
+const MAX_SHRINES = 256;
+const MAX_BATTLE_ENEMIES = 16;
+const MAX_RELICS = 256;
+const MAX_LAST_EVENTS = 512;
+const MAX_CODEX_ENTRIES = 512;
+const MAX_ID_ARRAY_LEN = 256;
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+function canonicalizeSafeIdList(
+  existing: readonly string[],
+  added?: readonly string[],
+): readonly string[] {
+  const merged: string[] = [];
+  for (const raw of existing) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !merged.includes(trimmed)) {
+      merged.push(trimmed);
+    }
+  }
+  if (added !== undefined) {
+    for (const raw of added) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !merged.includes(trimmed)) {
+        merged.push(trimmed);
+      }
+    }
+  }
+  merged.sort(compareCodeUnits);
+  return merged;
+}
+
 function isValidStringArray(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isValidSafeIdArray(value: unknown, requireUnique = false): value is readonly string[] {
+  if (!Array.isArray(value) || value.length > MAX_ID_ARRAY_LEN) {
+    return false;
+  }
+  const seen = requireUnique ? new Set<string>() : null;
+  for (const item of value) {
+    if (
+      typeof item !== 'string' ||
+      item.length === 0 ||
+      item !== item.trim() ||
+      isUnsafeKey(item)
+    ) {
+      return false;
+    }
+    if (seen !== null) {
+      if (seen.has(item)) {
+        return false;
+      }
+      seen.add(item);
+    }
+  }
+  return true;
 }
 
 function isValidStatusEffect(value: unknown): boolean {
@@ -220,8 +289,8 @@ function isValidCreatureInstance(value: unknown): value is { readonly hp: number
     !isNonNegSafeInt(weakness) ||
     weakness > 5 ||
     !isNonNegSafeInt(value['hostility']) ||
-    !isValidStringArray(value['skillIds']) ||
-    !isValidStringArray(value['affixes']) ||
+    !isValidSafeIdArray(value['skillIds'], false) ||
+    !isValidSafeIdArray(value['affixes'], true) ||
     !Array.isArray(value['statuses']) ||
     !value['statuses'].every(isValidStatusEffect)
   ) {
@@ -357,14 +426,20 @@ function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
   if (
     !isNonNegSafeInt(pactedSpeciesCount) ||
     !isPositiveSafeInt(totalSpeciesCount) ||
+    pactedSpeciesCount > totalSpeciesCount ||
     !isNonNegSafeInt(globalBonusBp) ||
     globalBonusBp > 1000
   ) {
     return false;
   }
 
+  const entryKeys = Object.keys(entries);
+  if (entryKeys.length > MAX_CODEX_ENTRIES) {
+    return false;
+  }
+
   let countedPacted = 0;
-  for (const key of Object.keys(entries)) {
+  for (const key of entryKeys) {
     if (key.length === 0 || isUnsafeKey(key)) {
       return false;
     }
@@ -376,7 +451,8 @@ function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
       entry['speciesId'] !== key ||
       !isNonNegSafeInt(entry['seenCount']) ||
       !isNonNegSafeInt(entry['pactedCount']) ||
-      !isValidStringArray(entry['discoveredAffixes'])
+      (entry['pactedCount'] > 0 && entry['seenCount'] < 1) ||
+      !isValidSafeIdArray(entry['discoveredAffixes'], true)
     ) {
       return false;
     }
@@ -436,7 +512,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
   if (
     value['version'] !== 1 ||
-    !isSafeInt(value['seed']) ||
+    !isNonNegSafeInt(value['seed']) ||
     !isNonNegSafeInt(value['tick']) ||
     !isPositiveSafeInt(value['fixedStepMs']) ||
     !isPositiveSafeInt(value['floor']) ||
@@ -448,7 +524,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
 
   const phase = value['phase'];
-  if (typeof phase !== 'string' || !VALID_RUN_PHASES.has(phase)) {
+  if (typeof phase !== 'string' || !VALID_RUN_PHASES.has(phase) || phase === 'reward') {
     return false;
   }
 
@@ -468,6 +544,8 @@ function isValidRunStateShape(value: unknown): value is RunState {
   if (
     !isPositiveSafeInt(width) ||
     !isPositiveSafeInt(height) ||
+    width > MAX_DUNGEON_DIM ||
+    height > MAX_DUNGEON_DIM ||
     !isPositiveSafeInt(dungeon['floorIndex']) ||
     dungeon['floorIndex'] !== value['floor'] ||
     typeof dungeon['isBossFloor'] !== 'boolean' ||
@@ -483,10 +561,13 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !visible.every((v) => typeof v === 'boolean') ||
     !explored.every((v) => typeof v === 'boolean') ||
     !Array.isArray(dungeon['rooms']) ||
+    dungeon['rooms'].length > MAX_ROOMS ||
     !dungeon['rooms'].every((r) => isValidRoom(r, width, height)) ||
     !Array.isArray(dungeon['encounters']) ||
+    dungeon['encounters'].length > MAX_ENCOUNTERS ||
     !dungeon['encounters'].every((e) => isValidEncounterNode(e, width, height)) ||
     !Array.isArray(dungeon['shrines']) ||
+    dungeon['shrines'].length > MAX_SHRINES ||
     !dungeon['shrines'].every((s) => isValidShrineNode(s, width, height)) ||
     !isPointInBounds(dungeon['playerPos'], width, height) ||
     !isPointInBounds(dungeon['stairsPos'], width, height)
@@ -529,6 +610,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
   const relics = value['relics'];
   if (
     !Array.isArray(relics) ||
+    relics.length > MAX_RELICS ||
     !relics.every(isValidRelicInstance) ||
     !isValidCodexSnapshot(value['codex'])
   ) {
@@ -544,9 +626,11 @@ function isValidRunStateShape(value: unknown): value is RunState {
       battle['encounterId'].length === 0 ||
       !Array.isArray(battle['enemies']) ||
       battle['enemies'].length < 1 ||
+      battle['enemies'].length > MAX_BATTLE_ENEMIES ||
       !battle['enemies'].every(isValidCreatureInstance) ||
       !(battle['enemies'] as readonly { readonly hp: number }[]).some((e) => e.hp > 0) ||
       !Array.isArray(battle['enemyIntents']) ||
+      battle['enemyIntents'].length > MAX_BATTLE_ENEMIES ||
       !battle['enemyIntents'].every(isValidEnemyIntent) ||
       !isNonNegSafeInt(battle['enemyEnrageStacks']) ||
       typeof battle['enemyShieldBroken'] !== 'boolean' ||
@@ -556,8 +640,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
       !isPositiveSafeInt(battle['maxPactAttempts']) ||
       (battle['pactTargetUid'] !== null && typeof battle['pactTargetUid'] !== 'string') ||
       !isValidPactFactors(battle['pactFactors']) ||
-      typeof battle['awaitingAction'] !== 'string' ||
-      !VALID_AWAITING_ACTIONS.has(battle['awaitingAction']) ||
+      battle['awaitingAction'] !== 'player' ||
       typeof battle['isBoss'] !== 'boolean' ||
       (battle['triggeredOnceKeys'] !== undefined &&
         !isValidCanonicalOnceKeys(battle['triggeredOnceKeys']))
@@ -608,7 +691,11 @@ function isValidRunStateShape(value: unknown): value is RunState {
     return false;
   }
 
-  if (!Array.isArray(value['lastEvents']) || !value['lastEvents'].every(isValidSimEvent)) {
+  if (
+    !Array.isArray(value['lastEvents']) ||
+    value['lastEvents'].length > MAX_LAST_EVENTS ||
+    !value['lastEvents'].every(isValidSimEvent)
+  ) {
     return false;
   }
 
@@ -866,6 +953,9 @@ export function loadMetaSave(storage?: StorageLike | null): LoadResult<MetaSaveP
   if (rawRes.value === null || rawRes.value.trim().length === 0) {
     return { status: 'empty', reason: 'not_found' };
   }
+  if (rawRes.value.length > MAX_META_SAVE_CHARS) {
+    return { status: 'corrupted', reason: 'oversized_payload' };
+  }
 
   let parsed: unknown;
   try {
@@ -896,7 +986,7 @@ export function loadMetaSave(storage?: StorageLike | null): LoadResult<MetaSaveP
   if (
     !isNonNegSafeInt(savedAt) ||
     !isValidCodexSnapshot(codex) ||
-    !isValidStringArray(unlockedRelicIds) ||
+    !isValidSafeIdArray(unlockedRelicIds, true) ||
     !isNonNegSafeInt(bestFloor) ||
     !isNonNegSafeInt(runsCompleted) ||
     !isNonNegSafeInt(runsAttempted)
@@ -960,6 +1050,10 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
   if (rawRes.value === null || rawRes.value.trim().length === 0) {
     return { status: 'empty', reason: 'not_found' };
   }
+  if (rawRes.value.length > MAX_RUN_SAVE_CHARS) {
+    safeRemoveItem(target, RUN_STORAGE_KEY);
+    return { status: 'corrupted', reason: 'oversized_payload' };
+  }
 
   let parsed: unknown;
   try {
@@ -996,11 +1090,6 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
     return { status: 'corrupted', reason: 'invalid_run_fields' };
   }
 
-  if (!isResumablePhase(rawState.phase)) {
-    safeRemoveItem(target, RUN_STORAGE_KEY);
-    return { status: 'empty', reason: 'terminal_phase' };
-  }
-
   let computedHash: string;
   try {
     computedHash = stateHash(rawState);
@@ -1012,6 +1101,11 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
   if (computedHash !== expectedHash) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'corrupted', reason: 'state_hash_mismatch' };
+  }
+
+  if (!isResumablePhase(rawState.phase)) {
+    safeRemoveItem(target, RUN_STORAGE_KEY);
+    return { status: 'empty', reason: 'terminal_phase' };
   }
 
   return {
@@ -1080,8 +1174,9 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
       }
       const entry = incoming.entries[key];
       if (entry !== undefined) {
-        const seenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
         const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
+        const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
+        const seenCount = pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount;
         if (pactedCount > 0) {
           pactedSpeciesCount += 1;
         }
@@ -1089,13 +1184,12 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
           speciesId: entry.speciesId,
           seenCount,
           pactedCount,
-          discoveredAffixes: [...entry.discoveredAffixes],
+          discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
         };
       }
     }
-    const totalSpeciesCount = isNonNegSafeInt(incoming.totalSpeciesCount)
-      ? incoming.totalSpeciesCount
-      : 0;
+    const rawTotal = isNonNegSafeInt(incoming.totalSpeciesCount) ? incoming.totalSpeciesCount : 0;
+    const totalSpeciesCount = Math.max(rawTotal, pactedSpeciesCount);
     const globalBonusBp =
       totalSpeciesCount > 0
         ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount))
@@ -1115,11 +1209,13 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
     }
     const entry = prev.entries[key];
     if (entry !== undefined) {
+      const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
+      const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
       mergedEntries[key] = {
         speciesId: entry.speciesId,
-        seenCount: entry.seenCount,
-        pactedCount: entry.pactedCount,
-        discoveredAffixes: [...entry.discoveredAffixes],
+        seenCount: pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount,
+        pactedCount,
+        discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
       };
     }
   }
@@ -1132,28 +1228,30 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
     if (entry === undefined) {
       continue;
     }
+    const incomingPacted = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
+    const incomingSeenRaw = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
+    const incomingSeen = incomingPacted > 0 ? Math.max(1, incomingSeenRaw) : incomingSeenRaw;
     const existing = Object.prototype.hasOwnProperty.call(mergedEntries, key)
       ? mergedEntries[key]
       : undefined;
     if (existing === undefined) {
       mergedEntries[key] = {
         speciesId: entry.speciesId,
-        seenCount: entry.seenCount,
-        pactedCount: entry.pactedCount,
-        discoveredAffixes: [...entry.discoveredAffixes],
+        seenCount: incomingSeen,
+        pactedCount: incomingPacted,
+        discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
       };
     } else {
-      const mergedAffixes = [...existing.discoveredAffixes];
-      for (const afx of entry.discoveredAffixes) {
-        if (!mergedAffixes.includes(afx)) {
-          mergedAffixes.push(afx);
-        }
-      }
+      const nextPacted = Math.max(existing.pactedCount, incomingPacted);
+      const nextSeen = Math.max(existing.seenCount, incomingSeen, nextPacted > 0 ? 1 : 0);
       mergedEntries[key] = {
         speciesId: existing.speciesId,
-        seenCount: Math.max(existing.seenCount, entry.seenCount),
-        pactedCount: Math.max(existing.pactedCount, entry.pactedCount),
-        discoveredAffixes: mergedAffixes,
+        seenCount: nextSeen,
+        pactedCount: nextPacted,
+        discoveredAffixes: canonicalizeSafeIdList(
+          existing.discoveredAffixes,
+          entry.discoveredAffixes,
+        ),
       };
     }
   }
@@ -1165,7 +1263,11 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
       pactedSpeciesCount += 1;
     }
   }
-  const totalSpeciesCount = Math.max(prev.totalSpeciesCount, incoming.totalSpeciesCount);
+  const totalSpeciesCount = Math.max(
+    prev.totalSpeciesCount,
+    incoming.totalSpeciesCount,
+    pactedSpeciesCount,
+  );
   const globalBonusBp =
     totalSpeciesCount > 0
       ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount))
@@ -1187,10 +1289,20 @@ export function mergeMetaFromRun(
     readonly incrementAttempted?: boolean;
   },
 ): MetaProgress {
-  const unlockedRelicIds: string[] = [...(prev?.unlockedRelicIds ?? [])];
+  const unlockedRelicIds: string[] = [];
+  for (const raw of prev?.unlockedRelicIds ?? []) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+      unlockedRelicIds.push(trimmed);
+    }
+  }
   for (const relic of state.relics) {
-    if (relic.id.length > 0 && !unlockedRelicIds.includes(relic.id)) {
-      unlockedRelicIds.push(relic.id);
+    const trimmed = typeof relic.id === 'string' ? relic.id.trim() : '';
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+      unlockedRelicIds.push(trimmed);
     }
   }
 
