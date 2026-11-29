@@ -38,6 +38,9 @@ import type {
 export interface HudUpdateOptions {
   readonly isPreview?: boolean;
   readonly inBattleOutro?: boolean;
+  readonly motionMode?: 'full' | 'reduced';
+  readonly reducedStimulus?: boolean;
+  readonly osReducedMotion?: boolean;
 }
 
 export interface HudController {
@@ -1001,6 +1004,11 @@ export function mountHud(
   codexBtn.appendChild(codexBtnPct);
   codexBtn.appendChild(codexBtnKey);
 
+  const motionBtn = createEl('button', 'nc-btn nc-motion-btn', '动画：完整');
+  motionBtn.type = 'button';
+  motionBtn.setAttribute('aria-pressed', 'false');
+  motionBtn.setAttribute('aria-label', '切换动画模式：完整或精简');
+
   const muteBtn = createEl('button', 'nc-btn');
   muteBtn.type = 'button';
   muteBtn.setAttribute('aria-pressed', 'false');
@@ -1009,6 +1017,7 @@ export function mountHud(
   topRight.appendChild(previewBadge);
   topRight.appendChild(saveBtn);
   topRight.appendChild(codexBtn);
+  topRight.appendChild(motionBtn);
   topRight.appendChild(muteBtn);
 
   topBar.appendChild(topLeft);
@@ -2011,8 +2020,14 @@ export function mountHud(
     }
   };
 
+  const onMotionClick = (): void => {
+    motionBtn.blur();
+    handlers?.onToggleMotionMode?.();
+  };
+
   codexBtn.addEventListener('click', onCodexClick);
   saveBtn.addEventListener('click', onSaveClick);
+  motionBtn.addEventListener('click', onMotionClick);
   muteBtn.addEventListener('click', onMuteClick);
   skillBtn0.addEventListener('click', onSkill0Click);
   skillBtn1.addEventListener('click', onSkill1Click);
@@ -2105,6 +2120,19 @@ export function mountHud(
       'aria-label',
       `打开兽谱，已结契 ${safeBoundCount}/${safeTotalSpecies}，完成度 ${safeCompletionPct}%`,
     );
+
+    const motionMode = options?.motionMode ?? (options?.reducedStimulus ? 'reduced' : 'full');
+    const isReducedMode = motionMode === 'reduced';
+    const osAutoReduced = isReducedMode && options?.osReducedMotion === true;
+    motionBtn.textContent = isReducedMode ? '动画：精简' : '动画：完整';
+    motionBtn.setAttribute('aria-pressed', String(isReducedMode));
+    motionBtn.className = isReducedMode ? 'nc-btn nc-motion-btn nc-btn--active' : 'nc-btn nc-motion-btn';
+    motionBtn.title = osAutoReduced
+      ? '当前：精简（跟随系统「减少动画」关闭震屏、闪白与大片粒子；走路、灰者滑移与战斗位移照常播放）。点击可切回完整动画。'
+      : isReducedMode
+        ? '当前：精简动画（已关闭震屏、闪白与大片粒子；保留走路、灰者滑移与战斗位移）。点击切换回完整。'
+        : '当前：完整动画（含震屏、闪白与粒子特效）。点击切换为精简模式。';
+    root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
 
     muteBtn.textContent = vm.audioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
     muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
@@ -2215,6 +2243,7 @@ export function mountHud(
     }
     codexBtn.removeEventListener('click', onCodexClick);
     saveBtn.removeEventListener('click', onSaveClick);
+    motionBtn.removeEventListener('click', onMotionClick);
     muteBtn.removeEventListener('click', onMuteClick);
     skillBtn0.removeEventListener('click', onSkill0Click);
     skillBtn1.removeEventListener('click', onSkill1Click);
