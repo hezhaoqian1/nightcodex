@@ -115,10 +115,9 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 
 ### Pact (结契) Transparency Formula, Weakness Stacking & Enrage (Integer Basis Points)
 `PactFactors` exposes every component of pact odds as integer basis points (`0..10000`, clamped to `500..9500`):
-- `weakness`: current weakness stacks on target (`0..5`). Weakness accumulates on surviving enemy targets via:
-  - WuXing `'advantage'` hit (`+1` stack),
-  - breaking a positive enemy shield (`+2` stacks),
-  - fallback `skillIndex: 1` (`'probe_weakness'`, power `65`, `+1` stack) or any `ContentPack` skill with `weaknessStacks > 0` / `effect: 'apply_weakness'`.
+- `weakness`: current weakness stacks on target (`0..5`). Weakness accumulates on surviving enemy targets exclusively via explicit sources (Option B — no universal free WuXing-advantage or shield-break weakness):
+  - explicit weakness-applying skills: structured `apply_status` (`weakness`) / `detonate_status` (`bonusEffect: 'weakness'`), fallback `skillIndex: 1` (`'probe_weakness'`, power `65`, `+1` stack), or legacy `ContentPack` skills with `weaknessStacks > 0` / `effect: 'apply_weakness'`,
+  - `on_break` passives (e.g. `uni_iron_break`), break/hit relics (`apply_weakness` / `apply_status(weakness)`), and weakness-granting affixes.
   - Emits `weakness_applied` (`{ targetUid, stacks, totalWeakness }`) whenever stacks increase.
 - `sameClanCount`: count of living party beasts sharing the target's `clan`
 - `hostility`: effective hostility (`floorHostility + target.hostility`)

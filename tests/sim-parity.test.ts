@@ -44,7 +44,8 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(reportA.firstDivergenceFrame).toBeNull();
     expect(reportA.firstDivergenceSeed).toBeNull();
     expect(reportA.matchedFrames).toBe(reportA.totalFrames);
-    expect(reportA.totalFrames).toBeGreaterThan(300);
+    // Option B removes free universal enemy ATK-reducing weakness -> 3-seed live runs complete in 227 lockstep frames (> 200)
+    expect(reportA.totalFrames).toBeGreaterThan(200);
     expect(reportA.reportHash).toBe(reportB.reportHash);
     expect(reportA).toEqual(reportB);
 
@@ -78,14 +79,14 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     }
   });
 
-  it('achieves 7/7 ZERO-DIFF frame-by-frame parity between sim.ts and src/sim across all raw and normalized scenarios (Option A)', () => {
+  it('achieves 7/7 ZERO-DIFF frame-by-frame parity between sim.ts and src/sim across all raw and normalized scenarios (Option B)', () => {
     const suiteA = runLegacyVsRealParitySuite();
     const suiteB = runLegacyVsRealParitySuite();
 
     expect(suiteA.reportHash).toBe(suiteB.reportHash);
     expect(suiteA).toEqual(suiteB);
     expect(suiteA.scenarioCount).toBe(7);
-    // Director Option A ruling: sim.ts globally aligns hp_pct integer floor & universal +1/+2 weakness (capped at 5) with src/sim -> TRUE 7/7 ZERO-DIFF!
+    // Director Option B ruling: sim.ts standalone trace aligns hp_pct integer floor & removes universal free WuXing/shield-break weakness (explicit skills/passives/relics only, capped at 5) with src/sim -> TRUE 7/7 ZERO-DIFF!
     expect(suiteA.matchedScenarioCount).toBe(7);
     expect(suiteA.divergedScenarioCount).toBe(0);
     expect(suiteA.divergenceCategories).toEqual([]);

@@ -1499,14 +1499,14 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       ),
     ).toBe(true);
 
-    // 4. Live weakness stacking (skill weaknessStacks + WuXing advantage) -> min_weakness flip -> pact success & fail-enrage
+    // 4. Live explicit weakness stacking (uni_moss_dew +2 + uni_night_tide +1, Option B) -> min_weakness flip -> pact success & fail-enrage
     const abyssPack: ContentPack = {
       ...CONTENT_PACK,
       encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'corrode_abyss', weight: 10, tier: 'common' }],
     };
     let abyssBattle = walkIntoBattle(
       53001,
-      [{ speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }],
+      [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_well' }],
       abyssPack,
     );
     expect(abyssBattle.battle?.enemies[0]?.speciesId).toBe('corrode_abyss');
@@ -1537,9 +1537,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(cdBlocked.battle?.turn).toBe(abyssBattle.battle?.turn);
     expect(cdBlocked.rngState).toBe(abyssBattle.rngState);
 
-    // Switch to seal_stele (earth > water) and strike to apply +1 advantage weakness (2 -> 3) and flip conditionMet true!
+    // Switch to echo_well and cast uni_night_tide (skillIndex 2, explicit apply_status weakness +1) to reach 3 stacks and flip conditionMet true!
     abyssBattle = step(abyssBattle, { type: 'switch_active', memberIndex: 1 }, abyssPack);
-    abyssBattle = step(abyssBattle, { type: 'use_skill', skillIndex: 0 }, abyssPack);
+    abyssBattle = step(abyssBattle, { type: 'use_skill', skillIndex: 2 }, abyssPack);
     expect(abyssBattle.battle?.enemies[0]?.weakness).toBeGreaterThanOrEqual(3);
     expect(abyssBattle.battle?.pactFactors.conditionMet).toBe(true);
 
@@ -1549,12 +1549,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (let offset = 0; offset < 40 && (!observedPactSuccess || !observedPactFailEnrage); offset += 1) {
       let trial = walkIntoBattle(
         54000 + offset,
-        [{ speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }],
+        [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_well' }],
         abyssPack,
       );
       trial = step(trial, { type: 'use_skill', skillIndex: 2 }, abyssPack);
       trial = step(trial, { type: 'switch_active', memberIndex: 1 }, abyssPack);
-      trial = step(trial, { type: 'use_skill', skillIndex: 0 }, abyssPack);
+      trial = step(trial, { type: 'use_skill', skillIndex: 2 }, abyssPack);
       if (trial.phase !== 'battle' || trial.battle?.pactFactors.conditionMet !== true) continue;
       const beforeTurn = trial.battle.turn;
       const beforeAtk = trial.battle.enemies[0]?.atk ?? 0;

@@ -499,9 +499,7 @@ export function executeStructuredSkillEffects(
     }
 
     if (defenderSide === 'enemy' && !dmg.fainted && updatedTarget.hp > 0) {
-      const bonusWeakness =
-        (calc.relation === 'advantage' ? 1 : 0) +
-        (dmg.shieldBroken ? 2 + breakEnemyWeaknessBonus : 0);
+      const bonusWeakness = dmg.shieldBroken ? breakEnemyWeaknessBonus : 0;
       if (bonusWeakness > 0) {
         updatedTarget = applyStatusWithEvent(updatedTarget, STATUS_WEAKNESS, bonusWeakness, events);
       }
