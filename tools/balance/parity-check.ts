@@ -139,8 +139,8 @@ export interface LegacyParitySuiteReport {
 export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   {
     id: 'raw_encounter_entry',
-    title: 'Raw Encounter Entry (M2-D3 Dual-Enemy enemySlots[] vs Frame 0 Affixes/Charge/Row)',
-    focus: 'Verifies M2-D3 dual-enemy enemySlots[] (enemies.length=2, exact scaled stats) while pinpointing remaining Frame 0 starter affixes, charge & active row diffs',
+    title: 'Raw Encounter Entry (Frame 0 100% Aligned; Frame 1 Pinpoints hp_pct Floor & Universal Break Weakness)',
+    focus: 'Verifies Frame 0 dual-enemy enemySlots[] + entry setup match 100% bit-for-bit, while pinpointing the 2 remaining genuine rule diffs at Frame 1 (hp_pct floor vs round; universal +2 shield-break weakness in docs/API.md)',
     mode: 'raw_encounter',
     turnOrder: 'spd',
     seed: 10001,
@@ -207,8 +207,8 @@ export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   },
   {
     id: 'normalized_pact_and_enrage',
-    title: 'Normalized Utility Skill & Pact / Post-Battle Heal Divergence',
-    focus: 'M2-D2/D3 aligns Frame 0 & Frame 1 (uni_moss_dew calm_hostility, heal, corrode DoT/shred, pactChanceBp=6800); Frame 2 pinpoints post-pact recruit & 10% heal',
+    title: 'Normalized Utility Skill, Pact Recruit & Post-Battle Recovery (Aligned)',
+    focus: 'Verifies Frame 0, Frame 1 (uni_moss_dew calm_hostility, heal, corrode DoT/shred, pactChanceBp=6800) and Frame 2 (post-pact recruit, status clear & 10% recovery) match bit-for-bit',
     mode: 'normalized_entry',
     turnOrder: 'spd',
     seed: 10005,
