@@ -6434,16 +6434,18 @@ describe('Deep RedTeam Audit Regression Suite (weakness cleanup, liveness, proto
     expect(fresh.party.members[0]?.atk).toBe(15);
     expect(fresh.party.members[0]?.def).toBe(9);
 
-    // 2. Carried codex with 12/24 pacted (500 bp = +5%) and spoofed globalBonusBp=99999 must recompute exact +5%!
+    // 2. Carried codex with half pacted (500 bp = +5%) and spoofed globalBonusBp=99999 must recompute exact +5%!
+    const totalSpecies = CONTENT_PACK.species.length;
+    const halfCount = Math.floor(totalSpecies / 2);
     const halfEntries: Record<string, { speciesId: string; seenCount: number; pactedCount: number; discoveredAffixes: readonly string[] }> = {};
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < halfCount; i += 1) {
       const sp = CONTENT_PACK.species[i]!;
       halfEntries[sp.id] = { speciesId: sp.id, seenCount: 1, pactedCount: 1, discoveredAffixes: [] };
     }
     const halfCodex = {
       entries: halfEntries,
-      pactedSpeciesCount: 12,
-      totalSpeciesCount: 24,
+      pactedSpeciesCount: halfCount,
+      totalSpeciesCount: totalSpecies,
       globalBonusBp: 99999, // spoofed! must be ignored and recomputed as 500 bp
     };
     const runWithHalf = createRun(9901, {

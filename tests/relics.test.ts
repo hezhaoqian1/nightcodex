@@ -76,14 +76,21 @@ function walkToFirstEncounter(initial: RunState, content: ContentPack): RunState
  * Pins Floor 1 common encounters to a neutral 2-enemy fixture (no on_enter direct damage,
  * no starting shield) so relic mechanics tests stay decoupled from Batch 4A/4B encounter expansion.
  */
-function withPinnedFloor1Encounter(pack: ContentPack): ContentPack {
-  const mossCandle = pack.encounters.find(
-    (e) => e.floorMin === 1 && e.tier === 'common' && e.speciesId === 'corrode_moss',
-  );
+function withPinnedFloor1Encounter(
+  pack: ContentPack,
+  encounterId = 'enc_f1_moss_candle',
+): ContentPack {
+  const matched =
+    pack.encounters.find(
+      (e) => e.floorMin === 1 && e.tier === 'common' && e.encounterId === encounterId,
+    ) ??
+    pack.encounters.find(
+      (e) => e.floorMin === 1 && e.tier === 'common' && e.speciesId === 'corrode_moss',
+    );
   return {
     ...pack,
-    encounters: mossCandle
-      ? [mossCandle]
+    encounters: matched
+      ? [matched]
       : [
           {
             floorMin: 1,
@@ -164,12 +171,13 @@ function makeSyntheticContent(extraRelics: readonly RelicDef[]): ContentPack {
 
 describe('M2-E Relic & Affix Execution in src/sim', () => {
   it('activates battle-start shields, pact bonuses, enemy intent scaling, and on-hit corrode in live battle', () => {
+    const pinnedPack = withPinnedFloor1Encounter(CONTENT_PACK, 'enc_f1_pine_ink');
     const base = createRun(10001, {
       starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }],
-      content: CONTENT_PACK,
+      content: pinnedPack,
     });
-    const noRelicEnter = walkToFirstEncounter(base, CONTENT_PACK);
-    const noRelicT1 = step(noRelicEnter, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const noRelicEnter = walkToFirstEncounter(base, pinnedPack);
+    const noRelicT1 = step(noRelicEnter, { type: 'use_skill', skillIndex: 0 }, pinnedPack);
 
     const withRelics: RunState = {
       ...base,
@@ -179,8 +187,8 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         makeRelic('relic_vermilion_cord'), // +1800 pact, -1500 dmg
       ],
     };
-    const relicEnter = walkToFirstEncounter(withRelics, CONTENT_PACK);
-    const relicT1 = step(relicEnter, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const relicEnter = walkToFirstEncounter(withRelics, pinnedPack);
+    const relicT1 = step(relicEnter, { type: 'use_skill', skillIndex: 0 }, pinnedPack);
 
     expect(noRelicEnter.party.members[0]!.shield).toBe(0);
     expect(relicEnter.party.members[0]!.shield).toBe(14);
@@ -254,18 +262,19 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
   });
 
   it('applies relic_echo_bell +60% bonus to EOT and switch-out pending_echo discharge', () => {
+    const pinnedPack = withPinnedFloor1Encounter(CONTENT_PACK);
     const base = createRun(10001, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
-      content: CONTENT_PACK,
+      content: pinnedPack,
     });
-    const b0 = walkToFirstEncounter(base, CONTENT_PACK);
+    const b0 = walkToFirstEncounter(base, pinnedPack);
     const b1 = walkToFirstEncounter(
       { ...base, relics: [makeRelic('relic_echo_bell')] },
-      CONTENT_PACK,
+      pinnedPack,
     );
 
-    const t0 = step(b0, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
-    const t1 = step(b1, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const t0 = step(b0, { type: 'use_skill', skillIndex: 0 }, pinnedPack);
+    const t1 = step(b1, { type: 'use_skill', skillIndex: 0 }, pinnedPack);
 
     const echo0 = t0.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
     const echo1 = t1.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
@@ -289,8 +298,8 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
       ...primed0,
       relics: [makeRelic('relic_echo_bell')],
     };
-    const sw0 = step(primed0, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
-    const sw1 = step(primed1, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const sw0 = step(primed0, { type: 'switch_active', memberIndex: 1 }, pinnedPack);
+    const sw1 = step(primed1, { type: 'switch_active', memberIndex: 1 }, pinnedPack);
     const swEcho0 = sw0.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
     const swEcho1 = sw1.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
     expect(swEcho0?.type === 'attack_resolved' ? swEcho0.damage : 0).toBe(10);
@@ -387,20 +396,21 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
   });
 
   it('executes creature affix on_battle_start shield, lossless oncePerBattle triggerStatusId, and active pactBonusBp', () => {
+    const pinnedPack = withPinnedFloor1Encounter(CONTENT_PACK);
     const plain = createRun(10001, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
-      content: CONTENT_PACK,
+      content: pinnedPack,
     });
     const affixed = createRun(10001, {
       starterParty: [
         { speciesId: 'echo_eave', affixes: ['affix_stone_shell', 'affix_deep_miasma', 'affix_spirit_calm'] },
         { speciesId: 'seal_stele' },
       ],
-      content: CONTENT_PACK,
+      content: pinnedPack,
     });
 
-    const bPlain = walkToFirstEncounter(plain, CONTENT_PACK);
-    const bAffix = walkToFirstEncounter(affixed, CONTENT_PACK);
+    const bPlain = walkToFirstEncounter(plain, pinnedPack);
+    const bAffix = walkToFirstEncounter(affixed, pinnedPack);
 
     // affix_stone_shell grants +6 battle-start shield; affix_spirit_calm grants +500 pactBonusBp while active
     expect(bAffix.party.members[0]!.shield).toBe(bPlain.party.members[0]!.shield + 6);
