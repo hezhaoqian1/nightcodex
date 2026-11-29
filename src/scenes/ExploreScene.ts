@@ -946,12 +946,10 @@ export class ExploreScene extends Phaser.Scene {
     this.input.on('pointerdown', this.handleStagePointerDown);
     this.input.keyboard?.on('keydown', this.handleKeyDown);
 
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      this.teardownResources(false);
-    });
-    this.events.once(Phaser.Scenes.Events.DESTROY, () => {
-      this.teardownResources(true);
-    });
+    this.events.off(Phaser.Scenes.Events.SHUTDOWN, this.handleSceneShutdown);
+    this.events.off(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.handleSceneShutdown);
+    this.events.once(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy);
 
     this.refreshViewModel();
     this.redrawStage();
@@ -1641,6 +1639,9 @@ export class ExploreScene extends Phaser.Scene {
     let hadBattleFinishStrike = false;
     let hadFlee = false;
     for (const ev of nextState.lastEvents) {
+      if (!ev || typeof ev.type !== 'string') {
+        continue;
+      }
       if (ev.type === 'encounter_moved') {
         if (ev.aiState === 'chasing') {
           const existing = this.chasingTrails.get(ev.encounterId) ?? [];
@@ -3401,7 +3402,19 @@ export class ExploreScene extends Phaser.Scene {
   // Resource Cleanup
   // ===========================================================================
 
+  private readonly handleSceneShutdown = (): void => {
+    this.teardownResources(false);
+  };
+
+  private readonly handleSceneDestroy = (): void => {
+    this.teardownResources(true);
+  };
+
   private teardownResources(disposeAudio: boolean): void {
+    this.events?.off(Phaser.Scenes.Events.SHUTDOWN, this.handleSceneShutdown);
+    if (disposeAudio) {
+      this.events?.off(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy);
+    }
     if (this.runSaveDirty) {
       this.flushSaveSilently();
     } else {

@@ -111,6 +111,7 @@ export function mountSettlementOverlay(
 ): SettlementOverlayController {
   let destroyed = false;
   let openState = false;
+  let lastRenderSignature: string | null = null;
 
   const backdrop = createEl('div', 'nc-settlement-backdrop');
   backdrop.hidden = true;
@@ -211,6 +212,7 @@ export function mountSettlementOverlay(
     if (settlement === null) {
       openState = false;
       backdrop.hidden = true;
+      lastRenderSignature = null;
       return;
     }
 
@@ -231,6 +233,44 @@ export function mountSettlementOverlay(
     const missingCount = Math.max(0, totalSpecies - boundCount);
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
     const nextBonusPct = safeInt(settlement.nextRunBonusPct ?? codex.globalBonusPct ?? 0, 0);
+    const deathCause = settlement.deathCauseName?.trim() ?? '';
+    const richBeasts = (settlement.newlyBoundBeasts ?? []).filter(
+      (beast) => beast.name.trim().length > 0,
+    );
+    const fallbackNames = settlement.newlyBoundSpecies
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0);
+    const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';
+    const restartDisabled = isPreview || handlers?.onRestartRun === undefined;
+    const codexHidden = handlers?.onOpenCodex === undefined;
+
+    const signature = JSON.stringify([
+      isVictory ? 'V' : 'D',
+      floorReached,
+      maxFloor,
+      turns,
+      battlesWon,
+      pactsSucc,
+      pactsAtt,
+      relics,
+      boundCount,
+      totalSpecies,
+      nextBonusPct,
+      deathCause,
+      hintText,
+      restartDisabled,
+      codexHidden,
+      isPreview,
+      richBeasts.length,
+      richBeasts.slice(0, 6).map((b) => [b.speciesId, b.name, b.clan, b.element]),
+      fallbackNames.length,
+      fallbackNames.slice(0, 6),
+    ]);
+
+    if (signature === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = signature;
 
     card.className = isVictory
       ? 'nc-settlement-card nc-settlement-card--victory nc-panel-frame'
@@ -241,7 +281,6 @@ export function mountSettlementOverlay(
       : 'nc-settlement-badge nc-settlement-badge--defeat';
     badge.textContent = isVictory ? '★ 凯旋归夜' : '夜行止步';
 
-    const deathCause = settlement.deathCauseName?.trim() ?? '';
     titleEl.textContent = isVictory
       ? `夜墟深坛已净 · 踏破第 ${floorReached} 层`
       : `止步第 ${floorReached}/${maxFloor} 层${deathCause.length > 0 ? ` · 败于「${deathCause}」` : ''}`;
@@ -250,12 +289,6 @@ export function mountSettlementOverlay(
       ? '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
       : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
 
-    const richBeasts = (settlement.newlyBoundBeasts ?? []).filter(
-      (beast) => beast.name.trim().length > 0,
-    );
-    const fallbackNames = settlement.newlyBoundSpecies
-      .map((name) => name.trim())
-      .filter((name) => name.length > 0);
     const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
 
     floorVal.textContent = `第 ${floorReached}/${maxFloor} 层`;
@@ -309,17 +342,16 @@ export function mountSettlementOverlay(
       );
     }
 
-    const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? null;
-    if (hintText && hintText.trim().length > 0) {
+    if (hintText.trim().length > 0) {
       nextHook.hidden = false;
       nextHook.textContent = `◎ 下一夜追寻建议：${hintText}`;
     } else {
       nextHook.hidden = true;
     }
 
-    restartBtn.disabled = isPreview || handlers?.onRestartRun === undefined;
+    restartBtn.disabled = restartDisabled;
     restartBtn.textContent = isPreview ? '预览模式结算展示' : '[R] 携兽谱再潜一夜';
-    codexBtn.hidden = handlers?.onOpenCodex === undefined;
+    codexBtn.hidden = codexHidden;
   }
 
   function isOpen(): boolean {

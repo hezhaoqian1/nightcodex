@@ -994,6 +994,18 @@ describe('Isolated preview ViewModel adapter', () => {
       { content: CONTENT_PACK },
     );
     expect(staleGameoverVm.battle).toBeNull();
+
+    // Defensive projection under malformed lastEvents (to:null / pos:null / null element) must never throw
+    const malformedEventsRun = {
+      ...battled,
+      lastEvents: [
+        null,
+        { type: 'moved', dir: 'up', from: { x: 1, y: 1 }, to: null, floor: 1 },
+        { type: 'shrine_claimed', shrineId: 's1', pos: null },
+        { type: 'encounter_moved', encounterId: 'e1', from: { x: 1, y: 1 }, to: null, aiState: 'chasing' },
+      ],
+    } as unknown as RunState;
+    expect(() => projectRunStateToViewModel(malformedEventsRun, { content: CONTENT_PACK })).not.toThrow();
   });
 });
 

@@ -109,6 +109,27 @@ const VALID_BOND_CONDITION_KINDS: ReadonlySet<string> = new Set([
   'advantage_hits',
   'hp_below_pct',
 ]);
+const VALID_DIRECTIONS: ReadonlySet<string> = new Set(['up', 'down', 'left', 'right']);
+const VALID_RELATIONS: ReadonlySet<string> = new Set(['advantage', 'disadvantage', 'neutral']);
+const VALID_SIDES: ReadonlySet<string> = new Set(['player', 'enemy']);
+const VALID_INPUT_TYPES: ReadonlySet<string> = new Set([
+  'move',
+  'wait',
+  'interact',
+  'use_skill',
+  'switch_active',
+  'attempt_pact',
+  'flee',
+  'choose_reward',
+  'descend',
+  'restart',
+]);
+
+function safeNonNegInt(value: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value))
+    : 0;
+}
 
 function isUnsafeKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
@@ -546,11 +567,146 @@ function isValidRunStateShape(value: unknown): value is RunState {
     return false;
   }
 
-  if (!Array.isArray(value['lastEvents'])) {
+  if (!Array.isArray(value['lastEvents']) || !value['lastEvents'].every(isValidSimEvent)) {
     return false;
   }
 
   return true;
+}
+
+function isValidSimEvent(value: unknown): boolean {
+  if (!isPlainRecord(value) || typeof value['type'] !== 'string') {
+    return false;
+  }
+  switch (value['type']) {
+    case 'run_started':
+      return isNonNegSafeInt(value['seed']) && isValidStringArray(value['starterSpeciesIds']);
+    case 'run_restarted':
+      return isNonNegSafeInt(value['seed']);
+    case 'phase_changed':
+      return (
+        typeof value['from'] === 'string' &&
+        VALID_RUN_PHASES.has(value['from']) &&
+        typeof value['to'] === 'string' &&
+        VALID_RUN_PHASES.has(value['to'])
+      );
+    case 'moved':
+      return (
+        typeof value['dir'] === 'string' &&
+        VALID_DIRECTIONS.has(value['dir']) &&
+        isValidPoint(value['from']) &&
+        isValidPoint(value['to']) &&
+        isPositiveSafeInt(value['floor'])
+      );
+    case 'move_blocked':
+      return (
+        typeof value['dir'] === 'string' &&
+        VALID_DIRECTIONS.has(value['dir']) &&
+        isValidPoint(value['pos'])
+      );
+    case 'encounter_moved':
+      return (
+        typeof value['encounterId'] === 'string' &&
+        isValidPoint(value['from']) &&
+        isValidPoint(value['to']) &&
+        typeof value['aiState'] === 'string' &&
+        VALID_AI_STATES.has(value['aiState'])
+      );
+    case 'encounter_triggered':
+      return (
+        typeof value['encounterId'] === 'string' &&
+        typeof value['speciesId'] === 'string' &&
+        typeof value['tier'] === 'string' &&
+        VALID_ENCOUNTER_TIERS.has(value['tier']) &&
+        typeof value['initiatedBy'] === 'string' &&
+        VALID_SIDES.has(value['initiatedBy'])
+      );
+    case 'shrine_claimed':
+      return typeof value['shrineId'] === 'string' && isValidPoint(value['pos']);
+    case 'waited':
+      return isNonNegSafeInt(value['tick']);
+    case 'interacted':
+      return isPositiveSafeInt(value['floor']) && isValidPoint(value['pos']);
+    case 'floor_descended':
+      return isPositiveSafeInt(value['floor']) && typeof value['isBossFloor'] === 'boolean';
+    case 'boss_appeared':
+      return (
+        typeof value['encounterId'] === 'string' &&
+        typeof value['speciesId'] === 'string' &&
+        isPositiveSafeInt(value['floor'])
+      );
+    case 'attack_resolved':
+      return (
+        typeof value['actorUid'] === 'string' &&
+        typeof value['targetUid'] === 'string' &&
+        typeof value['skillId'] === 'string' &&
+        isNonNegSafeInt(value['damage']) &&
+        typeof value['relation'] === 'string' &&
+        VALID_RELATIONS.has(value['relation']) &&
+        typeof value['isCrit'] === 'boolean' &&
+        isNonNegSafeInt(value['blockedByShield'])
+      );
+    case 'heal_resolved':
+      return (
+        typeof value['actorUid'] === 'string' &&
+        typeof value['targetUid'] === 'string' &&
+        isNonNegSafeInt(value['amount']) &&
+        isNonNegSafeInt(value['resultingHp'])
+      );
+    case 'attack_missed':
+      return (
+        typeof value['actorUid'] === 'string' &&
+        typeof value['targetUid'] === 'string' &&
+        typeof value['skillId'] === 'string'
+      );
+    case 'shield_broken':
+      return typeof value['targetUid'] === 'string';
+    case 'weakness_applied':
+      return (
+        typeof value['targetUid'] === 'string' &&
+        isNonNegSafeInt(value['stacks']) &&
+        isNonNegSafeInt(value['totalWeakness'])
+      );
+    case 'status_applied':
+      return (
+        typeof value['targetUid'] === 'string' &&
+        typeof value['statusId'] === 'string' &&
+        isNonNegSafeInt(value['stacks'])
+      );
+    case 'active_switched':
+      return isNonNegSafeInt(value['fromIndex']) && isNonNegSafeInt(value['toIndex']);
+    case 'pact_attempted':
+      return (
+        typeof value['speciesId'] === 'string' &&
+        typeof value['targetUid'] === 'string' &&
+        isNonNegSafeInt(value['chanceBp'])
+      );
+    case 'pact_resolved':
+      return (
+        typeof value['speciesId'] === 'string' &&
+        typeof value['succeeded'] === 'boolean' &&
+        isNonNegSafeInt(value['chanceBp']) &&
+        typeof value['enraged'] === 'boolean'
+      );
+    case 'unit_fainted':
+      return (
+        typeof value['uid'] === 'string' &&
+        typeof value['side'] === 'string' &&
+        VALID_SIDES.has(value['side'])
+      );
+    case 'fled':
+      return typeof value['succeeded'] === 'boolean' && isNonNegSafeInt(value['hostilityDelta']);
+    case 'reward_chosen':
+      return isNonNegSafeInt(value['optionIndex']);
+    case 'action_ignored':
+      return (
+        typeof value['inputType'] === 'string' &&
+        VALID_INPUT_TYPES.has(value['inputType']) &&
+        typeof value['reason'] === 'string'
+      );
+    default:
+      return false;
+  }
 }
 
 export function isResumablePhase(phase: RunPhase): boolean {
@@ -630,9 +786,9 @@ export function saveMetaProgress(
     savedAt: safeTimestamp(now),
     codex: meta.codex,
     unlockedRelicIds: [...meta.unlockedRelicIds],
-    bestFloor: Math.max(0, Math.floor(meta.bestFloor)),
-    runsCompleted: Math.max(0, Math.floor(meta.runsCompleted)),
-    runsAttempted: Math.max(0, Math.floor(meta.runsAttempted)),
+    bestFloor: safeNonNegInt(meta.bestFloor),
+    runsCompleted: safeNonNegInt(meta.runsCompleted),
+    runsAttempted: safeNonNegInt(meta.runsAttempted),
   };
   try {
     target.setItem(META_STORAGE_KEY, JSON.stringify(payload));

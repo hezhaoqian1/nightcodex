@@ -916,12 +916,26 @@ export function projectSimBattleEvents(
   return out;
 }
 
+function isFinitePoint(p: unknown): p is { readonly x: number; readonly y: number } {
+  return (
+    typeof p === 'object' &&
+    p !== null &&
+    typeof (p as { x?: unknown }).x === 'number' &&
+    Number.isFinite((p as { x: number }).x) &&
+    typeof (p as { y?: unknown }).y === 'number' &&
+    Number.isFinite((p as { y: number }).y)
+  );
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
   index: ContentIndex,
   prefix: string,
 ): string | null {
+  if (!ev || typeof ev.type !== 'string') {
+    return null;
+  }
   const { dungeon } = state;
   switch (ev.type) {
     case 'encounter_triggered': {
@@ -931,6 +945,7 @@ function formatWhisperForEvent(
         : `${prefix}迎面遭遇 ${name}`;
     }
     case 'encounter_moved': {
+      if (!isFinitePoint(ev.to)) return null;
       const toIdx = ev.to.y * dungeon.width + ev.to.x;
       if (dungeon.visible[toIdx] !== true) return null;
       const enc = dungeon.encounters.find((e) => e.id === ev.encounterId);
@@ -978,7 +993,9 @@ function formatWhisperForEvent(
     case 'heal_resolved':
       return `${prefix}休整回复 +${ev.amount} 气血`;
     case 'shrine_claimed':
-      return `${prefix}启封遗物祭坛 (${ev.pos.x}, ${ev.pos.y}) · 回复并获遗物`;
+      return isFinitePoint(ev.pos)
+        ? `${prefix}启封遗物祭坛 (${ev.pos.x}, ${ev.pos.y}) · 回复并获遗物`
+        : `${prefix}启封遗物祭坛 · 回复并获遗物`;
     case 'floor_descended':
       return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
     case 'fled':
@@ -986,7 +1003,9 @@ function formatWhisperForEvent(
         ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}）`
         : `${prefix}镇守不可撤退`;
     case 'moved':
-      return `${prefix}向${DIR_LABELS[ev.dir]}行至 (${ev.to.x}, ${ev.to.y})`;
+      return isFinitePoint(ev.to)
+        ? `${prefix}向${DIR_LABELS[ev.dir] ?? ''}行至 (${ev.to.x}, ${ev.to.y})`
+        : `${prefix}向${DIR_LABELS[ev.dir] ?? ''}前行`;
     case 'move_blocked':
       return `${prefix}${DIR_LABELS[ev.dir]}侧石壁阻路`;
     case 'waited':
