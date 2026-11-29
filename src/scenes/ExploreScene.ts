@@ -1185,7 +1185,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (
-      event.code === 'Tab' &&
+      (event.code === 'Tab' || event.code === 'KeyQ') &&
       this.runState?.phase === 'battle' &&
       this.runState.battle !== null
     ) {
@@ -2669,11 +2669,42 @@ export class ExploreScene extends Phaser.Scene {
     ctx.font = `600 12px ${FONT_MONO}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    drawHaloText(ctx, `HP ${safeHp}/${safeMaxHp}`, barX, readoutY, PALETTE.textPrimary, 2.2);
+    const hpLabel = `HP ${safeHp}/${safeMaxHp}`;
+    drawHaloText(ctx, hpLabel, barX, readoutY, PALETTE.textPrimary, 2.2);
+    const hpRightBound = barX + Math.ceil(ctx.measureText(hpLabel).width) + 8;
 
+    let rightCursor = barX + barW;
     if (safeShield > 0) {
+      const shieldLabel = `盾 ${safeShield}`;
       ctx.textAlign = 'right';
-      drawHaloText(ctx, `盾 ${safeShield}`, barX + barW, readoutY, PALETTE.allyTeal, 2.2);
+      drawHaloText(ctx, shieldLabel, rightCursor, readoutY, PALETTE.allyTeal, 2.2);
+      rightCursor -= Math.ceil(ctx.measureText(shieldLabel).width) + 8;
+    }
+
+    const foeStatuses = (foe.statuses ?? []).filter(
+      (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
+    );
+    if (foeStatuses.length > 0) {
+      ctx.textAlign = 'right';
+      for (const st of foeStatuses.slice(0, 2)) {
+        const stText = `${st.shortLabel.trim()}${Math.floor(st.stacks)}`;
+        const stW = Math.ceil(ctx.measureText(stText).width);
+        if (rightCursor - stW < hpRightBound) {
+          break;
+        }
+        const stColor =
+          st.tone === 'corrode'
+            ? PALETTE.clanCorrode
+            : st.tone === 'seal'
+              ? PALETTE.amberBright
+              : st.tone === 'echo'
+                ? PALETTE.clanEcho
+                : st.tone === 'ember'
+                  ? PALETTE.clanEmber
+                  : PALETTE.dangerCoral;
+        drawHaloText(ctx, stText, rightCursor, readoutY, stColor, 2);
+        rightCursor -= stW + 6;
+      }
     }
 
     // Track background

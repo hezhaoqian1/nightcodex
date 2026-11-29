@@ -24,6 +24,7 @@ import type {
   SimEvent,
   SkillDef,
   SpeciesDef,
+  StatusEffectState,
 } from '../sim/index';
 import type {
   AffixView,
@@ -40,6 +41,8 @@ import type {
   RoomMarker,
   SettlementView,
   SkillSlotView,
+  StatusEffectView,
+  StatusTone,
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
@@ -224,6 +227,51 @@ function projectAffix(affixId: string, index: ContentIndex): AffixView {
   };
 }
 
+const STATUS_DISPLAY: Readonly<
+  Record<string, { readonly shortLabel: string; readonly tone: StatusTone }>
+> = {
+  corrode: { shortLabel: '蚀', tone: 'corrode' },
+  seal: { shortLabel: '印', tone: 'seal' },
+  echo: { shortLabel: '鸣', tone: 'echo' },
+  ember: { shortLabel: '烬', tone: 'ember' },
+  weakness: { shortLabel: '虚弱', tone: 'debuff' },
+  vulnerable: { shortLabel: '易伤', tone: 'debuff' },
+  charge_lock: { shortLabel: '封能', tone: 'debuff' },
+};
+
+function resolveStatusDisplay(statusId: string): {
+  readonly shortLabel: string;
+  readonly tone: StatusTone;
+} {
+  if (Object.prototype.hasOwnProperty.call(STATUS_DISPLAY, statusId)) {
+    const entry = STATUS_DISPLAY[statusId];
+    if (entry !== undefined) {
+      return entry;
+    }
+  }
+  return { shortLabel: statusId, tone: 'debuff' };
+}
+
+function projectStatuses(statuses: readonly StatusEffectState[]): readonly StatusEffectView[] {
+  const out: StatusEffectView[] = [];
+  for (const st of statuses) {
+    const id = st.id.trim();
+    const stacks = Number.isFinite(st.stacks) ? Math.floor(st.stacks) : 0;
+    if (id.length === 0 || id === 'weakness' || stacks <= 0) {
+      continue;
+    }
+    const meta = resolveStatusDisplay(id);
+    out.push({
+      id,
+      shortLabel: meta.shortLabel,
+      stacks,
+      duration: Number.isFinite(st.duration) ? Math.max(0, Math.floor(st.duration)) : 0,
+      tone: meta.tone,
+    });
+  }
+  return out;
+}
+
 function projectUnitSkills(
   unit: CreatureInstance,
   index: ContentIndex,
@@ -282,6 +330,9 @@ function projectUnitSkills(
         }
       } else if (cost.type === 'cooldown') {
         costTag = cooldownRemaining > 0 ? `冷${cooldownRemaining}` : `冷${costAmount}`;
+      } else if (cost.type === 'stacks') {
+        const stLabel = cost.statusId ? resolveStatusDisplay(cost.statusId).shortLabel : '层';
+        costTag = `${stLabel}×${costAmount}`;
       }
     }
     if (costTag === null && cooldownRemaining > 0) {
@@ -311,6 +362,7 @@ function projectUnit(
   skillCooldowns?: Readonly<Record<string, number>>,
 ): UnitView {
   const skills = side === 'ally' ? projectUnitSkills(unit, index, skillCooldowns) : [];
+  const statuses = projectStatuses(unit.statuses);
 
   return {
     instanceId: unit.uid,
@@ -330,6 +382,7 @@ function projectUnit(
     charge: unit.charge,
     maxCharge: Number.isFinite(unit.maxCharge) ? unit.maxCharge : null,
     spd: Number.isFinite(unit.spd) ? Math.max(0, Math.floor(unit.spd)) : 0,
+    ...(statuses.length > 0 ? { statuses } : {}),
     affixes: unit.affixes.map((id) => projectAffix(id, index)),
     ...(skills.length > 0 ? { skills } : {}),
   };
@@ -694,6 +747,11 @@ function formatWhisperForEvent(
       return `${prefix}护盾碎裂！敌兽破绽大开`;
     case 'weakness_applied':
       return `${prefix}破绽叠加 +${ev.stacks}（共 ${ev.totalWeakness}/5 层）`;
+    case 'status_applied': {
+      const meta = resolveStatusDisplay(ev.statusId);
+      const stacks = Number.isFinite(ev.stacks) ? Math.max(1, Math.floor(ev.stacks)) : 1;
+      return `${prefix}施加「${meta.shortLabel}」×${stacks}`;
+    }
     case 'attack_resolved': {
       const skillName = resolveSkillDisplayName(ev.skillId, index);
       const relTag =

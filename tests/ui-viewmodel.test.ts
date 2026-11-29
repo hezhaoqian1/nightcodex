@@ -540,6 +540,82 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     expect(promotedVm.battle?.enemyIntents?.[0]?.kind).toBe('debuff');
     expect(promotedVm.latestEventLine).toContain('目标已退场');
   });
+
+  it('projects M2-D2 clan/combat statuses, filters zero/weakness entries, and formats stacks costs & status_applied whispers', () => {
+    const run = createRun(20261128, {
+      starterParty: [{ speciesId: 'ember_candle' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+    });
+    const battled = advanceIntoBattleViaBfs(run, CONTENT_PACK);
+    if (!battled.battle || !battled.party.members[0] || !battled.battle.enemies[0]) {
+      throw new Error('Expected live battle state');
+    }
+
+    const stacksSkill = CONTENT_PACK.skills.find(
+      (s) => s.trigger === 'active' && s.cost.type === 'stacks',
+    );
+    expect(stacksSkill).toBeDefined();
+    if (!stacksSkill) {
+      return;
+    }
+
+    const withStatuses: RunState = {
+      ...battled,
+      party: {
+        ...battled.party,
+        members: [
+          {
+            ...battled.party.members[0],
+            skillIds: [stacksSkill.id],
+            statuses: [
+              { id: 'ember', stacks: 3, duration: 2 },
+              { id: 'charge_lock', stacks: 1, duration: 1 },
+              { id: 'weakness', stacks: 2, duration: 2 },
+              { id: 'corrode', stacks: 0, duration: 1 },
+              { id: 'seal', stacks: 0.5, duration: 1 },
+              { id: '   ', stacks: 2, duration: 1 },
+              { id: 'constructor', stacks: 2, duration: 1 },
+            ],
+          },
+          ...battled.party.members.slice(1),
+        ],
+      },
+      battle: {
+        ...battled.battle,
+        enemies: [
+          {
+            ...battled.battle.enemies[0],
+            statuses: [
+              { id: 'corrode', stacks: 2, duration: 3 },
+              { id: 'vulnerable', stacks: 1, duration: 2 },
+            ],
+          },
+          ...battled.battle.enemies.slice(1),
+        ],
+      },
+      lastEvents: [
+        {
+          type: 'status_applied',
+          targetUid: battled.battle.enemies[0].uid,
+          statusId: 'corrode',
+          stacks: 2,
+        },
+      ],
+    };
+
+    const vm = projectRunStateToViewModel(withStatuses, { content: CONTENT_PACK });
+    expect(vm.party[0]?.statuses).toEqual([
+      { id: 'ember', shortLabel: '烬', stacks: 3, duration: 2, tone: 'ember' },
+      { id: 'charge_lock', shortLabel: '封能', stacks: 1, duration: 1, tone: 'debuff' },
+      { id: 'constructor', shortLabel: 'constructor', stacks: 2, duration: 1, tone: 'debuff' },
+    ]);
+    expect(vm.battle?.foes[0]?.statuses).toEqual([
+      { id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 3, tone: 'corrode' },
+      { id: 'vulnerable', shortLabel: '易伤', stacks: 1, duration: 2, tone: 'debuff' },
+    ]);
+    expect(vm.battle?.activeSkills?.[0]?.costTag).toMatch(/×\d+$/);
+    expect(vm.latestEventLine).toContain('施加「蚀」×2');
+  });
 });
 
 describe('Isolated preview ViewModel adapter', () => {

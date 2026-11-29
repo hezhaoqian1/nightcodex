@@ -325,6 +325,7 @@ interface PartySlotRefs {
   readonly chargeBadge: HTMLSpanElement;
   readonly chargeCanvas: HTMLCanvasElement;
   readonly chargeText: HTMLSpanElement;
+  readonly statusPillsWrap: HTMLSpanElement;
 }
 
 function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySlotRefs {
@@ -420,8 +421,12 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   chargeBadge.appendChild(chargeCanvas);
   chargeBadge.appendChild(chargeText);
 
+  const statusPillsWrap = createEl('span', 'nc-status-pills');
+  statusPillsWrap.hidden = true;
+
   statusRow.appendChild(weaknessBadge);
   statusRow.appendChild(chargeBadge);
+  statusRow.appendChild(statusPillsWrap);
   contentWrap.appendChild(statusRow);
 
   button.appendChild(contentWrap);
@@ -456,6 +461,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     chargeBadge,
     chargeCanvas,
     chargeText,
+    statusPillsWrap,
   };
 }
 
@@ -468,6 +474,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.activeSeal.hidden = true;
     slot.emptyLabel.hidden = false;
     slot.contentWrap.style.display = 'none';
+    slot.statusPillsWrap.replaceChildren();
+    slot.statusPillsWrap.hidden = true;
     return;
   }
 
@@ -580,6 +588,25 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     drawStatusGlyph(chCtx, 'charge', 6.5, 6.5, 13, {
       color: isChargeFull ? PALETTE.amberBright : PALETTE.textSecondary,
     });
+  }
+
+  // Compact clan/combat status pills (hidden when empty for zero clutter)
+  const validStatuses = (unit.statuses ?? []).filter(
+    (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
+  );
+  slot.statusPillsWrap.replaceChildren();
+  if (validStatuses.length > 0) {
+    slot.statusPillsWrap.hidden = false;
+    for (const st of validStatuses.slice(0, 2)) {
+      const chip = createEl(
+        'span',
+        `nc-status-badge nc-status-badge--${st.tone} nc-num`,
+        `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
+      );
+      slot.statusPillsWrap.appendChild(chip);
+    }
+  } else {
+    slot.statusPillsWrap.hidden = true;
   }
 }
 
@@ -1183,7 +1210,7 @@ export function mountHud(
         const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
         targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-        targetBtn.title = '切换技能攻击目标（后排目标受 60% 伤害）';
+        targetBtn.title = '按 [Tab] 或 [Q] 切换技能攻击目标（后排目标受 60% 伤害）';
       }
 
       const canPact = binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);

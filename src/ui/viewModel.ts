@@ -43,6 +43,16 @@ export interface SkillSlotView {
   readonly blockedReason?: string | null;
 }
 
+export type StatusTone = 'corrode' | 'seal' | 'echo' | 'ember' | 'debuff';
+
+export interface StatusEffectView {
+  readonly id: string;
+  readonly shortLabel: string;
+  readonly stacks: number;
+  readonly duration: number;
+  readonly tone: StatusTone;
+}
+
 export interface UnitView {
   readonly instanceId: string;
   readonly speciesId: string;
@@ -62,6 +72,7 @@ export interface UnitView {
   /** Null when live sim has not exposed a charge cap yet (presentation never invents one). */
   readonly maxCharge: number | null;
   readonly spd?: number;
+  readonly statuses?: readonly StatusEffectView[];
   readonly affixes: readonly AffixView[];
   readonly skills?: readonly SkillSlotView[];
 }

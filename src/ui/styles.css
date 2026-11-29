@@ -876,18 +876,22 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
 }
 
 .nc-status-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   padding: 1px 6px;
   border-radius: 2px;
   font-size: var(--nc-fs-xs);
   line-height: 1.35;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: var(--nc-ink-deep);
   border: 1px solid var(--nc-border-subtle);
   color: var(--nc-text-secondary);
@@ -901,6 +905,39 @@
 .nc-status-badge--charge-full {
   border-color: var(--nc-amber-primary);
   color: var(--nc-amber-bright);
+}
+
+.nc-status-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 4px;
+}
+
+.nc-status-badge--corrode {
+  border-color: var(--nc-clan-corrode);
+  color: var(--nc-clan-corrode);
+}
+
+.nc-status-badge--seal {
+  border-color: var(--nc-clan-seal);
+  color: var(--nc-amber-bright);
+}
+
+.nc-status-badge--echo {
+  border-color: var(--nc-clan-echo);
+  color: var(--nc-clan-echo);
+}
+
+.nc-status-badge--ember {
+  border-color: var(--nc-clan-ember);
+  color: var(--nc-clan-ember);
+}
+
+.nc-status-badge--debuff {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
 }
 
 /* ---------- Bottom-Right Relic Bar ---------- */
