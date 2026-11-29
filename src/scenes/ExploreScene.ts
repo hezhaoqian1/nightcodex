@@ -46,6 +46,7 @@ import {
   loadStoredMotionMode,
   projectDomRectToCanvas,
   resolveBackRowSnipeTargetIndex,
+  resolveBattleFrontAllyIndex,
   resolveEffectiveMotionMode,
   resolveExploreOnboardingHint,
   resolveRecommendedPactReplaceSlot,
@@ -432,20 +433,7 @@ function resolveBattleUnits(battle: BattleView): {
   readonly primaryFoe: UnitView | null;
 } {
   const allies: PositionedBattleUnit[] = [];
-  const activeLivingAllyIdx = battle.allies.findIndex((u) => u.isActive && u.hp > 0);
-  const frontLivingAllyIdx = battle.allies.findIndex((u) => u.row === 'front' && u.hp > 0);
-  const anyLivingAllyIdx = battle.allies.findIndex((u) => u.hp > 0);
-  const activeAllyIdx = battle.allies.findIndex((u) => u.isActive);
-  const frontAllyIdx =
-    activeLivingAllyIdx >= 0
-      ? activeLivingAllyIdx
-      : frontLivingAllyIdx >= 0
-        ? frontLivingAllyIdx
-        : anyLivingAllyIdx >= 0
-          ? anyLivingAllyIdx
-          : activeAllyIdx >= 0
-            ? activeAllyIdx
-            : 0;
+  const frontAllyIdx = resolveBattleFrontAllyIndex(battle.allies);
 
   let allyBackIdx = 0;
   for (let i = 0; i < battle.allies.length; i += 1) {
@@ -2261,6 +2249,14 @@ export class ExploreScene extends Phaser.Scene {
     const livingTargetIdx =
       battle !== null
         ? (() => {
+            const selectedIdx = this.resolveSelectedTargetIndex(this.currentVm.battle);
+            if (
+              selectedIdx >= 0 &&
+              selectedIdx < battle.enemies.length &&
+              (battle.enemies[selectedIdx]?.hp ?? 0) > 0
+            ) {
+              return selectedIdx;
+            }
             const byUid =
               battle.pactTargetUid !== null
                 ? battle.enemies.findIndex((e) => e.uid === battle.pactTargetUid && e.hp > 0)
@@ -2268,6 +2264,10 @@ export class ExploreScene extends Phaser.Scene {
             return byUid >= 0 ? byUid : battle.enemies.findIndex((e) => e.hp > 0);
           })()
         : -1;
+
+    const bindingView = this.currentVm.battle?.binding ?? null;
+    const pactConditionMet =
+      bindingView !== null ? bindingView.conditionMet === true : battle?.pactFactors.conditionMet === true;
 
     const openPicker =
       battle !== null &&
@@ -2279,18 +2279,21 @@ export class ExploreScene extends Phaser.Scene {
         partyMaxSize: state.party.maxSize,
         hasLivingActiveMember: activeMember !== undefined && activeMember.hp > 0,
         hasLivingEnemy: livingTargetIdx >= 0,
-        pactConditionMet: battle.pactFactors.conditionMet === true,
+        pactConditionMet,
         pactAttempts: battle.pactAttempts,
         maxPactAttempts: battle.maxPactAttempts,
       });
 
     if (!openPicker || battle === null || this.pactReplaceModal === null) {
-      this.dispatch({ type: 'attempt_pact' });
+      this.dispatch(
+        livingTargetIdx >= 0
+          ? { type: 'attempt_pact', targetIndex: livingTargetIdx }
+          : { type: 'attempt_pact' },
+      );
       return;
     }
 
     const targetView = this.currentVm.battle?.foes[livingTargetIdx] ?? null;
-    const bindingView = this.currentVm.battle?.binding ?? null;
     const partyViews = this.currentVm.party;
     const activeIdx = state.party.activeIndex;
     const recommendedSlotIndex = resolveRecommendedPactReplaceSlot(

@@ -1836,10 +1836,13 @@ export function mountHud(
         const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
         targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-        targetBtn.title = '按 [Tab] 或 [Q] 切换技能攻击目标（后排目标受 60% 伤害；[P] 结契仍锁定前锋目标）';
+        targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标受 60% 伤害；[P] 对当前选中目标结契）';
       }
 
-      const canPact = binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
+      const activeAllyUnit = battle.allies.find((a) => a.isActive);
+      const activeAllyAlive = activeAllyUnit === undefined || activeAllyUnit.hp > 0;
+      const canPact =
+        activeAllyAlive && binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;
       const visibleSkillCount = skillSlots.filter((s) => !s.wrap.hidden).length;
       const targetDiffersFromPact =
@@ -2419,12 +2422,24 @@ export function mountHud(
       activeOnboarding?.highlightAction === 'skill0' &&
       !skillBtn0.hidden &&
       !skillBtn0.disabled;
+    const highlightSkill1 =
+      actionsVisible &&
+      activeOnboarding?.highlightAction === 'skill1' &&
+      !skillBtn1.hidden &&
+      !skillBtn1.disabled;
+    const highlightSkill2 =
+      actionsVisible &&
+      activeOnboarding?.highlightAction === 'skill2' &&
+      !skillBtn2.hidden &&
+      !skillBtn2.disabled;
     const highlightPact =
       actionsVisible &&
       activeOnboarding?.highlightAction === 'pact' &&
       !pactBtn.hidden &&
       !pactBtn.disabled;
     skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
+    skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
+    skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
     pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
   }
 

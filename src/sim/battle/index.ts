@@ -89,6 +89,7 @@ export {
   handleAttemptPact,
   handleBattleSwitch,
   handleUseSkill,
+  isBossTargetEnemy,
   resolveFallbackSpeciesProfile,
   selectEnemySkill,
   serializeBrokenEnemyUids,

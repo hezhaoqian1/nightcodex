@@ -457,12 +457,59 @@ function inferGateFromBlockedReason(
   return 'other';
 }
 
+function computeSelfHpCostDeltaBpForCoach(
+  unit: CreatureInstance,
+  skillElement: SkillDef['element'] | undefined,
+  triggeredOnceKeys: readonly string[] | undefined,
+  relics: RunState['relics'] | undefined,
+  content: ContentPack | undefined,
+): number {
+  if (!relics || relics.length === 0 || !content || !Array.isArray(content.relics)) {
+    return 0;
+  }
+  const relicById = new Map(content.relics.map((def) => [def.id, def] as const));
+  let deltaBp = 0;
+  for (const relic of relics) {
+    if (!relic.active) continue;
+    const def = relicById.get(relic.id);
+    if (!def) continue;
+    const trigs =
+      def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
+    for (let trigIdx = 0; trigIdx < trigs.length; trigIdx += 1) {
+      const trig = trigs[trigIdx];
+      if (!trig || trig.hook !== 'on_hit' || trig.op.op !== 'modify_self_hp_cost_bp') continue;
+      if (trig.clanFilter !== undefined && trig.clanFilter !== unit.clan) continue;
+      if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) continue;
+      if (
+        trig.oncePerBattle === true &&
+        triggeredOnceKeys?.includes(`relic:${relic.id}:${trigIdx}`)
+      ) {
+        continue;
+      }
+      const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
+      deltaBp += Math.max(-7500, Math.min(10000, val));
+    }
+  }
+  return Math.max(-7500, Math.min(10000, deltaBp));
+}
+
+function keyHintToHighlightAction(keyHint: string): OnboardingHintView['highlightAction'] {
+  if (keyHint === 'K') return 'skill1';
+  if (keyHint === 'L') return 'skill2';
+  return 'skill0';
+}
+
 function evaluateWeaknessSkillGate(
   unit: CreatureInstance,
   skill: SkillDef,
   battle: BattleState | null,
   primaryFoe: CreatureInstance | undefined,
-  options: { readonly turnAdvance: boolean; readonly slotView?: SkillSlotView },
+  options: {
+    readonly turnAdvance: boolean;
+    readonly slotView?: SkillSlotView;
+    readonly relics?: RunState['relics'];
+    readonly content?: ContentPack;
+  },
 ): {
   readonly castable: boolean;
   readonly gate: WeaknessSkillGate;
@@ -502,15 +549,27 @@ function evaluateWeaknessSkillGate(
         }
         break;
       case 'hp_pct': {
-        if (
-          !options.turnAdvance &&
-          options.slotView?.castable === false &&
-          options.slotView.blockedReason === '气血不足'
-        ) {
-          return { castable: false, gate: 'hp_pct' };
+        if (!options.turnAdvance && options.slotView !== undefined) {
+          if (options.slotView.castable === false && options.slotView.blockedReason === '气血不足') {
+            return { castable: false, gate: 'hp_pct' };
+          }
+          if (options.slotView.castable === true) {
+            break;
+          }
         }
         const clampedBp = Math.min(10000, amount);
-        const hpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+        const rawCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+        const deltaBp = computeSelfHpCostDeltaBpForCoach(
+          unit,
+          skill.element ?? unit.element,
+          battle?.triggeredOnceKeys,
+          options.relics,
+          options.content,
+        );
+        const hpCost =
+          deltaBp === 0
+            ? rawCost
+            : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
         if (unit.hp <= hpCost) {
           return { castable: false, gate: 'hp_pct' };
         }
@@ -612,9 +671,18 @@ function slot0GainsCharge(
   return false;
 }
 
-function resolvePrimaryLivingFoe(battle: BattleState | null): CreatureInstance | undefined {
+function resolvePrimaryLivingFoe(
+  battle: BattleState | null,
+  preferredTargetUid?: string | null,
+): CreatureInstance | undefined {
   if (!battle || !Array.isArray(battle.enemies)) {
     return undefined;
+  }
+  if (typeof preferredTargetUid === 'string' && preferredTargetUid.length > 0) {
+    const selected = battle.enemies.find((e) => e.uid === preferredTargetUid && e.hp > 0);
+    if (selected) {
+      return selected;
+    }
   }
   if (battle.pactTargetUid !== null) {
     const targeted = battle.enemies.find((e) => e.uid === battle.pactTargetUid && e.hp > 0);
@@ -644,6 +712,8 @@ function resolveActiveWeaknessSkillsForUnit(
   primaryFoe: CreatureInstance | undefined,
   skillById: ReadonlyMap<string, SkillDef> | null,
   turnAdvance = false,
+  relics?: RunState['relics'],
+  content?: ContentPack,
 ): readonly ResolvedWeaknessSkill[] {
   if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return [];
@@ -694,7 +764,12 @@ function resolveActiveWeaknessSkillsForUnit(
 
       const gateInfo =
         def !== undefined
-          ? evaluateWeaknessSkillGate(unit, def, battle, primaryFoe, { turnAdvance, slotView })
+          ? evaluateWeaknessSkillGate(unit, def, battle, primaryFoe, {
+              turnAdvance,
+              slotView,
+              relics,
+              content,
+            })
           : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
       resolved.push({
         skillId,
@@ -809,7 +884,10 @@ export function findWeaknessBenchAllyWithRisk(
   const activeMember = members[activeIndex];
   const activeAlive =
     activeMember !== undefined && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
-  const primaryFoe = resolvePrimaryLivingFoe(state.battle);
+  const primaryFoe = resolvePrimaryLivingFoe(
+    state.battle,
+    snapshot.battle?.binding?.targetInstanceId,
+  );
   const skillById = buildSkillLookup(content);
 
   if (activeAlive) {
@@ -821,6 +899,8 @@ export function findWeaknessBenchAllyWithRisk(
       primaryFoe,
       skillById,
       false,
+      state.relics,
+      content,
     );
     if (activeWeaknessSkills.some((sk) => sk.castable)) {
       return null;
@@ -847,6 +927,8 @@ export function findWeaknessBenchAllyWithRisk(
       primaryFoe,
       skillById,
       switchAdvancesTurn,
+      state.relics,
+      content,
     );
     const readySkill = benchWeaknessSkills.find((sk) => sk.castable);
     if (readySkill === undefined) {
@@ -933,7 +1015,10 @@ export function resolveExploreOnboardingHint(
   }
 
   if (state.phase === 'battle' && state.battle !== null) {
-    const primaryFoe = resolvePrimaryLivingFoe(state.battle);
+    const primaryFoe = resolvePrimaryLivingFoe(
+      state.battle,
+      snapshot.battle?.binding?.targetInstanceId,
+    );
     if (primaryFoe === undefined) {
       return null;
     }
@@ -1030,6 +1115,8 @@ export function resolveExploreOnboardingHint(
         primaryFoe,
         skillById,
         false,
+        state.relics,
+        content,
       );
 
       if (bench !== null) {
@@ -1059,7 +1146,7 @@ export function resolveExploreOnboardingHint(
           mode: 'battle_attack',
           stepTag: '首战指引 · 2/2',
           text,
-          highlightAction: 'skill0',
+          highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
         };
       }
 
@@ -1506,6 +1593,24 @@ export const FAINTED_RESTING_POSE = Object.freeze({
   scaleY: 0.68,
   alpha: 0.22,
 });
+
+/**
+ * Resolves which ally occupies the front pedestal on the battle stage.
+ * Always keeps the engine-designated `isActive` ally on the front pedestal even when fainted
+ * (`hp <= 0`), so a bench creature is never visually promoted before the player executes
+ * `switch_active`.
+ */
+export function resolveBattleFrontAllyIndex(allies: readonly UnitView[]): number {
+  if (allies.length === 0) {
+    return -1;
+  }
+  const activeIdx = allies.findIndex((u) => u.isActive);
+  if (activeIdx >= 0) {
+    return activeIdx;
+  }
+  const firstLivingIdx = allies.findIndex((u) => u.hp > 0);
+  return firstLivingIdx >= 0 ? firstLivingIdx : 0;
+}
 
 /**
  * Aligns battle SFX cue delay (seconds) with staggered `motionDelayMs`, adding a small

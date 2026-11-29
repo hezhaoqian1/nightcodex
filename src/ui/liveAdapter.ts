@@ -2353,10 +2353,47 @@ function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyInte
   };
 }
 
+function computeRelicAndAffixPactBonusBpView(
+  state: RunState,
+  index: ContentIndex,
+): number {
+  const MAX_PACT_BONUS_BP = 5000;
+  let bonusBp = 0;
+  for (const relic of state.relics ?? []) {
+    if (!relic.active) {
+      continue;
+    }
+    const def = index.relicsById.get(relic.id);
+    if (!def) {
+      continue;
+    }
+    const trigs =
+      def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
+    for (const trig of trigs) {
+      if (trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
+        const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
+        bonusBp += Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, val));
+      }
+    }
+  }
+  const activeMember = state.party.members[state.party.activeIndex];
+  if (activeMember && activeMember.hp > 0) {
+    for (const affixId of activeMember.affixes ?? []) {
+      const affixDef = index.affixesById.get(affixId);
+      const val = affixDef?.statMod?.pactBonusBp;
+      if (val !== undefined && Number.isFinite(val)) {
+        bonusBp += Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, Math.floor(val)));
+      }
+    }
+  }
+  return Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
+}
+
 function projectBattle(
   state: RunState,
   partyViews: readonly UnitView[],
   index: ContentIndex,
+  selectedTargetIndex?: number,
 ): BattleView | null {
   const { battle } = state;
   if (state.phase !== 'battle' || !battle) {
@@ -2371,7 +2408,7 @@ function projectBattle(
   const activeFoeIdx =
     livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
 
-  const rawPactTarget =
+  const defaultRawPactTarget =
     (battle.pactTargetUid !== null
       ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid && enemy.hp > 0)
       : undefined) ??
@@ -2379,14 +2416,28 @@ function projectBattle(
     rawEnemies[0] ??
     null;
 
+  const selectedLivingEnemy =
+    selectedTargetIndex !== undefined &&
+    Number.isInteger(selectedTargetIndex) &&
+    selectedTargetIndex >= 0 &&
+    selectedTargetIndex < rawEnemies.length &&
+    (rawEnemies[selectedTargetIndex]?.hp ?? 0) > 0
+      ? rawEnemies[selectedTargetIndex]!
+      : null;
+
+  const rawPactTarget = selectedLivingEnemy ?? defaultRawPactTarget;
+  const rawPactTargetIdx =
+    rawPactTarget !== null ? rawEnemies.findIndex((e) => e.uid === rawPactTarget.uid) : -1;
+
   const pactFactors = battle.pactFactors;
 
   const foes: UnitView[] = rawEnemies.map((enemy, idx) => {
     const isBossUnit = battle.isBoss && idx === 0;
     const speciesDef = index.speciesById.get(enemy.speciesId);
-    const isPactTarget = rawPactTarget !== null && enemy.uid === rawPactTarget.uid;
+    const isDefaultPactTarget =
+      defaultRawPactTarget !== null && enemy.uid === defaultRawPactTarget.uid;
     const effectiveCondition: PactConditionDef | null | undefined =
-      (isPactTarget &&
+      (isDefaultPactTarget &&
       pactFactors?.bondCondition !== undefined &&
       pactFactors.bondCondition !== null
         ? pactFactors.bondCondition
@@ -2411,48 +2462,109 @@ function projectBattle(
   });
 
   const pactTarget =
-    (battle.pactTargetUid !== null
-      ? foes.find((f) => f.instanceId === battle.pactTargetUid && f.hp > 0)
+    (rawPactTarget !== null
+      ? foes.find((f) => f.instanceId === rawPactTarget.uid)
       : undefined) ??
     foes.find((f) => f.hp > 0) ??
     foes[0] ??
     null;
 
+  const usingDefaultPactTarget =
+    rawPactTarget !== null &&
+    defaultRawPactTarget !== null &&
+    rawPactTarget.uid === defaultRawPactTarget.uid;
+
+  let effectivePactFactors = pactFactors;
+  if (!usingDefaultPactTarget && rawPactTarget !== null && pactFactors) {
+    const speciesDef = index.speciesById.get(rawPactTarget.speciesId);
+    const isTargetBoss = battle.isBoss && rawPactTargetIdx === 0;
+    const baseBp =
+      speciesDef?.basePactBp !== undefined && Number.isFinite(speciesDef.basePactBp)
+        ? Math.max(0, Math.floor(speciesDef.basePactBp))
+        : 2500;
+    const weakness = Number.isFinite(rawPactTarget.weakness)
+      ? Math.max(0, Math.floor(rawPactTarget.weakness))
+      : 0;
+    let sameClanCount = 0;
+    for (const member of state.party.members) {
+      if (member.hp > 0 && member.clan === rawPactTarget.clan) {
+        sameClanCount += 1;
+      }
+    }
+    const hostility = Math.max(0, state.floorHostility + (rawPactTarget.hostility ?? 0));
+    const weaknessBp = weakness * 800;
+    const sameClanBp = sameClanCount * 800;
+    const hostilityPenaltyBp = hostility * 50;
+    const pactBonusBp = computeRelicAndAffixPactBonusBpView(state, index);
+    const chanceBp = Math.max(
+      500,
+      Math.min(9500, baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp),
+    );
+    const bondCondition: PactConditionDef | null =
+      speciesDef?.bondCondition !== undefined
+        ? speciesDef.bondCondition
+        : isTargetBoss
+          ? { kind: 'shield_broken' }
+          : null;
+    const altProgress =
+      bondCondition !== null
+        ? computeEnemyBondProgress(rawPactTarget, speciesDef, battle, bondCondition)
+        : null;
+    const conditionMet =
+      bondCondition === null || bondCondition.kind === 'none'
+        ? true
+        : altProgress?.badge.met === true;
+    effectivePactFactors = {
+      weakness,
+      sameClanCount,
+      hostility,
+      chanceBp,
+      breakdown: {
+        baseBp,
+        weaknessBp,
+        sameClanBp,
+        hostilityPenaltyBp,
+      },
+      bondCondition,
+      conditionMet,
+    };
+  }
+
   const pactBondProgress =
     rawPactTarget !== null &&
-    pactFactors?.bondCondition !== undefined &&
-    pactFactors.bondCondition !== null
+    effectivePactFactors?.bondCondition !== undefined &&
+    effectivePactFactors.bondCondition !== null
       ? computeEnemyBondProgress(
           rawPactTarget,
           index.speciesById.get(rawPactTarget.speciesId),
           battle,
-          pactFactors.bondCondition,
+          effectivePactFactors.bondCondition,
         )
       : null;
 
-  const breakdown = pactFactors?.breakdown;
+  const breakdown = effectivePactFactors?.breakdown;
   const attemptsRemaining = Math.max(0, (battle.maxPactAttempts ?? 0) - (battle.pactAttempts ?? 0));
   const binding: BindingTelemetryView | null =
-    pactTarget && pactFactors
+    pactTarget && effectivePactFactors
       ? {
           targetInstanceId: pactTarget.instanceId,
           targetSpeciesId: pactTarget.speciesId,
           targetName: pactTarget.name,
-          chancePct: bpToDisplayPct(pactFactors.chanceBp),
+          chancePct: bpToDisplayPct(effectivePactFactors.chanceBp),
           breakdown: {
             basePct: bpToDisplayPct(breakdown?.baseBp ?? 0),
             weaknessBonusPct: bpToDisplayPct(breakdown?.weaknessBp ?? 0),
-            sameClanCount: pactFactors.sameClanCount,
+            sameClanCount: effectivePactFactors.sameClanCount,
             sameClanBonusPct: bpToDisplayPct(breakdown?.sameClanBp ?? 0),
             hostilityPenaltyPct: bpToDisplayPct(breakdown?.hostilityPenaltyBp ?? 0),
           },
-          bondConditionLabel: formatBondConditionLabel(pactFactors.bondCondition),
+          bondConditionLabel: formatBondConditionLabel(effectivePactFactors.bondCondition),
           bondConditionProgress: pactBondProgress?.progress ?? null,
-          conditionMet: pactFactors.conditionMet,
+          conditionMet: effectivePactFactors.conditionMet,
           attemptsRemaining,
           maxAttempts: battle.maxPactAttempts,
           enrageStacks: battle.enemyEnrageStacks,
-          effectiveHostility: pactFactors.hostility,
+          effectiveHostility: effectivePactFactors.hostility,
         }
       : null;
 
@@ -2462,8 +2574,8 @@ function projectBattle(
 
   // Speed-ordered turn queue mirroring sim execution order:
   // SPD descending -> ally wins speed ties -> ascending slot index.
-  const activeAlly =
-    partyViews.find((u) => u.isActive && u.hp > 0) ?? partyViews.find((u) => u.hp > 0) ?? null;
+  // Never promote a bench ally while activeIndex is fainted (sim rejects use_skill/attempt_pact with no_active_creature).
+  const activeAlly = partyViews.find((u) => u.isActive && u.hp > 0) ?? null;
   const activeAllySlotIdx =
     activeAlly !== null ? Math.max(0, partyViews.indexOf(activeAlly)) : 0;
 
@@ -2707,7 +2819,7 @@ function projectWithIndex(
     party,
     relics: projectRelics(state, index),
     codex,
-    battle: projectBattle(state, party, index),
+    battle: projectBattle(state, party, index, selectedTargetIndex),
     settlement: projectSettlement(state, codex, index),
     audioMuted,
     latestEventLine: formatLatestWhisper(state, index),

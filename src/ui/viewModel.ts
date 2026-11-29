@@ -361,7 +361,7 @@ export interface OnboardingHintView {
   readonly mode: 'explore' | 'battle_attack' | 'battle_pact';
   readonly stepTag: string;
   readonly text: string;
-  readonly highlightAction?: 'skill0' | 'pact' | null;
+  readonly highlightAction?: 'skill0' | 'skill1' | 'skill2' | 'pact' | null;
 }
 
 export interface SaveNoticeView {
