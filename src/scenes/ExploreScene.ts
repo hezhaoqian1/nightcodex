@@ -1038,6 +1038,7 @@ export class ExploreScene extends Phaser.Scene {
         this.battleOutroView = null;
         this.battleOutroHideFoePlate = false;
         this.vfx.clear();
+        this.refreshViewModel();
         this.stageDirty = true;
       }
     }
@@ -1404,7 +1405,10 @@ export class ExploreScene extends Phaser.Scene {
       this.lastDungeonSource = this.currentVm.dungeon;
       this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
     }
-    this.hud?.update(this.currentVm, { isPreview: this.isPreview });
+    this.hud?.update(this.currentVm, {
+      isPreview: this.isPreview,
+      inBattleOutro: this.battleOutroRemainingSec > 0,
+    });
     this.settlementOverlay?.update(
       this.currentVm.settlement,
       this.currentVm.codex,

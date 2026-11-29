@@ -3189,6 +3189,21 @@ function resolveSpeedOrderedBattleTurn(
   };
 }
 
+function transitionBattleToPartyDefeated(state: RunState, nextTick: number): RunState {
+  return {
+    ...state,
+    tick: nextTick,
+    phase: 'gameover',
+    battle: null,
+    stats: {
+      ...state.stats,
+      deathFloor: state.floor,
+      deathCause: 'party_defeated',
+    },
+    lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+  };
+}
+
 export function handleUseSkill(
   state: RunState,
   input: Extract<Input, { readonly type: 'use_skill' }>,
@@ -3197,6 +3212,10 @@ export function handleUseSkill(
 ): RunState {
   if (state.phase !== 'battle' || state.battle === null) {
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
+  }
+
+  if (!state.party.members.some((member) => member.hp > 0)) {
+    return transitionBattleToPartyDefeated(state, nextTick);
   }
 
   const battle = state.battle;
@@ -3295,6 +3314,10 @@ export function handleAttemptPact(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
+  if (!state.party.members.some((member) => member.hp > 0)) {
+    return transitionBattleToPartyDefeated(state, nextTick);
+  }
+
   const activeActor = state.party.members[state.party.activeIndex];
   if (activeActor === undefined || activeActor.hp <= 0) {
     return ignoreAction(state, nextTick, input, 'no_active_creature');
@@ -3378,6 +3401,10 @@ export function handleBattleSwitch(
     };
   }
 
+  if (!state.party.members.some((member) => member.hp > 0)) {
+    return transitionBattleToPartyDefeated(state, nextTick);
+  }
+
   const currentActive = state.party.members[state.party.activeIndex];
   if (currentActive === undefined || currentActive.hp <= 0) {
     const fromIndex = state.party.activeIndex;
@@ -3395,63 +3422,70 @@ export function handleBattleSwitch(
     let damageTaken = state.stats.damageTaken;
     let creaturesLost = state.stats.creaturesLost;
 
-    if (content !== undefined && enemies.some((e) => e.hp > 0)) {
-      const enterState = triggerUnitPassives({
-        state: {
-          partyMembers,
-          activeIndex,
-          enemies,
-          enemyShieldBroken,
-          enemyAdvantageHits,
-          damageDealt,
-          damageTaken,
-          creaturesLost,
-          activeFainted: false,
-          events,
-          onHitTriggeredUids: new Set<string>(),
-          relics: state.relics,
-          battleTurn: state.battle.turn,
-        },
-        ownerSide: 'player',
-        ownerIndex: activeIndex,
-        trigger: 'on_enter',
-        depth: 0,
-        content,
-      });
-      partyMembers = enterState.partyMembers;
-      enemies = syncEnemyRows(enterState.enemies);
-      enemyShieldBroken = enterState.enemyShieldBroken;
-      enemyAdvantageHits = enterState.enemyAdvantageHits;
-      damageDealt = enterState.damageDealt;
-      damageTaken = enterState.damageTaken;
-      creaturesLost = enterState.creaturesLost;
-      if (!partyMembers.some((m) => m.hp > 0)) {
-        events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
-        return {
-          ...state,
-          tick: nextTick,
-          phase: 'gameover',
-          party: { ...state.party, members: partyMembers, activeIndex },
-          battle: null,
-          stats: {
-            ...state.stats,
+    if (content !== undefined) {
+      let guard = 0;
+      const maxChainSteps = Math.max(1, partyMembers.length);
+      while (guard < maxChainSteps && enemies.some((e) => e.hp > 0)) {
+        guard += 1;
+        const enterState = triggerUnitPassives({
+          state: {
+            partyMembers,
+            activeIndex,
+            enemies,
+            enemyShieldBroken,
+            enemyAdvantageHits,
             damageDealt,
             damageTaken,
             creaturesLost,
-            deathFloor: state.floor,
-            deathCause: 'passive_counter',
+            activeFainted: false,
+            events,
+            onHitTriggeredUids: new Set<string>(),
+            relics: state.relics,
+            battleTurn: state.battle.turn,
           },
-          lastEvents: events,
-        };
-      }
-      if ((partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-        const nextAlive = partyMembers.findIndex((m) => m.hp > 0);
-        if (nextAlive >= 0) {
-          const prevIdx = activeIndex;
-          activeIndex = nextAlive;
-          partyMembers = syncPartyRows(partyMembers, activeIndex);
-          events.push({ type: 'active_switched', fromIndex: prevIdx, toIndex: activeIndex });
+          ownerSide: 'player',
+          ownerIndex: activeIndex,
+          trigger: 'on_enter',
+          depth: 0,
+          content,
+        });
+        partyMembers = enterState.partyMembers;
+        enemies = syncEnemyRows(enterState.enemies);
+        enemyShieldBroken = enterState.enemyShieldBroken;
+        enemyAdvantageHits = enterState.enemyAdvantageHits;
+        damageDealt = enterState.damageDealt;
+        damageTaken = enterState.damageTaken;
+        creaturesLost = enterState.creaturesLost;
+        if (!partyMembers.some((m) => m.hp > 0)) {
+          events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
+          return {
+            ...state,
+            tick: nextTick,
+            phase: 'gameover',
+            party: { ...state.party, members: partyMembers, activeIndex },
+            battle: null,
+            stats: {
+              ...state.stats,
+              damageDealt,
+              damageTaken,
+              creaturesLost,
+              deathFloor: state.floor,
+              deathCause: 'passive_counter',
+            },
+            lastEvents: events,
+          };
         }
+        if ((partyMembers[activeIndex]?.hp ?? 0) > 0) {
+          break;
+        }
+        const nextAlive = partyMembers.findIndex((m) => m.hp > 0);
+        if (nextAlive < 0) {
+          break;
+        }
+        const prevIdx = activeIndex;
+        activeIndex = nextAlive;
+        partyMembers = syncPartyRows(partyMembers, activeIndex);
+        events.push({ type: 'active_switched', fromIndex: prevIdx, toIndex: activeIndex });
       }
     }
 
