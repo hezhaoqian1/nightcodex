@@ -193,7 +193,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
     tags: ['control', 'charge_lock', 'seal', 'metal'],
-    description: '【耗 1 充能·先手锁大招】掷出鸟虫篆符片斩出 19 点金行伤害，施加 1 层「封能」（仅阻本回合新充能、回合末衰减，凭高速度抢先出手可直接断绝慢速敌兽本轮蓄势），并落刻 2 层「印记」顺势铺开引印节奏。',
+    description: '【耗 1 充能·先手锁蓄能技】掷出鸟虫篆符片斩出 19 点金行伤害，施加 1 层「封能」（仅阻本回合新充能、回合末衰减，凭高速度抢先出手可直接断绝慢速敌兽本轮蓄势），并落刻 2 层「印记」顺势铺开引印节奏。',
   },
   {
     id: 'seal_aegis',
@@ -985,7 +985,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 6 },
     ],
     tags: ['passive', 'on_turn_end', 'shield', 'ember', 'metal'],
-    description: '【回合末自动触发·须主战在场】炭炉暗风自鼓，只要作为主战存活至回合末便自蓄 1 层「薪火」并修补 6 点护盾——开场 14 盾配「挑灯引薪」稳攒 3 薪火待发（首战自带 1 充能时更可 1 回合备齐 2 充能；待命位不触发）。',
+    description: '【回合末自动触发·须主战在场】炭炉暗风自鼓，只要作为主战存活至回合末便自蓄 1 层「薪火」并修补 6 点护盾——开场 14 盾配「挑灯引薪」稳攒 3 薪火待发（自带充能时更可迅速备齐 2 充能直连「熔铜崩炉」；待命位不触发）。',
   },
   {
     id: 'ember_molten',
