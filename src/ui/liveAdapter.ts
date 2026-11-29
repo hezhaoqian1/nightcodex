@@ -2508,6 +2508,7 @@ function computeUnitSwitchForecast(
   let highRisk = false;
   let badgeLabel: string | null = null;
   let badgeTone: SwitchBadgeTone | null = null;
+  const hasSideCounter = explicitFocusEnemy !== null && otherCounteringElement !== null;
 
   if (isForcedSwitch) {
     highRisk = false;
@@ -2517,6 +2518,9 @@ function computeUnitSwitchForecast(
     } else if (matchup === 'advantage') {
       badgeLabel = '克敌 ▲';
       badgeTone = 'advantage';
+    } else if (hasSideCounter) {
+      badgeLabel = '侧克 ▼';
+      badgeTone = 'disadvantage';
     }
   } else if (matchup === 'disadvantage') {
     highRisk = true;
@@ -2527,9 +2531,13 @@ function computeUnitSwitchForecast(
     badgeLabel = '危·致死';
     badgeTone = 'lethal';
   } else if (matchup === 'advantage') {
-    highRisk = heavyDamageRisk;
+    highRisk = heavyDamageRisk || hasSideCounter;
     badgeLabel = '克敌 ▲';
     badgeTone = 'advantage';
+  } else if (hasSideCounter) {
+    highRisk = true;
+    badgeLabel = '侧克 ▼';
+    badgeTone = 'disadvantage';
   } else if (heavyDamageRisk) {
     highRisk = true;
     badgeLabel = '承压 !';
@@ -2556,7 +2564,7 @@ function computeUnitSwitchForecast(
     const otherCounterLabel =
       otherCounteringElement !== null ? getElementLabelSafe(otherCounteringElement) : null;
     const otherCounterNote =
-      otherCounterLabel !== null ? `（另受场上${otherCounterLabel}行克制）` : '';
+      otherCounterLabel !== null ? `（另受场上${otherCounterLabel}行克制，受击 1.35×）` : '';
     if (matchup === 'advantage') {
       matchupSummary = `对${focusTag}克制 1.35×${otherCounterNote}`;
     } else if (matchup === 'disadvantage') {
@@ -2599,7 +2607,7 @@ function computeUnitSwitchForecast(
     const parts: string[] = [
       `主战已退场：切入「${unitName}」不耗回合（免受本回合敌袭）`,
     ];
-    if (matchup !== 'neutral') {
+    if (matchup !== 'neutral' || hasSideCounter) {
       parts.push(matchupSummary);
     }
     if (skillsSummary.length > 0) {

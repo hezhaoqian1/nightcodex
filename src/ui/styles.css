@@ -597,6 +597,12 @@
   pointer-events: none;
 }
 
+.nc-skill-slot--inspected > .nc-battle-action-btn,
+.nc-skill-slot--inspected > .nc-battle-action-btn:disabled {
+  border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px rgba(242, 197, 124, 0.35);
+}
+
 .nc-skill-popover {
   position: absolute;
   left: calc(100% + 12px);

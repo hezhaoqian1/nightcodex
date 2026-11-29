@@ -47,6 +47,8 @@ export interface HudUpdateOptions {
 export interface HudController {
   update(vm: UiViewModel, options?: HudUpdateOptions): void;
   setBattleHudAlpha?(alpha: number): void;
+  cycleSkillInspect?(): number | null;
+  clearSkillInspect?(): void;
   destroy(): void;
 }
 
@@ -1428,14 +1430,30 @@ export function mountHud(
   skillPopover.appendChild(skillPopDesc);
   skillPopover.appendChild(skillPopImpact);
 
+  const skillSlotRefs = [skillSlot0, skillSlot1, skillSlot2] as const;
   let currentActiveSkills: readonly SkillSlotView[] = [];
   let currentBattleLivingFoeCount = 0;
   let inspectedSkillSlot: number | null = null;
+  let lastHighlightedSkillSlot: number | null = null;
   let lastSkillPopoverKey = '';
   let lastBindingTargetMetaKey = '';
 
+  function syncInspectedSkillHighlight(activeSlot: number | null): void {
+    if (lastHighlightedSkillSlot === activeSlot) {
+      return;
+    }
+    if (lastHighlightedSkillSlot !== null) {
+      skillSlotRefs[lastHighlightedSkillSlot]?.wrap.classList.remove('nc-skill-slot--inspected');
+    }
+    lastHighlightedSkillSlot = activeSlot;
+    if (activeSlot !== null) {
+      skillSlotRefs[activeSlot]?.wrap.classList.add('nc-skill-slot--inspected');
+    }
+  }
+
   function closeSkillPopover(): void {
     inspectedSkillSlot = null;
+    syncInspectedSkillHighlight(null);
     if (!skillPopover.hidden || lastSkillPopoverKey !== '') {
       lastSkillPopoverKey = '';
       skillPopover.hidden = true;
@@ -1455,9 +1473,10 @@ export function mountHud(
       closeSkillPopover();
       return;
     }
+    const inspectableCount = Math.min(currentActiveSkills.length, skillSlotRefs.length);
     const impact = sk.impactPreview;
     const nextPopKey =
-      `${sk.id}|${sk.keyHint}|${sk.name}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|` +
+      `${sk.id}|${sk.keyHint}|${sk.name}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
       `${impact?.targetSummary ?? ''}|${impact?.matchupTag ?? ''}|${impact?.matchupTone ?? ''}|${impact?.effectSummary ?? ''}`;
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
@@ -1476,6 +1495,11 @@ export function mountHud(
         skillPopBadges.appendChild(
           createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', sk.costTag),
         );
+      }
+      if (inspectableCount > 1) {
+        const inspectKeyBadge = createEl('span', 'nc-skill-pop-badge nc-num', '[I] 切招');
+        inspectKeyBadge.title = '按 [I] 切换招式预览，按 [Esc] 关闭';
+        skillPopBadges.appendChild(inspectKeyBadge);
       }
       if (sk.castable === false && sk.blockedReason && sk.blockedReason.trim().length > 0) {
         const statusText = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
@@ -1535,6 +1559,7 @@ export function mountHud(
     }
     skillPopover.hidden = false;
     root.classList.add('nc-hud--skill-open');
+    syncInspectedSkillHighlight(inspectedSkillSlot);
   }
 
   bindingBar.appendChild(skillPopover);
@@ -2024,7 +2049,7 @@ export function mountHud(
           sk?.rowTarget === 'back'
             ? '自动越排锁定后排敌兽（按 [Tab] 或点击敌兽可手动指定目标）'
             : '';
-        const tipText = [blockedMsg, impactTip, backTip, skillDesc]
+        const tipText = [blockedMsg, impactTip, backTip, skillDesc, '按 [I] 切换招式预览']
           .filter((s) => s.length > 0)
           .join(' · ');
         btn.title = tipText;
@@ -2209,11 +2234,13 @@ export function mountHud(
 
   const onPactClick = (): void => {
     pactBtn.blur();
+    closeSkillPopover();
     handlers?.onAttemptPact?.();
   };
 
   const onFleeClick = (): void => {
     fleeBtn.blur();
+    closeSkillPopover();
     handlers?.onFlee?.();
   };
 
@@ -2240,7 +2267,7 @@ export function mountHud(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.repeat) {
+    if (event.defaultPrevented || event.repeat || event.isComposing === true || event.key === 'Process') {
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -2465,6 +2492,40 @@ export function mountHud(
       return;
     }
     applyBattleHudAlpha(alpha);
+  }
+
+  function clearSkillInspect(): void {
+    if (destroyed) {
+      return;
+    }
+    closeSkillPopover();
+  }
+
+  function cycleSkillInspect(): number | null {
+    if (
+      destroyed ||
+      bindingBar.hidden ||
+      battleActions.hidden ||
+      bindingBar.style.pointerEvents === 'none'
+    ) {
+      closeSkillPopover();
+      return null;
+    }
+    const inspectableCount = Math.min(currentActiveSkills.length, skillSlotRefs.length);
+    if (inspectableCount <= 0) {
+      closeSkillPopover();
+      return null;
+    }
+    if (inspectedSkillSlot === null || skillPopover.hidden || inspectedSkillSlot < 0) {
+      inspectedSkillSlot = 0;
+    } else if (inspectedSkillSlot + 1 < inspectableCount) {
+      inspectedSkillSlot += 1;
+    } else {
+      closeSkillPopover();
+      return null;
+    }
+    syncSkillPopover();
+    return inspectedSkillSlot;
   }
 
   function update(vm: UiViewModel, options?: HudUpdateOptions): void {
@@ -2726,8 +2787,9 @@ export function mountHud(
       releaseCanvas(slot.weaknessCanvas);
       releaseCanvas(slot.chargeCanvas);
     }
+    closeSkillPopover();
     root.remove();
   }
 
-  return { update, setBattleHudAlpha, destroy };
+  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, destroy };
 }
