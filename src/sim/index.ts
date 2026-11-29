@@ -1860,6 +1860,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'explore' && state.phase !== 'battle') {
         return withIgnored(state, nextTick, input, 'invalid_phase_for_switch');
       }
+      if (state.phase === 'explore' && hasPendingShrineOffer(state)) {
+        return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+      }
       if (
         state.phase === 'battle' &&
         state.battle !== null &&
