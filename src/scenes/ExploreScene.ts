@@ -207,6 +207,13 @@ const FONT_SANS = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif'
 const FONT_MONO =
   '"JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace';
 const FONT_MONO_12 = `600 12px ${FONT_MONO}`;
+const FONT_MONO_12_BOLD = `700 12px ${FONT_MONO}`;
+const FONT_MONO_13 = `600 13px ${FONT_MONO}`;
+const FONT_MONO_13_MED = `500 13px ${FONT_MONO}`;
+const FONT_SANS_12_MED = `500 12px ${FONT_SANS}`;
+const FONT_SANS_12_BOLD = `700 12px ${FONT_SANS}`;
+const FONT_SERIF_14_BOLD = `700 14px ${FONT_SERIF}`;
+const FONT_SERIF_22_BOLD = `700 22px ${FONT_SERIF}`;
 const ALLY_KEY_LABELS = ['[1]', '[2]', '[3]'] as const;
 const ALLY_FAINT_KEY_LABELS = ['[1] ✕', '[2] ✕', '[3] ✕'] as const;
 const ALLY_KEY_BADGE_FILL = 'rgba(14, 20, 34, 0.92)';
@@ -470,7 +477,8 @@ interface PrimaryFoeStatusChip {
 }
 
 const MAX_BACK_FOE_MINI_LAYOUT_CACHE = 8;
-const MAX_MONO12_WIDTH_CACHE = 64;
+const MAX_MONO12_WIDTH_CACHE = 256;
+const MAX_STAGE_TEXT_WIDTH_CACHE = 256;
 const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
 const AFFIX_IDS_CACHE = new WeakMap<readonly AffixView[], readonly string[]>();
 const EMPTY_PRIMARY_FOE_STATUS_CHIPS: readonly PrimaryFoeStatusChip[] = Object.freeze([]);
@@ -776,6 +784,9 @@ export class ExploreScene extends Phaser.Scene {
   private readonly backFoeMiniLayoutCache = new Map<string, BackFoeMiniLayout>();
   private mono12WidthCtx: CanvasRenderingContext2D | null = null;
   private readonly mono12WidthCache = new Map<string, number>();
+  private stageTextWidthCtx: CanvasRenderingContext2D | null = null;
+  private readonly stageTextWidthCache = new Map<string, Map<string, number>>();
+  private stageTextWidthCount = 0;
   private pendingBattleStartFeedback: {
     readonly state: RunState;
     readonly vm: UiViewModel;
@@ -4402,9 +4413,8 @@ export class ExploreScene extends Phaser.Scene {
     const accent = PALETTE.jadeBright;
 
     ctx.save();
-    ctx.font = `600 13px ${FONT_MONO}`;
-    const textW = ctx.measureText(label).width;
-    const pillW = Math.ceil(textW) + 30;
+    ctx.font = FONT_MONO_13;
+    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
     const pillH = 30;
     const pillX = Math.round((width - pillW) * 0.5);
     const pillY = 486 - Math.round(pillH * 0.5);
@@ -4621,9 +4631,8 @@ export class ExploreScene extends Phaser.Scene {
     viewportWidth: number,
   ): void {
     ctx.save();
-    ctx.font = `600 12px ${FONT_MONO}`;
-    const textW = ctx.measureText(label).width;
-    const pillW = Math.ceil(textW) + 16;
+    ctx.font = FONT_MONO_12;
+    const pillW = this.measureMono12CeilWidth(ctx, label) + 16;
     const pillH = 20;
     const pillX = clamp(
       Math.round(cx - pillW * 0.5),
@@ -4666,8 +4675,8 @@ export class ExploreScene extends Phaser.Scene {
     hasRelicToast = false,
   ): void {
     ctx.save();
-    ctx.font = `600 12px ${FONT_MONO}`;
-    const textW = Math.ceil(ctx.measureText(scout.label).width);
+    ctx.font = FONT_MONO_12;
+    const textW = this.measureMono12CeilWidth(ctx, scout.label);
     const emblemPadLeft = 26;
     const padRight = 10;
     const pillW = Math.min(
@@ -4748,9 +4757,8 @@ export class ExploreScene extends Phaser.Scene {
     const accent = unlocked ? PALETTE.jadeBright : PALETTE.dangerCoral;
 
     ctx.save();
-    ctx.font = `600 13px ${FONT_MONO}`;
-    const textW = ctx.measureText(label).width;
-    const pillW = Math.ceil(textW) + 30;
+    ctx.font = FONT_MONO_13;
+    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
     const pillH = 30;
     const pillX = Math.round((width - pillW) * 0.5);
     const pillY = 486 - Math.round(pillH * 0.5);
@@ -5110,8 +5118,8 @@ export class ExploreScene extends Phaser.Scene {
     const label = resolveFrontTargetReticleLabel(hasAutoBackSnipe);
 
     ctx.save();
-    ctx.font = `700 12px ${FONT_MONO}`;
-    const pillW = Math.ceil(ctx.measureText(label).width) + 14;
+    ctx.font = FONT_MONO_12_BOLD;
+    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, label) + 14;
     const pillH = 20;
     const pillX = clamp(
       Math.round(pos.x - pillW * 0.5),
@@ -5187,8 +5195,8 @@ export class ExploreScene extends Phaser.Scene {
     const label = '[J] 越排目标';
 
     ctx.save();
-    ctx.font = `700 12px ${FONT_MONO}`;
-    const pillW = Math.ceil(ctx.measureText(label).width) + 14;
+    ctx.font = FONT_MONO_12_BOLD;
+    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, label) + 14;
     const pillH = 20;
     const pillX = clamp(
       Math.round(pos.x - pillW * 0.5),
@@ -5646,12 +5654,12 @@ export class ExploreScene extends Phaser.Scene {
     const availableW = maxRowW - (overflowCount > 0 ? overflowW + gap : 0);
 
     ctx.save();
-    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.font = FONT_MONO_12;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const rawW0 = Math.ceil(ctx.measureText(text0).width) + 16;
-    const rawW1 = shownCount === 2 ? Math.ceil(ctx.measureText(text1).width) + 16 : 0;
+    const rawW0 = this.measureMono12CeilWidth(ctx, text0) + 16;
+    const rawW1 = shownCount === 2 ? this.measureMono12CeilWidth(ctx, text1) + 16 : 0;
     const maxSingleW = shownCount === 2 ? Math.floor((availableW - gap) * 0.56) : availableW;
     let w0 = Math.min(maxSingleW, Math.max(76, rawW0));
     let w1 = shownCount === 2 ? Math.min(availableW - gap - w0, Math.max(70, rawW1)) : 0;
@@ -5732,6 +5740,41 @@ export class ExploreScene extends Phaser.Scene {
     return width;
   }
 
+  private measureFontCeilWidth(
+    ctx: CanvasRenderingContext2D,
+    font: string,
+    text: string,
+  ): number {
+    if (this.stageTextWidthCtx !== ctx) {
+      this.stageTextWidthCache.clear();
+      this.stageTextWidthCount = 0;
+      this.stageTextWidthCtx = ctx;
+    }
+    let byText = this.stageTextWidthCache.get(font);
+    if (byText !== undefined) {
+      const cached = byText.get(text);
+      if (cached !== undefined) {
+        return cached;
+      }
+    }
+    if (ctx.font !== font) {
+      ctx.font = font;
+    }
+    const width = Math.ceil(ctx.measureText(text).width);
+    if (this.stageTextWidthCount >= MAX_STAGE_TEXT_WIDTH_CACHE) {
+      this.stageTextWidthCache.clear();
+      this.stageTextWidthCount = 0;
+      byText = undefined;
+    }
+    if (byText === undefined) {
+      byText = new Map<string, number>();
+      this.stageTextWidthCache.set(font, byText);
+    }
+    byText.set(text, width);
+    this.stageTextWidthCount += 1;
+    return width;
+  }
+
   private drawBackFoeMiniPlate(
     ctx: CanvasRenderingContext2D,
     foe: UnitView,
@@ -5745,7 +5788,7 @@ export class ExploreScene extends Phaser.Scene {
     const pillY = Math.round(pos.y + BATTLE_BACK_SPRITE_SIZE * 0.5 + 8);
 
     ctx.save();
-    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.font = FONT_MONO_12;
 
     if (safeHp <= 0) {
       const deadLabel = `${foe.name} · 已退场`;
@@ -5813,7 +5856,7 @@ export class ExploreScene extends Phaser.Scene {
       let rawTotalW = 0;
       for (let i = 0; i < rawTokens.length; i += 1) {
         const tok = rawTokens[i];
-        const w = tok ? Math.ceil(ctx.measureText(tok.text).width) : 0;
+        const w = tok ? this.measureMono12CeilWidth(ctx, tok.text) : 0;
         rawWidths.push(w);
         rawTotalW += w;
       }
@@ -5840,7 +5883,7 @@ export class ExploreScene extends Phaser.Scene {
         const fittedWidths: number[] = [];
         for (let i = 0; i < displayTokens.length; i += 1) {
           const tok = displayTokens[i];
-          const w = tok ? Math.ceil(ctx.measureText(tok.text).width) : 0;
+          const w = tok ? this.measureMono12CeilWidth(ctx, tok.text) : 0;
           fittedWidths.push(w);
           tokensTotalW += w;
         }
@@ -6007,9 +6050,9 @@ export class ExploreScene extends Phaser.Scene {
               : '我先手';
 
     ctx.save();
-    ctx.font = `700 12px ${FONT_MONO}`;
-    const turnLabelW = Math.ceil(ctx.measureText(turnLabel).width);
-    const tagLabelW = Math.ceil(ctx.measureText(tagLabel).width);
+    ctx.font = FONT_MONO_12_BOLD;
+    const turnLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, turnLabel);
+    const tagLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, tagLabel);
     const leftPad = Math.max(82, turnLabelW + 24);
     const rightPad = Math.max(74, tagLabelW + 28);
     const railW = Math.min(540, Math.max(264, leftPad + slotsWidth + rightPad));
@@ -6025,7 +6068,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
 
     // Left: Turn counter
-    ctx.font = `700 12px ${FONT_MONO}`;
+    ctx.font = FONT_MONO_12_BOLD;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     drawHaloText(ctx, turnLabel, railX + 12, anchor.y + 0.5, PALETTE.amberBright, 2.2);
@@ -6114,7 +6157,7 @@ export class ExploreScene extends Phaser.Scene {
 
       if (showSpd && slot.spd !== undefined) {
         const isSealSlowed = slot.sealSlow !== undefined && slot.sealSlow > 0;
-        ctx.font = `600 12px ${FONT_MONO}`;
+        ctx.font = FONT_MONO_12;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         drawHaloText(
@@ -6136,7 +6179,7 @@ export class ExploreScene extends Phaser.Scene {
 
       if (i < turnOrder.length - 1) {
         ctx.fillStyle = PALETTE.textMuted;
-        ctx.font = `600 12px ${FONT_MONO}`;
+        ctx.font = FONT_MONO_12;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const arrowX = showSpd ? sx + slotStride - 18 : sx + slotStride * 0.5;
@@ -6145,7 +6188,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Right: Crisp state tag reflecting live SPD initiative / enrage / boss status
-    ctx.font = `700 12px ${FONT_SANS}`;
+    ctx.font = FONT_SANS_12_BOLD;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     const tagColor =
@@ -6225,7 +6268,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.fillStyle = PALETTE.dangerCoral;
       ctx.fill();
 
-      ctx.font = `700 12px ${FONT_SANS}`;
+      ctx.font = FONT_SANS_12_BOLD;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = PALETTE.textOnAmber;
@@ -6234,7 +6277,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const displayName = isSelectedTarget ? `◎ ${foe.name}` : foe.name;
-    ctx.font = `700 14px ${FONT_SERIF}`;
+    ctx.font = FONT_SERIF_14_BOLD;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     drawHaloText(
@@ -6254,7 +6297,7 @@ export class ExploreScene extends Phaser.Scene {
     const barY = plateY + 42;
     const barH = 9;
 
-    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.font = FONT_MONO_12;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const hpLabel = `气血 ${safeHp}/${safeMaxHp}`;
@@ -6415,7 +6458,7 @@ export class ExploreScene extends Phaser.Scene {
 
     // Row 3: Compact status badges (虚弱 W/5 in weaknessViolet, 敌意 H in foeOchre, 12px)
     const row3Y = plateY + 62;
-    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.font = FONT_MONO_12;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
@@ -6454,7 +6497,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineWidth = 1;
       ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
 
-      ctx.font = `600 12px ${FONT_MONO}`;
+      ctx.font = FONT_MONO_12;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       drawHaloText(
@@ -6474,7 +6517,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineWidth = 1;
       ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
 
-      ctx.font = `600 12px ${FONT_MONO}`;
+      ctx.font = FONT_MONO_12;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       drawHaloText(
@@ -6602,7 +6645,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textBaseline = 'middle';
 
     // Title (22px serif bold)
-    ctx.font = `700 22px ${FONT_SERIF}`;
+    ctx.font = FONT_SERIF_22_BOLD;
     drawHaloText(ctx, title, centerX, tabletY + 52, accentColor, 4, tabletW - 40);
 
     // Ornamental divider line
@@ -6614,7 +6657,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
 
     // Stats line (13px mono)
-    ctx.font = `500 13px ${FONT_MONO}`;
+    ctx.font = FONT_MONO_13_MED;
     drawHaloText(
       ctx,
       statsLine,
@@ -6626,7 +6669,7 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     // Codex persistence line (12px sans)
-    ctx.font = `500 12px ${FONT_SANS}`;
+    ctx.font = FONT_SANS_12_MED;
     drawHaloText(
       ctx,
       codexLine,
@@ -6638,8 +6681,8 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     // Prompt pill (13px)
-    ctx.font = `600 13px ${FONT_MONO}`;
-    const promptW = Math.ceil(ctx.measureText(promptLine).width) + 28;
+    ctx.font = FONT_MONO_13;
+    const promptW = this.measureFontCeilWidth(ctx, FONT_MONO_13, promptLine) + 28;
     const promptH = 28;
     const promptX = Math.round(centerX - promptW * 0.5);
     const promptY = tabletY + 170;
@@ -6754,6 +6797,9 @@ export class ExploreScene extends Phaser.Scene {
     this.backFoeMiniLayoutCtx = null;
     this.mono12WidthCache.clear();
     this.mono12WidthCtx = null;
+    this.stageTextWidthCache.clear();
+    this.stageTextWidthCount = 0;
+    this.stageTextWidthCtx = null;
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
     this.pendingBattleStartFeedback = null;
