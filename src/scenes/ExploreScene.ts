@@ -2452,6 +2452,7 @@ export class ExploreScene extends Phaser.Scene {
       this.codexModal.close();
       return;
     }
+    this.hud?.clearSkillInspect?.();
     this.pactReplaceModal?.close();
     this.clearHeldMovement();
     this.codexModal.open(this.currentVm.codex);
@@ -2542,6 +2543,7 @@ export class ExploreScene extends Phaser.Scene {
       bindingView?.chancePct ??
       Math.max(0, Math.min(100, Math.round(battle.pactFactors.chanceBp / 100)));
 
+    this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.pactReplaceModal.open({
       targetIndex: livingTargetIdx,
@@ -2633,7 +2635,14 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private onKeyDown(event: KeyboardEvent): void {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
+    if (
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (isEditableTarget(event.target)) {
@@ -2831,6 +2840,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (event.code === 'Escape' && !event.repeat) {
+      this.hud?.clearSkillInspect?.();
       this.vfx.skipBossIntro();
       this.stageDirty = true;
       return;
@@ -2865,6 +2875,24 @@ export class ExploreScene extends Phaser.Scene {
       this.heldMoveDirs.push({ code: event.code, dir: moveDir });
       this.heldMoveCooldownSec = HOLD_MOVE_INTERVAL_SEC;
       this.dispatch({ type: 'move', dir: moveDir }, false, 0);
+      return;
+    }
+
+    if (
+      event.code === 'KeyI' &&
+      !event.repeat &&
+      !settlementOpen &&
+      this.battleOutroRemainingSec <= 0 &&
+      this.runState?.phase === 'battle' &&
+      this.runState.battle !== null &&
+      !this.isAnyModalOrPendingChoiceOpen()
+    ) {
+      event.preventDefault();
+      const hasSkills = (this.currentVm.battle?.activeSkills?.length ?? 0) > 0;
+      this.hud?.cycleSkillInspect?.();
+      if (hasSkills) {
+        this.audio.playCue('ui-click', { variant: 'focus' });
+      }
       return;
     }
 
@@ -3043,6 +3071,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview || this.runState === null) {
       return;
     }
+    this.hud?.clearSkillInspect?.();
 
     const prevState = this.runState;
     const prevBattleView = this.currentVm.battle;
