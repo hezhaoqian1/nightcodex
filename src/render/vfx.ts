@@ -95,7 +95,16 @@ const HEAL_RIPPLE_MS = 360;
 const SWAP_RETREAT_MS = 150;
 const SWAP_ENTER_MS = 190;
 const SWAP_SEAL_MS = 340;
+const DEFEAT_COLLAPSE_MS = 380;
+const DEFEAT_HOLD_MS = 600;
 const BOSS_VIGNETTE_IN_MS = 350;
+
+export const DEFEAT_TERMINAL_POSE = Object.freeze({
+  offsetY: 27,
+  scaleX: 0.86,
+  scaleY: 0.68,
+  alpha: 0.22,
+});
 const BOSS_HOLD_END_MS = 950;
 const CALLOUT_COALESCE_WINDOW_MS = 140;
 const STACK_DELTA_CALLOUT_RE = /^(印|鸣|蚀|弱|烬)(\s*)\+(\d+)$/;
@@ -217,6 +226,7 @@ interface UnitMotion {
   ageMs: number;
   durationMs: number;
   delayMs: number;
+  holdMs?: number;
   dirX: number;
   dirY: number;
   distance: number;
@@ -701,12 +711,14 @@ export class BattleVfxDirector {
       if (m === undefined || m.unitId !== unitId) {
         continue;
       }
-      if (m.kind === 'defeat_fade' && m.ageMs < m.delayMs + m.durationMs) {
+      const holdMs = m.holdMs ?? 0;
+      const activeTotalMs = m.durationMs + holdMs;
+      if (m.kind === 'defeat_fade' && m.ageMs < m.delayMs + activeTotalMs) {
         isFainting = true;
         touched = true;
       }
       const activeAge = m.ageMs - m.delayMs;
-      if (activeAge < 0 || activeAge >= m.durationMs) {
+      if (activeAge < 0 || activeAge >= activeTotalMs) {
         continue;
       }
       touched = true;
@@ -859,8 +871,9 @@ export class BattleVfxDirector {
       unitId,
       kind: 'defeat_fade',
       ageMs: 0,
-      durationMs: 380,
+      durationMs: DEFEAT_COLLAPSE_MS,
       delayMs: safeDelay,
+      holdMs: DEFEAT_HOLD_MS,
       dirX: 0,
       dirY: 1,
       distance: 24,
@@ -869,12 +882,13 @@ export class BattleVfxDirector {
       freezeDuringHitstop: false,
     });
     if (isFinitePoint(pos)) {
+      const startAge = safeDelay > 0 ? -safeDelay : 0;
       for (let i = 0; i < 10; i++) {
         const slot = this.acquireParticleSlot();
         if (!slot) break;
         const spreadX = ((i / 9) - 0.5) * 64 + (rng() - 0.5) * 10;
         slot.kind = i % 2 === 0 ? 'shard' : 'ink_drop';
-        slot.ageMs = 0;
+        slot.ageMs = startAge;
         slot.durationMs = 440;
         slot.x = pos.x + spreadX;
         slot.y = pos.y + 8 + (rng() - 0.5) * 26;
@@ -891,6 +905,66 @@ export class BattleVfxDirector {
         slot.freezeDuringHitstop = false;
       }
     }
+  }
+
+  /**
+   * Triggers a subtle enter/retreat glide on a single unit (e.g., when a living
+   * back-row foe promotes into the front pedestal after the front foe faints).
+   */
+  public triggerUnitSwap(
+    unitId: string,
+    direction: 'in' | 'out',
+    options?: {
+      readonly fromPos?: Point2D;
+      readonly toPos?: Point2D;
+      readonly delayMs?: number;
+    },
+  ): void {
+    if (!unitId) {
+      return;
+    }
+    const safeDelay =
+      options?.delayMs !== undefined && Number.isFinite(options.delayMs)
+        ? clamp(options.delayMs, 0, 800)
+        : 0;
+    const fromPos = isFinitePoint(options?.fromPos) ? options.fromPos : undefined;
+    const toPos = isFinitePoint(options?.toPos) ? options.toPos : undefined;
+
+    let dirX: number;
+    let dirY: number;
+    let swapDist = 48;
+    if (fromPos !== undefined && toPos !== undefined) {
+      const dx = direction === 'in' ? fromPos.x - toPos.x : toPos.x - fromPos.x;
+      const dy = direction === 'in' ? fromPos.y - toPos.y : toPos.y - fromPos.y;
+      const rawDist = Math.hypot(dx, dy);
+      if (rawDist > 4) {
+        dirX = dx / rawDist;
+        dirY = dy / rawDist;
+        swapDist = clamp(rawDist * 0.45, 36, 72);
+      } else {
+        const fallback = normalizeDirection(0, 0, direction === 'in' ? 1 : -1, -0.25);
+        dirX = fallback.x;
+        dirY = fallback.y;
+      }
+    } else {
+      const fallback = normalizeDirection(0, 0, direction === 'in' ? 1 : -1, -0.25);
+      dirX = fallback.x;
+      dirY = fallback.y;
+    }
+
+    this.pushUnitMotion({
+      unitId,
+      kind: direction === 'in' ? 'swap_enter' : 'swap_retreat',
+      ageMs: 0,
+      durationMs: direction === 'in' ? SWAP_ENTER_MS : SWAP_RETREAT_MS,
+      delayMs: safeDelay,
+      dirX,
+      dirY,
+      distance: swapDist,
+      arcHeight: direction === 'in' ? 16 : 20,
+      seedPhase: 0,
+      freezeDuringHitstop: false,
+    });
   }
 
   /**
@@ -2798,7 +2872,7 @@ export class BattleVfxDirector {
     // 2. Pool saturated: recycle the oldest (highest normalized progress) active slot,
     //    scanning from `particleCursor` so equal-age slots recycle in FIFO order.
     let oldestIdx = this.particleCursor % this.particleCapacity;
-    let maxProgress = -1;
+    let maxProgress = Number.NEGATIVE_INFINITY;
     for (let step = 0; step < this.particleCapacity; step++) {
       const idx = (this.particleCursor + step) % this.particleCapacity;
       const slot = this.particles[idx];
@@ -2846,7 +2920,9 @@ export class BattleVfxDirector {
     }
     compactInPlace(
       this.unitMotions,
-      (motion) => motion.ageMs + TIME_EPSILON_MS < motion.delayMs + motion.durationMs,
+      (motion) =>
+        motion.ageMs + TIME_EPSILON_MS <
+        motion.delayMs + motion.durationMs + (motion.holdMs ?? 0),
     );
   }
 
@@ -2879,12 +2955,17 @@ export class BattleVfxDirector {
         continue;
       }
 
+      const prevAgeMs = p.ageMs;
       p.ageMs += stepMs;
+      if (p.ageMs < 0) {
+        continue;
+      }
       if (p.ageMs + TIME_EPSILON_MS >= p.durationMs) {
         p.active = false;
         this.activeParticleCount--;
         continue;
       }
+      const activeStepMs = prevAgeMs < 0 ? p.ageMs : stepMs;
 
       if (p.kind === 'codex_shard' || p.kind === 'converge_spark') {
         const rawT = clamp(p.ageMs / p.durationMs, 0, 1);
@@ -2898,7 +2979,7 @@ export class BattleVfxDirector {
           p.angle = Math.atan2(tanY, tanX);
         }
       } else {
-        const dtSec = stepMs / 1000;
+        const dtSec = activeStepMs / 1000;
         const damping = p.drag > 0 ? Math.exp(-p.drag * dtSec) : 1;
         p.vx = p.vx * damping;
         p.vy = (p.vy + p.ay * dtSec) * damping;
@@ -2924,7 +3005,7 @@ export class BattleVfxDirector {
 
     for (let i = 0; i < this.particleCapacity; i++) {
       const p = this.particles[i];
-      if (p === undefined || !p.active) {
+      if (p === undefined || !p.active || p.ageMs < 0) {
         continue;
       }
 

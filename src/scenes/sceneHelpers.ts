@@ -377,3 +377,24 @@ export function resolveSkillDispatchTargetIndex(input: {
   }
   return input.selectedTargetIndex;
 }
+
+const BATTLE_OUTRO_BLOCKED_KEY_CODES: ReadonlySet<string> = new Set([
+  'Space',
+  'Enter',
+  'KeyJ',
+  'KeyK',
+  'KeyL',
+  'KeyP',
+  'KeyF',
+  'Tab',
+  'KeyQ',
+]);
+
+/**
+ * Identifies battle-overlapping keys that must be swallowed while the post-battle
+ * victory/pact outro is active so rapid taps on a killing blow never cancel the outro
+ * or leak explore `wait`/`interact`/`flee` commands into `step()`.
+ */
+export function isBattleOutroBlockedKey(code: string): boolean {
+  return BATTLE_OUTRO_BLOCKED_KEY_CODES.has(code);
+}
