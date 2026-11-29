@@ -586,7 +586,7 @@ function pickWeightedSpeciesId(
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
-    const weight = Math.max(1, Math.min(20, Math.floor(entry.weight)));
+    const weight = Math.max(1, Math.min(50, Math.floor(entry.weight)));
     for (let w = 0; w < weight; w += 1) {
       weighted.push(speciesId);
     }
@@ -615,7 +615,8 @@ function buildDungeonConfig(
     };
   }
 
-  const speciesPool: string[] = [];
+  const commonSpeciesPool: string[] = [];
+  const eliteSpeciesPool: string[] = [];
   const bossEntries: FloorEncounterEntry[] = [];
   const eliteEntries: FloorEncounterEntry[] = [];
   const commonEntries: FloorEncounterEntry[] = [];
@@ -628,20 +629,23 @@ function buildDungeonConfig(
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
+    const weight = Math.max(1, Math.min(50, Math.floor(entry.weight)));
     if (entry.tier === 'boss') {
       bossEntries.push(entry);
-    } else {
-      if (entry.tier === 'elite') {
-        eliteEntries.push(entry);
-      } else {
-        commonEntries.push(entry);
-      }
-      const weight = Math.max(1, Math.min(20, Math.floor(entry.weight)));
+    } else if (entry.tier === 'elite') {
+      eliteEntries.push(entry);
       for (let w = 0; w < weight; w += 1) {
-        speciesPool.push(speciesId);
+        eliteSpeciesPool.push(speciesId);
+      }
+    } else {
+      commonEntries.push(entry);
+      for (let w = 0; w < weight; w += 1) {
+        commonSpeciesPool.push(speciesId);
       }
     }
   }
+
+  const speciesPool = commonSpeciesPool.length > 0 ? commonSpeciesPool : eliteSpeciesPool;
 
   let bossSpeciesId: string | undefined;
   if (isBossFloor) {
@@ -665,31 +669,12 @@ function buildDungeonConfig(
     }
   }
 
-  if (speciesPool.length > 0 && bossSpeciesId !== undefined) {
-    return {
-      floorIndex,
-      isBossFloor,
-      speciesPool,
-      bossSpeciesId,
-    };
-  }
-  if (speciesPool.length > 0) {
-    return {
-      floorIndex,
-      isBossFloor,
-      speciesPool,
-    };
-  }
-  if (bossSpeciesId !== undefined) {
-    return {
-      floorIndex,
-      isBossFloor,
-      bossSpeciesId,
-    };
-  }
   return {
     floorIndex,
     isBossFloor,
+    ...(speciesPool.length > 0 ? { speciesPool } : {}),
+    ...(eliteSpeciesPool.length > 0 ? { eliteSpeciesPool } : {}),
+    ...(bossSpeciesId !== undefined ? { bossSpeciesId } : {}),
   };
 }
 
@@ -795,17 +780,26 @@ function resolveEncounterEnemySlots(
   if (content === undefined || content.encounters.length === 0) {
     return undefined;
   }
-  const active = content.encounters.filter(
-    (entry) => entry.floorMin <= floor && floor <= entry.floorMax,
-  );
-  const exact = active.find(
+  const activeWithSlots = content.encounters.filter(
     (entry) =>
-      entry.tier === encounter.tier &&
+      entry.floorMin <= floor &&
+      floor <= entry.floorMax &&
       entry.speciesId.trim() === encounter.speciesId &&
       entry.enemySlots !== undefined &&
       entry.enemySlots.length > 0,
   );
-  return exact?.enemySlots;
+  const exact = activeWithSlots.find((entry) => entry.tier === encounter.tier);
+  if (exact !== undefined) {
+    return exact.enemySlots;
+  }
+  // Promoted Floor-5 Guardian Bosses draw from eliteEntries when no boss entry exists on that floor
+  if (encounter.tier === 'boss') {
+    const eliteFallback = activeWithSlots.find((entry) => entry.tier === 'elite');
+    if (eliteFallback !== undefined) {
+      return eliteFallback.enemySlots;
+    }
+  }
+  return undefined;
 }
 
 function enterBattle(

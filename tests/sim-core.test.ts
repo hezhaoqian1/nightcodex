@@ -884,7 +884,7 @@ describe('sim/index (createRun, step, stateHash)', () => {
           relics: [],
           encounters: [
             { floorMin: 1, floorMax: 1, speciesId: 'frac_weight', weight: 1, tier: 'common' },
-            { floorMin: 1, floorMax: 1, speciesId: 'huge_weight', weight: 20, tier: 'common' },
+            { floorMin: 1, floorMax: 1, speciesId: 'huge_weight', weight: 50, tier: 'common' },
           ],
         },
       });
