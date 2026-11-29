@@ -776,6 +776,24 @@ export class ExploreScene extends Phaser.Scene {
         this.runState = bootPlan.resumedState;
         this.activeBattleEncounterId = bootPlan.resumedState.battle?.encounterId ?? null;
         this.hasSavedProgress = true;
+        const resumedHealed =
+          runRes.status === 'ok' &&
+          bootPlan.resumedState.codex.totalSpeciesCount !==
+            runRes.data.state.codex.totalSpeciesCount;
+        if (resumedHealed && this.persistRun) {
+          saveRunState(this.runState);
+        }
+        if (
+          this.persistMeta &&
+          !metaDegraded &&
+          this.metaProgress !== null &&
+          this.metaProgress.codex.totalSpeciesCount !== this.runState.codex.totalSpeciesCount
+        ) {
+          this.metaProgress = mergeMetaFromRun(this.metaProgress, this.runState, {
+            authoritativeTotalSpecies: CONTENT_PACK.species.length,
+          });
+          saveMetaProgress(this.metaProgress);
+        }
       } else {
         this.runState = createRun(bootPlan.seed, {
           starterParty: DEFAULT_STARTER_PARTY,
@@ -801,7 +819,9 @@ export class ExploreScene extends Phaser.Scene {
           (this.metaProgress === null ||
             this.metaProgress.codex.totalSpeciesCount !== this.runState.codex.totalSpeciesCount)
         ) {
-          this.metaProgress = mergeMetaFromRun(this.metaProgress, this.runState);
+          this.metaProgress = mergeMetaFromRun(this.metaProgress, this.runState, {
+            authoritativeTotalSpecies: CONTENT_PACK.species.length,
+          });
           const metaWrite = saveMetaProgress(this.metaProgress);
           if (metaWrite.ok) {
             this.hasSavedProgress = true;
@@ -1344,7 +1364,9 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     if (this.persistMeta) {
-      this.metaProgress = mergeMetaFromRun(this.metaProgress, state);
+      this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      });
       if (saveMetaProgress(this.metaProgress).ok) {
         this.hasSavedProgress = true;
       } else {
@@ -1386,7 +1408,9 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.persistMeta) {
       metaAttempted = true;
-      this.metaProgress = mergeMetaFromRun(this.metaProgress, state);
+      this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      });
       metaOk = saveMetaProgress(this.metaProgress).ok;
     }
 
@@ -1769,6 +1793,7 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
           incrementCompleted: justWon,
           incrementAttempted: justTerminated,
+          authoritativeTotalSpecies: CONTENT_PACK.species.length,
         });
         const metaWrite = saveMetaProgress(this.metaProgress);
         if (metaWrite.ok) {

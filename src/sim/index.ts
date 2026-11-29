@@ -240,8 +240,11 @@ function sanitizeAffixes(affixes: readonly string[] | undefined): readonly strin
   }
   const result: string[] = [];
   for (const raw of affixes) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
     const trimmed = raw.trim();
-    if (trimmed.length > 0 && !result.includes(trimmed)) {
+    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !result.includes(trimmed)) {
       result.push(trimmed);
     }
   }
@@ -1722,6 +1725,20 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'battle' || state.battle === null) {
         return withIgnored(state, nextTick, input, 'not_in_battle_phase');
       }
+      if (!state.party.members.some((member) => member.hp > 0)) {
+        return {
+          ...state,
+          tick: nextTick,
+          phase: 'gameover',
+          battle: null,
+          stats: {
+            ...state.stats,
+            deathFloor: state.floor,
+            deathCause: 'party_defeated',
+          },
+          lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+        };
+      }
       if (state.battle.isBoss) {
         return {
           ...state,
@@ -1778,8 +1795,16 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           : nextUint32(state.rngState).value;
       const cursor = createRngCursor(createRngState(nextSeed));
 
+      const restartContentCount =
+        content !== undefined && content.species.length >= 2 ? content.species.length : undefined;
+      const restartSourceCodex: CodexSnapshot =
+        restartContentCount !== undefined &&
+        state.codex.totalSpeciesCount > 0 &&
+        state.codex.totalSpeciesCount !== restartContentCount
+          ? computeCodexSummary(state.codex.entries, restartContentCount)
+          : state.codex;
       const carriedCodexBonusBp = resolveCarriedCodexBonusBp(
-        state.codex,
+        restartSourceCodex,
         content?.species.length,
       );
       const sourceMembers = state.party.members.slice(0, 3);
@@ -1822,7 +1847,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         dungeon,
         party: createInitialParty(members),
         relics: [],
-        codex: cloneCodexWithStarters(state.codex, members, content?.species.length),
+        codex: cloneCodexWithStarters(restartSourceCodex, members, content?.species.length),
         battle: null,
         stats: createInitialStats(),
         lastEvents: [{ type: 'run_restarted', seed: nextSeed }],

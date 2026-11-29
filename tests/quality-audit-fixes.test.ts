@@ -1613,4 +1613,282 @@ describe('Full-Stack Quality Audit Fixes (P0 / P1 / P2)', () => {
     const mergedFromFloat = mergeMetaFromRun(mergedHealedMeta, spoofedFloatRun);
     expect(mergedFromFloat.codex.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
   });
+
+  // ---------------------------------------------------------------------------
+  // Round-4 Deep Audit [R4-P1-1]: Resumed stale-48 healing, [R] restart healing, and meta merge protection
+  // ---------------------------------------------------------------------------
+  it('[R4-P1-1] heals stale totalSpeciesCount:48 on resumed runs, across [R] restart with CONTENT_PACK, and protects mergeMetaFromRun against stale-48 regression', () => {
+    const storage = createMemoryStorage();
+    const baseRun = createRun(20261128, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+    });
+    const stale48Codex = {
+      ...baseRun.codex,
+      totalSpeciesCount: 48,
+      globalBonusBp: Math.floor((3 * 1000) / 48),
+    };
+    const staleRun: RunState = { ...baseRun, codex: stale48Codex };
+    expect(saveRunState(staleRun, storage, () => 1000).ok).toBe(true);
+    expect(
+      saveMetaProgress(
+        {
+          codex: stale48Codex,
+          unlockedRelicIds: [],
+          bestFloor: 1,
+          runsCompleted: 0,
+          runsAttempted: 1,
+        },
+        storage,
+        () => 1000,
+      ).ok,
+    ).toBe(true);
+
+    // 1. Default resume AND ?resume=1 must both heal resumedState.codex.totalSpeciesCount 48 -> 24
+    const planDefault = resolveBootPlan(
+      { explicitSeed: null, explicitFloors: null, forceResume: false, freshMeta: false },
+      loadMetaSave(storage),
+      loadRunSave(storage),
+      {
+        defaultSeed: 20261128,
+        defaultFloors: 5,
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      },
+    );
+    expect(planDefault.mode).toBe('resume');
+    expect(planDefault.resumedState?.codex.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
+    expect(planDefault.resumedState?.codex.globalBonusBp).toBe(
+      Math.floor((3 * 1000) / CONTENT_PACK.species.length),
+    );
+
+    const planForce = resolveBootPlan(
+      { explicitSeed: null, explicitFloors: null, forceResume: true, freshMeta: false },
+      loadMetaSave(storage),
+      loadRunSave(storage),
+      {
+        defaultSeed: 20261128,
+        defaultFloors: 5,
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      },
+    );
+    expect(planForce.resumedState?.codex.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
+
+    // 2. Direct [R] restart on a stale-48 run with CONTENT_PACK heals totalSpeciesCount to 24
+    const restarted = step(staleRun, { type: 'restart', seed: 7777 }, CONTENT_PACK);
+    expect(restarted.codex.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
+    expect(restarted.codex.globalBonusBp).toBe(
+      Math.floor((3 * 1000) / CONTENT_PACK.species.length),
+    );
+
+    // 3. mergeMetaFromRun with authoritativeTotalSpecies never lets a stale-48 run regress healed 24-species meta
+    const healedMeta24 = mergeMetaFromRun(null, baseRun);
+    expect(healedMeta24.codex.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
+    const mergedSafe = mergeMetaFromRun(healedMeta24, staleRun, {
+      authoritativeTotalSpecies: CONTENT_PACK.species.length,
+    });
+    expect(mergedSafe.codex.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
+    expect(mergedSafe.codex.globalBonusBp).toBe(
+      Math.floor((3 * 1000) / CONTENT_PACK.species.length),
+    );
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-4 Deep Audit [R4-P1-2]: Mid-EOT promoted bench unit cannot dodge lethal corrode DoT
+  // ---------------------------------------------------------------------------
+  it('[R4-P1-2] ticks corrode DoT on a bench unit promoted mid-EOT so sole survivor cannot dodge lethal corrode gameover', () => {
+    const battle0 = enterFirstBattle(6060, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'corrode_moss' },
+    ]);
+    // Enemy uses non-lethal/defensive passive setup: make enemy slow & weak so both player deaths are strictly from EOT corrode
+    const lethalCorrodeState: RunState = {
+      ...battle0,
+      party: {
+        ...battle0.party,
+        activeIndex: 0,
+        members: [
+          {
+            ...battle0.party.members[0]!,
+            hp: 1,
+            shield: 50, // absorbs enemy attack easily, then corrode (20 stacks = 45 dmg? Wait: use shield: 0 & slow enemy that dies? No, enemy atk=0!)
+            statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+          },
+          {
+            ...battle0.party.members[1]!,
+            hp: 1,
+            shield: 0,
+            statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+          },
+        ],
+      },
+      battle: {
+        ...battle0.battle!,
+        enemies: [
+          {
+            ...battle0.battle!.enemies[0]!,
+            hp: 200,
+            maxHp: 200,
+            atk: 0,
+            spd: 1,
+            skillIds: ['seal_aegis'],
+          },
+        ],
+      },
+    };
+    // Adjust active shield to 0 so enemy (seal_aegis -> 0 dmg if non-damaging, or 1 dmg if damaging -> set hp: 2 and enemy skillIds: ['corrode_calm'])
+    const safeSetup: RunState = {
+      ...lethalCorrodeState,
+      party: {
+        ...lethalCorrodeState.party,
+        members: [
+          {
+            ...lethalCorrodeState.party.members[0]!,
+            hp: 1,
+            shield: 0,
+          },
+          lethalCorrodeState.party.members[1]!,
+        ],
+      },
+      battle: {
+        ...lethalCorrodeState.battle!,
+        enemies: [
+          {
+            ...lethalCorrodeState.battle!.enemies[0]!,
+            charge: 4,
+            maxCharge: 4,
+            skillIds: ['seal_bulwark'], // real non-damaging shield skill -> active survives enemy turn with 1 HP and dies strictly at EOT corrode
+          },
+        ],
+      },
+    };
+
+    const afterTurn = step(safeSetup, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(afterTurn.phase).toBe('gameover');
+    expect(afterTurn.party.members[0]!.hp).toBe(0);
+    expect(afterTurn.party.members[1]!.hp).toBe(0);
+    expect(afterTurn.stats.deathCause).toBe('corrode');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-4 Deep Audit [R4-P1-3]: Unsafe-key sanitization parity & speciesId normalization
+  // ---------------------------------------------------------------------------
+  it('[R4-P1-3] strips unsafe prototype keys in createRun affixes and normalizes codex entry speciesId to map key in mergeMetaFromRun so saves always reload cleanly', () => {
+    const storage = createMemoryStorage();
+    const run = createRun(7, {
+      starterParty: [{ speciesId: 'echo_eave', affixes: ['__proto__', 'constructor', 'affix_stone_shell'] }],
+      content: CONTENT_PACK,
+    });
+    expect(run.party.members[0]?.affixes).toEqual(['affix_stone_shell']);
+    expect(saveRunState(run, storage, () => 1000).ok).toBe(true);
+    expect(loadRunSave(storage).status).toBe('ok');
+
+    // Mismatched entry.speciesId passed through mergeMetaFromRun must normalize to map key and reload cleanly
+    const mismatchedRun: RunState = {
+      ...run,
+      codex: {
+        ...run.codex,
+        entries: {
+          ...run.codex.entries,
+          corrode_moss: {
+            speciesId: 'WRONG_ID',
+            seenCount: 1,
+            pactedCount: 1,
+            discoveredAffixes: ['__proto__', 'affix_stone_shell'],
+          },
+        },
+        pactedSpeciesCount: 2,
+      },
+    };
+    const merged = mergeMetaFromRun(null, mismatchedRun);
+    expect(merged.codex.entries['corrode_moss']?.speciesId).toBe('corrode_moss');
+    expect(merged.codex.entries['corrode_moss']?.discoveredAffixes).toEqual(['affix_stone_shell']);
+    expect(saveMetaProgress(merged, storage, () => 1000).ok).toBe(true);
+    expect(loadMetaSave(storage).status).toBe('ok');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-4 Deep Audit [R4-P2-4 & R4-P2-5]: Remaining save caps/unsafe-keys & empty-party flee -> gameover
+  // ---------------------------------------------------------------------------
+  it('[R4-P2-4 & R4-P2-5] rejects dirty newlyPactedSpeciesIds/unsafe uids/oversized battle collections in loadRunSave and transitions empty-party flee to gameover', () => {
+    const storage = createMemoryStorage();
+    const baseRun = createRun(4411, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+
+    // 1. Dirty stats.newlyPactedSpeciesIds rejected
+    const dirtyNewlyPacted: RunState = {
+      ...baseRun,
+      stats: { ...baseRun.stats, newlyPactedSpeciesIds: ['__proto__'] },
+    };
+    storage.setItem(
+      'nightcodex.run.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        stateHash: stateHash(dirtyNewlyPacted),
+        state: dirtyNewlyPacted,
+      }),
+    );
+    expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // 2. Unsafe creature.uid rejected
+    const unsafeUidRun: RunState = {
+      ...baseRun,
+      party: {
+        ...baseRun.party,
+        members: [{ ...baseRun.party.members[0]!, uid: '__proto__' }],
+      },
+    };
+    storage.setItem(
+      'nightcodex.run.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        stateHash: stateHash(unsafeUidRun),
+        state: unsafeUidRun,
+      }),
+    );
+    expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // 3. Oversized creature.statuses (> 32) rejected
+    const bloatedStatusesRun: RunState = {
+      ...baseRun,
+      party: {
+        ...baseRun.party,
+        members: [
+          {
+            ...baseRun.party.members[0]!,
+            statuses: Array.from({ length: 40 }, (_, i) => ({
+              id: `st_${i}`,
+              stacks: 1,
+              duration: 1,
+            })),
+          },
+        ],
+      },
+    };
+    storage.setItem(
+      'nightcodex.run.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1000,
+        stateHash: stateHash(bloatedStatusesRun),
+        state: bloatedStatusesRun,
+      }),
+    );
+    expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // 4. Empty or all-fainted party fleeing from non-boss battle transitions cleanly to gameover
+    const liveBattle = enterFirstBattle(4411, [{ speciesId: 'echo_eave' }]);
+    const emptyPartyBattle: RunState = {
+      ...liveBattle,
+      party: { ...liveBattle.party, members: [], activeIndex: 0 },
+      battle: { ...liveBattle.battle!, isBoss: false },
+    };
+    const afterFlee = step(emptyPartyBattle, { type: 'flee' }, CONTENT_PACK);
+    expect(afterFlee.phase).toBe('gameover');
+    expect(afterFlee.battle).toBeNull();
+    expect(afterFlee.stats.deathCause).toBe('party_defeated');
+  });
 });

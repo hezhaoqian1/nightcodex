@@ -871,14 +871,21 @@ function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
+function isUnsafeAffixKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
 function sanitizeAffixIds(affixes: readonly string[] | undefined): readonly string[] {
   if (affixes === undefined || affixes.length === 0) {
     return [];
   }
   const result: string[] = [];
   for (const raw of affixes) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
     const trimmed = raw.trim();
-    if (trimmed.length > 0 && !result.includes(trimmed)) {
+    if (trimmed.length > 0 && !isUnsafeAffixKey(trimmed) && !result.includes(trimmed)) {
       result.push(trimmed);
     }
   }
@@ -891,15 +898,21 @@ function mergeCodexAffixList(
 ): readonly string[] {
   const merged: string[] = [];
   for (const raw of existing) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
     const trimmed = raw.trim();
-    if (trimmed.length > 0 && !merged.includes(trimmed)) {
+    if (trimmed.length > 0 && !isUnsafeAffixKey(trimmed) && !merged.includes(trimmed)) {
       merged.push(trimmed);
     }
   }
   if (added !== undefined) {
     for (const raw of added) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
       const trimmed = raw.trim();
-      if (trimmed.length > 0 && !merged.includes(trimmed)) {
+      if (trimmed.length > 0 && !isUnsafeAffixKey(trimmed) && !merged.includes(trimmed)) {
         merged.push(trimmed);
       }
     }
@@ -3314,14 +3327,23 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     if (enemies.some((enemy) => enemy.hp > 0)) {
+      const processedEotUids = new Set<string>();
+      if (endActive !== undefined) {
+        processedEotUids.add(endActive.uid);
+      }
       for (let idx = 0; idx < partyMembers.length; idx += 1) {
-        if (idx === activeIndex) {
-          continue;
+        if (!enemies.some((enemy) => enemy.hp > 0)) {
+          break;
         }
         const benchMember = partyMembers[idx];
-        if (benchMember === undefined || benchMember.hp <= 0) {
+        if (
+          benchMember === undefined ||
+          benchMember.hp <= 0 ||
+          processedEotUids.has(benchMember.uid)
+        ) {
           continue;
         }
+        processedEotUids.add(benchMember.uid);
         let nextBenchMember = benchMember;
         const benchCorrodeTick = applyCorrodeEndOfTurn(benchMember, 'player');
         if (benchCorrodeTick.damageTotal > 0) {
@@ -3345,13 +3367,20 @@ function resolveSpeedOrderedBattleTurn(
           if (benchCorrodeTick.fainted) {
             creaturesLost += 1;
             events.push({ type: 'unit_fainted', uid: benchMember.uid, side: 'player' });
-            if (!partyMembers.some((member) => member.hp > 0)) {
+            if (idx === activeIndex) {
+              const over = promoteReplacementOrGameover('corrode');
+              if (over !== null) {
+                return over;
+              }
+            } else if (!partyMembers.some((member) => member.hp > 0)) {
               return makeGameoverState('corrode');
             }
             continue;
           }
         }
-        if (nextBenchMember.hp > 0) {
+        // Only decay transient debuffs on true bench units; a replacement promoted mid-EOT
+        // keeps its transient statuses intact per the EOT no-spillover contract.
+        if (idx !== activeIndex && nextBenchMember.hp > 0) {
           const decayedBench = decayTransientStatuses(nextBenchMember);
           if (decayedBench !== nextBenchMember) {
             partyMembers = partyMembers.map((member, memberIdx) =>
