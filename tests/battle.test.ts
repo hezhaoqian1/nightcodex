@@ -1687,7 +1687,7 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
     expect(rePacted.codex.pactedSpeciesCount).toBe(2);
     expect(rePacted.stats.newlyPactedSpeciesIds).toEqual(['echo_friend']);
 
-    // Descend to Floor 3, break Floor 3 Boss shield, pact the Boss -> unlocks Floor 3 stairs & recruits Lv.1 baseStats cleanly even on 2-arg restart!
+    // Descend to Floor 3, break Floor 3 Boss shield, pact the Boss -> unlocks Floor 3 stairs, recruits at Floor 3 level+growth, and restores Lv.1 baseStats on 2-arg restart!
     let floor3 = pacted;
     for (const _ of [2, 3]) {
       floor3 = step(
@@ -1750,12 +1750,12 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
     expect(bossPacted.stats.newlyPactedSpeciesIds).toContain('boss_pactable');
     const bossRecruit = bossPacted.party.members[2];
     expect(bossRecruit?.speciesId).toBe('boss_pactable');
-    expect(bossRecruit?.level).toBe(1);
-    expect(bossRecruit?.maxHp).toBe(120);
-    expect(bossRecruit?.atk).toBe(12);
-    expect(bossRecruit?.def).toBe(6);
+    expect(bossRecruit?.level).toBe(3);
+    expect(bossRecruit?.maxHp).toBe(126);
+    expect(bossRecruit?.atk).toBe(14);
+    expect(bossRecruit?.def).toBe(8);
 
-    // 2-argument restart (without ContentPack) MUST preserve bossRecruit's exact Lv.1 baseStats (regression for level/floor mismatch)!
+    // 2-argument restart (without ContentPack) MUST strip Floor 3 growth and restore bossRecruit's exact Lv.1 baseStats!
     const restarted2Arg = step(deepFreeze(bossPacted), { type: 'restart', seed: 5155 });
     const bossAfter2ArgRestart = restarted2Arg.party.members.find(
       (m) => m.speciesId === 'boss_pactable',
