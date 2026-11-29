@@ -248,6 +248,28 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       damageTaken: cur.damageTaken,
       creaturesLost: cur.creaturesLost,
       events: cur.events,
+      onImmediateBreakOrHit: (snap) =>
+        triggerHitAndBreakPassives({
+          state: {
+            partyMembers: snap.partyMembers,
+            activeIndex: cur.activeIndex,
+            enemies: snap.enemies,
+            enemyShieldBroken: snap.enemyShieldBroken,
+            enemyAdvantageHits: snap.enemyAdvantageHits,
+            damageDealt: snap.damageDealt,
+            damageTaken: snap.damageTaken,
+            creaturesLost: snap.creaturesLost,
+            activeFainted: snap.activeFainted,
+            events: cur.events,
+            onHitTriggeredUids: cur.onHitTriggeredUids,
+          },
+          attackerSide: params.ownerSide,
+          attackerIndex: params.ownerIndex,
+          brokenTargetIndices: snap.brokenTargetIndices,
+          damagedTargetIndices: snap.damagedTargetIndices,
+          depth: params.depth + 1,
+          content: params.content,
+        }),
     });
 
     // Apply optional explicit passive chargeGain respecting charge_lock

@@ -5538,4 +5538,450 @@ describe('Deep RedTeam Audit Regression Suite (weakness cleanup, liveness, proto
     expect(afterEotKo.party.members[1]?.hp).toBe(50); // bench_eot_heal did NOT fire!
     expect(getStatusStacks(afterEotKo.party.members[1]!, 'vulnerable')).toBe(2); // NOT decayed!
   });
+
+  it('triggers mid-multihit on_break immediately, halts remaining hits if caster is KO by on_hit counter, and fires on_turn_end before echo discharge', () => {
+    const m2d4Pack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('hero_multihit', 'wood', 'echo', {
+          baseStats: { maxHp: 90, atk: 16, def: 10, spd: 20 },
+          skillIds: ['two_hit_breaker', 'on_break_vuln', 'eot_echo_wind'],
+        }),
+        makeSpecies('foe_shield_wall', 'earth', 'seal', {
+          baseStats: { maxHp: 120, atk: 10, def: 10, spd: 8 },
+          startingShield: 8,
+          skillIds: ['foe_pass'],
+        }),
+        makeSpecies('foe_thorns', 'fire', 'ember', {
+          baseStats: { maxHp: 120, atk: 30, def: 8, spd: 8 },
+          skillIds: ['foe_pass', 'lethal_thorns'],
+        }),
+      ],
+      skills: [
+        {
+          id: 'two_hit_breaker',
+          name: 'Two Hit Breaker',
+          description: '2-hit attack',
+          element: 'wood',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 120,
+          basePower: 10,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 10, hits: 2 }],
+        },
+        {
+          id: 'on_break_vuln',
+          name: 'Break Vuln',
+          description: 'Applies 2 vulnerable immediately on break',
+          element: 'wood',
+          trigger: 'on_break',
+          target: 'enemy_active',
+          effect: 'apply_status',
+          power: 0,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'apply_status', statusId: 'vulnerable', stacks: 2, target: 'target' }],
+        },
+        {
+          id: 'eot_echo_wind',
+          name: 'EOT Echo Wind',
+          description: 'on_turn_end deals echo-building damage',
+          element: 'metal',
+          clan: 'echo',
+          trigger: 'on_turn_end',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          basePower: 8,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 8, echoRatioBp: 5000 }],
+        },
+        {
+          id: 'foe_pass',
+          name: 'Pass',
+          description: 'Small shield',
+          element: 'earth',
+          trigger: 'active',
+          target: 'self',
+          effect: 'shield',
+          power: 1,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'shield', power: 1 }],
+        },
+        {
+          id: 'lethal_thorns',
+          name: 'Lethal Thorns',
+          description: 'on_hit counter kills fragile attacker',
+          element: 'fire',
+          trigger: 'on_hit',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 200,
+          basePower: 50,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 50 }],
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        {
+          floorMin: 1,
+          floorMax: 5,
+          speciesId: 'foe_shield_wall',
+          weight: 10,
+          tier: 'common',
+          enemySlots: [{ speciesId: 'foe_shield_wall', row: 'front', levelScaleBp: 10000 }],
+        },
+      ],
+    };
+
+    const run = createRun(9710, {
+      starterParty: [{ speciesId: 'hero_multihit' }],
+      content: m2d4Pack,
+    });
+    const { state: battle0 } = walkIntoEncounter(run, m2d4Pack);
+    expect(battle0.phase).toBe('battle');
+
+    const afterMulti = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 0 }, m2d4Pack);
+    const twoHits = afterMulti.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'two_hit_breaker',
+    );
+    expect(twoHits).toHaveLength(2);
+    // Hit 1 breaks shield -> triggers on_break_vuln (+2 vulnerable = +24%) BEFORE hit 2!
+    if (twoHits[0]?.type === 'attack_resolved' && twoHits[1]?.type === 'attack_resolved') {
+      const hit1Total = twoHits[0].damage + twoHits[0].blockedByShield;
+      const hit2Total = twoHits[1].damage + twoHits[1].blockedByShield;
+      expect(hit2Total).toBeGreaterThan(hit1Total);
+    }
+    // EOT on_turn_end (eot_echo_wind) ran BEFORE dischargePendingEcho, so echo_discharge fired on the SAME turn!
+    expect(
+      afterMulti.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_discharge',
+      ),
+    ).toBe(true);
+    expect(getStatusStacks(afterMulti.party.members[0]!, 'pending_echo')).toBe(0);
+
+    // If on_hit counter KOs caster on hit 1 of a 2-hit attack, hit 2 must NOT execute!
+    const thornsEnemy = createEnemyCreatureFromSlot(
+      { speciesId: 'foe_thorns', row: 'front', levelScaleBp: 10000 },
+      1,
+      99,
+      m2d4Pack,
+    );
+    const fragileVsThorns: RunState = deepFreeze({
+      ...battle0,
+      party: {
+        ...battle0.party,
+        members: battle0.party.members.map((m) => ({ ...m, hp: 5, shield: 0 })),
+      },
+      battle: {
+        ...battle0.battle!,
+        enemies: [thornsEnemy],
+      },
+    });
+    const afterThornsKo = step(fragileVsThorns, { type: 'use_skill', skillIndex: 0 }, m2d4Pack);
+    expect(afterThornsKo.phase).toBe('gameover');
+    const hitsBeforeKo = afterThornsKo.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'two_hit_breaker',
+    );
+    expect(hitsBeforeKo).toHaveLength(1);
+  });
+
+  it('halts AoE detonate_status mid-loop on caster KO without corrupting untouched targets or leaking EOT onto replacements', () => {
+    const detPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('hero_detonator', 'water', 'corrode', {
+          baseStats: { maxHp: 90, atk: 14, def: 10, spd: 20 },
+          skillIds: ['aoe_det_target', 'aoe_det_self', 'player_eot_strike'],
+        }),
+        makeSpecies('hero_bench_guard', 'earth', 'seal', {
+          baseStats: { maxHp: 90, atk: 12, def: 12, spd: 10 },
+          skillIds: ['foe_pass'],
+        }),
+        makeSpecies('hero_thorns', 'fire', 'ember', {
+          baseStats: { maxHp: 90, atk: 30, def: 10, spd: 12 },
+          skillIds: ['foe_pass', 'lethal_thorns'],
+        }),
+        makeSpecies('foe_thorns', 'fire', 'ember', {
+          baseStats: { maxHp: 120, atk: 30, def: 8, spd: 8 },
+          skillIds: ['foe_pass', 'lethal_thorns'],
+        }),
+        makeSpecies('foe_bystander', 'earth', 'seal', {
+          baseStats: { maxHp: 120, atk: 10, def: 10, spd: 8 },
+          skillIds: ['foe_pass'],
+        }),
+        makeSpecies('foe_eot_glass', 'wood', 'echo', {
+          baseStats: { maxHp: 100, atk: 12, def: 8, spd: 6 },
+          skillIds: ['foe_pass', 'enemy_eot_strike'],
+        }),
+      ],
+      skills: [
+        {
+          id: 'aoe_det_target',
+          name: 'AoE Detonate Target',
+          description: 'Detonates target corrode across all enemies with bonus weakness',
+          element: 'water',
+          clan: 'corrode',
+          trigger: 'active',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            {
+              kind: 'detonate_status',
+              statusId: 'corrode',
+              from: 'target',
+              consumeAll: true,
+              powerPerStack: 6,
+              bonusEffect: 'weakness',
+            },
+          ],
+        },
+        {
+          id: 'aoe_det_self',
+          name: 'AoE Detonate Self',
+          description: 'Detonates self ember across all enemies with bonus weakness',
+          element: 'fire',
+          clan: 'ember',
+          trigger: 'active',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            {
+              kind: 'detonate_status',
+              statusId: 'ember',
+              from: 'self',
+              consumeAll: true,
+              powerPerStack: 6,
+              bonusEffect: 'weakness',
+            },
+          ],
+        },
+        {
+          id: 'player_eot_strike',
+          name: 'Player EOT Strike',
+          description: 'Hits front enemy at player EOT',
+          element: 'water',
+          trigger: 'on_turn_end',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          basePower: 8,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 8 }],
+        },
+        {
+          id: 'enemy_eot_strike',
+          name: 'Enemy EOT Strike',
+          description: 'Hits front ally at enemy EOT',
+          element: 'wood',
+          trigger: 'on_turn_end',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          basePower: 8,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 8 }],
+        },
+        {
+          id: 'foe_pass',
+          name: 'Pass',
+          description: 'Small shield',
+          element: 'earth',
+          trigger: 'active',
+          target: 'self',
+          effect: 'shield',
+          power: 1,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'shield', power: 1 }],
+        },
+        {
+          id: 'lethal_thorns',
+          name: 'Lethal Thorns',
+          description: 'Counter kills fragile attacker',
+          element: 'fire',
+          trigger: 'on_hit',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 200,
+          basePower: 50,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 50 }],
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        {
+          floorMin: 1,
+          floorMax: 5,
+          speciesId: 'foe_thorns',
+          weight: 10,
+          tier: 'common',
+          enemySlots: [
+            { speciesId: 'foe_thorns', row: 'front', levelScaleBp: 10000 },
+            { speciesId: 'foe_bystander', row: 'back', levelScaleBp: 10000 },
+          ],
+        },
+      ],
+    };
+
+    const run = createRun(9712, {
+      starterParty: [{ speciesId: 'hero_detonator' }, { speciesId: 'hero_bench_guard' }],
+      content: detPack,
+    });
+    const { state: battle0 } = walkIntoEncounter(run, detPack);
+    expect(battle0.phase).toBe('battle');
+    expect(battle0.battle?.enemies).toHaveLength(2);
+
+    // 1. AoE detonate_status (from: 'target', bonusEffect: 'weakness'):
+    // Enemy 0's lethal on_hit counter KOs caster -> enemy 1 must retain its corrode=2, hp=120, weakness=0!
+    const targetDetSetup: RunState = deepFreeze({
+      ...battle0,
+      party: {
+        ...battle0.party,
+        members: battle0.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: 5, shield: 0, skillIds: ['aoe_det_target'] } : m,
+        ),
+      },
+      battle: {
+        ...battle0.battle!,
+        enemies: battle0.battle!.enemies.map((e) => ({
+          ...e,
+          shield: 0,
+          weakness: 0,
+          statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+        })),
+      },
+    });
+    const afterTargetDet = step(targetDetSetup, { type: 'use_skill', skillIndex: 0 }, detPack);
+    expect(afterTargetDet.party.activeIndex).toBe(1);
+    expect(afterTargetDet.party.members[0]?.hp).toBe(0);
+    // Enemy 0 was hit and had its corrode consumed; enemy 1 was untouched by aoe_det_target
+    // (retaining corrode=2 through the cast, then ticking 2->1 at EOT for 6 dmg - 1 shield = 5 HP -> 115, weakness=0)
+    const bystanderAfterTarget = afterTargetDet.battle!.enemies[1]!;
+    expect(bystanderAfterTarget.hp).toBe(115);
+    expect(getStatusStacks(bystanderAfterTarget, 'corrode')).toBe(1);
+    expect(bystanderAfterTarget.weakness).toBe(0);
+    const detTargetHits = afterTargetDet.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'aoe_det_target',
+    );
+    expect(detTargetHits).toHaveLength(1);
+    if (detTargetHits[0]?.type === 'attack_resolved') {
+      expect(detTargetHits[0].targetUid).toBe(battle0.battle!.enemies[0]!.uid);
+    }
+
+    // 2. AoE detonate_status (from: 'self', bonusEffect: 'weakness'):
+    // Caster KOs on enemy 0 -> enemy 1 must NOT receive damage or bonus weakness!
+    const selfDetSetup: RunState = deepFreeze({
+      ...battle0,
+      party: {
+        ...battle0.party,
+        members: battle0.party.members.map((m, idx) =>
+          idx === 0
+            ? {
+                ...m,
+                hp: 5,
+                shield: 0,
+                skillIds: ['aoe_det_self'],
+                statuses: [{ id: 'ember', stacks: 2, duration: 3 }],
+              }
+            : m,
+        ),
+      },
+      battle: {
+        ...battle0.battle!,
+        enemies: battle0.battle!.enemies.map((e) => ({ ...e, shield: 0, weakness: 0 })),
+      },
+    });
+    const afterSelfDet = step(selfDetSetup, { type: 'use_skill', skillIndex: 0 }, detPack);
+    expect(afterSelfDet.party.activeIndex).toBe(1);
+    const bystanderAfterSelf = afterSelfDet.battle!.enemies[1]!;
+    expect(bystanderAfterSelf.hp).toBe(120);
+    expect(bystanderAfterSelf.weakness).toBe(0);
+
+    // 3. Replacement promoted during player on_turn_end counter KO must NOT inherit dischargePendingEcho / decayTransientStatuses!
+    const playerEotSetup: RunState = deepFreeze({
+      ...battle0,
+      party: {
+        ...battle0.party,
+        members: battle0.party.members.map((m, idx) =>
+          idx === 0
+            ? { ...m, hp: 5, shield: 0, skillIds: ['foe_pass', 'player_eot_strike'] }
+            : {
+                ...m,
+                statuses: [
+                  { id: 'pending_echo', stacks: 20, duration: 1 },
+                  { id: 'vulnerable', stacks: 2, duration: 1 },
+                ],
+              },
+        ),
+      },
+      battle: {
+        ...battle0.battle!,
+        enemies: [battle0.battle!.enemies[0]!],
+      },
+    });
+    const afterPlayerEot = step(playerEotSetup, { type: 'use_skill', skillIndex: 0 }, detPack);
+    expect(afterPlayerEot.party.activeIndex).toBe(1);
+    expect(
+      afterPlayerEot.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_discharge',
+      ),
+    ).toBe(false);
+    expect(getStatusStacks(afterPlayerEot.party.members[1]!, 'pending_echo')).toBe(20);
+    expect(getStatusStacks(afterPlayerEot.party.members[1]!, 'vulnerable')).toBe(2);
+
+    // 4. Enemy KO'd during enemy on_turn_end (by player on_hit counter) must NOT run dischargePendingEcho / decayTransientStatuses!
+    const glassEnemy = createEnemyCreatureFromSlot(
+      { speciesId: 'foe_eot_glass', row: 'front', levelScaleBp: 10000 },
+      1,
+      77,
+      detPack,
+    );
+    const runThorns = createRun(9713, {
+      starterParty: [{ speciesId: 'hero_thorns' }],
+      content: detPack,
+    });
+    const { state: thornsBattle0 } = walkIntoEncounter(runThorns, detPack);
+    const enemyEotSetup: RunState = deepFreeze({
+      ...thornsBattle0,
+      party: {
+        ...thornsBattle0.party,
+        members: thornsBattle0.party.members.map((m) => ({ ...m, shield: 0 })),
+      },
+      battle: {
+        ...thornsBattle0.battle!,
+        enemies: [
+          {
+            ...glassEnemy,
+            hp: 5,
+            shield: 0,
+            statuses: [
+              { id: 'pending_echo', stacks: 18, duration: 1 },
+              { id: 'vulnerable', stacks: 2, duration: 1 },
+            ],
+          },
+          battle0.battle!.enemies[1]!,
+        ],
+      },
+    });
+    const afterEnemyEot = step(enemyEotSetup, { type: 'use_skill', skillIndex: 0 }, detPack);
+    expect(afterEnemyEot.phase).toBe('battle');
+    expect(afterEnemyEot.battle!.enemies[0]?.hp).toBe(0);
+    expect(
+      afterEnemyEot.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_discharge',
+      ),
+    ).toBe(false);
+    expect(getStatusStacks(afterEnemyEot.battle!.enemies[0]!, 'pending_echo')).toBe(18);
+    expect(getStatusStacks(afterEnemyEot.battle!.enemies[0]!, 'vulnerable')).toBe(2);
+  });
 });

@@ -85,9 +85,9 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(suiteA.reportHash).toBe(suiteB.reportHash);
     expect(suiteA).toEqual(suiteB);
     expect(suiteA.scenarioCount).toBe(7);
-    // M2-D3 (e992397) + pure-integer sim.ts + effectiveDef/spd projection aligned 4/7 scenarios to 0 diffs!
-    expect(suiteA.matchedScenarioCount).toBe(4);
-    expect(suiteA.divergedScenarioCount).toBe(3);
+    // M2-D4 mid-multihit on_break + EOT on_turn_end->echo ordering aligned 5/7 scenarios (including Pillar 4!) to 0 diffs!
+    expect(suiteA.matchedScenarioCount).toBe(5);
+    expect(suiteA.divergedScenarioCount).toBe(2);
 
     // 1. raw_encounter_entry: M2-D3 enemySlots[] aligns ALL 10 dual-enemy stat fields (enemies.length=2, front+back, hp/maxHp/atk/def/spd),
     // while Frame 0 still diverges on starter affixes, starting charge (1 vs 0), hostility & active row convention
@@ -108,12 +108,13 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(rawFields.has('party[0].row')).toBe(true);
     expect(rawFields.has('party[0].charge')).toBe(true);
 
-    // 2. All 6 normalized_* scenarios match bit-for-bit at Frame 0; 4/6 are 100% ZERO-DIFF across ALL frames!
+    // 2. All 6 normalized_* scenarios match bit-for-bit at Frame 0; 5/6 are 100% ZERO-DIFF across ALL frames!
     for (const id of [
       'normalized_basic_attack',
       'normalized_hp_pct_finisher',
       'normalized_charge_gated_skill',
       'normalized_switch_and_sweep',
+      'normalized_spd_initiative',
     ] as const) {
       const aligned = requireScenario(suiteA.scenarios, id);
       expect(aligned.frame0Matched, `${id} should match at Frame 0`).toBe(true);
@@ -136,16 +137,11 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     const pactFields = new Set(pactEnrage.fieldDiffs.map((d) => d.field));
     expect(pactFields.has('party.length')).toBe(true);
 
-    // Scenario 7: Director Pillar 4 — M2-D3 aligned speed order, uni_root_crack on_break, seal_rebound (+10 shield -> 27===27), def & charge!
-    // ONLY 1 single field (1 HP: 73 vs 72) remains due to post-skill (combat.ts:2249) vs mid-multihit (sim.ts:1012) on_break ordering.
+    // Scenario 7: Director Pillar 4 — 100% ZERO-DIFF across all frames (aligned above)!
     const spdInit = requireScenario(suiteA.scenarios, 'normalized_spd_initiative');
     expect(spdInit.frame0Matched).toBe(true);
-    expect(spdInit.firstDivergenceFrame).toBe(1);
-    expect(spdInit.fieldDiffs).toHaveLength(1);
-    const spdHpDiff = spdInit.fieldDiffs[0];
-    expect(spdHpDiff?.field).toBe('party[0].hp');
-    expect(spdHpDiff?.realEngine).toBe('73');
-    expect(spdHpDiff?.standaloneSim).toBe('72');
+    expect(spdInit.firstDivergenceFrame).toBeNull();
+    expect(spdInit.fieldDiffs).toEqual([]);
 
     // Explicit non-commutative differential proof: turnOrder='spd' vs 'player_first' diverge solely due to turn order
     const spdBaseConfig = {
@@ -201,7 +197,7 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(pillarsNoLive.find((p) => p.id === 'skill_cost_gates')?.aligned).toBe(true);
     expect(pillarsNoLive.find((p) => p.id === 'pillar_enemy_ai')?.aligned).toBe(true);
     expect(pillarsNoLive.find((p) => p.id === 'pillar_dual_enemies')?.aligned).toBe(false);
-    expect(pillarsNoLive.find((p) => p.id === 'pillar_spd_initiative')?.aligned).toBe(false);
+    expect(pillarsNoLive.find((p) => p.id === 'pillar_spd_initiative')?.aligned).toBe(true);
 
     const liveSample = verifyLiveBenchLockstep([10001], 2);
     const pillarsWithLive = computePillarStatus(liveSample, suiteA);

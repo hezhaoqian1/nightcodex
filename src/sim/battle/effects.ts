@@ -25,6 +25,22 @@ import {
 } from './statuses';
 import { FRONT_ROW_DAMAGE_BP, rowDamageWeightBp } from './wuxing';
 
+export interface ImmediateCascadeSnapshot {
+  readonly partyMembers: readonly CreatureInstance[];
+  readonly enemies: readonly CreatureInstance[];
+  readonly enemyShieldBroken: boolean;
+  readonly enemyAdvantageHits: number;
+  readonly damageDealt: number;
+  readonly damageTaken: number;
+  readonly creaturesLost: number;
+  readonly activeFainted: boolean;
+}
+
+export interface ImmediateCascadeInput extends ImmediateCascadeSnapshot {
+  readonly brokenTargetIndices: readonly number[];
+  readonly damagedTargetIndices: readonly number[];
+}
+
 export interface StructuredSkillParams {
   readonly casterSide: 'player' | 'enemy';
   readonly casterIndex: number;
@@ -44,6 +60,7 @@ export interface StructuredSkillParams {
   readonly damageTaken: number;
   readonly creaturesLost: number;
   readonly events: SimEvent[];
+  readonly onImmediateBreakOrHit?: (input: ImmediateCascadeInput) => ImmediateCascadeSnapshot;
 }
 
 export interface DetonateConsumption {
@@ -275,6 +292,40 @@ export function executeStructuredSkillEffects(
     allies[params.casterIndex] = next;
   };
 
+  const applyImmediateCascade = (
+    immediateBroken: readonly number[],
+    immediateDamaged: readonly number[],
+  ): void => {
+    if (
+      params.onImmediateBreakOrHit === undefined ||
+      (immediateBroken.length === 0 && immediateDamaged.length === 0)
+    ) {
+      return;
+    }
+    const next = params.onImmediateBreakOrHit({
+      partyMembers: params.casterSide === 'player' ? [...allies] : [...opponents],
+      enemies: params.casterSide === 'player' ? [...opponents] : [...allies],
+      enemyShieldBroken,
+      enemyAdvantageHits,
+      damageDealt,
+      damageTaken,
+      creaturesLost,
+      activeFainted,
+      brokenTargetIndices: immediateBroken,
+      damagedTargetIndices: immediateDamaged,
+    });
+    const nextAllies = params.casterSide === 'player' ? next.partyMembers : next.enemies;
+    const nextOpponents = params.casterSide === 'player' ? next.enemies : next.partyMembers;
+    allies.splice(0, allies.length, ...nextAllies);
+    opponents.splice(0, opponents.length, ...nextOpponents);
+    enemyShieldBroken = next.enemyShieldBroken;
+    enemyAdvantageHits = next.enemyAdvantageHits;
+    damageDealt = next.damageDealt;
+    damageTaken = next.damageTaken;
+    creaturesLost = next.creaturesLost;
+    activeFainted = activeFainted || next.activeFainted;
+  };
+
   const applyHitToOpponent = (
     oppIdx: number,
     basePower: number,
@@ -340,7 +391,9 @@ export function executeStructuredSkillEffects(
       if (defenderSide === 'enemy') {
         enemyShieldBroken = true;
       }
-      brokenTargetIndices.push(oppIdx);
+      if (params.onImmediateBreakOrHit === undefined) {
+        brokenTargetIndices.push(oppIdx);
+      }
       events.push({ type: 'shield_broken', targetUid: target.uid });
     }
 
@@ -355,7 +408,8 @@ export function executeStructuredSkillEffects(
       }
     }
 
-    if (dmg.hpDamage > 0 && updatedTarget.hp > 0) {
+    const survivedWithHpDamage = dmg.hpDamage > 0 && updatedTarget.hp > 0;
+    if (survivedWithHpDamage && params.onImmediateBreakOrHit === undefined) {
       damagedTargetIndices.push(oppIdx);
     }
 
@@ -370,6 +424,14 @@ export function executeStructuredSkillEffects(
     }
 
     opponents[oppIdx] = updatedTarget;
+
+    if (params.onImmediateBreakOrHit !== undefined && (dmg.shieldBroken || survivedWithHpDamage)) {
+      applyImmediateCascade(
+        dmg.shieldBroken ? [oppIdx] : [],
+        survivedWithHpDamage ? [oppIdx] : [],
+      );
+    }
+
     return calc.totalDamage;
   };
 
@@ -398,10 +460,20 @@ export function executeStructuredSkillEffects(
             : undefined;
 
         for (const oppIdx of livingTargetIndices) {
+          const outerCaster = getCaster();
+          if (outerCaster === undefined || outerCaster.hp <= 0) {
+            break;
+          }
           let totalDealt = 0;
           for (let h = 0; h < hits; h += 1) {
+            const innerCaster = getCaster();
             const currentOpp = opponents[oppIdx];
-            if (currentOpp === undefined || currentOpp.hp <= 0) {
+            if (
+              innerCaster === undefined ||
+              innerCaster.hp <= 0 ||
+              currentOpp === undefined ||
+              currentOpp.hp <= 0
+            ) {
               break;
             }
             totalDealt += applyHitToOpponent(
@@ -540,12 +612,16 @@ export function executeStructuredSkillEffects(
             }
           } else {
             for (const oppIdx of params.targetIndices) {
+              const detCaster = getCaster();
+              if (detCaster === undefined || detCaster.hp <= 0) {
+                break;
+              }
               const opp = opponents[oppIdx];
               if (opp === undefined || opp.hp <= 0) {
                 continue;
               }
-              applyHitToOpponent(oppIdx, totalPower, false);
-              if (bonus === 'weakness') {
+              const dealt = applyHitToOpponent(oppIdx, totalPower, false);
+              if (dealt > 0 && bonus === 'weakness') {
                 const oppAfter = opponents[oppIdx];
                 if (oppAfter !== undefined && oppAfter.hp > 0) {
                   opponents[oppIdx] = applyStatusWithEvent(
@@ -562,6 +638,10 @@ export function executeStructuredSkillEffects(
         }
 
         for (const oppIdx of params.targetIndices) {
+          const detCaster = getCaster();
+          if (detCaster === undefined || detCaster.hp <= 0) {
+            break;
+          }
           const opp = opponents[oppIdx];
           if (opp === undefined || opp.hp <= 0) {
             continue;
@@ -586,8 +666,8 @@ export function executeStructuredSkillEffects(
               updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
           } else {
-            applyHitToOpponent(oppIdx, totalPower, false);
-            if (bonus === 'weakness') {
+            const dealt = applyHitToOpponent(oppIdx, totalPower, false);
+            if (dealt > 0 && bonus === 'weakness') {
               const oppAfter = opponents[oppIdx];
               if (oppAfter !== undefined && oppAfter.hp > 0) {
                 opponents[oppIdx] = applyStatusWithEvent(
@@ -632,20 +712,28 @@ export function executeStructuredSkillEffects(
         const defenderSide: 'player' | 'enemy' =
           params.casterSide === 'player' ? 'enemy' : 'player';
         for (const oppIdx of params.targetIndices) {
+          const stripCaster = getCaster();
+          if (stripCaster === undefined || stripCaster.hp <= 0) {
+            break;
+          }
           const opp = opponents[oppIdx];
           if (opp === undefined || opp.hp <= 0 || opp.shield <= 0) {
             continue;
           }
           const stripAmt =
-            eff.power !== undefined ? scaleSupportAmount(caster, eff.power) : opp.shield;
+            eff.power !== undefined ? scaleSupportAmount(stripCaster, eff.power) : opp.shield;
           const nextShield = Math.max(0, opp.shield - stripAmt);
           opponents[oppIdx] = { ...opp, shield: nextShield };
           if (nextShield === 0) {
             if (defenderSide === 'enemy') {
               enemyShieldBroken = true;
             }
-            brokenTargetIndices.push(oppIdx);
             events.push({ type: 'shield_broken', targetUid: opp.uid });
+            if (params.onImmediateBreakOrHit !== undefined) {
+              applyImmediateCascade([oppIdx], []);
+            } else {
+              brokenTargetIndices.push(oppIdx);
+            }
           }
         }
         break;
