@@ -229,6 +229,9 @@ interface StageEffect {
   label: string;
   isHeavy: boolean;
   readonly element?: ElementId | null;
+  cachedBadgeWidth?: number;
+  cachedBadgeFont?: string;
+  cachedBadgeCtx?: CanvasRenderingContext2D;
 }
 
 type CalloutTier = 'major' | 'minor';
@@ -249,6 +252,10 @@ interface FloatingCallout {
   banner: boolean;
   targetId: string | null;
   tier: CalloutTier;
+  cachedTextWidth?: number;
+  cachedText?: string;
+  cachedFont?: string;
+  cachedCtx?: CanvasRenderingContext2D;
 }
 
 interface CameraShake {
@@ -2755,7 +2762,7 @@ export class BattleVfxDirector {
       auxX: 0,
       auxY: 0,
       color: PALETTE.dangerCoral,
-      secondaryColor: PALETTE.foeOchre,
+      secondaryColor: PALETTE.amberBright,
       angle: rng() * Math.PI * 2,
       scale: 1,
       seedPhase: rng() * Math.PI * 2,
@@ -2781,7 +2788,7 @@ export class BattleVfxDirector {
       });
     }
 
-    // 8 sharp coral/ochre rage shards rising outward
+    // 8 sharp coral/amber rage shards rising outward (Protanopia-safe high contrast)
     for (let i = 0; i < 8; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
@@ -2800,7 +2807,7 @@ export class BattleVfxDirector {
       slot.size = 4.6 + rng() * 3.4;
       slot.angle = angle;
       slot.spin = (rng() - 0.5) * 9;
-      slot.color = i % 2 === 0 ? PALETTE.dangerCoral : PALETTE.foeOchre;
+      slot.color = i % 2 === 0 ? PALETTE.dangerCoral : PALETTE.amberBright;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 1;
       slot.freezeDuringHitstop = false;
@@ -5647,10 +5654,21 @@ export class BattleVfxDirector {
     // Ceremonial dangerCoral seal badge ("镇庭首领") above/aligned with title
     const badgeFontSize = safeFontSize(14);
     const badgeText = '镇庭首领';
-    ctx.font = `700 ${badgeFontSize}px ${FONT_SERIF}`;
+    const badgeFont = `700 ${badgeFontSize}px ${FONT_SERIF}`;
+    ctx.font = badgeFont;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const badgeTextW = measureTextWidthSafe(ctx, badgeText, badgeFontSize);
+    let badgeTextW = effect.cachedBadgeWidth;
+    if (
+      badgeTextW === undefined ||
+      effect.cachedBadgeFont !== badgeFont ||
+      effect.cachedBadgeCtx !== ctx
+    ) {
+      badgeTextW = measureTextWidthSafe(ctx, badgeText, badgeFontSize);
+      effect.cachedBadgeWidth = badgeTextW;
+      effect.cachedBadgeFont = badgeFont;
+      effect.cachedBadgeCtx = ctx;
+    }
     const badgeW = Math.max(82, Math.round(badgeTextW + 22));
     const badgeH = 24;
     const badgeY = bandTop + 24;
@@ -5777,13 +5795,27 @@ export class BattleVfxDirector {
     const fontWeight = isMinor ? 600 : 700;
     const fontStack = callout.banner ? FONT_SERIF : `${FONT_MONO}, ${FONT_SANS}`;
 
+    const font = `${fontWeight} ${fontSize}px ${fontStack}`;
+
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.font = `${fontWeight} ${fontSize}px ${fontStack}`;
+    ctx.font = font;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const textW = measureTextWidthSafe(ctx, callout.text, fontSize);
+    let textW = callout.cachedTextWidth;
+    if (
+      textW === undefined ||
+      callout.cachedText !== callout.text ||
+      callout.cachedFont !== font ||
+      callout.cachedCtx !== ctx
+    ) {
+      textW = measureTextWidthSafe(ctx, callout.text, fontSize);
+      callout.cachedTextWidth = textW;
+      callout.cachedText = callout.text;
+      callout.cachedFont = font;
+      callout.cachedCtx = ctx;
+    }
     const padX = 18;
     const emblemSize = callout.element !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
     const gap = callout.element !== null ? 6 : 0;

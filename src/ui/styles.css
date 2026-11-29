@@ -354,6 +354,7 @@
 
 .nc-battle-actions--dense .nc-battle-action-btn {
   padding: 3px 4px;
+  letter-spacing: -0.015em;
 }
 
 .nc-battle-action-btn--pact,
@@ -665,6 +666,19 @@
 .nc-skill-slot--inspected > .nc-battle-action-btn:disabled {
   border-color: var(--nc-amber-bright);
   box-shadow: inset 0 0 0 1px rgba(242, 197, 124, 0.35);
+}
+
+.nc-pact-slot {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.nc-pact-slot--disabled {
+  cursor: not-allowed;
+}
+
+.nc-pact-slot > .nc-btn:disabled {
+  pointer-events: none;
 }
 
 .nc-skill-popover {
@@ -4208,10 +4222,29 @@
   }
 
   .nc-coach-strip--battle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
     bottom: 130px;
     width: min(320px, calc(100% - 822px));
     padding: 6px 8px;
-    gap: 8px;
+    gap: 4px 8px;
+  }
+
+  .nc-coach-strip--battle .nc-coach-tag {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+  }
+
+  .nc-coach-strip--battle .nc-coach-dismiss {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .nc-coach-strip--battle .nc-coach-text {
+    grid-column: 1 / -1;
+    grid-row: 2;
   }
 
   .nc-settlement-backdrop {
@@ -4379,6 +4412,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .nc-skill-popover--has-impact:not(.nc-skill-popover--blocked) .nc-skill-popover-impact {
+    flex-wrap: wrap;
+  }
+
+  .nc-skill-popover--has-impact:not(.nc-skill-popover--blocked) .nc-skill-impact-effect {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
   }
 
   .nc-skill-popover--has-impact .nc-skill-pop-desc {
@@ -5174,6 +5217,17 @@
   .nc-coach-strip--battle {
     bottom: 130px;
     width: min(320px, calc(100% - 700px));
+  }
+
+  .nc-battle-actions--dense {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+}
+
+@media (max-height: 680px) {
+  .nc-relic-popover {
+    max-height: 122px;
   }
 }
 

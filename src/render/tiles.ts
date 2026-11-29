@@ -56,6 +56,33 @@ interface Anchor2D {
   readonly y: number;
 }
 
+interface MutableAnchor2D {
+  x: number;
+  y: number;
+}
+
+interface MutableTileRenderInput {
+  gridX: number;
+  gridY: number;
+  walkable: boolean;
+  fog: FogState;
+  marker: RoomMarker;
+  hasLantern: boolean;
+}
+
+const EMPTY_DASH: number[] = [];
+
+const SCRATCH_LANTERN_ANCHOR: MutableAnchor2D = { x: 0, y: 0 };
+
+const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
+  gridX: 0,
+  gridY: 0,
+  walkable: false,
+  fog: 'hidden',
+  marker: 'none',
+  hasLantern: false,
+};
+
 /** Subtle slab wash alphas blended over `PALETTE.bgIndigo` using `PALETTE.bgPanel`. */
 const FLOOR_WASH_ALPHAS = [0, 0.28, 0.54] as const;
 
@@ -83,15 +110,13 @@ function getVisualPhase(tag: string, gridX: number, gridY: number): number {
 
 function getLanternAnchor(walkable: boolean, x: number, y: number, size: number): Anchor2D {
   if (walkable) {
-    return {
-      x: x + size * 0.84,
-      y: y + size * 0.17,
-    };
+    SCRATCH_LANTERN_ANCHOR.x = x + size * 0.84;
+    SCRATCH_LANTERN_ANCHOR.y = y + size * 0.17;
+    return SCRATCH_LANTERN_ANCHOR;
   }
-  return {
-    x: x + size * 0.5,
-    y: y + size * 0.66,
-  };
+  SCRATCH_LANTERN_ANCHOR.x = x + size * 0.5;
+  SCRATCH_LANTERN_ANCHOR.y = y + size * 0.66;
+  return SCRATCH_LANTERN_ANCHOR;
 }
 
 function fillScaledEllipse(
@@ -757,7 +782,7 @@ export function drawDungeonTile(
 
   ctx.save();
   if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash([]);
+    ctx.setLineDash(EMPTY_DASH);
   }
   ctx.beginPath();
   ctx.rect(x, y, size, size);
@@ -810,7 +835,7 @@ export function drawPlayerToken(
 
   ctx.save();
   if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash([]);
+    ctx.setLineDash(EMPTY_DASH);
   }
 
   // Soft immediate warm lantern aura grounding the bearer on the floor (reuses cached glow sprite when available).
@@ -1471,6 +1496,50 @@ export interface DungeonViewportOptions {
   readonly cameraY?: number;
 }
 
+function drawLightPoolsForClip(
+  ctx: CanvasRenderingContext2D,
+  cells: readonly DungeonRenderCell[],
+  activeLanternCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  t: number,
+  showPlayerLight: boolean,
+  playerCx: number,
+  playerCy: number,
+  intensityScale: number,
+): void {
+  if (cells.length === 0) return;
+  ctx.save();
+  ctx.beginPath();
+  for (const cell of cells) {
+    ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+  }
+  ctx.clip();
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (const lanternCell of activeLanternCells) {
+    const tx = originX + lanternCell.x * tileSize;
+    const ty = originY + lanternCell.y * tileSize;
+    const anchor = getLanternAnchor(lanternCell.walkable, tx, ty, tileSize);
+    const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
+    const breath = Math.sin(t * 2.4 + phase);
+    const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
+    const peakAlpha = (0.145 + 0.024 * breath) * intensityScale;
+    drawLanternLightPool(ctx, anchor.x, anchor.y, radius, peakAlpha);
+  }
+
+  if (showPlayerLight) {
+    const playerBreath = Math.sin(t * 2.4);
+    const playerLightR =
+      tileSize * (TILE_METRICS.lanternRadiusTiles * 0.94) * (0.96 + 0.04 * playerBreath);
+    const playerPeakAlpha = (0.165 + 0.025 * playerBreath) * intensityScale;
+    drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
+  }
+
+  ctx.restore();
+}
+
 export function drawDungeonViewport(
   ctx: CanvasRenderingContext2D,
   dungeon: DungeonRenderView,
@@ -1487,7 +1556,7 @@ export function drawDungeonViewport(
 
   ctx.save();
   if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash([]);
+    ctx.setLineDash(EMPTY_DASH);
   }
   ctx.beginPath();
   ctx.rect(0, 0, width, height);
@@ -1662,7 +1731,7 @@ export function drawDungeonViewport(
     const targetCtx = staticCtx ?? ctx;
     targetCtx.save();
     if (typeof targetCtx.setLineDash === 'function') {
-      targetCtx.setLineDash([]);
+      targetCtx.setLineDash(EMPTY_DASH);
     }
     targetCtx.fillStyle = PALETTE.bgAbyss;
     targetCtx.fillRect(0, 0, bufW, bufH);
@@ -1674,24 +1743,16 @@ export function drawDungeonViewport(
       }
       const tx = drawOriginX + cell.x * tileSize;
       const ty = drawOriginY + cell.y * tileSize;
-      drawDungeonTile(
-        targetCtx,
-        {
-          gridX: cell.x,
-          gridY: cell.y,
-          walkable: cell.walkable,
-          fog: cell.fog,
-          marker:
-            cell.fog === 'visible' && (cell.marker === 'exit' || cell.marker === 'boss')
-              ? 'none'
-              : cell.marker,
-          hasLantern: cell.fog === 'visible' ? false : cell.hasLantern,
-        },
-        tx,
-        ty,
-        tileSize,
-        0,
-      );
+      SCRATCH_TILE_INPUT.gridX = cell.x;
+      SCRATCH_TILE_INPUT.gridY = cell.y;
+      SCRATCH_TILE_INPUT.walkable = cell.walkable;
+      SCRATCH_TILE_INPUT.fog = cell.fog;
+      SCRATCH_TILE_INPUT.marker =
+        cell.fog === 'visible' && (cell.marker === 'exit' || cell.marker === 'boss')
+          ? 'none'
+          : cell.marker;
+      SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
+      drawDungeonTile(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
     }
 
     // Pass 2: Wall-to-floor architectural rims, cast wall shadows, and soft fog edges.
@@ -1732,21 +1793,13 @@ export function drawDungeonViewport(
   for (const cell of animatedSealCells) {
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
-    drawFloorRoomSeal(
-      ctx,
-      {
-        gridX: cell.x,
-        gridY: cell.y,
-        walkable: cell.walkable,
-        fog: cell.fog,
-        marker: cell.marker,
-        hasLantern: cell.hasLantern,
-      },
-      tx,
-      ty,
-      tileSize,
-      t,
-    );
+    SCRATCH_TILE_INPUT.gridX = cell.x;
+    SCRATCH_TILE_INPUT.gridY = cell.y;
+    SCRATCH_TILE_INPUT.walkable = cell.walkable;
+    SCRATCH_TILE_INPUT.fog = cell.fog;
+    SCRATCH_TILE_INPUT.marker = cell.marker;
+    SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+    drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
   }
   for (const cell of animatedLanternSconceCells) {
     const tx = originX + cell.x * tileSize;
@@ -1755,61 +1808,45 @@ export function drawDungeonViewport(
     ctx.beginPath();
     ctx.rect(tx, ty, tileSize, tileSize);
     ctx.clip();
-    drawLanternSconce(
-      ctx,
-      {
-        gridX: cell.x,
-        gridY: cell.y,
-        walkable: cell.walkable,
-        fog: cell.fog,
-        marker: cell.marker,
-        hasLantern: cell.hasLantern,
-      },
-      tx,
-      ty,
-      tileSize,
-      t,
-    );
+    SCRATCH_TILE_INPUT.gridX = cell.x;
+    SCRATCH_TILE_INPUT.gridY = cell.y;
+    SCRATCH_TILE_INPUT.walkable = cell.walkable;
+    SCRATCH_TILE_INPUT.fog = cell.fog;
+    SCRATCH_TILE_INPUT.marker = cell.marker;
+    SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+    drawLanternSconce(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
     ctx.restore();
   }
 
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
-  const drawLightPoolsForClip = (cells: readonly DungeonRenderCell[], intensityScale: number): void => {
-    if (cells.length === 0) return;
-    ctx.save();
-    ctx.beginPath();
-    for (const cell of cells) {
-      ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
-    }
-    ctx.clip();
-    ctx.globalCompositeOperation = 'lighter';
-
-    for (const lanternCell of activeLanternCells) {
-      const tx = originX + lanternCell.x * tileSize;
-      const ty = originY + lanternCell.y * tileSize;
-      const anchor = getLanternAnchor(lanternCell.walkable, tx, ty, tileSize);
-      const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
-      const breath = Math.sin(t * 2.4 + phase);
-      const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
-      const peakAlpha = (0.145 + 0.024 * breath) * intensityScale;
-      drawLanternLightPool(ctx, anchor.x, anchor.y, radius, peakAlpha);
-    }
-
-    if (showPlayerLight) {
-      const playerBreath = Math.sin(t * 2.4);
-      const playerLightR =
-        tileSize * (TILE_METRICS.lanternRadiusTiles * 0.94) * (0.96 + 0.04 * playerBreath);
-      const playerPeakAlpha = (0.165 + 0.025 * playerBreath) * intensityScale;
-      drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
-    }
-
-    ctx.restore();
-  };
-
   if (activeLanternCells.length > 0 || showPlayerLight) {
     // Full warm lantern pool on walkable stone; restrained 0.34x graze on wall caps to prevent grey blowout.
-    drawLightPoolsForClip(visibleWalkableCells, 1.0);
-    drawLightPoolsForClip(visibleWallCells, 0.34);
+    drawLightPoolsForClip(
+      ctx,
+      visibleWalkableCells,
+      activeLanternCells,
+      originX,
+      originY,
+      tileSize,
+      t,
+      showPlayerLight,
+      playerCx,
+      playerCy,
+      1.0,
+    );
+    drawLightPoolsForClip(
+      ctx,
+      visibleWallCells,
+      activeLanternCells,
+      originX,
+      originY,
+      tileSize,
+      t,
+      showPlayerLight,
+      playerCx,
+      playerCy,
+      0.34,
+    );
   }
 
   // Pass 4: Soft nocturnal edge vignette framing the stage.

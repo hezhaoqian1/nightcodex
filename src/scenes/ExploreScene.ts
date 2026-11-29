@@ -207,6 +207,38 @@ const FONT_SANS = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif'
 const FONT_MONO =
   '"JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace';
 const FONT_MONO_12 = `600 12px ${FONT_MONO}`;
+const FONT_MONO_12_BOLD = `700 12px ${FONT_MONO}`;
+const FONT_MONO_13 = `600 13px ${FONT_MONO}`;
+const MAX_FONT_TEXT_WIDTH_CACHE = 512;
+const fontTextWidthCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+function measureFontTextCached(
+  ctx: CanvasRenderingContext2D,
+  font: string,
+  text: string,
+): number {
+  let ctxCache = fontTextWidthCacheByCtx.get(ctx);
+  if (ctxCache === undefined) {
+    ctxCache = new Map<string, number>();
+    fontTextWidthCacheByCtx.set(ctx, ctxCache);
+  }
+  const cacheKey = `${font}\0${text}`;
+  const cached = ctxCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  if (ctx.font !== font) {
+    ctx.font = font;
+  }
+  const rawWidth =
+    typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 10;
+  const width = Number.isFinite(rawWidth) ? rawWidth : text.length * 10;
+  if (ctxCache.size >= MAX_FONT_TEXT_WIDTH_CACHE) {
+    ctxCache.clear();
+  }
+  ctxCache.set(cacheKey, width);
+  return width;
+}
 const ALLY_KEY_LABELS = ['[1]', '[2]', '[3]'] as const;
 const ALLY_FAINT_KEY_LABELS = ['[1] ✕', '[2] ✕', '[3] ✕'] as const;
 const ALLY_KEY_BADGE_FILL = 'rgba(14, 20, 34, 0.92)';
@@ -627,6 +659,35 @@ function resolveBattleUnits(battle: BattleView): ResolvedBattleUnits {
   return resolved;
 }
 
+function traceOctagon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  chamferX: number,
+  chamferY: number,
+  scaleX: number,
+  scaleY: number,
+  offsetY: number,
+): void {
+  const ox = rx * scaleX;
+  const oy = ry * scaleY;
+  const cxChamfer = chamferX * scaleX;
+  const cyChamfer = chamferY * scaleY;
+  const py = cy + offsetY;
+  ctx.beginPath();
+  ctx.moveTo(cx - cxChamfer, py - oy);
+  ctx.lineTo(cx + cxChamfer, py - oy);
+  ctx.lineTo(cx + ox, py - cyChamfer);
+  ctx.lineTo(cx + ox, py + cyChamfer);
+  ctx.lineTo(cx + cxChamfer, py + oy);
+  ctx.lineTo(cx - cxChamfer, py + oy);
+  ctx.lineTo(cx - ox, py + cyChamfer);
+  ctx.lineTo(cx - ox, py - cyChamfer);
+  ctx.closePath();
+}
+
 function drawOctagonalPlinth(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -637,37 +698,20 @@ function drawOctagonalPlinth(
 ): void {
   const chamferX = rx * 0.56;
   const chamferY = ry * 0.56;
-  const traceOctagon = (scaleX: number, scaleY: number, offsetY: number): void => {
-    const ox = rx * scaleX;
-    const oy = ry * scaleY;
-    const cxChamfer = chamferX * scaleX;
-    const cyChamfer = chamferY * scaleY;
-    const py = cy + offsetY;
-    ctx.beginPath();
-    ctx.moveTo(cx - cxChamfer, py - oy);
-    ctx.lineTo(cx + cxChamfer, py - oy);
-    ctx.lineTo(cx + ox, py - cyChamfer);
-    ctx.lineTo(cx + ox, py + cyChamfer);
-    ctx.lineTo(cx + cxChamfer, py + oy);
-    ctx.lineTo(cx - cxChamfer, py + oy);
-    ctx.lineTo(cx - ox, py + cyChamfer);
-    ctx.lineTo(cx - ox, py - cyChamfer);
-    ctx.closePath();
-  };
 
   ctx.save();
   // Ground shadow
-  traceOctagon(1.08, 1.12, 6);
+  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1.08, 1.12, 6);
   ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
   ctx.fill();
 
   // Carved stone base thickness
-  traceOctagon(1, 1, 4);
+  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 4);
   ctx.fillStyle = PALETTE.inkDeep;
   ctx.fill();
 
   // Top face
-  traceOctagon(1, 1, 0);
+  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 0);
   ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
   ctx.fill();
   ctx.strokeStyle = withAlpha(PALETTE.allyTeal, isFront ? 0.92 : 0.65);
@@ -675,7 +719,7 @@ function drawOctagonalPlinth(
   ctx.stroke();
 
   // Inner carved jade ring
-  traceOctagon(0.76, 0.74, 0);
+  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 0.76, 0.74, 0);
   ctx.strokeStyle = withAlpha(PALETTE.jadeMid, isFront ? 0.62 : 0.42);
   ctx.lineWidth = 1;
   ctx.stroke();
@@ -693,6 +737,27 @@ function drawOctagonalPlinth(
   ctx.restore();
 }
 
+function traceDiamond(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  scaleX: number,
+  scaleY: number,
+  offsetY: number,
+): void {
+  const ox = rx * scaleX;
+  const oy = ry * scaleY;
+  const py = cy + offsetY;
+  ctx.beginPath();
+  ctx.moveTo(cx, py - oy);
+  ctx.lineTo(cx + ox, py);
+  ctx.lineTo(cx, py + oy);
+  ctx.lineTo(cx - ox, py);
+  ctx.closePath();
+}
+
 function drawDiamondPlinth(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -702,27 +767,15 @@ function drawDiamondPlinth(
   isFront: boolean,
   isBoss: boolean,
 ): void {
-  const traceDiamond = (scaleX: number, scaleY: number, offsetY: number): void => {
-    const ox = rx * scaleX;
-    const oy = ry * scaleY;
-    const py = cy + offsetY;
-    ctx.beginPath();
-    ctx.moveTo(cx, py - oy);
-    ctx.lineTo(cx + ox, py);
-    ctx.lineTo(cx, py + oy);
-    ctx.lineTo(cx - ox, py);
-    ctx.closePath();
-  };
-
   ctx.save();
   // Ground shadow
-  traceDiamond(1.1, 1.14, 6);
+  traceDiamond(ctx, cx, cy, rx, ry, 1.1, 1.14, 6);
   ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
   ctx.fill();
 
   // Boss aura ring
   if (isBoss) {
-    traceDiamond(1.16, 1.18, 0);
+    traceDiamond(ctx, cx, cy, rx, ry, 1.16, 1.18, 0);
     ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.42);
     ctx.lineWidth = 1.5;
     ctx.setLineDash(DASH_RETICLE_WIDE);
@@ -731,12 +784,12 @@ function drawDiamondPlinth(
   }
 
   // Stone base thickness
-  traceDiamond(1, 1, 4);
+  traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 4);
   ctx.fillStyle = PALETTE.inkDeep;
   ctx.fill();
 
   // Top face
-  traceDiamond(1, 1, 0);
+  traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 0);
   ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
   ctx.fill();
   ctx.strokeStyle = withAlpha(
@@ -747,11 +800,41 @@ function drawDiamondPlinth(
   ctx.stroke();
 
   // Inner carved facet
-  traceDiamond(0.72, 0.7, 0);
+  traceDiamond(ctx, cx, cy, rx, ry, 0.72, 0.7, 0);
   ctx.strokeStyle = withAlpha(PALETTE.foeOchre, isFront ? 0.56 : 0.36);
   ctx.lineWidth = 1;
   ctx.stroke();
   ctx.restore();
+}
+
+function drawCuePill(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  pillY: number,
+  pw: number,
+  pillH: number,
+  text: string,
+  color: string,
+): void {
+  traceRoundedRect(ctx, px, pillY, pw, pillH, 3);
+  ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = withAlpha(color, 0.88);
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.fillStyle = color;
+  ctx.fillRect(px + 1, pillY + 1, 3, pillH - 2);
+
+  drawHaloText(
+    ctx,
+    text,
+    px + pw * 0.5 + 1,
+    pillY + pillH * 0.5 + 0.5,
+    color,
+    2,
+    pw - 10,
+  );
 }
 
 export class ExploreScene extends Phaser.Scene {
@@ -776,6 +859,15 @@ export class ExploreScene extends Phaser.Scene {
   private readonly backFoeMiniLayoutCache = new Map<string, BackFoeMiniLayout>();
   private mono12WidthCtx: CanvasRenderingContext2D | null = null;
   private readonly mono12WidthCache = new Map<string, number>();
+  private cachedEncounterSpritesVm: UiViewModel | null = null;
+  private cachedEncounterSpritesRunState: RunState | null = null;
+  private cachedEncounterSpritesTileKey = '';
+  private cachedEncounterSprites: readonly StageEncounterSprite[] = [];
+  private cachedRoamerScoutVm: UiViewModel | null = null;
+  private cachedRoamerScoutRunState: RunState | null = null;
+  private cachedRoamerScoutTileKey = '';
+  private cachedRoamerScoutModalOpen = false;
+  private cachedRoamerScout: NearbyRoamerScoutView | null = null;
   private pendingBattleStartFeedback: {
     readonly state: RunState;
     readonly vm: UiViewModel;
@@ -4201,20 +4293,9 @@ export class ExploreScene extends Phaser.Scene {
       hasBottomPromptPill = true;
     }
 
-    // Pass E: Nearby visible roamer threat scout pill (zero allocations, anti-spoiler, HUD-safe)
+    // Pass E: Nearby visible roamer threat scout pill (memoized per (vm, playerTileKey, modalOpen), anti-spoiler, HUD-safe)
     if (entranceOpts === undefined && this.runState !== null && vm.phase === 'explore') {
-      const scout = resolveNearbyRoamerScout({
-        phase: this.runState.phase,
-        modalOpen: this.isAnyModalOrPendingChoiceOpen(),
-        playerPos: this.runState.dungeon.playerPos,
-        encounters: this.runState.dungeon.encounters,
-        width: this.runState.dungeon.width,
-        height: this.runState.dungeon.height,
-        visible: this.runState.dungeon.visible,
-        party: this.runState.party,
-        codex: this.runState.codex,
-        content: CONTENT_PACK,
-      });
+      const scout = this.resolveCachedNearbyRoamerScout(vm);
       if (scout !== null) {
         const visScoutPos = this.getEncounterVisualPos(scout.encounterId, scout.pos);
         const scx = originX + (visScoutPos.x + 0.5) * tileSize;
@@ -4236,7 +4317,51 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private resolveCachedNearbyRoamerScout(vm: UiViewModel): NearbyRoamerScoutView | null {
+    if (this.runState === null) {
+      return null;
+    }
+    const modalOpen = this.isAnyModalOrPendingChoiceOpen();
+    const playerTileKey = `${vm.dungeon.playerX},${vm.dungeon.playerY}`;
+    if (
+      this.cachedRoamerScoutVm === vm &&
+      this.cachedRoamerScoutRunState === this.runState &&
+      this.cachedRoamerScoutTileKey === playerTileKey &&
+      this.cachedRoamerScoutModalOpen === modalOpen
+    ) {
+      return this.cachedRoamerScout;
+    }
+    const scout = resolveNearbyRoamerScout({
+      phase: this.runState.phase,
+      modalOpen,
+      playerPos: this.runState.dungeon.playerPos,
+      encounters: this.runState.dungeon.encounters,
+      width: this.runState.dungeon.width,
+      height: this.runState.dungeon.height,
+      visible: this.runState.dungeon.visible,
+      party: this.runState.party,
+      codex: this.runState.codex,
+      content: CONTENT_PACK,
+    });
+    this.cachedRoamerScoutVm = vm;
+    this.cachedRoamerScoutRunState = this.runState;
+    this.cachedRoamerScoutTileKey = playerTileKey;
+    this.cachedRoamerScoutModalOpen = modalOpen;
+    this.cachedRoamerScout = scout;
+    return scout;
+  }
+
   private collectVisibleEncounterSprites(vm: UiViewModel): readonly StageEncounterSprite[] {
+    const playerTileKey = `${vm.dungeon.playerX},${vm.dungeon.playerY}`;
+    if (
+      this.cachedEncounterSpritesVm === vm &&
+      this.cachedEncounterSpritesRunState === this.runState &&
+      this.cachedEncounterSpritesTileKey === playerTileKey
+    ) {
+      return this.cachedEncounterSprites;
+    }
+
+    let result: readonly StageEncounterSprite[];
     if (this.runState !== null) {
       const dungeon = this.runState.dungeon;
       const sprites: StageEncounterSprite[] = [];
@@ -4255,34 +4380,40 @@ export class ExploreScene extends Phaser.Scene {
           chasing: enc.aiState === 'chasing',
         });
       }
-      return sprites;
+      result = sprites;
+    } else {
+      // Preview mode: draw procedural creatures for visible encounter/boss markers
+      const previewSprites: StageEncounterSprite[] = [];
+      for (const cell of vm.dungeon.cells) {
+        if (cell.fog !== 'visible') {
+          continue;
+        }
+        if (cell.marker === 'boss') {
+          previewSprites.push({
+            id: `preview_boss_${cell.x}_${cell.y}`,
+            speciesId: 'seal_stele',
+            pos: { x: cell.x, y: cell.y },
+            tier: 'boss',
+            chasing: cell.chasing === true,
+          });
+        } else if (cell.marker === 'encounter') {
+          previewSprites.push({
+            id: `preview_enc_${cell.x}_${cell.y}`,
+            speciesId: (cell.x + cell.y) % 2 === 0 ? 'corrode_moss' : 'echo_eave',
+            pos: { x: cell.x, y: cell.y },
+            tier: 'common',
+            chasing: cell.chasing === true,
+          });
+        }
+      }
+      result = previewSprites;
     }
 
-    // Preview mode: draw procedural creatures for visible encounter/boss markers
-    const previewSprites: StageEncounterSprite[] = [];
-    for (const cell of vm.dungeon.cells) {
-      if (cell.fog !== 'visible') {
-        continue;
-      }
-      if (cell.marker === 'boss') {
-        previewSprites.push({
-          id: `preview_boss_${cell.x}_${cell.y}`,
-          speciesId: 'seal_stele',
-          pos: { x: cell.x, y: cell.y },
-          tier: 'boss',
-          chasing: cell.chasing === true,
-        });
-      } else if (cell.marker === 'encounter') {
-        previewSprites.push({
-          id: `preview_enc_${cell.x}_${cell.y}`,
-          speciesId: (cell.x + cell.y) % 2 === 0 ? 'corrode_moss' : 'echo_eave',
-          pos: { x: cell.x, y: cell.y },
-          tier: 'common',
-          chasing: cell.chasing === true,
-        });
-      }
-    }
-    return previewSprites;
+    this.cachedEncounterSpritesVm = vm;
+    this.cachedEncounterSpritesRunState = this.runState;
+    this.cachedEncounterSpritesTileKey = playerTileKey;
+    this.cachedEncounterSprites = result;
+    return result;
   }
 
   private isPlayerOnStairs(vm: UiViewModel): boolean {
@@ -4402,8 +4533,8 @@ export class ExploreScene extends Phaser.Scene {
     const accent = PALETTE.jadeBright;
 
     ctx.save();
-    ctx.font = `600 13px ${FONT_MONO}`;
-    const textW = ctx.measureText(label).width;
+    ctx.font = FONT_MONO_13;
+    const textW = measureFontTextCached(ctx, FONT_MONO_13, label);
     const pillW = Math.ceil(textW) + 30;
     const pillH = 30;
     const pillX = Math.round((width - pillW) * 0.5);
@@ -4621,8 +4752,8 @@ export class ExploreScene extends Phaser.Scene {
     viewportWidth: number,
   ): void {
     ctx.save();
-    ctx.font = `600 12px ${FONT_MONO}`;
-    const textW = ctx.measureText(label).width;
+    ctx.font = FONT_MONO_12;
+    const textW = measureFontTextCached(ctx, FONT_MONO_12, label);
     const pillW = Math.ceil(textW) + 16;
     const pillH = 20;
     const pillX = clamp(
@@ -4666,8 +4797,8 @@ export class ExploreScene extends Phaser.Scene {
     hasRelicToast = false,
   ): void {
     ctx.save();
-    ctx.font = `600 12px ${FONT_MONO}`;
-    const textW = Math.ceil(ctx.measureText(scout.label).width);
+    ctx.font = FONT_MONO_12;
+    const textW = Math.ceil(measureFontTextCached(ctx, FONT_MONO_12, scout.label));
     const emblemPadLeft = 26;
     const padRight = 10;
     const pillW = Math.min(
@@ -4748,8 +4879,8 @@ export class ExploreScene extends Phaser.Scene {
     const accent = unlocked ? PALETTE.jadeBright : PALETTE.dangerCoral;
 
     ctx.save();
-    ctx.font = `600 13px ${FONT_MONO}`;
-    const textW = ctx.measureText(label).width;
+    ctx.font = FONT_MONO_13;
+    const textW = measureFontTextCached(ctx, FONT_MONO_13, label);
     const pillW = Math.ceil(textW) + 30;
     const pillH = 30;
     const pillX = Math.round((width - pillW) * 0.5);
@@ -5110,8 +5241,8 @@ export class ExploreScene extends Phaser.Scene {
     const label = resolveFrontTargetReticleLabel(hasAutoBackSnipe);
 
     ctx.save();
-    ctx.font = `700 12px ${FONT_MONO}`;
-    const pillW = Math.ceil(ctx.measureText(label).width) + 14;
+    ctx.font = FONT_MONO_12_BOLD;
+    const pillW = Math.ceil(measureFontTextCached(ctx, FONT_MONO_12_BOLD, label)) + 14;
     const pillH = 20;
     const pillX = clamp(
       Math.round(pos.x - pillW * 0.5),
@@ -5187,8 +5318,8 @@ export class ExploreScene extends Phaser.Scene {
     const label = '[J] 越排目标';
 
     ctx.save();
-    ctx.font = `700 12px ${FONT_MONO}`;
-    const pillW = Math.ceil(ctx.measureText(label).width) + 14;
+    ctx.font = FONT_MONO_12_BOLD;
+    const pillW = Math.ceil(measureFontTextCached(ctx, FONT_MONO_12_BOLD, label)) + 14;
     const pillH = 20;
     const pillX = clamp(
       Math.round(pos.x - pillW * 0.5),
@@ -5646,12 +5777,12 @@ export class ExploreScene extends Phaser.Scene {
     const availableW = maxRowW - (overflowCount > 0 ? overflowW + gap : 0);
 
     ctx.save();
-    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.font = FONT_MONO_12;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const rawW0 = Math.ceil(ctx.measureText(text0).width) + 16;
-    const rawW1 = shownCount === 2 ? Math.ceil(ctx.measureText(text1).width) + 16 : 0;
+    const rawW0 = Math.ceil(measureFontTextCached(ctx, FONT_MONO_12, text0)) + 16;
+    const rawW1 = shownCount === 2 ? Math.ceil(measureFontTextCached(ctx, FONT_MONO_12, text1)) + 16 : 0;
     const maxSingleW = shownCount === 2 ? Math.floor((availableW - gap) * 0.56) : availableW;
     let w0 = Math.min(maxSingleW, Math.max(76, rawW0));
     let w1 = shownCount === 2 ? Math.min(availableW - gap - w0, Math.max(70, rawW1)) : 0;
@@ -5665,33 +5796,11 @@ export class ExploreScene extends Phaser.Scene {
       (shownCount === 2 ? w0 + gap + w1 : w0) + (overflowCount > 0 ? gap + overflowW : 0);
     const startX = Math.round(centerX - totalW * 0.5);
 
-    const drawCuePill = (px: number, pw: number, text: string, color: string): void => {
-      traceRoundedRect(ctx, px, pillY, pw, pillH, 3);
-      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
-      ctx.fill();
-      ctx.strokeStyle = withAlpha(color, 0.88);
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-
-      ctx.fillStyle = color;
-      ctx.fillRect(px + 1, pillY + 1, 3, pillH - 2);
-
-      drawHaloText(
-        ctx,
-        text,
-        px + pw * 0.5 + 1,
-        pillY + pillH * 0.5 + 0.5,
-        color,
-        2,
-        pw - 10,
-      );
-    };
-
-    drawCuePill(startX, w0, text0, color0);
+    drawCuePill(ctx, startX, pillY, w0, pillH, text0, color0);
     let cursorX = startX + w0;
     if (shownCount === 2 && w1 >= 48) {
       cursorX += gap;
-      drawCuePill(cursorX, w1, text1, color1);
+      drawCuePill(ctx, cursorX, pillY, w1, pillH, text1, color1);
       cursorX += w1;
     }
     if (overflowCount > 0) {
@@ -5803,17 +5912,17 @@ export class ExploreScene extends Phaser.Scene {
       const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
       const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
       let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-      let headerW = ctx.measureText(headerText).width;
+      let headerW = measureFontTextCached(ctx, FONT_MONO_12, headerText);
       if (headerW > 160 && foe.row === 'back') {
         headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-        headerW = ctx.measureText(headerText).width;
+        headerW = measureFontTextCached(ctx, FONT_MONO_12, headerText);
       }
       const rawTokens = buildBackFoeMiniTokens(foe);
       const rawWidths: number[] = [];
       let rawTotalW = 0;
       for (let i = 0; i < rawTokens.length; i += 1) {
         const tok = rawTokens[i];
-        const w = tok ? Math.ceil(ctx.measureText(tok.text).width) : 0;
+        const w = tok ? Math.ceil(measureFontTextCached(ctx, FONT_MONO_12, tok.text)) : 0;
         rawWidths.push(w);
         rawTotalW += w;
       }
@@ -5821,7 +5930,10 @@ export class ExploreScene extends Phaser.Scene {
         rawTotalW += tokenGap * (rawTokens.length - 1);
       }
 
-      const intentW = intentVisual !== null ? ctx.measureText(intentVisual.miniText).width : 0;
+      const intentW =
+        intentVisual !== null
+          ? measureFontTextCached(ctx, FONT_MONO_12, intentVisual.miniText)
+          : 0;
       const pillW = clamp(Math.ceil(Math.max(headerW, intentW, rawTotalW)) + 18, 148, 178);
       const plusBadgeW = this.measureMono12CeilWidth(ctx, '+2');
       const displayTokens = fitBackFoeMiniTokens(
@@ -5840,7 +5952,7 @@ export class ExploreScene extends Phaser.Scene {
         const fittedWidths: number[] = [];
         for (let i = 0; i < displayTokens.length; i += 1) {
           const tok = displayTokens[i];
-          const w = tok ? Math.ceil(ctx.measureText(tok.text).width) : 0;
+          const w = tok ? Math.ceil(measureFontTextCached(ctx, FONT_MONO_12, tok.text)) : 0;
           fittedWidths.push(w);
           tokensTotalW += w;
         }
@@ -6007,9 +6119,9 @@ export class ExploreScene extends Phaser.Scene {
               : '我先手';
 
     ctx.save();
-    ctx.font = `700 12px ${FONT_MONO}`;
-    const turnLabelW = Math.ceil(ctx.measureText(turnLabel).width);
-    const tagLabelW = Math.ceil(ctx.measureText(tagLabel).width);
+    ctx.font = FONT_MONO_12_BOLD;
+    const turnLabelW = Math.ceil(measureFontTextCached(ctx, FONT_MONO_12_BOLD, turnLabel));
+    const tagLabelW = Math.ceil(measureFontTextCached(ctx, FONT_MONO_12_BOLD, tagLabel));
     const leftPad = Math.max(82, turnLabelW + 24);
     const rightPad = Math.max(74, tagLabelW + 28);
     const railW = Math.min(540, Math.max(264, leftPad + slotsWidth + rightPad));
@@ -6638,8 +6750,8 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     // Prompt pill (13px)
-    ctx.font = `600 13px ${FONT_MONO}`;
-    const promptW = Math.ceil(ctx.measureText(promptLine).width) + 28;
+    ctx.font = FONT_MONO_13;
+    const promptW = Math.ceil(measureFontTextCached(ctx, FONT_MONO_13, promptLine)) + 28;
     const promptH = 28;
     const promptX = Math.round(centerX - promptW * 0.5);
     const promptY = tabletY + 170;
@@ -6754,6 +6866,18 @@ export class ExploreScene extends Phaser.Scene {
     this.backFoeMiniLayoutCtx = null;
     this.mono12WidthCache.clear();
     this.mono12WidthCtx = null;
+    this.cachedEncounterSpritesVm = null;
+    this.cachedEncounterSpritesRunState = null;
+    this.cachedEncounterSpritesTileKey = '';
+    this.cachedEncounterSprites = [];
+    this.cachedRoamerScoutVm = null;
+    this.cachedRoamerScoutRunState = null;
+    this.cachedRoamerScoutTileKey = '';
+    this.cachedRoamerScoutModalOpen = false;
+    this.cachedRoamerScout = null;
+    if (this.stageCtx !== null) {
+      fontTextWidthCacheByCtx.delete(this.stageCtx);
+    }
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
     this.pendingBattleStartFeedback = null;

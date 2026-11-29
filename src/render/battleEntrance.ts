@@ -428,6 +428,14 @@ export class BattleEntranceDirector {
   private seed = 0x51a7c0de;
   private activeMoteCount = 0;
 
+  private bannerMeasureCtx: CanvasRenderingContext2D | null = null;
+  private bannerMainText = '';
+  private bannerMainFont = '';
+  private bannerMainWidth = -1;
+  private bannerSubText = '';
+  private bannerSubFont = '';
+  private bannerSubWidth = -1;
+
   private readonly enemyPosRef: MutablePoint2D = { x: 0, y: 0 };
   private readonly bands: InkBrushBand[];
   private readonly motes: AshMote[];
@@ -508,6 +516,7 @@ export class BattleEntranceDirector {
     this.activeMoteCount =
       this.mode === 'reduced' ? 0 : this.mode === 'boss' ? MAX_ASH_MOTES : NORMAL_ASH_MOTES;
 
+    this.resetBannerMeasureCache();
     this.populateVisualPools(this.seed, this.isBoss);
     this.recomputeSnapshot();
   }
@@ -565,7 +574,18 @@ export class BattleEntranceDirector {
     this.enemyName = '';
     this.roundLabel = DEFAULT_ROUND_LABEL;
     this.activeMoteCount = 0;
+    this.resetBannerMeasureCache();
     this.recomputeSnapshot();
+  }
+
+  private resetBannerMeasureCache(): void {
+    this.bannerMeasureCtx = null;
+    this.bannerMainText = '';
+    this.bannerMainFont = '';
+    this.bannerMainWidth = -1;
+    this.bannerSubText = '';
+    this.bannerSubFont = '';
+    this.bannerSubWidth = -1;
   }
 
   public isActive(): boolean {
@@ -1346,13 +1366,39 @@ export class BattleEntranceDirector {
       ctx.globalAlpha = alpha;
       setLineDashSafe(ctx, EMPTY_DASH);
 
-      ctx.font = `700 ${titleFontPx}px ${FONT_SERIF}`;
-      const titleW = measureTextWidthSafe(ctx, title, titleFontPx);
+      if (this.bannerMeasureCtx !== ctx) {
+        this.bannerMeasureCtx = ctx;
+        this.bannerMainWidth = -1;
+        this.bannerSubWidth = -1;
+      }
+
+      const titleFont = `700 ${titleFontPx}px ${FONT_SERIF}`;
+      ctx.font = titleFont;
+      if (
+        this.bannerMainWidth < 0 ||
+        this.bannerMainText !== title ||
+        this.bannerMainFont !== titleFont
+      ) {
+        this.bannerMainWidth = measureTextWidthSafe(ctx, title, titleFontPx);
+        this.bannerMainText = title;
+        this.bannerMainFont = titleFont;
+      }
+      const titleW = this.bannerMainWidth;
 
       let subW = 0;
       if (hasSubtitle) {
-        ctx.font = `600 ${subtitleFontPx}px ${FONT_SANS}`;
-        subW = measureTextWidthSafe(ctx, subtitle, subtitleFontPx);
+        const subtitleFont = `600 ${subtitleFontPx}px ${FONT_SANS}`;
+        ctx.font = subtitleFont;
+        if (
+          this.bannerSubWidth < 0 ||
+          this.bannerSubText !== subtitle ||
+          this.bannerSubFont !== subtitleFont
+        ) {
+          this.bannerSubWidth = measureTextWidthSafe(ctx, subtitle, subtitleFontPx);
+          this.bannerSubText = subtitle;
+          this.bannerSubFont = subtitleFont;
+        }
+        subW = this.bannerSubWidth;
       }
 
       const safePad = VIEWPORT.safePadding;
