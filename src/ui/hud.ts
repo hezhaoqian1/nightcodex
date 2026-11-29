@@ -404,6 +404,7 @@ interface PartySlotRefs {
   readonly chargeCanvas: HTMLCanvasElement;
   readonly chargeText: HTMLSpanElement;
   readonly switchBadge: HTMLSpanElement;
+  readonly eotBadge: HTMLSpanElement;
   readonly statusPillsWrap: HTMLSpanElement;
   readonly onClick: () => void;
   portraitKey: string;
@@ -414,6 +415,7 @@ interface PartySlotRefs {
   weakDrawn: boolean;
   chargeKey: string;
   switchForecastKey: string;
+  eotWarningKey: string;
   statusKey: string;
 }
 
@@ -518,12 +520,16 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const switchBadge = createEl('span', 'nc-switch-badge nc-num');
   switchBadge.hidden = true;
 
+  const eotBadge = createEl('span', 'nc-eot-badge nc-num');
+  eotBadge.hidden = true;
+
   const statusPillsWrap = createEl('span', 'nc-status-pills');
   statusPillsWrap.hidden = true;
 
   statusRow.appendChild(weaknessBadge);
   statusRow.appendChild(chargeBadge);
   statusRow.appendChild(switchBadge);
+  statusRow.appendChild(eotBadge);
   statusRow.appendChild(statusPillsWrap);
   contentWrap.appendChild(statusRow);
 
@@ -562,6 +568,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     chargeCanvas,
     chargeText,
     switchBadge,
+    eotBadge,
     statusPillsWrap,
     onClick,
     portraitKey: '',
@@ -572,6 +579,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     weakDrawn: false,
     chargeKey: '',
     switchForecastKey: '',
+    eotWarningKey: '',
     statusKey: '',
   };
 }
@@ -585,6 +593,17 @@ function clearPartySlotSwitchBadge(slot: PartySlotRefs): void {
   slot.switchBadge.textContent = '';
   slot.switchBadge.title = '';
   slot.switchBadge.className = 'nc-switch-badge nc-num';
+}
+
+function clearPartySlotEotBadge(slot: PartySlotRefs): void {
+  if (slot.eotWarningKey === '' && slot.eotBadge.hidden) {
+    return;
+  }
+  slot.eotWarningKey = '';
+  slot.eotBadge.hidden = true;
+  slot.eotBadge.textContent = '';
+  slot.eotBadge.title = '';
+  slot.eotBadge.className = 'nc-eot-badge nc-num';
 }
 
 function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index: number): void {
@@ -602,6 +621,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.weaknessBadge.hidden = true;
     slot.weaknessText.textContent = '';
     clearPartySlotSwitchBadge(slot);
+    clearPartySlotEotBadge(slot);
     if (slot.statusKey !== '') {
       slot.statusPillsWrap.replaceChildren();
       slot.statusKey = '';
@@ -643,15 +663,28 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   const forecastTooltip =
     forecast !== undefined && forecast.tooltip.trim().length > 0 ? forecast.tooltip.trim() : '';
   const forecastSummaryAria = forecastTooltip.length > 0 ? `，${forecastTooltip}` : '';
+  const eotWarning = !isFainted ? unit.eotWarning : undefined;
+  const eotTooltip =
+    eotWarning !== undefined && eotWarning.tooltip.trim().length > 0
+      ? eotWarning.tooltip.trim()
+      : '';
+  const eotSummaryAria = eotTooltip.length > 0 ? `，${eotTooltip}` : '';
   const baseTitle =
     affixDetails.length > 0
       ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
       : `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）`;
+  const titleParts: string[] = [baseTitle];
+  if (forecastTooltip.length > 0) {
+    titleParts.push(forecastTooltip);
+  }
+  if (eotTooltip.length > 0) {
+    titleParts.push(eotTooltip);
+  }
   slot.button.setAttribute(
     'aria-label',
-    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${forecastSummaryAria}`,
+    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${forecastSummaryAria}${eotSummaryAria}`,
   );
-  slot.button.title = forecastTooltip.length > 0 ? `${baseTitle} · ${forecastTooltip}` : baseTitle;
+  slot.button.title = titleParts.join(' · ');
   slot.activeSeal.hidden = !unit.isActive;
   slot.emptyLabel.hidden = true;
   slot.contentWrap.style.display = 'flex';
@@ -776,6 +809,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.weaknessBadge.hidden = true;
     slot.chargeBadge.hidden = true;
     clearPartySlotSwitchBadge(slot);
+    clearPartySlotEotBadge(slot);
     if (slot.statusKey !== 'fainted') {
       slot.statusKey = 'fainted';
       slot.statusPillsWrap.replaceChildren();
@@ -838,6 +872,27 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     clearPartySlotSwitchBadge(slot);
   }
 
+  // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
+  const rawEotLabel = eotWarning?.badgeLabel?.trim() ?? '';
+  if (eotWarning !== undefined && rawEotLabel.length > 0 && eotWarning.totalDamage > 0) {
+    const isEotLethal = eotWarning.lethalRisk === true;
+    const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${eotTooltip}`;
+    if (slot.eotWarningKey !== nextEotKey) {
+      slot.eotWarningKey = nextEotKey;
+      slot.eotBadge.hidden = false;
+      slot.eotBadge.className = isEotLethal
+        ? 'nc-eot-badge nc-eot-badge--lethal nc-num'
+        : 'nc-eot-badge nc-num';
+      slot.eotBadge.textContent = rawEotLabel;
+      slot.eotBadge.title = eotTooltip;
+    }
+  } else {
+    clearPartySlotEotBadge(slot);
+  }
+
+  const hasSwitchAndEot = !slot.switchBadge.hidden && !slot.eotBadge.hidden;
+  const maxVisibleStatusChips = hasSwitchAndEot ? 1 : 2;
+
   // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)
   const validStatuses = (unit.statuses ?? []).filter(
     (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
@@ -858,7 +913,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
       )
       .join('|') +
-    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}`;
+    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}|m:${maxVisibleStatusChips}`;
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
     const formatChipText = (st: (typeof validStatuses)[number]): string => {
@@ -911,23 +966,40 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           return `${label}×${stacks}${durSuffix}`;
       }
     };
-    const displayChips: Array<{ readonly tone: string; readonly text: string; readonly title: string }> =
-      validStatuses.map((st) => ({
-        tone: st.tone,
-        text: formatChipText(st),
-        title: describeStatus(st),
-      }));
+    const displayChips: Array<{
+      readonly id: string;
+      readonly tone: string;
+      readonly text: string;
+      readonly title: string;
+    }> = validStatuses.map((st) => ({
+      id: st.id,
+      tone: st.tone,
+      text: formatChipText(st),
+      title: describeStatus(st),
+    }));
     if (!hasEmberStatus && emberBonusPct > 0) {
       displayChips.unshift({
+        id: 'ember_bonus',
         tone: 'ember',
         text: `燃+${emberBonusPct}%`,
         title: `残薪增伤 +${emberBonusPct}%（按已损气血与烬层累加）`,
       });
     }
+    if (hasSwitchAndEot) {
+      // When both switch & EOT badges share the compact status row, keep the active corrode DoT pill
+      // visible in the single uncollapsed slot (compact width + preserves EOT cause clarity).
+      const corrodeIdx = displayChips.findIndex((item) => item.id === 'corrode');
+      if (corrodeIdx > 0) {
+        const [corrodeItem] = displayChips.splice(corrodeIdx, 1);
+        if (corrodeItem !== undefined) {
+          displayChips.unshift(corrodeItem);
+        }
+      }
+    }
     slot.statusPillsWrap.replaceChildren();
     if (displayChips.length > 0) {
       slot.statusPillsWrap.hidden = false;
-      for (const item of displayChips.slice(0, 2)) {
+      for (const item of displayChips.slice(0, maxVisibleStatusChips)) {
         const chip = createEl(
           'span',
           `nc-status-badge nc-status-badge--${item.tone} nc-num`,
@@ -936,8 +1008,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
         chip.title = item.title;
         slot.statusPillsWrap.appendChild(chip);
       }
-      if (displayChips.length > 2) {
-        const hiddenItems = displayChips.slice(2);
+      if (displayChips.length > maxVisibleStatusChips) {
+        const hiddenItems = displayChips.slice(maxVisibleStatusChips);
         const overflowChip = createEl(
           'span',
           'nc-status-badge nc-num',
@@ -2617,6 +2689,8 @@ export function mountHud(
       releaseCanvas(canvas);
     }
     for (const slot of partySlots) {
+      clearPartySlotSwitchBadge(slot);
+      clearPartySlotEotBadge(slot);
       releaseCanvas(slot.portraitCanvas);
       releaseCanvas(slot.elementCanvas);
       releaseCanvas(slot.clanCanvas);
