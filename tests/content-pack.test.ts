@@ -441,12 +441,14 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       expect(mapped?.downside).toBeDefined();
     }
 
-    // Spot-check exact integer bp conversion & dungeonMod
+    // Spot-check exact v1.3 lossless integer bp conversion, scoping filters & dungeonMod
     expect(relicById.get('relic_ember_wick')).toMatchObject({
       category: 'combat',
       effects: [
         {
           hook: 'on_hit',
+          clanFilter: 'ember',
+          triggerStatusId: 'ember',
           op: { op: 'apply_status', statusId: 'ember', stacks: 1, duration: 3, target: 'self' },
         },
       ],
@@ -464,58 +466,83 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
-      effects: [{ hook: 'on_floor_enter', op: { op: 'heal_hp_bp', value: 500, target: 'party' } }],
+      effects: [{ hook: 'on_floor_enter', op: { op: 'modify_evade_cost_bp', value: -5000 } }],
       downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 20 } },
       dungeonMod: { visionRadiusDelta: 1, floorHostilityDelta: 20 },
     });
     expect(relicById.get('relic_night_oil_lamp')).toMatchObject({
       category: 'dungeon',
       effects: [{ hook: 'on_battle_start', op: { op: 'gain_charge', amount: 1, target: 'self' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1000, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_evade_cost_bp', value: 10000 } },
       dungeonMod: { visionRadiusDelta: -1 },
     });
     expect(relicById.get('relic_fracture_mirror')).toMatchObject({
       category: 'pact',
-      effects: [{ hook: 'on_hit', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
+      effects: [
+        {
+          hook: 'on_hit',
+          triggerStatusId: 'weakness',
+          op: { op: 'apply_weakness', stacks: 1, target: 'enemy' },
+        },
+      ],
       downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1600 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 2000, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -2000 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 6000 } }],
+      effects: [{ hook: 'on_turn_end', clanFilter: 'echo', op: { op: 'add_damage_bp', value: 6000 } }],
       downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1600 } },
     });
 
-    // Affixes mapping
+    // Affixes v1.3 lossless mapping: flat stats vs percentage bp + oncePerBattle triggerStatusId
     const affixById = new Map(CONTENT_PACK.affixes.map((a) => [a.id, a]));
     expect(affixById.get('affix_stone_shell')).toMatchObject({
-      statMod: { maxHpBp: 800, defBp: 2400, spdFlat: -2 },
+      statMod: { hpFlat: 8, defFlat: 3, spdFlat: -2 },
       effects: [{ hook: 'on_battle_start', op: { op: 'add_shield', amount: 6, target: 'self' } }],
     });
     expect(affixById.get('affix_deep_miasma')).toMatchObject({
       clanAffinity: 'corrode',
-      statMod: { maxHpBp: 600, atkBp: 600, spdFlat: -1 },
+      statMod: { hpFlat: 6, atkBp: 600, spdFlat: -1 },
       effects: [
         {
           hook: 'on_hit',
+          oncePerBattle: true,
+          triggerStatusId: 'corrode',
           op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 3, target: 'enemy' },
         },
       ],
     });
     expect(affixById.get('affix_spirit_calm')).toMatchObject({
-      statMod: { maxHpBp: 2000, atkBp: -1800, defBp: 2400, pactBonusBp: 500 },
-      effects: [{ hook: 'on_hit', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
-    });
-    expect(affixById.get('affix_smoldering')).toMatchObject({
-      clanAffinity: 'ember',
-      statMod: { maxHpBp: -1000, atkBp: 3000 },
+      statMod: {
+        hpFlat: 12,
+        atkFlat: -2,
+        defFlat: 2,
+        maxHpBp: 800,
+        atkBp: -800,
+        defBp: 800,
+        pactBonusBp: 500,
+      },
       effects: [
         {
           hook: 'on_hit',
+          oncePerBattle: true,
+          triggerStatusId: 'weakness',
+          op: { op: 'apply_weakness', stacks: 1, target: 'enemy' },
+        },
+      ],
+    });
+    expect(affixById.get('affix_smoldering')).toMatchObject({
+      clanAffinity: 'ember',
+      statMod: { hpFlat: -10, atkFlat: 4, atkBp: 1000 },
+      effects: [
+        {
+          hook: 'on_hit',
+          oncePerBattle: true,
+          triggerStatusId: 'ember',
           op: { op: 'apply_status', statusId: 'ember', stacks: 1, duration: 3, target: 'self' },
         },
       ],
@@ -581,26 +608,39 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(syntheticPack.relics[0]?.downside).toEqual({
       hook: 'on_hit',
-      op: { op: 'drain_hp_bp', value: 300, target: 'self' },
+      op: { op: 'modify_self_hp_cost_bp', value: 2500 },
+    });
+    expect(syntheticPack.relics[2]?.effects[0]).toEqual({
+      hook: 'on_floor_enter',
+      op: { op: 'modify_max_hp_bp', value: 2000 },
     });
     expect(syntheticPack.relics[3]?.effects[0]).toEqual({
       hook: 'on_hit',
-      op: { op: 'heal_hp_bp', value: 300, target: 'self' },
+      op: { op: 'modify_self_hp_cost_bp', value: -2500 },
+    });
+    expect(syntheticPack.relics[3]?.downside).toEqual({
+      hook: 'on_floor_enter',
+      op: { op: 'modify_evade_cost_bp', value: 10000 },
     });
     expect(syntheticPack.relics[3]?.dungeonMod).toEqual({ visionRadiusDelta: -1 });
     expect(syntheticPack.relics[4]?.dungeonMod).toEqual({ floorHostilityDelta: -10 });
 
-    // Regression: self_hp_cost_mult scales against reference hp_pct cost (not raw 5500 bp per hit)
+    // v1.3 lossless: self_hp_cost_mult maps directly to modify_self_hp_cost_bp (-5500 bp = 0.45x cost)
     const bloodBowl = relicById.get('relic_blood_wick_bowl');
     expect(bloodBowl?.effects[0]).toEqual({
       hook: 'on_hit',
-      op: { op: 'heal_hp_bp', value: 660, target: 'self' },
+      op: { op: 'modify_self_hp_cost_bp', value: -5500 },
+    });
+    expect(bloodBowl?.downside).toEqual({
+      hook: 'on_floor_enter',
+      op: { op: 'modify_max_hp_bp', value: -800 },
     });
 
-    // Regression: relic_cold_iron_awl maps metal damage upside + hostility downside cleanly without fake fragility
+    // v1.3 lossless: relic_cold_iron_awl preserves elementFilter: 'metal' + hostility downside
     const coldAwl = relicById.get('relic_cold_iron_awl');
     expect(coldAwl?.effects[0]).toEqual({
       hook: 'on_hit',
+      elementFilter: 'metal',
       op: { op: 'add_damage_bp', value: 2800 },
     });
     expect(coldAwl?.downside).toEqual({
@@ -929,17 +969,17 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(m0?.spd).toBe(mossDef?.baseStats.spd);
     expect(m0?.skillIds).toEqual(mossDef?.skillIds);
 
-    // affix_stone_shell applies maxHpBp: +800, defBp: +2400, spdFlat: -2
+    // affix_stone_shell applies lossless v1.3 hpFlat: +8, defFlat: +3, spdFlat: -2
     expect(m1?.speciesId).toBe('seal_stele');
-    expect(m1?.maxHp).toBeGreaterThan(steleDef?.baseStats.maxHp ?? 0);
-    expect(m1?.def).toBeGreaterThan(steleDef?.baseStats.def ?? 0);
+    expect(m1?.maxHp).toBe((steleDef?.baseStats.maxHp ?? 0) + 8);
+    expect(m1?.def).toBe((steleDef?.baseStats.def ?? 0) + 3);
     expect(m1?.spd).toBe((steleDef?.baseStats.spd ?? 0) - 2);
     expect(m1?.skillIds).toEqual(steleDef?.skillIds);
 
-    // affix_sharp_fang applies atkBp: +1500, defBp: -1600
+    // affix_sharp_fang applies lossless v1.3 atkFlat: +3, defFlat: -2
     expect(m2?.speciesId).toBe('echo_eave');
-    expect(m2?.atk).toBeGreaterThan(eaveDef?.baseStats.atk ?? 0);
-    expect(m2?.def).toBeLessThan(eaveDef?.baseStats.def ?? 0);
+    expect(m2?.atk).toBe((eaveDef?.baseStats.atk ?? 0) + 3);
+    expect(m2?.def).toBe((eaveDef?.baseStats.def ?? 0) - 2);
     expect(m2?.skillIds).toEqual(eaveDef?.skillIds);
 
     // Floor 1 spawned encounters all come from CONTENT_PACK Floor 1 pool

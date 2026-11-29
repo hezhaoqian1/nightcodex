@@ -168,29 +168,60 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     expect(relicT1.party.members[0]!.hp).toBeGreaterThan(noRelicT1.party.members[0]!.hp);
   });
 
-  it('never causes Frame-0 self-KO on battle-start drain relics and clamps active HP to >= 1', () => {
+  it('never causes Frame-0 self-KO on battle-start drain relics and applies v1.3 modify_max_hp_bp on pickup without battle-start drain', () => {
+    const drainRelic: RelicDef = {
+      id: 'test_battle_start_drain',
+      name: '试血残器',
+      description: '开场失血边界测试',
+      category: 'combat',
+      rarity: 'common',
+      synergyTags: ['test'],
+      upsideSummary: '无',
+      downsideSummary: '开场失血50%',
+      effects: [{ hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 5000, target: 'self' } }],
+    };
+    const packWithDrain: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [...CONTENT_PACK.relics, drainRelic],
+    };
     const base = createRun(10001, {
       starterParty: [{ speciesId: 'echo_eave' }],
-      content: CONTENT_PACK,
+      content: packWithDrain,
     });
-    const lowHpWithDrains: RunState = {
+    // 1. Real battle-start drain relic clamps active HP safely to >= 1 (never Frame-0 self-KO)
+    const lowHpWithDrain: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: base.party.members.map((m) => ({ ...m, hp: 3 })),
+      },
+      relics: [makeRelic('test_battle_start_drain')],
+    };
+    const enteredDrain = walkToFirstEncounter(lowHpWithDrain, packWithDrain);
+    expect(enteredDrain.phase).toBe('battle');
+    expect(enteredDrain.party.members[0]!.hp).toBe(1);
+
+    // 2. Lossless v1.3 max_hp_mult relics (relic_scorched_tallies/shatter_net/jade_bi) do NOT drain HP on battle start;
+    // instead they scale maxHp cleanly upon shrine pickup via applyRelicPickupMaxHpMod.
+    const lowHpWithMaxHpRelics: RunState = {
       ...base,
       party: {
         ...base.party,
         members: base.party.members.map((m) => ({ ...m, hp: 3 })),
       },
       relics: [
-        makeRelic('relic_scorched_tallies'), // +2 charge, -2000 bp drain
-        makeRelic('relic_shatter_net'), // -2000 bp drain
-        makeRelic('relic_jade_bi'), // +14 shield, -1500 bp drain
+        makeRelic('relic_scorched_tallies'), // +2 charge, -2000 maxHp bp
+        makeRelic('relic_shatter_net'), // on_break +2 weakness, -2000 maxHp bp
+        makeRelic('relic_jade_bi'), // +14 shield, -1500 maxHp bp
       ],
     };
-
-    const entered = walkToFirstEncounter(lowHpWithDrains, CONTENT_PACK);
-    expect(entered.phase).toBe('battle');
-    expect(entered.party.members[0]!.hp).toBe(1);
-    expect(entered.party.members[0]!.shield).toBe(14);
-    expect(entered.party.members[0]!.charge).toBe(3);
+    const enteredMaxHp = walkToFirstEncounter(lowHpWithMaxHpRelics, CONTENT_PACK);
+    expect(enteredMaxHp.phase).toBe('battle');
+    expect(enteredMaxHp.party.members[0]!.hp).toBe(3);
+    expect(enteredMaxHp.party.members[0]!.shield).toBe(14);
+    expect(enteredMaxHp.party.members[0]!.charge).toBe(3);
+    const scaledParty = applyRelicPickupMaxHpMod(base.party, 'relic_scorched_tallies', CONTENT_PACK);
+    expect(scaledParty.members[0]!.maxHp).toBeLessThan(base.party.members[0]!.maxHp);
   });
 
   it('applies relic_echo_bell +60% bonus to EOT and switch-out pending_echo discharge', () => {
@@ -282,8 +313,18 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     // Effect 0 (direct hit) takes the -14% drawback; Effect 1 (detonate_status) is EXEMPT!
     expect(hitsTablet[0]!.damage).toBeLessThan(hitsBase[0]!.damage);
     expect(hitsTablet[1]!.damage).toBe(hitsBase[1]!.damage);
-    // And seal_tablet also re-applies +2 seal stacks after hit!
-    expect(getStacks(resTablet.battle!.enemies[0], 'seal')).toBe(2);
+    // Lossless v1.3 triggerStatusId:'seal': seal_cinnabar detonates (does not apply) seal -> 0 seal leaked!
+    expect(getStacks(resTablet.battle!.enemies[0], 'seal')).toBe(0);
+    // Casting seal_etch (skillIndex 0, applies seal) on seal_vermilion DOES get +2 extra seal stacks!
+    const etchBase = step(entered, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const etchTablet = step(
+      { ...entered, relics: [makeRelic('relic_seal_tablet')] },
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(getStacks(etchTablet.battle!.enemies[0], 'seal')).toBe(
+      getStacks(etchBase.battle!.enemies[0], 'seal') + 2,
+    );
   });
 
   it('does not trigger on_hit relic hooks on pure non-damage skills (shield/heal)', () => {
@@ -316,7 +357,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     expect(afterShield.party.members[0]!.hp).toBeLessThanOrEqual(hpBefore);
   });
 
-  it('executes creature affix on_battle_start shield, on_hit statuses, and active pactBonusBp', () => {
+  it('executes creature affix on_battle_start shield, lossless oncePerBattle triggerStatusId, and active pactBonusBp', () => {
     const plain = createRun(10001, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
       content: CONTENT_PACK,
@@ -336,27 +377,77 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     expect(bAffix.party.members[0]!.shield).toBe(bPlain.party.members[0]!.shield + 6);
     expect(bAffix.battle!.pactFactors.chanceBp).toBe(bPlain.battle!.pactFactors.chanceBp + 500);
 
-    // Attacking enemies[0] explicitly applies affix_deep_miasma (corrode +1) and affix_spirit_calm (weakness +1)
-    const noCalmSameSpeed: RunState = {
+    // Lossless v1.3 negative scope: echo_eave skill 0 (echo_bell) applies echo, NOT corrode/weakness -> zero leak!
+    const noAffixSameStats: RunState = {
       ...bAffix,
       party: {
         ...bAffix.party,
-        members: bAffix.party.members.map((m, idx) =>
-          idx === 0 ? { ...m, affixes: ['affix_stone_shell', 'affix_deep_miasma'] } : m,
-        ),
+        members: bAffix.party.members.map((m, idx) => (idx === 0 ? { ...m, affixes: [] } : m)),
       },
     };
-    const tNoCalm = step(withEnemyShield(noCalmSameSpeed, 0), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
-    const tAffix = step(withEnemyShield(bAffix, 0), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
-    const corrodeAppliedEvent = tAffix.lastEvents.find(
+    const tEchoPlain = step(
+      withEnemyShield(noAffixSameStats, 0),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const tEchoLeak = step(
+      withEnemyShield(bAffix, 0),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      tEchoLeak.lastEvents.some(
+        (e) =>
+          e.type === 'status_applied' &&
+          e.targetUid === bAffix.battle!.enemies[0]!.uid &&
+          e.statusId === 'corrode',
+      ),
+    ).toBe(false);
+    expect(tEchoLeak.battle!.enemies[0]!.weakness).toBe(tEchoPlain.battle!.enemies[0]!.weakness);
+
+    // Lossless v1.3 positive + oncePerBattle: corrode_moss + affix_deep_miasma gets +1 corrode T1 only
+    const mossAffix = walkToFirstEncounter(
+      createRun(10001, {
+        starterParty: [{ speciesId: 'corrode_moss', affixes: ['affix_deep_miasma'] }],
+        content: CONTENT_PACK,
+      }),
+      CONTENT_PACK,
+    );
+    const mossT1 = step(withEnemyShield(mossAffix, 0), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const mossT1Evt = mossT1.lastEvents.find(
       (e) =>
         e.type === 'status_applied' &&
-        e.targetUid === bAffix.battle!.enemies[0]!.uid &&
-        e.statusId === 'corrode' &&
-        e.stacks === 1,
+        e.targetUid === mossAffix.battle!.enemies[0]!.uid &&
+        e.statusId === 'corrode',
     );
-    expect(corrodeAppliedEvent).toBeDefined();
-    expect(tAffix.battle!.enemies[0]!.weakness).toBe(tNoCalm.battle!.enemies[0]!.weakness + 1);
+    expect(mossT1Evt?.type === 'status_applied' ? mossT1Evt.stacks : 0).toBe(3); // base 2 + 1 on T1
+    const mossT2 = step(mossT1, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const mossT2Evt = mossT2.lastEvents.find(
+      (e) =>
+        e.type === 'status_applied' &&
+        e.targetUid === mossAffix.battle!.enemies[0]!.uid &&
+        e.statusId === 'corrode',
+    );
+    expect(mossT2Evt?.type === 'status_applied' ? mossT2Evt.stacks : 0).toBe(2); // oncePerBattle expired on T2
+
+    // Lossless v1.3 positive: ember_phosphor + affix_spirit_calm casting ember_wisp (applies weakness) gets +1 weakness on T1
+    const phosAffix = walkToFirstEncounter(
+      createRun(10001, {
+        starterParty: [{ speciesId: 'ember_phosphor', affixes: ['affix_spirit_calm'] }],
+        content: CONTENT_PACK,
+      }),
+      CONTENT_PACK,
+    );
+    const phosNoCalmSameStats: RunState = {
+      ...phosAffix,
+      party: {
+        ...phosAffix.party,
+        members: phosAffix.party.members.map((m, idx) => (idx === 0 ? { ...m, affixes: [] } : m)),
+      },
+    };
+    const pNoCalm = step(withEnemyShield(phosNoCalmSameStats, 0), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const pCalm = step(withEnemyShield(phosAffix, 0), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    expect(pCalm.battle!.enemies[0]!.weakness).toBe(pNoCalm.battle!.enemies[0]!.weakness + 1);
 
     // Switching away from affix_spirit_calm removes its active pactBonusBp cleanly
     const switched = step(bAffix, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
@@ -672,6 +763,12 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
       // Guarantee fainted member always revives cleanly with >= 1 HP even under floor-drain relics
       expect(relicDescended.party.members[1]!.hp).toBeGreaterThanOrEqual(1);
 
+      // 5. Shrine pickup modify_max_hp_bp (v1.3 lossless maxHp scaling)
+      const scaledPickup = applyRelicPickupMaxHpMod(baseRun.party, def.id, CONTENT_PACK);
+      if (scaledPickup.members[0]!.maxHp !== baseRun.party.members[0]!.maxHp) {
+        observedDelta = true;
+      }
+
       if (!observedDelta) {
         unverifiedRelics.push(def.id);
       }
@@ -684,6 +781,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     const rescued: readonly {
       readonly relicId: string;
       readonly squad: readonly [string, string, string];
+      readonly skillIndex?: number;
       readonly check: (ctx: {
         readonly baseEnter: RunState;
         readonly relicEnter: RunState;
@@ -727,19 +825,22 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
       {
         relicId: 'relic_seal_tablet',
         squad: ['seal_edict', 'seal_vermilion', 'seal_script'],
-        check: ({ baseT1, relicT1 }) => {
-          // +2 extra seal stacks on hit with -14% direct hit tradeoff
+        check: ({ baseEnter, relicEnter, baseT1, relicT1 }) => {
+          // Lossless v1.3: seal_edict triggers seal_decree (on_enter: +2 -> +4) AND seal_etch (T1: +2 -> +4)
+          expect(getStacks(relicEnter.battle!.enemies[0], 'seal')).toBe(
+            getStacks(baseEnter.battle!.enemies[0], 'seal') + 2,
+          );
           expect(getStacks(relicT1.battle!.enemies[0], 'seal')).toBe(
-            getStacks(baseT1.battle!.enemies[0], 'seal') + 2,
+            getStacks(baseT1.battle!.enemies[0], 'seal') + 4,
           );
           expect(relicT1.battle!.enemies[0]!.hp).toBeGreaterThanOrEqual(baseT1.battle!.enemies[0]!.hp);
         },
       },
       {
         relicId: 'relic_abyss_inkstone',
-        squad: ['corrode_abyss', 'echo_tide', 'ember_phosphor'],
+        squad: ['echo_tide', 'corrode_abyss', 'ember_phosphor'],
         check: ({ baseT1, relicT1 }) => {
-          // +32% burst offense lowers enemy HP faster
+          // Lossless v1.3 elementFilter:'water' +32% burst offense on echo_tide's echo_surge lowers enemy HP faster
           expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
@@ -768,8 +869,9 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
       {
         relicId: 'relic_well_chime',
         squad: ['corrode_moss', 'corrode_abyss', 'echo_well'],
+        skillIndex: 2,
         check: ({ baseT1, relicT1, baseEnter, relicEnter }) => {
-          // +1 weakness on hit, +16 hostility tradeoff
+          // Lossless v1.3 triggerStatusId:'weakness': uni_moss_dew applies +1 extra weakness, +16 hostility tradeoff
           expect(relicT1.battle!.enemies[0]!.weakness).toBe(baseT1.battle!.enemies[0]!.weakness + 1);
           expect(relicEnter.battle!.enemies[0]!.hostility).toBe(
             baseEnter.battle!.enemies[0]!.hostility + 16,
@@ -794,11 +896,12 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         content: CONTENT_PACK,
       });
       const relicRun: RunState = { ...baseRun, relics: [makeRelic(item.relicId)] };
+      const skillIndex = item.skillIndex ?? 0;
 
       const baseEnter = walkToFirstEncounter(baseRun, CONTENT_PACK);
       const relicEnter = walkToFirstEncounter(relicRun, CONTENT_PACK);
-      const baseT1 = step(baseEnter, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
-      const relicT1 = step(relicEnter, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      const baseT1 = step(baseEnter, { type: 'use_skill', skillIndex }, CONTENT_PACK);
+      const relicT1 = step(relicEnter, { type: 'use_skill', skillIndex }, CONTENT_PACK);
 
       const damagedStairs: RunState = {
         ...baseRun,
@@ -817,6 +920,62 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
 
       item.check({ baseEnter, relicEnter, baseT1, relicT1, baseDescend, relicDescend });
     }
+  });
+
+  it('enforces live CONTENT_PACK v1.3 lossless scoping (elementFilter & self_hp_cost_mult without cross-element bleed)', () => {
+    // 1. relic_cold_iron_awl (+28% metal damage): boosts echo_eave (metal) but does NOT boost corrode_moss (wood)
+    const metalBase = walkToFirstEncounter(
+      createRun(10001, { starterParty: [{ speciesId: 'echo_eave' }], content: CONTENT_PACK }),
+      CONTENT_PACK,
+    );
+    const metalNoRelic = step(metalBase, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const metalWithAwl = step(
+      { ...metalBase, relics: [makeRelic('relic_cold_iron_awl')] },
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    const metalHit0 = metalNoRelic.lastEvents.find(
+      (e) => e.type === 'attack_resolved' && e.skillId === 'echo_bell',
+    );
+    const metalHit1 = metalWithAwl.lastEvents.find(
+      (e) => e.type === 'attack_resolved' && e.skillId === 'echo_bell',
+    );
+    expect(metalHit1?.type === 'attack_resolved' ? metalHit1.damage : 0).toBeGreaterThan(
+      metalHit0?.type === 'attack_resolved' ? metalHit0.damage : 999,
+    );
+
+    const woodBase = walkToFirstEncounter(
+      createRun(10001, { starterParty: [{ speciesId: 'corrode_moss' }], content: CONTENT_PACK }),
+      CONTENT_PACK,
+    );
+    const woodNoRelic = step(woodBase, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const woodWithAwl = step(
+      { ...woodBase, relics: [makeRelic('relic_cold_iron_awl')] },
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    const woodHit0 = woodNoRelic.lastEvents.find(
+      (e) => e.type === 'attack_resolved' && e.skillId === 'corrode_spore',
+    );
+    const woodHit1 = woodWithAwl.lastEvents.find(
+      (e) => e.type === 'attack_resolved' && e.skillId === 'corrode_spore',
+    );
+    expect(woodHit1?.type === 'attack_resolved' ? woodHit1.damage : -1).toBe(
+      woodHit0?.type === 'attack_resolved' ? woodHit0.damage : -2,
+    );
+
+    // 2. relic_blood_wick_bowl (self_hp_cost_mult 0.45 -> -5500 bp): cuts ember_candle ember_sear HP recoil by 55%
+    const emberBase = walkToFirstEncounter(
+      createRun(10001, { starterParty: [{ speciesId: 'ember_candle' }], content: CONTENT_PACK }),
+      CONTENT_PACK,
+    );
+    const emberNoBowl = step(emberBase, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    const emberWithBowl = step(
+      { ...emberBase, relics: [makeRelic('relic_blood_wick_bowl')] },
+      { type: 'use_skill', skillIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(emberWithBowl.party.members[0]!.hp).toBeGreaterThan(emberNoBowl.party.members[0]!.hp);
   });
 
   it('ignores inactive relics, resists malformed NaN/prototype definitions, and stays deterministic + pure under deepFreeze & JSON round-trip', () => {
