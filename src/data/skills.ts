@@ -16,7 +16,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'corrode', 'wood', 'debuff'],
-    description: '【无耗·+1充能·铺蚀起手】喷吐冷苔浊雾浸蚀单体，造成 12 点木行伤害并挂 2 层「腐蚀」（削防与回合末侵蚀）；直伤清浅，专为引爆技埋雷。',
+    description: '【无耗·+1充能·铺蚀起手】喷吐冷苔浊雾浸蚀单体，造成 12 点木行伤害并挂 2 层「腐蚀」（削防与回合末侵蚀，每回合末自然衰减 1 层）；直伤清浅，单兽连铺或配合队友即可快速达标引爆。',
   },
   {
     id: 'corrode_rend',
@@ -33,7 +33,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'corrode', stacks: 1, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'corrode', 'metal'],
-    description: '主动无耗、获 1 点充能：撕咬敌方前排，先剥离 14 点护盾并造成 13 点金行伤害，附加 1 层「腐蚀」；仅限前排目标。',
+    description: '【无耗·+1充能·剥盾起手】优先撕咬敌方前排（前排清空顺延后排），先剥离 14 点护盾再造成 13 点金行伤害并挂 1 层「腐蚀」；剥盾击碎护盾时可直接引爆「折锋破壁」，单回合连拿 2 点充能。',
   },
   {
     id: 'corrode_dissolve',
@@ -49,7 +49,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['breaker', 'shield_break', 'vulnerable', 'metal'],
-    description: '耗 1 点充能：猛力瓦解敌方前排 26 点护盾并造成 22 点金行伤害，附加 2 层「易伤」；若敌方无盾则收益折损。',
+    description: '【耗 1 充能·重盾粉碎】优先瓦解敌方前排至多 26 点护盾（前排清空顺延后排），再倾泻 22 点金行重击并附 2 层「易伤」；只要成功破盾即可触发「折锋破壁」当场返还 1 点充能并叠 2 层「虚弱」，专拆篆印/敕印重盾。',
   },
   {
     id: 'corrode_bloom',
@@ -73,7 +73,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'corrode', 'weakness', 'bond_setup'],
-    description: '【需目标 ≥2 层腐蚀·清层转弱】引爆并清空目标全部「腐蚀」（每层 9 点木行溃蚀伤害，并按层数转化等量「虚弱」、至多 3 层），额外再补 1 层「虚弱」——一击既打出溃蚀爆发又把敌兽压入结契窗口。',
+    description: '【需目标 ≥2 层腐蚀·清层转弱】引爆并清空目标全部「腐蚀」（每层 9 点木行溃蚀伤害，并按层数转化等量「虚弱」、至多 3 层），额外再补 1 层「虚弱」——因腐蚀每回合末自然 -1 层，单兽需连铺两合或借队友叠层后一击把敌兽压入结契窗口。',
   },
   {
     id: 'corrode_miasma',
@@ -104,7 +104,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'damage', power: 4 },
     ],
     tags: ['passive', 'on_turn_end', 'corrode', 'water'],
-    description: '回合结束触发：只要存活至回合末，冷浊夜露渗入敌方全阵，造成 4 点水行侵蚀伤害并附加 1 层「腐蚀」。',
+    description: '【回合末自动触发·须主战在场】只要作为主战存活至回合末，冷浊夜露先向敌方全阵渗入 1 层「腐蚀」（正好对冲回合末 -1 衰减并触发侵蚀）再造成 4 点水行群伤；待命位不触发。',
   },
 
   // ==================== 刻印族 (seal) — 6 技 ====================
@@ -153,7 +153,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 1, target: 'target' } },
     ],
     tags: ['passive', 'on_turn_end', 'seal', 'shield', 'earth'],
-    description: '回合结束触发：碑面古印在夜色中回荡，为自身补充 10 点护盾并对敌方前排补刻 1 层「印记」；遇破盾流易被瓦解。',
+    description: '【回合末自动触发·须主战在场】只要作为主战存活至回合末，碑面古印回荡为自身补充 10 点护盾并对敌方前排（前排清空顺延后排）补刻 1 层「印记」；待命位不触发，遇破盾流易被瓦解。',
   },
   {
     id: 'seal_cinnabar',
@@ -177,7 +177,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'seal', 'fire'],
-    description: '须目标至少有 2 层「印记」：以朱砂穿盾造成 14 点火行伤害，并引爆清空全部「印记」（每层追加 10 点裂印伤害）。',
+    description: '【需目标 ≥2 层印记·首段穿盾爆印】首段以朱砂无视护盾造成 14 点火行伤害，随即引爆清空目标全部「印记」（每层追加 10 点火行裂印伤，该段先扣护盾）——可直享队友落印池一步引爆。',
   },
   {
     id: 'seal_shackle',
@@ -236,7 +236,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'target' } },
     ],
     tags: ['generator', 'multi_hit', 'backline', 'echo', 'metal'],
-    description: '主动无耗、获 1 点充能：袭扰敌方后排，连击 2 段每段 8 点金行伤害（附 40% 回声余响）并附加 1 层「回声」；遇高甲易被减免。',
+    description: '【无耗·+1充能·越排连斩】优先越排全额打击敌方后排（无视后排掩护减伤；后排清空时自动转打前排），2 段每段 8 点金行伤害并蓄积 40% 回声余响（回合末/换阵释放），挂 1 层「回声」；遇厚盾重甲易被稀释。',
   },
   {
     id: 'echo_wind',
@@ -251,7 +251,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'target' } },
     ],
     tags: ['passive', 'on_turn_end', 'backline', 'echo', 'metal'],
-    description: '回合结束触发：残檐铁马借夜风轻颤，对敌方后排造成 8 点金行伤害（附 35% 回声余响）并附加 1 层「回声」。',
+    description: '【回合末自动触发·须主战在场】残檐铁马借夜风轻颤，优先越排全额击打敌方后排（无后排时顺延前排），造成 8 点金行伤害、蓄积 35% 回声余响（回合末/换阵释放）并挂 1 层「回声」——与主攻技一回合速叠 2 层回声（待命位不触发）。',
   },
   {
     id: 'echo_ripple',
@@ -284,7 +284,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -14 },
     ],
     tags: ['support', 'heal', 'charge', 'calm', 'bond_setup', 'water'],
-    description: '冷却 2 回合：幽远井鸣抚平全阵，为全队回复 16 点气血、回流 1 点充能并安抚敌意 14 点；本回合不造成伤害。',
+    description: '【冷却 2 回合·全队充能续航·零伤安抚】幽远井鸣抚平全阵，为己方全体存活兽（含待命位）各回复 16 点气血并全员 +1 充能（受「封能」阻断），同时平息敌方全阵 14 点敌意；全谱唯一的团队群充与零误杀保契中枢。',
   },
   {
     id: 'echo_toll',
@@ -357,7 +357,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 14 },
     ],
     tags: ['burst', 'self_damage', 'shield', 'ember', 'fire'],
-    description: '自损 10% 最大气血：以血饲灯重创敌方前排造成 26 点火行伤害，自叠 2 层「薪火」并凝出 14 点烛蜡护盾缓冲反噬；残血时慎用。',
+    description: '【自损 10% 最大气血·不获充能·盾护重焰】优先轰击敌方前排（前排清空顺延后排）倾泻 26 点火行重伤，自叠 2 层「薪火」并凝出 14 点护盾缓冲反噬，顺势触发残薪背水增伤并为「薪尽爆燃」垫满层数；当前气血不高于消耗值时无法施放（须留至少 1 点气血）。',
   },
   {
     id: 'ember_char',
@@ -469,7 +469,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'gain_charge', chargeGain: 1 },
     ],
     tags: ['universal', 'passive', 'on_break', 'weakness', 'bond_setup', 'metal'],
-    description: '破盾触发：击碎目标护盾瞬间震出破绽，立刻施加 2 层「虚弱」并使自身获得 1 点充能；对无盾敌兽无法触发。',
+    description: '【破盾自动触发·不耗行动】凭直击、剥盾或回声击碎目标护盾瞬间，立刻施加 2 层「虚弱」并使自身 +1 充能（受「封能」阻断；回合末腐蚀侵蚀破盾及无盾目标不触发）。',
   },
   {
     id: 'uni_cinder_thrust',
@@ -518,7 +518,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['universal', 'control', 'charge_lock', 'weakness', 'water'],
-    description: '冷却 2 回合：以冷泉压制敌方真息，造成 17 点水行伤害，并施加 1 层「封能」与 1 层「虚弱」，打断高费大招。',
+    description: '【冷却 2 回合·先手卡能压弱】以冷泉压制单体真息造成 17 点水行伤害，附加 1 层「封能」（阻止本回合获得新充能，回合末衰减；凭先手压慢敌方大招节奏）与 1 层「虚弱」。',
   },
   {
     id: 'uni_stone_step',
@@ -553,7 +553,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield', 'corrode', 'earth'],
-    description: '主动无耗、获 1 点充能：倾泻碱盐撞击敌方前排造成 9 点土行伤害，自身凝出 7 点护盾并附加 2 层「腐蚀」；直伤偏弱且仅限前排。',
+    description: '【无耗·+1充能·盐壁叠蚀】优先撞击敌方前排（前排清空顺延后排）造成 9 点土行伤害，自身凝出 7 点护盾并挂 2 层「腐蚀」；直伤偏弱，重在站场叠盾与铺蚀。',
   },
   {
     id: 'corrode_siphon',
@@ -577,7 +577,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'shield', 'weakness', 'bond_setup', 'corrode', 'earth'],
-    description: '耗 1 点充能：抽取并清空目标全部「腐蚀」化为自身护盾（每层 8 点），并施加 1 层「虚弱」；目标无腐蚀时护盾落空。',
+    description: '【耗 1 充能·零伤吸蚀化盾】零伤害防误杀，抽取并清空目标全部「腐蚀」化为自身护盾（每层 8 点），并施加 1 层「虚弱」；因腐蚀每回合末衰减 1 层，配合蚀渊队友叠高后可一口吸出巨盾（0 层时护盾落空）。',
   },
   {
     id: 'corrode_briar',
@@ -594,7 +594,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'multi_hit', 'corrode', 'wood'],
-    description: '主动无耗、获 1 点充能：倒刺枯藤先剥离敌方前排 12 点护盾，再连抽 2 段每段 6 点木行伤害并附加 2 层「腐蚀」；专克土盾但仅限前排且遇高甲易受减伤。',
+    description: '【无耗·+1充能·木行拆盾连抽】优先攻击敌方前排（前排清空顺延后排），先剥离 12 点护盾再连抽 2 段每段 6 点木行伤害并挂 2 层「腐蚀」；剥盾或连抽击碎护盾瞬间立刻触发「裂石断根」追斩。',
   },
   {
     id: 'corrode_gall',
@@ -618,7 +618,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'corrode', 'wood'],
-    description: '耗 1 点充能：以酸刺穿盾造成 11 点木行伤害，并按目标当前「腐蚀」层数追加每层 5 点余蚀伤害（仅消耗 1 层以保留减甲）。',
+    description: '【耗 1 充能·首段穿盾留层续蚀】首段以酸刺无视护盾造成 11 点木行伤害，随即按目标当前全部「腐蚀」层数结算每层 5 点木行余蚀伤（该段先扣护盾）且仅消耗 1 层——目标留有 ≥2 层腐蚀时施放既打爆发又能保留减甲（0 层时无余蚀追加）。',
   },
   {
     id: 'corrode_haze',
@@ -711,7 +711,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'seal', 'wood'],
-    description: '主动无耗、获 1 点充能：以缠碑青藤剥离敌方前排 12 点护盾并造成 11 点木行伤害，落刻 2 层「印记」；直伤较轻且仅限前排，专克土行厚盾。',
+    description: '【无耗·+1充能·藤篆剥盾】优先以缠碑青藤剥离敌方前排（前排清空顺延后排）12 点护盾并造成 11 点木行伤害，落刻 2 层「印记」；直伤较轻，专克土行厚盾。',
   },
   {
     id: 'seal_chisel',
@@ -751,7 +751,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -8 },
     ],
     tags: ['passive', 'on_enter', 'swap_synergy', 'shield', 'seal', 'calm', 'earth'],
-    description: '登场换入触发：敕玺落阶威压全殿，为自身增厚 8 点护盾，向敌方全阵落 2 层「印记」并平息 8 点敌意。',
+    description: '【登场换入自动触发·不耗行动】首发入战或换入落地瞬间威压全殿，免费为自身增厚 8 点护盾、向敌方全阵直接落 2 层「印记」（当场解锁队友引印爆发门槛）并平息敌方全阵 8 点敌意。',
   },
   {
     id: 'seal_gavel',
@@ -776,7 +776,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'shield', 'control', 'charge_lock', 'seal', 'earth'],
-    description: '耗 2 点充能：镇玺砸落全阵造成 14 点土行伤害并全体施加 1 层「封能」，按敌阵「印记」层数回护自身（每层 5 点护盾，各仅耗 1 层）。',
+    description: '【耗 2 充能·群砸留印吸盾】镇玺砸落敌方全阵造成 14 点土行群伤，逐一按每名敌兽当前「印记」层数叠加化为自身护盾（每层 5 点、各仅耗 1 层保留余印），并全体附 1 层「封能」（阻止本回合新充能，回合末衰减）。',
   },
 
   // ==================== 幽鸣族扩充 (echo) — 新增 6 技 ====================
@@ -810,7 +810,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 1, target: 'target' } },
     ],
     tags: ['passive', 'on_enter', 'swap_synergy', 'multi_hit', 'echo', 'vulnerable', 'wood'],
-    description: '登场换入触发：骤起竹啸掠袭敌方前排，连击 2 段每段 6 点木行伤害（附 40% 余响），叠加 2 层「回声」与 1 层「易伤」。',
+    description: '【登场换入自动触发·不耗行动】首发入战或换入落地瞬间骤起竹啸掠袭敌方前排（前排清空顺延后排），免费打出 2 段每段 6 点木行连击（蓄积 40% 余响）并挂 2 层「回声」与 1 层「易伤」。',
   },
   {
     id: 'echo_pluck',
@@ -826,7 +826,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'backline', 'echo', 'fire'],
-    description: '主动无耗、获 1 点充能：拨动焦弦越排直击敌方后排，造成 11 点火行伤害（附 45% 回声余响）并附加 2 层「回声」。',
+    description: '【无耗·+1充能·后排点名】优先越排全额直击敌方后排（无视后排掩护减伤；无后排时顺延前排），造成 11 点火行伤害、蓄积 45% 回声余响并立刻挂 2 层「回声」——单发即凑齐下回合「断弦绝响」门槛。',
   },
   {
     id: 'echo_snap',
@@ -850,7 +850,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'backline', 'pierce', 'echo', 'fire'],
-    description: '须敌方后排至少有 2 层「回声」：崩弦穿盾造成 10 点火行伤害，并引爆清空目标全部「回声」（每层追加 10 点灼音伤害）。',
+    description: '【需锁定目标 ≥2 层回声·越排绝杀】优先锁定敌方后排（无视后排掩护；后排清空自动顺延前排），首段 10 点穿盾火伤直入气血，随即引爆清空目标全部「回声」（每层追加 10 点火行灼音伤，该段先扣护盾）。',
   },
   {
     id: 'echo_surge',
@@ -892,7 +892,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -12 },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'control', 'charge_lock', 'weakness', 'calm', 'bond_setup', 'echo', 'water'],
-    description: '耗 2 点充能：低频潮鸣震荡敌方全阵，按当前「回声」层数结算水行余波并转化等量「虚弱」（每层 5 点伤害、至多 3 层虚弱，各仅耗 1 层「回声」），全体「封能」1 层并降敌意 12 点。',
+    description: '【耗 2 充能·全阵控场转弱】按敌方全阵各自「回声」层数结算每层 5 点水行余波并转化等量「虚弱」（至多 3 层、各仅耗 1 层；0 层目标不吃余波/转弱），同时全阵附 1 层「封能」（阻本回合新充能）并降敌意 12 点——先借「暗汐低鸣」/「潮息返韵」铺层收益最佳。',
   },
 
   // ==================== 残薪族扩充 (ember) — 新增 6 技 ====================
@@ -911,7 +911,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
     tags: ['generator', 'shield_break', 'ember', 'wood'],
-    description: '主动无耗、获 1 点充能：燃起松脂撞裂敌方前排 10 点护盾并造成 13 点木行伤害，为自身蓄积 2 层「薪火」；仅限前排目标。',
+    description: '【无耗·+1充能·剥盾蓄薪】优先撞裂敌方前排（前排清空顺延后排）10 点护盾并造成 13 点木行伤害，为自身蓄积 2 层「薪火」。',
   },
   {
     id: 'ember_sap',
@@ -928,7 +928,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['aoe', 'bruiser', 'self_damage', 'weakness', 'bond_setup', 'ember', 'wood'],
-    description: '自损 10% 最大气血并获 1 点充能：泼洒燃松脂横扫敌方全阵造成 13 点木行伤害并施加 1 层「虚弱」，同时为自身蓄积 2 层「薪火」，为焦木续烬铺垫节奏。',
+    description: '【自损 10% 最大气血·+1充能·群扫铺薪】全谱唯一回能燃血技：泼洒燃松脂横扫敌方全阵造成 13 点木行群伤并全体挂 1 层「虚弱」，同时自蓄 2 层「薪火」直通下回合「焦木续烬」；当前气血不高于消耗值时无法施放（须留至少 1 点气血）。',
   },
   {
     id: 'ember_wisp',
@@ -945,7 +945,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['generator', 'backline', 'weakness', 'bond_setup', 'ember', 'water'],
-    description: '主动无耗、获 1 点充能：弹出青白冷磷越排袭扰敌方后排造成 13 点水行伤害并施加 1 层「虚弱」，同时为自身积蓄 2 层「薪火」。',
+    description: '【无耗·+1充能·越排袭弱蓄薪】优先越排全额打击敌方后排（无视后排掩护减伤；无后排时顺延前排），造成 13 点水行伤害并挂 1 层「虚弱」，同时自蓄 2 层「薪火」为「冷焰穿魂」铺路。',
   },
   {
     id: 'ember_chill',
@@ -970,7 +970,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'self_damage', 'vulnerable', 'ember', 'water'],
-    description: '自损 8% 最大气血：燃尽自身全部「薪火」贯刺单体目标，造成 15 点穿盾水行伤害加每层 9 点冷焰爆伤，并施加 2 层「易伤」。',
+    description: '【自损 8% 最大气血·首段穿盾燃焰】首段无视护盾直刺 15 点水行伤害，随即燃尽自身全部「薪火」（每层追加 9 点水行冷焰爆伤，该段先扣护盾）并挂 2 层「易伤」；0 层薪火亦可施放但无爆伤，当前气血不高于消耗值时禁放（须留至少 1 点气血）。',
   },
   {
     id: 'ember_stoke',
@@ -985,7 +985,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 6 },
     ],
     tags: ['passive', 'on_turn_end', 'shield', 'ember', 'metal'],
-    description: '回合结束触发：炭炉暗风自鼓，只要存活至回合末便为自身增添 1 层「薪火」并修补 6 点铜壳护盾。',
+    description: '【回合末自动触发·须主战在场】炭炉暗风自鼓，只要作为主战存活至回合末便自蓄 1 层「薪火」并修补 6 点护盾——开场 14 盾配「挑灯引薪」，1 回合即可攒齐 2 充能与 3 薪火待发（待命位不触发）。',
   },
   {
     id: 'ember_molten',
@@ -1011,7 +1011,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 1, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'shield_break', 'vulnerable', 'ember', 'metal'],
-    description: '耗 2 点充能：倾倒熔铜瓦解敌方前排 16 点护盾并造成 10 点金行伤害，燃尽全部「薪火」每层追加 5 点爆伤且附 1 层「易伤」。',
+    description: '【耗 2 充能·剥盾倾炉】优先瓦解敌方前排 16 点护盾（前排清空顺延后排）并造成 10 点金行伤害，随即燃尽自身全部「薪火」（每层追加 5 点金行爆伤）且附 1 层「易伤」；0 层薪火亦可施放但爆发大减，蓄满再倾炉。',
   },
 
   // ==================== 通用战术技扩充 (universal) — 新增 6 技 ====================
@@ -1028,7 +1028,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['universal', 'passive', 'on_hit', 'shield', 'weakness', 'bond_setup', 'earth'],
-    description: '受击触发（每回合至多 1 次，须气血受损）：飞扬碎砾为自身凝出 7 点护盾，并令来袭者陷入 1 层「虚弱」以挫其锐气。',
+    description: '【受击自动触发·须气血受损·每回合至多 1 次】遭攻击且实际扣血时（护盾全额抵消不触发），飞扬碎砾自动为自身凝出 7 点护盾并令来袭者陷入 1 层「虚弱」。',
   },
   {
     id: 'uni_root_crack',
@@ -1043,7 +1043,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['universal', 'passive', 'on_break', 'vulnerable', 'wood'],
-    description: '破盾触发：击碎敌方护盾的刹那迸发木根追击，额外造成 10 点木行伤害并施加 2 层「易伤」；对无盾目标无法触发。',
+    description: '【破盾自动触发·不耗行动】凭直击、剥盾或回声击碎敌方护盾刹那迸发木根追斩，免费追加 10 点木行伤害并挂 2 层「易伤」（+24% 承伤）；回合末腐蚀侵蚀破盾及无盾目标不触发。',
   },
   {
     id: 'uni_ink_mist',
@@ -1058,7 +1058,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['universal', 'passive', 'on_turn_end', 'heal', 'calm', 'bond_setup', 'water'],
-    description: '回合结束触发：松烟水雾漫润全阵，为己方全体缓回 6 点气血并平息敌方 6 点敌意；无任何直接输出，依赖前排掩护。',
+    description: '【回合末自动触发·须主战在场】只要作为主战存活至回合末，松烟水雾便漫润全阵，为己方全队存活兽（含待命位）缓回 6 点气血并平息敌方全阵 6 点敌意；无直伤，需凭「墨篆护阵」护盾站稳前线（待命位不触发）。',
   },
   {
     id: 'uni_jade_bolt',
@@ -1074,7 +1074,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 1, target: 'target' } },
     ],
     tags: ['universal', 'backline', 'control', 'charge_lock', 'vulnerable', 'wood'],
-    description: '耗 1 点充能：越排疾射青竹锋矢，对敌方后排造成 14 点木行伤害，施加 1 层「封能」与 1 层「易伤」压制敌方核心。',
+    description: '【耗 1 充能·越排截脉控场】优先越排全额疾射敌方后排（无视后排掩护减伤；无后排时顺延前排），造成 14 点木行伤害，施加 1 层「封能」（阻止本回合新充能）与 1 层「易伤」压制敌方核心。',
   },
   {
     id: 'uni_tide_calm',
@@ -1090,7 +1090,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'heal', power: 6 },
     ],
     tags: ['universal', 'passive', 'on_hit', 'echo', 'calm', 'heal', 'bond_setup', 'water'],
-    description: '受击触发（每回合至多 1 次，须气血受损）：以潮声反荡令攻击者附 1 层「回声」并降 8 点敌意，同时自愈 6 点气血。',
+    description: '【受击自动触发·须气血受损·每回合至多 1 次】遭攻击且实际扣血时（护盾全额抵消不触发），以潮声反荡令来袭者附 1 层「回声」并降 8 点敌意，同时自愈 6 点气血。',
   },
   {
     id: 'uni_lantern_mend',

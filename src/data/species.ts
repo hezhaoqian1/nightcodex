@@ -43,7 +43,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     preferredRow: 'back',
     stats: { hp: 100, atk: 18, def: 11, spd: 16 },
     skillIds: ['corrode_spore', 'corrode_miasma', 'corrode_seep'],
-    weaknessNote: '惧土行镇压（1.35倍）；本体护甲偏薄且依赖持续叠蚀滚雪球，遭土行强攻或断层净化时压制力骤降。',
+    weaknessNote: '惧土行镇压（1.35倍）；本体护甲偏薄（DEF 11）且依赖主战站场续叠「腐蚀」，一旦遭土行强攻速切或被「封能」断掉 2 费「渊潮漫蚀」、腐蚀自然衰减断层时，压制力骤降。',
     weaknessTags: ['earth_weak', 'low_def', 'stack_dependent', 'backline_fragile'],
     baseBondRate: 0.22,
     baseHostility: 44,
@@ -69,7 +69,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     weaknessTags: ['wood_weak', 'low_atk', 'low_spd', 'shield_reliant'],
     baseBondRate: 0.44,
     baseHostility: 22,
-    lore: '驼负半截苔痕残碑的石甲重兽，碑面阴刻镇夜古印，愈受敲击残纹愈显幽光。',
+    lore: '驼负半截苔痕残碑的石甲重兽，碑面阴刻镇夜古印，每逢夜末残纹愈显幽光，主战固守间自补重盾并续刻石印。',
   },
   {
     id: 'seal_vermilion',
@@ -122,7 +122,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     weaknessTags: ['fire_weak', 'low_hp', 'low_atk', 'low_def', 'armor_walled'],
     baseBondRate: 0.46,
     baseHostility: 20,
-    lore: '栖身破庙飞檐断铃间的瘦影蝠兽，振翅夹带铁马余响，善借回声连段侵扰敌阵后排。',
+    lore: '栖身破庙飞檐断铃间的瘦影蝠兽，振翅夹带铁马余响；既能越过前排铁壁直切敌方脆皮后排，又能主战回合末自动补铃叠满「回声」后一举震律清场。',
   },
   {
     id: 'echo_well',
@@ -138,7 +138,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     weaknessTags: ['earth_weak', 'low_atk', 'low_burst', 'team_reliant'],
     baseBondRate: 0.38,
     baseHostility: 16,
-    lore: '盘踞枯井青砖壁的水纹鸣兽，吐息如空谷涟漪，既能平息夜兽敌意，亦能为同伴渡气充能。',
+    lore: '盘踞枯井青砖壁的水纹鸣兽，吐息如空谷涟漪；一曲「空井安魂」能同时奶起全队、给全员渡气充能并大幅压低全阵敌意，是稀有兽结契队的定海神针。',
   },
   {
     id: 'echo_chime',
@@ -175,7 +175,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     weaknessTags: ['water_weak', 'low_hp', 'low_def', 'low_spd', 'self_damage'],
     baseBondRate: 0.42,
     baseHostility: 28,
-    lore: '口衔半截冷蜡孤芯的燃尾小兽，夜风愈急火舌愈烈，惯以灼伤己身换取瞬时猛焰。',
+    lore: '口衔半截冷蜡孤芯的燃尾小兽，夜风愈急火舌愈烈；先挑灯蓄焰、再燃血凝蜡盾硬扛反噬，转眼凑满「薪火」焚尽全阵。',
   },
   {
     id: 'ember_shrine',
@@ -258,7 +258,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     preferredRow: 'back',
     stats: { hp: 88, atk: 20, def: 9, spd: 17 },
     skillIds: ['corrode_haze', 'corrode_sulfur', 'corrode_seep'],
-    weaknessNote: '惧水行涤瘴（1.35倍）；本体血薄甲脆，虽能抢先布瘴引爆腐蚀，一旦遭水行克制或越排狙击便极难撑过两合。',
+    weaknessNote: '惧水行涤瘴（1.35倍）；本体血薄甲脆（HP 88 / DEF 9），虽能凭 SPD 17 抢先布瘴并借「夜露暗侵」保层引爆，一旦遭水行克制或越排狙击便极难撑过两合。',
     weaknessTags: ['water_weak', 'low_hp', 'low_def', 'backline_fragile'],
     baseBondRate: 0.22,
     baseHostility: 45,
@@ -279,7 +279,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     preferredRow: 'back',
     stats: { hp: 92, atk: 12, def: 11, spd: 15 },
     skillIds: ['seal_wash', 'seal_scroll', 'uni_ink_mist'],
-    weaknessNote: '惧土行掩墨（1.35倍）；攻击孱弱且护甲偏薄，偏重全队护持、落印与安抚结契，独战残局时严重缺乏收割能力。',
+    weaknessNote: '惧土行掩墨（1.35倍）；攻击孱弱（ATK 12）且护甲偏薄，欲触发「松烟安澜」须亲自主战站场承压，独战残局时几乎没有独立收割能力。',
     weaknessTags: ['earth_weak', 'low_atk', 'low_def', 'team_reliant'],
     baseBondRate: 0.48,
     baseHostility: 16,
@@ -318,7 +318,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 46,
     bondCondition: {
       type: 'shield_broken',
-      description: '须先击破其身外敕令重盾令石印蒙尘后，方可趁隙结契。',
+      description: '须先击破其身外敕令重盾（开场自带重盾且登场触发「敕令镇殿」再续护盾）、令石印蒙尘后，方可趁隙结契。',
     },
     lore: '镇守废朝地宫玄门的螭首敕印石兽，背负残敕重玺，入阵即降敕纹护壁，以厚盾承压锁制全阵。',
   },
@@ -352,7 +352,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     weaknessTags: ['water_weak', 'low_hp', 'low_def', 'backline_fragile'],
     baseBondRate: 0.32,
     baseHostility: 36,
-    lore: '寄灵于焦尾断琴与残弦间的炽音狐兽，拨弦生火，专以尖锐颤音越排狙杀敌方后排并引爆回声。',
+    lore: '寄灵于焦尾断琴与残弦间的炽音狐兽，拨弦生火；一曲「焦弦惊尾」配回合末「断檐余鸣」顷刻叠满 3 层回声，下回合崩弦越排绝杀敌阵后排核心。',
   },
   {
     id: 'echo_tide',
@@ -371,7 +371,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     bondCondition: {
       type: 'element_counter_hit',
       element: 'earth',
-      description: '须先以土行克制技镇住其汐声浪涌后，方可趁潮落结契。',
+      description: '须先以土行克制技正面命中、镇住其汐声浪涌后，方可趁潮落结契。',
     },
     lore: '蛰伏古渡沉钟与暗潮石洞中的螺壳水兽，潮汐起落间涌动低频共鸣，以韧躯镇守前排并借潮音控场安抚。',
   },
@@ -425,7 +425,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     bondCondition: {
       type: 'hp_below_pct',
       pct: 50,
-      description: '须先将其气血压至 50% 以下待炉焰微敛，方可趁隙结契。',
+      description: '须先将其气血压至 50% 以下（严格低于半血）待炉焰微敛，方可趁隙结契——注意其开场自带铜盾且回合末「鼓风炽铜」会修盾，可借穿盾或破盾控血防误杀。',
     },
     lore: '残殿深处倾覆青铜炭炉凝成的重甲炽兽，炉腹暗藏红炭，每至回合末鼓风自炽，蓄满后倾炉熔铜。',
   },

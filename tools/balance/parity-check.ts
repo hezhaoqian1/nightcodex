@@ -139,9 +139,10 @@ export interface LegacyParitySuiteReport {
 export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   {
     id: 'raw_encounter_entry',
-    title: 'Raw Encounter Entry (M2-C Dual-Enemy Formation vs Frame 0 Scaling/Affixes)',
-    focus: 'Verifies M2-C dual-enemy front+back formation (enemies.length=2) while pinpointing remaining Frame 0 levelScale, affixes, charge & hostility diffs',
+    title: 'Raw Encounter Entry (M2-D3 Dual-Enemy enemySlots[] vs Frame 0 Affixes/Charge/Row)',
+    focus: 'Verifies M2-D3 dual-enemy enemySlots[] (enemies.length=2, exact scaled stats) while pinpointing remaining Frame 0 starter affixes, charge & active row diffs',
     mode: 'raw_encounter',
+    turnOrder: 'spd',
     seed: 10001,
     floor: 1,
     starterSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
@@ -152,9 +153,10 @@ export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   },
   {
     id: 'normalized_basic_attack',
-    title: 'Normalized Basic Attack (Damage Formula, Corrode DoT/Shred & Enemy Charge)',
-    focus: 'M2-B aligned player chargeGain (+1); remaining diffs: damage formula, corrode DoT/DEF shred, and enemy charge',
+    title: 'Normalized Basic Attack (M2-D3 Pure-Integer Damage, Speed Order & Corrode DoT/Shred — Aligned)',
+    focus: 'Verifies all frames (Frame 0, 1, 2) match bit-for-bit after M2-D3 (e992397) + pure-integer damage convergence + spd turn order',
     mode: 'normalized_entry',
+    turnOrder: 'spd',
     seed: 10001,
     floor: 1,
     starterSpeciesIds: ['ember_candle', 'corrode_moss'],
@@ -166,9 +168,10 @@ export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   },
   {
     id: 'normalized_hp_pct_finisher',
-    title: 'Normalized HP% Cost Finisher (ember_sear Recoil & Secondary Self-Shield)',
-    focus: 'M2-B enforces hp_pct (10%) recoil; remaining diffs: secondary +14 self-shield on damage skill, damage formula & enemy AI',
+    title: 'Normalized HP% Cost Finisher (ember_sear Recoil, +14 Shield & Enemy AI — Aligned)',
+    focus: 'Verifies Frame 0 & Frame 1 match bit-for-bit after M2-D3 (hp_pct recoil, +14 self-shield, corrode DoT/shred & enemy AI)',
     mode: 'normalized_entry',
+    turnOrder: 'spd',
     seed: 10002,
     floor: 1,
     starterSpeciesIds: ['ember_candle', 'seal_stele'],
@@ -180,6 +183,7 @@ export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
     title: 'Normalized Charge-Gated Skill (ember_molten Cost=2 Gate — Aligned in M2-B)',
     focus: 'Verifies both engines reject charge:2 cast at charge=1 with insufficient_charge and bit-identical Frame 0 & Frame 1 hashes',
     mode: 'normalized_entry',
+    turnOrder: 'spd',
     seed: 10003,
     floor: 1,
     starterSpeciesIds: ['ember_brazier', 'seal_stele'],
@@ -188,9 +192,10 @@ export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   },
   {
     id: 'normalized_switch_and_sweep',
-    title: 'Normalized Switch & Even-Turn Backline Sweep',
-    focus: 'Switch counter-attack, on_turn_end shield passive, enemy AI choice, and even-turn 60% backline sweep',
+    title: 'Normalized Switch & Passive Turn-End Shield (seal_rebound — Aligned in M2-D3)',
+    focus: 'Verifies all frames (Frame 0, 1, 2) match bit-for-bit after M2-D3 (switch_active, seal_rebound on_turn_end +10 shield & structured-skill targeting)',
     mode: 'normalized_entry',
+    turnOrder: 'spd',
     seed: 10004,
     floor: 1,
     starterSpeciesIds: ['echo_eave', 'seal_stele'],
@@ -203,8 +208,9 @@ export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   {
     id: 'normalized_pact_and_enrage',
     title: 'Normalized Utility Skill & Pact / Post-Battle Heal Divergence',
-    focus: 'M2-B aligned zero-damage apply_weakness (uni_moss_dew); remaining diffs: calm_hostility, secondary heal, corrode & post-pact recruit',
+    focus: 'M2-D2/D3 aligns Frame 0 & Frame 1 (uni_moss_dew calm_hostility, heal, corrode DoT/shred, pactChanceBp=6800); Frame 2 pinpoints post-pact recruit & 10% heal',
     mode: 'normalized_entry',
+    turnOrder: 'spd',
     seed: 10005,
     floor: 1,
     starterSpeciesIds: ['corrode_moss', 'seal_stele'],
@@ -217,7 +223,7 @@ export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   {
     id: 'normalized_spd_initiative',
     title: 'Normalized Speed Initiative (Slow seal_stele SPD=8 vs Fast corrode_thorn SPD=14)',
-    focus: 'Director Pillar 4 (速度先手): non-commutative — fast corrode_thorn (SPD 14) breaks 22 shield & hits HP before slow seal_stele (SPD 8) casts seal_bulwark',
+    focus: 'Director Pillar 4 (速度先手): fast corrode_thorn breaks 22 shield & triggers uni_root_crack before seal_stele casts seal_bulwark; 1-HP post-skill vs mid-hit on_break ordering diff',
     mode: 'normalized_entry',
     turnOrder: 'spd',
     seed: 10006,
@@ -511,18 +517,31 @@ function enterRealBattle(
   starterSpeciesIds: readonly string[],
   enemySpeciesId: string,
   partnerSpeciesId?: string,
+  encounterId?: string,
 ): RealBattleEntry {
+  const matchedAuthoredEntry =
+    encounterId !== undefined
+      ? CONTENT_PACK.encounters.find((enc) => enc.encounterId === encounterId)
+      : undefined;
   const singleEnemyPack: ContentPack = {
     ...CONTENT_PACK,
     encounters: [
-      {
-        floorMin: 1,
-        floorMax: 1,
-        speciesId: enemySpeciesId,
-        ...(partnerSpeciesId !== undefined ? { partnerSpeciesId } : {}),
-        weight: 10,
-        tier: 'common',
-      },
+      matchedAuthoredEntry !== undefined
+        ? {
+            ...matchedAuthoredEntry,
+            floorMin: 1,
+            floorMax: 1,
+            weight: 10,
+            tier: 'common',
+          }
+        : {
+            floorMin: 1,
+            floorMax: 1,
+            speciesId: enemySpeciesId,
+            ...(partnerSpeciesId !== undefined ? { partnerSpeciesId } : {}),
+            weight: 10,
+            tier: 'common',
+          },
     ],
   };
 
@@ -584,15 +603,40 @@ function enterRealBattle(
   };
 }
 
+function getCreatureStatusStacks(unit: CreatureInstance, statusId: string): number {
+  let total = 0;
+  for (const st of unit.statuses) {
+    if (st.id === statusId && Number.isFinite(st.stacks) && st.stacks > 0) {
+      total += Math.floor(st.stacks);
+    }
+  }
+  return total;
+}
+
+function projectEffectiveDef(rawDef: number, corrodeStacks: number): number {
+  const safeDef = Math.max(0, Math.floor(rawDef));
+  const safeCorrode = Math.max(0, Math.floor(corrodeStacks));
+  const effDef10 = Math.max(10, safeDef * 10 - Math.min(safeDef * 6, safeCorrode * 15));
+  return Math.floor((effDef10 + 5) / 10);
+}
+
+function projectEffectiveSpd(rawSpd: number, sealStacks: number): number {
+  const safeSpd = Math.max(1, Math.floor(rawSpd));
+  const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
+  return Math.max(1, safeSpd - slow);
+}
+
 function projectRealUnit(unit: CreatureInstance, enrageStacks: number): CanonicalUnitSnapshot {
+  const corrodeStacks = getCreatureStatusStacks(unit, 'corrode');
+  const sealStacks = getCreatureStatusStacks(unit, 'seal');
   return {
     speciesId: unit.speciesId,
     row: unit.row,
     hp: unit.hp,
     maxHp: unit.maxHp,
     atk: unit.atk,
-    def: unit.def,
-    spd: unit.spd,
+    def: projectEffectiveDef(unit.def, corrodeStacks),
+    spd: projectEffectiveSpd(unit.spd, sealStacks),
     shield: unit.shield,
     charge: unit.charge,
     weakness: unit.weakness,
@@ -916,6 +960,7 @@ function runSingleLegacyScenario(spec: LegacyParityScenarioSpec): LegacyScenario
     spec.starterSpeciesIds,
     spec.enemySpeciesId,
     spec.partnerSpeciesId,
+    spec.encounterId,
   );
   let realState = entry.state;
   const initialRealBattle = realState.battle;
