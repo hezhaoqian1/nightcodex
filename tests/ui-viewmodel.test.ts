@@ -6,12 +6,16 @@ import {
   createRun,
   step,
   type ContentPack,
+  type CreatureInstance,
   type Direction,
   type DungeonFloor,
   type Point,
   type RunState,
+  type SpeciesDef,
 } from '../src/sim/index';
+import { mountHud } from '../src/ui/hud';
 import {
+  computeEnemyBondProgress,
   createLiveViewModelSource,
   formatBondConditionLabel,
   projectRunStateToViewModel,
@@ -1058,6 +1062,519 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     for (const bullet of corruptVm.settlement?.carryoverBullets ?? []) {
       expect(bullet).not.toContain('NaN');
       expect(bullet).not.toContain('Infinity');
+    }
+  });
+
+  it('[X-P2-1] projects independent per-enemy brokenEnemyUids & enemyAdvantageHitsByUid badges and live bondConditionProgress', () => {
+    const makeTestSpecies = (
+      id: string,
+      name: string,
+      bondCondition?: SpeciesDef['bondCondition'],
+    ): SpeciesDef => ({
+      id,
+      name,
+      title: '夜墟异兽',
+      description: '结契进度测试兽。',
+      element: 'earth',
+      clan: 'seal',
+      rarity: bondCondition ? 'rare' : 'common',
+      preferredRow: 'front',
+      baseStats: { maxHp: 100, atk: 12, def: 10, spd: 10 },
+      skillIds: [],
+      baseHostility: 10,
+      ...(bondCondition !== undefined ? { bondCondition } : {}),
+      visualSeed: 201,
+      silhouetteId: 'seal_stele',
+      accentToken: 'clanSeal',
+    });
+
+    const bondPack: ContentPack = {
+      version: 1,
+      species: [
+        {
+          ...makeTestSpecies('hero_wood_tester', '青木试兽'),
+          element: 'wood',
+          clan: 'corrode',
+          baseStats: { maxHp: 220, atk: 14, def: 14, spd: 20 },
+          skillIds: ['wood_poke'],
+        },
+        makeTestSpecies('foe_shield_front', '前盾兽', { kind: 'shield_broken' }),
+        makeTestSpecies('foe_shield_back', '后盾兽', { kind: 'shield_broken' }),
+        makeTestSpecies('foe_adv_front', '前克兽', { kind: 'advantage_hits', value: 2 }),
+        makeTestSpecies('foe_adv_back', '后克兽', { kind: 'advantage_hits', value: 2 }),
+        makeTestSpecies('foe_weak_front', '前弱兽', { kind: 'min_weakness', value: 3 }),
+        makeTestSpecies('foe_hp_back', '后血兽', { kind: 'hp_below_pct', value: 50 }),
+        makeTestSpecies('foe_adds_boss', '清场兽', { kind: 'clear_adds' }),
+        makeTestSpecies('foe_plain', '常兽'),
+      ],
+      skills: [
+        {
+          id: 'wood_poke',
+          name: '木刺',
+          description: '木行轻刺。',
+          element: 'wood',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 70,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 10 }],
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [],
+    };
+
+    const makeEnemy = (
+      uid: string,
+      speciesId: string,
+      row: 'front' | 'back',
+      overrides?: Partial<CreatureInstance>,
+    ): CreatureInstance => ({
+      uid,
+      speciesId,
+      element: 'earth',
+      clan: 'seal',
+      row,
+      level: 1,
+      hp: 100,
+      maxHp: 100,
+      shield: 12,
+      atk: 12,
+      def: 10,
+      spd: 10,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 10,
+      skillIds: [],
+      affixes: [],
+      statuses: [],
+      ...overrides,
+    });
+
+    const baseRun = createRun(20261129, {
+      starterParty: [{ speciesId: 'hero_wood_tester' }],
+      content: bondPack,
+    });
+
+    const makeBattleRun = (
+      enemies: readonly CreatureInstance[],
+      bondCondition: NonNullable<RunState['battle']>['pactFactors']['bondCondition'],
+      conditionMet: boolean,
+      extra?: Partial<NonNullable<RunState['battle']>>,
+    ): RunState => ({
+      ...baseRun,
+      phase: 'battle',
+      battle: {
+        turn: 2,
+        encounterId: 'enc_bond_progress',
+        enemies,
+        enemyIntents: [],
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: enemies[0]?.uid ?? null,
+        pactFactors: {
+          weakness: enemies[0]?.weakness ?? 0,
+          sameClanCount: 0,
+          hostility: 10,
+          chanceBp: 4500,
+          breakdown: {
+            baseBp: 5000,
+            weaknessBp: 0,
+            sameClanBp: 0,
+            hostilityPenaltyBp: 500,
+          },
+          bondCondition,
+          conditionMet,
+        },
+        awaitingAction: 'player',
+        isBoss: false,
+        ...extra,
+      },
+    });
+
+    // 1a. Independent brokenEnemyUids: front broken vs back untouched
+    const shieldFrontBroken = makeBattleRun(
+      [
+        makeEnemy('e_front', 'foe_shield_front', 'front', { shield: 0 }),
+        makeEnemy('e_back', 'foe_shield_back', 'back', { shield: 12 }),
+      ],
+      { kind: 'shield_broken' },
+      true,
+      { enemyShieldBroken: true, brokenEnemyUids: ['e_front'] },
+    );
+    const shieldFrontVm = projectRunStateToViewModel(shieldFrontBroken, { content: bondPack });
+    expect(shieldFrontVm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '破盾✓', met: true });
+    expect(shieldFrontVm.battle?.foes[1]?.bondStatusBadge).toEqual({ label: '待破盾', met: false });
+    expect(shieldFrontVm.battle?.binding?.bondConditionLabel).toBe('需先击破其护盾');
+    expect(shieldFrontVm.battle?.binding?.bondConditionProgress).toBeNull();
+
+    // 1b. Vice versa: back broken vs front untouched
+    const shieldBackBroken = makeBattleRun(
+      [
+        makeEnemy('e_front', 'foe_shield_front', 'front', { shield: 12 }),
+        makeEnemy('e_back', 'foe_shield_back', 'back', { shield: 0 }),
+      ],
+      { kind: 'shield_broken' },
+      false,
+      { enemyShieldBroken: true, brokenEnemyUids: ['e_back'] },
+    );
+    const shieldBackVm = projectRunStateToViewModel(shieldBackBroken, { content: bondPack });
+    expect(shieldBackVm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '待破盾', met: false });
+    expect(shieldBackVm.battle?.foes[1]?.bondStatusBadge).toEqual({ label: '破盾✓', met: true });
+
+    // 2a. Independent enemyAdvantageHitsByUid: front met (2/2) vs back untouched (0/2)
+    // Must NOT fall back to battle-wide enemyAdvantageHits === 2 for the untouched back foe!
+    const advFrontMet = makeBattleRun(
+      [
+        makeEnemy('e_front', 'foe_adv_front', 'front'),
+        makeEnemy('e_back', 'foe_adv_back', 'back'),
+      ],
+      { kind: 'advantage_hits', value: 2 },
+      true,
+      { enemyAdvantageHits: 2, enemyAdvantageHitsByUid: { e_front: 2 } },
+    );
+    const advFrontVm = projectRunStateToViewModel(advFrontMet, { content: bondPack });
+    expect(advFrontVm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '克制✓', met: true });
+    expect(advFrontVm.battle?.foes[1]?.bondStatusBadge).toEqual({ label: '克0/2', met: false });
+    expect(advFrontVm.battle?.binding?.bondConditionProgress).toBe('2/2');
+
+    // 2b. Vice versa: back hit once (1/2) while front untouched (0/2)
+    const advBackOne = makeBattleRun(
+      [
+        makeEnemy('e_front', 'foe_adv_front', 'front'),
+        makeEnemy('e_back', 'foe_adv_back', 'back'),
+      ],
+      { kind: 'advantage_hits', value: 2 },
+      false,
+      { enemyAdvantageHits: 1, enemyAdvantageHitsByUid: { e_back: 1 } },
+    );
+    const advBackVm = projectRunStateToViewModel(advBackOne, { content: bondPack });
+    expect(advBackVm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '克0/2', met: false });
+    expect(advBackVm.battle?.foes[1]?.bondStatusBadge).toEqual({ label: '克1/2', met: false });
+    expect(advBackVm.battle?.binding?.bondConditionProgress).toBe('0/2');
+
+    // 2c. Front hit once (1/2) & legacy fallback when per-UID map is omitted
+    const advFrontOne = makeBattleRun(
+      [
+        makeEnemy('e_front', 'foe_adv_front', 'front'),
+        makeEnemy('e_plain', 'foe_plain', 'back'),
+      ],
+      { kind: 'advantage_hits', value: 2 },
+      false,
+      { enemyAdvantageHits: 1, enemyAdvantageHitsByUid: { e_front: 1 } },
+    );
+    const advFrontOneVm = projectRunStateToViewModel(advFrontOne, { content: bondPack });
+    expect(advFrontOneVm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '克1/2', met: false });
+    expect(advFrontOneVm.battle?.foes[1]?.bondStatusBadge).toBeUndefined();
+    expect(advFrontOneVm.battle?.binding?.bondConditionProgress).toBe('1/2');
+
+    const legacyAdv = makeBattleRun(
+      [makeEnemy('e_front', 'foe_adv_front', 'front')],
+      { kind: 'advantage_hits', value: 2 },
+      true,
+      { enemyAdvantageHits: 3 },
+    );
+    const legacyAdvVm = projectRunStateToViewModel(legacyAdv, { content: bondPack });
+    expect(legacyAdvVm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '克制✓', met: true });
+    expect(legacyAdvVm.battle?.binding?.bondConditionProgress).toBe('2/2');
+
+    // 3. min_weakness & hp_below_pct progress projection (including exact 50% strict '<' boundary)
+    const weakAndHpUnmet = makeBattleRun(
+      [
+        makeEnemy('e_weak', 'foe_weak_front', 'front', { weakness: 2 }),
+        makeEnemy('e_hp', 'foe_hp_back', 'back', { hp: 50, maxHp: 100 }),
+      ],
+      { kind: 'min_weakness', value: 3 },
+      false,
+    );
+    const weakUnmetVm = projectRunStateToViewModel(weakAndHpUnmet, { content: bondPack });
+    expect(weakUnmetVm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '弱2/3', met: false });
+    expect(weakUnmetVm.battle?.foes[1]?.bondStatusBadge).toEqual({ label: '血50%/50%', met: false });
+    expect(weakUnmetVm.battle?.binding?.bondConditionProgress).toBe('2/3');
+
+    const weakMetAndHpMet = makeBattleRun(
+      [
+        makeEnemy('e_hp', 'foe_hp_back', 'front', { hp: 38, maxHp: 100 }),
+        makeEnemy('e_weak', 'foe_weak_front', 'back', { weakness: 4 }),
+      ],
+      { kind: 'hp_below_pct', value: 50 },
+      true,
+    );
+    const hpMetVm = projectRunStateToViewModel(weakMetAndHpMet, { content: bondPack });
+    expect(hpMetVm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '血38%✓', met: true });
+    expect(hpMetVm.battle?.foes[1]?.bondStatusBadge).toEqual({ label: '弱4/3✓', met: true });
+    expect(hpMetVm.battle?.binding?.bondConditionProgress).toBe('38%');
+
+    // Unmet hp_below_pct on pact target (62% > 50%) & fainted foe omits badge
+    const hpUnmet = makeBattleRun(
+      [
+        makeEnemy('e_hp', 'foe_hp_back', 'front', { hp: 62, maxHp: 100 }),
+        makeEnemy('e_dead', 'foe_shield_back', 'back', { hp: 0, maxHp: 100 }),
+      ],
+      { kind: 'hp_below_pct', value: 50 },
+      false,
+    );
+    const hpUnmetVm = projectRunStateToViewModel(hpUnmet, { content: bondPack });
+    expect(hpUnmetVm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '血62%/50%', met: false });
+    expect(hpUnmetVm.battle?.foes[1]?.bondStatusBadge).toBeUndefined();
+    expect(hpUnmetVm.battle?.binding?.bondConditionProgress).toBe('62%');
+
+    // Direct helper safety: clear_adds & prototype key ('constructor') safety
+    const clearAddsBattle = makeBattleRun(
+      [
+        makeEnemy('e_boss', 'foe_adds_boss', 'front'),
+        makeEnemy('e_add', 'foe_plain', 'back'),
+      ],
+      { kind: 'clear_adds' },
+      false,
+    ).battle!;
+    expect(
+      computeEnemyBondProgress(
+        clearAddsBattle.enemies[0]!,
+        bondPack.species.find((s) => s.id === 'foe_adds_boss'),
+        clearAddsBattle,
+      ),
+    ).toEqual({ badge: { label: '余1随', met: false }, progress: '余 1 随从' });
+
+    const protoEnemy = makeEnemy('constructor', 'foe_adv_front', 'front');
+    expect(
+      computeEnemyBondProgress(
+        protoEnemy,
+        bondPack.species.find((s) => s.id === 'foe_adv_front'),
+        {
+          enemies: [protoEnemy],
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 2,
+          enemyAdvantageHitsByUid: {},
+        },
+      ),
+    ).toEqual({ badge: { label: '克0/2', met: false }, progress: '0/2' });
+
+    // Live sim step() round-trip: wood advantage hit on front foe increments ONLY front foe's badge & progress
+    const liveAdvStart = makeBattleRun(
+      [
+        makeEnemy('live_e_front', 'foe_adv_front', 'front', { hp: 180, maxHp: 180, shield: 0 }),
+        makeEnemy('live_e_back', 'foe_adv_back', 'back', { hp: 180, maxHp: 180, shield: 0 }),
+      ],
+      { kind: 'advantage_hits', value: 2 },
+      false,
+    );
+    const afterLiveHit1 = step(liveAdvStart, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, bondPack);
+    const liveHit1Vm = projectRunStateToViewModel(afterLiveHit1, { content: bondPack });
+    expect(liveHit1Vm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '克1/2', met: false });
+    expect(liveHit1Vm.battle?.foes[1]?.bondStatusBadge).toEqual({ label: '克0/2', met: false });
+    expect(liveHit1Vm.battle?.binding?.bondConditionProgress).toBe('1/2');
+    expect(liveHit1Vm.battle?.binding?.conditionMet).toBe(false);
+
+    const afterLiveHit2 = step(afterLiveHit1, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, bondPack);
+    const liveHit2Vm = projectRunStateToViewModel(afterLiveHit2, { content: bondPack });
+    expect(liveHit2Vm.battle?.foes[0]?.bondStatusBadge).toEqual({ label: '克制✓', met: true });
+    expect(liveHit2Vm.battle?.foes[1]?.bondStatusBadge).toEqual({ label: '克0/2', met: false });
+    expect(liveHit2Vm.battle?.binding?.bondConditionProgress).toBe('2/2');
+    expect(liveHit2Vm.battle?.binding?.conditionMet).toBe(true);
+
+    // Codex bondHint strings remain untouched
+    const advCodexEntry = advFrontVm.codex.entries.find((e) => e.speciesId === 'foe_adv_front');
+    expect(advCodexEntry?.bondHint).toBe('需以五行克制命中 2 次');
+  });
+
+  it('[X-P2-1] renders live （1/2） bondConditionProgress suffix on HUD .nc-condition-pill without mutating binary pills', () => {
+    class MinimalEl {
+      public readonly tagName: string;
+      public className = '';
+      public hidden = false;
+      public disabled = false;
+      public type = '';
+      public title = '';
+      public width = 0;
+      public height = 0;
+      public parentNode: MinimalEl | null = null;
+      public readonly style: Record<string, string> = {};
+      public readonly dataset: Record<string, string> = {};
+      public readonly attributes = new Map<string, string>();
+      public readonly children: MinimalEl[] = [];
+      public textContent = '';
+      public readonly classList = {
+        add: (token: string) => this.classList.toggle(token, true),
+        remove: (token: string) => this.classList.toggle(token, false),
+        toggle: (token: string, force?: boolean): boolean => {
+          const tokens = new Set(this.className.split(/\s+/).filter(Boolean));
+          const want = force !== undefined ? force : !tokens.has(token);
+          if (want) tokens.add(token);
+          else tokens.delete(token);
+          this.className = Array.from(tokens).join(' ');
+          return want;
+        },
+      };
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      public appendChild<T extends MinimalEl>(child: T): T {
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      public replaceChildren(...nodes: MinimalEl[]): void {
+        for (const c of this.children) c.parentNode = null;
+        this.children.length = 0;
+        for (const n of nodes) this.appendChild(n);
+      }
+      public remove(): void {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+      public setAttribute(name: string, val: string): void {
+        this.attributes.set(name, val);
+      }
+      public removeAttribute(name: string): void {
+        this.attributes.delete(name);
+      }
+      public addEventListener(): void {}
+      public removeEventListener(): void {}
+      public getContext(): null {
+        return null;
+      }
+      public findByClass(token: string): MinimalEl | null {
+        if (this.className.split(/\s+/).includes(token)) return this;
+        for (const child of this.children) {
+          const found = child.findByClass(token);
+          if (found) return found;
+        }
+        return null;
+      }
+    }
+
+    const keys = ['document', 'window', 'Node', 'Element', 'HTMLElement', 'HTMLButtonElement'] as const;
+    const prev = new Map<string, PropertyDescriptor | undefined>();
+    for (const k of keys) {
+      prev.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+    }
+
+    const host = new MinimalEl('div');
+    try {
+      Object.defineProperty(globalThis, 'Node', { value: MinimalEl, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'Element', { value: MinimalEl, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'HTMLElement', { value: MinimalEl, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'HTMLButtonElement', { value: MinimalEl, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          createElement: (tag: string) => new MinimalEl(tag),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'window', {
+        value: {
+          innerWidth: 1280,
+          innerHeight: 720,
+          devicePixelRatio: 1,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      const hud = mountHud(host as unknown as HTMLElement);
+      const baseSnap = createPreviewViewModelSource('battle').getSnapshot();
+      const baseBattle = baseSnap.battle!;
+      const baseBinding = baseBattle.binding!;
+
+      // Unmet advantage_hits with live progress suffix （1/2）
+      hud.update(
+        {
+          ...baseSnap,
+          battle: {
+            ...baseBattle,
+            binding: {
+              ...baseBinding,
+              bondConditionLabel: '需以五行克制命中 2 次',
+              bondConditionProgress: '1/2',
+              conditionMet: false,
+            },
+          },
+        },
+        { isPreview: false },
+      );
+      const pill = host.findByClass('nc-condition-pill');
+      expect(pill?.hidden).toBe(false);
+      expect(pill?.className).toContain('nc-condition-pill--unmet');
+      expect(pill?.textContent).toBe('✕ 未满足：需以五行克制命中 2 次（1/2）');
+
+      // Met min_weakness with live progress suffix （2/2）
+      hud.update(
+        {
+          ...baseSnap,
+          battle: {
+            ...baseBattle,
+            binding: {
+              ...baseBinding,
+              bondConditionLabel: '目标需叠满 2 层虚弱',
+              bondConditionProgress: '2/2',
+              conditionMet: true,
+            },
+          },
+        },
+        { isPreview: false },
+      );
+      expect(pill?.className).toContain('nc-condition-pill--met');
+      expect(pill?.textContent).toBe('✓ 条件达成：目标需叠满 2 层虚弱（2/2）');
+
+      // Binary shield_broken (progress: null) renders cleanly without empty parentheses
+      hud.update(
+        {
+          ...baseSnap,
+          battle: {
+            ...baseBattle,
+            binding: {
+              ...baseBinding,
+              bondConditionLabel: '需先击破其护盾',
+              bondConditionProgress: null,
+              conditionMet: true,
+            },
+          },
+        },
+        { isPreview: false },
+      );
+      expect(pill?.textContent).toBe('✓ 条件达成：需先击破其护盾');
+
+      // No bondCondition hides pill and clears stale text
+      hud.update(
+        {
+          ...baseSnap,
+          battle: {
+            ...baseBattle,
+            binding: {
+              ...baseBinding,
+              bondConditionLabel: null,
+              bondConditionProgress: null,
+              conditionMet: true,
+            },
+          },
+        },
+        { isPreview: false },
+      );
+      expect(pill?.hidden).toBe(true);
+      expect(pill?.textContent).toBe('');
+
+      hud.destroy();
+    } finally {
+      for (const k of keys) {
+        const desc = prev.get(k);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, k);
+        else Object.defineProperty(globalThis, k, desc);
+      }
     }
   });
 });

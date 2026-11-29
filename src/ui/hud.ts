@@ -1641,15 +1641,18 @@ export function mountHud(
 
     if (binding.bondConditionLabel) {
       conditionPill.hidden = false;
+      const progressText = binding.bondConditionProgress?.trim() ?? '';
+      const progressSuffix = progressText.length > 0 ? `（${progressText}）` : '';
       if (binding.conditionMet) {
         conditionPill.className = 'nc-condition-pill nc-condition-pill--met';
-        conditionPill.textContent = `✓ 条件达成：${binding.bondConditionLabel}`;
+        conditionPill.textContent = `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`;
       } else {
         conditionPill.className = 'nc-condition-pill nc-condition-pill--unmet';
-        conditionPill.textContent = `✕ 未满足：${binding.bondConditionLabel}`;
+        conditionPill.textContent = `✕ 未满足：${binding.bondConditionLabel}${progressSuffix}`;
       }
     } else {
       conditionPill.hidden = true;
+      conditionPill.textContent = '';
     }
 
     const hasInteractiveActions =
