@@ -79,6 +79,104 @@ const STATUS_FILTER_OPTIONS: readonly { readonly value: StatusFilter; readonly l
   { value: 'skipped', label: '已暂略' },
 ];
 
+const WUXING_ADVANTAGE: Readonly<Record<ElementId, ElementId>> = {
+  metal: 'wood',
+  wood: 'earth',
+  earth: 'water',
+  water: 'fire',
+  fire: 'metal',
+};
+
+const WUXING_WEAK_TO: Readonly<Record<ElementId, ElementId>> = {
+  metal: 'fire',
+  wood: 'metal',
+  earth: 'wood',
+  water: 'earth',
+  fire: 'water',
+};
+
+const NON_WEAKNESS_DESC_SKILL_IDS: ReadonlySet<string> = new Set(['corrode_dissolve']);
+
+function entryHasWeaknessSkill(entry: CodexEntryView): boolean {
+  const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
+  if (!revealed || !Array.isArray(entry.skills) || entry.skills.length === 0) {
+    return false;
+  }
+  return entry.skills.some((sk) => {
+    if (sk.trigger !== 'active') {
+      return false;
+    }
+    if (NON_WEAKNESS_DESC_SKILL_IDS.has(sk.id)) {
+      return false;
+    }
+    return sk.id === 'probe_weakness' || sk.description.includes('虚弱');
+  });
+}
+
+function extractRevealedPlaystyleTip(entry: CodexEntryView): string {
+  const explicit = entry.playstyleTip?.trim() ?? '';
+  if (explicit.length > 0) {
+    return explicit;
+  }
+  let cleanLore = entry.lore.trim();
+  const weakStart = cleanLore.lastIndexOf('（弱点：');
+  if (weakStart >= 0 && cleanLore.endsWith('）')) {
+    cleanLore = cleanLore.slice(0, weakStart).trim();
+  }
+  const playIdx = cleanLore.indexOf('【玩法说明】');
+  if (playIdx >= 0) {
+    return cleanLore.slice(playIdx + '【玩法说明】'.length).trim();
+  }
+  return '';
+}
+
+function entryMatchesSearchQuery(entry: CodexEntryView, normalizedQuery: string): boolean {
+  if (normalizedQuery.length === 0) {
+    return true;
+  }
+  const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
+  const clanName = CLAN_LABELS[entry.clan].name;
+  const elementLabel = `${ELEMENT_LABELS[entry.element]}行`;
+  const habitat = entry.habitatLabel ?? '';
+  const compactQuery = normalizedQuery.replace(/\s+/g, '');
+
+  const matchesText = (raw: string | undefined): boolean => {
+    if (!raw || raw.length === 0) {
+      return false;
+    }
+    return raw.toLowerCase().includes(normalizedQuery);
+  };
+
+  if (
+    matchesText(clanName) ||
+    matchesText(elementLabel) ||
+    matchesText(habitat) ||
+    (habitat.length > 0 &&
+      compactQuery.length > 0 &&
+      habitat.toLowerCase().replace(/\s+/g, '').includes(compactQuery))
+  ) {
+    return true;
+  }
+
+  if (!revealed) {
+    return '未知之兽'.includes(normalizedQuery);
+  }
+
+  if (matchesText(entry.name) || matchesText(extractRevealedPlaystyleTip(entry))) {
+    return true;
+  }
+
+  if (Array.isArray(entry.skills)) {
+    for (const sk of entry.skills) {
+      if (matchesText(sk.name) || matchesText(sk.description)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 function loadSkippedSpecies(): Set<string> {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
@@ -269,6 +367,8 @@ export function mountCodexModal(
   let elementFilter: ElementFilter = 'all';
   let floorFilter: FloorFilter = 'all';
   let statusFilter: StatusFilter = 'all';
+  let weaknessOnly = false;
+  let searchQuery = '';
   let selectedSpeciesId: string | null = null;
   let previouslyFocused: HTMLElement | null = null;
   let undiscoveredCollapsed = false;
@@ -416,6 +516,38 @@ export function mountCodexModal(
   filterBar.appendChild(buildFilterGroup('族系', CLAN_FILTER_OPTIONS, 'clan', clanChipButtons));
   filterBar.appendChild(buildFilterGroup('五行', ELEMENT_FILTER_OPTIONS, 'element', elementChipButtons));
   filterBar.appendChild(buildFilterGroup('收录', STATUS_FILTER_OPTIONS, 'status', statusChipButtons));
+
+  const searchGroup = createEl('div', 'nc-filter-group nc-codex-search-group');
+  searchGroup.setAttribute('role', 'search');
+  searchGroup.setAttribute('aria-label', '搜索与战术筛选');
+
+  const searchWrap = createEl('div', 'nc-codex-search-wrap');
+  const searchInput = createEl('input', 'nc-codex-search-input');
+  searchInput.type = 'search';
+  searchInput.value = '';
+  searchInput.placeholder = '搜兽名 / 技能… [/]';
+  searchInput.setAttribute('aria-label', '搜索兽谱夜兽');
+  searchInput.setAttribute('autocomplete', 'off');
+  searchInput.setAttribute('spellcheck', 'false');
+
+  const searchClearBtn = createEl('button', 'nc-codex-search-clear', '×');
+  searchClearBtn.type = 'button';
+  searchClearBtn.setAttribute('aria-label', '清空搜索');
+  searchClearBtn.hidden = true;
+
+  searchWrap.appendChild(searchInput);
+  searchWrap.appendChild(searchClearBtn);
+  searchGroup.appendChild(searchWrap);
+
+  const weaknessChipBtn = createEl('button', 'nc-filter-chip nc-codex-weakness-chip', '✦ 挂弱技');
+  weaknessChipBtn.type = 'button';
+  weaknessChipBtn.dataset.filterKind = 'weakness';
+  weaknessChipBtn.dataset.filterValue = 'toggle';
+  weaknessChipBtn.setAttribute('aria-pressed', 'false');
+  weaknessChipBtn.title = '仅显示已揭示、拥有主动施加或引爆「虚弱」技能的夜兽';
+  searchGroup.appendChild(weaknessChipBtn);
+
+  filterBar.appendChild(searchGroup);
   modal.appendChild(filterBar);
 
   // Body Split: Left Scrollable Grid + Right Detail Inspector
@@ -439,7 +571,14 @@ export function mountCodexModal(
   // =========================================================================
   // Pure View Filtering & Rendering
   // =========================================================================
+  function setSearchQuery(next: string): void {
+    searchQuery = next;
+    searchInput.value = next;
+    searchClearBtn.hidden = next.length === 0;
+  }
+
   function getFilteredEntries(entries: readonly CodexEntryView[]): readonly CodexEntryView[] {
+    const normalizedQuery = searchQuery.trim().toLowerCase();
     return entries.filter((entry) => {
       if (floorFilter !== 'all') {
         const floorNum = Number.parseInt(floorFilter, 10);
@@ -462,6 +601,12 @@ export function mountCodexModal(
         return false;
       }
       if (statusFilter === 'skipped' && !isSkipped) {
+        return false;
+      }
+      if (weaknessOnly && !entryHasWeaknessSkill(entry)) {
+        return false;
+      }
+      if (normalizedQuery.length > 0 && !entryMatchesSearchQuery(entry, normalizedQuery)) {
         return false;
       }
       return true;
@@ -513,6 +658,9 @@ export function mountCodexModal(
       btn.classList.toggle('nc-filter-chip--active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
+    weaknessChipBtn.classList.toggle('nc-filter-chip--active', weaknessOnly);
+    weaknessChipBtn.setAttribute('aria-pressed', String(weaknessOnly));
+    searchClearBtn.hidden = searchQuery.length === 0;
   }
 
   function renderDetailPanel(entry: CodexEntryView | null): void {
@@ -623,8 +771,20 @@ export function mountCodexModal(
             : '◇ 尚未遭遇',
     );
 
+    const counterEl = WUXING_ADVANTAGE[entry.element];
+    const weakToEl = WUXING_WEAK_TO[entry.element];
+    const counterText = ELEMENT_LABELS[counterEl];
+    const weakToText = ELEMENT_LABELS[weakToEl];
+    const wuxingPill = createEl('span', 'nc-detail-pill nc-codex-wuxing-pill');
+    wuxingPill.title = `五行相克：克制${counterText}行（×1.35），惧怕${weakToText}行（×1.35）`;
+    wuxingPill.setAttribute('aria-label', wuxingPill.title);
+    wuxingPill.appendChild(createEl('span', 'nc-codex-wuxing-pill-adv', `克${counterText}▲`));
+    wuxingPill.appendChild(createEl('span', 'nc-codex-wuxing-pill-sep', ' · '));
+    wuxingPill.appendChild(createEl('span', 'nc-codex-wuxing-pill-weak', `惧${weakToText}▼`));
+
     badges.appendChild(clanPill);
     badges.appendChild(elPill);
+    badges.appendChild(wuxingPill);
     if (entry.habitatLabel) {
       const floorPill = createEl(
         'span',
@@ -1135,8 +1295,30 @@ export function mountCodexModal(
 
     if (filtered.length === 0) {
       gridContainer.className = 'nc-codex-grid';
-      const empty = createEl('div', 'nc-codex-empty', '当前筛选条件下暂无符合的兽影。');
+      const empty = createEl('div', 'nc-codex-empty');
       empty.style.gridColumn = '1 / -1';
+      const hasActiveFilters =
+        floorFilter !== 'all' ||
+        clanFilter !== 'all' ||
+        elementFilter !== 'all' ||
+        statusFilter !== 'all' ||
+        weaknessOnly ||
+        searchQuery.trim().length > 0;
+      empty.appendChild(
+        createEl(
+          'p',
+          'nc-codex-empty-text',
+          hasActiveFilters
+            ? '当前筛选或搜索条件下暂无符合的兽影。'
+            : '当前筛选条件下暂无符合的兽影。',
+        ),
+      );
+      if (hasActiveFilters) {
+        const resetBtn = createEl('button', 'nc-btn nc-codex-empty-reset', '清除筛选与搜索');
+        resetBtn.type = 'button';
+        resetBtn.dataset.resetFilters = '1';
+        empty.appendChild(resetBtn);
+      }
       gridContainer.appendChild(empty);
       selectedSpeciesId = null;
       renderDetailPanel(null);
@@ -1331,9 +1513,32 @@ export function mountCodexModal(
       if (val === 'all' || val === 'bound' || val === 'unbound' || val === 'skipped') {
         statusFilter = val;
       }
+    } else if (kind === 'weakness' && val === 'toggle') {
+      weaknessOnly = !weaknessOnly;
     }
 
     renderCodexView();
+    options?.onUiSound?.('focus');
+  };
+
+  const onSearchInput = (): void => {
+    const nextVal = typeof searchInput.value === 'string' ? searchInput.value : '';
+    if (nextVal === searchQuery) {
+      return;
+    }
+    searchQuery = nextVal;
+    searchClearBtn.hidden = searchQuery.length === 0;
+    renderCodexView();
+  };
+
+  const onSearchClearClick = (): void => {
+    const rawVal = typeof searchInput.value === 'string' ? searchInput.value : '';
+    if (searchQuery.length === 0 && rawVal.length === 0) {
+      return;
+    }
+    setSearchQuery('');
+    renderCodexView();
+    searchInput.focus();
     options?.onUiSound?.('focus');
   };
 
@@ -1369,6 +1574,20 @@ export function mountCodexModal(
 
   const onGridClick = (event: MouseEvent): void => {
     if (!(event.target instanceof Element)) {
+      return;
+    }
+    const resetBtn = event.target.closest('button[data-reset-filters]');
+    if (resetBtn instanceof HTMLButtonElement) {
+      floorFilter = 'all';
+      clanFilter = 'all';
+      elementFilter = 'all';
+      statusFilter = 'all';
+      weaknessOnly = false;
+      setSearchQuery('');
+      renderCodexView();
+      const focusTarget = renderedCardButtons[0] ?? searchInput;
+      focusTarget.focus();
+      options?.onUiSound?.('focus');
       return;
     }
     const toggleBtn = event.target.closest('button[data-toggle-undiscovered]');
@@ -1413,6 +1632,8 @@ export function mountCodexModal(
     floorFilter = 'all';
     clanFilter = 'all';
     elementFilter = 'all';
+    weaknessOnly = false;
+    setSearchQuery('');
     undiscoveredCollapsed = false;
     if (statusFilter === 'bound' || statusFilter === 'skipped') {
       statusFilter = 'all';
@@ -1516,14 +1737,62 @@ export function mountCodexModal(
     return cards[nextIdx] ?? null;
   };
 
+  const isEditableElement = (target: unknown): boolean => {
+    if (target === searchInput) {
+      return true;
+    }
+    if (!(target instanceof HTMLElement)) {
+      return false;
+    }
+    const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      return true;
+    }
+    return target.isContentEditable === true;
+  };
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed) {
+      return;
+    }
+    if (event.isComposing === true || event.key === 'Process') {
       return;
     }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      const rawVal = typeof searchInput.value === 'string' ? searchInput.value : '';
+      if (searchQuery.length > 0 || rawVal.length > 0) {
+        const prevActive = document.activeElement;
+        setSearchQuery('');
+        renderCodexView();
+        if (
+          prevActive === searchClearBtn ||
+          (prevActive instanceof Node &&
+            (!modal.contains(prevActive) ||
+              (prevActive instanceof HTMLElement && prevActive.hidden)))
+        ) {
+          searchInput.focus();
+        }
+        options?.onUiSound?.('focus');
+        return;
+      }
       close();
+      return;
+    }
+    if (
+      event.key === '/' &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      if (isEditableElement(document.activeElement) || isEditableElement(event.target)) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      searchInput.focus();
+      searchInput.select?.();
       return;
     }
     if (
@@ -1539,6 +1808,9 @@ export function mountCodexModal(
       renderedCardButtons.length > 0
     ) {
       const activeEl = document.activeElement;
+      if (isEditableElement(activeEl) || isEditableElement(event.target)) {
+        return;
+      }
       if (activeEl instanceof Node && detailPane.contains(activeEl)) {
         return;
       }
@@ -1594,6 +1866,8 @@ export function mountCodexModal(
   };
 
   filterBar.addEventListener('click', onFilterClick);
+  searchInput.addEventListener('input', onSearchInput);
+  searchClearBtn.addEventListener('click', onSearchClearClick);
   gridContainer.addEventListener('click', onGridClick);
   detailPane.addEventListener('click', onDetailClick);
   backdrop.addEventListener('click', onBackdropClick);
@@ -1698,6 +1972,8 @@ export function mountCodexModal(
     destroyed = true;
     openState = false;
     filterBar.removeEventListener('click', onFilterClick);
+    searchInput.removeEventListener('input', onSearchInput);
+    searchClearBtn.removeEventListener('click', onSearchClearClick);
     gridContainer.removeEventListener('click', onGridClick);
     detailPane.removeEventListener('click', onDetailClick);
     backdrop.removeEventListener('click', onBackdropClick);
