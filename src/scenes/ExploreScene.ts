@@ -759,6 +759,7 @@ export class ExploreScene extends Phaser.Scene {
       const bootPlan = resolveBootPlan(bootQuery, metaRes, runRes, {
         defaultSeed: DEFAULT_SEED,
         defaultFloors: DEFAULT_MAX_FLOORS,
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
       });
 
       const metaDegraded =
@@ -794,8 +795,13 @@ export class ExploreScene extends Phaser.Scene {
             this.saveWriteFailed = true;
           }
         }
-        if (this.persistMeta && this.metaProgress === null && !metaDegraded) {
-          this.metaProgress = mergeMetaFromRun(null, this.runState);
+        if (
+          this.persistMeta &&
+          !metaDegraded &&
+          (this.metaProgress === null ||
+            this.metaProgress.codex.totalSpeciesCount !== this.runState.codex.totalSpeciesCount)
+        ) {
+          this.metaProgress = mergeMetaFromRun(this.metaProgress, this.runState);
           const metaWrite = saveMetaProgress(this.metaProgress);
           if (metaWrite.ok) {
             this.hasSavedProgress = true;
@@ -1811,6 +1817,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleOutroHideFoePlate = false;
       this.relicToast = null;
       this.relicToastRemainingSec = 0;
+      this.battleBackdropKey = '';
+      this.settlementBackdropKey = '';
       this.vfx.clear();
     } else if (
       !this.reducedMotion &&
@@ -2642,7 +2650,8 @@ export class ExploreScene extends Phaser.Scene {
 
   private getBackdropDungeonKey(width: number, height: number): string {
     const d = this.currentVm.dungeon;
-    return `${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}`;
+    const seed = this.runState?.seed ?? '';
+    return `${seed}|${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}`;
   }
 
   private drawCachedBattleBackdrop(

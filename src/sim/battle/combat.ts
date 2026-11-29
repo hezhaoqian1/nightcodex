@@ -1033,16 +1033,20 @@ function recordSpeciesPacted(
       pactedSpeciesCount += 1;
     }
   }
-  const globalBonusBp =
+  const totalSpeciesCount =
     codex.totalSpeciesCount > 0
-      ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / codex.totalSpeciesCount))
+      ? Math.max(codex.totalSpeciesCount, pactedSpeciesCount)
+      : 0;
+  const globalBonusBp =
+    totalSpeciesCount > 0
+      ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount))
       : 0;
 
   return {
     codex: {
       entries: nextEntries,
       pactedSpeciesCount,
-      totalSpeciesCount: codex.totalSpeciesCount,
+      totalSpeciesCount,
       globalBonusBp,
     },
     isNewlyPacted,

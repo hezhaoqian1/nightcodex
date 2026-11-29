@@ -171,7 +171,10 @@ function applyBp(base: number, bp: number, minValue = 1): number {
   return clamped === 0 ? 0 : clamped;
 }
 
-function resolveCarriedCodexBonusBp(codex: CodexSnapshot | undefined): number {
+function resolveCarriedCodexBonusBp(
+  codex: CodexSnapshot | undefined,
+  contentSpeciesCount?: number,
+): number {
   if (codex === undefined || codex === null || typeof codex !== 'object') {
     return 0;
   }
@@ -180,11 +183,11 @@ function resolveCarriedCodexBonusBp(codex: CodexSnapshot | undefined): number {
     return 0;
   }
   const rawTotal = codex.totalSpeciesCount;
-  const totalSpeciesCount =
+  const carriedTotal =
     typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
       ? Math.min(MAX_SAFE_STAT, Math.floor(rawTotal))
       : 0;
-  if (totalSpeciesCount <= 0) {
+  if (carriedTotal <= 0) {
     return 0;
   }
   const entriesObj = rawEntries as Record<string, unknown>;
@@ -206,7 +209,12 @@ function resolveCarriedCodexBonusBp(codex: CodexSnapshot | undefined): number {
       pactedSpeciesCount += 1;
     }
   }
-  return Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount));
+  const effectiveTotal = Math.max(
+    carriedTotal,
+    contentSpeciesCount !== undefined && contentSpeciesCount > 0 ? contentSpeciesCount : 0,
+    pactedSpeciesCount,
+  );
+  return Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / effectiveTotal));
 }
 
 function createInitialStats(): RunStats {
@@ -553,7 +561,7 @@ function createInitialParty(members: readonly CreatureInstance[]): PartyState {
 
 function computeCodexSummary(
   entries: Readonly<Record<string, CodexEntry>>,
-  totalSpeciesCount: number,
+  rawTotalSpeciesCount: number,
 ): CodexSnapshot {
   let pactedSpeciesCount = 0;
   for (const key of Object.keys(entries)) {
@@ -562,6 +570,9 @@ function computeCodexSummary(
       pactedSpeciesCount += 1;
     }
   }
+
+  const totalSpeciesCount =
+    rawTotalSpeciesCount > 0 ? Math.max(rawTotalSpeciesCount, pactedSpeciesCount) : 0;
 
   const globalBonusBp =
     totalSpeciesCount > 0
@@ -587,14 +598,20 @@ function mergeAffixList(
 ): readonly string[] {
   const merged: string[] = [];
   for (const raw of existing) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
     const trimmed = raw.trim();
-    if (trimmed.length > 0 && !merged.includes(trimmed)) {
+    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !merged.includes(trimmed)) {
       merged.push(trimmed);
     }
   }
   for (const raw of added) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
     const trimmed = raw.trim();
-    if (trimmed.length > 0 && !merged.includes(trimmed)) {
+    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !merged.includes(trimmed)) {
       merged.push(trimmed);
     }
   }
@@ -630,11 +647,15 @@ function cloneCodexWithStarters(
           : undefined;
         if (entry !== undefined && entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
           const typed = entry as CodexEntry;
+          const pactedCount = safeNonNegCodexInt(typed.pactedCount);
+          const rawSeenCount = safeNonNegCodexInt(typed.seenCount);
           clonedEntries[key] = {
             speciesId: typeof typed.speciesId === 'string' && typed.speciesId.length > 0 ? typed.speciesId : key,
-            seenCount: safeNonNegCodexInt(typed.seenCount),
-            pactedCount: safeNonNegCodexInt(typed.pactedCount),
-            discoveredAffixes: Array.isArray(typed.discoveredAffixes) ? [...typed.discoveredAffixes] : [],
+            seenCount: pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount,
+            pactedCount,
+            discoveredAffixes: Array.isArray(typed.discoveredAffixes)
+              ? mergeAffixList([], typed.discoveredAffixes)
+              : [],
           };
         }
       }
@@ -665,18 +686,18 @@ function cloneCodexWithStarters(
     }
   }
 
-  const fallbackTotal =
-    contentSpeciesCount !== undefined && contentSpeciesCount > 0
-      ? contentSpeciesCount
-      : DEFAULT_TOTAL_SPECIES;
+  const hasContentCount = contentSpeciesCount !== undefined && contentSpeciesCount > 0;
+  const fallbackTotal = hasContentCount ? contentSpeciesCount : DEFAULT_TOTAL_SPECIES;
   const rawTotal =
     codex !== undefined && codex !== null && typeof codex === 'object'
       ? codex.totalSpeciesCount
       : fallbackTotal;
-  const totalSpeciesCount =
+  const carriedTotal =
     typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
       ? Math.min(MAX_SAFE_STAT, Math.floor(rawTotal))
       : 0;
+  const totalSpeciesCount =
+    carriedTotal > 0 ? Math.max(carriedTotal, hasContentCount ? contentSpeciesCount : 0) : 0;
 
   return computeCodexSummary(clonedEntries, totalSpeciesCount);
 }
@@ -1435,7 +1456,10 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       ? loadout.maxFloors
       : DEFAULT_MAX_FLOORS;
 
-  const carriedCodexBonusBp = resolveCarriedCodexBonusBp(loadout.codex);
+  const carriedCodexBonusBp = resolveCarriedCodexBonusBp(
+    loadout.codex,
+    loadout.content?.species.length,
+  );
   const cursor = createRngCursor(createRngState(normalizedSeed));
   const members: CreatureInstance[] = [];
   for (let i = 0; i < loadout.starterParty.length; i += 1) {
@@ -1754,7 +1778,10 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           : nextUint32(state.rngState).value;
       const cursor = createRngCursor(createRngState(nextSeed));
 
-      const carriedCodexBonusBp = resolveCarriedCodexBonusBp(state.codex);
+      const carriedCodexBonusBp = resolveCarriedCodexBonusBp(
+        state.codex,
+        content?.species.length,
+      );
       const sourceMembers = state.party.members.slice(0, 3);
       const members: CreatureInstance[] =
         sourceMembers.length > 0
