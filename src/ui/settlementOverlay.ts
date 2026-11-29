@@ -213,6 +213,17 @@ export function mountSettlementOverlay(
   codexBtn.addEventListener('click', onCodexClick);
   container.appendChild(backdrop);
 
+  const boundCanvases: HTMLCanvasElement[] = [];
+
+  function clearBoundList(): void {
+    for (const canvas of boundCanvases) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    boundCanvases.length = 0;
+    boundList.replaceChildren();
+  }
+
   function update(settlement: SettlementView | null, codex: CodexView, isPreview = false): void {
     if (destroyed) {
       return;
@@ -221,6 +232,7 @@ export function mountSettlementOverlay(
       openState = false;
       backdrop.hidden = true;
       lastRenderSignature = null;
+      clearBoundList();
       return;
     }
 
@@ -355,13 +367,14 @@ export function mountSettlementOverlay(
     growthBox.hidden = growthList.children.length === 0;
 
     // Newly bound beasts list
-    boundList.replaceChildren();
+    clearBoundList();
     if (richBeasts.length > 0) {
       boundHead.textContent = `本局新入谱之兽（+${richBeasts.length} 种，永久保留）`;
       for (const beast of richBeasts.slice(0, 6)) {
         const chip = createEl('div', 'nc-settlement-beast-chip');
         const sprite = createEl('canvas', 'nc-canvas-icon');
         drawMiniSprite(sprite, beast.speciesId, beast.clan, beast.element);
+        boundCanvases.push(sprite);
         const info = createEl('div', 'nc-settlement-beast-info');
         info.appendChild(createEl('span', 'nc-settlement-beast-name', beast.name.trim()));
         info.appendChild(
@@ -433,6 +446,7 @@ export function mountSettlementOverlay(
     openState = false;
     restartBtn.removeEventListener('click', onRestartClick);
     codexBtn.removeEventListener('click', onCodexClick);
+    clearBoundList();
     backdrop.remove();
   }
 

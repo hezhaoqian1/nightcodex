@@ -273,11 +273,23 @@ export function mountCodexModal(
   let previouslyFocused: HTMLElement | null = null;
   let undiscoveredCollapsed = false;
   let renderedCardButtons: HTMLButtonElement[] = [];
+  let detailCanvases: HTMLCanvasElement[] = [];
   const cardCacheBySpecies = new Map<
     string,
-    { readonly key: string; readonly button: HTMLButtonElement }
+    {
+      readonly key: string;
+      readonly button: HTMLButtonElement;
+      readonly canvases: readonly HTMLCanvasElement[];
+    }
   >();
   const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
+
+  function releaseCanvases(canvases: readonly HTMLCanvasElement[]): void {
+    for (const canvas of canvases) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
 
   // =========================================================================
   // Modal Skeleton
@@ -504,6 +516,8 @@ export function mountCodexModal(
   }
 
   function renderDetailPanel(entry: CodexEntryView | null): void {
+    releaseCanvases(detailCanvases);
+    detailCanvases = [];
     detailPane.replaceChildren();
 
     if (!entry) {
@@ -589,6 +603,7 @@ export function mountCodexModal(
     }
     elPill.appendChild(elCanvas);
     elPill.appendChild(createEl('span', undefined, `五行 · ${elementText}`));
+    detailCanvases = [portraitCanvas, clanCanvas, elCanvas];
 
     const boundPill = createEl(
       'span',
@@ -1030,13 +1045,31 @@ export function mountCodexModal(
     }
     card.appendChild(footerRow);
 
-    cardCacheBySpecies.set(entry.speciesId, { key: cacheKey, button: card });
+    if (cached) {
+      releaseCanvases(cached.canvases);
+    }
+    cardCacheBySpecies.set(entry.speciesId, {
+      key: cacheKey,
+      button: card,
+      canvases: [creatureCanvas, clanCanvas, elCanvas],
+    });
     return card;
   }
 
   function renderCodexView(): void {
     if (!currentCodex) {
       return;
+    }
+
+    // Prune cached cards for species no longer present in the active codex snapshot.
+    if (cardCacheBySpecies.size > 0) {
+      const liveSpeciesIds = new Set(currentCodex.entries.map((e) => e.speciesId));
+      for (const [speciesId, cachedCard] of cardCacheBySpecies) {
+        if (!liveSpeciesIds.has(speciesId)) {
+          releaseCanvases(cachedCard.canvases);
+          cardCacheBySpecies.delete(speciesId);
+        }
+      }
     }
 
     const activeCardSpeciesId =
@@ -1672,8 +1705,15 @@ export function mountCodexModal(
     guideLocateBtn.removeEventListener('click', onGuideLocateClick);
     guideMissingBtn.removeEventListener('click', onGuideMissingClick);
     window.removeEventListener('keydown', onWindowKeyDown, true);
+    releaseCanvases(detailCanvases);
+    detailCanvases = [];
+    for (const cachedCard of cardCacheBySpecies.values()) {
+      releaseCanvases(cachedCard.canvases);
+    }
     cardCacheBySpecies.clear();
     renderedCardButtons = [];
+    detailPane.replaceChildren();
+    gridContainer.replaceChildren();
     backdrop.remove();
   }
 

@@ -404,28 +404,46 @@ function isValidRoom(value: unknown, width: number, height: number): boolean {
   );
 }
 
-function isValidEncounterNode(value: unknown, width: number, height: number): boolean {
-  return (
-    isPlainRecord(value) &&
-    isValidNonEmptyId(value['id']) &&
-    isValidNonEmptyId(value['speciesId']) &&
-    isPointInBounds(value['pos'], width, height) &&
-    typeof value['tier'] === 'string' &&
-    VALID_ENCOUNTER_TIERS.has(value['tier']) &&
-    typeof value['aiState'] === 'string' &&
-    VALID_AI_STATES.has(value['aiState']) &&
-    isBoundedNonNegInt(value['aggroRadius']) &&
-    typeof value['resolved'] === 'boolean'
-  );
+function isValidEncounterNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly string[],
+): boolean {
+  if (
+    !isPlainRecord(value) ||
+    !isValidNonEmptyId(value['id']) ||
+    !isValidNonEmptyId(value['speciesId']) ||
+    !isPointInBounds(value['pos'], width, height) ||
+    typeof value['tier'] !== 'string' ||
+    !VALID_ENCOUNTER_TIERS.has(value['tier']) ||
+    typeof value['aiState'] !== 'string' ||
+    !VALID_AI_STATES.has(value['aiState']) ||
+    !isBoundedNonNegInt(value['aggroRadius']) ||
+    typeof value['resolved'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const pos = value['pos'] as { readonly x: number; readonly y: number };
+  return tiles[pos.y * width + pos.x] !== 'wall';
 }
 
-function isValidShrineNode(value: unknown, width: number, height: number): boolean {
-  return (
-    isPlainRecord(value) &&
-    isValidNonEmptyId(value['id']) &&
-    isPointInBounds(value['pos'], width, height) &&
-    typeof value['claimed'] === 'boolean'
-  );
+function isValidShrineNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly string[],
+): boolean {
+  if (
+    !isPlainRecord(value) ||
+    !isValidNonEmptyId(value['id']) ||
+    !isPointInBounds(value['pos'], width, height) ||
+    typeof value['claimed'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const pos = value['pos'] as { readonly x: number; readonly y: number };
+  return tiles[pos.y * width + pos.x] !== 'wall';
 }
 
 function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
@@ -681,18 +699,52 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !dungeon['rooms'].every((r) => isValidRoom(r, width, height)) ||
     !Array.isArray(dungeon['encounters']) ||
     dungeon['encounters'].length > MAX_ENCOUNTERS ||
-    !dungeon['encounters'].every((e) => isValidEncounterNode(e, width, height)) ||
+    !dungeon['encounters'].every((e) =>
+      isValidEncounterNode(e, width, height, tiles as readonly string[]),
+    ) ||
     !Array.isArray(dungeon['shrines']) ||
     dungeon['shrines'].length > MAX_SHRINES ||
-    !dungeon['shrines'].every((s) => isValidShrineNode(s, width, height)) ||
+    !dungeon['shrines'].every((s) =>
+      isValidShrineNode(s, width, height, tiles as readonly string[]),
+    ) ||
     !isPointInBounds(dungeon['playerPos'], width, height) ||
     !isPointInBounds(dungeon['stairsPos'], width, height)
   ) {
     return false;
   }
   const playerPos = dungeon['playerPos'] as { readonly x: number; readonly y: number };
-  if (tiles[playerPos.y * width + playerPos.x] === 'wall') {
+  const stairsPos = dungeon['stairsPos'] as { readonly x: number; readonly y: number };
+  if (
+    tiles[playerPos.y * width + playerPos.x] === 'wall' ||
+    tiles[stairsPos.y * width + stairsPos.x] === 'wall'
+  ) {
     return false;
+  }
+  const encounters = dungeon['encounters'] as readonly {
+    readonly id: string;
+    readonly tier: string;
+    readonly resolved: boolean;
+  }[];
+  const seenEncounterIds = new Set<string>();
+  for (const encounter of encounters) {
+    if (seenEncounterIds.has(encounter.id)) {
+      return false;
+    }
+    seenEncounterIds.add(encounter.id);
+  }
+  const shrines = dungeon['shrines'] as readonly { readonly id: string }[];
+  const seenShrineIds = new Set<string>();
+  for (const shrine of shrines) {
+    if (seenShrineIds.has(shrine.id)) {
+      return false;
+    }
+    seenShrineIds.add(shrine.id);
+  }
+  if (dungeon['stairsUnlocked'] === false) {
+    const hasUnresolvedBoss = encounters.some((e) => e.tier === 'boss' && !e.resolved);
+    if (dungeon['isBossFloor'] !== true || !hasUnresolvedBoss) {
+      return false;
+    }
   }
 
   const party = value['party'];
