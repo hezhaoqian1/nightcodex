@@ -468,14 +468,21 @@ describe('CodexDataset static validation', () => {
 
     const normalizeDrawback = (
       mod: RelicDef['drawback'],
-    ): { readonly axis: string; readonly severity: number } => {
+    ): { readonly axis: string; readonly severity: number; readonly cleansable: boolean } => {
+      if (mod.type === 'hostility_delta' && mod.value > 0) {
+        // Positive hostility equals -0.5%/pt bond rate and can be cleansed via calm_hostility -> lighter than equal uncleansable bond_rate_bonus
+        return { axis: 'effective_bond_rate', severity: mod.value * 0.005, cleansable: true };
+      }
+      if (mod.type === 'bond_rate_bonus' && mod.value < 0) {
+        return { axis: 'effective_bond_rate', severity: Math.abs(mod.value), cleansable: false };
+      }
       const severity =
         mod.type === 'damage_mult' || mod.type === 'max_hp_mult'
           ? 1 - mod.value
           : mod.type === 'incoming_damage_mult'
             ? mod.value - 1
             : Math.abs(mod.value);
-      return { axis: mod.type, severity };
+      return { axis: mod.type, severity, cleansable: false };
     };
 
     const dominatedRelics: string[] = [];
@@ -490,11 +497,14 @@ describe('CodexDataset static validation', () => {
         const benefitStrictlyBetterOrEqual =
           ba.strength > bb.strength + 1e-9 ||
           (Math.abs(ba.strength - bb.strength) <= 1e-9 && (!ba.clamped || bb.clamped));
-        const drawbackLighterOrEqual = da.severity <= db.severity + 1e-9;
+        const drawbackLighterOrEqual =
+          da.severity < db.severity - 1e-9 ||
+          (Math.abs(da.severity - db.severity) <= 1e-9 && (da.cleansable || !db.cleansable));
         const strictlyBetterSomewhere =
           ba.strength > bb.strength + 1e-9 ||
           (!ba.clamped && bb.clamped) ||
-          da.severity < db.severity - 1e-9;
+          da.severity < db.severity - 1e-9 ||
+          (da.cleansable && !db.cleansable);
         if (benefitStrictlyBetterOrEqual && drawbackLighterOrEqual && strictlyBetterSomewhere) {
           dominatedRelics.push(`${a.id} (${a.rarity}) strictly dominates ${b.id} (${b.rarity})`);
         }

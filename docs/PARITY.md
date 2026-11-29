@@ -11,11 +11,11 @@
 
 | 验证目标 | 一键命令 | 耗时 | 预期输出 / 作用 |
 |---|---|---|---|
-| **全仓回归门禁** | `npm run typecheck && npm test` | ~2s | TS 0 错 + 14 文件 231/231 全绿（含 `sim-parity`、`content-pack`、`balance-sim`） |
+| **全仓回归门禁** | `npm run typecheck && npm test` | ~2.2s | TS 0 错 + 15 文件 246/246 全绿（含 `sim-parity`、`content-pack`、`balance-sim`、`ui-quality-audit`） |
 | **内容库静态校验** | `node --import ./tools/balance/ts-loader.mjs tools/balance/validate.ts` | <0.2s | 校验 24 兽 / 60 技 / 40 遗物 / 40 词条 / 27 遭遇（0 错 0 警） |
-| **逐帧锁步对齐检查** | `npm run parity` | ~0.8s | 单模拟器逐帧锁步（`467/467` `726ad502e783dc28`）+ 4 大支柱看板 + **`5/7 ZERO-DIFF` (`408e0f0a669a6afa`)** |
-| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~0.6s | 真实 `src/sim` 5 层通关率与覆盖（M2-C 冻结基线 `1b0efb71` 12.0%；M2-D4 `479ca64`+`5cc05fb` 暂输出 `6547cfe3` 0.0%，因实机暂未接入 40 遗物战斗钩子且精英/首领池缺 `powerScaleBp`） |
-| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~5.5s | 大样本收敛曲线与哈希（M2-C 冻结基线 `30a0b8b4` F1–3 42.5%/通关 16.3%；待 M2-E 接入 v1.3 遗物/词条钩子与遭遇池修复后复测） |
+| **逐帧锁步对齐检查** | `npm run parity` | ~0.8s | 单模拟器逐帧锁步（`398/398` `59519f209140a4e9`）+ 4 大支柱看板 + **`5/7 ZERO-DIFF` (`408e0f0a669a6afa`)** |
+| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~0.7s | 真实 `src/sim` 5 层通关率与覆盖（M2-C 冻结基线 `1b0efb71` 12.0%；合入 `f590c26` 精英/首领分池后已由 `6547cfe3` `0.0%` 回升至 **`934edabf` `4.0%` [8/200]**，F1–3 `87.0%→75.0%`，待 M2-E 接入 40 遗物战斗钩子） |
+| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~5.5s | 大样本收敛曲线与哈希（M2-C 冻结基线 `30a0b8b4` F1–3 42.5%/通关 16.3%；待 M2-E 接入 v1.3 遗物/词条钩子后复测） |
 | **独立模拟器千局基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --seed=10001` | ~0.2s | 24 兽在场胜率贡献、40 遗物 Delta/百分位、Bottom 3 诊断（纯整数基线 `016836cdac9a2a6b`：F1–3 `38.8%` / 通关 `14.8%` / `0` 告警；`N=2000` `c16f06610e379195`：F1–3 `40.2%` / 通关 `15.2%` / `0` 告警） |
 
 ### 1.1 `parity-check.ts` 常用开发者参数
@@ -90,9 +90,9 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 
 依据 2026-11-29 08:25 导演拍板，**真实引擎按内容组战斗模型对齐**（对齐至零分叉前冻结一切难度微调与内容扩量）。看板自动追踪每一支柱的实时状态（`OPEN` → `ALIGNED`）：
 
-| 对齐支柱 | 对应场景 ID | 验证目标 | 当前基线状态（M2-D4 `479ca64` + `5cc05fb`，`5/7 ZERO-DIFF`） |
+| 对齐支柱 | 对应场景 ID | 验证目标 | 当前基线状态（合入 `main` `0f139fa` / `f590c26` + `7f500e3`，`5/7 ZERO-DIFF`） |
 |---|---|---|---|
-| **单模拟器锁步** | Part 1 (`10001..10003`) | 5 层整局 `Input[]` 回放 + 中段 JSON 存档逐帧 `stateHash` 一致 | **`ALIGNED`**（`467/467` 帧一致，`726ad502e783dc28`） |
+| **单模拟器锁步** | Part 1 (`10001..10003`) | 5 层整局 `Input[]` 回放 + 中段 JSON 存档逐帧 `stateHash` 一致 | **`ALIGNED`**（`398/398` 帧一致，`59519f209140a4e9`） |
 | **主动技费用门禁（M2-B）** | `normalized_charge_gated_skill` | `charge: 2` 在 `charge=1` 时双方同以 `insufficient_charge` 拒放且不耗回合 | **`ALIGNED`**（Frame 0 + Frame 1 全帧 0 分叉，`ce558d5faa415d8b`） |
 | **支柱 1：双敌前后排同场** | `raw_encounter_entry` | 第 0 帧入战：`enemies.length` 双敌前后排、`enemySlots[]` 缩放、词条与初始充能对齐 | `PARTIAL / OPEN`（**M2-D3 `enemySlots[]` 已将双敌全部 10 项面板字段 `hp/maxHp/atk/def/spd/row/speciesId` 对齐至 0 分叉！** 仅剩第 0 帧首发词条/起手 `charge` `1 vs 0`/主战 `row='front'` 24 项夹具初始约定） |
 | **支柱 2：族系状态 DoT 与复合效果** | `normalized_basic_attack`、`normalized_hp_pct_finisher`、`normalized_pact_and_enrage` | 整数双曲线 `defFactor`、`corrode` 回合末侵蚀/削甲、`ember_sear` 次级 `+14` 自盾、`uni_moss_dew` `calm_hostility -10` 与自愈 | **2/3 场景全帧 0 分叉（`basic_attack` + `hp_pct_finisher`），`pact_and_enrage` Frame 0+1 亦 100% 0 分叉**（仅 Frame 2 战后离战入队 `party.length 3 vs 2`、清状态 `def 10 vs 9` 与战后 10% 回血 `hp 74 vs 66` 夹具边界） |
@@ -116,14 +116,14 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 
 ---
 
-## 五、M2-D4 (`479ca64`) 后 `5/7 ZERO-DIFF` 现状与最后 2 处非战斗夹具边界
+## 五、合入 `main`（M2-D4 `479ca64` + 精英/首领分池 `f590c26`）后 `5/7 ZERO-DIFF` 现状与最后 2 处非战斗夹具边界
 
-随着核心组 M2-D1（`e3412f5`）、M2-D2（`6328482`）、M2-D3（`f60c07a` / `e992397`）与 **M2-D4（`479ca64`：多段命中即时 `on_break`/`on_hit` 级联 + `on_turn_end` 先于 `dischargePendingEcho`）** 全部合入，且内容组完成纯整数 `400 / (400 + effDef10)` 公式收敛与状态投影对齐，**双方实跑 `npm run parity` 已 100% 统一为 `5/7 ZERO-DIFF`（`suite=408e0f0a669a6afa`，Part 1 `467/467` `726ad502e783dc28`），支柱 3 与支柱 4 均已 `ALIGNED`，全部 5 个核心战斗机制场景与双敌 10 项面板字段全部 0 分叉**！仅余最后 2 处**非战斗核心计算的夹具边界**：
+随着核心组 M2-D1~D4（`479ca64`）与遭遇分池修复（`f590c26`：精英/普通分池、Boss→Elite `enemySlots[]` 回退与多段破盾晋升）全部合入，**双方实跑 `npm run parity` 维持 100% 统一 `5/7 ZERO-DIFF`（`suite=408e0f0a669a6afa`，Part 1 `398/398` `59519f209140a4e9`），支柱 3 与支柱 4 均已 `ALIGNED`，全部 5 个核心战斗机制场景与双敌 10 项面板字段全部 0 分叉**！仅余最后 2 处**非战斗核心计算的夹具边界**：
 
 1. **`normalized_pact_and_enrage@F2` 战后过渡夹具边界**：Frame 0 + Frame 1 已 100% 0 分叉；Frame 2 因结契成功离战，实机执行入队（`party.length 3 vs 2`）、清除战内状态（`def 10 vs 9`）与 10% 战后回血（`hp 74 vs 66`），在 `runStandaloneBattleTrace` 镜像战后过渡即可清零。
 2. **`raw_encounter_entry@F0` 入战初始夹具约定**：M2-D3 `enemySlots[]` 已清零全部 10 项双敌面板字段（`hp/maxHp/atk/def/spd/row/speciesId`）；剩余 24 项均为首发初始设置差异（首发随机词条、起手 `charge` `1 vs 0`、主战 `row='front'`），双方敲定终局口径后一键清零即达 **`7/7 ZERO-DIFF`（`--strict` 退出码 0）**。
 
-> **实机 `live-sim-bench.ts` 偏致命根因已由 `mon-core` 正面确认（`SYNC.md [12:22]`）**：当前 `main` 实机中 `claimShrine` 仅把遗物写入 `state.relics[]`，**40 件遗物的战斗/地牢/结契钩子与野生词条尚未接入执行**（属功能缺口而非平衡问题），叠加 `src/sim/index.ts:631-642, 790-809` 精英/首领池未拆分导致约 91% 的 1 层精锐与 100% 的 5 层首领退化且丢失 `powerScaleBp`，因此 M2-D4 下 `live-sim-bench.ts --runs=200` 暂输出 `6547cfe3`（F1–3 `87.0%` / 通关 `0.0%`）。核心组已落地 v1.3 无损可选契约（`0237696`）并正在修复遭遇池；待 M2-E 接通 40 遗物/40 词条钩子与遭遇池修复后复测即可还原合格难度曲线。
+> **实机 `live-sim-bench.ts` 回升验证（`f590c26` 落地前后）**：`f590c26` 修复精英/首领遭遇分池与 `powerScaleBp` 回退后，实机 200 局通关率在**尚未接入 40 遗物战斗钩子**的前提下已立即由 `0.0%`（`6547cfe3`，F1–3 `87.0%`）回升至 **`4.0%`（8/200，`934edabf`，F1–3 `75.0%`，F5 `61.9%`，0 超时，24/24 兽 & 40/40 遗物）**。核心组已在 `SYNC.md [12:22]` 正面确认当前实机 40 件遗物暂未执行战斗/地牢/结契钩子（属待补功能缺口而非平衡问题），且已合入 v1.3 无损契约（`0237696`）；待 M2-E 接通遗物/词条钩子后复测即可稳步落回 5~15% 目标区间。
 
 ---
 
