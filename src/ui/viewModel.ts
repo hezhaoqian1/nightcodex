@@ -42,6 +42,7 @@ export interface SkillSlotView {
   readonly castable?: boolean;
   readonly blockedReason?: string | null;
   readonly description?: string | null;
+  readonly rowTarget?: RowPosition;
 }
 
 export type StatusTone = 'corrode' | 'seal' | 'echo' | 'ember' | 'debuff';

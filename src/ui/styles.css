@@ -592,7 +592,7 @@
 .nc-binding-meter-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--nc-amber-muted), var(--nc-amber-primary), var(--nc-amber-bright));
-  transition: width 160ms ease;
+  transition: width 220ms var(--nc-ease-ink);
 }
 
 .nc-binding-bottom {
@@ -894,7 +894,7 @@
 .nc-bar-hp {
   height: 100%;
   background: var(--nc-ally-teal);
-  transition: width 140ms ease;
+  transition: width 220ms var(--nc-ease-ink);
 }
 
 .nc-bar-hp--low {
@@ -919,7 +919,7 @@
     transparent 6px
   );
   border-left: 1px solid var(--nc-ink-deep);
-  transition: width 140ms ease;
+  transition: width 220ms var(--nc-ease-ink);
 }
 
 /* Status Row: Weakness & Charge */
@@ -1068,7 +1068,15 @@
   font-weight: 600;
   line-height: 1.25;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition:
+    transform 130ms var(--nc-ease-ink),
+    border-color 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink),
+    box-shadow 140ms var(--nc-ease-ink);
+}
+
+.nc-relic-slot:active {
+  transform: translateY(1px);
 }
 
 .nc-relic-slot:hover {
@@ -2105,6 +2113,7 @@
 
   .nc-btn:active:not(:disabled),
   .nc-filter-chip:active,
+  .nc-relic-slot:active,
   .nc-codex-card:hover {
     transform: none !important;
   }
@@ -2814,5 +2823,31 @@
 
   .nc-coach-strip--battle {
     width: min(560px, calc(100% - 840px));
+  }
+}
+
+/* QHD / Ultrawide (2560x1440 / 2560x1080): gently frame HUD around centered 16:9 stage */
+@media (min-width: 2160px) {
+  :root {
+    --nc-safe-pad: clamp(20px, calc((100vw - 1920px) * 0.22 + 20px), 160px);
+  }
+}
+
+/* Narrow half-screen floor (< 1000px): prevent horizontal overflow while keeping fonts >= 12px */
+@media (max-width: 1000px) {
+  .nc-party-slot {
+    width: 168px;
+  }
+
+  .nc-relic-panel {
+    max-width: 344px;
+  }
+
+  .nc-relic-popover {
+    width: min(340px, calc(100vw - 24px));
+  }
+
+  .nc-codex-detail-pane {
+    width: 292px;
   }
 }

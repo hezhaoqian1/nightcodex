@@ -55,7 +55,7 @@ import type {
 export interface LiveAdapterOptions {
   readonly content?: ContentPack;
   readonly getAudioMuted?: () => boolean;
-  readonly getSelectedTargetIndex?: () => number;
+  readonly getSelectedTargetIndex?: () => number | undefined;
 }
 
 interface SpeciesHabitatInfo {
@@ -409,6 +409,8 @@ function projectUnitSkills(
   index: ContentIndex,
   skillCooldowns?: Readonly<Record<string, number>>,
   primaryTarget?: CreatureInstance,
+  backRowTarget?: CreatureInstance,
+  hasExplicitTarget = false,
 ): readonly SkillSlotView[] {
   const keyHints = ['J', 'K', 'L'] as const;
   const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
@@ -469,7 +471,11 @@ function projectUnitSkills(
         costTag = `${stLabel}×${costAmount}`;
         if (castable) {
           if (stId.length > 0 && cost.from !== undefined) {
-            const holder = cost.from === 'self' ? unit : primaryTarget;
+            const effectiveTarget =
+              !hasExplicitTarget && def?.rowTarget === 'back' && backRowTarget !== undefined
+                ? backRowTarget
+                : primaryTarget;
+            const holder = cost.from === 'self' ? unit : effectiveTarget;
             const available = readUnitStatusStacks(holder, stId);
             if (available < costAmount) {
               castable = false;
@@ -507,6 +513,7 @@ function projectUnitSkills(
       castable,
       blockedReason,
       ...(description !== null ? { description } : {}),
+      ...(def?.rowTarget !== undefined ? { rowTarget: def.rowTarget } : {}),
     });
   }
   return slots;
@@ -538,9 +545,20 @@ function projectUnit(
   index: ContentIndex,
   skillCooldowns?: Readonly<Record<string, number>>,
   primaryTarget?: CreatureInstance,
+  backRowTarget?: CreatureInstance,
+  hasExplicitTarget = false,
 ): UnitView {
   const skills =
-    side === 'ally' ? projectUnitSkills(unit, index, skillCooldowns, primaryTarget) : [];
+    side === 'ally'
+      ? projectUnitSkills(
+          unit,
+          index,
+          skillCooldowns,
+          primaryTarget,
+          backRowTarget,
+          hasExplicitTarget,
+        )
+      : [];
   const statuses = projectStatuses(unit.statuses);
 
   return {
@@ -796,8 +814,8 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     globalBonusPct: bonusPct,
     globalBonusSummary:
       bonusTenths > 0
-        ? `兽谱共鸣：下局全局加成 +${bonusPctLabel}（${boundCount}/${totalSpecies}，满谱 +10%）`
-        : '兽谱共鸣：结契更多兽种可永久提升下局全局加成',
+        ? `兽谱共鸣：下局开局气血/攻/防 +${bonusPctLabel}（${boundCount}/${totalSpecies}，满谱 +10%）`
+        : '兽谱共鸣：结契更多兽种可永久提升下局开局气血/攻/防',
     nextTarget,
     entries,
   };
@@ -1066,7 +1084,7 @@ function formatWhisperForEvent(
       if (bound > 0 && total > 0 && bonusTenths > 0) {
         const pctLabel = formatTenthsPct(bonusTenths);
         const verb = ev.type === 'run_restarted' ? '已继承兽谱' : '当前兽谱';
-        return `踏入夜墟 · ${verb} ${bound}/${total}（共鸣 +${pctLabel}）· WASD / C 兽谱`;
+        return `踏入夜墟 · ${verb} ${bound}/${total}（共鸣 +${pctLabel} 血/攻/防）`;
       }
       return `踏入夜墟 · 提灯下潜（WASD 移动 · Space 等候 · C 兽谱）`;
     }
@@ -1417,8 +1435,8 @@ function projectSettlement(
       ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种，战败不重置）`
       : `兽谱进度永久保留：当前 ${boundCount}/${totalSpecies} 种，重开直接继承全部已录档案`,
     runBonusDeltaLabel !== null
-      ? `兽谱全局共鸣提升：+${formatTenthsPct(prevTenths)} → ${nextRunBonusLabel}（本局 ${runBonusDeltaLabel}；每多结契 1 种永久累加，上限 +10%）`
-      : `兽谱全局共鸣保留：当前 ${nextRunBonusLabel}（${nextMilestoneLabel}）`,
+      ? `兽谱全局共鸣提升：+${formatTenthsPct(prevTenths)} → ${nextRunBonusLabel}（本局 ${runBonusDeltaLabel}；下局开局全队气血/攻击/防御同步生效，上限 +10%）`
+      : `兽谱全局共鸣保留：当前 ${nextRunBonusLabel}（下局开局全队气血/攻击/防御生效 · ${nextMilestoneLabel}）`,
     `已解锁 ${discoveredCount}/${totalSpecies} 种夜兽档案、弱点与出没层数，下局随时按 [C] 对照寻兽`,
   ];
 
@@ -1465,6 +1483,9 @@ function projectWithIndex(
     requestedEnemy !== undefined && requestedEnemy.hp > 0
       ? requestedEnemy
       : battleEnemies.find((e) => e.hp > 0);
+  const backRowEnemyTarget =
+    battleEnemies.find((e) => e.hp > 0 && e.row === 'back') ?? primaryEnemyTarget;
+  const hasExplicitTarget = requestedEnemy !== undefined && requestedEnemy.hp > 0;
 
   const party = state.party.members.map((member, idx) =>
     projectUnit(
@@ -1475,6 +1496,8 @@ function projectWithIndex(
       index,
       state.battle?.skillCooldowns,
       primaryEnemyTarget,
+      backRowEnemyTarget,
+      hasExplicitTarget,
     ),
   );
   const codex = projectCodex(state, index);

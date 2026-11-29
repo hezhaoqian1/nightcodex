@@ -10,9 +10,12 @@ import { BattleVfxDirector } from '../src/render/vfx';
 import {
   computeBackFoeMiniPlateRect,
   computeEncounterStatusPillY,
+  interpolateStepGlide,
   projectDomRectToCanvas,
   resolveExploreOnboardingHint,
+  resolveSkillDispatchTargetIndex,
   shouldIdleRedrawStage,
+  stepTrailingBarValue,
 } from '../src/scenes/sceneHelpers';
 import { createRun, step, type RunState } from '../src/sim/index';
 import { mountCodexModal } from '../src/ui/codexModal';
@@ -1296,5 +1299,157 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     } finally {
       dom.restore();
     }
+  });
+
+  it('verifies step glide easeOutQuint, enemy trailing HP bar decay, Codex UI sound callbacks, back-row default skill routing, and QHD/narrow scaling CSS', () => {
+    // 1. easeOutQuint step glide curve, NaN/non-positive guards & reducedMotion instant snap
+    const mid = interpolateStepGlide({ x: 2, y: 3 }, { x: 3, y: 3 }, 0.03, 0.115, false);
+    expect(mid.x).toBeGreaterThan(2.5); // easeOutQuint accelerates decisively past linear (~2.26)
+    expect(mid.x).toBeLessThan(3);
+    expect(mid.y).toBe(3);
+    expect(interpolateStepGlide({ x: 2, y: 3 }, { x: 3, y: 3 }, 0.115, 0.115, false)).toEqual({ x: 3, y: 3 });
+    expect(interpolateStepGlide({ x: 2, y: 3 }, { x: 3, y: 3 }, 0.01, 0.115, true)).toEqual({ x: 3, y: 3 });
+    expect(interpolateStepGlide({ x: 2, y: 3 }, { x: 3, y: 3 }, Number.NaN, 0.115, false)).toEqual({ x: 3, y: 3 });
+    expect(interpolateStepGlide({ x: 2, y: 3 }, { x: 3, y: 3 }, 0.02, 0, false)).toEqual({ x: 3, y: 3 });
+
+    // 2. Trailing enemy HP catch-up bar decays smoothly on damage, converges cleanly to exact target, and snaps on heal/reducedMotion/NaN
+    let cur = stepTrailingBarValue(100, 60, 0.05, false);
+    expect(cur).toBeLessThan(100);
+    expect(cur).toBeGreaterThan(60);
+    for (let i = 0; i < 40 && cur > 60; i += 1) {
+      cur = stepTrailingBarValue(cur, 60, 0.016, false);
+    }
+    expect(cur).toBe(60);
+    expect(stepTrailingBarValue(100, 60, 0.05, true)).toBe(60);
+    expect(stepTrailingBarValue(Number.NaN, 60, 0.05, false)).toBe(60);
+    expect(stepTrailingBarValue(60, 80, 0.05, false)).toBe(80); // heal snaps immediately
+
+    // 3. Back-row skill default dispatch omits targetIndex unless user manually tabbed/clicked
+    expect(
+      resolveSkillDispatchTargetIndex({
+        skillRowTarget: 'back',
+        selectedTargetIndex: 0,
+        hasManualTargetSelection: false,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveSkillDispatchTargetIndex({
+        skillRowTarget: 'back',
+        selectedTargetIndex: 0,
+        hasManualTargetSelection: true,
+      }),
+    ).toBe(0);
+    expect(
+      resolveSkillDispatchTargetIndex({
+        skillRowTarget: 'front',
+        selectedTargetIndex: 1,
+        hasManualTargetSelection: false,
+      }),
+    ).toBe(1);
+
+    // 4. liveAdapter checks back-row enemy stacks for rowTarget='back' target-stack skills when no manual target override is active
+    const baseRun = createRun(20261129, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const echoSnapDef = CONTENT_PACK.skills.find((s) => s.id === 'echo_snap');
+    expect(echoSnapDef?.rowTarget).toBe('back');
+    const frontFoe = { ...baseRun.party.members[0]!, uid: 'foe_front', row: 'front' as const, statuses: [] };
+    const backFoeWithEcho = {
+      ...baseRun.party.members[0]!,
+      uid: 'foe_back',
+      row: 'back' as const,
+      statuses: [{ id: 'echo', stacks: 2, duration: 2 }],
+    };
+    const allyWithEchoSnap = {
+      ...baseRun.party.members[0]!,
+      skillIds: ['echo_bell', 'echo_snap'],
+    };
+    const backSnipeState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      party: { ...baseRun.party, members: [allyWithEchoSnap], activeIndex: 0 },
+      battle: {
+        encounterId: 'enc_test',
+        turn: 1,
+        awaitingAction: 'player',
+        enemies: [frontFoe, backFoeWithEcho],
+        isBoss: false,
+        enemyIntents: [],
+        pactTargetUid: 'foe_front',
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactFactors: {
+          chanceBp: 4500,
+          weakness: 0,
+          sameClanCount: 1,
+          hostility: 10,
+          bondCondition: null,
+          conditionMet: true,
+          breakdown: { baseBp: 4500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+        },
+      },
+    };
+    const vmAutoBack = projectRunStateToViewModel(backSnipeState, { content: CONTENT_PACK });
+    const snapSlotAuto = vmAutoBack.battle?.activeSkills?.find((s) => s.id === 'echo_snap');
+    expect(snapSlotAuto?.rowTarget).toBe('back');
+    expect(snapSlotAuto?.castable).toBe(true);
+    // Explicitly targeting front foe (0 echo stacks) marks echo_snap blocked
+    const vmManualFront = projectRunStateToViewModel(backSnipeState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    expect(vmManualFront.battle?.activeSkills?.find((s) => s.id === 'echo_snap')?.castable).toBe(false);
+
+    // 5. Settlement & Codex reflect live starter HP/ATK/DEF bonus from M2-E
+    const gameoverVm = projectRunStateToViewModel(
+      { ...baseRun, phase: 'gameover' },
+      { content: CONTENT_PACK },
+    );
+    expect(gameoverVm.codex.globalBonusSummary).toContain('开局气血/攻/防');
+    expect(gameoverVm.settlement?.carryoverBullets?.join(' ')).toContain('开局全队气血/攻击/防御');
+
+    // 6. Codex UI click audio callback emits 'focus' & 'confirm' cleanly
+    const dom = installFakeDom();
+    try {
+      const uiSounds: Array<'focus' | 'confirm'> = [];
+      const codex = mountCodexModal(dom.host as unknown as HTMLElement, undefined, {
+        onUiSound: (variant) => uiSounds.push(variant),
+      });
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      codex.open(snap.codex);
+      const guideBtns = dom.host.findAll((el) =>
+        el.className.split(/\s+/).includes('nc-codex-guide-btn'),
+      );
+      const locateBtn = guideBtns[0];
+      const missingBtn = guideBtns[1];
+      const locateListeners =
+        (locateBtn as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })
+          ?.listeners ?? [];
+      for (const l of locateListeners) {
+        if (l.type === 'click') l.listener({ target: locateBtn });
+      }
+      const missingListeners =
+        (missingBtn as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })
+          ?.listeners ?? [];
+      for (const l of missingListeners) {
+        if (l.type === 'click') l.listener({ target: missingBtn });
+      }
+      expect(uiSounds).toEqual(['confirm', 'focus']);
+      codex.destroy();
+    } finally {
+      dom.restore();
+    }
+
+    // 7. CSS easing & QHD/narrow responsive breakpoints
+    const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+    expect(css).toContain('@media (min-width: 2160px)');
+    expect(css).toContain('@media (max-width: 1000px)');
+    expect(css).toContain('.nc-relic-slot:active');
+    expect(css).toContain('transition: width 220ms var(--nc-ease-ink);');
   });
 });
