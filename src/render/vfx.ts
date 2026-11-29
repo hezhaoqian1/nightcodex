@@ -171,6 +171,10 @@ interface FloatingCallout {
   durationMs: number;
   x: number;
   y: number;
+  anchorX: number;
+  anchorY: number;
+  baseText: string;
+  repeatCount: number;
   text: string;
   fontSize: number;
   color: string;
@@ -801,6 +805,22 @@ export class BattleVfxDirector {
       hitFlash: clamp(hitFlash, 0, 1),
       alpha: clamp(alpha, 0, 1),
     };
+  }
+
+  /**
+   * Fast-fades callouts from previous turns when a new turn step dispatches,
+   * keeping multi-turn 4-clan battles crisp and preventing stage clutter.
+   */
+  public beginTurnStep(): void {
+    for (let i = 0; i < this.callouts.length; i++) {
+      const callout = this.callouts[i];
+      if (callout !== undefined) {
+        const fastFadeStart = Math.max(0, callout.durationMs - 200);
+        if (callout.ageMs < fastFadeStart) {
+          callout.ageMs = fastFadeStart;
+        }
+      }
+    }
   }
 
   public getActiveParticleCount(): number {
@@ -2335,12 +2355,36 @@ export class BattleVfxDirector {
     banner: boolean,
     rng: () => number,
   ): void {
-    while (this.callouts.length >= BattleVfxDirector.MAX_CALLOUTS) {
-      this.callouts.shift();
-    }
     const safeFs = safeFontSize(fontSize);
     const estimateHalfW = (txt: string, fs: number): number =>
       Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6);
+
+    // Coalesce identical same-tick burst callouts on the same target (e.g. 3-hit '9 阻▼' -> '9 阻▼ ×3')
+    for (let i = this.callouts.length - 1; i >= 0; i--) {
+      const existing = this.callouts[i];
+      if (
+        existing !== undefined &&
+        existing.ageMs <= 20 &&
+        existing.baseText === text &&
+        Math.abs(existing.anchorX - x) <= 24 &&
+        Math.abs(existing.anchorY - y) <= 24
+      ) {
+        existing.repeatCount += 1;
+        existing.text = `${existing.baseText} ×${existing.repeatCount}`;
+        existing.ageMs = 0;
+        const nextHalfW = estimateHalfW(existing.text, existing.fontSize);
+        existing.x = clamp(
+          existing.x,
+          Math.max(64, nextHalfW + 12),
+          Math.min(VIEWPORT.width - 64, VIEWPORT.width - nextHalfW - 12),
+        );
+        return;
+      }
+    }
+
+    while (this.callouts.length >= BattleVfxDirector.MAX_CALLOUTS) {
+      this.callouts.shift();
+    }
     const candHalfW = estimateHalfW(text, safeFs);
     const candHalfH = Math.ceil(safeFs * 0.6) + 4;
     const minX = Math.max(64, candHalfW + 12);
@@ -2360,7 +2404,7 @@ export class BattleVfxDirector {
     const intersectsHudExclusion = (candX: number, candY: number): boolean => {
       for (const dt of sampleOffsets) {
         const drawY = candY + this.computeCalloutOffsetY(dt, totalMs);
-        // Never overlap foePrimaryPlate, its sub-ribbon (y=199..219), or turnOrderRail at any point in flight
+        // Never overlap foePrimaryPlate, its sub-ribbon (y=199..219), or wide 4-unit turnOrderRail
         if (
           candX + candHalfW > plateLeft - 6 &&
           candX - candHalfW < plateRight + 6 &&
@@ -2371,8 +2415,44 @@ export class BattleVfxDirector {
         }
         if (
           drawY - candHalfH < rail.y + 22 &&
-          candX + candHalfW > rail.x - 220 &&
-          candX - candHalfW < rail.x + 220
+          candX + candHalfW > rail.x - 270 &&
+          candX - candHalfW < rail.x + 270
+        ) {
+          return true;
+        }
+        // Never overlap foeFront target reticle & creature crown (712..848, 244..382)
+        if (
+          candX + candHalfW > 712 &&
+          candX - candHalfW < 848 &&
+          drawY + candHalfH > 244 &&
+          drawY - candHalfH < 382
+        ) {
+          return true;
+        }
+        // Never overlap allyFront creature crown (368..492, 248..376)
+        if (
+          candX + candHalfW > 368 &&
+          candX - candHalfW < 492 &&
+          drawY + candHalfH > 248 &&
+          drawY - candHalfH < 376
+        ) {
+          return true;
+        }
+        // Never overlap foeBack creature crown & shatter ring (918..1014, 280..382)
+        if (
+          candX + candHalfW > 918 &&
+          candX - candHalfW < 1014 &&
+          drawY + candHalfH > 280 &&
+          drawY - candHalfH < 382
+        ) {
+          return true;
+        }
+        // Never overlap lower allyBack[1] creature crown (218..298, 314..394)
+        if (
+          candX + candHalfW > 218 &&
+          candX - candHalfW < 298 &&
+          drawY + candHalfH > 314 &&
+          drawY - candHalfH < 394
         ) {
           return true;
         }
@@ -2427,16 +2507,19 @@ export class BattleVfxDirector {
     let targetY = baseY;
 
     if (!isClear(targetX, targetY)) {
-      // Phase 1: stay at or above crown (dy <= 0): vertical stack at dx=0 first, then horizontal flank
-      // Phase 2: only fall back below crown (dy > 0) if all above-crown lanes are occupied
+      // Phase 1: stay at or above crown (dy <= 0); route front-foe callouts cleanly into center/right flank sky
+      // Phase 2: only fall back below crown (dy > 0) in non-crown lanes if all above-crown lanes are occupied
       const preferRight = baseX < 280;
+      const isFoeFrontZone = baseX >= 640 && baseX <= 900;
       const dxOrder = preferRight
         ? [0, 94, 188, -94, 282, -188, 376]
-        : baseX > VIEWPORT.width - 280
-          ? [0, -96, -192, 96, -288, -384]
-          : [0, 94, -94, 188, -188, 282, -282];
+        : isFoeFrontZone
+          ? [-204, 204, -228, 228, -284, 284, 0, -94, 94]
+          : baseX > 900
+            ? [0, 112, 212, -112, -212, -310, -400]
+            : [0, 94, -94, 188, -188, 282, -282];
       const dyPhases: readonly (readonly number[])[] = [
-        [0, -34, -68, -102, -136],
+        [0, -34, -68, -106, -136],
         [36, 72, 108, 144],
       ];
 
@@ -2471,6 +2554,10 @@ export class BattleVfxDirector {
       durationMs: totalMs,
       x: targetX,
       y: targetY,
+      anchorX: x,
+      anchorY: y,
+      baseText: text,
+      repeatCount: 1,
       text,
       fontSize: safeFs,
       color,
