@@ -2318,7 +2318,7 @@ export class ExploreScene extends Phaser.Scene {
       if (cell.marker === 'boss') {
         previewSprites.push({
           id: `preview_boss_${cell.x}_${cell.y}`,
-          speciesId: 'stele_seal_07',
+          speciesId: 'seal_stele',
           pos: { x: cell.x, y: cell.y },
           tier: 'boss',
           chasing: cell.chasing === true,
@@ -2326,7 +2326,7 @@ export class ExploreScene extends Phaser.Scene {
       } else if (cell.marker === 'encounter') {
         previewSprites.push({
           id: `preview_enc_${cell.x}_${cell.y}`,
-          speciesId: (cell.x + cell.y) % 2 === 0 ? 'moss_corrode_04' : 'moon_echo_08',
+          speciesId: (cell.x + cell.y) % 2 === 0 ? 'corrode_moss' : 'echo_eave',
           pos: { x: cell.x, y: cell.y },
           tier: 'common',
           chasing: cell.chasing === true,
@@ -2715,11 +2715,6 @@ export class ExploreScene extends Phaser.Scene {
       if (isTargeted) {
         this.drawTargetLockReticle(ctx, entry, false);
       }
-      const backIntent =
-        entry.unit.hp > 0
-          ? (battle.enemyIntents?.find((it) => it.actorUid === entry.unit.instanceId) ?? null)
-          : null;
-      this.drawBackFoeMiniPlate(ctx, entry.unit, entry.pos, backIntent, isTargeted);
     }
     for (const entry of frontAllies) {
       this.drawBattleUnitWithPedestal(ctx, entry);
@@ -2731,6 +2726,19 @@ export class ExploreScene extends Phaser.Scene {
       if (isTargeted) {
         this.drawTargetLockReticle(ctx, entry, true);
       }
+    }
+
+    // World-space VFX (shatter rings, impact sparks, particles) beneath enemy status/mini-plates so HP & intent stay razor-sharp
+    this.vfx.draw(ctx, width, height, 'world');
+
+    for (const entry of backFoes) {
+      const isTargeted =
+        selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
+      const backIntent =
+        entry.unit.hp > 0
+          ? (battle.enemyIntents?.find((it) => it.actorUid === entry.unit.instanceId) ?? null)
+          : null;
+      this.drawBackFoeMiniPlate(ctx, entry.unit, entry.pos, backIntent, isTargeted);
     }
 
     // Fixed Anchor #2: Enemy status plate + telegraphed intent at BATTLE_FIXED_ANCHORS.foePrimaryPlate
@@ -2758,8 +2766,8 @@ export class ExploreScene extends Phaser.Scene {
       );
     }
 
-    // Battle VFX director cleanly on top (Fixed Anchor #3 callouts & #4 swap choreography)
-    this.vfx.draw(ctx, width, height);
+    // Overlay VFX cleanly on top (Fixed Anchor #3 callouts & boss intro banner)
+    this.vfx.draw(ctx, width, height, 'overlay');
     ctx.restore();
 
     // Fixed Anchor #1: Invariant Turn Order Rail at BATTLE_FIXED_ANCHORS.turnOrderRail (640, 68)
@@ -3834,9 +3842,17 @@ export class ExploreScene extends Phaser.Scene {
     this.playerGlideTo = null;
     this.playerGlideElapsedSec = 0;
     this.hasManualTargetSelection = false;
-    this.battleBackdropCanvas = null;
+    if (this.battleBackdropCanvas !== null) {
+      this.battleBackdropCanvas.width = 0;
+      this.battleBackdropCanvas.height = 0;
+      this.battleBackdropCanvas = null;
+    }
     this.battleBackdropKey = '';
-    this.settlementBackdropCanvas = null;
+    if (this.settlementBackdropCanvas !== null) {
+      this.settlementBackdropCanvas.width = 0;
+      this.settlementBackdropCanvas.height = 0;
+      this.settlementBackdropCanvas = null;
+    }
     this.settlementBackdropKey = '';
 
     if (disposeAudio) {

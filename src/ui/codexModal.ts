@@ -884,7 +884,9 @@ export function mountCodexModal(
     const isSeen = boundCount <= 0 && !isSkipped && entry.discovered;
     const isUndiscovered = boundCount <= 0 && !isSkipped && !entry.discovered;
     const stateTag = boundCount > 0 ? 'b' : isSkipped ? 'k' : isSeen ? 's' : 'u';
-    const cacheKey = `${entry.speciesId}|${entry.name}|${entry.clan}|${entry.element}|${entry.rarity}|${revealed ? '1' : '0'}|${stateTag}|${boundCount}|${entry.habitatLabel ?? ''}|${entry.bondHint ? '1' : '0'}`;
+    const affixKey = entry.signatureAffixes.map((a) => `${a.id}:${a.polarity}`).join(',');
+    const dprKey = String(getHiDpiRatio());
+    const cacheKey = `${entry.speciesId}|${entry.name}|${entry.clan}|${entry.element}|${entry.rarity}|${revealed ? '1' : '0'}|${stateTag}|${boundCount}|${entry.habitatLabel ?? ''}|${entry.bondHint ? '1' : '0'}|${affixKey}|${dprKey}`;
     const cached = cardCacheBySpecies.get(entry.speciesId);
     if (cached && cached.key === cacheKey) {
       cached.button.classList.toggle('nc-codex-card--selected', isSelected);

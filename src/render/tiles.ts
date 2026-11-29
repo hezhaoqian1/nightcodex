@@ -558,17 +558,26 @@ function drawFloorRoomSeal(
   const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
   const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
 
-  // Soft pulsing aura beneath exit and boss seals.
+  // Soft pulsing aura beneath exit and boss seals (reuses cached lantern glow for amber exit seals).
   if (style.glowColor !== undefined && isVisible) {
     const auraR = Math.max(1, size * (0.41 + 0.05 * pulse));
-    const aura = ctx.createRadialGradient(cx, cy, ringR * 0.25, cx, cy, auraR);
-    aura.addColorStop(0, withAlpha(style.glowColor, 0.16 + 0.14 * pulse));
-    aura.addColorStop(0.65, withAlpha(style.glowColor, 0.06 + 0.06 * pulse));
-    aura.addColorStop(1, withAlpha(style.glowColor, 0));
-    ctx.fillStyle = aura;
-    ctx.beginPath();
-    ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
-    ctx.fill();
+    const cachedGlow =
+      style.glowColor === PALETTE.amberPrimary ? getLanternGlowSprite() : null;
+    if (cachedGlow !== null && typeof ctx.drawImage === 'function') {
+      const prevAlpha = ctx.globalAlpha;
+      ctx.globalAlpha = prevAlpha * (0.42 + 0.34 * pulse);
+      ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
+      ctx.globalAlpha = prevAlpha;
+    } else {
+      const aura = ctx.createRadialGradient(cx, cy, ringR * 0.25, cx, cy, auraR);
+      aura.addColorStop(0, withAlpha(style.glowColor, 0.16 + 0.14 * pulse));
+      aura.addColorStop(0.65, withAlpha(style.glowColor, 0.06 + 0.06 * pulse));
+      aura.addColorStop(1, withAlpha(style.glowColor, 0));
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   // Recessed circular stone medallion well carved into the flagstone.

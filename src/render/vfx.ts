@@ -804,37 +804,46 @@ export class BattleVfxDirector {
     );
   }
 
-  public draw(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  public draw(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    layer: 'all' | 'world' | 'overlay' = 'all',
+  ): void {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
 
     ctx.save();
     try {
-      // 1. Ground & mid-stage geometric effects (excluding full-screen boss intro)
-      for (let i = 0; i < this.stageEffects.length; i++) {
-        const effect = this.stageEffects[i];
-        if (effect !== undefined && effect.kind !== 'boss_intro') {
-          this.drawStageEffect(ctx, effect, width, height);
+      if (layer === 'all' || layer === 'world') {
+        // 1. Ground & mid-stage geometric effects (excluding full-screen boss intro)
+        for (let i = 0; i < this.stageEffects.length; i++) {
+          const effect = this.stageEffects[i];
+          if (effect !== undefined && effect.kind !== 'boss_intro') {
+            this.drawStageEffect(ctx, effect, width, height);
+          }
         }
+
+        // 2. Pooled geometric particles
+        this.drawParticles(ctx);
       }
 
-      // 2. Pooled geometric particles
-      this.drawParticles(ctx);
-
-      // 3. Floating numeric / status callouts (clamped inside viewport safe padding)
-      for (let i = 0; i < this.callouts.length; i++) {
-        const callout = this.callouts[i];
-        if (callout !== undefined) {
-          this.drawCallout(ctx, callout, width, height);
+      if (layer === 'all' || layer === 'overlay') {
+        // 3. Floating numeric / status callouts (clamped inside viewport safe padding)
+        for (let i = 0; i < this.callouts.length; i++) {
+          const callout = this.callouts[i];
+          if (callout !== undefined) {
+            this.drawCallout(ctx, callout, width, height);
+          }
         }
-      }
 
-      // 4. Full-viewport boss entrance staging on top of combat stage
-      for (let i = 0; i < this.stageEffects.length; i++) {
-        const effect = this.stageEffects[i];
-        if (effect !== undefined && effect.kind === 'boss_intro') {
-          this.drawBossIntro(ctx, effect, width, height);
+        // 4. Full-viewport boss entrance staging on top of combat stage
+        for (let i = 0; i < this.stageEffects.length; i++) {
+          const effect = this.stageEffects[i];
+          if (effect !== undefined && effect.kind === 'boss_intro') {
+            this.drawBossIntro(ctx, effect, width, height);
+          }
         }
       }
     } finally {
@@ -1986,7 +1995,8 @@ export class BattleVfxDirector {
     const maxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - candHalfW - 12);
     const jitterX = (rng() * 2 - 1) * 10;
     const baseX = clamp(x + jitterX, minX, maxX);
-    const baseY = y;
+    // Keep back-row foe burst callouts elevated clear of the back-foe shatter ring (y <= 264)
+    const baseY = baseX > 880 ? Math.min(y, 264) : y;
     const totalMs = VFX_TIMING_MS.calloutTotal;
     const sampleOffsets = [0, 25, 50, 80, 120, 200, 320, 480, 600] as const;
 
@@ -2074,7 +2084,7 @@ export class BattleVfxDirector {
           ? [0, -96, -192, 96, -288, -384]
           : [0, 94, -94, 188, -188, 282, -282];
       const dyPhases: readonly (readonly number[])[] = [
-        [0, -36, -72, -108],
+        [0, -34, -68, -102, -136],
         [36, 72, 108, 144],
       ];
 

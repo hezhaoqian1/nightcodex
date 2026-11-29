@@ -439,7 +439,7 @@ function drawFloatingRune(
     traceRuneShape();
     ctx.fillStyle = PALETTE.inkDeep;
     ctx.fill();
-    ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.82 : 0.72);
+    ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.88 : 0.84);
     ctx.lineWidth = Math.max(1.1, m.fineStroke);
     ctx.stroke();
     ctx.restore();
@@ -601,7 +601,7 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
   }
 
   if (pass === 'undiscovered') {
-    drawArchPair(rOuter, Math.max(1.4, m.rimWidth * 0.86), withAlpha(PALETTE.borderStrong, 0.72), false);
+    drawArchPair(rOuter, Math.max(1.4, m.rimWidth * 0.86), withAlpha(PALETTE.borderStrong, 0.84), false);
     if (!m.isTiny) {
       drawArchPair(rInner, Math.max(1.0, m.fineStroke), withAlpha(PALETTE.borderStrong, 0.42), true);
     }
@@ -1426,7 +1426,7 @@ function drawEchoClan(
       ctx.strokeStyle = withAlpha(PALETTE.amberBright, m.flash * 0.72);
       ctx.lineWidth = Math.max(1.6, m.rimWidth * 0.92);
     } else if (pass === 'undiscovered') {
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.82 : 0.72);
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.88 : 0.84);
       ctx.lineWidth = Math.max(1.3, m.fineStroke * 1.1);
     } else {
       ctx.strokeStyle = m.clanColor;

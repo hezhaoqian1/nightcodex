@@ -703,7 +703,8 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
       .findAll((el) => el.className.split(/\s+/).includes('nc-affix-name'))
       .map((el) => el.textContent);
     expect(affixNames).toContain('新见词条');
-    expect(dom.host.findByClass('nc-codex-card')).toBe(firstCard);
+    // Newly discovered affix must invalidate the card canvas cache so 64x64 affix pips redraw
+    expect(dom.host.findByClass('nc-codex-card')).not.toBe(firstCard);
 
     // HUD exposes .nc-codex-btn for dynamic bind_success projection across 640p/720p/1080p
     expect(dom.host.findByClass('nc-codex-btn')).not.toBeNull();
@@ -1830,5 +1831,153 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     expect(css).toMatch(/\.nc-btn:disabled,\s*\.nc-btn--active:disabled\s*\{[^}]*box-shadow:\s*none/);
     expect(css).toMatch(/\.nc-codex-card-bound--skipped\s*\{[^}]*background:\s*var\(--nc-ink-deep\)/);
     expect(css).toMatch(/\.nc-coach-strip--explore\s*\{[^}]*top:\s*calc\(var\(--nc-topbar-h\)\s*\+\s*10px\)/);
+  });
+
+  it('reproduces and locks down R7 RedTeam audit findings: explore toast/whisper isolation, mutual-exclusive bounded popovers, layered VFX behind plates, battle-end class cleanup, affix card cache invalidation, and preview/settlement parity', () => {
+    const dom = installFakeDom();
+    try {
+      // H1 + H2 + H3 + M5 + M8: HUD state classes, mutual exclusion, battle-end cleanup, and compact 6-btn pact label
+      const hud = mountHud(dom.host as unknown as HTMLElement, {
+        onUseSkill: vi.fn(),
+        onAttemptPact: vi.fn(),
+        onCycleTarget: vi.fn(),
+      });
+      const previewExplore = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(
+        {
+          ...previewExplore,
+          onboarding: { mode: 'explore', stepTag: '初入夜墟 · 1/2', text: '按 WASD 探路' },
+          relicToast: {
+            id: 'r1',
+            name: '青铜夜灯',
+            category: 'dungeon',
+            upside: '视野 +1',
+            downside: '敌意 +6',
+            totalRelics: 1,
+          },
+        },
+        { isPreview: false },
+      );
+      const hudRoot = dom.host.findByClass('nc-hud');
+      expect(hudRoot?.className).toContain('nc-hud--relic-toast-open');
+      expect(hudRoot?.className).toContain('nc-hud--explore-coach-open');
+
+      // Switch to 3-skill battle with targetDiffersFromPact (M8) + test H3 mutual exclusion & M5 battle-end cleanup
+      const previewBattle = createPreviewViewModelSource('battle').getSnapshot();
+      hud.update(
+        {
+          ...previewBattle,
+          battle: {
+            ...previewBattle.battle!,
+            livingFoeCount: 2,
+            selectedTargetName: '烛烬兽',
+            selectedTargetRow: 'back',
+            activeSkills: [
+              { id: 's1', name: '蚀苔吐雾', keyHint: 'J', skillIndex: 0, castable: true, description: '铺蚀。' },
+              { id: 's2', name: '腐渊溃爆', keyHint: 'K', skillIndex: 1, costTag: '蚀×2', castable: false, blockedReason: '需蚀×2', description: '引爆。' },
+              { id: 's3', name: '冷苔润契', keyHint: 'L', skillIndex: 2, costTag: '冷2', castable: true, description: '保契。' },
+            ],
+          },
+        },
+        { isPreview: false },
+      );
+      expect(hudRoot?.className).not.toContain('nc-hud--relic-toast-open');
+      expect(hudRoot?.className).not.toContain('nc-hud--explore-coach-open');
+      // M8: 6-button row uses compact pact label to stay single-row at 1280x720
+      const pactBtn = dom.host.findAll((el) => el.tagName === 'BUTTON').find((b) => b.textContent.startsWith('[P]'));
+      expect(pactBtn?.textContent).toMatch(/^\[P\] 契·/);
+
+      // H3: Pin relic popover, then hover skill slot -> relic popover must auto-close (zero mutual overlap)
+      const relicSlot0 = dom.host.findByClass('nc-relic-slot')!;
+      const relicListEl = dom.host.findByClass('nc-relic-list');
+      const origRelicClosest = relicSlot0.closest.bind(relicSlot0);
+      relicSlot0.closest = () => relicSlot0;
+      const relicListeners =
+        (relicListEl as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })?.listeners ?? [];
+      for (const l of relicListeners) if (l.type === 'click') l.listener({ target: relicSlot0 });
+      expect(dom.host.findByClass('nc-relic-popover')?.hidden).toBe(false);
+
+      const wrap0 = dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-skill-slot'))[0]!;
+      const actionsEl = dom.host.findByClass('nc-battle-actions');
+      const origWrapClosest = wrap0.closest.bind(wrap0);
+      wrap0.closest = (sel?: string) => (sel?.includes('data-skill-slot') ? wrap0 : null);
+      const actionsListeners =
+        (actionsEl as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })?.listeners ?? [];
+      for (const l of actionsListeners) if (l.type === 'mouseover') l.listener({ target: wrap0 });
+      expect(dom.host.findByClass('nc-skill-popover')?.hidden).toBe(false);
+      expect(dom.host.findByClass('nc-relic-popover')?.hidden).toBe(true);
+      expect(hudRoot?.className).toContain('nc-hud--skill-open');
+      expect(hudRoot?.className).not.toContain('nc-hud--relic-open');
+
+      // M5: Leaving battle while skill popover is hovered MUST clear nc-hud--skill-open on HUD root
+      hud.update(previewExplore, { isPreview: false });
+      expect(hudRoot?.className).not.toContain('nc-hud--skill-open');
+      wrap0.closest = origWrapClosest;
+      relicSlot0.closest = origRelicClosest;
+      hud.destroy();
+
+      // M7: Settlement formats fractional +2.1% resonance accurately and refreshes on nextRunBonusLabel change
+      const settle = mountSettlementOverlay(dom.host as unknown as HTMLElement);
+      const previewSettleSnap = createPreviewViewModelSource('settlement').getSnapshot();
+      settle.update(previewSettleSnap.settlement, previewSettleSnap.codex, true);
+      const bonusVal1 = dom.host.findByClass('nc-settlement-metric-val--amber')?.textContent ?? '';
+      expect(bonusVal1).toContain('+2.1%');
+      settle.update(
+        { ...previewSettleSnap.settlement!, nextRunBonusLabel: '开局气血/攻/防 +3.8%' },
+        previewSettleSnap.codex,
+        true,
+      );
+      const bonusVal2 = dom.host.findByClass('nc-settlement-metric-val--amber')?.textContent ?? '';
+      expect(bonusVal2).toContain('+3.8%');
+      settle.destroy();
+    } finally {
+      dom.restore();
+    }
+
+    // M7: All preview party, battle foes, and settlement beasts must reference real CONTENT_PACK species with matching element
+    const speciesById = new Map(CONTENT_PACK.species.map((sp) => [sp.id, sp]));
+    const previewBattleSnap = createPreviewViewModelSource('battle').getSnapshot();
+    for (const u of [...previewBattleSnap.party, ...(previewBattleSnap.battle?.foes ?? [])]) {
+      const real = speciesById.get(u.speciesId);
+      expect(real, `preview unit ${u.speciesId} must exist in CONTENT_PACK`).toBeDefined();
+      expect(u.element).toBe(real?.element);
+    }
+    const previewSettle = createPreviewViewModelSource('settlement').getSnapshot().settlement!;
+    for (const b of previewSettle.newlyBoundBeasts ?? []) {
+      const real = speciesById.get(b.speciesId);
+      expect(real, `settlement beast ${b.speciesId} must exist in CONTENT_PACK`).toBeDefined();
+      expect(b.element).toBe(real?.element);
+    }
+
+    // H4: BattleVfxDirector supports layered 'world' (particles/rings behind plates) and 'overlay' (callouts above plates)
+    const vfx = new BattleVfxDirector({ reducedMotion: false });
+    vfx.trigger(
+      { id: 'sh1', kind: 'shield_break', sourceId: 'a1', targetId: 'f2', value: null, effectiveness: null, label: '破盾' },
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, element: 'metal' },
+    );
+    vfx.update(0.1);
+    const worldSpy = createTextSpyCanvasCtx();
+    const overlaySpy = createTextSpyCanvasCtx();
+    (vfx.draw as unknown as (c: CanvasRenderingContext2D, w: number, h: number, layer?: string) => void)(
+      worldSpy.ctx,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      'world',
+    );
+    (vfx.draw as unknown as (c: CanvasRenderingContext2D, w: number, h: number, layer?: string) => void)(
+      overlaySpy.ctx,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      'overlay',
+    );
+    expect(worldSpy.texts.length).toBe(0);
+    expect(overlaySpy.texts.length).toBeGreaterThanOrEqual(1);
+
+    // H1/H2/H3 CSS hard invariants
+    const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
+    expect(css).toContain('.nc-hud--relic-toast-open .nc-coach-strip--explore');
+    expect(css).toContain('.nc-hud--explore-coach-open .nc-whisper-bar');
+    expect(css).toMatch(/\.nc-relic-popover\s*\{[^}]*max-height:\s*14[0-8]px/);
+    expect(css).toMatch(/\.nc-skill-popover\s*\{[^}]*max-height:\s*12[0-8]px/);
   });
 });

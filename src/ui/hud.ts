@@ -1169,6 +1169,12 @@ export function mountHud(
         : sk.rowTarget === 'back'
           ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
           : '施放当前主战夜兽的主动技。';
+    // Mutually exclusive with relic popover so they never stack on the right edge
+    if (pinnedRelicId !== null || hoveredRelicId !== null) {
+      pinnedRelicId = null;
+      hoveredRelicId = null;
+      syncRelicPopover();
+    }
     skillPopover.hidden = false;
     root.classList.add('nc-hud--skill-open');
   }
@@ -1298,6 +1304,12 @@ export function mountHud(
         : isDepleted
           ? '○ 本局已耗尽'
           : '● 生效中';
+    // Mutually exclusive with skill popover so they never stack at 1280x720
+    if (inspectedSkillSlot !== null) {
+      inspectedSkillSlot = null;
+      skillPopover.hidden = true;
+      root.classList.remove('nc-hud--skill-open');
+    }
     relicPopover.hidden = false;
     root.classList.add('nc-hud--relic-open');
   }
@@ -1471,6 +1483,7 @@ export function mountHud(
       currentBattleLivingFoeCount = 0;
       inspectedSkillSlot = null;
       skillPopover.hidden = true;
+      root.classList.remove('nc-hud--skill-open');
       return;
     }
 
@@ -1596,6 +1609,7 @@ export function mountHud(
 
       const canPact = binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;
+      const visibleSkillCount = skillSlots.filter((s) => !s.wrap.hidden).length;
       const targetDiffersFromPact =
         showTargetCycle &&
         battle.selectedTargetName !== undefined &&
@@ -1605,7 +1619,9 @@ export function mountHud(
         attemptsRem !== undefined && attemptsRem <= 0
           ? '[P] 结契次数耗尽'
           : targetDiffersFromPact
-            ? `[P] 结契·${binding.targetName} ${chance}%`
+            ? visibleSkillCount >= 3
+              ? `[P] 契·${binding.targetName} ${chance}%`
+              : `[P] 结契·${binding.targetName} ${chance}%`
             : `[P] 结契 ${chance}%`;
       pactBtn.title = `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
 
@@ -2034,7 +2050,8 @@ export function mountHud(
 
     // Shrine relic acquisition toast (non-blocking top-center banner)
     const activeRelicToast = vm.relicToast ?? null;
-    if (activeRelicToast !== null && activeRelicToast.name.trim().length > 0) {
+    const hasRelicToast = activeRelicToast !== null && activeRelicToast.name.trim().length > 0;
+    if (hasRelicToast) {
       relicToastEl.hidden = false;
       relicToastEl.className = `nc-relic-toast nc-relic-toast--${activeRelicToast.category} nc-panel-frame`;
       relicToastTag.textContent = `❖ 启封遗物 · ${RELIC_CATEGORY_LABELS[activeRelicToast.category]}`;
@@ -2045,6 +2062,7 @@ export function mountHud(
     } else {
       relicToastEl.hidden = true;
     }
+    root.classList.toggle('nc-hud--relic-toast-open', hasRelicToast);
 
     // First-minute onboarding coach strip & action button pulse highlight
     const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
@@ -2061,6 +2079,10 @@ export function mountHud(
     } else {
       coachStrip.hidden = true;
     }
+    root.classList.toggle(
+      'nc-hud--explore-coach-open',
+      activeOnboarding !== null && activeOnboarding.mode === 'explore',
+    );
 
     const actionsVisible = !bindingBar.hidden && !battleActions.hidden;
     const highlightSkill0 =
