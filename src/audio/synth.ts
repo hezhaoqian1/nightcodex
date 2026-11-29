@@ -1,0 +1,1960 @@
+/**
+ * Procedural WebAudio synthesizer for Nightcodex (夜谱).
+ *
+ * Sonic direction (`docs/ART.md` §8):
+ * - 100% procedural synthesis; zero external audio assets.
+ * - Cool, restrained, spacious nocturnal Eastern stone courtyard:
+ *   flagstone, bamboo/wood, bronze chimes (青铜磬), guqin harmonics (古琴散音),
+ *   and gentle night breeze.
+ * - Strictly filtered envelopes and dynamics compression to prevent ear fatigue
+ *   or clipping across multi-hour sessions.
+ * - Safe lazy unlock on first user interaction; clean no-op in headless Node/Vitest
+ *   or prior to user gesture.
+ */
+
+import type { ElementId } from '../render/palette';
+import type { BattleEventKind, BattleEventView } from '../ui/viewModel';
+
+export type SfxCueId =
+  | 'footstep'
+  | 'ui-click'
+  | 'hit-light'
+  | 'hit-heavy'
+  | 'hit-crit'
+  | 'shield-break'
+  | 'weakness-add'
+  | 'heal'
+  | 'unit-swap'
+  | 'bind-cast'
+  | 'bind-success'
+  | 'bind-fail'
+  | 'boss-gong';
+
+export type AmbienceMode = 'normal' | 'boss';
+
+export interface PentatonicDTable {
+  readonly D2: number;
+  readonly A2: number;
+  readonly D3: number;
+  readonly F3: number;
+  readonly G3: number;
+  readonly A3: number;
+  readonly C4: number;
+  readonly D4: number;
+  readonly F4: number;
+  readonly G4: number;
+  readonly A4: number;
+  readonly C5: number;
+  readonly D5: number;
+}
+
+export interface PentatonicATable {
+  readonly A3: number;
+  readonly C4: number;
+  readonly D4: number;
+  readonly E4: number;
+  readonly G4: number;
+  readonly A4: number;
+  readonly C5: number;
+  readonly E5: number;
+}
+
+/**
+ * Primary Nocturnal Key — D minor pentatonic (D 羽调式, F 宫系统: D, F, G, A, C),
+ * equal-temperament A4 = 440Hz.
+ */
+export const PENTATONIC_D_HZ: PentatonicDTable = Object.freeze({
+  D2: 73.42,
+  A2: 110.0,
+  D3: 146.83,
+  F3: 174.61,
+  G3: 196.0,
+  A3: 220.0,
+  C4: 261.63,
+  D4: 293.66,
+  F4: 349.23,
+  G4: 392.0,
+  A4: 440.0,
+  C5: 523.25,
+  D5: 587.33,
+});
+
+/**
+ * Boss / Deep-Floor Modulation Key — A minor pentatonic (A 羽调式, C 宫系统: A, C, D, E, G),
+ * equal-temperament A4 = 440Hz.
+ */
+export const PENTATONIC_A_HZ: PentatonicATable = Object.freeze({
+  A3: 220.0,
+  C4: 261.63,
+  D4: 293.66,
+  E4: 329.63,
+  G4: 392.0,
+  A4: 440.0,
+  C5: 523.25,
+  E5: 659.26,
+});
+
+export const AUDIO_GAIN_DEFAULTS = {
+  master: 0.55,
+  sfx: 0.7,
+  ambience: 0.25,
+  throttleMs: 45,
+} as const;
+
+export interface AudioEngineOptions {
+  readonly masterVolume?: number;
+  readonly muted?: boolean;
+  readonly createContext?: () => AudioContext | null;
+}
+
+/** Deliberate tritone partner for `bind-fail` (A2 110.00Hz + Eb3 155.56Hz), strictly lowpassed. */
+const TRITONE_EB3_HZ = 155.56;
+
+/** Safe positive gain floor for exponential WebAudio ramps (-80 dB). */
+const MIN_EXP_GAIN = 0.0001;
+
+/** Heavy damage threshold used to differentiate `hit-heavy` from `hit-light` on neutral hits. */
+const HEAVY_HIT_VALUE_THRESHOLD = 20;
+
+/** Rapid cues subjected to 45ms throttle and subtle ±3% pitch variation. */
+const THROTTLED_CUES: ReadonlySet<SfxCueId> = new Set([
+  'footstep',
+  'hit-light',
+  'ui-click',
+]);
+
+/** 5-partial inharmonic bronze temple gong ratios (`docs/ART.md` §8.3). */
+const BOSS_GONG_PARTIALS: readonly {
+  readonly ratio: number;
+  readonly weight: number;
+  readonly endFactor: number;
+  readonly decaySec: number;
+}[] = [
+  { ratio: 1.0, weight: 0.36, endFactor: 0.65, decaySec: 1.8 },
+  { ratio: 1.41, weight: 0.26, endFactor: 0.42, decaySec: 1.65 },
+  { ratio: 2.13, weight: 0.18, endFactor: 0.22, decaySec: 1.45 },
+  { ratio: 2.91, weight: 0.12, endFactor: 0.12, decaySec: 1.2 },
+  { ratio: 3.85, weight: 0.08, endFactor: 0.06, decaySec: 0.95 },
+];
+
+/** Ambient guqin harmonic note pools (clear & upper-mid nocturnal registers). */
+const AMBIENCE_NOTES_NORMAL_HZ: readonly number[] = [
+  PENTATONIC_D_HZ.A3,
+  PENTATONIC_D_HZ.C4,
+  PENTATONIC_D_HZ.D4,
+  PENTATONIC_D_HZ.F4,
+  PENTATONIC_D_HZ.G4,
+  PENTATONIC_D_HZ.A4,
+  PENTATONIC_D_HZ.C5,
+  PENTATONIC_D_HZ.D5,
+];
+
+const AMBIENCE_NOTES_BOSS_HZ: readonly number[] = [
+  PENTATONIC_A_HZ.A3,
+  PENTATONIC_A_HZ.C4,
+  PENTATONIC_A_HZ.D4,
+  PENTATONIC_A_HZ.E4,
+  PENTATONIC_A_HZ.G4,
+  PENTATONIC_A_HZ.A4,
+  PENTATONIC_A_HZ.C5,
+  PENTATONIC_A_HZ.E5,
+];
+
+/** Subtle pure-presentation WuXing filter bias (never alters pentatonic pitch or hard lowpass caps). */
+const ELEMENT_FILTER_BIAS: Readonly<Record<ElementId, number>> = {
+  metal: 1.1,
+  wood: 1.02,
+  water: 0.96,
+  fire: 1.07,
+  earth: 0.89,
+};
+
+interface AudioContextConstructorHost {
+  readonly AudioContext?: new () => AudioContext;
+  readonly webkitAudioContext?: new () => AudioContext;
+}
+
+interface ThrottleStamp {
+  readonly ctxTimeSec: number;
+  readonly wallTimeMs: number;
+}
+
+interface TrackedVoice {
+  readonly sources: AudioScheduledSourceNode[];
+  readonly nodes: AudioNode[];
+  remainingSources: number;
+  disposed: boolean;
+}
+
+interface AmbienceBedNodes {
+  readonly noiseSource: AudioBufferSourceNode;
+  readonly filter: BiquadFilterNode;
+  readonly lfo: OscillatorNode;
+  readonly lfoGain: GainNode;
+  readonly bedGain: GainNode;
+}
+
+function clampUnit(value: number): number {
+  if (value <= 0) {
+    return 0;
+  }
+  if (value >= 1) {
+    return 1;
+  }
+  return value;
+}
+
+function createPresentationRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function safeDisconnect(node: AudioNode): void {
+  try {
+    node.disconnect();
+  } catch {
+    // Node was already disconnected or context closed.
+  }
+}
+
+function safeStop(source: AudioScheduledSourceNode): void {
+  try {
+    source.stop();
+  } catch {
+    // Source was not started, already stopped, or context closed.
+  }
+}
+
+function safeCloseContext(ctx: AudioContext): void {
+  if (ctx.state === 'closed' || typeof ctx.close !== 'function') {
+    return;
+  }
+  try {
+    const closeResult = ctx.close();
+    if (closeResult !== undefined && typeof closeResult.catch === 'function') {
+      closeResult.catch(() => {
+        // Ignore async close errors during shutdown or failed init rollback.
+      });
+    }
+  } catch {
+    // Ignore synchronous close errors.
+  }
+}
+
+function setParamValue(param: AudioParam, value: number, time: number): void {
+  if (!Number.isFinite(value) || !Number.isFinite(time)) {
+    return;
+  }
+  if (typeof param.setValueAtTime === 'function') {
+    param.setValueAtTime(value, time);
+  } else {
+    param.value = value;
+  }
+}
+
+function linearRampParam(param: AudioParam, value: number, endTime: number): void {
+  if (!Number.isFinite(value) || !Number.isFinite(endTime)) {
+    return;
+  }
+  if (typeof param.linearRampToValueAtTime === 'function') {
+    param.linearRampToValueAtTime(value, endTime);
+  } else {
+    param.value = value;
+  }
+}
+
+function expRampParam(param: AudioParam, value: number, endTime: number): void {
+  if (!Number.isFinite(value) || !Number.isFinite(endTime)) {
+    return;
+  }
+  const safeVal = Math.max(MIN_EXP_GAIN, value);
+  if (typeof param.exponentialRampToValueAtTime === 'function') {
+    param.exponentialRampToValueAtTime(safeVal, endTime);
+  } else {
+    param.value = safeVal;
+  }
+}
+
+/**
+ * Cancels future automation on `param` and explicitly anchors the current held value at `now`.
+ * Without an explicit `setValueAtTime` anchor after `cancelAndHoldAtTime`, WebAudio starts any
+ * subsequent `linearRampToValueAtTime` from `t = 0` or the end of the previous finished ramp
+ * whenever no automation curve spans across `now`, producing an audible single-sample step click.
+ */
+function anchorAndCancelParam(param: AudioParam, now: number, fallback: number): void {
+  if (typeof param.cancelAndHoldAtTime === 'function') {
+    param.cancelAndHoldAtTime(now);
+    const held = Number.isFinite(param.value) ? Math.max(0, param.value) : fallback;
+    setParamValue(param, held, now);
+  } else {
+    const current = Number.isFinite(param.value) ? Math.max(0, param.value) : fallback;
+    if (typeof param.cancelScheduledValues === 'function') {
+      param.cancelScheduledValues(now);
+    }
+    setParamValue(param, current, now);
+  }
+}
+
+function getElementFilterMultiplier(element: ElementId | undefined): number {
+  if (element === undefined) {
+    return 1.0;
+  }
+  return ELEMENT_FILTER_BIAS[element];
+}
+
+function createDefaultAudioContext(): AudioContext | null {
+  if (typeof globalThis === 'undefined') {
+    return null;
+  }
+  const host = globalThis as unknown as AudioContextConstructorHost;
+  const Ctor = host.AudioContext ?? host.webkitAudioContext;
+  if (typeof Ctor !== 'function') {
+    return null;
+  }
+  try {
+    return new Ctor();
+  } catch {
+    return null;
+  }
+}
+
+function generateWhiteNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+  const sampleRate =
+    Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 44100;
+  const length = Math.max(1, Math.round(sampleRate * durationSec));
+  const buffer = ctx.createBuffer(1, length, sampleRate);
+  if (typeof buffer.getChannelData === 'function') {
+    const channel = buffer.getChannelData(0);
+    const rng = createPresentationRng(0x57484954);
+    for (let i = 0; i < channel.length; i++) {
+      channel[i] = rng() * 2 - 1;
+    }
+  }
+  return buffer;
+}
+
+/**
+ * Generates a seamless loopable mono pink-noise buffer using Paul Kellet's
+ * 7-pole -3dB/octave filter with cosine crossfade loop boundaries.
+ */
+function generatePinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+  const sampleRate =
+    Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 44100;
+  const length = Math.max(1, Math.round(sampleRate * durationSec));
+  const buffer = ctx.createBuffer(1, length, sampleRate);
+  if (typeof buffer.getChannelData !== 'function') {
+    return buffer;
+  }
+
+  const channel = buffer.getChannelData(0);
+  const fadeLen = Math.min(2048, Math.floor(length / 8));
+  const rng = createPresentationRng(0x50494e4b);
+
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let b3 = 0;
+  let b4 = 0;
+  let b5 = 0;
+  let b6 = 0;
+
+  const nextPink = (): number => {
+    const white = rng() * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.969 * b2 + white * 0.153852;
+    b3 = 0.8665 * b3 + white * 0.3104856;
+    b4 = 0.55 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.016898;
+    const out = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+    b6 = white * 0.115926;
+    return out;
+  };
+
+  // Warm up filter state to eliminate startup transient
+  for (let i = 0; i < 256; i++) {
+    nextPink();
+  }
+
+  for (let i = 0; i < channel.length; i++) {
+    channel[i] = nextPink();
+  }
+
+  // Generate overlap tail for click-free looping in `ambience-night`
+  const tail = new Float32Array(fadeLen);
+  for (let i = 0; i < fadeLen; i++) {
+    tail[i] = nextPink();
+  }
+
+  // Equal-power cosine/sine crossfade maintains constant RMS energy across the loop boundary
+  for (let i = 0; i < fadeLen; i++) {
+    const phase = fadeLen > 1 ? (i / (fadeLen - 1)) * (Math.PI * 0.5) : Math.PI * 0.5;
+    const headSample = channel[i] ?? 0;
+    const tailSample = tail[i] ?? 0;
+    channel[i] = headSample * Math.sin(phase) + tailSample * Math.cos(phase);
+  }
+
+  // Compute post-crossfade DC mean, remove DC offset, and normalize safely inside [-0.9, 0.9]
+  let sum = 0;
+  for (let i = 0; i < channel.length; i++) {
+    sum += channel[i] ?? 0;
+  }
+  const mean = channel.length > 0 ? sum / channel.length : 0;
+  let peak = 0;
+  for (let i = 0; i < channel.length; i++) {
+    const centered = (channel[i] ?? 0) - mean;
+    channel[i] = centered;
+    const absVal = Math.abs(centered);
+    if (absVal > peak) {
+      peak = absVal;
+    }
+  }
+
+  const normScale = peak > 0 ? 0.9 / peak : 1;
+  for (let i = 0; i < channel.length; i++) {
+    channel[i] = (channel[i] ?? 0) * normScale;
+  }
+
+  return buffer;
+}
+
+/**
+ * Pure presentation mapper from immutable `BattleEventView` telemetry to a procedural `SfxCueId`.
+ * Returns `null` for silent events (e.g. `miss`).
+ */
+export function mapBattleEventToSfx(
+  event: Pick<BattleEventView, 'kind' | 'effectiveness' | 'value'>,
+): SfxCueId | null {
+  const kind: BattleEventKind = event.kind;
+  switch (kind) {
+    case 'crit':
+      return 'hit-crit';
+    case 'hit':
+      if (event.effectiveness === 'advantage') {
+        return 'hit-crit';
+      }
+      if (event.effectiveness === 'disadvantage') {
+        return 'hit-light';
+      }
+      if (
+        event.value !== null &&
+        Number.isFinite(event.value) &&
+        event.value >= HEAVY_HIT_VALUE_THRESHOLD
+      ) {
+        return 'hit-heavy';
+      }
+      return 'hit-light';
+    case 'miss':
+      return null;
+    case 'shield_break':
+      return 'shield-break';
+    case 'weakness_add':
+      return 'weakness-add';
+    case 'heal':
+      return 'heal';
+    case 'bind_attempt':
+      return 'bind-cast';
+    case 'bind_success':
+      return 'bind-success';
+    case 'bind_fail_rage':
+      return 'bind-fail';
+    case 'swap':
+      return 'unit-swap';
+    case 'boss_intro':
+      return 'boss-gong';
+    default: {
+      const exhaustiveCheck: never = kind;
+      void exhaustiveCheck;
+      return null;
+    }
+  }
+}
+
+/**
+ * Procedural WebAudio engine for Nightcodex (夜谱).
+ * Manages lazy unlocking, bus gain staging, compressor protection, cue throttling,
+ * ambience ducking, cached noise buffers, and leak-free node disposal.
+ */
+export class NightcodexAudio {
+  private readonly createContextFn: (() => AudioContext | null) | undefined;
+  private readonly rng: () => number;
+
+  private ctx: AudioContext | null = null;
+  private sfxGain: GainNode | null = null;
+  private ambienceGain: GainNode | null = null;
+  private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+
+  private whiteNoiseBuffer: AudioBuffer | null = null;
+  private pinkNoiseBuffer: AudioBuffer | null = null;
+
+  private unlocked = false;
+  private disposed = false;
+  private hasObservedRunning = false;
+  private muted: boolean;
+  private masterVolume: number;
+
+  private readonly lastCueTime = new Map<SfxCueId, ThrottleStamp>();
+  private readonly activeVoices = new Set<TrackedVoice>();
+
+  private ambienceRunning = false;
+  private ambienceMode: AmbienceMode = 'normal';
+  private ambienceSessionId = 0;
+  private ambienceBed: AmbienceBedNodes | null = null;
+  private ambienceTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private readonly ambienceVoices = new Set<TrackedVoice>();
+  private lastAmbienceNoteHz: number | null = null;
+
+  constructor(options?: AudioEngineOptions) {
+    this.createContextFn = options?.createContext;
+    this.rng = createPresentationRng(0x4e434155);
+    const initialVol = options?.masterVolume;
+    this.masterVolume =
+      initialVol !== undefined && Number.isFinite(initialVol)
+        ? clampUnit(initialVol)
+        : AUDIO_GAIN_DEFAULTS.master;
+    this.muted = Boolean(options?.muted ?? false);
+  }
+
+  /**
+   * Lazily constructs and unlocks the underlying `AudioContext` and master mixing graph.
+   * Must be invoked from a user interaction handler in browsers; safely returns `false`
+   * in headless environments where `AudioContext` is unavailable.
+   */
+  public unlock(): boolean {
+    if (this.disposed) {
+      return false;
+    }
+
+    if (this.ctx === null) {
+      const created = this.resolveContext();
+      if (created === null) {
+        return false;
+      }
+      if (created.state === 'closed') {
+        return false;
+      }
+
+      try {
+        this.initializeGraph(created);
+      } catch {
+        safeCloseContext(created);
+        return false;
+      }
+      this.ctx = created;
+    }
+
+    if (this.ctx.state === 'closed') {
+      this.unlocked = false;
+      return false;
+    }
+
+    if (!this.attemptResume(this.ctx, true)) {
+      this.unlocked = false;
+      return false;
+    }
+
+    this.unlocked = true;
+    return true;
+  }
+
+  public isUnlocked(): boolean {
+    return (
+      this.unlocked &&
+      !this.disposed &&
+      this.ctx !== null &&
+      this.ctx.state !== 'closed'
+    );
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public setMuted(muted: boolean): void {
+    const next = Boolean(muted);
+    if (this.muted === next) {
+      return;
+    }
+    this.muted = next;
+    this.applyMasterGain();
+  }
+
+  public toggleMuted(): boolean {
+    this.setMuted(!this.muted);
+    return this.muted;
+  }
+
+  public setMasterVolume(volume: number): void {
+    if (!Number.isFinite(volume)) {
+      return;
+    }
+    this.masterVolume = clampUnit(volume);
+    this.applyMasterGain();
+  }
+
+  public getMasterVolume(): number {
+    return this.masterVolume;
+  }
+
+  /**
+   * Plays a procedural SFX cue through the `sfxGain -> masterGain -> compressor -> destination` chain.
+   * Returns `false` if locked, disposed, muted, or throttled.
+   */
+  public playCue(
+    cue: SfxCueId,
+    options?: {
+      readonly element?: ElementId;
+      readonly variant?: 'focus' | 'confirm';
+    },
+  ): boolean {
+    if (!this.isUnlocked() || this.muted || this.ctx === null || this.sfxGain === null) {
+      return false;
+    }
+
+    if (this.ctx.state !== 'running') {
+      this.attemptResume(this.ctx, false);
+    } else {
+      this.hasObservedRunning = true;
+    }
+
+    const nowCtx = this.getSafeCurrentTime(this.ctx);
+    const shouldThrottle = THROTTLED_CUES.has(cue);
+    if (shouldThrottle && this.isCueThrottled(cue, nowCtx)) {
+      return false;
+    }
+
+    const element = options?.element;
+    const variant = options?.variant ?? 'focus';
+
+    try {
+      switch (cue) {
+        case 'footstep':
+          this.playFootstep(this.ctx, this.sfxGain, nowCtx);
+          break;
+        case 'ui-click':
+          this.playUiClick(this.ctx, this.sfxGain, nowCtx, variant);
+          break;
+        case 'hit-light':
+          this.playHitLight(this.ctx, this.sfxGain, nowCtx, element);
+          break;
+        case 'hit-heavy':
+          this.playHitHeavy(this.ctx, this.sfxGain, nowCtx, 1.0, element);
+          break;
+        case 'hit-crit':
+          this.playHitCrit(this.ctx, this.sfxGain, nowCtx, element);
+          break;
+        case 'shield-break':
+          this.playShieldBreak(this.ctx, this.sfxGain, nowCtx, element);
+          break;
+        case 'weakness-add':
+          this.playWeaknessAdd(this.ctx, this.sfxGain, nowCtx, element);
+          break;
+        case 'heal':
+          this.playHeal(this.ctx, this.sfxGain, nowCtx);
+          break;
+        case 'unit-swap':
+          this.playUnitSwap(this.ctx, this.sfxGain, nowCtx);
+          break;
+        case 'bind-cast':
+          this.playBindCast(this.ctx, this.sfxGain, nowCtx);
+          break;
+        case 'bind-success':
+          this.playBindSuccess(this.ctx, this.sfxGain, nowCtx);
+          break;
+        case 'bind-fail':
+          this.playBindFail(this.ctx, this.sfxGain, nowCtx);
+          break;
+        case 'boss-gong':
+          this.playBossGong(this.ctx, this.sfxGain, nowCtx);
+          break;
+        default: {
+          const exhaustiveCheck: never = cue;
+          void exhaustiveCheck;
+          return false;
+        }
+      }
+      if (shouldThrottle) {
+        this.recordCueTime(cue, nowCtx);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public playBattleEvent(
+    event: Pick<BattleEventView, 'kind' | 'effectiveness' | 'value'>,
+    element?: ElementId,
+  ): boolean {
+    const cue = mapBattleEventToSfx(event);
+    if (cue === null) {
+      return false;
+    }
+    return this.playCue(cue, element !== undefined ? { element } : undefined);
+  }
+
+  /**
+   * Starts (or smoothly switches scale mode of) the nocturnal courtyard ambience:
+   * pink-noise LFO breeze (180–420Hz, 14s cycle) + sparse guqin pentatonic harmonics (6–14s).
+   */
+  public startAmbience(mode: AmbienceMode = 'normal'): boolean {
+    if (!this.isUnlocked() || this.ctx === null || this.ambienceGain === null) {
+      return false;
+    }
+
+    if (this.ctx.state !== 'running') {
+      this.attemptResume(this.ctx, false);
+    } else {
+      this.hasObservedRunning = true;
+    }
+
+    if (this.ambienceRunning) {
+      this.ambienceMode = mode;
+      return true;
+    }
+
+    const ctx = this.ctx;
+    const bus = this.ambienceGain;
+    const pinkBuffer = this.pinkNoiseBuffer;
+    if (pinkBuffer === null) {
+      return false;
+    }
+
+    let noiseSource: AudioBufferSourceNode | null = null;
+    let filter: BiquadFilterNode | null = null;
+    let lfo: OscillatorNode | null = null;
+    let lfoGain: GainNode | null = null;
+    let bedGain: GainNode | null = null;
+
+    try {
+      const now = this.getSafeCurrentTime(ctx);
+      noiseSource = ctx.createBufferSource();
+      noiseSource.buffer = pinkBuffer;
+      noiseSource.loop = true;
+
+      filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.value = 1.4;
+      setParamValue(filter.frequency, 300, now);
+
+      // 14-second slow sine LFO sweeping bandpass cleanly across 180–420Hz (300 ± 120Hz)
+      lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      setParamValue(lfo.frequency, 1 / 14, now);
+
+      lfoGain = ctx.createGain();
+      setParamValue(lfoGain.gain, 120, now);
+
+      bedGain = ctx.createGain();
+      setParamValue(bedGain.gain, MIN_EXP_GAIN, now);
+      linearRampParam(bedGain.gain, 0.035, now + 0.6);
+
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+
+      noiseSource.connect(filter);
+      filter.connect(bedGain);
+      bedGain.connect(bus);
+
+      noiseSource.start(now);
+      lfo.start(now);
+
+      this.ambienceBed = { noiseSource, filter, lfo, lfoGain, bedGain };
+      this.ambienceMode = mode;
+      this.ambienceRunning = true;
+      this.ambienceSessionId += 1;
+      this.scheduleNextGuqinHarmonic(this.ambienceSessionId);
+      return true;
+    } catch {
+      if (noiseSource !== null) {
+        safeStop(noiseSource);
+        safeDisconnect(noiseSource);
+      }
+      if (lfo !== null) {
+        safeStop(lfo);
+        safeDisconnect(lfo);
+      }
+      if (lfoGain !== null) {
+        safeDisconnect(lfoGain);
+      }
+      if (filter !== null) {
+        safeDisconnect(filter);
+      }
+      if (bedGain !== null) {
+        safeDisconnect(bedGain);
+      }
+      this.stopAmbience();
+      return false;
+    }
+  }
+
+  public stopAmbience(): void {
+    this.ambienceRunning = false;
+    this.ambienceSessionId += 1;
+
+    if (this.ambienceTimer !== null) {
+      globalThis.clearTimeout(this.ambienceTimer);
+      this.ambienceTimer = null;
+    }
+
+    if (this.ambienceBed !== null) {
+      const { noiseSource, filter, lfo, lfoGain, bedGain } = this.ambienceBed;
+      this.ambienceBed = null;
+      safeStop(noiseSource);
+      safeStop(lfo);
+      safeDisconnect(noiseSource);
+      safeDisconnect(lfo);
+      safeDisconnect(lfoGain);
+      safeDisconnect(filter);
+      safeDisconnect(bedGain);
+    }
+
+    for (const voice of this.ambienceVoices) {
+      this.disposeVoice(voice);
+    }
+    this.ambienceVoices.clear();
+  }
+
+  public isAmbienceRunning(): boolean {
+    return (
+      this.ambienceRunning &&
+      !this.disposed &&
+      this.ctx !== null &&
+      this.ctx.state !== 'closed'
+    );
+  }
+
+  /**
+   * Stops all running ambience timers/nodes, disconnects all active ephemeral voices
+   * and persistent bus nodes, and closes the underlying `AudioContext`.
+   */
+  public dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.unlocked = false;
+
+    this.stopAmbience();
+
+    for (const voice of this.activeVoices) {
+      this.disposeVoice(voice);
+    }
+    this.activeVoices.clear();
+    this.lastCueTime.clear();
+
+    this.teardownGraph();
+
+    if (this.ctx !== null) {
+      const ctxToClose = this.ctx;
+      this.ctx = null;
+      safeCloseContext(ctxToClose);
+    }
+  }
+
+  // =========================================================================
+  // Graph Initialization & Bus Controls
+  // =========================================================================
+
+  private resolveContext(): AudioContext | null {
+    if (this.createContextFn !== undefined) {
+      try {
+        return this.createContextFn() ?? null;
+      } catch {
+        return null;
+      }
+    }
+    return createDefaultAudioContext();
+  }
+
+  private attemptResume(ctx: AudioContext, updateUnlockOnReject: boolean): boolean {
+    if (ctx.state === 'closed') {
+      return false;
+    }
+    if (ctx.state === 'running') {
+      this.hasObservedRunning = true;
+      return true;
+    }
+    // Never call `resume()` on an `OfflineAudioContext` (its suspend/resume is controlled by rendering callers).
+    if ('startRendering' in ctx) {
+      return true;
+    }
+    if (typeof ctx.resume === 'function') {
+      try {
+        const resumeResult = ctx.resume();
+        if (resumeResult !== undefined && typeof resumeResult.then === 'function') {
+          resumeResult.then(
+            () => {
+              if (this.ctx === ctx && ctx.state === 'running') {
+                this.hasObservedRunning = true;
+              }
+            },
+            () => {
+              if (updateUnlockOnReject && this.ctx === ctx && ctx.state !== 'running') {
+                this.unlocked = false;
+                this.stopAmbience();
+              }
+            },
+          );
+        }
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private initializeGraph(ctx: AudioContext): void {
+    let sfxGain: GainNode | null = null;
+    let ambienceGain: GainNode | null = null;
+    let masterGain: GainNode | null = null;
+    let compressor: DynamicsCompressorNode | null = null;
+
+    try {
+      sfxGain = ctx.createGain();
+      ambienceGain = ctx.createGain();
+      masterGain = ctx.createGain();
+      compressor = ctx.createDynamicsCompressor();
+
+      sfxGain.gain.value = AUDIO_GAIN_DEFAULTS.sfx;
+      ambienceGain.gain.value = AUDIO_GAIN_DEFAULTS.ambience;
+      masterGain.gain.value = this.muted ? 0 : this.masterVolume;
+
+      compressor.threshold.value = -12;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.005;
+      compressor.release.value = 0.15;
+
+      sfxGain.connect(masterGain);
+      ambienceGain.connect(masterGain);
+      masterGain.connect(compressor);
+      compressor.connect(ctx.destination);
+
+      this.whiteNoiseBuffer = generateWhiteNoiseBuffer(ctx, 1.5);
+      this.pinkNoiseBuffer = generatePinkNoiseBuffer(ctx, 4.0);
+
+      this.sfxGain = sfxGain;
+      this.ambienceGain = ambienceGain;
+      this.masterGain = masterGain;
+      this.compressor = compressor;
+    } catch (error) {
+      if (sfxGain !== null) safeDisconnect(sfxGain);
+      if (ambienceGain !== null) safeDisconnect(ambienceGain);
+      if (masterGain !== null) safeDisconnect(masterGain);
+      if (compressor !== null) safeDisconnect(compressor);
+      this.teardownGraph();
+      throw error;
+    }
+  }
+
+  private teardownGraph(): void {
+    if (this.sfxGain !== null) {
+      safeDisconnect(this.sfxGain);
+      this.sfxGain = null;
+    }
+    if (this.ambienceGain !== null) {
+      safeDisconnect(this.ambienceGain);
+      this.ambienceGain = null;
+    }
+    if (this.masterGain !== null) {
+      safeDisconnect(this.masterGain);
+      this.masterGain = null;
+    }
+    if (this.compressor !== null) {
+      safeDisconnect(this.compressor);
+      this.compressor = null;
+    }
+    this.whiteNoiseBuffer = null;
+    this.pinkNoiseBuffer = null;
+  }
+
+  private applyMasterGain(): void {
+    if (this.ctx === null || this.masterGain === null || this.ctx.state === 'closed') {
+      return;
+    }
+    const now = this.getSafeCurrentTime(this.ctx);
+    const target = this.muted ? 0 : this.masterVolume;
+    const param = this.masterGain.gain;
+
+    anchorAndCancelParam(param, now, target);
+    linearRampParam(param, target, now + 0.015);
+  }
+
+  private duckAmbience(now: number): void {
+    if (this.ctx === null || this.ambienceGain === null || this.ctx.state === 'closed') {
+      return;
+    }
+    const base = AUDIO_GAIN_DEFAULTS.ambience;
+    const ducked = base * 0.5; // -6 dB
+    const param = this.ambienceGain.gain;
+
+    anchorAndCancelParam(param, now, base);
+    linearRampParam(param, ducked, now + 0.2);
+    linearRampParam(param, base, now + 1.0);
+  }
+
+  // =========================================================================
+  // Throttling, Pitch Variation & Voice Tracking
+  // =========================================================================
+
+  private getSafeCurrentTime(ctx: AudioContext): number {
+    return Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0 ? ctx.currentTime : 0;
+  }
+
+  private isCueThrottled(cue: SfxCueId, nowCtxSec: number): boolean {
+    const prev = this.lastCueTime.get(cue);
+    if (prev === undefined) {
+      return false;
+    }
+    if (nowCtxSec < prev.ctxTimeSec) {
+      return false;
+    }
+    const deltaCtxMs = (nowCtxSec - prev.ctxTimeSec) * 1000;
+    const deltaWallMs = Math.max(0, Date.now() - prev.wallTimeMs);
+    const elapsedMs = deltaCtxMs > 0 ? deltaCtxMs : deltaWallMs;
+    return elapsedMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
+  }
+
+  private recordCueTime(cue: SfxCueId, nowCtxSec: number): void {
+    this.lastCueTime.set(cue, { ctxTimeSec: nowCtxSec, wallTimeMs: Date.now() });
+  }
+
+  /** Subtle ±3% pitch variation for rapid repeated cues (pure presentation). */
+  private nextPitchJitter(): number {
+    return 0.97 + this.rng() * 0.06;
+  }
+
+  private createNoiseSource(
+    ctx: AudioContext,
+    buffer: AudioBuffer,
+    durationSec: number,
+  ): { readonly source: AudioBufferSourceNode; readonly offset: number } {
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const bufDur = Number.isFinite(buffer.duration) ? buffer.duration : 0;
+    const maxOffset = Math.max(0, bufDur - durationSec - 0.02);
+    const offset = maxOffset > 0 ? this.rng() * maxOffset : 0;
+    return { source, offset };
+  }
+
+  private trackVoice(
+    sources: readonly AudioScheduledSourceNode[],
+    nodes: readonly AudioNode[],
+    isAmbience = false,
+  ): TrackedVoice {
+    const voice: TrackedVoice = {
+      sources: [...sources],
+      nodes: [...nodes],
+      remainingSources: sources.length,
+      disposed: false,
+    };
+
+    if (voice.sources.length === 0) {
+      this.cleanupVoiceNodes(voice);
+      return voice;
+    }
+
+    this.activeVoices.add(voice);
+    if (isAmbience) {
+      this.ambienceVoices.add(voice);
+    }
+
+    for (const source of voice.sources) {
+      source.onended = () => {
+        source.onended = null;
+        safeDisconnect(source);
+        if (voice.disposed) {
+          return;
+        }
+        voice.remainingSources -= 1;
+        if (voice.remainingSources <= 0) {
+          this.cleanupVoiceNodes(voice);
+        }
+      };
+    }
+
+    return voice;
+  }
+
+  /**
+   * Executes a multi-node voice builder atomically: if any WebAudio call throws
+   * mid-voice, every previously created/started source and intermediate node is
+   * stopped and disconnected cleanly before propagating the error.
+   */
+  private runTrackedVoice(
+    build: (sources: AudioScheduledSourceNode[], nodes: AudioNode[]) => void,
+    isAmbience = false,
+  ): void {
+    const sources: AudioScheduledSourceNode[] = [];
+    const nodes: AudioNode[] = [];
+    try {
+      build(sources, nodes);
+      this.trackVoice(sources, nodes, isAmbience);
+    } catch (error) {
+      for (const source of sources) {
+        source.onended = null;
+        safeStop(source);
+        safeDisconnect(source);
+      }
+      for (const node of nodes) {
+        safeDisconnect(node);
+      }
+      throw error;
+    }
+  }
+
+  private cleanupVoiceNodes(voice: TrackedVoice): void {
+    if (voice.disposed) {
+      return;
+    }
+    voice.disposed = true;
+    for (const source of voice.sources) {
+      source.onended = null;
+      safeDisconnect(source);
+    }
+    for (const node of voice.nodes) {
+      safeDisconnect(node);
+    }
+    this.activeVoices.delete(voice);
+    this.ambienceVoices.delete(voice);
+  }
+
+  private disposeVoice(voice: TrackedVoice): void {
+    if (voice.disposed) {
+      return;
+    }
+    for (const source of voice.sources) {
+      source.onended = null;
+      safeStop(source);
+    }
+    this.cleanupVoiceNodes(voice);
+  }
+
+  // =========================================================================
+  // Procedural Synthesis Recipes (`docs/ART.md` §8.3 — All 14 Cues)
+  // =========================================================================
+
+  /** 1. `footstep`: filtered white noise (BP 420–680Hz, Q=2.2, 35ms) + sine drop (110→65Hz, 25ms), peak 0.12 */
+  private playFootstep(ctx: AudioContext, dest: GainNode, t: number): void {
+    const pitch = this.nextPitchJitter();
+    this.runTrackedVoice((sources, nodes) => {
+      if (this.whiteNoiseBuffer !== null) {
+        const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.04);
+        sources.push(source);
+        const bp = ctx.createBiquadFilter();
+        nodes.push(bp);
+        bp.type = 'bandpass';
+        const bpCenter = Math.min(680, Math.max(420, (435 + this.rng() * 225) * pitch));
+        setParamValue(bp.frequency, bpCenter, t);
+        bp.Q.value = 2.2;
+
+        const noiseGain = ctx.createGain();
+        nodes.push(noiseGain);
+        setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(noiseGain.gain, 0.11, t + 0.003);
+        expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.035);
+
+        source.connect(bp);
+        bp.connect(noiseGain);
+        noiseGain.connect(dest);
+        source.start(t, offset, 0.04);
+      }
+
+      const osc = ctx.createOscillator();
+      sources.push(osc);
+      osc.type = 'sine';
+      setParamValue(osc.frequency, 110 * pitch, t);
+      expRampParam(osc.frequency, 65 * pitch, t + 0.025);
+
+      const oscGain = ctx.createGain();
+      nodes.push(oscGain);
+      setParamValue(oscGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(oscGain.gain, 0.082, t + 0.002);
+      expRampParam(oscGain.gain, MIN_EXP_GAIN, t + 0.025);
+
+      osc.connect(oscGain);
+      oscGain.connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.028);
+    });
+  }
+
+  /** 2. `ui-click`: bamboo/jade tap sine (D4 293.66Hz; confirm adds A4 440.00Hz +35ms), atk 3ms, dec 45–85ms, peak 0.14 */
+  private playUiClick(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    variant: 'focus' | 'confirm',
+  ): void {
+    const pitch = this.nextPitchJitter();
+    this.runTrackedVoice((sources, nodes) => {
+      const firstOsc = ctx.createOscillator();
+      sources.push(firstOsc);
+      firstOsc.type = 'sine';
+      setParamValue(firstOsc.frequency, PENTATONIC_D_HZ.D4 * pitch, t);
+
+      const firstDecay = variant === 'confirm' ? 0.055 : 0.045;
+      const firstPeak = variant === 'confirm' ? 0.11 : 0.14;
+
+      const firstGain = ctx.createGain();
+      nodes.push(firstGain);
+      setParamValue(firstGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(firstGain.gain, firstPeak, t + 0.003);
+      expRampParam(firstGain.gain, MIN_EXP_GAIN, t + 0.003 + firstDecay);
+
+      firstOsc.connect(firstGain);
+      firstGain.connect(dest);
+      firstOsc.start(t);
+      firstOsc.stop(t + 0.006 + firstDecay);
+
+      if (variant === 'confirm') {
+        const t2 = t + 0.035;
+        const secondOsc = ctx.createOscillator();
+        sources.push(secondOsc);
+        secondOsc.type = 'sine';
+        setParamValue(secondOsc.frequency, PENTATONIC_D_HZ.A4 * pitch, t2);
+
+        const secondGain = ctx.createGain();
+        nodes.push(secondGain);
+        setParamValue(secondGain.gain, MIN_EXP_GAIN, t2);
+        linearRampParam(secondGain.gain, 0.13, t2 + 0.003);
+        expRampParam(secondGain.gain, MIN_EXP_GAIN, t2 + 0.088);
+
+        secondOsc.connect(secondGain);
+        secondGain.connect(dest);
+        secondOsc.start(t2);
+        secondOsc.stop(t2 + 0.092);
+      }
+    });
+  }
+
+  /** 3. `hit-light`: triangle drop (280→95Hz, 70ms) + narrow wood/stone click (BP 1200Hz, Q=3.0, 20ms), peak 0.24 */
+  private playHitLight(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    element: ElementId | undefined,
+  ): void {
+    const pitch = this.nextPitchJitter();
+    const elMul = getElementFilterMultiplier(element);
+    this.runTrackedVoice((sources, nodes) => {
+      const tri = ctx.createOscillator();
+      sources.push(tri);
+      tri.type = 'triangle';
+      setParamValue(tri.frequency, 280 * pitch, t);
+      expRampParam(tri.frequency, 95 * pitch, t + 0.07);
+
+      const triLp = ctx.createBiquadFilter();
+      nodes.push(triLp);
+      triLp.type = 'lowpass';
+      setParamValue(triLp.frequency, 2200 * elMul, t);
+      triLp.Q.value = 0.7;
+
+      const triGain = ctx.createGain();
+      nodes.push(triGain);
+      setParamValue(triGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(triGain.gain, 0.15, t + 0.002);
+      expRampParam(triGain.gain, MIN_EXP_GAIN, t + 0.072);
+
+      tri.connect(triLp);
+      triLp.connect(triGain);
+      triGain.connect(dest);
+      tri.start(t);
+      tri.stop(t + 0.076);
+
+      if (this.whiteNoiseBuffer !== null) {
+        const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.025);
+        sources.push(source);
+        const clickBp = ctx.createBiquadFilter();
+        nodes.push(clickBp);
+        clickBp.type = 'bandpass';
+        setParamValue(clickBp.frequency, 1200 * pitch * elMul, t);
+        clickBp.Q.value = 3.0;
+
+        const clickGain = ctx.createGain();
+        nodes.push(clickGain);
+        setParamValue(clickGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(clickGain.gain, 0.09, t + 0.002);
+        expRampParam(clickGain.gain, MIN_EXP_GAIN, t + 0.022);
+
+        source.connect(clickBp);
+        clickBp.connect(clickGain);
+        clickGain.connect(dest);
+        source.start(t, offset, 0.025);
+      }
+    });
+  }
+
+  private appendHitHeavyLayers(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    scale: number,
+    element: ElementId | undefined,
+    sources: AudioScheduledSourceNode[],
+    nodes: AudioNode[],
+  ): void {
+    const elMul = getElementFilterMultiplier(element);
+
+    const drum = ctx.createOscillator();
+    sources.push(drum);
+    drum.type = 'sine';
+    setParamValue(drum.frequency, 160, t);
+    expRampParam(drum.frequency, 48, t + 0.135);
+
+    const drumGain = ctx.createGain();
+    nodes.push(drumGain);
+    setParamValue(drumGain.gain, MIN_EXP_GAIN, t);
+    linearRampParam(drumGain.gain, 0.21 * scale, t + 0.002);
+    expRampParam(drumGain.gain, MIN_EXP_GAIN, t + 0.137);
+
+    drum.connect(drumGain);
+    drumGain.connect(dest);
+    drum.start(t);
+    drum.stop(t + 0.142);
+
+    if (this.pinkNoiseBuffer !== null) {
+      const { source, offset } = this.createNoiseSource(ctx, this.pinkNoiseBuffer, 0.145);
+      sources.push(source);
+      const lp = ctx.createBiquadFilter();
+      nodes.push(lp);
+      lp.type = 'lowpass';
+      setParamValue(lp.frequency, 650 * elMul, t);
+      lp.Q.value = 0.9;
+
+      const noiseGain = ctx.createGain();
+      nodes.push(noiseGain);
+      setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(noiseGain.gain, 0.11 * scale, t + 0.002);
+      expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.137);
+
+      source.connect(lp);
+      lp.connect(noiseGain);
+      noiseGain.connect(dest);
+      source.start(t, offset, 0.145);
+    }
+  }
+
+  /** 4. `hit-heavy`: deep sine drum core (160→48Hz) + pink noise (LP 650Hz), atk 2ms, dec 135ms, peak 0.32 */
+  private playHitHeavy(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    scale: number,
+    element: ElementId | undefined,
+  ): void {
+    this.runTrackedVoice((sources, nodes) => {
+      this.appendHitHeavyLayers(ctx, dest, t, scale, element, sources, nodes);
+    });
+  }
+
+  /** 5. `hit-crit`: `hit-heavy` + inharmonic bronze chime (A4 440Hz + 1214.40Hz [2.76x]), LP 1800Hz, dec 320ms, peak 0.34 */
+  private playHitCrit(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    element: ElementId | undefined,
+  ): void {
+    const elMul = getElementFilterMultiplier(element);
+    this.runTrackedVoice((sources, nodes) => {
+      // Scaled heavy impact body so impact + bronze chime sums cleanly at 0.34 in one atomic voice
+      this.appendHitHeavyLayers(ctx, dest, t, 0.72, element, sources, nodes);
+
+      const chimeLp = ctx.createBiquadFilter();
+      nodes.push(chimeLp);
+      chimeLp.type = 'lowpass';
+      setParamValue(chimeLp.frequency, Math.min(1800, 1800 * elMul), t);
+      chimeLp.Q.value = 0.8;
+      chimeLp.connect(dest);
+
+      const fundamental = ctx.createOscillator();
+      sources.push(fundamental);
+      fundamental.type = 'sine';
+      setParamValue(fundamental.frequency, PENTATONIC_D_HZ.A4, t);
+
+      const fundGain = ctx.createGain();
+      nodes.push(fundGain);
+      setParamValue(fundGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(fundGain.gain, 0.08, t + 0.004);
+      expRampParam(fundGain.gain, MIN_EXP_GAIN, t + 0.324);
+
+      fundamental.connect(fundGain);
+      fundGain.connect(chimeLp);
+      fundamental.start(t);
+      fundamental.stop(t + 0.33);
+
+      const overtone = ctx.createOscillator();
+      sources.push(overtone);
+      overtone.type = 'sine';
+      setParamValue(overtone.frequency, 1214.4, t); // 440.00 * 2.76
+
+      const overGain = ctx.createGain();
+      nodes.push(overGain);
+      setParamValue(overGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(overGain.gain, 0.03, t + 0.004);
+      expRampParam(overGain.gain, MIN_EXP_GAIN, t + 0.24);
+
+      overtone.connect(overGain);
+      overGain.connect(chimeLp);
+      overtone.start(t);
+      overtone.stop(t + 0.246);
+    });
+  }
+
+  /** 6. `shield-break`: HP white noise (2400Hz, 90ms) + 3 descending jade chimes (D5→C5→A4, 28ms step, tail 360ms) + ducking, peak 0.32 */
+  private playShieldBreak(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    element: ElementId | undefined,
+  ): void {
+    const elMul = getElementFilterMultiplier(element);
+    this.runTrackedVoice((sources, nodes) => {
+      if (this.whiteNoiseBuffer !== null) {
+        const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.1);
+        sources.push(source);
+        const hp = ctx.createBiquadFilter();
+        nodes.push(hp);
+        hp.type = 'highpass';
+        setParamValue(hp.frequency, 2400, t);
+        hp.Q.value = 1.0;
+
+        const softCap = ctx.createBiquadFilter();
+        nodes.push(softCap);
+        softCap.type = 'lowpass';
+        setParamValue(softCap.frequency, Math.min(8200, 7200 * elMul), t);
+        softCap.Q.value = 0.7;
+
+        const shatterGain = ctx.createGain();
+        nodes.push(shatterGain);
+        setParamValue(shatterGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(shatterGain.gain, 0.145, t + 0.003);
+        expRampParam(shatterGain.gain, MIN_EXP_GAIN, t + 0.093);
+
+        source.connect(hp);
+        hp.connect(softCap);
+        softCap.connect(shatterGain);
+        shatterGain.connect(dest);
+        source.start(t, offset, 0.1);
+      }
+
+      const chimes: readonly number[] = [
+        PENTATONIC_D_HZ.D5,
+        PENTATONIC_D_HZ.C5,
+        PENTATONIC_D_HZ.A4,
+      ];
+
+      for (let i = 0; i < chimes.length; i++) {
+        const freq = chimes[i];
+        if (freq === undefined) {
+          continue;
+        }
+        const ti = t + i * 0.028;
+
+        const fund = ctx.createOscillator();
+        sources.push(fund);
+        fund.type = 'sine';
+        setParamValue(fund.frequency, freq, ti);
+
+        const fundGain = ctx.createGain();
+        nodes.push(fundGain);
+        setParamValue(fundGain.gain, MIN_EXP_GAIN, ti);
+        linearRampParam(fundGain.gain, 0.075, ti + 0.004);
+        expRampParam(fundGain.gain, MIN_EXP_GAIN, ti + 0.364);
+
+        fund.connect(fundGain);
+        fundGain.connect(dest);
+        fund.start(ti);
+        fund.stop(ti + 0.37);
+
+        // Subtle 2nd harmonic for jade shimmer
+        const harm = ctx.createOscillator();
+        sources.push(harm);
+        harm.type = 'sine';
+        setParamValue(harm.frequency, freq * 2, ti);
+
+        const harmGain = ctx.createGain();
+        nodes.push(harmGain);
+        setParamValue(harmGain.gain, MIN_EXP_GAIN, ti);
+        linearRampParam(harmGain.gain, 0.018, ti + 0.004);
+        expRampParam(harmGain.gain, MIN_EXP_GAIN, ti + 0.21);
+
+        harm.connect(harmGain);
+        harmGain.connect(dest);
+        harm.start(ti);
+        harm.stop(ti + 0.216);
+      }
+    });
+    this.duckAmbience(t);
+  }
+
+  /** 7. `weakness-add`: descending dark stone two-note tap (G3 196Hz → D3 146.83Hz, triangle, LP 700Hz), atk 4ms, dec 160ms, peak 0.20 */
+  private playWeaknessAdd(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    element: ElementId | undefined,
+  ): void {
+    const elMul = getElementFilterMultiplier(element);
+    this.runTrackedVoice((sources, nodes) => {
+      const lp = ctx.createBiquadFilter();
+      nodes.push(lp);
+      lp.type = 'lowpass';
+      setParamValue(lp.frequency, Math.min(700, 700 * elMul), t);
+      lp.Q.value = 1.0;
+      lp.connect(dest);
+
+      const steps: readonly { readonly freq: number; readonly offset: number; readonly peak: number; readonly decay: number }[] = [
+        { freq: PENTATONIC_D_HZ.G3, offset: 0, peak: 0.145, decay: 0.115 },
+        { freq: PENTATONIC_D_HZ.D3, offset: 0.055, peak: 0.175, decay: 0.16 },
+      ];
+
+      for (const step of steps) {
+        const ti = t + step.offset;
+        const osc = ctx.createOscillator();
+        sources.push(osc);
+        osc.type = 'triangle';
+        setParamValue(osc.frequency, step.freq, ti);
+
+        const gain = ctx.createGain();
+        nodes.push(gain);
+        setParamValue(gain.gain, MIN_EXP_GAIN, ti);
+        linearRampParam(gain.gain, step.peak, ti + 0.004);
+        expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.004 + step.decay);
+
+        osc.connect(gain);
+        gain.connect(lp);
+        osc.start(ti);
+        osc.stop(ti + 0.01 + step.decay);
+      }
+    });
+  }
+
+  /** 8. `heal`: soft rising pure-sine jade bell dyad (F4 349.23Hz → A4 440Hz, 55ms step, atk 12ms, dec 380ms), peak 0.18 */
+  private playHeal(ctx: AudioContext, dest: GainNode, t: number): void {
+    this.runTrackedVoice((sources, nodes) => {
+      const notes: readonly { readonly freq: number; readonly peak: number }[] = [
+        { freq: PENTATONIC_D_HZ.F4, peak: 0.088 },
+        { freq: PENTATONIC_D_HZ.A4, peak: 0.098 },
+      ];
+
+      for (let i = 0; i < notes.length; i++) {
+        const note = notes[i];
+        if (note === undefined) {
+          continue;
+        }
+        const ti = t + i * 0.055;
+
+        const osc = ctx.createOscillator();
+        sources.push(osc);
+        osc.type = 'sine';
+        setParamValue(osc.frequency, note.freq, ti);
+
+        const gain = ctx.createGain();
+        nodes.push(gain);
+        setParamValue(gain.gain, MIN_EXP_GAIN, ti);
+        linearRampParam(gain.gain, note.peak, ti + 0.012);
+        expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.392);
+
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start(ti);
+        osc.stop(ti + 0.398);
+      }
+    });
+  }
+
+  /** 9. `unit-swap`: pink noise silk sweep (BP 320→920Hz, 140ms) + bamboo chime (G4 392Hz, dec 120ms), peak 0.18 */
+  private playUnitSwap(ctx: AudioContext, dest: GainNode, t: number): void {
+    this.runTrackedVoice((sources, nodes) => {
+      if (this.pinkNoiseBuffer !== null) {
+        const { source, offset } = this.createNoiseSource(ctx, this.pinkNoiseBuffer, 0.15);
+        sources.push(source);
+        const bp = ctx.createBiquadFilter();
+        nodes.push(bp);
+        bp.type = 'bandpass';
+        bp.Q.value = 2.0;
+        setParamValue(bp.frequency, 320, t);
+        expRampParam(bp.frequency, 920, t + 0.14);
+
+        const sweepGain = ctx.createGain();
+        nodes.push(sweepGain);
+        setParamValue(sweepGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(sweepGain.gain, 0.09, t + 0.035);
+        expRampParam(sweepGain.gain, MIN_EXP_GAIN, t + 0.142);
+
+        source.connect(bp);
+        bp.connect(sweepGain);
+        sweepGain.connect(dest);
+        source.start(t, offset, 0.15);
+      }
+
+      const tChime = t + 0.028;
+      const chime = ctx.createOscillator();
+      sources.push(chime);
+      chime.type = 'sine';
+      setParamValue(chime.frequency, PENTATONIC_D_HZ.G4, tChime);
+
+      const chimeGain = ctx.createGain();
+      nodes.push(chimeGain);
+      setParamValue(chimeGain.gain, MIN_EXP_GAIN, tChime);
+      linearRampParam(chimeGain.gain, 0.1, tChime + 0.004);
+      expRampParam(chimeGain.gain, MIN_EXP_GAIN, tChime + 0.124);
+
+      chime.connect(chimeGain);
+      chimeGain.connect(dest);
+      chime.start(tChime);
+      chime.stop(tChime + 0.13);
+    });
+  }
+
+  /** 10. `bind-cast`: resonant fifth drone swell (D4 293.66Hz + A4 440Hz), LP 300→1400Hz over 420ms, peak 0.22 */
+  private playBindCast(ctx: AudioContext, dest: GainNode, t: number): void {
+    this.runTrackedVoice((sources, nodes) => {
+      const lp = ctx.createBiquadFilter();
+      nodes.push(lp);
+      lp.type = 'lowpass';
+      lp.Q.value = 1.05;
+      setParamValue(lp.frequency, 300, t);
+      expRampParam(lp.frequency, 1400, t + 0.42);
+
+      const swellGain = ctx.createGain();
+      nodes.push(swellGain);
+      setParamValue(swellGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(swellGain.gain, 0.205, t + 0.34);
+      expRampParam(swellGain.gain, MIN_EXP_GAIN, t + 0.425);
+
+      lp.connect(swellGain);
+      swellGain.connect(dest);
+
+      const dronePairs: readonly { readonly freq: number; readonly mix: number }[] = [
+        { freq: PENTATONIC_D_HZ.D4, mix: 0.56 },
+        { freq: PENTATONIC_D_HZ.A4, mix: 0.44 },
+      ];
+
+      for (const pair of dronePairs) {
+        const osc = ctx.createOscillator();
+        sources.push(osc);
+        osc.type = 'sine';
+        setParamValue(osc.frequency, pair.freq, t);
+
+        const mixGain = ctx.createGain();
+        nodes.push(mixGain);
+        setParamValue(mixGain.gain, pair.mix, t);
+
+        osc.connect(mixGain);
+        mixGain.connect(lp);
+        osc.start(t);
+        osc.stop(t + 0.432);
+      }
+    });
+  }
+
+  /** 11. `bind-success`: 4-note ascending pentatonic guqin/jade arpeggio (D4→G4→A4→D5, 65ms step, +0.3x 2nd harm + 8ms pluck, tail 750ms), peak 0.28 */
+  private playBindSuccess(ctx: AudioContext, dest: GainNode, t: number): void {
+    this.runTrackedVoice((sources, nodes) => {
+      const arpeggio: readonly { readonly freq: number; readonly amp: number }[] = [
+        { freq: PENTATONIC_D_HZ.D4, amp: 0.065 },
+        { freq: PENTATONIC_D_HZ.G4, amp: 0.072 },
+        { freq: PENTATONIC_D_HZ.A4, amp: 0.08 },
+        { freq: PENTATONIC_D_HZ.D5, amp: 0.095 },
+      ];
+
+      for (let i = 0; i < arpeggio.length; i++) {
+        const note = arpeggio[i];
+        if (note === undefined) {
+          continue;
+        }
+        const ti = t + i * 0.065;
+
+        // Fundamental sine
+        const fund = ctx.createOscillator();
+        sources.push(fund);
+        fund.type = 'sine';
+        setParamValue(fund.frequency, note.freq, ti);
+
+        const fundGain = ctx.createGain();
+        nodes.push(fundGain);
+        setParamValue(fundGain.gain, MIN_EXP_GAIN, ti);
+        linearRampParam(fundGain.gain, note.amp, ti + 0.006);
+        expRampParam(fundGain.gain, MIN_EXP_GAIN, ti + 0.756);
+
+        fund.connect(fundGain);
+        fundGain.connect(dest);
+        fund.start(ti);
+        fund.stop(ti + 0.764);
+
+        // 0.3x 2nd harmonic
+        const harm = ctx.createOscillator();
+        sources.push(harm);
+        harm.type = 'sine';
+        setParamValue(harm.frequency, note.freq * 2, ti);
+
+        const harmGain = ctx.createGain();
+        nodes.push(harmGain);
+        setParamValue(harmGain.gain, MIN_EXP_GAIN, ti);
+        linearRampParam(harmGain.gain, note.amp * 0.3, ti + 0.005);
+        expRampParam(harmGain.gain, MIN_EXP_GAIN, ti + 0.42);
+
+        harm.connect(harmGain);
+        harmGain.connect(dest);
+        harm.start(ti);
+        harm.stop(ti + 0.426);
+
+        // 8ms soft pluck transient
+        if (this.whiteNoiseBuffer !== null) {
+          const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.014);
+          sources.push(source);
+          const pluckBp = ctx.createBiquadFilter();
+          nodes.push(pluckBp);
+          pluckBp.type = 'bandpass';
+          setParamValue(pluckBp.frequency, note.freq * 2.5, ti);
+          pluckBp.Q.value = 2.0;
+
+          const pluckGain = ctx.createGain();
+          nodes.push(pluckGain);
+          setParamValue(pluckGain.gain, MIN_EXP_GAIN, ti);
+          linearRampParam(pluckGain.gain, note.amp * 0.24, ti + 0.0015);
+          expRampParam(pluckGain.gain, MIN_EXP_GAIN, ti + 0.0095);
+
+          source.connect(pluckBp);
+          pluckBp.connect(pluckGain);
+          pluckGain.connect(dest);
+          source.start(ti, offset, 0.014);
+        }
+      }
+    });
+  }
+
+  /** 12. `bind-fail`: dark tritone bronze rumble (A2 110Hz + Eb3 155.56Hz) strictly through LP 480Hz (Q=1.5) + gritty low shatter, dec 380ms, peak 0.30 */
+  private playBindFail(ctx: AudioContext, dest: GainNode, t: number): void {
+    this.runTrackedVoice((sources, nodes) => {
+      // Strict Lowpass 480Hz (Q=1.5) ensures zero harsh highs survive
+      const strictLp = ctx.createBiquadFilter();
+      nodes.push(strictLp);
+      strictLp.type = 'lowpass';
+      setParamValue(strictLp.frequency, 480, t);
+      strictLp.Q.value = 1.5;
+      strictLp.connect(dest);
+
+      const lowTone = ctx.createOscillator();
+      sources.push(lowTone);
+      lowTone.type = 'triangle';
+      setParamValue(lowTone.frequency, PENTATONIC_D_HZ.A2, t);
+
+      const lowGain = ctx.createGain();
+      nodes.push(lowGain);
+      setParamValue(lowGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(lowGain.gain, 0.145, t + 0.008);
+      expRampParam(lowGain.gain, MIN_EXP_GAIN, t + 0.388);
+
+      lowTone.connect(lowGain);
+      lowGain.connect(strictLp);
+      lowTone.start(t);
+      lowTone.stop(t + 0.395);
+
+      // Pre-filter the sawtooth at 480Hz (Q=0.707) before `strictLp` (480Hz, Q=1.5)
+      // for a clean 24dB/oct heavy rolloff so zero buzzy upper harmonics survive.
+      const sawPreLp = ctx.createBiquadFilter();
+      nodes.push(sawPreLp);
+      sawPreLp.type = 'lowpass';
+      setParamValue(sawPreLp.frequency, 480, t);
+      sawPreLp.Q.value = 0.707;
+
+      const tritone = ctx.createOscillator();
+      sources.push(tritone);
+      tritone.type = 'sawtooth';
+      setParamValue(tritone.frequency, TRITONE_EB3_HZ, t);
+
+      const tritoneGain = ctx.createGain();
+      nodes.push(tritoneGain);
+      setParamValue(tritoneGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(tritoneGain.gain, 0.105, t + 0.008);
+      expRampParam(tritoneGain.gain, MIN_EXP_GAIN, t + 0.388);
+
+      tritone.connect(sawPreLp);
+      sawPreLp.connect(tritoneGain);
+      tritoneGain.connect(strictLp);
+      tritone.start(t);
+      tritone.stop(t + 0.395);
+
+      if (this.pinkNoiseBuffer !== null) {
+        const { source, offset } = this.createNoiseSource(ctx, this.pinkNoiseBuffer, 0.2);
+        sources.push(source);
+        const gritGain = ctx.createGain();
+        nodes.push(gritGain);
+        setParamValue(gritGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(gritGain.gain, 0.095, t + 0.004);
+        expRampParam(gritGain.gain, MIN_EXP_GAIN, t + 0.19);
+
+        source.connect(gritGain);
+        gritGain.connect(strictLp);
+        source.start(t, offset, 0.2);
+      }
+    });
+  }
+
+  /** 13. `boss-gong`: 5-partial inharmonic bronze gong (D2 73.42Hz × [1, 1.41, 2.13, 2.91, 3.85]), atk 45ms, LP 240→1100→320Hz, tail 1800ms + ducking, peak 0.36 */
+  private playBossGong(ctx: AudioContext, dest: GainNode, t: number): void {
+    this.runTrackedVoice((sources, nodes) => {
+      const gongLp = ctx.createBiquadFilter();
+      nodes.push(gongLp);
+      gongLp.type = 'lowpass';
+      gongLp.Q.value = 1.2;
+      setParamValue(gongLp.frequency, 240, t);
+      expRampParam(gongLp.frequency, 1100, t + 0.14);
+      expRampParam(gongLp.frequency, 320, t + 1.845);
+
+      const gongGain = ctx.createGain();
+      nodes.push(gongGain);
+      setParamValue(gongGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(gongGain.gain, 0.36, t + 0.045);
+      // RT60 (-60dB) tail calibrated cleanly across the full 1800ms temple gong resonance
+      expRampParam(gongGain.gain, 0.0005, t + 1.845);
+      linearRampParam(gongGain.gain, 0, t + 1.88);
+
+      gongLp.connect(gongGain);
+      gongGain.connect(dest);
+
+      for (const partial of BOSS_GONG_PARTIALS) {
+        const osc = ctx.createOscillator();
+        sources.push(osc);
+        osc.type = 'sine';
+        setParamValue(osc.frequency, PENTATONIC_D_HZ.D2 * partial.ratio, t);
+
+        const partialGain = ctx.createGain();
+        nodes.push(partialGain);
+        setParamValue(partialGain.gain, partial.weight, t);
+        expRampParam(
+          partialGain.gain,
+          Math.max(MIN_EXP_GAIN, partial.weight * partial.endFactor),
+          t + 0.045 + partial.decaySec,
+        );
+
+        osc.connect(partialGain);
+        partialGain.connect(gongLp);
+        osc.start(t);
+        osc.stop(t + 1.89);
+      }
+    });
+    this.duckAmbience(t);
+  }
+
+  // =========================================================================
+  // 14. `ambience-night`: Sparse Guqin Pentatonic Harmonics (6–14s)
+  // =========================================================================
+
+  private scheduleNextGuqinHarmonic(sessionId: number): void {
+    if (!this.ambienceRunning || this.disposed || this.ambienceSessionId !== sessionId) {
+      return;
+    }
+
+    const delayMs = Math.round(6000 + this.rng() * 8000);
+    this.ambienceTimer = globalThis.setTimeout(() => {
+      this.ambienceTimer = null;
+      if (
+        !this.unlocked ||
+        !this.ambienceRunning ||
+        this.disposed ||
+        this.ambienceSessionId !== sessionId
+      ) {
+        return;
+      }
+
+      if (this.ctx === null || this.ctx.state === 'closed') {
+        this.stopAmbience();
+        return;
+      }
+
+      const ctxState = this.ctx.state as string;
+      if (ctxState === 'running') {
+        this.hasObservedRunning = true;
+      }
+
+      const isPausedForPlayback =
+        ctxState === 'interrupted' ||
+        (ctxState !== 'running' && (this.hasObservedRunning || this.ambienceVoices.size >= 1));
+
+      if (this.unlocked && !this.muted && !isPausedForPlayback && this.ambienceGain !== null) {
+        try {
+          this.playAmbienceGuqinHarmonic(this.ctx, this.ambienceGain);
+        } catch {
+          // Keep ambient loop resilient even if a single harmonic fails.
+        }
+      }
+
+      this.scheduleNextGuqinHarmonic(sessionId);
+    }, delayMs);
+  }
+
+  private pickAmbienceNoteHz(): number {
+    const pool =
+      this.ambienceMode === 'boss' ? AMBIENCE_NOTES_BOSS_HZ : AMBIENCE_NOTES_NORMAL_HZ;
+    if (pool.length === 0) {
+      return PENTATONIC_D_HZ.D4;
+    }
+
+    let idx = Math.floor(this.rng() * pool.length);
+    let chosen = pool[idx] ?? PENTATONIC_D_HZ.D4;
+    if (pool.length > 1 && chosen === this.lastAmbienceNoteHz) {
+      idx = (idx + 1) % pool.length;
+      chosen = pool[idx] ?? PENTATONIC_D_HZ.D4;
+    }
+    this.lastAmbienceNoteHz = chosen;
+    return chosen;
+  }
+
+  /** Sparse nocturnal guqin harmonic: attack 30ms, decay 1400ms, gain 0.05 */
+  private playAmbienceGuqinHarmonic(ctx: AudioContext, dest: GainNode): void {
+    const t = this.getSafeCurrentTime(ctx);
+    const freq = this.pickAmbienceNoteHz();
+    this.runTrackedVoice((sources, nodes) => {
+      const lp = ctx.createBiquadFilter();
+      nodes.push(lp);
+      lp.type = 'lowpass';
+      setParamValue(lp.frequency, 1800, t);
+      lp.Q.value = 0.7;
+      lp.connect(dest);
+
+      const fund = ctx.createOscillator();
+      sources.push(fund);
+      fund.type = 'sine';
+      setParamValue(fund.frequency, freq, t);
+
+      const fundGain = ctx.createGain();
+      nodes.push(fundGain);
+      setParamValue(fundGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(fundGain.gain, 0.043, t + 0.03);
+      expRampParam(fundGain.gain, MIN_EXP_GAIN, t + 1.43);
+
+      fund.connect(fundGain);
+      fundGain.connect(lp);
+      fund.start(t);
+      fund.stop(t + 1.44);
+
+      // Delicate 2nd harmonic bloom (guqin 泛音 shimmer)
+      const harm = ctx.createOscillator();
+      sources.push(harm);
+      harm.type = 'sine';
+      setParamValue(harm.frequency, freq * 2, t);
+
+      const harmGain = ctx.createGain();
+      nodes.push(harmGain);
+      setParamValue(harmGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(harmGain.gain, 0.007, t + 0.03);
+      expRampParam(harmGain.gain, MIN_EXP_GAIN, t + 0.85);
+
+      harm.connect(harmGain);
+      harmGain.connect(lp);
+      harm.start(t);
+      harm.stop(t + 0.86);
+    }, true);
+  }
+}
