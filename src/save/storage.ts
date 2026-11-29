@@ -412,6 +412,24 @@ function isValidRngState(value: unknown): boolean {
   return combined !== 0;
 }
 
+function isValidCanonicalOnceKeys(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0) {
+    return false;
+  }
+  let prev = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const key = value[i];
+    if (typeof key !== 'string' || key.length === 0 || isUnsafeKey(key)) {
+      return false;
+    }
+    if (i > 0 && !(prev < key)) {
+      return false;
+    }
+    prev = key;
+  }
+  return true;
+}
+
 function isValidRunStateShape(value: unknown): value is RunState {
   if (!isPlainRecord(value)) {
     return false;
@@ -540,7 +558,9 @@ function isValidRunStateShape(value: unknown): value is RunState {
       !isValidPactFactors(battle['pactFactors']) ||
       typeof battle['awaitingAction'] !== 'string' ||
       !VALID_AWAITING_ACTIONS.has(battle['awaitingAction']) ||
-      typeof battle['isBoss'] !== 'boolean'
+      typeof battle['isBoss'] !== 'boolean' ||
+      (battle['triggeredOnceKeys'] !== undefined &&
+        !isValidCanonicalOnceKeys(battle['triggeredOnceKeys']))
     ) {
       return false;
     }

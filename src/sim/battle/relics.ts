@@ -37,6 +37,7 @@ export interface RelicStatusOp {
   readonly stacks: number;
   readonly duration: number;
   readonly target: 'enemy' | 'self';
+  readonly onceKey?: string;
 }
 
 export interface RelicCombatProfile {
@@ -66,13 +67,28 @@ export interface RelicCombatProfile {
   readonly battleStartStatusesEnemy: readonly RelicStatusOp[];
 }
 
+export interface RelicStatusBonusEntry {
+  readonly stacks: number;
+  readonly onceKey?: string;
+}
+
 export interface AttackerRelicModifiers {
   readonly offenseBp: number;
+  readonly permanentOffenseBp: number;
   readonly detonateOffenseBp: number;
+  readonly permanentDetonateOffenseBp: number;
   readonly echoRatioDeltaBp: number;
   readonly echoDamageBp: number;
   readonly selfHpCostDeltaBp: number;
   readonly statusBonusByStatusId: Readonly<Record<string, number>>;
+  readonly statusBonusEntriesByStatusId: Readonly<Record<string, readonly RelicStatusBonusEntry[]>>;
+  readonly directDamageOnceKeys: readonly string[];
+  readonly detonateDamageOnceKeys: readonly string[];
+  readonly selfHpCostOnceKeys: readonly string[];
+  readonly echoRatioOnceKeys: readonly string[];
+  readonly echoDamageOnceKeys: readonly string[];
+  readonly onHitHealOnceKeys: readonly string[];
+  readonly onHitDrainOnceKeys: readonly string[];
   readonly onHitStatusOps: readonly RelicStatusOp[];
   readonly onHitHealBp: number;
   readonly onHitDrainBp: number;
@@ -107,15 +123,118 @@ export const EMPTY_RELIC_COMBAT_PROFILE: RelicCombatProfile = Object.freeze({
 
 export const EMPTY_ATTACKER_RELIC_MODIFIERS: AttackerRelicModifiers = Object.freeze({
   offenseBp: BP_UNIT,
+  permanentOffenseBp: BP_UNIT,
   detonateOffenseBp: BP_UNIT,
+  permanentDetonateOffenseBp: BP_UNIT,
   echoRatioDeltaBp: 0,
   echoDamageBp: BP_UNIT,
   selfHpCostDeltaBp: 0,
   statusBonusByStatusId: {},
+  statusBonusEntriesByStatusId: {},
+  directDamageOnceKeys: [],
+  detonateDamageOnceKeys: [],
+  selfHpCostOnceKeys: [],
+  echoRatioOnceKeys: [],
+  echoDamageOnceKeys: [],
+  onHitHealOnceKeys: [],
+  onHitDrainOnceKeys: [],
   onHitStatusOps: [],
   onHitHealBp: 0,
   onHitDrainBp: 0,
 });
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/**
+ * Serializes a per-battle consumed `oncePerBattle` key set into a canonical sorted array,
+ * returning `undefined` when empty so battles without consumed once-per-battle triggers keep clean state.
+ */
+export function serializeTriggeredOnceKeys(
+  keys: ReadonlySet<string> | undefined,
+): readonly string[] | undefined {
+  if (keys === undefined || keys.size === 0) {
+    return undefined;
+  }
+  const out: string[] = [];
+  for (const k of keys) {
+    if (typeof k === 'string' && k.length > 0 && !isUnsafeRecordKey(k)) {
+      out.push(k);
+    }
+  }
+  if (out.length === 0) {
+    return undefined;
+  }
+  out.sort(compareCodeUnits);
+  return out;
+}
+
+/**
+ * Marks a list of `oncePerBattle` consumption keys into the active battle's working set.
+ */
+export function markOnceKeysConsumed(
+  keys: readonly string[] | undefined,
+  triggeredOnceKeys: Set<string> | undefined,
+): void {
+  if (keys === undefined || keys.length === 0 || triggeredOnceKeys === undefined) {
+    return;
+  }
+  for (const key of keys) {
+    if (key.length > 0 && !isUnsafeRecordKey(key)) {
+      triggeredOnceKeys.add(key);
+    }
+  }
+}
+
+/**
+ * Resolves and consumes bonus status stacks for `(side, statusId)` from active relic/affix entries,
+ * marking each applied `oncePerBattle` entry in `triggeredOnceKeys` so it fires strictly once per battle.
+ */
+export function consumeRelicStatusBonus(
+  statusBonusByStatusId: Readonly<Record<string, number>> | undefined,
+  statusBonusEntriesByStatusId: Readonly<Record<string, readonly RelicStatusBonusEntry[]>> | undefined,
+  side: 'self' | 'enemy',
+  statusId: string,
+  triggeredOnceKeys: Set<string> | undefined,
+): number {
+  const scopedKey = `${side}:${statusId}`;
+  if (
+    statusBonusEntriesByStatusId !== undefined &&
+    Object.prototype.hasOwnProperty.call(statusBonusEntriesByStatusId, scopedKey)
+  ) {
+    const entries = statusBonusEntriesByStatusId[scopedKey];
+    if (entries !== undefined && entries.length > 0) {
+      let total = 0;
+      for (const entry of entries) {
+        const stacks = clampInt(entry.stacks, 0, MAX_STATUS_BONUS, 0);
+        if (stacks <= 0) {
+          continue;
+        }
+        if (entry.onceKey !== undefined) {
+          if (triggeredOnceKeys !== undefined && triggeredOnceKeys.has(entry.onceKey)) {
+            continue;
+          }
+          if (entry.onceKey.length > 0 && !isUnsafeRecordKey(entry.onceKey)) {
+            triggeredOnceKeys?.add(entry.onceKey);
+          }
+        }
+        total += stacks;
+      }
+      return clampInt(total, 0, MAX_STATUS_BONUS, 0);
+    }
+  }
+  if (statusBonusByStatusId === undefined) {
+    return 0;
+  }
+  const raw = Object.prototype.hasOwnProperty.call(statusBonusByStatusId, scopedKey)
+    ? statusBonusByStatusId[scopedKey]
+    : Object.prototype.hasOwnProperty.call(statusBonusByStatusId, statusId)
+      ? statusBonusByStatusId[statusId]
+      : 0;
+  return clampInt(raw ?? 0, 0, MAX_STATUS_BONUS, 0);
+}
 
 function clampInt(value: number, min: number, max: number, fallback = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -173,9 +292,12 @@ function emitStatusOrWeaknessEvent(
 function recordTriggeredStatusOp(
   trig: TriggeredEffect,
   statusBonusByStatusId: Record<string, number>,
+  statusBonusEntriesByStatusId: Record<string, RelicStatusBonusEntry[]>,
   onHitStatusOps: RelicStatusOp[],
+  onceKey?: string,
 ): void {
   const op = trig.op;
+  const activeOnceKey = trig.oncePerBattle === true ? onceKey : undefined;
   if (op.op === 'apply_status') {
     const stacks = clampInt(op.stacks, 0, MAX_STATUS_BONUS);
     const statusId = op.statusId.trim();
@@ -189,6 +311,9 @@ function recordTriggeredStatusOp(
             0,
             MAX_STATUS_BONUS,
           );
+          const list = statusBonusEntriesByStatusId[scopedKey] ?? [];
+          list.push(activeOnceKey !== undefined ? { stacks, onceKey: activeOnceKey } : { stacks });
+          statusBonusEntriesByStatusId[scopedKey] = list;
         }
       } else {
         onHitStatusOps.push({
@@ -196,6 +321,7 @@ function recordTriggeredStatusOp(
           stacks,
           duration: clampInt(op.duration, 0, 10),
           target: op.target,
+          ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
         });
       }
     }
@@ -211,6 +337,9 @@ function recordTriggeredStatusOp(
             0,
             MAX_STATUS_BONUS,
           );
+          const list = statusBonusEntriesByStatusId[scopedKey] ?? [];
+          list.push(activeOnceKey !== undefined ? { stacks, onceKey: activeOnceKey } : { stacks });
+          statusBonusEntriesByStatusId[scopedKey] = list;
         }
       } else {
         onHitStatusOps.push({
@@ -218,6 +347,7 @@ function recordTriggeredStatusOp(
           stacks,
           duration: 0,
           target: op.target,
+          ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
         });
       }
     }
@@ -253,7 +383,8 @@ function matchesTriggerScope(
   trig: TriggeredEffect,
   clan: Clan | undefined,
   element: Element | undefined,
-  battleTurn: number,
+  onceKey?: string,
+  triggeredOnceKeys?: ReadonlySet<string>,
 ): boolean {
   if (trig.clanFilter !== undefined && trig.clanFilter !== clan) {
     return false;
@@ -261,7 +392,12 @@ function matchesTriggerScope(
   if (trig.elementFilter !== undefined && trig.elementFilter !== element) {
     return false;
   }
-  if (trig.oncePerBattle === true && battleTurn > 1) {
+  if (
+    trig.oncePerBattle === true &&
+    onceKey !== undefined &&
+    triggeredOnceKeys !== undefined &&
+    triggeredOnceKeys.has(onceKey)
+  ) {
     return false;
   }
   return true;
@@ -572,7 +708,7 @@ export function resolveAttackerRelicModifiers(
   attacker: CreatureInstance | undefined,
   skillElement: Element | undefined,
   content?: ContentPack,
-  battleTurn = 1,
+  triggeredOnceKeys?: ReadonlySet<string>,
 ): AttackerRelicModifiers {
   if (content === undefined || attacker === undefined) {
     return EMPTY_ATTACKER_RELIC_MODIFIERS;
@@ -585,7 +721,9 @@ export function resolveAttackerRelicModifiers(
   }
 
   let offenseDeltaBp = 0;
+  let permOffenseDeltaBp = 0;
   let detonateOffenseDeltaBp = 0;
+  let permDetonateOffenseDeltaBp = 0;
   let echoRatioDeltaBp = 0;
   let echoDamageDeltaBp = 0;
   let selfHpCostDeltaBp = 0;
@@ -593,6 +731,16 @@ export function resolveAttackerRelicModifiers(
     string,
     number
   >;
+  const statusBonusEntriesByStatusId: Record<string, RelicStatusBonusEntry[]> = Object.create(
+    null,
+  ) as Record<string, RelicStatusBonusEntry[]>;
+  const directDamageOnceKeys: string[] = [];
+  const detonateDamageOnceKeys: string[] = [];
+  const selfHpCostOnceKeys: string[] = [];
+  const echoRatioOnceKeys: string[] = [];
+  const echoDamageOnceKeys: string[] = [];
+  const onHitHealOnceKeys: string[] = [];
+  const onHitDrainOnceKeys: string[] = [];
   const onHitStatusOps: RelicStatusOp[] = [];
   let onHitHealBp = 0;
   let onHitDrainBp = 0;
@@ -603,8 +751,14 @@ export function resolveAttackerRelicModifiers(
       if (def === undefined) {
         continue;
       }
-      for (const trig of collectRelicEffects(def)) {
-        if (!matchesTriggerScope(trig, attacker.clan, skillElement, battleTurn)) {
+      const relicEffects = collectRelicEffects(def);
+      for (let effectIdx = 0; effectIdx < relicEffects.length; effectIdx += 1) {
+        const trig = relicEffects[effectIdx];
+        if (trig === undefined) {
+          continue;
+        }
+        const onceKey = `relic:${relic.id}:${effectIdx}`;
+        if (!matchesTriggerScope(trig, attacker.clan, skillElement, onceKey, triggeredOnceKeys)) {
           continue;
         }
         const op = trig.op;
@@ -617,22 +771,59 @@ export function resolveAttackerRelicModifiers(
             if (!isGlobalPenalty) {
               detonateOffenseDeltaBp += val;
             }
+            if (trig.oncePerBattle === true) {
+              directDamageOnceKeys.push(onceKey);
+              if (!isGlobalPenalty) {
+                detonateDamageOnceKeys.push(onceKey);
+              }
+            } else {
+              permOffenseDeltaBp += val;
+              if (!isGlobalPenalty) {
+                permDetonateOffenseDeltaBp += val;
+              }
+            }
           } else if (op.op === 'modify_self_hp_cost_bp') {
             selfHpCostDeltaBp += clampInt(op.value, -7500, MAX_SELF_HP_COST_DELTA_BP);
+            if (trig.oncePerBattle === true) {
+              selfHpCostOnceKeys.push(onceKey);
+            }
           } else if (op.op === 'modify_echo_ratio_bp') {
             echoRatioDeltaBp += clampInt(op.value, -10000, MAX_ECHO_RATIO_DELTA_BP);
+            if (trig.oncePerBattle === true) {
+              echoRatioOnceKeys.push(onceKey);
+            }
           } else if (op.op === 'apply_status' || op.op === 'apply_weakness') {
-            recordTriggeredStatusOp(trig, statusBonusByStatusId, onHitStatusOps);
+            recordTriggeredStatusOp(
+              trig,
+              statusBonusByStatusId,
+              statusBonusEntriesByStatusId,
+              onHitStatusOps,
+              onceKey,
+            );
           } else if (op.op === 'heal_hp_bp') {
-            onHitHealBp += clampInt(op.value, 0, MAX_HP_BP_OP);
+            const healVal = clampInt(op.value, 0, MAX_HP_BP_OP);
+            onHitHealBp += healVal;
+            if (trig.oncePerBattle === true && healVal > 0) {
+              onHitHealOnceKeys.push(onceKey);
+            }
           } else if (op.op === 'drain_hp_bp') {
-            onHitDrainBp += clampInt(op.value, 0, MAX_HP_BP_OP);
+            const drainVal = clampInt(op.value, 0, MAX_HP_BP_OP);
+            onHitDrainBp += drainVal;
+            if (trig.oncePerBattle === true && drainVal > 0) {
+              onHitDrainOnceKeys.push(onceKey);
+            }
           }
         } else if (trig.hook === 'on_turn_end') {
           if (op.op === 'add_damage_bp') {
             echoDamageDeltaBp += clampInt(op.value, -7500, 20000);
+            if (trig.oncePerBattle === true) {
+              echoDamageOnceKeys.push(onceKey);
+            }
           } else if (op.op === 'modify_echo_ratio_bp') {
             echoRatioDeltaBp += clampInt(op.value, -10000, MAX_ECHO_RATIO_DELTA_BP);
+            if (trig.oncePerBattle === true) {
+              echoRatioOnceKeys.push(onceKey);
+            }
           }
         }
       }
@@ -645,15 +836,23 @@ export function resolveAttackerRelicModifiers(
       if (def?.effects === undefined) {
         continue;
       }
-      for (const trig of def.effects) {
-        if (trig.hook !== 'on_hit') {
+      for (let effectIdx = 0; effectIdx < def.effects.length; effectIdx += 1) {
+        const trig = def.effects[effectIdx];
+        if (trig === undefined || trig.hook !== 'on_hit') {
           continue;
         }
-        if (!matchesTriggerScope(trig, attacker.clan, skillElement, battleTurn)) {
+        const onceKey = `${attacker.uid}:affix:${affixId}:${effectIdx}`;
+        if (!matchesTriggerScope(trig, attacker.clan, skillElement, onceKey, triggeredOnceKeys)) {
           continue;
         }
         if (trig.op.op === 'apply_status' || trig.op.op === 'apply_weakness') {
-          recordTriggeredStatusOp(trig, statusBonusByStatusId, onHitStatusOps);
+          recordTriggeredStatusOp(
+            trig,
+            statusBonusByStatusId,
+            statusBonusEntriesByStatusId,
+            onHitStatusOps,
+            onceKey,
+          );
         }
       }
     }
@@ -661,11 +860,21 @@ export function resolveAttackerRelicModifiers(
 
   return {
     offenseBp: clampInt(BP_UNIT + offenseDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
+    permanentOffenseBp: clampInt(BP_UNIT + permOffenseDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
     detonateOffenseBp: clampInt(BP_UNIT + detonateOffenseDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
+    permanentDetonateOffenseBp: clampInt(BP_UNIT + permDetonateOffenseDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
     echoRatioDeltaBp: clampInt(echoRatioDeltaBp, -10000, MAX_ECHO_RATIO_DELTA_BP),
     echoDamageBp: clampInt(BP_UNIT + echoDamageDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
     selfHpCostDeltaBp: clampInt(selfHpCostDeltaBp, -7500, MAX_SELF_HP_COST_DELTA_BP),
     statusBonusByStatusId,
+    statusBonusEntriesByStatusId,
+    directDamageOnceKeys,
+    detonateDamageOnceKeys,
+    selfHpCostOnceKeys,
+    echoRatioOnceKeys,
+    echoDamageOnceKeys,
+    onHitHealOnceKeys,
+    onHitDrainOnceKeys,
     onHitStatusOps,
     onHitHealBp: clampInt(onHitHealBp, 0, MAX_HP_BP_OP),
     onHitDrainBp: clampInt(onHitDrainBp, 0, MAX_HP_BP_OP),
@@ -673,13 +882,14 @@ export function resolveAttackerRelicModifiers(
 }
 
 /**
- * Collects per-creature unscoped `on_hit` status ops from the unit's own `affixes`,
- * honoring `clanFilter`, `elementFilter`, and `oncePerBattle` (skipping `triggerStatusId` ops).
+ * Purely collects per-creature unscoped `on_hit` status ops from the unit's own `affixes`,
+ * honoring `clanFilter`, `elementFilter`, and read-only `triggeredOnceKeys` filtering
+ * without mutating `triggeredOnceKeys` prior to actual hit application.
  */
 export function collectCreatureAffixOnHitOps(
   unit: CreatureInstance,
   content?: ContentPack,
-  battleTurn = 1,
+  triggeredOnceKeys?: ReadonlySet<string>,
   skillElement?: Element,
 ): readonly RelicStatusOp[] {
   if (content === undefined || unit.affixes.length === 0 || content.affixes.length === 0) {
@@ -691,16 +901,19 @@ export function collectCreatureAffixOnHitOps(
     if (def?.effects === undefined) {
       continue;
     }
-    for (const trig of def.effects) {
-      if (trig.hook !== 'on_hit') {
+    for (let effectIdx = 0; effectIdx < def.effects.length; effectIdx += 1) {
+      const trig = def.effects[effectIdx];
+      if (trig === undefined || trig.hook !== 'on_hit') {
         continue;
       }
       if (trig.triggerStatusId !== undefined && trig.triggerStatusId.trim().length > 0) {
         continue;
       }
-      if (!matchesTriggerScope(trig, unit.clan, skillElement, battleTurn)) {
+      const onceKey = `${unit.uid}:affix:${affixId}:${effectIdx}`;
+      if (!matchesTriggerScope(trig, unit.clan, skillElement, onceKey, triggeredOnceKeys)) {
         continue;
       }
+      const activeOnceKey = trig.oncePerBattle === true ? onceKey : undefined;
       if (trig.op.op === 'apply_status') {
         const stacks = clampInt(trig.op.stacks, 0, MAX_STATUS_BONUS);
         const statusId = trig.op.statusId.trim();
@@ -710,6 +923,7 @@ export function collectCreatureAffixOnHitOps(
             stacks,
             duration: clampInt(trig.op.duration, 0, 10),
             target: trig.op.target,
+            ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
           });
         }
       } else if (trig.op.op === 'apply_weakness') {
@@ -720,6 +934,7 @@ export function collectCreatureAffixOnHitOps(
             stacks,
             duration: 0,
             target: trig.op.target,
+            ...(activeOnceKey !== undefined ? { onceKey: activeOnceKey } : {}),
           });
         }
       }
@@ -739,11 +954,12 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
   readonly hitTargetUids: readonly string[];
   readonly attackerMod: AttackerRelicModifiers;
   readonly events: SimEvent[];
+  readonly triggeredOnceKeys?: Set<string>;
 }): {
   readonly partyMembers: readonly CreatureInstance[];
   readonly enemies: readonly CreatureInstance[];
 } {
-  const { attackerMod, hitTargetUids, events } = params;
+  const { attackerMod, hitTargetUids, events, triggeredOnceKeys } = params;
   if (
     hitTargetUids.length === 0 ||
     (attackerMod.onHitStatusOps.length === 0 &&
@@ -761,6 +977,7 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
   let updatedAttacker = attacker;
   let enemiesChanged = false;
   const hitUidSet = new Set(hitTargetUids);
+  const consumedEnemyOpKeys: string[] = [];
   const nextEnemies = params.enemies.map((enemy) => {
     if (!isAliveUnit(enemy) || !hitUidSet.has(enemy.uid)) {
       return enemy;
@@ -770,10 +987,16 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
       if (op.target !== 'enemy') {
         continue;
       }
+      if (op.onceKey !== undefined && triggeredOnceKeys?.has(op.onceKey)) {
+        continue;
+      }
       const res = addStatusStacks(updatedEnemy, op.statusId, op.stacks, op.duration);
       if (res.addedStacks > 0) {
         updatedEnemy = res.updatedUnit;
         emitStatusOrWeaknessEvent(events, updatedEnemy.uid, op.statusId, res.addedStacks, res.totalStacks);
+        if (op.onceKey !== undefined) {
+          consumedEnemyOpKeys.push(op.onceKey);
+        }
       }
     }
     if (updatedEnemy !== enemy) {
@@ -781,15 +1004,22 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
     }
     return updatedEnemy;
   });
+  markOnceKeysConsumed(consumedEnemyOpKeys, triggeredOnceKeys);
 
   for (const op of attackerMod.onHitStatusOps) {
     if (op.target !== 'self') {
+      continue;
+    }
+    if (op.onceKey !== undefined && triggeredOnceKeys?.has(op.onceKey)) {
       continue;
     }
     const res = addStatusStacks(updatedAttacker, op.statusId, op.stacks, op.duration);
     if (res.addedStacks > 0) {
       updatedAttacker = res.updatedUnit;
       emitStatusOrWeaknessEvent(events, updatedAttacker.uid, op.statusId, res.addedStacks, res.totalStacks);
+      if (op.onceKey !== undefined) {
+        markOnceKeysConsumed([op.onceKey], triggeredOnceKeys);
+      }
     }
   }
 
@@ -815,6 +1045,7 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
         amount: healAmt,
         resultingHp,
       });
+      markOnceKeysConsumed(attackerMod.onHitHealOnceKeys, triggeredOnceKeys);
     }
   }
 
@@ -827,6 +1058,7 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
     const nextHp = Math.max(1, hpAfterHeal - drainAmt);
     if (nextHp !== hpAfterHeal) {
       updatedAttacker = { ...updatedAttacker, hp: nextHp };
+      markOnceKeysConsumed(attackerMod.onHitDrainOnceKeys, triggeredOnceKeys);
     }
   }
 
