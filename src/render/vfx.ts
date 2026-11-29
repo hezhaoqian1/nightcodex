@@ -50,6 +50,7 @@ export interface VfxTriggerContext {
 
 export interface VfxDirectorOptions {
   readonly reducedMotion?: boolean;
+  readonly reducedStimulus?: boolean;
   readonly maxParticles?: number; // default 80
 }
 
@@ -68,6 +69,8 @@ export const VFX_TIMING_MS = {
 const HARD_MAX_PARTICLES = 80;
 const TIME_EPSILON_MS = 0.0001;
 const REDUCED_MOTION_SHAKE_FACTOR = 0;
+const OS_REDUCED_STIMULUS_SHAKE_FACTOR = 0.25;
+const OS_REDUCED_STIMULUS_FLASH_FACTOR = 0.35;
 const MAX_CAMERA_OFFSET_PX = 6;
 const WARM_IVORY_GLOW = '#FFF6DF';
 const DEFAULT_CODEX_BUTTON_POS: Point2D = Object.freeze({ x: 1060, y: 24 });
@@ -534,6 +537,7 @@ function compactInPlace<T>(items: T[], shouldKeep: (item: T) => boolean): void {
  */
 export class BattleVfxDirector {
   private reducedMotion: boolean;
+  private reducedStimulus: boolean;
   private readonly particleCapacity: number;
   private readonly particles: ParticleSlot[];
   private activeParticleCount = 0;
@@ -564,6 +568,7 @@ export class BattleVfxDirector {
 
   constructor(options?: VfxDirectorOptions) {
     this.reducedMotion = options?.reducedMotion === true;
+    this.reducedStimulus = options?.reducedStimulus === true || this.reducedMotion;
     this.particleCapacity = resolveParticleCapacity(options?.maxParticles);
     this.particles = new Array<ParticleSlot>(this.particleCapacity);
     for (let i = 0; i < this.particleCapacity; i++) {
@@ -573,6 +578,10 @@ export class BattleVfxDirector {
 
   public setReducedMotion(enabled: boolean): void {
     this.reducedMotion = enabled === true;
+  }
+
+  public setReducedStimulus(enabled: boolean): void {
+    this.reducedStimulus = enabled === true;
   }
 
   public trigger(event: BattleEventView, ctx?: VfxTriggerContext): void {
@@ -822,7 +831,11 @@ export class BattleVfxDirector {
     const softX = MAX_CAMERA_OFFSET_PX * Math.tanh(rawX / MAX_CAMERA_OFFSET_PX);
     const softY = MAX_CAMERA_OFFSET_PX * Math.tanh(rawY / MAX_CAMERA_OFFSET_PX);
 
-    const scale = this.reducedMotion ? REDUCED_MOTION_SHAKE_FACTOR : 1;
+    const scale = this.reducedMotion
+      ? REDUCED_MOTION_SHAKE_FACTOR
+      : this.reducedStimulus
+        ? OS_REDUCED_STIMULUS_SHAKE_FACTOR
+        : 1;
     const x = softX * scale;
     const y = softY * scale;
     return {
@@ -846,6 +859,7 @@ export class BattleVfxDirector {
     let touched = false;
 
     if (!this.reducedMotion) {
+      const flashScale = this.reducedStimulus ? OS_REDUCED_STIMULUS_FLASH_FACTOR : 1;
       for (let i = 0; i < this.hitFlashes.length; i++) {
         const flash = this.hitFlashes[i];
         if (
@@ -855,7 +869,7 @@ export class BattleVfxDirector {
           flash.ageMs < flash.durationMs
         ) {
           const p = clamp(flash.ageMs / flash.durationMs, 0, 1);
-          const val = 1 - p * 0.25;
+          const val = (1 - p * 0.25) * flashScale;
           if (val > hitFlash) {
             hitFlash = val;
           }
@@ -2967,8 +2981,15 @@ export class BattleVfxDirector {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const safeFs = safeFontSize(fontSize);
-    const estimateHalfW = (txt: string, fs: number): number =>
-      Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6);
+    const estimateHalfW = (
+      txt: string,
+      fs: number,
+      hasElement = false,
+      isBanner = false,
+    ): number =>
+      Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6) +
+      (hasElement ? Math.ceil(fs * 0.95) + 6 : 0) +
+      (isBanner ? 20 : 0);
 
     const totalMs =
       durationMs !== undefined && Number.isFinite(durationMs) && durationMs > 0
@@ -3095,7 +3116,12 @@ export class BattleVfxDirector {
         if (existing === undefined) {
           continue;
         }
-        const existingHalfW = estimateHalfW(existing.text, existing.fontSize);
+        const existingHalfW = estimateHalfW(
+          existing.text,
+          existing.fontSize,
+          existing.element !== null,
+          existing.banner,
+        );
         const existingHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
         if (Math.abs(existing.x - candX) >= existingHalfW + halfW + 8) {
           continue;
@@ -3137,8 +3163,8 @@ export class BattleVfxDirector {
       skipIdx = -1,
       candStartAge = startAge,
     ): { x: number; y: number } => {
-      const boundMinX = Math.max(64, halfW + 12);
-      const boundMaxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - halfW - 12);
+      const boundMinX = Math.max(64, halfW + VIEWPORT.safePadding);
+      const boundMaxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - halfW - VIEWPORT.safePadding);
       const clampedX = clamp(startX, boundMinX, boundMaxX);
       const isClear = (candX: number, candY: number): boolean =>
         !intersectsHudExclusion(candX, candY, halfW, halfH) &&
@@ -3151,14 +3177,14 @@ export class BattleVfxDirector {
       const preferRight = clampedX < 280;
       const isFoeFrontZone = clampedX >= 640 && clampedX <= 900;
       const dxOrder = preferRight
-        ? [0, 94, 188, -94, 282, -188, 376]
+        ? [0, 74, 148, -74, 222, 296, -128, 370]
         : isFoeFrontZone
           ? [-204, 204, -228, 228, -284, 284, 0, -94, 94]
           : clampedX > 900
             ? [0, 112, 212, -112, -212, -310, -400]
             : [0, 94, -94, 188, -188, 282, -282];
       const dyPhases: readonly (readonly number[])[] = [
-        [0, -34, -68, -106, -136],
+        [0, -14, -28, -42, -68, -106, -136],
         [36, 72, 108, 144],
       ];
       for (const dyOrder of dyPhases) {
@@ -3174,6 +3200,85 @@ export class BattleVfxDirector {
             }
           }
         }
+      }
+      // Phase 3: crowded AoE fallback — never stack two callouts pixel-on-pixel; keep strictly clear of
+      // top-HUD / whisper-bar / bottom-dock / .nc-binding-bar / foePrimaryPlate / turnOrderRail while
+      // guaranteeing zero overlap with existing callouts.
+      const intersectsPhase3Hud = (cx: number, topY: number, botY: number): boolean => {
+        if (topY < 56 || botY > VIEWPORT.height - 148) {
+          return true;
+        }
+        if (cx - halfW < 436 && topY < 90) {
+          return true;
+        }
+        if (cx - halfW < 790 && botY > 424) {
+          return true;
+        }
+        if (
+          cx + halfW > plateLeft - 6 &&
+          cx - halfW < plateRight + 6 &&
+          botY > plate.y - 6 &&
+          topY < plate.y + plate.height + 28
+        ) {
+          return true;
+        }
+        if (
+          topY < rail.y + 22 &&
+          cx + halfW > rail.x - 270 &&
+          cx - halfW < rail.x + 270
+        ) {
+          return true;
+        }
+        return false;
+      };
+      const fallbackDyOrder = [0, -14, 28, -28, 56, 84, -42, 112, 140, -70, 168, -98, 196, 224];
+      const fallbackDxOrder = [0, 72, -72, 144, -144, 216, -216, 288, -288, 360, -360, 432, -432, 504, -504, 576, -576];
+      for (const dy of fallbackDyOrder) {
+        const cy = startY + dy;
+        const topY = cy + this.computeCalloutOffsetY(totalMs, totalMs) - halfH;
+        const botY = cy + halfH;
+        if (topY < 56 || botY > VIEWPORT.height - 148) {
+          continue;
+        }
+        for (const dx of fallbackDxOrder) {
+          const cx = clampedX + dx;
+          if (cx < boundMinX || cx > boundMaxX) {
+            continue;
+          }
+          if (intersectsPhase3Hud(cx, topY, botY)) {
+            continue;
+          }
+          if (!collidesWithExisting(cx, cy, halfW, halfH, skipIdx, candStartAge)) {
+            return { x: cx, y: cy };
+          }
+        }
+      }
+      // Deterministic full-stage fallback sweep (sorted nearest to anchor) if relative offsets were all blocked
+      const minCy = Math.ceil(56 + halfH - this.computeCalloutOffsetY(totalMs, totalMs));
+      const maxCy = Math.floor(VIEWPORT.height - 148 - halfH);
+      let bestPos: { x: number; y: number } | null = null;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      for (let cy = minCy; cy <= maxCy; cy += 28) {
+        const topY = cy + this.computeCalloutOffsetY(totalMs, totalMs) - halfH;
+        const botY = cy + halfH;
+        for (let cx = boundMinX; cx <= boundMaxX; cx += 48) {
+          if (intersectsPhase3Hud(cx, topY, botY)) {
+            continue;
+          }
+          if (collidesWithExisting(cx, cy, halfW, halfH, skipIdx, candStartAge)) {
+            continue;
+          }
+          const dx = cx - clampedX;
+          const dy = cy - startY;
+          const distSq = dx * dx + dy * dy;
+          if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            bestPos = { x: cx, y: cy };
+          }
+        }
+      }
+      if (bestPos !== null) {
+        return bestPos;
       }
       return { x: clampedX, y: startY };
     };
@@ -3208,7 +3313,12 @@ export class BattleVfxDirector {
             }
             const sep = existingMatch[2] ?? incomingSep;
             const nextText = `${prefix}${sep}+${existingDelta + incomingDelta}`;
-            const nextHalfW = estimateHalfW(nextText, existing.fontSize);
+            const nextHalfW = estimateHalfW(
+              nextText,
+              existing.fontSize,
+              existing.element !== null,
+              existing.banner,
+            );
             const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
             const nextAge = startAge < 0 ? Math.max(existing.ageMs, startAge) : 0;
             existing.baseText = nextText;
@@ -3248,7 +3358,12 @@ export class BattleVfxDirector {
           existing.ageMs = nextAge;
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.text = existing.baseText;
-          const nextHalfW = estimateHalfW(existing.text, existing.fontSize);
+          const nextHalfW = estimateHalfW(
+            existing.text,
+            existing.fontSize,
+            existing.element !== null,
+            existing.banner,
+          );
           const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
           const resolved = findClearPosition(existing.x, existing.y, nextHalfW, nextHalfH, i, nextAge);
           existing.x = resolved.x;
@@ -3278,7 +3393,12 @@ export class BattleVfxDirector {
         existing.text = `${existing.baseText} ×${existing.repeatCount}`;
         const nextAge = startAge < 0 ? Math.max(existing.ageMs, startAge) : 0;
         existing.ageMs = nextAge;
-        const nextHalfW = estimateHalfW(existing.text, existing.fontSize);
+        const nextHalfW = estimateHalfW(
+          existing.text,
+          existing.fontSize,
+          existing.element !== null,
+          existing.banner,
+        );
         const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
         const resolved = findClearPosition(existing.x, existing.y, nextHalfW, nextHalfH, i, nextAge);
         existing.x = resolved.x;
@@ -3290,10 +3410,10 @@ export class BattleVfxDirector {
     while (this.callouts.length >= BattleVfxDirector.MAX_CALLOUTS) {
       this.callouts.shift();
     }
-    const candHalfW = estimateHalfW(text, safeFs);
+    const candHalfW = estimateHalfW(text, safeFs, element !== null, banner);
     const candHalfH = Math.ceil(safeFs * 0.6) + 4;
-    const minX = Math.max(64, candHalfW + 12);
-    const maxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - candHalfW - 12);
+    const minX = Math.max(64, candHalfW + VIEWPORT.safePadding);
+    const maxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - candHalfW - VIEWPORT.safePadding);
     const jitterX = (rng() * 2 - 1) * 10;
     const baseX = clamp(x + jitterX, minX, maxX);
     // Keep back-row foe burst callouts elevated clear of `[J] 越排目标` pill (y=262..282) & crown (y <= 236)
@@ -4546,7 +4666,8 @@ export class BattleVfxDirector {
     }
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const e = easeOutCubic(t);
-    const alpha = 1 - easeOutQuad(t);
+    const stimulusScale = this.reducedStimulus ? OS_REDUCED_STIMULUS_FLASH_FACTOR : 1;
+    const alpha = (1 - easeOutQuad(t)) * stimulusScale;
     if (alpha <= 0.01) return;
 
     const coreR = (30 + 20 * e) * effect.scale;
@@ -5628,7 +5749,7 @@ export class BattleVfxDirector {
     }
 
     if (isMinor) {
-      alpha *= 0.82;
+      alpha *= 0.90;
     }
 
     if (alpha <= 0.01) {

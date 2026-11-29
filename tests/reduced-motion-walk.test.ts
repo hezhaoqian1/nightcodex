@@ -123,7 +123,7 @@ describe('OS prefers-reduced-motion: reduce preserves continuous spatial walk/ro
     try {
       expect(scene.osReducedMotion).toBe(true);
       expect(scene.storedMotionChoice).toBeNull();
-      expect(scene.reducedMotion).toBe(true); // OS reduce suppresses high-stimulus shake/flash/particles
+      expect(scene.reducedMotion).toBe(false); // Default motionMode stays full; OS reduce only softens shake/flash!
 
       // Pre-step onto seed=11's 26-tile straight corridor: right, up, up -> (38, 15), then hold ArrowLeft
       const makeKeyEv = (code: string, repeat = false): KeyboardEvent =>
@@ -188,30 +188,30 @@ describe('OS prefers-reduced-motion: reduce preserves continuous spatial walk/ro
   it('persists motionMode (完整 / 精简) in localStorage defaulting to full, allows RDP users to toggle back to full, survives throwing localStorage getters, and keeps battle positional motion active in reduced mode', () => {
     const { store } = installReducedMotionWindow('?new=1&seed=3');
 
-    // Unset storage: default is 'full' under normal OS, auto-'reduced' stimulus under OS reduce; explicit user choice always wins
+    // Unset storage: default is ALWAYS 'full' (even under OS reduce); OS reduce only sets reducedStimulus for shake/flash
     expect(loadStoredMotionMode()).toBeNull();
     expect(resolveEffectiveMotionMode(null, false)).toBe('full');
-    expect(resolveEffectiveMotionMode(null, true)).toBe('reduced');
+    expect(resolveEffectiveMotionMode(null, true)).toBe('full');
     expect(resolveEffectiveMotionMode('full', true)).toBe('full');
     expect(resolveEffectiveMotionMode('reduced', false)).toBe('reduced');
     expect(resolveReducedStimulus(null, false)).toBe(false);
     expect(resolveReducedStimulus(null, true)).toBe(true);
-    expect(resolveReducedStimulus('full', true)).toBe(false);
+    expect(resolveReducedStimulus('full', true)).toBe(true);
     expect(resolveReducedStimulus('reduced', false)).toBe(true);
 
-    // Under OS prefers-reduced-motion: reduce (Windows RDP), clicking toggle flips effective reducedMotion true -> false -> true (never a placebo!)
+    // Under OS prefers-reduced-motion: reduce (Windows RDP), game boots in full mode; clicking toggle switches full -> reduced -> full
     const rdpScene = new ExploreScene() as unknown as ExploreSceneTestAccess;
     try {
-      expect(rdpScene.reducedMotion).toBe(true);
-      rdpScene.toggleMotionMode();
-      expect(rdpScene.storedMotionChoice).toBe('full');
       expect(rdpScene.reducedMotion).toBe(false);
-      expect(store.get(MOTION_MODE_STORAGE_KEY)).toBe('full');
-
       rdpScene.toggleMotionMode();
       expect(rdpScene.storedMotionChoice).toBe('reduced');
       expect(rdpScene.reducedMotion).toBe(true);
       expect(store.get(MOTION_MODE_STORAGE_KEY)).toBe('reduced');
+
+      rdpScene.toggleMotionMode();
+      expect(rdpScene.storedMotionChoice).toBe('full');
+      expect(rdpScene.reducedMotion).toBe(false);
+      expect(store.get(MOTION_MODE_STORAGE_KEY)).toBe('full');
     } finally {
       rdpScene.dispose();
     }

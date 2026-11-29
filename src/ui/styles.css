@@ -659,6 +659,11 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.32;
   color: var(--nc-text-primary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
 }
 
 .nc-skill-pop-status {
@@ -1535,6 +1540,23 @@
   border-radius: var(--nc-radius);
 }
 
+/* Explore mode has no battle back-row plate above the relic dock: keep tall relic popovers unclipped */
+.nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
+  max-height: 220px;
+}
+
+/* Unclipped transparent hover bridge across the 5px gap between .nc-relic-panel and .nc-relic-popover */
+.nc-hud--relic-open .nc-relic-panel::before {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  width: max(100%, min(444px, calc(100vw - 814px)));
+  height: 6px;
+  pointer-events: auto;
+  z-index: 44;
+}
+
 .nc-relic-pop-head {
   display: flex;
   align-items: center;
@@ -2257,6 +2279,10 @@
     width: min(312px, calc(100vw - 24px));
     padding: 7px 9px;
     gap: 4px;
+  }
+
+  .nc-hud--relic-open .nc-relic-panel::before {
+    width: max(100%, min(312px, calc(100vw - 24px)));
   }
 
   .nc-skill-popover {
@@ -3959,6 +3985,10 @@
 
 /* 1280x720 desktop density: popover clearance above back-row mini-plate + Codex inspector skills above the fold (all fonts >= 12px) */
 @media (max-height: 780px) {
+  .nc-bottom-region {
+    gap: 12px;
+  }
+
   .nc-skill-popover {
     max-height: 106px;
     padding: 6px 10px;
@@ -3974,8 +4004,12 @@
   }
 
   .nc-relic-popover {
-    max-height: 122px;
+    max-height: 144px;
     overflow-y: auto;
+  }
+
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
+    max-height: 220px;
   }
 
   .nc-relic-pop-row {
@@ -4150,6 +4184,10 @@
 
   .nc-relic-popover {
     width: min(312px, calc(100vw - 24px));
+  }
+
+  .nc-hud--relic-open .nc-relic-panel::before {
+    width: max(100%, min(312px, calc(100vw - 24px)));
   }
 
   .nc-codex-detail-pane {

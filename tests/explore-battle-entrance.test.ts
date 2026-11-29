@@ -229,10 +229,15 @@ describe('ExploreScene BattleEntranceDirector integration', () => {
       normalScene.dispose();
     }
 
-    // 2. Reduced motion mode shrinks to ~0.30s and unlocks cleanly
+    // 2. Explicit reduced motion mode plays ~0.34s transition + ~0.50s banner (0.84s total) and unlocks cleanly
     installWindow(true);
-    const reducedScene = new ExploreScene() as unknown as ExploreSceneEntranceAccess;
+    const reducedScene = new ExploreScene() as unknown as ExploreSceneEntranceAccess & {
+      toggleMotionMode: () => void;
+    };
     try {
+      // OS prefers-reduced-motion alone keeps default full mode until user explicitly toggles 精简
+      expect(reducedScene.reducedMotion).toBe(false);
+      reducedScene.toggleMotionMode();
       expect(reducedScene.reducedMotion).toBe(true);
       reducedScene.runState = preState;
       reducedScene.onKeyDown(makeKey(DIR_TO_KEY[triggerDir]));
@@ -241,7 +246,7 @@ describe('ExploreScene BattleEntranceDirector integration', () => {
       expect(reducedScene.battleEntrance!.getSnapshot().mode).toBe('reduced');
       expect(reducedScene.battleEntrance!.getSnapshot().totalMs).toBe(BATTLE_ENTRANCE_MS.reducedTotal);
 
-      for (let i = 0; i < 20; i += 1) {
+      for (let i = 0; i < 55; i += 1) {
         reducedScene.update(1000 + i * 16.67, 16.67);
       }
       expect(reducedScene.battleEntrance!.isActive()).toBe(false);

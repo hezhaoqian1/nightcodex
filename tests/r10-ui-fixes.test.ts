@@ -530,10 +530,10 @@ describe('R10 UI Fixes — Motion Contract, Copy Hygiene, 720p Layout, Affix A11
     hud.update(snap, { motionMode: 'reduced', osReducedMotion: false });
     expect(triggerLocateAndReadBehavior()).toBe('auto');
 
-    // Case 3: host data-nc-motion unset -> falls back to OS matchMedia
+    // Case 3: host data-nc-motion unset -> default stays 'full' (smooth) even under OS reduce
     delete activeDom.host.dataset.ncMotion;
     activeDom.setOsReducedMotion(true);
-    expect(triggerLocateAndReadBehavior()).toBe('auto');
+    expect(triggerLocateAndReadBehavior()).toBe('smooth');
     activeDom.setOsReducedMotion(false);
     expect(triggerLocateAndReadBehavior()).toBe('smooth');
 
@@ -615,7 +615,7 @@ describe('R10 UI Fixes — Motion Contract, Copy Hygiene, 720p Layout, Affix A11
     expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*max-height:\s*106px/);
     expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*padding:\s*6px\s+10px/);
     expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*overflow:\s*hidden/);
-    expect(block780).toMatch(/\.nc-relic-popover\s*\{[^}]*max-height:\s*122px/);
+    expect(block780).toMatch(/\.nc-relic-popover\s*\{[^}]*max-height:\s*144px/);
     expect(block780).toMatch(/\.nc-relic-popover\s*\{[^}]*overflow-y:\s*auto/);
 
     // 2. Single-row .nc-battle-actions and .nc-binding-bottom + ellipsis on .nc-condition-pill
@@ -965,14 +965,14 @@ describe('R11 UI Fixes — Skill Popover Priority, Battle Action Ellipsis & 640p
     expect(hudRoot.classList.contains('nc-hud--reduced-motion')).toBe(false);
     expect(motionBtn.textContent).toBe('动画：完整');
 
-    // 3. Unset data-nc-motion + OS prefers-reduced-motion=true -> resolves reduced & never stamps 'full'
+    // 3. Unset data-nc-motion + OS prefers-reduced-motion=true -> defaults to 'full' (`动画：完整`) with OS comfort tooltip
     delete activeDom.host.dataset.ncMotion;
     activeDom.setOsReducedMotion(true);
     hud.update(snap);
-    expect(activeDom.host.dataset.ncMotion).not.toBe('full');
-    expect(hudRoot.classList.contains('nc-hud--reduced-motion')).toBe(true);
-    expect(motionBtn.textContent).toBe('动画：精简');
-    expect(motionBtn.title).toContain('跟随系统「减少动画」');
+    expect(activeDom.host.dataset.ncMotion).toBeUndefined();
+    expect(hudRoot.classList.contains('nc-hud--reduced-motion')).toBe(false);
+    expect(motionBtn.textContent).toBe('动画：完整');
+    expect(motionBtn.title).toContain('降低震屏');
 
     // 4. Unset data-nc-motion + OS prefers-reduced-motion=false -> keeps dataset unset so CSS @media fallback works
     delete activeDom.host.dataset.ncMotion;
