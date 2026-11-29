@@ -795,7 +795,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_war_drum',
         squad: ['seal_stele', 'ember_shrine', 'corrode_salt'],
         check: ({ baseDescend, relicDescend }) => {
-          // +16% extra between-floor healing on descend
+          // +17% extra between-floor healing on descend
           expect(relicDescend.party.members[0]!.hp).toBeGreaterThan(baseDescend.party.members[0]!.hp);
         },
       },
@@ -803,10 +803,8 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_bronze_clepsydra',
         squad: ['seal_script', 'seal_jade', 'echo_well'],
         check: ({ baseT1, relicT1 }) => {
-          // +2 extra seal stacks on hit
-          expect(getStacks(relicT1.battle!.enemies[0], 'seal')).toBe(
-            getStacks(baseT1.battle!.enemies[0], 'seal') + 2,
-          );
+          // Lossless v1.3 clanFilter:'seal' +28% damage amplifier lowers enemy HP faster (deduplicated from relic_seal_tablet)
+          expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
       {
@@ -840,7 +838,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_abyss_inkstone',
         squad: ['echo_tide', 'corrode_abyss', 'ember_phosphor'],
         check: ({ baseT1, relicT1 }) => {
-          // Lossless v1.3 elementFilter:'water' +32% burst offense on echo_tide's echo_surge lowers enemy HP faster
+          // Lossless v1.3 elementFilter:'water' +34% burst offense on echo_tide's echo_surge lowers enemy HP faster
           expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
@@ -871,10 +869,10 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         squad: ['corrode_moss', 'corrode_abyss', 'echo_well'],
         skillIndex: 2,
         check: ({ baseT1, relicT1, baseEnter, relicEnter }) => {
-          // Lossless v1.3 triggerStatusId:'weakness': uni_moss_dew applies +1 extra weakness, +16 hostility tradeoff
+          // Lossless v1.3 triggerStatusId:'weakness': uni_moss_dew applies +1 extra weakness, +18 hostility tradeoff
           expect(relicT1.battle!.enemies[0]!.weakness).toBe(baseT1.battle!.enemies[0]!.weakness + 1);
           expect(relicEnter.battle!.enemies[0]!.hostility).toBe(
-            baseEnter.battle!.enemies[0]!.hostility + 16,
+            baseEnter.battle!.enemies[0]!.hostility + 18,
           );
         },
       },

@@ -1586,9 +1586,6 @@ function processEndOfTurnEffects(ctx: BattleContext, unit: CombatUnit): void {
     }
     if (hadShield && unit.shield === 0) {
       unit.shieldBroken = true;
-      if (unit.side === 'enemy' && ctx.relicAgg.weaknessOnBreak > 0) {
-        unit.statuses.weakness += ctx.relicAgg.weaknessOnBreak;
-      }
     }
     unit.hp = Math.max(0, unit.hp - rem);
     unit.statuses.corrode = Math.max(0, unit.statuses.corrode - 1);
@@ -1835,6 +1832,17 @@ function applyMaxHpRelicAdjustment(squad: CombatUnit[], oldMult: number, newMult
   }
 }
 
+export function computeEvadeDecisionThreshold(evadeCostDelta: number): {
+  readonly evadeCostBp: number;
+  readonly hpRatioThreshold: number;
+} {
+  // Pure integer basis points (10000 = 100%) eliminate IEEE-754 cliffs like 0.1 + (-0.06) = 0.04000000000000001 > 0.04.
+  const safeDelta = Number.isFinite(evadeCostDelta) ? evadeCostDelta : 0;
+  const evadeCostBp = Math.max(0, Math.min(2500, 1000 + Math.round(safeDelta * 10000)));
+  const hpRatioThreshold = evadeCostBp <= 400 ? 0.62 : 0.42;
+  return { evadeCostBp, hpRatioThreshold };
+}
+
 export function simulateRun(
   dataset: CodexDataset,
   seed: number,
@@ -1923,8 +1931,10 @@ export function simulateRun(
         livingSquad.length > 0
           ? livingSquad.reduce((acc, u) => acc + u.hp / u.maxHp, 0) / livingSquad.length
           : 0;
-      const evadeCost = clamp(0.1 + relicAgg.evadeCostDelta, 0, 0.25);
-      const evadeThreshold = evadeCost <= 0.04 ? 0.62 : 0.42;
+      const { evadeCostBp, hpRatioThreshold: evadeThreshold } = computeEvadeDecisionThreshold(
+        relicAgg.evadeCostDelta,
+      );
+      const evadeCost = evadeCostBp / 10000;
 
       if (
         enc.kind !== 'boss' &&

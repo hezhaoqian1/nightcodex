@@ -405,14 +405,14 @@ export const SKILLS: readonly SkillDef[] = [
     element: 'earth',
     trigger: 'active',
     target: 'enemy_front',
-    cost: { type: 'hp_pct', value: 0.15 },
+    cost: { type: 'hp_pct', value: 0.11 },
     effects: [
       { kind: 'damage', power: 30, pierceShield: true },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 3, target: 'self' } },
     ],
     tags: ['burst', 'pierce', 'self_damage', 'vulnerable', 'ember', 'earth'],
-    description: '【自损 15% 最大气血·穿盾暴燃】优先轰击敌方前排（前排清空顺延后排）倾泻 30 点无视护盾的土行重击，附 2 层「易伤」（回合末衰减 1 层、次轮仍留 +12% 承伤）并一口气自蓄 3 层「薪火」直通下回合「薪尽爆燃」；当前气血不高于消耗值时无法施放（须留至少 1 点气血）。',
+    description: '【自损 11% 最大气血·穿盾暴燃】优先轰击敌方前排（前排清空顺延后排）倾泻 30 点无视护盾的土行重击，附 2 层「易伤」（回合末衰减 1 层、次轮仍留 +12% 承伤）并一口气自蓄 3 层「薪火」直通下回合「薪尽爆燃」；当前气血不高于消耗值时无法施放（须留至少 1 点气血）。',
   },
   {
     id: 'ember_pyre',
@@ -656,10 +656,10 @@ export const SKILLS: readonly SkillDef[] = [
           bonusEffect: 'weakness',
         },
       },
-      { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 1, target: 'enemy_all' } },
+      { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'enemy_all' } },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'weakness', 'vulnerable', 'bond_setup', 'corrode', 'fire'],
-    description: '耗 2 点充能：点燃敌方全阵（基础 8 点火行伤害），引爆并清空全阵「腐蚀」（每层 8 点威力，并按层数转化等量「虚弱」、至多 3 层）且全体附 1 层「易伤」。',
+    description: '耗 2 点充能：点燃敌方全阵（基础 8 点火行伤害），引爆并清空全阵「腐蚀」（每层 8 点威力，并按层数转化等量「虚弱」、至多 3 层）且全体附 2 层「易伤」（回合末衰减 1 层、次轮仍留 +12% 承伤）。',
   },
 
   // ==================== 刻印族扩充 (seal) — 新增 6 技 ====================
@@ -732,10 +732,10 @@ export const SKILLS: readonly SkillDef[] = [
           bonusEffect: 'weakness',
         },
       },
-      { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 1, target: 'target' } },
+      { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'control', 'charge_lock', 'weakness', 'bond_setup', 'seal', 'wood'],
-    description: '须目标至少有 2 层「印记」：以青玉镇圭击碎其全部「印记」（每层 10 点木行威力，并按层数转化等量「虚弱」、至多 3 层），同时施加 1 层「封能」（仅阻本回合新充能，回合末衰减）。',
+    description: '须目标至少有 2 层「印记」：以青玉镇圭击碎其全部「印记」（每层 10 点木行威力，并按层数转化等量「虚弱」、至多 3 层），同时施加 2 层「封能」（回合末衰减 1 层，即便后手命中亦稳锁敌方下回合充能）。',
   },
   {
     id: 'seal_decree',
