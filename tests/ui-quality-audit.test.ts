@@ -1918,12 +1918,19 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
       relicSlot0.closest = origRelicClosest;
       hud.destroy();
 
-      // M7: Settlement formats fractional +2.1% resonance accurately and refreshes on nextRunBonusLabel change
+      // M7: Settlement formats dynamic fractional resonance accurately and refreshes on nextRunBonusLabel change
       const settle = mountSettlementOverlay(dom.host as unknown as HTMLElement);
       const previewSettleSnap = createPreviewViewModelSource('settlement').getSnapshot();
       settle.update(previewSettleSnap.settlement, previewSettleSnap.codex, true);
       const bonusVal1 = dom.host.findByClass('nc-settlement-metric-val--amber')?.textContent ?? '';
-      expect(bonusVal1).toContain('+2.1%');
+      const expectedPreviewPct = (
+        Math.round(
+          ((previewSettleSnap.codex.boundSpeciesCount * 10) /
+            Math.max(1, CONTENT_PACK.species.length)) *
+            10,
+        ) / 10
+      ).toFixed(1);
+      expect(bonusVal1).toContain(`+${expectedPreviewPct}%`);
       settle.update(
         { ...previewSettleSnap.settlement!, nextRunBonusLabel: '开局气血/攻/防 +3.8%' },
         previewSettleSnap.codex,
