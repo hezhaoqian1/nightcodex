@@ -111,6 +111,7 @@ export function mountSettlementOverlay(
 ): SettlementOverlayController {
   let destroyed = false;
   let openState = false;
+  let lastRenderSignature: string | null = null;
 
   const backdrop = createEl('div', 'nc-settlement-backdrop');
   backdrop.hidden = true;
@@ -165,6 +166,14 @@ export function mountSettlementOverlay(
   metricsRow.appendChild(powerCard);
   card.appendChild(metricsRow);
 
+  // Explicit "What changes next run" permanent growth & carryover box
+  const growthBox = createEl('div', 'nc-settlement-growth-box');
+  const growthTitle = createEl('div', 'nc-settlement-growth-title', '下一局你会强在哪 · 永久继承');
+  const growthList = createEl('ul', 'nc-settlement-growth-list');
+  growthBox.appendChild(growthTitle);
+  growthBox.appendChild(growthList);
+  card.appendChild(growthBox);
+
   // Newly bound showcase
   const boundSection = createEl('div', 'nc-settlement-bound-box');
   const boundHead = createEl('div', 'nc-settlement-bound-title', '本局新入谱之兽（已永久保留）');
@@ -211,6 +220,7 @@ export function mountSettlementOverlay(
     if (settlement === null) {
       openState = false;
       backdrop.hidden = true;
+      lastRenderSignature = null;
       return;
     }
 
@@ -231,6 +241,44 @@ export function mountSettlementOverlay(
     const missingCount = Math.max(0, totalSpecies - boundCount);
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
     const nextBonusPct = safeInt(settlement.nextRunBonusPct ?? codex.globalBonusPct ?? 0, 0);
+    const deathCause = settlement.deathCauseName?.trim() ?? '';
+    const richBeasts = (settlement.newlyBoundBeasts ?? []).filter(
+      (beast) => beast.name.trim().length > 0,
+    );
+    const fallbackNames = settlement.newlyBoundSpecies
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0);
+    const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';
+    const restartDisabled = isPreview || handlers?.onRestartRun === undefined;
+    const codexHidden = handlers?.onOpenCodex === undefined;
+
+    const signature = JSON.stringify([
+      isVictory ? 'V' : 'D',
+      floorReached,
+      maxFloor,
+      turns,
+      battlesWon,
+      pactsSucc,
+      pactsAtt,
+      relics,
+      boundCount,
+      totalSpecies,
+      nextBonusPct,
+      deathCause,
+      hintText,
+      restartDisabled,
+      codexHidden,
+      isPreview,
+      richBeasts.length,
+      richBeasts.slice(0, 6).map((b) => [b.speciesId, b.name, b.clan, b.element]),
+      fallbackNames.length,
+      fallbackNames.slice(0, 6),
+    ]);
+
+    if (signature === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = signature;
 
     card.className = isVictory
       ? 'nc-settlement-card nc-settlement-card--victory nc-panel-frame'
@@ -241,7 +289,6 @@ export function mountSettlementOverlay(
       : 'nc-settlement-badge nc-settlement-badge--defeat';
     badge.textContent = isVictory ? '★ 凯旋归夜' : '夜行止步';
 
-    const deathCause = settlement.deathCauseName?.trim() ?? '';
     titleEl.textContent = isVictory
       ? `夜墟深坛已净 · 踏破第 ${floorReached} 层`
       : `止步第 ${floorReached}/${maxFloor} 层${deathCause.length > 0 ? ` · 败于「${deathCause}」` : ''}`;
@@ -250,12 +297,6 @@ export function mountSettlementOverlay(
       ? '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
       : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
 
-    const richBeasts = (settlement.newlyBoundBeasts ?? []).filter(
-      (beast) => beast.name.trim().length > 0,
-    );
-    const fallbackNames = settlement.newlyBoundSpecies
-      .map((name) => name.trim())
-      .filter((name) => name.length > 0);
     const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
 
     floorVal.textContent = `第 ${floorReached}/${maxFloor} 层`;
@@ -264,13 +305,45 @@ export function mountSettlementOverlay(
     pactVal.textContent = `结契 ${pactsSucc}/${pactsAtt}`;
     pactSub.textContent = `新入谱 ${newlyBoundCount} 种 · 遗物 ${relics} 件`;
 
+    const prevBoundCount = safeInt(
+      settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
+      0,
+    );
+    const bonusLabel =
+      settlement.nextRunBonusLabel?.trim() ||
+      (nextBonusPct > 0 ? `+${nextBonusPct}%` : '+0%');
+    const deltaLabel = settlement.runBonusDeltaLabel?.trim() || '';
+
     powerVal.textContent =
-      nextBonusPct > 0 ? `下局共鸣 +${nextBonusPct}%` : `兽谱 ${boundCount}/${totalSpecies}`;
+      deltaLabel.length > 0
+        ? `共鸣 ${bonusLabel} (${deltaLabel})`
+        : `共鸣 ${bonusLabel}`;
     powerBarFill.style.width = `${completionPct}%`;
     powerSub.textContent =
-      missingCount > 0
-        ? `已录 ${boundCount}/${totalSpecies}（${completionPct}%）· 尚缺 ${missingCount} 种`
-        : `全谱 ${boundCount}/${totalSpecies} 已圆满收录！`;
+      newlyBoundCount > 0
+        ? `兽谱 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${newlyBoundCount}）`
+        : missingCount > 0
+          ? `兽谱 ${boundCount}/${totalSpecies}（${completionPct}%）· 尚缺 ${missingCount} 种`
+          : `全谱 ${boundCount}/${totalSpecies} 已圆满收录！`;
+
+    // Render explicit "What changes next run" bullets
+    const bullets =
+      settlement.carryoverBullets && settlement.carryoverBullets.length > 0
+        ? settlement.carryoverBullets
+        : [
+            newlyBoundCount > 0
+              ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${newlyBoundCount} 种）`
+              : `兽谱进度永久保留：${boundCount}/${totalSpecies} 种，重开直接继承`,
+            `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}）` : ''}${settlement.nextMilestoneLabel ? ` · ${settlement.nextMilestoneLabel}` : ''}`,
+          ];
+    growthList.replaceChildren();
+    for (const line of bullets.slice(0, 3)) {
+      const trimmed = line.trim();
+      if (trimmed.length > 0) {
+        growthList.appendChild(createEl('li', 'nc-settlement-growth-item', trimmed));
+      }
+    }
+    growthBox.hidden = growthList.children.length === 0;
 
     // Newly bound beasts list
     boundList.replaceChildren();
@@ -299,27 +372,26 @@ export function mountSettlementOverlay(
         boundList.appendChild(createEl('span', 'nc-settlement-beast-pill', name));
       }
     } else {
-      boundHead.textContent = '本局尚未新收异兽';
+      boundHead.textContent = '本局尚未新契夜兽';
       boundList.appendChild(
         createEl(
           'p',
           'nc-settlement-bound-empty',
-          '战斗中压低敌兽血量或用克制/破盾叠出虚弱后，按 [P] 结契即可永久收入兽谱并提升后续每局全局共鸣。',
+          '战斗中压低敌兽血量或用克制/破盾叠出虚弱后，按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
         ),
       );
     }
 
-    const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? null;
-    if (hintText && hintText.trim().length > 0) {
+    if (hintText.trim().length > 0) {
       nextHook.hidden = false;
       nextHook.textContent = `◎ 下一夜追寻建议：${hintText}`;
     } else {
       nextHook.hidden = true;
     }
 
-    restartBtn.disabled = isPreview || handlers?.onRestartRun === undefined;
+    restartBtn.disabled = restartDisabled;
     restartBtn.textContent = isPreview ? '预览模式结算展示' : '[R] 携兽谱再潜一夜';
-    codexBtn.hidden = handlers?.onOpenCodex === undefined;
+    codexBtn.hidden = codexHidden;
   }
 
   function isOpen(): boolean {

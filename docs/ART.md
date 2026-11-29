@@ -1,6 +1,6 @@
 # 夜谱（Nightcodex）—— 美术指导与视听表现规范 (`docs/ART.md`)
 
-> **文档归属**：【夜谱 · 界面组】 (`mon-ui`, 分支 `dev-ui`)  
+> **文档归属**：【夜谱 · 界面组】 (`dev-ui`)  
 > **单一真值同步**：严格对齐 [DESIGN.md](../DESIGN.md)、[TEAM.md](../TEAM.md)、[API.md](./API.md)、[`src/sim/index.ts`](../src/sim/index.ts)、[`src/render/palette.ts`](../src/render/palette.ts)、[`src/render/coords.ts`](../src/render/coords.ts)、[`src/render/emblems.ts`](../src/render/emblems.ts)、[`src/render/creatures.ts`](../src/render/creatures.ts)、[`src/render/tiles.ts`](../src/render/tiles.ts)、[`src/ui/viewModel.ts`](../src/ui/viewModel.ts)、[`src/ui/previewAdapter.ts`](../src/ui/previewAdapter.ts)、[`src/ui/hud.ts`](../src/ui/hud.ts)、[`src/ui/codexModal.ts`](../src/ui/codexModal.ts) 与 [`src/ui/styles.css`](../src/ui/styles.css)  
 > **纪律要求**：所有配色、对比度、字号或坐标规范改动**必须**同步更新本文档并记录理由；所有色板、CSS 变量与尺寸约束均纳入自动化单测守卫。
 
@@ -442,7 +442,7 @@
 | 规范章节 | 对应代码文件（`dev-ui` 辖区） | 状态与核心职责 |
 |---|---|---|
 | §2 色板与对比度 | [`src/render/palette.ts`](../src/render/palette.ts) | **已落盘**：32 色锁死常量、五行/族系映射与 WCAG 对比度函数 |
-| §4 坐标与尺度 | [`src/render/coords.ts`](../src/render/coords.ts) | **已落盘**：视口、常驻 HUD 区划、48px 瓦片、32/64/128 精灵坐标与确定性视觉哈希 |
+| §4 坐标与尺度 | [`src/render/coords.ts`](../src/render/coords.ts) | **已落盘**：视口、常驻 HUD 区划、48px 瓦片、32/64/128 兽影坐标与确定性视觉哈希 |
 | §6.1 只读视图契约 | [`src/ui/viewModel.ts`](../src/ui/viewModel.ts) | **已落盘**：`UiViewModel`、`UiViewModelSource ('live' \| 'preview')` 与交互回调协议 |
 | §6.1 隔离预览适配器 | [`src/ui/previewAdapter.ts`](../src/ui/previewAdapter.ts) | **已落盘**：`deepFreeze` 静态快照与 `?preview=ui\|dungeon\|battle\|settlement` 只读隔离开关 |
 | §2 / §4 / §6 样式表 | [`src/ui/styles.css`](../src/ui/styles.css) | **已落盘**：32 个 `--nc-*` 色板变量、系统字体栈、常驻紧凑 HUD 与兽谱弹层双视口响应式样式 |

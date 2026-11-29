@@ -79,7 +79,14 @@ function toStyleIndex3(val: number): StyleIndex3 {
   return 0;
 }
 
+const SPECIES_GENOME_CACHE = new Map<string, SpeciesVisualGenome>();
+const MAX_SPECIES_GENOME_CACHE = 512;
+
 function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
+  const cached = SPECIES_GENOME_CACHE.get(speciesId);
+  if (cached !== undefined) {
+    return cached;
+  }
   const seed = hashVisualSeed(speciesId);
   const rng = createVisualRng(seed);
   const phase = rng() * Math.PI * 2;
@@ -92,7 +99,7 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
   const flankVariant = toStyleIndex3(rng());
   const poiseTilt = (rng() - 0.5) * 0.08;
 
-  return {
+  const genome: SpeciesVisualGenome = {
     phase,
     aspectX,
     aspectY,
@@ -102,6 +109,11 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
     flankVariant,
     poiseTilt,
   };
+  if (SPECIES_GENOME_CACHE.size >= MAX_SPECIES_GENOME_CACHE) {
+    SPECIES_GENOME_CACHE.clear();
+  }
+  SPECIES_GENOME_CACHE.set(speciesId, genome);
+  return genome;
 }
 
 function createMetrics(
@@ -243,7 +255,7 @@ function strokeUndiscoveredHull(ctx: CanvasRenderingContext2D, m: RenderMetrics)
   ctx.fill();
   ctx.save();
   ctx.setLineDash([]);
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.88 : 0.82);
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.96 : 0.94);
   ctx.lineWidth = m.isTiny ? Math.max(1.5, m.rimWidth * 0.92) : Math.max(1.4, m.rimWidth * 0.92);
   ctx.lineJoin = 'round';
   ctx.stroke();
@@ -1294,7 +1306,7 @@ function drawEchoClan(
   } else if (pass === 'undiscovered') {
     // Wrapped rounded outer contour matching full silhouette thickness cleanly
     traceOuterRingArc();
-    ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.88 : 0.82);
+    ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.96 : 0.94);
     ctx.lineWidth = outerBand + (m.isTiny ? Math.max(1.4, m.rimWidth * 0.88) : Math.max(1.4, m.rimWidth * 1.1));
     ctx.lineCap = 'round';
     ctx.stroke();
@@ -1764,9 +1776,10 @@ function tryDrawWithSourceAtopFlash(
     sharedFlashScratch = document.createElement('canvas');
   }
   const scratch = sharedFlashScratch;
-  if (scratch.width !== pixelDim || scratch.height !== pixelDim) {
-    scratch.width = pixelDim;
-    scratch.height = pixelDim;
+  // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
+  if (scratch.width < pixelDim || scratch.height < pixelDim) {
+    scratch.width = Math.max(scratch.width, pixelDim);
+    scratch.height = Math.max(scratch.height, pixelDim);
   }
 
   const sCtx = scratch.getContext('2d');
@@ -1777,7 +1790,7 @@ function tryDrawWithSourceAtopFlash(
   sCtx.save();
   try {
     sCtx.setTransform(1, 0, 0, 1, 0, 0);
-    sCtx.clearRect(0, 0, pixelDim, pixelDim);
+    sCtx.clearRect(0, 0, scratch.width, scratch.height);
     sCtx.setTransform(scaleFactor, 0, 0, scaleFactor, 0, 0);
     sCtx.translate(logicalDim / 2, logicalDim / 2);
 

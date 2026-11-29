@@ -705,6 +705,10 @@ export function generateDungeonFloor(
     config?.speciesPool !== undefined && config.speciesPool.length > 0
       ? config.speciesPool
       : DEFAULT_SPECIES_POOL;
+  const eliteSpeciesPool: readonly string[] =
+    config?.eliteSpeciesPool !== undefined && config.eliteSpeciesPool.length > 0
+      ? config.eliteSpeciesPool
+      : speciesPool;
   const bossSpeciesId =
     config?.bossSpeciesId !== undefined && config.bossSpeciesId.length > 0
       ? config.bossSpeciesId
@@ -853,8 +857,9 @@ export function generateDungeonFloor(
     if (tier === 'boss') {
       return bossSpeciesId;
     }
-    const idx = randInt(rng, 0, speciesPool.length - 1);
-    return speciesPool[idx] ?? DEFAULT_SPECIES_POOL[0];
+    const pool = tier === 'elite' ? eliteSpeciesPool : speciesPool;
+    const idx = randInt(rng, 0, pool.length - 1);
+    return pool[idx] ?? DEFAULT_SPECIES_POOL[0];
   };
 
   const aggroRadiusForTier = (tier: EncounterTier): number =>

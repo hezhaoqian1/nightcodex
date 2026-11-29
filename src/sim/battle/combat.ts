@@ -1644,30 +1644,33 @@ function resolveSpeedOrderedBattleTurn(
     };
   };
 
-  const promoteReplacementOrGameover = (deathCause: string): RunState | null => {
-    const nextAliveIdx = partyMembers.findIndex((member) => member.hp > 0);
-    if (nextAliveIdx === -1) {
-      return makeGameoverState(deathCause);
-    }
-    const fromIndex = activeIndex;
-    activeIndex = nextAliveIdx;
-    partyMembers = syncPartyRows(partyMembers, activeIndex);
-    events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
-    if (enemies.some((enemy) => enemy.hp > 0)) {
-      const enterState = triggerUnitPassives({
-        state: buildPassiveState(),
-        ownerSide: 'player',
-        ownerIndex: activeIndex,
-        trigger: 'on_enter',
-        depth: 0,
-        content,
-      });
-      const repFainted = applyPassiveState(enterState);
-      if (repFainted) {
-        return promoteReplacementOrGameover(deathCause);
+  const promoteReplacementIfNeeded = (): boolean => {
+    while ((partyMembers[activeIndex]?.hp ?? 0) <= 0) {
+      const nextAliveIdx = partyMembers.findIndex((member) => member.hp > 0);
+      if (nextAliveIdx === -1) {
+        return false;
+      }
+      const fromIndex = activeIndex;
+      activeIndex = nextAliveIdx;
+      partyMembers = syncPartyRows(partyMembers, activeIndex);
+      events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
+      if (enemies.some((enemy) => enemy.hp > 0)) {
+        const enterState = triggerUnitPassives({
+          state: buildPassiveState(),
+          ownerSide: 'player',
+          ownerIndex: activeIndex,
+          trigger: 'on_enter',
+          depth: 0,
+          content,
+        });
+        applyPassiveState(enterState);
       }
     }
-    return null;
+    return true;
+  };
+
+  const promoteReplacementOrGameover = (deathCause: string): RunState | null => {
+    return promoteReplacementIfNeeded() ? null : makeGameoverState(deathCause);
   };
 
   for (const queueActor of turnQueue) {
@@ -2369,28 +2372,77 @@ function resolveSpeedOrderedBattleTurn(
         events,
         ...(content !== undefined
           ? {
-              onImmediateBreakOrHit: (snap) =>
-                triggerHitAndBreakPassives({
-                  state: {
-                    partyMembers: snap.partyMembers,
+              onImmediateBreakOrHit: (snap) => {
+                partyMembers = snap.partyMembers;
+                enemies = syncEnemyRows(snap.enemies);
+                enemyShieldBroken = snap.enemyShieldBroken;
+                enemyAdvantageHits = snap.enemyAdvantageHits;
+                damageDealt = snap.damageDealt;
+                damageTaken = snap.damageTaken;
+                creaturesLost = snap.creaturesLost;
+
+                let effectiveBroken = snap.brokenTargetIndices;
+                const prevActiveIndex = activeIndex;
+                if (snap.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
+                  if (!promoteReplacementIfNeeded()) {
+                    return {
+                      partyMembers,
+                      activeIndex,
+                      enemies,
+                      enemyShieldBroken,
+                      enemyAdvantageHits,
+                      damageDealt,
+                      damageTaken,
+                      creaturesLost,
+                      activeFainted: true,
+                    };
+                  }
+                  effectiveBroken = snap.brokenTargetIndices.map((idx) =>
+                    idx === prevActiveIndex ? activeIndex : idx,
+                  );
+                }
+
+                const attackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0;
+                const brokenForCascade = attackerAlive ? effectiveBroken : [];
+                if (brokenForCascade.length === 0 && snap.damagedTargetIndices.length === 0) {
+                  return {
+                    partyMembers,
                     activeIndex,
-                    enemies: snap.enemies,
-                    enemyShieldBroken: snap.enemyShieldBroken,
-                    enemyAdvantageHits: snap.enemyAdvantageHits,
-                    damageDealt: snap.damageDealt,
-                    damageTaken: snap.damageTaken,
-                    creaturesLost: snap.creaturesLost,
-                    activeFainted: snap.activeFainted,
-                    events,
-                    onHitTriggeredUids,
-                  },
+                    enemies,
+                    enemyShieldBroken,
+                    enemyAdvantageHits,
+                    damageDealt,
+                    damageTaken,
+                    creaturesLost,
+                    activeFainted: (partyMembers[activeIndex]?.hp ?? 0) <= 0,
+                  };
+                }
+
+                const cascade = triggerHitAndBreakPassives({
+                  state: buildPassiveState(),
                   attackerSide: 'enemy',
                   attackerIndex: queueActor.slotIndex,
-                  brokenTargetIndices: snap.brokenTargetIndices,
+                  brokenTargetIndices: brokenForCascade,
                   damagedTargetIndices: snap.damagedTargetIndices,
                   depth: 1,
                   content,
-                }),
+                });
+                const cascadeFainted = applyPassiveState(cascade);
+                if (cascadeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
+                  promoteReplacementIfNeeded();
+                }
+                return {
+                  partyMembers,
+                  activeIndex,
+                  enemies,
+                  enemyShieldBroken,
+                  enemyAdvantageHits,
+                  damageDealt,
+                  damageTaken,
+                  creaturesLost,
+                  activeFainted: (partyMembers[activeIndex]?.hp ?? 0) <= 0,
+                };
+              },
             }
           : {}),
       });
@@ -2640,17 +2692,35 @@ function resolveSpeedOrderedBattleTurn(
       }
     }
 
-    if (content !== undefined && (legacyEnemyBroken.length > 0 || legacyEnemyDamaged.length > 0)) {
+    let effectiveLegacyBroken = legacyEnemyBroken;
+    const prevActiveIdxLegacy = activeIndex;
+    if (activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
+      const over = promoteReplacementOrGameover(spentEnemy.speciesId);
+      if (over !== null) {
+        return over;
+      }
+      activeFainted = false;
+      effectiveLegacyBroken = legacyEnemyBroken.map((idx) =>
+        idx === prevActiveIdxLegacy ? activeIndex : idx,
+      );
+    }
+
+    const legacyAttackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0;
+    const legacyBrokenForCascade = legacyAttackerAlive ? effectiveLegacyBroken : [];
+    if (
+      content !== undefined &&
+      (legacyBrokenForCascade.length > 0 || legacyEnemyDamaged.length > 0)
+    ) {
       const cascade = triggerHitAndBreakPassives({
         state: buildPassiveState(),
         attackerSide: 'enemy',
         attackerIndex: queueActor.slotIndex,
-        brokenTargetIndices: legacyEnemyBroken,
+        brokenTargetIndices: legacyBrokenForCascade,
         damagedTargetIndices: legacyEnemyDamaged,
         depth: 1,
         content,
       });
-      activeFainted = applyPassiveState(cascade) || activeFainted;
+      activeFainted = applyPassiveState(cascade) || (partyMembers[activeIndex]?.hp ?? 0) <= 0;
     }
 
     if (activeFainted) {
@@ -2821,24 +2891,33 @@ function resolveSpeedOrderedBattleTurn(
           damageTaken = echoRes.damageTaken;
           creaturesLost = echoRes.creaturesLost;
 
-          let activeFaintedEot = echoRes.activeFainted;
-          if (echoRes.brokenTargetIndices.length > 0) {
+          let effectiveEchoBroken = echoRes.brokenTargetIndices;
+          const prevActiveIdxEot = activeIndex;
+          if (echoRes.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
+            const over = promoteReplacementOrGameover(endEnemy.speciesId);
+            if (over !== null) {
+              return over;
+            }
+            effectiveEchoBroken = echoRes.brokenTargetIndices.map((idx) =>
+              idx === prevActiveIdxEot ? activeIndex : idx,
+            );
+          }
+
+          if (effectiveEchoBroken.length > 0 && (enemies[i]?.hp ?? 0) > 0) {
             const echoBreak = triggerHitAndBreakPassives({
               state: buildPassiveState(),
               attackerSide: 'enemy',
               attackerIndex: i,
-              brokenTargetIndices: echoRes.brokenTargetIndices,
+              brokenTargetIndices: effectiveEchoBroken,
               damagedTargetIndices: [],
               depth: 1,
               content,
             });
-            activeFaintedEot = applyPassiveState(echoBreak) || activeFaintedEot;
-          }
-
-          if (activeFaintedEot) {
-            const over = promoteReplacementOrGameover(endEnemy.speciesId);
-            if (over !== null) {
-              return over;
+            if (applyPassiveState(echoBreak) || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
+              const over = promoteReplacementOrGameover(endEnemy.speciesId);
+              if (over !== null) {
+                return over;
+              }
             }
           }
         }

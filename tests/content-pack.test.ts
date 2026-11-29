@@ -1209,6 +1209,49 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           }
         }
 
+        // Ensure charge-costed detonate_status skills (e.g. echo_shatter) have >=1 detonatable stack on the live target/self
+        const detEff = skillDef.effects?.find(
+          (eff): eff is Extract<NonNullable<typeof skillDef.effects>[number], { readonly kind: 'detonate_status' }> =>
+            eff.kind === 'detonate_status',
+        );
+        if (detEff !== undefined && preCastState.battle !== null) {
+          if (detEff.from === 'self') {
+            const cur = preCastState.party.members[0];
+            if (cur !== undefined && !cur.statuses.some((st) => st.id === detEff.statusId && st.stacks > 0)) {
+              preCastState = {
+                ...preCastState,
+                party: {
+                  ...preCastState.party,
+                  members: preCastState.party.members.map((m, idx) =>
+                    idx === 0
+                      ? { ...m, statuses: [...m.statuses, { id: detEff.statusId, stacks: 1, duration: 2 }] }
+                      : m,
+                  ),
+                },
+              };
+            }
+          } else {
+            const firstLiveIdx = preCastState.battle.enemies.findIndex((e) => e.hp > 0);
+            const liveEnemy = firstLiveIdx >= 0 ? preCastState.battle.enemies[firstLiveIdx] : undefined;
+            if (
+              liveEnemy !== undefined &&
+              !liveEnemy.statuses.some((st) => st.id === detEff.statusId && st.stacks > 0)
+            ) {
+              preCastState = {
+                ...preCastState,
+                battle: {
+                  ...preCastState.battle,
+                  enemies: preCastState.battle.enemies.map((e, idx) =>
+                    idx === firstLiveIdx
+                      ? { ...e, statuses: [...e.statuses, { id: detEff.statusId, stacks: 1, duration: 2 }] }
+                      : e,
+                  ),
+                },
+              };
+            }
+          }
+        }
+
         // For heal skills, ensure actor is wounded before casting so heal_resolved is verified live
         if (skillDef.effect === 'heal') {
           preCastState = {

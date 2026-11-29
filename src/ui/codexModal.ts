@@ -184,6 +184,7 @@ export function mountCodexModal(
   let destroyed = false;
   let openState = false;
   let currentCodex: CodexView | null = null;
+  let lastCodexSignature = '';
   let clanFilter: ClanFilter = 'all';
   let elementFilter: ElementFilter = 'all';
   let statusFilter: StatusFilter = 'all';
@@ -212,7 +213,7 @@ export function mountCodexModal(
   titleEl.id = titleId;
 
   const countsWrap = createEl('div', 'nc-codex-counts nc-num');
-  const boundCountSpan = createEl('span', undefined, '已收服 ');
+  const boundCountSpan = createEl('span', undefined, '已结契 ');
   const boundCountStrong = createEl('strong', undefined, '0/0');
   boundCountSpan.appendChild(boundCountStrong);
 
@@ -447,7 +448,7 @@ export function mountCodexModal(
     const boundPill = createEl(
       'span',
       boundCount > 0 ? 'nc-detail-pill nc-detail-pill--bound nc-num' : 'nc-detail-pill nc-num',
-      boundCount > 0 ? `✓ 已收服 ×${boundCount}` : entry.discovered ? '曾遇 · 未收服' : '尚未遭遇',
+      boundCount > 0 ? `✓ 已结契 ×${boundCount}` : entry.discovered ? '曾遇 · 未结契' : '尚未遭遇',
     );
 
     badges.appendChild(clanPill);
@@ -478,7 +479,7 @@ export function mountCodexModal(
       createEl(
         'h4',
         'nc-detail-section-title',
-        boundCount > 0 ? '收录状态 · 已入谱' : '获取指引 · 去哪收服',
+        boundCount > 0 ? '收录状态 · 已入谱' : '结契指引 · 如何入谱',
       ),
     );
     const acqText =
@@ -596,18 +597,19 @@ export function mountCodexModal(
     progressTrack.setAttribute('aria-valuenow', String(pct));
     progressFill.style.width = `${pct}%`;
     bonusEl.textContent = currentCodex.globalBonusSummary;
+    bonusEl.title = currentCodex.globalBonusSummary;
 
     // Guide bar: next unbound target & floor
     const nextTarget = currentCodex.nextTarget ?? null;
     if (nextTarget !== null) {
-      guideText.textContent = `◎ 下一只可收：${nextTarget.summary}`;
+      guideText.textContent = `◎ 下一只待契：${nextTarget.summary}`;
       guideLocateBtn.hidden = false;
       guideLocateBtn.textContent = `定位（${nextTarget.floorLabel}）→`;
     } else if (missingCount === 0 && totalSpecies > 0) {
       guideText.textContent = `✓ 全谱 ${boundSpeciesCount}/${totalSpecies} 已圆满收录，全局共鸣已达满阶！`;
       guideLocateBtn.hidden = true;
     } else {
-      guideText.textContent = `已收服 ${boundSpeciesCount} 种，尚缺 ${missingCount} 种待探索。`;
+      guideText.textContent = `已结契 ${boundSpeciesCount} 种，尚缺 ${missingCount} 种待探索。`;
       guideLocateBtn.hidden = true;
     }
 
@@ -668,7 +670,7 @@ export function mountCodexModal(
         CLAN_LABELS[entry.clan].name,
         `${ELEMENT_LABELS[entry.element]}行`,
         entry.habitatLabel?.trim() ?? '',
-        boundCount > 0 ? `已收服 ${boundCount} 次` : entry.discovered ? '曾遭遇未收服' : '尚未遭遇',
+        boundCount > 0 ? `已结契 ${boundCount} 次` : entry.discovered ? '曾遭遇未结契' : '尚未遭遇',
       ].filter((part) => part.length > 0);
       card.setAttribute('aria-label', ariaParts.join('，'));
 
@@ -684,7 +686,7 @@ export function mountCodexModal(
         );
       }
 
-      // Clear status badge: ✓ 已收 / 曾遇 / 未遇
+      // Clear status badge: ✓ 已契 / 曾遇 / 未遇
       const boundPill = createEl(
         'span',
         boundCount > 0
@@ -692,7 +694,7 @@ export function mountCodexModal(
           : entry.discovered
             ? 'nc-codex-card-bound nc-codex-card-bound--seen nc-num'
             : 'nc-codex-card-bound nc-codex-card-bound--none nc-num',
-        boundCount > 0 ? '✓ 已收' : entry.discovered ? '曾遇' : '未遇',
+        boundCount > 0 ? '✓ 已契' : entry.discovered ? '曾遇' : '未遇',
       );
       card.appendChild(boundPill);
 
@@ -910,12 +912,22 @@ export function mountCodexModal(
   // =========================================================================
   // Controller API
   // =========================================================================
+  function computeCodexSignature(codex: CodexView): string {
+    let sig = `${codex.boundSpeciesCount}/${codex.totalSpecies}:${codex.discoveredCount}:${codex.completionPct}:${codex.globalBonusSummary}:${codex.nextTarget?.speciesId ?? ''}:${codex.nextTarget?.floorLabel ?? ''}:${codex.nextTarget?.summary ?? ''}`;
+    for (const e of codex.entries) {
+      const affixIds = e.signatureAffixes.map((a) => a.id).join(',');
+      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${affixIds}`;
+    }
+    return sig;
+  }
+
   function open(codex: CodexView): void {
     if (destroyed) {
       return;
     }
     const wasClosed = !openState;
-    const codexChanged = codex !== currentCodex;
+    const nextSig = computeCodexSignature(codex);
+    const codexChanged = nextSig !== lastCodexSignature;
     currentCodex = codex;
     if (wasClosed) {
       previouslyFocused =
@@ -924,6 +936,7 @@ export function mountCodexModal(
       backdrop.hidden = false;
     }
     if (wasClosed || codexChanged) {
+      lastCodexSignature = nextSig;
       renderCodexView();
     }
     const focusInsideModal =
@@ -937,8 +950,10 @@ export function mountCodexModal(
     if (destroyed) {
       return;
     }
+    const nextSig = computeCodexSignature(codex);
     currentCodex = codex;
-    if (openState) {
+    if (openState && nextSig !== lastCodexSignature) {
+      lastCodexSignature = nextSig;
       renderCodexView();
     }
   }

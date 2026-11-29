@@ -548,5 +548,53 @@ describe('M0-D dual-slot local save (nightcodex.meta.v1 + nightcodex.run.v1)', (
     const sanitizedMeta = mergeMetaFromRun(null, spoofedRun);
     expect(sanitizedMeta.codex.pactedSpeciesCount).toBe(3);
     expect(sanitizedMeta.codex.globalBonusBp).toBeLessThanOrEqual(1000);
+
+    // 6. Corrupted lastEvents entries (null, moved with to:null, shrine_claimed with pos:null, unknown type) rejected cleanly
+    expectCorrupted({ ...baseBattle, lastEvents: [null] }, 'null lastEvents item');
+    expectCorrupted(
+      {
+        ...baseBattle,
+        lastEvents: [{ type: 'moved', dir: 'up', from: { x: 1, y: 1 }, to: null, floor: 1 }],
+      },
+      'moved event with null to',
+    );
+    expectCorrupted(
+      {
+        ...baseBattle,
+        lastEvents: [{ type: 'shrine_claimed', shrineId: 's1', pos: null }],
+      },
+      'shrine_claimed event with null pos',
+    );
+    expectCorrupted(
+      {
+        ...baseBattle,
+        lastEvents: [{ type: 'encounter_moved', encounterId: 'e1', from: { x: 1, y: 1 }, to: null, aiState: 'chasing' }],
+      },
+      'encounter_moved event with null to',
+    );
+    expectCorrupted(
+      { ...baseBattle, lastEvents: [{ type: 'unknown_event_kind' }] },
+      'unknown event type',
+    );
+
+    // 7. saveMetaProgress sanitizes NaN / Infinity / negative counters instead of serializing null
+    const writeRes = saveMetaProgress(
+      {
+        ...sanitizedMeta,
+        bestFloor: Number.NaN,
+        runsCompleted: Number.POSITIVE_INFINITY,
+        runsAttempted: -3,
+      },
+      storage,
+      () => 2000,
+    );
+    expect(writeRes.ok).toBe(true);
+    const reloadedMeta = loadMetaSave(storage);
+    expect(reloadedMeta.status).toBe('ok');
+    if (reloadedMeta.status === 'ok') {
+      expect(reloadedMeta.data.bestFloor).toBe(0);
+      expect(reloadedMeta.data.runsCompleted).toBe(0);
+      expect(reloadedMeta.data.runsAttempted).toBe(0);
+    }
   });
 });

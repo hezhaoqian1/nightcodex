@@ -126,8 +126,76 @@ export type {
   WuXingRelation,
 } from './types';
 
-function applyBp(base: number, bp: number): number {
-  return Math.max(1, Math.floor((base * (10000 + bp)) / 10000));
+const MAX_SAFE_STAT = 1000000;
+const MIN_STAT_BP = -9999;
+const MAX_STAT_BP = 100000;
+
+function safeFiniteInt(
+  value: number | undefined,
+  min = -MAX_SAFE_STAT,
+  max = MAX_SAFE_STAT,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 0;
+  }
+  const floored = Math.floor(value);
+  const clamped = floored < min ? min : floored > max ? max : floored;
+  return clamped === 0 ? 0 : clamped;
+}
+
+function applyBp(base: number, bp: number, minValue = 1): number {
+  const safeBase =
+    typeof base === 'number' && Number.isFinite(base)
+      ? Math.max(minValue, Math.min(MAX_SAFE_STAT, Math.floor(base)))
+      : minValue;
+  const safeBp = safeFiniteInt(bp, MIN_STAT_BP, MAX_STAT_BP);
+  if (safeBp === 0) {
+    return safeBase === 0 ? 0 : safeBase;
+  }
+  const scaled = Math.floor((safeBase * (10000 + safeBp) + 5000) / 10000);
+  if (!Number.isFinite(scaled)) {
+    return MAX_SAFE_STAT;
+  }
+  const clamped = Math.max(minValue, Math.min(MAX_SAFE_STAT, scaled));
+  return clamped === 0 ? 0 : clamped;
+}
+
+function resolveCarriedCodexBonusBp(codex: CodexSnapshot | undefined): number {
+  if (codex === undefined || codex === null || typeof codex !== 'object') {
+    return 0;
+  }
+  const rawEntries: unknown = codex.entries;
+  if (rawEntries === null || typeof rawEntries !== 'object' || Array.isArray(rawEntries)) {
+    return 0;
+  }
+  const rawTotal = codex.totalSpeciesCount;
+  const totalSpeciesCount =
+    typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
+      ? Math.min(MAX_SAFE_STAT, Math.floor(rawTotal))
+      : 0;
+  if (totalSpeciesCount <= 0) {
+    return 0;
+  }
+  const entriesObj = rawEntries as Record<string, unknown>;
+  let pactedSpeciesCount = 0;
+  for (const key of Object.keys(entriesObj)) {
+    if (key.length === 0 || isUnsafeCodexKey(key)) {
+      continue;
+    }
+    const entry = Object.prototype.hasOwnProperty.call(entriesObj, key)
+      ? entriesObj[key]
+      : undefined;
+    if (
+      entry !== undefined &&
+      entry !== null &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      safeNonNegCodexInt((entry as CodexEntry).pactedCount) > 0
+    ) {
+      pactedSpeciesCount += 1;
+    }
+  }
+  return Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount));
 }
 
 function createInitialStats(): RunStats {
@@ -173,6 +241,7 @@ function createStarterCreature(
   uidSeed: number,
   partyIndex: number,
   content?: ContentPack,
+  codexBonusBp = 0,
 ): CreatureInstance {
   const speciesId = spec.speciesId.trim();
   const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
@@ -182,6 +251,9 @@ function createStarterCreature(
   let maxHpBp = 0;
   let atkBp = 0;
   let defBp = 0;
+  let hpFlat = 0;
+  let atkFlat = 0;
+  let defFlat = 0;
   let spdFlat = 0;
 
   if (content !== undefined && affixes.length > 0) {
@@ -189,23 +261,47 @@ function createStarterCreature(
       const affixDef: AffixDef | undefined = content.affixes.find((a) => a.id === affixId);
       const statMod = affixDef?.statMod;
       if (statMod !== undefined) {
-        maxHpBp += statMod.maxHpBp ?? 0;
-        atkBp += statMod.atkBp ?? 0;
-        defBp += statMod.defBp ?? 0;
-        spdFlat += statMod.spdFlat ?? 0;
+        maxHpBp += safeFiniteInt(statMod.maxHpBp, MIN_STAT_BP, MAX_STAT_BP);
+        atkBp += safeFiniteInt(statMod.atkBp, MIN_STAT_BP, MAX_STAT_BP);
+        defBp += safeFiniteInt(statMod.defBp, MIN_STAT_BP, MAX_STAT_BP);
+        hpFlat += safeFiniteInt(statMod.hpFlat, -MAX_SAFE_STAT, MAX_SAFE_STAT);
+        atkFlat += safeFiniteInt(statMod.atkFlat, -MAX_SAFE_STAT, MAX_SAFE_STAT);
+        defFlat += safeFiniteInt(statMod.defFlat, -MAX_SAFE_STAT, MAX_SAFE_STAT);
+        spdFlat += safeFiniteInt(statMod.spdFlat, -MAX_SAFE_STAT, MAX_SAFE_STAT);
       }
     }
   }
 
-  const baseMaxHp = speciesDef !== undefined ? Math.max(1, Math.floor(speciesDef.baseStats.maxHp)) : 36;
-  const baseAtk = speciesDef !== undefined ? Math.max(1, Math.floor(speciesDef.baseStats.atk)) : 10;
-  const baseDef = speciesDef !== undefined ? Math.max(0, Math.floor(speciesDef.baseStats.def)) : 6;
-  const baseSpd = speciesDef !== undefined ? Math.max(1, Math.floor(speciesDef.baseStats.spd)) : 8;
+  const safeCodexBp =
+    typeof codexBonusBp === 'number' && Number.isFinite(codexBonusBp) && codexBonusBp > 0
+      ? Math.min(1000, Math.floor(codexBonusBp))
+      : 0;
 
-  const maxHp = applyBp(baseMaxHp, maxHpBp);
-  const atk = applyBp(baseAtk, atkBp);
-  const def = Math.max(0, Math.floor((baseDef * (10000 + defBp)) / 10000));
-  const spd = Math.max(1, Math.floor(baseSpd + spdFlat));
+  const speciesHp =
+    speciesDef !== undefined && Number.isFinite(speciesDef.baseStats.maxHp)
+      ? Math.max(1, Math.min(MAX_SAFE_STAT, Math.floor(speciesDef.baseStats.maxHp)))
+      : 36;
+  const speciesAtk =
+    speciesDef !== undefined && Number.isFinite(speciesDef.baseStats.atk)
+      ? Math.max(1, Math.min(MAX_SAFE_STAT, Math.floor(speciesDef.baseStats.atk)))
+      : 10;
+  const speciesDefVal =
+    speciesDef !== undefined && Number.isFinite(speciesDef.baseStats.def)
+      ? Math.max(0, Math.min(MAX_SAFE_STAT, Math.floor(speciesDef.baseStats.def)))
+      : 6;
+  const speciesSpd =
+    speciesDef !== undefined && Number.isFinite(speciesDef.baseStats.spd)
+      ? Math.max(1, Math.min(MAX_SAFE_STAT, Math.floor(speciesDef.baseStats.spd)))
+      : 8;
+
+  const baseMaxHp = Math.max(1, Math.min(MAX_SAFE_STAT, speciesHp + hpFlat));
+  const baseAtk = Math.max(1, Math.min(MAX_SAFE_STAT, speciesAtk + atkFlat));
+  const baseDef = Math.max(0, Math.min(MAX_SAFE_STAT, speciesDefVal + defFlat));
+
+  const maxHp = applyBp(baseMaxHp, maxHpBp + safeCodexBp, 1);
+  const atk = applyBp(baseAtk, atkBp + safeCodexBp, 1);
+  const def = applyBp(baseDef, defBp + safeCodexBp, 0);
+  const spd = Math.max(1, Math.min(MAX_SAFE_STAT, speciesSpd + spdFlat));
 
   const fallbackProfile =
     speciesDef === undefined ? resolveFallbackSpeciesProfile(speciesId) : undefined;
@@ -238,6 +334,7 @@ function resetCreatureForRestart(
   uidSeed: number,
   partyIndex: number,
   content?: ContentPack,
+  codexBonusBp = 0,
 ): CreatureInstance {
   const speciesDef = content?.species.find((s) => s.id === member.speciesId);
   if (speciesDef !== undefined) {
@@ -246,6 +343,7 @@ function resetCreatureForRestart(
       uidSeed,
       partyIndex,
       content,
+      codexBonusBp,
     );
   }
   const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
@@ -482,19 +580,26 @@ function cloneCodexWithStarters(
 ): CodexSnapshot {
   const clonedEntries: Record<string, CodexEntry> = {};
 
-  if (codex !== undefined) {
-    for (const key of Object.keys(codex.entries)) {
-      if (isUnsafeCodexKey(key)) {
-        continue;
-      }
-      const entry = codex.entries[key];
-      if (entry !== undefined) {
-        clonedEntries[key] = {
-          speciesId: entry.speciesId,
-          seenCount: safeNonNegCodexInt(entry.seenCount),
-          pactedCount: safeNonNegCodexInt(entry.pactedCount),
-          discoveredAffixes: [...entry.discoveredAffixes],
-        };
+  if (codex !== undefined && codex !== null && typeof codex === 'object') {
+    const rawEntries: unknown = codex.entries;
+    if (rawEntries !== null && typeof rawEntries === 'object' && !Array.isArray(rawEntries)) {
+      const entriesObj = rawEntries as Record<string, unknown>;
+      for (const key of Object.keys(entriesObj)) {
+        if (key.length === 0 || isUnsafeCodexKey(key)) {
+          continue;
+        }
+        const entry = Object.prototype.hasOwnProperty.call(entriesObj, key)
+          ? entriesObj[key]
+          : undefined;
+        if (entry !== undefined && entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
+          const typed = entry as CodexEntry;
+          clonedEntries[key] = {
+            speciesId: typeof typed.speciesId === 'string' && typed.speciesId.length > 0 ? typed.speciesId : key,
+            seenCount: safeNonNegCodexInt(typed.seenCount),
+            pactedCount: safeNonNegCodexInt(typed.pactedCount),
+            discoveredAffixes: Array.isArray(typed.discoveredAffixes) ? [...typed.discoveredAffixes] : [],
+          };
+        }
       }
     }
   }
@@ -527,8 +632,14 @@ function cloneCodexWithStarters(
     contentSpeciesCount !== undefined && contentSpeciesCount > 0
       ? contentSpeciesCount
       : DEFAULT_TOTAL_SPECIES;
-  const rawTotal = codex !== undefined ? codex.totalSpeciesCount : fallbackTotal;
-  const totalSpeciesCount = Number.isFinite(rawTotal) && rawTotal > 0 ? Math.floor(rawTotal) : 0;
+  const rawTotal =
+    codex !== undefined && codex !== null && typeof codex === 'object'
+      ? codex.totalSpeciesCount
+      : fallbackTotal;
+  const totalSpeciesCount =
+    typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
+      ? Math.min(MAX_SAFE_STAT, Math.floor(rawTotal))
+      : 0;
 
   return computeCodexSummary(clonedEntries, totalSpeciesCount);
 }
@@ -586,7 +697,7 @@ function pickWeightedSpeciesId(
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
-    const weight = Math.max(1, Math.min(20, Math.floor(entry.weight)));
+    const weight = Math.max(1, Math.min(50, Math.floor(entry.weight)));
     for (let w = 0; w < weight; w += 1) {
       weighted.push(speciesId);
     }
@@ -615,7 +726,8 @@ function buildDungeonConfig(
     };
   }
 
-  const speciesPool: string[] = [];
+  const commonSpeciesPool: string[] = [];
+  const eliteSpeciesPool: string[] = [];
   const bossEntries: FloorEncounterEntry[] = [];
   const eliteEntries: FloorEncounterEntry[] = [];
   const commonEntries: FloorEncounterEntry[] = [];
@@ -628,20 +740,23 @@ function buildDungeonConfig(
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
+    const weight = Math.max(1, Math.min(50, Math.floor(entry.weight)));
     if (entry.tier === 'boss') {
       bossEntries.push(entry);
-    } else {
-      if (entry.tier === 'elite') {
-        eliteEntries.push(entry);
-      } else {
-        commonEntries.push(entry);
-      }
-      const weight = Math.max(1, Math.min(20, Math.floor(entry.weight)));
+    } else if (entry.tier === 'elite') {
+      eliteEntries.push(entry);
       for (let w = 0; w < weight; w += 1) {
-        speciesPool.push(speciesId);
+        eliteSpeciesPool.push(speciesId);
+      }
+    } else {
+      commonEntries.push(entry);
+      for (let w = 0; w < weight; w += 1) {
+        commonSpeciesPool.push(speciesId);
       }
     }
   }
+
+  const speciesPool = commonSpeciesPool.length > 0 ? commonSpeciesPool : eliteSpeciesPool;
 
   let bossSpeciesId: string | undefined;
   if (isBossFloor) {
@@ -665,31 +780,12 @@ function buildDungeonConfig(
     }
   }
 
-  if (speciesPool.length > 0 && bossSpeciesId !== undefined) {
-    return {
-      floorIndex,
-      isBossFloor,
-      speciesPool,
-      bossSpeciesId,
-    };
-  }
-  if (speciesPool.length > 0) {
-    return {
-      floorIndex,
-      isBossFloor,
-      speciesPool,
-    };
-  }
-  if (bossSpeciesId !== undefined) {
-    return {
-      floorIndex,
-      isBossFloor,
-      bossSpeciesId,
-    };
-  }
   return {
     floorIndex,
     isBossFloor,
+    ...(speciesPool.length > 0 ? { speciesPool } : {}),
+    ...(eliteSpeciesPool.length > 0 ? { eliteSpeciesPool } : {}),
+    ...(bossSpeciesId !== undefined ? { bossSpeciesId } : {}),
   };
 }
 
@@ -795,17 +891,26 @@ function resolveEncounterEnemySlots(
   if (content === undefined || content.encounters.length === 0) {
     return undefined;
   }
-  const active = content.encounters.filter(
-    (entry) => entry.floorMin <= floor && floor <= entry.floorMax,
-  );
-  const exact = active.find(
+  const activeWithSlots = content.encounters.filter(
     (entry) =>
-      entry.tier === encounter.tier &&
+      entry.floorMin <= floor &&
+      floor <= entry.floorMax &&
       entry.speciesId.trim() === encounter.speciesId &&
       entry.enemySlots !== undefined &&
       entry.enemySlots.length > 0,
   );
-  return exact?.enemySlots;
+  const exact = activeWithSlots.find((entry) => entry.tier === encounter.tier);
+  if (exact !== undefined) {
+    return exact.enemySlots;
+  }
+  // Promoted Floor-5 Guardian Bosses draw from eliteEntries when no boss entry exists on that floor
+  if (encounter.tier === 'boss') {
+    const eliteFallback = activeWithSlots.find((entry) => entry.tier === 'elite');
+    if (eliteFallback !== undefined) {
+      return eliteFallback.enemySlots;
+    }
+  }
+  return undefined;
 }
 
 function enterBattle(
@@ -1232,12 +1337,15 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       ? loadout.maxFloors
       : DEFAULT_MAX_FLOORS;
 
+  const carriedCodexBonusBp = resolveCarriedCodexBonusBp(loadout.codex);
   const cursor = createRngCursor(createRngState(normalizedSeed));
   const members: CreatureInstance[] = [];
   for (let i = 0; i < loadout.starterParty.length; i += 1) {
     const spec = loadout.starterParty[i];
     if (spec !== undefined) {
-      members.push(createStarterCreature(spec, cursor.nextUint32(), i, loadout.content));
+      members.push(
+        createStarterCreature(spec, cursor.nextUint32(), i, loadout.content, carriedCodexBonusBp),
+      );
     }
   }
 
@@ -1512,13 +1620,28 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           : nextUint32(state.rngState).value;
       const cursor = createRngCursor(createRngState(nextSeed));
 
+      const carriedCodexBonusBp = resolveCarriedCodexBonusBp(state.codex);
       const sourceMembers = state.party.members.slice(0, 3);
       const members: CreatureInstance[] =
         sourceMembers.length > 0
           ? sourceMembers.map((member, index) =>
-              resetCreatureForRestart(member, cursor.nextUint32(), index, content),
+              resetCreatureForRestart(
+                member,
+                cursor.nextUint32(),
+                index,
+                content,
+                carriedCodexBonusBp,
+              ),
             )
-          : [createStarterCreature({ speciesId: 'starter_echo' }, cursor.nextUint32(), 0, content)];
+          : [
+              createStarterCreature(
+                { speciesId: 'starter_echo' },
+                cursor.nextUint32(),
+                0,
+                content,
+                carriedCodexBonusBp,
+              ),
+            ];
 
       const dungeon = generateDungeonFloor(
         cursor,

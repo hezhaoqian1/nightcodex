@@ -75,6 +75,7 @@ export interface DungeonConfig {
   readonly targetRooms?: number;
   readonly isBossFloor?: boolean;
   readonly speciesPool?: readonly string[];
+  readonly eliteSpeciesPool?: readonly string[];
   readonly bossSpeciesId?: string;
 }
 

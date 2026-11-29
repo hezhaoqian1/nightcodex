@@ -15,6 +15,7 @@
  */
 
 import {
+  BATTLE_FIXED_ANCHORS,
   BATTLE_STAGE_SLOTS,
   VIEWPORT,
   createVisualRng,
@@ -930,10 +931,11 @@ export class BattleVfxDirector {
     }
 
     const valStr = formatCalloutNumber(event.value);
+    const calloutBaseY = targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY;
     if (isAdvantage) {
       this.spawnCallout(
         targetPos.x,
-        targetPos.y - 36,
+        calloutBaseY,
         valStr ? `${valStr} 克▲` : '克▲',
         24,
         PALETTE.amberBright,
@@ -944,10 +946,10 @@ export class BattleVfxDirector {
     } else if (isDisadvantage) {
       this.spawnCallout(
         targetPos.x,
-        targetPos.y - 34,
+        calloutBaseY,
         valStr ? `${valStr} 阻▼` : '阻▼',
         16,
-        PALETTE.textMuted,
+        PALETTE.textSecondary,
         null,
         false,
         rng,
@@ -955,7 +957,7 @@ export class BattleVfxDirector {
     } else {
       this.spawnCallout(
         targetPos.x,
-        targetPos.y - 34,
+        calloutBaseY,
         valStr || event.label || '命中',
         20,
         PALETTE.textPrimary,
@@ -1077,7 +1079,7 @@ export class BattleVfxDirector {
     const text = valStr ? `${valStr} 暴击${relSuffix}` : `暴击${relSuffix}`;
     this.spawnCallout(
       targetPos.x,
-      targetPos.y - 40,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
       text,
       24,
       PALETTE.amberBright,
@@ -1134,10 +1136,10 @@ export class BattleVfxDirector {
 
     this.spawnCallout(
       targetPos.x,
-      targetPos.y - 34,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY,
       '闪避',
       16,
-      PALETTE.textMuted,
+      PALETTE.textSecondary,
       null,
       false,
       rng,
@@ -1221,7 +1223,7 @@ export class BattleVfxDirector {
 
     this.spawnCallout(
       targetPos.x,
-      targetPos.y - 40,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
       '破盾',
       18,
       PALETTE.elWater,
@@ -1289,7 +1291,7 @@ export class BattleVfxDirector {
         : 1;
     this.spawnCallout(
       targetPos.x,
-      targetPos.y - 44,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
       `弱+${stacks}`,
       16,
       PALETTE.weaknessViolet,
@@ -1372,7 +1374,7 @@ export class BattleVfxDirector {
         : null;
     this.spawnCallout(
       targetPos.x,
-      targetPos.y - 36,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY,
       amount !== null ? `+${amount}` : '+回复',
       18,
       PALETTE.allyTeal,
@@ -1478,7 +1480,7 @@ export class BattleVfxDirector {
 
     this.spawnCallout(
       sourcePos.x,
-      sourcePos.y - 36,
+      sourcePos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY,
       '换阵',
       16,
       PALETTE.textSecondary,
@@ -1693,7 +1695,7 @@ export class BattleVfxDirector {
 
     this.spawnCallout(
       targetPos.x,
-      targetPos.y - 52,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY,
       '结契成功 · 入谱',
       20,
       PALETTE.amberBright,
@@ -1777,7 +1779,7 @@ export class BattleVfxDirector {
 
     this.spawnCallout(
       targetPos.x,
-      targetPos.y - 48,
+      targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY,
       '结契失败 · 激怒',
       18,
       PALETTE.dangerCoral,
@@ -1923,31 +1925,58 @@ export class BattleVfxDirector {
     rng: () => number,
   ): void {
     const jitterX = (rng() * 2 - 1) * 12;
-    const targetX = x + jitterX;
+    let targetX = clamp(x + jitterX, 64, VIEWPORT.width - 64);
     let targetY = y;
+    const totalMs = VFX_TIMING_MS.calloutTotal;
+    const sampleOffsets = [0, 25, 50, 80, 120, 200, 320, 480, 600] as const;
 
-    // Multi-pass vertical de-overlap so out-of-order callouts never stack atop each other
-    for (let pass = 0; pass < 8; pass++) {
-      let shifted = false;
+    const collidesWithExisting = (candX: number, candY: number): boolean => {
       for (let i = 0; i < this.callouts.length; i++) {
         const existing = this.callouts[i];
-        if (
-          existing !== undefined &&
-          Math.abs(existing.x - targetX) < 72 &&
-          Math.abs(existing.y - targetY) < 26
-        ) {
-          targetY = Math.min(targetY, existing.y) - 26;
-          shifted = true;
+        if (existing === undefined || Math.abs(existing.x - candX) >= 72) {
+          continue;
+        }
+        const existingRemaining = existing.durationMs - existing.ageMs;
+        if (existingRemaining <= 0) {
+          continue;
+        }
+        const overlapEnd = Math.min(totalMs, existingRemaining);
+        for (const dt of sampleOffsets) {
+          if (dt > overlapEnd) {
+            break;
+          }
+          const existingDrawY =
+            existing.y +
+            this.computeCalloutOffsetY(existing.ageMs + dt, existing.durationMs);
+          const candDrawY = candY + this.computeCalloutOffsetY(dt, totalMs);
+          if (Math.abs(existingDrawY - candDrawY) < 26) {
+            return true;
+          }
         }
       }
-      if (!shifted) {
+      return false;
+    };
+
+    // Trajectory-aware vertical de-overlap so staggered callouts never pass through each other mid-flight
+    let horizNudgeCount = 0;
+    for (let pass = 0; pass < 8; pass++) {
+      if (!collidesWithExisting(targetX, targetY)) {
         break;
+      }
+      if (targetY - 26 >= 104) {
+        targetY -= 26;
+      } else {
+        // Vertical ceiling reached: nudge horizontally on alternating sides starting at step 1
+        const sign = horizNudgeCount % 2 === 0 ? 1 : -1;
+        const step = Math.floor(horizNudgeCount / 2) + 1;
+        horizNudgeCount += 1;
+        targetX = clamp(x + sign * 76 * step, 64, VIEWPORT.width - 64);
       }
     }
 
     this.callouts.push({
       ageMs: 0,
-      durationMs: VFX_TIMING_MS.calloutTotal,
+      durationMs: totalMs,
       x: targetX,
       y: targetY,
       text,
@@ -1956,6 +1985,19 @@ export class BattleVfxDirector {
       element,
       banner,
     });
+  }
+
+  private computeCalloutOffsetY(ageMs: number, totalMs: number): number {
+    if (this.reducedMotion) {
+      return 0;
+    }
+    if (ageMs < 120) {
+      return -36 * easeOutCubic(clamp(ageMs / 120, 0, 1));
+    }
+    if (ageMs < 520) {
+      return -36 - 6 * clamp((ageMs - 120) / 400, 0, 1);
+    }
+    return -42 - 6 * clamp((ageMs - 520) / Math.max(1, totalMs - 520), 0, 1);
   }
 
   /**
@@ -2935,7 +2977,7 @@ export class BattleVfxDirector {
       return;
     }
 
-    let yOffset = 0;
+    const yOffset = this.computeCalloutOffsetY(age, total);
     let scale = 1;
     let alpha = 1;
 
@@ -2947,26 +2989,21 @@ export class BattleVfxDirector {
         alpha = 1 - clamp((age - 520) / Math.max(1, total - 520), 0, 1);
       }
       scale = 1;
-      yOffset = 0;
     } else {
       // 0..120ms: scale 0.8 -> 1.12 -> 1.0 & parabolic rise -36px at full contrast from frame 0
       if (age < 120) {
         const t = age / 120;
         alpha = 1;
-        yOffset = -36 * easeOutCubic(t);
         if (t < 0.6) {
           scale = 0.8 + 0.32 * easeOutQuad(t / 0.6);
         } else {
           scale = 1.12 - 0.12 * easeInOutQuad((t - 0.6) / 0.4);
         }
       } else if (age < 520) {
-        const hoverT = (age - 120) / 400;
-        yOffset = -36 - 6 * hoverT;
         scale = 1;
         alpha = 1;
       } else {
         const outT = clamp((age - 520) / Math.max(1, total - 520), 0, 1);
-        yOffset = -42 - 6 * outT;
         scale = 1;
         alpha = 1 - easeOutQuad(outT);
       }

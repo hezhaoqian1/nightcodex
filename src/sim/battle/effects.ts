@@ -27,6 +27,7 @@ import { FRONT_ROW_DAMAGE_BP, rowDamageWeightBp } from './wuxing';
 
 export interface ImmediateCascadeSnapshot {
   readonly partyMembers: readonly CreatureInstance[];
+  readonly activeIndex?: number;
   readonly enemies: readonly CreatureInstance[];
   readonly enemyShieldBroken: boolean;
   readonly enemyAdvantageHits: number;
@@ -245,7 +246,7 @@ function resolveRowWeightBp(
   defenderSide: 'player' | 'enemy',
   skillTarget: SkillTarget,
   rowTarget: 'front' | 'back' | undefined,
-  enemies: readonly CreatureInstance[],
+  defenders: readonly CreatureInstance[],
   hasLivingFrontOverride?: boolean,
 ): number {
   if (defenderRow === 'front') {
@@ -254,14 +255,14 @@ function resolveRowWeightBp(
   if (rowTarget === 'back') {
     return FRONT_ROW_DAMAGE_BP;
   }
+  const hasLivingFront =
+    hasLivingFrontOverride !== undefined
+      ? hasLivingFrontOverride
+      : defenders.some((u) => u.hp > 0 && u.row === 'front');
+  if (!hasLivingFront) {
+    return FRONT_ROW_DAMAGE_BP;
+  }
   if (defenderSide === 'enemy') {
-    const hasLivingFront =
-      hasLivingFrontOverride !== undefined
-        ? hasLivingFrontOverride
-        : enemies.some((e) => e.hp > 0 && e.row === 'front');
-    if (!hasLivingFront) {
-      return FRONT_ROW_DAMAGE_BP;
-    }
     return skillTarget === 'enemy_all' ? ENEMY_ALL_BACK_ROW_BP : rowDamageWeightBp('back');
   }
   return rowDamageWeightBp(defenderRow);
@@ -276,6 +277,13 @@ export function executeStructuredSkillEffects(
 ): StructuredSkillResult {
   const allies = [...(params.casterSide === 'player' ? params.partyMembers : params.enemies)];
   const opponents = [...(params.casterSide === 'player' ? params.enemies : params.partyMembers)];
+  const initiallyLivingOpponents = new Set<number>();
+  for (let i = 0; i < opponents.length; i += 1) {
+    if ((opponents[i]?.hp ?? 0) > 0) {
+      initiallyLivingOpponents.add(i);
+    }
+  }
+  let currentActiveIndex = params.activeIndex;
   let enemyShieldBroken = params.enemyShieldBroken;
   let enemyAdvantageHits = params.enemyAdvantageHits;
   let damageDealt = params.damageDealt;
@@ -304,6 +312,7 @@ export function executeStructuredSkillEffects(
     }
     const next = params.onImmediateBreakOrHit({
       partyMembers: params.casterSide === 'player' ? [...allies] : [...opponents],
+      activeIndex: currentActiveIndex,
       enemies: params.casterSide === 'player' ? [...opponents] : [...allies],
       enemyShieldBroken,
       enemyAdvantageHits,
@@ -318,12 +327,17 @@ export function executeStructuredSkillEffects(
     const nextOpponents = params.casterSide === 'player' ? next.enemies : next.partyMembers;
     allies.splice(0, allies.length, ...nextAllies);
     opponents.splice(0, opponents.length, ...nextOpponents);
+    if (next.activeIndex !== undefined) {
+      currentActiveIndex = next.activeIndex;
+      activeFainted = next.activeFainted;
+    } else {
+      activeFainted = activeFainted || next.activeFainted;
+    }
     enemyShieldBroken = next.enemyShieldBroken;
     enemyAdvantageHits = next.enemyAdvantageHits;
     damageDealt = next.damageDealt;
     damageTaken = next.damageTaken;
     creaturesLost = next.creaturesLost;
-    activeFainted = activeFainted || next.activeFainted;
   };
 
   const applyHitToOpponent = (
@@ -331,6 +345,7 @@ export function executeStructuredSkillEffects(
     basePower: number,
     pierceShield: boolean,
     hasLivingFrontOverride?: boolean,
+    defenderRowOverride?: BattleRow,
   ): number => {
     const caster = getCaster();
     const target = opponents[oppIdx];
@@ -338,13 +353,13 @@ export function executeStructuredSkillEffects(
       return 0;
     }
     const defenderSide: 'player' | 'enemy' = params.casterSide === 'player' ? 'enemy' : 'player';
-    const currentEnemies = params.casterSide === 'player' ? opponents : allies;
+    const effectiveRow = defenderRowOverride ?? target.row;
     const rowBp = resolveRowWeightBp(
-      target.row,
+      effectiveRow,
       defenderSide,
       params.skillTarget,
       params.rowTarget,
-      currentEnemies,
+      opponents,
       hasLivingFrontOverride,
     );
     const calc = computeIntegerSkillDamage({
@@ -355,7 +370,7 @@ export function executeStructuredSkillEffects(
       attackElement: params.skillElement,
       defenderDef: target.def,
       defenderElement: target.element,
-      defenderRow: target.row,
+      defenderRow: effectiveRow,
       rowWeightBp: rowBp,
       defenderCorrodeStacks: getStatusStacks(target, STATUS_CORRODE),
       defenderVulnerableStacks: getStatusStacks(target, STATUS_VULNERABLE),
@@ -416,7 +431,7 @@ export function executeStructuredSkillEffects(
     if (dmg.fainted) {
       if (defenderSide === 'player') {
         creaturesLost += 1;
-        if (oppIdx === params.activeIndex) {
+        if (oppIdx === currentActiveIndex) {
           activeFainted = true;
         }
       }
@@ -452,18 +467,23 @@ export function executeStructuredSkillEffects(
         });
         const targetDivisor = Math.max(1, livingTargetIndices.length);
         const echoRatioBp = eff.echoRatioBp !== undefined ? clampInt(eff.echoRatioBp, 0, 100000) : 0;
-        // Snapshot front-row presence once for the entire AoE wave so enemy array order
-        // ([Front, Back] vs [Back, Front]) cannot change simultaneous back-row mitigation.
-        const waveHasLivingFrontEnemy =
-          params.casterSide === 'player'
-            ? opponents.some((e) => e.hp > 0 && e.row === 'front')
-            : undefined;
+        // Snapshot front-row presence & pre-wave rows once for the entire AoE wave so
+        // mid-wave KO/promotion or target ordering cannot alter simultaneous back-row mitigation.
+        const waveHasLivingFront = opponents.some((u) => u.hp > 0 && u.row === 'front');
+        const waveTargetRows = new Map<number, BattleRow>();
+        for (const idx of livingTargetIndices) {
+          const u = opponents[idx];
+          if (u !== undefined) {
+            waveTargetRows.set(idx, u.row);
+          }
+        }
 
         for (const oppIdx of livingTargetIndices) {
           const outerCaster = getCaster();
           if (outerCaster === undefined || outerCaster.hp <= 0) {
             break;
           }
+          const preWaveRow = waveTargetRows.get(oppIdx);
           let totalDealt = 0;
           for (let h = 0; h < hits; h += 1) {
             const innerCaster = getCaster();
@@ -480,7 +500,8 @@ export function executeStructuredSkillEffects(
               oppIdx,
               basePower,
               pierceShield,
-              waveHasLivingFrontEnemy,
+              waveHasLivingFront,
+              preWaveRow,
             );
           }
           if (echoRatioBp > 0 && totalDealt > 0) {
@@ -582,6 +603,15 @@ export function executeStructuredSkillEffects(
       case 'detonate_status': {
         const powerPerStack = clampInt(eff.powerPerStack, 1, 10000);
         const bonus = eff.bonusEffect ?? 'damage';
+        // Snapshot front-line liveness & pre-wave rows once per wave so simultaneous AoE mitigation is order-independent.
+        const waveHasLivingFront = opponents.some((u) => u.hp > 0 && u.row === 'front');
+        const waveTargetRows = new Map<number, BattleRow>();
+        for (const idx of params.targetIndices) {
+          const u = opponents[idx];
+          if (u !== undefined) {
+            waveTargetRows.set(idx, u.row);
+          }
+        }
         if (eff.from === 'self') {
           const stacks = getStatusStacks(caster, eff.statusId);
           if (stacks <= 0) {
@@ -620,7 +650,13 @@ export function executeStructuredSkillEffects(
               if (opp === undefined || opp.hp <= 0) {
                 continue;
               }
-              const dealt = applyHitToOpponent(oppIdx, totalPower, false);
+              const dealt = applyHitToOpponent(
+                oppIdx,
+                totalPower,
+                false,
+                waveHasLivingFront,
+                waveTargetRows.get(oppIdx),
+              );
               if (dealt > 0 && bonus === 'weakness') {
                 const oppAfter = opponents[oppIdx];
                 if (oppAfter !== undefined && oppAfter.hp > 0) {
@@ -643,7 +679,12 @@ export function executeStructuredSkillEffects(
             break;
           }
           const opp = opponents[oppIdx];
-          if (opp === undefined || opp.hp <= 0) {
+          // For bonus === 'shield' (e.g. seal_aegis), allow harvesting stacks only if the target was alive
+          // when this skill cast began (KO'd by an earlier effect in the same cast), never pre-fainted corpses.
+          if (
+            opp === undefined ||
+            (opp.hp <= 0 && !(bonus === 'shield' && initiallyLivingOpponents.has(oppIdx)))
+          ) {
             continue;
           }
           const stacks = getStatusStacks(opp, eff.statusId);
@@ -666,7 +707,13 @@ export function executeStructuredSkillEffects(
               updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
           } else {
-            const dealt = applyHitToOpponent(oppIdx, totalPower, false);
+            const dealt = applyHitToOpponent(
+              oppIdx,
+              totalPower,
+              false,
+              waveHasLivingFront,
+              waveTargetRows.get(oppIdx),
+            );
             if (dealt > 0 && bonus === 'weakness') {
               const oppAfter = opponents[oppIdx];
               if (oppAfter !== undefined && oppAfter.hp > 0) {

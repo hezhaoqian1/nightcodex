@@ -90,8 +90,8 @@ All M1+ batch/Monte Carlo balance harnesses in `tools/balance/**` MUST drive run
 - `SkillEffectKind`: `'damage' | 'shield' | 'heal' | 'apply_weakness' | 'apply_status' | 'buff_atk' | 'buff_def' | 'strip_shield' | 'move_row'`
 - `SkillCost`: `{ type: 'none' | 'charge' | 'hp_pct' | 'cooldown' | 'stacks', amount: number, statusId?: string }`
 
-### Bounded `EffectHook` × `AtomicOp` (Affixes & Relics)
-Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect = { hook: EffectHook, op: AtomicOp }` (and optional `DungeonRelicMod`). Untyped string bags or `Record<string, number>` effect maps are forbidden.
+### Bounded `EffectHook` × `AtomicOp` (Affixes & Relics — v1.3 Additive Contract)
+Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect = { hook: EffectHook, op: AtomicOp, clanFilter?, elementFilter?, oncePerBattle?, triggerStatusId? }` (and optional `DungeonRelicMod`). Untyped string bags or `Record<string, number>` effect maps are forbidden.
 
 - `EffectHook`:
   `'on_battle_start' | 'on_enter' | 'on_hit' | 'on_damaged' | 'on_break' | 'on_turn_end' | 'on_pact_calc' | 'on_pact_fail' | 'on_pact_success' | 'on_floor_enter'`
@@ -106,6 +106,10 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
   - `{ op: 'drain_hp_bp', value: number, target: 'self' }`
   - `{ op: 'gain_charge', amount: number, target: 'self' }`
   - `{ op: 'modify_hostility', delta: number }`
+  - `{ op: 'modify_max_hp_bp', value: number }` *(v1.3 additive)*
+  - `{ op: 'modify_self_hp_cost_bp', value: number }` *(v1.3 additive)*
+  - `{ op: 'modify_echo_ratio_bp', value: number }` *(v1.3 additive)*
+  - `{ op: 'modify_evade_cost_bp', value: number }` *(v1.3 additive)*
 - `DungeonRelicMod`:
   `{ visionRadiusDelta?: number, extraShrines?: number, revealStairsOnEnter?: boolean, floorHostilityDelta?: number }`
 
@@ -180,7 +184,7 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 | `dungeon` | `DungeonFloor` | Full procedural floor grid (`width`, `height`, `floorIndex`, `isBossFloor`, `stairsUnlocked`, `tiles`, `rooms`, `playerPos`, `stairsPos`, `encounters`, `shrines`, `visionRadius`, `visible`, `explored`). |
 | `party` | `PartyState` | Expedition beasts (`members` up to `maxSize: 3`, `activeIndex`). `members[activeIndex].row === 'front'`, bench members `'back'`. Starters begin with `charge: 1`, `maxCharge: 4`. |
 | `relics` | `readonly RelicInstance[]` | Held relics (`{ id, active, charges, maxCharges, triggeredCount }`). |
-| `codex` | `CodexSnapshot` | Integer codex snapshot (`entries`, `pactedSpeciesCount`, `totalSpeciesCount`, `globalBonusBp`). Preserved across `'restart'`. |
+| `codex` | `CodexSnapshot` | Integer codex snapshot (`entries`, `pactedSpeciesCount`, `totalSpeciesCount`, `globalBonusBp`). Preserved across `'restart'`. When carried into `createRun(..., { codex })` or `'restart'` (with `ContentPack`), recomputed `globalBonusBp` (`0..1000` bp = `+0%..+10%`) scales starter `maxHp`, `atk`, and `def` via pure-integer rounded bp (`floor((base * (10000 + bp) + 5000) / 10000)`), never compounding across restarts and staying `0` on fresh runs with `loadout.codex === undefined`. |
 | `battle` | `BattleState \| null` | Active battle state (`turn`, `encounterId`, `enemies[]`, `enemyIntents[]`, `enemyEnrageStacks`, `enemyShieldBroken`, `enemyAdvantageHits`, `skillCooldowns`, `pactAttempts`, `maxPactAttempts`, `pactTargetUid`, `pactFactors`, `awaitingAction`, `isBoss`) or `null`. |
 | `stats` | `RunStats` | Cumulative run telemetry (`stepsTaken`, `battlesWon`, `pactsAttempted`, `pactsSucceeded`, `newlyPactedSpeciesIds`, `encountersAvoided`, `creaturesLost`, `damageDealt`, `damageTaken`, `maxFloorReached`, `deathFloor`, `deathCause`). |
 | `lastEvents` | `readonly SimEvent[]` | Ordered events emitted by the most recent `createRun` or `step` call. |
@@ -218,7 +222,7 @@ import type { ContentPack, SpeciesDef, SkillDef, AffixDef, RelicDef, FloorEncoun
 
 - **`SpeciesDef`**: `{ id, name, title, description, element, clan, rarity, preferredRow, baseStats: { maxHp, atk, def, spd }, startingShield?, basePactBp?, skillIds, baseHostility, bondCondition?, visualSeed, silhouetteId, accentToken }`.
 - **`SkillDef`**: `{ id, name, description, element, clan?, trigger, target, rowTarget?, effect, power, basePower?, chargeGain?, cost: { type, amount, statusId?, from? }, weaknessStacks?, statusId?, statusStacks?, effects?: readonly SimSkillEffect[] }`.
-- **`AffixDef`**: `{ id, name, description, rarity, clanAffinity?, statMod?: { maxHpBp?, atkBp?, defBp?, spdFlat?, pactBonusBp? }, effects?: readonly TriggeredEffect[], downside?: TriggeredEffect }`.
+- **`AffixDef`**: `{ id, name, description, rarity, clanAffinity?, statMod?: { maxHpBp?, atkBp?, defBp?, hpFlat?, atkFlat?, defFlat?, spdFlat?, pactBonusBp? }, effects?: readonly TriggeredEffect[], downside?: TriggeredEffect }`.
 - **`RelicDef`**: `{ id, name, description, category, rarity, synergyTags, upsideSummary, downsideSummary, effects: readonly TriggeredEffect[], dungeonMod?: DungeonRelicMod, downside?: TriggeredEffect }`.
 - **`FloorEncounterEntry`**: `{ floorMin, floorMax, speciesId, weight, tier: 'common' | 'elite' | 'boss', minPartyLevel?, partnerSpeciesId?, encounterId?, enemySlots?: readonly FloorEncounterEnemySlot[] }`.
 - **Locked Unit & Formation Guarantees (for `mon-content` & `mon-ui`)**:

@@ -143,11 +143,19 @@ export type AtomicOp =
   | { readonly op: 'heal_hp_bp'; readonly value: number; readonly target: 'self' | 'party' }
   | { readonly op: 'drain_hp_bp'; readonly value: number; readonly target: 'self' }
   | { readonly op: 'gain_charge'; readonly amount: number; readonly target: 'self' }
-  | { readonly op: 'modify_hostility'; readonly delta: number };
+  | { readonly op: 'modify_hostility'; readonly delta: number }
+  | { readonly op: 'modify_max_hp_bp'; readonly value: number }
+  | { readonly op: 'modify_self_hp_cost_bp'; readonly value: number }
+  | { readonly op: 'modify_echo_ratio_bp'; readonly value: number }
+  | { readonly op: 'modify_evade_cost_bp'; readonly value: number };
 
 export interface TriggeredEffect {
   readonly hook: EffectHook;
   readonly op: AtomicOp;
+  readonly clanFilter?: Clan;
+  readonly elementFilter?: Element;
+  readonly oncePerBattle?: boolean;
+  readonly triggerStatusId?: string;
 }
 
 export interface DungeonRelicMod {
@@ -199,6 +207,9 @@ export interface AffixStatMod {
   readonly maxHpBp?: number;
   readonly atkBp?: number;
   readonly defBp?: number;
+  readonly hpFlat?: number;
+  readonly atkFlat?: number;
+  readonly defFlat?: number;
   readonly spdFlat?: number;
   readonly pactBonusBp?: number;
 }

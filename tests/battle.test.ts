@@ -671,15 +671,20 @@ describe('player faint, auto-switch, gameover, and restart', () => {
       to: 'gameover',
     });
 
-    // Restart restores full-HP party on Floor 1 while preserving codex!
+    // Restart restores full-HP party on Floor 1 with carried codex.globalBonusBp applied cleanly!
+    const expectedBonusBp = gameOver.codex.globalBonusBp;
     const restarted = step(deepFreeze(gameOver), { type: 'restart', seed: 27182 }, content);
     expect(restarted.phase).toBe('explore');
     expect(restarted.floor).toBe(1);
     expect(restarted.battle).toBeNull();
     expect(restarted.party.activeIndex).toBe(0);
-    expect(restarted.party.members[0]?.hp).toBe(10);
+    expect(restarted.party.members[0]?.hp).toBe(
+      Math.floor((10 * (10000 + expectedBonusBp) + 5000) / 10000),
+    );
     expect(restarted.party.members[0]?.row).toBe('front');
-    expect(restarted.party.members[1]?.hp).toBe(12);
+    expect(restarted.party.members[1]?.hp).toBe(
+      Math.floor((12 * (10000 + expectedBonusBp) + 5000) / 10000),
+    );
     expect(restarted.party.members[1]?.row).toBe('back');
     expect(restarted.stats.deathFloor).toBeNull();
     expect(restarted.stats.deathCause).toBeNull();
@@ -2164,16 +2169,23 @@ describe('end-to-end full run loop (Floor 1 -> Shrine -> Battle -> Descend Growt
     expect(state.phase).toBe('victory');
     expect(state.stats.maxFloorReached).toBe(3);
 
-    // 6. Restart after Victory -> fresh Lv.1 stats on Floor 1 while preserving codex!
+    // 6. Restart after Victory -> fresh Lv.1 stats on Floor 1 boosted by preserved codex.globalBonusBp!
     const pactedBeforeRestart = state.codex.pactedSpeciesCount;
+    const bonusBeforeRestart = state.codex.globalBonusBp;
     dispatch({ type: 'restart', seed: 20261201 });
     expect(state.phase).toBe('explore');
     expect(state.floor).toBe(1);
     expect(state.relics).toEqual([]);
     expect(state.party.members[0]?.level).toBe(1);
-    expect(state.party.members[0]?.maxHp).toBe(70);
-    expect(state.party.members[0]?.atk).toBe(18);
-    expect(state.party.members[0]?.def).toBe(8);
+    expect(state.party.members[0]?.maxHp).toBe(
+      Math.floor((70 * (10000 + bonusBeforeRestart) + 5000) / 10000),
+    );
+    expect(state.party.members[0]?.atk).toBe(
+      Math.floor((18 * (10000 + bonusBeforeRestart) + 5000) / 10000),
+    );
+    expect(state.party.members[0]?.def).toBe(
+      Math.floor((8 * (10000 + bonusBeforeRestart) + 5000) / 10000),
+    );
     expect(state.codex.pactedSpeciesCount).toBe(pactedBeforeRestart);
 
     // 7. Full multi-floor deterministic replay + mid-run JSON round-trip yields identical hash!
@@ -5983,5 +5995,594 @@ describe('Deep RedTeam Audit Regression Suite (weakness cleanup, liveness, proto
     ).toBe(false);
     expect(getStatusStacks(afterEnemyEot.battle!.enemies[0]!, 'pending_echo')).toBe(18);
     expect(getStatusStacks(afterEnemyEot.battle!.enemies[0]!, 'vulnerable')).toBe(2);
+  });
+
+  it('promotes replacement before enemy on_break on simultaneous break+KO, keeps detonate_status AoE order-invariant, grants seal_aegis shield on lethal hit, and separates elite/boss enemySlots[] pools', () => {
+    const cPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('ally_fragile', 'wood', 'echo', {
+          baseStats: { maxHp: 50, atk: 12, def: 8, spd: 8 },
+          startingShield: 4,
+          skillIds: ['ally_pass'],
+        }),
+        makeSpecies('ally_bench_shield', 'earth', 'seal', {
+          baseStats: { maxHp: 100, atk: 12, def: 10, spd: 8 },
+          skillIds: ['ally_pass', 'bench_enter_shield'],
+        }),
+        makeSpecies('ally_aegis', 'metal', 'seal', {
+          baseStats: { maxHp: 90, atk: 20, def: 10, spd: 20 },
+          skillIds: ['aegis_lethal_det', 'aoe_det_corrode'],
+        }),
+        makeSpecies('foe_breaker', 'fire', 'ember', {
+          baseStats: { maxHp: 120, atk: 28, def: 8, spd: 20 },
+          skillIds: ['foe_heavy_hit', 'foe_on_break_strike'],
+        }),
+        makeSpecies('foe_low_front', 'wood', 'corrode', {
+          baseStats: { maxHp: 100, atk: 10, def: 8, spd: 6 },
+          skillIds: ['ally_pass'],
+        }),
+        makeSpecies('foe_high_back', 'water', 'echo', {
+          baseStats: { maxHp: 120, atk: 10, def: 10, spd: 6 },
+          skillIds: ['ally_pass'],
+        }),
+      ],
+      skills: [
+        {
+          id: 'ally_pass',
+          name: 'Pass',
+          description: 'Small shield',
+          element: 'earth',
+          trigger: 'active',
+          target: 'self',
+          effect: 'shield',
+          power: 1,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'shield', power: 1 }],
+        },
+        {
+          id: 'bench_enter_shield',
+          name: 'Enter Shield',
+          description: 'on_enter grants 30 shield',
+          element: 'earth',
+          trigger: 'on_enter',
+          target: 'self',
+          effect: 'shield',
+          power: 30,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'shield', power: 30 }],
+        },
+        {
+          id: 'foe_heavy_hit',
+          name: 'Heavy Hit',
+          description: 'High single-target hit',
+          element: 'fire',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 140,
+          basePower: 24,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 24 }],
+        },
+        {
+          id: 'foe_on_break_strike',
+          name: 'Break Followup',
+          description: 'on_break deals damage to opponent',
+          element: 'fire',
+          trigger: 'on_break',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          basePower: 14,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 14 }],
+        },
+        {
+          id: 'aegis_lethal_det',
+          name: 'Lethal Seal Aegis',
+          description: 'Damage + detonate target seal for caster shield',
+          element: 'metal',
+          clan: 'seal',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          basePower: 30,
+          cost: { type: 'stacks', amount: 2, statusId: 'seal', from: 'target' },
+          effects: [
+            { kind: 'damage', power: 30, pierceShield: true },
+            {
+              kind: 'detonate_status',
+              statusId: 'seal',
+              from: 'target',
+              consumeAll: true,
+              powerPerStack: 10,
+              bonusEffect: 'shield',
+            },
+          ],
+        },
+        {
+          id: 'aoe_det_corrode',
+          name: 'AoE Corrode Detonate',
+          description: 'AoE detonate corrode across all enemies',
+          element: 'metal',
+          clan: 'corrode',
+          trigger: 'active',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            {
+              kind: 'detonate_status',
+              statusId: 'corrode',
+              from: 'target',
+              consumeAll: true,
+              powerPerStack: 10,
+              bonusEffect: 'damage',
+            },
+          ],
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        {
+          floorMin: 1,
+          floorMax: 5,
+          speciesId: 'foe_breaker',
+          weight: 10,
+          tier: 'common',
+          enemySlots: [{ speciesId: 'foe_breaker', row: 'front', levelScaleBp: 10000 }],
+        },
+      ],
+    };
+
+    // 1. Simultaneous shield-break + active player KO must promote bench ally (active_switched + on_enter +30 shield)
+    // BEFORE foe_on_break_strike fires!
+    const runBreakKo = createRun(9801, {
+      starterParty: [{ speciesId: 'ally_fragile' }, { speciesId: 'ally_bench_shield' }],
+      content: cPack,
+    });
+    const { state: breakBattle0 } = walkIntoEncounter(runBreakKo, cPack);
+    const breakSetup: RunState = deepFreeze({
+      ...breakBattle0,
+      party: {
+        ...breakBattle0.party,
+        members: breakBattle0.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: 5, shield: 4 } : { ...m, hp: 100, shield: 0 },
+        ),
+      },
+    });
+    const afterBreakKo = step(breakSetup, { type: 'use_skill', skillIndex: 0 }, cPack);
+    expect(afterBreakKo.party.activeIndex).toBe(1);
+    const switchEvIdx = afterBreakKo.lastEvents.findIndex((ev) => ev.type === 'active_switched');
+    const onBreakEvIdx = afterBreakKo.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'foe_on_break_strike',
+    );
+    expect(switchEvIdx).toBeGreaterThanOrEqual(0);
+    expect(onBreakEvIdx).toBeGreaterThan(switchEvIdx);
+    // Because bench ally promoted and triggered on_enter (+30 shield) BEFORE on_break hit, its shield absorbed the break hit!
+    const onBreakEv = afterBreakKo.lastEvents[onBreakEvIdx];
+    if (onBreakEv?.type === 'attack_resolved') {
+      expect(onBreakEv.blockedByShield).toBeGreaterThan(0);
+    }
+
+    // 2. detonate_status AoE is strictly invariant to [Front, Back] vs [Back, Front] enemy ordering
+    const runDet = createRun(9802, {
+      starterParty: [{ speciesId: 'ally_aegis' }],
+      content: cPack,
+    });
+    const { state: detBattle0 } = walkIntoEncounter(runDet, cPack);
+    const frontFoe = {
+      ...createEnemyCreatureFromSlot({ speciesId: 'foe_low_front', row: 'front', levelScaleBp: 10000 }, 1, 11, cPack),
+      hp: 5,
+      shield: 0,
+      statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+    };
+    const backFoe = {
+      ...createEnemyCreatureFromSlot({ speciesId: 'foe_high_back', row: 'back', levelScaleBp: 10000 }, 1, 22, cPack),
+      hp: 120,
+      shield: 0,
+      statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+    };
+    const orderAB = step(
+      deepFreeze({ ...detBattle0, battle: { ...detBattle0.battle!, enemies: [frontFoe, backFoe] } }),
+      { type: 'use_skill', skillIndex: 1 },
+      cPack,
+    );
+    const orderBA = step(
+      deepFreeze({ ...detBattle0, battle: { ...detBattle0.battle!, enemies: [backFoe, frontFoe] } }),
+      { type: 'use_skill', skillIndex: 1 },
+      cPack,
+    );
+    const backDmgAB = orderAB.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'aoe_det_corrode' && ev.targetUid === backFoe.uid,
+    );
+    const backDmgBA = orderBA.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'aoe_det_corrode' && ev.targetUid === backFoe.uid,
+    );
+    expect(backDmgAB).toBeDefined();
+    expect(backDmgBA).toBeDefined();
+    if (backDmgAB?.type === 'attack_resolved' && backDmgBA?.type === 'attack_resolved') {
+      expect(backDmgAB.damage).toBe(backDmgBA.damage);
+    }
+
+    // 3. seal_aegis (damage + detonate_status bonusEffect: 'shield') still grants shield when hit 1 kills target
+    const lethalSealFoe = {
+      ...frontFoe,
+      hp: 5,
+      statuses: [{ id: 'seal', stacks: 2, duration: 3 }],
+    };
+    const livingPartner = { ...backFoe, hp: 120, statuses: [] };
+    const afterLethalAegis = step(
+      deepFreeze({
+        ...detBattle0,
+        party: {
+          ...detBattle0.party,
+          members: detBattle0.party.members.map((m) => ({ ...m, shield: 0 })),
+        },
+        battle: { ...detBattle0.battle!, enemies: [lethalSealFoe, livingPartner] },
+      }),
+      { type: 'use_skill', skillIndex: 0 },
+      cPack,
+    );
+    // Hit 1 kills lethalSealFoe; detonate_status harvests 2 seal * 10 = 20 shield!
+    expect(afterLethalAegis.battle?.enemies[0]?.hp).toBe(0);
+    expect(afterLethalAegis.party.members[0]?.shield).toBeGreaterThanOrEqual(20);
+
+    // 4. CONTENT_PACK Floor 1 elite nodes strictly spawn Floor-1 elite species and use their scaled enemySlots[] (powerScaleBp < 10000)
+    const f1EliteSpecies = new Set(
+      CONTENT_PACK.encounters
+        .filter((e) => e.floorMin <= 1 && 1 <= e.floorMax && e.tier === 'elite')
+        .map((e) => e.speciesId),
+    );
+    const f1CommonSpecies = new Set(
+      CONTENT_PACK.encounters
+        .filter((e) => e.floorMin <= 1 && 1 <= e.floorMax && e.tier === 'common')
+        .map((e) => e.speciesId),
+    );
+    const liveRun = createRun(9803, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+    });
+    const elites = liveRun.dungeon.encounters.filter((e) => e.tier === 'elite');
+    const commons = liveRun.dungeon.encounters.filter((e) => e.tier === 'common');
+    expect(elites.length).toBeGreaterThan(0);
+    for (const el of elites) {
+      expect(f1EliteSpecies.has(el.speciesId)).toBe(true);
+    }
+    for (const cm of commons) {
+      expect(f1CommonSpecies.has(cm.speciesId)).toBe(true);
+    }
+
+    // 5. Enemy AoE wave snapshots pre-wave rows & living front: both back-row allies take identical 60% damage
+    // even when Ally 0 dies mid-wave and Ally 1 promotes mid-wave!
+    const aoePack: ContentPack = {
+      ...cPack,
+      species: [
+        ...cPack.species,
+        makeSpecies('ally_back_twin', 'earth', 'seal', {
+          baseStats: { maxHp: 100, atk: 12, def: 10, spd: 8 },
+          skillIds: ['ally_pass'],
+        }),
+        makeSpecies('ally_enter_killer', 'earth', 'seal', {
+          baseStats: { maxHp: 100, atk: 30, def: 10, spd: 8 },
+          skillIds: ['ally_pass', 'enter_kill_attacker', 'on_hit_self_shield'],
+        }),
+        makeSpecies('foe_aoe_sweeper', 'fire', 'ember', {
+          baseStats: { maxHp: 120, atk: 24, def: 8, spd: 20 },
+          skillIds: ['foe_sweep_all'],
+        }),
+      ],
+      skills: [
+        ...cPack.skills,
+        {
+          id: 'foe_sweep_all',
+          name: 'Foe Sweep All',
+          description: 'AoE damage across all party members',
+          element: 'fire',
+          trigger: 'active',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 120,
+          basePower: 20,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 20 }],
+        },
+        {
+          id: 'enter_kill_attacker',
+          name: 'Enter Kill Attacker',
+          description: 'on_enter deals lethal hit to front enemy',
+          element: 'earth',
+          trigger: 'on_enter',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 200,
+          basePower: 40,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 40 }],
+        },
+        {
+          id: 'on_hit_self_shield',
+          name: 'On Hit Ward',
+          description: 'on_hit grants +12 self shield',
+          element: 'earth',
+          trigger: 'on_hit',
+          target: 'self',
+          effect: 'shield',
+          power: 12,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'shield', power: 12 }],
+        },
+      ],
+      encounters: [
+        {
+          floorMin: 1,
+          floorMax: 5,
+          speciesId: 'foe_aoe_sweeper',
+          weight: 10,
+          tier: 'common',
+          enemySlots: [
+            { speciesId: 'foe_aoe_sweeper', row: 'front', levelScaleBp: 10000 },
+            { speciesId: 'foe_high_back', row: 'back', levelScaleBp: 10000 },
+          ],
+        },
+      ],
+    };
+
+    const runAoe = createRun(9804, {
+      starterParty: [
+        { speciesId: 'ally_fragile' },
+        { speciesId: 'ally_back_twin' },
+        { speciesId: 'ally_back_twin' },
+      ],
+      content: aoePack,
+    });
+    const { state: aoeBattle0 } = walkIntoEncounter(runAoe, aoePack);
+    const aoeSetup: RunState = deepFreeze({
+      ...aoeBattle0,
+      party: {
+        ...aoeBattle0.party,
+        members: aoeBattle0.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: 5, shield: 0 } : { ...m, hp: 100, shield: 0 },
+        ),
+      },
+    });
+    const afterAoe = step(aoeSetup, { type: 'use_skill', skillIndex: 0 }, aoePack);
+    const sweepHits = afterAoe.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'foe_sweep_all',
+    );
+    expect(sweepHits).toHaveLength(3);
+    if (sweepHits[1]?.type === 'attack_resolved' && sweepHits[2]?.type === 'attack_resolved') {
+      // Both back-row twins took identical 60% damage in the same simultaneous wave!
+      expect(sweepHits[1].damage).toBe(sweepHits[2].damage);
+    }
+
+    // 6. If promoted replacement's on_enter KOs the attacking enemy mid-AoE, surviving damaged ally's on_hit STILL runs!
+    const runOnHit = createRun(9805, {
+      starterParty: [
+        { speciesId: 'ally_fragile' },
+        { speciesId: 'ally_enter_killer' },
+      ],
+      content: aoePack,
+    });
+    const { state: onHitBattle0 } = walkIntoEncounter(runOnHit, aoePack);
+    const onHitSetup: RunState = deepFreeze({
+      ...onHitBattle0,
+      party: {
+        ...onHitBattle0.party,
+        members: onHitBattle0.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: 5, shield: 0 } : { ...m, hp: 100, shield: 0 },
+        ),
+      },
+      battle: {
+        ...onHitBattle0.battle!,
+        enemies: onHitBattle0.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 5, shield: 0 } : e,
+        ),
+      },
+    });
+    const afterOnHit = step(onHitSetup, { type: 'use_skill', skillIndex: 0 }, aoePack);
+    expect(afterOnHit.battle?.enemies[0]?.hp).toBe(0);
+    // Replacement was damaged by foe_sweep_all, promoted & KO'd sweeper via on_enter, AND still got +12 shield from on_hit_self_shield!
+    expect(afterOnHit.party.members[1]?.shield).toBeGreaterThanOrEqual(12);
+
+    // 7. Pre-fainted corpses (hp === 0 before skill cast) must NEVER yield shield to detonate_status (bonusEffect: 'shield')!
+    const deadCorpse = { ...lethalSealFoe, hp: 0, statuses: [{ id: 'seal', stacks: 4, duration: 3 }] };
+    const preDeadRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'aegis_lethal_det',
+      skillElement: 'metal',
+      skillClan: 'seal',
+      skillTarget: 'enemy_active',
+      targetIndices: [0],
+      effects: [
+        {
+          kind: 'detonate_status',
+          statusId: 'seal',
+          from: 'target',
+          consumeAll: true,
+          powerPerStack: 10,
+          bonusEffect: 'shield',
+        },
+      ],
+      partyMembers: [{ ...detBattle0.party.members[0]!, shield: 0 }],
+      activeIndex: 0,
+      enemies: [deadCorpse],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: [],
+    });
+    expect(preDeadRes.partyMembers[0]?.shield).toBe(0);
+    expect(getStatusStacks(preDeadRes.enemies[0]!, 'seal')).toBe(4);
+  });
+
+  it('applies carried codex.globalBonusBp and v1.3 flat affix stats cleanly to starters without compounding on restart', () => {
+    // 1. Fresh run (codex === undefined) gets 0 bonus (exact baseStats preserved for parity baseline)
+    const fresh = createRun(9901, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+    });
+    expect(fresh.party.members[0]?.maxHp).toBe(78);
+    expect(fresh.party.members[0]?.atk).toBe(15);
+    expect(fresh.party.members[0]?.def).toBe(9);
+
+    // 2. Carried codex with 12/24 pacted (500 bp = +5%) and spoofed globalBonusBp=99999 must recompute exact +5%!
+    const halfEntries: Record<string, { speciesId: string; seenCount: number; pactedCount: number; discoveredAffixes: readonly string[] }> = {};
+    for (let i = 0; i < 12; i += 1) {
+      const sp = CONTENT_PACK.species[i]!;
+      halfEntries[sp.id] = { speciesId: sp.id, seenCount: 1, pactedCount: 1, discoveredAffixes: [] };
+    }
+    const halfCodex = {
+      entries: halfEntries,
+      pactedSpeciesCount: 12,
+      totalSpeciesCount: 24,
+      globalBonusBp: 99999, // spoofed! must be ignored and recomputed as 500 bp
+    };
+    const runWithHalf = createRun(9901, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      codex: halfCodex,
+      content: CONTENT_PACK,
+    });
+    // 78 * 1.05 = 81.9 -> 82; 15 * 1.05 = 15.75 -> 16; 9 * 1.05 = 9.45 -> 9
+    expect(runWithHalf.codex.globalBonusBp).toBe(500);
+    expect(runWithHalf.party.members[0]?.maxHp).toBe(82);
+    expect(runWithHalf.party.members[0]?.hp).toBe(82);
+    expect(runWithHalf.party.members[0]?.atk).toBe(16);
+    expect(runWithHalf.party.members[0]?.def).toBe(9);
+
+    // 3. Full codex (24/24 = 1000 bp = +10%) -> 78 -> 86, 15 -> 17, 9 -> 10
+    const fullEntries: Record<string, { speciesId: string; seenCount: number; pactedCount: number; discoveredAffixes: readonly string[] }> = {};
+    for (const sp of CONTENT_PACK.species) {
+      fullEntries[sp.id] = { speciesId: sp.id, seenCount: 1, pactedCount: 1, discoveredAffixes: [] };
+    }
+    const runWithFull = createRun(9901, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: {
+        entries: fullEntries,
+        pactedSpeciesCount: 24,
+        totalSpeciesCount: 24,
+        globalBonusBp: 1000,
+      },
+      content: CONTENT_PACK,
+    });
+    expect(runWithFull.party.members[0]?.maxHp).toBe(86);
+    expect(runWithFull.party.members[0]?.atk).toBe(17);
+    expect(runWithFull.party.members[0]?.def).toBe(10);
+
+    // 4. Repeated restarts must NEVER compound codex bonus!
+    const r1 = step(deepFreeze(runWithFull), { type: 'restart', seed: 9902 }, CONTENT_PACK);
+    const r2 = step(deepFreeze(r1), { type: 'restart', seed: 9903 }, CONTENT_PACK);
+    expect(r1.party.members[0]?.maxHp).toBe(86);
+    expect(r2.party.members[0]?.maxHp).toBe(86);
+    expect(r2.party.members[0]?.atk).toBe(17);
+    expect(r2.party.members[0]?.def).toBe(10);
+
+    // 5. v1.3 AffixStatMod flat fields (hpFlat/atkFlat/defFlat) apply cleanly before bp scaling
+    const flatPack: ContentPack = {
+      ...CONTENT_PACK,
+      affixes: [
+        ...CONTENT_PACK.affixes,
+        {
+          id: 'affix_v13_flat',
+          name: 'Flat Test',
+          description: 'Flat hp/atk/def + bp',
+          rarity: 'common',
+          statMod: { hpFlat: 10, atkFlat: 2, defFlat: 1, maxHpBp: 1000 },
+        },
+      ],
+    };
+    const flatRun = createRun(9904, {
+      starterParty: [{ speciesId: 'echo_eave', affixes: ['affix_v13_flat'] }],
+      content: flatPack,
+    });
+    // (78 + 10) * 1.10 = 96.8 -> 97; 15 + 2 = 17; 9 + 1 = 10
+    expect(flatRun.party.members[0]?.maxHp).toBe(97);
+    expect(flatRun.party.members[0]?.atk).toBe(17);
+    expect(flatRun.party.members[0]?.def).toBe(10);
+
+    // 6. Adversarial resilience: malformed codex (entries: null, null entry, totalSpeciesCount <= 0),
+    // non-finite AffixStatMod fields (NaN/Infinity), huge finite overflow, and repeated restart without ContentPack!
+    const malformedNullEntries = createRun(9905, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: { entries: null, pactedSpeciesCount: 10, totalSpeciesCount: 24, globalBonusBp: 500 } as unknown as RunState['codex'],
+      content: CONTENT_PACK,
+    });
+    expect(malformedNullEntries.party.members[0]?.maxHp).toBe(78);
+
+    const malformedNullCodex = createRun(9905, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: null as unknown as RunState['codex'],
+      content: CONTENT_PACK,
+    });
+    expect(malformedNullCodex.party.members[0]?.maxHp).toBe(78);
+    expect(malformedNullCodex.codex.totalSpeciesCount).toBe(24);
+
+    const zeroTotalCodex = createRun(9906, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      codex: {
+        entries: { echo_eave: { speciesId: 'echo_eave', seenCount: 1, pactedCount: 1, discoveredAffixes: [] }, bad: null as unknown as never },
+        pactedSpeciesCount: 1,
+        totalSpeciesCount: 0,
+        globalBonusBp: 1000,
+      },
+      content: CONTENT_PACK,
+    });
+    expect(zeroTotalCodex.codex.globalBonusBp).toBe(0);
+    expect(zeroTotalCodex.party.members[0]?.maxHp).toBe(78);
+
+    const hostileAffixPack: ContentPack = {
+      ...CONTENT_PACK,
+      affixes: [
+        ...CONTENT_PACK.affixes,
+        {
+          id: 'affix_nonfinite',
+          name: 'Hostile',
+          description: 'Non-finite statMod fields',
+          rarity: 'common',
+          statMod: {
+            hpFlat: Number.NaN,
+            atkFlat: Number.POSITIVE_INFINITY,
+            defFlat: Number.NEGATIVE_INFINITY,
+            spdFlat: Number.NaN,
+            maxHpBp: Number.POSITIVE_INFINITY,
+          },
+        },
+        {
+          id: 'affix_huge',
+          name: 'Overflow',
+          description: 'Huge finite values',
+          rarity: 'common',
+          statMod: { hpFlat: 1e305, maxHpBp: 1e305 },
+        },
+      ],
+    };
+    const safeHostileRun = createRun(9907, {
+      starterParty: [{ speciesId: 'echo_eave', affixes: ['affix_nonfinite'] }],
+      codex: halfCodex,
+      content: hostileAffixPack,
+    });
+    // Invalid affix fields ignored cleanly without wiping base stats or codex +5% bonus!
+    expect(safeHostileRun.party.members[0]?.maxHp).toBe(82);
+    expect(safeHostileRun.party.members[0]?.atk).toBe(16);
+    expect(safeHostileRun.party.members[0]?.def).toBe(9);
+    expect(safeHostileRun.party.members[0]?.spd).toBe(16);
+
+    const boundedHugeRun = createRun(9908, {
+      starterParty: [{ speciesId: 'echo_eave', affixes: ['affix_huge'] }],
+      content: hostileAffixPack,
+    });
+    expect(Number.isSafeInteger(boundedHugeRun.party.members[0]?.maxHp)).toBe(true);
+
+    const noContentRun = createRun(9909, { starterParty: [{ speciesId: 'starter_echo' }] });
+    const nc1 = step(deepFreeze(noContentRun), { type: 'restart', seed: 9910 });
+    const nc2 = step(deepFreeze(nc1), { type: 'restart', seed: 9911 });
+    expect(nc2.party.members[0]?.maxHp).toBe(nc1.party.members[0]?.maxHp);
   });
 });
