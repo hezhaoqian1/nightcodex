@@ -669,6 +669,11 @@ export function mountHud(
   const previewBadge = createEl('span', 'nc-preview-badge', '预览态');
   previewBadge.hidden = true;
 
+  const saveBtn = createEl('button', 'nc-btn nc-save-pill', '✓ 进度已保存');
+  saveBtn.type = 'button';
+  saveBtn.hidden = true;
+  saveBtn.setAttribute('aria-label', '立即确认保存本地进度');
+
   const codexBtn = createEl('button', 'nc-btn nc-btn--amber');
   codexBtn.type = 'button';
   const codexBtnText = createEl('span', undefined, '兽谱 (0/0)');
@@ -684,6 +689,7 @@ export function mountHud(
   muteBtn.textContent = '♪ 音效 [M]';
 
   topRight.appendChild(previewBadge);
+  topRight.appendChild(saveBtn);
   topRight.appendChild(codexBtn);
   topRight.appendChild(muteBtn);
 
@@ -1195,6 +1201,11 @@ export function mountHud(
     handlers?.onOpenCodex?.();
   };
 
+  const onSaveClick = (): void => {
+    saveBtn.blur();
+    handlers?.onManualSave?.();
+  };
+
   const onMuteClick = (): void => {
     muteBtn.blur();
     handlers?.onToggleMute?.();
@@ -1276,6 +1287,7 @@ export function mountHud(
   };
 
   codexBtn.addEventListener('click', onCodexClick);
+  saveBtn.addEventListener('click', onSaveClick);
   muteBtn.addEventListener('click', onMuteClick);
   skillBtn0.addEventListener('click', onSkill0Click);
   skillBtn1.addEventListener('click', onSkill1Click);
@@ -1323,14 +1335,33 @@ export function mountHud(
     seedPill.textContent = vm.seedLabel;
     seedPill.hidden = vm.seedLabel.trim().length === 0;
 
-    if (vm.latestEventLine && vm.latestEventLine.trim().length > 0) {
+    if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
+      whisperBar.hidden = false;
+      whisperBar.textContent = vm.saveNotice.text;
+      whisperBar.className =
+        vm.saveNotice.tone === 'warn'
+          ? 'nc-whisper-bar nc-whisper-bar--warn'
+          : 'nc-whisper-bar nc-whisper-bar--saved';
+    } else if (vm.latestEventLine && vm.latestEventLine.trim().length > 0) {
       whisperBar.hidden = false;
       whisperBar.textContent = vm.latestEventLine;
+      whisperBar.className = 'nc-whisper-bar';
     } else {
       whisperBar.hidden = true;
+      whisperBar.className = 'nc-whisper-bar';
     }
 
     previewBadge.hidden = options?.isPreview !== true;
+    if (options?.isPreview !== true && vm.saveStatusLabel && vm.saveStatusLabel.trim().length > 0) {
+      saveBtn.hidden = false;
+      saveBtn.textContent = vm.saveStatusLabel;
+      saveBtn.className =
+        vm.saveNotice?.tone === 'warn' || vm.saveStatusLabel.startsWith('⚠')
+          ? 'nc-btn nc-save-pill nc-save-pill--warn'
+          : 'nc-btn nc-save-pill';
+    } else {
+      saveBtn.hidden = true;
+    }
 
     codexBtnText.textContent = `兽谱 (${safeBoundCount}/${safeTotalSpecies})`;
     codexBtnPct.textContent = `${safeCompletionPct}%`;
@@ -1371,6 +1402,7 @@ export function mountHud(
     }
     destroyed = true;
     codexBtn.removeEventListener('click', onCodexClick);
+    saveBtn.removeEventListener('click', onSaveClick);
     muteBtn.removeEventListener('click', onMuteClick);
     skillBtn0.removeEventListener('click', onSkill0Click);
     skillBtn1.removeEventListener('click', onSkill1Click);

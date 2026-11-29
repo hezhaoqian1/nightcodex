@@ -1145,7 +1145,7 @@ export class NightcodexAudio {
   // Procedural Synthesis Recipes (`docs/ART.md` §8.3 — All 14 Cues)
   // =========================================================================
 
-  /** 1. `footstep`: feather-light flagstone step (BP 420–680Hz, Q=2.2, 35ms) + soft sine core (110→65Hz, 25ms), peak 0.08 */
+  /** 1. `footstep`: whisper-quiet flagstone step (BP 420–680Hz, Q=2.2, 35ms) + soft sine core (110→65Hz, 25ms), peak ~0.03 */
   private playFootstep(ctx: AudioContext, dest: GainNode, t: number): void {
     const pitch = this.nextPitchJitter();
     this.runTrackedVoice((sources, nodes) => {
@@ -1162,7 +1162,7 @@ export class NightcodexAudio {
         const noiseGain = ctx.createGain();
         nodes.push(noiseGain);
         setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(noiseGain.gain, 0.075, t + 0.003);
+        linearRampParam(noiseGain.gain, 0.028, t + 0.003);
         expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.035);
 
         source.connect(bp);
@@ -1180,7 +1180,7 @@ export class NightcodexAudio {
       const oscGain = ctx.createGain();
       nodes.push(oscGain);
       setParamValue(oscGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(oscGain.gain, 0.055, t + 0.002);
+      linearRampParam(oscGain.gain, 0.022, t + 0.002);
       expRampParam(oscGain.gain, MIN_EXP_GAIN, t + 0.025);
 
       osc.connect(oscGain);
@@ -1239,7 +1239,7 @@ export class NightcodexAudio {
     });
   }
 
-  /** 3. `hit-light`: restrained routine stone/wood tap (280→95Hz, 65ms + narrow BP 1200Hz), intentionally light (peak ~0.13) */
+  /** 3. `hit-light`: near-inaudible routine stone/wood tick (280→95Hz, 65ms + narrow BP 1200Hz), peak ~0.04 */
   private playHitLight(
     ctx: AudioContext,
     dest: GainNode,
@@ -1264,7 +1264,7 @@ export class NightcodexAudio {
       const triGain = ctx.createGain();
       nodes.push(triGain);
       setParamValue(triGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(triGain.gain, 0.085, t + 0.002);
+      linearRampParam(triGain.gain, 0.032, t + 0.002);
       expRampParam(triGain.gain, MIN_EXP_GAIN, t + 0.068);
 
       tri.connect(triLp);
@@ -1285,7 +1285,7 @@ export class NightcodexAudio {
         const clickGain = ctx.createGain();
         nodes.push(clickGain);
         setParamValue(clickGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(clickGain.gain, 0.048, t + 0.002);
+        linearRampParam(clickGain.gain, 0.018, t + 0.002);
         expRampParam(clickGain.gain, MIN_EXP_GAIN, t + 0.02);
 
         source.connect(clickBp);
@@ -1316,7 +1316,7 @@ export class NightcodexAudio {
     const drumGain = ctx.createGain();
     nodes.push(drumGain);
     setParamValue(drumGain.gain, MIN_EXP_GAIN, t);
-    linearRampParam(drumGain.gain, 0.135 * scale, t + 0.002);
+    linearRampParam(drumGain.gain, 0.045 * scale, t + 0.002);
     expRampParam(drumGain.gain, MIN_EXP_GAIN, t + 0.128);
 
     drum.connect(drumGain);
@@ -1336,7 +1336,7 @@ export class NightcodexAudio {
       const noiseGain = ctx.createGain();
       nodes.push(noiseGain);
       setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(noiseGain.gain, 0.065 * scale, t + 0.002);
+      linearRampParam(noiseGain.gain, 0.022 * scale, t + 0.002);
       expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.128);
 
       source.connect(lp);
@@ -1346,7 +1346,7 @@ export class NightcodexAudio {
     }
   }
 
-  /** 4. `hit-heavy`: deep sine drum core (160→48Hz) + pink noise (LP 650Hz), atk 2ms, dec 135ms, peak 0.32 */
+  /** 4. `hit-heavy`: whisper-restrained routine impact (160→48Hz + LP 650Hz pink noise), peak ~0.06 */
   private playHitHeavy(
     ctx: AudioContext,
     dest: GainNode,
@@ -1359,7 +1359,7 @@ export class NightcodexAudio {
     });
   }
 
-  /** 5. `hit-crit`: `hit-heavy` + inharmonic bronze chime (A4 440Hz + 1214.40Hz [2.76x]), LP 1800Hz, dec 320ms, peak 0.34 */
+  /** 5. `hit-crit`: light impact + delicate bronze chime (A4 440Hz + 1214.40Hz [2.76x]), LP 1800Hz, dec 320ms, peak ~0.09 */
   private playHitCrit(
     ctx: AudioContext,
     dest: GainNode,
@@ -1386,7 +1386,7 @@ export class NightcodexAudio {
       const fundGain = ctx.createGain();
       nodes.push(fundGain);
       setParamValue(fundGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(fundGain.gain, 0.08, t + 0.004);
+      linearRampParam(fundGain.gain, 0.045, t + 0.004);
       expRampParam(fundGain.gain, MIN_EXP_GAIN, t + 0.324);
 
       fundamental.connect(fundGain);
@@ -1402,7 +1402,7 @@ export class NightcodexAudio {
       const overGain = ctx.createGain();
       nodes.push(overGain);
       setParamValue(overGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(overGain.gain, 0.03, t + 0.004);
+      linearRampParam(overGain.gain, 0.016, t + 0.004);
       expRampParam(overGain.gain, MIN_EXP_GAIN, t + 0.24);
 
       overtone.connect(overGain);
@@ -1412,7 +1412,7 @@ export class NightcodexAudio {
     });
   }
 
-  /** 6. `shield-break`: HP white noise (2400Hz, 90ms) + 3 descending jade chimes (D5→C5→A4, 28ms step, tail 360ms) + ducking, peak 0.32 */
+  /** 6. `shield-break`: restrained HP shatter + 3 soft descending jade chimes (D5→C5→A4) + ducking, peak ~0.12 */
   private playShieldBreak(
     ctx: AudioContext,
     dest: GainNode,
@@ -1439,7 +1439,7 @@ export class NightcodexAudio {
         const shatterGain = ctx.createGain();
         nodes.push(shatterGain);
         setParamValue(shatterGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(shatterGain.gain, 0.145, t + 0.003);
+        linearRampParam(shatterGain.gain, 0.065, t + 0.003);
         expRampParam(shatterGain.gain, MIN_EXP_GAIN, t + 0.093);
 
         source.connect(hp);
@@ -1470,7 +1470,7 @@ export class NightcodexAudio {
         const fundGain = ctx.createGain();
         nodes.push(fundGain);
         setParamValue(fundGain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(fundGain.gain, 0.075, ti + 0.004);
+        linearRampParam(fundGain.gain, 0.032, ti + 0.004);
         expRampParam(fundGain.gain, MIN_EXP_GAIN, ti + 0.364);
 
         fund.connect(fundGain);
@@ -1487,7 +1487,7 @@ export class NightcodexAudio {
         const harmGain = ctx.createGain();
         nodes.push(harmGain);
         setParamValue(harmGain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(harmGain.gain, 0.018, ti + 0.004);
+        linearRampParam(harmGain.gain, 0.008, ti + 0.004);
         expRampParam(harmGain.gain, MIN_EXP_GAIN, ti + 0.21);
 
         harm.connect(harmGain);
@@ -1499,7 +1499,7 @@ export class NightcodexAudio {
     this.duckAmbience(t);
   }
 
-  /** 7. `weakness-add`: descending dark stone two-note tap (G3 196Hz → D3 146.83Hz, triangle, LP 700Hz), atk 4ms, dec 160ms, peak 0.20 */
+  /** 7. `weakness-add`: whisper-quiet descending stone tap (G3→D3, triangle, LP 700Hz), peak ~0.05 */
   private playWeaknessAdd(
     ctx: AudioContext,
     dest: GainNode,
@@ -1516,8 +1516,8 @@ export class NightcodexAudio {
       lp.connect(dest);
 
       const steps: readonly { readonly freq: number; readonly offset: number; readonly peak: number; readonly decay: number }[] = [
-        { freq: PENTATONIC_D_HZ.G3, offset: 0, peak: 0.095, decay: 0.11 },
-        { freq: PENTATONIC_D_HZ.D3, offset: 0.055, peak: 0.115, decay: 0.15 },
+        { freq: PENTATONIC_D_HZ.G3, offset: 0, peak: 0.042, decay: 0.11 },
+        { freq: PENTATONIC_D_HZ.D3, offset: 0.055, peak: 0.05, decay: 0.15 },
       ];
 
       for (const step of steps) {
@@ -1541,12 +1541,12 @@ export class NightcodexAudio {
     });
   }
 
-  /** 8. `heal`: soft rising pure-sine jade bell dyad (F4 349.23Hz → A4 440Hz, 55ms step, atk 12ms, dec 380ms), peak 0.18 */
+  /** 8. `heal`: soft rising pure-sine jade bell dyad (F4→A4), peak ~0.08 */
   private playHeal(ctx: AudioContext, dest: GainNode, t: number): void {
     this.runTrackedVoice((sources, nodes) => {
       const notes: readonly { readonly freq: number; readonly peak: number }[] = [
-        { freq: PENTATONIC_D_HZ.F4, peak: 0.088 },
-        { freq: PENTATONIC_D_HZ.A4, peak: 0.098 },
+        { freq: PENTATONIC_D_HZ.F4, peak: 0.05 },
+        { freq: PENTATONIC_D_HZ.A4, peak: 0.058 },
       ];
 
       for (let i = 0; i < notes.length; i++) {
@@ -1575,7 +1575,7 @@ export class NightcodexAudio {
     });
   }
 
-  /** 9. `unit-swap`: pink noise silk sweep (BP 320→920Hz, 140ms) + bamboo chime (G4 392Hz, dec 120ms), peak 0.18 */
+  /** 9. `unit-swap`: whisper-light silk sweep (BP 320→920Hz) + subtle bamboo chime (G4 392Hz), peak ~0.07 */
   private playUnitSwap(ctx: AudioContext, dest: GainNode, t: number): void {
     this.runTrackedVoice((sources, nodes) => {
       if (this.pinkNoiseBuffer !== null) {
@@ -1591,7 +1591,7 @@ export class NightcodexAudio {
         const sweepGain = ctx.createGain();
         nodes.push(sweepGain);
         setParamValue(sweepGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(sweepGain.gain, 0.09, t + 0.035);
+        linearRampParam(sweepGain.gain, 0.036, t + 0.035);
         expRampParam(sweepGain.gain, MIN_EXP_GAIN, t + 0.142);
 
         source.connect(bp);
@@ -1609,7 +1609,7 @@ export class NightcodexAudio {
       const chimeGain = ctx.createGain();
       nodes.push(chimeGain);
       setParamValue(chimeGain.gain, MIN_EXP_GAIN, tChime);
-      linearRampParam(chimeGain.gain, 0.1, tChime + 0.004);
+      linearRampParam(chimeGain.gain, 0.042, tChime + 0.004);
       expRampParam(chimeGain.gain, MIN_EXP_GAIN, tChime + 0.124);
 
       chime.connect(chimeGain);
@@ -1619,7 +1619,7 @@ export class NightcodexAudio {
     });
   }
 
-  /** 9b. `unit-defeat`: weighty key-moment toll for a fallen beast (G3→D3→A2 muted bronze descent + dark lowpass breath + ducking), peak ~0.32 */
+  /** 9b. `unit-defeat`: hero accent toll for a fallen beast (G3→D3→A2 muted bronze descent + dark lowpass breath + ducking), peak ~0.34 */
   private playUnitDefeat(ctx: AudioContext, dest: GainNode, t: number): void {
     this.runTrackedVoice((sources, nodes) => {
       const lp = ctx.createBiquadFilter();
@@ -1630,9 +1630,9 @@ export class NightcodexAudio {
       lp.connect(dest);
 
       const tollNotes: readonly { readonly freq: number; readonly offset: number; readonly peak: number; readonly decay: number }[] = [
-        { freq: PENTATONIC_D_HZ.G3, offset: 0, peak: 0.11, decay: 0.28 },
-        { freq: PENTATONIC_D_HZ.D3, offset: 0.075, peak: 0.13, decay: 0.42 },
-        { freq: PENTATONIC_D_HZ.A2, offset: 0.16, peak: 0.19, decay: 0.68 },
+        { freq: PENTATONIC_D_HZ.G3, offset: 0, peak: 0.125, decay: 0.28 },
+        { freq: PENTATONIC_D_HZ.D3, offset: 0.075, peak: 0.15, decay: 0.42 },
+        { freq: PENTATONIC_D_HZ.A2, offset: 0.16, peak: 0.22, decay: 0.68 },
       ];
 
       for (const note of tollNotes) {
@@ -1672,7 +1672,7 @@ export class NightcodexAudio {
     this.duckAmbience(t);
   }
 
-  /** 10. `bind-cast`: resonant fifth drone swell (D4 293.66Hz + A4 440Hz), LP 300→1400Hz over 420ms, peak 0.22 */
+  /** 10. `bind-cast`: subtle fifth drone swell (D4 293.66Hz + A4 440Hz), LP 300→1400Hz over 420ms, peak ~0.09 */
   private playBindCast(ctx: AudioContext, dest: GainNode, t: number): void {
     this.runTrackedVoice((sources, nodes) => {
       const lp = ctx.createBiquadFilter();
@@ -1685,7 +1685,7 @@ export class NightcodexAudio {
       const swellGain = ctx.createGain();
       nodes.push(swellGain);
       setParamValue(swellGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(swellGain.gain, 0.205, t + 0.34);
+      linearRampParam(swellGain.gain, 0.095, t + 0.34);
       expRampParam(swellGain.gain, MIN_EXP_GAIN, t + 0.425);
 
       lp.connect(swellGain);
@@ -1714,14 +1714,14 @@ export class NightcodexAudio {
     });
   }
 
-  /** 11. `bind-success`: ceremonial 4-note ascending pentatonic guqin/jade arpeggio (D4→G4→A4→D5, 65ms step, tail 820ms + ducking), weighty milestone peak ~0.34 */
+  /** 11. `bind-success`: hero accent 4-note ascending pentatonic guqin arpeggio (D4→G4→A4→D5, tail 820ms + ducking), peak ~0.36 */
   private playBindSuccess(ctx: AudioContext, dest: GainNode, t: number): void {
     this.runTrackedVoice((sources, nodes) => {
       const arpeggio: readonly { readonly freq: number; readonly amp: number }[] = [
-        { freq: PENTATONIC_D_HZ.D4, amp: 0.09 },
-        { freq: PENTATONIC_D_HZ.G4, amp: 0.10 },
-        { freq: PENTATONIC_D_HZ.A4, amp: 0.115 },
-        { freq: PENTATONIC_D_HZ.D5, amp: 0.135 },
+        { freq: PENTATONIC_D_HZ.D4, amp: 0.105 },
+        { freq: PENTATONIC_D_HZ.G4, amp: 0.118 },
+        { freq: PENTATONIC_D_HZ.A4, amp: 0.132 },
+        { freq: PENTATONIC_D_HZ.D5, amp: 0.155 },
       ];
 
       for (let i = 0; i < arpeggio.length; i++) {
@@ -1791,7 +1791,7 @@ export class NightcodexAudio {
     this.duckAmbience(t);
   }
 
-  /** 12. `bind-fail`: dark tritone bronze rumble (A2 110Hz + Eb3 155.56Hz) strictly through LP 480Hz (Q=1.5) + gritty low shatter + ducking, dec 380ms, peak 0.32 */
+  /** 12. `bind-fail`: restrained lowpass tritone bronze rumble (A2 110Hz + Eb3 155.56Hz, LP 480Hz, Q=1.5), dec 380ms, peak ~0.16 */
   private playBindFail(ctx: AudioContext, dest: GainNode, t: number): void {
     this.runTrackedVoice((sources, nodes) => {
       // Strict Lowpass 480Hz (Q=1.5) ensures zero harsh highs survive
@@ -1810,7 +1810,7 @@ export class NightcodexAudio {
       const lowGain = ctx.createGain();
       nodes.push(lowGain);
       setParamValue(lowGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(lowGain.gain, 0.165, t + 0.008);
+      linearRampParam(lowGain.gain, 0.095, t + 0.008);
       expRampParam(lowGain.gain, MIN_EXP_GAIN, t + 0.388);
 
       lowTone.connect(lowGain);
@@ -1834,7 +1834,7 @@ export class NightcodexAudio {
       const tritoneGain = ctx.createGain();
       nodes.push(tritoneGain);
       setParamValue(tritoneGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(tritoneGain.gain, 0.115, t + 0.008);
+      linearRampParam(tritoneGain.gain, 0.065, t + 0.008);
       expRampParam(tritoneGain.gain, MIN_EXP_GAIN, t + 0.388);
 
       tritone.connect(sawPreLp);
@@ -1849,7 +1849,7 @@ export class NightcodexAudio {
         const gritGain = ctx.createGain();
         nodes.push(gritGain);
         setParamValue(gritGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(gritGain.gain, 0.10, t + 0.004);
+        linearRampParam(gritGain.gain, 0.055, t + 0.004);
         expRampParam(gritGain.gain, MIN_EXP_GAIN, t + 0.19);
 
         source.connect(gritGain);
@@ -1857,10 +1857,9 @@ export class NightcodexAudio {
         source.start(t, offset, 0.2);
       }
     });
-    this.duckAmbience(t);
   }
 
-  /** 13. `boss-gong`: monumental 5-partial inharmonic bronze gong (D2 73.42Hz × [1, 1.41, 2.13, 2.91, 3.85]), atk 45ms, LP 240→1100→320Hz, tail 1800ms + ducking, peak 0.38 */
+  /** 13. `boss-gong`: monumental 5-partial inharmonic bronze gong (D2 73.42Hz × [1, 1.41, 2.13, 2.91, 3.85]), atk 45ms, LP 240→1100→320Hz, tail 1800ms + ducking, peak 0.40 */
   private playBossGong(ctx: AudioContext, dest: GainNode, t: number): void {
     this.runTrackedVoice((sources, nodes) => {
       const gongLp = ctx.createBiquadFilter();
@@ -1874,7 +1873,7 @@ export class NightcodexAudio {
       const gongGain = ctx.createGain();
       nodes.push(gongGain);
       setParamValue(gongGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(gongGain.gain, 0.38, t + 0.045);
+      linearRampParam(gongGain.gain, 0.4, t + 0.045);
       // RT60 (-60dB) tail calibrated cleanly across the full 1800ms temple gong resonance
       expRampParam(gongGain.gain, 0.0005, t + 1.845);
       linearRampParam(gongGain.gain, 0, t + 1.88);

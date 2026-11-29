@@ -1548,17 +1548,33 @@ describe('3. Exhaustive mapBattleEventToSfx and all 13 procedural SfxCueIds', ()
         .flatMap((g) => g.gain.events.map((e) => e.value ?? 0)),
     );
 
-    // Verify dynamic mix hierarchy: routine normal attack (hit-light) is strictly lighter than key moments
-    mockCtx.advanceTime(1.5);
-    const routineGainStart = mockCtx.gains.length;
-    expect(audio.playCue('hit-light')).toBe(true);
-    const routinePeakGain = Math.max(
-      ...mockCtx.gains
-        .slice(routineGainStart)
-        .flatMap((g) => g.gain.events.map((e) => e.value ?? 0)),
-    );
-    expect(routinePeakGain).toBeLessThan(0.12);
-    expect(defeatPeakGain).toBeGreaterThan(routinePeakGain * 1.8);
+    // Verify dynamic mix hierarchy: routine cues (footstep, hit-light, hit-heavy, unit-swap) stay whisper-quiet,
+    // reserving full ceremonial weight exclusively for the three hero accents (bind-success, unit-defeat, boss-gong).
+    const measureMaxRampGain = (cue: SfxCueId): number => {
+      mockCtx.advanceTime(1.5);
+      const startIdx = mockCtx.gains.length;
+      expect(audio.playCue(cue)).toBe(true);
+      return Math.max(
+        ...mockCtx.gains
+          .slice(startIdx)
+          .flatMap((g) => g.gain.events.map((e) => e.value ?? 0)),
+      );
+    };
+
+    const footstepPeak = measureMaxRampGain('footstep');
+    const routineLightPeak = measureMaxRampGain('hit-light');
+    const routineHeavyPeak = measureMaxRampGain('hit-heavy');
+    const swapPeak = measureMaxRampGain('unit-swap');
+    const bindSuccessPeak = measureMaxRampGain('bind-success');
+    const bossGongPeak = measureMaxRampGain('boss-gong');
+
+    expect(footstepPeak).toBeLessThan(0.04);
+    expect(routineLightPeak).toBeLessThan(0.05);
+    expect(routineHeavyPeak).toBeLessThan(0.06);
+    expect(swapPeak).toBeLessThan(0.06);
+    expect(bindSuccessPeak).toBeGreaterThan(routineHeavyPeak * 3);
+    expect(defeatPeakGain).toBeGreaterThan(routineHeavyPeak * 3.5);
+    expect(bossGongPeak).toBeGreaterThan(routineHeavyPeak * 6);
 
     // 4. shield-break (element bias + hard cap <= 8200Hz + ambience ducking) overlapped mid-duck by boss-gong
     mockCtx.advanceTime(1.5);

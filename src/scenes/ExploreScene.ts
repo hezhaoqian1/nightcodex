@@ -64,6 +64,7 @@ import type {
   BattleView,
   DungeonView,
   EnemyIntentView,
+  SaveNoticeView,
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
@@ -133,17 +134,52 @@ const PREVENT_DEFAULT_CODES: ReadonlySet<string> = new Set([
   'Space',
 ]);
 
-function formatBootSaveNotice(notice: BootSaveNotice): string | null {
-  switch (notice) {
-    case 'resumed':
-      return '已从本地存档精确续接本次夜潜';
-    case 'meta_loaded':
-      return '已载入本地兽谱存档 · 提灯启程';
-    case 'run_degraded':
-      return '局内存档已损坏并自动清理 · 已保留兽谱重新下潜';
-    case 'none':
-      return null;
+function resolveBootSaveNotice(
+  notice: BootSaveNotice,
+  metaDegraded: boolean,
+  runDegraded: boolean,
+  state: RunState,
+): SaveNoticeView | null {
+  const boundCount = state.codex.pactedSpeciesCount;
+  const totalCount = Math.max(state.codex.totalSpeciesCount, CONTENT_PACK.species.length);
+
+  if (metaDegraded && notice === 'resumed') {
+    return {
+      tone: 'warn',
+      text: `⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），局内进度已续接（第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}）`,
+    };
   }
+  if (metaDegraded && runDegraded) {
+    return {
+      tone: 'warn',
+      text: '⚠ 本地局内存档已清理，兽谱存档校验异常（原槽位已保护未覆盖），已安全开启新夜潜',
+    };
+  }
+  if (metaDegraded) {
+    return {
+      tone: 'warn',
+      text: '⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），已安全以临时记录启程',
+    };
+  }
+  if (runDegraded || notice === 'run_degraded') {
+    return {
+      tone: 'warn',
+      text: `⚠ 本地局内存档校验失败并已自动清理，已保留兽谱（${boundCount}/${totalCount}）重开`,
+    };
+  }
+  if (notice === 'resumed') {
+    return {
+      tone: 'saved',
+      text: `✓ 已从本地存档续接 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
+    };
+  }
+  if (notice === 'meta_loaded') {
+    return {
+      tone: 'saved',
+      text: `✓ 已从本地恢复兽谱（${boundCount}/${totalCount}）· 提灯启程`,
+    };
+  }
+  return null;
 }
 
 function resolvePreviewScenario(): PreviewScenario | null {
@@ -556,8 +592,10 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly persistRun: boolean;
   private readonly persistMeta: boolean;
+  private readonly metaProtected: boolean;
   private metaProgress: MetaProgress | null = null;
-  private bootNotice: string | null = null;
+  private saveNotice: SaveNoticeView | null = null;
+  private hasSavedProgress = false;
 
   private uiContainer: HTMLElement | null = null;
   private hud: HudController | null = null;
@@ -579,6 +617,16 @@ export class ExploreScene extends Phaser.Scene {
     this.unlockAudioIfNeeded();
   };
 
+  private readonly handlePageHide = (): void => {
+    this.flushSaveSilently();
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.flushSaveSilently();
+    }
+  };
+
   constructor(options?: ExploreSceneOptions) {
     super({ key: 'ExploreScene' });
     this.uiContainerOption = options?.uiContainer;
@@ -590,6 +638,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.previewScenario !== null) {
       this.persistRun = false;
       this.persistMeta = false;
+      this.metaProtected = false;
       this.runState = null;
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
     } else {
@@ -608,14 +657,20 @@ export class ExploreScene extends Phaser.Scene {
         defaultFloors: DEFAULT_MAX_FLOORS,
       });
 
+      const metaDegraded =
+        metaRes.status === 'corrupted' || metaRes.status === 'version_mismatch';
+      const runDegraded =
+        runRes.status === 'corrupted' || runRes.status === 'version_mismatch';
+
       this.persistRun = bootPlan.persistRun;
-      this.persistMeta = bootPlan.persistMeta;
+      this.persistMeta = bootPlan.persistMeta && !metaDegraded;
+      this.metaProtected = metaDegraded;
       this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
-      this.bootNotice = formatBootSaveNotice(bootPlan.notice);
 
       if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
         this.runState = bootPlan.resumedState;
         this.activeBattleEncounterId = bootPlan.resumedState.battle?.encounterId ?? null;
+        this.hasSavedProgress = true;
       } else {
         this.runState = createRun(bootPlan.seed, {
           starterParty: DEFAULT_STARTER_PARTY,
@@ -627,13 +682,26 @@ export class ExploreScene extends Phaser.Scene {
             : {}),
         });
         if (this.persistRun) {
-          saveRunState(this.runState);
+          const runWrite = saveRunState(this.runState);
+          if (runWrite.ok) {
+            this.hasSavedProgress = true;
+          }
         }
-        if (this.persistMeta && this.metaProgress === null) {
+        if (this.persistMeta && this.metaProgress === null && !metaDegraded) {
           this.metaProgress = mergeMetaFromRun(null, this.runState);
-          saveMetaProgress(this.metaProgress);
+          const metaWrite = saveMetaProgress(this.metaProgress);
+          if (metaWrite.ok) {
+            this.hasSavedProgress = true;
+          }
         }
       }
+
+      this.saveNotice = resolveBootSaveNotice(
+        bootPlan.notice,
+        metaDegraded,
+        runDegraded,
+        this.runState,
+      );
 
       this.vmSource = createLiveViewModelSource(
         () => {
@@ -710,6 +778,10 @@ export class ExploreScene extends Phaser.Scene {
             this.dispatch({ type: 'flee' });
           }
         },
+        onManualSave: () => {
+          this.unlockAudioIfNeeded();
+          this.flushSaveManually();
+        },
       });
 
       this.codexModal = mountCodexModal(this.uiContainer, () => {
@@ -717,6 +789,13 @@ export class ExploreScene extends Phaser.Scene {
       });
 
       this.uiContainer.addEventListener('pointerdown', this.handlePointerDown);
+    }
+
+    if (!this.isPreview && typeof window !== 'undefined') {
+      window.addEventListener('pagehide', this.handlePageHide);
+    }
+    if (!this.isPreview && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
 
     this.input.on('pointerdown', this.handlePointerDown);
@@ -789,10 +868,106 @@ export class ExploreScene extends Phaser.Scene {
       }
       return snapshot;
     }
-    if (this.bootNotice !== null) {
-      return { ...snapshot, latestEventLine: this.bootNotice };
+    const saveStatusLabel =
+      this.metaProtected || this.saveNotice?.tone === 'warn'
+        ? '⚠ 存档异常'
+        : this.hasSavedProgress && (this.persistRun || this.persistMeta)
+          ? '✓ 进度已保存'
+          : null;
+    if (this.saveNotice !== null || saveStatusLabel !== null) {
+      return {
+        ...snapshot,
+        ...(saveStatusLabel !== null ? { saveStatusLabel } : {}),
+        ...(this.saveNotice !== null ? { saveNotice: this.saveNotice } : {}),
+      };
     }
     return snapshot;
+  }
+
+  private flushSaveSilently(): void {
+    if (this.isPreview || this.runState === null || (!this.persistRun && !this.persistMeta)) {
+      return;
+    }
+    const state = this.runState;
+    const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
+    if (this.persistRun) {
+      if (isTerminal) {
+        clearRunSave();
+      } else if (saveRunState(state).ok) {
+        this.hasSavedProgress = true;
+      }
+    }
+    if (this.persistMeta) {
+      this.metaProgress = mergeMetaFromRun(this.metaProgress, state);
+      if (saveMetaProgress(this.metaProgress).ok) {
+        this.hasSavedProgress = true;
+      }
+    }
+  }
+
+  private flushSaveManually(): void {
+    if (this.isPreview || this.runState === null) {
+      return;
+    }
+    if (!this.persistRun && !this.persistMeta) {
+      this.saveNotice = {
+        tone: 'saved',
+        text: '当前为隔离试玩会话（带 ?seed= 或 ?fresh=1 参数，不覆写本地存档）',
+      };
+      this.refreshViewModel();
+      return;
+    }
+
+    const state = this.runState;
+    const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
+    let runAttempted = false;
+    let runOk = true;
+    let metaAttempted = false;
+    let metaOk = true;
+
+    if (this.persistRun) {
+      if (isTerminal) {
+        clearRunSave();
+      } else {
+        runAttempted = true;
+        runOk = saveRunState(state).ok;
+      }
+    }
+    if (this.persistMeta) {
+      metaAttempted = true;
+      this.metaProgress = mergeMetaFromRun(this.metaProgress, state);
+      metaOk = saveMetaProgress(this.metaProgress).ok;
+    }
+
+    const anyWriteAttempted = runAttempted || metaAttempted;
+    const allWritesOk = runOk && metaOk;
+
+    if (anyWriteAttempted && allWritesOk) {
+      this.hasSavedProgress = true;
+      const boundCount = state.codex.pactedSpeciesCount;
+      const totalCount = Math.max(state.codex.totalSpeciesCount, CONTENT_PACK.species.length);
+      this.saveNotice = this.metaProtected
+        ? {
+            tone: 'warn',
+            text: `✓ 局内进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（原异常兽谱槽位保持未覆盖）`,
+          }
+        : {
+            tone: 'saved',
+            text: `✓ 进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
+          };
+      this.audio.playCue('ui-click', { variant: 'confirm' });
+    } else if (!anyWriteAttempted && isTerminal && this.metaProtected) {
+      this.saveNotice = {
+        tone: 'warn',
+        text: '本局已结算（原异常兽谱槽位保持未覆盖）',
+      };
+    } else {
+      this.saveNotice = {
+        tone: 'warn',
+        text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+      };
+    }
+    this.refreshViewModel();
   }
 
   private refreshViewModel(): void {
@@ -989,7 +1164,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
-    this.bootNotice = null;
+    this.saveNotice = null;
     this.persistProgressAfterStep(prevState, nextState, input);
     this.updatePresentationState(input, nextState, prevBattleView);
     this.refreshViewModel();
@@ -1007,8 +1182,8 @@ export class ExploreScene extends Phaser.Scene {
     if (this.persistRun) {
       if (isTerminal) {
         clearRunSave();
-      } else {
-        saveRunState(nextState);
+      } else if (saveRunState(nextState).ok) {
+        this.hasSavedProgress = true;
       }
     }
 
@@ -1026,7 +1201,9 @@ export class ExploreScene extends Phaser.Scene {
           incrementCompleted: justWon,
           incrementAttempted: justTerminated,
         });
-        saveMetaProgress(this.metaProgress);
+        if (saveMetaProgress(this.metaProgress).ok) {
+          this.hasSavedProgress = true;
+        }
       }
     }
   }
@@ -2330,6 +2507,13 @@ export class ExploreScene extends Phaser.Scene {
 
     this.input.off('pointerdown', this.handlePointerDown);
     this.input.keyboard?.off('keydown', this.handleKeyDown);
+
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.handlePageHide);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
 
     if (this.uiContainer !== null) {
       this.uiContainer.removeEventListener('pointerdown', this.handlePointerDown);

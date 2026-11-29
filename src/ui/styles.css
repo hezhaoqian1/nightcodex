@@ -235,6 +235,31 @@
   pointer-events: none;
 }
 
+.nc-whisper-bar--saved {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+  background: rgba(18, 30, 44, 0.94);
+}
+
+.nc-whisper-bar--warn {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-amber-bright);
+  background: rgba(42, 20, 28, 0.95);
+  max-width: min(760px, calc(100% - 220px));
+}
+
+.nc-save-pill {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+  font-size: var(--nc-fs-xs);
+  white-space: nowrap;
+}
+
+.nc-save-pill--warn {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-amber-bright);
+}
+
 .nc-battle-hint-pill {
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);

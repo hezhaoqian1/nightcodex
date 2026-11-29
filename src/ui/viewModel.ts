@@ -211,6 +211,11 @@ export interface SettlementView {
   readonly pactsAttempted?: number;
 }
 
+export interface SaveNoticeView {
+  readonly tone: 'saved' | 'warn';
+  readonly text: string;
+}
+
 export interface UiViewModel {
   readonly phase: ScreenPhase;
   readonly seedLabel: string;
@@ -223,6 +228,8 @@ export interface UiViewModel {
   readonly settlement: SettlementView | null;
   readonly audioMuted: boolean;
   readonly latestEventLine?: string | null;
+  readonly saveStatusLabel?: string | null;
+  readonly saveNotice?: SaveNoticeView | null;
 }
 
 export interface UiViewModelSource {
@@ -239,4 +246,5 @@ export interface UiActionHandlers {
   readonly onUseSkill?: (skillIndex: number) => void;
   readonly onAttemptPact?: () => void;
   readonly onFlee?: () => void;
+  readonly onManualSave?: () => void;
 }
