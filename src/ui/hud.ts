@@ -1771,6 +1771,7 @@ export function mountHud(
         bindingTargetMeta.hidden = true;
         bindingTargetMeta.textContent = '';
         bindingTargetMeta.title = '';
+        bindingTargetMeta.removeAttribute('aria-label');
         bindingTargetMeta.className = 'nc-binding-target-meta nc-num';
       }
       closeSkillPopover();

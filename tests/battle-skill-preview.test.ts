@@ -1064,7 +1064,7 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     expect(impactMatchup.textContent).toBe('▼ 被克 0.75×');
     expect(impactMatchup.classList.contains('nc-skill-impact-matchup--disadvantage')).toBe(true);
 
-    // 6. Transition out of battle hides target meta and closes skill popover cleanly
+    // 6. Transition out of battle hides target meta, clears aria-label, and closes skill popover cleanly
     const exploreVm: UiViewModel = {
       ...vmBack,
       phase: 'explore',
@@ -1072,10 +1072,137 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     };
     hud.update(exploreVm, { isPreview: false });
     expect(targetMeta.hidden).toBe(true);
+    expect(targetMeta.getAttribute('aria-label')).toBeNull();
     expect(popover.hidden).toBe(true);
     expect(popover.classList.contains('nc-skill-popover--has-impact')).toBe(false);
 
     hud.destroy();
+  });
+
+  it('RedTeam R1 regressions: caps previewed weakness at 5 (P2-2), enforces 720p <=110px clearance (P2-1), inline-block ellipsis on target meta (P2-3), and NaN-safe selectedTargetIndex HP guards', () => {
+    // P2-2a: uni_moss_dew (2) + relic_fracture_mirror (+3) + relic_well_chime (+1) -> hard-capped at +5 虚弱
+    const dewStackedState = makeBattleState(
+      baseBattle,
+      { clan: 'corrode', element: 'wood', skillIds: ['uni_moss_dew'] },
+      [{ element: 'earth', def: 12, hp: 140, maxHp: 140, shield: 0, weakness: 0 }],
+      {
+        relics: [
+          { id: 'relic_fracture_mirror', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_well_chime', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ],
+      },
+    );
+    const dewStackedPreview = projectRunStateToViewModel(dewStackedState, { content: CONTENT_PACK })
+      .battle!.activeSkills![0]!.impactPreview!;
+    expect(dewStackedPreview.effectSummary).toContain('+5 虚弱');
+    expect(dewStackedPreview.effectSummary).not.toContain('+6 虚弱');
+    const dewStackedNext = step(dewStackedState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(dewStackedNext.battle!.enemies[0]!.weakness).toBe(5);
+
+    // P2-2b: corrode_bloom (detonate 2 corrode + apply_status 1) + relic_fracture_mirror (+3) -> capped at +5 虚弱
+    const bloomStackedState = makeBattleState(
+      baseBattle,
+      { clan: 'corrode', element: 'wood', atk: 16, skillIds: ['corrode_bloom'] },
+      [{
+        element: 'earth',
+        def: 14,
+        hp: 240,
+        maxHp: 240,
+        shield: 0,
+        weakness: 0,
+        statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+      }],
+      {
+        relics: [
+          { id: 'relic_fracture_mirror', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ],
+      },
+    );
+    const bloomStackedPreview = projectRunStateToViewModel(bloomStackedState, { content: CONTENT_PACK })
+      .battle!.activeSkills![0]!.impactPreview!;
+    expect(bloomStackedPreview.effectSummary).toContain('+5 虚弱');
+    expect(bloomStackedPreview.effectSummary).not.toMatch(/\+[6-9]\s*虚弱/);
+    const bloomStackedNext = step(bloomStackedState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(bloomStackedNext.battle!.enemies[0]!.weakness).toBe(5);
+
+    // P2-2c: Stacked on_break weakness relics breaking shield never exceed +5 虚弱
+    const breakRelicIds = CONTENT_PACK.relics
+      .filter((r) => r.effects.some((e) => e.hook === 'on_break' && e.op.op === 'apply_weakness' && e.op.target === 'enemy'))
+      .map((r) => r.id);
+    if (breakRelicIds.length > 0) {
+      const breakStackedState = makeBattleState(
+        baseBattle,
+        { clan: 'corrode', element: 'metal', atk: 20, skillIds: ['corrode_rend'] },
+        [{ element: 'wood', def: 10, hp: 180, maxHp: 180, shield: 5, weakness: 0 }],
+        {
+          relics: [
+            ...breakRelicIds,
+            ...breakRelicIds,
+            ...breakRelicIds,
+            ...breakRelicIds,
+          ].map((id) => ({ id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 })),
+        },
+      );
+      const breakPreview = projectRunStateToViewModel(breakStackedState, { content: CONTENT_PACK })
+        .battle!.activeSkills![0]!.impactPreview!;
+      expect(breakPreview.effectSummary).not.toMatch(/\+(?:[6-9]|\d{2,})\s*虚弱/);
+    }
+
+    // Minor hardening: NaN/non-finite HP on selectedTargetIndex falls back to living enemy cleanly
+    const nanTargetState = makeBattleState(
+      baseBattle,
+      { clan: 'corrode', element: 'wood', atk: 16, skillIds: ['corrode_spore'] },
+      [
+        { uid: 'foe_alive', speciesId: 'seal_stele', row: 'front', element: 'earth', hp: 120, maxHp: 120 },
+        { uid: 'foe_nan', speciesId: 'seal_slip', row: 'back', element: 'wood', hp: Number.POSITIVE_INFINITY, maxHp: 100 },
+      ],
+    );
+    const nanVm = projectRunStateToViewModel(nanTargetState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(nanVm.battle?.binding?.targetInstanceId).toBe('foe_alive');
+    expect(nanVm.battle?.activeSkills?.[0]?.impactPreview?.targetSummary).toBe('命中 碑印兽·前排');
+
+    // P2-1 + P2-3 CSS regressions
+    const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+    const extractMediaBlock = (source: string, headerRe: RegExp): string => {
+      const m = headerRe.exec(source);
+      if (!m || m.index === undefined) return '';
+      const open = source.indexOf('{', m.index);
+      if (open < 0) return '';
+      let depth = 0;
+      for (let i = open; i < source.length; i += 1) {
+        if (source[i] === '{') depth += 1;
+        else if (source[i] === '}') {
+          depth -= 1;
+          if (depth === 0) return source.slice(open + 1, i);
+        }
+      }
+      return '';
+    };
+
+    // P2-1: Base rule keeps 164px (>780px), while @media (max-height: 780px) caps <= 110px to clear back mini-plate!
+    const baseImpactMatch = /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(css);
+    expect(baseImpactMatch?.[1]).toMatch(/max-height:\s*164px/);
+
+    const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
+    const impact780Match = /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(block780);
+    expect(impact780Match).not.toBeNull();
+    const maxH780 = /max-height:\s*(\d+)px/.exec(impact780Match![1]!)?.[1];
+    expect(Number.parseInt(maxH780 ?? '999', 10)).toBeLessThanOrEqual(110);
+    expect(impact780Match![1]).toMatch(/padding:\s*5px\s+9px/);
+    expect(impact780Match![1]).toMatch(/gap:\s*2px/);
+    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-popover-impact\s*\{[^}]*padding:\s*2px\s+6px/);
+    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*2/);
+    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*line-clamp:\s*2/);
+
+    // P2-3: .nc-binding-target-meta uses inline-block (never inline-flex) so text-overflow: ellipsis actually works
+    const metaBlock = /\.nc-binding-target-meta\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(metaBlock).toMatch(/display:\s*inline-block/);
+    expect(metaBlock).toMatch(/vertical-align:\s*middle/);
+    expect(metaBlock).toMatch(/flex:\s*0\s+1\s+auto/);
+    expect(metaBlock).not.toMatch(/display:\s*inline-flex/);
   });
 
   it('enforces >=12px typography, 164px impact-popover height cap, colorblind-safe CSS cues, WCAG AA palette contrast, and zero forbidden terms across all owned files', () => {

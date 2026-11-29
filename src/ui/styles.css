@@ -773,8 +773,9 @@
 }
 
 .nc-binding-target-meta {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  vertical-align: middle;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
   padding: 1px 7px;
@@ -4079,7 +4080,19 @@
   }
 
   .nc-skill-popover.nc-skill-popover--has-impact {
-    max-height: 164px;
+    max-height: 110px;
+    padding: 5px 9px;
+    gap: 2px;
+  }
+
+  .nc-skill-popover--has-impact .nc-skill-popover-impact {
+    padding: 2px 6px;
+    gap: 2px 6px;
+  }
+
+  .nc-skill-popover--has-impact .nc-skill-pop-desc {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
 
   .nc-skill-pop-desc {

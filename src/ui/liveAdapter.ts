@@ -1209,7 +1209,7 @@ function resolvePreviewAttackerMods(
       BP_UNIT_VIEW,
     ),
     selfHpCostDeltaBp: clampIntView(selfHpCostDeltaBp, -7500, 10000, 0),
-    breakWeaknessEnemyStacks: clampIntView(breakWeaknessEnemyStacks, 0, MAX_STATUS_BONUS_VIEW, 0),
+    breakWeaknessEnemyStacks: clampIntView(breakWeaknessEnemyStacks, 0, 5, 0),
     statusBonusEntries,
   };
 }
@@ -1402,7 +1402,9 @@ function computeSkillImpactPreview(
 
   const recordEnemyStatus = (statusId: string, stacks: number): void => {
     if (stacks <= 0) return;
-    enemyStatusApplied.set(statusId, (enemyStatusApplied.get(statusId) ?? 0) + stacks);
+    const cur = enemyStatusApplied.get(statusId) ?? 0;
+    const next = statusId === 'weakness' ? Math.min(5, cur + stacks) : Math.min(99, cur + stacks);
+    enemyStatusApplied.set(statusId, next);
   };
 
   const applyHitToSimTarget = (
@@ -1609,8 +1611,9 @@ function computeSkillImpactPreview(
               (selfStatusApplied.get(eff.statusId) ?? 0) + stacks,
             );
           } else {
+            const cap = eff.statusId === 'weakness' ? 5 : 99;
             for (const t of targetSims) {
-              t.statuses.set(eff.statusId, Math.min(99, (t.statuses.get(eff.statusId) ?? 0) + stacks));
+              t.statuses.set(eff.statusId, Math.min(cap, (t.statuses.get(eff.statusId) ?? 0) + stacks));
             }
             recordEnemyStatus(eff.statusId, stacks);
           }
@@ -3436,13 +3439,18 @@ function projectBattle(
     rawEnemies[0] ??
     null;
 
-  const selectedLivingEnemy =
+  const selectedCandidate =
     selectedTargetIndex !== undefined &&
     Number.isInteger(selectedTargetIndex) &&
     selectedTargetIndex >= 0 &&
-    selectedTargetIndex < rawEnemies.length &&
-    (rawEnemies[selectedTargetIndex]?.hp ?? 0) > 0
-      ? rawEnemies[selectedTargetIndex]!
+    selectedTargetIndex < rawEnemies.length
+      ? rawEnemies[selectedTargetIndex]
+      : undefined;
+  const selectedLivingEnemy =
+    selectedCandidate !== undefined &&
+    Number.isFinite(selectedCandidate.hp) &&
+    selectedCandidate.hp > 0
+      ? selectedCandidate
       : null;
 
   const rawPactTarget = selectedLivingEnemy ?? defaultRawPactTarget;
@@ -3806,14 +3814,14 @@ function projectWithIndex(
     selectedTargetIndex < battleEnemies.length
       ? battleEnemies[selectedTargetIndex]
       : undefined;
-  const primaryEnemyTarget =
-    requestedEnemy !== undefined && requestedEnemy !== null && requestedEnemy.hp > 0
-      ? requestedEnemy
-      : livingBattleEnemies[0];
+  const hasExplicitTarget =
+    requestedEnemy !== undefined &&
+    requestedEnemy !== null &&
+    Number.isFinite(requestedEnemy.hp) &&
+    requestedEnemy.hp > 0;
+  const primaryEnemyTarget = hasExplicitTarget ? requestedEnemy : livingBattleEnemies[0];
   const backRowEnemyTarget =
     livingBattleEnemies.find((e) => e.row === 'back') ?? primaryEnemyTarget;
-  const hasExplicitTarget =
-    requestedEnemy !== undefined && requestedEnemy !== null && requestedEnemy.hp > 0;
 
   const battleForecastState =
     state.phase === 'battle' && state.battle !== null ? state : undefined;
