@@ -1411,10 +1411,11 @@ function formatWhisperForEvent(
       const bonusTenths = bpToTenths(state.codex.globalBonusBp);
       if (bound > 0 && total > 0 && bonusTenths > 0) {
         const pctLabel = formatTenthsPct(bonusTenths);
-        const verb = ev.type === 'run_restarted' ? '已继承兽谱' : '当前兽谱';
-        return `踏入夜墟 · ${verb} ${bound}/${total}（共鸣 +${pctLabel} 血/攻/防）`;
+        return ev.type === 'run_restarted'
+          ? `已继承兽谱 ${bound}/${total} · 共鸣 +${pctLabel}`
+          : `踏入夜墟 · 兽谱 ${bound}/${total}（共鸣 +${pctLabel}）`;
       }
-      return `踏入夜墟 · 提灯下潜（WASD 移动 · Space 等候 · C 兽谱）`;
+      return `踏入夜墟 · WASD 探路 · C 兽谱`;
     }
     case 'action_ignored': {
       switch (ev.reason) {

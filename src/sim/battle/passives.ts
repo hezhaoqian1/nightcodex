@@ -41,6 +41,8 @@ export interface PassiveExecutionState {
   readonly relics?: readonly RelicInstance[];
   readonly battleTurn?: number;
   readonly triggeredOnceKeys?: Set<string>;
+  readonly brokenEnemyUids?: Set<string>;
+  readonly enemyAdvantageHitsByUid?: Map<string, number>;
 }
 
 export interface TriggerPassiveParams {
@@ -286,6 +288,10 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       damageTaken: cur.damageTaken,
       creaturesLost: cur.creaturesLost,
       events: cur.events,
+      ...(cur.brokenEnemyUids !== undefined ? { brokenEnemyUids: cur.brokenEnemyUids } : {}),
+      ...(cur.enemyAdvantageHitsByUid !== undefined
+        ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
+        : {}),
       ...(passiveAttackerMod !== undefined
         ? {
             offenseBp: passiveAttackerMod.offenseBp,
@@ -325,6 +331,10 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             ...(cur.battleTurn !== undefined ? { battleTurn: cur.battleTurn } : {}),
             ...(cur.triggeredOnceKeys !== undefined
               ? { triggeredOnceKeys: cur.triggeredOnceKeys }
+              : {}),
+            ...(cur.brokenEnemyUids !== undefined ? { brokenEnemyUids: cur.brokenEnemyUids } : {}),
+            ...(cur.enemyAdvantageHitsByUid !== undefined
+              ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
               : {}),
           },
           attackerSide: params.ownerSide,

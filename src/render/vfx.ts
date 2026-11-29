@@ -97,6 +97,8 @@ const SWAP_ENTER_MS = 190;
 const SWAP_SEAL_MS = 340;
 const BOSS_VIGNETTE_IN_MS = 350;
 const BOSS_HOLD_END_MS = 950;
+const CALLOUT_COALESCE_WINDOW_MS = 140;
+const STACK_DELTA_CALLOUT_RE = /^(印|鸣|蚀|弱|烬)(\s*)\+(\d+)$/;
 
 type ParticleKind =
   | 'diamond'
@@ -184,6 +186,7 @@ interface FloatingCallout {
   color: string;
   element: ElementId | null;
   banner: boolean;
+  targetId: string | null;
 }
 
 interface CameraShake {
@@ -1100,6 +1103,7 @@ export class BattleVfxDirector {
         element,
         false,
         rng,
+        event.targetId,
       );
     } else if (isDisadvantage) {
       this.spawnCallout(
@@ -1111,6 +1115,7 @@ export class BattleVfxDirector {
         null,
         false,
         rng,
+        event.targetId,
       );
     } else {
       this.spawnCallout(
@@ -1122,6 +1127,7 @@ export class BattleVfxDirector {
         null,
         false,
         rng,
+        event.targetId,
       );
     }
   }
@@ -1247,6 +1253,7 @@ export class BattleVfxDirector {
       element,
       false,
       rng,
+      event.targetId,
     );
   }
 
@@ -1304,6 +1311,7 @@ export class BattleVfxDirector {
       null,
       false,
       rng,
+      event.targetId,
     );
   }
 
@@ -1391,6 +1399,7 @@ export class BattleVfxDirector {
       null,
       false,
       rng,
+      event.targetId,
     );
   }
 
@@ -1564,6 +1573,7 @@ export class BattleVfxDirector {
       null,
       false,
       rng,
+      event.targetId,
     );
   }
 
@@ -1647,6 +1657,7 @@ export class BattleVfxDirector {
       null,
       false,
       rng,
+      event.targetId,
     );
   }
 
@@ -1737,6 +1748,7 @@ export class BattleVfxDirector {
       null,
       false,
       rng,
+      event.targetId,
     );
   }
 
@@ -1818,6 +1830,7 @@ export class BattleVfxDirector {
       null,
       false,
       rng,
+      event.targetId,
     );
   }
 
@@ -1901,6 +1914,7 @@ export class BattleVfxDirector {
       null,
       false,
       rng,
+      event.targetId,
     );
   }
 
@@ -2007,6 +2021,7 @@ export class BattleVfxDirector {
       null,
       false,
       rng,
+      event.targetId,
     );
   }
 
@@ -2222,6 +2237,7 @@ export class BattleVfxDirector {
       null,
       true,
       rng,
+      resolvedTargetId,
     );
   }
 
@@ -2306,6 +2322,7 @@ export class BattleVfxDirector {
       null,
       false,
       rng,
+      resolvedTargetId,
     );
   }
 
@@ -2452,6 +2469,7 @@ export class BattleVfxDirector {
     element: ElementId | null,
     banner: boolean,
     rng: () => number,
+    targetId: string | null = null,
   ): void {
     const safeFs = safeFontSize(fontSize);
     const estimateHalfW = (txt: string, fs: number): number =>
@@ -2645,7 +2663,49 @@ export class BattleVfxDirector {
       return { x: clampedX, y: startY };
     };
 
-    // Coalesce identical same-tick burst callouts on the same target (e.g. 3-hit '9 阻▼' -> '9 阻▼ ×3')
+    // 1. De-clutter simultaneous stack-delta micro-callouts on the same unit in-place (e.g. '印 +1' + '印 +1' -> '印 +2').
+    if (targetId !== null) {
+      const incomingMatch = STACK_DELTA_CALLOUT_RE.exec(text);
+      if (incomingMatch !== null) {
+        const prefix = incomingMatch[1]!;
+        const incomingSep = incomingMatch[2] ?? '';
+        const incomingDelta = Number.parseInt(incomingMatch[3]!, 10);
+        if (Number.isFinite(incomingDelta) && incomingDelta > 0) {
+          for (let i = this.callouts.length - 1; i >= 0; i--) {
+            const existing = this.callouts[i];
+            if (
+              existing === undefined ||
+              existing.targetId !== targetId ||
+              existing.ageMs >= CALLOUT_COALESCE_WINDOW_MS
+            ) {
+              continue;
+            }
+            const existingMatch = STACK_DELTA_CALLOUT_RE.exec(existing.text);
+            if (existingMatch === null || existingMatch[1] !== prefix) {
+              continue;
+            }
+            const existingDelta = Number.parseInt(existingMatch[3]!, 10);
+            if (!Number.isFinite(existingDelta) || existingDelta <= 0) {
+              continue;
+            }
+            const sep = existingMatch[2] ?? incomingSep;
+            const nextText = `${prefix}${sep}+${existingDelta + incomingDelta}`;
+            const nextHalfW = estimateHalfW(nextText, existing.fontSize);
+            const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
+            existing.baseText = nextText;
+            existing.text = nextText;
+            existing.ageMs = 0;
+            existing.durationMs = totalMs;
+            const resolved = findClearPosition(existing.x, existing.y, nextHalfW, nextHalfH, i);
+            existing.x = resolved.x;
+            existing.y = resolved.y;
+            return;
+          }
+        }
+      }
+    }
+
+    // 2. Coalesce identical same-tick burst callouts on the same target (e.g. 3-hit '9 阻▼' -> '9 阻▼ ×3')
     for (let i = this.callouts.length - 1; i >= 0; i--) {
       const existing = this.callouts[i];
       if (
@@ -2694,6 +2754,7 @@ export class BattleVfxDirector {
       color,
       element,
       banner,
+      targetId,
     });
   }
 

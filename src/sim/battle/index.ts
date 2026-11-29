@@ -91,6 +91,8 @@ export {
   handleUseSkill,
   resolveFallbackSpeciesProfile,
   selectEnemySkill,
+  serializeBrokenEnemyUids,
+  serializeEnemyAdvantageHitsByUid,
   syncEnemyRows,
   syncPartyRows,
   type EnemyFormationSlot,

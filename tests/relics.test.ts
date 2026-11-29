@@ -72,6 +72,41 @@ function walkToFirstEncounter(initial: RunState, content: ContentPack): RunState
   return state;
 }
 
+/**
+ * Pins Floor 1 common encounters to a neutral 2-enemy fixture (no on_enter direct damage,
+ * no starting shield) so relic mechanics tests stay decoupled from Batch 4A/4B encounter expansion.
+ */
+function withPinnedFloor1Encounter(
+  pack: ContentPack,
+  encounterId = 'enc_f1_moss_candle',
+): ContentPack {
+  const matched =
+    pack.encounters.find(
+      (e) => e.floorMin === 1 && e.tier === 'common' && e.encounterId === encounterId,
+    ) ??
+    pack.encounters.find(
+      (e) => e.floorMin === 1 && e.tier === 'common' && e.speciesId === 'corrode_moss',
+    );
+  return {
+    ...pack,
+    encounters: matched
+      ? [matched]
+      : [
+          {
+            floorMin: 1,
+            floorMax: 5,
+            speciesId: 'corrode_moss',
+            weight: 1,
+            tier: 'common',
+            enemySlots: [
+              { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 6000 },
+              { speciesId: 'ember_candle', row: 'back', levelScaleBp: 5300 },
+            ],
+          },
+        ],
+  };
+}
+
 function stepOntoFirstShrine(initial: RunState, content: ContentPack): RunState {
   const shrine = initial.dungeon.shrines.find((s) => !s.claimed);
   if (shrine === undefined) {
@@ -136,12 +171,13 @@ function makeSyntheticContent(extraRelics: readonly RelicDef[]): ContentPack {
 
 describe('M2-E Relic & Affix Execution in src/sim', () => {
   it('activates battle-start shields, pact bonuses, enemy intent scaling, and on-hit corrode in live battle', () => {
+    const pinnedPack = withPinnedFloor1Encounter(CONTENT_PACK, 'enc_f1_pine_ink');
     const base = createRun(10001, {
       starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'seal_stele' }],
-      content: CONTENT_PACK,
+      content: pinnedPack,
     });
-    const noRelicEnter = walkToFirstEncounter(base, CONTENT_PACK);
-    const noRelicT1 = step(noRelicEnter, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const noRelicEnter = walkToFirstEncounter(base, pinnedPack);
+    const noRelicT1 = step(noRelicEnter, { type: 'use_skill', skillIndex: 0 }, pinnedPack);
 
     const withRelics: RunState = {
       ...base,
@@ -151,8 +187,8 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         makeRelic('relic_vermilion_cord'), // +1800 pact, -1500 dmg
       ],
     };
-    const relicEnter = walkToFirstEncounter(withRelics, CONTENT_PACK);
-    const relicT1 = step(relicEnter, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const relicEnter = walkToFirstEncounter(withRelics, pinnedPack);
+    const relicT1 = step(relicEnter, { type: 'use_skill', skillIndex: 0 }, pinnedPack);
 
     expect(noRelicEnter.party.members[0]!.shield).toBe(0);
     expect(relicEnter.party.members[0]!.shield).toBe(14);
@@ -180,10 +216,11 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
       downsideSummary: '开场失血50%',
       effects: [{ hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 5000, target: 'self' } }],
     };
-    const packWithDrain: ContentPack = {
+    const packWithDrain: ContentPack = withPinnedFloor1Encounter({
       ...CONTENT_PACK,
       relics: [...CONTENT_PACK.relics, drainRelic],
-    };
+    });
+    const pinnedPack = withPinnedFloor1Encounter(CONTENT_PACK);
     const base = createRun(10001, {
       starterParty: [{ speciesId: 'echo_eave' }],
       content: packWithDrain,
@@ -215,7 +252,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         makeRelic('relic_jade_bi'), // +14 shield, -1500 maxHp bp
       ],
     };
-    const enteredMaxHp = walkToFirstEncounter(lowHpWithMaxHpRelics, CONTENT_PACK);
+    const enteredMaxHp = walkToFirstEncounter(lowHpWithMaxHpRelics, pinnedPack);
     expect(enteredMaxHp.phase).toBe('battle');
     expect(enteredMaxHp.party.members[0]!.hp).toBe(3);
     expect(enteredMaxHp.party.members[0]!.shield).toBe(16);
@@ -225,18 +262,19 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
   });
 
   it('applies relic_echo_bell +60% bonus to EOT and switch-out pending_echo discharge', () => {
+    const pinnedPack = withPinnedFloor1Encounter(CONTENT_PACK);
     const base = createRun(10001, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
-      content: CONTENT_PACK,
+      content: pinnedPack,
     });
-    const b0 = walkToFirstEncounter(base, CONTENT_PACK);
+    const b0 = walkToFirstEncounter(base, pinnedPack);
     const b1 = walkToFirstEncounter(
       { ...base, relics: [makeRelic('relic_echo_bell')] },
-      CONTENT_PACK,
+      pinnedPack,
     );
 
-    const t0 = step(b0, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
-    const t1 = step(b1, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const t0 = step(b0, { type: 'use_skill', skillIndex: 0 }, pinnedPack);
+    const t1 = step(b1, { type: 'use_skill', skillIndex: 0 }, pinnedPack);
 
     const echo0 = t0.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
     const echo1 = t1.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
@@ -260,8 +298,8 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
       ...primed0,
       relics: [makeRelic('relic_echo_bell')],
     };
-    const sw0 = step(primed0, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
-    const sw1 = step(primed1, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const sw0 = step(primed0, { type: 'switch_active', memberIndex: 1 }, pinnedPack);
+    const sw1 = step(primed1, { type: 'switch_active', memberIndex: 1 }, pinnedPack);
     const swEcho0 = sw0.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
     const swEcho1 = sw1.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
     expect(swEcho0?.type === 'attack_resolved' ? swEcho0.damage : 0).toBe(10);
@@ -358,20 +396,21 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
   });
 
   it('executes creature affix on_battle_start shield, lossless oncePerBattle triggerStatusId, and active pactBonusBp', () => {
+    const pinnedPack = withPinnedFloor1Encounter(CONTENT_PACK);
     const plain = createRun(10001, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
-      content: CONTENT_PACK,
+      content: pinnedPack,
     });
     const affixed = createRun(10001, {
       starterParty: [
         { speciesId: 'echo_eave', affixes: ['affix_stone_shell', 'affix_deep_miasma', 'affix_spirit_calm'] },
         { speciesId: 'seal_stele' },
       ],
-      content: CONTENT_PACK,
+      content: pinnedPack,
     });
 
-    const bPlain = walkToFirstEncounter(plain, CONTENT_PACK);
-    const bAffix = walkToFirstEncounter(affixed, CONTENT_PACK);
+    const bPlain = walkToFirstEncounter(plain, pinnedPack);
+    const bAffix = walkToFirstEncounter(affixed, pinnedPack);
 
     // affix_stone_shell grants +6 battle-start shield; affix_spirit_calm grants +500 pactBonusBp while active
     expect(bAffix.party.members[0]!.shield).toBe(bPlain.party.members[0]!.shield + 6);
@@ -795,7 +834,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_war_drum',
         squad: ['seal_stele', 'ember_shrine', 'corrode_salt'],
         check: ({ baseDescend, relicDescend }) => {
-          // +16% extra between-floor healing on descend
+          // +17% extra between-floor healing on descend
           expect(relicDescend.party.members[0]!.hp).toBeGreaterThan(baseDescend.party.members[0]!.hp);
         },
       },
@@ -803,7 +842,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_bronze_clepsydra',
         squad: ['seal_script', 'seal_jade', 'echo_well'],
         check: ({ baseT1, relicT1 }) => {
-          // Lossless v1.3 clanFilter:'seal' +28% damage amplifier lowers enemy HP faster (deduplicated from relic_seal_tablet)
+          // Lossless v1.3 clanFilter:'seal' +34% damage amplifier lowers enemy HP faster (deduplicated from relic_seal_tablet)
           expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
@@ -838,7 +877,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_abyss_inkstone',
         squad: ['echo_tide', 'corrode_abyss', 'ember_phosphor'],
         check: ({ baseT1, relicT1 }) => {
-          // Lossless v1.3 elementFilter:'water' +34% burst offense on echo_tide's echo_surge lowers enemy HP faster
+          // Lossless v1.3 elementFilter:'water' +38% burst offense on echo_tide's echo_surge lowers enemy HP faster
           expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
@@ -855,9 +894,9 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_offering_bowl',
         squad: ['seal_ink', 'echo_well', 'corrode_moss'],
         check: ({ baseEnter, relicEnter }) => {
-          // +1800 bp pact bonus with +13% incoming damage risk reflected in intent
+          // +1400 bp pact bonus with +12% incoming damage risk reflected in intent
           expect(relicEnter.battle!.pactFactors.chanceBp).toBe(
-            baseEnter.battle!.pactFactors.chanceBp + 1800,
+            baseEnter.battle!.pactFactors.chanceBp + 1400,
           );
           expect(relicEnter.battle!.enemyIntents[0]!.estimatedDamage).toBeGreaterThan(
             baseEnter.battle!.enemyIntents[0]!.estimatedDamage,
@@ -869,10 +908,10 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         squad: ['corrode_moss', 'corrode_abyss', 'echo_well'],
         skillIndex: 2,
         check: ({ baseT1, relicT1, baseEnter, relicEnter }) => {
-          // Lossless v1.3 triggerStatusId:'weakness': uni_moss_dew applies +1 extra weakness, +18 hostility tradeoff
+          // Lossless v1.3 triggerStatusId:'weakness': uni_moss_dew applies +1 extra weakness, +15 hostility tradeoff
           expect(relicT1.battle!.enemies[0]!.weakness).toBe(baseT1.battle!.enemies[0]!.weakness + 1);
           expect(relicEnter.battle!.enemies[0]!.hostility).toBe(
-            baseEnter.battle!.enemies[0]!.hostility + 18,
+            baseEnter.battle!.enemies[0]!.hostility + 15,
           );
         },
       },
@@ -1057,11 +1096,12 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
       },
     ]);
 
+    const pinnedExtraPack = withPinnedFloor1Encounter(extraPack);
     const legacyBase = createRun(10001, {
       starterParty: [{ speciesId: 'starter_echo' }],
-      content: extraPack,
+      content: pinnedExtraPack,
     });
-    const battle0 = withEnemyShield(walkToFirstEncounter(legacyBase, extraPack), 2);
+    const battle0 = withEnemyShield(walkToFirstEncounter(legacyBase, pinnedExtraPack), 2);
     const battle1: RunState = {
       ...battle0,
       party: {
@@ -1186,11 +1226,11 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         ],
       },
     ];
-    const pack: ContentPack = {
+    const pack: ContentPack = withPinnedFloor1Encounter({
       ...CONTENT_PACK,
       relics: [...CONTENT_PACK.relics, ...extraRelics],
       affixes: [...CONTENT_PACK.affixes, ...extraAffixes],
-    };
+    });
 
     // #1: Passive execution respects player offenseBp (echo_eave's EOT echo_wind) and enemy defenseBp
     const echoBase = walkToFirstEncounter(
@@ -1721,12 +1761,13 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     expect(crossT1.battle?.triggeredOnceKeys).toContain('relic:relic_rt_once_echo_ratio_fire:0');
 
     // 4. AoE detonate_status (echo_undertow) MUST apply oncePerBattle affix_spirit_calm weakness symmetrically to BOTH enemies
+    const aoePinnedPack = withPinnedFloor1Encounter(CONTENT_PACK);
     const aoeBase = walkToFirstEncounter(
       createRun(10001, {
         starterParty: [{ speciesId: 'echo_tide', affixes: ['affix_spirit_calm'] }],
-        content: CONTENT_PACK,
+        content: aoePinnedPack,
       }),
-      CONTENT_PACK,
+      aoePinnedPack,
     );
     const twoFoes = aoeBase.battle!.enemies;
     expect(twoFoes.length).toBeGreaterThanOrEqual(2);

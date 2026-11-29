@@ -13,9 +13,12 @@ import {
   type EncounterNode,
   type Input as SimInput,
   type Point,
+  type RelicDef,
   type RunState,
   type ShrineNode,
   type SkillDef,
+  type SkillTarget,
+  type TriggeredEffect,
   type WuXingRelation,
 } from '../../src/sim/index';
 
@@ -32,9 +35,6 @@ const FNV1A_PRIME = 0x01000193;
 const DEFAULT_SKILL_POWER = 100;
 const MAX_WEAKNESS_STACKS = 5;
 const PACT_ATTEMPT_MIN_BP = 5500;
-const WUXING_ADVANTAGE_BP = 13500;
-const WUXING_NEUTRAL_BP = 10000;
-const WUXING_DISADVANTAGE_BP = 7500;
 const NEARBY_SHRINE_BOSS_FLOOR_DIST = 16;
 
 const WUXING_ADVANTAGE_TARGET: Readonly<Record<Element, Element>> = {
@@ -52,38 +52,397 @@ const DIR_DY: readonly number[] = [-1, 0, 1, 0];
 const SKILL_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
   CONTENT_PACK.skills.map((skill) => [skill.id, skill]),
 );
-const RELIC_BY_ID = new Map(CONTENT_PACK.relics.map((relic) => [relic.id, relic]));
+const RELIC_BY_ID: ReadonlyMap<string, RelicDef> = new Map(
+  CONTENT_PACK.relics.map((relic) => [relic.id, relic]),
+);
 
-function computeActiveSelfHpCostScaleBp(state: RunState): number {
-  let deltaBp = 0;
-  for (const inst of state.relics) {
-    if (!inst.active) continue;
-    const def = RELIC_BY_ID.get(inst.id);
-    if (def === undefined) continue;
-    for (const eff of def.effects) {
-      if (eff.op.op === 'modify_self_hp_cost_bp') {
-        deltaBp += eff.op.value;
-      }
-    }
-    if (def.downside?.op.op === 'modify_self_hp_cost_bp') {
-      deltaBp += def.downside.op.value;
+const BP_UNIT = 10000;
+const DEF_FACTOR_NUMERATOR = 400;
+const MIN_EFFECTIVE_DEF_TENTHS = 10;
+
+function getUnitStatusStacks(unit: CreatureInstance, statusId: string): number {
+  if (statusId === 'weakness') {
+    return unit.weakness;
+  }
+  let total = 0;
+  for (const st of unit.statuses) {
+    if (st.id === statusId) {
+      total += st.stacks;
     }
   }
-  return Math.max(0, Math.min(20000, 10000 + deltaBp));
+  return total;
 }
 
-function estimateLiveDirectDamage(
-  atk: number,
-  skillPower: number,
-  enemyDef: number,
-  enemyCorrodeStacks: number,
-  wuxingBp: number,
-): number {
-  const maxCorrodeShred10 = Math.floor(enemyDef * 6);
-  const effDef10 = Math.max(0, enemyDef * 10 - Math.min(maxCorrodeShred10, enemyCorrodeStacks * 15));
-  const scaled = Math.floor((atk * skillPower) / 100);
-  const mitigated = Math.max(1, Math.floor((scaled * 400) / (400 + effDef10)));
-  return Math.max(1, Math.floor((mitigated * wuxingBp) / 10000));
+function resolveBenchTargetIndices(
+  opponents: readonly CreatureInstance[],
+  skillTarget: SkillTarget,
+  rowTarget?: 'front' | 'back',
+): readonly number[] {
+  if (skillTarget === 'enemy_all') {
+    const all: number[] = [];
+    for (let i = 0; i < opponents.length; i += 1) {
+      const opp = opponents[i];
+      if (opp !== undefined && opp.hp > 0) {
+        all.push(i);
+      }
+    }
+    return all;
+  }
+  if (rowTarget === 'back') {
+    const backIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'back');
+    if (backIdx !== -1) {
+      return [backIdx];
+    }
+  } else if (rowTarget === 'front') {
+    const frontIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'front');
+    if (frontIdx !== -1) {
+      return [frontIdx];
+    }
+  }
+  const firstLiving = opponents.findIndex((opp) => opp.hp > 0);
+  return firstLiving !== -1 ? [firstLiving] : [];
+}
+
+function matchesBenchTriggerScope(
+  trig: TriggeredEffect,
+  attackerClan: CreatureInstance['clan'],
+  skillElement: Element,
+  onceKey: string,
+  triggeredOnceKeys: ReadonlySet<string> | undefined,
+): boolean {
+  if (trig.clanFilter !== undefined && trig.clanFilter !== attackerClan) {
+    return false;
+  }
+  if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) {
+    return false;
+  }
+  if (trig.oncePerBattle === true && triggeredOnceKeys?.has(onceKey) === true) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Mirrors `resolveAttackerRelicModifiers` (`src/sim/battle/relics.ts:748-868`) without deep imports:
+ * honors `hook === 'on_hit'`, `clanFilter`, `elementFilter`, `oncePerBattle` (`battle.triggeredOnceKeys`),
+ * global direct-damage drawback exemption on `detonate_status` (`detonateOffenseBp`),
+ * and exact `[-7500, 10000]` `selfHpCostDeltaBp` clamping (`[2500, 20000]` scale).
+ * Note: per `src/sim/battle/relics.ts:833-859`, creature affixes only supply `apply_status`/`apply_weakness`
+ * on_hit hooks (using key `${actor.uid}:affix:${affixId}:${effectIdx}`), not `add_damage_bp`/`modify_self_hp_cost_bp`.
+ */
+function resolveBenchAttackerModifiers(
+  state: RunState,
+  actor: CreatureInstance,
+  skillElement: Element,
+  triggeredOnceKeys: ReadonlySet<string> | undefined,
+): {
+  readonly offenseBp: number;
+  readonly detonateOffenseBp: number;
+  readonly selfHpCostDeltaBp: number;
+} {
+  let offenseDeltaBp = 0;
+  let detonateOffenseDeltaBp = 0;
+  let selfHpCostDeltaBp = 0;
+
+  for (const inst of state.relics) {
+    if (!inst.active) {
+      continue;
+    }
+    const def = RELIC_BY_ID.get(inst.id);
+    if (def === undefined) {
+      continue;
+    }
+    const relicEffects: readonly TriggeredEffect[] =
+      def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
+    for (let idx = 0; idx < relicEffects.length; idx += 1) {
+      const trig = relicEffects[idx]!;
+      const onceKey = `relic:${inst.id}:${String(idx)}`;
+      if (
+        trig.hook !== 'on_hit' ||
+        !matchesBenchTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
+      ) {
+        continue;
+      }
+      if (trig.op.op === 'add_damage_bp') {
+        offenseDeltaBp += trig.op.value;
+        // Mirror src/sim/battle/relics.ts:769-773: global direct-damage penalties do not penalize detonate_status
+        const isGlobalPenalty =
+          trig.op.value < 0 &&
+          trig.clanFilter === undefined &&
+          trig.elementFilter === undefined;
+        if (!isGlobalPenalty) {
+          detonateOffenseDeltaBp += trig.op.value;
+        }
+      } else if (trig.op.op === 'modify_self_hp_cost_bp') {
+        selfHpCostDeltaBp += trig.op.value;
+      }
+    }
+  }
+
+  return {
+    offenseBp: Math.max(2500, Math.min(30000, BP_UNIT + offenseDeltaBp)),
+    detonateOffenseBp: Math.max(2500, Math.min(30000, BP_UNIT + detonateOffenseDeltaBp)),
+    selfHpCostDeltaBp: Math.max(-7500, Math.min(10000, selfHpCostDeltaBp)),
+  };
+}
+
+function scaleBenchSupportAmount(caster: CreatureInstance, power: number): number {
+  const safePower = Math.max(1, Math.floor(power));
+  const scaleBp =
+    caster.powerScaleBp !== undefined &&
+    Number.isFinite(caster.powerScaleBp) &&
+    caster.powerScaleBp > 0
+      ? Math.max(1, Math.min(100000, Math.floor(caster.powerScaleBp)))
+      : BP_UNIT;
+  if (scaleBp === BP_UNIT) {
+    return safePower;
+  }
+  return Math.max(1, Math.floor((safePower * scaleBp + 5000) / BP_UNIT));
+}
+
+function adjustBenchHpCost(baseHpCost: number, selfHpCostDeltaBp: number): number {
+  const safeBase = Math.max(1, Math.floor(baseHpCost));
+  const safeDelta = Math.max(-7500, Math.min(10000, Math.floor(selfHpCostDeltaBp)));
+  if (safeDelta === 0) {
+    return safeBase;
+  }
+  return Math.max(1, Math.floor((safeBase * (BP_UNIT + safeDelta) + 5000) / BP_UNIT));
+}
+
+/**
+ * Pure-integer mirror of `computeIntegerSkillDamage` (`src/sim/battle/damage.ts:119`),
+ * respecting `MIN_EFFECTIVE_DEF_TENTHS = 10`, `basePower`/`powerScaleBp`, WuXing, row,
+ * vulnerable/weakness/ember, and `offenseBp`.
+ */
+function computeBenchIntegerDamage(params: {
+  readonly attackerAtk: number;
+  readonly basePower: number;
+  readonly fallbackPower: number;
+  readonly powerScaleBp: number;
+  readonly attackElement: Element;
+  readonly defenderDef: number;
+  readonly defenderElement: Element;
+  readonly defenderRow: 'front' | 'back';
+  readonly defenderCorrodeStacks: number;
+  readonly defenderVulnerableStacks: number;
+  readonly attackerWeaknessStacks: number;
+  readonly attackerClan: CreatureInstance['clan'];
+  readonly skillClan: CreatureInstance['clan'];
+  readonly attackerHp: number;
+  readonly attackerMaxHp: number;
+  readonly attackerEmberStacks: number;
+  readonly offenseBp: number;
+}): number {
+  const safeAtk = Math.max(0, Math.floor(params.attackerAtk));
+  const safeBasePower = Math.max(0, Math.floor(params.basePower));
+  let rawSkillBp: number;
+  if (safeBasePower > 0) {
+    const atkCoeffBp =
+      safeBasePower >= 16 ? 6500 : Math.floor((safeBasePower * 6500) / 16);
+    rawSkillBp = safeBasePower * params.powerScaleBp + safeAtk * atkCoeffBp;
+  } else {
+    rawSkillBp = Math.max(1, Math.floor((safeAtk * Math.max(1, params.fallbackPower)) / 100)) * BP_UNIT;
+  }
+
+  const def10 = Math.max(0, Math.floor(params.defenderDef)) * 10;
+  const shred10 = Math.min(
+    Math.max(0, Math.floor(params.defenderDef)) * 6,
+    Math.max(0, Math.floor(params.defenderCorrodeStacks)) * 15,
+  );
+  const effDef10 = Math.max(MIN_EFFECTIVE_DEF_TENTHS, def10 - shred10);
+  let scaled = Math.floor((rawSkillBp * DEF_FACTOR_NUMERATOR) / (DEF_FACTOR_NUMERATOR + effDef10));
+
+  const rel = getWuXingRelation(params.attackElement, params.defenderElement);
+  const wuxingBp = rel === 'advantage' ? 13500 : rel === 'disadvantage' ? 7500 : 10000;
+  const rowBp = params.defenderRow === 'back' ? 6000 : 10000;
+  scaled = Math.floor((scaled * wuxingBp) / BP_UNIT);
+  scaled = Math.floor((scaled * rowBp) / BP_UNIT);
+
+  if (params.defenderVulnerableStacks > 0) {
+    const vulnBp = BP_UNIT + Math.min(4800, params.defenderVulnerableStacks * 1200);
+    scaled = Math.floor((scaled * vulnBp) / BP_UNIT);
+  }
+  if (params.attackerWeaknessStacks > 0) {
+    const weakBp = BP_UNIT - Math.min(3500, params.attackerWeaknessStacks * 700);
+    scaled = Math.floor((scaled * weakBp) / BP_UNIT);
+  }
+  if (params.attackerClan === 'ember' || params.skillClan === 'ember') {
+    const maxHp = Math.max(1, Math.floor(params.attackerMaxHp));
+    const missingHp = Math.max(0, maxHp - Math.max(0, Math.floor(params.attackerHp)));
+    const missingHpBp = Math.floor((missingHp * BP_UNIT) / maxHp);
+    const emberBp =
+      BP_UNIT +
+      Math.floor((missingHpBp * 2500) / BP_UNIT) +
+      Math.min(5, Math.max(0, Math.floor(params.attackerEmberStacks))) * 600;
+    scaled = Math.floor((scaled * emberBp) / BP_UNIT);
+  }
+  if (params.offenseBp !== BP_UNIT) {
+    scaled = Math.floor((scaled * params.offenseBp) / BP_UNIT);
+  }
+  return Math.max(1, Math.floor((scaled + 5000) / BP_UNIT));
+}
+
+function estimateLiveSkillStrike(
+  actor: CreatureInstance,
+  target: CreatureInstance,
+  skillDef: SkillDef | undefined,
+  offenseBp: number,
+  detonateOffenseBp: number,
+  fallbackPower: number,
+): { readonly totalDamage: number; readonly hpDamage: number; readonly breaksShield: boolean; readonly isLethal: boolean } {
+  const skillElement = skillDef?.element ?? actor.element;
+  const skillClan = skillDef?.clan ?? actor.clan;
+  const corrodeStacks = getUnitStatusStacks(target, 'corrode');
+  const vulnStacks = getUnitStatusStacks(target, 'vulnerable');
+  const weakStacks = getUnitStatusStacks(actor, 'weakness');
+  const emberStacks = getUnitStatusStacks(actor, 'ember');
+  const powerScaleBp =
+    actor.powerScaleBp !== undefined && actor.powerScaleBp > 0 ? actor.powerScaleBp : BP_UNIT;
+
+  const hasStructuredEffects = skillDef?.effects !== undefined && skillDef.effects.length > 0;
+  let simShield = target.shield;
+  let simHp = target.hp;
+  let totalDamage = 0;
+  let totalHpDamage = 0;
+
+  if (hasStructuredEffects && skillDef?.effects !== undefined) {
+    for (const eff of skillDef.effects) {
+      if (eff.kind === 'strip_shield') {
+        // Mirror src/sim/battle/effects.ts:888-937: strips flat scaled shield only (0 HP damage, no overflow)
+        if (simShield > 0) {
+          const stripAmt =
+            eff.power !== undefined && eff.power > 0
+              ? scaleBenchSupportAmount(actor, eff.power)
+              : simShield;
+          const removed = Math.min(simShield, stripAmt);
+          simShield -= removed;
+          totalDamage += removed;
+        }
+        continue;
+      }
+      if (eff.kind === 'detonate_status') {
+        if (eff.bonusEffect === 'shield') {
+          continue;
+        }
+        const holder = eff.from === 'self' ? actor : target;
+        const stacks = getUnitStatusStacks(holder, eff.statusId);
+        if (stacks <= 0) {
+          continue;
+        }
+        const detBasePower = stacks * Math.max(1, eff.powerPerStack);
+        const rawDmg = computeBenchIntegerDamage({
+          attackerAtk: actor.atk,
+          basePower: detBasePower,
+          fallbackPower: 100,
+          powerScaleBp,
+          attackElement: skillElement,
+          defenderDef: target.def,
+          defenderElement: target.element,
+          defenderRow: skillDef.rowTarget === 'back' ? 'front' : target.row,
+          defenderCorrodeStacks: corrodeStacks,
+          defenderVulnerableStacks: vulnStacks,
+          attackerWeaknessStacks: weakStacks,
+          attackerClan: actor.clan,
+          skillClan,
+          attackerHp: actor.hp,
+          attackerMaxHp: actor.maxHp,
+          attackerEmberStacks: emberStacks,
+          offenseBp: detonateOffenseBp,
+        });
+        totalDamage += rawDmg;
+        const absorbed = Math.min(simShield, rawDmg);
+        simShield -= absorbed;
+        const hpDmg = Math.min(simHp, rawDmg - absorbed);
+        simHp -= hpDmg;
+        totalHpDamage += hpDmg;
+        continue;
+      }
+      if (eff.kind === 'damage') {
+        const hits = Math.max(1, eff.hits ?? 1);
+        const pierce = eff.pierceShield === true;
+        const effBasePower = Math.max(1, eff.power);
+        const rawDmg = computeBenchIntegerDamage({
+          attackerAtk: actor.atk,
+          basePower: effBasePower,
+          fallbackPower: 100,
+          powerScaleBp,
+          attackElement: skillElement,
+          defenderDef: target.def,
+          defenderElement: target.element,
+          defenderRow: skillDef.rowTarget === 'back' ? 'front' : target.row,
+          defenderCorrodeStacks: corrodeStacks,
+          defenderVulnerableStacks: vulnStacks,
+          attackerWeaknessStacks: weakStacks,
+          attackerClan: actor.clan,
+          skillClan,
+          attackerHp: actor.hp,
+          attackerMaxHp: actor.maxHp,
+          attackerEmberStacks: emberStacks,
+          offenseBp,
+        });
+        for (let h = 0; h < hits; h += 1) {
+          totalDamage += rawDmg;
+          if (pierce) {
+            const hpDmg = Math.min(simHp, rawDmg);
+            simHp -= hpDmg;
+            totalHpDamage += hpDmg;
+          } else {
+            const absorbed = Math.min(simShield, rawDmg);
+            simShield -= absorbed;
+            const hpDmg = Math.min(simHp, rawDmg - absorbed);
+            simHp -= hpDmg;
+            totalHpDamage += hpDmg;
+          }
+        }
+      }
+    }
+  } else {
+    const basePower =
+      skillDef?.basePower !== undefined && skillDef.basePower > 0 ? skillDef.basePower : 0;
+    const rawDmg = computeBenchIntegerDamage({
+      attackerAtk: actor.atk,
+      basePower,
+      fallbackPower,
+      powerScaleBp,
+      attackElement: skillElement,
+      defenderDef: target.def,
+      defenderElement: target.element,
+      defenderRow: skillDef?.rowTarget === 'back' ? 'front' : target.row,
+      defenderCorrodeStacks: corrodeStacks,
+      defenderVulnerableStacks: vulnStacks,
+      attackerWeaknessStacks: weakStacks,
+      attackerClan: actor.clan,
+      skillClan,
+      attackerHp: actor.hp,
+      attackerMaxHp: actor.maxHp,
+      attackerEmberStacks: emberStacks,
+      offenseBp,
+    });
+    totalDamage = rawDmg;
+    if (skillDef?.effect === 'strip_shield' && simShield > 0) {
+      const shieldEff = Math.max(1, Math.floor((rawDmg * 15000) / BP_UNIT));
+      if (shieldEff >= simShield) {
+        const overflow = Math.floor(((shieldEff - simShield) * BP_UNIT) / 15000);
+        simShield = 0;
+        totalHpDamage = Math.min(simHp, overflow);
+        simHp -= totalHpDamage;
+      } else {
+        simShield -= shieldEff;
+      }
+    } else {
+      const absorbed = Math.min(simShield, rawDmg);
+      simShield -= absorbed;
+      totalHpDamage = Math.min(simHp, rawDmg - absorbed);
+      simHp -= totalHpDamage;
+    }
+  }
+
+  return {
+    totalDamage,
+    hpDamage: totalHpDamage,
+    breaksShield: target.shield > 0 && simShield === 0,
+    isLethal: simHp <= 0,
+  };
 }
 
 export interface LiveRunOptions {
@@ -174,10 +533,15 @@ interface BfsScratch {
 interface SkillCandidate {
   readonly skillIndex: number;
   readonly estDamage: number;
+  readonly estHpDamage: number;
   readonly weaknessGain: number;
   readonly breaksShield: boolean;
   readonly isLethal: boolean;
   readonly isActiveCombatSkill: boolean;
+  readonly isSupportSkill: boolean;
+  readonly isHealSkill: boolean;
+  readonly isAllyAll: boolean;
+  readonly targetUid: string;
   readonly relation: WuXingRelation;
 }
 
@@ -198,16 +562,6 @@ function getWuXingRelation(attacker: Element, defender: Element): WuXingRelation
     return 'disadvantage';
   }
   return 'neutral';
-}
-
-function getWuXingMultiplierBp(relation: WuXingRelation): number {
-  if (relation === 'advantage') {
-    return WUXING_ADVANTAGE_BP;
-  }
-  if (relation === 'disadvantage') {
-    return WUXING_DISADVANTAGE_BP;
-  }
-  return WUXING_NEUTRAL_BP;
 }
 
 function createBfsScratch(initialCells: number): BfsScratch {
@@ -457,18 +811,25 @@ function chooseExploreInput(state: RunState, scratch: BfsScratch): SimInput {
 }
 
 function buildSkillCandidates(
+  state: RunState,
+  battle: BattleState,
   actor: CreatureInstance,
-  enemy: CreatureInstance,
-  skillCooldowns: Readonly<Record<string, number>>,
-  selfHpCostScaleBp: number,
+  primaryEnemy: CreatureInstance,
 ): readonly SkillCandidate[] {
   const candidates: SkillCandidate[] = [];
-  const enemyCorrodeStacks = enemy.statuses.reduce(
-    (sum, st) => (st.id === 'corrode' ? sum + st.stacks : sum),
-    0,
-  );
+  const skillCooldowns = battle.skillCooldowns;
+  const triggeredOnceSet =
+    battle.triggeredOnceKeys !== undefined && battle.triggeredOnceKeys.length > 0
+      ? new Set(battle.triggeredOnceKeys)
+      : undefined;
 
   if (actor.skillIds.length === 0) {
+    const fallbackMod = resolveBenchAttackerModifiers(
+      state,
+      actor,
+      actor.element,
+      triggeredOnceSet,
+    );
     const fallbackSpecs: readonly {
       readonly index: number;
       readonly power: number;
@@ -478,30 +839,34 @@ function buildSkillCandidates(
       { index: 1, power: 65, weakness: 1 },
     ];
     for (const spec of fallbackSpecs) {
-      const relation = getWuXingRelation(actor.element, enemy.element);
-      const estDamage = estimateLiveDirectDamage(
-        actor.atk,
+      const relation = getWuXingRelation(actor.element, primaryEnemy.element);
+      const strike = estimateLiveSkillStrike(
+        actor,
+        primaryEnemy,
+        undefined,
+        fallbackMod.offenseBp,
+        fallbackMod.detonateOffenseBp,
         spec.power,
-        enemy.def,
-        enemyCorrodeStacks,
-        getWuXingMultiplierBp(relation),
       );
-      const breaksShield = enemy.shield > 0 && estDamage >= enemy.shield;
-      const isLethal = estDamage >= enemy.hp + enemy.shield;
       const rawWeakness =
         spec.weakness +
         (relation === 'advantage' ? 1 : 0) +
-        (breaksShield ? 2 : 0);
-      const weaknessGain = isLethal
+        (strike.breaksShield ? 2 : 0);
+      const weaknessGain = strike.isLethal
         ? 0
-        : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - enemy.weakness), rawWeakness);
+        : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - primaryEnemy.weakness), rawWeakness);
       candidates.push({
         skillIndex: spec.index,
-        estDamage,
+        estDamage: strike.totalDamage,
+        estHpDamage: strike.hpDamage,
         weaknessGain,
-        breaksShield,
-        isLethal,
+        breaksShield: strike.breaksShield,
+        isLethal: strike.isLethal,
         isActiveCombatSkill: true,
+        isSupportSkill: false,
+        isHealSkill: false,
+        isAllyAll: false,
+        targetUid: primaryEnemy.uid,
         relation,
       });
     }
@@ -514,6 +879,24 @@ function buildSkillCandidates(
       continue;
     }
     const skillDef = SKILL_BY_ID.get(skillId);
+    const element = skillDef?.element ?? actor.element;
+    const attackerMod = resolveBenchAttackerModifiers(
+      state,
+      actor,
+      element,
+      triggeredOnceSet,
+    );
+
+    // Resolve the actual living target enemy for this skill (honoring rowTarget: 'back' / 'front' per src/sim)
+    const targetIndices =
+      skillDef !== undefined
+        ? resolveBenchTargetIndices(battle.enemies, skillDef.target, skillDef.rowTarget)
+        : [];
+    const resolvedTarget =
+      targetIndices.length > 0 && battle.enemies[targetIndices[0]!] !== undefined
+        ? battle.enemies[targetIndices[0]!]!
+        : primaryEnemy;
+
     if (skillDef !== undefined) {
       if (skillDef.trigger !== 'active') {
         continue;
@@ -530,7 +913,7 @@ function buildSkillCandidates(
       }
       if (skillDef.cost.type === 'stacks' && skillDef.cost.amount > 0) {
         if (skillDef.cost.from !== undefined && skillDef.cost.statusId !== undefined) {
-          const holder = skillDef.cost.from === 'self' ? actor : enemy;
+          const holder = skillDef.cost.from === 'self' ? actor : resolvedTarget;
           const stacks =
             skillDef.cost.statusId === 'weakness'
               ? holder.weakness
@@ -548,10 +931,7 @@ function buildSkillCandidates(
       if (skillDef.cost.type === 'hp_pct' && skillDef.cost.amount > 0) {
         const baseHpCostBp = Math.max(0, Math.min(10000, Math.floor(skillDef.cost.amount)));
         const baseHpCost = Math.max(1, Math.floor((actor.maxHp * baseHpCostBp) / 10000));
-        const hpCost =
-          selfHpCostScaleBp === 10000
-            ? baseHpCost
-            : Math.max(1, Math.floor((baseHpCost * selfHpCostScaleBp + 5000) / 10000));
+        const hpCost = adjustBenchHpCost(baseHpCost, attackerMod.selfHpCostDeltaBp);
         if (actor.hp <= hpCost) {
           continue;
         }
@@ -561,12 +941,12 @@ function buildSkillCandidates(
       skillDef !== undefined &&
       (skillDef.effect === 'shield' ||
         skillDef.effect === 'heal' ||
-        skillDef.effect === 'apply_weakness');
+        skillDef.effect === 'apply_weakness' ||
+        skillDef.effect === 'apply_status');
     const power =
       skillDef !== undefined && Number.isFinite(skillDef.power) && skillDef.power > 0
         ? Math.floor(skillDef.power)
         : DEFAULT_SKILL_POWER;
-    const element = skillDef?.element ?? actor.element;
     const skillWeakness =
       skillDef?.weaknessStacks !== undefined &&
       Number.isFinite(skillDef.weaknessStacks) &&
@@ -576,28 +956,24 @@ function buildSkillCandidates(
           ? 1
           : 0;
 
-    const relation = getWuXingRelation(element, enemy.element);
+    const relation = getWuXingRelation(element, resolvedTarget.element);
     let estDamage = 0;
+    let estHpDamage = 0;
     let breaksShield = false;
     let isLethal = false;
     if (!isNonDamage) {
-      estDamage = estimateLiveDirectDamage(
-        actor.atk,
+      const strike = estimateLiveSkillStrike(
+        actor,
+        resolvedTarget,
+        skillDef,
+        attackerMod.offenseBp,
+        attackerMod.detonateOffenseBp,
         power,
-        enemy.def,
-        enemyCorrodeStacks,
-        getWuXingMultiplierBp(relation),
       );
-      const shieldEff =
-        skillDef?.effect === 'strip_shield' && enemy.shield > 0
-          ? Math.max(1, Math.floor((estDamage * 15000) / 10000))
-          : estDamage;
-      breaksShield = enemy.shield > 0 && shieldEff >= enemy.shield;
-      isLethal =
-        skillDef?.effect === 'strip_shield' && enemy.shield > 0
-          ? shieldEff > enemy.shield &&
-            Math.floor(((shieldEff - enemy.shield) * 10000) / 15000) >= enemy.hp
-          : estDamage >= enemy.hp + enemy.shield;
+      estDamage = strike.totalDamage;
+      estHpDamage = strike.hpDamage;
+      breaksShield = strike.breaksShield;
+      isLethal = strike.isLethal;
     }
     const rawWeakness =
       skillWeakness +
@@ -605,7 +981,7 @@ function buildSkillCandidates(
       (breaksShield ? 2 : 0);
     const weaknessGain = isLethal
       ? 0
-      : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - enemy.weakness), rawWeakness);
+      : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - resolvedTarget.weakness), rawWeakness);
 
     const isActiveCombatSkill =
       skillDef === undefined ||
@@ -613,14 +989,28 @@ function buildSkillCandidates(
         (skillDef.effect === 'damage' ||
           skillDef.effect === 'strip_shield' ||
           skillDef.effect === 'apply_weakness'));
+    const isSupportSkill =
+      skillDef !== undefined &&
+      skillDef.trigger === 'active' &&
+      (skillDef.effect === 'shield' || skillDef.effect === 'heal');
+    const isHealSkill =
+      skillDef !== undefined &&
+      (skillDef.effect === 'heal' ||
+        (skillDef.effects?.some((eff) => eff.kind === 'heal') ?? false));
+    const isAllyAll = skillDef?.target === 'ally_all';
 
     candidates.push({
       skillIndex: idx,
       estDamage,
+      estHpDamage,
       weaknessGain,
       breaksShield,
       isLethal,
       isActiveCombatSkill,
+      isSupportSkill,
+      isHealSkill,
+      isAllyAll,
+      targetUid: resolvedTarget.uid,
       relation,
     });
   }
@@ -633,7 +1023,7 @@ function wouldAdvancePactSetup(
   battle: BattleState,
   enemy: CreatureInstance,
 ): boolean {
-  if (candidate.isLethal) {
+  if (candidate.isLethal || candidate.targetUid !== enemy.uid) {
     return false;
   }
   const factors = battle.pactFactors;
@@ -646,7 +1036,7 @@ function wouldAdvancePactSetup(
       return true;
     }
     if (cond.kind === 'hp_below_pct') {
-      const hpAfter = enemy.hp - Math.max(0, candidate.estDamage - enemy.shield);
+      const hpAfter = enemy.hp - candidate.estHpDamage;
       const pctThreshold = cond.value ?? 50;
       if (hpAfter > 0 && hpAfter * 100 < enemy.maxHp * pctThreshold) {
         return true;
@@ -667,11 +1057,12 @@ function chooseBattleInput(
   state: RunState,
   battle: BattleState,
   switchedInBattle: boolean,
-): { readonly input: SimInput; readonly didSwitch: boolean } {
+  lastStalemateSwitchTurn: number,
+): { readonly input: SimInput; readonly didSwitch: boolean; readonly didStalemateSwitch: boolean } {
   const actor = state.party.members[state.party.activeIndex];
   const primaryEnemy = battle.enemies.find((enemy) => enemy.hp > 0);
   if (actor === undefined || primaryEnemy === undefined) {
-    return { input: { type: 'use_skill', skillIndex: 0 }, didSwitch: false };
+    return { input: { type: 'use_skill', skillIndex: 0 }, didSwitch: false, didStalemateSwitch: false };
   }
 
   const hasOpenPartySlot = state.party.members.length < state.party.maxSize;
@@ -680,26 +1071,90 @@ function chooseBattleInput(
   const wantPact = hasOpenPartySlot || isUnpactedInCodex;
 
   if (
-    wantPact &&
+    (wantPact || (battle.turn >= 12 && primaryEnemy.shield > 0)) &&
     battle.pactAttempts === 0 &&
     battle.pactFactors.conditionMet &&
     battle.pactFactors.chanceBp >= PACT_ATTEMPT_MIN_BP
   ) {
-    return { input: { type: 'attempt_pact' }, didSwitch: false };
+    return { input: { type: 'attempt_pact' }, didSwitch: false, didStalemateSwitch: false };
   }
 
-  const selfHpCostScaleBp = computeActiveSelfHpCostScaleBp(state);
-  const allCandidates = buildSkillCandidates(
-    actor,
-    primaryEnemy,
-    battle.skillCooldowns,
-    selfHpCostScaleBp,
-  );
+  const allCandidates = buildSkillCandidates(state, battle, actor, primaryEnemy);
   const activeCombatCandidates = allCandidates.filter((c) => c.isActiveCombatSkill);
   const candidates =
     activeCombatCandidates.length > 0 ? activeCombatCandidates : allCandidates;
 
   const canKillNow = candidates.some((c) => c.isLethal);
+
+  // Stalemate breaker: if active unit deals 0 HP damage into regenerating enemy shield for >= 8 turns,
+  // swap to a living bench ally that outputs strictly higher damage or HP damage (4-turn cooldown so
+  // Turn-1 WuXing switches never lock out stalemate breaking). In non-boss fights stalled past turn 20
+  // with no higher-damage bench ally available, flee cleanly instead of looping to 1,200 steps.
+  const bestActiveEstDamage = candidates.reduce((m, c) => Math.max(m, c.estDamage), 0);
+  const bestActiveHpDamage = candidates.reduce((m, c) => Math.max(m, c.estHpDamage), 0);
+  if (
+    !canKillNow &&
+    battle.turn >= 8 &&
+    primaryEnemy.shield > 0 &&
+    bestActiveHpDamage === 0
+  ) {
+    if (battle.turn - lastStalemateSwitchTurn >= 4) {
+      let bestBenchIdx = -1;
+      let bestBenchScore = bestActiveEstDamage;
+      for (let i = 0; i < state.party.members.length; i += 1) {
+        if (i === state.party.activeIndex) {
+          continue;
+        }
+        const ally = state.party.members[i];
+        if (ally === undefined || ally.hp <= 0 || ally.maxHp <= 0) {
+          continue;
+        }
+        const allyCands = buildSkillCandidates(state, battle, ally, primaryEnemy).filter(
+          (c) => c.isActiveCombatSkill,
+        );
+        const allyMaxDmg = allyCands.reduce((m, c) => Math.max(m, c.estDamage), 0);
+        const allyMaxHpDmg = allyCands.reduce((m, c) => Math.max(m, c.estHpDamage), 0);
+        const benchScore = allyMaxDmg + (allyMaxHpDmg > 0 ? 1000 : 0);
+        if (benchScore > bestBenchScore) {
+          bestBenchScore = benchScore;
+          bestBenchIdx = i;
+        }
+      }
+      if (bestBenchIdx !== -1) {
+        return {
+          input: { type: 'switch_active', memberIndex: bestBenchIdx },
+          didSwitch: true,
+          didStalemateSwitch: true,
+        };
+      }
+    }
+    if (battle.turn >= 20 && !battle.isBoss) {
+      return { input: { type: 'flee' }, didSwitch: false, didStalemateSwitch: false };
+    }
+  }
+
+  // Emergency defensive/support casting when HP is pressured and no immediate kill is available
+  if (!canKillNow) {
+    const supportCandidates = allCandidates.filter((c) => c.isSupportSkill);
+    if (supportCandidates.length > 0) {
+      const actorPressured = actor.maxHp > 0 && actor.hp * 100 < actor.maxHp * 65;
+      const anyLivingAllyDamaged = state.party.members.some(
+        (m) => m.hp > 0 && m.maxHp > 0 && m.hp * 100 < m.maxHp * 75,
+      );
+      const chosenSupport = supportCandidates.find((c) =>
+        c.isHealSkill
+          ? (c.isAllyAll ? anyLivingAllyDamaged : actorPressured)
+          : actorPressured && actor.shield === 0,
+      );
+      if (chosenSupport !== undefined) {
+        return {
+          input: { type: 'use_skill', skillIndex: chosenSupport.skillIndex },
+          didSwitch: false,
+          didStalemateSwitch: false,
+        };
+      }
+    }
+  }
 
   if (
     !switchedInBattle &&
@@ -729,6 +1184,7 @@ function chooseBattleInput(
       return {
         input: { type: 'switch_active', memberIndex: bestBenchIdx },
         didSwitch: true,
+        didStalemateSwitch: false,
       };
     }
   }
@@ -763,6 +1219,7 @@ function chooseBattleInput(
       return {
         input: { type: 'use_skill', skillIndex: bestSetup.skillIndex },
         didSwitch: false,
+        didStalemateSwitch: false,
       };
     }
   }
@@ -784,6 +1241,7 @@ function chooseBattleInput(
     return {
       input: { type: 'use_skill', skillIndex: bestLethal.skillIndex },
       didSwitch: false,
+      didStalemateSwitch: false,
     };
   }
 
@@ -808,6 +1266,7 @@ function chooseBattleInput(
   return {
     input: { type: 'use_skill', skillIndex: bestSkill?.skillIndex ?? 0 },
     didSwitch: false,
+    didStalemateSwitch: false,
   };
 }
 
@@ -847,6 +1306,7 @@ export function simulateLiveRun(
 
   let currentBattleKey = '';
   let switchedInCurrentBattle = false;
+  let lastStalemateSwitchTurn = -100;
 
   for (let iter = 0; iter < maxSteps; iter += 1) {
     if (state.phase === 'victory' || state.phase === 'gameover') {
@@ -859,19 +1319,25 @@ export function simulateLiveRun(
       if (battleKey !== currentBattleKey) {
         currentBattleKey = battleKey;
         switchedInCurrentBattle = false;
+        lastStalemateSwitchTurn = -100;
       }
       const decision = chooseBattleInput(
         state,
         state.battle,
         switchedInCurrentBattle,
+        lastStalemateSwitchTurn,
       );
       if (decision.didSwitch) {
         switchedInCurrentBattle = true;
+      }
+      if (decision.didStalemateSwitch) {
+        lastStalemateSwitchTurn = state.battle.turn;
       }
       nextInput = decision.input;
     } else if (state.phase === 'explore') {
       currentBattleKey = '';
       switchedInCurrentBattle = false;
+      lastStalemateSwitchTurn = -100;
       nextInput = chooseExploreInput(state, scratch);
     } else {
       nextInput = { type: 'choose_reward', optionIndex: 0 };
