@@ -458,7 +458,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_vermilion_cord')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1500 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1700 } },
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
@@ -486,12 +486,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 2, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1900 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1300 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -1400 } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -1000 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -1790,10 +1790,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         expect(afx.summary.length).toBeGreaterThan(4);
       }
     }
-    expect(projectedAffixIds.size).toBe(40);
+    expect(projectedAffixIds.size).toBe(CONTENT_PACK.affixes.length);
 
-    // 2. All 40 relics project with real Chinese names, upside summaries, and downside summaries (zero fallbacks)
-    expect(vm.relics).toHaveLength(40);
+    // 2. All 50 relics project with real Chinese names, upside summaries, and downside summaries (zero fallbacks)
+    expect(vm.relics).toHaveLength(CONTENT_PACK.relics.length);
     for (const rel of vm.relics) {
       expect(rel.name).not.toBe(rel.id);
       expect(rel.upside).not.toContain('待内容包载入');

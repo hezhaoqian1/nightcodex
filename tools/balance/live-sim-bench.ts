@@ -1057,11 +1057,12 @@ function chooseBattleInput(
   state: RunState,
   battle: BattleState,
   switchedInBattle: boolean,
-): { readonly input: SimInput; readonly didSwitch: boolean } {
+  lastStalemateSwitchTurn: number,
+): { readonly input: SimInput; readonly didSwitch: boolean; readonly didStalemateSwitch: boolean } {
   const actor = state.party.members[state.party.activeIndex];
   const primaryEnemy = battle.enemies.find((enemy) => enemy.hp > 0);
   if (actor === undefined || primaryEnemy === undefined) {
-    return { input: { type: 'use_skill', skillIndex: 0 }, didSwitch: false };
+    return { input: { type: 'use_skill', skillIndex: 0 }, didSwitch: false, didStalemateSwitch: false };
   }
 
   const hasOpenPartySlot = state.party.members.length < state.party.maxSize;
@@ -1070,12 +1071,12 @@ function chooseBattleInput(
   const wantPact = hasOpenPartySlot || isUnpactedInCodex;
 
   if (
-    wantPact &&
+    (wantPact || (battle.turn >= 12 && primaryEnemy.shield > 0)) &&
     battle.pactAttempts === 0 &&
     battle.pactFactors.conditionMet &&
     battle.pactFactors.chanceBp >= PACT_ATTEMPT_MIN_BP
   ) {
-    return { input: { type: 'attempt_pact' }, didSwitch: false };
+    return { input: { type: 'attempt_pact' }, didSwitch: false, didStalemateSwitch: false };
   }
 
   const allCandidates = buildSkillCandidates(state, battle, actor, primaryEnemy);
@@ -1084,6 +1085,53 @@ function chooseBattleInput(
     activeCombatCandidates.length > 0 ? activeCombatCandidates : allCandidates;
 
   const canKillNow = candidates.some((c) => c.isLethal);
+
+  // Stalemate breaker: if active unit deals 0 HP damage into regenerating enemy shield for >= 8 turns,
+  // swap to a living bench ally that outputs strictly higher damage or HP damage (4-turn cooldown so
+  // Turn-1 WuXing switches never lock out stalemate breaking). In non-boss fights stalled past turn 20
+  // with no higher-damage bench ally available, flee cleanly instead of looping to 1,200 steps.
+  const bestActiveEstDamage = candidates.reduce((m, c) => Math.max(m, c.estDamage), 0);
+  const bestActiveHpDamage = candidates.reduce((m, c) => Math.max(m, c.estHpDamage), 0);
+  if (
+    !canKillNow &&
+    battle.turn >= 8 &&
+    primaryEnemy.shield > 0 &&
+    bestActiveHpDamage === 0
+  ) {
+    if (battle.turn - lastStalemateSwitchTurn >= 4) {
+      let bestBenchIdx = -1;
+      let bestBenchScore = bestActiveEstDamage;
+      for (let i = 0; i < state.party.members.length; i += 1) {
+        if (i === state.party.activeIndex) {
+          continue;
+        }
+        const ally = state.party.members[i];
+        if (ally === undefined || ally.hp <= 0 || ally.maxHp <= 0) {
+          continue;
+        }
+        const allyCands = buildSkillCandidates(state, battle, ally, primaryEnemy).filter(
+          (c) => c.isActiveCombatSkill,
+        );
+        const allyMaxDmg = allyCands.reduce((m, c) => Math.max(m, c.estDamage), 0);
+        const allyMaxHpDmg = allyCands.reduce((m, c) => Math.max(m, c.estHpDamage), 0);
+        const benchScore = allyMaxDmg + (allyMaxHpDmg > 0 ? 1000 : 0);
+        if (benchScore > bestBenchScore) {
+          bestBenchScore = benchScore;
+          bestBenchIdx = i;
+        }
+      }
+      if (bestBenchIdx !== -1) {
+        return {
+          input: { type: 'switch_active', memberIndex: bestBenchIdx },
+          didSwitch: true,
+          didStalemateSwitch: true,
+        };
+      }
+    }
+    if (battle.turn >= 20 && !battle.isBoss) {
+      return { input: { type: 'flee' }, didSwitch: false, didStalemateSwitch: false };
+    }
+  }
 
   // Emergency defensive/support casting when HP is pressured and no immediate kill is available
   if (!canKillNow) {
@@ -1102,6 +1150,7 @@ function chooseBattleInput(
         return {
           input: { type: 'use_skill', skillIndex: chosenSupport.skillIndex },
           didSwitch: false,
+          didStalemateSwitch: false,
         };
       }
     }
@@ -1135,6 +1184,7 @@ function chooseBattleInput(
       return {
         input: { type: 'switch_active', memberIndex: bestBenchIdx },
         didSwitch: true,
+        didStalemateSwitch: false,
       };
     }
   }
@@ -1169,6 +1219,7 @@ function chooseBattleInput(
       return {
         input: { type: 'use_skill', skillIndex: bestSetup.skillIndex },
         didSwitch: false,
+        didStalemateSwitch: false,
       };
     }
   }
@@ -1190,6 +1241,7 @@ function chooseBattleInput(
     return {
       input: { type: 'use_skill', skillIndex: bestLethal.skillIndex },
       didSwitch: false,
+      didStalemateSwitch: false,
     };
   }
 
@@ -1214,6 +1266,7 @@ function chooseBattleInput(
   return {
     input: { type: 'use_skill', skillIndex: bestSkill?.skillIndex ?? 0 },
     didSwitch: false,
+    didStalemateSwitch: false,
   };
 }
 
@@ -1253,6 +1306,7 @@ export function simulateLiveRun(
 
   let currentBattleKey = '';
   let switchedInCurrentBattle = false;
+  let lastStalemateSwitchTurn = -100;
 
   for (let iter = 0; iter < maxSteps; iter += 1) {
     if (state.phase === 'victory' || state.phase === 'gameover') {
@@ -1265,19 +1319,25 @@ export function simulateLiveRun(
       if (battleKey !== currentBattleKey) {
         currentBattleKey = battleKey;
         switchedInCurrentBattle = false;
+        lastStalemateSwitchTurn = -100;
       }
       const decision = chooseBattleInput(
         state,
         state.battle,
         switchedInCurrentBattle,
+        lastStalemateSwitchTurn,
       );
       if (decision.didSwitch) {
         switchedInCurrentBattle = true;
+      }
+      if (decision.didStalemateSwitch) {
+        lastStalemateSwitchTurn = state.battle.turn;
       }
       nextInput = decision.input;
     } else if (state.phase === 'explore') {
       currentBattleKey = '';
       switchedInCurrentBattle = false;
+      lastStalemateSwitchTurn = -100;
       nextInput = chooseExploreInput(state, scratch);
     } else {
       nextInput = { type: 'choose_reward', optionIndex: 0 };

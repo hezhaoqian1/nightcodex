@@ -11,12 +11,12 @@
 
 | 验证目标 | 一键命令 | 耗时 | 预期输出 / 作用 |
 |---|---|---|---|
-| **全仓回归门禁** | `npm run typecheck && npm test` | ~3.9s | TS 0 错 + 20 文件 308/308 全绿（含 `sim-parity`、`content-pack`、`relics`、`balance-sim`、`playability-*`、`clan-presence`、`ui-quality-audit`） |
-| **内容库静态校验** | `node --import ./tools/balance/ts-loader.mjs tools/balance/validate.ts` | <0.2s | 校验 24 兽 / 60 技 / 40 遗物 / 40 词条 / 27 遭遇（0 错 0 警） |
-| **逐帧锁步对齐检查** | `npm run parity`（或 `--strict`） | ~0.8s | 单模拟器逐帧锁步（`528/528` `077b7fbb9d3a9821`）+ **真 `7/7 ZERO-DIFF` (`dffc6c40d6f3ede9`，全部 6/6 支柱 `ALIGNED`，`--strict` 退出码 `0`)** |
-| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~0.7s | 真实 `src/sim` + M2-E 无损 v1.3 + `7b6b63a` 满编替换（`1bc1850e`：`1.5%` [3/200]，F1–3 `78.0%`，0 超时，24/24 兽 & 40/40 遗物） |
-| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~6.5s | 真无损 M2-E 大样本实机压测（详见 `docs/BALANCE.md` §11.4–§11.8） |
-| **独立模拟器口径 A / B 基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=2000 --seed=10001`（加 `--experiment-no-free-weakness` 跑口径 B） | ~0.3s | 默认口径 A（`9feffa8599c691b5`：F1–3 `27.2%` / 通关 `23.6%`，`7/7` 对齐实机）；实验口径 B（`fcd90ed016b17ec6`：F1–3 `38.0%` / 通关 `13.3%` / `0` 告警） |
+| **全仓回归门禁** | `npm run typecheck && npm test` | ~4.0s | TS 0 错 + 20 文件 309/309 全绿（含 `sim-parity`、`content-pack`、`relics`、`balance-sim`、`playability-*`、`clan-presence`、`ui-quality-audit`） |
+| **内容库静态校验** | `node --import ./tools/balance/ts-loader.mjs tools/balance/validate.ts` | <0.2s | 校验 24 兽 / 60 技 / 50 遗物 / 50 词条 / 27 遭遇（0 错 0 警） |
+| **逐帧锁步对齐检查** | `npm run parity`（或 `--strict`） | ~0.8s | 单模拟器逐帧锁步（`420/420` `dbb91982a0d4efb8`）+ **真 `7/7 ZERO-DIFF` (`dffc6c40d6f3ede9`，全部 6/6 支柱 `ALIGNED`，`--strict` 退出码 `0`)** |
+| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~0.7s | 真实 `src/sim` + M2-E 无损 v1.3 + `7b6b63a` 满编替换 + 50 遗物/词条（`18971ce4`：`2.5%` [5/200]，F1–3 `79.0%`，0 超时，24/24 兽 & 50/50 遗物） |
+| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~6.5s | 真无损 M2-E 大样本实机压测（详见 `docs/BALANCE.md` §11.4–§11.9） |
+| **独立模拟器口径 A / B 基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=2000 --seed=10001`（加 `--experiment-no-free-weakness` 跑口径 B） | ~0.3s | 默认口径 A（`93dcb8582ba7504c`：F1–3 `26.3%` / 通关 `26.9%`，`0` 强势告警）；实验口径 B（`b6604523730d4ee9`：F1–3 `38.0%` / 通关 `13.2%` / `0` 告警） |
 
 ### 1.1 `parity-check.ts` 常用开发者参数
 
@@ -92,7 +92,7 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 
 | 对齐支柱 | 对应场景 ID | 验证目标 | 当前基线状态（导演拍板口径 A 收口，**真 `7/7 ZERO-DIFF --strict` 退出码 `0`**） |
 |---|---|---|---|
-| **单模拟器锁步** | Part 1 (`10001..10003`) | 5 层整局 `Input[]` 回放 + 中段 JSON 存档逐帧 `stateHash` 一致 | **`ALIGNED`**（`528/528` 帧一致，`077b7fbb9d3a9821`） |
+| **单模拟器锁步** | Part 1 (`10001..10003`) | 5 层整局 `Input[]` 回放 + 中段 JSON 存档逐帧 `stateHash` 一致 | **`ALIGNED`**（`420/420` 帧一致，`dbb91982a0d4efb8`） |
 | **主动技费用门禁（M2-B）** | `normalized_charge_gated_skill` | `charge: 2` 在 `charge=1` 时双方同以 `insufficient_charge` 拒放且不耗回合 | **`ALIGNED`**（Frame 0 + Frame 1 全帧 0 分叉，`ce558d5faa415d8b`） |
 | **支柱 1：双敌前后排同场** | `raw_encounter_entry` | 第 0 帧入战与第 1 帧双敌结算：`hp_pct` 纯整数 `floor` 与通用破盾 `+2`/克制 `+1` 虚弱（上限 5）全局对齐实机 | **`ALIGNED`！（Frame 0 + Frame 1 全帧 0 分叉，`suite=dffc6c40d6f3ede9`）** |
 | **支柱 2：族系状态 DoT 与复合效果** | `normalized_basic_attack`、`normalized_hp_pct_finisher`、`normalized_pact_and_enrage` | 整数双曲线 `defFactor`、`corrode` 回合末侵蚀/削甲、`ember_sear` 次级 `+14` 自盾、`uni_moss_dew` `calm_hostility -10`、结契入队与战后恢复 | **`ALIGNED`！（全部 3/3 场景含 Frame 2 战后结契入队、清状态与 10% 回复 100% 全帧 0 分叉！）** |
@@ -123,9 +123,9 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 1. **`hp_pct` 纯整数 `floor` 口径（`computeIntegerHpPctCost`）**：`isSkillAffordable` 与 `executeSkill` 统一使用纯整数 `Math.max(1, Math.floor((maxHp * baseHpCostBp) / 10000))` 及 `[-7500, 10000]` 遗物血耗钳制，完全镜像 `docs/API.md:204` 与 `src/sim/battle/relics.ts:1079`（`enemies[1].hp` `21 === 21`）。
 2. **通用克制 `+1` / 破盾 `+2` 虚弱与 5 层上限（`MAX_WEAKNESS_STACKS = 5`）**：`applyDamageHit` 对存活敌方执行与 `src/sim/battle/effects.ts:487-498` 逐位一致的克制 `+1` / 破盾 `+2` 虚弱叠加，`applyStatusEffect`/`dischargeEcho`/`strip_shield` 同步遵循 `weakness <= 5` 硬顶（`enemies[1].weakness` `2 === 2`）。
 
-- **最终锁步验收**：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts --strict` 以**退出码 `0`** 通过（合入 `7b6b63a` 后复验）——**Part 1 `528/528` PASS（`077b7fbb9d3a9821`）+ Part 2 `7/7 ZERO-DIFF`（`dffc6c40d6f3ede9`），全部 6/6 支柱 `ALIGNED`**！
-- **口径 A vs 口径 B 对照实验（`sim.ts --experiment-no-free-weakness`）**：详见 `docs/BALANCE.md` §11.8——在 `N=2000` 配对种子上，口径 A 因免费 `+1/+2` 虚弱迅速打满 5 层上限，使 `sim.ts` 通关率翻倍至 `23.6%`（F1–3 `27.2%`），纯叠弱技（`冷苔润契`/`腐渊溃爆`/`析盐敛盾`）施放次数较口径 B 减少 `9.1%~14.8%`（对应切至口径 B 上升 `+10.0%~+17.4%`），且稀有 `破障古镜` 在控弱梦之队暴跌至 `-6.2pp`；口径 B 则稳守 `13.3%` 通关 / `38.0%` F1–3 / `0` 告警并恢复叠弱技与破盾遗物价值，完整数据已呈报导演拍板是否推进核心组修改引擎。
-- **真无损 M2-E `live-sim-bench.ts` 实测（合入 `7b6b63a` X-P0-1..4 后）**：`N=200` 已由 `0.5%` 跃升至 **`1.5%`（3/200，`1bc1850e`，F1–3 `78.0%`，0 超时，24/24 兽 & 40/40 遗物）**（当前仍未在 bench 启用 `rollStarterAffixes: true`，保持锁步兼容）。
+- **最终锁步验收**：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts --strict` 以**退出码 `0`** 通过（合入 `7b6b63a` 并扩充至 50 遗物/50 词条后复验）——**Part 1 `420/420` PASS（`dbb91982a0d4efb8`）+ Part 2 `7/7 ZERO-DIFF`（`dffc6c40d6f3ede9`），全部 6/6 支柱 `ALIGNED`**！
+- **口径 A vs 口径 B 对照实验（`sim.ts --experiment-no-free-weakness`）**：详见 `docs/BALANCE.md` §11.8（40 遗物基准）与 §11.9（50 遗物/50 词条基准）——在 `N=2000` 配对种子上，口径 A 因免费 `+1/+2` 虚弱迅速打满 5 层上限，使 `sim.ts` 通关率升至 `23.6%`（50 遗物下 `26.9%`），纯叠弱技（`冷苔润契`/`腐渊溃爆`/`析盐敛盾`）施放次数较口径 B 减少 `9.1%~14.8%`（对应切至口径 B 上升 `+10.0%~+17.4%`），且稀有 `破障古镜` 在控弱梦之队暴跌至 `-6.2pp`；口径 B 则稳守 `13.3%`（50 遗物下 `13.2%`，OOS `50001` `14.6%`）通关 / `38.0%` F1–3 / **`0` 告警**并恢复叠弱技与破盾遗物价值，完整数据已呈报导演拍板是否推进核心组修改引擎。
+- **真无损 M2-E `live-sim-bench.ts` 实测（合入 `7b6b63a` X-P0-1..4 + 50 遗物/词条后）**：`N=200` 已由 `0.5%` 跃升至 **`2.5%`（5/200，`18971ce4`，F1–3 `79.0%`，0 超时，24/24 兽 & 50/50 遗物）**（当前仍未在 bench 启用 `rollStarterAffixes: true`，保持锁步兼容）。
 
 ---
 

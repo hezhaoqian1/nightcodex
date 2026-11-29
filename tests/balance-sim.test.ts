@@ -115,9 +115,9 @@ describe('Nightcodex headless balance simulator', () => {
 
     // Every species, relic, and skill in the live 5-floor dataset must be exercised under canonical Option A (7/7 src/sim parity).
     expect(reportA.maxFloor).toBe(5);
-    expect(reportA.speciesStats).toHaveLength(24);
-    expect(reportA.relicStats).toHaveLength(40);
-    expect(reportA.skillStats).toHaveLength(60);
+    expect(reportA.speciesStats).toHaveLength(CODEX_DATASET.species.length);
+    expect(reportA.relicStats).toHaveLength(CODEX_DATASET.relics.length);
+    expect(reportA.skillStats).toHaveLength(CODEX_DATASET.skills.length);
     expect(reportA.floor3MortalityRate).toBeGreaterThanOrEqual(0.2);
     expect(reportA.floor3MortalityRate).toBeLessThanOrEqual(0.45);
     expect(reportA.clearRate).toBeGreaterThanOrEqual(0.05);
@@ -1761,11 +1761,12 @@ describe('Nightcodex headless balance simulator', () => {
     // Option A's free +1/+2 weakness saturates the 5-stack weakness cap, pushing Rare relic_fracture_mirror
     // deeply negative vs baseline, whereas removing free weakness (Option B) recovers its relative lift.
     const weakCtrl: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'echo_well'];
+    const pairedSeeds = Array.from({ length: 1000 }, (_, i) => 70001 + i);
     let optABase = 0;
     let optAMirror = 0;
     let optBBase = 0;
     let optBMirror = 0;
-    for (const seed of seeds) {
+    for (const seed of pairedSeeds) {
       if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: weakCtrl }).cleared) {
         optABase += 1;
       }
@@ -1870,11 +1871,20 @@ describe('Nightcodex headless balance simulator', () => {
     const fireMono: readonly [string, string, string] = ['ember_candle', 'seal_vermilion', 'corrode_fume'];
     expect(countWins(fireMono, 'relic_cinder_flint')).toBeGreaterThan(countWins(fireMono));
 
-    // P0-3: Strict bond rarity hierarchy — Rare cinnabar_casket > Uncommon spirit_ring > Common offering_bowl
+    // P0-3: Strict bond rarity hierarchy on N=1000 OOS seeds (85001..86000) — Rare cinnabar_casket > Uncommon spirit_ring > Common offering_bowl
     const bondCtrl: readonly [string, string, string] = ['seal_ink', 'echo_well', 'corrode_moss'];
-    const bcBowl = countWins(bondCtrl, 'relic_offering_bowl');
-    const bcRing = countWins(bondCtrl, 'relic_spirit_ring');
-    const bcCasket = countWins(bondCtrl, 'relic_cinnabar_casket');
+    const countWins1000 = (squad: readonly [string, string, string], relicId: string): number => {
+      let wins = 0;
+      for (let seed = 85001; seed <= 86000; seed += 1) {
+        if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: squad, startingRelicIds: [relicId] }).cleared) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+    const bcBowl = countWins1000(bondCtrl, 'relic_offering_bowl');
+    const bcRing = countWins1000(bondCtrl, 'relic_spirit_ring');
+    const bcCasket = countWins1000(bondCtrl, 'relic_cinnabar_casket');
     expect(bcRing).toBeGreaterThan(bcBowl);
     expect(bcCasket).toBeGreaterThan(bcRing);
 
@@ -1991,5 +2001,90 @@ describe('Nightcodex headless balance simulator', () => {
       affixTurn1Kills,
       'enemy_all apply_status with oncePerBattle bonusStatus affix must apply +1 to BOTH enemies and end Battle 1 on Turn 1',
     ).toBeGreaterThan(0);
+  });
+
+  it('validates Batch 4 50-relic rarity ladders, zero duplicate mechanic signatures, and positive archetype lift for all 10 new relics', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(50);
+    expect(CODEX_DATASET.affixes).toHaveLength(50);
+
+    // 1. Every relic must have a unique (benefit, drawback) signature (no duplicate mechanics)
+    const sigs = new Set<string>();
+    for (const r of CODEX_DATASET.relics) {
+      const sig = JSON.stringify([
+        r.benefit.type,
+        r.benefit.clan ?? '',
+        r.benefit.element ?? '',
+        r.benefit.statusId ?? '',
+        r.drawback.type,
+        r.drawback.clan ?? '',
+        r.drawback.element ?? '',
+        r.drawback.statusId ?? '',
+      ]);
+      expect(sigs.has(sig), `Duplicate relic signature on ${r.id}: ${sig}`).toBe(false);
+      sigs.add(sig);
+    }
+
+    // 2. Strict rarity ladders across all expanded relic lines
+    const byId = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    expect(byId.get('relic_bronze_ruler')!.benefit.value).toBeLessThan(byId.get('relic_garrison_plate')!.benefit.value);
+    expect(byId.get('relic_garrison_plate')!.benefit.value).toBeLessThan(byId.get('relic_jade_bi')!.benefit.value);
+    expect(byId.get('relic_bone_harpoon')!.benefit.value).toBeLessThan(byId.get('relic_shatter_net')!.benefit.value);
+    expect(byId.get('relic_shatter_net')!.benefit.value).toBeLessThan(byId.get('relic_breach_lock')!.benefit.value);
+    expect(byId.get('relic_offering_bowl')!.benefit.value).toBeLessThan(byId.get('relic_spirit_ring')!.benefit.value);
+    expect(byId.get('relic_spirit_ring')!.benefit.value).toBeLessThan(byId.get('relic_cinnabar_casket')!.benefit.value);
+    expect(byId.get('relic_echo_bell')!.benefit.value).toBeLessThan(byId.get('relic_corridor_chime')!.benefit.value);
+    expect(byId.get('relic_crimson_chalice')!.benefit.value).toBeLessThan(byId.get('relic_blood_wick_bowl')!.benefit.value);
+
+    // 3. Every new Batch 4 relic beats baseline in its intended archetype (Option A for 9 non-weakness-cap relics, Option B for relic_breach_lock)
+    const seeds = Array.from({ length: 400 }, (_, i) => 92001 + i);
+    const checks: readonly {
+      readonly relicId: string;
+      readonly squad: readonly [string, string, string];
+      readonly disableUniversalWeakness?: boolean;
+    }[] = [
+      { relicId: 'relic_verdigris_dagger', squad: ['corrode_moss', 'corrode_abyss', 'corrode_fume'] },
+      { relicId: 'relic_jade_peg', squad: ['echo_eave', 'echo_string', 'echo_chime'] },
+      { relicId: 'relic_ember_iron', squad: ['ember_candle', 'ember_kiln', 'ember_brazier'] },
+      { relicId: 'relic_corridor_chime', squad: ['echo_eave', 'echo_bamboo', 'echo_chime'] },
+      { relicId: 'relic_crimson_chalice', squad: ['ember_candle', 'ember_kiln', 'ember_pine'] },
+      { relicId: 'relic_stone_pack', squad: ['seal_stele', 'corrode_salt', 'ember_shrine'] },
+      { relicId: 'relic_garrison_plate', squad: ['echo_eave', 'echo_string', 'ember_candle'] },
+      { relicId: 'relic_watch_clapper', squad: ['seal_edict', 'corrode_abyss', 'echo_tide'] },
+      { relicId: 'relic_hush_talisman', squad: ['seal_script', 'echo_tide', 'echo_well'] },
+      {
+        relicId: 'relic_breach_lock',
+        squad: ['corrode_rust', 'corrode_thorn', 'seal_script'],
+        disableUniversalWeakness: true,
+      },
+    ];
+    for (const c of checks) {
+      let baseW = 0;
+      let relW = 0;
+      for (const seed of seeds) {
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: c.squad,
+            disableUniversalCombatWeakness: c.disableUniversalWeakness ?? false,
+          }).cleared
+        ) {
+          baseW += 1;
+        }
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: c.squad,
+            startingRelicIds: [c.relicId],
+            disableUniversalCombatWeakness: c.disableUniversalWeakness ?? false,
+          }).cleared
+        ) {
+          relW += 1;
+        }
+      }
+      expect(
+        relW,
+        `New Batch 4 relic ${c.relicId} must outperform baseline in its intended squad (${String(relW)} vs ${String(baseW)})`,
+      ).toBeGreaterThan(baseW);
+    }
   });
 });
