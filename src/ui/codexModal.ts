@@ -695,7 +695,7 @@ export function mountCodexModal(
       const acqText = isSkipped
         ? `你已将此兽标为暂略（出没于${habitatDesc}）；「下一只待契」与「待追寻」列表会自动跳过它。`
         : isSeen
-          ? `已交锋记录档案（出没于${habitatDesc}）；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中压低血量或叠出虚弱后按 [P] 尝试结契。`
+          ? `已交锋记录档案（出没于${habitatDesc}）；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中切出挂弱夜兽或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 尝试结契。`
           : `建议深入${habitatDesc}探查，遭遇此族系异兽后即可解锁档案并按 [P] 尝试结契。`;
       acqBox.appendChild(createEl('p', 'nc-codex-acq-text', acqText));
       detailPane.appendChild(acqBox);

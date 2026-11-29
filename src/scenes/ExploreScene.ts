@@ -1815,6 +1815,7 @@ export class ExploreScene extends Phaser.Scene {
       snapshot,
       this.metaProgress?.runsAttempted ?? 0,
       this.onboardingDismissed,
+      CONTENT_PACK,
     );
   }
 
