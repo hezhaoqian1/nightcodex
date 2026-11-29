@@ -1143,8 +1143,69 @@ function parseStartersFlag(args: readonly string[]): readonly string[] | undefin
   return undefined;
 }
 
+const KNOWN_EXACT_LIVE_BENCH_FLAGS = new Set<string>(['--json', '--help', '-h']);
+const KNOWN_PREFIX_LIVE_BENCH_FLAGS = [
+  '--runs=',
+  '--seed=',
+  '--max-floors=',
+  '--max-steps=',
+  '--starters=',
+] as const;
+
+export function findUnknownLiveBenchFlags(args: readonly string[]): readonly string[] {
+  const unknown: string[] = [];
+  for (const arg of args) {
+    if (KNOWN_EXACT_LIVE_BENCH_FLAGS.has(arg)) {
+      continue;
+    }
+    if (KNOWN_PREFIX_LIVE_BENCH_FLAGS.some((prefix) => arg.startsWith(prefix))) {
+      continue;
+    }
+    unknown.push(arg);
+  }
+  return unknown;
+}
+
+export function formatLiveBenchHelp(): string {
+  return [
+    'Nightcodex 真实引擎无头压测工具 (live-sim-bench.ts)',
+    '',
+    '用法:',
+    '  node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts [选项]',
+    '',
+    '选项:',
+    '  --runs=<N>           运行局数（默认 200；2000 局全样本约 7.5s）',
+    '  --seed=<N>           起始随机种子（默认 10001，依次生成 seed..seed+N-1）',
+    '  --max-floors=<N>     最大地牢层数（默认 5）',
+    '  --max-steps=<N>      单局最大步数熔断阈值（默认 1200）',
+    '  --starters=<a,b,c>   自定义 1~3 只首发夜兽 ID（默认 echo_eave,corrode_moss,ember_candle）',
+    '  --json               输出机器可读 JSON（不含耗时尾巴，便于脚本比对 reportHash）',
+    '  -h, --help           显示此帮助信息（传入未知参数返回退出码 2）',
+    '',
+    '常用一键复现命令:',
+    '  node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200',
+    '  node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000',
+    '  node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200 --starters=corrode_moss,seal_script,echo_chime',
+    '',
+  ].join('\n');
+}
+
 function runCli(): void {
   const args = process.argv.slice(2);
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log(formatLiveBenchHelp());
+    return;
+  }
+
+  const unknownFlags = findUnknownLiveBenchFlags(args);
+  if (unknownFlags.length > 0) {
+    console.error(`Unknown flag(s): ${unknownFlags.join(', ')}`);
+    console.error('Run with --help to see supported options.');
+    process.exitCode = 2;
+    return;
+  }
+
+  const jsonOutput = args.includes('--json');
   const runs = Math.max(1, parseIntFlag(args, '--runs=', 200));
   const startSeed = parseIntFlag(args, '--seed=', 10001);
   const maxFloors = Math.max(1, parseIntFlag(args, '--max-floors=', DEFAULT_MAX_FLOORS));
@@ -1159,6 +1220,11 @@ function runCli(): void {
     ...(starterSpeciesIds !== undefined ? { starterSpeciesIds } : {}),
   });
   const elapsedMs = performance.now() - startedAtMs;
+
+  if (jsonOutput) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
 
   console.log(formatLiveBenchMarkdown(report));
   console.log('');

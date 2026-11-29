@@ -251,6 +251,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       type: 'stacks',
       amount: 2,
       statusId: 'corrode',
+      from: 'target',
     });
     expect(byId.get('corrode_miasma')?.cost).toEqual({ type: 'charge', amount: 2 });
     expect(byId.get('seal_bulwark')?.cost).toEqual({ type: 'cooldown', amount: 2 });
@@ -326,14 +327,72 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // detonate_status(weakness) scales weaknessStacks by baselineStacks (capped at 3)
     expect(byId.get('corrode_bloom')).toMatchObject({
       effect: 'damage',
+      basePower: 18,
       weaknessStacks: 3,
+      cost: { type: 'stacks', amount: 2, statusId: 'corrode', from: 'target' },
     });
     expect(byId.get('seal_chisel')).toMatchObject({
       effect: 'damage',
+      basePower: 20,
       weaknessStacks: 2,
       statusId: 'charge_lock',
       statusStacks: 1,
+      cost: { type: 'stacks', amount: 2, statusId: 'seal', from: 'target' },
     });
+    // v1.2 rich integer fields (basePower, chargeGain, rowTarget, cost.from, effects[]) ready for M2-D2/D3
+    expect(byId.get('ember_pyre')).toMatchObject({
+      basePower: 41,
+      cost: { type: 'stacks', amount: 3, statusId: 'ember', from: 'self' },
+      effects: [
+        { kind: 'damage', power: 14 },
+        {
+          kind: 'detonate_status',
+          statusId: 'ember',
+          from: 'self',
+          consumeAll: true,
+          powerPerStack: 9,
+          bonusEffect: 'damage',
+        },
+      ],
+    });
+    expect(byId.get('ember_furnace')).toMatchObject({
+      rowTarget: 'front',
+      basePower: 30,
+      effects: [
+        { kind: 'damage', power: 30, pierceShield: true },
+        { kind: 'apply_status', statusId: 'vulnerable', stacks: 1, target: 'target' },
+        { kind: 'apply_status', statusId: 'ember', stacks: 3, target: 'self' },
+      ],
+    });
+    expect(byId.get('echo_bell')).toMatchObject({
+      rowTarget: 'back',
+      chargeGain: 1,
+      basePower: 16,
+      effects: [
+        { kind: 'damage', power: 8, hits: 2, echoRatioBp: 4000 },
+        { kind: 'apply_status', statusId: 'echo', stacks: 1, target: 'target' },
+      ],
+    });
+    expect(byId.get('uni_moss_dew')).toMatchObject({
+      effects: [
+        { kind: 'apply_status', statusId: 'weakness', stacks: 2, target: 'target' },
+        { kind: 'calm_hostility', delta: -10 },
+        { kind: 'heal', power: 12 },
+      ],
+    });
+    expect(byId.get('seal_bulwark')).toMatchObject({
+      chargeGain: 1,
+      effects: [
+        { kind: 'shield', power: 22 },
+        { kind: 'apply_status', statusId: 'seal', stacks: 1, target: 'enemy_all' },
+      ],
+    });
+    expect(byId.get('corrode_rend')?.effects?.[0]).toEqual({ kind: 'strip_shield', power: 14 });
+    expect(byId.get('uni_iron_break')?.effects?.[1]).toEqual({ kind: 'gain_charge', amount: 1 });
+    // Every live skill projects non-empty pure-integer v1.2 effects[]
+    for (const sk of CONTENT_PACK.skills) {
+      expect(sk.effects?.length ?? 0).toBeGreaterThan(0);
+    }
 
     // Enemy-targeted skill with apply_status + secondary self-heal must map to apply_status, not heal
     const syntheticSkillPack = buildContentPack({
@@ -575,7 +634,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       encounterableSpecies.add(enc.speciesId);
     }
 
-    // All 24 species remain encounterable across Floors 1..5, and every live 2-enemy authored entry carries a valid partnerSpeciesId
+    // All 24 species remain encounterable across Floors 1..5, and every live 2-enemy authored entry carries valid partnerSpeciesId & v1.2 enemySlots
     expect(encounterableSpecies.size).toBe(24);
     const speciesIdSet = new Set(CONTENT_PACK.species.map((s) => s.id));
     for (const enc of CONTENT_PACK.encounters) {
@@ -584,18 +643,34 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       if (enc.partnerSpeciesId !== undefined) {
         expect(speciesIdSet.has(enc.partnerSpeciesId)).toBe(true);
       }
+      expect(enc.encounterId?.trim().length ?? 0).toBeGreaterThan(0);
+      expect(enc.enemySlots?.length ?? 0).toBeGreaterThan(0);
+      for (const slot of enc.enemySlots ?? []) {
+        expect(speciesIdSet.has(slot.speciesId)).toBe(true);
+        expect(slot.levelScaleBp).toBeGreaterThan(0);
+        expect(Number.isInteger(slot.levelScaleBp)).toBe(true);
+      }
     }
-    // Concrete authored duo checks (normal, elite, boss)
-    expect(
-      CONTENT_PACK.encounters.find(
-        (e) => e.floorMin === 1 && e.speciesId === 'corrode_moss' && e.tier === 'common',
-      )?.partnerSpeciesId,
-    ).toBe('ember_candle');
-    expect(
-      CONTENT_PACK.encounters.find(
-        (e) => e.floorMin === 1 && e.speciesId === 'corrode_rust' && e.tier === 'elite',
-      )?.partnerSpeciesId,
-    ).toBe('ember_candle');
+    // Concrete authored duo checks (normal, elite, boss) including v1.2 encounterId & integer enemySlots[]
+    const f1Moss = CONTENT_PACK.encounters.find(
+      (e) => e.floorMin === 1 && e.speciesId === 'corrode_moss' && e.tier === 'common',
+    );
+    expect(f1Moss?.partnerSpeciesId).toBe('ember_candle');
+    expect(f1Moss?.encounterId).toBe('enc_f1_moss_candle');
+    expect(f1Moss?.enemySlots).toEqual([
+      { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 6000 },
+      { speciesId: 'ember_candle', row: 'back', levelScaleBp: 5300 },
+    ]);
+    const f1Rust = CONTENT_PACK.encounters.find(
+      (e) => e.floorMin === 1 && e.speciesId === 'corrode_rust' && e.tier === 'elite',
+    );
+    expect(f1Rust?.partnerSpeciesId).toBe('ember_candle');
+    expect(f1Rust?.enemySlots?.[0]).toEqual({
+      speciesId: 'corrode_rust',
+      row: 'front',
+      levelScaleBp: 6400,
+      extraShield: 6,
+    });
     expect(
       CONTENT_PACK.encounters.find(
         (e) => e.floorMin === 3 && e.speciesId === 'corrode_abyss' && e.tier === 'boss',
@@ -697,6 +772,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         weight: 35,
         tier: 'common',
         partnerSpeciesId: 'echo_eave',
+        encounterId: 'enc_a',
+        enemySlots: [
+          { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 5000 },
+          { speciesId: 'echo_eave', row: 'back', levelScaleBp: 5000 },
+        ],
       },
       {
         floorMin: 1,
@@ -705,9 +785,30 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         weight: 20,
         tier: 'common',
         partnerSpeciesId: 'corrode_moss',
+        encounterId: 'enc_a',
+        enemySlots: [
+          { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 5000 },
+          { speciesId: 'echo_eave', row: 'back', levelScaleBp: 5000 },
+        ],
       },
-      { floorMin: 1, floorMax: 2, speciesId: 'corrode_moss', weight: 10, tier: 'elite' },
-      { floorMin: 3, floorMax: 3, speciesId: 'ember_kiln', weight: 50, tier: 'boss' },
+      {
+        floorMin: 1,
+        floorMax: 2,
+        speciesId: 'corrode_moss',
+        weight: 10,
+        tier: 'elite',
+        encounterId: 'enc_c',
+        enemySlots: [{ speciesId: 'corrode_moss', row: 'front', levelScaleBp: 6000 }],
+      },
+      {
+        floorMin: 3,
+        floorMax: 3,
+        speciesId: 'ember_kiln',
+        weight: 50,
+        tier: 'boss',
+        encounterId: 'enc_boss',
+        enemySlots: [{ speciesId: 'ember_kiln', row: 'front', levelScaleBp: 8000 }],
+      },
     ]);
 
     // 3. Empty dataset edge case

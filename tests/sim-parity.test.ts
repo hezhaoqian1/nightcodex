@@ -2,7 +2,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CODEX_DATASET } from '../src/data/index';
-import { simulateLiveRun } from '../tools/balance/live-sim-bench';
+import {
+  findUnknownLiveBenchFlags,
+  formatLiveBenchHelp,
+  simulateLiveRun,
+} from '../tools/balance/live-sim-bench';
 import {
   computePillarStatus,
   findUnknownFlags,
@@ -273,6 +277,28 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
       '--scneario=foo',
       '--bad',
     ]);
+
+    // Live-sim-bench CLI flag validation & handoff help text
+    expect(
+      findUnknownLiveBenchFlags([
+        '--runs=2000',
+        '--seed=10001',
+        '--max-floors=5',
+        '--max-steps=1200',
+        '--starters=echo_eave,corrode_moss,ember_candle',
+        '--json',
+        '--help',
+        '-h',
+      ]),
+    ).toEqual([]);
+    expect(findUnknownLiveBenchFlags(['--run=200', '--runs=200', '--bad'])).toEqual([
+      '--run=200',
+      '--bad',
+    ]);
+    const benchHelp = formatLiveBenchHelp();
+    expect(benchHelp).toContain('--runs=<N>');
+    expect(benchHelp).toContain('--starters=<a,b,c>');
+    expect(benchHelp).toContain('--json');
 
     const skippedVerboseMd = formatParityReportMarkdown(null, suiteA);
     expect(skippedVerboseMd).toContain('SKIPPED (`--skip-live`)');
