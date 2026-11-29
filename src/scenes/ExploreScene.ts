@@ -1555,10 +1555,15 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (this.playerWallBump !== null) {
-      this.playerWallBump.elapsedSec += dtSec;
-      if (this.playerWallBump.elapsedSec >= this.playerWallBump.durationSec) {
+      if (this.reducedMotion) {
         this.playerWallBump = null;
         this.stageDirty = true;
+      } else {
+        this.playerWallBump.elapsedSec += dtSec;
+        if (this.playerWallBump.elapsedSec >= this.playerWallBump.durationSec) {
+          this.playerWallBump = null;
+          this.stageDirty = true;
+        }
       }
     }
 
@@ -2736,7 +2741,7 @@ export class ExploreScene extends Phaser.Scene {
         continue;
       }
       if (ev.type === 'move_blocked') {
-        if (nextState.phase === 'explore') {
+        if (!this.reducedMotion && nextState.phase === 'explore') {
           const vec = DIR_VECTOR[ev.dir];
           this.playerWallBump = {
             dx: vec.dx,
@@ -5351,6 +5356,7 @@ export class ExploreScene extends Phaser.Scene {
         }
         disposeTileCaches();
         disposeCreatureCaches();
+        this.vfx.clear(true);
       }
       return;
     }
@@ -5461,7 +5467,7 @@ export class ExploreScene extends Phaser.Scene {
     } else {
       this.audio.stopAmbience();
     }
-    this.vfx.clear();
+    this.vfx.clear(true);
 
     this.stageImage?.destroy();
     this.stageImage = null;

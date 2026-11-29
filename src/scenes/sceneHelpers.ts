@@ -200,6 +200,13 @@ export function shouldPreventStageKeyDefault(
   ) {
     return false;
   }
+  if (
+    ctx.codexOpen &&
+    ctx.isInteractiveTarget &&
+    (code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight')
+  ) {
+    return false;
+  }
   return true;
 }
 

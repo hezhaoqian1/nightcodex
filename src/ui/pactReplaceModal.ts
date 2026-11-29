@@ -190,6 +190,19 @@ export function mountPactReplaceModal(
 
   backdrop.appendChild(card);
 
+  let renderedSlotCanvases: HTMLCanvasElement[] = [];
+
+  function releaseRenderedCanvases(): void {
+    targetSpriteCanvas.width = 0;
+    targetSpriteCanvas.height = 0;
+    for (const canvas of renderedSlotCanvases) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    renderedSlotCanvases = [];
+    slotsGrid.replaceChildren();
+  }
+
   function restoreFocus(): void {
     if (previouslyFocused && previouslyFocused.isConnected) {
       previouslyFocused.focus();
@@ -203,6 +216,7 @@ export function mountPactReplaceModal(
     currentRequest = null;
     effectiveRecommendedSlot = -1;
     renderedSlotButtons = [];
+    releaseRenderedCanvases();
     restoreFocus();
   }
 
@@ -460,6 +474,8 @@ export function mountPactReplaceModal(
       );
     } else {
       targetSpriteCanvas.hidden = true;
+      targetSpriteCanvas.width = 0;
+      targetSpriteCanvas.height = 0;
     }
 
     const recommendedCandidate = request.slots.find(
@@ -470,6 +486,11 @@ export function mountPactReplaceModal(
       recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
 
     renderedSlotButtons = [];
+    for (const canvas of renderedSlotCanvases) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    renderedSlotCanvases = [];
     slotsGrid.replaceChildren();
 
     for (const slot of request.slots) {
@@ -519,6 +540,7 @@ export function mountPactReplaceModal(
       const spriteCanvas = createEl('canvas', 'nc-canvas-icon nc-pact-replace-sprite');
       spriteCanvas.setAttribute('aria-hidden', 'true');
       drawMiniSprite(spriteCanvas, unit.speciesId, unit.clan, unit.element, 'right');
+      renderedSlotCanvases.push(spriteCanvas);
 
       const infoCol = createEl('div', 'nc-pact-replace-info');
       infoCol.appendChild(createEl('strong', 'nc-pact-replace-name', unit.name));
@@ -634,6 +656,7 @@ export function mountPactReplaceModal(
     currentRequest = null;
     effectiveRecommendedSlot = -1;
     renderedSlotButtons = [];
+    releaseRenderedCanvases();
     previouslyFocused = null;
     slotsGrid.removeEventListener('click', onSlotsClick);
     cancelBtn.removeEventListener('click', onCancelClick);

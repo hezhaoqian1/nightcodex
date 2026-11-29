@@ -344,16 +344,16 @@ function isValidPactFactors(value: unknown): boolean {
   }
   const breakdown = value['breakdown'];
   if (
-    !isNonNegSafeInt(value['weakness']) ||
-    !isNonNegSafeInt(value['sameClanCount']) ||
-    !isNonNegSafeInt(value['hostility']) ||
-    !isNonNegSafeInt(value['chanceBp']) ||
+    !isBoundedNonNegInt(value['weakness'], 5) ||
+    !isBoundedNonNegInt(value['sameClanCount'], 3) ||
+    !isBoundedNonNegInt(value['hostility'], MAX_BOUNDED_UNIT_STAT) ||
+    !isBoundedNonNegInt(value['chanceBp'], 10000) ||
     typeof value['conditionMet'] !== 'boolean' ||
     !isPlainRecord(breakdown) ||
-    !isNonNegSafeInt(breakdown['baseBp']) ||
-    !isNonNegSafeInt(breakdown['weaknessBp']) ||
-    !isNonNegSafeInt(breakdown['sameClanBp']) ||
-    !isNonNegSafeInt(breakdown['hostilityPenaltyBp'])
+    !isBoundedNonNegInt(breakdown['baseBp'], 10000) ||
+    !isBoundedNonNegInt(breakdown['weaknessBp'], 10000) ||
+    !isBoundedNonNegInt(breakdown['sameClanBp'], 10000) ||
+    !isBoundedNonNegInt(breakdown['hostilityPenaltyBp'], MAX_BOUNDED_UNIT_STAT)
   ) {
     return false;
   }
@@ -366,7 +366,10 @@ function isValidPactFactors(value: unknown): boolean {
     ) {
       return false;
     }
-    if (bondCondition['value'] !== undefined && !isNonNegSafeInt(bondCondition['value'])) {
+    if (
+      bondCondition['value'] !== undefined &&
+      !isBoundedNonNegInt(bondCondition['value'], MAX_BOUNDED_UNIT_STAT)
+    ) {
       return false;
     }
   }
@@ -734,6 +737,13 @@ function isValidRunStateShape(value: unknown): value is RunState {
   ) {
     return false;
   }
+  const seenRelicIds = new Set<string>();
+  for (const relic of relics as readonly { readonly id: string }[]) {
+    if (seenRelicIds.has(relic.id)) {
+      return false;
+    }
+    seenRelicIds.add(relic.id);
+  }
 
   const battle = value['battle'];
   if (phase === 'battle') {
@@ -765,15 +775,26 @@ function isValidRunStateShape(value: unknown): value is RunState {
       return false;
     }
     const enemyUidSet = new Set<string>();
+    const livingEnemyUidSet = new Set<string>();
     for (const enemy of battle['enemies']) {
       if (enemyUidSet.has(enemy.uid)) {
         return false;
       }
       enemyUidSet.add(enemy.uid);
+      if (enemy.hp > 0) {
+        livingEnemyUidSet.add(enemy.uid);
+      }
+    }
+    const seenIntentActors = new Set<string>();
+    for (const intent of battle['enemyIntents'] as readonly { readonly actorUid: string }[]) {
+      if (!livingEnemyUidSet.has(intent.actorUid) || seenIntentActors.has(intent.actorUid)) {
+        return false;
+      }
+      seenIntentActors.add(intent.actorUid);
     }
     if (
       battle['pactTargetUid'] !== null &&
-      !enemyUidSet.has(battle['pactTargetUid'] as string)
+      !livingEnemyUidSet.has(battle['pactTargetUid'] as string)
     ) {
       return false;
     }

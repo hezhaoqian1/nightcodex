@@ -1731,7 +1731,7 @@ function projectBattle(
 
   const rawPactTarget =
     (battle.pactTargetUid !== null
-      ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid)
+      ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid && enemy.hp > 0)
       : undefined) ??
     rawEnemies.find((enemy) => enemy.hp > 0) ??
     rawEnemies[0] ??
@@ -1770,7 +1770,7 @@ function projectBattle(
 
   const pactTarget =
     (battle.pactTargetUid !== null
-      ? foes.find((f) => f.instanceId === battle.pactTargetUid)
+      ? foes.find((f) => f.instanceId === battle.pactTargetUid && f.hp > 0)
       : undefined) ??
     foes.find((f) => f.hp > 0) ??
     foes[0] ??
