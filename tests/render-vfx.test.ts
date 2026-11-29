@@ -1617,8 +1617,14 @@ describe('BattleVfxDirector — Eastern binding ritual handoff & targetId: null 
       ),
     ).toBe(true);
 
-    // Complete expiry after calloutTotal (720ms).
+    // At 780ms (inside 820ms battle outro), bind_dissolve still holds alpha=0, scale=0.25 to prevent pop-back.
     director.update(0.55);
+    expect(director.getActiveParticleCount()).toBe(0);
+    expect(director.getUnitTransform('foe_1').alpha).toBeCloseTo(0, 5);
+    expect(director.getUnitTransform('foe_1').scaleX).toBeCloseTo(0.25, 5);
+
+    // Complete expiry after bind_dissolve hold total (880ms -> 900ms).
+    director.update(0.12);
     expect(director.getActiveEffectCount()).toBe(0);
     expect(director.getActiveParticleCount()).toBe(0);
     expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
@@ -1737,8 +1743,11 @@ describe('BattleVfxDirector — Eastern binding ritual handoff & targetId: null 
       ),
     ).toBe(true);
 
-    // Everything expires back to 0 cleanly.
+    // At 830ms, bind_dissolve still holds dissolved across 820ms battle outro; expires cleanly after 880ms.
     director.update(0.6);
+    expect(director.getActiveParticleCount()).toBe(0);
+    expect(director.getUnitTransform('foe_1').alpha).toBeCloseTo(0, 5);
+    director.update(0.08);
     expect(director.getActiveEffectCount()).toBe(0);
     expect(director.getActiveParticleCount()).toBe(0);
   });
@@ -1769,7 +1778,11 @@ describe('BattleVfxDirector — Eastern binding ritual handoff & targetId: null 
     expect(dissolve.scaleY).toBeLessThan(1);
     expect(dissolve.offsetY).toBeLessThan(0);
 
+    // Holds dissolved at 800ms (< 880ms hold), then expires cleanly at 900ms.
     director.update(0.6);
+    expect(director.getActiveParticleCount()).toBe(0);
+    expect(director.getUnitTransform('foe_1').alpha).toBeCloseTo(0, 5);
+    director.update(0.1);
     expect(director.getActiveEffectCount()).toBe(0);
     expect(director.getActiveParticleCount()).toBe(0);
     expect(director.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
@@ -2407,5 +2420,446 @@ describe('BattleVfxDirector — 2-Tier Callout Visual Hierarchy', () => {
     expect(rmMinor!.font.startsWith('600 13px ')).toBe(true);
     expect(rmMinor!.globalAlpha).toBeCloseTo(0.82, 4);
     expect(recRm.scales).toEqual([{ x: 1, y: 1 }]);
+  });
+});
+
+describe('BattleVfxDirector — R10 Delayed-Beat Sync, Defeat/Bind Hold, Whisper Exclusion & Prewarm', () => {
+  it('R10 #1: forwards delayMs across all 9 delayed-beat event kinds, defers Beat 1+ hitstop without freezing Beat 0, syncs delayed callouts, preserves negative-age callouts on beginTurnStep(), and buckets coalescing cleanly', () => {
+    // 1. All 9 delayed-beat kinds remain completely silent (world, overlay, camera, hitstop, unit transform)
+    //    at t=0ms & t=50ms when delayMs=200, and activate cleanly at t>=210ms.
+    const delayedBeatKinds: readonly {
+      readonly kind:
+        | 'hit'
+        | 'crit'
+        | 'miss'
+        | 'shield_break'
+        | 'weakness_add'
+        | 'corrode_tick'
+        | 'echo_discharge'
+        | 'ember_recoil'
+        | 'heal';
+      readonly value: number | null;
+      readonly label: string;
+      readonly expectedText: string;
+      readonly expectedHitstopMs: number;
+    }[] = [
+      { kind: 'hit', value: 26, label: '', expectedText: '26', expectedHitstopMs: VFX_TIMING_MS.hitstopLight },
+      { kind: 'crit', value: 64, label: '', expectedText: '64 暴击', expectedHitstopMs: VFX_TIMING_MS.hitstopCrit },
+      { kind: 'miss', value: null, label: '', expectedText: '闪避', expectedHitstopMs: 0 },
+      { kind: 'shield_break', value: null, label: '', expectedText: '破盾', expectedHitstopMs: VFX_TIMING_MS.hitstopBreak },
+      { kind: 'weakness_add', value: 2, label: '印 +2', expectedText: '印 +2', expectedHitstopMs: 0 },
+      { kind: 'corrode_tick', value: 7, label: '蚀 -7', expectedText: '蚀 -7', expectedHitstopMs: 0 },
+      { kind: 'echo_discharge', value: 15, label: '回声 15', expectedText: '回声 15', expectedHitstopMs: VFX_TIMING_MS.hitstopLight },
+      { kind: 'ember_recoil', value: 6, label: '燃血 -6', expectedText: '燃血 -6', expectedHitstopMs: 0 },
+      { kind: 'heal', value: 22, label: '', expectedText: '+22', expectedHitstopMs: 0 },
+    ];
+
+    for (const c of delayedBeatKinds) {
+      const dir = new BattleVfxDirector();
+      dir.trigger(
+        makeEvent({
+          id: `r10_delay_${c.kind}`,
+          kind: c.kind,
+          sourceId: 'foe_1',
+          targetId: 'ally_1',
+          value: c.value,
+          effectiveness: 'neutral',
+          label: c.label,
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.foeFront,
+          targetPos: BATTLE_STAGE_SLOTS.allyFront,
+          element: 'water',
+          delayMs: 200,
+        },
+      );
+
+      // t=0ms & t=50ms: zero world draws, zero overlay texts, zero hitstop, zero camera shake, identity unit transforms.
+      for (const dt of [0, 0.05]) {
+        if (dt > 0) dir.update(dt);
+        const worldRec = createRecordingCanvas2D();
+        const overlayRec = createRecordingCanvas2D();
+        dir.draw(worldRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        dir.draw(overlayRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        assertFrameInvariants(worldRec, VIEWPORT.width, VIEWPORT.height);
+        assertFrameInvariants(overlayRec, VIEWPORT.width, VIEWPORT.height);
+        expect(worldRec.ops, `${c.kind} world should stay silent before delayMs`).toEqual(['save', 'restore']);
+        expect(overlayRec.texts, `${c.kind} overlay callout should stay silent before delayMs`).toEqual([]);
+        expect(dir.getHitstopRemainingMs(), `${c.kind} must not fire hitstop before delayMs`).toBe(0);
+        expect(dir.getCameraOffset(), `${c.kind} must not shake before delayMs`).toEqual({ x: 0, y: 0 });
+        expect(dir.getUnitTransform('ally_1'), `${c.kind} target transform must stay identity before delayMs`).toEqual(
+          IDENTITY_TRANSFORM,
+        );
+      }
+
+      // Advance exactly to t=200ms: deferred hitstop activates with full budget when applicable.
+      dir.update(0.15);
+      expect(dir.getHitstopRemainingMs(), `${c.kind} deferred hitstop at t=200ms`).toBe(c.expectedHitstopMs);
+
+      // Advance to t=210ms: both world VFX and delayed callout render visibly.
+      dir.update(0.01);
+      const world210 = createRecordingCanvas2D();
+      const overlay210 = createRecordingCanvas2D();
+      dir.draw(world210.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      dir.draw(overlay210.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      assertFrameInvariants(world210, VIEWPORT.width, VIEWPORT.height);
+      assertFrameInvariants(overlay210, VIEWPORT.width, VIEWPORT.height);
+      expect(world210.ops.length, `${c.kind} world VFX should draw at t=210ms`).toBeGreaterThan(2);
+      expect(
+        overlay210.texts.some((t) => t.text === c.expectedText),
+        `${c.kind} should draw delayed callout "${c.expectedText}" at t=210ms`,
+      ).toBe(true);
+
+      // Clean full expiry.
+      dir.update(1.2);
+      expect(dir.getActiveEffectCount(), `${c.kind} should expire cleanly`).toBe(0);
+      expect(dir.getActiveParticleCount(), `${c.kind} particles should expire cleanly`).toBe(0);
+      expect(dir.getHitstopRemainingMs(), `${c.kind} hitstop should expire cleanly`).toBe(0);
+    }
+
+    // 2. Beat 1 shield_break (95ms) + crit (75ms) must NOT freeze Beat 0 neutral hit (45ms),
+    //    must advance cleanly across Beat 0 hitstop, and must fire max(75, 95) = 95ms at t=200ms.
+    const beatDir = new BattleVfxDirector();
+    beatDir.trigger(
+      makeEvent({ id: 'r10_b0_hit', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 18, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal', delayMs: 0 },
+    );
+    beatDir.trigger(
+      makeEvent({ id: 'r10_b1_crit', kind: 'crit', sourceId: 'foe_1', targetId: 'ally_1', value: 41 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'fire', delayMs: 200 },
+    );
+    beatDir.trigger(
+      makeEvent({ id: 'r10_b1_break', kind: 'shield_break', sourceId: 'foe_1', targetId: 'ally_1', value: null }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
+    expect(beatDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopLight);
+
+    // At t=50ms: Beat 0 hitstop ended; Beat 1 callouts still hidden.
+    beatDir.update(0.05);
+    expect(beatDir.getHitstopRemainingMs()).toBe(0);
+    const beatOverlay50 = createRecordingCanvas2D();
+    beatDir.draw(beatOverlay50.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(beatOverlay50.texts.some((t) => t.text === '18')).toBe(true);
+    expect(beatOverlay50.texts.some((t) => t.text === '41 暴击')).toBe(false);
+    expect(beatOverlay50.texts.some((t) => t.text === '破盾')).toBe(false);
+
+    // At t=200ms: deferred hitstop fires with Math.max(75, 95) = 95ms (not shifted by Beat 0's 45ms hitstop).
+    beatDir.update(0.15);
+    expect(beatDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopBreak);
+    beatDir.update(0.01);
+    const beatOverlay210 = createRecordingCanvas2D();
+    beatDir.draw(beatOverlay210.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(beatOverlay210.texts.some((t) => t.text === '41 暴击')).toBe(true);
+    expect(beatOverlay210.texts.some((t) => t.text === '破盾')).toBe(true);
+
+    // clear() must discard queued pending delayed hitstops.
+    const clearPendingDir = new BattleVfxDirector();
+    clearPendingDir.trigger(
+      makeEvent({ id: 'r10_clr_break', kind: 'shield_break', targetId: 'ally_1', value: null }),
+      { targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
+    clearPendingDir.update(0.05);
+    clearPendingDir.clear();
+    clearPendingDir.update(0.16);
+    expect(clearPendingDir.getHitstopRemainingMs()).toBe(0);
+
+    // 3. beginTurnStep() fast-fades active Beat 0 callouts without prematurely pushing/expiring negative-age Beat 1 callouts.
+    const stepDir = new BattleVfxDirector();
+    stepDir.trigger(
+      makeEvent({ id: 'r10_step_b0', kind: 'hit', targetId: 'foe_1', value: 18, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    stepDir.trigger(
+      makeEvent({ id: 'r10_step_b1', kind: 'hit', targetId: 'ally_1', value: 24, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
+    stepDir.update(0.05);
+    stepDir.beginTurnStep();
+
+    // At t=100ms: Beat 1 ('24') must still be silent (NOT pushed into active fade-out!).
+    stepDir.update(0.05);
+    const stepRec100 = createRecordingCanvas2D();
+    stepDir.draw(stepRec100.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(stepRec100.texts.some((t) => t.text === '24')).toBe(false);
+
+    // At t=260ms: Beat 0 ('18') has expired from fast-fade, while Beat 1 ('24') renders at full opacity!
+    stepDir.update(0.16);
+    const stepRec260 = createRecordingCanvas2D();
+    stepDir.draw(stepRec260.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(stepRec260.texts.some((t) => t.text === '18')).toBe(false);
+    const b1Fill = stepRec260.texts.find((t) => t.op === 'fillText' && t.text === '24');
+    expect(b1Fill).toBeDefined();
+    expect(b1Fill!.globalAlpha).toBeCloseTo(1, 4);
+
+    // 4. Coalescing respects delay buckets: Beat 0 and Beat 1 do NOT merge across beats, while same-beat Beat 1 stacks DO merge cleanly.
+    const coalDir = new BattleVfxDirector();
+    coalDir.trigger(
+      makeEvent({ id: 'r10_c0_seal', kind: 'weakness_add', targetId: 'foe_1', value: 1, label: '印 +1' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    coalDir.trigger(
+      makeEvent({ id: 'r10_c1_seal_a', kind: 'weakness_add', targetId: 'foe_1', value: 1, label: '印 +1' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 200 },
+    );
+    coalDir.trigger(
+      makeEvent({ id: 'r10_c1_seal_b', kind: 'weakness_add', targetId: 'foe_1', value: 1, label: '印 +1' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 200 },
+    );
+    coalDir.trigger(
+      makeEvent({ id: 'r10_c0_hit', kind: 'hit', targetId: 'foe_2', value: 9, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, delayMs: 0 },
+    );
+    coalDir.trigger(
+      makeEvent({ id: 'r10_c1_hit_a', kind: 'hit', targetId: 'foe_2', value: 9, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, delayMs: 200 },
+    );
+    coalDir.trigger(
+      makeEvent({ id: 'r10_c1_hit_b', kind: 'hit', targetId: 'foe_2', value: 9, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, delayMs: 200 },
+    );
+
+    // At t=50ms: only Beat 0 callouts ('印 +1' and '9 阻▼') render — Beat 1 never merged into Beat 0.
+    coalDir.update(0.05);
+    const coal50 = createRecordingCanvas2D();
+    coalDir.draw(coal50.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    const fillTexts50 = coal50.texts.filter((t) => t.op === 'fillText').map((t) => t.text).sort();
+    expect(fillTexts50).toEqual(['9 阻▼', '印 +1']);
+
+    // At t=210ms: Beat 1 same-beat callouts coalesce cleanly into '印 +2' and '9 阻▼ ×2' alongside Beat 0!
+    coalDir.update(0.16);
+    const coal210 = createRecordingCanvas2D();
+    coalDir.draw(coal210.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    const fillTexts210 = coal210.texts.filter((t) => t.op === 'fillText').map((t) => t.text).sort();
+    expect(fillTexts210).toEqual(['9 阻▼', '9 阻▼ ×2', '印 +1', '印 +2']);
+  });
+
+  it('R10 #2: holds bind_dissolve (alpha=0, scale=0.25) through 880ms and defeat_fade terminal collapse through 900ms with Beat 0 hitstop freeze & Beat 1 hitstop bypass', () => {
+    // 1. bind_dissolve progresses across 0..430ms and holds alpha=0, scale=0.25 through 880ms (>= 820ms battle outro).
+    const bindDir = new BattleVfxDirector();
+    bindDir.trigger(
+      makeEvent({ id: 'r10_bind_ok', kind: 'bind_success', targetId: 'foe_1', value: 90 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, codexButtonPos: { x: 1060, y: 24 } },
+    );
+    bindDir.update(0.215); // mid-dissolve
+    const midBind = bindDir.getUnitTransform('foe_1');
+    expect(midBind.alpha).toBeGreaterThan(0);
+    expect(midBind.alpha).toBeLessThan(1);
+    expect(midBind.scaleX).toBeGreaterThan(0.25);
+    expect(midBind.scaleX).toBeLessThan(1);
+
+    // At t=440ms, t=650ms, t=820ms, t=870ms: stays completely dissolved without popping back!
+    for (const dt of [0.225, 0.21, 0.17, 0.05]) {
+      bindDir.update(dt);
+      const held = bindDir.getUnitTransform('foe_1');
+      expect(held.alpha).toBeCloseTo(0, 5);
+      expect(held.scaleX).toBeCloseTo(0.25, 5);
+      expect(held.scaleY).toBeCloseTo(0.25, 5);
+      expect(held.offsetY).toBeCloseTo(-10, 5);
+    }
+
+    // After 880ms (t=900ms): expires cleanly back to identity.
+    bindDir.update(0.03);
+    expect(bindDir.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+    expect(bindDir.getActiveEffectCount()).toBe(0);
+
+    // 2. Beat 0 lethal crit holds defeat_fade during Beat 0 hitstop (75ms), collapses over 380ms,
+    //    and holds terminal collapsed pose (offsetY: +27, scaleX: 0.86, scaleY: 0.68, alpha: 0.22) through 900ms.
+    const beat0Defeat = new BattleVfxDirector();
+    beat0Defeat.trigger(
+      makeEvent({ id: 'r10_lethal_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 99 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire', delayMs: 0 },
+    );
+    beat0Defeat.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0);
+
+    // At t=50ms (< 75ms hitstop): defeat_fade is frozen at age 0 (zero downward collapse yet, alpha still 1).
+    beat0Defeat.update(0.05);
+    expect(beat0Defeat.getHitstopRemainingMs()).toBeGreaterThan(0);
+    const frozenDefeat = beat0Defeat.getUnitTransform('foe_1');
+    expect(frozenDefeat.isFainting).toBe(true);
+    expect(frozenDefeat.alpha).toBeCloseTo(1, 5);
+    expect(frozenDefeat.offsetY).toBeCloseTo(0, 5);
+
+    // Advance 25ms (hitstop finishes at t=75ms) + 400ms sim time (t=475ms, past 380ms collapse) -> terminal pose held!
+    beat0Defeat.update(0.425);
+    const heldDefeat400 = beat0Defeat.getUnitTransform('foe_1');
+    expect(heldDefeat400.isFainting).toBe(true);
+    expect(heldDefeat400.offsetY).toBeCloseTo(27, 4);
+    expect(heldDefeat400.scaleX).toBeCloseTo(0.86, 4);
+    expect(heldDefeat400.scaleY).toBeCloseTo(0.68, 4);
+    expect(heldDefeat400.alpha).toBeCloseTo(0.22, 4);
+
+    // Still holding terminal collapsed pose at 850ms sim time (well past 740ms battle outro)!
+    beat0Defeat.update(0.45);
+    const heldDefeat850 = beat0Defeat.getUnitTransform('foe_1');
+    expect(heldDefeat850.isFainting).toBe(true);
+    expect(heldDefeat850.offsetY).toBeCloseTo(27, 4);
+    expect(heldDefeat850.scaleX).toBeCloseTo(0.86, 4);
+    expect(heldDefeat850.scaleY).toBeCloseTo(0.68, 4);
+    expect(heldDefeat850.alpha).toBeCloseTo(0.22, 4);
+
+    // After 900ms sim time (t=995ms total): expires cleanly back to identity.
+    beat0Defeat.update(0.07);
+    expect(beat0Defeat.getUnitTransform('foe_1')).toEqual(IDENTITY_TRANSFORM);
+    expect(beat0Defeat.getActiveEffectCount()).toBe(0);
+
+    // 3. Beat 1 delayed defeat (delayMs=200) bypasses Beat 0 hitstop (75ms) and holds terminal pose through 200+900=1100ms.
+    const beat1Defeat = new BattleVfxDirector();
+    beat1Defeat.trigger(
+      makeEvent({ id: 'r10_b0_crit_for_b1', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 88 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal', delayMs: 0 },
+    );
+    beat1Defeat.triggerUnitDefeat('foe_2', BATTLE_STAGE_SLOTS.foeBack, 200);
+    beat1Defeat.update(0.22); // 220ms real time -> activeAge = 20ms (not delayed to 275ms by Beat 0 hitstop!)
+    const b1Start = beat1Defeat.getUnitTransform('foe_2');
+    expect(b1Start.isFainting).toBe(true);
+    expect(b1Start.offsetY).toBeGreaterThan(0);
+
+    // At t=1050ms (850ms after Beat 1 defeat start): still holds exact terminal collapsed pose.
+    beat1Defeat.update(0.83);
+    const b1Held = beat1Defeat.getUnitTransform('foe_2');
+    expect(b1Held.isFainting).toBe(true);
+    expect(b1Held.offsetY).toBeCloseTo(27, 4);
+    expect(b1Held.scaleX).toBeCloseTo(0.86, 4);
+    expect(b1Held.scaleY).toBeCloseTo(0.68, 4);
+    expect(b1Held.alpha).toBeCloseTo(0.22, 4);
+
+    // At t=1120ms (> 200+900ms): expires cleanly.
+    beat1Defeat.update(0.07);
+    expect(beat1Defeat.getUnitTransform('foe_2')).toEqual(IDENTITY_TRANSFORM);
+  });
+
+  it('R10 #8.3: excludes top-left .nc-whisper-bar (x < 436, y < 90) from battle VFX callouts across full flight in normal & reducedMotion modes', () => {
+    for (const reducedMotion of [false, true]) {
+      const dir = new BattleVfxDirector({ reducedMotion });
+      const topLeftCases: readonly { readonly id: string; readonly kind: 'weakness_add' | 'hit'; readonly label: string; readonly value: number; readonly pos: Point2D }[] = [
+        { id: 'w1', kind: 'weakness_add', label: '鸣 +1', value: 1, pos: BATTLE_STAGE_SLOTS.allyBackSlots[0] },
+        { id: 'w2', kind: 'weakness_add', label: '弱+1', value: 1, pos: BATTLE_STAGE_SLOTS.allyBackSlots[0] },
+        { id: 'w3', kind: 'hit', label: '', value: 16, pos: BATTLE_STAGE_SLOTS.allyBackSlots[0] },
+        { id: 'w4', kind: 'weakness_add', label: '蚀 +2', value: 2, pos: { x: 180, y: 120 } },
+        { id: 'w5', kind: 'weakness_add', label: '烬 +1', value: 1, pos: { x: 320, y: 112 } },
+      ];
+      for (const c of topLeftCases) {
+        dir.trigger(
+          makeEvent({ id: `r10_wh_${reducedMotion}_${c.id}`, kind: c.kind, targetId: `u_${c.id}`, value: c.value, label: c.label }),
+          { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: c.pos, element: 'water' },
+        );
+      }
+
+      // Sample every 20ms across the full 0..720ms callout rise/fade lifetime.
+      for (let t = 0; t <= 720; t += 20) {
+        const rec = createRecordingCanvas2D();
+        dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+
+        const fillTexts = rec.texts.filter((item) => item.op === 'fillText');
+        // Each overlay callout emits a translate(drawX, drawY) right before fillText.
+        expect(rec.translates.length).toBe(fillTexts.length);
+        for (let i = 0; i < fillTexts.length; i++) {
+          const item = fillTexts[i]!;
+          const pt = rec.translates[i]!;
+          const fs = parseFontPx(item.font) ?? 13;
+          const halfW = Math.max(24, Math.ceil(item.text.length * fs * 0.45));
+          const halfH = Math.ceil(fs * 0.52);
+          const hitsWhisperBar = pt.x - halfW < 436 && pt.y - halfH < 90;
+          expect(
+            hitsWhisperBar,
+            `reducedMotion=${reducedMotion} t=${t}ms "${item.text}" at (${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) collided with .nc-whisper-bar (x<436, y<90)`,
+          ).toBe(false);
+        }
+        dir.update(0.02);
+      }
+    }
+  });
+
+  it('Prewarm helper pre-allocates & rasterizes bossVignetteCache ahead of boss_intro so entering a boss battle has zero mid-frame allocation/gradient cost', () => {
+    // 1. Safe no-op when document is undefined (headless Node environment) and on non-positive/NaN sizes.
+    const headlessDir = new BattleVfxDirector();
+    expect(typeof headlessDir.prewarm).toBe('function');
+    expect(() => headlessDir.prewarm()).not.toThrow();
+    expect(() => headlessDir.prewarm(0, -10)).not.toThrow();
+    expect(() => headlessDir.prewarm(Number.NaN, 720)).not.toThrow();
+
+    // 2. With DOM canvas available, prewarm() rasterizes once, survives clear(), and boss_intro draws from cache with 0 mid-frame allocations.
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    let createdCanvases = 0;
+    let offscreenRadialGradients = 0;
+    let offscreenFillRects = 0;
+    const fakeDocument = {
+      createElement(tag: string) {
+        if (tag.toLowerCase() === 'canvas') {
+          createdCanvases += 1;
+          return {
+            width: 0,
+            height: 0,
+            getContext(kind: string) {
+              if (kind !== '2d') return null;
+              return {
+                fillStyle: '',
+                clearRect() {},
+                fillRect() {
+                  offscreenFillRects += 1;
+                },
+                createRadialGradient() {
+                  offscreenRadialGradients += 1;
+                  return { addColorStop() {} };
+                },
+              };
+            },
+          };
+        }
+        return {};
+      },
+    };
+    Object.defineProperty(globalThis, 'document', {
+      value: fakeDocument,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const dir = new BattleVfxDirector();
+      dir.prewarm(); // default 1280x720
+      expect(createdCanvases).toBe(1);
+      expect(offscreenRadialGradients).toBe(1);
+      expect(offscreenFillRects).toBe(1);
+
+      // Idempotent second prewarm at same dimensions allocates nothing new.
+      dir.prewarm(1280, 720);
+      expect(createdCanvases).toBe(1);
+      expect(offscreenRadialGradients).toBe(1);
+
+      // Regular battle clear() preserves prewarmed cache so boss battle later still hits cache!
+      dir.clear();
+
+      // Entering boss battle draws cached vignette via drawImage with ZERO new canvas/gradient allocations.
+      dir.trigger(
+        makeEvent({
+          id: 'r10_boss_prewarm',
+          kind: 'boss_intro',
+          sourceId: null,
+          targetId: null,
+          label: '第 3 层 · 镇碑兽尊',
+        }),
+      );
+      dir.update(0.2);
+
+      let drawImageCalls = 0;
+      const rec = createRecordingCanvas2D();
+      (rec.ctx as unknown as { drawImage: (...args: unknown[]) => void }).drawImage = () => {
+        drawImageCalls += 1;
+      };
+      dir.draw(rec.ctx, 1280, 720, 'overlay');
+      assertFrameInvariants(rec, 1280, 720);
+
+      expect(drawImageCalls).toBe(1);
+      expect(createdCanvases).toBe(1);
+      expect(offscreenRadialGradients).toBe(1);
+      expect(rec.ops.some((op) => op.startsWith('radialGradient('))).toBe(false);
+    } finally {
+      if (prevDocDesc) {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      } else {
+        Reflect.deleteProperty(globalThis, 'document');
+      }
+    }
   });
 });
