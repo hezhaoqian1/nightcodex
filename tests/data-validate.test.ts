@@ -837,4 +837,188 @@ describe('CodexDataset static validation', () => {
     }
     expect(dominated, 'No same-clan 0-cost active skill may strictly dominate another').toEqual([]);
   });
+
+  it('prevents Round-8 deep-audit structural & copy regressions (P0-4 compass dominance, P1-1 48x48 5-stat dominance, P1-6 skill clones, P1-8/9 lore & low_hp, P2-2 passive <=92, P2-3 synergyTags)', () => {
+    // 1. P1-1: Zero same-rarity 5-stat dominance across ALL 48 species (hp, atk, def, spd, startingShield)
+    const statDoms: string[] = [];
+    for (const a of CODEX_DATASET.species) {
+      for (const b of CODEX_DATASET.species) {
+        if (a.id === b.id || a.rarity !== b.rarity) continue;
+        const as = a.startingShield ?? 0;
+        const bs = b.startingShield ?? 0;
+        if (
+          a.stats.hp >= b.stats.hp &&
+          a.stats.atk >= b.stats.atk &&
+          a.stats.def >= b.stats.def &&
+          a.stats.spd >= b.stats.spd &&
+          as >= bs &&
+          (a.stats.hp > b.stats.hp ||
+            a.stats.atk > b.stats.atk ||
+            a.stats.def > b.stats.def ||
+            a.stats.spd > b.stats.spd ||
+            as > bs)
+        ) {
+          statDoms.push(`${a.id} (${a.rarity}) > ${b.id}`);
+        }
+      }
+    }
+    expect(statDoms, 'Zero same-rarity strict 5-stat species dominance across all 48 species').toEqual([]);
+
+    // 2. P0-4: relic_shadow_compass must NOT strictly dominate relic_night_lantern with a toothless <=2% bond drawback
+    const compass = CODEX_DATASET.relics.find((r) => r.id === 'relic_shadow_compass')!;
+    const lantern = CODEX_DATASET.relics.find((r) => r.id === 'relic_night_lantern')!;
+    if (compass.drawback.type === 'bond_rate_bonus') {
+      expect(
+        compass.drawback.value,
+        'If relic_shadow_compass uses bond_rate_bonus drawback while beating night_lantern on evade, penalty must be worse than lantern (-2.5% effective)',
+      ).toBeLessThanOrEqual(-0.05);
+    }
+    expect(lantern.drawback.type).toBe('hostility_delta');
+
+    // 3. P1-6: Batch 4B skills must not clone an existing same-clan skill template (same target, cost, hits, and exact effect-kind signature)
+    const effectSig = (id: string): string => {
+      const sk = CODEX_DATASET.skills.find((s) => s.id === id)!;
+      const kinds = sk.effects
+        .map((ef) => {
+          if (ef.kind === 'damage') return `dmg:h${String(ef.hits ?? 1)}:p${ef.pierceShield ? '1' : '0'}:e${ef.echoRatio ? '1' : '0'}`;
+          if (ef.kind === 'apply_status') return `st:${ef.status?.statusId ?? ''}`;
+          return ef.kind;
+        })
+        .sort()
+        .join('+');
+      const costVal = 'value' in sk.cost ? sk.cost.value : 0;
+      return `${sk.clan}|${sk.target}|${sk.cost.type}:${String(costVal)}|${kinds}`;
+    };
+    expect(effectSig('seal_engrave'), 'seal_engrave must not clone seal_vine template').not.toBe(effectSig('seal_vine'));
+    expect(effectSig('echo_beat'), 'echo_beat must not clone echo_surge template').not.toBe(effectSig('echo_surge'));
+    expect(effectSig('echo_crackle'), 'echo_crackle must not clone echo_bell template').not.toBe(effectSig('echo_bell'));
+
+    // 4. P1-8 & P2-3: relic_fracture_mirror & relic_still_incense lore must match actual drawbacks (no stale damage-reduction copy); inkstone & jade_pendant must include ember synergyTag
+    const mirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_fracture_mirror')!;
+    expect(mirror.lore, 'relic_fracture_mirror lore must not cite removed damage reduction (杀锋)').not.toContain('杀锋');
+    const stillIncense = CODEX_DATASET.relics.find((r) => r.id === 'relic_still_incense')!;
+    expect(stillIncense.lore, 'relic_still_incense lore must not cite removed damage reduction (锋芒俱敛)').not.toContain('锋芒俱敛');
+    const inkstone = CODEX_DATASET.relics.find((r) => r.id === 'relic_abyss_inkstone')!;
+    const jadePendant = CODEX_DATASET.relics.find((r) => r.id === 'relic_jade_pendant')!;
+    expect(inkstone.synergyTags, 'relic_abyss_inkstone must include ember synergyTag').toContain('ember');
+    expect(jadePendant.synergyTags, 'relic_jade_pendant must include ember synergyTag').toContain('ember');
+
+    // 5. P1-9: Any species tagged low_hp must actually satisfy CODEX.md threshold hp <= 90
+    const badLowHp = CODEX_DATASET.species
+      .filter((sp) => sp.weaknessTags.includes('low_hp') && sp.stats.hp > 90)
+      .map((sp) => `${sp.id}(hp=${String(sp.stats.hp)})`);
+    expect(badLowHp, 'All species tagged low_hp must satisfy hp <= 90 per CODEX.md').toEqual([]);
+
+    // 6. P2-2: ALL 108 skill descriptions (both active and passive) must fit <= 92 chars for UI popover safety
+    const overLen = CODEX_DATASET.skills
+      .filter((sk) => sk.description.length > 92)
+      .map((sk) => `${sk.id}(${sk.trigger}, len=${String(sk.description.length)})`);
+    expect(overLen, 'All active and passive skill descriptions must stay <= 92 chars').toEqual([]);
+  });
+
+  it('prevents Round-9 deep-audit structural & copy regressions (P0-1/2 all-cost & passive dominance, P1-4 pierce+detonate copy & relic tiers, P2-2 element synergyTags & ember_bough)', () => {
+    // 1. P0-1 & P0-2: Zero strict dominance among same-clan same-trigger same-cost same-target skills (covering active charge/cooldown/hp_pct AND passives!)
+    const isSameFamilyTarget = (ta: string, tb: string): boolean => {
+      if (ta === tb) return true;
+      // enemy_all strictly dominates enemy_single/enemy_front/enemy_back; enemy_back (full-damage snipe) is orthogonal to enemy_single/enemy_front
+      return ta === 'enemy_all' && tb.startsWith('enemy_');
+    };
+    const skillStrictDoms: string[] = [];
+    for (const a of CODEX_DATASET.skills) {
+      if (a.clan === 'universal') continue;
+      for (const b of CODEX_DATASET.skills) {
+        if (a.id === b.id || a.clan !== b.clan || a.trigger !== b.trigger) continue;
+        const aCostVal = 'value' in a.cost ? a.cost.value : 0;
+        const bCostVal = 'value' in b.cost ? b.cost.value : 0;
+        if (a.cost.type !== b.cost.type || aCostVal !== bCostVal) continue;
+        if (!isSameFamilyTarget(a.target, b.target)) continue;
+        const aHasDet = a.effects.some((e) => e.kind === 'detonate_status');
+        const bHasDet = b.effects.some((e) => e.kind === 'detonate_status');
+        if (aHasDet || bHasDet) continue;
+        const aHasPierce = a.effects.some((e) => e.kind === 'damage' && e.pierceShield === true);
+        const bHasPierce = b.effects.some((e) => e.kind === 'damage' && e.pierceShield === true);
+        if (bHasPierce && !aHasPierce) continue;
+        const sumDmg = (s: typeof a) =>
+          s.effects.filter((e) => e.kind === 'damage').reduce((acc, e) => acc + (e.power ?? 0) * (e.hits ?? 1), 0);
+        const maxEcho = (s: typeof a) =>
+          Math.max(0, ...s.effects.filter((e) => e.kind === 'damage').map((e) => e.echoRatio ?? 0));
+        const sumKind = (s: typeof a, k: string) =>
+          s.effects.filter((e) => e.kind === k).reduce((acc, e) => acc + (e.power ?? 0), 0);
+        const sumCalm = (s: typeof a) =>
+          s.effects.filter((e) => e.kind === 'calm_hostility').reduce((acc, e) => acc + Math.abs(e.hostilityDelta ?? 0), 0);
+        const sumSt = (s: typeof a, st: string) =>
+          s.effects
+            .filter((e) => e.kind === 'apply_status' && e.status?.statusId === st)
+            .reduce((acc, e) => acc + (e.status?.stacks ?? 0), 0);
+        const statuses = ['corrode', 'seal', 'echo', 'ember', 'weakness', 'vulnerable', 'charge_lock'];
+        const vecA = [
+          sumDmg(a),
+          maxEcho(a),
+          sumKind(a, 'strip_shield'),
+          sumKind(a, 'shield'),
+          sumKind(a, 'heal'),
+          sumCalm(a),
+          a.chargeGain ?? 0,
+          ...statuses.map((st) => sumSt(a, st)),
+        ];
+        const vecB = [
+          sumDmg(b),
+          maxEcho(b),
+          sumKind(b, 'strip_shield'),
+          sumKind(b, 'shield'),
+          sumKind(b, 'heal'),
+          sumCalm(b),
+          b.chargeGain ?? 0,
+          ...statuses.map((st) => sumSt(b, st)),
+        ];
+        if (vecA.every((v, i) => v >= vecB[i]!) && vecA.some((v, i) => v > vecB[i]!)) {
+          skillStrictDoms.push(`${a.id} (${a.trigger}/${a.cost.type}) > ${b.id}`);
+        }
+      }
+    }
+    expect(skillStrictDoms, 'Zero same-clan same-trigger same-cost strict skill dominance (incl. seal_rime_ward & echo_rustle)').toEqual([]);
+
+    // 2. P1-4: Every skill combining pierceShield damage + damage detonate_status must explicitly state 先扣盾/先扣护盾
+    const missingDetShieldNote = CODEX_DATASET.skills
+      .filter(
+        (sk) =>
+          sk.effects.some((e) => e.kind === 'damage' && e.pierceShield === true) &&
+          sk.effects.some((e) => e.kind === 'detonate_status' && e.detonate?.bonusEffect === 'damage'),
+      )
+      .filter((sk) => !sk.description.includes('先扣盾') && !sk.description.includes('先扣护盾'))
+      .map((sk) => sk.id);
+    expect(missingDetShieldNote, 'All pierce+detonate damage skills must disclose 先扣盾 on detonation').toEqual([]);
+
+    // 3. P1-4: Uncommon relic_spirit_ring must strictly beat Common relic_vermilion_cord on bond_rate_bonus, and relic_hush_talisman must have real drawback <= -0.05
+    const spiritRing = CODEX_DATASET.relics.find((r) => r.id === 'relic_spirit_ring')!;
+    const vermilionCord = CODEX_DATASET.relics.find((r) => r.id === 'relic_vermilion_cord')!;
+    expect(spiritRing.benefit.value, 'Uncommon relic_spirit_ring must beat Common relic_vermilion_cord bond bonus').toBeGreaterThan(
+      vermilionCord.benefit.value,
+    );
+    const hushTalisman = CODEX_DATASET.relics.find((r) => r.id === 'relic_hush_talisman')!;
+    expect(hushTalisman.drawback.value, 'relic_hush_talisman heal drawback must be <= -0.05 (not painless -0.02)').toBeLessThanOrEqual(-0.05);
+
+    // 4. P2-2: Element relics must include all matching-element clan tags in synergyTags, and ember_bough must differ structurally from ember_resin
+    const awl = CODEX_DATASET.relics.find((r) => r.id === 'relic_cold_iron_awl')!;
+    const staff = CODEX_DATASET.relics.find((r) => r.id === 'relic_wither_staff')!;
+    const flint = CODEX_DATASET.relics.find((r) => r.id === 'relic_cinder_flint')!;
+    const pestle = CODEX_DATASET.relics.find((r) => r.id === 'relic_ruin_pestle')!;
+    expect(awl.synergyTags).toContain('ember');
+    expect(staff.synergyTags).toEqual(expect.arrayContaining(['echo', 'seal']));
+    expect(flint.synergyTags).toEqual(expect.arrayContaining(['seal', 'echo']));
+    expect(pestle.synergyTags).toEqual(expect.arrayContaining(['corrode', 'echo', 'ember']));
+    const bough = CODEX_DATASET.skills.find((s) => s.id === 'ember_bough')!;
+    const resin = CODEX_DATASET.skills.find((s) => s.id === 'ember_resin')!;
+    const boughKinds = bough.effects.map((e) => (e.kind === 'apply_status' ? `st:${e.status?.statusId ?? ''}` : e.kind)).sort().join('+');
+    const resinKinds = resin.effects.map((e) => (e.kind === 'apply_status' ? `st:${e.status?.statusId ?? ''}` : e.kind)).sort().join('+');
+    expect(boughKinds, 'ember_bough must have a distinct effect signature from ember_resin').not.toBe(resinKinds);
+
+    // 5. Dataset-wide anti-EOT-evaporation guard: no skill may apply vulnerable: 1 (evaporates 1 -> 0 at EOT with zero next-turn effect)
+    const evaporatingVuln = CODEX_DATASET.skills
+      .filter((sk) =>
+        sk.effects.some((e) => e.kind === 'apply_status' && e.status?.statusId === 'vulnerable' && (e.status.stacks ?? 0) < 2),
+      )
+      .map((sk) => sk.id);
+    expect(evaporatingVuln, 'All vulnerable-applying skills must apply >= 2 stacks so >= 1 survives EOT decay').toEqual([]);
+  });
 });

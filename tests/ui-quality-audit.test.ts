@@ -613,7 +613,7 @@ describe('Quality Audit Repro Suite — Batch A (Originality, Callout Legibility
     const untouchedVm = projectRunStateToViewModel(turn2Untouched, { content: CONTENT_PACK });
     const hint = resolveExploreOnboardingHint(turn2Untouched, untouchedVm, 0, false);
     expect(hint?.mode).toBe('battle_attack');
-    expect(hint?.highlightAction).toBe('skill0');
+    expect(hint?.highlightAction).toBe('skill1');
     expect(hint?.text).not.toContain('已现破绽');
 
     // Once primary foe takes damage or gains weakness, onboarding transitions to battle_pact

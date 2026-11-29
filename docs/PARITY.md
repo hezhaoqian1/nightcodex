@@ -11,12 +11,12 @@
 
 | 验证目标 | 一键命令 | 耗时 | 预期输出 / 作用 |
 |---|---|---|---|
-| **全仓回归门禁** | `npm run typecheck && npm test` | ~8.4s | TS 0 错 + 31 文件 429/429 全绿（含 `sim-parity`、`content-pack`、`relics`、`balance-sim`、`shrine-choice`、`sanctuary-rest`、`option-b-pact-clarity`、`pact-replace-and-snipe-clarity`、`r6-polish-fixes`、`r7/r8/r9-quality-audit-fixes`、`r10-ui-fixes`、`ui-quality-audit`） |
+| **全仓回归门禁** | `npm run typecheck && npm test` | ~10.5s | TS 0 错 + 39 文件 497/497 全绿（含 `sim-parity`、`content-pack`、`relics`、`balance-sim`、`battle-switch-preview`、`battle-entrance`、`vfx-element-impact`、`shrine-choice`、`sanctuary-rest`、`option-b-pact-clarity`、`r6`–`r13` 全部回归） |
 | **内容库静态校验** | `node --import ./tools/balance/ts-loader.mjs tools/balance/validate.ts` | <0.2s | 校验 48 兽 / 108 技 / 50 遗物 / 50 词条 / 55 遭遇（0 错 0 警） |
-| **逐帧锁步对齐检查** | `npm run parity`（或 `--strict`） | ~0.9s | 单模拟器逐帧锁步（`507/507` `a1e4ab5289af2768`）+ **口径 B 真 `7/7 ZERO-DIFF` (`82d467222d8f97dd`，全部 6/6 支柱 `ALIGNED`，`--strict` 退出码 `0`)** |
-| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~0.8s | 真实 `src/sim` 口径 B + Batch 4B 48 兽 / 55 遭遇（`8a769460`：默认首发队通关 `1.0% [2/200]`、F1 `33.0%`、F1–3 `82.0%`、均层 `2.22`、**`0` 超时**、48/48 兽 & 50/50 遗物） |
-| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~7.0s | 真无损 M2-E 大样本实机压测（详见 `docs/BALANCE.md` §11.4–§11.14） |
-| **独立模拟器口径 B 基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=2000 --seed=10001` | ~0.3s | Batch 4B 48 兽规范口径 B 含 5 层真守关首领（`61b6a56e5a53fdfe`：F1–3 `32.8%` / 通关 `14.4%` / `0` 遗物与强势告警；样本外 `50001` `2333da8cbf44b340`：F1–3 `32.1%` / 通关 `14.5%` / `0` 遗物与强势告警） |
+| **逐帧锁步对齐检查** | `npm run parity`（或 `--strict`） | ~0.9s | 单模拟器逐帧锁步（`401/401` `38684858d7ebe6ab`）+ **口径 B 真 `7/7 ZERO-DIFF` (`82d467222d8f97dd`，全部 6/6 支柱 `ALIGNED`，`--strict` 退出码 `0`)** |
+| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~0.9s | 真实 `src/sim` 口径 B + R9 校准 48 兽 / 55 遭遇（`1847b57e`：默认首发队通关 `0.5% [1/200]`、F1 `34.0%`、F1–3 `84.0%`、均层 `2.19`、**`0` 超时**、48/48 兽 & 50/50 遗物） |
+| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~7.0s | 真无损 M2-E 大样本实机压测（详见 `docs/BALANCE.md` §11.4–§11.16） |
+| **独立模拟器口径 B 基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=2000 --seed=10001` | ~0.3s | R9 校准 48 兽规范口径 B 含 5 层真守关首领（`acbd50f2fff8f4f8`：F1–3 `33.9%` / 通关 `14.5%` / `0` 强势物种告警、`1` 强势遗物、`4` 弱势物种；样本外 `50001` `79b29e678ae07bad`：F1–3 `29.4%` / 通关 `16.3%` / `0` 遗物与强势告警；`N=4000` `6c1750770c26036b`：F1–3 `33.4%` / 通关 `14.7%` 仅 `1` 锁步基础兽告警） |
 
 ### 1.1 `parity-check.ts` 常用开发者参数
 
@@ -92,7 +92,7 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 
 | 对齐支柱 | 对应场景 ID | 验证目标 | 当前基线状态（导演 21:18 拍板口径 B 正式收口，**真 `7/7 ZERO-DIFF --strict` 退出码 `0`**） |
 |---|---|---|---|
-| **单模拟器锁步** | Part 1 (`10001..10003`) | 5 层整局 `Input[]` 回放 + 中段 JSON 存档逐帧 `stateHash` 一致 | **`ALIGNED`**（`507/507` 帧一致，`a1e4ab5289af2768`） |
+| **单模拟器锁步** | Part 1 (`10001..10003`) | 5 层整局 `Input[]` 回放 + 中段 JSON 存档逐帧 `stateHash` 一致 | **`ALIGNED`**（`401/401` 帧一致，`38684858d7ebe6ab`） |
 | **主动技费用门禁（M2-B）** | `normalized_charge_gated_skill` | `charge: 2` 在 `charge=1` 时双方同以 `insufficient_charge` 拒放且不耗回合 | **`ALIGNED`**（Frame 0 + Frame 1 全帧 0 分叉） |
 | **支柱 1：双敌前后排同场** | `raw_encounter_entry` | 第 0 帧入战与第 1 帧双敌结算：`hp_pct` 纯整数 `floor` 与口径 B 显式叠弱（上限 5、无免费克制/破盾虚弱）全局对齐实机 | **`ALIGNED`！（Frame 0 + Frame 1 全帧 0 分叉，`suite=82d467222d8f97dd`）** |
 | **支柱 2：族系状态 DoT 与复合效果** | `normalized_basic_attack`、`normalized_hp_pct_finisher`、`normalized_pact_and_enrage` | 整数双曲线 `defFactor`、`corrode` 回合末侵蚀/削甲、`ember_sear` 次级 `+14` 自盾、`uni_moss_dew` `calm_hostility -10`、结契入队与战后恢复 | **`ALIGNED`！（全部 3/3 场景含 Frame 2 战后结契入队、清状态与 10% 回复 100% 全帧 0 分叉！）** |
@@ -123,9 +123,9 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 1. **`hp_pct` 纯整数 `floor` 口径（`computeIntegerHpPctCost`）**：`isSkillAffordable` 与 `executeSkill` 统一使用纯整数 `Math.max(1, Math.floor((maxHp * baseHpCostBp) / 10000))` 及 `[-7500, 10000]` 遗物血耗钳制，完全镜像 `docs/API.md:204` 与 `src/sim/battle/relics.ts:1079`（`enemies[1].hp` `21 === 21`）。
 2. **规范口径 B 显式叠弱与 5 层上限（`MAX_WEAKNESS_STACKS = 5`）**：`applyDamageHit` 不再附赠通用克制 `+1` / 破盾 `+2` 免费虚弱，仅结算显式技能/被动/词条与玩家破盾遗物 `weaknessOnBreak`（与 `src/sim/battle/effects.ts:501-506` 及 `docs/API.md:118-121` 逐位一致，`enemies[1].weakness` `0 === 0`）；`live-sim-bench.ts` 同步剔除旧免费虚弱误判，仅计入技能显式叠弱与已持有 `on_break` 破盾遗物。
 
-- **最终锁步验收（Batch 4B 48 兽 / 108 技 / 55 遭遇）**：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts --strict` 以**退出码 `0`** 通过——**Part 1 `507/507` PASS（`a1e4ab5289af2768`）+ Part 2 `7/7 ZERO-DIFF`（`82d467222d8f97dd`），全部 6/6 支柱 `ALIGNED`**！
-- **规范口径 B 基准（Batch 4B 48 兽 / 108 技 / 50 遗物 / 50 词条 / 55 遭遇，含 5 层真守关首领）**：`sim.ts --runs=2000 --seed=10001`（`61b6a56e5a53fdfe`）稳守 F1–3 **`32.8%`** / 5 层通关 **`14.4%`** / `0` 遗物与强势告警（样本外 `50001` `2333da8cbf44b340`：F1–3 **`32.1%`** / 通关 **`14.5%`** / `0` 遗物与强势告警）。
-- **实机 `live-sim-bench.ts` 验收（Batch 4B 48 兽口径 B，如实披露）**：`N=200`（`8a769460`）默认首发队（`檐鸣+苔蚀+烛烬`）通关 **`1.0%`（2/200，F1 `33.0%` / F1–3 `82.0%` / 均层 `2.22`，`0` 超时，`48/48` 兽与 `50/50` 遗物全实遇实拾）**。
+- **最终锁步验收（R9 校准 48 兽 / 108 技 / 55 遭遇）**：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts --strict` 以**退出码 `0`** 通过——**Part 1 `401/401` PASS（`38684858d7ebe6ab`）+ Part 2 `7/7 ZERO-DIFF`（`82d467222d8f97dd`），全部 6/6 支柱 `ALIGNED`**！
+- **规范口径 B 基准（R9 校准 48 兽 / 108 技 / 50 遗物 / 50 词条 / 55 遭遇，含 5 层真守关首领）**：`sim.ts --runs=2000 --seed=10001`（`acbd50f2fff8f4f8`）稳守 F1–3 **`33.9%`** / 5 层通关 **`14.5%`** / `0` 强势物种告警、`1` 强势遗物、`4` 弱势物种（样本外 `50001` `79b29e678ae07bad`：F1–3 **`29.4%`** / 通关 **`16.3%`** / `0` 遗物与强势告警、`3` 物种告警；联合 `N=4000` `6c1750770c26036b` F1–3 **`33.4%`** / 通关 **`14.7%`** 仅 `1` 锁步基础兽告警）。
+- **实机 `live-sim-bench.ts` 验收（R9 校准 48 兽口径 B，如实披露）**：`N=200`（`1847b57e`）默认首发队（`檐鸣+苔蚀+烛烬`）通关 **`0.5%`（1/200，F1 `34.0%` / F1–3 `84.0%` / 均层 `2.19`，`0` 超时，`48/48` 兽与 `50/50` 遗物全实遇实拾）**。
 
 ---
 
@@ -133,13 +133,13 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 
 | 分叉类别 (`Category`) | 典型字段 | 实机源码落点（`src/sim/battle/combat.ts` / `damage.ts` / `effects.ts`） | 模拟器源码落点（`tools/balance/sim.ts`） |
 |---|---|---|---|
-| `encounter_composition` | `enemies.length`、`party.length` | `createInitialBattleState` (`combat.ts:1689`)、`createEnemyCreatureFromSlot` (`combat.ts:1344`) | `createEnemyUnit` (`L601`)、`runStandaloneBattleTrace` (`L2798`) |
-| `damage_and_healing` | `enemies[0].hp`、`party[0].hp` | `computeIntegerSkillDamage` (`damage.ts:119`)、`executeStructuredSkillEffects` (`effects.ts:302`) | `computeRawSkillDamage` (`L660`)、`applyDamageHit` (`L937`) |
-| `shield_and_break` | `party[0].shield`、`enemyShieldBroken` | `applyDamageToUnit` (`combat.ts:252`)、`executeStructuredSkillEffects` (`effects.ts:302`) | `applyDamageHit` (`L937`)、`processEndOfTurnEffects` (`L1667`) |
-| `charge_economy` | `party[0].charge`、`enemies[0].charge` | `handleUseSkill` (`combat.ts:3594`)、`resolveSpeedOrderedBattleTurn` (`combat.ts:1824`) | `executeSkill` (`L1151`)、`resolveEffect` (`L1238`) |
-| `stat_scaling_and_affixes` | `*.maxHp`、`*.atk`、`*.def`、`*.spd` | `scaleEnemyStat` (`combat.ts:1199`)、`createEnemyCreatureFromSlot` (`combat.ts:1344`)、`effectiveDefTenths` (`damage.ts:75`) | `createPlayerUnit` (`L543`)、`createEnemyUnit` (`L601`)、`effectiveDefTenths` (`L930`) |
-| `status_and_weakness` | `*.weakness` | `applyWeaknessToUnit` (`combat.ts:1744`)、`executeStructuredSkillEffects` (`effects.ts:302`) | `applyStatusEffect` (`L1067`)、`processEndOfTurnEffects` (`L1667`) |
-| `hostility_and_pact` | `*.hostility`、`pactChanceBp`、`pactConditionMet` | `computePactFactors` (`combat.ts:1563`)、`handleAttemptPact` (`combat.ts:3694`) | `evaluateBondChance` (`L138`)、`applyBondFailure` (`L188`) |
-| `row_and_formation` | `party[0].row` | `syncPartyRows` (`combat.ts:205`)、`resolveEnemyTargetRow` (`combat.ts:144`) | `createPlayerUnit` (`L543`)、`runStandaloneBattleTrace` (`L2798`) |
-| `action_gate_and_validation` | `actionRejected` | `ignoreAction` (`combat.ts:197`)、`handleUseSkill` (`combat.ts:3594`) | `isSkillAffordable` (`L795`)、`runStandaloneBattleTrace` (`L2798`) |
+| `encounter_composition` | `enemies.length`、`party.length` | `createInitialBattleState` (`combat.ts:1816`)、`createEnemyCreatureFromSlot` (`combat.ts:1361`) | `createEnemyUnit` (`L595`)、`runStandaloneBattleTrace` (`L2846`) |
+| `damage_and_healing` | `enemies[0].hp`、`party[0].hp` | `computeIntegerSkillDamage` (`damage.ts:119`)、`executeStructuredSkillEffects` (`effects.ts:305`) | `computeRawSkillDamage` (`L654`)、`applyDamageHit` (`L930`) |
+| `shield_and_break` | `party[0].shield`、`enemyShieldBroken` | `applyDamageToUnit` (`combat.ts:252`)、`executeStructuredSkillEffects` (`effects.ts:305`) | `applyDamageHit` (`L930`)、`processEndOfTurnEffects` (`L1677`) |
+| `charge_economy` | `party[0].charge`、`enemies[0].charge` | `handleUseSkill` (`combat.ts:3782`)、`resolveSpeedOrderedBattleTurn` (`combat.ts:1951`) | `executeSkill` (`L1144`)、`resolveEffect` (`L1231`) |
+| `stat_scaling_and_affixes` | `*.maxHp`、`*.atk`、`*.def`、`*.spd` | `scaleEnemyStat` (`combat.ts:1216`)、`createEnemyCreatureFromSlot` (`combat.ts:1361`)、`effectiveDefTenths` (`damage.ts:75`) | `createPlayerUnit` (`L537`)、`createEnemyUnit` (`L595`)、`effectiveDefTenths` (`L923`) |
+| `status_and_weakness` | `*.weakness` | `applyWeaknessToUnit` (`combat.ts:1871`)、`executeStructuredSkillEffects` (`effects.ts:305`) | `applyStatusEffect` (`L1060`)、`processEndOfTurnEffects` (`L1677`) |
+| `hostility_and_pact` | `*.hostility`、`pactChanceBp`、`pactConditionMet` | `computePactFactors` (`combat.ts:1686`)、`handleAttemptPact` (`combat.ts:3882`) | `evaluateBondChance` (`L138`)、`applyBondFailure` (`L188`) |
+| `row_and_formation` | `party[0].row` | `syncPartyRows` (`combat.ts:205`)、`resolveEnemyTargetRow` (`combat.ts:144`) | `createPlayerUnit` (`L537`)、`runStandaloneBattleTrace` (`L2846`) |
+| `action_gate_and_validation` | `actionRejected` | `ignoreAction` (`combat.ts:197`)、`handleUseSkill` (`combat.ts:3782`) | `isSkillAffordable` (`L789`)、`runStandaloneBattleTrace` (`L2846`) |
 

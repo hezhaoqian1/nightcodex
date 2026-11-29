@@ -536,7 +536,7 @@ describe('Track A: Option B Pact & Onboarding UX Honesty + Battle Switch Coach',
 
     const hint = resolveExploreOnboardingHint(state, snapshot, 0, false, CONTENT_PACK);
     expect(hint?.mode).toBe('battle_attack');
-    expect(hint?.highlightAction).toBe('skill0');
+    expect(hint?.highlightAction).toBe('skill2');
     expect(hint?.text).not.toContain('切出');
     expect(hint?.text).toContain('冷苔润契');
     expect(hint?.text).toContain('虚弱');
@@ -564,6 +564,7 @@ describe('Track A: Option B Pact & Onboarding UX Honesty + Battle Switch Coach',
       CONTENT_PACK,
     );
     expect(chargedHint?.mode).toBe('battle_attack');
+    expect(chargedHint?.highlightAction).toBe('skill1');
     expect(chargedHint?.text).not.toContain('切出');
     expect(chargedHint?.text).toContain('余音震律');
   });

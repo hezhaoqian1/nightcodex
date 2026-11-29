@@ -1520,16 +1520,33 @@ function chooseBestActiveSkill(
           score += primaryOpp !== undefined && primaryOpp.shield > 0 ? 22 : -4;
           break;
         case 'heal': {
-          const needsHeal =
+          const livingAllies =
             unit.side === 'player' && sk.target === 'ally_all'
-              ? ctx.playerSquad.some((a) => isAlive(a) && a.hp / a.maxHp < 0.78)
-              : unit.hp / unit.maxHp < 0.72;
-          score += needsHeal ? 26 : 4;
+              ? ctx.playerSquad.filter(isAlive)
+              : [unit];
+          const injuredAllies = livingAllies.filter(
+            (a) => a.hp / a.maxHp < (sk.target === 'ally_all' ? 0.85 : 0.72),
+          );
+          if (sk.target === 'ally_all' && unit.side === 'player') {
+            const healAmt = eff.power ?? 10;
+            score +=
+              injuredAllies.length > 0
+                ? injuredAllies.length * Math.max(12, healAmt * 1.3)
+                : livingAllies.length * 4;
+          } else {
+            score += injuredAllies.length > 0 ? 26 : 4;
+          }
           break;
         }
         case 'shield': {
           const shieldAmt = eff.power ?? 12;
-          score += unit.shield < 18 ? shieldAmt * 1.1 : shieldAmt * 0.75;
+          if (unit.side === 'player' && sk.target === 'ally_all') {
+            const livingAllies = ctx.playerSquad.filter(isAlive);
+            const lowShieldCount = livingAllies.filter((a) => a.shield < 18).length;
+            score += lowShieldCount * shieldAmt * 1.15 + (livingAllies.length - lowShieldCount) * shieldAmt * 0.65;
+          } else {
+            score += unit.shield < 18 ? shieldAmt * 1.1 : shieldAmt * 0.75;
+          }
           break;
         }
         case 'gain_charge': {
@@ -2102,7 +2119,7 @@ export function simulateRun(
         avgHpRatio > 0
       ) {
         evadesUsedOnFloor += 1;
-        // Mirror real src/sim flee: 0 HP loss, raises current-floor hostility by fleeHostilityDelta (10 base / 5 / 3 / 20)
+        // Mirror real src/sim flee: 0 HP loss, raises current-floor hostility by fleeHostilityDelta (10 base / 5 / 2 / 20)
         floorEvadeHostility += fleeHostilityDelta;
         battles.push({
           floor,

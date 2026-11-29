@@ -1683,6 +1683,14 @@ function evaluateBondCondition(
   return false;
 }
 
+export function isBossTargetEnemy(
+  isBossBattle: boolean,
+  enemies: readonly CreatureInstance[],
+  targetEnemy: CreatureInstance | null,
+): boolean {
+  return isBossBattle && targetEnemy !== null && enemies[0]?.uid === targetEnemy.uid;
+}
+
 export function computePactFactors(
   targetEnemy: CreatureInstance | null,
   party: PartyState,
@@ -1856,7 +1864,7 @@ export function createInitialBattleState(
       primaryEnemy,
       party,
       floorHostility,
-      isBoss,
+      isBossTargetEnemy(isBoss, enemies, primaryEnemy),
       false,
       livingEnemies.length,
       content,
@@ -2728,7 +2736,7 @@ function resolveSpeedOrderedBattleTurn(
         target,
         livePartyState,
         floorHostility,
-        battle.isBoss,
+        isBossTargetEnemy(battle.isBoss, enemies, target),
         enemyShieldBroken,
         livingEnemyCount,
         content,
@@ -3724,7 +3732,7 @@ function resolveSpeedOrderedBattleTurn(
       primaryEnemy,
       nextParty,
       floorHostility,
-      battle.isBoss,
+      isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy),
       enemyShieldBroken,
       livingEnemies.length,
       content,
@@ -3935,7 +3943,7 @@ export function handleAttemptPact(
     target,
     state.party,
     state.floorHostility,
-    battle.isBoss,
+    isBossTargetEnemy(battle.isBoss, battle.enemies, target),
     battle.enemyShieldBroken,
     livingCount,
     content,
@@ -4153,7 +4161,7 @@ export function handleBattleSwitch(
           primaryEnemy,
           nextParty,
           state.floorHostility,
-          state.battle.isBoss,
+          isBossTargetEnemy(state.battle.isBoss, enemies, primaryEnemy),
           enemyShieldBroken,
           livingEnemies.length,
           content,
