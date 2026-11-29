@@ -691,6 +691,7 @@ const SFX_CUE_REGISTRY: Readonly<Record<SfxCueId, true>> = {
   'weakness-add': true,
   heal: true,
   'unit-swap': true,
+  'unit-defeat': true,
   'bind-cast': true,
   'bind-success': true,
   'bind-fail': true,
@@ -1524,7 +1525,59 @@ describe('3. Exhaustive mapBattleEventToSfx and all 13 procedural SfxCueIds', ()
     const failOscs = mockCtx.oscillators.slice(failOscStart);
     expect(failOscs.map((o) => o.frequency.evaluateAt(mockCtx.currentTime))).toEqual([110, 155.56]);
 
+    // 3b. unit-defeat: weighty key-moment toll (G3->D3->A2 muted bronze descent + ducking)
+    mockCtx.advanceTime(1.5);
+    const defeatOscStart = mockCtx.oscillators.length;
+    const defeatFilterStart = mockCtx.biquadFilters.length;
+    const defeatGainStart = mockCtx.gains.length;
+    expect(audio.playCue('unit-defeat')).toBe(true);
+    const defeatFilters = mockCtx.biquadFilters.slice(defeatFilterStart);
+    expect(defeatFilters.length).toBeGreaterThanOrEqual(1);
+    expect(defeatFilters[0]?.type).toBe('lowpass');
+    expect(defeatFilters[0]?.frequency.evaluateAt(mockCtx.currentTime)).toBeLessThanOrEqual(620);
+    const defeatOscs = mockCtx.oscillators.slice(defeatOscStart);
+    expect(defeatOscs).toHaveLength(3);
+    expect(
+      defeatOscs.map((o) =>
+        o.frequency.evaluateAt(requireDefined(o.startTime, 'unit-defeat start')),
+      ),
+    ).toEqual([PENTATONIC_D_HZ.G3, PENTATONIC_D_HZ.D3, PENTATONIC_D_HZ.A2]);
+    const defeatPeakGain = Math.max(
+      ...mockCtx.gains
+        .slice(defeatGainStart)
+        .flatMap((g) => g.gain.events.map((e) => e.value ?? 0)),
+    );
+
+    // Verify dynamic mix hierarchy: routine cues (footstep, hit-light, hit-heavy, unit-swap) stay whisper-quiet,
+    // reserving full ceremonial weight exclusively for the three hero accents (bind-success, unit-defeat, boss-gong).
+    const measureMaxRampGain = (cue: SfxCueId): number => {
+      mockCtx.advanceTime(1.5);
+      const startIdx = mockCtx.gains.length;
+      expect(audio.playCue(cue)).toBe(true);
+      return Math.max(
+        ...mockCtx.gains
+          .slice(startIdx)
+          .flatMap((g) => g.gain.events.map((e) => e.value ?? 0)),
+      );
+    };
+
+    const footstepPeak = measureMaxRampGain('footstep');
+    const routineLightPeak = measureMaxRampGain('hit-light');
+    const routineHeavyPeak = measureMaxRampGain('hit-heavy');
+    const swapPeak = measureMaxRampGain('unit-swap');
+    const bindSuccessPeak = measureMaxRampGain('bind-success');
+    const bossGongPeak = measureMaxRampGain('boss-gong');
+
+    expect(footstepPeak).toBeLessThan(0.04);
+    expect(routineLightPeak).toBeLessThan(0.05);
+    expect(routineHeavyPeak).toBeLessThan(0.06);
+    expect(swapPeak).toBeLessThan(0.06);
+    expect(bindSuccessPeak).toBeGreaterThan(routineHeavyPeak * 3);
+    expect(defeatPeakGain).toBeGreaterThan(routineHeavyPeak * 3.5);
+    expect(bossGongPeak).toBeGreaterThan(routineHeavyPeak * 6);
+
     // 4. shield-break (element bias + hard cap <= 8200Hz + ambience ducking) overlapped mid-duck by boss-gong
+    mockCtx.advanceTime(1.5);
     const { ambienceGain } = mockCtx.getBusNodes();
     const shieldMetalFilterIdx = mockCtx.biquadFilters.length;
     const shieldTime = mockCtx.currentTime;
@@ -1686,6 +1739,7 @@ describe('4. 45ms rapid-cue throttling', () => {
       'weakness-add',
       'heal',
       'unit-swap',
+      'unit-defeat',
       'bind-cast',
       'bind-success',
       'bind-fail',

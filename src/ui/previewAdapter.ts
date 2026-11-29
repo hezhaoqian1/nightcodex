@@ -678,6 +678,9 @@ const PREVIEW_SETTLEMENT: SettlementView = {
   turnsElapsed: 42,
   newlyBoundSpecies: ['渊蚀兽', '磬鸣兽'],
   relicsCollected: 4,
+  battlesWon: 9,
+  pactsSucceeded: 3,
+  pactsAttempted: 4,
 };
 
 const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFreeze({

@@ -3,20 +3,25 @@
  * plus optional `ContentPack` display metadata into `UiViewModel`.
  *
  * Strict architectural boundaries:
- * - Imports ONLY from `../sim/index` and `./viewModel`.
+ * - Imports simulation types ONLY from `../sim/index` (never deep sim internals).
+ * - Uses `../data/index` strictly as a read-only display-name/lore fallback table.
  * - ZERO gameplay formulas, probability recomputation, RNG, or state mutation.
- * - Converts sim basis points (`bp`, 10000 = 100%) to integer display percentages purely
- *   for formatting; missing sim presentation fields fall back explicitly without guessing.
+ * - Strictly respects fog-of-war: unseen encounters NEVER leak onto dungeon/minimap cells.
  */
 
+import { SPECIES_BY_ID } from '../data/index';
 import type {
   AffixDef,
+  Clan,
   ContentPack,
   CreatureInstance,
+  Direction,
+  Element,
   PactConditionDef,
   RelicDef,
   RunState,
   SimEvent,
+  SkillDef,
   SpeciesDef,
 } from '../sim/index';
 import type {
@@ -27,11 +32,14 @@ import type {
   CodexEntryView,
   CodexView,
   DungeonView,
+  EnemyIntentView,
   FogState,
   MinimapCellView,
   RelicView,
   RoomMarker,
   SettlementView,
+  SkillSlotView,
+  TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
   UnitView,
@@ -44,6 +52,7 @@ export interface LiveAdapterOptions {
 
 interface ContentIndex {
   readonly speciesById: ReadonlyMap<string, SpeciesDef>;
+  readonly skillsById: ReadonlyMap<string, SkillDef>;
   readonly affixesById: ReadonlyMap<string, AffixDef>;
   readonly relicsById: ReadonlyMap<string, RelicDef>;
 }
@@ -57,6 +66,13 @@ const FLOOR_TITLES: readonly string[] = [
   '残薪深坛',
 ];
 
+const DIR_LABELS: Readonly<Record<Direction, string>> = {
+  up: '北',
+  down: '南',
+  left: '西',
+  right: '东',
+};
+
 function bpToDisplayPct(bp: number): number {
   if (!Number.isFinite(bp)) {
     return 0;
@@ -66,12 +82,16 @@ function bpToDisplayPct(bp: number): number {
 
 function buildContentIndex(content?: ContentPack): ContentIndex {
   const speciesById = new Map<string, SpeciesDef>();
+  const skillsById = new Map<string, SkillDef>();
   const affixesById = new Map<string, AffixDef>();
   const relicsById = new Map<string, RelicDef>();
 
   if (content) {
     for (const sp of content.species) {
       speciesById.set(sp.id, sp);
+    }
+    for (const sk of content.skills) {
+      skillsById.set(sk.id, sk);
     }
     for (const afx of content.affixes) {
       affixesById.set(afx.id, afx);
@@ -81,7 +101,68 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     }
   }
 
-  return { speciesById, affixesById, relicsById };
+  return { speciesById, skillsById, affixesById, relicsById };
+}
+
+function resolveSkillDisplayName(skillId: string, index: ContentIndex): string {
+  if (skillId === 'basic_strike') return '基础击';
+  if (skillId === 'probe_weakness') return '压制破绽';
+  return index.skillsById.get(skillId)?.name ?? skillId;
+}
+
+/**
+ * Pure presentation display-name resolver for `speciesId` (never mutates sim state).
+ */
+export function resolveSpeciesDisplayName(
+  speciesId: string,
+  content?: ContentPack,
+): string {
+  if (content) {
+    const found = content.species.find((s) => s.id === speciesId);
+    if (found) return found.name;
+  }
+  const fromDataset = SPECIES_BY_ID.get(speciesId);
+  if (fromDataset) return fromDataset.name;
+
+  const lower = speciesId.toLowerCase();
+  if (lower === 'starter_echo') return '檐鸣兽';
+  if (lower === 'starter_seal') return '碑印兽';
+  if (lower === 'starter_corrode') return '苔蚀兽';
+  if (lower === 'starter_ember') return '烛烬兽';
+  if (lower.includes('boss')) return '镇庭首领兽';
+  if (lower.includes('corrode')) return '蚀渊野兽';
+  if (lower.includes('seal')) return '刻印野兽';
+  if (lower.includes('echo')) return '幽鸣野兽';
+  if (lower.includes('ember')) return '残薪野兽';
+  return speciesId;
+}
+
+/**
+ * Pure presentation visual-clan lookup for map encounter icons where `EncounterNode`
+ * carries `speciesId` without `clan`. Battle units always read `unit.clan` directly from RunState.
+ */
+export function resolveVisualClanForSpecies(
+  speciesId: string,
+  content?: ContentPack,
+): { readonly clan: Clan; readonly element: Element } {
+  if (content) {
+    const found = content.species.find((s) => s.id === speciesId);
+    if (found) return { clan: found.clan, element: found.element };
+  }
+  const fromDataset = SPECIES_BY_ID.get(speciesId);
+  if (fromDataset) return { clan: fromDataset.clan, element: fromDataset.element };
+
+  const lower = speciesId.toLowerCase();
+  if (lower.includes('corrode')) return { clan: 'corrode', element: 'water' };
+  if (lower.includes('seal')) return { clan: 'seal', element: 'earth' };
+  if (lower.includes('ember')) return { clan: 'ember', element: 'fire' };
+  return { clan: 'echo', element: 'metal' };
+}
+
+function resolveNameWithIndex(speciesId: string, index: ContentIndex): string {
+  const fromPack = index.speciesById.get(speciesId);
+  if (fromPack) return fromPack.name;
+  return resolveSpeciesDisplayName(speciesId);
 }
 
 export function formatBondConditionLabel(condition: PactConditionDef | null | undefined): string | null {
@@ -112,9 +193,28 @@ function projectAffix(affixId: string, index: ContentIndex): AffixView {
       polarity: 'positive',
     };
   }
-  const hasPositive = (def.effects && def.effects.length > 0) || def.statMod !== undefined;
-  const polarity: AffixView['polarity'] =
-    def.downside !== undefined ? (hasPositive ? 'tradeoff' : 'cursed') : 'positive';
+  const stat = def.statMod;
+  const hasNegativeStat =
+    stat !== undefined &&
+    ((stat.maxHpBp ?? 0) < 0 ||
+      (stat.atkBp ?? 0) < 0 ||
+      (stat.defBp ?? 0) < 0 ||
+      (stat.spdFlat ?? 0) < 0 ||
+      (stat.pactBonusBp ?? 0) < 0);
+  const hasPositiveStat =
+    stat !== undefined &&
+    ((stat.maxHpBp ?? 0) > 0 ||
+      (stat.atkBp ?? 0) > 0 ||
+      (stat.defBp ?? 0) > 0 ||
+      (stat.spdFlat ?? 0) > 0 ||
+      (stat.pactBonusBp ?? 0) > 0);
+  const hasPositive = (def.effects && def.effects.length > 0) || hasPositiveStat;
+  const hasNegative = def.downside !== undefined || hasNegativeStat;
+  const polarity: AffixView['polarity'] = hasNegative
+    ? hasPositive
+      ? 'tradeoff'
+      : 'cursed'
+    : 'positive';
   return {
     id: def.id,
     name: def.name,
@@ -123,18 +223,98 @@ function projectAffix(affixId: string, index: ContentIndex): AffixView {
   };
 }
 
+function projectUnitSkills(
+  unit: CreatureInstance,
+  index: ContentIndex,
+  skillCooldowns?: Readonly<Record<string, number>>,
+): readonly SkillSlotView[] {
+  const keyHints = ['J', 'K', 'L'] as const;
+  const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
+    unit.skillIds.length > 0
+      ? unit.skillIds.map((skillId, rawIndex) => ({ skillId, rawIndex }))
+      : [
+          { skillId: 'basic_strike', rawIndex: 0 },
+          { skillId: 'probe_weakness', rawIndex: 1 },
+        ];
+
+  const slots: SkillSlotView[] = [];
+  for (const { skillId, rawIndex } of candidateEntries) {
+    const def = index.skillsById.get(skillId);
+    if (def !== undefined && def.trigger !== 'active') {
+      continue;
+    }
+    if (slots.length >= keyHints.length) {
+      break;
+    }
+
+    const cdKey = `${unit.uid}:${skillId}`;
+    const rawCd =
+      skillCooldowns !== undefined && Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
+        ? (skillCooldowns[cdKey] ?? 0)
+        : 0;
+    const cooldownRemaining = Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
+
+    let costTag: string | null = null;
+    let castable = cooldownRemaining === 0;
+    let blockedReason: string | null = cooldownRemaining > 0 ? `冷却 ${cooldownRemaining} 回合` : null;
+
+    const cost = def?.cost;
+    const costAmount =
+      cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+        ? Math.floor(cost.amount)
+        : 0;
+    if (cost !== undefined && costAmount > 0) {
+      if (cost.type === 'charge') {
+        costTag = `充${costAmount}`;
+        if (castable && unit.charge < costAmount) {
+          castable = false;
+          blockedReason = `需充能 ${costAmount}`;
+        }
+      } else if (cost.type === 'hp_pct') {
+        const clampedBp = Math.min(10000, costAmount);
+        const pct = Math.max(1, Math.round(clampedBp / 100));
+        const hpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+        costTag = `血-${pct}%`;
+        if (castable && unit.hp <= hpCost) {
+          castable = false;
+          blockedReason = '气血不足';
+        }
+      } else if (cost.type === 'cooldown') {
+        costTag = cooldownRemaining > 0 ? `冷${cooldownRemaining}` : `冷${costAmount}`;
+      }
+    }
+    if (costTag === null && cooldownRemaining > 0) {
+      costTag = `冷${cooldownRemaining}`;
+    }
+
+    slots.push({
+      id: skillId,
+      name: resolveSkillDisplayName(skillId, index),
+      keyHint: keyHints[slots.length] ?? String(slots.length + 1),
+      skillIndex: rawIndex,
+      costTag,
+      cooldownRemaining,
+      castable,
+      blockedReason,
+    });
+  }
+  return slots;
+}
+
 function projectUnit(
   unit: CreatureInstance,
   side: 'ally' | 'foe',
   isActive: boolean,
   isBoss: boolean,
   index: ContentIndex,
+  skillCooldowns?: Readonly<Record<string, number>>,
 ): UnitView {
-  const sp = index.speciesById.get(unit.speciesId);
+  const skills = side === 'ally' ? projectUnitSkills(unit, index, skillCooldowns) : [];
+
   return {
     instanceId: unit.uid,
     speciesId: unit.speciesId,
-    name: sp?.name ?? unit.speciesId,
+    name: resolveNameWithIndex(unit.speciesId, index),
     clan: unit.clan,
     element: unit.element,
     side,
@@ -147,9 +327,9 @@ function projectUnit(
     weakness: unit.weakness,
     hostility: unit.hostility,
     charge: unit.charge,
-    // CreatureInstance does not expose maxCharge yet (requested via SYNC.md).
-    maxCharge: null,
+    maxCharge: Number.isFinite(unit.maxCharge) ? unit.maxCharge : null,
     affixes: unit.affixes.map((id) => projectAffix(id, index)),
+    ...(skills.length > 0 ? { skills } : {}),
   };
 }
 
@@ -157,13 +337,13 @@ function projectDungeon(state: RunState): DungeonView {
   const { dungeon } = state;
   const { width, height } = dungeon;
   const markerMap = new Map<string, RoomMarker>();
+  const chasingSet = new Set<string>();
   const lanternSet = new Set<string>();
 
   for (const room of dungeon.rooms) {
     if (room.kind === 'spawn') {
       markerMap.set(`${room.center.x},${room.center.y}`, 'entrance');
     }
-    // Place decorative wall lanterns at room corners adjacent to walls (visual only).
     const topWallY = room.y - 1;
     if (topWallY >= 0) {
       lanternSet.add(`${room.x},${topWallY}`);
@@ -173,18 +353,30 @@ function projectDungeon(state: RunState): DungeonView {
 
   for (const shrine of dungeon.shrines) {
     if (!shrine.claimed) {
-      markerMap.set(`${shrine.pos.x},${shrine.pos.y}`, 'sanctuary');
+      markerMap.set(`${shrine.pos.x},${shrine.pos.y}`, 'relic');
     }
   }
 
+  let chasingCount = 0;
   for (const enc of dungeon.encounters) {
-    if (!enc.resolved) {
-      markerMap.set(`${enc.pos.x},${enc.pos.y}`, enc.tier === 'boss' ? 'boss' : 'encounter');
+    if (enc.resolved) continue;
+    if (enc.aiState === 'chasing') {
+      chasingCount += 1;
+    }
+    // Strict FOV privacy: never expose unseen encounters on minimap or fog tiles.
+    const encIdx = enc.pos.y * width + enc.pos.x;
+    if (dungeon.visible[encIdx] === true) {
+      const key = `${enc.pos.x},${enc.pos.y}`;
+      markerMap.set(key, enc.tier === 'boss' ? 'boss' : 'encounter');
+      if (enc.aiState === 'chasing') {
+        chasingSet.add(key);
+      }
     }
   }
 
   markerMap.set(`${dungeon.stairsPos.x},${dungeon.stairsPos.y}`, 'exit');
 
+  let exploredCount = 0;
   const cells: MinimapCellView[] = [];
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -192,9 +384,13 @@ function projectDungeon(state: RunState): DungeonView {
       const tile = dungeon.tiles[idx] ?? 'wall';
       const isVisible = dungeon.visible[idx] === true;
       const isExplored = dungeon.explored[idx] === true;
+      if (isExplored || isVisible) {
+        exploredCount += 1;
+      }
       const fog: FogState = isVisible ? 'visible' : isExplored ? 'explored' : 'hidden';
       const key = `${x},${y}`;
       const marker: RoomMarker = tile === 'stairs_down' ? 'exit' : (markerMap.get(key) ?? 'none');
+      const isChasing = chasingSet.has(key);
 
       cells.push({
         x,
@@ -203,11 +399,15 @@ function projectDungeon(state: RunState): DungeonView {
         fog,
         marker,
         hasLantern: tile === 'wall' && lanternSet.has(key),
+        ...(isChasing ? { chasing: true } : {}),
       });
     }
   }
 
+  const totalCells = width * height;
+  const exploredPct = totalCells > 0 ? Math.round((exploredCount * 100) / totalCells) : 0;
   const titleName = FLOOR_TITLES[(state.floor - 1) % FLOOR_TITLES.length] ?? '夜庭深处';
+
   return {
     floor: state.floor,
     maxFloor: state.maxFloors,
@@ -216,7 +416,11 @@ function projectDungeon(state: RunState): DungeonView {
     height,
     playerX: dungeon.playerPos.x,
     playerY: dungeon.playerPos.y,
-    turn: state.tick,
+    turn: state.stats.stepsTaken,
+    chasingCount,
+    exploredPct,
+    floorHostility: state.floorHostility,
+    stairsUnlocked: dungeon.stairsUnlocked,
     cells,
   };
 }
@@ -230,16 +434,15 @@ function projectRelics(state: RunState, index: ContentIndex): readonly RelicView
       category: def?.category ?? 'combat',
       upside: def?.upsideSummary ?? '遗物增益待内容包载入',
       downside: def?.downsideSummary ?? '无额外代价',
-      // RelicInstance does not expose maxCharges/active yet (requested via SYNC.md).
-      charges: inst.charges > 0 ? inst.charges : null,
-      active: true,
+      charges: inst.maxCharges !== null ? inst.charges : inst.charges > 0 ? inst.charges : null,
+      active: inst.active,
     };
   });
 }
 
 function projectCodex(state: RunState, index: ContentIndex): CodexView {
   const { codex } = state;
-  const seenIds = new Set<string>(Object.keys(codex.entries));
+  const addedIds = new Set<string>();
   const entries: CodexEntryView[] = [];
 
   for (const sp of index.speciesById.values()) {
@@ -257,36 +460,61 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       signatureAffixes: (rec?.discoveredAffixes ?? []).map((id) => projectAffix(id, index)),
       bondHint: formatBondConditionLabel(sp.bondCondition),
     });
-    seenIds.delete(sp.id);
+    addedIds.add(sp.id);
   }
 
-  for (const speciesId of seenIds) {
-    const rec = codex.entries[speciesId];
-    if (!rec) continue;
+  for (const [speciesId, rec] of Object.entries(codex.entries)) {
+    if (addedIds.has(speciesId)) continue;
+    const visual = resolveVisualClanForSpecies(speciesId);
+    const datasetEntry = SPECIES_BY_ID.get(speciesId);
     entries.push({
       speciesId,
-      name: speciesId,
-      clan: 'echo',
-      element: 'metal',
+      name: resolveNameWithIndex(speciesId, index),
+      clan: datasetEntry?.clan ?? visual.clan,
+      element: datasetEntry?.element ?? visual.element,
       discovered: rec.seenCount > 0 || rec.pactedCount > 0,
       boundCount: rec.pactedCount,
-      rarity: 'common',
-      lore: '夜谱残页记录，待载入完整兽谱志异。',
+      rarity: datasetEntry?.rarity ?? 'common',
+      lore: datasetEntry?.lore ?? '夜谱已录兽影。',
       signatureAffixes: rec.discoveredAffixes.map((id) => projectAffix(id, index)),
-      bondHint: null,
+      bondHint: datasetEntry?.bondCondition?.description ?? null,
     });
+    addedIds.add(speciesId);
+  }
+
+  // Ensure current party starters appear as bound entries in minimal M0 Codex even if codex.entries is empty.
+  for (const member of state.party.members) {
+    if (addedIds.has(member.speciesId)) continue;
+    const datasetEntry = SPECIES_BY_ID.get(member.speciesId);
+    entries.push({
+      speciesId: member.speciesId,
+      name: resolveNameWithIndex(member.speciesId, index),
+      clan: member.clan,
+      element: member.element,
+      discovered: true,
+      boundCount: 1,
+      rarity: datasetEntry?.rarity ?? 'common',
+      lore: datasetEntry?.lore ?? '随行入夜的初始结契之兽。',
+      signatureAffixes: member.affixes.map((id) => projectAffix(id, index)),
+      bondHint: datasetEntry?.bondCondition?.description ?? null,
+    });
+    addedIds.add(member.speciesId);
   }
 
   const discoveredCount = entries.filter((e) => e.discovered).length;
+  const boundCount = Math.max(
+    codex.pactedSpeciesCount,
+    entries.filter((e) => e.boundCount > 0).length,
+  );
   const totalSpecies = Math.max(codex.totalSpeciesCount, entries.length);
   const completionPct =
-    totalSpecies > 0 ? Math.round((codex.pactedSpeciesCount / totalSpecies) * 100) : 0;
+    totalSpecies > 0 ? Math.round((boundCount / totalSpecies) * 100) : 0;
   const bonusPct = bpToDisplayPct(codex.globalBonusBp);
 
   return {
     totalSpecies,
     discoveredCount,
-    boundSpeciesCount: codex.pactedSpeciesCount,
+    boundSpeciesCount: boundCount,
     completionPct,
     globalBonusSummary:
       bonusPct > 0
@@ -296,22 +524,56 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   };
 }
 
-function projectSimEvents(events: readonly SimEvent[], tick: number): readonly BattleEventView[] {
+export function projectSimBattleEvents(
+  events: readonly SimEvent[],
+  tick: number,
+  partyMembers: readonly CreatureInstance[],
+): readonly BattleEventView[] {
   const out: BattleEventView[] = [];
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
     if (!ev) continue;
     const id = `sim_${tick}_${i}`;
     switch (ev.type) {
-      case 'attack_resolved':
+      case 'attack_resolved': {
+        const totalImpact = ev.damage + ev.blockedByShield;
+        const label =
+          ev.damage === 0 && ev.blockedByShield > 0
+            ? `盾 -${ev.blockedByShield}`
+            : ev.blockedByShield > 0
+              ? `${ev.isCrit ? '暴击' : '命中'} ${ev.damage}（破盾 ${ev.blockedByShield}）`
+              : `${ev.isCrit ? '暴击' : '命中'} ${ev.damage}`;
         out.push({
           id,
           kind: ev.isCrit ? 'crit' : 'hit',
           sourceId: ev.actorUid,
           targetId: ev.targetUid,
-          value: ev.damage,
+          value: totalImpact,
           effectiveness: ev.relation,
-          label: `${ev.isCrit ? '暴击' : '命中'} ${ev.damage}`,
+          label,
+        });
+        break;
+      }
+      case 'heal_resolved':
+        out.push({
+          id,
+          kind: 'heal',
+          sourceId: ev.actorUid,
+          targetId: ev.targetUid,
+          value: ev.amount,
+          effectiveness: null,
+          label: `+${ev.amount}`,
+        });
+        break;
+      case 'attack_missed':
+        out.push({
+          id,
+          kind: 'miss',
+          sourceId: ev.actorUid,
+          targetId: ev.targetUid,
+          value: null,
+          effectiveness: null,
+          label: '闪避',
         });
         break;
       case 'shield_broken':
@@ -336,15 +598,29 @@ function projectSimEvents(events: readonly SimEvent[], tick: number): readonly B
           label: `虚弱 +${ev.stacks}`,
         });
         break;
-      case 'active_switched':
+      case 'active_switched': {
+        const fromUid = partyMembers[ev.fromIndex]?.uid ?? null;
+        const toUid = partyMembers[ev.toIndex]?.uid ?? null;
         out.push({
           id,
           kind: 'swap',
-          sourceId: null,
-          targetId: null,
+          sourceId: fromUid,
+          targetId: toUid,
           value: ev.toIndex,
           effectiveness: null,
           label: '换阵',
+        });
+        break;
+      }
+      case 'pact_attempted':
+        out.push({
+          id,
+          kind: 'bind_attempt',
+          sourceId: null,
+          targetId: ev.targetUid,
+          value: bpToDisplayPct(ev.chanceBp),
+          effectiveness: null,
+          label: '结契',
         });
         break;
       case 'pact_resolved':
@@ -376,6 +652,132 @@ function projectSimEvents(events: readonly SimEvent[], tick: number): readonly B
   return out;
 }
 
+function formatWhisperForEvent(
+  ev: SimEvent,
+  state: RunState,
+  index: ContentIndex,
+  prefix: string,
+): string | null {
+  const { dungeon } = state;
+  switch (ev.type) {
+    case 'encounter_triggered': {
+      const name = resolveNameWithIndex(ev.speciesId, index);
+      return ev.initiatedBy === 'enemy'
+        ? `${prefix}遭 ${name} 追袭进入遭遇战`
+        : `${prefix}迎面遭遇 ${name}`;
+    }
+    case 'encounter_moved': {
+      const toIdx = ev.to.y * dungeon.width + ev.to.x;
+      if (dungeon.visible[toIdx] !== true) return null;
+      const enc = dungeon.encounters.find((e) => e.id === ev.encounterId);
+      const name = resolveNameWithIndex(enc?.speciesId ?? ev.encounterId, index);
+      const dist =
+        Math.abs(ev.to.x - dungeon.playerPos.x) + Math.abs(ev.to.y - dungeon.playerPos.y);
+      return ev.aiState === 'chasing'
+        ? `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y}) · 距 ${dist} 格`
+        : `${prefix}${name} 游荡至 (${ev.to.x}, ${ev.to.y})`;
+    }
+    case 'pact_resolved': {
+      const name = resolveNameWithIndex(ev.speciesId, index);
+      const pct = bpToDisplayPct(ev.chanceBp);
+      return ev.succeeded
+        ? `${prefix}结契成功！${name} 已收入兽谱（${pct}%）`
+        : `${prefix}结契未果（${pct}%）· ${name}${ev.enraged ? ' 陷入激怒！攻防跃升' : ' 挣脱封印'}`;
+    }
+    case 'boss_appeared': {
+      const name = resolveNameWithIndex(ev.speciesId, index);
+      return `${prefix}第 ${ev.floor} 层镇守现身 · ${name}`;
+    }
+    case 'shield_broken':
+      return `${prefix}护盾碎裂！敌兽破绽大开`;
+    case 'weakness_applied':
+      return `${prefix}破绽叠加 +${ev.stacks}（共 ${ev.totalWeakness}/5 层）`;
+    case 'attack_resolved': {
+      const skillName = resolveSkillDisplayName(ev.skillId, index);
+      const relTag =
+        ev.relation === 'advantage' ? '（克制）' : ev.relation === 'disadvantage' ? '（受阻）' : '';
+      if (ev.damage === 0 && ev.blockedByShield > 0) {
+        return `${prefix}${skillName} 削减护盾 ${ev.blockedByShield}${relTag}`;
+      }
+      if (ev.blockedByShield > 0) {
+        return `${prefix}${skillName} 造成 ${ev.damage} 伤（盾吸收 ${ev.blockedByShield}）${relTag}`;
+      }
+      return `${prefix}${skillName} 造成 ${ev.damage} 伤${relTag}`;
+    }
+    case 'active_switched':
+      return `${prefix}切换主战至 #${ev.toIndex + 1} 号位`;
+    case 'heal_resolved':
+      return `${prefix}休整回复 +${ev.amount} 气血`;
+    case 'shrine_claimed':
+      return `${prefix}启封遗物祭坛 (${ev.pos.x}, ${ev.pos.y}) · 回复并获遗物`;
+    case 'floor_descended':
+      return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
+    case 'fled':
+      return ev.succeeded
+        ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}）`
+        : `${prefix}镇守不可撤退`;
+    case 'moved':
+      return `${prefix}向${DIR_LABELS[ev.dir]}行至 (${ev.to.x}, ${ev.to.y})`;
+    case 'move_blocked':
+      return `${prefix}${DIR_LABELS[ev.dir]}侧石壁阻路`;
+    case 'waited':
+      return `${prefix}原地敛息等待一回合`;
+    case 'run_started':
+    case 'run_restarted':
+      return `踏入夜墟 · 提灯下潜（WASD 移动 · Space 等候 · C 兽谱）`;
+    case 'action_ignored': {
+      switch (ev.reason) {
+        case 'insufficient_charge':
+          return `${prefix}充能不足，无法施放该技`;
+        case 'insufficient_hp':
+          return `${prefix}气血不足，无法燃血施放`;
+        case 'skill_on_cooldown':
+          return `${prefix}技能冷却中，暂不可用`;
+        case 'passive_skill_not_castable':
+          return `${prefix}被动技自动触发，无需手动施放`;
+        case 'boss_locks_stairs':
+          return `${prefix}镇守尚未解除，石阶仍处于封印状态`;
+        case 'pact_condition_not_met':
+          return `${prefix}尚未满足稀有结契条件`;
+        case 'pact_attempts_exhausted':
+          return `${prefix}本战结契次数已耗尽`;
+        default:
+          return null;
+      }
+    }
+    default:
+      return null;
+  }
+}
+
+const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
+  'pact_resolved',
+  'boss_appeared',
+  'encounter_triggered',
+  'floor_descended',
+  'shrine_claimed',
+  'fled',
+  'shield_broken',
+]);
+
+function formatLatestWhisper(state: RunState, index: ContentIndex): string | null {
+  const { lastEvents, tick } = state;
+  const prefix = tick > 0 ? `#${tick} ` : '';
+  for (let i = lastEvents.length - 1; i >= 0; i--) {
+    const ev = lastEvents[i];
+    if (!ev || !HEADLINE_EVENT_TYPES.has(ev.type)) continue;
+    const line = formatWhisperForEvent(ev, state, index, prefix);
+    if (line !== null) return line;
+  }
+  for (let i = lastEvents.length - 1; i >= 0; i--) {
+    const ev = lastEvents[i];
+    if (!ev) continue;
+    const line = formatWhisperForEvent(ev, state, index, prefix);
+    if (line !== null) return line;
+  }
+  return null;
+}
+
 function projectBattle(
   state: RunState,
   partyViews: readonly UnitView[],
@@ -390,15 +792,24 @@ function projectBattle(
     projectUnit(enemy, 'foe', idx === 0, battle.isBoss && idx === 0, index),
   );
 
-  const primaryFoe = foes[0] ?? null;
+  const pactTarget =
+    (battle.pactTargetUid !== null
+      ? foes.find((f) => f.instanceId === battle.pactTargetUid)
+      : undefined) ??
+    foes.find((f) => f.hp > 0) ??
+    foes[0] ??
+    null;
+
   const { pactFactors } = battle;
-  const binding: BindingTelemetryView | null = primaryFoe
+  const attemptsRemaining = Math.max(0, battle.maxPactAttempts - battle.pactAttempts);
+  const binding: BindingTelemetryView | null = pactTarget
     ? {
-        targetInstanceId: primaryFoe.instanceId,
-        targetSpeciesId: primaryFoe.speciesId,
-        targetName: primaryFoe.name,
+        targetInstanceId: pactTarget.instanceId,
+        targetSpeciesId: pactTarget.speciesId,
+        targetName: pactTarget.name,
         chancePct: bpToDisplayPct(pactFactors.chanceBp),
         breakdown: {
+          basePct: bpToDisplayPct(pactFactors.breakdown.baseBp),
           weaknessBonusPct: bpToDisplayPct(pactFactors.breakdown.weaknessBp),
           sameClanCount: pactFactors.sameClanCount,
           sameClanBonusPct: bpToDisplayPct(pactFactors.breakdown.sameClanBp),
@@ -406,19 +817,69 @@ function projectBattle(
         },
         bondConditionLabel: formatBondConditionLabel(pactFactors.bondCondition),
         conditionMet: pactFactors.conditionMet,
+        attemptsRemaining,
+        maxAttempts: battle.maxPactAttempts,
+        enrageStacks: battle.enemyEnrageStacks,
+        effectiveHostility: pactFactors.hostility,
       }
     : null;
+
+  const enemyIntents: EnemyIntentView[] = battle.enemyIntents.map((intent) => ({
+    actorUid: intent.actorUid,
+    targetRow: intent.targetRow,
+    estimatedDamage: intent.estimatedDamage,
+    label:
+      intent.targetRow === 'all'
+        ? `横扫全员（前100%/后60%）· 预计 ${intent.estimatedDamage} 伤`
+        : `猛击前锋 · 预计 ${intent.estimatedDamage} 伤`,
+  }));
+
+  // Fixed, clear presentation turn-order rail: active living ally + living enemies in turn order
+  const activeAlly =
+    partyViews.find((u) => u.isActive && u.hp > 0) ?? partyViews.find((u) => u.hp > 0) ?? null;
+  const livingFoes = foes.filter((f) => f.hp > 0);
+  const turnOrder: TurnOrderSlotView[] = [];
+  if (activeAlly) {
+    turnOrder.push({
+      instanceId: activeAlly.instanceId,
+      speciesId: activeAlly.speciesId,
+      name: activeAlly.name,
+      side: 'ally',
+      clan: activeAlly.clan,
+      element: activeAlly.element,
+      isCurrent: battle.awaitingAction === 'player',
+    });
+  }
+  for (let i = 0; i < livingFoes.length; i += 1) {
+    const foe = livingFoes[i];
+    if (!foe) continue;
+    turnOrder.push({
+      instanceId: foe.instanceId,
+      speciesId: foe.speciesId,
+      name: foe.name,
+      side: 'foe',
+      clan: foe.clan,
+      element: foe.element,
+      isCurrent: battle.awaitingAction === 'enemy' && i === 0,
+    });
+  }
 
   return {
     turn: battle.turn,
     allies: partyViews,
     foes,
     binding,
-    recentEvents: projectSimEvents(state.lastEvents, state.tick),
+    recentEvents: projectSimBattleEvents(state.lastEvents, state.tick, state.party.members),
+    canFlee: !battle.isBoss,
+    isBoss: battle.isBoss,
+    enemyEnrageStacks: battle.enemyEnrageStacks,
+    enemyIntents,
+    turnOrder,
+    ...(activeAlly?.skills ? { activeSkills: activeAlly.skills } : {}),
   };
 }
 
-function projectSettlement(state: RunState): SettlementView | null {
+function projectSettlement(state: RunState, index: ContentIndex): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
   }
@@ -426,9 +887,13 @@ function projectSettlement(state: RunState): SettlementView | null {
     outcome: state.phase === 'victory' ? 'victory' : 'defeat',
     floorReached: state.stats.maxFloorReached,
     turnsElapsed: state.stats.stepsTaken,
-    // RunStats.newlyPactedSpeciesIds requested in SYNC.md.
-    newlyBoundSpecies: [],
+    newlyBoundSpecies: state.stats.newlyPactedSpeciesIds.map((id) =>
+      resolveNameWithIndex(id, index),
+    ),
     relicsCollected: state.relics.length,
+    battlesWon: state.stats.battlesWon,
+    pactsSucceeded: state.stats.pactsSucceeded,
+    pactsAttempted: state.stats.pactsAttempted,
   };
 }
 
@@ -438,7 +903,14 @@ function projectWithIndex(
   audioMuted: boolean,
 ): UiViewModel {
   const party = state.party.members.map((member, idx) =>
-    projectUnit(member, 'ally', idx === state.party.activeIndex, false, index),
+    projectUnit(
+      member,
+      'ally',
+      idx === state.party.activeIndex,
+      false,
+      index,
+      state.battle?.skillCooldowns,
+    ),
   );
 
   return {
@@ -449,8 +921,9 @@ function projectWithIndex(
     relics: projectRelics(state, index),
     codex: projectCodex(state, index),
     battle: projectBattle(state, party, index),
-    settlement: projectSettlement(state),
+    settlement: projectSettlement(state, index),
     audioMuted,
+    latestEventLine: formatLatestWhisper(state, index),
   };
 }
 

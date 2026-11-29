@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   createRun,
   step,
@@ -178,8 +179,8 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     const active = vm.party[0];
     expect(active?.name).toBe('月鸣兽');
     expect(active?.isActive).toBe(true);
-    // Sim CreatureInstance does not expose maxCharge yet; adapter must not hardcode a fake cap.
-    expect(active?.maxCharge).toBeNull();
+    expect(active?.maxCharge).toBe(run.party.members[0]?.maxCharge ?? null);
+    expect(active?.skills?.length).toBe(1);
     expect(active?.affixes[0]?.name).toBe('清韵');
 
     // Verify codex projection from ContentPack + RunState.codex
@@ -188,6 +189,22 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     expect(vm.codex.entries.some((e) => e.speciesId === 'starter_echo' && e.name === '月鸣兽')).toBe(
       true,
     );
+    expect(vm.dungeon.exploredPct).toBeGreaterThan(0);
+    expect(vm.dungeon.exploredPct).toBeLessThanOrEqual(100);
+    expect(vm.dungeon.floorHostility).toBe(run.floorHostility);
+    expect(vm.dungeon.chasingCount).toBe(0);
+    expect(vm.dungeon.stairsUnlocked).toBe(run.dungeon.stairsUnlocked);
+    expect(vm.latestEventLine).toBeTruthy();
+
+    // Strict FOV privacy: unseen encounters must NEVER leak onto dungeon/minimap cells.
+    for (const cell of vm.dungeon.cells) {
+      if (cell.fog !== 'visible') {
+        expect(cell.marker).not.toBe('encounter');
+        expect(cell.marker).not.toBe('boss');
+        expect(cell.chasing).toBeUndefined();
+      }
+    }
+
     expect(vm.battle).toBeNull();
     expect(vm.settlement).toBeNull();
   });
@@ -208,6 +225,9 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     expect(vm.phase).toBe('battle');
     expect(vm.battle).not.toBeNull();
     expect(vm.battle?.foes.length).toBe(battled.battle.enemies.length);
+    expect(vm.battle?.enemyIntents?.length).toBeGreaterThanOrEqual(1);
+    expect(vm.battle?.turnOrder?.length).toBeGreaterThanOrEqual(2);
+    expect(vm.battle?.activeSkills?.length).toBe(1);
 
     const binding = vm.battle?.binding;
     expect(binding).not.toBeNull();
@@ -271,7 +291,29 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
       'bind_success',
     ]);
     expect(eventVm.battle?.recentEvents[0]?.effectiveness).toBe('advantage');
+    expect(eventVm.battle?.recentEvents[0]?.value).toBe(34);
     expect(eventVm.battle?.recentEvents[3]?.value).toBe(62);
+
+    // Shield-absorbed hit (damage === 0, blockedByShield > 0) must show shield impact rather than 0
+    const shieldOnlyState: RunState = {
+      ...afterSwap,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: afterSwap.party.members[1]?.uid ?? 'a1',
+          targetUid: afterSwap.battle?.enemies[0]?.uid ?? 'e1',
+          skillId: 'skill_chime',
+          damage: 0,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 14,
+        },
+      ],
+    };
+    const shieldVm = projectRunStateToViewModel(shieldOnlyState, { content: SAMPLE_CONTENT });
+    expect(shieldVm.battle?.recentEvents[0]?.value).toBe(14);
+    expect(shieldVm.battle?.recentEvents[0]?.label).toBe('盾 -14');
+    expect(shieldVm.latestEventLine).toContain('削减护盾 14');
   });
 
   it('formats all PactConditionDef variants to readable Chinese guidance', () => {
@@ -282,6 +324,91 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     expect(formatBondConditionLabel({ kind: 'clear_adds' })).toContain('随从');
     expect(formatBondConditionLabel({ kind: 'advantage_hits', value: 2 })).toContain('2');
     expect(formatBondConditionLabel({ kind: 'hp_below_pct', value: 40 })).toContain('40%');
+  });
+
+  it('projects M2-B active skill costs, cooldowns, passive filtering, action_ignored whispers, and tradeoff affix polarity', () => {
+    const run = createRun(20261128, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+    });
+    const battled = advanceIntoBattleViaBfs(run);
+    expect(battled.phase).toBe('battle');
+    expect(battled.battle).not.toBeNull();
+    if (!battled.battle) {
+      throw new Error('Expected battle state');
+    }
+
+    const activeMember = battled.party.members[0];
+    if (!activeMember) {
+      throw new Error('Expected active party member');
+    }
+
+    // Inject a skill cooldown & low charge on the active member's skills to verify pure read-only gating
+    const chargedSkill = CONTENT_PACK.skills.find((s) => s.trigger === 'active' && s.cost.type === 'charge');
+    const hpPctSkill = CONTENT_PACK.skills.find((s) => s.trigger === 'active' && s.cost.type === 'hp_pct');
+    const passiveSkill = CONTENT_PACK.skills.find((s) => s.trigger !== 'active');
+    const cdSkill = CONTENT_PACK.skills.find((s) => s.trigger === 'active' && s.cost.type === 'cooldown');
+    expect(chargedSkill && hpPctSkill && passiveSkill && cdSkill).toBeTruthy();
+    if (!chargedSkill || !hpPctSkill || !passiveSkill || !cdSkill) {
+      return;
+    }
+
+    const syntheticBattleState: RunState = {
+      ...battled,
+      party: {
+        ...battled.party,
+        members: [
+          {
+            ...activeMember,
+            hp: 1,
+            charge: 0,
+            skillIds: [chargedSkill.id, passiveSkill.id, hpPctSkill.id, cdSkill.id],
+            affixes: CONTENT_PACK.affixes.slice(0, 8).map((a) => a.id),
+          },
+          ...battled.party.members.slice(1),
+        ],
+      },
+      battle: {
+        ...battled.battle,
+        skillCooldowns: {
+          [`${activeMember.uid}:${cdSkill.id}`]: 2,
+        },
+      },
+      lastEvents: [
+        { type: 'action_ignored', inputType: 'use_skill', reason: 'insufficient_charge' },
+      ],
+    };
+
+    const vm = projectRunStateToViewModel(syntheticBattleState, { content: CONTENT_PACK });
+    const activeSkills = vm.battle?.activeSkills ?? [];
+    // Passive skill at raw index 1 is filtered out, while active skills keep exact raw skillIndex [0, 2, 3]
+    expect(activeSkills.map((s) => s.keyHint)).toEqual(['J', 'K', 'L']);
+    expect(activeSkills.map((s) => s.skillIndex)).toEqual([0, 2, 3]);
+    expect(activeSkills[0]?.costTag).toBe(`充${chargedSkill.cost.amount}`);
+    expect(activeSkills[0]?.castable).toBe(false);
+    expect(activeSkills[1]?.costTag).toMatch(/^血-\d+%$/);
+    expect(activeSkills[1]?.castable).toBe(false);
+    expect(activeSkills[2]?.cooldownRemaining).toBe(2);
+    expect(activeSkills[2]?.costTag).toBe('冷2');
+    expect(activeSkills[2]?.castable).toBe(false);
+    expect(vm.latestEventLine).toContain('充能不足');
+
+    const pactCondBlockedState: RunState = {
+      ...syntheticBattleState,
+      lastEvents: [
+        { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_not_met' },
+      ],
+    };
+    const pactCondVm = projectRunStateToViewModel(pactCondBlockedState, { content: CONTENT_PACK });
+    expect(pactCondVm.latestEventLine).toContain('尚未满足稀有结契条件');
+
+    // Tradeoff affixes with negative statMod must project as 'tradeoff' rather than 'positive'
+    const projectedAffixes = vm.party[0]?.affixes ?? [];
+    expect(projectedAffixes.some((a) => a.polarity === 'tradeoff')).toBe(true);
   });
 });
 

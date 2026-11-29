@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import Phaser from 'phaser';
 import { CONTENT_PACK } from './data/content-pack';
 import {
