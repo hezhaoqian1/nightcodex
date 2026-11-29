@@ -89,6 +89,10 @@ import {
   type PactReplaceSlotOption,
 } from '../ui/pactReplaceModal';
 import {
+  mountSanctuaryModal,
+  type SanctuaryModalController,
+} from '../ui/sanctuaryModal';
+import {
   mountSettlementOverlay,
   type SettlementOverlayController,
 } from '../ui/settlementOverlay';
@@ -712,6 +716,7 @@ export class ExploreScene extends Phaser.Scene {
   private uiContainer: HTMLElement | null = null;
   private hud: HudController | null = null;
   private shrineOfferModal: ShrineOfferModalController | null = null;
+  private sanctuaryModal: SanctuaryModalController | null = null;
   private settlementOverlay: SettlementOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
   private pactReplaceModal: PactReplaceModalController | null = null;
@@ -762,6 +767,7 @@ export class ExploreScene extends Phaser.Scene {
       this.isPreview ||
       this.codexModal?.isOpen() ||
       this.shrineOfferModal?.isOpen() ||
+      this.sanctuaryModal?.isOpen() ||
       this.pactReplaceModal?.isOpen() ||
       this.currentVm.phase !== 'battle' ||
       this.currentVm.battle === null
@@ -921,6 +927,7 @@ export class ExploreScene extends Phaser.Scene {
           content: CONTENT_PACK,
           rollStarterAffixes: true,
           shrineChoiceMode: true,
+          sanctuaryMode: true,
           ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
           ...(bootPlan.initialUnlockedRelicIds !== undefined
             ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
@@ -1023,6 +1030,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
+            !this.sanctuaryModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -1031,7 +1039,11 @@ export class ExploreScene extends Phaser.Scene {
         },
         onOpenCodex: () => {
           this.unlockAudioIfNeeded();
-          if (!this.shrineOfferModal?.isOpen() && !this.pactReplaceModal?.isOpen()) {
+          if (
+            !this.shrineOfferModal?.isOpen() &&
+            !this.sanctuaryModal?.isOpen() &&
+            !this.pactReplaceModal?.isOpen()
+          ) {
             this.toggleCodex();
           }
         },
@@ -1049,6 +1061,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
+            !this.sanctuaryModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -1073,6 +1086,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
+            !this.sanctuaryModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -1085,6 +1099,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
+            !this.sanctuaryModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -1097,6 +1112,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
+            !this.sanctuaryModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -1128,6 +1144,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
+            !this.sanctuaryModal?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
             this.dispatch({ type: 'restart' });
@@ -1156,6 +1173,22 @@ export class ExploreScene extends Phaser.Scene {
           ) {
             this.audio.playCue('ui-click', { variant: 'focus' });
             this.dispatch({ type: 'choose_reward', optionIndex: -1 });
+          }
+        },
+      });
+
+      this.sanctuaryModal = mountSanctuaryModal(this.uiContainer, {
+        onChoose: (choice) => {
+          this.unlockAudioIfNeeded();
+          if (
+            !this.isPreview &&
+            !this.codexModal?.isOpen() &&
+            !this.settlementOverlay?.isOpen()
+          ) {
+            this.audio.playCue('ui-click', {
+              variant: choice === 'leave' ? 'focus' : 'confirm',
+            });
+            this.dispatch({ type: 'choose_sanctuary', choice });
           }
         },
       });
@@ -1593,11 +1626,14 @@ export class ExploreScene extends Phaser.Scene {
     // Fixed-cadence held-key exploration movement (completely decoupled from OS key-repeat delay/rate)
     const shrineOfferActive =
       this.shrineOfferModal?.isOpen() === true || this.runState?.pendingShrineOffer != null;
+    const sanctuaryActive =
+      this.sanctuaryModal?.isOpen() === true || this.runState?.pendingSanctuaryId != null;
     if (
       this.heldMoveDirs.length > 0 &&
       !this.isPreview &&
       this.runState?.phase === 'explore' &&
       !shrineOfferActive &&
+      !sanctuaryActive &&
       !this.codexModal?.isOpen() &&
       !this.settlementOverlay?.isOpen() &&
       !this.pactReplaceModal?.isOpen()
@@ -1613,7 +1649,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     } else if (
       this.heldMoveDirs.length > 0 &&
-      (this.runState?.phase !== 'explore' || shrineOfferActive)
+      (this.runState?.phase !== 'explore' || shrineOfferActive || sanctuaryActive)
     ) {
       this.clearHeldMovement();
     }
@@ -1683,6 +1719,7 @@ export class ExploreScene extends Phaser.Scene {
         settlementOpen: isStaticPhase || this.settlementOverlay?.isOpen() === true,
         shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
         pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
+        sanctuaryOpen: this.sanctuaryModal?.isOpen() === true,
         reducedMotion: this.reducedMotion,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
@@ -2007,6 +2044,11 @@ export class ExploreScene extends Phaser.Scene {
       this.clearHeldMovement();
     }
     this.shrineOfferModal?.update(nextShrineOffer);
+    const nextSanctuaryPrompt = this.currentVm.sanctuaryPrompt ?? null;
+    if (nextSanctuaryPrompt !== null) {
+      this.clearHeldMovement();
+    }
+    this.sanctuaryModal?.update(nextSanctuaryPrompt);
     this.settlementOverlay?.update(
       this.currentVm.settlement,
       this.currentVm.codex,
@@ -2213,6 +2255,7 @@ export class ExploreScene extends Phaser.Scene {
     const codexOpen = this.codexModal?.isOpen() === true;
     const settlementOpen = this.settlementOverlay?.isOpen() === true;
     const shrineOfferOpen = this.shrineOfferModal?.isOpen() === true;
+    const sanctuaryOpen = this.sanctuaryModal?.isOpen() === true;
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
     const isInteractiveTarget =
       event.target instanceof HTMLButtonElement ||
@@ -2220,6 +2263,48 @@ export class ExploreScene extends Phaser.Scene {
         (event.target.tagName === 'A' ||
           event.target.getAttribute('role') === 'button' ||
           event.target.tabIndex >= 0));
+
+    if (sanctuaryOpen) {
+      this.clearHeldMovement();
+      if (!event.repeat && !this.isPreview) {
+        if (event.code === 'Digit1' || event.code === 'Numpad1') {
+          event.preventDefault();
+          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.dispatch({ type: 'choose_sanctuary', choice: 'kindle' });
+          return;
+        }
+        if (event.code === 'Digit2' || event.code === 'Numpad2') {
+          event.preventDefault();
+          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.dispatch({ type: 'choose_sanctuary', choice: 'meditate' });
+          return;
+        }
+        if (
+          event.code === 'Digit0' ||
+          event.code === 'Numpad0' ||
+          event.code === 'KeyS' ||
+          event.code === 'Escape'
+        ) {
+          event.preventDefault();
+          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.dispatch({ type: 'choose_sanctuary', choice: 'leave' });
+          return;
+        }
+      }
+      if (
+        shouldPreventStageKeyDefault(event.code, {
+          codexOpen,
+          settlementOpen,
+          shrineOfferOpen,
+          sanctuaryOpen,
+          pactReplaceOpen,
+          isInteractiveTarget,
+        })
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
 
     if (shrineOfferOpen) {
       this.clearHeldMovement();
@@ -2260,6 +2345,7 @@ export class ExploreScene extends Phaser.Scene {
           codexOpen,
           settlementOpen,
           shrineOfferOpen,
+          sanctuaryOpen,
           pactReplaceOpen,
           isInteractiveTarget,
         })
@@ -2275,6 +2361,7 @@ export class ExploreScene extends Phaser.Scene {
           codexOpen,
           settlementOpen,
           shrineOfferOpen,
+          sanctuaryOpen,
           pactReplaceOpen,
           isInteractiveTarget,
         })
@@ -2295,6 +2382,7 @@ export class ExploreScene extends Phaser.Scene {
         shouldPreventStageKeyDefault(event.code, {
           codexOpen,
           settlementOpen,
+          sanctuaryOpen,
           pactReplaceOpen,
           isInteractiveTarget,
         })
@@ -2308,6 +2396,7 @@ export class ExploreScene extends Phaser.Scene {
       shouldPreventStageKeyDefault(event.code, {
         codexOpen,
         settlementOpen,
+        sanctuaryOpen,
         pactReplaceOpen,
         isInteractiveTarget,
       })
@@ -2336,7 +2425,8 @@ export class ExploreScene extends Phaser.Scene {
     if (
       moveDir !== undefined &&
       this.runState?.phase === 'explore' &&
-      this.runState.pendingShrineOffer == null
+      this.runState.pendingShrineOffer == null &&
+      this.runState.pendingSanctuaryId == null
     ) {
       // Ignore OS key-repeat events entirely; continuous walk is paced smoothly inside update()
       if (event.repeat) {
@@ -2544,10 +2634,13 @@ export class ExploreScene extends Phaser.Scene {
           nextState.floor !== prevState.floor ||
           input.type === 'restart' ||
           input.type === 'choose_reward' ||
+          input.type === 'choose_sanctuary' ||
           nextState.phase === 'battle' ||
           nextState.lastEvents.some(
             (ev) =>
               ev.type === 'shrine_claimed' ||
+              ev.type === 'sanctuary_entered' ||
+              ev.type === 'sanctuary_resolved' ||
               ev.type === 'floor_descended' ||
               ev.type === 'pact_resolved',
           );
@@ -2651,6 +2744,7 @@ export class ExploreScene extends Phaser.Scene {
       prevState.phase === 'explore' &&
       nextState.phase === 'explore' &&
       nextState.pendingShrineOffer == null &&
+      nextState.pendingSanctuaryId == null &&
       manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
     ) {
       // Chain smoothly from the currently drawn visual position instead of snapping back to tile center
@@ -2663,9 +2757,14 @@ export class ExploreScene extends Phaser.Scene {
     } else if (
       nextState.phase !== 'explore' ||
       nextState.pendingShrineOffer != null ||
+      nextState.pendingSanctuaryId != null ||
       !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
     ) {
-      if (nextState.phase !== 'explore' || nextState.pendingShrineOffer != null) {
+      if (
+        nextState.phase !== 'explore' ||
+        nextState.pendingShrineOffer != null ||
+        nextState.pendingSanctuaryId != null
+      ) {
         this.clearHeldMovement();
         this.encounterGlides.clear();
         this.playerWallBump = null;
@@ -2758,6 +2857,15 @@ export class ExploreScene extends Phaser.Scene {
         }
       } else if (ev.type === 'shrine_claimed') {
         if (!this.reducedMotion && nextState.phase === 'explore' && nextState.pendingShrineOffer == null) {
+          this.shrineBurst = {
+            x: nextState.dungeon.playerPos.x,
+            y: nextState.dungeon.playerPos.y,
+            elapsedSec: 0,
+            durationSec: SHRINE_BURST_DURATION_SEC,
+          };
+        }
+      } else if (ev.type === 'sanctuary_resolved' && ev.choice !== 'leave') {
+        if (!this.reducedMotion && nextState.phase === 'explore') {
           this.shrineBurst = {
             x: nextState.dungeon.playerPos.x,
             y: nextState.dungeon.playerPos.y,
@@ -3102,6 +3210,14 @@ export class ExploreScene extends Phaser.Scene {
             this.audio.playCue('heal');
           }
           break;
+        case 'sanctuary_entered':
+          this.audio.playCue('ui-click', { variant: 'confirm' });
+          break;
+        case 'sanctuary_resolved':
+          if (ev.choice === 'kindle' || ev.choice === 'meditate') {
+            this.audio.playCue('heal');
+          }
+          break;
         case 'unit_fainted': {
           if (feedbackBattle === null) {
             this.audio.playCue('unit-defeat');
@@ -3282,6 +3398,7 @@ export class ExploreScene extends Phaser.Scene {
     // Pass A0: Resolved encounter remnants (ash cross for defeated, jade seal ring for pacted)
     if (this.runState !== null) {
       this.drawResolvedRemnants(ctx, this.runState.dungeon, metrics);
+      this.drawSanctuaryHearths(ctx, this.runState.dungeon, metrics, animTime);
     }
 
     // Pass A: Chasing beast movement trails (strictly clipped to currently visible tiles)
@@ -3383,13 +3500,15 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass D: Contextual stairs prompt pill when standing on stairs
+    // Pass D: Contextual stairs or unused sanctuary prompt pill
     if (this.isPlayerOnStairs(vm)) {
       const unlocked =
         this.runState !== null
           ? this.runState.dungeon.stairsUnlocked
           : vm.dungeon.stairsUnlocked !== false;
       this.drawStairsPromptPill(ctx, width, unlocked);
+    } else if (this.isPlayerOnUnusedSanctuary(vm)) {
+      this.drawSanctuaryPromptPill(ctx, width);
     }
   }
 
@@ -3453,6 +3572,130 @@ export class ExploreScene extends Phaser.Scene {
       (c) => c.x === vm.dungeon.playerX && c.y === vm.dungeon.playerY,
     );
     return cell?.marker === 'exit';
+  }
+
+  private isPlayerOnUnusedSanctuary(vm: UiViewModel): boolean {
+    if (
+      vm.phase !== 'explore' ||
+      this.sanctuaryModal?.isOpen() === true ||
+      this.runState === null ||
+      this.runState.sanctuaryMode !== true ||
+      this.runState.pendingSanctuaryId != null
+    ) {
+      return false;
+    }
+    const pos = this.runState.dungeon.playerPos;
+    return (
+      this.runState.dungeon.sanctuaries?.some(
+        (s) => !s.used && s.pos.x === pos.x && s.pos.y === pos.y,
+      ) === true
+    );
+  }
+
+  private drawSanctuaryHearths(
+    ctx: CanvasRenderingContext2D,
+    dungeon: DungeonFloor,
+    metrics: ViewportMetrics,
+    animTime: number,
+  ): void {
+    const sanctuaries = dungeon.sanctuaries;
+    if (sanctuaries === undefined || sanctuaries.length === 0) {
+      return;
+    }
+    const { tileSize, originX, originY } = metrics;
+    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.8);
+
+    ctx.save();
+    for (const sanctuary of sanctuaries) {
+      const idx = sanctuary.pos.y * dungeon.width + sanctuary.pos.x;
+      const vis = dungeon.visible[idx] === true;
+      const exp = dungeon.explored[idx] === true;
+      if (!vis && !exp) {
+        continue;
+      }
+      const cx = originX + (sanctuary.pos.x + 0.5) * tileSize;
+      const cy = originY + (sanctuary.pos.y + 0.5) * tileSize;
+
+      if (!sanctuary.used) {
+        if (vis) {
+          // Zero-allocation concentric teal-jade lantern glow around unused sanctuary hearth
+          const auraR = tileSize * (0.48 + 0.04 * pulse);
+          ctx.fillStyle = withAlpha(PALETTE.allyTeal, 0.1 + 0.06 * pulse);
+          ctx.beginPath();
+          ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = withAlpha(PALETTE.jadeBright, 0.1 + 0.05 * pulse);
+          ctx.beginPath();
+          ctx.arc(cx, cy, tileSize * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.7 + 0.24 * pulse);
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(cx, cy, tileSize * (0.4 + 0.025 * pulse), 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = withAlpha(PALETTE.allyTeal, 0.85);
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.arc(cx, cy, tileSize * 0.31, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = withAlpha(PALETTE.allyTeal, 0.45);
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.arc(cx, cy, tileSize * 0.36, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        // Spent hearth: dimmed ash ring so explored/visible floor shows sanctuary was already used
+        const ashAlpha = vis ? 0.62 : 0.42;
+        ctx.fillStyle = withAlpha(PALETTE.inkDeep, ashAlpha * 0.6);
+        ctx.beginPath();
+        ctx.arc(cx, cy, tileSize * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = withAlpha(PALETTE.textMuted, ashAlpha);
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, tileSize * 0.3, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = withAlpha(PALETTE.borderStrong, ashAlpha * 0.85);
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(2, tileSize * 0.06), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawSanctuaryPromptPill(ctx: CanvasRenderingContext2D, width: number): void {
+    const label = '◎ 已立于憩息火盆旁 · 按 [E] 或 [Enter] 启炉休整';
+    const accent = PALETTE.jadeBright;
+
+    ctx.save();
+    ctx.font = `600 13px ${FONT_MONO}`;
+    const textW = ctx.measureText(label).width;
+    const pillW = Math.ceil(textW) + 30;
+    const pillH = 30;
+    const pillX = Math.round((width - pillW) * 0.5);
+    const pillY = 486 - Math.round(pillH * 0.5);
+
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    ctx.restore();
   }
 
   private drawResolvedRemnants(
@@ -5407,6 +5650,9 @@ export class ExploreScene extends Phaser.Scene {
 
     this.shrineOfferModal?.destroy();
     this.shrineOfferModal = null;
+
+    this.sanctuaryModal?.destroy();
+    this.sanctuaryModal = null;
 
     this.settlementOverlay?.destroy();
     this.settlementOverlay = null;
