@@ -1556,6 +1556,7 @@ describe('Nightcodex headless balance simulator', () => {
       ['corrode_moss', 'corrode_abyss', 'echo_well'],
       ['corrode_moss', 'corrode_rust', 'echo_tide'],
       ['corrode_moss', 'corrode_abyss', 'seal_stele'],
+      ['corrode_moss', 'corrode_rust', 'ember_shrine'],
     ];
 
     let defaultBlindClears = 0;

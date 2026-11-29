@@ -618,8 +618,12 @@ export class NightcodexAudio {
       return false;
     }
 
+    const isOfflineContext = 'startRendering' in this.ctx;
     if (this.ctx.state !== 'running') {
       this.attemptResume(this.ctx, false);
+      if ((this.ctx.state as string) !== 'running' && !isOfflineContext) {
+        return false;
+      }
     } else {
       this.hasObservedRunning = true;
     }
@@ -1048,6 +1052,8 @@ export class NightcodexAudio {
     return { source, offset };
   }
 
+  private static readonly MAX_ACTIVE_VOICES = 24;
+
   private trackVoice(
     sources: readonly AudioScheduledSourceNode[],
     nodes: readonly AudioNode[],
@@ -1063,6 +1069,23 @@ export class NightcodexAudio {
     if (voice.sources.length === 0) {
       this.cleanupVoiceNodes(voice);
       return voice;
+    }
+
+    while (this.activeVoices.size >= NightcodexAudio.MAX_ACTIVE_VOICES) {
+      let victim: TrackedVoice | undefined;
+      for (const candidate of this.activeVoices) {
+        if (!this.ambienceVoices.has(candidate)) {
+          victim = candidate;
+          break;
+        }
+      }
+      if (victim === undefined) {
+        victim = this.activeVoices.values().next().value;
+      }
+      if (victim === undefined) {
+        break;
+      }
+      this.disposeVoice(victim);
     }
 
     this.activeVoices.add(voice);

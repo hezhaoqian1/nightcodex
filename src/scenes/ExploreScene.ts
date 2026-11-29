@@ -373,14 +373,20 @@ function resolveBattleUnits(battle: BattleView): {
   readonly primaryFoe: UnitView | null;
 } {
   const allies: PositionedBattleUnit[] = [];
+  const activeLivingAllyIdx = battle.allies.findIndex((u) => u.isActive && u.hp > 0);
+  const frontLivingAllyIdx = battle.allies.findIndex((u) => u.row === 'front' && u.hp > 0);
+  const anyLivingAllyIdx = battle.allies.findIndex((u) => u.hp > 0);
   const activeAllyIdx = battle.allies.findIndex((u) => u.isActive);
   const frontAllyIdx =
-    activeAllyIdx >= 0
-      ? activeAllyIdx
-      : Math.max(
-          0,
-          battle.allies.findIndex((u) => u.row === 'front'),
-        );
+    activeLivingAllyIdx >= 0
+      ? activeLivingAllyIdx
+      : frontLivingAllyIdx >= 0
+        ? frontLivingAllyIdx
+        : anyLivingAllyIdx >= 0
+          ? anyLivingAllyIdx
+          : activeAllyIdx >= 0
+            ? activeAllyIdx
+            : 0;
 
   let allyBackIdx = 0;
   for (let i = 0; i < battle.allies.length; i += 1) {
@@ -595,7 +601,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly isPreview: boolean;
   private reducedMotion: boolean;
   private reducedMotionMql: MediaQueryList | null = null;
-  private readonly audio: NightcodexAudio;
+  private audio: NightcodexAudio;
   private readonly vfx: BattleVfxDirector;
   private readonly vmSource: UiViewModelSource;
 
@@ -619,6 +625,9 @@ export class ExploreScene extends Phaser.Scene {
   private metaProgress: MetaProgress | null = null;
   private saveNotice: SaveNoticeView | null = null;
   private hasSavedProgress = false;
+  private saveWriteFailed = false;
+  private runSaveDirty = false;
+  private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   private uiContainer: HTMLElement | null = null;
   private hud: HudController | null = null;
@@ -628,11 +637,16 @@ export class ExploreScene extends Phaser.Scene {
   private stageTexture: Phaser.Textures.CanvasTexture | null = null;
   private stageCtx: CanvasRenderingContext2D | null = null;
   private stageImage: Phaser.GameObjects.Image | null = null;
+  private battleBackdropCanvas: HTMLCanvasElement | null = null;
+  private battleBackdropKey = '';
+  private settlementBackdropCanvas: HTMLCanvasElement | null = null;
+  private settlementBackdropKey = '';
 
   private elapsedSec = 0;
   private frameAccumSec = 0;
   private stageDirty = true;
   private cleanedUp = false;
+  private audioDisposed = false;
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     this.onKeyDown(event);
@@ -753,6 +767,8 @@ export class ExploreScene extends Phaser.Scene {
           const runWrite = saveRunState(this.runState);
           if (runWrite.ok) {
             this.hasSavedProgress = true;
+          } else {
+            this.saveWriteFailed = true;
           }
         }
         if (this.persistMeta && this.metaProgress === null && !metaDegraded) {
@@ -760,16 +776,23 @@ export class ExploreScene extends Phaser.Scene {
           const metaWrite = saveMetaProgress(this.metaProgress);
           if (metaWrite.ok) {
             this.hasSavedProgress = true;
+          } else {
+            this.saveWriteFailed = true;
           }
         }
       }
 
-      this.saveNotice = resolveBootSaveNotice(
-        bootPlan.notice,
-        metaDegraded,
-        runDegraded,
-        this.runState,
-      );
+      this.saveNotice = this.saveWriteFailed
+        ? {
+            tone: 'warn',
+            text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+          }
+        : resolveBootSaveNotice(
+            bootPlan.notice,
+            metaDegraded,
+            runDegraded,
+            this.runState,
+          );
 
       this.vmSource = createLiveViewModelSource(
         () => {
@@ -778,7 +801,11 @@ export class ExploreScene extends Phaser.Scene {
           }
           return this.runState;
         },
-        { content: CONTENT_PACK, getAudioMuted: () => this.audio.isMuted() },
+        {
+          content: CONTENT_PACK,
+          getAudioMuted: () => this.audio.isMuted(),
+          getSelectedTargetIndex: () => this.selectedTargetIndex,
+        },
       );
     }
 
@@ -789,6 +816,10 @@ export class ExploreScene extends Phaser.Scene {
 
   public create(): void {
     this.cleanedUp = false;
+    if (this.audioDisposed) {
+      this.audio = new NightcodexAudio();
+      this.audioDisposed = false;
+    }
     this.elapsedSec = 0;
     this.frameAccumSec = 0;
     this.stageDirty = true;
@@ -916,14 +947,18 @@ export class ExploreScene extends Phaser.Scene {
     this.input.keyboard?.on('keydown', this.handleKeyDown);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      this.teardownResources();
+      this.teardownResources(false);
     });
     this.events.once(Phaser.Scenes.Events.DESTROY, () => {
-      this.teardownResources();
+      this.teardownResources(true);
     });
 
     this.refreshViewModel();
     this.redrawStage();
+  }
+
+  public dispose(): void {
+    this.teardownResources(true);
   }
 
   public override update(_time: number, delta: number): void {
@@ -949,6 +984,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleOutroRemainingSec > 0 ||
       this.vfx.getActiveEffectCount() > 0 ||
       this.vfx.getActiveParticleCount() > 0;
+    const isStaticPhase =
+      this.currentVm.phase === 'victory' || this.currentVm.phase === 'gameover';
     this.frameAccumSec += dtSec;
 
     if (
@@ -956,7 +993,7 @@ export class ExploreScene extends Phaser.Scene {
         stageDirty: this.stageDirty,
         hasActiveVfx,
         codexOpen: this.codexModal?.isOpen() === true,
-        settlementOpen: this.settlementOverlay?.isOpen() === true,
+        settlementOpen: isStaticPhase || this.settlementOverlay?.isOpen() === true,
         reducedMotion: this.reducedMotion,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
@@ -1059,11 +1096,13 @@ export class ExploreScene extends Phaser.Scene {
       return snapshot;
     }
     const saveStatusLabel =
-      this.metaProtected || this.saveNotice?.tone === 'warn'
-        ? '⚠ 存档异常'
-        : this.hasSavedProgress && (this.persistRun || this.persistMeta)
-          ? '✓ 进度已保存'
-          : null;
+      this.saveWriteFailed
+        ? '⚠ 存储异常'
+        : this.metaProtected || this.saveNotice?.tone === 'warn'
+          ? '⚠ 存档异常'
+          : this.hasSavedProgress && (this.persistRun || this.persistMeta)
+            ? '✓ 进度已保存'
+            : null;
 
     let battle = snapshot.battle;
     if (battle !== null) {
@@ -1095,28 +1134,82 @@ export class ExploreScene extends Phaser.Scene {
     return snapshot;
   }
 
+  private cancelPendingRunSave(): void {
+    if (this.pendingRunSaveTimer !== null) {
+      clearTimeout(this.pendingRunSaveTimer);
+      this.pendingRunSaveTimer = null;
+    }
+  }
+
+  private scheduleDebouncedRunSave(): void {
+    this.runSaveDirty = true;
+    if (this.pendingRunSaveTimer !== null) {
+      return;
+    }
+    this.pendingRunSaveTimer = setTimeout(() => {
+      this.pendingRunSaveTimer = null;
+      if (!this.runSaveDirty || this.cleanedUp || this.runState === null || !this.persistRun) {
+        return;
+      }
+      this.runSaveDirty = false;
+      const state = this.runState;
+      const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
+      if (isTerminal) {
+        clearRunSave();
+        return;
+      }
+      const write = saveRunState(state);
+      if (write.ok) {
+        const wasFailed = this.saveWriteFailed;
+        this.hasSavedProgress = true;
+        this.saveWriteFailed = false;
+        if (wasFailed) {
+          this.saveNotice = null;
+          this.refreshViewModel();
+        }
+      } else {
+        this.saveWriteFailed = true;
+        this.saveNotice = {
+          tone: 'warn',
+          text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+        };
+        this.refreshViewModel();
+      }
+    }, 350);
+  }
+
   private flushSaveSilently(): void {
+    this.cancelPendingRunSave();
+    this.runSaveDirty = false;
     if (this.isPreview || this.runState === null || (!this.persistRun && !this.persistMeta)) {
       return;
     }
     const state = this.runState;
     const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
+    let anyFailed = false;
     if (this.persistRun) {
       if (isTerminal) {
         clearRunSave();
       } else if (saveRunState(state).ok) {
         this.hasSavedProgress = true;
+      } else {
+        anyFailed = true;
       }
     }
     if (this.persistMeta) {
       this.metaProgress = mergeMetaFromRun(this.metaProgress, state);
       if (saveMetaProgress(this.metaProgress).ok) {
         this.hasSavedProgress = true;
+      } else {
+        anyFailed = true;
       }
     }
+    this.saveWriteFailed = anyFailed;
   }
 
   private flushSaveManually(): void {
+    this.cancelPendingRunSave();
+    this.runSaveDirty = false;
     if (this.isPreview || this.runState === null) {
       return;
     }
@@ -1155,6 +1248,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (anyWriteAttempted && allWritesOk) {
       this.hasSavedProgress = true;
+      this.saveWriteFailed = false;
       const boundCount = state.codex.pactedSpeciesCount;
       const totalCount = Math.max(state.codex.totalSpeciesCount, CONTENT_PACK.species.length);
       this.saveNotice = this.metaProtected
@@ -1173,6 +1267,7 @@ export class ExploreScene extends Phaser.Scene {
         text: '本局已结算（原异常兽谱槽位保持未覆盖）',
       };
     } else {
+      this.saveWriteFailed = true;
       this.saveNotice = {
         tone: 'warn',
         text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
@@ -1243,7 +1338,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private onKeyDown(event: KeyboardEvent): void {
-    if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
     if (isEditableTarget(event.target)) {
@@ -1302,17 +1397,14 @@ export class ExploreScene extends Phaser.Scene {
       if (event.code === 'Enter') {
         event.preventDefault();
       }
-      this.dispatch(input);
+      this.dispatch(input, event.repeat);
     }
   }
 
   private mapKeyToInput(code: string, isRepeat: boolean): Input | null {
     const phase = this.runState?.phase;
-    if (phase === 'gameover' || phase === 'victory') {
-      if (isRepeat) {
-        return null;
-      }
-      if (code === 'KeyR') {
+    if (phase === 'victory' || phase === 'gameover') {
+      if (!isRepeat && code === 'KeyR') {
         return { type: 'restart' };
       }
       return null;
@@ -1400,7 +1492,7 @@ export class ExploreScene extends Phaser.Scene {
     return null;
   }
 
-  private dispatch(input: Input): void {
+  private dispatch(input: Input, isRepeat = false): void {
     if (this.isPreview || this.runState === null) {
       return;
     }
@@ -1416,26 +1508,74 @@ export class ExploreScene extends Phaser.Scene {
 
     const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
-    this.saveNotice = null;
+    if (!this.saveWriteFailed) {
+      this.saveNotice = null;
+    }
     this.persistProgressAfterStep(prevState, nextState, input);
     this.updatePresentationState(input, nextState, prevBattleView);
     this.refreshViewModel();
     this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
     this.syncAmbience();
-    this.stageDirty = false;
-    this.frameAccumSec = 0;
-    this.redrawStage();
+    if (isRepeat) {
+      // Defer canvas/WebGL texture re-upload to the Phaser RAF tick during key-repeat
+      this.stageDirty = true;
+    } else {
+      this.stageDirty = false;
+      this.frameAccumSec = 0;
+      this.redrawStage();
+    }
   }
 
   private persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void {
     const isTerminal = nextState.phase === 'victory' || nextState.phase === 'gameover';
     const wasTerminal = prevState.phase === 'victory' || prevState.phase === 'gameover';
+    const isNoOp =
+      nextState.phase === prevState.phase &&
+      nextState.floor === prevState.floor &&
+      nextState.lastEvents.length > 0 &&
+      nextState.lastEvents.every(
+        (ev) => ev.type === 'move_blocked' || ev.type === 'action_ignored',
+      );
+
+    if (isNoOp) {
+      return;
+    }
+
+    let anyWriteFailed = false;
+    let anyWriteSucceeded = false;
 
     if (this.persistRun) {
       if (isTerminal) {
-        clearRunSave();
-      } else if (saveRunState(nextState).ok) {
-        this.hasSavedProgress = true;
+        this.cancelPendingRunSave();
+        this.runSaveDirty = false;
+        if (!wasTerminal) {
+          clearRunSave();
+        }
+      } else {
+        const isCriticalRunTransition =
+          nextState.phase !== prevState.phase ||
+          nextState.floor !== prevState.floor ||
+          input.type === 'restart' ||
+          nextState.phase === 'battle' ||
+          nextState.lastEvents.some(
+            (ev) =>
+              ev.type === 'shrine_claimed' ||
+              ev.type === 'floor_descended' ||
+              ev.type === 'pact_resolved',
+          );
+        if (isCriticalRunTransition) {
+          this.cancelPendingRunSave();
+          this.runSaveDirty = false;
+          const runWrite = saveRunState(nextState);
+          if (runWrite.ok) {
+            this.hasSavedProgress = true;
+            anyWriteSucceeded = true;
+          } else {
+            anyWriteFailed = true;
+          }
+        } else {
+          this.scheduleDebouncedRunSave();
+        }
       }
     }
 
@@ -1453,10 +1593,25 @@ export class ExploreScene extends Phaser.Scene {
           incrementCompleted: justWon,
           incrementAttempted: justTerminated,
         });
-        if (saveMetaProgress(this.metaProgress).ok) {
+        const metaWrite = saveMetaProgress(this.metaProgress);
+        if (metaWrite.ok) {
           this.hasSavedProgress = true;
+          anyWriteSucceeded = true;
+        } else {
+          anyWriteFailed = true;
         }
       }
+    }
+
+    if (anyWriteFailed) {
+      this.saveWriteFailed = true;
+      this.saveNotice = {
+        tone: 'warn',
+        text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+      };
+    } else if (anyWriteSucceeded) {
+      this.saveWriteFailed = false;
+      this.saveNotice = null;
     }
   }
 
@@ -1576,31 +1731,63 @@ export class ExploreScene extends Phaser.Scene {
     let playedBattleAudio = false;
     const feedbackBattle = vm.battle ?? this.battleOutroView;
     if (feedbackBattle !== null && feedbackBattle.recentEvents.length > 0) {
-      const enemyRemoved = state.lastEvents.some(
-        (ev) =>
-          (ev.type === 'unit_fainted' && ev.side === 'enemy') ||
-          (ev.type === 'pact_resolved' && ev.succeeded),
+      const buildUnitMaps = (
+        battle: BattleView | null,
+      ): { readonly pos: Map<string, Point2D>; readonly elem: Map<string, ElementId> } => {
+        const pos = new Map<string, Point2D>();
+        const elem = new Map<string, ElementId>();
+        if (battle === null) {
+          return { pos, elem };
+        }
+        const { allies, foes } = resolveBattleUnits(battle);
+        for (const entry of allies) {
+          pos.set(entry.unit.instanceId, entry.pos);
+          elem.set(entry.unit.instanceId, entry.unit.element);
+        }
+        for (const entry of foes) {
+          pos.set(entry.unit.instanceId, entry.pos);
+          elem.set(entry.unit.instanceId, entry.unit.element);
+        }
+        return { pos, elem };
+      };
+
+      const prevMaps = buildUnitMaps(prevBattleView);
+      const nextMaps = buildUnitMaps(vm.battle ?? feedbackBattle);
+      const mergedElem = new Map<string, ElementId>([...prevMaps.elem, ...nextMaps.elem]);
+      const faintedOrRemovedUids = new Set<string>();
+      for (const ev of state.lastEvents) {
+        if (ev.type === 'unit_fainted') {
+          faintedOrRemovedUids.add(ev.uid);
+        }
+      }
+      const hadPactSuccess = state.lastEvents.some(
+        (ev) => ev.type === 'pact_resolved' && ev.succeeded,
       );
-      const layoutBattle =
-        enemyRemoved && prevBattleView !== null
-          ? prevBattleView
-          : (vm.battle ?? prevBattleView ?? feedbackBattle);
-      const { allies, foes } = resolveBattleUnits(layoutBattle);
-      const posById = new Map<string, Point2D>();
-      const elemById = new Map<string, ElementId>();
 
-      for (const entry of allies) {
-        posById.set(entry.unit.instanceId, entry.pos);
-        elemById.set(entry.unit.instanceId, entry.unit.element);
-      }
-      for (const entry of foes) {
-        posById.set(entry.unit.instanceId, entry.pos);
-        elemById.set(entry.unit.instanceId, entry.unit.element);
-      }
-
+      let passedSwap = false;
       for (const battleEv of feedbackBattle.recentEvents) {
-        this.triggerBattleEventFeedback(battleEv, layoutBattle, posById, elemById);
+        const usePrevForTargets =
+          prevBattleView !== null &&
+          (!passedSwap ||
+            hadPactSuccess ||
+            (battleEv.targetId !== null && faintedOrRemovedUids.has(battleEv.targetId)));
+        const activePosMap = usePrevForTargets ? prevMaps.pos : nextMaps.pos;
+        const fallbackPosMap = usePrevForTargets ? nextMaps.pos : prevMaps.pos;
+        const layoutBattle = usePrevForTargets ? prevBattleView : (vm.battle ?? feedbackBattle);
+
+        this.triggerBattleEventFeedback(
+          battleEv,
+          layoutBattle,
+          activePosMap,
+          fallbackPosMap,
+          prevMaps.pos,
+          mergedElem,
+        );
         playedBattleAudio = true;
+
+        if (battleEv.kind === 'swap') {
+          passedSwap = true;
+        }
       }
     }
 
@@ -1648,18 +1835,21 @@ export class ExploreScene extends Phaser.Scene {
     battleEv: BattleEventView,
     battle: BattleView,
     posById: ReadonlyMap<string, Point2D>,
+    fallbackPosById: ReadonlyMap<string, Point2D>,
+    prevPosById: ReadonlyMap<string, Point2D>,
     elemById: ReadonlyMap<string, ElementId>,
   ): void {
     const isSwap = battleEv.kind === 'swap';
     const sourcePos = isSwap
       ? BATTLE_FIXED_ANCHORS.swapLanding
       : battleEv.sourceId !== null
-        ? posById.get(battleEv.sourceId)
+        ? (posById.get(battleEv.sourceId) ?? fallbackPosById.get(battleEv.sourceId))
         : undefined;
     const targetPos = isSwap
-      ? BATTLE_STAGE_SLOTS.allyBack
+      ? (battleEv.targetId !== null ? prevPosById.get(battleEv.targetId) : undefined) ??
+        BATTLE_STAGE_SLOTS.allyBack
       : battleEv.targetId !== null
-        ? posById.get(battleEv.targetId)
+        ? (posById.get(battleEv.targetId) ?? fallbackPosById.get(battleEv.targetId))
         : undefined;
     const element =
       (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
@@ -2016,13 +2206,14 @@ export class ExploreScene extends Phaser.Scene {
     if (chasing) {
       const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.4);
       const auraR = tileSize * (0.54 + 0.04 * pulse);
-      const aura = ctx.createRadialGradient(cx, cy, tileSize * 0.1, cx, cy, auraR);
-      aura.addColorStop(0, withAlpha(PALETTE.foeOchre, 0.24));
-      aura.addColorStop(0.65, withAlpha(PALETTE.foeOchre, 0.14));
-      aura.addColorStop(1, withAlpha(PALETTE.foeOchre, 0));
-      ctx.fillStyle = aura;
+      // Zero-allocation concentric ochre glow instead of per-frame createRadialGradient
+      ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.12);
       ctx.beginPath();
       ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.14);
+      ctx.beginPath();
+      ctx.arc(cx, cy, auraR * 0.68, 0, Math.PI * 2);
       ctx.fill();
 
       // Outer breathing amberBright alert ring
@@ -2143,6 +2334,57 @@ export class ExploreScene extends Phaser.Scene {
   // Battle Stage
   // ===========================================================================
 
+  private getBackdropDungeonKey(width: number, height: number): string {
+    const d = this.currentVm.dungeon;
+    return `${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}`;
+  }
+
+  private drawCachedBattleBackdrop(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+  ): void {
+    const key = this.getBackdropDungeonKey(width, height);
+    if (
+      typeof document !== 'undefined' &&
+      (this.battleBackdropCanvas === null ||
+        this.battleBackdropCanvas.width !== width ||
+        this.battleBackdropCanvas.height !== height ||
+        this.battleBackdropKey !== key)
+    ) {
+      const cache = this.battleBackdropCanvas ?? document.createElement('canvas');
+      cache.width = width;
+      cache.height = height;
+      const cacheCtx = cache.getContext('2d');
+      if (cacheCtx !== null) {
+        drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
+        cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+        cacheCtx.fillRect(0, 0, width, height);
+
+        const spotCx = 605;
+        const spotCy = 312;
+        const spotlight = cacheCtx.createRadialGradient(spotCx, spotCy, 36, spotCx, spotCy, 460);
+        spotlight.addColorStop(0, withAlpha(PALETTE.inkWash, 0.28));
+        spotlight.addColorStop(0.55, withAlpha(PALETTE.amberPrimary, 0.06));
+        spotlight.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+        cacheCtx.fillStyle = spotlight;
+        cacheCtx.fillRect(0, 0, width, height);
+        this.battleBackdropCanvas = cache;
+        this.battleBackdropKey = key;
+      }
+    }
+
+    if (this.battleBackdropCanvas !== null) {
+      ctx.drawImage(this.battleBackdropCanvas, 0, 0);
+      return;
+    }
+
+    // Fallback for non-DOM test contexts
+    drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);
+    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+    ctx.fillRect(0, 0, width, height);
+  }
+
   private renderBattleStage(
     ctx: CanvasRenderingContext2D,
     battle: BattleView,
@@ -2150,20 +2392,8 @@ export class ExploreScene extends Phaser.Scene {
     height: number,
     hidePrimaryFoePlate = false,
   ): void {
-    // 1. Underlying nocturnal ruin floor + calm dim veil + radial combat spotlight
-    drawDungeonViewport(ctx, this.stageDungeonView, width, height, this.getAnimTimeSec());
-
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
-    ctx.fillRect(0, 0, width, height);
-
-    const spotCx = 605;
-    const spotCy = 312;
-    const spotlight = ctx.createRadialGradient(spotCx, spotCy, 36, spotCx, spotCy, 460);
-    spotlight.addColorStop(0, withAlpha(PALETTE.inkWash, 0.28));
-    spotlight.addColorStop(0.55, withAlpha(PALETTE.amberPrimary, 0.06));
-    spotlight.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
-    ctx.fillStyle = spotlight;
-    ctx.fillRect(0, 0, width, height);
+    // 1. Cached nocturnal ruin floor + dim veil + radial combat spotlight (1 blit/frame)
+    this.drawCachedBattleBackdrop(ctx, width, height);
 
     const { allies, foes, primaryFoe } = resolveBattleUnits(battle);
     const livingFoeCount = battle.foes.filter((f) => f.hp > 0).length;
@@ -3014,10 +3244,34 @@ export class ExploreScene extends Phaser.Scene {
     width: number,
     height: number,
   ): void {
-    drawDungeonViewport(ctx, this.stageDungeonView, width, height, this.getAnimTimeSec());
+    const key = this.getBackdropDungeonKey(width, height);
+    if (
+      typeof document !== 'undefined' &&
+      (this.settlementBackdropCanvas === null ||
+        this.settlementBackdropCanvas.width !== width ||
+        this.settlementBackdropCanvas.height !== height ||
+        this.settlementBackdropKey !== key)
+    ) {
+      const cache = this.settlementBackdropCanvas ?? document.createElement('canvas');
+      cache.width = width;
+      cache.height = height;
+      const cacheCtx = cache.getContext('2d');
+      if (cacheCtx !== null) {
+        drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
+        cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+        cacheCtx.fillRect(0, 0, width, height);
+        this.settlementBackdropCanvas = cache;
+        this.settlementBackdropKey = key;
+      }
+    }
 
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
-    ctx.fillRect(0, 0, width, height);
+    if (this.settlementBackdropCanvas !== null) {
+      ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
+    } else {
+      drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);
+      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+      ctx.fillRect(0, 0, width, height);
+    }
 
     // Interactive DOM SettlementOverlay renders cleanly on top when mounted
     if (this.settlementOverlay !== null) {
@@ -3147,14 +3401,24 @@ export class ExploreScene extends Phaser.Scene {
   // Resource Cleanup
   // ===========================================================================
 
-  private teardownResources(): void {
+  private teardownResources(disposeAudio: boolean): void {
+    if (this.runSaveDirty) {
+      this.flushSaveSilently();
+    } else {
+      this.cancelPendingRunSave();
+    }
+
     if (this.cleanedUp) {
+      if (disposeAudio && !this.audioDisposed) {
+        this.audio.dispose();
+        this.audioDisposed = true;
+      }
       return;
     }
     this.cleanedUp = true;
 
-    this.input.off('pointerdown', this.handleStagePointerDown);
-    this.input.keyboard?.off('keydown', this.handleKeyDown);
+    this.input?.off('pointerdown', this.handleStagePointerDown);
+    this.input?.keyboard?.off('keydown', this.handleKeyDown);
 
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.handlePageHide);
@@ -3183,8 +3447,19 @@ export class ExploreScene extends Phaser.Scene {
     this.battleOutroView = null;
     this.battleOutroRemainingSec = 0;
     this.battleOutroHideFoePlate = false;
+    this.chasingTrails.clear();
+    this.pactedEncounterIds.clear();
+    this.battleBackdropCanvas = null;
+    this.battleBackdropKey = '';
+    this.settlementBackdropCanvas = null;
+    this.settlementBackdropKey = '';
 
-    this.audio.dispose();
+    if (disposeAudio) {
+      this.audio.dispose();
+      this.audioDisposed = true;
+    } else {
+      this.audio.stopAmbience();
+    }
     this.vfx.clear();
 
     this.stageImage?.destroy();
@@ -3192,7 +3467,7 @@ export class ExploreScene extends Phaser.Scene {
     this.stageCtx = null;
     this.stageTexture = null;
 
-    if (this.textures !== undefined && this.textures.exists(STAGE_TEXTURE_KEY)) {
+    if (this.textures != null && this.textures.exists(STAGE_TEXTURE_KEY)) {
       this.textures.remove(STAGE_TEXTURE_KEY);
     }
   }

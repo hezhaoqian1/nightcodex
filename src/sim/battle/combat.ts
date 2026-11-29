@@ -27,6 +27,7 @@ import type {
 } from '../types';
 import { computeIntegerSkillDamage, type DamageCalculation } from './damage';
 import {
+  countDetonatedStacksForCost,
   dischargePendingEcho,
   executeStructuredSkillEffects,
   resolveRowTargetIndices,
@@ -718,6 +719,25 @@ function scoreEnemySkillSpec(
   return score;
 }
 
+function resolveEnemyPrimaryTargetForSpec(
+  partyMembers: readonly CreatureInstance[] | undefined,
+  activePlayer: CreatureInstance | undefined,
+  spec: SkillSpec,
+): { readonly target: CreatureInstance | undefined; readonly targetIdx: number } {
+  if (partyMembers !== undefined && spec.rowTarget === 'back') {
+    const indices = resolveRowTargetIndices(partyMembers, spec.target, 'back');
+    const idx = indices[0];
+    if (idx !== undefined && partyMembers[idx] !== undefined && partyMembers[idx]!.hp > 0) {
+      return { target: partyMembers[idx], targetIdx: idx };
+    }
+  }
+  const activeIdx =
+    partyMembers !== undefined && activePlayer !== undefined
+      ? partyMembers.findIndex((m) => m.uid === activePlayer.uid)
+      : -1;
+  return { target: activePlayer, targetIdx: activeIdx };
+}
+
 export function selectEnemySkill(
   enemy: CreatureInstance,
   enemies: readonly CreatureInstance[],
@@ -725,6 +745,7 @@ export function selectEnemySkill(
   livingPartyCount: number,
   skillCooldowns: Readonly<Record<string, number>>,
   content?: ContentPack,
+  partyMembers?: readonly CreatureInstance[],
 ): SkillSpec {
   if (enemy.skillIds.length === 0) {
     return createFallbackEnemyStrike(enemy);
@@ -745,13 +766,14 @@ export function selectEnemySkill(
   let bestScore = Number.NEGATIVE_INFINITY;
 
   for (const spec of allSpecs) {
-    if (!isSkillLegalForUnit(enemy, spec, skillCooldowns, activePlayer)) {
+    const resolvedTarget = resolveEnemyPrimaryTargetForSpec(partyMembers, activePlayer, spec).target;
+    if (!isSkillLegalForUnit(enemy, spec, skillCooldowns, resolvedTarget)) {
       continue;
     }
     const score = scoreEnemySkillSpec(
       enemy,
       enemies,
-      activePlayer,
+      resolvedTarget,
       livingPartyCount,
       spec,
       needsChargeForFinisher,
@@ -1145,6 +1167,7 @@ export function buildEnemyIntents(
   content?: ContentPack,
   skillCooldowns: Readonly<Record<string, number>> = {},
   livingPartyCount = 1,
+  partyMembers?: readonly CreatureInstance[],
 ): readonly EnemyIntent[] {
   const cadenceTargetRow = resolveEnemyTargetRow(turn);
   const intents: EnemyIntent[] = [];
@@ -1159,6 +1182,7 @@ export function buildEnemyIntents(
       livingPartyCount,
       skillCooldowns,
       content,
+      partyMembers,
     );
     if (spec.effects !== undefined && spec.effects.length > 0) {
       const hasOffensiveEffect = spec.effects.some(
@@ -1182,8 +1206,9 @@ export function buildEnemyIntents(
         });
         continue;
       }
+      const previewTarget = resolveEnemyPrimaryTargetForSpec(partyMembers, activePlayer, spec).target;
       const estimatedDamage = hasOffensiveEffect
-        ? estimateStructuredSkillDamage(enemy, spec, activePlayer)
+        ? estimateStructuredSkillDamage(enemy, spec, previewTarget)
         : 0;
       const targetRow: BattleRow | 'all' =
         spec.target === 'enemy_all' ? 'all' : spec.rowTarget === 'back' ? 'back' : 'front';
@@ -1427,7 +1452,15 @@ export function createInitialBattleState(
     turn: 1,
     encounterId: encounter.id,
     enemies,
-    enemyIntents: buildEnemyIntents(enemies, activePlayer, 1, content, {}, livingPartyCount),
+    enemyIntents: buildEnemyIntents(
+      enemies,
+      activePlayer,
+      1,
+      content,
+      {},
+      livingPartyCount,
+      party.members,
+    ),
     enemyEnrageStacks: 0,
     enemyShieldBroken: false,
     enemyAdvantageHits: 0,
@@ -1816,17 +1849,89 @@ function resolveSpeedOrderedBattleTurn(
             damageTaken,
             creaturesLost,
             events,
+            ...(content !== undefined
+              ? {
+                  onImmediateBreakOrHit: (snap) =>
+                    triggerHitAndBreakPassives({
+                      state: {
+                        partyMembers: snap.partyMembers,
+                        activeIndex,
+                        enemies: snap.enemies,
+                        enemyShieldBroken: snap.enemyShieldBroken,
+                        enemyAdvantageHits: snap.enemyAdvantageHits,
+                        damageDealt: snap.damageDealt,
+                        damageTaken: snap.damageTaken,
+                        creaturesLost: snap.creaturesLost,
+                        activeFainted: snap.activeFainted,
+                        events,
+                        onHitTriggeredUids,
+                      },
+                      attackerSide: 'player',
+                      attackerIndex: activeIndex,
+                      brokenTargetIndices: snap.brokenTargetIndices,
+                      damagedTargetIndices: snap.damagedTargetIndices,
+                      depth: 1,
+                      content,
+                    }),
+                }
+              : {}),
           });
           partyMembers = res.partyMembers.map((member, idx) =>
             idx === activeIndex ? applyPostCastChargeGain(member, skillSpec) : member,
           );
-          enemies = syncEnemyRows(res.enemies);
+          enemies = res.enemies;
+          if (
+            isRealStack &&
+            stacksConsumedByDetonate(skillSpec) &&
+            skillSpec.cost.statusId !== undefined &&
+            skillSpec.cost.from !== undefined
+          ) {
+            const detonated = countDetonatedStacksForCost(
+              res.consumedByDetonate,
+              skillSpec.cost.from,
+              skillSpec.cost.statusId,
+              effectiveTargetIdx !== -1 ? effectiveTargetIdx : undefined,
+            );
+            const unpaid = Math.max(0, skillSpec.cost.amount - detonated);
+            if (unpaid > 0) {
+              if (skillSpec.cost.from === 'self') {
+                partyMembers = partyMembers.map((member, idx) =>
+                  idx === activeIndex
+                    ? setStatusStacks(
+                        member,
+                        skillSpec.cost.statusId!,
+                        Math.max(0, getStatusStacks(member, skillSpec.cost.statusId!) - unpaid),
+                      )
+                    : member,
+                );
+              } else if (effectiveTargetIdx !== -1) {
+                enemies = enemies.map((enemy, idx) =>
+                  idx === effectiveTargetIdx
+                    ? setStatusStacks(
+                        enemy,
+                        skillSpec.cost.statusId!,
+                        Math.max(0, getStatusStacks(enemy, skillSpec.cost.statusId!) - unpaid),
+                      )
+                    : enemy,
+                );
+              }
+            }
+          }
+          enemies = syncEnemyRows(enemies);
           enemyShieldBroken = res.enemyShieldBroken;
           enemyAdvantageHits = res.enemyAdvantageHits;
           damageDealt = res.damageDealt;
           damageTaken = res.damageTaken;
           creaturesLost = res.creaturesLost;
 
+          if (res.activeFainted) {
+            const over = promoteReplacementOrGameover(
+              enemies[effectiveTargetIdx]?.speciesId ?? 'passive_counter',
+            );
+            if (over !== null) {
+              return over;
+            }
+          }
           if (res.brokenTargetIndices.length > 0 || res.damagedTargetIndices.length > 0) {
             const cascade = triggerHitAndBreakPassives({
               state: buildPassiveState(),
@@ -1970,6 +2075,8 @@ function resolveSpeedOrderedBattleTurn(
                 }, [])
               : [effectiveTargetIdx];
           const updated = [...enemies];
+          const legacyBroken: number[] = [];
+          const legacyDamaged: number[] = [];
 
           for (const idx of hitIndices) {
             const target = updated[idx];
@@ -2000,6 +2107,7 @@ function resolveSpeedOrderedBattleTurn(
 
             if (dmg.shieldBroken) {
               enemyShieldBroken = true;
+              legacyBroken.push(idx);
               events.push({ type: 'shield_broken', targetUid: target.uid });
             }
 
@@ -2014,6 +2122,9 @@ function resolveSpeedOrderedBattleTurn(
                 (calc.relation === 'advantage' ? 1 : 0) +
                 (dmg.shieldBroken ? 2 : 0);
               updatedEnemy = applyWeaknessToUnit(updatedEnemy, rawWeaknessGain, events);
+              if (dmg.hpDamage > 0) {
+                legacyDamaged.push(idx);
+              }
             }
 
             if (dmg.fainted) {
@@ -2024,6 +2135,25 @@ function resolveSpeedOrderedBattleTurn(
           }
 
           enemies = syncEnemyRows(updated);
+          if (content !== undefined && (legacyBroken.length > 0 || legacyDamaged.length > 0)) {
+            const cascade = triggerHitAndBreakPassives({
+              state: buildPassiveState(),
+              attackerSide: 'player',
+              attackerIndex: activeIndex,
+              brokenTargetIndices: legacyBroken,
+              damagedTargetIndices: legacyDamaged,
+              depth: 1,
+              content,
+            });
+            if (applyPassiveState(cascade)) {
+              const over = promoteReplacementOrGameover(
+                enemies[effectiveTargetIdx]?.speciesId ?? 'passive_counter',
+              );
+              if (over !== null) {
+                return over;
+              }
+            }
+          }
         }
 
         if (!enemies.some((enemy) => enemy.hp > 0)) {
@@ -2159,7 +2289,12 @@ function resolveSpeedOrderedBattleTurn(
       livingPartyCount,
       effectiveCooldowns,
       content,
+      partyMembers,
     );
+    const resolvedEnemyTarget = resolveEnemyPrimaryTargetForSpec(partyMembers, activeMember, spec);
+    const enemyPrimaryTargetIdx =
+      resolvedEnemyTarget.targetIdx >= 0 ? resolvedEnemyTarget.targetIdx : activeIndex;
+    const enemyPrimaryTarget = partyMembers[enemyPrimaryTargetIdx] ?? activeMember;
 
     const enemyIsRealStack = usesRealStackCost(spec.cost);
     const enemyChargeCost =
@@ -2187,9 +2322,12 @@ function resolveSpeedOrderedBattleTurn(
         const rem = Math.max(0, getStatusStacks(spentEnemy, spec.cost.statusId) - spec.cost.amount);
         spentEnemy = setStatusStacks(spentEnemy, spec.cost.statusId, rem);
       } else {
-        const rem = Math.max(0, getStatusStacks(activeMember, spec.cost.statusId) - spec.cost.amount);
+        const rem = Math.max(
+          0,
+          getStatusStacks(enemyPrimaryTarget, spec.cost.statusId) - spec.cost.amount,
+        );
         partyMembers = partyMembers.map((member, idx) =>
-          idx === activeIndex ? setStatusStacks(member, spec.cost.statusId!, rem) : member,
+          idx === enemyPrimaryTargetIdx ? setStatusStacks(member, spec.cost.statusId!, rem) : member,
         );
       }
     }
@@ -2229,11 +2367,76 @@ function resolveSpeedOrderedBattleTurn(
         damageTaken,
         creaturesLost,
         events,
+        ...(content !== undefined
+          ? {
+              onImmediateBreakOrHit: (snap) =>
+                triggerHitAndBreakPassives({
+                  state: {
+                    partyMembers: snap.partyMembers,
+                    activeIndex,
+                    enemies: snap.enemies,
+                    enemyShieldBroken: snap.enemyShieldBroken,
+                    enemyAdvantageHits: snap.enemyAdvantageHits,
+                    damageDealt: snap.damageDealt,
+                    damageTaken: snap.damageTaken,
+                    creaturesLost: snap.creaturesLost,
+                    activeFainted: snap.activeFainted,
+                    events,
+                    onHitTriggeredUids,
+                  },
+                  attackerSide: 'enemy',
+                  attackerIndex: queueActor.slotIndex,
+                  brokenTargetIndices: snap.brokenTargetIndices,
+                  damagedTargetIndices: snap.damagedTargetIndices,
+                  depth: 1,
+                  content,
+                }),
+            }
+          : {}),
       });
       partyMembers = res.partyMembers;
-      enemies = res.enemies.map((unit, idx) =>
-        idx === queueActor.slotIndex ? applyPostCastChargeGain(unit, spec) : unit,
+      enemies = syncEnemyRows(
+        res.enemies.map((unit, idx) =>
+          idx === queueActor.slotIndex ? applyPostCastChargeGain(unit, spec) : unit,
+        ),
       );
+      if (
+        enemyIsRealStack &&
+        stacksConsumedByDetonate(spec) &&
+        spec.cost.statusId !== undefined &&
+        spec.cost.from !== undefined
+      ) {
+        const detonated = countDetonatedStacksForCost(
+          res.consumedByDetonate,
+          spec.cost.from,
+          spec.cost.statusId,
+          enemyPrimaryTargetIdx,
+        );
+        const unpaid = Math.max(0, spec.cost.amount - detonated);
+        if (unpaid > 0) {
+          if (spec.cost.from === 'self') {
+            enemies = enemies.map((unit, idx) =>
+              idx === queueActor.slotIndex
+                ? setStatusStacks(
+                    unit,
+                    spec.cost.statusId!,
+                    Math.max(0, getStatusStacks(unit, spec.cost.statusId!) - unpaid),
+                  )
+                : unit,
+            );
+          } else {
+            partyMembers = partyMembers.map((member, idx) =>
+              idx === enemyPrimaryTargetIdx
+                ? setStatusStacks(
+                    member,
+                    spec.cost.statusId!,
+                    Math.max(0, getStatusStacks(member, spec.cost.statusId!) - unpaid),
+                  )
+                : member,
+            );
+          }
+        }
+      }
       enemyShieldBroken = res.enemyShieldBroken;
       enemyAdvantageHits = res.enemyAdvantageHits;
       damageDealt = res.damageDealt;
@@ -2380,6 +2583,8 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     let activeFainted = false;
+    const legacyEnemyBroken: number[] = [];
+    const legacyEnemyDamaged: number[] = [];
     for (const targetIdx of targetIndices) {
       const targetMember = partyMembers[targetIdx];
       if (targetMember === undefined || targetMember.hp <= 0) {
@@ -2410,11 +2615,16 @@ function resolveSpeedOrderedBattleTurn(
       });
 
       if (dmg.shieldBroken) {
+        legacyEnemyBroken.push(targetIdx);
         events.push({ type: 'shield_broken', targetUid: targetMember.uid });
       }
 
       if (!dmg.fainted && updatedMember.hp > 0 && spec.weaknessStacks > 0) {
         updatedMember = applyWeaknessToUnit(updatedMember, spec.weaknessStacks, events);
+      }
+
+      if (!dmg.fainted && updatedMember.hp > 0 && dmg.hpDamage > 0) {
+        legacyEnemyDamaged.push(targetIdx);
       }
 
       partyMembers = partyMembers.map((member, idx) =>
@@ -2430,47 +2640,29 @@ function resolveSpeedOrderedBattleTurn(
       }
     }
 
-    if (activeFainted) {
-      const nextAliveIndex = partyMembers.findIndex((member) => member.hp > 0);
-      if (nextAliveIndex === -1) {
-        events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
-        return {
-          ...state,
-          tick: nextTick,
-          rngState,
-          phase: 'gameover',
-          floorHostility,
-          party: {
-            ...state.party,
-            members: partyMembers,
-            activeIndex,
-          },
-          codex,
-          battle: null,
-          stats: {
-            ...state.stats,
-            pactsAttempted,
-            pactsSucceeded,
-            newlyPactedSpeciesIds,
-            damageDealt,
-            damageTaken,
-            creaturesLost,
-            deathFloor: state.floor,
-            deathCause: spentEnemy.speciesId,
-          },
-          lastEvents: events,
-        };
-      }
+    if (content !== undefined && (legacyEnemyBroken.length > 0 || legacyEnemyDamaged.length > 0)) {
+      const cascade = triggerHitAndBreakPassives({
+        state: buildPassiveState(),
+        attackerSide: 'enemy',
+        attackerIndex: queueActor.slotIndex,
+        brokenTargetIndices: legacyEnemyBroken,
+        damagedTargetIndices: legacyEnemyDamaged,
+        depth: 1,
+        content,
+      });
+      activeFainted = applyPassiveState(cascade) || activeFainted;
+    }
 
-      const fromIndex = activeIndex;
-      activeIndex = nextAliveIndex;
-      partyMembers = syncPartyRows(partyMembers, activeIndex);
-      events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
+    if (activeFainted) {
+      const over = promoteReplacementOrGameover(spentEnemy.speciesId);
+      if (over !== null) {
+        return over;
+      }
     }
   }
 
-  // End-of-turn deterministic status & passive pipeline (PARITY.md §5.2):
-  // (1) corrode DoT & -1 -> (2) discharge pending_echo -> (3) on_turn_end passive -> (4) decay vulnerable & charge_lock
+  // End-of-turn deterministic status & passive pipeline (PARITY.md §5):
+  // (1) corrode DoT & -1 -> (2) on_turn_end passive -> (3) discharge pending_echo -> (4) decay vulnerable & charge_lock
   if (enemies.some((enemy) => enemy.hp > 0) && partyMembers.some((member) => member.hp > 0)) {
     const endActive = partyMembers[activeIndex];
     if (endActive !== undefined && endActive.hp > 0) {
@@ -2494,44 +2686,10 @@ function resolveSpeedOrderedBattleTurn(
       }
 
       if (!corrodeTick.fainted && enemies.some((enemy) => enemy.hp > 0)) {
-        const echoRes = dischargePendingEcho({
-          sourceSide: 'player',
-          sourceIndex: activeIndex,
-          partyMembers,
-          activeIndex,
-          enemies,
-          enemyShieldBroken,
-          damageDealt,
-          damageTaken,
-          creaturesLost,
-          events,
-        });
-        partyMembers = echoRes.partyMembers;
-        enemies = syncEnemyRows(echoRes.enemies);
-        enemyShieldBroken = echoRes.enemyShieldBroken;
-        damageDealt = echoRes.damageDealt;
-        damageTaken = echoRes.damageTaken;
-        creaturesLost = echoRes.creaturesLost;
-
-        if (echoRes.brokenTargetIndices.length > 0) {
-          const echoBreak = triggerHitAndBreakPassives({
-            state: buildPassiveState(),
-            attackerSide: 'player',
-            attackerIndex: activeIndex,
-            brokenTargetIndices: echoRes.brokenTargetIndices,
-            damagedTargetIndices: [],
-            depth: 1,
-            content,
-          });
-          if (applyPassiveState(echoBreak)) {
-            const over = promoteReplacementOrGameover('passive_counter');
-            if (over !== null) {
-              return over;
-            }
-          }
-        }
-
-        if (enemies.some((enemy) => enemy.hp > 0) && (partyMembers[activeIndex]?.hp ?? 0) > 0) {
+        if (
+          partyMembers[activeIndex]?.uid === endActive.uid &&
+          (partyMembers[activeIndex]?.hp ?? 0) > 0
+        ) {
           const eotPassive = triggerUnitPassives({
             state: buildPassiveState(),
             ownerSide: 'player',
@@ -2548,8 +2706,55 @@ function resolveSpeedOrderedBattleTurn(
           }
         }
 
+        if (
+          enemies.some((enemy) => enemy.hp > 0) &&
+          partyMembers[activeIndex]?.uid === endActive.uid &&
+          (partyMembers[activeIndex]?.hp ?? 0) > 0
+        ) {
+          const echoRes = dischargePendingEcho({
+            sourceSide: 'player',
+            sourceIndex: activeIndex,
+            partyMembers,
+            activeIndex,
+            enemies,
+            enemyShieldBroken,
+            damageDealt,
+            damageTaken,
+            creaturesLost,
+            events,
+          });
+          partyMembers = echoRes.partyMembers;
+          enemies = syncEnemyRows(echoRes.enemies);
+          enemyShieldBroken = echoRes.enemyShieldBroken;
+          damageDealt = echoRes.damageDealt;
+          damageTaken = echoRes.damageTaken;
+          creaturesLost = echoRes.creaturesLost;
+
+          if (echoRes.brokenTargetIndices.length > 0) {
+            const echoBreak = triggerHitAndBreakPassives({
+              state: buildPassiveState(),
+              attackerSide: 'player',
+              attackerIndex: activeIndex,
+              brokenTargetIndices: echoRes.brokenTargetIndices,
+              damagedTargetIndices: [],
+              depth: 1,
+              content,
+            });
+            if (applyPassiveState(echoBreak)) {
+              const over = promoteReplacementOrGameover('passive_counter');
+              if (over !== null) {
+                return over;
+              }
+            }
+          }
+        }
+
         const postEchoActive = partyMembers[activeIndex];
-        if (postEchoActive !== undefined && postEchoActive.hp > 0) {
+        if (
+          postEchoActive !== undefined &&
+          postEchoActive.uid === endActive.uid &&
+          postEchoActive.hp > 0
+        ) {
           partyMembers = partyMembers.map((member, idx) =>
             idx === activeIndex ? decayTransientStatuses(member) : member,
           );
@@ -2579,46 +2784,6 @@ function resolveSpeedOrderedBattleTurn(
           continue;
         }
 
-        const echoRes = dischargePendingEcho({
-          sourceSide: 'enemy',
-          sourceIndex: i,
-          partyMembers,
-          activeIndex,
-          enemies,
-          enemyShieldBroken,
-          damageDealt,
-          damageTaken,
-          creaturesLost,
-          events,
-        });
-        partyMembers = echoRes.partyMembers;
-        enemies = echoRes.enemies;
-        enemyShieldBroken = echoRes.enemyShieldBroken;
-        damageDealt = echoRes.damageDealt;
-        damageTaken = echoRes.damageTaken;
-        creaturesLost = echoRes.creaturesLost;
-
-        let activeFaintedEot = echoRes.activeFainted;
-        if (echoRes.brokenTargetIndices.length > 0) {
-          const echoBreak = triggerHitAndBreakPassives({
-            state: buildPassiveState(),
-            attackerSide: 'enemy',
-            attackerIndex: i,
-            brokenTargetIndices: echoRes.brokenTargetIndices,
-            damagedTargetIndices: [],
-            depth: 1,
-            content,
-          });
-          activeFaintedEot = applyPassiveState(echoBreak) || activeFaintedEot;
-        }
-
-        if (activeFaintedEot) {
-          const over = promoteReplacementOrGameover(endEnemy.speciesId);
-          if (over !== null) {
-            return over;
-          }
-        }
-
         if ((enemies[i]?.hp ?? 0) > 0 && partyMembers.some((member) => member.hp > 0)) {
           const enemyEotPassive = triggerUnitPassives({
             state: buildPassiveState(),
@@ -2636,6 +2801,48 @@ function resolveSpeedOrderedBattleTurn(
           }
         }
 
+        if ((enemies[i]?.hp ?? 0) > 0 && partyMembers.some((member) => member.hp > 0)) {
+          const echoRes = dischargePendingEcho({
+            sourceSide: 'enemy',
+            sourceIndex: i,
+            partyMembers,
+            activeIndex,
+            enemies,
+            enemyShieldBroken,
+            damageDealt,
+            damageTaken,
+            creaturesLost,
+            events,
+          });
+          partyMembers = echoRes.partyMembers;
+          enemies = echoRes.enemies;
+          enemyShieldBroken = echoRes.enemyShieldBroken;
+          damageDealt = echoRes.damageDealt;
+          damageTaken = echoRes.damageTaken;
+          creaturesLost = echoRes.creaturesLost;
+
+          let activeFaintedEot = echoRes.activeFainted;
+          if (echoRes.brokenTargetIndices.length > 0) {
+            const echoBreak = triggerHitAndBreakPassives({
+              state: buildPassiveState(),
+              attackerSide: 'enemy',
+              attackerIndex: i,
+              brokenTargetIndices: echoRes.brokenTargetIndices,
+              damagedTargetIndices: [],
+              depth: 1,
+              content,
+            });
+            activeFaintedEot = applyPassiveState(echoBreak) || activeFaintedEot;
+          }
+
+          if (activeFaintedEot) {
+            const over = promoteReplacementOrGameover(endEnemy.speciesId);
+            if (over !== null) {
+              return over;
+            }
+          }
+        }
+
         const enemyPostEcho = enemies[i];
         if (enemyPostEcho !== undefined && enemyPostEcho.hp > 0) {
           enemies = enemies.map((unit, idx) => (idx === i ? decayTransientStatuses(unit) : unit));
@@ -2643,6 +2850,10 @@ function resolveSpeedOrderedBattleTurn(
       }
       enemies = syncEnemyRows(enemies);
     }
+  }
+
+  if (!partyMembers.some((member) => member.hp > 0)) {
+    return makeGameoverState('party_defeated');
   }
 
   const nextParty: PartyState = {
@@ -2701,6 +2912,7 @@ function resolveSpeedOrderedBattleTurn(
       content,
       nextSkillCooldowns,
       nextLivingPartyCount,
+      partyMembers,
     ),
     enemyEnrageStacks,
     enemyShieldBroken,
@@ -2841,6 +3053,11 @@ export function handleAttemptPact(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
+  const activeActor = state.party.members[state.party.activeIndex];
+  if (activeActor === undefined || activeActor.hp <= 0) {
+    return ignoreAction(state, nextTick, input, 'no_active_creature');
+  }
+
   const battle = state.battle;
   if (battle.pactAttempts >= battle.maxPactAttempts) {
     return ignoreAction(state, nextTick, input, 'pact_attempts_exhausted');
@@ -2914,6 +3131,151 @@ export function handleBattleSwitch(
       tick: nextTick,
       party: switchedParty,
       lastEvents: [{ type: 'active_switched', fromIndex, toIndex }],
+    };
+  }
+
+  const currentActive = state.party.members[state.party.activeIndex];
+  if (currentActive === undefined || currentActive.hp <= 0) {
+    const fromIndex = state.party.activeIndex;
+    const targetMember = state.party.members[toIndex];
+    if (targetMember === undefined || targetMember.hp <= 0) {
+      return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
+    }
+    const events: SimEvent[] = [{ type: 'active_switched', fromIndex, toIndex }];
+    let partyMembers = syncPartyRows(state.party.members, toIndex);
+    let activeIndex = toIndex;
+    let enemies = state.battle.enemies;
+    let enemyShieldBroken = state.battle.enemyShieldBroken;
+    let enemyAdvantageHits = state.battle.enemyAdvantageHits;
+    let damageDealt = state.stats.damageDealt;
+    let damageTaken = state.stats.damageTaken;
+    let creaturesLost = state.stats.creaturesLost;
+
+    if (content !== undefined && enemies.some((e) => e.hp > 0)) {
+      const enterState = triggerUnitPassives({
+        state: {
+          partyMembers,
+          activeIndex,
+          enemies,
+          enemyShieldBroken,
+          enemyAdvantageHits,
+          damageDealt,
+          damageTaken,
+          creaturesLost,
+          activeFainted: false,
+          events,
+          onHitTriggeredUids: new Set<string>(),
+        },
+        ownerSide: 'player',
+        ownerIndex: activeIndex,
+        trigger: 'on_enter',
+        depth: 0,
+        content,
+      });
+      partyMembers = enterState.partyMembers;
+      enemies = syncEnemyRows(enterState.enemies);
+      enemyShieldBroken = enterState.enemyShieldBroken;
+      enemyAdvantageHits = enterState.enemyAdvantageHits;
+      damageDealt = enterState.damageDealt;
+      damageTaken = enterState.damageTaken;
+      creaturesLost = enterState.creaturesLost;
+      if (!partyMembers.some((m) => m.hp > 0)) {
+        events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
+        return {
+          ...state,
+          tick: nextTick,
+          phase: 'gameover',
+          party: { ...state.party, members: partyMembers, activeIndex },
+          battle: null,
+          stats: {
+            ...state.stats,
+            damageDealt,
+            damageTaken,
+            creaturesLost,
+            deathFloor: state.floor,
+            deathCause: 'passive_counter',
+          },
+          lastEvents: events,
+        };
+      }
+      if ((partyMembers[activeIndex]?.hp ?? 0) <= 0) {
+        const nextAlive = partyMembers.findIndex((m) => m.hp > 0);
+        if (nextAlive >= 0) {
+          const prevIdx = activeIndex;
+          activeIndex = nextAlive;
+          partyMembers = syncPartyRows(partyMembers, activeIndex);
+          events.push({ type: 'active_switched', fromIndex: prevIdx, toIndex: activeIndex });
+        }
+      }
+    }
+
+    const nextParty: PartyState = {
+      ...state.party,
+      activeIndex,
+      members: partyMembers,
+    };
+    if (!enemies.some((e) => e.hp > 0)) {
+      const resolvedDungeon = markEncounterResolved(state.dungeon, state.battle.encounterId);
+      const recoveredParty = applyPostBattleRecovery(nextParty, events);
+      events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
+      return {
+        ...state,
+        tick: nextTick,
+        phase: 'explore',
+        dungeon: resolvedDungeon,
+        party: recoveredParty,
+        battle: null,
+        stats: {
+          ...state.stats,
+          battlesWon: state.stats.battlesWon + 1,
+          damageDealt,
+          damageTaken,
+          creaturesLost,
+        },
+        lastEvents: events,
+      };
+    }
+
+    const livingEnemies = enemies.filter((e) => e.hp > 0);
+    const primaryEnemy = livingEnemies[0] ?? null;
+    const livingPartyCount = partyMembers.filter((m) => m.hp > 0).length;
+    return {
+      ...state,
+      tick: nextTick,
+      party: nextParty,
+      battle: {
+        ...state.battle,
+        enemies,
+        enemyIntents: buildEnemyIntents(
+          enemies,
+          partyMembers[activeIndex],
+          state.battle.turn,
+          content,
+          state.battle.skillCooldowns,
+          livingPartyCount,
+          partyMembers,
+        ),
+        enemyShieldBroken,
+        enemyAdvantageHits,
+        pactTargetUid: primaryEnemy?.uid ?? null,
+        pactFactors: computePactFactors(
+          primaryEnemy,
+          nextParty,
+          state.floorHostility,
+          state.battle.isBoss,
+          enemyShieldBroken,
+          livingEnemies.length,
+          content,
+          enemyAdvantageHits,
+        ),
+      },
+      stats: {
+        ...state.stats,
+        damageDealt,
+        damageTaken,
+        creaturesLost,
+      },
+      lastEvents: events,
     };
   }
 

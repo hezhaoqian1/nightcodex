@@ -25,6 +25,22 @@ import {
 } from './statuses';
 import { FRONT_ROW_DAMAGE_BP, rowDamageWeightBp } from './wuxing';
 
+export interface ImmediateCascadeSnapshot {
+  readonly partyMembers: readonly CreatureInstance[];
+  readonly enemies: readonly CreatureInstance[];
+  readonly enemyShieldBroken: boolean;
+  readonly enemyAdvantageHits: number;
+  readonly damageDealt: number;
+  readonly damageTaken: number;
+  readonly creaturesLost: number;
+  readonly activeFainted: boolean;
+}
+
+export interface ImmediateCascadeInput extends ImmediateCascadeSnapshot {
+  readonly brokenTargetIndices: readonly number[];
+  readonly damagedTargetIndices: readonly number[];
+}
+
 export interface StructuredSkillParams {
   readonly casterSide: 'player' | 'enemy';
   readonly casterIndex: number;
@@ -44,6 +60,14 @@ export interface StructuredSkillParams {
   readonly damageTaken: number;
   readonly creaturesLost: number;
   readonly events: SimEvent[];
+  readonly onImmediateBreakOrHit?: (input: ImmediateCascadeInput) => ImmediateCascadeSnapshot;
+}
+
+export interface DetonateConsumption {
+  readonly from: 'self' | 'target';
+  readonly targetIndex?: number;
+  readonly statusId: string;
+  readonly consumed: number;
 }
 
 export interface StructuredSkillResult {
@@ -57,6 +81,7 @@ export interface StructuredSkillResult {
   readonly activeFainted: boolean;
   readonly brokenTargetIndices: readonly number[];
   readonly damagedTargetIndices: readonly number[];
+  readonly consumedByDetonate: readonly DetonateConsumption[];
 }
 
 export interface EchoDischargeParams {
@@ -221,6 +246,7 @@ function resolveRowWeightBp(
   skillTarget: SkillTarget,
   rowTarget: 'front' | 'back' | undefined,
   enemies: readonly CreatureInstance[],
+  hasLivingFrontOverride?: boolean,
 ): number {
   if (defenderRow === 'front') {
     return FRONT_ROW_DAMAGE_BP;
@@ -229,7 +255,10 @@ function resolveRowWeightBp(
     return FRONT_ROW_DAMAGE_BP;
   }
   if (defenderSide === 'enemy') {
-    const hasLivingFront = enemies.some((e) => e.hp > 0 && e.row === 'front');
+    const hasLivingFront =
+      hasLivingFrontOverride !== undefined
+        ? hasLivingFrontOverride
+        : enemies.some((e) => e.hp > 0 && e.row === 'front');
     if (!hasLivingFront) {
       return FRONT_ROW_DAMAGE_BP;
     }
@@ -255,6 +284,7 @@ export function executeStructuredSkillEffects(
   let activeFainted = false;
   const brokenTargetIndices: number[] = [];
   const damagedTargetIndices: number[] = [];
+  const consumedByDetonate: DetonateConsumption[] = [];
   const events = params.events;
 
   const getCaster = (): CreatureInstance | undefined => allies[params.casterIndex];
@@ -262,10 +292,45 @@ export function executeStructuredSkillEffects(
     allies[params.casterIndex] = next;
   };
 
+  const applyImmediateCascade = (
+    immediateBroken: readonly number[],
+    immediateDamaged: readonly number[],
+  ): void => {
+    if (
+      params.onImmediateBreakOrHit === undefined ||
+      (immediateBroken.length === 0 && immediateDamaged.length === 0)
+    ) {
+      return;
+    }
+    const next = params.onImmediateBreakOrHit({
+      partyMembers: params.casterSide === 'player' ? [...allies] : [...opponents],
+      enemies: params.casterSide === 'player' ? [...opponents] : [...allies],
+      enemyShieldBroken,
+      enemyAdvantageHits,
+      damageDealt,
+      damageTaken,
+      creaturesLost,
+      activeFainted,
+      brokenTargetIndices: immediateBroken,
+      damagedTargetIndices: immediateDamaged,
+    });
+    const nextAllies = params.casterSide === 'player' ? next.partyMembers : next.enemies;
+    const nextOpponents = params.casterSide === 'player' ? next.enemies : next.partyMembers;
+    allies.splice(0, allies.length, ...nextAllies);
+    opponents.splice(0, opponents.length, ...nextOpponents);
+    enemyShieldBroken = next.enemyShieldBroken;
+    enemyAdvantageHits = next.enemyAdvantageHits;
+    damageDealt = next.damageDealt;
+    damageTaken = next.damageTaken;
+    creaturesLost = next.creaturesLost;
+    activeFainted = activeFainted || next.activeFainted;
+  };
+
   const applyHitToOpponent = (
     oppIdx: number,
     basePower: number,
     pierceShield: boolean,
+    hasLivingFrontOverride?: boolean,
   ): number => {
     const caster = getCaster();
     const target = opponents[oppIdx];
@@ -280,6 +345,7 @@ export function executeStructuredSkillEffects(
       params.skillTarget,
       params.rowTarget,
       currentEnemies,
+      hasLivingFrontOverride,
     );
     const calc = computeIntegerSkillDamage({
       attackerAtk: caster.atk,
@@ -325,7 +391,9 @@ export function executeStructuredSkillEffects(
       if (defenderSide === 'enemy') {
         enemyShieldBroken = true;
       }
-      brokenTargetIndices.push(oppIdx);
+      if (params.onImmediateBreakOrHit === undefined) {
+        brokenTargetIndices.push(oppIdx);
+      }
       events.push({ type: 'shield_broken', targetUid: target.uid });
     }
 
@@ -340,7 +408,8 @@ export function executeStructuredSkillEffects(
       }
     }
 
-    if (dmg.hpDamage > 0 && updatedTarget.hp > 0) {
+    const survivedWithHpDamage = dmg.hpDamage > 0 && updatedTarget.hp > 0;
+    if (survivedWithHpDamage && params.onImmediateBreakOrHit === undefined) {
       damagedTargetIndices.push(oppIdx);
     }
 
@@ -355,6 +424,14 @@ export function executeStructuredSkillEffects(
     }
 
     opponents[oppIdx] = updatedTarget;
+
+    if (params.onImmediateBreakOrHit !== undefined && (dmg.shieldBroken || survivedWithHpDamage)) {
+      applyImmediateCascade(
+        dmg.shieldBroken ? [oppIdx] : [],
+        survivedWithHpDamage ? [oppIdx] : [],
+      );
+    }
+
     return calc.totalDamage;
   };
 
@@ -375,15 +452,36 @@ export function executeStructuredSkillEffects(
         });
         const targetDivisor = Math.max(1, livingTargetIndices.length);
         const echoRatioBp = eff.echoRatioBp !== undefined ? clampInt(eff.echoRatioBp, 0, 100000) : 0;
+        // Snapshot front-row presence once for the entire AoE wave so enemy array order
+        // ([Front, Back] vs [Back, Front]) cannot change simultaneous back-row mitigation.
+        const waveHasLivingFrontEnemy =
+          params.casterSide === 'player'
+            ? opponents.some((e) => e.hp > 0 && e.row === 'front')
+            : undefined;
 
         for (const oppIdx of livingTargetIndices) {
+          const outerCaster = getCaster();
+          if (outerCaster === undefined || outerCaster.hp <= 0) {
+            break;
+          }
           let totalDealt = 0;
           for (let h = 0; h < hits; h += 1) {
+            const innerCaster = getCaster();
             const currentOpp = opponents[oppIdx];
-            if (currentOpp === undefined || currentOpp.hp <= 0) {
+            if (
+              innerCaster === undefined ||
+              innerCaster.hp <= 0 ||
+              currentOpp === undefined ||
+              currentOpp.hp <= 0
+            ) {
               break;
             }
-            totalDealt += applyHitToOpponent(oppIdx, basePower, pierceShield);
+            totalDealt += applyHitToOpponent(
+              oppIdx,
+              basePower,
+              pierceShield,
+              waveHasLivingFrontEnemy,
+            );
           }
           if (echoRatioBp > 0 && totalDealt > 0) {
             const casterNow = getCaster();
@@ -500,6 +598,11 @@ export function executeStructuredSkillEffects(
           }
           const remaining = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
           updateCaster(setStatusStacks(caster, eff.statusId, remaining));
+          consumedByDetonate.push({
+            from: 'self',
+            statusId: eff.statusId,
+            consumed: stacks - remaining,
+          });
           const totalPower = clampInt(stacks * powerPerStack, 1, MAX_SAFE_EFFECT_VALUE);
           if (bonus === 'shield') {
             const casterNow = getCaster();
@@ -509,12 +612,16 @@ export function executeStructuredSkillEffects(
             }
           } else {
             for (const oppIdx of params.targetIndices) {
+              const detCaster = getCaster();
+              if (detCaster === undefined || detCaster.hp <= 0) {
+                break;
+              }
               const opp = opponents[oppIdx];
               if (opp === undefined || opp.hp <= 0) {
                 continue;
               }
-              applyHitToOpponent(oppIdx, totalPower, false);
-              if (bonus === 'weakness') {
+              const dealt = applyHitToOpponent(oppIdx, totalPower, false);
+              if (dealt > 0 && bonus === 'weakness') {
                 const oppAfter = opponents[oppIdx];
                 if (oppAfter !== undefined && oppAfter.hp > 0) {
                   opponents[oppIdx] = applyStatusWithEvent(
@@ -531,6 +638,10 @@ export function executeStructuredSkillEffects(
         }
 
         for (const oppIdx of params.targetIndices) {
+          const detCaster = getCaster();
+          if (detCaster === undefined || detCaster.hp <= 0) {
+            break;
+          }
           const opp = opponents[oppIdx];
           if (opp === undefined || opp.hp <= 0) {
             continue;
@@ -541,6 +652,12 @@ export function executeStructuredSkillEffects(
           }
           const remaining = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
           opponents[oppIdx] = setStatusStacks(opp, eff.statusId, remaining);
+          consumedByDetonate.push({
+            from: 'target',
+            targetIndex: oppIdx,
+            statusId: eff.statusId,
+            consumed: stacks - remaining,
+          });
           const totalPower = clampInt(stacks * powerPerStack, 1, MAX_SAFE_EFFECT_VALUE);
           if (bonus === 'shield') {
             const casterNow = getCaster();
@@ -549,8 +666,8 @@ export function executeStructuredSkillEffects(
               updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
           } else {
-            applyHitToOpponent(oppIdx, totalPower, false);
-            if (bonus === 'weakness') {
+            const dealt = applyHitToOpponent(oppIdx, totalPower, false);
+            if (dealt > 0 && bonus === 'weakness') {
               const oppAfter = opponents[oppIdx];
               if (oppAfter !== undefined && oppAfter.hp > 0) {
                 opponents[oppIdx] = applyStatusWithEvent(
@@ -595,20 +712,28 @@ export function executeStructuredSkillEffects(
         const defenderSide: 'player' | 'enemy' =
           params.casterSide === 'player' ? 'enemy' : 'player';
         for (const oppIdx of params.targetIndices) {
+          const stripCaster = getCaster();
+          if (stripCaster === undefined || stripCaster.hp <= 0) {
+            break;
+          }
           const opp = opponents[oppIdx];
           if (opp === undefined || opp.hp <= 0 || opp.shield <= 0) {
             continue;
           }
           const stripAmt =
-            eff.power !== undefined ? scaleSupportAmount(caster, eff.power) : opp.shield;
+            eff.power !== undefined ? scaleSupportAmount(stripCaster, eff.power) : opp.shield;
           const nextShield = Math.max(0, opp.shield - stripAmt);
           opponents[oppIdx] = { ...opp, shield: nextShield };
           if (nextShield === 0) {
             if (defenderSide === 'enemy') {
               enemyShieldBroken = true;
             }
-            brokenTargetIndices.push(oppIdx);
             events.push({ type: 'shield_broken', targetUid: opp.uid });
+            if (params.onImmediateBreakOrHit !== undefined) {
+              applyImmediateCascade([oppIdx], []);
+            } else {
+              brokenTargetIndices.push(oppIdx);
+            }
           }
         }
         break;
@@ -654,7 +779,32 @@ export function executeStructuredSkillEffects(
     activeFainted,
     brokenTargetIndices,
     damagedTargetIndices,
+    consumedByDetonate,
   };
+}
+
+/**
+ * Counts how many stacks of `statusId` were consumed by `detonate_status` for the given holder,
+ * so stack-cost reconciliation can deduct any unpaid remainder (e.g., `consumeAll: false` with cost > 1,
+ * or a `detonate_status` skipped because the target fainted to an earlier effect).
+ */
+export function countDetonatedStacksForCost(
+  consumedByDetonate: readonly DetonateConsumption[],
+  from: 'self' | 'target',
+  statusId: string,
+  targetIndex?: number,
+): number {
+  let total = 0;
+  for (const entry of consumedByDetonate) {
+    if (entry.from !== from || entry.statusId !== statusId) {
+      continue;
+    }
+    if (from === 'target' && targetIndex !== undefined && entry.targetIndex !== targetIndex) {
+      continue;
+    }
+    total += entry.consumed;
+  }
+  return total;
 }
 
 /**

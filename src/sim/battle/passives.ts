@@ -6,6 +6,7 @@ import type {
   SkillDef,
 } from '../types';
 import {
+  countDetonatedStacksForCost,
   executeStructuredSkillEffects,
   resolveRowTargetIndices,
 } from './effects';
@@ -84,13 +85,16 @@ function isPassiveAffordable(
     const hpCost = computePassiveHpCost(owner, cost);
     return hpCost === 0 || owner.hp > hpCost;
   }
-  if (cost.type === 'stacks' && cost.statusId !== undefined && cost.from !== undefined) {
-    const holder = cost.from === 'self' ? owner : primaryOpponent;
-    return (
-      holder !== undefined &&
-      holder.hp > 0 &&
-      getStatusStacks(holder, cost.statusId) >= clampNonNegInt(cost.amount, 99)
-    );
+  if (cost.type === 'stacks') {
+    if (cost.statusId !== undefined && cost.from !== undefined) {
+      const holder = cost.from === 'self' ? owner : primaryOpponent;
+      return (
+        holder !== undefined &&
+        holder.hp > 0 &&
+        getStatusStacks(holder, cost.statusId) >= clampNonNegInt(cost.amount, 99)
+      );
+    }
+    return owner.charge >= clampNonNegInt(cost.amount, 100);
   }
   return true;
 }
@@ -132,10 +136,16 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
   if (initialOwner === undefined || initialOwner.hp <= 0 || initialOwner.skillIds.length === 0) {
     return cur;
   }
+  if (params.trigger === 'on_hit' && cur.onHitTriggeredUids.has(initialOwner.uid)) {
+    return cur;
+  }
 
   for (const skillId of initialOwner.skillIds) {
     const owner = getOwner();
     if (owner === undefined || owner.hp <= 0) {
+      break;
+    }
+    if (!cur.partyMembers.some((m) => m.hp > 0) || !cur.enemies.some((e) => e.hp > 0)) {
       break;
     }
     const skillDef = params.content.skills.find((sk) => sk.id === skillId);
@@ -168,12 +178,19 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       continue;
     }
 
+    if (params.trigger === 'on_hit') {
+      cur.onHitTriggeredUids.add(owner.uid);
+    }
+
     // Pay passive cost if any (usually 'none')
     let nextPartyMembers = cur.partyMembers;
     let nextEnemies = cur.enemies;
     let updatedOwner = owner;
     const cost = skillDef.cost;
-    if (cost.type === 'charge') {
+    const isRealStackCost =
+      cost.type === 'stacks' && cost.statusId !== undefined && cost.from !== undefined;
+    const deferToDetonate = isRealStackCost && passiveStacksConsumedByDetonate(skillDef);
+    if (cost.type === 'charge' || (cost.type === 'stacks' && !isRealStackCost)) {
       const amt = clampNonNegInt(cost.amount, 100);
       updatedOwner = { ...updatedOwner, charge: Math.max(0, updatedOwner.charge - amt) };
     } else if (cost.type === 'hp_pct') {
@@ -181,12 +198,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       if (hpCost > 0) {
         updatedOwner = { ...updatedOwner, hp: Math.max(1, updatedOwner.hp - hpCost) };
       }
-    } else if (
-      cost.type === 'stacks' &&
-      cost.statusId !== undefined &&
-      cost.from !== undefined &&
-      !passiveStacksConsumedByDetonate(skillDef)
-    ) {
+    } else if (isRealStackCost && !deferToDetonate && cost.statusId !== undefined) {
       const amt = clampNonNegInt(cost.amount, 99);
       if (cost.from === 'self') {
         const rem = Math.max(0, getStatusStacks(updatedOwner, cost.statusId) - amt);
@@ -236,11 +248,75 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       damageTaken: cur.damageTaken,
       creaturesLost: cur.creaturesLost,
       events: cur.events,
+      onImmediateBreakOrHit: (snap) =>
+        triggerHitAndBreakPassives({
+          state: {
+            partyMembers: snap.partyMembers,
+            activeIndex: cur.activeIndex,
+            enemies: snap.enemies,
+            enemyShieldBroken: snap.enemyShieldBroken,
+            enemyAdvantageHits: snap.enemyAdvantageHits,
+            damageDealt: snap.damageDealt,
+            damageTaken: snap.damageTaken,
+            creaturesLost: snap.creaturesLost,
+            activeFainted: snap.activeFainted,
+            events: cur.events,
+            onHitTriggeredUids: cur.onHitTriggeredUids,
+          },
+          attackerSide: params.ownerSide,
+          attackerIndex: params.ownerIndex,
+          brokenTargetIndices: snap.brokenTargetIndices,
+          damagedTargetIndices: snap.damagedTargetIndices,
+          depth: params.depth + 1,
+          content: params.content,
+        }),
     });
 
     // Apply optional explicit passive chargeGain respecting charge_lock
     let postParty = res.partyMembers;
     let postEnemies = res.enemies;
+    if (deferToDetonate && cost.statusId !== undefined && cost.from !== undefined) {
+      const requiredStacks = clampNonNegInt(cost.amount, 99);
+      const detonated = countDetonatedStacksForCost(
+        res.consumedByDetonate,
+        cost.from,
+        cost.statusId,
+        targetIndices[0],
+      );
+      const unpaid = Math.max(0, requiredStacks - detonated);
+      if (unpaid > 0) {
+        if (cost.from === 'self') {
+          if (params.ownerSide === 'player') {
+            postParty = postParty.map((m, idx) =>
+              idx === params.ownerIndex
+                ? setStatusStacks(m, cost.statusId!, Math.max(0, getStatusStacks(m, cost.statusId!) - unpaid))
+                : m,
+            );
+          } else {
+            postEnemies = postEnemies.map((e, idx) =>
+              idx === params.ownerIndex
+                ? setStatusStacks(e, cost.statusId!, Math.max(0, getStatusStacks(e, cost.statusId!) - unpaid))
+                : e,
+            );
+          }
+        } else if (targetIndices[0] !== undefined) {
+          const tIdx = targetIndices[0];
+          if (params.ownerSide === 'player') {
+            postEnemies = postEnemies.map((e, idx) =>
+              idx === tIdx
+                ? setStatusStacks(e, cost.statusId!, Math.max(0, getStatusStacks(e, cost.statusId!) - unpaid))
+                : e,
+            );
+          } else {
+            postParty = postParty.map((m, idx) =>
+              idx === tIdx
+                ? setStatusStacks(m, cost.statusId!, Math.max(0, getStatusStacks(m, cost.statusId!) - unpaid))
+                : m,
+            );
+          }
+        }
+      }
+    }
     const explicitChargeGain = clampNonNegInt(skillDef.chargeGain, 10);
     if (explicitChargeGain > 0) {
       if (params.ownerSide === 'player') {
@@ -315,6 +391,9 @@ export function triggerHitAndBreakPassives(
     params.attackerSide === 'player' ? 'enemy' : 'player';
 
   for (const brokenIdx of params.brokenTargetIndices) {
+    if (!cur.partyMembers.some((m) => m.hp > 0) || !cur.enemies.some((e) => e.hp > 0)) {
+      break;
+    }
     cur = triggerUnitPassives({
       state: cur,
       ownerSide: params.attackerSide,
@@ -327,6 +406,9 @@ export function triggerHitAndBreakPassives(
   }
 
   for (const damagedIdx of params.damagedTargetIndices) {
+    if (!cur.partyMembers.some((m) => m.hp > 0) || !cur.enemies.some((e) => e.hp > 0)) {
+      break;
+    }
     const defender =
       defenderSide === 'player' ? cur.partyMembers[damagedIdx] : cur.enemies[damagedIdx];
     if (
@@ -336,7 +418,6 @@ export function triggerHitAndBreakPassives(
     ) {
       continue;
     }
-    cur.onHitTriggeredUids.add(defender.uid);
     cur = triggerUnitPassives({
       state: cur,
       ownerSide: defenderSide,

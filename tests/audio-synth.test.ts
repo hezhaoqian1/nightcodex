@@ -2285,4 +2285,41 @@ describe('6. Clean disposal and lifecycle teardown', () => {
 
     externalAudio.dispose();
   });
+
+  it('prevents voice pileup/audio blast when AudioContext remains suspended/interrupted and caps active polyphony', () => {
+    // 1. Suspended pending-resume context must NOT schedule queued voices on frozen currentTime
+    const pendingCtx = new MockAudioContext({
+      initialState: 'suspended',
+      initialTimeSec: 1.0,
+      resumeBehavior: 'pending',
+    });
+    const pendingAudio = new NightcodexAudio({
+      createContext: () => pendingCtx.asAudioContext(),
+    });
+    expect(pendingAudio.unlock()).toBe(true);
+    const nodesBefore = pendingCtx.allNodes.length;
+    for (let i = 0; i < 15; i += 1) {
+      expect(pendingAudio.playCue('heal')).toBe(false);
+    }
+    expect(pendingCtx.allNodes.length).toBe(nodesBefore);
+    pendingCtx.state = 'interrupted';
+    expect(pendingAudio.playCue('hit-heavy')).toBe(false);
+    expect(pendingCtx.allNodes.length).toBe(nodesBefore);
+    pendingAudio.dispose();
+
+    // 2. Active voice polyphony cap (24) evicts oldest voices cleanly without unbounded leaks
+    const busyCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const busyAudio = new NightcodexAudio({
+      createContext: () => busyCtx.asAudioContext(),
+    });
+    expect(busyAudio.unlock()).toBe(true);
+    for (let i = 0; i < 40; i += 1) {
+      busyCtx.currentTime += 0.1;
+      expect(busyAudio.playCue('heal')).toBe(true);
+    }
+    // Oldest voices beyond cap (40 - 24 = 16) must have been evicted (stop() called a second time during disposeVoice)
+    const evictedOscCount = busyCtx.oscillators.filter((o) => o.stopCallCount >= 2).length;
+    expect(evictedOscCount).toBeGreaterThanOrEqual(16);
+    busyAudio.dispose();
+  });
 });

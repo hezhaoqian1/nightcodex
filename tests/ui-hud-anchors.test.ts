@@ -559,6 +559,69 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
     expect(callbacks.onOpenCodex).toHaveBeenCalledTimes(1);
   });
 
+  it('memoizes relic DOM nodes across unchanged updates, disables fainted party slots, hides buttons on empty activeSkills, and cleans up party slot listeners', () => {
+    activeDom = installFakeDom();
+    const callbacks = {
+      onSelectPartySlot: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onToggleMute: vi.fn(),
+      onUseSkill: vi.fn(),
+    };
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, callbacks);
+    const baseBattleVm = createPreviewViewModelSource('battle').getSnapshot();
+    expect(baseBattleVm.battle).not.toBeNull();
+    if (!baseBattleVm.battle) {
+      throw new Error('Expected battle snapshot');
+    }
+
+    const withRelics: UiViewModel = {
+      ...baseBattleVm,
+      relics: [
+        {
+          id: 'relic_test_bell',
+          name: '测试玉磬',
+          category: 'combat',
+          upside: '伤害 +10%',
+          downside: '敌意 +5',
+          charges: 2,
+          active: true,
+        },
+      ],
+      party: baseBattleVm.party.map((u, idx) => (idx === 1 ? { ...u, hp: 0 } : u)),
+      battle: {
+        ...baseBattleVm.battle,
+        activeSkills: [],
+      },
+    };
+
+    hud.update(withRelics, { isPreview: false });
+    const relicBtnBefore = activeDom.host.findByClass('nc-relic-slot');
+    expect(relicBtnBefore).not.toBeNull();
+
+    // Second update with identical relics must reuse the exact same relic button node (no DOM teardown / focus drop)
+    hud.update(withRelics, { isPreview: false });
+    const relicBtnAfter = activeDom.host.findByClass('nc-relic-slot');
+    expect(relicBtnAfter).toBe(relicBtnBefore);
+
+    // Fainted party slot (#2, idx 1) must be disabled
+    const partyBtns = activeDom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-party-slot'),
+    );
+    expect(partyBtns[1]?.disabled).toBe(true);
+
+    // Explicit empty activeSkills: [] must hide all 3 skill buttons instead of showing enabled fallback buttons
+    const visibleSkillBtns = activeDom.host
+      .findAll((el) => el.className.split(/\s+/).includes('nc-battle-action-btn'))
+      .filter((el) => !el.hidden && (el.textContent.includes('[J]') || el.textContent.includes('[K]') || el.textContent.includes('[L]')));
+    expect(visibleSkillBtns).toHaveLength(0);
+
+    // destroy() removes click listeners from all 3 party slot buttons as well
+    hud.destroy();
+    for (const btn of partyBtns) {
+      expect(btn.listeners.length).toBe(0);
+    }
+  });
+
   it('renders first-minute onboarding coach strip with action button pulse and dismiss callback', () => {
     activeDom = installFakeDom();
     const onDismissOnboarding = vi.fn();

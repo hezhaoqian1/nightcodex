@@ -103,8 +103,14 @@ function prepareCanvas(
   if (canvas.height !== targetH) {
     canvas.height = targetH;
   }
-  canvas.style.width = `${cssWidth}px`;
-  canvas.style.height = `${cssHeight}px`;
+  const cssWStr = `${cssWidth}px`;
+  const cssHStr = `${cssHeight}px`;
+  if (canvas.style.width !== cssWStr) {
+    canvas.style.width = cssWStr;
+  }
+  if (canvas.style.height !== cssHStr) {
+    canvas.style.height = cssHStr;
+  }
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
@@ -363,6 +369,14 @@ interface PartySlotRefs {
   readonly chargeCanvas: HTMLCanvasElement;
   readonly chargeText: HTMLSpanElement;
   readonly statusPillsWrap: HTMLSpanElement;
+  readonly onClick: () => void;
+  portraitKey: string;
+  elementKey: string;
+  clanKey: string;
+  shieldDrawn: boolean;
+  weakDrawn: boolean;
+  chargeKey: string;
+  statusKey: string;
 }
 
 function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySlotRefs {
@@ -468,11 +482,12 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
 
   button.appendChild(contentWrap);
 
-  button.addEventListener('click', () => {
+  const onClick = (): void => {
     if (!button.disabled) {
       onSelect(index);
     }
-  });
+  };
+  button.addEventListener('click', onClick);
 
   return {
     button,
@@ -499,6 +514,14 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     chargeCanvas,
     chargeText,
     statusPillsWrap,
+    onClick,
+    portraitKey: '',
+    elementKey: '',
+    clanKey: '',
+    shieldDrawn: false,
+    weakDrawn: false,
+    chargeKey: '',
+    statusKey: '',
   };
 }
 
@@ -511,8 +534,15 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.activeSeal.hidden = true;
     slot.emptyLabel.hidden = false;
     slot.contentWrap.style.display = 'none';
-    slot.statusPillsWrap.replaceChildren();
+    if (slot.statusKey !== '') {
+      slot.statusPillsWrap.replaceChildren();
+      slot.statusKey = '';
+    }
     slot.statusPillsWrap.hidden = true;
+    slot.portraitKey = '';
+    slot.elementKey = '';
+    slot.clanKey = '';
+    slot.chargeKey = '';
     return;
   }
 
@@ -520,7 +550,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   const safeMaxHp = safeInt(unit.maxHp, 1);
   const safeShield = safeInt(unit.shield, 0);
 
-  slot.button.disabled = false;
+  slot.button.disabled = safeHp <= 0;
   slot.button.className = unit.isActive
     ? 'nc-party-slot nc-party-slot--active'
     : 'nc-party-slot';
@@ -533,25 +563,30 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   slot.emptyLabel.hidden = true;
   slot.contentWrap.style.display = 'flex';
 
-  // 32x32 live procedural creature portrait
-  const iconSize = SPRITE_SIZES.icon;
-  const pCtx = prepareCanvas(slot.portraitCanvas, iconSize, iconSize);
-  if (pCtx) {
-    drawCreature(
-      pCtx,
-      {
-        speciesId: unit.speciesId,
-        clan: unit.clan,
-        element: unit.element,
-        affixes: unit.affixes.map((a) => a.id),
-        isBoss: unit.isBoss,
-        facing: 'right',
-      },
-      iconSize / 2,
-      iconSize / 2,
-      iconSize,
-      0,
-    );
+  // 32x32 live procedural creature portrait (memoized to avoid redundant per-step canvas redraws)
+  const affixKey = unit.affixes.map((a) => a.id).join(',');
+  const nextPortraitKey = `${unit.speciesId}|${unit.clan}|${unit.element}|${affixKey}|${unit.isBoss ? 1 : 0}`;
+  if (slot.portraitKey !== nextPortraitKey) {
+    slot.portraitKey = nextPortraitKey;
+    const iconSize = SPRITE_SIZES.icon;
+    const pCtx = prepareCanvas(slot.portraitCanvas, iconSize, iconSize);
+    if (pCtx) {
+      drawCreature(
+        pCtx,
+        {
+          speciesId: unit.speciesId,
+          clan: unit.clan,
+          element: unit.element,
+          affixes: unit.affixes.map((a) => a.id),
+          isBoss: unit.isBoss,
+          facing: 'right',
+        },
+        iconSize / 2,
+        iconSize / 2,
+        iconSize,
+        0,
+      );
+    }
   }
 
   slot.nameEl.textContent = unit.name;
@@ -559,17 +594,23 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   slot.rowChip.className =
     unit.row === 'front' ? 'nc-row-chip nc-row-chip--front' : 'nc-row-chip';
 
-  // 16px WuXing & Clan emblems
+  // 16px WuXing & Clan emblems (memoized)
   const embSize = SPRITE_SIZES.emblemSmall;
-  const elCtx = prepareCanvas(slot.elementCanvas, embSize, embSize);
-  if (elCtx) {
-    drawElementEmblem(elCtx, unit.element, embSize / 2, embSize / 2, embSize);
+  if (slot.elementKey !== unit.element) {
+    slot.elementKey = unit.element;
+    const elCtx = prepareCanvas(slot.elementCanvas, embSize, embSize);
+    if (elCtx) {
+      drawElementEmblem(elCtx, unit.element, embSize / 2, embSize / 2, embSize);
+    }
   }
   slot.elementLabel.textContent = ELEMENT_LABELS[unit.element];
 
-  const clanCtx = prepareCanvas(slot.clanCanvas, embSize, embSize);
-  if (clanCtx) {
-    drawClanEmblem(clanCtx, unit.clan, embSize / 2, embSize / 2, embSize);
+  if (slot.clanKey !== unit.clan) {
+    slot.clanKey = unit.clan;
+    const clanCtx = prepareCanvas(slot.clanCanvas, embSize, embSize);
+    if (clanCtx) {
+      drawClanEmblem(clanCtx, unit.clan, embSize / 2, embSize / 2, embSize);
+    }
   }
   slot.clanLabel.textContent = CLAN_LABELS[unit.clan].short;
 
@@ -580,9 +621,12 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   if (safeShield > 0) {
     slot.shieldWrap.hidden = false;
     slot.shieldText.textContent = `+${safeShield}`;
-    const shCtx = prepareCanvas(slot.shieldCanvas, 12, 12);
-    if (shCtx) {
-      drawStatusGlyph(shCtx, 'shield', 6, 6, 12, { color: PALETTE.jadeBright });
+    if (!slot.shieldDrawn) {
+      slot.shieldDrawn = true;
+      const shCtx = prepareCanvas(slot.shieldCanvas, 12, 12);
+      if (shCtx) {
+        drawStatusGlyph(shCtx, 'shield', 6, 6, 12, { color: PALETTE.jadeBright });
+      }
     }
   } else {
     slot.shieldWrap.hidden = true;
@@ -603,11 +647,14 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   if (safeWeak > 0) {
     slot.weaknessText.textContent = `虚弱 ${safeWeak}`;
     slot.weaknessBadge.className = 'nc-status-badge nc-status-badge--weakness nc-num';
-    const weakCtx = prepareCanvas(slot.weaknessCanvas, 13, 13);
-    if (weakCtx) {
-      drawStatusGlyph(weakCtx, 'weakness', 6.5, 6.5, 13, {
-        color: PALETTE.weaknessViolet,
-      });
+    if (!slot.weakDrawn) {
+      slot.weakDrawn = true;
+      const weakCtx = prepareCanvas(slot.weaknessCanvas, 13, 13);
+      if (weakCtx) {
+        drawStatusGlyph(weakCtx, 'weakness', 6.5, 6.5, 13, {
+          color: PALETTE.weaknessViolet,
+        });
+      }
     }
   }
 
@@ -620,73 +667,118 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   slot.chargeBadge.className = isChargeFull
     ? 'nc-status-badge nc-status-badge--charge-full nc-num'
     : 'nc-status-badge nc-num';
-  const chCtx = prepareCanvas(slot.chargeCanvas, 13, 13);
-  if (chCtx) {
-    drawStatusGlyph(chCtx, 'charge', 6.5, 6.5, 13, {
-      color: isChargeFull ? PALETTE.amberBright : PALETTE.textSecondary,
-    });
+  const nextChargeKey = isChargeFull ? 'full' : 'normal';
+  if (slot.chargeKey !== nextChargeKey) {
+    slot.chargeKey = nextChargeKey;
+    const chCtx = prepareCanvas(slot.chargeCanvas, 13, 13);
+    if (chCtx) {
+      drawStatusGlyph(chCtx, 'charge', 6.5, 6.5, 13, {
+        color: isChargeFull ? PALETTE.amberBright : PALETTE.textSecondary,
+      });
+    }
   }
 
-  // Compact clan/combat status pills with explanatory tooltips and +N overflow (zero silent drops)
+  // Compact clan/combat status pills (memoized, with explanatory tooltips and +N overflow)
   const validStatuses = (unit.statuses ?? []).filter(
     (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
   );
-  const describeStatus = (st: (typeof validStatuses)[number]): string => {
-    const label = st.shortLabel.trim();
-    const stacks = Math.floor(st.stacks);
-    const durSuffix =
-      Number.isFinite(st.duration) && Math.floor(st.duration) > 0
-        ? `（余 ${Math.floor(st.duration)} 回合）`
-        : '';
-    switch (st.id) {
-      case 'corrode':
-        return `${label}×${stacks}${durSuffix}：回合末持续侵蚀掉血并削弱护甲`;
-      case 'seal':
-        return `${label}×${stacks}${durSuffix}：≥3 层降低行动速度，并可被刻印技引爆`;
-      case 'echo':
-        return `${label}×${stacks}${durSuffix}：积蓄幽鸣共鸣，强化后续回响`;
-      case 'pending_echo':
-        return `${label} ${stacks}${durSuffix}：回合末将触发追加回响伤害`;
-      case 'ember':
-        return `${label}×${stacks}${durSuffix}：提升残薪攻势并可供消耗爆发`;
-      case 'vulnerable':
-        return `${label}×${stacks}${durSuffix}：受到伤害提高`;
-      case 'charge_lock':
-        return `${label}×${stacks}${durSuffix}：暂时无法获得充能`;
-      default:
-        return `${label}×${stacks}${durSuffix}`;
+  const nextStatusKey = validStatuses
+    .map(
+      (st) =>
+        `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
+    )
+    .join('|');
+  if (slot.statusKey !== nextStatusKey) {
+    slot.statusKey = nextStatusKey;
+    const describeStatus = (st: (typeof validStatuses)[number]): string => {
+      const label = st.shortLabel.trim();
+      const stacks = Math.floor(st.stacks);
+      const durSuffix =
+        Number.isFinite(st.duration) && Math.floor(st.duration) > 0
+          ? `（余 ${Math.floor(st.duration)} 回合）`
+          : '';
+      switch (st.id) {
+        case 'corrode':
+          return `${label}×${stacks}${durSuffix}：回合末持续侵蚀掉血并削弱护甲`;
+        case 'seal':
+          return `${label}×${stacks}${durSuffix}：≥3 层降低行动速度，并可被刻印技引爆`;
+        case 'echo':
+          return `${label}×${stacks}${durSuffix}：积蓄幽鸣共鸣，强化后续回响`;
+        case 'pending_echo':
+          return `${label} ${stacks}${durSuffix}：回合末将触发追加回响伤害`;
+        case 'ember':
+          return `${label}×${stacks}${durSuffix}：提升残薪攻势并可供消耗爆发`;
+        case 'vulnerable':
+          return `${label}×${stacks}${durSuffix}：受到伤害提高`;
+        case 'charge_lock':
+          return `${label}×${stacks}${durSuffix}：暂时无法获得充能`;
+        default:
+          return `${label}×${stacks}${durSuffix}`;
+      }
+    };
+    slot.statusPillsWrap.replaceChildren();
+    if (validStatuses.length > 0) {
+      slot.statusPillsWrap.hidden = false;
+      for (const st of validStatuses.slice(0, 2)) {
+        const chip = createEl(
+          'span',
+          `nc-status-badge nc-status-badge--${st.tone} nc-num`,
+          `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
+        );
+        chip.title = describeStatus(st);
+        slot.statusPillsWrap.appendChild(chip);
+      }
+      if (validStatuses.length > 2) {
+        const hiddenStatuses = validStatuses.slice(2);
+        const overflowChip = createEl(
+          'span',
+          'nc-status-badge nc-num',
+          `+${hiddenStatuses.length}`,
+        );
+        overflowChip.title = hiddenStatuses.map(describeStatus).join('；');
+        slot.statusPillsWrap.appendChild(overflowChip);
+      }
+    } else {
+      slot.statusPillsWrap.hidden = true;
     }
-  };
-  slot.statusPillsWrap.replaceChildren();
-  if (validStatuses.length > 0) {
-    slot.statusPillsWrap.hidden = false;
-    for (const st of validStatuses.slice(0, 2)) {
-      const chip = createEl(
-        'span',
-        `nc-status-badge nc-status-badge--${st.tone} nc-num`,
-        `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
-      );
-      chip.title = describeStatus(st);
-      slot.statusPillsWrap.appendChild(chip);
-    }
-    if (validStatuses.length > 2) {
-      const hiddenStatuses = validStatuses.slice(2);
-      const overflowChip = createEl(
-        'span',
-        'nc-status-badge nc-num',
-        `+${hiddenStatuses.length}`,
-      );
-      overflowChip.title = hiddenStatuses.map(describeStatus).join('；');
-      slot.statusPillsWrap.appendChild(overflowChip);
-    }
-  } else {
-    slot.statusPillsWrap.hidden = true;
   }
 }
 
 interface LegendEntry {
   readonly label: string;
   readonly marker: RoomMarker | 'player';
+}
+
+function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < cells.length; i += 1) {
+    const c = cells[i];
+    if (!c) continue;
+    const fogCode = c.fog === 'visible' ? 2 : c.fog === 'explored' ? 1 : 0;
+    const markerCode =
+      c.marker === 'encounter'
+        ? 1
+        : c.marker === 'relic'
+          ? 2
+          : c.marker === 'sanctuary'
+            ? 3
+            : c.marker === 'exit'
+              ? 4
+              : c.marker === 'boss'
+                ? 5
+                : c.marker === 'entrance'
+                  ? 6
+                  : 0;
+    const packed =
+      (fogCode << 5) |
+      (markerCode << 2) |
+      (c.walkable ? 2 : 0) |
+      (c.chasing ? 1 : 0) |
+      (c.hasLantern ? 128 : 0);
+    h ^= packed;
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
 }
 
 const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
@@ -887,6 +979,10 @@ export function mountHud(
 
   const factorWeakChip = createEl('span', 'nc-factor-chip nc-factor-chip--pos nc-num');
   const factorWeakCanvas = createEl('canvas', 'nc-canvas-icon');
+  const fwInitCtx = prepareCanvas(factorWeakCanvas, 13, 13);
+  if (fwInitCtx) {
+    drawStatusGlyph(fwInitCtx, 'weakness', 6.5, 6.5, 13, { color: PALETTE.allyTeal });
+  }
   const factorWeakText = createEl('span');
   factorWeakChip.appendChild(factorWeakCanvas);
   factorWeakChip.appendChild(factorWeakText);
@@ -897,6 +993,10 @@ export function mountHud(
 
   const factorHostChip = createEl('span', 'nc-factor-chip nc-factor-chip--neg nc-num');
   const factorHostCanvas = createEl('canvas', 'nc-canvas-icon');
+  const fhInitCtx = prepareCanvas(factorHostCanvas, 13, 13);
+  if (fhInitCtx) {
+    drawStatusGlyph(fhInitCtx, 'hostility', 6.5, 6.5, 13, { color: PALETTE.dangerCoral });
+  }
   const factorHostText = createEl('span');
   factorHostChip.appendChild(factorHostCanvas);
   factorHostChip.appendChild(factorHostText);
@@ -1247,18 +1347,10 @@ export function mountHud(
     const hostilityPenalty = Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0));
 
     factorWeakText.textContent = `▲ 虚弱 ${weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus)}%`;
-    const fwCtx = prepareCanvas(factorWeakCanvas, 13, 13);
-    if (fwCtx) {
-      drawStatusGlyph(fwCtx, 'weakness', 6.5, 6.5, 13, { color: PALETTE.allyTeal });
-    }
 
     factorClanText.textContent = `▲ 同族×${sameClanCount} ${sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus)}%`;
 
     factorHostText.textContent = `▼ 敌意 -${hostilityPenalty}%`;
-    const fhCtx = prepareCanvas(factorHostCanvas, 13, 13);
-    if (fhCtx) {
-      drawStatusGlyph(fhCtx, 'hostility', 6.5, 6.5, 13, { color: PALETTE.dangerCoral });
-    }
 
     if (binding.bondConditionLabel) {
       conditionPill.hidden = false;
@@ -1458,8 +1550,10 @@ export function mountHud(
 
     const keyLower = event.key.toLowerCase();
     if (keyLower === 'c') {
+      event.preventDefault();
       handlers?.onOpenCodex?.();
     } else if (keyLower === 'm') {
+      event.preventDefault();
       handlers?.onToggleMute?.();
     }
   };
@@ -1566,41 +1660,15 @@ export function mountHud(
     muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
     muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
 
-    // Minimap (fold FNV-1a hash of non-hidden cells & DPR so resolved markers always repaint)
+    // Minimap (fold FNV-1a hash of cells & DPR so resolved markers always repaint)
     minimapCoord.textContent =
       vm.dungeon.exploredPct !== undefined
         ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
         : `(${safePlayerX}, ${safePlayerY})`;
     lastDungeonView = vm.dungeon;
-    const { w: cssW, h: cssH } = getMinimapCssSize();
-    let cellHash = 2166136261 >>> 0;
-    for (const cell of vm.dungeon.cells) {
-      if (cell.fog === 'hidden') continue;
-      const fogBit = cell.fog === 'visible' ? 2 : 1;
-      const walkBit = cell.walkable ? 4 : 0;
-      const lanternBit = cell.hasLantern ? 8 : 0;
-      const chaseBit = cell.chasing === true ? 16 : 0;
-      const markerCode =
-        cell.marker === 'none'
-          ? 0
-          : cell.marker === 'encounter'
-            ? 1
-            : cell.marker === 'boss'
-              ? 2
-              : cell.marker === 'relic'
-                ? 3
-                : cell.marker === 'exit'
-                  ? 4
-                  : cell.marker === 'sanctuary'
-                    ? 5
-                    : 6;
-      const packed =
-        ((cell.x & 255) << 16) ^
-        ((cell.y & 255) << 8) ^
-        (fogBit | walkBit | lanternBit | chaseBit | (markerCode << 5));
-      cellHash = Math.imul(cellHash ^ packed, 16777619) >>> 0;
-    }
-    const minimapSig = `${vm.dungeon.floor}:${vm.dungeon.width}x${vm.dungeon.height}:${safePlayerX},${safePlayerY}:${cellHash}:${cssW}x${cssH}@${getHiDpiRatio()}`;
+    const mmSize = getMinimapCssSize();
+    const cellsHash = hashMinimapCells(vm.dungeon.cells);
+    const minimapSig = `${safeFloor}|${vm.dungeon.width}x${vm.dungeon.height}|${safePlayerX},${safePlayerY}|${vm.dungeon.exploredPct ?? ''}|${safeChasing}|${vm.dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${getHiDpiRatio()}`;
     if (minimapSig !== lastMinimapSignature) {
       lastMinimapSignature = minimapSig;
       renderMinimap(minimapCanvas, vm.dungeon);
@@ -1656,6 +1724,9 @@ export function mountHud(
       return;
     }
     destroyed = true;
+    for (const slot of partySlots) {
+      slot.button.removeEventListener('click', slot.onClick);
+    }
     codexBtn.removeEventListener('click', onCodexClick);
     saveBtn.removeEventListener('click', onSaveClick);
     muteBtn.removeEventListener('click', onMuteClick);
