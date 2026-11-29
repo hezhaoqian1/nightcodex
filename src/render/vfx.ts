@@ -492,8 +492,9 @@ export class BattleVfxDirector {
 
   private hitstopRemainingMs = 0;
   private readonly pendingHitstops: PendingHitstop[] = [];
-  private readonly frameFreezeStarts: number[] = [];
-  private readonly frameFreezeEnds: number[] = [];
+  // Reusable scratch buffers for merged hitstop intervals within a single update() step (zero per-frame GC).
+  private readonly frameFrozenStarts: number[] = [];
+  private readonly frameFrozenEnds: number[] = [];
 
   private readonly stageEffects: StageEffect[] = [];
   private readonly callouts: FloatingCallout[] = [];
@@ -604,41 +605,38 @@ export class BattleVfxDirector {
     }
 
     const realDtMs = dtSec * 1000;
-    this.frameFreezeStarts.length = 0;
-    this.frameFreezeEnds.length = 0;
+    this.frameFrozenStarts.length = 0;
+    this.frameFrozenEnds.length = 0;
 
-    if (this.hitstopRemainingMs > 0) {
-      const consumed = Math.min(this.hitstopRemainingMs, realDtMs);
-      this.hitstopRemainingMs -= consumed;
-      if (this.hitstopRemainingMs < TIME_EPSILON_MS) {
-        this.hitstopRemainingMs = 0;
+    let nextHitstopRemainingMs = 0;
+
+    // 1. Account for already-active hitstop spanning [0, hitstopRemainingMs] in this frame.
+    if (this.hitstopRemainingMs > TIME_EPSILON_MS) {
+      const remainingAfterFrame = this.hitstopRemainingMs - realDtMs;
+      if (remainingAfterFrame > nextHitstopRemainingMs) {
+        nextHitstopRemainingMs = remainingAfterFrame;
       }
-      if (consumed > TIME_EPSILON_MS) {
-        this.frameFreezeStarts.push(0);
-        this.frameFreezeEnds.push(consumed);
-      }
+      this.addFrameFrozenInterval(0, Math.min(this.hitstopRemainingMs, realDtMs));
     }
 
+    // 2. Advance pending delayed hitstops BEFORE computing simDtMs so any delayed beat
+    //    landing on or before realDtMs freezes its own beat immediately on the crossing frame.
     if (this.pendingHitstops.length > 0) {
       for (let i = 0; i < this.pendingHitstops.length; i++) {
         const pending = this.pendingHitstops[i];
         if (pending === undefined) {
           continue;
         }
-        const fireAtMs = pending.delayRemainingMs;
+        const triggerTau = pending.delayRemainingMs;
         pending.delayRemainingMs -= realDtMs;
         if (pending.delayRemainingMs <= TIME_EPSILON_MS) {
-          const clampedFire = clamp(fireAtMs, 0, realDtMs);
-          const freezeEnd = Math.min(realDtMs, clampedFire + pending.durationMs);
-          if (freezeEnd > clampedFire + TIME_EPSILON_MS) {
-            this.frameFreezeStarts.push(clampedFire);
-            this.frameFreezeEnds.push(freezeEnd);
+          const startTau = clamp(triggerTau, 0, realDtMs);
+          const endTau = startTau + pending.durationMs;
+          const remainingAfterFrame = endTau - realDtMs;
+          if (remainingAfterFrame > nextHitstopRemainingMs) {
+            nextHitstopRemainingMs = remainingAfterFrame;
           }
-          const overshootMs = Math.max(0, -pending.delayRemainingMs);
-          const effectiveMs = pending.durationMs - overshootMs;
-          if (effectiveMs > TIME_EPSILON_MS) {
-            this.applyHitstop(effectiveMs);
-          }
+          this.addFrameFrozenInterval(startTau, Math.min(endTau, realDtMs));
         }
       }
       compactInPlace(
@@ -647,8 +645,11 @@ export class BattleVfxDirector {
       );
     }
 
-    this.normalizeFrameFreezeIntervals();
-    const simDtMs = this.computeUnfrozenDurationMs(0, realDtMs);
+    this.hitstopRemainingMs =
+      nextHitstopRemainingMs < TIME_EPSILON_MS ? 0 : nextHitstopRemainingMs;
+    this.finalizeFrameFrozenIntervals();
+
+    const simDtMs = this.computeUnfrozenMs(0, realDtMs);
 
     this.advanceTimedList(this.hitFlashes, realDtMs);
     this.advanceTimedList(this.shakes, realDtMs);
@@ -712,6 +713,8 @@ export class BattleVfxDirector {
   public clear(releaseCaches = false): void {
     this.hitstopRemainingMs = 0;
     this.pendingHitstops.length = 0;
+    this.frameFrozenStarts.length = 0;
+    this.frameFrozenEnds.length = 0;
     this.stageEffects.length = 0;
     this.callouts.length = 0;
     this.shakes.length = 0;
@@ -970,7 +973,7 @@ export class BattleVfxDirector {
       return;
     }
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
-    const freeze = true;
+    const startAge = safeDelay > 0 ? -safeDelay : 0;
     const rng = createVisualRng(hashVisualSeed(`defeat:${unitId}:${Math.round(pos.x)}`));
     this.pushUnitMotion({
       unitId,
@@ -984,7 +987,7 @@ export class BattleVfxDirector {
       distance: 24,
       arcHeight: 0,
       seedPhase: rng() * Math.PI * 2,
-      freezeDuringHitstop: freeze,
+      freezeDuringHitstop: true,
     });
     if (isFinitePoint(pos)) {
       const startAge = safeDelay > 0 ? -safeDelay : 0;
@@ -1007,7 +1010,7 @@ export class BattleVfxDirector {
         slot.color = i % 3 === 0 ? PALETTE.jadeDark : PALETTE.textMuted;
         slot.accentColor = PALETTE.inkDeep;
         slot.alpha = 0.86;
-        slot.freezeDuringHitstop = freeze;
+        slot.freezeDuringHitstop = true;
       }
     }
   }
@@ -1073,14 +1076,16 @@ export class BattleVfxDirector {
   }
 
   /**
-   * Fast-fades callouts from previous turns when a new turn step dispatches,
-   * keeping multi-turn 4-clan battles crisp and preventing stage clutter.
+   * Discards unshown delayed callouts (`ageMs < 0`) and pending delayed hitstops
+   * from superseded turns, and fast-fades already-visible prior-turn callouts (`ageMs >= 0`)
+   * when a new turn step dispatches, preventing cross-turn leakage or false coalescing.
    */
   public beginTurnStep(): void {
     this.pendingHitstops.length = 0;
+    compactInPlace(this.callouts, (callout) => callout.ageMs >= 0);
     for (let i = 0; i < this.callouts.length; i++) {
       const callout = this.callouts[i];
-      if (callout !== undefined && callout.ageMs >= 0) {
+      if (callout !== undefined) {
         const fastFadeStart = computeCalloutFadeStartMs(callout.durationMs);
         if (callout.ageMs < fastFadeStart) {
           callout.ageMs = fastFadeStart;
@@ -1175,7 +1180,6 @@ export class BattleVfxDirector {
     const hitstopMs = isAdvantage ? VFX_TIMING_MS.hitstopCrit : VFX_TIMING_MS.hitstopLight;
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
-    const freeze = true;
     this.scheduleHitstop(hitstopMs, safeDelay);
 
     if (event.sourceId) {
@@ -1190,7 +1194,7 @@ export class BattleVfxDirector {
         distance: isAdvantage ? 38 : 34,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: freeze,
+        freezeDuringHitstop: true,
       });
     }
 
@@ -1207,7 +1211,7 @@ export class BattleVfxDirector {
         distance: 14,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: freeze,
+        freezeDuringHitstop: true,
       });
     }
 
@@ -1226,7 +1230,7 @@ export class BattleVfxDirector {
       kind: 'strike_arc',
       ageMs: startAge,
       durationMs: isAdvantage ? 260 : 210,
-      freezeDuringHitstop: freeze,
+      freezeDuringHitstop: true,
       x: targetPos.x,
       y: targetPos.y,
       sourceX: sourcePos.x,
@@ -1276,7 +1280,7 @@ export class BattleVfxDirector {
       slot.color = color;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 1;
-      slot.freezeDuringHitstop = freeze;
+      slot.freezeDuringHitstop = true;
     }
 
     const valStr = formatCalloutNumber(event.value);
@@ -1340,7 +1344,6 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
-    const freeze = true;
     this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay);
 
     if (event.sourceId) {
@@ -1355,7 +1358,7 @@ export class BattleVfxDirector {
         distance: 42,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: freeze,
+        freezeDuringHitstop: true,
       });
     }
 
@@ -1372,7 +1375,7 @@ export class BattleVfxDirector {
         distance: 18,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: freeze,
+        freezeDuringHitstop: true,
       });
     }
 
@@ -1383,7 +1386,7 @@ export class BattleVfxDirector {
       kind: 'strike_arc',
       ageMs: startAge,
       durationMs: 280,
-      freezeDuringHitstop: freeze,
+      freezeDuringHitstop: true,
       x: targetPos.x,
       y: targetPos.y,
       sourceX: sourcePos.x,
@@ -1431,7 +1434,7 @@ export class BattleVfxDirector {
       slot.color = color;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 1;
-      slot.freezeDuringHitstop = freeze;
+      slot.freezeDuringHitstop = true;
     }
 
     const valStr = formatCalloutNumber(event.value);
@@ -1532,7 +1535,6 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
-    const freeze = true;
     this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay);
     this.addCameraShake(6, 220, rng, safeDelay);
 
@@ -1549,7 +1551,7 @@ export class BattleVfxDirector {
         distance: 14,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: freeze,
+        freezeDuringHitstop: true,
       });
     }
 
@@ -1557,7 +1559,7 @@ export class BattleVfxDirector {
       kind: 'frost_ring',
       ageMs: startAge,
       durationMs: 420,
-      freezeDuringHitstop: freeze,
+      freezeDuringHitstop: true,
       x: targetPos.x,
       y: targetPos.y,
       sourceX: targetPos.x,
@@ -1599,7 +1601,7 @@ export class BattleVfxDirector {
       slot.color = isWater ? PALETTE.elWater : PALETTE.jadeBright;
       slot.accentColor = isWater ? PALETTE.jadeBright : PALETTE.textPrimary;
       slot.alpha = 1;
-      slot.freezeDuringHitstop = freeze;
+      slot.freezeDuringHitstop = true;
     }
 
     this.spawnCallout(
@@ -1899,7 +1901,6 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
-    const freeze = true;
     this.scheduleHitstop(VFX_TIMING_MS.hitstopLight, safeDelay);
     this.addCameraShake(2.8, 130, rng, safeDelay);
 
@@ -1916,7 +1917,7 @@ export class BattleVfxDirector {
         distance: 12,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: freeze,
+        freezeDuringHitstop: true,
       });
     }
 
@@ -1924,7 +1925,7 @@ export class BattleVfxDirector {
       kind: 'echo_wave',
       ageMs: startAge,
       durationMs: 460,
-      freezeDuringHitstop: freeze,
+      freezeDuringHitstop: true,
       x: targetPos.x,
       y: targetPos.y,
       sourceX: sourcePos.x,
@@ -1963,7 +1964,7 @@ export class BattleVfxDirector {
       slot.color = i % 2 === 0 ? PALETTE.clanEcho : PALETTE.jadeBright;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 0.96;
-      slot.freezeDuringHitstop = freeze;
+      slot.freezeDuringHitstop = true;
     }
 
     const valStr = formatCalloutNumber(event.value);
@@ -2620,6 +2621,78 @@ export class BattleVfxDirector {
     this.applyHitstop(durationMs);
   }
 
+  private addFrameFrozenInterval(startTau: number, endTau: number): void {
+    if (endTau <= startTau + TIME_EPSILON_MS) {
+      return;
+    }
+    this.frameFrozenStarts.push(startTau);
+    this.frameFrozenEnds.push(endTau);
+  }
+
+  private finalizeFrameFrozenIntervals(): void {
+    const len = this.frameFrozenStarts.length;
+    if (len <= 1) {
+      return;
+    }
+    for (let i = 1; i < len; i++) {
+      const curS = this.frameFrozenStarts[i]!;
+      const curE = this.frameFrozenEnds[i]!;
+      let j = i - 1;
+      while (j >= 0 && this.frameFrozenStarts[j]! > curS) {
+        this.frameFrozenStarts[j + 1] = this.frameFrozenStarts[j]!;
+        this.frameFrozenEnds[j + 1] = this.frameFrozenEnds[j]!;
+        j--;
+      }
+      this.frameFrozenStarts[j + 1] = curS;
+      this.frameFrozenEnds[j + 1] = curE;
+    }
+    let write = 0;
+    for (let i = 1; i < len; i++) {
+      const s = this.frameFrozenStarts[i]!;
+      const e = this.frameFrozenEnds[i]!;
+      const prevE = this.frameFrozenEnds[write]!;
+      if (s <= prevE + TIME_EPSILON_MS) {
+        if (e > prevE) {
+          this.frameFrozenEnds[write] = e;
+        }
+      } else {
+        write++;
+        this.frameFrozenStarts[write] = s;
+        this.frameFrozenEnds[write] = e;
+      }
+    }
+    this.frameFrozenStarts.length = write + 1;
+    this.frameFrozenEnds.length = write + 1;
+  }
+
+  private computeUnfrozenMs(fromTau: number, toTau: number): number {
+    const span = toTau - fromTau;
+    if (span <= 0) {
+      return 0;
+    }
+    let frozen = 0;
+    for (let i = 0; i < this.frameFrozenStarts.length; i++) {
+      const s = this.frameFrozenStarts[i]!;
+      const e = this.frameFrozenEnds[i]!;
+      if (e <= fromTau) {
+        continue;
+      }
+      if (s >= toTau) {
+        break;
+      }
+      const overlapStart = s > fromTau ? s : fromTau;
+      const overlapEnd = e < toTau ? e : toTau;
+      if (overlapEnd > overlapStart) {
+        frozen += overlapEnd - overlapStart;
+      }
+    }
+    if (frozen <= 0) {
+      return span;
+    }
+    const unfrozen = span - frozen;
+    return unfrozen > TIME_EPSILON_MS ? unfrozen : 0;
+  }
+
   private setUnitHitFlash(unitId: string, durationMs: number, delayMs = 0): void {
     const startAge = delayMs > 0 ? -delayMs : 0;
     for (let i = 0; i < this.hitFlashes.length; i++) {
@@ -3137,91 +3210,26 @@ export class BattleVfxDirector {
     compactInPlace(items, (item) => item.ageMs + TIME_EPSILON_MS < item.durationMs);
   }
 
-  private normalizeFrameFreezeIntervals(): void {
-    const count = this.frameFreezeStarts.length;
-    if (count <= 1) {
-      return;
-    }
-    // In-place insertion sort by start time (count is typically <= 4; zero allocations)
-    for (let i = 1; i < count; i++) {
-      const s = this.frameFreezeStarts[i]!;
-      const e = this.frameFreezeEnds[i]!;
-      let j = i - 1;
-      while (j >= 0 && this.frameFreezeStarts[j]! > s) {
-        this.frameFreezeStarts[j + 1] = this.frameFreezeStarts[j]!;
-        this.frameFreezeEnds[j + 1] = this.frameFreezeEnds[j]!;
-        j -= 1;
-      }
-      this.frameFreezeStarts[j + 1] = s;
-      this.frameFreezeEnds[j + 1] = e;
-    }
-    // Merge overlapping intervals in place
-    let writeIdx = 0;
-    for (let i = 1; i < count; i++) {
-      const nextS = this.frameFreezeStarts[i]!;
-      const nextE = this.frameFreezeEnds[i]!;
-      if (nextS <= this.frameFreezeEnds[writeIdx]! + TIME_EPSILON_MS) {
-        if (nextE > this.frameFreezeEnds[writeIdx]!) {
-          this.frameFreezeEnds[writeIdx] = nextE;
-        }
-      } else {
-        writeIdx += 1;
-        this.frameFreezeStarts[writeIdx] = nextS;
-        this.frameFreezeEnds[writeIdx] = nextE;
-      }
-    }
-    this.frameFreezeStarts.length = writeIdx + 1;
-    this.frameFreezeEnds.length = writeIdx + 1;
-  }
-
-  private computeUnfrozenDurationMs(startOffsetMs: number, endOffsetMs: number): number {
-    const span = endOffsetMs - startOffsetMs;
-    if (span <= TIME_EPSILON_MS) {
-      return 0;
-    }
-    const count = this.frameFreezeStarts.length;
-    if (count === 0) {
-      return span;
-    }
-    let frozenMs = 0;
-    for (let i = 0; i < count; i++) {
-      const fStart = this.frameFreezeStarts[i]!;
-      const fEnd = this.frameFreezeEnds[i]!;
-      if (fEnd <= startOffsetMs) {
-        continue;
-      }
-      if (fStart >= endOffsetMs) {
-        break;
-      }
-      const overlapStart = fStart > startOffsetMs ? fStart : startOffsetMs;
-      const overlapEnd = fEnd < endOffsetMs ? fEnd : endOffsetMs;
-      if (overlapEnd > overlapStart) {
-        frozenMs += overlapEnd - overlapStart;
-      }
-    }
-    const unfrozen = span - frozenMs;
-    return unfrozen > TIME_EPSILON_MS ? unfrozen : 0;
-  }
-
   private updateUnitMotions(realDtMs: number, simDtMs: number): void {
     for (let i = 0; i < this.unitMotions.length; i++) {
       const motion = this.unitMotions[i];
       if (motion === undefined) {
         continue;
       }
+      if (!motion.freezeDuringHitstop) {
+        motion.ageMs += realDtMs;
+        continue;
+      }
       if (motion.ageMs < motion.delayMs) {
-        const waitRem = motion.delayMs - motion.ageMs;
-        if (realDtMs + TIME_EPSILON_MS < waitRem) {
+        const remainingDelay = motion.delayMs - motion.ageMs;
+        if (remainingDelay > realDtMs + TIME_EPSILON_MS) {
           motion.ageMs += realDtMs;
         } else {
-          const crossOffset = clamp(waitRem, 0, realDtMs);
-          const activeAdvance = motion.freezeDuringHitstop
-            ? this.computeUnfrozenDurationMs(crossOffset, realDtMs)
-            : Math.max(0, realDtMs - crossOffset);
-          motion.ageMs = motion.delayMs + activeAdvance;
+          const activeStartTau = Math.min(realDtMs, remainingDelay);
+          motion.ageMs = motion.delayMs + this.computeUnfrozenMs(activeStartTau, realDtMs);
         }
       } else {
-        motion.ageMs += motion.freezeDuringHitstop ? simDtMs : realDtMs;
+        motion.ageMs += simDtMs;
       }
     }
     compactInPlace(
@@ -3238,19 +3246,20 @@ export class BattleVfxDirector {
       if (effect === undefined) {
         continue;
       }
+      if (!effect.freezeDuringHitstop) {
+        effect.ageMs += realDtMs;
+        continue;
+      }
       if (effect.ageMs < 0) {
-        const waitRem = -effect.ageMs;
-        if (realDtMs + TIME_EPSILON_MS < waitRem) {
+        const remainingDelay = -effect.ageMs;
+        if (remainingDelay > realDtMs + TIME_EPSILON_MS) {
           effect.ageMs += realDtMs;
         } else {
-          const crossOffset = clamp(waitRem, 0, realDtMs);
-          const activeAdvance = effect.freezeDuringHitstop
-            ? this.computeUnfrozenDurationMs(crossOffset, realDtMs)
-            : Math.max(0, realDtMs - crossOffset);
-          effect.ageMs = activeAdvance;
+          const activeStartTau = Math.min(realDtMs, remainingDelay);
+          effect.ageMs = this.computeUnfrozenMs(activeStartTau, realDtMs);
         }
       } else {
-        effect.ageMs += effect.freezeDuringHitstop ? simDtMs : realDtMs;
+        effect.ageMs += simDtMs;
       }
     }
     compactInPlace(
@@ -3272,23 +3281,22 @@ export class BattleVfxDirector {
 
       let activeStepMs: number;
       if (p.ageMs < 0) {
-        const waitRem = -p.ageMs;
-        if (realDtMs + TIME_EPSILON_MS < waitRem) {
+        const remainingDelay = -p.ageMs;
+        if (remainingDelay > realDtMs + TIME_EPSILON_MS) {
           p.ageMs += realDtMs;
           continue;
         }
-        const crossOffset = clamp(waitRem, 0, realDtMs);
+        const activeStartTau = Math.min(realDtMs, remainingDelay);
         activeStepMs = p.freezeDuringHitstop
-          ? this.computeUnfrozenDurationMs(crossOffset, realDtMs)
-          : Math.max(0, realDtMs - crossOffset);
+          ? this.computeUnfrozenMs(activeStartTau, realDtMs)
+          : Math.max(0, realDtMs - activeStartTau);
         p.ageMs = activeStepMs;
       } else {
-        const stepMs = p.freezeDuringHitstop ? simDtMs : realDtMs;
-        if (stepMs <= 0) {
+        activeStepMs = p.freezeDuringHitstop ? simDtMs : realDtMs;
+        if (activeStepMs <= 0) {
           continue;
         }
-        p.ageMs += stepMs;
-        activeStepMs = stepMs;
+        p.ageMs += activeStepMs;
       }
 
       if (p.ageMs + TIME_EPSILON_MS >= p.durationMs) {
@@ -3308,10 +3316,7 @@ export class BattleVfxDirector {
         if (Math.hypot(tanX, tanY) > 0.01) {
           p.angle = Math.atan2(tanY, tanX);
         }
-      } else {
-        if (activeStepMs <= 0) {
-          continue;
-        }
+      } else if (activeStepMs > 0) {
         const dtSec = activeStepMs / 1000;
         const damping = p.drag > 0 ? Math.exp(-p.drag * dtSec) : 1;
         p.vx = p.vx * damping;
@@ -3800,7 +3805,8 @@ export class BattleVfxDirector {
   private drawEchoWave(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const e = easeOutCubic(t);
-    const alpha = (1 - t) * (t < 0.12 ? 0.35 + 0.65 * (t / 0.12) : 1);
+    // Keep impact discharge rings crisp on frame 0 (including while frozen during hitstop).
+    const alpha = (1 - t) * (t < 0.12 ? 0.65 + 0.35 * (t / 0.12) : 1);
     if (alpha <= 0.01) return;
 
     ctx.save();

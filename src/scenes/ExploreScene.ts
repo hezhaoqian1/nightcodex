@@ -1442,7 +1442,7 @@ export class ExploreScene extends Phaser.Scene {
         const allClanSpecs: readonly CreatureRenderSpec[] = [
           { speciesId: 'corrode_moss', clan: 'corrode', element: 'wood', facing: 'left' },
           { speciesId: 'seal_stele', clan: 'seal', element: 'earth', facing: 'left', isBoss: true },
-          { speciesId: 'echo_eaves', clan: 'echo', element: 'metal', facing: 'right' },
+          { speciesId: 'echo_eave', clan: 'echo', element: 'metal', facing: 'right' },
           { speciesId: 'ember_candle', clan: 'ember', element: 'fire', facing: 'right' },
         ];
         for (let i = 0; i < allClanSpecs.length; i += 1) {
@@ -2489,6 +2489,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleOutroView = null;
       this.battleOutroRemainingSec = 0;
       this.battleOutroHideFoePlate = false;
+      this.boundOutroUnitIds.clear();
       this.vfx.clear();
     }
 
@@ -2639,6 +2640,11 @@ export class ExploreScene extends Phaser.Scene {
       this.relicToastRemainingSec = 0;
       this.battleBackdropKey = '';
       this.settlementBackdropKey = '';
+      for (const badgeCanvas of this.railSpriteCache.values()) {
+        badgeCanvas.width = 0;
+        badgeCanvas.height = 0;
+      }
+      this.railSpriteCache.clear();
       this.vfx.clear();
       this.prewarmFloorAssets();
     } else if (
@@ -4823,18 +4829,18 @@ export class ExploreScene extends Phaser.Scene {
     effectiveHostility: number,
     isSelectedTarget: boolean,
   ): void {
-    const plateAnchor = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
-    const plateW = plateAnchor.width;
-    const plateH = intent !== null ? plateAnchor.height : 74;
-    const plateX = Math.round(plateAnchor.cx - plateW * 0.5);
-    const plateY = plateAnchor.y;
-
     const safeHp = safeInt(foe.hp, 0);
     const safeMaxHp = safeInt(foe.maxHp, 1);
     const safeShield = safeInt(foe.shield, 0);
     const safeWeak = safeInt(foe.weakness, 0);
     const safeHostility = safeInt(effectiveHostility, 0);
     const isEnraged = enrageStacks > 0;
+
+    const plateAnchor = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
+    const plateW = plateAnchor.width;
+    const plateH = intent !== null || safeHp <= 0 ? plateAnchor.height : 74;
+    const plateX = Math.round(plateAnchor.cx - plateW * 0.5);
+    const plateY = plateAnchor.y;
 
     ctx.save();
     // Framed nocturnal panel backdrop

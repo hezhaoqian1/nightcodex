@@ -2424,7 +2424,7 @@ describe('BattleVfxDirector — 2-Tier Callout Visual Hierarchy', () => {
 });
 
 describe('BattleVfxDirector — R10 Delayed-Beat Sync, Defeat/Bind Hold, Whisper Exclusion & Prewarm', () => {
-  it('R10 #1: forwards delayMs across all 9 delayed-beat event kinds, defers Beat 1+ hitstop without freezing Beat 0, syncs delayed callouts, preserves negative-age callouts on beginTurnStep(), and buckets coalescing cleanly', () => {
+  it('R10 #1: forwards delayMs across all 9 delayed-beat event kinds, defers Beat 1+ hitstop without freezing Beat 0, syncs delayed callouts, discards superseded negative-age callouts on beginTurnStep(), and buckets coalescing cleanly', () => {
     // 1. All 9 delayed-beat kinds remain completely silent (world, overlay, camera, hitstop, unit transform)
     //    at t=0ms & t=50ms when delayMs=200, and activate cleanly at t>=210ms.
     const delayedBeatKinds: readonly {
@@ -2563,7 +2563,8 @@ describe('BattleVfxDirector — R10 Delayed-Beat Sync, Defeat/Bind Hold, Whisper
     clearPendingDir.update(0.16);
     expect(clearPendingDir.getHitstopRemainingMs()).toBe(0);
 
-    // 3. beginTurnStep() fast-fades active Beat 0 callouts without prematurely pushing/expiring negative-age Beat 1 callouts.
+    // 3. beginTurnStep() fast-fades active prior-turn Beat 0 callouts, discards unshown prior-turn
+    //    negative-age Beat 1 callouts, and lets the new turn's delayed Beat 1 render cleanly on schedule.
     const stepDir = new BattleVfxDirector();
     stepDir.trigger(
       makeEvent({ id: 'r10_step_b0', kind: 'hit', targetId: 'foe_1', value: 18, effectiveness: 'neutral' }),
@@ -2575,19 +2576,26 @@ describe('BattleVfxDirector — R10 Delayed-Beat Sync, Defeat/Bind Hold, Whisper
     );
     stepDir.update(0.05);
     stepDir.beginTurnStep();
+    stepDir.trigger(
+      makeEvent({ id: 'r10_step_t2_b1', kind: 'hit', targetId: 'ally_1', value: 31, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
 
-    // At t=100ms: Beat 1 ('24') must still be silent (NOT pushed into active fade-out!).
+    // At t=100ms: both superseded Turn 1 Beat 1 ('24') and new Turn 2 Beat 1 ('31') are silent.
     stepDir.update(0.05);
     const stepRec100 = createRecordingCanvas2D();
     stepDir.draw(stepRec100.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
     expect(stepRec100.texts.some((t) => t.text === '24')).toBe(false);
+    expect(stepRec100.texts.some((t) => t.text === '31')).toBe(false);
 
-    // At t=260ms: Beat 0 ('18') has expired from fast-fade, while Beat 1 ('24') renders at full opacity!
+    // At t=260ms: prior-turn Beat 0 ('18') expired from fast-fade, superseded prior-turn Beat 1 ('24')
+    // was discarded and never pops up, while new Turn 2 Beat 1 ('31') renders at full opacity!
     stepDir.update(0.16);
     const stepRec260 = createRecordingCanvas2D();
     stepDir.draw(stepRec260.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
     expect(stepRec260.texts.some((t) => t.text === '18')).toBe(false);
-    const b1Fill = stepRec260.texts.find((t) => t.op === 'fillText' && t.text === '24');
+    expect(stepRec260.texts.some((t) => t.text === '24')).toBe(false);
+    const b1Fill = stepRec260.texts.find((t) => t.op === 'fillText' && t.text === '31');
     expect(b1Fill).toBeDefined();
     expect(b1Fill!.globalAlpha).toBeCloseTo(1, 4);
 
@@ -2861,5 +2869,348 @@ describe('BattleVfxDirector — R10 Delayed-Beat Sync, Defeat/Bind Hold, Whisper
         Reflect.deleteProperty(globalThis, 'document');
       }
     }
+  });
+});
+
+describe('BattleVfxDirector — R11 Delayed-Beat Hitstop Freeze & Superseded Callout Cleanup', () => {
+  it('R11 P1-2: freezes delayed-beat lunge, recoil, stage effects, particles, and defeat_fade during that delayed beat\'s own hitstop (including mid-step crossing) while advancing pre-start countdown in real time', () => {
+    const delayedHitstopCases: readonly {
+      readonly kind: 'hit' | 'crit' | 'shield_break' | 'echo_discharge';
+      readonly hasLunge: boolean;
+      readonly expectedHitstopMs: number;
+      readonly label: string;
+    }[] = [
+      { kind: 'hit', hasLunge: true, expectedHitstopMs: VFX_TIMING_MS.hitstopLight, label: '' },
+      { kind: 'crit', hasLunge: true, expectedHitstopMs: VFX_TIMING_MS.hitstopCrit, label: '' },
+      { kind: 'shield_break', hasLunge: false, expectedHitstopMs: VFX_TIMING_MS.hitstopBreak, label: '' },
+      { kind: 'echo_discharge', hasLunge: false, expectedHitstopMs: VFX_TIMING_MS.hitstopLight, label: '回声 18' },
+    ];
+
+    // 1. Every hitstop-bearing delayed event freezes its own motions, stage effect, and particles during Beat 1 hitstop,
+    //    even after Beat 0 had its own hitstop that must NOT stall Beat 1's 200ms countdown.
+    for (const c of delayedHitstopCases) {
+      const dir = new BattleVfxDirector();
+      // Beat 0 hit on ally_1 -> foe_1 (45ms hitstop, settles well before Beat 1)
+      dir.trigger(
+        makeEvent({
+          id: `r11_b0_${c.kind}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 16,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'metal',
+          delayMs: 0,
+        },
+      );
+      // Beat 1 event on foe_2 -> ally_2 at delayMs=200 (distinct unit IDs so transforms are unmixed)
+      dir.trigger(
+        makeEvent({
+          id: `r11_b1_${c.kind}`,
+          kind: c.kind,
+          sourceId: 'foe_2',
+          targetId: 'ally_2',
+          value: 34,
+          effectiveness: 'neutral',
+          label: c.label,
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.foeBack,
+          targetPos: BATTLE_STAGE_SLOTS.allyBack,
+          element: 'fire',
+          delayMs: 200,
+        },
+      );
+
+      // t=190ms: Beat 1 still in pre-start countdown (not yet started, not delayed by Beat 0's 45ms hitstop)
+      dir.update(0.19);
+      expect(dir.getHitstopRemainingMs(), `${c.kind} no hitstop at 190ms`).toBe(0);
+      expect(dir.getUnitTransform('foe_2'), `${c.kind} source idle at 190ms`).toEqual(IDENTITY_TRANSFORM);
+      expect(dir.getUnitTransform('ally_2'), `${c.kind} target idle at 190ms`).toEqual(IDENTITY_TRANSFORM);
+
+      // t=200ms: Beat 1 lands right on schedule with its full hitstop budget!
+      dir.update(0.01);
+      expect(dir.getHitstopRemainingMs(), `${c.kind} Beat 1 hitstop fires at 200ms`).toBe(c.expectedHitstopMs);
+
+      const srcAt200 = dir.getUnitTransform('foe_2');
+      const tgtAt200 = dir.getUnitTransform('ally_2');
+      if (c.hasLunge) {
+        expect(Math.hypot(srcAt200.offsetX, srcAt200.offsetY), `${c.kind} lunge snapped at 200ms`).toBeGreaterThan(0);
+      }
+      expect(Math.hypot(tgtAt200.offsetX, tgtAt200.offsetY), `${c.kind} recoil snapped at 200ms`).toBeGreaterThan(0);
+
+      // Step a standalone Beat-1-only director in parallel to verify world draw ops (StageEffect + particles)
+      // are 100% frozen byte-for-byte during Beat 1 hitstop (no Beat 0 particles muddying the snapshot).
+      const solo = new BattleVfxDirector();
+      solo.trigger(
+        makeEvent({
+          id: `r11_solo_${c.kind}`,
+          kind: c.kind,
+          sourceId: 'foe_2',
+          targetId: 'ally_2',
+          value: 34,
+          effectiveness: 'neutral',
+          label: c.label,
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.foeBack,
+          targetPos: BATTLE_STAGE_SLOTS.allyBack,
+          element: 'fire',
+          delayMs: 200,
+        },
+      );
+      solo.update(0.2);
+      const soloAt200 = createRecordingCanvas2D();
+      solo.draw(soloAt200.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertFrameInvariants(soloAt200, VIEWPORT.width, VIEWPORT.height);
+      expect(soloAt200.ops.length, `${c.kind} world VFX visible at t=200ms`).toBeGreaterThan(2);
+
+      // Advance 30ms into Beat 1's hitstop (t=230ms < 200 + 45/75/95ms):
+      // motions, StageEffect, and particles MUST stay strictly frozen at their t=200ms frame-0 pose!
+      dir.update(0.03);
+      solo.update(0.03);
+      expect(dir.getHitstopRemainingMs(), `${c.kind} still in Beat 1 hitstop at 230ms`).toBeCloseTo(
+        c.expectedHitstopMs - 30,
+        4,
+      );
+
+      const srcAt230 = dir.getUnitTransform('foe_2');
+      const tgtAt230 = dir.getUnitTransform('ally_2');
+      if (c.hasLunge) {
+        expect(srcAt230.offsetX, `${c.kind} lunge offsetX must freeze during Beat 1 hitstop`).toBeCloseTo(srcAt200.offsetX, 6);
+        expect(srcAt230.offsetY, `${c.kind} lunge offsetY must freeze during Beat 1 hitstop`).toBeCloseTo(srcAt200.offsetY, 6);
+      }
+      expect(tgtAt230.offsetX, `${c.kind} recoil offsetX must freeze during Beat 1 hitstop`).toBeCloseTo(tgtAt200.offsetX, 6);
+      expect(tgtAt230.offsetY, `${c.kind} recoil offsetY must freeze during Beat 1 hitstop`).toBeCloseTo(tgtAt200.offsetY, 6);
+
+      const soloAt230 = createRecordingCanvas2D();
+      solo.draw(soloAt230.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertFrameInvariants(soloAt230, VIEWPORT.width, VIEWPORT.height);
+      expect(soloAt230.ops, `${c.kind} world StageEffect & particles must freeze byte-for-byte during Beat 1 hitstop`).toEqual(
+        soloAt200.ops,
+      );
+
+      // Advance past Beat 1 hitstop end + 30ms active simulation time: motions & world VFX now visibly resume!
+      const resumeStepSec = (c.expectedHitstopMs - 30 + 30) / 1000;
+      dir.update(resumeStepSec);
+      solo.update(resumeStepSec);
+      expect(dir.getHitstopRemainingMs(), `${c.kind} Beat 1 hitstop cleared`).toBe(0);
+
+      const tgtResumed = dir.getUnitTransform('ally_2');
+      expect(
+        Math.abs(tgtResumed.offsetX - tgtAt200.offsetX) + Math.abs(tgtResumed.offsetY - tgtAt200.offsetY),
+        `${c.kind} recoil must resume moving after Beat 1 hitstop`,
+      ).toBeGreaterThan(0.2);
+
+      const soloResumed = createRecordingCanvas2D();
+      solo.draw(soloResumed.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertFrameInvariants(soloResumed, VIEWPORT.width, VIEWPORT.height);
+      expect(soloResumed.ops, `${c.kind} world StageEffect & particles must resume after Beat 1 hitstop`).not.toEqual(
+        soloAt200.ops,
+      );
+    }
+
+    // 2. Exact boundary-crossing frame accuracy: a step crossing t=200ms mid-step (180ms -> 220ms) must engage
+    //    Beat 1's 75ms crit hitstop IMMEDIATELY on that crossing frame (leaving 55ms remaining and 0ms sim overshoot),
+    //    producing byte-for-byte identical state to landing exactly on t=200ms then stepping 20ms.
+    const crossEv = makeEvent({
+      id: 'r11_cross_crit',
+      kind: 'crit',
+      sourceId: 'foe_1',
+      targetId: 'ally_1',
+      value: 52,
+    });
+    const crossCtx: VfxTriggerContext = {
+      sourcePos: BATTLE_STAGE_SLOTS.foeFront,
+      targetPos: BATTLE_STAGE_SLOTS.allyFront,
+      element: 'fire',
+      delayMs: 200,
+    };
+    const crossA = new BattleVfxDirector();
+    const crossB = new BattleVfxDirector();
+    const crossAt200 = new BattleVfxDirector();
+    crossA.trigger(crossEv, crossCtx);
+    crossB.trigger(crossEv, crossCtx);
+    crossAt200.trigger(crossEv, crossCtx);
+
+    crossA.update(0.18);
+    crossA.update(0.04); // crosses 200ms by 20ms inside 75ms crit hitstop
+    crossB.update(0.2);
+    crossB.update(0.02); // lands at 200ms then steps 20ms inside 75ms crit hitstop
+    crossAt200.update(0.2);
+
+    expect(crossA.getHitstopRemainingMs()).toBeCloseTo(55, 4);
+    expect(crossB.getHitstopRemainingMs()).toBeCloseTo(55, 4);
+    expect(crossA.getUnitTransform('foe_1')).toEqual(crossB.getUnitTransform('foe_1'));
+    expect(crossA.getUnitTransform('foe_1').offsetX).toBeCloseTo(crossAt200.getUnitTransform('foe_1').offsetX, 6);
+    expect(crossA.getUnitTransform('ally_1').offsetX).toBeCloseTo(crossAt200.getUnitTransform('ally_1').offsetX, 6);
+
+    const recCrossA = createRecordingCanvas2D();
+    const recCrossB = createRecordingCanvas2D();
+    const recCross200 = createRecordingCanvas2D();
+    crossA.draw(recCrossA.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    crossB.draw(recCrossB.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    crossAt200.draw(recCross200.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(recCrossA.ops).toEqual(recCrossB.ops);
+    expect(recCrossA.ops).toEqual(recCross200.ops);
+
+    // 2b. Single large step crossing BOTH delayMs (200ms) AND the entire Beat 1 hitstop (45ms) matches
+    //     step-by-step progression (200ms -> 245ms -> 280ms) byte-for-byte with zero drift.
+    const jumpEv = makeEvent({
+      id: 'r11_jump_hit',
+      kind: 'hit',
+      sourceId: 'foe_1',
+      targetId: 'ally_1',
+      value: 29,
+      effectiveness: 'neutral',
+    });
+    const jumpA = new BattleVfxDirector();
+    const jumpB = new BattleVfxDirector();
+    jumpA.trigger(jumpEv, crossCtx);
+    jumpB.trigger(jumpEv, crossCtx);
+    jumpA.update(0.28);
+    jumpB.update(0.2);
+    jumpB.update(0.045);
+    jumpB.update(0.035);
+    expect(jumpA.getHitstopRemainingMs()).toBe(0);
+    expect(jumpB.getHitstopRemainingMs()).toBe(0);
+    expect(jumpA.getUnitTransform('foe_1')).toEqual(jumpB.getUnitTransform('foe_1'));
+    expect(jumpA.getUnitTransform('ally_1')).toEqual(jumpB.getUnitTransform('ally_1'));
+    const recJumpA = createRecordingCanvas2D();
+    const recJumpB = createRecordingCanvas2D();
+    jumpA.draw(recJumpA.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    jumpB.draw(recJumpB.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(recJumpA.ops).toEqual(recJumpB.ops);
+
+    // 3. Delayed triggerUnitDefeat(..., 200) bypasses Beat 0 hitstop (75ms) during countdown,
+    //    then FREEZES (both defeat_fade and its 10 ash particles) during Beat 1's own hitstop (95ms shield_break),
+    //    and resumes collapse afterward!
+    const defDir = new BattleVfxDirector();
+    defDir.trigger(
+      makeEvent({ id: 'r11_def_b0', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 70 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    defDir.trigger(
+      makeEvent({ id: 'r11_def_b1_break', kind: 'shield_break', sourceId: 'foe_2', targetId: 'ally_2', value: null }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeBack, targetPos: BATTLE_STAGE_SLOTS.allyBack, delayMs: 200 },
+    );
+    defDir.triggerUnitDefeat('ally_2', BATTLE_STAGE_SLOTS.allyBack, 200);
+
+    // Snapshot defeat transform & ash particles right on Beat 1 landing (t=200ms) vs mid-hitstop (t=250ms):
+    defDir.update(0.2);
+    expect(defDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopBreak);
+    const defAt200 = defDir.getUnitTransform('ally_2');
+    expect(defAt200.isFainting).toBe(true);
+    expect(defAt200.alpha).toBeCloseTo(1, 5);
+    const defWorld200 = createRecordingCanvas2D();
+    defDir.draw(defWorld200.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+
+    // At t=250ms (50ms into Beat 1's 95ms hitstop): defeat_fade + recoil stay frozen at exact t=200ms pose,
+    // and defeat ash particles stay frozen byte-for-byte with Beat 1's frost_ring & hex_shards!
+    defDir.update(0.05);
+    expect(defDir.getHitstopRemainingMs()).toBeCloseTo(45, 4);
+    const defFrozen = defDir.getUnitTransform('ally_2');
+    expect(defFrozen.isFainting).toBe(true);
+    expect(defFrozen.alpha).toBeCloseTo(1, 5);
+    expect(defFrozen.offsetX).toBeCloseTo(defAt200.offsetX, 6);
+    expect(defFrozen.offsetY).toBeCloseTo(defAt200.offsetY, 6);
+    expect(defFrozen.scaleX).toBeCloseTo(defAt200.scaleX, 6);
+    expect(defFrozen.scaleY).toBeCloseTo(defAt200.scaleY, 6);
+    const defWorld250 = createRecordingCanvas2D();
+    defDir.draw(defWorld250.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(defWorld250.ops).toEqual(defWorld200.ops);
+
+    // Advance remaining 45ms of Beat 1 hitstop + 200ms active collapse (t=495ms): visibly collapsing & fading!
+    defDir.update(0.245);
+    expect(defDir.getHitstopRemainingMs()).toBe(0);
+    const defCollapsing = defDir.getUnitTransform('ally_2');
+    expect(defCollapsing.isFainting).toBe(true);
+    expect(defCollapsing.offsetY).toBeGreaterThan(5);
+    expect(defCollapsing.alpha).toBeLessThan(0.8);
+  });
+
+  it('R11 P2-3: beginTurnStep() discards unshown prior-turn delayed callouts (ageMs < 0) so rapid turns never falsely coalesce or leak ghost callouts', () => {
+    // 1. Rapid Turn N+1 dispatched 15ms after Turn N (inside the 20ms/30ms coalescing window):
+    //    Turn N's unshown Beat 1 callouts ('24' and '印 +1') MUST be discarded by beginTurnStep(),
+    //    so Turn N+1's matching Beat 1 callouts render cleanly as '24' and '印 +1' (NEVER '24 ×2' or '印 +2')!
+    const rapidDir = new BattleVfxDirector();
+    rapidDir.beginTurnStep();
+    rapidDir.trigger(
+      makeEvent({ id: 'r11_t1_b0', kind: 'hit', targetId: 'foe_1', value: 18, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    rapidDir.trigger(
+      makeEvent({ id: 'r11_t1_b1_hit', kind: 'hit', targetId: 'ally_1', value: 24, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
+    rapidDir.trigger(
+      makeEvent({ id: 'r11_t1_b1_seal', kind: 'weakness_add', targetId: 'ally_1', value: 1, label: '印 +1' }),
+      { targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
+
+    // Advance only 15ms (< 200ms): Turn N Beat 0 is visible (ageMs=15), Turn N Beat 1 callouts are unshown (ageMs=-185).
+    rapidDir.update(0.015);
+
+    // Dispatch Turn N+1 rapidly!
+    rapidDir.beginTurnStep();
+    rapidDir.trigger(
+      makeEvent({ id: 'r11_t2_b0', kind: 'hit', targetId: 'foe_1', value: 30, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    rapidDir.trigger(
+      makeEvent({ id: 'r11_t2_b1_hit', kind: 'hit', targetId: 'ally_1', value: 24, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
+    rapidDir.trigger(
+      makeEvent({ id: 'r11_t2_b1_seal', kind: 'weakness_add', targetId: 'ally_1', value: 1, label: '印 +1' }),
+      { targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
+
+    // Advance 210ms after Turn N+1: Turn N Beat 0 ('18') fast-faded out, Turn N+1 Beat 0 ('30') and Beat 1 ('24', '印 +1')
+    // render cleanly without any false '24 ×2' or '印 +2' cross-turn merge!
+    rapidDir.update(0.21);
+    const rapidRec = createRecordingCanvas2D();
+    rapidDir.draw(rapidRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertFrameInvariants(rapidRec, VIEWPORT.width, VIEWPORT.height);
+    const rapidTexts = rapidRec.texts.filter((t) => t.op === 'fillText').map((t) => t.text).sort();
+    expect(rapidTexts).toEqual(['24', '30', '印 +1']);
+
+    // 2. When Turn N+1 has NO Beat 1, Turn N's unshown Beat 1 ('99') must NEVER pop up late from the superseded turn,
+    //    while Turn N's already-visible Beat 0 ('18') continues to fast-fade cleanly.
+    const ghostDir = new BattleVfxDirector();
+    ghostDir.beginTurnStep();
+    ghostDir.trigger(
+      makeEvent({ id: 'r11_g1_b0', kind: 'hit', targetId: 'foe_1', value: 18, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    ghostDir.trigger(
+      makeEvent({ id: 'r11_g1_b1', kind: 'hit', targetId: 'ally_1', value: 99, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
+
+    ghostDir.update(0.05);
+    ghostDir.beginTurnStep();
+    ghostDir.trigger(
+      makeEvent({ id: 'r11_g2_b0', kind: 'hit', targetId: 'foe_1', value: 42, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+
+    // Sample at t=100ms (active fast-fade still visible), t=210ms, t=260ms: '99' must NEVER appear!
+    for (const dt of [0.05, 0.11, 0.05]) {
+      ghostDir.update(dt);
+      const rec = createRecordingCanvas2D();
+      ghostDir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      assertFrameInvariants(rec, VIEWPORT.width, VIEWPORT.height);
+      expect(rec.texts.some((t) => t.text === '99')).toBe(false);
+    }
+    // By t=260ms (210ms after beginTurnStep), prior-turn active Beat 0 ('18') has finished fast-fading while '42' remains.
+    const finalRec = createRecordingCanvas2D();
+    ghostDir.draw(finalRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    const finalTexts = finalRec.texts.filter((t) => t.op === 'fillText').map((t) => t.text);
+    expect(finalTexts).toEqual(['42']);
   });
 });

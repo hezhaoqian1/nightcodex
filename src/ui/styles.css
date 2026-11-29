@@ -328,14 +328,23 @@
 }
 
 .nc-battle-action-btn {
+  display: block;
+  text-align: center;
   min-height: 26px;
   min-width: 0;
+  max-width: 100%;
   padding: 3px 6px;
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);
+  line-height: 1.5;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.nc-battle-action-btn--pact,
+.nc-battle-action-btn--flee {
+  flex-shrink: 0;
 }
 
 .nc-battle-action-btn--target {
@@ -600,6 +609,7 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .nc-skill-pop-title {
@@ -647,7 +657,9 @@
 
 .nc-skill-pop-status {
   margin: 0;
+  flex-shrink: 0;
   font-size: var(--nc-fs-xs);
+  line-height: 1.32;
   font-weight: 600;
   color: var(--nc-danger-coral);
 }
@@ -808,7 +820,7 @@
 .nc-party-slot {
   appearance: none;
   position: relative;
-  width: 218px;
+  width: 224px;
   min-height: 138px;
   padding: 10px 8px 8px;
   text-align: left;
@@ -967,7 +979,7 @@
 .nc-slot-emblems {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -996,7 +1008,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 88px;
+  max-width: 96px;
   background: var(--nc-ink-deep);
   border: 1px solid var(--nc-border-strong);
   color: var(--nc-text-secondary);
@@ -2144,12 +2156,25 @@
     gap: 4px;
   }
 
+  .nc-binding-factors {
+    gap: 4px;
+  }
+
+  .nc-factor-chip {
+    padding: 2px 5px;
+  }
+
+  .nc-condition-pill {
+    padding: 2px 6px;
+  }
+
   .nc-battle-actions {
     gap: 3px;
   }
 
   .nc-battle-action-btn {
     padding: 2px 5px;
+    line-height: 20px;
   }
 
   .nc-relic-panel {
@@ -3566,9 +3591,17 @@
 /* 1280x720 desktop density: popover clearance above back-row mini-plate + Codex inspector skills above the fold (all fonts >= 12px) */
 @media (max-height: 780px) {
   .nc-skill-popover {
-    max-height: 100px;
+    max-height: 106px;
     padding: 6px 10px;
-    overflow-y: auto;
+    overflow: hidden;
+  }
+
+  .nc-skill-pop-desc {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
   }
 
   .nc-relic-popover {
