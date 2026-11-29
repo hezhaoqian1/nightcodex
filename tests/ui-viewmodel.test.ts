@@ -650,6 +650,116 @@ describe('Isolated preview ViewModel adapter', () => {
     expect(settlementSnap.phase).toBe('victory');
     expect(settlementSnap.settlement?.outcome).toBe('victory');
   });
+
+  it('guards missing statuses/enemyIntents, evaluates stacks costs per selectedTargetIndex, handles insufficient_stacks/status_applied/echo_discharge, and emits empty activeSkills when all allies faint', () => {
+    const run = createRun(20261128, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+    });
+    const battled = advanceIntoBattleViaBfs(run);
+    expect(battled.phase).toBe('battle');
+    expect(battled.battle).not.toBeNull();
+    if (!battled.battle) {
+      throw new Error('Expected battle state');
+    }
+
+    // 1. Legacy/corrupt partial RunState missing statuses and enemyIntents never throws
+    const partialState = {
+      ...battled,
+      party: {
+        ...battled.party,
+        members: battled.party.members.map((m) => ({
+          ...m,
+          statuses: undefined as unknown as typeof m.statuses,
+        })),
+      },
+      battle: {
+        ...battled.battle,
+        enemyIntents: undefined as unknown as typeof battled.battle.enemyIntents,
+      },
+    };
+    const partialVm = projectRunStateToViewModel(partialState, { content: CONTENT_PACK });
+    expect(partialVm.battle?.enemyIntents).toEqual([]);
+    expect(partialVm.party[0]?.statuses ?? []).toEqual([]);
+
+    // 2. cost.type === 'stacks' (corrode_detonate: target corrode x2) accurately flips castable per selectedTargetIndex
+    const stackedEnemiesState: RunState = {
+      ...battled,
+      battle: {
+        ...battled.battle,
+        enemies: battled.battle.enemies.map((e, i) => ({
+          ...e,
+          statuses: i === 1 ? [{ id: 'corrode', stacks: 2, duration: 2 }] : [],
+        })),
+      },
+      lastEvents: [
+        { type: 'action_ignored', inputType: 'use_skill', reason: 'insufficient_stacks' },
+        { type: 'status_applied', targetUid: battled.battle.enemies[0]!.uid, statusId: 'corrode', stacks: 2 },
+        {
+          type: 'attack_resolved',
+          actorUid: battled.party.members[0]!.uid,
+          targetUid: battled.battle.enemies[0]!.uid,
+          skillId: 'echo_discharge',
+          damage: 9,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+      ],
+    };
+    const vmTarget0 = projectRunStateToViewModel(stackedEnemiesState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    const stackSkillDef = CONTENT_PACK.skills.find(
+      (s) => s.trigger === 'active' && s.cost.type === 'stacks' && s.cost.from === 'target',
+    );
+    expect(stackSkillDef).toBeDefined();
+    const detSkill0 = vmTarget0.battle?.activeSkills?.find((s) => s.id === stackSkillDef?.id);
+    expect(detSkill0?.castable).toBe(false);
+    expect(detSkill0?.blockedReason).toContain('蚀×2');
+    expect(vmTarget0.battle?.recentEvents.some((e) => e.label === '蚀 +2')).toBe(true);
+    expect(vmTarget0.battle?.recentEvents.some((e) => e.label === '回声 9')).toBe(true);
+
+    if (battled.battle.enemies.length >= 2) {
+      const vmTarget1 = projectRunStateToViewModel(stackedEnemiesState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+      const detSkill1 = vmTarget1.battle?.activeSkills?.find((s) => s.id === stackSkillDef?.id);
+      expect(detSkill1?.castable).toBe(true);
+    }
+
+    // 3. action_ignored insufficient_stacks produces clear whisper text
+    const stacksBlockedVm = projectRunStateToViewModel(
+      {
+        ...battled,
+        lastEvents: [{ type: 'action_ignored', inputType: 'use_skill', reason: 'insufficient_stacks' }],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(stacksBlockedVm.latestEventLine).toContain('状态层数不足');
+
+    // 4. All-fainted party in battle emits explicit activeSkills: [] (never undefined fallback)
+    // and non-battle phase with stale battle object returns battle: null
+    const allDeadVm = projectRunStateToViewModel(
+      {
+        ...battled,
+        party: {
+          ...battled.party,
+          members: battled.party.members.map((m) => ({ ...m, hp: 0 })),
+        },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(allDeadVm.battle?.activeSkills).toEqual([]);
+
+    const staleGameoverVm = projectRunStateToViewModel(
+      { ...battled, phase: 'gameover' },
+      { content: CONTENT_PACK },
+    );
+    expect(staleGameoverVm.battle).toBeNull();
+  });
 });
 
 describe('UI import boundary and originality redlines', () => {

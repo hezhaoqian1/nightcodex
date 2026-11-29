@@ -52,6 +52,7 @@ import type {
 export interface LiveAdapterOptions {
   readonly content?: ContentPack;
   readonly getAudioMuted?: () => boolean;
+  readonly getSelectedTargetIndex?: () => number;
 }
 
 interface ContentIndex {
@@ -111,6 +112,7 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
 function resolveSkillDisplayName(skillId: string, index: ContentIndex): string {
   if (skillId === 'basic_strike') return '基础击';
   if (skillId === 'probe_weakness') return '压制破绽';
+  if (skillId === 'echo_discharge') return '回声迸发';
   return index.skillsById.get(skillId)?.name ?? skillId;
 }
 
@@ -141,6 +143,20 @@ export function resolveSpeciesDisplayName(
   return speciesId;
 }
 
+const VISUAL_CLAN_CACHE = new WeakMap<
+  ContentPack,
+  ReadonlyMap<string, { readonly clan: Clan; readonly element: Element }>
+>();
+
+const FALLBACK_VISUAL_CLANS: Readonly<
+  Record<Clan, { readonly clan: Clan; readonly element: Element }>
+> = {
+  corrode: { clan: 'corrode', element: 'water' },
+  seal: { clan: 'seal', element: 'earth' },
+  ember: { clan: 'ember', element: 'fire' },
+  echo: { clan: 'echo', element: 'metal' },
+};
+
 /**
  * Pure presentation visual-clan lookup for map encounter icons where `EncounterNode`
  * carries `speciesId` without `clan`. Battle units always read `unit.clan` directly from RunState.
@@ -150,17 +166,26 @@ export function resolveVisualClanForSpecies(
   content?: ContentPack,
 ): { readonly clan: Clan; readonly element: Element } {
   if (content) {
-    const found = content.species.find((s) => s.id === speciesId);
-    if (found) return { clan: found.clan, element: found.element };
+    let cached = VISUAL_CLAN_CACHE.get(content);
+    if (cached === undefined) {
+      const map = new Map<string, { readonly clan: Clan; readonly element: Element }>();
+      for (const sp of content.species) {
+        map.set(sp.id, { clan: sp.clan, element: sp.element });
+      }
+      VISUAL_CLAN_CACHE.set(content, map);
+      cached = map;
+    }
+    const found = cached.get(speciesId);
+    if (found) return found;
   }
   const fromDataset = SPECIES_BY_ID.get(speciesId);
   if (fromDataset) return { clan: fromDataset.clan, element: fromDataset.element };
 
   const lower = speciesId.toLowerCase();
-  if (lower.includes('corrode')) return { clan: 'corrode', element: 'water' };
-  if (lower.includes('seal')) return { clan: 'seal', element: 'earth' };
-  if (lower.includes('ember')) return { clan: 'ember', element: 'fire' };
-  return { clan: 'echo', element: 'metal' };
+  if (lower.includes('corrode')) return FALLBACK_VISUAL_CLANS.corrode;
+  if (lower.includes('seal')) return FALLBACK_VISUAL_CLANS.seal;
+  if (lower.includes('ember')) return FALLBACK_VISUAL_CLANS.ember;
+  return FALLBACK_VISUAL_CLANS.echo;
 }
 
 function resolveNameWithIndex(speciesId: string, index: ContentIndex): string {
@@ -252,12 +277,33 @@ function resolveStatusDisplay(statusId: string): {
   return { shortLabel: statusId, tone: 'debuff' };
 }
 
-function projectStatuses(statuses: readonly StatusEffectState[]): readonly StatusEffectView[] {
+function readUnitStatusStacks(unit: CreatureInstance | undefined, statusId: string): number {
+  if (unit === undefined || unit.hp <= 0) {
+    return 0;
+  }
+  if (statusId === 'weakness') {
+    return Number.isFinite(unit.weakness) && unit.weakness > 0 ? Math.floor(unit.weakness) : 0;
+  }
+  let total = 0;
+  for (const st of unit.statuses ?? []) {
+    if (st && st.id === statusId && Number.isFinite(st.stacks) && st.stacks > 0) {
+      total += Math.floor(st.stacks);
+    }
+  }
+  return total;
+}
+
+function projectStatuses(
+  statuses: readonly StatusEffectState[] | undefined,
+): readonly StatusEffectView[] {
   const out: StatusEffectView[] = [];
-  for (const st of statuses) {
+  for (const st of statuses ?? []) {
+    if (!st || typeof st.id !== 'string') {
+      continue;
+    }
     const id = st.id.trim();
     const stacks = Number.isFinite(st.stacks) ? Math.floor(st.stacks) : 0;
-    if (id.length === 0 || id === 'weakness' || stacks <= 0) {
+    if (id.length === 0 || id === 'weakness' || id === 'pending_echo' || stacks <= 0) {
       continue;
     }
     const meta = resolveStatusDisplay(id);
@@ -276,10 +322,11 @@ function projectUnitSkills(
   unit: CreatureInstance,
   index: ContentIndex,
   skillCooldowns?: Readonly<Record<string, number>>,
+  primaryTarget?: CreatureInstance,
 ): readonly SkillSlotView[] {
   const keyHints = ['J', 'K', 'L'] as const;
   const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
-    unit.skillIds.length > 0
+    (unit.skillIds ?? []).length > 0
       ? unit.skillIds.map((skillId, rawIndex) => ({ skillId, rawIndex }))
       : [
           { skillId: 'basic_strike', rawIndex: 0 },
@@ -333,6 +380,19 @@ function projectUnitSkills(
       } else if (cost.type === 'stacks') {
         const stLabel = cost.statusId ? resolveStatusDisplay(cost.statusId).shortLabel : '层';
         costTag = `${stLabel}×${costAmount}`;
+        if (castable) {
+          if (cost.statusId !== undefined && cost.from !== undefined) {
+            const holder = cost.from === 'self' ? unit : primaryTarget;
+            const available = readUnitStatusStacks(holder, cost.statusId);
+            if (available < costAmount) {
+              castable = false;
+              blockedReason = `需${cost.from === 'self' ? '自身' : '目标'}${stLabel}×${costAmount}`;
+            }
+          } else if (unit.charge < costAmount) {
+            castable = false;
+            blockedReason = `需充能 ${costAmount}`;
+          }
+        }
       }
     }
     if (costTag === null && cooldownRemaining > 0) {
@@ -360,8 +420,10 @@ function projectUnit(
   isBoss: boolean,
   index: ContentIndex,
   skillCooldowns?: Readonly<Record<string, number>>,
+  primaryTarget?: CreatureInstance,
 ): UnitView {
-  const skills = side === 'ally' ? projectUnitSkills(unit, index, skillCooldowns) : [];
+  const skills =
+    side === 'ally' ? projectUnitSkills(unit, index, skillCooldowns, primaryTarget) : [];
   const statuses = projectStatuses(unit.statuses);
 
   return {
@@ -592,12 +654,14 @@ export function projectSimBattleEvents(
     switch (ev.type) {
       case 'attack_resolved': {
         const totalImpact = ev.damage + ev.blockedByShield;
+        const isEchoDischarge = ev.skillId === 'echo_discharge';
+        const hitVerb = isEchoDischarge ? '回声' : ev.isCrit ? '暴击' : '命中';
         const label =
           ev.damage === 0 && ev.blockedByShield > 0
-            ? `盾 -${ev.blockedByShield}`
+            ? `${isEchoDischarge ? '回声盾' : '盾'} -${ev.blockedByShield}`
             : ev.blockedByShield > 0
-              ? `${ev.isCrit ? '暴击' : '命中'} ${ev.damage}（破盾 ${ev.blockedByShield}）`
-              : `${ev.isCrit ? '暴击' : '命中'} ${ev.damage}`;
+              ? `${hitVerb} ${ev.damage}（破盾 ${ev.blockedByShield}）`
+              : `${hitVerb} ${ev.damage}`;
         out.push({
           id,
           kind: ev.isCrit ? 'crit' : 'hit',
@@ -653,6 +717,22 @@ export function projectSimBattleEvents(
           label: `虚弱 +${ev.stacks}`,
         });
         break;
+      case 'status_applied': {
+        if (ev.statusId === 'pending_echo') {
+          break;
+        }
+        const meta = resolveStatusDisplay(ev.statusId);
+        out.push({
+          id,
+          kind: 'weakness_add',
+          sourceId: null,
+          targetId: ev.targetUid,
+          value: ev.stacks,
+          effectiveness: null,
+          label: `${meta.shortLabel} +${ev.stacks}`,
+        });
+        break;
+      }
       case 'active_switched': {
         const fromUid = partyMembers[ev.fromIndex]?.uid ?? null;
         const toUid = partyMembers[ev.toIndex]?.uid ?? null;
@@ -748,6 +828,9 @@ function formatWhisperForEvent(
     case 'weakness_applied':
       return `${prefix}破绽叠加 +${ev.stacks}（共 ${ev.totalWeakness}/5 层）`;
     case 'status_applied': {
+      if (ev.statusId === 'pending_echo') {
+        return null;
+      }
       const meta = resolveStatusDisplay(ev.statusId);
       const stacks = Number.isFinite(ev.stacks) ? Math.max(1, Math.floor(ev.stacks)) : 1;
       return `${prefix}施加「${meta.shortLabel}」×${stacks}`;
@@ -789,6 +872,8 @@ function formatWhisperForEvent(
       switch (ev.reason) {
         case 'insufficient_charge':
           return `${prefix}充能不足，无法施放该技`;
+        case 'insufficient_stacks':
+          return `${prefix}所需状态层数不足，无法施放该技`;
         case 'insufficient_hp':
           return `${prefix}气血不足，无法燃血施放`;
         case 'skill_on_cooldown':
@@ -881,13 +966,14 @@ function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyInte
     };
   }
   if (intent.targetRow === 'all') {
+    const backPct = def?.effects !== undefined && def.effects.length > 0 ? 85 : 60;
     return {
       actorUid: intent.actorUid,
       targetRow: intent.targetRow,
       estimatedDamage: estDmg,
       kind: 'sweep',
       skillName,
-      label: `群攻 · 预计 ${estDmg} 伤 (后排60%)`,
+      label: `群攻 · 预计 ${estDmg} 伤 (后排${backPct}%)`,
       shortLabel: `▲ 群攻 ${estDmg}伤`,
     };
   }
@@ -909,16 +995,17 @@ function projectBattle(
   index: ContentIndex,
 ): BattleView | null {
   const { battle } = state;
-  if (!battle) {
+  if (state.phase !== 'battle' || !battle) {
     return null;
   }
 
-  const livingFrontIdx = battle.enemies.findIndex((enemy) => enemy.hp > 0 && enemy.row === 'front');
-  const firstLivingIdx = battle.enemies.findIndex((enemy) => enemy.hp > 0);
+  const rawEnemies = battle.enemies ?? [];
+  const livingFrontIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0 && enemy.row === 'front');
+  const firstLivingIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0);
   const activeFoeIdx =
     livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
 
-  const foes: UnitView[] = battle.enemies.map((enemy, idx) =>
+  const foes: UnitView[] = rawEnemies.map((enemy, idx) =>
     projectUnit(enemy, 'foe', idx === activeFoeIdx, battle.isBoss && idx === 0, index),
   );
 
@@ -930,31 +1017,33 @@ function projectBattle(
     foes[0] ??
     null;
 
-  const { pactFactors } = battle;
-  const attemptsRemaining = Math.max(0, battle.maxPactAttempts - battle.pactAttempts);
-  const binding: BindingTelemetryView | null = pactTarget
-    ? {
-        targetInstanceId: pactTarget.instanceId,
-        targetSpeciesId: pactTarget.speciesId,
-        targetName: pactTarget.name,
-        chancePct: bpToDisplayPct(pactFactors.chanceBp),
-        breakdown: {
-          basePct: bpToDisplayPct(pactFactors.breakdown.baseBp),
-          weaknessBonusPct: bpToDisplayPct(pactFactors.breakdown.weaknessBp),
-          sameClanCount: pactFactors.sameClanCount,
-          sameClanBonusPct: bpToDisplayPct(pactFactors.breakdown.sameClanBp),
-          hostilityPenaltyPct: bpToDisplayPct(pactFactors.breakdown.hostilityPenaltyBp),
-        },
-        bondConditionLabel: formatBondConditionLabel(pactFactors.bondCondition),
-        conditionMet: pactFactors.conditionMet,
-        attemptsRemaining,
-        maxAttempts: battle.maxPactAttempts,
-        enrageStacks: battle.enemyEnrageStacks,
-        effectiveHostility: pactFactors.hostility,
-      }
-    : null;
+  const pactFactors = battle.pactFactors;
+  const breakdown = pactFactors?.breakdown;
+  const attemptsRemaining = Math.max(0, (battle.maxPactAttempts ?? 0) - (battle.pactAttempts ?? 0));
+  const binding: BindingTelemetryView | null =
+    pactTarget && pactFactors
+      ? {
+          targetInstanceId: pactTarget.instanceId,
+          targetSpeciesId: pactTarget.speciesId,
+          targetName: pactTarget.name,
+          chancePct: bpToDisplayPct(pactFactors.chanceBp),
+          breakdown: {
+            basePct: bpToDisplayPct(breakdown?.baseBp ?? 0),
+            weaknessBonusPct: bpToDisplayPct(breakdown?.weaknessBp ?? 0),
+            sameClanCount: pactFactors.sameClanCount,
+            sameClanBonusPct: bpToDisplayPct(breakdown?.sameClanBp ?? 0),
+            hostilityPenaltyPct: bpToDisplayPct(breakdown?.hostilityPenaltyBp ?? 0),
+          },
+          bondConditionLabel: formatBondConditionLabel(pactFactors.bondCondition),
+          conditionMet: pactFactors.conditionMet,
+          attemptsRemaining,
+          maxAttempts: battle.maxPactAttempts,
+          enrageStacks: battle.enemyEnrageStacks,
+          effectiveHostility: pactFactors.hostility,
+        }
+      : null;
 
-  const enemyIntents: EnemyIntentView[] = battle.enemyIntents.map((intent) =>
+  const enemyIntents: EnemyIntentView[] = (battle.enemyIntents ?? []).map((intent) =>
     projectEnemyIntent(intent, index),
   );
 
@@ -1038,7 +1127,7 @@ function projectBattle(
     enemyIntents,
     turnOrder,
     livingFoeCount,
-    ...(activeAlly?.skills ? { activeSkills: activeAlly.skills } : {}),
+    activeSkills: activeAlly?.skills ?? [],
   };
 }
 
@@ -1064,7 +1153,21 @@ function projectWithIndex(
   state: RunState,
   index: ContentIndex,
   audioMuted: boolean,
+  selectedTargetIndex?: number,
 ): UiViewModel {
+  const battleEnemies = state.phase === 'battle' ? (state.battle?.enemies ?? []) : [];
+  const requestedEnemy =
+    selectedTargetIndex !== undefined &&
+    Number.isInteger(selectedTargetIndex) &&
+    selectedTargetIndex >= 0 &&
+    selectedTargetIndex < battleEnemies.length
+      ? battleEnemies[selectedTargetIndex]
+      : undefined;
+  const primaryEnemyTarget =
+    requestedEnemy !== undefined && requestedEnemy.hp > 0
+      ? requestedEnemy
+      : battleEnemies.find((e) => e.hp > 0);
+
   const party = state.party.members.map((member, idx) =>
     projectUnit(
       member,
@@ -1073,6 +1176,7 @@ function projectWithIndex(
       false,
       index,
       state.battle?.skillCooldowns,
+      primaryEnemyTarget,
     ),
   );
 
@@ -1092,9 +1196,18 @@ function projectWithIndex(
 
 export function projectRunStateToViewModel(
   state: RunState,
-  options?: { readonly content?: ContentPack; readonly audioMuted?: boolean },
+  options?: {
+    readonly content?: ContentPack;
+    readonly audioMuted?: boolean;
+    readonly selectedTargetIndex?: number;
+  },
 ): UiViewModel {
-  return projectWithIndex(state, buildContentIndex(options?.content), Boolean(options?.audioMuted));
+  return projectWithIndex(
+    state,
+    buildContentIndex(options?.content),
+    Boolean(options?.audioMuted),
+    options?.selectedTargetIndex,
+  );
 }
 
 export function createLiveViewModelSource(
@@ -1105,7 +1218,12 @@ export function createLiveViewModelSource(
   return Object.freeze({
     mode: 'live' as const,
     getSnapshot(): UiViewModel {
-      return projectWithIndex(getState(), index, options?.getAudioMuted?.() ?? false);
+      return projectWithIndex(
+        getState(),
+        index,
+        options?.getAudioMuted?.() ?? false,
+        options?.getSelectedTargetIndex?.(),
+      );
     },
   });
 }

@@ -53,6 +53,7 @@ export function mountNightcodexApp(rootElement: HTMLElement | null): NightcodexA
     game,
     scene,
     destroy(): void {
+      scene.dispose();
       game.destroy(true);
       shell.remove();
     },
