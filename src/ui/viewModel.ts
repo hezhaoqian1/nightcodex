@@ -43,6 +43,16 @@ export interface SkillSlotView {
   readonly blockedReason?: string | null;
 }
 
+export type StatusTone = 'corrode' | 'seal' | 'echo' | 'ember' | 'debuff';
+
+export interface StatusEffectView {
+  readonly id: string;
+  readonly shortLabel: string;
+  readonly stacks: number;
+  readonly duration: number;
+  readonly tone: StatusTone;
+}
+
 export interface UnitView {
   readonly instanceId: string;
   readonly speciesId: string;
@@ -61,6 +71,8 @@ export interface UnitView {
   readonly charge: number;
   /** Null when live sim has not exposed a charge cap yet (presentation never invents one). */
   readonly maxCharge: number | null;
+  readonly spd?: number;
+  readonly statuses?: readonly StatusEffectView[];
   readonly affixes: readonly AffixView[];
   readonly skills?: readonly SkillSlotView[];
 }
@@ -169,11 +181,16 @@ export interface BattleEventView {
   readonly label: string;
 }
 
+export type EnemyIntentKind = 'attack' | 'sweep' | 'shield' | 'heal' | 'debuff';
+
 export interface EnemyIntentView {
   readonly actorUid: string;
   readonly targetRow: RowPosition | 'all';
   readonly estimatedDamage: number;
   readonly label: string;
+  readonly kind?: EnemyIntentKind;
+  readonly skillName?: string;
+  readonly shortLabel?: string;
 }
 
 export interface TurnOrderSlotView {
@@ -184,6 +201,7 @@ export interface TurnOrderSlotView {
   readonly clan: ClanId;
   readonly element: ElementId;
   readonly isCurrent: boolean;
+  readonly spd?: number;
 }
 
 export interface BattleView {
@@ -198,6 +216,9 @@ export interface BattleView {
   readonly enemyIntents?: readonly EnemyIntentView[];
   readonly turnOrder?: readonly TurnOrderSlotView[];
   readonly activeSkills?: readonly SkillSlotView[];
+  readonly selectedTargetName?: string | null;
+  readonly selectedTargetRow?: RowPosition | null;
+  readonly livingFoeCount?: number;
 }
 
 export interface SettlementView {
@@ -244,6 +265,7 @@ export interface UiActionHandlers {
   readonly onToggleMute?: () => void;
   readonly onSelectRelic?: (relicId: string) => void;
   readonly onUseSkill?: (skillIndex: number) => void;
+  readonly onCycleTarget?: () => void;
   readonly onAttemptPact?: () => void;
   readonly onFlee?: () => void;
   readonly onManualSave?: () => void;

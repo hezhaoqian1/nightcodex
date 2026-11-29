@@ -325,6 +325,7 @@ interface PartySlotRefs {
   readonly chargeBadge: HTMLSpanElement;
   readonly chargeCanvas: HTMLCanvasElement;
   readonly chargeText: HTMLSpanElement;
+  readonly statusPillsWrap: HTMLSpanElement;
 }
 
 function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySlotRefs {
@@ -420,8 +421,12 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   chargeBadge.appendChild(chargeCanvas);
   chargeBadge.appendChild(chargeText);
 
+  const statusPillsWrap = createEl('span', 'nc-status-pills');
+  statusPillsWrap.hidden = true;
+
   statusRow.appendChild(weaknessBadge);
   statusRow.appendChild(chargeBadge);
+  statusRow.appendChild(statusPillsWrap);
   contentWrap.appendChild(statusRow);
 
   button.appendChild(contentWrap);
@@ -456,6 +461,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     chargeBadge,
     chargeCanvas,
     chargeText,
+    statusPillsWrap,
   };
 }
 
@@ -468,6 +474,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.activeSeal.hidden = true;
     slot.emptyLabel.hidden = false;
     slot.contentWrap.style.display = 'none';
+    slot.statusPillsWrap.replaceChildren();
+    slot.statusPillsWrap.hidden = true;
     return;
   }
 
@@ -580,6 +588,25 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     drawStatusGlyph(chCtx, 'charge', 6.5, 6.5, 13, {
       color: isChargeFull ? PALETTE.amberBright : PALETTE.textSecondary,
     });
+  }
+
+  // Compact clan/combat status pills (hidden when empty for zero clutter)
+  const validStatuses = (unit.statuses ?? []).filter(
+    (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
+  );
+  slot.statusPillsWrap.replaceChildren();
+  if (validStatuses.length > 0) {
+    slot.statusPillsWrap.hidden = false;
+    for (const st of validStatuses.slice(0, 2)) {
+      const chip = createEl(
+        'span',
+        `nc-status-badge nc-status-badge--${st.tone} nc-num`,
+        `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
+      );
+      slot.statusPillsWrap.appendChild(chip);
+    }
+  } else {
+    slot.statusPillsWrap.hidden = true;
   }
 }
 
@@ -806,6 +833,9 @@ export function mountHud(
   const skillBtn2 = createEl('button', 'nc-btn nc-battle-action-btn', '[L] 秘技');
   skillBtn2.type = 'button';
   skillBtn2.hidden = true;
+  const targetBtn = createEl('button', 'nc-btn nc-battle-action-btn nc-battle-action-btn--target', '[Tab] 切目标');
+  targetBtn.type = 'button';
+  targetBtn.hidden = true;
   const pactBtn = createEl('button', 'nc-btn nc-btn--amber nc-battle-action-btn', '[P] 尝试结契');
   pactBtn.type = 'button';
   const fleeBtn = createEl('button', 'nc-btn nc-battle-action-btn', '[F] 撤退');
@@ -814,6 +844,7 @@ export function mountHud(
   battleActions.appendChild(skillBtn0);
   battleActions.appendChild(skillBtn1);
   battleActions.appendChild(skillBtn2);
+  battleActions.appendChild(targetBtn);
   battleActions.appendChild(pactBtn);
   battleActions.appendChild(fleeBtn);
 
@@ -1170,6 +1201,18 @@ export function mountHud(
         btn.dataset.skillIndex = String(sk?.skillIndex ?? i);
       }
 
+      const livingFoeCount =
+        battle.livingFoeCount ?? battle.foes.filter((f) => f.hp > 0).length;
+      const showTargetCycle = handlers?.onCycleTarget !== undefined && livingFoeCount >= 2;
+      targetBtn.hidden = !showTargetCycle;
+      if (showTargetCycle) {
+        const fallbackFoe = battle.foes.find((f) => f.hp > 0);
+        const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
+        const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
+        targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
+        targetBtn.title = '按 [Tab] 或 [Q] 切换技能攻击目标（后排目标受 60% 伤害）';
+      }
+
       const canPact = binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;
       pactBtn.textContent =
@@ -1179,7 +1222,12 @@ export function mountHud(
 
       const canFlee = battle.canFlee !== false && battle.isBoss !== true;
       fleeBtn.disabled = !canFlee;
-      fleeBtn.textContent = canFlee ? '[F] 撤退 (+10敌意)' : '镇守不可撤退';
+      fleeBtn.textContent = canFlee
+        ? showTargetCycle
+          ? '[F] 撤退'
+          : '[F] 撤退 (+10敌意)'
+        : '镇守不可撤退';
+      fleeBtn.title = canFlee ? '撤退脱战（本层敌意 +10）' : '镇守首领不可撤退';
       battleActionHint.hidden = true;
     } else if (battle.canFlee !== undefined) {
       battleActionHint.hidden = false;
@@ -1237,6 +1285,11 @@ export function mountHud(
     handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn2, 2));
   };
 
+  const onTargetClick = (): void => {
+    targetBtn.blur();
+    handlers?.onCycleTarget?.();
+  };
+
   const onPactClick = (): void => {
     pactBtn.blur();
     handlers?.onAttemptPact?.();
@@ -1292,6 +1345,7 @@ export function mountHud(
   skillBtn0.addEventListener('click', onSkill0Click);
   skillBtn1.addEventListener('click', onSkill1Click);
   skillBtn2.addEventListener('click', onSkill2Click);
+  targetBtn.addEventListener('click', onTargetClick);
   pactBtn.addEventListener('click', onPactClick);
   fleeBtn.addEventListener('click', onFleeClick);
   document.addEventListener('mousedown', onDocumentPointerDown);
@@ -1407,6 +1461,7 @@ export function mountHud(
     skillBtn0.removeEventListener('click', onSkill0Click);
     skillBtn1.removeEventListener('click', onSkill1Click);
     skillBtn2.removeEventListener('click', onSkill2Click);
+    targetBtn.removeEventListener('click', onTargetClick);
     pactBtn.removeEventListener('click', onPactClick);
     fleeBtn.removeEventListener('click', onFleeClick);
     relicList.removeEventListener('click', onRelicClick);
