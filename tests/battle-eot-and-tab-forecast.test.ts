@@ -1143,6 +1143,127 @@ describe('Track G Part 3: HUD .nc-eot-badge, R17 Switch Badge Coexistence, Clean
     expect(leakedCanvases).toHaveLength(0);
   });
 
+  it('RedTeam R1 P2: caps visible status pills to 1 + overflow when both switchBadge and eotBadge are visible on a bench card, and restores 2 + overflow when only 1 badge is visible', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement);
+
+    const base = walkIntoFirstBattle(16780, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'ember_candle' },
+      { speciesId: 'corrode_moss' },
+    ]);
+    const foeTemplate = base.battle!.enemies[0]!;
+    const frontMetalFoe = makePassiveShieldOnlyEnemy(foeTemplate, {
+      uid: 'foe_p2_metal',
+      speciesId: 'echo_knell',
+      element: 'metal',
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      spd: 9,
+      statuses: [],
+    });
+
+    const threeStatuses = [
+      { id: 'ember', stacks: 2, duration: 2 },
+      { id: 'corrode', stacks: 4, duration: 2 },
+      { id: 'seal', stacks: 3, duration: 2 },
+    ] as const;
+
+    const p2State = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        // Active [0]: ONLY eotBadge visible (no switchBadge) + 3 statuses -> 2 visible pills + `+1`
+        { hp: 40, maxHp: 80, shield: 0, spd: 16, statuses: [...threeStatuses] },
+        // Bench [1] ember_candle (Fire vs Metal -> `克敌 ▲` switchBadge) + corrode 4 (`末·致死!` eotBadge at hp 9) + 3 statuses -> 1 visible pill + `+2`
+        { hp: 9, maxHp: 84, shield: 0, spd: 14, statuses: [...threeStatuses] },
+        // Bench [2] corrode_moss (Wood vs Metal -> `遭克 ▼` switchBadge ONLY, no corrode/eotBadge) + 3 non-corrode statuses -> 2 visible pills + `+1`
+        {
+          hp: 80,
+          maxHp: 80,
+          shield: 0,
+          spd: 12,
+          statuses: [
+            { id: 'seal', stacks: 3, duration: 2 },
+            { id: 'echo', stacks: 2, duration: 2 },
+            { id: 'vulnerable', stacks: 1, duration: 2 },
+          ],
+        },
+      ],
+      enemies: [frontMetalFoe],
+      enemyIntents: [
+        {
+          actorUid: frontMetalFoe.uid,
+          skillId: 'seal_bulwark',
+          targetSide: 'enemy',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+      ],
+    });
+
+    const vmBothBadges = projectRunStateToViewModel(p2State, { content: CONTENT_PACK });
+    hud.update(vmBothBadges, { isPreview: false });
+
+    const slots = dom.host.findAll((el) => el.classList.contains('nc-party-slot'));
+    expect(slots).toHaveLength(3);
+
+    const pills0 = slots[0]!.findByClass('nc-status-pills')!;
+    const pills1 = slots[1]!.findByClass('nc-status-pills')!;
+    const pills2 = slots[2]!.findByClass('nc-status-pills')!;
+    const sw1 = slots[1]!.findByClass('nc-switch-badge')!;
+    const eot1 = slots[1]!.findByClass('nc-eot-badge')!;
+
+    // Active [0] (eotBadge ONLY): 2 visible status pills + `+1` overflow = 3 children
+    expect(pills0.hidden).toBe(false);
+    expect(pills0.children.length).toBe(3);
+    expect(pills0.children[2]!.textContent).toBe('+1');
+    expect(pills0.children[2]!.title).toContain('刻印 3 层');
+
+    // Bench [1] (BOTH switchBadge `克敌 ▲` AND eotBadge `末·致死!` visible):
+    // capped to 1 visible status pill (prioritizing active corrode `蚀4`) + `+2` overflow = 2 children
+    // (prevents Row-3 clipping under max-height: 44px while preserving EOT cause tooltip!)
+    expect(sw1.hidden).toBe(false);
+    expect(eot1.hidden).toBe(false);
+    expect(pills1.hidden).toBe(false);
+    expect(pills1.children.length).toBe(2);
+    expect(pills1.children[0]!.textContent).toBe('蚀4');
+    expect(pills1.children[0]!.title).toContain('回合末');
+    expect(pills1.children[1]!.textContent).toBe('+2');
+    expect(pills1.children[1]!.title).toContain('残薪');
+    expect(pills1.children[1]!.title).toContain('刻印 3 层');
+
+    // Bench [2] (switchBadge ONLY): 2 visible status pills + `+1` overflow = 3 children
+    expect(pills2.hidden).toBe(false);
+    expect(pills2.children.length).toBe(3);
+    expect(pills2.children[2]!.textContent).toBe('+1');
+    expect(pills2.children[2]!.title).toContain('易伤×1');
+
+    // Memoization invalidation: clearing eotWarning on Bench [1] while keeping the exact same 3 statuses
+    // must immediately expand Bench [1] back to 2 visible status pills + `+1`!
+    const vmSwitchOnly: UiViewModel = {
+      ...vmBothBadges,
+      party: [
+        vmBothBadges.party[0]!,
+        { ...vmBothBadges.party[1]!, eotWarning: undefined },
+        vmBothBadges.party[2]!,
+      ],
+    };
+    hud.update(vmSwitchOnly, { isPreview: false });
+    expect(eot1.hidden).toBe(true);
+    expect(sw1.hidden).toBe(false);
+    expect(pills1.children.length).toBe(3);
+    expect(pills1.children[2]!.textContent).toBe('+1');
+
+    // Re-enabling eotWarning collapses Bench [1] back to 1 visible pill + `+2`
+    hud.update(vmBothBadges, { isPreview: false });
+    expect(eot1.hidden).toBe(false);
+    expect(pills1.children.length).toBe(2);
+    expect(pills1.children[1]!.textContent).toBe('+2');
+
+    hud.destroy();
+  });
+
   it('CSS stylesheet enforces >=12px font floor, line-height 1.25, colorblind-safe solid vs dashed borders, WCAG AA contrast, and zero forbidden terminology across owned files', () => {
     const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
     expect(css).toMatch(/\.nc-eot-badge\s*\{[^}]*font-size:\s*var\(--nc-fs-xs\)/);

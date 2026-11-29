@@ -890,6 +890,9 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     clearPartySlotEotBadge(slot);
   }
 
+  const hasSwitchAndEot = !slot.switchBadge.hidden && !slot.eotBadge.hidden;
+  const maxVisibleStatusChips = hasSwitchAndEot ? 1 : 2;
+
   // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)
   const validStatuses = (unit.statuses ?? []).filter(
     (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
@@ -910,7 +913,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
       )
       .join('|') +
-    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}`;
+    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}|m:${maxVisibleStatusChips}`;
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
     const formatChipText = (st: (typeof validStatuses)[number]): string => {
@@ -963,23 +966,40 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           return `${label}×${stacks}${durSuffix}`;
       }
     };
-    const displayChips: Array<{ readonly tone: string; readonly text: string; readonly title: string }> =
-      validStatuses.map((st) => ({
-        tone: st.tone,
-        text: formatChipText(st),
-        title: describeStatus(st),
-      }));
+    const displayChips: Array<{
+      readonly id: string;
+      readonly tone: string;
+      readonly text: string;
+      readonly title: string;
+    }> = validStatuses.map((st) => ({
+      id: st.id,
+      tone: st.tone,
+      text: formatChipText(st),
+      title: describeStatus(st),
+    }));
     if (!hasEmberStatus && emberBonusPct > 0) {
       displayChips.unshift({
+        id: 'ember_bonus',
         tone: 'ember',
         text: `燃+${emberBonusPct}%`,
         title: `残薪增伤 +${emberBonusPct}%（按已损气血与烬层累加）`,
       });
     }
+    if (hasSwitchAndEot) {
+      // When both switch & EOT badges share the compact status row, keep the active corrode DoT pill
+      // visible in the single uncollapsed slot (compact width + preserves EOT cause clarity).
+      const corrodeIdx = displayChips.findIndex((item) => item.id === 'corrode');
+      if (corrodeIdx > 0) {
+        const [corrodeItem] = displayChips.splice(corrodeIdx, 1);
+        if (corrodeItem !== undefined) {
+          displayChips.unshift(corrodeItem);
+        }
+      }
+    }
     slot.statusPillsWrap.replaceChildren();
     if (displayChips.length > 0) {
       slot.statusPillsWrap.hidden = false;
-      for (const item of displayChips.slice(0, 2)) {
+      for (const item of displayChips.slice(0, maxVisibleStatusChips)) {
         const chip = createEl(
           'span',
           `nc-status-badge nc-status-badge--${item.tone} nc-num`,
@@ -988,8 +1008,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
         chip.title = item.title;
         slot.statusPillsWrap.appendChild(chip);
       }
-      if (displayChips.length > 2) {
-        const hiddenItems = displayChips.slice(2);
+      if (displayChips.length > maxVisibleStatusChips) {
+        const hiddenItems = displayChips.slice(maxVisibleStatusChips);
         const overflowChip = createEl(
           'span',
           'nc-status-badge nc-num',
