@@ -854,19 +854,24 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
 
   const pendingShrineOffer = value['pendingShrineOffer'];
-  if (pendingShrineOffer !== undefined && pendingShrineOffer !== null) {
-    const shrineList = dungeon['shrines'] as readonly {
-      readonly id: string;
-      readonly claimed: boolean;
-    }[];
-    const heldRelicIds = new Set(
-      (relics as readonly { readonly id: string }[]).map((r) => r.id),
-    );
-    if (
-      phase !== 'explore' ||
-      !isValidPendingShrineOffer(pendingShrineOffer, shrineList, heldRelicIds)
-    ) {
+  if (pendingShrineOffer !== undefined) {
+    if (shrineChoiceMode !== true) {
       return false;
+    }
+    if (pendingShrineOffer !== null) {
+      const shrineList = dungeon['shrines'] as readonly {
+        readonly id: string;
+        readonly claimed: boolean;
+      }[];
+      const heldRelicIds = new Set(
+        (relics as readonly { readonly id: string }[]).map((r) => r.id),
+      );
+      if (
+        phase !== 'explore' ||
+        !isValidPendingShrineOffer(pendingShrineOffer, shrineList, heldRelicIds)
+      ) {
+        return false;
+      }
     }
   }
 
@@ -1130,9 +1135,6 @@ export function loadMetaSave(storage?: StorageLike | null): LoadResult<MetaSaveP
   if (rawRes.value.trim().length === 0) {
     return { status: 'empty', reason: 'not_found' };
   }
-  if (rawRes.value.length > MAX_META_SAVE_CHARS) {
-    return { status: 'corrupted', reason: 'oversized_payload' };
-  }
 
   let parsed: unknown;
   try {
@@ -1233,10 +1235,6 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
   }
   if (rawRes.value.trim().length === 0) {
     return { status: 'empty', reason: 'not_found' };
-  }
-  if (rawRes.value.length > MAX_RUN_SAVE_CHARS) {
-    safeRemoveItem(target, RUN_STORAGE_KEY);
-    return { status: 'corrupted', reason: 'oversized_payload' };
   }
 
   let parsed: unknown;

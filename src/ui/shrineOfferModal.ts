@@ -28,6 +28,21 @@ const RELIC_CATEGORY_LABELS: Readonly<Record<RelicCategory, string>> = {
   pact: '结契遗物',
 };
 
+interface FocusableLike {
+  focus?: () => void;
+  readonly isConnected?: boolean;
+}
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLElement !== 'undefined') {
+    return value instanceof HTMLElement;
+  }
+  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -53,7 +68,8 @@ export function mountShrineOfferModal(
   let openState = false;
   let lastRenderSignature: string | null = null;
   let cardListenerCleanups: (() => void)[] = [];
-  let previouslyFocused: HTMLElement | null = null;
+  let currentCardButtons: HTMLButtonElement[] = [];
+  let previouslyFocused: FocusableLike | null = null;
 
   const restoreFocus = (): void => {
     const target = previouslyFocused;
@@ -68,6 +84,20 @@ export function mountShrineOfferModal(
       cleanup();
     }
     cardListenerCleanups = [];
+    currentCardButtons = [];
+  };
+
+  const getModalFocusables = (): readonly HTMLButtonElement[] => {
+    const out: HTMLButtonElement[] = [];
+    for (const btn of currentCardButtons) {
+      if (!btn.disabled && !btn.hidden) {
+        out.push(btn);
+      }
+    }
+    if (!skipBtn.disabled && !skipBtn.hidden) {
+      out.push(skipBtn);
+    }
+    return out;
   };
 
   const backdrop = createEl('div', 'nc-shrine-backdrop');
@@ -116,6 +146,41 @@ export function mountShrineOfferModal(
     callbacks.onSkip();
   };
 
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (!openState || destroyed || event.key !== 'Tab') {
+      return;
+    }
+    const focusables = getModalFocusables();
+    if (focusables.length === 0) {
+      event.preventDefault();
+      dialog.focus?.();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!first || !last) {
+      return;
+    }
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeIndex = focusables.indexOf(active as HTMLButtonElement);
+    const insideModal = activeIndex >= 0 || active === dialog;
+    if (event.shiftKey) {
+      if (!insideModal || active === first || active === dialog) {
+        event.preventDefault();
+        last.focus?.();
+      }
+    } else if (!insideModal || active === last) {
+      event.preventDefault();
+      first.focus?.();
+    }
+  };
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
+
   skipBtn.addEventListener('click', onSkipClick);
   container.appendChild(backdrop);
 
@@ -145,8 +210,8 @@ export function mountShrineOfferModal(
     ]);
 
     if (!wasOpen && typeof document !== 'undefined') {
-      const active = document.activeElement;
-      previouslyFocused = active instanceof HTMLElement ? active : null;
+      const active: unknown = document.activeElement;
+      previouslyFocused = isFocusableLike(active) ? active : null;
     }
 
     openState = true;
@@ -157,13 +222,19 @@ export function mountShrineOfferModal(
     }
     lastRenderSignature = signature;
 
+    const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
+    const prevFocusedCardIdx = currentCardButtons.indexOf(
+      activeBeforeRender as HTMLButtonElement,
+    );
+    const hadFocusOnSkip = activeBeforeRender === skipBtn;
+
     titleEl.textContent = options.length >= 3 ? '古坛遗物三选一' : '古坛遗物择取';
     cardsRow.dataset.count = String(options.length);
 
     clearCardListeners();
     cardsRow.replaceChildren();
 
-    let firstCard: HTMLButtonElement | null = null;
+    const nextCardButtons: HTMLButtonElement[] = [];
     for (let i = 0; i < options.length; i += 1) {
       const relic = options[i];
       if (relic === undefined) {
@@ -176,9 +247,7 @@ export function mountShrineOfferModal(
       card.type = 'button';
       card.dataset.optionIndex = String(optionIndex);
       card.dataset.relicId = relic.id;
-      if (firstCard === null) {
-        firstCard = card;
-      }
+      nextCardButtons.push(card);
 
       const cardHead = createEl('div', 'nc-shrine-card-head');
       cardHead.appendChild(createEl('span', 'nc-shrine-key nc-num', `[${optionIndex + 1}]`));
@@ -226,8 +295,16 @@ export function mountShrineOfferModal(
       cardsRow.appendChild(card);
     }
 
+    currentCardButtons = nextCardButtons;
+
     if (!wasOpen) {
-      firstCard?.focus?.();
+      (currentCardButtons[0] ?? skipBtn).focus?.();
+    } else if (!hadFocusOnSkip) {
+      const clampedIdx =
+        prevFocusedCardIdx >= 0
+          ? Math.min(prevFocusedCardIdx, Math.max(0, currentCardButtons.length - 1))
+          : 0;
+      (currentCardButtons[clampedIdx] ?? skipBtn).focus?.();
     }
   }
 
@@ -245,6 +322,9 @@ export function mountShrineOfferModal(
     lastRenderSignature = null;
     clearCardListeners();
     skipBtn.removeEventListener('click', onSkipClick);
+    if (hasWindowListeners && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    }
     backdrop.remove();
     if (wasOpen) {
       restoreFocus();

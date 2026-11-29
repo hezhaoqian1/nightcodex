@@ -216,13 +216,28 @@ class FakeElement extends FakeNode {
   }
 }
 
-const GLOBAL_DOM_KEYS = ['document', 'HTMLElement', 'HTMLButtonElement'] as const;
+const GLOBAL_DOM_KEYS = ['document', 'window', 'HTMLElement', 'HTMLButtonElement'] as const;
 
-function installFakeDom(): { readonly host: FakeElement; readonly restore: () => void } {
+interface InstalledFakeDom {
+  readonly host: FakeElement;
+  readonly document: {
+    activeElement: FakeElement | null;
+    createElement(tag: string): FakeElement;
+  };
+  readonly windowListeners: ListenerEntry[];
+  readonly dispatchWindowKey: (
+    key: string,
+    opts?: { readonly shiftKey?: boolean; readonly defaultPrevented?: boolean },
+  ) => { readonly defaultPrevented: boolean };
+  readonly restore: () => void;
+}
+
+function installFakeDom(options?: { readonly omitHtmlElement?: boolean }): InstalledFakeDom {
   const prevDescriptors = new Map<string, PropertyDescriptor | undefined>();
   for (const key of GLOBAL_DOM_KEYS) {
     prevDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
   }
+  const windowListeners: ListenerEntry[] = [];
   const fakeDocument: {
     activeElement: FakeElement | null;
     createElement(tag: string): FakeElement;
@@ -232,25 +247,64 @@ function installFakeDom(): { readonly host: FakeElement; readonly restore: () =>
       return new FakeElement(tag);
     },
   };
+  const fakeWindow = {
+    addEventListener(type: string, listener: (event: unknown) => void): void {
+      windowListeners.push({ type, listener });
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void): void {
+      const idx = windowListeners.findIndex((e) => e.type === type && e.listener === listener);
+      if (idx >= 0) {
+        windowListeners.splice(idx, 1);
+      }
+    },
+  };
   Object.defineProperty(globalThis, 'document', {
     value: fakeDocument,
     configurable: true,
     writable: true,
   });
-  Object.defineProperty(globalThis, 'HTMLElement', {
-    value: FakeElement,
+  Object.defineProperty(globalThis, 'window', {
+    value: fakeWindow,
     configurable: true,
     writable: true,
   });
-  Object.defineProperty(globalThis, 'HTMLButtonElement', {
-    value: FakeElement,
-    configurable: true,
-    writable: true,
-  });
+  if (options?.omitHtmlElement === true) {
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    Reflect.deleteProperty(globalThis, 'HTMLButtonElement');
+  } else {
+    Object.defineProperty(globalThis, 'HTMLElement', {
+      value: FakeElement,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'HTMLButtonElement', {
+      value: FakeElement,
+      configurable: true,
+      writable: true,
+    });
+  }
 
   const host = new FakeElement('div');
   return {
     host,
+    document: fakeDocument,
+    windowListeners,
+    dispatchWindowKey(key, opts) {
+      const evt = {
+        key,
+        shiftKey: opts?.shiftKey ?? false,
+        defaultPrevented: opts?.defaultPrevented ?? false,
+        preventDefault() {
+          evt.defaultPrevented = true;
+        },
+      };
+      for (const entry of [...windowListeners]) {
+        if (entry.type === 'keydown') {
+          entry.listener(evt);
+        }
+      }
+      return evt;
+    },
     restore() {
       for (const key of GLOBAL_DOM_KEYS) {
         const desc = prevDescriptors.get(key);
@@ -264,7 +318,7 @@ function installFakeDom(): { readonly host: FakeElement; readonly restore: () =>
   };
 }
 
-let activeDom: { readonly host: FakeElement; readonly restore: () => void } | null = null;
+let activeDom: InstalledFakeDom | null = null;
 afterEach(() => {
   activeDom?.restore();
   activeDom = null;
@@ -705,6 +759,20 @@ describe('Shrine 3-Choose-1 Relic Choice + Skip (祭坛遗物三选一 + 跳过�
           battle: null,
         },
       },
+      {
+        label: 'shrineChoiceMode:false with pendingShrineOffer present strictly rejected',
+        state: {
+          ...pending,
+          shrineChoiceMode: false,
+        },
+      },
+      {
+        label: 'omitted shrineChoiceMode with pendingShrineOffer present strictly rejected',
+        state: (() => {
+          const { shrineChoiceMode: _omitted, ...rest } = pending;
+          return rest;
+        })(),
+      },
     ];
 
     for (const tc of badCases) {
@@ -885,5 +953,132 @@ describe('Shrine 3-Choose-1 Relic Choice + Skip (祭坛遗物三选一 + 跳过�
     expect(exploreSrc).toContain('nextState.pendingShrineOffer != null');
     // Expanded 50-relic CONTENT_PACK compatibility
     expect(CONTENT_PACK.relics.length).toBeGreaterThanOrEqual(50);
+
+    // P3 CSS reduced-motion parity: .nc-shrine-card suppresses transitions & hover transform under prefers-reduced-motion: reduce
+    const stylesSrc = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+    const rmMatch = /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/.exec(
+      stylesSrc,
+    );
+    expect(rmMatch).not.toBeNull();
+    expect(rmMatch?.[1]).toContain('.nc-shrine-card');
+    expect(rmMatch?.[1]).toContain('.nc-shrine-card:hover');
+  });
+
+  it('[RedTeam P1] mounts and updates ShrineOfferModal safely when globalThis.HTMLElement is undefined', () => {
+    activeDom = installFakeDom({ omitHtmlElement: true });
+    expect(typeof (globalThis as { HTMLElement?: unknown }).HTMLElement).toBe('undefined');
+
+    const prevTrigger = new FakeElement('button');
+    prevTrigger.focus();
+
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: vi.fn(),
+      onSkip: vi.fn(),
+    });
+    const r0 = CONTENT_PACK.relics[0]!;
+    const offerView: ShrineOfferView = {
+      shrineId: 'shrine-1-0',
+      options: [
+        {
+          id: r0.id,
+          name: r0.name,
+          category: r0.category,
+          upside: r0.upsideSummary,
+          downside: r0.downsideSummary,
+          charges: null,
+          active: true,
+        },
+      ],
+    };
+
+    expect(() => modal.update(offerView)).not.toThrow();
+    expect(modal.isOpen()).toBe(true);
+    const cards = activeDom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-shrine-card'),
+    );
+    expect(cards).toHaveLength(1);
+    expect(activeDom.document.activeElement).toBe(cards[0]);
+
+    const prevFocusCount = prevTrigger.focusCount;
+    expect(() => modal.update(null)).not.toThrow();
+    expect(modal.isOpen()).toBe(false);
+    expect(prevTrigger.focusCount).toBe(prevFocusCount + 1);
+
+    modal.destroy();
+    expect(activeDom.windowListeners).toHaveLength(0);
+  });
+
+  it('[RedTeam P2] traps Tab / Shift+Tab focus strictly within shrine cards + skipBtn, retains focus on re-render, and cleans up listener on destroy', () => {
+    activeDom = installFakeDom();
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: vi.fn(),
+      onSkip: vi.fn(),
+    });
+    const offerA: ShrineOfferView = {
+      shrineId: 'shrine-1-0',
+      options: CONTENT_PACK.relics.slice(0, 3).map((r) => ({
+        id: r.id,
+        name: r.name,
+        category: r.category,
+        upside: r.upsideSummary,
+        downside: r.downsideSummary,
+        charges: null,
+        active: true,
+      })),
+    };
+    modal.update(offerA);
+    const cardsA = activeDom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-shrine-card'),
+    );
+    const skipBtn = activeDom.host.findByClass('nc-shrine-skip-btn')!;
+    expect(cardsA).toHaveLength(3);
+    expect(activeDom.document.activeElement).toBe(cardsA[0]);
+
+    // Shift+Tab on first card wraps cleanly to skipBtn
+    const shiftWrap = activeDom.dispatchWindowKey('Tab', { shiftKey: true });
+    expect(shiftWrap.defaultPrevented).toBe(true);
+    expect(activeDom.document.activeElement).toBe(skipBtn);
+
+    // Forward Tab on skipBtn wraps cleanly back to first card
+    const fwdWrap = activeDom.dispatchWindowKey('Tab', { shiftKey: false });
+    expect(fwdWrap.defaultPrevented).toBe(true);
+    expect(activeDom.document.activeElement).toBe(cardsA[0]);
+
+    // Focus escaping outside modal is pulled back inside on Tab / Shift+Tab
+    const externalEl = new FakeElement('button');
+    externalEl.focus();
+    const pullInFwd = activeDom.dispatchWindowKey('Tab', { shiftKey: false });
+    expect(pullInFwd.defaultPrevented).toBe(true);
+    expect(activeDom.document.activeElement).toBe(cardsA[0]);
+
+    externalEl.focus();
+    const pullInRev = activeDom.dispatchWindowKey('Tab', { shiftKey: true });
+    expect(pullInRev.defaultPrevented).toBe(true);
+    expect(activeDom.document.activeElement).toBe(skipBtn);
+
+    // Re-rendering cards while open retains focus inside the newly rendered cards
+    cardsA[1]!.focus();
+    const offerB: ShrineOfferView = {
+      shrineId: 'shrine-1-1',
+      options: CONTENT_PACK.relics.slice(3, 6).map((r) => ({
+        id: r.id,
+        name: r.name,
+        category: r.category,
+        upside: r.upsideSummary,
+        downside: r.downsideSummary,
+        charges: null,
+        active: true,
+      })),
+    };
+    modal.update(offerB);
+    const cardsB = activeDom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-shrine-card'),
+    );
+    expect(cardsB).toHaveLength(3);
+    expect(activeDom.document.activeElement).toBe(cardsB[1]);
+
+    // Destroy removes the window keydown listener cleanly
+    modal.destroy();
+    expect(activeDom.windowListeners).toHaveLength(0);
   });
 });

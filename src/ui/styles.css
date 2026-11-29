@@ -2300,6 +2300,7 @@
   .nc-btn,
   .nc-filter-chip,
   .nc-codex-card,
+  .nc-shrine-card,
   .nc-party-slot,
   .nc-relic-slot,
   .nc-codex-progress-fill,
@@ -2312,7 +2313,9 @@
   .nc-btn:active:not(:disabled),
   .nc-filter-chip:active,
   .nc-relic-slot:active,
-  .nc-codex-card:hover {
+  .nc-codex-card:hover,
+  .nc-shrine-card:hover,
+  .nc-shrine-card:active {
     transform: none !important;
   }
 }
