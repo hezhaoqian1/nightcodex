@@ -37,6 +37,7 @@ import type {
 
 export interface HudUpdateOptions {
   readonly isPreview?: boolean;
+  readonly inBattleOutro?: boolean;
 }
 
 export interface HudController {
@@ -1982,8 +1983,8 @@ export function mountHud(
     muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
     muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
 
-    // Auto-collapse top-right Minimap during combat so the dual-enemy stage breathes cleanly
-    const hideMinimapInBattle = vm.phase === 'battle';
+    // Auto-collapse top-right Minimap during combat & active battle outro so the stage breathes cleanly
+    const hideMinimapInBattle = vm.phase === 'battle' || options?.inBattleOutro === true;
     minimapPanel.hidden = hideMinimapInBattle;
     lastDungeonView = vm.dungeon;
     if (!hideMinimapInBattle) {

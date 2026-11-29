@@ -6,6 +6,7 @@ import { drawCreature } from '../src/render/creatures';
 import { drawDungeonViewport } from '../src/render/tiles';
 import { BattleVfxDirector } from '../src/render/vfx';
 import {
+  isResumablePhase,
   loadMetaSave,
   loadRunSave,
   resolveBootPlan,
@@ -968,5 +969,193 @@ describe('Full-Stack Quality Audit Fixes (P0 / P1 / P2)', () => {
     const modalEl = activeDom.host.findByClass('nc-codex-modal')!;
     expect(modalEl.contains(activeDom.fakeDocument.activeElement)).toBe(true);
     codexModal.destroy();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-2 Audit [P1]: Reject unimplemented phase:'reward' resumable saves
+  // ---------------------------------------------------------------------------
+  it('[R2-P1] rejects unimplemented phase:"reward" in isResumablePhase, saveRunState, and loadRunSave', () => {
+    expect(isResumablePhase('explore')).toBe(true);
+    expect(isResumablePhase('battle')).toBe(true);
+    expect(isResumablePhase('reward')).toBe(false);
+
+    const storage = createMemoryStorage();
+    const exploreRun = createRun(20261128, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+    });
+    const rewardRun: RunState = {
+      ...exploreRun,
+      phase: 'reward',
+      battle: null,
+    };
+    expect(saveRunState(rewardRun, storage).ok).toBe(false);
+
+    storage.setItem(
+      'nightcodex.run.v1',
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAtTick: rewardRun.tick,
+        stateHash: stateHash(rewardRun),
+        state: rewardRun,
+      }),
+    );
+    expect(loadRunSave(storage).status).toBe('corrupted');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-2 Audit [P2]: Empty/all-dead party in battle -> gameover + chained on_enter
+  // ---------------------------------------------------------------------------
+  it('[R2-P2] transitions empty/all-dead battle party to gameover on battle inputs and chains on_enter passive on dead-active switch counter KO', () => {
+    const battleBase = makeTwoEnemyBattle('echo_eave');
+
+    // 1. Empty party in battle must transition cleanly to gameover on use_skill, attempt_pact, and switch_active
+    const emptyPartyBattle: RunState = {
+      ...battleBase,
+      party: { ...battleBase.party, members: [], activeIndex: 0 },
+    };
+    for (const input of [
+      { type: 'use_skill', skillIndex: 0 } as const,
+      { type: 'attempt_pact' } as const,
+      { type: 'switch_active', memberIndex: 0 } as const,
+    ]) {
+      const res = step(emptyPartyBattle, input, CONTENT_PACK);
+      expect(res.phase).toBe('gameover');
+      expect(res.battle).toBeNull();
+      expect(res.stats.deathCause).toBe('party_defeated');
+      expect(res.lastEvents).toContainEqual({ type: 'phase_changed', from: 'battle', to: 'gameover' });
+    }
+
+    // 2. All-dead party in battle must also transition to gameover instead of wedging
+    const allDeadBattle: RunState = {
+      ...battleBase,
+      party: {
+        ...battleBase.party,
+        members: battleBase.party.members.map((m) => ({ ...m, hp: 0 })),
+        activeIndex: 0,
+      },
+    };
+    const afterDeadSkill = step(allDeadBattle, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(afterDeadSkill.phase).toBe('gameover');
+    expect(afterDeadSkill.battle).toBeNull();
+    expect(afterDeadSkill.stats.deathCause).toBe('party_defeated');
+
+    // 3. Dead-active battle switch: slot 1's on_enter triggers enemy on_hit_taken counter that KOs slot 1 ->
+    //    auto-promoted slot 2 MUST ALSO trigger its on_enter passive!
+    const customPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        {
+          id: 'test_enter_poke',
+          name: '入场轻刺',
+          description: '测试用入场轻刺',
+          element: 'metal' as const,
+          clan: 'echo' as const,
+          trigger: 'on_enter' as const,
+          target: 'enemy_active' as const,
+          effect: 'damage' as const,
+          power: 50,
+          basePower: 5,
+          cost: { type: 'none' as const, amount: 0 },
+          effects: [{ kind: 'damage' as const, power: 5 }],
+        },
+        {
+          id: 'test_enter_shield',
+          name: '入场凝甲',
+          description: '测试用入场凝甲',
+          element: 'earth' as const,
+          clan: 'seal' as const,
+          trigger: 'on_enter' as const,
+          target: 'self' as const,
+          effect: 'shield' as const,
+          power: 20,
+          basePower: 20,
+          cost: { type: 'none' as const, amount: 0 },
+          effects: [{ kind: 'shield' as const, power: 20 }],
+        },
+        {
+          id: 'test_lethal_thorns',
+          name: '反刺反震',
+          description: '测试用受击反震',
+          element: 'wood' as const,
+          clan: 'corrode' as const,
+          trigger: 'on_hit' as const,
+          target: 'enemy_active' as const,
+          effect: 'damage' as const,
+          power: 300,
+          basePower: 40,
+          cost: { type: 'none' as const, amount: 0 },
+          effects: [{ kind: 'damage' as const, power: 40 }],
+        },
+      ],
+    };
+    const baseAlly = battleBase.party.members[0]!;
+    const deadLead: CreatureInstance = { ...baseAlly, uid: 'ally_0', hp: 0, row: 'front' };
+    const fragileEntry: CreatureInstance = {
+      ...baseAlly,
+      uid: 'ally_1',
+      hp: 1,
+      maxHp: 50,
+      shield: 0,
+      row: 'back',
+      skillIds: ['echo_bell', 'test_enter_poke'],
+    };
+    const benchShielder: CreatureInstance = {
+      ...baseAlly,
+      uid: 'ally_2',
+      hp: 60,
+      maxHp: 60,
+      shield: 0,
+      row: 'back',
+      skillIds: ['seal_etch', 'test_enter_shield'],
+    };
+    const thornyEnemy: CreatureInstance = {
+      ...battleBase.battle!.enemies[0]!,
+      uid: 'foe_thorns',
+      hp: 90,
+      maxHp: 90,
+      shield: 0,
+      row: 'front',
+      skillIds: ['corrode_spore', 'test_lethal_thorns'],
+    };
+    const chainBattle: RunState = {
+      ...battleBase,
+      party: {
+        ...battleBase.party,
+        members: [deadLead, fragileEntry, benchShielder],
+        activeIndex: 0,
+      },
+      battle: {
+        ...battleBase.battle!,
+        enemies: [thornyEnemy],
+        pactTargetUid: thornyEnemy.uid,
+      },
+    };
+    const afterChain = step(chainBattle, { type: 'switch_active', memberIndex: 1 }, customPack);
+    expect(afterChain.phase).toBe('battle');
+    expect(afterChain.party.members[1]?.hp).toBe(0);
+    expect(afterChain.party.activeIndex).toBe(2);
+    // Slot 2's on_enter passive MUST have fired, granting it 20 shield!
+    expect(afterChain.party.members[2]?.shield).toBeGreaterThanOrEqual(20);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Round-2 Playtest Visual Fix: Keep minimap hidden during battle outro
+  // ---------------------------------------------------------------------------
+  it('[R2-Playtest] keeps top-right minimap hidden while inBattleOutro is true and shows it cleanly once outro ends', () => {
+    activeDom = installMiniDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    const exploreVm = createPreviewViewModelSource('dungeon').getSnapshot();
+
+    // During battle outro, vm.phase is already 'explore' while canvas still plays battle outro -> minimap MUST stay hidden
+    hud.update(exploreVm, { isPreview: false, inBattleOutro: true });
+    const minimapPanel = activeDom.host.findByClass('nc-minimap-panel');
+    expect(minimapPanel?.hidden).toBe(true);
+
+    // Once battle outro completes (inBattleOutro: false), minimap re-appears and renders cleanly
+    hud.update(exploreVm, { isPreview: false, inBattleOutro: false });
+    expect(minimapPanel?.hidden).toBe(false);
+    hud.destroy();
   });
 });
