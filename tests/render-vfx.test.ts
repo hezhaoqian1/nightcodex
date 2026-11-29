@@ -46,6 +46,8 @@ interface RecordedText {
   readonly font: string;
   readonly fillStyle: PaintStyle;
   readonly strokeStyle: PaintStyle;
+  readonly globalAlpha: number;
+  readonly lineWidth: number;
 }
 
 interface RecordedArc {
@@ -79,6 +81,7 @@ interface RecordedCanvas2D {
   readonly fills: RecordedFill[];
   readonly arcs: RecordedArc[];
   readonly translates: Point2D[];
+  readonly scales: Point2D[];
   readonly nonFiniteCalls: string[];
   readonly domainViolations: string[];
   readonly saveDepth: () => number;
@@ -165,6 +168,7 @@ function createRecordingCanvas2D(): RecordedCanvas2D {
   const fills: RecordedFill[] = [];
   const arcs: RecordedArc[] = [];
   const translates: Point2D[] = [];
+  const scales: Point2D[] = [];
   const nonFiniteCalls: string[] = [];
   const domainViolations: string[] = [];
 
@@ -328,6 +332,7 @@ function createRecordingCanvas2D(): RecordedCanvas2D {
     },
     scale(x: number, y: number): void {
       checkFinite('scale', [x, y]);
+      scales.push({ x, y });
       ops.push(`scale(${x},${y})`);
     },
     rotate(a: number): void {
@@ -466,6 +471,8 @@ function createRecordingCanvas2D(): RecordedCanvas2D {
         font: currentState.font,
         fillStyle: currentState.fillStyle,
         strokeStyle: currentState.strokeStyle,
+        globalAlpha: currentState.globalAlpha,
+        lineWidth: currentState.lineWidth,
       });
       ops.push(
         `fillText(${text},${x},${y},${maxWidth ?? ''},${currentState.font},${currentState.textAlign},${currentState.textBaseline},${describeStyle(currentState.fillStyle)})`,
@@ -483,6 +490,8 @@ function createRecordingCanvas2D(): RecordedCanvas2D {
         font: currentState.font,
         fillStyle: currentState.fillStyle,
         strokeStyle: currentState.strokeStyle,
+        globalAlpha: currentState.globalAlpha,
+        lineWidth: currentState.lineWidth,
       });
       ops.push(
         `strokeText(${text},${x},${y},${maxWidth ?? ''},${currentState.font},${currentState.textAlign},${currentState.textBaseline},${describeStyle(currentState.strokeStyle)})`,
@@ -513,6 +522,7 @@ function createRecordingCanvas2D(): RecordedCanvas2D {
     fills,
     arcs,
     translates,
+    scales,
     nonFiniteCalls,
     domainViolations,
     saveDepth: () => depth,
@@ -2165,5 +2175,237 @@ describe('BattleVfxDirector — Deterministic visual RNG', () => {
 
     expect(recA.ops).not.toEqual(recB.ops);
     expect(dirA.getCameraOffset()).not.toEqual(dirB.getCameraOffset());
+  });
+});
+
+describe('BattleVfxDirector — Delayed beat VFX sync (StageEffect, CameraShake, Particles)', () => {
+  it('holds strike_arc, echo_wave, particles, and camera shake silent at t=50ms when delayMs=200 and fires cleanly at t>=210ms without crossing jump', () => {
+    const delayedCases: readonly {
+      readonly kind: 'hit' | 'crit' | 'echo_discharge';
+      readonly minParticles: number;
+      readonly label: string;
+    }[] = [
+      { kind: 'hit', minParticles: 6, label: '' },
+      { kind: 'crit', minParticles: 14, label: '' },
+      { kind: 'echo_discharge', minParticles: 10, label: '回声 18' },
+    ];
+
+    for (const c of delayedCases) {
+      const ev = makeEvent({
+        id: `ev_delay_${c.kind}`,
+        kind: c.kind,
+        sourceId: 'foe_1',
+        targetId: 'ally_1',
+        value: 28,
+        effectiveness: 'neutral',
+        label: c.label,
+      });
+      const ctx: VfxTriggerContext = {
+        sourcePos: BATTLE_STAGE_SLOTS.foeFront,
+        targetPos: BATTLE_STAGE_SLOTS.allyFront,
+        element: 'fire',
+        delayMs: 200,
+      };
+
+      // Director A crosses t=200ms with a large 160ms step (50ms -> 210ms);
+      // Director B lands right on t=200ms then steps 10ms (200ms -> 210ms).
+      const dirA = new BattleVfxDirector();
+      const dirB = new BattleVfxDirector();
+      dirA.trigger(ev, ctx);
+      dirB.trigger(ev, ctx);
+
+      // t=0ms: zero world draws and zero camera shake
+      const rec0 = createRecordingCanvas2D();
+      dirA.draw(rec0.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertFrameInvariants(rec0, VIEWPORT.width, VIEWPORT.height);
+      expect(rec0.ops).toEqual(['save', 'restore']);
+      expect(dirA.getCameraOffset()).toEqual({ x: 0, y: 0 });
+
+      // t=50ms (< 200ms): still zero strike_arc / echo_wave / particle draws and zero camera shake
+      dirA.update(0.05);
+      const rec50 = createRecordingCanvas2D();
+      dirA.draw(rec50.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertFrameInvariants(rec50, VIEWPORT.width, VIEWPORT.height);
+      expect(rec50.ops).toEqual(['save', 'restore']);
+      expect(rec50.arcs.length).toBe(0);
+      expect(rec50.fills.length).toBe(0);
+      expect(dirA.getCameraOffset()).toEqual({ x: 0, y: 0 });
+
+      // Cross t=200ms to t=210ms: both StageEffect (strike_arc/echo_wave) + particles draw AND camera shakes
+      dirA.update(0.16);
+      dirB.update(0.2);
+      dirB.update(0.01);
+
+      const recA210 = createRecordingCanvas2D();
+      const recB210 = createRecordingCanvas2D();
+      dirA.draw(recA210.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      dirB.draw(recB210.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertFrameInvariants(recA210, VIEWPORT.width, VIEWPORT.height);
+      assertFrameInvariants(recB210, VIEWPORT.width, VIEWPORT.height);
+
+      expect(recA210.arcs.length).toBeGreaterThanOrEqual(2);
+      expect(recA210.fills.length).toBeGreaterThanOrEqual(c.minParticles);
+      const shake210 = dirA.getCameraOffset();
+      expect(Math.hypot(shake210.x, shake210.y)).toBeGreaterThan(0.1);
+
+      // Zero position jump on the frame crossing t=200ms: large crossing step matches exact boundary step byte-for-byte.
+      expect(recA210.ops).toEqual(recB210.ops);
+      expect(dirA.getCameraOffset()).toEqual(dirB.getCameraOffset());
+
+      // Expires cleanly after full delayed lifetime
+      dirA.update(1.0);
+      expect(dirA.getActiveEffectCount()).toBe(0);
+      expect(dirA.getActiveParticleCount()).toBe(0);
+      expect(dirA.getCameraOffset()).toEqual({ x: 0, y: 0 });
+    }
+  });
+
+  it('delays triggerUnitDefeat(..., 200) ash particles until t=200ms without freezing during Beat 0 hitstop or jumping on boundary crossing', () => {
+    const pos = BATTLE_STAGE_SLOTS.foeFront;
+
+    // 1. Standalone delayed defeat (delayMs=200) vs immediate defeat (delayMs=0)
+    const delayed = new BattleVfxDirector();
+    const immediate = new BattleVfxDirector();
+    delayed.triggerUnitDefeat('foe_1', pos, 200);
+    immediate.triggerUnitDefeat('foe_1', pos, 0);
+
+    // At t=50ms: delayed emits zero particle draws and zero camera shake
+    delayed.update(0.05);
+    const rec50 = createRecordingCanvas2D();
+    delayed.draw(rec50.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertFrameInvariants(rec50, VIEWPORT.width, VIEWPORT.height);
+    expect(rec50.ops).toEqual(['save', 'restore']);
+    expect(rec50.fills.length).toBe(0);
+    expect(delayed.getCameraOffset()).toEqual({ x: 0, y: 0 });
+
+    // Cross t=200ms in one 160ms jump to t=210ms (10ms active) vs immediate stepped 10ms:
+    // byte-for-byte identical particle draws prove zero position jump across t=200ms!
+    delayed.update(0.16);
+    immediate.update(0.01);
+    const recDelayed210 = createRecordingCanvas2D();
+    const recImmediate10 = createRecordingCanvas2D();
+    delayed.draw(recDelayed210.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    immediate.draw(recImmediate10.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertFrameInvariants(recDelayed210, VIEWPORT.width, VIEWPORT.height);
+    expect(recDelayed210.fills.length).toBe(10);
+    expect(recDelayed210.ops).toEqual(recImmediate10.ops);
+
+    // 2. Beat 0 crit hitstop (75ms) must NOT freeze Beat 1 delayed effects/particles (delayMs=200)
+    const combined = new BattleVfxDirector();
+    combined.trigger(
+      makeEvent({ id: 'beat0_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 80 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal', delayMs: 0 },
+    );
+    combined.trigger(
+      makeEvent({ id: 'beat1_echo', kind: 'echo_discharge', sourceId: 'foe_2', targetId: 'ally_1', value: 16, label: '回声 16' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeBack, targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+    );
+    combined.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 200);
+    expect(combined.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopCrit);
+
+    // Advance 210ms total real time: Beat 1 echo_wave around allyFront must ALREADY be drawing (not delayed to 275ms by hitstop)
+    combined.update(0.21);
+    const recCombined = createRecordingCanvas2D();
+    combined.draw(recCombined.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertFrameInvariants(recCombined, VIEWPORT.width, VIEWPORT.height);
+    const drewNearAllyFront = recCombined.translates.some(
+      (pt) => Math.hypot(pt.x - BATTLE_STAGE_SLOTS.allyFront.x, pt.y - BATTLE_STAGE_SLOTS.allyFront.y) < 30,
+    );
+    expect(drewNearAllyFront).toBe(true);
+  });
+});
+
+describe('BattleVfxDirector — 2-Tier Callout Visual Hierarchy', () => {
+  it('renders weakness_add minor callouts at 13px weight 600 with 560ms lifetime, alpha<=0.82, gentle scale-in, and strictly subordinate to disadvantage damage (17px, 720ms)', () => {
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'ev_minor_seal', kind: 'weakness_add', targetId: 'foe_1', value: 1, label: '印 +1' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    dir.trigger(
+      makeEvent({ id: 'ev_major_disadv', kind: 'hit', targetId: 'foe_1', value: 19, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water' },
+    );
+
+    // At t=50ms (inside 0..120ms scale-in): compare fontSize, weight, strokeWidth, alpha, and scale
+    dir.update(0.05);
+    const rec50 = createRecordingCanvas2D();
+    dir.draw(rec50.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertFrameInvariants(rec50, VIEWPORT.width, VIEWPORT.height);
+
+    const minorFill = rec50.texts.find((t) => t.op === 'fillText' && t.text === '印 +1');
+    const minorStroke = rec50.texts.find((t) => t.op === 'strokeText' && t.text === '印 +1');
+    const disadvFill = rec50.texts.find((t) => t.op === 'fillText' && t.text === '19 阻▼');
+    const disadvStroke = rec50.texts.find((t) => t.op === 'strokeText' && t.text === '19 阻▼');
+
+    expect(minorFill).toBeDefined();
+    expect(minorStroke).toBeDefined();
+    expect(disadvFill).toBeDefined();
+    expect(disadvStroke).toBeDefined();
+
+    // Font sizes & weights: minor 600 13px (>=12px) strictly smaller & lighter than disadvantage 700 17px
+    const minorPx = parseFontPx(minorFill!.font);
+    const disadvPx = parseFontPx(disadvFill!.font);
+    expect(minorPx).toBe(13);
+    expect(minorPx).toBeGreaterThanOrEqual(VIEWPORT.minFontPx);
+    expect(disadvPx).toBe(17);
+    expect(minorPx!).toBeLessThan(disadvPx!);
+    expect(minorFill!.font.startsWith('600 13px ')).toBe(true);
+    expect(disadvFill!.font.startsWith('700 17px ')).toBe(true);
+
+    // Stroke width & opacity hierarchy
+    expect(minorStroke!.lineWidth).toBeCloseTo(2.6, 4);
+    expect(disadvStroke!.lineWidth).toBeGreaterThanOrEqual(3.5);
+    expect(minorFill!.globalAlpha).toBeCloseTo(0.82, 4);
+    expect(disadvFill!.globalAlpha).toBeCloseTo(1, 4);
+
+    // Scale-in: minor stays within gentle [0.9, 1.0] (no 1.12 overshoot), while major overshoots > 1.0
+    expect(rec50.scales.length).toBe(2);
+    const minorScale = rec50.scales[0]!.x;
+    const majorScale = rec50.scales[1]!.x;
+    expect(minorScale).toBeGreaterThanOrEqual(0.9);
+    expect(minorScale).toBeLessThanOrEqual(1.0);
+    expect(majorScale).toBeGreaterThan(1.0);
+
+    // At t=450ms (inside minor fade window 381..560ms): minor is fading yet still visible, major still full opacity
+    dir.update(0.4);
+    const rec450 = createRecordingCanvas2D();
+    dir.draw(rec450.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertFrameInvariants(rec450, VIEWPORT.width, VIEWPORT.height);
+    const minor450 = rec450.texts.find((t) => t.op === 'fillText' && t.text === '印 +1');
+    const disadv450 = rec450.texts.find((t) => t.op === 'fillText' && t.text === '19 阻▼');
+    expect(minor450).toBeDefined();
+    expect(minor450!.globalAlpha).toBeGreaterThan(0.05);
+    expect(minor450!.globalAlpha).toBeLessThan(0.82);
+    expect(disadv450).toBeDefined();
+    expect(disadv450!.globalAlpha).toBeCloseTo(1, 4);
+
+    // At t=565ms (> 560ms minor lifetime, < 720ms major lifetime): minor cleared 160ms earlier while disadvantage damage remains
+    dir.update(0.115);
+    const rec565 = createRecordingCanvas2D();
+    dir.draw(rec565.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertFrameInvariants(rec565, VIEWPORT.width, VIEWPORT.height);
+    expect(rec565.texts.some((t) => t.text === '印 +1')).toBe(false);
+    expect(rec565.texts.some((t) => t.text === '19 阻▼')).toBe(true);
+
+    // At t=725ms (> 720ms): major callout also expires cleanly
+    dir.update(0.16);
+    expect(dir.getActiveEffectCount()).toBe(0);
+
+    // Reduced motion keeps minor callouts at scale(1,1) with 600 13px and alpha <= 0.82
+    const rmDir = new BattleVfxDirector({ reducedMotion: true });
+    rmDir.trigger(
+      makeEvent({ id: 'ev_minor_rm', kind: 'weakness_add', targetId: 'foe_1', value: 2 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    rmDir.update(0.2);
+    const recRm = createRecordingCanvas2D();
+    rmDir.draw(recRm.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertFrameInvariants(recRm, VIEWPORT.width, VIEWPORT.height);
+    const rmMinor = recRm.texts.find((t) => t.op === 'fillText' && t.text === '弱+2');
+    expect(rmMinor).toBeDefined();
+    expect(rmMinor!.font.startsWith('600 13px ')).toBe(true);
+    expect(rmMinor!.globalAlpha).toBeCloseTo(0.82, 4);
+    expect(recRm.scales).toEqual([{ x: 1, y: 1 }]);
   });
 });

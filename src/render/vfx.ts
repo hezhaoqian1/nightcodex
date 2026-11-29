@@ -98,6 +98,7 @@ const SWAP_SEAL_MS = 340;
 const BOSS_VIGNETTE_IN_MS = 350;
 const BOSS_HOLD_END_MS = 950;
 const CALLOUT_COALESCE_WINDOW_MS = 140;
+const MINOR_CALLOUT_DURATION_MS = 560;
 const STACK_DELTA_CALLOUT_RE = /^(印|鸣|蚀|弱|烬)(\s*)\+(\d+)$/;
 
 type ParticleKind =
@@ -172,6 +173,8 @@ interface StageEffect {
   isHeavy: boolean;
 }
 
+type CalloutTier = 'major' | 'minor';
+
 interface FloatingCallout {
   ageMs: number;
   durationMs: number;
@@ -187,6 +190,7 @@ interface FloatingCallout {
   element: ElementId | null;
   banner: boolean;
   targetId: string | null;
+  tier: CalloutTier;
 }
 
 interface CameraShake {
@@ -337,6 +341,11 @@ function safeFontSize(sizePx: number): number {
     return VIEWPORT.minFontPx;
   }
   return Math.max(VIEWPORT.minFontPx, Math.round(sizePx));
+}
+
+function computeCalloutFadeStartMs(totalMs: number): number {
+  const fadeDurationMs = Math.min(200, Math.round(totalMs * 0.32));
+  return Math.max(0, totalMs - fadeDurationMs);
 }
 
 function traceDiamond(
@@ -639,7 +648,7 @@ export class BattleVfxDirector {
 
     for (let i = 0; i < this.shakes.length; i++) {
       const shake = this.shakes[i];
-      if (shake === undefined || shake.ageMs >= shake.durationMs) {
+      if (shake === undefined || shake.ageMs < 0 || shake.ageMs >= shake.durationMs) {
         continue;
       }
       const progress = clamp(shake.ageMs / shake.durationMs, 0, 1);
@@ -854,6 +863,7 @@ export class BattleVfxDirector {
       return;
     }
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const startAge = safeDelay > 0 ? -safeDelay : 0;
     const rng = createVisualRng(hashVisualSeed(`defeat:${unitId}:${Math.round(pos.x)}`));
     this.pushUnitMotion({
       unitId,
@@ -874,7 +884,7 @@ export class BattleVfxDirector {
         if (!slot) break;
         const spreadX = ((i / 9) - 0.5) * 64 + (rng() - 0.5) * 10;
         slot.kind = i % 2 === 0 ? 'shard' : 'ink_drop';
-        slot.ageMs = 0;
+        slot.ageMs = startAge;
         slot.durationMs = 440;
         slot.x = pos.x + spreadX;
         slot.y = pos.y + 8 + (rng() - 0.5) * 26;
@@ -901,7 +911,7 @@ export class BattleVfxDirector {
     for (let i = 0; i < this.callouts.length; i++) {
       const callout = this.callouts[i];
       if (callout !== undefined) {
-        const fastFadeStart = Math.max(0, callout.durationMs - 200);
+        const fastFadeStart = computeCalloutFadeStartMs(callout.durationMs);
         if (callout.ageMs < fastFadeStart) {
           callout.ageMs = fastFadeStart;
         }
@@ -939,7 +949,10 @@ export class BattleVfxDirector {
         // 1. Ground & mid-stage geometric effects (excluding full-screen boss intro)
         for (let i = 0; i < this.stageEffects.length; i++) {
           const effect = this.stageEffects[i];
-          if (effect !== undefined && effect.kind !== 'boss_intro') {
+          if (effect === undefined || effect.ageMs < 0) {
+            continue;
+          }
+          if (effect.kind !== 'boss_intro') {
             this.drawStageEffect(ctx, effect, width, height);
           }
         }
@@ -960,7 +973,10 @@ export class BattleVfxDirector {
         // 4. Full-viewport boss entrance staging on top of combat stage
         for (let i = 0; i < this.stageEffects.length; i++) {
           const effect = this.stageEffects[i];
-          if (effect !== undefined && effect.kind === 'boss_intro') {
+          if (effect === undefined || effect.ageMs < 0) {
+            continue;
+          }
+          if (effect.kind === 'boss_intro') {
             this.drawBossIntro(ctx, effect, width, height);
           }
         }
@@ -986,7 +1002,9 @@ export class BattleVfxDirector {
     const isAdvantage = event.effectiveness === 'advantage';
     const isDisadvantage = event.effectiveness === 'disadvantage';
     const hitstopMs = isAdvantage ? VFX_TIMING_MS.hitstopCrit : VFX_TIMING_MS.hitstopLight;
-    if (delayMs === 0) {
+    const startAge = delayMs > 0 ? -delayMs : 0;
+    const freeze = delayMs === 0;
+    if (freeze) {
       this.applyHitstop(hitstopMs);
     }
 
@@ -1002,7 +1020,7 @@ export class BattleVfxDirector {
         distance: isAdvantage ? 38 : 34,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: delayMs === 0,
+        freezeDuringHitstop: freeze,
       });
     }
 
@@ -1019,11 +1037,11 @@ export class BattleVfxDirector {
         distance: 14,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: delayMs === 0,
+        freezeDuringHitstop: freeze,
       });
     }
 
-    this.addCameraShake(isAdvantage ? 4 : 2, isAdvantage ? 160 : 110, rng);
+    this.addCameraShake(isAdvantage ? 4 : 2, isAdvantage ? 160 : 110, rng, delayMs);
 
     const primaryColor = isAdvantage
       ? PALETTE.amberBright
@@ -1036,9 +1054,9 @@ export class BattleVfxDirector {
 
     this.pushStageEffect({
       kind: 'strike_arc',
-      ageMs: 0,
+      ageMs: startAge,
       durationMs: isAdvantage ? 260 : 210,
-      freezeDuringHitstop: true,
+      freezeDuringHitstop: freeze,
       x: targetPos.x,
       y: targetPos.y,
       sourceX: sourcePos.x,
@@ -1074,7 +1092,7 @@ export class BattleVfxDirector {
           : secondaryColor;
 
       slot.kind = isInk ? 'ink_drop' : 'diamond';
-      slot.ageMs = 0;
+      slot.ageMs = startAge;
       slot.durationMs = 280;
       slot.x = targetPos.x + (rng() - 0.5) * 14;
       slot.y = targetPos.y + (rng() - 0.5) * 14;
@@ -1088,7 +1106,7 @@ export class BattleVfxDirector {
       slot.color = color;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 1;
-      slot.freezeDuringHitstop = true;
+      slot.freezeDuringHitstop = freeze;
     }
 
     const valStr = formatCalloutNumber(event.value);
@@ -1110,7 +1128,7 @@ export class BattleVfxDirector {
         targetPos.x,
         calloutBaseY,
         valStr ? `${valStr} 阻▼` : '阻▼',
-        16,
+        17,
         PALETTE.textSecondary,
         null,
         false,
@@ -1141,7 +1159,9 @@ export class BattleVfxDirector {
     rng: () => number,
     delayMs = 0,
   ): void {
-    if (delayMs === 0) {
+    const startAge = delayMs > 0 ? -delayMs : 0;
+    const freeze = delayMs === 0;
+    if (freeze) {
       this.applyHitstop(VFX_TIMING_MS.hitstopCrit);
     }
 
@@ -1157,7 +1177,7 @@ export class BattleVfxDirector {
         distance: 42,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: delayMs === 0,
+        freezeDuringHitstop: freeze,
       });
     }
 
@@ -1174,18 +1194,18 @@ export class BattleVfxDirector {
         distance: 18,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: delayMs === 0,
+        freezeDuringHitstop: freeze,
       });
     }
 
-    this.addCameraShake(4, 160, rng);
+    this.addCameraShake(4, 160, rng, delayMs);
 
     const accentColor = element ? ELEMENT_COLORS[element] : PALETTE.elFire;
     this.pushStageEffect({
       kind: 'strike_arc',
-      ageMs: 0,
+      ageMs: startAge,
       durationMs: 280,
-      freezeDuringHitstop: true,
+      freezeDuringHitstop: freeze,
       x: targetPos.x,
       y: targetPos.y,
       sourceX: sourcePos.x,
@@ -1219,7 +1239,7 @@ export class BattleVfxDirector {
             : accentColor;
 
       slot.kind = i % 4 === 0 ? 'diamond' : 'shard';
-      slot.ageMs = 0;
+      slot.ageMs = startAge;
       slot.durationMs = 380;
       slot.x = targetPos.x + (rng() - 0.5) * 16;
       slot.y = targetPos.y + (rng() - 0.5) * 16;
@@ -1233,7 +1253,7 @@ export class BattleVfxDirector {
       slot.color = color;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 1;
-      slot.freezeDuringHitstop = true;
+      slot.freezeDuringHitstop = freeze;
     }
 
     const valStr = formatCalloutNumber(event.value);
@@ -1568,12 +1588,14 @@ export class BattleVfxDirector {
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
       calloutText,
-      16,
+      13,
       statusColor,
       null,
       false,
       rng,
       event.targetId,
+      'minor',
+      MINOR_CALLOUT_DURATION_MS,
     );
   }
 
@@ -1669,10 +1691,12 @@ export class BattleVfxDirector {
     rng: () => number,
     delayMs = 0,
   ): void {
-    if (delayMs === 0) {
+    const startAge = delayMs > 0 ? -delayMs : 0;
+    const freeze = delayMs === 0;
+    if (freeze) {
       this.applyHitstop(VFX_TIMING_MS.hitstopLight);
     }
-    this.addCameraShake(2.8, 130, rng);
+    this.addCameraShake(2.8, 130, rng, delayMs);
 
     if (event.targetId) {
       this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, delayMs);
@@ -1687,15 +1711,15 @@ export class BattleVfxDirector {
         distance: 12,
         arcHeight: 0,
         seedPhase: 0,
-        freezeDuringHitstop: delayMs === 0,
+        freezeDuringHitstop: freeze,
       });
     }
 
     this.pushStageEffect({
       kind: 'echo_wave',
-      ageMs: 0,
+      ageMs: startAge,
       durationMs: 460,
-      freezeDuringHitstop: true,
+      freezeDuringHitstop: freeze,
       x: targetPos.x,
       y: targetPos.y,
       sourceX: sourcePos.x,
@@ -1720,7 +1744,7 @@ export class BattleVfxDirector {
       const angle = (i / 10) * Math.PI * 2 + (rng() - 0.5) * 0.2;
       const speed = 115 + rng() * 140;
       slot.kind = 'diamond';
-      slot.ageMs = 0;
+      slot.ageMs = startAge;
       slot.durationMs = 380;
       slot.x = targetPos.x + Math.cos(angle) * 16;
       slot.y = targetPos.y + Math.sin(angle) * 16;
@@ -1734,7 +1758,7 @@ export class BattleVfxDirector {
       slot.color = i % 2 === 0 ? PALETTE.clanEcho : PALETTE.jadeBright;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 0.96;
-      slot.freezeDuringHitstop = true;
+      slot.freezeDuringHitstop = freeze;
     }
 
     const valStr = formatCalloutNumber(event.value);
@@ -2442,7 +2466,12 @@ export class BattleVfxDirector {
     return clearedTargetId;
   }
 
-  private addCameraShake(amplitude: number, durationMs: number, rng: () => number): void {
+  private addCameraShake(
+    amplitude: number,
+    durationMs: number,
+    rng: () => number,
+    delayMs = 0,
+  ): void {
     // Keep initial cos(phaseX) >= 0.82 so shake offset is visibly non-zero right on impact.
     const signX = rng() < 0.5 ? 0 : Math.PI;
     const signY = rng() < 0.5 ? Math.PI * 0.5 : Math.PI * 1.5;
@@ -2450,7 +2479,7 @@ export class BattleVfxDirector {
       this.shakes.shift();
     }
     this.shakes.push({
-      ageMs: 0,
+      ageMs: delayMs > 0 ? -delayMs : 0,
       durationMs,
       amplitude,
       phaseX: signX + (rng() - 0.5) * 0.7,
@@ -2470,12 +2499,19 @@ export class BattleVfxDirector {
     banner: boolean,
     rng: () => number,
     targetId: string | null = null,
+    tier: CalloutTier = 'major',
+    durationMs?: number,
   ): void {
     const safeFs = safeFontSize(fontSize);
     const estimateHalfW = (txt: string, fs: number): number =>
       Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6);
 
-    const totalMs = VFX_TIMING_MS.calloutTotal;
+    const totalMs =
+      durationMs !== undefined && Number.isFinite(durationMs) && durationMs > 0
+        ? durationMs
+        : tier === 'minor'
+          ? MINOR_CALLOUT_DURATION_MS
+          : VFX_TIMING_MS.calloutTotal;
     const sampleOffsets = [0, 25, 50, 80, 120, 200, 320, 480, 600] as const;
     const plate = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
     const plateLeft = plate.cx - plate.width * 0.5;
@@ -2489,7 +2525,7 @@ export class BattleVfxDirector {
       halfH: number,
     ): boolean => {
       for (const dt of sampleOffsets) {
-        const drawY = candY + this.computeCalloutOffsetY(dt, totalMs);
+        const drawY = candY + this.computeCalloutOffsetY(Math.min(dt, totalMs), totalMs);
         // Never overlap foePrimaryPlate, its sub-ribbon (y=199..219), or wide 4-unit turnOrderRail
         if (
           candX + halfW > plateLeft - 6 &&
@@ -2755,6 +2791,7 @@ export class BattleVfxDirector {
       element,
       banner,
       targetId,
+      tier,
     });
   }
 
@@ -2765,10 +2802,11 @@ export class BattleVfxDirector {
     if (ageMs < 120) {
       return -36 * easeOutQuint(clamp(ageMs / 120, 0, 1));
     }
-    if (ageMs < 520) {
-      return -36 - 6 * easeOutQuad(clamp((ageMs - 120) / 400, 0, 1));
+    const fadeStart = Math.max(120, computeCalloutFadeStartMs(totalMs));
+    if (ageMs < fadeStart) {
+      return -36 - 6 * easeOutQuad(clamp((ageMs - 120) / Math.max(1, fadeStart - 120), 0, 1));
     }
-    return -42 - 6 * easeInOutCubic(clamp((ageMs - 520) / Math.max(1, totalMs - 520), 0, 1));
+    return -42 - 6 * easeInOutCubic(clamp((ageMs - fadeStart) / Math.max(1, totalMs - fadeStart), 0, 1));
   }
 
   /**
@@ -2798,7 +2836,7 @@ export class BattleVfxDirector {
     // 2. Pool saturated: recycle the oldest (highest normalized progress) active slot,
     //    scanning from `particleCursor` so equal-age slots recycle in FIFO order.
     let oldestIdx = this.particleCursor % this.particleCapacity;
-    let maxProgress = -1;
+    let maxProgress = Number.NEGATIVE_INFINITY;
     for (let step = 0; step < this.particleCapacity; step++) {
       const idx = (this.particleCursor + step) % this.particleCapacity;
       const slot = this.particles[idx];
@@ -2879,7 +2917,11 @@ export class BattleVfxDirector {
         continue;
       }
 
+      const prevAge = p.ageMs;
       p.ageMs += stepMs;
+      if (p.ageMs < 0) {
+        continue;
+      }
       if (p.ageMs + TIME_EPSILON_MS >= p.durationMs) {
         p.active = false;
         this.activeParticleCount--;
@@ -2898,7 +2940,11 @@ export class BattleVfxDirector {
           p.angle = Math.atan2(tanY, tanX);
         }
       } else {
-        const dtSec = stepMs / 1000;
+        const activeStepMs = prevAge < 0 ? p.ageMs : stepMs;
+        if (activeStepMs <= 0) {
+          continue;
+        }
+        const dtSec = activeStepMs / 1000;
         const damping = p.drag > 0 ? Math.exp(-p.drag * dtSec) : 1;
         p.vx = p.vx * damping;
         p.vy = (p.vy + p.ay * dtSec) * damping;
@@ -2924,7 +2970,7 @@ export class BattleVfxDirector {
 
     for (let i = 0; i < this.particleCapacity; i++) {
       const p = this.particles[i];
-      if (p === undefined || !p.active) {
+      if (p === undefined || !p.active || p.ageMs < 0) {
         continue;
       }
 
@@ -3050,6 +3096,9 @@ export class BattleVfxDirector {
     width: number,
     height: number,
   ): void {
+    if (effect.ageMs < 0) {
+      return;
+    }
     switch (effect.kind) {
       case 'strike_arc':
         this.drawStrikeArc(ctx, effect);
@@ -3960,10 +4009,12 @@ export class BattleVfxDirector {
   ): void {
     const age = callout.ageMs;
     const total = callout.durationMs;
-    if (age >= total) {
+    if (age < 0 || age >= total) {
       return;
     }
 
+    const isMinor = callout.tier === 'minor';
+    const fadeStart = computeCalloutFadeStartMs(total);
     const yOffset = this.computeCalloutOffsetY(age, total);
     let scale = 1;
     let alpha = 1;
@@ -3972,10 +4023,23 @@ export class BattleVfxDirector {
       // Gentle fade-in-place without bouncy overshoot or vertical hop
       if (age < 140) {
         alpha = clamp(age / 140, 0, 1);
-      } else if (age > 520) {
-        alpha = 1 - clamp((age - 520) / Math.max(1, total - 520), 0, 1);
+      } else if (age > fadeStart) {
+        alpha = 1 - clamp((age - fadeStart) / Math.max(1, total - fadeStart), 0, 1);
       }
       scale = 1;
+    } else if (isMinor) {
+      // Minor stack ticks: gentle 0.9 -> 1.0 scale-in without bouncy 1.12 overshoot
+      if (age < 120) {
+        scale = 0.9 + 0.1 * easeOutCubic(age / 120);
+        alpha = 1;
+      } else if (age < fadeStart) {
+        scale = 1;
+        alpha = 1;
+      } else {
+        const outT = clamp((age - fadeStart) / Math.max(1, total - fadeStart), 0, 1);
+        scale = 1;
+        alpha = 1 - easeInOutCubic(outT);
+      }
     } else {
       // 0..120ms: scale 0.8 -> 1.12 -> 1.0 & crisp quintic rise -36px at full contrast from frame 0
       if (age < 120) {
@@ -3986,14 +4050,18 @@ export class BattleVfxDirector {
         } else {
           scale = 1.12 - 0.12 * easeOutQuint((t - 0.56) / 0.44);
         }
-      } else if (age < 520) {
+      } else if (age < fadeStart) {
         scale = 1;
         alpha = 1;
       } else {
-        const outT = clamp((age - 520) / Math.max(1, total - 520), 0, 1);
+        const outT = clamp((age - fadeStart) / Math.max(1, total - fadeStart), 0, 1);
         scale = 1;
         alpha = 1 - easeInOutCubic(outT);
       }
+    }
+
+    if (isMinor) {
+      alpha *= 0.82;
     }
 
     if (alpha <= 0.01) {
@@ -4001,12 +4069,15 @@ export class BattleVfxDirector {
     }
 
     const fontSize = safeFontSize(callout.fontSize);
-    const strokeWidth = Math.max(3.5, fontSize * 0.2);
+    const strokeWidth = isMinor
+      ? Math.max(2.6, fontSize * 0.19)
+      : Math.max(3.5, fontSize * 0.2);
+    const fontWeight = isMinor ? 600 : 700;
     const fontStack = callout.banner ? FONT_SERIF : `${FONT_MONO}, ${FONT_SANS}`;
 
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.font = `700 ${fontSize}px ${fontStack}`;
+    ctx.font = `${fontWeight} ${fontSize}px ${fontStack}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
