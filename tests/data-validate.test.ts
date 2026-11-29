@@ -611,4 +611,111 @@ describe('CodexDataset static validation', () => {
     expect(result.ok).toBe(false);
     expect(result.errors.some((e) => e.code === 'EMPTY_PLAYSTYLE_TIP')).toBe(true);
   });
+
+  it('enforces Round-6 quality-audit structural & copy invariants (start_charge copy, relic dedup/ladder, affix non-dominance, species low_hp accuracy)', () => {
+    // 1. P1-1 Cat 5: start_charge relics must not falsely claim 满格 when base(1) + bonus < 4, and +1 charge must warn of 0->1 carry-over
+    for (const relic of CODEX_DATASET.relics) {
+      if (relic.benefit.type !== 'start_charge') continue;
+      if (1 + relic.benefit.value < 4) {
+        expect(
+          relic.benefitText,
+          `${relic.id} gives 1+${String(relic.benefit.value)}=${String(1 + relic.benefit.value)}/4 charge and must not claim 满格`,
+        ).not.toContain('满格');
+      }
+      if (relic.benefit.value === 1) {
+        expect(
+          relic.benefitText,
+          `${relic.id} (+1 start_charge) must not promise unconditional 首回合即可打出 without noting 0->1 carry-over`,
+        ).not.toContain('首回合即可打出');
+        expect(
+          relic.benefitText,
+          `${relic.id} (+1 start_charge) must note 0-charge carry-over`,
+        ).toContain('归零');
+      }
+    }
+
+    // 2. P1-4 Cat 1 & Cat 2: no duplicate (rarity, benefit.type, benefit.element) relics, and no common damage_mult > rare damage_mult at same max_hp_mult drawback
+    const elementBenefitKeys = new Map<string, string>();
+    for (const relic of CODEX_DATASET.relics) {
+      if (relic.benefit.element !== undefined) {
+        const key = `${relic.rarity}:${relic.benefit.type}:${relic.benefit.element}`;
+        const prev = elementBenefitKeys.get(key);
+        expect(
+          prev,
+          `Duplicate (${key}) niche shared by ${String(prev)} and ${relic.id}`,
+        ).toBeUndefined();
+        elementBenefitKeys.set(key, relic.id);
+      }
+    }
+    const commonDmgRelics = CODEX_DATASET.relics.filter(
+      (r) => r.rarity === 'common' && r.benefit.type === 'damage_mult',
+    );
+    const rareDmgRelics = CODEX_DATASET.relics.filter(
+      (r) => r.rarity === 'rare' && r.benefit.type === 'damage_mult',
+    );
+    for (const c of commonDmgRelics) {
+      for (const r of rareDmgRelics) {
+        if (
+          c.drawback.type === r.drawback.type &&
+          Math.abs(c.drawback.value - r.drawback.value) <= 1e-9
+        ) {
+          expect(
+            c.benefit.value,
+            `Common ${c.id} (${String(c.benefit.value)}) must not exceed Rare ${r.id} (${String(r.benefit.value)}) at identical drawback`,
+          ).toBeLessThan(r.benefit.value);
+        }
+      }
+    }
+
+    // 3. P1-5 Cat 2: no two uncommon affixes may share identical non-status stat templates except strictly dominated stats
+    const uncommons = CODEX_DATASET.affixes.filter((a) => a.rarity === 'uncommon');
+    const statDominatedUncommons: string[] = [];
+    for (const a of uncommons) {
+      for (const b of uncommons) {
+        if (a.id === b.id) continue;
+        const aGuard = a.bonusTag === 'guard' ? 1 : 0;
+        const bGuard = b.bonusTag === 'guard' ? 1 : 0;
+        const aBond = a.bonusTag === 'bond' ? 1 : 0;
+        const bBond = b.bonusTag === 'bond' ? 1 : 0;
+        if (aGuard < bGuard || aBond < bBond) continue;
+        let allGe = true;
+        let someGt = aGuard > bGuard || aBond > bBond;
+        for (const sp of CODEX_DATASET.species) {
+          const calc = (af: typeof a) => ({
+            hp: Math.max(24, Math.round((sp.stats.hp + (af.statMods.hp ?? 0)) * (1 + (af.statPctMods?.hp ?? 0)))),
+            atk: Math.max(4, Math.round((sp.stats.atk + (af.statMods.atk ?? 0)) * (1 + (af.statPctMods?.atk ?? 0)))),
+            def: Math.max(2, Math.round((sp.stats.def + (af.statMods.def ?? 0)) * (1 + (af.statPctMods?.def ?? 0)))),
+            spd: Math.max(2, Math.round((sp.stats.spd + (af.statMods.spd ?? 0)) * (1 + (af.statPctMods?.spd ?? 0)))),
+          });
+          const sa = calc(a);
+          const sb = calc(b);
+          if (sa.hp < sb.hp || sa.atk < sb.atk || sa.def < sb.def || sa.spd < sb.spd) {
+            allGe = false;
+            break;
+          }
+          if (sa.hp > sb.hp || sa.atk > sb.atk || sa.def > sb.def || sa.spd > sb.spd) {
+            someGt = true;
+          }
+        }
+        if (allGe && someGt) {
+          statDominatedUncommons.push(`${a.id} strictly stat-dominates ${b.id}`);
+        }
+      }
+    }
+    expect(statDominatedUncommons).toEqual([]);
+
+    // 4. P1-6 Cat 5: species with hp >= 95 must not carry low_hp tag or 气血.*薄 copy
+    for (const sp of CODEX_DATASET.species) {
+      if (sp.stats.hp >= 95) {
+        expect(
+          sp.weaknessTags,
+          `${sp.id} has HP ${String(sp.stats.hp)} >= 95 and must not tag low_hp`,
+        ).not.toContain('low_hp');
+        expect(
+          sp.weaknessNote,
+          `${sp.id} has HP ${String(sp.stats.hp)} >= 95 and must not claim low HP`,
+        ).not.toMatch(/气血.*薄/);
+      }
+    }
+  });
 });
