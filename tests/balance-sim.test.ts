@@ -1836,9 +1836,9 @@ describe('Nightcodex headless balance simulator', () => {
     // P0-2: Rescued shadow_compass, bone_harpoon, cinder_flint must beat baseline in their intended archetypes
     const evadeGlass: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'ember_candle'];
     const breakSquad: readonly [string, string, string] = ['corrode_rust', 'corrode_thorn', 'echo_well'];
-    const countWins1000Opt = (squad: readonly [string, string, string], relicId?: string): number => {
+    const countWins2000Opt = (squad: readonly [string, string, string], relicId?: string): number => {
       let wins = 0;
-      for (let seed = 85001; seed <= 86000; seed += 1) {
+      for (let seed = 85001; seed <= 87000; seed += 1) {
         if (
           simulateRun(CODEX_DATASET, seed, {
             maxFloor: 5,
@@ -1851,10 +1851,10 @@ describe('Nightcodex headless balance simulator', () => {
       }
       return wins;
     };
-    expect(countWins1000Opt(evadeGlass, 'relic_shadow_compass')).toBeGreaterThan(
-      countWins1000Opt(evadeGlass),
+    expect(countWins2000Opt(evadeGlass, 'relic_shadow_compass')).toBeGreaterThan(
+      countWins2000Opt(evadeGlass),
     );
-    expect(countWins1000Opt(breakSquad, 'relic_bone_harpoon')).toBeGreaterThan(countWins1000Opt(breakSquad));
+    expect(countWins2000Opt(breakSquad, 'relic_bone_harpoon')).toBeGreaterThan(countWins2000Opt(breakSquad));
 
     const fireMono: readonly [string, string, string] = ['ember_candle', 'seal_vermilion', 'corrode_fume'];
     expect(countWins(fireMono, 'relic_cinder_flint')).toBeGreaterThan(countWins(fireMono));

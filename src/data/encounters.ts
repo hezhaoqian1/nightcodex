@@ -405,4 +405,214 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     allowEvade: false,
     rewardRelicChoices: 0,
   },
+
+  // =========================================================================
+  // Batch 4A (+14 encounters -> 41 total; 36/36 species encounterable)
+  // ZERO new Floor 3 bosses & ZERO new Floor 5 elites
+  // =========================================================================
+  // Floor 1 (4A): +2 normal + 1 elite
+  {
+    id: 'enc_f1_ocarina_slip',
+    name: '陶埙残简',
+    floorMin: 1,
+    floorMax: 1,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'echo_ocarina', row: 'front', levelScale: 0.59, extraShield: 2 },
+      { speciesId: 'seal_slip', row: 'back', levelScale: 0.54 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f1_spring_candle',
+    name: '温泉孤烛',
+    floorMin: 1,
+    floorMax: 1,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'ember_spring', row: 'front', levelScale: 0.6, extraShield: 2 },
+      { speciesId: 'ember_candle', row: 'back', levelScale: 0.54 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f1_elite_knell',
+    name: '裂钟巡廊',
+    floorMin: 1,
+    floorMax: 1,
+    kind: 'elite',
+    weight: 28,
+    enemies: [
+      { speciesId: 'echo_knell', row: 'front', levelScale: 0.65, extraShield: 6 },
+      { speciesId: 'seal_slip', row: 'back', levelScale: 0.55 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 2 (4A): +2 normal + 1 elite
+  {
+    id: 'enc_f2_loam_silt',
+    name: '腐冢暗淤',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'corrode_loam', row: 'front', levelScale: 0.61, extraShield: 5 },
+      { speciesId: 'corrode_silt', row: 'back', levelScale: 0.53 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_mirror_knell',
+    name: '水鉴残钟',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'seal_mirror', row: 'front', levelScale: 0.61, extraShield: 5 },
+      { speciesId: 'echo_knell', row: 'back', levelScale: 0.53 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_elite_sheng',
+    name: '古笙清音',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'elite',
+    weight: 26,
+    enemies: [
+      { speciesId: 'echo_sheng', row: 'front', levelScale: 0.62, extraShield: 6 },
+      { speciesId: 'ember_forge', row: 'back', levelScale: 0.54 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 3 (4A): +2 normal + 1 elite (NO new Floor 3 bosses)
+  {
+    id: 'enc_f3_loam_sheng',
+    name: '冢灰笙鸣',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 26,
+    enemies: [
+      { speciesId: 'corrode_loam', row: 'front', levelScale: 0.48, extraShield: 6 },
+      { speciesId: 'echo_sheng', row: 'back', levelScale: 0.42 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_mirror_forge',
+    name: '冷鉴余炉',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 26,
+    enemies: [
+      { speciesId: 'seal_mirror', row: 'front', levelScale: 0.48, extraShield: 6 },
+      { speciesId: 'ember_forge', row: 'back', levelScale: 0.42 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_elite_brand_sheng',
+    name: '赤烙古笙',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'elite',
+    weight: 20,
+    enemies: [
+      { speciesId: 'seal_brand', row: 'front', levelScale: 0.55, extraShield: 8 },
+      { speciesId: 'echo_sheng', row: 'back', levelScale: 0.48, extraShield: 4 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 4 (4A): +2 normal + 1 elite
+  {
+    id: 'enc_f4_mercury_mirror',
+    name: '寒汞水鉴',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'corrode_mercury', row: 'front', levelScale: 0.66, extraShield: 4 },
+      { speciesId: 'seal_mirror', row: 'back', levelScale: 0.58 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f4_knell_beacon',
+    name: '古钟烽烟',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'echo_knell', row: 'front', levelScale: 0.65, extraShield: 4 },
+      { speciesId: 'ember_beacon', row: 'back', levelScale: 0.58 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f4_elite_brand_mirror',
+    name: '赤烙水鉴',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'elite',
+    weight: 26,
+    enemies: [
+      { speciesId: 'seal_brand', row: 'front', levelScale: 0.68, extraShield: 6 },
+      { speciesId: 'seal_mirror', row: 'back', levelScale: 0.61, extraShield: 3 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 5 (4A): +2 normal (NO new Floor 5 elites)
+  {
+    id: 'enc_f5_mercury_beacon',
+    name: '寒汞狼烟',
+    floorMin: 5,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 22,
+    enemies: [
+      { speciesId: 'corrode_mercury', row: 'front', levelScale: 0.53, extraShield: 4 },
+      { speciesId: 'ember_beacon', row: 'back', levelScale: 0.44, extraShield: 2 },
+    ],
+    allowEvade: false,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f5_brand_sheng',
+    name: '熔印千簧',
+    floorMin: 5,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 22,
+    enemies: [
+      { speciesId: 'seal_brand', row: 'front', levelScale: 0.53, extraShield: 5 },
+      { speciesId: 'echo_sheng', row: 'back', levelScale: 0.44, extraShield: 2 },
+    ],
+    allowEvade: false,
+    rewardRelicChoices: 0,
+  },
 ];
