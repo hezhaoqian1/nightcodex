@@ -17,12 +17,14 @@ import type {
   CreatureInstance,
   Direction,
   Element,
+  EnemyIntent,
   PactConditionDef,
   RelicDef,
   RunState,
   SimEvent,
   SkillDef,
   SpeciesDef,
+  StatusEffectState,
 } from '../sim/index';
 import type {
   AffixView,
@@ -39,6 +41,8 @@ import type {
   RoomMarker,
   SettlementView,
   SkillSlotView,
+  StatusEffectView,
+  StatusTone,
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
@@ -223,6 +227,51 @@ function projectAffix(affixId: string, index: ContentIndex): AffixView {
   };
 }
 
+const STATUS_DISPLAY: Readonly<
+  Record<string, { readonly shortLabel: string; readonly tone: StatusTone }>
+> = {
+  corrode: { shortLabel: '蚀', tone: 'corrode' },
+  seal: { shortLabel: '印', tone: 'seal' },
+  echo: { shortLabel: '鸣', tone: 'echo' },
+  ember: { shortLabel: '烬', tone: 'ember' },
+  weakness: { shortLabel: '虚弱', tone: 'debuff' },
+  vulnerable: { shortLabel: '易伤', tone: 'debuff' },
+  charge_lock: { shortLabel: '封能', tone: 'debuff' },
+};
+
+function resolveStatusDisplay(statusId: string): {
+  readonly shortLabel: string;
+  readonly tone: StatusTone;
+} {
+  if (Object.prototype.hasOwnProperty.call(STATUS_DISPLAY, statusId)) {
+    const entry = STATUS_DISPLAY[statusId];
+    if (entry !== undefined) {
+      return entry;
+    }
+  }
+  return { shortLabel: statusId, tone: 'debuff' };
+}
+
+function projectStatuses(statuses: readonly StatusEffectState[]): readonly StatusEffectView[] {
+  const out: StatusEffectView[] = [];
+  for (const st of statuses) {
+    const id = st.id.trim();
+    const stacks = Number.isFinite(st.stacks) ? Math.floor(st.stacks) : 0;
+    if (id.length === 0 || id === 'weakness' || stacks <= 0) {
+      continue;
+    }
+    const meta = resolveStatusDisplay(id);
+    out.push({
+      id,
+      shortLabel: meta.shortLabel,
+      stacks,
+      duration: Number.isFinite(st.duration) ? Math.max(0, Math.floor(st.duration)) : 0,
+      tone: meta.tone,
+    });
+  }
+  return out;
+}
+
 function projectUnitSkills(
   unit: CreatureInstance,
   index: ContentIndex,
@@ -281,6 +330,9 @@ function projectUnitSkills(
         }
       } else if (cost.type === 'cooldown') {
         costTag = cooldownRemaining > 0 ? `冷${cooldownRemaining}` : `冷${costAmount}`;
+      } else if (cost.type === 'stacks') {
+        const stLabel = cost.statusId ? resolveStatusDisplay(cost.statusId).shortLabel : '层';
+        costTag = `${stLabel}×${costAmount}`;
       }
     }
     if (costTag === null && cooldownRemaining > 0) {
@@ -310,6 +362,7 @@ function projectUnit(
   skillCooldowns?: Readonly<Record<string, number>>,
 ): UnitView {
   const skills = side === 'ally' ? projectUnitSkills(unit, index, skillCooldowns) : [];
+  const statuses = projectStatuses(unit.statuses);
 
   return {
     instanceId: unit.uid,
@@ -328,6 +381,8 @@ function projectUnit(
     hostility: unit.hostility,
     charge: unit.charge,
     maxCharge: Number.isFinite(unit.maxCharge) ? unit.maxCharge : null,
+    spd: Number.isFinite(unit.spd) ? Math.max(0, Math.floor(unit.spd)) : 0,
+    ...(statuses.length > 0 ? { statuses } : {}),
     affixes: unit.affixes.map((id) => projectAffix(id, index)),
     ...(skills.length > 0 ? { skills } : {}),
   };
@@ -692,6 +747,11 @@ function formatWhisperForEvent(
       return `${prefix}护盾碎裂！敌兽破绽大开`;
     case 'weakness_applied':
       return `${prefix}破绽叠加 +${ev.stacks}（共 ${ev.totalWeakness}/5 层）`;
+    case 'status_applied': {
+      const meta = resolveStatusDisplay(ev.statusId);
+      const stacks = Number.isFinite(ev.stacks) ? Math.max(1, Math.floor(ev.stacks)) : 1;
+      return `${prefix}施加「${meta.shortLabel}」×${stacks}`;
+    }
     case 'attack_resolved': {
       const skillName = resolveSkillDisplayName(ev.skillId, index);
       const relTag =
@@ -741,6 +801,8 @@ function formatWhisperForEvent(
           return `${prefix}尚未满足稀有结契条件`;
         case 'pact_attempts_exhausted':
           return `${prefix}本战结契次数已耗尽`;
+        case 'target_fainted':
+          return `${prefix}所选目标已退场，请切换目标`;
         default:
           return null;
       }
@@ -778,6 +840,69 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
   return null;
 }
 
+function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyIntentView {
+  const def = index.skillsById.get(intent.skillId);
+  const skillName = resolveSkillDisplayName(intent.skillId, index);
+  const estDmg = Number.isFinite(intent.estimatedDamage)
+    ? Math.max(0, Math.round(intent.estimatedDamage))
+    : 0;
+
+  if (def?.effect === 'heal') {
+    return {
+      actorUid: intent.actorUid,
+      targetRow: intent.targetRow,
+      estimatedDamage: 0,
+      kind: 'heal',
+      skillName,
+      label: `回复 · ${skillName}（本回合无直伤）`,
+      shortLabel: `+ 回复 · ${skillName}`,
+    };
+  }
+  if (def?.effect === 'shield' || (intent.targetSide === 'enemy' && estDmg === 0)) {
+    return {
+      actorUid: intent.actorUid,
+      targetRow: intent.targetRow,
+      estimatedDamage: 0,
+      kind: 'shield',
+      skillName,
+      label: `叠盾 · ${skillName}（本回合无直伤）`,
+      shortLabel: `■ 叠盾 · ${skillName}`,
+    };
+  }
+  if (def?.effect === 'apply_weakness' || estDmg === 0) {
+    return {
+      actorUid: intent.actorUid,
+      targetRow: intent.targetRow,
+      estimatedDamage: 0,
+      kind: 'debuff',
+      skillName,
+      label: `削弱 · ${skillName}（本回合无直伤）`,
+      shortLabel: `◆ 削弱 · ${skillName}`,
+    };
+  }
+  if (intent.targetRow === 'all') {
+    return {
+      actorUid: intent.actorUid,
+      targetRow: intent.targetRow,
+      estimatedDamage: estDmg,
+      kind: 'sweep',
+      skillName,
+      label: `群攻 · 预计 ${estDmg} 伤 (后排60%)`,
+      shortLabel: `▲ 群攻 ${estDmg}伤`,
+    };
+  }
+  const strikeTag = def?.effect === 'strip_shield' ? '破盾' : '前锋';
+  return {
+    actorUid: intent.actorUid,
+    targetRow: intent.targetRow,
+    estimatedDamage: estDmg,
+    kind: 'attack',
+    skillName,
+    label: `${strikeTag} · 预计 ${estDmg} 伤`,
+    shortLabel: `▶ ${strikeTag} ${estDmg}伤`,
+  };
+}
+
 function projectBattle(
   state: RunState,
   partyViews: readonly UnitView[],
@@ -788,8 +913,13 @@ function projectBattle(
     return null;
   }
 
+  const livingFrontIdx = battle.enemies.findIndex((enemy) => enemy.hp > 0 && enemy.row === 'front');
+  const firstLivingIdx = battle.enemies.findIndex((enemy) => enemy.hp > 0);
+  const activeFoeIdx =
+    livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
+
   const foes: UnitView[] = battle.enemies.map((enemy, idx) =>
-    projectUnit(enemy, 'foe', idx === 0, battle.isBoss && idx === 0, index),
+    projectUnit(enemy, 'foe', idx === activeFoeIdx, battle.isBoss && idx === 0, index),
   );
 
   const pactTarget =
@@ -824,45 +954,77 @@ function projectBattle(
       }
     : null;
 
-  const enemyIntents: EnemyIntentView[] = battle.enemyIntents.map((intent) => ({
-    actorUid: intent.actorUid,
-    targetRow: intent.targetRow,
-    estimatedDamage: intent.estimatedDamage,
-    label:
-      intent.targetRow === 'all'
-        ? `横扫全员（前100%/后60%）· 预计 ${intent.estimatedDamage} 伤`
-        : `猛击前锋 · 预计 ${intent.estimatedDamage} 伤`,
-  }));
+  const enemyIntents: EnemyIntentView[] = battle.enemyIntents.map((intent) =>
+    projectEnemyIntent(intent, index),
+  );
 
-  // Fixed, clear presentation turn-order rail: active living ally + living enemies in turn order
+  // Speed-ordered turn queue mirroring sim execution order:
+  // SPD descending -> ally wins speed ties -> ascending slot index.
   const activeAlly =
     partyViews.find((u) => u.isActive && u.hp > 0) ?? partyViews.find((u) => u.hp > 0) ?? null;
-  const livingFoes = foes.filter((f) => f.hp > 0);
-  const turnOrder: TurnOrderSlotView[] = [];
+  const activeAllySlotIdx =
+    activeAlly !== null ? Math.max(0, partyViews.indexOf(activeAlly)) : 0;
+
+  const queueEntries: {
+    readonly unit: UnitView;
+    readonly side: 'ally' | 'foe';
+    readonly slotIndex: number;
+    readonly spd: number;
+  }[] = [];
+
   if (activeAlly) {
-    turnOrder.push({
-      instanceId: activeAlly.instanceId,
-      speciesId: activeAlly.speciesId,
-      name: activeAlly.name,
+    queueEntries.push({
+      unit: activeAlly,
       side: 'ally',
-      clan: activeAlly.clan,
-      element: activeAlly.element,
-      isCurrent: battle.awaitingAction === 'player',
+      slotIndex: activeAllySlotIdx,
+      spd: activeAlly.spd ?? 0,
     });
   }
-  for (let i = 0; i < livingFoes.length; i += 1) {
-    const foe = livingFoes[i];
-    if (!foe) continue;
-    turnOrder.push({
-      instanceId: foe.instanceId,
-      speciesId: foe.speciesId,
-      name: foe.name,
-      side: 'foe',
-      clan: foe.clan,
-      element: foe.element,
-      isCurrent: battle.awaitingAction === 'enemy' && i === 0,
-    });
+  for (let i = 0; i < foes.length; i += 1) {
+    const foe = foes[i];
+    if (foe && foe.hp > 0) {
+      queueEntries.push({
+        unit: foe,
+        side: 'foe',
+        slotIndex: i,
+        spd: foe.spd ?? 0,
+      });
+    }
   }
+
+  queueEntries.sort((a, b) => {
+    const spdDiff = b.spd - a.spd;
+    if (spdDiff !== 0) {
+      return spdDiff;
+    }
+    if (a.side !== b.side) {
+      return a.side === 'ally' ? -1 : 1;
+    }
+    return a.slotIndex - b.slotIndex;
+  });
+
+  let markedFoeCurrent = false;
+  const turnOrder: TurnOrderSlotView[] = queueEntries.map((entry) => {
+    let isCurrent = false;
+    if (battle.awaitingAction === 'player') {
+      isCurrent = entry.side === 'ally';
+    } else if (battle.awaitingAction === 'enemy' && entry.side === 'foe' && !markedFoeCurrent) {
+      isCurrent = true;
+      markedFoeCurrent = true;
+    }
+    return {
+      instanceId: entry.unit.instanceId,
+      speciesId: entry.unit.speciesId,
+      name: entry.unit.name,
+      side: entry.side,
+      clan: entry.unit.clan,
+      element: entry.unit.element,
+      isCurrent,
+      spd: entry.spd,
+    };
+  });
+
+  const livingFoeCount = foes.filter((f) => f.hp > 0).length;
 
   return {
     turn: battle.turn,
@@ -875,6 +1037,7 @@ function projectBattle(
     enemyEnrageStacks: battle.enemyEnrageStacks,
     enemyIntents,
     turnOrder,
+    livingFoeCount,
     ...(activeAlly?.skills ? { activeSkills: activeAlly.skills } : {}),
   };
 }

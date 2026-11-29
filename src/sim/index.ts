@@ -1,5 +1,6 @@
 import {
   DEFAULT_MAX_CHARGE,
+  clearBattleStatuses,
   createEnemyCreature,
   createInitialBattleState,
   handleAttemptPact,
@@ -1241,6 +1242,10 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         phase: 'explore',
         floorHostility: state.floorHostility + FLEE_HOSTILITY_DELTA,
         dungeon: calmFledEncounter(state.dungeon, state.battle.encounterId),
+        party: {
+          ...state.party,
+          members: state.party.members.map(clearBattleStatuses),
+        },
         battle: null,
         stats: {
           ...state.stats,
