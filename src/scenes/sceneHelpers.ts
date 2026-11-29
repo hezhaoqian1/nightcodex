@@ -5,8 +5,15 @@
 
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../render/coords';
 import { PALETTE } from '../render/palette';
-import type { Rarity, RunState } from '../sim/index';
-import type { OnboardingHintView, UiViewModel, UnitView } from '../ui/viewModel';
+import type {
+  BattleState,
+  ContentPack,
+  CreatureInstance,
+  Rarity,
+  RunState,
+  SkillDef,
+} from '../sim/index';
+import type { OnboardingHintView, SkillSlotView, UiViewModel, UnitView } from '../ui/viewModel';
 
 export interface SimpleRect {
   readonly left: number;
@@ -284,6 +291,334 @@ export function computeBackFoeMiniPlateRect(
   return { x, y, width: safeW, height: safeH };
 }
 
+export interface WeaknessBenchAllyHint {
+  readonly slotNumber: number;
+  readonly name: string;
+  readonly skillName: string;
+}
+
+interface ResolvedWeaknessSkill {
+  readonly skillId: string;
+  readonly skillName: string;
+  readonly keyHint: string;
+  readonly castable: boolean;
+}
+
+const ACTIVE_SKILL_KEY_HINTS = ['J', 'K', 'L'] as const;
+
+function skillDefAppliesWeakness(skill: SkillDef | undefined): boolean {
+  if (!skill) {
+    return false;
+  }
+  if (skill.effect === 'apply_weakness') {
+    return true;
+  }
+  if (
+    typeof skill.weaknessStacks === 'number' &&
+    Number.isFinite(skill.weaknessStacks) &&
+    skill.weaknessStacks > 0
+  ) {
+    return true;
+  }
+  if (Array.isArray(skill.effects)) {
+    for (const eff of skill.effects) {
+      if (eff.kind === 'apply_status' && eff.statusId === 'weakness' && eff.stacks > 0) {
+        return true;
+      }
+      if (eff.kind === 'detonate_status' && eff.bonusEffect === 'weakness') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function buildSkillLookup(content?: ContentPack): ReadonlyMap<string, SkillDef> | null {
+  if (!content || !Array.isArray(content.skills)) {
+    return null;
+  }
+  const map = new Map<string, SkillDef>();
+  for (const skill of content.skills) {
+    map.set(skill.id, skill);
+  }
+  return map;
+}
+
+function readStatusStacks(unit: CreatureInstance | undefined, statusId: string): number {
+  if (!unit || !Array.isArray(unit.statuses)) {
+    return 0;
+  }
+  let total = 0;
+  for (const st of unit.statuses) {
+    if (st && st.id === statusId && Number.isFinite(st.stacks) && st.stacks > 0) {
+      total += Math.floor(st.stacks);
+    }
+  }
+  return total;
+}
+
+function isSkillDefCastableNow(
+  unit: CreatureInstance,
+  skill: SkillDef,
+  battle: BattleState | null,
+  primaryFoe: CreatureInstance | undefined,
+): boolean {
+  if (skill.trigger !== 'active') {
+    return false;
+  }
+  const cdKey = `${unit.uid}:${skill.id}`;
+  const rawCd =
+    battle?.skillCooldowns !== undefined &&
+    Object.prototype.hasOwnProperty.call(battle.skillCooldowns, cdKey)
+      ? (battle.skillCooldowns[cdKey] ?? 0)
+      : 0;
+  if (Number.isFinite(rawCd) && rawCd > 0) {
+    return false;
+  }
+
+  const cost = skill.cost;
+  const amount =
+    cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+      ? Math.floor(cost.amount)
+      : 0;
+  if (amount <= 0) {
+    return true;
+  }
+  switch (cost.type) {
+    case 'none':
+    case 'cooldown':
+      return true;
+    case 'charge':
+      return unit.charge >= amount;
+    case 'hp_pct': {
+      const clampedBp = Math.min(10000, amount);
+      const hpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+      return unit.hp > hpCost;
+    }
+    case 'stacks': {
+      const statusId = cost.statusId?.trim() ?? '';
+      if (statusId.length > 0 && cost.from !== undefined) {
+        const holder = cost.from === 'self' ? unit : primaryFoe;
+        return readStatusStacks(holder, statusId) >= amount;
+      }
+      return unit.charge >= amount;
+    }
+    default:
+      return true;
+  }
+}
+
+function resolvePrimaryLivingFoe(battle: BattleState | null): CreatureInstance | undefined {
+  if (!battle || !Array.isArray(battle.enemies)) {
+    return undefined;
+  }
+  if (battle.pactTargetUid !== null) {
+    const targeted = battle.enemies.find((e) => e.uid === battle.pactTargetUid && e.hp > 0);
+    if (targeted) {
+      return targeted;
+    }
+  }
+  return battle.enemies.find((e) => e.hp > 0);
+}
+
+function findPartyUnitView(
+  snapshot: UiViewModel,
+  unit: CreatureInstance,
+  slotIndex: number,
+): UnitView | undefined {
+  const allies = snapshot.battle?.allies ?? snapshot.party;
+  if (!Array.isArray(allies) || allies.length === 0) {
+    return undefined;
+  }
+  return allies.find((u) => u.instanceId === unit.uid) ?? allies[slotIndex];
+}
+
+function resolveActiveWeaknessSkillsForUnit(
+  unit: CreatureInstance | undefined,
+  unitView: UnitView | undefined,
+  battle: BattleState | null,
+  primaryFoe: CreatureInstance | undefined,
+  skillById: ReadonlyMap<string, SkillDef> | null,
+): readonly ResolvedWeaknessSkill[] {
+  if (!unit) {
+    return [];
+  }
+
+  const slotViewById = new Map<string, SkillSlotView>();
+  if (Array.isArray(unitView?.skills)) {
+    for (const slot of unitView.skills) {
+      slotViewById.set(slot.id, slot);
+    }
+  }
+
+  const resolved: ResolvedWeaknessSkill[] = [];
+  if (skillById !== null) {
+    const skillIds = Array.isArray(unit.skillIds) ? unit.skillIds : [];
+    let activeSlotIdx = 0;
+    for (const skillId of skillIds) {
+      const def = skillById.get(skillId);
+      if (def !== undefined && def.trigger !== 'active') {
+        continue;
+      }
+      const keyHint =
+        slotViewById.get(skillId)?.keyHint ??
+        ACTIVE_SKILL_KEY_HINTS[activeSlotIdx] ??
+        String(activeSlotIdx + 1);
+      activeSlotIdx += 1;
+
+      const appliesWeakness = skillId === 'probe_weakness' || skillDefAppliesWeakness(def);
+      if (!appliesWeakness) {
+        continue;
+      }
+
+      const slotView = slotViewById.get(skillId);
+      const skillName =
+        slotView?.name ?? def?.name ?? (skillId === 'probe_weakness' ? '探破虚实' : skillId);
+      const castable =
+        typeof slotView?.castable === 'boolean'
+          ? slotView.castable
+          : def !== undefined
+            ? isSkillDefCastableNow(unit, def, battle, primaryFoe)
+            : true;
+      resolved.push({ skillId, skillName, keyHint, castable });
+    }
+    return resolved;
+  }
+
+  // Fallback when ContentPack is omitted: inspect projected SkillSlotView metadata.
+  if (Array.isArray(unitView?.skills) && unitView.skills.length > 0) {
+    for (const slot of unitView.skills) {
+      const looksLikeWeakness =
+        slot.id === 'probe_weakness' ||
+        (typeof slot.description === 'string' && slot.description.includes('虚弱'));
+      if (!looksLikeWeakness) {
+        continue;
+      }
+      resolved.push({
+        skillId: slot.id,
+        skillName: slot.name,
+        keyHint: slot.keyHint,
+        castable: slot.castable !== false,
+      });
+    }
+    return resolved;
+  }
+
+  if (Array.isArray(unit.skillIds) && unit.skillIds.includes('probe_weakness')) {
+    const idx = unit.skillIds.indexOf('probe_weakness');
+    resolved.push({
+      skillId: 'probe_weakness',
+      skillName: '探破虚实',
+      keyHint: ACTIVE_SKILL_KEY_HINTS[idx] ?? 'K',
+      castable: true,
+    });
+  }
+  return resolved;
+}
+
+/**
+ * Pure helper detecting whether a creature possesses any weakness-applying skill
+ * (`apply_status` with `statusId: 'weakness'`, `detonate_status` with `bonusEffect: 'weakness'`,
+ * or legacy `weaknessStacks > 0` / `effect === 'apply_weakness'`).
+ */
+export function unitHasWeaknessSkill(
+  unit: CreatureInstance | null | undefined,
+  content?: ContentPack,
+): boolean {
+  if (!unit || !Array.isArray(unit.skillIds) || unit.skillIds.length === 0) {
+    return false;
+  }
+  const skillById = buildSkillLookup(content);
+  for (const skillId of unit.skillIds) {
+    if (skillId === 'probe_weakness') {
+      return true;
+    }
+    if (skillById !== null && skillDefAppliesWeakness(skillById.get(skillId))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure helper that checks whether the active ally currently lacks an immediately usable
+ * weakness-applying skill and, if so, finds the first living bench ally that can apply
+ * weakness (preferring bench allies with an immediately castable active weakness skill).
+ */
+export function findWeaknessBenchAlly(
+  state: RunState,
+  snapshot: UiViewModel,
+  content?: ContentPack,
+): WeaknessBenchAllyHint | null {
+  const members = state.party?.members;
+  if (!Array.isArray(members) || members.length === 0) {
+    return null;
+  }
+
+  const activeIndex = state.party.activeIndex;
+  const activeMember = members[activeIndex];
+  const primaryFoe = resolvePrimaryLivingFoe(state.battle);
+  const skillById = buildSkillLookup(content);
+
+  const activeView =
+    activeMember !== undefined ? findPartyUnitView(snapshot, activeMember, activeIndex) : undefined;
+  const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
+    activeMember,
+    activeView,
+    state.battle,
+    primaryFoe,
+    skillById,
+  );
+  if (activeWeaknessSkills.some((sk) => sk.castable)) {
+    return null;
+  }
+
+  let fallbackBench: WeaknessBenchAllyHint | null = null;
+  for (let idx = 0; idx < members.length; idx += 1) {
+    if (idx === activeIndex) {
+      continue;
+    }
+    const member = members[idx];
+    if (!member || !Number.isFinite(member.hp) || member.hp <= 0) {
+      continue;
+    }
+    const memberView = findPartyUnitView(snapshot, member, idx);
+    const benchWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
+      member,
+      memberView,
+      state.battle,
+      primaryFoe,
+      skillById,
+    );
+    if (benchWeaknessSkills.length === 0) {
+      continue;
+    }
+
+    const displayName =
+      memberView?.name ??
+      content?.species.find((s) => s.id === member.speciesId)?.name ??
+      member.speciesId;
+    const castableSkill = benchWeaknessSkills.find((sk) => sk.castable);
+    if (castableSkill !== undefined) {
+      return {
+        slotNumber: idx + 1,
+        name: displayName,
+        skillName: castableSkill.skillName,
+      };
+    }
+
+    if (fallbackBench === null && activeWeaknessSkills.length === 0) {
+      fallbackBench = {
+        slotNumber: idx + 1,
+        name: displayName,
+        skillName: benchWeaknessSkills[0]!.skillName,
+      };
+    }
+  }
+
+  return fallbackBench;
+}
+
 /**
  * Determines whether a brand-new player should see a minimal first-minute explore
  * or first-battle guidance hint. Retires permanently once the player has attempted
@@ -294,6 +629,7 @@ export function resolveExploreOnboardingHint(
   snapshot: UiViewModel,
   metaRunsAttempted: number,
   dismissed: boolean,
+  content?: ContentPack,
 ): OnboardingHintView | null {
   if (dismissed) {
     return null;
@@ -318,27 +654,90 @@ export function resolveExploreOnboardingHint(
   }
 
   if (state.phase === 'battle' && state.battle !== null) {
-    const primaryFoe = state.battle.enemies.find((e) => e.hp > 0);
-    if (
-      primaryFoe !== undefined &&
-      primaryFoe.hp === primaryFoe.maxHp &&
-      primaryFoe.weakness === 0
-    ) {
-      return {
-        mode: 'battle_attack',
-        stepTag: '首战指引 · 2/2',
-        text: '先按 [J] 出招压制（双敌按 [Tab] 切目标）；等敌兽血量压低或叠出虚弱后，按 [P] 结契入谱！',
-        highlightAction: 'skill0',
-      };
+    const primaryFoe = resolvePrimaryLivingFoe(state.battle);
+    if (primaryFoe === undefined) {
+      return null;
     }
+
     if (snapshot.battle?.binding?.conditionMet === false) {
       return {
         mode: 'battle_attack',
         stepTag: '首战指引 · 2/2',
-        text: '此兽有稀有结契条件：先按 [J]/[K] 达成左侧条件并叠虚弱，再按 [P] 结契。',
+        text: '此兽有稀有结契条件：先达成左侧条件并用挂弱技叠高虚弱（每层 +8%），再按 [P] 结契。',
         highlightAction: 'skill0',
       };
     }
+
+    const chancePct = snapshot.battle?.binding?.chancePct ?? 0;
+    const isUntouched = primaryFoe.hp === primaryFoe.maxHp;
+
+    if (primaryFoe.weakness === 0 && (isUntouched || chancePct < 40)) {
+      const bench = findWeaknessBenchAlly(state, snapshot, content);
+      const members = state.party?.members ?? [];
+      const activeMember = members[state.party.activeIndex];
+      const activeView =
+        activeMember !== undefined
+          ? findPartyUnitView(snapshot, activeMember, state.party.activeIndex)
+          : undefined;
+      const skillById = buildSkillLookup(content);
+      const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
+        activeMember,
+        activeView,
+        state.battle,
+        primaryFoe,
+        skillById,
+      );
+
+      if (bench !== null) {
+        const text = isUntouched
+          ? `先按 [J] 出招（双敌按 [Tab] 切目标），或按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
+          : activeWeaknessSkills.length === 0
+            ? `当前主战无挂弱技：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
+            : `当前主战暂无可用挂弱技：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+        return {
+          mode: 'battle_attack',
+          stepTag: '首战指引 · 2/2',
+          text,
+          highlightAction: 'skill0',
+        };
+      }
+
+      const activeCastable = activeWeaknessSkills.find((sk) => sk.castable);
+      if (activeCastable !== undefined) {
+        const text = isUntouched
+          ? `先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（双敌按 [Tab] 切目标，每层 +8% 结契率），再按 [P] 结契！`
+          : `按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+        return {
+          mode: 'battle_attack',
+          stepTag: '首战指引 · 2/2',
+          text,
+          highlightAction: 'skill0',
+        };
+      }
+
+      const activeGated = activeWeaknessSkills[0];
+      if (activeGated !== undefined) {
+        const text = isUntouched
+          ? `先按 [J] 出招蓄能（双敌按 [Tab] 切目标），蓄满后施放「${activeGated.skillName}」或借遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
+          : `敌兽尚无虚弱：先按 [J] 蓄能施放「${activeGated.skillName}」或借遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+        return {
+          mode: 'battle_attack',
+          stepTag: '首战指引 · 2/2',
+          text,
+          highlightAction: 'skill0',
+        };
+      }
+
+      return {
+        mode: 'battle_attack',
+        stepTag: '首战指引 · 2/2',
+        text: isUntouched
+          ? '先按 [J] 出招压制（双敌按 [Tab] 切目标）；借助挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率）后，再按 [P] 结契入谱！'
+          : '敌兽尚无虚弱（结契率偏低）：先借挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契入谱！',
+        highlightAction: 'skill0',
+      };
+    }
+
     return {
       mode: 'battle_pact',
       stepTag: '结契时机 · 2/2',
