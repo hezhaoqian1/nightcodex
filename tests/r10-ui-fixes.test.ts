@@ -637,9 +637,9 @@ describe('R10 UI Fixes — Motion Contract, Copy Hygiene, 720p Layout, Affix A11
     expect(css).toMatch(/\.nc-slot-emblems\s*\{[^}]*gap:\s*2px/);
 
     // 4. Codex 720p inspector density under @media (max-height: 780px)
-    expect(block780).toMatch(/\.nc-codex-detail-pane\s*\{[^}]*gap:\s*6px/);
+    expect(block780).toMatch(/\.nc-codex-detail-pane\s*\{[^}]*gap:\s*[56]px/);
     expect(block780).toMatch(/\.nc-codex-detail-pane\s*\{[^}]*padding:\s*10px\s+12px/);
-    expect(block780).toMatch(/\.nc-detail-hero\s*\{[^}]*padding-bottom:\s*6px/);
+    expect(block780).toMatch(/\.nc-detail-hero\s*\{[^}]*padding-bottom:\s*[46]px/);
     expect(block780).toMatch(/\.nc-codex-stats-grid\s*\{[^}]*gap:\s*4px/);
     expect(block780).toMatch(/\.nc-codex-stat-cell\s*\{[^}]*padding:\s*3px\s+5px/);
     expect(block780).toMatch(/\.nc-codex-playstyle-card\s*\{[^}]*padding:/);

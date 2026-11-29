@@ -433,11 +433,8 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const emptyLabel = createEl('span', undefined, `空位 ${index + 1}`);
   button.appendChild(emptyLabel);
 
-  const contentWrap = createEl('div');
+  const contentWrap = createEl('div', 'nc-slot-content');
   contentWrap.style.display = 'none';
-  contentWrap.style.flexDirection = 'column';
-  contentWrap.style.gap = '6px';
-  contentWrap.style.width = '100%';
 
   // Header: 32px creature canvas + identity
   const header = createEl('div', 'nc-slot-header');
