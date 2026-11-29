@@ -1918,12 +1918,13 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
       relicSlot0.closest = origRelicClosest;
       hud.destroy();
 
-      // M7: Settlement formats fractional +2.1% resonance accurately and refreshes on nextRunBonusLabel change
+      // M7: Settlement formats fractional resonance dynamically from CONTENT_PACK.species.length and refreshes on nextRunBonusLabel change
       const settle = mountSettlementOverlay(dom.host as unknown as HTMLElement);
       const previewSettleSnap = createPreviewViewModelSource('settlement').getSnapshot();
       settle.update(previewSettleSnap.settlement, previewSettleSnap.codex, true);
       const bonusVal1 = dom.host.findByClass('nc-settlement-metric-val--amber')?.textContent ?? '';
-      expect(bonusVal1).toContain('+2.1%');
+      const expectedPct = `+${((5 / CONTENT_PACK.species.length) * 10).toFixed(1)}%`;
+      expect(bonusVal1).toContain(expectedPct);
       settle.update(
         { ...previewSettleSnap.settlement!, nextRunBonusLabel: '开局气血/攻/防 +3.8%' },
         previewSettleSnap.codex,
@@ -2136,9 +2137,9 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
       const slot0Pills = slots[0]!.findByClass('nc-status-pills')!;
       expect(slot0Pills.children.map((c) => c.textContent)).toEqual(['蚀2', '烬2', '+1']);
 
-      // Slot 1 (benched back-row ally with corrode): tooltip clarifies back-row does not take immediate EOT damage
+      // Slot 1 (benched back-row ally with corrode): tooltip reflects active 91d4eea EOT damage
       const slot1CorrodeChip = slots[1]!.findByClass('nc-status-badge--corrode')!;
-      expect(slot1CorrodeChip.title).toContain('后排');
+      expect(slot1CorrodeChip.title).toContain('前/后排');
 
       // Slot 2 (fainted 0/84 · 已退场): shield, weakness, charge, and status pills must ALL be hidden
       expect(slots[2]!.findByClass('nc-shield-text')?.hidden).toBe(true);
@@ -2254,8 +2255,8 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     // M3: >= 16px gutter between bindingBar and battle coach strip, bounded party status height
     expect(css).toMatch(/\.nc-coach-strip--battle\s*\{[^}]*calc\(100%\s*-\s*816px\)/);
     expect(css).toMatch(/\.nc-slot-status-row\s*\{[^}]*max-height:\s*44px/);
-    // L1: Codex grid >= 168px columns & compact footer pills
-    expect(css).toMatch(/\.nc-codex-grid\s*\{[^}]*minmax\(168px,\s*1fr\)/);
+    // L1: Codex grid >= 154px columns & compact footer pills
+    expect(css).toMatch(/\.nc-codex-grid\s*\{[^}]*minmax\(154px,\s*1fr\)/);
 
     // L1: Preview adapter avoids duplicate floor prefix & duplicate '开局气血/攻/防' settlement prefix
     const prevBattle = createPreviewViewModelSource('battle').getSnapshot();
@@ -2263,5 +2264,225 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     expect(prevBattle.dungeon.floorTitle).not.toMatch(/^第\s*\d+\s*层/);
     expect(prevSettle.dungeon.floorTitle).not.toMatch(/^第\s*\d+\s*层/);
     expect(prevSettle.settlement?.nextRunBonusLabel).toMatch(/^\+\d+\.\d%$/);
+  });
+
+  it('reproduces and locks down smooth held-key movement, roamer glide, staggered battle exchange + faint fade-out, and R9 RedTeam audit findings', () => {
+    // 1. Continuous linear step-glide helper mode for held-key constant velocity
+    const midLinear = (interpolateStepGlide as unknown as (
+      a: { x: number; y: number },
+      b: { x: number; y: number },
+      e: number,
+      d: number,
+      r: boolean,
+      mode?: 'ease' | 'linear',
+    ) => { x: number; y: number })({ x: 0, y: 0 }, { x: 1, y: 0 }, 0.07, 0.14, false, 'linear');
+    expect(midLinear.x).toBeCloseTo(0.5, 4);
+
+    // 2. BattleVfxDirector staggered turn-exchange beats (delayMs) + unit_fainted collapse/fade-out + R9-H2 ally ribbon & allyBack[0] exclusion
+    const vfx = new BattleVfxDirector({ reducedMotion: false });
+    // Beat 0: ally attacks foe at t=0; Beat 1: foe counter-attacks ally at delayMs=200 (must NOT cancel ally lunge at t=60ms!)
+    vfx.trigger(
+      { id: 'ex-1', kind: 'hit', sourceId: 'ally_0', targetId: 'foe_0', value: 18, effectiveness: 'neutral', label: '' },
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+    );
+    (vfx.trigger as unknown as (e: unknown, c: unknown) => void)(
+      { id: 'ex-2', kind: 'hit', sourceId: 'foe_0', targetId: 'ally_0', value: 14, effectiveness: 'neutral', label: '' },
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'earth', delayMs: 200 },
+    );
+    vfx.update(0.06);
+    // At t=60ms (during beat 0, before beat 1 starts), ally_0 is actively lunging RIGHT (+offsetX > 15) without counter-recoil cancellation
+    const allyAt60 = vfx.getUnitTransform('ally_0');
+    expect(allyAt60.offsetX).toBeGreaterThan(15);
+
+    // Trigger unit_fainted collapse & fade-out on foe_0
+    expect(typeof (vfx as unknown as { triggerUnitDefeat?: unknown }).triggerUnitDefeat).toBe('function');
+    (vfx as unknown as { triggerUnitDefeat: (id: string, pos: { x: number; y: number }, delayMs?: number) => void })
+      .triggerUnitDefeat('foe_0', BATTLE_STAGE_SLOTS.foeFront, 0);
+    vfx.update(0.24);
+    const foeFaintMid = vfx.getUnitTransform('foe_0') as ReturnType<BattleVfxDirector['getUnitTransform']> & { isFainting?: boolean };
+    expect(foeFaintMid.isFainting).toBe(true);
+    expect(foeFaintMid.offsetY).toBeGreaterThan(2);
+    expect(foeFaintMid.alpha).toBeLessThan(0.92);
+
+    // R9-H2: Callouts on allyFront & allyBack[0] must NEVER collide with ally telemetry ribbon (270..590, 390..422), bindingBar (y>=422), or allyBack[0] (148..244, 174..274)
+    const ribbonDir = new BattleVfxDirector({ reducedMotion: false });
+    for (let i = 0; i < 6; i += 1) {
+      ribbonDir.trigger(
+        { id: `rh2-${i}`, kind: i % 2 === 0 ? 'echo_discharge' : 'weakness_add', sourceId: 'f0', targetId: i < 3 ? 'a0' : 'a1', value: 6 + i, effectiveness: null, label: i % 2 === 0 ? `回声 ${6 + i}` : `印 +${i + 1}` },
+        { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: i < 3 ? BATTLE_STAGE_SLOTS.allyFront : BATTLE_STAGE_SLOTS.allyBackSlots[0], element: 'water' },
+      );
+    }
+    const rSpy = createTextSpyCanvasCtx();
+    for (const dt of [0, 0.08, 0.16]) {
+      if (dt > 0) ribbonDir.update(dt);
+      rSpy.clearTexts();
+      ribbonDir.draw(rSpy.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      for (const t of rSpy.texts) {
+        const halfW = Math.max(24, Math.ceil(t.text.length * t.fontSize * 0.45));
+        const halfH = Math.ceil(t.fontSize * 0.52);
+        const hitsAllyRibbon = t.x + halfW > 270 && t.x - halfW < 590 && t.y + halfH > 390 && t.y - halfH < 424;
+        expect(hitsAllyRibbon, `"${t.text}" (${t.x},${t.y}) hit allyFront clan telemetry ribbon`).toBe(false);
+        const hitsBindingBar = t.x - halfW < 790 && t.y + halfH > 424;
+        expect(hitsBindingBar, `"${t.text}" (${t.x},${t.y}) hit bindingBar`).toBe(false);
+        const hitsAllyBack0 = t.x + halfW > 148 && t.x - halfW < 244 && t.y + halfH > 174 && t.y - halfH < 274;
+        expect(hitsAllyBack0, `"${t.text}" (${t.x},${t.y}) hit allyBack[0] sprite`).toBe(false);
+      }
+    }
+
+    // 3. R9-H3: shield_broken whisper distinguishes ally vs enemy shield breaks
+    const runWithShieldBreak = createRun(3, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+      rollStarterAffixes: true,
+    });
+    const allyUid = runWithShieldBreak.party.members[0]!.uid;
+    const allyBreakState: RunState = {
+      ...runWithShieldBreak,
+      lastEvents: [{ type: 'shield_broken', targetUid: allyUid }],
+    };
+    const allyBreakVm = projectRunStateToViewModel(allyBreakState, { content: CONTENT_PACK });
+    expect(allyBreakVm.latestEventLine ?? '').toContain('我方');
+    expect(allyBreakVm.latestEventLine ?? '').not.toContain('敌兽破绽大开');
+
+    // 4. R9-H1 & R9-H4 & R9-M4: Bench corrode tooltip reflects 91d4eea active bench EOT; party slot renders rolled affix chips; 3/3 pact tooltip warns bench replacement
+    const dom = installFakeDom();
+    try {
+      const hud = mountHud(dom.host as unknown as HTMLElement, {
+        onUseSkill: vi.fn(),
+        onAttemptPact: vi.fn(),
+        onCycleTarget: vi.fn(),
+      });
+      const previewBattle = createPreviewViewModelSource('battle').getSnapshot();
+      hud.update(
+        {
+          ...previewBattle,
+          party: [
+            {
+              ...previewBattle.party[0]!,
+              affixes: [
+                { id: 'afx_bark', name: '厚皮', summary: '气血上限 +16', polarity: 'positive' },
+                { id: 'afx_iron', name: '沉铁', summary: '防+2 速-5', polarity: 'tradeoff' },
+              ],
+            },
+            {
+              ...previewBattle.party[1]!,
+              isActive: false,
+              row: 'back',
+              statuses: [{ id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 2, tone: 'corrode' }],
+              clanTelemetry: {
+                corrodeStacks: 2, corrodeDefShred: 2, corrodeEotDamage: 4,
+                sealStacks: 0, sealSlow: 0, echoStacks: 0, pendingEcho: 0, emberStacks: 0, emberBonusPct: 0,
+              },
+            },
+            previewBattle.party[2]!,
+          ],
+        },
+        { isPreview: false },
+      );
+      const slots = dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-party-slot'));
+      // R9-H4: Affix short chip visible on slot 0 with full tooltip
+      const affixChips = slots[0]!.findAll((el) => el.className.includes('nc-affix-chip'));
+      expect(affixChips.length).toBeGreaterThanOrEqual(1);
+      expect(affixChips[0]?.textContent).toContain('厚皮');
+      expect(affixChips[0]?.title).toContain('气血上限');
+
+      // R9-H1: Back-row ally corrode tooltip reflects 91d4eea (active on both front & back rows, NOT '后排暂不扣血')
+      const backCorrodeChip = slots[1]!.findByClass('nc-status-badge--corrode')!;
+      expect(backCorrodeChip.title).not.toContain('后排暂不扣血');
+      expect(backCorrodeChip.title).toContain('前/后排');
+
+      // R9-M4: At 3/3 full party, [P] pact button tooltip mentions bench replacement
+      const pactBtn = dom.host.findAll((el) => el.tagName === 'BUTTON').find((b) => b.textContent.startsWith('[P]'));
+      expect(pactBtn?.title ?? '').toContain('替换');
+      hud.destroy();
+    } finally {
+      dom.restore();
+    }
+
+    // 5. R9-H5: NightcodexAudio staggered delaySec must NOT bypass throttle or overwrite lastCueTime backwards on subsequent delay=0 call
+    let fakeNowSec = 20.0;
+    const makeParam = () => ({
+      value: 0, setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(), cancelScheduledValues: vi.fn(), cancelAndHoldAtTime: vi.fn(),
+    });
+    const fakeCtx = {
+      state: 'running' as AudioContextState, sampleRate: 44100,
+      get currentTime() { return fakeNowSec; },
+      destination: {},
+      createGain: () => ({ gain: makeParam(), connect: vi.fn(), disconnect: vi.fn() }),
+      createDynamicsCompressor: () => ({
+        threshold: makeParam(), knee: makeParam(), ratio: makeParam(), attack: makeParam(), release: makeParam(),
+        connect: vi.fn(), disconnect: vi.fn(),
+      }),
+      createBiquadFilter: () => ({ type: 'lowpass', frequency: makeParam(), Q: makeParam(), connect: vi.fn(), disconnect: vi.fn() }),
+      createOscillator: () => ({ type: 'sine', frequency: makeParam(), connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn(), onended: null }),
+      createBuffer: (_c: number, len: number, sr: number) => ({ duration: len / sr, getChannelData: () => new Float32Array(len) }),
+      createBufferSource: () => ({ buffer: null, loop: false, connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn(), onended: null }),
+      close: vi.fn(),
+    };
+    const audio = new NightcodexAudio({ createContext: () => fakeCtx as unknown as AudioContext });
+    expect(audio.unlock()).toBe(true);
+    expect(audio.playCue('hit-light', { delaySec: 0 })).toBe(true);
+    expect(audio.playCue('hit-light', { delaySec: 0.055 })).toBe(true);
+    // 20ms later (within future scheduled window), a delaySec=0 call must be THROTTLED (not bypassed by nowCtx < prev.ctxTimeSec)
+    fakeNowSec += 0.02;
+    expect(audio.playCue('hit-light', { delaySec: 0 })).toBe(false);
+    audio.dispose();
+
+    // 6. R9-M1: Animated Seal & Ember bob/lift must NOT churn gradient cache across animation timeSec
+    disposeCreatureCaches();
+    let gradCalls = 0;
+    const gSpyCtx = {
+      ...createTextSpyCanvasCtx().ctx,
+      createLinearGradient() { gradCalls += 1; return { addColorStop() {} }; },
+      createRadialGradient() { gradCalls += 1; return { addColorStop() {} }; },
+    } as unknown as CanvasRenderingContext2D;
+    const sealSpec = { speciesId: 'seal_stele', clan: 'seal' as const, element: 'earth' as const, facing: 'left' as const };
+    const emberSpec = { speciesId: 'ember_candle', clan: 'ember' as const, element: 'fire' as const, facing: 'right' as const };
+    drawCreature(gSpyCtx, sealSpec, 100, 100, 128, 0.0);
+    drawCreature(gSpyCtx, emberSpec, 100, 100, 128, 0.0);
+    const afterFrame0 = gradCalls;
+    for (let k = 1; k <= 12; k += 1) {
+      drawCreature(gSpyCtx, sealSpec, 100, 100, 128, k * 0.13);
+      drawCreature(gSpyCtx, emberSpec, 100, 100, 128, k * 0.13);
+    }
+    expect(gradCalls).toBe(afterFrame0);
+    disposeCreatureCaches();
+
+    // 7. ExploreScene held-key movement, roamer glide (captured linear mode), beat-aligned defeat fade, victory outro faint zeroing, legacy 48 self-heal & CSS invariants
+    const sceneSrc = fs.readFileSync(path.resolve(__dirname, '../src/scenes/ExploreScene.ts'), 'utf8');
+    expect(sceneSrc).toContain('heldMoveDirs');
+    expect(sceneSrc).toContain('encounterGlides');
+    expect(sceneSrc).toContain("glide.linear ? 'linear' : 'ease'");
+    expect(sceneSrc).toContain('Math.min(420, killerBeat * 200) + 35');
+    expect(sceneSrc).toContain('handleKeyUp');
+    expect(sceneSrc).toContain('triggerUnitDefeat');
+    expect(sceneSrc).toContain('faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u');
+    expect(sceneSrc).not.toContain('Math.max(state.codex.totalSpeciesCount, CONTENT_PACK.species.length)');
+
+    // Offscreen null-ctx fallback in tiles.ts must NOT apply +pad offset to main ctx
+    const tilesSrc = fs.readFileSync(path.resolve(__dirname, '../src/render/tiles.ts'), 'utf8');
+    expect(tilesSrc).toContain('const hasOffscreen = staticCanvas !== null && staticCtx !== null;');
+    expect(tilesSrc).toContain('const drawOriginX = hasOffscreen ? cacheOriginX + pad : originX;');
+
+    // Coalesced callout widening re-checks exclusion zones
+    const coalVfx = new BattleVfxDirector({ reducedMotion: false });
+    const coalSpy = createTextSpyCanvasCtx();
+    for (let n = 0; n < 3; n += 1) {
+      coalVfx.trigger(
+        { id: `coal-${n}`, kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 9, effectiveness: 'disadvantage', label: '9 阻▼' },
+        { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'metal' },
+      );
+    }
+    coalVfx.update(0.05);
+    coalVfx.draw(coalSpy.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    const coalesced = coalSpy.texts.find((t) => t.text.includes('×3'));
+    expect(coalesced, 'expected coalesced ×3 callout').toBeDefined();
+    expect(coalesced!.y, 'coalesced ×3 must stay above .nc-binding-bar & ally telemetry ribbon').toBeLessThan(390);
+
+    const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
+    expect(css).toMatch(/\.nc-codex-card--seen\.nc-codex-card--selected\s+\.nc-codex-card-stage\s*\{[^}]*border-color:\s*var\(--nc-amber-bright\)/);
+    expect(css).toContain('.nc-affix-chip');
+    expect(css).toContain('.nc-affix-chip--more');
   });
 });

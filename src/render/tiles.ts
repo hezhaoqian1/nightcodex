@@ -845,34 +845,34 @@ export function drawPlayerToken(
   ctx.stroke();
 
   // Deep indigo hooded Eastern diamond silhouette bordered in bright warm amber.
+  // Translated to (cx, bodyCy) so cloak gradient stays static in local cache (zero per-frame alloc).
   const bodyCy = cy + bobY;
-  const topY = bodyCy - radius * 0.76;
-  const shoulderY = bodyCy - radius * 0.16;
-  const waistY = bodyCy + radius * 0.18;
-  const botY = bodyCy + radius * 0.7;
+  const topRelY = -radius * 0.76;
+  const shoulderRelY = -radius * 0.16;
+  const waistRelY = radius * 0.18;
+  const botRelY = radius * 0.7;
 
-  const cloakGrad = ctx.createLinearGradient(cx, topY, cx, botY);
-  cloakGrad.addColorStop(0, PALETTE.bgElevated);
-  cloakGrad.addColorStop(0.45, PALETTE.bgPanel);
-  cloakGrad.addColorStop(1, PALETTE.inkDeep);
+  ctx.save();
+  ctx.translate(cx, bodyCy);
+  const cloakGrad = getCachedPlayerCloakGradient(ctx, topRelY, botRelY);
 
   ctx.beginPath();
-  ctx.moveTo(cx, topY);
-  ctx.lineTo(cx + radius * 0.42, shoulderY);
-  ctx.lineTo(cx + radius * 0.6, waistY);
-  ctx.lineTo(cx, botY);
-  ctx.lineTo(cx - radius * 0.6, waistY);
-  ctx.lineTo(cx - radius * 0.42, shoulderY);
+  ctx.moveTo(0, topRelY);
+  ctx.lineTo(radius * 0.42, shoulderRelY);
+  ctx.lineTo(radius * 0.6, waistRelY);
+  ctx.lineTo(0, botRelY);
+  ctx.lineTo(-radius * 0.6, waistRelY);
+  ctx.lineTo(-radius * 0.42, shoulderRelY);
   ctx.closePath();
   ctx.fillStyle = cloakGrad;
   ctx.fill();
 
   // Inner hooded lapel facet for crisp geometric structure.
   ctx.beginPath();
-  ctx.moveTo(cx, bodyCy - radius * 0.56);
-  ctx.lineTo(cx + radius * 0.34, bodyCy + radius * 0.04);
-  ctx.lineTo(cx, bodyCy + radius * 0.48);
-  ctx.lineTo(cx - radius * 0.34, bodyCy + radius * 0.04);
+  ctx.moveTo(0, -radius * 0.56);
+  ctx.lineTo(radius * 0.34, radius * 0.04);
+  ctx.lineTo(0, radius * 0.48);
+  ctx.lineTo(-radius * 0.34, radius * 0.04);
   ctx.closePath();
   ctx.fillStyle = withAlpha(PALETTE.inkWash, 0.72);
   ctx.fill();
@@ -882,17 +882,18 @@ export function drawPlayerToken(
 
   // Bright warm amber outer silhouette border.
   ctx.beginPath();
-  ctx.moveTo(cx, topY);
-  ctx.lineTo(cx + radius * 0.42, shoulderY);
-  ctx.lineTo(cx + radius * 0.6, waistY);
-  ctx.lineTo(cx, botY);
-  ctx.lineTo(cx - radius * 0.6, waistY);
-  ctx.lineTo(cx - radius * 0.42, shoulderY);
+  ctx.moveTo(0, topRelY);
+  ctx.lineTo(radius * 0.42, shoulderRelY);
+  ctx.lineTo(radius * 0.6, waistRelY);
+  ctx.lineTo(0, botRelY);
+  ctx.lineTo(-radius * 0.6, waistRelY);
+  ctx.lineTo(-radius * 0.42, shoulderRelY);
   ctx.closePath();
   ctx.strokeStyle = PALETTE.amberBright;
   ctx.lineWidth = Math.max(1.5, 1.9 * scale);
   ctx.lineJoin = 'miter';
   ctx.stroke();
+  ctx.restore();
 
   // Glowing central amber lantern core held at chest center (reuses cached glow sprite when available).
   const coreY = bodyCy + radius * 0.05;
@@ -1196,10 +1197,39 @@ function drawViewportVignette(
   ctx.fillRect(0, 0, width, height);
 }
 
+let playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+
+function getCachedPlayerCloakGradient(
+  ctx: CanvasRenderingContext2D,
+  topRelY: number,
+  botRelY: number,
+): CanvasGradient {
+  let cache = playerCloakGradByCtx.get(ctx);
+  if (cache === undefined) {
+    cache = new Map<string, CanvasGradient>();
+    playerCloakGradByCtx.set(ctx, cache);
+  }
+  const key = `${Math.round(topRelY * 2)}:${Math.round(botRelY * 2)}`;
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const grad = ctx.createLinearGradient(0, topRelY, 0, botRelY);
+  grad.addColorStop(0, PALETTE.bgElevated);
+  grad.addColorStop(0.45, PALETTE.bgPanel);
+  grad.addColorStop(1, PALETTE.inkDeep);
+  if (cache.size >= 16) {
+    cache.clear();
+  }
+  cache.set(key, grad);
+  return grad;
+}
+
 interface StaticDungeonCache {
   readonly dungeon: DungeonRenderView;
   readonly width: number;
   readonly height: number;
+  readonly pad: number;
   readonly tileSize: number;
   readonly originX: number;
   readonly originY: number;
@@ -1219,6 +1249,7 @@ let cachedStaticDungeon: StaticDungeonCache | null = null;
  * retaining ~7.4 MB of backing buffers and detached dungeon views after unmount.
  */
 export function disposeTileCaches(): void {
+  playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
   if (cachedLanternGlowSprite !== null) {
     cachedLanternGlowSprite.width = 0;
     cachedLanternGlowSprite.height = 0;
@@ -1246,6 +1277,9 @@ function canUseStaticViewportCache(ctx: CanvasRenderingContext2D): boolean {
 
 export interface DungeonViewportOptions {
   readonly skipPlayerToken?: boolean;
+  /** Optional fractional tile-space camera center for smooth continuous scrolling during step glides. */
+  readonly cameraX?: number;
+  readonly cameraY?: number;
 }
 
 export function drawDungeonViewport(
@@ -1289,11 +1323,25 @@ export function drawDungeonViewport(
   const tileSize = Math.max(48, Math.min(64, rawTileSize));
 
   const hasValidPlayer = Number.isFinite(dungeon.playerX) && Number.isFinite(dungeon.playerY);
-  const focusX = hasValidPlayer ? dungeon.playerX : (dungeon.width - 1) * 0.5;
-  const focusY = hasValidPlayer ? dungeon.playerY : (dungeon.height - 1) * 0.5;
+  const focusX =
+    options?.cameraX !== undefined && Number.isFinite(options.cameraX)
+      ? options.cameraX
+      : hasValidPlayer
+        ? dungeon.playerX
+        : (dungeon.width - 1) * 0.5;
+  const focusY =
+    options?.cameraY !== undefined && Number.isFinite(options.cameraY)
+      ? options.cameraY
+      : hasValidPlayer
+        ? dungeon.playerY
+        : (dungeon.height - 1) * 0.5;
 
-  const originX = Math.round(width * 0.5 - (focusX + 0.5) * tileSize);
-  const originY = Math.round(height * 0.5 - (focusY + 0.5) * tileSize);
+  const isRestingCamera =
+    Math.abs(focusX - Math.round(focusX)) < 1e-4 && Math.abs(focusY - Math.round(focusY)) < 1e-4;
+  const rawOriginX = width * 0.5 - (focusX + 0.5) * tileSize;
+  const rawOriginY = height * 0.5 - (focusY + 0.5) * tileSize;
+  const originX = isRestingCamera ? Math.round(rawOriginX) : rawOriginX;
+  const originY = isRestingCamera ? Math.round(rawOriginY) : rawOriginY;
   const playerCx = originX + (focusX + 0.5) * tileSize;
   const playerCy = originY + (focusY + 0.5) * tileSize;
 
@@ -1312,10 +1360,12 @@ export function drawDungeonViewport(
     cachedStaticDungeon.width === width &&
     cachedStaticDungeon.height === height &&
     cachedStaticDungeon.tileSize === tileSize &&
-    cachedStaticDungeon.originX === originX &&
-    cachedStaticDungeon.originY === originY
+    Math.abs(originX - cachedStaticDungeon.originX) <= cachedStaticDungeon.pad &&
+    Math.abs(originY - cachedStaticDungeon.originY) <= cachedStaticDungeon.pad
   ) {
-    ctx.drawImage(cachedStaticDungeon.canvas, 0, 0);
+    const dx = originX - cachedStaticDungeon.originX - cachedStaticDungeon.pad;
+    const dy = originY - cachedStaticDungeon.originY - cachedStaticDungeon.pad;
+    ctx.drawImage(cachedStaticDungeon.canvas, dx, dy);
     visibleWalkableCells = cachedStaticDungeon.visibleWalkableCells;
     visibleWallCells = cachedStaticDungeon.visibleWallCells;
     activeLanternCells = cachedStaticDungeon.activeLanternCells;
@@ -1323,6 +1373,35 @@ export function drawDungeonViewport(
     animatedLanternSconceCells = cachedStaticDungeon.animatedLanternSconceCells;
     showPlayerLight = cachedStaticDungeon.showPlayerLight;
   } else {
+    const cacheOriginX = Math.round(rawOriginX);
+    const cacheOriginY = Math.round(rawOriginY);
+    let staticCanvas: HTMLCanvasElement | null = null;
+    let staticCtx: CanvasRenderingContext2D | null = null;
+    let pad = 0;
+    let bufW = width;
+    let bufH = height;
+    if (useCache) {
+      const candidatePad = tileSize * 2;
+      const candidateW = width + candidatePad * 2;
+      const candidateH = height + candidatePad * 2;
+      staticCanvas = cachedStaticDungeon?.canvas ?? document.createElement('canvas');
+      if (staticCanvas.width !== candidateW || staticCanvas.height !== candidateH) {
+        staticCanvas.width = candidateW;
+        staticCanvas.height = candidateH;
+      }
+      staticCtx = staticCanvas.getContext('2d');
+      if (staticCtx !== null) {
+        pad = candidatePad;
+        bufW = candidateW;
+        bufH = candidateH;
+      } else {
+        staticCanvas = null;
+      }
+    }
+    const hasOffscreen = staticCanvas !== null && staticCtx !== null;
+    const drawOriginX = hasOffscreen ? cacheOriginX + pad : originX;
+    const drawOriginY = hasOffscreen ? cacheOriginY + pad : originY;
+
     const cellLookup = new Map<string, DungeonRenderCell>();
     const onScreenCells: DungeonRenderCell[] = [];
     const visWalk: DungeonRenderCell[] = [];
@@ -1330,17 +1409,17 @@ export function drawDungeonViewport(
     const actLantern: DungeonRenderCell[] = [];
     const animSeals: DungeonRenderCell[] = [];
     const animSconces: DungeonRenderCell[] = [];
-    const lightCullMargin = tileSize * (TILE_METRICS.lanternRadiusTiles + 1);
+    const lightCullMargin = tileSize * (TILE_METRICS.lanternRadiusTiles + 1) + pad;
 
     for (const cell of dungeon.cells) {
       cellLookup.set(cellKey(cell.x, cell.y), cell);
 
-      const tx = originX + cell.x * tileSize;
-      const ty = originY + cell.y * tileSize;
+      const tx = drawOriginX + cell.x * tileSize;
+      const ty = drawOriginY + cell.y * tileSize;
 
-      const inViewport =
-        tx + tileSize > 0 && tx < width && ty + tileSize > 0 && ty < height;
-      if (inViewport) {
+      const inBuffer =
+        tx + tileSize > 0 && tx < bufW && ty + tileSize > 0 && ty < bufH;
+      if (inBuffer) {
         onScreenCells.push(cell);
         if (cell.fog === 'visible') {
           if (cell.walkable) {
@@ -1361,9 +1440,9 @@ export function drawDungeonViewport(
         cell.fog === 'visible' &&
         cell.hasLantern &&
         tx + tileSize + lightCullMargin > 0 &&
-        tx - lightCullMargin < width &&
+        tx - lightCullMargin < bufW &&
         ty + tileSize + lightCullMargin > 0 &&
-        ty - lightCullMargin < height
+        ty - lightCullMargin < bufH
       ) {
         actLantern.push(cell);
       }
@@ -1374,32 +1453,21 @@ export function drawDungeonViewport(
       : undefined;
     showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
 
-    let staticCanvas: HTMLCanvasElement | null = null;
-    let staticCtx: CanvasRenderingContext2D | null = null;
-    if (useCache) {
-      staticCanvas = cachedStaticDungeon?.canvas ?? document.createElement('canvas');
-      if (staticCanvas.width !== width || staticCanvas.height !== height) {
-        staticCanvas.width = width;
-        staticCanvas.height = height;
-      }
-      staticCtx = staticCanvas.getContext('2d');
-    }
-
     const targetCtx = staticCtx ?? ctx;
     targetCtx.save();
     if (typeof targetCtx.setLineDash === 'function') {
       targetCtx.setLineDash([]);
     }
     targetCtx.fillStyle = PALETTE.bgAbyss;
-    targetCtx.fillRect(0, 0, width, height);
+    targetCtx.fillRect(0, 0, bufW, bufH);
 
     // Pass 1: Render static terrain & explored seals (hidden tiles already backed by bgAbyss).
     for (const cell of onScreenCells) {
       if (cell.fog === 'hidden') {
         continue;
       }
-      const tx = originX + cell.x * tileSize;
-      const ty = originY + cell.y * tileSize;
+      const tx = drawOriginX + cell.x * tileSize;
+      const ty = drawOriginY + cell.y * tileSize;
       drawDungeonTile(
         targetCtx,
         {
@@ -1421,17 +1489,18 @@ export function drawDungeonViewport(
     }
 
     // Pass 2: Wall-to-floor architectural rims, cast wall shadows, and soft fog edges.
-    drawCorridorDepthPass(targetCtx, onScreenCells, cellLookup, originX, originY, tileSize);
+    drawCorridorDepthPass(targetCtx, onScreenCells, cellLookup, drawOriginX, drawOriginY, tileSize);
     targetCtx.restore();
 
-    if (staticCanvas !== null && staticCtx !== null) {
+    if (hasOffscreen && staticCanvas !== null) {
       cachedStaticDungeon = {
         dungeon,
         width,
         height,
+        pad,
         tileSize,
-        originX,
-        originY,
+        originX: cacheOriginX,
+        originY: cacheOriginY,
         canvas: staticCanvas,
         visibleWalkableCells: visWalk,
         visibleWallCells: visWall,
@@ -1440,7 +1509,7 @@ export function drawDungeonViewport(
         animatedLanternSconceCells: animSconces,
         showPlayerLight,
       };
-      ctx.drawImage(staticCanvas, 0, 0);
+      ctx.drawImage(staticCanvas, originX - cacheOriginX - pad, originY - cacheOriginY - pad);
     }
 
     visibleWalkableCells = visWalk;

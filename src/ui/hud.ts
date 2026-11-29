@@ -362,6 +362,7 @@ interface PartySlotRefs {
   readonly elementLabel: HTMLSpanElement;
   readonly clanCanvas: HTMLCanvasElement;
   readonly clanLabel: HTMLSpanElement;
+  readonly affixWrap: HTMLSpanElement;
   readonly hpText: HTMLSpanElement;
   readonly shieldWrap: HTMLSpanElement;
   readonly shieldCanvas: HTMLCanvasElement;
@@ -379,6 +380,7 @@ interface PartySlotRefs {
   portraitKey: string;
   elementKey: string;
   clanKey: string;
+  affixKey: string;
   shieldDrawn: boolean;
   weakDrawn: boolean;
   chargeKey: string;
@@ -435,8 +437,12 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   clanTag.appendChild(clanCanvas);
   clanTag.appendChild(clanLabel);
 
+  const affixWrap = createEl('span', 'nc-slot-affixes');
+  affixWrap.hidden = true;
+
   emblemsRow.appendChild(elTag);
   emblemsRow.appendChild(clanTag);
+  emblemsRow.appendChild(affixWrap);
   identity.appendChild(emblemsRow);
   header.appendChild(identity);
   contentWrap.appendChild(header);
@@ -507,6 +513,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     elementLabel,
     clanCanvas,
     clanLabel,
+    affixWrap,
     hpText,
     shieldWrap,
     shieldCanvas,
@@ -524,6 +531,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     portraitKey: '',
     elementKey: '',
     clanKey: '',
+    affixKey: '',
     shieldDrawn: false,
     weakDrawn: false,
     chargeKey: '',
@@ -545,6 +553,11 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
       slot.statusKey = '';
     }
     slot.statusPillsWrap.hidden = true;
+    if (slot.affixKey !== '') {
+      slot.affixWrap.replaceChildren();
+      slot.affixKey = '';
+    }
+    slot.affixWrap.hidden = true;
     slot.portraitKey = '';
     slot.elementKey = '';
     slot.clanKey = '';
@@ -561,9 +574,11 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     ? 'nc-party-slot nc-party-slot--active'
     : 'nc-party-slot';
   slot.button.setAttribute('aria-pressed', String(unit.isActive));
+  const affixSummaryAria =
+    unit.affixes.length > 0 ? `，词条：${unit.affixes.map((a) => a.name).join('、')}` : '';
   slot.button.setAttribute(
     'aria-label',
-    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}`,
+    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}`,
   );
   slot.activeSeal.hidden = !unit.isActive;
   slot.emptyLabel.hidden = true;
@@ -619,6 +634,34 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     }
   }
   slot.clanLabel.textContent = CLAN_LABELS[unit.clan].short;
+
+  // Compact rolled affix short tag(s) in emblems row (0px extra card height; full hover description)
+  const nextAffixKey = unit.affixes.map((a) => `${a.id}:${a.polarity}:${a.name}`).join('|');
+  if (slot.affixKey !== nextAffixKey) {
+    slot.affixKey = nextAffixKey;
+    slot.affixWrap.replaceChildren();
+    if (unit.affixes.length > 0) {
+      slot.affixWrap.hidden = false;
+      const fullTooltip = unit.affixes
+        .map((a) => `${a.name}：${a.summary}`)
+        .join('；');
+      const first = unit.affixes[0]!;
+      const primaryChip = createEl(
+        'span',
+        `nc-affix-chip nc-affix-chip--${first.polarity}`,
+        first.name,
+      );
+      primaryChip.title = fullTooltip;
+      slot.affixWrap.appendChild(primaryChip);
+      if (unit.affixes.length > 1) {
+        const moreChip = createEl('span', 'nc-affix-chip nc-affix-chip--more nc-num', `+${unit.affixes.length - 1}`);
+        moreChip.title = fullTooltip;
+        slot.affixWrap.appendChild(moreChip);
+      }
+    } else {
+      slot.affixWrap.hidden = true;
+    }
+  }
 
   // Dual HP + Shield bars & tabular readout
   const isFainted = safeHp <= 0;
@@ -746,17 +789,10 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
         case 'corrode': {
           const shred = clanTelemetry?.corrodeDefShred ?? 0;
           const eot = clanTelemetry?.corrodeEotDamage ?? 0;
-          if (!unit.isActive) {
-            const benchDetail =
-              eot > 0
-                ? `后排暂不扣血（切至前排后回合末 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}）`
-                : '后排暂不扣血（切至前排后回合末侵蚀掉血并削弱护甲）';
-            return `${label}×${stacks}${durSuffix}：${benchDetail}`;
-          }
           const detail =
             eot > 0
-              ? `回合末侵蚀 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}`
-              : '回合末持续侵蚀掉血并削弱护甲';
+              ? `回合末侵蚀 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}（前/后排均会发作）`
+              : '回合末持续侵蚀掉血并削弱护甲（前/后排均会发作）';
           return `${label}×${stacks}${durSuffix}：${detail}`;
         }
         case 'seal': {
@@ -1690,7 +1726,10 @@ export function mountHud(
               ? `[P] 契·${binding.targetName} ${chance}%`
               : `[P] 结契·${binding.targetName} ${chance}%`
             : `[P] 结契 ${chance}%`;
-      pactBtn.title = `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
+      const isPartyFull = battle.allies.length >= 3;
+      pactBtn.title = isPartyFull
+        ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将自动替换后排伤势最重或较弱成员）`
+        : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
 
       const canFlee = battle.canFlee !== false && battle.isBoss !== true;
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);

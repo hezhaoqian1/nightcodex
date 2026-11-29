@@ -1193,30 +1193,35 @@ function drawSealClan(
     const tx = side * tabletX;
     const ty = side === -1 ? tabletBob : -tabletBob;
 
+    ctx.save();
+    ctx.translate(tx, ty);
     if (!m.isTiny && g.flankVariant === 1) {
       // Pointed ritual jade blade tally
       tracePolygon(ctx, [
-        [tx, ty - tabletHalfH * 1.12],
-        [tx + tabletHalfW, ty - tabletHalfH * 0.55],
-        [tx + tabletHalfW, ty + tabletHalfH * 0.65],
-        [tx, ty + tabletHalfH * 1.1],
-        [tx - tabletHalfW, ty + tabletHalfH * 0.65],
-        [tx - tabletHalfW, ty - tabletHalfH * 0.55],
+        [0, -tabletHalfH * 1.12],
+        [tabletHalfW, -tabletHalfH * 0.55],
+        [tabletHalfW, tabletHalfH * 0.65],
+        [0, tabletHalfH * 1.1],
+        [-tabletHalfW, tabletHalfH * 0.65],
+        [-tabletHalfW, -tabletHalfH * 0.55],
       ]);
     } else {
-      traceChamferedRect(ctx, tx, ty, tabletHalfW, tabletHalfH, tabletHalfW * 0.38);
+      traceChamferedRect(ctx, 0, 0, tabletHalfW, tabletHalfH, tabletHalfW * 0.38);
     }
 
     if (pass === 'flash') {
       fillAndStrokeFlash(ctx, m);
+      ctx.restore();
       return;
     }
     if (pass === 'undiscovered') {
       strokeUndiscoveredHull(ctx, m);
+      ctx.restore();
       return;
     }
 
-    ctx.fillStyle = m.isTiny ? PALETTE.jadeMid : makeJadeGradient(ctx, ty - tabletHalfH, ty + tabletHalfH);
+    // Static local gradient bounds prevent animated tabletBob from churning gradient cache keys
+    ctx.fillStyle = m.isTiny ? PALETTE.jadeMid : makeJadeGradient(ctx, -tabletHalfH, tabletHalfH);
     ctx.fill();
     ctx.strokeStyle = m.clanColor;
     ctx.lineWidth = m.isTiny ? Math.max(1.3, m.rimWidth * 0.8) : Math.max(1.3, m.rimWidth * 0.82);
@@ -1228,18 +1233,19 @@ function drawSealClan(
       ctx.lineWidth = Math.max(1.1, m.fineStroke);
       const notchStep = tabletHalfH * 0.4;
       ctx.beginPath();
-      ctx.moveTo(tx - tabletHalfW * 0.52, ty - notchStep);
-      ctx.lineTo(tx + tabletHalfW * 0.52, ty - notchStep);
-      ctx.moveTo(tx - tabletHalfW * 0.52, ty + notchStep);
-      ctx.lineTo(tx + tabletHalfW * 0.52, ty + notchStep);
+      ctx.moveTo(-tabletHalfW * 0.52, -notchStep);
+      ctx.lineTo(tabletHalfW * 0.52, -notchStep);
+      ctx.moveTo(-tabletHalfW * 0.52, notchStep);
+      ctx.lineTo(tabletHalfW * 0.52, notchStep);
       ctx.stroke();
 
       if (g.flankVariant === 2) {
-        traceDiamond(ctx, side * (halfW + tabletX) * 0.5, ty, r * 0.04, r * 0.04);
+        traceDiamond(ctx, side * (halfW - tabletX) * 0.5, 0, r * 0.04, r * 0.04);
         ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.9);
         ctx.fill();
       }
     }
+    ctx.restore();
   };
 
   drawTablet(-1);
@@ -1650,13 +1656,16 @@ function drawEmberClan(
     ctx.miterLimit = 4;
     ctx.stroke();
 
-    // 3. Carved Jade-and-Bronze Inner Diamond Hearth
-    traceDiamond(ctx, 0, hearthY, hearthW, hearthH);
-    ctx.fillStyle = makeJadeGradient(ctx, hearthY - hearthH, hearthY + hearthH);
+    // 3. Carved Jade-and-Bronze Inner Diamond Hearth (translate to hearthY so gradient bounds stay static in cache)
+    ctx.save();
+    ctx.translate(0, hearthY);
+    traceDiamond(ctx, 0, 0, hearthW, hearthH);
+    ctx.fillStyle = makeJadeGradient(ctx, -hearthH, hearthH);
     ctx.fill();
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.92);
     ctx.lineWidth = Math.max(1.1, m.fineStroke);
     ctx.stroke();
+    ctx.restore();
 
     // Calm breathing warm ember core inside the jade bezel
     const emberPulse = 0.84 + 0.16 * Math.sin(m.timeSec * 3.1 + g.phase);

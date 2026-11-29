@@ -1036,22 +1036,34 @@ export class NightcodexAudio {
     return Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0 ? ctx.currentTime : 0;
   }
 
-  private isCueThrottled(cue: SfxCueId, nowCtxSec: number): boolean {
+  private isCueThrottled(cue: SfxCueId, scheduledCtxSec: number): boolean {
     const prev = this.lastCueTime.get(cue);
     if (prev === undefined) {
       return false;
     }
-    if (nowCtxSec < prev.ctxTimeSec) {
-      return false;
+    if (scheduledCtxSec < prev.ctxTimeSec) {
+      // Allow genuine backwards clock resets (> 1s jump), but throttle rapid calls colliding with future staggered cues
+      if (prev.ctxTimeSec - scheduledCtxSec > 1.0) {
+        return false;
+      }
+      return true;
     }
-    const deltaCtxMs = (nowCtxSec - prev.ctxTimeSec) * 1000;
+    const deltaCtxMs = (scheduledCtxSec - prev.ctxTimeSec) * 1000;
     const deltaWallMs = Math.max(0, Date.now() - prev.wallTimeMs);
     const elapsedMs = deltaCtxMs > 0 ? deltaCtxMs : deltaWallMs;
     return elapsedMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
   }
 
-  private recordCueTime(cue: SfxCueId, nowCtxSec: number): void {
-    this.lastCueTime.set(cue, { ctxTimeSec: nowCtxSec, wallTimeMs: Date.now() });
+  private recordCueTime(cue: SfxCueId, scheduledCtxSec: number): void {
+    const prev = this.lastCueTime.get(cue);
+    const keepMonotonic =
+      prev !== undefined &&
+      prev.ctxTimeSec > scheduledCtxSec &&
+      prev.ctxTimeSec - scheduledCtxSec <= 1.0;
+    this.lastCueTime.set(cue, {
+      ctxTimeSec: keepMonotonic ? prev.ctxTimeSec : scheduledCtxSec,
+      wallTimeMs: Date.now(),
+    });
   }
 
   /** Subtle ±3% pitch variation for rapid repeated cues (pure presentation). */
