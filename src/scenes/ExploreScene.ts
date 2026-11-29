@@ -24,6 +24,7 @@ import {
 import { BattleVfxDirector } from '../render/vfx';
 import {
   computeBackFoeMiniPlateRect,
+  computeEncounterStatusPillY,
   projectDomRectToCanvas,
   resolveExploreOnboardingHint,
   shouldIdleRedrawStage,
@@ -1902,20 +1903,22 @@ export class ExploreScene extends Phaser.Scene {
       (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
       (battleEv.targetId !== null ? elemById.get(battleEv.targetId) : undefined);
 
-    const codexEl = this.uiContainer?.querySelector('.nc-codex-btn') ?? null;
-    const codexButtonPos = projectDomRectToCanvas(
-      codexEl?.getBoundingClientRect(),
-      this.game.canvas?.getBoundingClientRect(),
-      VIEWPORT,
-      { x: 1096, y: 24 },
-    );
+    const codexButtonPos =
+      battleEv.kind === 'bind_success'
+        ? projectDomRectToCanvas(
+            this.uiContainer?.querySelector('.nc-codex-btn')?.getBoundingClientRect(),
+            this.game.canvas?.getBoundingClientRect(),
+            VIEWPORT,
+            { x: 1096, y: 24 },
+          )
+        : undefined;
 
     this.vfx.trigger(battleEv, {
       ...(sourcePos !== undefined ? { sourcePos } : {}),
       ...(targetPos !== undefined ? { targetPos } : {}),
       ...(element !== undefined ? { element } : {}),
       ...(battle.binding !== null ? { bindChancePct: battle.binding.chancePct } : {}),
-      codexButtonPos,
+      ...(codexButtonPos !== undefined ? { codexButtonPos } : {}),
     });
     this.audio.playBattleEvent(battleEv, element);
   }
@@ -1960,7 +1963,18 @@ export class ExploreScene extends Phaser.Scene {
     height: number,
   ): void {
     const animTime = this.getAnimTimeSec();
-    drawDungeonViewport(ctx, this.stageDungeonView, width, height, animTime);
+    const visibleSprites =
+      this.stageDungeonView.width > 0 && this.stageDungeonView.height > 0
+        ? this.collectVisibleEncounterSprites(vm)
+        : [];
+    const playerPos: Point = { x: vm.dungeon.playerX, y: vm.dungeon.playerY };
+    const hasAdjacentEncounter = visibleSprites.some(
+      (enc) => manhattan(enc.pos, playerPos) <= 1,
+    );
+
+    drawDungeonViewport(ctx, this.stageDungeonView, width, height, animTime, {
+      skipPlayerToken: hasAdjacentEncounter,
+    });
 
     if (this.stageDungeonView.width <= 0 || this.stageDungeonView.height <= 0) {
       return;
@@ -1997,10 +2011,6 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pass B: Visible unresolved wild encounters
-    const visibleSprites = this.collectVisibleEncounterSprites(vm);
-    const playerPos: Point = { x: vm.dungeon.playerX, y: vm.dungeon.playerY };
-    let hasAdjacentEncounter = false;
-
     for (const enc of visibleSprites) {
       const cx = originX + (enc.pos.x + 0.5) * tileSize;
       const cy = originY + (enc.pos.y + 0.5) * tileSize;
@@ -2009,10 +2019,6 @@ export class ExploreScene extends Phaser.Scene {
       }
 
       const dist = manhattan(enc.pos, playerPos);
-      if (dist <= 1) {
-        hasAdjacentEncounter = true;
-      }
-
       const visual = resolveVisualClanForSpecies(enc.speciesId, CONTENT_PACK);
       this.drawEncounterFloorRing(ctx, cx, cy, tileSize, enc.tier, enc.chasing);
 
@@ -2033,7 +2039,8 @@ export class ExploreScene extends Phaser.Scene {
 
       if (enc.chasing || enc.tier === 'boss') {
         const label = enc.chasing ? `追击 · 距${dist}` : `镇守 · 距${dist}`;
-        this.drawEncounterStatusPill(ctx, cx, cy + tileSize * 0.5 + 4, label, enc.chasing, width);
+        const pillTopY = computeEncounterStatusPillY(enc.pos, playerPos, cy, tileSize, 20);
+        this.drawEncounterStatusPill(ctx, cx, pillTopY, label, enc.chasing, width);
       }
     }
 
@@ -2373,7 +2380,7 @@ export class ExploreScene extends Phaser.Scene {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, 534.5, accent, 3);
+    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
     ctx.restore();
   }
 
@@ -2639,7 +2646,7 @@ export class ExploreScene extends Phaser.Scene {
           fill: withAlpha(PALETTE.dangerCoral, 0.18),
           border: PALETTE.dangerCoral,
           textColor: PALETTE.amberBright,
-          plateText: `▲ 群攻 · 预计 ${estDmg} 伤 (后排60%)`,
+          plateText: `▲ ${intent.label || `群攻 · 预计 ${estDmg} 伤 (后排60%)`}`,
           miniText: intent.shortLabel ?? `▲ 群攻 ${estDmg}伤`,
         };
       case 'attack':
@@ -2728,7 +2735,7 @@ export class ExploreScene extends Phaser.Scene {
       traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
       ctx.fillStyle = 'rgba(11, 15, 26, 0.78)';
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.75);
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.72);
       ctx.lineWidth = 1;
       ctx.stroke();
 
@@ -2747,21 +2754,42 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    const rowTag = foe.row === 'back' ? '后60%' : '前锋';
     const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
-    const headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${rowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+    const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
+    let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+    if (ctx.measureText(headerText).width > 160 && foe.row === 'back') {
+      headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+    }
     const intentVisual = intent !== null ? this.resolveIntentVisual(intent, false) : null;
-    const validStatuses = (foe.statuses ?? [])
-      .filter(
-        (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
-      )
-      .slice(0, 2);
+    const safeWeak = safeInt(foe.weakness, 0);
+    const allBackTokens: Array<{ readonly text: string; readonly color: string }> = [];
+    if (safeWeak > 0) {
+      allBackTokens.push({ text: `弱${safeWeak}`, color: PALETTE.weaknessViolet });
+    }
+    for (const st of foe.statuses ?? []) {
+      if (st.shortLabel.trim().length === 0 || !Number.isFinite(st.stacks) || Math.floor(st.stacks) <= 0) {
+        continue;
+      }
+      allBackTokens.push({
+        text: `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
+        color:
+          st.tone === 'corrode'
+            ? PALETTE.clanCorrode
+            : st.tone === 'seal'
+              ? PALETTE.amberBright
+              : st.tone === 'echo'
+                ? PALETTE.clanEcho
+                : st.tone === 'ember'
+                  ? PALETTE.clanEmber
+                  : PALETTE.dangerCoral,
+      });
+    }
 
     const headerW = ctx.measureText(headerText).width;
     const intentW = intentVisual !== null ? ctx.measureText(intentVisual.miniText).width : 0;
     const pillW = clamp(Math.ceil(Math.max(headerW, intentW)) + 18, 148, 178);
     const hasIntent = intentVisual !== null;
-    const hasStatuses = validStatuses.length > 0;
+    const hasStatuses = allBackTokens.length > 0;
     const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
     const plateRect = computeBackFoeMiniPlateRect(pos, pillW, pillH, BATTLE_BACK_SPRITE_SIZE);
     const pillX = plateRect.x;
@@ -2820,26 +2848,20 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
-      const statusTokens = validStatuses.map((st) => ({
-        text: `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
-        color:
-          st.tone === 'corrode'
-            ? PALETTE.clanCorrode
-            : st.tone === 'seal'
-              ? PALETTE.amberBright
-              : st.tone === 'echo'
-                ? PALETTE.clanEcho
-                : st.tone === 'ember'
-                  ? PALETTE.clanEmber
-                  : PALETTE.dangerCoral,
-      }));
+      const displayTokens =
+        allBackTokens.length > 3
+          ? [
+              ...allBackTokens.slice(0, 2),
+              { text: `+${allBackTokens.length - 2}`, color: PALETTE.textSecondary },
+            ]
+          : allBackTokens;
       const gap = 8;
-      const widths = statusTokens.map((t) => Math.ceil(ctx.measureText(t.text).width));
-      const totalW = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, statusTokens.length - 1);
+      const widths = displayTokens.map((t) => Math.ceil(ctx.measureText(t.text).width));
+      const totalW = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, displayTokens.length - 1);
       let cursorX = Math.max(pillX + 10, Math.round(pillX + (pillW - totalW) * 0.5));
       ctx.textAlign = 'left';
-      for (let i = 0; i < statusTokens.length; i += 1) {
-        const tok = statusTokens[i];
+      for (let i = 0; i < displayTokens.length; i += 1) {
+        const tok = displayTokens[i];
         if (!tok) {
           continue;
         }
@@ -3144,10 +3166,15 @@ export class ExploreScene extends Phaser.Scene {
     );
     if (foeStatuses.length > 0) {
       ctx.textAlign = 'right';
-      for (const st of foeStatuses.slice(0, 2)) {
+      let drawnStatuses = 0;
+      const maxDirect = foeStatuses.length > 2 ? 2 : foeStatuses.length;
+      const overflowReserve = foeStatuses.length > 2 ? 24 : 0;
+      for (let i = 0; i < maxDirect; i += 1) {
+        const st = foeStatuses[i];
+        if (!st) continue;
         const stText = `${st.shortLabel.trim()}${Math.floor(st.stacks)}`;
         const stW = Math.ceil(ctx.measureText(stText).width);
-        if (rightCursor - stW < hpRightBound) {
+        if (rightCursor - stW - overflowReserve < hpRightBound) {
           break;
         }
         const stColor =
@@ -3162,6 +3189,15 @@ export class ExploreScene extends Phaser.Scene {
                   : PALETTE.dangerCoral;
         drawHaloText(ctx, stText, rightCursor, readoutY, stColor, 2);
         rightCursor -= stW + 6;
+        drawnStatuses += 1;
+      }
+      const hiddenCount = foeStatuses.length - drawnStatuses;
+      if (hiddenCount > 0) {
+        const overflowText = `+${hiddenCount}`;
+        const ovW = Math.ceil(ctx.measureText(overflowText).width);
+        if (rightCursor - ovW >= hpRightBound) {
+          drawHaloText(ctx, overflowText, rightCursor, readoutY, PALETTE.textSecondary, 2);
+        }
       }
     }
 

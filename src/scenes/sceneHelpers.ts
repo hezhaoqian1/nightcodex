@@ -29,21 +29,53 @@ export interface StageRedrawDecisionInput {
   readonly reducedMotion: boolean;
   readonly frameAccumSec: number;
   readonly intervalSec: number;
+  readonly vfxIntervalSec?: number;
 }
+
+// Slight tolerance below 16.67ms (1/64s = 15.625ms) absorbs standard 60Hz VSync jitter
+// (16.4-16.66ms) without dropping frames while still pacing 120Hz/144Hz panels to 60 FPS.
+const DEFAULT_VFX_INTERVAL_SEC = 1 / 64;
 
 /**
  * Decides whether ExploreScene should redraw its 1280x720 stage canvas on an update tick.
- * Always redraws when dirty or VFX are active, but pauses continuous 24 FPS idle redraws
- * when an opaque modal covers the stage or `prefers-reduced-motion` is enabled.
+ * Always redraws immediately when dirty; caps active VFX redraws at 60 FPS so 120-144Hz
+ * displays do not upload full textures on every vsync; pauses idle redraws when an opaque
+ * modal covers the stage or `prefers-reduced-motion` is enabled.
  */
 export function shouldIdleRedrawStage(input: StageRedrawDecisionInput): boolean {
-  if (input.stageDirty || input.hasActiveVfx) {
+  if (input.stageDirty) {
     return true;
+  }
+  if (input.hasActiveVfx) {
+    const vfxCap = input.vfxIntervalSec ?? DEFAULT_VFX_INTERVAL_SEC;
+    return input.frameAccumSec >= vfxCap;
   }
   if (input.codexOpen || input.settlementOpen || input.reducedMotion) {
     return false;
   }
   return input.frameAccumSec >= input.intervalSec;
+}
+
+/**
+ * Computes Y top coordinate for an explore encounter status pill (`追击 · 距1` / `镇守`).
+ * Flips above the encounter tile when the player stands immediately south so the pill
+ * never collides with the player lantern-bearer token.
+ */
+export function computeEncounterStatusPillY(
+  encPos: Point2D,
+  playerPos: Point2D,
+  encCenterY: number,
+  tileSize: number,
+  pillH = 20,
+): number {
+  const playerDirectlySouth =
+    playerPos.y > encPos.y &&
+    playerPos.y - encPos.y <= 1 &&
+    Math.abs(playerPos.x - encPos.x) <= 1;
+  if (playerDirectlySouth) {
+    return encCenterY - tileSize * 0.5 - pillH - 4;
+  }
+  return encCenterY + tileSize * 0.5 + 4;
 }
 
 /**

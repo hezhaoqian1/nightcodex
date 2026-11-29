@@ -645,7 +645,7 @@ function projectDungeon(state: RunState): DungeonView {
   return {
     floor: state.floor,
     maxFloor: state.maxFloors,
-    floorTitle: `第 ${state.floor} 层 · ${titleName}`,
+    floorTitle: titleName,
     width,
     height,
     playerX: dungeon.playerPos.x,
@@ -1014,7 +1014,13 @@ function formatWhisperForEvent(
       const latestRelic = state.relics[state.relics.length - 1];
       const relicDef = latestRelic ? index.relicsById.get(latestRelic.id) : undefined;
       if (relicDef) {
-        return `${prefix}启封遗物祭坛 · 获「${relicDef.name}」（${relicDef.upsideSummary}）`;
+        const catShort =
+          relicDef.category === 'combat'
+            ? '战斗'
+            : relicDef.category === 'dungeon'
+              ? '地牢'
+              : '结契';
+        return `${prefix}启封遗物祭坛 · 获「${relicDef.name}」(${catShort}) · 休整回血`;
       }
       return `${prefix}启封遗物祭坛 (${ev.pos.x}, ${ev.pos.y}) · 回复并获遗物`;
     }
@@ -1426,6 +1432,7 @@ function projectWithIndex(
   index: ContentIndex,
   audioMuted: boolean,
   selectedTargetIndex?: number,
+  precomputedDungeon?: DungeonView,
 ): UiViewModel {
   const battleEnemies = state.phase === 'battle' ? (state.battle?.enemies ?? []) : [];
   const requestedEnemy =
@@ -1456,7 +1463,7 @@ function projectWithIndex(
   return {
     phase: state.phase,
     seedLabel: `种子 · ${String(state.seed)}`,
-    dungeon: projectDungeon(state),
+    dungeon: precomputedDungeon ?? projectDungeon(state),
     party,
     relics: projectRelics(state, index),
     codex,
@@ -1488,14 +1495,38 @@ export function createLiveViewModelSource(
   options?: LiveAdapterOptions,
 ): UiViewModelSource {
   const index = buildContentIndex(options?.content);
+  let lastDungeonRef: RunState['dungeon'] | null = null;
+  let lastFloor = -1;
+  let lastMaxFloors = -1;
+  let lastHostility = -1;
+  let lastSteps = -1;
+  let cachedDungeonView: DungeonView | null = null;
+
   return Object.freeze({
     mode: 'live' as const,
     getSnapshot(): UiViewModel {
+      const state = getState();
+      if (
+        cachedDungeonView === null ||
+        state.dungeon !== lastDungeonRef ||
+        state.floor !== lastFloor ||
+        state.maxFloors !== lastMaxFloors ||
+        state.floorHostility !== lastHostility ||
+        state.stats.stepsTaken !== lastSteps
+      ) {
+        lastDungeonRef = state.dungeon;
+        lastFloor = state.floor;
+        lastMaxFloors = state.maxFloors;
+        lastHostility = state.floorHostility;
+        lastSteps = state.stats.stepsTaken;
+        cachedDungeonView = projectDungeon(state);
+      }
       return projectWithIndex(
-        getState(),
+        state,
         index,
         options?.getAudioMuted?.() ?? false,
         options?.getSelectedTargetIndex?.(),
+        cachedDungeonView,
       );
     },
   });

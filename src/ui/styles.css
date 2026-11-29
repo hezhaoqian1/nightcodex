@@ -173,7 +173,6 @@
 
 .nc-btn:disabled,
 .nc-btn--active:disabled {
-  opacity: 0.72;
   cursor: not-allowed;
   background: var(--nc-bg-panel);
   border-style: dashed;
@@ -418,7 +417,7 @@
 }
 
 .nc-codex-btn-pct {
-  color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
   font-size: var(--nc-fs-xs);
 }
 
@@ -516,7 +515,7 @@
 .nc-binding-bar {
   pointer-events: auto;
   align-self: flex-start;
-  width: min(744px, 100%);
+  width: min(768px, 100%);
   padding: 8px 11px;
   display: flex;
   flex-direction: column;
@@ -698,6 +697,19 @@
   border-color: var(--nc-amber-primary);
   box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
   background: rgba(34, 46, 74, 0.96);
+}
+
+.nc-party-slot:disabled {
+  cursor: not-allowed;
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.84);
+  color: var(--nc-text-secondary);
+}
+
+.nc-party-slot:disabled:hover {
+  border-color: var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.84);
 }
 
 .nc-party-slot--empty {
@@ -976,7 +988,7 @@
   flex-direction: column;
   gap: 6px;
   min-width: 224px;
-  max-width: 486px;
+  max-width: 536px;
 }
 
 .nc-relic-panel--empty {
@@ -1507,8 +1519,8 @@
   padding: 36px 16px;
   text-align: center;
   font-size: var(--nc-fs-base);
-  color: var(--nc-text-muted);
-  border: 1px dashed var(--nc-border-subtle);
+  color: var(--nc-text-secondary);
+  border: 1px dashed var(--nc-border-strong);
   border-radius: var(--nc-radius);
 }
 
@@ -1638,16 +1650,17 @@
 
 .nc-detail-hero {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 12px;
   padding-bottom: 9px;
   border-bottom: 1px solid var(--nc-border-subtle);
 }
 
 .nc-detail-portrait-frame {
-  width: 136px;
-  height: 136px;
+  width: 104px;
+  height: 104px;
+  flex-shrink: 0;
   border-radius: var(--nc-radius);
   border: 1px solid var(--nc-border-strong);
   box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
@@ -1657,10 +1670,19 @@
   justify-content: center;
 }
 
+.nc-detail-hero-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
 .nc-detail-title-row {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 8px;
   flex-wrap: wrap;
 }
@@ -1676,9 +1698,16 @@
 .nc-detail-badges {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 6px;
   flex-wrap: wrap;
+}
+
+.nc-codex-skip-btn {
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: var(--nc-fs-xs);
+  margin-top: 2px;
 }
 
 .nc-detail-pill {
@@ -1731,7 +1760,7 @@
   padding: 7px 9px;
   border-radius: var(--nc-radius);
   background: var(--nc-bg-indigo);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1813,6 +1842,11 @@
     --nc-safe-pad: 12px;
   }
 
+  .nc-topbar-left,
+  .nc-topbar-right {
+    gap: 6px;
+  }
+
   .nc-party-strip {
     gap: 8px;
   }
@@ -1866,8 +1900,14 @@
   }
 
   .nc-relic-popover {
+    width: 340px;
     padding: 8px 10px;
-    gap: 6px;
+    gap: 5px;
+  }
+
+  .nc-relic-pop-desc {
+    font-size: var(--nc-fs-xs);
+    line-height: 1.35;
   }
 
   .nc-codex-backdrop {
@@ -1908,8 +1948,8 @@
 
 .nc-coach-strip--battle {
   right: var(--nc-safe-pad);
-  bottom: 132px;
-  width: min(476px, calc(100% - 796px));
+  bottom: 144px;
+  width: min(476px, calc(100% - 804px));
   flex-wrap: nowrap;
 }
 
@@ -2025,15 +2065,58 @@
   background: rgba(226, 164, 79, 0.16);
 }
 
-.nc-codex-card-floor {
+.nc-codex-card--skipped {
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.84);
+}
+
+.nc-codex-card--skipped.nc-codex-card--selected {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+}
+
+.nc-codex-card-bound--skipped {
+  border: 1px dashed var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
+  background: rgba(230, 141, 128, 0.14);
+}
+
+.nc-codex-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.nc-codex-card-role {
   padding: 1px 6px;
   border-radius: 2px;
-  background: rgba(14, 20, 34, 0.88);
-  border: 1px solid var(--nc-border-subtle);
-  color: var(--nc-text-secondary);
+  background: rgba(25, 34, 56, 0.92);
+  border: 1px solid var(--nc-border-strong);
+  color: var(--nc-text-primary);
   font-size: var(--nc-fs-xs);
   line-height: 1.3;
   white-space: nowrap;
+}
+
+.nc-codex-card-floor {
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: rgba(14, 20, 34, 0.9);
+  border: 1px solid var(--nc-border-strong);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nc-detail-pill--skipped {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
 }
 
 .nc-detail-pill--floor {
@@ -2166,7 +2249,7 @@
   padding: 10px 12px;
   border-radius: var(--nc-radius);
   background: var(--nc-bg-panel);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -2247,7 +2330,7 @@
   padding: 10px 12px;
   border-radius: var(--nc-radius);
   background: rgba(14, 20, 34, 0.85);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2352,20 +2435,36 @@
   }
 
   .nc-coach-strip--battle {
-    bottom: 118px;
+    bottom: 130px;
     width: min(320px, calc(100% - 700px));
     padding: 6px 8px;
     gap: 8px;
   }
 
+  .nc-settlement-backdrop {
+    padding: 10px;
+  }
+
   .nc-settlement-card {
     width: min(680px, 100%);
-    padding: 16px 18px;
-    gap: 10px;
+    max-height: 100%;
+    padding: 12px 16px;
+    gap: 7px;
+  }
+
+  .nc-settlement-header {
+    gap: 4px;
+    padding-bottom: 6px;
   }
 
   .nc-settlement-metrics {
     gap: 8px;
+  }
+
+  .nc-settlement-metric,
+  .nc-settlement-growth-box,
+  .nc-settlement-bound-box {
+    padding: 7px 10px;
   }
 }
 
