@@ -414,6 +414,7 @@ function chooseExploreInput(state: RunState, scratch: BfsScratch): SimInput {
 function buildSkillCandidates(
   actor: CreatureInstance,
   enemy: CreatureInstance,
+  skillCooldowns: Readonly<Record<string, number>>,
 ): readonly SkillCandidate[] {
   const candidates: SkillCandidate[] = [];
 
@@ -464,6 +465,33 @@ function buildSkillCandidates(
       continue;
     }
     const skillDef = SKILL_BY_ID.get(skillId);
+    if (skillDef !== undefined) {
+      if (skillDef.trigger !== 'active') {
+        continue;
+      }
+      const cdKey = `${actor.uid}:${skillId}`;
+      const cdRemaining = Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
+        ? (skillCooldowns[cdKey] ?? 0)
+        : 0;
+      if (cdRemaining > 0) {
+        continue;
+      }
+      if (skillDef.cost.type === 'charge' && actor.charge < skillDef.cost.amount) {
+        continue;
+      }
+      if (skillDef.cost.type === 'hp_pct' && skillDef.cost.amount > 0) {
+        const hpCostBp = Math.max(0, Math.min(10000, Math.floor(skillDef.cost.amount)));
+        const hpCost = Math.max(1, Math.floor((actor.maxHp * hpCostBp) / 10000));
+        if (actor.hp <= hpCost) {
+          continue;
+        }
+      }
+    }
+    const isNonDamage =
+      skillDef !== undefined &&
+      (skillDef.effect === 'shield' ||
+        skillDef.effect === 'heal' ||
+        skillDef.effect === 'apply_weakness');
     const power =
       skillDef !== undefined && Number.isFinite(skillDef.power) && skillDef.power > 0
         ? Math.floor(skillDef.power)
@@ -478,20 +506,33 @@ function buildSkillCandidates(
           ? 1
           : 0;
 
-    const raw = Math.max(
-      1,
-      Math.floor((actor.atk * power) / 100) - Math.floor(enemy.def / 2),
-    );
     const relation = getWuXingRelation(element, enemy.element);
-    const estDamage = Math.max(
-      1,
-      Math.floor((raw * getWuXingMultiplierBp(relation)) / 10000),
-    );
-    const breaksShield = enemy.shield > 0 && estDamage >= enemy.shield;
-    const isLethal = estDamage >= enemy.hp + enemy.shield;
+    let estDamage = 0;
+    let breaksShield = false;
+    let isLethal = false;
+    if (!isNonDamage) {
+      const raw = Math.max(
+        1,
+        Math.floor((actor.atk * power) / 100) - Math.floor(enemy.def / 2),
+      );
+      estDamage = Math.max(
+        1,
+        Math.floor((raw * getWuXingMultiplierBp(relation)) / 10000),
+      );
+      const shieldEff =
+        skillDef?.effect === 'strip_shield' && enemy.shield > 0
+          ? Math.max(1, Math.floor((estDamage * 15000) / 10000))
+          : estDamage;
+      breaksShield = enemy.shield > 0 && shieldEff >= enemy.shield;
+      isLethal =
+        skillDef?.effect === 'strip_shield' && enemy.shield > 0
+          ? shieldEff > enemy.shield &&
+            Math.floor(((shieldEff - enemy.shield) * 10000) / 15000) >= enemy.hp
+          : estDamage >= enemy.hp + enemy.shield;
+    }
     const rawWeakness =
       skillWeakness +
-      (relation === 'advantage' ? 1 : 0) +
+      (!isNonDamage && relation === 'advantage' ? 1 : 0) +
       (breaksShield ? 2 : 0);
     const weaknessGain = isLethal
       ? 0
@@ -578,7 +619,7 @@ function chooseBattleInput(
     return { input: { type: 'attempt_pact' }, didSwitch: false };
   }
 
-  const allCandidates = buildSkillCandidates(actor, primaryEnemy);
+  const allCandidates = buildSkillCandidates(actor, primaryEnemy, battle.skillCooldowns);
   const activeCombatCandidates = allCandidates.filter((c) => c.isActiveCombatSkill);
   const candidates =
     activeCombatCandidates.length > 0 ? activeCombatCandidates : allCandidates;
