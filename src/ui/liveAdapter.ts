@@ -193,9 +193,28 @@ function projectAffix(affixId: string, index: ContentIndex): AffixView {
       polarity: 'positive',
     };
   }
-  const hasPositive = (def.effects && def.effects.length > 0) || def.statMod !== undefined;
-  const polarity: AffixView['polarity'] =
-    def.downside !== undefined ? (hasPositive ? 'tradeoff' : 'cursed') : 'positive';
+  const stat = def.statMod;
+  const hasNegativeStat =
+    stat !== undefined &&
+    ((stat.maxHpBp ?? 0) < 0 ||
+      (stat.atkBp ?? 0) < 0 ||
+      (stat.defBp ?? 0) < 0 ||
+      (stat.spdFlat ?? 0) < 0 ||
+      (stat.pactBonusBp ?? 0) < 0);
+  const hasPositiveStat =
+    stat !== undefined &&
+    ((stat.maxHpBp ?? 0) > 0 ||
+      (stat.atkBp ?? 0) > 0 ||
+      (stat.defBp ?? 0) > 0 ||
+      (stat.spdFlat ?? 0) > 0 ||
+      (stat.pactBonusBp ?? 0) > 0);
+  const hasPositive = (def.effects && def.effects.length > 0) || hasPositiveStat;
+  const hasNegative = def.downside !== undefined || hasNegativeStat;
+  const polarity: AffixView['polarity'] = hasNegative
+    ? hasPositive
+      ? 'tradeoff'
+      : 'cursed'
+    : 'positive';
   return {
     id: def.id,
     name: def.name,
@@ -204,27 +223,93 @@ function projectAffix(affixId: string, index: ContentIndex): AffixView {
   };
 }
 
+function projectUnitSkills(
+  unit: CreatureInstance,
+  index: ContentIndex,
+  skillCooldowns?: Readonly<Record<string, number>>,
+): readonly SkillSlotView[] {
+  const keyHints = ['J', 'K', 'L'] as const;
+  const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
+    unit.skillIds.length > 0
+      ? unit.skillIds.map((skillId, rawIndex) => ({ skillId, rawIndex }))
+      : [
+          { skillId: 'basic_strike', rawIndex: 0 },
+          { skillId: 'probe_weakness', rawIndex: 1 },
+        ];
+
+  const slots: SkillSlotView[] = [];
+  for (const { skillId, rawIndex } of candidateEntries) {
+    const def = index.skillsById.get(skillId);
+    if (def !== undefined && def.trigger !== 'active') {
+      continue;
+    }
+    if (slots.length >= keyHints.length) {
+      break;
+    }
+
+    const cdKey = `${unit.uid}:${skillId}`;
+    const rawCd =
+      skillCooldowns !== undefined && Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
+        ? (skillCooldowns[cdKey] ?? 0)
+        : 0;
+    const cooldownRemaining = Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
+
+    let costTag: string | null = null;
+    let castable = cooldownRemaining === 0;
+    let blockedReason: string | null = cooldownRemaining > 0 ? `冷却 ${cooldownRemaining} 回合` : null;
+
+    const cost = def?.cost;
+    const costAmount =
+      cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+        ? Math.floor(cost.amount)
+        : 0;
+    if (cost !== undefined && costAmount > 0) {
+      if (cost.type === 'charge') {
+        costTag = `充${costAmount}`;
+        if (castable && unit.charge < costAmount) {
+          castable = false;
+          blockedReason = `需充能 ${costAmount}`;
+        }
+      } else if (cost.type === 'hp_pct') {
+        const clampedBp = Math.min(10000, costAmount);
+        const pct = Math.max(1, Math.round(clampedBp / 100));
+        const hpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+        costTag = `血-${pct}%`;
+        if (castable && unit.hp <= hpCost) {
+          castable = false;
+          blockedReason = '气血不足';
+        }
+      } else if (cost.type === 'cooldown') {
+        costTag = cooldownRemaining > 0 ? `冷${cooldownRemaining}` : `冷${costAmount}`;
+      }
+    }
+    if (costTag === null && cooldownRemaining > 0) {
+      costTag = `冷${cooldownRemaining}`;
+    }
+
+    slots.push({
+      id: skillId,
+      name: resolveSkillDisplayName(skillId, index),
+      keyHint: keyHints[slots.length] ?? String(slots.length + 1),
+      skillIndex: rawIndex,
+      costTag,
+      cooldownRemaining,
+      castable,
+      blockedReason,
+    });
+  }
+  return slots;
+}
+
 function projectUnit(
   unit: CreatureInstance,
   side: 'ally' | 'foe',
   isActive: boolean,
   isBoss: boolean,
   index: ContentIndex,
+  skillCooldowns?: Readonly<Record<string, number>>,
 ): UnitView {
-  const keyHints = ['J', 'K'] as const;
-  const skills: SkillSlotView[] =
-    side === 'ally'
-      ? [0, 1].map((skillIndex) => {
-          const fallbackId = skillIndex === 0 ? 'basic_strike' : 'probe_weakness';
-          const skillId = unit.skillIds[skillIndex] ?? fallbackId;
-          return {
-            id: skillId,
-            name: resolveSkillDisplayName(skillId, index),
-            keyHint: keyHints[skillIndex] ?? String(skillIndex + 1),
-            skillIndex,
-          };
-        })
-      : [];
+  const skills = side === 'ally' ? projectUnitSkills(unit, index, skillCooldowns) : [];
 
   return {
     instanceId: unit.uid,
@@ -640,6 +725,26 @@ function formatWhisperForEvent(
     case 'run_started':
     case 'run_restarted':
       return `踏入夜墟 · 提灯下潜（WASD 移动 · Space 等候 · C 兽谱）`;
+    case 'action_ignored': {
+      switch (ev.reason) {
+        case 'insufficient_charge':
+          return `${prefix}充能不足，无法施放该技`;
+        case 'insufficient_hp':
+          return `${prefix}气血不足，无法燃血施放`;
+        case 'skill_on_cooldown':
+          return `${prefix}技能冷却中，暂不可用`;
+        case 'passive_skill_not_castable':
+          return `${prefix}被动技自动触发，无需手动施放`;
+        case 'boss_locks_stairs':
+          return `${prefix}镇守尚未解除，石阶仍处于封印状态`;
+        case 'pact_condition_not_met':
+          return `${prefix}尚未满足稀有结契条件`;
+        case 'pact_attempts_exhausted':
+          return `${prefix}本战结契次数已耗尽`;
+        default:
+          return null;
+      }
+    }
     default:
       return null;
   }
@@ -798,7 +903,14 @@ function projectWithIndex(
   audioMuted: boolean,
 ): UiViewModel {
   const party = state.party.members.map((member, idx) =>
-    projectUnit(member, 'ally', idx === state.party.activeIndex, false, index),
+    projectUnit(
+      member,
+      'ally',
+      idx === state.party.activeIndex,
+      false,
+      index,
+      state.battle?.skillCooldowns,
+    ),
   );
 
   return {

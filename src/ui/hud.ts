@@ -797,6 +797,9 @@ export function mountHud(
   skillBtn0.type = 'button';
   const skillBtn1 = createEl('button', 'nc-btn nc-battle-action-btn', '[K] 压制破绽');
   skillBtn1.type = 'button';
+  const skillBtn2 = createEl('button', 'nc-btn nc-battle-action-btn', '[L] 秘技');
+  skillBtn2.type = 'button';
+  skillBtn2.hidden = true;
   const pactBtn = createEl('button', 'nc-btn nc-btn--amber nc-battle-action-btn', '[P] 尝试结契');
   pactBtn.type = 'button';
   const fleeBtn = createEl('button', 'nc-btn nc-battle-action-btn', '[F] 撤退');
@@ -804,6 +807,7 @@ export function mountHud(
 
   battleActions.appendChild(skillBtn0);
   battleActions.appendChild(skillBtn1);
+  battleActions.appendChild(skillBtn2);
   battleActions.appendChild(pactBtn);
   battleActions.appendChild(fleeBtn);
 
@@ -1129,10 +1133,36 @@ export function mountHud(
       handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
     battleActions.hidden = !hasInteractiveActions;
     if (hasInteractiveActions) {
-      const sk0 = battle.activeSkills?.[0];
-      const sk1 = battle.activeSkills?.[1];
-      skillBtn0.textContent = `[${sk0?.keyHint ?? 'J'}] ${sk0?.name ?? '基础击'}`;
-      skillBtn1.textContent = `[${sk1?.keyHint ?? 'K'}] ${sk1?.name ?? '压制破绽'}`;
+      const skillBtns = [skillBtn0, skillBtn1, skillBtn2] as const;
+      const defaultFallbacks: readonly { readonly key: string; readonly name: string }[] = [
+        { key: 'J', name: '基础击' },
+        { key: 'K', name: '压制破绽' },
+      ];
+      const hasExplicitSkills = battle.activeSkills !== undefined;
+      for (let i = 0; i < skillBtns.length; i++) {
+        const btn = skillBtns[i];
+        if (!btn) continue;
+        const sk = battle.activeSkills?.[i];
+        const fallback = hasExplicitSkills ? undefined : defaultFallbacks[i];
+        if (!sk && !fallback) {
+          btn.hidden = true;
+          btn.disabled = true;
+          delete btn.dataset.skillIndex;
+          continue;
+        }
+        btn.hidden = false;
+        const keyLabel = sk?.keyHint ?? fallback?.key ?? String(i + 1);
+        const nameLabel = sk?.name ?? fallback?.name ?? '秘技';
+        const costSuffix =
+          sk?.costTag !== undefined && sk.costTag !== null && sk.costTag.length > 0
+            ? ` · ${sk.costTag}`
+            : '';
+        const blocked = sk?.castable === false;
+        btn.textContent = `[${keyLabel}] ${nameLabel}${costSuffix}${blocked ? ' ✕' : ''}`;
+        btn.disabled = blocked;
+        btn.title = sk?.blockedReason ?? '';
+        btn.dataset.skillIndex = String(sk?.skillIndex ?? i);
+      }
 
       const canPact = binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;
@@ -1170,14 +1200,30 @@ export function mountHud(
     handlers?.onToggleMute?.();
   };
 
+  const readBtnSkillIndex = (btn: HTMLButtonElement, fallback: number): number => {
+    const raw = btn.dataset.skillIndex;
+    if (raw !== undefined) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isInteger(parsed) && parsed >= 0) {
+        return parsed;
+      }
+    }
+    return fallback;
+  };
+
   const onSkill0Click = (): void => {
     skillBtn0.blur();
-    handlers?.onUseSkill?.(0);
+    handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn0, 0));
   };
 
   const onSkill1Click = (): void => {
     skillBtn1.blur();
-    handlers?.onUseSkill?.(1);
+    handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn1, 1));
+  };
+
+  const onSkill2Click = (): void => {
+    skillBtn2.blur();
+    handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn2, 2));
   };
 
   const onPactClick = (): void => {
@@ -1233,6 +1279,7 @@ export function mountHud(
   muteBtn.addEventListener('click', onMuteClick);
   skillBtn0.addEventListener('click', onSkill0Click);
   skillBtn1.addEventListener('click', onSkill1Click);
+  skillBtn2.addEventListener('click', onSkill2Click);
   pactBtn.addEventListener('click', onPactClick);
   fleeBtn.addEventListener('click', onFleeClick);
   document.addEventListener('mousedown', onDocumentPointerDown);
@@ -1327,6 +1374,7 @@ export function mountHud(
     muteBtn.removeEventListener('click', onMuteClick);
     skillBtn0.removeEventListener('click', onSkill0Click);
     skillBtn1.removeEventListener('click', onSkill1Click);
+    skillBtn2.removeEventListener('click', onSkill2Click);
     pactBtn.removeEventListener('click', onPactClick);
     fleeBtn.removeEventListener('click', onFleeClick);
     relicList.removeEventListener('click', onRelicClick);

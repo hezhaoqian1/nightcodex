@@ -37,6 +37,10 @@ export interface SkillSlotView {
   readonly name: string;
   readonly keyHint: string;
   readonly skillIndex: number;
+  readonly costTag?: string | null;
+  readonly cooldownRemaining?: number;
+  readonly castable?: boolean;
+  readonly blockedReason?: string | null;
 }
 
 export interface UnitView {

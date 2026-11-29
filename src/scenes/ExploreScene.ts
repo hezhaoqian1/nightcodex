@@ -23,6 +23,20 @@ import {
 } from '../render/tiles';
 import { BattleVfxDirector } from '../render/vfx';
 import {
+  clearRunSave,
+  hasCodexChanged,
+  hasNewRelics,
+  loadMetaSave,
+  loadRunSave,
+  mergeMetaFromRun,
+  parseBootQuery,
+  resolveBootPlan,
+  saveMetaProgress,
+  saveRunState,
+  type BootSaveNotice,
+  type MetaProgress,
+} from '../save/storage';
+import {
   createRun,
   step,
   type Direction,
@@ -119,24 +133,17 @@ const PREVENT_DEFAULT_CODES: ReadonlySet<string> = new Set([
   'Space',
 ]);
 
-function resolveInitialSeed(): number {
-  if (typeof window === 'undefined') {
-    return DEFAULT_SEED;
+function formatBootSaveNotice(notice: BootSaveNotice): string | null {
+  switch (notice) {
+    case 'resumed':
+      return '已从本地存档精确续接本次夜潜';
+    case 'meta_loaded':
+      return '已载入本地兽谱存档 · 提灯启程';
+    case 'run_degraded':
+      return '局内存档已损坏并自动清理 · 已保留兽谱重新下潜';
+    case 'none':
+      return null;
   }
-  const params = new URLSearchParams(window.location.search);
-  const raw = params.get('seed');
-  if (raw === null) {
-    return DEFAULT_SEED;
-  }
-  const trimmed = raw.trim();
-  if (!/^-?\d+$/.test(trimmed)) {
-    return DEFAULT_SEED;
-  }
-  const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isSafeInteger(parsed)) {
-    return DEFAULT_SEED;
-  }
-  return parsed;
 }
 
 function resolvePreviewScenario(): PreviewScenario | null {
@@ -547,6 +554,11 @@ export class ExploreScene extends Phaser.Scene {
   private battleOutroRemainingSec = 0;
   private battleOutroHideFoePlate = false;
 
+  private readonly persistRun: boolean;
+  private readonly persistMeta: boolean;
+  private metaProgress: MetaProgress | null = null;
+  private bootNotice: string | null = null;
+
   private uiContainer: HTMLElement | null = null;
   private hud: HudController | null = null;
   private codexModal: CodexModalController | null = null;
@@ -576,14 +588,53 @@ export class ExploreScene extends Phaser.Scene {
     this.vfx = new BattleVfxDirector({ reducedMotion: detectReducedMotion() });
 
     if (this.previewScenario !== null) {
+      this.persistRun = false;
+      this.persistMeta = false;
       this.runState = null;
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
     } else {
-      this.runState = createRun(resolveInitialSeed(), {
-        starterParty: DEFAULT_STARTER_PARTY,
-        maxFloors: DEFAULT_MAX_FLOORS,
-        content: CONTENT_PACK,
+      const search = typeof window !== 'undefined' ? window.location.search : '';
+      const bootQuery = parseBootQuery(search);
+      const isIsolatedBoot =
+        !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
+      const metaRes = isIsolatedBoot
+        ? ({ status: 'empty', reason: 'not_found' } as const)
+        : loadMetaSave();
+      const runRes = isIsolatedBoot
+        ? ({ status: 'empty', reason: 'not_found' } as const)
+        : loadRunSave();
+      const bootPlan = resolveBootPlan(bootQuery, metaRes, runRes, {
+        defaultSeed: DEFAULT_SEED,
+        defaultFloors: DEFAULT_MAX_FLOORS,
       });
+
+      this.persistRun = bootPlan.persistRun;
+      this.persistMeta = bootPlan.persistMeta;
+      this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
+      this.bootNotice = formatBootSaveNotice(bootPlan.notice);
+
+      if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
+        this.runState = bootPlan.resumedState;
+        this.activeBattleEncounterId = bootPlan.resumedState.battle?.encounterId ?? null;
+      } else {
+        this.runState = createRun(bootPlan.seed, {
+          starterParty: DEFAULT_STARTER_PARTY,
+          maxFloors: bootPlan.maxFloors,
+          content: CONTENT_PACK,
+          ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
+          ...(bootPlan.initialUnlockedRelicIds !== undefined
+            ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
+            : {}),
+        });
+        if (this.persistRun) {
+          saveRunState(this.runState);
+        }
+        if (this.persistMeta && this.metaProgress === null) {
+          this.metaProgress = mergeMetaFromRun(null, this.runState);
+          saveMetaProgress(this.metaProgress);
+        }
+      }
+
       this.vmSource = createLiveViewModelSource(
         () => {
           if (this.runState === null) {
@@ -736,6 +787,10 @@ export class ExploreScene extends Phaser.Scene {
       if (snapshot.audioMuted !== muted) {
         return { ...snapshot, audioMuted: muted };
       }
+      return snapshot;
+    }
+    if (this.bootNotice !== null) {
+      return { ...snapshot, latestEventLine: this.bootNotice };
     }
     return snapshot;
   }
@@ -849,10 +904,22 @@ export class ExploreScene extends Phaser.Scene {
         return null;
       }
       if (code === 'Space' || code === 'Enter' || code === 'KeyJ') {
-        return { type: 'use_skill', skillIndex: 0 };
+        return {
+          type: 'use_skill',
+          skillIndex: this.currentVm.battle?.activeSkills?.[0]?.skillIndex ?? 0,
+        };
       }
       if (code === 'KeyK') {
+        const activeSkills = this.currentVm.battle?.activeSkills;
+        if (activeSkills !== undefined) {
+          const second = activeSkills[1];
+          return second !== undefined ? { type: 'use_skill', skillIndex: second.skillIndex } : null;
+        }
         return { type: 'use_skill', skillIndex: 1 };
+      }
+      if (code === 'KeyL') {
+        const third = this.currentVm.battle?.activeSkills?.[2];
+        return third !== undefined ? { type: 'use_skill', skillIndex: third.skillIndex } : null;
       }
       if (code === 'KeyP') {
         return { type: 'attempt_pact' };
@@ -911,6 +978,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
+    const prevState = this.runState;
     const prevBattleView = this.currentVm.battle;
     if (this.battleOutroRemainingSec > 0) {
       this.battleOutroView = null;
@@ -919,8 +987,10 @@ export class ExploreScene extends Phaser.Scene {
       this.vfx.clear();
     }
 
-    const nextState = step(this.runState, input, CONTENT_PACK);
+    const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
+    this.bootNotice = null;
+    this.persistProgressAfterStep(prevState, nextState, input);
     this.updatePresentationState(input, nextState, prevBattleView);
     this.refreshViewModel();
     this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
@@ -928,6 +998,37 @@ export class ExploreScene extends Phaser.Scene {
     this.stageDirty = false;
     this.frameAccumSec = 0;
     this.redrawStage();
+  }
+
+  private persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void {
+    const isTerminal = nextState.phase === 'victory' || nextState.phase === 'gameover';
+    const wasTerminal = prevState.phase === 'victory' || prevState.phase === 'gameover';
+
+    if (this.persistRun) {
+      if (isTerminal) {
+        clearRunSave();
+      } else {
+        saveRunState(nextState);
+      }
+    }
+
+    if (this.persistMeta) {
+      const justTerminated = !wasTerminal && isTerminal;
+      const justWon = !wasTerminal && nextState.phase === 'victory';
+      const shouldPersistMeta =
+        justTerminated ||
+        input.type === 'restart' ||
+        hasCodexChanged(prevState.codex, nextState.codex) ||
+        hasNewRelics(this.metaProgress, nextState) ||
+        nextState.floor > (this.metaProgress?.bestFloor ?? 0);
+      if (shouldPersistMeta) {
+        this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
+          incrementCompleted: justWon,
+          incrementAttempted: justTerminated,
+        });
+        saveMetaProgress(this.metaProgress);
+      }
+    }
   }
 
   private updatePresentationState(
