@@ -24,6 +24,7 @@ import {
 } from '../render/tiles';
 import { BattleVfxDirector } from '../render/vfx';
 import {
+  buildBackFoeMiniTokens,
   computeBackFoeMiniPlateRect,
   computeEncounterStatusPillY,
   computeWallBumpOffset,
@@ -3769,37 +3770,19 @@ export class ExploreScene extends Phaser.Scene {
       headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
     }
     const intentVisual = intent !== null ? this.resolveIntentVisual(intent, false) : null;
-    const safeWeak = safeInt(foe.weakness, 0);
-    const allBackTokens: Array<{ readonly text: string; readonly color: string }> = [];
-    if (safeWeak > 0) {
-      allBackTokens.push({ text: `弱${safeWeak}`, color: PALETTE.weaknessViolet });
-    }
-    for (const st of foe.statuses ?? []) {
-      if (st.shortLabel.trim().length === 0 || !Number.isFinite(st.stacks) || Math.floor(st.stacks) <= 0) {
-        continue;
-      }
-      const stStacks = Math.floor(st.stacks);
-      const stSuffix = st.id === 'seal' && stStacks >= 3 ? '↓' : '';
-      allBackTokens.push({
-        text: `${st.shortLabel.trim()}${stStacks}${stSuffix}`,
-        color:
-          st.tone === 'corrode'
-            ? PALETTE.clanCorrode
-            : st.tone === 'seal'
-              ? PALETTE.amberBright
-              : st.tone === 'echo'
-                ? PALETTE.clanEcho
-                : st.tone === 'ember'
-                  ? PALETTE.clanEmber
-                  : PALETTE.dangerCoral,
-      });
-    }
+    const displayTokens = buildBackFoeMiniTokens(foe);
+    const tokenGap = 8;
+    const tokenWidths = displayTokens.map((t) => Math.ceil(ctx.measureText(t.text).width));
+    const tokensTotalW =
+      displayTokens.length > 0
+        ? tokenWidths.reduce((a, b) => a + b, 0) + tokenGap * Math.max(0, displayTokens.length - 1)
+        : 0;
 
     const headerW = ctx.measureText(headerText).width;
     const intentW = intentVisual !== null ? ctx.measureText(intentVisual.miniText).width : 0;
-    const pillW = clamp(Math.ceil(Math.max(headerW, intentW)) + 18, 148, 178);
+    const pillW = clamp(Math.ceil(Math.max(headerW, intentW, tokensTotalW)) + 18, 148, 178);
     const hasIntent = intentVisual !== null;
-    const hasStatuses = allBackTokens.length > 0;
+    const hasStatuses = displayTokens.length > 0;
     const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
     const plateRect = computeBackFoeMiniPlateRect(pos, pillW, pillH, BATTLE_BACK_SPRITE_SIZE);
     const pillX = plateRect.x;
@@ -3858,24 +3841,14 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
-      const displayTokens =
-        allBackTokens.length > 3
-          ? [
-              ...allBackTokens.slice(0, 2),
-              { text: `+${allBackTokens.length - 2}`, color: PALETTE.textSecondary },
-            ]
-          : allBackTokens;
-      const gap = 8;
-      const widths = displayTokens.map((t) => Math.ceil(ctx.measureText(t.text).width));
-      const totalW = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, displayTokens.length - 1);
-      let cursorX = Math.max(pillX + 10, Math.round(pillX + (pillW - totalW) * 0.5));
+      let cursorX = Math.max(pillX + 10, Math.round(pillX + 2 + (pillW - 2 - tokensTotalW) * 0.5));
       ctx.textAlign = 'left';
       for (let i = 0; i < displayTokens.length; i += 1) {
         const tok = displayTokens[i];
         if (!tok) {
           continue;
         }
-        const w = widths[i] ?? 0;
+        const w = tokenWidths[i] ?? 0;
         const maxRemainingW = pillX + pillW - 6 - cursorX;
         if (i > 0 && w > maxRemainingW) {
           break;
@@ -3889,7 +3862,7 @@ export class ExploreScene extends Phaser.Scene {
           2,
           Math.max(20, maxRemainingW),
         );
-        cursorX += Math.min(w, maxRemainingW) + gap;
+        cursorX += Math.min(w, maxRemainingW) + tokenGap;
       }
     }
     ctx.restore();

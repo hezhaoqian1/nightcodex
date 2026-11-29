@@ -10,6 +10,7 @@ import { PALETTE } from '../src/render/palette';
 import { drawDungeonViewport } from '../src/render/tiles';
 import { BattleVfxDirector } from '../src/render/vfx';
 import {
+  buildBackFoeMiniTokens,
   computeBackFoeMiniPlateRect,
   computeEncounterStatusPillY,
   computeWallBumpOffset,
@@ -37,6 +38,7 @@ interface RecordedDrawText {
   readonly x: number;
   readonly y: number;
   readonly fontSize: number;
+  readonly fillStyle: string;
 }
 
 function createTextSpyCanvasCtx(): {
@@ -120,7 +122,7 @@ function createTextSpyCanvasCtx(): {
     fillText(text: string, x: number, y: number) {
       const match = /(\d+(?:\.\d+)?)px/.exec(currentFont);
       const fontSize = match ? Number(match[1]) : 14;
-      texts.push({ text, x: offsetX + x, y: offsetY + y, fontSize });
+      texts.push({ text, x: offsetX + x, y: offsetY + y, fontSize, fillStyle: String(ctx.fillStyle) });
     },
     measureText(text: string) {
       return { width: text.length * 8 };
@@ -2579,5 +2581,60 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
       (globalThis as unknown as { window: Record<string, unknown> }).window.removeEventListener = origWinRemove;
       dom.restore();
     }
+  });
+
+  it('Back-row foe mini-plate renders X-P2-1 bondStatusBadge with met/unmet colors, deduplicates min_weakness & preserves overflow cap', () => {
+    // 1. Unmet advantage_hits badge renders first in PALETTE.amberPrimary alongside weakness + status
+    const unmetTokens = buildBackFoeMiniTokens({
+      weakness: 1,
+      bondStatusBadge: { label: '克1/2', met: false },
+      statuses: [{ id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 2, tone: 'corrode' }],
+    });
+    expect(unmetTokens).toEqual([
+      { text: '克1/2', color: PALETTE.amberPrimary },
+      { text: '弱1', color: PALETTE.weaknessViolet },
+      { text: '蚀2', color: PALETTE.clanCorrode },
+    ]);
+
+    // 2. Met shield_broken badge renders in PALETTE.allyTeal
+    const metTokens = buildBackFoeMiniTokens({
+      weakness: 0,
+      bondStatusBadge: { label: '破盾✓', met: true },
+      statuses: [],
+    });
+    expect(metTokens).toEqual([{ text: '破盾✓', color: PALETTE.allyTeal }]);
+
+    // 3. min_weakness badge suppresses redundant standalone 弱N token
+    const weakTokens = buildBackFoeMiniTokens({
+      weakness: 2,
+      bondStatusBadge: { label: '弱2/2✓', met: true },
+      statuses: [{ id: 'seal', shortLabel: '印', stacks: 3, duration: 2, tone: 'seal' }],
+    });
+    expect(weakTokens).toEqual([
+      { text: '弱2/2✓', color: PALETTE.allyTeal },
+      { text: '印3↓', color: PALETTE.amberBright },
+    ]);
+
+    // 4. >3 tokens preserves bond badge first and clamps overflow into +N
+    const overflowTokens = buildBackFoeMiniTokens({
+      weakness: 2,
+      bondStatusBadge: { label: '待破盾', met: false },
+      statuses: [
+        { id: 'corrode', shortLabel: '蚀', stacks: 1, duration: 2, tone: 'corrode' },
+        { id: 'ember', shortLabel: '烬', stacks: 2, duration: 2, tone: 'ember' },
+      ],
+    });
+    expect(overflowTokens).toEqual([
+      { text: '待破盾', color: PALETTE.amberPrimary },
+      { text: '弱2', color: PALETTE.weaknessViolet },
+      { text: '+2', color: PALETTE.textSecondary },
+    ]);
+
+    // 5. ExploreScene calls buildBackFoeMiniTokens and styles.css keeps flex-wrap + max-height: 44px with non-shrinking badges
+    const sceneSrc = fs.readFileSync(path.resolve(__dirname, '../src/scenes/ExploreScene.ts'), 'utf8');
+    expect(sceneSrc).toContain('buildBackFoeMiniTokens(foe)');
+    const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
+    expect(css).toMatch(/\.nc-slot-status-row\s*\{[^}]*align-content:\s*flex-start/);
+    expect(css).toMatch(/\.nc-slot-status-row\s*>\s*\.nc-status-badge\s*\{[^}]*flex-shrink:\s*0/);
   });
 });
