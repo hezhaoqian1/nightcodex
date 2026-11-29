@@ -1730,7 +1730,7 @@ export function mountHud(
             : `[P] 结契 ${chance}%`;
       const isPartyFull = battle.allies.length >= 3;
       pactBtn.title = isPartyFull
-        ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将自动替换后排伤势最重或较弱成员）`
+        ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将打开替换槽位选择，可自主指定替换后排成员）`
         : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
 
       const canFlee = battle.canFlee !== false && battle.isBoss !== true;
@@ -2121,9 +2121,9 @@ export function mountHud(
     motionBtn.setAttribute('aria-pressed', String(isReducedMode));
     motionBtn.className = isReducedMode ? 'nc-btn nc-motion-btn nc-btn--active' : 'nc-btn nc-motion-btn';
     motionBtn.title = osAutoReduced
-      ? '当前：精简（跟随系统「减少动画」关闭震屏、闪白与大片粒子；走路、灰者滑移与战斗位移照常播放）。点击可切回完整动画。'
+      ? '当前：精简（跟随系统「减少动画」关闭震屏、闪白与大片粒子；走路、游荡异兽滑移与战斗位移照常播放）。点击可切回完整动画。'
       : isReducedMode
-        ? '当前：精简动画（已关闭震屏、闪白与大片粒子；保留走路、灰者滑移与战斗位移）。点击切换回完整。'
+        ? '当前：精简动画（已关闭震屏、闪白与大片粒子；保留走路、游荡异兽滑移与战斗位移）。点击切换回完整。'
         : '当前：完整动画（含震屏、闪白与粒子特效）。点击切换为精简模式。';
     root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
 

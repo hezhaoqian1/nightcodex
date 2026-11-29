@@ -27,6 +27,7 @@ import {
   computeBackFoeMiniPlateRect,
   computeEncounterStatusPillY,
   computeWallBumpOffset,
+  detectOsReducedMotion,
   interpolateStepGlide,
   isBattleOutroBlockedKey,
   loadStoredMotionMode,
@@ -37,6 +38,7 @@ import {
   resolveRecommendedPactReplaceSlot,
   resolveReducedStimulus,
   resolveSkillDispatchTargetIndex,
+  safeMatchMedia,
   saveStoredMotionMode,
   shouldIdleRedrawStage,
   shouldOpenPactReplaceModal,
@@ -239,10 +241,7 @@ function resolvePreviewScenario(): PreviewScenario | null {
 }
 
 function detectReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return false;
-  }
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return detectOsReducedMotion();
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -796,9 +795,18 @@ export class ExploreScene extends Phaser.Scene {
     this.syncMotionStimulusMode();
   };
 
+  private syncContainerMotionClasses(): void {
+    if (this.uiContainer === null) {
+      return;
+    }
+    this.uiContainer.classList.toggle('nc-motion--reduced', this.reducedMotion);
+    this.uiContainer.classList.toggle('nc-motion--full', !this.reducedMotion);
+  }
+
   private syncMotionStimulusMode(): void {
     this.reducedMotion = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
     this.vfx.setReducedMotion(this.reducedMotion);
+    this.syncContainerMotionClasses();
     if (this.reducedMotion) {
       this.shrineBurst = null;
       this.foeTrailHpByUid.clear();
@@ -1198,13 +1206,22 @@ export class ExploreScene extends Phaser.Scene {
     if (!this.isPreview && typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
-    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-      this.reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
-      this.osReducedMotion = this.reducedMotionMql.matches;
+    const mql = safeMatchMedia('(prefers-reduced-motion: reduce)');
+    if (mql !== null) {
+      this.osReducedMotion = mql.matches;
       this.reducedMotion = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
       this.vfx.setReducedMotion(this.reducedMotion);
-      this.reducedMotionMql.addEventListener?.('change', this.handleReducedMotionChange);
+      if (typeof mql.addEventListener === 'function') {
+        try {
+          mql.addEventListener('change', this.handleReducedMotionChange);
+          this.reducedMotionMql = mql;
+        } catch {
+          // Ignore restricted/legacy MediaQueryList implementations without retaining an unsubscribed ref
+          this.reducedMotionMql = null;
+        }
+      }
     }
+    this.syncContainerMotionClasses();
 
     this.input.on('pointerdown', this.handleStagePointerDown);
     this.input.keyboard?.on('keydown', this.handleKeyDown);
@@ -2451,7 +2468,7 @@ export class ExploreScene extends Phaser.Scene {
           };
         }
       } else if (ev.type === 'shrine_claimed') {
-        if (!this.reducedMotion && nextState.phase === 'explore') {
+        if (!this.reducedMotion && nextState.phase === 'explore' && nextState.pendingShrineOffer == null) {
           this.shrineBurst = {
             x: nextState.dungeon.playerPos.x,
             y: nextState.dungeon.playerPos.y,
@@ -5040,12 +5057,18 @@ export class ExploreScene extends Phaser.Scene {
     this.encounterGlides.clear();
     this.pactReplacedMemberName = null;
     if (this.reducedMotionMql !== null) {
-      this.reducedMotionMql.removeEventListener?.('change', this.handleReducedMotionChange);
+      const mql = this.reducedMotionMql;
       this.reducedMotionMql = null;
+      try {
+        mql.removeEventListener?.('change', this.handleReducedMotionChange);
+      } catch {
+        // Never allow restricted/legacy MediaQueryList teardown to abort DOM & listener cleanup
+      }
     }
 
     if (this.uiContainer !== null) {
       this.uiContainer.removeEventListener('pointerdown', this.handlePointerDown);
+      this.uiContainer.classList.remove('nc-motion--reduced', 'nc-motion--full');
       this.uiContainer = null;
     }
 

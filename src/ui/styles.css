@@ -2279,47 +2279,93 @@
   flex-shrink: 0;
 }
 
-.nc-hud--reduced-motion .nc-btn--coach-pulse {
+.nc-hud--reduced-motion .nc-btn--coach-pulse,
+.nc-motion--reduced .nc-btn--coach-pulse {
   animation: none;
   box-shadow: 0 0 0 2px var(--nc-amber-bright);
 }
 
+.nc-motion--reduced .nc-codex-modal,
+.nc-motion--reduced .nc-settlement-card,
+.nc-motion--reduced .nc-shrine-modal,
+.nc-motion--reduced .nc-pact-replace-card {
+  animation: none;
+}
+
 .nc-hud--reduced-motion .nc-btn,
 .nc-hud--reduced-motion .nc-party-slot,
-.nc-hud--reduced-motion .nc-relic-slot {
+.nc-hud--reduced-motion .nc-relic-slot,
+.nc-hud--reduced-motion .nc-binding-meter-fill,
+.nc-hud--reduced-motion .nc-bar-hp,
+.nc-hud--reduced-motion .nc-bar-shield,
+.nc-motion--reduced .nc-btn,
+.nc-motion--reduced .nc-filter-chip,
+.nc-motion--reduced .nc-codex-card,
+.nc-motion--reduced .nc-shrine-card,
+.nc-motion--reduced .nc-pact-replace-slot,
+.nc-motion--reduced .nc-party-slot,
+.nc-motion--reduced .nc-relic-slot,
+.nc-motion--reduced .nc-codex-progress-fill,
+.nc-motion--reduced .nc-binding-meter-fill,
+.nc-motion--reduced .nc-bar-hp,
+.nc-motion--reduced .nc-bar-shield {
   transition-duration: 0.01ms !important;
 }
 
+.nc-hud--reduced-motion .nc-btn:active:not(:disabled),
+.nc-hud--reduced-motion .nc-relic-slot:active,
+.nc-motion--reduced .nc-btn:active:not(:disabled),
+.nc-motion--reduced .nc-filter-chip:active,
+.nc-motion--reduced .nc-relic-slot:active,
+.nc-motion--reduced .nc-codex-card:hover,
+.nc-motion--reduced .nc-shrine-card:hover,
+.nc-motion--reduced .nc-shrine-card:active,
+.nc-motion--reduced .nc-pact-replace-slot:hover:not(:disabled),
+.nc-motion--reduced .nc-pact-replace-slot:focus-visible:not(:disabled),
+.nc-motion--reduced .nc-pact-replace-slot:active:not(:disabled) {
+  transform: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .nc-btn--coach-pulse {
+  :not(.nc-motion--full) > .nc-hud .nc-btn--coach-pulse {
     animation: none;
     box-shadow: 0 0 0 2px var(--nc-amber-bright);
   }
 
-  .nc-codex-modal,
-  .nc-settlement-card {
+  :not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-modal,
+  :not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-card,
+  :not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-modal,
+  :not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-card {
     animation: none;
   }
 
-  .nc-btn,
-  .nc-filter-chip,
-  .nc-codex-card,
-  .nc-shrine-card,
-  .nc-party-slot,
-  .nc-relic-slot,
-  .nc-codex-progress-fill,
-  .nc-binding-meter-fill,
-  .nc-bar-hp,
-  .nc-bar-shield {
+  :not(.nc-motion--full) > :is(.nc-hud, .nc-codex-backdrop, .nc-settlement-backdrop, .nc-shrine-backdrop, .nc-pact-replace-backdrop) :is(
+    .nc-btn,
+    .nc-filter-chip,
+    .nc-codex-card,
+    .nc-shrine-card,
+    .nc-pact-replace-slot,
+    .nc-party-slot,
+    .nc-relic-slot,
+    .nc-codex-progress-fill,
+    .nc-binding-meter-fill,
+    .nc-bar-hp,
+    .nc-bar-shield
+  ) {
     transition-duration: 0.01ms !important;
   }
 
-  .nc-btn:active:not(:disabled),
-  .nc-filter-chip:active,
-  .nc-relic-slot:active,
-  .nc-codex-card:hover,
-  .nc-shrine-card:hover,
-  .nc-shrine-card:active {
+  :not(.nc-motion--full) > :is(.nc-hud, .nc-codex-backdrop, .nc-settlement-backdrop, .nc-shrine-backdrop, .nc-pact-replace-backdrop) :is(
+    .nc-btn:active:not(:disabled),
+    .nc-filter-chip:active,
+    .nc-relic-slot:active,
+    .nc-codex-card:hover,
+    .nc-shrine-card:hover,
+    .nc-shrine-card:active,
+    .nc-pact-replace-slot:hover:not(:disabled),
+    .nc-pact-replace-slot:focus-visible:not(:disabled),
+    .nc-pact-replace-slot:active:not(:disabled)
+  ) {
     transform: none !important;
   }
 }

@@ -90,6 +90,32 @@ export function resolveReducedStimulus(
   return resolveEffectiveMotionMode(storedChoice, osPrefersReducedMotion) === 'reduced';
 }
 
+/**
+ * Safely invokes `window.matchMedia(query)`, returning `null` if unavailable,
+ * nullish, malformed, or throwing (e.g., restricted iframes / embedded WebViews).
+ */
+export function safeMatchMedia(query: string): MediaQueryList | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    if (typeof window.matchMedia !== 'function') {
+      return null;
+    }
+    const mql = window.matchMedia(query);
+    if (mql === null || mql === undefined || typeof mql.matches !== 'boolean') {
+      return null;
+    }
+    return mql;
+  } catch {
+    return null;
+  }
+}
+
+export function detectOsReducedMotion(): boolean {
+  return safeMatchMedia('(prefers-reduced-motion: reduce)')?.matches === true;
+}
+
 export interface StageRedrawDecisionInput {
   readonly stageDirty: boolean;
   readonly hasActiveVfx: boolean;
