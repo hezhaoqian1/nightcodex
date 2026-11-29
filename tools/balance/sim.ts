@@ -2919,7 +2919,7 @@ export function runStandaloneBattleTrace(
     bondAttempts: 0,
     bondSuccesses: 0,
     bondedSpecies: [],
-    disableUniversalCombatWeakness: false,
+    disableUniversalCombatWeakness: true, // Option B: aligned with src/sim (no universal free WuXing/break weakness)
   };
 
   if (config.mode === 'raw_encounter') {

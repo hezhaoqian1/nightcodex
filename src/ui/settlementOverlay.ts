@@ -404,7 +404,7 @@ export function mountSettlementOverlay(
         createEl(
           'p',
           'nc-settlement-bound-empty',
-          '战斗中压低敌兽血量或用克制/破盾叠出虚弱后，按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
+          '战斗中压低敌兽血量或用挂弱技/遗物叠出虚弱后，按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
         ),
       );
     }

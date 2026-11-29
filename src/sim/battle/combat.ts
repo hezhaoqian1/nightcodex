@@ -2635,7 +2635,7 @@ function resolveSpeedOrderedBattleTurn(
               );
             }
 
-            // Stack weakness cleanly on surviving enemies via skill weakness (+N + relic bonus), WuXing advantage (+1), and shield break (+2 + relic bonus).
+            // Stack weakness cleanly on surviving enemies via explicit skill weakness (+N + relic/affix bonus) and break-weakness relics (Option B: no universal free WuXing/shield-break weakness).
             if (!dmg.fainted && updatedEnemy.hp > 0) {
               let skillWeakGain = 0;
               if (skillSpec.weaknessStacks > 0) {
@@ -2645,9 +2645,7 @@ function resolveSpeedOrderedBattleTurn(
                 skillWeakGain = skillSpec.weaknessStacks + legacyAttackWeakBonus;
               }
               const rawWeaknessGain =
-                skillWeakGain +
-                (calc.relation === 'advantage' ? 1 : 0) +
-                (dmg.shieldBroken ? 2 + relicProfile.breakWeaknessEnemyStacks : 0);
+                skillWeakGain + (dmg.shieldBroken ? relicProfile.breakWeaknessEnemyStacks : 0);
               updatedEnemy = applyWeaknessToUnit(updatedEnemy, rawWeaknessGain, events);
               if (dmg.hpDamage > 0) {
                 legacyDamaged.push(idx);

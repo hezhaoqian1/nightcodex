@@ -1113,8 +1113,9 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
 
     const res0 = step(battle0, { type: 'use_skill', skillIndex: 0 }, extraPack);
     const res1 = step(battle1, { type: 'use_skill', skillIndex: 0 }, extraPack);
-    // Legacy attack breaks shield and applies relic_shatter_net (+2 extra weakness = 4 total vs 2 base)
-    expect(res1.battle!.enemies[0]!.weakness).toBeGreaterThan(res0.battle!.enemies[0]!.weakness);
+    // Legacy attack breaks shield and applies relic_shatter_net (+2 weakness vs 0 base under Option B)
+    expect(res0.battle!.enemies[0]!.weakness).toBe(0);
+    expect(res1.battle!.enemies[0]!.weakness).toBe(2);
     // on_hit drain_hp_bp clamps safely to >= 1 HP (never self-KO)
     expect(res1.party.members[0]!.hp).toBe(1);
     // Direct hit damage boosted by +2000 bp
