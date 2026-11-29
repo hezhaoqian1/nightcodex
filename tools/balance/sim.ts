@@ -196,6 +196,12 @@ export interface SimRunOptions {
   readonly recordTrace?: boolean;
   readonly startingSpeciesIds?: readonly [string, string, string];
   readonly startingRelicIds?: readonly string[];
+  /**
+   * Optional A/B experiment toggle (defaults to `false` = canonical `src/sim` Option A rules:
+   * universal +1 WuXing advantage weakness & +2 shield-break weakness on living enemies, capped at 5).
+   * Set `true` only to benchmark Option B (no free combat weakness; weakness strictly via skills/relics).
+   */
+  readonly disableUniversalCombatWeakness?: boolean;
 }
 
 export interface RunBattleSummary {
@@ -767,6 +773,25 @@ function scoreRelicForSquad(
   return score;
 }
 
+const MAX_WEAKNESS_STACKS = 5;
+
+/**
+ * Pure-integer `hp_pct` cost aligned with `src/sim/battle/combat.ts` (`docs/API.md:204`)
+ * and `adjustSkillHpCostByRelics` (`src/sim/battle/relics.ts:1079`).
+ */
+function computeIntegerHpPctCost(
+  maxHp: number,
+  costValue: number,
+  selfHpCostMult: number,
+): number {
+  const baseHpCostBp = Math.max(0, Math.min(10000, Math.round(costValue * 10000)));
+  const baseHpCost = Math.max(1, Math.floor((maxHp * baseHpCostBp) / 10000));
+  const scaleBp = Math.max(2500, Math.min(20000, Math.round(selfHpCostMult * 10000)));
+  return scaleBp === 10000
+    ? baseHpCost
+    : Math.max(1, Math.floor((baseHpCost * scaleBp + 5000) / 10000));
+}
+
 function isSkillAffordable(
   caster: CombatUnit,
   skill: SkillDef,
@@ -779,7 +804,7 @@ function isSkillAffordable(
     case 'charge':
       return caster.charge >= skill.cost.value;
     case 'hp_pct': {
-      const hpCost = Math.max(1, Math.round(caster.maxHp * skill.cost.value * selfHpCostMult));
+      const hpCost = computeIntegerHpPctCost(caster.maxHp, skill.cost.value, selfHpCostMult);
       return caster.hp > hpCost;
     }
     case 'cooldown':
@@ -846,6 +871,7 @@ interface BattleContext {
   bondAttempts: number;
   bondSuccesses: number;
   readonly bondedSpecies: SpeciesDef[];
+  readonly disableUniversalCombatWeakness: boolean;
 }
 
 function addDamageRecord(record: Record<string, number>, key: string, amount: number): void {
@@ -1004,11 +1030,29 @@ function applyDamageHit(
     addDamageRecord(ctx.skillDamageDealt, skill.id, finalDamage);
   }
 
-  if (hadShield && defender.shield === 0) {
+  const shieldBrokenNow = hadShield && defender.shield === 0;
+  if (shieldBrokenNow) {
     defender.shieldBroken = true;
-    if (attacker.side === 'player' && ctx.relicAgg.weaknessOnBreak > 0) {
-      defender.statuses.weakness += ctx.relicAgg.weaknessOnBreak;
+  }
+
+  // Canonical Option A (aligned with src/sim/battle/effects.ts:487-498 & docs/API.md:118-121):
+  // living enemy defenders receive +1 weakness on WuXing advantage and +2 (+ relic weaknessOnBreak) on shield break, capped at 5.
+  if (defender.side === 'enemy' && isAlive(defender)) {
+    const universalWeakness = ctx.disableUniversalCombatWeakness
+      ? 0
+      : (wuxingBp > 10000 ? 1 : 0) + (shieldBrokenNow ? 2 : 0);
+    const relicBreakWeakness =
+      shieldBrokenNow && attacker.side === 'player' ? ctx.relicAgg.weaknessOnBreak : 0;
+    const totalWeakness = universalWeakness + relicBreakWeakness;
+    if (totalWeakness > 0) {
+      defender.statuses.weakness = Math.min(
+        MAX_WEAKNESS_STACKS,
+        defender.statuses.weakness + totalWeakness,
+      );
     }
+  }
+
+  if (shieldBrokenNow) {
     triggerPassiveSkills(ctx, attacker, 'on_break', defender, depth + 1);
   }
 
@@ -1040,7 +1084,10 @@ function applyStatusEffect(
         : consumeAffixStatusBonus(caster, statusId);
   }
   const finalStacks = Math.max(1, Math.round(stacks));
-  target.statuses[statusId] += finalStacks;
+  target.statuses[statusId] =
+    statusId === 'weakness'
+      ? Math.min(MAX_WEAKNESS_STACKS, target.statuses.weakness + finalStacks)
+      : target.statuses[statusId] + finalStacks;
 }
 
 function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): void {
@@ -1083,8 +1130,11 @@ function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): v
     }
     if (hadShield && target.shield === 0) {
       target.shieldBroken = true;
-      if (source.side === 'player' && ctx.relicAgg.weaknessOnBreak > 0) {
-        target.statuses.weakness += ctx.relicAgg.weaknessOnBreak;
+      if (source.side === 'player' && isAlive(target) && ctx.relicAgg.weaknessOnBreak > 0) {
+        target.statuses.weakness = Math.min(
+          MAX_WEAKNESS_STACKS,
+          target.statuses.weakness + ctx.relicAgg.weaknessOnBreak,
+        );
       }
       triggerPassiveSkills(ctx, source, 'on_break', target, depth + 1);
     }
@@ -1148,7 +1198,7 @@ function executeSkill(
       caster.charge = Math.max(0, caster.charge - skill.cost.value);
       break;
     case 'hp_pct': {
-      const hpCost = Math.max(1, Math.round(caster.maxHp * skill.cost.value * selfHpCostMult));
+      const hpCost = computeIntegerHpPctCost(caster.maxHp, skill.cost.value, selfHpCostMult);
       caster.hp = Math.max(1, caster.hp - hpCost);
       break;
     }
@@ -1370,8 +1420,11 @@ function resolveEffect(
         t.shield = Math.max(0, t.shield - stripAmt);
         if (t.shield === 0) {
           t.shieldBroken = true;
-          if (caster.side === 'player' && ctx.relicAgg.weaknessOnBreak > 0) {
-            t.statuses.weakness += ctx.relicAgg.weaknessOnBreak;
+          if (caster.side === 'player' && isAlive(t) && ctx.relicAgg.weaknessOnBreak > 0) {
+            t.statuses.weakness = Math.min(
+              MAX_WEAKNESS_STACKS,
+              t.statuses.weakness + ctx.relicAgg.weaknessOnBreak,
+            );
           }
           triggerPassiveSkills(ctx, caster, 'on_break', t, depth + 1);
         }
@@ -2045,6 +2098,7 @@ export function simulateRun(
         bondAttempts: 0,
         bondSuccesses: 0,
         bondedSpecies: [],
+        disableUniversalCombatWeakness: options?.disableUniversalCombatWeakness === true,
       };
 
       const summary = runBattle(ctx, enc);
@@ -2865,6 +2919,7 @@ export function runStandaloneBattleTrace(
     bondAttempts: 0,
     bondSuccesses: 0,
     bondedSpecies: [],
+    disableUniversalCombatWeakness: false,
   };
 
   if (config.mode === 'raw_encounter') {
@@ -3241,10 +3296,12 @@ function runCli(): void {
   const seed = Math.floor(parseNumericFlag(args, '--seed=', 10001));
   const maxFloorArg = parseNumericFlag(args, '--max-floor=', 0);
   const codexBonus = parseNumericFlag(args, '--codex-bonus=', 0);
+  const disableUniversalCombatWeakness = args.includes('--experiment-no-free-weakness');
   const options: SimRunOptions = {
     ...(maxFloorArg > 0 ? { maxFloor: Math.floor(maxFloorArg) } : {}),
     codexCompletionBonus: codexBonus,
     recordTrace: single,
+    ...(disableUniversalCombatWeakness ? { disableUniversalCombatWeakness: true } : {}),
   };
 
   if (single) {
