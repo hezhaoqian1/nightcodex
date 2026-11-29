@@ -3865,6 +3865,8 @@ export class ExploreScene extends Phaser.Scene {
         this.drawBattleUnitWithPedestal(ctx, entry);
       }
     }
+    let backSnipeEntry: PositionedBattleUnit | null = null;
+    let frontTargetEntry: PositionedBattleUnit | null = null;
     for (let i = 0; i < foes.length; i += 1) {
       const entry = foes[i];
       if (!entry || entry.isFront) continue;
@@ -3877,9 +3879,10 @@ export class ExploreScene extends Phaser.Scene {
         entry.unit.hp > 0;
       this.drawBattleUnitWithPedestal(ctx, entry);
       if (isTargeted) {
-        this.drawTargetLockReticle(ctx, entry, false);
+        this.drawTargetLockReticle(ctx, entry);
       } else if (isBackSnipeTarget) {
         this.drawBackSnipeIndicator(ctx, entry);
+        backSnipeEntry = entry;
       }
     }
     for (let i = 0; i < allies.length; i += 1) {
@@ -3895,12 +3898,20 @@ export class ExploreScene extends Phaser.Scene {
         selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
       this.drawBattleUnitWithPedestal(ctx, entry);
       if (isTargeted) {
-        this.drawTargetLockReticle(ctx, entry, true);
+        this.drawTargetLockReticle(ctx, entry);
+        frontTargetEntry = entry;
       }
     }
 
-    // World-space VFX (shatter rings, impact sparks, particles) beneath enemy status/mini-plates & clan ribbons so telemetry stays razor-sharp
+    // World-space VFX (shatter rings, impact sparks, particles) beneath enemy status/mini-plates, target/snipe pills & clan ribbons so telemetry stays razor-sharp
     this.vfx.draw(ctx, width, height, 'world');
+
+    if (backSnipeEntry !== null) {
+      this.drawBackSnipePill(ctx, backSnipeEntry);
+    }
+    if (frontTargetEntry !== null) {
+      this.drawTargetLockPill(ctx, frontTargetEntry);
+    }
 
     for (let i = 0; i < allies.length; i += 1) {
       const entry = allies[i];
@@ -3975,7 +3986,6 @@ export class ExploreScene extends Phaser.Scene {
   private drawTargetLockReticle(
     ctx: CanvasRenderingContext2D,
     entry: PositionedBattleUnit,
-    showFrontLabel: boolean,
   ): void {
     const { pos, size } = entry;
     const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.2);
@@ -4005,25 +4015,49 @@ export class ExploreScene extends Phaser.Scene {
     ctx.closePath();
     ctx.stroke();
     ctx.setLineDash([]);
+    ctx.restore();
+  }
 
-    if (showFrontLabel) {
-      const label = '◎ 攻击目标';
-      ctx.font = `700 12px ${FONT_MONO}`;
-      const pillW = Math.ceil(ctx.measureText(label).width) + 14;
-      const pillH = 20;
-      const pillX = Math.round(pos.x - pillW * 0.5);
-      const pillY = Math.round(plinthY + ry + 6);
-      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
-      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
-      ctx.fill();
-      ctx.strokeStyle = PALETTE.amberPrimary;
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
+  private drawTargetLockPill(
+    ctx: CanvasRenderingContext2D,
+    entry: PositionedBattleUnit,
+  ): void {
+    const { pos, size } = entry;
+    const plinthY = pos.y + size * 0.37;
+    const ry = size * 0.25;
+    const label = '◎ 攻击目标';
 
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      drawHaloText(ctx, label, pos.x, pillY + pillH * 0.5 + 0.5, PALETTE.amberBright, 2.2);
-    }
+    ctx.save();
+    ctx.font = `700 12px ${FONT_MONO}`;
+    const pillW = Math.ceil(ctx.measureText(label).width) + 14;
+    const pillH = 20;
+    const pillX = clamp(
+      Math.round(pos.x - pillW * 0.5),
+      VIEWPORT.safePadding,
+      VIEWPORT.width - VIEWPORT.safePadding - pillW,
+    );
+    const pillY = clamp(
+      Math.round(plinthY + ry + 6),
+      VIEWPORT.safePadding,
+      VIEWPORT.height - VIEWPORT.safePadding - pillH,
+    );
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.amberPrimary;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawHaloText(
+      ctx,
+      label,
+      pillX + pillW * 0.5,
+      pillY + pillH * 0.5 + 0.5,
+      PALETTE.amberBright,
+      2.2,
+    );
     ctx.restore();
   }
 
@@ -4059,18 +4093,32 @@ export class ExploreScene extends Phaser.Scene {
     ctx.closePath();
     ctx.stroke();
     ctx.setLineDash([]);
+    ctx.restore();
+  }
 
-    // Compact `[J] 越排目标` pill cleanly above sprite crown (clears minimap & back mini-plate, font >= 12px)
+  private drawBackSnipePill(
+    ctx: CanvasRenderingContext2D,
+    entry: PositionedBattleUnit,
+  ): void {
+    const { pos, size } = entry;
+    // Compact `[J] 越排目标` pill raised cleanly above back-row sprite crown/halo & rendered post-world-VFX (font >= 12px)
     const label = '[J] 越排目标';
+
+    ctx.save();
     ctx.font = `700 12px ${FONT_MONO}`;
     const pillW = Math.ceil(ctx.measureText(label).width) + 14;
     const pillH = 20;
     const pillX = clamp(
       Math.round(pos.x - pillW * 0.5),
-      BATTLE_STAGE_SLOTS.foeFront.x + 80,
+      Math.max(VIEWPORT.safePadding, BATTLE_STAGE_SLOTS.foeFront.x + 80),
       VIEWPORT.width - VIEWPORT.safePadding - pillW,
     );
-    const pillY = Math.max(274, Math.round(pos.y - size * 0.5 - pillH + 2));
+    const minPillY = Math.max(
+      VIEWPORT.safePadding,
+      Math.round(BATTLE_FIXED_ANCHORS.turnOrderRail.y + 24),
+    );
+    const maxPillY = VIEWPORT.height - VIEWPORT.safePadding - pillH;
+    const pillY = clamp(Math.round(pos.y - size * 0.5 - pillH - 10), minPillY, maxPillY);
 
     traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
     ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';

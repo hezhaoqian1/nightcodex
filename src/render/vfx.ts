@@ -109,8 +109,10 @@ export const DEFEAT_TERMINAL_POSE = Object.freeze({
 });
 const BOSS_HOLD_END_MS = 950;
 const CALLOUT_COALESCE_WINDOW_MS = 140;
+const STATUS_CALLOUT_COALESCE_WINDOW_MS = 120;
 const MINOR_CALLOUT_DURATION_MS = 560;
 const STACK_DELTA_CALLOUT_RE = /^(印|鸣|蚀|弱|烬)(\s*)\+(\d+)$/;
+const CALLOUT_HAS_DIGIT_RE = /\d/;
 
 type ParticleKind =
   | 'diamond'
@@ -2999,6 +3001,40 @@ export class BattleVfxDirector {
             existing.y = resolved.y;
             return;
           }
+        }
+      }
+    }
+
+    // 1b. Coalesce identical non-numeric status callouts (e.g. duplicate '破盾' / '闪避')
+    //     on the same target within the same beat / active window (<= 120ms) cleanly in-place
+    //     so multi-beat / echo exchanges never stack overlapping duplicate status labels.
+    if (!CALLOUT_HAS_DIGIT_RE.test(text)) {
+      for (let i = this.callouts.length - 1; i >= 0; i--) {
+        const existing = this.callouts[i];
+        if (existing === undefined || existing.baseText !== text) {
+          continue;
+        }
+        const sameTarget =
+          targetId !== null
+            ? existing.targetId === targetId
+            : existing.targetId === null &&
+              Math.abs(existing.anchorX - x) <= 24 &&
+              Math.abs(existing.anchorY - y) <= 24;
+        if (!sameTarget) {
+          continue;
+        }
+        if (Math.abs(existing.ageMs - startAge) <= STATUS_CALLOUT_COALESCE_WINDOW_MS + TIME_EPSILON_MS) {
+          const nextAge =
+            existing.ageMs < 0 && startAge < 0 ? Math.max(existing.ageMs, startAge) : 0;
+          existing.ageMs = nextAge;
+          existing.durationMs = Math.max(existing.durationMs, totalMs);
+          existing.text = existing.baseText;
+          const nextHalfW = estimateHalfW(existing.text, existing.fontSize);
+          const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
+          const resolved = findClearPosition(existing.x, existing.y, nextHalfW, nextHalfH, i, nextAge);
+          existing.x = resolved.x;
+          existing.y = resolved.y;
+          return;
         }
       }
     }
