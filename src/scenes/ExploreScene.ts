@@ -27,6 +27,10 @@ import {
   type DungeonRenderCell,
   type DungeonRenderView,
 } from '../render/tiles';
+import {
+  BattleEntranceDirector,
+  type BattleEntranceSnapshot,
+} from '../render/battleEntrance';
 import { BattleVfxDirector } from '../render/vfx';
 import {
   buildBackFoeMiniTokens,
@@ -659,6 +663,10 @@ export class ExploreScene extends Phaser.Scene {
   private reducedMotionMql: MediaQueryList | null = null;
   private audio: NightcodexAudio;
   private readonly vfx: BattleVfxDirector;
+  private readonly battleEntrance = new BattleEntranceDirector();
+  private battleEntranceExploreVm: UiViewModel | null = null;
+  private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
+  private battleEntranceExploreSprites: readonly StageEncounterSprite[] = [];
   private readonly vmSource: UiViewModelSource;
 
   private runState: RunState | null;
@@ -759,6 +767,10 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly handleStagePointerDown = (pointer: Phaser.Input.Pointer): void => {
     this.unlockAudioIfNeeded();
+    if (this.battleEntrance.isActive()) {
+      this.skipBattleEntrance();
+      return;
+    }
     if (
       this.isPreview ||
       this.codexModal?.isOpen() ||
@@ -1020,6 +1032,10 @@ export class ExploreScene extends Phaser.Scene {
       this.hud = mountHud(this.uiContainer, {
         onSelectPartySlot: (slotIndex: number) => {
           this.unlockAudioIfNeeded();
+          if (this.battleEntrance.isActive()) {
+            this.skipBattleEntrance();
+            return;
+          }
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
@@ -1032,6 +1048,10 @@ export class ExploreScene extends Phaser.Scene {
         },
         onOpenCodex: () => {
           this.unlockAudioIfNeeded();
+          if (this.battleEntrance.isActive()) {
+            this.skipBattleEntrance();
+            return;
+          }
           if (!this.shrineOfferModal?.isOpen() && !this.pactReplaceModal?.isOpen()) {
             this.toggleCodex();
           }
@@ -1046,6 +1066,10 @@ export class ExploreScene extends Phaser.Scene {
         },
         onUseSkill: (skillIndex: number) => {
           this.unlockAudioIfNeeded();
+          if (this.battleEntrance.isActive()) {
+            this.skipBattleEntrance();
+            return;
+          }
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
@@ -1070,6 +1094,10 @@ export class ExploreScene extends Phaser.Scene {
         },
         onCycleTarget: () => {
           this.unlockAudioIfNeeded();
+          if (this.battleEntrance.isActive()) {
+            this.skipBattleEntrance();
+            return;
+          }
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
@@ -1082,6 +1110,10 @@ export class ExploreScene extends Phaser.Scene {
         },
         onAttemptPact: () => {
           this.unlockAudioIfNeeded();
+          if (this.battleEntrance.isActive()) {
+            this.skipBattleEntrance();
+            return;
+          }
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
@@ -1094,6 +1126,10 @@ export class ExploreScene extends Phaser.Scene {
         },
         onFlee: () => {
           this.unlockAudioIfNeeded();
+          if (this.battleEntrance.isActive()) {
+            this.skipBattleEntrance();
+            return;
+          }
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
@@ -1476,21 +1512,39 @@ export class ExploreScene extends Phaser.Scene {
         drawStatusGlyph(wCtx, 'weakness', 40, 290, 13, { color: PALETTE.weaknessViolet });
         drawStatusGlyph(wCtx, 'hostility', 64, 290, 13, { color: PALETTE.foeOchre });
 
-        // 4d. Warm BattleVfxDirector arc/ring/particle/callout GPU shaders using a disposable instance
+        // 4d. Warm BattleVfxDirector (all 5 elements + crit + shield_break + defeat) & BattleEntranceDirector GPU shaders on Frame 0
         const warmVfx = new BattleVfxDirector({ reducedMotion: false });
         warmVfx.prewarm(VIEWPORT.width, VIEWPORT.height);
-        warmVfx.trigger(
-          { id: 'warm-hit', kind: 'crit', sourceId: 'a0', targetId: 'f0', value: 24, effectiveness: 'advantage', label: '24 克▲' },
-          { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
-        );
+        for (let i = 0; i < elements.length; i += 1) {
+          warmVfx.trigger(
+            {
+              id: `warm-el-${elements[i]}`,
+              kind: i === 0 ? 'crit' : 'hit',
+              sourceId: 'a0',
+              targetId: 'f0',
+              value: 24,
+              effectiveness: i === 0 ? 'advantage' : 'neutral',
+              label: '24',
+            },
+            {
+              sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+              targetPos: BATTLE_STAGE_SLOTS.foeFront,
+              element: elements[i]!,
+            },
+          );
+        }
         warmVfx.trigger(
           { id: 'warm-brk', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: 0, effectiveness: 'neutral', label: '破盾' },
           { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
         );
+        warmVfx.triggerUnitDefeat('f1', BATTLE_STAGE_SLOTS.foeBack, 0);
         warmVfx.update(0.06);
         warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'world');
         warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'overlay');
         warmVfx.clear(true);
+
+        const warmEntrance = new BattleEntranceDirector();
+        warmEntrance.prewarm(wCtx, VIEWPORT.width, VIEWPORT.height);
 
         wCtx.restore();
         // Reset backdrop key so the real floor dungeon populates battleBackdropCanvas cleanly
@@ -1660,6 +1714,24 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    const prevEntranceScene = this.battleEntrance.getSnapshot().renderScene;
+    const entranceUpdated = this.battleEntrance.update(dtSec);
+    if (entranceUpdated) {
+      const nextEntranceSnap = this.battleEntrance.getSnapshot();
+      if (
+        (prevEntranceScene === 'explore' && nextEntranceSnap.renderScene === 'battle') ||
+        !nextEntranceSnap.active
+      ) {
+        this.battleEntranceExploreVm = null;
+        this.battleEntranceExploreDungeonView = null;
+        this.battleEntranceExploreSprites = [];
+        this.syncHudPresentation();
+      }
+      if (!nextEntranceSnap.active) {
+        this.stageDirty = true;
+      }
+    }
+
     this.vfx.update(dtSec);
 
     const isStepGliding =
@@ -1670,6 +1742,7 @@ export class ExploreScene extends Phaser.Scene {
     const hasActiveVfx =
       isStepGliding ||
       hasActiveTrailEase ||
+      this.battleEntrance.isActive() ||
       this.battleOutroRemainingSec > 0 ||
       this.vfx.getActiveEffectCount() > 0 ||
       this.vfx.getActiveParticleCount() > 0;
@@ -1991,23 +2064,46 @@ export class ExploreScene extends Phaser.Scene {
     this.refreshViewModel();
   }
 
-  private refreshViewModel(): void {
-    this.currentVm = this.readSnapshot();
-    if (this.currentVm.dungeon !== this.lastDungeonSource) {
-      this.lastDungeonSource = this.currentVm.dungeon;
-      this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
-    }
+  private syncHudPresentation(): void {
     const effectiveMotionMode = resolveEffectiveMotionMode(
       this.storedMotionChoice,
       this.osReducedMotion,
     );
-    this.hud?.update(this.currentVm, {
+    const entSnap = this.battleEntrance.getSnapshot();
+    const hudVm =
+      entSnap.active && entSnap.renderScene === 'explore' && this.battleEntranceExploreVm !== null
+        ? this.battleEntranceExploreVm
+        : this.currentVm;
+    this.hud?.update(hudVm, {
       isPreview: this.isPreview,
       inBattleOutro: this.battleOutroRemainingSec > 0,
       motionMode: effectiveMotionMode,
       reducedStimulus: this.reducedMotion,
       osReducedMotion: this.osReducedMotion && this.storedMotionChoice === null,
     });
+  }
+
+  private skipBattleEntrance(): void {
+    if (!this.battleEntrance.skip()) {
+      return;
+    }
+    this.battleEntranceExploreVm = null;
+    this.battleEntranceExploreDungeonView = null;
+    this.battleEntranceExploreSprites = [];
+    this.vfx.skipBossIntro();
+    this.syncHudPresentation();
+    this.stageDirty = true;
+    this.frameAccumSec = 0;
+    this.redrawStage();
+  }
+
+  private refreshViewModel(): void {
+    this.currentVm = this.readSnapshot();
+    if (this.currentVm.dungeon !== this.lastDungeonSource) {
+      this.lastDungeonSource = this.currentVm.dungeon;
+      this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
+    }
+    this.syncHudPresentation();
     const nextShrineOffer = this.currentVm.shrineOffer ?? null;
     if (nextShrineOffer !== null) {
       this.clearHeldMovement();
@@ -2228,6 +2324,25 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.unlockAudioIfNeeded();
+
+    if (this.battleEntrance.isActive()) {
+      if (
+        event.repeat ||
+        event.code === 'ShiftLeft' ||
+        event.code === 'ShiftRight' ||
+        event.code === 'ControlLeft' ||
+        event.code === 'ControlRight' ||
+        event.code === 'AltLeft' ||
+        event.code === 'AltRight' ||
+        event.code === 'MetaLeft' ||
+        event.code === 'MetaRight'
+      ) {
+        return;
+      }
+      event.preventDefault();
+      this.skipBattleEntrance();
+      return;
+    }
 
     if (event.code === 'KeyM' && !event.repeat) {
       event.preventDefault();
@@ -2671,6 +2786,10 @@ export class ExploreScene extends Phaser.Scene {
         badgeCanvas.height = 0;
       }
       this.railSpriteCache.clear();
+      this.battleEntrance.reset();
+      this.battleEntranceExploreVm = null;
+      this.battleEntranceExploreDungeonView = null;
+      this.battleEntranceExploreSprites = [];
       this.vfx.clear();
       this.prewarmFloorAssets();
     } else if (
@@ -2858,7 +2977,60 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    if (
+      !this.isPreview &&
+      prevState.phase === 'explore' &&
+      nextState.phase === 'battle' &&
+      nextState.battle !== null
+    ) {
+      const prevDungeon = prevState.dungeon;
+      const triggeredEnc =
+        (this.activeBattleEncounterId !== null
+          ? prevDungeon.encounters.find((e) => e.id === this.activeBattleEncounterId)
+          : undefined) ??
+        prevDungeon.encounters
+          .filter((e) => !e.resolved)
+          .sort(
+            (a, b) =>
+              manhattan(a.pos, prevDungeon.playerPos) - manhattan(b.pos, prevDungeon.playerPos),
+          )[0];
+      const enemyWorldPos: Point = triggeredEnc?.pos ?? nextState.dungeon.playerPos;
+      const leadSpeciesId =
+        triggeredEnc?.speciesId ?? nextState.battle.enemies[0]?.speciesId ?? '';
+      const leadSpecies = CONTENT_PACK.species.find((sp) => sp.id === leadSpeciesId);
+      const exploreSprites: StageEncounterSprite[] = [];
+      for (const enc of prevDungeon.encounters) {
+        if (enc.resolved) continue;
+        const isVis =
+          prevDungeon.visible[enc.pos.y * prevDungeon.width + enc.pos.x] === true ||
+          enc.id === triggeredEnc?.id;
+        if (!isVis) continue;
+        exploreSprites.push({
+          id: enc.id,
+          speciesId: enc.speciesId,
+          pos: enc.pos,
+          tier: enc.tier,
+          chasing: enc.aiState === 'chasing',
+        });
+      }
+      this.battleEntranceExploreVm = this.currentVm;
+      this.battleEntranceExploreDungeonView = this.stageDungeonView;
+      this.battleEntranceExploreSprites = exploreSprites;
+      this.battleEntrance.start({
+        isBoss: nextState.battle.isBoss,
+        reducedMotion: this.reducedMotion,
+        enemyWorldPos,
+        playerWorldPos: prevDungeon.playerPos,
+        ...(leadSpecies?.name !== undefined ? { enemyName: leadSpecies.name } : {}),
+        seed: nextState.seed + nextState.tick,
+      });
+    }
+
     if (nextState.phase !== 'battle') {
+      this.battleEntrance.reset();
+      this.battleEntranceExploreVm = null;
+      this.battleEntranceExploreDungeonView = null;
+      this.battleEntranceExploreSprites = [];
       this.pactReplaceModal?.close();
       this.lastEncounterInitiatedBy = null;
       this.activeBattleEncounterId = null;
@@ -3054,6 +3226,14 @@ export class ExploreScene extends Phaser.Scene {
           audioDelaySec = computeBattleAudioDelaySec(motionDelayMs, mappedCue, 0);
         }
 
+        if (battleEv.kind === 'boss_intro' && this.battleEntrance.isActive()) {
+          if (!skipAudio) {
+            this.audio.playBattleEvent(battleEv, mergedElem.get(battleEv.sourceId ?? '') ?? undefined, audioDelaySec);
+          }
+          playedBattleAudio = true;
+          continue;
+        }
+
         this.triggerBattleEventFeedback(
           battleEv,
           layoutBattle,
@@ -3239,8 +3419,38 @@ export class ExploreScene extends Phaser.Scene {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    if (vm.phase === 'battle' && vm.battle !== null) {
-      this.renderBattleStage(ctx, vm.battle, w, h, false);
+    const entSnap = this.battleEntrance.getSnapshot();
+    if (
+      entSnap.active &&
+      entSnap.renderScene === 'explore' &&
+      this.battleEntranceExploreVm !== null
+    ) {
+      const dungeonView = this.battleEntranceExploreDungeonView ?? this.stageDungeonView;
+      const focusPos: Point2D = { x: entSnap.cameraFocusX, y: entSnap.cameraFocusY };
+      ctx.save();
+      if (entSnap.cameraZoom > 1.0005) {
+        ctx.translate(w * 0.5, h * 0.5);
+        ctx.scale(entSnap.cameraZoom, entSnap.cameraZoom);
+        ctx.translate(-w * 0.5, -h * 0.5);
+      }
+      this.renderExploreStage(ctx, this.battleEntranceExploreVm, w, h, {
+        dungeonView,
+        cameraOverride: focusPos,
+        spritesOverride: this.battleEntranceExploreSprites,
+      });
+      if (dungeonView.width > 0 && dungeonView.height > 0) {
+        const metrics = computeViewportMetrics(dungeonView, w, h, focusPos);
+        const ex = metrics.originX + (entSnap.enemyWorldPos.x + 0.5) * metrics.tileSize;
+        const ey = metrics.originY + (entSnap.enemyWorldPos.y + 0.5) * metrics.tileSize;
+        this.battleEntrance.drawExploreAlert(ctx, ex, ey, metrics.tileSize, w, h);
+      }
+      ctx.restore();
+      this.battleEntrance.drawOverlay(ctx, w, h);
+    } else if (vm.phase === 'battle' && vm.battle !== null) {
+      this.renderBattleStage(ctx, vm.battle, w, h, false, entSnap.active ? entSnap : null);
+      if (entSnap.active) {
+        this.battleEntrance.drawOverlay(ctx, w, h);
+      }
     } else if (this.battleOutroView !== null && this.battleOutroRemainingSec > 0) {
       this.renderBattleStage(ctx, this.battleOutroView, w, h, this.battleOutroHideFoePlate);
     } else if (vm.phase === 'victory' || vm.phase === 'gameover') {
@@ -3269,34 +3479,43 @@ export class ExploreScene extends Phaser.Scene {
     vm: UiViewModel,
     width: number,
     height: number,
+    entranceOpts?: {
+      readonly dungeonView: DungeonRenderView;
+      readonly cameraOverride: Point2D;
+      readonly spritesOverride: readonly StageEncounterSprite[];
+    },
   ): void {
     const animTime = this.getAnimTimeSec();
+    const activeDungeonView = entranceOpts?.dungeonView ?? this.stageDungeonView;
     const visibleSprites =
-      this.stageDungeonView.width > 0 && this.stageDungeonView.height > 0
+      entranceOpts?.spritesOverride ??
+      (activeDungeonView.width > 0 && activeDungeonView.height > 0
         ? this.collectVisibleEncounterSprites(vm)
-        : [];
+        : []);
     const playerPos: Point = { x: vm.dungeon.playerX, y: vm.dungeon.playerY };
     const isStepGliding =
+      entranceOpts === undefined &&
       this.playerGlideFrom !== null &&
       this.playerGlideTo !== null &&
       samePoint(this.playerGlideTo, playerPos);
-    const hasWallBump = this.playerWallBump !== null;
+    const hasWallBump = entranceOpts === undefined && this.playerWallBump !== null;
     const renderPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
+    const cameraPos: Point2D = entranceOpts?.cameraOverride ?? renderPos;
     const hasAdjacentEncounter = visibleSprites.some(
       (enc) => manhattan(enc.pos, playerPos) <= 1,
     );
 
-    drawDungeonViewport(ctx, this.stageDungeonView, width, height, animTime, {
+    drawDungeonViewport(ctx, activeDungeonView, width, height, animTime, {
       skipPlayerToken: hasAdjacentEncounter || isStepGliding || hasWallBump,
-      cameraX: renderPos.x,
-      cameraY: renderPos.y,
+      cameraX: cameraPos.x,
+      cameraY: cameraPos.y,
     });
 
-    if (this.stageDungeonView.width <= 0 || this.stageDungeonView.height <= 0) {
+    if (activeDungeonView.width <= 0 || activeDungeonView.height <= 0) {
       return;
     }
 
-    const metrics = computeViewportMetrics(this.stageDungeonView, width, height, renderPos);
+    const metrics = computeViewportMetrics(activeDungeonView, width, height, cameraPos);
     const { tileSize, originX, originY } = metrics;
 
     // Subtle sealed ward ring if stairs are locked and currently visible
@@ -3814,6 +4033,7 @@ export class ExploreScene extends Phaser.Scene {
     width: number,
     height: number,
     hidePrimaryFoePlate = false,
+    entrance: BattleEntranceSnapshot | null = null,
   ): void {
     // 1. Cached nocturnal ruin floor + dim veil + radial combat spotlight (1 blit/frame)
     this.drawCachedBattleBackdrop(ctx, width, height);
@@ -3862,22 +4082,27 @@ export class ExploreScene extends Phaser.Scene {
     for (let i = 0; i < allies.length; i += 1) {
       const entry = allies[i];
       if (entry && !entry.isFront) {
-        this.drawBattleUnitWithPedestal(ctx, entry);
+        this.drawBattleUnitWithPedestal(ctx, entry, entrance);
       }
     }
     let backSnipeEntry: PositionedBattleUnit | null = null;
     let frontTargetEntry: PositionedBattleUnit | null = null;
+    const hideReticlesDuringEntrance = entrance !== null && entrance.plateAlpha < 0.2;
     for (let i = 0; i < foes.length; i += 1) {
       const entry = foes[i];
       if (!entry || entry.isFront) continue;
       const isTargeted =
-        selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
+        !hideReticlesDuringEntrance &&
+        selectedTargetIdx >= 0 &&
+        entry.slotIndex === selectedTargetIdx &&
+        entry.unit.hp > 0;
       const isBackSnipeTarget =
+        !hideReticlesDuringEntrance &&
         !isTargeted &&
         backSnipeTargetIdx !== null &&
         entry.slotIndex === backSnipeTargetIdx &&
         entry.unit.hp > 0;
-      this.drawBattleUnitWithPedestal(ctx, entry);
+      this.drawBattleUnitWithPedestal(ctx, entry, entrance);
       if (isTargeted) {
         this.drawTargetLockReticle(ctx, entry);
       } else if (isBackSnipeTarget) {
@@ -3888,15 +4113,18 @@ export class ExploreScene extends Phaser.Scene {
     for (let i = 0; i < allies.length; i += 1) {
       const entry = allies[i];
       if (entry && entry.isFront) {
-        this.drawBattleUnitWithPedestal(ctx, entry);
+        this.drawBattleUnitWithPedestal(ctx, entry, entrance);
       }
     }
     for (let i = 0; i < foes.length; i += 1) {
       const entry = foes[i];
       if (!entry || !entry.isFront) continue;
       const isTargeted =
-        selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
-      this.drawBattleUnitWithPedestal(ctx, entry);
+        !hideReticlesDuringEntrance &&
+        selectedTargetIdx >= 0 &&
+        entry.slotIndex === selectedTargetIdx &&
+        entry.unit.hp > 0;
+      this.drawBattleUnitWithPedestal(ctx, entry, entrance);
       if (isTargeted) {
         this.drawTargetLockReticle(ctx, entry);
         frontTargetEntry = entry;
@@ -3906,73 +4134,82 @@ export class ExploreScene extends Phaser.Scene {
     // World-space VFX (shatter rings, impact sparks, particles) beneath enemy status/mini-plates, target/snipe pills & clan ribbons so telemetry stays razor-sharp
     this.vfx.draw(ctx, width, height, 'world');
 
-    if (backSnipeEntry !== null) {
-      this.drawBackSnipePill(ctx, backSnipeEntry);
-    }
-    if (frontTargetEntry !== null) {
-      this.drawTargetLockPill(ctx, frontTargetEntry);
-    }
-
-    for (let i = 0; i < allies.length; i += 1) {
-      const entry = allies[i];
-      if (entry && entry.isFront && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
-        this.drawUnitClanTelemetryRibbon(ctx, entry);
+    const drawStagePlates = entrance === null || entrance.plateAlpha > 0.01;
+    if (drawStagePlates) {
+      ctx.save();
+      if (entrance !== null) {
+        ctx.translate(0, entrance.plateOffsetY);
+        ctx.globalAlpha *= entrance.plateAlpha;
       }
-    }
-    if (!hidePrimaryFoePlate) {
-      for (let i = 0; i < foes.length; i += 1) {
-        const entry = foes[i];
+      if (backSnipeEntry !== null) {
+        this.drawBackSnipePill(ctx, backSnipeEntry);
+      }
+      if (frontTargetEntry !== null) {
+        this.drawTargetLockPill(ctx, frontTargetEntry);
+      }
+
+      for (let i = 0; i < allies.length; i += 1) {
+        const entry = allies[i];
         if (entry && entry.isFront && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
           this.drawUnitClanTelemetryRibbon(ctx, entry);
         }
       }
-    }
-
-    for (let i = 0; i < foes.length; i += 1) {
-      const entry = foes[i];
-      if (!entry || entry.isFront) continue;
-      if (this.boundOutroUnitIds.has(entry.unit.instanceId)) continue;
-      const isTargeted =
-        selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
-      const backIntent =
-        entry.unit.hp > 0
-          ? (battle.enemyIntents?.find((it) => it.actorUid === entry.unit.instanceId) ?? null)
-          : null;
-      this.drawBackFoeMiniPlate(ctx, entry.unit, entry.pos, backIntent, isTargeted);
-    }
-
-    // Fixed Anchor #2: Enemy status plate + telegraphed intent at BATTLE_FIXED_ANCHORS.foePrimaryPlate
-    // Dissolves cleanly on pact success outro so the golden seal banner has unobstructed sky.
-    if (primaryFoe !== null && !hidePrimaryFoePlate) {
-      let primaryFoeSlotIdx = -1;
-      for (let i = 0; i < foes.length; i += 1) {
-        const entry = foes[i];
-        if (entry?.isFront) {
-          primaryFoeSlotIdx = entry.slotIndex;
-          break;
+      if (!hidePrimaryFoePlate) {
+        for (let i = 0; i < foes.length; i += 1) {
+          const entry = foes[i];
+          if (entry && entry.isFront && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
+            this.drawUnitClanTelemetryRibbon(ctx, entry);
+          }
         }
       }
-      const isPrimaryTargeted =
-        selectedTargetIdx >= 0 && primaryFoeSlotIdx === selectedTargetIdx && primaryFoe.hp > 0;
-      const leadIntent =
-        primaryFoe.hp > 0
-          ? (battle.enemyIntents?.find((it) => it.actorUid === primaryFoe.instanceId) ??
-            battle.enemyIntents?.[0] ??
-            null)
-          : null;
-      const effectiveHostility =
-        battle.binding?.targetInstanceId === primaryFoe.instanceId &&
-        battle.binding.effectiveHostility !== undefined
-          ? battle.binding.effectiveHostility
-          : primaryFoe.hostility;
-      this.drawEnemyStatusPlate(
-        ctx,
-        primaryFoe,
-        leadIntent,
-        battle.enemyEnrageStacks ?? 0,
-        effectiveHostility,
-        isPrimaryTargeted,
-      );
+
+      for (let i = 0; i < foes.length; i += 1) {
+        const entry = foes[i];
+        if (!entry || entry.isFront) continue;
+        if (this.boundOutroUnitIds.has(entry.unit.instanceId)) continue;
+        const isTargeted =
+          selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
+        const backIntent =
+          entry.unit.hp > 0
+            ? (battle.enemyIntents?.find((it) => it.actorUid === entry.unit.instanceId) ?? null)
+            : null;
+        this.drawBackFoeMiniPlate(ctx, entry.unit, entry.pos, backIntent, isTargeted);
+      }
+
+      // Fixed Anchor #2: Enemy status plate + telegraphed intent at BATTLE_FIXED_ANCHORS.foePrimaryPlate
+      // Dissolves cleanly on pact success outro so the golden seal banner has unobstructed sky.
+      if (primaryFoe !== null && !hidePrimaryFoePlate) {
+        let primaryFoeSlotIdx = -1;
+        for (let i = 0; i < foes.length; i += 1) {
+          const entry = foes[i];
+          if (entry?.isFront) {
+            primaryFoeSlotIdx = entry.slotIndex;
+            break;
+          }
+        }
+        const isPrimaryTargeted =
+          selectedTargetIdx >= 0 && primaryFoeSlotIdx === selectedTargetIdx && primaryFoe.hp > 0;
+        const leadIntent =
+          primaryFoe.hp > 0
+            ? (battle.enemyIntents?.find((it) => it.actorUid === primaryFoe.instanceId) ??
+              battle.enemyIntents?.[0] ??
+              null)
+            : null;
+        const effectiveHostility =
+          battle.binding?.targetInstanceId === primaryFoe.instanceId &&
+          battle.binding.effectiveHostility !== undefined
+            ? battle.binding.effectiveHostility
+            : primaryFoe.hostility;
+        this.drawEnemyStatusPlate(
+          ctx,
+          primaryFoe,
+          leadIntent,
+          battle.enemyEnrageStacks ?? 0,
+          effectiveHostility,
+          isPrimaryTargeted,
+        );
+      }
+      ctx.restore();
     }
 
     // Overlay VFX cleanly on top (Fixed Anchor #3 callouts & boss intro banner)
@@ -3980,7 +4217,15 @@ export class ExploreScene extends Phaser.Scene {
     ctx.restore();
 
     // Fixed Anchor #1: Invariant Turn Order Rail at BATTLE_FIXED_ANCHORS.turnOrderRail (640, 68)
-    this.drawFixedTurnOrderRail(ctx, battle, primaryFoe);
+    if (drawStagePlates) {
+      ctx.save();
+      if (entrance !== null) {
+        ctx.translate(0, entrance.plateOffsetY);
+        ctx.globalAlpha *= entrance.plateAlpha;
+      }
+      this.drawFixedTurnOrderRail(ctx, battle, primaryFoe);
+      ctx.restore();
+    }
   }
 
   private drawTargetLockReticle(
@@ -4212,6 +4457,7 @@ export class ExploreScene extends Phaser.Scene {
   private drawBattleUnitWithPedestal(
     ctx: CanvasRenderingContext2D,
     entry: PositionedBattleUnit,
+    entrance: BattleEntranceSnapshot | null = null,
   ): void {
     const { unit, pos, size, isFront } = entry;
     const plinthY = pos.y + size * 0.37;
@@ -4236,11 +4482,25 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const useFaintedPose = !tf.isFainting && unit.hp <= 0;
-    const renderOffsetX = tf.offsetX;
+    const entranceOffsetX =
+      entrance !== null
+        ? unit.side === 'ally'
+          ? isFront
+            ? entrance.allySlideX
+            : entrance.allyBackSlideX
+          : isFront
+            ? entrance.foeSlideX
+            : entrance.foeBackSlideX
+        : 0;
+    const entranceAlpha = entrance !== null ? entrance.unitAlpha : 1;
+    const renderOffsetX = tf.offsetX + entranceOffsetX;
     const renderOffsetY = useFaintedPose ? FAINTED_RESTING_POSE.offsetY : tf.offsetY;
     const renderScaleX = useFaintedPose ? FAINTED_RESTING_POSE.scaleX : tf.scaleX;
     const renderScaleY = useFaintedPose ? FAINTED_RESTING_POSE.scaleY : tf.scaleY;
-    const renderAlpha = useFaintedPose ? FAINTED_RESTING_POSE.alpha : tf.alpha;
+    const renderAlpha = (useFaintedPose ? FAINTED_RESTING_POSE.alpha : tf.alpha) * entranceAlpha;
+    if (renderAlpha <= 0.01) {
+      return;
+    }
     ctx.save();
     ctx.globalAlpha *= renderAlpha;
     ctx.translate(pos.x + renderOffsetX, pos.y + renderOffsetY);
@@ -4264,7 +4524,7 @@ export class ExploreScene extends Phaser.Scene {
     );
     ctx.restore();
 
-    if (unit.hp > 0 && unit.clanTelemetry !== undefined) {
+    if (unit.hp > 0 && unit.clanTelemetry !== undefined && entrance === null) {
       this.drawUnitClanPresenceAura(ctx, entry, tf.offsetX, tf.offsetY);
     }
   }
@@ -5502,6 +5762,10 @@ export class ExploreScene extends Phaser.Scene {
 
     this.codexModal?.destroy();
     this.codexModal = null;
+    this.battleEntrance.reset();
+    this.battleEntranceExploreVm = null;
+    this.battleEntranceExploreDungeonView = null;
+    this.battleEntranceExploreSprites = [];
     this.battleOutroView = null;
     this.battleOutroRemainingSec = 0;
     this.battleOutroHideFoePlate = false;
