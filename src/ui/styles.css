@@ -622,7 +622,7 @@
 .nc-skill-pop-desc {
   margin: 0;
   font-size: var(--nc-fs-xs);
-  line-height: 1.38;
+  line-height: 1.32;
   color: var(--nc-text-primary);
 }
 

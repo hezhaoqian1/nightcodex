@@ -910,7 +910,7 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
           category: firstDef.category,
           upside: firstDef.upsideSummary,
           downside: firstDef.downsideSummary,
-          totalRelics: 40,
+          totalRelics: CONTENT_PACK.relics.length,
         },
       },
       { isPreview: false },
@@ -923,8 +923,8 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
     const relicButtons = activeDom.host.findAll((el) =>
       el.className.split(/\s+/).includes('nc-relic-slot'),
     );
-    expect(relicButtons).toHaveLength(40);
-    for (let i = 0; i < 40; i += 1) {
+    expect(relicButtons).toHaveLength(CONTENT_PACK.relics.length);
+    for (let i = 0; i < CONTENT_PACK.relics.length; i += 1) {
       const def = CONTENT_PACK.relics[i]!;
       const btn = relicButtons[i]!;
       const nameSpan = btn.findByClass('nc-relic-name');
