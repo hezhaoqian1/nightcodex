@@ -1,17 +1,22 @@
 import {
   DEFAULT_MAX_CHARGE,
   clearBattleStatuses,
+  computePactFactors,
   createEnemyCreature,
+  createEnemyCreatureFromSlot,
   createInitialBattleState,
   handleAttemptPact,
   handleBattleSwitch,
   handleUseSkill,
   resolveFallbackSpeciesProfile,
+  syncEnemyRows,
   syncPartyRows,
+  triggerUnitPassives,
 } from './battle';
 import {
   advanceEncounters,
   generateDungeonFloor,
+  markEncounterResolved,
   markShrineClaimed,
   movePlayer,
   type DungeonConfig,
@@ -27,6 +32,7 @@ import type {
   CodexSnapshot,
   ContentPack,
   CreatureInstance,
+  FloorEncounterEnemySlot,
   FloorEncounterEntry,
   Input,
   Loadout,
@@ -765,6 +771,27 @@ function resolvePartnerSpeciesId(
   return undefined;
 }
 
+function resolveEncounterEnemySlots(
+  encounter: EncounterNode,
+  floor: number,
+  content?: ContentPack,
+): readonly FloorEncounterEnemySlot[] | undefined {
+  if (content === undefined || content.encounters.length === 0) {
+    return undefined;
+  }
+  const active = content.encounters.filter(
+    (entry) => entry.floorMin <= floor && floor <= entry.floorMax,
+  );
+  const exact = active.find(
+    (entry) =>
+      entry.tier === encounter.tier &&
+      entry.speciesId.trim() === encounter.speciesId &&
+      entry.enemySlots !== undefined &&
+      entry.enemySlots.length > 0,
+  );
+  return exact?.enemySlots;
+}
+
 function enterBattle(
   state: RunState,
   dungeon: DungeonFloor,
@@ -778,42 +805,43 @@ function enterBattle(
 ): RunState {
   const cursor = createRngCursor(rngState);
   const isBoss = encounter.tier === 'boss';
-  const leadUidSeed = cursor.nextUint32();
-  const partnerSpeciesId = resolvePartnerSpeciesId(encounter, state.floor, cursor, content);
-  const hasPartner = partnerSpeciesId !== undefined;
-  const leadEnemy = createEnemyCreature(
-    encounter,
-    state.floor,
-    leadUidSeed,
-    content,
-    hasPartner ? 'duo_front' : 'solo',
-  );
-  const enemies: CreatureInstance[] = [leadEnemy];
+  const explicitSlots = resolveEncounterEnemySlots(encounter, state.floor, content);
+  let enemies: CreatureInstance[] = [];
 
-  if (partnerSpeciesId !== undefined) {
-    const partnerEncounter: EncounterNode = {
-      ...encounter,
-      id: `${encounter.id}_back`,
-      speciesId: partnerSpeciesId,
-      tier: 'common',
-    };
-    const backEnemy = createEnemyCreature(
-      partnerEncounter,
+  if (explicitSlots !== undefined && explicitSlots.length > 0) {
+    for (const slot of explicitSlots) {
+      enemies.push(createEnemyCreatureFromSlot(slot, state.floor, cursor.nextUint32(), content));
+    }
+  } else {
+    const leadUidSeed = cursor.nextUint32();
+    const partnerSpeciesId = resolvePartnerSpeciesId(encounter, state.floor, cursor, content);
+    const hasPartner = partnerSpeciesId !== undefined;
+    const leadEnemy = createEnemyCreature(
+      encounter,
       state.floor,
-      cursor.nextUint32(),
+      leadUidSeed,
       content,
-      'duo_back',
+      hasPartner ? 'duo_front' : 'solo',
     );
-    enemies.push(backEnemy);
-  }
+    enemies.push(leadEnemy);
 
-  const battle = createInitialBattleState(
-    encounter,
-    enemies,
-    state.party,
-    state.floorHostility,
-    content,
-  );
+    if (partnerSpeciesId !== undefined) {
+      const partnerEncounter: EncounterNode = {
+        ...encounter,
+        id: `${encounter.id}_back`,
+        speciesId: partnerSpeciesId,
+        tier: 'common',
+      };
+      const backEnemy = createEnemyCreature(
+        partnerEncounter,
+        state.floor,
+        cursor.nextUint32(),
+        content,
+        'duo_back',
+      );
+      enemies.push(backEnemy);
+    }
+  }
 
   let nextCodex = state.codex;
   for (const spawned of enemies) {
@@ -844,17 +872,204 @@ function enterBattle(
     to: 'battle',
   });
 
+  // Trigger battle-start structured `on_enter` passives (active starter first, then spawned enemies).
+  let nextParty = state.party;
+  let enterShieldBroken = false;
+  let enterAdvantageHits = 0;
+  let enterDamageDealt = state.stats.damageDealt;
+  let enterDamageTaken = state.stats.damageTaken;
+  let enterCreaturesLost = state.stats.creaturesLost;
+
+  if (content !== undefined) {
+    let passiveState = {
+      partyMembers: nextParty.members,
+      activeIndex: nextParty.activeIndex,
+      enemies: enemies as readonly CreatureInstance[],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: enterDamageDealt,
+      damageTaken: enterDamageTaken,
+      creaturesLost: enterCreaturesLost,
+      activeFainted: false,
+      events,
+      onHitTriggeredUids: new Set<string>(),
+    };
+
+    const promoteEnterReplacement = (): void => {
+      while (
+        (passiveState.partyMembers[passiveState.activeIndex]?.hp ?? 0) <= 0 &&
+        passiveState.partyMembers.some((m) => m.hp > 0)
+      ) {
+        const replacementIdx = passiveState.partyMembers.findIndex((m) => m.hp > 0);
+        if (replacementIdx === -1) {
+          break;
+        }
+        const fromIdx = passiveState.activeIndex;
+        const syncedMembers = syncPartyRows(passiveState.partyMembers, replacementIdx);
+        events.push({ type: 'active_switched', fromIndex: fromIdx, toIndex: replacementIdx });
+        passiveState = {
+          ...passiveState,
+          partyMembers: syncedMembers,
+          activeIndex: replacementIdx,
+          activeFainted: false,
+        };
+        if (passiveState.enemies.some((e) => e.hp > 0)) {
+          passiveState = triggerUnitPassives({
+            state: passiveState,
+            ownerSide: 'player',
+            ownerIndex: replacementIdx,
+            trigger: 'on_enter',
+            depth: 0,
+            content,
+          });
+          passiveState = {
+            ...passiveState,
+            enemies: syncEnemyRows(passiveState.enemies),
+          };
+        }
+      }
+    };
+
+    passiveState = triggerUnitPassives({
+      state: passiveState,
+      ownerSide: 'player',
+      ownerIndex: passiveState.activeIndex,
+      trigger: 'on_enter',
+      depth: 0,
+      content,
+    });
+    passiveState = {
+      ...passiveState,
+      enemies: syncEnemyRows(passiveState.enemies),
+    };
+    promoteEnterReplacement();
+
+    for (let i = 0; i < passiveState.enemies.length; i += 1) {
+      if ((passiveState.enemies[i]?.hp ?? 0) > 0 && passiveState.partyMembers.some((m) => m.hp > 0)) {
+        passiveState = triggerUnitPassives({
+          state: passiveState,
+          ownerSide: 'enemy',
+          ownerIndex: i,
+          trigger: 'on_enter',
+          depth: 0,
+          content,
+        });
+        passiveState = {
+          ...passiveState,
+          enemies: syncEnemyRows(passiveState.enemies),
+        };
+        promoteEnterReplacement();
+      }
+    }
+
+    nextParty = {
+      ...nextParty,
+      activeIndex: passiveState.activeIndex,
+      members: passiveState.partyMembers,
+    };
+    enemies = [...passiveState.enemies];
+    enterShieldBroken = passiveState.enemyShieldBroken;
+    enterAdvantageHits = passiveState.enemyAdvantageHits;
+    enterDamageDealt = passiveState.damageDealt;
+    enterDamageTaken = passiveState.damageTaken;
+    enterCreaturesLost = passiveState.creaturesLost;
+
+    if (!nextParty.members.some((m) => m.hp > 0)) {
+      events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
+      return {
+        ...state,
+        tick: nextTick,
+        rngState: cursor.getState(),
+        phase: 'gameover',
+        dungeon,
+        party: nextParty,
+        codex: nextCodex,
+        battle: null,
+        stats: {
+          ...state.stats,
+          stepsTaken: nextStepsTaken,
+          damageDealt: enterDamageDealt,
+          damageTaken: enterDamageTaken,
+          creaturesLost: enterCreaturesLost,
+          deathFloor: state.floor,
+          deathCause: encounter.speciesId,
+        },
+        lastEvents: events,
+      };
+    }
+
+    if (!enemies.some((e) => e.hp > 0)) {
+      const resolvedDungeon = markEncounterResolved(dungeon, encounter.id);
+      const cleanedParty: PartyState = {
+        ...nextParty,
+        members: nextParty.members.map(clearBattleStatuses),
+      };
+      events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
+      return {
+        ...state,
+        tick: nextTick,
+        rngState: cursor.getState(),
+        phase: 'explore',
+        dungeon: resolvedDungeon,
+        party: cleanedParty,
+        codex: nextCodex,
+        battle: null,
+        stats: {
+          ...state.stats,
+          stepsTaken: nextStepsTaken,
+          battlesWon: state.stats.battlesWon + 1,
+          damageDealt: enterDamageDealt,
+          damageTaken: enterDamageTaken,
+          creaturesLost: enterCreaturesLost,
+        },
+        lastEvents: events,
+      };
+    }
+  }
+
+  const baseBattle = createInitialBattleState(
+    encounter,
+    enemies,
+    nextParty,
+    state.floorHostility,
+    content,
+  );
+  const livingEnemies = enemies.filter((e) => e.hp > 0);
+  const battle =
+    enterShieldBroken || enterAdvantageHits > 0 || livingEnemies.length !== enemies.length
+      ? {
+          ...baseBattle,
+          enemyShieldBroken: enterShieldBroken,
+          enemyAdvantageHits: enterAdvantageHits,
+          pactTargetUid: livingEnemies[0]?.uid ?? null,
+          pactFactors: computePactFactors(
+            livingEnemies[0] ?? null,
+            nextParty,
+            state.floorHostility,
+            isBoss,
+            enterShieldBroken,
+            livingEnemies.length,
+            content,
+            enterAdvantageHits,
+          ),
+        }
+      : baseBattle;
+
   return {
     ...state,
     tick: nextTick,
     rngState: cursor.getState(),
     phase: 'battle',
     dungeon,
+    party: nextParty,
     codex: nextCodex,
     battle,
     stats: {
       ...state.stats,
       stepsTaken: nextStepsTaken,
+      damageDealt: enterDamageDealt,
+      damageTaken: enterDamageTaken,
+      creaturesLost: enterCreaturesLost,
     },
     lastEvents: events,
   };

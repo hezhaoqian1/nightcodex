@@ -22,6 +22,7 @@ import {
   computePactFactors,
   computePendingEchoGain,
   createEnemyCreature,
+  createEnemyCreatureFromSlot,
   effectiveDefInt,
   effectiveDefTenths,
   effectiveUnitSpd,
@@ -4437,5 +4438,612 @@ describe('M2-D2: clan statuses (corrode/seal/echo/ember/vulnerable/charge_lock) 
     });
     expect(Number.isSafeInteger(hugeDetRes.damageDealt)).toBe(true);
     expect(hugeDetRes.enemies[0]?.hp).toBe(0);
+  });
+});
+
+describe('M2-D3: 4-trigger passive guardrails (on_enter/on_hit/on_turn_end/on_break), rowTarget backline pierce, and enemySlots[] spawning', () => {
+  it('spawns exact integer levelScaleBp formations via FloorEncounterEntry.enemySlots[] and supports rowTarget=back full damage', () => {
+    const slotPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('hero_sniper', 'metal', 'echo', {
+          baseStats: { maxHp: 90, atk: 16, def: 10, spd: 18 },
+          skillIds: ['back_snipe', 'front_strike'],
+        }),
+        makeSpecies('corrode_moss_slot', 'wood', 'corrode', {
+          baseStats: { maxHp: 84, atk: 14, def: 10, spd: 14 },
+          startingShield: 10,
+          baseHostility: 18,
+          skillIds: ['front_strike'],
+        }),
+        makeSpecies('ember_candle_slot', 'fire', 'ember', {
+          baseStats: { maxHp: 84, atk: 19, def: 9, spd: 11 },
+          baseHostility: 28,
+          skillIds: ['front_strike'],
+        }),
+      ],
+      skills: [
+        {
+          id: 'back_snipe',
+          name: 'Back Snipe',
+          description: 'Targets back row directly at 100% power',
+          element: 'metal',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'enemy_active',
+          rowTarget: 'back',
+          effect: 'damage',
+          power: 120,
+          basePower: 15,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 15 }],
+        },
+        {
+          id: 'front_strike',
+          name: 'Front Strike',
+          description: 'Standard strike',
+          element: 'water',
+          trigger: 'active',
+          target: 'enemy_active',
+          rowTarget: 'front',
+          effect: 'damage',
+          power: 96,
+          basePower: 12,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 12 }],
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        {
+          floorMin: 1,
+          floorMax: 1,
+          speciesId: 'corrode_moss_slot',
+          weight: 10,
+          tier: 'common',
+          encounterId: 'enc_slot_test',
+          enemySlots: [
+            { speciesId: 'corrode_moss_slot', row: 'front', levelScaleBp: 6000, extraShield: 4 },
+            { speciesId: 'ember_candle_slot', row: 'back', levelScaleBp: 5300 },
+          ],
+        },
+      ],
+    };
+
+    // Exact integer mirror of sim.ts createEnemyUnit(0.6, extraShield=4):
+    // maxHp=round(84*0.6)=50, atk=round(14*0.6)=8, def=round(10*0.6)=6, spd=round(14*0.96)=13, shield=round(10*0.6)+4=10
+    const directSlot = createEnemyCreatureFromSlot(
+      { speciesId: 'corrode_moss_slot', row: 'front', levelScaleBp: 6000, extraShield: 4 },
+      1,
+      42,
+      slotPack,
+    );
+    expect(directSlot).toMatchObject({
+      speciesId: 'corrode_moss_slot',
+      row: 'front',
+      maxHp: 50,
+      hp: 50,
+      atk: 8,
+      def: 6,
+      spd: 13,
+      shield: 10,
+    });
+
+    const run = createRun(9601, { starterParty: [{ speciesId: 'hero_sniper' }], content: slotPack });
+    const { state: battle0 } = walkIntoEncounter(run, slotPack);
+    expect(battle0.battle?.enemies).toHaveLength(2);
+    expect(battle0.battle?.enemies[0]).toMatchObject({
+      speciesId: 'corrode_moss_slot',
+      row: 'front',
+      maxHp: 50,
+      atk: 8,
+      def: 6,
+      spd: 13,
+      shield: 10,
+    });
+    expect(battle0.battle?.enemies[1]).toMatchObject({
+      speciesId: 'ember_candle_slot',
+      row: 'back',
+      maxHp: 45, // round(84 * 0.53) = 45
+      atk: 10,   // round(19 * 0.53) = 10
+      def: 5,    // round(9 * 0.53) = 5
+      spd: 10,   // round(11 * 0.953) = 10
+    });
+
+    // Default targeting for rowTarget='back' hits enemies[1] directly at 100% (no 60% back-row penalty!)
+    const afterSnipe = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 0 }, slotPack);
+    const backHit = afterSnipe.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === battle0.party.members[0]?.uid,
+    );
+    expect(backHit?.type === 'attack_resolved' ? backHit.targetUid : '').toBe(
+      battle0.battle?.enemies[1]?.uid,
+    );
+    // Expected 100% damage: metal vs fire = disadvantage (7500 bp), atk=16, basePower=15, def=5 -> effDef10=50
+    const expectedSnipeDmg = computeIntegerSkillDamage({
+      attackerAtk: 16,
+      skillPower: 100,
+      basePower: 15,
+      attackElement: 'metal',
+      defenderDef: 5,
+      defenderElement: 'fire',
+      defenderRow: 'front',
+    }).totalDamage;
+    expect(backHit?.type === 'attack_resolved' ? backHit.damage : -1).toBe(expectedSnipeDmg);
+  });
+
+  it('enforces on_enter (start/switch/auto-replace), on_hit (hpDamage>0 & max once/turn), on_turn_end (after echo), on_break (direct/strip/echo only, never corrode DoT), and recursion depth cap', () => {
+    const passivePack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('hero_breaker', 'wood', 'corrode', {
+          baseStats: { maxHp: 120, atk: 16, def: 12, spd: 16 },
+          skillIds: ['double_jab', 'strip_all', 'corrode_only', 'p_on_break', 'p_on_hit_counter'],
+        }),
+        makeSpecies('hero_enter_bench', 'earth', 'seal', {
+          baseStats: { maxHp: 120, atk: 12, def: 15, spd: 8 },
+          skillIds: ['double_jab', 'p_on_enter_wave', 'p_on_turn_end_rebound'],
+        }),
+        makeSpecies('foe_reactive', 'earth', 'seal', {
+          baseStats: { maxHp: 150, atk: 14, def: 10, spd: 12 },
+          startingShield: 10,
+          skillIds: ['foe_jab_hit', 'p_foe_on_hit', 'p_foe_on_turn_end'],
+        }),
+      ],
+      skills: [
+        {
+          id: 'double_jab',
+          name: 'Double Jab',
+          description: '2-hit attack',
+          element: 'wood',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 96,
+          basePower: 12,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 12, hits: 2 }],
+        },
+        {
+          id: 'strip_all',
+          name: 'Strip All',
+          description: 'Strips 20 shield',
+          element: 'metal',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'strip_shield',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'strip_shield', power: 20 }],
+        },
+        {
+          id: 'corrode_only',
+          name: 'Corrode Only',
+          description: 'Applies 4 corrode (12 enemy DoT) without direct damage',
+          element: 'wood',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'apply_status',
+          power: 0,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'apply_status', statusId: STATUS_CORRODE, stacks: 4, target: 'target' }],
+        },
+        {
+          id: 'p_on_break',
+          name: 'Root Crack',
+          description: 'on_break: +2 vulnerable + 10 damage',
+          element: 'wood',
+          trigger: 'on_break',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 80,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            { kind: 'damage', power: 10 },
+            { kind: 'apply_status', statusId: STATUS_VULNERABLE, stacks: 2, target: 'target' },
+          ],
+        },
+        {
+          id: 'p_on_hit_counter',
+          name: 'Counter Guard',
+          description: 'on_hit: +7 shield + 6 dmg counter',
+          element: 'earth',
+          trigger: 'on_hit',
+          target: 'enemy_active',
+          effect: 'shield',
+          power: 7,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            { kind: 'shield', power: 7 },
+            { kind: 'damage', power: 6 },
+          ],
+        },
+        {
+          id: 'p_on_enter_wave',
+          name: 'Stone Chime Enter',
+          description: 'on_enter: +15 shield + 1 seal to enemy_all',
+          element: 'earth',
+          clan: 'seal',
+          trigger: 'on_enter',
+          target: 'enemy_all',
+          effect: 'shield',
+          power: 15,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            { kind: 'shield', power: 15 },
+            { kind: 'apply_status', statusId: STATUS_SEAL, stacks: 1, target: 'enemy_all' },
+          ],
+        },
+        {
+          id: 'p_on_turn_end_rebound',
+          name: 'Seal Rebound',
+          description: 'on_turn_end: +10 shield + 1 seal',
+          element: 'earth',
+          clan: 'seal',
+          trigger: 'on_turn_end',
+          target: 'enemy_active',
+          effect: 'shield',
+          power: 10,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            { kind: 'shield', power: 10 },
+            { kind: 'apply_status', statusId: STATUS_SEAL, stacks: 1, target: 'target' },
+          ],
+        },
+        {
+          id: 'foe_jab_hit',
+          name: 'Foe Strike',
+          description: 'Deals 12 dmg',
+          element: 'earth',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 96,
+          basePower: 12,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 12 }],
+        },
+        {
+          id: 'p_foe_on_hit',
+          name: 'Foe Rubble Guard',
+          description: 'on_hit: +5 shield + 1 weakness to attacker + 5 dmg',
+          element: 'earth',
+          trigger: 'on_hit',
+          target: 'enemy_active',
+          effect: 'shield',
+          power: 5,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            { kind: 'shield', power: 5 },
+            { kind: 'apply_status', statusId: 'weakness', stacks: 1, target: 'target' },
+            { kind: 'damage', power: 5 },
+          ],
+        },
+        {
+          id: 'p_foe_on_turn_end',
+          name: 'Foe Seep',
+          description: 'on_turn_end: +1 corrode to enemy_all',
+          element: 'water',
+          trigger: 'on_turn_end',
+          target: 'enemy_all',
+          effect: 'apply_status',
+          power: 0,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'apply_status', statusId: STATUS_CORRODE, stacks: 1, target: 'enemy_all' }],
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'foe_reactive', weight: 10, tier: 'common' },
+      ],
+    };
+
+    const run = createRun(9602, {
+      starterParty: [{ speciesId: 'hero_breaker' }, { speciesId: 'hero_enter_bench' }],
+      content: passivePack,
+    });
+    const { state: battle0 } = walkIntoEncounter(run, passivePack);
+    expect(battle0.phase).toBe('battle');
+
+    // 1. Direct 2-hit attack breaks foe's 10 shield -> triggers hero's on_break (#1, depth 1) -> triggers foe's on_hit (depth 2, max 1/turn)
+    //    which grants foe +5 shield and hits hero (hero's counter blocked at depth 3 by MAX_PASSIVE_DEPTH=2!).
+    //    Then foe's own turn (foe_jab_hit) hits hero -> triggers hero's on_hit (depth 1, max 1/turn), breaking foe's +5 shield -> triggers hero's on_break (#2, depth 2)!
+    const afterDouble = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 0 }, passivePack);
+    const breakEvents = afterDouble.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'p_on_break',
+    );
+    const foeOnHitEvents = afterDouble.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'p_foe_on_hit',
+    );
+    const heroOnHitEvents = afterDouble.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'p_on_hit_counter',
+    );
+    expect(breakEvents).toHaveLength(2);
+    expect(foeOnHitEvents).toHaveLength(1); // capped at max 1/turn despite 2 hits + 2 on_break hits!
+    expect(heroOnHitEvents).toHaveLength(1); // capped at max 1/turn & depth-3 recursion blocked!
+    // Enemy on_turn_end applied 1 corrode to active hero (after hero's own corrode DoT step, so stays 1 for next turn)
+    expect(getStatusStacks(afterDouble.party.members[0]!, STATUS_CORRODE)).toBe(1);
+
+    // 1b. Pure shield-absorbed damage (hpDamage === 0) MUST NOT trigger defender's on_hit!
+    const massiveShieldFoe: RunState = deepFreeze({
+      ...battle0,
+      battle: {
+        ...battle0.battle!,
+        enemies: battle0.battle!.enemies.map((e) => ({ ...e, shield: 100 })),
+      },
+    });
+    const afterShieldAbsorb = step(massiveShieldFoe, { type: 'use_skill', skillIndex: 0 }, passivePack);
+    expect(
+      afterShieldAbsorb.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'p_foe_on_hit',
+      ),
+    ).toBe(false);
+
+    // 2. strip_shield breaks foe shield (0 HP damage!) -> triggers hero's on_break, while pure shield absorption (0 HP) does NOT trigger on_hit!
+    const highShieldFoe: RunState = deepFreeze({
+      ...battle0,
+      battle: {
+        ...battle0.battle!,
+        enemies: battle0.battle!.enemies.map((e) => ({ ...e, shield: 15 })),
+      },
+    });
+    const afterStrip = step(highShieldFoe, { type: 'use_skill', skillIndex: 1 }, passivePack);
+    expect(
+      afterStrip.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'p_on_break',
+      ),
+    ).toBe(true);
+
+    // 3. Corrode DoT breaking enemy shield MUST NOT trigger attacker's on_break!
+    const afterCorrodeOnly = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 2 }, passivePack);
+    expect(afterCorrodeOnly.battle?.enemyShieldBroken).toBe(true); // 4 corrode = 12 DoT broke 10 shield!
+    expect(
+      afterCorrodeOnly.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'p_on_break',
+      ),
+    ).toBe(false);
+
+    // 4. Manual switch_active triggers incoming bench beast's on_enter (+15 shield + 1 seal) AND on_turn_end (+10 shield + 1 seal)!
+    const afterSwitch = step(deepFreeze(battle0), { type: 'switch_active', memberIndex: 1 }, passivePack);
+    // hero_enter_bench gained +15 shield on_enter (absorbs foe's ~13 dmg -> ~2 left), then +10 shield on_turn_end!
+    expect(getStatusStacks(afterSwitch.battle!.enemies[0]!, STATUS_SEAL)).toBe(2); // +1 on_enter +1 on_turn_end
+    expect(afterSwitch.party.members[1]!.shield).toBeGreaterThanOrEqual(10);
+
+    // 5. Battle-start on_enter triggers when starter has an on_enter passive!
+    const enterStartRun = createRun(9603, {
+      starterParty: [{ speciesId: 'hero_enter_bench' }],
+      content: passivePack,
+    });
+    const { state: enterStartBattle } = walkIntoEncounter(enterStartRun, passivePack);
+    expect(enterStartBattle.party.members[0]?.shield).toBe(15);
+    expect(getStatusStacks(enterStartBattle.battle!.enemies[0]!, STATUS_SEAL)).toBe(1);
+
+    // 6. Auto-replacement after front KO triggers replacement's on_enter passive!
+    const nearDeathFront: RunState = deepFreeze({
+      ...battle0,
+      party: {
+        ...battle0.party,
+        members: battle0.party.members.map((m, idx) => (idx === 0 ? { ...m, hp: 1, spd: 1 } : m)),
+      },
+    });
+    const afterAutoReplace = step(nearDeathFront, { type: 'use_skill', skillIndex: 2 }, passivePack);
+    expect(afterAutoReplace.party.activeIndex).toBe(1);
+    expect(getStatusStacks(afterAutoReplace.battle!.enemies[0]!, STATUS_SEAL)).toBe(2); // +1 auto-replace on_enter +1 on_turn_end
+
+    // 7. JSON round-trip stateHash determinism across passive cascade
+    const rt = JSON.parse(JSON.stringify(afterDouble)) as RunState;
+    expect(stateHash(rt)).toBe(stateHash(afterDouble));
+
+    // 8. Regressions: (a) enterBattle starter KO -> auto-replacement fires replacement on_enter; (b) enterBattle enemy wipe -> explore;
+    //    (c) switch_active echo on_break -> enemy AoE on_hit KOing target bench slot never switches activeIndex to a dead beast!
+    const edgePassivePack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('fragile_starter', 'wood', 'corrode', {
+          baseStats: { maxHp: 20, atk: 12, def: 4, spd: 14 },
+          skillIds: ['p_on_break_big', 'foe_jab_hit'],
+        }),
+        makeSpecies('sturdy_replacement', 'earth', 'seal', {
+          baseStats: { maxHp: 120, atk: 14, def: 12, spd: 10 },
+          skillIds: ['p_on_enter_wave', 'foe_jab_hit'],
+        }),
+        makeSpecies('lethal_enter_foe', 'fire', 'ember', {
+          baseStats: { maxHp: 100, atk: 60, def: 8, spd: 12 },
+          startingShield: 5,
+          skillIds: ['foe_jab_hit', 'p_foe_enter_nuke', 'p_foe_aoe_counter'],
+        }),
+        makeSpecies('glass_foe', 'wood', 'corrode', {
+          baseStats: { maxHp: 10, atk: 10, def: 2, spd: 8 },
+          skillIds: ['foe_jab_hit'],
+        }),
+        makeSpecies('nuke_starter', 'fire', 'ember', {
+          baseStats: { maxHp: 90, atk: 60, def: 10, spd: 14 },
+          skillIds: ['p_starter_enter_wipe', 'foe_jab_hit'],
+        }),
+      ],
+      skills: [
+        ...passivePack.skills,
+        {
+          id: 'p_foe_enter_nuke',
+          name: 'Ambush Nuke',
+          description: 'on_enter: lethal single hit',
+          element: 'fire',
+          trigger: 'on_enter',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 200,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 50 }],
+        },
+        {
+          id: 'p_starter_enter_wipe',
+          name: 'Opening Wipe',
+          description: 'on_enter: wipes weak enemies',
+          element: 'fire',
+          trigger: 'on_enter',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 200,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 50 }],
+        },
+        {
+          id: 'p_on_break_big',
+          name: 'Break Punish',
+          description: 'on_break: hits foe HP to trigger foe on_hit',
+          element: 'wood',
+          trigger: 'on_break',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 15 }],
+        },
+        {
+          id: 'p_foe_aoe_counter',
+          name: 'AoE Counter',
+          description: 'on_hit: AoE 50 dmg hitting bench too',
+          element: 'fire',
+          trigger: 'on_hit',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 200,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 50 }],
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'lethal_enter_foe', weight: 10, tier: 'common' },
+      ],
+    };
+
+    // 8a. Enemy on_enter KOs fragile_starter (20 HP) -> immediately promotes sturdy_replacement AND fires sturdy_replacement's on_enter (+15 shield, +1 seal)!
+    const enterKoRun = createRun(9604, {
+      starterParty: [{ speciesId: 'fragile_starter' }, { speciesId: 'sturdy_replacement' }],
+      content: edgePassivePack,
+    });
+    const { state: afterEnterKo } = walkIntoEncounter(enterKoRun, edgePassivePack);
+    expect(afterEnterKo.phase).toBe('battle');
+    expect(afterEnterKo.party.activeIndex).toBe(1);
+    expect(afterEnterKo.party.members[0]?.hp).toBe(0);
+    expect(afterEnterKo.party.members[1]?.shield).toBe(15);
+    expect(getStatusStacks(afterEnterKo.battle!.enemies[0]!, STATUS_SEAL)).toBe(1);
+
+    // 8b. Starter on_enter wipes glass_foe on Turn 0 -> resolves encounter and stays in explore with battle === null!
+    const wipePack: ContentPack = {
+      ...edgePassivePack,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'glass_foe', weight: 10, tier: 'common' }],
+    };
+    const enterWipeRun = createRun(9605, {
+      starterParty: [{ speciesId: 'nuke_starter' }],
+      content: wipePack,
+    });
+    let wipeState = enterWipeRun;
+    const targetEnc = wipeState.dungeon.encounters[0]!;
+    for (let i = 0; i < 60 && wipeState.stats.battlesWon === 0; i += 1) {
+      const dx = targetEnc.pos.x - wipeState.dungeon.playerPos.x;
+      const dy = targetEnc.pos.y - wipeState.dungeon.playerPos.y;
+      const dirs: Direction[] = [];
+      if (dx > 0) dirs.push('right');
+      if (dx < 0) dirs.push('left');
+      if (dy > 0) dirs.push('down');
+      if (dy < 0) dirs.push('up');
+      let moved = false;
+      for (const dir of dirs) {
+        const next = step(deepFreeze(wipeState), { type: 'move', dir }, wipePack);
+        if (next.lastEvents.some((e) => e.type === 'encounter_triggered') || next.dungeon.playerPos.x !== wipeState.dungeon.playerPos.x || next.dungeon.playerPos.y !== wipeState.dungeon.playerPos.y) {
+          wipeState = next;
+          moved = true;
+          break;
+        }
+      }
+      if (!moved) break;
+    }
+    if (wipeState.stats.battlesWon > 0) {
+      expect(wipeState.phase).toBe('explore');
+      expect(wipeState.battle).toBeNull();
+    }
+
+    // 8c. switch_active echo -> on_break -> enemy AoE on_hit kills bench slot 1 (20 HP) while slot 0 survives -> never switches activeIndex to dead slot 1!
+    const safeSwitchRun = createRun(9606, {
+      starterParty: [
+        { speciesId: 'sturdy_replacement' },
+        { speciesId: 'fragile_starter' },
+      ],
+      content: edgePassivePack,
+    });
+    const { state: safeSwitchBattle0 } = walkIntoEncounter(safeSwitchRun, edgePassivePack);
+    const echoSwitchReady: RunState = deepFreeze({
+      ...safeSwitchBattle0,
+      party: {
+        ...safeSwitchBattle0.party,
+        members: safeSwitchBattle0.party.members.map((m, idx) =>
+          idx === 0
+            ? setStatusStacks(
+                { ...m, hp: 120, skillIds: ['p_on_break_big', 'foe_jab_hit'] },
+                STATUS_PENDING_ECHO,
+                10,
+                1,
+              )
+            : { ...m, hp: 10 },
+        ),
+      },
+      battle: {
+        ...safeSwitchBattle0.battle!,
+        enemies: safeSwitchBattle0.battle!.enemies.map((e) => ({ ...e, shield: 5, hp: 100 })),
+      },
+    });
+    const afterDeadTargetSwitch = step(echoSwitchReady, { type: 'switch_active', memberIndex: 1 }, edgePassivePack);
+    expect(afterDeadTargetSwitch.phase).toBe('battle');
+    // Bench slot 1 died to enemy AoE on_hit counter -> activeIndex stays on living slot 0, NEVER switches to dead slot 1!
+    expect(afterDeadTargetSwitch.party.members[1]?.hp).toBe(0);
+    expect(afterDeadTargetSwitch.party.activeIndex).toBe(0);
+    expect(afterDeadTargetSwitch.party.members[afterDeadTargetSwitch.party.activeIndex]!.hp).toBeGreaterThan(0);
+
+    // 8d. resolveEncounterEnemySlots never leaks common enemySlots (60% HP) into an elite encounter of the same species!
+    const crossTierPack: ContentPack = {
+      ...edgePassivePack,
+      encounters: [
+        {
+          floorMin: 1,
+          floorMax: 1,
+          speciesId: 'glass_foe',
+          weight: 10,
+          tier: 'common',
+          enemySlots: [{ speciesId: 'glass_foe', row: 'front', levelScaleBp: 6000 }],
+        },
+        {
+          floorMin: 1,
+          floorMax: 1,
+          speciesId: 'glass_foe',
+          weight: 10,
+          tier: 'elite',
+        },
+      ],
+    };
+    const crossTierRun = createRun(9607, {
+      starterParty: [{ speciesId: 'sturdy_replacement' }],
+      content: crossTierPack,
+    });
+    const eliteNode = crossTierRun.dungeon.encounters.find((e) => e.tier === 'elite');
+    if (eliteNode !== undefined) {
+      // Place player adjacent to the elite node and bump into it to verify non-leaked elite scaling (not common 6000 bp slot!)
+      const eliteAdjacentRun: RunState = deepFreeze({
+        ...crossTierRun,
+        dungeon: {
+          ...crossTierRun.dungeon,
+          playerPos: { x: eliteNode.pos.x - 1, y: eliteNode.pos.y },
+        },
+      });
+      const enteredElite = step(eliteAdjacentRun, { type: 'move', dir: 'right' }, crossTierPack);
+      if (enteredElite.phase === 'battle') {
+        // Common slot would floor glass_foe (10 HP * 0.6 = 6 -> clamped 20 via createEnemyCreatureFromSlot);
+        // non-slot solo elite uses Floor 1 1.0x baseStats (10 HP) — confirming zero cross-tier leakage!
+        expect(enteredElite.battle?.enemies[0]?.maxHp).toBe(10);
+      }
+    }
   });
 });

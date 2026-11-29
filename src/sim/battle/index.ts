@@ -59,11 +59,22 @@ export {
 export {
   dischargePendingEcho,
   executeStructuredSkillEffects,
+  resolveRowTargetIndices,
   type EchoDischargeParams,
   type EchoDischargeResult,
   type StructuredSkillParams,
   type StructuredSkillResult,
 } from './effects';
+
+export {
+  MAX_PASSIVE_DEPTH,
+  triggerHitAndBreakPassives,
+  triggerUnitPassives,
+  type HitAndBreakCascadeParams,
+  type PassiveExecutionState,
+  type PassiveTriggerKind,
+  type TriggerPassiveParams,
+} from './passives';
 
 export {
   DEFAULT_MAX_CHARGE,
@@ -73,6 +84,7 @@ export {
   calculateAttackDamage,
   computePactFactors,
   createEnemyCreature,
+  createEnemyCreatureFromSlot,
   createInitialBattleState,
   handleAttemptPact,
   handleBattleSwitch,
