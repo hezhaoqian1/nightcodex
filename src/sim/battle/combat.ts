@@ -514,6 +514,7 @@ function estimateStructuredSkillDamage(
               attackerAtk: attacker.atk,
               skillPower: 100,
               basePower: eff.power,
+              ...(attacker.powerScaleBp !== undefined ? { powerScaleBp: attacker.powerScaleBp } : {}),
               attackElement: spec.element,
               defenderDef: defender.def,
               defenderElement: defender.element,
@@ -540,6 +541,7 @@ function estimateStructuredSkillDamage(
                 attackerAtk: attacker.atk,
                 skillPower: 100,
                 basePower: detPower,
+                ...(attacker.powerScaleBp !== undefined ? { powerScaleBp: attacker.powerScaleBp } : {}),
                 attackElement: spec.element,
                 defenderDef: defender.def,
                 defenderElement: defender.element,
@@ -1132,6 +1134,7 @@ export function createEnemyCreatureFromSlot(
     skillIds,
     affixes: [],
     statuses: [],
+    ...(scaleBp !== 10000 ? { powerScaleBp: scaleBp } : {}),
   };
 }
 
@@ -1182,9 +1185,8 @@ export function buildEnemyIntents(
       const estimatedDamage = hasOffensiveEffect
         ? estimateStructuredSkillDamage(enemy, spec, activePlayer)
         : 0;
-      const usesEvenTurnSweep = hasOffensiveEffect && enemy.row === 'front' && cadenceTargetRow === 'all';
       const targetRow: BattleRow | 'all' =
-        spec.target === 'enemy_all' || usesEvenTurnSweep ? 'all' : 'front';
+        spec.target === 'enemy_all' ? 'all' : spec.rowTarget === 'back' ? 'back' : 'front';
       intents.push({
         actorUid: enemy.uid,
         skillId: spec.skillId,
@@ -2194,15 +2196,8 @@ function resolveSpeedOrderedBattleTurn(
     enemies = enemies.map((unit, idx) => (idx === queueActor.slotIndex ? spentEnemy : unit));
 
     if (enemyHasStructuredEffects && spec.effects !== undefined) {
-      const hasOffensive = spec.effects.some(
-        (eff) =>
-          eff.kind === 'damage' ||
-          eff.kind === 'strip_shield' ||
-          (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield'),
-      );
-      const usesEvenTurnSweep = hasOffensive && spentEnemy.row === 'front' && cadenceTargetRow === 'all';
       const targetRow: BattleRow | 'all' =
-        spec.target === 'enemy_all' || usesEvenTurnSweep ? 'all' : 'front';
+        spec.target === 'enemy_all' ? 'all' : spec.rowTarget === 'back' ? 'back' : 'front';
       const structuredTargetIndices: number[] =
         targetRow === 'all'
           ? [
@@ -2212,7 +2207,7 @@ function resolveSpeedOrderedBattleTurn(
                 return acc;
               }, []),
             ]
-          : spec.rowTarget === 'back'
+          : targetRow === 'back'
             ? [...resolveRowTargetIndices(partyMembers, spec.target, 'back')]
             : [activeIndex];
       const res = executeStructuredSkillEffects({

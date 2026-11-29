@@ -488,11 +488,25 @@ function buildSkillCandidates(
       if (cdRemaining > 0) {
         continue;
       }
-      if (
-        (skillDef.cost.type === 'charge' || skillDef.cost.type === 'stacks') &&
-        actor.charge < skillDef.cost.amount
-      ) {
+      if (skillDef.cost.type === 'charge' && actor.charge < skillDef.cost.amount) {
         continue;
+      }
+      if (skillDef.cost.type === 'stacks' && skillDef.cost.amount > 0) {
+        if (skillDef.cost.from !== undefined && skillDef.cost.statusId !== undefined) {
+          const holder = skillDef.cost.from === 'self' ? actor : enemy;
+          const stacks =
+            skillDef.cost.statusId === 'weakness'
+              ? holder.weakness
+              : holder.statuses.reduce(
+                  (sum, st) => (st.id === skillDef.cost.statusId ? sum + st.stacks : sum),
+                  0,
+                );
+          if (stacks < skillDef.cost.amount) {
+            continue;
+          }
+        } else if (actor.charge < skillDef.cost.amount) {
+          continue;
+        }
       }
       if (skillDef.cost.type === 'hp_pct' && skillDef.cost.amount > 0) {
         const hpCostBp = Math.max(0, Math.min(10000, Math.floor(skillDef.cost.amount)));
