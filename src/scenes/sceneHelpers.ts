@@ -46,14 +46,49 @@ export function shouldIdleRedrawStage(input: StageRedrawDecisionInput): boolean 
   if (input.stageDirty) {
     return true;
   }
+  if (input.codexOpen || input.settlementOpen) {
+    return false;
+  }
   if (input.hasActiveVfx) {
     const vfxCap = input.vfxIntervalSec ?? DEFAULT_VFX_INTERVAL_SEC;
     return input.frameAccumSec >= vfxCap;
   }
-  if (input.codexOpen || input.settlementOpen || input.reducedMotion) {
+  if (input.reducedMotion) {
     return false;
   }
   return input.frameAccumSec >= input.intervalSec;
+}
+
+const STAGE_PREVENT_DEFAULT_CODES: ReadonlySet<string> = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Space',
+]);
+
+export interface StageKeyDefaultContext {
+  readonly codexOpen: boolean;
+  readonly settlementOpen: boolean;
+  readonly isInteractiveTarget: boolean;
+}
+
+/**
+ * Decides whether ExploreScene should call `preventDefault()` on a stage keydown event.
+ * Preserves native Spacebar activation for focused `<button>` / dialog controls when Codex
+ * or Settlement overlays are open while still preventing unintended page scroll elsewhere.
+ */
+export function shouldPreventStageKeyDefault(
+  code: string,
+  ctx: StageKeyDefaultContext,
+): boolean {
+  if (!STAGE_PREVENT_DEFAULT_CODES.has(code)) {
+    return false;
+  }
+  if (code === 'Space' && (ctx.codexOpen || ctx.settlementOpen) && ctx.isInteractiveTarget) {
+    return false;
+  }
+  return true;
 }
 
 /**

@@ -835,6 +835,11 @@ export function mountHud(
   let lastRelicSignature = '';
   let hasRenderedRelics = false;
   let lastMinimapSignature = '';
+  let lastMinimapDungeonRef: DungeonView | null = null;
+  let lastMinimapW = 0;
+  let lastMinimapH = 0;
+  let lastMinimapDpr = 0;
+  let pendingResizeRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
@@ -1599,20 +1604,22 @@ export function mountHud(
       pactBtn.title = `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
 
       const canFlee = battle.canFlee !== false && battle.isBoss !== true;
+      const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
       fleeBtn.disabled = !canFlee;
       fleeBtn.textContent = canFlee
         ? showTargetCycle
           ? '[F] 撤退'
-          : '[F] 撤退 (+10敌意)'
+          : `[F] 撤退 (+${fleeDelta}敌意)`
         : showTargetCycle
           ? '不可撤退'
           : '镇守不可撤退';
-      fleeBtn.title = canFlee ? '撤退脱战（本层敌意 +10）' : '镇守首领不可撤退';
+      fleeBtn.title = canFlee ? `撤退脱战（本层敌意 +${fleeDelta}）` : '镇守首领不可撤退';
       battleActionHint.hidden = true;
     } else if (battle.canFlee !== undefined) {
+      const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
       battleActionHint.hidden = false;
       battleActionHint.textContent = battle.canFlee
-        ? '[F] 撤退 (+10敌意)'
+        ? `[F] 撤退 (+${fleeDelta}敌意)`
         : battle.isBoss
           ? '镇守不可撤退 · [R] 重开'
           : '[R] 重开';
@@ -1805,15 +1812,75 @@ export function mountHud(
     }
   };
 
+  const buildMinimapSig = (
+    dungeon: DungeonView,
+    mmSize: { readonly w: number; readonly h: number },
+    dpr: number,
+  ): string => {
+    const safeFloor = safeInt(dungeon.floor, 1);
+    const safePlayerX = safeInt(dungeon.playerX, 0);
+    const safePlayerY = safeInt(dungeon.playerY, 0);
+    const safeChasing =
+      dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
+    const cellsHash = hashMinimapCells(dungeon.cells);
+    return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
+  };
+
+  const applyMinimapResize = (): void => {
+    pendingResizeRafId = null;
+    if (destroyed) {
+      return;
+    }
+    const mmSize = getMinimapCssSize();
+    const dpr = getHiDpiRatio();
+    if (
+      mmSize.w === lastMinimapW &&
+      mmSize.h === lastMinimapH &&
+      dpr === lastMinimapDpr &&
+      lastMinimapSignature !== ''
+    ) {
+      return;
+    }
+    if (lastDungeonView === null || minimapPanel.hidden) {
+      lastMinimapSignature = '';
+      lastMinimapDungeonRef = null;
+      return;
+    }
+    lastMinimapW = mmSize.w;
+    lastMinimapH = mmSize.h;
+    lastMinimapDpr = dpr;
+    lastMinimapDungeonRef = lastDungeonView;
+    lastMinimapSignature = buildMinimapSig(lastDungeonView, mmSize, dpr);
+    renderMinimap(minimapCanvas, lastDungeonView);
+  };
+
   const onWindowResize = (): void => {
     if (destroyed) {
       return;
     }
-    lastMinimapSignature = '';
-    if (lastDungeonView === null || minimapPanel.hidden) {
+    const mmSize = getMinimapCssSize();
+    const dpr = getHiDpiRatio();
+    if (
+      mmSize.w === lastMinimapW &&
+      mmSize.h === lastMinimapH &&
+      dpr === lastMinimapDpr &&
+      lastMinimapSignature !== ''
+    ) {
       return;
     }
-    renderMinimap(minimapCanvas, lastDungeonView);
+    if (lastDungeonView === null || minimapPanel.hidden) {
+      lastMinimapSignature = '';
+      lastMinimapDungeonRef = null;
+      return;
+    }
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      if (pendingResizeRafId !== null) {
+        return;
+      }
+      pendingResizeRafId = window.requestAnimationFrame(applyMinimapResize);
+    } else {
+      applyMinimapResize();
+    }
   };
 
   codexBtn.addEventListener('click', onCodexClick);
@@ -1925,11 +1992,23 @@ export function mountHud(
           ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
           : `(${safePlayerX}, ${safePlayerY})`;
       const mmSize = getMinimapCssSize();
-      const cellsHash = hashMinimapCells(vm.dungeon.cells);
-      const minimapSig = `${safeFloor}|${vm.dungeon.width}x${vm.dungeon.height}|${safePlayerX},${safePlayerY}|${vm.dungeon.exploredPct ?? ''}|${safeChasing}|${vm.dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${getHiDpiRatio()}`;
-      if (minimapSig !== lastMinimapSignature) {
-        lastMinimapSignature = minimapSig;
-        renderMinimap(minimapCanvas, vm.dungeon);
+      const dpr = getHiDpiRatio();
+      const sameRefAndViewport =
+        vm.dungeon === lastMinimapDungeonRef &&
+        mmSize.w === lastMinimapW &&
+        mmSize.h === lastMinimapH &&
+        dpr === lastMinimapDpr &&
+        lastMinimapSignature !== '';
+      if (!sameRefAndViewport) {
+        const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
+        lastMinimapW = mmSize.w;
+        lastMinimapH = mmSize.h;
+        lastMinimapDpr = dpr;
+        lastMinimapDungeonRef = vm.dungeon;
+        if (minimapSig !== lastMinimapSignature) {
+          lastMinimapSignature = minimapSig;
+          renderMinimap(minimapCanvas, vm.dungeon);
+        }
       }
     }
 
@@ -2022,6 +2101,12 @@ export function mountHud(
     relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
     document.removeEventListener('mousedown', onDocumentPointerDown);
     window.removeEventListener('keydown', onWindowKeyDown);
+    if (pendingResizeRafId !== null) {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(pendingResizeRafId);
+      }
+      pendingResizeRafId = null;
+    }
     window.removeEventListener('resize', onWindowResize);
     root.remove();
   }

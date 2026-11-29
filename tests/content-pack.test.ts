@@ -441,12 +441,14 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       expect(mapped?.downside).toBeDefined();
     }
 
-    // Spot-check exact integer bp conversion & dungeonMod
+    // Spot-check exact v1.3 lossless integer bp conversion, scoping filters & dungeonMod
     expect(relicById.get('relic_ember_wick')).toMatchObject({
       category: 'combat',
       effects: [
         {
           hook: 'on_hit',
+          clanFilter: 'ember',
+          triggerStatusId: 'ember',
           op: { op: 'apply_status', statusId: 'ember', stacks: 1, duration: 3, target: 'self' },
         },
       ],
@@ -464,58 +466,83 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
-      effects: [{ hook: 'on_floor_enter', op: { op: 'heal_hp_bp', value: 500, target: 'party' } }],
+      effects: [{ hook: 'on_floor_enter', op: { op: 'modify_evade_cost_bp', value: -5000 } }],
       downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 20 } },
       dungeonMod: { visionRadiusDelta: 1, floorHostilityDelta: 20 },
     });
     expect(relicById.get('relic_night_oil_lamp')).toMatchObject({
       category: 'dungeon',
       effects: [{ hook: 'on_battle_start', op: { op: 'gain_charge', amount: 1, target: 'self' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1000, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_evade_cost_bp', value: 10000 } },
       dungeonMod: { visionRadiusDelta: -1 },
     });
     expect(relicById.get('relic_fracture_mirror')).toMatchObject({
       category: 'pact',
-      effects: [{ hook: 'on_hit', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
+      effects: [
+        {
+          hook: 'on_hit',
+          triggerStatusId: 'weakness',
+          op: { op: 'apply_weakness', stacks: 1, target: 'enemy' },
+        },
+      ],
       downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1600 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 2000, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -2000 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 6000 } }],
+      effects: [{ hook: 'on_turn_end', clanFilter: 'echo', op: { op: 'add_damage_bp', value: 6000 } }],
       downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1600 } },
     });
 
-    // Affixes mapping
+    // Affixes v1.3 lossless mapping: flat stats vs percentage bp + oncePerBattle triggerStatusId
     const affixById = new Map(CONTENT_PACK.affixes.map((a) => [a.id, a]));
     expect(affixById.get('affix_stone_shell')).toMatchObject({
-      statMod: { maxHpBp: 800, defBp: 2400, spdFlat: -2 },
+      statMod: { hpFlat: 8, defFlat: 3, spdFlat: -2 },
       effects: [{ hook: 'on_battle_start', op: { op: 'add_shield', amount: 6, target: 'self' } }],
     });
     expect(affixById.get('affix_deep_miasma')).toMatchObject({
       clanAffinity: 'corrode',
-      statMod: { maxHpBp: 600, atkBp: 600, spdFlat: -1 },
+      statMod: { hpFlat: 6, atkBp: 600, spdFlat: -1 },
       effects: [
         {
           hook: 'on_hit',
+          oncePerBattle: true,
+          triggerStatusId: 'corrode',
           op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 3, target: 'enemy' },
         },
       ],
     });
     expect(affixById.get('affix_spirit_calm')).toMatchObject({
-      statMod: { maxHpBp: 2000, atkBp: -1800, defBp: 2400, pactBonusBp: 500 },
-      effects: [{ hook: 'on_hit', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
-    });
-    expect(affixById.get('affix_smoldering')).toMatchObject({
-      clanAffinity: 'ember',
-      statMod: { maxHpBp: -1000, atkBp: 3000 },
+      statMod: {
+        hpFlat: 12,
+        atkFlat: -2,
+        defFlat: 2,
+        maxHpBp: 800,
+        atkBp: -800,
+        defBp: 800,
+        pactBonusBp: 500,
+      },
       effects: [
         {
           hook: 'on_hit',
+          oncePerBattle: true,
+          triggerStatusId: 'weakness',
+          op: { op: 'apply_weakness', stacks: 1, target: 'enemy' },
+        },
+      ],
+    });
+    expect(affixById.get('affix_smoldering')).toMatchObject({
+      clanAffinity: 'ember',
+      statMod: { hpFlat: -10, atkFlat: 4, atkBp: 1000 },
+      effects: [
+        {
+          hook: 'on_hit',
+          oncePerBattle: true,
+          triggerStatusId: 'ember',
           op: { op: 'apply_status', statusId: 'ember', stacks: 1, duration: 3, target: 'self' },
         },
       ],
@@ -581,26 +608,39 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(syntheticPack.relics[0]?.downside).toEqual({
       hook: 'on_hit',
-      op: { op: 'drain_hp_bp', value: 300, target: 'self' },
+      op: { op: 'modify_self_hp_cost_bp', value: 2500 },
+    });
+    expect(syntheticPack.relics[2]?.effects[0]).toEqual({
+      hook: 'on_floor_enter',
+      op: { op: 'modify_max_hp_bp', value: 2000 },
     });
     expect(syntheticPack.relics[3]?.effects[0]).toEqual({
       hook: 'on_hit',
-      op: { op: 'heal_hp_bp', value: 300, target: 'self' },
+      op: { op: 'modify_self_hp_cost_bp', value: -2500 },
+    });
+    expect(syntheticPack.relics[3]?.downside).toEqual({
+      hook: 'on_floor_enter',
+      op: { op: 'modify_evade_cost_bp', value: 10000 },
     });
     expect(syntheticPack.relics[3]?.dungeonMod).toEqual({ visionRadiusDelta: -1 });
     expect(syntheticPack.relics[4]?.dungeonMod).toEqual({ floorHostilityDelta: -10 });
 
-    // Regression: self_hp_cost_mult scales against reference hp_pct cost (not raw 5500 bp per hit)
+    // v1.3 lossless: self_hp_cost_mult maps directly to modify_self_hp_cost_bp (-5500 bp = 0.45x cost)
     const bloodBowl = relicById.get('relic_blood_wick_bowl');
     expect(bloodBowl?.effects[0]).toEqual({
       hook: 'on_hit',
-      op: { op: 'heal_hp_bp', value: 660, target: 'self' },
+      op: { op: 'modify_self_hp_cost_bp', value: -5500 },
+    });
+    expect(bloodBowl?.downside).toEqual({
+      hook: 'on_floor_enter',
+      op: { op: 'modify_max_hp_bp', value: -800 },
     });
 
-    // Regression: relic_cold_iron_awl maps metal damage upside + hostility downside cleanly without fake fragility
+    // v1.3 lossless: relic_cold_iron_awl preserves elementFilter: 'metal' + hostility downside
     const coldAwl = relicById.get('relic_cold_iron_awl');
     expect(coldAwl?.effects[0]).toEqual({
       hook: 'on_hit',
+      elementFilter: 'metal',
       op: { op: 'add_damage_bp', value: 2800 },
     });
     expect(coldAwl?.downside).toEqual({
@@ -929,17 +969,17 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(m0?.spd).toBe(mossDef?.baseStats.spd);
     expect(m0?.skillIds).toEqual(mossDef?.skillIds);
 
-    // affix_stone_shell applies maxHpBp: +800, defBp: +2400, spdFlat: -2
+    // affix_stone_shell applies lossless v1.3 hpFlat: +8, defFlat: +3, spdFlat: -2
     expect(m1?.speciesId).toBe('seal_stele');
-    expect(m1?.maxHp).toBeGreaterThan(steleDef?.baseStats.maxHp ?? 0);
-    expect(m1?.def).toBeGreaterThan(steleDef?.baseStats.def ?? 0);
+    expect(m1?.maxHp).toBe((steleDef?.baseStats.maxHp ?? 0) + 8);
+    expect(m1?.def).toBe((steleDef?.baseStats.def ?? 0) + 3);
     expect(m1?.spd).toBe((steleDef?.baseStats.spd ?? 0) - 2);
     expect(m1?.skillIds).toEqual(steleDef?.skillIds);
 
-    // affix_sharp_fang applies atkBp: +1500, defBp: -1600
+    // affix_sharp_fang applies lossless v1.3 atkFlat: +3, defFlat: -2
     expect(m2?.speciesId).toBe('echo_eave');
-    expect(m2?.atk).toBeGreaterThan(eaveDef?.baseStats.atk ?? 0);
-    expect(m2?.def).toBeLessThan(eaveDef?.baseStats.def ?? 0);
+    expect(m2?.atk).toBe((eaveDef?.baseStats.atk ?? 0) + 3);
+    expect(m2?.def).toBe((eaveDef?.baseStats.def ?? 0) - 2);
     expect(m2?.skillIds).toEqual(eaveDef?.skillIds);
 
     // Floor 1 spawned encounters all come from CONTENT_PACK Floor 1 pool
@@ -1905,66 +1945,72 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it('projects Codex UI playstyle guides for the 3 spotlight beasts and matches live [J]/[K]/[L] skill slots', () => {
-    const spotlightCases: readonly {
-      readonly speciesId: string;
-      readonly expectedSlots: readonly { readonly keyHint: string; readonly name: string }[];
-      readonly expectedKeywords: readonly string[];
-    }[] = [
-      {
-        speciesId: 'echo_eave',
-        expectedSlots: [
-          { keyHint: 'J', name: '檐铃惊夜' },
-          { keyHint: 'K', name: '余音震律' },
-        ],
-        expectedKeywords: ['【玩法说明】', '[J]「檐铃惊夜」', '断檐余鸣', '[K]「余音震律」', '40%'],
-      },
-      {
-        speciesId: 'ember_shrine',
-        expectedSlots: [
-          { keyHint: 'J', name: '挑灯引薪' },
-          { keyHint: 'K', name: '焦木续烬' },
-        ],
-        expectedKeywords: ['【玩法说明】', '[J]「挑灯引薪」', '灰龛返照', '[K]「焦木续烬」', '10 点气血'],
-      },
-      {
-        speciesId: 'seal_script',
-        expectedSlots: [
-          { keyHint: 'J', name: '寒笔定息' },
-          { keyHint: 'K', name: '古篆封能' },
-          { keyHint: 'L', name: '金箓引盾' },
-        ],
-        expectedKeywords: ['【玩法说明】', 'SPD 19', '[J]「寒笔定息」', '[K]「古篆封能」', '[L]「金箓引盾」'],
-      },
-    ];
+  it('projects Codex UI playstyle guides for ALL 24/24 species and locks exact live [J]/[K]/[L] HUD skill slot parity', () => {
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const keyHintRe = /\[([JKL])\]「([^」]+)」/g;
 
-    for (const tc of spotlightCases) {
-      const rawSpecies = CODEX_DATASET.species.find((s) => s.id === tc.speciesId);
-      expect(rawSpecies?.playstyleTip?.trim().length ?? 0).toBeGreaterThan(20);
+    expect(CODEX_DATASET.species).toHaveLength(24);
+    for (const rawSpecies of CODEX_DATASET.species) {
+      const tip = rawSpecies.playstyleTip?.trim() ?? '';
+      expect(tip.length, `${rawSpecies.id} must define a concise player-facing playstyleTip`).toBeGreaterThanOrEqual(60);
+      expect(tip.length, `${rawSpecies.id} playstyleTip should remain scannable (<= 260 chars)`).toBeLessThanOrEqual(260);
 
-      const packSpecies = CONTENT_PACK.species.find((s) => s.id === tc.speciesId);
-      expect(packSpecies?.description).toContain('【玩法说明】');
-      expect(packSpecies?.description).toContain('（弱点：');
+      const packSpecies = CONTENT_PACK.species.find((s) => s.id === rawSpecies.id);
+      expect(packSpecies?.description, `${rawSpecies.id} CONTENT_PACK description missing 【玩法说明】`).toContain('【玩法说明】');
+      expect(packSpecies?.description, `${rawSpecies.id} CONTENT_PACK description missing （弱点：`).toContain('（弱点：');
 
       // Project through mon-ui liveAdapter to verify both Codex UI lore and live [J]/[K]/[L] HUD skill slots
+      const benchSpeciesId = rawSpecies.id === 'corrode_moss' ? 'seal_stele' : 'corrode_moss';
       const state = createRun(73001, {
-        starterParty: [{ speciesId: tc.speciesId }, { speciesId: 'corrode_moss' }],
+        starterParty: [{ speciesId: rawSpecies.id }, { speciesId: benchSpeciesId }],
         content: CONTENT_PACK,
       });
       const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
 
-      const codexEntry = vm.codex.entries.find((e) => e.speciesId === tc.speciesId);
-      expect(codexEntry, `${tc.speciesId} must exist in live Codex UI view model`).toBeDefined();
-      for (const kw of tc.expectedKeywords) {
-        expect(codexEntry?.lore, `${tc.speciesId} Codex UI lore missing "${kw}"`).toContain(kw);
+      const codexEntry = vm.codex.entries.find((e) => e.speciesId === rawSpecies.id);
+      expect(codexEntry, `${rawSpecies.id} must exist in live Codex UI view model`).toBeDefined();
+      expect(codexEntry?.lore, `${rawSpecies.id} Codex UI lore missing 【玩法说明】`).toContain('【玩法说明】');
+      expect(codexEntry?.lore, `${rawSpecies.id} Codex UI lore missing playstyleTip`).toContain(tip);
+
+      const expectedActiveCount = rawSpecies.skillIds.filter(
+        (sid) => skillById.get(sid)?.trigger === 'active',
+      ).length;
+      const activeAlly = vm.party.find((u) => u.isActive);
+      expect(activeAlly?.speciesId).toBe(rawSpecies.id);
+      const liveSlots = (activeAlly?.skills ?? []).map((s) => ({ keyHint: s.keyHint, name: s.name }));
+      expect(
+        liveSlots,
+        `${rawSpecies.id} live HUD active slot count must match dataset active skill count`,
+      ).toHaveLength(expectedActiveCount);
+      const liveByKey = new Map(liveSlots.map((s) => [s.keyHint, s.name]));
+
+      // Every [J]/[K]/[L]「技能名」 referenced in playstyleTip must match the exact live HUD slot
+      const mentionedKeys = new Set<string>();
+      for (const match of tip.matchAll(keyHintRe)) {
+        const keyHint = match[1]!;
+        const skillName = match[2]!;
+        expect(
+          liveByKey.get(keyHint),
+          `${rawSpecies.id} playstyleTip references [${keyHint}]「${skillName}」 but live HUD slot is "${liveByKey.get(keyHint) ?? 'missing'}"`,
+        ).toBe(skillName);
+        mentionedKeys.add(keyHint);
       }
 
-      const activeAlly = vm.party.find((u) => u.isActive);
-      expect(activeAlly?.speciesId).toBe(tc.speciesId);
-      expect(
-        activeAlly?.skills?.map((s) => ({ keyHint: s.keyHint, name: s.name })),
-        `${tc.speciesId} playstyleTip keybindings must match live [J]/[K]/[L] HUD slots`,
-      ).toEqual(tc.expectedSlots);
+      // Every live active HUD slot [J]/[K]/[L] must be explicitly covered in playstyleTip
+      for (const slot of liveSlots) {
+        expect(
+          mentionedKeys.has(slot.keyHint),
+          `${rawSpecies.id} playstyleTip must cover active HUD slot [${slot.keyHint}]「${slot.name}」`,
+        ).toBe(true);
+      }
+
+      // Any passive skill on this species must also be named in playstyleTip (without a fake [J]/[K]/[L] key prefix)
+      for (const sid of rawSpecies.skillIds) {
+        const sk = skillById.get(sid);
+        if (sk !== undefined && sk.trigger !== 'active') {
+          expect(tip, `${rawSpecies.id} playstyleTip must explain passive 「${sk.name}」`).toContain(`「${sk.name}」`);
+        }
+      }
     }
   });
 });

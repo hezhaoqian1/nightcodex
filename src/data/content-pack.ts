@@ -43,16 +43,14 @@ const FNV1A_OFFSET_BASIS = 0x811c9dc5;
 const FNV1A_PRIME = 0x01000193;
 const BP_SCALE = 10000;
 const DEFAULT_STATUS_DURATION = 3;
-// Reference hp_pct skill cost (12%) used to project self_hp_cost_mult into bounded v1 heal/drain bp.
-const RELIC_REF_HP_PCT_COST = 0.12;
+// Base non-boss evade HP cost (10%) used to project evade_cost_delta into relative integer bp (10000 = 100%).
+const BASE_EVADE_COST_RATIO = 0.1;
 // Converts flat attack/strip skill power (4..41; standard zero-cost attack 12..15)
 // into src/sim integer ATK percentage (100 = 1.0x ATK, so 12 -> 96%, 15 -> 120%, 26 -> 208%).
 const SKILL_ATTACK_PCT_PER_FLAT = 8;
 
-// Reference scaling used to convert flat affix statMods into integer basis points (10000 = 100%).
-const AFFIX_FLAT_HP_BP = 100;
-const AFFIX_FLAT_ATK_BP = 500;
-const AFFIX_FLAT_DEF_BP = 800;
+// Fallback HP basis-point scale for synthetic negative start_shield modifiers.
+const FALLBACK_SHIELD_DRAIN_BP_PER_PT = 100;
 const AFFIX_REF_SPD = 12;
 const AFFIX_GUARD_SHIELD = 6;
 const AFFIX_BOND_PACT_BP = 500;
@@ -456,16 +454,23 @@ function mapRelicCategory(category: DataRelicCategory): SimRelicCategory {
 }
 
 function mapRelicModifierToEffect(mod: RelicModifier): TriggeredEffect {
+  const scope = {
+    ...(mod.clan !== undefined ? { clanFilter: mod.clan } : {}),
+    ...(mod.element !== undefined ? { elementFilter: mod.element } : {}),
+  };
+
   switch (mod.type) {
     case 'damage_mult':
       return {
         hook: 'on_hit',
+        ...scope,
         op: { op: 'add_damage_bp', value: toBp(mod.value - 1) },
       };
     case 'incoming_damage_mult':
       // Positive reduce_damage_taken_bp reduces incoming damage; negative increases incoming damage.
       return {
         hook: 'on_damaged',
+        ...scope,
         op: { op: 'reduce_damage_taken_bp', value: toBp(1 - mod.value) },
       };
     case 'clan_status_bonus': {
@@ -473,6 +478,7 @@ function mapRelicModifierToEffect(mod: RelicModifier): TriggeredEffect {
       if (mod.value < 0) {
         return {
           hook: 'on_hit',
+          ...scope,
           op: {
             op: 'apply_weakness',
             stacks: Math.max(1, toInt(Math.abs(mod.value))),
@@ -484,11 +490,15 @@ function mapRelicModifierToEffect(mod: RelicModifier): TriggeredEffect {
       if (statusId === 'weakness') {
         return {
           hook: 'on_hit',
+          ...scope,
+          triggerStatusId: 'weakness',
           op: { op: 'apply_weakness', stacks, target: 'enemy' },
         };
       }
       return {
         hook: 'on_hit',
+        ...scope,
+        triggerStatusId: statusId,
         op: {
           op: 'apply_status',
           statusId,
@@ -519,7 +529,7 @@ function mapRelicModifierToEffect(mod: RelicModifier): TriggeredEffect {
         hook: 'on_battle_start',
         op: {
           op: 'drain_hp_bp',
-          value: Math.max(100, toInt(Math.abs(mod.value) * AFFIX_FLAT_HP_BP)),
+          value: Math.max(100, toInt(Math.abs(mod.value) * FALLBACK_SHIELD_DRAIN_BP_PER_PT)),
           target: 'self',
         },
       };
@@ -541,15 +551,10 @@ function mapRelicModifierToEffect(mod: RelicModifier): TriggeredEffect {
         },
       };
     case 'max_hp_mult':
-      if (mod.value < 1) {
-        return {
-          hook: 'on_battle_start',
-          op: { op: 'drain_hp_bp', value: toBp(1 - mod.value), target: 'self' },
-        };
-      }
+      // v1.3 lossless max-HP modifier applied once upon relic pickup (never per-battle HP drain/heal).
       return {
-        hook: 'on_battle_start',
-        op: { op: 'heal_hp_bp', value: toBp(mod.value - 1), target: 'party' },
+        hook: 'on_floor_enter',
+        op: { op: 'modify_max_hp_bp', value: toBp(mod.value - 1) },
       };
     case 'heal_between_floors':
       if (mod.value >= 0) {
@@ -563,49 +568,39 @@ function mapRelicModifierToEffect(mod: RelicModifier): TriggeredEffect {
         op: { op: 'drain_hp_bp', value: toBp(Math.abs(mod.value)), target: 'self' },
       };
     case 'evade_cost_delta':
-      if (mod.value <= 0) {
-        return {
-          hook: 'on_floor_enter',
-          op: { op: 'heal_hp_bp', value: toBp(Math.abs(mod.value)), target: 'party' },
-        };
-      }
+      // v1.3 lossless flee/evade cost scaling relative to the 10% base evade cost (clamped to [-10000, 10000] bp).
       return {
         hook: 'on_floor_enter',
-        op: { op: 'drain_hp_bp', value: toBp(mod.value), target: 'self' },
+        op: {
+          op: 'modify_evade_cost_bp',
+          value: Math.max(-BP_SCALE, Math.min(BP_SCALE, toBp(mod.value / BASE_EVADE_COST_RATIO))),
+        },
       };
     case 'echo_ratio_bonus':
+      // Multiplies EOT and switch-out dischargePendingEcho damage by (1 + mod.value) scoped to clanFilter.
       return {
         hook: 'on_turn_end',
+        ...scope,
         op: { op: 'add_damage_bp', value: toBp(mod.value) },
       };
     case 'self_hp_cost_mult':
-      if (mod.value < 1) {
-        return {
-          hook: 'on_hit',
-          op: {
-            op: 'heal_hp_bp',
-            value: Math.max(1, toBp((1 - mod.value) * RELIC_REF_HP_PCT_COST)),
-            target: 'self',
-          },
-        };
-      }
+      // v1.3 lossless multiplier delta on hp_pct skill self-HP costs (e.g. 0.45 -> -5500 bp = 0.45x cost).
       return {
         hook: 'on_hit',
-        op: {
-          op: 'drain_hp_bp',
-          value: Math.max(1, toBp((mod.value - 1) * RELIC_REF_HP_PCT_COST)),
-          target: 'self',
-        },
+        ...scope,
+        op: { op: 'modify_self_hp_cost_bp', value: toBp(mod.value - 1) },
       };
     case 'weakness_on_break':
       if (mod.value >= 0) {
         return {
           hook: 'on_break',
+          ...scope,
           op: { op: 'apply_weakness', stacks: Math.max(1, toInt(mod.value)), target: 'enemy' },
         };
       }
       return {
         hook: 'on_break',
+        ...scope,
         op: {
           op: 'apply_weakness',
           stacks: Math.max(1, toInt(Math.abs(mod.value))),
@@ -670,21 +665,22 @@ function isClan(value: string | undefined): value is Clan {
 }
 
 function mapAffix(affix: DataAffixDef): SimAffixDef {
-  const maxHpBp = toInt(
-    (affix.statMods.hp ?? 0) * AFFIX_FLAT_HP_BP + (affix.statPctMods?.hp ?? 0) * BP_SCALE,
-  );
-  const atkBp = toInt(
-    (affix.statMods.atk ?? 0) * AFFIX_FLAT_ATK_BP + (affix.statPctMods?.atk ?? 0) * BP_SCALE,
-  );
-  const defBp = toInt(
-    (affix.statMods.def ?? 0) * AFFIX_FLAT_DEF_BP + (affix.statPctMods?.def ?? 0) * BP_SCALE,
-  );
+  // v1.3 lossless split: exact flat stat deltas (hpFlat/atkFlat/defFlat/spdFlat) + exact percentage bp (maxHpBp/atkBp/defBp).
+  const hpFlat = toInt(affix.statMods.hp ?? 0);
+  const atkFlat = toInt(affix.statMods.atk ?? 0);
+  const defFlat = toInt(affix.statMods.def ?? 0);
+  const maxHpBp = toBp(affix.statPctMods?.hp ?? 0);
+  const atkBp = toBp(affix.statPctMods?.atk ?? 0);
+  const defBp = toBp(affix.statPctMods?.def ?? 0);
   const spdFlat = toInt(
     (affix.statMods.spd ?? 0) + (affix.statPctMods?.spd ?? 0) * AFFIX_REF_SPD,
   );
   const pactBonusBp = affix.bonusTag === 'bond' ? AFFIX_BOND_PACT_BP : 0;
 
   const statMod: AffixStatMod = {
+    ...(hpFlat !== 0 ? { hpFlat } : {}),
+    ...(atkFlat !== 0 ? { atkFlat } : {}),
+    ...(defFlat !== 0 ? { defFlat } : {}),
     ...(maxHpBp !== 0 ? { maxHpBp } : {}),
     ...(atkBp !== 0 ? { atkBp } : {}),
     ...(defBp !== 0 ? { defBp } : {}),
@@ -704,11 +700,15 @@ function mapAffix(affix: DataAffixDef): SimAffixDef {
     if (affix.bonusStatus === 'weakness') {
       effects.push({
         hook: 'on_hit',
+        oncePerBattle: true,
+        triggerStatusId: 'weakness',
         op: { op: 'apply_weakness', stacks: 1, target: 'enemy' },
       });
     } else {
       effects.push({
         hook: 'on_hit',
+        oncePerBattle: true,
+        triggerStatusId: affix.bonusStatus,
         op: {
           op: 'apply_status',
           statusId: affix.bonusStatus,

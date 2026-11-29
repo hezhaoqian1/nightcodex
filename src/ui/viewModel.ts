@@ -241,6 +241,7 @@ export interface BattleView {
   readonly binding: BindingTelemetryView | null;
   readonly recentEvents: readonly BattleEventView[];
   readonly canFlee?: boolean;
+  readonly fleeHostilityDelta?: number;
   readonly isBoss?: boolean;
   readonly enemyEnrageStacks?: number;
   readonly enemyIntents?: readonly EnemyIntentView[];

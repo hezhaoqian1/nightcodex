@@ -413,6 +413,61 @@ function projectStatuses(
   return out;
 }
 
+function computeSelfHpCostDeltaBp(
+  unit: CreatureInstance,
+  skillElement: Element | undefined,
+  battleTurn: number,
+  relics: RunState['relics'] | undefined,
+  index: ContentIndex,
+): number {
+  if (!relics || relics.length === 0) {
+    return 0;
+  }
+  let deltaBp = 0;
+  for (const relic of relics) {
+    if (!relic.active) continue;
+    const def = index.relicsById.get(relic.id);
+    if (!def) continue;
+    const trigs = def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
+    for (const trig of trigs) {
+      if (trig.hook !== 'on_hit' || trig.op.op !== 'modify_self_hp_cost_bp') continue;
+      if (trig.clanFilter !== undefined && trig.clanFilter !== unit.clan) continue;
+      if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) continue;
+      if (trig.oncePerBattle === true && battleTurn > 1) continue;
+      const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
+      deltaBp += Math.max(-7500, Math.min(10000, val));
+    }
+  }
+  return Math.max(-7500, Math.min(10000, deltaBp));
+}
+
+function computeFleeHostilityDeltaView(
+  relics: RunState['relics'] | undefined,
+  index: ContentIndex,
+): number {
+  const baseDelta = 10;
+  if (!relics || relics.length === 0) {
+    return baseDelta;
+  }
+  let deltaBp = 0;
+  for (const relic of relics) {
+    if (!relic.active) continue;
+    const def = index.relicsById.get(relic.id);
+    if (!def) continue;
+    const trigs = def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
+    for (const trig of trigs) {
+      if (trig.hook !== 'on_floor_enter' || trig.op.op !== 'modify_evade_cost_bp') continue;
+      const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
+      deltaBp += Math.max(-10000, Math.min(10000, val));
+    }
+  }
+  const clamped = Math.max(-10000, Math.min(10000, deltaBp));
+  if (clamped === 0) {
+    return baseDelta;
+  }
+  return Math.max(0, Math.floor((baseDelta * (10000 + clamped) + 5000) / 10000));
+}
+
 function projectUnitSkills(
   unit: CreatureInstance,
   index: ContentIndex,
@@ -420,6 +475,8 @@ function projectUnitSkills(
   primaryTarget?: CreatureInstance,
   backRowTarget?: CreatureInstance,
   hasExplicitTarget = false,
+  relics?: RunState['relics'],
+  battleTurn = 1,
 ): readonly SkillSlotView[] {
   const keyHints = ['J', 'K', 'L'] as const;
   const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
@@ -466,7 +523,18 @@ function projectUnitSkills(
       } else if (cost.type === 'hp_pct') {
         const clampedBp = Math.min(10000, costAmount);
         const pct = Math.max(1, Math.round(clampedBp / 100));
-        const hpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+        const baseHpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+        const selfHpCostDeltaBp = computeSelfHpCostDeltaBp(
+          unit,
+          def?.element ?? unit.element,
+          battleTurn,
+          relics,
+          index,
+        );
+        const hpCost =
+          selfHpCostDeltaBp === 0
+            ? baseHpCost
+            : Math.max(1, Math.floor((baseHpCost * (10000 + selfHpCostDeltaBp) + 5000) / 10000));
         costTag = `血-${pct}%`;
         if (castable && unit.hp <= hpCost) {
           castable = false;
@@ -556,6 +624,8 @@ function projectUnit(
   primaryTarget?: CreatureInstance,
   backRowTarget?: CreatureInstance,
   hasExplicitTarget = false,
+  relics?: RunState['relics'],
+  battleTurn = 1,
 ): UnitView {
   const skills =
     side === 'ally'
@@ -566,6 +636,8 @@ function projectUnit(
           primaryTarget,
           backRowTarget,
           hasExplicitTarget,
+          relics,
+          battleTurn,
         )
       : [];
   const statuses = projectStatuses(unit.statuses);
@@ -1422,6 +1494,7 @@ function projectBattle(
     binding,
     recentEvents: projectSimBattleEvents(state.lastEvents, state.tick, state.party.members),
     canFlee: !battle.isBoss,
+    fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
     isBoss: battle.isBoss,
     enemyEnrageStacks: battle.enemyEnrageStacks,
     enemyIntents,
@@ -1467,7 +1540,9 @@ function projectSettlement(
         ? '侵蚀余毒'
         : rawDeathCause === 'passive_counter'
           ? '被动反震'
-          : resolveNameWithIndex(rawDeathCause, index);
+          : rawDeathCause === 'party_defeated'
+            ? '全队力竭'
+            : resolveNameWithIndex(rawDeathCause, index);
 
   const boundCount = safeNonNegInt(codexView.boundSpeciesCount, 0);
   const discoveredCount = safeNonNegInt(codexView.discoveredCount, boundCount);
@@ -1567,6 +1642,8 @@ function projectWithIndex(
       primaryEnemyTarget,
       backRowEnemyTarget,
       hasExplicitTarget,
+      state.relics,
+      state.battle?.turn ?? 1,
     ),
   );
   const codex = projectCodex(state, index);

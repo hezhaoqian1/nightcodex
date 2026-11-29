@@ -456,6 +456,17 @@ export class BattleVfxDirector {
   private readonly unitMotions: UnitMotion[] = [];
   private readonly hitFlashes: UnitHitFlash[] = [];
 
+  private static readonly MAX_STAGE_EFFECTS = 24;
+  private static readonly MAX_CALLOUTS = 16;
+  private static readonly MAX_SHAKES = 4;
+
+  private pushStageEffect(effect: StageEffect): void {
+    while (this.stageEffects.length >= BattleVfxDirector.MAX_STAGE_EFFECTS) {
+      this.stageEffects.shift();
+    }
+    this.stageEffects.push(effect);
+  }
+
   constructor(options?: VfxDirectorOptions) {
     this.reducedMotion = options?.reducedMotion === true;
     this.particleCapacity = resolveParticleCapacity(options?.maxParticles);
@@ -885,7 +896,7 @@ export class BattleVfxDirector {
           : PALETTE.textPrimary;
     const secondaryColor = element ? ELEMENT_COLORS[element] : PALETTE.jadeBright;
 
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'strike_arc',
       ageMs: 0,
       durationMs: isAdvantage ? 260 : 210,
@@ -1026,7 +1037,7 @@ export class BattleVfxDirector {
     this.addCameraShake(4, 160, rng);
 
     const accentColor = element ? ELEMENT_COLORS[element] : PALETTE.elFire;
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'strike_arc',
       ageMs: 0,
       durationMs: 280,
@@ -1124,7 +1135,7 @@ export class BattleVfxDirector {
       });
     }
 
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'miss_ghost',
       ageMs: 0,
       durationMs: MISS_TOTAL_MS,
@@ -1184,7 +1195,7 @@ export class BattleVfxDirector {
       });
     }
 
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'frost_ring',
       ageMs: 0,
       durationMs: 420,
@@ -1270,7 +1281,7 @@ export class BattleVfxDirector {
     const statusColor = matchedStatus ? matchedStatus[1] : PALETTE.weaknessViolet;
 
     if (isWeakness) {
-      this.stageEffects.push({
+      this.pushStageEffect({
         kind: 'weakness_glyph',
         ageMs: 0,
         durationMs: WEAKNESS_TOTAL_MS,
@@ -1351,7 +1362,7 @@ export class BattleVfxDirector {
       });
     }
 
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'heal_ripple',
       ageMs: 0,
       durationMs: HEAL_RIPPLE_MS,
@@ -1463,7 +1474,7 @@ export class BattleVfxDirector {
     // Amber pedestal seal ring at the front landing pedestal (sourcePos)
     const pedestalX = sourcePos.x;
     const pedestalY = sourcePos.y + 38;
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'swap_pedestal',
       ageMs: 0,
       durationMs: SWAP_SEAL_MS,
@@ -1535,7 +1546,7 @@ export class BattleVfxDirector {
           : 60;
     const visualChancePct = clamp(rawChancePct, 0, 100);
 
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'bind_attempt',
       ageMs: 0,
       durationMs: VFX_TIMING_MS.bindAttemptTotal,
@@ -1624,7 +1635,7 @@ export class BattleVfxDirector {
     const clearedTargetId = this.clearBindAttemptForTarget(event.targetId);
     const resolvedTargetId = event.targetId ?? clearedTargetId;
 
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'bind_success',
       ageMs: 0,
       durationMs: VFX_TIMING_MS.bindSuccessTotal,
@@ -1743,7 +1754,7 @@ export class BattleVfxDirector {
     const resolvedTargetId = event.targetId ?? clearedTargetId;
     this.addCameraShake(4, 140, rng);
 
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'bind_fail_rage',
       ageMs: 0,
       durationMs: VFX_TIMING_MS.bindFailTotal,
@@ -1822,7 +1833,7 @@ export class BattleVfxDirector {
     // Replace any previous boss intro so vignette never double-stacks
     this.skipBossIntro();
 
-    this.stageEffects.push({
+    this.pushStageEffect({
       kind: 'boss_intro',
       ageMs: 0,
       durationMs: VFX_TIMING_MS.bossIntroTotal,
@@ -1932,6 +1943,9 @@ export class BattleVfxDirector {
     // Keep initial cos(phaseX) >= 0.82 so shake offset is visibly non-zero right on impact.
     const signX = rng() < 0.5 ? 0 : Math.PI;
     const signY = rng() < 0.5 ? Math.PI * 0.5 : Math.PI * 1.5;
+    while (this.shakes.length >= BattleVfxDirector.MAX_SHAKES) {
+      this.shakes.shift();
+    }
     this.shakes.push({
       ageMs: 0,
       durationMs,
@@ -1953,6 +1967,9 @@ export class BattleVfxDirector {
     banner: boolean,
     rng: () => number,
   ): void {
+    while (this.callouts.length >= BattleVfxDirector.MAX_CALLOUTS) {
+      this.callouts.shift();
+    }
     const safeFs = safeFontSize(fontSize);
     const estimateHalfW = (txt: string, fs: number): number =>
       Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6);
