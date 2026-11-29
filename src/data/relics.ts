@@ -143,14 +143,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'clan_status_bonus',
       statusId: 'weakness',
-      value: 2,
+      value: 3,
     },
     drawback: {
-      type: 'damage_mult',
-      value: 0.87,
+      type: 'max_hp_mult',
+      value: 0.97,
     },
-    benefitText: '全队任意夜兽施加「虚弱」时额外 +2 层，将所有挂弱技与引爆转弱升级为强力控场与结契引擎',
-    drawbackText: '镜气卸锋，全队直接伤害降低 13%（引爆结算不受此减成），放弃纯直击斩杀、转向控弱压攻与结契破局构筑',
+    benefitText: '全队任意夜兽施加「虚弱」时额外 +3 层，单发挂弱技即可直逼 4~5 层封顶减攻与结契门槛',
+    drawbackText: '古镜映魄微损气血，全队最大气血上限降低 3%，须凭首回合极速叠弱压攻稳住阵线',
     lore: '半面龟裂的青铜古镜，能照见敌势虚实放大其破绽，却也收束持镜者的凌厉杀锋。',
   },
   // ==================== 扩充遗物池 (全池 50 件：combat 27 / dungeon 11 / bond 12) ====================
@@ -270,7 +270,7 @@ export const RELICS: readonly RelicDef[] = [
     id: 'relic_shadow_compass',
     name: '幽影罗盘',
     category: 'dungeon',
-    rarity: 'common',
+    rarity: 'uncommon',
     synergyTags: ['dungeon', 'evade', 'scout', 'elite_hunt', 'echo'],
     benefit: {
       type: 'evade_cost_delta',
@@ -278,10 +278,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.05,
+      value: -0.02,
     },
     benefitText: '探索视野 +1，且战斗中撤退引起的本层敌意增幅降低 70%（仅增 3 点敌意），支持精准挑图、绕开消耗战直狙精英',
-    drawbackText: '轻装潜廊难顾休整，每推进一层时的休整回血削减 5%，迫使凭精准避战与速战减少消耗',
+    drawbackText: '轻装潜廊难顾休整，每推进一层时的休整回血削减 2%，迫使凭精准避战与速战减少消耗',
     lore: '漆盘褪尽的古旧铜罗盘，磁针不指南北，只在夜兽巡廊的死角微微轻颤。',
   },
   {
@@ -316,10 +316,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.89,
+      value: 0.97,
     },
     benefitText: '残香暗浊随雾渗甲，蚀渊族每次施加「腐蚀」额外 +2 层且保留满额直伤与休整，瞬间拉满侵蚀削甲与腐渊引爆上限',
-    drawbackText: '浓瘴透骨暗耗生机，全队最大气血上限降低 11%，面对高速直击与穿盾爆发须靠护盾或虚弱压攻兜底',
+    drawbackText: '浓瘴透骨微耗生机，全队最大气血上限降低 3%，面对高速直击与穿盾爆发须靠护盾或虚弱压攻兜底',
     lore: '青铜三足矮身香盂，余灰里埋着旧庙残香，烟缕过处暗蚀潜滋、锋芒俱敛。',
   },
   // ==================== 新增结契遗物 (bond +3 -> 共 5) ====================
@@ -449,18 +449,18 @@ export const RELICS: readonly RelicDef[] = [
       value: 1,
     },
     drawback: {
-      type: 'bond_rate_bonus',
-      value: -0.18,
+      type: 'heal_between_floors',
+      value: -0.06,
     },
     benefitText: '蚀渊族每次施加「腐蚀」额外 +1 层且保留完整身板，极速叠毒融甲并提速引爆',
-    drawbackText: '咸涩毒瘴令夜兽避之唯恐不及，结契成功率降低 18%，放弃结契入谱、彻底转向纯毒清场推进',
+    drawbackText: '咸涩毒瘴阻滞沿途休养，每推进一层时的休整回血削减 6%，须凭战内吸盾与速清减少血耗',
     lore: '封口崩裂的粗陶盐罐，罐身结满青白碱霜，触之蚀铁穿木、久散不消。',
   },
   {
     id: 'relic_seal_shackle',
     name: '玄石封枷',
     category: 'combat',
-    rarity: 'uncommon',
+    rarity: 'common',
     synergyTags: ['seal', 'control', 'shield', 'detonate'],
     benefit: {
       type: 'clan_status_bonus',
@@ -563,10 +563,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.06,
+      value: -0.02,
     },
     benefitText: '玄铁钟气护持筋骨，全队最大气血上限提高 18%，单战血池大增，从容承接首领爆发或燃血重击',
-    drawbackText: '钟煞微隔沿途生机，过层休整回血削减 6%，须靠厚盾与战内回血维持深层续航',
+    drawbackText: '钟煞微隔沿途生机，过层休整回血削减 2%，须靠厚盾与战内回血维持深层续航',
     lore: '残寺塌梁下悬存的玄铁覆钟，浑厚余韵强骨壮脉，却令草木清露近身即涸。',
   },
   // ==================== 批次3A新增地牢/战斗遗物 ====================
@@ -691,10 +691,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.05,
+      value: -0.03,
     },
     benefitText: '每当以技能或回声击破敌方护盾（回合末腐蚀破盾不触发），额外施加 1 层「虚弱」且保留完整攻防，顺势抢抓碎盾结契窗口',
-    drawbackText: '骨钩寒煞暗耗余息，过层休整回血削减 5%，须凭频繁碎盾叠弱速结战局放大收益',
+    drawbackText: '骨钩寒煞暗耗余息，过层休整回血削减 3%，须凭频繁碎盾叠弱速结战局放大收益',
     lore: '兽骨打磨的倒刺钩镰，专于护盾龟裂的刹那勾出破绽，握柄常年透着阴冷寒气。',
   },
   {
@@ -720,18 +720,18 @@ export const RELICS: readonly RelicDef[] = [
     name: '钝锋破凿',
     category: 'bond',
     rarity: 'uncommon',
-    synergyTags: ['bond', 'break', 'shield_break', 'weakness', 'seal'],
+    synergyTags: ['bond', 'calm', 'weakness', 'seal'],
     benefit: {
-      type: 'weakness_on_break',
-      value: 2,
+      type: 'hostility_delta',
+      value: -24,
     },
     drawback: {
-      type: 'damage_mult',
-      value: 0.92,
+      type: 'heal_between_floors',
+      value: -0.03,
     },
-    benefitText: '每当以技能或回声击破敌方护盾（回合末腐蚀破盾不触发），立刻额外施加 2 层「虚弱」，拆盾瞬间叠厚虚弱大幅拉升结契与控攻收益',
-    drawbackText: '刻意磨钝锋刃以防误杀，全队直接伤害降低 8%（引爆结算不受此减成），面对无盾高血敌阵斩杀变慢',
-    lore: '刃口刻意磨钝的青铜石凿，专裂石甲而不伤兽脉，是旧时守夜人留手破障的巧器。',
+    benefitText: '钝锋示弱不惊兽怒，每场战斗敌方开场初始敌意降低 24 点（全池唯一开场安抚遗物），显著扩大前期无损结契窗口',
+    drawbackText: '沉凿寒息微滞休养，每推进一层时的休整回血削减 3%，须凭高频结契速结战局减少消耗',
+    lore: '刃口刻意磨钝的青铜石凿，专敲石甲而不惊兽脉，是旧时守夜人安抚夜兽的巧器。',
   },
   {
     id: 'relic_oath_snare',
@@ -909,7 +909,7 @@ export const RELICS: readonly RelicDef[] = [
     id: 'relic_hush_talisman',
     name: '止息玉符',
     category: 'bond',
-    rarity: 'common',
+    rarity: 'uncommon',
     synergyTags: ['bond', 'weakness', 'control', 'seal', 'echo'],
     benefit: {
       type: 'clan_status_bonus',

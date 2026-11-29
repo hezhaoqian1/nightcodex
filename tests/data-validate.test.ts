@@ -718,4 +718,123 @@ describe('CodexDataset static validation', () => {
       }
     }
   });
+
+  it('prevents Round-7 deep-audit structural regressions (P1-3 duplicate-rarity relic axes & P1-5 active-skill strict dominance)', () => {
+    // 1. P1-3: Eliminate same-rarity duplicate relic pairs on seal, evade_cost_delta, weakness, and weakness_on_break
+    const byKey = new Map<string, string[]>();
+    for (const r of CODEX_DATASET.relics) {
+      const axis = [r.benefit.type, r.benefit.clan ?? '', r.benefit.element ?? '', r.benefit.statusId ?? ''].join('|');
+      if (
+        axis === 'clan_status_bonus|seal||seal' ||
+        axis === 'evade_cost_delta|||' ||
+        axis === 'clan_status_bonus|||weakness' ||
+        axis === 'weakness_on_break|||'
+      ) {
+        const key = `${r.rarity}|${axis}`;
+        const list = byKey.get(key) ?? [];
+        list.push(r.id);
+        byKey.set(key, list);
+      }
+    }
+    const duplicates = [...byKey.entries()]
+      .filter(([, ids]) => ids.length > 1)
+      .map(([k, ids]) => `${k}: ${ids.join(', ')}`);
+    expect(duplicates, 'No same-rarity duplicate relics on seal/evade/weakness/break-weakness axes').toEqual([]);
+
+    // 2. P1-5: Active 0-cost skills within the same clan must not strictly dominate a peer on all output dimensions
+    const activeFree = CODEX_DATASET.skills.filter((s) => s.trigger === 'active' && s.cost.type === 'none');
+    const skillVec = (s: (typeof activeFree)[number]) => {
+      let dmg = 0;
+      let strip = 0;
+      let shield = 0;
+      let heal = 0;
+      let calm = 0;
+      let pierce = 0;
+      let echoRatio = 0;
+      const statuses: Record<string, number> = {
+        corrode: 0,
+        seal: 0,
+        echo: 0,
+        ember: 0,
+        weakness: 0,
+        vulnerable: 0,
+        charge_lock: 0,
+      };
+      for (const ef of s.effects) {
+        if (ef.kind === 'damage') {
+          dmg += (ef.power ?? 0) * (ef.hits ?? 1);
+          if (ef.pierceShield) pierce = 1;
+          echoRatio = Math.max(echoRatio, ef.echoRatio ?? 0);
+        } else if (ef.kind === 'strip_shield') {
+          strip += ef.power ?? 0;
+        } else if (ef.kind === 'shield') {
+          shield += ef.power ?? 0;
+        } else if (ef.kind === 'heal') {
+          heal += ef.power ?? 0;
+        } else if (ef.kind === 'calm_hostility') {
+          calm += Math.abs(ef.hostilityDelta ?? 0);
+        } else if (ef.kind === 'apply_status' && ef.status !== undefined) {
+          statuses[ef.status.statusId] = (statuses[ef.status.statusId] ?? 0) + ef.status.stacks;
+        }
+      }
+      const isAoe = s.target === 'enemy_all' ? 1 : 0;
+      const isBack = s.target === 'enemy_back' ? 1 : 0;
+      return {
+        dmg,
+        strip,
+        shield,
+        heal,
+        calm,
+        pierce,
+        echoRatio,
+        isAoe,
+        isBack,
+        chargeGain: s.chargeGain ?? 0,
+        statuses,
+      };
+    };
+
+    const dominated: string[] = [];
+    for (const a of activeFree) {
+      for (const b of activeFree) {
+        if (a.id === b.id || a.clan !== b.clan) continue;
+        // Skip AoE/back-row specialized targeting mismatches unless identical target or front/single
+        const sameLane =
+          a.target === b.target ||
+          ((a.target === 'enemy_front' || a.target === 'enemy_single') &&
+            (b.target === 'enemy_front' || b.target === 'enemy_single'));
+        if (!sameLane) continue;
+        const va = skillVec(a);
+        const vb = skillVec(b);
+        const numsA = [
+          va.dmg,
+          va.strip,
+          va.shield,
+          va.heal,
+          va.calm,
+          va.pierce,
+          va.echoRatio,
+          va.chargeGain,
+          ...Object.values(va.statuses),
+        ];
+        const numsB = [
+          vb.dmg,
+          vb.strip,
+          vb.shield,
+          vb.heal,
+          vb.calm,
+          vb.pierce,
+          vb.echoRatio,
+          vb.chargeGain,
+          ...Object.values(vb.statuses),
+        ];
+        const allGe = numsA.every((val, i) => val >= numsB[i]!);
+        const someGt = numsA.some((val, i) => val > numsB[i]!);
+        if (allGe && someGt) {
+          dominated.push(`${a.id} (${a.element}) strictly dominates ${b.id} (${b.element})`);
+        }
+      }
+    }
+    expect(dominated, 'No same-clan 0-cost active skill may strictly dominate another').toEqual([]);
+  });
 });
