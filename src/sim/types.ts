@@ -58,10 +58,41 @@ export type SkillEffectKind =
   | 'strip_shield'
   | 'move_row';
 
+export type SimStatusTarget = 'self' | 'target' | 'ally_all' | 'enemy_all';
+
+export type SimSkillEffect =
+  | {
+      readonly kind: 'damage';
+      readonly power: number;
+      readonly hits?: number;
+      readonly pierceShield?: boolean;
+      readonly echoRatioBp?: number;
+    }
+  | { readonly kind: 'shield'; readonly power: number }
+  | { readonly kind: 'heal'; readonly power: number }
+  | {
+      readonly kind: 'apply_status';
+      readonly statusId: string;
+      readonly stacks: number;
+      readonly target: SimStatusTarget;
+    }
+  | {
+      readonly kind: 'detonate_status';
+      readonly statusId: string;
+      readonly from: 'self' | 'target';
+      readonly consumeAll: boolean;
+      readonly powerPerStack: number;
+      readonly bonusEffect?: 'damage' | 'shield' | 'weakness';
+    }
+  | { readonly kind: 'gain_charge'; readonly amount: number }
+  | { readonly kind: 'strip_shield'; readonly power?: number }
+  | { readonly kind: 'calm_hostility'; readonly delta: number };
+
 export interface SkillCost {
   readonly type: 'none' | 'charge' | 'hp_pct' | 'cooldown' | 'stacks';
   readonly amount: number;
   readonly statusId?: string;
+  readonly from?: 'self' | 'target';
 }
 
 export interface SkillDef {
@@ -72,12 +103,16 @@ export interface SkillDef {
   readonly clan?: Clan;
   readonly trigger: SkillTrigger;
   readonly target: SkillTarget;
+  readonly rowTarget?: 'front' | 'back';
   readonly effect: SkillEffectKind;
   readonly power: number;
+  readonly basePower?: number;
+  readonly chargeGain?: number;
   readonly cost: SkillCost;
   readonly weaknessStacks?: number;
   readonly statusId?: string;
   readonly statusStacks?: number;
+  readonly effects?: readonly SimSkillEffect[];
 }
 
 export type EffectHook =
@@ -195,6 +230,13 @@ export interface RelicDef {
   readonly downside?: TriggeredEffect;
 }
 
+export interface FloorEncounterEnemySlot {
+  readonly speciesId: string;
+  readonly row: BattleRow;
+  readonly levelScaleBp: number;
+  readonly extraShield?: number;
+}
+
 export interface FloorEncounterEntry {
   readonly floorMin: number;
   readonly floorMax: number;
@@ -203,6 +245,8 @@ export interface FloorEncounterEntry {
   readonly tier: EncounterTier;
   readonly minPartyLevel?: number;
   readonly partnerSpeciesId?: string;
+  readonly encounterId?: string;
+  readonly enemySlots?: readonly FloorEncounterEnemySlot[];
 }
 
 export interface ContentPack {
