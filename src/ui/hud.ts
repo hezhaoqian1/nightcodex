@@ -473,7 +473,17 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       const markerSize = Math.min(Math.max(7, cellSize * 1.6), 14);
       ctx.save();
       if (cell.fog === 'explored' && cell.marker === 'encounter') {
-        ctx.globalAlpha = 0.72;
+        ctx.globalAlpha = 0.86;
+        const rimR = markerSize * 0.48;
+        ctx.strokeStyle = PALETTE.inkDeep;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - rimR);
+        ctx.lineTo(cx + rimR, cy);
+        ctx.lineTo(cx, cy + rimR);
+        ctx.lineTo(cx - rimR, cy);
+        ctx.closePath();
+        ctx.stroke();
       }
       if (cell.chasing === true && cell.fog === 'visible') {
         ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.28);
@@ -1625,12 +1635,14 @@ export function mountHud(
   const targetBtn = createEl('button', 'nc-btn nc-battle-action-btn nc-battle-action-btn--target', '[Tab] 切目标');
   targetBtn.type = 'button';
   targetBtn.hidden = true;
+  const pactSlot = createEl('span', 'nc-pact-slot');
   const pactBtn = createEl(
     'button',
     'nc-btn nc-btn--amber nc-battle-action-btn nc-battle-action-btn--pact',
     '[P] 尝试结契',
   );
   pactBtn.type = 'button';
+  pactSlot.appendChild(pactBtn);
   const fleeBtn = createEl(
     'button',
     'nc-btn nc-battle-action-btn nc-battle-action-btn--flee',
@@ -1642,7 +1654,7 @@ export function mountHud(
   battleActions.appendChild(skillSlot1.wrap);
   battleActions.appendChild(skillSlot2.wrap);
   battleActions.appendChild(targetBtn);
-  battleActions.appendChild(pactBtn);
+  battleActions.appendChild(pactSlot);
   battleActions.appendChild(fleeBtn);
 
   // Instant hover/focus skill inspection popover floating cleanly above bindingBar
@@ -1700,6 +1712,7 @@ export function mountHud(
       lastSkillPopoverKey = '';
       skillPopover.hidden = true;
       skillPopover.classList.remove('nc-skill-popover--has-impact');
+      skillPopover.classList.remove('nc-skill-popover--blocked');
       skillPopImpact.hidden = true;
       root.classList.remove('nc-hud--skill-open');
     }
@@ -1743,7 +1756,13 @@ export function mountHud(
         inspectKeyBadge.title = '按 [I] 切换招式预览，按 [Esc] 关闭';
         skillPopBadges.appendChild(inspectKeyBadge);
       }
-      if (sk.castable === false && sk.blockedReason && sk.blockedReason.trim().length > 0) {
+      const isBlockedSkill =
+        sk.castable === false &&
+        sk.blockedReason !== undefined &&
+        sk.blockedReason !== null &&
+        sk.blockedReason.trim().length > 0;
+      skillPopover.classList.toggle('nc-skill-popover--blocked', isBlockedSkill);
+      if (isBlockedSkill && sk.blockedReason) {
         const statusText = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
         skillPopStatus.hidden = false;
         skillPopStatus.textContent = statusText;
@@ -2230,13 +2249,19 @@ export function mountHud(
 
     factorHostText.textContent = `▼ 敌意 -${hostilityPenalty}%`;
 
+    const activeAllyUnit = battle.allies.find((a) => a.isActive);
+    const activeAllyAlive =
+      battle.allies.length === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
+
     if (binding.bondConditionLabel) {
       conditionPill.hidden = false;
       const progressText = binding.bondConditionProgress?.trim() ?? '';
       const progressSuffix = progressText.length > 0 ? `（${progressText}）` : '';
       if (binding.conditionMet) {
         conditionPill.className = 'nc-condition-pill nc-condition-pill--met';
-        conditionPill.textContent = `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`;
+        conditionPill.textContent = activeAllyAlive
+          ? `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`
+          : `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}（需先换存活主战）`;
       } else {
         conditionPill.className = 'nc-condition-pill nc-condition-pill--unmet';
         conditionPill.textContent = `✕ 未满足：${binding.bondConditionLabel}${progressSuffix}`;
@@ -2303,6 +2328,7 @@ export function mountHud(
           .filter((s) => s.length > 0)
           .join(' · ');
         btn.title = tipText;
+        btn.setAttribute('aria-description', tipText);
         wrap.title = blocked ? tipText : '';
         btn.dataset.skillIndex = String(sk?.skillIndex ?? i);
       }
@@ -2317,12 +2343,10 @@ export function mountHud(
         targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
       }
 
-      const activeAllyUnit = battle.allies.find((a) => a.isActive);
-      const activeAllyAlive =
-        battle.allies.length === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
       const canPact =
         activeAllyAlive && binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;
+      pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
       const visibleSkillCount = skillSlots.filter((s) => !s.wrap.hidden).length;
       battleActions.classList.toggle('nc-battle-actions--dense', visibleSkillCount >= 3 && showTargetCycle);
       const targetDiffersFromPact =
@@ -2333,15 +2357,25 @@ export function mountHud(
       pactBtn.textContent =
         attemptsRem !== undefined && attemptsRem <= 0
           ? '[P] 结契次数耗尽'
-          : targetDiffersFromPact
-            ? visibleSkillCount >= 3
-              ? `[P] 契·${binding.targetName} ${chance}%`
-              : `[P] 结契·${binding.targetName} ${chance}%`
-            : `[P] 结契 ${chance}%`;
+          : !activeAllyAlive
+            ? '[P] 需先换阵'
+            : targetDiffersFromPact
+              ? visibleSkillCount >= 3
+                ? `[P] 契·${binding.targetName} ${chance}%`
+                : `[P] 结契·${binding.targetName} ${chance}%`
+              : `[P] 结契 ${chance}%`;
       const isPartyFull = battle.allies.length >= 3;
-      pactBtn.title = isPartyFull
-        ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将打开替换槽位选择，可自主指定替换后排成员）`
-        : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
+      const pactTooltip = canPact
+        ? isPartyFull
+          ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将打开替换槽位选择，可自主指定替换后排成员）`
+          : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`
+        : !activeAllyAlive
+          ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
+          : attemptsRem !== undefined && attemptsRem <= 0
+            ? '本战结契次数已耗尽，无法再次尝试结契'
+            : `尚未满足结契条件：${binding.bondConditionLabel ?? '请先达成目标结契条件'}`;
+      pactBtn.title = pactTooltip;
+      pactSlot.title = canPact ? '' : pactTooltip;
 
       const canFlee = battle.canFlee !== false && battle.isBoss !== true;
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);

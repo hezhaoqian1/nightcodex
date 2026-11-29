@@ -214,6 +214,36 @@ const FONT_SANS_12_MED = `500 12px ${FONT_SANS}`;
 const FONT_SANS_12_BOLD = `700 12px ${FONT_SANS}`;
 const FONT_SERIF_14_BOLD = `700 14px ${FONT_SERIF}`;
 const FONT_SERIF_22_BOLD = `700 22px ${FONT_SERIF}`;
+const MAX_FONT_TEXT_WIDTH_CACHE = 512;
+const fontTextWidthCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+function measureFontTextCached(
+  ctx: CanvasRenderingContext2D,
+  font: string,
+  text: string,
+): number {
+  let ctxCache = fontTextWidthCacheByCtx.get(ctx);
+  if (ctxCache === undefined) {
+    ctxCache = new Map<string, number>();
+    fontTextWidthCacheByCtx.set(ctx, ctxCache);
+  }
+  const cacheKey = `${font}\0${text}`;
+  const cached = ctxCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  if (ctx.font !== font) {
+    ctx.font = font;
+  }
+  const rawWidth =
+    typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 10;
+  const width = Number.isFinite(rawWidth) ? rawWidth : text.length * 10;
+  if (ctxCache.size >= MAX_FONT_TEXT_WIDTH_CACHE) {
+    ctxCache.clear();
+  }
+  ctxCache.set(cacheKey, width);
+  return width;
+}
 const ALLY_KEY_LABELS = ['[1]', '[2]', '[3]'] as const;
 const ALLY_FAINT_KEY_LABELS = ['[1] ✕', '[2] ✕', '[3] ✕'] as const;
 const ALLY_KEY_BADGE_FILL = 'rgba(14, 20, 34, 0.92)';
@@ -635,6 +665,35 @@ function resolveBattleUnits(battle: BattleView): ResolvedBattleUnits {
   return resolved;
 }
 
+function traceOctagon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  chamferX: number,
+  chamferY: number,
+  scaleX: number,
+  scaleY: number,
+  offsetY: number,
+): void {
+  const ox = rx * scaleX;
+  const oy = ry * scaleY;
+  const cxChamfer = chamferX * scaleX;
+  const cyChamfer = chamferY * scaleY;
+  const py = cy + offsetY;
+  ctx.beginPath();
+  ctx.moveTo(cx - cxChamfer, py - oy);
+  ctx.lineTo(cx + cxChamfer, py - oy);
+  ctx.lineTo(cx + ox, py - cyChamfer);
+  ctx.lineTo(cx + ox, py + cyChamfer);
+  ctx.lineTo(cx + cxChamfer, py + oy);
+  ctx.lineTo(cx - cxChamfer, py + oy);
+  ctx.lineTo(cx - ox, py + cyChamfer);
+  ctx.lineTo(cx - ox, py - cyChamfer);
+  ctx.closePath();
+}
+
 function drawOctagonalPlinth(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -645,37 +704,20 @@ function drawOctagonalPlinth(
 ): void {
   const chamferX = rx * 0.56;
   const chamferY = ry * 0.56;
-  const traceOctagon = (scaleX: number, scaleY: number, offsetY: number): void => {
-    const ox = rx * scaleX;
-    const oy = ry * scaleY;
-    const cxChamfer = chamferX * scaleX;
-    const cyChamfer = chamferY * scaleY;
-    const py = cy + offsetY;
-    ctx.beginPath();
-    ctx.moveTo(cx - cxChamfer, py - oy);
-    ctx.lineTo(cx + cxChamfer, py - oy);
-    ctx.lineTo(cx + ox, py - cyChamfer);
-    ctx.lineTo(cx + ox, py + cyChamfer);
-    ctx.lineTo(cx + cxChamfer, py + oy);
-    ctx.lineTo(cx - cxChamfer, py + oy);
-    ctx.lineTo(cx - ox, py + cyChamfer);
-    ctx.lineTo(cx - ox, py - cyChamfer);
-    ctx.closePath();
-  };
 
   ctx.save();
   // Ground shadow
-  traceOctagon(1.08, 1.12, 6);
+  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1.08, 1.12, 6);
   ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
   ctx.fill();
 
   // Carved stone base thickness
-  traceOctagon(1, 1, 4);
+  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 4);
   ctx.fillStyle = PALETTE.inkDeep;
   ctx.fill();
 
   // Top face
-  traceOctagon(1, 1, 0);
+  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 0);
   ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
   ctx.fill();
   ctx.strokeStyle = withAlpha(PALETTE.allyTeal, isFront ? 0.92 : 0.65);
@@ -683,7 +725,7 @@ function drawOctagonalPlinth(
   ctx.stroke();
 
   // Inner carved jade ring
-  traceOctagon(0.76, 0.74, 0);
+  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 0.76, 0.74, 0);
   ctx.strokeStyle = withAlpha(PALETTE.jadeMid, isFront ? 0.62 : 0.42);
   ctx.lineWidth = 1;
   ctx.stroke();
@@ -701,6 +743,27 @@ function drawOctagonalPlinth(
   ctx.restore();
 }
 
+function traceDiamond(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  scaleX: number,
+  scaleY: number,
+  offsetY: number,
+): void {
+  const ox = rx * scaleX;
+  const oy = ry * scaleY;
+  const py = cy + offsetY;
+  ctx.beginPath();
+  ctx.moveTo(cx, py - oy);
+  ctx.lineTo(cx + ox, py);
+  ctx.lineTo(cx, py + oy);
+  ctx.lineTo(cx - ox, py);
+  ctx.closePath();
+}
+
 function drawDiamondPlinth(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -710,27 +773,15 @@ function drawDiamondPlinth(
   isFront: boolean,
   isBoss: boolean,
 ): void {
-  const traceDiamond = (scaleX: number, scaleY: number, offsetY: number): void => {
-    const ox = rx * scaleX;
-    const oy = ry * scaleY;
-    const py = cy + offsetY;
-    ctx.beginPath();
-    ctx.moveTo(cx, py - oy);
-    ctx.lineTo(cx + ox, py);
-    ctx.lineTo(cx, py + oy);
-    ctx.lineTo(cx - ox, py);
-    ctx.closePath();
-  };
-
   ctx.save();
   // Ground shadow
-  traceDiamond(1.1, 1.14, 6);
+  traceDiamond(ctx, cx, cy, rx, ry, 1.1, 1.14, 6);
   ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
   ctx.fill();
 
   // Boss aura ring
   if (isBoss) {
-    traceDiamond(1.16, 1.18, 0);
+    traceDiamond(ctx, cx, cy, rx, ry, 1.16, 1.18, 0);
     ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.42);
     ctx.lineWidth = 1.5;
     ctx.setLineDash(DASH_RETICLE_WIDE);
@@ -739,12 +790,12 @@ function drawDiamondPlinth(
   }
 
   // Stone base thickness
-  traceDiamond(1, 1, 4);
+  traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 4);
   ctx.fillStyle = PALETTE.inkDeep;
   ctx.fill();
 
   // Top face
-  traceDiamond(1, 1, 0);
+  traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 0);
   ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
   ctx.fill();
   ctx.strokeStyle = withAlpha(
@@ -755,11 +806,41 @@ function drawDiamondPlinth(
   ctx.stroke();
 
   // Inner carved facet
-  traceDiamond(0.72, 0.7, 0);
+  traceDiamond(ctx, cx, cy, rx, ry, 0.72, 0.7, 0);
   ctx.strokeStyle = withAlpha(PALETTE.foeOchre, isFront ? 0.56 : 0.36);
   ctx.lineWidth = 1;
   ctx.stroke();
   ctx.restore();
+}
+
+function drawCuePill(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  pillY: number,
+  pw: number,
+  pillH: number,
+  text: string,
+  color: string,
+): void {
+  traceRoundedRect(ctx, px, pillY, pw, pillH, 3);
+  ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = withAlpha(color, 0.88);
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.fillStyle = color;
+  ctx.fillRect(px + 1, pillY + 1, 3, pillH - 2);
+
+  drawHaloText(
+    ctx,
+    text,
+    px + pw * 0.5 + 1,
+    pillY + pillH * 0.5 + 0.5,
+    color,
+    2,
+    pw - 10,
+  );
 }
 
 export class ExploreScene extends Phaser.Scene {
@@ -787,6 +868,15 @@ export class ExploreScene extends Phaser.Scene {
   private stageTextWidthCtx: CanvasRenderingContext2D | null = null;
   private readonly stageTextWidthCache = new Map<string, Map<string, number>>();
   private stageTextWidthCount = 0;
+  private cachedEncounterSpritesVm: UiViewModel | null = null;
+  private cachedEncounterSpritesRunState: RunState | null = null;
+  private cachedEncounterSpritesTileKey = '';
+  private cachedEncounterSprites: readonly StageEncounterSprite[] = [];
+  private cachedRoamerScoutVm: UiViewModel | null = null;
+  private cachedRoamerScoutRunState: RunState | null = null;
+  private cachedRoamerScoutTileKey = '';
+  private cachedRoamerScoutModalOpen = false;
+  private cachedRoamerScout: NearbyRoamerScoutView | null = null;
   private pendingBattleStartFeedback: {
     readonly state: RunState;
     readonly vm: UiViewModel;
@@ -4212,20 +4302,9 @@ export class ExploreScene extends Phaser.Scene {
       hasBottomPromptPill = true;
     }
 
-    // Pass E: Nearby visible roamer threat scout pill (zero allocations, anti-spoiler, HUD-safe)
+    // Pass E: Nearby visible roamer threat scout pill (memoized per (vm, playerTileKey, modalOpen), anti-spoiler, HUD-safe)
     if (entranceOpts === undefined && this.runState !== null && vm.phase === 'explore') {
-      const scout = resolveNearbyRoamerScout({
-        phase: this.runState.phase,
-        modalOpen: this.isAnyModalOrPendingChoiceOpen(),
-        playerPos: this.runState.dungeon.playerPos,
-        encounters: this.runState.dungeon.encounters,
-        width: this.runState.dungeon.width,
-        height: this.runState.dungeon.height,
-        visible: this.runState.dungeon.visible,
-        party: this.runState.party,
-        codex: this.runState.codex,
-        content: CONTENT_PACK,
-      });
+      const scout = this.resolveCachedNearbyRoamerScout(vm);
       if (scout !== null) {
         const visScoutPos = this.getEncounterVisualPos(scout.encounterId, scout.pos);
         const scx = originX + (visScoutPos.x + 0.5) * tileSize;
@@ -4247,7 +4326,51 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private resolveCachedNearbyRoamerScout(vm: UiViewModel): NearbyRoamerScoutView | null {
+    if (this.runState === null) {
+      return null;
+    }
+    const modalOpen = this.isAnyModalOrPendingChoiceOpen();
+    const playerTileKey = `${vm.dungeon.playerX},${vm.dungeon.playerY}`;
+    if (
+      this.cachedRoamerScoutVm === vm &&
+      this.cachedRoamerScoutRunState === this.runState &&
+      this.cachedRoamerScoutTileKey === playerTileKey &&
+      this.cachedRoamerScoutModalOpen === modalOpen
+    ) {
+      return this.cachedRoamerScout;
+    }
+    const scout = resolveNearbyRoamerScout({
+      phase: this.runState.phase,
+      modalOpen,
+      playerPos: this.runState.dungeon.playerPos,
+      encounters: this.runState.dungeon.encounters,
+      width: this.runState.dungeon.width,
+      height: this.runState.dungeon.height,
+      visible: this.runState.dungeon.visible,
+      party: this.runState.party,
+      codex: this.runState.codex,
+      content: CONTENT_PACK,
+    });
+    this.cachedRoamerScoutVm = vm;
+    this.cachedRoamerScoutRunState = this.runState;
+    this.cachedRoamerScoutTileKey = playerTileKey;
+    this.cachedRoamerScoutModalOpen = modalOpen;
+    this.cachedRoamerScout = scout;
+    return scout;
+  }
+
   private collectVisibleEncounterSprites(vm: UiViewModel): readonly StageEncounterSprite[] {
+    const playerTileKey = `${vm.dungeon.playerX},${vm.dungeon.playerY}`;
+    if (
+      this.cachedEncounterSpritesVm === vm &&
+      this.cachedEncounterSpritesRunState === this.runState &&
+      this.cachedEncounterSpritesTileKey === playerTileKey
+    ) {
+      return this.cachedEncounterSprites;
+    }
+
+    let result: readonly StageEncounterSprite[];
     if (this.runState !== null) {
       const dungeon = this.runState.dungeon;
       const sprites: StageEncounterSprite[] = [];
@@ -4266,34 +4389,40 @@ export class ExploreScene extends Phaser.Scene {
           chasing: enc.aiState === 'chasing',
         });
       }
-      return sprites;
+      result = sprites;
+    } else {
+      // Preview mode: draw procedural creatures for visible encounter/boss markers
+      const previewSprites: StageEncounterSprite[] = [];
+      for (const cell of vm.dungeon.cells) {
+        if (cell.fog !== 'visible') {
+          continue;
+        }
+        if (cell.marker === 'boss') {
+          previewSprites.push({
+            id: `preview_boss_${cell.x}_${cell.y}`,
+            speciesId: 'seal_stele',
+            pos: { x: cell.x, y: cell.y },
+            tier: 'boss',
+            chasing: cell.chasing === true,
+          });
+        } else if (cell.marker === 'encounter') {
+          previewSprites.push({
+            id: `preview_enc_${cell.x}_${cell.y}`,
+            speciesId: (cell.x + cell.y) % 2 === 0 ? 'corrode_moss' : 'echo_eave',
+            pos: { x: cell.x, y: cell.y },
+            tier: 'common',
+            chasing: cell.chasing === true,
+          });
+        }
+      }
+      result = previewSprites;
     }
 
-    // Preview mode: draw procedural creatures for visible encounter/boss markers
-    const previewSprites: StageEncounterSprite[] = [];
-    for (const cell of vm.dungeon.cells) {
-      if (cell.fog !== 'visible') {
-        continue;
-      }
-      if (cell.marker === 'boss') {
-        previewSprites.push({
-          id: `preview_boss_${cell.x}_${cell.y}`,
-          speciesId: 'seal_stele',
-          pos: { x: cell.x, y: cell.y },
-          tier: 'boss',
-          chasing: cell.chasing === true,
-        });
-      } else if (cell.marker === 'encounter') {
-        previewSprites.push({
-          id: `preview_enc_${cell.x}_${cell.y}`,
-          speciesId: (cell.x + cell.y) % 2 === 0 ? 'corrode_moss' : 'echo_eave',
-          pos: { x: cell.x, y: cell.y },
-          tier: 'common',
-          chasing: cell.chasing === true,
-        });
-      }
-    }
-    return previewSprites;
+    this.cachedEncounterSpritesVm = vm;
+    this.cachedEncounterSpritesRunState = this.runState;
+    this.cachedEncounterSpritesTileKey = playerTileKey;
+    this.cachedEncounterSprites = result;
+    return result;
   }
 
   private isPlayerOnStairs(vm: UiViewModel): boolean {
@@ -5673,33 +5802,11 @@ export class ExploreScene extends Phaser.Scene {
       (shownCount === 2 ? w0 + gap + w1 : w0) + (overflowCount > 0 ? gap + overflowW : 0);
     const startX = Math.round(centerX - totalW * 0.5);
 
-    const drawCuePill = (px: number, pw: number, text: string, color: string): void => {
-      traceRoundedRect(ctx, px, pillY, pw, pillH, 3);
-      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
-      ctx.fill();
-      ctx.strokeStyle = withAlpha(color, 0.88);
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-
-      ctx.fillStyle = color;
-      ctx.fillRect(px + 1, pillY + 1, 3, pillH - 2);
-
-      drawHaloText(
-        ctx,
-        text,
-        px + pw * 0.5 + 1,
-        pillY + pillH * 0.5 + 0.5,
-        color,
-        2,
-        pw - 10,
-      );
-    };
-
-    drawCuePill(startX, w0, text0, color0);
+    drawCuePill(ctx, startX, pillY, w0, pillH, text0, color0);
     let cursorX = startX + w0;
     if (shownCount === 2 && w1 >= 48) {
       cursorX += gap;
-      drawCuePill(cursorX, w1, text1, color1);
+      drawCuePill(ctx, cursorX, pillY, w1, pillH, text1, color1);
       cursorX += w1;
     }
     if (overflowCount > 0) {
@@ -5846,10 +5953,10 @@ export class ExploreScene extends Phaser.Scene {
       const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
       const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
       let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-      let headerW = ctx.measureText(headerText).width;
+      let headerW = measureFontTextCached(ctx, FONT_MONO_12, headerText);
       if (headerW > 160 && foe.row === 'back') {
         headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-        headerW = ctx.measureText(headerText).width;
+        headerW = measureFontTextCached(ctx, FONT_MONO_12, headerText);
       }
       const rawTokens = buildBackFoeMiniTokens(foe);
       const rawWidths: number[] = [];
@@ -5864,7 +5971,10 @@ export class ExploreScene extends Phaser.Scene {
         rawTotalW += tokenGap * (rawTokens.length - 1);
       }
 
-      const intentW = intentVisual !== null ? ctx.measureText(intentVisual.miniText).width : 0;
+      const intentW =
+        intentVisual !== null
+          ? measureFontTextCached(ctx, FONT_MONO_12, intentVisual.miniText)
+          : 0;
       const pillW = clamp(Math.ceil(Math.max(headerW, intentW, rawTotalW)) + 18, 148, 178);
       const plusBadgeW = this.measureMono12CeilWidth(ctx, '+2');
       const displayTokens = fitBackFoeMiniTokens(
@@ -6800,6 +6910,18 @@ export class ExploreScene extends Phaser.Scene {
     this.stageTextWidthCache.clear();
     this.stageTextWidthCount = 0;
     this.stageTextWidthCtx = null;
+    this.cachedEncounterSpritesVm = null;
+    this.cachedEncounterSpritesRunState = null;
+    this.cachedEncounterSpritesTileKey = '';
+    this.cachedEncounterSprites = [];
+    this.cachedRoamerScoutVm = null;
+    this.cachedRoamerScoutRunState = null;
+    this.cachedRoamerScoutTileKey = '';
+    this.cachedRoamerScoutModalOpen = false;
+    this.cachedRoamerScout = null;
+    if (this.stageCtx !== null) {
+      fontTextWidthCacheByCtx.delete(this.stageCtx);
+    }
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
     this.pendingBattleStartFeedback = null;
