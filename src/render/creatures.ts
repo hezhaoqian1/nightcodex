@@ -275,12 +275,15 @@ function makeJadeGradient(ctx: CanvasRenderingContext2D, topY: number, botY: num
 
 const WARM_IVORY_FLASH = '#FFF6DF';
 
-function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number, flash: number): CanvasGradient {
-  const grad = ctx.createRadialGradient(0, -r * 0.1, r * 0.05, 0, 0, r * 1.08);
-  grad.addColorStop(0, withAlpha(PALETTE.textPrimary, flash * 0.94));
-  grad.addColorStop(0.52, withAlpha(WARM_IVORY_FLASH, flash * 0.88));
-  grad.addColorStop(1, withAlpha(PALETTE.amberBright, flash * 0.76));
-  return grad;
+function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number): CanvasGradient {
+  const key = `flash:${Math.round(r * 2)}`;
+  return getCachedGradient(ctx, key, () => {
+    const grad = ctx.createRadialGradient(0, -r * 0.1, r * 0.05, 0, 0, r * 1.08);
+    grad.addColorStop(0, withAlpha(PALETTE.textPrimary, 0.94));
+    grad.addColorStop(0.52, withAlpha(WARM_IVORY_FLASH, 0.88));
+    grad.addColorStop(1, withAlpha(PALETTE.amberBright, 0.76));
+    return grad;
+  });
 }
 
 function strokeUndiscoveredHull(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
@@ -306,8 +309,11 @@ function strokeUndiscoveredInnerContour(ctx: CanvasRenderingContext2D, m: Render
 }
 
 function fillAndStrokeFlash(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
-  ctx.fillStyle = makeFlashGradient(ctx, m.r, m.flash);
+  ctx.save();
+  ctx.globalAlpha *= m.flash;
+  ctx.fillStyle = makeFlashGradient(ctx, m.r);
   ctx.fill();
+  ctx.restore();
   ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.88);
   ctx.lineWidth = Math.max(1.5, m.rimWidth * 1.0);
   ctx.stroke();
@@ -1869,8 +1875,11 @@ function tryDrawWithSourceAtopFlash(
     renderCreatureLayers(sCtx, spec, genome, m, bodyScale, bodyOffsetY, basePass);
 
     sCtx.globalCompositeOperation = 'source-atop';
-    sCtx.fillStyle = makeFlashGradient(sCtx, m.r, m.flash);
+    sCtx.save();
+    sCtx.globalAlpha *= m.flash;
+    sCtx.fillStyle = makeFlashGradient(sCtx, m.r);
     sCtx.fillRect(-logicalDim / 2, -logicalDim / 2, logicalDim, logicalDim);
+    sCtx.restore();
   } finally {
     sCtx.restore();
   }

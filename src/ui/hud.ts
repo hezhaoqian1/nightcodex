@@ -1836,10 +1836,13 @@ export function mountHud(
         const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
         targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-        targetBtn.title = '按 [Tab] 或 [Q] 切换技能攻击目标（后排目标受 60% 伤害；[P] 结契仍锁定前锋目标）';
+        targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标受 60% 伤害；[P] 对当前选中目标结契）';
       }
 
-      const canPact = binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
+      const activeAllyUnit = battle.allies.find((a) => a.isActive);
+      const activeAllyAlive = activeAllyUnit === undefined || activeAllyUnit.hp > 0;
+      const canPact =
+        activeAllyAlive && binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;
       const visibleSkillCount = skillSlots.filter((s) => !s.wrap.hidden).length;
       const targetDiffersFromPact =
@@ -2257,18 +2260,18 @@ export function mountHud(
       motionMode = existingDatasetMotion;
     } else {
       resolvedOsReduced = options?.osReducedMotion === true || detectOsReducedMotion();
-      motionMode = resolvedOsReduced ? 'reduced' : 'full';
+      // Default always stays `'full'`; OS `prefers-reduced-motion` only lowers shake/flash stimuli.
+      motionMode = 'full';
     }
     const isReducedMode = motionMode === 'reduced';
-    const osAutoReduced = isReducedMode && resolvedOsReduced;
     motionBtn.textContent = isReducedMode ? '动画：精简' : '动画：完整';
     motionBtn.setAttribute('aria-pressed', String(isReducedMode));
     motionBtn.className = isReducedMode ? 'nc-btn nc-motion-btn nc-btn--active' : 'nc-btn nc-motion-btn';
-    motionBtn.title = osAutoReduced
-      ? '当前：精简（跟随系统「减少动画」关闭震屏、受击暖闪与大片粒子；走路、游荡异兽滑移与战斗位移照常播放）。点击可切回完整动画。'
-      : isReducedMode
-        ? '当前：精简动画（已关闭震屏、受击暖闪与大片粒子；保留走路、游荡异兽滑移与战斗位移）。点击切换回完整。'
-        : '当前：完整动画（含震屏、受击暖闪与粒子特效）。点击切换为精简模式。';
+    motionBtn.title = isReducedMode
+      ? '当前：精简动画（0.34秒快速进场过渡与0.5秒回合横幅，已关闭震屏、受击暖闪与大片粒子；保留走路、游荡异兽滑移与战斗位移）。点击切换回完整。'
+      : resolvedOsReduced
+        ? '当前：完整动画（已配合系统「减少动画」降低震屏与受击暖闪；进场过场与五行特效照常播放）。点击可切换为精简模式。'
+        : '当前：完整动画（含进场演出、震屏、受击暖闪与五行粒子特效）。点击切换为精简模式。';
     root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
     if (container.dataset && hasExplicitMotion) {
       container.dataset.ncMotion = isReducedMode ? 'reduced' : 'full';
@@ -2419,12 +2422,24 @@ export function mountHud(
       activeOnboarding?.highlightAction === 'skill0' &&
       !skillBtn0.hidden &&
       !skillBtn0.disabled;
+    const highlightSkill1 =
+      actionsVisible &&
+      activeOnboarding?.highlightAction === 'skill1' &&
+      !skillBtn1.hidden &&
+      !skillBtn1.disabled;
+    const highlightSkill2 =
+      actionsVisible &&
+      activeOnboarding?.highlightAction === 'skill2' &&
+      !skillBtn2.hidden &&
+      !skillBtn2.disabled;
     const highlightPact =
       actionsVisible &&
       activeOnboarding?.highlightAction === 'pact' &&
       !pactBtn.hidden &&
       !pactBtn.disabled;
     skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
+    skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
+    skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
     pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
   }
 

@@ -362,7 +362,7 @@ const PREVIEW_RELICS: readonly RelicView[] = [
     id: 'rel_ash_censer',
     name: '残灰香炉',
     category: 'combat',
-    upside: '进入新层时，全队立刻回复 12% 最大生命',
+    upside: '进入新层时，全队立刻回复 12% 最大气血',
     downside: '后排兽在战斗中不再自动回复护盾',
     charges: 0,
     active: false,
@@ -378,25 +378,58 @@ function makeAffix(
   return { id, name, summary, polarity };
 }
 
+function formatFloorRuns(sortedFloors: readonly number[]): string {
+  if (sortedFloors.length === 0) {
+    return '';
+  }
+  const runs: string[] = [];
+  let runStart = sortedFloors[0]!;
+  let runEnd = runStart;
+  for (let i = 1; i < sortedFloors.length; i += 1) {
+    const floor = sortedFloors[i]!;
+    if (floor === runEnd) {
+      continue;
+    }
+    if (floor === runEnd + 1) {
+      runEnd = floor;
+    } else {
+      runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
+      runStart = floor;
+      runEnd = floor;
+    }
+  }
+  runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
+  return runs.join('、');
+}
+
 function buildPreviewCodexData(): { readonly codex: CodexView; readonly totalSpecies: number } {
   const skillsById = new Map(CONTENT_PACK.skills.map((sk) => [sk.id, sk]));
-  const habitatBySpecies = new Map<string, Set<number>>();
+  const habitatBySpecies = new Map<
+    string,
+    { readonly floors: Set<number>; hasBossEncounter: boolean }
+  >();
   for (const enc of CONTENT_PACK.encounters) {
-    const addFloors = (id: string | undefined): void => {
+    const isBoss = enc.tier === 'boss';
+    const addFloors = (id: string | undefined, bossFlag: boolean): void => {
       if (!id) return;
-      let set = habitatBySpecies.get(id);
-      if (!set) {
-        set = new Set<number>();
-        habitatBySpecies.set(id, set);
+      let info = habitatBySpecies.get(id);
+      if (!info) {
+        info = { floors: new Set<number>(), hasBossEncounter: false };
+        habitatBySpecies.set(id, info);
       }
-      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
-        set.add(f);
+      const minF = Math.max(1, Math.floor(enc.floorMin));
+      const maxF = Math.max(minF, Math.floor(enc.floorMax));
+      for (let f = minF; f <= maxF; f += 1) {
+        info.floors.add(f);
+      }
+      if (bossFlag) {
+        info.hasBossEncounter = true;
       }
     };
-    addFloors(enc.speciesId);
-    addFloors(enc.partnerSpeciesId);
+    addFloors(enc.speciesId, isBoss);
+    addFloors(enc.partnerSpeciesId, false);
     for (const slot of enc.enemySlots ?? []) {
-      addFloors(slot.speciesId);
+      addFloors(slot.speciesId, isBoss && slot.row === 'front');
     }
   }
 
@@ -473,10 +506,12 @@ function buildPreviewCodexData(): { readonly codex: CodexView; readonly totalSpe
   const entries: CodexEntryView[] = CONTENT_PACK.species.map((sp) => {
     const boundCount = boundCounts[sp.id] ?? 0;
     const discovered = boundCount > 0 || seenUnboundIds.has(sp.id);
-    const floors = Array.from(habitatBySpecies.get(sp.id) ?? []).sort((a, b) => a - b);
+    const habitatInfo = habitatBySpecies.get(sp.id);
+    const rawFloors = Array.from(habitatInfo?.floors ?? []).sort((a, b) => a - b);
+    const floors: readonly number[] = rawFloors.length > 0 ? rawFloors : [1];
     const minFloor = floors[0] ?? 1;
-    const maxFloor = floors[floors.length - 1] ?? minFloor;
-    const habitatLabel = minFloor === maxFloor ? `第 ${minFloor} 层` : `第 ${minFloor}–${maxFloor} 层`;
+    const baseHabitat = `第 ${formatFloorRuns(floors)} 层`;
+    const habitatLabel = habitatInfo?.hasBossEncounter ? `${baseHabitat}·镇守` : baseHabitat;
     const skills: CodexSkillSummaryView[] = discovered
       ? sp.skillIds
           .map((id) => skillsById.get(id))
@@ -519,6 +554,7 @@ function buildPreviewCodexData(): { readonly codex: CodexView; readonly totalSpe
       signatureAffixes: discovered ? (sampleAffixes[sp.id] ?? []) : [],
       bondHint,
       minFloor,
+      floors,
       habitatLabel,
       ...(discovered
         ? {

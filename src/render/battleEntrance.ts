@@ -22,7 +22,7 @@ import { PALETTE, hexToRgb, type RgbTuple } from './palette';
 export const BATTLE_ENTRANCE_MS = {
   normalTotal: 1020,
   bossTotal: 1560,
-  reducedTotal: 300,
+  reducedTotal: 840,
 } as const;
 
 export type BattleEntranceMode = 'normal' | 'boss' | 'reduced';
@@ -159,9 +159,9 @@ const EMPTY_DASH: number[] = [];
 const MODE_TIMINGS: Readonly<Record<BattleEntranceMode, ModeTimings>> = {
   normal: {
     totalMs: BATTLE_ENTRANCE_MS.normalTotal,
-    alertEndMs: 220,
-    wipeEndMs: 600,
-    wipeMidMs: 410,
+    alertEndMs: 200,
+    wipeEndMs: 560,
+    wipeMidMs: 380,
     zoomMax: 1.14,
     slideDistPx: 220,
     slideDurationMs: 250,
@@ -169,9 +169,9 @@ const MODE_TIMINGS: Readonly<Record<BattleEntranceMode, ModeTimings>> = {
     unitFadeMs: 190,
     plateDurationMs: 250,
     hudFadeMs: 260,
-    bannerInMs: 120,
-    bannerFadeOutStartMs: 290,
-    bannerOutMs: 130,
+    bannerInMs: 110,
+    bannerFadeOutStartMs: 340,
+    bannerOutMs: 120,
   },
   boss: {
     totalMs: BATTLE_ENTRANCE_MS.bossTotal,
@@ -191,19 +191,19 @@ const MODE_TIMINGS: Readonly<Record<BattleEntranceMode, ModeTimings>> = {
   },
   reduced: {
     totalMs: BATTLE_ENTRANCE_MS.reducedTotal,
-    alertEndMs: 50,
-    wipeEndMs: 210,
-    wipeMidMs: 130,
+    alertEndMs: 120,
+    wipeEndMs: 340,
+    wipeMidMs: 230,
     zoomMax: 1.0,
     slideDistPx: 0,
     slideDurationMs: 1,
     staggerMs: 0,
-    unitFadeMs: 80,
-    plateDurationMs: 80,
-    hudFadeMs: 80,
-    bannerInMs: 27,
-    bannerFadeOutStartMs: 63,
-    bannerOutMs: 27,
+    unitFadeMs: 1,
+    plateDurationMs: 1,
+    hudFadeMs: 1,
+    bannerInMs: 50,
+    bannerFadeOutStartMs: 400,
+    bannerOutMs: 100,
   },
 };
 
@@ -1035,12 +1035,22 @@ export class BattleEntranceDirector {
       snap.allyBackSlideX = normalizeZero(-slideDist);
       snap.foeSlideX = slideDist;
       snap.foeBackSlideX = slideDist;
-      snap.unitAlpha = 0;
-      snap.plateOffsetY = isReduced ? 0 : PLATE_DROP_OFFSET_PX;
-      snap.plateAlpha = 0;
-      snap.bannerAlpha = 0;
-      snap.bannerScale = isReduced ? 1 : BANNER_START_SCALE;
-      snap.hudAlpha = 0;
+      if (isReduced && isSecondHalf) {
+        const revealT = clamp((wp - 0.5) * 2, 0, 1);
+        snap.unitAlpha = 1;
+        snap.plateOffsetY = 0;
+        snap.plateAlpha = 1;
+        snap.bannerAlpha = 0;
+        snap.bannerScale = 1;
+        snap.hudAlpha = easeOutCubic(revealT);
+      } else {
+        snap.unitAlpha = 0;
+        snap.plateOffsetY = isReduced ? 0 : PLATE_DROP_OFFSET_PX;
+        snap.plateAlpha = 0;
+        snap.bannerAlpha = 0;
+        snap.bannerScale = isReduced ? 1 : BANNER_START_SCALE;
+        snap.hudAlpha = 0;
+      }
       return;
     }
 
@@ -1101,31 +1111,19 @@ export class BattleEntranceDirector {
   ): void {
     ctx.save();
     try {
-      ctx.globalAlpha = 1;
-      const edgeColor = this.isBoss ? PALETTE.dangerCoral : PALETTE.amberMuted;
-
+      // Calm low-motion dark-ink cross-dissolve (zero lateral sweep, zero particles, guaranteed opaque at wp=0.5)
+      let veilAlpha = 1;
       if (wp < 0.44) {
-        const curtainW = width * easeOutCubic(clamp(wp / 0.44, 0, 1));
-        if (curtainW > 0.5) {
-          ctx.fillStyle = PALETTE.bgAbyss;
-          ctx.fillRect(0, 0, curtainW, height);
-          ctx.fillStyle = edgeColor;
-          ctx.fillRect(Math.max(0, curtainW - 2), 0, 2, height);
-        }
+        veilAlpha = easeInOutQuad(clamp(wp / 0.44, 0, 1));
       } else if (wp <= 0.56) {
-        // Guaranteed 100% opaque single dark-ink curtain across the seam at wipeProgress === 0.5
+        veilAlpha = 1;
+      } else {
+        veilAlpha = 1 - easeInOutQuad(clamp((wp - 0.56) / 0.44, 0, 1));
+      }
+      if (veilAlpha > 0.005) {
+        ctx.globalAlpha = clamp(veilAlpha, 0, 1);
         ctx.fillStyle = PALETTE.bgAbyss;
         ctx.fillRect(0, 0, width, height);
-      } else {
-        const outT = easeInOutQuad(clamp((wp - 0.56) / 0.44, 0, 1));
-        const leftX = width * outT;
-        const remW = width - leftX;
-        if (remW > 0.5) {
-          ctx.fillStyle = PALETTE.bgAbyss;
-          ctx.fillRect(leftX, 0, remW, height);
-          ctx.fillStyle = edgeColor;
-          ctx.fillRect(leftX, 0, 2, height);
-        }
       }
     } finally {
       ctx.restore();

@@ -661,6 +661,59 @@ function isValidEnemyAdvantageHitsByUid(
   return sum === totalAdvantageHits;
 }
 
+function computeReachableTileMask(
+  tiles: readonly string[],
+  width: number,
+  height: number,
+  start: { readonly x: number; readonly y: number },
+): Uint8Array {
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const startIdx = start.y * width + start.x;
+  if (startIdx < 0 || startIdx >= total || tiles[startIdx] === 'wall') {
+    return visited;
+  }
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  visited[startIdx] = 1;
+  queue[tail++] = startIdx;
+  while (head < tail) {
+    const cur = queue[head++]!;
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    if (cx > 0) {
+      const ni = cur - 1;
+      if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+        visited[ni] = 1;
+        queue[tail++] = ni;
+      }
+    }
+    if (cx + 1 < width) {
+      const ni = cur + 1;
+      if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+        visited[ni] = 1;
+        queue[tail++] = ni;
+      }
+    }
+    if (cy > 0) {
+      const ni = cur - width;
+      if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+        visited[ni] = 1;
+        queue[tail++] = ni;
+      }
+    }
+    if (cy + 1 < height) {
+      const ni = cur + width;
+      if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+        visited[ni] = 1;
+        queue[tail++] = ni;
+      }
+    }
+  }
+  return visited;
+}
+
 function isValidRunStateShape(value: unknown): value is RunState {
   if (!isPlainRecord(value)) {
     return false;
@@ -737,23 +790,47 @@ function isValidRunStateShape(value: unknown): value is RunState {
   const stairsPos = dungeon['stairsPos'] as { readonly x: number; readonly y: number };
   if (
     tiles[playerPos.y * width + playerPos.x] === 'wall' ||
-    tiles[stairsPos.y * width + stairsPos.x] === 'wall'
+    tiles[stairsPos.y * width + stairsPos.x] !== 'stairs_down'
   ) {
+    return false;
+  }
+  const reachable = computeReachableTileMask(tiles as readonly string[], width, height, playerPos);
+  if (reachable[stairsPos.y * width + stairsPos.x] !== 1) {
     return false;
   }
   const encounters = dungeon['encounters'] as readonly {
     readonly id: string;
     readonly tier: string;
     readonly resolved: boolean;
+    readonly pos: { readonly x: number; readonly y: number };
   }[];
   const seenEncounterIds = new Set<string>();
+  const seenUnresolvedEncPos = new Set<number>();
   for (const encounter of encounters) {
     if (seenEncounterIds.has(encounter.id)) {
       return false;
     }
     seenEncounterIds.add(encounter.id);
+    if (!encounter.resolved) {
+      const encIdx = encounter.pos.y * width + encounter.pos.x;
+      if (seenUnresolvedEncPos.has(encIdx)) {
+        return false;
+      }
+      seenUnresolvedEncPos.add(encIdx);
+      if (
+        phase === 'explore' &&
+        encounter.pos.x === playerPos.x &&
+        encounter.pos.y === playerPos.y
+      ) {
+        return false;
+      }
+    }
   }
-  const shrines = dungeon['shrines'] as readonly { readonly id: string }[];
+  const shrines = dungeon['shrines'] as readonly {
+    readonly id: string;
+    readonly claimed: boolean;
+    readonly pos: { readonly x: number; readonly y: number };
+  }[];
   const seenShrineIds = new Set<string>();
   for (const shrine of shrines) {
     if (seenShrineIds.has(shrine.id)) {
@@ -762,8 +839,10 @@ function isValidRunStateShape(value: unknown): value is RunState {
     seenShrineIds.add(shrine.id);
   }
   if (dungeon['stairsUnlocked'] === false) {
-    const hasUnresolvedBoss = encounters.some((e) => e.tier === 'boss' && !e.resolved);
-    if (dungeon['isBossFloor'] !== true || !hasUnresolvedBoss) {
+    const hasReachableUnresolvedBoss = encounters.some(
+      (e) => e.tier === 'boss' && !e.resolved && reachable[e.pos.y * width + e.pos.x] === 1,
+    );
+    if (dungeon['isBossFloor'] !== true || !hasReachableUnresolvedBoss) {
       return false;
     }
   }
@@ -866,9 +945,16 @@ function isValidRunStateShape(value: unknown): value is RunState {
       seenIntentActors.add(intent.actorUid);
     }
     if (
-      battle['pactTargetUid'] !== null &&
+      battle['pactTargetUid'] === null ||
       !livingEnemyUidSet.has(battle['pactTargetUid'] as string)
     ) {
+      return false;
+    }
+    if (seenIntentActors.size !== livingEnemyUidSet.size) {
+      return false;
+    }
+    const activeBattleMember = members[activeIndex] as { readonly row?: string } | undefined;
+    if (activeBattleMember?.row !== 'front') {
       return false;
     }
     if (
@@ -977,13 +1063,26 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
 
   const sanctuaries = dungeon['sanctuaries'];
-  let validSanctuaries: readonly { readonly id: string; readonly used: boolean }[] | undefined;
+  if (sanctuaryMode === true && (dungeon['floorIndex'] as number) >= 2 && sanctuaries === undefined) {
+    return false;
+  }
+  let validSanctuaries:
+    | readonly {
+        readonly id: string;
+        readonly used: boolean;
+        readonly pos: { readonly x: number; readonly y: number };
+      }[]
+    | undefined;
   if (sanctuaries !== undefined) {
     if (sanctuaryMode !== true || !Array.isArray(sanctuaries) || sanctuaries.length > MAX_SANCTUARIES) {
       return false;
     }
     const seenSanctuaryIds = new Set<string>();
-    const checked: { readonly id: string; readonly used: boolean }[] = [];
+    const checked: {
+      readonly id: string;
+      readonly used: boolean;
+      readonly pos: { readonly x: number; readonly y: number };
+    }[] = [];
     for (const node of sanctuaries) {
       if (!isValidSanctuaryNode(node, width, height, tiles)) {
         return false;
@@ -991,8 +1090,14 @@ function isValidRunStateShape(value: unknown): value is RunState {
       if (seenSanctuaryIds.has(node.id)) {
         return false;
       }
+      if (node.pos.x === stairsPos.x && node.pos.y === stairsPos.y) {
+        return false;
+      }
+      if (shrines.some((sh) => !sh.claimed && sh.pos.x === node.pos.x && sh.pos.y === node.pos.y)) {
+        return false;
+      }
       seenSanctuaryIds.add(node.id);
-      checked.push({ id: node.id, used: node.used });
+      checked.push({ id: node.id, used: node.used, pos: node.pos });
     }
     validSanctuaries = checked;
   }
@@ -1009,7 +1114,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
       return false;
     }
     const matchedSanctuary = validSanctuaries.find((s) => s.id === pendingSanctuaryId);
-    if (matchedSanctuary === undefined || matchedSanctuary.used) {
+    if (
+      matchedSanctuary === undefined ||
+      matchedSanctuary.used ||
+      matchedSanctuary.pos.x !== playerPos.x ||
+      matchedSanctuary.pos.y !== playerPos.y
+    ) {
       return false;
     }
   }

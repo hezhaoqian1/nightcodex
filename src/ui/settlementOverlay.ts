@@ -121,6 +121,7 @@ export function mountSettlementOverlay(
   card.setAttribute('role', 'dialog');
   card.setAttribute('aria-modal', 'true');
   card.setAttribute('aria-labelledby', titleId);
+  card.tabIndex = -1;
 
   // Header
   const header = createEl('header', 'nc-settlement-header');
@@ -209,6 +210,50 @@ export function mountSettlementOverlay(
     handlers?.onOpenCodex?.();
   };
 
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (!openState || destroyed || backdrop.hidden || event.key !== 'Tab') {
+      return;
+    }
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && typeof (active as Element).closest === 'function') {
+      const activeDialog = (active as Element).closest('[role="dialog"]');
+      if (activeDialog !== null && activeDialog !== card) {
+        return;
+      }
+    }
+    const focusables: HTMLButtonElement[] = [];
+    if (!restartBtn.hidden && !restartBtn.disabled) {
+      focusables.push(restartBtn);
+    }
+    if (!codexBtn.hidden && !codexBtn.disabled) {
+      focusables.push(codexBtn);
+    }
+    if (focusables.length === 0) {
+      event.preventDefault?.();
+      card.focus?.();
+      return;
+    }
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const activeIndex = focusables.indexOf(active as HTMLButtonElement);
+    const insideModal = activeIndex >= 0 || active === card;
+    if (event.shiftKey) {
+      if (!insideModal || active === first || active === card) {
+        event.preventDefault?.();
+        last.focus?.();
+      }
+    } else if (!insideModal || active === last) {
+      event.preventDefault?.();
+      first.focus?.();
+    }
+  };
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
+
   restartBtn.addEventListener('click', onRestartClick);
   codexBtn.addEventListener('click', onCodexClick);
   container.appendChild(backdrop);
@@ -228,6 +273,7 @@ export function mountSettlementOverlay(
     if (destroyed) {
       return;
     }
+    const wasOpen = openState;
     if (settlement === null) {
       openState = false;
       backdrop.hidden = true;
@@ -432,6 +478,16 @@ export function mountSettlementOverlay(
     restartBtn.disabled = restartDisabled;
     restartBtn.textContent = isPreview ? '预览模式结算展示' : '[R] 携兽谱再潜一夜';
     codexBtn.hidden = codexHidden;
+
+    if (!wasOpen && openState) {
+      if (!restartBtn.disabled) {
+        restartBtn.focus?.();
+      } else if (!codexBtn.hidden) {
+        codexBtn.focus?.();
+      } else {
+        card.focus?.();
+      }
+    }
   }
 
   function isOpen(): boolean {
@@ -444,6 +500,13 @@ export function mountSettlementOverlay(
     }
     destroyed = true;
     openState = false;
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    }
     restartBtn.removeEventListener('click', onRestartClick);
     codexBtn.removeEventListener('click', onCodexClick);
     clearBoundList();

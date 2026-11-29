@@ -591,10 +591,10 @@ describe('R12 Issue #1 — Battle stage target & snipe pill layering + halo clea
       expect(worldVfxEnd).toBeGreaterThan(worldVfxStart + 1); // world VFX actually emitted draw ops
       expect(overlayVfxStart).toBeGreaterThan(worldVfxEnd);
 
-      const frontTargetPill = rec.texts.find((t) => t.text === '◎ 攻击目标');
+      const frontTargetPill = rec.texts.find((t) => t.text === '◎ 结契 / 主选');
       const backSnipePill = rec.texts.find((t) => t.text === '[J] 越排目标');
 
-      expect(frontTargetPill, 'Expected front target pill `◎ 攻击目标` to render').toBeDefined();
+      expect(frontTargetPill, 'Expected front target pill `◎ 结契 / 主选` to render during auto-snipe').toBeDefined();
       expect(backSnipePill, 'Expected back snipe pill `[J] 越排目标` to render').toBeDefined();
 
       // Both pills MUST render >= 12px font size
