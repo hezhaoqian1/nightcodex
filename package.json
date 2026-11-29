@@ -9,7 +9,8 @@
     "preview": "vite preview --host 127.0.0.1 --port 16780",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2",
-    "test:watch": "vitest --maxWorkers=2"
+    "test:watch": "vitest --maxWorkers=2",
+    "parity": "node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts"
   },
   "dependencies": {
     "phaser": "3.90"
