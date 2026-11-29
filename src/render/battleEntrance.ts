@@ -1,0 +1,1496 @@
+/**
+ * Procedural Canvas2D Battle Entrance Staging Director for Nightcodex (夜谱).
+ *
+ * Orchestrates the multi-beat explore-to-battle transition:
+ *   1. `alert`  — Eastern seal-diamond `!` indicator above the triggered foe + explore camera push/focus.
+ *   2. `wipe`   — 7-band calligraphic ink-wash & swirling ember-ash curtain sealing 100% opaque at
+ *                 `wipeProgress === 0.5`, where `renderScene` flips seamlessly from `'explore'` to `'battle'`.
+ *   3. `arrive` — Staggered ally/foe slide-ins, top status plate drop-in, HUD fade-in, and ceremonial
+ *                 "第 1 回合" / "镇守遭遇 · 第 1 回合" carved dark-ink seal tablet.
+ *
+ * Design & performance redlines:
+ * - Zero per-frame heap array allocations during `update()`, `drawExploreAlert()`, and `drawOverlay()`.
+ * - Deterministic visual randomness via `createVisualRng` from `./coords` (non-deterministic RNG forbidden).
+ * - Photosensitivity safe: never emits pure white full-screen or accent fills.
+ * - Every rendered Canvas2D text uses `>= VIEWPORT.minFontPx` (12px) with dark ink outline halo.
+ * - Balanced `ctx.save()` / `ctx.restore()` and strict finiteness guards on all numeric inputs.
+ */
+
+import { VIEWPORT, createVisualRng, hashVisualSeed, type Point2D } from './coords';
+import { PALETTE, hexToRgb, type RgbTuple } from './palette';
+
+export const BATTLE_ENTRANCE_MS = {
+  normalTotal: 1020,
+  bossTotal: 1560,
+  reducedTotal: 300,
+} as const;
+
+export type BattleEntranceMode = 'normal' | 'boss' | 'reduced';
+export type BattleEntrancePhase = 'idle' | 'alert' | 'wipe' | 'arrive';
+
+export interface BattleEntranceStartOptions {
+  readonly isBoss: boolean;
+  readonly reducedMotion: boolean;
+  readonly enemyWorldPos: Point2D;
+  readonly playerWorldPos: Point2D;
+  readonly enemyName?: string;
+  readonly roundLabel?: string;
+  readonly seed?: number;
+}
+
+export interface BattleEntranceSnapshot {
+  readonly active: boolean;
+  readonly mode: BattleEntranceMode;
+  readonly phase: BattleEntrancePhase;
+  readonly renderScene: 'explore' | 'battle';
+  readonly inputLocked: boolean;
+  readonly elapsedMs: number;
+  readonly totalMs: number;
+  readonly cameraZoom: number;
+  readonly cameraFocusX: number;
+  readonly cameraFocusY: number;
+  readonly enemyWorldPos: Point2D;
+  readonly alertProgress: number;
+  readonly wipeProgress: number;
+  readonly allySlideX: number;
+  readonly allyBackSlideX: number;
+  readonly foeSlideX: number;
+  readonly foeBackSlideX: number;
+  readonly unitAlpha: number;
+  readonly plateOffsetY: number;
+  readonly plateAlpha: number;
+  readonly bannerAlpha: number;
+  readonly bannerScale: number;
+  readonly hudAlpha: number;
+}
+
+interface MutablePoint2D {
+  x: number;
+  y: number;
+}
+
+interface MutableBattleEntranceSnapshot {
+  active: boolean;
+  mode: BattleEntranceMode;
+  phase: BattleEntrancePhase;
+  renderScene: 'explore' | 'battle';
+  inputLocked: boolean;
+  elapsedMs: number;
+  totalMs: number;
+  cameraZoom: number;
+  cameraFocusX: number;
+  cameraFocusY: number;
+  enemyWorldPos: Point2D;
+  alertProgress: number;
+  wipeProgress: number;
+  allySlideX: number;
+  allyBackSlideX: number;
+  foeSlideX: number;
+  foeBackSlideX: number;
+  unitAlpha: number;
+  plateOffsetY: number;
+  plateAlpha: number;
+  bannerAlpha: number;
+  bannerScale: number;
+  hudAlpha: number;
+}
+
+interface ModeTimings {
+  readonly totalMs: number;
+  readonly alertEndMs: number;
+  readonly wipeEndMs: number;
+  readonly wipeMidMs: number;
+  readonly zoomMax: number;
+  readonly slideDistPx: number;
+  readonly slideDurationMs: number;
+  readonly staggerMs: number;
+  readonly unitFadeMs: number;
+  readonly plateDurationMs: number;
+  readonly hudFadeMs: number;
+  readonly bannerInMs: number;
+  readonly bannerFadeOutStartMs: number;
+  readonly bannerOutMs: number;
+}
+
+interface InkBrushBand {
+  direction: 1 | -1;
+  staggerIn: number;
+  staggerOut: number;
+  tooth0: number;
+  tooth1: number;
+  tooth2: number;
+  tooth3: number;
+  tooth4: number;
+  useAbyss: boolean;
+  rimTone: 0 | 1 | 2;
+}
+
+interface AshMote {
+  baseX: number;
+  baseY: number;
+  driftX: number;
+  swirlAmpY: number;
+  swirlFreq: number;
+  swirlPhase: number;
+  size: number;
+  stretch: number;
+  angle: number;
+  spin: number;
+  toneIndex: 0 | 1 | 2 | 3;
+  peakAlpha: number;
+  lifeOffset: number;
+}
+
+const BAND_COUNT = 7;
+const MAX_ASH_MOTES = 28;
+const NORMAL_ASH_MOTES = 26;
+const PLATE_DROP_OFFSET_PX = -36;
+const CAMERA_FOCUS_BLEND_MAX = 0.55;
+const BANNER_START_SCALE = 1.18;
+
+const DEFAULT_ROUND_LABEL = '第 1 回合';
+const DEFAULT_BOSS_ROUND_LABEL = '镇守遭遇 · 第 1 回合';
+const PREWARM_BOSS_SUBTITLE = '镇碑兽尊';
+
+const FONT_SERIF = '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "Microsoft YaHei", serif';
+const FONT_SANS = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+const EMPTY_DASH: number[] = [];
+
+const MODE_TIMINGS: Readonly<Record<BattleEntranceMode, ModeTimings>> = {
+  normal: {
+    totalMs: BATTLE_ENTRANCE_MS.normalTotal,
+    alertEndMs: 220,
+    wipeEndMs: 600,
+    wipeMidMs: 410,
+    zoomMax: 1.14,
+    slideDistPx: 220,
+    slideDurationMs: 250,
+    staggerMs: 55,
+    unitFadeMs: 190,
+    plateDurationMs: 250,
+    hudFadeMs: 260,
+    bannerInMs: 120,
+    bannerFadeOutStartMs: 290,
+    bannerOutMs: 130,
+  },
+  boss: {
+    totalMs: BATTLE_ENTRANCE_MS.bossTotal,
+    alertEndMs: 340,
+    wipeEndMs: 880,
+    wipeMidMs: 610,
+    zoomMax: 1.2,
+    slideDistPx: 280,
+    slideDurationMs: 320,
+    staggerMs: 55,
+    unitFadeMs: 240,
+    plateDurationMs: 320,
+    hudFadeMs: 320,
+    bannerInMs: 160,
+    bannerFadeOutStartMs: 500,
+    bannerOutMs: 180,
+  },
+  reduced: {
+    totalMs: BATTLE_ENTRANCE_MS.reducedTotal,
+    alertEndMs: 50,
+    wipeEndMs: 210,
+    wipeMidMs: 130,
+    zoomMax: 1.0,
+    slideDistPx: 0,
+    slideDurationMs: 1,
+    staggerMs: 0,
+    unitFadeMs: 80,
+    plateDurationMs: 80,
+    hudFadeMs: 80,
+    bannerInMs: 27,
+    bannerFadeOutStartMs: 63,
+    bannerOutMs: 27,
+  },
+};
+
+// Pre-decoded RGB tuples from locked PALETTE tokens so per-frame rgba formatting allocates zero objects.
+const RGB_BG_ABYSS: RgbTuple = hexToRgb(PALETTE.bgAbyss);
+const RGB_INK_DEEP: RgbTuple = hexToRgb(PALETTE.inkDeep);
+const RGB_INK_WASH: RgbTuple = hexToRgb(PALETTE.inkWash);
+const RGB_JADE_DARK: RgbTuple = hexToRgb(PALETTE.jadeDark);
+const RGB_JADE_MID: RgbTuple = hexToRgb(PALETTE.jadeMid);
+const RGB_JADE_BRIGHT: RgbTuple = hexToRgb(PALETTE.jadeBright);
+const RGB_AMBER_PRIMARY: RgbTuple = hexToRgb(PALETTE.amberPrimary);
+const RGB_AMBER_BRIGHT: RgbTuple = hexToRgb(PALETTE.amberBright);
+const RGB_CLAN_EMBER: RgbTuple = hexToRgb(PALETTE.clanEmber);
+const RGB_EL_FIRE: RgbTuple = hexToRgb(PALETTE.elFire);
+const RGB_DANGER_CORAL: RgbTuple = hexToRgb(PALETTE.dangerCoral);
+const RGB_TEXT_MUTED: RgbTuple = hexToRgb(PALETTE.textMuted);
+
+function rgba(rgb: RgbTuple, alpha: number): string {
+  const a = clamp(alpha, 0, 1);
+  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${a.toFixed(3)})`;
+}
+
+const MAX_CACHED_BANNER_GRADIENTS_PER_CTX = 32;
+const bannerGradientCacheByCtx = new WeakMap<
+  CanvasRenderingContext2D,
+  Map<string, CanvasGradient>
+>();
+
+function getCachedBannerBgGradient(
+  ctx: CanvasRenderingContext2D,
+  halfH: number,
+): CanvasGradient {
+  const qHalfH = Math.round(halfH * 2) / 2;
+  const key = `banner:${qHalfH}`;
+  let cache = bannerGradientCacheByCtx.get(ctx);
+  if (cache === undefined) {
+    cache = new Map<string, CanvasGradient>();
+    bannerGradientCacheByCtx.set(ctx, cache);
+  }
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const grad = ctx.createLinearGradient(0, -qHalfH, 0, qHalfH);
+  grad.addColorStop(0, rgba(RGB_INK_DEEP, 0.96));
+  grad.addColorStop(1, rgba(RGB_BG_ABYSS, 0.94));
+  if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
+    cache.clear();
+  }
+  cache.set(key, grad);
+  return grad;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
+function easeOutQuad(t: number): number {
+  const u = 1 - clamp(t, 0, 1);
+  return 1 - u * u;
+}
+
+function easeOutCubic(t: number): number {
+  const u = 1 - clamp(t, 0, 1);
+  return 1 - u * u * u;
+}
+
+function easeInOutQuad(t: number): number {
+  const c = clamp(t, 0, 1);
+  return c < 0.5 ? 2 * c * c : 1 - (-2 * c + 2) * (-2 * c + 2) * 0.5;
+}
+
+function safeFontSize(sizePx: number): number {
+  if (!Number.isFinite(sizePx)) {
+    return VIEWPORT.minFontPx;
+  }
+  return Math.max(VIEWPORT.minFontPx, Math.round(sizePx));
+}
+
+function measureTextWidthSafe(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  fontPx: number,
+): number {
+  if (typeof ctx.measureText === 'function') {
+    const measured = ctx.measureText(text).width;
+    if (Number.isFinite(measured) && measured > 0) {
+      return measured;
+    }
+  }
+  return text.length * fontPx * 0.72;
+}
+
+function traceDiamond(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  halfW: number,
+  halfH: number,
+): void {
+  ctx.moveTo(cx, cy - halfH);
+  ctx.lineTo(cx + halfW, cy);
+  ctx.lineTo(cx, cy + halfH);
+  ctx.lineTo(cx - halfW, cy);
+  ctx.closePath();
+}
+
+function traceChamferedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  chamfer: number,
+): void {
+  const c = Math.min(chamfer, w * 0.25, h * 0.45);
+  ctx.moveTo(x + c, y);
+  ctx.lineTo(x + w - c, y);
+  ctx.lineTo(x + w, y + c);
+  ctx.lineTo(x + w, y + h - c);
+  ctx.lineTo(x + w - c, y + h);
+  ctx.lineTo(x + c, y + h);
+  ctx.lineTo(x, y + h - c);
+  ctx.lineTo(x, y + c);
+  ctx.closePath();
+}
+
+function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash(segments);
+  }
+}
+
+function drawOutlinedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fillColor: string,
+  strokeWidth: number,
+  maxWidth: number,
+): void {
+  if (typeof ctx.strokeText === 'function') {
+    ctx.strokeStyle = PALETTE.inkDeep;
+    ctx.lineWidth = Math.max(1, strokeWidth);
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.strokeText(text, x, y, maxWidth);
+  }
+  if (typeof ctx.fillText === 'function') {
+    ctx.fillStyle = fillColor;
+    ctx.fillText(text, x, y, maxWidth);
+  }
+}
+
+function createEmptyBand(index: number): InkBrushBand {
+  return {
+    direction: index % 2 === 0 ? 1 : -1,
+    staggerIn: 0,
+    staggerOut: 0,
+    tooth0: 0.4,
+    tooth1: 0.7,
+    tooth2: 0.5,
+    tooth3: 0.8,
+    tooth4: 0.45,
+    useAbyss: index % 2 === 0,
+    rimTone: 0,
+  };
+}
+
+function createEmptyAshMote(): AshMote {
+  return {
+    baseX: 0.5,
+    baseY: 0.5,
+    driftX: 0.25,
+    swirlAmpY: 16,
+    swirlFreq: 5,
+    swirlPhase: 0,
+    size: 3,
+    stretch: 1.5,
+    angle: 0,
+    spin: 2,
+    toneIndex: 0,
+    peakAlpha: 0.8,
+    lifeOffset: 0,
+  };
+}
+
+function resolveSeed(options: BattleEntranceStartOptions, px: number, py: number, ex: number, ey: number): number {
+  if (options.seed !== undefined && Number.isFinite(options.seed)) {
+    return options.seed >>> 0;
+  }
+  const tag = `${options.isBoss ? 'B' : 'N'}:${px.toFixed(2)},${py.toFixed(2)}>${ex.toFixed(2)},${ey.toFixed(2)}:${options.enemyName ?? ''}`;
+  return hashVisualSeed(tag);
+}
+
+/**
+ * Zero-per-frame-allocation Canvas2D director driving the staged explore -> battle entrance.
+ */
+export class BattleEntranceDirector {
+  private active = false;
+  private mode: BattleEntranceMode = 'normal';
+  private isBoss = false;
+  private elapsedMs = 0;
+  private totalMs = 0;
+  private playerX = 0;
+  private playerY = 0;
+  private enemyX = 0;
+  private enemyY = 0;
+  private enemyName = '';
+  private roundLabel = DEFAULT_ROUND_LABEL;
+  private seed = 0x51a7c0de;
+  private activeMoteCount = 0;
+
+  private readonly enemyPosRef: MutablePoint2D = { x: 0, y: 0 };
+  private readonly bands: InkBrushBand[];
+  private readonly motes: AshMote[];
+  private readonly snapshot: MutableBattleEntranceSnapshot;
+
+  constructor() {
+    this.bands = new Array<InkBrushBand>(BAND_COUNT);
+    for (let i = 0; i < BAND_COUNT; i++) {
+      this.bands[i] = createEmptyBand(i);
+    }
+
+    this.motes = new Array<AshMote>(MAX_ASH_MOTES);
+    for (let i = 0; i < MAX_ASH_MOTES; i++) {
+      this.motes[i] = createEmptyAshMote();
+    }
+
+    this.snapshot = {
+      active: false,
+      mode: 'normal',
+      phase: 'idle',
+      renderScene: 'battle',
+      inputLocked: false,
+      elapsedMs: 0,
+      totalMs: 0,
+      cameraZoom: 1,
+      cameraFocusX: 0,
+      cameraFocusY: 0,
+      enemyWorldPos: this.enemyPosRef,
+      alertProgress: 0,
+      wipeProgress: 0,
+      allySlideX: 0,
+      allyBackSlideX: 0,
+      foeSlideX: 0,
+      foeBackSlideX: 0,
+      unitAlpha: 1,
+      plateOffsetY: 0,
+      plateAlpha: 1,
+      bannerAlpha: 0,
+      bannerScale: 1,
+      hudAlpha: 1,
+    };
+
+    this.populateVisualPools(this.seed, false);
+  }
+
+  public start(options: BattleEntranceStartOptions): void {
+    const px = finiteOr(options.playerWorldPos?.x, 0);
+    const py = finiteOr(options.playerWorldPos?.y, 0);
+    const ex = finiteOr(options.enemyWorldPos?.x, px);
+    const ey = finiteOr(options.enemyWorldPos?.y, py);
+
+    this.isBoss = options.isBoss === true;
+    this.mode = options.reducedMotion ? 'reduced' : this.isBoss ? 'boss' : 'normal';
+    const timings = MODE_TIMINGS[this.mode];
+
+    this.totalMs = timings.totalMs;
+    this.elapsedMs = 0;
+    this.active = true;
+    this.playerX = px;
+    this.playerY = py;
+    this.enemyX = ex;
+    this.enemyY = ey;
+    this.enemyPosRef.x = ex;
+    this.enemyPosRef.y = ey;
+
+    const rawName = typeof options.enemyName === 'string' ? options.enemyName.trim() : '';
+    this.enemyName = rawName;
+
+    const rawLabel = typeof options.roundLabel === 'string' ? options.roundLabel.trim() : '';
+    this.roundLabel =
+      rawLabel.length > 0
+        ? rawLabel
+        : this.isBoss
+          ? DEFAULT_BOSS_ROUND_LABEL
+          : DEFAULT_ROUND_LABEL;
+
+    this.seed = resolveSeed(options, px, py, ex, ey);
+    this.activeMoteCount =
+      this.mode === 'reduced' ? 0 : this.mode === 'boss' ? MAX_ASH_MOTES : NORMAL_ASH_MOTES;
+
+    this.populateVisualPools(this.seed, this.isBoss);
+    this.recomputeSnapshot();
+  }
+
+  /**
+   * Advance the entrance sequence by `dtSec` seconds.
+   * Returns `true` while active OR on the exact frame the sequence finishes so callers redraw once more.
+   */
+  public update(dtSec: number): boolean {
+    if (!this.active) {
+      return false;
+    }
+
+    if (Number.isFinite(dtSec) && dtSec > 0) {
+      this.elapsedMs += dtSec * 1000;
+    }
+
+    if (this.elapsedMs >= this.totalMs) {
+      this.elapsedMs = this.totalMs;
+      this.active = false;
+      this.recomputeSnapshot();
+      return true;
+    }
+
+    this.recomputeSnapshot();
+    return true;
+  }
+
+  /**
+   * Immediately skips an active entrance sequence, unlocking input and settling to battle idle.
+   * Returns `true` if an active sequence was skipped, `false` if already idle.
+   */
+  public skip(): boolean {
+    if (!this.active) {
+      return false;
+    }
+    this.elapsedMs = this.totalMs;
+    this.active = false;
+    this.recomputeSnapshot();
+    return true;
+  }
+
+  public reset(): void {
+    this.active = false;
+    this.mode = 'normal';
+    this.isBoss = false;
+    this.elapsedMs = 0;
+    this.totalMs = 0;
+    this.playerX = 0;
+    this.playerY = 0;
+    this.enemyX = 0;
+    this.enemyY = 0;
+    this.enemyPosRef.x = 0;
+    this.enemyPosRef.y = 0;
+    this.enemyName = '';
+    this.roundLabel = DEFAULT_ROUND_LABEL;
+    this.activeMoteCount = 0;
+    this.recomputeSnapshot();
+  }
+
+  public isActive(): boolean {
+    return this.active;
+  }
+
+  public isInputLocked(): boolean {
+    return this.snapshot.inputLocked;
+  }
+
+  /**
+   * Returns the reused internal snapshot view updated in-place for zero GC churn.
+   */
+  public getSnapshot(): BattleEntranceSnapshot {
+    return this.snapshot;
+  }
+
+  /**
+   * Draws the Eastern seal-diamond `!` exclamation mark above the triggered enemy during explore alert.
+   */
+  public drawExploreAlert(
+    ctx: CanvasRenderingContext2D,
+    enemyScreenX: number,
+    enemyScreenY: number,
+    tileSize: number,
+    width: number,
+    height: number,
+  ): void {
+    if (!this.active || this.snapshot.renderScene !== 'explore') {
+      return;
+    }
+    if (
+      !Number.isFinite(enemyScreenX) ||
+      !Number.isFinite(enemyScreenY) ||
+      !Number.isFinite(tileSize) ||
+      tileSize <= 0 ||
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width <= 0 ||
+      height <= 0
+    ) {
+      return;
+    }
+
+    const p = clamp(this.snapshot.alertProgress, 0, 1);
+    const isReduced = this.mode === 'reduced';
+    const isBoss = this.isBoss;
+    const baseR = clamp(tileSize * 0.36, 15, 28) * (isBoss ? 1.14 : 1.0);
+
+    let popScale = 1.0;
+    let liftY = 0;
+    if (!isReduced) {
+      if (p < 0.42) {
+        popScale = 0.38 + 0.86 * easeOutCubic(p / 0.42);
+      } else if (p < 0.72) {
+        popScale = 1.24 - 0.28 * easeInOutQuad((p - 0.42) / 0.3);
+      } else {
+        popScale = 0.96 + 0.04 * easeOutQuad((p - 0.72) / 0.28);
+      }
+      liftY = -5 * easeOutCubic(clamp(p / 0.5, 0, 1));
+    }
+
+    const safePad = VIEWPORT.safePadding;
+    const clampMargin = baseR * 1.55;
+    const minX = safePad + clampMargin;
+    const maxX = width - safePad - clampMargin;
+    const cx = minX <= maxX ? clamp(enemyScreenX, minX, maxX) : width * 0.5;
+
+    const targetY = enemyScreenY - tileSize * 0.85 + liftY;
+    const minY = safePad + clampMargin;
+    const maxY = height - safePad - clampMargin;
+    const cy = minY <= maxY ? clamp(targetY, minY, maxY) : height * 0.5;
+
+    const rimColor = isBoss ? PALETTE.dangerCoral : PALETTE.amberBright;
+    const accentColor = isBoss ? PALETTE.amberPrimary : PALETTE.foeOchre;
+    const innerLineColor = isBoss ? rgba(RGB_AMBER_BRIGHT, 0.8) : rgba(RGB_JADE_MID, 0.7);
+
+    ctx.save();
+    try {
+      ctx.translate(cx, cy);
+      ctx.scale(popScale, popScale);
+      setLineDashSafe(ctx, EMPTY_DASH);
+
+      // 1. Expanding resonance diamond pulse (suppressed in reducedMotion)
+      if (!isReduced && p > 0.02 && p < 0.96) {
+        const ringAlpha = (1 - p) * 0.72;
+        const ringR = baseR * (1.02 + 0.82 * easeOutCubic(p));
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0, ringR, ringR);
+        ctx.strokeStyle = isBoss ? rgba(RGB_DANGER_CORAL, ringAlpha) : rgba(RGB_AMBER_PRIMARY, ringAlpha);
+        ctx.lineWidth = isBoss ? 2.2 : 1.6;
+        ctx.stroke();
+      }
+
+      // 2. Boss outer crimson-gold double seal ring with cardinal corner ticks
+      if (isBoss) {
+        const outerR = baseR * 1.26;
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0, outerR, outerR);
+        ctx.strokeStyle = PALETTE.dangerCoral;
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        const midR = baseR * 1.12;
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0, midR, midR);
+        ctx.strokeStyle = PALETTE.amberBright;
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+
+        // Four subtle gilded cardinal prongs
+        const prongIn = outerR * 0.98;
+        const prongOut = outerR * 1.18;
+        ctx.beginPath();
+        ctx.moveTo(0, -prongIn);
+        ctx.lineTo(0, -prongOut);
+        ctx.moveTo(0, prongIn);
+        ctx.lineTo(0, prongOut);
+        ctx.moveTo(-prongIn, 0);
+        ctx.lineTo(-prongOut, 0);
+        ctx.moveTo(prongIn, 0);
+        ctx.lineTo(prongOut, 0);
+        ctx.strokeStyle = PALETTE.amberPrimary;
+        ctx.lineWidth = 1.6;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+
+      // 3. Drop shadow + carved dark-ink seal diamond body
+      ctx.beginPath();
+      traceDiamond(ctx, 0, 2.5, baseR * 1.03, baseR * 1.03);
+      ctx.fillStyle = rgba(RGB_BG_ABYSS, 0.72);
+      ctx.fill();
+
+      ctx.beginPath();
+      traceDiamond(ctx, 0, 0, baseR, baseR);
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.fill();
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = isBoss ? 2.6 : 2.2;
+      ctx.lineJoin = 'miter';
+      ctx.miterLimit = 2.5;
+      ctx.stroke();
+
+      // Recessed inner jade/gold hairline diamond
+      ctx.beginPath();
+      traceDiamond(ctx, 0, 0, baseR * 0.76, baseR * 0.76);
+      ctx.strokeStyle = innerLineColor;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // 4. Twin shock-tick accents flanking upper-left & upper-right of the seal
+      const tickSpread = isReduced ? 1.0 : 0.75 + 0.35 * easeOutCubic(p);
+      const tickStartR = baseR * (isBoss ? 1.28 : 1.08);
+      const tickLen = baseR * 0.44 * tickSpread;
+
+      ctx.lineCap = 'round';
+      // Upper outer twin ticks
+      ctx.beginPath();
+      ctx.moveTo(-tickStartR * 0.74, -tickStartR * 0.66);
+      ctx.lineTo(-tickStartR * 0.74 - tickLen * 0.78, -tickStartR * 0.66 - tickLen * 0.72);
+      ctx.moveTo(tickStartR * 0.74, -tickStartR * 0.66);
+      ctx.lineTo(tickStartR * 0.74 + tickLen * 0.78, -tickStartR * 0.66 - tickLen * 0.72);
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = isBoss ? 2.4 : 2.0;
+      ctx.stroke();
+
+      // Secondary lower-angle twin ticks
+      ctx.beginPath();
+      ctx.moveTo(-tickStartR * 0.94, -tickStartR * 0.22);
+      ctx.lineTo(-tickStartR * 0.94 - tickLen * 0.72, -tickStartR * 0.22 - tickLen * 0.24);
+      ctx.moveTo(tickStartR * 0.94, -tickStartR * 0.22);
+      ctx.lineTo(tickStartR * 0.94 + tickLen * 0.72, -tickStartR * 0.22 - tickLen * 0.24);
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // 5. Crisp serif "!" exclamation glyph (strictly >= 12px) with ink outline
+      const fontPx = safeFontSize(baseR * 1.12);
+      ctx.font = `800 ${fontPx}px ${FONT_SERIF}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawOutlinedText(
+        ctx,
+        '!',
+        0,
+        1,
+        isBoss ? PALETTE.amberBright : PALETTE.textPrimary,
+        3.2,
+        baseR * 1.6,
+      );
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Draws full-viewport wipe curtain during `'wipe'` and ceremonial round banner during `'arrive'`.
+   */
+  public drawOverlay(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+    if (!this.active || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return;
+    }
+
+    if (this.snapshot.phase === 'wipe') {
+      if (this.mode === 'reduced') {
+        this.drawReducedWipe(ctx, width, height, this.snapshot.wipeProgress);
+      } else {
+        this.drawInkWashWipe(ctx, width, height, this.snapshot.wipeProgress);
+      }
+      return;
+    }
+
+    if (this.snapshot.phase === 'arrive' && this.snapshot.bannerAlpha > 0.01) {
+      this.drawArriveBanner(ctx, width, height);
+    }
+  }
+
+  /**
+   * Pre-compiles alert, wipe curtain, and arrive banner Canvas2D paths/gradients/fonts on Frame 0
+   * while leaving the director's prior state completely intact.
+   */
+  public prewarm(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return;
+    }
+
+    const prevActive = this.active;
+    const prevMode = this.mode;
+    const prevIsBoss = this.isBoss;
+    const prevElapsedMs = this.elapsedMs;
+    const prevTotalMs = this.totalMs;
+    const prevPlayerX = this.playerX;
+    const prevPlayerY = this.playerY;
+    const prevEnemyX = this.enemyX;
+    const prevEnemyY = this.enemyY;
+    const prevEnemyName = this.enemyName;
+    const prevRoundLabel = this.roundLabel;
+    const prevSeed = this.seed;
+    const prevActiveMoteCount = this.activeMoteCount;
+
+    try {
+      // 1. Warm normal alert + wipe mid-sweep + wipe peak seam
+      this.start({
+        isBoss: false,
+        reducedMotion: false,
+        enemyWorldPos: { x: 8, y: 5 },
+        playerWorldPos: { x: 5, y: 5 },
+        seed: 0x1a2b3c4d,
+      });
+      this.elapsedMs = 110;
+      this.recomputeSnapshot();
+      this.drawExploreAlert(ctx, width * 0.5, height * 0.5, 48, width, height);
+
+      this.elapsedMs = 310;
+      this.recomputeSnapshot();
+      this.drawOverlay(ctx, width, height);
+
+      this.elapsedMs = MODE_TIMINGS.normal.wipeMidMs;
+      this.recomputeSnapshot();
+      this.drawOverlay(ctx, width, height);
+
+      // 2. Warm boss alert + boss arrive banner with subtitle
+      this.start({
+        isBoss: true,
+        reducedMotion: false,
+        enemyWorldPos: { x: 8, y: 5 },
+        playerWorldPos: { x: 5, y: 5 },
+        enemyName: PREWARM_BOSS_SUBTITLE,
+        seed: 0x5d6e7f80,
+      });
+      this.elapsedMs = 160;
+      this.recomputeSnapshot();
+      this.drawExploreAlert(ctx, width * 0.5, height * 0.5, 48, width, height);
+
+      this.elapsedMs = MODE_TIMINGS.boss.wipeEndMs + 220;
+      this.recomputeSnapshot();
+      this.drawOverlay(ctx, width, height);
+
+      // 3. Warm reduced single-curtain wipe peak
+      this.start({
+        isBoss: false,
+        reducedMotion: true,
+        enemyWorldPos: { x: 8, y: 5 },
+        playerWorldPos: { x: 5, y: 5 },
+        seed: 0x99887766,
+      });
+      this.elapsedMs = MODE_TIMINGS.reduced.wipeMidMs;
+      this.recomputeSnapshot();
+      this.drawOverlay(ctx, width, height);
+    } finally {
+      this.active = prevActive;
+      this.mode = prevMode;
+      this.isBoss = prevIsBoss;
+      this.elapsedMs = prevElapsedMs;
+      this.totalMs = prevTotalMs;
+      this.playerX = prevPlayerX;
+      this.playerY = prevPlayerY;
+      this.enemyX = prevEnemyX;
+      this.enemyY = prevEnemyY;
+      this.enemyPosRef.x = prevEnemyX;
+      this.enemyPosRef.y = prevEnemyY;
+      this.enemyName = prevEnemyName;
+      this.roundLabel = prevRoundLabel;
+      this.seed = prevSeed;
+      this.activeMoteCount = prevActiveMoteCount;
+      this.populateVisualPools(prevSeed, prevIsBoss);
+      this.recomputeSnapshot();
+    }
+  }
+
+  private populateVisualPools(seed: number, isBoss: boolean): void {
+    const rng = createVisualRng(seed);
+
+    for (let i = 0; i < BAND_COUNT; i++) {
+      const band = this.bands[i];
+      if (band === undefined) continue;
+
+      band.direction = i % 2 === 0 ? 1 : -1;
+      // Stagger within [0..0.11] so every band finishes wipe-in by 0.45 and starts wipe-out after 0.54
+      const centerBias = Math.abs(i - (BAND_COUNT - 1) * 0.5) / ((BAND_COUNT - 1) * 0.5);
+      band.staggerIn = clamp(centerBias * 0.075 + rng() * 0.035, 0, 0.11);
+      band.staggerOut = clamp((1 - centerBias) * 0.07 + rng() * 0.04, 0, 0.11);
+
+      band.tooth0 = 0.25 + rng() * 0.55;
+      band.tooth1 = 0.45 + rng() * 0.55;
+      band.tooth2 = 0.2 + rng() * 0.6;
+      band.tooth3 = 0.5 + rng() * 0.5;
+      band.tooth4 = 0.25 + rng() * 0.55;
+      band.useAbyss = i % 2 === 0;
+      if (isBoss) {
+        band.rimTone = i % 3 === 0 ? 2 : i % 2 === 0 ? 0 : 1;
+      } else {
+        band.rimTone = i % 2 === 0 ? 0 : 1;
+      }
+    }
+
+    for (let i = 0; i < MAX_ASH_MOTES; i++) {
+      const mote = this.motes[i];
+      if (mote === undefined) continue;
+
+      mote.baseX = -0.06 + rng() * 1.12;
+      mote.baseY = 0.05 + rng() * 0.9;
+      const dir = i % 2 === 0 ? 1 : -1;
+      mote.driftX = dir * (0.18 + rng() * 0.36);
+      mote.swirlAmpY = 10 + rng() * 26;
+      mote.swirlFreq = 3.2 + rng() * 4.5;
+      mote.swirlPhase = rng() * Math.PI * 2;
+      mote.size = 2.0 + rng() * (isBoss ? 3.8 : 3.0);
+      mote.stretch = 1.25 + rng() * 1.15;
+      mote.angle = rng() * Math.PI * 2;
+      mote.spin = (rng() - 0.5) * 7.5;
+      const toneRoll = rng();
+      if (toneRoll < 0.42) {
+        mote.toneIndex = 0; // amberBright
+      } else if (toneRoll < 0.74) {
+        mote.toneIndex = 1; // clanEmber / elFire
+      } else if (toneRoll < 0.94) {
+        mote.toneIndex = 2; // textMuted ash
+      } else {
+        mote.toneIndex = 3; // jadeBright glint
+      }
+      mote.peakAlpha = 0.55 + rng() * 0.4;
+      mote.lifeOffset = (rng() - 0.5) * 0.24;
+    }
+  }
+
+  private recomputeSnapshot(): void {
+    const snap = this.snapshot;
+    const timings = MODE_TIMINGS[this.mode];
+
+    snap.mode = this.mode;
+    snap.elapsedMs = this.elapsedMs;
+    snap.totalMs = this.totalMs;
+    snap.enemyWorldPos = this.enemyPosRef;
+
+    if (!this.active) {
+      snap.active = false;
+      snap.phase = 'idle';
+      snap.renderScene = 'battle';
+      snap.inputLocked = false;
+      snap.cameraZoom = 1;
+      snap.cameraFocusX = this.playerX;
+      snap.cameraFocusY = this.playerY;
+      snap.alertProgress = 0;
+      snap.wipeProgress = 0;
+      snap.allySlideX = 0;
+      snap.allyBackSlideX = 0;
+      snap.foeSlideX = 0;
+      snap.foeBackSlideX = 0;
+      snap.unitAlpha = 1;
+      snap.plateOffsetY = 0;
+      snap.plateAlpha = 1;
+      snap.bannerAlpha = 0;
+      snap.bannerScale = 1;
+      snap.hudAlpha = 1;
+      return;
+    }
+
+    snap.active = true;
+    snap.inputLocked = true;
+
+    const elapsed = this.elapsedMs;
+    const isReduced = this.mode === 'reduced';
+    const slideDist = timings.slideDistPx;
+
+    if (elapsed < timings.alertEndMs) {
+      snap.phase = 'alert';
+      snap.renderScene = 'explore';
+      snap.alertProgress = clamp(elapsed / timings.alertEndMs, 0, 1);
+      snap.wipeProgress = 0;
+
+      if (isReduced) {
+        snap.cameraZoom = 1;
+        snap.cameraFocusX = this.playerX;
+        snap.cameraFocusY = this.playerY;
+      } else {
+        const zoomT = clamp(elapsed / timings.wipeMidMs, 0, 1);
+        snap.cameraZoom = 1 + (timings.zoomMax - 1) * easeOutCubic(zoomT);
+        const focusBlend = CAMERA_FOCUS_BLEND_MAX * easeOutCubic(snap.alertProgress);
+        snap.cameraFocusX = this.playerX + (this.enemyX - this.playerX) * focusBlend;
+        snap.cameraFocusY = this.playerY + (this.enemyY - this.playerY) * focusBlend;
+      }
+
+      snap.allySlideX = normalizeZero(-slideDist);
+      snap.allyBackSlideX = normalizeZero(-slideDist);
+      snap.foeSlideX = slideDist;
+      snap.foeBackSlideX = slideDist;
+      snap.unitAlpha = 0;
+      snap.plateOffsetY = isReduced ? 0 : PLATE_DROP_OFFSET_PX;
+      snap.plateAlpha = 0;
+      snap.bannerAlpha = 0;
+      snap.bannerScale = isReduced ? 1 : BANNER_START_SCALE;
+      snap.hudAlpha = 0;
+      return;
+    }
+
+    if (elapsed < timings.wipeEndMs) {
+      const wipeDuration = Math.max(1, timings.wipeEndMs - timings.alertEndMs);
+      const wp = clamp((elapsed - timings.alertEndMs) / wipeDuration, 0, 1);
+      const isSecondHalf = wp >= 0.5;
+
+      snap.phase = 'wipe';
+      snap.wipeProgress = wp;
+      snap.renderScene = isSecondHalf ? 'battle' : 'explore';
+
+      if (!isSecondHalf) {
+        snap.alertProgress = 1;
+        if (isReduced) {
+          snap.cameraZoom = 1;
+          snap.cameraFocusX = this.playerX;
+          snap.cameraFocusY = this.playerY;
+        } else {
+          const zoomT = clamp(elapsed / timings.wipeMidMs, 0, 1);
+          snap.cameraZoom = 1 + (timings.zoomMax - 1) * easeOutCubic(zoomT);
+          snap.cameraFocusX = this.playerX + (this.enemyX - this.playerX) * CAMERA_FOCUS_BLEND_MAX;
+          snap.cameraFocusY = this.playerY + (this.enemyY - this.playerY) * CAMERA_FOCUS_BLEND_MAX;
+        }
+      } else {
+        snap.alertProgress = 0;
+        snap.cameraZoom = 1;
+        snap.cameraFocusX = this.playerX;
+        snap.cameraFocusY = this.playerY;
+      }
+
+      snap.allySlideX = normalizeZero(-slideDist);
+      snap.allyBackSlideX = normalizeZero(-slideDist);
+      snap.foeSlideX = slideDist;
+      snap.foeBackSlideX = slideDist;
+      snap.unitAlpha = 0;
+      snap.plateOffsetY = isReduced ? 0 : PLATE_DROP_OFFSET_PX;
+      snap.plateAlpha = 0;
+      snap.bannerAlpha = 0;
+      snap.bannerScale = isReduced ? 1 : BANNER_START_SCALE;
+      snap.hudAlpha = 0;
+      return;
+    }
+
+    // Arrive phase: [wipeEndMs, totalMs)
+    const arriveElapsed = Math.max(0, elapsed - timings.wipeEndMs);
+
+    snap.phase = 'arrive';
+    snap.renderScene = 'battle';
+    snap.alertProgress = 0;
+    snap.wipeProgress = 0;
+    snap.cameraZoom = 1;
+    snap.cameraFocusX = this.playerX;
+    snap.cameraFocusY = this.playerY;
+
+    if (isReduced) {
+      snap.allySlideX = 0;
+      snap.allyBackSlideX = 0;
+      snap.foeSlideX = 0;
+      snap.foeBackSlideX = 0;
+      snap.plateOffsetY = 0;
+      snap.bannerScale = 1;
+    } else {
+      const frontEase = easeOutCubic(clamp(arriveElapsed / timings.slideDurationMs, 0, 1));
+      const backEase = easeOutCubic(
+        clamp((arriveElapsed - timings.staggerMs) / timings.slideDurationMs, 0, 1),
+      );
+      snap.allySlideX = normalizeZero(-slideDist * (1 - frontEase));
+      snap.allyBackSlideX = normalizeZero(-slideDist * (1 - backEase));
+      snap.foeSlideX = normalizeZero(slideDist * (1 - frontEase));
+      snap.foeBackSlideX = normalizeZero(slideDist * (1 - backEase));
+
+      const plateT = clamp(arriveElapsed / timings.plateDurationMs, 0, 1);
+      snap.plateOffsetY = normalizeZero(PLATE_DROP_OFFSET_PX * (1 - easeOutCubic(plateT)));
+
+      const bannerInT = clamp(arriveElapsed / timings.bannerInMs, 0, 1);
+      snap.bannerScale = BANNER_START_SCALE - (BANNER_START_SCALE - 1) * easeOutCubic(bannerInT);
+    }
+
+    snap.unitAlpha = easeOutQuad(clamp(arriveElapsed / timings.unitFadeMs, 0, 1));
+    snap.plateAlpha = easeOutQuad(clamp(arriveElapsed / timings.plateDurationMs, 0, 1));
+    snap.hudAlpha = easeOutCubic(clamp(arriveElapsed / timings.hudFadeMs, 0, 1));
+
+    if (arriveElapsed < timings.bannerInMs) {
+      snap.bannerAlpha = easeOutCubic(clamp(arriveElapsed / timings.bannerInMs, 0, 1));
+    } else if (arriveElapsed < timings.bannerFadeOutStartMs) {
+      snap.bannerAlpha = 1;
+    } else {
+      const outT = clamp((arriveElapsed - timings.bannerFadeOutStartMs) / timings.bannerOutMs, 0, 1);
+      snap.bannerAlpha = 1 - easeInOutQuad(outT);
+    }
+  }
+
+  private drawReducedWipe(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    wp: number,
+  ): void {
+    ctx.save();
+    try {
+      ctx.globalAlpha = 1;
+      const edgeColor = this.isBoss ? PALETTE.dangerCoral : PALETTE.amberMuted;
+
+      if (wp < 0.44) {
+        const curtainW = width * easeOutCubic(clamp(wp / 0.44, 0, 1));
+        if (curtainW > 0.5) {
+          ctx.fillStyle = PALETTE.bgAbyss;
+          ctx.fillRect(0, 0, curtainW, height);
+          ctx.fillStyle = edgeColor;
+          ctx.fillRect(Math.max(0, curtainW - 2), 0, 2, height);
+        }
+      } else if (wp <= 0.56) {
+        // Guaranteed 100% opaque single dark-ink curtain across the seam at wipeProgress === 0.5
+        ctx.fillStyle = PALETTE.bgAbyss;
+        ctx.fillRect(0, 0, width, height);
+      } else {
+        const outT = easeInOutQuad(clamp((wp - 0.56) / 0.44, 0, 1));
+        const leftX = width * outT;
+        const remW = width - leftX;
+        if (remW > 0.5) {
+          ctx.fillStyle = PALETTE.bgAbyss;
+          ctx.fillRect(leftX, 0, remW, height);
+          ctx.fillStyle = edgeColor;
+          ctx.fillRect(leftX, 0, 2, height);
+        }
+      }
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  private drawInkWashWipe(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    wp: number,
+  ): void {
+    const baseH = height / BAND_COUNT;
+    const overlap = Math.max(4, baseH * 0.14);
+    const maxTooth = Math.max(12, width * 0.085);
+
+    ctx.save();
+    try {
+      setLineDashSafe(ctx, EMPTY_DASH);
+
+      // Guaranteed 100% opaque dark-ink coverage across [0..width, 0..height] around the seam (wp === 0.5)
+      if (wp >= 0.46 && wp <= 0.54) {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = PALETTE.bgAbyss;
+        ctx.fillRect(0, 0, width, height);
+      }
+
+      // 1. Seven staggered calligraphic ink-brush bands with jagged brush-tip silhouettes
+      for (let i = 0; i < BAND_COUNT; i++) {
+        const band = this.bands[i];
+        if (band === undefined) continue;
+
+        const y0 = i === 0 ? -2 : i * baseH - overlap * 0.5;
+        const y1 = i === BAND_COUNT - 1 ? height + 2 : (i + 1) * baseH + overlap * 0.5;
+        const bandH = y1 - y0;
+        const dir = band.direction;
+
+        let edgeX = 0;
+        let anchorX = 0;
+        let showGlint = false;
+
+        if (wp < 0.5) {
+          const inStart = band.staggerIn;
+          const inEnd = 0.34 + band.staggerIn;
+          const t = easeOutCubic(clamp((wp - inStart) / (inEnd - inStart), 0, 1));
+          if (t <= 0.001) {
+            continue;
+          }
+          anchorX = dir === 1 ? -4 : width + 4;
+          const span = width + maxTooth * 2 + 8;
+          edgeX = dir === 1 ? -maxTooth + span * t : width + maxTooth - span * t;
+          showGlint = t > 0.02 && t < 0.98;
+        } else {
+          const outStart = 0.54 + band.staggerOut;
+          const outEnd = 0.88 + band.staggerOut;
+          const t = easeInOutQuad(clamp((wp - outStart) / (outEnd - outStart), 0, 1));
+          if (t >= 0.999) {
+            continue;
+          }
+          anchorX = dir === 1 ? width + 4 : -4;
+          const span = width + maxTooth * 2 + 16;
+          edgeX = dir === 1 ? -maxTooth - 8 + span * t : width + maxTooth + 8 - span * t;
+          showGlint = t > 0.02 && t < 0.98;
+        }
+
+        const p0x = edgeX - dir * band.tooth0 * maxTooth;
+        const p1x = edgeX + dir * band.tooth1 * maxTooth;
+        const p2x = edgeX - dir * band.tooth2 * maxTooth;
+        const p3x = edgeX + dir * band.tooth3 * maxTooth;
+        const p4x = edgeX - dir * band.tooth4 * maxTooth;
+        const p5x = edgeX + dir * band.tooth0 * maxTooth * 0.65;
+
+        const yStep1 = y0 + bandH * 0.18;
+        const yStep2 = y0 + bandH * 0.38;
+        const yStep3 = y0 + bandH * 0.58;
+        const yStep4 = y0 + bandH * 0.78;
+
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.moveTo(anchorX, y0);
+        ctx.lineTo(p0x, y0);
+        ctx.lineTo(p1x, yStep1);
+        ctx.lineTo(p2x, yStep2);
+        ctx.lineTo(p3x, yStep3);
+        ctx.lineTo(p4x, yStep4);
+        ctx.lineTo(p5x, y1);
+        ctx.lineTo(anchorX, y1);
+        ctx.closePath();
+        ctx.fillStyle = band.useAbyss ? PALETTE.bgAbyss : PALETTE.inkDeep;
+        ctx.fill();
+
+        // Subtle wet-ink seam hairline & gilded-amber / jade brush-tip rim glint
+        if (showGlint) {
+          const glintInset = dir * (wp < 0.5 ? -5 : 5);
+          ctx.beginPath();
+          ctx.moveTo(p0x + glintInset, y0);
+          ctx.lineTo(p1x + glintInset, yStep1);
+          ctx.lineTo(p2x + glintInset, yStep2);
+          ctx.lineTo(p3x + glintInset, yStep3);
+          ctx.lineTo(p4x + glintInset, yStep4);
+          ctx.lineTo(p5x + glintInset, y1);
+          ctx.strokeStyle = rgba(RGB_INK_WASH, 0.45);
+          ctx.lineWidth = 4.5;
+          ctx.lineJoin = 'miter';
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(p0x, y0);
+          ctx.lineTo(p1x, yStep1);
+          ctx.lineTo(p2x, yStep2);
+          ctx.lineTo(p3x, yStep3);
+          ctx.lineTo(p4x, yStep4);
+          ctx.lineTo(p5x, y1);
+          ctx.strokeStyle =
+            band.rimTone === 2
+              ? rgba(RGB_DANGER_CORAL, 0.76)
+              : band.rimTone === 0
+                ? rgba(RGB_AMBER_PRIMARY, 0.72)
+                : rgba(RGB_JADE_DARK, 0.85);
+          ctx.lineWidth = band.rimTone === 2 ? 2.4 : 2.0;
+          ctx.stroke();
+        }
+      }
+
+      // 2. Subtle ink-wash gold/jade calligraphy streaks across the dark peak seam
+      const seamProximity = 1 - clamp(Math.abs(wp - 0.5) / 0.16, 0, 1);
+      if (seamProximity > 0.02) {
+        const seamY = height * 0.5;
+        ctx.strokeStyle = this.isBoss
+          ? rgba(RGB_DANGER_CORAL, seamProximity * 0.32)
+          : rgba(RGB_AMBER_PRIMARY, seamProximity * 0.26);
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(width * 0.12, seamY - 14);
+        ctx.lineTo(width * 0.88, seamY - 14);
+        ctx.stroke();
+
+        ctx.strokeStyle = rgba(RGB_JADE_MID, seamProximity * 0.24);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(width * 0.18, seamY + 14);
+        ctx.lineTo(width * 0.82, seamY + 14);
+        ctx.stroke();
+      }
+
+      // 3. Deterministic pre-allocated swirling ember & ash motes
+      const moteEnvelope = Math.sin(clamp(wp, 0, 1) * Math.PI);
+      if (moteEnvelope > 0.02 && this.activeMoteCount > 0) {
+        const count = Math.min(this.activeMoteCount, this.motes.length);
+        for (let i = 0; i < count; i++) {
+          const mote = this.motes[i];
+          if (mote === undefined) continue;
+
+          const localT = clamp(wp + mote.lifeOffset, 0, 1);
+          const localEnv = Math.sin(localT * Math.PI);
+          const alpha = localEnv * moteEnvelope * mote.peakAlpha;
+          if (alpha <= 0.02) continue;
+
+          const mx = (mote.baseX + mote.driftX * (wp - 0.5)) * width;
+          const my =
+            mote.baseY * height +
+            Math.sin(wp * mote.swirlFreq + mote.swirlPhase) * mote.swirlAmpY;
+
+          if (mx < -24 || mx > width + 24 || my < -24 || my > height + 24) {
+            continue;
+          }
+
+          const rot = mote.angle + wp * mote.spin;
+          const rx = mote.size * mote.stretch;
+          const ry = mote.size * 0.65;
+
+          const rgb =
+            mote.toneIndex === 0
+              ? RGB_AMBER_BRIGHT
+              : mote.toneIndex === 1
+                ? this.isBoss
+                  ? RGB_EL_FIRE
+                  : RGB_CLAN_EMBER
+                : mote.toneIndex === 3
+                  ? RGB_JADE_BRIGHT
+                  : RGB_TEXT_MUTED;
+
+          ctx.save();
+          ctx.translate(mx, my);
+          ctx.rotate(rot);
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 0, rx, ry);
+          ctx.fillStyle = rgba(rgb, alpha);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  private drawArriveBanner(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+    const alpha = clamp(this.snapshot.bannerAlpha, 0, 1);
+    if (alpha <= 0.01) {
+      return;
+    }
+
+    const isBoss = this.isBoss;
+    const scale = clamp(this.snapshot.bannerScale, 0.5, 2.0);
+    const title = this.roundLabel;
+    const subtitle = this.enemyName;
+    const hasSubtitle = subtitle.length > 0;
+
+    const titleFontPx = safeFontSize(isBoss ? 26 : 24);
+    const subtitleFontPx = safeFontSize(14);
+
+    ctx.save();
+    try {
+      ctx.globalAlpha = alpha;
+      setLineDashSafe(ctx, EMPTY_DASH);
+
+      ctx.font = `700 ${titleFontPx}px ${FONT_SERIF}`;
+      const titleW = measureTextWidthSafe(ctx, title, titleFontPx);
+
+      let subW = 0;
+      if (hasSubtitle) {
+        ctx.font = `600 ${subtitleFontPx}px ${FONT_SANS}`;
+        subW = measureTextWidthSafe(ctx, subtitle, subtitleFontPx);
+      }
+
+      const safePad = VIEWPORT.safePadding;
+      const maxTabletW = Math.max(120, width - safePad * 2 - 40);
+      const tabletW = clamp(Math.max(titleW, subW) + 84, Math.min(240, maxTabletW), maxTabletW);
+      const tabletH = hasSubtitle ? 84 : 58;
+      const halfW = tabletW * 0.5;
+      const halfH = tabletH * 0.5;
+
+      const cx = width * 0.5;
+      const rawCy = height * 0.42;
+      const minCy = safePad + halfH;
+      const maxCy = height - safePad - halfH;
+      const cy = minCy <= maxCy ? clamp(rawCy, minCy, maxCy) : height * 0.5;
+
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+
+      // 1. Flanking gilded-amber & jade calligraphic accent lines + carved seal studs
+      const availFlank = Math.max(0, (width * 0.5 - safePad) / scale - halfW - 14);
+      const flankLen = Math.min(availFlank, clamp(width * 0.14, 32, 148));
+      const primaryRim = isBoss ? PALETTE.dangerCoral : PALETTE.amberPrimary;
+      const secondaryRim = isBoss ? PALETTE.amberBright : PALETTE.jadeMid;
+
+      if (flankLen > 8) {
+        const innerX = halfW + 10;
+        const outerX = innerX + flankLen;
+        const jadeOuterX = innerX + flankLen * 0.68;
+
+        ctx.lineCap = 'round';
+        // Primary gold/coral flanking strokes
+        ctx.beginPath();
+        ctx.moveTo(-innerX, 0);
+        ctx.lineTo(-outerX, 0);
+        ctx.moveTo(innerX, 0);
+        ctx.lineTo(outerX, 0);
+        ctx.strokeStyle = primaryRim;
+        ctx.lineWidth = isBoss ? 2.4 : 2.0;
+        ctx.stroke();
+
+        // Parallel jade/gilded accent strokes
+        ctx.beginPath();
+        ctx.moveTo(-innerX - 4, -7);
+        ctx.lineTo(-jadeOuterX, -7);
+        ctx.moveTo(innerX + 4, -7);
+        ctx.lineTo(jadeOuterX, -7);
+        ctx.moveTo(-innerX - 4, 7);
+        ctx.lineTo(-jadeOuterX, 7);
+        ctx.moveTo(innerX + 4, 7);
+        ctx.lineTo(jadeOuterX, 7);
+        ctx.strokeStyle = secondaryRim;
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+
+        // Left & right carved diamond seal studs anchoring flanking lines
+        const studR = isBoss ? 6.5 : 5.2;
+        ctx.beginPath();
+        traceDiamond(ctx, -innerX, 0, studR, studR);
+        ctx.fillStyle = PALETTE.inkDeep;
+        ctx.fill();
+        ctx.strokeStyle = primaryRim;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.beginPath();
+        traceDiamond(ctx, innerX, 0, studR, studR);
+        ctx.fillStyle = PALETTE.inkDeep;
+        ctx.fill();
+        ctx.strokeStyle = primaryRim;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+
+      // 2. Dark-ink chamfered seal tablet body + outer drop halo
+      const chamfer = 12;
+      ctx.beginPath();
+      traceChamferedRect(ctx, -halfW - 3, -halfH + 2, tabletW + 6, tabletH + 4, chamfer + 1);
+      ctx.fillStyle = rgba(RGB_BG_ABYSS, 0.72);
+      ctx.fill();
+
+      ctx.beginPath();
+      traceChamferedRect(ctx, -halfW, -halfH, tabletW, tabletH, chamfer);
+      if (typeof ctx.createLinearGradient === 'function') {
+        ctx.fillStyle = getCachedBannerBgGradient(ctx, halfH);
+      } else {
+        ctx.fillStyle = rgba(RGB_BG_ABYSS, 0.94);
+      }
+      ctx.fill();
+
+      // Outer gilded / crimson-gold rim
+      ctx.strokeStyle = primaryRim;
+      ctx.lineWidth = isBoss ? 2.4 : 2.0;
+      ctx.lineJoin = 'miter';
+      ctx.stroke();
+
+      // Recessed inner jade / gold hairline
+      ctx.beginPath();
+      traceChamferedRect(ctx, -halfW + 4, -halfH + 4, tabletW - 8, tabletH - 8, Math.max(4, chamfer - 3));
+      ctx.strokeStyle = isBoss ? rgba(RGB_AMBER_BRIGHT, 0.78) : rgba(RGB_JADE_MID, 0.74);
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // 3. Bold serif title (>= 22px) + optional subtitle (>= 12px) with dark ink outline stroke
+      const maxTextW = Math.max(40, tabletW - 28);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      const titleY = hasSubtitle ? -13 : 1;
+      ctx.font = `700 ${titleFontPx}px ${FONT_SERIF}`;
+      drawOutlinedText(
+        ctx,
+        title,
+        0,
+        titleY,
+        isBoss ? PALETTE.amberBright : PALETTE.textPrimary,
+        4.2,
+        maxTextW,
+      );
+
+      if (hasSubtitle) {
+        const ruleHalfW = Math.min(halfW - 26, Math.max(48, subW * 0.65));
+        ctx.beginPath();
+        ctx.moveTo(-ruleHalfW, 6);
+        ctx.lineTo(ruleHalfW, 6);
+        ctx.strokeStyle = isBoss ? rgba(RGB_DANGER_CORAL, 0.55) : rgba(RGB_JADE_MID, 0.55);
+        ctx.lineWidth = 1.0;
+        ctx.stroke();
+
+        ctx.font = `600 ${subtitleFontPx}px ${FONT_SANS}`;
+        drawOutlinedText(
+          ctx,
+          subtitle,
+          0,
+          22,
+          isBoss ? PALETTE.dangerCoral : PALETTE.textSecondary,
+          3.0,
+          maxTextW,
+        );
+      }
+    } finally {
+      ctx.restore();
+    }
+  }
+}

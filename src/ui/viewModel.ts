@@ -72,6 +72,22 @@ export interface UnitBondBadgeView {
   readonly met: boolean;
 }
 
+export type SwitchBadgeTone = 'advantage' | 'disadvantage' | 'risk' | 'lethal';
+
+export interface UnitSwitchForecastView {
+  readonly matchup: WuXingRelation;
+  readonly counteredByEnemyElement: ElementId | null;
+  readonly countersEnemyElement: ElementId | null;
+  readonly estimatedIncomingDamage: number;
+  readonly estimatedNetDamage: number;
+  readonly highRisk: boolean;
+  readonly lethalRisk: boolean;
+  readonly isForcedSwitch: boolean;
+  readonly badgeLabel: string | null;
+  readonly badgeTone: SwitchBadgeTone | null;
+  readonly tooltip: string;
+}
+
 export interface UnitView {
   readonly instanceId: string;
   readonly speciesId: string;
@@ -94,6 +110,7 @@ export interface UnitView {
   readonly statuses?: readonly StatusEffectView[];
   readonly clanTelemetry?: UnitClanTelemetryView;
   readonly bondStatusBadge?: UnitBondBadgeView;
+  readonly switchForecast?: UnitSwitchForecastView;
   readonly affixes: readonly AffixView[];
   readonly skills?: readonly SkillSlotView[];
 }
