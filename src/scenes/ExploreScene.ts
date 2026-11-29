@@ -34,13 +34,16 @@ import {
 import { BattleVfxDirector } from '../render/vfx';
 import {
   buildBackFoeMiniTokens,
+  canDispatchExploreLeadSwap,
   computeBackFoeMiniPlateRect,
   computeBattleAudioDelaySec,
   computeEncounterStatusPillY,
+  computeRoamerScoutPillRect,
   computeWallBumpOffset,
   detectOsReducedMotion,
   FAINTED_RESTING_POSE,
   fitBackFoeMiniTokens,
+  formatExploreLeadSwapWhisper,
   interpolateStepGlide,
   isBattleOutroBlockedKey,
   loadStoredMotionMode,
@@ -49,6 +52,8 @@ import {
   resolveBattleFrontAllyIndex,
   resolveEffectiveMotionMode,
   resolveExploreOnboardingHint,
+  resolveFrontTargetReticleLabel,
+  resolveNearbyRoamerScout,
   resolveRecommendedPactReplaceSlot,
   resolveReducedStimulus,
   resolveSkillDispatchTargetIndex,
@@ -59,6 +64,7 @@ import {
   shouldPreventStageKeyDefault,
   stepTrailingBarValue,
   type MotionMode,
+  type NearbyRoamerScoutView,
 } from './sceneHelpers';
 import {
   clearRunSave,
@@ -700,6 +706,7 @@ export class ExploreScene extends Phaser.Scene {
     }
   >();
   private pactReplacedMemberName: string | null = null;
+  private exploreLeadSwapWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
   private battleOutroRemainingSec = 0;
@@ -1043,14 +1050,23 @@ export class ExploreScene extends Phaser.Scene {
             this.skipBattleEntrance();
             return;
           }
-          if (
+          const phase = this.runState?.phase;
+          const allowedInExplore = canDispatchExploreLeadSwap({
+            isPreview: this.isPreview,
+            phase,
+            codexOpen: this.codexModal?.isOpen() === true,
+            shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
+            sanctuaryOpen: this.sanctuaryModal?.isOpen() === true,
+            pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
+            settlementOpen: this.settlementOverlay?.isOpen() === true,
+            hasPendingShrineOffer: this.runState?.pendingShrineOffer != null,
+            hasPendingSanctuary: this.runState?.pendingSanctuaryId != null,
+          });
+          const allowedInBattle =
             !this.isPreview &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
+            phase === 'battle' &&
+            !this.isAnyModalOrPendingChoiceOpen();
+          if (allowedInExplore || allowedInBattle) {
             this.dispatch({ type: 'switch_active', memberIndex: slotIndex });
           }
         },
@@ -1493,11 +1509,40 @@ export class ExploreScene extends Phaser.Scene {
           this.renderBattleStage(wCtx, warmupBattle, VIEWPORT.width, VIEWPORT.height, false);
         }
 
-        // 4b. Warm explore roamer ring, chasing dashed trail & encounter status pill shaders
+        // 4b. Warm explore roamer ring, chasing dashed trail, encounter status & threat scout pill shaders
         this.drawEncounterFloorRing(wCtx, 220, 220, 48, 'common', true);
         this.drawEncounterFloorRing(wCtx, 320, 220, 48, 'boss', false);
         this.drawEncounterStatusPill(wCtx, 220, 180, '追击 · 距2', true, VIEWPORT.width);
         this.drawEncounterStatusPill(wCtx, 320, 180, '镇守 · 距3', false, VIEWPORT.width);
+        this.drawRoamerScoutPill(
+          wCtx,
+          {
+            encounterId: 'warm_scout',
+            speciesId: 'echo_knell',
+            pos: { x: 4, y: 4 },
+            distance: 2,
+            tier: 'common',
+            isBoss: false,
+            isChasing: true,
+            discovered: false,
+            displayName: '未知异兽',
+            element: 'metal',
+            elementLabel: '金行',
+            matchup: 'disadvantage',
+            tone: 'danger',
+            counterSlotNumber: 3,
+            matchupTag: '遭克 · 按[3]换克制',
+            label: '未知异兽 · 金行 · 遭克 · 按[3]换克制',
+          },
+          { x: 4, y: 6 },
+          220,
+          180,
+          48,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          false,
+        );
         wCtx.save();
         wCtx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.72);
         wCtx.lineWidth = 2;
@@ -1519,7 +1564,7 @@ export class ExploreScene extends Phaser.Scene {
           drawCreature(wCtx, allClanSpecs[i]!, 140 + i * 110, 310, 42, 0.25);
         }
 
-        const sampleText = '追击镇守气血虚弱敌意预计攻击目标后第回合速护盾结契已退场破盾克制0123456789%';
+        const sampleText = '追击镇守气血虚弱敌意预计攻击目标主选未知异兽金木水火土行领队敌遭按换切首发平势后第回合速护盾结契已退场破盾克制0123456789%';
         const fonts = [
           `600 12px ${FONT_MONO}`,
           `700 12px ${FONT_SANS}`,
@@ -1948,11 +1993,13 @@ export class ExploreScene extends Phaser.Scene {
 
     const onboarding = this.resolveOnboardingHint(snapshot);
     const latestEventLine =
-      this.pactReplacedMemberName !== null &&
-      typeof snapshot.latestEventLine === 'string' &&
-      snapshot.latestEventLine.includes('结契成功')
-        ? `${snapshot.latestEventLine}（已替换「${this.pactReplacedMemberName}」）`
-        : snapshot.latestEventLine;
+      this.exploreLeadSwapWhisper !== null
+        ? this.exploreLeadSwapWhisper
+        : this.pactReplacedMemberName !== null &&
+            typeof snapshot.latestEventLine === 'string' &&
+            snapshot.latestEventLine.includes('结契成功')
+          ? `${snapshot.latestEventLine}（已替换「${this.pactReplacedMemberName}」）`
+          : snapshot.latestEventLine;
 
     if (
       this.saveNotice !== null ||
@@ -2663,9 +2710,22 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private isAnyModalOrPendingChoiceOpen(): boolean {
+    return (
+      this.codexModal?.isOpen() === true ||
+      this.shrineOfferModal?.isOpen() === true ||
+      this.sanctuaryModal?.isOpen() === true ||
+      this.settlementOverlay?.isOpen() === true ||
+      this.pactReplaceModal?.isOpen() === true ||
+      this.runState?.pendingShrineOffer != null ||
+      this.runState?.pendingSanctuaryId != null
+    );
+  }
+
   private mapKeyToInput(code: string, isRepeat: boolean): Input | null {
     const phase = this.runState?.phase;
-    if (phase === 'victory' || phase === 'gameover') {
+    const settlementOpen = this.settlementOverlay?.isOpen() === true;
+    if (phase === 'victory' || phase === 'gameover' || settlementOpen) {
       if (!isRepeat && code === 'KeyR') {
         return { type: 'restart' };
       }
@@ -2715,13 +2775,13 @@ export class ExploreScene extends Phaser.Scene {
       if (code === 'KeyP') {
         return { type: 'attempt_pact' };
       }
-      if (code === 'Digit1') {
+      if (code === 'Digit1' || code === 'Numpad1') {
         return { type: 'switch_active', memberIndex: 0 };
       }
-      if (code === 'Digit2') {
+      if (code === 'Digit2' || code === 'Numpad2') {
         return { type: 'switch_active', memberIndex: 1 };
       }
-      if (code === 'Digit3') {
+      if (code === 'Digit3' || code === 'Numpad3') {
         return { type: 'switch_active', memberIndex: 2 };
       }
       if (code === 'KeyF') {
@@ -2733,17 +2793,31 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
 
-    const dir = KEY_TO_DIR[code];
-    if (dir !== undefined) {
-      return { type: 'move', dir };
-    }
-    if (code === 'Space') {
-      return { type: 'wait' };
+    const exploreActionAllowed = canDispatchExploreLeadSwap({
+      isPreview: this.isPreview,
+      phase,
+      codexOpen: this.codexModal?.isOpen() === true,
+      shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
+      sanctuaryOpen: this.sanctuaryModal?.isOpen() === true,
+      pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
+      settlementOpen,
+      hasPendingShrineOffer: this.runState?.pendingShrineOffer != null,
+      hasPendingSanctuary: this.runState?.pendingSanctuaryId != null,
+    });
+
+    if (exploreActionAllowed) {
+      const dir = KEY_TO_DIR[code];
+      if (dir !== undefined) {
+        return { type: 'move', dir };
+      }
+      if (code === 'Space') {
+        return { type: 'wait' };
+      }
     }
     if (isRepeat) {
       return null;
     }
-    if (code === 'KeyE' || code === 'Enter') {
+    if (exploreActionAllowed && (code === 'KeyE' || code === 'Enter')) {
       return { type: 'interact' };
     }
     if (code === 'KeyF') {
@@ -2752,14 +2826,16 @@ export class ExploreScene extends Phaser.Scene {
     if (code === 'KeyR') {
       return { type: 'restart' };
     }
-    if (code === 'Digit1') {
-      return { type: 'switch_active', memberIndex: 0 };
-    }
-    if (code === 'Digit2') {
-      return { type: 'switch_active', memberIndex: 1 };
-    }
-    if (code === 'Digit3') {
-      return { type: 'switch_active', memberIndex: 2 };
+    if (exploreActionAllowed) {
+      if (code === 'Digit1' || code === 'Numpad1') {
+        return { type: 'switch_active', memberIndex: 0 };
+      }
+      if (code === 'Digit2' || code === 'Numpad2') {
+        return { type: 'switch_active', memberIndex: 1 };
+      }
+      if (code === 'Digit3' || code === 'Numpad3') {
+        return { type: 'switch_active', memberIndex: 2 };
+      }
     }
     return null;
   }
@@ -2901,6 +2977,25 @@ export class ExploreScene extends Phaser.Scene {
     glideCarryoverSec = 0,
   ): void {
     this.pactReplacedMemberName = null;
+    this.exploreLeadSwapWhisper = null;
+    if (
+      prevState.phase === 'explore' &&
+      nextState.phase === 'explore' &&
+      input.type === 'switch_active'
+    ) {
+      const switchedEv = nextState.lastEvents.find((ev) => ev.type === 'active_switched');
+      if (switchedEv !== undefined && switchedEv.type === 'active_switched') {
+        const newLead = nextState.party.members[switchedEv.toIndex];
+        if (newLead !== undefined && newLead.hp > 0) {
+          const leadSpecies = CONTENT_PACK.species.find((s) => s.id === newLead.speciesId);
+          this.exploreLeadSwapWhisper = formatExploreLeadSwapWhisper(
+            leadSpecies?.name ?? newLead.speciesId,
+            newLead.element,
+            nextState.tick,
+          );
+        }
+      }
+    }
     const descended = nextState.lastEvents.some((ev) => ev.type === 'floor_descended');
     if (input.type === 'restart' || descended) {
       this.pactReplaceModal?.close();
@@ -3860,14 +3955,50 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pass D: Contextual stairs or unused sanctuary prompt pill
+    let hasBottomPromptPill = false;
     if (this.isPlayerOnStairs(vm)) {
       const unlocked =
         this.runState !== null
           ? this.runState.dungeon.stairsUnlocked
           : vm.dungeon.stairsUnlocked !== false;
       this.drawStairsPromptPill(ctx, width, unlocked);
+      hasBottomPromptPill = true;
     } else if (this.isPlayerOnUnusedSanctuary(vm)) {
       this.drawSanctuaryPromptPill(ctx, width);
+      hasBottomPromptPill = true;
+    }
+
+    // Pass E: Nearby visible roamer threat scout pill (zero allocations, anti-spoiler, HUD-safe)
+    if (entranceOpts === undefined && this.runState !== null && vm.phase === 'explore') {
+      const scout = resolveNearbyRoamerScout({
+        phase: this.runState.phase,
+        modalOpen: this.isAnyModalOrPendingChoiceOpen(),
+        playerPos: this.runState.dungeon.playerPos,
+        encounters: this.runState.dungeon.encounters,
+        width: this.runState.dungeon.width,
+        height: this.runState.dungeon.height,
+        visible: this.runState.dungeon.visible,
+        party: this.runState.party,
+        codex: this.runState.codex,
+        content: CONTENT_PACK,
+      });
+      if (scout !== null) {
+        const visScoutPos = this.getEncounterVisualPos(scout.encounterId, scout.pos);
+        const scx = originX + (visScoutPos.x + 0.5) * tileSize;
+        const scy = originY + (visScoutPos.y + 0.5) * tileSize;
+        this.drawRoamerScoutPill(
+          ctx,
+          scout,
+          playerPos,
+          scx,
+          scy,
+          tileSize,
+          width,
+          height,
+          vm.onboarding != null || vm.relicToast != null,
+          hasBottomPromptPill,
+        );
+      }
     }
   }
 
@@ -4287,6 +4418,89 @@ export class ExploreScene extends Phaser.Scene {
     ctx.restore();
   }
 
+  private drawRoamerScoutPill(
+    ctx: CanvasRenderingContext2D,
+    scout: NearbyRoamerScoutView,
+    playerPos: Point,
+    roamerCenterX: number,
+    roamerCenterY: number,
+    tileSize: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    hasTopBanner: boolean,
+    hasBottomPromptPill: boolean,
+  ): void {
+    ctx.save();
+    ctx.font = `600 12px ${FONT_MONO}`;
+    const textW = Math.ceil(ctx.measureText(scout.label).width);
+    const emblemPadLeft = 26;
+    const padRight = 10;
+    const pillW = Math.min(
+      viewportWidth - VIEWPORT.safePadding * 2,
+      textW + emblemPadLeft + padRight,
+    );
+    const pillH = 24;
+    const rect = computeRoamerScoutPillRect({
+      roamerPos: scout.pos,
+      playerPos,
+      roamerCenterX,
+      roamerCenterY,
+      tileSize,
+      hasStatusPill: scout.isChasing || scout.isBoss,
+      pillWidth: pillW,
+      pillHeight: pillH,
+      viewportWidth,
+      viewportHeight,
+      hasTopBanner,
+      hasBottomPromptPill,
+    });
+
+    const borderColor =
+      scout.tone === 'advantage'
+        ? PALETTE.allyTeal
+        : scout.tone === 'danger'
+          ? PALETTE.dangerCoral
+          : scout.counterSlotNumber !== null
+            ? PALETTE.amberPrimary
+            : PALETTE.borderStrong;
+    const textColor =
+      scout.tone === 'advantage'
+        ? PALETTE.jadeBright
+        : scout.tone === 'danger'
+          ? PALETTE.dangerCoral
+          : scout.counterSlotNumber !== null
+            ? PALETTE.amberBright
+            : PALETTE.textPrimary;
+
+    traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Left semantic accent stripe
+    ctx.fillStyle = borderColor;
+    ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
+
+    // Colorblind-safe WuXing geometric emblem
+    const midY = rect.y + rect.height * 0.5;
+    drawElementEmblem(ctx, scout.element, rect.x + 14, midY, 14);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    drawHaloText(
+      ctx,
+      scout.label,
+      rect.x + emblemPadLeft,
+      midY + 0.5,
+      textColor,
+      2.4,
+      rect.width - emblemPadLeft - padRight + 2,
+    );
+    ctx.restore();
+  }
+
   private drawStairsPromptPill(
     ctx: CanvasRenderingContext2D,
     width: number,
@@ -4522,7 +4736,11 @@ export class ExploreScene extends Phaser.Scene {
         this.drawBackSnipePill(ctx, backSnipeEntry);
       }
       if (frontTargetEntry !== null) {
-        this.drawTargetLockPill(ctx, frontTargetEntry);
+        this.drawTargetLockPill(
+          ctx,
+          frontTargetEntry,
+          backSnipeTargetIdx !== null && backSnipeTargetIdx >= 0,
+        );
       }
 
       for (let i = 0; i < allies.length; i += 1) {
@@ -4643,11 +4861,12 @@ export class ExploreScene extends Phaser.Scene {
   private drawTargetLockPill(
     ctx: CanvasRenderingContext2D,
     entry: PositionedBattleUnit,
+    hasAutoBackSnipe = false,
   ): void {
     const { pos, size } = entry;
     const plinthY = pos.y + size * 0.37;
     const ry = size * 0.25;
-    const label = '◎ 攻击目标';
+    const label = resolveFrontTargetReticleLabel(hasAutoBackSnipe);
 
     ctx.save();
     ctx.font = `700 12px ${FONT_MONO}`;
@@ -6106,6 +6325,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearHeldMovement();
     this.encounterGlides.clear();
     this.pactReplacedMemberName = null;
+    this.exploreLeadSwapWhisper = null;
     if (this.reducedMotionMql !== null) {
       const mql = this.reducedMotionMql;
       this.reducedMotionMql = null;
