@@ -2741,9 +2741,14 @@ export function runStandaloneBattleTrace(
       );
     }
 
-    playerSquad = starterSpecies.map((sp, idx) =>
-      createPlayerUnit(idx, sp, rollAffixesForBeast(dataset, rng), skillMap, 0),
-    );
+    // Align raw_encounter battle entry to src/sim contract: no random starter affixes, active front / bench back, charge=1, baseHostility
+    playerSquad = starterSpecies.map((sp, idx) => {
+      const unit = createPlayerUnit(idx, sp, [], skillMap, 0);
+      unit.row = idx === 0 ? 'front' : 'back';
+      unit.charge = 1;
+      unit.hostility = Math.max(0, Math.floor(sp.baseHostility));
+      return unit;
+    });
 
     if (encounter !== undefined) {
       resolvedEncounterId = encounter.id;
@@ -2753,21 +2758,23 @@ export function runStandaloneBattleTrace(
         if (sp === undefined) {
           continue;
         }
-        enemies.push(
-          createEnemyUnit(
-            slotIdx,
-            sp,
-            slot.row,
-            slot.levelScale,
-            slot.extraShield ?? 0,
-            relicAgg.hostilityDelta,
-            skillMap,
-          ),
+        const enemyUnit = createEnemyUnit(
+          slotIdx,
+          sp,
+          slot.row,
+          slot.levelScale,
+          slot.extraShield ?? 0,
+          relicAgg.hostilityDelta,
+          skillMap,
         );
+        enemyUnit.charge = 1;
+        enemies.push(enemyUnit);
       }
     } else {
       resolvedEncounterId = `raw_${config.enemySpeciesId}`;
-      enemies = [createEnemyUnit(0, enemySpecies, 'front', 1.0, 0, relicAgg.hostilityDelta, skillMap)];
+      const fallbackEnemy = createEnemyUnit(0, enemySpecies, 'front', 1.0, 0, relicAgg.hostilityDelta, skillMap);
+      fallbackEnemy.charge = 1;
+      enemies = [fallbackEnemy];
     }
   } else {
     resolvedEncounterId = config.encounterId ?? `normalized_${config.enemySpeciesId}`;
@@ -3059,6 +3066,19 @@ export function runStandaloneBattleTrace(
             target.bonded = true;
             ctx.bondSuccesses += 1;
             ctx.bondedSpecies.push(target.species);
+            // Mirror src/sim createRecruitedCreature when party has room (< 3)
+            if (ctx.playerSquad.length < 3) {
+              const recruited = createPlayerUnit(ctx.playerSquad.length, target.species, [], skillMap, 0);
+              recruited.row = 'back';
+              recruited.hp = Math.max(
+                1,
+                Math.min(recruited.maxHp, Math.max(Math.floor(recruited.maxHp / 2), target.hp)),
+              );
+              recruited.shield = 0;
+              recruited.charge = 1;
+              recruited.hostility = 0;
+              ctx.playerSquad.push(recruited);
+            }
           } else {
             target.bondFailCount += 1;
             applyBondFailure(target);
@@ -3079,15 +3099,36 @@ export function runStandaloneBattleTrace(
         processEndOfTurnEffects(ctx, enemy);
       }
 
-      if (config.mode === 'normalized_entry') {
-        getActivePlayer(ctx);
-        for (const [idx, member] of ctx.playerSquad.entries()) {
-          member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
-        }
+      getActivePlayer(ctx);
+      for (const [idx, member] of ctx.playerSquad.entries()) {
+        member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
       }
 
       if (resolvePhase() === 'battle') {
         turn += 1;
+      }
+    }
+
+    // Mirror src/sim applyPostBattleRecovery (clearBattleStatuses + 10% post-battle heal) upon battle victory/pact -> explore
+    if (actionConsumedTurn && resolvePhase() === 'explore') {
+      getActivePlayer(ctx);
+      for (const [idx, member] of ctx.playerSquad.entries()) {
+        member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
+        member.statuses.corrode = 0;
+        member.statuses.seal = 0;
+        member.statuses.echo = 0;
+        member.statuses.ember = 0;
+        member.statuses.weakness = 0;
+        member.statuses.vulnerable = 0;
+        member.statuses.charge_lock = 0;
+        member.pendingEchoDamage = 0;
+        if (member.hp > 0 && member.hp < member.maxHp) {
+          const healAmount = Math.min(
+            member.maxHp - member.hp,
+            Math.max(1, Math.floor((member.maxHp * 1000) / 10000)),
+          );
+          member.hp += healAmount;
+        }
       }
     }
 

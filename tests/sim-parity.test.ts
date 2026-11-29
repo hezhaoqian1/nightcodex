@@ -85,35 +85,35 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(suiteA.reportHash).toBe(suiteB.reportHash);
     expect(suiteA).toEqual(suiteB);
     expect(suiteA.scenarioCount).toBe(7);
-    // M2-D4 mid-multihit on_break + EOT on_turn_end->echo ordering aligned 5/7 scenarios (including Pillar 4!) to 0 diffs!
-    expect(suiteA.matchedScenarioCount).toBe(5);
-    expect(suiteA.divergedScenarioCount).toBe(2);
+    // All 7/7 scenarios now match bit-for-bit at Frame 0, and 6/7 scenarios are 100% ZERO-DIFF across ALL frames!
+    // Only raw_encounter_entry@Frame 1 remains with 2 genuine combat-rule diffs (hp_pct floor vs round; universal +2 break weakness).
+    expect(suiteA.matchedScenarioCount).toBe(6);
+    expect(suiteA.divergedScenarioCount).toBe(1);
 
-    // 1. raw_encounter_entry: M2-D3 enemySlots[] aligns ALL 10 dual-enemy stat fields (enemies.length=2, front+back, hp/maxHp/atk/def/spd),
-    // while Frame 0 still diverges on starter affixes, starting charge (1 vs 0), hostility & active row convention
+    // 1. raw_encounter_entry: Frame 0 is 100% ZERO-DIFF (dual enemies, rows, scaled stats, charge=1, baseHostility);
+    // Frame 1 isolates the exact 2 genuine engine-vs-sim combat-rule diffs: enemies[1].hp (21 vs 20) & enemies[1].weakness (2 vs 0)
     const rawEntry = requireScenario(suiteA.scenarios, 'raw_encounter_entry');
-    expect(rawEntry.frame0Matched).toBe(false);
-    expect(rawEntry.firstDivergenceFrame).toBe(0);
-    expect(rawEntry.fieldDiffs.length).toBeGreaterThan(0);
+    expect(rawEntry.frame0Matched).toBe(true);
+    expect(rawEntry.firstDivergenceFrame).toBe(1);
+    expect(rawEntry.fieldDiffs).toHaveLength(2);
     const rawFields = new Set(rawEntry.fieldDiffs.map((d) => d.field));
-    expect(rawFields.has('enemies.length')).toBe(false);
-    expect(rawFields.has('enemies[0].speciesId')).toBe(false);
-    expect(rawFields.has('enemies[1].speciesId')).toBe(false);
-    expect(rawFields.has('enemies[0].row')).toBe(false);
-    expect(rawFields.has('enemies[1].row')).toBe(false);
-    expect(rawFields.has('enemies[0].maxHp')).toBe(false);
-    expect(rawFields.has('enemies[0].atk')).toBe(false);
-    expect(rawFields.has('enemies[1].maxHp')).toBe(false);
-    expect(rawFields.has('enemies[1].atk')).toBe(false);
-    expect(rawFields.has('party[0].row')).toBe(true);
-    expect(rawFields.has('party[0].charge')).toBe(true);
+    expect(rawFields).toEqual(new Set(['enemies[1].hp', 'enemies[1].weakness']));
+    expect(rawEntry.fieldDiffs.find((d) => d.field === 'enemies[1].hp')).toMatchObject({
+      realEngine: '21',
+      standaloneSim: '20',
+    });
+    expect(rawEntry.fieldDiffs.find((d) => d.field === 'enemies[1].weakness')).toMatchObject({
+      realEngine: '2',
+      standaloneSim: '0',
+    });
 
-    // 2. All 6 normalized_* scenarios match bit-for-bit at Frame 0; 5/6 are 100% ZERO-DIFF across ALL frames!
+    // 2. All 6 normalized_* scenarios are 100% ZERO-DIFF across ALL frames (including Frame 2 post-pact recruit & recovery)!
     for (const id of [
       'normalized_basic_attack',
       'normalized_hp_pct_finisher',
       'normalized_charge_gated_skill',
       'normalized_switch_and_sweep',
+      'normalized_pact_and_enrage',
       'normalized_spd_initiative',
     ] as const) {
       const aligned = requireScenario(suiteA.scenarios, id);
@@ -128,14 +128,13 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(chargeGate.frameComparisons[1]?.realRejectedReason).toBe('insufficient_charge');
     expect(chargeGate.frameComparisons[1]?.standaloneRejectedReason).toBe('insufficient_charge');
 
-    // Scenario 6: M2-D3 aligned ALL of Frame 0 & Frame 1 (uni_moss_dew calm_hostility -10, heal +12, corrode DoT/DEF shred, pactChanceBp=6800)!
-    // First divergence moves to Frame 2 (post-pact recruit party.length 3 vs 2, battle status clear & 10% post-battle heal).
+    // Scenario 6: 100% ZERO-DIFF across Frame 0, Frame 1, and Frame 2 (post-pact recruit, status clear & 10% heal)!
     const pactEnrage = requireScenario(suiteA.scenarios, 'normalized_pact_and_enrage');
     expect(pactEnrage.frame0Matched).toBe(true);
     expect(pactEnrage.frameComparisons[1]?.matched).toBe(true);
-    expect(pactEnrage.firstDivergenceFrame).toBe(2);
-    const pactFields = new Set(pactEnrage.fieldDiffs.map((d) => d.field));
-    expect(pactFields.has('party.length')).toBe(true);
+    expect(pactEnrage.frameComparisons[2]?.matched).toBe(true);
+    expect(pactEnrage.firstDivergenceFrame).toBeNull();
+    expect(pactEnrage.fieldDiffs).toEqual([]);
 
     // Scenario 7: Director Pillar 4 — 100% ZERO-DIFF across all frames (aligned above)!
     const spdInit = requireScenario(suiteA.scenarios, 'normalized_spd_initiative');
@@ -195,6 +194,7 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     const pillarsNoLive = computePillarStatus(null, suiteA);
     expect(pillarsNoLive.length).toBe(5);
     expect(pillarsNoLive.find((p) => p.id === 'skill_cost_gates')?.aligned).toBe(true);
+    expect(pillarsNoLive.find((p) => p.id === 'pillar_clan_statuses')?.aligned).toBe(true);
     expect(pillarsNoLive.find((p) => p.id === 'pillar_enemy_ai')?.aligned).toBe(true);
     expect(pillarsNoLive.find((p) => p.id === 'pillar_dual_enemies')?.aligned).toBe(false);
     expect(pillarsNoLive.find((p) => p.id === 'pillar_spd_initiative')?.aligned).toBe(true);
@@ -206,15 +206,16 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
 
     const compactMd = formatParityCompactSummary(null, suiteA);
     expect(compactMd).toContain('| 场景 | 第几帧 | 哪个字段 | 实机 (`src/sim`) | 模拟器 (`sim.ts`) | 类别 |');
-    expect(compactMd).toContain('`party[0].hp`');
-    expect(compactMd).toContain('M2-C 双敌前后排已对齐（enemies.length=2, front+back）');
+    expect(compactMd).toContain('`enemies[1].hp`');
+    expect(compactMd).toContain('`enemies[1].weakness`');
+    expect(compactMd).toContain('第 0 帧双敌入战已对齐；第 1 帧仍有 2 项战斗差异');
     expect(compactMd).toContain('`normalized_spd_initiative`');
     expect(compactMd).toContain('导演支柱 4：速度先手');
     expect(compactMd).toContain('`normalized_basic_attack` | 无分叉');
     expect(compactMd).toContain('`normalized_hp_pct_finisher` | 无分叉');
     expect(compactMd).toContain('`normalized_charge_gated_skill` | 无分叉');
     expect(compactMd).toContain('`normalized_switch_and_sweep` | 无分叉');
-    expect(compactMd).toContain('`truncated`');
+    expect(compactMd).toContain('`normalized_pact_and_enrage` | 无分叉');
 
     const onlyDivergedMd = formatParityCompactSummary(null, suiteA, {
       onlyDiverged: true,
@@ -222,8 +223,8 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     });
     expect(onlyDivergedMd).not.toContain('`normalized_basic_attack` | 无分叉');
     expect(onlyDivergedMd).not.toContain('`normalized_charge_gated_skill` | 无分叉');
-    expect(onlyDivergedMd).not.toContain('`truncated`');
-    expect(onlyDivergedMd).toContain('`party[0].hp`');
+    expect(onlyDivergedMd).not.toContain('`normalized_pact_and_enrage` | 无分叉');
+    expect(onlyDivergedMd).toContain('`enemies[1].weakness`');
 
     // Unknown CLI flag validator
     expect(
