@@ -58,6 +58,16 @@ const MINIMAP_COMPACT_W = 152;
 const MINIMAP_COMPACT_H = 112;
 const PARTY_SLOT_COUNT = 3;
 
+const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
+const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
+const MINIMAP_SURVEY_AMBER_STROKE = withAlpha(PALETTE.amberPrimary, 0.45);
+const MINIMAP_PLAYER_HALO_FILL = withAlpha(PALETTE.amberPrimary, 0.28);
+const MINIMAP_PLAYER_BEACON_STROKE = withAlpha(PALETTE.amberBright, 0.32);
+
+const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
+const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可三选一启封';
+const EMPTY_RELIC_ARIA_LABEL = '遗物栏，当前 0 件，探索夜墟古坛可三选一启封遗物';
+
 const RELIC_CATEGORY_LABELS: Readonly<Record<RelicView['category'], string>> = {
   combat: '战斗遗物',
   dungeon: '地牢遗物',
@@ -198,10 +208,17 @@ function drawPlayerDiamond(
   ctx.save();
   try {
     if (withHalo) {
-      ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.28);
+      ctx.fillStyle = MINIMAP_PLAYER_HALO_FILL;
       ctx.beginPath();
       ctx.arc(cx, cy, radius * 1.9, 0, Math.PI * 2);
       ctx.fill();
+
+      // Subtle concentric outer lantern beacon ring so player stands out in dark Room-1 abyss
+      ctx.strokeStyle = MINIMAP_PLAYER_BEACON_STROKE;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 2.8, 0, Math.PI * 2);
+      ctx.stroke();
     }
 
     ctx.beginPath();
@@ -220,6 +237,114 @@ function drawPlayerDiamond(
     ctx.beginPath();
     ctx.arc(cx, cy, Math.max(1, radius * 0.26), 0, Math.PI * 2);
     ctx.fill();
+  } finally {
+    ctx.restore();
+  }
+}
+
+function drawMinimapSurveyFrame(
+  ctx: CanvasRenderingContext2D,
+  minimapW: number,
+  minimapH: number,
+  offsetX: number,
+  offsetY: number,
+  gridW: number,
+  gridH: number,
+): void {
+  ctx.save();
+  try {
+    const inset = 2.5;
+    const left = inset;
+    const top = inset;
+    const right = minimapW - inset;
+    const bottom = minimapH - inset;
+    const arm = Math.max(6, Math.min(9, Math.floor(Math.min(minimapW, minimapH) * 0.065)));
+
+    // 1. Crisp 1px sumi-ink architectural L-bracket corner ticks inside the minimap viewport border
+    ctx.strokeStyle = MINIMAP_CORNER_OUTER_STROKE;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    // Top-left
+    ctx.moveTo(left, top + arm);
+    ctx.lineTo(left, top);
+    ctx.lineTo(left + arm, top);
+    // Top-right
+    ctx.moveTo(right - arm, top);
+    ctx.lineTo(right, top);
+    ctx.lineTo(right, top + arm);
+    // Bottom-left
+    ctx.moveTo(left, bottom - arm);
+    ctx.lineTo(left, bottom);
+    ctx.lineTo(left + arm, bottom);
+    // Bottom-right
+    ctx.moveTo(right - arm, bottom);
+    ctx.lineTo(right, bottom);
+    ctx.lineTo(right, bottom - arm);
+    ctx.stroke();
+
+    // 2. Subtle warm-amber inner corner ticks + 4 cardinal midpoint survey ticks + grid corner accents
+    const innerInset = inset + 2;
+    const iLeft = innerInset;
+    const iTop = innerInset;
+    const iRight = minimapW - innerInset;
+    const iBottom = minimapH - innerInset;
+    const innerArm = Math.max(3, arm - 4);
+    const midX = Math.floor(minimapW / 2) + 0.5;
+    const midY = Math.floor(minimapH / 2) + 0.5;
+    const tickLen = 3;
+
+    // Dungeon grid architectural border (>= 3.0:1 against bgAbyss)
+    const gx0 = offsetX - 0.5;
+    const gy0 = offsetY - 0.5;
+    const gx1 = offsetX + gridW + 0.5;
+    const gy1 = offsetY + gridH + 0.5;
+    ctx.strokeStyle = MINIMAP_GRID_FRAME_STROKE;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(gx0, gy0, gridW + 1, gridH + 1);
+
+    const gridArm = Math.max(3, Math.min(4, Math.floor(Math.min(gridW, gridH) * 0.08)));
+    const hasInnerCornerRoom = offsetX > innerInset + 2 || offsetY > innerInset + 2;
+    ctx.strokeStyle = MINIMAP_SURVEY_AMBER_STROKE;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    // Inner viewport corner accent ticks (skipped only if grid border sits flush against both axes)
+    if (hasInnerCornerRoom) {
+      ctx.moveTo(iLeft, iTop + innerArm);
+      ctx.lineTo(iLeft, iTop);
+      ctx.lineTo(iLeft + innerArm, iTop);
+      ctx.moveTo(iRight - innerArm, iTop);
+      ctx.lineTo(iRight, iTop);
+      ctx.lineTo(iRight, iTop + innerArm);
+      ctx.moveTo(iLeft, iBottom - innerArm);
+      ctx.lineTo(iLeft, iBottom);
+      ctx.lineTo(iLeft + innerArm, iBottom);
+      ctx.moveTo(iRight - innerArm, iBottom);
+      ctx.lineTo(iRight, iBottom);
+      ctx.lineTo(iRight, iBottom - innerArm);
+    }
+    // Cardinal N/S/W/E surveyor edge ticks
+    ctx.moveTo(midX, top);
+    ctx.lineTo(midX, top + tickLen);
+    ctx.moveTo(midX, bottom);
+    ctx.lineTo(midX, bottom - tickLen);
+    ctx.moveTo(left, midY);
+    ctx.lineTo(left + tickLen, midY);
+    ctx.moveTo(right, midY);
+    ctx.lineTo(right - tickLen, midY);
+    // Dungeon grid corner accent ticks
+    ctx.moveTo(gx0, gy0 + gridArm);
+    ctx.lineTo(gx0, gy0);
+    ctx.lineTo(gx0 + gridArm, gy0);
+    ctx.moveTo(gx1 - gridArm, gy0);
+    ctx.lineTo(gx1, gy0);
+    ctx.lineTo(gx1, gy0 + gridArm);
+    ctx.moveTo(gx0, gy1 - gridArm);
+    ctx.lineTo(gx0, gy1);
+    ctx.lineTo(gx0 + gridArm, gy1);
+    ctx.moveTo(gx1 - gridArm, gy1);
+    ctx.lineTo(gx1, gy1);
+    ctx.lineTo(gx1, gy1 - gridArm);
+    ctx.stroke();
   } finally {
     ctx.restore();
   }
@@ -245,10 +370,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   const offsetX = Math.floor((minimapW - gridW) / 2);
   const offsetY = Math.floor((minimapH - gridH) / 2);
 
-  // Architectural grid frame (>= 3.0:1 against bgAbyss)
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.85);
-  ctx.lineWidth = 1;
-  ctx.strokeRect(offsetX - 0.5, offsetY - 0.5, gridW + 1, gridH + 1);
+  // Sumi-ink architectural viewport corner brackets, cardinal survey ticks & grid border
+  drawMinimapSurveyFrame(ctx, minimapW, minimapH, offsetX, offsetY, gridW, gridH);
 
   // Pre-index walkable state so wall-to-floor boundary strokes render cleanly even at cellSize = 4
   const walkableGrid = new Uint8Array(cols * rows);
@@ -1564,11 +1687,12 @@ export function mountHud(
   }
 
   const relicPanel = createEl('section', 'nc-relic-panel nc-panel-frame');
-  relicPanel.setAttribute('aria-label', '遗物栏');
+  relicPanel.setAttribute('aria-label', EMPTY_RELIC_ARIA_LABEL);
+  relicPanel.title = EMPTY_RELIC_TOOLTIP;
 
   const relicHeader = createEl('div', 'nc-relic-header');
   const relicTitle = createEl('span', 'nc-relic-title', '遗物栏');
-  const relicCount = createEl('span', 'nc-relic-count nc-num', '0 件');
+  const relicCount = createEl('span', 'nc-relic-count nc-num', EMPTY_RELIC_COUNT_LABEL);
   relicHeader.appendChild(relicTitle);
   relicHeader.appendChild(relicCount);
 
@@ -1689,7 +1813,6 @@ export function mountHud(
 
   function renderRelics(relics: readonly RelicView[]): void {
     currentRelics = relics;
-    relicCount.textContent = `${relics.length} 件`;
 
     if (pinnedRelicId && !relics.some((r) => r.id === pinnedRelicId)) {
       pinnedRelicId = null;
@@ -1706,10 +1829,18 @@ export function mountHud(
     hasRenderedRelics = true;
     lastRelicSignature = nextSig;
 
-    clearRelicList();
-    relicPanel.classList.toggle('nc-relic-panel--empty', relics.length === 0);
+    const isEmpty = relics.length === 0;
+    relicCount.textContent = isEmpty ? EMPTY_RELIC_COUNT_LABEL : `${relics.length} 件`;
+    relicPanel.title = isEmpty ? EMPTY_RELIC_TOOLTIP : '';
+    relicPanel.setAttribute(
+      'aria-label',
+      isEmpty ? EMPTY_RELIC_ARIA_LABEL : `遗物栏，已持有 ${relics.length} 件`,
+    );
 
-    if (relics.length === 0) {
+    clearRelicList();
+    relicPanel.classList.toggle('nc-relic-panel--empty', isEmpty);
+
+    if (isEmpty) {
       relicList.hidden = true;
       syncRelicPopover();
       return;

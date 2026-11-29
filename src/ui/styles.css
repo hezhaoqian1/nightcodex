@@ -4425,78 +4425,6 @@
   }
 }
 
-/* Graceful 1920x1080 Full-HD proportions so overlays and HUD scale cleanly */
-@media (min-width: 1680px) and (min-height: 940px) {
-  :root {
-    --nc-safe-pad: clamp(20px, 3vw, 48px);
-  }
-
-  .nc-minimap-panel {
-    width: 236px;
-    padding: 10px;
-  }
-
-  .nc-party-strip {
-    gap: 12px;
-  }
-
-  .nc-party-slot {
-    width: 248px;
-  }
-
-  .nc-relic-panel {
-    max-width: 540px;
-  }
-
-  .nc-codex-modal {
-    width: min(1440px, 88%);
-    height: min(840px, 85%);
-  }
-
-  .nc-codex-grid {
-    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-    gap: 12px;
-  }
-
-  .nc-codex-detail-pane {
-    width: 416px;
-    padding: 18px;
-  }
-
-  .nc-codex-detail-pane::after {
-    margin: auto -18px -18px;
-  }
-
-  .nc-settlement-card {
-    width: min(840px, 90%);
-    padding: 26px 32px;
-    gap: 18px;
-  }
-
-  .nc-binding-bar {
-    width: min(860px, 100%);
-  }
-
-  .nc-skill-popover {
-    width: min(500px, calc(100vw - 900px));
-  }
-
-  .nc-coach-strip--battle {
-    right: auto;
-    left: calc(var(--nc-safe-pad) + 876px);
-    bottom: 166px;
-    width: auto;
-    max-width: min(460px, calc(100% - var(--nc-safe-pad) * 2 - 876px));
-  }
-}
-
-/* QHD / Ultrawide (2560x1440 / 2560x1080): gently frame HUD around centered 16:9 stage */
-@media (min-width: 2160px) {
-  :root {
-    --nc-safe-pad: clamp(20px, calc((100vw - 1920px) * 0.22 + 20px), 160px);
-  }
-}
-
 /* Narrow half-screen floor (< 1000px): prevent horizontal overflow while keeping fonts >= 12px */
 @media (max-width: 1000px) {
   .nc-party-slot {
@@ -4856,6 +4784,113 @@
   .nc-pact-replace-slot {
     padding: 8px 9px;
     gap: 6px;
+  }
+}
+
+/* Graceful 1920x1080 Full-HD proportions so overlays and HUD scale cleanly */
+@media (min-width: 1680px) and (min-height: 940px) {
+  :root {
+    --nc-safe-pad: clamp(20px, 3vw, 48px);
+  }
+
+  .nc-minimap-panel {
+    width: 236px;
+    padding: 10px;
+  }
+
+  .nc-party-strip {
+    gap: 12px;
+  }
+
+  .nc-party-slot {
+    width: 278px;
+    min-height: 124px;
+    padding: 9px 10px 7px;
+  }
+
+  .nc-relic-panel {
+    max-width: 540px;
+  }
+
+  .nc-codex-modal {
+    width: min(1440px, 88%);
+    height: min(840px, 85%);
+  }
+
+  .nc-codex-grid {
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: 12px;
+  }
+
+  .nc-codex-detail-pane {
+    width: 416px;
+    padding: 18px;
+  }
+
+  .nc-codex-detail-pane::after {
+    margin: auto -18px -18px;
+  }
+
+  .nc-settlement-card {
+    width: min(840px, 90%);
+    padding: 26px 32px;
+    gap: 18px;
+  }
+
+  .nc-shrine-modal {
+    width: min(1020px, 100%);
+    padding: 24px 28px;
+    gap: 16px;
+  }
+
+  .nc-sanctuary-modal,
+  .nc-pact-replace-card {
+    width: min(860px, 100%);
+    padding: 24px 28px;
+    gap: 16px;
+  }
+
+  .nc-shrine-cards,
+  .nc-sanctuary-cards {
+    gap: 18px;
+  }
+
+  .nc-shrine-card,
+  .nc-sanctuary-card {
+    padding: 16px 18px;
+    gap: 11px;
+  }
+
+  .nc-pact-replace-slots {
+    gap: 14px;
+  }
+
+  .nc-pact-replace-slot {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .nc-binding-bar {
+    width: min(860px, 100%);
+  }
+
+  .nc-skill-popover {
+    width: min(500px, calc(100vw - 900px));
+  }
+
+  .nc-coach-strip--battle {
+    right: auto;
+    left: calc(var(--nc-safe-pad) + 876px);
+    bottom: 152px;
+    width: auto;
+    max-width: min(460px, calc(100% - var(--nc-safe-pad) * 2 - 876px));
+  }
+}
+
+/* QHD / Ultrawide (2560x1440 / 2560x1080): gently frame HUD around centered 16:9 stage */
+@media (min-width: 2160px) {
+  :root {
+    --nc-safe-pad: clamp(20px, calc((100vw - 1920px) * 0.22 + 20px), 160px);
   }
 }
 
