@@ -165,7 +165,8 @@
 .nc-relic-slot:focus-visible,
 .nc-filter-chip:focus-visible,
 .nc-codex-card:focus-visible,
-.nc-shrine-card:focus-visible {
+.nc-shrine-card:focus-visible,
+.nc-pact-replace-slot:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: 2px;
 }
@@ -590,7 +591,7 @@
   z-index: 48;
   width: min(464px, calc(100vw - 804px));
   max-height: 126px;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 6px 10px;
   display: flex;
   flex-direction: column;
@@ -1767,7 +1768,7 @@
 .nc-codex-card {
   appearance: none;
   position: relative;
-  padding: 8px 8px 9px;
+  padding: 8px 4px 9px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1893,6 +1894,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   gap: 8px;
 }
 
@@ -2721,13 +2724,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
-  gap: 3px;
+  flex-wrap: nowrap;
+  gap: 2px;
+  width: 100%;
+  max-width: 100%;
   margin-top: 2px;
 }
 
 .nc-codex-card-role {
-  padding: 1px 3px;
+  min-width: 0;
+  padding: 1px 2px;
   border-radius: 2px;
   background: rgba(25, 34, 56, 0.92);
   border: 1px solid var(--nc-border-strong);
@@ -2735,14 +2741,19 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.3;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nc-codex-card-floor {
-  padding: 1px 3px;
+  flex-shrink: 0;
+  padding: 1px 2px;
   border-radius: 2px;
   background: rgba(14, 20, 34, 0.9);
   border: 1px solid var(--nc-border-strong);
   color: var(--nc-amber-bright);
+  font-family: var(--nc-font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: var(--nc-fs-xs);
   line-height: 1.3;
   white-space: nowrap;
@@ -3804,7 +3815,8 @@
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: rgba(11, 15, 26, 0.74);
+  background: rgba(5, 8, 16, 0.88);
+  backdrop-filter: blur(4px);
   pointer-events: auto;
 }
 
@@ -3897,13 +3909,12 @@
   border-color: var(--nc-amber-bright);
   background: var(--nc-bg-elevated);
   box-shadow: 0 0 0 2px rgba(242, 197, 124, 0.28);
-  outline: none;
 }
 
 .nc-pact-replace-slot--recommended {
   border-color: var(--nc-amber-primary);
   background: rgba(34, 46, 74, 0.94);
-  box-shadow: inset 0 0 0 1px var(--nc-amber-muted);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
 }
 
 .nc-pact-replace-slot--fainted {
@@ -3912,10 +3923,11 @@
 
 .nc-pact-replace-slot--disabled,
 .nc-pact-replace-slot:disabled {
-  opacity: 0.54;
   cursor: not-allowed;
-  background: var(--nc-ink-deep);
-  border-color: var(--nc-border-subtle);
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.88);
+  color: var(--nc-text-secondary);
   transform: none;
   box-shadow: none;
 }
@@ -3955,12 +3967,13 @@
 
 .nc-pact-replace-badge--locked {
   background: rgba(50, 66, 100, 0.42);
-  border: 1px solid var(--nc-border-subtle);
-  color: var(--nc-text-muted);
+  border: 1px solid var(--nc-border-strong);
+  border-style: dashed;
+  color: var(--nc-text-secondary);
 }
 
 .nc-pact-replace-badge--fainted {
-  background: rgba(230, 141, 128, 0.16);
+  background: var(--nc-ink-deep);
   border: 1px solid var(--nc-danger-coral);
   color: var(--nc-danger-coral);
 }
@@ -3981,7 +3994,7 @@
   flex: 0 0 auto;
   border-radius: 2px;
   background: var(--nc-ink-deep);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
 }
 
 .nc-pact-replace-info {
@@ -4021,7 +4034,7 @@
   height: 6px;
   border-radius: 2px;
   background: var(--nc-ink-deep);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   overflow: hidden;
 }
 
@@ -4059,13 +4072,15 @@
 }
 
 .nc-pact-replace-affix--tradeoff {
+  border-style: dotted;
   border-color: var(--nc-amber-primary);
   color: var(--nc-amber-bright);
 }
 
 .nc-pact-replace-affix--cursed {
-  border-color: var(--nc-weakness-violet);
-  color: var(--nc-weakness-violet);
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
 }
 
 .nc-pact-replace-affix-empty {

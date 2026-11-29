@@ -124,6 +124,12 @@ function drawMiniSprite(
 
 let nextPactReplaceId = 1;
 
+const AFFIX_POLARITY_GLYPHS: Readonly<Record<UnitView['affixes'][number]['polarity'], string>> = {
+  positive: '▲',
+  tradeoff: '◆',
+  cursed: '▼',
+};
+
 export function mountPactReplaceModal(
   container: HTMLElement,
   handlers: PactReplaceModalHandlers,
@@ -579,16 +585,18 @@ export function mountPactReplaceModal(
       hpWrap.appendChild(barTrack);
       btn.appendChild(hpWrap);
 
-      // Affix pills
+      // Affix pills (colorblind-safe polarity glyphs + descriptive tooltips matching hud.ts)
       const affixRow = createEl('div', 'nc-pact-replace-affixes');
       if (unit.affixes.length > 0) {
         for (const affix of unit.affixes.slice(0, 3)) {
+          const glyph = AFFIX_POLARITY_GLYPHS[affix.polarity] ?? '◆';
           const pill = createEl(
             'span',
             `nc-pact-replace-affix nc-pact-replace-affix--${affix.polarity}`,
-            affix.name,
+            `${glyph}${affix.name}`,
           );
-          pill.title = affix.summary;
+          const summary = affix.summary.trim();
+          pill.title = summary ? `${affix.name}：${summary}` : affix.name;
           affixRow.appendChild(pill);
         }
       } else {
