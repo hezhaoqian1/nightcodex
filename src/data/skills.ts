@@ -299,7 +299,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['passive', 'on_enter', 'swap_synergy', 'multi_hit', 'echo', 'earth'],
-    description: '首发入战或换阵落地自动触发（不耗行动）：石磬齐鸣向敌全阵打出 2 段每段 6 点土行震击（蓄 30% 余响）并全阵挂 1 层「回声」。',
+    description: '首发或换阵触发（不耗行动）：石磬齐鸣向敌全阵打出 2 段各 6 点土伤（蓄 30% 余响，多目标均摊）并全阵挂 1 层「回声」。',
   },
   {
     id: 'echo_shatter',
@@ -1106,7 +1106,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -10 },
     ],
     tags: ['universal', 'pierce', 'heal', 'calm', 'bond_setup', 'fire'],
-    description: '耗 1 点充能：借孤灯火丝直穿单体护盾造成 16 点火行伤害，汲取余温自愈 14 点气血并安抚目标 10 点敌意。',
+    description: '耗 1 充能：孤灯火丝直穿单体护盾（不剥盾）造成 16 点火伤，汲取余温自愈 14 点气血并安抚目标 10 点敌意。',
   },
 
   // =========================================================================
@@ -1269,10 +1269,10 @@ export const SKILLS: readonly SkillDef[] = [
           bonusEffect: 'damage',
         },
       },
-      { kind: 'heal', power: 5 },
+      { kind: 'heal', power: 8 },
     ],
     tags: ['payoff', 'detonate', 'bruiser', 'heal', 'seal', 'water'],
-    description: '耗 1 充能：水鉴映击单体造成 8 点水行伤害，按目标当前印记结算每层 5 点水行伤（仅耗 1 层留印减速；0 印无追加），同时自愈 5 点气血。',
+    description: '耗 1 充能：水鉴映击单体造成 8 点水行伤害，按目标当前印记结算每层 5 点水行伤（仅耗 1 层留印减速；0 印无追加），同时自愈 8 点气血。',
   },
   {
     id: 'seal_glare',
@@ -1346,7 +1346,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['generator', 'aoe', 'shield', 'echo', 'earth'],
-    description: '获 1 充能：吹响灰陶古埙荡出沉郁土震，对敌方全阵造成 7 点土行群伤（蓄 40% 回声余响）并各挂 1 层「回声」，同时自凝 5 点护盾。',
+    description: '获 1 充能：吹响灰陶古埙荡出沉郁土震，对敌全阵造成 7 点土行群伤（蓄 40% 余响，多目标均摊）并各挂 1 层「回声」，同时自凝 5 点护盾。',
   },
   {
     id: 'echo_wall',
@@ -1404,7 +1404,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['passive', 'on_break', 'aoe', 'echo', 'metal'],
-    description: '破盾自动触发（不耗行动）：凭直击、剥盾或回声击碎敌盾时，对敌全阵造成 8 点金行群伤（蓄 45% 余响）并各挂 1 层「回声」；腐蚀破盾及无盾不触发。',
+    description: '破盾触发（不耗行动）：直击、剥盾或回声碎敌盾时，对敌全阵打 8 点金伤（蓄 45% 余响，多目标均摊）各挂 1 鸣；腐蚀破盾与无盾不触发。',
   },
   {
     id: 'echo_reed',
@@ -1416,11 +1416,11 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 11, hits: 2, echoRatio: 0.55 },
+      { kind: 'damage', power: 8, hits: 2, echoRatio: 0.55 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'target' } },
     ],
     tags: ['generator', 'multi_hit', 'echo', 'wood'],
-    description: '获 1 充能：轻振漆斗笙管连吹单体，打出 2 段每段 11 点木行伤害，蓄积 55% 高额回声余响（回合末/换阵释放）并挂 1 层「回声」，兼顾速铺与换阵爆发。',
+    description: '获 1 充能：轻振漆斗笙管连吹单体，打出 2 段每段 8 点木行伤害，蓄积 55% 高额回声余响（回合末/换阵释放）并挂 1 层「回声」，兼顾速铺与换阵爆发。',
   },
   {
     id: 'echo_chorus',
@@ -1495,9 +1495,9 @@ export const SKILLS: readonly SkillDef[] = [
     element: 'metal',
     trigger: 'active',
     target: 'enemy_front',
-    cost: { type: 'hp_pct', value: 0.08 },
+    cost: { type: 'hp_pct', value: 0.1 },
     effects: [
-      { kind: 'strip_shield', power: 16 },
+      { kind: 'strip_shield', power: 12 },
       { kind: 'damage', power: 14 },
       {
         kind: 'detonate_status',
@@ -1509,10 +1509,10 @@ export const SKILLS: readonly SkillDef[] = [
           bonusEffect: 'weakness',
         },
       },
-      { kind: 'shield', power: 8 },
+      { kind: 'shield', power: 6 },
     ],
     tags: ['payoff', 'shield_break', 'detonate', 'self_damage', 'shield', 'weakness', 'bond_setup', 'ember', 'metal'],
-    description: '自损 8% 最大气血：剥敌前排 16 盾并打 14 金伤，借全薪每层 +6 伤转虚弱（至多 3 层、仅耗 1 薪），自凝 8 盾；气血≤消耗值禁放。',
+    description: '自损 10% 最大气血：剥敌前排 12 盾并打 14 金伤，借全薪每层 +6 伤转虚弱（至多 3 层、仅耗 1 薪），自凝 6 盾；气血≤消耗值禁放。',
   },
   {
     id: 'ember_signal',
@@ -1734,13 +1734,14 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 13 },
+      { kind: 'strip_shield', power: 11 },
       { kind: 'damage', power: 5, hits: 2 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
+      { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
-    tags: ['generator', 'shield_break', 'multi_hit', 'seal', 'metal'],
+    tags: ['generator', 'shield_break', 'multi_hit', 'calm', 'bond_setup', 'seal', 'metal'],
     description:
-      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 13 点护盾再连斩 2 段各 5 点金伤并落 2 层「印记」；破盾即触「破壁铭印」。',
+      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 11 盾再连斩 2 段各 5 点金伤，落 2 层「印记」并降 6 点敌意；破盾触「破壁铭印」。',
   },
   {
     id: 'seal_shatter_mark',
@@ -1852,13 +1853,13 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 6, hits: 2, echoRatio: 0.4 },
-      { kind: 'shield', power: 5 },
+      { kind: 'damage', power: 7, hits: 2, echoRatio: 0.4 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 2, target: 'target' } },
+      { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
-    tags: ['generator', 'multi_hit', 'shield', 'echo', 'wood'],
+    tags: ['generator', 'multi_hit', 'calm', 'bond_setup', 'echo', 'wood'],
     description:
-      '获 1 充能：沉擂空木古鼓连震敌前排（空顺延后排），2 段各 6 点木伤并蓄 40% 余响（回合末/换阵释放），自凝 5 盾叠 2 层「回声」。',
+      '获 1 充能：沉擂空木古鼓连震敌前排（空顺延后排），2 段各 7 点木伤并蓄 40% 余响（回合末/换阵释放），叠 2 层「回声」并降 6 点敌意。',
   },
   {
     id: 'echo_reverberate',
@@ -1867,7 +1868,8 @@ export const SKILLS: readonly SkillDef[] = [
     element: 'wood',
     trigger: 'active',
     target: 'enemy_single',
-    cost: { type: 'charge', value: 1 },
+    cost: { type: 'cooldown', value: 2 },
+    chargeGain: 1,
     effects: [
       { kind: 'damage', power: 14, echoRatio: 0.5 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 2, target: 'target' } },
@@ -1875,7 +1877,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['control', 'charge_lock', 'echo', 'wood'],
     description:
-      '耗 1 充能：急鼓截断单体真息，造成 14 点木伤并蓄 50% 高额余响（回合末/换阵释放），叠 2 层「回声」与 2 层「封能」（回合末 -1 层，稳锁次轮充能）。',
+      '冷却 2 回合、+1 充能：急鼓截断单体真息，造成 14 点木伤并蓄 50% 余响（回合末/换阵释放），叠 2 鸣与 2 封能（回合末 -1 层）。',
   },
   {
     id: 'echo_crackle',
@@ -1887,12 +1889,12 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 13, pierceShield: true, echoRatio: 0.45 },
+      { kind: 'damage', power: 12, pierceShield: true, echoRatio: 0.45 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'target' } },
     ],
     tags: ['generator', 'pierce', 'echo', 'fire'],
     description:
-      '获 1 充能：选定单体释放穿盾火鸣，造成 13 点穿盾火行伤害并蓄 45% 余响（回合末/换阵释放），同时叠 1 层「回声」。',
+      '获 1 充能：选定单体释放穿盾火鸣，造成 12 点穿盾火行伤害并蓄 45% 余响（回合末/换阵释放），同时叠 1 层「回声」。',
   },
   {
     id: 'echo_spark_in',
