@@ -521,9 +521,9 @@
 }
 
 .nc-minimap-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 6px;
   padding-top: 2px;
 }
 
@@ -1146,7 +1146,7 @@
   padding: 1px 4px;
   border-radius: 2px;
   font-size: var(--nc-fs-xs);
-  line-height: 1.35;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1221,7 +1221,7 @@
   color: var(--nc-text-secondary);
   font-size: var(--nc-fs-xs);
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1232,6 +1232,13 @@
   border-color: var(--nc-ally-teal);
   background: rgba(14, 34, 38, 0.96);
   color: var(--nc-jade-bright);
+}
+
+.nc-switch-badge--advantage.nc-switch-badge--high-risk {
+  border-style: dotted;
+  border-color: var(--nc-amber-primary);
+  background: rgba(40, 29, 18, 0.96);
+  color: var(--nc-amber-bright);
 }
 
 .nc-switch-badge--disadvantage {
@@ -3103,6 +3110,7 @@
   justify-content: center;
   padding: 18px;
   background: rgba(11, 15, 26, 0.78);
+  backdrop-filter: blur(3px);
   pointer-events: auto;
 }
 
@@ -3372,6 +3380,7 @@
   justify-content: center;
   padding: 18px;
   background: rgba(11, 15, 26, 0.8);
+  backdrop-filter: blur(3px);
   pointer-events: auto;
 }
 
@@ -3635,6 +3644,7 @@
   justify-content: center;
   padding: 20px;
   background: rgba(8, 12, 22, 0.86);
+  backdrop-filter: blur(3px);
   pointer-events: auto;
 }
 
@@ -4001,6 +4011,10 @@
     -webkit-line-clamp: 3;
     line-clamp: 3;
     overflow: hidden;
+  }
+
+  .nc-relic-list {
+    max-height: 68px;
   }
 
   .nc-relic-popover {

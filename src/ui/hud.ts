@@ -821,12 +821,17 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           : forecast.matchup === 'advantage'
             ? 'advantage'
             : 'risk');
-    const nextSwitchKey = `${tone}|${rawBadgeLabel}|${forecastTooltip}`;
+    const isAdvantageHighRisk = tone === 'advantage' && forecast.highRisk === true;
+    const displayBadgeLabel = isAdvantageHighRisk ? '克·承压!' : rawBadgeLabel;
+    const badgeClassName = isAdvantageHighRisk
+      ? 'nc-switch-badge nc-switch-badge--advantage nc-switch-badge--high-risk nc-num'
+      : `nc-switch-badge nc-switch-badge--${tone} nc-num`;
+    const nextSwitchKey = `${tone}|${isAdvantageHighRisk ? '1' : '0'}|${displayBadgeLabel}|${forecastTooltip}`;
     if (slot.switchForecastKey !== nextSwitchKey) {
       slot.switchForecastKey = nextSwitchKey;
       slot.switchBadge.hidden = false;
-      slot.switchBadge.className = `nc-switch-badge nc-switch-badge--${tone} nc-num`;
-      slot.switchBadge.textContent = rawBadgeLabel;
+      slot.switchBadge.className = badgeClassName;
+      slot.switchBadge.textContent = displayBadgeLabel;
       slot.switchBadge.title = forecastTooltip;
     }
   } else {
