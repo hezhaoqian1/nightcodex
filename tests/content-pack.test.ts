@@ -1945,66 +1945,72 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it('projects Codex UI playstyle guides for the 3 spotlight beasts and matches live [J]/[K]/[L] skill slots', () => {
-    const spotlightCases: readonly {
-      readonly speciesId: string;
-      readonly expectedSlots: readonly { readonly keyHint: string; readonly name: string }[];
-      readonly expectedKeywords: readonly string[];
-    }[] = [
-      {
-        speciesId: 'echo_eave',
-        expectedSlots: [
-          { keyHint: 'J', name: '檐铃惊夜' },
-          { keyHint: 'K', name: '余音震律' },
-        ],
-        expectedKeywords: ['【玩法说明】', '[J]「檐铃惊夜」', '断檐余鸣', '[K]「余音震律」', '40%'],
-      },
-      {
-        speciesId: 'ember_shrine',
-        expectedSlots: [
-          { keyHint: 'J', name: '挑灯引薪' },
-          { keyHint: 'K', name: '焦木续烬' },
-        ],
-        expectedKeywords: ['【玩法说明】', '[J]「挑灯引薪」', '灰龛返照', '[K]「焦木续烬」', '10 点气血'],
-      },
-      {
-        speciesId: 'seal_script',
-        expectedSlots: [
-          { keyHint: 'J', name: '寒笔定息' },
-          { keyHint: 'K', name: '古篆封能' },
-          { keyHint: 'L', name: '金箓引盾' },
-        ],
-        expectedKeywords: ['【玩法说明】', 'SPD 19', '[J]「寒笔定息」', '[K]「古篆封能」', '[L]「金箓引盾」'],
-      },
-    ];
+  it('projects Codex UI playstyle guides for ALL 24/24 species and locks exact live [J]/[K]/[L] HUD skill slot parity', () => {
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const keyHintRe = /\[([JKL])\]「([^」]+)」/g;
 
-    for (const tc of spotlightCases) {
-      const rawSpecies = CODEX_DATASET.species.find((s) => s.id === tc.speciesId);
-      expect(rawSpecies?.playstyleTip?.trim().length ?? 0).toBeGreaterThan(20);
+    expect(CODEX_DATASET.species).toHaveLength(24);
+    for (const rawSpecies of CODEX_DATASET.species) {
+      const tip = rawSpecies.playstyleTip?.trim() ?? '';
+      expect(tip.length, `${rawSpecies.id} must define a concise player-facing playstyleTip`).toBeGreaterThanOrEqual(60);
+      expect(tip.length, `${rawSpecies.id} playstyleTip should remain scannable (<= 260 chars)`).toBeLessThanOrEqual(260);
 
-      const packSpecies = CONTENT_PACK.species.find((s) => s.id === tc.speciesId);
-      expect(packSpecies?.description).toContain('【玩法说明】');
-      expect(packSpecies?.description).toContain('（弱点：');
+      const packSpecies = CONTENT_PACK.species.find((s) => s.id === rawSpecies.id);
+      expect(packSpecies?.description, `${rawSpecies.id} CONTENT_PACK description missing 【玩法说明】`).toContain('【玩法说明】');
+      expect(packSpecies?.description, `${rawSpecies.id} CONTENT_PACK description missing （弱点：`).toContain('（弱点：');
 
       // Project through mon-ui liveAdapter to verify both Codex UI lore and live [J]/[K]/[L] HUD skill slots
+      const benchSpeciesId = rawSpecies.id === 'corrode_moss' ? 'seal_stele' : 'corrode_moss';
       const state = createRun(73001, {
-        starterParty: [{ speciesId: tc.speciesId }, { speciesId: 'corrode_moss' }],
+        starterParty: [{ speciesId: rawSpecies.id }, { speciesId: benchSpeciesId }],
         content: CONTENT_PACK,
       });
       const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
 
-      const codexEntry = vm.codex.entries.find((e) => e.speciesId === tc.speciesId);
-      expect(codexEntry, `${tc.speciesId} must exist in live Codex UI view model`).toBeDefined();
-      for (const kw of tc.expectedKeywords) {
-        expect(codexEntry?.lore, `${tc.speciesId} Codex UI lore missing "${kw}"`).toContain(kw);
+      const codexEntry = vm.codex.entries.find((e) => e.speciesId === rawSpecies.id);
+      expect(codexEntry, `${rawSpecies.id} must exist in live Codex UI view model`).toBeDefined();
+      expect(codexEntry?.lore, `${rawSpecies.id} Codex UI lore missing 【玩法说明】`).toContain('【玩法说明】');
+      expect(codexEntry?.lore, `${rawSpecies.id} Codex UI lore missing playstyleTip`).toContain(tip);
+
+      const expectedActiveCount = rawSpecies.skillIds.filter(
+        (sid) => skillById.get(sid)?.trigger === 'active',
+      ).length;
+      const activeAlly = vm.party.find((u) => u.isActive);
+      expect(activeAlly?.speciesId).toBe(rawSpecies.id);
+      const liveSlots = (activeAlly?.skills ?? []).map((s) => ({ keyHint: s.keyHint, name: s.name }));
+      expect(
+        liveSlots,
+        `${rawSpecies.id} live HUD active slot count must match dataset active skill count`,
+      ).toHaveLength(expectedActiveCount);
+      const liveByKey = new Map(liveSlots.map((s) => [s.keyHint, s.name]));
+
+      // Every [J]/[K]/[L]「技能名」 referenced in playstyleTip must match the exact live HUD slot
+      const mentionedKeys = new Set<string>();
+      for (const match of tip.matchAll(keyHintRe)) {
+        const keyHint = match[1]!;
+        const skillName = match[2]!;
+        expect(
+          liveByKey.get(keyHint),
+          `${rawSpecies.id} playstyleTip references [${keyHint}]「${skillName}」 but live HUD slot is "${liveByKey.get(keyHint) ?? 'missing'}"`,
+        ).toBe(skillName);
+        mentionedKeys.add(keyHint);
       }
 
-      const activeAlly = vm.party.find((u) => u.isActive);
-      expect(activeAlly?.speciesId).toBe(tc.speciesId);
-      expect(
-        activeAlly?.skills?.map((s) => ({ keyHint: s.keyHint, name: s.name })),
-        `${tc.speciesId} playstyleTip keybindings must match live [J]/[K]/[L] HUD slots`,
-      ).toEqual(tc.expectedSlots);
+      // Every live active HUD slot [J]/[K]/[L] must be explicitly covered in playstyleTip
+      for (const slot of liveSlots) {
+        expect(
+          mentionedKeys.has(slot.keyHint),
+          `${rawSpecies.id} playstyleTip must cover active HUD slot [${slot.keyHint}]「${slot.name}」`,
+        ).toBe(true);
+      }
+
+      // Any passive skill on this species must also be named in playstyleTip (without a fake [J]/[K]/[L] key prefix)
+      for (const sid of rawSpecies.skillIds) {
+        const sk = skillById.get(sid);
+        if (sk !== undefined && sk.trigger !== 'active') {
+          expect(tip, `${rawSpecies.id} playstyleTip must explain passive 「${sk.name}」`).toContain(`「${sk.name}」`);
+        }
+      }
     }
   });
 });
