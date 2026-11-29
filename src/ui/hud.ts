@@ -467,6 +467,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const statusRow = createEl('div', 'nc-slot-status-row');
 
   const weaknessBadge = createEl('span', 'nc-status-badge nc-num');
+  weaknessBadge.hidden = true;
   const weaknessCanvas = createEl('canvas', 'nc-canvas-icon');
   const weaknessText = createEl('span');
   weaknessBadge.appendChild(weaknessCanvas);
@@ -540,6 +541,10 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.activeSeal.hidden = true;
     slot.emptyLabel.hidden = false;
     slot.contentWrap.style.display = 'none';
+    slot.shieldWrap.hidden = true;
+    slot.shieldText.textContent = '';
+    slot.weaknessBadge.hidden = true;
+    slot.weaknessText.textContent = '';
     if (slot.statusKey !== '') {
       slot.statusPillsWrap.replaceChildren();
       slot.statusKey = '';
@@ -641,6 +646,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     }
   } else {
     slot.shieldWrap.hidden = true;
+    slot.shieldText.textContent = '';
   }
 
   const denom = Math.max(safeMaxHp, safeHp + safeShield);
@@ -663,22 +669,9 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     return;
   }
 
-  // Weakness badge (hidden at 0 stacks to eliminate scanning clutter)
-  const safeWeak = safeInt(unit.weakness, 0);
-  slot.weaknessBadge.hidden = safeWeak <= 0;
-  if (safeWeak > 0) {
-    slot.weaknessText.textContent = `虚弱 ${safeWeak}`;
-    slot.weaknessBadge.className = 'nc-status-badge nc-status-badge--weakness nc-num';
-    if (!slot.weakDrawn) {
-      slot.weakDrawn = true;
-      const weakCtx = prepareCanvas(slot.weaknessCanvas, 13, 13);
-      if (weakCtx) {
-        drawStatusGlyph(weakCtx, 'weakness', 6.5, 6.5, 13, {
-          color: PALETTE.weaknessViolet,
-        });
-      }
-    }
-  }
+  // Weakness is strictly an enemy-side pact stat; never display a misleading 虚弱 badge on player party cards.
+  slot.weaknessBadge.hidden = true;
+  slot.weaknessText.textContent = '';
 
   // Charge badge (supports null maxCharge when live sim does not expose charge cap yet)
   slot.chargeBadge.hidden = false;
@@ -755,24 +748,24 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           }
           const detail =
             eot > 0
-              ? `回合末侵蚀 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}`
-              : '回合末持续侵蚀掉血并削弱护甲';
-          return `${label}×${stacks}${durSuffix}：${detail}`;
+              ? `回合末掉血 -${eot}${shred > 0 ? `并削甲 -${shred}` : '并削甲'}`
+              : '回合末掉血并削甲';
+          return `蚀渊腐蚀 ${stacks} 层${durSuffix}：${detail}`;
         }
         case 'seal': {
           const slow = clanTelemetry?.sealSlow ?? 0;
           return slow > 0
-            ? `${label}×${stacks}${durSuffix}：当前缓速 -${slow} 速度，并可被刻印技引爆`
-            : `${label}×${stacks}${durSuffix}：≥3 层降低行动速度，并可被刻印技引爆`;
+            ? `刻印 ${stacks} 层${durSuffix}：速度降低 ${slow}（最高 -4），敌方技能可引爆`
+            : `刻印 ${stacks} 层${durSuffix}：满 3 层起降速（最高 -4），敌方技能可引爆`;
         }
         case 'echo':
-          return `${label}×${stacks}${durSuffix}：积蓄幽鸣共鸣，强化后续回响`;
+          return `回声标记 ${stacks} 层${durSuffix}：可触发余响联动`;
         case 'pending_echo':
-          return `${label} ${stacks}${durSuffix}：回合末将触发追加回响伤害`;
+          return `余响蓄势 ${stacks}${durSuffix}：回合末或换阵时追加回响伤害`;
         case 'ember':
           return emberBonusPct > 0
-            ? `${label}×${stacks}${durSuffix}：当前残薪攻势 +${emberBonusPct}%（含失血增伤）`
-            : `${label}×${stacks}${durSuffix}：提升残薪攻势并可供消耗爆发`;
+            ? `残薪增伤 +${emberBonusPct}%${durSuffix}（按已损气血与烬 ${stacks} 层累加）`
+            : `残薪烬火 ${stacks} 层${durSuffix}：按已损气血与烬层累加增伤`;
         case 'vulnerable':
           return `${label}×${stacks}${durSuffix}：受到伤害提高`;
         case 'charge_lock':
@@ -791,7 +784,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
       displayChips.unshift({
         tone: 'ember',
         text: `燃+${emberBonusPct}%`,
-        title: `残薪失血燃势：当前攻击伤害 +${emberBonusPct}%（气血越低越炽）`,
+        title: `残薪增伤 +${emberBonusPct}%（按已损气血与烬层累加）`,
       });
     }
     slot.statusPillsWrap.replaceChildren();

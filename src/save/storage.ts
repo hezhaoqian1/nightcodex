@@ -511,6 +511,60 @@ function isValidCanonicalOnceKeys(value: unknown): boolean {
   return true;
 }
 
+function isValidBrokenEnemyUids(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_BATTLE_ENEMIES) {
+    return false;
+  }
+  let prev = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const uid = value[i];
+    if (
+      typeof uid !== 'string' ||
+      uid.length === 0 ||
+      uid !== uid.trim() ||
+      isUnsafeKey(uid)
+    ) {
+      return false;
+    }
+    if (i > 0 && !(prev < uid)) {
+      return false;
+    }
+    prev = uid;
+  }
+  return true;
+}
+
+function isValidEnemyAdvantageHitsByUid(value: unknown, totalAdvantageHits: number): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length === 0 || keys.length > MAX_BATTLE_ENEMIES) {
+    return false;
+  }
+  let sum = 0;
+  let prev = '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (key.length === 0 || key !== key.trim() || isUnsafeKey(key)) {
+      return false;
+    }
+    if (i > 0 && !(prev < key)) {
+      return false;
+    }
+    prev = key;
+    const count = value[key];
+    if (!isPositiveSafeInt(count)) {
+      return false;
+    }
+    sum += count;
+    if (sum > totalAdvantageHits) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isValidRunStateShape(value: unknown): value is RunState {
   if (!isPlainRecord(value)) {
     return false;
@@ -651,7 +705,14 @@ function isValidRunStateShape(value: unknown): value is RunState {
       battle['awaitingAction'] !== 'player' ||
       typeof battle['isBoss'] !== 'boolean' ||
       (battle['triggeredOnceKeys'] !== undefined &&
-        !isValidCanonicalOnceKeys(battle['triggeredOnceKeys']))
+        !isValidCanonicalOnceKeys(battle['triggeredOnceKeys'])) ||
+      (battle['brokenEnemyUids'] !== undefined &&
+        (!battle['enemyShieldBroken'] || !isValidBrokenEnemyUids(battle['brokenEnemyUids']))) ||
+      (battle['enemyAdvantageHitsByUid'] !== undefined &&
+        !isValidEnemyAdvantageHitsByUid(
+          battle['enemyAdvantageHitsByUid'],
+          battle['enemyAdvantageHits'] as number,
+        ))
     ) {
       return false;
     }

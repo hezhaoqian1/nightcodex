@@ -14,6 +14,8 @@ import {
   handleUseSkill,
   resolveFallbackSpeciesProfile,
   rollDeterministicAffixes,
+  serializeBrokenEnemyUids,
+  serializeEnemyAdvantageHitsByUid,
   serializeTriggeredOnceKeys,
   syncEnemyRows,
   syncPartyRows,
@@ -1093,6 +1095,8 @@ function enterBattle(
   let enterDamageTaken = state.stats.damageTaken;
   let enterCreaturesLost = state.stats.creaturesLost;
   const enterTriggeredOnceKeys = new Set<string>();
+  const enterBrokenEnemyUids = new Set<string>();
+  const enterAdvantageHitsByUid = new Map<string, number>();
 
   if (content !== undefined) {
     let passiveState: PassiveExecutionState = {
@@ -1110,6 +1114,8 @@ function enterBattle(
       relics: state.relics,
       battleTurn: 1,
       triggeredOnceKeys: enterTriggeredOnceKeys,
+      brokenEnemyUids: enterBrokenEnemyUids,
+      enemyAdvantageHitsByUid: enterAdvantageHitsByUid,
     };
 
     const promoteEnterReplacement = (): void => {
@@ -1259,11 +1265,15 @@ function enterBattle(
     content,
   ).pactBonusBp;
   const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
+  const serializedEnterBrokenUids = serializeBrokenEnemyUids(enterBrokenEnemyUids);
+  const serializedEnterAdvantageHits = serializeEnemyAdvantageHitsByUid(enterAdvantageHitsByUid);
   const battle =
     enterShieldBroken ||
     enterAdvantageHits > 0 ||
     livingEnemies.length !== enemies.length ||
-    serializedEnterOnceKeys !== undefined
+    serializedEnterOnceKeys !== undefined ||
+    serializedEnterBrokenUids !== undefined ||
+    serializedEnterAdvantageHits !== undefined
       ? {
           ...baseBattle,
           enemyShieldBroken: enterShieldBroken,
@@ -1279,9 +1289,17 @@ function enterBattle(
             content,
             enterAdvantageHits,
             postEnterPactBonusBp,
+            serializedEnterBrokenUids,
+            serializedEnterAdvantageHits,
           ),
           ...(serializedEnterOnceKeys !== undefined
             ? { triggeredOnceKeys: serializedEnterOnceKeys }
+            : {}),
+          ...(serializedEnterBrokenUids !== undefined
+            ? { brokenEnemyUids: serializedEnterBrokenUids }
+            : {}),
+          ...(serializedEnterAdvantageHits !== undefined
+            ? { enemyAdvantageHitsByUid: serializedEnterAdvantageHits }
             : {}),
         }
       : baseBattle;

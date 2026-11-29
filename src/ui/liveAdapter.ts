@@ -1314,8 +1314,12 @@ function formatWhisperForEvent(
       const name = resolveNameWithIndex(ev.speciesId, index);
       return `${prefix}第 ${ev.floor} 层镇守现身 · ${name}`;
     }
-    case 'shield_broken':
-      return `${prefix}护盾碎裂！敌兽破绽大开`;
+    case 'shield_broken': {
+      const isPlayerAlly = state.party.members.some((m) => m.uid === ev.targetUid);
+      return isPlayerAlly
+        ? `${prefix}我方护盾碎裂！注意防线`
+        : `${prefix}护盾碎裂！敌兽破绽大开`;
+    }
     case 'weakness_applied':
       return `${prefix}破绽叠加 +${ev.stacks}（共 ${ev.totalWeakness}/5 层）`;
     case 'status_applied': {
@@ -1400,10 +1404,11 @@ function formatWhisperForEvent(
       const bonusTenths = bpToTenths(state.codex.globalBonusBp);
       if (bound > 0 && total > 0 && bonusTenths > 0) {
         const pctLabel = formatTenthsPct(bonusTenths);
-        const verb = ev.type === 'run_restarted' ? '已继承兽谱' : '当前兽谱';
-        return `踏入夜墟 · ${verb} ${bound}/${total}（共鸣 +${pctLabel} 血/攻/防）`;
+        return ev.type === 'run_restarted'
+          ? `已继承兽谱 ${bound}/${total} · 共鸣 +${pctLabel}`
+          : `踏入夜墟 · 兽谱 ${bound}/${total}（共鸣 +${pctLabel}）`;
       }
-      return `踏入夜墟 · 提灯下潜（WASD 移动 · Space 等候 · C 兽谱）`;
+      return `踏入夜墟 · WASD 探路 · C 兽谱`;
     }
     case 'action_ignored': {
       switch (ev.reason) {

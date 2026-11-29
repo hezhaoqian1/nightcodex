@@ -2364,7 +2364,8 @@ describe('M2-A: advantage_hits bond condition, final-floor guardian boss lock, a
     );
     expect(afterMultiPact.phase).toBe('battle');
     expect(afterMultiPact.battle?.enemyAdvantageHits).toBe(2);
-    expect(afterMultiPact.battle?.pactFactors.conditionMet).toBe(true);
+    // X-P2-1: Per-enemy advantage_hits tracking keeps untouched enemy_chime_2 locked until it takes its own advantage hits
+    expect(afterMultiPact.battle?.pactFactors.conditionMet).toBe(false);
 
     const pacted = step(deepFreeze(afterAdv2), { type: 'attempt_pact' }, multiHitPack);
     expect(pacted.phase).toBe('explore');
