@@ -659,6 +659,11 @@
   font-size: var(--nc-fs-xs);
   line-height: 1.32;
   color: var(--nc-text-primary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
 }
 
 .nc-skill-pop-status {

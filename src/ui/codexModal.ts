@@ -20,7 +20,7 @@ import {
 import {
   detectOsReducedMotion,
   loadStoredMotionMode,
-  resolveReducedStimulus,
+  resolveEffectiveMotionMode,
 } from '../scenes/sceneHelpers';
 import type { AffixView, CodexEntryView, CodexView } from './viewModel';
 
@@ -1431,10 +1431,10 @@ export function mountCodexModal(
             ? false
             : parentClassList?.contains('nc-motion--reduced')
               ? true
-              : resolveReducedStimulus(
+              : resolveEffectiveMotionMode(
                   options?.persistSkipState === false ? null : loadStoredMotionMode(),
                   detectOsReducedMotion(),
-                );
+                ) === 'reduced';
     targetCard?.scrollIntoView?.({
       block: 'nearest',
       behavior: reduced ? 'auto' : 'smooth',

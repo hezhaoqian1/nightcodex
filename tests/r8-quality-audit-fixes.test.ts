@@ -602,7 +602,9 @@ describe('R8 Adversarial Quality Audit Regression Fixes (5 P1 + 2 P2)', () => {
       runState: RunState | null;
       playerWallBump: unknown;
       dispatch: (input: unknown) => void;
+      toggleMotionMode: () => void;
     };
+    access.toggleMotionMode();
     const state = access.runState!;
     const { width, height, tiles } = state.dungeon;
     const { x, y } = state.dungeon.playerPos;

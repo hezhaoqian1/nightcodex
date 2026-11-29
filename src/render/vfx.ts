@@ -50,6 +50,7 @@ export interface VfxTriggerContext {
 
 export interface VfxDirectorOptions {
   readonly reducedMotion?: boolean;
+  readonly reducedStimulus?: boolean;
   readonly maxParticles?: number; // default 80
 }
 
@@ -68,6 +69,8 @@ export const VFX_TIMING_MS = {
 const HARD_MAX_PARTICLES = 80;
 const TIME_EPSILON_MS = 0.0001;
 const REDUCED_MOTION_SHAKE_FACTOR = 0;
+const OS_REDUCED_STIMULUS_SHAKE_FACTOR = 0.25;
+const OS_REDUCED_STIMULUS_FLASH_FACTOR = 0.35;
 const MAX_CAMERA_OFFSET_PX = 6;
 const WARM_IVORY_GLOW = '#FFF6DF';
 const DEFAULT_CODEX_BUTTON_POS: Point2D = Object.freeze({ x: 1060, y: 24 });
@@ -534,6 +537,7 @@ function compactInPlace<T>(items: T[], shouldKeep: (item: T) => boolean): void {
  */
 export class BattleVfxDirector {
   private reducedMotion: boolean;
+  private reducedStimulus: boolean;
   private readonly particleCapacity: number;
   private readonly particles: ParticleSlot[];
   private activeParticleCount = 0;
@@ -564,6 +568,7 @@ export class BattleVfxDirector {
 
   constructor(options?: VfxDirectorOptions) {
     this.reducedMotion = options?.reducedMotion === true;
+    this.reducedStimulus = options?.reducedStimulus === true || this.reducedMotion;
     this.particleCapacity = resolveParticleCapacity(options?.maxParticles);
     this.particles = new Array<ParticleSlot>(this.particleCapacity);
     for (let i = 0; i < this.particleCapacity; i++) {
@@ -573,6 +578,10 @@ export class BattleVfxDirector {
 
   public setReducedMotion(enabled: boolean): void {
     this.reducedMotion = enabled === true;
+  }
+
+  public setReducedStimulus(enabled: boolean): void {
+    this.reducedStimulus = enabled === true;
   }
 
   public trigger(event: BattleEventView, ctx?: VfxTriggerContext): void {
@@ -822,7 +831,11 @@ export class BattleVfxDirector {
     const softX = MAX_CAMERA_OFFSET_PX * Math.tanh(rawX / MAX_CAMERA_OFFSET_PX);
     const softY = MAX_CAMERA_OFFSET_PX * Math.tanh(rawY / MAX_CAMERA_OFFSET_PX);
 
-    const scale = this.reducedMotion ? REDUCED_MOTION_SHAKE_FACTOR : 1;
+    const scale = this.reducedMotion
+      ? REDUCED_MOTION_SHAKE_FACTOR
+      : this.reducedStimulus
+        ? OS_REDUCED_STIMULUS_SHAKE_FACTOR
+        : 1;
     const x = softX * scale;
     const y = softY * scale;
     return {
@@ -846,6 +859,7 @@ export class BattleVfxDirector {
     let touched = false;
 
     if (!this.reducedMotion) {
+      const flashScale = this.reducedStimulus ? OS_REDUCED_STIMULUS_FLASH_FACTOR : 1;
       for (let i = 0; i < this.hitFlashes.length; i++) {
         const flash = this.hitFlashes[i];
         if (
@@ -855,7 +869,7 @@ export class BattleVfxDirector {
           flash.ageMs < flash.durationMs
         ) {
           const p = clamp(flash.ageMs / flash.durationMs, 0, 1);
-          const val = 1 - p * 0.25;
+          const val = (1 - p * 0.25) * flashScale;
           if (val > hitFlash) {
             hitFlash = val;
           }
@@ -3151,14 +3165,14 @@ export class BattleVfxDirector {
       const preferRight = clampedX < 280;
       const isFoeFrontZone = clampedX >= 640 && clampedX <= 900;
       const dxOrder = preferRight
-        ? [0, 94, 188, -94, 282, -188, 376]
+        ? [0, 74, 148, -74, 222, 296, -128, 370]
         : isFoeFrontZone
           ? [-204, 204, -228, 228, -284, 284, 0, -94, 94]
           : clampedX > 900
             ? [0, 112, 212, -112, -212, -310, -400]
             : [0, 94, -94, 188, -188, 282, -282];
       const dyPhases: readonly (readonly number[])[] = [
-        [0, -34, -68, -106, -136],
+        [0, -14, -28, -42, -68, -106, -136],
         [36, 72, 108, 144],
       ];
       for (const dyOrder of dyPhases) {
@@ -3172,6 +3186,30 @@ export class BattleVfxDirector {
             if (isClear(cx, cy)) {
               return { x: cx, y: cy };
             }
+          }
+        }
+      }
+      // Phase 3: crowded AoE fallback — never stack two callouts pixel-on-pixel; keep strictly inside
+      // top-HUD / whisper-bar / bottom-dock bounds while guaranteeing zero overlap with existing callouts.
+      const fallbackDyOrder = [0, -14, 28, -28, 56, 84, -42, 112];
+      const fallbackDxOrder = [0, 72, -72, 144, -144, 216, -216, 288, -288, 360];
+      for (const dy of fallbackDyOrder) {
+        const cy = startY + dy;
+        const topY = cy + this.computeCalloutOffsetY(totalMs, totalMs) - halfH;
+        const botY = cy + halfH;
+        if (topY < 56 || botY > VIEWPORT.height - 148) {
+          continue;
+        }
+        for (const dx of fallbackDxOrder) {
+          const cx = clampedX + dx;
+          if (cx < boundMinX || cx > boundMaxX) {
+            continue;
+          }
+          if (cx - halfW < 436 && topY < 90) {
+            continue;
+          }
+          if (!collidesWithExisting(cx, cy, halfW, halfH, skipIdx, candStartAge)) {
+            return { x: cx, y: cy };
           }
         }
       }
@@ -4546,7 +4584,8 @@ export class BattleVfxDirector {
     }
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const e = easeOutCubic(t);
-    const alpha = 1 - easeOutQuad(t);
+    const stimulusScale = this.reducedStimulus ? OS_REDUCED_STIMULUS_FLASH_FACTOR : 1;
+    const alpha = (1 - easeOutQuad(t)) * stimulusScale;
     if (alpha <= 0.01) return;
 
     const coreR = (30 + 20 * e) * effect.scale;

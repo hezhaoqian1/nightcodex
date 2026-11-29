@@ -1149,9 +1149,10 @@ describe('R13 Entrance HUD Sync, Deferred Battle-Start VFX & Polish', () => {
       }
 
       // 2. Already-reduced entrance stays active if syncMotionStimulusMode() runs while reducedMotion stays true
-      installGlobals(true, false);
+      installGlobals(false, false);
       const reducedScene = new ExploreScene() as unknown as ExploreSceneTestAccess;
       try {
+        reducedScene.toggleMotionMode();
         reducedScene.runState = preState;
         reducedScene.onKeyDown(makeKey(DIR_TO_KEY[triggerDir]));
         reducedScene.onKeyUp(makeKey(DIR_TO_KEY[triggerDir]));

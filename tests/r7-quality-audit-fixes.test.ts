@@ -398,12 +398,15 @@ describe('R7 Quality Audit Regression Fixes (Verified Genuine Bugs)', () => {
         uiContainer: uiContainer as unknown as HTMLElement,
       });
       scene.create();
-      expect(uiContainer.classList.contains('nc-motion--reduced')).toBe(true);
-      expect(uiContainer.classList.contains('nc-motion--full')).toBe(false);
+      expect(uiContainer.classList.contains('nc-motion--full')).toBe(true);
+      expect(uiContainer.classList.contains('nc-motion--reduced')).toBe(false);
 
-      // Click the motion toggle button to opt back into full animations under OS reduce
+      // Click the motion toggle button to switch to reduced, then back to full
       const motionBtn = uiContainer.findAll((n) => n.className.includes('nc-motion-btn'))[0];
       expect(motionBtn).toBeDefined();
+      motionBtn?.click();
+      expect(uiContainer.classList.contains('nc-motion--reduced')).toBe(true);
+      expect(uiContainer.classList.contains('nc-motion--full')).toBe(false);
       motionBtn?.click();
       expect(uiContainer.classList.contains('nc-motion--full')).toBe(true);
       expect(uiContainer.classList.contains('nc-motion--reduced')).toBe(false);

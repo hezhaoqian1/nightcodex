@@ -2207,18 +2207,18 @@ export function mountHud(
       motionMode = existingDatasetMotion;
     } else {
       resolvedOsReduced = options?.osReducedMotion === true || detectOsReducedMotion();
-      motionMode = resolvedOsReduced ? 'reduced' : 'full';
+      // Default always stays `'full'`; OS `prefers-reduced-motion` only lowers shake/flash stimuli.
+      motionMode = 'full';
     }
     const isReducedMode = motionMode === 'reduced';
-    const osAutoReduced = isReducedMode && resolvedOsReduced;
     motionBtn.textContent = isReducedMode ? '动画：精简' : '动画：完整';
     motionBtn.setAttribute('aria-pressed', String(isReducedMode));
     motionBtn.className = isReducedMode ? 'nc-btn nc-motion-btn nc-btn--active' : 'nc-btn nc-motion-btn';
-    motionBtn.title = osAutoReduced
-      ? '当前：精简（跟随系统「减少动画」关闭震屏、受击暖闪与大片粒子；走路、游荡异兽滑移与战斗位移照常播放）。点击可切回完整动画。'
-      : isReducedMode
-        ? '当前：精简动画（已关闭震屏、受击暖闪与大片粒子；保留走路、游荡异兽滑移与战斗位移）。点击切换回完整。'
-        : '当前：完整动画（含震屏、受击暖闪与粒子特效）。点击切换为精简模式。';
+    motionBtn.title = isReducedMode
+      ? '当前：精简动画（0.34秒快速进场过渡与0.5秒回合横幅，已关闭震屏、受击暖闪与大片粒子；保留走路、游荡异兽滑移与战斗位移）。点击切换回完整。'
+      : resolvedOsReduced
+        ? '当前：完整动画（已配合系统「减少动画」降低震屏与受击暖闪；进场过场与五行特效照常播放）。点击可切换为精简模式。'
+        : '当前：完整动画（含进场演出、震屏、受击暖闪与五行粒子特效）。点击切换为精简模式。';
     root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
     if (container.dataset && hasExplicitMotion) {
       container.dataset.ncMotion = isReducedMode ? 'reduced' : 'full';

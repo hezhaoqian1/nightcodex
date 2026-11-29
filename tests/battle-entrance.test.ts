@@ -504,7 +504,7 @@ describe('BattleEntranceDirector — Timeline, Phases & Total Durations', () => 
     expect(BATTLE_ENTRANCE_MS).toEqual({
       normalTotal: 1020,
       bossTotal: 1560,
-      reducedTotal: 300,
+      reducedTotal: 840,
     });
     expect(BATTLE_ENTRANCE_MS.bossTotal).toBeGreaterThan(BATTLE_ENTRANCE_MS.normalTotal);
     expect(BATTLE_ENTRANCE_MS.normalTotal).toBeGreaterThan(BATTLE_ENTRANCE_MS.reducedTotal);
@@ -806,7 +806,7 @@ describe('BattleEntranceDirector — Arrival Slides, Stagger, Plates, Banner & S
 
     let sawArrive = false;
     let sawBanner = false;
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 220; i++) {
       director.update(0.005);
       const snap = director.getSnapshot();
       expect(snap.allySlideX).toBe(0);

@@ -75,27 +75,28 @@ export function saveStoredMotionMode(mode: MotionMode): void {
 }
 
 /**
- * Resolves the effective animation stimulus mode (`'full'` | `'reduced'`).
- * - Explicit user selection in localStorage always takes precedence (so RDP users can opt back into `'full'`).
- * - When unset (`null`), defaults to `'full'`, falling back to `'reduced'` stimulus only when OS
- *   `prefers-reduced-motion: reduce` is enabled.
+ * Resolves the effective animation presentation mode (`'full'` | `'reduced'`).
+ * - Always defaults to `'full'` so players always experience the full battle entrance staging
+ *   and combat animations regardless of OS `prefers-reduced-motion`.
+ * - `'reduced'` (`动画：精简`) only activates when the player explicitly selects it in settings.
  * - Spatial/positional continuity (walk glide, roamer glide, battle lunge/recoil/faint) is NEVER disabled.
  */
 export function resolveEffectiveMotionMode(
   storedChoice: MotionMode | null,
-  osPrefersReducedMotion: boolean,
+  _osPrefersReducedMotion: boolean,
 ): MotionMode {
-  if (storedChoice !== null) {
-    return storedChoice;
-  }
-  return osPrefersReducedMotion ? 'reduced' : 'full';
+  return storedChoice ?? 'full';
 }
 
+/**
+ * Resolves whether vestibular/photosensitive stimuli (screen shake & hit-flash) should be lowered.
+ * - Active whenever the player explicitly chooses `'reduced'` OR OS `prefers-reduced-motion: reduce` is on.
+ */
 export function resolveReducedStimulus(
   storedChoice: MotionMode | null,
   osPrefersReducedMotion: boolean,
 ): boolean {
-  return resolveEffectiveMotionMode(storedChoice, osPrefersReducedMotion) === 'reduced';
+  return storedChoice === 'reduced' || osPrefersReducedMotion;
 }
 
 /**
