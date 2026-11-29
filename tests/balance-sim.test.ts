@@ -1557,6 +1557,9 @@ describe('Nightcodex headless balance simulator', () => {
       ['corrode_moss', 'corrode_rust', 'echo_tide'],
       ['corrode_moss', 'corrode_abyss', 'seal_stele'],
       ['corrode_moss', 'corrode_rust', 'ember_shrine'],
+      ['corrode_moss', 'corrode_abyss', 'echo_chime'],
+      ['corrode_moss', 'corrode_rust', 'seal_stele'],
+      ['corrode_moss', 'corrode_rust', 'ember_kiln'],
     ];
 
     let defaultBlindClears = 0;
@@ -1588,5 +1591,51 @@ describe('Nightcodex headless balance simulator', () => {
     expect(defaultBlindClears).toBeGreaterThanOrEqual(1);
     expect(defaultBlindClears).toBeLessThanOrEqual(8);
     expect(unsolvedSeeds).toEqual([]);
+  });
+
+  it('proves rescued build-around relics provide strictly positive win-rate contribution in their intended dream teams', () => {
+    const seeds = Array.from({ length: 400 }, (_, i) => 30001 + i);
+    const dreamChecks: readonly {
+      readonly relicId: string;
+      readonly squad: readonly [string, string, string];
+    }[] = [
+      { relicId: 'relic_war_drum', squad: ['seal_stele', 'ember_shrine', 'corrode_salt'] },
+      { relicId: 'relic_bronze_clepsydra', squad: ['seal_script', 'seal_jade', 'echo_well'] },
+      { relicId: 'relic_ember_wick', squad: ['ember_candle', 'ember_kiln', 'ember_brazier'] },
+      { relicId: 'relic_seal_tablet', squad: ['seal_edict', 'seal_vermilion', 'seal_script'] },
+      { relicId: 'relic_abyss_inkstone', squad: ['corrode_abyss', 'echo_tide', 'ember_phosphor'] },
+      { relicId: 'relic_jade_pendant', squad: ['echo_eave', 'corrode_rust', 'seal_script'] },
+      { relicId: 'relic_offering_bowl', squad: ['seal_ink', 'echo_well', 'corrode_moss'] },
+      { relicId: 'relic_well_chime', squad: ['corrode_moss', 'corrode_abyss', 'echo_well'] },
+      { relicId: 'relic_still_incense', squad: ['corrode_moss', 'corrode_abyss', 'corrode_fume'] },
+    ];
+
+    for (const check of dreamChecks) {
+      let baseWins = 0;
+      let withRelicWins = 0;
+      for (const seed of seeds) {
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: check.squad,
+          }).cleared
+        ) {
+          baseWins += 1;
+        }
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: check.squad,
+            startingRelicIds: [check.relicId],
+          }).cleared
+        ) {
+          withRelicWins += 1;
+        }
+      }
+      expect(
+        withRelicWins,
+        `${check.relicId} must outperform baseline in its intended archetype (${String(withRelicWins)} vs ${String(baseWins)})`,
+      ).toBeGreaterThan(baseWins);
+    }
   });
 });
