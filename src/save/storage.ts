@@ -513,6 +513,39 @@ function isValidCanonicalOnceKeys(value: unknown): boolean {
   return true;
 }
 
+function isValidPendingShrineOffer(
+  value: unknown,
+  shrines: readonly { readonly id: string; readonly claimed: boolean }[],
+  heldRelicIds: ReadonlySet<string>,
+): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const shrineId = value['shrineId'];
+  const relicIds = value['relicIds'];
+  if (
+    typeof shrineId !== 'string' ||
+    shrineId.length === 0 ||
+    shrineId !== shrineId.trim() ||
+    isUnsafeKey(shrineId)
+  ) {
+    return false;
+  }
+  const matchedShrine = shrines.find((s) => s.id === shrineId);
+  if (matchedShrine === undefined || !matchedShrine.claimed) {
+    return false;
+  }
+  if (!isValidSafeIdArray(relicIds, true) || relicIds.length < 1 || relicIds.length > 3) {
+    return false;
+  }
+  for (const id of relicIds) {
+    if (heldRelicIds.has(id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isValidBrokenEnemyUids(
   value: unknown,
   validEnemyUids: ReadonlySet<string>,
@@ -815,6 +848,33 @@ function isValidRunStateShape(value: unknown): value is RunState {
     return false;
   }
 
+  const shrineChoiceMode = value['shrineChoiceMode'];
+  if (shrineChoiceMode !== undefined && typeof shrineChoiceMode !== 'boolean') {
+    return false;
+  }
+
+  const pendingShrineOffer = value['pendingShrineOffer'];
+  if (pendingShrineOffer !== undefined) {
+    if (shrineChoiceMode !== true) {
+      return false;
+    }
+    if (pendingShrineOffer !== null) {
+      const shrineList = dungeon['shrines'] as readonly {
+        readonly id: string;
+        readonly claimed: boolean;
+      }[];
+      const heldRelicIds = new Set(
+        (relics as readonly { readonly id: string }[]).map((r) => r.id),
+      );
+      if (
+        phase !== 'explore' ||
+        !isValidPendingShrineOffer(pendingShrineOffer, shrineList, heldRelicIds)
+      ) {
+        return false;
+      }
+    }
+  }
+
   return true;
 }
 
@@ -956,7 +1016,7 @@ function isValidSimEvent(value: unknown): boolean {
     case 'fled':
       return typeof value['succeeded'] === 'boolean' && isNonNegSafeInt(value['hostilityDelta']);
     case 'reward_chosen':
-      return isNonNegSafeInt(value['optionIndex']);
+      return value['optionIndex'] === -1 || isNonNegSafeInt(value['optionIndex']);
     case 'action_ignored':
       return (
         typeof value['inputType'] === 'string' &&

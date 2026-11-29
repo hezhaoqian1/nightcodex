@@ -151,7 +151,7 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
   - `SkillDef.rowTarget: 'back'` routes default targeting to living back-row opponents and bypasses the `60%` back-row damage penalty (`10000` bp).
   - `FloorEncounterEntry.enemySlots[]` spawns explicit multi-enemy formations with exact integer `levelScaleBp` rounding (`maxHp`, `atk`, `def`, `spd` scaled via `9000 + floor(levelScaleBp / 10)`, and `extraShield`).
 - **Post-Battle Breather**: Winning/pacting a battle recovers `10%` `maxHp` (min `1`) for living wounded party members (emitting `heal_resolved` before `phase_changed`), resolves the dungeon encounter, and auto-unlocks boss-floor stairs when all floor bosses are resolved.
-- **Shrine Claim (`shrine_claimed`)**: Heals living wounded beasts `+15%` `maxHp`, revives fainted beasts to `20%` `maxHp` (emitting `heal_resolved`), reduces `floorHostility` by `10` (min `0`), and deterministically awards an unheld `RelicInstance`.
+- **Shrine Claim (`shrine_claimed`)**: Heals living wounded beasts `+15%` `maxHp`, revives fainted beasts to `20%` `maxHp` (emitting `heal_resolved`), reduces `floorHostility` by `10` (min `0`), and either deterministically auto-grants an unheld `RelicInstance` (default) or, when `Loadout.shrineChoiceMode === true`, deterministically samples up to `3` distinct unheld relic IDs into `RunState.pendingShrineOffer` (`ShrineOffer`) while staying in `phase: 'explore'` for `{ type: 'choose_reward', optionIndex: 0 | 1 | 2 }` (pick + apply `modify_max_hp_bp` & `visionRadiusDelta`) or `{ type: 'choose_reward', optionIndex: -1 }` (skip without taking a relic).
 - **Floor Descent (`descend` / `interact` on unlocked stairs)**: Advances `floor + 1`, resets `floorHostility` to `0`, scales party members (`level + 1`, `maxHp + 3`, `atk + 1`, `def + 1`), heals wounded (`+20%` new `maxHp`) and revives fainted (`25%` new `maxHp`), and generates the next floor (boss every 3rd floor, plus final-floor Guardian Boss when `maxFloors >= 5 && floor === maxFloors`). Descending from `floor >= maxFloors` transitions cleanly to `phase: 'victory'`.
 - **Enemy Floor/Tier Scaling**: Floor 1 solo `ContentPack` `common`/`elite` encounters use exact `1.00×` `baseStats` & `startingShield`. From Floor 2 onward, `ContentPack` enemies scale deterministically in integer basis points by depth (`+7%` HP / `+6%` ATK / `+4%` DEF per floor above F1, capped at +20 floors) and tier (`elite` `+8%/+5%/+4%` + shield bonus; `boss` `+28%/+12%/+8%` + late-floor shield bonus from F4+).
 - **Restart (`restart`)**: Resets party to fresh Level 1 baseline stats and Floor 1 while preserving `codex`.
@@ -169,6 +169,7 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 | `unlockedRelicIds` | `readonly string[]` | No | Meta-unlocked relic IDs eligible for floor generation/rewards. |
 | `maxFloors` | `number` | No | Target run depth (positive integer; defaults to `6`, with boss floors every 3rd floor: F3 & F6). |
 | `rollStarterAffixes` | `boolean` | No | Optional opt-in (`false` by default). When `true`, starters with `spec.affixes === undefined` deterministically roll 1–2 distinct affixes from `content.affixes` (pure-integer weighted draw), apply `AffixStatMod`, and merge UTF-16 sorted IDs into `codex.entries[speciesId].discoveredAffixes`. |
+| `shrineChoiceMode` | `boolean` | No | Optional opt-in (`false` by default; omitted from `RunState` when inactive). When `true`, claiming an unclaimed shrine attaches `pendingShrineOffer` with up to 3 distinct unheld relic IDs instead of auto-granting 1 relic; preserved across `'restart'`. |
 
 ### `RunState`
 | Field | Type | Description |
@@ -189,6 +190,8 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 | `battle` | `BattleState \| null` | Active battle state (`turn`, `encounterId`, `enemies[]`, `enemyIntents[]`, `enemyEnrageStacks`, `enemyShieldBroken`, `enemyAdvantageHits`, `skillCooldowns`, `pactAttempts`, `maxPactAttempts`, `pactTargetUid`, `pactFactors`, `awaitingAction`, `isBoss`, optional canonical `triggeredOnceKeys?`, `brokenEnemyUids?`, `enemyAdvantageHitsByUid?` omitted when empty) or `null`. |
 | `stats` | `RunStats` | Cumulative run telemetry (`stepsTaken`, `battlesWon`, `pactsAttempted`, `pactsSucceeded`, `newlyPactedSpeciesIds`, `encountersAvoided`, `creaturesLost`, `damageDealt`, `damageTaken`, `maxFloorReached`, `deathFloor`, `deathCause`). |
 | `lastEvents` | `readonly SimEvent[]` | Ordered events emitted by the most recent `createRun` or `step` call. |
+| `shrineChoiceMode` | `boolean \| undefined` | Optional flag (omitted unless `true`); enables 3-choose-1 + skip shrine offers and persists across `'restart'`. |
+| `pendingShrineOffer` | `ShrineOffer \| null \| undefined` | Optional active shrine offer `{ shrineId, relicIds }` (omitted when inactive). While active, `'move'`, `'wait'`, `'interact'`, and `'descend'` emit `'action_ignored'` until resolved via `'choose_reward'` or `'restart'`. |
 
 ### `DungeonFloor` & Chasing Beasts
 - Each `EncounterNode` contains `{ id, speciesId, pos, tier, aiState: 'idle' | 'chasing', aggroRadius, resolved }`.
@@ -205,7 +208,7 @@ Affixes and relics MUST declare mechanics exclusively via typed `TriggeredEffect
 | `'switch_active'` | `memberIndex: number` | Switches active party beast and syncs `'front'`/`'back'` rows if in bounds, alive, and not already active. In `'battle'`, consumes the player's turn and runs enemy counter-attacks (`battle.turn + 1`). |
 | `'attempt_pact'` | `targetIndex?: number, replaceSlotIndex?: number` | Attempts a pact (结契) with target enemy in `'battle'`; when party is full (`3/3`), optional `replaceSlotIndex` selects the bench (or fainted) slot to replace, otherwise falls back to first fainted ally or weakest bench upgrade rule. |
 | `'flee'` | — | Retreats from a non-boss battle (`floorHostility + 10`, `encountersAvoided + 1`, returns to `'explore'`). Boss battles emit `fled` with `succeeded: false` and remain in battle. |
-| `'choose_reward'` | `optionIndex: number` | Selects a reward option in `'reward'`. |
+| `'choose_reward'` | `optionIndex: number` | When `pendingShrineOffer` is active in `'explore'`, selects relic index `0..relicIds.length - 1` (granting the relic, applying `modify_max_hp_bp` & `visionRadiusDelta`, emitting `reward_chosen` + `shrine_claimed`, and clearing the offer) or `-1` to skip cleanly without taking a relic; any other `optionIndex` emits `'action_ignored'`. |
 | `'descend'` | — | Requires standing on `stairsPos` with `stairsUnlocked === true`; advances floor (resetting `floorHostility` and generating the next floor) or transitions to `'victory'` when `floor >= maxFloors`. |
 | `'restart'` | `seed?: number` | Starts a fresh Floor 1 run preserving `codex` and incrementing `tick` monotonically. |
 

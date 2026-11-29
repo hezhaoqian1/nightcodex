@@ -52,6 +52,7 @@ import type {
   RngState,
   RunState,
   RunStats,
+  ShrineOffer,
   SimEvent,
   SpeciesDef,
   StarterCreatureSpec,
@@ -123,6 +124,7 @@ export type {
   RunState,
   RunStats,
   ShrineNode,
+  ShrineOffer,
   SimEvent,
   SimSkillEffect,
   SimStatusTarget,
@@ -398,17 +400,21 @@ function resetCreatureForRestart(
   };
 }
 
-function applyShrineBlessing(
-  party: PartyState,
-  relics: readonly RelicInstance[],
-  rngState: RngState,
-  events: SimEvent[],
-  content?: ContentPack,
-): {
-  readonly party: PartyState;
-  readonly relics: readonly RelicInstance[];
-  readonly rngState: RngState;
+function hasPendingShrineOffer(state: RunState): state is RunState & {
+  readonly pendingShrineOffer: ShrineOffer;
 } {
+  return state.pendingShrineOffer !== undefined && state.pendingShrineOffer !== null;
+}
+
+function omitPendingShrineOffer(state: RunState): RunState {
+  if (!('pendingShrineOffer' in state)) {
+    return state;
+  }
+  const { pendingShrineOffer: _cleared, ...rest } = state;
+  return rest;
+}
+
+function healPartyAtShrine(party: PartyState, events: SimEvent[]): PartyState {
   let partyChanged = false;
   const healedMembers = party.members.map((member) => {
     if (member.hp >= member.maxHp) {
@@ -433,7 +439,13 @@ function applyShrineBlessing(
     });
     return { ...member, hp: resultingHp };
   });
+  return partyChanged ? { ...party, members: healedMembers } : party;
+}
 
+function collectAvailableShrineRelicIds(
+  relics: readonly RelicInstance[],
+  content?: ContentPack,
+): readonly string[] {
   const heldIds = new Set(relics.map((r) => r.id));
   const rawPool =
     content !== undefined && content.relics.length > 0
@@ -448,10 +460,71 @@ function applyShrineBlessing(
       available.push(trimmed);
     }
   }
+  return available;
+}
+
+function sampleShrineOfferRelicIds(
+  available: readonly string[],
+  rngState: RngState,
+): {
+  readonly relicIds: readonly string[];
+  readonly rngState: RngState;
+} {
+  const pool = [...available];
+  const offerCount = Math.min(3, pool.length);
+  const offered: string[] = [];
+  let nextRng = rngState;
+  for (let i = 0; i < offerCount; i += 1) {
+    const draw = nextUint32(nextRng);
+    nextRng = draw.state;
+    const pickIdx = i + (draw.value % (pool.length - i));
+    const picked = pool[pickIdx];
+    const atI = pool[i];
+    if (picked !== undefined && atI !== undefined) {
+      pool[pickIdx] = atI;
+      pool[i] = picked;
+      offered.push(picked);
+    }
+  }
+  return { relicIds: offered, rngState: nextRng };
+}
+
+function applyRelicVisionRadius(
+  floor: DungeonFloor,
+  relics: readonly RelicInstance[],
+  party: PartyState,
+  content?: ContentPack,
+): DungeonFloor {
+  const shrineRelicProfile = computeRelicCombatProfile(relics, party, content);
+  const desiredVisionRadius = Math.max(
+    MIN_VISION_RADIUS,
+    Math.min(MAX_VISION_RADIUS, BASE_VISION_RADIUS + shrineRelicProfile.visionRadiusDelta),
+  );
+  if (desiredVisionRadius !== floor.visionRadius) {
+    return updateFloorVisibility({
+      ...floor,
+      visionRadius: desiredVisionRadius,
+    });
+  }
+  return floor;
+}
+
+function applyShrineBlessing(
+  party: PartyState,
+  relics: readonly RelicInstance[],
+  rngState: RngState,
+  events: SimEvent[],
+  content?: ContentPack,
+): {
+  readonly party: PartyState;
+  readonly relics: readonly RelicInstance[];
+  readonly rngState: RngState;
+} {
+  let nextParty = healPartyAtShrine(party, events);
+  const available = collectAvailableShrineRelicIds(relics, content);
 
   let nextRelics = relics;
   let nextRngState = rngState;
-  let nextParty = partyChanged ? { ...party, members: healedMembers } : party;
   if (available.length > 0) {
     const draw = nextUint32(rngState);
     nextRngState = draw.state;
@@ -476,6 +549,96 @@ function applyShrineBlessing(
     relics: nextRelics,
     rngState: nextRngState,
   };
+}
+
+function claimShrine(
+  state: RunState,
+  floor: DungeonFloor,
+  shrineId: string,
+  nextTick: number,
+  nextStepsTaken: number,
+  priorEvents: readonly SimEvent[],
+  content?: ContentPack,
+): RunState {
+  const claimedFloor = markShrineClaimed(floor, shrineId);
+  const events: SimEvent[] = [
+    ...priorEvents,
+    {
+      type: 'shrine_claimed',
+      shrineId,
+      pos: claimedFloor.playerPos,
+    },
+  ];
+  const calmedHostility = Math.max(0, state.floorHostility - SHRINE_HOSTILITY_RELIEF);
+
+  if (state.shrineChoiceMode === true) {
+    const healedParty = healPartyAtShrine(state.party, events);
+    const available = collectAvailableShrineRelicIds(state.relics, content);
+    if (available.length > 0) {
+      const sampled = sampleShrineOfferRelicIds(available, state.rngState);
+      return {
+        ...omitPendingShrineOffer(state),
+        tick: nextTick,
+        rngState: sampled.rngState,
+        floorHostility: calmedHostility,
+        dungeon: claimedFloor,
+        party: healedParty,
+        pendingShrineOffer: {
+          shrineId,
+          relicIds: sampled.relicIds,
+        },
+        stats: {
+          ...state.stats,
+          stepsTaken: nextStepsTaken,
+        },
+        lastEvents: events,
+      };
+    }
+
+    const shrineState: RunState = {
+      ...omitPendingShrineOffer(state),
+      floorHostility: calmedHostility,
+      party: healedParty,
+    };
+    return advanceEncountersAndMaybeEngage(
+      shrineState,
+      claimedFloor,
+      state.rngState,
+      nextTick,
+      nextStepsTaken,
+      events,
+      content,
+    );
+  }
+
+  const blessing = applyShrineBlessing(
+    state.party,
+    state.relics,
+    state.rngState,
+    events,
+    content,
+  );
+  const shrineState: RunState = {
+    ...state,
+    floorHostility: calmedHostility,
+    party: blessing.party,
+    relics: blessing.relics,
+  };
+  const effectiveClaimedFloor = applyRelicVisionRadius(
+    claimedFloor,
+    blessing.relics,
+    blessing.party,
+    content,
+  );
+  return advanceEncountersAndMaybeEngage(
+    shrineState,
+    effectiveClaimedFloor,
+    blessing.rngState,
+    nextTick,
+    nextStepsTaken,
+    events,
+    content,
+  );
 }
 
 function advancePartyOnDescend(
@@ -1529,6 +1692,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
         starterSpeciesIds,
       },
     ],
+    ...(loadout.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
   };
 }
 
@@ -1539,6 +1703,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
     case 'move': {
       if (state.phase !== 'explore') {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
+      }
+      if (hasPendingShrineOffer(state)) {
+        return withIgnored(state, nextTick, input, 'shrine_offer_pending');
       }
 
       const fromPos = state.dungeon.playerPos;
@@ -1573,65 +1740,31 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
 
       if (moveResult.outcome === 'shrine') {
-        const claimedFloor =
-          moveResult.shrineId !== undefined
-            ? markShrineClaimed(moveResult.floor, moveResult.shrineId)
-            : moveResult.floor;
-        const events: SimEvent[] = [
-          {
-            type: 'moved',
-            dir: input.dir,
-            from: fromPos,
-            to: claimedFloor.playerPos,
-            floor: state.floor,
-          },
-        ];
-        let shrineState = state;
-        let nextRngState = state.rngState;
-        let effectiveClaimedFloor = claimedFloor;
+        const movedEvent: SimEvent = {
+          type: 'moved',
+          dir: input.dir,
+          from: fromPos,
+          to: moveResult.floor.playerPos,
+          floor: state.floor,
+        };
         if (moveResult.shrineId !== undefined) {
-          events.push({
-            type: 'shrine_claimed',
-            shrineId: moveResult.shrineId,
-            pos: claimedFloor.playerPos,
-          });
-          const blessing = applyShrineBlessing(
-            state.party,
-            state.relics,
-            state.rngState,
-            events,
+          return claimShrine(
+            state,
+            moveResult.floor,
+            moveResult.shrineId,
+            nextTick,
+            state.stats.stepsTaken + 1,
+            [movedEvent],
             content,
           );
-          nextRngState = blessing.rngState;
-          shrineState = {
-            ...state,
-            floorHostility: Math.max(0, state.floorHostility - SHRINE_HOSTILITY_RELIEF),
-            party: blessing.party,
-            relics: blessing.relics,
-          };
-          const shrineRelicProfile = computeRelicCombatProfile(
-            blessing.relics,
-            blessing.party,
-            content,
-          );
-          const desiredVisionRadius = Math.max(
-            MIN_VISION_RADIUS,
-            Math.min(MAX_VISION_RADIUS, BASE_VISION_RADIUS + shrineRelicProfile.visionRadiusDelta),
-          );
-          if (desiredVisionRadius !== effectiveClaimedFloor.visionRadius) {
-            effectiveClaimedFloor = updateFloorVisibility({
-              ...effectiveClaimedFloor,
-              visionRadius: desiredVisionRadius,
-            });
-          }
         }
         return advanceEncountersAndMaybeEngage(
-          shrineState,
-          effectiveClaimedFloor,
-          nextRngState,
+          state,
+          moveResult.floor,
+          state.rngState,
           nextTick,
           state.stats.stepsTaken + 1,
-          events,
+          [movedEvent],
           content,
         );
       }
@@ -1658,6 +1791,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'explore') {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
       }
+      if (hasPendingShrineOffer(state)) {
+        return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+      }
       const rngAdvance = nextUint32(state.rngState);
       return advanceEncountersAndMaybeEngage(
         state,
@@ -1674,8 +1810,28 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'explore') {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
       }
+      if (hasPendingShrineOffer(state)) {
+        return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+      }
       if (isStandingOnStairs(state.dungeon)) {
         return handleDescend(state, nextTick, input, content);
+      }
+      const unclaimedShrineHere = state.dungeon.shrines.find(
+        (s) =>
+          !s.claimed &&
+          s.pos.x === state.dungeon.playerPos.x &&
+          s.pos.y === state.dungeon.playerPos.y,
+      );
+      if (unclaimedShrineHere !== undefined) {
+        return claimShrine(
+          state,
+          state.dungeon,
+          unclaimedShrineHere.id,
+          nextTick,
+          state.stats.stepsTaken,
+          [],
+          content,
+        );
       }
       return {
         ...state,
@@ -1693,6 +1849,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
     case 'descend': {
       if (state.phase !== 'explore') {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
+      }
+      if (hasPendingShrineOffer(state)) {
+        return withIgnored(state, nextTick, input, 'shrine_offer_pending');
       }
       return handleDescend(state, nextTick, input, content);
     }
@@ -1800,6 +1959,67 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
     }
 
     case 'choose_reward': {
+      if (hasPendingShrineOffer(state)) {
+        if (state.phase !== 'explore') {
+          return withIgnored(state, nextTick, input, 'not_in_explore_phase');
+        }
+        const offer = state.pendingShrineOffer;
+        const idx = input.optionIndex;
+        if (idx === -1) {
+          return {
+            ...omitPendingShrineOffer(state),
+            tick: nextTick,
+            lastEvents: [{ type: 'reward_chosen', optionIndex: -1 }],
+          };
+        }
+        if (
+          typeof idx !== 'number' ||
+          !Number.isInteger(idx) ||
+          idx < 0 ||
+          idx >= offer.relicIds.length
+        ) {
+          return withIgnored(state, nextTick, input, 'invalid_shrine_offer_index');
+        }
+        const rawChosenId = offer.relicIds[idx];
+        const chosenId = typeof rawChosenId === 'string' ? rawChosenId.trim() : '';
+        if (chosenId.length === 0 || isUnsafeCodexKey(chosenId)) {
+          return withIgnored(state, nextTick, input, 'invalid_shrine_offer_index');
+        }
+        const alreadyHeld = state.relics.some((r) => r.id === chosenId);
+        const nextRelics: readonly RelicInstance[] = alreadyHeld
+          ? state.relics
+          : [
+              ...state.relics,
+              {
+                id: chosenId,
+                active: true,
+                charges: 0,
+                maxCharges: null,
+                triggeredCount: 0,
+              },
+            ];
+        const nextParty = alreadyHeld
+          ? state.party
+          : applyRelicPickupMaxHpMod(state.party, chosenId, content);
+        const nextDungeon = alreadyHeld
+          ? state.dungeon
+          : applyRelicVisionRadius(state.dungeon, nextRelics, nextParty, content);
+        return {
+          ...omitPendingShrineOffer(state),
+          tick: nextTick,
+          dungeon: nextDungeon,
+          party: nextParty,
+          relics: nextRelics,
+          lastEvents: [
+            { type: 'reward_chosen', optionIndex: idx },
+            {
+              type: 'shrine_claimed',
+              shrineId: offer.shrineId,
+              pos: nextDungeon.playerPos,
+            },
+          ],
+        };
+      }
       if (state.phase !== 'reward') {
         return withIgnored(state, nextTick, input, 'not_in_reward_phase');
       }
@@ -1869,6 +2089,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         battle: null,
         stats: createInitialStats(),
         lastEvents: [{ type: 'run_restarted', seed: nextSeed }],
+        ...(state.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
       };
     }
 

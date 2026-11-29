@@ -360,6 +360,11 @@ export interface RelicInstance {
   readonly triggeredCount: number;
 }
 
+export interface ShrineOffer {
+  readonly shrineId: string;
+  readonly relicIds: readonly string[];
+}
+
 export interface CodexEntry {
   readonly speciesId: string;
   readonly seenCount: number;
@@ -401,6 +406,7 @@ export interface Loadout {
   readonly unlockedRelicIds?: readonly string[];
   readonly maxFloors?: number;
   readonly rollStarterAffixes?: boolean;
+  readonly shrineChoiceMode?: boolean;
 }
 
 export type Input =
@@ -536,4 +542,6 @@ export interface RunState {
   readonly battle: BattleState | null;
   readonly stats: RunStats;
   readonly lastEvents: readonly SimEvent[];
+  readonly shrineChoiceMode?: boolean;
+  readonly pendingShrineOffer?: ShrineOffer | null;
 }
