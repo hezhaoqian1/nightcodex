@@ -210,7 +210,7 @@ const PREVIEW_MINIMAP_CELLS_FLOOR_3: readonly MinimapCellView[] = buildStaticMin
 const PREVIEW_DUNGEON_FLOOR_2: DungeonView = {
   floor: 2,
   maxFloor: 5,
-  floorTitle: '第 2 层 · 残碑回廊',
+  floorTitle: '残碑回廊',
   width: 11,
   height: 8,
   playerX: 5,
@@ -222,7 +222,7 @@ const PREVIEW_DUNGEON_FLOOR_2: DungeonView = {
 const PREVIEW_DUNGEON_FLOOR_3: DungeonView = {
   floor: 3,
   maxFloor: 5,
-  floorTitle: '第 3 层 · 镇碑古庭',
+  floorTitle: '镇碑古庭',
   width: 11,
   height: 8,
   playerX: 9,
@@ -680,7 +680,7 @@ const PREVIEW_SETTLEMENT: SettlementView = {
   codexBoundCount: PREVIEW_CODEX.boundSpeciesCount,
   codexTotalSpecies: PREVIEW_CODEX.totalSpecies,
   nextRunBonusPct: PREVIEW_CODEX.globalBonusPct ?? 0,
-  nextRunBonusLabel: `开局气血/攻/防 +${(PREVIEW_CODEX.globalBonusPct ?? 0).toFixed(1)}%`,
+  nextRunBonusLabel: `+${(PREVIEW_CODEX.globalBonusPct ?? 0).toFixed(1)}%`,
   nextTargetHint:
     PREVIEW_CODEX.nextTarget?.summary ?? '第 1–3 层可遇「锈蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
 };

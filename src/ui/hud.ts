@@ -629,7 +629,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
       ? `${safeHp}/${safeMaxHp} · 危`
       : `${safeHp}/${safeMaxHp}`;
 
-  if (safeShield > 0) {
+  if (!isFainted && safeShield > 0) {
     slot.shieldWrap.hidden = false;
     slot.shieldText.textContent = `+${safeShield}`;
     if (!slot.shieldDrawn) {
@@ -645,12 +645,23 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
 
   const denom = Math.max(safeMaxHp, safeHp + safeShield);
   const hpPct = clampPct((safeHp / denom) * 100);
-  const shieldPct = clampPct(Math.min(100 - hpPct, (safeShield / denom) * 100));
+  const shieldPct = isFainted ? 0 : clampPct(Math.min(100 - hpPct, (safeShield / denom) * 100));
 
   slot.hpBar.style.width = `${hpPct.toFixed(1)}%`;
   slot.hpBar.className = isLowHp ? 'nc-bar-hp nc-bar-hp--low' : 'nc-bar-hp';
   slot.shieldBar.style.width = `${shieldPct.toFixed(1)}%`;
-  slot.shieldBar.hidden = safeShield <= 0;
+  slot.shieldBar.hidden = isFainted || safeShield <= 0;
+
+  if (isFainted) {
+    slot.weaknessBadge.hidden = true;
+    slot.chargeBadge.hidden = true;
+    if (slot.statusKey !== 'fainted') {
+      slot.statusKey = 'fainted';
+      slot.statusPillsWrap.replaceChildren();
+    }
+    slot.statusPillsWrap.hidden = true;
+    return;
+  }
 
   // Weakness badge (hidden at 0 stacks to eliminate scanning clutter)
   const safeWeak = safeInt(unit.weakness, 0);
@@ -670,6 +681,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   }
 
   // Charge badge (supports null maxCharge when live sim does not expose charge cap yet)
+  slot.chargeBadge.hidden = false;
   const safeCharge = safeInt(unit.charge, 0);
   const safeMaxCharge = unit.maxCharge !== null ? safeInt(unit.maxCharge, 1) : null;
   const isChargeFull = safeMaxCharge !== null && safeCharge >= safeMaxCharge;
@@ -689,7 +701,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     }
   }
 
-  // Compact clan/combat status pills (memoized, with live clan telemetry & explanatory tooltips)
+  // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)
   const validStatuses = (unit.statuses ?? []).filter(
     (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
   );
@@ -709,7 +721,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
       )
       .join('|') +
-    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}`;
+    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}`;
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
     const formatChipText = (st: (typeof validStatuses)[number]): string => {
@@ -719,7 +731,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
         return `${label}${stacks}↓`;
       }
       if (st.id === 'ember' && emberBonusPct > 0) {
-        return `${label}${stacks} +${emberBonusPct}%`;
+        return `${label}${stacks}+${emberBonusPct}%`;
       }
       return `${label}${stacks}`;
     };
@@ -734,6 +746,13 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
         case 'corrode': {
           const shred = clanTelemetry?.corrodeDefShred ?? 0;
           const eot = clanTelemetry?.corrodeEotDamage ?? 0;
+          if (!unit.isActive) {
+            const benchDetail =
+              eot > 0
+                ? `后排暂不扣血（切至前排后回合末 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}）`
+                : '后排暂不扣血（切至前排后回合末侵蚀掉血并削弱护甲）';
+            return `${label}×${stacks}${durSuffix}：${benchDetail}`;
+          }
           const detail =
             eot > 0
               ? `回合末侵蚀 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}`
@@ -771,7 +790,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     if (!hasEmberStatus && emberBonusPct > 0) {
       displayChips.unshift({
         tone: 'ember',
-        text: `燃势+${emberBonusPct}%`,
+        text: `燃+${emberBonusPct}%`,
         title: `残薪失血燃势：当前攻击伤害 +${emberBonusPct}%（气血越低越炽）`,
       });
     }

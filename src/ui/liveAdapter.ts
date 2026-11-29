@@ -706,7 +706,7 @@ function projectUnit(
           triggeredOnceKeys,
         )
       : [];
-  const statuses = projectStatuses(unit.statuses);
+  const statuses = Number.isFinite(unit.hp) && unit.hp > 0 ? projectStatuses(unit.statuses) : [];
   const clanTelemetry = projectUnitClanTelemetry(unit, side);
 
   return {
