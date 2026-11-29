@@ -1061,6 +1061,14 @@ export class ExploreScene extends Phaser.Scene {
             settlementOpen: this.settlementOverlay?.isOpen() === true,
             hasPendingShrineOffer: this.runState?.pendingShrineOffer != null,
             hasPendingSanctuary: this.runState?.pendingSanctuaryId != null,
+            battleEntranceActive: this.battleEntrance.isActive(),
+            targetIndex: slotIndex,
+            ...(this.runState !== null
+              ? {
+                  activeIndex: this.runState.party.activeIndex,
+                  members: this.runState.party.members,
+                }
+              : {}),
           });
           const allowedInBattle =
             !this.isPreview &&
@@ -2793,7 +2801,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
 
-    const exploreActionAllowed = canDispatchExploreLeadSwap({
+    const exploreGuardBase = {
       isPreview: this.isPreview,
       phase,
       codexOpen: this.codexModal?.isOpen() === true,
@@ -2803,7 +2811,9 @@ export class ExploreScene extends Phaser.Scene {
       settlementOpen,
       hasPendingShrineOffer: this.runState?.pendingShrineOffer != null,
       hasPendingSanctuary: this.runState?.pendingSanctuaryId != null,
-    });
+      battleEntranceActive: this.battleEntrance.isActive(),
+    };
+    const exploreActionAllowed = canDispatchExploreLeadSwap(exploreGuardBase);
 
     if (exploreActionAllowed) {
       const dir = KEY_TO_DIR[code];
@@ -2827,14 +2837,28 @@ export class ExploreScene extends Phaser.Scene {
       return { type: 'restart' };
     }
     if (exploreActionAllowed) {
-      if (code === 'Digit1' || code === 'Numpad1') {
-        return { type: 'switch_active', memberIndex: 0 };
-      }
-      if (code === 'Digit2' || code === 'Numpad2') {
-        return { type: 'switch_active', memberIndex: 1 };
-      }
-      if (code === 'Digit3' || code === 'Numpad3') {
-        return { type: 'switch_active', memberIndex: 2 };
+      const switchSlotIdx =
+        code === 'Digit1' || code === 'Numpad1'
+          ? 0
+          : code === 'Digit2' || code === 'Numpad2'
+            ? 1
+            : code === 'Digit3' || code === 'Numpad3'
+              ? 2
+              : -1;
+      if (
+        switchSlotIdx >= 0 &&
+        canDispatchExploreLeadSwap({
+          ...exploreGuardBase,
+          targetIndex: switchSlotIdx,
+          ...(this.runState !== null
+            ? {
+                activeIndex: this.runState.party.activeIndex,
+                members: this.runState.party.members,
+              }
+            : {}),
+        })
+      ) {
+        return { type: 'switch_active', memberIndex: switchSlotIdx };
       }
     }
     return null;
@@ -3995,8 +4019,9 @@ export class ExploreScene extends Phaser.Scene {
           tileSize,
           width,
           height,
-          vm.onboarding != null || vm.relicToast != null,
+          vm.onboarding != null,
           hasBottomPromptPill,
+          vm.relicToast != null,
         );
       }
     }
@@ -4429,6 +4454,7 @@ export class ExploreScene extends Phaser.Scene {
     viewportHeight: number,
     hasTopBanner: boolean,
     hasBottomPromptPill: boolean,
+    hasRelicToast = false,
   ): void {
     ctx.save();
     ctx.font = `600 12px ${FONT_MONO}`;
@@ -4452,6 +4478,7 @@ export class ExploreScene extends Phaser.Scene {
       viewportWidth,
       viewportHeight,
       hasTopBanner,
+      hasRelicToast,
       hasBottomPromptPill,
     });
 

@@ -1637,11 +1637,11 @@ export function computeBattleAudioDelaySec(
 /**
  * Disambiguates the gold primary target lock pill on the front enemy during dual-reticle
  * battles: when the active unit's default `[J]` skill auto-snipes the back row (drawing
- * the cyan `[J] 越排目标` pill on the back foe), labels the front enemy `'◎ 主选 / 结契'`
+ * the cyan `[J] 越排目标` pill on the back foe), labels the front enemy `'◎ 结契 / 主选'`
  * so players immediately know `[J]` hits the back row while `[K]/[L]/[P]` target the front.
  */
 export function resolveFrontTargetReticleLabel(hasAutoBackSnipe: boolean): string {
-  return hasAutoBackSnipe ? '◎ 主选 / 结契' : '◎ 攻击目标';
+  return hasAutoBackSnipe ? '◎ 结契 / 主选' : '◎ 攻击目标';
 }
 
 /**
@@ -1669,24 +1669,47 @@ export interface ExploreLeadSwapGuardContext {
   readonly settlementOpen: boolean;
   readonly hasPendingShrineOffer: boolean;
   readonly hasPendingSanctuary: boolean;
+  readonly battleEntranceActive?: boolean;
+  readonly targetIndex?: number;
+  readonly activeIndex?: number;
+  readonly members?: readonly { readonly hp: number }[];
 }
 
 /**
  * Pure guard determining whether explore-phase `[1]/[2]/[3]` or party-slot lead swaps
- * are permitted (strictly blocked whenever any overlay/modal or pending shrine/sanctuary is active).
+ * are permitted (strictly blocked whenever any overlay/modal, battle entrance, pending
+ * shrine/sanctuary, or invalid/already-active/fainted target slot is selected).
  */
 export function canDispatchExploreLeadSwap(ctx: ExploreLeadSwapGuardContext): boolean {
-  return (
-    !ctx.isPreview &&
-    ctx.phase === 'explore' &&
-    !ctx.codexOpen &&
-    !ctx.shrineOfferOpen &&
-    !ctx.sanctuaryOpen &&
-    !ctx.pactReplaceOpen &&
-    !ctx.settlementOpen &&
-    !ctx.hasPendingShrineOffer &&
-    !ctx.hasPendingSanctuary
-  );
+  if (
+    ctx.isPreview ||
+    ctx.phase !== 'explore' ||
+    ctx.codexOpen ||
+    ctx.shrineOfferOpen ||
+    ctx.sanctuaryOpen ||
+    ctx.pactReplaceOpen ||
+    ctx.settlementOpen ||
+    ctx.hasPendingShrineOffer ||
+    ctx.hasPendingSanctuary ||
+    ctx.battleEntranceActive === true
+  ) {
+    return false;
+  }
+  if (ctx.targetIndex !== undefined && ctx.members !== undefined) {
+    if (
+      !Number.isInteger(ctx.targetIndex) ||
+      ctx.targetIndex < 0 ||
+      ctx.targetIndex >= ctx.members.length ||
+      ctx.targetIndex === ctx.activeIndex
+    ) {
+      return false;
+    }
+    const target = ctx.members[ctx.targetIndex];
+    if (target === undefined || !Number.isFinite(target.hp) || target.hp <= 0) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export type RoamerScoutTone = 'advantage' | 'danger' | 'neutral';
@@ -2010,14 +2033,16 @@ export interface RoamerScoutPillRectInput {
   readonly viewportWidth?: number;
   readonly viewportHeight?: number;
   readonly hasTopBanner?: boolean;
+  readonly hasRelicToast?: boolean;
   readonly hasBottomPromptPill?: boolean;
 }
 
 /**
  * Pure geometry helper placing the explore roamer threat scout pill cleanly above the
  * scouted roamer while strictly clamping clear of the top HUD bar, whisper bar,
- * onboarding/relic top banner, top-right minimap, bottom party strip, contextual
- * stairs/sanctuary prompt pill, and flipped-above encounter status pills.
+ * onboarding coach strip, opaque `.nc-relic-toast` banner, top-right minimap (including
+ * `1024×640` compact projection), bottom party strip, contextual stairs/sanctuary prompt
+ * pill, and flipped-above encounter status pills.
  */
 export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): StageBoxRect {
   const pillH = Math.max(22, Math.ceil(input.pillHeight ?? 24));
@@ -2039,9 +2064,32 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
   let y = Math.max(minY, Math.min(maxY, desiredY));
 
   const minX = VIEWPORT.safePadding;
-  const rightSafeLimit = y < 282 ? vw - 216 : vw - VIEWPORT.safePadding;
-  const maxX = Math.max(minX, rightSafeLimit - pillW);
-  const x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+  let rightSafeLimit = y < 292 ? vw - 236 : vw - VIEWPORT.safePadding;
+  let maxX = Math.max(minX, rightSafeLimit - pillW);
+  let x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+
+  if (input.hasRelicToast) {
+    const toastLeft = vw * 0.5 - 226;
+    const toastRight = vw * 0.5 + 226;
+    const toastTop = 56;
+    const toastBottom = 206;
+    if (
+      x < toastRight &&
+      x + pillW > toastLeft &&
+      y < toastBottom + 4 &&
+      y + pillH > toastTop - 4
+    ) {
+      const belowRoamerY = Math.round(input.roamerCenterY + input.tileSize * 0.5 + 6);
+      const candidateY =
+        !input.hasStatusPill && !playerDirectlySouth && belowRoamerY >= 210
+          ? belowRoamerY
+          : 210;
+      y = Math.min(maxY, Math.max(210, candidateY));
+      rightSafeLimit = y < 292 ? vw - 236 : vw - VIEWPORT.safePadding;
+      maxX = Math.max(minX, rightSafeLimit - pillW);
+      x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+    }
+  }
 
   if (input.hasBottomPromptPill) {
     const promptTop = 471;
@@ -2054,7 +2102,9 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
       y < promptBottom + 4 &&
       y + pillH > promptTop - 4
     ) {
-      y = Math.max(minY, promptTop - pillH - 6);
+      const promptSafeMinY =
+        input.hasRelicToast && x < vw * 0.5 + 226 && x + pillW > vw * 0.5 - 226 ? 210 : minY;
+      y = Math.max(promptSafeMinY, promptTop - pillH - 6);
     }
   }
 

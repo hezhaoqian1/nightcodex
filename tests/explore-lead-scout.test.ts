@@ -503,8 +503,8 @@ function enterFirstBattle(
 // =============================================================================
 
 describe('Track F #1 — Dual-Reticle Disambiguation', () => {
-  it('returns `◎ 主选 / 结契` when hasAutoBackSnipe is true and `◎ 攻击目标` when false', () => {
-    expect(resolveFrontTargetReticleLabel(true)).toBe('◎ 主选 / 结契');
+  it('returns `◎ 结契 / 主选` when hasAutoBackSnipe is true and `◎ 攻击目标` when false', () => {
+    expect(resolveFrontTargetReticleLabel(true)).toBe('◎ 结契 / 主选');
     expect(resolveFrontTargetReticleLabel(false)).toBe('◎ 攻击目标');
   });
 
@@ -590,7 +590,7 @@ describe('Track F #1 — Dual-Reticle Disambiguation', () => {
     savedGlobals.clear();
   });
 
-  it('renders `◎ 主选 / 结契` on front enemy when echo_eave auto-snipes back row, and restores `◎ 攻击目标` after manual target lock or front-row lead', () => {
+  it('renders `◎ 结契 / 主选` on front enemy when echo_eave auto-snipes back row, and restores `◎ 攻击目标` after manual target lock or front-row lead', () => {
     installFakeEnv();
     const uiContainer = new FakeEl('div');
     const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
@@ -631,7 +631,7 @@ describe('Track F #1 — Dual-Reticle Disambiguation', () => {
       const recAuto = createCanvasRecorder();
       access.renderBattleStage(recAuto.ctx, echoVm.battle!, VIEWPORT.width, VIEWPORT.height, false);
       expect(recAuto.saveDepth()).toBe(0);
-      expect(recAuto.texts.some((t) => t.text === '◎ 主选 / 结契')).toBe(true);
+      expect(recAuto.texts.some((t) => t.text === '◎ 结契 / 主选')).toBe(true);
       expect(recAuto.texts.some((t) => t.text === '[J] 越排目标')).toBe(true);
       expect(recAuto.texts.some((t) => t.text === '◎ 攻击目标')).toBe(false);
 
@@ -641,7 +641,7 @@ describe('Track F #1 — Dual-Reticle Disambiguation', () => {
       access.renderBattleStage(recManual.ctx, echoVm.battle!, VIEWPORT.width, VIEWPORT.height, false);
       expect(recManual.saveDepth()).toBe(0);
       expect(recManual.texts.some((t) => t.text === '◎ 攻击目标')).toBe(true);
-      expect(recManual.texts.some((t) => t.text === '◎ 主选 / 结契')).toBe(false);
+      expect(recManual.texts.some((t) => t.text === '◎ 结契 / 主选')).toBe(false);
       expect(recManual.texts.some((t) => t.text === '[J] 越排目标')).toBe(false);
 
       // Case C: front-row `[J]` creature (`corrode_moss`) -> no auto-back-snipe -> `◎ 攻击目标`
@@ -663,7 +663,7 @@ describe('Track F #1 — Dual-Reticle Disambiguation', () => {
       const recMoss = createCanvasRecorder();
       access.renderBattleStage(recMoss.ctx, mossVm.battle!, VIEWPORT.width, VIEWPORT.height, false);
       expect(recMoss.texts.some((t) => t.text === '◎ 攻击目标')).toBe(true);
-      expect(recMoss.texts.some((t) => t.text === '◎ 主选 / 结契')).toBe(false);
+      expect(recMoss.texts.some((t) => t.text === '◎ 结契 / 主选')).toBe(false);
     } finally {
       scene.dispose();
     }
@@ -1022,7 +1022,7 @@ describe('Track F #3 — Scout pill viewport clamping, WCAG AA contrast & zero a
     });
     expect(rectsOverlap(topCenterBanner, topBannerRect)).toBe(false);
 
-    // Top-right roamer near minimap column
+    // Top-right roamer near minimap column (clears both 1280×720 AND 1024×640 projected minimap!)
     const topRight = computeRoamerScoutPillRect({
       roamerPos: { x: 13, y: 5 },
       playerPos: { x: 8, y: 8 },
@@ -1033,7 +1033,84 @@ describe('Track F #3 — Scout pill viewport clamping, WCAG AA contrast & zero a
       pillWidth: 250,
     });
     expect(rectsOverlap(topRight, minimapRect)).toBe(false);
-    expect(topRight.x + topRight.width).toBeLessThanOrEqual(VIEWPORT.width - 216);
+    expect(topRight.x + topRight.width).toBeLessThanOrEqual(VIEWPORT.width - 236);
+
+    // [P2-3] 1024×640 projected `.nc-minimap-panel` clearance:
+    // projected minimap occupies x in [1052.5, 1280], y in [65.25, 283.75] in 1280×720 stage coords
+    const compactMinimapProjected = { x: 1052.5, y: 65.25, width: 227.5, height: 218.5 };
+    for (const cy of [150, 220, 290, 340, 360]) {
+      const compactRight = computeRoamerScoutPillRect({
+        roamerPos: { x: 14, y: 6 },
+        playerPos: { x: 8, y: 8 },
+        roamerCenterX: 1190,
+        roamerCenterY: cy,
+        tileSize: 52,
+        hasStatusPill: false,
+        pillWidth: 250,
+      });
+      expect(
+        rectsOverlap(compactRight, compactMinimapProjected),
+        `cy=${cy} pill (${compactRight.x},${compactRight.y},${compactRight.width}x${compactRight.height}) must clear 1024×640 projected minimap`,
+      ).toBe(false);
+    }
+
+    // [P2-2] Opaque 145px-tall `.nc-relic-toast` clearance (`y = 60..205`, centered `x = 414..866`)
+    const relicToastRect = { x: VIEWPORT.width * 0.5 - 226, y: 60, width: 452, height: 145 };
+    // Case A: roamer without status pill directly under toast -> flips cleanly below roamer (`>= 210`)
+    const underToastFlip = computeRoamerScoutPillRect({
+      roamerPos: { x: 8, y: 4 },
+      playerPos: { x: 8, y: 8 },
+      roamerCenterX: 640,
+      roamerCenterY: 180,
+      tileSize: 52,
+      hasStatusPill: false,
+      pillWidth: 260,
+      hasRelicToast: true,
+    });
+    expect(rectsOverlap(underToastFlip, relicToastRect)).toBe(false);
+    expect(underToastFlip.y).toBeGreaterThanOrEqual(210);
+
+    // Case B: chasing/boss roamer (hasStatusPill=true) near top under toast -> clamps cleanly below toast at y >= 210
+    const underToastClamped = computeRoamerScoutPillRect({
+      roamerPos: { x: 8, y: 3 },
+      playerPos: { x: 8, y: 8 },
+      roamerCenterX: 640,
+      roamerCenterY: 130,
+      tileSize: 52,
+      hasStatusPill: true,
+      pillWidth: 260,
+      hasRelicToast: true,
+    });
+    expect(rectsOverlap(underToastClamped, relicToastRect)).toBe(false);
+    expect(underToastClamped.y).toBeGreaterThanOrEqual(210);
+
+    // Case C: top-right roamer clamped left into toast band while relic toast open -> clears BOTH minimap & toast
+    const rightAndToast = computeRoamerScoutPillRect({
+      roamerPos: { x: 12, y: 4 },
+      playerPos: { x: 8, y: 8 },
+      roamerCenterX: 980,
+      roamerCenterY: 180,
+      tileSize: 52,
+      hasStatusPill: true,
+      pillWidth: 260,
+      hasRelicToast: true,
+    });
+    expect(rectsOverlap(rightAndToast, relicToastRect)).toBe(false);
+    expect(rectsOverlap(rightAndToast, compactMinimapProjected)).toBe(false);
+
+    // Case D: far-left roamer outside toast horizontal band is NOT pushed down unnecessarily
+    const farLeftWithToast = computeRoamerScoutPillRect({
+      roamerPos: { x: 3, y: 5 },
+      playerPos: { x: 8, y: 8 },
+      roamerCenterX: 120,
+      roamerCenterY: 180,
+      tileSize: 52,
+      hasStatusPill: false,
+      pillWidth: 240,
+      hasRelicToast: true,
+    });
+    expect(rectsOverlap(farLeftWithToast, relicToastRect)).toBe(false);
+    expect(farLeftWithToast.y).toBeLessThan(200);
 
     // Bottom roamer near party strip
     const bottomNear = computeRoamerScoutPillRect({
@@ -1211,6 +1288,7 @@ describe('Track F #4 — Explore zero-turn lead swap whisper, modal guards & can
       settlementOpen: false,
       hasPendingShrineOffer: false,
       hasPendingSanctuary: false,
+      battleEntranceActive: false,
     };
     expect(canDispatchExploreLeadSwap(openBase)).toBe(true);
     expect(canDispatchExploreLeadSwap({ ...openBase, isPreview: true })).toBe(false);
@@ -1222,6 +1300,28 @@ describe('Track F #4 — Explore zero-turn lead swap whisper, modal guards & can
     expect(canDispatchExploreLeadSwap({ ...openBase, settlementOpen: true })).toBe(false);
     expect(canDispatchExploreLeadSwap({ ...openBase, hasPendingShrineOffer: true })).toBe(false);
     expect(canDispatchExploreLeadSwap({ ...openBase, hasPendingSanctuary: true })).toBe(false);
+    expect(canDispatchExploreLeadSwap({ ...openBase, battleEntranceActive: true })).toBe(false);
+
+    // [P2-1] Slot-aware pre-dispatch guards: reject already-active, fainted, and out-of-range slots
+    const members = [{ hp: 50 }, { hp: 0 }, { hp: 42 }] as const;
+    expect(
+      canDispatchExploreLeadSwap({ ...openBase, targetIndex: 2, activeIndex: 0, members }),
+    ).toBe(true);
+    expect(
+      canDispatchExploreLeadSwap({ ...openBase, targetIndex: 0, activeIndex: 0, members }),
+    ).toBe(false); // already active
+    expect(
+      canDispatchExploreLeadSwap({ ...openBase, targetIndex: 1, activeIndex: 0, members }),
+    ).toBe(false); // fainted
+    expect(
+      canDispatchExploreLeadSwap({ ...openBase, targetIndex: 3, activeIndex: 0, members }),
+    ).toBe(false); // out-of-range
+    expect(
+      canDispatchExploreLeadSwap({ ...openBase, targetIndex: -1, activeIndex: 0, members }),
+    ).toBe(false); // negative
+    expect(
+      canDispatchExploreLeadSwap({ ...openBase, targetIndex: 1.5, activeIndex: 0, members }),
+    ).toBe(false); // non-integer
   });
 
   it('switches lead via [1]/[2]/[3] and Numpad keys in explore with 0 steps consumed, emits whisper, and updates canvas scout pill with zero per-frame allocations', () => {
@@ -1373,9 +1473,20 @@ describe('Track F #4 — Explore zero-turn lead swap whisper, modal guards & can
       expect(partyButtons.length).toBeGreaterThanOrEqual(3);
       partyButtons[0]!.click();
       expect(access.runState.party.activeIndex).toBe(0);
-      expect(access.currentVm.latestEventLine).toContain('已换「檐鸣兽」（金行）领队 · 下战首发免耗回合');
+      const validWhisper = access.currentVm.latestEventLine;
+      expect(validWhisper).toContain('已换「檐鸣兽」（金行）领队 · 下战首发免耗回合');
 
-      // Pressing already-active slot [1] or a fainted slot does NOT emit explore lead-swap whisper
+      // [P2-1] Tapping already-active slot [1] (via key OR party card click) MUST NOT call dispatch(),
+      // MUST NOT cancel battleOutroView, MUST NOT increment tick, and MUST preserve prior explore whisper!
+      const outroAccess = scene as unknown as {
+        battleOutroView: BattleView | null;
+        battleOutroRemainingSec: number;
+      };
+      const fakeOutro = { turn: 1 } as unknown as BattleView;
+      outroAccess.battleOutroView = fakeOutro;
+      outroAccess.battleOutroRemainingSec = 0.65;
+      const tickBeforeInvalid = access.runState.tick;
+
       access.onKeyDown({
         code: 'Digit1',
         repeat: false,
@@ -1386,9 +1497,19 @@ describe('Track F #4 — Explore zero-turn lead swap whisper, modal guards & can
         target: null,
         preventDefault() {},
       } as unknown as KeyboardEvent);
-      expect(access.currentVm.latestEventLine ?? '').not.toContain('免耗回合');
+      expect(access.runState.tick).toBe(tickBeforeInvalid);
+      expect(access.runState.party.activeIndex).toBe(0);
+      expect(access.currentVm.latestEventLine).toBe(validWhisper);
+      expect(outroAccess.battleOutroView).toBe(fakeOutro);
+      expect(outroAccess.battleOutroRemainingSec).toBe(0.65);
 
-      // Mark slot 2 fainted and press [3] -> ignored, no lead-swap whisper
+      partyButtons[0]!.click();
+      expect(access.runState.tick).toBe(tickBeforeInvalid);
+      expect(access.runState.party.activeIndex).toBe(0);
+      expect(access.currentVm.latestEventLine).toBe(validWhisper);
+      expect(outroAccess.battleOutroView).toBe(fakeOutro);
+
+      // Mark slot 2 fainted and press [3] -> blocked BEFORE dispatch(): tick, activeIndex, outro & whisper stay intact!
       access.runState = {
         ...access.runState,
         party: {
@@ -1399,6 +1520,7 @@ describe('Track F #4 — Explore zero-turn lead swap whisper, modal guards & can
         },
       };
       access.refreshViewModel();
+      const tickBeforeFainted = access.runState.tick;
       access.onKeyDown({
         code: 'Digit3',
         repeat: false,
@@ -1409,8 +1531,38 @@ describe('Track F #4 — Explore zero-turn lead swap whisper, modal guards & can
         target: null,
         preventDefault() {},
       } as unknown as KeyboardEvent);
+      expect(access.runState.tick).toBe(tickBeforeFainted);
       expect(access.runState.party.activeIndex).toBe(0);
-      expect(access.currentVm.latestEventLine ?? '').not.toContain('免耗回合');
+      expect(access.currentVm.latestEventLine).toBe(validWhisper);
+      expect(outroAccess.battleOutroView).toBe(fakeOutro);
+
+      // Out-of-range slot [3] on a 2-member party -> blocked BEFORE dispatch(): tick, activeIndex, outro & whisper stay intact!
+      access.runState = {
+        ...access.runState,
+        party: {
+          ...access.runState.party,
+          members: access.runState.party.members.slice(0, 2),
+        },
+      };
+      access.refreshViewModel();
+      const tickBeforeOob = access.runState.tick;
+      access.onKeyDown({
+        code: 'Digit3',
+        repeat: false,
+        defaultPrevented: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        target: null,
+        preventDefault() {},
+      } as unknown as KeyboardEvent);
+      expect(access.runState.tick).toBe(tickBeforeOob);
+      expect(access.runState.party.activeIndex).toBe(0);
+      expect(access.currentVm.latestEventLine).toBe(validWhisper);
+      expect(outroAccess.battleOutroView).toBe(fakeOutro);
+
+      outroAccess.battleOutroView = null;
+      outroAccess.battleOutroRemainingSec = 0;
 
       // Battle-phase switch does NOT emit explore-only `免耗回合` whisper
       access.runState = enterFirstBattle(20261128);
@@ -1539,6 +1691,52 @@ describe('Track F #4 — Explore zero-turn lead swap whisper, modal guards & can
       pressKey('Digit2'); // chooses meditate, NOT party switch!
       expect(access.runState.party.activeIndex).toBe(0);
       expect(access.runState.pendingSanctuaryId).toBeUndefined();
+
+      // 4. Live ExploreScene [P2-2]: when relicToast is visible at top-center (y=60..205),
+      // a north-center roamer's rendered canvas scout pill stays cleanly below y=206 (y >= 210)!
+      const toastAccess = scene as unknown as {
+        relicToast: UiViewModel['relicToast'];
+        relicToastRemainingSec: number;
+      };
+      const pPos = access.runState.dungeon.playerPos;
+      const northRoamerPos = { x: pPos.x, y: Math.max(1, pPos.y - 3) };
+      const northVisible = [...access.runState.dungeon.visible];
+      northVisible[northRoamerPos.y * access.runState.dungeon.width + northRoamerPos.x] = true;
+      access.runState = {
+        ...access.runState,
+        dungeon: {
+          ...access.runState.dungeon,
+          visible: northVisible,
+          encounters: [
+            {
+              id: 'north_toast_roamer',
+              speciesId: 'echo_knell',
+              pos: northRoamerPos,
+              tier: 'common',
+              aiState: 'chasing',
+              aggroRadius: 4,
+              resolved: false,
+            },
+          ],
+        },
+      };
+      toastAccess.relicToast = {
+        id: 'relic_moon_lantern',
+        name: '明月提灯',
+        category: 'dungeon',
+        upside: '视野扩大 +2 格',
+        downside: '无额外代价',
+        totalRelics: 1,
+      };
+      toastAccess.relicToastRemainingSec = 4.0;
+      access.refreshViewModel();
+
+      const recToast = createCanvasRecorder();
+      access.renderExploreStage(recToast.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      const toastScoutPill = recToast.texts.find((t) => t.text.includes('未知异兽 · 金行'));
+      expect(toastScoutPill).toBeDefined();
+      expect(toastScoutPill!.rect).not.toBeNull();
+      expect(toastScoutPill!.rect!.y).toBeGreaterThanOrEqual(210);
     } finally {
       scene.dispose();
     }

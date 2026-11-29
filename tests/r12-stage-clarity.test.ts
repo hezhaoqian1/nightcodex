@@ -591,10 +591,10 @@ describe('R12 Issue #1 — Battle stage target & snipe pill layering + halo clea
       expect(worldVfxEnd).toBeGreaterThan(worldVfxStart + 1); // world VFX actually emitted draw ops
       expect(overlayVfxStart).toBeGreaterThan(worldVfxEnd);
 
-      const frontTargetPill = rec.texts.find((t) => t.text === '◎ 主选 / 结契');
+      const frontTargetPill = rec.texts.find((t) => t.text === '◎ 结契 / 主选');
       const backSnipePill = rec.texts.find((t) => t.text === '[J] 越排目标');
 
-      expect(frontTargetPill, 'Expected front target pill `◎ 主选 / 结契` to render').toBeDefined();
+      expect(frontTargetPill, 'Expected front target pill `◎ 结契 / 主选` to render').toBeDefined();
       expect(backSnipePill, 'Expected back snipe pill `[J] 越排目标` to render').toBeDefined();
 
       // Both pills MUST render >= 12px font size
@@ -605,11 +605,11 @@ describe('R12 Issue #1 — Battle stage target & snipe pill layering + halo clea
       // and BEFORE overlay VFX (callouts & boss banners still read cleanly on top)
       expect(
         frontTargetPill!.opIndex,
-        '`◎ 主选 / 结契` pill must draw AFTER world VFX finishes',
+        '`◎ 结契 / 主选` pill must draw AFTER world VFX finishes',
       ).toBeGreaterThan(worldVfxEnd);
       expect(
         frontTargetPill!.opIndex,
-        '`◎ 主选 / 结契` pill must draw BEFORE overlay VFX starts',
+        '`◎ 结契 / 主选` pill must draw BEFORE overlay VFX starts',
       ).toBeLessThan(overlayVfxStart);
 
       expect(
