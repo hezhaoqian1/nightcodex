@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   CODEX_DATASET,
   ELEMENTS,
   ELEMENT_COUNTER,
   ELEMENT_WEAKNESS,
   computeStatBudget,
+  findForbiddenTerm,
   getElementMultiplier,
   validateDataset,
   type CodexDataset,
@@ -131,12 +133,20 @@ describe('CodexDataset static validation', () => {
     expect(resZh.ok).toBe(false);
     expect(resZh.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
 
-    // Originality & register guardrail: 野兽 / 收服 / 驯兽 / 捕兽 must fail validation immediately
+    // Unified 12-term Chinese originality & register guardrail across all 3 teams (encoded via \uXXXX to avoid self-matching)
     const bannedTerms = [
       ['\u91ce', '\u517d'].join(''),
       ['\u6536', '\u670d'].join(''),
       ['\u9a6f', '\u517d'].join(''),
       ['\u6355', '\u517d'].join(''),
+      ['\u6355', '\u83b7'].join(''),
+      ['\u6355', '\u6349'].join(''),
+      ['\u6293', '\u6355'].join(''),
+      ['\u56fe', '\u9274'].join(''),
+      ['\u9053', '\u9986'].join(''),
+      ['\u8bad', '\u7ec3', '\u5bb6'].join(''),
+      ['\u8bad', '\u7ec3', '\u5e08'].join(''),
+      ['\u7cbe', '\u7075'].join(''),
     ];
     for (const term of bannedTerms) {
       const brokenTerm = cloneDataset(CODEX_DATASET);
@@ -148,6 +158,29 @@ describe('CodexDataset static validation', () => {
       expect(resTerm.ok, `Expected FORBIDDEN_TERM for banned term "${term}"`).toBe(false);
       expect(resTerm.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
     }
+
+    // Recursively scan every string in the projected runtime CONTENT_PACK for zero red-line leaks
+    const packViolations: string[] = [];
+    const scanPack = (val: unknown, currentPath: string): void => {
+      if (typeof val === 'string') {
+        const hit = findForbiddenTerm(val);
+        if (hit !== null) {
+          packViolations.push(`${currentPath} -> ${hit}: ${val}`);
+        }
+        return;
+      }
+      if (Array.isArray(val)) {
+        val.forEach((item, idx) => scanPack(item, `${currentPath}[${String(idx)}]`));
+        return;
+      }
+      if (val !== null && typeof val === 'object') {
+        for (const [key, entry] of Object.entries(val as Record<string, unknown>)) {
+          scanPack(entry, `${currentPath}.${key}`);
+        }
+      }
+    };
+    scanPack(CONTENT_PACK, 'CONTENT_PACK');
+    expect(packViolations).toEqual([]);
   });
 
   it('catches species missing weaknessNote or weaknessTags', () => {
