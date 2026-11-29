@@ -1,0 +1,687 @@
+import type {
+  BattleRow,
+  Clan,
+  CreatureInstance,
+  Element,
+  SimEvent,
+  SimSkillEffect,
+  SkillTarget,
+} from '../types';
+import {
+  ENEMY_ALL_BACK_ROW_BP,
+  computeIntegerSkillDamage,
+} from './damage';
+import {
+  STATUS_CHARGE_LOCK,
+  STATUS_CORRODE,
+  STATUS_EMBER,
+  STATUS_PENDING_ECHO,
+  STATUS_VULNERABLE,
+  STATUS_WEAKNESS,
+  addStatusStacks,
+  computePendingEchoGain,
+  getStatusStacks,
+  setStatusStacks,
+} from './statuses';
+import { FRONT_ROW_DAMAGE_BP, rowDamageWeightBp } from './wuxing';
+
+export interface StructuredSkillParams {
+  readonly casterSide: 'player' | 'enemy';
+  readonly casterIndex: number;
+  readonly skillId: string;
+  readonly skillElement: Element;
+  readonly skillClan?: Clan;
+  readonly skillTarget: SkillTarget;
+  readonly rowTarget?: 'front' | 'back';
+  readonly targetIndices: readonly number[];
+  readonly effects: readonly SimSkillEffect[];
+  readonly partyMembers: readonly CreatureInstance[];
+  readonly activeIndex: number;
+  readonly enemies: readonly CreatureInstance[];
+  readonly enemyShieldBroken: boolean;
+  readonly enemyAdvantageHits: number;
+  readonly damageDealt: number;
+  readonly damageTaken: number;
+  readonly creaturesLost: number;
+  readonly events: SimEvent[];
+}
+
+export interface StructuredSkillResult {
+  readonly partyMembers: readonly CreatureInstance[];
+  readonly enemies: readonly CreatureInstance[];
+  readonly enemyShieldBroken: boolean;
+  readonly enemyAdvantageHits: number;
+  readonly damageDealt: number;
+  readonly damageTaken: number;
+  readonly creaturesLost: number;
+  readonly activeFainted: boolean;
+}
+
+export interface EchoDischargeParams {
+  readonly sourceSide: 'player' | 'enemy';
+  readonly sourceIndex: number;
+  readonly partyMembers: readonly CreatureInstance[];
+  readonly activeIndex: number;
+  readonly enemies: readonly CreatureInstance[];
+  readonly enemyShieldBroken: boolean;
+  readonly damageDealt: number;
+  readonly damageTaken: number;
+  readonly creaturesLost: number;
+  readonly events: SimEvent[];
+}
+
+export interface EchoDischargeResult {
+  readonly partyMembers: readonly CreatureInstance[];
+  readonly enemies: readonly CreatureInstance[];
+  readonly enemyShieldBroken: boolean;
+  readonly damageDealt: number;
+  readonly damageTaken: number;
+  readonly creaturesLost: number;
+  readonly activeFainted: boolean;
+}
+
+const MAX_SAFE_EFFECT_VALUE = 1000000;
+
+function clampInt(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  const floored = Math.floor(value);
+  const clamped = floored < min ? min : floored > max ? max : floored;
+  return clamped === 0 ? 0 : clamped;
+}
+
+function addSafeShield(currentShield: number, delta: number): number {
+  const safeCurrent = clampInt(currentShield, 0, MAX_SAFE_EFFECT_VALUE);
+  const safeDelta = clampInt(delta, 0, MAX_SAFE_EFFECT_VALUE);
+  return Math.min(MAX_SAFE_EFFECT_VALUE, safeCurrent + safeDelta);
+}
+
+function applyRawDamageToUnit(
+  target: CreatureInstance,
+  totalDamage: number,
+  pierceShield: boolean,
+): {
+  readonly updatedTarget: CreatureInstance;
+  readonly blockedByShield: number;
+  readonly hpDamage: number;
+  readonly shieldBroken: boolean;
+  readonly fainted: boolean;
+} {
+  const safeDmg = clampInt(totalDamage, 0, MAX_SAFE_EFFECT_VALUE);
+  const blockedByShield = pierceShield ? 0 : Math.min(target.shield, safeDmg);
+  const nextShield = target.shield - blockedByShield;
+  const hpDamage = Math.min(target.hp, safeDmg - blockedByShield);
+  const nextHp = target.hp - hpDamage;
+  return {
+    updatedTarget: {
+      ...target,
+      shield: nextShield,
+      hp: nextHp,
+    },
+    blockedByShield,
+    hpDamage,
+    shieldBroken: !pierceShield && target.shield > 0 && nextShield === 0,
+    fainted: target.hp > 0 && nextHp === 0,
+  };
+}
+
+function applyStatusWithEvent(
+  unit: CreatureInstance,
+  statusId: string,
+  stacks: number,
+  events: SimEvent[],
+): CreatureInstance {
+  if (unit.hp <= 0 || stacks <= 0) {
+    return unit;
+  }
+  const mutation = addStatusStacks(unit, statusId, stacks);
+  if (mutation.addedStacks <= 0) {
+    return unit;
+  }
+  if (statusId === STATUS_WEAKNESS) {
+    events.push({
+      type: 'weakness_applied',
+      targetUid: unit.uid,
+      stacks: mutation.addedStacks,
+      totalWeakness: mutation.totalStacks,
+    });
+  } else {
+    events.push({
+      type: 'status_applied',
+      targetUid: unit.uid,
+      statusId,
+      stacks: mutation.addedStacks,
+    });
+  }
+  return mutation.updatedUnit;
+}
+
+function resolveRowWeightBp(
+  defenderRow: BattleRow,
+  defenderSide: 'player' | 'enemy',
+  skillTarget: SkillTarget,
+  rowTarget: 'front' | 'back' | undefined,
+  enemies: readonly CreatureInstance[],
+): number {
+  if (defenderRow === 'front') {
+    return FRONT_ROW_DAMAGE_BP;
+  }
+  if (rowTarget === 'back') {
+    return FRONT_ROW_DAMAGE_BP;
+  }
+  if (defenderSide === 'enemy') {
+    const hasLivingFront = enemies.some((e) => e.hp > 0 && e.row === 'front');
+    if (!hasLivingFront) {
+      return FRONT_ROW_DAMAGE_BP;
+    }
+    return skillTarget === 'enemy_all' ? ENEMY_ALL_BACK_ROW_BP : rowDamageWeightBp('back');
+  }
+  return rowDamageWeightBp(defenderRow);
+}
+
+/**
+ * Executes an ordered array of structured `SimSkillEffect` operations deterministically
+ * using pure-integer hyperbolic damage and canonical status math for either side.
+ */
+export function executeStructuredSkillEffects(
+  params: StructuredSkillParams,
+): StructuredSkillResult {
+  const allies = [...(params.casterSide === 'player' ? params.partyMembers : params.enemies)];
+  const opponents = [...(params.casterSide === 'player' ? params.enemies : params.partyMembers)];
+  let enemyShieldBroken = params.enemyShieldBroken;
+  let enemyAdvantageHits = params.enemyAdvantageHits;
+  let damageDealt = params.damageDealt;
+  let damageTaken = params.damageTaken;
+  let creaturesLost = params.creaturesLost;
+  let activeFainted = false;
+  const events = params.events;
+
+  const getCaster = (): CreatureInstance | undefined => allies[params.casterIndex];
+  const updateCaster = (next: CreatureInstance): void => {
+    allies[params.casterIndex] = next;
+  };
+
+  const applyHitToOpponent = (
+    oppIdx: number,
+    basePower: number,
+    pierceShield: boolean,
+  ): number => {
+    const caster = getCaster();
+    const target = opponents[oppIdx];
+    if (caster === undefined || caster.hp <= 0 || target === undefined || target.hp <= 0) {
+      return 0;
+    }
+    const defenderSide: 'player' | 'enemy' = params.casterSide === 'player' ? 'enemy' : 'player';
+    const currentEnemies = params.casterSide === 'player' ? opponents : allies;
+    const rowBp = resolveRowWeightBp(
+      target.row,
+      defenderSide,
+      params.skillTarget,
+      params.rowTarget,
+      currentEnemies,
+    );
+    const calc = computeIntegerSkillDamage({
+      attackerAtk: caster.atk,
+      skillPower: 100,
+      basePower,
+      attackElement: params.skillElement,
+      defenderDef: target.def,
+      defenderElement: target.element,
+      defenderRow: target.row,
+      rowWeightBp: rowBp,
+      defenderCorrodeStacks: getStatusStacks(target, STATUS_CORRODE),
+      defenderVulnerableStacks: getStatusStacks(target, STATUS_VULNERABLE),
+      attackerWeaknessStacks: getStatusStacks(caster, STATUS_WEAKNESS),
+      attackerClan: caster.clan,
+      skillClan: params.skillClan,
+      attackerHp: caster.hp,
+      attackerMaxHp: caster.maxHp,
+      attackerEmberStacks: getStatusStacks(caster, STATUS_EMBER),
+    });
+
+    const dmg = applyRawDamageToUnit(target, calc.totalDamage, pierceShield);
+    let updatedTarget = dmg.updatedTarget;
+
+    if (params.casterSide === 'player') {
+      damageDealt += dmg.hpDamage;
+    } else {
+      damageTaken += dmg.hpDamage;
+    }
+
+    events.push({
+      type: 'attack_resolved',
+      actorUid: caster.uid,
+      targetUid: target.uid,
+      skillId: params.skillId,
+      damage: dmg.hpDamage,
+      relation: calc.relation,
+      isCrit: false,
+      blockedByShield: dmg.blockedByShield,
+    });
+
+    if (dmg.shieldBroken) {
+      if (defenderSide === 'enemy') {
+        enemyShieldBroken = true;
+      }
+      events.push({ type: 'shield_broken', targetUid: target.uid });
+    }
+
+    if (defenderSide === 'enemy' && calc.relation === 'advantage') {
+      enemyAdvantageHits += 1;
+    }
+
+    if (dmg.fainted) {
+      if (defenderSide === 'player') {
+        creaturesLost += 1;
+        if (oppIdx === params.activeIndex) {
+          activeFainted = true;
+        }
+      }
+      events.push({ type: 'unit_fainted', uid: target.uid, side: defenderSide });
+    }
+
+    opponents[oppIdx] = updatedTarget;
+    return calc.totalDamage;
+  };
+
+  for (const eff of params.effects) {
+    const caster = getCaster();
+    if (caster === undefined || caster.hp <= 0) {
+      break;
+    }
+
+    switch (eff.kind) {
+      case 'damage': {
+        const hits = clampInt(eff.hits ?? 1, 1, 10);
+        const basePower = clampInt(eff.power, 1, 1000000);
+        const pierceShield = eff.pierceShield === true;
+        const livingTargetIndices = params.targetIndices.filter((idx) => {
+          const u = opponents[idx];
+          return u !== undefined && u.hp > 0;
+        });
+        const targetDivisor = Math.max(1, livingTargetIndices.length);
+        const echoRatioBp = eff.echoRatioBp !== undefined ? clampInt(eff.echoRatioBp, 0, 100000) : 0;
+
+        for (const oppIdx of livingTargetIndices) {
+          let totalDealt = 0;
+          for (let h = 0; h < hits; h += 1) {
+            const currentOpp = opponents[oppIdx];
+            if (currentOpp === undefined || currentOpp.hp <= 0) {
+              break;
+            }
+            totalDealt += applyHitToOpponent(oppIdx, basePower, pierceShield);
+          }
+          if (echoRatioBp > 0 && totalDealt > 0) {
+            const casterNow = getCaster();
+            if (casterNow !== undefined && casterNow.hp > 0) {
+              const gain = computePendingEchoGain(totalDealt, echoRatioBp, targetDivisor);
+              if (gain > 0) {
+                const updatedCaster = addStatusStacks(
+                  casterNow,
+                  STATUS_PENDING_ECHO,
+                  gain,
+                  1,
+                ).updatedUnit;
+                updateCaster(updatedCaster);
+              }
+            }
+          }
+        }
+        break;
+      }
+
+      case 'shield': {
+        const amount = clampInt(eff.power, 1, MAX_SAFE_EFFECT_VALUE);
+        if (params.skillTarget === 'ally_all') {
+          for (let i = 0; i < allies.length; i += 1) {
+            const ally = allies[i];
+            if (ally !== undefined && ally.hp > 0) {
+              allies[i] = { ...ally, shield: addSafeShield(ally.shield, amount) };
+            }
+          }
+        } else if (caster.hp > 0) {
+          updateCaster({ ...caster, shield: addSafeShield(caster.shield, amount) });
+        }
+        break;
+      }
+
+      case 'heal': {
+        const amount = clampInt(eff.power, 1, 1000000);
+        const recipientIndices =
+          params.skillTarget === 'ally_all'
+            ? allies.reduce<number[]>((acc, u, idx) => {
+                if (u.hp > 0) acc.push(idx);
+                return acc;
+              }, [])
+            : [params.casterIndex];
+        for (const idx of recipientIndices) {
+          const recipient = allies[idx];
+          if (recipient === undefined || recipient.hp <= 0 || recipient.hp >= recipient.maxHp) {
+            continue;
+          }
+          const healed = Math.min(recipient.maxHp - recipient.hp, amount);
+          if (healed <= 0) {
+            continue;
+          }
+          const resultingHp = recipient.hp + healed;
+          allies[idx] = { ...recipient, hp: resultingHp };
+          events.push({
+            type: 'heal_resolved',
+            actorUid: caster.uid,
+            targetUid: recipient.uid,
+            amount: healed,
+            resultingHp,
+          });
+        }
+        break;
+      }
+
+      case 'apply_status': {
+        const stacks = clampInt(eff.stacks, 1, 99);
+        if (eff.target === 'self') {
+          if (caster.hp > 0) {
+            updateCaster(applyStatusWithEvent(caster, eff.statusId, stacks, events));
+          }
+        } else if (eff.target === 'ally_all') {
+          for (let i = 0; i < allies.length; i += 1) {
+            const ally = allies[i];
+            if (ally !== undefined && ally.hp > 0) {
+              allies[i] = applyStatusWithEvent(ally, eff.statusId, stacks, events);
+            }
+          }
+        } else if (eff.target === 'enemy_all') {
+          for (let i = 0; i < opponents.length; i += 1) {
+            const opp = opponents[i];
+            if (opp !== undefined && opp.hp > 0) {
+              opponents[i] = applyStatusWithEvent(opp, eff.statusId, stacks, events);
+            }
+          }
+        } else {
+          for (const oppIdx of params.targetIndices) {
+            const opp = opponents[oppIdx];
+            if (opp !== undefined && opp.hp > 0) {
+              opponents[oppIdx] = applyStatusWithEvent(opp, eff.statusId, stacks, events);
+            }
+          }
+        }
+        break;
+      }
+
+      case 'detonate_status': {
+        const powerPerStack = clampInt(eff.powerPerStack, 1, 10000);
+        const bonus = eff.bonusEffect ?? 'damage';
+        if (eff.from === 'self') {
+          const stacks = getStatusStacks(caster, eff.statusId);
+          if (stacks <= 0) {
+            break;
+          }
+          if (
+            bonus !== 'shield' &&
+            !params.targetIndices.some((idx) => {
+              const opp = opponents[idx];
+              return opp !== undefined && opp.hp > 0;
+            })
+          ) {
+            break;
+          }
+          const remaining = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
+          updateCaster(setStatusStacks(caster, eff.statusId, remaining));
+          const totalPower = clampInt(stacks * powerPerStack, 1, MAX_SAFE_EFFECT_VALUE);
+          if (bonus === 'shield') {
+            const casterNow = getCaster();
+            if (casterNow !== undefined && casterNow.hp > 0) {
+              updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, totalPower) });
+            }
+          } else {
+            for (const oppIdx of params.targetIndices) {
+              const opp = opponents[oppIdx];
+              if (opp === undefined || opp.hp <= 0) {
+                continue;
+              }
+              applyHitToOpponent(oppIdx, totalPower, false);
+              if (bonus === 'weakness') {
+                const oppAfter = opponents[oppIdx];
+                if (oppAfter !== undefined && oppAfter.hp > 0) {
+                  opponents[oppIdx] = applyStatusWithEvent(
+                    oppAfter,
+                    STATUS_WEAKNESS,
+                    clampInt(stacks, 1, 3),
+                    events,
+                  );
+                }
+              }
+            }
+          }
+          break;
+        }
+
+        for (const oppIdx of params.targetIndices) {
+          const opp = opponents[oppIdx];
+          if (opp === undefined || opp.hp <= 0) {
+            continue;
+          }
+          const stacks = getStatusStacks(opp, eff.statusId);
+          if (stacks <= 0) {
+            continue;
+          }
+          const remaining = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
+          opponents[oppIdx] = setStatusStacks(opp, eff.statusId, remaining);
+          const totalPower = clampInt(stacks * powerPerStack, 1, MAX_SAFE_EFFECT_VALUE);
+          if (bonus === 'shield') {
+            const casterNow = getCaster();
+            if (casterNow !== undefined && casterNow.hp > 0) {
+              updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, totalPower) });
+            }
+          } else {
+            applyHitToOpponent(oppIdx, totalPower, false);
+            if (bonus === 'weakness') {
+              const oppAfter = opponents[oppIdx];
+              if (oppAfter !== undefined && oppAfter.hp > 0) {
+                opponents[oppIdx] = applyStatusWithEvent(
+                  oppAfter,
+                  STATUS_WEAKNESS,
+                  clampInt(stacks, 1, 3),
+                  events,
+                );
+              }
+            }
+          }
+        }
+        break;
+      }
+
+      case 'gain_charge': {
+        const gain = clampInt(eff.amount, 1, 10);
+        const recipientIndices =
+          params.skillTarget === 'ally_all'
+            ? allies.reduce<number[]>((acc, u, idx) => {
+                if (u.hp > 0) acc.push(idx);
+                return acc;
+              }, [])
+            : [params.casterIndex];
+        for (const idx of recipientIndices) {
+          const recipient = allies[idx];
+          if (
+            recipient !== undefined &&
+            recipient.hp > 0 &&
+            getStatusStacks(recipient, STATUS_CHARGE_LOCK) === 0
+          ) {
+            allies[idx] = {
+              ...recipient,
+              charge: Math.min(recipient.maxCharge, recipient.charge + gain),
+            };
+          }
+        }
+        break;
+      }
+
+      case 'strip_shield': {
+        const defenderSide: 'player' | 'enemy' =
+          params.casterSide === 'player' ? 'enemy' : 'player';
+        for (const oppIdx of params.targetIndices) {
+          const opp = opponents[oppIdx];
+          if (opp === undefined || opp.hp <= 0 || opp.shield <= 0) {
+            continue;
+          }
+          const stripAmt =
+            eff.power !== undefined ? clampInt(eff.power, 1, 1000000) : opp.shield;
+          const nextShield = Math.max(0, opp.shield - stripAmt);
+          opponents[oppIdx] = { ...opp, shield: nextShield };
+          if (nextShield === 0) {
+            if (defenderSide === 'enemy') {
+              enemyShieldBroken = true;
+            }
+            events.push({ type: 'shield_broken', targetUid: opp.uid });
+          }
+        }
+        break;
+      }
+
+      case 'calm_hostility': {
+        if (!Number.isFinite(eff.delta)) {
+          break;
+        }
+        const reduction = clampInt(Math.abs(eff.delta), 0, 1000);
+        if (reduction <= 0) {
+          break;
+        }
+        const calmIndices =
+          params.skillTarget === 'self' || params.skillTarget === 'ally_all'
+            ? opponents.reduce<number[]>((acc, u, idx) => {
+                if (u.hp > 0) acc.push(idx);
+                return acc;
+              }, [])
+            : [...params.targetIndices];
+        for (const oppIdx of calmIndices) {
+          const opp = opponents[oppIdx];
+          if (opp !== undefined && opp.hp > 0) {
+            opponents[oppIdx] = {
+              ...opp,
+              hostility: Math.max(0, opp.hostility - reduction),
+            };
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  return {
+    partyMembers: params.casterSide === 'player' ? allies : opponents,
+    enemies: params.casterSide === 'player' ? opponents : allies,
+    enemyShieldBroken,
+    enemyAdvantageHits,
+    damageDealt,
+    damageTaken,
+    creaturesLost,
+    activeFainted,
+  };
+}
+
+/**
+ * Discharges stored `pending_echo` damage onto the first living opponent (shield first, then HP).
+ * Triggered when an echo unit switches out or at end of turn.
+ */
+export function dischargePendingEcho(params: EchoDischargeParams): EchoDischargeResult {
+  const allies = [...(params.sourceSide === 'player' ? params.partyMembers : params.enemies)];
+  const opponents = [...(params.sourceSide === 'player' ? params.enemies : params.partyMembers)];
+  const source = allies[params.sourceIndex];
+  if (source === undefined || source.hp <= 0) {
+    return {
+      partyMembers: params.partyMembers,
+      enemies: params.enemies,
+      enemyShieldBroken: params.enemyShieldBroken,
+      damageDealt: params.damageDealt,
+      damageTaken: params.damageTaken,
+      creaturesLost: params.creaturesLost,
+      activeFainted: false,
+    };
+  }
+
+  const pending = getStatusStacks(source, STATUS_PENDING_ECHO);
+  if (pending <= 0) {
+    return {
+      partyMembers: params.partyMembers,
+      enemies: params.enemies,
+      enemyShieldBroken: params.enemyShieldBroken,
+      damageDealt: params.damageDealt,
+      damageTaken: params.damageTaken,
+      creaturesLost: params.creaturesLost,
+      activeFainted: false,
+    };
+  }
+
+  allies[params.sourceIndex] = setStatusStacks(source, STATUS_PENDING_ECHO, 0);
+
+  const targetIdx =
+    params.sourceSide === 'player'
+      ? opponents.findIndex((u) => u.hp > 0)
+      : params.activeIndex;
+  const target = targetIdx >= 0 ? opponents[targetIdx] : undefined;
+  if (target === undefined || target.hp <= 0) {
+    return {
+      partyMembers: params.sourceSide === 'player' ? allies : opponents,
+      enemies: params.sourceSide === 'player' ? opponents : allies,
+      enemyShieldBroken: params.enemyShieldBroken,
+      damageDealt: params.damageDealt,
+      damageTaken: params.damageTaken,
+      creaturesLost: params.creaturesLost,
+      activeFainted: false,
+    };
+  }
+
+  const defenderSide: 'player' | 'enemy' = params.sourceSide === 'player' ? 'enemy' : 'player';
+  const dmg = applyRawDamageToUnit(target, pending, false);
+  opponents[targetIdx] = dmg.updatedTarget;
+
+  let enemyShieldBroken = params.enemyShieldBroken;
+  let damageDealt = params.damageDealt;
+  let damageTaken = params.damageTaken;
+  let creaturesLost = params.creaturesLost;
+  let activeFainted = false;
+
+  if (params.sourceSide === 'player') {
+    damageDealt += dmg.hpDamage;
+  } else {
+    damageTaken += dmg.hpDamage;
+  }
+
+  params.events.push({
+    type: 'attack_resolved',
+    actorUid: source.uid,
+    targetUid: target.uid,
+    skillId: 'echo_discharge',
+    damage: dmg.hpDamage,
+    relation: 'neutral',
+    isCrit: false,
+    blockedByShield: dmg.blockedByShield,
+  });
+
+  if (dmg.shieldBroken) {
+    if (defenderSide === 'enemy') {
+      enemyShieldBroken = true;
+    }
+    params.events.push({ type: 'shield_broken', targetUid: target.uid });
+  }
+
+  if (dmg.fainted) {
+    if (defenderSide === 'player') {
+      creaturesLost += 1;
+      if (targetIdx === params.activeIndex) {
+        activeFainted = true;
+      }
+    }
+    params.events.push({ type: 'unit_fainted', uid: target.uid, side: defenderSide });
+  }
+
+  return {
+    partyMembers: params.sourceSide === 'player' ? allies : opponents,
+    enemies: params.sourceSide === 'player' ? opponents : allies,
+    enemyShieldBroken,
+    damageDealt,
+    damageTaken,
+    creaturesLost,
+    activeFainted,
+  };
+}
