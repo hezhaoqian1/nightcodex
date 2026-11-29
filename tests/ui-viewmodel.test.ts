@@ -178,8 +178,8 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     const active = vm.party[0];
     expect(active?.name).toBe('月鸣兽');
     expect(active?.isActive).toBe(true);
-    // Sim CreatureInstance does not expose maxCharge yet; adapter must not hardcode a fake cap.
-    expect(active?.maxCharge).toBeNull();
+    expect(active?.maxCharge).toBe(run.party.members[0]?.maxCharge ?? null);
+    expect(active?.skills?.length).toBe(2);
     expect(active?.affixes[0]?.name).toBe('清韵');
 
     // Verify codex projection from ContentPack + RunState.codex
@@ -188,6 +188,22 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     expect(vm.codex.entries.some((e) => e.speciesId === 'starter_echo' && e.name === '月鸣兽')).toBe(
       true,
     );
+    expect(vm.dungeon.exploredPct).toBeGreaterThan(0);
+    expect(vm.dungeon.exploredPct).toBeLessThanOrEqual(100);
+    expect(vm.dungeon.floorHostility).toBe(run.floorHostility);
+    expect(vm.dungeon.chasingCount).toBe(0);
+    expect(vm.dungeon.stairsUnlocked).toBe(run.dungeon.stairsUnlocked);
+    expect(vm.latestEventLine).toBeTruthy();
+
+    // Strict FOV privacy: unseen encounters must NEVER leak onto dungeon/minimap cells.
+    for (const cell of vm.dungeon.cells) {
+      if (cell.fog !== 'visible') {
+        expect(cell.marker).not.toBe('encounter');
+        expect(cell.marker).not.toBe('boss');
+        expect(cell.chasing).toBeUndefined();
+      }
+    }
+
     expect(vm.battle).toBeNull();
     expect(vm.settlement).toBeNull();
   });
@@ -208,6 +224,9 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     expect(vm.phase).toBe('battle');
     expect(vm.battle).not.toBeNull();
     expect(vm.battle?.foes.length).toBe(battled.battle.enemies.length);
+    expect(vm.battle?.enemyIntents?.length).toBeGreaterThanOrEqual(1);
+    expect(vm.battle?.turnOrder?.length).toBeGreaterThanOrEqual(2);
+    expect(vm.battle?.activeSkills?.length).toBe(2);
 
     const binding = vm.battle?.binding;
     expect(binding).not.toBeNull();
@@ -271,7 +290,29 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
       'bind_success',
     ]);
     expect(eventVm.battle?.recentEvents[0]?.effectiveness).toBe('advantage');
+    expect(eventVm.battle?.recentEvents[0]?.value).toBe(34);
     expect(eventVm.battle?.recentEvents[3]?.value).toBe(62);
+
+    // Shield-absorbed hit (damage === 0, blockedByShield > 0) must show shield impact rather than 0
+    const shieldOnlyState: RunState = {
+      ...afterSwap,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: afterSwap.party.members[1]?.uid ?? 'a1',
+          targetUid: afterSwap.battle?.enemies[0]?.uid ?? 'e1',
+          skillId: 'skill_chime',
+          damage: 0,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 14,
+        },
+      ],
+    };
+    const shieldVm = projectRunStateToViewModel(shieldOnlyState, { content: SAMPLE_CONTENT });
+    expect(shieldVm.battle?.recentEvents[0]?.value).toBe(14);
+    expect(shieldVm.battle?.recentEvents[0]?.label).toBe('盾 -14');
+    expect(shieldVm.latestEventLine).toContain('削减护盾 14');
   });
 
   it('formats all PactConditionDef variants to readable Chinese guidance', () => {

@@ -32,6 +32,13 @@ export interface AffixView {
   readonly polarity: 'positive' | 'tradeoff' | 'cursed';
 }
 
+export interface SkillSlotView {
+  readonly id: string;
+  readonly name: string;
+  readonly keyHint: string;
+  readonly skillIndex: number;
+}
+
 export interface UnitView {
   readonly instanceId: string;
   readonly speciesId: string;
@@ -51,9 +58,11 @@ export interface UnitView {
   /** Null when live sim has not exposed a charge cap yet (presentation never invents one). */
   readonly maxCharge: number | null;
   readonly affixes: readonly AffixView[];
+  readonly skills?: readonly SkillSlotView[];
 }
 
 export interface BindingFactorBreakdown {
+  readonly basePct?: number;
   readonly weaknessBonusPct: number;
   readonly sameClanCount: number;
   readonly sameClanBonusPct: number;
@@ -69,6 +78,10 @@ export interface BindingTelemetryView {
   readonly breakdown: BindingFactorBreakdown;
   readonly bondConditionLabel: string | null;
   readonly conditionMet: boolean;
+  readonly attemptsRemaining?: number;
+  readonly maxAttempts?: number;
+  readonly enrageStacks?: number;
+  readonly effectiveHostility?: number;
 }
 
 export interface MinimapCellView {
@@ -78,6 +91,7 @@ export interface MinimapCellView {
   readonly fog: FogState;
   readonly marker: RoomMarker;
   readonly hasLantern: boolean;
+  readonly chasing?: boolean;
 }
 
 export interface DungeonView {
@@ -89,6 +103,10 @@ export interface DungeonView {
   readonly playerX: number;
   readonly playerY: number;
   readonly turn: number;
+  readonly chasingCount?: number;
+  readonly exploredPct?: number;
+  readonly floorHostility?: number;
+  readonly stairsUnlocked?: boolean;
   readonly cells: readonly MinimapCellView[];
 }
 
@@ -147,12 +165,35 @@ export interface BattleEventView {
   readonly label: string;
 }
 
+export interface EnemyIntentView {
+  readonly actorUid: string;
+  readonly targetRow: RowPosition | 'all';
+  readonly estimatedDamage: number;
+  readonly label: string;
+}
+
+export interface TurnOrderSlotView {
+  readonly instanceId: string;
+  readonly speciesId: string;
+  readonly name: string;
+  readonly side: 'ally' | 'foe';
+  readonly clan: ClanId;
+  readonly element: ElementId;
+  readonly isCurrent: boolean;
+}
+
 export interface BattleView {
   readonly turn: number;
   readonly allies: readonly UnitView[];
   readonly foes: readonly UnitView[];
   readonly binding: BindingTelemetryView | null;
   readonly recentEvents: readonly BattleEventView[];
+  readonly canFlee?: boolean;
+  readonly isBoss?: boolean;
+  readonly enemyEnrageStacks?: number;
+  readonly enemyIntents?: readonly EnemyIntentView[];
+  readonly turnOrder?: readonly TurnOrderSlotView[];
+  readonly activeSkills?: readonly SkillSlotView[];
 }
 
 export interface SettlementView {
@@ -161,6 +202,9 @@ export interface SettlementView {
   readonly turnsElapsed: number;
   readonly newlyBoundSpecies: readonly string[];
   readonly relicsCollected: number;
+  readonly battlesWon?: number;
+  readonly pactsSucceeded?: number;
+  readonly pactsAttempted?: number;
 }
 
 export interface UiViewModel {
@@ -174,6 +218,7 @@ export interface UiViewModel {
   readonly battle: BattleView | null;
   readonly settlement: SettlementView | null;
   readonly audioMuted: boolean;
+  readonly latestEventLine?: string | null;
 }
 
 export interface UiViewModelSource {
@@ -187,4 +232,7 @@ export interface UiActionHandlers {
   readonly onCloseOverlay?: () => void;
   readonly onToggleMute?: () => void;
   readonly onSelectRelic?: (relicId: string) => void;
+  readonly onUseSkill?: (skillIndex: number) => void;
+  readonly onAttemptPact?: () => void;
+  readonly onFlee?: () => void;
 }

@@ -173,8 +173,24 @@
 }
 
 /* ==========================================================================
-   Permanent Compact HUD Shell (pointer-events pass-through to stage canvas)
+   Stage Shell & Permanent Compact HUD (pointer-events pass-through to canvas)
    ========================================================================== */
+
+.nc-stage-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--nc-bg-abyss);
+}
+
+.nc-stage-canvas-host {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 
 .nc-hud {
   position: absolute;
@@ -183,6 +199,85 @@
   pointer-events: none;
   overflow: hidden;
   user-select: none;
+}
+
+.nc-chasing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--nc-radius);
+  background: rgba(223, 132, 102, 0.16);
+  border: 1px solid var(--nc-foe-ochre);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.nc-whisper-bar {
+  position: absolute;
+  top: calc(var(--nc-topbar-h) + 10px);
+  left: var(--nc-safe-pad);
+  max-width: min(460px, calc(100% - 240px));
+  padding: 4px 10px;
+  border-radius: var(--nc-radius);
+  background: rgba(11, 16, 30, 0.84);
+  border: 1px solid var(--nc-border-subtle);
+  border-left: 2px solid var(--nc-amber-primary);
+  color: var(--nc-text-secondary);
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.nc-battle-hint-pill {
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-enrage-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--nc-radius);
+  background: rgba(230, 141, 128, 0.18);
+  border: 1px solid var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.nc-battle-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 5px;
+  border-top: 1px solid var(--nc-border-subtle);
+}
+
+.nc-battle-action-btn {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
+  white-space: nowrap;
+}
+
+.nc-battle-action-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  border-color: var(--nc-border-subtle);
+  color: var(--nc-text-muted);
 }
 
 /* ---------- Top Bar ---------- */
@@ -361,7 +456,7 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 20px;
+  gap: 12px;
 }
 
 /* ---------- Battle Binding Telemetry Bar ---------- */
@@ -370,10 +465,10 @@
   pointer-events: auto;
   align-self: flex-start;
   width: min(656px, 100%);
-  padding: 10px 14px;
+  padding: 8px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
   background: rgba(18, 25, 43, 0.96);
   border: 1px solid var(--nc-amber-primary);
   box-shadow: inset 0 0 0 1px var(--nc-amber-muted);
@@ -622,7 +717,21 @@
   gap: 4px;
 }
 
+.nc-slot-key {
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-text-muted);
+  flex-shrink: 0;
+}
+
+.nc-party-slot--active .nc-slot-key {
+  color: var(--nc-amber-bright);
+}
+
 .nc-slot-name {
+  flex: 1;
+  min-width: 0;
   font-family: var(--nc-font-serif);
   font-size: var(--nc-fs-base);
   font-weight: 700;
@@ -1497,12 +1606,13 @@
 
   .nc-bottom-region {
     bottom: 10px;
-    gap: 18px;
+    gap: 10px;
   }
 
   .nc-binding-bar {
     width: min(574px, 100%);
-    padding: 8px 12px;
+    padding: 6px 10px;
+    gap: 4px;
   }
 
   .nc-relic-list {

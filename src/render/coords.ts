@@ -100,6 +100,18 @@ export const BATTLE_STAGE_SLOTS: Readonly<{
 };
 
 /**
+ * Invariant screen-space anchors for the four core combat readability pillars
+ * (turn order rail, fixed foe status/intent plate, callout origin offset, and swap trajectory origin).
+ * Every battle renders these four elements in the exact same coordinates so players never hunt.
+ */
+export const BATTLE_FIXED_ANCHORS = {
+  turnOrderRail: { x: 640, y: 68 },
+  foePrimaryPlate: { cx: 780, y: 104, width: 268, height: 90 },
+  calloutOffsetY: -52,
+  swapLanding: { x: 430, y: 312 },
+} as const;
+
+/**
  * Pure presentation-only FNV-1a 32-bit hash for deterministic visual motifs
  * (flagstone cracks, moss flecks, species geometric variations).
  * NEVER used for simulation or gameplay RNG.

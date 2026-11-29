@@ -25,7 +25,7 @@ import {
   withAlpha,
 } from '../render/palette';
 import type {
-  BindingTelemetryView,
+  BattleView,
   DungeonView,
   RelicView,
   RoomMarker,
@@ -265,10 +265,21 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     if (cell.marker !== 'none') {
       const cx = px + cellSize / 2;
       const cy = py + cellSize / 2;
-      const markerSize = Math.min(Math.max(4, cellSize * 0.86), Math.max(6, cellSize * 1.35));
+      const markerSize = Math.min(Math.max(7, cellSize * 1.6), 14);
       ctx.save();
       if (cell.fog === 'explored' && cell.marker === 'encounter') {
         ctx.globalAlpha = 0.72;
+      }
+      if (cell.chasing === true && cell.fog === 'visible') {
+        ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.28);
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(4.5, markerSize * 0.68), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = PALETTE.amberBright;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(4.2, markerSize * 0.62), 0, Math.PI * 2);
+        ctx.stroke();
       }
       drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
       ctx.restore();
@@ -344,8 +355,10 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
 
   const identity = createEl('div', 'nc-slot-identity');
   const nameRow = createEl('div', 'nc-slot-name-row');
+  const slotKey = createEl('span', 'nc-slot-key nc-num', `[${index + 1}]`);
   const nameEl = createEl('span', 'nc-slot-name');
   const rowChip = createEl('span', 'nc-row-chip');
+  nameRow.appendChild(slotKey);
   nameRow.appendChild(nameEl);
   nameRow.appendChild(rowChip);
   identity.appendChild(nameRow);
@@ -629,15 +642,27 @@ export function mountHud(
   const floorBadge = createEl('span', 'nc-floor-badge nc-num', '第 1/5 层');
   const floorTitle = createEl('span', 'nc-floor-title', '');
   const turnPill = createEl('span', 'nc-meta-pill');
-  const turnLabel = createEl('span', undefined, '回合');
+  const turnLabel = createEl('span', undefined, '步数');
   const turnValue = createEl('strong', 'nc-num', '0');
   turnPill.appendChild(turnLabel);
   turnPill.appendChild(turnValue);
+
+  const hostilityPill = createEl('span', 'nc-meta-pill');
+  const hostilityLabel = createEl('span', undefined, '敌意');
+  const hostilityValue = createEl('strong', 'nc-num', '0');
+  hostilityPill.appendChild(hostilityLabel);
+  hostilityPill.appendChild(hostilityValue);
+  hostilityPill.hidden = true;
+
+  const chasingPill = createEl('span', 'nc-chasing-pill nc-num', '▲ 追击 0 只');
+  chasingPill.hidden = true;
 
   const seedPill = createEl('span', 'nc-meta-pill nc-num', '');
   topLeft.appendChild(floorBadge);
   topLeft.appendChild(floorTitle);
   topLeft.appendChild(turnPill);
+  topLeft.appendChild(hostilityPill);
+  topLeft.appendChild(chasingPill);
   topLeft.appendChild(seedPill);
 
   const topRight = createEl('div', 'nc-topbar-right');
@@ -665,6 +690,11 @@ export function mountHud(
   topBar.appendChild(topLeft);
   topBar.appendChild(topRight);
   root.appendChild(topBar);
+
+  // Subtle single-line live event whisper anchored top-left beneath topbar (hidden when empty)
+  const whisperBar = createEl('div', 'nc-whisper-bar');
+  whisperBar.hidden = true;
+  root.appendChild(whisperBar);
 
   // =========================================================================
   // 2. Top-Right Minimap Panel
@@ -701,9 +731,12 @@ export function mountHud(
   const bindingTargetPrefix = createEl('span', undefined, '结契目标');
   const bindingTargetName = createEl('span', 'nc-binding-target-name', '');
   const bindingTurnTag = createEl('span', 'nc-meta-pill nc-num', '');
+  const bindingEnragePill = createEl('span', 'nc-enrage-pill nc-num', '');
+  bindingEnragePill.hidden = true;
   bindingTargetWrap.appendChild(bindingTargetPrefix);
   bindingTargetWrap.appendChild(bindingTargetName);
   bindingTargetWrap.appendChild(bindingTurnTag);
+  bindingTargetWrap.appendChild(bindingEnragePill);
 
   const bindingChanceWrap = createEl('div', 'nc-binding-chance');
   const bindingChanceLabel = createEl('span', undefined, '结契成功率');
@@ -725,6 +758,9 @@ export function mountHud(
   const bindingBottom = createEl('div', 'nc-binding-bottom');
   const bindingFactors = createEl('div', 'nc-binding-factors');
 
+  const factorBaseChip = createEl('span', 'nc-factor-chip nc-num');
+  factorBaseChip.hidden = true;
+
   const factorWeakChip = createEl('span', 'nc-factor-chip nc-factor-chip--pos nc-num');
   const factorWeakCanvas = createEl('canvas', 'nc-canvas-icon');
   const factorWeakText = createEl('span');
@@ -741,6 +777,7 @@ export function mountHud(
   factorHostChip.appendChild(factorHostCanvas);
   factorHostChip.appendChild(factorHostText);
 
+  bindingFactors.appendChild(factorBaseChip);
   bindingFactors.appendChild(factorWeakChip);
   bindingFactors.appendChild(factorClanChip);
   bindingFactors.appendChild(factorHostChip);
@@ -748,12 +785,32 @@ export function mountHud(
   const conditionPill = createEl('span', 'nc-condition-pill');
   conditionPill.hidden = true;
 
+  const battleActionHint = createEl('span', 'nc-battle-hint-pill');
+  battleActionHint.hidden = true;
+
   bindingBottom.appendChild(bindingFactors);
   bindingBottom.appendChild(conditionPill);
+  bindingBottom.appendChild(battleActionHint);
+
+  const battleActions = createEl('div', 'nc-battle-actions');
+  const skillBtn0 = createEl('button', 'nc-btn nc-battle-action-btn', '[J] 基础击');
+  skillBtn0.type = 'button';
+  const skillBtn1 = createEl('button', 'nc-btn nc-battle-action-btn', '[K] 压制破绽');
+  skillBtn1.type = 'button';
+  const pactBtn = createEl('button', 'nc-btn nc-btn--amber nc-battle-action-btn', '[P] 尝试结契');
+  pactBtn.type = 'button';
+  const fleeBtn = createEl('button', 'nc-btn nc-battle-action-btn', '[F] 撤退');
+  fleeBtn.type = 'button';
+
+  battleActions.appendChild(skillBtn0);
+  battleActions.appendChild(skillBtn1);
+  battleActions.appendChild(pactBtn);
+  battleActions.appendChild(fleeBtn);
 
   bindingBar.appendChild(bindingTop);
   bindingBar.appendChild(bindingTrack);
   bindingBar.appendChild(bindingBottom);
+  bindingBar.appendChild(battleActions);
 
   // =========================================================================
   // 4. Bottom Region: Binding Bar stacked cleanly above 3-Slot Party + Relic Dock
@@ -768,6 +825,7 @@ export function mountHud(
   const partySlots: PartySlotRefs[] = [];
   for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
     const slot = buildPartySlot(i, (idx) => {
+      slot.button.blur();
       handlers?.onSelectPartySlot?.(idx);
     });
     partySlots.push(slot);
@@ -994,26 +1052,47 @@ export function mountHud(
   relicPanel.addEventListener('focusout', onRelicPanelFocusOut);
 
   // =========================================================================
-  // Battle Binding Telemetry Renderer
+  // Battle Binding Telemetry & Action Strip Renderer
   // =========================================================================
-  function renderBinding(binding: BindingTelemetryView | null, battleTurn: number | null): void {
-    if (!binding) {
+  function renderBinding(battle: BattleView | null): void {
+    const binding = battle?.binding ?? null;
+    if (!battle || !binding) {
       bindingBar.hidden = true;
       return;
     }
 
     bindingBar.hidden = false;
     bindingTargetName.textContent = binding.targetName;
-    bindingTurnTag.textContent =
-      battleTurn !== null ? `战斗第 ${safeInt(battleTurn, 0)} 回合` : '';
-    bindingTurnTag.hidden = battleTurn === null;
+    bindingTurnTag.textContent = `第 ${safeInt(battle.turn, 1)} 回合`;
+    bindingTurnTag.hidden = false;
+
+    const enrageStacks = safeInt(battle.enemyEnrageStacks ?? binding.enrageStacks ?? 0, 0);
+    if (enrageStacks > 0) {
+      bindingEnragePill.hidden = false;
+      bindingEnragePill.textContent = `▲ 激怒×${enrageStacks}`;
+    } else {
+      bindingEnragePill.hidden = true;
+    }
 
     const chance = clampPct(safeInt(binding.chancePct, 0));
+    const attemptsRem = binding.attemptsRemaining;
+    const maxAttempts = binding.maxAttempts;
+    bindingChanceLabel.textContent =
+      attemptsRem !== undefined && maxAttempts !== undefined
+        ? `结契率（余 ${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}）`
+        : '结契成功率';
     bindingChanceVal.textContent = `${chance}%`;
     bindingTrack.setAttribute('aria-valuenow', String(chance));
     bindingFill.style.width = `${chance}%`;
 
     const { breakdown } = binding;
+    if (breakdown.basePct !== undefined) {
+      factorBaseChip.hidden = false;
+      factorBaseChip.textContent = `基础 ${safeInt(breakdown.basePct, 0)}%`;
+    } else {
+      factorBaseChip.hidden = true;
+    }
+
     const weakBonus = safeSignedInt(breakdown.weaknessBonusPct, 0);
     const sameClanCount = safeInt(breakdown.sameClanCount, 0);
     const sameClanBonus = safeSignedInt(breakdown.sameClanBonusPct, 0);
@@ -1045,17 +1124,70 @@ export function mountHud(
     } else {
       conditionPill.hidden = true;
     }
+
+    const hasInteractiveActions =
+      handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
+    battleActions.hidden = !hasInteractiveActions;
+    if (hasInteractiveActions) {
+      const sk0 = battle.activeSkills?.[0];
+      const sk1 = battle.activeSkills?.[1];
+      skillBtn0.textContent = `[${sk0?.keyHint ?? 'J'}] ${sk0?.name ?? '基础击'}`;
+      skillBtn1.textContent = `[${sk1?.keyHint ?? 'K'}] ${sk1?.name ?? '压制破绽'}`;
+
+      const canPact = binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
+      pactBtn.disabled = !canPact;
+      pactBtn.textContent =
+        attemptsRem !== undefined && attemptsRem <= 0
+          ? '[P] 结契次数耗尽'
+          : `[P] 结契 ${chance}%`;
+
+      const canFlee = battle.canFlee !== false && battle.isBoss !== true;
+      fleeBtn.disabled = !canFlee;
+      fleeBtn.textContent = canFlee ? '[F] 撤退 (+10敌意)' : '镇守不可撤退';
+      battleActionHint.hidden = true;
+    } else if (battle.canFlee !== undefined) {
+      battleActionHint.hidden = false;
+      battleActionHint.textContent = battle.canFlee
+        ? '[F] 撤退 (+10敌意)'
+        : battle.isBoss
+          ? '镇守不可撤退 · [R] 重开'
+          : '[R] 重开';
+    } else {
+      battleActionHint.hidden = true;
+    }
   }
 
   // =========================================================================
-  // Topbar & Global Listeners (cleaned up on destroy)
+  // Topbar, Battle Action & Global Listeners (cleaned up on destroy)
   // =========================================================================
   const onCodexClick = (): void => {
+    codexBtn.blur();
     handlers?.onOpenCodex?.();
   };
 
   const onMuteClick = (): void => {
+    muteBtn.blur();
     handlers?.onToggleMute?.();
+  };
+
+  const onSkill0Click = (): void => {
+    skillBtn0.blur();
+    handlers?.onUseSkill?.(0);
+  };
+
+  const onSkill1Click = (): void => {
+    skillBtn1.blur();
+    handlers?.onUseSkill?.(1);
+  };
+
+  const onPactClick = (): void => {
+    pactBtn.blur();
+    handlers?.onAttemptPact?.();
+  };
+
+  const onFleeClick = (): void => {
+    fleeBtn.blur();
+    handlers?.onFlee?.();
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
@@ -1099,6 +1231,10 @@ export function mountHud(
 
   codexBtn.addEventListener('click', onCodexClick);
   muteBtn.addEventListener('click', onMuteClick);
+  skillBtn0.addEventListener('click', onSkill0Click);
+  skillBtn1.addEventListener('click', onSkill1Click);
+  pactBtn.addEventListener('click', onPactClick);
+  fleeBtn.addEventListener('click', onFleeClick);
   document.addEventListener('mousedown', onDocumentPointerDown);
   window.addEventListener('keydown', onWindowKeyDown);
 
@@ -1125,8 +1261,27 @@ export function mountHud(
     floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
     floorTitle.textContent = vm.dungeon.floorTitle;
     turnValue.textContent = String(safeTurn);
+    if (vm.dungeon.floorHostility !== undefined) {
+      hostilityPill.hidden = false;
+      hostilityValue.textContent = String(safeInt(vm.dungeon.floorHostility, 0));
+    } else {
+      hostilityPill.hidden = true;
+    }
+    const safeChasing = vm.dungeon.chasingCount !== undefined ? safeInt(vm.dungeon.chasingCount, 0) : 0;
+    chasingPill.hidden = safeChasing <= 0;
+    if (safeChasing > 0) {
+      chasingPill.textContent = `▲ 追击 ${safeChasing} 只`;
+    }
+
     seedPill.textContent = vm.seedLabel;
     seedPill.hidden = vm.seedLabel.trim().length === 0;
+
+    if (vm.latestEventLine && vm.latestEventLine.trim().length > 0) {
+      whisperBar.hidden = false;
+      whisperBar.textContent = vm.latestEventLine;
+    } else {
+      whisperBar.hidden = true;
+    }
 
     previewBadge.hidden = options?.isPreview !== true;
 
@@ -1142,7 +1297,10 @@ export function mountHud(
     muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
 
     // Minimap
-    minimapCoord.textContent = `(${safePlayerX}, ${safePlayerY})`;
+    minimapCoord.textContent =
+      vm.dungeon.exploredPct !== undefined
+        ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
+        : `(${safePlayerX}, ${safePlayerY})`;
     renderMinimap(minimapCanvas, vm.dungeon);
 
     // Party 3 fixed slots
@@ -1156,8 +1314,8 @@ export function mountHud(
     // Relics
     renderRelics(vm.relics);
 
-    // Contextual Battle Binding Telemetry
-    renderBinding(vm.battle?.binding ?? null, vm.battle ? vm.battle.turn : null);
+    // Contextual Battle Binding Telemetry & Actions
+    renderBinding(vm.battle);
   }
 
   function destroy(): void {
@@ -1167,6 +1325,10 @@ export function mountHud(
     destroyed = true;
     codexBtn.removeEventListener('click', onCodexClick);
     muteBtn.removeEventListener('click', onMuteClick);
+    skillBtn0.removeEventListener('click', onSkill0Click);
+    skillBtn1.removeEventListener('click', onSkill1Click);
+    pactBtn.removeEventListener('click', onPactClick);
+    fleeBtn.removeEventListener('click', onFleeClick);
     relicList.removeEventListener('click', onRelicClick);
     relicList.removeEventListener('mouseover', onRelicPointerOver);
     relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
