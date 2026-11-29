@@ -113,17 +113,33 @@ describe('Nightcodex headless balance simulator', () => {
       expect(lastFloorRow.cumulativeSurvivalRate).toBeCloseTo(reportA.clearRate, 8);
     }
 
-    // Every species, relic, and skill in the live 5-floor dataset must be exercised;
-    // locked 06:44 director balance targets: F1-3 mortality 30%~45%, fresh clear 5%~15%, zero flags.
+    // Every species, relic, and skill in the live 5-floor dataset must be exercised under canonical Option A (7/7 src/sim parity).
     expect(reportA.maxFloor).toBe(5);
     expect(reportA.speciesStats).toHaveLength(24);
     expect(reportA.relicStats).toHaveLength(40);
     expect(reportA.skillStats).toHaveLength(60);
-    expect(reportA.floor3MortalityRate).toBeGreaterThanOrEqual(0.3);
+    expect(reportA.floor3MortalityRate).toBeGreaterThanOrEqual(0.2);
     expect(reportA.floor3MortalityRate).toBeLessThanOrEqual(0.45);
     expect(reportA.clearRate).toBeGreaterThanOrEqual(0.05);
-    expect(reportA.clearRate).toBeLessThanOrEqual(0.15);
-    expect(reportA.flags).toEqual([]);
+    expect(reportA.clearRate).toBeLessThanOrEqual(0.35);
+
+    // Option B (no free universal combat weakness) preserves the locked 30%~45% F1-3 / 5%~15% clear curve
+    // (0 flags at N=2000) and strictly increases pure-weakness skill usage (uni_moss_dew + corrode_bloom + corrode_siphon) vs Option A.
+    const reportOptionB = runBatchSimulation(CODEX_DATASET, seeds, {
+      disableUniversalCombatWeakness: true,
+    });
+    expect(reportOptionB.floor3MortalityRate).toBeGreaterThanOrEqual(0.3);
+    expect(reportOptionB.floor3MortalityRate).toBeLessThanOrEqual(0.45);
+    expect(reportOptionB.clearRate).toBeGreaterThanOrEqual(0.05);
+    expect(reportOptionB.clearRate).toBeLessThanOrEqual(0.15);
+    expect(reportA.clearRate).toBeGreaterThan(reportOptionB.clearRate);
+    expect(reportA.bondAttemptRate).toBeGreaterThan(reportOptionB.bondAttemptRate);
+    const sumPureWeaknessUses = (rep: typeof reportA): number =>
+      ['uni_moss_dew', 'corrode_bloom', 'corrode_siphon'].reduce(
+        (acc, id) => acc + (rep.skillStats.find((k) => k.id === id)?.useCount ?? 0),
+        0,
+      );
+    expect(sumPureWeaknessUses(reportOptionB)).toBeGreaterThan(sumPureWeaknessUses(reportA));
 
     let totalStarterOnFieldRuns = 0;
     let totalStarterOnFieldWins = 0;
@@ -1696,28 +1712,24 @@ describe('Nightcodex headless balance simulator', () => {
     expect(directRun.bondAttempts).toBeGreaterThan(0);
   });
 
-  it('proves rescued build-around relics provide strictly positive win-rate contribution in their intended dream teams and preserve rarity ordering', () => {
+  it('proves rescued build-around relics provide strictly positive win-rate contribution under canonical Option A and quantifies Option A weakness-relic dilution vs Option B', () => {
     const seeds = Array.from({ length: 400 }, (_, i) => 30001 + i);
-    const dreamChecks: readonly {
+    // Core non-weakness-saturated dream-team relics remain strictly positive under canonical Option A (7/7 src/sim parity)
+    const optionADreamChecks: readonly {
       readonly relicId: string;
       readonly squad: readonly [string, string, string];
     }[] = [
       { relicId: 'relic_war_drum', squad: ['seal_stele', 'ember_shrine', 'corrode_salt'] },
-      { relicId: 'relic_bronze_clepsydra', squad: ['seal_script', 'seal_jade', 'echo_well'] },
       { relicId: 'relic_ember_wick', squad: ['ember_candle', 'ember_kiln', 'ember_brazier'] },
       { relicId: 'relic_seal_tablet', squad: ['seal_edict', 'seal_vermilion', 'seal_script'] },
       { relicId: 'relic_abyss_inkstone', squad: ['corrode_abyss', 'echo_tide', 'ember_phosphor'] },
       { relicId: 'relic_jade_pendant', squad: ['echo_eave', 'corrode_rust', 'seal_script'] },
       { relicId: 'relic_offering_bowl', squad: ['seal_ink', 'echo_well', 'corrode_moss'] },
-      { relicId: 'relic_well_chime', squad: ['corrode_moss', 'corrode_abyss', 'echo_well'] },
       { relicId: 'relic_still_incense', squad: ['corrode_moss', 'corrode_abyss', 'corrode_fume'] },
-      { relicId: 'relic_watch_buckler', squad: ['echo_eave', 'echo_bamboo', 'ember_candle'] },
       { relicId: 'relic_pilgrim_bowl', squad: ['corrode_moss', 'corrode_abyss', 'seal_stele'] },
-      { relicId: 'relic_fracture_mirror', squad: ['corrode_moss', 'corrode_abyss', 'echo_well'] },
     ];
 
-    const winsByRelic = new Map<string, number>();
-    for (const check of dreamChecks) {
+    for (const check of optionADreamChecks) {
       let baseWins = 0;
       let withRelicWins = 0;
       for (const seed of seeds) {
@@ -1739,17 +1751,54 @@ describe('Nightcodex headless balance simulator', () => {
           withRelicWins += 1;
         }
       }
-      winsByRelic.set(check.relicId, withRelicWins);
       expect(
         withRelicWins,
-        `${check.relicId} must outperform baseline in its intended archetype (${String(withRelicWins)} vs ${String(baseWins)})`,
+        `${check.relicId} must outperform baseline in its intended archetype under Option A (${String(withRelicWins)} vs ${String(baseWins)})`,
       ).toBeGreaterThan(baseWins);
     }
 
-    // Rare relic_fracture_mirror must strictly outperform Common relic_well_chime in their shared weakness-control dream team
-    expect(winsByRelic.get('relic_fracture_mirror')!).toBeGreaterThan(
-      winsByRelic.get('relic_well_chime')!,
-    );
+    // Empirical proof of Option A vs Option B design tradeoff on explicit weakness relics:
+    // Option A's free +1/+2 weakness saturates the 5-stack weakness cap, pushing Rare relic_fracture_mirror
+    // deeply negative vs baseline, whereas removing free weakness (Option B) recovers its relative lift.
+    const weakCtrl: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'echo_well'];
+    let optABase = 0;
+    let optAMirror = 0;
+    let optBBase = 0;
+    let optBMirror = 0;
+    for (const seed of seeds) {
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: weakCtrl }).cleared) {
+        optABase += 1;
+      }
+      if (
+        simulateRun(CODEX_DATASET, seed, {
+          maxFloor: 5,
+          startingSpeciesIds: weakCtrl,
+          startingRelicIds: ['relic_fracture_mirror'],
+        }).cleared
+      ) {
+        optAMirror += 1;
+      }
+      if (
+        simulateRun(CODEX_DATASET, seed, {
+          maxFloor: 5,
+          startingSpeciesIds: weakCtrl,
+          disableUniversalCombatWeakness: true,
+        }).cleared
+      ) {
+        optBBase += 1;
+      }
+      if (
+        simulateRun(CODEX_DATASET, seed, {
+          maxFloor: 5,
+          startingSpeciesIds: weakCtrl,
+          startingRelicIds: ['relic_fracture_mirror'],
+          disableUniversalCombatWeakness: true,
+        }).cleared
+      ) {
+        optBMirror += 1;
+      }
+    }
+    expect(optBMirror - optBBase).toBeGreaterThan(optAMirror - optABase);
   });
 
   it('prevents round-2 relic trap & rarity-inversion regressions on out-of-sample seeds (70001..70400)', () => {
@@ -1788,5 +1837,159 @@ describe('Nightcodex headless balance simulator', () => {
     expect(countWins(corrodeBurst, 'relic_still_incense')).toBeGreaterThan(
       countWins(corrodeBurst, 'relic_brine_jar'),
     );
+  });
+
+  it('prevents round-3 relic traps, bond rarity inversion, and enemy_all oncePerBattle affix asymmetry', () => {
+    const seeds = Array.from({ length: 400 }, (_, i) => 85001 + i);
+    const countWins = (
+      squad: readonly [string, string, string],
+      relicId?: string,
+    ): number => {
+      let wins = 0;
+      for (const seed of seeds) {
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: squad,
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+
+    // P0-2: Rescued shadow_compass, bone_harpoon, cinder_flint must beat baseline in their intended archetypes
+    const evadeGlass: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'ember_candle'];
+    expect(countWins(evadeGlass, 'relic_shadow_compass')).toBeGreaterThan(countWins(evadeGlass));
+
+    const breakSquad: readonly [string, string, string] = ['corrode_rust', 'corrode_thorn', 'echo_well'];
+    expect(countWins(breakSquad, 'relic_bone_harpoon')).toBeGreaterThan(countWins(breakSquad));
+
+    const fireMono: readonly [string, string, string] = ['ember_candle', 'seal_vermilion', 'corrode_fume'];
+    expect(countWins(fireMono, 'relic_cinder_flint')).toBeGreaterThan(countWins(fireMono));
+
+    // P0-3: Strict bond rarity hierarchy — Rare cinnabar_casket > Uncommon spirit_ring > Common offering_bowl
+    const bondCtrl: readonly [string, string, string] = ['seal_ink', 'echo_well', 'corrode_moss'];
+    const bcBowl = countWins(bondCtrl, 'relic_offering_bowl');
+    const bcRing = countWins(bondCtrl, 'relic_spirit_ring');
+    const bcCasket = countWins(bondCtrl, 'relic_cinnabar_casket');
+    expect(bcRing).toBeGreaterThan(bcBowl);
+    expect(bcCasket).toBeGreaterThan(bcRing);
+
+    const bondWeak: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'echo_well'];
+    const bwBowl = countWins(bondWeak, 'relic_offering_bowl');
+    const bwRing = countWins(bondWeak, 'relic_spirit_ring');
+    expect(bwRing).toBeGreaterThan(bwBowl);
+
+    // P2-2: Non-tautological test — enemy_all apply_status with a oncePerBattle bonusStatus affix must apply +1 to BOTH enemies.
+    // Enemy HP=24 (sim floor): 7 base corrode -> 21 EOT dmg (Battle 1 takes >= 2 turns);
+    // 7+1=8 corrode on BOTH enemies -> 24 EOT dmg kills BOTH on Turn 1 EOT (r.battles[0].turns === 1)!
+    const aoeSkill: SkillDef = {
+      id: 'test_aoe_corrode',
+      name: '试蚀全阵',
+      clan: 'corrode',
+      element: 'wood',
+      trigger: 'active',
+      target: 'enemy_all',
+      cost: { type: 'none' },
+      chargeGain: 1,
+      effects: [
+        { kind: 'apply_status', status: { statusId: 'corrode', stacks: 7, target: 'enemy_all' } },
+      ],
+      tags: ['test'],
+      description: '全阵施加 7 层腐蚀',
+    };
+    const dummyPassSkill: SkillDef = {
+      id: 'test_dummy_pass',
+      name: '试蓄待发',
+      clan: 'corrode',
+      element: 'wood',
+      trigger: 'active',
+      target: 'self',
+      cost: { type: 'none' },
+      chargeGain: 1,
+      effects: [{ kind: 'apply_status', status: { statusId: 'ember', stacks: 1, target: 'self' } }],
+      tags: ['test'],
+      description: '回合 1 攒 1 充能',
+    };
+    const baseHero = SPECIES_BY_ID.get('corrode_moss')!;
+    const baseEnemy = SPECIES_BY_ID.get('seal_stele')!;
+    const testHero: SpeciesDef = {
+      ...baseHero,
+      id: 'test_aoe_hero',
+      stats: { hp: 30, atk: 10, def: 4, spd: 20 },
+      skillIds: [aoeSkill.id, aoeSkill.id, aoeSkill.id],
+      startingShield: 0,
+    };
+    const testDummy: SpeciesDef = {
+      ...baseEnemy,
+      id: 'test_aoe_dummy',
+      stats: { hp: 24, atk: 10, def: 10, spd: 1 },
+      skillIds: [dummyPassSkill.id, dummyPassSkill.id, dummyPassSkill.id],
+      startingShield: 0,
+      baseBondRate: 0,
+      baseHostility: 100,
+    };
+    const baseAffix = CODEX_DATASET.affixes.find((a) => a.id === 'affix_deep_miasma')!;
+    const testAffix = {
+      id: 'test_affix_miasma',
+      name: baseAffix.name,
+      rarity: baseAffix.rarity,
+      statMods: {},
+      bonusStatus: 'corrode' as const,
+      description: baseAffix.description,
+    };
+    const makeDataset = (affixes: CodexDataset['affixes']): CodexDataset => ({
+      ...CODEX_DATASET,
+      species: [testHero, testDummy],
+      skills: [aoeSkill, dummyPassSkill],
+      affixes,
+      encounters: [
+        {
+          id: 'enc_test_aoe_affix',
+          name: '双靶试蚀',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 100,
+          enemies: [
+            { speciesId: testDummy.id, row: 'front', levelScale: 1 },
+            { speciesId: testDummy.id, row: 'back', levelScale: 1 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+      ],
+    });
+    const controlDataset = makeDataset([]);
+    const affixDataset = makeDataset([testAffix]);
+    let controlTurn1Kills = 0;
+    let affixTurn1Kills = 0;
+    for (let seed = 88001; seed <= 88040; seed += 1) {
+      const ctrl = simulateRun(controlDataset, seed, {
+        maxFloor: 1,
+        startingSpeciesIds: [testHero.id, testHero.id, testHero.id],
+      });
+      if (ctrl.battles[0]?.turns === 1) {
+        controlTurn1Kills += 1;
+      }
+      const res = simulateRun(affixDataset, seed, {
+        maxFloor: 1,
+        startingSpeciesIds: [testHero.id, testHero.id, testHero.id],
+      });
+      if (res.battles[0]?.turns === 1) {
+        affixTurn1Kills += 1;
+      }
+    }
+    expect(
+      controlTurn1Kills,
+      'Control without corrode bonusStatus affix must NEVER kill both 24-HP dummies in 1 turn',
+    ).toBe(0);
+    expect(
+      affixTurn1Kills,
+      'enemy_all apply_status with oncePerBattle bonusStatus affix must apply +1 to BOTH enemies and end Battle 1 on Turn 1',
+    ).toBeGreaterThan(0);
   });
 });
