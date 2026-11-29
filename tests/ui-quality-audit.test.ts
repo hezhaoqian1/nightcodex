@@ -2691,4 +2691,26 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     expect(sceneSrc).toContain('this.reducedMotion,');
     expect(sceneSrc).toContain('fitBackFoeMiniTokens(');
   });
+
+  it('R11 ExploreScene fixes: dead primary foe plateH fits 已退场 strip, vfx.clear(true) on teardown, interrupted outro clears boundOutroUnitIds & floor descent resets railSpriteCache + echo_eave ID', () => {
+    const sceneSrc = fs.readFileSync(path.resolve(__dirname, '../src/scenes/ExploreScene.ts'), 'utf8');
+
+    // P1-1: dead primary foe (safeHp <= 0) keeps full plateAnchor.height so 已退场 row (plateY+70..88) stays inside plate frame
+    expect(sceneSrc).toContain('const plateH = intent !== null || safeHp <= 0 ? plateAnchor.height : 74;');
+
+    // P2-1: teardown releases prewarmed bossVignetteCache via this.vfx.clear(true)
+    expect(sceneSrc).toContain('this.vfx.clear(true);');
+
+    // P2-2: dispatch() interrupting an active battle outro also clears boundOutroUnitIds
+    const dispatchStart = sceneSrc.indexOf('private dispatch(');
+    const dispatchSnippet = sceneSrc.slice(dispatchStart, dispatchStart + 500);
+    expect(dispatchSnippet).toContain('this.boundOutroUnitIds.clear();');
+
+    // P2-4: floor descent/restart clears railSpriteCache before prewarmFloorAssets and uses real species ID echo_eave (not echo_eaves)
+    const descendStart = sceneSrc.indexOf("if (input.type === 'restart' || descended)");
+    const descendSnippet = sceneSrc.slice(descendStart, descendStart + 1400);
+    expect(descendSnippet).toContain('this.railSpriteCache.clear();');
+    expect(sceneSrc).not.toContain("'echo_eaves'");
+    expect(sceneSrc).toContain("'echo_eave'");
+  });
 });
