@@ -856,10 +856,13 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       defEl: Element,
     ): number => {
       const power = skillPower > 0 ? Math.floor(skillPower) : 100;
-      const raw = Math.max(1, Math.floor((atk * power) / 100) - Math.floor(def / 2));
+      const rawBp = Math.max(1, Math.floor((atk * power) / 100)) * 10000;
+      const effDef10 = Math.max(10, Math.max(0, Math.floor(def)) * 10);
+      const afterDef = Math.floor((rawBp * 400) / (400 + effDef10));
       const rel = getExpectedRelation(atkEl, defEl);
       const wuxingBp = rel === 'advantage' ? 13500 : rel === 'disadvantage' ? 7500 : 10000;
-      return Math.max(1, Math.floor((raw * wuxingBp) / 10000));
+      const scaled = Math.floor((afterDef * wuxingBp) / 10000);
+      return Math.max(1, Math.floor((scaled + 5000) / 10000));
     };
 
     const findNextStepToward = (state: RunState, tx: number, ty: number): Direction | null => {

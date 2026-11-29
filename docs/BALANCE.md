@@ -419,7 +419,7 @@
 
 ## 九、同种子同操作序列「逐帧状态哈希锁步比对」与首个分叉点定位（响应 07:54 导演指令，零数值改动）
 
-> 严格遵守 07:54 人类导演拍板：**暂停一切难度/数值微调**，先用工具实证「模拟器 vs 真实引擎」的逐帧哈希一致性，精准定位第一个分叉点与全部结构性分叉根因，对齐后再动难度。新增 `tools/balance/parity-check.ts` 与自动化回归测试 `tests/sim-parity.test.ts`（同时完整复测了核心组刚合入 `main` `db29af5` 的 **M2-B `79fc898`**）。
+> 严格遵守 07:54 与 08:25 人类导演拍板：**暂停一切难度/数值微调与内容扩量**，核心组按内容组模型对齐（双敌前后排、族系状态 DoT、敌方全技能 AI、速度先手），先用全项目级锁步工具实证「模拟器 vs 真实引擎」逐帧哈希零分叉后再动难度。完整一键运行命令、参数与 4 大支柱看板见专项手册 **`docs/PARITY.md`**（源码 `tools/balance/parity-check.ts`、回归门禁 `tests/sim-parity.test.ts`）。
 
 ### 9.1 单模拟器零分叉锁步证明：`live-sim-bench.ts` vs 直接 `src/sim/index.ts` 回放
 
@@ -436,7 +436,7 @@
 
 ### 9.2 独立模拟器（`tools/balance/sim.ts`）vs 真实引擎（`src/sim/index.ts`）逐帧哈希分叉定位（M2-B 前后对比）
 
-在 6 组受控场景（1 组原始入战 + 5 组第 0 帧状态严格归零对齐）下，同种子、同操作序列逐帧比对规范战斗状态哈希（M2-B 前 `b81fc18` 套件哈希 `fe7df8b7c967bb85`，11 类分叉 → **M2-B 后 `db29af5` 套件哈希 `60e50c6b3aa16c47`，降至 9 类分叉且 1 组场景已实现全帧零分叉**）：
+在 7 组受控场景（1 组原始入战 + 6 组第 0 帧状态严格归零对齐，含 08:25 新增的第 7 场景 `normalized_spd_initiative` 非交换性速度先手验证）下，同种子、同操作序列逐帧比对规范战斗状态哈希（M2-B 前 6 场景 `fe7df8b7c967bb85` 11 类分叉 → **M2-B 后 7 场景 `45efb67525a06ba3`，降至 9 类分叉且 `normalized_charge_gated_skill` 已实现全帧零分叉**）：
 
 | 场景 | 第 0 帧哈希一致 | 首个分叉帧（M2-B 前 → 后） | 分叉字段数（前 → 后） | M2-B 已消除的分叉 | **当前剩余精确分叉根因（实机 vs 独立模拟器）** |
 |---|---|---|---|---|---|
@@ -446,8 +446,9 @@
 | `normalized_charge_gated_skill` (`10003`, `ember_molten`) | **YES** (`ef21b2a6b9b71e0c`) | Frame 1 → **`None`（零分叉！）** | **`7 → 0`** | **全帧对齐！** 双方同以 `insufficient_charge` 拒放，Frame 1 哈希逐位一致 **`ce558d5faa415d8b`** | **无（0 分叉）** |
 | `normalized_switch_and_sweep` (`10004`, `switch -> attack`) | **YES** (`6ac7ebca83d1f3a1`) | Frame 1 → **Frame 1** | `4 → 4` | — | Frame 1：`seal_rebound`（`on_turn_end`）回合末护盾被动与 `corrode` 削甲；Frame 2（偶数回合）：实机 **60% 后排扫击**命中替补（`party[0].hp 74 vs 78`） |
 | `normalized_pact_and_enrage` (`10005`, `uni_moss_dew -> pact`) | **YES** (`7aade9c13a4823de`) | Frame 1 → **Frame 1** | `6 → 5` | **`uni_moss_dew` 零伤对齐（`enemies[0].hp 84 === 84`）** | 实机未执行 `calm_hostility -10`（敌意 `18 vs 8`，导致 `pactChanceBp 6300 vs 6800`）与 `apply_weakness` 次级自愈；结契后实机立刻入队并战后回血 10% |
+| `normalized_spd_initiative` (`10006`, `seal_bulwark`, `SPD 8 vs 14`) | **YES** (`303c8ea6994b3eef`) | — → **Frame 1** | `5` | *(08:25 新增：导演支柱 4 速度先手，非交换性证明)* | 实机玩家先叠盾（`hp 104 / shield 28`），模拟器高速 `corrode_thorn`（`SPD=14`）先破 22 盾并触发 `uni_root_crack` 伤血（`hp 76 / shield 27`，同模拟器内仅改先手序即产生 `104 → 76` 的 28 点血差与 `17 → 27` 盾差）；另含 `seal_bulwark` 冷却技 `chargeGain +1` 与敌充能差 |
 
 > **关键结论（供后续难度对齐决策）**：
-> 1. 复现命令：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts`（`tests/sim-parity.test.ts` 已自动纳入 `npm test` 门禁）。
-> 2. M2-B 落地后，**费用/充能/燃血/零伤效用技**已在真引擎对齐，前 3 层死亡率仍为 `9.5%`（vs 独立模拟器 `38.4%`）的**决定性结构分叉现已精确锁定在 Frame 0**：实机目前为 **1 敌 1v3 单挑 + 每层祭坛高额回血 + 敌方仅放 1 技能 + 玩家先手回合序**，而独立模拟器为 **2 敌前后排同场 + 族系状态 DoT/削甲 + 敌方全技能 AI + 速度先手序**（受控锁步追踪已将回合序统一为玩家先手以便逐帧隔离单技差异）。
-> 3. 按导演要求，**本轮严守零数值修改**；后续当核心组明确 M2-C 是在真引擎引入双敌/状态结算还是继续采用单敌模型后，我方将统一以零分叉单模拟器 `tools/balance/live-sim-bench.ts` 为唯一权威尺子做实机难度校准。
+> 1. 复现命令：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts`（完整参数与 4 大支柱看板见 `docs/PARITY.md`；`tests/sim-parity.test.ts` 已自动纳入 `npm test` 门禁）。
+> 2. M2-B 落地后，**费用/充能/燃血/零伤效用技**已在真引擎对齐，前 3 层死亡率仍为 `9.5%`（vs 独立模拟器 `38.4%`）的**决定性结构分叉现已精确锁定在 Frame 0**：实机目前为 **1 敌 1v3 单挑 + 每层祭坛高额回血 + 敌仅放 1 技能 + 玩家先手回合序**，而独立模拟器为 **2 敌前后排同场 + 族系状态 DoT/削甲 + 敌方全技能 AI + 速度先手序**（场景 1~6 采用 `player_first` 隔离单技差异，场景 7 显式启用 `turnOrder: 'spd'` 严格验证速度先手）。
+> 3. 依据 08:25 导演终局拍板，核心组将在 M2-C 按内容组模型补齐上述 4 大支柱；在 `parity-check.ts --strict` 达成 **7/7 零分叉**前，内容组严守零数值修改与零内容扩量，零分叉后立刻以单模拟器 `tools/balance/live-sim-bench.ts` 统一校准最终实机难度曲线。
