@@ -190,6 +190,10 @@ const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy:
 };
 const DASH_CORRODE_RING: number[] = [7, 5];
 const DASH_SEAL_SLOW: number[] = [4, 4];
+const DASH_RETICLE_WIDE: number[] = [6, 4];
+const DASH_STAIRS_LOCKED: number[] = [5, 3];
+const DASH_SANCTUARY_SPENT: number[] = [4, 3];
+const DASH_WARMUP: number[] = [5, 4];
 const DASH_EMPTY: number[] = [];
 
 const FONT_SERIF =
@@ -622,9 +626,9 @@ function drawDiamondPlinth(
     traceDiamond(1.16, 1.18, 0);
     ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.42);
     ctx.lineWidth = 1.5;
-    ctx.setLineDash([6, 4]);
+    ctx.setLineDash(DASH_RETICLE_WIDE);
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash(DASH_EMPTY);
   }
 
   // Stone base thickness
@@ -1566,7 +1570,7 @@ export class ExploreScene extends Phaser.Scene {
         wCtx.save();
         wCtx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.72);
         wCtx.lineWidth = 2;
-        wCtx.setLineDash([5, 4]);
+        wCtx.setLineDash(DASH_WARMUP);
         wCtx.beginPath();
         wCtx.moveTo(160, 220);
         wCtx.lineTo(220, 220);
@@ -3872,7 +3876,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.save();
         ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.85);
         ctx.lineWidth = 1.6;
-        ctx.setLineDash([5, 3]);
+        ctx.setLineDash(DASH_STAIRS_LOCKED);
         ctx.beginPath();
         ctx.arc(sx, sy, tileSize * 0.42, 0, Math.PI * 2);
         ctx.stroke();
@@ -4185,11 +4189,11 @@ export class ExploreScene extends Phaser.Scene {
 
         ctx.strokeStyle = withAlpha(PALETTE.textMuted, ashAlpha);
         ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 3]);
+        ctx.setLineDash(DASH_SANCTUARY_SPENT);
         ctx.beginPath();
         ctx.arc(cx, cy, tileSize * 0.3, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.setLineDash(DASH_EMPTY);
 
         ctx.fillStyle = withAlpha(PALETTE.borderStrong, ashAlpha * 0.85);
         ctx.beginPath();
@@ -4310,14 +4314,14 @@ export class ExploreScene extends Phaser.Scene {
         // Warm amber-ochre dashed trajectory segment
         ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.34 + 0.52 * t);
         ctx.lineWidth = 2;
-        ctx.setLineDash([6, 4]);
+        ctx.setLineDash(DASH_RETICLE_WIDE);
         ctx.beginPath();
         ctx.moveTo(ax, ay);
         ctx.lineTo(bx, by);
         ctx.stroke();
 
         // Glowing midpoint pip
-        ctx.setLineDash([]);
+        ctx.setLineDash(DASH_EMPTY);
         ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.38 + 0.55 * t);
         ctx.beginPath();
         ctx.arc((ax + bx) * 0.5, (ay + by) * 0.5, 2 + 1.1 * t, 0, Math.PI * 2);
@@ -4325,7 +4329,7 @@ export class ExploreScene extends Phaser.Scene {
       }
 
       // Fading footprint rings along historical steps
-      ctx.setLineDash([]);
+      ctx.setLineDash(DASH_EMPTY);
       for (let i = 0; i < segmentCount; i += 1) {
         const pt = trail[i];
         if (pt === undefined || !isTileVisible(dungeon, pt)) {
@@ -4881,7 +4885,7 @@ export class ExploreScene extends Phaser.Scene {
     const ry = size * 0.25;
     ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.72 + 0.24 * pulse);
     ctx.lineWidth = 1.6;
-    ctx.setLineDash([6, 4]);
+    ctx.setLineDash(DASH_RETICLE_WIDE);
     ctx.beginPath();
     ctx.moveTo(pos.x, plinthY - ry);
     ctx.lineTo(pos.x + rx, plinthY);
@@ -4889,7 +4893,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.lineTo(pos.x - rx, plinthY);
     ctx.closePath();
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash(DASH_EMPTY);
     ctx.restore();
   }
 
@@ -4960,7 +4964,7 @@ export class ExploreScene extends Phaser.Scene {
     const ry = size * 0.23;
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.68 + 0.24 * pulse);
     ctx.lineWidth = 1.5;
-    ctx.setLineDash([4, 4]);
+    ctx.setLineDash(DASH_SEAL_SLOW);
     ctx.beginPath();
     ctx.moveTo(pos.x, plinthY - ry);
     ctx.lineTo(pos.x + rx, plinthY);
@@ -4968,7 +4972,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.lineTo(pos.x - rx, plinthY);
     ctx.closePath();
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash(DASH_EMPTY);
     ctx.restore();
   }
 

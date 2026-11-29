@@ -1072,6 +1072,11 @@ export class BattleEntranceDirector {
       snap.foeBackSlideX = 0;
       snap.plateOffsetY = 0;
       snap.bannerScale = 1;
+      // Units, plates & HUD already revealed seamlessly during the 230..340ms reduced cross-dissolve;
+      // keep locked at 1.0 across the exact 340.0ms wipe->arrive seam to prevent a 1-frame blackout flicker.
+      snap.unitAlpha = 1;
+      snap.plateAlpha = 1;
+      snap.hudAlpha = 1;
     } else {
       const frontEase = easeOutCubic(clamp(arriveElapsed / timings.slideDurationMs, 0, 1));
       const backEase = easeOutCubic(
@@ -1087,11 +1092,11 @@ export class BattleEntranceDirector {
 
       const bannerInT = clamp(arriveElapsed / timings.bannerInMs, 0, 1);
       snap.bannerScale = BANNER_START_SCALE - (BANNER_START_SCALE - 1) * easeOutCubic(bannerInT);
-    }
 
-    snap.unitAlpha = easeOutQuad(clamp(arriveElapsed / timings.unitFadeMs, 0, 1));
-    snap.plateAlpha = easeOutQuad(clamp(arriveElapsed / timings.plateDurationMs, 0, 1));
-    snap.hudAlpha = easeOutCubic(clamp(arriveElapsed / timings.hudFadeMs, 0, 1));
+      snap.unitAlpha = easeOutQuad(clamp(arriveElapsed / timings.unitFadeMs, 0, 1));
+      snap.plateAlpha = easeOutQuad(clamp(arriveElapsed / timings.plateDurationMs, 0, 1));
+      snap.hudAlpha = easeOutCubic(clamp(arriveElapsed / timings.hudFadeMs, 0, 1));
+    }
 
     if (arriveElapsed < timings.bannerInMs) {
       snap.bannerAlpha = easeOutCubic(clamp(arriveElapsed / timings.bannerInMs, 0, 1));

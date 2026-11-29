@@ -460,8 +460,10 @@ function traceEllipseSafe(
 
 const DASH_EMPTY: number[] = [];
 const DASH_TELEGRAPH: number[] = [6, 5];
+const DASH_MISS_GHOST: number[] = [5, 4];
 const DASH_DEFEAT_SEAL: number[] = [7, 5];
 const DASH_BIND_SEAL: number[] = [8, 5];
+const RAGE_FANG_OFFSETS = [-22, 0, 22] as const;
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
   if (typeof ctx.setLineDash === 'function') {
@@ -558,6 +560,9 @@ export class BattleVfxDirector {
   private static readonly MAX_STAGE_EFFECTS = 24;
   private static readonly MAX_CALLOUTS = 16;
   private static readonly MAX_SHAKES = 4;
+  private static readonly MAX_PENDING_HITSTOPS = 16;
+  private static readonly MAX_HIT_FLASHES = 16;
+  private static readonly MAX_UNIT_MOTIONS = 32;
 
   private pushStageEffect(effect: StageEffect): void {
     while (this.stageEffects.length >= BattleVfxDirector.MAX_STAGE_EFFECTS) {
@@ -2853,6 +2858,9 @@ export class BattleVfxDirector {
 
   private scheduleHitstop(durationMs: number, delayMs = 0): void {
     if (delayMs > 0) {
+      while (this.pendingHitstops.length >= BattleVfxDirector.MAX_PENDING_HITSTOPS) {
+        this.pendingHitstops.shift();
+      }
       this.pendingHitstops.push({
         delayRemainingMs: delayMs,
         durationMs,
@@ -2876,6 +2884,9 @@ export class BattleVfxDirector {
         return;
       }
     }
+    while (this.hitFlashes.length >= BattleVfxDirector.MAX_HIT_FLASHES) {
+      this.hitFlashes.shift();
+    }
     this.hitFlashes.push({
       unitId,
       ageMs: startAge,
@@ -2895,6 +2906,9 @@ export class BattleVfxDirector {
         this.unitMotions[i] = motion;
         return;
       }
+    }
+    while (this.unitMotions.length >= BattleVfxDirector.MAX_UNIT_MOTIONS) {
+      this.unitMotions.shift();
     }
     this.unitMotions.push(motion);
   }
@@ -4809,9 +4823,9 @@ export class BattleVfxDirector {
     ctx.fill();
     ctx.strokeStyle = withAlpha(effect.secondaryColor, ghostAlpha * 1.15);
     ctx.lineWidth = 1.5;
-    setLineDashSafe(ctx, [5, 4]);
+    setLineDashSafe(ctx, DASH_MISS_GHOST);
     ctx.stroke();
-    setLineDashSafe(ctx, []);
+    setLineDashSafe(ctx, DASH_EMPTY);
 
     // Subtle directional evade motion lines aligned with evade vector
     const slide = 10 + 10 * t;
@@ -5090,12 +5104,12 @@ export class BattleVfxDirector {
       const tetherAlpha = (1 - t / 0.6) * 0.58;
       ctx.strokeStyle = withAlpha(effect.color, tetherAlpha);
       ctx.lineWidth = 2;
-      setLineDashSafe(ctx, [8, 5]);
+      setLineDashSafe(ctx, DASH_BIND_SEAL);
       ctx.beginPath();
       ctx.moveTo(effect.sourceX, effect.sourceY);
       ctx.lineTo(effect.x, effect.y);
       ctx.stroke();
-      setLineDashSafe(ctx, []);
+      setLineDashSafe(ctx, DASH_EMPTY);
     }
 
     // Concentric twin lunar chime ripple rings
@@ -5481,17 +5495,18 @@ export class BattleVfxDirector {
       ctx.arc(0, 0, baseR, startA, endA);
       ctx.stroke();
 
-      // Jagged fracture teeth at both broken ends of the arc
-      for (const tipA of [startA, endA]) {
-        const tx = Math.cos(tipA) * baseR;
-        const ty = Math.sin(tipA) * baseR;
+      // Jagged fracture teeth at both broken ends of the arc (zero per-frame array allocation)
+      ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, alpha * 0.85);
+      ctx.lineWidth = 2;
+      for (let endIdx = 0; endIdx < 2; endIdx += 1) {
+        const tipA = endIdx === 0 ? startA : endA;
         const nx = Math.cos(tipA);
         const ny = Math.sin(tipA);
+        const tx = nx * baseR;
+        const ty = ny * baseR;
         ctx.beginPath();
         ctx.moveTo(tx - nx * 6, ty - ny * 6);
         ctx.lineTo(tx + nx * 8, ty + ny * 8);
-        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, alpha * 0.85);
-        ctx.lineWidth = 2;
         ctx.stroke();
       }
       ctx.restore();
@@ -5499,9 +5514,8 @@ export class BattleVfxDirector {
 
     // 2. Rising sharp rage fangs above target
     const riseY = -36 - 28 * e;
-    const fangOffsets = [-22, 0, 22] as const;
-    for (let i = 0; i < fangOffsets.length; i++) {
-      const fx = fangOffsets[i] ?? 0;
+    for (let i = 0; i < RAGE_FANG_OFFSETS.length; i++) {
+      const fx = RAGE_FANG_OFFSETS[i] ?? 0;
       const fangH = i === 1 ? 18 : 13;
       const fangW = i === 1 ? 7 : 5.5;
       const fy = riseY - (i === 1 ? 6 : 0);

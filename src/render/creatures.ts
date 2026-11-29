@@ -274,6 +274,8 @@ function makeJadeGradient(ctx: CanvasRenderingContext2D, topY: number, botY: num
 }
 
 const WARM_IVORY_FLASH = '#FFF6DF';
+const DASH_EMPTY: number[] = [];
+const SCRATCH_DASH_PAIR: [number, number] = [3, 2];
 
 function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number): CanvasGradient {
   const key = `flash:${Math.round(r * 2)}`;
@@ -290,7 +292,7 @@ function strokeUndiscoveredHull(ctx: CanvasRenderingContext2D, m: RenderMetrics)
   ctx.fillStyle = PALETTE.inkDeep;
   ctx.fill();
   ctx.save();
-  ctx.setLineDash([]);
+  ctx.setLineDash(DASH_EMPTY);
   ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.96 : 0.94);
   ctx.lineWidth = m.isTiny ? Math.max(1.5, m.rimWidth * 0.92) : Math.max(1.4, m.rimWidth * 0.92);
   ctx.lineJoin = 'round';
@@ -301,7 +303,9 @@ function strokeUndiscoveredHull(ctx: CanvasRenderingContext2D, m: RenderMetrics)
 function strokeUndiscoveredInnerContour(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
   if (m.isTiny) return;
   ctx.save();
-  ctx.setLineDash([Math.max(2.5, m.r * 0.1), Math.max(2, m.r * 0.07)]);
+  SCRATCH_DASH_PAIR[0] = Math.max(2.5, m.r * 0.1);
+  SCRATCH_DASH_PAIR[1] = Math.max(2, m.r * 0.07);
+  ctx.setLineDash(SCRATCH_DASH_PAIR);
   ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.45);
   ctx.lineWidth = Math.max(1.0, m.fineStroke);
   ctx.stroke();
@@ -619,7 +623,9 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
   const drawArchPair = (radius: number, width: number, stroke: string, dashed = false): void => {
     ctx.save();
     if (dashed) {
-      ctx.setLineDash([Math.max(3, m.r * 0.12), Math.max(2, m.r * 0.08)]);
+      SCRATCH_DASH_PAIR[0] = Math.max(3, m.r * 0.12);
+      SCRATCH_DASH_PAIR[1] = Math.max(2, m.r * 0.08);
+      ctx.setLineDash(SCRATCH_DASH_PAIR);
     }
     ctx.strokeStyle = stroke;
     ctx.lineWidth = width;
@@ -1928,7 +1934,7 @@ export function drawCreature(
   ctx.save();
   try {
     if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash([]);
+      ctx.setLineDash(DASH_EMPTY);
     }
     ctx.translate(cx, cy);
     if (spec.facing === 'left') {

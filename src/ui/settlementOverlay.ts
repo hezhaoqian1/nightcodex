@@ -221,6 +221,20 @@ export function mountSettlementOverlay(
         return;
       }
     }
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg || dlg === card) {
+          continue;
+        }
+        const hiddenAncestor =
+          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+        if (!dlg.hidden && hiddenAncestor === null) {
+          return;
+        }
+      }
+    }
     const focusables: HTMLButtonElement[] = [];
     if (!restartBtn.hidden && !restartBtn.disabled) {
       focusables.push(restartBtn);
