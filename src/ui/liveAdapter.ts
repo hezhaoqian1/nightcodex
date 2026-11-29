@@ -95,6 +95,31 @@ function bpToDisplayPct(bp: number): number {
   return Math.round(bp / 100);
 }
 
+function safeNonNegInt(value: number, fallback = 0): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(0, Math.floor(value));
+}
+
+function bpToTenths(bp: number): number {
+  if (!Number.isFinite(bp) || bp <= 0) {
+    return 0;
+  }
+  return Math.round(Math.min(1000, bp) / 10);
+}
+
+function formatTenthsPct(tenths: number): string {
+  if (!Number.isFinite(tenths) || tenths <= 0) {
+    return '0%';
+  }
+  const clean = Math.max(0, Math.round(tenths));
+  if (clean % 10 === 0) {
+    return `${(clean / 10).toFixed(0)}%`;
+  }
+  return `${(clean / 10).toFixed(1)}%`;
+}
+
 function buildContentIndex(content?: ContentPack): ContentIndex {
   const speciesById = new Map<string, SpeciesDef>();
   const skillsById = new Map<string, SkillDef>();
@@ -732,13 +757,21 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
 
   const discoveredCount = entries.filter((e) => e.discovered).length;
   const boundCount = Math.max(
-    codex.pactedSpeciesCount,
+    safeNonNegInt(codex.pactedSpeciesCount, 0),
     entries.filter((e) => e.boundCount > 0).length,
   );
-  const totalSpecies = Math.max(codex.totalSpeciesCount, entries.length);
+  const totalSpecies = Math.max(
+    safeNonNegInt(codex.totalSpeciesCount, 0),
+    entries.length,
+  );
   const completionPct =
     totalSpecies > 0 ? Math.round((boundCount / totalSpecies) * 100) : 0;
-  const bonusPct = bpToDisplayPct(codex.globalBonusBp);
+  const safeBonusBp = Number.isFinite(codex.globalBonusBp)
+    ? Math.max(0, Math.min(1000, codex.globalBonusBp))
+    : 0;
+  const bonusPct = bpToDisplayPct(safeBonusBp);
+  const bonusTenths = bpToTenths(safeBonusBp);
+  const bonusPctLabel = formatTenthsPct(bonusTenths);
 
   // Pick shallowest unbound target (entries are already sorted by minFloor asc, discovered before undiscovered)
   const nextUnbound = entries.find((e) => e.boundCount <= 0) ?? null;
@@ -762,8 +795,8 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     completionPct,
     globalBonusPct: bonusPct,
     globalBonusSummary:
-      bonusPct > 0
-        ? `兽谱共鸣：下局全局加成 +${bonusPct}%`
+      bonusTenths > 0
+        ? `兽谱共鸣：下局全局加成 +${bonusPctLabel}（${boundCount}/${totalSpecies}，满谱 +10%）`
         : '兽谱共鸣：结契更多兽种可永久提升下局全局加成',
     nextTarget,
     entries,
@@ -992,10 +1025,16 @@ function formatWhisperForEvent(
       return `${prefix}切换主战至 #${ev.toIndex + 1} 号位`;
     case 'heal_resolved':
       return `${prefix}休整回复 +${ev.amount} 气血`;
-    case 'shrine_claimed':
+    case 'shrine_claimed': {
+      const latestRelic = state.relics[state.relics.length - 1];
+      const relicDef = latestRelic ? index.relicsById.get(latestRelic.id) : undefined;
+      if (relicDef) {
+        return `${prefix}启封遗物祭坛 · 获「${relicDef.name}」（${relicDef.upsideSummary}）`;
+      }
       return isFinitePoint(ev.pos)
         ? `${prefix}启封遗物祭坛 (${ev.pos.x}, ${ev.pos.y}) · 回复并获遗物`
         : `${prefix}启封遗物祭坛 · 回复并获遗物`;
+    }
     case 'floor_descended':
       return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
     case 'fled':
@@ -1011,8 +1050,20 @@ function formatWhisperForEvent(
     case 'waited':
       return `${prefix}原地敛息等待一回合`;
     case 'run_started':
-    case 'run_restarted':
+    case 'run_restarted': {
+      const bound = safeNonNegInt(state.codex.pactedSpeciesCount, 0);
+      const total = Math.max(
+        safeNonNegInt(state.codex.totalSpeciesCount, 0),
+        index.speciesById.size,
+      );
+      const bonusTenths = bpToTenths(state.codex.globalBonusBp);
+      if (bound > 0 && total > 0 && bonusTenths > 0) {
+        const pctLabel = formatTenthsPct(bonusTenths);
+        const verb = ev.type === 'run_restarted' ? '已继承兽谱' : '当前兽谱';
+        return `踏入夜墟 · ${verb} ${bound}/${total}（共鸣 +${pctLabel}）· WASD / C 兽谱`;
+      }
       return `踏入夜墟 · 提灯下潜（WASD 移动 · Space 等候 · C 兽谱）`;
+    }
     case 'action_ignored': {
       switch (ev.reason) {
         case 'insufficient_charge':
@@ -1295,18 +1346,25 @@ function projectSettlement(
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
   }
-  const newlyBoundBeasts: NewlyBoundBeastView[] = state.stats.newlyPactedSpeciesIds.map((id) => {
+  const seenNewlyBoundIds = new Set<string>();
+  const newlyBoundBeasts: NewlyBoundBeastView[] = [];
+  for (const rawId of state.stats.newlyPactedSpeciesIds ?? []) {
+    const id = typeof rawId === 'string' ? rawId.trim() : '';
+    if (id.length === 0 || seenNewlyBoundIds.has(id)) {
+      continue;
+    }
+    seenNewlyBoundIds.add(id);
     const sp = index.speciesById.get(id);
     const visual = sp
       ? { clan: sp.clan, element: sp.element }
       : resolveVisualClanForSpecies(id);
-    return {
+    newlyBoundBeasts.push({
       speciesId: id,
       name: resolveNameWithIndex(id, index),
       clan: visual.clan,
       element: visual.element,
-    };
-  });
+    });
+  }
 
   const rawDeathCause = state.stats.deathCause?.trim() ?? '';
   const deathCauseName =
@@ -1317,6 +1375,46 @@ function projectSettlement(
         : rawDeathCause === 'passive_counter'
           ? '被动反震'
           : resolveNameWithIndex(rawDeathCause, index);
+
+  const boundCount = safeNonNegInt(codexView.boundSpeciesCount, 0);
+  const discoveredCount = safeNonNegInt(codexView.discoveredCount, boundCount);
+  const totalSpecies = Math.max(1, safeNonNegInt(codexView.totalSpecies, 1));
+  const simTotalRaw = safeNonNegInt(state.codex.totalSpeciesCount, 0);
+  const simTotalSpecies = simTotalRaw > 0 ? simTotalRaw : totalSpecies;
+  const effectiveNewlyBound = Math.min(boundCount, newlyBoundBeasts.length);
+  const prevBoundCount = Math.max(0, boundCount - effectiveNewlyBound);
+
+  const currBonusBp = Number.isFinite(state.codex.globalBonusBp)
+    ? Math.max(0, Math.min(1000, Math.floor(state.codex.globalBonusBp)))
+    : Math.min(1000, Math.floor((boundCount * 1000) / simTotalSpecies));
+  const prevBonusBp =
+    effectiveNewlyBound === 0
+      ? currBonusBp
+      : Math.min(currBonusBp, Math.min(1000, Math.floor((prevBoundCount * 1000) / simTotalSpecies)));
+
+  const currTenths = bpToTenths(currBonusBp);
+  const prevTenths = bpToTenths(prevBonusBp);
+  const deltaTenths = Math.max(0, currTenths - prevTenths);
+  const nextRunBonusLabel = `+${formatTenthsPct(currTenths)}`;
+  const runBonusDeltaLabel = deltaTenths > 0 ? `+${formatTenthsPct(deltaTenths)}` : null;
+
+  const nextStepTenths = bpToTenths(
+    Math.min(1000, Math.floor(((boundCount + 1) * 1000) / simTotalSpecies)),
+  );
+  const nextMilestoneLabel =
+    boundCount >= totalSpecies
+      ? `已达全谱满阶共鸣 +10%（${totalSpecies}/${totalSpecies} 夜兽全录）`
+      : `再结契 1 种新夜兽 → 共鸣跃升至 +${formatTenthsPct(nextStepTenths)}（满谱上限 +10%）`;
+
+  const carryoverBullets: string[] = [
+    effectiveNewlyBound > 0
+      ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种，战败不重置）`
+      : `兽谱进度永久保留：当前 ${boundCount}/${totalSpecies} 种，重开直接继承全部已录档案`,
+    runBonusDeltaLabel !== null
+      ? `兽谱全局共鸣提升：+${formatTenthsPct(prevTenths)} → ${nextRunBonusLabel}（本局 ${runBonusDeltaLabel}；每多结契 1 种永久累加，上限 +10%）`
+      : `兽谱全局共鸣保留：当前 ${nextRunBonusLabel}（${nextMilestoneLabel}）`,
+    `已解锁 ${discoveredCount}/${totalSpecies} 种夜兽档案、弱点与出没层数，下局随时按 [C] 对照寻兽`,
+  ];
 
   return {
     outcome: state.phase === 'victory' ? 'victory' : 'defeat',
@@ -1330,9 +1428,14 @@ function projectSettlement(
     pactsSucceeded: state.stats.pactsSucceeded,
     pactsAttempted: state.stats.pactsAttempted,
     deathCauseName,
-    codexBoundCount: codexView.boundSpeciesCount,
-    codexTotalSpecies: codexView.totalSpecies,
-    nextRunBonusPct: codexView.globalBonusPct ?? bpToDisplayPct(state.codex.globalBonusBp),
+    codexBoundCount: boundCount,
+    previousCodexBoundCount: prevBoundCount,
+    codexTotalSpecies: totalSpecies,
+    nextRunBonusPct: codexView.globalBonusPct ?? bpToDisplayPct(currBonusBp),
+    nextRunBonusLabel,
+    runBonusDeltaLabel,
+    nextMilestoneLabel,
+    carryoverBullets,
     nextTargetHint: codexView.nextTarget?.summary ?? null,
   };
 }

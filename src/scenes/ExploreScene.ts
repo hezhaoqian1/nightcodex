@@ -75,6 +75,7 @@ import type {
   DungeonView,
   EnemyIntentView,
   OnboardingHintView,
+  RelicToastView,
   SaveNoticeView,
   TurnOrderSlotView,
   UiViewModel,
@@ -120,6 +121,7 @@ const MAX_TRAIL_POINTS = 6;
 const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
 const MAX_DELTA_SEC = 0.05;
 const BATTLE_BACK_SPRITE_SIZE = 84;
+const RELIC_TOAST_DURATION_SEC = 5.0;
 
 const FONT_SERIF =
   '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "Microsoft YaHei", serif';
@@ -634,6 +636,8 @@ export class ExploreScene extends Phaser.Scene {
   private settlementOverlay: SettlementOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
   private onboardingDismissed = false;
+  private relicToast: RelicToastView | null = null;
+  private relicToastRemainingSec = 0;
   private stageTexture: Phaser.Textures.CanvasTexture | null = null;
   private stageCtx: CanvasRenderingContext2D | null = null;
   private stageImage: Phaser.GameObjects.Image | null = null;
@@ -902,6 +906,15 @@ export class ExploreScene extends Phaser.Scene {
           this.audio.playCue('ui-click', { variant: 'focus' });
           this.refreshViewModel();
         },
+        onDismissRelicToast: () => {
+          this.unlockAudioIfNeeded();
+          if (this.relicToast !== null) {
+            this.relicToast = null;
+            this.relicToastRemainingSec = 0;
+            this.audio.playCue('ui-click', { variant: 'focus' });
+            this.refreshViewModel();
+          }
+        },
         onRestartRun: () => {
           this.unlockAudioIfNeeded();
           if (!this.isPreview && !this.codexModal?.isOpen()) {
@@ -967,6 +980,13 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.elapsedSec += dtSec;
+    if (this.relicToastRemainingSec > 0) {
+      this.relicToastRemainingSec = Math.max(0, this.relicToastRemainingSec - dtSec);
+      if (this.relicToastRemainingSec <= 0 && this.relicToast !== null) {
+        this.relicToast = null;
+        this.refreshViewModel();
+      }
+    }
     if (this.battleOutroRemainingSec > 0) {
       this.battleOutroRemainingSec = Math.max(0, this.battleOutroRemainingSec - dtSec);
       if (this.battleOutroRemainingSec <= 0) {
@@ -991,7 +1011,7 @@ export class ExploreScene extends Phaser.Scene {
         stageDirty: this.stageDirty,
         hasActiveVfx,
         codexOpen: this.codexModal?.isOpen() === true,
-        settlementOpen: this.settlementOverlay?.isOpen() === true || isStaticPhase,
+        settlementOpen: isStaticPhase || this.settlementOverlay?.isOpen() === true,
         reducedMotion: this.reducedMotion,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
@@ -1119,7 +1139,8 @@ export class ExploreScene extends Phaser.Scene {
       this.saveNotice !== null ||
       saveStatusLabel !== null ||
       battle !== snapshot.battle ||
-      onboarding !== null
+      onboarding !== null ||
+      this.relicToast !== null
     ) {
       return {
         ...snapshot,
@@ -1127,6 +1148,7 @@ export class ExploreScene extends Phaser.Scene {
         ...(saveStatusLabel !== null ? { saveStatusLabel } : {}),
         ...(this.saveNotice !== null ? { saveNotice: this.saveNotice } : {}),
         ...(onboarding !== null ? { onboarding } : {}),
+        ...(this.relicToast !== null ? { relicToast: this.relicToast } : {}),
       };
     }
     return snapshot;
@@ -1510,7 +1532,7 @@ export class ExploreScene extends Phaser.Scene {
       this.saveNotice = null;
     }
     this.persistProgressAfterStep(prevState, nextState, input);
-    this.updatePresentationState(input, nextState, prevBattleView);
+    this.updatePresentationState(input, prevState, nextState, prevBattleView);
     this.refreshViewModel();
     this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
     this.syncAmbience();
@@ -1615,6 +1637,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private updatePresentationState(
     input: Input,
+    prevState: RunState,
     nextState: RunState,
     prevBattleView: BattleView | null,
   ): void {
@@ -1628,7 +1651,31 @@ export class ExploreScene extends Phaser.Scene {
       this.battleOutroView = null;
       this.battleOutroRemainingSec = 0;
       this.battleOutroHideFoePlate = false;
+      this.relicToast = null;
+      this.relicToastRemainingSec = 0;
       this.vfx.clear();
+    }
+
+    if (nextState.phase !== 'explore') {
+      this.relicToast = null;
+      this.relicToastRemainingSec = 0;
+    } else if (
+      nextState.lastEvents.some((ev) => ev.type === 'shrine_claimed') &&
+      nextState.relics.length > prevState.relics.length
+    ) {
+      const gained = nextState.relics[nextState.relics.length - 1];
+      if (gained !== undefined) {
+        const def = CONTENT_PACK.relics.find((r) => r.id === gained.id);
+        this.relicToast = {
+          id: gained.id,
+          name: def?.name ?? gained.id,
+          category: def?.category ?? 'combat',
+          upside: def?.upsideSummary ?? '遗物增益生效中',
+          downside: def?.downsideSummary ?? '无额外代价',
+          totalRelics: nextState.relics.length,
+        };
+        this.relicToastRemainingSec = RELIC_TOAST_DURATION_SEC;
+      }
     }
 
     if (nextState.battle !== null) {
@@ -3460,6 +3507,8 @@ export class ExploreScene extends Phaser.Scene {
     this.battleOutroView = null;
     this.battleOutroRemainingSec = 0;
     this.battleOutroHideFoePlate = false;
+    this.relicToast = null;
+    this.relicToastRemainingSec = 0;
     this.chasingTrails.clear();
     this.pactedEncounterIds.clear();
     this.battleBackdropCanvas = null;

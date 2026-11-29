@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   BATTLE_FIXED_ANCHORS,
   BATTLE_STAGE_SLOTS,
@@ -75,6 +76,10 @@ class FakeClassList {
 
   public add(token: string): void {
     this.toggle(token, true);
+  }
+
+  public remove(token: string): void {
+    this.toggle(token, false);
   }
 
   public toggle(token: string, force?: boolean): boolean {
@@ -752,8 +757,17 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
         pactsAttempted: 2,
         deathCauseName: '渊蚀兽',
         codexBoundCount: 4,
+        previousCodexBoundCount: 3,
         codexTotalSpecies: 24,
         nextRunBonusPct: 2,
+        nextRunBonusLabel: '+1.7%',
+        runBonusDeltaLabel: '+0.4%',
+        nextMilestoneLabel: '再结契 1 种新夜兽 → 共鸣跃升至 +2.1%（满谱上限 +10%）',
+        carryoverBullets: [
+          '兽谱进度永久继承：3/24 → 4/24（本局新增 +1 种，战败不重置）',
+          '兽谱全局共鸣提升：+1.3% → +1.7%（本局 +0.4%）',
+          '已解锁 6/24 种夜兽档案、弱点与出没层数',
+        ],
         nextTargetHint: '第 1 层可遇「碑印兽」',
       },
       snap.codex,
@@ -765,7 +779,13 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
     expect(title?.textContent).toContain('第 3/5 层');
     expect(title?.textContent).toContain('渊蚀兽');
     const powerVal = activeDom.host.findByClass('nc-settlement-metric-val--amber');
-    expect(powerVal?.textContent).toContain('+2%');
+    expect(powerVal?.textContent).toContain('+1.7%');
+    expect(powerVal?.textContent).toContain('+0.4%');
+    const growthItems = activeDom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-settlement-growth-item'),
+    );
+    expect(growthItems).toHaveLength(3);
+    expect(growthItems[0]?.textContent).toContain('3/24 → 4/24');
     const beastName = activeDom.host.findByClass('nc-settlement-beast-name');
     expect(beastName?.textContent).toBe('墨印兽');
 
@@ -842,5 +862,98 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
     expect(modal.isOpen()).toBe(false);
     expect(activeDom.host.children.length).toBe(0);
     expect(activeDom.windowListeners.length).toBe(0);
+  });
+
+  it('auto-collapses minimap in battle, collapses 0-relic bar, renders all 40 CONTENT_PACK relics legibly with popovers, and wires relic acquisition toast', () => {
+    activeDom = installFakeDom();
+    const onDismissRelicToast = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onDismissRelicToast,
+    });
+
+    const exploreSnap = createPreviewViewModelSource('dungeon').getSnapshot();
+    const battleSnap = createPreviewViewModelSource('battle').getSnapshot();
+
+    // 1. Explore with 0 relics: minimap visible, relic panel slimmed to --empty, relicList hidden
+    hud.update({ ...exploreSnap, relics: [], relicToast: null }, { isPreview: false });
+    const minimapPanel = activeDom.host.findByClass('nc-minimap-panel');
+    const relicPanel = activeDom.host.findByClass('nc-relic-panel');
+    const relicList = activeDom.host.findByClass('nc-relic-list');
+    const relicToast = activeDom.host.findByClass('nc-relic-toast');
+    expect(minimapPanel?.hidden).toBe(false);
+    expect(relicPanel?.className).toContain('nc-relic-panel--empty');
+    expect(relicList?.hidden).toBe(true);
+    expect(relicToast?.hidden).toBe(true);
+
+    // 2. Battle phase auto-hides top-right minimap to unclutter dual-enemy stage
+    hud.update({ ...battleSnap, relics: [] }, { isPreview: false });
+    expect(minimapPanel?.hidden).toBe(true);
+
+    // 3. All 40 CONTENT_PACK relics render with visible 4-char names and interactive popover details
+    const all40Views = CONTENT_PACK.relics.map((def, idx) => ({
+      id: def.id,
+      name: def.name,
+      category: def.category,
+      upside: def.upsideSummary,
+      downside: def.downsideSummary,
+      charges: idx === 0 ? 2 : null,
+      active: true,
+    }));
+    const firstDef = CONTENT_PACK.relics[0]!;
+    hud.update(
+      {
+        ...exploreSnap,
+        relics: all40Views,
+        relicToast: {
+          id: firstDef.id,
+          name: firstDef.name,
+          category: firstDef.category,
+          upside: firstDef.upsideSummary,
+          downside: firstDef.downsideSummary,
+          totalRelics: 40,
+        },
+      },
+      { isPreview: false },
+    );
+
+    expect(minimapPanel?.hidden).toBe(false);
+    expect(relicPanel?.className).not.toContain('nc-relic-panel--empty');
+    expect(relicList?.hidden).toBe(false);
+
+    const relicButtons = activeDom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-relic-slot'),
+    );
+    expect(relicButtons).toHaveLength(40);
+    for (let i = 0; i < 40; i += 1) {
+      const def = CONTENT_PACK.relics[i]!;
+      const btn = relicButtons[i]!;
+      const nameSpan = btn.findByClass('nc-relic-name');
+      expect(nameSpan?.textContent).toBe(def.name);
+      expect(btn.title).toContain(def.upsideSummary);
+      expect(btn.title).toContain(def.downsideSummary);
+    }
+
+    // Clicking a relic pill opens its popover with exact upside/downside
+    const lastRelicBtn = relicButtons[39]!;
+    const lastDef = CONTENT_PACK.relics[39]!;
+    relicList?.dispatch('click', { target: lastRelicBtn });
+    const popover = activeDom.host.findByClass('nc-relic-popover');
+    expect(popover?.hidden).toBe(false);
+    expect(activeDom.host.findByClass('nc-relic-pop-name')?.textContent).toBe(lastDef.name);
+    expect(popover?.textContent).toContain(lastDef.upsideSummary);
+    expect(popover?.textContent).toContain(lastDef.downsideSummary);
+
+    // Shrine relic acquisition toast renders full details and fires dismiss callback
+    expect(relicToast?.hidden).toBe(false);
+    expect(relicToast?.textContent).toContain(`「${firstDef.name}」`);
+    expect(relicToast?.textContent).toContain(firstDef.upsideSummary);
+    expect(relicToast?.textContent).toContain(firstDef.downsideSummary);
+    const dismissBtn = activeDom.host.findByClass('nc-relic-toast-dismiss');
+    dismissBtn?.dispatch('click');
+    expect(onDismissRelicToast).toHaveBeenCalledTimes(1);
+
+    hud.destroy();
+    expect(activeDom.windowListeners.length).toBe(0);
+    expect(activeDom.documentListeners.length).toBe(0);
   });
 });

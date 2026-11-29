@@ -678,7 +678,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     }
   }
 
-  // Compact clan/combat status pills with tooltips, +N overflow, and memoized DOM diffing
+  // Compact clan/combat status pills (memoized, with explanatory tooltips and +N overflow)
   const validStatuses = (unit.statuses ?? []).filter(
     (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
   );
@@ -823,6 +823,7 @@ export function mountHud(
   let destroyed = false;
   let currentRelics: readonly RelicView[] = [];
   let lastRelicSignature = '';
+  let hasRenderedRelics = false;
   let lastMinimapSignature = '';
   let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
@@ -936,6 +937,39 @@ export function mountHud(
   minimapPanel.appendChild(minimapFrame);
   minimapPanel.appendChild(minimapLegend);
   root.appendChild(minimapPanel);
+
+  // =========================================================================
+  // 2b. Non-Blocking Shrine Relic Acquisition Toast (top-center)
+  // =========================================================================
+  const relicToastEl = createEl('aside', 'nc-relic-toast nc-panel-frame');
+  relicToastEl.setAttribute('role', 'status');
+  relicToastEl.setAttribute('aria-live', 'polite');
+  relicToastEl.hidden = true;
+
+  const relicToastHead = createEl('div', 'nc-relic-toast-head');
+  const relicToastTitleWrap = createEl('div', 'nc-relic-toast-title-wrap');
+  const relicToastTag = createEl('span', 'nc-relic-toast-tag', '❖ 启封遗物');
+  const relicToastName = createEl('strong', 'nc-relic-toast-name', '');
+  const relicToastCount = createEl('span', 'nc-relic-toast-count nc-num', '');
+  relicToastTitleWrap.appendChild(relicToastTag);
+  relicToastTitleWrap.appendChild(relicToastName);
+  relicToastTitleWrap.appendChild(relicToastCount);
+
+  const relicToastDismissBtn = createEl('button', 'nc-btn nc-relic-toast-dismiss', '知道了');
+  relicToastDismissBtn.type = 'button';
+  relicToastDismissBtn.setAttribute('aria-label', '关闭遗物拾取提示');
+  relicToastHead.appendChild(relicToastTitleWrap);
+  relicToastHead.appendChild(relicToastDismissBtn);
+
+  const relicToastBody = createEl('div', 'nc-relic-toast-body');
+  const relicToastUpside = createEl('div', 'nc-relic-toast-line nc-relic-toast-line--upside', '');
+  const relicToastDownside = createEl('div', 'nc-relic-toast-line nc-relic-toast-line--downside', '');
+  relicToastBody.appendChild(relicToastUpside);
+  relicToastBody.appendChild(relicToastDownside);
+
+  relicToastEl.appendChild(relicToastHead);
+  relicToastEl.appendChild(relicToastBody);
+  root.appendChild(relicToastEl);
 
   // =========================================================================
   // 3. Battle Binding Telemetry Bar (contextual: shown only with battle.binding)
@@ -1180,20 +1214,23 @@ export function mountHud(
     }
 
     const nextSig = computeRelicSignature(relics);
-    if (nextSig === lastRelicSignature && relicList.children.length > 0) {
+    if (hasRenderedRelics && nextSig === lastRelicSignature) {
       syncRelicPopover();
       return;
     }
+    hasRenderedRelics = true;
     lastRelicSignature = nextSig;
 
     relicList.replaceChildren();
+    relicPanel.classList.toggle('nc-relic-panel--empty', relics.length === 0);
 
     if (relics.length === 0) {
-      const empty = createEl('span', 'nc-relic-empty', '暂未持有遗物');
-      relicList.appendChild(empty);
+      relicList.hidden = true;
       syncRelicPopover();
       return;
     }
+
+    relicList.hidden = false;
 
     for (const relic of relics) {
       const btn = createEl(
@@ -1202,19 +1239,19 @@ export function mountHud(
       );
       btn.type = 'button';
       btn.dataset.relicId = relic.id;
-      btn.setAttribute(
-        'aria-label',
-        `${relic.name}（${RELIC_CATEGORY_LABELS[relic.category]}），增益：${relic.upside}，代价：${relic.downside}`,
-      );
+      const ariaDesc = `${relic.name}（${RELIC_CATEGORY_LABELS[relic.category]}），增益：${relic.upside}，代价：${relic.downside}`;
+      btn.setAttribute('aria-label', ariaDesc);
+      btn.title = ariaDesc;
 
       const iconCanvas = createEl('canvas', 'nc-relic-canvas');
-      const iconCtx = prepareCanvas(iconCanvas, 24, 24);
+      const iconCtx = prepareCanvas(iconCanvas, 16, 16);
       if (iconCtx) {
-        drawRelicCategoryEmblem(iconCtx, relic.category, 12, 12, 22, {
+        drawRelicCategoryEmblem(iconCtx, relic.category, 8, 8, 15, {
           color: relic.active ? undefined : PALETTE.textSecondary,
         });
       }
       btn.appendChild(iconCanvas);
+      btn.appendChild(createEl('span', 'nc-relic-name', relic.name));
 
       if (relic.charges !== null) {
         const count = safeInt(relic.charges, 0);
@@ -1519,6 +1556,11 @@ export function mountHud(
     handlers?.onDismissOnboarding?.();
   };
 
+  const onRelicToastDismissClick = (): void => {
+    relicToastDismissBtn.blur();
+    handlers?.onDismissRelicToast?.();
+  };
+
   const onDocumentPointerDown = (event: MouseEvent): void => {
     if (!pinnedRelicId) {
       return;
@@ -1561,7 +1603,7 @@ export function mountHud(
   };
 
   const onWindowResize = (): void => {
-    if (destroyed || lastDungeonView === null) {
+    if (destroyed || lastDungeonView === null || minimapPanel.hidden) {
       return;
     }
     lastMinimapSignature = '';
@@ -1578,6 +1620,7 @@ export function mountHud(
   pactBtn.addEventListener('click', onPactClick);
   fleeBtn.addEventListener('click', onFleeClick);
   coachDismissBtn.addEventListener('click', onCoachDismissClick);
+  relicToastDismissBtn.addEventListener('click', onRelicToastDismissClick);
   document.addEventListener('mousedown', onDocumentPointerDown);
   window.addEventListener('keydown', onWindowKeyDown);
   window.addEventListener('resize', onWindowResize);
@@ -1662,18 +1705,22 @@ export function mountHud(
     muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
     muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
 
-    // Minimap (fold FNV-1a hash of non-hidden cells & DPR so resolved markers always repaint)
-    minimapCoord.textContent =
-      vm.dungeon.exploredPct !== undefined
-        ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
-        : `(${safePlayerX}, ${safePlayerY})`;
+    // Auto-collapse top-right Minimap during combat so the dual-enemy stage breathes cleanly
+    const hideMinimapInBattle = vm.phase === 'battle';
+    minimapPanel.hidden = hideMinimapInBattle;
     lastDungeonView = vm.dungeon;
-    const { w: cssW, h: cssH } = getMinimapCssSize();
-    const cellHash = hashMinimapCells(vm.dungeon.cells);
-    const minimapSig = `${vm.dungeon.floor}:${vm.dungeon.width}x${vm.dungeon.height}:${safePlayerX},${safePlayerY}:${vm.dungeon.exploredPct ?? ''}:${safeChasing}:${vm.dungeon.stairsUnlocked === false ? 0 : 1}:${cellHash}:${cssW}x${cssH}@${getHiDpiRatio()}`;
-    if (minimapSig !== lastMinimapSignature) {
-      lastMinimapSignature = minimapSig;
-      renderMinimap(minimapCanvas, vm.dungeon);
+    if (!hideMinimapInBattle) {
+      minimapCoord.textContent =
+        vm.dungeon.exploredPct !== undefined
+          ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
+          : `(${safePlayerX}, ${safePlayerY})`;
+      const mmSize = getMinimapCssSize();
+      const cellsHash = hashMinimapCells(vm.dungeon.cells);
+      const minimapSig = `${safeFloor}|${vm.dungeon.width}x${vm.dungeon.height}|${safePlayerX},${safePlayerY}|${vm.dungeon.exploredPct ?? ''}|${safeChasing}|${vm.dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${getHiDpiRatio()}`;
+      if (minimapSig !== lastMinimapSignature) {
+        lastMinimapSignature = minimapSig;
+        renderMinimap(minimapCanvas, vm.dungeon);
+      }
     }
 
     // Party 3 fixed slots
@@ -1689,6 +1736,20 @@ export function mountHud(
 
     // Contextual Battle Binding Telemetry & Actions
     renderBinding(vm.battle);
+
+    // Shrine relic acquisition toast (non-blocking top-center banner)
+    const activeRelicToast = vm.relicToast ?? null;
+    if (activeRelicToast !== null && activeRelicToast.name.trim().length > 0) {
+      relicToastEl.hidden = false;
+      relicToastEl.className = `nc-relic-toast nc-relic-toast--${activeRelicToast.category} nc-panel-frame`;
+      relicToastTag.textContent = `❖ 启封遗物 · ${RELIC_CATEGORY_LABELS[activeRelicToast.category]}`;
+      relicToastName.textContent = `「${activeRelicToast.name.trim()}」`;
+      relicToastCount.textContent = `第 ${safeInt(activeRelicToast.totalRelics, 1)} 件`;
+      relicToastUpside.textContent = `▲ 增益：${activeRelicToast.upside}`;
+      relicToastDownside.textContent = `▼ 代价：${activeRelicToast.downside}`;
+    } else {
+      relicToastEl.hidden = true;
+    }
 
     // First-minute onboarding coach strip & action button pulse highlight
     const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
@@ -1739,6 +1800,7 @@ export function mountHud(
     pactBtn.removeEventListener('click', onPactClick);
     fleeBtn.removeEventListener('click', onFleeClick);
     coachDismissBtn.removeEventListener('click', onCoachDismissClick);
+    relicToastDismissBtn.removeEventListener('click', onRelicToastDismissClick);
     relicList.removeEventListener('click', onRelicClick);
     relicList.removeEventListener('mouseover', onRelicPointerOver);
     relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
