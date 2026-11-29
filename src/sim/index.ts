@@ -1613,6 +1613,13 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'explore' && state.phase !== 'battle') {
         return withIgnored(state, nextTick, input, 'invalid_phase_for_switch');
       }
+      if (
+        state.phase === 'battle' &&
+        state.battle !== null &&
+        !state.party.members.some((member) => member.hp > 0)
+      ) {
+        return handleBattleSwitch(state, input.memberIndex, nextTick, content);
+      }
       const idx = input.memberIndex;
       if (!Number.isInteger(idx) || idx < 0 || idx >= state.party.members.length) {
         return withIgnored(state, nextTick, input, 'member_index_out_of_bounds');

@@ -731,7 +731,7 @@ function isValidSimEvent(value: unknown): boolean {
 }
 
 export function isResumablePhase(phase: RunPhase): boolean {
-  return phase === 'explore' || phase === 'battle' || phase === 'reward';
+  return phase === 'explore' || phase === 'battle';
 }
 
 export function resolveDefaultStorage(): StorageLike | null {
