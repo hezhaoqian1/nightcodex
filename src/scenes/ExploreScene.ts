@@ -703,6 +703,8 @@ export class ExploreScene extends Phaser.Scene {
   private battleBackdropCanvas: HTMLCanvasElement | null = null;
   private battleBackdropKey = '';
   private battleSpotlightCanvas: HTMLCanvasElement | null = null;
+  private gpuWarmupCanvas: HTMLCanvasElement | null = null;
+  private gpuWarmupReleaseFrames = 0;
   private prewarmedFloorTag = '';
   private fontAtlasPrewarmed = false;
   private settlementBackdropCanvas: HTMLCanvasElement | null = null;
@@ -1154,8 +1156,8 @@ export class ExploreScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy);
 
     this.refreshViewModel();
-    this.redrawStage();
     this.prewarmFloorAssets();
+    this.redrawStage();
   }
 
   private ensureBattleSpotlightCanvas(width: number, height: number): HTMLCanvasElement | null {
@@ -1302,14 +1304,55 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // 4. Pre-warm Canvas2D CJK font glyph atlas & status/element emblems once per scene
+    // 4. Pre-warm GPU-accelerated Canvas2D/Skia shader pipelines & CJK font glyph atlas once per scene.
+    // Chrome OOP-R promotes canvases >= 256x256 (65,536px) to GPU; blitting 1x1 pixel of this
+    // 640x360 warmup surface onto the visible stage canvas on Frame 0 forces CrGpuMain to compile
+    // all roamer, plinth, status-plate hatch/clip, reticle, rail & VFX shaders at boot instead of
+    // stalling 100-450ms when the first roamer enters sight or the first battle starts.
     if (!this.fontAtlasPrewarmed) {
       this.fontAtlasPrewarmed = true;
-      const scratch = document.createElement('canvas');
-      scratch.width = 96;
-      scratch.height = 40;
-      const fCtx = scratch.getContext('2d');
-      if (fCtx !== null) {
+      const warmW = 640;
+      const warmH = 360;
+      const warmCanvas = document.createElement('canvas');
+      warmCanvas.width = warmW;
+      warmCanvas.height = warmH;
+      const wCtx = warmCanvas.getContext('2d');
+      if (wCtx !== null) {
+        wCtx.save();
+        wCtx.scale(warmW / VIEWPORT.width, warmH / VIEWPORT.height);
+
+        // 4a. Warm battle stage GPU shaders (backdrop, plinths, 4 clans, clipped hatch plates, rail, reticle)
+        const warmupBattle = createPreviewViewModelSource('battle').getSnapshot().battle;
+        if (warmupBattle !== null) {
+          this.renderBattleStage(wCtx, warmupBattle, VIEWPORT.width, VIEWPORT.height, false);
+        }
+
+        // 4b. Warm explore roamer ring, chasing dashed trail & encounter status pill shaders
+        this.drawEncounterFloorRing(wCtx, 220, 220, 48, 'common', true);
+        this.drawEncounterFloorRing(wCtx, 320, 220, 48, 'boss', false);
+        this.drawEncounterStatusPill(wCtx, 220, 180, '追击 · 距2', true, VIEWPORT.width);
+        this.drawEncounterStatusPill(wCtx, 320, 180, '镇守 · 距3', false, VIEWPORT.width);
+        wCtx.save();
+        wCtx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.72);
+        wCtx.lineWidth = 2;
+        wCtx.setLineDash([5, 4]);
+        wCtx.beginPath();
+        wCtx.moveTo(160, 220);
+        wCtx.lineTo(220, 220);
+        wCtx.stroke();
+        wCtx.restore();
+
+        // 4c. Warm all 4 clans + boss + 5 elements & CJK font glyph atlases
+        const allClanSpecs: readonly CreatureRenderSpec[] = [
+          { speciesId: 'corrode_moss', clan: 'corrode', element: 'wood', facing: 'left' },
+          { speciesId: 'seal_stele', clan: 'seal', element: 'earth', facing: 'left', isBoss: true },
+          { speciesId: 'echo_eaves', clan: 'echo', element: 'metal', facing: 'right' },
+          { speciesId: 'ember_candle', clan: 'ember', element: 'fire', facing: 'right' },
+        ];
+        for (let i = 0; i < allClanSpecs.length; i += 1) {
+          drawCreature(wCtx, allClanSpecs[i]!, 140 + i * 110, 310, 42, 0.25);
+        }
+
         const sampleText = '追击镇守气血虚弱敌意预计攻击目标后第回合速护盾结契已退场破盾克制0123456789%';
         const fonts = [
           `600 12px ${FONT_MONO}`,
@@ -1320,24 +1363,47 @@ export class ExploreScene extends Phaser.Scene {
           `700 18px ${FONT_MONO}`,
           `700 22px ${FONT_SERIF}`,
         ];
-        fCtx.fillStyle = PALETTE.textPrimary;
-        fCtx.strokeStyle = PALETTE.inkDeep;
-        fCtx.lineWidth = 2;
-        for (const font of fonts) {
-          fCtx.font = font;
-          fCtx.measureText(sampleText);
-          fCtx.strokeText(sampleText.slice(0, 8), 2, 20);
-          fCtx.fillText(sampleText.slice(0, 8), 2, 20);
+        wCtx.fillStyle = PALETTE.textPrimary;
+        wCtx.strokeStyle = PALETTE.inkDeep;
+        wCtx.lineWidth = 2;
+        for (let i = 0; i < fonts.length; i += 1) {
+          wCtx.font = fonts[i]!;
+          wCtx.measureText(sampleText);
+          wCtx.strokeText(sampleText.slice(0, 12), 20, 30 + i * 22);
+          wCtx.fillText(sampleText.slice(0, 12), 20, 30 + i * 22);
         }
         const elements: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
-        for (const el of elements) {
-          drawElementEmblem(fCtx, el, 16, 16, 14);
+        for (let i = 0; i < elements.length; i += 1) {
+          drawElementEmblem(wCtx, elements[i]!, 40 + i * 24, 260, 14);
         }
-        drawStatusGlyph(fCtx, 'weakness', 40, 16, 13, { color: PALETTE.weaknessViolet });
-        drawStatusGlyph(fCtx, 'hostility', 64, 16, 13, { color: PALETTE.foeOchre });
+        drawStatusGlyph(wCtx, 'weakness', 40, 290, 13, { color: PALETTE.weaknessViolet });
+        drawStatusGlyph(wCtx, 'hostility', 64, 290, 13, { color: PALETTE.foeOchre });
+
+        // 4d. Warm BattleVfxDirector arc/ring/particle/callout GPU shaders using a disposable instance
+        const warmVfx = new BattleVfxDirector({ reducedMotion: false });
+        warmVfx.prewarm(VIEWPORT.width, VIEWPORT.height);
+        warmVfx.trigger(
+          { id: 'warm-hit', kind: 'crit', sourceId: 'a0', targetId: 'f0', value: 24, effectiveness: 'advantage', label: '24 克▲' },
+          { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+        );
+        warmVfx.trigger(
+          { id: 'warm-brk', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: 0, effectiveness: 'neutral', label: '破盾' },
+          { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+        );
+        warmVfx.update(0.06);
+        warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'world');
+        warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        warmVfx.clear(true);
+
+        wCtx.restore();
+        // Reset backdrop key so the real floor dungeon populates battleBackdropCanvas cleanly
+        this.battleBackdropKey = '';
+        this.gpuWarmupCanvas = warmCanvas;
+        this.gpuWarmupReleaseFrames = 2;
+      } else {
+        warmCanvas.width = 0;
+        warmCanvas.height = 0;
       }
-      scratch.width = 0;
-      scratch.height = 0;
     }
   }
 
@@ -1353,6 +1419,14 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.elapsedSec += dtSec;
+    if (this.gpuWarmupCanvas !== null && this.gpuWarmupReleaseFrames > 0) {
+      this.gpuWarmupReleaseFrames -= 1;
+      if (this.gpuWarmupReleaseFrames <= 0) {
+        this.gpuWarmupCanvas.width = 0;
+        this.gpuWarmupCanvas.height = 0;
+        this.gpuWarmupCanvas = null;
+      }
+    }
     if (this.relicToastRemainingSec > 0) {
       this.relicToastRemainingSec = Math.max(0, this.relicToastRemainingSec - dtSec);
       if (this.relicToastRemainingSec <= 0 && this.relicToast !== null) {
@@ -2812,6 +2886,13 @@ export class ExploreScene extends Phaser.Scene {
       this.renderSettlementStage(ctx, vm, w, h);
     } else {
       this.renderExploreStage(ctx, vm, w, h);
+    }
+
+    if (this.gpuWarmupCanvas !== null && this.gpuWarmupReleaseFrames > 0 && typeof ctx.drawImage === 'function') {
+      ctx.save();
+      ctx.globalAlpha = 0.01;
+      ctx.drawImage(this.gpuWarmupCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+      ctx.restore();
     }
 
     ctx.restore();
@@ -4943,6 +5024,12 @@ export class ExploreScene extends Phaser.Scene {
       this.battleSpotlightCanvas.height = 0;
       this.battleSpotlightCanvas = null;
     }
+    if (this.gpuWarmupCanvas !== null) {
+      this.gpuWarmupCanvas.width = 0;
+      this.gpuWarmupCanvas.height = 0;
+      this.gpuWarmupCanvas = null;
+    }
+    this.gpuWarmupReleaseFrames = 0;
     this.prewarmedFloorTag = '';
     this.fontAtlasPrewarmed = false;
     if (this.settlementBackdropCanvas !== null) {

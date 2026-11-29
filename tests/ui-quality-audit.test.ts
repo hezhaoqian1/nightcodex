@@ -2682,6 +2682,7 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     expect(sceneSrc).toContain('this.prewarmFloorAssets()');
     expect(sceneSrc).toContain('this.audio.prewarm()');
     expect(sceneSrc).toContain('battleSpotlightCanvas');
+    expect(sceneSrc).toContain('gpuWarmupCanvas');
     expect(sceneSrc).toContain("window.addEventListener('contextmenu', this.handleWindowBlur)");
     expect(sceneSrc).toContain("window.removeEventListener('contextmenu', this.handleWindowBlur)");
     expect(sceneSrc).toContain('boundOutroUnitIds');
