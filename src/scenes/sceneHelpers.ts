@@ -474,3 +474,83 @@ export function buildBackFoeMiniTokens(
   }
   return allTokens;
 }
+
+/**
+ * Fits already-capped back-row mini-plate tokens into `maxWidth` pixels, replacing any
+ * overflowing trailing tokens with an explicit `+N` indicator rather than dropping them silently.
+ */
+export function fitBackFoeMiniTokens(
+  tokens: readonly BackFoeMiniToken[],
+  widths: readonly number[],
+  maxWidth: number,
+  gapPx: number,
+  overflowBadgeWidthPx = 24,
+): readonly BackFoeMiniToken[] {
+  if (tokens.length <= 1 || !Number.isFinite(maxWidth) || maxWidth <= 0) {
+    return tokens;
+  }
+  const totalW =
+    widths.reduce((sum, w) => sum + (Number.isFinite(w) ? Math.max(0, w) : 0), 0) +
+    gapPx * Math.max(0, tokens.length - 1);
+  if (totalW <= maxWidth) {
+    return tokens;
+  }
+
+  // Keep as many leading tokens as fit alongside a trailing `+N` overflow badge (always keep token 0).
+  const kept: BackFoeMiniToken[] = [];
+  let usedW = 0;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    const w = Number.isFinite(widths[i]) ? Math.max(0, widths[i]!) : 0;
+    const remainingAfter = tokens.length - 1 - i;
+    const neededWithOverflow =
+      usedW + (kept.length > 0 ? gapPx : 0) + w + (remainingAfter > 0 ? gapPx + overflowBadgeWidthPx : 0);
+    if (i === 0 || neededWithOverflow <= maxWidth) {
+      usedW += (kept.length > 0 ? gapPx : 0) + w;
+      kept.push(tok);
+    } else {
+      break;
+    }
+  }
+
+  const droppedCount = tokens.length - kept.length;
+  if (droppedCount <= 0) {
+    return kept;
+  }
+  // If the last token was already `+K`, merge counts cleanly into `+(K + droppedCount - 1)`
+  const lastRaw = tokens[tokens.length - 1];
+  const existingPlus = lastRaw && /^\+(\d+)$/.exec(lastRaw.text);
+  const totalOverflow = existingPlus ? Number(existingPlus[1]) + (droppedCount - 1) : droppedCount;
+  return [...kept, { text: `+${totalOverflow}`, color: PALETTE.textSecondary }];
+}
+
+/**
+ * Terminal resting pose for defeated units matching the end of `defeat_fade` in `vfx.ts`,
+ * preventing fallen combatants from popping back upright after the collapse tween completes.
+ */
+export const FAINTED_RESTING_POSE = Object.freeze({
+  offsetY: 27,
+  scaleX: 0.86,
+  scaleY: 0.68,
+  alpha: 0.22,
+});
+
+/**
+ * Aligns battle SFX cue delay (seconds) with staggered `motionDelayMs`, adding a small
+ * 55ms intra-beat micro-stagger only for repeated `hit-light` cues within the same beat.
+ */
+export function computeBattleAudioDelaySec(
+  motionDelayMs: number,
+  mappedCue: string | null,
+  hitLightIntraBeatIdx: number,
+): number | undefined {
+  const baseSec =
+    Number.isFinite(motionDelayMs) && motionDelayMs > 0 ? motionDelayMs / 1000 : 0;
+  const microSec =
+    mappedCue === 'hit-light' && hitLightIntraBeatIdx > 0
+      ? Math.min(0.33, hitLightIntraBeatIdx * 0.055)
+      : 0;
+  const totalSec = baseSec + microSec;
+  return totalSec > 0 ? totalSec : undefined;
+}

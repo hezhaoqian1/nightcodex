@@ -35,7 +35,7 @@ export function mountNightcodexApp(rootElement: HTMLElement | null): NightcodexA
   const scene = new ExploreScene({ uiContainer: shell });
 
   const config: Phaser.Types.Core.GameConfig = {
-    type: Phaser.AUTO,
+    type: Phaser.CANVAS,
     parent: canvasHost,
     width: VIEWPORT.width,
     height: VIEWPORT.height,

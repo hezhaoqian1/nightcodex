@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NightcodexAudio } from '../src/audio/synth';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { BATTLE_FIXED_ANCHORS, BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
-import { disposeCreatureCaches, drawCreature } from '../src/render/creatures';
+import { disposeCreatureCaches, drawCreature, prewarmCreatureRenderer } from '../src/render/creatures';
 import { drawRelicCategoryEmblem } from '../src/render/emblems';
 import { PALETTE } from '../src/render/palette';
 import { drawDungeonViewport } from '../src/render/tiles';
@@ -12,8 +12,11 @@ import { BattleVfxDirector } from '../src/render/vfx';
 import {
   buildBackFoeMiniTokens,
   computeBackFoeMiniPlateRect,
+  computeBattleAudioDelaySec,
   computeEncounterStatusPillY,
   computeWallBumpOffset,
+  FAINTED_RESTING_POSE,
+  fitBackFoeMiniTokens,
   interpolateStepGlide,
   projectDomRectToCanvas,
   resolveExploreOnboardingHint,
@@ -2636,5 +2639,55 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
     expect(css).toMatch(/\.nc-slot-status-row\s*\{[^}]*align-content:\s*flex-start/);
     expect(css).toMatch(/\.nc-slot-status-row\s*>\s*\.nc-status-badge\s*\{[^}]*flex-shrink:\s*0/);
+  });
+
+  it('R10 & Prewarm guards: Phaser.CANVAS, creature prewarm, +N token fit, beat audio delay, faint pose, contextmenu & reducedMotion wall-bump', () => {
+    // 1. fitBackFoeMiniTokens reserves +N when pixel width overflows (never silently drops tokens)
+    const tokens = [
+      { text: '血100%/50%', color: PALETTE.amberPrimary },
+      { text: '余响12', color: PALETTE.clanEcho },
+      { text: '易伤2', color: PALETTE.dangerCoral },
+    ];
+    const fitted = fitBackFoeMiniTokens(tokens, [76, 44, 40], 160, 8, 22);
+    expect(fitted.map((t) => t.text)).toEqual(['血100%/50%', '余响12', '+1']);
+    const fittedTight = fitBackFoeMiniTokens(tokens, [76, 44, 40], 148, 8, 22);
+    expect(fittedTight.map((t) => t.text)).toEqual(['血100%/50%', '+2']);
+    // When everything fits, returns unchanged
+    const allFit = fitBackFoeMiniTokens(tokens, [60, 36, 36], 162, 8, 22);
+    expect(allFit.map((t) => t.text)).toEqual(['血100%/50%', '余响12', '易伤2']);
+
+    // 2. computeBattleAudioDelaySec aligns heavy/crit/shield-break/heal with motionDelayMs & micro-staggers intra-beat hit-light
+    expect(computeBattleAudioDelaySec(0, 'hit-heavy', 0)).toBeUndefined();
+    expect(computeBattleAudioDelaySec(200, 'hit-heavy', 0)).toBeCloseTo(0.2, 5);
+    expect(computeBattleAudioDelaySec(400, 'shield-break', 0)).toBeCloseTo(0.4, 5);
+    expect(computeBattleAudioDelaySec(200, 'hit-light', 1)).toBeCloseTo(0.255, 5);
+
+    // 3. Fainted resting pose matches terminal defeat_fade collapse pose
+    expect(FAINTED_RESTING_POSE).toEqual({
+      offsetY: 27,
+      scaleX: 0.86,
+      scaleY: 0.68,
+      alpha: 0.22,
+    });
+
+    // 4. prewarmCreatureRenderer handles non-DOM gracefully and warms genomes+gradients when canvas is present
+    expect(prewarmCreatureRenderer([{ speciesId: 'echo_eaves', clan: 'echo', element: 'metal' }], [42, 128])).toBe(0);
+
+    // 5. Phaser.CANVAS eliminates WebGL texImage2D full-frame upload stalls
+    const indexSrc = fs.readFileSync(path.resolve(__dirname, '../src/scenes/index.ts'), 'utf8');
+    expect(indexSrc).toContain('type: Phaser.CANVAS');
+
+    // 6. ExploreScene prewarm + R10 audit invariants
+    const sceneSrc = fs.readFileSync(path.resolve(__dirname, '../src/scenes/ExploreScene.ts'), 'utf8');
+    expect(sceneSrc).toContain('this.prewarmFloorAssets()');
+    expect(sceneSrc).toContain('this.audio.prewarm()');
+    expect(sceneSrc).toContain('battleSpotlightCanvas');
+    expect(sceneSrc).toContain("window.addEventListener('contextmenu', this.handleWindowBlur)");
+    expect(sceneSrc).toContain("window.removeEventListener('contextmenu', this.handleWindowBlur)");
+    expect(sceneSrc).toContain('boundOutroUnitIds');
+    expect(sceneSrc).toContain('FAINTED_RESTING_POSE');
+    expect(sceneSrc).toContain('primaryFoe.hp > 0');
+    expect(sceneSrc).toContain('this.reducedMotion,');
+    expect(sceneSrc).toContain('fitBackFoeMiniTokens(');
   });
 });

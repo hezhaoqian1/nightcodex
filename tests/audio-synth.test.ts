@@ -2337,4 +2337,26 @@ describe('6. Clean disposal and lifecycle teardown', () => {
     expect(evictedOscCount).toBeGreaterThanOrEqual(16);
     busyAudio.dispose();
   });
+
+  it('prewarm() builds AudioContext and noise buffers without resuming or unlocking, and unlock() reuses it', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'suspended', initialTimeSec: 0.5 });
+    const createContext = vi.fn(() => mockCtx.asAudioContext());
+    const audio = new NightcodexAudio({ createContext });
+
+    expect(audio.prewarm()).toBe(true);
+    expect(createContext).toHaveBeenCalledTimes(1);
+    expect(mockCtx.resumeCallCount).toBe(0);
+    expect(audio.isUnlocked()).toBe(false);
+    // Calling prewarm() again is a cheap idempotent no-op
+    expect(audio.prewarm()).toBe(true);
+    expect(createContext).toHaveBeenCalledTimes(1);
+
+    // First user gesture unlock() reuses the already-built AudioContext & buffers and only calls resume()
+    expect(audio.unlock()).toBe(true);
+    expect(createContext).toHaveBeenCalledTimes(1);
+    expect(mockCtx.resumeCallCount).toBe(1);
+    expect(audio.isUnlocked()).toBe(true);
+    audio.dispose();
+    expect(audio.prewarm()).toBe(false);
+  });
 });
