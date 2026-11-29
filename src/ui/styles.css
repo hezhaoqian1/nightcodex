@@ -1196,6 +1196,56 @@
   color: var(--nc-danger-coral);
 }
 
+/* Battle Switch-In WuXing Matchup & Incoming-Risk Badge (colorblind-safe redundant encoding) */
+
+.nc-switch-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 100%;
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-switch-badge--advantage {
+  border-style: solid;
+  border-color: var(--nc-ally-teal);
+  background: rgba(14, 34, 38, 0.96);
+  color: var(--nc-jade-bright);
+}
+
+.nc-switch-badge--disadvantage {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.96);
+  color: var(--nc-danger-coral);
+}
+
+.nc-switch-badge--risk {
+  border-style: dotted;
+  border-color: var(--nc-amber-primary);
+  background: rgba(40, 29, 18, 0.96);
+  color: var(--nc-amber-bright);
+}
+
+.nc-switch-badge--lethal {
+  border-style: solid;
+  border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px var(--nc-ink-deep);
+  background: var(--nc-danger-coral);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
 /* ---------- Bottom-Right Relic Bar ---------- */
 
 .nc-relic-panel {
@@ -2137,6 +2187,10 @@
   }
 
   .nc-status-badge {
+    padding: 1px 4px;
+  }
+
+  .nc-switch-badge {
     padding: 1px 4px;
   }
 
