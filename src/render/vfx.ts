@@ -68,6 +68,8 @@ export const VFX_TIMING_MS = {
 const HARD_MAX_PARTICLES = 80;
 const TIME_EPSILON_MS = 0.0001;
 const REDUCED_MOTION_SHAKE_FACTOR = 0;
+const MAX_CAMERA_OFFSET_PX = 6;
+const WARM_IVORY_GLOW = '#FFF6DF';
 const DEFAULT_CODEX_BUTTON_POS: Point2D = Object.freeze({ x: 1060, y: 24 });
 const ZERO_POINT: Point2D = Object.freeze({ x: 0, y: 0 });
 const IDENTITY_TRANSFORM: UnitVfxTransform = Object.freeze({
@@ -120,7 +122,12 @@ type ParticleKind =
   | 'shard'
   | 'hex_shard'
   | 'codex_shard'
-  | 'converge_spark';
+  | 'converge_spark'
+  | 'ember_spark'
+  | 'water_drop'
+  | 'leaf_blade'
+  | 'metal_gleam'
+  | 'rock_chunk';
 
 interface ParticleSlot {
   active: boolean;
@@ -150,6 +157,8 @@ interface ParticleSlot {
 
 type StageEffectKind =
   | 'strike_arc'
+  | 'impact_flash'
+  | 'defeat_ring'
   | 'miss_ghost'
   | 'frost_ring'
   | 'weakness_glyph'
@@ -184,6 +193,7 @@ interface StageEffect {
   targetId: string | null;
   label: string;
   isHeavy: boolean;
+  readonly element?: ElementId | null;
 }
 
 type CalloutTier = 'major' | 'minor';
@@ -412,6 +422,11 @@ function traceEllipseSafe(
   ctx.arc(0, 0, safeRx, 0, Math.PI * 2);
   ctx.restore();
 }
+
+const DASH_EMPTY: number[] = [];
+const DASH_TELEGRAPH: number[] = [6, 5];
+const DASH_DEFEAT_SEAL: number[] = [7, 5];
+const DASH_BIND_SEAL: number[] = [8, 5];
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
   if (typeof ctx.setLineDash === 'function') {
@@ -757,7 +772,6 @@ export class BattleVfxDirector {
 
     let rawX = 0;
     let rawY = 0;
-    let maxAmplitude = 0;
 
     for (let i = 0; i < this.shakes.length; i++) {
       const shake = this.shakes[i];
@@ -769,19 +783,19 @@ export class BattleVfxDirector {
       const amp = shake.amplitude * decay;
       rawX += Math.cos(shake.phaseX + shake.ageMs * shake.freqX) * amp;
       rawY += Math.sin(shake.phaseY + shake.ageMs * shake.freqY) * amp;
-      if (shake.amplitude > maxAmplitude) {
-        maxAmplitude = shake.amplitude;
-      }
     }
 
-    const cap = Math.max(maxAmplitude, 6);
-    rawX = clamp(rawX, -cap, cap);
-    rawY = clamp(rawY, -cap, cap);
+    // Smooth monotonic soft-saturation at +/-6px preserves strict break > crit > hit hierarchy
+    // while honoring the photosensitivity displacement ceiling even when heavy shakes stack.
+    const softX = MAX_CAMERA_OFFSET_PX * Math.tanh(rawX / MAX_CAMERA_OFFSET_PX);
+    const softY = MAX_CAMERA_OFFSET_PX * Math.tanh(rawY / MAX_CAMERA_OFFSET_PX);
 
     const scale = this.reducedMotion ? REDUCED_MOTION_SHAKE_FACTOR : 1;
+    const x = softX * scale;
+    const y = softY * scale;
     return {
-      x: rawX * scale,
-      y: rawY * scale,
+      x: x === 0 ? 0 : x,
+      y: y === 0 ? 0 : y,
     };
   }
 
@@ -999,6 +1013,27 @@ export class BattleVfxDirector {
     });
     if (isFinitePoint(pos)) {
       const startAge = safeDelay > 0 ? -safeDelay : 0;
+      this.pushStageEffect({
+        kind: 'defeat_ring',
+        ageMs: startAge,
+        durationMs: 440,
+        freezeDuringHitstop: true,
+        x: pos.x,
+        y: pos.y,
+        sourceX: pos.x,
+        sourceY: pos.y,
+        auxX: 0,
+        auxY: 0,
+        color: PALETTE.jadeBright,
+        secondaryColor: PALETTE.amberBright,
+        angle: rng() * Math.PI * 2,
+        scale: 1,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: unitId,
+        label: '',
+        isHeavy: true,
+      });
       for (let i = 0; i < 10; i++) {
         const slot = this.acquireParticleSlot();
         if (!slot) break;
@@ -1009,15 +1044,16 @@ export class BattleVfxDirector {
         slot.x = pos.x + spreadX;
         slot.y = pos.y + 8 + (rng() - 0.5) * 26;
         slot.vx = (rng() - 0.5) * 32;
-        slot.vy = -(36 + rng() * 58);
-        slot.ay = -18;
-        slot.drag = 1.8;
-        slot.size = 3.6 + rng() * 2.8;
+        slot.vy = -(44 + rng() * 68);
+        slot.ay = -26;
+        slot.drag = 1.6;
+        slot.size = 4.0 + rng() * 3.0;
         slot.angle = rng() * Math.PI * 2;
-        slot.spin = (rng() - 0.5) * 4;
-        slot.color = i % 3 === 0 ? PALETTE.jadeDark : PALETTE.textMuted;
+        slot.spin = (rng() - 0.5) * 4.5;
+        slot.color =
+          i % 3 === 0 ? PALETTE.jadeBright : i % 3 === 1 ? PALETTE.amberBright : PALETTE.textMuted;
         slot.accentColor = PALETTE.inkDeep;
-        slot.alpha = 0.86;
+        slot.alpha = 0.92;
         slot.freezeDuringHitstop = true;
       }
     }
@@ -1237,7 +1273,7 @@ export class BattleVfxDirector {
     this.pushStageEffect({
       kind: 'strike_arc',
       ageMs: startAge,
-      durationMs: isAdvantage ? 260 : 210,
+      durationMs: isAdvantage ? 310 : 280,
       freezeDuringHitstop: true,
       x: targetPos.x,
       y: targetPos.y,
@@ -1248,48 +1284,51 @@ export class BattleVfxDirector {
       color: primaryColor,
       secondaryColor,
       angle: Math.atan2(dir.y, dir.x),
-      scale: isAdvantage ? 1.15 : 0.92,
+      scale: isAdvantage ? 1.18 : 1.0,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
       label: '',
       isHeavy: isAdvantage,
+      element,
     });
 
-    // 6-8 geometric diamond / ink particles (280ms)
-    const particleCount = 6 + Math.floor(rng() * 3);
-    const baseAngle = Math.atan2(dir.y, dir.x);
-    for (let i = 0; i < particleCount; i++) {
-      const slot = this.acquireParticleSlot();
-      if (!slot) break;
+    // Target-localized warm ivory/elemental impact core burst across hitstop + initial recoil
+    this.pushStageEffect({
+      kind: 'impact_flash',
+      ageMs: startAge,
+      durationMs: isAdvantage ? 115 : 95,
+      freezeDuringHitstop: true,
+      x: targetPos.x,
+      y: targetPos.y,
+      sourceX: sourcePos.x,
+      sourceY: sourcePos.y,
+      auxX: dir.x,
+      auxY: dir.y,
+      color: primaryColor,
+      secondaryColor,
+      angle: Math.atan2(dir.y, dir.x),
+      scale: isAdvantage ? 1.15 : 0.95,
+      seedPhase: rng() * Math.PI * 2,
+      bindChancePct: 0,
+      targetId: event.targetId,
+      label: '',
+      isHeavy: isAdvantage,
+      element,
+    });
 
-      const spread = (rng() - 0.5) * Math.PI * 1.15;
-      const angle = baseAngle + spread;
-      const speed = 135 + rng() * 190;
-      const isInk = i % 3 === 0;
-      const color = isInk
-        ? PALETTE.inkWash
-        : i % 2 === 0
-          ? primaryColor
-          : secondaryColor;
-
-      slot.kind = isInk ? 'ink_drop' : 'diamond';
-      slot.ageMs = startAge;
-      slot.durationMs = 280;
-      slot.x = targetPos.x + (rng() - 0.5) * 14;
-      slot.y = targetPos.y + (rng() - 0.5) * 14;
-      slot.vx = Math.cos(angle) * speed;
-      slot.vy = Math.sin(angle) * speed - 24;
-      slot.ay = 220;
-      slot.drag = 3.2;
-      slot.size = isInk ? 4.5 + rng() * 3 : 4 + rng() * 3.5;
-      slot.angle = angle;
-      slot.spin = (rng() - 0.5) * 9;
-      slot.color = color;
-      slot.accentColor = PALETTE.inkDeep;
-      slot.alpha = 1;
-      slot.freezeDuringHitstop = true;
-    }
+    // 8 crisp elemental particles (10 on advantage) with element-specific physics & silhouettes
+    this.spawnElementalImpactParticles(
+      targetPos,
+      dir,
+      element,
+      isAdvantage ? 10 : 8,
+      startAge,
+      primaryColor,
+      secondaryColor,
+      false,
+      rng,
+    );
 
     const valStr = formatCalloutNumber(event.value);
     const calloutBaseY = targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY;
@@ -1298,7 +1337,7 @@ export class BattleVfxDirector {
         targetPos.x,
         calloutBaseY,
         valStr ? `${valStr} 克▲` : '克▲',
-        24,
+        22,
         PALETTE.amberBright,
         element,
         false,
@@ -1363,7 +1402,7 @@ export class BattleVfxDirector {
         delayMs: safeDelay,
         dirX: dir.x,
         dirY: dir.y,
-        distance: 42,
+        distance: 44,
         arcHeight: 0,
         seedPhase: 0,
         freezeDuringHitstop: true,
@@ -1380,20 +1419,20 @@ export class BattleVfxDirector {
         delayMs: safeDelay,
         dirX: dir.x,
         dirY: dir.y,
-        distance: 18,
+        distance: 20,
         arcHeight: 0,
         seedPhase: 0,
         freezeDuringHitstop: true,
       });
     }
 
-    this.addCameraShake(4, 160, rng, safeDelay);
+    this.addCameraShake(6.5, 200, rng, safeDelay);
 
     const accentColor = element ? ELEMENT_COLORS[element] : PALETTE.elFire;
     this.pushStageEffect({
       kind: 'strike_arc',
       ageMs: startAge,
-      durationMs: 280,
+      durationMs: 360,
       freezeDuringHitstop: true,
       x: targetPos.x,
       y: targetPos.y,
@@ -1404,46 +1443,51 @@ export class BattleVfxDirector {
       color: PALETTE.amberBright,
       secondaryColor: accentColor,
       angle: Math.atan2(dir.y, dir.x),
-      scale: 1.32,
+      scale: 1.55,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
       label: '',
       isHeavy: true,
+      element,
     });
 
-    // 14 sharp ember/amber geometric shards (380ms)
-    const baseAngle = Math.atan2(dir.y, dir.x);
-    for (let i = 0; i < 14; i++) {
-      const slot = this.acquireParticleSlot();
-      if (!slot) break;
+    // Dramatic crit core impact flash burst across hitstop + initial recoil
+    this.pushStageEffect({
+      kind: 'impact_flash',
+      ageMs: startAge,
+      durationMs: 145,
+      freezeDuringHitstop: true,
+      x: targetPos.x,
+      y: targetPos.y,
+      sourceX: sourcePos.x,
+      sourceY: sourcePos.y,
+      auxX: dir.x,
+      auxY: dir.y,
+      color: PALETTE.amberBright,
+      secondaryColor: accentColor,
+      angle: Math.atan2(dir.y, dir.x),
+      scale: 1.5,
+      seedPhase: rng() * Math.PI * 2,
+      bindChancePct: 0,
+      targetId: event.targetId,
+      label: '',
+      isHeavy: true,
+      element,
+    });
 
-      const angle = baseAngle + ((i / 14) - 0.5) * Math.PI * 1.65 + (rng() - 0.5) * 0.25;
-      const speed = 175 + rng() * 240;
-      const color =
-        i % 3 === 0
-          ? PALETTE.amberBright
-          : i % 3 === 1
-            ? PALETTE.amberPrimary
-            : accentColor;
-
-      slot.kind = i % 4 === 0 ? 'diamond' : 'shard';
-      slot.ageMs = startAge;
-      slot.durationMs = 380;
-      slot.x = targetPos.x + (rng() - 0.5) * 16;
-      slot.y = targetPos.y + (rng() - 0.5) * 16;
-      slot.vx = Math.cos(angle) * speed;
-      slot.vy = Math.sin(angle) * speed - 35;
-      slot.ay = 260;
-      slot.drag = 2.8;
-      slot.size = 5 + rng() * 4.5;
-      slot.angle = angle;
-      slot.spin = (rng() - 0.5) * 12;
-      slot.color = color;
-      slot.accentColor = PALETTE.inkDeep;
-      slot.alpha = 1;
-      slot.freezeDuringHitstop = true;
-    }
+    // 20 heavy elemental crit particles (400ms)
+    this.spawnElementalImpactParticles(
+      targetPos,
+      dir,
+      element,
+      20,
+      startAge,
+      PALETTE.amberBright,
+      accentColor,
+      true,
+      rng,
+    );
 
     const valStr = formatCalloutNumber(event.value);
     const relSuffix =
@@ -1457,7 +1501,7 @@ export class BattleVfxDirector {
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
       text,
-      24,
+      30,
       PALETTE.amberBright,
       element,
       false,
@@ -1467,6 +1511,123 @@ export class BattleVfxDirector {
       undefined,
       safeDelay,
     );
+  }
+
+  private spawnElementalImpactParticles(
+    targetPos: Point2D,
+    dir: Point2D,
+    element: ElementId | null,
+    count: number,
+    startAge: number,
+    primaryColor: string,
+    secondaryColor: string,
+    isCrit: boolean,
+    rng: () => number,
+  ): void {
+    const baseAngle = Math.atan2(dir.y, dir.x);
+    const durationMs = isCrit ? 400 : 300;
+    const denom = Math.max(1, count - 1);
+
+    for (let i = 0; i < count; i++) {
+      const slot = this.acquireParticleSlot();
+      if (!slot) break;
+
+      const spreadArc = isCrit ? Math.PI * 1.65 : Math.PI * 1.15;
+      const angle = baseAngle + ((i / denom) - 0.5) * spreadArc + (rng() - 0.5) * 0.28;
+      slot.ageMs = startAge;
+      slot.durationMs = durationMs;
+      slot.x = targetPos.x + (rng() - 0.5) * (isCrit ? 20 : 14);
+      slot.y = targetPos.y + (rng() - 0.5) * (isCrit ? 20 : 14);
+      slot.alpha = 1;
+      slot.freezeDuringHitstop = true;
+
+      if (element === 'fire') {
+        const horiz = (rng() - 0.5) * (isCrit ? 190 : 120) + Math.cos(baseAngle) * (isCrit ? 75 : 42);
+        slot.kind = 'ember_spark';
+        slot.x = targetPos.x + ((i / denom) - 0.5) * (isCrit ? 52 : 34) + (rng() - 0.5) * 10;
+        slot.y = targetPos.y + 10 + (rng() - 0.5) * 22;
+        slot.vx = horiz;
+        slot.vy = -(95 + rng() * (isCrit ? 175 : 120));
+        slot.ay = -145; // Negative gravity: blazing cinders rise skyward!
+        slot.drag = 1.6;
+        slot.size = (isCrit ? 5.2 : 4.0) + rng() * (isCrit ? 4.2 : 3.0);
+        slot.angle = -Math.PI * 0.5 + (rng() - 0.5) * 0.6;
+        slot.spin = (rng() - 0.5) * 7;
+        slot.color =
+          i % 3 === 0 ? WARM_IVORY_GLOW : i % 3 === 1 ? PALETTE.amberBright : PALETTE.elFire;
+        slot.accentColor = PALETTE.inkDeep;
+      } else if (element === 'water') {
+        const speed = (isCrit ? 175 : 130) + rng() * (isCrit ? 210 : 150);
+        slot.kind = 'water_drop';
+        slot.vx = Math.cos(angle) * speed;
+        slot.vy = Math.sin(angle) * speed - (isCrit ? 110 : 75);
+        slot.ay = 290; // Gravity-arcing water droplets
+        slot.drag = 1.9;
+        slot.size = (isCrit ? 5.0 : 3.8) + rng() * (isCrit ? 3.8 : 2.8);
+        slot.angle = angle;
+        slot.spin = 0;
+        slot.color =
+          i % 3 === 0 ? WARM_IVORY_GLOW : i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright;
+        slot.accentColor = PALETTE.inkDeep;
+      } else if (element === 'wood') {
+        const speed = (isCrit ? 165 : 120) + rng() * (isCrit ? 200 : 145);
+        slot.kind = 'leaf_blade';
+        slot.vx = Math.cos(angle) * speed;
+        slot.vy = Math.sin(angle) * speed - (isCrit ? 55 : 34);
+        slot.ay = 75; // Gently swirling petal-leaf flutter
+        slot.drag = 3.4;
+        slot.size = (isCrit ? 5.8 : 4.6) + rng() * (isCrit ? 3.8 : 2.8);
+        slot.angle = rng() * Math.PI * 2;
+        slot.spin = (i % 2 === 0 ? 1 : -1) * (10 + rng() * 8);
+        slot.color =
+          i % 3 === 0 ? PALETTE.amberBright : i % 2 === 0 ? PALETTE.elWood : PALETTE.jadeBright;
+        slot.accentColor = PALETTE.inkDeep;
+      } else if (element === 'metal') {
+        const speed = (isCrit ? 290 : 220) + rng() * (isCrit ? 260 : 190);
+        slot.kind = 'metal_gleam';
+        slot.vx = Math.cos(angle) * speed;
+        slot.vy = Math.sin(angle) * speed;
+        slot.ay = 35; // Ultra-fast linear steel needle ricochets
+        slot.drag = 2.6;
+        slot.size = (isCrit ? 6.2 : 4.8) + rng() * (isCrit ? 4.2 : 3.0);
+        slot.angle = angle;
+        slot.spin = 0;
+        slot.color =
+          i % 3 === 0 ? WARM_IVORY_GLOW : i % 3 === 1 ? PALETTE.elMetal : PALETTE.amberBright;
+        slot.accentColor = PALETTE.inkDeep;
+      } else if (element === 'earth') {
+        slot.kind = 'rock_chunk';
+        slot.x = targetPos.x + ((i / denom) - 0.5) * (isCrit ? 58 : 38) + (rng() - 0.5) * 10;
+        slot.y = targetPos.y + 16 + (rng() - 0.5) * 14;
+        slot.vx = ((i / denom) - 0.5) * (isCrit ? 260 : 180) + (rng() - 0.5) * 55;
+        slot.vy = -(isCrit ? 195 + rng() * 175 : 140 + rng() * 125);
+        slot.ay = 420; // Heavy basalt gravity slamming stone chunks back down!
+        slot.drag = 1.1;
+        slot.size = (isCrit ? 6.0 : 4.6) + rng() * (isCrit ? 4.0 : 2.8);
+        slot.angle = rng() * Math.PI * 2;
+        slot.spin = (rng() - 0.5) * 10;
+        slot.color =
+          i % 3 === 0 ? PALETTE.amberBright : i % 3 === 1 ? PALETTE.elEarth : PALETTE.inkMid;
+        slot.accentColor = PALETTE.elEarth;
+      } else {
+        const speed = (isCrit ? 175 : 135) + rng() * (isCrit ? 240 : 190);
+        const isInk = !isCrit && i % 3 === 0;
+        slot.kind = isCrit ? (i % 4 === 0 ? 'diamond' : 'shard') : isInk ? 'ink_drop' : 'diamond';
+        slot.vx = Math.cos(angle) * speed;
+        slot.vy = Math.sin(angle) * speed - (isCrit ? 35 : 24);
+        slot.ay = isCrit ? 260 : 220;
+        slot.drag = isCrit ? 2.8 : 3.2;
+        slot.size = isCrit ? 5 + rng() * 4.5 : isInk ? 4.5 + rng() * 3 : 4 + rng() * 3.5;
+        slot.angle = angle;
+        slot.spin = (rng() - 0.5) * (isCrit ? 12 : 9);
+        slot.color = isInk
+          ? PALETTE.inkWash
+          : i % 2 === 0
+            ? primaryColor
+            : secondaryColor;
+        slot.accentColor = PALETTE.inkDeep;
+      }
+    }
   }
 
   private triggerMiss(
@@ -1544,7 +1705,7 @@ export class BattleVfxDirector {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay);
-    this.addCameraShake(6, 220, rng, safeDelay);
+    this.addCameraShake(8, 240, rng, safeDelay);
 
     if (event.targetId) {
       this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
@@ -1556,7 +1717,7 @@ export class BattleVfxDirector {
         delayMs: safeDelay,
         dirX: dir.x,
         dirY: dir.y,
-        distance: 14,
+        distance: 18,
         arcHeight: 0,
         seedPhase: 0,
         freezeDuringHitstop: true,
@@ -1566,7 +1727,7 @@ export class BattleVfxDirector {
     this.pushStageEffect({
       kind: 'frost_ring',
       ageMs: startAge,
-      durationMs: 420,
+      durationMs: 460,
       freezeDuringHitstop: true,
       x: targetPos.x,
       y: targetPos.y,
@@ -1577,7 +1738,7 @@ export class BattleVfxDirector {
       color: PALETTE.elWater,
       secondaryColor: PALETTE.jadeBright,
       angle: rng() * Math.PI * 2,
-      scale: 1,
+      scale: 1.2,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
@@ -1585,28 +1746,52 @@ export class BattleVfxDirector {
       isHeavy: true,
     });
 
-    // 20 hexagonal elWater & jadeBright ice-jade shatter shards (460ms)
-    for (let i = 0; i < 20; i++) {
+    // Target-localized shatter core flash across hitstop + initial recoil
+    this.pushStageEffect({
+      kind: 'impact_flash',
+      ageMs: startAge,
+      durationMs: 160,
+      freezeDuringHitstop: true,
+      x: targetPos.x,
+      y: targetPos.y,
+      sourceX: targetPos.x,
+      sourceY: targetPos.y,
+      auxX: 0,
+      auxY: 0,
+      color: PALETTE.elWater,
+      secondaryColor: PALETTE.jadeBright,
+      angle: rng() * Math.PI * 2,
+      scale: 1.65,
+      seedPhase: rng() * Math.PI * 2,
+      bindChancePct: 0,
+      targetId: event.targetId,
+      label: '',
+      isHeavy: true,
+    });
+
+    // 24 big bright hexagonal elWater & jadeBright ice-jade barrier shatter shards (460ms)
+    for (let i = 0; i < 24; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
 
-      const angle = (i / 20) * Math.PI * 2 + (rng() - 0.5) * 0.24;
-      const speed = 120 + rng() * 220;
+      const angle = (i / 24) * Math.PI * 2 + (rng() - 0.5) * 0.22;
+      const speed = 135 + rng() * 255;
       const isWater = i % 2 === 0;
 
       slot.kind = 'hex_shard';
       slot.ageMs = startAge;
       slot.durationMs = 460;
-      slot.x = targetPos.x + Math.cos(angle) * (24 + rng() * 20);
-      slot.y = targetPos.y + Math.sin(angle) * (24 + rng() * 20);
+      slot.x = targetPos.x + Math.cos(angle) * (24 + rng() * 22);
+      slot.y = targetPos.y + Math.sin(angle) * (24 + rng() * 22);
       slot.vx = Math.cos(angle) * speed;
-      slot.vy = Math.sin(angle) * speed - 30;
-      slot.ay = 210;
-      slot.drag = 2.4;
-      slot.size = 5.5 + rng() * 4.5;
+      slot.vy = Math.sin(angle) * speed - 38;
+      slot.ay = 225;
+      slot.drag = 2.2;
+      slot.size = 6.5 + rng() * 5.0;
       slot.angle = rng() * Math.PI * 2;
-      slot.spin = (rng() - 0.5) * 10;
-      slot.color = isWater ? PALETTE.elWater : PALETTE.jadeBright;
+      slot.spin = (rng() - 0.5) * 11;
+      slot.color =
+        i % 4 === 0 ? WARM_IVORY_GLOW : isWater ? PALETTE.elWater : PALETTE.jadeBright;
       slot.accentColor = isWater ? PALETTE.jadeBright : PALETTE.textPrimary;
       slot.alpha = 1;
       slot.freezeDuringHitstop = true;
@@ -1616,7 +1801,7 @@ export class BattleVfxDirector {
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
       '破盾',
-      18,
+      26,
       PALETTE.elWater,
       null,
       false,
@@ -2423,45 +2608,46 @@ export class BattleVfxDirector {
       });
     }
 
-    // 16 warm amber diamond motes gently dispersing
-    for (let i = 0; i < 16; i++) {
+    // 14 radiant jade/amber resonance motes dispersing cleanly from the sealed target
+    for (let i = 0; i < 14; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
 
-      const angle = (i / 16) * Math.PI * 2 + (rng() - 0.5) * 0.25;
-      const speed = 55 + rng() * 95;
+      const angle = (i / 14) * Math.PI * 2 + (rng() - 0.5) * 0.24;
+      const speed = 64 + rng() * 110;
       slot.kind = 'diamond';
       slot.ageMs = 0;
       slot.durationMs = VFX_TIMING_MS.bindSuccessTotal;
-      slot.x = targetPos.x + Math.cos(angle) * 10;
-      slot.y = targetPos.y + Math.sin(angle) * 10;
+      slot.x = targetPos.x + Math.cos(angle) * 12;
+      slot.y = targetPos.y + Math.sin(angle) * 12;
       slot.vx = Math.cos(angle) * speed;
-      slot.vy = Math.sin(angle) * speed - 22;
-      slot.ay = -18;
-      slot.drag = 2.2;
-      slot.size = 3.8 + rng() * 3.0;
+      slot.vy = Math.sin(angle) * speed - 26;
+      slot.ay = -22;
+      slot.drag = 2.1;
+      slot.size = 4.4 + rng() * 3.2;
       slot.angle = angle;
-      slot.spin = (rng() - 0.5) * 5;
-      slot.color = i % 2 === 0 ? PALETTE.amberBright : PALETTE.amberPrimary;
+      slot.spin = (rng() - 0.5) * 6;
+      slot.color =
+        i % 3 === 0 ? PALETTE.jadeBright : i % 3 === 1 ? PALETTE.amberBright : PALETTE.amberPrimary;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 1;
       slot.freezeDuringHitstop = false;
     }
 
-    // 12 golden seal shards arcing toward codexTargetPos (default (1060, 24))
-    for (let i = 0; i < 12; i++) {
+    // 14 golden-jade seal rune shards arcing toward codexTargetPos (total = 28 particles)
+    for (let i = 0; i < 14; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
 
-      const spreadAngle = (i / 12) * Math.PI * 2 + rng() * 0.3;
-      const sx = targetPos.x + Math.cos(spreadAngle) * (12 + rng() * 22);
-      const sy = targetPos.y + Math.sin(spreadAngle) * (12 + rng() * 22);
-      const midX = (sx + codexPos.x) * 0.5 + (rng() - 0.5) * 140;
-      const midY = Math.min(sy, codexPos.y) - (65 + rng() * 95);
+      const spreadAngle = (i / 14) * Math.PI * 2 + rng() * 0.28;
+      const sx = targetPos.x + Math.cos(spreadAngle) * (12 + rng() * 24);
+      const sy = targetPos.y + Math.sin(spreadAngle) * (12 + rng() * 24);
+      const midX = (sx + codexPos.x) * 0.5 + (rng() - 0.5) * 145;
+      const midY = Math.min(sy, codexPos.y) - (68 + rng() * 98);
 
       slot.kind = 'codex_shard';
       slot.ageMs = 0;
-      slot.durationMs = 260 + Math.floor(rng() * 110);
+      slot.durationMs = 260 + Math.floor(rng() * 115);
       slot.startX = sx;
       slot.startY = sy;
       slot.ctrlX = midX;
@@ -2474,11 +2660,12 @@ export class BattleVfxDirector {
       slot.vy = 0;
       slot.ay = 0;
       slot.drag = 0;
-      slot.size = 4.6 + rng() * 2.4;
+      slot.size = 5.0 + rng() * 2.6;
       slot.angle = Math.atan2(midY - sy, midX - sx);
       slot.spin = 8;
-      slot.color = i % 3 === 0 ? PALETTE.textPrimary : PALETTE.amberBright;
-      slot.accentColor = PALETTE.amberPrimary;
+      slot.color =
+        i % 4 === 0 ? PALETTE.jadeBright : i % 3 === 0 ? PALETTE.textPrimary : PALETTE.amberBright;
+      slot.accentColor = i % 4 === 0 ? PALETTE.jadeMid : PALETTE.amberPrimary;
       slot.alpha = 1;
       slot.freezeDuringHitstop = false;
     }
@@ -3465,26 +3652,172 @@ export class BattleVfxDirector {
 
         case 'codex_shard': {
           // Framerate-independent golden ribbon wake trailing along Bezier tangent
-          const wakeLen = 16 * Math.sin(t * Math.PI);
+          const wakeLen = 18 * Math.sin(t * Math.PI);
           if (wakeLen > 1) {
             ctx.beginPath();
             ctx.moveTo(p.x - Math.cos(p.angle) * wakeLen, p.y - Math.sin(p.angle) * wakeLen);
             ctx.lineTo(p.x, p.y);
-            ctx.strokeStyle = withAlpha(p.accentColor, 0.75);
-            ctx.lineWidth = 2;
+            ctx.strokeStyle = withAlpha(p.accentColor, 0.8);
+            ctx.lineWidth = 2.2;
             ctx.lineCap = 'round';
             ctx.stroke();
           }
 
           ctx.translate(p.x, p.y);
           ctx.rotate(p.angle);
-          const sc = 0.85 + 0.35 * Math.sin(t * Math.PI);
+          const sc = 0.85 + 0.38 * Math.sin(t * Math.PI);
           ctx.beginPath();
           traceDiamond(ctx, 0, 0, p.size * 1.25 * sc, p.size * 0.56 * sc);
           ctx.fillStyle = p.color;
           ctx.fill();
           ctx.strokeStyle = PALETTE.inkDeep;
           ctx.lineWidth = 1;
+          ctx.stroke();
+          break;
+        }
+
+        case 'ember_spark': {
+          // Rising jagged flame cinder with bright warm-ivory hot tip
+          const sc = 1 - 0.3 * t;
+          const velAngle = Math.hypot(p.vx, p.vy) > 5 ? Math.atan2(p.vy, p.vx) : p.angle;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(velAngle);
+          ctx.beginPath();
+          ctx.moveTo(p.size * 1.65 * sc, 0);
+          ctx.lineTo(p.size * 0.15 * sc, p.size * 0.58 * sc);
+          ctx.lineTo(-p.size * 0.65 * sc, p.size * 0.24 * sc);
+          ctx.lineTo(-p.size * 1.35 * sc, 0);
+          ctx.lineTo(-p.size * 0.65 * sc, -p.size * 0.24 * sc);
+          ctx.lineTo(p.size * 0.15 * sc, -p.size * 0.58 * sc);
+          ctx.closePath();
+          ctx.fillStyle = p.color;
+          ctx.fill();
+          ctx.strokeStyle = p.accentColor;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          // Hot inner cinder streak
+          ctx.beginPath();
+          ctx.moveTo(-p.size * 0.4 * sc, 0);
+          ctx.lineTo(p.size * 0.95 * sc, 0);
+          ctx.strokeStyle = WARM_IVORY_GLOW;
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          break;
+        }
+
+        case 'water_drop': {
+          // Velocity-aligned curved teardrop water bead with specular highlight
+          const sc = 1 - 0.25 * t;
+          const velAngle = Math.hypot(p.vx, p.vy) > 5 ? Math.atan2(p.vy, p.vx) : p.angle;
+          const r = Math.max(1.2, p.size * sc);
+          ctx.translate(p.x, p.y);
+          ctx.rotate(velAngle);
+          ctx.beginPath();
+          ctx.moveTo(-r * 1.45, 0);
+          if (typeof ctx.quadraticCurveTo === 'function') {
+            ctx.quadraticCurveTo(r * 0.15, -r * 0.9, r * 0.95, 0);
+            ctx.quadraticCurveTo(r * 0.15, r * 0.9, -r * 1.45, 0);
+          } else {
+            ctx.lineTo(r * 0.2, -r * 0.65);
+            ctx.lineTo(r * 0.95, 0);
+            ctx.lineTo(r * 0.2, r * 0.65);
+          }
+          ctx.closePath();
+          ctx.fillStyle = p.color;
+          ctx.fill();
+          ctx.strokeStyle = p.accentColor;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          break;
+        }
+
+        case 'leaf_blade': {
+          // Spinning botanical leaf/petal shard with central midrib vein
+          const sc = 1 - 0.2 * t;
+          const r = Math.max(1.4, p.size * sc);
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.angle);
+          ctx.beginPath();
+          ctx.moveTo(-r * 1.25, 0);
+          if (typeof ctx.quadraticCurveTo === 'function') {
+            ctx.quadraticCurveTo(0, -r * 0.92, r * 1.25, 0);
+            ctx.quadraticCurveTo(0, r * 0.92, -r * 1.25, 0);
+          } else {
+            ctx.lineTo(0, -r * 0.62);
+            ctx.lineTo(r * 1.25, 0);
+            ctx.lineTo(0, r * 0.62);
+          }
+          ctx.closePath();
+          ctx.fillStyle = p.color;
+          ctx.fill();
+          ctx.strokeStyle = p.accentColor;
+          ctx.lineWidth = 0.95;
+          ctx.stroke();
+          // Central leaf midrib vein
+          ctx.beginPath();
+          ctx.moveTo(-r * 0.85, 0);
+          ctx.lineTo(r * 0.85, 0);
+          ctx.strokeStyle = PALETTE.jadeBright;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          break;
+        }
+
+        case 'metal_gleam': {
+          // High-velocity razor-thin steel needle ricochet spark + glint tail
+          const sc = 1 - 0.26 * t;
+          const velAngle = Math.hypot(p.vx, p.vy) > 5 ? Math.atan2(p.vy, p.vx) : p.angle;
+          const len = Math.max(2.5, p.size * 2.4 * sc);
+          const halfW = Math.max(0.8, p.size * 0.34 * sc);
+          ctx.translate(p.x, p.y);
+          ctx.rotate(velAngle);
+          // Metallic streak wake
+          ctx.beginPath();
+          ctx.moveTo(-len * 1.35, 0);
+          ctx.lineTo(len * 0.4, 0);
+          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, 0.72);
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          // Razor needle body
+          ctx.beginPath();
+          ctx.moveTo(len, 0);
+          ctx.lineTo(0, halfW);
+          ctx.lineTo(-len * 0.75, 0);
+          ctx.lineTo(0, -halfW);
+          ctx.closePath();
+          ctx.fillStyle = p.color;
+          ctx.fill();
+          ctx.strokeStyle = p.accentColor;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          break;
+        }
+
+        case 'rock_chunk': {
+          // Chunky 5-sided angular basalt boulder shard with mineral bevel
+          const sc = 1 - 0.16 * t;
+          const r = Math.max(1.8, p.size * sc);
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.angle);
+          ctx.beginPath();
+          ctx.moveTo(-r * 0.85, -r * 0.45);
+          ctx.lineTo(r * 0.15, -r * 1.05);
+          ctx.lineTo(r * 1.02, -r * 0.22);
+          ctx.lineTo(r * 0.58, r * 0.92);
+          ctx.lineTo(-r * 0.78, r * 0.68);
+          ctx.closePath();
+          ctx.fillStyle = p.color;
+          ctx.fill();
+          ctx.strokeStyle = PALETTE.inkDeep;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          // Chiseled mineral ridge bevel
+          ctx.beginPath();
+          ctx.moveTo(-r * 0.55, -r * 0.2);
+          ctx.lineTo(r * 0.12, -r * 0.68);
+          ctx.lineTo(r * 0.65, -r * 0.12);
+          ctx.strokeStyle = p.accentColor;
+          ctx.lineWidth = 1.0;
           ctx.stroke();
           break;
         }
@@ -3509,6 +3842,12 @@ export class BattleVfxDirector {
     switch (effect.kind) {
       case 'strike_arc':
         this.drawStrikeArc(ctx, effect);
+        break;
+      case 'impact_flash':
+        this.drawImpactFlash(ctx, effect);
+        break;
+      case 'defeat_ring':
+        this.drawDefeatRing(ctx, effect);
         break;
       case 'miss_ghost':
         this.drawMissGhost(ctx, effect);
@@ -3556,47 +3895,75 @@ export class BattleVfxDirector {
 
   private drawStrikeArc(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
-    const alpha = 1 - easeOutQuad(t);
+    // Bold full-opacity punch on t = 0..0.24 (including hitstop freeze & recoil entry), smooth decay after
+    const alpha = t < 0.24 ? 1 : 1 - easeOutQuad((t - 0.24) / 0.76);
     if (alpha <= 0.01) return;
+
+    const e = easeOutCubic(t);
+    const isCrit = effect.isHeavy && effect.scale >= 1.4;
 
     ctx.save();
     // Subtle ground directional telegraph line from attacker to defender
     if (t < 0.55) {
-      const lineAlpha = (1 - t / 0.55) * 0.42;
+      const lineAlpha = (1 - t / 0.55) * 0.44;
       ctx.strokeStyle = withAlpha(effect.color, lineAlpha);
-      ctx.lineWidth = effect.isHeavy ? 2 : 1.25;
-      setLineDashSafe(ctx, [6, 5]);
+      ctx.lineWidth = effect.isHeavy ? 2.2 : 1.3;
+      setLineDashSafe(ctx, DASH_TELEGRAPH);
       ctx.beginPath();
       ctx.moveTo(effect.sourceX, effect.sourceY + 34);
       ctx.lineTo(effect.x, effect.y + 34);
       ctx.stroke();
-      setLineDashSafe(ctx, []);
+      setLineDashSafe(ctx, DASH_EMPTY);
     }
 
-    // Crisp calligraphic geometric slash arc across target
     ctx.translate(effect.x, effect.y);
-    ctx.rotate(effect.angle - 0.45);
-    const radius = (34 + 18 * easeOutCubic(t)) * effect.scale;
-    const sweep = Math.PI * (0.68 + 0.14 * t);
 
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85);
-    ctx.lineWidth = (effect.isHeavy ? 8 : 5.5) * (1 - t * 0.45);
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, -sweep * 0.5, sweep * 0.5);
-    ctx.stroke();
+    switch (effect.element) {
+      case 'fire':
+        this.drawFireStrike(ctx, effect, t, e, alpha);
+        break;
+      case 'water':
+        this.drawWaterStrike(ctx, effect, t, e, alpha);
+        break;
+      case 'wood':
+        this.drawWoodStrike(ctx, effect, t, e, alpha);
+        break;
+      case 'metal':
+        this.drawMetalStrike(ctx, effect, t, e, alpha);
+        break;
+      case 'earth':
+        this.drawEarthStrike(ctx, effect, t, e, alpha);
+        break;
+      default: {
+        // Fallback calligraphic dark-ink slash arc
+        ctx.save();
+        ctx.rotate(effect.angle - 0.45);
+        const radius = (36 + 20 * e) * effect.scale;
+        const sweep = Math.PI * (0.72 + 0.14 * t);
 
-    ctx.strokeStyle = withAlpha(effect.color, alpha);
-    ctx.lineWidth = (effect.isHeavy ? 4.2 : 2.8) * (1 - t * 0.45);
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, -sweep * 0.46, sweep * 0.46);
-    ctx.stroke();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88);
+        ctx.lineWidth = Math.max(1.2, (effect.isHeavy ? 8.5 : 5.8) * (1 - t * 0.42));
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, -sweep * 0.5, sweep * 0.5);
+        ctx.stroke();
 
-    // Central geometric 4-point star-diamond impact spark on crit / advantage
-    if (effect.isHeavy) {
-      const starR = (22 + 16 * easeOutCubic(t)) * effect.scale;
+        ctx.strokeStyle = withAlpha(effect.color, alpha);
+        ctx.lineWidth = Math.max(0.9, (effect.isHeavy ? 4.4 : 2.9) * (1 - t * 0.42));
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, -sweep * 0.46, sweep * 0.46);
+        ctx.stroke();
+        ctx.restore();
+        break;
+      }
+    }
+
+    if (isCrit) {
+      this.drawCritImpactOverlay(ctx, effect, t, e, alpha);
+    } else if (effect.isHeavy) {
+      // Crisp 4-point star-diamond impact spark on advantage hits
+      const starR = (22 + 16 * e) * effect.scale;
       const innerR = starR * 0.22;
-      ctx.rotate(0.45);
       ctx.beginPath();
       ctx.moveTo(0, -starR);
       ctx.lineTo(innerR, -innerR);
@@ -3612,6 +3979,661 @@ export class BattleVfxDirector {
       ctx.strokeStyle = withAlpha(effect.color, alpha);
       ctx.lineWidth = 1.4;
       ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawFireStrike(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    e: number,
+    alpha: number,
+  ): void {
+    const s = effect.scale;
+    const coronaR = (30 + 24 * e) * s;
+    const innerR = (18 + 14 * e) * s;
+
+    // 1. Blazing amber-orange scorch corona rings (>= 2 arc() calls)
+    ctx.beginPath();
+    ctx.arc(0, 2 * s, coronaR, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.18);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(PALETTE.elFire, alpha * 0.92);
+    ctx.lineWidth = Math.max(1.2, 3.4 * s * (1 - t * 0.45));
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 2 * s, innerR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.88);
+    ctx.lineWidth = Math.max(1, 2.2 * s * (1 - t * 0.45));
+    ctx.stroke();
+
+    // 2. Surging asymmetrical flame tongues curling upward around impact
+    const tongueCount = effect.isHeavy ? 5 : 3;
+    const hasBezier = typeof ctx.bezierCurveTo === 'function';
+    for (let i = 0; i < tongueCount; i++) {
+      const norm = (i / (tongueCount - 1)) * 2 - 1;
+      const baseX = norm * 24 * s;
+      const baseY = (18 - Math.abs(norm) * 6) * s;
+      const h = (52 - Math.abs(norm) * 14 + 18 * e) * s;
+      const halfW = (13 - Math.abs(norm) * 3) * s * (1 - t * 0.3);
+      const curl = Math.sin(effect.seedPhase + i * 1.9 + t * 5.2) * 14 * s + norm * 8 * s;
+      const tipX = baseX + curl;
+      const tipY = baseY - h;
+
+      ctx.beginPath();
+      ctx.moveTo(baseX - halfW, baseY);
+      if (hasBezier) {
+        ctx.bezierCurveTo(
+          baseX - halfW * 1.35,
+          baseY - h * 0.36,
+          tipX - halfW * 0.72,
+          baseY - h * 0.74,
+          tipX,
+          tipY,
+        );
+        ctx.bezierCurveTo(
+          tipX + halfW * 0.65,
+          baseY - h * 0.66,
+          baseX + halfW * 1.25,
+          baseY - h * 0.28,
+          baseX + halfW,
+          baseY,
+        );
+      } else {
+        ctx.lineTo(tipX, tipY);
+        ctx.lineTo(baseX + halfW, baseY);
+      }
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.elFire : PALETTE.amberBright, alpha * 0.84);
+      ctx.fill();
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Hot inner flame core lick
+      const coreH = h * 0.56;
+      const coreW = halfW * 0.44;
+      ctx.beginPath();
+      ctx.moveTo(baseX - coreW, baseY - 2 * s);
+      if (hasBezier) {
+        ctx.bezierCurveTo(
+          baseX - coreW * 0.9,
+          baseY - coreH * 0.5,
+          baseX + curl * 0.55,
+          baseY - coreH * 0.8,
+          baseX + curl * 0.55,
+          baseY - coreH,
+        );
+        ctx.bezierCurveTo(
+          baseX + curl * 0.55 + coreW * 0.5,
+          baseY - coreH * 0.65,
+          baseX + coreW * 0.9,
+          baseY - coreH * 0.35,
+          baseX + coreW,
+          baseY - 2 * s,
+        );
+      } else {
+        ctx.lineTo(baseX + curl * 0.55, baseY - coreH);
+        ctx.lineTo(baseX + coreW, baseY - 2 * s);
+      }
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.78);
+      ctx.fill();
+    }
+  }
+
+  private drawWaterStrike(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    e: number,
+    alpha: number,
+  ): void {
+    const s = effect.scale;
+    const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+
+    // 1. Twin expanding concentric water ripple ellipses beneath & across impact
+    const rxOuter = (36 + 38 * e) * s;
+    const ryOuter = rxOuter * 0.36;
+    const rxInner = (20 + 26 * easeOutQuad(t)) * s;
+    const ryInner = rxInner * 0.36;
+
+    ctx.beginPath();
+    traceEllipseSafe(ctx, 0, 22 * s, rxOuter, ryOuter);
+    ctx.strokeStyle = withAlpha(PALETTE.elWater, alpha * 0.94);
+    ctx.lineWidth = Math.max(1.2, 2.8 * s * (1 - t * 0.42));
+    ctx.stroke();
+
+    ctx.beginPath();
+    traceEllipseSafe(ctx, 0, 22 * s, rxInner, ryInner);
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.85);
+    ctx.lineWidth = Math.max(1, 1.8 * s * (1 - t * 0.4));
+    ctx.stroke();
+
+    // 2. Sweeping crescent surging wave-crest wrapping across target
+    ctx.save();
+    ctx.rotate(effect.angle * 0.25 - 0.18);
+    const span = (44 + 22 * e) * s;
+    const archH = (34 + 14 * e) * s;
+    const crestThick = (16 + 4 * (1 - t)) * s;
+
+    ctx.beginPath();
+    ctx.moveTo(-span, 12 * s);
+    if (hasQuad) {
+      ctx.quadraticCurveTo(-span * 0.15, -archH, span * 0.96, -8 * s);
+      ctx.quadraticCurveTo(span * 0.25, -archH + crestThick * 1.45, -span, 12 * s);
+    } else {
+      ctx.lineTo(0, -archH);
+      ctx.lineTo(span * 0.96, -8 * s);
+      ctx.lineTo(0, -archH + crestThick);
+    }
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(PALETTE.elWater, alpha * 0.66);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86);
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Luminous foam crest edge + curling spray lip
+    ctx.beginPath();
+    ctx.moveTo(-span * 0.86, 6 * s);
+    if (hasQuad) {
+      ctx.quadraticCurveTo(-span * 0.08, -archH + 3 * s, span * 0.92, -10 * s);
+    } else {
+      ctx.lineTo(span * 0.92, -10 * s);
+    }
+    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.9);
+    ctx.lineWidth = Math.max(1.2, 2.8 * s * (1 - t * 0.38));
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Secondary trailing surging wave arc
+    ctx.beginPath();
+    ctx.moveTo(-span * 0.68, 18 * s);
+    if (hasQuad) {
+      ctx.quadraticCurveTo(span * 0.06, -archH * 0.42, span * 0.72, 4 * s);
+    } else {
+      ctx.lineTo(span * 0.72, 4 * s);
+    }
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.82);
+    ctx.lineWidth = Math.max(1, 2.0 * s * (1 - t * 0.4));
+    ctx.stroke();
+
+    // Curling foam droplets at the wave lip
+    for (let k = 0; k < 2; k++) {
+      const cx = span * (0.58 + k * 0.26);
+      const cy = (-14 - k * 5 - 8 * e) * s;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1.5, (5.5 - k * 1.4) * s * (1 - t * 0.35)), -Math.PI * 0.9, Math.PI * 0.35);
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.9);
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawWoodStrike(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    e: number,
+    alpha: number,
+  ): void {
+    const s = effect.scale;
+    const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+    const lashCount = effect.isHeavy ? 3 : 2;
+
+    ctx.save();
+    ctx.rotate(effect.angle * 0.25);
+
+    for (let v = 0; v < lashCount; v++) {
+      const yShift = (v - (lashCount - 1) * 0.5) * 20 * s;
+      const span = (44 + 22 * e) * s;
+      const waveAmp = (22 + 10 * e) * s * (v % 2 === 0 ? 1 : -1);
+      const x0 = -span;
+      const y0 = yShift + waveAmp * 0.35;
+      const cpx1 = -span * 0.35;
+      const cpy1 = yShift - waveAmp;
+      const mx = 0;
+      const my = yShift;
+      const cpx2 = span * 0.38;
+      const cpy2 = yShift + waveAmp;
+      const x2 = span;
+      const y2 = yShift - waveAmp * 0.25;
+
+      const traceVine = (): void => {
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        if (hasQuad) {
+          ctx.quadraticCurveTo(cpx1, cpy1, mx, my);
+          ctx.quadraticCurveTo(cpx2, cpy2, x2, y2);
+        } else {
+          ctx.lineTo(mx, my);
+          ctx.lineTo(x2, y2);
+        }
+      };
+
+      // Deep ink backing lash
+      ctx.lineCap = 'round';
+      traceVine();
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88);
+      ctx.lineWidth = Math.max(1.5, (effect.isHeavy ? 7.4 : 5.6) * s * (1 - t * 0.4));
+      ctx.stroke();
+
+      // Vibrant elWood thorny vine core
+      traceVine();
+      ctx.strokeStyle = withAlpha(v % 2 === 0 ? PALETTE.elWood : PALETTE.jadeMid, alpha * 0.96);
+      ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.8 : 2.8) * s * (1 - t * 0.4));
+      ctx.stroke();
+
+      // Inner jadeBright fiber highlight
+      traceVine();
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.75);
+      ctx.lineWidth = Math.max(0.8, 1.3 * s * (1 - t * 0.4));
+      ctx.stroke();
+
+      // Jagged triangular thorn barbs jutting along alternating sides of the vine
+      const thornsPerLash = effect.isHeavy ? 4 : 3;
+      for (let k = 0; k < thornsPerLash; k++) {
+        const u = (k + 0.5) / thornsPerLash;
+        const px = x0 + (x2 - x0) * u;
+        const py = yShift + Math.sin(u * Math.PI * 2 + v * 1.4) * waveAmp * 0.45;
+        const side = (k + v) % 2 === 0 ? -1 : 1;
+        const thornLen = (10 + 4 * e) * s;
+        const thornBase = 4.2 * s;
+
+        ctx.beginPath();
+        ctx.moveTo(px - thornBase, py);
+        ctx.lineTo(px + side * thornLen * 0.45, py + side * thornLen);
+        ctx.lineTo(px + thornBase, py);
+        ctx.closePath();
+        ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha * 0.92);
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+
+    // Swirling petal whorl ring framing the lash strike
+    const whorlR = (28 + 20 * e) * s;
+    ctx.strokeStyle = withAlpha(PALETTE.elWood, alpha * 0.72);
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, whorlR, effect.seedPhase + t * 1.6, effect.seedPhase + t * 1.6 + Math.PI * 0.85);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawMetalStrike(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    e: number,
+    alpha: number,
+  ): void {
+    const s = effect.scale;
+    const bladeLen = (52 + 28 * e) * s;
+    const halfW = (6.8 + 2.4 * (1 - t)) * s * (1 - t * 0.42);
+    // 1. Twin razor-sharp metallic X-cut cross-slash sword beams (pure angular polygons, zero curves!)
+    for (let i = 0; i < 2; i++) {
+      const ang = effect.angle + (i === 0 ? -0.56 : 0.56);
+      ctx.save();
+      ctx.rotate(ang);
+
+      // Outer ink-edged steel sword beam polygon
+      ctx.beginPath();
+      ctx.moveTo(-bladeLen, 0);
+      ctx.lineTo(-bladeLen * 0.14, -halfW);
+      ctx.lineTo(bladeLen, 0);
+      ctx.lineTo(bladeLen * 0.14, halfW);
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(i === 0 ? PALETTE.elMetal : PALETTE.amberBright, alpha * 0.88);
+      ctx.fill();
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92);
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Razor-bright warm ivory core cut line
+      ctx.beginPath();
+      ctx.moveTo(-bladeLen * 0.94, 0);
+      ctx.lineTo(bladeLen * 0.94, 0);
+      ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.96);
+      ctx.lineWidth = Math.max(1.1, (effect.isHeavy ? 3.0 : 2.0) * (1 - t * 0.4));
+      ctx.lineCap = 'butt';
+      ctx.stroke();
+
+      // Flanking high-velocity steel glint ticks
+      const offsetY = (i === 0 ? -1 : 1) * (12 + 8 * e) * s;
+      ctx.beginPath();
+      ctx.moveTo(-bladeLen * 0.52, offsetY);
+      ctx.lineTo(bladeLen * 0.58, offsetY);
+      ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.62);
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    // 2. Crisp 4-point specular metallic glint right at the X-intersection
+    const glintR = (18 + 14 * e) * s;
+    const glintIn = glintR * 0.16;
+    ctx.beginPath();
+    ctx.moveTo(0, -glintR);
+    ctx.lineTo(glintIn, -glintIn);
+    ctx.lineTo(glintR, 0);
+    ctx.lineTo(glintIn, glintIn);
+    ctx.lineTo(0, glintR);
+    ctx.lineTo(-glintIn, glintIn);
+    ctx.lineTo(-glintR, 0);
+    ctx.lineTo(-glintIn, -glintIn);
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.92);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.9);
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+
+  private drawEarthStrike(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    e: number,
+    alpha: number,
+  ): void {
+    const s = effect.scale;
+    const groundY = 26 * s;
+
+    // 1. Heavy downward seismic slam crush monolith plunging onto target
+    const slamProgress = clamp(t / 0.28, 0, 1);
+    const slamY = -28 * s * (1 - easeOutCubic(slamProgress));
+    const slamW = (24 + 6 * (1 - t)) * s;
+    const slamH = (44 + 10 * (1 - t)) * s;
+
+    ctx.beginPath();
+    ctx.moveTo(0, groundY + slamY * 0.35);
+    ctx.lineTo(slamW, groundY - slamH * 0.42 + slamY);
+    ctx.lineTo(slamW * 0.65, groundY - slamH + slamY);
+    ctx.lineTo(-slamW * 0.65, groundY - slamH + slamY);
+    ctx.lineTo(-slamW, groundY - slamH * 0.42 + slamY);
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(PALETTE.inkMid, alpha * 0.72);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.95);
+    ctx.lineWidth = Math.max(1.4, 2.6 * s * (1 - t * 0.35));
+    ctx.stroke();
+
+    // Downward kinetic crush velocity streaks
+    for (let k = -1; k <= 1; k++) {
+      const lx = k * 14 * s;
+      ctx.beginPath();
+      ctx.moveTo(lx, groundY - slamH * 1.15);
+      ctx.lineTo(lx, groundY - slamH * 0.25);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.72);
+      ctx.lineWidth = k === 0 ? 2.2 : 1.3;
+      ctx.stroke();
+    }
+
+    // 2. Fractured basalt ground shockwave ellipse
+    const rx = (34 + 44 * e) * s;
+    const ry = rx * 0.34;
+    ctx.beginPath();
+    traceEllipseSafe(ctx, 0, groundY, rx, ry);
+    ctx.fillStyle = withAlpha(PALETTE.elEarth, alpha * 0.16);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.94);
+    ctx.lineWidth = Math.max(1.3, 3.2 * s * (1 - t * 0.45));
+    ctx.stroke();
+
+    // 3. Jagged radiating basalt ground fissure cracks
+    const crackCount = effect.isHeavy ? 7 : 5;
+    for (let i = 0; i < crackCount; i++) {
+      const ang = (i / crackCount) * Math.PI * 2 + effect.seedPhase * 0.4;
+      const len = (28 + 38 * e) * s;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang) * 0.42;
+      const perpX = -Math.sin(ang);
+      const perpY = Math.cos(ang) * 0.42;
+      const jag = (i % 2 === 0 ? 1 : -1) * 7.5 * s;
+
+      const x1 = cosA * len * 0.36 + perpX * jag;
+      const y1 = groundY + sinA * len * 0.36 + perpY * jag;
+      const x2 = cosA * len * 0.72 - perpX * jag * 0.85;
+      const y2 = groundY + sinA * len * 0.72 - perpY * jag * 0.85;
+      const x3 = cosA * len;
+      const y3 = groundY + sinA * len;
+
+      ctx.beginPath();
+      ctx.moveTo(0, groundY);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(x3, y3);
+      ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, alpha * 0.9);
+      ctx.lineWidth = Math.max(1.4, 3.4 * (1 - t * 0.4));
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0, groundY);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(x3, y3);
+      ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.92);
+      ctx.lineWidth = Math.max(0.9, 1.5 * (1 - t * 0.4));
+      ctx.stroke();
+    }
+
+    // 4. Twin erupting angular basalt pillar teeth bursting from pedestal flanks
+    for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+      const side = sideIdx === 0 ? -1 : 1;
+      const px = side * (22 + 12 * e) * s;
+      const py = groundY;
+      const ph = (24 + 14 * e) * s * (1 - t * 0.3);
+      const pw = 8.5 * s;
+      ctx.beginPath();
+      ctx.moveTo(px - pw, py);
+      ctx.lineTo(px + side * pw * 0.45, py - ph);
+      ctx.lineTo(px + pw, py);
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(PALETTE.elEarth, alpha * 0.82);
+      ctx.fill();
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.9);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+  }
+
+  private drawCritImpactOverlay(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    e: number,
+    alpha: number,
+  ): void {
+    const s = effect.scale;
+
+    // 1. Expanding dual impact shockwave rings
+    const outerRingR = (34 + 66 * e) * s;
+    const innerRingR = (22 + 44 * easeOutQuad(t)) * s;
+    ctx.beginPath();
+    ctx.arc(0, 0, outerRingR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.92);
+    ctx.lineWidth = Math.max(1.2, 3.4 * (1 - t * 0.55));
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.78);
+    ctx.lineWidth = Math.max(1, 2.0 * (1 - t * 0.5));
+    ctx.stroke();
+
+    // 2. Huge 8-point radiant starburst cross-flare
+    const longR = (42 + 24 * e) * s;
+    const diagR = longR * 0.62;
+    const innerR = longR * 0.17;
+    ctx.beginPath();
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2;
+      const r = i % 4 === 0 ? longR : i % 2 === 0 ? diagR : innerR;
+      const px = Math.cos(ang) * r;
+      const py = Math.sin(ang) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha * 0.52);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.92);
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Crisp hot warm-ivory 4-point core flare
+    const coreR = longR * 0.45;
+    const coreIn = coreR * 0.2;
+    ctx.beginPath();
+    ctx.moveTo(0, -coreR);
+    ctx.lineTo(coreIn, -coreIn);
+    ctx.lineTo(coreR, 0);
+    ctx.lineTo(coreIn, coreIn);
+    ctx.lineTo(0, coreR);
+    ctx.lineTo(-coreIn, coreIn);
+    ctx.lineTo(-coreR, 0);
+    ctx.lineTo(-coreIn, -coreIn);
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.84);
+    ctx.fill();
+  }
+
+  private drawImpactFlash(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    // Photosensitivity redline: suppress target flash strobe completely in reducedMotion
+    if (this.reducedMotion) {
+      return;
+    }
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const e = easeOutCubic(t);
+    const alpha = 1 - easeOutQuad(t);
+    if (alpha <= 0.01) return;
+
+    const coreR = (30 + 20 * e) * effect.scale;
+    ctx.save();
+    ctx.translate(effect.x, effect.y);
+
+    // Tight target-localized warm ivory-gold & elemental radial core burst (NEVER full-screen)
+    if (typeof ctx.createRadialGradient === 'function') {
+      const grad = ctx.createRadialGradient(0, 0, Math.max(0.5, coreR * 0.08), 0, 0, coreR);
+      grad.addColorStop(0, withAlpha(WARM_IVORY_GLOW, alpha * 0.78));
+      grad.addColorStop(0.48, withAlpha(effect.secondaryColor, alpha * 0.42));
+      grad.addColorStop(1, withAlpha(effect.color, 0));
+      ctx.beginPath();
+      ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, coreR * 0.65, 0, Math.PI * 2);
+      ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.45);
+      ctx.fill();
+    }
+
+    // Crisp bright inner core ring
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(2, coreR * 0.42), 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.88);
+    ctx.lineWidth = Math.max(1.1, (effect.isHeavy ? 2.6 : 1.8) * (1 - t * 0.5));
+    ctx.stroke();
+
+    // Tight lens glint cross right on struck silhouette center
+    const streak = coreR * (effect.isHeavy ? 0.92 : 0.66);
+    ctx.beginPath();
+    ctx.moveTo(-streak, 0);
+    ctx.lineTo(streak, 0);
+    ctx.moveTo(0, -streak * 0.62);
+    ctx.lineTo(0, streak * 0.62);
+    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.82);
+    ctx.lineWidth = Math.max(1, (effect.isHeavy ? 2.2 : 1.5) * (1 - t * 0.45));
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private drawDefeatRing(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    // Pure stroke-only soul-seal collapse ring + rising spirit motes (zero fill() calls so
+    // reducedMotion particle-fill redlines & exact 10-ash-fill invariants remain spotless).
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const e = easeOutCubic(t);
+    const alpha = t < 0.2 ? 0.72 + 0.28 * (t / 0.2) : 1 - easeInOutQuad((t - 0.2) / 0.8);
+    if (alpha <= 0.01) return;
+
+    const groundY = 30;
+    const outerRx = 34 + 36 * e;
+    const outerRy = outerRx * 0.36;
+    const innerRx = Math.max(8, 30 - 16 * e);
+    const innerRy = innerRx * 0.36;
+
+    ctx.save();
+    ctx.translate(effect.x, effect.y);
+
+    // 1. Expanding outer jade-bright dissipation ring
+    ctx.beginPath();
+    traceEllipseSafe(ctx, 0, groundY, outerRx, outerRy);
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.88);
+    ctx.lineWidth = Math.max(1.1, 2.6 * (1 - t * 0.5));
+    ctx.stroke();
+
+    // 2. Contracting fractured inner soul-seal ring (dashed)
+    ctx.beginPath();
+    traceEllipseSafe(ctx, 0, groundY, innerRx, innerRy);
+    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.82);
+    ctx.lineWidth = Math.max(1, 1.8 * (1 - t * 0.45));
+    setLineDashSafe(ctx, DASH_DEFEAT_SEAL);
+    ctx.stroke();
+    setLineDashSafe(ctx, DASH_EMPTY);
+
+    // 3. Six fractured cardinal collapse ticks radiating out along the ground plane
+    for (let i = 0; i < 6; i++) {
+      const ang = effect.angle + (i / 6) * Math.PI * 2 + t * 0.45;
+      const r0 = innerRx * 0.88;
+      const r1 = outerRx + 6 * e;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * r0, groundY + Math.sin(ang) * r0 * 0.36);
+      ctx.lineTo(Math.cos(ang) * r1, groundY + Math.sin(ang) * r1 * 0.36);
+      ctx.strokeStyle = withAlpha(i % 2 === 0 ? effect.color : effect.secondaryColor, alpha * 0.72);
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+    }
+
+    // 4. 16 rising glowing jade/amber spirit motes ascending gracefully skyward (skipped in reducedMotion)
+    if (!this.reducedMotion) {
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 16; i++) {
+        const phase = effect.seedPhase + i * 1.6180339;
+        const spreadX = (((i + 0.5) / 16) - 0.5) * 78 + Math.sin(phase * 2.3) * 8;
+        const speedMul = 0.75 + ((i * 7) % 5) * 0.14;
+        const swayX = Math.sin(phase + t * 4.8) * 6;
+        const startY = 22 + Math.cos(phase * 1.7) * 12;
+        const curY = startY - (14 + 84 * e * speedMul);
+        const curX = spreadX + swayX;
+        const moteH = (5.5 + (i % 3) * 2.2) * (1 - t * 0.35);
+        const moteColor =
+          i % 3 === 0
+            ? PALETTE.jadeBright
+            : i % 3 === 1
+              ? PALETTE.amberBright
+              : PALETTE.textPrimary;
+
+        ctx.beginPath();
+        ctx.moveTo(curX, curY - moteH);
+        ctx.lineTo(curX, curY + moteH * 0.5);
+        ctx.moveTo(curX - moteH * 0.42, curY - moteH * 0.25);
+        ctx.lineTo(curX + moteH * 0.42, curY - moteH * 0.25);
+        ctx.strokeStyle = withAlpha(moteColor, alpha * 0.92);
+        ctx.lineWidth = Math.max(1, (1.8 - t * 0.5));
+        ctx.stroke();
+      }
     }
 
     ctx.restore();
@@ -3654,33 +4676,92 @@ export class BattleVfxDirector {
   private drawFrostRing(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const e = easeOutCubic(t);
-    const alpha = 1 - easeInOutQuad(t);
+    const alpha = t < 0.18 ? 1 : 1 - easeInOutQuad((t - 0.18) / 0.82);
     if (alpha <= 0.01) return;
 
-    const outerR = 36 + 74 * e;
-    const innerR = 26 + 52 * e;
+    const s = effect.scale;
+    const outerR = (40 + 84 * e) * s;
+    const domeR = (30 + 58 * e) * s;
+    const innerR = (26 + 54 * e) * s;
 
     ctx.save();
     ctx.translate(effect.x, effect.y);
     ctx.rotate(effect.angle + t * 0.35);
 
-    // Expanding crisp frost ring
+    // 1. Radial shatter dome wash + expanding outer frost shockwave ring
     ctx.beginPath();
-    ctx.arc(0, 0, outerR, 0, Math.PI * 2);
-    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.95);
-    ctx.lineWidth = Math.max(1.2, 3.6 * (1 - t * 0.65));
+    ctx.arc(0, 0, domeR, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(effect.color, alpha * 0.14);
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.86);
+    ctx.lineWidth = Math.max(1.1, 2.6 * (1 - t * 0.55));
     ctx.stroke();
 
-    // Inner fractured hexagonal jade ward silhouette expanding & splitting
-    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.9);
-    ctx.lineWidth = Math.max(1, 2.2 * (1 - t * 0.5));
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.96);
+    ctx.lineWidth = Math.max(1.4, 4.2 * (1 - t * 0.6));
+    ctx.stroke();
+
+    // 2. Six jagged fracture lightning bolts radiating violently from center
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'miter';
+    for (let bolt = 0; bolt < 6; bolt++) {
+      const a = (bolt / 6) * Math.PI * 2 + 0.26;
+      const cosA = Math.cos(a);
+      const sinA = Math.sin(a);
+      const perpX = -sinA;
+      const perpY = cosA;
+      const boltLen = outerR * (0.86 + (bolt % 2) * 0.14);
+      const jagA = (bolt % 2 === 0 ? 1 : -1) * 9 * s;
+      const jagB = -jagA * 0.82;
+
+      const x1 = cosA * boltLen * 0.32 + perpX * jagA;
+      const y1 = sinA * boltLen * 0.32 + perpY * jagA;
+      const x2 = cosA * boltLen * 0.66 + perpX * jagB;
+      const y2 = sinA * boltLen * 0.66 + perpY * jagB;
+      const x3 = cosA * boltLen;
+      const y3 = sinA * boltLen;
+
+      // Outer icy lightning glow
+      ctx.beginPath();
+      ctx.moveTo(cosA * 6, sinA * 6);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(x3, y3);
+      ctx.strokeStyle = withAlpha(effect.color, alpha * 0.92);
+      ctx.lineWidth = Math.max(1.2, 3.2 * (1 - t * 0.5));
+      ctx.stroke();
+
+      // Inner bright warm-ivory crack core
+      ctx.beginPath();
+      ctx.moveTo(cosA * 6, sinA * 6);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(x3, y3);
+      ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.94);
+      ctx.lineWidth = Math.max(0.9, 1.5 * (1 - t * 0.5));
+      ctx.stroke();
+    }
+
+    // 3. Fractured expanding hexagonal barrier segments blowing apart
     for (let side = 0; side < 6; side++) {
       const a0 = (side / 6) * Math.PI * 2 + 0.08;
       const a1 = ((side + 1) / 6) * Math.PI * 2 - 0.08;
-      const splitOffset = 6 * e;
+      const splitOffset = 14 * e * s;
       const midA = (a0 + a1) * 0.5;
       const ox = Math.cos(midA) * splitOffset;
       const oy = Math.sin(midA) * splitOffset;
+
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.84);
+      ctx.lineWidth = Math.max(1.6, 4.4 * (1 - t * 0.45));
+      ctx.beginPath();
+      ctx.moveTo(ox + Math.cos(a0) * innerR, oy + Math.sin(a0) * innerR);
+      ctx.lineTo(ox + Math.cos(a1) * innerR, oy + Math.sin(a1) * innerR);
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(side % 2 === 0 ? effect.secondaryColor : WARM_IVORY_GLOW, alpha * 0.95);
+      ctx.lineWidth = Math.max(1.1, 2.4 * (1 - t * 0.45));
       ctx.beginPath();
       ctx.moveTo(ox + Math.cos(a0) * innerR, oy + Math.sin(a0) * innerR);
       ctx.lineTo(ox + Math.cos(a1) * innerR, oy + Math.sin(a1) * innerR);
@@ -3971,9 +5052,9 @@ export class BattleVfxDirector {
     traceEllipseSafe(ctx, 0, 0, rx * 0.76, ry * 0.76);
     ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.68);
     ctx.lineWidth = 1.2;
-    setLineDashSafe(ctx, [7, 5]);
+    setLineDashSafe(ctx, DASH_DEFEAT_SEAL);
     ctx.stroke();
-    setLineDashSafe(ctx, []);
+    setLineDashSafe(ctx, DASH_EMPTY);
 
     // 4 rotating pedestal diamond notches
     for (let i = 0; i < 4; i++) {
@@ -4101,29 +5182,68 @@ export class BattleVfxDirector {
 
   private drawBindSuccess(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const e = easeOutCubic(t);
     const stampIn = clamp(t / 0.25, 0, 1);
     const alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
     if (alpha <= 0.01) return;
 
-    // 1. Central carved solid seal flare at targetPos
+    // 1. Central carved solid seal flare + radiant concentric resonance shockwaves at targetPos
     ctx.save();
     ctx.translate(effect.x, effect.y);
-    const stampScale = 1.32 - 0.32 * easeOutCubic(stampIn);
+    const stampScale = 1.38 - 0.38 * easeOutCubic(stampIn);
     ctx.scale(stampScale, stampScale);
     ctx.globalAlpha = alpha;
 
-    // Expanding warm golden aura ring
-    const ringR = 36 + 34 * easeOutCubic(t);
+    // Three concentric jade-and-amber resonance shockwaves expanding cleanly
+    const outerRingR = 38 + 58 * e;
+    const jadeRingR = 26 + 44 * easeOutQuad(t);
+    const innerRingR = 20 + 30 * e;
+
     ctx.beginPath();
-    ctx.arc(0, 0, ringR, 0, Math.PI * 2);
-    ctx.strokeStyle = withAlpha(effect.color, 0.78 * (1 - t * 0.5));
-    ctx.lineWidth = 2.4;
+    ctx.arc(0, 0, outerRingR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(effect.color, 0.88 * (1 - t * 0.52));
+    ctx.lineWidth = Math.max(1.2, 3.0 * (1 - t * 0.45));
     ctx.stroke();
 
-    // Carved square seal outer border + solid inner amberBright emblem
+    ctx.beginPath();
+    ctx.arc(0, 0, jadeRingR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.86 * (1 - t * 0.48));
+    ctx.lineWidth = Math.max(1, 2.2 * (1 - t * 0.42));
+    ctx.stroke();
+
+    ctx.save();
+    ctx.rotate(effect.seedPhase + t * 0.9);
+    ctx.beginPath();
+    ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, 0.78 * (1 - t * 0.5));
+    ctx.lineWidth = 1.4;
+    setLineDashSafe(ctx, DASH_BIND_SEAL);
+    ctx.stroke();
+    setLineDashSafe(ctx, DASH_EMPTY);
+    ctx.restore();
+
+    // 8-direction radiant ceremonial starburst rays behind seal stamp
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2 + effect.seedPhase * 0.25;
+      const r0 = 26;
+      const r1 = (i % 2 === 0 ? 52 : 40) + 22 * e;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+      ctx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+      ctx.strokeStyle = withAlpha(i % 2 === 0 ? PALETTE.amberBright : PALETTE.jadeBright, 0.84 * (1 - t * 0.55));
+      ctx.lineWidth = i % 2 === 0 ? 2.2 : 1.4;
+      ctx.stroke();
+    }
+
+    // Carved square seal outer jade-trimmed border + solid inner amberBright emblem
     const half = 22;
-    ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.84);
-    ctx.fillRect(-half - 3, -half - 3, (half + 3) * 2, (half + 3) * 2);
+    ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
+    ctx.fillRect(-half - 4, -half - 4, (half + 4) * 2, (half + 4) * 2);
+
+    ctx.strokeStyle = PALETTE.jadeBright;
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(-half - 4, -half - 4, (half + 4) * 2, (half + 4) * 2);
 
     ctx.fillStyle = effect.color;
     ctx.fillRect(-half, -half, half * 2, half * 2);
@@ -4134,34 +5254,41 @@ export class BattleVfxDirector {
 
     // Inner carved geometric star-diamond inside the seal stamp
     ctx.beginPath();
-    traceDiamond(ctx, 0, 0, 9, 9);
+    traceDiamond(ctx, 0, 0, 9.5, 9.5);
     ctx.fillStyle = PALETTE.textOnAmber;
     ctx.fill();
     ctx.beginPath();
-    traceDiamond(ctx, 0, 0, 4, 4);
-    ctx.fillStyle = effect.color;
+    traceDiamond(ctx, 0, 0, 4.5, 4.5);
+    ctx.fillStyle = PALETTE.jadeBright;
     ctx.fill();
     ctx.restore();
 
-    // 2. Arrival dual-ring warm amber ripple at codexButtonPos (synced with arriving shards)
+    // 2. Arrival triple-ring warm amber & jade ripple at codexButtonPos (synced with arriving shards)
     if (t >= 0.5) {
       const arrivalT = clamp((t - 0.5) / 0.5, 0, 1);
       const arrivalAlpha = 1 - arrivalT;
-      const r1 = 10 + 32 * easeOutCubic(arrivalT);
-      const r2 = 6 + 22 * easeOutCubic(arrivalT);
+      const r1 = 12 + 38 * easeOutCubic(arrivalT);
+      const r2 = 8 + 26 * easeOutCubic(arrivalT);
+      const r3 = 5 + 16 * easeOutQuad(arrivalT);
 
       ctx.save();
       ctx.translate(effect.auxX, effect.auxY);
       ctx.beginPath();
       ctx.arc(0, 0, r1, 0, Math.PI * 2);
-      ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, arrivalAlpha * 0.9);
-      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, arrivalAlpha * 0.92);
+      ctx.lineWidth = 2.4;
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(0, 0, r2, 0, Math.PI * 2);
       ctx.strokeStyle = withAlpha(PALETTE.amberBright, arrivalAlpha);
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r3, 0, Math.PI * 2);
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, arrivalAlpha * 0.92);
+      ctx.lineWidth = 1.4;
       ctx.stroke();
       ctx.restore();
     }
@@ -4418,6 +5545,25 @@ export class BattleVfxDirector {
       if (age < 120) {
         scale = 0.9 + 0.1 * easeOutCubic(age / 120);
         alpha = 1;
+      } else if (age < fadeStart) {
+        scale = 1;
+        alpha = 1;
+      } else {
+        const outT = clamp((age - fadeStart) / Math.max(1, total - fadeStart), 0, 1);
+        scale = 1;
+        alpha = 1 - easeInOutCubic(outT);
+      }
+    } else if (callout.fontSize >= 26) {
+      // Major climax callouts (crit 30px / shield break 26px): snappy elastic pop-scale 0.78 -> 1.48 -> 0.96 -> 1.0
+      if (age < 150) {
+        alpha = 1;
+        if (age < 55) {
+          scale = 0.78 + 0.7 * easeOutCubic(age / 55);
+        } else if (age < 110) {
+          scale = 1.48 - 0.52 * easeOutCubic((age - 55) / 55);
+        } else {
+          scale = 0.96 + 0.04 * easeOutQuad((age - 110) / 40);
+        }
       } else if (age < fadeStart) {
         scale = 1;
         alpha = 1;
