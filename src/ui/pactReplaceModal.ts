@@ -1,0 +1,671 @@
+/**
+ * Keyboard-First Full-Party (3/3) Pact Replacement Slot Picker Modal for Nightcodex (夜谱).
+ *
+ * Strictly presentation-only:
+ * - Consumes immutable `PactReplaceRequest` snapshots; zero game logic, RNG, or state mutation.
+ * - Matches `src/sim/battle/combat.ts` contract: living active slot is locked/disabled,
+ *   while bench or fainted slots are selectable via `[1]`/`[2]`/`[3]` or click.
+ * - Pre-highlights the engine's default recommended slot so `[Enter]` or `[P]` confirms in 1 keystroke.
+ */
+
+import { SPRITE_SIZES } from '../render/coords';
+import { drawCreature } from '../render/creatures';
+import {
+  CLAN_LABELS,
+  ELEMENT_LABELS,
+  type ClanId,
+  type ElementId,
+} from '../render/palette';
+import type { UnitView } from './viewModel';
+
+export interface PactReplaceSlotOption {
+  readonly slotIndex: number;
+  readonly unit: UnitView;
+  readonly isLivingActive: boolean;
+  readonly isRecommended: boolean;
+}
+
+export interface PactReplaceRequest {
+  readonly targetIndex: number;
+  readonly targetName: string;
+  readonly targetSpeciesId?: string;
+  readonly targetClan?: ClanId;
+  readonly targetElement?: ElementId;
+  readonly chancePct: number;
+  readonly slots: readonly PactReplaceSlotOption[];
+  readonly recommendedSlotIndex: number;
+}
+
+export interface PactReplaceModalHandlers {
+  readonly onSelectSlot: (targetIndex: number, replaceSlotIndex: number) => void;
+  readonly onCancel?: () => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
+}
+
+export interface PactReplaceModalController {
+  open(request: PactReplaceRequest): void;
+  close(): void;
+  isOpen(): boolean;
+  destroy(): void;
+}
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) {
+    el.className = className;
+  }
+  if (text !== undefined) {
+    el.textContent = text;
+  }
+  return el;
+}
+
+function safeInt(value: number, min = 0, fallback = min): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.round(value));
+}
+
+function clampPct(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function getHiDpiRatio(): number {
+  const raw = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return 1;
+  }
+  return Math.min(raw, 2);
+}
+
+function drawMiniSprite(
+  canvas: HTMLCanvasElement,
+  speciesId: string,
+  clan: ClanId,
+  element: ElementId,
+  facing: 'left' | 'right',
+): void {
+  const cssSize = SPRITE_SIZES.icon;
+  const dpr = getHiDpiRatio();
+  const target = Math.max(1, Math.round(cssSize * dpr));
+  canvas.width = target;
+  canvas.height = target;
+  canvas.style.width = `${cssSize}px`;
+  canvas.style.height = `${cssSize}px`;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssSize, cssSize);
+  drawCreature(
+    ctx,
+    {
+      speciesId,
+      clan,
+      element,
+      facing,
+    },
+    cssSize / 2,
+    cssSize / 2,
+    cssSize,
+    0,
+  );
+}
+
+let nextPactReplaceId = 1;
+
+export function mountPactReplaceModal(
+  container: HTMLElement,
+  handlers: PactReplaceModalHandlers,
+): PactReplaceModalController {
+  let destroyed = false;
+  let openState = false;
+  let currentRequest: PactReplaceRequest | null = null;
+  let effectiveRecommendedSlot = -1;
+  let previouslyFocused: HTMLElement | null = null;
+  let renderedSlotButtons: Array<{
+    readonly slotIndex: number;
+    readonly disabled: boolean;
+    readonly button: HTMLButtonElement;
+  }> = [];
+
+  const backdrop = createEl('div', 'nc-pact-replace-backdrop');
+  backdrop.hidden = true;
+
+  const titleId = `nc-pact-replace-title-${nextPactReplaceId++}`;
+  const card = createEl('section', 'nc-pact-replace-card nc-panel-frame');
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'true');
+  card.setAttribute('aria-labelledby', titleId);
+  card.tabIndex = -1;
+
+  // Header
+  const header = createEl('header', 'nc-pact-replace-header');
+  const titleRow = createEl('div', 'nc-pact-replace-title-row');
+  const targetSpriteCanvas = createEl('canvas', 'nc-canvas-icon nc-pact-replace-target-sprite');
+  targetSpriteCanvas.setAttribute('aria-hidden', 'true');
+  targetSpriteCanvas.hidden = true;
+  const titleEl = createEl('h2', 'nc-pact-replace-title', '');
+  titleEl.id = titleId;
+  titleRow.appendChild(targetSpriteCanvas);
+  titleRow.appendChild(titleEl);
+
+  const subtitleEl = createEl(
+    'p',
+    'nc-pact-replace-subtitle',
+    '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [Enter]/[P] 确认推荐位 · [Esc] 取消',
+  );
+  header.appendChild(titleRow);
+  header.appendChild(subtitleEl);
+  card.appendChild(header);
+
+  // Party slot list (all 3 slots)
+  const slotsGrid = createEl('div', 'nc-pact-replace-slots');
+  slotsGrid.setAttribute('role', 'group');
+  slotsGrid.setAttribute('aria-label', '选择要替换的队伍席位');
+  card.appendChild(slotsGrid);
+
+  // Footer
+  const footer = createEl('footer', 'nc-pact-replace-footer');
+  const footerHint = createEl(
+    'span',
+    'nc-pact-replace-hint',
+    '提示：当前出战且存活之兽不可替换，点击或按对应数字键立即发起结契。',
+  );
+  const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
+  cancelBtn.type = 'button';
+  footer.appendChild(footerHint);
+  footer.appendChild(cancelBtn);
+  card.appendChild(footer);
+
+  backdrop.appendChild(card);
+
+  let renderedSlotCanvases: HTMLCanvasElement[] = [];
+
+  function releaseRenderedCanvases(): void {
+    targetSpriteCanvas.width = 0;
+    targetSpriteCanvas.height = 0;
+    for (const canvas of renderedSlotCanvases) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    renderedSlotCanvases = [];
+    slotsGrid.replaceChildren();
+  }
+
+  function restoreFocus(): void {
+    if (previouslyFocused && previouslyFocused.isConnected) {
+      previouslyFocused.focus();
+    }
+    previouslyFocused = null;
+  }
+
+  function closeInternal(): void {
+    openState = false;
+    backdrop.hidden = true;
+    currentRequest = null;
+    effectiveRecommendedSlot = -1;
+    renderedSlotButtons = [];
+    releaseRenderedCanvases();
+    restoreFocus();
+  }
+
+  function confirmSlot(slotIndex: number): void {
+    if (destroyed || !openState || currentRequest === null) {
+      return;
+    }
+    const slot = currentRequest.slots.find((s) => s.slotIndex === slotIndex);
+    if (!slot || slot.isLivingActive) {
+      handlers.onUiSound?.('focus');
+      return;
+    }
+    const targetIndex = currentRequest.targetIndex;
+    closeInternal();
+    handlers.onUiSound?.('confirm');
+    handlers.onSelectSlot(targetIndex, slotIndex);
+  }
+
+  function cancelModal(): void {
+    if (destroyed || !openState) {
+      return;
+    }
+    closeInternal();
+    handlers.onCancel?.();
+  }
+
+  function getFocusableButtons(): HTMLButtonElement[] {
+    const out: HTMLButtonElement[] = [];
+    for (const entry of renderedSlotButtons) {
+      if (!entry.disabled) {
+        out.push(entry.button);
+      }
+    }
+    out.push(cancelBtn);
+    return out;
+  }
+
+  function findSlotButtonFromTarget(target: EventTarget | null): HTMLButtonElement | null {
+    if (!(target instanceof HTMLElement)) {
+      return null;
+    }
+    if (typeof target.closest === 'function') {
+      const matched = target.closest('button[data-slot-index]');
+      if (matched instanceof HTMLButtonElement) {
+        return matched;
+      }
+    }
+    for (const entry of renderedSlotButtons) {
+      if (entry.button === target || entry.button.contains(target)) {
+        return entry.button;
+      }
+    }
+    return null;
+  }
+
+  const onSlotsClick = (event: MouseEvent): void => {
+    if (!openState || destroyed) {
+      return;
+    }
+    const btn = findSlotButtonFromTarget(event.target);
+    if (!btn || btn.disabled) {
+      return;
+    }
+    const rawIdx = btn.dataset.slotIndex;
+    if (rawIdx === undefined) {
+      return;
+    }
+    const slotIdx = Number.parseInt(rawIdx, 10);
+    if (Number.isInteger(slotIdx)) {
+      btn.blur();
+      confirmSlot(slotIdx);
+    }
+  };
+
+  const onCancelClick = (): void => {
+    cancelBtn.blur();
+    cancelModal();
+  };
+
+  const onBackdropClick = (event: MouseEvent): void => {
+    if (event.target === backdrop) {
+      cancelModal();
+    }
+  };
+
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (!openState || destroyed || currentRequest === null) {
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+
+    const code = event.code ?? '';
+    const key = event.key ?? '';
+
+    if (code === 'Escape' || key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        cancelModal();
+      }
+      return;
+    }
+
+    let digitSlot = -1;
+    if (code === 'Digit1' || code === 'Numpad1' || key === '1') {
+      digitSlot = 0;
+    } else if (code === 'Digit2' || code === 'Numpad2' || key === '2') {
+      digitSlot = 1;
+    } else if (code === 'Digit3' || code === 'Numpad3' || key === '3') {
+      digitSlot = 2;
+    }
+    if (digitSlot >= 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        confirmSlot(digitSlot);
+      }
+      return;
+    }
+
+    if (code === 'KeyP' || key === 'p' || key === 'P') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat && effectiveRecommendedSlot >= 0) {
+        confirmSlot(effectiveRecommendedSlot);
+      }
+      return;
+    }
+
+    const docActive = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeEl =
+      docActive !== null && card.contains(docActive)
+        ? docActive
+        : event.target instanceof HTMLElement && card.contains(event.target)
+          ? event.target
+          : (docActive ?? event.target);
+
+    if (code === 'Enter' || code === 'NumpadEnter' || key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) {
+        return;
+      }
+      if (activeEl === cancelBtn) {
+        cancelModal();
+        return;
+      }
+      const focusedSlot = renderedSlotButtons.find(
+        (entry) => !entry.disabled && entry.button === activeEl,
+      );
+      if (focusedSlot !== undefined) {
+        confirmSlot(focusedSlot.slotIndex);
+        return;
+      }
+      if (effectiveRecommendedSlot >= 0) {
+        confirmSlot(effectiveRecommendedSlot);
+      }
+      return;
+    }
+
+    if (code === 'Space' || key === ' ') {
+      const focusables = getFocusableButtons();
+      const isFocusedDialogButton = focusables.some((btn) => btn === activeEl);
+      if (isFocusedDialogButton) {
+        // Preserve native Spacebar button activation (browser fires click on focused <button>).
+        // ExploreScene ignores stage hotkeys while pactReplaceModal.isOpen() is true.
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
+    if (code === 'Tab' || key === 'Tab') {
+      const focusables = getFocusableButtons();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        card.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        return;
+      }
+      const activeIdx = focusables.indexOf(activeEl as HTMLButtonElement);
+      if (event.shiftKey) {
+        if (activeIdx <= 0) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (activeIdx === -1 || activeIdx >= focusables.length - 1) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+
+    if (
+      code === 'ArrowLeft' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowDown' ||
+      key === 'ArrowLeft' ||
+      key === 'ArrowUp' ||
+      key === 'ArrowRight' ||
+      key === 'ArrowDown'
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      const focusables = getFocusableButtons();
+      if (focusables.length === 0) {
+        return;
+      }
+      const delta =
+        code === 'ArrowLeft' || code === 'ArrowUp' || key === 'ArrowLeft' || key === 'ArrowUp'
+          ? -1
+          : 1;
+      const curIdx = focusables.indexOf(activeEl as HTMLButtonElement);
+      const nextIdx =
+        curIdx === -1
+          ? 0
+          : (curIdx + delta + focusables.length) % focusables.length;
+      focusables[nextIdx]?.focus();
+      handlers.onUiSound?.('focus');
+    }
+  };
+
+  slotsGrid.addEventListener('click', onSlotsClick);
+  cancelBtn.addEventListener('click', onCancelClick);
+  backdrop.addEventListener('click', onBackdropClick);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
+  container.appendChild(backdrop);
+
+  function renderSlots(request: PactReplaceRequest): void {
+    const safeChance = clampPct(request.chancePct);
+    titleEl.textContent = `满编结契 · 选择替换位（目标：「${request.targetName}」 ${safeChance}%）`;
+
+    if (
+      request.targetSpeciesId !== undefined &&
+      request.targetClan !== undefined &&
+      request.targetElement !== undefined
+    ) {
+      targetSpriteCanvas.hidden = false;
+      drawMiniSprite(
+        targetSpriteCanvas,
+        request.targetSpeciesId,
+        request.targetClan,
+        request.targetElement,
+        'left',
+      );
+    } else {
+      targetSpriteCanvas.hidden = true;
+      targetSpriteCanvas.width = 0;
+      targetSpriteCanvas.height = 0;
+    }
+
+    const recommendedCandidate = request.slots.find(
+      (s) => s.slotIndex === request.recommendedSlotIndex && !s.isLivingActive,
+    );
+    const fallbackSelectable = request.slots.find((s) => !s.isLivingActive);
+    effectiveRecommendedSlot =
+      recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
+
+    renderedSlotButtons = [];
+    for (const canvas of renderedSlotCanvases) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    renderedSlotCanvases = [];
+    slotsGrid.replaceChildren();
+
+    for (const slot of request.slots) {
+      const { unit, slotIndex, isLivingActive } = slot;
+      const isRecommended = !isLivingActive && slotIndex === effectiveRecommendedSlot;
+      const isFainted = unit.hp <= 0;
+
+      const btn = createEl('button', 'nc-pact-replace-slot');
+      btn.type = 'button';
+      btn.dataset.slotIndex = String(slotIndex);
+
+      if (isLivingActive) {
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
+        btn.classList.add('nc-pact-replace-slot--disabled');
+      } else if (isRecommended) {
+        btn.classList.add('nc-pact-replace-slot--recommended');
+        btn.setAttribute('aria-current', 'true');
+      } else if (isFainted) {
+        btn.classList.add('nc-pact-replace-slot--fainted');
+      }
+
+      // Top row: hotkey badge + state tag
+      const topRow = createEl('div', 'nc-pact-replace-slot-top');
+      const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${slotIndex + 1}]`);
+      const badgeText = isLivingActive
+        ? '当前主战（不可替换）'
+        : isRecommended
+          ? '★ 推荐替换'
+          : isFainted
+            ? '力竭可换'
+            : '后备可换';
+      const badgeClass = isLivingActive
+        ? 'nc-pact-replace-badge nc-pact-replace-badge--locked'
+        : isRecommended
+          ? 'nc-pact-replace-badge nc-pact-replace-badge--recommended'
+          : isFainted
+            ? 'nc-pact-replace-badge nc-pact-replace-badge--fainted'
+            : 'nc-pact-replace-badge nc-pact-replace-badge--bench';
+      const badgeEl = createEl('span', badgeClass, badgeText);
+      topRow.appendChild(keyBadge);
+      topRow.appendChild(badgeEl);
+      btn.appendChild(topRow);
+
+      // Identity row: procedural sprite + name + clan/element
+      const identityRow = createEl('div', 'nc-pact-replace-identity');
+      const spriteCanvas = createEl('canvas', 'nc-canvas-icon nc-pact-replace-sprite');
+      spriteCanvas.setAttribute('aria-hidden', 'true');
+      drawMiniSprite(spriteCanvas, unit.speciesId, unit.clan, unit.element, 'right');
+      renderedSlotCanvases.push(spriteCanvas);
+
+      const infoCol = createEl('div', 'nc-pact-replace-info');
+      infoCol.appendChild(createEl('strong', 'nc-pact-replace-name', unit.name));
+      infoCol.appendChild(
+        createEl(
+          'span',
+          'nc-pact-replace-meta',
+          `${CLAN_LABELS[unit.clan].name} · ${ELEMENT_LABELS[unit.element]}行`,
+        ),
+      );
+      identityRow.appendChild(spriteCanvas);
+      identityRow.appendChild(infoCol);
+      btn.appendChild(identityRow);
+
+      // HP & shield bar
+      const hp = safeInt(unit.hp, 0);
+      const maxHp = Math.max(1, safeInt(unit.maxHp, 1));
+      const shield = safeInt(unit.shield, 0);
+      const hpPct = clampPct((hp / maxHp) * 100);
+      const hpWrap = createEl('div', 'nc-pact-replace-hp-wrap');
+      const hpLabel = isFainted
+        ? `已力竭 0/${maxHp}`
+        : shield > 0
+          ? `气血 ${hp}/${maxHp} · 盾 ${shield}`
+          : `气血 ${hp}/${maxHp}`;
+      hpWrap.appendChild(createEl('div', 'nc-pact-replace-hp-text nc-num', hpLabel));
+      const barTrack = createEl('div', 'nc-pact-replace-bar-track');
+      const barFill = createEl(
+        'div',
+        isFainted
+          ? 'nc-pact-replace-bar-fill nc-pact-replace-bar-fill--empty'
+          : 'nc-pact-replace-bar-fill',
+      );
+      barFill.style.width = `${hpPct}%`;
+      barTrack.appendChild(barFill);
+      hpWrap.appendChild(barTrack);
+      btn.appendChild(hpWrap);
+
+      // Affix pills
+      const affixRow = createEl('div', 'nc-pact-replace-affixes');
+      if (unit.affixes.length > 0) {
+        for (const affix of unit.affixes.slice(0, 3)) {
+          const pill = createEl(
+            'span',
+            `nc-pact-replace-affix nc-pact-replace-affix--${affix.polarity}`,
+            affix.name,
+          );
+          pill.title = affix.summary;
+          affixRow.appendChild(pill);
+        }
+      } else {
+        affixRow.appendChild(createEl('span', 'nc-pact-replace-affix-empty', '无词条'));
+      }
+      btn.appendChild(affixRow);
+
+      btn.setAttribute(
+        'aria-label',
+        isLivingActive
+          ? `席位 ${slotIndex + 1} ${unit.name}，当前主战不可替换`
+          : `替换席位 ${slotIndex + 1} ${unit.name}，气血 ${hp}/${maxHp}${isRecommended ? '，推荐替换' : ''}`,
+      );
+
+      renderedSlotButtons.push({
+        slotIndex,
+        disabled: isLivingActive,
+        button: btn,
+      });
+      slotsGrid.appendChild(btn);
+    }
+  }
+
+  function open(request: PactReplaceRequest): void {
+    if (destroyed) {
+      return;
+    }
+    if (!openState) {
+      previouslyFocused =
+        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    }
+    currentRequest = request;
+    openState = true;
+    backdrop.hidden = false;
+    renderSlots(request);
+
+    const initialFocusBtn =
+      renderedSlotButtons.find(
+        (entry) => !entry.disabled && entry.slotIndex === effectiveRecommendedSlot,
+      )?.button ??
+      renderedSlotButtons.find((entry) => !entry.disabled)?.button ??
+      cancelBtn;
+    initialFocusBtn.focus();
+  }
+
+  function close(): void {
+    if (destroyed || !openState) {
+      return;
+    }
+    closeInternal();
+  }
+
+  function isOpen(): boolean {
+    return openState && !destroyed;
+  }
+
+  function destroy(): void {
+    if (destroyed) {
+      return;
+    }
+    destroyed = true;
+    openState = false;
+    currentRequest = null;
+    effectiveRecommendedSlot = -1;
+    renderedSlotButtons = [];
+    releaseRenderedCanvases();
+    previouslyFocused = null;
+    slotsGrid.removeEventListener('click', onSlotsClick);
+    cancelBtn.removeEventListener('click', onCancelClick);
+    backdrop.removeEventListener('click', onBackdropClick);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    }
+    backdrop.remove();
+  }
+
+  return { open, close, isOpen, destroy };
+}

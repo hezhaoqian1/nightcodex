@@ -142,6 +142,9 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+const MAX_BOUNDED_RUN_INT = 1_000_000_000;
+const MAX_BOUNDED_UNIT_STAT = 100_000_000;
+
 function isSafeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && !Object.is(value, -0);
 }
@@ -152,6 +155,23 @@ function isNonNegSafeInt(value: unknown): value is number {
 
 function isPositiveSafeInt(value: unknown): value is number {
   return isSafeInt(value) && value >= 1;
+}
+
+function isBoundedNonNegInt(value: unknown, max = MAX_BOUNDED_RUN_INT): value is number {
+  return isNonNegSafeInt(value) && value <= max;
+}
+
+function isBoundedPositiveInt(value: unknown, max = MAX_BOUNDED_RUN_INT): value is number {
+  return isPositiveSafeInt(value) && value <= max;
+}
+
+function isValidNonEmptyId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value === value.trim() &&
+    !isUnsafeKey(value)
+  );
 }
 
 function isValidPoint(value: unknown): value is { readonly x: number; readonly y: number } {
@@ -248,11 +268,9 @@ function isValidSafeIdArray(value: unknown, requireUnique = false): value is rea
 function isValidStatusEffect(value: unknown): boolean {
   return (
     isPlainRecord(value) &&
-    typeof value['id'] === 'string' &&
-    value['id'].length > 0 &&
-    !isUnsafeKey(value['id']) &&
-    isNonNegSafeInt(value['stacks']) &&
-    isNonNegSafeInt(value['duration'])
+    isValidNonEmptyId(value['id']) &&
+    isBoundedNonNegInt(value['stacks']) &&
+    isBoundedNonNegInt(value['duration'])
   );
 }
 
@@ -269,32 +287,28 @@ function isValidCreatureInstance(
   const weakness = value['weakness'];
   const powerScaleBp = value['powerScaleBp'];
   if (
-    typeof value['uid'] !== 'string' ||
-    value['uid'].length === 0 ||
-    isUnsafeKey(value['uid']) ||
-    typeof value['speciesId'] !== 'string' ||
-    value['speciesId'].length === 0 ||
-    isUnsafeKey(value['speciesId']) ||
+    !isValidNonEmptyId(value['uid']) ||
+    !isValidNonEmptyId(value['speciesId']) ||
     typeof value['element'] !== 'string' ||
     !VALID_ELEMENTS.has(value['element']) ||
     typeof value['clan'] !== 'string' ||
     !VALID_CLANS.has(value['clan']) ||
     typeof value['row'] !== 'string' ||
     !VALID_ROWS.has(value['row']) ||
-    !isPositiveSafeInt(value['level']) ||
-    !isNonNegSafeInt(hp) ||
-    !isPositiveSafeInt(maxHp) ||
+    !isBoundedPositiveInt(value['level'], MAX_BOUNDED_UNIT_STAT) ||
+    !isBoundedNonNegInt(hp, MAX_BOUNDED_UNIT_STAT) ||
+    !isBoundedPositiveInt(maxHp, MAX_BOUNDED_UNIT_STAT) ||
     hp > maxHp ||
-    !isNonNegSafeInt(value['shield']) ||
-    !isNonNegSafeInt(value['atk']) ||
-    !isNonNegSafeInt(value['def']) ||
-    !isNonNegSafeInt(value['spd']) ||
-    !isNonNegSafeInt(charge) ||
-    !isPositiveSafeInt(maxCharge) ||
+    !isBoundedNonNegInt(value['shield'], MAX_BOUNDED_UNIT_STAT) ||
+    !isBoundedNonNegInt(value['atk'], MAX_BOUNDED_UNIT_STAT) ||
+    !isBoundedNonNegInt(value['def'], MAX_BOUNDED_UNIT_STAT) ||
+    !isBoundedNonNegInt(value['spd'], MAX_BOUNDED_UNIT_STAT) ||
+    !isBoundedNonNegInt(charge, MAX_BOUNDED_UNIT_STAT) ||
+    !isBoundedPositiveInt(maxCharge, MAX_BOUNDED_UNIT_STAT) ||
     charge > maxCharge ||
     !isNonNegSafeInt(weakness) ||
     weakness > 5 ||
-    !isNonNegSafeInt(value['hostility']) ||
+    !isBoundedNonNegInt(value['hostility'], MAX_BOUNDED_UNIT_STAT) ||
     !isValidSafeIdArray(value['skillIds'], false) ||
     !isValidSafeIdArray(value['affixes'], true) ||
     !Array.isArray(value['statuses']) ||
@@ -303,7 +317,7 @@ function isValidCreatureInstance(
   ) {
     return false;
   }
-  if (powerScaleBp !== undefined && !isPositiveSafeInt(powerScaleBp)) {
+  if (powerScaleBp !== undefined && !isBoundedPositiveInt(powerScaleBp, MAX_BOUNDED_UNIT_STAT)) {
     return false;
   }
   return true;
@@ -316,13 +330,11 @@ function isValidEnemyIntent(value: unknown): boolean {
   const targetSide = value['targetSide'];
   const targetRow = value['targetRow'];
   return (
-    typeof value['actorUid'] === 'string' &&
-    value['actorUid'].length > 0 &&
-    typeof value['skillId'] === 'string' &&
-    value['skillId'].length > 0 &&
+    isValidNonEmptyId(value['actorUid']) &&
+    isValidNonEmptyId(value['skillId']) &&
     (targetSide === 'player' || targetSide === 'enemy') &&
     (targetRow === 'front' || targetRow === 'back' || targetRow === 'all') &&
-    isNonNegSafeInt(value['estimatedDamage'])
+    isBoundedNonNegInt(value['estimatedDamage'])
   );
 }
 
@@ -332,16 +344,16 @@ function isValidPactFactors(value: unknown): boolean {
   }
   const breakdown = value['breakdown'];
   if (
-    !isNonNegSafeInt(value['weakness']) ||
-    !isNonNegSafeInt(value['sameClanCount']) ||
-    !isNonNegSafeInt(value['hostility']) ||
-    !isNonNegSafeInt(value['chanceBp']) ||
+    !isBoundedNonNegInt(value['weakness'], 5) ||
+    !isBoundedNonNegInt(value['sameClanCount'], 3) ||
+    !isBoundedNonNegInt(value['hostility'], MAX_BOUNDED_UNIT_STAT) ||
+    !isBoundedNonNegInt(value['chanceBp'], 10000) ||
     typeof value['conditionMet'] !== 'boolean' ||
     !isPlainRecord(breakdown) ||
-    !isNonNegSafeInt(breakdown['baseBp']) ||
-    !isNonNegSafeInt(breakdown['weaknessBp']) ||
-    !isNonNegSafeInt(breakdown['sameClanBp']) ||
-    !isNonNegSafeInt(breakdown['hostilityPenaltyBp'])
+    !isBoundedNonNegInt(breakdown['baseBp'], 10000) ||
+    !isBoundedNonNegInt(breakdown['weaknessBp'], 10000) ||
+    !isBoundedNonNegInt(breakdown['sameClanBp'], 10000) ||
+    !isBoundedNonNegInt(breakdown['hostilityPenaltyBp'], MAX_BOUNDED_UNIT_STAT)
   ) {
     return false;
   }
@@ -354,7 +366,10 @@ function isValidPactFactors(value: unknown): boolean {
     ) {
       return false;
     }
-    if (bondCondition['value'] !== undefined && !isNonNegSafeInt(bondCondition['value'])) {
+    if (
+      bondCondition['value'] !== undefined &&
+      !isBoundedNonNegInt(bondCondition['value'], MAX_BOUNDED_UNIT_STAT)
+    ) {
       return false;
     }
   }
@@ -367,24 +382,22 @@ function isValidRelicInstance(value: unknown): boolean {
   }
   const maxCharges = value['maxCharges'];
   return (
-    typeof value['id'] === 'string' &&
-    value['id'].length > 0 &&
-    !isUnsafeKey(value['id']) &&
+    isValidNonEmptyId(value['id']) &&
     typeof value['active'] === 'boolean' &&
-    isNonNegSafeInt(value['charges']) &&
-    (maxCharges === null || isNonNegSafeInt(maxCharges)) &&
-    isNonNegSafeInt(value['triggeredCount'])
+    isBoundedNonNegInt(value['charges']) &&
+    (maxCharges === null || isBoundedNonNegInt(maxCharges)) &&
+    isBoundedNonNegInt(value['triggeredCount'])
   );
 }
 
 function isValidRoom(value: unknown, width: number, height: number): boolean {
   return (
     isPlainRecord(value) &&
-    isNonNegSafeInt(value['id']) &&
-    isNonNegSafeInt(value['x']) &&
-    isNonNegSafeInt(value['y']) &&
-    isPositiveSafeInt(value['width']) &&
-    isPositiveSafeInt(value['height']) &&
+    isBoundedNonNegInt(value['id']) &&
+    isBoundedNonNegInt(value['x']) &&
+    isBoundedNonNegInt(value['y']) &&
+    isBoundedPositiveInt(value['width']) &&
+    isBoundedPositiveInt(value['height']) &&
     isPointInBounds(value['center'], width, height) &&
     typeof value['kind'] === 'string' &&
     VALID_ROOM_KINDS.has(value['kind'])
@@ -394,17 +407,14 @@ function isValidRoom(value: unknown, width: number, height: number): boolean {
 function isValidEncounterNode(value: unknown, width: number, height: number): boolean {
   return (
     isPlainRecord(value) &&
-    typeof value['id'] === 'string' &&
-    value['id'].length > 0 &&
-    typeof value['speciesId'] === 'string' &&
-    value['speciesId'].length > 0 &&
-    !isUnsafeKey(value['speciesId']) &&
+    isValidNonEmptyId(value['id']) &&
+    isValidNonEmptyId(value['speciesId']) &&
     isPointInBounds(value['pos'], width, height) &&
     typeof value['tier'] === 'string' &&
     VALID_ENCOUNTER_TIERS.has(value['tier']) &&
     typeof value['aiState'] === 'string' &&
     VALID_AI_STATES.has(value['aiState']) &&
-    isNonNegSafeInt(value['aggroRadius']) &&
+    isBoundedNonNegInt(value['aggroRadius']) &&
     typeof value['resolved'] === 'boolean'
   );
 }
@@ -412,8 +422,7 @@ function isValidEncounterNode(value: unknown, width: number, height: number): bo
 function isValidShrineNode(value: unknown, width: number, height: number): boolean {
   return (
     isPlainRecord(value) &&
-    typeof value['id'] === 'string' &&
-    value['id'].length > 0 &&
+    isValidNonEmptyId(value['id']) &&
     isPointInBounds(value['pos'], width, height) &&
     typeof value['claimed'] === 'boolean'
   );
@@ -447,7 +456,7 @@ function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
 
   let countedPacted = 0;
   for (const key of entryKeys) {
-    if (key.length === 0 || isUnsafeKey(key)) {
+    if (!isValidNonEmptyId(key)) {
       return false;
     }
     const entry = entries[key];
@@ -456,8 +465,8 @@ function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
     }
     if (
       entry['speciesId'] !== key ||
-      !isNonNegSafeInt(entry['seenCount']) ||
-      !isNonNegSafeInt(entry['pactedCount']) ||
+      !isBoundedNonNegInt(entry['seenCount']) ||
+      !isBoundedNonNegInt(entry['pactedCount']) ||
       (entry['pactedCount'] > 0 && entry['seenCount'] < 1) ||
       !isValidSafeIdArray(entry['discoveredAffixes'], true)
     ) {
@@ -502,13 +511,46 @@ function isValidCanonicalOnceKeys(value: unknown): boolean {
   let prev = '';
   for (let i = 0; i < value.length; i += 1) {
     const key = value[i];
-    if (typeof key !== 'string' || key.length === 0 || isUnsafeKey(key)) {
+    if (!isValidNonEmptyId(key)) {
       return false;
     }
     if (i > 0 && !(prev < key)) {
       return false;
     }
     prev = key;
+  }
+  return true;
+}
+
+function isValidPendingShrineOffer(
+  value: unknown,
+  shrines: readonly { readonly id: string; readonly claimed: boolean }[],
+  heldRelicIds: ReadonlySet<string>,
+): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const shrineId = value['shrineId'];
+  const relicIds = value['relicIds'];
+  if (
+    typeof shrineId !== 'string' ||
+    shrineId.length === 0 ||
+    shrineId !== shrineId.trim() ||
+    isUnsafeKey(shrineId)
+  ) {
+    return false;
+  }
+  const matchedShrine = shrines.find((s) => s.id === shrineId);
+  if (matchedShrine === undefined || !matchedShrine.claimed) {
+    return false;
+  }
+  if (!isValidSafeIdArray(relicIds, true) || relicIds.length < 1 || relicIds.length > 3) {
+    return false;
+  }
+  for (const id of relicIds) {
+    if (heldRelicIds.has(id)) {
+      return false;
+    }
   }
   return true;
 }
@@ -587,12 +629,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
   if (
     value['version'] !== 1 ||
     !isNonNegSafeInt(value['seed']) ||
-    !isNonNegSafeInt(value['tick']) ||
-    !isPositiveSafeInt(value['fixedStepMs']) ||
-    !isPositiveSafeInt(value['floor']) ||
-    !isPositiveSafeInt(value['maxFloors']) ||
+    !isBoundedNonNegInt(value['tick']) ||
+    !isBoundedPositiveInt(value['fixedStepMs']) ||
+    !isBoundedPositiveInt(value['floor']) ||
+    !isBoundedPositiveInt(value['maxFloors']) ||
     value['floor'] > value['maxFloors'] ||
-    !isNonNegSafeInt(value['floorHostility'])
+    !isBoundedNonNegInt(value['floorHostility'])
   ) {
     return false;
   }
@@ -695,14 +737,20 @@ function isValidRunStateShape(value: unknown): value is RunState {
   ) {
     return false;
   }
+  const seenRelicIds = new Set<string>();
+  for (const relic of relics as readonly { readonly id: string }[]) {
+    if (seenRelicIds.has(relic.id)) {
+      return false;
+    }
+    seenRelicIds.add(relic.id);
+  }
 
   const battle = value['battle'];
   if (phase === 'battle') {
     if (
       !isPlainRecord(battle) ||
-      !isPositiveSafeInt(battle['turn']) ||
-      typeof battle['encounterId'] !== 'string' ||
-      battle['encounterId'].length === 0 ||
+      !isBoundedPositiveInt(battle['turn']) ||
+      !isValidNonEmptyId(battle['encounterId']) ||
       !Array.isArray(battle['enemies']) ||
       battle['enemies'].length < 1 ||
       battle['enemies'].length > MAX_BATTLE_ENEMIES ||
@@ -711,16 +759,13 @@ function isValidRunStateShape(value: unknown): value is RunState {
       !Array.isArray(battle['enemyIntents']) ||
       battle['enemyIntents'].length > MAX_BATTLE_ENEMIES ||
       !battle['enemyIntents'].every(isValidEnemyIntent) ||
-      !isNonNegSafeInt(battle['enemyEnrageStacks']) ||
+      !isBoundedNonNegInt(battle['enemyEnrageStacks']) ||
       typeof battle['enemyShieldBroken'] !== 'boolean' ||
-      !isNonNegSafeInt(battle['enemyAdvantageHits']) ||
+      !isBoundedNonNegInt(battle['enemyAdvantageHits']) ||
       !isPlainRecord(battle['skillCooldowns']) ||
-      !isNonNegSafeInt(battle['pactAttempts']) ||
-      !isPositiveSafeInt(battle['maxPactAttempts']) ||
-      (battle['pactTargetUid'] !== null &&
-        (typeof battle['pactTargetUid'] !== 'string' ||
-          battle['pactTargetUid'].length === 0 ||
-          isUnsafeKey(battle['pactTargetUid']))) ||
+      !isBoundedNonNegInt(battle['pactAttempts']) ||
+      !isBoundedPositiveInt(battle['maxPactAttempts']) ||
+      (battle['pactTargetUid'] !== null && !isValidNonEmptyId(battle['pactTargetUid'])) ||
       !isValidPactFactors(battle['pactFactors']) ||
       battle['awaitingAction'] !== 'player' ||
       typeof battle['isBoss'] !== 'boolean' ||
@@ -730,15 +775,26 @@ function isValidRunStateShape(value: unknown): value is RunState {
       return false;
     }
     const enemyUidSet = new Set<string>();
+    const livingEnemyUidSet = new Set<string>();
     for (const enemy of battle['enemies']) {
       if (enemyUidSet.has(enemy.uid)) {
         return false;
       }
       enemyUidSet.add(enemy.uid);
+      if (enemy.hp > 0) {
+        livingEnemyUidSet.add(enemy.uid);
+      }
+    }
+    const seenIntentActors = new Set<string>();
+    for (const intent of battle['enemyIntents'] as readonly { readonly actorUid: string }[]) {
+      if (!livingEnemyUidSet.has(intent.actorUid) || seenIntentActors.has(intent.actorUid)) {
+        return false;
+      }
+      seenIntentActors.add(intent.actorUid);
     }
     if (
       battle['pactTargetUid'] !== null &&
-      !enemyUidSet.has(battle['pactTargetUid'] as string)
+      !livingEnemyUidSet.has(battle['pactTargetUid'] as string)
     ) {
       return false;
     }
@@ -765,7 +821,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
       return false;
     }
     for (const key of cooldownKeys) {
-      if (isUnsafeKey(key) || !isNonNegSafeInt(cooldowns[key])) {
+      if (!isValidNonEmptyId(key) || !isBoundedNonNegInt(cooldowns[key])) {
         return false;
       }
     }
@@ -789,19 +845,19 @@ function isValidRunStateShape(value: unknown): value is RunState {
   const stats = value['stats'];
   if (
     !isPlainRecord(stats) ||
-    !isNonNegSafeInt(stats['stepsTaken']) ||
-    !isNonNegSafeInt(stats['battlesWon']) ||
-    !isNonNegSafeInt(stats['pactsAttempted']) ||
-    !isNonNegSafeInt(stats['pactsSucceeded']) ||
+    !isBoundedNonNegInt(stats['stepsTaken']) ||
+    !isBoundedNonNegInt(stats['battlesWon']) ||
+    !isBoundedNonNegInt(stats['pactsAttempted']) ||
+    !isBoundedNonNegInt(stats['pactsSucceeded']) ||
     !isValidSafeIdArray(stats['newlyPactedSpeciesIds'], true) ||
-    !isNonNegSafeInt(stats['encountersAvoided']) ||
-    !isNonNegSafeInt(stats['creaturesLost']) ||
-    !isNonNegSafeInt(stats['damageDealt']) ||
-    !isNonNegSafeInt(stats['damageTaken']) ||
-    !isPositiveSafeInt(stats['maxFloorReached']) ||
+    !isBoundedNonNegInt(stats['encountersAvoided']) ||
+    !isBoundedNonNegInt(stats['creaturesLost']) ||
+    !isBoundedNonNegInt(stats['damageDealt']) ||
+    !isBoundedNonNegInt(stats['damageTaken']) ||
+    !isBoundedPositiveInt(stats['maxFloorReached']) ||
     stats['maxFloorReached'] < value['floor'] ||
     stats['maxFloorReached'] > value['maxFloors'] ||
-    (stats['deathFloor'] !== null && !isPositiveSafeInt(stats['deathFloor'])) ||
+    (stats['deathFloor'] !== null && !isBoundedPositiveInt(stats['deathFloor'])) ||
     (stats['deathCause'] !== null && typeof stats['deathCause'] !== 'string')
   ) {
     return false;
@@ -813,6 +869,33 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !value['lastEvents'].every(isValidSimEvent)
   ) {
     return false;
+  }
+
+  const shrineChoiceMode = value['shrineChoiceMode'];
+  if (shrineChoiceMode !== undefined && typeof shrineChoiceMode !== 'boolean') {
+    return false;
+  }
+
+  const pendingShrineOffer = value['pendingShrineOffer'];
+  if (pendingShrineOffer !== undefined) {
+    if (shrineChoiceMode !== true) {
+      return false;
+    }
+    if (pendingShrineOffer !== null) {
+      const shrineList = dungeon['shrines'] as readonly {
+        readonly id: string;
+        readonly claimed: boolean;
+      }[];
+      const heldRelicIds = new Set(
+        (relics as readonly { readonly id: string }[]).map((r) => r.id),
+      );
+      if (
+        phase !== 'explore' ||
+        !isValidPendingShrineOffer(pendingShrineOffer, shrineList, heldRelicIds)
+      ) {
+        return false;
+      }
+    }
   }
 
   return true;
@@ -956,7 +1039,7 @@ function isValidSimEvent(value: unknown): boolean {
     case 'fled':
       return typeof value['succeeded'] === 'boolean' && isNonNegSafeInt(value['hostilityDelta']);
     case 'reward_chosen':
-      return isNonNegSafeInt(value['optionIndex']);
+      return value['optionIndex'] === -1 || isNonNegSafeInt(value['optionIndex']);
     case 'action_ignored':
       return (
         typeof value['inputType'] === 'string' &&

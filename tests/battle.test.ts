@@ -549,7 +549,7 @@ describe('attack, shield break, faint, victory, and Floor 3 boss stairs unlock',
     expect(battleState.battle?.enemyAdvantageHits).toBe(1);
     expect(battleState.battle?.enemies[0]?.shield).toBe(0);
     expect(battleState.battle?.enemies[0]?.hp).toBe(85);
-    expect(battleState.battle?.enemies[0]?.weakness).toBe(3);
+    expect(battleState.battle?.enemies[0]?.weakness).toBe(0);
     expect(battleState.battle?.pactFactors.conditionMet).toBe(true);
     expect(battleState.stats.damageDealt).toBe(9);
 
@@ -566,12 +566,7 @@ describe('attack, shield break, faint, victory, and Floor 3 boss stairs unlock',
       type: 'shield_broken',
       targetUid: battleState.battle?.enemies[0]?.uid,
     });
-    expect(battleState.lastEvents[2]).toEqual({
-      type: 'weakness_applied',
-      targetUid: battleState.battle?.enemies[0]?.uid,
-      stacks: 3,
-      totalWeakness: 3,
-    });
+    expect(battleState.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(false);
     expect(playerHpBefore - (battleState.party.members[0]?.hp ?? 0)).toBe(expectedEnemyDmg);
 
     // Finish the boss in subsequent turns -> victory returns to explore and unlocks Floor 3 stairs!
@@ -1422,7 +1417,7 @@ describe('telegraphed back-row sweep intent (targetRow: front vs all) & canonica
 });
 
 describe('weakness stacking, deterministic pact attempt, failure enrage, and capture progression', () => {
-  it('stacks weakness via probe_weakness (skillIndex 1), WuXing advantage (+1), and shield break (+2) up to cap 5, visibly lifting pact chanceBp', () => {
+  it('stacks weakness exclusively via explicit probe_weakness (Option B: no free WuXing/shield-break weakness) up to cap 5, visibly lifting pact chanceBp', () => {
     const content: ContentPack = {
       version: 1,
       species: [
@@ -1452,44 +1447,336 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
     // base 2500 + weakness 0 + sameClan 0 - hostility(10)*50 = 2000 bp (20%)
     expect(battled.battle?.pactFactors.chanceBp).toBe(2000);
 
-    // Turn 1: probe_weakness (skillIndex 1, power 65, +1 weakness) + water>fire advantage (+1) + shield break (+2) = +4 weakness!
-    // raw = floor(14 * 65 / 100) = 9, def 6 -> floor(90000*400/460)=78260, adv 13500 bp -> 105651 -> half-up 11 dmg (3 shield left!)
-    // So Turn 1 deals 11 shield dmg (3 shield left) and adds +2 weakness (probe +1, advantage +1)!
+    // Turn 1: probe_weakness (skillIndex 1, power 65, +1 weakness); water>fire advantage grants NO free weakness under Option B.
+    // Deals 11 shield dmg (3 shield left) and adds +1 weakness (weaknessBp 800, chanceBp 2800).
     const afterProbe1 = step(deepFreeze(battled), { type: 'use_skill', skillIndex: 1 }, content);
     expect(afterProbe1.battle?.enemies[0]?.shield).toBe(3);
-    expect(afterProbe1.battle?.enemies[0]?.weakness).toBe(2);
-    expect(afterProbe1.battle?.pactFactors.breakdown.weaknessBp).toBe(1600);
-    expect(afterProbe1.battle?.pactFactors.chanceBp).toBe(3600);
+    expect(afterProbe1.battle?.enemies[0]?.weakness).toBe(1);
+    expect(afterProbe1.battle?.pactFactors.breakdown.weaknessBp).toBe(800);
+    expect(afterProbe1.battle?.pactFactors.chanceBp).toBe(2800);
     expect(
       afterProbe1.lastEvents.some(
-        (ev) => ev.type === 'weakness_applied' && ev.stacks === 2 && ev.totalWeakness === 2,
+        (ev) => ev.type === 'weakness_applied' && ev.stacks === 1 && ev.totalWeakness === 1,
       ),
     ).toBe(true);
 
-    // Turn 2: probe_weakness breaks remaining 2 shield -> +1 probe +1 adv +2 shield break = +4 raw, capped at MAX_WEAKNESS_STACKS (5) => +3 added!
+    // Turn 2: probe_weakness breaks remaining 3 shield -> emits shield_broken, but shield break grants NO free weakness (+1 probe only => 2 total).
     const afterProbe2 = step(
       deepFreeze(afterProbe1),
       { type: 'use_skill', skillIndex: 1 },
       content,
     );
     expect(afterProbe2.battle?.enemyShieldBroken).toBe(true);
-    expect(afterProbe2.battle?.enemies[0]?.weakness).toBe(5);
-    expect(afterProbe2.battle?.pactFactors.breakdown.weaknessBp).toBe(4000);
-    expect(afterProbe2.battle?.pactFactors.chanceBp).toBe(6000);
+    expect(afterProbe2.battle?.enemies[0]?.weakness).toBe(2);
+    expect(afterProbe2.battle?.pactFactors.breakdown.weaknessBp).toBe(1600);
+    expect(afterProbe2.battle?.pactFactors.chanceBp).toBe(3600);
     expect(
       afterProbe2.lastEvents.some(
-        (ev) => ev.type === 'weakness_applied' && ev.stacks === 3 && ev.totalWeakness === 5,
+        (ev) => ev.type === 'weakness_applied' && ev.stacks === 1 && ev.totalWeakness === 2,
       ),
     ).toBe(true);
 
-    // Turn 3: weakness is capped at 5 (no extra weakness_applied emitted)
+    // Turn 3..5: repeated explicit probe_weakness climbs 3 -> 4 -> 5 (MAX_WEAKNESS_STACKS)
     const afterProbe3 = step(
       deepFreeze(afterProbe2),
       { type: 'use_skill', skillIndex: 1 },
       content,
     );
-    expect(afterProbe3.battle?.enemies[0]?.weakness).toBe(5);
-    expect(afterProbe3.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(false);
+    expect(afterProbe3.battle?.enemies[0]?.weakness).toBe(3);
+    expect(afterProbe3.battle?.pactFactors.breakdown.weaknessBp).toBe(2400);
+    expect(afterProbe3.battle?.pactFactors.chanceBp).toBe(4400);
+
+    const afterProbe4 = step(
+      deepFreeze(afterProbe3),
+      { type: 'use_skill', skillIndex: 1 },
+      content,
+    );
+    expect(afterProbe4.battle?.enemies[0]?.weakness).toBe(4);
+
+    const afterProbe5 = step(
+      deepFreeze(afterProbe4),
+      { type: 'use_skill', skillIndex: 1 },
+      content,
+    );
+    expect(afterProbe5.battle?.enemies[0]?.weakness).toBe(5);
+    expect(afterProbe5.battle?.pactFactors.breakdown.weaknessBp).toBe(4000);
+    expect(afterProbe5.battle?.pactFactors.chanceBp).toBe(6000);
+    expect(
+      afterProbe5.lastEvents.some(
+        (ev) => ev.type === 'weakness_applied' && ev.stacks === 1 && ev.totalWeakness === 5,
+      ),
+    ).toBe(true);
+
+    // Turn 6: weakness is capped at 5 (no extra weakness_applied emitted)
+    const afterProbe6 = step(
+      deepFreeze(afterProbe5),
+      { type: 'use_skill', skillIndex: 1 },
+      content,
+    );
+    expect(afterProbe6.battle?.enemies[0]?.weakness).toBe(5);
+    expect(afterProbe6.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(false);
+  });
+
+  it('enforces Option B weakness rules: zero free WuXing/shield-break weakness while preserving shield_broken, tracking counters, on_break passives, break relics, and explicit weakness skills up to cap 5', () => {
+    const content: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('optb_structured_striker', 'fire', 'ember', {
+          baseStats: { maxHp: 220, atk: 24, def: 12, spd: 14 },
+          skillIds: ['optb_fire_slash', 'optb_moss_dew'],
+        }),
+        makeSpecies('optb_legacy_striker', 'fire', 'ember', {
+          baseStats: { maxHp: 220, atk: 24, def: 12, spd: 14 },
+          skillIds: ['optb_legacy_fire'],
+        }),
+        makeSpecies('optb_passive_breaker', 'fire', 'ember', {
+          baseStats: { maxHp: 220, atk: 24, def: 12, spd: 14 },
+          skillIds: ['optb_fire_slash', 'optb_iron_break', 'optb_moss_dew'],
+        }),
+        makeSpecies('optb_metal_dummy', 'metal', 'seal', {
+          baseStats: { maxHp: 260, atk: 8, def: 8, spd: 6 },
+          startingShield: 12,
+          basePactBp: 2000,
+          baseHostility: 10,
+        }),
+      ],
+      skills: [
+        {
+          id: 'optb_fire_slash',
+          name: '焚锋',
+          description: '火行直击。',
+          element: 'fire',
+          clan: 'ember',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 40,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 40 }],
+        },
+        {
+          id: 'optb_legacy_fire',
+          name: '旧式火斩',
+          description: '非结构化火行直击。',
+          element: 'fire',
+          clan: 'ember',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'optb_iron_break',
+          name: '折锋破壁',
+          description: '破盾自动挂2层虚弱并+1充能。',
+          element: 'metal',
+          trigger: 'on_break',
+          target: 'enemy_active',
+          effect: 'apply_status',
+          power: 0,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            { kind: 'apply_status', statusId: 'weakness', stacks: 2, target: 'target' },
+            { kind: 'gain_charge', amount: 1 },
+          ],
+        },
+        {
+          id: 'optb_moss_dew',
+          name: '冷苔润契',
+          description: '显式挂2层虚弱。',
+          element: 'wood',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'apply_status',
+          power: 0,
+          weaknessStacks: 2,
+          cost: { type: 'none', amount: 0 },
+          effects: [
+            { kind: 'apply_status', statusId: 'weakness', stacks: 2, target: 'target' },
+          ],
+        },
+      ],
+      affixes: [],
+      relics: [
+        {
+          id: 'relic_bone_harpoon',
+          name: '碎甲骨钩',
+          description: '破盾+1虚弱',
+          category: 'pact',
+          rarity: 'common',
+          synergyTags: ['bond', 'break', 'weakness'],
+          upsideSummary: '破盾+1虚弱',
+          downsideSummary: '无',
+          effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
+        },
+        {
+          id: 'relic_shatter_net',
+          name: '缚盾铁网',
+          description: '破盾+2虚弱',
+          category: 'pact',
+          rarity: 'uncommon',
+          synergyTags: ['bond', 'break', 'weakness'],
+          upsideSummary: '破盾+2虚弱',
+          downsideSummary: '无',
+          effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
+        },
+      ],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'optb_metal_dummy', weight: 5, tier: 'common' },
+      ],
+    };
+
+    // (a1) Structured effects[] path: fire>metal WuXing advantage + shield break with NO weakness skill/passive/relic -> 0 weakness!
+    const runStruct = createRun(8101, {
+      starterParty: [{ speciesId: 'optb_structured_striker' }],
+      content,
+    });
+    const { state: rawBattleStruct } = walkIntoEncounter(runStruct, content);
+    const battleStruct: RunState = deepFreeze({ ...rawBattleStruct, relics: [] });
+    const enemyUidStruct = battleStruct.battle!.enemies[0]!.uid;
+    const afterStructBreak = step(
+      battleStruct,
+      { type: 'use_skill', skillIndex: 0 },
+      content,
+    );
+    expect(afterStructBreak.battle?.enemies[0]?.shield).toBe(0);
+    expect(afterStructBreak.battle?.enemies[0]?.weakness).toBe(0);
+    expect(afterStructBreak.battle?.enemyShieldBroken).toBe(true);
+    expect(afterStructBreak.battle?.brokenEnemyUids).toContain(enemyUidStruct);
+    expect(afterStructBreak.battle?.enemyAdvantageHits).toBe(1);
+    expect(afterStructBreak.battle?.enemyAdvantageHitsByUid?.[enemyUidStruct]).toBe(1);
+    expect(
+      afterStructBreak.lastEvents.some(
+        (ev) => ev.type === 'shield_broken' && ev.targetUid === enemyUidStruct,
+      ),
+    ).toBe(true);
+    expect(afterStructBreak.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(false);
+
+    // (a2) Legacy non-structured attack path: fire>metal advantage + shield break with NO weaknessStacks/relic -> 0 weakness!
+    const runLegacy = createRun(8102, {
+      starterParty: [{ speciesId: 'optb_legacy_striker' }],
+      content,
+    });
+    const { state: rawBattleLegacy } = walkIntoEncounter(runLegacy, content);
+    const battleLegacy: RunState = deepFreeze({ ...rawBattleLegacy, relics: [] });
+    const enemyUidLegacy = battleLegacy.battle!.enemies[0]!.uid;
+    const afterLegacyBreak = step(
+      battleLegacy,
+      { type: 'use_skill', skillIndex: 0 },
+      content,
+    );
+    expect(afterLegacyBreak.battle?.enemies[0]?.shield).toBe(0);
+    expect(afterLegacyBreak.battle?.enemies[0]?.weakness).toBe(0);
+    expect(afterLegacyBreak.battle?.enemyShieldBroken).toBe(true);
+    expect(afterLegacyBreak.battle?.brokenEnemyUids).toContain(enemyUidLegacy);
+    expect(afterLegacyBreak.battle?.enemyAdvantageHitsByUid?.[enemyUidLegacy]).toBe(1);
+    expect(
+      afterLegacyBreak.lastEvents.some(
+        (ev) => ev.type === 'shield_broken' && ev.targetUid === enemyUidLegacy,
+      ),
+    ).toBe(true);
+    expect(afterLegacyBreak.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(false);
+
+    // (b1) Break-weakness relic (relic_bone_harpoon +1) applies exact +1 stack on shield break (no free +1/+2)
+    const withHarpoon: RunState = deepFreeze({
+      ...battleStruct,
+      relics: [
+        {
+          id: 'relic_bone_harpoon',
+          name: '碎甲骨钩',
+          description: '破盾+1虚弱',
+          category: 'pact',
+          rarity: 'common',
+          synergyTags: ['bond', 'break', 'weakness'],
+          upsideSummary: '破盾+1虚弱',
+          downsideSummary: '无',
+          charges: 0,
+          maxCharges: 0,
+          active: true,
+          triggeredCount: 0,
+        },
+      ],
+    });
+    const afterHarpoonBreak = step(withHarpoon, { type: 'use_skill', skillIndex: 0 }, content);
+    expect(afterHarpoonBreak.battle?.enemies[0]?.shield).toBe(0);
+    expect(afterHarpoonBreak.battle?.enemies[0]?.weakness).toBe(1);
+    expect(
+      afterHarpoonBreak.lastEvents.some(
+        (ev) => ev.type === 'weakness_applied' && ev.stacks === 1 && ev.totalWeakness === 1,
+      ),
+    ).toBe(true);
+
+    // (b2) on_break passive (uni_iron_break: +2 weakness & +1 charge) triggers cleanly on shield break without free stacks,
+    // and combines with relic_shatter_net (+2) + explicit weakness skill (optb_moss_dew +2) up to cap 5!
+    const runPassive = createRun(8103, {
+      starterParty: [{ speciesId: 'optb_passive_breaker' }],
+      content,
+    });
+    const { state: rawBattlePassive } = walkIntoEncounter(runPassive, content);
+    const battlePassive: RunState = deepFreeze({ ...rawBattlePassive, relics: [] });
+    const chargeBefore = battlePassive.party.members[0]!.charge;
+    const afterPassiveBreak = step(
+      battlePassive,
+      { type: 'use_skill', skillIndex: 0 },
+      content,
+    );
+    expect(afterPassiveBreak.battle?.enemies[0]?.shield).toBe(0);
+    expect(afterPassiveBreak.battle?.enemies[0]?.weakness).toBe(2);
+    // +1 charge from free active skill cast + +1 charge from on_break passive (vs +1 total without passive)
+    expect(afterStructBreak.party.members[0]?.charge).toBe(
+      battleStruct.party.members[0]!.charge + 1,
+    );
+    expect(afterPassiveBreak.party.members[0]?.charge).toBe(chargeBefore + 2);
+    expect(
+      afterPassiveBreak.lastEvents.some(
+        (ev) => ev.type === 'weakness_applied' && ev.stacks === 2 && ev.totalWeakness === 2,
+      ),
+    ).toBe(true);
+
+    // Combine relic_shatter_net (+2 on break) + optb_iron_break (+2 on break) => 4 stacks, then optb_moss_dew (+2) caps cleanly at 5!
+    const withNetAndPassive: RunState = deepFreeze({
+      ...battlePassive,
+      relics: [
+        {
+          id: 'relic_shatter_net',
+          name: '缚盾铁网',
+          description: '破盾+2虚弱',
+          category: 'pact',
+          rarity: 'uncommon',
+          synergyTags: ['bond', 'break', 'weakness'],
+          upsideSummary: '破盾+2虚弱',
+          downsideSummary: '无',
+          charges: 0,
+          maxCharges: 0,
+          active: true,
+          triggeredCount: 0,
+        },
+      ],
+    });
+    const afterNetBreak = step(withNetAndPassive, { type: 'use_skill', skillIndex: 0 }, content);
+    expect(afterNetBreak.battle?.enemies[0]?.weakness).toBe(4);
+
+    const afterExplicitCap = step(
+      deepFreeze(afterNetBreak),
+      { type: 'use_skill', skillIndex: 2 }, // optb_moss_dew (+2 weakness -> clamped 4 -> 5)
+      content,
+    );
+    expect(afterExplicitCap.battle?.enemies[0]?.weakness).toBe(5);
+    expect(
+      afterExplicitCap.lastEvents.some(
+        (ev) => ev.type === 'weakness_applied' && ev.stacks === 1 && ev.totalWeakness === 5,
+      ),
+    ).toBe(true);
+
+    // Already at cap 5 -> further explicit weakness skill emits no weakness_applied
+    const afterCapNoop = step(
+      deepFreeze(afterExplicitCap),
+      { type: 'use_skill', skillIndex: 2 },
+      content,
+    );
+    expect(afterCapNoop.battle?.enemies[0]?.weakness).toBe(5);
+    expect(afterCapNoop.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(false);
   });
 
   it('enforces bondCondition gate without wasting turns, enrages on pact failure (ATK/DEF/hostility spike + higher counter-attack), and exhausts attempts cleanly', () => {

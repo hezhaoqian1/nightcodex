@@ -45,6 +45,7 @@ import type {
   RelicView,
   RoomMarker,
   SettlementView,
+  ShrineOfferView,
   SkillSlotView,
   StatusEffectView,
   StatusTone,
@@ -954,6 +955,46 @@ function projectRelics(state: RunState, index: ContentIndex): readonly RelicView
   });
 }
 
+function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferView | null {
+  const offer = state.pendingShrineOffer;
+  if (state.phase !== 'explore' || offer === undefined || offer === null) {
+    return null;
+  }
+  const shrineId = typeof offer.shrineId === 'string' ? offer.shrineId.trim() : '';
+  if (shrineId.length === 0 || !Array.isArray(offer.relicIds)) {
+    return null;
+  }
+  const options: RelicView[] = [];
+  const seen = new Set<string>();
+  for (const rawId of offer.relicIds) {
+    if (typeof rawId !== 'string') {
+      continue;
+    }
+    const id = rawId.trim();
+    if (id.length === 0 || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const def = index.relicsById.get(id);
+    options.push({
+      id,
+      name: def?.name ?? id,
+      category: def?.category ?? 'combat',
+      upside: def?.upsideSummary ?? '遗物增益待内容包载入',
+      downside: def?.downsideSummary ?? '无额外代价',
+      charges: null,
+      active: true,
+    });
+  }
+  if (options.length === 0) {
+    return null;
+  }
+  return {
+    shrineId,
+    options,
+  };
+}
+
 function formatCodexSkillCostTag(def: SkillDef): string | null {
   const cost = def.cost;
   const amount =
@@ -1530,6 +1571,8 @@ function formatWhisperForEvent(
       }
       return `踏入夜墟 · WASD 探路 · C 兽谱`;
     }
+    case 'reward_chosen':
+      return ev.optionIndex === -1 ? `${prefix}已跳过本次祭坛遗物，保留当前配置` : null;
     case 'action_ignored': {
       switch (ev.reason) {
         case 'insufficient_charge':
@@ -1570,6 +1613,14 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
 ]);
 
 function formatLatestWhisper(state: RunState, index: ContentIndex): string | null {
+  if (
+    state.phase === 'explore' &&
+    state.pendingShrineOffer !== undefined &&
+    state.pendingShrineOffer !== null &&
+    state.pendingShrineOffer.relicIds.length > 0
+  ) {
+    return '祭坛启封 · 三选一取用遗物，或按 [0]/[S]/[Esc] 跳过';
+  }
   const { lastEvents, tick } = state;
   const prefix = tick > 0 ? `#${tick} ` : '';
   for (let i = lastEvents.length - 1; i >= 0; i--) {
@@ -1680,7 +1731,7 @@ function projectBattle(
 
   const rawPactTarget =
     (battle.pactTargetUid !== null
-      ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid)
+      ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid && enemy.hp > 0)
       : undefined) ??
     rawEnemies.find((enemy) => enemy.hp > 0) ??
     rawEnemies[0] ??
@@ -1719,7 +1770,7 @@ function projectBattle(
 
   const pactTarget =
     (battle.pactTargetUid !== null
-      ? foes.find((f) => f.instanceId === battle.pactTargetUid)
+      ? foes.find((f) => f.instanceId === battle.pactTargetUid && f.hp > 0)
       : undefined) ??
     foes.find((f) => f.hp > 0) ??
     foes[0] ??
@@ -1997,6 +2048,7 @@ function projectWithIndex(
     ),
   );
   const codex = projectCodex(state, index);
+  const shrineOffer = projectShrineOffer(state, index);
 
   return {
     phase: state.phase,
@@ -2009,6 +2061,7 @@ function projectWithIndex(
     settlement: projectSettlement(state, codex, index),
     audioMuted,
     latestEventLine: formatLatestWhisper(state, index),
+    ...(shrineOffer !== null ? { shrineOffer } : {}),
   };
 }
 

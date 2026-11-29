@@ -85,20 +85,28 @@
 .nc-hud *,
 .nc-codex-backdrop,
 .nc-codex-backdrop *,
+.nc-shrine-backdrop,
+.nc-shrine-backdrop *,
 .nc-settlement-backdrop,
-.nc-settlement-backdrop * {
+.nc-settlement-backdrop *,
+.nc-pact-replace-backdrop,
+.nc-pact-replace-backdrop * {
   box-sizing: border-box;
 }
 
 .nc-hud [hidden],
 .nc-codex-backdrop [hidden],
-.nc-settlement-backdrop [hidden] {
+.nc-shrine-backdrop [hidden],
+.nc-settlement-backdrop [hidden],
+.nc-pact-replace-backdrop [hidden] {
   display: none !important;
 }
 
 .nc-hud,
 .nc-codex-backdrop,
-.nc-settlement-backdrop {
+.nc-shrine-backdrop,
+.nc-settlement-backdrop,
+.nc-pact-replace-backdrop {
   font-family: var(--nc-font-sans);
   font-size: var(--nc-fs-base);
   line-height: 1.4;
@@ -156,7 +164,8 @@
 .nc-party-slot:focus-visible,
 .nc-relic-slot:focus-visible,
 .nc-filter-chip:focus-visible,
-.nc-codex-card:focus-visible {
+.nc-codex-card:focus-visible,
+.nc-shrine-card:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: 2px;
 }
@@ -2344,19 +2353,28 @@
 }
 
 [data-nc-motion="reduced"] .nc-btn--coach-pulse,
-.nc-hud--reduced-motion .nc-btn--coach-pulse {
+.nc-hud--reduced-motion .nc-btn--coach-pulse,
+.nc-motion--reduced .nc-btn--coach-pulse {
   animation: none;
   box-shadow: 0 0 0 2px var(--nc-amber-bright);
 }
 
 [data-nc-motion="reduced"] .nc-codex-modal,
-[data-nc-motion="reduced"] .nc-settlement-card {
+[data-nc-motion="reduced"] .nc-settlement-card,
+[data-nc-motion="reduced"] .nc-shrine-modal,
+[data-nc-motion="reduced"] .nc-pact-replace-card,
+.nc-motion--reduced .nc-codex-modal,
+.nc-motion--reduced .nc-settlement-card,
+.nc-motion--reduced .nc-shrine-modal,
+.nc-motion--reduced .nc-pact-replace-card {
   animation: none;
 }
 
 [data-nc-motion="reduced"] .nc-btn,
 [data-nc-motion="reduced"] .nc-filter-chip,
 [data-nc-motion="reduced"] .nc-codex-card,
+[data-nc-motion="reduced"] .nc-shrine-card,
+[data-nc-motion="reduced"] .nc-pact-replace-slot,
 [data-nc-motion="reduced"] .nc-party-slot,
 [data-nc-motion="reduced"] .nc-relic-slot,
 [data-nc-motion="reduced"] .nc-codex-progress-fill,
@@ -2368,7 +2386,18 @@
 .nc-hud--reduced-motion .nc-relic-slot,
 .nc-hud--reduced-motion .nc-binding-meter-fill,
 .nc-hud--reduced-motion .nc-bar-hp,
-.nc-hud--reduced-motion .nc-bar-shield {
+.nc-hud--reduced-motion .nc-bar-shield,
+.nc-motion--reduced .nc-btn,
+.nc-motion--reduced .nc-filter-chip,
+.nc-motion--reduced .nc-codex-card,
+.nc-motion--reduced .nc-shrine-card,
+.nc-motion--reduced .nc-pact-replace-slot,
+.nc-motion--reduced .nc-party-slot,
+.nc-motion--reduced .nc-relic-slot,
+.nc-motion--reduced .nc-codex-progress-fill,
+.nc-motion--reduced .nc-binding-meter-fill,
+.nc-motion--reduced .nc-bar-hp,
+.nc-motion--reduced .nc-bar-shield {
   transition-duration: 0.01ms !important;
 }
 
@@ -2376,42 +2405,69 @@
 [data-nc-motion="reduced"] .nc-filter-chip:active,
 [data-nc-motion="reduced"] .nc-relic-slot:active,
 [data-nc-motion="reduced"] .nc-codex-card:hover,
+[data-nc-motion="reduced"] .nc-shrine-card:hover,
+[data-nc-motion="reduced"] .nc-shrine-card:active,
+[data-nc-motion="reduced"] .nc-pact-replace-slot:hover:not(:disabled),
+[data-nc-motion="reduced"] .nc-pact-replace-slot:focus-visible:not(:disabled),
+[data-nc-motion="reduced"] .nc-pact-replace-slot:active:not(:disabled),
 .nc-hud--reduced-motion .nc-btn:active:not(:disabled),
-.nc-hud--reduced-motion .nc-relic-slot:active {
+.nc-hud--reduced-motion .nc-relic-slot:active,
+.nc-motion--reduced .nc-btn:active:not(:disabled),
+.nc-motion--reduced .nc-filter-chip:active,
+.nc-motion--reduced .nc-relic-slot:active,
+.nc-motion--reduced .nc-codex-card:hover,
+.nc-motion--reduced .nc-shrine-card:hover,
+.nc-motion--reduced .nc-shrine-card:active,
+.nc-motion--reduced .nc-pact-replace-slot:hover:not(:disabled),
+.nc-motion--reduced .nc-pact-replace-slot:focus-visible:not(:disabled),
+.nc-motion--reduced .nc-pact-replace-slot:active:not(:disabled) {
   transform: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :not([data-nc-motion="full"]) > .nc-hud .nc-btn--coach-pulse {
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-btn--coach-pulse {
     animation: none;
     box-shadow: 0 0 0 2px var(--nc-amber-bright);
   }
 
-  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-codex-modal,
-  :not([data-nc-motion="full"]) > .nc-settlement-backdrop .nc-settlement-card {
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-modal,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-modal,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-card {
     animation: none;
   }
 
-  :not([data-nc-motion="full"]) > .nc-hud .nc-btn,
-  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-btn,
-  :not([data-nc-motion="full"]) > .nc-settlement-backdrop .nc-btn,
-  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-filter-chip,
-  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-codex-card,
-  :not([data-nc-motion="full"]) > .nc-hud .nc-party-slot,
-  :not([data-nc-motion="full"]) > .nc-hud .nc-relic-slot,
-  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-codex-progress-fill,
-  :not([data-nc-motion="full"]) > .nc-hud .nc-binding-meter-fill,
-  :not([data-nc-motion="full"]) > .nc-hud .nc-bar-hp,
-  :not([data-nc-motion="full"]) > .nc-hud .nc-bar-shield {
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-btn,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-btn,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-btn,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-btn,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-btn,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-filter-chip,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-party-slot,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-relic-slot,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-progress-fill,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-binding-meter-fill,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-bar-hp,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-bar-shield {
     transition-duration: 0.01ms !important;
   }
 
-  :not([data-nc-motion="full"]) > .nc-hud .nc-btn:active:not(:disabled),
-  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-btn:active:not(:disabled),
-  :not([data-nc-motion="full"]) > .nc-settlement-backdrop .nc-btn:active:not(:disabled),
-  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-filter-chip:active,
-  :not([data-nc-motion="full"]) > .nc-hud .nc-relic-slot:active,
-  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-codex-card:hover {
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-filter-chip:active,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-relic-slot:active,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-card:hover,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-card:hover,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-card:active,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:hover:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:focus-visible:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:active:not(:disabled) {
     transform: none !important;
   }
 }
@@ -2921,6 +2977,275 @@
 }
 
 /* ==========================================================================
+   Shrine 3-Choose-1 Relic Offer Modal (祭坛遗物三选一 + 跳过权)
+   ========================================================================== */
+
+.nc-shrine-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(11, 15, 26, 0.78);
+  pointer-events: auto;
+}
+
+.nc-shrine-backdrop[hidden] {
+  display: none;
+}
+
+.nc-shrine-modal {
+  width: min(920px, calc(100% - 24px));
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  padding: 18px 22px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: linear-gradient(180deg, rgba(18, 30, 44, 0.98) 0%, rgba(14, 20, 34, 0.98) 100%);
+  border: 1px solid var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-jade-dark),
+    0 20px 52px rgba(11, 15, 26, 0.86);
+}
+
+.nc-shrine-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-shrine-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 2px;
+  background: rgba(35, 78, 82, 0.45);
+  border: 1px solid var(--nc-jade-mid);
+  color: var(--nc-jade-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.nc-shrine-title {
+  margin: 0;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-lg);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  letter-spacing: 0.05em;
+}
+
+.nc-shrine-subtitle {
+  margin: 0;
+  font-size: var(--nc-fs-sm);
+  color: var(--nc-text-secondary);
+}
+
+.nc-shrine-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.nc-shrine-cards[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 320px));
+  justify-content: center;
+}
+
+.nc-shrine-cards[data-count="1"] {
+  grid-template-columns: minmax(0, 340px);
+  justify-content: center;
+}
+
+.nc-shrine-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px 12px;
+  text-align: left;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  border-top: 3px solid var(--nc-amber-primary);
+  background: linear-gradient(180deg, rgba(25, 34, 56, 0.96) 0%, rgba(18, 25, 43, 0.97) 100%);
+  box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
+  color: var(--nc-text-primary);
+  font-family: var(--nc-font-sans);
+  cursor: pointer;
+  transition:
+    transform 140ms var(--nc-ease-ink),
+    border-color 140ms var(--nc-ease-ink),
+    box-shadow 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink);
+}
+
+.nc-shrine-card--combat {
+  border-top-color: var(--nc-foe-ochre);
+}
+
+.nc-shrine-card--dungeon {
+  border-top-color: var(--nc-ally-teal);
+}
+
+.nc-shrine-card--pact {
+  border-top-color: var(--nc-weakness-violet);
+}
+
+.nc-shrine-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-muted),
+    0 10px 24px rgba(11, 15, 26, 0.6);
+}
+
+.nc-shrine-card:active {
+  transform: translateY(0);
+}
+
+.nc-shrine-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nc-shrine-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+}
+
+.nc-shrine-cat {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+}
+
+.nc-shrine-cat--combat {
+  border-color: var(--nc-foe-ochre);
+  color: var(--nc-amber-bright);
+}
+
+.nc-shrine-cat--dungeon {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-shrine-cat--pact {
+  border-color: var(--nc-weakness-violet);
+  color: var(--nc-weakness-violet);
+}
+
+.nc-shrine-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-md);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  line-height: 1.3;
+}
+
+.nc-shrine-effects {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+}
+
+.nc-shrine-effect {
+  padding: 7px 9px;
+  border-radius: var(--nc-radius);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-shrine-effect--upside {
+  background: rgba(35, 78, 82, 0.34);
+  border: 1px solid var(--nc-jade-mid);
+}
+
+.nc-shrine-effect--downside {
+  background: rgba(42, 20, 28, 0.42);
+  border: 1px dashed var(--nc-danger-coral);
+}
+
+.nc-shrine-effect-tag {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.nc-shrine-effect-tag--upside {
+  color: var(--nc-jade-bright);
+}
+
+.nc-shrine-effect-tag--downside {
+  color: var(--nc-danger-coral);
+}
+
+.nc-shrine-effect-text {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.45;
+  color: var(--nc-text-primary);
+}
+
+.nc-shrine-card-cta {
+  padding-top: 8px;
+  border-top: 1px solid var(--nc-border-subtle);
+  text-align: center;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-amber-bright);
+}
+
+.nc-shrine-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.nc-shrine-skip-btn {
+  min-height: 36px;
+  padding: 6px 18px;
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.92);
+  color: var(--nc-text-secondary);
+  font-size: var(--nc-fs-sm);
+}
+
+.nc-shrine-skip-btn:hover {
+  border-style: solid;
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+}
+
+/* ==========================================================================
    Post-Run Settlement Overlay (胜利 / 陨落结算台)
    ========================================================================== */
 
@@ -3215,6 +3540,24 @@
     padding: 10px;
   }
 
+  .nc-shrine-backdrop {
+    padding: 10px;
+  }
+
+  .nc-shrine-modal {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .nc-shrine-cards {
+    gap: 9px;
+  }
+
+  .nc-shrine-card {
+    padding: 10px 11px;
+    gap: 7px;
+  }
+
   .nc-settlement-card {
     width: min(680px, 100%);
     max-height: 100%;
@@ -3442,5 +3785,332 @@
 
   .nc-codex-detail-pane {
     width: 292px;
+  }
+
+  .nc-shrine-cards {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   Full-Party (3/3) Pact Replacement Slot Picker Modal
+   ========================================================================== */
+
+.nc-pact-replace-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 75;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(11, 15, 26, 0.74);
+  pointer-events: auto;
+}
+
+.nc-pact-replace-backdrop[hidden] {
+  display: none;
+}
+
+.nc-pact-replace-card {
+  width: min(760px, 100%);
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: rgba(18, 25, 43, 0.97);
+  border: 1px solid var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-muted),
+    0 18px 46px rgba(11, 15, 26, 0.84);
+}
+
+.nc-pact-replace-header {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-pact-replace-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.nc-pact-replace-target-sprite {
+  flex: 0 0 auto;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-amber-muted);
+}
+
+.nc-pact-replace-title {
+  margin: 0;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-md);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  letter-spacing: 0.02em;
+}
+
+.nc-pact-replace-subtitle {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-pact-replace-slots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nc-pact-replace-slot {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-primary);
+  text-align: left;
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-sm);
+  cursor: pointer;
+  transition:
+    transform 120ms var(--nc-ease-ink),
+    border-color 130ms var(--nc-ease-ink),
+    background-color 130ms var(--nc-ease-ink),
+    box-shadow 130ms var(--nc-ease-ink);
+}
+
+.nc-pact-replace-slot:hover:not(:disabled),
+.nc-pact-replace-slot:focus-visible:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  box-shadow: 0 0 0 2px rgba(242, 197, 124, 0.28);
+  outline: none;
+}
+
+.nc-pact-replace-slot--recommended {
+  border-color: var(--nc-amber-primary);
+  background: rgba(34, 46, 74, 0.94);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-muted);
+}
+
+.nc-pact-replace-slot--fainted {
+  border-color: var(--nc-danger-coral);
+}
+
+.nc-pact-replace-slot--disabled,
+.nc-pact-replace-slot:disabled {
+  opacity: 0.54;
+  cursor: not-allowed;
+  background: var(--nc-ink-deep);
+  border-color: var(--nc-border-subtle);
+  transform: none;
+  box-shadow: none;
+}
+
+.nc-pact-replace-slot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nc-pact-replace-key {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-pact-replace-slot--disabled .nc-pact-replace-key {
+  color: var(--nc-text-muted);
+}
+
+.nc-pact-replace-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.nc-pact-replace-badge--recommended {
+  background: rgba(226, 164, 79, 0.2);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-pact-replace-badge--locked {
+  background: rgba(50, 66, 100, 0.42);
+  border: 1px solid var(--nc-border-subtle);
+  color: var(--nc-text-muted);
+}
+
+.nc-pact-replace-badge--fainted {
+  background: rgba(230, 141, 128, 0.16);
+  border: 1px solid var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
+}
+
+.nc-pact-replace-badge--bench {
+  background: rgba(104, 195, 183, 0.14);
+  border: 1px solid var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-pact-replace-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-pact-replace-sprite {
+  flex: 0 0 auto;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-subtle);
+}
+
+.nc-pact-replace-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nc-pact-replace-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-pact-replace-meta {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-jade-bright);
+}
+
+.nc-pact-replace-hp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nc-pact-replace-hp-text {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-pact-replace-bar-track {
+  height: 6px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-subtle);
+  overflow: hidden;
+}
+
+.nc-pact-replace-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--nc-jade-mid), var(--nc-ally-teal), var(--nc-jade-bright));
+}
+
+.nc-pact-replace-bar-fill--empty {
+  background: var(--nc-danger-coral);
+}
+
+.nc-pact-replace-affixes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 22px;
+  align-items: center;
+}
+
+.nc-pact-replace-affix {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+}
+
+.nc-pact-replace-affix--positive {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-pact-replace-affix--tradeoff {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-pact-replace-affix--cursed {
+  border-color: var(--nc-weakness-violet);
+  color: var(--nc-weakness-violet);
+}
+
+.nc-pact-replace-affix-empty {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-muted);
+}
+
+.nc-pact-replace-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--nc-border-subtle);
+}
+
+.nc-pact-replace-hint {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-muted);
+}
+
+.nc-pact-replace-cancel {
+  min-height: 34px;
+  padding: 5px 14px;
+}
+
+@media (max-width: 780px) {
+  .nc-pact-replace-slots {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1240px), (max-height: 680px) {
+  .nc-pact-replace-backdrop {
+    padding: 10px;
+  }
+
+  .nc-pact-replace-card {
+    padding: 12px 14px;
+    gap: 9px;
+  }
+
+  .nc-pact-replace-slot {
+    padding: 8px 9px;
+    gap: 6px;
   }
 }

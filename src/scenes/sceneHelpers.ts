@@ -5,7 +5,7 @@
 
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../render/coords';
 import { PALETTE } from '../render/palette';
-import type { RunState } from '../sim/index';
+import type { Rarity, RunState } from '../sim/index';
 import type { OnboardingHintView, UiViewModel, UnitView } from '../ui/viewModel';
 
 export interface SimpleRect {
@@ -91,11 +91,39 @@ export function resolveReducedStimulus(
   return resolveEffectiveMotionMode(storedChoice, osPrefersReducedMotion) === 'reduced';
 }
 
+/**
+ * Safely invokes `window.matchMedia(query)`, returning `null` if unavailable,
+ * nullish, malformed, or throwing (e.g., restricted iframes / embedded WebViews).
+ */
+export function safeMatchMedia(query: string): MediaQueryList | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    if (typeof window.matchMedia !== 'function') {
+      return null;
+    }
+    const mql = window.matchMedia(query);
+    if (mql === null || mql === undefined || typeof mql.matches !== 'boolean') {
+      return null;
+    }
+    return mql;
+  } catch {
+    return null;
+  }
+}
+
+export function detectOsReducedMotion(): boolean {
+  return safeMatchMedia('(prefers-reduced-motion: reduce)')?.matches === true;
+}
+
 export interface StageRedrawDecisionInput {
   readonly stageDirty: boolean;
   readonly hasActiveVfx: boolean;
   readonly codexOpen: boolean;
   readonly settlementOpen: boolean;
+  readonly shrineOfferOpen?: boolean;
+  readonly pactReplaceOpen?: boolean;
   readonly reducedMotion: boolean;
   readonly frameAccumSec: number;
   readonly intervalSec: number;
@@ -116,7 +144,12 @@ export function shouldIdleRedrawStage(input: StageRedrawDecisionInput): boolean 
   if (input.stageDirty) {
     return true;
   }
-  if (input.codexOpen || input.settlementOpen) {
+  if (
+    input.codexOpen ||
+    input.settlementOpen ||
+    input.shrineOfferOpen === true ||
+    input.pactReplaceOpen === true
+  ) {
     return false;
   }
   if (input.hasActiveVfx) {
@@ -140,13 +173,15 @@ const STAGE_PREVENT_DEFAULT_CODES: ReadonlySet<string> = new Set([
 export interface StageKeyDefaultContext {
   readonly codexOpen: boolean;
   readonly settlementOpen: boolean;
+  readonly shrineOfferOpen?: boolean;
+  readonly pactReplaceOpen?: boolean;
   readonly isInteractiveTarget: boolean;
 }
 
 /**
  * Decides whether ExploreScene should call `preventDefault()` on a stage keydown event.
- * Preserves native Spacebar activation for focused `<button>` / dialog controls when Codex
- * or Settlement overlays are open while still preventing unintended page scroll elsewhere.
+ * Preserves native Spacebar activation for focused `<button>` / dialog controls when Codex,
+ * Shrine Offer, Settlement, or Pact Replacement overlays are open while still preventing unintended page scroll elsewhere.
  */
 export function shouldPreventStageKeyDefault(
   code: string,
@@ -155,7 +190,21 @@ export function shouldPreventStageKeyDefault(
   if (!STAGE_PREVENT_DEFAULT_CODES.has(code)) {
     return false;
   }
-  if (code === 'Space' && (ctx.codexOpen || ctx.settlementOpen) && ctx.isInteractiveTarget) {
+  if (
+    code === 'Space' &&
+    (ctx.codexOpen ||
+      ctx.settlementOpen ||
+      ctx.shrineOfferOpen === true ||
+      ctx.pactReplaceOpen === true) &&
+    ctx.isInteractiveTarget
+  ) {
+    return false;
+  }
+  if (
+    ctx.codexOpen &&
+    ctx.isInteractiveTarget &&
+    (code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight')
+  ) {
     return false;
   }
   return true;
@@ -410,6 +459,158 @@ export function resolveSkillDispatchTargetIndex(input: {
     return undefined;
   }
   return input.selectedTargetIndex;
+}
+
+const BATTLE_OUTRO_BLOCKED_KEY_CODES: ReadonlySet<string> = new Set([
+  'Space',
+  'Enter',
+  'KeyJ',
+  'KeyK',
+  'KeyL',
+  'KeyP',
+  'KeyF',
+  'Tab',
+  'KeyQ',
+]);
+
+/**
+ * Identifies battle-overlapping keys that must be swallowed while the post-battle
+ * victory/pact outro is active so rapid taps on a killing blow never cancel the outro
+ * or leak explore `wait`/`interact`/`flee` commands into `step()`.
+ */
+export function isBattleOutroBlockedKey(code: string): boolean {
+  return BATTLE_OUTRO_BLOCKED_KEY_CODES.has(code);
+}
+
+export interface PactReplaceTriggerInput {
+  readonly isPreview: boolean;
+  readonly phase: RunState['phase'];
+  readonly partySize: number;
+  readonly partyMaxSize?: number;
+  readonly hasLivingActiveMember: boolean;
+  readonly hasLivingEnemy: boolean;
+  readonly pactConditionMet: boolean;
+  readonly pactAttempts: number;
+  readonly maxPactAttempts: number;
+}
+
+/**
+ * Determines whether pressing `[P]` / clicking `[P] 结契` should open the full-party
+ * replacement slot picker modal instead of dispatching `attempt_pact` immediately.
+ */
+export function shouldOpenPactReplaceModal(input: PactReplaceTriggerInput): boolean {
+  const cap = input.partyMaxSize ?? 3;
+  return (
+    !input.isPreview &&
+    input.phase === 'battle' &&
+    input.partySize >= cap &&
+    input.hasLivingActiveMember &&
+    input.hasLivingEnemy &&
+    input.pactConditionMet &&
+    input.pactAttempts < input.maxPactAttempts
+  );
+}
+
+export interface PactReplaceSlotCandidate {
+  readonly speciesId: string;
+  readonly hp: number;
+  readonly maxHp: number;
+}
+
+function resolveRarityRank(rarity: Rarity | undefined): number {
+  if (rarity === 'boss') return 4;
+  if (rarity === 'rare') return 3;
+  if (rarity === 'uncommon') return 2;
+  return 1;
+}
+
+/**
+ * Read-only presentation mirror of the engine's default full-party replacement slot priority:
+ * first fainted slot, else weakest bench slot (lowest rarity, then lowest HP ratio, then higher slot index).
+ * Never recommends a living active combatant.
+ */
+export function resolveRecommendedPactReplaceSlot(
+  members: readonly PactReplaceSlotCandidate[],
+  activeIndex: number,
+  rarityBySpecies?: ReadonlyMap<string, Rarity>,
+): number {
+  const firstFaintedIdx = members.findIndex((member) => member.hp <= 0);
+  if (firstFaintedIdx !== -1) {
+    return firstFaintedIdx;
+  }
+
+  let weakestBenchIdx = -1;
+  let weakestRank = Number.MAX_SAFE_INTEGER;
+  let weakestHpRatioBp = Number.MAX_SAFE_INTEGER;
+
+  for (let idx = 0; idx < members.length; idx += 1) {
+    if (idx === activeIndex) {
+      continue;
+    }
+    const member = members[idx];
+    if (member === undefined) {
+      continue;
+    }
+    const rank = resolveRarityRank(rarityBySpecies?.get(member.speciesId));
+    const safeMaxHp = Math.max(1, Math.floor(member.maxHp));
+    const safeHp = Math.max(0, Math.floor(member.hp));
+    const hpRatioBp = Math.floor((safeHp * 10000) / safeMaxHp);
+
+    const isLowerPriority =
+      weakestBenchIdx === -1 ||
+      rank < weakestRank ||
+      (rank === weakestRank && hpRatioBp < weakestHpRatioBp) ||
+      (rank === weakestRank && hpRatioBp === weakestHpRatioBp && idx > weakestBenchIdx);
+    if (isLowerPriority) {
+      weakestBenchIdx = idx;
+      weakestRank = rank;
+      weakestHpRatioBp = hpRatioBp;
+    }
+  }
+
+  return weakestBenchIdx;
+}
+
+export interface BackRowSnipeTargetInput {
+  readonly enemies: ReadonlyArray<{ readonly hp: number; readonly row: 'front' | 'back' }>;
+  readonly primarySkillRowTarget?: 'front' | 'back' | undefined;
+  readonly hasManualTargetSelection: boolean;
+  readonly selectedTargetIndex?: number;
+}
+
+/**
+ * Returns the back-row enemy index automatically targeted by the active creature's default `[J]`
+ * skill ONLY when `!hasManualTargetSelection`, `enemies.length >= 2`, at least two enemies are
+ * living with a living back-row enemy, and the primary `[J]` skill has `rowTarget === 'back'`.
+ * Returns `null` when manually targeted, front-row/neutral `[J]`, solo enemy, or back enemy fainted.
+ */
+export function resolveBackRowSnipeTargetIndex(
+  input: BackRowSnipeTargetInput,
+): number | null {
+  if (input.hasManualTargetSelection || input.primarySkillRowTarget !== 'back') {
+    return null;
+  }
+  if (input.enemies.length < 2) {
+    return null;
+  }
+  let livingCount = 0;
+  let backIdx = -1;
+  for (let i = 0; i < input.enemies.length; i += 1) {
+    const foe = input.enemies[i];
+    if (foe !== undefined && foe.hp > 0) {
+      livingCount += 1;
+      if (backIdx === -1 && foe.row === 'back') {
+        backIdx = i;
+      }
+    }
+  }
+  if (livingCount < 2 || backIdx === -1) {
+    return null;
+  }
+  if (input.selectedTargetIndex !== undefined && backIdx === input.selectedTargetIndex) {
+    return null;
+  }
+  return backIdx;
 }
 
 export interface BackFoeMiniToken {

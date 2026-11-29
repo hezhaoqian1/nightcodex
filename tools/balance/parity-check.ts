@@ -139,8 +139,8 @@ export interface LegacyParitySuiteReport {
 export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   {
     id: 'raw_encounter_entry',
-    title: 'Raw Encounter Entry (Frame 0 100% Aligned; Frame 1 Pinpoints hp_pct Floor & Universal Break Weakness)',
-    focus: 'Verifies Frame 0 dual-enemy enemySlots[] + entry setup match 100% bit-for-bit, while pinpointing the 2 remaining genuine rule diffs at Frame 1 (hp_pct floor vs round; universal +2 shield-break weakness in docs/API.md)',
+    title: 'Raw Encounter Entry (Option B Canonical — 100% Bit-for-Bit Aligned)',
+    focus: 'Verifies Frame 0 dual-enemy enemySlots[] + entry setup and Frame 1 hp_pct pure-integer floor + Option B explicit-only weakness (no free WuXing/shield-break weakness) match 100% bit-for-bit',
     mode: 'raw_encounter',
     turnOrder: 'spd',
     seed: 10001,

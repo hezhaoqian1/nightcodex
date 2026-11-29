@@ -17,6 +17,11 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
+import {
+  detectOsReducedMotion,
+  loadStoredMotionMode,
+  resolveReducedStimulus,
+} from '../scenes/sceneHelpers';
 import type { AffixView, CodexEntryView, CodexView } from './viewModel';
 
 export interface CodexModalController {
@@ -1383,14 +1388,20 @@ export function mountCodexModal(
     renderCodexView();
     const targetCard = renderedCardButtons.find((card) => card.dataset.speciesId === targetId);
     const hostMotion = container.dataset?.ncMotion;
+    const parentClassList = backdrop.parentElement?.classList;
     const reduced =
       hostMotion === 'reduced'
         ? true
         : hostMotion === 'full'
           ? false
-          : typeof window !== 'undefined' &&
-            typeof window.matchMedia === 'function' &&
-            window.matchMedia('(prefers-reduced-motion: reduce)').matches === true;
+          : parentClassList?.contains('nc-motion--full')
+            ? false
+            : parentClassList?.contains('nc-motion--reduced')
+              ? true
+              : resolveReducedStimulus(
+                  options?.persistSkipState === false ? null : loadStoredMotionMode(),
+                  detectOsReducedMotion(),
+                );
     targetCard?.scrollIntoView?.({
       block: 'nearest',
       behavior: reduced ? 'auto' : 'smooth',

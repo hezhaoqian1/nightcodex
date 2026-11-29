@@ -130,7 +130,7 @@ function matchesBenchTriggerScope(
  * Note: per `src/sim/battle/relics.ts:833-859`, creature affixes only supply `apply_status`/`apply_weakness`
  * on_hit hooks (using key `${actor.uid}:affix:${affixId}:${effectIdx}`), not `add_damage_bp`/`modify_self_hp_cost_bp`.
  */
-function resolveBenchAttackerModifiers(
+export function resolveBenchAttackerModifiers(
   state: RunState,
   actor: CreatureInstance,
   skillElement: Element,
@@ -139,10 +139,16 @@ function resolveBenchAttackerModifiers(
   readonly offenseBp: number;
   readonly detonateOffenseBp: number;
   readonly selfHpCostDeltaBp: number;
+  readonly breakWeaknessBonus: number;
+  readonly weaknessStatusBonus: number;
+  readonly onceWeaknessStatusBonus: number;
 } {
   let offenseDeltaBp = 0;
   let detonateOffenseDeltaBp = 0;
   let selfHpCostDeltaBp = 0;
+  let breakWeaknessBonus = 0;
+  let weaknessStatusBonus = 0;
+  let onceWeaknessStatusBonus = 0;
 
   for (const inst of state.relics) {
     if (!inst.active) {
@@ -158,12 +164,34 @@ function resolveBenchAttackerModifiers(
       const trig = relicEffects[idx]!;
       const onceKey = `relic:${inst.id}:${String(idx)}`;
       if (
+        trig.hook === 'on_break' &&
+        trig.op.op === 'apply_weakness' &&
+        trig.op.target === 'enemy' &&
+        matchesBenchTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
+      ) {
+        breakWeaknessBonus += Math.max(0, Math.floor(trig.op.stacks));
+        continue;
+      }
+      if (
         trig.hook !== 'on_hit' ||
         !matchesBenchTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
       ) {
         continue;
       }
-      if (trig.op.op === 'add_damage_bp') {
+      if (
+        trig.triggerStatusId === 'weakness' &&
+        ((trig.op.op === 'apply_weakness' && trig.op.target === 'enemy') ||
+          (trig.op.op === 'apply_status' &&
+            trig.op.statusId === 'weakness' &&
+            trig.op.target === 'enemy'))
+      ) {
+        const stacks = Math.max(0, Math.floor(trig.op.stacks));
+        if (trig.oncePerBattle === true) {
+          onceWeaknessStatusBonus += stacks;
+        } else {
+          weaknessStatusBonus += stacks;
+        }
+      } else if (trig.op.op === 'add_damage_bp') {
         offenseDeltaBp += trig.op.value;
         // Mirror src/sim/battle/relics.ts:769-773: global direct-damage penalties do not penalize detonate_status
         const isGlobalPenalty =
@@ -179,10 +207,40 @@ function resolveBenchAttackerModifiers(
     }
   }
 
+  for (const affixId of actor.affixes) {
+    const affixDef = CONTENT_PACK.affixes.find((a) => a.id === affixId);
+    if (affixDef === undefined || affixDef.effects === undefined) {
+      continue;
+    }
+    for (let idx = 0; idx < affixDef.effects.length; idx += 1) {
+      const trig = affixDef.effects[idx]!;
+      const onceKey = `${actor.uid}:affix:${affixId}:${String(idx)}`;
+      if (
+        trig.hook === 'on_hit' &&
+        trig.triggerStatusId === 'weakness' &&
+        ((trig.op.op === 'apply_weakness' && trig.op.target === 'enemy') ||
+          (trig.op.op === 'apply_status' &&
+            trig.op.statusId === 'weakness' &&
+            trig.op.target === 'enemy')) &&
+        matchesBenchTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
+      ) {
+        const stacks = Math.max(0, Math.floor(trig.op.stacks));
+        if (trig.oncePerBattle === true) {
+          onceWeaknessStatusBonus += stacks;
+        } else {
+          weaknessStatusBonus += stacks;
+        }
+      }
+    }
+  }
+
   return {
     offenseBp: Math.max(2500, Math.min(30000, BP_UNIT + offenseDeltaBp)),
     detonateOffenseBp: Math.max(2500, Math.min(30000, BP_UNIT + detonateOffenseDeltaBp)),
     selfHpCostDeltaBp: Math.max(-7500, Math.min(10000, selfHpCostDeltaBp)),
+    breakWeaknessBonus,
+    weaknessStatusBonus,
+    onceWeaknessStatusBonus,
   };
 }
 
@@ -848,10 +906,9 @@ function buildSkillCandidates(
         fallbackMod.detonateOffenseBp,
         spec.power,
       );
+      // Canonical Option B: no free universal WuXing/shield-break weakness; only explicit skill/relic weakness.
       const rawWeakness =
-        spec.weakness +
-        (relation === 'advantage' ? 1 : 0) +
-        (strike.breaksShield ? 2 : 0);
+        spec.weakness + (strike.breaksShield ? fallbackMod.breakWeaknessBonus : 0);
       const weaknessGain = strike.isLethal
         ? 0
         : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - primaryEnemy.weakness), rawWeakness);
@@ -947,14 +1004,59 @@ function buildSkillCandidates(
       skillDef !== undefined && Number.isFinite(skillDef.power) && skillDef.power > 0
         ? Math.floor(skillDef.power)
         : DEFAULT_SKILL_POWER;
-    const skillWeakness =
+    let skillWeakness = 0;
+    if (skillDef?.effects !== undefined && skillDef.effects.length > 0) {
+      for (const eff of skillDef.effects) {
+        if (
+          eff.kind === 'apply_status' &&
+          eff.statusId === 'weakness' &&
+          eff.target !== 'self' &&
+          eff.target !== 'ally_all'
+        ) {
+          skillWeakness += Math.max(0, Math.floor(eff.stacks));
+        } else if (
+          eff.kind === 'detonate_status' &&
+          eff.bonusEffect === 'weakness' &&
+          eff.statusId !== undefined
+        ) {
+          const holder = eff.from === 'self' ? actor : resolvedTarget;
+          const curStacks =
+            eff.statusId === 'weakness'
+              ? holder.weakness
+              : holder.statuses.reduce(
+                  (sum, st) => (st.id === eff.statusId ? sum + st.stacks : sum),
+                  0,
+                );
+          skillWeakness += Math.min(3, Math.max(0, curStacks));
+        }
+      }
+    } else if (
       skillDef?.weaknessStacks !== undefined &&
       Number.isFinite(skillDef.weaknessStacks) &&
       skillDef.weaknessStacks > 0
-        ? Math.floor(skillDef.weaknessStacks)
-        : skillDef?.effect === 'apply_weakness'
-          ? 1
-          : 0;
+    ) {
+      skillWeakness = Math.floor(skillDef.weaknessStacks);
+    } else if (skillDef?.effect === 'apply_weakness') {
+      skillWeakness = 1;
+    }
+
+    let passiveBreakWeakness = 0;
+    for (const pid of actor.skillIds) {
+      const pDef = SKILL_BY_ID.get(pid);
+      if (pDef?.trigger !== 'on_break' || pDef.effects === undefined) {
+        continue;
+      }
+      for (const peff of pDef.effects) {
+        if (
+          peff.kind === 'apply_status' &&
+          peff.statusId === 'weakness' &&
+          peff.target !== 'self' &&
+          peff.target !== 'ally_all'
+        ) {
+          passiveBreakWeakness += Math.max(0, Math.floor(peff.stacks));
+        }
+      }
+    }
 
     const relation = getWuXingRelation(element, resolvedTarget.element);
     let estDamage = 0;
@@ -975,10 +1077,19 @@ function buildSkillCandidates(
       breaksShield = strike.breaksShield;
       isLethal = strike.isLethal;
     }
-    const rawWeakness =
-      skillWeakness +
-      (!isNonDamage && relation === 'advantage' ? 1 : 0) +
-      (breaksShield ? 2 : 0);
+    // Canonical Option B: no free universal WuXing/shield-break weakness; count only explicit skill, passive on_break, and relic/affix weakness.
+    const explicitWeakness =
+      skillWeakness + (skillWeakness > 0 ? attackerMod.weaknessStatusBonus : 0);
+    const breakWeakness = breaksShield
+      ? attackerMod.breakWeaknessBonus +
+        passiveBreakWeakness +
+        (passiveBreakWeakness > 0 ? attackerMod.weaknessStatusBonus : 0)
+      : 0;
+    const onceWeakness =
+      skillWeakness > 0 || (breaksShield && passiveBreakWeakness > 0)
+        ? attackerMod.onceWeaknessStatusBonus
+        : 0;
+    const rawWeakness = explicitWeakness + breakWeakness + onceWeakness;
     const weaknessGain = isLethal
       ? 0
       : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - resolvedTarget.weakness), rawWeakness);
@@ -1000,7 +1111,8 @@ function buildSkillCandidates(
       (skillDef.trigger === 'active' &&
         (skillDef.effect === 'damage' ||
           skillDef.effect === 'strip_shield' ||
-          skillDef.effect === 'apply_weakness'));
+          skillDef.effect === 'apply_weakness' ||
+          skillWeakness > 0));
     const isSupportSkill =
       skillDef !== undefined &&
       skillDef.trigger === 'active' &&

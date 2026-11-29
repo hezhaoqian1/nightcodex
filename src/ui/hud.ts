@@ -1786,7 +1786,7 @@ export function mountHud(
             : `[P] 结契 ${chance}%`;
       const isPartyFull = battle.allies.length >= 3;
       pactBtn.title = isPartyFull
-        ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将自动替换后排伤势最重或较弱成员）`
+        ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将打开替换槽位选择，可自主指定替换后排成员）`
         : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
 
       const canFlee = battle.canFlee !== false && battle.isBoss !== true;
