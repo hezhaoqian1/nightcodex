@@ -29,6 +29,7 @@ import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import {
   createSeedRange as createLiveBenchSeeds,
   formatLiveBenchMarkdown,
+  resolveBenchAttackerModifiers,
   runLiveEngineBench,
   simulateLiveRun,
 } from '../tools/balance/live-sim-bench';
@@ -319,7 +320,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // strip_shield skills never under-scale below their combined damage + detonate power
     expect(byId.get('ember_resin')).toMatchObject({
       effect: 'strip_shield',
-      power: 128,
+      power: 112,
     });
     expect(byId.get('ember_molten')).toMatchObject({
       effect: 'strip_shield',
@@ -334,7 +335,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(byId.get('seal_chisel')).toMatchObject({
       effect: 'damage',
-      basePower: 32,
+      basePower: 24,
       weaknessStacks: 2,
       statusId: 'charge_lock',
       statusStacks: 2,
@@ -490,7 +491,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -1000 } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -800 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -2308,5 +2309,47 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       moltenBase + moltenPerStack,
       'ember_molten 2-charge payoff must deliver >= 24 combined base + per-stack power',
     ).toBeGreaterThanOrEqual(24);
+  });
+
+  it('resolves Option-B live-sim-bench weakness modifiers for apply_weakness relics and oncePerBattle affix onceKey suppression', () => {
+    const baseState = createRun(10001, {
+      maxFloors: 5,
+      starterParty: [
+        { speciesId: 'corrode_moss', affixes: ['affix_waning_moon'] },
+        { speciesId: 'echo_eave' },
+      ],
+      content: CONTENT_PACK,
+    });
+    const stateWithWeakRelics: RunState = {
+      ...baseState,
+      relics: [
+        { id: 'relic_fracture_mirror', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_hush_talisman', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_shatter_net', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+    };
+    const actor = stateWithWeakRelics.party.members[0]!;
+    const freshMod = resolveBenchAttackerModifiers(
+      stateWithWeakRelics,
+      actor,
+      'wood',
+      new Set<string>(),
+    );
+    // relic_fracture_mirror (+2) + relic_hush_talisman (+1) = +3 permanent weakness bonus;
+    // relic_shatter_net (+2) on_break bonus; affix_waning_moon (+1) oncePerBattle weakness bonus
+    expect(freshMod.weaknessStatusBonus).toBe(3);
+    expect(freshMod.breakWeaknessBonus).toBe(2);
+    expect(freshMod.onceWeaknessStatusBonus).toBe(1);
+
+    // Canonical src/sim affix onceKey (${actor.uid}:affix:${affixId}:0) must suppress oncePerBattle bonus after firing
+    const spentKeys = new Set<string>([`${actor.uid}:affix:affix_waning_moon:0`]);
+    const spentMod = resolveBenchAttackerModifiers(
+      stateWithWeakRelics,
+      actor,
+      'wood',
+      spentKeys,
+    );
+    expect(spentMod.weaknessStatusBonus).toBe(3);
+    expect(spentMod.onceWeaknessStatusBonus).toBe(0);
   });
 });
