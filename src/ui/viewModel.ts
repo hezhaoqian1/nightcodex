@@ -151,6 +151,11 @@ export interface RelicView {
   readonly active: boolean;
 }
 
+export interface ShrineOfferView {
+  readonly shrineId: string;
+  readonly options: readonly RelicView[];
+}
+
 export interface CodexBaseStatsView {
   readonly maxHp: number;
   readonly atk: number;
@@ -338,6 +343,7 @@ export interface UiViewModel {
   readonly saveNotice?: SaveNoticeView | null;
   readonly onboarding?: OnboardingHintView | null;
   readonly relicToast?: RelicToastView | null;
+  readonly shrineOffer?: ShrineOfferView | null;
 }
 
 export interface UiViewModelSource {

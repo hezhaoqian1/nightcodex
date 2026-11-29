@@ -66,6 +66,10 @@ import {
   type SettlementOverlayController,
 } from '../ui/settlementOverlay';
 import {
+  mountShrineOfferModal,
+  type ShrineOfferModalController,
+} from '../ui/shrineOfferModal';
+import {
   createLiveViewModelSource,
   projectSimBattleEvents,
   resolveVisualClanForSpecies,
@@ -640,6 +644,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private uiContainer: HTMLElement | null = null;
   private hud: HudController | null = null;
+  private shrineOfferModal: ShrineOfferModalController | null = null;
   private settlementOverlay: SettlementOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
   private onboardingDismissed = false;
@@ -675,6 +680,7 @@ export class ExploreScene extends Phaser.Scene {
     if (
       this.isPreview ||
       this.codexModal?.isOpen() ||
+      this.shrineOfferModal?.isOpen() ||
       this.currentVm.phase !== 'battle' ||
       this.currentVm.battle === null
     ) {
@@ -781,6 +787,7 @@ export class ExploreScene extends Phaser.Scene {
           maxFloors: bootPlan.maxFloors,
           content: CONTENT_PACK,
           rollStarterAffixes: true,
+          shrineChoiceMode: true,
           ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
           ...(bootPlan.initialUnlockedRelicIds !== undefined
             ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
@@ -875,6 +882,7 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
+            !this.shrineOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen()
           ) {
             this.dispatch({ type: 'switch_active', memberIndex: slotIndex });
@@ -882,7 +890,9 @@ export class ExploreScene extends Phaser.Scene {
         },
         onOpenCodex: () => {
           this.unlockAudioIfNeeded();
-          this.toggleCodex();
+          if (!this.shrineOfferModal?.isOpen()) {
+            this.toggleCodex();
+          }
         },
         onToggleMute: () => {
           this.unlockAudioIfNeeded();
@@ -893,6 +903,7 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
+            !this.shrineOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen()
           ) {
             const slot = this.currentVm.battle?.activeSkills?.find(
@@ -915,6 +926,7 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
+            !this.shrineOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen()
           ) {
             this.cycleBattleTarget();
@@ -925,6 +937,7 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
+            !this.shrineOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen()
           ) {
             this.dispatch({ type: 'attempt_pact' });
@@ -935,6 +948,7 @@ export class ExploreScene extends Phaser.Scene {
           if (
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
+            !this.shrineOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen()
           ) {
             this.dispatch({ type: 'flee' });
@@ -961,8 +975,33 @@ export class ExploreScene extends Phaser.Scene {
         },
         onRestartRun: () => {
           this.unlockAudioIfNeeded();
-          if (!this.isPreview && !this.codexModal?.isOpen()) {
+          if (!this.isPreview && !this.codexModal?.isOpen() && !this.shrineOfferModal?.isOpen()) {
             this.dispatch({ type: 'restart' });
+          }
+        },
+      });
+
+      this.shrineOfferModal = mountShrineOfferModal(this.uiContainer, {
+        onPick: (index: number) => {
+          this.unlockAudioIfNeeded();
+          if (
+            !this.isPreview &&
+            !this.codexModal?.isOpen() &&
+            !this.settlementOverlay?.isOpen()
+          ) {
+            this.audio.playCue('ui-click', { variant: 'confirm' });
+            this.dispatch({ type: 'choose_reward', optionIndex: index });
+          }
+        },
+        onSkip: () => {
+          this.unlockAudioIfNeeded();
+          if (
+            !this.isPreview &&
+            !this.codexModal?.isOpen() &&
+            !this.settlementOverlay?.isOpen()
+          ) {
+            this.audio.playCue('ui-click', { variant: 'focus' });
+            this.dispatch({ type: 'choose_reward', optionIndex: -1 });
           }
         },
       });
@@ -1127,6 +1166,7 @@ export class ExploreScene extends Phaser.Scene {
         hasActiveVfx,
         codexOpen: this.codexModal?.isOpen() === true,
         settlementOpen: isStaticPhase || this.settlementOverlay?.isOpen() === true,
+        shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
         reducedMotion: this.reducedMotion,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
@@ -1427,6 +1467,7 @@ export class ExploreScene extends Phaser.Scene {
       isPreview: this.isPreview,
       inBattleOutro: this.battleOutroRemainingSec > 0,
     });
+    this.shrineOfferModal?.update(this.currentVm.shrineOffer ?? null);
     this.settlementOverlay?.update(
       this.currentVm.settlement,
       this.currentVm.codex,
@@ -1491,12 +1532,6 @@ export class ExploreScene extends Phaser.Scene {
 
     this.unlockAudioIfNeeded();
 
-    if (event.code === 'KeyC' && !event.repeat) {
-      event.preventDefault();
-      this.toggleCodex();
-      return;
-    }
-
     if (event.code === 'KeyM' && !event.repeat) {
       event.preventDefault();
       this.toggleMute();
@@ -1505,12 +1540,60 @@ export class ExploreScene extends Phaser.Scene {
 
     const codexOpen = this.codexModal?.isOpen() === true;
     const settlementOpen = this.settlementOverlay?.isOpen() === true;
+    const shrineOfferOpen = this.shrineOfferModal?.isOpen() === true;
     const isInteractiveTarget =
       event.target instanceof HTMLButtonElement ||
       (event.target instanceof HTMLElement &&
         (event.target.tagName === 'A' ||
           event.target.getAttribute('role') === 'button' ||
           event.target.tabIndex >= 0));
+
+    if (shrineOfferOpen) {
+      const optionCount = this.currentVm.shrineOffer?.options.length ?? 0;
+      if (!event.repeat && !this.isPreview) {
+        if ((event.code === 'Digit1' || event.code === 'Numpad1') && optionCount >= 1) {
+          event.preventDefault();
+          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.dispatch({ type: 'choose_reward', optionIndex: 0 });
+          return;
+        }
+        if ((event.code === 'Digit2' || event.code === 'Numpad2') && optionCount >= 2) {
+          event.preventDefault();
+          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.dispatch({ type: 'choose_reward', optionIndex: 1 });
+          return;
+        }
+        if ((event.code === 'Digit3' || event.code === 'Numpad3') && optionCount >= 3) {
+          event.preventDefault();
+          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.dispatch({ type: 'choose_reward', optionIndex: 2 });
+          return;
+        }
+        if (event.code === 'Digit0' || event.code === 'Numpad0' || event.code === 'Escape') {
+          event.preventDefault();
+          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.dispatch({ type: 'choose_reward', optionIndex: -1 });
+          return;
+        }
+      }
+      if (
+        shouldPreventStageKeyDefault(event.code, {
+          codexOpen,
+          settlementOpen,
+          shrineOfferOpen,
+          isInteractiveTarget,
+        })
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (event.code === 'KeyC' && !event.repeat) {
+      event.preventDefault();
+      this.toggleCodex();
+      return;
+    }
 
     if (codexOpen) {
       if (
@@ -1727,6 +1810,7 @@ export class ExploreScene extends Phaser.Scene {
           nextState.phase !== prevState.phase ||
           nextState.floor !== prevState.floor ||
           input.type === 'restart' ||
+          input.type === 'choose_reward' ||
           nextState.phase === 'battle' ||
           nextState.lastEvents.some(
             (ev) =>
@@ -1818,6 +1902,7 @@ export class ExploreScene extends Phaser.Scene {
       !this.reducedMotion &&
       prevState.phase === 'explore' &&
       nextState.phase === 'explore' &&
+      nextState.pendingShrineOffer == null &&
       manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
     ) {
       this.playerGlideFrom = { ...prevState.dungeon.playerPos };
@@ -1825,6 +1910,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideElapsedSec = 0;
     } else if (
       nextState.phase !== 'explore' ||
+      nextState.pendingShrineOffer != null ||
       !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
     ) {
       this.playerGlideFrom = null;
@@ -2066,7 +2152,9 @@ export class ExploreScene extends Phaser.Scene {
           this.audio.playCue('footstep');
           break;
         case 'shrine_claimed':
-          this.audio.playCue('heal');
+          if (!state.lastEvents.some((e) => e.type === 'reward_chosen')) {
+            this.audio.playCue('heal');
+          }
           break;
         case 'unit_fainted':
           this.audio.playCue('unit-defeat');
@@ -4145,6 +4233,9 @@ export class ExploreScene extends Phaser.Scene {
 
     this.hud?.destroy();
     this.hud = null;
+
+    this.shrineOfferModal?.destroy();
+    this.shrineOfferModal = null;
 
     this.settlementOverlay?.destroy();
     this.settlementOverlay = null;

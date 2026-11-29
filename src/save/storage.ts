@@ -506,6 +506,23 @@ function isValidCanonicalOnceKeys(value: unknown): boolean {
   return true;
 }
 
+function isValidPendingShrineOffer(value: unknown): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const shrineId = value['shrineId'];
+  const relicIds = value['relicIds'];
+  if (
+    typeof shrineId !== 'string' ||
+    shrineId.length === 0 ||
+    shrineId !== shrineId.trim() ||
+    isUnsafeKey(shrineId)
+  ) {
+    return false;
+  }
+  return isValidSafeIdArray(relicIds, true) && relicIds.length >= 1 && relicIds.length <= 3;
+}
+
 function isValidRunStateShape(value: unknown): value is RunState {
   if (!isPlainRecord(value)) {
     return false;
@@ -699,6 +716,18 @@ function isValidRunStateShape(value: unknown): value is RunState {
     return false;
   }
 
+  const shrineChoiceMode = value['shrineChoiceMode'];
+  if (shrineChoiceMode !== undefined && typeof shrineChoiceMode !== 'boolean') {
+    return false;
+  }
+
+  const pendingShrineOffer = value['pendingShrineOffer'];
+  if (pendingShrineOffer !== undefined && pendingShrineOffer !== null) {
+    if (phase !== 'explore' || !isValidPendingShrineOffer(pendingShrineOffer)) {
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -840,7 +869,7 @@ function isValidSimEvent(value: unknown): boolean {
     case 'fled':
       return typeof value['succeeded'] === 'boolean' && isNonNegSafeInt(value['hostilityDelta']);
     case 'reward_chosen':
-      return isNonNegSafeInt(value['optionIndex']);
+      return value['optionIndex'] === -1 || isNonNegSafeInt(value['optionIndex']);
     case 'action_ignored':
       return (
         typeof value['inputType'] === 'string' &&

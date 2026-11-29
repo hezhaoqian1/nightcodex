@@ -85,6 +85,8 @@
 .nc-hud *,
 .nc-codex-backdrop,
 .nc-codex-backdrop *,
+.nc-shrine-backdrop,
+.nc-shrine-backdrop *,
 .nc-settlement-backdrop,
 .nc-settlement-backdrop * {
   box-sizing: border-box;
@@ -92,12 +94,14 @@
 
 .nc-hud [hidden],
 .nc-codex-backdrop [hidden],
+.nc-shrine-backdrop [hidden],
 .nc-settlement-backdrop [hidden] {
   display: none !important;
 }
 
 .nc-hud,
 .nc-codex-backdrop,
+.nc-shrine-backdrop,
 .nc-settlement-backdrop {
   font-family: var(--nc-font-sans);
   font-size: var(--nc-fs-base);
@@ -156,7 +160,8 @@
 .nc-party-slot:focus-visible,
 .nc-relic-slot:focus-visible,
 .nc-filter-chip:focus-visible,
-.nc-codex-card:focus-visible {
+.nc-codex-card:focus-visible,
+.nc-shrine-card:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: 2px;
 }
@@ -2744,6 +2749,275 @@
 }
 
 /* ==========================================================================
+   Shrine 3-Choose-1 Relic Offer Modal (祭坛遗物三选一 + 跳过权)
+   ========================================================================== */
+
+.nc-shrine-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(11, 15, 26, 0.78);
+  pointer-events: auto;
+}
+
+.nc-shrine-backdrop[hidden] {
+  display: none;
+}
+
+.nc-shrine-modal {
+  width: min(920px, calc(100% - 24px));
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  padding: 18px 22px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: linear-gradient(180deg, rgba(18, 30, 44, 0.98) 0%, rgba(14, 20, 34, 0.98) 100%);
+  border: 1px solid var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-jade-dark),
+    0 20px 52px rgba(11, 15, 26, 0.86);
+}
+
+.nc-shrine-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-shrine-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 2px;
+  background: rgba(35, 78, 82, 0.45);
+  border: 1px solid var(--nc-jade-mid);
+  color: var(--nc-jade-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.nc-shrine-title {
+  margin: 0;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-lg);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  letter-spacing: 0.05em;
+}
+
+.nc-shrine-subtitle {
+  margin: 0;
+  font-size: var(--nc-fs-sm);
+  color: var(--nc-text-secondary);
+}
+
+.nc-shrine-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.nc-shrine-cards[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 320px));
+  justify-content: center;
+}
+
+.nc-shrine-cards[data-count="1"] {
+  grid-template-columns: minmax(0, 340px);
+  justify-content: center;
+}
+
+.nc-shrine-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px 12px;
+  text-align: left;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  border-top: 3px solid var(--nc-amber-primary);
+  background: linear-gradient(180deg, rgba(25, 34, 56, 0.96) 0%, rgba(18, 25, 43, 0.97) 100%);
+  box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
+  color: var(--nc-text-primary);
+  font-family: var(--nc-font-sans);
+  cursor: pointer;
+  transition:
+    transform 140ms var(--nc-ease-ink),
+    border-color 140ms var(--nc-ease-ink),
+    box-shadow 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink);
+}
+
+.nc-shrine-card--combat {
+  border-top-color: var(--nc-foe-ochre);
+}
+
+.nc-shrine-card--dungeon {
+  border-top-color: var(--nc-ally-teal);
+}
+
+.nc-shrine-card--pact {
+  border-top-color: var(--nc-weakness-violet);
+}
+
+.nc-shrine-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-muted),
+    0 10px 24px rgba(11, 15, 26, 0.6);
+}
+
+.nc-shrine-card:active {
+  transform: translateY(0);
+}
+
+.nc-shrine-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nc-shrine-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+}
+
+.nc-shrine-cat {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+}
+
+.nc-shrine-cat--combat {
+  border-color: var(--nc-foe-ochre);
+  color: var(--nc-amber-bright);
+}
+
+.nc-shrine-cat--dungeon {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-shrine-cat--pact {
+  border-color: var(--nc-weakness-violet);
+  color: var(--nc-weakness-violet);
+}
+
+.nc-shrine-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-md);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  line-height: 1.3;
+}
+
+.nc-shrine-effects {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+}
+
+.nc-shrine-effect {
+  padding: 7px 9px;
+  border-radius: var(--nc-radius);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-shrine-effect--upside {
+  background: rgba(35, 78, 82, 0.34);
+  border: 1px solid var(--nc-jade-mid);
+}
+
+.nc-shrine-effect--downside {
+  background: rgba(42, 20, 28, 0.42);
+  border: 1px dashed var(--nc-danger-coral);
+}
+
+.nc-shrine-effect-tag {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.nc-shrine-effect-tag--upside {
+  color: var(--nc-jade-bright);
+}
+
+.nc-shrine-effect-tag--downside {
+  color: var(--nc-danger-coral);
+}
+
+.nc-shrine-effect-text {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.45;
+  color: var(--nc-text-primary);
+}
+
+.nc-shrine-card-cta {
+  padding-top: 8px;
+  border-top: 1px solid var(--nc-border-subtle);
+  text-align: center;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-amber-bright);
+}
+
+.nc-shrine-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.nc-shrine-skip-btn {
+  min-height: 36px;
+  padding: 6px 18px;
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.92);
+  color: var(--nc-text-secondary);
+  font-size: var(--nc-fs-sm);
+}
+
+.nc-shrine-skip-btn:hover {
+  border-style: solid;
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+}
+
+/* ==========================================================================
    Post-Run Settlement Overlay (胜利 / 陨落结算台)
    ========================================================================== */
 
@@ -3038,6 +3312,24 @@
     padding: 10px;
   }
 
+  .nc-shrine-backdrop {
+    padding: 10px;
+  }
+
+  .nc-shrine-modal {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .nc-shrine-cards {
+    gap: 9px;
+  }
+
+  .nc-shrine-card {
+    padding: 10px 11px;
+    gap: 7px;
+  }
+
   .nc-settlement-card {
     width: min(680px, 100%);
     max-height: 100%;
@@ -3136,5 +3428,9 @@
 
   .nc-codex-detail-pane {
     width: 292px;
+  }
+
+  .nc-shrine-cards {
+    grid-template-columns: 1fr;
   }
 }

@@ -26,6 +26,7 @@ export interface StageRedrawDecisionInput {
   readonly hasActiveVfx: boolean;
   readonly codexOpen: boolean;
   readonly settlementOpen: boolean;
+  readonly shrineOfferOpen?: boolean;
   readonly reducedMotion: boolean;
   readonly frameAccumSec: number;
   readonly intervalSec: number;
@@ -46,7 +47,7 @@ export function shouldIdleRedrawStage(input: StageRedrawDecisionInput): boolean 
   if (input.stageDirty) {
     return true;
   }
-  if (input.codexOpen || input.settlementOpen) {
+  if (input.codexOpen || input.settlementOpen || input.shrineOfferOpen === true) {
     return false;
   }
   if (input.hasActiveVfx) {
@@ -70,13 +71,14 @@ const STAGE_PREVENT_DEFAULT_CODES: ReadonlySet<string> = new Set([
 export interface StageKeyDefaultContext {
   readonly codexOpen: boolean;
   readonly settlementOpen: boolean;
+  readonly shrineOfferOpen?: boolean;
   readonly isInteractiveTarget: boolean;
 }
 
 /**
  * Decides whether ExploreScene should call `preventDefault()` on a stage keydown event.
- * Preserves native Spacebar activation for focused `<button>` / dialog controls when Codex
- * or Settlement overlays are open while still preventing unintended page scroll elsewhere.
+ * Preserves native Spacebar activation for focused `<button>` / dialog controls when Codex,
+ * Shrine Offer, or Settlement overlays are open while still preventing unintended page scroll elsewhere.
  */
 export function shouldPreventStageKeyDefault(
   code: string,
@@ -85,7 +87,11 @@ export function shouldPreventStageKeyDefault(
   if (!STAGE_PREVENT_DEFAULT_CODES.has(code)) {
     return false;
   }
-  if (code === 'Space' && (ctx.codexOpen || ctx.settlementOpen) && ctx.isInteractiveTarget) {
+  if (
+    code === 'Space' &&
+    (ctx.codexOpen || ctx.settlementOpen || ctx.shrineOfferOpen === true) &&
+    ctx.isInteractiveTarget
+  ) {
     return false;
   }
   return true;
