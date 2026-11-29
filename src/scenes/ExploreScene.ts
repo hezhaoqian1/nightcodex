@@ -26,6 +26,7 @@ import { BattleVfxDirector } from '../render/vfx';
 import {
   computeBackFoeMiniPlateRect,
   computeEncounterStatusPillY,
+  computeWallBumpOffset,
   interpolateStepGlide,
   loadStoredMotionMode,
   projectDomRectToCanvas,
@@ -136,6 +137,14 @@ const RELIC_TOAST_DURATION_SEC = 5.0;
 const HOLD_MOVE_INTERVAL_SEC = 0.14;
 const PLAYER_STEP_GLIDE_SEC = 0.14;
 const ENCOUNTER_STEP_GLIDE_SEC = 0.14;
+const WALL_BUMP_DURATION_SEC = 0.115;
+const SHRINE_BURST_DURATION_SEC = 0.48;
+const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy: number }>> = {
+  up: { dx: 0, dy: -1 },
+  down: { dx: 0, dy: 1 },
+  left: { dx: -1, dy: 0 },
+  right: { dx: 1, dy: 0 },
+};
 const DASH_CORRODE_RING: number[] = [7, 5];
 const DASH_SEAL_SLOW: number[] = [4, 4];
 const DASH_EMPTY: number[] = [];
@@ -641,6 +650,8 @@ export class ExploreScene extends Phaser.Scene {
   private playerGlideTo: Point | null = null;
   private playerGlideElapsedSec = 0;
   private playerGlideLinear = false;
+  private playerWallBump: { dx: number; dy: number; elapsedSec: number; durationSec: number } | null = null;
+  private shrineBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null = null;
   private readonly encounterGlides = new Map<
     string,
     {
@@ -765,6 +776,7 @@ export class ExploreScene extends Phaser.Scene {
     this.reducedMotion = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
     this.vfx.setReducedMotion(this.reducedMotion);
     if (this.reducedMotion) {
+      this.shrineBurst = null;
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
@@ -1166,6 +1178,27 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    if (this.playerWallBump !== null) {
+      this.playerWallBump.elapsedSec += dtSec;
+      if (this.playerWallBump.elapsedSec >= this.playerWallBump.durationSec) {
+        this.playerWallBump = null;
+        this.stageDirty = true;
+      }
+    }
+
+    if (this.shrineBurst !== null) {
+      if (this.reducedMotion) {
+        this.shrineBurst = null;
+        this.stageDirty = true;
+      } else {
+        this.shrineBurst.elapsedSec += dtSec;
+        if (this.shrineBurst.elapsedSec >= this.shrineBurst.durationSec) {
+          this.shrineBurst = null;
+          this.stageDirty = true;
+        }
+      }
+    }
+
     if (this.encounterGlides.size > 0) {
       for (const [encId, glide] of this.encounterGlides.entries()) {
         glide.elapsedSec += dtSec;
@@ -1241,6 +1274,8 @@ export class ExploreScene extends Phaser.Scene {
 
     const isStepGliding =
       (this.playerGlideFrom !== null && this.playerGlideTo !== null) ||
+      this.playerWallBump !== null ||
+      this.shrineBurst !== null ||
       this.encounterGlides.size > 0;
     const hasActiveVfx =
       isStepGliding ||
@@ -2021,6 +2056,8 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideTo = null;
       this.playerGlideElapsedSec = 0;
       this.playerGlideLinear = false;
+      this.playerWallBump = null;
+      this.shrineBurst = null;
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
@@ -2039,6 +2076,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       // Chain smoothly from the currently drawn visual position instead of snapping back to tile center
       const curVisual = this.getCurrentPlayerVisualPos(prevState.dungeon.playerPos);
+      this.playerWallBump = null;
       this.playerGlideFrom = curVisual;
       this.playerGlideTo = { ...nextState.dungeon.playerPos };
       this.playerGlideElapsedSec = clamp(glideCarryoverSec, 0, PLAYER_STEP_GLIDE_SEC * 0.5);
@@ -2050,6 +2088,8 @@ export class ExploreScene extends Phaser.Scene {
       if (nextState.phase !== 'explore') {
         this.clearHeldMovement();
         this.encounterGlides.clear();
+        this.playerWallBump = null;
+        this.shrineBurst = null;
       }
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
@@ -2126,7 +2166,26 @@ export class ExploreScene extends Phaser.Scene {
       if (!ev || typeof ev.type !== 'string') {
         continue;
       }
-      if (ev.type === 'encounter_moved') {
+      if (ev.type === 'move_blocked') {
+        if (nextState.phase === 'explore') {
+          const vec = DIR_VECTOR[ev.dir];
+          this.playerWallBump = {
+            dx: vec.dx,
+            dy: vec.dy,
+            elapsedSec: 0,
+            durationSec: WALL_BUMP_DURATION_SEC,
+          };
+        }
+      } else if (ev.type === 'shrine_claimed') {
+        if (!this.reducedMotion && nextState.phase === 'explore') {
+          this.shrineBurst = {
+            x: nextState.dungeon.playerPos.x,
+            y: nextState.dungeon.playerPos.y,
+            elapsedSec: 0,
+            durationSec: SHRINE_BURST_DURATION_SEC,
+          };
+        }
+      } else if (ev.type === 'encounter_moved') {
         if (nextState.phase === 'explore') {
           const curEncVis = this.getEncounterVisualPos(ev.encounterId, ev.from);
           this.encounterGlides.set(ev.encounterId, {
@@ -2539,13 +2598,14 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideFrom !== null &&
       this.playerGlideTo !== null &&
       samePoint(this.playerGlideTo, playerPos);
+    const hasWallBump = this.playerWallBump !== null;
     const renderPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
     const hasAdjacentEncounter = visibleSprites.some(
       (enc) => manhattan(enc.pos, playerPos) <= 1,
     );
 
     drawDungeonViewport(ctx, this.stageDungeonView, width, height, animTime, {
-      skipPlayerToken: hasAdjacentEncounter || isStepGliding,
+      skipPlayerToken: hasAdjacentEncounter || isStepGliding || hasWallBump,
       cameraX: renderPos.x,
       cameraY: renderPos.y,
     });
@@ -2619,10 +2679,21 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass C: Player token top-pass during smooth step glide or when adjacent to an encounter
-    if (hasAdjacentEncounter || isStepGliding) {
-      const playerCx = originX + (renderPos.x + 0.5) * tileSize;
-      const playerCy = originY + (renderPos.y + 0.5) * tileSize;
+    // Pass C: Player token top-pass during smooth step glide, wall bump, or when adjacent to an encounter
+    if (hasAdjacentEncounter || isStepGliding || hasWallBump) {
+      const bump =
+        this.playerWallBump !== null
+          ? computeWallBumpOffset(
+              this.playerWallBump.dx,
+              this.playerWallBump.dy,
+              this.playerWallBump.elapsedSec,
+              this.playerWallBump.durationSec,
+              false,
+              Math.max(4, tileSize * 0.12),
+            )
+          : { x: 0, y: 0 };
+      const playerCx = originX + (renderPos.x + 0.5) * tileSize + bump.x;
+      const playerCy = originY + (renderPos.y + 0.5) * tileSize + bump.y;
 
       if (isStepGliding && this.playerGlideFrom !== null) {
         const fromCx = originX + (this.playerGlideFrom.x + 0.5) * tileSize;
@@ -2642,6 +2713,29 @@ export class ExploreScene extends Phaser.Scene {
       }
 
       drawPlayerToken(ctx, playerCx, playerCy, tileSize, animTime);
+    }
+
+    // Pass C2: Expanding jade-amber seal halo when claiming a dungeon shrine
+    if (!this.reducedMotion && this.shrineBurst !== null) {
+      const p = clamp(this.shrineBurst.elapsedSec / this.shrineBurst.durationSec, 0, 1);
+      const easeOut = 1 - (1 - p) * (1 - p);
+      const alpha = (1 - p) * 0.88;
+      if (alpha > 0.02) {
+        const sx = originX + (this.shrineBurst.x + 0.5) * tileSize;
+        const sy = originY + (this.shrineBurst.y + 0.5) * tileSize;
+        ctx.save();
+        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, tileSize * (0.32 + easeOut * 0.82), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.8);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(sx, sy, tileSize * (0.2 + easeOut * 0.52), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     // Pass D: Contextual stairs prompt pill when standing on stairs
@@ -4584,6 +4678,8 @@ export class ExploreScene extends Phaser.Scene {
     this.playerGlideTo = null;
     this.playerGlideElapsedSec = 0;
     this.playerGlideLinear = false;
+    this.playerWallBump = null;
+    this.shrineBurst = null;
     this.hasManualTargetSelection = false;
     if (this.battleBackdropCanvas !== null) {
       this.battleBackdropCanvas.width = 0;

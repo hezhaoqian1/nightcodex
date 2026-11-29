@@ -338,6 +338,39 @@ export function interpolateStepGlide(
 }
 
 /**
+ * Computes a short damped tactile bump offset (px) when bumping into a dungeon wall.
+ * Returns `{ x: 0, y: 0 }` when `reducedMotion` is enabled or elapsed is out of bounds.
+ */
+export function computeWallBumpOffset(
+  dirX: number,
+  dirY: number,
+  elapsedSec: number,
+  durationSec: number,
+  reducedMotion: boolean,
+  amplitudePx = 6,
+): Point2D {
+  if (
+    reducedMotion ||
+    !Number.isFinite(dirX) ||
+    !Number.isFinite(dirY) ||
+    !Number.isFinite(elapsedSec) ||
+    !Number.isFinite(durationSec) ||
+    durationSec <= 0 ||
+    elapsedSec <= 0 ||
+    elapsedSec >= durationSec
+  ) {
+    return { x: 0, y: 0 };
+  }
+  const t = Math.max(0, Math.min(1, elapsedSec / durationSec));
+  const env = Math.sin(t * Math.PI) * (1 - t * 0.3);
+  const mag = amplitudePx * env;
+  return {
+    x: dirX * mag,
+    y: dirY * mag,
+  };
+}
+
+/**
  * Exponentially eases a trailing damage bar down toward `target` HP after hits.
  * Snaps immediately on heals, target changes, or when `reducedMotion` is enabled.
  */

@@ -1398,6 +1398,74 @@ export function mountCodexModal(
     options?.onUiSound?.('focus');
   };
 
+  const resolveGridArrowTarget = (
+    cards: readonly HTMLButtonElement[],
+    curIdx: number,
+    key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End',
+  ): HTMLButtonElement | null => {
+    if (cards.length === 0) {
+      return null;
+    }
+    if (key === 'Home') {
+      return cards[0] ?? null;
+    }
+    if (key === 'End') {
+      return cards[cards.length - 1] ?? null;
+    }
+    const safeIdx = curIdx >= 0 ? curIdx : 0;
+    if (key === 'ArrowLeft') {
+      return cards[Math.max(0, safeIdx - 1)] ?? null;
+    }
+    if (key === 'ArrowRight') {
+      return cards[Math.min(cards.length - 1, safeIdx + 1)] ?? null;
+    }
+
+    // Geometric row navigation handles multi-section Codex grids (已结契 / 曾遭遇 / 尚未遭遇) seamlessly
+    const curBtn = cards[safeIdx];
+    const curRect = curBtn?.getBoundingClientRect?.();
+    if (curRect && curRect.width > 0 && curRect.height > 0) {
+      const curCx = curRect.left + curRect.width * 0.5;
+      const curCy = curRect.top + curRect.height * 0.5;
+      const goingDown = key === 'ArrowDown';
+      let bestRowDist = Number.POSITIVE_INFINITY;
+      let bestColDist = Number.POSITIVE_INFINITY;
+      let bestCard: HTMLButtonElement | null = null;
+      for (let i = 0; i < cards.length; i += 1) {
+        if (i === safeIdx) {
+          continue;
+        }
+        const cand = cards[i];
+        const r = cand?.getBoundingClientRect?.();
+        if (!cand || !r || r.width <= 0 || r.height <= 0) {
+          continue;
+        }
+        const dy = r.top + r.height * 0.5 - curCy;
+        if (goingDown ? dy <= curRect.height * 0.45 : dy >= -curRect.height * 0.45) {
+          continue;
+        }
+        const absDy = Math.abs(dy);
+        const absDx = Math.abs(r.left + r.width * 0.5 - curCx);
+        if (absDy < bestRowDist - 12 || (Math.abs(absDy - bestRowDist) <= 12 && absDx < bestColDist)) {
+          bestRowDist = absDy;
+          bestColDist = absDx;
+          bestCard = cand;
+        }
+      }
+      if (bestCard !== null) {
+        return bestCard;
+      }
+      return curBtn ?? null;
+    }
+
+    // Fallback for headless mock DOM without layout geometry
+    const stepStride = 5;
+    const nextIdx =
+      key === 'ArrowDown'
+        ? Math.min(cards.length - 1, safeIdx + stepStride)
+        : Math.max(0, safeIdx - stepStride);
+    return cards[nextIdx] ?? null;
+  };
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed) {
       return;
@@ -1406,6 +1474,36 @@ export function mountCodexModal(
       event.preventDefault();
       event.stopPropagation();
       close();
+      return;
+    }
+    if (
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      (event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown' ||
+        event.key === 'Home' ||
+        event.key === 'End') &&
+      renderedCardButtons.length > 0
+    ) {
+      const curIdx = renderedCardButtons.findIndex(
+        (btn) => btn.dataset.speciesId === selectedSpeciesId,
+      );
+      const nextCard = resolveGridArrowTarget(renderedCardButtons, curIdx, event.key);
+      const nextId = nextCard?.dataset.speciesId ?? null;
+      if (nextCard && nextId) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (nextId !== selectedSpeciesId) {
+          selectedSpeciesId = nextId;
+          syncSelectedCardInPlace();
+          options?.onUiSound?.('focus');
+        }
+        nextCard.focus?.();
+        nextCard.scrollIntoView?.({ block: 'nearest' });
+      }
       return;
     }
     if (event.key === 'Tab') {
