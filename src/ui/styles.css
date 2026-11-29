@@ -971,12 +971,19 @@
 .nc-relic-panel {
   pointer-events: auto;
   position: relative;
-  padding: 8px 10px;
+  padding: 7px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 224px;
-  max-width: 440px;
+  max-width: 486px;
+}
+
+.nc-relic-panel--empty {
+  min-width: auto;
+  padding: 6px 12px;
+  gap: 0;
+  opacity: 0.9;
 }
 
 .nc-relic-header {
@@ -991,21 +998,23 @@
   font-size: var(--nc-fs-sm);
   font-weight: 600;
   color: var(--nc-text-primary);
+  white-space: nowrap;
 }
 
 .nc-relic-count {
   font-size: var(--nc-fs-xs);
-  color: var(--nc-text-muted);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
 }
 
 .nc-relic-list {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  max-height: 60px;
+  max-height: 76px;
   overflow-y: auto;
-  padding: 2px 6px 6px 2px;
+  padding: 2px 4px 2px 2px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
 }
@@ -1013,20 +1022,22 @@
 .nc-relic-slot {
   appearance: none;
   position: relative;
-  width: 46px;
-  height: 46px;
-  padding: 2px;
-  display: flex;
-  flex-direction: column;
+  width: auto;
+  min-height: 28px;
+  padding: 3px 8px 3px 7px;
+  display: inline-flex;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   border-radius: var(--nc-radius);
   background: var(--nc-ink-deep);
   border: 1px solid var(--nc-border-strong);
   color: var(--nc-text-primary);
-  font-family: var(--nc-font-serif);
-  font-size: var(--nc-fs-base);
-  font-weight: 700;
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
   cursor: pointer;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
@@ -1036,48 +1047,64 @@
 }
 
 .nc-relic-slot--combat {
-  border-top: 3px solid var(--nc-amber-primary);
+  border-left: 3px solid var(--nc-amber-primary);
 }
 
 .nc-relic-slot--dungeon {
-  border-top: 3px solid var(--nc-el-water);
+  border-left: 3px solid var(--nc-el-water);
 }
 
 .nc-relic-slot--pact {
-  border-top: 3px solid var(--nc-weakness-violet);
+  border-left: 3px solid var(--nc-weakness-violet);
 }
 
 .nc-relic-slot--inactive {
   border-style: dashed;
+  border-top-color: var(--nc-border-strong);
   border-right-color: var(--nc-border-strong);
   border-bottom-color: var(--nc-border-strong);
-  border-left-color: var(--nc-border-strong);
   color: var(--nc-text-secondary);
 }
 
 .nc-relic-slot--selected {
   border-color: var(--nc-amber-bright);
   box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+  background: var(--nc-bg-elevated);
 }
 
 .nc-relic-canvas {
   display: block;
+  flex-shrink: 0;
+}
+
+.nc-relic-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  white-space: nowrap;
+}
+
+.nc-relic-slot--inactive .nc-relic-name {
+  color: var(--nc-text-secondary);
 }
 
 .nc-relic-charge {
-  position: absolute;
-  right: -4px;
-  bottom: -4px;
-  min-width: 18px;
-  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
   padding: 0 4px;
+  margin-left: 1px;
   border-radius: 2px;
   border: 1px solid var(--nc-border-strong);
   background: var(--nc-bg-panel);
   color: var(--nc-amber-bright);
   font-size: var(--nc-fs-xs);
-  line-height: 16px;
+  line-height: 14px;
   text-align: center;
+  flex-shrink: 0;
 }
 
 .nc-relic-charge--empty {
@@ -1086,10 +1113,112 @@
   color: var(--nc-text-secondary);
 }
 
-.nc-relic-empty {
+/* ---------- Shrine Relic Acquisition Toast (top-center, non-blocking) ---------- */
+
+.nc-relic-toast {
+  pointer-events: auto;
+  position: absolute;
+  top: calc(var(--nc-topbar-h) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(436px, calc(100% - 480px));
+  padding: 9px 12px;
+  z-index: 46;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: rgba(18, 25, 43, 0.97);
+  border: 1px solid var(--nc-amber-primary);
+  border-left: 4px solid var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-muted),
+    0 10px 28px rgba(11, 15, 26, 0.72);
+}
+
+.nc-relic-toast--combat {
+  border-left-color: var(--nc-amber-primary);
+}
+
+.nc-relic-toast--dungeon {
+  border-left-color: var(--nc-el-water);
+}
+
+.nc-relic-toast--pact {
+  border-left-color: var(--nc-weakness-violet);
+}
+
+.nc-relic-toast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nc-relic-toast-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nc-relic-toast-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: rgba(226, 164, 79, 0.16);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
   font-size: var(--nc-fs-xs);
-  color: var(--nc-text-muted);
-  padding: 10px 4px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.nc-relic-toast-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  white-space: nowrap;
+}
+
+.nc-relic-toast-count {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-relic-toast-dismiss {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: var(--nc-fs-xs);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-relic-toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.45;
+}
+
+.nc-relic-toast-line {
+  padding: 3px 8px;
+  border-radius: 2px;
+  background: var(--nc-bg-panel);
+}
+
+.nc-relic-toast-line--upside {
+  border-left: 3px solid var(--nc-ally-teal);
+  color: var(--nc-text-primary);
+}
+
+.nc-relic-toast-line--downside {
+  border-left: 3px solid var(--nc-danger-coral);
+  color: var(--nc-text-secondary);
 }
 
 /* Relic Popover (anchored above relic bar) */
@@ -1722,8 +1851,18 @@
     padding: 2px 5px;
   }
 
+  .nc-relic-panel {
+    max-width: 396px;
+    padding: 6px 8px;
+  }
+
+  .nc-relic-panel--empty {
+    min-width: auto;
+    padding: 5px 10px;
+  }
+
   .nc-relic-list {
-    max-height: 58px;
+    max-height: 66px;
   }
 
   .nc-relic-popover {
@@ -1950,13 +2089,13 @@
 }
 
 .nc-settlement-card {
-  width: min(720px, 100%);
-  max-height: calc(100% - 24px);
+  width: min(748px, 100%);
+  max-height: calc(100% - 20px);
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 16px 22px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 11px;
   background: rgba(18, 25, 43, 0.97);
   border: 1px solid var(--nc-amber-primary);
   box-shadow:
@@ -2071,6 +2210,39 @@
   color: var(--nc-text-secondary);
 }
 
+.nc-settlement-growth-box {
+  padding: 9px 12px;
+  border-radius: var(--nc-radius);
+  background: rgba(34, 46, 74, 0.72);
+  border: 1px solid var(--nc-amber-primary);
+  border-left: 3px solid var(--nc-amber-bright);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nc-settlement-growth-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  letter-spacing: 0.03em;
+}
+
+.nc-settlement-growth-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-settlement-growth-item {
+  font-size: var(--nc-fs-xs);
+  line-height: 1.45;
+  color: var(--nc-text-primary);
+}
+
 .nc-settlement-bound-box {
   padding: 10px 12px;
   border-radius: var(--nc-radius);
@@ -2166,6 +2338,11 @@
   .nc-whisper-bar,
   .nc-whisper-bar--warn {
     max-width: min(300px, calc(50% - 208px));
+  }
+
+  .nc-relic-toast {
+    width: min(370px, calc(100% - 420px));
+    padding: 7px 10px;
   }
 
   .nc-coach-strip--explore {

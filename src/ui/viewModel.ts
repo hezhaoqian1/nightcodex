@@ -252,9 +252,23 @@ export interface SettlementView {
   readonly pactsAttempted?: number;
   readonly deathCauseName?: string | null;
   readonly codexBoundCount?: number;
+  readonly previousCodexBoundCount?: number;
   readonly codexTotalSpecies?: number;
   readonly nextRunBonusPct?: number;
+  readonly nextRunBonusLabel?: string;
+  readonly runBonusDeltaLabel?: string | null;
+  readonly nextMilestoneLabel?: string | null;
+  readonly carryoverBullets?: readonly string[];
   readonly nextTargetHint?: string | null;
+}
+
+export interface RelicToastView {
+  readonly id: string;
+  readonly name: string;
+  readonly category: RelicCategory;
+  readonly upside: string;
+  readonly downside: string;
+  readonly totalRelics: number;
 }
 
 export interface OnboardingHintView {
@@ -284,6 +298,7 @@ export interface UiViewModel {
   readonly saveStatusLabel?: string | null;
   readonly saveNotice?: SaveNoticeView | null;
   readonly onboarding?: OnboardingHintView | null;
+  readonly relicToast?: RelicToastView | null;
 }
 
 export interface UiViewModelSource {
@@ -303,5 +318,6 @@ export interface UiActionHandlers {
   readonly onFlee?: () => void;
   readonly onManualSave?: () => void;
   readonly onDismissOnboarding?: () => void;
+  readonly onDismissRelicToast?: () => void;
   readonly onRestartRun?: () => void;
 }

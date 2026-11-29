@@ -165,6 +165,14 @@ export function mountSettlementOverlay(
   metricsRow.appendChild(powerCard);
   card.appendChild(metricsRow);
 
+  // Explicit "What changes next run" permanent growth & carryover box
+  const growthBox = createEl('div', 'nc-settlement-growth-box');
+  const growthTitle = createEl('div', 'nc-settlement-growth-title', '下一局你会强在哪 · 永久继承');
+  const growthList = createEl('ul', 'nc-settlement-growth-list');
+  growthBox.appendChild(growthTitle);
+  growthBox.appendChild(growthList);
+  card.appendChild(growthBox);
+
   // Newly bound showcase
   const boundSection = createEl('div', 'nc-settlement-bound-box');
   const boundHead = createEl('div', 'nc-settlement-bound-title', '本局新入谱之兽（已永久保留）');
@@ -264,13 +272,45 @@ export function mountSettlementOverlay(
     pactVal.textContent = `结契 ${pactsSucc}/${pactsAtt}`;
     pactSub.textContent = `新入谱 ${newlyBoundCount} 种 · 遗物 ${relics} 件`;
 
+    const prevBoundCount = safeInt(
+      settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
+      0,
+    );
+    const bonusLabel =
+      settlement.nextRunBonusLabel?.trim() ||
+      (nextBonusPct > 0 ? `+${nextBonusPct}%` : '+0%');
+    const deltaLabel = settlement.runBonusDeltaLabel?.trim() || '';
+
     powerVal.textContent =
-      nextBonusPct > 0 ? `下局共鸣 +${nextBonusPct}%` : `兽谱 ${boundCount}/${totalSpecies}`;
+      deltaLabel.length > 0
+        ? `共鸣 ${bonusLabel} (${deltaLabel})`
+        : `共鸣 ${bonusLabel}`;
     powerBarFill.style.width = `${completionPct}%`;
     powerSub.textContent =
-      missingCount > 0
-        ? `已录 ${boundCount}/${totalSpecies}（${completionPct}%）· 尚缺 ${missingCount} 种`
-        : `全谱 ${boundCount}/${totalSpecies} 已圆满收录！`;
+      newlyBoundCount > 0
+        ? `兽谱 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${newlyBoundCount}）`
+        : missingCount > 0
+          ? `兽谱 ${boundCount}/${totalSpecies}（${completionPct}%）· 尚缺 ${missingCount} 种`
+          : `全谱 ${boundCount}/${totalSpecies} 已圆满收录！`;
+
+    // Render explicit "What changes next run" bullets
+    const bullets =
+      settlement.carryoverBullets && settlement.carryoverBullets.length > 0
+        ? settlement.carryoverBullets
+        : [
+            newlyBoundCount > 0
+              ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${newlyBoundCount} 种）`
+              : `兽谱进度永久保留：${boundCount}/${totalSpecies} 种，重开直接继承`,
+            `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}）` : ''}${settlement.nextMilestoneLabel ? ` · ${settlement.nextMilestoneLabel}` : ''}`,
+          ];
+    growthList.replaceChildren();
+    for (const line of bullets.slice(0, 3)) {
+      const trimmed = line.trim();
+      if (trimmed.length > 0) {
+        growthList.appendChild(createEl('li', 'nc-settlement-growth-item', trimmed));
+      }
+    }
+    growthBox.hidden = growthList.children.length === 0;
 
     // Newly bound beasts list
     boundList.replaceChildren();

@@ -848,8 +848,145 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
       element: 'water',
     });
     expect(defeatVm.settlement?.codexBoundCount).toBe(defeatVm.codex.boundSpeciesCount);
+    expect(defeatVm.settlement?.previousCodexBoundCount).toBe(
+      Math.max(0, defeatVm.codex.boundSpeciesCount - 1),
+    );
     expect(defeatVm.settlement?.nextRunBonusPct).toBe(defeatVm.codex.globalBonusPct);
+    expect(defeatVm.settlement?.nextRunBonusLabel).toMatch(/^\+\d+(\.\d)?%$/);
+    expect(defeatVm.settlement?.runBonusDeltaLabel).toMatch(/^\+\d+(\.\d)?%$/);
+    expect(defeatVm.settlement?.nextMilestoneLabel).toContain('再结契 1 种新夜兽');
+    expect(defeatVm.settlement?.carryoverBullets?.length).toBe(3);
+    expect(defeatVm.settlement?.carryoverBullets?.[0]).toContain('→');
+    expect(defeatVm.settlement?.carryoverBullets?.[1]).toContain('全局共鸣');
     expect(defeatVm.settlement?.nextTargetHint).toBeTruthy();
+
+    // Restarting with inherited Codex announces the carried-over count and resonance percentage
+    const restartedVm = projectRunStateToViewModel(
+      {
+        ...run,
+        lastEvents: [{ type: 'run_restarted', seed: run.seed }],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(restartedVm.latestEventLine).toContain('已继承兽谱');
+    expect(restartedVm.latestEventLine).toContain('共鸣 +');
+  });
+
+  it('projects all 40 CONTENT_PACK relics cleanly and names newly claimed shrine relics in whisper', () => {
+    expect(CONTENT_PACK.relics.length).toBe(40);
+    const run = createRun(20261128, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+
+    const allRelicsState: RunState = {
+      ...run,
+      relics: CONTENT_PACK.relics.map((def, idx) => ({
+        id: def.id,
+        charges: idx % 3 === 0 ? 2 : 0,
+        maxCharges: idx % 3 === 0 ? 3 : null,
+        active: idx % 5 !== 0,
+        triggeredCount: 0,
+      })),
+      lastEvents: [{ type: 'shrine_claimed', shrineId: 'shrine_1', pos: { x: 4, y: 4 } }],
+    };
+
+    const vm = projectRunStateToViewModel(allRelicsState, { content: CONTENT_PACK });
+    expect(vm.relics).toHaveLength(40);
+    const categories = new Set(vm.relics.map((r) => r.category));
+    expect(categories).toEqual(new Set(['combat', 'dungeon', 'pact']));
+
+    for (let i = 0; i < CONTENT_PACK.relics.length; i += 1) {
+      const def = CONTENT_PACK.relics[i]!;
+      const view = vm.relics[i]!;
+      expect(view.id).toBe(def.id);
+      expect(view.name).toBe(def.name);
+      expect(view.name.length).toBeGreaterThanOrEqual(2);
+      expect(view.name.length).toBeLessThanOrEqual(6);
+      expect(view.upside).toBe(def.upsideSummary);
+      expect(view.downside).toBe(def.downsideSummary);
+      expect(view.upside.trim().length).toBeGreaterThan(0);
+      expect(view.downside.trim().length).toBeGreaterThan(0);
+    }
+
+    const lastDef = CONTENT_PACK.relics[CONTENT_PACK.relics.length - 1]!;
+    expect(vm.latestEventLine).toContain(`获「${lastDef.name}」`);
+    expect(vm.latestEventLine).toContain(lastDef.upsideSummary);
+  });
+
+  it('guards settlement and codex resonance against totalSpecies mismatch, sub-tenth deltas, NaN/Infinity fields, and dirty newlyPactedSpeciesIds', () => {
+    const run = createRun(20261128, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+
+    // 1. Legacy meta save with smaller totalSpeciesCount and 0 newly pacted species must NEVER emit a phantom delta
+    const mismatchZeroPact: RunState = {
+      ...run,
+      phase: 'gameover',
+      codex: {
+        ...run.codex,
+        pactedSpeciesCount: 3,
+        totalSpeciesCount: 12,
+        globalBonusBp: 250,
+      },
+      stats: {
+        ...run.stats,
+        newlyPactedSpeciesIds: [],
+      },
+    };
+    const mismatchVm = projectRunStateToViewModel(mismatchZeroPact, { content: CONTENT_PACK });
+    expect(mismatchVm.settlement?.runBonusDeltaLabel).toBeNull();
+    expect(mismatchVm.settlement?.nextRunBonusLabel).toBe('+2.5%');
+    expect(mismatchVm.settlement?.carryoverBullets?.[0]).toContain('兽谱进度永久保留');
+    expect(mismatchVm.settlement?.carryoverBullets?.[1]).toContain('兽谱全局共鸣保留');
+
+    // 2. Tiny sub-tenth delta (0 < delta < 5bp) must never leak "+0%" as a delta label
+    const tinyDeltaState: RunState = {
+      ...run,
+      phase: 'gameover',
+      codex: {
+        ...run.codex,
+        pactedSpeciesCount: 1,
+        totalSpeciesCount: 500,
+        globalBonusBp: 2,
+      },
+      stats: {
+        ...run.stats,
+        newlyPactedSpeciesIds: ['seal_ink'],
+      },
+    };
+    const tinyVm = projectRunStateToViewModel(tinyDeltaState, { content: CONTENT_PACK });
+    expect(tinyVm.settlement?.runBonusDeltaLabel).toBeNull();
+    expect(tinyVm.codex.globalBonusSummary).not.toContain('+0%');
+
+    // 3. NaN/Infinity codex telemetry and duplicate/blank newlyPactedSpeciesIds sanitize cleanly
+    const corruptCodexState: RunState = {
+      ...run,
+      phase: 'gameover',
+      codex: {
+        ...run.codex,
+        pactedSpeciesCount: Number.NaN,
+        totalSpeciesCount: Number.NaN,
+        globalBonusBp: Number.POSITIVE_INFINITY,
+      },
+      stats: {
+        ...run.stats,
+        newlyPactedSpeciesIds: ['  ', 'seal_ink', 'seal_ink', ''],
+      },
+      lastEvents: [{ type: 'run_restarted', seed: run.seed }],
+    };
+    const corruptVm = projectRunStateToViewModel(corruptCodexState, { content: CONTENT_PACK });
+    expect(corruptVm.latestEventLine).not.toContain('NaN');
+    expect(corruptVm.latestEventLine).not.toContain('+0%');
+    expect(corruptVm.codex.globalBonusSummary).not.toContain('NaN');
+    expect(corruptVm.codex.globalBonusSummary).not.toContain('+0%');
+    expect(corruptVm.settlement?.newlyBoundBeasts).toHaveLength(1);
+    expect(corruptVm.settlement?.newlyBoundBeasts?.[0]?.speciesId).toBe('seal_ink');
+    for (const bullet of corruptVm.settlement?.carryoverBullets ?? []) {
+      expect(bullet).not.toContain('NaN');
+      expect(bullet).not.toContain('Infinity');
+    }
   });
 });
 
