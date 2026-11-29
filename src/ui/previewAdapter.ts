@@ -571,7 +571,13 @@ const PREVIEW_CODEX: CodexView = {
   discoveredCount: 8,
   boundSpeciesCount: 5,
   completionPct: 10,
-  globalBonusSummary: '兽谱共鸣：全队最大生命 +3%，结契基础率 +2%',
+  globalBonusPct: 2,
+  globalBonusSummary: '兽谱共鸣：下局全局加成 +2%',
+  nextTarget: {
+    speciesId: 'moss_corrode_04',
+    floorLabel: '第 1 层',
+    summary: '第 1 层可遇「苔蚀兽」（曾遭遇未收服，战中按 [P] 结契）',
+  },
   entries: PREVIEW_CODEX_ENTRIES,
 };
 
@@ -675,12 +681,21 @@ const PREVIEW_BATTLE: BattleView = {
 const PREVIEW_SETTLEMENT: SettlementView = {
   outcome: 'victory',
   floorReached: 3,
+  maxFloor: 5,
   turnsElapsed: 42,
   newlyBoundSpecies: ['渊蚀兽', '磬鸣兽'],
+  newlyBoundBeasts: [
+    { speciesId: 'ink_corrode_01', name: '渊蚀兽', clan: 'corrode', element: 'water' },
+    { speciesId: 'chime_echo_09', name: '磬鸣兽', clan: 'echo', element: 'metal' },
+  ],
   relicsCollected: 4,
   battlesWon: 9,
   pactsSucceeded: 3,
   pactsAttempted: 4,
+  codexBoundCount: 5,
+  codexTotalSpecies: 48,
+  nextRunBonusPct: 2,
+  nextTargetHint: '第 1 层可遇「苔蚀兽」（曾遭遇未收服，战中按 [P] 结契）',
 };
 
 const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFreeze({

@@ -80,17 +80,21 @@
 .nc-hud,
 .nc-hud *,
 .nc-codex-backdrop,
-.nc-codex-backdrop * {
+.nc-codex-backdrop *,
+.nc-settlement-backdrop,
+.nc-settlement-backdrop * {
   box-sizing: border-box;
 }
 
 .nc-hud [hidden],
-.nc-codex-backdrop [hidden] {
+.nc-codex-backdrop [hidden],
+.nc-settlement-backdrop [hidden] {
   display: none !important;
 }
 
 .nc-hud,
-.nc-codex-backdrop {
+.nc-codex-backdrop,
+.nc-settlement-backdrop {
   font-family: var(--nc-font-sans);
   font-size: var(--nc-fs-base);
   line-height: 1.4;
@@ -284,7 +288,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
   margin-top: 2px;
   padding-top: 5px;
   border-top: 1px solid var(--nc-border-subtle);
@@ -292,7 +296,7 @@
 
 .nc-battle-action-btn {
   min-height: 26px;
-  padding: 2px 8px;
+  padding: 2px 7px;
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);
   white-space: nowrap;
@@ -310,10 +314,12 @@
 }
 
 .nc-battle-action-btn:disabled {
-  opacity: 0.48;
+  opacity: 0.82;
   cursor: not-allowed;
-  border-color: var(--nc-border-subtle);
-  color: var(--nc-text-muted);
+  background: rgba(14, 20, 34, 0.72);
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  color: var(--nc-text-secondary);
 }
 
 /* ---------- Top Bar ---------- */
@@ -492,7 +498,7 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 12px;
+  gap: 16px;
 }
 
 /* ---------- Battle Binding Telemetry Bar ---------- */
@@ -500,8 +506,8 @@
 .nc-binding-bar {
   pointer-events: auto;
   align-self: flex-start;
-  width: min(708px, 100%);
-  padding: 8px 12px;
+  width: min(744px, 100%);
+  padding: 8px 11px;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -1162,7 +1168,7 @@
 .nc-codex-backdrop {
   position: absolute;
   inset: 0;
-  z-index: 50;
+  z-index: 90;
   padding: 20px;
   display: flex;
   align-items: center;
@@ -1679,17 +1685,21 @@
 
   .nc-bottom-region {
     bottom: 10px;
-    gap: 10px;
+    gap: 16px;
   }
 
   .nc-binding-bar {
-    width: min(620px, 100%);
-    padding: 6px 10px;
+    width: min(668px, 100%);
+    padding: 6px 9px;
     gap: 4px;
   }
 
+  .nc-battle-actions {
+    gap: 3px;
+  }
+
   .nc-battle-action-btn {
-    padding: 2px 7px;
+    padding: 2px 5px;
   }
 
   .nc-relic-list {
@@ -1708,5 +1718,451 @@
   .nc-codex-detail-pane {
     width: 320px;
     padding: 12px;
+  }
+}
+
+/* ==========================================================================
+   First-Minute Onboarding Coach Strip & Gentle Action Pulse
+   ========================================================================== */
+
+.nc-coach-strip {
+  pointer-events: auto;
+  position: absolute;
+  z-index: 44;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--nc-radius);
+  background: rgba(18, 25, 43, 0.96);
+  border: 1px solid var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-muted),
+    0 8px 24px rgba(11, 15, 26, 0.65);
+}
+
+.nc-coach-strip--explore {
+  left: var(--nc-safe-pad);
+  bottom: 142px;
+  max-width: min(740px, calc(100% - 32px));
+}
+
+.nc-coach-strip--battle {
+  right: var(--nc-safe-pad);
+  bottom: 132px;
+  width: min(476px, calc(100% - 796px));
+  flex-wrap: nowrap;
+}
+
+.nc-coach-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 2px;
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-coach-text {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--nc-fs-sm);
+  color: var(--nc-text-primary);
+  line-height: 1.4;
+}
+
+.nc-coach-dismiss {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: var(--nc-fs-xs);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@keyframes nc-coach-amber-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(242, 197, 124, 0.62);
+    border-color: var(--nc-amber-bright);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(242, 197, 124, 0.14);
+    border-color: var(--nc-amber-primary);
+  }
+}
+
+.nc-btn--coach-pulse {
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-amber-bright);
+  background: rgba(226, 164, 79, 0.22);
+  animation: nc-coach-amber-pulse 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nc-btn--coach-pulse {
+    animation: none;
+    box-shadow: 0 0 0 2px var(--nc-amber-bright);
+  }
+}
+
+/* ==========================================================================
+   Actionable Codex Guide Bar, Floor Habitat Tags & Acquisition Box
+   ========================================================================== */
+
+.nc-codex-missing-num {
+  color: var(--nc-amber-bright);
+}
+
+.nc-codex-guide-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 18px;
+  background: rgba(14, 20, 34, 0.94);
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-codex-guide-text {
+  font-size: var(--nc-fs-sm);
+  color: var(--nc-amber-bright);
+  font-weight: 600;
+}
+
+.nc-codex-guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-codex-guide-btn {
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: var(--nc-fs-xs);
+}
+
+.nc-codex-card--bound {
+  border-color: var(--nc-ally-teal);
+}
+
+.nc-codex-card--bound.nc-codex-card--selected {
+  border-color: var(--nc-amber-bright);
+}
+
+.nc-codex-card-bound--ok {
+  border: 1px solid var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+  background: rgba(35, 78, 82, 0.45);
+}
+
+.nc-codex-card-bound--seen {
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  background: rgba(226, 164, 79, 0.16);
+}
+
+.nc-codex-card-floor {
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: rgba(14, 20, 34, 0.88);
+  border: 1px solid var(--nc-border-subtle);
+  color: var(--nc-text-secondary);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nc-detail-pill--floor {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-detail-pill--bound {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-codex-acq-box {
+  padding: 8px 10px;
+  border-radius: var(--nc-radius);
+  background: rgba(18, 25, 43, 0.88);
+  border: 1px solid var(--nc-border-strong);
+  border-left: 3px solid var(--nc-amber-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nc-codex-acq-box--bound {
+  border-left-color: var(--nc-ally-teal);
+}
+
+.nc-codex-acq-text {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  line-height: 1.5;
+}
+
+/* ==========================================================================
+   Post-Run Settlement Overlay (胜利 / 陨落结算台)
+   ========================================================================== */
+
+.nc-settlement-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(11, 15, 26, 0.72);
+  pointer-events: auto;
+}
+
+.nc-settlement-backdrop[hidden] {
+  display: none;
+}
+
+.nc-settlement-card {
+  width: min(720px, 100%);
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: rgba(18, 25, 43, 0.97);
+  border: 1px solid var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-muted),
+    0 18px 48px rgba(11, 15, 26, 0.82);
+}
+
+.nc-settlement-card--victory {
+  border-color: var(--nc-jade-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-ally-teal),
+    0 18px 48px rgba(11, 15, 26, 0.82);
+}
+
+.nc-settlement-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-settlement-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.nc-settlement-badge--defeat {
+  background: rgba(230, 141, 128, 0.18);
+  border: 1px solid var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
+}
+
+.nc-settlement-badge--victory {
+  background: rgba(122, 212, 200, 0.18);
+  border: 1px solid var(--nc-jade-bright);
+  color: var(--nc-jade-bright);
+}
+
+.nc-settlement-title {
+  margin: 0;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-lg);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+}
+
+.nc-settlement-subtitle {
+  margin: 0;
+  font-size: var(--nc-fs-sm);
+  color: var(--nc-text-secondary);
+}
+
+.nc-settlement-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nc-settlement-metric {
+  padding: 10px 12px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-bg-panel);
+  border: 1px solid var(--nc-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nc-settlement-metric--highlight {
+  border-color: var(--nc-amber-primary);
+  background: rgba(34, 46, 74, 0.92);
+}
+
+.nc-settlement-metric-label {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-muted);
+}
+
+.nc-settlement-metric-val {
+  font-size: var(--nc-fs-md);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+}
+
+.nc-settlement-metric-val--amber {
+  color: var(--nc-amber-bright);
+}
+
+.nc-settlement-bar-track {
+  height: 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-subtle);
+  overflow: hidden;
+}
+
+.nc-settlement-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--nc-amber-muted), var(--nc-amber-primary), var(--nc-amber-bright));
+}
+
+.nc-settlement-metric-sub {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-settlement-bound-box {
+  padding: 10px 12px;
+  border-radius: var(--nc-radius);
+  background: rgba(14, 20, 34, 0.85);
+  border: 1px solid var(--nc-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-settlement-bound-title {
+  font-size: var(--nc-fs-sm);
+  font-weight: 600;
+  color: var(--nc-text-primary);
+}
+
+.nc-settlement-bound-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.nc-settlement-beast-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 6px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-bg-panel);
+  border: 1px solid var(--nc-ally-teal);
+}
+
+.nc-settlement-beast-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nc-settlement-beast-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+}
+
+.nc-settlement-beast-meta {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-jade-bright);
+}
+
+.nc-settlement-beast-pill {
+  padding: 3px 9px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-bg-panel);
+  border: 1px solid var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+  font-size: var(--nc-fs-sm);
+}
+
+.nc-settlement-bound-empty {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  line-height: 1.5;
+}
+
+.nc-settlement-next-hook {
+  padding: 8px 12px;
+  border-radius: var(--nc-radius);
+  background: rgba(226, 164, 79, 0.12);
+  border: 1px solid var(--nc-amber-muted);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-sm);
+  font-weight: 500;
+}
+
+.nc-settlement-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.nc-settlement-cta {
+  min-height: 38px;
+  padding: 6px 20px;
+  font-size: var(--nc-fs-base);
+}
+
+@media (max-width: 1120px), (max-height: 680px) {
+  .nc-coach-strip--explore {
+    bottom: 128px;
+    max-width: min(610px, calc(100% - 24px));
+    padding: 6px 10px;
+  }
+
+  .nc-coach-strip--battle {
+    bottom: 118px;
+    width: min(320px, calc(100% - 700px));
+    padding: 6px 8px;
+    gap: 8px;
+  }
+
+  .nc-settlement-card {
+    width: min(680px, 100%);
+    padding: 16px 18px;
+    gap: 10px;
+  }
+
+  .nc-settlement-metrics {
+    gap: 8px;
   }
 }

@@ -10,6 +10,7 @@
  */
 
 import { SPECIES_BY_ID } from '../data/index';
+import { CLAN_LABELS, ELEMENT_LABELS } from '../render/palette';
 import type {
   AffixDef,
   Clan,
@@ -32,11 +33,13 @@ import type {
   BattleView,
   BindingTelemetryView,
   CodexEntryView,
+  CodexNextTargetView,
   CodexView,
   DungeonView,
   EnemyIntentView,
   FogState,
   MinimapCellView,
+  NewlyBoundBeastView,
   RelicView,
   RoomMarker,
   SettlementView,
@@ -55,11 +58,18 @@ export interface LiveAdapterOptions {
   readonly getSelectedTargetIndex?: () => number;
 }
 
+interface SpeciesHabitatInfo {
+  readonly minFloor: number;
+  readonly maxFloor: number;
+  readonly hasBossEncounter: boolean;
+}
+
 interface ContentIndex {
   readonly speciesById: ReadonlyMap<string, SpeciesDef>;
   readonly skillsById: ReadonlyMap<string, SkillDef>;
   readonly affixesById: ReadonlyMap<string, AffixDef>;
   readonly relicsById: ReadonlyMap<string, RelicDef>;
+  readonly habitatBySpecies: ReadonlyMap<string, SpeciesHabitatInfo>;
 }
 
 const FLOOR_TITLES: readonly string[] = [
@@ -90,6 +100,27 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
   const skillsById = new Map<string, SkillDef>();
   const affixesById = new Map<string, AffixDef>();
   const relicsById = new Map<string, RelicDef>();
+  const mutableHabitat = new Map<
+    string,
+    { minFloor: number; maxFloor: number; hasBossEncounter: boolean }
+  >();
+
+  const recordHabitat = (speciesId: string, floorMin: number, floorMax: number, isBoss: boolean): void => {
+    const id = speciesId.trim();
+    if (id.length === 0 || !Number.isFinite(floorMin) || !Number.isFinite(floorMax)) {
+      return;
+    }
+    const minF = Math.max(1, Math.floor(floorMin));
+    const maxF = Math.max(minF, Math.floor(floorMax));
+    const existing = mutableHabitat.get(id);
+    if (existing === undefined) {
+      mutableHabitat.set(id, { minFloor: minF, maxFloor: maxF, hasBossEncounter: isBoss });
+    } else {
+      existing.minFloor = Math.min(existing.minFloor, minF);
+      existing.maxFloor = Math.max(existing.maxFloor, maxF);
+      existing.hasBossEncounter = existing.hasBossEncounter || isBoss;
+    }
+  };
 
   if (content) {
     for (const sp of content.species) {
@@ -104,15 +135,44 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     for (const rel of content.relics) {
       relicsById.set(rel.id, rel);
     }
+    for (const enc of content.encounters) {
+      const isBoss = enc.tier === 'boss';
+      recordHabitat(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
+      if (enc.partnerSpeciesId) {
+        recordHabitat(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
+      }
+      if (enc.enemySlots) {
+        for (const slot of enc.enemySlots) {
+          recordHabitat(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+        }
+      }
+    }
   }
 
-  return { speciesById, skillsById, affixesById, relicsById };
+  return { speciesById, skillsById, affixesById, relicsById, habitatBySpecies: mutableHabitat };
+}
+
+function formatHabitat(habitat: SpeciesHabitatInfo | undefined): {
+  readonly minFloor?: number;
+  readonly habitatLabel?: string;
+} {
+  if (habitat === undefined) {
+    return {};
+  }
+  const range =
+    habitat.minFloor === habitat.maxFloor
+      ? `第 ${habitat.minFloor} 层`
+      : `第 ${habitat.minFloor}–${habitat.maxFloor} 层`;
+  return {
+    minFloor: habitat.minFloor,
+    habitatLabel: habitat.hasBossEncounter ? `${range}·镇守` : range,
+  };
 }
 
 function resolveSkillDisplayName(skillId: string, index: ContentIndex): string {
   if (skillId === 'basic_strike') return '基础击';
   if (skillId === 'probe_weakness') return '压制破绽';
-  if (skillId === 'echo_discharge') return '回声迸发';
+  if (skillId === 'echo_discharge') return '余响回击';
   return index.skillsById.get(skillId)?.name ?? skillId;
 }
 
@@ -258,6 +318,7 @@ const STATUS_DISPLAY: Readonly<
   corrode: { shortLabel: '蚀', tone: 'corrode' },
   seal: { shortLabel: '印', tone: 'seal' },
   echo: { shortLabel: '鸣', tone: 'echo' },
+  pending_echo: { shortLabel: '余响', tone: 'echo' },
   ember: { shortLabel: '烬', tone: 'ember' },
   weakness: { shortLabel: '虚弱', tone: 'debuff' },
   vulnerable: { shortLabel: '易伤', tone: 'debuff' },
@@ -303,7 +364,7 @@ function projectStatuses(
     }
     const id = st.id.trim();
     const stacks = Number.isFinite(st.stacks) ? Math.floor(st.stacks) : 0;
-    if (id.length === 0 || id === 'weakness' || id === 'pending_echo' || stacks <= 0) {
+    if (id.length === 0 || id === 'weakness' || stacks <= 0) {
       continue;
     }
     const meta = resolveStatusDisplay(id);
@@ -378,15 +439,16 @@ function projectUnitSkills(
       } else if (cost.type === 'cooldown') {
         costTag = cooldownRemaining > 0 ? `冷${cooldownRemaining}` : `冷${costAmount}`;
       } else if (cost.type === 'stacks') {
-        const stLabel = cost.statusId ? resolveStatusDisplay(cost.statusId).shortLabel : '层';
+        const stId = cost.statusId?.trim() ?? '';
+        const stLabel = stId.length > 0 ? resolveStatusDisplay(stId).shortLabel : '层';
         costTag = `${stLabel}×${costAmount}`;
         if (castable) {
-          if (cost.statusId !== undefined && cost.from !== undefined) {
+          if (stId.length > 0 && cost.from !== undefined) {
             const holder = cost.from === 'self' ? unit : primaryTarget;
-            const available = readUnitStatusStacks(holder, cost.statusId);
+            const available = readUnitStatusStacks(holder, stId);
             if (available < costAmount) {
               castable = false;
-              blockedReason = `需${cost.from === 'self' ? '自身' : '目标'}${stLabel}×${costAmount}`;
+              blockedReason = `需${cost.from === 'self' ? '自身' : '目标'}「${stLabel}」×${costAmount}`;
             }
           } else if (unit.charge < costAmount) {
             castable = false;
@@ -411,6 +473,24 @@ function projectUnitSkills(
     });
   }
   return slots;
+}
+
+function resolveEffectiveSpd(unit: CreatureInstance): number {
+  if (!Number.isFinite(unit.spd)) {
+    return 0;
+  }
+  const baseSpd = Math.max(0, Math.floor(unit.spd));
+  if (baseSpd <= 0) {
+    return 0;
+  }
+  let sealStacks = 0;
+  for (const st of unit.statuses ?? []) {
+    if (st && st.id === 'seal' && Number.isFinite(st.stacks) && st.stacks > 0) {
+      sealStacks += Math.floor(st.stacks);
+    }
+  }
+  const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
+  return Math.max(1, baseSpd - slow);
 }
 
 function projectUnit(
@@ -443,7 +523,7 @@ function projectUnit(
     hostility: unit.hostility,
     charge: unit.charge,
     maxCharge: Number.isFinite(unit.maxCharge) ? unit.maxCharge : null,
-    spd: Number.isFinite(unit.spd) ? Math.max(0, Math.floor(unit.spd)) : 0,
+    spd: resolveEffectiveSpd(unit),
     ...(statuses.length > 0 ? { statuses } : {}),
     affixes: unit.affixes.map((id) => projectAffix(id, index)),
     ...(skills.length > 0 ? { skills } : {}),
@@ -563,8 +643,11 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   const entries: CodexEntryView[] = [];
 
   for (const sp of index.speciesById.values()) {
-    const rec = codex.entries[sp.id];
+    const rec = Object.prototype.hasOwnProperty.call(codex.entries, sp.id)
+      ? codex.entries[sp.id]
+      : undefined;
     const discovered = rec !== undefined && (rec.seenCount > 0 || rec.pactedCount > 0);
+    const habitat = formatHabitat(index.habitatBySpecies.get(sp.id));
     entries.push({
       speciesId: sp.id,
       name: sp.name,
@@ -576,6 +659,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       lore: sp.description,
       signatureAffixes: (rec?.discoveredAffixes ?? []).map((id) => projectAffix(id, index)),
       bondHint: formatBondConditionLabel(sp.bondCondition),
+      ...habitat,
     });
     addedIds.add(sp.id);
   }
@@ -584,6 +668,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     if (addedIds.has(speciesId)) continue;
     const visual = resolveVisualClanForSpecies(speciesId);
     const datasetEntry = SPECIES_BY_ID.get(speciesId);
+    const habitat = formatHabitat(index.habitatBySpecies.get(speciesId));
     entries.push({
       speciesId,
       name: resolveNameWithIndex(speciesId, index),
@@ -595,6 +680,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       lore: datasetEntry?.lore ?? '夜谱已录兽影。',
       signatureAffixes: rec.discoveredAffixes.map((id) => projectAffix(id, index)),
       bondHint: datasetEntry?.bondCondition?.description ?? null,
+      ...habitat,
     });
     addedIds.add(speciesId);
   }
@@ -603,6 +689,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   for (const member of state.party.members) {
     if (addedIds.has(member.speciesId)) continue;
     const datasetEntry = SPECIES_BY_ID.get(member.speciesId);
+    const habitat = formatHabitat(index.habitatBySpecies.get(member.speciesId));
     entries.push({
       speciesId: member.speciesId,
       name: resolveNameWithIndex(member.speciesId, index),
@@ -614,9 +701,22 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       lore: datasetEntry?.lore ?? '随行入夜的初始结契之兽。',
       signatureAffixes: member.affixes.map((id) => projectAffix(id, index)),
       bondHint: datasetEntry?.bondCondition?.description ?? null,
+      ...habitat,
     });
     addedIds.add(member.speciesId);
   }
+
+  // Order entries by shallowest floor first (Floor 1 -> Floor 5), then bound -> discovered -> undiscovered
+  entries.sort((a, b) => {
+    const floorA = a.minFloor ?? 99;
+    const floorB = b.minFloor ?? 99;
+    if (floorA !== floorB) {
+      return floorA - floorB;
+    }
+    const rankA = a.boundCount > 0 ? 0 : a.discovered ? 1 : 2;
+    const rankB = b.boundCount > 0 ? 0 : b.discovered ? 1 : 2;
+    return rankA - rankB;
+  });
 
   const discoveredCount = entries.filter((e) => e.discovered).length;
   const boundCount = Math.max(
@@ -628,15 +728,32 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     totalSpecies > 0 ? Math.round((boundCount / totalSpecies) * 100) : 0;
   const bonusPct = bpToDisplayPct(codex.globalBonusBp);
 
+  // Pick shallowest unbound target (entries are already sorted by minFloor asc, discovered before undiscovered)
+  const nextUnbound = entries.find((e) => e.boundCount <= 0) ?? null;
+  let nextTarget: CodexNextTargetView | null = null;
+  if (nextUnbound !== null) {
+    const floorLabel = nextUnbound.habitatLabel ?? (nextUnbound.minFloor ? `第 ${nextUnbound.minFloor} 层` : '深层夜墟');
+    const summary = nextUnbound.discovered
+      ? `${floorLabel}可遇「${nextUnbound.name}」（曾遭遇未收服，战中按 [P] 结契）`
+      : `${floorLabel}可寻「未知${CLAN_LABELS[nextUnbound.clan].name} · ${ELEMENT_LABELS[nextUnbound.element]}行」`;
+    nextTarget = {
+      speciesId: nextUnbound.speciesId,
+      floorLabel,
+      summary,
+    };
+  }
+
   return {
     totalSpecies,
     discoveredCount,
     boundSpeciesCount: boundCount,
     completionPct,
+    globalBonusPct: bonusPct,
     globalBonusSummary:
       bonusPct > 0
-        ? `兽谱共鸣：全局加成 +${bonusPct}%`
-        : '兽谱共鸣：结契更多兽种以点亮全局微幅加成',
+        ? `兽谱共鸣：下局全局加成 +${bonusPct}%`
+        : '兽谱共鸣：结契更多兽种可永久提升下局全局加成',
+    nextTarget,
     entries,
   };
 }
@@ -828,9 +945,6 @@ function formatWhisperForEvent(
     case 'weakness_applied':
       return `${prefix}破绽叠加 +${ev.stacks}（共 ${ev.totalWeakness}/5 层）`;
     case 'status_applied': {
-      if (ev.statusId === 'pending_echo') {
-        return null;
-      }
       const meta = resolveStatusDisplay(ev.statusId);
       const stacks = Number.isFinite(ev.stacks) ? Math.max(1, Math.floor(ev.stacks)) : 1;
       return `${prefix}施加「${meta.shortLabel}」×${stacks}`;
@@ -932,29 +1046,29 @@ function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyInte
     ? Math.max(0, Math.round(intent.estimatedDamage))
     : 0;
 
-  if (def?.effect === 'heal') {
-    return {
-      actorUid: intent.actorUid,
-      targetRow: intent.targetRow,
-      estimatedDamage: 0,
-      kind: 'heal',
-      skillName,
-      label: `回复 · ${skillName}（本回合无直伤）`,
-      shortLabel: `+ 回复 · ${skillName}`,
-    };
-  }
-  if (def?.effect === 'shield' || (intent.targetSide === 'enemy' && estDmg === 0)) {
-    return {
-      actorUid: intent.actorUid,
-      targetRow: intent.targetRow,
-      estimatedDamage: 0,
-      kind: 'shield',
-      skillName,
-      label: `叠盾 · ${skillName}（本回合无直伤）`,
-      shortLabel: `■ 叠盾 · ${skillName}`,
-    };
-  }
-  if (def?.effect === 'apply_weakness' || estDmg === 0) {
+  if (estDmg === 0) {
+    if (def?.effect === 'heal') {
+      return {
+        actorUid: intent.actorUid,
+        targetRow: intent.targetRow,
+        estimatedDamage: 0,
+        kind: 'heal',
+        skillName,
+        label: `回复 · ${skillName}（本回合无直伤）`,
+        shortLabel: `+ 回复 · ${skillName}`,
+      };
+    }
+    if (def?.effect === 'shield' || intent.targetSide === 'enemy') {
+      return {
+        actorUid: intent.actorUid,
+        targetRow: intent.targetRow,
+        estimatedDamage: 0,
+        kind: 'shield',
+        skillName,
+        label: `叠盾 · ${skillName}（本回合无直伤）`,
+        shortLabel: `■ 叠盾 · ${skillName}`,
+      };
+    }
     return {
       actorUid: intent.actorUid,
       targetRow: intent.targetRow,
@@ -975,6 +1089,17 @@ function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyInte
       skillName,
       label: `群攻 · 预计 ${estDmg} 伤 (后排${backPct}%)`,
       shortLabel: `▲ 群攻 ${estDmg}伤`,
+    };
+  }
+  if (intent.targetRow === 'back') {
+    return {
+      actorUid: intent.actorUid,
+      targetRow: intent.targetRow,
+      estimatedDamage: estDmg,
+      kind: 'attack',
+      skillName,
+      label: `切后排 · 预计 ${estDmg} 伤`,
+      shortLabel: `▶ 切后 ${estDmg}伤`,
     };
   }
   const strikeTag = def?.effect === 'strip_shield' ? '破盾' : '前锋';
@@ -1131,21 +1256,53 @@ function projectBattle(
   };
 }
 
-function projectSettlement(state: RunState, index: ContentIndex): SettlementView | null {
+function projectSettlement(
+  state: RunState,
+  codexView: CodexView,
+  index: ContentIndex,
+): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
   }
+  const newlyBoundBeasts: NewlyBoundBeastView[] = state.stats.newlyPactedSpeciesIds.map((id) => {
+    const sp = index.speciesById.get(id);
+    const visual = sp
+      ? { clan: sp.clan, element: sp.element }
+      : resolveVisualClanForSpecies(id);
+    return {
+      speciesId: id,
+      name: resolveNameWithIndex(id, index),
+      clan: visual.clan,
+      element: visual.element,
+    };
+  });
+
+  const rawDeathCause = state.stats.deathCause?.trim() ?? '';
+  const deathCauseName =
+    rawDeathCause.length === 0
+      ? null
+      : rawDeathCause === 'corrode'
+        ? '侵蚀余毒'
+        : rawDeathCause === 'passive_counter'
+          ? '被动反震'
+          : resolveNameWithIndex(rawDeathCause, index);
+
   return {
     outcome: state.phase === 'victory' ? 'victory' : 'defeat',
     floorReached: state.stats.maxFloorReached,
+    maxFloor: state.maxFloors,
     turnsElapsed: state.stats.stepsTaken,
-    newlyBoundSpecies: state.stats.newlyPactedSpeciesIds.map((id) =>
-      resolveNameWithIndex(id, index),
-    ),
+    newlyBoundSpecies: newlyBoundBeasts.map((b) => b.name),
+    newlyBoundBeasts,
     relicsCollected: state.relics.length,
     battlesWon: state.stats.battlesWon,
     pactsSucceeded: state.stats.pactsSucceeded,
     pactsAttempted: state.stats.pactsAttempted,
+    deathCauseName,
+    codexBoundCount: codexView.boundSpeciesCount,
+    codexTotalSpecies: codexView.totalSpecies,
+    nextRunBonusPct: codexView.globalBonusPct ?? bpToDisplayPct(state.codex.globalBonusBp),
+    nextTargetHint: codexView.nextTarget?.summary ?? null,
   };
 }
 
@@ -1179,6 +1336,7 @@ function projectWithIndex(
       primaryEnemyTarget,
     ),
   );
+  const codex = projectCodex(state, index);
 
   return {
     phase: state.phase,
@@ -1186,9 +1344,9 @@ function projectWithIndex(
     dungeon: projectDungeon(state),
     party,
     relics: projectRelics(state, index),
-    codex: projectCodex(state, index),
+    codex,
     battle: projectBattle(state, party, index),
-    settlement: projectSettlement(state, index),
+    settlement: projectSettlement(state, codex, index),
     audioMuted,
     latestEventLine: formatLatestWhisper(state, index),
   };

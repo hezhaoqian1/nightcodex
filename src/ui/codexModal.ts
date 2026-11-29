@@ -212,15 +212,20 @@ export function mountCodexModal(
   titleEl.id = titleId;
 
   const countsWrap = createEl('div', 'nc-codex-counts nc-num');
-  const boundCountSpan = createEl('span', undefined, '已结契 ');
+  const boundCountSpan = createEl('span', undefined, '已收服 ');
   const boundCountStrong = createEl('strong', undefined, '0/0');
   boundCountSpan.appendChild(boundCountStrong);
 
-  const discoveredSpan = createEl('span', undefined, '已发现 ');
+  const missingSpan = createEl('span', undefined, '尚缺 ');
+  const missingStrong = createEl('strong', 'nc-codex-missing-num', '0');
+  missingSpan.appendChild(missingStrong);
+
+  const discoveredSpan = createEl('span', undefined, '曾遭遇 ');
   const discoveredStrong = createEl('strong', undefined, '0');
   discoveredSpan.appendChild(discoveredStrong);
 
   countsWrap.appendChild(boundCountSpan);
+  countsWrap.appendChild(missingSpan);
   countsWrap.appendChild(discoveredSpan);
 
   titleGroup.appendChild(titleEl);
@@ -254,6 +259,21 @@ export function mountCodexModal(
   header.appendChild(progressWrap);
   header.appendChild(closeBtn);
   modal.appendChild(header);
+
+  // Actionable Guide Bar: immediately answers "what's next and which floor?"
+  const guideBar = createEl('div', 'nc-codex-guide-bar');
+  const guideText = createEl('span', 'nc-codex-guide-text', '');
+  const guideActions = createEl('div', 'nc-codex-guide-actions');
+  const guideLocateBtn = createEl('button', 'nc-btn nc-codex-guide-btn nc-btn--amber', '定位下一只 →');
+  guideLocateBtn.type = 'button';
+  const guideMissingBtn = createEl('button', 'nc-btn nc-codex-guide-btn', '只看尚缺');
+  guideMissingBtn.type = 'button';
+  guideMissingBtn.setAttribute('aria-pressed', 'false');
+  guideActions.appendChild(guideLocateBtn);
+  guideActions.appendChild(guideMissingBtn);
+  guideBar.appendChild(guideText);
+  guideBar.appendChild(guideActions);
+  modal.appendChild(guideBar);
 
   // Filter Bar
   const filterBar = createEl('nav', 'nc-codex-filters');
@@ -426,12 +446,20 @@ export function mountCodexModal(
     const boundCount = safeInt(entry.boundCount, 0);
     const boundPill = createEl(
       'span',
-      'nc-detail-pill nc-num',
-      boundCount > 0 ? `已结契 ×${boundCount}` : '尚未结契',
+      boundCount > 0 ? 'nc-detail-pill nc-detail-pill--bound nc-num' : 'nc-detail-pill nc-num',
+      boundCount > 0 ? `✓ 已收服 ×${boundCount}` : entry.discovered ? '曾遇 · 未收服' : '尚未遭遇',
     );
 
     badges.appendChild(clanPill);
     badges.appendChild(elPill);
+    if (entry.habitatLabel) {
+      const floorPill = createEl(
+        'span',
+        'nc-detail-pill nc-detail-pill--floor nc-num',
+        `出没 · ${entry.habitatLabel}`,
+      );
+      badges.appendChild(floorPill);
+    }
     badges.appendChild(boundPill);
     hero.appendChild(badges);
 
@@ -439,6 +467,28 @@ export function mountCodexModal(
     hero.appendChild(motifLine);
 
     detailPane.appendChild(hero);
+
+    // Clear acquisition guidance box: tells the player where & how to get this beast
+    const habitatDesc = entry.habitatLabel ?? '深层夜墟';
+    const acqBox = createEl(
+      'section',
+      boundCount > 0 ? 'nc-codex-acq-box nc-codex-acq-box--bound' : 'nc-codex-acq-box',
+    );
+    acqBox.appendChild(
+      createEl(
+        'h4',
+        'nc-detail-section-title',
+        boundCount > 0 ? '收录状态 · 已入谱' : '获取指引 · 去哪收服',
+      ),
+    );
+    const acqText =
+      boundCount > 0
+        ? `已永久收录（出没于${habitatDesc}，累计结契 ${boundCount} 次），持续为后续每局提供兽谱全局共鸣加成。`
+        : entry.discovered
+          ? `出没于${habitatDesc}；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中压低血量或叠出虚弱后按 [P] 尝试结契。`
+          : `建议深入${habitatDesc}探查，遭遇此族系异兽后即可解锁档案并按 [P] 尝试结契。`;
+    acqBox.appendChild(createEl('p', 'nc-codex-acq-text', acqText));
+    detailPane.appendChild(acqBox);
 
     // Lore section
     const loreSection = createEl('section', 'nc-detail-section');
@@ -536,14 +586,40 @@ export function mountCodexModal(
     // Header telemetry
     const boundSpeciesCount = safeInt(currentCodex.boundSpeciesCount, 0);
     const totalSpecies = safeInt(currentCodex.totalSpecies, 0);
+    const missingCount = Math.max(0, totalSpecies - boundSpeciesCount);
     const discoveredCount = safeInt(currentCodex.discoveredCount, 0);
     boundCountStrong.textContent = `${boundSpeciesCount}/${totalSpecies}`;
+    missingStrong.textContent = String(missingCount);
     discoveredStrong.textContent = String(discoveredCount);
     const pct = clampPct(safeInt(currentCodex.completionPct, 0));
     progressPctEl.textContent = `${pct}%`;
     progressTrack.setAttribute('aria-valuenow', String(pct));
     progressFill.style.width = `${pct}%`;
     bonusEl.textContent = currentCodex.globalBonusSummary;
+
+    // Guide bar: next unbound target & floor
+    const nextTarget = currentCodex.nextTarget ?? null;
+    if (nextTarget !== null) {
+      guideText.textContent = `◎ 下一只可收：${nextTarget.summary}`;
+      guideLocateBtn.hidden = false;
+      guideLocateBtn.textContent = `定位（${nextTarget.floorLabel}）→`;
+    } else if (missingCount === 0 && totalSpecies > 0) {
+      guideText.textContent = `✓ 全谱 ${boundSpeciesCount}/${totalSpecies} 已圆满收录，全局共鸣已达满阶！`;
+      guideLocateBtn.hidden = true;
+    } else {
+      guideText.textContent = `已收服 ${boundSpeciesCount} 种，尚缺 ${missingCount} 种待探索。`;
+      guideLocateBtn.hidden = true;
+    }
+
+    const showingUnboundOnly = statusFilter === 'unbound';
+    guideMissingBtn.hidden = missingCount === 0;
+    guideMissingBtn.textContent = showingUnboundOnly
+      ? '显示全部'
+      : `只看尚缺 (${missingCount})`;
+    guideMissingBtn.setAttribute('aria-pressed', String(showingUnboundOnly));
+    guideMissingBtn.className = showingUnboundOnly
+      ? 'nc-btn nc-codex-guide-btn nc-btn--active'
+      : 'nc-btn nc-codex-guide-btn';
 
     syncFilterChipStates();
 
@@ -572,6 +648,7 @@ export function mountCodexModal(
       const cardClasses = [
         'nc-codex-card',
         isSelected ? 'nc-codex-card--selected' : '',
+        boundCount > 0 ? 'nc-codex-card--bound' : '',
         entry.discovered ? '' : 'nc-codex-card--undiscovered',
       ]
         .filter(Boolean)
@@ -586,10 +663,14 @@ export function mountCodexModal(
       }
 
       const displayName = entry.discovered ? entry.name : '未知之兽';
-      card.setAttribute(
-        'aria-label',
-        `${displayName}，${CLAN_LABELS[entry.clan].name}，${ELEMENT_LABELS[entry.element]}行，${boundCount > 0 ? `已结契 ${boundCount} 次` : '未结契'}`,
-      );
+      const ariaParts = [
+        displayName,
+        CLAN_LABELS[entry.clan].name,
+        `${ELEMENT_LABELS[entry.element]}行`,
+        entry.habitatLabel?.trim() ?? '',
+        boundCount > 0 ? `已收服 ${boundCount} 次` : entry.discovered ? '曾遭遇未收服' : '尚未遭遇',
+      ].filter((part) => part.length > 0);
+      card.setAttribute('aria-label', ariaParts.join('，'));
 
       // Rarity seal
       const rLabel = rarityLabel(entry.rarity);
@@ -603,13 +684,15 @@ export function mountCodexModal(
         );
       }
 
-      // Bound count pill
+      // Clear status badge: ✓ 已收 / 曾遇 / 未遇
       const boundPill = createEl(
         'span',
         boundCount > 0
-          ? 'nc-codex-card-bound nc-num'
-          : 'nc-codex-card-bound nc-codex-card-bound--none nc-num',
-        boundCount > 0 ? `契×${boundCount}` : '未契',
+          ? 'nc-codex-card-bound nc-codex-card-bound--ok nc-num'
+          : entry.discovered
+            ? 'nc-codex-card-bound nc-codex-card-bound--seen nc-num'
+            : 'nc-codex-card-bound nc-codex-card-bound--none nc-num',
+        boundCount > 0 ? '✓ 已收' : entry.discovered ? '曾遇' : '未遇',
       );
       card.appendChild(boundPill);
 
@@ -661,6 +744,10 @@ export function mountCodexModal(
       metaRow.appendChild(clanTag);
       metaRow.appendChild(elTag);
       card.appendChild(metaRow);
+
+      if (entry.habitatLabel) {
+        card.appendChild(createEl('span', 'nc-codex-card-floor nc-num', entry.habitatLabel));
+      }
 
       gridContainer.appendChild(card);
 
@@ -743,6 +830,37 @@ export function mountCodexModal(
     close();
   };
 
+  const onGuideLocateClick = (): void => {
+    const targetId = currentCodex?.nextTarget?.speciesId ?? null;
+    if (!targetId) {
+      return;
+    }
+    clanFilter = 'all';
+    elementFilter = 'all';
+    if (statusFilter === 'bound') {
+      statusFilter = 'all';
+    }
+    selectedSpeciesId = targetId;
+    renderCodexView();
+    const targetCard = Array.from(gridContainer.children).find(
+      (child): child is HTMLButtonElement =>
+        child instanceof HTMLButtonElement && child.dataset.speciesId === targetId,
+    );
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    targetCard?.scrollIntoView?.({
+      block: 'nearest',
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    });
+  };
+
+  const onGuideMissingClick = (): void => {
+    statusFilter = statusFilter === 'unbound' ? 'all' : 'unbound';
+    renderCodexView();
+  };
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed) {
       return;
@@ -783,6 +901,8 @@ export function mountCodexModal(
   gridContainer.addEventListener('click', onGridClick);
   backdrop.addEventListener('click', onBackdropClick);
   closeBtn.addEventListener('click', onCloseBtnClick);
+  guideLocateBtn.addEventListener('click', onGuideLocateClick);
+  guideMissingBtn.addEventListener('click', onGuideMissingClick);
   window.addEventListener('keydown', onWindowKeyDown, true);
 
   container.appendChild(backdrop);
@@ -850,6 +970,8 @@ export function mountCodexModal(
     gridContainer.removeEventListener('click', onGridClick);
     backdrop.removeEventListener('click', onBackdropClick);
     closeBtn.removeEventListener('click', onCloseBtnClick);
+    guideLocateBtn.removeEventListener('click', onGuideLocateClick);
+    guideMissingBtn.removeEventListener('click', onGuideMissingClick);
     window.removeEventListener('keydown', onWindowKeyDown, true);
     backdrop.remove();
   }

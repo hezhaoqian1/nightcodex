@@ -551,13 +551,17 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
       throw new Error('Expected live battle state');
     }
 
-    const stacksSkill = CONTENT_PACK.skills.find(
-      (s) => s.trigger === 'active' && s.cost.type === 'stacks',
+    const selfStacksSkill = CONTENT_PACK.skills.find(
+      (s) => s.trigger === 'active' && s.cost.type === 'stacks' && s.cost.from === 'self',
     );
-    expect(stacksSkill).toBeDefined();
-    if (!stacksSkill) {
+    const shieldSkill = CONTENT_PACK.skills.find((s) => s.effect === 'shield');
+    expect(selfStacksSkill).toBeDefined();
+    expect(shieldSkill).toBeDefined();
+    if (!selfStacksSkill || !shieldSkill) {
       return;
     }
+    const requiredSelfStatusId = selfStacksSkill.cost.statusId ?? 'ember';
+    const requiredSelfAmount = selfStacksSkill.cost.amount;
 
     const withStatuses: RunState = {
       ...battled,
@@ -566,10 +570,11 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
         members: [
           {
             ...battled.party.members[0],
-            skillIds: [stacksSkill.id],
+            skillIds: [selfStacksSkill.id],
             statuses: [
-              { id: 'ember', stacks: 3, duration: 2 },
+              { id: requiredSelfStatusId, stacks: requiredSelfAmount, duration: 2 },
               { id: 'charge_lock', stacks: 1, duration: 1 },
+              { id: 'pending_echo', stacks: 9, duration: 1 },
               { id: 'weakness', stacks: 2, duration: 2 },
               { id: 'corrode', stacks: 0, duration: 1 },
               { id: 'seal', stacks: 0.5, duration: 1 },
@@ -592,6 +597,22 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
           },
           ...battled.battle.enemies.slice(1),
         ],
+        enemyIntents: [
+          {
+            actorUid: battled.battle.enemies[0].uid,
+            skillId: 'corrode_spore',
+            targetSide: 'player',
+            targetRow: 'back',
+            estimatedDamage: 12,
+          },
+          {
+            actorUid: battled.battle.enemies[1]?.uid ?? battled.battle.enemies[0].uid,
+            skillId: shieldSkill.id,
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: 10,
+          },
+        ],
       },
       lastEvents: [
         {
@@ -600,21 +621,235 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
           statusId: 'corrode',
           stacks: 2,
         },
+        {
+          type: 'action_ignored',
+          inputType: 'use_skill',
+          reason: 'insufficient_stacks',
+        },
       ],
     };
 
     const vm = projectRunStateToViewModel(withStatuses, { content: CONTENT_PACK });
     expect(vm.party[0]?.statuses).toEqual([
-      { id: 'ember', shortLabel: '烬', stacks: 3, duration: 2, tone: 'ember' },
+      {
+        id: requiredSelfStatusId,
+        shortLabel: '烬',
+        stacks: requiredSelfAmount,
+        duration: 2,
+        tone: 'ember',
+      },
       { id: 'charge_lock', shortLabel: '封能', stacks: 1, duration: 1, tone: 'debuff' },
+      { id: 'pending_echo', shortLabel: '余响', stacks: 9, duration: 1, tone: 'echo' },
       { id: 'constructor', shortLabel: 'constructor', stacks: 2, duration: 1, tone: 'debuff' },
     ]);
     expect(vm.battle?.foes[0]?.statuses).toEqual([
       { id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 3, tone: 'corrode' },
       { id: 'vulnerable', shortLabel: '易伤', stacks: 1, duration: 2, tone: 'debuff' },
     ]);
-    expect(vm.battle?.activeSkills?.[0]?.costTag).toMatch(/×\d+$/);
-    expect(vm.latestEventLine).toContain('施加「蚀」×2');
+    expect(vm.battle?.enemyIntents?.[0]?.kind).toBe('attack');
+    expect(vm.battle?.enemyIntents?.[0]?.label).toContain('切后排');
+    expect(vm.battle?.enemyIntents?.[1]?.kind).toBe('attack');
+    expect(vm.battle?.enemyIntents?.[1]?.label).not.toContain('无直伤');
+    expect(vm.battle?.activeSkills?.[0]?.costTag).toBe(`烬×${requiredSelfAmount}`);
+    expect(vm.battle?.activeSkills?.[0]?.castable).toBe(true);
+    expect(vm.latestEventLine).toContain('层数不足');
+
+    // Insufficient self stacks must disable the button and report blockedReason
+    const lowSelfStacks: RunState = {
+      ...withStatuses,
+      party: {
+        ...withStatuses.party,
+        members: [
+          {
+            ...withStatuses.party.members[0]!,
+            statuses: [{ id: requiredSelfStatusId, stacks: Math.max(0, requiredSelfAmount - 1), duration: 2 }],
+          },
+          ...withStatuses.party.members.slice(1),
+        ],
+      },
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: battled.party.members[0].uid,
+          targetUid: battled.battle.enemies[0].uid,
+          skillId: 'echo_discharge',
+          damage: 9,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+      ],
+    };
+    const lowVm = projectRunStateToViewModel(lowSelfStacks, { content: CONTENT_PACK });
+    expect(lowVm.battle?.activeSkills?.[0]?.castable).toBe(false);
+    expect(lowVm.battle?.activeSkills?.[0]?.blockedReason).toContain(`烬`);
+    expect(lowVm.latestEventLine).toContain('余响回击');
+    expect(lowVm.latestEventLine).not.toContain('echo_discharge');
+
+    // Non-species deathCause values ('corrode' / 'passive_counter') localize cleanly
+    const corrodeDeathVm = projectRunStateToViewModel(
+      {
+        ...withStatuses,
+        phase: 'gameover',
+        battle: null,
+        stats: { ...withStatuses.stats, deathCause: 'corrode' },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(corrodeDeathVm.settlement?.deathCauseName).toBe('侵蚀余毒');
+    const passiveDeathVm = projectRunStateToViewModel(
+      {
+        ...withStatuses,
+        phase: 'gameover',
+        battle: null,
+        stats: { ...withStatuses.stats, deathCause: 'passive_counter' },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(passiveDeathVm.settlement?.deathCauseName).toBe('被动反震');
+
+    // M2-D2 seal >= 3 effective SPD slow (min(4, seal - 2), floor 1) updates unit.spd and turnOrder honestly
+    const allyBase = battled.party.members[0];
+    const foe0 = battled.battle.enemies[0];
+    const foe1 = battled.battle.enemies[1];
+    if (foe1) {
+      const sealedSlowState: RunState = {
+        ...battled,
+        party: {
+          ...battled.party,
+          members: [
+            {
+              ...allyBase,
+              spd: 14,
+              statuses: [{ id: 'seal', stacks: 4, duration: 2 }], // 14 - 2 = 12
+            },
+            ...battled.party.members.slice(1),
+          ],
+        },
+        battle: {
+          ...battled.battle,
+          enemies: [
+            { ...foe0, spd: 14, statuses: [] }, // 14 -> acts before slowed ally (12)
+            {
+              ...foe1,
+              spd: 13,
+              statuses: [
+                { id: 'seal', stacks: 4, duration: 2 },
+                { id: 'seal', stacks: 5, duration: 2 }, // total 9 -> slow capped at 4 -> 9
+              ],
+            },
+          ],
+        },
+      };
+      const sealedVm = projectRunStateToViewModel(sealedSlowState, { content: CONTENT_PACK });
+      expect(sealedVm.party[0]?.spd).toBe(12);
+      expect(sealedVm.battle?.foes[1]?.spd).toBe(9);
+      expect(sealedVm.battle?.turnOrder?.map((s) => [s.instanceId, s.spd])).toEqual([
+        [foe0.uid, 14],
+        [allyBase.uid, 12],
+        [foe1.uid, 9],
+      ]);
+    }
+
+    // Fail-closed guard when weakness is NaN or status stacks are negative/NaN/duplicated
+    const weakCostPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        {
+          ...selfStacksSkill,
+          id: 'test_self_weak_cost',
+          name: '自损试招',
+          cost: { type: 'stacks' as const, statusId: 'weakness', from: 'self' as const, amount: 2 },
+        },
+      ],
+    };
+    const nanWeakVm = projectRunStateToViewModel(
+      {
+        ...withStatuses,
+        party: {
+          ...withStatuses.party,
+          members: [
+            {
+              ...allyBase,
+              skillIds: ['test_self_weak_cost', selfStacksSkill.id],
+              weakness: Number.NaN,
+              statuses: [
+                { id: requiredSelfStatusId, stacks: -2, duration: 1 },
+                { id: requiredSelfStatusId, stacks: Number.NaN, duration: 1 },
+                { id: requiredSelfStatusId, stacks: 1, duration: 1 },
+                { id: requiredSelfStatusId, stacks: 1, duration: 1 },
+              ],
+            },
+            ...withStatuses.party.members.slice(1),
+          ],
+        },
+      },
+      { content: weakCostPack },
+    );
+    expect(nanWeakVm.battle?.activeSkills?.[0]?.castable).toBe(false);
+    expect(nanWeakVm.battle?.activeSkills?.[1]?.castable).toBe(requiredSelfAmount <= 2);
+  });
+
+  it('projects floor habitats for all 24 CONTENT_PACK species, next unbound codex target, and rich post-death settlement', () => {
+    const run = createRun(20261128, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+    });
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+
+    // Every CONTENT_PACK species must have an actionable floor habitat label & floor-ascending order
+    expect(vm.codex.entries.length).toBe(CONTENT_PACK.species.length);
+    for (const entry of vm.codex.entries) {
+      expect(entry.minFloor).toBeGreaterThanOrEqual(1);
+      expect(entry.minFloor).toBeLessThanOrEqual(5);
+      expect(entry.habitatLabel).toMatch(/^第 \d/);
+    }
+    for (let i = 1; i < vm.codex.entries.length; i++) {
+      expect(vm.codex.entries[i]?.minFloor ?? 99).toBeGreaterThanOrEqual(
+        vm.codex.entries[i - 1]?.minFloor ?? 0,
+      );
+    }
+
+    // Next target must point to an unbound Floor 1 species
+    expect(vm.codex.nextTarget).not.toBeNull();
+    expect(vm.codex.nextTarget?.floorLabel).toMatch(/^第 1/);
+    expect(vm.codex.nextTarget?.summary).toMatch(/^第 1/);
+
+    // Post-death settlement must resolve deathCauseName, newlyBoundBeasts, and next-run resonance bonus
+    const defeatedRun: RunState = {
+      ...run,
+      phase: 'gameover',
+      stats: {
+        ...run.stats,
+        maxFloorReached: 3,
+        stepsTaken: 88,
+        battlesWon: 5,
+        pactsAttempted: 3,
+        pactsSucceeded: 1,
+        newlyPactedSpeciesIds: ['seal_ink'],
+        deathFloor: 3,
+        deathCause: 'corrode_abyss',
+      },
+    };
+    const defeatVm = projectRunStateToViewModel(defeatedRun, { content: CONTENT_PACK });
+    expect(defeatVm.settlement?.outcome).toBe('defeat');
+    expect(defeatVm.settlement?.floorReached).toBe(3);
+    expect(defeatVm.settlement?.maxFloor).toBe(run.maxFloors);
+    expect(defeatVm.settlement?.deathCauseName).toBe('渊蚀兽');
+    expect(defeatVm.settlement?.newlyBoundBeasts?.[0]).toEqual({
+      speciesId: 'seal_ink',
+      name: '墨印兽',
+      clan: 'seal',
+      element: 'water',
+    });
+    expect(defeatVm.settlement?.codexBoundCount).toBe(defeatVm.codex.boundSpeciesCount);
+    expect(defeatVm.settlement?.nextRunBonusPct).toBe(defeatVm.codex.globalBonusPct);
+    expect(defeatVm.settlement?.nextTargetHint).toBeTruthy();
   });
 });
 
@@ -717,7 +952,7 @@ describe('Isolated preview ViewModel adapter', () => {
     expect(stackSkillDef).toBeDefined();
     const detSkill0 = vmTarget0.battle?.activeSkills?.find((s) => s.id === stackSkillDef?.id);
     expect(detSkill0?.castable).toBe(false);
-    expect(detSkill0?.blockedReason).toContain('蚀×2');
+    expect(detSkill0?.blockedReason).toContain('「蚀」×2');
     expect(vmTarget0.battle?.recentEvents.some((e) => e.label === '蚀 +2')).toBe(true);
     expect(vmTarget0.battle?.recentEvents.some((e) => e.label === '回声 9')).toBe(true);
 
@@ -779,6 +1014,7 @@ describe('UI import boundary and originality redlines', () => {
       'src/ui/previewAdapter.ts',
       'src/ui/hud.ts',
       'src/ui/codexModal.ts',
+      'src/ui/settlementOverlay.ts',
       'src/ui/styles.css',
     ];
 

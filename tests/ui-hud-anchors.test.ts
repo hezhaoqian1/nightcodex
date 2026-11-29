@@ -8,8 +8,10 @@ import {
   SPRITE_SIZES,
   VIEWPORT,
 } from '../src/render/coords';
+import { mountCodexModal } from '../src/ui/codexModal';
 import { mountHud } from '../src/ui/hud';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
+import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
 import type { UiViewModel } from '../src/ui/viewModel';
 
 interface ListenerEntry {
@@ -69,6 +71,10 @@ class FakeClassList {
 
   constructor(el: FakeElement) {
     this.el = el;
+  }
+
+  public add(token: string): void {
+    this.toggle(token, true);
   }
 
   public toggle(token: string, force?: boolean): boolean {
@@ -156,6 +162,14 @@ class FakeElement extends FakeNode {
     // No-op in headless DOM stub
   }
 
+  public focus(): void {
+    // No-op in headless DOM stub
+  }
+
+  public scrollIntoView(): void {
+    // No-op in headless DOM stub
+  }
+
   public getContext(): null {
     return null;
   }
@@ -165,6 +179,24 @@ class FakeElement extends FakeNode {
       let cur: FakeNode | null = this;
       while (cur instanceof FakeElement) {
         if (cur.tagName === 'BUTTON' && cur.dataset.relicId !== undefined) {
+          return cur;
+        }
+        cur = cur.parentNode;
+      }
+    }
+    if (selector === 'button[data-filter-kind]') {
+      let cur: FakeNode | null = this;
+      while (cur instanceof FakeElement) {
+        if (cur.tagName === 'BUTTON' && cur.dataset.filterKind !== undefined) {
+          return cur;
+        }
+        cur = cur.parentNode;
+      }
+    }
+    if (selector === 'button[data-species-id]') {
+      let cur: FakeNode | null = this;
+      while (cur instanceof FakeElement) {
+        if (cur.tagName === 'BUTTON' && cur.dataset.speciesId !== undefined) {
           return cur;
         }
         cur = cur.parentNode;
@@ -332,8 +364,8 @@ describe('Battle fixed anchors & stage slot geometry invariants', () => {
     expect(backFoe0.x - backSpriteHalf).toBeGreaterThan(foeFrontRight + 24);
     // At 1024x640 (scale 0.8, 32px top letterbox), minimap bottom ~250px -> stage y = (250-32)/0.8 = 272.5
     expect(backFoe0.y - backSpriteHalf).toBeGreaterThan(274);
-    // Back foe mini-plate bottom (y + 42 + 8 + 42 = y + 92) stays well above bottom dock (y = 596)
-    expect(backFoe0.y + backSpriteHalf + 50).toBeLessThan(VIEWPORT.height - HUD_BANDS.bottomDockHeight - 60);
+    // Back foe mini-plate bottom with optional status row (y + 42 + 8 + 60 = y + 110) stays well above bottom dock (y = 596)
+    expect(backFoe0.y + backSpriteHalf + 68).toBeLessThan(VIEWPORT.height - HUD_BANDS.bottomDockHeight - 60);
 
     // 5. Ally slots have zero pairwise sprite overlap and stay within stage safe bounds
     for (const backAlly of allyBackSlots) {
@@ -366,6 +398,12 @@ describe('HUD stylesheet hygiene redlines', () => {
 
     // Party status row must allow wrapping so 2 status pills + weakness + charge never overflow cards
     expect(css).toMatch(/\.nc-slot-status-row\s*\{[^}]*flex-wrap:\s*wrap/i);
+    // Modal backdrops must explicitly honor [hidden] despite display: flex, and Codex must stack above Settlement
+    expect(css).toMatch(/\.nc-settlement-backdrop\[hidden\]\s*\{[^}]*display:\s*none/i);
+    expect(css).toMatch(/\.nc-codex-backdrop\[hidden\]\s*\{[^}]*display:\s*none/i);
+    const settleZ = Number.parseInt(css.match(/\.nc-settlement-backdrop\s*\{[^}]*z-index:\s*(\d+)/i)?.[1] ?? '0', 10);
+    const codexZ = Number.parseInt(css.match(/\.nc-codex-backdrop\s*\{[^}]*z-index:\s*(\d+)/i)?.[1] ?? '0', 10);
+    expect(codexZ).toBeGreaterThan(settleZ);
 
     // Every var(--nc-*) reference (including with fallbacks) must resolve to a defined --nc-* custom property
     const definedVars = new Set(Array.from(css.matchAll(/(--nc-[a-z0-9-]+)\s*:/gi), (m) => m[1]));
@@ -454,8 +492,8 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
     const visibleActions = actionBtns.filter((b) => !b.hidden);
     expect(visibleActions.map((b) => b.textContent)).toEqual([
       '[J] 基础击',
-      '[K] 秘法 · 充2 ✕',
-      '[L] 燃焰 · 血-10%',
+      '[K] 秘法·充2 ✕',
+      '[L] 燃焰·血-10%',
       '[Tab] ◎苔蚀兽·后',
       '[P] 结契 62%',
       '[F] 撤退',
@@ -582,5 +620,227 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
     for (const btn of partyBtns) {
       expect(btn.listeners.length).toBe(0);
     }
+  });
+
+  it('renders first-minute onboarding coach strip with action button pulse and dismiss callback', () => {
+    activeDom = installFakeDom();
+    const onDismissOnboarding = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onDismissOnboarding,
+    });
+
+    const battleVm = createPreviewViewModelSource('battle').getSnapshot();
+    hud.update(
+      {
+        ...battleVm,
+        onboarding: {
+          mode: 'battle_attack',
+          stepTag: '首战指引 · 2/2',
+          text: '先按 [J] 出招压制',
+          highlightAction: 'skill0',
+        },
+      },
+      { isPreview: false },
+    );
+
+    const coachStrip = activeDom.host.findByClass('nc-coach-strip');
+    expect(coachStrip?.hidden).toBe(false);
+    expect(coachStrip?.className).toContain('nc-coach-strip--battle');
+    const actionBtns = activeDom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-battle-action-btn'),
+    );
+    expect(actionBtns[0]?.className).toContain('nc-btn--coach-pulse');
+
+    // Switch highlight to pact button
+    hud.update(
+      {
+        ...battleVm,
+        onboarding: {
+          mode: 'battle_pact',
+          stepTag: '收服时机 · 2/2',
+          text: '按 [P] 尝试结契',
+          highlightAction: 'pact',
+        },
+      },
+      { isPreview: false },
+    );
+    expect(actionBtns[0]?.className).not.toContain('nc-btn--coach-pulse');
+    expect(actionBtns.some((b) => b.className.includes('nc-btn--coach-pulse') && b.textContent.includes('[P]'))).toBe(
+      true,
+    );
+
+    const dismissBtn = activeDom.host.findByClass('nc-coach-dismiss');
+    dismissBtn?.dispatch('click');
+    expect(onDismissOnboarding).toHaveBeenCalledTimes(1);
+
+    // Blank onboarding text or non-battle phase must keep coach strip hidden and pulse off
+    hud.update(
+      {
+        ...battleVm,
+        onboarding: {
+          mode: 'battle_attack',
+          stepTag: '首战指引 · 2/2',
+          text: '   ',
+          highlightAction: 'skill0',
+        },
+      },
+      { isPreview: false },
+    );
+    expect(coachStrip?.hidden).toBe(true);
+    expect(actionBtns.every((b) => !b.className.includes('nc-btn--coach-pulse'))).toBe(true);
+
+    hud.update(
+      {
+        ...battleVm,
+        phase: 'explore',
+        battle: null,
+        onboarding: {
+          mode: 'explore',
+          stepTag: '初入夜墟 · 1/2',
+          text: 'WASD 移动',
+          highlightAction: 'skill0',
+        },
+      },
+      { isPreview: false },
+    );
+    expect(actionBtns.every((b) => !b.className.includes('nc-btn--coach-pulse'))).toBe(true);
+
+    // Preview mode must never display live onboarding strip
+    hud.update(
+      {
+        ...battleVm,
+        onboarding: {
+          mode: 'explore',
+          stepTag: '初入夜墟 · 1/2',
+          text: 'WASD 移动',
+          highlightAction: null,
+        },
+      },
+      { isPreview: true },
+    );
+    expect(coachStrip?.hidden).toBe(true);
+    hud.destroy();
+  });
+
+  it('renders post-run settlement overlay with next-run resonance bonus, callbacks, and clean teardown', () => {
+    activeDom = installFakeDom();
+    const onRestartRun = vi.fn();
+    const onOpenCodex = vi.fn();
+    const overlay = mountSettlementOverlay(activeDom.host as unknown as HTMLElement, {
+      onRestartRun,
+      onOpenCodex,
+    });
+
+    const snap = createPreviewViewModelSource('settlement').getSnapshot();
+    expect(overlay.isOpen()).toBe(false);
+
+    overlay.update(
+      {
+        outcome: 'defeat',
+        floorReached: 3,
+        maxFloor: 5,
+        turnsElapsed: 92,
+        newlyBoundSpecies: ['墨印兽'],
+        newlyBoundBeasts: [
+          { speciesId: 'seal_ink', name: '墨印兽', clan: 'seal', element: 'water' },
+        ],
+        relicsCollected: 2,
+        battlesWon: 6,
+        pactsSucceeded: 1,
+        pactsAttempted: 2,
+        deathCauseName: '渊蚀兽',
+        codexBoundCount: 4,
+        codexTotalSpecies: 24,
+        nextRunBonusPct: 2,
+        nextTargetHint: '第 1 层可遇「碑印兽」',
+      },
+      snap.codex,
+      false,
+    );
+
+    expect(overlay.isOpen()).toBe(true);
+    const title = activeDom.host.findByClass('nc-settlement-title');
+    expect(title?.textContent).toContain('第 3/5 层');
+    expect(title?.textContent).toContain('渊蚀兽');
+    const powerVal = activeDom.host.findByClass('nc-settlement-metric-val--amber');
+    expect(powerVal?.textContent).toContain('+2%');
+    const beastName = activeDom.host.findByClass('nc-settlement-beast-name');
+    expect(beastName?.textContent).toBe('墨印兽');
+
+    const cta = activeDom.host.findByClass('nc-settlement-cta');
+    cta?.dispatch('click');
+    expect(onRestartRun).toHaveBeenCalledTimes(1);
+
+    const buttons = activeDom.host.findAll((el) => el.tagName === 'BUTTON');
+    const codexBtn = buttons.find((b) => b.textContent.includes('翻阅兽谱'));
+    codexBtn?.dispatch('click');
+    expect(onOpenCodex).toHaveBeenCalledTimes(1);
+
+    overlay.update(null, snap.codex, false);
+    expect(overlay.isOpen()).toBe(false);
+
+    // Whitespace deathCauseName and blank newlyBoundBeasts entries must be sanitized cleanly
+    overlay.update(
+      {
+        outcome: 'defeat',
+        floorReached: 2,
+        maxFloor: 5,
+        turnsElapsed: 12,
+        newlyBoundSpecies: ['   '],
+        newlyBoundBeasts: [
+          { speciesId: 'seal_ink', name: '   ', clan: 'seal', element: 'water' },
+        ],
+        relicsCollected: 0,
+        deathCauseName: '   ',
+      },
+      snap.codex,
+      false,
+    );
+    expect(title?.textContent).toBe('止步第 2/5 层');
+    expect(activeDom.host.findByClass('nc-settlement-bound-title')?.textContent).toBe('本局尚未新收异兽');
+
+    overlay.destroy();
+    expect(activeDom.host.children.length).toBe(0);
+  });
+
+  it('supports codex guide locate filter-reset, missing-only toggle, and clean destroy teardown', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement);
+    const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+
+    modal.open(snap.codex);
+    expect(modal.isOpen()).toBe(true);
+
+    const guideBtns = activeDom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-codex-guide-btn'),
+    );
+    const locateBtn = guideBtns[0];
+    const missingBtn = guideBtns[1];
+    expect(locateBtn?.textContent).toContain('定位');
+    expect(missingBtn?.textContent).toContain('只看尚缺');
+
+    // Toggle missing-only filter on and back off symmetrically
+    missingBtn?.dispatch('click');
+    expect(missingBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(missingBtn?.textContent).toBe('显示全部');
+
+    // Switch filter to 'bound' only, then click '定位' to verify filter reset and target selection
+    const boundFilterChip = activeDom.host
+      .findAll((el) => el.className.split(/\s+/).includes('nc-filter-chip'))
+      .find((el) => el.dataset.filterKind === 'status' && el.dataset.filterValue === 'bound');
+    activeDom.host.findByClass('nc-codex-filters')?.dispatch('click', { target: boundFilterChip });
+
+    locateBtn?.dispatch('click');
+    const selectedCards = activeDom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-codex-card--selected'),
+    );
+    expect(selectedCards[0]?.dataset.speciesId).toBe(snap.codex.nextTarget?.speciesId);
+
+    modal.destroy();
+    expect(modal.isOpen()).toBe(false);
+    expect(activeDom.host.children.length).toBe(0);
+    expect(activeDom.windowListeners.length).toBe(0);
   });
 });
