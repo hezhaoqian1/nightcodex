@@ -892,7 +892,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -12 },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'control', 'charge_lock', 'weakness', 'calm', 'bond_setup', 'echo', 'water'],
-    description: '耗 2 点充能：低频潮鸣震荡敌方全阵，按「回声」层数结算余波转虚弱（每层 5 点，各仅耗 1 层），全体「封能」1 层并降敌意 12 点。',
+    description: '耗 2 点充能：低频潮鸣震荡敌方全阵，按「回声」层数结算水行余波转虚弱（每层 5 点，各仅耗 1 层），全体「封能」1 层并降敌意 12 点。',
   },
 
   // ==================== 残薪族扩充 (ember) — 新增 6 技 ====================

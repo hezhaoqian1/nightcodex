@@ -1,0 +1,1175 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { CONTENT_PACK } from '../../src/data/content-pack';
+import {
+  createRun,
+  stateHash,
+  step,
+  type BattleState,
+  type CreatureInstance,
+  type Direction,
+  type DungeonFloor,
+  type Element,
+  type EncounterNode,
+  type Input as SimInput,
+  type Point,
+  type RunState,
+  type ShrineNode,
+  type SkillDef,
+  type WuXingRelation,
+} from '../../src/sim/index';
+
+export const DEFAULT_MAX_FLOORS = 5;
+export const DEFAULT_MAX_STEPS = 1200;
+export const DEFAULT_STARTER_SPECIES_IDS: readonly string[] = [
+  'echo_eave',
+  'corrode_moss',
+  'ember_candle',
+];
+
+const FNV1A_OFFSET_BASIS = 0x811c9dc5;
+const FNV1A_PRIME = 0x01000193;
+const DEFAULT_SKILL_POWER = 100;
+const MAX_WEAKNESS_STACKS = 5;
+const PACT_ATTEMPT_MIN_BP = 5500;
+const WUXING_ADVANTAGE_BP = 13500;
+const WUXING_NEUTRAL_BP = 10000;
+const WUXING_DISADVANTAGE_BP = 7500;
+const NEARBY_SHRINE_BOSS_FLOOR_DIST = 16;
+
+const WUXING_ADVANTAGE_TARGET: Readonly<Record<Element, Element>> = {
+  metal: 'wood',
+  wood: 'earth',
+  earth: 'water',
+  water: 'fire',
+  fire: 'metal',
+};
+
+const DIRECTIONS: readonly Direction[] = ['up', 'right', 'down', 'left'];
+const DIR_DX: readonly number[] = [0, 1, 0, -1];
+const DIR_DY: readonly number[] = [-1, 0, 1, 0];
+
+const SKILL_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
+  CONTENT_PACK.skills.map((skill) => [skill.id, skill]),
+);
+
+export interface LiveRunOptions {
+  readonly maxFloors?: number;
+  readonly starterSpeciesIds?: readonly string[];
+  readonly maxSteps?: number;
+  readonly recordSteps?: boolean;
+}
+
+export interface LiveRecordedStep {
+  readonly frameIndex: number;
+  readonly input: SimInput;
+  readonly stateHash: string;
+  readonly phase: RunState['phase'];
+  readonly floor: number;
+  readonly tick: number;
+}
+
+export interface LiveRunResult {
+  readonly seed: number;
+  readonly maxFloors: number;
+  readonly cleared: boolean;
+  readonly gameover: boolean;
+  readonly timedOut: boolean;
+  readonly floorReached: number;
+  readonly deathFloor: number | null;
+  readonly deathCause: string | null;
+  readonly stepsTaken: number;
+  readonly ticksTaken: number;
+  readonly battlesWon: number;
+  readonly pactsAttempted: number;
+  readonly pactsSucceeded: number;
+  readonly relicsCollected: number;
+  readonly encounteredSpeciesIds: readonly string[];
+  readonly collectedRelicIds: readonly string[];
+  readonly finalStateHash: string;
+  readonly initialStateHash?: string;
+  readonly recordedSteps?: readonly LiveRecordedStep[];
+}
+
+export interface LiveBenchFloorRow {
+  readonly floor: number;
+  readonly enteredRuns: number;
+  readonly deathsOnFloor: number;
+  readonly floorMortalityRate: number;
+  readonly cumulativeSurvivalRate: number;
+}
+
+export interface LiveBenchOptions {
+  readonly maxFloors?: number;
+  readonly starterSpeciesIds?: readonly string[];
+  readonly maxSteps?: number;
+}
+
+export interface LiveBenchReport {
+  readonly runCount: number;
+  readonly maxFloors: number;
+  readonly starterSpeciesIds: readonly string[];
+  readonly clearCount: number;
+  readonly gameoverCount: number;
+  readonly timeoutCount: number;
+  readonly clearRate: number;
+  readonly gameoverRate: number;
+  readonly timeoutRate: number;
+  readonly floor1To3MortalityRate: number;
+  readonly avgFloorReached: number;
+  readonly avgStepsTaken: number;
+  readonly avgTicksTaken: number;
+  readonly avgBattlesWon: number;
+  readonly avgPactsAttempted: number;
+  readonly avgPactsSucceeded: number;
+  readonly pactSuccessRate: number;
+  readonly avgRelicsCollected: number;
+  readonly distinctSpeciesEncounteredCount: number;
+  readonly distinctSpeciesEncountered: readonly string[];
+  readonly distinctRelicsCollectedCount: number;
+  readonly distinctRelicsCollected: readonly string[];
+  readonly floorStats: readonly LiveBenchFloorRow[];
+  readonly reportHash: string;
+}
+
+interface BfsScratch {
+  dist: Int32Array;
+  firstDir: Int8Array;
+  queue: Int32Array;
+}
+
+interface SkillCandidate {
+  readonly skillIndex: number;
+  readonly estDamage: number;
+  readonly weaknessGain: number;
+  readonly breaksShield: boolean;
+  readonly isLethal: boolean;
+  readonly isActiveCombatSkill: boolean;
+  readonly relation: WuXingRelation;
+}
+
+function fnv1aHash(text: string): string {
+  let hash = FNV1A_OFFSET_BASIS;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, FNV1A_PRIME) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+function getWuXingRelation(attacker: Element, defender: Element): WuXingRelation {
+  if (WUXING_ADVANTAGE_TARGET[attacker] === defender) {
+    return 'advantage';
+  }
+  if (WUXING_ADVANTAGE_TARGET[defender] === attacker) {
+    return 'disadvantage';
+  }
+  return 'neutral';
+}
+
+function getWuXingMultiplierBp(relation: WuXingRelation): number {
+  if (relation === 'advantage') {
+    return WUXING_ADVANTAGE_BP;
+  }
+  if (relation === 'disadvantage') {
+    return WUXING_DISADVANTAGE_BP;
+  }
+  return WUXING_NEUTRAL_BP;
+}
+
+function createBfsScratch(initialCells: number): BfsScratch {
+  return {
+    dist: new Int32Array(initialCells),
+    firstDir: new Int8Array(initialCells),
+    queue: new Int32Array(initialCells),
+  };
+}
+
+function runBfsFromPlayer(floor: DungeonFloor, scratch: BfsScratch): void {
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  if (scratch.dist.length < total) {
+    scratch.dist = new Int32Array(total);
+    scratch.firstDir = new Int8Array(total);
+    scratch.queue = new Int32Array(total);
+  }
+
+  const dist = scratch.dist;
+  const firstDir = scratch.firstDir;
+  const queue = scratch.queue;
+  dist.fill(-1, 0, total);
+  firstDir.fill(-1, 0, total);
+
+  const startX = floor.playerPos.x;
+  const startY = floor.playerPos.y;
+  if (startX < 0 || startX >= width || startY < 0 || startY >= height) {
+    return;
+  }
+
+  const startIdx = startY * width + startX;
+  if (floor.tiles[startIdx] === undefined || floor.tiles[startIdx] === 'wall') {
+    return;
+  }
+
+  let head = 0;
+  let tail = 0;
+  dist[startIdx] = 0;
+  queue[tail] = startIdx;
+  tail += 1;
+
+  while (head < tail) {
+    const cur = queue[head];
+    head += 1;
+    if (cur === undefined) {
+      break;
+    }
+    const curDist = dist[cur] ?? -1;
+    const curFirstDir = firstDir[cur] ?? -1;
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+
+    for (let d = 0; d < 4; d += 1) {
+      const dx = DIR_DX[d] ?? 0;
+      const dy = DIR_DY[d] ?? 0;
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (dist[nIdx] !== -1) {
+        continue;
+      }
+      const tile = floor.tiles[nIdx];
+      if (tile === undefined || tile === 'wall') {
+        continue;
+      }
+      dist[nIdx] = curDist + 1;
+      firstDir[nIdx] = curFirstDir === -1 ? d : curFirstDir;
+      queue[tail] = nIdx;
+      tail += 1;
+    }
+  }
+}
+
+function getBfsDistance(floor: DungeonFloor, scratch: BfsScratch, pos: Point): number {
+  if (pos.x < 0 || pos.x >= floor.width || pos.y < 0 || pos.y >= floor.height) {
+    return -1;
+  }
+  return scratch.dist[pos.y * floor.width + pos.x] ?? -1;
+}
+
+function getBfsFirstDirection(
+  floor: DungeonFloor,
+  scratch: BfsScratch,
+  pos: Point,
+): Direction | null {
+  if (pos.x < 0 || pos.x >= floor.width || pos.y < 0 || pos.y >= floor.height) {
+    return null;
+  }
+  const dirCode = scratch.firstDir[pos.y * floor.width + pos.x] ?? -1;
+  if (dirCode < 0 || dirCode >= DIRECTIONS.length) {
+    return null;
+  }
+  return DIRECTIONS[dirCode] ?? null;
+}
+
+function findNearestReachableShrine(
+  floor: DungeonFloor,
+  scratch: BfsScratch,
+): { readonly shrine: ShrineNode; readonly distance: number } | null {
+  let bestShrine: ShrineNode | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+
+  for (const shrine of floor.shrines) {
+    if (shrine.claimed) {
+      continue;
+    }
+    const d = getBfsDistance(floor, scratch, shrine.pos);
+    if (d <= 0) {
+      continue;
+    }
+    if (
+      d < bestDist ||
+      (d === bestDist && bestShrine !== null && shrine.id < bestShrine.id)
+    ) {
+      bestDist = d;
+      bestShrine = shrine;
+    }
+  }
+
+  return bestShrine !== null ? { shrine: bestShrine, distance: bestDist } : null;
+}
+
+function findNearestReachableEncounter(
+  floor: DungeonFloor,
+  scratch: BfsScratch,
+  bossOnly: boolean,
+): { readonly encounter: EncounterNode; readonly distance: number } | null {
+  let bestEnc: EncounterNode | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+
+  for (const enc of floor.encounters) {
+    if (enc.resolved) {
+      continue;
+    }
+    if (bossOnly && enc.tier !== 'boss') {
+      continue;
+    }
+    const d = getBfsDistance(floor, scratch, enc.pos);
+    if (d <= 0) {
+      continue;
+    }
+    if (
+      d < bestDist ||
+      (d === bestDist && bestEnc !== null && enc.id < bestEnc.id)
+    ) {
+      bestDist = d;
+      bestEnc = enc;
+    }
+  }
+
+  return bestEnc !== null ? { encounter: bestEnc, distance: bestDist } : null;
+}
+
+function partyNeedsShrineRecovery(state: RunState): boolean {
+  for (const member of state.party.members) {
+    if (member.hp <= 0 || member.hp * 100 < member.maxHp * 80) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function chooseExploreInput(state: RunState, scratch: BfsScratch): SimInput {
+  const active = state.party.members[state.party.activeIndex];
+  if (active !== undefined && active.hp * 100 < active.maxHp * 35) {
+    let healthiestIdx = -1;
+    let healthiestRatio = 0;
+    for (let i = 0; i < state.party.members.length; i += 1) {
+      if (i === state.party.activeIndex) {
+        continue;
+      }
+      const bench = state.party.members[i];
+      if (bench === undefined || bench.hp <= 0 || bench.maxHp <= 0) {
+        continue;
+      }
+      const ratio = bench.hp / bench.maxHp;
+      if (ratio >= 0.65 && ratio > healthiestRatio) {
+        healthiestRatio = ratio;
+        healthiestIdx = i;
+      }
+    }
+    if (healthiestIdx !== -1) {
+      return { type: 'switch_active', memberIndex: healthiestIdx };
+    }
+  }
+
+  const floor = state.dungeon;
+  runBfsFromPlayer(floor, scratch);
+
+  const nearestShrine = findNearestReachableShrine(floor, scratch);
+  if (!floor.stairsUnlocked) {
+    if (
+      nearestShrine !== null &&
+      (nearestShrine.distance <= NEARBY_SHRINE_BOSS_FLOOR_DIST ||
+        partyNeedsShrineRecovery(state))
+    ) {
+      const dir = getBfsFirstDirection(floor, scratch, nearestShrine.shrine.pos);
+      if (dir !== null) {
+        return { type: 'move', dir };
+      }
+    }
+
+    const bossTarget =
+      findNearestReachableEncounter(floor, scratch, true) ??
+      findNearestReachableEncounter(floor, scratch, false);
+    if (bossTarget !== null) {
+      const dir = getBfsFirstDirection(floor, scratch, bossTarget.encounter.pos);
+      if (dir !== null) {
+        return { type: 'move', dir };
+      }
+    }
+  } else {
+    if (nearestShrine !== null) {
+      const dir = getBfsFirstDirection(floor, scratch, nearestShrine.shrine.pos);
+      if (dir !== null) {
+        return { type: 'move', dir };
+      }
+    }
+
+    if (
+      floor.playerPos.x === floor.stairsPos.x &&
+      floor.playerPos.y === floor.stairsPos.y
+    ) {
+      return { type: 'descend' };
+    }
+
+    const stairsDir = getBfsFirstDirection(floor, scratch, floor.stairsPos);
+    if (stairsDir !== null) {
+      return { type: 'move', dir: stairsDir };
+    }
+  }
+
+  const fallbackEnemy = findNearestReachableEncounter(floor, scratch, false);
+  if (fallbackEnemy !== null) {
+    const dir = getBfsFirstDirection(floor, scratch, fallbackEnemy.encounter.pos);
+    if (dir !== null) {
+      return { type: 'move', dir };
+    }
+  }
+
+  return { type: 'wait' };
+}
+
+function buildSkillCandidates(
+  actor: CreatureInstance,
+  enemy: CreatureInstance,
+  skillCooldowns: Readonly<Record<string, number>>,
+): readonly SkillCandidate[] {
+  const candidates: SkillCandidate[] = [];
+
+  if (actor.skillIds.length === 0) {
+    const fallbackSpecs: readonly {
+      readonly index: number;
+      readonly power: number;
+      readonly weakness: number;
+    }[] = [
+      { index: 0, power: DEFAULT_SKILL_POWER, weakness: 0 },
+      { index: 1, power: 65, weakness: 1 },
+    ];
+    for (const spec of fallbackSpecs) {
+      const raw = Math.max(
+        1,
+        Math.floor((actor.atk * spec.power) / 100) - Math.floor(enemy.def / 2),
+      );
+      const relation = getWuXingRelation(actor.element, enemy.element);
+      const estDamage = Math.max(
+        1,
+        Math.floor((raw * getWuXingMultiplierBp(relation)) / 10000),
+      );
+      const breaksShield = enemy.shield > 0 && estDamage >= enemy.shield;
+      const isLethal = estDamage >= enemy.hp + enemy.shield;
+      const rawWeakness =
+        spec.weakness +
+        (relation === 'advantage' ? 1 : 0) +
+        (breaksShield ? 2 : 0);
+      const weaknessGain = isLethal
+        ? 0
+        : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - enemy.weakness), rawWeakness);
+      candidates.push({
+        skillIndex: spec.index,
+        estDamage,
+        weaknessGain,
+        breaksShield,
+        isLethal,
+        isActiveCombatSkill: true,
+        relation,
+      });
+    }
+    return candidates;
+  }
+
+  for (let idx = 0; idx < actor.skillIds.length; idx += 1) {
+    const skillId = actor.skillIds[idx];
+    if (skillId === undefined) {
+      continue;
+    }
+    const skillDef = SKILL_BY_ID.get(skillId);
+    if (skillDef !== undefined) {
+      if (skillDef.trigger !== 'active') {
+        continue;
+      }
+      const cdKey = `${actor.uid}:${skillId}`;
+      const cdRemaining = Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
+        ? (skillCooldowns[cdKey] ?? 0)
+        : 0;
+      if (cdRemaining > 0) {
+        continue;
+      }
+      if (skillDef.cost.type === 'charge' && actor.charge < skillDef.cost.amount) {
+        continue;
+      }
+      if (skillDef.cost.type === 'hp_pct' && skillDef.cost.amount > 0) {
+        const hpCostBp = Math.max(0, Math.min(10000, Math.floor(skillDef.cost.amount)));
+        const hpCost = Math.max(1, Math.floor((actor.maxHp * hpCostBp) / 10000));
+        if (actor.hp <= hpCost) {
+          continue;
+        }
+      }
+    }
+    const isNonDamage =
+      skillDef !== undefined &&
+      (skillDef.effect === 'shield' ||
+        skillDef.effect === 'heal' ||
+        skillDef.effect === 'apply_weakness');
+    const power =
+      skillDef !== undefined && Number.isFinite(skillDef.power) && skillDef.power > 0
+        ? Math.floor(skillDef.power)
+        : DEFAULT_SKILL_POWER;
+    const element = skillDef?.element ?? actor.element;
+    const skillWeakness =
+      skillDef?.weaknessStacks !== undefined &&
+      Number.isFinite(skillDef.weaknessStacks) &&
+      skillDef.weaknessStacks > 0
+        ? Math.floor(skillDef.weaknessStacks)
+        : skillDef?.effect === 'apply_weakness'
+          ? 1
+          : 0;
+
+    const relation = getWuXingRelation(element, enemy.element);
+    let estDamage = 0;
+    let breaksShield = false;
+    let isLethal = false;
+    if (!isNonDamage) {
+      const raw = Math.max(
+        1,
+        Math.floor((actor.atk * power) / 100) - Math.floor(enemy.def / 2),
+      );
+      estDamage = Math.max(
+        1,
+        Math.floor((raw * getWuXingMultiplierBp(relation)) / 10000),
+      );
+      const shieldEff =
+        skillDef?.effect === 'strip_shield' && enemy.shield > 0
+          ? Math.max(1, Math.floor((estDamage * 15000) / 10000))
+          : estDamage;
+      breaksShield = enemy.shield > 0 && shieldEff >= enemy.shield;
+      isLethal =
+        skillDef?.effect === 'strip_shield' && enemy.shield > 0
+          ? shieldEff > enemy.shield &&
+            Math.floor(((shieldEff - enemy.shield) * 10000) / 15000) >= enemy.hp
+          : estDamage >= enemy.hp + enemy.shield;
+    }
+    const rawWeakness =
+      skillWeakness +
+      (!isNonDamage && relation === 'advantage' ? 1 : 0) +
+      (breaksShield ? 2 : 0);
+    const weaknessGain = isLethal
+      ? 0
+      : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - enemy.weakness), rawWeakness);
+
+    const isActiveCombatSkill =
+      skillDef === undefined ||
+      (skillDef.trigger === 'active' &&
+        (skillDef.effect === 'damage' ||
+          skillDef.effect === 'strip_shield' ||
+          skillDef.effect === 'apply_weakness'));
+
+    candidates.push({
+      skillIndex: idx,
+      estDamage,
+      weaknessGain,
+      breaksShield,
+      isLethal,
+      isActiveCombatSkill,
+      relation,
+    });
+  }
+
+  return candidates;
+}
+
+function wouldAdvancePactSetup(
+  candidate: SkillCandidate,
+  battle: BattleState,
+  enemy: CreatureInstance,
+): boolean {
+  if (candidate.isLethal) {
+    return false;
+  }
+  const factors = battle.pactFactors;
+  const cond = factors.bondCondition;
+  if (!factors.conditionMet && cond !== null) {
+    if (cond.kind === 'shield_broken' && candidate.breaksShield) {
+      return true;
+    }
+    if (cond.kind === 'min_weakness' && candidate.weaknessGain > 0) {
+      return true;
+    }
+    if (cond.kind === 'hp_below_pct') {
+      const hpAfter = enemy.hp - Math.max(0, candidate.estDamage - enemy.shield);
+      const pctThreshold = cond.value ?? 50;
+      if (hpAfter > 0 && hpAfter * 100 < enemy.maxHp * pctThreshold) {
+        return true;
+      }
+    }
+  }
+  if (
+    factors.chanceBp < PACT_ATTEMPT_MIN_BP &&
+    candidate.weaknessGain > 0 &&
+    factors.chanceBp + candidate.weaknessGain * 800 >= PACT_ATTEMPT_MIN_BP
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function chooseBattleInput(
+  state: RunState,
+  battle: BattleState,
+  switchedInBattle: boolean,
+): { readonly input: SimInput; readonly didSwitch: boolean } {
+  const actor = state.party.members[state.party.activeIndex];
+  const primaryEnemy = battle.enemies.find((enemy) => enemy.hp > 0);
+  if (actor === undefined || primaryEnemy === undefined) {
+    return { input: { type: 'use_skill', skillIndex: 0 }, didSwitch: false };
+  }
+
+  const hasOpenPartySlot = state.party.members.length < state.party.maxSize;
+  const isUnpactedInCodex =
+    (state.codex.entries[primaryEnemy.speciesId]?.pactedCount ?? 0) === 0;
+  const wantPact = hasOpenPartySlot || isUnpactedInCodex;
+
+  if (
+    wantPact &&
+    battle.pactAttempts === 0 &&
+    battle.pactFactors.conditionMet &&
+    battle.pactFactors.chanceBp >= PACT_ATTEMPT_MIN_BP
+  ) {
+    return { input: { type: 'attempt_pact' }, didSwitch: false };
+  }
+
+  const allCandidates = buildSkillCandidates(actor, primaryEnemy, battle.skillCooldowns);
+  const activeCombatCandidates = allCandidates.filter((c) => c.isActiveCombatSkill);
+  const candidates =
+    activeCombatCandidates.length > 0 ? activeCombatCandidates : allCandidates;
+
+  const canKillNow = candidates.some((c) => c.isLethal);
+
+  if (
+    !switchedInBattle &&
+    !canKillNow &&
+    getWuXingRelation(actor.element, primaryEnemy.element) === 'disadvantage'
+  ) {
+    let bestBenchIdx = -1;
+    let bestBenchHp = -1;
+    for (let i = 0; i < state.party.members.length; i += 1) {
+      if (i === state.party.activeIndex) {
+        continue;
+      }
+      const ally = state.party.members[i];
+      if (ally === undefined || ally.hp <= 0 || ally.maxHp <= 0) {
+        continue;
+      }
+      if (
+        ally.hp * 100 >= ally.maxHp * 40 &&
+        getWuXingRelation(ally.element, primaryEnemy.element) === 'advantage' &&
+        ally.hp > bestBenchHp
+      ) {
+        bestBenchHp = ally.hp;
+        bestBenchIdx = i;
+      }
+    }
+    if (bestBenchIdx !== -1) {
+      return {
+        input: { type: 'switch_active', memberIndex: bestBenchIdx },
+        didSwitch: true,
+      };
+    }
+  }
+
+  if (
+    wantPact &&
+    battle.pactAttempts === 0 &&
+    battle.turn <= 3 &&
+    actor.hp * 100 >= actor.maxHp * 45 &&
+    (!battle.pactFactors.conditionMet ||
+      battle.pactFactors.chanceBp < PACT_ATTEMPT_MIN_BP)
+  ) {
+    let bestSetup: SkillCandidate | null = null;
+    let bestSetupScore = Number.NEGATIVE_INFINITY;
+    for (const c of candidates) {
+      if (!wouldAdvancePactSetup(c, battle, primaryEnemy)) {
+        continue;
+      }
+      const score =
+        (c.breaksShield ? 5000 : 0) + c.weaknessGain * 1000 + c.estDamage;
+      if (
+        score > bestSetupScore ||
+        (score === bestSetupScore &&
+          bestSetup !== null &&
+          c.skillIndex < bestSetup.skillIndex)
+      ) {
+        bestSetupScore = score;
+        bestSetup = c;
+      }
+    }
+    if (bestSetup !== null) {
+      return {
+        input: { type: 'use_skill', skillIndex: bestSetup.skillIndex },
+        didSwitch: false,
+      };
+    }
+  }
+
+  let bestLethal: SkillCandidate | null = null;
+  for (const c of candidates) {
+    if (!c.isLethal) {
+      continue;
+    }
+    if (
+      bestLethal === null ||
+      c.estDamage > bestLethal.estDamage ||
+      (c.estDamage === bestLethal.estDamage && c.skillIndex < bestLethal.skillIndex)
+    ) {
+      bestLethal = c;
+    }
+  }
+  if (bestLethal !== null) {
+    return {
+      input: { type: 'use_skill', skillIndex: bestLethal.skillIndex },
+      didSwitch: false,
+    };
+  }
+
+  let bestSkill: SkillCandidate | null = null;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (const c of candidates) {
+    const score =
+      c.estDamage * 100 + c.weaknessGain * 250 + (c.breaksShield ? 400 : 0);
+    if (
+      bestSkill === null ||
+      score > bestScore ||
+      (score === bestScore && c.estDamage > bestSkill.estDamage) ||
+      (score === bestScore &&
+        c.estDamage === bestSkill.estDamage &&
+        c.skillIndex < bestSkill.skillIndex)
+    ) {
+      bestScore = score;
+      bestSkill = c;
+    }
+  }
+
+  return {
+    input: { type: 'use_skill', skillIndex: bestSkill?.skillIndex ?? 0 },
+    didSwitch: false,
+  };
+}
+
+export function simulateLiveRun(
+  seed: number,
+  options?: LiveRunOptions,
+): LiveRunResult {
+  const maxFloors =
+    options?.maxFloors !== undefined &&
+    Number.isInteger(options.maxFloors) &&
+    options.maxFloors >= 1
+      ? options.maxFloors
+      : DEFAULT_MAX_FLOORS;
+  const maxSteps =
+    options?.maxSteps !== undefined &&
+    Number.isInteger(options.maxSteps) &&
+    options.maxSteps >= 1
+      ? options.maxSteps
+      : DEFAULT_MAX_STEPS;
+  const starterSpeciesIds =
+    options?.starterSpeciesIds !== undefined && options.starterSpeciesIds.length > 0
+      ? options.starterSpeciesIds
+      : DEFAULT_STARTER_SPECIES_IDS;
+
+  let state = createRun(seed, {
+    starterParty: starterSpeciesIds.map((speciesId) => ({ speciesId })),
+    content: CONTENT_PACK,
+    maxFloors,
+  });
+
+  const recordSteps = options?.recordSteps === true;
+  const initialStateHash = recordSteps ? stateHash(state) : undefined;
+  const recordedSteps: LiveRecordedStep[] | undefined = recordSteps ? [] : undefined;
+
+  const scratch = createBfsScratch(state.dungeon.width * state.dungeon.height);
+  const encounteredSpeciesSet = new Set<string>();
+
+  let currentBattleKey = '';
+  let switchedInCurrentBattle = false;
+
+  for (let iter = 0; iter < maxSteps; iter += 1) {
+    if (state.phase === 'victory' || state.phase === 'gameover') {
+      break;
+    }
+
+    let nextInput: SimInput;
+    if (state.phase === 'battle' && state.battle !== null) {
+      const battleKey = `${String(state.floor)}|${state.battle.encounterId}`;
+      if (battleKey !== currentBattleKey) {
+        currentBattleKey = battleKey;
+        switchedInCurrentBattle = false;
+      }
+      const decision = chooseBattleInput(
+        state,
+        state.battle,
+        switchedInCurrentBattle,
+      );
+      if (decision.didSwitch) {
+        switchedInCurrentBattle = true;
+      }
+      nextInput = decision.input;
+    } else if (state.phase === 'explore') {
+      currentBattleKey = '';
+      switchedInCurrentBattle = false;
+      nextInput = chooseExploreInput(state, scratch);
+    } else {
+      nextInput = { type: 'choose_reward', optionIndex: 0 };
+    }
+
+    const nextState = step(state, nextInput, CONTENT_PACK);
+    if (recordedSteps !== undefined) {
+      recordedSteps.push({
+        frameIndex: recordedSteps.length + 1,
+        input: nextInput,
+        stateHash: stateHash(nextState),
+        phase: nextState.phase,
+        floor: nextState.floor,
+        tick: nextState.tick,
+      });
+    }
+    for (const ev of nextState.lastEvents) {
+      if (ev.type === 'encounter_triggered') {
+        encounteredSpeciesSet.add(ev.speciesId);
+      }
+    }
+
+    if (
+      state.phase === 'reward' &&
+      nextState.lastEvents.some((ev) => ev.type === 'action_ignored')
+    ) {
+      state = nextState;
+      break;
+    }
+
+    state = nextState;
+  }
+
+  const cleared = state.phase === 'victory';
+  const gameover = state.phase === 'gameover';
+  const timedOut = !cleared && !gameover;
+  const floorReached = Math.max(state.floor, state.stats.maxFloorReached);
+  const deathFloor = gameover ? (state.stats.deathFloor ?? state.floor) : null;
+  const encounteredSpeciesIds = [...encounteredSpeciesSet].sort();
+  const collectedRelicIds = state.relics.map((relic) => relic.id);
+
+  return {
+    seed: state.seed,
+    maxFloors,
+    cleared,
+    gameover,
+    timedOut,
+    floorReached,
+    deathFloor,
+    deathCause: gameover ? state.stats.deathCause : null,
+    stepsTaken: state.stats.stepsTaken,
+    ticksTaken: state.tick,
+    battlesWon: state.stats.battlesWon,
+    pactsAttempted: state.stats.pactsAttempted,
+    pactsSucceeded: state.stats.pactsSucceeded,
+    relicsCollected: collectedRelicIds.length,
+    encounteredSpeciesIds,
+    collectedRelicIds,
+    finalStateHash: stateHash(state),
+    ...(recordSteps && initialStateHash !== undefined && recordedSteps !== undefined
+      ? { initialStateHash, recordedSteps }
+      : {}),
+  };
+}
+
+export function createSeedRange(startSeed: number, count: number): readonly number[] {
+  const safeCount = Math.max(0, Math.floor(count));
+  const safeStart = Math.floor(startSeed);
+  const seeds: number[] = [];
+  for (let i = 0; i < safeCount; i += 1) {
+    seeds.push(safeStart + i);
+  }
+  return seeds;
+}
+
+function safeDiv(numerator: number, denominator: number): number {
+  return denominator > 0 ? numerator / denominator : 0;
+}
+
+export function runLiveEngineBench(
+  seeds: readonly number[],
+  options?: LiveBenchOptions,
+): LiveBenchReport {
+  const maxFloors =
+    options?.maxFloors !== undefined &&
+    Number.isInteger(options.maxFloors) &&
+    options.maxFloors >= 1
+      ? options.maxFloors
+      : DEFAULT_MAX_FLOORS;
+  const starterSpeciesIds =
+    options?.starterSpeciesIds !== undefined && options.starterSpeciesIds.length > 0
+      ? [...options.starterSpeciesIds]
+      : [...DEFAULT_STARTER_SPECIES_IDS];
+
+  const runCount = seeds.length;
+  let clearCount = 0;
+  let gameoverCount = 0;
+  let timeoutCount = 0;
+  let diedInFirst3Count = 0;
+  let totalFloorReached = 0;
+  let totalStepsTaken = 0;
+  let totalTicksTaken = 0;
+  let totalBattlesWon = 0;
+  let totalPactsAttempted = 0;
+  let totalPactsSucceeded = 0;
+  let totalRelicsCollected = 0;
+
+  const floorEntered = new Int32Array(maxFloors + 1);
+  const floorDeaths = new Int32Array(maxFloors + 1);
+  const floorSurvived = new Int32Array(maxFloors + 1);
+
+  const distinctSpeciesSet = new Set<string>();
+  const distinctRelicsSet = new Set<string>();
+  const runHashEntries: string[] = [];
+
+  for (const seed of seeds) {
+    const res = simulateLiveRun(seed, {
+      maxFloors,
+      starterSpeciesIds,
+      ...(options?.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
+    });
+
+    runHashEntries.push(
+      `${String(res.seed)}:${res.finalStateHash}:${res.cleared ? 'V' : res.gameover ? 'D' : 'T'}:${String(res.floorReached)}`,
+    );
+
+    const cappedFloor = Math.min(maxFloors, res.floorReached);
+    for (let f = 1; f <= cappedFloor; f += 1) {
+      floorEntered[f] = (floorEntered[f] ?? 0) + 1;
+      if (res.cleared || res.floorReached > f) {
+        floorSurvived[f] = (floorSurvived[f] ?? 0) + 1;
+      }
+    }
+
+    if (res.deathFloor !== null && res.deathFloor >= 1 && res.deathFloor <= maxFloors) {
+      floorDeaths[res.deathFloor] = (floorDeaths[res.deathFloor] ?? 0) + 1;
+    }
+
+    if (res.cleared) {
+      clearCount += 1;
+    } else if (res.gameover) {
+      gameoverCount += 1;
+    } else {
+      timeoutCount += 1;
+    }
+
+    if (res.deathFloor !== null && res.deathFloor <= 3) {
+      diedInFirst3Count += 1;
+    }
+
+    totalFloorReached += res.floorReached;
+    totalStepsTaken += res.stepsTaken;
+    totalTicksTaken += res.ticksTaken;
+    totalBattlesWon += res.battlesWon;
+    totalPactsAttempted += res.pactsAttempted;
+    totalPactsSucceeded += res.pactsSucceeded;
+    totalRelicsCollected += res.relicsCollected;
+
+    for (const speciesId of res.encounteredSpeciesIds) {
+      distinctSpeciesSet.add(speciesId);
+    }
+    for (const relicId of res.collectedRelicIds) {
+      distinctRelicsSet.add(relicId);
+    }
+  }
+
+  const floorStats: LiveBenchFloorRow[] = [];
+  for (let f = 1; f <= maxFloors; f += 1) {
+    const enteredRuns = floorEntered[f] ?? 0;
+    const deathsOnFloor = floorDeaths[f] ?? 0;
+    const survivedRuns = floorSurvived[f] ?? 0;
+    floorStats.push({
+      floor: f,
+      enteredRuns,
+      deathsOnFloor,
+      floorMortalityRate: safeDiv(deathsOnFloor, enteredRuns),
+      cumulativeSurvivalRate: safeDiv(survivedRuns, runCount),
+    });
+  }
+
+  const clearRate = safeDiv(clearCount, runCount);
+  const gameoverRate = safeDiv(gameoverCount, runCount);
+  const timeoutRate = safeDiv(timeoutCount, runCount);
+  const floor1To3MortalityRate = safeDiv(diedInFirst3Count, runCount);
+  const avgFloorReached = safeDiv(totalFloorReached, runCount);
+  const avgStepsTaken = safeDiv(totalStepsTaken, runCount);
+  const avgTicksTaken = safeDiv(totalTicksTaken, runCount);
+  const avgBattlesWon = safeDiv(totalBattlesWon, runCount);
+  const avgPactsAttempted = safeDiv(totalPactsAttempted, runCount);
+  const avgPactsSucceeded = safeDiv(totalPactsSucceeded, runCount);
+  const pactSuccessRate = safeDiv(totalPactsSucceeded, totalPactsAttempted);
+  const avgRelicsCollected = safeDiv(totalRelicsCollected, runCount);
+
+  const distinctSpeciesEncountered = [...distinctSpeciesSet].sort();
+  const distinctRelicsCollected = [...distinctRelicsSet].sort();
+
+  const floorDigest = floorStats
+    .map(
+      (row) =>
+        `F${String(row.floor)}:${String(row.enteredRuns)}/${String(row.deathsOnFloor)}/${row.cumulativeSurvivalRate.toFixed(6)}`,
+    )
+    .join(';');
+
+  const reportHash = fnv1aHash(
+    [
+      `N=${String(runCount)}`,
+      `MF=${String(maxFloors)}`,
+      `ST=${starterSpeciesIds.join(',')}`,
+      `CL=${String(clearCount)}`,
+      `GO=${String(gameoverCount)}`,
+      `TO=${String(timeoutCount)}`,
+      `F3M=${String(diedInFirst3Count)}`,
+      `STP=${String(totalStepsTaken)}`,
+      `TCK=${String(totalTicksTaken)}`,
+      `BW=${String(totalBattlesWon)}`,
+      `PA=${String(totalPactsAttempted)}`,
+      `PS=${String(totalPactsSucceeded)}`,
+      `RC=${String(totalRelicsCollected)}`,
+      `SP=${distinctSpeciesEncountered.join(',')}`,
+      `RL=${distinctRelicsCollected.join(',')}`,
+      `FL=${floorDigest}`,
+      `RUNS=${runHashEntries.join(',')}`,
+    ].join('|'),
+  );
+
+  return {
+    runCount,
+    maxFloors,
+    starterSpeciesIds,
+    clearCount,
+    gameoverCount,
+    timeoutCount,
+    clearRate,
+    gameoverRate,
+    timeoutRate,
+    floor1To3MortalityRate,
+    avgFloorReached,
+    avgStepsTaken,
+    avgTicksTaken,
+    avgBattlesWon,
+    avgPactsAttempted,
+    avgPactsSucceeded,
+    pactSuccessRate,
+    avgRelicsCollected,
+    distinctSpeciesEncounteredCount: distinctSpeciesEncountered.length,
+    distinctSpeciesEncountered,
+    distinctRelicsCollectedCount: distinctRelicsCollected.length,
+    distinctRelicsCollected,
+    floorStats,
+    reportHash,
+  };
+}
+
+function pct(rate: number): string {
+  return `${(rate * 100).toFixed(1)}%`;
+}
+
+export function formatLiveBenchMarkdown(report: LiveBenchReport): string {
+  const lines: string[] = [];
+  lines.push(
+    `# Nightcodex Live Engine Benchmark Report (N=${String(report.runCount)}, MaxFloors=${String(report.maxFloors)})`,
+  );
+  lines.push('');
+  lines.push(`- **Report Hash (FNV-1a)**: \`${report.reportHash}\``);
+  lines.push(`- **Starter Party**: ${report.starterSpeciesIds.map((id) => `\`${id}\``).join(', ')}`);
+  lines.push(
+    `- **Clear Rate**: ${pct(report.clearRate)} (${String(report.clearCount)}/${String(report.runCount)})`,
+  );
+  lines.push(
+    `- **Game Over Rate**: ${pct(report.gameoverRate)} (${String(report.gameoverCount)}/${String(report.runCount)})`,
+  );
+  lines.push(
+    `- **Timeouts**: ${String(report.timeoutCount)} (${pct(report.timeoutRate)})`,
+  );
+  lines.push(`- **Floor 1–3 Mortality Rate**: ${pct(report.floor1To3MortalityRate)}`);
+  lines.push(`- **Avg Floor Reached**: ${report.avgFloorReached.toFixed(2)}`);
+  lines.push(
+    `- **Avg Steps / Ticks**: ${report.avgStepsTaken.toFixed(1)} steps (${report.avgTicksTaken.toFixed(1)} ticks)`,
+  );
+  lines.push(`- **Avg Battles Won**: ${report.avgBattlesWon.toFixed(2)}`);
+  lines.push(
+    `- **Avg Pacts Attempted / Succeeded**: ${report.avgPactsAttempted.toFixed(2)} / ${report.avgPactsSucceeded.toFixed(2)} (Success: ${pct(report.pactSuccessRate)})`,
+  );
+  lines.push(`- **Avg Relics Collected**: ${report.avgRelicsCollected.toFixed(2)}`);
+  lines.push(
+    `- **Distinct Species Encountered**: ${String(report.distinctSpeciesEncounteredCount)} / ${String(CONTENT_PACK.species.length)}`,
+  );
+  lines.push(
+    `- **Distinct Relics Collected**: ${String(report.distinctRelicsCollectedCount)} / ${String(CONTENT_PACK.relics.length)}`,
+  );
+  lines.push('');
+  lines.push('## Per-Floor Progression & Mortality');
+  lines.push('| Floor | Entered | Deaths | Floor Mortality% | Cumulative Survival% |');
+  lines.push('|---:|---:|---:|---:|---:|');
+  for (const row of report.floorStats) {
+    lines.push(
+      `| Floor ${String(row.floor)} | ${String(row.enteredRuns)} | ${String(row.deathsOnFloor)} | ${pct(row.floorMortalityRate)} | ${pct(row.cumulativeSurvivalRate)} |`,
+    );
+  }
+
+  return lines.join('\n');
+}
+
+function parseIntFlag(args: readonly string[], prefix: string, fallback: number): number {
+  for (const arg of args) {
+    if (arg.startsWith(prefix)) {
+      const parsed = Number.parseInt(arg.slice(prefix.length), 10);
+      if (Number.isSafeInteger(parsed)) {
+        return parsed;
+      }
+    }
+  }
+  return fallback;
+}
+
+function parseStartersFlag(args: readonly string[]): readonly string[] | undefined {
+  for (const arg of args) {
+    if (arg.startsWith('--starters=')) {
+      const ids = arg
+        .slice('--starters='.length)
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (ids.length >= 1 && ids.length <= 3) {
+        return ids;
+      }
+    }
+  }
+  return undefined;
+}
+
+function runCli(): void {
+  const args = process.argv.slice(2);
+  const runs = Math.max(1, parseIntFlag(args, '--runs=', 200));
+  const startSeed = parseIntFlag(args, '--seed=', 10001);
+  const maxFloors = Math.max(1, parseIntFlag(args, '--max-floors=', DEFAULT_MAX_FLOORS));
+  const maxSteps = Math.max(1, parseIntFlag(args, '--max-steps=', DEFAULT_MAX_STEPS));
+  const starterSpeciesIds = parseStartersFlag(args);
+
+  const seeds = createSeedRange(startSeed, runs);
+  const startedAtMs = performance.now();
+  const report = runLiveEngineBench(seeds, {
+    maxFloors,
+    maxSteps,
+    ...(starterSpeciesIds !== undefined ? { starterSpeciesIds } : {}),
+  });
+  const elapsedMs = performance.now() - startedAtMs;
+
+  console.log(formatLiveBenchMarkdown(report));
+  console.log('');
+  console.log(`Elapsed: ${elapsedMs.toFixed(1)} ms (${(elapsedMs / runs).toFixed(2)} ms/run)`);
+}
+
+function isMainModule(): boolean {
+  const entryArg = process.argv[1];
+  return (
+    entryArg !== undefined &&
+    import.meta.url === pathToFileURL(resolve(entryArg)).href
+  );
+}
+
+if (isMainModule()) {
+  runCli();
+}

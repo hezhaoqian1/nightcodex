@@ -392,3 +392,62 @@
 1. **实时虚弱叠层与 `min_weakness` 门槛翻转**：使用 `CONTENT_PACK` 中 `uni_moss_dew`（`weaknessStacks: 2`）对 `渊蚀兽`（`min_weakness: 3`）实测：达标前调用 `attempt_pact` 断言返回 `pact_condition_not_met` 且 `pactsAttempted === 0`、`battle.pactAttempts === 0`、`battle.turn` 与 `rngState` 均不变；连续两回合施放触发 `weakness_applied` 叠满 `>= 3` 层后，`conditionMet` 翻 `true`。
 2. **确定性结契成功 & 失败激怒双路径实证**：在 `CONTENT_PACK` 真战斗里通过确定性种子探针实跑 **`attempt_pact` 成功路径**（切回 `phase === 'explore'`、`pactsSucceeded === 1`、`newlyPactedSpeciesIds` 含 `corrode_abyss`、敌兽入队）与 **`attempt_pact` 失败激怒路径**（严格限定于 `phase === 'battle' && battle !== null` 分支内校验 `enraged === true`、`enemyEnrageStacks === 1`、`turn` 推进 `+1`、`atk/def` 上升、`hostility +15`、`floorHostility +5` 且发射敌方反击事件 `attack_resolved`）。
 3. **跨层推进与重开保留非首发兽谱**：调用 `createRun(61001, { starterParty, content: CONTENT_PACK, maxFloors: 2, codex })`（预置非首发已结契 `corrode_abyss`，总计 `pactedSpeciesCount === 4`）→ 实测第 1 层接战取胜（`battlesWon >= 1`）并步进至石阶调用 `descend` 进入 `floor === 2`（断言 `maxFloorReached === 2`、主战 `level === 2`、`maxHp` 成长）→ 调用 `restart` 断言还原 `floor === 1` / `level === 1` / `startingShield === 14`，且非首发兽谱条目 `corrode_abyss` 与 `pactedSpeciesCount === 4` 完整保留。
+
+---
+
+## 八、第 4 轮协同对齐：`src/sim/index.ts` 真引擎 200 局实机压测、4/4 结契条件全通关与全池 164 条文案/数值校准
+
+> 紧跟核心组 M2-A（`63b0638`：`advantage_hits` 结契条件、第 5 层镇守 Boss 锁闭与 F2~F5 实机缩放）落地，新增直接驱动真实引擎 `src/sim/index.ts` 的无头基准工具 **`tools/balance/live-sim-bench.ts`**（严格仅从 `src/sim/index` 与 `src/data/content-pack` 导入，配零警告 Node 26 `registerHooks` 加载器 `tools/balance/ts-loader.mjs`），并完成三组契约与全池 164 条文案对齐。
+
+### 8.1 真实引擎 `src/sim/index.ts` 200 局 M2-A 升级前后对比（`seeds 10001..10200`，实机首发 `檐鸣+苔蚀+烛烬`）
+
+| 真实引擎版本 | 报告哈希（两次复跑一致） | Floor 1 | Floor 2 | Floor 3（首领） | **前 3 层死亡率** | **Floor 4** | **Floor 5（镇守）** | **实机 5 层通关率** | 全池实遇/实拾覆盖 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| M2-A 前（`c24e04b`） | `4e159d84` | `0/200 = 0.0%` | `0/200 = 0.0%` | `0/200 = 0.0%` | `0.0%` | `0/200 = 0.0%` | `0/200 = 0.0%` | `100.0%`（200/200） | 24/24 兽 · 40/40 遗物 · 0 超时 |
+| **M2-A 后（`b81fc18`）** | **`7f296e41`** | `0/200 = 0.0%` | `0/200 = 0.0%` | **`18/200 = 9.0%`** | **`9.0%`** | **`57/182 = 31.3%`** | **`77/125 = 61.6%`** | **`24.0%`**（48/200） | **24/24 兽 · 40/40 遗物 · 0 超时**（均战 `12.17` 场、结契 `2.65/1.73 = 65.3%`、耗时 `909ms`） |
+
+> **实机趋势洞察**：M2-A 落地后真引擎第 5 层死亡率已精准落入 **`61.6%`**、总通关率从 `100.0%` 骤降至 **`24.0%`**；前 3 层死亡率尚偏低（`9.0%`）系因 M2-B 技能费用（`charge`/`hp_pct`）尚未在 `src/sim/battle/combat.ts` 扣费、玩家可每回合免费施放终结技所致。待核心组 M2-B 落地后，直接重跑 `live-sim-bench.ts` 即可零成本观测真实实机通关率是否同步落入 `5%~15%`。
+
+### 8.2 三组协同契约修复与 4/4 `bondCondition` 全量真引擎实证
+
+1. **`CONTENT_PACK` 遭遇阶级去随从污染（配合核心组 M2-A）**：`src/data/content-pack.ts` 中 `mapEncounters()` 不再把 Boss/Elite 遭遇的普通/罕见随从混入高阶池——第 3 层 `tier: 'boss'` 严格仅含 3 只稀有首领（`corrode_abyss` / `corrode_fume` / `ember_kiln`），第 1~5 层 `tier: 'elite'` 严格仅含主将与稀有双镇守，同时保证全部 24 兽在 1~5 层 100% 可遇。
+2. **多状态技能主资源优先保留（配合核心组 M2-C）**：`mapSkill()` 优先保留族系核心状态（`corrode`/`seal`/`echo`/`ember`）而非次级减益（`vulnerable`/`charge_lock`），修齐 `开窑焚夜`（`ember: 3`）与 `古篆封能`（`seal: 2`）。
+3. **全部 4 类 `bondCondition` 真引擎端到端全绿**：`tests/content-pack.test.ts` 新增 M2-A `advantage_hits` 实测（`磬鸣兽` 需木行克制、`汐鸣兽` 需土行克制，涵盖未达标阻断与克制命中后翻 `true` 并结算 `attempt_pact`），至此 `shield_broken` / `hp_below_pct` / `min_weakness` / `advantage_hits` **4/4 全覆盖**；并新增 **`CONTENT_PACK × src/ui/liveAdapter.ts`** 全量 24 兽 / 40 遗物 / 40 词条零占位符投射回归。
+4. **全池 164 条文案与数值 100% 核查收口**：补齐 5 条第 1 轮词条（`沉瘴`/`刻纹`/`空骨`/`暗燃`/`静心`）的精确机制数值（`每战首次施加额外 +1 层` / `结契 +5%`），统一 `朱砂契绳`（引爆免减）与 `潮音镇息`（`水行`）及 `docs/CODEX.md` 自损技区间表述；全量模拟基线 `N=1000` 哈希保持逐位不变 **`3d9111695325ccaf`**。
+
+---
+
+## 九、同种子同操作序列「逐帧状态哈希锁步比对」与首个分叉点定位（响应 07:54 导演指令，零数值改动）
+
+> 严格遵守 07:54 人类导演拍板：**暂停一切难度/数值微调**，先用工具实证「模拟器 vs 真实引擎」的逐帧哈希一致性，精准定位第一个分叉点与全部结构性分叉根因，对齐后再动难度。新增 `tools/balance/parity-check.ts` 与自动化回归测试 `tests/sim-parity.test.ts`（同时完整复测了核心组刚合入 `main` `db29af5` 的 **M2-B `79fc898`**）。
+
+### 9.1 单模拟器零分叉锁步证明：`live-sim-bench.ts` vs 直接 `src/sim/index.ts` 回放
+
+对同一随机种子（`10001` / `10002` / `10003`，5 层全流程）与完全相同的录制 `Input[]` 操作序列，在 `tools/balance/live-sim-bench.ts` 与直接调用 `src/sim/index.ts`（并在每局中段插入 `JSON.parse(JSON.stringify(state))` 存档反序列化边界）之间**逐帧比对 128-bit `stateHash`**：
+
+| 种子 | 逐帧比对帧数 | 存档反序列化帧 | 逐帧哈希一致 | 首个分叉帧 | 终局 `stateHash` |
+|---:|---:|---:|---|---|---|
+| `10001` | `360 / 360` | Frame `179`（PASS） | **100% 一致** | `None` (`null`) | `ce74f42b7b9bf5698004c5d9bd6b6c27` |
+| `10002` | `313 / 313` | Frame `156`（PASS） | **100% 一致** | `None` (`null`) | `6516d1c92c215dab4c43e743b6f9bf8b` |
+| `10003` | `254 / 254` | Frame `126`（PASS） | **100% 一致** | `None` (`null`) | `bf7eec321bde46c3a68cbe7066a5a4fb` |
+| **合计** | **`927 / 927`** | **3/3 PASS** | **PASS（报告哈希 `4934db7126717ac6`）** | **`None`（零分叉）** | 证明单模拟器基准与实机零漂移 |
+
+> **M2-B (`db29af5`) 实机 200 局基准（`live-sim-bench.ts --runs=200 --seed=10001`，哈希 `1ff2eda5`）**：F1 `0.0%` / F2 `0.0%` / F3 **`9.5%`**（前 3 层 `9.5%`）/ F4 **`34.8%`**（63/181）/ F5 **`66.9%`**（79/118）→ 实机 5 层通关率从 M2-A `24.0%` 进一步压至 **`19.5%`**（39/200，0 超时，24/24 兽 & 40/40 遗物全覆盖）。
+
+### 9.2 独立模拟器（`tools/balance/sim.ts`）vs 真实引擎（`src/sim/index.ts`）逐帧哈希分叉定位（M2-B 前后对比）
+
+在 6 组受控场景（1 组原始入战 + 5 组第 0 帧状态严格归零对齐）下，同种子、同操作序列逐帧比对规范战斗状态哈希（M2-B 前 `b81fc18` 套件哈希 `fe7df8b7c967bb85`，11 类分叉 → **M2-B 后 `db29af5` 套件哈希 `60e50c6b3aa16c47`，降至 9 类分叉且 1 组场景已实现全帧零分叉**）：
+
+| 场景 | 第 0 帧哈希一致 | 首个分叉帧（M2-B 前 → 后） | 分叉字段数（前 → 后） | M2-B 已消除的分叉 | **当前剩余精确分叉根因（实机 vs 独立模拟器）** |
+|---|---|---|---|---|---|
+| `raw_encounter_entry` (`10001`) | NO | **Frame 0 → Frame 0** | `28 → 28` | — | **首要结构差**：实机为 **1 敌 1v3**（F1 `1.00×`、无随机词条、起手 `charge=1`、阵位固定 `front/back/back`），独立模拟器为 **2 敌前后排同场**（F1 `levelScale 0.6`、随机词条、起手 `charge=0`、`on_enter` 入战被动） |
+| `normalized_basic_attack` (`10001`, `ember_kindle`) | **YES** (`2e83bb0bad2f301b`) | Frame 1 → **Frame 1** | `5 → 4` | **`party[0].charge` 对齐（`2 === 2`）** | ① 伤害公式（实机整数 `floor(atk*power/100)-floor(def/2)` vs 模拟器浮点 `defFactor`：`enemies[0].hp 67 vs 63`）；② 敌方 `corrode` 回合末侵蚀/削甲（`party[0].def 9 vs 8`，`hp 75 vs 64`）；③ 敌方充能（`1 vs 2`） |
+| `normalized_hp_pct_finisher` (`10002`, `ember_sear`) | **YES** (`bbaa3ed10c262795`) | Frame 1 → **Frame 1** | `5 → 5` | **`hp_pct` 10% 自损已实扣（`75 → 67`）** | 实机伤害技尚不执行次级 `+14` 自盾（`party[0].shield 0 vs 14`）及伤害公式/敌方 AI 选招差 |
+| `normalized_charge_gated_skill` (`10003`, `ember_molten`) | **YES** (`ef21b2a6b9b71e0c`) | Frame 1 → **`None`（零分叉！）** | **`7 → 0`** | **全帧对齐！** 双方同以 `insufficient_charge` 拒放，Frame 1 哈希逐位一致 **`ce558d5faa415d8b`** | **无（0 分叉）** |
+| `normalized_switch_and_sweep` (`10004`, `switch -> attack`) | **YES** (`6ac7ebca83d1f3a1`) | Frame 1 → **Frame 1** | `4 → 4` | — | Frame 1：`seal_rebound`（`on_turn_end`）回合末护盾被动与 `corrode` 削甲；Frame 2（偶数回合）：实机 **60% 后排扫击**命中替补（`party[0].hp 74 vs 78`） |
+| `normalized_pact_and_enrage` (`10005`, `uni_moss_dew -> pact`) | **YES** (`7aade9c13a4823de`) | Frame 1 → **Frame 1** | `6 → 5` | **`uni_moss_dew` 零伤对齐（`enemies[0].hp 84 === 84`）** | 实机未执行 `calm_hostility -10`（敌意 `18 vs 8`，导致 `pactChanceBp 6300 vs 6800`）与 `apply_weakness` 次级自愈；结契后实机立刻入队并战后回血 10% |
+
+> **关键结论（供后续难度对齐决策）**：
+> 1. 复现命令：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts`（`tests/sim-parity.test.ts` 已自动纳入 `npm test` 门禁）。
+> 2. M2-B 落地后，**费用/充能/燃血/零伤效用技**已在真引擎对齐，前 3 层死亡率仍为 `9.5%`（vs 独立模拟器 `38.4%`）的**决定性结构分叉现已精确锁定在 Frame 0**：实机目前为 **1 敌 1v3 单挑 + 每层祭坛高额回血 + 敌方仅放 1 技能 + 玩家先手回合序**，而独立模拟器为 **2 敌前后排同场 + 族系状态 DoT/削甲 + 敌方全技能 AI + 速度先手序**（受控锁步追踪已将回合序统一为玩家先手以便逐帧隔离单技差异）。
+> 3. 按导演要求，**本轮严守零数值修改**；后续当核心组明确 M2-C 是在真引擎引入双敌/状态结算还是继续采用单敌模型后，我方将统一以零分叉单模拟器 `tools/balance/live-sim-bench.ts` 为唯一权威尺子做实机难度校准。

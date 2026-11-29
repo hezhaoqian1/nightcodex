@@ -25,6 +25,12 @@ import {
   type StarterCreatureSpec,
   type WuXingRelation,
 } from '../src/sim/index';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import {
+  createSeedRange as createLiveBenchSeeds,
+  formatLiveBenchMarkdown,
+  runLiveEngineBench,
+} from '../tools/balance/live-sim-bench';
 
 function collectNonIntegerNumbers(value: unknown, path = 'CONTENT_PACK'): string[] {
   if (typeof value === 'number') {
@@ -294,6 +300,19 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       statusId: 'ember',
       statusStacks: 1,
     });
+    // Multi-status skills prioritize clan core resource/status (ember/seal) over secondary debuffs (vulnerable/charge_lock)
+    expect(byId.get('ember_furnace')).toMatchObject({
+      effect: 'damage',
+      power: 240,
+      statusId: 'ember',
+      statusStacks: 3,
+    });
+    expect(byId.get('seal_shackle')).toMatchObject({
+      effect: 'damage',
+      power: 152,
+      statusId: 'seal',
+      statusStacks: 2,
+    });
 
     // Enemy-targeted skill with apply_status + secondary self-heal must map to apply_status, not heal
     const syntheticSkillPack = buildContentPack({
@@ -522,24 +541,39 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     }
   });
 
-  it('flattens and deduplicates encounters by (floorMin, floorMax, speciesId, tier) and scales dynamically to 0 or 48+ species', () => {
-    // 1. Live dataset deduplication invariant: keys unique & total weight matches valid source slot weights
+  it('flattens and deduplicates encounters by (floorMin, floorMax, speciesId, tier), keeps Boss/Elite leads clean, and scales dynamically', () => {
+    // 1. Live dataset deduplication invariant: keys unique, Boss/Elite pools exclude low-tier sidekicks, all 24 species encounterable
     const encKeys = new Set<string>();
-    let mappedTotalWeight = 0;
+    const encounterableSpecies = new Set<string>();
     for (const enc of CONTENT_PACK.encounters) {
       const key = `${String(enc.floorMin)}|${String(enc.floorMax)}|${enc.speciesId}|${enc.tier}`;
       expect(encKeys.has(key)).toBe(false);
       encKeys.add(key);
-      mappedTotalWeight += enc.weight;
+      expect(enc.weight).toBeGreaterThan(0);
+      encounterableSpecies.add(enc.speciesId);
     }
 
-    let expectedTotalWeight = 0;
-    for (const enc of CODEX_DATASET.encounters) {
-      if (Number.isFinite(enc.weight) && enc.weight > 0) {
-        expectedTotalWeight += Math.max(1, Math.round(enc.weight)) * enc.enemies.length;
-      }
-    }
-    expect(mappedTotalWeight).toBe(expectedTotalWeight);
+    // All 24 species remain encounterable across Floors 1..5
+    expect(encounterableSpecies.size).toBe(24);
+
+    // Floor 3 boss pool contains ONLY the 3 rare bosses (zero uncommon sidekicks)
+    const floor3Bosses = CONTENT_PACK.encounters
+      .filter((e) => e.floorMin <= 3 && e.floorMax >= 3 && e.tier === 'boss')
+      .map((e) => e.speciesId)
+      .sort();
+    expect(floor3Bosses).toEqual(['corrode_abyss', 'corrode_fume', 'ember_kiln']);
+
+    // Elite pools per floor keep only true leads & rare co-guardians (no common/uncommon backline sidekicks)
+    const elitesOnFloor = (floor: number): string[] =>
+      CONTENT_PACK.encounters
+        .filter((e) => e.floorMin <= floor && e.floorMax >= floor && e.tier === 'elite')
+        .map((e) => e.speciesId)
+        .sort();
+    expect(elitesOnFloor(1)).toEqual(['corrode_rust']);
+    expect(elitesOnFloor(2)).toEqual(['seal_script']);
+    expect(elitesOnFloor(3)).toEqual(['echo_chime', 'seal_script']);
+    expect(elitesOnFloor(4)).toEqual(['seal_edict']);
+    expect(elitesOnFloor(5)).toEqual(['corrode_abyss', 'corrode_fume', 'ember_brazier', 'seal_edict']);
 
     // 2. Controlled synthetic encounter deduplication & tier mapping
     const dedupPack = buildContentPack({
@@ -893,7 +927,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       return state;
     };
 
-    // 1. Exercise ALL 24 species & ALL 60 unique skills in live src/sim battle
+    // 1. Exercise ALL 24 species & ALL 60 unique skills in live src/sim battle (with M2-B active costs, charge loop & real effect routing)
     const skillById = new Map(CONTENT_PACK.skills.map((sk) => [sk.id, sk]));
     const executedSkillIds = new Set<string>();
     let activeAttackOrStripCount = 0;
@@ -903,51 +937,166 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
       const sp = CONTENT_PACK.species[i];
       if (sp === undefined) continue;
-      const battleState = walkIntoBattle(41001 + i, [{ speciesId: sp.id }], CONTENT_PACK);
-      const actor = battleState.party.members[0];
-      const enemy = battleState.battle?.enemies[0];
-      expect(actor?.speciesId).toBe(sp.id);
-      expect(enemy).toBeDefined();
-      if (actor === undefined || enemy === undefined) continue;
+      const baseBattleState = walkIntoBattle(41001 + i, [{ speciesId: sp.id }], CONTENT_PACK);
+      const baseActor = baseBattleState.party.members[0];
+      expect(baseActor?.speciesId).toBe(sp.id);
+      if (baseActor === undefined) continue;
 
-      for (let skillIdx = 0; skillIdx < actor.skillIds.length; skillIdx += 1) {
-        const expectedSkillId = actor.skillIds[skillIdx];
+      for (let skillIdx = 0; skillIdx < baseActor.skillIds.length; skillIdx += 1) {
+        const expectedSkillId = baseActor.skillIds[skillIdx];
         expect(expectedSkillId).toBeDefined();
         if (expectedSkillId === undefined) continue;
         const skillDef = skillById.get(expectedSkillId);
         expect(skillDef).toBeDefined();
         if (skillDef === undefined) continue;
 
-        const afterCast = step(battleState, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
-        const replayCast = step(battleState, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
-        expect(stateHash(afterCast)).toBe(stateHash(replayCast));
+        // Passive skills must be rejected cleanly without consuming turn or RNG
+        if (skillDef.trigger !== 'active') {
+          const rejected = step(baseBattleState, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
+          expect(rejected.lastEvents).toEqual([
+            {
+              type: 'action_ignored',
+              inputType: 'use_skill',
+              reason: 'passive_skill_not_castable',
+            },
+          ]);
+          expect(rejected.battle?.turn).toBe(baseBattleState.battle?.turn);
+          expect(rejected.rngState).toEqual(baseBattleState.rngState);
 
-        // Zero action_ignored & engine reads exact skillId, element, and power from CONTENT_PACK
+          if (!executedSkillIds.has(expectedSkillId)) {
+            executedSkillIds.add(expectedSkillId);
+            passiveSkillCount += 1;
+          }
+          continue;
+        }
+
+        // Prime charge to >= skillDef.cost.amount when testing charge: 2 skills (starters begin at charge 1)
+        let preCastState = baseBattleState;
+        if (skillDef.cost.type === 'charge' && skillDef.cost.amount > (preCastState.party.members[0]?.charge ?? 0)) {
+          // First verify insufficient_charge gate on unprimed state
+          const unprimed = step(preCastState, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
+          expect(unprimed.lastEvents).toEqual([
+            { type: 'action_ignored', inputType: 'use_skill', reason: 'insufficient_charge' },
+          ]);
+          expect(unprimed.battle?.turn).toBe(preCastState.battle?.turn);
+
+          // Cast free Slot 0 once to charge 1 -> 2 (or top off cleanly if battle ended early)
+          const primed = step(preCastState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+          if (primed.phase === 'battle' && (primed.party.members[0]?.charge ?? 0) >= skillDef.cost.amount) {
+            preCastState = primed;
+          } else {
+            preCastState = {
+              ...baseBattleState,
+              party: {
+                ...baseBattleState.party,
+                members: baseBattleState.party.members.map((m, idx) =>
+                  idx === 0 ? { ...m, charge: Math.min(m.maxCharge, skillDef.cost.amount) } : m,
+                ),
+              },
+            };
+          }
+        }
+
+        // For heal skills, ensure actor is wounded before casting so heal_resolved is verified live
+        if (skillDef.effect === 'heal') {
+          preCastState = {
+            ...preCastState,
+            party: {
+              ...preCastState.party,
+              members: preCastState.party.members.map((m, idx) =>
+                idx === 0 ? { ...m, hp: Math.max(1, m.maxHp - 20) } : m,
+              ),
+            },
+          };
+        }
+
+        const actor = preCastState.party.members[0]!;
+        const enemy = preCastState.battle?.enemies[0];
+        expect(enemy).toBeDefined();
+        if (enemy === undefined) continue;
+
+        const afterCast = step(preCastState, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
+        const replayCast = step(preCastState, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
+        expect(stateHash(afterCast)).toBe(stateHash(replayCast));
         expect(afterCast.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
-        const attackEv = afterCast.lastEvents.find(
-          (ev) => ev.type === 'attack_resolved' && ev.actorUid === actor.uid,
-        );
-        expect(attackEv).toBeDefined();
-        if (attackEv !== undefined && attackEv.type === 'attack_resolved') {
-          expect(attackEv.skillId).toBe(expectedSkillId);
-          expect(attackEv.relation).toBe(getExpectedRelation(skillDef.element, enemy.element));
-          const expectedTotal = getExpectedDamage(
-            actor.atk,
-            skillDef.power,
-            skillDef.element,
-            enemy.def,
-            enemy.element,
+
+        if (skillDef.cost.type === 'cooldown' && skillDef.cost.amount > 0 && afterCast.phase === 'battle') {
+          const cdKey = `${actor.uid}:${expectedSkillId}`;
+          expect(afterCast.battle?.skillCooldowns[cdKey]).toBe(skillDef.cost.amount);
+          const blockedCd = step(afterCast, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
+          expect(blockedCd.lastEvents).toEqual([
+            { type: 'action_ignored', inputType: 'use_skill', reason: 'skill_on_cooldown' },
+          ]);
+          expect(blockedCd.battle?.turn).toBe(afterCast.battle?.turn);
+          expect(blockedCd.rngState).toEqual(afterCast.rngState);
+        }
+
+        if (skillDef.effect === 'damage' || skillDef.effect === 'strip_shield') {
+          const attackEv = afterCast.lastEvents.find(
+            (ev) => ev.type === 'attack_resolved' && ev.actorUid === actor.uid,
           );
-          expect(attackEv.damage + attackEv.blockedByShield).toBe(
-            Math.min(enemy.hp + enemy.shield, expectedTotal),
+          expect(attackEv).toBeDefined();
+          if (attackEv !== undefined && attackEv.type === 'attack_resolved') {
+            expect(attackEv.skillId).toBe(expectedSkillId);
+            expect(attackEv.relation).toBe(getExpectedRelation(skillDef.element, enemy.element));
+            const expectedTotal = getExpectedDamage(
+              actor.atk,
+              skillDef.power,
+              skillDef.element,
+              enemy.def,
+              enemy.element,
+            );
+            if (skillDef.effect === 'strip_shield' && enemy.shield > 0) {
+              const breakPow = Math.max(1, Math.floor((expectedTotal * 15000) / 10000));
+              if (breakPow <= enemy.shield) {
+                expect(attackEv.blockedByShield).toBe(breakPow);
+                expect(attackEv.damage).toBe(0);
+              } else {
+                const overflow = Math.floor(((breakPow - enemy.shield) * 10000) / 15000);
+                expect(attackEv.blockedByShield).toBe(enemy.shield);
+                expect(attackEv.damage).toBe(Math.min(enemy.hp, overflow));
+              }
+            } else {
+              expect(attackEv.damage + attackEv.blockedByShield).toBe(
+                Math.min(enemy.hp + enemy.shield, expectedTotal),
+              );
+            }
+          }
+        } else if (skillDef.effect === 'shield') {
+          expect(
+            afterCast.lastEvents.some(
+              (ev) => ev.type === 'attack_resolved' && ev.actorUid === actor.uid,
+            ),
+          ).toBe(false);
+          const enemyHitEv = afterCast.lastEvents.find(
+            (ev) => ev.type === 'attack_resolved' && ev.targetUid === actor.uid,
           );
+          const blocked = enemyHitEv?.type === 'attack_resolved' ? enemyHitEv.blockedByShield : 0;
+          const afterShield = afterCast.party.members[0]?.shield ?? 0;
+          expect(afterShield + blocked).toBe(actor.shield + Math.max(1, skillDef.power));
+        } else if (skillDef.effect === 'heal') {
+          expect(
+            afterCast.lastEvents.some(
+              (ev) => ev.type === 'attack_resolved' && ev.actorUid === actor.uid,
+            ),
+          ).toBe(false);
+          expect(
+            afterCast.lastEvents.some(
+              (ev) => ev.type === 'heal_resolved' && ev.targetUid === actor.uid && ev.amount > 0,
+            ),
+          ).toBe(true);
+        } else if (skillDef.effect === 'apply_weakness') {
+          expect(
+            afterCast.lastEvents.some(
+              (ev) => ev.type === 'attack_resolved' && ev.actorUid === actor.uid,
+            ),
+          ).toBe(false);
+          expect(afterCast.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(true);
         }
 
         if (!executedSkillIds.has(expectedSkillId)) {
           executedSkillIds.add(expectedSkillId);
-          if (skillDef.trigger !== 'active') {
-            passiveSkillCount += 1;
-          } else if (skillDef.effect === 'damage' || skillDef.effect === 'strip_shield') {
+          if (skillDef.effect === 'damage' || skillDef.effect === 'strip_shield') {
             activeAttackOrStripCount += 1;
           } else {
             activeNonDamageCount += 1;
@@ -1014,7 +1163,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     let kilnConditionMet = false;
     for (let turn = 0; turn < 8 && kilnBattle.phase === 'battle'; turn += 1) {
-      kilnBattle = step(kilnBattle, { type: 'use_skill', skillIndex: 1 }, kilnPack);
+      const charge = kilnBattle.party.members[kilnBattle.party.activeIndex]?.charge ?? 0;
+      const skillIndex = charge >= 1 ? 1 : 0; // alternate free Slot 0 (+1 charge) and charge-1 Slot 1 (corrode_gall)
+      kilnBattle = step(kilnBattle, { type: 'use_skill', skillIndex }, kilnPack);
       if (kilnBattle.battle?.pactFactors.conditionMet === true) {
         kilnConditionMet = true;
         break;
@@ -1060,13 +1211,23 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(blockedPact.battle?.turn).toBe(abyssBattle.battle?.turn);
     expect(blockedPact.rngState).toBe(abyssBattle.rngState);
 
-    // Cast uni_moss_dew (skillIndex 2 on corrode_moss, weaknessStacks: 2) twice to stack weakness >= 3
+    // Cast uni_moss_dew (skillIndex 2 on corrode_moss, weaknessStacks: 2, cooldown: 2) -> sets cooldown & +2 weakness
     abyssBattle = step(abyssBattle, { type: 'use_skill', skillIndex: 2 }, abyssPack);
     expect(abyssBattle.lastEvents.some((ev) => ev.type === 'weakness_applied')).toBe(true);
     expect(abyssBattle.battle?.enemies[0]?.weakness).toBe(2);
     expect(abyssBattle.battle?.pactFactors.conditionMet).toBe(false);
 
-    abyssBattle = step(abyssBattle, { type: 'use_skill', skillIndex: 2 }, abyssPack);
+    // Re-casting uni_moss_dew while on cooldown must return skill_on_cooldown without consuming turn or RNG
+    const cdBlocked = step(abyssBattle, { type: 'use_skill', skillIndex: 2 }, abyssPack);
+    expect(cdBlocked.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'use_skill', reason: 'skill_on_cooldown' },
+    ]);
+    expect(cdBlocked.battle?.turn).toBe(abyssBattle.battle?.turn);
+    expect(cdBlocked.rngState).toBe(abyssBattle.rngState);
+
+    // Switch to seal_stele (earth > water) and strike to apply +1 advantage weakness (2 -> 3) and flip conditionMet true!
+    abyssBattle = step(abyssBattle, { type: 'switch_active', memberIndex: 1 }, abyssPack);
+    abyssBattle = step(abyssBattle, { type: 'use_skill', skillIndex: 0 }, abyssPack);
     expect(abyssBattle.battle?.enemies[0]?.weakness).toBeGreaterThanOrEqual(3);
     expect(abyssBattle.battle?.pactFactors.conditionMet).toBe(true);
 
@@ -1080,7 +1241,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         abyssPack,
       );
       trial = step(trial, { type: 'use_skill', skillIndex: 2 }, abyssPack);
-      trial = step(trial, { type: 'use_skill', skillIndex: 2 }, abyssPack);
+      trial = step(trial, { type: 'switch_active', memberIndex: 1 }, abyssPack);
+      trial = step(trial, { type: 'use_skill', skillIndex: 0 }, abyssPack);
       if (trial.phase !== 'battle' || trial.battle?.pactFactors.conditionMet !== true) continue;
       const beforeTurn = trial.battle.turn;
       const beforeAtk = trial.battle.enemies[0]?.atk ?? 0;
@@ -1135,10 +1297,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(prog.codex.pactedSpeciesCount).toBe(4);
     expect(prog.codex.entries['corrode_abyss']?.pactedCount).toBe(1);
 
-    // First engage and defeat a Floor 1 encounter, then navigate to stairs and descend
+    // First engage and defeat a Floor 1 encounter (charging via Slot 0 before spending charge-2 Slot 1), then descend
     for (let guard = 0; guard < 240 && prog.floor === 1; guard += 1) {
       if (prog.phase === 'battle') {
-        prog = step(prog, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+        const charge = prog.party.members[prog.party.activeIndex]?.charge ?? 0;
+        const skillIndex = charge >= 2 ? 1 : 0;
+        prog = step(prog, { type: 'use_skill', skillIndex }, CONTENT_PACK);
       } else if (prog.stats.battlesWon === 0 && prog.dungeon.encounters.some((e) => !e.resolved)) {
         const enemy = prog.dungeon.encounters.find((e) => !e.resolved)!;
         const dir = findNextStepToward(prog, enemy.pos.x, enemy.pos.y);
@@ -1167,7 +1331,162 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(restarted.floor).toBe(1);
     expect(restarted.party.members[0]?.level).toBe(1);
     expect(restarted.party.members[0]?.shield).toBe(14);
+    // 6. Live M2-A advantage_hits bondCondition verification on echo_chime (earth, weak to wood) & echo_tide (water, weak to earth)
+    const advantageCases: readonly {
+      readonly seed: number;
+      readonly enemyId: string;
+      readonly starterId: string;
+    }[] = [
+      { seed: 62001, enemyId: 'echo_chime', starterId: 'corrode_moss' },
+      { seed: 62002, enemyId: 'echo_tide', starterId: 'seal_stele' },
+    ];
+    for (const ac of advantageCases) {
+      const advPack: ContentPack = {
+        ...CONTENT_PACK,
+        encounters: [{ floorMin: 1, floorMax: 1, speciesId: ac.enemyId, weight: 10, tier: 'common' }],
+      };
+      let advBattle = walkIntoBattle(
+        ac.seed,
+        [{ speciesId: ac.starterId }, { speciesId: 'ember_candle' }],
+        advPack,
+      );
+      expect(advBattle.battle?.enemies[0]?.speciesId).toBe(ac.enemyId);
+      expect(advBattle.battle?.enemyAdvantageHits).toBe(0);
+      expect(advBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'advantage_hits', value: 1 });
+      expect(advBattle.battle?.pactFactors.conditionMet).toBe(false);
+
+      const blockedAdvPact = step(advBattle, { type: 'attempt_pact' }, advPack);
+      expect(blockedAdvPact.lastEvents).toEqual([
+        { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_not_met' },
+      ]);
+      expect(blockedAdvPact.battle?.pactAttempts).toBe(0);
+      expect(blockedAdvPact.battle?.turn).toBe(advBattle.battle?.turn);
+      expect(blockedAdvPact.rngState).toBe(advBattle.rngState);
+
+      // Cast skillIndex 0 (wood corrode_spore vs earth echo_chime; earth seal_etch vs water echo_tide)
+      advBattle = step(advBattle, { type: 'use_skill', skillIndex: 0 }, advPack);
+      expect(advBattle.phase).toBe('battle');
+      expect(advBattle.battle?.enemyAdvantageHits).toBeGreaterThanOrEqual(1);
+      expect(advBattle.battle?.pactFactors.conditionMet).toBe(true);
+
+      const resolvedAdvPact = step(advBattle, { type: 'attempt_pact' }, advPack);
+      expect(
+        resolvedAdvPact.lastEvents.some(
+          (ev) => ev.type === 'pact_attempted' && ev.speciesId === ac.enemyId,
+        ),
+      ).toBe(true);
+      expect(
+        resolvedAdvPact.lastEvents.some(
+          (ev) => ev.type === 'pact_resolved' && ev.speciesId === ac.enemyId,
+        ),
+      ).toBe(true);
+    }
+
     expect(restarted.codex.pactedSpeciesCount).toBe(4);
     expect(restarted.codex.entries['corrode_abyss']?.pactedCount).toBe(1);
+  });
+
+  it('runs deterministic multi-floor live engine benchmark via tools/balance/live-sim-bench.ts', () => {
+    const seeds = createLiveBenchSeeds(10001, 10);
+    const benchA = runLiveEngineBench(seeds, { maxFloors: 5 });
+    const benchB = runLiveEngineBench(seeds, { maxFloors: 5 });
+
+    expect(benchA.reportHash).toBe(benchB.reportHash);
+    expect(benchA.floorStats).toEqual(benchB.floorStats);
+    expect(benchA.timeoutCount).toBe(0);
+    expect(benchA.clearCount + benchA.gameoverCount).toBe(10);
+    expect(benchA.floorStats).toHaveLength(5);
+
+    let expectedEntered = 10;
+    for (const row of benchA.floorStats) {
+      expect(row.enteredRuns).toBe(expectedEntered);
+      expect(row.deathsOnFloor).toBeGreaterThanOrEqual(0);
+      expect(row.deathsOnFloor).toBeLessThanOrEqual(row.enteredRuns);
+      expectedEntered -= row.deathsOnFloor;
+    }
+    expect(expectedEntered).toBe(benchA.clearCount);
+
+    const md = formatLiveBenchMarkdown(benchA);
+    expect(md).toContain('# Nightcodex Live Engine Benchmark Report');
+    expect(md).toContain('| Floor 5 |');
+  });
+
+  it('projects every species, relic, and affix in CONTENT_PACK cleanly through mon-ui liveAdapter without fallback placeholders', () => {
+    const allAffixIds = CONTENT_PACK.affixes.map((a) => a.id);
+    const codexEntries: Record<
+      string,
+      {
+        readonly speciesId: string;
+        readonly seenCount: number;
+        readonly pactedCount: number;
+        readonly discoveredAffixes: readonly string[];
+      }
+    > = {};
+    for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
+      const sp = CONTENT_PACK.species[i];
+      if (sp === undefined) continue;
+      // Distribute all 40 affixes across the 24 species so every affix is projected
+      const assignedAffixes = allAffixIds.filter((_, idx) => idx % CONTENT_PACK.species.length === i);
+      codexEntries[sp.id] = {
+        speciesId: sp.id,
+        seenCount: 1,
+        pactedCount: 1,
+        discoveredAffixes: assignedAffixes,
+      };
+    }
+
+    const baseState = createRun(70001, {
+      starterParty: [
+        { speciesId: 'echo_eave', affixes: allAffixIds.slice(0, 3) },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+      codex: {
+        entries: codexEntries,
+        pactedSpeciesCount: CONTENT_PACK.species.length,
+        totalSpeciesCount: CONTENT_PACK.species.length,
+        globalBonusBp: 1000,
+      },
+    });
+    const stateWithAllRelics: RunState = {
+      ...baseState,
+      relics: CONTENT_PACK.relics.map((r) => ({
+        id: r.id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      })),
+    };
+
+    const vm = projectRunStateToViewModel(stateWithAllRelics, { content: CONTENT_PACK });
+
+    // 1. All 24 species project with localized Chinese names, non-empty lore, and zero missing-pack fallback strings
+    expect(vm.codex.totalSpecies).toBe(24);
+    expect(vm.codex.entries).toHaveLength(24);
+    const projectedAffixIds = new Set<string>();
+    for (const entry of vm.codex.entries) {
+      expect(entry.name).not.toBe(entry.speciesId);
+      expect(entry.lore).not.toContain('待载入完整兽谱志异');
+      expect(entry.lore.length).toBeGreaterThan(4);
+      for (const afx of entry.signatureAffixes) {
+        projectedAffixIds.add(afx.id);
+        expect(afx.name).not.toBe(afx.id);
+        expect(afx.summary).not.toContain('待内容包载入');
+        expect(afx.summary.length).toBeGreaterThan(4);
+      }
+    }
+    expect(projectedAffixIds.size).toBe(40);
+
+    // 2. All 40 relics project with real Chinese names, upside summaries, and downside summaries (zero fallbacks)
+    expect(vm.relics).toHaveLength(40);
+    for (const rel of vm.relics) {
+      expect(rel.name).not.toBe(rel.id);
+      expect(rel.upside).not.toContain('待内容包载入');
+      expect(rel.upside.length).toBeGreaterThan(2);
+      expect(rel.downside).not.toBe('无额外代价');
+      expect(rel.downside.length).toBeGreaterThan(2);
+    }
   });
 });

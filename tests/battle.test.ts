@@ -2604,3 +2604,487 @@ describe('M2-A: advantage_hits bond condition, final-floor guardian boss lock, a
     expect(fbOverflow.maxHp).toBe(72 + 21 * 12); // capped at scaledFloor 21
   });
 });
+
+describe('M2-B: active skill costs (charge / hp_pct), charge loop, passive gate, and real non-damage / strip_shield / enemy_all execution', () => {
+  it('enforces charge loop (+1 on free skills capped at maxCharge, charge cost gate & deduction), hp_pct self-KO guard, and passive skill rejection', () => {
+    const pack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('cost_tester', 'fire', 'ember', {
+          baseStats: { maxHp: 100, atk: 18, def: 10, spd: 10 },
+          skillIds: ['free_spark', 'charge_burst', 'blood_flame', 'passive_aura'],
+        }),
+        makeSpecies('training_dummy', 'earth', 'seal', {
+          baseStats: { maxHp: 400, atk: 6, def: 4, spd: 6 },
+          skillIds: [],
+        }),
+      ],
+      skills: [
+        {
+          id: 'free_spark',
+          name: '余火轻击',
+          description: '免费蓄能招式。',
+          element: 'fire',
+          clan: 'ember',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 80,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'charge_burst',
+          name: '蓄势重燃',
+          description: '消耗 2 充能。',
+          element: 'fire',
+          clan: 'ember',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 160,
+          cost: { type: 'charge', amount: 2 },
+        },
+        {
+          id: 'blood_flame',
+          name: '燃血灼锋',
+          description: '自损 10% 生命。',
+          element: 'fire',
+          clan: 'ember',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 200,
+          cost: { type: 'hp_pct', amount: 1000 },
+        },
+        {
+          id: 'passive_aura',
+          name: '被动余温',
+          description: '被动触发技。',
+          element: 'fire',
+          clan: 'ember',
+          trigger: 'on_turn_end',
+          target: 'self',
+          effect: 'shield',
+          power: 8,
+          cost: { type: 'none', amount: 0 },
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'training_dummy', weight: 5, tier: 'common' },
+      ],
+    };
+
+    const run = createRun(9101, { starterParty: [{ speciesId: 'cost_tester' }], content: pack });
+    const { state: battle0 } = walkIntoEncounter(run, pack);
+    expect(battle0.party.members[0]?.charge).toBe(1);
+
+    // 1. Passive skill rejected without consuming turn or RNG
+    const passiveBlocked = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 3 }, pack);
+    expect(passiveBlocked.battle?.turn).toBe(battle0.battle?.turn);
+    expect(passiveBlocked.rngState).toEqual(battle0.rngState);
+    expect(passiveBlocked.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'use_skill', reason: 'passive_skill_not_castable' },
+    ]);
+
+    // 2. charge: 2 rejected at charge === 1 without consuming turn or RNG
+    const lowCharge = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 1 }, pack);
+    expect(lowCharge.battle?.turn).toBe(battle0.battle?.turn);
+    expect(lowCharge.rngState).toEqual(battle0.rngState);
+    expect(lowCharge.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'use_skill', reason: 'insufficient_charge' },
+    ]);
+
+    // 3. Free skill builds charge 1 -> 2, capped cleanly at maxCharge (4)
+    let charged = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 0 }, pack);
+    expect(charged.party.members[0]?.charge).toBe(2);
+    charged = step(deepFreeze(charged), { type: 'use_skill', skillIndex: 0 }, pack);
+    expect(charged.party.members[0]?.charge).toBe(3);
+    charged = step(deepFreeze(charged), { type: 'use_skill', skillIndex: 0 }, pack);
+    expect(charged.party.members[0]?.charge).toBe(4);
+    charged = step(deepFreeze(charged), { type: 'use_skill', skillIndex: 0 }, pack);
+    expect(charged.party.members[0]?.charge).toBe(4); // capped at maxCharge = 4
+
+    // 4. Casting charge: 2 deducts 4 -> 2 and deals real damage
+    const afterBurst = step(deepFreeze(charged), { type: 'use_skill', skillIndex: 1 }, pack);
+    expect(afterBurst.party.members[0]?.charge).toBe(2);
+    expect(
+      afterBurst.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'charge_burst',
+      ),
+    ).toBe(true);
+
+    // 5. Casting hp_pct: 1000 (10% of 100 = 10 HP) deducts 10 HP before enemy counter-attack
+    const hpBeforeBlood = afterBurst.party.members[0]?.hp ?? 0;
+    const expectedCounter = afterBurst.battle?.enemyIntents[0]?.estimatedDamage ?? 0;
+    const afterBlood = step(deepFreeze(afterBurst), { type: 'use_skill', skillIndex: 2 }, pack);
+    expect(afterBlood.party.members[0]?.hp).toBe(hpBeforeBlood - 10 - expectedCounter);
+    expect(afterBlood.party.members[0]?.charge).toBe(2); // unchanged by hp_pct skill
+
+    // 6. Self-KO guard: at hp === 10 (<= hpCost 10), hp_pct rejects with insufficient_hp without spending turn or HP
+    const lowHpState: RunState = deepFreeze({
+      ...afterBlood,
+      party: {
+        ...afterBlood.party,
+        members: afterBlood.party.members.map((m, idx) => (idx === 0 ? { ...m, hp: 10 } : m)),
+      },
+    });
+    const blockedBlood = step(lowHpState, { type: 'use_skill', skillIndex: 2 }, pack);
+    expect(blockedBlood.party.members[0]?.hp).toBe(10);
+    expect(blockedBlood.battle?.turn).toBe(lowHpState.battle?.turn);
+    expect(blockedBlood.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'use_skill', reason: 'insufficient_hp' },
+    ]);
+  });
+
+  it('routes shield (self/ally_all/corrode_siphon), heal (ally_all), apply_weakness, strip_shield (1.5x shield break), and enemy_all AoE deterministically', () => {
+    const pack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('tactician', 'wood', 'corrode', {
+          baseStats: { maxHp: 120, atk: 20, def: 10, spd: 10 },
+          skillIds: [
+            'siphon_shield',
+            'party_ward',
+            'party_mend',
+            'pure_weak',
+            'heavy_strip',
+            'aoe_sweep',
+          ],
+        }),
+        makeSpecies('ally_bench', 'earth', 'seal', {
+          baseStats: { maxHp: 100, atk: 12, def: 10, spd: 8 },
+          skillIds: [],
+        }),
+        makeSpecies('shield_foe', 'earth', 'seal', {
+          baseStats: { maxHp: 150, atk: 8, def: 4, spd: 6 },
+          startingShield: 30,
+          skillIds: [],
+        }),
+      ],
+      skills: [
+        {
+          id: 'siphon_shield',
+          name: '蚀甲汲盾',
+          description: '敌单目标：自身获 16 盾并叠敌 1 层虚弱。',
+          element: 'wood',
+          clan: 'corrode',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'shield',
+          power: 16,
+          cost: { type: 'charge', amount: 1 },
+          weaknessStacks: 1,
+        },
+        {
+          id: 'party_ward',
+          name: '众印护阵',
+          description: '全队获得 12 护盾。',
+          element: 'earth',
+          clan: 'seal',
+          trigger: 'active',
+          target: 'ally_all',
+          effect: 'shield',
+          power: 12,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'party_mend',
+          name: '静夜回声',
+          description: '全队回复 18 生命。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'ally_all',
+          effect: 'heal',
+          power: 18,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'pure_weak',
+          name: '露蚀破绽',
+          description: '零伤直接叠加 2 层虚弱。',
+          element: 'wood',
+          clan: 'corrode',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'apply_weakness',
+          power: 0,
+          cost: { type: 'none', amount: 0 },
+          weaknessStacks: 2,
+        },
+        {
+          id: 'heavy_strip',
+          name: '破盾蚀斩',
+          description: '1.5 倍削盾。',
+          element: 'wood',
+          clan: 'corrode',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'strip_shield',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'aoe_sweep',
+          name: '横扫群攻',
+          description: '命中全体存活敌兽。',
+          element: 'wood',
+          clan: 'corrode',
+          trigger: 'active',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'shield_foe', weight: 5, tier: 'common' },
+      ],
+    };
+
+    const run = createRun(9202, {
+      starterParty: [{ speciesId: 'tactician' }, { speciesId: 'ally_bench' }],
+      content: pack,
+    });
+    const { state: battle0 } = walkIntoEncounter(run, pack);
+    const actorUid = battle0.party.members[0]!.uid;
+    const benchUid = battle0.party.members[1]!.uid;
+    const foe0 = battle0.battle!.enemies[0]!;
+
+    // 1. corrode_siphon-style shield (target: 'enemy_active'): shields CASTER (16 - 3 counter = 13), NEVER shields enemy (stays 30), adds +1 weakness!
+    const afterSiphon = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 0 }, pack);
+    expect(afterSiphon.party.members[0]?.charge).toBe(0);
+    expect(afterSiphon.battle?.enemies[0]?.shield).toBe(30); // enemy NOT shielded!
+    expect(afterSiphon.battle?.enemies[0]?.weakness).toBe(1);
+    expect(
+      afterSiphon.lastEvents.some((ev) => ev.type === 'attack_resolved' && ev.actorUid === actorUid),
+    ).toBe(false);
+    const counterHit1 = afterSiphon.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.targetUid === actorUid,
+    );
+    expect(counterHit1?.type === 'attack_resolved' ? counterHit1.blockedByShield : 0).toBeGreaterThan(
+      0,
+    );
+    expect(
+      (afterSiphon.party.members[0]?.shield ?? 0) +
+        (counterHit1?.type === 'attack_resolved' ? counterHit1.blockedByShield : 0),
+    ).toBe(16);
+
+    // 2. ally_all shield gives +12 shield to ALL living party members (bench gets full 12 before Turn 2 sweep absorbs some)
+    const afterWard = step(deepFreeze(afterSiphon), { type: 'use_skill', skillIndex: 1 }, pack);
+    const benchHit = afterWard.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.targetUid === benchUid,
+    );
+    const benchBlocked = benchHit?.type === 'attack_resolved' ? benchHit.blockedByShield : 0;
+    expect((afterWard.party.members[1]?.shield ?? 0) + benchBlocked).toBe(12);
+
+    // 3. ally_all heal restores wounded living allies and leaves fainted allies fainted
+    const woundedState: RunState = deepFreeze({
+      ...afterWard,
+      party: {
+        ...afterWard.party,
+        members: [
+          { ...afterWard.party.members[0]!, hp: 80, shield: 20 },
+          { ...afterWard.party.members[1]!, hp: 50 },
+        ],
+      },
+    });
+    const afterHeal = step(woundedState, { type: 'use_skill', skillIndex: 2 }, pack);
+    expect(
+      afterHeal.lastEvents.filter((ev) => ev.type === 'heal_resolved').map((ev) =>
+        ev.type === 'heal_resolved' ? { targetUid: ev.targetUid, amount: ev.amount } : null,
+      ),
+    ).toEqual([
+      { targetUid: actorUid, amount: 18 },
+      { targetUid: benchUid, amount: 18 },
+    ]);
+    expect(afterHeal.party.members[0]?.hp).toBe(98); // shield absorbed Turn 3 counter
+    expect(afterHeal.party.members[1]?.hp).toBe(68);
+
+    // 4. apply_weakness (uni_moss_dew-style): 0 damage, +2 weakness
+    const foeHpBeforeWeak = afterHeal.battle!.enemies[0]!.hp;
+    const afterWeak = step(deepFreeze(afterHeal), { type: 'use_skill', skillIndex: 3 }, pack);
+    expect(afterWeak.battle?.enemies[0]?.hp).toBe(foeHpBeforeWeak);
+    expect(afterWeak.battle?.enemies[0]?.weakness).toBe(3);
+    expect(
+      afterWeak.lastEvents.some((ev) => ev.type === 'attack_resolved' && ev.actorUid === actorUid),
+    ).toBe(false);
+
+    // 5. strip_shield deals 1.5x against enemy shield (30) with exact overflow math:
+    // atk 20, power 100, def 4 -> raw 18, wood>earth 1.35x -> totalDamage 24 -> breakPower = floor(24*1.5) = 36 > 30!
+    // Breaks all 30 shield + overflow = floor((6 * 10000) / 15000) = 4 HP damage!
+    const afterStrip = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 4 }, pack);
+    const stripEv = afterStrip.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === actorUid,
+    );
+    expect(stripEv).toMatchObject({
+      type: 'attack_resolved',
+      skillId: 'heavy_strip',
+      blockedByShield: 30,
+      damage: 4,
+      relation: 'advantage',
+    });
+    expect(afterStrip.battle?.enemyShieldBroken).toBe(true);
+    expect(afterStrip.battle?.enemies[0]?.shield).toBe(0);
+    expect(afterStrip.battle?.enemies[0]?.hp).toBe(146);
+
+    // 6. enemy_all hits EVERY living enemy in ascending order and preserves deterministic JSON round-trip stateHash
+    const secondFoe: CreatureInstance = {
+      ...foe0,
+      uid: 'enemy_aoe_2',
+      shield: 0,
+      hp: 100,
+      maxHp: 100,
+    };
+    const twoEnemyBattle: RunState = deepFreeze({
+      ...battle0,
+      battle: {
+        ...battle0.battle!,
+        enemies: [{ ...foe0, shield: 0, hp: 100, maxHp: 100 }, secondFoe],
+      },
+    });
+    const afterAoe = step(twoEnemyBattle, { type: 'use_skill', skillIndex: 5 }, pack);
+    const aoeReplay = step(
+      deepFreeze(JSON.parse(JSON.stringify(twoEnemyBattle)) as RunState),
+      { type: 'use_skill', skillIndex: 5 },
+      pack,
+    );
+    expect(stateHash(afterAoe)).toBe(stateHash(aoeReplay));
+    const aoeHits = afterAoe.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === actorUid,
+    );
+    expect(aoeHits).toHaveLength(2);
+    expect(afterAoe.battle?.enemies[0]?.hp).toBe(76);
+    expect(afterAoe.battle?.enemies[1]?.hp).toBe(76);
+    expect(afterAoe.battle?.enemyAdvantageHits).toBe(2);
+  });
+
+  it('enforces real turn-based skillCooldowns (cooldown: 1 & 2), ticks across attacks/switches/failed pacts, scopes per actor, and preserves JSON stateHash', () => {
+    const pack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('cd_unit_a', 'water', 'echo', {
+          baseStats: { maxHp: 180, atk: 12, def: 10, spd: 10 },
+          skillIds: ['cd_free', 'cd_two_turn', 'cd_one_turn'],
+        }),
+        makeSpecies('cd_unit_b', 'wood', 'corrode', {
+          baseStats: { maxHp: 180, atk: 12, def: 10, spd: 10 },
+          skillIds: ['cd_free', 'cd_two_turn'],
+        }),
+        makeSpecies('cd_dummy', 'earth', 'seal', {
+          baseStats: { maxHp: 500, atk: 8, def: 6, spd: 6 },
+          basePactBp: 500,
+          baseHostility: 40,
+          skillIds: [],
+        }),
+      ],
+      skills: [
+        {
+          id: 'cd_free',
+          name: '轻击',
+          description: '无冷却基础招。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 80,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'cd_two_turn',
+          name: '两回合冷却招',
+          description: '冷却 2 回合。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'apply_weakness',
+          power: 0,
+          cost: { type: 'cooldown', amount: 2 },
+          weaknessStacks: 1,
+        },
+        {
+          id: 'cd_one_turn',
+          name: '一回合冷却招',
+          description: '冷却 1 回合。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'self',
+          effect: 'shield',
+          power: 10,
+          cost: { type: 'cooldown', amount: 1 },
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'cd_dummy', weight: 5, tier: 'common' },
+      ],
+    };
+
+    const run = createRun(9303, {
+      starterParty: [{ speciesId: 'cd_unit_a' }, { speciesId: 'cd_unit_b' }],
+      content: pack,
+    });
+    const { state: battle0 } = walkIntoEncounter(run, pack);
+    const uidA = battle0.party.members[0]!.uid;
+    const uidB = battle0.party.members[1]!.uid;
+    const keyATwo = `${uidA}:cd_two_turn`;
+    const keyAOne = `${uidA}:cd_one_turn`;
+    const keyBTwo = `${uidB}:cd_two_turn`;
+    expect(battle0.battle?.skillCooldowns).toEqual({});
+
+    // Turn 1: Unit A casts cd_two_turn -> cooldown set to 2
+    const turn2 = step(deepFreeze(battle0), { type: 'use_skill', skillIndex: 1 }, pack);
+    expect(turn2.battle?.skillCooldowns).toEqual({ [keyATwo]: 2 });
+
+    // JSON round-trip preserves skillCooldowns & identical stateHash
+    const rtTurn2 = JSON.parse(JSON.stringify(turn2)) as RunState;
+    expect(stateHash(rtTurn2)).toBe(stateHash(turn2));
+
+    // Turn 2: re-casting cd_two_turn blocked without advancing turn or RNG
+    const blocked1 = step(deepFreeze(rtTurn2), { type: 'use_skill', skillIndex: 1 }, pack);
+    expect(blocked1.battle?.turn).toBe(turn2.battle?.turn);
+    expect(blocked1.rngState).toEqual(turn2.rngState);
+    expect(blocked1.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'use_skill', reason: 'skill_on_cooldown' },
+    ]);
+
+    // Turn 2: Unit A casts cd_one_turn -> ticks keyATwo 2 -> 1 AND sets keyAOne = 1!
+    const turn3 = step(deepFreeze(rtTurn2), { type: 'use_skill', skillIndex: 2 }, pack);
+    expect(turn3.battle?.skillCooldowns).toEqual({ [keyATwo]: 1, [keyAOne]: 1 });
+
+    // Turn 3: BOTH cd_two_turn (1) and cd_one_turn (1) are blocked on Unit A
+    expect(step(deepFreeze(turn3), { type: 'use_skill', skillIndex: 1 }, pack).lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'use_skill', reason: 'skill_on_cooldown' },
+    ]);
+    expect(step(deepFreeze(turn3), { type: 'use_skill', skillIndex: 2 }, pack).lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'use_skill', reason: 'skill_on_cooldown' },
+    ]);
+
+    // Turn 3: Switching to Unit B advances turn -> ticks BOTH Unit A cooldowns 1 -> 0 (removed)!
+    const turn4 = step(deepFreeze(turn3), { type: 'switch_active', memberIndex: 1 }, pack);
+    expect(turn4.battle?.skillCooldowns).toEqual({});
+
+    // Turn 4: Unit B casts cd_two_turn -> sets ONLY keyBTwo = 2 (per-unit scoped!)
+    const turn5 = step(deepFreeze(turn4), { type: 'use_skill', skillIndex: 1 }, pack);
+    expect(turn5.battle?.skillCooldowns).toEqual({ [keyBTwo]: 2 });
+
+    // Turn 5: Switch back to Unit A -> ticks keyBTwo 2 -> 1, and Unit A can cast cd_two_turn immediately (independent of Unit B)!
+    const turn6 = step(deepFreeze(turn5), { type: 'switch_active', memberIndex: 0 }, pack);
+    expect(turn6.battle?.skillCooldowns).toEqual({ [keyBTwo]: 1 });
+    const turn7 = step(deepFreeze(turn6), { type: 'use_skill', skillIndex: 1 }, pack);
+    expect(turn7.battle?.skillCooldowns).toEqual({ [keyATwo]: 2 }); // keyBTwo ticked 1 -> 0 and removed
+
+    // Failed attempt_pact advances a turn and ticks active cooldowns down by 1 (2 -> 1)
+    const afterFailedPact = step(deepFreeze(turn7), { type: 'attempt_pact' }, pack);
+    expect(afterFailedPact.phase).toBe('battle');
+    expect(afterFailedPact.battle?.skillCooldowns).toEqual({ [keyATwo]: 1 });
+  });
+});
