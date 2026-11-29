@@ -46,6 +46,7 @@ export interface HudUpdateOptions {
 
 export interface HudController {
   update(vm: UiViewModel, options?: HudUpdateOptions): void;
+  setBattleHudAlpha?(alpha: number): void;
   destroy(): void;
 }
 
@@ -1408,11 +1409,14 @@ export function mountHud(
         );
       }
       if (sk.castable === false && sk.blockedReason && sk.blockedReason.trim().length > 0) {
+        const statusText = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
         skillPopStatus.hidden = false;
-        skillPopStatus.textContent = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
+        skillPopStatus.textContent = statusText;
+        skillPopStatus.title = statusText;
       } else {
         skillPopStatus.hidden = true;
         skillPopStatus.textContent = '';
+        skillPopStatus.title = '';
       }
       if (impact !== undefined) {
         skillPopover.classList.add('nc-skill-popover--has-impact');
@@ -1435,6 +1439,7 @@ export function mountHud(
           skillPopImpactMatchup.textContent = '';
         }
         skillPopImpactEffect.textContent = impact.effectSummary;
+        skillPopImpactEffect.title = impact.effectSummary;
       } else {
         skillPopover.classList.remove('nc-skill-popover--has-impact');
         skillPopImpact.hidden = true;
@@ -1443,6 +1448,7 @@ export function mountHud(
         skillPopImpactMatchup.className = 'nc-skill-impact-matchup';
         skillPopImpactMatchup.textContent = '';
         skillPopImpactEffect.textContent = '';
+        skillPopImpactEffect.title = '';
       }
       const desc = sk.description?.trim() ?? '';
       skillPopDesc.textContent =
@@ -1964,7 +1970,7 @@ export function mountHud(
         const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
         targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-        targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标受 60% 伤害；[P] 对当前选中目标结契）';
+        targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
       }
 
       const activeAllyUnit = battle.allies.find((a) => a.isActive);
@@ -1974,6 +1980,7 @@ export function mountHud(
         activeAllyAlive && binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;
       const visibleSkillCount = skillSlots.filter((s) => !s.wrap.hidden).length;
+      battleActions.classList.toggle('nc-battle-actions--dense', visibleSkillCount >= 3 && showTargetCycle);
       const targetDiffersFromPact =
         showTargetCycle &&
         battle.selectedTargetName !== undefined &&
@@ -2302,6 +2309,95 @@ export function mountHud(
   // =========================================================================
   // Controller API
   // =========================================================================
+  let lastIsLiveBattlePhase = false;
+  let lastBindingBaseVisible = false;
+  let lastBattleCoachBaseVisible = false;
+  let lastOnboardingHighlightAction: string | null = null;
+
+  function applyBattleHudAlpha(rawAlpha: number | undefined): void {
+    const hudAlpha =
+      lastIsLiveBattlePhase && rawAlpha !== undefined && Number.isFinite(rawAlpha)
+        ? Math.max(0, Math.min(1, rawAlpha))
+        : 1;
+
+    if (hudAlpha <= 0.01) {
+      bindingBar.hidden = true;
+      bindingBar.style.opacity = '';
+      bindingBar.style.pointerEvents = '';
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
+      if (lastBattleCoachBaseVisible) {
+        coachStrip.hidden = true;
+      }
+      coachStrip.style.opacity = '';
+      coachStrip.style.pointerEvents = '';
+    } else if (hudAlpha < 0.99) {
+      const alphaStr = hudAlpha.toFixed(3);
+      bindingBar.hidden = !lastBindingBaseVisible;
+      if (!bindingBar.hidden) {
+        bindingBar.style.opacity = alphaStr;
+        bindingBar.style.pointerEvents = 'none';
+      } else {
+        bindingBar.style.opacity = '';
+        bindingBar.style.pointerEvents = '';
+      }
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
+      if (lastBattleCoachBaseVisible) {
+        coachStrip.hidden = false;
+        coachStrip.style.opacity = alphaStr;
+        coachStrip.style.pointerEvents = 'none';
+      } else {
+        coachStrip.style.opacity = '';
+        coachStrip.style.pointerEvents = '';
+      }
+    } else {
+      bindingBar.hidden = !lastBindingBaseVisible;
+      bindingBar.style.opacity = '';
+      bindingBar.style.pointerEvents = '';
+      if (lastBattleCoachBaseVisible) {
+        coachStrip.hidden = false;
+      }
+      coachStrip.style.opacity = '';
+      coachStrip.style.pointerEvents = '';
+    }
+
+    const actionsVisible = !bindingBar.hidden && !battleActions.hidden;
+    const highlightSkill0 =
+      actionsVisible &&
+      lastOnboardingHighlightAction === 'skill0' &&
+      !skillBtn0.hidden &&
+      !skillBtn0.disabled;
+    const highlightSkill1 =
+      actionsVisible &&
+      lastOnboardingHighlightAction === 'skill1' &&
+      !skillBtn1.hidden &&
+      !skillBtn1.disabled;
+    const highlightSkill2 =
+      actionsVisible &&
+      lastOnboardingHighlightAction === 'skill2' &&
+      !skillBtn2.hidden &&
+      !skillBtn2.disabled;
+    const highlightPact =
+      actionsVisible &&
+      lastOnboardingHighlightAction === 'pact' &&
+      !pactBtn.hidden &&
+      !pactBtn.disabled;
+    skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
+    skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
+    skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
+    pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+  }
+
+  function setBattleHudAlpha(alpha: number): void {
+    if (destroyed || !lastIsLiveBattlePhase) {
+      return;
+    }
+    applyBattleHudAlpha(alpha);
+  }
+
   function update(vm: UiViewModel, options?: HudUpdateOptions): void {
     if (destroyed) {
       return;
@@ -2493,79 +2589,14 @@ export function mountHud(
 
     // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
     // and stays non-interactive while fading in during entrance arrival.
-    const isLiveBattlePhase =
+    lastIsLiveBattlePhase =
       vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
-    const hudAlpha =
-      isLiveBattlePhase &&
-      options?.battleHudAlpha !== undefined &&
-      Number.isFinite(options.battleHudAlpha)
-        ? Math.max(0, Math.min(1, options.battleHudAlpha))
-        : 1;
+    lastBindingBaseVisible = !bindingBar.hidden;
     const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
+    lastBattleCoachBaseVisible = isBattleCoach && !coachStrip.hidden;
+    lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
-    if (hudAlpha <= 0.01) {
-      bindingBar.hidden = true;
-      bindingBar.style.opacity = '';
-      bindingBar.style.pointerEvents = '';
-      if (inspectedSkillSlot !== null) {
-        closeSkillPopover();
-      }
-      if (isBattleCoach) {
-        coachStrip.hidden = true;
-      }
-      coachStrip.style.opacity = '';
-      coachStrip.style.pointerEvents = '';
-    } else if (hudAlpha < 0.99) {
-      const alphaStr = hudAlpha.toFixed(3);
-      if (!bindingBar.hidden) {
-        bindingBar.style.opacity = alphaStr;
-        bindingBar.style.pointerEvents = 'none';
-      } else {
-        bindingBar.style.opacity = '';
-        bindingBar.style.pointerEvents = '';
-      }
-      if (inspectedSkillSlot !== null) {
-        closeSkillPopover();
-      }
-      if (isBattleCoach && !coachStrip.hidden) {
-        coachStrip.style.opacity = alphaStr;
-        coachStrip.style.pointerEvents = 'none';
-      } else {
-        coachStrip.style.opacity = '';
-        coachStrip.style.pointerEvents = '';
-      }
-    } else {
-      bindingBar.style.opacity = '';
-      bindingBar.style.pointerEvents = '';
-      coachStrip.style.opacity = '';
-      coachStrip.style.pointerEvents = '';
-    }
-
-    const actionsVisible = !bindingBar.hidden && !battleActions.hidden;
-    const highlightSkill0 =
-      actionsVisible &&
-      activeOnboarding?.highlightAction === 'skill0' &&
-      !skillBtn0.hidden &&
-      !skillBtn0.disabled;
-    const highlightSkill1 =
-      actionsVisible &&
-      activeOnboarding?.highlightAction === 'skill1' &&
-      !skillBtn1.hidden &&
-      !skillBtn1.disabled;
-    const highlightSkill2 =
-      actionsVisible &&
-      activeOnboarding?.highlightAction === 'skill2' &&
-      !skillBtn2.hidden &&
-      !skillBtn2.disabled;
-    const highlightPact =
-      actionsVisible &&
-      activeOnboarding?.highlightAction === 'pact' &&
-      !pactBtn.hidden &&
-      !pactBtn.disabled;
-    skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
-    skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
-    skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
-    pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+    applyBattleHudAlpha(options?.battleHudAlpha);
   }
 
   function destroy(): void {
@@ -2627,5 +2658,5 @@ export function mountHud(
     root.remove();
   }
 
-  return { update, destroy };
+  return { update, setBattleHudAlpha, destroy };
 }
