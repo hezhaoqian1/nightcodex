@@ -221,3 +221,15 @@ All content IDs, prose, comments, and assets MUST follow Nightcodex originality 
 3. **Bake procedural textures in `create()`**: Pre-generate silhouette sprites, ruin tiles, lantern lightmaps, and sigil icons into Phaser's texture cache once during scene `create()` using `SpeciesDef.visualSeed`, `silhouetteId`, and `accentToken`. Never allocate `Canvas` textures or call `stateHash()` inside `update()`.
 4. **Lazy-resume WebAudio**: Create or resume the `AudioContext` strictly inside the first user gesture (`keydown` / `pointerdown`) to comply with browser autoplay policies.
 5. **Resolve display strings from `ContentPack`**: Map `speciesId`, `skillId`, `affixes`, `relic.id`, and `pactFactors.bondCondition` to localized UI text in the presentation layer — `RunState` intentionally carries zero prose.
+
+---
+
+## 7. Dual-Slot Local Save Contract (`src/save/storage.ts`)
+
+Persistence lives strictly outside `src/sim/**` (wall-clock `savedAt` exists ONLY in save wrappers, never inside `RunState`):
+
+- **`nightcodex.meta.v1` (`MetaSavePayload`)**: `{ schemaVersion: 1, savedAt, codex, unlockedRelicIds, bestFloor, runsCompleted, runsAttempted }`. Updated monotonically on first run action, codex discovery/pact, new relic pickup, `victory`/`gameover`, and `restart`. Preserved cleanly across corrupted `run` slot recovery and future-version mismatches.
+- **`nightcodex.run.v1` (`RunSavePayload`)**: `{ schemaVersion: 1, savedAt, stateHash, state }`. Saved automatically after every active `'explore' | 'battle' | 'reward'` step and cleared cleanly on `'victory'`, `'gameover'`, or `'restart'`.
+- **Integrity & Safe Downgrade**: `loadRunSave()` validates `schemaVersion === 1`, plain-object `RunState` shape, resumable phase, and exact `stateHash(state) === payload.stateHash`. Any JSON error, schema mismatch, or hash mismatch clears ONLY `nightcodex.run.v1` and degrades to a fresh run while keeping `nightcodex.meta.v1` intact. Missing `localStorage` or `QuotaExceededError` degrades without throwing.
+- **Boot Precedence**: Default URL auto-resumes a valid `nightcodex.run.v1` verbatim (`persistRun = true`, `persistMeta = true` unless `meta` is a future schema version); explicit `?seed=<int>` or `?fresh=1` (without `?resume=1`) launches an isolated fresh run (`persistRun = false`, `persistMeta = false`) without modifying saved slots; `?floors=<1..12>` resumes only when the saved run matches `maxFloors`; `?resume=1` forces resume when a valid run save exists.
+
