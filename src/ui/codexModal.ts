@@ -106,23 +106,55 @@ function saveSkippedSpecies(ids: ReadonlySet<string>): void {
 }
 
 function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
-  const habitat = entry.habitatLabel ?? '';
-  const rangeMatch = /第\s*(\d+)\s*[–\-~]\s*(\d+)\s*层/.exec(habitat);
-  if (rangeMatch) {
-    const lo = Number.parseInt(rangeMatch[1] ?? '0', 10);
-    const hi = Number.parseInt(rangeMatch[2] ?? '0', 10);
-    if (Number.isFinite(lo) && Number.isFinite(hi)) {
-      return floorNum >= lo && floorNum <= hi;
-    }
+  if (entry.floors && entry.floors.length > 0) {
+    return entry.floors.includes(floorNum);
   }
-  const singleMatch = /第\s*(\d+)\s*层/.exec(habitat);
-  if (singleMatch) {
-    const f = Number.parseInt(singleMatch[1] ?? '0', 10);
-    if (Number.isFinite(f)) {
-      return floorNum === f;
+  const habitat = entry.habitatLabel ?? '';
+  const bodyMatch = /第\s*([^层]+?)\s*层/.exec(habitat);
+  if (bodyMatch && bodyMatch[1]) {
+    const segments = bodyMatch[1]
+      .split(/[、,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    let parsedAny = false;
+    for (const seg of segments) {
+      const rangeMatch = /^(\d+)\s*[–\-~]\s*(\d+)$/.exec(seg);
+      if (rangeMatch) {
+        const lo = Number.parseInt(rangeMatch[1] ?? '0', 10);
+        const hi = Number.parseInt(rangeMatch[2] ?? '0', 10);
+        if (Number.isFinite(lo) && Number.isFinite(hi)) {
+          parsedAny = true;
+          if (floorNum >= lo && floorNum <= hi) {
+            return true;
+          }
+        }
+        continue;
+      }
+      const singleMatch = /^(\d+)$/.exec(seg);
+      if (singleMatch) {
+        const f = Number.parseInt(singleMatch[1] ?? '0', 10);
+        if (Number.isFinite(f)) {
+          parsedAny = true;
+          if (floorNum === f) {
+            return true;
+          }
+        }
+      }
+    }
+    if (parsedAny) {
+      return false;
     }
   }
   return entry.minFloor === floorNum;
+}
+
+function formatCompactCardFloorLabel(habitatLabel: string): string {
+  const trimmed = habitatLabel.trim();
+  const match = /^第\s*(.+?)\s*层(?:·.*)?$/.exec(trimmed);
+  if (match && match[1]) {
+    return `${match[1].replace(/\s+/g, '')}层`;
+  }
+  return trimmed.replace(/^第\s*/, '').replace(/\s+/g, '').replace(/·镇守$/, '');
 }
 
 const POLARITY_LABELS: Readonly<Record<AffixView['polarity'], string>> = {
@@ -906,8 +938,9 @@ export function mountCodexModal(
     const isUndiscovered = boundCount <= 0 && !isSkipped && !entry.discovered;
     const stateTag = boundCount > 0 ? 'b' : isSkipped ? 'k' : isSeen ? 's' : 'u';
     const affixKey = entry.signatureAffixes.map((a) => `${a.id}:${a.polarity}`).join(',');
+    const floorsKey = (entry.floors ?? []).join(',');
     const dprKey = String(getHiDpiRatio());
-    const cacheKey = `${entry.speciesId}|${entry.name}|${entry.clan}|${entry.element}|${entry.rarity}|${revealed ? '1' : '0'}|${stateTag}|${boundCount}|${entry.habitatLabel ?? ''}|${entry.bondHint ? '1' : '0'}|${affixKey}|${dprKey}`;
+    const cacheKey = `${entry.speciesId}|${entry.name}|${entry.clan}|${entry.element}|${entry.rarity}|${revealed ? '1' : '0'}|${stateTag}|${boundCount}|${entry.habitatLabel ?? ''}|${floorsKey}|${entry.bondHint ? '1' : '0'}|${affixKey}|${dprKey}`;
     const cached = cardCacheBySpecies.get(entry.speciesId);
     if (cached && cached.key === cacheKey) {
       cached.button.classList.toggle('nc-codex-card--selected', isSelected);
@@ -1041,7 +1074,13 @@ export function mountCodexModal(
       ),
     );
     if (entry.habitatLabel) {
-      footerRow.appendChild(createEl('span', 'nc-codex-card-floor nc-num', entry.habitatLabel));
+      const floorChip = createEl(
+        'span',
+        'nc-codex-card-floor nc-num',
+        formatCompactCardFloorLabel(entry.habitatLabel),
+      );
+      floorChip.title = entry.habitatLabel;
+      footerRow.appendChild(floorChip);
     }
     card.appendChild(footerRow);
 
@@ -1617,7 +1656,8 @@ export function mountCodexModal(
       const skillSig = (e.skills ?? [])
         .map((s) => `${s.id}:${s.trigger}:${s.costTag ?? ''}:${s.rowTarget ?? ''}`)
         .join(',');
-      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}`;
+      const floorsSig = (e.floors ?? []).join(',');
+      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${e.habitatLabel ?? ''}:${floorsSig}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}`;
     }
     return sig;
   }

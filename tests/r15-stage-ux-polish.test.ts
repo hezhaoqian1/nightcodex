@@ -34,7 +34,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
+import { BATTLE_FIXED_ANCHORS, BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
 import { drawCreature } from '../src/render/creatures';
 import { BattleVfxDirector } from '../src/render/vfx';
 import { ExploreScene } from '../src/scenes/ExploreScene';
@@ -47,8 +47,18 @@ interface RecordedText {
   readonly text: string;
   readonly x: number;
   readonly y: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly localX: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly alpha: number;
   readonly fontSize: number;
   readonly rect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number } | null;
+}
+
+interface RecordedRadialGradient {
+  readonly stops: Array<{ readonly offset: number; readonly color: string }>;
 }
 
 function parseFontPx(font: string): number {
@@ -67,6 +77,7 @@ function estimateTextWidth(text: string, fontSize: number): number {
 function createStageRecorder() {
   const ops: string[] = [];
   const texts: RecordedText[] = [];
+  const radialGradients: RecordedRadialGradient[] = [];
   let depth = 0;
   let currentFont = '700 12px monospace';
   let currentFill = '#000000';
@@ -74,8 +85,19 @@ function createStageRecorder() {
   let currentAlpha = 1;
   let tx = 0;
   let ty = 0;
+  let curSx = 1;
+  let curSy = 1;
   let nanDetected = false;
-  const stack: Array<{ font: string; fill: string; stroke: string; alpha: number; tx: number; ty: number }> = [];
+  const stack: Array<{
+    font: string;
+    fill: string;
+    stroke: string;
+    alpha: number;
+    tx: number;
+    ty: number;
+    sx: number;
+    sy: number;
+  }> = [];
 
   let pathMinX = Number.POSITIVE_INFINITY;
   let pathMaxX = Number.NEGATIVE_INFINITY;
@@ -133,7 +155,16 @@ function createStageRecorder() {
     textBaseline: 'alphabetic',
     save() {
       depth += 1;
-      stack.push({ font: currentFont, fill: currentFill, stroke: currentStroke, alpha: currentAlpha, tx, ty });
+      stack.push({
+        font: currentFont,
+        fill: currentFill,
+        stroke: currentStroke,
+        alpha: currentAlpha,
+        tx,
+        ty,
+        sx: curSx,
+        sy: curSy,
+      });
     },
     restore() {
       depth -= 1;
@@ -145,19 +176,25 @@ function createStageRecorder() {
         currentAlpha = prev.alpha;
         tx = prev.tx;
         ty = prev.ty;
+        curSx = prev.sx;
+        curSy = prev.sy;
       }
     },
     setTransform() {
       tx = 0;
       ty = 0;
+      curSx = 1;
+      curSy = 1;
     },
     translate(dx: number, dy: number) {
       checkNum(dx, dy);
-      tx += dx;
-      ty += dy;
+      tx += dx * curSx;
+      ty += dy * curSy;
     },
     scale(sx: number, sy: number) {
       checkNum(sx, sy);
+      curSx *= sx;
+      curSy *= sy;
     },
     rotate(a: number) {
       checkNum(a);
@@ -237,8 +274,14 @@ function createStageRecorder() {
       texts.push({
         opIndex,
         text,
-        x: tx + x,
-        y: ty + y,
+        x: tx + x * curSx,
+        y: ty + y * curSy,
+        originX: tx,
+        originY: ty,
+        localX: x,
+        scaleX: Math.abs(curSx),
+        scaleY: Math.abs(curSy),
+        alpha: currentAlpha,
         fontSize: parseFontPx(currentFont),
         rect: lastFilledRect,
       });
@@ -250,7 +293,14 @@ function createStageRecorder() {
       return { addColorStop() {} };
     },
     createRadialGradient() {
-      return { addColorStop() {} };
+      const stops: Array<{ readonly offset: number; readonly color: string }> = [];
+      radialGradients.push({ stops });
+      return {
+        addColorStop(offset: number, color: string) {
+          checkNum(offset);
+          stops.push({ offset, color });
+        },
+      };
     },
   } as unknown as CanvasRenderingContext2D;
 
@@ -258,6 +308,7 @@ function createStageRecorder() {
     ctx,
     ops,
     texts,
+    radialGradients,
     saveDepth: () => depth,
     nanDetected: () => nanDetected,
     mark: (tag: string): number => {
@@ -669,6 +720,173 @@ describe('R15 Stage UX Polish: Auto-Snipe Target Disambiguation, AoE Callout Ant
       expect(rec.saveDepth(), `Unbalanced save/restore for species ${sp.id}`).toBe(0);
       expect(rec.nanDetected(), `NaN detected when drawing species ${sp.id}`).toBe(false);
       expect(rec.ops.length, `No draw ops emitted for species ${sp.id}`).toBeGreaterThan(8);
+    }
+  });
+
+  it('P2-1: keeps 16-event 2-foe elemental (fire/water/wood) AoE callouts pairwise non-overlapping (including element emblem width) and clear of .nc-binding-bar, foePrimaryPlate, and turnOrderRail', () => {
+    const plate = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
+    const plateLeft = plate.cx - plate.width * 0.5;
+    const plateRight = plate.cx + plate.width * 0.5;
+    const rail = BATTLE_FIXED_ANCHORS.turnOrderRail;
+
+    for (const reducedMotion of [false, true]) {
+      const vfx = new BattleVfxDirector({ reducedMotion });
+      const allyBack0 = BATTLE_STAGE_SLOTS.allyBackSlots[0];
+      const allyBack1 = BATTLE_STAGE_SLOTS.allyBackSlots[1];
+      const allyFront = BATTLE_STAGE_SLOTS.allyFront;
+      const foeFront = BATTLE_STAGE_SLOTS.foeFront;
+      const foeBack = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+
+      // 16 distinct simultaneous events across 2 foes + 3 allies with fire/water/wood emblems
+      const burst: Array<{ ev: BattleEventView; sourcePos: typeof allyFront; targetPos: typeof foeFront; element?: 'fire' | 'water' | 'wood' }> = [
+        { ev: makeVfxEvent({ id: 'p21-1', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_front', value: 34, effectiveness: 'advantage' }), sourcePos: allyFront, targetPos: foeFront, element: 'fire' },
+        { ev: makeVfxEvent({ id: 'p21-2', kind: 'crit', sourceId: 'ally_0', targetId: 'foe_front', value: 78, effectiveness: 'advantage' }), sourcePos: allyBack0, targetPos: foeFront, element: 'water' },
+        { ev: makeVfxEvent({ id: 'p21-3', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_front', value: 29, effectiveness: 'advantage' }), sourcePos: allyBack1, targetPos: foeFront, element: 'wood' },
+        { ev: makeVfxEvent({ id: 'p21-4', kind: 'shield_break', sourceId: 'ally_2', targetId: 'foe_front', value: null }), sourcePos: allyFront, targetPos: foeFront },
+        { ev: makeVfxEvent({ id: 'p21-5', kind: 'corrode_tick', sourceId: 'ally_1', targetId: 'foe_front', value: 6, label: '蚀 -6' }), sourcePos: allyBack1, targetPos: foeFront, element: 'wood' },
+        { ev: makeVfxEvent({ id: 'p21-6', kind: 'weakness_add', sourceId: 'ally_2', targetId: 'foe_front', value: 2, label: '弱+2' }), sourcePos: allyFront, targetPos: foeFront },
+        { ev: makeVfxEvent({ id: 'p21-7', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_back', value: 31, effectiveness: 'advantage' }), sourcePos: allyFront, targetPos: foeBack, element: 'fire' },
+        { ev: makeVfxEvent({ id: 'p21-8', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_back', value: 68, effectiveness: 'advantage' }), sourcePos: allyBack1, targetPos: foeBack, element: 'wood' },
+        { ev: makeVfxEvent({ id: 'p21-9', kind: 'hit', sourceId: 'ally_0', targetId: 'foe_back', value: 27, effectiveness: 'advantage' }), sourcePos: allyBack0, targetPos: foeBack, element: 'water' },
+        { ev: makeVfxEvent({ id: 'p21-10', kind: 'echo_discharge', sourceId: 'ally_0', targetId: 'foe_back', value: 19, label: '回声 19' }), sourcePos: allyBack0, targetPos: foeBack },
+        { ev: makeVfxEvent({ id: 'p21-11', kind: 'weakness_add', sourceId: 'ally_0', targetId: 'foe_back', value: 1, label: '印 +1' }), sourcePos: allyBack0, targetPos: foeBack },
+        { ev: makeVfxEvent({ id: 'p21-12', kind: 'hit', sourceId: 'foe_front', targetId: 'ally_2', value: 24, effectiveness: 'advantage' }), sourcePos: foeFront, targetPos: allyFront, element: 'fire' },
+        { ev: makeVfxEvent({ id: 'p21-13', kind: 'ember_recoil', sourceId: 'ally_2', targetId: 'ally_2', value: 5, label: '燃血 -5' }), sourcePos: allyFront, targetPos: allyFront },
+        { ev: makeVfxEvent({ id: 'p21-14', kind: 'hit', sourceId: 'foe_back', targetId: 'ally_0', value: 21, effectiveness: 'advantage' }), sourcePos: foeBack, targetPos: allyBack0, element: 'water' },
+        { ev: makeVfxEvent({ id: 'p21-15', kind: 'hit', sourceId: 'foe_back', targetId: 'ally_1', value: 18, effectiveness: 'advantage' }), sourcePos: foeBack, targetPos: allyBack1, element: 'wood' },
+        { ev: makeVfxEvent({ id: 'p21-16', kind: 'heal', sourceId: 'ally_1', targetId: 'ally_1', value: 14 }), sourcePos: allyBack1, targetPos: allyBack1 },
+      ];
+      for (const item of burst) {
+        vfx.trigger(item.ev, {
+          sourcePos: item.sourcePos,
+          targetPos: item.targetPos,
+          ...(item.element !== undefined ? { element: item.element } : {}),
+          delayMs: 0,
+        });
+      }
+
+      let maxDrawn = 0;
+      for (const dtSec of [0.055, 0.065, 0.1, 0.15]) {
+        vfx.update(dtSec);
+        const rec = createStageRecorder();
+        vfx.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(rec.saveDepth()).toBe(0);
+        expect(rec.nanDetected()).toBe(false);
+
+        const drawn = rec.texts.map((t) => {
+          const textW = estimateTextWidth(t.text, t.fontSize);
+          // drawCallout offsets text right by (emblemSize + gap) / 2 when an element emblem is rendered
+          const emblemPlusGap = t.localX > 0 ? t.localX * 2 : 0;
+          const strokePad = Math.max(2.6, t.fontSize * 0.2);
+          const halfW = ((textW + emblemPlusGap + strokePad) * 0.5) * t.scaleX;
+          const emblemSize = t.localX > 0 ? Math.max(16, Math.round(t.fontSize * 0.78)) : 0;
+          const halfH = ((Math.max(t.fontSize, emblemSize) + strokePad) * 0.5) * t.scaleY;
+          return {
+            text: t.text,
+            hasElement: t.localX > 0,
+            x: t.originX,
+            y: t.originY,
+            halfW,
+            halfH,
+          };
+        });
+        maxDrawn = Math.max(maxDrawn, drawn.length);
+
+        for (let i = 0; i < drawn.length; i += 1) {
+          const a = drawn[i]!;
+          expect(a.y - a.halfH, `reduced=${reducedMotion} "${a.text}" clipped top HUD`).toBeGreaterThanOrEqual(48);
+
+          // Must clear .nc-binding-bar (12..790, y >= 424)
+          const hitsBindingBar = a.x - a.halfW < 790 && a.y + a.halfH > 424;
+          expect(
+            hitsBindingBar,
+            `reduced=${reducedMotion} "${a.text}" (${a.x.toFixed(1)},${a.y.toFixed(1)}, hw=${a.halfW.toFixed(1)}, hh=${a.halfH.toFixed(1)}) overlapped .nc-binding-bar`,
+          ).toBe(false);
+
+          // Must clear foePrimaryPlate (cx=780, y=104, w=268, h=90)
+          const hitsFoePlate =
+            a.x + a.halfW > plateLeft &&
+            a.x - a.halfW < plateRight &&
+            a.y + a.halfH > plate.y &&
+            a.y - a.halfH < plate.y + plate.height;
+          expect(
+            hitsFoePlate,
+            `reduced=${reducedMotion} "${a.text}" (${a.x.toFixed(1)},${a.y.toFixed(1)}, hw=${a.halfW.toFixed(1)}, hh=${a.halfH.toFixed(1)}) overlapped foePrimaryPlate`,
+          ).toBe(false);
+
+          // Must clear turnOrderRail
+          const hitsTurnRail =
+            a.y - a.halfH < rail.y + 22 &&
+            a.x + a.halfW > rail.x - 270 &&
+            a.x - a.halfW < rail.x + 270;
+          expect(
+            hitsTurnRail,
+            `reduced=${reducedMotion} "${a.text}" (${a.x.toFixed(1)},${a.y.toFixed(1)}) overlapped turnOrderRail`,
+          ).toBe(false);
+
+          for (let j = i + 1; j < drawn.length; j += 1) {
+            const b = drawn[j]!;
+            expect(
+              boxesOverlap(a, b),
+              `reduced=${reducedMotion} overlap between "${a.text}" (${a.x.toFixed(1)},${a.y.toFixed(1)}, hw=${a.halfW.toFixed(1)}) and "${b.text}" (${b.x.toFixed(1)},${b.y.toFixed(1)}, hw=${b.halfW.toFixed(1)})`,
+            ).toBe(false);
+          }
+        }
+      }
+      expect(maxDrawn).toBe(16);
+    }
+  });
+
+  it('P2-3: raises minor callout alpha to 0.90 for Protanopia contrast margin while preserving 13px size and non-bouncy scale', () => {
+    for (const reducedMotion of [false, true]) {
+      const vfx = new BattleVfxDirector({ reducedMotion });
+      vfx.trigger(
+        makeVfxEvent({ id: 'p23-minor', kind: 'weakness_add', sourceId: 'ally_2', targetId: 'foe_front', value: 1, label: '印 +1' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+      );
+      vfx.update(0.18);
+      const rec = createStageRecorder();
+      vfx.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      expect(rec.saveDepth()).toBe(0);
+
+      const minor = rec.texts.find((t) => t.text === '印 +1');
+      expect(minor).toBeDefined();
+      expect(minor!.fontSize).toBe(13);
+      expect(minor!.alpha).toBeCloseTo(0.9, 4);
+      expect(minor!.scaleX).toBeLessThanOrEqual(1.0);
+    }
+  });
+
+  it('P2-4: caches unit-alpha creature hit-flash radial gradient across repeated frames on the same ctx with balanced save/restore', () => {
+    const rec = createStageRecorder();
+    const spec = {
+      speciesId: 'ember_candle',
+      clan: 'ember' as const,
+      element: 'fire' as const,
+      facing: 'left' as const,
+      hitFlash: 0.9,
+    };
+
+    const isFlashGrad = (g: RecordedRadialGradient): boolean =>
+      g.stops.some((s) => s.color.includes('255, 246, 223') || s.color.includes('0.940'));
+
+    // Frame 1: allocates exactly 1 cached flash radial gradient with warm ivory-gold stops
+    drawCreature(rec.ctx, spec, 64, 64, 128, 0.25);
+    expect(rec.saveDepth()).toBe(0);
+    expect(rec.nanDetected()).toBe(false);
+    const frame1FlashGrads = rec.radialGradients.filter(isFlashGrad);
+    expect(frame1FlashGrads.length, 'Frame 1 should allocate exactly 1 cached flash radial gradient').toBe(1);
+
+    // Frame 2 (same ctx, hitFlash: 0.9) & Frame 3 (decayed hitFlash: 0.45): strictly 0 new flash gradient allocations
+    drawCreature(rec.ctx, spec, 64, 64, 128, 0.27);
+    drawCreature(rec.ctx, { ...spec, hitFlash: 0.45 }, 64, 64, 128, 0.29);
+    expect(rec.saveDepth()).toBe(0);
+    expect(rec.nanDetected()).toBe(false);
+    const totalFlashGrads = rec.radialGradients.filter(isFlashGrad);
+    expect(totalFlashGrads.length, 'Repeated frames on same ctx must reuse the cached flash radial gradient').toBe(1);
+    for (const stop of totalFlashGrads[0]!.stops) {
+      expect(stop.color.toLowerCase()).not.toContain('255, 255, 255');
+      expect(stop.color.toLowerCase()).not.toBe('#ffffff');
     }
   });
 });

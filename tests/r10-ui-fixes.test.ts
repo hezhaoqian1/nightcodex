@@ -615,7 +615,7 @@ describe('R10 UI Fixes — Motion Contract, Copy Hygiene, 720p Layout, Affix A11
     expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*max-height:\s*106px/);
     expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*padding:\s*6px\s+10px/);
     expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*overflow:\s*hidden/);
-    expect(block780).toMatch(/\.nc-relic-popover\s*\{[^}]*max-height:\s*122px/);
+    expect(block780).toMatch(/\.nc-relic-popover\s*\{[^}]*max-height:\s*144px/);
     expect(block780).toMatch(/\.nc-relic-popover\s*\{[^}]*overflow-y:\s*auto/);
 
     // 2. Single-row .nc-battle-actions and .nc-binding-bottom + ellipsis on .nc-condition-pill

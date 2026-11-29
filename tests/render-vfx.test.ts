@@ -2329,7 +2329,7 @@ describe('BattleVfxDirector — Delayed beat VFX sync (StageEffect, CameraShake,
 });
 
 describe('BattleVfxDirector — 2-Tier Callout Visual Hierarchy', () => {
-  it('renders weakness_add minor callouts at 13px weight 600 with 560ms lifetime, alpha<=0.82, gentle scale-in, and strictly subordinate to disadvantage damage (17px, 720ms)', () => {
+  it('renders weakness_add minor callouts at 13px weight 600 with 560ms lifetime, alpha<=0.90, gentle scale-in, and strictly subordinate to disadvantage damage (17px, 720ms)', () => {
     const dir = new BattleVfxDirector();
     dir.trigger(
       makeEvent({ id: 'ev_minor_seal', kind: 'weakness_add', targetId: 'foe_1', value: 1, label: '印 +1' }),
@@ -2369,7 +2369,7 @@ describe('BattleVfxDirector — 2-Tier Callout Visual Hierarchy', () => {
     // Stroke width & opacity hierarchy
     expect(minorStroke!.lineWidth).toBeCloseTo(2.6, 4);
     expect(disadvStroke!.lineWidth).toBeGreaterThanOrEqual(3.5);
-    expect(minorFill!.globalAlpha).toBeCloseTo(0.82, 4);
+    expect(minorFill!.globalAlpha).toBeCloseTo(0.9, 4);
     expect(disadvFill!.globalAlpha).toBeCloseTo(1, 4);
 
     // Scale-in: minor stays within gentle [0.9, 1.0] (no 1.12 overshoot), while major overshoots > 1.0
@@ -2389,7 +2389,7 @@ describe('BattleVfxDirector — 2-Tier Callout Visual Hierarchy', () => {
     const disadv450 = rec450.texts.find((t) => t.op === 'fillText' && t.text === '19 阻▼');
     expect(minor450).toBeDefined();
     expect(minor450!.globalAlpha).toBeGreaterThan(0.05);
-    expect(minor450!.globalAlpha).toBeLessThan(0.82);
+    expect(minor450!.globalAlpha).toBeLessThan(0.9);
     expect(disadv450).toBeDefined();
     expect(disadv450!.globalAlpha).toBeCloseTo(1, 4);
 
@@ -2405,7 +2405,7 @@ describe('BattleVfxDirector — 2-Tier Callout Visual Hierarchy', () => {
     dir.update(0.16);
     expect(dir.getActiveEffectCount()).toBe(0);
 
-    // Reduced motion keeps minor callouts at scale(1,1) with 600 13px and alpha <= 0.82
+    // Reduced motion keeps minor callouts at scale(1,1) with 600 13px and alpha <= 0.90
     const rmDir = new BattleVfxDirector({ reducedMotion: true });
     rmDir.trigger(
       makeEvent({ id: 'ev_minor_rm', kind: 'weakness_add', targetId: 'foe_1', value: 2 }),
@@ -2418,7 +2418,7 @@ describe('BattleVfxDirector — 2-Tier Callout Visual Hierarchy', () => {
     const rmMinor = recRm.texts.find((t) => t.op === 'fillText' && t.text === '弱+2');
     expect(rmMinor).toBeDefined();
     expect(rmMinor!.font.startsWith('600 13px ')).toBe(true);
-    expect(rmMinor!.globalAlpha).toBeCloseTo(0.82, 4);
+    expect(rmMinor!.globalAlpha).toBeCloseTo(0.9, 4);
     expect(recRm.scales).toEqual([{ x: 1, y: 1 }]);
   });
 });

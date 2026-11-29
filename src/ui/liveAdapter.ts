@@ -70,6 +70,7 @@ export interface LiveAdapterOptions {
 interface SpeciesHabitatInfo {
   readonly minFloor: number;
   readonly maxFloor: number;
+  readonly floors: readonly number[];
   readonly hasBossEncounter: boolean;
 }
 
@@ -136,7 +137,7 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
   const relicsById = new Map<string, RelicDef>();
   const mutableHabitat = new Map<
     string,
-    { minFloor: number; maxFloor: number; hasBossEncounter: boolean }
+    { minFloor: number; maxFloor: number; floorSet: Set<number>; hasBossEncounter: boolean }
   >();
 
   const recordHabitat = (speciesId: string, floorMin: number, floorMax: number, isBoss: boolean): void => {
@@ -146,13 +147,22 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     }
     const minF = Math.max(1, Math.floor(floorMin));
     const maxF = Math.max(minF, Math.floor(floorMax));
-    const existing = mutableHabitat.get(id);
+    let existing = mutableHabitat.get(id);
     if (existing === undefined) {
-      mutableHabitat.set(id, { minFloor: minF, maxFloor: maxF, hasBossEncounter: isBoss });
+      existing = {
+        minFloor: minF,
+        maxFloor: maxF,
+        floorSet: new Set<number>(),
+        hasBossEncounter: isBoss,
+      };
+      mutableHabitat.set(id, existing);
     } else {
       existing.minFloor = Math.min(existing.minFloor, minF);
       existing.maxFloor = Math.max(existing.maxFloor, maxF);
       existing.hasBossEncounter = existing.hasBossEncounter || isBoss;
+    }
+    for (let f = minF; f <= maxF; f += 1) {
+      existing.floorSet.add(f);
     }
   };
 
@@ -183,22 +193,56 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     }
   }
 
-  return { speciesById, skillsById, affixesById, relicsById, habitatBySpecies: mutableHabitat };
+  const habitatBySpecies = new Map<string, SpeciesHabitatInfo>();
+  for (const [id, info] of mutableHabitat) {
+    const floors = Array.from(info.floorSet).sort((a, b) => a - b);
+    habitatBySpecies.set(id, {
+      minFloor: floors[0] ?? info.minFloor,
+      maxFloor: floors[floors.length - 1] ?? info.maxFloor,
+      floors,
+      hasBossEncounter: info.hasBossEncounter,
+    });
+  }
+
+  return { speciesById, skillsById, affixesById, relicsById, habitatBySpecies };
+}
+
+function formatFloorRuns(sortedFloors: readonly number[]): string {
+  if (sortedFloors.length === 0) {
+    return '';
+  }
+  const runs: string[] = [];
+  let runStart = sortedFloors[0]!;
+  let runEnd = runStart;
+  for (let i = 1; i < sortedFloors.length; i += 1) {
+    const floor = sortedFloors[i]!;
+    if (floor === runEnd) {
+      continue;
+    }
+    if (floor === runEnd + 1) {
+      runEnd = floor;
+    } else {
+      runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
+      runStart = floor;
+      runEnd = floor;
+    }
+  }
+  runs.push(runStart === runEnd ? String(runStart) : `${runStart}–${runEnd}`);
+  return runs.join('、');
 }
 
 function formatHabitat(habitat: SpeciesHabitatInfo | undefined): {
   readonly minFloor?: number;
+  readonly floors?: readonly number[];
   readonly habitatLabel?: string;
 } {
-  if (habitat === undefined) {
+  if (habitat === undefined || habitat.floors.length === 0) {
     return {};
   }
-  const range =
-    habitat.minFloor === habitat.maxFloor
-      ? `第 ${habitat.minFloor} 层`
-      : `第 ${habitat.minFloor}–${habitat.maxFloor} 层`;
+  const range = `第 ${formatFloorRuns(habitat.floors)} 层`;
   return {
     minFloor: habitat.minFloor,
+    floors: habitat.floors,
     habitatLabel: habitat.hasBossEncounter ? `${range}·镇守` : range,
   };
 }

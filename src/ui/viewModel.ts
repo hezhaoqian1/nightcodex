@@ -226,6 +226,7 @@ export interface CodexEntryView {
   readonly signatureAffixes: readonly AffixView[];
   readonly bondHint: string | null;
   readonly minFloor?: number;
+  readonly floors?: readonly number[];
   readonly habitatLabel?: string;
   readonly baseStats?: CodexBaseStatsView;
   readonly skills?: readonly CodexSkillSummaryView[];
