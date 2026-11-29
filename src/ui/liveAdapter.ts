@@ -13,6 +13,7 @@ import { SPECIES_BY_ID } from '../data/index';
 import { CLAN_LABELS, ELEMENT_LABELS } from '../render/palette';
 import type {
   AffixDef,
+  BattleState,
   Clan,
   ContentPack,
   CreatureInstance,
@@ -51,6 +52,7 @@ import type {
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
+  UnitBondBadgeView,
   UnitClanTelemetryView,
   UnitView,
 } from './viewModel';
@@ -297,6 +299,115 @@ export function formatBondConditionLabel(condition: PactConditionDef | null | un
       return `需以五行克制命中 ${condition.value ?? 1} 次`;
     case 'hp_below_pct':
       return `需将目标生命压至 ${condition.value ?? 50}% 以下`;
+  }
+}
+
+export interface EnemyBondProgress {
+  readonly badge: UnitBondBadgeView;
+  readonly progress: string | null;
+}
+
+type BondProgressBattleSlice = Pick<
+  BattleState,
+  'enemies' | 'enemyShieldBroken' | 'brokenEnemyUids' | 'enemyAdvantageHits' | 'enemyAdvantageHitsByUid'
+>;
+
+function resolveEnemyAdvantageHitsForUid(
+  enemyUid: string,
+  battle: Pick<BattleState, 'enemyAdvantageHits' | 'enemyAdvantageHitsByUid'>,
+): number {
+  const byUid = battle.enemyAdvantageHitsByUid;
+  if (byUid !== undefined && byUid !== null && typeof byUid === 'object' && !Array.isArray(byUid)) {
+    const rawPerEnemy = Object.prototype.hasOwnProperty.call(byUid, enemyUid)
+      ? byUid[enemyUid]
+      : 0;
+    return typeof rawPerEnemy === 'number' && Number.isFinite(rawPerEnemy)
+      ? Math.max(0, Math.floor(rawPerEnemy))
+      : 0;
+  }
+  return Number.isFinite(battle.enemyAdvantageHits)
+    ? Math.max(0, Math.floor(battle.enemyAdvantageHits))
+    : 0;
+}
+
+/**
+ * Pure read-only projection of an enemy's live bond-condition progress & compact status badge.
+ * Mirrors `src/sim/battle/combat.ts` per-UID isolation (`brokenEnemyUids`, `enemyAdvantageHitsByUid`)
+ * and strict `<` `hp_below_pct` semantics without mutating simulation state.
+ */
+export function computeEnemyBondProgress(
+  enemy: CreatureInstance,
+  species: SpeciesDef | undefined,
+  battle: BondProgressBattleSlice,
+  conditionOverride?: PactConditionDef | null,
+): EnemyBondProgress | null {
+  if (!Number.isFinite(enemy.hp) || enemy.hp <= 0) {
+    return null;
+  }
+  const condition = conditionOverride !== undefined ? conditionOverride : species?.bondCondition;
+  if (!condition || condition.kind === 'none') {
+    return null;
+  }
+  switch (condition.kind) {
+    case 'shield_broken': {
+      const met = Array.isArray(battle.brokenEnemyUids)
+        ? battle.brokenEnemyUids.includes(enemy.uid)
+        : battle.enemyShieldBroken === true;
+      return {
+        badge: { label: met ? '破盾✓' : '待破盾', met },
+        progress: null,
+      };
+    }
+    case 'advantage_hits': {
+      const req =
+        condition.value !== undefined && Number.isFinite(condition.value)
+          ? Math.max(1, Math.floor(condition.value))
+          : 1;
+      const cur = resolveEnemyAdvantageHitsForUid(enemy.uid, battle);
+      const met = cur >= req;
+      return {
+        badge: { label: met ? '克制✓' : `克${cur}/${req}`, met },
+        progress: `${Math.min(cur, req)}/${req}`,
+      };
+    }
+    case 'min_weakness': {
+      const req =
+        condition.value !== undefined && Number.isFinite(condition.value)
+          ? Math.max(1, Math.floor(condition.value))
+          : 1;
+      const cur = Number.isFinite(enemy.weakness) ? Math.max(0, Math.floor(enemy.weakness)) : 0;
+      const met = cur >= req;
+      return {
+        badge: { label: met ? `弱${cur}/${req}✓` : `弱${cur}/${req}`, met },
+        progress: `${Math.min(cur, req)}/${req}`,
+      };
+    }
+    case 'hp_below_pct': {
+      const req =
+        condition.value !== undefined && Number.isFinite(condition.value)
+          ? Math.max(1, Math.min(99, Math.floor(condition.value)))
+          : 50;
+      const safeMaxHp = Number.isFinite(enemy.maxHp) ? Math.max(0, Math.floor(enemy.maxHp)) : 0;
+      const safeHp = Number.isFinite(enemy.hp) ? Math.max(0, Math.floor(enemy.hp)) : 0;
+      const pct =
+        safeMaxHp > 0 ? Math.max(0, Math.min(100, Math.floor((safeHp * 100) / safeMaxHp))) : 100;
+      const met = safeMaxHp > 0 && safeHp * 100 < safeMaxHp * req;
+      return {
+        badge: { label: met ? `血${pct}%✓` : `血${pct}%/${req}%`, met },
+        progress: `${pct}%`,
+      };
+    }
+    case 'clear_adds': {
+      const livingCount = (battle.enemies ?? []).filter(
+        (e) => Number.isFinite(e.hp) && e.hp > 0,
+      ).length;
+      const addsRemaining = Math.max(0, livingCount - 1);
+      const met = livingCount <= 1;
+      return {
+        badge: { label: met ? '清场✓' : `余${addsRemaining}随`, met },
+        progress: met ? null : `余 ${addsRemaining} 随从`,
+      };
+    }
   }
 }
 
@@ -693,6 +804,7 @@ function projectUnit(
   hasExplicitTarget = false,
   relics?: RunState['relics'],
   triggeredOnceKeys?: readonly string[],
+  bondStatusBadge?: UnitBondBadgeView,
 ): UnitView {
   const skills =
     side === 'ally'
@@ -730,6 +842,7 @@ function projectUnit(
     spd: resolveEffectiveSpd(unit),
     ...(statuses.length > 0 ? { statuses } : {}),
     ...(clanTelemetry !== undefined ? { clanTelemetry } : {}),
+    ...(bondStatusBadge !== undefined ? { bondStatusBadge } : {}),
     affixes: unit.affixes.map((id) => projectAffix(id, index)),
     ...(skills.length > 0 ? { skills } : {}),
   };
@@ -1616,9 +1729,44 @@ function projectBattle(
   const activeFoeIdx =
     livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
 
-  const foes: UnitView[] = rawEnemies.map((enemy, idx) =>
-    projectUnit(enemy, 'foe', idx === activeFoeIdx, battle.isBoss && idx === 0, index),
-  );
+  const rawPactTarget =
+    (battle.pactTargetUid !== null
+      ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid)
+      : undefined) ??
+    rawEnemies.find((enemy) => enemy.hp > 0) ??
+    rawEnemies[0] ??
+    null;
+
+  const pactFactors = battle.pactFactors;
+
+  const foes: UnitView[] = rawEnemies.map((enemy, idx) => {
+    const isBossUnit = battle.isBoss && idx === 0;
+    const speciesDef = index.speciesById.get(enemy.speciesId);
+    const isPactTarget = rawPactTarget !== null && enemy.uid === rawPactTarget.uid;
+    const effectiveCondition: PactConditionDef | null | undefined =
+      (isPactTarget &&
+      pactFactors?.bondCondition !== undefined &&
+      pactFactors.bondCondition !== null
+        ? pactFactors.bondCondition
+        : undefined) ??
+      speciesDef?.bondCondition ??
+      (isBossUnit ? { kind: 'shield_broken' } : undefined);
+    const bondProgress = computeEnemyBondProgress(enemy, speciesDef, battle, effectiveCondition);
+    return projectUnit(
+      enemy,
+      'foe',
+      idx === activeFoeIdx,
+      isBossUnit,
+      index,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      bondProgress?.badge,
+    );
+  });
 
   const pactTarget =
     (battle.pactTargetUid !== null
@@ -1628,7 +1776,18 @@ function projectBattle(
     foes[0] ??
     null;
 
-  const pactFactors = battle.pactFactors;
+  const pactBondProgress =
+    rawPactTarget !== null &&
+    pactFactors?.bondCondition !== undefined &&
+    pactFactors.bondCondition !== null
+      ? computeEnemyBondProgress(
+          rawPactTarget,
+          index.speciesById.get(rawPactTarget.speciesId),
+          battle,
+          pactFactors.bondCondition,
+        )
+      : null;
+
   const breakdown = pactFactors?.breakdown;
   const attemptsRemaining = Math.max(0, (battle.maxPactAttempts ?? 0) - (battle.pactAttempts ?? 0));
   const binding: BindingTelemetryView | null =
@@ -1646,6 +1805,7 @@ function projectBattle(
             hostilityPenaltyPct: bpToDisplayPct(breakdown?.hostilityPenaltyBp ?? 0),
           },
           bondConditionLabel: formatBondConditionLabel(pactFactors.bondCondition),
+          bondConditionProgress: pactBondProgress?.progress ?? null,
           conditionMet: pactFactors.conditionMet,
           attemptsRemaining,
           maxAttempts: battle.maxPactAttempts,

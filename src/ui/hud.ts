@@ -62,6 +62,18 @@ const RELIC_CATEGORY_LABELS: Readonly<Record<RelicView['category'], string>> = {
   pact: '结契遗物',
 };
 
+const AFFIX_POLARITY_GLYPHS: Readonly<Record<UnitView['affixes'][number]['polarity'], string>> = {
+  positive: '▲',
+  tradeoff: '◆',
+  cursed: '▼',
+};
+
+const AFFIX_POLARITY_LABELS: Readonly<Record<UnitView['affixes'][number]['polarity'], string>> = {
+  positive: '增益',
+  tradeoff: '权衡',
+  cursed: '异变',
+};
+
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
   if (typeof window !== 'undefined') {
     if (window.innerWidth <= 1120 || window.innerHeight <= 680) {
@@ -549,6 +561,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.button.disabled = true;
     slot.button.removeAttribute('aria-pressed');
     slot.button.setAttribute('aria-label', `空位 ${index + 1}`);
+    slot.button.title = '';
     slot.activeSeal.hidden = true;
     slot.emptyLabel.hidden = false;
     slot.contentWrap.style.display = 'none';
@@ -582,12 +595,24 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     ? 'nc-party-slot nc-party-slot--active'
     : 'nc-party-slot';
   slot.button.setAttribute('aria-pressed', String(unit.isActive));
-  const affixSummaryAria =
-    unit.affixes.length > 0 ? `，词条：${unit.affixes.map((a) => a.name).join('、')}` : '';
+  const affixDetails =
+    unit.affixes.length > 0
+      ? unit.affixes
+          .map(
+            (a) =>
+              `${AFFIX_POLARITY_GLYPHS[a.polarity]}${a.name}（${AFFIX_POLARITY_LABELS[a.polarity]}：${a.summary}）`,
+          )
+          .join('；')
+      : '';
+  const affixSummaryAria = affixDetails.length > 0 ? `，词条：${affixDetails}` : '';
   slot.button.setAttribute(
     'aria-label',
     `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}`,
   );
+  slot.button.title =
+    affixDetails.length > 0
+      ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
+      : `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）`;
   slot.activeSeal.hidden = !unit.isActive;
   slot.emptyLabel.hidden = true;
   slot.contentWrap.style.display = 'flex';
@@ -643,21 +668,26 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   }
   slot.clanLabel.textContent = CLAN_LABELS[unit.clan].short;
 
-  // Compact rolled affix short tag(s) in emblems row (0px extra card height; full hover description)
-  const nextAffixKey = unit.affixes.map((a) => `${a.id}:${a.polarity}:${a.name}`).join('|');
+  // Compact rolled affix short tag(s) in emblems row (0px extra card height; non-color polarity glyph + full tooltip)
+  const nextAffixKey = unit.affixes
+    .map((a) => `${a.id}:${a.polarity}:${a.name}:${a.summary}`)
+    .join('|');
   if (slot.affixKey !== nextAffixKey) {
     slot.affixKey = nextAffixKey;
     slot.affixWrap.replaceChildren();
     if (unit.affixes.length > 0) {
       slot.affixWrap.hidden = false;
       const fullTooltip = unit.affixes
-        .map((a) => `${a.name}：${a.summary}`)
+        .map(
+          (a) =>
+            `${AFFIX_POLARITY_GLYPHS[a.polarity]} ${a.name}（${AFFIX_POLARITY_LABELS[a.polarity]}）：${a.summary}`,
+        )
         .join('；');
       const first = unit.affixes[0]!;
       const primaryChip = createEl(
         'span',
         `nc-affix-chip nc-affix-chip--${first.polarity}`,
-        first.name,
+        `${AFFIX_POLARITY_GLYPHS[first.polarity]}${first.name}`,
       );
       primaryChip.title = fullTooltip;
       slot.affixWrap.appendChild(primaryChip);
@@ -1641,15 +1671,20 @@ export function mountHud(
 
     if (binding.bondConditionLabel) {
       conditionPill.hidden = false;
+      const progressText = binding.bondConditionProgress?.trim() ?? '';
+      const progressSuffix = progressText.length > 0 ? `（${progressText}）` : '';
       if (binding.conditionMet) {
         conditionPill.className = 'nc-condition-pill nc-condition-pill--met';
-        conditionPill.textContent = `✓ 条件达成：${binding.bondConditionLabel}`;
+        conditionPill.textContent = `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`;
       } else {
         conditionPill.className = 'nc-condition-pill nc-condition-pill--unmet';
-        conditionPill.textContent = `✕ 未满足：${binding.bondConditionLabel}`;
+        conditionPill.textContent = `✕ 未满足：${binding.bondConditionLabel}${progressSuffix}`;
       }
+      conditionPill.title = conditionPill.textContent ?? '';
     } else {
       conditionPill.hidden = true;
+      conditionPill.textContent = '';
+      conditionPill.title = '';
     }
 
     const hasInteractiveActions =
@@ -1730,7 +1765,7 @@ export function mountHud(
             : `[P] 结契 ${chance}%`;
       const isPartyFull = battle.allies.length >= 3;
       pactBtn.title = isPartyFull
-        ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将自动替换后排伤势最重或较弱成员）`
+        ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将打开替换槽位选择，可自主指定替换后排成员）`
         : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
 
       const canFlee = battle.canFlee !== false && battle.isBoss !== true;
@@ -2121,11 +2156,14 @@ export function mountHud(
     motionBtn.setAttribute('aria-pressed', String(isReducedMode));
     motionBtn.className = isReducedMode ? 'nc-btn nc-motion-btn nc-btn--active' : 'nc-btn nc-motion-btn';
     motionBtn.title = osAutoReduced
-      ? '当前：精简（跟随系统「减少动画」关闭震屏、闪白与大片粒子；走路、灰者滑移与战斗位移照常播放）。点击可切回完整动画。'
+      ? '当前：精简（跟随系统「减少动画」关闭震屏、受击暖闪与大片粒子；走路、游荡异兽滑移与战斗位移照常播放）。点击可切回完整动画。'
       : isReducedMode
-        ? '当前：精简动画（已关闭震屏、闪白与大片粒子；保留走路、灰者滑移与战斗位移）。点击切换回完整。'
-        : '当前：完整动画（含震屏、闪白与粒子特效）。点击切换为精简模式。';
+        ? '当前：精简动画（已关闭震屏、受击暖闪与大片粒子；保留走路、游荡异兽滑移与战斗位移）。点击切换回完整。'
+        : '当前：完整动画（含震屏、受击暖闪与粒子特效）。点击切换为精简模式。';
     root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
+    if (container.dataset) {
+      container.dataset.ncMotion = isReducedMode ? 'reduced' : 'full';
+    }
 
     muteBtn.textContent = vm.audioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
     muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
@@ -2264,6 +2302,9 @@ export function mountHud(
       pendingResizeRafId = null;
     }
     window.removeEventListener('resize', onWindowResize);
+    if (container.dataset) {
+      delete container.dataset.ncMotion;
+    }
     root.remove();
   }
 
