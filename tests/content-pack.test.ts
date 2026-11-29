@@ -465,8 +465,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
-      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2600 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1700, target: 'self' } },
+      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2200 } }],
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 2000, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -480,7 +480,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 300, target: 'self' } },
     });
     expect(relicById.get('relic_fracture_mirror')).toMatchObject({
-      category: 'pact',
+      category: 'combat',
       effects: [
         {
           hook: 'on_hit',
@@ -488,7 +488,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1100 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1800 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -701,8 +701,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(f1Moss?.partnerSpeciesId).toBe('ember_candle');
     expect(f1Moss?.encounterId).toBe('enc_f1_moss_candle');
     expect(f1Moss?.enemySlots).toEqual([
-      { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 6000 },
-      { speciesId: 'ember_candle', row: 'back', levelScaleBp: 5300 },
+      { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 4700 },
+      { speciesId: 'ember_candle', row: 'back', levelScaleBp: 4000 },
     ]);
     const f1Rust = CONTENT_PACK.encounters.find(
       (e) => e.floorMin === 1 && e.speciesId === 'corrode_rust' && e.tier === 'elite',
@@ -711,7 +711,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(f1Rust?.enemySlots?.[0]).toEqual({
       speciesId: 'corrode_rust',
       row: 'front',
-      levelScaleBp: 6400,
+      levelScaleBp: 5600,
       extraShield: 6,
     });
     expect(
@@ -2479,9 +2479,33 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // 2. P2-1: docs/PARITY.md §6 must track current combat.ts/sim.ts lines and docs/BALANCE.md must not cite stale echoRatio 0.60
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
-    expect(parityDoc, 'PARITY.md §6 must sync updated createInitialBattleState line').toContain('combat.ts:1816');
-    expect(parityDoc, 'PARITY.md §6 must sync updated runStandaloneBattleTrace line').toContain('L2846');
+    expect(parityDoc, 'PARITY.md §6 must sync updated createInitialBattleState line').toContain('combat.ts:1824');
+    expect(parityDoc, 'PARITY.md §6 must sync updated runStandaloneBattleTrace line').toContain('L2860');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
     expect(balanceDoc, 'BALANCE.md must not cite stale echoRatio 0.30~0.60 after R8').not.toContain('0.30~0.60');
+  });
+
+  it('prevents Round-10 doc drift regressions (P1-3 PARITY.md §6 combat.ts lines, CODEX.md §9 R15 habitatLabels, BALANCE.md affix name)', () => {
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    for (const ref of [
+      'combat.ts:1694',
+      'combat.ts:1824',
+      'combat.ts:1879',
+      'combat.ts:1959',
+      'combat.ts:3790',
+      'combat.ts:3890',
+    ]) {
+      expect(parityDoc, `PARITY.md §6 must track shifted ${ref}`).toContain(ref);
+    }
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexDoc, 'CODEX.md §9 must sync echo_chime non-contiguous habitat').toContain('`echo_chime` · 幽鸣 · 稀有 · 第 3、5 层');
+    expect(codexDoc, 'CODEX.md §9 must sync ember_kiln non-contiguous habitat').toContain('`ember_kiln` · 残薪 · 稀有 · 第 3、5 层·镇守');
+    expect(codexDoc, 'CODEX.md §9 must sync echo_string non-contiguous habitat').toContain('`echo_string` · 幽鸣 · 罕见 · 第 2、4 层');
+    expect(codexDoc, 'CODEX.md §9 must sync corrode_abyss non-contiguous habitat').toContain('`corrode_abyss` · 蚀渊 · 稀有 · 第 3、5 层·镇守');
+    expect(codexDoc, 'CODEX.md §9 must sync ember_phosphor non-contiguous habitat').toContain('`ember_phosphor` · 残薪 · 罕见 · 第 2、4 层');
+
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    expect(balanceDoc, 'BALANCE.md must not cite nonexistent affix name 哑印 (use 锁息)').not.toContain('哑印');
   });
 });

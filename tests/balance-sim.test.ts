@@ -2759,4 +2759,91 @@ describe('Nightcodex headless balance simulator', () => {
       `Rare affix_dark_stillness (${String(lockDark)}) must beat Uncommon affix_mute_seal (${String(lockMute)})`,
     ).toBeGreaterThan(lockMute);
   });
+
+  it('prevents Round-10 deep-audit balance & dead-slot regressions (P0-1 compass > lantern, P0-2 echo_drum [L] shatter >= 5%, P0-4 casket cap <= +10pp, P0-5 ember_forge cap, P1-2 affix ladders, P1-4 garrison_plate & war_drum)', () => {
+    const countRuns = (
+      squad: readonly [string, string, string] | undefined,
+      seedStart: number,
+      n: number,
+      relicId?: string,
+    ): number => {
+      let w = 0;
+      for (let i = 0; i < n; i += 1) {
+        const res = simulateRun(CODEX_DATASET, seedStart + i, {
+          maxFloor: 5,
+          ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+          ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+        });
+        if (res.cleared) w += 1;
+      }
+      return w;
+    };
+
+    // 1. P0-1: Uncommon relic_shadow_compass must beat Common relic_night_lantern on N=1000 general causal runs
+    const genLantern = countRuns(undefined, 91001, 1000, 'relic_night_lantern');
+    const genCompass = countRuns(undefined, 91001, 1000, 'relic_shadow_compass');
+    expect(
+      genCompass,
+      `Uncommon relic_shadow_compass (${String(genCompass)}) must >= Common relic_night_lantern (${String(genLantern)})`,
+    ).toBeGreaterThanOrEqual(genLantern);
+
+    // 2. P0-2: echo_drum [L] echo_shatter must cast >= 5% of active turns (5x lift over 1.0% charge-starved dead slot)
+    let drumTurns = 0;
+    let drumShatters = 0;
+    for (let i = 0; i < 120; i += 1) {
+      const res = simulateRun(CODEX_DATASET, 72001 + i, {
+        maxFloor: 5,
+        startingSpeciesIds: ['echo_drum', 'corrode_moss', 'ember_candle'],
+      });
+      drumTurns += res.speciesActiveTurns.echo_drum ?? 0;
+      drumShatters += res.skillUseCount.echo_shatter ?? 0;
+    }
+    const shatterRate = drumTurns > 0 ? drumShatters / drumTurns : 0;
+    expect(
+      shatterRate,
+      `echo_drum echo_shatter cast rate (${(shatterRate * 100).toFixed(1)}%, ${String(drumShatters)}/${String(drumTurns)}) must be >= 5%`,
+    ).toBeGreaterThanOrEqual(0.05);
+
+    // 3. P0-4: Rare relic_cinnabar_casket random-draft causal lift must stay <= +10.0pp (<= +80/800)
+    const randBase800 = countRuns(undefined, 81001, 800);
+    const randCasket800 = countRuns(undefined, 81001, 800, 'relic_cinnabar_casket');
+    expect(
+      randCasket800 - randBase800,
+      `Rare relic_cinnabar_casket random lift (${String(randCasket800)} vs ${String(randBase800)}, +${String(randCasket800 - randBase800)}/800) must be <= +80 (+10.0pp)`,
+    ).toBeLessThanOrEqual(80);
+
+    // 4. P1-4: Uncommon relic_garrison_plate must not lose to Common relic_bronze_ruler on Ember shield squad
+    const emberShield: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_brazier'];
+    const rulerWins = countRuns(emberShield, 80001, 1000, 'relic_bronze_ruler');
+    const garrisonWins = countRuns(emberShield, 80001, 1000, 'relic_garrison_plate');
+    expect(
+      garrisonWins,
+      `Uncommon relic_garrison_plate (${String(garrisonWins)}) must >= Common relic_bronze_ruler (${String(rulerWins)})`,
+    ).toBeGreaterThanOrEqual(rulerWins);
+
+    // 5. P1-2: Rare affix_frost_haunt >= Uncommon affix_wither_dew on weakness squad; Rare affix_riven_edge >= Common affix_steady_aura on general runs
+    const evalAffix = (affixId: string, squad: readonly [string, string, string] | undefined, n: number, seedStart: number): number => {
+      const target = CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
+      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
+      let w = 0;
+      for (let i = 0; i < n; i += 1) {
+        if (simulateRun(ds, seedStart + i, { maxFloor: 5, ...(squad ? { startingSpeciesIds: squad } : {}) }).cleared) w += 1;
+      }
+      return w;
+    };
+    const weakSquad: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'seal_lacquer'];
+    const frostWins = evalAffix('affix_frost_haunt', weakSquad, 800, 97001);
+    const witherWins = evalAffix('affix_wither_dew', weakSquad, 800, 97001);
+    expect(
+      frostWins,
+      `Rare affix_frost_haunt (${String(frostWins)}) must >= Uncommon affix_wither_dew (${String(witherWins)}) on weakness squad`,
+    ).toBeGreaterThanOrEqual(witherWins);
+
+    const rivenWins = evalAffix('affix_riven_edge', undefined, 800, 95001);
+    const steadyWins = evalAffix('affix_steady_aura', undefined, 800, 95001);
+    expect(
+      rivenWins,
+      `Rare affix_riven_edge (${String(rivenWins)}) must >= Common affix_steady_aura (${String(steadyWins)}) on general runs`,
+    ).toBeGreaterThanOrEqual(steadyWins);
+  });
 });

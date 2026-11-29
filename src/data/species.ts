@@ -28,15 +28,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'breaker',
     preferredRow: 'front',
     stats: { hp: 100, atk: 19, def: 12, spd: 11 },
-    startingShield: 10,
+    startingShield: 12,
     skillIds: ['corrode_rend', 'corrode_dissolve', 'uni_iron_break'],
-    weaknessNote: '惧火行焚炼（1.35倍）；行动偏缓且仅凭 10 点薄盾开场，破盾后铜甲疏松，遇火行强攻或先手控场极易失血过多。',
+    weaknessNote: '惧火行焚炼（1.35倍）；行动偏缓且开场 12 点护盾破后铜甲疏松，遇火行强攻或先手控场极易失血过多。',
     weaknessTags: ['fire_weak', 'low_spd', 'low_def', 'kiteable'],
     baseBondRate: 0.34,
     baseHostility: 32,
     lore: '寄宿在残破青铜鼎腹的铁锈巨兽，爪牙间不断剥落红褐铜绿，专以撕裂厚盾与重甲为食。',
     playstyleTip:
-      '专克厚盾前排的破壁核心：开场自带 10 盾顶前线，面对碑印、敕印或篆印等重盾强敌时，先按 [J]「锈牙裂甲」剥 14 盾攒能铺蚀，或耗 1 充能按 [K]「化盾溶骨」瓦解至多 26 点护盾并挂 2 层「易伤」；击碎护盾即自动触发「折锋破壁」返还 1 点充能并叠 2 层「虚弱」撕开 [P] 结契口。出手偏缓（SPD 11），遇无盾火行强攻宜先退阵。',
+      '专克厚盾前排的破壁核心：开场自带 12 盾顶前线，面对碑印、敕印或篆印等重盾强敌时，先按 [J]「锈牙裂甲」剥 14 盾攒能铺蚀，或耗 1 充能按 [K]「化盾溶骨」瓦解至多 26 点护盾并挂 2 层「易伤」；击碎护盾即自动触发「折锋破壁」返还 1 点充能并叠 2 层「虚弱」撕开 [P] 结契口。出手偏缓（SPD 11），遇无盾火行强攻宜先退阵。',
   },
   {
     id: 'corrode_abyss',
@@ -88,7 +88,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'uncommon',
     role: 'striker',
     preferredRow: 'front',
-    stats: { hp: 92, atk: 21, def: 10, spd: 13 },
+    stats: { hp: 96, atk: 21, def: 10, spd: 13 },
     skillIds: ['seal_etch', 'seal_cinnabar', 'uni_cinder_thrust'],
     weaknessNote: '惧水行浇熄（1.35倍）；前排无自保护盾且护甲偏薄（DEF 10），若落印节奏被换人打断极易遭反手重创。',
     weaknessTags: ['water_weak', 'low_def', 'setup_dependent'],
@@ -567,7 +567,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'uncommon',
     role: 'bruiser',
     preferredRow: 'front',
-    stats: { hp: 106, atk: 17, def: 10, spd: 10 },
+    stats: { hp: 106, atk: 17, def: 11, spd: 10 },
     skillIds: ['seal_wash', 'seal_backwash', 'seal_glare'],
     weaknessNote: '护甲偏薄、步履迟缓且身无护盾，全仗真身受击回能续航；遭土行覆鉴（1.35倍）或「封能」断能时易落险境。',
     weaknessTags: ['earth_weak', 'low_def', 'low_spd', 'control_weak'],
@@ -575,7 +575,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 30,
     lore: '栖于断栏水榭深潭的菱花古鉴夜兽，寒面微澜照见敌踪，受击反拓冷印并以倒映波光敛伤。',
     playstyleTip:
-      '以伤换印的前排缠斗手：真身受击触「鉴影反印」反落 2 印回 1 充能，随即按 [K]「镜渊倒印」按印打伤、仅耗 1 层留印减速并自愈 5 血；缺能时按 [J]「泼墨落印」叠 2 印降 10 怒。惧土行爆发与封能断循环。',
+      '以伤换印的前排缠斗手：真身受击触「鉴影反印」反落 2 印回 1 充能，随即按 [K]「镜渊倒印」按印打伤、仅耗 1 层留印减速并自愈 8 血；缺能时按 [J]「泼墨落印」叠 2 印降 10 怒。惧土行爆发与封能断循环。',
   },
   {
     id: 'seal_brand',
@@ -648,9 +648,9 @@ export const SPECIES: readonly SpeciesDef[] = [
     preferredRow: 'back',
     stats: { hp: 96, atk: 19, def: 10, spd: 18 },
     startingShield: 8,
-    skillIds: ['echo_reed', 'echo_chorus', 'uni_moss_dew'],
-    weaknessNote: '护甲单薄（DEF 10）且缺独立引爆技，惧金行斩簧（1.35倍）；「千簧共振」冷却空档失掩护时难独撑。',
-    weaknessTags: ['metal_weak', 'low_def', 'backline_fragile', 'team_reliant'],
+    skillIds: ['echo_reed', 'echo_chorus', 'echo_shatter'],
+    weaknessNote: '护甲单薄（DEF 10）且 2 充能收官节奏较慢，惧金行斩簧（1.35倍）；「千簧共振」冷却空档失掩护时难独撑。',
+    weaknessTags: ['metal_weak', 'low_def', 'backline_fragile', 'control_weak'],
     baseBondRate: 0.21,
     baseHostility: 42,
     bondCondition: {
@@ -660,7 +660,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '栖身荒乐坊断漆匣间的古笙灵兽，漆斗上参差并立十余细管；轻振笙簧抢占先机，和鸣流转护持全队。',
     playstyleTip:
-      'SPD 18 先手护壁辅：开场 8 盾，首合抢按 [K]「千簧共振」为全队含待命凝 15 盾攒能并向敌全阵挂双层回声与易伤；冷却中按 [J]「古笙和鸣」双吹蓄 55% 余响，保契按 [L]「冷苔润契」压弱降怒。忌扛金行。',
+      'SPD 18 先手护壁鸣爆核：开场 8 盾，首合抢按 [K]「千簧共振」为全队含待命凝 15 盾攒能并挂敌全阵 2 鸣 2 易伤；冷却中按 [J]「古笙和鸣」双吹蓄 55% 余响攒满 2 充能，再按 [L]「余音震律」爆全阵挂弱。忌扛金行。',
   },
   {
     id: 'ember_spring',
@@ -697,7 +697,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 36,
     lore: '凝生于荒废铸坊淬水槽与冷铁范模间的锋脊金兽，落地铁浪淬裂敌盾，肋间余铁常留微焰续燃不熄。',
     playstyleTip:
-      '无惧封能的破盾留薪前锋：开场 8 盾，首发或换入触「淬火入阵」免费剥 10 盾、蓄 1 薪挂 2 易伤；按 [J]「挑灯引薪」无损叠 2 薪后，按 [K]「余铁续焰」自损 8% 血剥 16 盾、自凝 8 盾并转至多 3 层「虚弱」（仅耗 1 薪）。甲薄惧火。',
+      '无惧封能的破盾留薪前锋：开场 8 盾，首发或换入触「淬火入阵」免费剥 10 盾、蓄 1 薪挂 2 易伤；按 [J]「挑灯引薪」无损叠 2 薪后，按 [K]「余铁续焰」自损 10% 血剥 12 盾、自凝 6 盾并转至多 3 层「虚弱」（仅耗 1 薪）。甲薄惧火。',
   },
   {
     id: 'ember_beacon',
@@ -755,15 +755,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'skirmisher',
     preferredRow: 'back',
     stats: { hp: 92, atk: 19, def: 9, spd: 17 },
-    startingShield: 6,
+    startingShield: 10,
     skillIds: ['corrode_smudge', 'corrode_flue', 'uni_cinder_thrust'],
-    weaknessNote: '遭水涤烟 1.35×；烟躯防仅 9 且 6 点薄盾易破，全赖 SPD 17 极速抢攻与爆蚀续盾，极怕水克强袭。',
+    weaknessNote: '遭水涤烟 1.35×；烟躯防仅 9 且 10 点护盾破后极脆，全赖 SPD 17 极速抢攻与爆蚀续盾，极怕水克强袭。',
     weaknessTags: ['water_weak', 'low_def', 'glass_cannon', 'backline_fragile'],
     baseBondRate: 0.32,
     baseHostility: 35,
     lore: '窜行坍窑烟道与焦梁间的黑焰夜兽，尾扫灼目墨烟，常绕越厚盾前阵直熏敌后要害。',
     playstyleTip:
-      'SPD 17 极速越排火蚀手：开场 6 盾，按 [J]「墨烟熏目」越排穿盾双击叠 3 蚀 2 易伤攒能，次轮按 [K]「烟垢爆蚀」穿盾清蚀爆发、自凝 8 盾兼挂 1 弱 2 易伤；抢能按 [L]「残火穿锋」穿盾火击挂易伤。甲薄惧水。',
+      'SPD 17 极速越排火蚀手：开场 10 盾，按 [J]「墨烟熏目」越排穿盾双击叠 3 蚀 2 易伤攒能，次轮按 [K]「烟垢爆蚀」穿盾清蚀爆发、自凝 8 盾兼挂 1 弱 2 易伤；抢能按 [L]「残火穿锋」穿盾火击挂易伤。甲薄惧水。',
   },
   {
     id: 'corrode_ruin',
@@ -826,7 +826,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 34,
     lore: '乃古鼎残腹金文凝成的青铜角兽，双锋如凿，专劈厚壁，盾裂瞬息便将封息古铭深凿敌骨。',
     playstyleTip:
-      '破盾锁能前锋：开场 10 盾，起手 [J]「金铭凿甲」剥 13 盾落 2 印；碎盾触「破壁铭印」自凝 5 盾、追 2 印挂 2 封能锁次轮；敌满 2 印按 [K]「金箓引盾」穿盾清印，每层化 10 盾压 2 虚弱。忌扛强火。',
+      '破盾锁能前锋：开场 10 盾，起手 [J]「金铭凿甲」剥 11 盾落 2 印降 6 怒；碎盾触「破壁铭印」自凝 5 盾、追 2 印挂 2 封能锁次轮；敌满 2 印按 [K]「金箓引盾」穿盾清印，每层化 10 盾压 2 虚弱。忌扛强火。',
   },
   {
     id: 'seal_rime',
@@ -882,13 +882,13 @@ export const SPECIES: readonly SpeciesDef[] = [
     stats: { hp: 102, atk: 17, def: 13, spd: 11 },
     startingShield: 12,
     skillIds: ['echo_beat', 'echo_reverberate', 'echo_shatter'],
-    weaknessNote: '畏金行破伐、承1.35倍克伤；鼓躯沉钝仅速 11，遭抢先「封能」掐断耗能双技便易失控。',
+    weaknessNote: '畏金行破伐、承1.35倍克伤；鼓躯沉钝仅速 11，遭抢先「封能」掐断「余音震律」便易失收官势头。',
     weaknessTags: ['metal_weak', 'low_spd', 'control_weak'],
     baseBondRate: 0.33,
     baseHostility: 32,
     lore: '荒祠空心古楠战鼓凝灵所化的沉躯木兽，鼓革轻震便乱敌息；既能急擂截能，亦擅一槌引爆满阵余音。',
     playstyleTip:
-      '前排锁能清场木鼓手：开场 12 盾，按 [J]「木鼓沉擂」补 5 盾、蓄 40% 余响叠 2 鸣攒能；敌蓄势时按 [K]「震鼓截音」蓄 50% 余响、叠 2 鸣并挂 2 层「封能」锁次轮；满 2 充能按 [L]「余音震律」爆全阵挂弱。防金行与封能。',
+      '前排锁能清场木鼓手：开场 12 盾，按 [J]「木鼓沉擂」蓄 40% 余响、叠 2 鸣降 6 怒攒能；按 [K]「震鼓截音」（2 回合冷却、+1 充能）蓄 50% 余响挂 2 鸣 2 封能；满 2 充能按 [L]「余音震律」爆全阵挂弱。防金行与封能。',
   },
   {
     id: 'echo_torch',

@@ -871,7 +871,7 @@ describe('CodexDataset static validation', () => {
       expect(
         compass.drawback.value,
         'If relic_shadow_compass uses bond_rate_bonus drawback while beating night_lantern on evade, penalty must be worse than lantern (-2.5% effective)',
-      ).toBeLessThanOrEqual(-0.05);
+      ).toBeLessThan(-0.025);
     }
     expect(lantern.drawback.type).toBe('hostility_delta');
 
@@ -1020,5 +1020,105 @@ describe('CodexDataset static validation', () => {
       )
       .map((sk) => sk.id);
     expect(evaporatingVuln, 'All vulnerable-applying skills must apply >= 2 stacks so >= 1 survives EOT decay').toEqual([]);
+  });
+
+  it('prevents Round-10 deep-audit structural & copy regressions (P0-1 compass dominance, P0-2 echo_drum charge starvation, P0-3 monotonic encounters, P1-1 multi-hit ATK cap, P1-2 affix sign conflict, P1-4 heal ladder, P2-2 echo divisor copy)', () => {
+    // 1. P0-1: Uncommon relic_shadow_compass must NOT be mathematically dominated by Common relic_night_lantern on k=0/1 flees
+    const compass = CODEX_DATASET.relics.find((r) => r.id === 'relic_shadow_compass')!;
+    const lantern = CODEX_DATASET.relics.find((r) => r.id === 'relic_night_lantern')!;
+    if (compass.drawback.type === 'bond_rate_bonus' && lantern.drawback.type === 'hostility_delta') {
+      const k1LanternBond = -lantern.drawback.value * 0.005 - (10 + lantern.benefit.value * 100) * 0.005;
+      const k1CompassBond = compass.drawback.value - (10 + compass.benefit.value * 100) * 0.005;
+      expect(
+        k1CompassBond,
+        `Uncommon compass k=1 effective bond (${String(k1CompassBond)}) must strictly beat Common lantern (${String(k1LanternBond)})`,
+      ).toBeGreaterThan(k1LanternBond);
+    }
+
+    // 2. P0-2: echo_drum must NOT suffer 1-charge vs 2-charge cannibalization (echo_reverberate must not consume charge:1 while paired with charge:2 echo_shatter)
+    const echoReverb = CODEX_DATASET.skills.find((s) => s.id === 'echo_reverberate')!;
+    expect(
+      echoReverb.cost.type === 'charge' && echoReverb.cost.value === 1,
+      'echo_reverberate must not consume charge:1 and starve echo_drum [L] echo_shatter',
+    ).toBe(false);
+
+    // 3. P0-3: Monotonic Floor 1 -> 5 encounter levelScale progression (Normal < Elite < Boss per floor; F1 <= F2 <= F3 <= F4 <= F5)
+    const byFloor = (f: number, kind: 'normal' | 'elite' | 'boss') =>
+      CODEX_DATASET.encounters.filter((e) => e.floorMin === f && e.kind === kind);
+    const minFront = (list: typeof CODEX_DATASET.encounters) => Math.min(...list.map((e) => e.enemies[0]!.levelScale));
+    const maxFront = (list: typeof CODEX_DATASET.encounters) => Math.max(...list.map((e) => e.enemies[0]!.levelScale));
+    for (let f = 1; f <= 5; f += 1) {
+      const normals = byFloor(f, 'normal');
+      const elites = byFloor(f, 'elite');
+      expect(
+        maxFront(normals),
+        `Floor ${String(f)} max normal front scale must be strictly < min elite front scale`,
+      ).toBeLessThan(minFront(elites));
+    }
+    expect(
+      maxFront(byFloor(3, 'elite')),
+      'Floor 3 max elite front scale must be strictly < Floor 3 min boss front scale',
+    ).toBeLessThan(minFront(byFloor(3, 'boss')));
+    expect(
+      minFront(byFloor(3, 'boss')),
+      'Floor 3 min boss front scale must be >= Floor 1 max elite front scale (no F3 boss weaker than F1 elite)',
+    ).toBeGreaterThanOrEqual(maxFront(byFloor(1, 'elite')));
+    expect(
+      minFront(byFloor(5, 'elite')),
+      'Floor 5 Guardian min front scale must be strictly > Floor 4 max elite front scale',
+    ).toBeGreaterThan(maxFront(byFloor(4, 'elite')));
+    for (let f = 1; f <= 4; f += 1) {
+      expect(
+        maxFront(byFloor(f, 'normal')),
+        `Floor ${String(f)} max normal front scale must be <= Floor ${String(f + 1)} min normal front scale`,
+      ).toBeLessThanOrEqual(minFront(byFloor(f + 1, 'normal')));
+    }
+
+    // 4. P1-1: Every multi-hit skill must obey power * hits <= 16 (matching src/sim/battle/damage.ts 0.65x ATK scaling cap)
+    const atkCapViolations = CODEX_DATASET.skills
+      .filter((sk) => sk.effects.some((e) => e.kind === 'damage' && (e.hits ?? 1) > 1 && (e.power ?? 0) * (e.hits ?? 1) > 16))
+      .map((sk) => sk.id);
+    expect(atkCapViolations, 'All multi-hit skills must satisfy power * hits <= 16').toEqual([]);
+
+    // 5. P1-2: Zero opposite-sign flat+pct modifiers on the same stat across all affixes (prevents fake self-canceling drawbacks)
+    const signConflicts: string[] = [];
+    for (const af of CODEX_DATASET.affixes) {
+      for (const k of ['hp', 'atk', 'def', 'spd'] as const) {
+        const flat = af.statMods[k] ?? 0;
+        const pct = af.statPctMods?.[k] ?? 0;
+        if (flat !== 0 && pct !== 0 && Math.sign(flat) !== Math.sign(pct)) {
+          signConflicts.push(`${af.id}.${k}(flat=${String(flat)},pct=${String(pct)})`);
+        }
+      }
+    }
+    expect(signConflicts, 'Affixes must not pair opposite-sign flat and pct modifiers on the same stat').toEqual([]);
+
+    // 6. P1-4: heal_between_floors rarity ladder must include a Common tier (no duplicate-Uncommon ladder gap)
+    const floorHealRarities = CODEX_DATASET.relics
+      .filter((r) => r.benefit.type === 'heal_between_floors')
+      .map((r) => r.rarity);
+    expect(floorHealRarities, 'heal_between_floors relics must cover common, uncommon, and rare tiers').toEqual(
+      expect.arrayContaining(['common', 'uncommon', 'rare']),
+    );
+
+    // 7. P2-2: AoE echoRatio skills must note 多目标均摊 and uni_lantern_mend must note 不剥盾
+    const missingEchoDivisor = CODEX_DATASET.skills
+      .filter(
+        (sk) =>
+          sk.target === 'enemy_all' &&
+          sk.effects.some((e) => e.kind === 'damage' && (e.echoRatio ?? 0) > 0) &&
+          !sk.description.includes('均摊'),
+      )
+      .map((sk) => sk.id);
+    expect(missingEchoDivisor, 'All AoE echoRatio skills must disclose multi-target echo divisor (均摊)').toEqual([]);
+    const lanternMend = CODEX_DATASET.skills.find((s) => s.id === 'uni_lantern_mend')!;
+    expect(lanternMend.description, 'uni_lantern_mend pierce skill must note 不剥盾').toContain('不剥盾');
+
+    // 8. R10 re-audit P1-2: No anti-bond relic (bond_rate_bonus drawback < 0) may be misclassified as category 'bond' or tagged 'bond'
+    const antiBondMisclassified = CODEX_DATASET.relics
+      .filter((r) => r.drawback.type === 'bond_rate_bonus' && r.drawback.value < 0)
+      .filter((r) => r.category === 'bond' || r.synergyTags.includes('bond'))
+      .map((r) => `${r.id}(cat=${r.category})`);
+    expect(antiBondMisclassified, 'Anti-bond relics must not carry category bond or synergyTag bond').toEqual([]);
   });
 });

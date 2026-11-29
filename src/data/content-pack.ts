@@ -620,7 +620,9 @@ function buildDungeonRelicMod(relic: DataRelicDef): DungeonRelicMod | undefined 
 
   for (const mod of [relic.benefit, relic.drawback]) {
     if (mod.type === 'evade_cost_delta') {
-      if (mod.value < 0) {
+      if (mod.value <= -0.09) {
+        visionRadiusDelta += 2;
+      } else if (mod.value < 0) {
         visionRadiusDelta += 1;
       } else if (mod.value > 0) {
         visionRadiusDelta -= 1;
