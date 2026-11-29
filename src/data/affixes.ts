@@ -247,9 +247,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_vital_pulse',
     name: '活脉',
     rarity: 'common',
-    statMods: { hp: 14, spd: 3, def: -3 },
+    statMods: { hp: 10, spd: 2, def: -1 },
     bonusTag: 'tempo',
-    description: '血脉鼓动奔走不滞，最大气血 +14、速度 +3，防御 -3，擅抢节奏与承受穿盾伤。',
+    description: '血脉鼓动奔走不滞，最大气血 +10、速度 +2，防御 -1，擅抢节奏与承受穿盾伤。',
   },
   // ==================== 扩充精良词条 (uncommon +7 -> 共 14) ====================
   {
@@ -336,11 +336,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_dark_stillness',
     name: '玄寂',
     rarity: 'rare',
-    statMods: { spd: 7, def: 3, atk: -4, hp: -10 },
-    statPctMods: { atk: -0.12 },
+    statMods: { spd: 6, def: 4, hp: 6, atk: -2 },
+    statPctMods: { def: 0.1, atk: -0.06 },
     bonusStatus: 'charge_lock',
     bonusTag: 'bond',
-    description: '万籁俱寂先手截脉，速度 +7、防御 +3，攻击 -4 且 -12%、最大气血 -10；在场尝试结契时成功率额外 +5%，每战首次施加「封能」额外 +1 层。',
+    description: '万籁俱寂先手截脉，最大气血 +6、防御 +4 且 +10%、速度 +6，攻击 -2 且 -6%；在场尝试结契时成功率额外 +5%，每战首次施加「封能」额外 +1 层。',
   },
   {
     id: 'affix_ember_bastion',

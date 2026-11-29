@@ -488,7 +488,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -600 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1100 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -2453,5 +2453,35 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       '删掉胜率最高的招牌兽（`磬鸣兽`）与头号遗物（`钝锋破凿`）',
     );
     expect(balanceDoc, 'BALANCE.md must not cite stale compass hostility 3').not.toContain('罗盘 `3`');
+  });
+
+  it('prevents Round-9 deep-audit Floor-1 encounter collision skew (P1-3 all 16 Commons on F1, zero common-slot collision) and doc line drift (P2-1)', () => {
+    // 1. P1-3: Zero duplicate species across Floor 1 normal encounters (prevents 2.86x spawn skew in mapEncounters)
+    const f1Normals = CODEX_DATASET.encounters.filter((e) => e.floorMin === 1 && e.kind === 'normal');
+    const seenF1Species = new Map<string, string>();
+    const collisions: string[] = [];
+    for (const enc of f1Normals) {
+      for (const slot of enc.enemies) {
+        const prev = seenF1Species.get(slot.speciesId);
+        if (prev !== undefined) {
+          collisions.push(`${slot.speciesId}: ${prev} & ${enc.id}`);
+        } else {
+          seenF1Species.set(slot.speciesId, enc.id);
+        }
+      }
+    }
+    expect(collisions, 'Floor 1 normal encounters must not collide on the same speciesId').toEqual([]);
+
+    // All 16 Common species must be encounterable on Floor 1
+    const allCommons = CODEX_DATASET.species.filter((sp) => sp.rarity === 'common').map((sp) => sp.id);
+    const missingCommonsOnF1 = allCommons.filter((id) => !seenF1Species.has(id));
+    expect(missingCommonsOnF1, 'All 16 Common species must appear in Floor 1 normal encounters').toEqual([]);
+
+    // 2. P2-1: docs/PARITY.md §6 must track current combat.ts/sim.ts lines and docs/BALANCE.md must not cite stale echoRatio 0.60
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    expect(parityDoc, 'PARITY.md §6 must sync updated createInitialBattleState line').toContain('combat.ts:1816');
+    expect(parityDoc, 'PARITY.md §6 must sync updated runStandaloneBattleTrace line').toContain('L2846');
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    expect(balanceDoc, 'BALANCE.md must not cite stale echoRatio 0.30~0.60 after R8').not.toContain('0.30~0.60');
   });
 });
