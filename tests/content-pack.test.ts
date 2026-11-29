@@ -337,7 +337,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(byId.get('seal_chisel')).toMatchObject({
       effect: 'damage',
-      basePower: 24,
+      basePower: 26,
       weaknessStacks: 2,
       statusId: 'charge_lock',
       statusStacks: 2,
@@ -677,8 +677,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       encounterableSpecies.add(enc.speciesId);
     }
 
-    // All 24 species remain encounterable across Floors 1..5, and every live 2-enemy authored entry carries valid partnerSpeciesId & v1.2 enemySlots
-    expect(encounterableSpecies.size).toBe(24);
+    // All 36 species remain encounterable across Floors 1..5, and every live 2-enemy authored entry carries valid partnerSpeciesId & v1.2 enemySlots
+    expect(encounterableSpecies.size).toBe(36);
     const speciesIdSet = new Set(CONTENT_PACK.species.map((s) => s.id));
     for (const enc of CONTENT_PACK.encounters) {
       expect(enc.partnerSpeciesId).toBeDefined();
@@ -733,10 +733,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         .filter((e) => e.floorMin <= floor && e.floorMax >= floor && e.tier === 'elite')
         .map((e) => e.speciesId)
         .sort();
-    expect(elitesOnFloor(1)).toEqual(['corrode_rust']);
-    expect(elitesOnFloor(2)).toEqual(['seal_script']);
-    expect(elitesOnFloor(3)).toEqual(['echo_chime', 'seal_script']);
-    expect(elitesOnFloor(4)).toEqual(['seal_edict']);
+    expect(elitesOnFloor(1)).toEqual(['corrode_rust', 'echo_knell']);
+    expect(elitesOnFloor(2)).toEqual(['echo_sheng', 'seal_script']);
+    expect(elitesOnFloor(3)).toEqual(['echo_chime', 'echo_sheng', 'seal_brand', 'seal_script']);
+    expect(elitesOnFloor(4)).toEqual(['seal_brand', 'seal_edict']);
     expect(elitesOnFloor(5)).toEqual(['corrode_abyss', 'corrode_fume', 'ember_brazier', 'seal_edict']);
 
     // 2. Controlled synthetic encounter deduplication & tier mapping
@@ -1413,11 +1413,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }
     }
 
-    expect(executedSkillIds.size).toBe(60);
-    expect(activeAttackOrStripCount + activeNonDamageCount + passiveSkillCount).toBe(60);
-    expect(activeAttackOrStripCount).toBe(42);
-    expect(activeNonDamageCount).toBe(5);
-    expect(passiveSkillCount).toBe(13);
+    expect(executedSkillIds.size).toBe(84);
+    expect(activeAttackOrStripCount + activeNonDamageCount + passiveSkillCount).toBe(84);
+    expect(activeAttackOrStripCount).toBe(57);
+    expect(activeNonDamageCount).toBe(7);
+    expect(passiveSkillCount).toBe(20);
 
     // 2. Live shield_broken bondCondition & sameClanCount + basePactBp on seal_edict (startingShield: 26)
     const edictPack: ContentPack = {
@@ -1740,7 +1740,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
       const sp = CONTENT_PACK.species[i];
       if (sp === undefined) continue;
-      // Distribute all 40 affixes across the 24 species so every affix is projected
+      // Distribute all 50 affixes across the 36 species so every affix is projected
       const assignedAffixes = allAffixIds.filter((_, idx) => idx % CONTENT_PACK.species.length === i);
       codexEntries[sp.id] = {
         speciesId: sp.id,
@@ -1777,9 +1777,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     const vm = projectRunStateToViewModel(stateWithAllRelics, { content: CONTENT_PACK });
 
-    // 1. All 24 species project with localized Chinese names, non-empty lore, and zero missing-pack fallback strings
-    expect(vm.codex.totalSpecies).toBe(24);
-    expect(vm.codex.entries).toHaveLength(24);
+    // 1. All 36 species project with localized Chinese names, non-empty lore, and zero missing-pack fallback strings
+    expect(vm.codex.totalSpecies).toBe(36);
+    expect(vm.codex.entries).toHaveLength(36);
     const projectedAffixIds = new Set<string>();
     for (const entry of vm.codex.entries) {
       expect(entry.name).not.toBe(entry.speciesId);
@@ -1948,11 +1948,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it('projects Codex UI playstyle guides for ALL 24/24 species and locks exact live [J]/[K]/[L] HUD skill slot parity', () => {
+  it('projects Codex UI playstyle guides for ALL 36/36 species and locks exact live [J]/[K]/[L] HUD skill slot parity', () => {
     const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
     const keyHintRe = /\[([JKL])\]「([^」]+)」/g;
 
-    expect(CODEX_DATASET.species).toHaveLength(24);
+    expect(CODEX_DATASET.species).toHaveLength(36);
     for (const rawSpecies of CODEX_DATASET.species) {
       const tip = rawSpecies.playstyleTip?.trim() ?? '';
       expect(tip.length, `${rawSpecies.id} must define a concise player-facing playstyleTip`).toBeGreaterThanOrEqual(60);

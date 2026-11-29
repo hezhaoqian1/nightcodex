@@ -274,14 +274,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'evade', 'scout', 'elite_hunt', 'echo'],
     benefit: {
       type: 'evade_cost_delta',
-      value: -0.07,
+      value: -0.08,
     },
     drawback: {
-      type: 'heal_between_floors',
-      value: -0.02,
+      type: 'bond_rate_bonus',
+      value: -0.01,
     },
-    benefitText: '探索视野 +1，且战斗中撤退引起的本层敌意增幅降低 70%（仅增 3 点敌意），支持精准挑图、绕开消耗战直狙精英',
-    drawbackText: '轻装潜廊难顾休整，每推进一层时的休整回血削减 2%，迫使凭精准避战与速战减少消耗',
+    benefitText: '探索视野 +1，且战斗中撤退引起的本层敌意增幅降低 80%（仅增 2 点敌意），支持精准挑图、绕开消耗战直狙精英',
+    drawbackText: '磁针避灵微疏兽魂，全队结契成功率降低 1%，偏向绕战侦察与强攻清图而非沿途结契',
     lore: '漆盘褪尽的古旧铜罗盘，磁针不指南北，只在夜兽巡廊的死角微微轻颤。',
   },
   {
@@ -411,10 +411,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.9,
+      value: 0.94,
     },
     benefitText: '所有「水行」技能及水行引爆伤害提高 30%，将暗潮、渊瘴与冷焰穿魂整合为跨族纯水控杀队',
-    drawbackText: '寒砚冰气侵脉，全队最大气血上限降低 10%，必须借水行控场与战内回复稳住血线',
+    drawbackText: '寒砚冰气侵脉，全队最大气血上限降低 6%，必须借水行控场与战内回复稳住血线',
     lore: '苔井石阶下掘出的端溪旧砚，砚池常蓄一泓不涸寒水，研墨时泛起微凉霜雾。',
   },
   {
@@ -636,10 +636,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.1,
+      value: -0.06,
     },
     benefitText: '玉振清鸣催动全阵攻势，全队所有技能及状态引爆伤害提高 15%，适配跨系混编速斩队',
-    drawbackText: '寒玉佩身涩阻清露，每层推进时的休整回血削减 10%，迫使凭速战收割与战内护盾保住血线',
+    drawbackText: '寒玉佩身涩阻清露，每层推进时的休整回血削减 6%，迫使凭速战收割与战内护盾保住血线',
     lore: '雕饰云纹的缺口白玉佩玦，悬于腰际清越催锋，却令沿途生机难聚。',
   },
   {
