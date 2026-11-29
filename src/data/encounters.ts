@@ -427,14 +427,14 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
   },
   {
     id: 'enc_f1_spring_candle',
-    name: '温泉孤烛',
+    name: '温泉暗淤',
     floorMin: 1,
     floorMax: 1,
     kind: 'normal',
     weight: 25,
     enemies: [
       { speciesId: 'ember_spring', row: 'front', levelScale: 0.6, extraShield: 2 },
-      { speciesId: 'ember_candle', row: 'back', levelScale: 0.54 },
+      { speciesId: 'corrode_silt', row: 'back', levelScale: 0.54 },
     ],
     allowEvade: true,
     rewardRelicChoices: 1,
@@ -701,7 +701,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 26,
     enemies: [
-      { speciesId: 'seal_rime', row: 'front', levelScale: 0.62, extraShield: 5 },
+      { speciesId: 'seal_rime', row: 'front', levelScale: 0.62, extraShield: 2 },
       { speciesId: 'echo_drum', row: 'back', levelScale: 0.54 },
     ],
     allowEvade: true,

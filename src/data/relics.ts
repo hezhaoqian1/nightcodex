@@ -146,12 +146,12 @@ export const RELICS: readonly RelicDef[] = [
       value: 3,
     },
     drawback: {
-      type: 'incoming_damage_mult',
-      value: 1.06,
+      type: 'damage_mult',
+      value: 0.89,
     },
     benefitText: '全队任意夜兽施加「虚弱」时额外 +3 层，单发挂弱技即可直逼 4~5 层封顶减攻与结契门槛',
-    drawbackText: '古镜映魄难顾周身防卫，全队承受的敌方攻击与回声伤害提高 6%，须凭首回合极速叠弱压攻稳住阵线',
-    lore: '半面龟裂的青铜古镜，能照见敌势虚实放大其破绽，却也令持镜者疏于周身护持。',
+    drawbackText: '古镜映魄微敛直锋，全队直接伤害降低 11%（引爆结算不受此减成），须凭首回合极速叠弱压攻与引爆稳住阵线',
+    lore: '半面龟裂的青铜古镜，能照见敌势虚实放大其破绽，却也令持镜者的直击锋势略缓。',
   },
   // ==================== 扩充遗物池 (全池 50 件：combat 27 / dungeon 11 / bond 12) ====================
   {
@@ -213,7 +213,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '寒铁破锥',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['metal', 'breaker', 'corrode', 'echo', 'seal'],
+    synergyTags: ['metal', 'breaker', 'corrode', 'echo', 'seal', 'ember'],
     benefit: {
       type: 'damage_mult',
       element: 'metal',
@@ -232,7 +232,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '枯藤祭杖',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['wood', 'corrode', 'ember', 'sustain', 'detonate'],
+    synergyTags: ['wood', 'corrode', 'ember', 'echo', 'seal', 'sustain', 'detonate'],
     benefit: {
       type: 'damage_mult',
       element: 'wood',
@@ -384,7 +384,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '赤燧火镰',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['fire', 'burst', 'ember', 'detonate', 'corrode'],
+    synergyTags: ['fire', 'burst', 'ember', 'detonate', 'corrode', 'seal', 'echo'],
     benefit: {
       type: 'damage_mult',
       element: 'fire',
@@ -422,7 +422,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '沉岩石杵',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['earth', 'tank', 'breaker', 'seal'],
+    synergyTags: ['earth', 'tank', 'breaker', 'seal', 'corrode', 'echo', 'ember'],
     benefit: {
       type: 'damage_mult',
       element: 'earth',
@@ -563,10 +563,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.09,
+      value: -0.06,
     },
     benefitText: '玄铁钟气护持筋骨，全队最大气血上限提高 18%，单战血池大增，从容承接首领爆发或燃血重击',
-    drawbackText: '钟煞深隔沿途生机，过层休整回血削减 9%，须靠厚盾与战内回血维持深层续航',
+    drawbackText: '钟煞深隔沿途生机，过层休整回血削减 6%，须靠厚盾与战内回血维持深层续航',
     lore: '残寺塌梁下悬存的玄铁覆钟，浑厚余韵强骨壮脉，却令草木清露近身即涸。',
   },
   // ==================== 批次3A新增地牢/战斗遗物 ====================
@@ -690,11 +690,11 @@ export const RELICS: readonly RelicDef[] = [
       value: 1,
     },
     drawback: {
-      type: 'heal_between_floors',
-      value: -0.03,
+      type: 'damage_mult',
+      value: 0.95,
     },
-    benefitText: '每当以技能或回声击破敌方护盾（回合末腐蚀破盾不触发），额外施加 1 层「虚弱」且保留完整攻防，顺势抢抓碎盾结契窗口',
-    drawbackText: '骨钩寒煞暗耗余息，过层休整回血削减 3%，须凭频繁碎盾叠弱速结战局放大收益',
+    benefitText: '每当以技能或回声击破敌方护盾（回合末腐蚀破盾不触发），额外施加 1 层「虚弱」且保留完整血线与休整，顺势抢抓碎盾结契窗口',
+    drawbackText: '骨钩偏重钩裂盾隙，全队直接伤害降低 5%（引爆结算不受此减成），须凭高频破盾叠弱与引爆放大收益',
     lore: '兽骨打磨的倒刺钩镰，专于护盾龟裂的刹那勾出破绽，握柄常年透着阴冷寒气。',
   },
   {
@@ -705,14 +705,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['bond', 'recruit_sustain', 'weakness', 'echo'],
     benefit: {
       type: 'bond_rate_bonus',
-      value: 0.18,
+      value: 0.2,
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.88,
+      value: 0.85,
     },
-    benefitText: '结契成功率提高 18% 且保留满额火力，可凭高额直伤快速压低状态并高频结契强敌',
-    drawbackText: '以血通契耗损根基，全队最大气血上限降低 12%，须借高频结契速结战局与护盾控场对冲脆身风险',
+    benefitText: '结契成功率提高 20% 且保留满额火力，可凭高额直伤快速压低状态并高频结契强敌',
+    drawbackText: '以血通契耗损根基，全队最大气血上限降低 15%，须借高频结契速结战局与护盾控场对冲脆身风险',
     lore: '缠绕旧红线的青铜双耳契环，轻摇即与夜兽神息相通，却须分出持环者一缕精气。',
   },
   {
@@ -781,14 +781,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.09,
+      value: 1.1,
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.1,
+      value: 1.04,
     },
-    benefitText: '幽鸣族所有技能及回声引爆伤害提高 9%，小幅放大越排连斩与「余音震律」输出',
-    drawbackText: '急弦脆震易露破绽，全队承受的敌方攻击与回声伤害提高 10%，幽鸣薄身更须谨慎换阵规避重击',
+    benefitText: '幽鸣族所有技能及回声引爆伤害提高 10%，稳步放大越排连斩与「余音震律」输出',
+    drawbackText: '急弦脆震易露破绽，全队承受的敌方攻击与回声伤害提高 4%，幽鸣薄身更须谨慎换阵规避重击',
     lore: '古琴残轸上剥落的青灰玉栓，轻旋半寸便生急弦杀音，既催锋芒亦损周身护持。',
   },
   {
@@ -918,10 +918,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.02,
+      value: -0.05,
     },
     benefitText: '全队任意夜兽施加「虚弱」时额外 +1 层且保留满额火力与敌意基准，加速压攻与叠弱创造稳健结契窗口',
-    drawbackText: '寒符定息微耗余力，每推进一层时的休整回血削减 2%，须凭高频叠弱降攻减少单战损耗',
+    drawbackText: '寒符定息暗耗余力，每推进一层时的休整回血削减 5%，须凭高频叠弱降攻减少单战损耗',
     lore: '青灰残玉雕成的止息窄符，悬于阵前可令敌方锐势渐颓，换来从容结契之隙。',
   },
   {
@@ -936,10 +936,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.18,
+      value: 1.14,
     },
     benefitText: '每当以技能或回声击破敌方护盾（回合末腐蚀破盾不触发），立刻额外施加 3 层「虚弱」（至多叠至 5 层上限），单次破盾即可拉满控攻与结契窗口',
-    drawbackText: '锁障专攻盾隙而疏于周身防卫，全队承受的敌方攻击与回声伤害提高 18%，面对无盾快攻阵将承受严峻血线压力',
+    drawbackText: '锁障专攻盾隙而疏于周身防卫，全队承受的敌方攻击与回声伤害提高 14%，面对无盾快攻阵将承受严峻血线压力',
     lore: '旧地宫铁门遗落的玄铁连环锁，专趁夜兽护壁碎裂刹那扣锁其气脉，令其攻势顿竭。',
   },
 ];
