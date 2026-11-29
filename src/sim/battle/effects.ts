@@ -55,6 +55,8 @@ export interface StructuredSkillResult {
   readonly damageTaken: number;
   readonly creaturesLost: number;
   readonly activeFainted: boolean;
+  readonly brokenTargetIndices: readonly number[];
+  readonly damagedTargetIndices: readonly number[];
 }
 
 export interface EchoDischargeParams {
@@ -78,6 +80,48 @@ export interface EchoDischargeResult {
   readonly damageTaken: number;
   readonly creaturesLost: number;
   readonly activeFainted: boolean;
+  readonly brokenTargetIndices: readonly number[];
+}
+
+/**
+ * Pure deterministic target-index selection respecting `skillTarget` and optional `rowTarget`
+ * (`'front'` / `'back'`), falling back cleanly to living opponents when the preferred row is empty.
+ */
+export function resolveRowTargetIndices(
+  opponents: readonly CreatureInstance[],
+  skillTarget: SkillTarget,
+  rowTarget?: 'front' | 'back',
+  explicitTargetIndex?: number,
+): readonly number[] {
+  if (skillTarget === 'enemy_all') {
+    const all: number[] = [];
+    for (let i = 0; i < opponents.length; i += 1) {
+      const opp = opponents[i];
+      if (opp !== undefined && opp.hp > 0) {
+        all.push(i);
+      }
+    }
+    return all;
+  }
+  if (explicitTargetIndex !== undefined && Number.isInteger(explicitTargetIndex)) {
+    const explicit = opponents[explicitTargetIndex];
+    if (explicit !== undefined && explicit.hp > 0) {
+      return [explicitTargetIndex];
+    }
+  }
+  if (rowTarget === 'back') {
+    const backIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'back');
+    if (backIdx !== -1) {
+      return [backIdx];
+    }
+  } else if (rowTarget === 'front') {
+    const frontIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'front');
+    if (frontIdx !== -1) {
+      return [frontIdx];
+    }
+  }
+  const firstLiving = opponents.findIndex((opp) => opp.hp > 0);
+  return firstLiving !== -1 ? [firstLiving] : [];
 }
 
 const MAX_SAFE_EFFECT_VALUE = 1000000;
@@ -195,6 +239,8 @@ export function executeStructuredSkillEffects(
   let damageTaken = params.damageTaken;
   let creaturesLost = params.creaturesLost;
   let activeFainted = false;
+  const brokenTargetIndices: number[] = [];
+  const damagedTargetIndices: number[] = [];
   const events = params.events;
 
   const getCaster = (): CreatureInstance | undefined => allies[params.casterIndex];
@@ -264,11 +310,16 @@ export function executeStructuredSkillEffects(
       if (defenderSide === 'enemy') {
         enemyShieldBroken = true;
       }
+      brokenTargetIndices.push(oppIdx);
       events.push({ type: 'shield_broken', targetUid: target.uid });
     }
 
     if (defenderSide === 'enemy' && calc.relation === 'advantage') {
       enemyAdvantageHits += 1;
+    }
+
+    if (dmg.hpDamage > 0 && updatedTarget.hp > 0) {
+      damagedTargetIndices.push(oppIdx);
     }
 
     if (dmg.fainted) {
@@ -532,6 +583,7 @@ export function executeStructuredSkillEffects(
             if (defenderSide === 'enemy') {
               enemyShieldBroken = true;
             }
+            brokenTargetIndices.push(oppIdx);
             events.push({ type: 'shield_broken', targetUid: opp.uid });
           }
         }
@@ -576,6 +628,8 @@ export function executeStructuredSkillEffects(
     damageTaken,
     creaturesLost,
     activeFainted,
+    brokenTargetIndices,
+    damagedTargetIndices,
   };
 }
 
@@ -596,6 +650,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
       damageTaken: params.damageTaken,
       creaturesLost: params.creaturesLost,
       activeFainted: false,
+      brokenTargetIndices: [],
     };
   }
 
@@ -609,6 +664,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
       damageTaken: params.damageTaken,
       creaturesLost: params.creaturesLost,
       activeFainted: false,
+      brokenTargetIndices: [],
     };
   }
 
@@ -628,6 +684,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
       damageTaken: params.damageTaken,
       creaturesLost: params.creaturesLost,
       activeFainted: false,
+      brokenTargetIndices: [],
     };
   }
 
@@ -640,6 +697,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
   let damageTaken = params.damageTaken;
   let creaturesLost = params.creaturesLost;
   let activeFainted = false;
+  const brokenTargetIndices: number[] = [];
 
   if (params.sourceSide === 'player') {
     damageDealt += dmg.hpDamage;
@@ -662,6 +720,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
     if (defenderSide === 'enemy') {
       enemyShieldBroken = true;
     }
+    brokenTargetIndices.push(targetIdx);
     params.events.push({ type: 'shield_broken', targetUid: target.uid });
   }
 
@@ -683,5 +742,6 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
     damageTaken,
     creaturesLost,
     activeFainted,
+    brokenTargetIndices,
   };
 }
