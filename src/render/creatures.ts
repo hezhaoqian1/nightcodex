@@ -273,11 +273,13 @@ function makeJadeGradient(ctx: CanvasRenderingContext2D, topY: number, botY: num
   });
 }
 
+const WARM_IVORY_FLASH = '#FFF6DF';
+
 function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number, flash: number): CanvasGradient {
   const grad = ctx.createRadialGradient(0, -r * 0.1, r * 0.05, 0, 0, r * 1.08);
-  grad.addColorStop(0, withAlpha(PALETTE.textPrimary, flash * 0.72));
-  grad.addColorStop(0.55, withAlpha(PALETTE.amberBright, flash * 0.66));
-  grad.addColorStop(1, withAlpha(PALETTE.amberPrimary, flash * 0.54));
+  grad.addColorStop(0, withAlpha(PALETTE.textPrimary, flash * 0.94));
+  grad.addColorStop(0.52, withAlpha(WARM_IVORY_FLASH, flash * 0.88));
+  grad.addColorStop(1, withAlpha(PALETTE.amberBright, flash * 0.76));
   return grad;
 }
 
@@ -306,8 +308,8 @@ function strokeUndiscoveredInnerContour(ctx: CanvasRenderingContext2D, m: Render
 function fillAndStrokeFlash(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
   ctx.fillStyle = makeFlashGradient(ctx, m.r, m.flash);
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.amberBright, m.flash * 0.72);
-  ctx.lineWidth = Math.max(1.2, m.rimWidth * 0.85);
+  ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.88);
+  ctx.lineWidth = Math.max(1.5, m.rimWidth * 1.0);
   ctx.stroke();
 }
 
@@ -460,7 +462,7 @@ function drawFloatingRune(
 
   if (pass === 'flash') {
     traceRuneShape();
-    ctx.fillStyle = withAlpha(PALETTE.textPrimary, m.flash * 0.72);
+    ctx.fillStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.92);
     ctx.fill();
     ctx.restore();
     return;
@@ -632,7 +634,7 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
     drawArchPair(
       (rOuter + rInner) * 0.5,
       m.isTiny ? Math.max(1.8, m.r * 0.095) : Math.max(2.0, m.r * 0.11),
-      withAlpha(PALETTE.amberBright, m.flash * 0.58),
+      withAlpha(PALETTE.amberBright, m.flash * 0.84),
     );
     ctx.restore();
     return;

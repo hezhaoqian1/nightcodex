@@ -138,9 +138,10 @@ export interface StageRedrawDecisionInput {
   readonly vfxIntervalSec?: number;
 }
 
-// Slight tolerance below 16.67ms (1/64s = 15.625ms) absorbs standard 60Hz VSync jitter
-// (16.4-16.66ms) without dropping frames while still pacing 120Hz/144Hz panels to 60 FPS.
-const DEFAULT_VFX_INTERVAL_SEC = 1 / 64;
+// Tolerance below 16.67ms (1/75s = 13.33ms) absorbs Windows/DWM 60Hz VSync jitter
+// (14.5-17.8ms) and 75Hz panels without dropping frames (which would otherwise double-step
+// smooth glides to ~0.21-0.24 tiles on the following frame) while still pacing 120Hz/144Hz panels.
+const DEFAULT_VFX_INTERVAL_SEC = 1 / 75;
 
 /**
  * Decides whether ExploreScene should redraw its 1280x720 stage canvas on an update tick.
@@ -988,21 +989,21 @@ export function resolveExploreOnboardingHint(
             mode: 'battle_attack',
             stepTag: '首战指引 · 2/2',
             text: `当前主战已倒下：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`,
-            highlightAction: 'skill0',
+            highlightAction: null,
           };
         }
         return {
           mode: 'battle_attack',
           stepTag: '首战指引 · 2/2',
           text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再借挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`,
-          highlightAction: 'skill0',
+          highlightAction: null,
         };
       }
       return {
         mode: 'battle_attack',
         stepTag: '首战指引 · 2/2',
         text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再按 [P] 尝试结契入谱！`,
-        highlightAction: 'skill0',
+        highlightAction: null,
       };
     }
 

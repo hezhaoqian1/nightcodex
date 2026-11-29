@@ -40,6 +40,7 @@ import {
   resolveEffectiveMotionMode,
   resolveReducedStimulus,
   saveStoredMotionMode,
+  shouldIdleRedrawStage,
 } from '../src/scenes/sceneHelpers';
 import { createRun } from '../src/sim/index';
 import { CONTENT_PACK } from '../src/data/content-pack';
@@ -315,5 +316,200 @@ describe('OS prefers-reduced-motion: reduce preserves continuous spatial walk/ro
 
     // Sanity: CONTENT_PACK imported cleanly
     expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(24);
+  });
+
+  it('maintains strictly uniform per-frame rendered velocity across 15 held tiles under 60Hz VSync jitter, defers mid-walk run saves until key release, and locks step-handoff speed', () => {
+    // 1. 60Hz VSync jitter frames (14.5-15.5ms) must NEVER skip redraw (avoiding 0 -> 0.21-0.24 tile double-jumps),
+    //    while 120Hz (8.3ms) stays capped cleanly at 60 FPS.
+    expect(
+      shouldIdleRedrawStage({
+        stageDirty: false,
+        hasActiveVfx: true,
+        codexOpen: false,
+        settlementOpen: false,
+        reducedMotion: true,
+        frameAccumSec: 0.0148,
+        intervalSec: 1 / 24,
+      }),
+    ).toBe(true);
+    expect(
+      shouldIdleRedrawStage({
+        stageDirty: false,
+        hasActiveVfx: true,
+        codexOpen: false,
+        settlementOpen: false,
+        reducedMotion: true,
+        frameAccumSec: 0.0083,
+        intervalSec: 1 / 24,
+      }),
+    ).toBe(false);
+
+    // 2. Simulate 5 consecutive 15-tile held walks under realistic 60Hz VSync jitter (15.0..17.8ms)
+    //    measuring ACTUAL rendered position (only updated when redrawStage() executes!).
+    installReducedMotionWindow('?new=1&seed=11');
+    const makeKeyEv = (code: string, repeat = false): KeyboardEvent =>
+      ({
+        code,
+        repeat,
+        target: null,
+        preventDefault() {},
+      }) as unknown as KeyboardEvent;
+
+    for (let runIdx = 0; runIdx < 5; runIdx += 1) {
+      const scene = new ExploreScene() as unknown as ExploreSceneTestAccess;
+      try {
+        for (const dirKey of ['ArrowRight', 'ArrowUp', 'ArrowUp']) {
+          scene.onKeyDown(makeKeyEv(dirKey, false));
+          scene.onKeyUp(makeKeyEv(dirKey, false));
+          for (let f = 0; f < 10; f += 1) {
+            scene.update(f * 16.67, 16.67);
+          }
+        }
+
+        let lastRenderedX = scene.getCurrentPlayerVisualPos(scene.runState!.dungeon.playerPos).x;
+        const origRedraw = scene.redrawStage.bind(scene);
+        scene.redrawStage = () => {
+          origRedraw();
+          lastRenderedX = scene.getCurrentPlayerVisualPos(scene.runState!.dungeon.playerPos).x;
+        };
+
+        const renderedXs: number[] = [];
+        const startX = lastRenderedX;
+        scene.onKeyDown(makeKeyEv('ArrowLeft', false));
+        let simTimeMs = 1000 + runIdx * 31;
+        // 135 frames (~2.25s = ~16 tiles) with phase-shifted Windows 60Hz jitter (15.0..17.9ms)
+        for (let f = 0; f < 135; f += 1) {
+          const dtMs = 16.67 + Math.sin((f + runIdx * 7) * 1.37) * 1.45;
+          simTimeMs += dtMs;
+          scene.update(simTimeMs, dtMs);
+          renderedXs.push(lastRenderedX);
+        }
+        scene.onKeyUp(makeKeyEv('ArrowLeft', false));
+
+        const totalMoved = startX - lastRenderedX;
+        expect(totalMoved).toBeGreaterThanOrEqual(15);
+
+        const stepDeltas: number[] = [];
+        for (let i = 1; i < renderedXs.length; i += 1) {
+          const cum = startX - renderedXs[i]!;
+          if (cum > 0.25 && cum < 15.0) {
+            stepDeltas.push(renderedXs[i - 1]! - renderedXs[i]!);
+          }
+        }
+        const sorted = [...stepDeltas].sort((a, b) => a - b);
+        const median = sorted[Math.floor(sorted.length / 2)]!;
+        const fastBeats = stepDeltas.filter((d) => d > median * 1.35);
+        const zeroStalls = stepDeltas.filter((d) => d < median * 0.5);
+        expect(fastBeats.length).toBe(0);
+        expect(zeroStalls.length).toBe(0);
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // 3. Mid-glide key press (segDist > 1.0) must lock instantaneous velocity <= 1 / 0.14 tiles/sec
+    //    instead of squeezing > 1.0 tile into 0.14s (prevents 1.5x-1.8x fast-beat bursts at handoff).
+    const velScene = new ExploreScene() as unknown as ExploreSceneTestAccess;
+    try {
+      for (const dirKey of ['ArrowRight', 'ArrowUp', 'ArrowUp']) {
+        velScene.onKeyDown(makeKeyEv(dirKey, false));
+        velScene.onKeyUp(makeKeyEv(dirKey, false));
+        for (let f = 0; f < 10; f += 1) {
+          velScene.update(f * 16.67, 16.67);
+        }
+      }
+      // Tap ArrowLeft, advance only 2 frames (~33ms), release, then immediately press & hold ArrowLeft mid-glide
+      velScene.onKeyDown(makeKeyEv('ArrowLeft', false));
+      velScene.update(1016.67, 16.67);
+      velScene.update(1033.34, 16.67);
+      velScene.onKeyUp(makeKeyEv('ArrowLeft', false));
+
+      let prevVisX = velScene.getCurrentPlayerVisualPos(velScene.runState!.dungeon.playerPos).x;
+      velScene.onKeyDown(makeKeyEv('ArrowLeft', false));
+      let maxFrameStep = 0;
+      for (let f = 0; f < 30; f += 1) {
+        velScene.update(1050 + f * 16.67, 16.67);
+        const curVisX = velScene.getCurrentPlayerVisualPos(velScene.runState!.dungeon.playerPos).x;
+        const step = Math.abs(prevVisX - curVisX);
+        if (step > maxFrameStep) maxFrameStep = step;
+        prevVisX = curVisX;
+      }
+      velScene.onKeyUp(makeKeyEv('ArrowLeft', false));
+      // Nominal 60Hz step is 16.67 / 140 = 0.1190 tiles/frame; must never surge > 0.14 tiles/frame
+      expect(maxFrameStep).toBeLessThanOrEqual(0.14);
+    } finally {
+      velScene.dispose();
+    }
+
+    // 4. Persistent live session (no ?seed=): continuous 15-tile held walk (~2.2s) must NOT fire
+    //    synchronous localStorage.setItem mid-walk every 350ms; must flush once after key release.
+    vi.useFakeTimers();
+    const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    try {
+      const { fakeWindow } = installReducedMotionWindow('');
+      let runSaveWrites = 0;
+      const origSetItem = fakeWindow.localStorage.setItem;
+      const spyStorage = {
+        getItem: fakeWindow.localStorage.getItem,
+        setItem: (k: string, v: string) => {
+          if (k.includes('.run.')) {
+            runSaveWrites += 1;
+          }
+          origSetItem(k, v);
+        },
+        removeItem: fakeWindow.localStorage.removeItem,
+      };
+      fakeWindow.localStorage = spyStorage;
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        writable: true,
+        value: spyStorage,
+      });
+
+      const liveScene = new ExploreScene() as unknown as ExploreSceneTestAccess;
+      try {
+        // Replace runState with seed=11 so we have a guaranteed 26-tile open corridor while persistRun=true
+        liveScene.runState = createRun(11, {
+          starterParty: [
+            { speciesId: 'echo_eave' },
+            { speciesId: 'corrode_moss' },
+            { speciesId: 'ember_candle' },
+          ],
+          content: CONTENT_PACK,
+          rollStarterAffixes: true,
+        });
+        for (const dirKey of ['ArrowRight', 'ArrowUp', 'ArrowUp']) {
+          liveScene.onKeyDown(makeKeyEv(dirKey, false));
+          liveScene.onKeyUp(makeKeyEv(dirKey, false));
+          for (let f = 0; f < 10; f += 1) {
+            liveScene.update(f * 16.67, 16.67);
+          }
+        }
+        vi.advanceTimersByTime(500); // settle pre-path save
+        runSaveWrites = 0;
+
+        liveScene.onKeyDown(makeKeyEv('ArrowLeft', false));
+        for (let f = 0; f < 130; f += 1) {
+          liveScene.update(2000 + f * 16.67, 16.67);
+          vi.advanceTimersByTime(17);
+        }
+        // Zero synchronous run-save writes while direction key is still held down
+        expect(runSaveWrites).toBe(0);
+
+        // Releasing key flushes the deferred run save cleanly
+        liveScene.onKeyUp(makeKeyEv('ArrowLeft', false));
+        vi.advanceTimersByTime(450);
+        expect(runSaveWrites).toBe(1);
+      } finally {
+        liveScene.dispose();
+      }
+    } finally {
+      if (origLocalStorageDesc !== undefined) {
+        Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
+      } else {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
+      vi.useRealTimers();
+    }
   });
 });
