@@ -319,22 +319,22 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // strip_shield skills never under-scale below their combined damage + detonate power
     expect(byId.get('ember_resin')).toMatchObject({
       effect: 'strip_shield',
-      power: 104,
+      power: 128,
     });
     expect(byId.get('ember_molten')).toMatchObject({
       effect: 'strip_shield',
-      power: 160,
+      power: 272,
     });
     // detonate_status(weakness) scales weaknessStacks by baselineStacks (capped at 3)
     expect(byId.get('corrode_bloom')).toMatchObject({
       effect: 'damage',
-      basePower: 18,
+      basePower: 28,
       weaknessStacks: 3,
       cost: { type: 'stacks', amount: 2, statusId: 'corrode', from: 'target' },
     });
     expect(byId.get('seal_chisel')).toMatchObject({
       effect: 'damage',
-      basePower: 20,
+      basePower: 32,
       weaknessStacks: 2,
       statusId: 'charge_lock',
       statusStacks: 2,
@@ -468,14 +468,13 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
       effects: [{ hook: 'on_floor_enter', op: { op: 'modify_evade_cost_bp', value: -5000 } }],
-      downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 20 } },
-      dungeonMod: { visionRadiusDelta: 1, floorHostilityDelta: 20 },
+      downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 5 } },
+      dungeonMod: { visionRadiusDelta: 1, floorHostilityDelta: 5 },
     });
     expect(relicById.get('relic_night_oil_lamp')).toMatchObject({
       category: 'dungeon',
       effects: [{ hook: 'on_battle_start', op: { op: 'gain_charge', amount: 1, target: 'self' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_evade_cost_bp', value: 10000 } },
-      dungeonMod: { visionRadiusDelta: -1 },
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 300, target: 'self' } },
     });
     expect(relicById.get('relic_fracture_mirror')).toMatchObject({
       category: 'pact',
@@ -496,13 +495,13 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
       effects: [{ hook: 'on_turn_end', clanFilter: 'echo', op: { op: 'add_damage_bp', value: 6000 } }],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1600 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -800 } },
     });
 
     // Affixes v1.3 lossless mapping: flat stats vs percentage bp + oncePerBattle triggerStatusId
     const affixById = new Map(CONTENT_PACK.affixes.map((a) => [a.id, a]));
     expect(affixById.get('affix_stone_shell')).toMatchObject({
-      statMod: { hpFlat: 8, defFlat: 3, spdFlat: -2 },
+      statMod: { hpFlat: 4, defFlat: 2, spdFlat: -3 },
       effects: [{ hook: 'on_battle_start', op: { op: 'add_shield', amount: 6, target: 'self' } }],
     });
     expect(affixById.get('affix_deep_miasma')).toMatchObject({
@@ -970,11 +969,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(m0?.spd).toBe(mossDef?.baseStats.spd);
     expect(m0?.skillIds).toEqual(mossDef?.skillIds);
 
-    // affix_stone_shell applies lossless v1.3 hpFlat: +8, defFlat: +3, spdFlat: -2
+    // affix_stone_shell applies lossless v1.3 hpFlat: +4, defFlat: +2, spdFlat: -3
     expect(m1?.speciesId).toBe('seal_stele');
-    expect(m1?.maxHp).toBe((steleDef?.baseStats.maxHp ?? 0) + 8);
-    expect(m1?.def).toBe((steleDef?.baseStats.def ?? 0) + 3);
-    expect(m1?.spd).toBe((steleDef?.baseStats.spd ?? 0) - 2);
+    expect(m1?.maxHp).toBe((steleDef?.baseStats.maxHp ?? 0) + 4);
+    expect(m1?.def).toBe((steleDef?.baseStats.def ?? 0) + 2);
+    expect(m1?.spd).toBe((steleDef?.baseStats.spd ?? 0) - 3);
     expect(m1?.skillIds).toEqual(steleDef?.skillIds);
 
     // affix_sharp_fang applies lossless v1.3 atkFlat: +3, defFlat: -2
@@ -2247,5 +2246,67 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       expect(relic?.benefitText, `${id} benefitText must include ${expectedPhrase}`).toContain(expectedPhrase);
       expect(relic?.benefitText, `${id} benefitText must not falsely say 开场即持`).not.toContain('开场即持');
     }
+  });
+
+  it('prevents Round-6 live engine soft-locks (seal_gavel unbounded shield & Floor-1 heal-regen loop) and exercises uni_moss_dew + viable sulfur/molten payoffs', () => {
+    // 1. P0-1: seal_gavel must consumeAll: true so enemy seal_edict cannot snowball 53,000+ shield on Floor 5 Boss
+    const gavel = CODEX_DATASET.skills.find((s) => s.id === 'seal_gavel');
+    const gavelDet = gavel?.effects.find((e) => e.kind === 'detonate_status')?.detonate;
+    expect(gavelDet?.consumeAll, 'seal_gavel must consume seal stacks to prevent unbounded boss shield loop').toBe(true);
+    expect(gavel?.description, 'seal_gavel description must match consumeAll: true').not.toContain('保留余印');
+
+    // Repro 1: Floor 5 seal_edict boss soft-lock (seed 10001, echo squad) must finish cleanly without timing out
+    const echoBossRun = simulateLiveRun(10001, {
+      maxFloors: 5,
+      starterSpeciesIds: ['echo_eave', 'echo_well', 'echo_chime'],
+    });
+    expect(echoBossRun.timedOut, 'seed 10001 echo squad must not soft-lock on Floor 5 seal_edict boss').toBe(false);
+
+    // Repro 2: Floor 1 seal_ink vs seal_ink heal-regen loop (seed 10008) must break cleanly without timing out
+    const sealLoopRun = simulateLiveRun(10008, {
+      maxFloors: 5,
+      starterSpeciesIds: ['seal_ink', 'seal_jade', 'seal_edict'],
+    });
+    expect(sealLoopRun.timedOut, 'seed 10008 seal squad must not time out on Floor 1 heal-regen loop').toBe(false);
+
+    // 2. P1-7: live-sim-bench must cast uni_moss_dew when corrode_moss is HP-pressured
+    let mossDewCasts = 0;
+    for (let seed = 10001; seed <= 10015; seed += 1) {
+      const starters = ['corrode_moss', 'corrode_salt', 'corrode_fume'] as const;
+      const res = simulateLiveRun(seed, {
+        maxFloors: 3,
+        starterSpeciesIds: starters,
+        recordSteps: true,
+      });
+      let state = createRun(seed, {
+        maxFloors: 3,
+        starterParty: starters.map((speciesId) => ({ speciesId })),
+        content: CONTENT_PACK,
+      });
+      for (const rec of res.recordedSteps ?? []) {
+        if (rec.input.type === 'use_skill' && state.phase === 'battle') {
+          const active = state.party.members[state.party.activeIndex];
+          if (active?.skillIds[rec.input.skillIndex] === 'uni_moss_dew') {
+            mossDewCasts += 1;
+          }
+        }
+        state = step(state, rec.input, CONTENT_PACK);
+      }
+    }
+    expect(mossDewCasts, 'live-sim-bench must cast uni_moss_dew under HP pressure').toBeGreaterThan(0);
+
+    // 3. P1-7: corrode_sulfur (charge <= 1) and ember_molten (combined power + powerPerStack >= 24) must be viable payoffs
+    const sulfur = CODEX_DATASET.skills.find((s) => s.id === 'corrode_sulfur');
+    expect(sulfur?.cost.type).toBe('charge');
+    if (sulfur?.cost.type === 'charge') {
+      expect(sulfur.cost.value, 'corrode_sulfur must cost <= 1 charge for fragile corrode_fume').toBeLessThanOrEqual(1);
+    }
+    const molten = CODEX_DATASET.skills.find((s) => s.id === 'ember_molten');
+    const moltenBase = molten?.effects.find((e) => e.kind === 'damage')?.power ?? 0;
+    const moltenPerStack = molten?.effects.find((e) => e.kind === 'detonate_status')?.detonate?.powerPerStack ?? 0;
+    expect(
+      moltenBase + moltenPerStack,
+      'ember_molten 2-charge payoff must deliver >= 24 combined base + per-stack power',
+    ).toBeGreaterThanOrEqual(24);
   });
 });

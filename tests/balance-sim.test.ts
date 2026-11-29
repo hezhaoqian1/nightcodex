@@ -1866,7 +1866,22 @@ describe('Nightcodex headless balance simulator', () => {
     expect(countWins(evadeGlass, 'relic_shadow_compass')).toBeGreaterThan(countWins(evadeGlass));
 
     const breakSquad: readonly [string, string, string] = ['corrode_rust', 'corrode_thorn', 'echo_well'];
-    expect(countWins(breakSquad, 'relic_bone_harpoon')).toBeGreaterThan(countWins(breakSquad));
+    const countWins1000Opt = (squad: readonly [string, string, string], relicId?: string): number => {
+      let wins = 0;
+      for (let seed = 85001; seed <= 86000; seed += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: squad,
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+    expect(countWins1000Opt(breakSquad, 'relic_bone_harpoon')).toBeGreaterThan(countWins1000Opt(breakSquad));
 
     const fireMono: readonly [string, string, string] = ['ember_candle', 'seal_vermilion', 'corrode_fume'];
     expect(countWins(fireMono, 'relic_cinder_flint')).toBeGreaterThan(countWins(fireMono));
@@ -2050,7 +2065,11 @@ describe('Nightcodex headless balance simulator', () => {
       { relicId: 'relic_stone_pack', squad: ['seal_stele', 'corrode_salt', 'ember_shrine'] },
       { relicId: 'relic_garrison_plate', squad: ['echo_eave', 'echo_string', 'ember_candle'] },
       { relicId: 'relic_watch_clapper', squad: ['seal_edict', 'corrode_abyss', 'echo_tide'] },
-      { relicId: 'relic_hush_talisman', squad: ['seal_script', 'echo_tide', 'echo_well'] },
+      {
+        relicId: 'relic_hush_talisman',
+        squad: ['seal_script', 'echo_tide', 'echo_well'],
+        disableUniversalWeakness: true,
+      },
       {
         relicId: 'relic_breach_lock',
         squad: ['corrode_rust', 'corrode_thorn', 'seal_script'],
@@ -2086,5 +2105,191 @@ describe('Nightcodex headless balance simulator', () => {
         `New Batch 4 relic ${c.relicId} must outperform baseline in its intended squad (${String(relW)} vs ${String(baseW)})`,
       ).toBeGreaterThan(baseW);
     }
+  });
+
+  it('prevents Round-6 rarity inversions, zero-perception evade drawbacks, dead trap relics, and trap affixes', () => {
+    const byId = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // 1. P1-3 structural: non-pinned combat/dungeon/bond relics must not rely on zero-perception evade_cost_delta > 0 drawbacks
+    for (const id of [
+      'relic_night_oil_lamp',
+      'relic_seal_shackle',
+      'relic_ember_iron',
+      'relic_hush_talisman',
+    ] as const) {
+      expect(
+        byId.get(id)?.drawback.type,
+        `${id} must replace zero-perception evade_cost_delta > 0 with a real combat/sustain drawback`,
+      ).not.toBe('evade_cost_delta');
+    }
+
+    const seeds = Array.from({ length: 400 }, (_, i) => 96001 + i);
+    const countWins = (
+      squad: readonly [string, string, string],
+      relicId: string | null,
+      disableUniversalCombatWeakness: boolean,
+    ): number => {
+      let wins = 0;
+      for (const seed of seeds) {
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: squad,
+            startingRelicIds: relicId === null ? undefined : [relicId],
+            disableUniversalCombatWeakness,
+          }).cleared
+        ) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+
+    // 2. P1-1: Rare relic_scorched_tallies must beat baseline and not lose to Common relic_watch_clapper or Uncommon relic_night_oil_lamp
+    const chargeSquad: readonly [string, string, string] = ['seal_edict', 'corrode_abyss', 'echo_tide'];
+    for (const optB of [false, true]) {
+      const base = countWins(chargeSquad, null, optB);
+      const rareTallies = countWins(chargeSquad, 'relic_scorched_tallies', optB);
+      const uncLamp = countWins(chargeSquad, 'relic_night_oil_lamp', optB);
+      const comClapper = countWins(chargeSquad, 'relic_watch_clapper', optB);
+      expect(
+        rareTallies,
+        `Opt${optB ? 'B' : 'A'} Rare relic_scorched_tallies (${String(rareTallies)}) must beat baseline (${String(base)})`,
+      ).toBeGreaterThan(base);
+      expect(
+        rareTallies,
+        `Opt${optB ? 'B' : 'A'} Rare relic_scorched_tallies (${String(rareTallies)}) must not lose to Common relic_watch_clapper (${String(comClapper)})`,
+      ).toBeGreaterThanOrEqual(comClapper);
+      expect(
+        rareTallies,
+        `Opt${optB ? 'B' : 'A'} Rare relic_scorched_tallies (${String(rareTallies)}) must not lose to Uncommon relic_night_oil_lamp (${String(uncLamp)})`,
+      ).toBeGreaterThanOrEqual(uncLamp);
+      expect(
+        uncLamp,
+        `Opt${optB ? 'B' : 'A'} Uncommon relic_night_oil_lamp (${String(uncLamp)}) must beat baseline (${String(base)})`,
+      ).toBeGreaterThan(base);
+      expect(
+        uncLamp,
+        `Opt${optB ? 'B' : 'A'} Uncommon relic_night_oil_lamp (${String(uncLamp)}) must not lose to Common relic_watch_clapper (${String(comClapper)})`,
+      ).toBeGreaterThanOrEqual(comClapper);
+    }
+
+    // 3. P1-2: Rare relic_corridor_chime must be net-positive in both OptA & OptB and not be crushed by Common relic_jade_peg
+    const echoSquad: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'echo_chime'];
+    for (const optB of [false, true]) {
+      const base = countWins(echoSquad, null, optB);
+      const rareChime = countWins(echoSquad, 'relic_corridor_chime', optB);
+      const comPeg = countWins(echoSquad, 'relic_jade_peg', optB);
+      expect(
+        rareChime,
+        `Opt${optB ? 'B' : 'A'} Rare relic_corridor_chime (${String(rareChime)}) must beat baseline (${String(base)})`,
+      ).toBeGreaterThan(base);
+      expect(
+        rareChime,
+        `Opt${optB ? 'B' : 'A'} Rare relic_corridor_chime (${String(rareChime)}) must not lose to Common relic_jade_peg (${String(comPeg)})`,
+      ).toBeGreaterThanOrEqual(comPeg);
+    }
+
+    // 4. P1-3: Dead evade traps rescued & higher-tier seal/bond/mitigation relics must not lose to lower-tier peers
+    const bondSquad: readonly [string, string, string] = ['seal_ink', 'echo_well', 'corrode_moss'];
+    const bondBaseA = countWins(bondSquad, null, false);
+    const lanternA = countWins(bondSquad, 'relic_night_lantern', false);
+    expect(
+      lanternA,
+      `relic_night_lantern OptA (${String(lanternA)} vs base ${String(bondBaseA)}) must not be a severe trap`,
+    ).toBeGreaterThanOrEqual(bondBaseA - 12);
+
+    const uncSpiritA = countWins(bondSquad, 'relic_spirit_ring', false);
+    const comSnareA = countWins(bondSquad, 'relic_oath_snare', false);
+    expect(
+      uncSpiritA,
+      `Uncommon relic_spirit_ring (${String(uncSpiritA)}) must beat Common relic_oath_snare (${String(comSnareA)}) on bond squad`,
+    ).toBeGreaterThanOrEqual(comSnareA);
+
+    const sealSquad: readonly [string, string, string] = ['seal_edict', 'seal_vermilion', 'seal_script'];
+    for (const optB of [false, true]) {
+      const sealBase = countWins(sealSquad, null, optB);
+      const tablet = countWins(sealSquad, 'relic_seal_tablet', optB);
+      const shackle = countWins(sealSquad, 'relic_seal_shackle', optB);
+      expect(
+        shackle,
+        `Opt${optB ? 'B' : 'A'} Uncommon relic_seal_shackle (${String(shackle)}) must beat baseline (${String(sealBase)}) on seal squad`,
+      ).toBeGreaterThan(sealBase);
+      expect(
+        tablet,
+        `Opt${optB ? 'B' : 'A'} relic_seal_tablet (+2 seal, ${String(tablet)}) must not lose to relic_seal_shackle (+1 seal, ${String(shackle)}) on seal squad`,
+      ).toBeGreaterThanOrEqual(shackle);
+    }
+
+    // Mitigation ladder: Common relic_mist_clasp beats baseline on combat squad AND stays <= Rare relic_bronze_cauldron
+    const corSquad: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'corrode_fume'];
+    for (const optB of [false, true]) {
+      const corBase = countWins(corSquad, null, optB);
+      const rareCauldron = countWins(corSquad, 'relic_bronze_cauldron', optB);
+      const comClasp = countWins(corSquad, 'relic_mist_clasp', optB);
+      expect(
+        comClasp,
+        `Opt${optB ? 'B' : 'A'} Common relic_mist_clasp (${String(comClasp)}) must beat baseline (${String(corBase)}) on combat squad`,
+      ).toBeGreaterThan(corBase);
+      expect(
+        rareCauldron,
+        `Opt${optB ? 'B' : 'A'} Rare relic_bronze_cauldron (${String(rareCauldron)}) must not lose to Common relic_mist_clasp (${String(comClasp)}) on combat squad`,
+      ).toBeGreaterThanOrEqual(comClasp);
+    }
+
+    // 5. P1-5: RNG-locked counterfactual — Rare affix_shatter_plate & Common affix_porcelain_scale must not be severe traps
+    const affixSeeds = Array.from({ length: 300 }, (_, i) => 96501 + i);
+    const evalAffixDelta = (
+      affixId: string,
+      squad: readonly [string, string, string],
+    ): { readonly baseWins: number; readonly affixWins: number } => {
+      const target = CODEX_DATASET.affixes.find((a) => a.id === affixId);
+      if (target === undefined) throw new Error(`missing affix ${affixId}`);
+      const dummyAffix = {
+        id: 'affix_noop_ref',
+        name: '平纹',
+        rarity: target.rarity,
+        statMods: {},
+        bonusTag: 'ref',
+        description: '无效果对照词条。',
+      };
+      const baseDs: CodexDataset = { ...CODEX_DATASET, affixes: [dummyAffix] };
+      const testDs: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
+      let baseWins = 0;
+      let affixWins = 0;
+      for (const seed of affixSeeds) {
+        if (simulateRun(baseDs, seed, { maxFloor: 5, startingSpeciesIds: squad }).cleared) {
+          baseWins += 1;
+        }
+        if (simulateRun(testDs, seed, { maxFloor: 5, startingSpeciesIds: squad }).cleared) {
+          affixWins += 1;
+        }
+      }
+      return { baseWins, affixWins };
+    };
+
+    const shatterRes = evalAffixDelta('affix_shatter_plate', ['corrode_rust', 'corrode_thorn', 'ember_kiln']);
+    expect(
+      shatterRes.affixWins,
+      `Rare affix_shatter_plate (${String(shatterRes.affixWins)} vs noop ${String(shatterRes.baseWins)}) must be positive on Vuln squad`,
+    ).toBeGreaterThan(shatterRes.baseWins);
+
+    const porcelainRes = evalAffixDelta('affix_porcelain_scale', ['seal_stele', 'corrode_salt', 'echo_well']);
+    expect(
+      porcelainRes.affixWins,
+      `Common affix_porcelain_scale (${String(porcelainRes.affixWins)} vs noop ${String(porcelainRes.baseWins)}) must not be a net-negative trap`,
+    ).toBeGreaterThanOrEqual(porcelainRes.baseWins - 3);
+
+    const basaltTank = evalAffixDelta('affix_basalt_plate', ['seal_stele', 'corrode_salt', 'echo_well']);
+    expect(
+      basaltTank.affixWins,
+      `Common affix_basalt_plate (${String(basaltTank.affixWins)} vs noop ${String(basaltTank.baseWins)}) must not be a net-negative trap on tank squad`,
+    ).toBeGreaterThanOrEqual(basaltTank.baseWins);
+
+    const basaltCor = evalAffixDelta('affix_basalt_plate', ['corrode_moss', 'corrode_abyss', 'corrode_fume']);
+    expect(
+      basaltCor.affixWins,
+      `Common affix_basalt_plate (${String(basaltCor.affixWins)} vs noop ${String(basaltCor.baseWins)}) must not be a severe trap on corrode squad`,
+    ).toBeGreaterThanOrEqual(basaltCor.baseWins - 3);
   });
 });

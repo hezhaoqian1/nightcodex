@@ -702,3 +702,20 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - `npm run parity --strict`：退出码 `0`（Part 1 `420/420` `dbb91982a0d4efb8` + Part 2 **`7/7 ZERO-DIFF` `dffc6c40d6f3ede9`**，全部 6/6 支柱 `ALIGNED`）；
    - `sim.ts N=2000`：口径 A (`93dcb8582ba7504c`) F1–3 `26.3%` / 通关 `26.9%`（**`0` 强势告警**，3 弱兽告警：`corrode_moss / seal_jade / ember_pine`）；口径 B (`b6604523730d4ee9`) F1–3 **`38.0%`** / 通关 **`13.2%`** / **`0` 告警**（OOS `50001..52000` `1f51214493527504`：F1–3 `33.9%` / 通关 `14.6%` / **`0` 告警**）；
    - `live-sim-bench.ts N=200` (`18971ce4`)：通关 **`2.5%`（5/200，F1–3 `79.0%`，0 超时，`24/24` 兽 & `50/50` 遗物全实遇实拾）**。
+
+### 11.10 六轮只读全池严审（`1 P0 + 7 P1 + 2 P2`）先红后绿全量根治与 5 兽 × 5 遗物样本外验证
+
+1. **P0 实机死锁根治（先红后绿锁定 `tests/content-pack.test.ts`）**：
+   - `seal_gavel`（`src/data/skills.ts`）由 `consumeAll: false, powerPerStack: 5` 改为 **`consumeAll: true, powerPerStack: 8`** 并同步技能描述与 `seal_edict` 玩法指引，彻底消灭第 5 层不可逃首领战 `seal_edict` 无限叠印滚出 **53,323 护盾** 的实机死锁（`seed=10001` 幽鸣队由 `timedOut: true` 转为干净完结）；
+   - `tools/balance/live-sim-bench.ts` 新增敌方总血量停滞计数（≥6 回合未降血触发换人、非首领 ≥12 回合停滞或 ≥20 回合脱战），同步根除第 1 层 `seal_ink` 镜像回血死循环（`seed=10008` 由 `timedOut: true` 转为干净完结），并补齐 `uni_moss_dew` 危血自愈与 `advantage_hits` 结契前置启发式。
+2. **全部 7 项 P1 + 2 项 P2 内容与数值根治（先红后绿锁定 `tests/data-validate.test.ts` & `tests/balance-sim.test.ts`）**：
+   - **充能阶梯与文案纠偏**：`relic_scorched_tallies`（稀有）代价放宽 `max_hp 0.80→0.92` 并修正“可达 3/4 充能”删除虚假“满格”承诺；`relic_night_oil_lamp`（罕见）去零感避战代价改 `heal_between_floors -0.03` 并补齐“上战归零起手 1 点”说明；`relic_watch_clapper`（普通）设为 `damage_mult 0.92`，确保全阶梯严格 `稀有 焦尾算筹 > 罕见 夜渡油灯 >= 普通 启更梆子 > 基线`；
+   - **幽鸣遗物阶梯修正**：`relic_corridor_chime`（稀有）强化为 `echo_ratio +1.8 / heal -0.07`，`relic_echo_bell`（罕见）保 `+0.6` 并轻代价 `bond -0.16→-0.08`，`relic_jade_peg`（普通）收敛为 `echo 1.12 / incoming 1.07`；
+   - **去零感避战代价 & 死遗物救活 & 减伤阶梯对齐**：`relic_seal_shackle`（`seal +1 / hostility +11`）、`relic_ember_iron`（`1.24 / heal -0.05`）、`relic_hush_talisman`（重做为唯一 `weakness +1 / heal -0.04`，消除无效封能叠层）全部替换 `evade_cost_delta > 0`；`relic_oath_snare` 保跨组契约 `evade +0.10` 并收敛至 `+4%` 结契（`relic_spirit_ring` 放宽 `max_hp 0.85→0.91`，`relic_seal_tablet` 放宽 `dmg 0.87→0.93`）；`relic_night_lantern` 降敌意 `20→5`，`relic_mist_clasp` 转型为全队减伤 `incoming 0.94 / bond -0.09` 并配合稀有 `relic_bronze_cauldron`（`incoming 0.88 / dmg 0.92`）严守 `稀有 镇岳铜鼎 > 普通 隐雾铜扣 > 基线`；
+   - **增伤倒挂与金行重复清零**：`relic_abyss_inkstone` / `relic_cinder_flint` 调为 `1.30`，稀有 `relic_bronze_clepsydra` 升至 `1.40`；`relic_jade_pendant` 脱离重复 `element: 'metal'` 转型为唯一跨系全局 `damage_mult: 1.15 / heal -0.10`；
+   - **词条陷阱与撞车根治**：`affix_shatter_plate`（稀有）改 `atk +4/+10%, def +4/+10%, spd -3, hp -4 + guard`，`affix_porcelain_scale`（普通）改 `def +4, hp -4`，`affix_stone_shell`（普通）收敛为 `hp +4, def +2, spd -3 + guard`，`affix_corrode_mist` / `affix_thorn_ward` / `affix_basalt_plate`（`def +5, hp +4, spd -3`）/ `affix_riven_edge`（去重 `guard` 改为 `siege` 疾攻模板）彻底拉开属性模板且零严格支配；
+   - **弱势兽/低频技/文案同步**：`seal_jade` 删除过期 `'low_hp'` 标签与“气血与护甲双薄”文案并补强 `seal_vine`（`14 剥盾 / 18 伤`）与 `seal_chisel`（`16/层`）；`corrode_moss` 专属 `corrode_bloom` 提至 `14/层`；`ember_pine` 专属 `ember_resin`（`12 剥盾 / 16 伤`）与 `ember_sap`（`8% 血耗 / 16 伤`）；`corrode_sulfur` 降至 `1 充能 / 10 基伤`（使用量暴涨 3.5× 至 `300+`），`ember_molten` 提至 `16 基伤 + 9/层`。
+3. **验证基线（21 文件 `329/329` 全绿、`tsc` 0 错、`validate.ts` 0/0、`parity --strict` 退出码 `0`）**：
+   - `parity-check.ts --strict`：`360/360 PASS`（`b79945f30f23aea9`）+ **`7/7 ZERO-DIFF`**（`dffc6c40d6f3ede9`），全部 6/6 支柱 `ALIGNED`；
+   - `sim.ts N=2000`：口径 A (`0b6101fbc625b9bf`) F1–3 `23.6%` / 通关 `27.3%`（此前 3 项弱兽 `corrode_moss / seal_jade / ember_pine` 全部脱警）；口径 B (`10001` `2ea9bccf77bb60c9` F1–3 `34.1%` / 通关 `14.8%` **`0` 告警**；`20001` `c526bb9da8aeca69` F1–3 `34.7%` / 通关 `14.9%` **`0` 告警**；OOS `50001` `ddfca8ec673d7500` F1–3 `31.9%` / 通关 `15.1%` **`0` 兽/`0` 强势告警**）；
+   - `live-sim-bench.ts N=200` (`a7cb76db`)：通关 **`3.0%`（6/200，`0` 超时，`24/24` 兽 & `50/50` 遗物全实遇实拾）**。
