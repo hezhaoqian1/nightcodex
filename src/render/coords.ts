@@ -80,7 +80,7 @@ const ALLY_BACK_SLOTS: readonly [Point2D, Point2D] = [
 
 const FOE_BACK_SLOTS: readonly [Point2D, Point2D] = [
   { x: 966, y: 334 },
-  { x: 944, y: 212 },
+  { x: 1156, y: 334 },
 ];
 
 export const BATTLE_STAGE_SLOTS: Readonly<{

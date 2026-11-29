@@ -1,0 +1,817 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { BATTLE_FIXED_ANCHORS, BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
+import { drawDungeonViewport } from '../src/render/tiles';
+import { BattleVfxDirector } from '../src/render/vfx';
+import {
+  computeBackFoeMiniPlateRect,
+  projectDomRectToCanvas,
+  resolveExploreOnboardingHint,
+  shouldIdleRedrawStage,
+} from '../src/scenes/sceneHelpers';
+import { createRun, step, type RunState } from '../src/sim/index';
+import { mountCodexModal } from '../src/ui/codexModal';
+import { mountHud } from '../src/ui/hud';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
+import type { BattleView, UiViewModel } from '../src/ui/viewModel';
+
+// =============================================================================
+// Minimal Headless DOM Stub for Quality Repro Tests
+// =============================================================================
+
+interface RecordedDrawText {
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
+  readonly fontSize: number;
+}
+
+function createTextSpyCanvasCtx(): {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly texts: RecordedDrawText[];
+  readonly strokes: string[];
+  readonly radialGradientCalls: number;
+  readonly clearTexts: () => void;
+} {
+  const texts: RecordedDrawText[] = [];
+  const strokes: string[] = [];
+  let radialGradientCalls = 0;
+  let currentFont = '700 14px monospace';
+  let currentStroke = '';
+  let offsetX = 0;
+  let offsetY = 0;
+  const transformStack: Array<{ x: number; y: number }> = [];
+
+  const ctx = {
+    get font() {
+      return currentFont;
+    },
+    set font(v: string) {
+      currentFont = v;
+    },
+    get strokeStyle() {
+      return currentStroke;
+    },
+    set strokeStyle(v: string) {
+      currentStroke = String(v);
+    },
+    fillStyle: '',
+    globalAlpha: 1,
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    save() {
+      transformStack.push({ x: offsetX, y: offsetY });
+    },
+    restore() {
+      const prev = transformStack.pop();
+      if (prev) {
+        offsetX = prev.x;
+        offsetY = prev.y;
+      }
+    },
+    translate(dx: number, dy: number) {
+      offsetX += dx;
+      offsetY += dy;
+    },
+    scale() {},
+    rotate() {},
+    setTransform() {
+      offsetX = 0;
+      offsetY = 0;
+    },
+    setLineDash() {},
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {
+      strokes.push(currentStroke);
+    },
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    bezierCurveTo() {},
+    arc() {},
+    ellipse() {},
+    rect() {},
+    clip() {},
+    fill() {},
+    stroke() {
+      strokes.push(currentStroke);
+    },
+    strokeText() {},
+    fillText(text: string, x: number, y: number) {
+      const match = /(\d+(?:\.\d+)?)px/.exec(currentFont);
+      const fontSize = match ? Number(match[1]) : 14;
+      texts.push({ text, x: offsetX + x, y: offsetY + y, fontSize });
+    },
+    measureText(text: string) {
+      return { width: text.length * 8 };
+    },
+    createLinearGradient() {
+      return { addColorStop() {} };
+    },
+    createRadialGradient() {
+      radialGradientCalls += 1;
+      return { addColorStop() {} };
+    },
+  };
+
+  return {
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    texts,
+    strokes,
+    get radialGradientCalls() {
+      return radialGradientCalls;
+    },
+    clearTexts() {
+      texts.length = 0;
+    },
+  };
+}
+
+class FakeNode {
+  public parentNode: FakeNode | null = null;
+}
+
+class FakeElement extends FakeNode {
+  public readonly tagName: string;
+  public className = '';
+  public textContent = '';
+  public hidden = false;
+  public disabled = false;
+  public title = '';
+  public type = '';
+  public tabIndex = 0;
+  public width = 0;
+  public height = 0;
+  public readonly dataset: Record<string, string | undefined> = {};
+  public readonly style: Record<string, string> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: FakeElement[] = [];
+  private readonly listeners: Array<{ type: string; listener: (event: unknown) => void }> = [];
+  public canvasCtxSpy: ReturnType<typeof createTextSpyCanvasCtx> | null = null;
+  public readonly classList = {
+    add: (...tokens: string[]): void => {
+      for (const t of tokens) this.classList.toggle(t, true);
+    },
+    remove: (...tokens: string[]): void => {
+      for (const t of tokens) this.classList.toggle(t, false);
+    },
+    toggle: (token: string, force?: boolean): boolean => {
+      const tokens = this.className.split(/\s+/).filter(Boolean);
+      const has = tokens.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) tokens.push(token);
+      if (!want && has) tokens.splice(tokens.indexOf(token), 1);
+      this.className = tokens.join(' ');
+      return want;
+    },
+  };
+
+  constructor(tagName: string) {
+    super();
+    this.tagName = tagName.toUpperCase();
+  }
+
+  public appendChild(child: FakeElement): FakeElement {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public remove(): void {
+    if (this.parentNode instanceof FakeElement) {
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public contains(target: unknown): boolean {
+    if (target === this) return true;
+    for (const child of this.children) {
+      if (child.contains(target)) return true;
+    }
+    return false;
+  }
+
+  public addEventListener(type: string, listener: (event: unknown) => void): void {
+    this.listeners.push({ type, listener });
+  }
+
+  public removeEventListener(type: string, listener: (event: unknown) => void): void {
+    const idx = this.listeners.findIndex((e) => e.type === type && e.listener === listener);
+    if (idx >= 0) this.listeners.splice(idx, 1);
+  }
+
+  public blur(): void {}
+  public focus(): void {}
+  public scrollIntoView(): void {}
+  public getContext(): CanvasRenderingContext2D | null {
+    if (this.tagName !== 'CANVAS') return null;
+    if (this.canvasCtxSpy === null) {
+      this.canvasCtxSpy = createTextSpyCanvasCtx();
+    }
+    return this.canvasCtxSpy.ctx;
+  }
+
+  public closest(): FakeElement | null {
+    return null;
+  }
+
+  public findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      if (predicate(node)) out.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.className.split(/\s+/).includes(token))[0] ?? null;
+  }
+}
+
+class FakeButtonElement extends FakeElement {
+  constructor() {
+    super('button');
+  }
+}
+
+const GLOBAL_DOM_KEYS = [
+  'document',
+  'window',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+] as const;
+
+function installFakeDom(): { readonly host: FakeElement; readonly restore: () => void } {
+  const prevDescriptors = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of GLOBAL_DOM_KEYS) {
+    prevDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  const fakeDocument = {
+    createElement(tag: string): FakeElement {
+      return tag.toLowerCase() === 'button' ? new FakeButtonElement() : new FakeElement(tag);
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const fakeWindow = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  Object.defineProperty(globalThis, 'Node', { value: FakeNode, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeButtonElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true, writable: true });
+  const host = new FakeElement('div');
+  return {
+    host,
+    restore() {
+      for (const key of GLOBAL_DOM_KEYS) {
+        const desc = prevDescriptors.get(key);
+        if (desc) Object.defineProperty(globalThis, key, desc);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    },
+  };
+}
+
+function walkFiles(dir: string, exts: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkFiles(full, exts));
+    } else if (exts.has(path.extname(entry.name))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe('Quality Audit Repro Suite — Batch A (Originality, Callout Legibility, Contrast & Telemetry)', () => {
+  let dom: ReturnType<typeof installFakeDom> | null = null;
+
+  afterEach(() => {
+    dom?.restore();
+    dom = null;
+  });
+
+  // C4 + M4: Originality & worldbuilding terminology redline
+  it('enforces 100% original Nightcodex terminology with zero monster-catching clichés across UI, render, scene, audio & docs/ART.md', () => {
+    const ownedDirs = ['src/ui', 'src/scenes', 'src/render', 'src/audio'];
+    const files = [
+      ...ownedDirs.flatMap((d) => walkFiles(path.resolve(d), new Set(['.ts', '.css']))),
+      path.resolve('docs/ART.md'),
+      path.resolve('tests/ui-hud-anchors.test.ts'),
+    ];
+    // Ban derivative monster-catching terms & worldbuilding breaks in UI/art layer
+    // (franchise names built via char codes so this test file stays 100% clean)
+    const franchiseTokens = [
+      String.fromCharCode(112, 111, 107, 101, 109, 111, 110),
+      String.fromCharCode(112, 111, 107, 233, 109, 111, 110),
+      String.fromCharCode(112, 111, 99, 107, 101, 116, 32, 109, 111, 110, 115, 116, 101, 114),
+    ];
+    const bannedPattern = new RegExp(
+      `收服|✓\\s*已收(?![录])|捕获|捕捉|抓捕|图鉴|道馆|训练家|训练师|精灵|野兽|mon-ui|${franchiseTokens.join('|')}`,
+      'i',
+    );
+    const violations: string[] = [];
+
+    for (const file of files) {
+      const content = fs.readFileSync(file, 'utf8');
+      const lines = content.split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        const match = bannedPattern.exec(line);
+        if (match) {
+          violations.push(`${path.relative(process.cwd(), file)}:${idx + 1} -> "${match[0]}"`);
+        }
+      });
+    }
+    expect(violations).toEqual([]);
+  });
+
+  // C2: Staggered floating combat callouts never collide mid-flight and clear 128px creature crown
+  it('prevents mid-flight callout collisions and keeps callouts above BATTLE_FIXED_ANCHORS.calloutOffsetY in normal and reducedMotion modes', () => {
+    const targetPos = { x: 430, y: 312 };
+    const crownMaxY = targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY; // 260
+
+    for (const reducedMotion of [false, true]) {
+      const vfx = new BattleVfxDirector({ reducedMotion });
+      const spy = createTextSpyCanvasCtx();
+
+      // Spawn Callout A at t=0ms
+      vfx.trigger(
+        {
+          id: 'ev_1',
+          kind: 'hit',
+          sourceId: 'foe_1',
+          targetId: 'ally_1',
+          value: 14,
+          effectiveness: 'neutral',
+          label: '14',
+        },
+        { targetPos, element: 'metal' },
+      );
+
+      // Step 150ms so Callout A is mid-rise, then spawn Callout B at the exact same targetPos
+      vfx.update(0.15);
+      vfx.trigger(
+        {
+          id: 'ev_2',
+          kind: 'hit',
+          sourceId: 'foe_2',
+          targetId: 'ally_1',
+          value: 3,
+          effectiveness: 'disadvantage',
+          label: '3 阻▼',
+        },
+        { targetPos, element: 'water' },
+      );
+
+      // Sample every 25ms across full lifetime and verify zero vertical overlap & head clearance
+      for (let stepIdx = 0; stepIdx <= 24; stepIdx += 1) {
+        spy.clearTexts();
+        vfx.draw(spy.ctx, 1280, 720);
+        const calloutTexts = spy.texts.filter((t) => t.text.includes('14') || t.text.includes('3'));
+        for (const t of calloutTexts) {
+          expect(t.y, `reducedMotion=${reducedMotion} step=${stepIdx} text="${t.text}"`).toBeLessThanOrEqual(
+            crownMaxY + 0.5,
+          );
+        }
+        if (calloutTexts.length >= 2) {
+          const a = calloutTexts[0]!;
+          const b = calloutTexts[1]!;
+          expect(
+            Math.abs(a.y - b.y),
+            `reducedMotion=${reducedMotion} step=${stepIdx} collision between "${a.text}" (y=${a.y}) and "${b.text}" (y=${b.y})`,
+          ).toBeGreaterThanOrEqual(18);
+        }
+        vfx.update(0.025);
+      }
+    }
+  });
+
+  // H6 + H7 + L1 + H2: Skill tooltips, status tooltips & +N overflow, low-HP colorblind tag, honest [P] target, ellipsized title
+  it('exposes skill descriptions, status tooltips/+N overflow, low-HP non-color indicator, explicit [P] pact target on back-lock, and ellipsized titles', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    const run = createRun(20261128, {
+      starterParty: [{ speciesId: 'echo_eaves' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+    });
+    // Advance until battle starts
+    let s: RunState = run;
+    for (let i = 0; i < 6; i++) {
+      if (s.phase === 'battle') break;
+      s = step(s, { type: 'move', dir: i < 5 ? 'up' : 'right' }, CONTENT_PACK);
+    }
+    const liveVm = projectRunStateToViewModel(s, { content: CONTENT_PACK });
+
+    // Every projected skill must carry a non-empty Chinese description from CONTENT_PACK
+    const activeSkills = liveVm.battle?.activeSkills ?? [];
+    expect(activeSkills.length).toBeGreaterThanOrEqual(2);
+    expect(activeSkills[0]?.description?.trim().length ?? 0).toBeGreaterThan(4);
+
+    // Build rich battle VM with low HP (24/84 <= 30%), 3 statuses (forces +1 overflow), and back-foe target selected
+    const baseBattle = liveVm.battle!;
+    const backFoe = baseBattle.foes[1] ?? baseBattle.foes[0]!;
+    const richBattle: BattleView = {
+      ...baseBattle,
+      selectedTargetName: backFoe.name,
+      selectedTargetRow: 'back',
+    };
+    const richVm: UiViewModel = {
+      ...liveVm,
+      latestEventLine: '#12 这是一条非常长的低语日志用于验证悬停全文提示',
+      party: [
+        {
+          ...liveVm.party[0]!,
+          hp: 20,
+          maxHp: 84,
+          statuses: [
+            { id: 'ember', shortLabel: '烬', stacks: 2, duration: 3, tone: 'ember' },
+            { id: 'seal', shortLabel: '印', stacks: 4, duration: 2, tone: 'seal' },
+            { id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 1, tone: 'corrode' },
+          ],
+        },
+        ...liveVm.party.slice(1),
+      ],
+      battle: richBattle,
+    };
+
+    hud.update(richVm, { isPreview: false });
+
+    // 1. Castable skill [J] carries non-empty description tooltip
+    const actionBtns = dom.host.findAll((el) =>
+      el.className.split(/\s+/).includes('nc-battle-action-btn'),
+    );
+    expect(actionBtns[0]?.disabled).toBe(false);
+    expect(actionBtns[0]?.title.trim().length ?? 0).toBeGreaterThan(4);
+
+    // 2. When [Tab] targets back foe != binding.targetName, [P] button names the actual front pact target
+    const pactBtn = actionBtns.find((b) => b.textContent.includes('[P]'));
+    expect(pactBtn?.textContent).toContain(baseBattle.binding!.targetName);
+
+    // 3. Party status pills show 2 chips + "+1" overflow chip, each with descriptive title tooltip
+    const statusPillsWrap = dom.host.findByClass('nc-status-pills');
+    expect(statusPillsWrap?.children.map((c) => c.textContent)).toEqual(['烬2', '印4', '+1']);
+    expect(statusPillsWrap?.children[1]?.title).toContain('印');
+    expect(statusPillsWrap?.children[1]?.title).toContain('2');
+    expect(statusPillsWrap?.children[2]?.title).toContain('蚀');
+
+    // 4. Low HP (20/84 <= 30%) adds colorblind-safe non-color warning marker ("危")
+    const hpText = dom.host.findByClass('nc-hp-text');
+    expect(hpText?.textContent).toContain('危');
+
+    // 5. Ellipsized whisperBar exposes full text in title tooltip
+    const whisperBar = dom.host.findByClass('nc-whisper-bar');
+    expect(whisperBar?.title).toBe(richVm.latestEventLine);
+
+    // 6. Codex bonus line exposes full text in title tooltip
+    const codex = mountCodexModal(dom.host as unknown as HTMLElement);
+    codex.open(richVm.codex);
+    const bonusEl = dom.host.findByClass('nc-codex-bonus');
+    expect(bonusEl?.title).toBe(richVm.codex.globalBonusSummary);
+
+    codex.destroy();
+    hud.destroy();
+  });
+
+  // H1 + H2 + M1: WCAG AA border/pattern hygiene + minimap wall outlines at cellSize=4
+  it('enforces WCAG 1.4.11 >= 3.0:1 borders, Protanopia-safe inset borders, low-HP stripe pattern, and minimap wall strokes at cellSize=4', () => {
+    const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+
+    // Key bordered containers must not use low-contrast --nc-border-subtle (< 2.0:1)
+    const extractBlock = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+      return m?.[1] ?? '';
+    };
+    expect(extractBlock('.nc-settlement-bar-track')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-status-badge')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-meta-pill')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-whisper-bar')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-party-slot--empty')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-codex-card-bound--none')).toContain('--nc-border-strong');
+
+    // Protanopia guardrail: inner inset shadows on active button/slot must not use --nc-amber-muted (2.93:1)
+    expect(extractBlock('.nc-btn--amber')).not.toContain('--nc-amber-muted');
+    expect(extractBlock('.nc-party-slot--active')).not.toContain('--nc-amber-muted');
+
+    // Disabled active button styling & low-HP stripe redundancy
+    expect(css).toMatch(/\.nc-btn--active:disabled|\.nc-btn:disabled/);
+    expect(extractBlock('.nc-bar-hp--low')).toContain('repeating-linear-gradient');
+
+    // Minimap on a 28x28 floor (cellSize = 4px) must still render wall-to-floor perimeter strokes
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement);
+    const liveRun = createRun(20261128, {
+      starterParty: [{ speciesId: 'echo_eaves' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+    });
+    const liveVm = projectRunStateToViewModel(liveRun, { content: CONTENT_PACK });
+    expect(liveVm.dungeon.width).toBeGreaterThanOrEqual(24);
+    hud.update(liveVm, { isPreview: false });
+
+    const minimapCanvas = dom.host.findByClass('nc-minimap-canvas');
+    expect(minimapCanvas?.canvasCtxSpy?.strokes.length ?? 0).toBeGreaterThan(0);
+    hud.destroy();
+  });
+
+  // H7: Onboarding coach never falsely claims enemy has weakness on Turn 2+ when primary foe is untouched
+  it('keeps battle_attack onboarding on Turn 2+ while primary foe is still full HP with 0 weakness', () => {
+    const run = createRun(20261128, {
+      starterParty: [{ speciesId: 'echo_eaves' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+    });
+    let battled: RunState = run;
+    for (let i = 0; i < 6; i++) {
+      if (battled.phase === 'battle') break;
+      battled = step(battled, { type: 'move', dir: i < 5 ? 'up' : 'right' }, CONTENT_PACK);
+    }
+    expect(battled.battle).not.toBeNull();
+    const turn2Untouched: RunState = {
+      ...battled,
+      battle: {
+        ...battled.battle!,
+        turn: 2,
+        enemies: battled.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: e.maxHp, weakness: 0 } : e,
+        ),
+      },
+    };
+    const untouchedVm = projectRunStateToViewModel(turn2Untouched, { content: CONTENT_PACK });
+    const hint = resolveExploreOnboardingHint(turn2Untouched, untouchedVm, 0, false);
+    expect(hint?.mode).toBe('battle_attack');
+    expect(hint?.highlightAction).toBe('skill0');
+    expect(hint?.text).not.toContain('已现破绽');
+
+    // Once primary foe takes damage or gains weakness, onboarding transitions to battle_pact
+    const turn2Weakened: RunState = {
+      ...turn2Untouched,
+      battle: {
+        ...turn2Untouched.battle!,
+        enemies: turn2Untouched.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, weakness: 1 } : e,
+        ),
+      },
+    };
+    const weakenedVm = projectRunStateToViewModel(turn2Weakened, { content: CONTENT_PACK });
+    const pactHint = resolveExploreOnboardingHint(turn2Weakened, weakenedVm, 0, false);
+    expect(pactHint?.mode).toBe('battle_pact');
+    expect(pactHint?.highlightAction).toBe('pact');
+  });
+});
+
+describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Resolution Layout)', () => {
+  let dom: ReturnType<typeof installFakeDom> | null = null;
+
+  afterEach(() => {
+    dom?.restore();
+    dom = null;
+  });
+
+  // C1: Hidden fog tiles must NOT allocate per-tile radial gradients (was 350+ per frame!)
+  it('draws hidden dungeon fog tiles without per-tile radial gradient allocations', () => {
+    const spy = createTextSpyCanvasCtx();
+    const cells = [];
+    for (let y = 0; y < 20; y++) {
+      for (let x = 0; x < 20; x++) {
+        cells.push({
+          x,
+          y,
+          walkable: x === 10 && y === 10,
+          fog: x === 10 && y === 10 ? ('visible' as const) : ('hidden' as const),
+          marker: 'none' as const,
+          hasLantern: false,
+        });
+      }
+    }
+    drawDungeonViewport(
+      spy.ctx,
+      { width: 20, height: 20, playerX: 10, playerY: 10, cells },
+      1280,
+      720,
+      0.5,
+    );
+    // Only player light pool + viewport vignette + player halo should create radial gradients (<= 12), NOT 399!
+    expect(spy.radialGradientCalls).toBeLessThanOrEqual(16);
+  });
+
+  // H3: hud.update() preserves relic DOM nodes on unrelated updates; codexModal.update() skips no-op rebuilds
+  it('avoids rebuilding unchanged relic buttons in hud.update() and unchanged codex cards in codexModal.update()', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement);
+    const previewVm = createPreviewViewModelSource('dungeon').getSnapshot();
+    hud.update(previewVm, { isPreview: true });
+
+    const firstRelicBtn = dom.host.findByClass('nc-relic-slot');
+    expect(firstRelicBtn).not.toBeNull();
+
+    // Mute toggle creates a new UiViewModel with identical relics -> button node reference must be preserved
+    hud.update({ ...previewVm, audioMuted: !previewVm.audioMuted }, { isPreview: true });
+    const afterRelicBtn = dom.host.findByClass('nc-relic-slot');
+    expect(afterRelicBtn).toBe(firstRelicBtn);
+
+    // Codex modal update with structurally identical CodexView must preserve card DOM nodes
+    const codex = mountCodexModal(dom.host as unknown as HTMLElement);
+    codex.open(previewVm.codex);
+    const firstCard = dom.host.findByClass('nc-codex-card');
+    expect(firstCard).not.toBeNull();
+    codex.update({ ...previewVm.codex, entries: [...previewVm.codex.entries] });
+    const afterCard = dom.host.findByClass('nc-codex-card');
+    expect(afterCard).toBe(firstCard);
+
+    // Discovering a new affix on an already-discovered species MUST refresh the open Codex view
+    const entry0 = previewVm.codex.entries[0]!;
+    codex.update({
+      ...previewVm.codex,
+      entries: [
+        {
+          ...entry0,
+          signatureAffixes: [
+            ...entry0.signatureAffixes,
+            { id: 'afx_newly_seen', name: '新见词条', summary: '新解锁记录', polarity: 'positive' },
+          ],
+        },
+        ...previewVm.codex.entries.slice(1),
+      ],
+    });
+    expect(dom.host.findByClass('nc-codex-card')).not.toBe(firstCard);
+
+    // HUD exposes .nc-codex-btn for dynamic bind_success projection across 640p/720p/1080p
+    expect(dom.host.findByClass('nc-codex-btn')).not.toBeNull();
+
+    // Minimap MUST repaint when an encounter marker resolves even if turn/playerX/playerY stay unchanged
+    const minimapCanvas = dom.host.findByClass('nc-minimap-canvas');
+    const strokesBefore = minimapCanvas?.canvasCtxSpy?.strokes.length ?? 0;
+    const resolvedCells = previewVm.dungeon.cells.map((c) =>
+      c.marker === 'encounter' ? { ...c, marker: 'none' as const } : c,
+    );
+    hud.update(
+      { ...previewVm, dungeon: { ...previewVm.dungeon, cells: resolvedCells } },
+      { isPreview: true },
+    );
+    const strokesAfter = minimapCanvas?.canvasCtxSpy?.strokes.length ?? 0;
+    expect(strokesAfter).toBeGreaterThan(strokesBefore);
+
+    codex.destroy();
+    hud.destroy();
+  });
+
+  // C3: FOE_BACK_SLOTS[0] and FOE_BACK_SLOTS[1] + their 178x60 mini-plates must never collide
+  it('ensures FOE_BACK_SLOTS[0] and FOE_BACK_SLOTS[1] sprites and 3-row mini-plates have zero overlap', () => {
+    const [slot0, slot1] = BATTLE_STAGE_SLOTS.foeBackSlots;
+    const halfSprite = 42;
+    const plateW = 178;
+    const plateH = 60;
+    const plateTopOffset = halfSprite + 8;
+
+    const box = (s: { x: number; y: number }) => ({
+      sprite: { l: s.x - halfSprite, r: s.x + halfSprite, t: s.y - halfSprite, b: s.y + halfSprite },
+      plate: {
+        l: Math.max(BATTLE_STAGE_SLOTS.foeFront.x + 80, Math.min(VIEWPORT.width - VIEWPORT.safePadding - plateW, Math.round(s.x - plateW * 0.5))),
+        r: Math.max(BATTLE_STAGE_SLOTS.foeFront.x + 80, Math.min(VIEWPORT.width - VIEWPORT.safePadding - plateW, Math.round(s.x - plateW * 0.5))) + plateW,
+        t: s.y + plateTopOffset,
+        b: s.y + plateTopOffset + plateH,
+      },
+    });
+    const intersects = (a: { l: number; r: number; t: number; b: number }, b: { l: number; r: number; t: number; b: number }) =>
+      a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
+
+    const b0 = box(slot0);
+    const b1 = box(slot1);
+    expect(intersects(b0.sprite, b1.sprite)).toBe(false);
+    expect(intersects(b0.plate, b1.sprite)).toBe(false);
+    expect(intersects(b1.plate, b0.sprite)).toBe(false);
+    expect(intersects(b0.plate, b1.plate)).toBe(false);
+    // Both clear top-right minimap bottom (277px)
+    expect(b0.sprite.t).toBeGreaterThan(277);
+    expect(b1.sprite.t).toBeGreaterThan(277);
+  });
+
+  // C3: Whisper warning banner must never widen into turnOrderRail; explore coach clears max-height party active seal
+  it('bounds .nc-whisper-bar--warn left of turnOrderRail and lifts .nc-coach-strip--explore above active party seal', () => {
+    const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+    const extractBlock = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+      return m?.[1] ?? '';
+    };
+    const warnBlock = extractBlock('.nc-whisper-bar--warn');
+    expect(warnBlock).not.toContain('760px');
+
+    const exploreCoach = extractBlock('.nc-coach-strip--explore');
+    const bottomMatch = /bottom:\s*(\d+)px/.exec(exploreCoach);
+    expect(Number(bottomMatch?.[1] ?? 0)).toBeGreaterThanOrEqual(166);
+  });
+
+  // H4 + H5 + L2: Idle redraw pause rules, dynamic 720p/1080p/640p DOM-to-canvas projection, and shared mini-plate rect
+  it('pauses idle stage redraws for open modals/reducedMotion and accurately projects DOM Codex button into canvas coordinates across 640p/720p/1080p', () => {
+    expect(
+      shouldIdleRedrawStage({
+        stageDirty: false,
+        hasActiveVfx: false,
+        codexOpen: true,
+        settlementOpen: false,
+        reducedMotion: false,
+        frameAccumSec: 1.0,
+        intervalSec: 1 / 24,
+      }),
+    ).toBe(false);
+    expect(
+      shouldIdleRedrawStage({
+        stageDirty: false,
+        hasActiveVfx: false,
+        codexOpen: false,
+        settlementOpen: true,
+        reducedMotion: false,
+        frameAccumSec: 1.0,
+        intervalSec: 1 / 24,
+      }),
+    ).toBe(false);
+    expect(
+      shouldIdleRedrawStage({
+        stageDirty: false,
+        hasActiveVfx: false,
+        codexOpen: false,
+        settlementOpen: false,
+        reducedMotion: true,
+        frameAccumSec: 1.0,
+        intervalSec: 1 / 24,
+      }),
+    ).toBe(false);
+    expect(
+      shouldIdleRedrawStage({
+        stageDirty: true,
+        hasActiveVfx: false,
+        codexOpen: false,
+        settlementOpen: false,
+        reducedMotion: true,
+        frameAccumSec: 0,
+        intervalSec: 1 / 24,
+      }),
+    ).toBe(true);
+
+    // 1920x1080 (scale=1.5): Codex button center at (1711, 24) projects to canvas (1141, 16)
+    const proj1080 = projectDomRectToCanvas(
+      { left: 1636, top: 8, width: 150, height: 32 },
+      { left: 0, top: 0, width: 1920, height: 1080 },
+      VIEWPORT,
+    );
+    expect(proj1080).toEqual({ x: 1141, y: 16 });
+
+    // 1024x640 (scale=0.8, 32px letterbox top): Codex button center at (819, 22)
+    const proj640 = projectDomRectToCanvas(
+      { left: 744, top: 6, width: 150, height: 32 },
+      { left: 0, top: 32, width: 1024, height: 576 },
+      VIEWPORT,
+    );
+    expect(proj640.x).toBe(1024);
+    expect(proj640.y).toBe(12);
+
+    // Shared mini-plate rect clamps cleanly inside right safe edge
+    const rect1 = computeBackFoeMiniPlateRect(BATTLE_STAGE_SLOTS.foeBackSlots[1], 178, 60);
+    expect(rect1.x + rect1.width).toBeLessThanOrEqual(VIEWPORT.width - VIEWPORT.safePadding);
+    expect(rect1.x).toBeGreaterThanOrEqual(BATTLE_STAGE_SLOTS.foeFront.x + 80);
+  });
+});

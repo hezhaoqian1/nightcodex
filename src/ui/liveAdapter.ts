@@ -195,10 +195,10 @@ export function resolveSpeciesDisplayName(
   if (lower === 'starter_corrode') return '苔蚀兽';
   if (lower === 'starter_ember') return '烛烬兽';
   if (lower.includes('boss')) return '镇庭首领兽';
-  if (lower.includes('corrode')) return '蚀渊野兽';
-  if (lower.includes('seal')) return '刻印野兽';
-  if (lower.includes('echo')) return '幽鸣野兽';
-  if (lower.includes('ember')) return '残薪野兽';
+  if (lower.includes('corrode')) return '蚀渊异兽';
+  if (lower.includes('seal')) return '刻印异兽';
+  if (lower.includes('echo')) return '幽鸣异兽';
+  if (lower.includes('ember')) return '残薪异兽';
   return speciesId;
 }
 
@@ -420,6 +420,17 @@ function projectUnitSkills(
       costTag = `冷${cooldownRemaining}`;
     }
 
+    const fallbackDesc =
+      skillId === 'basic_strike'
+        ? '基础攻势，稳定削血并积攒充能。'
+        : skillId === 'probe_weakness'
+          ? '压制敌势并叠加虚弱，提升结契成功率。'
+          : null;
+    const description =
+      def?.description !== undefined && def.description.trim().length > 0
+        ? def.description.trim()
+        : fallbackDesc;
+
     slots.push({
       id: skillId,
       name: resolveSkillDisplayName(skillId, index),
@@ -429,6 +440,7 @@ function projectUnitSkills(
       cooldownRemaining,
       castable,
       blockedReason,
+      ...(description !== null ? { description } : {}),
     });
   }
   return slots;
@@ -691,7 +703,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   if (nextUnbound !== null) {
     const floorLabel = nextUnbound.habitatLabel ?? (nextUnbound.minFloor ? `第 ${nextUnbound.minFloor} 层` : '深层夜墟');
     const summary = nextUnbound.discovered
-      ? `${floorLabel}可遇「${nextUnbound.name}」（曾遭遇未收服，战中按 [P] 结契）`
+      ? `${floorLabel}可遇「${nextUnbound.name}」（曾遭遇未结契，战中按 [P] 结契）`
       : `${floorLabel}可寻「未知${CLAN_LABELS[nextUnbound.clan].name} · ${ELEMENT_LABELS[nextUnbound.element]}行」`;
     nextTarget = {
       speciesId: nextUnbound.speciesId,
@@ -872,7 +884,7 @@ function formatWhisperForEvent(
       const name = resolveNameWithIndex(ev.speciesId, index);
       const pct = bpToDisplayPct(ev.chanceBp);
       return ev.succeeded
-        ? `${prefix}结契成功！${name} 已收入兽谱（${pct}%）`
+        ? `${prefix}结契成功！${name} 已结契入谱（${pct}%）`
         : `${prefix}结契未果（${pct}%）· ${name}${ev.enraged ? ' 陷入激怒！攻防跃升' : ' 挣脱封印'}`;
     }
     case 'boss_appeared': {

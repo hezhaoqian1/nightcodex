@@ -299,12 +299,12 @@ export function mountSettlementOverlay(
         boundList.appendChild(createEl('span', 'nc-settlement-beast-pill', name));
       }
     } else {
-      boundHead.textContent = '本局尚未新收异兽';
+      boundHead.textContent = '本局尚未新契夜兽';
       boundList.appendChild(
         createEl(
           'p',
           'nc-settlement-bound-empty',
-          '战斗中压低敌兽血量或用克制/破盾叠出虚弱后，按 [P] 结契即可永久收入兽谱并提升后续每局全局共鸣。',
+          '战斗中压低敌兽血量或用克制/破盾叠出虚弱后，按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
         ),
       );
     }
