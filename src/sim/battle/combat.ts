@@ -28,6 +28,7 @@ import type {
   SkillTrigger,
 } from '../types';
 import { BP_UNIT, computeIntegerSkillDamage, type DamageCalculation } from './damage';
+import { FRONT_ROW_DAMAGE_BP } from './wuxing';
 import {
   countDetonatedStacksForCost,
   dischargePendingEcho,
@@ -538,6 +539,10 @@ function estimateStructuredSkillDamage(
   if (spec.effects === undefined || spec.effects.length === 0) {
     return 0;
   }
+  const rowWeightBp =
+    defender !== undefined && (defender.row === 'front' || spec.rowTarget === 'back')
+      ? FRONT_ROW_DAMAGE_BP
+      : undefined;
   let total = 0;
   for (const eff of spec.effects) {
     if (eff.kind === 'damage') {
@@ -553,6 +558,7 @@ function estimateStructuredSkillDamage(
               defenderDef: defender.def,
               defenderElement: defender.element,
               defenderRow: defender.row,
+              ...(rowWeightBp !== undefined ? { rowWeightBp } : {}),
               defenderCorrodeStacks: getStatusStacks(defender, STATUS_CORRODE),
               defenderVulnerableStacks: getStatusStacks(defender, STATUS_VULNERABLE),
               attackerWeaknessStacks: getStatusStacks(attacker, STATUS_WEAKNESS),
@@ -581,6 +587,7 @@ function estimateStructuredSkillDamage(
                 defenderDef: defender.def,
                 defenderElement: defender.element,
                 defenderRow: defender.row,
+                ...(rowWeightBp !== undefined ? { rowWeightBp } : {}),
                 defenderCorrodeStacks: getStatusStacks(defender, STATUS_CORRODE),
                 defenderVulnerableStacks: getStatusStacks(defender, STATUS_VULNERABLE),
                 attackerWeaknessStacks: getStatusStacks(attacker, STATUS_WEAKNESS),

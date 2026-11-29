@@ -407,13 +407,22 @@ function drawCarvedRuinWall(
   ctx.fillRect(x, faceY, size, faceH);
 
   // Subtle architectural vertical depth shading on the masonry face.
-  const faceShade = ctx.createLinearGradient(x, faceY, x, y + size);
-  faceShade.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0.42));
-  faceShade.addColorStop(0.28, withAlpha(PALETTE.bgPanel, 0));
-  faceShade.addColorStop(0.7, withAlpha(PALETTE.inkDeep, 0.25));
-  faceShade.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
-  ctx.fillStyle = faceShade;
-  ctx.fillRect(x, faceY, size, faceH);
+  const sizeKey = Math.round(size * 10);
+  const faceShade = getCachedTileLinearGradient(
+    ctx,
+    `wallFace:${sizeKey}`,
+    0,
+    capH,
+    0,
+    size,
+    [
+      [0, withAlpha(PALETTE.bgAbyss, 0.42)],
+      [0.28, withAlpha(PALETTE.bgPanel, 0)],
+      [0.7, withAlpha(PALETTE.inkDeep, 0.25)],
+      [1, withAlpha(PALETTE.bgAbyss, 0.72)],
+    ],
+  );
+  fillLocalLinearGradientRect(ctx, x, y, 0, capH, size, faceH, faceShade);
 
   // Seeded carved brick seams across the wall face.
   const faceMidY = faceY + faceH * (0.46 + rng() * 0.1);
@@ -445,12 +454,20 @@ function drawCarvedRuinWall(
   ctx.fillStyle = PALETTE.inkWash;
   ctx.fillRect(x, y, size, capH);
 
-  const capShade = ctx.createLinearGradient(x, y, x, faceY);
-  capShade.addColorStop(0, withAlpha(PALETTE.borderStrong, 0.14));
-  capShade.addColorStop(0.45, withAlpha(PALETTE.inkWash, 0));
-  capShade.addColorStop(1, withAlpha(PALETTE.inkDeep, 0.22));
-  ctx.fillStyle = capShade;
-  ctx.fillRect(x, y, size, capH);
+  const capShade = getCachedTileLinearGradient(
+    ctx,
+    `wallCap:${sizeKey}`,
+    0,
+    0,
+    0,
+    capH,
+    [
+      [0, withAlpha(PALETTE.borderStrong, 0.14)],
+      [0.45, withAlpha(PALETTE.inkWash, 0)],
+      [1, withAlpha(PALETTE.inkDeep, 0.22)],
+    ],
+  );
+  fillLocalLinearGradientRect(ctx, x, y, 0, 0, size, capH, capShade);
 
   // Seeded ashlar stone seams on the wall coping cap.
   const capSplitX = x + size * (0.3 + rng() * 0.4);
@@ -517,11 +534,19 @@ function drawCarvedRuinWall(
 
   // Grounding drop shadow along the bottom edge of the wall.
   const shadowH = Math.max(2, Math.min(faceH * 0.55, bevelH * 0.75));
-  const dropShadow = ctx.createLinearGradient(x, y + size - shadowH, x, y + size);
-  dropShadow.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-  dropShadow.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.8));
-  ctx.fillStyle = dropShadow;
-  ctx.fillRect(x, y + size - shadowH, size, shadowH);
+  const dropShadow = getCachedTileLinearGradient(
+    ctx,
+    `wallDrop:${sizeKey}`,
+    0,
+    size - shadowH,
+    0,
+    size,
+    [
+      [0, withAlpha(PALETTE.bgAbyss, 0)],
+      [1, withAlpha(PALETTE.bgAbyss, 0.8)],
+    ],
+  );
+  fillLocalLinearGradientRect(ctx, x, y, 0, size - shadowH, size, shadowH, dropShadow);
 
   // Rare tiny moss fleck tucked into brick mortar (~12%).
   if (rng() < 0.12) {
@@ -1016,23 +1041,43 @@ function drawCorridorDepthPass(
       ctx.stroke();
     } else {
       // Cast subtle architectural wall shadows onto adjacent walkable flagstones.
+      const tsKey = Math.round(tileSize * 10);
       if (north !== undefined && !north.walkable && north.fog !== 'hidden') {
-        const shadow = ctx.createLinearGradient(tx, ty, tx, ty + northShadowH);
-        shadow.addColorStop(0, withAlpha(PALETTE.bgAbyss, isVisible ? 0.48 : 0.22));
-        shadow.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
-        ctx.fillStyle = shadow;
-        ctx.fillRect(tx, ty, tileSize, northShadowH);
+        const alpha = isVisible ? 0.48 : 0.22;
+        const shadow = getCachedTileLinearGradient(
+          ctx,
+          `northShadow:${tsKey}:${alpha}`,
+          0,
+          0,
+          0,
+          northShadowH,
+          [
+            [0, withAlpha(PALETTE.bgAbyss, alpha)],
+            [1, withAlpha(PALETTE.bgAbyss, 0)],
+          ],
+        );
+        fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, tileSize, northShadowH, shadow);
       }
       if (west !== undefined && !west.walkable && west.fog !== 'hidden') {
-        const shadow = ctx.createLinearGradient(tx, ty, tx + westShadowW, ty);
-        shadow.addColorStop(0, withAlpha(PALETTE.bgAbyss, isVisible ? 0.26 : 0.14));
-        shadow.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
-        ctx.fillStyle = shadow;
-        ctx.fillRect(tx, ty, westShadowW, tileSize);
+        const alpha = isVisible ? 0.26 : 0.14;
+        const shadow = getCachedTileLinearGradient(
+          ctx,
+          `westShadow:${tsKey}:${alpha}`,
+          0,
+          0,
+          westShadowW,
+          0,
+          [
+            [0, withAlpha(PALETTE.bgAbyss, alpha)],
+            [1, withAlpha(PALETTE.bgAbyss, 0)],
+          ],
+        );
+        fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, westShadowW, tileSize, shadow);
       }
     }
 
     // Soft nocturnal ink-mist feather along edges bordering hidden or explored fog.
+    const tsKeyMist = Math.round(tileSize * 10);
     const mistAlpha = isVisible ? 0.34 : 0.22;
     const exploredFeatherAlpha = 0.22;
     const edgeMistAlpha = (neighbor: DungeonRenderCell | undefined): number => {
@@ -1044,35 +1089,67 @@ function drawCorridorDepthPass(
 
     const northMist = edgeMistAlpha(north);
     if (northMist > 0) {
-      const grad = ctx.createLinearGradient(tx, ty, tx, ty + mistFeather);
-      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, northMist));
-      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
-      ctx.fillStyle = grad;
-      ctx.fillRect(tx, ty, tileSize, mistFeather);
+      const grad = getCachedTileLinearGradient(
+        ctx,
+        `mistN:${tsKeyMist}:${northMist}`,
+        0,
+        0,
+        0,
+        mistFeather,
+        [
+          [0, withAlpha(PALETTE.bgAbyss, northMist)],
+          [1, withAlpha(PALETTE.bgAbyss, 0)],
+        ],
+      );
+      fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, tileSize, mistFeather, grad);
     }
     const southMist = edgeMistAlpha(south);
     if (southMist > 0) {
-      const grad = ctx.createLinearGradient(tx, ty + tileSize, tx, ty + tileSize - mistFeather);
-      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, southMist));
-      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
-      ctx.fillStyle = grad;
-      ctx.fillRect(tx, ty + tileSize - mistFeather, tileSize, mistFeather);
+      const grad = getCachedTileLinearGradient(
+        ctx,
+        `mistS:${tsKeyMist}:${southMist}`,
+        0,
+        tileSize,
+        0,
+        tileSize - mistFeather,
+        [
+          [0, withAlpha(PALETTE.bgAbyss, southMist)],
+          [1, withAlpha(PALETTE.bgAbyss, 0)],
+        ],
+      );
+      fillLocalLinearGradientRect(ctx, tx, ty, 0, tileSize - mistFeather, tileSize, mistFeather, grad);
     }
     const westMist = edgeMistAlpha(west);
     if (westMist > 0) {
-      const grad = ctx.createLinearGradient(tx, ty, tx + mistFeather, ty);
-      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, westMist));
-      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
-      ctx.fillStyle = grad;
-      ctx.fillRect(tx, ty, mistFeather, tileSize);
+      const grad = getCachedTileLinearGradient(
+        ctx,
+        `mistW:${tsKeyMist}:${westMist}`,
+        0,
+        0,
+        mistFeather,
+        0,
+        [
+          [0, withAlpha(PALETTE.bgAbyss, westMist)],
+          [1, withAlpha(PALETTE.bgAbyss, 0)],
+        ],
+      );
+      fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, mistFeather, tileSize, grad);
     }
     const eastMist = edgeMistAlpha(east);
     if (eastMist > 0) {
-      const grad = ctx.createLinearGradient(tx + tileSize, ty, tx + tileSize - mistFeather, ty);
-      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, eastMist));
-      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
-      ctx.fillStyle = grad;
-      ctx.fillRect(tx + tileSize - mistFeather, ty, mistFeather, tileSize);
+      const grad = getCachedTileLinearGradient(
+        ctx,
+        `mistE:${tsKeyMist}:${eastMist}`,
+        tileSize,
+        0,
+        tileSize - mistFeather,
+        0,
+        [
+          [0, withAlpha(PALETTE.bgAbyss, eastMist)],
+          [1, withAlpha(PALETTE.bgAbyss, 0)],
+        ],
+      );
+      fillLocalLinearGradientRect(ctx, tx, ty, tileSize - mistFeather, 0, mistFeather, tileSize, grad);
     }
   }
 
@@ -1225,8 +1302,119 @@ function getCachedPlayerCloakGradient(
   return grad;
 }
 
+let tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+
+function getCachedTileLinearGradient(
+  ctx: CanvasRenderingContext2D,
+  key: string,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  stops: readonly (readonly [number, string])[],
+): CanvasGradient {
+  let cache = tileLinearGradByCtx.get(ctx);
+  if (cache === undefined) {
+    cache = new Map<string, CanvasGradient>();
+    tileLinearGradByCtx.set(ctx, cache);
+  }
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+  for (const [offset, color] of stops) {
+    grad.addColorStop(offset, color);
+  }
+  if (cache.size >= 64) {
+    cache.clear();
+  }
+  cache.set(key, grad);
+  return grad;
+}
+
+function fillLocalLinearGradientRect(
+  ctx: CanvasRenderingContext2D,
+  originX: number,
+  originY: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  grad: CanvasGradient,
+): void {
+  ctx.save();
+  ctx.translate(originX, originY);
+  ctx.fillStyle = grad;
+  ctx.fillRect(rx, ry, rw, rh);
+  ctx.restore();
+}
+
+function encodeFogCode(fog: FogState): number {
+  return fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
+}
+
+function encodeMarkerCode(marker: RoomMarker): number {
+  switch (marker) {
+    case 'none':
+      return 0;
+    case 'entrance':
+      return 1;
+    case 'encounter':
+      return 2;
+    case 'relic':
+      return 3;
+    case 'sanctuary':
+      return 4;
+    case 'exit':
+      return 5;
+    case 'boss':
+      return 6;
+    default:
+      return 7;
+  }
+}
+
+function computeDungeonStaticSignature(
+  dungeon: DungeonRenderView,
+  hasValidPlayer: boolean,
+): { readonly signature: string; readonly showPlayerLight: boolean } {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const mix = (n: number): void => {
+    h1 = Math.imul(h1 ^ n, 0x01000193);
+    h2 = Math.imul(h2 ^ (n + 0x517cc1b7), 0x85ebca6b);
+  };
+  mix(dungeon.width);
+  mix(dungeon.height);
+  mix(dungeon.cells.length);
+  const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
+  const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
+  let playerFogHidden = false;
+  for (let i = 0; i < dungeon.cells.length; i += 1) {
+    const cell = dungeon.cells[i]!;
+    const packed =
+      ((cell.x & 0x1ff) << 18) |
+      ((cell.y & 0x1ff) << 9) |
+      ((cell.walkable ? 1 : 0) << 8) |
+      (encodeFogCode(cell.fog) << 6) |
+      (encodeMarkerCode(cell.marker) << 2) |
+      (cell.hasLantern ? 1 : 0);
+    mix(packed);
+    if (hasValidPlayer && cell.x === px && cell.y === py && cell.fog === 'hidden') {
+      playerFogHidden = true;
+    }
+  }
+  const showPlayerLight = hasValidPlayer && !playerFogHidden;
+  return {
+    signature: `${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}:${dungeon.width}x${dungeon.height}:${dungeon.cells.length}`,
+    showPlayerLight,
+  };
+}
+
 interface StaticDungeonCache {
   readonly dungeon: DungeonRenderView;
+  readonly staticSignature: string;
   readonly width: number;
   readonly height: number;
   readonly pad: number;
@@ -1250,6 +1438,7 @@ let cachedStaticDungeon: StaticDungeonCache | null = null;
  */
 export function disposeTileCaches(): void {
   playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+  tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
   if (cachedLanternGlowSprite !== null) {
     cachedLanternGlowSprite.width = 0;
     cachedLanternGlowSprite.height = 0;
@@ -1353,10 +1542,24 @@ export function drawDungeonViewport(
   let showPlayerLight: boolean;
 
   const useCache = canUseStaticViewportCache(ctx);
+  const sameDungeonRef =
+    useCache && cachedStaticDungeon !== null && cachedStaticDungeon.dungeon === dungeon;
+  const sigInfo =
+    useCache && !sameDungeonRef
+      ? computeDungeonStaticSignature(dungeon, hasValidPlayer)
+      : null;
+  const sameStaticContent =
+    sameDungeonRef ||
+    (useCache &&
+      cachedStaticDungeon !== null &&
+      sigInfo !== null &&
+      cachedStaticDungeon.staticSignature === sigInfo.signature &&
+      cachedStaticDungeon.showPlayerLight === sigInfo.showPlayerLight);
+
   if (
     useCache &&
     cachedStaticDungeon !== null &&
-    cachedStaticDungeon.dungeon === dungeon &&
+    sameStaticContent &&
     cachedStaticDungeon.width === width &&
     cachedStaticDungeon.height === height &&
     cachedStaticDungeon.tileSize === tileSize &&
@@ -1493,8 +1696,11 @@ export function drawDungeonViewport(
     targetCtx.restore();
 
     if (hasOffscreen && staticCanvas !== null) {
+      const staticSignature =
+        sigInfo?.signature ?? computeDungeonStaticSignature(dungeon, hasValidPlayer).signature;
       cachedStaticDungeon = {
         dungeon,
+        staticSignature,
         width,
         height,
         pad,

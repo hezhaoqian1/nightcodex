@@ -46,6 +46,7 @@ export interface HudUpdateOptions {
 
 export interface HudController {
   update(vm: UiViewModel, options?: HudUpdateOptions): void;
+  setBattleHudAlpha?(alpha: number): void;
   destroy(): void;
 }
 
@@ -404,6 +405,7 @@ interface PartySlotRefs {
   readonly chargeCanvas: HTMLCanvasElement;
   readonly chargeText: HTMLSpanElement;
   readonly switchBadge: HTMLSpanElement;
+  readonly eotBadge: HTMLSpanElement;
   readonly statusPillsWrap: HTMLSpanElement;
   readonly onClick: () => void;
   portraitKey: string;
@@ -414,6 +416,7 @@ interface PartySlotRefs {
   weakDrawn: boolean;
   chargeKey: string;
   switchForecastKey: string;
+  eotWarningKey: string;
   statusKey: string;
 }
 
@@ -518,12 +521,16 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const switchBadge = createEl('span', 'nc-switch-badge nc-num');
   switchBadge.hidden = true;
 
+  const eotBadge = createEl('span', 'nc-eot-badge nc-num');
+  eotBadge.hidden = true;
+
   const statusPillsWrap = createEl('span', 'nc-status-pills');
   statusPillsWrap.hidden = true;
 
   statusRow.appendChild(weaknessBadge);
   statusRow.appendChild(chargeBadge);
   statusRow.appendChild(switchBadge);
+  statusRow.appendChild(eotBadge);
   statusRow.appendChild(statusPillsWrap);
   contentWrap.appendChild(statusRow);
 
@@ -562,6 +569,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     chargeCanvas,
     chargeText,
     switchBadge,
+    eotBadge,
     statusPillsWrap,
     onClick,
     portraitKey: '',
@@ -572,6 +580,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     weakDrawn: false,
     chargeKey: '',
     switchForecastKey: '',
+    eotWarningKey: '',
     statusKey: '',
   };
 }
@@ -585,6 +594,17 @@ function clearPartySlotSwitchBadge(slot: PartySlotRefs): void {
   slot.switchBadge.textContent = '';
   slot.switchBadge.title = '';
   slot.switchBadge.className = 'nc-switch-badge nc-num';
+}
+
+function clearPartySlotEotBadge(slot: PartySlotRefs): void {
+  if (slot.eotWarningKey === '' && slot.eotBadge.hidden) {
+    return;
+  }
+  slot.eotWarningKey = '';
+  slot.eotBadge.hidden = true;
+  slot.eotBadge.textContent = '';
+  slot.eotBadge.title = '';
+  slot.eotBadge.className = 'nc-eot-badge nc-num';
 }
 
 function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index: number): void {
@@ -602,6 +622,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.weaknessBadge.hidden = true;
     slot.weaknessText.textContent = '';
     clearPartySlotSwitchBadge(slot);
+    clearPartySlotEotBadge(slot);
     if (slot.statusKey !== '') {
       slot.statusPillsWrap.replaceChildren();
       slot.statusKey = '';
@@ -643,15 +664,28 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   const forecastTooltip =
     forecast !== undefined && forecast.tooltip.trim().length > 0 ? forecast.tooltip.trim() : '';
   const forecastSummaryAria = forecastTooltip.length > 0 ? `，${forecastTooltip}` : '';
+  const eotWarning = !isFainted ? unit.eotWarning : undefined;
+  const eotTooltip =
+    eotWarning !== undefined && eotWarning.tooltip.trim().length > 0
+      ? eotWarning.tooltip.trim()
+      : '';
+  const eotSummaryAria = eotTooltip.length > 0 ? `，${eotTooltip}` : '';
   const baseTitle =
     affixDetails.length > 0
       ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
       : `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）`;
+  const titleParts: string[] = [baseTitle];
+  if (forecastTooltip.length > 0) {
+    titleParts.push(forecastTooltip);
+  }
+  if (eotTooltip.length > 0) {
+    titleParts.push(eotTooltip);
+  }
   slot.button.setAttribute(
     'aria-label',
-    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${forecastSummaryAria}`,
+    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${forecastSummaryAria}${eotSummaryAria}`,
   );
-  slot.button.title = forecastTooltip.length > 0 ? `${baseTitle} · ${forecastTooltip}` : baseTitle;
+  slot.button.title = titleParts.join(' · ');
   slot.activeSeal.hidden = !unit.isActive;
   slot.emptyLabel.hidden = true;
   slot.contentWrap.style.display = 'flex';
@@ -776,6 +810,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.weaknessBadge.hidden = true;
     slot.chargeBadge.hidden = true;
     clearPartySlotSwitchBadge(slot);
+    clearPartySlotEotBadge(slot);
     if (slot.statusKey !== 'fainted') {
       slot.statusKey = 'fainted';
       slot.statusPillsWrap.replaceChildren();
@@ -821,17 +856,43 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           : forecast.matchup === 'advantage'
             ? 'advantage'
             : 'risk');
-    const nextSwitchKey = `${tone}|${rawBadgeLabel}|${forecastTooltip}`;
+    const isAdvantageHighRisk = tone === 'advantage' && forecast.highRisk === true;
+    const displayBadgeLabel = isAdvantageHighRisk ? '克·承压!' : rawBadgeLabel;
+    const badgeClassName = isAdvantageHighRisk
+      ? 'nc-switch-badge nc-switch-badge--advantage nc-switch-badge--high-risk nc-num'
+      : `nc-switch-badge nc-switch-badge--${tone} nc-num`;
+    const nextSwitchKey = `${tone}|${isAdvantageHighRisk ? '1' : '0'}|${displayBadgeLabel}|${forecastTooltip}`;
     if (slot.switchForecastKey !== nextSwitchKey) {
       slot.switchForecastKey = nextSwitchKey;
       slot.switchBadge.hidden = false;
-      slot.switchBadge.className = `nc-switch-badge nc-switch-badge--${tone} nc-num`;
-      slot.switchBadge.textContent = rawBadgeLabel;
+      slot.switchBadge.className = badgeClassName;
+      slot.switchBadge.textContent = displayBadgeLabel;
       slot.switchBadge.title = forecastTooltip;
     }
   } else {
     clearPartySlotSwitchBadge(slot);
   }
+
+  // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
+  const rawEotLabel = eotWarning?.badgeLabel?.trim() ?? '';
+  if (eotWarning !== undefined && rawEotLabel.length > 0 && eotWarning.totalDamage > 0) {
+    const isEotLethal = eotWarning.lethalRisk === true;
+    const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${eotTooltip}`;
+    if (slot.eotWarningKey !== nextEotKey) {
+      slot.eotWarningKey = nextEotKey;
+      slot.eotBadge.hidden = false;
+      slot.eotBadge.className = isEotLethal
+        ? 'nc-eot-badge nc-eot-badge--lethal nc-num'
+        : 'nc-eot-badge nc-num';
+      slot.eotBadge.textContent = rawEotLabel;
+      slot.eotBadge.title = eotTooltip;
+    }
+  } else {
+    clearPartySlotEotBadge(slot);
+  }
+
+  const hasSwitchAndEot = !slot.switchBadge.hidden && !slot.eotBadge.hidden;
+  const maxVisibleStatusChips = hasSwitchAndEot ? 1 : 2;
 
   // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)
   const validStatuses = (unit.statuses ?? []).filter(
@@ -853,7 +914,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
       )
       .join('|') +
-    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}`;
+    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}|m:${maxVisibleStatusChips}`;
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
     const formatChipText = (st: (typeof validStatuses)[number]): string => {
@@ -906,23 +967,40 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           return `${label}×${stacks}${durSuffix}`;
       }
     };
-    const displayChips: Array<{ readonly tone: string; readonly text: string; readonly title: string }> =
-      validStatuses.map((st) => ({
-        tone: st.tone,
-        text: formatChipText(st),
-        title: describeStatus(st),
-      }));
+    const displayChips: Array<{
+      readonly id: string;
+      readonly tone: string;
+      readonly text: string;
+      readonly title: string;
+    }> = validStatuses.map((st) => ({
+      id: st.id,
+      tone: st.tone,
+      text: formatChipText(st),
+      title: describeStatus(st),
+    }));
     if (!hasEmberStatus && emberBonusPct > 0) {
       displayChips.unshift({
+        id: 'ember_bonus',
         tone: 'ember',
         text: `燃+${emberBonusPct}%`,
         title: `残薪增伤 +${emberBonusPct}%（按已损气血与烬层累加）`,
       });
     }
+    if (hasSwitchAndEot) {
+      // When both switch & EOT badges share the compact status row, keep the active corrode DoT pill
+      // visible in the single uncollapsed slot (compact width + preserves EOT cause clarity).
+      const corrodeIdx = displayChips.findIndex((item) => item.id === 'corrode');
+      if (corrodeIdx > 0) {
+        const [corrodeItem] = displayChips.splice(corrodeIdx, 1);
+        if (corrodeItem !== undefined) {
+          displayChips.unshift(corrodeItem);
+        }
+      }
+    }
     slot.statusPillsWrap.replaceChildren();
     if (displayChips.length > 0) {
       slot.statusPillsWrap.hidden = false;
-      for (const item of displayChips.slice(0, 2)) {
+      for (const item of displayChips.slice(0, maxVisibleStatusChips)) {
         const chip = createEl(
           'span',
           `nc-status-badge nc-status-badge--${item.tone} nc-num`,
@@ -931,8 +1009,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
         chip.title = item.title;
         slot.statusPillsWrap.appendChild(chip);
       }
-      if (displayChips.length > 2) {
-        const hiddenItems = displayChips.slice(2);
+      if (displayChips.length > maxVisibleStatusChips) {
+        const hiddenItems = displayChips.slice(maxVisibleStatusChips);
         const overflowChip = createEl(
           'span',
           'nc-status-badge nc-num',
@@ -1208,11 +1286,14 @@ export function mountHud(
   const bindingTargetWrap = createEl('div', 'nc-binding-target');
   const bindingTargetPrefix = createEl('span', undefined, '结契目标');
   const bindingTargetName = createEl('span', 'nc-binding-target-name', '');
+  const bindingTargetMeta = createEl('span', 'nc-binding-target-meta nc-num', '');
+  bindingTargetMeta.hidden = true;
   const bindingTurnTag = createEl('span', 'nc-meta-pill nc-num', '');
   const bindingEnragePill = createEl('span', 'nc-enrage-pill nc-num', '');
   bindingEnragePill.hidden = true;
   bindingTargetWrap.appendChild(bindingTargetPrefix);
   bindingTargetWrap.appendChild(bindingTargetName);
+  bindingTargetWrap.appendChild(bindingTargetMeta);
   bindingTargetWrap.appendChild(bindingTurnTag);
   bindingTargetWrap.appendChild(bindingEnragePill);
 
@@ -1335,58 +1416,120 @@ export function mountHud(
   const skillPopStatus = createEl('p', 'nc-skill-pop-status', '');
   skillPopStatus.hidden = true;
   const skillPopDesc = createEl('p', 'nc-skill-pop-desc', '');
+  const skillPopImpact = createEl('div', 'nc-skill-popover-impact nc-num');
+  skillPopImpact.hidden = true;
+  const skillPopImpactTarget = createEl('span', 'nc-skill-impact-target', '');
+  const skillPopImpactMatchup = createEl('span', 'nc-skill-impact-matchup', '');
+  skillPopImpactMatchup.hidden = true;
+  const skillPopImpactEffect = createEl('span', 'nc-skill-impact-effect', '');
+  skillPopImpact.appendChild(skillPopImpactTarget);
+  skillPopImpact.appendChild(skillPopImpactMatchup);
+  skillPopImpact.appendChild(skillPopImpactEffect);
+  // Keep head(0), status(1), desc(2) DOM order intact; CSS flex order displays impact right below status.
   skillPopover.appendChild(skillPopHead);
   skillPopover.appendChild(skillPopStatus);
   skillPopover.appendChild(skillPopDesc);
+  skillPopover.appendChild(skillPopImpact);
 
   let currentActiveSkills: readonly SkillSlotView[] = [];
   let currentBattleLivingFoeCount = 0;
   let inspectedSkillSlot: number | null = null;
+  let lastSkillPopoverKey = '';
+  let lastBindingTargetMetaKey = '';
+
+  function closeSkillPopover(): void {
+    inspectedSkillSlot = null;
+    if (!skillPopover.hidden || lastSkillPopoverKey !== '') {
+      lastSkillPopoverKey = '';
+      skillPopover.hidden = true;
+      skillPopover.classList.remove('nc-skill-popover--has-impact');
+      skillPopImpact.hidden = true;
+      root.classList.remove('nc-hud--skill-open');
+    }
+  }
 
   function syncSkillPopover(): void {
     if (bindingBar.hidden || battleActions.hidden || inspectedSkillSlot === null) {
-      inspectedSkillSlot = null;
-      skillPopover.hidden = true;
-      root.classList.remove('nc-hud--skill-open');
+      closeSkillPopover();
       return;
     }
     const sk = currentActiveSkills[inspectedSkillSlot];
     if (!sk) {
-      inspectedSkillSlot = null;
-      skillPopover.hidden = true;
-      root.classList.remove('nc-hud--skill-open');
+      closeSkillPopover();
       return;
     }
-    skillPopTitle.textContent = `[${sk.keyHint}] ${sk.name}`;
-    skillPopBadges.replaceChildren();
-    if (sk.rowTarget === 'back') {
-      skillPopBadges.appendChild(
-        createEl(
-          'span',
-          'nc-skill-pop-badge nc-skill-pop-badge--back',
-          currentBattleLivingFoeCount >= 2 ? '越排 · 默认锁后排' : '越排技',
-        ),
-      );
+    const impact = sk.impactPreview;
+    const nextPopKey =
+      `${sk.id}|${sk.keyHint}|${sk.name}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|` +
+      `${impact?.targetSummary ?? ''}|${impact?.matchupTag ?? ''}|${impact?.matchupTone ?? ''}|${impact?.effectSummary ?? ''}`;
+    if (lastSkillPopoverKey !== nextPopKey) {
+      lastSkillPopoverKey = nextPopKey;
+      skillPopTitle.textContent = `[${sk.keyHint}] ${sk.name}`;
+      skillPopBadges.replaceChildren();
+      if (sk.rowTarget === 'back') {
+        skillPopBadges.appendChild(
+          createEl(
+            'span',
+            'nc-skill-pop-badge nc-skill-pop-badge--back',
+            currentBattleLivingFoeCount >= 2 ? '越排 · 默认锁后排' : '越排技',
+          ),
+        );
+      }
+      if (sk.costTag && sk.costTag.trim().length > 0) {
+        skillPopBadges.appendChild(
+          createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', sk.costTag),
+        );
+      }
+      if (sk.castable === false && sk.blockedReason && sk.blockedReason.trim().length > 0) {
+        const statusText = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
+        skillPopStatus.hidden = false;
+        skillPopStatus.textContent = statusText;
+        skillPopStatus.title = statusText;
+      } else {
+        skillPopStatus.hidden = true;
+        skillPopStatus.textContent = '';
+        skillPopStatus.title = '';
+      }
+      if (impact !== undefined) {
+        skillPopover.classList.add('nc-skill-popover--has-impact');
+        skillPopImpact.hidden = false;
+        skillPopImpactTarget.textContent = impact.targetSummary;
+        const rawMatchup = impact.matchupTag?.trim() ?? '';
+        if (rawMatchup.length > 0) {
+          const matchupGlyph =
+            impact.matchupTone === 'advantage'
+              ? '▲'
+              : impact.matchupTone === 'disadvantage'
+                ? '▼'
+                : '◆';
+          skillPopImpactMatchup.hidden = false;
+          skillPopImpactMatchup.className = `nc-skill-impact-matchup nc-skill-impact-matchup--${impact.matchupTone}`;
+          skillPopImpactMatchup.textContent = `${matchupGlyph} ${rawMatchup}`;
+        } else {
+          skillPopImpactMatchup.hidden = true;
+          skillPopImpactMatchup.className = 'nc-skill-impact-matchup';
+          skillPopImpactMatchup.textContent = '';
+        }
+        skillPopImpactEffect.textContent = impact.effectSummary;
+        skillPopImpactEffect.title = impact.effectSummary;
+      } else {
+        skillPopover.classList.remove('nc-skill-popover--has-impact');
+        skillPopImpact.hidden = true;
+        skillPopImpactTarget.textContent = '';
+        skillPopImpactMatchup.hidden = true;
+        skillPopImpactMatchup.className = 'nc-skill-impact-matchup';
+        skillPopImpactMatchup.textContent = '';
+        skillPopImpactEffect.textContent = '';
+        skillPopImpactEffect.title = '';
+      }
+      const desc = sk.description?.trim() ?? '';
+      skillPopDesc.textContent =
+        desc.length > 0
+          ? desc
+          : sk.rowTarget === 'back'
+            ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
+            : '施放当前主战夜兽的主动技。';
     }
-    if (sk.costTag && sk.costTag.trim().length > 0) {
-      skillPopBadges.appendChild(
-        createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', sk.costTag),
-      );
-    }
-    if (sk.castable === false && sk.blockedReason && sk.blockedReason.trim().length > 0) {
-      skillPopStatus.hidden = false;
-      skillPopStatus.textContent = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
-    } else {
-      skillPopStatus.hidden = true;
-      skillPopStatus.textContent = '';
-    }
-    const desc = sk.description?.trim() ?? '';
-    skillPopDesc.textContent =
-      desc.length > 0
-        ? desc
-        : sk.rowTarget === 'back'
-          ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
-          : '施放当前主战夜兽的主动技。';
     // Mutually exclusive with relic popover so they never stack on the right edge
     if (pinnedRelicId !== null || hoveredRelicId !== null) {
       pinnedRelicId = null;
@@ -1524,9 +1667,7 @@ export function mountHud(
           : '● 生效中';
     // Mutually exclusive with skill popover so they never stack at 1280x720
     if (inspectedSkillSlot !== null) {
-      inspectedSkillSlot = null;
-      skillPopover.hidden = true;
-      root.classList.remove('nc-hud--skill-open');
+      closeSkillPopover();
     }
     relicPopover.hidden = false;
     root.classList.add('nc-hud--relic-open');
@@ -1708,9 +1849,15 @@ export function mountHud(
       bindingBar.hidden = true;
       currentActiveSkills = [];
       currentBattleLivingFoeCount = 0;
-      inspectedSkillSlot = null;
-      skillPopover.hidden = true;
-      root.classList.remove('nc-hud--skill-open');
+      if (lastBindingTargetMetaKey !== '') {
+        lastBindingTargetMetaKey = '';
+        bindingTargetMeta.hidden = true;
+        bindingTargetMeta.textContent = '';
+        bindingTargetMeta.title = '';
+        bindingTargetMeta.removeAttribute('aria-label');
+        bindingTargetMeta.className = 'nc-binding-target-meta nc-num';
+      }
+      closeSkillPopover();
       return;
     }
 
@@ -1720,6 +1867,56 @@ export function mountHud(
       battle.livingFoeCount ?? battle.foes.filter((f) => f.hp > 0).length;
     currentBattleLivingFoeCount = livingFoeCount;
     bindingTargetName.textContent = binding.targetName;
+
+    const metaEl = binding.targetElement;
+    const metaRow = binding.targetRow;
+    const metaShield =
+      binding.targetShield !== undefined ? safeInt(binding.targetShield, 0) : undefined;
+    const metaHp = binding.targetHp !== undefined ? safeInt(binding.targetHp, 0) : undefined;
+    const metaMaxHp =
+      binding.targetMaxHp !== undefined ? safeInt(binding.targetMaxHp, 1) : undefined;
+    const nextTargetMetaKey = `${binding.targetName}|${metaEl ?? ''}|${metaRow ?? ''}|${metaShield ?? ''}|${metaHp ?? ''}|${metaMaxHp ?? ''}`;
+    if (lastBindingTargetMetaKey !== nextTargetMetaKey) {
+      lastBindingTargetMetaKey = nextTargetMetaKey;
+      const metaParts: string[] = [];
+      if (metaEl !== undefined) {
+        metaParts.push(`${ELEMENT_LABELS[metaEl]}行`);
+      }
+      if (metaRow !== undefined) {
+        metaParts.push(metaRow === 'back' ? '后60%' : '前排');
+      }
+      if (metaShield !== undefined && metaShield > 0) {
+        metaParts.push(`盾${metaShield}`);
+      }
+      if (metaParts.length > 0) {
+        bindingTargetMeta.hidden = false;
+        bindingTargetMeta.textContent = metaParts.join(' · ');
+        bindingTargetMeta.className =
+          metaRow === 'back'
+            ? 'nc-binding-target-meta nc-binding-target-meta--back nc-num'
+            : 'nc-binding-target-meta nc-num';
+        const tipParts: string[] = [binding.targetName];
+        if (metaEl !== undefined) tipParts.push(`${ELEMENT_LABELS[metaEl]}行`);
+        if (metaRow !== undefined) {
+          tipParts.push(metaRow === 'back' ? '后排（单攻60% / 群攻85%）' : '前排');
+        }
+        if (metaHp !== undefined && metaMaxHp !== undefined) {
+          tipParts.push(`气血 ${metaHp}/${metaMaxHp}`);
+        }
+        if (metaShield !== undefined && metaShield > 0) {
+          tipParts.push(`护盾 ${metaShield}`);
+        }
+        const fullMetaTip = tipParts.join(' · ');
+        bindingTargetMeta.title = fullMetaTip;
+        bindingTargetMeta.setAttribute('aria-label', fullMetaTip);
+      } else {
+        bindingTargetMeta.hidden = true;
+        bindingTargetMeta.textContent = '';
+        bindingTargetMeta.title = '';
+        bindingTargetMeta.removeAttribute('aria-label');
+        bindingTargetMeta.className = 'nc-binding-target-meta nc-num';
+      }
+    }
     bindingTurnTag.textContent = `第 ${safeInt(battle.turn, 1)} 回合`;
     bindingTurnTag.hidden = false;
 
@@ -1819,11 +2016,20 @@ export function mountHud(
         wrap.classList.toggle('nc-skill-slot--disabled', blocked);
         const skillDesc = sk?.description?.trim() ?? '';
         const blockedMsg = sk?.blockedReason?.trim() ?? '';
+        const impact = sk?.impactPreview;
+        const impactTip =
+          impact !== undefined
+            ? [impact.targetSummary, impact.matchupTag ?? '', impact.effectSummary]
+                .filter((s) => s.length > 0)
+                .join(' · ')
+            : '';
         const backTip =
           sk?.rowTarget === 'back'
             ? '自动越排锁定后排敌兽（按 [Tab] 或点击敌兽可手动指定目标）'
             : '';
-        const tipText = [blockedMsg, backTip, skillDesc].filter((s) => s.length > 0).join(' · ');
+        const tipText = [blockedMsg, impactTip, backTip, skillDesc]
+          .filter((s) => s.length > 0)
+          .join(' · ');
         btn.title = tipText;
         wrap.title = blocked ? tipText : '';
         btn.dataset.skillIndex = String(sk?.skillIndex ?? i);
@@ -1836,15 +2042,17 @@ export function mountHud(
         const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
         targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-        targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标受 60% 伤害；[P] 对当前选中目标结契）';
+        targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
       }
 
       const activeAllyUnit = battle.allies.find((a) => a.isActive);
-      const activeAllyAlive = activeAllyUnit === undefined || activeAllyUnit.hp > 0;
+      const activeAllyAlive =
+        battle.allies.length === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
       const canPact =
         activeAllyAlive && binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;
       const visibleSkillCount = skillSlots.filter((s) => !s.wrap.hidden).length;
+      battleActions.classList.toggle('nc-battle-actions--dense', visibleSkillCount >= 3 && showTargetCycle);
       const targetDiffersFromPact =
         showTargetCycle &&
         battle.selectedTargetName !== undefined &&
@@ -2173,6 +2381,95 @@ export function mountHud(
   // =========================================================================
   // Controller API
   // =========================================================================
+  let lastIsLiveBattlePhase = false;
+  let lastBindingBaseVisible = false;
+  let lastBattleCoachBaseVisible = false;
+  let lastOnboardingHighlightAction: string | null = null;
+
+  function applyBattleHudAlpha(rawAlpha: number | undefined): void {
+    const hudAlpha =
+      lastIsLiveBattlePhase && rawAlpha !== undefined && Number.isFinite(rawAlpha)
+        ? Math.max(0, Math.min(1, rawAlpha))
+        : 1;
+
+    if (hudAlpha <= 0.01) {
+      bindingBar.hidden = true;
+      bindingBar.style.opacity = '';
+      bindingBar.style.pointerEvents = '';
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
+      if (lastBattleCoachBaseVisible) {
+        coachStrip.hidden = true;
+      }
+      coachStrip.style.opacity = '';
+      coachStrip.style.pointerEvents = '';
+    } else if (hudAlpha < 0.99) {
+      const alphaStr = hudAlpha.toFixed(3);
+      bindingBar.hidden = !lastBindingBaseVisible;
+      if (!bindingBar.hidden) {
+        bindingBar.style.opacity = alphaStr;
+        bindingBar.style.pointerEvents = 'none';
+      } else {
+        bindingBar.style.opacity = '';
+        bindingBar.style.pointerEvents = '';
+      }
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
+      if (lastBattleCoachBaseVisible) {
+        coachStrip.hidden = false;
+        coachStrip.style.opacity = alphaStr;
+        coachStrip.style.pointerEvents = 'none';
+      } else {
+        coachStrip.style.opacity = '';
+        coachStrip.style.pointerEvents = '';
+      }
+    } else {
+      bindingBar.hidden = !lastBindingBaseVisible;
+      bindingBar.style.opacity = '';
+      bindingBar.style.pointerEvents = '';
+      if (lastBattleCoachBaseVisible) {
+        coachStrip.hidden = false;
+      }
+      coachStrip.style.opacity = '';
+      coachStrip.style.pointerEvents = '';
+    }
+
+    const actionsVisible = !bindingBar.hidden && !battleActions.hidden;
+    const highlightSkill0 =
+      actionsVisible &&
+      lastOnboardingHighlightAction === 'skill0' &&
+      !skillBtn0.hidden &&
+      !skillBtn0.disabled;
+    const highlightSkill1 =
+      actionsVisible &&
+      lastOnboardingHighlightAction === 'skill1' &&
+      !skillBtn1.hidden &&
+      !skillBtn1.disabled;
+    const highlightSkill2 =
+      actionsVisible &&
+      lastOnboardingHighlightAction === 'skill2' &&
+      !skillBtn2.hidden &&
+      !skillBtn2.disabled;
+    const highlightPact =
+      actionsVisible &&
+      lastOnboardingHighlightAction === 'pact' &&
+      !pactBtn.hidden &&
+      !pactBtn.disabled;
+    skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
+    skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
+    skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
+    pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+  }
+
+  function setBattleHudAlpha(alpha: number): void {
+    if (destroyed || !lastIsLiveBattlePhase) {
+      return;
+    }
+    applyBattleHudAlpha(alpha);
+  }
+
   function update(vm: UiViewModel, options?: HudUpdateOptions): void {
     if (destroyed) {
       return;
@@ -2364,83 +2661,14 @@ export function mountHud(
 
     // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
     // and stays non-interactive while fading in during entrance arrival.
-    const isLiveBattlePhase =
+    lastIsLiveBattlePhase =
       vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
-    const hudAlpha =
-      isLiveBattlePhase &&
-      options?.battleHudAlpha !== undefined &&
-      Number.isFinite(options.battleHudAlpha)
-        ? Math.max(0, Math.min(1, options.battleHudAlpha))
-        : 1;
+    lastBindingBaseVisible = !bindingBar.hidden;
     const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
+    lastBattleCoachBaseVisible = isBattleCoach && !coachStrip.hidden;
+    lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
-    if (hudAlpha <= 0.01) {
-      bindingBar.hidden = true;
-      bindingBar.style.opacity = '';
-      bindingBar.style.pointerEvents = '';
-      if (inspectedSkillSlot !== null) {
-        inspectedSkillSlot = null;
-        skillPopover.hidden = true;
-        root.classList.remove('nc-hud--skill-open');
-      }
-      if (isBattleCoach) {
-        coachStrip.hidden = true;
-      }
-      coachStrip.style.opacity = '';
-      coachStrip.style.pointerEvents = '';
-    } else if (hudAlpha < 0.99) {
-      const alphaStr = hudAlpha.toFixed(3);
-      if (!bindingBar.hidden) {
-        bindingBar.style.opacity = alphaStr;
-        bindingBar.style.pointerEvents = 'none';
-      } else {
-        bindingBar.style.opacity = '';
-        bindingBar.style.pointerEvents = '';
-      }
-      if (inspectedSkillSlot !== null) {
-        inspectedSkillSlot = null;
-        skillPopover.hidden = true;
-        root.classList.remove('nc-hud--skill-open');
-      }
-      if (isBattleCoach && !coachStrip.hidden) {
-        coachStrip.style.opacity = alphaStr;
-        coachStrip.style.pointerEvents = 'none';
-      } else {
-        coachStrip.style.opacity = '';
-        coachStrip.style.pointerEvents = '';
-      }
-    } else {
-      bindingBar.style.opacity = '';
-      bindingBar.style.pointerEvents = '';
-      coachStrip.style.opacity = '';
-      coachStrip.style.pointerEvents = '';
-    }
-
-    const actionsVisible = !bindingBar.hidden && !battleActions.hidden;
-    const highlightSkill0 =
-      actionsVisible &&
-      activeOnboarding?.highlightAction === 'skill0' &&
-      !skillBtn0.hidden &&
-      !skillBtn0.disabled;
-    const highlightSkill1 =
-      actionsVisible &&
-      activeOnboarding?.highlightAction === 'skill1' &&
-      !skillBtn1.hidden &&
-      !skillBtn1.disabled;
-    const highlightSkill2 =
-      actionsVisible &&
-      activeOnboarding?.highlightAction === 'skill2' &&
-      !skillBtn2.hidden &&
-      !skillBtn2.disabled;
-    const highlightPact =
-      actionsVisible &&
-      activeOnboarding?.highlightAction === 'pact' &&
-      !pactBtn.hidden &&
-      !pactBtn.disabled;
-    skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
-    skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
-    skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
-    pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+    applyBattleHudAlpha(options?.battleHudAlpha);
   }
 
   function destroy(): void {
@@ -2492,6 +2720,8 @@ export function mountHud(
       releaseCanvas(canvas);
     }
     for (const slot of partySlots) {
+      clearPartySlotSwitchBadge(slot);
+      clearPartySlotEotBadge(slot);
       releaseCanvas(slot.portraitCanvas);
       releaseCanvas(slot.elementCanvas);
       releaseCanvas(slot.clanCanvas);
@@ -2502,5 +2732,5 @@ export function mountHud(
     root.remove();
   }
 
-  return { update, destroy };
+  return { update, setBattleHudAlpha, destroy };
 }

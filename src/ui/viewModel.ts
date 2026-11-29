@@ -32,6 +32,15 @@ export interface AffixView {
   readonly polarity: 'positive' | 'tradeoff' | 'cursed';
 }
 
+export type SkillMatchupTone = 'advantage' | 'disadvantage' | 'neutral';
+
+export interface SkillImpactPreviewView {
+  readonly targetSummary: string;
+  readonly matchupTag: string | null;
+  readonly matchupTone: SkillMatchupTone;
+  readonly effectSummary: string;
+}
+
 export interface SkillSlotView {
   readonly id: string;
   readonly name: string;
@@ -43,6 +52,7 @@ export interface SkillSlotView {
   readonly blockedReason?: string | null;
   readonly description?: string | null;
   readonly rowTarget?: RowPosition;
+  readonly impactPreview?: SkillImpactPreviewView;
 }
 
 export type StatusTone = 'corrode' | 'seal' | 'echo' | 'ember' | 'debuff';
@@ -78,6 +88,7 @@ export interface UnitSwitchForecastView {
   readonly matchup: WuXingRelation;
   readonly counteredByEnemyElement: ElementId | null;
   readonly countersEnemyElement: ElementId | null;
+  readonly targetName?: string;
   readonly estimatedIncomingDamage: number;
   readonly estimatedNetDamage: number;
   readonly highRisk: boolean;
@@ -85,6 +96,16 @@ export interface UnitSwitchForecastView {
   readonly isForcedSwitch: boolean;
   readonly badgeLabel: string | null;
   readonly badgeTone: SwitchBadgeTone | null;
+  readonly tooltip: string;
+}
+
+export interface UnitEotWarningView {
+  readonly corrodeDamage: number;
+  readonly echoDamage: number;
+  readonly totalDamage: number;
+  readonly netHpDamage: number;
+  readonly lethalRisk: boolean;
+  readonly badgeLabel: string;
   readonly tooltip: string;
 }
 
@@ -111,6 +132,7 @@ export interface UnitView {
   readonly clanTelemetry?: UnitClanTelemetryView;
   readonly bondStatusBadge?: UnitBondBadgeView;
   readonly switchForecast?: UnitSwitchForecastView;
+  readonly eotWarning?: UnitEotWarningView;
   readonly affixes: readonly AffixView[];
   readonly skills?: readonly SkillSlotView[];
 }
@@ -127,6 +149,11 @@ export interface BindingTelemetryView {
   readonly targetInstanceId: string;
   readonly targetSpeciesId: string;
   readonly targetName: string;
+  readonly targetElement?: ElementId;
+  readonly targetRow?: RowPosition;
+  readonly targetShield?: number;
+  readonly targetHp?: number;
+  readonly targetMaxHp?: number;
   /** Explicit integer percentage [0..100] projected from sim `chanceBp`, never recomputed by UI. */
   readonly chancePct: number;
   readonly breakdown: BindingFactorBreakdown;

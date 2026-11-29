@@ -605,11 +605,11 @@ describe('R12 Issue #1 — Battle stage target & snipe pill layering + halo clea
       // and BEFORE overlay VFX (callouts & boss banners still read cleanly on top)
       expect(
         frontTargetPill!.opIndex,
-        '`◎ 攻击目标` pill must draw AFTER world VFX finishes',
+        '`◎ 结契 / 主选` pill must draw AFTER world VFX finishes',
       ).toBeGreaterThan(worldVfxEnd);
       expect(
         frontTargetPill!.opIndex,
-        '`◎ 攻击目标` pill must draw BEFORE overlay VFX starts',
+        '`◎ 结契 / 主选` pill must draw BEFORE overlay VFX starts',
       ).toBeLessThan(overlayVfxStart);
 
       expect(

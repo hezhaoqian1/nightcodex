@@ -154,6 +154,7 @@ export function mountSettlementOverlay(
   const powerCard = createEl('div', 'nc-settlement-metric nc-settlement-metric--highlight');
   powerCard.appendChild(createEl('span', 'nc-settlement-metric-label', '下局永久变强'));
   const powerVal = createEl('strong', 'nc-settlement-metric-val nc-settlement-metric-val--amber nc-num', '共鸣 +0%');
+  const powerDeltaChip = createEl('span', 'nc-settlement-delta-chip nc-num', '');
   const powerBarTrack = createEl('div', 'nc-settlement-bar-track');
   const powerBarFill = createEl('div', 'nc-settlement-bar-fill');
   powerBarTrack.appendChild(powerBarFill);
@@ -219,6 +220,20 @@ export function mountSettlementOverlay(
       const activeDialog = (active as Element).closest('[role="dialog"]');
       if (activeDialog !== null && activeDialog !== card) {
         return;
+      }
+    }
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg || dlg === card) {
+          continue;
+        }
+        const hiddenAncestor =
+          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+        if (!dlg.hidden && hiddenAncestor === null) {
+          return;
+        }
       }
     }
     const focusables: HTMLButtonElement[] = [];
@@ -381,10 +396,13 @@ export function mountSettlementOverlay(
     pactVal.textContent = `结契 ${pactsSucc}/${pactsAtt}`;
     pactSub.textContent = `新入谱 ${newlyBoundCount} 种 · 遗物 ${relics} 件`;
 
-    powerVal.textContent =
-      deltaLabel.length > 0
-        ? `共鸣 ${bonusLabel} (${deltaLabel})`
-        : `共鸣 ${bonusLabel}`;
+    if (deltaLabel.length > 0) {
+      powerVal.textContent = `共鸣 ${bonusLabel} `;
+      powerDeltaChip.textContent = `(${deltaLabel})`;
+      powerVal.appendChild(powerDeltaChip);
+    } else {
+      powerVal.textContent = `共鸣 ${bonusLabel}`;
+    }
     powerBarFill.style.width = `${completionPct}%`;
     powerSub.textContent =
       newlyBoundCount > 0

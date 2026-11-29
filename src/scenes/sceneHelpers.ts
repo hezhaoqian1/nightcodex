@@ -3,15 +3,19 @@
  * Strictly read-only presentation logic: zero gameplay math, RNG, or state mutation.
  */
 
-import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../render/coords';
+import type { BattleEntrancePhase } from '../render/battleEntrance';
+import { BATTLE_STAGE_SLOTS, VIEWPORT, type FogState, type Point2D } from '../render/coords';
 import { ELEMENT_LABELS, PALETTE, type ElementId } from '../render/palette';
 import type {
   BattleState,
   ContentPack,
   CreatureInstance,
+  EncounterTier,
   Rarity,
   RunState,
   SkillDef,
+  SpeciesDef,
+  WuXingRelation,
 } from '../sim/index';
 import type { OnboardingHintView, SkillSlotView, UiViewModel, UnitView } from '../ui/viewModel';
 
@@ -364,6 +368,10 @@ const ACTIVE_SKILL_KEY_HINTS = ['J', 'K', 'L'] as const;
 const DEFAULT_FALLBACK_SKILL_IDS = ['basic_strike', 'probe_weakness'] as const;
 const PROBE_WEAKNESS_DISPLAY_NAME = '压制破绽';
 const NON_WEAKNESS_DESC_SKILL_IDS: ReadonlySet<string> = new Set(['corrode_dissolve']);
+const NON_STRIP_SHIELD_DESC_SKILL_IDS: ReadonlySet<string> = new Set([
+  'uni_cinder_thrust',
+  'corrode_amalgam',
+]);
 const STATUS_DISPLAY_LABELS: Readonly<Record<string, string>> = {
   corrode: '腐蚀',
   seal: '印记',
@@ -393,6 +401,23 @@ function skillDefAppliesWeakness(skill: SkillDef | undefined): boolean {
         return true;
       }
       if (eff.kind === 'detonate_status' && eff.bonusEffect === 'weakness') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function skillDefStripsShield(skill: SkillDef | undefined): boolean {
+  if (!skill) {
+    return false;
+  }
+  if (skill.effect === 'strip_shield') {
+    return true;
+  }
+  if (Array.isArray(skill.effects)) {
+    for (const eff of skill.effects) {
+      if (eff.kind === 'strip_shield') {
         return true;
       }
     }
@@ -510,6 +535,7 @@ function evaluateWeaknessSkillGate(
     readonly slotView?: SkillSlotView;
     readonly relics?: RunState['relics'];
     readonly content?: ContentPack;
+    readonly requireWeaknessDetonate?: boolean;
   },
 ): {
   readonly castable: boolean;
@@ -601,7 +627,7 @@ function evaluateWeaknessSkillGate(
 
   // For skills whose weakness only comes from `detonate_status(bonusEffect: 'weakness')`
   // (e.g. `corrode_sulfur`, `echo_undertow`), verify target actually holds >0 stacks to detonate.
-  if (Array.isArray(skill.effects) && skill.effects.length > 0) {
+  if (options.requireWeaknessDetonate !== false && Array.isArray(skill.effects) && skill.effects.length > 0) {
     const hasDirectWeakness = skill.effects.some(
       (eff) => eff.kind === 'apply_status' && eff.statusId === 'weakness' && eff.stacks > 0,
     );
@@ -981,10 +1007,417 @@ export function findWeaknessBenchAlly(
   };
 }
 
+interface ResolvedStripShieldSkill {
+  readonly skillId: string;
+  readonly skillName: string;
+  readonly keyHint: string;
+  readonly castable: boolean;
+  readonly isAoe: boolean;
+}
+
+interface StripShieldBenchAllyRiskHint {
+  readonly slotNumber: number;
+  readonly name: string;
+  readonly skillName: string;
+  readonly counteredByEnemyElement: ElementId | null;
+}
+
+function resolveUnitDisplayName(
+  unit: CreatureInstance,
+  unitView: UnitView | undefined,
+  content?: ContentPack,
+  fallback = '夜兽',
+): string {
+  const fromView = unitView?.name?.trim();
+  if (fromView && fromView.length > 0) {
+    return fromView;
+  }
+  const fromPack = buildSpeciesLookup(content)?.get(unit.speciesId)?.name?.trim();
+  if (fromPack && fromPack.length > 0) {
+    return fromPack;
+  }
+  const raw = unit.speciesId.trim();
+  return raw.length > 0 ? raw : fallback;
+}
+
+function resolveActiveStripShieldSkillsForUnit(
+  unit: CreatureInstance | undefined,
+  unitView: UnitView | undefined,
+  battle: BattleState | null,
+  targetFoe: CreatureInstance | undefined,
+  skillById: ReadonlyMap<string, SkillDef> | null,
+  turnAdvance = false,
+  relics?: RunState['relics'],
+  content?: ContentPack,
+): readonly ResolvedStripShieldSkill[] {
+  if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0) {
+    return [];
+  }
+
+  const slotViewById = new Map<string, SkillSlotView>();
+  if (Array.isArray(unitView?.skills)) {
+    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+      slotViewById.set(slot.id, slot);
+    }
+  }
+
+  const resolved: ResolvedStripShieldSkill[] = [];
+  if (skillById !== null) {
+    const skillIds = getEffectiveSkillIds(unit);
+    let activeSlotIdx = 0;
+    for (const skillId of skillIds) {
+      const def = skillById.get(skillId);
+      if (def !== undefined && def.trigger !== 'active') {
+        continue;
+      }
+      if (activeSlotIdx >= ACTIVE_SKILL_KEY_HINTS.length) {
+        break;
+      }
+      const slotView = slotViewById.get(skillId);
+      const keyHint = slotView?.keyHint ?? ACTIVE_SKILL_KEY_HINTS[activeSlotIdx]!;
+      activeSlotIdx += 1;
+
+      if (!skillDefStripsShield(def)) {
+        continue;
+      }
+
+      const skillName = slotView?.name ?? def?.name ?? skillId;
+      const gateInfo =
+        def !== undefined
+          ? evaluateWeaknessSkillGate(unit, def, battle, targetFoe, {
+              turnAdvance,
+              slotView,
+              relics,
+              content,
+              requireWeaknessDetonate: false,
+            })
+          : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
+      resolved.push({
+        skillId,
+        skillName,
+        keyHint,
+        castable: gateInfo.castable,
+        isAoe: def?.target === 'enemy_all',
+      });
+    }
+    return resolved;
+  }
+
+  // Fallback when ContentPack is omitted: inspect projected SkillSlotView metadata (max 3 slots).
+  if (Array.isArray(unitView?.skills) && unitView.skills.length > 0) {
+    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+      if (NON_STRIP_SHIELD_DESC_SKILL_IDS.has(slot.id)) {
+        continue;
+      }
+      const desc = typeof slot.description === 'string' ? slot.description : '';
+      const looksLikeStripShield =
+        desc.includes('剥') &&
+        desc.includes('盾') &&
+        !desc.includes('不会剥') &&
+        !desc.includes('不剥');
+      if (!looksLikeStripShield) {
+        continue;
+      }
+      const cdRem =
+        typeof slot.cooldownRemaining === 'number' && Number.isFinite(slot.cooldownRemaining)
+          ? Math.max(0, Math.floor(slot.cooldownRemaining))
+          : 0;
+      const blockedByCdOnly =
+        slot.castable === false &&
+        cdRem > 0 &&
+        (slot.blockedReason === null ||
+          slot.blockedReason === undefined ||
+          slot.blockedReason.startsWith('冷却'));
+      const castable =
+        turnAdvance && blockedByCdOnly ? cdRem <= 1 : slot.castable !== false;
+      resolved.push({
+        skillId: slot.id,
+        skillName: slot.name,
+        keyHint: slot.keyHint,
+        castable,
+        isAoe: desc.includes('全阵') || desc.includes('全体') || desc.includes('各敌'),
+      });
+    }
+  }
+
+  return resolved;
+}
+
+function findStripShieldBenchAllyWithRisk(
+  state: RunState,
+  snapshot: UiViewModel,
+  boss: CreatureInstance,
+  turnAdvance: boolean,
+  content?: ContentPack,
+): StripShieldBenchAllyRiskHint | null {
+  const members = state.party?.members;
+  if (!Array.isArray(members) || members.length === 0) {
+    return null;
+  }
+
+  const activeIndex = state.party.activeIndex;
+  const skillById = buildSkillLookup(content);
+  let firstCounteredFallback: StripShieldBenchAllyRiskHint | null = null;
+
+  for (let idx = 0; idx < members.length; idx += 1) {
+    if (idx === activeIndex) {
+      continue;
+    }
+    const member = members[idx];
+    if (!member || !Number.isFinite(member.hp) || member.hp <= 0) {
+      continue;
+    }
+    const memberView = findPartyUnitView(snapshot, member, idx);
+    const benchStripSkills = resolveActiveStripShieldSkillsForUnit(
+      member,
+      memberView,
+      state.battle,
+      boss,
+      skillById,
+      turnAdvance,
+      state.relics,
+      content,
+    );
+    const readySkill = benchStripSkills.find((sk) => sk.castable);
+    if (readySkill === undefined) {
+      continue;
+    }
+
+    const displayName = resolveUnitDisplayName(member, memberView, content);
+    const counteredByEnemyElement = findCounteringLivingEnemyElement(state.battle, member.element);
+    const candidate: StripShieldBenchAllyRiskHint = {
+      slotNumber: idx + 1,
+      name: displayName,
+      skillName: readySkill.skillName,
+      counteredByEnemyElement,
+    };
+    if (counteredByEnemyElement === null) {
+      return candidate;
+    }
+    if (firstCounteredFallback === null) {
+      firstCounteredFallback = candidate;
+    }
+  }
+
+  return firstCounteredFallback;
+}
+
+/**
+ * Pure read-only tactical coach for Guardian Boss battles (Floors 3 & 5):
+ * - Priority 0: Empty-party safety (`null`) & forced-switch guidance when active ally is fainted.
+ * - Priority 1: Boss shield still intact (`!bossShieldBroken && boss.shield > 0`) — recommends
+ *   active ally's castable `strip_shield` skill (highlighting `[J]/[K]/[L]`), else living bench
+ *   ally with castable `strip_shield` (`[1/2/3]`), else focused WuXing shield break.
+ * - Priority 2: Heavy `corrode` warning on living active ally (`corrode >= 3`, or `corrode >= 2`
+ *   when `hp <= maxHp * 0.35`).
+ * - Priority 3: Post-shield-break pact opening (`bossShieldBroken && bossAlive && bindingView`
+ *   targeting boss with `conditionMet`), highlighting `[P]` once `chancePct >= 40`.
+ */
+export function resolveBossBattleTacticalHint(
+  state: RunState,
+  snapshot: UiViewModel,
+  content?: ContentPack,
+): OnboardingHintView | null {
+  if (state.phase !== 'battle' || state.battle === null || state.battle.isBoss !== true) {
+    return null;
+  }
+
+  const enemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
+  const hasLivingEnemy = enemies.some(
+    (e) => e !== undefined && Number.isFinite(e.hp) && e.hp > 0,
+  );
+  if (!hasLivingEnemy) {
+    return null;
+  }
+
+  const members = Array.isArray(state.party?.members) ? state.party.members : [];
+  const activeMember = members[state.party.activeIndex];
+  if (members.length === 0 || activeMember === undefined) {
+    return null;
+  }
+
+  const boss = enemies[0];
+  const bossAlive = boss !== undefined && Number.isFinite(boss.hp) && boss.hp > 0;
+  const bossShieldBroken = Array.isArray(state.battle.brokenEnemyUids)
+    ? boss !== undefined && state.battle.brokenEnemyUids.includes(boss.uid)
+    : state.battle.enemyShieldBroken === true;
+  const bossShield =
+    bossAlive && Number.isFinite(boss.shield) && boss.shield > 0
+      ? Math.max(1, Math.round(boss.shield))
+      : 0;
+
+  const bossSpecies =
+    boss !== undefined ? buildSpeciesLookup(content)?.get(boss.speciesId) : undefined;
+  const bossBondCondition =
+    bossSpecies?.bondCondition ??
+    (boss !== undefined && state.battle.pactTargetUid === boss.uid
+      ? state.battle.pactFactors.bondCondition
+      : null) ??
+    { kind: 'shield_broken' as const };
+  const bossPactRequiresShieldBreak = bossBondCondition.kind === 'shield_broken';
+
+  const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
+  if (activeFainted) {
+    const uncounteredLivingBenchIdx = members.findIndex(
+      (m, idx) =>
+        idx !== state.party.activeIndex &&
+        m !== undefined &&
+        Number.isFinite(m.hp) &&
+        m.hp > 0 &&
+        findCounteringLivingEnemyElement(state.battle, m.element) === null,
+    );
+    const firstLivingBenchIdx = members.findIndex(
+      (m, idx) =>
+        idx !== state.party.activeIndex &&
+        m !== undefined &&
+        Number.isFinite(m.hp) &&
+        m.hp > 0,
+    );
+    const livingBenchIdx =
+      uncounteredLivingBenchIdx >= 0 ? uncounteredLivingBenchIdx : firstLivingBenchIdx;
+    if (livingBenchIdx < 0) {
+      return null;
+    }
+    if (bossAlive && !bossShieldBroken && bossShield > 0) {
+      const stripBench = findStripShieldBenchAllyWithRisk(state, snapshot, boss, false, content);
+      if (stripBench !== null) {
+        const counterWarn =
+          stripBench.counteredByEnemyElement !== null
+            ? `（注意遭${ELEMENT_LABELS[stripBench.counteredByEnemyElement]}行克制，换入不耗回合但后续承伤较高）`
+            : '';
+        return {
+          mode: 'battle_attack',
+          stepTag: '镇守换阵',
+          text: `当前主战已倒下：按 [${stripBench.slotNumber}] 切出「${stripBench.name}」施放「${stripBench.skillName}」破盾接战${counterWarn}！`,
+          highlightAction: null,
+        };
+      }
+    }
+    return {
+      mode: 'battle_attack',
+      stepTag: '镇守换阵',
+      text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战！`,
+      highlightAction: null,
+    };
+  }
+
+  const bossView =
+    boss !== undefined
+      ? (snapshot.battle?.foes?.find((f) => f.instanceId === boss.uid) ?? snapshot.battle?.foes?.[0])
+      : undefined;
+  const bossName =
+    boss !== undefined ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
+  const bindingView = snapshot.battle?.binding ?? null;
+
+  // Priority 1: Boss shield still intact & boss shield not yet broken
+  if (bossAlive && !bossShieldBroken && bossShield > 0) {
+    const activeView = findPartyUnitView(snapshot, activeMember, state.party.activeIndex);
+    const skillById = buildSkillLookup(content);
+    const activeStripSkills = resolveActiveStripShieldSkillsForUnit(
+      activeMember,
+      activeView,
+      state.battle,
+      boss,
+      skillById,
+      false,
+      state.relics,
+      content,
+    );
+    const targetingOtherFoe =
+      bindingView !== null && bindingView.targetInstanceId !== boss.uid;
+    const activeCastable =
+      (targetingOtherFoe
+        ? activeStripSkills.find((sk) => sk.castable && sk.isAoe)
+        : undefined) ?? activeStripSkills.find((sk) => sk.castable);
+    if (activeCastable !== undefined) {
+      if (targetingOtherFoe && !activeCastable.isAoe) {
+        return {
+          mode: 'battle_attack',
+          stepTag: '镇守破盾',
+          text: bossPactRequiresShieldBreak
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
+            : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后再推进结契或集火击溃！`,
+          highlightAction: null,
+        };
+      }
+      return {
+        mode: 'battle_attack',
+        stepTag: '镇守破盾',
+        text: bossPactRequiresShieldBreak
+          ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
+          : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后再推进结契或集火击溃！`,
+        highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
+      };
+    }
+
+    const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+    if (benchStrip !== null) {
+      return {
+        mode: 'battle_attack',
+        stepTag: '镇守破盾',
+        text: bossPactRequiresShieldBreak
+          ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`
+          : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾破防后再推进结契或集火击溃！`,
+        highlightAction: null,
+      };
+    }
+
+    return {
+      mode: 'battle_attack',
+      stepTag: '镇守破盾',
+      text: bossPactRequiresShieldBreak
+        ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！`
+        : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾破防！`,
+      highlightAction: null,
+    };
+  }
+
+  // Priority 2: Heavy corrode alert on living active ally in Boss fight
+  const activeCorrode = readStatusStacks(activeMember, 'corrode');
+  const hasValidMaxHp = Number.isFinite(activeMember.maxHp) && activeMember.maxHp > 0;
+  const isLowHpForCorrode =
+    hasValidMaxHp &&
+    (activeMember.hp <= Number.MAX_SAFE_INTEGER / 100 &&
+    activeMember.maxHp <= Number.MAX_SAFE_INTEGER / 100
+      ? activeMember.hp * 100 <= activeMember.maxHp * 35
+      : activeMember.hp / activeMember.maxHp <= 0.35);
+  if (activeCorrode >= 3 || (activeCorrode >= 2 && isLowHpForCorrode)) {
+    return {
+      mode: 'battle_attack',
+      stepTag: '镇守腐毒',
+      text: `当前主战身中 ${activeCorrode} 层「腐蚀」，回合末将受重创并削甲，注意回复、叠盾或按 [1/2/3] 换阵止损！`,
+      highlightAction: null,
+    };
+  }
+
+  // Priority 3: Boss shield broken & living boss targeted with pact condition met
+  if (
+    bossAlive &&
+    bossShieldBroken &&
+    bindingView !== null &&
+    bindingView.targetInstanceId === boss.uid &&
+    bindingView.conditionMet === true &&
+    (bindingView.attemptsRemaining === undefined || bindingView.attemptsRemaining > 0)
+  ) {
+    return {
+      mode: 'battle_pact',
+      stepTag: '破盾契机',
+      text: bossPactRequiresShieldBreak
+        ? `「${bossName}」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！`
+        : `「${bossName}」护盾已破且结契条件已达成！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！`,
+      highlightAction: bindingView.chancePct >= 40 ? 'pact' : null,
+    };
+  }
+
+  return null;
+}
+
 /**
  * Determines whether a brand-new player should see a minimal first-minute explore
- * or first-battle guidance hint. Retires permanently once the player has attempted
- * a pact, won a battle, expanded their codex, or played any prior run.
+ * or first-battle guidance hint, or a Guardian Boss tactical shield/corrode hint.
+ * First-minute onboarding retires permanently once the player has attempted
+ * a pact, won a battle, expanded their codex, or played any prior run; Boss
+ * tactical hints remain active on Guardian Boss encounters unless dismissed.
  */
 export function resolveExploreOnboardingHint(
   state: RunState,
@@ -995,6 +1428,12 @@ export function resolveExploreOnboardingHint(
 ): OnboardingHintView | null {
   if (dismissed) {
     return null;
+  }
+  if (state.phase === 'battle' && state.battle?.isBoss === true) {
+    const bossHint = resolveBossBattleTacticalHint(state, snapshot, content);
+    if (bossHint !== null) {
+      return bossHint;
+    }
   }
   if (
     state.codex.pactedSpeciesCount > state.party.members.length ||
@@ -1026,8 +1465,10 @@ export function resolveExploreOnboardingHint(
 
     const members = Array.isArray(state.party?.members) ? state.party.members : [];
     const activeMember = members[state.party.activeIndex];
-    const activeFainted =
-      activeMember !== undefined && (!Number.isFinite(activeMember.hp) || activeMember.hp <= 0);
+    if (members.length === 0 || activeMember === undefined) {
+      return null;
+    }
+    const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
 
     const bindingView = snapshot.battle?.binding ?? null;
     const conditionMet = bindingView !== null ? bindingView.conditionMet : state.battle.pactFactors.conditionMet;
@@ -1340,6 +1781,18 @@ export function isBattleOutroBlockedKey(code: string): boolean {
   return BATTLE_OUTRO_BLOCKED_KEY_CODES.has(code);
 }
 
+/**
+ * Determines whether a non-turn-consuming target-cycle action (`[Tab]`/`[Q]` or HUD target button)
+ * that skips an active battle entrance should also immediately cycle targets in the same action.
+ * Returns `true` ONLY during `'arrive'`, when the battle stage, enemies, and binding bar are already
+ * visibly landed; never during opaque `'alert'` or `'wipe'` (blind skip-only) or `'idle'`.
+ */
+export function shouldForwardTargetCycleAfterEntranceSkip(
+  phase: BattleEntrancePhase,
+): boolean {
+  return phase === 'arrive';
+}
+
 export interface PactReplaceTriggerInput {
   readonly isPreview: boolean;
   readonly phase: RunState['phase'];
@@ -1630,4 +2083,481 @@ export function computeBattleAudioDelaySec(
       : 0;
   const totalSec = baseSec + microSec;
   return totalSec > 0 ? totalSec : undefined;
+}
+
+/**
+ * Disambiguates the gold primary target lock pill on the front enemy during dual-reticle
+ * battles: when the active unit's default `[J]` skill auto-snipes the back row (drawing
+ * the cyan `[J] 越排目标` pill on the back foe), labels the front enemy `'◎ 结契 / 主选'`
+ * so players immediately know `[J]` hits the back row while `[K]/[L]/[P]` target the front.
+ */
+export function resolveFrontTargetReticleLabel(hasAutoBackSnipe: boolean): string {
+  return hasAutoBackSnipe ? '◎ 结契 / 主选' : '◎ 攻击目标';
+}
+
+/**
+ * Formats the crisp explore-phase whisper confirming a zero-turn pre-battle lead swap.
+ */
+export function formatExploreLeadSwapWhisper(
+  speciesName: string,
+  element: ElementId,
+  tick?: number,
+): string {
+  const safeName = speciesName.trim().length > 0 ? speciesName.trim() : '夜兽';
+  const elLabel = `${ELEMENT_LABELS[element]}行`;
+  const prefix =
+    typeof tick === 'number' && Number.isFinite(tick) && tick > 0 ? `#${Math.floor(tick)} ` : '';
+  return `${prefix}已换「${safeName}」（${elLabel}）领队 · 下战首发免耗回合`;
+}
+
+export interface ExploreLeadSwapGuardContext {
+  readonly isPreview: boolean;
+  readonly phase: RunState['phase'] | 'base_camp' | undefined;
+  readonly codexOpen: boolean;
+  readonly shrineOfferOpen: boolean;
+  readonly sanctuaryOpen: boolean;
+  readonly pactReplaceOpen: boolean;
+  readonly settlementOpen: boolean;
+  readonly hasPendingShrineOffer: boolean;
+  readonly hasPendingSanctuary: boolean;
+  readonly battleEntranceActive?: boolean;
+  readonly targetIndex?: number;
+  readonly activeIndex?: number;
+  readonly members?: readonly { readonly hp: number }[];
+}
+
+/**
+ * Pure guard determining whether explore-phase `[1]/[2]/[3]` or party-slot lead swaps
+ * are permitted (strictly blocked whenever any overlay/modal, battle entrance, pending
+ * shrine/sanctuary, or invalid/already-active/fainted target slot is selected).
+ */
+export function canDispatchExploreLeadSwap(ctx: ExploreLeadSwapGuardContext): boolean {
+  if (
+    ctx.isPreview ||
+    ctx.phase !== 'explore' ||
+    ctx.codexOpen ||
+    ctx.shrineOfferOpen ||
+    ctx.sanctuaryOpen ||
+    ctx.pactReplaceOpen ||
+    ctx.settlementOpen ||
+    ctx.hasPendingShrineOffer ||
+    ctx.hasPendingSanctuary ||
+    ctx.battleEntranceActive === true
+  ) {
+    return false;
+  }
+  if (ctx.targetIndex !== undefined && ctx.members !== undefined) {
+    if (
+      !Number.isInteger(ctx.targetIndex) ||
+      ctx.targetIndex < 0 ||
+      ctx.targetIndex >= ctx.members.length ||
+      ctx.targetIndex === ctx.activeIndex
+    ) {
+      return false;
+    }
+    const target = ctx.members[ctx.targetIndex];
+    if (target === undefined || !Number.isFinite(target.hp) || target.hp <= 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export type RoamerScoutTone = 'advantage' | 'danger' | 'neutral';
+
+export interface RoamerScoutEncounterCandidate {
+  readonly id: string;
+  readonly speciesId: string;
+  readonly pos: Point2D;
+  readonly tier: EncounterTier;
+  readonly aiState?: 'idle' | 'chasing';
+  readonly chasing?: boolean;
+  readonly resolved?: boolean;
+  readonly element?: ElementId;
+}
+
+export interface RoamerScoutPartyMember {
+  readonly speciesId?: string;
+  readonly element: ElementId;
+  readonly hp: number;
+}
+
+export interface NearbyRoamerScoutCodexInput {
+  readonly discoveredSpeciesIds?: ReadonlySet<string> | readonly string[];
+  readonly entries?: RunState['codex']['entries'];
+}
+
+export interface NearbyRoamerScoutInput {
+  readonly phase: RunState['phase'] | 'base_camp';
+  readonly modalOpen?: boolean;
+  readonly playerPos: Point2D;
+  readonly encounters: readonly RoamerScoutEncounterCandidate[];
+  readonly width?: number;
+  readonly height?: number;
+  readonly visible?: readonly boolean[];
+  readonly fog?: readonly FogState[];
+  readonly isTileVisible?: (pos: Point2D) => boolean;
+  readonly party: {
+    readonly members: readonly RoamerScoutPartyMember[];
+    readonly activeIndex: number;
+  };
+  readonly codex?: NearbyRoamerScoutCodexInput;
+  readonly content?: ContentPack;
+  readonly maxRange?: number;
+}
+
+export interface NearbyRoamerScoutView {
+  readonly encounterId: string;
+  readonly speciesId: string;
+  readonly pos: Point2D;
+  readonly distance: number;
+  readonly tier: EncounterTier;
+  readonly isBoss: boolean;
+  readonly isChasing: boolean;
+  readonly discovered: boolean;
+  readonly displayName: string;
+  readonly element: ElementId;
+  readonly elementLabel: string;
+  readonly matchup: WuXingRelation;
+  readonly tone: RoamerScoutTone;
+  readonly counterSlotNumber: number | null;
+  readonly matchupTag: string;
+  readonly label: string;
+}
+
+const DEFAULT_ROAMER_SCOUT_MAX_RANGE = 6;
+const SPECIES_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, SpeciesDef>>();
+
+function buildSpeciesLookup(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
+  if (!content || !Array.isArray(content.species)) {
+    return null;
+  }
+  const cached = SPECIES_LOOKUP_CACHE.get(content);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const map = new Map<string, SpeciesDef>();
+  for (const sp of content.species) {
+    map.set(sp.id, sp);
+  }
+  SPECIES_LOOKUP_CACHE.set(content, map);
+  return map;
+}
+
+function fallbackElementForSpeciesId(speciesId: string): ElementId {
+  const lower = speciesId.toLowerCase();
+  if (lower.includes('corrode')) return 'water';
+  if (lower.includes('seal')) return 'earth';
+  if (lower.includes('ember')) return 'fire';
+  return 'metal';
+}
+
+function isRoamerTileVisible(
+  pos: Point2D,
+  input: Pick<NearbyRoamerScoutInput, 'width' | 'height' | 'visible' | 'fog' | 'isTileVisible'>,
+): boolean {
+  if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+    return false;
+  }
+  if (typeof input.isTileVisible === 'function') {
+    return input.isTileVisible(pos) === true;
+  }
+  const x = Math.floor(pos.x);
+  const y = Math.floor(pos.y);
+  const width =
+    input.width !== undefined && Number.isFinite(input.width) ? Math.floor(input.width) : 0;
+  const gridLen = input.fog?.length ?? input.visible?.length ?? 0;
+  const height =
+    input.height !== undefined && Number.isFinite(input.height)
+      ? Math.floor(input.height)
+      : width > 0
+        ? Math.floor(gridLen / width)
+        : 0;
+  if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= width || y >= height) {
+    return false;
+  }
+  const idx = y * width + x;
+  if (input.fog !== undefined) {
+    return input.fog[idx] === 'visible';
+  }
+  if (input.visible !== undefined) {
+    return input.visible[idx] === true;
+  }
+  return false;
+}
+
+function isSpeciesDiscoveredForScout(
+  speciesId: string,
+  codex: NearbyRoamerScoutCodexInput | undefined,
+): boolean {
+  if (!codex || speciesId.length === 0) {
+    return false;
+  }
+  const ids = codex.discoveredSpeciesIds;
+  if (ids !== undefined) {
+    if (Array.isArray(ids)) {
+      return ids.includes(speciesId);
+    }
+    if (typeof (ids as ReadonlySet<string>).has === 'function') {
+      return (ids as ReadonlySet<string>).has(speciesId);
+    }
+    return false;
+  }
+  const entries = codex.entries;
+  if (
+    entries !== undefined &&
+    entries !== null &&
+    Object.prototype.hasOwnProperty.call(entries, speciesId)
+  ) {
+    const entry = entries[speciesId];
+    return entry !== undefined && (entry.seenCount > 0 || entry.pactedCount > 0);
+  }
+  return false;
+}
+
+/**
+ * Pure read-only explore threat scout helper: selects the highest-priority visible
+ * unresolved roamer within Manhattan distance `<= maxRange` (default `6`; chasing roamers
+ * take priority, then smallest distance, then deterministic index), enforces anti-spoiler
+ * name masking for undiscovered species, and computes WuXing matchup + best living bench
+ * counter slot `[1]/[2]/[3]`.
+ */
+export function resolveNearbyRoamerScout(
+  input: NearbyRoamerScoutInput,
+): NearbyRoamerScoutView | null {
+  if (input.phase !== 'explore' || input.modalOpen === true) {
+    return null;
+  }
+  if (!Number.isFinite(input.playerPos.x) || !Number.isFinite(input.playerPos.y)) {
+    return null;
+  }
+  const members = input.party?.members;
+  if (!Array.isArray(members) || members.length === 0) {
+    return null;
+  }
+  let hasAnyLivingAlly = false;
+  for (let i = 0; i < members.length; i += 1) {
+    const m = members[i];
+    if (m !== undefined && Number.isFinite(m.hp) && m.hp > 0) {
+      hasAnyLivingAlly = true;
+      break;
+    }
+  }
+  if (!hasAnyLivingAlly) {
+    return null;
+  }
+
+  const maxRange =
+    input.maxRange !== undefined && Number.isFinite(input.maxRange)
+      ? Math.max(0, Math.floor(input.maxRange))
+      : DEFAULT_ROAMER_SCOUT_MAX_RANGE;
+  const px = Math.floor(input.playerPos.x);
+  const py = Math.floor(input.playerPos.y);
+
+  let bestEnc: RoamerScoutEncounterCandidate | null = null;
+  let bestDist = Number.MAX_SAFE_INTEGER;
+  let bestChasing = false;
+
+  const encounters = input.encounters;
+  for (let i = 0; i < encounters.length; i += 1) {
+    const enc = encounters[i];
+    if (!enc || enc.resolved === true) {
+      continue;
+    }
+    if (!isRoamerTileVisible(enc.pos, input)) {
+      continue;
+    }
+    const dist = Math.abs(Math.floor(enc.pos.x) - px) + Math.abs(Math.floor(enc.pos.y) - py);
+    if (!Number.isFinite(dist) || dist > maxRange) {
+      continue;
+    }
+    const isChasing = enc.aiState === 'chasing' || enc.chasing === true;
+    const isBetter =
+      bestEnc === null ||
+      (isChasing && !bestChasing) ||
+      (isChasing === bestChasing && dist < bestDist);
+    if (isBetter) {
+      bestEnc = enc;
+      bestDist = dist;
+      bestChasing = isChasing;
+    }
+  }
+
+  if (bestEnc === null) {
+    return null;
+  }
+
+  const speciesLookup = buildSpeciesLookup(input.content);
+  const speciesDef = speciesLookup?.get(bestEnc.speciesId);
+  const roamerElement: ElementId =
+    speciesDef?.element ??
+    (getWuXingAdvantageTarget(bestEnc.element) !== undefined
+      ? bestEnc.element!
+      : fallbackElementForSpeciesId(bestEnc.speciesId));
+  const discovered = isSpeciesDiscoveredForScout(bestEnc.speciesId, input.codex);
+  const displayName = discovered
+    ? speciesDef?.name ?? (bestEnc.speciesId.trim().length > 0 ? bestEnc.speciesId : '未知异兽')
+    : '未知异兽';
+  const elementLabel = `${ELEMENT_LABELS[roamerElement]}行`;
+
+  const activeIndex = input.party.activeIndex;
+  const activeMember = members[activeIndex];
+  const activeLiving =
+    activeMember !== undefined && Number.isFinite(activeMember.hp) && activeMember.hp > 0
+      ? activeMember
+      : null;
+
+  let counterSlotNumber: number | null = null;
+  for (let i = 0; i < members.length; i += 1) {
+    if (i === activeIndex) {
+      continue;
+    }
+    const bench = members[i];
+    if (!bench || !Number.isFinite(bench.hp) || bench.hp <= 0) {
+      continue;
+    }
+    if (getWuXingAdvantageTarget(bench.element) === roamerElement) {
+      counterSlotNumber = i + 1;
+      break;
+    }
+  }
+
+  const leadCountersRoamer =
+    activeLiving !== null && getWuXingAdvantageTarget(activeLiving.element) === roamerElement;
+  const roamerCountersLead =
+    activeLiving !== null && getWuXingAdvantageTarget(roamerElement) === activeLiving.element;
+
+  let matchup: WuXingRelation;
+  let tone: RoamerScoutTone;
+  let matchupTag: string;
+
+  if (leadCountersRoamer) {
+    matchup = 'advantage';
+    tone = 'advantage';
+    matchupTag = '领队克敌 ▲';
+  } else if (roamerCountersLead) {
+    matchup = 'disadvantage';
+    tone = 'danger';
+    matchupTag =
+      counterSlotNumber !== null ? `遭克 · 按[${counterSlotNumber}]换克制` : '领队遭克 ▼';
+  } else {
+    matchup = 'neutral';
+    tone = 'neutral';
+    matchupTag =
+      counterSlotNumber !== null ? `可按[${counterSlotNumber}]切克制首发` : '五行平势';
+  }
+
+  const isBoss = bestEnc.tier === 'boss';
+  const label = isBoss
+    ? `镇守 · ${displayName} · ${elementLabel} · ${matchupTag}`
+    : `${displayName} · ${elementLabel} · ${matchupTag}`;
+
+  return {
+    encounterId: bestEnc.id,
+    speciesId: bestEnc.speciesId,
+    pos: bestEnc.pos,
+    distance: bestDist,
+    tier: bestEnc.tier,
+    isBoss,
+    isChasing: bestChasing,
+    discovered,
+    displayName,
+    element: roamerElement,
+    elementLabel,
+    matchup,
+    tone,
+    counterSlotNumber,
+    matchupTag,
+    label,
+  };
+}
+
+export interface RoamerScoutPillRectInput {
+  readonly roamerPos: Point2D;
+  readonly playerPos: Point2D;
+  readonly roamerCenterX: number;
+  readonly roamerCenterY: number;
+  readonly tileSize: number;
+  readonly hasStatusPill: boolean;
+  readonly pillWidth: number;
+  readonly pillHeight?: number;
+  readonly viewportWidth?: number;
+  readonly viewportHeight?: number;
+  readonly hasTopBanner?: boolean;
+  readonly hasRelicToast?: boolean;
+  readonly hasBottomPromptPill?: boolean;
+}
+
+/**
+ * Pure geometry helper placing the explore roamer threat scout pill cleanly above the
+ * scouted roamer while strictly clamping clear of the top HUD bar, whisper bar,
+ * onboarding coach strip, opaque `.nc-relic-toast` banner, top-right minimap (including
+ * `1024×640` compact projection), bottom party strip, contextual stairs/sanctuary prompt
+ * pill, and flipped-above encounter status pills.
+ */
+export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): StageBoxRect {
+  const pillH = Math.max(22, Math.ceil(input.pillHeight ?? 24));
+  const pillW = Math.max(120, Math.ceil(input.pillWidth));
+  const vw = input.viewportWidth ?? VIEWPORT.width;
+  const vh = input.viewportHeight ?? VIEWPORT.height;
+
+  const playerDirectlySouth =
+    input.playerPos.y > input.roamerPos.y &&
+    input.playerPos.y - input.roamerPos.y <= 1 &&
+    Math.abs(input.playerPos.x - input.roamerPos.x) <= 1;
+  const statusPillAboveOffset = input.hasStatusPill && playerDirectlySouth ? 24 : 0;
+
+  const desiredY = Math.round(
+    input.roamerCenterY - input.tileSize * 0.5 - statusPillAboveOffset - pillH - 6,
+  );
+  const minY = input.hasTopBanner ? 124 : 96;
+  const maxY = Math.max(minY, vh - 166 - pillH);
+  let y = Math.max(minY, Math.min(maxY, desiredY));
+
+  const minX = VIEWPORT.safePadding;
+  let rightSafeLimit = y < 292 ? vw - 236 : vw - VIEWPORT.safePadding;
+  let maxX = Math.max(minX, rightSafeLimit - pillW);
+  let x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+
+  if (input.hasRelicToast) {
+    const toastLeft = vw * 0.5 - 226;
+    const toastRight = vw * 0.5 + 226;
+    const toastTop = 56;
+    const toastBottom = 206;
+    if (
+      x < toastRight &&
+      x + pillW > toastLeft &&
+      y < toastBottom + 4 &&
+      y + pillH > toastTop - 4
+    ) {
+      const belowRoamerY = Math.round(input.roamerCenterY + input.tileSize * 0.5 + 6);
+      const candidateY =
+        !input.hasStatusPill && !playerDirectlySouth && belowRoamerY >= 210
+          ? belowRoamerY
+          : 210;
+      y = Math.min(maxY, Math.max(210, candidateY));
+      rightSafeLimit = y < 292 ? vw - 236 : vw - VIEWPORT.safePadding;
+      maxX = Math.max(minX, rightSafeLimit - pillW);
+      x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+    }
+  }
+
+  if (input.hasBottomPromptPill) {
+    const promptTop = 471;
+    const promptBottom = 501;
+    const promptLeft = vw * 0.5 - 220;
+    const promptRight = vw * 0.5 + 220;
+    if (
+      x < promptRight &&
+      x + pillW > promptLeft &&
+      y < promptBottom + 4 &&
+      y + pillH > promptTop - 4
+    ) {
+      const promptSafeMinY =
+        input.hasRelicToast && x < vw * 0.5 + 226 && x + pillW > vw * 0.5 - 226 ? 210 : minY;
+      y = Math.max(promptSafeMinY, promptTop - pillH - 6);
+    }
+  }
+
+  return { x, y, width: pillW, height: pillH };
 }

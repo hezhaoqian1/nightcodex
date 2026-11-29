@@ -34,31 +34,40 @@ import {
 import { BattleVfxDirector } from '../render/vfx';
 import {
   buildBackFoeMiniTokens,
+  canDispatchExploreLeadSwap,
   computeBackFoeMiniPlateRect,
   computeBattleAudioDelaySec,
   computeEncounterStatusPillY,
+  computeRoamerScoutPillRect,
   computeWallBumpOffset,
   detectOsReducedMotion,
   FAINTED_RESTING_POSE,
   fitBackFoeMiniTokens,
+  formatExploreLeadSwapWhisper,
   interpolateStepGlide,
   isBattleOutroBlockedKey,
   loadStoredMotionMode,
   projectDomRectToCanvas,
   resolveBackRowSnipeTargetIndex,
   resolveBattleFrontAllyIndex,
+  resolveBossBattleTacticalHint,
   resolveEffectiveMotionMode,
   resolveExploreOnboardingHint,
+  resolveFrontTargetReticleLabel,
+  resolveNearbyRoamerScout,
   resolveRecommendedPactReplaceSlot,
   resolveReducedStimulus,
   resolveSkillDispatchTargetIndex,
   safeMatchMedia,
   saveStoredMotionMode,
+  shouldForwardTargetCycleAfterEntranceSkip,
   shouldIdleRedrawStage,
   shouldOpenPactReplaceModal,
   shouldPreventStageKeyDefault,
   stepTrailingBarValue,
+  type BackFoeMiniToken,
   type MotionMode,
+  type NearbyRoamerScoutView,
 } from './sceneHelpers';
 import {
   clearRunSave,
@@ -116,6 +125,7 @@ import {
   type PreviewScenario,
 } from '../ui/previewAdapter';
 import type {
+  AffixView,
   BattleEventView,
   BattleView,
   DungeonView,
@@ -123,6 +133,7 @@ import type {
   OnboardingHintView,
   RelicToastView,
   SaveNoticeView,
+  StatusEffectView,
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
@@ -184,6 +195,10 @@ const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy:
 };
 const DASH_CORRODE_RING: number[] = [7, 5];
 const DASH_SEAL_SLOW: number[] = [4, 4];
+const DASH_RETICLE_WIDE: number[] = [6, 4];
+const DASH_STAIRS_LOCKED: number[] = [5, 3];
+const DASH_SANCTUARY_SPENT: number[] = [4, 3];
+const DASH_WARMUP: number[] = [5, 4];
 const DASH_EMPTY: number[] = [];
 
 const FONT_SERIF =
@@ -427,11 +442,95 @@ function drawCornerBrackets(
   ctx.restore();
 }
 
-function resolveBattleUnits(battle: BattleView): {
+interface ResolvedBattleUnits {
   readonly allies: readonly PositionedBattleUnit[];
   readonly foes: readonly PositionedBattleUnit[];
   readonly primaryFoe: UnitView | null;
-} {
+}
+
+interface BackFoeMiniLayout {
+  readonly headerText: string;
+  readonly pillW: number;
+  readonly pillH: number;
+  readonly displayTokens: readonly BackFoeMiniToken[];
+  readonly tokenWidths: readonly number[];
+  readonly tokensTotalW: number;
+}
+
+interface PrimaryFoeStatusChip {
+  readonly text: string;
+  readonly color: string;
+}
+
+const MAX_BACK_FOE_MINI_LAYOUT_CACHE = 8;
+const MAX_MONO12_WIDTH_CACHE = 64;
+const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
+const AFFIX_IDS_CACHE = new WeakMap<readonly AffixView[], readonly string[]>();
+const EMPTY_PRIMARY_FOE_STATUS_CHIPS: readonly PrimaryFoeStatusChip[] = Object.freeze([]);
+const PRIMARY_FOE_STATUS_CHIPS_CACHE = new WeakMap<
+  readonly StatusEffectView[],
+  readonly PrimaryFoeStatusChip[]
+>();
+
+function getCachedAffixIds(affixes: readonly AffixView[]): readonly string[] {
+  if (affixes.length === 0) {
+    return EMPTY_STRING_ARRAY;
+  }
+  const cached = AFFIX_IDS_CACHE.get(affixes);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const ids = affixes.map((a) => a.id);
+  AFFIX_IDS_CACHE.set(affixes, ids);
+  return ids;
+}
+
+function getCachedPrimaryFoeStatusChips(
+  statuses: readonly StatusEffectView[] | undefined,
+): readonly PrimaryFoeStatusChip[] {
+  if (statuses === undefined || statuses.length === 0) {
+    return EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+  }
+  const cached = PRIMARY_FOE_STATUS_CHIPS_CACHE.get(statuses);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let chips: PrimaryFoeStatusChip[] | null = null;
+  for (let i = 0; i < statuses.length; i += 1) {
+    const st = statuses[i];
+    if (!st) continue;
+    const trimmed = st.shortLabel.trim();
+    if (trimmed.length === 0 || !Number.isFinite(st.stacks)) continue;
+    const stStacks = Math.floor(st.stacks);
+    if (stStacks <= 0) continue;
+    const text = `${trimmed}${stStacks}${st.id === 'seal' && stStacks >= 3 ? '↓' : ''}`;
+    const color =
+      st.tone === 'corrode'
+        ? PALETTE.clanCorrode
+        : st.tone === 'seal'
+          ? PALETTE.amberBright
+          : st.tone === 'echo'
+            ? PALETTE.clanEcho
+            : st.tone === 'ember'
+              ? PALETTE.clanEmber
+              : PALETTE.dangerCoral;
+    if (chips === null) {
+      chips = [];
+    }
+    chips.push({ text, color });
+  }
+  const result = chips ?? EMPTY_PRIMARY_FOE_STATUS_CHIPS;
+  PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, result);
+  return result;
+}
+
+let lastResolvedBattleRef: BattleView | null = null;
+let lastResolvedBattleUnits: ResolvedBattleUnits | null = null;
+
+function resolveBattleUnits(battle: BattleView): ResolvedBattleUnits {
+  if (lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
+    return lastResolvedBattleUnits;
+  }
   const allies: PositionedBattleUnit[] = [];
   const frontAllyIdx = resolveBattleFrontAllyIndex(battle.allies);
 
@@ -515,7 +614,10 @@ function resolveBattleUnits(battle: BattleView): {
     }
   }
 
-  return { allies, foes, primaryFoe };
+  const resolved: ResolvedBattleUnits = { allies, foes, primaryFoe };
+  lastResolvedBattleRef = battle;
+  lastResolvedBattleUnits = resolved;
+  return resolved;
 }
 
 function drawOctagonalPlinth(
@@ -616,9 +718,9 @@ function drawDiamondPlinth(
     traceDiamond(1.16, 1.18, 0);
     ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.42);
     ctx.lineWidth = 1.5;
-    ctx.setLineDash([6, 4]);
+    ctx.setLineDash(DASH_RETICLE_WIDE);
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash(DASH_EMPTY);
   }
 
   // Stone base thickness
@@ -661,6 +763,12 @@ export class ExploreScene extends Phaser.Scene {
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
   private battleEntranceExploreSprites: readonly StageEncounterSprite[] = [];
   private lastSyncedBattleHudAlpha = 1;
+  private lastSyncedHudVm: UiViewModel | null = null;
+  private lastSyncedHudStateKey = '';
+  private backFoeMiniLayoutCtx: CanvasRenderingContext2D | null = null;
+  private readonly backFoeMiniLayoutCache = new Map<string, BackFoeMiniLayout>();
+  private mono12WidthCtx: CanvasRenderingContext2D | null = null;
+  private readonly mono12WidthCache = new Map<string, number>();
   private pendingBattleStartFeedback: {
     readonly state: RunState;
     readonly vm: UiViewModel;
@@ -701,6 +809,7 @@ export class ExploreScene extends Phaser.Scene {
     }
   >();
   private pactReplacedMemberName: string | null = null;
+  private exploreLeadSwapWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
   private battleOutroRemainingSec = 0;
@@ -725,6 +834,7 @@ export class ExploreScene extends Phaser.Scene {
   private codexModal: CodexModalController | null = null;
   private pactReplaceModal: PactReplaceModalController | null = null;
   private onboardingDismissed = false;
+  private bossCoachDismissed = false;
   private relicToast: RelicToastView | null = null;
   private relicToastRemainingSec = 0;
   private stageTexture: Phaser.Textures.CanvasTexture | null = null;
@@ -1052,14 +1162,31 @@ export class ExploreScene extends Phaser.Scene {
             this.skipBattleEntrance();
             return;
           }
-          if (
+          const phase = this.runState?.phase;
+          const allowedInExplore = canDispatchExploreLeadSwap({
+            isPreview: this.isPreview,
+            phase,
+            codexOpen: this.codexModal?.isOpen() === true,
+            shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
+            sanctuaryOpen: this.sanctuaryModal?.isOpen() === true,
+            pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
+            settlementOpen: this.settlementOverlay?.isOpen() === true,
+            hasPendingShrineOffer: this.runState?.pendingShrineOffer != null,
+            hasPendingSanctuary: this.runState?.pendingSanctuaryId != null,
+            battleEntranceActive: this.battleEntrance.isActive(),
+            targetIndex: slotIndex,
+            ...(this.runState !== null
+              ? {
+                  activeIndex: this.runState.party.activeIndex,
+                  members: this.runState.party.members,
+                }
+              : {}),
+          });
+          const allowedInBattle =
             !this.isPreview &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
+            phase === 'battle' &&
+            !this.isAnyModalOrPendingChoiceOpen();
+          if (allowedInExplore || allowedInBattle) {
             this.dispatch({ type: 'switch_active', memberIndex: slotIndex });
           }
         },
@@ -1116,11 +1243,14 @@ export class ExploreScene extends Phaser.Scene {
         },
         onCycleTarget: () => {
           this.unlockAudioIfNeeded();
+          let forwardTargetCycle = true;
           if (this.battleEntrance.isActive()) {
+            const prevPhase = this.battleEntrance.getSnapshot().phase;
             this.skipBattleEntrance();
-            return;
+            forwardTargetCycle = shouldForwardTargetCycleAfterEntranceSkip(prevPhase);
           }
           if (
+            forwardTargetCycle &&
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
@@ -1171,7 +1301,11 @@ export class ExploreScene extends Phaser.Scene {
         },
         onDismissOnboarding: () => {
           this.unlockAudioIfNeeded();
-          this.onboardingDismissed = true;
+          if (this.runState?.phase === 'battle' && this.runState.battle?.isBoss === true) {
+            this.bossCoachDismissed = true;
+          } else {
+            this.onboardingDismissed = true;
+          }
           this.audio.playCue('ui-click', { variant: 'focus' });
           this.refreshViewModel();
         },
@@ -1505,15 +1639,44 @@ export class ExploreScene extends Phaser.Scene {
           this.renderBattleStage(wCtx, warmupBattle, VIEWPORT.width, VIEWPORT.height, false);
         }
 
-        // 4b. Warm explore roamer ring, chasing dashed trail & encounter status pill shaders
+        // 4b. Warm explore roamer ring, chasing dashed trail, encounter status & threat scout pill shaders
         this.drawEncounterFloorRing(wCtx, 220, 220, 48, 'common', true);
         this.drawEncounterFloorRing(wCtx, 320, 220, 48, 'boss', false);
         this.drawEncounterStatusPill(wCtx, 220, 180, '追击 · 距2', true, VIEWPORT.width);
         this.drawEncounterStatusPill(wCtx, 320, 180, '镇守 · 距3', false, VIEWPORT.width);
+        this.drawRoamerScoutPill(
+          wCtx,
+          {
+            encounterId: 'warm_scout',
+            speciesId: 'echo_knell',
+            pos: { x: 4, y: 4 },
+            distance: 2,
+            tier: 'common',
+            isBoss: false,
+            isChasing: true,
+            discovered: false,
+            displayName: '未知异兽',
+            element: 'metal',
+            elementLabel: '金行',
+            matchup: 'disadvantage',
+            tone: 'danger',
+            counterSlotNumber: 3,
+            matchupTag: '遭克 · 按[3]换克制',
+            label: '未知异兽 · 金行 · 遭克 · 按[3]换克制',
+          },
+          { x: 4, y: 6 },
+          220,
+          180,
+          48,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          false,
+        );
         wCtx.save();
         wCtx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.72);
         wCtx.lineWidth = 2;
-        wCtx.setLineDash([5, 4]);
+        wCtx.setLineDash(DASH_WARMUP);
         wCtx.beginPath();
         wCtx.moveTo(160, 220);
         wCtx.lineTo(220, 220);
@@ -1531,7 +1694,7 @@ export class ExploreScene extends Phaser.Scene {
           drawCreature(wCtx, allClanSpecs[i]!, 140 + i * 110, 310, 42, 0.25);
         }
 
-        const sampleText = '追击镇守气血虚弱敌意预计攻击目标后第回合速护盾结契已退场破盾克制0123456789%';
+        const sampleText = '追击镇守气血虚弱敌意预计攻击目标主选未知异兽金木水火土行领队敌遭按换切首发平势后第回合速护盾结契已退场破盾克制0123456789%';
         const fonts = [
           `600 12px ${FONT_MONO}`,
           `700 12px ${FONT_SANS}`,
@@ -1768,7 +1931,7 @@ export class ExploreScene extends Phaser.Scene {
     const entranceUpdated = this.battleEntrance.update(dtSec);
     if (entranceUpdated) {
       const nextEntranceSnap = this.battleEntrance.getSnapshot();
-      let shouldSyncHud = false;
+      let needsFullHudSync = false;
       if (
         (prevEntranceScene === 'explore' && nextEntranceSnap.renderScene === 'battle') ||
         !nextEntranceSnap.active
@@ -1776,7 +1939,7 @@ export class ExploreScene extends Phaser.Scene {
         this.battleEntranceExploreVm = null;
         this.battleEntranceExploreDungeonView = null;
         this.battleEntranceExploreSprites = [];
-        shouldSyncHud = true;
+        needsFullHudSync = true;
       }
       if (
         prevEntrancePhase !== 'arrive' &&
@@ -1784,19 +1947,39 @@ export class ExploreScene extends Phaser.Scene {
       ) {
         this.flushPendingBattleStartFeedback();
       }
+      let needsAlphaOnlySync = false;
+      let nextAlpha = this.lastSyncedBattleHudAlpha;
       if (nextEntranceSnap.renderScene === 'battle') {
-        const nextAlpha = nextEntranceSnap.active ? nextEntranceSnap.hudAlpha : 1;
+        const effectiveMotionMode = resolveEffectiveMotionMode(
+          this.storedMotionChoice,
+          this.osReducedMotion,
+        );
+        const curHudStateKey = this.buildHudStateKey(effectiveMotionMode);
         if (
-          Math.abs(nextAlpha - this.lastSyncedBattleHudAlpha) >= 0.01 ||
-          (nextAlpha > 0.01 && this.lastSyncedBattleHudAlpha <= 0.01) ||
-          (nextAlpha >= 0.99 && this.lastSyncedBattleHudAlpha < 0.99) ||
-          !nextEntranceSnap.active
+          this.lastSyncedHudVm !== this.currentVm ||
+          this.lastSyncedHudStateKey !== curHudStateKey
         ) {
-          shouldSyncHud = true;
+          needsFullHudSync = true;
+        }
+        nextAlpha = nextEntranceSnap.active ? nextEntranceSnap.hudAlpha : 1;
+        if (
+          !needsFullHudSync &&
+          (Math.abs(nextAlpha - this.lastSyncedBattleHudAlpha) >= 0.01 ||
+            (nextAlpha > 0.01 && this.lastSyncedBattleHudAlpha <= 0.01) ||
+            (nextAlpha >= 0.99 && this.lastSyncedBattleHudAlpha < 0.99))
+        ) {
+          needsAlphaOnlySync = true;
         }
       }
-      if (shouldSyncHud) {
+      if (needsFullHudSync) {
         this.syncHudPresentation();
+      } else if (needsAlphaOnlySync) {
+        this.lastSyncedBattleHudAlpha = nextAlpha;
+        if (typeof this.hud?.setBattleHudAlpha === 'function') {
+          this.hud.setBattleHudAlpha(nextAlpha);
+        } else {
+          this.syncHudPresentation();
+        }
       }
       if (!nextEntranceSnap.active) {
         this.stageDirty = true;
@@ -1920,6 +2103,15 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview || this.runState === null) {
       return null;
     }
+    if (this.runState.phase === 'battle' && this.runState.battle?.isBoss === true) {
+      if (this.bossCoachDismissed) {
+        return null;
+      }
+      const bossHint = resolveBossBattleTacticalHint(this.runState, snapshot, CONTENT_PACK);
+      if (bossHint !== null) {
+        return bossHint;
+      }
+    }
     return resolveExploreOnboardingHint(
       this.runState,
       snapshot,
@@ -1960,11 +2152,13 @@ export class ExploreScene extends Phaser.Scene {
 
     const onboarding = this.resolveOnboardingHint(snapshot);
     const latestEventLine =
-      this.pactReplacedMemberName !== null &&
-      typeof snapshot.latestEventLine === 'string' &&
-      snapshot.latestEventLine.includes('结契成功')
-        ? `${snapshot.latestEventLine}（已替换「${this.pactReplacedMemberName}」）`
-        : snapshot.latestEventLine;
+      this.exploreLeadSwapWhisper !== null
+        ? this.exploreLeadSwapWhisper
+        : this.pactReplacedMemberName !== null &&
+            typeof snapshot.latestEventLine === 'string' &&
+            snapshot.latestEventLine.includes('结契成功')
+          ? `${snapshot.latestEventLine}（已替换「${this.pactReplacedMemberName}」）`
+          : snapshot.latestEventLine;
 
     if (
       this.saveNotice !== null ||
@@ -2137,6 +2331,10 @@ export class ExploreScene extends Phaser.Scene {
     this.refreshViewModel();
   }
 
+  private buildHudStateKey(effectiveMotionMode: MotionMode): string {
+    return `${this.isPreview ? 1 : 0}|${this.battleOutroRemainingSec > 0 ? 1 : 0}|${effectiveMotionMode}|${this.reducedStimulus ? 1 : 0}|${this.osReducedMotion ? 1 : 0}`;
+  }
+
   private syncHudPresentation(): void {
     const effectiveMotionMode = resolveEffectiveMotionMode(
       this.storedMotionChoice,
@@ -2149,6 +2347,8 @@ export class ExploreScene extends Phaser.Scene {
         : this.currentVm;
     const battleHudAlpha = entSnap.active ? entSnap.hudAlpha : 1;
     this.lastSyncedBattleHudAlpha = battleHudAlpha;
+    this.lastSyncedHudVm = hudVm;
+    this.lastSyncedHudStateKey = this.buildHudStateKey(effectiveMotionMode);
     this.hud?.update(hudVm, {
       isPreview: this.isPreview,
       inBattleOutro: this.battleOutroRemainingSec > 0,
@@ -2449,8 +2649,19 @@ export class ExploreScene extends Phaser.Scene {
       ) {
         return;
       }
+      const prevPhase = this.battleEntrance.getSnapshot().phase;
       event.preventDefault();
       this.skipBattleEntrance();
+      if (
+        (event.code === 'Tab' || event.code === 'KeyQ') &&
+        shouldForwardTargetCycleAfterEntranceSkip(prevPhase) &&
+        !this.isPreview &&
+        !this.isAnyModalOrPendingChoiceOpen() &&
+        this.runState?.phase === 'battle' &&
+        this.runState.battle !== null
+      ) {
+        this.cycleBattleTarget();
+      }
       return;
     }
 
@@ -2675,9 +2886,22 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private isAnyModalOrPendingChoiceOpen(): boolean {
+    return (
+      this.codexModal?.isOpen() === true ||
+      this.shrineOfferModal?.isOpen() === true ||
+      this.sanctuaryModal?.isOpen() === true ||
+      this.settlementOverlay?.isOpen() === true ||
+      this.pactReplaceModal?.isOpen() === true ||
+      this.runState?.pendingShrineOffer != null ||
+      this.runState?.pendingSanctuaryId != null
+    );
+  }
+
   private mapKeyToInput(code: string, isRepeat: boolean): Input | null {
     const phase = this.runState?.phase;
-    if (phase === 'victory' || phase === 'gameover') {
+    const settlementOpen = this.settlementOverlay?.isOpen() === true;
+    if (phase === 'victory' || phase === 'gameover' || settlementOpen) {
       if (!isRepeat && code === 'KeyR') {
         return { type: 'restart' };
       }
@@ -2727,13 +2951,13 @@ export class ExploreScene extends Phaser.Scene {
       if (code === 'KeyP') {
         return { type: 'attempt_pact' };
       }
-      if (code === 'Digit1') {
+      if (code === 'Digit1' || code === 'Numpad1') {
         return { type: 'switch_active', memberIndex: 0 };
       }
-      if (code === 'Digit2') {
+      if (code === 'Digit2' || code === 'Numpad2') {
         return { type: 'switch_active', memberIndex: 1 };
       }
-      if (code === 'Digit3') {
+      if (code === 'Digit3' || code === 'Numpad3') {
         return { type: 'switch_active', memberIndex: 2 };
       }
       if (code === 'KeyF') {
@@ -2745,17 +2969,33 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
 
-    const dir = KEY_TO_DIR[code];
-    if (dir !== undefined) {
-      return { type: 'move', dir };
-    }
-    if (code === 'Space') {
-      return { type: 'wait' };
+    const exploreGuardBase = {
+      isPreview: this.isPreview,
+      phase,
+      codexOpen: this.codexModal?.isOpen() === true,
+      shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
+      sanctuaryOpen: this.sanctuaryModal?.isOpen() === true,
+      pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
+      settlementOpen,
+      hasPendingShrineOffer: this.runState?.pendingShrineOffer != null,
+      hasPendingSanctuary: this.runState?.pendingSanctuaryId != null,
+      battleEntranceActive: this.battleEntrance.isActive(),
+    };
+    const exploreActionAllowed = canDispatchExploreLeadSwap(exploreGuardBase);
+
+    if (exploreActionAllowed) {
+      const dir = KEY_TO_DIR[code];
+      if (dir !== undefined) {
+        return { type: 'move', dir };
+      }
+      if (code === 'Space') {
+        return { type: 'wait' };
+      }
     }
     if (isRepeat) {
       return null;
     }
-    if (code === 'KeyE' || code === 'Enter') {
+    if (exploreActionAllowed && (code === 'KeyE' || code === 'Enter')) {
       return { type: 'interact' };
     }
     if (code === 'KeyF') {
@@ -2764,14 +3004,30 @@ export class ExploreScene extends Phaser.Scene {
     if (code === 'KeyR') {
       return { type: 'restart' };
     }
-    if (code === 'Digit1') {
-      return { type: 'switch_active', memberIndex: 0 };
-    }
-    if (code === 'Digit2') {
-      return { type: 'switch_active', memberIndex: 1 };
-    }
-    if (code === 'Digit3') {
-      return { type: 'switch_active', memberIndex: 2 };
+    if (exploreActionAllowed) {
+      const switchSlotIdx =
+        code === 'Digit1' || code === 'Numpad1'
+          ? 0
+          : code === 'Digit2' || code === 'Numpad2'
+            ? 1
+            : code === 'Digit3' || code === 'Numpad3'
+              ? 2
+              : -1;
+      if (
+        switchSlotIdx >= 0 &&
+        canDispatchExploreLeadSwap({
+          ...exploreGuardBase,
+          targetIndex: switchSlotIdx,
+          ...(this.runState !== null
+            ? {
+                activeIndex: this.runState.party.activeIndex,
+                members: this.runState.party.members,
+              }
+            : {}),
+        })
+      ) {
+        return { type: 'switch_active', memberIndex: switchSlotIdx };
+      }
     }
     return null;
   }
@@ -2913,8 +3169,28 @@ export class ExploreScene extends Phaser.Scene {
     glideCarryoverSec = 0,
   ): void {
     this.pactReplacedMemberName = null;
+    this.exploreLeadSwapWhisper = null;
+    if (
+      prevState.phase === 'explore' &&
+      nextState.phase === 'explore' &&
+      input.type === 'switch_active'
+    ) {
+      const switchedEv = nextState.lastEvents.find((ev) => ev.type === 'active_switched');
+      if (switchedEv !== undefined && switchedEv.type === 'active_switched') {
+        const newLead = nextState.party.members[switchedEv.toIndex];
+        if (newLead !== undefined && newLead.hp > 0) {
+          const leadSpecies = CONTENT_PACK.species.find((s) => s.id === newLead.speciesId);
+          this.exploreLeadSwapWhisper = formatExploreLeadSwapWhisper(
+            leadSpecies?.name ?? newLead.speciesId,
+            newLead.element,
+            nextState.tick,
+          );
+        }
+      }
+    }
     const descended = nextState.lastEvents.some((ev) => ev.type === 'floor_descended');
     if (input.type === 'restart' || descended) {
+      this.bossCoachDismissed = false;
       this.pactReplaceModal?.close();
       this.clearHeldMovement();
       this.chasingTrails.clear();
@@ -3061,6 +3337,9 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (nextState.battle !== null) {
+      if (prevState.battle?.encounterId !== nextState.battle.encounterId) {
+        this.bossCoachDismissed = false;
+      }
       this.activeBattleEncounterId = nextState.battle.encounterId;
     }
 
@@ -3206,6 +3485,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (nextState.phase !== 'battle') {
+      this.bossCoachDismissed = false;
       this.battleEntrance.reset();
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
@@ -3753,7 +4033,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.save();
         ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.85);
         ctx.lineWidth = 1.6;
-        ctx.setLineDash([5, 3]);
+        ctx.setLineDash(DASH_STAIRS_LOCKED);
         ctx.beginPath();
         ctx.arc(sx, sy, tileSize * 0.42, 0, Math.PI * 2);
         ctx.stroke();
@@ -3872,14 +4152,51 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pass D: Contextual stairs or unused sanctuary prompt pill
+    let hasBottomPromptPill = false;
     if (this.isPlayerOnStairs(vm)) {
       const unlocked =
         this.runState !== null
           ? this.runState.dungeon.stairsUnlocked
           : vm.dungeon.stairsUnlocked !== false;
       this.drawStairsPromptPill(ctx, width, unlocked);
+      hasBottomPromptPill = true;
     } else if (this.isPlayerOnUnusedSanctuary(vm)) {
       this.drawSanctuaryPromptPill(ctx, width);
+      hasBottomPromptPill = true;
+    }
+
+    // Pass E: Nearby visible roamer threat scout pill (zero allocations, anti-spoiler, HUD-safe)
+    if (entranceOpts === undefined && this.runState !== null && vm.phase === 'explore') {
+      const scout = resolveNearbyRoamerScout({
+        phase: this.runState.phase,
+        modalOpen: this.isAnyModalOrPendingChoiceOpen(),
+        playerPos: this.runState.dungeon.playerPos,
+        encounters: this.runState.dungeon.encounters,
+        width: this.runState.dungeon.width,
+        height: this.runState.dungeon.height,
+        visible: this.runState.dungeon.visible,
+        party: this.runState.party,
+        codex: this.runState.codex,
+        content: CONTENT_PACK,
+      });
+      if (scout !== null) {
+        const visScoutPos = this.getEncounterVisualPos(scout.encounterId, scout.pos);
+        const scx = originX + (visScoutPos.x + 0.5) * tileSize;
+        const scy = originY + (visScoutPos.y + 0.5) * tileSize;
+        this.drawRoamerScoutPill(
+          ctx,
+          scout,
+          playerPos,
+          scx,
+          scy,
+          tileSize,
+          width,
+          height,
+          vm.onboarding != null,
+          hasBottomPromptPill,
+          vm.relicToast != null,
+        );
+      }
     }
   }
 
@@ -4029,11 +4346,11 @@ export class ExploreScene extends Phaser.Scene {
 
         ctx.strokeStyle = withAlpha(PALETTE.textMuted, ashAlpha);
         ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 3]);
+        ctx.setLineDash(DASH_SANCTUARY_SPENT);
         ctx.beginPath();
         ctx.arc(cx, cy, tileSize * 0.3, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.setLineDash(DASH_EMPTY);
 
         ctx.fillStyle = withAlpha(PALETTE.borderStrong, ashAlpha * 0.85);
         ctx.beginPath();
@@ -4154,14 +4471,14 @@ export class ExploreScene extends Phaser.Scene {
         // Warm amber-ochre dashed trajectory segment
         ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.34 + 0.52 * t);
         ctx.lineWidth = 2;
-        ctx.setLineDash([6, 4]);
+        ctx.setLineDash(DASH_RETICLE_WIDE);
         ctx.beginPath();
         ctx.moveTo(ax, ay);
         ctx.lineTo(bx, by);
         ctx.stroke();
 
         // Glowing midpoint pip
-        ctx.setLineDash([]);
+        ctx.setLineDash(DASH_EMPTY);
         ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.38 + 0.55 * t);
         ctx.beginPath();
         ctx.arc((ax + bx) * 0.5, (ay + by) * 0.5, 2 + 1.1 * t, 0, Math.PI * 2);
@@ -4169,7 +4486,7 @@ export class ExploreScene extends Phaser.Scene {
       }
 
       // Fading footprint rings along historical steps
-      ctx.setLineDash([]);
+      ctx.setLineDash(DASH_EMPTY);
       for (let i = 0; i < segmentCount; i += 1) {
         const pt = trail[i];
         if (pt === undefined || !isTileVisible(dungeon, pt)) {
@@ -4295,6 +4612,91 @@ export class ExploreScene extends Phaser.Scene {
       pillY + pillH * 0.5 + 0.5,
       PALETTE.amberBright,
       2.5,
+    );
+    ctx.restore();
+  }
+
+  private drawRoamerScoutPill(
+    ctx: CanvasRenderingContext2D,
+    scout: NearbyRoamerScoutView,
+    playerPos: Point,
+    roamerCenterX: number,
+    roamerCenterY: number,
+    tileSize: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    hasTopBanner: boolean,
+    hasBottomPromptPill: boolean,
+    hasRelicToast = false,
+  ): void {
+    ctx.save();
+    ctx.font = `600 12px ${FONT_MONO}`;
+    const textW = Math.ceil(ctx.measureText(scout.label).width);
+    const emblemPadLeft = 26;
+    const padRight = 10;
+    const pillW = Math.min(
+      viewportWidth - VIEWPORT.safePadding * 2,
+      textW + emblemPadLeft + padRight,
+    );
+    const pillH = 24;
+    const rect = computeRoamerScoutPillRect({
+      roamerPos: scout.pos,
+      playerPos,
+      roamerCenterX,
+      roamerCenterY,
+      tileSize,
+      hasStatusPill: scout.isChasing || scout.isBoss,
+      pillWidth: pillW,
+      pillHeight: pillH,
+      viewportWidth,
+      viewportHeight,
+      hasTopBanner,
+      hasRelicToast,
+      hasBottomPromptPill,
+    });
+
+    const borderColor =
+      scout.tone === 'advantage'
+        ? PALETTE.allyTeal
+        : scout.tone === 'danger'
+          ? PALETTE.dangerCoral
+          : scout.counterSlotNumber !== null
+            ? PALETTE.amberPrimary
+            : PALETTE.borderStrong;
+    const textColor =
+      scout.tone === 'advantage'
+        ? PALETTE.jadeBright
+        : scout.tone === 'danger'
+          ? PALETTE.dangerCoral
+          : scout.counterSlotNumber !== null
+            ? PALETTE.amberBright
+            : PALETTE.textPrimary;
+
+    traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Left semantic accent stripe
+    ctx.fillStyle = borderColor;
+    ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
+
+    // Colorblind-safe WuXing geometric emblem
+    const midY = rect.y + rect.height * 0.5;
+    drawElementEmblem(ctx, scout.element, rect.x + 14, midY, 14);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    drawHaloText(
+      ctx,
+      scout.label,
+      rect.x + emblemPadLeft,
+      midY + 0.5,
+      textColor,
+      2.4,
+      rect.width - emblemPadLeft - padRight + 2,
     );
     ctx.restore();
   }
@@ -4640,7 +5042,7 @@ export class ExploreScene extends Phaser.Scene {
     const ry = size * 0.25;
     ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.72 + 0.24 * pulse);
     ctx.lineWidth = 1.6;
-    ctx.setLineDash([6, 4]);
+    ctx.setLineDash(DASH_RETICLE_WIDE);
     ctx.beginPath();
     ctx.moveTo(pos.x, plinthY - ry);
     ctx.lineTo(pos.x + rx, plinthY);
@@ -4648,19 +5050,19 @@ export class ExploreScene extends Phaser.Scene {
     ctx.lineTo(pos.x - rx, plinthY);
     ctx.closePath();
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash(DASH_EMPTY);
     ctx.restore();
   }
 
   private drawTargetLockPill(
     ctx: CanvasRenderingContext2D,
     entry: PositionedBattleUnit,
-    isAutoBackSnipe = false,
+    hasAutoBackSnipe = false,
   ): void {
     const { pos, size } = entry;
     const plinthY = pos.y + size * 0.37;
     const ry = size * 0.25;
-    const label = isAutoBackSnipe ? '◎ 结契 / 主选' : '◎ 攻击目标';
+    const label = resolveFrontTargetReticleLabel(hasAutoBackSnipe);
 
     ctx.save();
     ctx.font = `700 12px ${FONT_MONO}`;
@@ -4719,7 +5121,7 @@ export class ExploreScene extends Phaser.Scene {
     const ry = size * 0.23;
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.68 + 0.24 * pulse);
     ctx.lineWidth = 1.5;
-    ctx.setLineDash([4, 4]);
+    ctx.setLineDash(DASH_SEAL_SLOW);
     ctx.beginPath();
     ctx.moveTo(pos.x, plinthY - ry);
     ctx.lineTo(pos.x + rx, plinthY);
@@ -4727,7 +5129,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.lineTo(pos.x - rx, plinthY);
     ctx.closePath();
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash(DASH_EMPTY);
     ctx.restore();
   }
 
@@ -4902,7 +5304,7 @@ export class ExploreScene extends Phaser.Scene {
         speciesId: unit.speciesId,
         clan: unit.clan,
         element: unit.element,
-        affixes: unit.affixes.length > 0 ? unit.affixes.map((a) => a.id) : [],
+        affixes: getCachedAffixIds(unit.affixes),
         isBoss: unit.isBoss,
         facing: unit.side === 'ally' ? 'right' : 'left',
         hitFlash: tf.hitFlash,
@@ -5193,6 +5595,23 @@ export class ExploreScene extends Phaser.Scene {
     ctx.restore();
   }
 
+  private measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number {
+    if (this.mono12WidthCtx !== ctx) {
+      this.mono12WidthCache.clear();
+      this.mono12WidthCtx = ctx;
+    }
+    const cached = this.mono12WidthCache.get(text);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const width = Math.ceil(ctx.measureText(text).width);
+    if (this.mono12WidthCache.size >= MAX_MONO12_WIDTH_CACHE) {
+      this.mono12WidthCache.clear();
+    }
+    this.mono12WidthCache.set(text, width);
+    return width;
+  }
+
   private drawBackFoeMiniPlate(
     ctx: CanvasRenderingContext2D,
     foe: UnitView,
@@ -5210,7 +5629,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (safeHp <= 0) {
       const deadLabel = `${foe.name} · 已退场`;
-      const pillW = Math.min(176, Math.ceil(ctx.measureText(deadLabel).width) + 18);
+      const pillW = Math.min(176, this.measureMono12CeilWidth(ctx, deadLabel) + 18);
       const pillH = 22;
       const pillX = clamp(
         Math.round(pos.x - pillW * 0.5),
@@ -5239,34 +5658,96 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
-    const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
-    let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-    if (ctx.measureText(headerText).width > 160 && foe.row === 'back') {
-      headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-    }
     const intentVisual = intent !== null ? this.resolveIntentVisual(intent, false) : null;
-    const rawTokens = buildBackFoeMiniTokens(foe);
     const tokenGap = 8;
-    const rawWidths = rawTokens.map((t) => Math.ceil(ctx.measureText(t.text).width));
-    const rawTotalW =
-      rawTokens.length > 0
-        ? rawWidths.reduce((a, b) => a + b, 0) + tokenGap * Math.max(0, rawTokens.length - 1)
-        : 0;
+    if (this.backFoeMiniLayoutCtx !== ctx) {
+      this.backFoeMiniLayoutCache.clear();
+      this.backFoeMiniLayoutCtx = ctx;
+    }
+    let statusSig = '';
+    const statuses = foe.statuses;
+    if (statuses !== undefined && statuses.length > 0) {
+      for (let i = 0; i < statuses.length; i += 1) {
+        const st = statuses[i];
+        if (!st) continue;
+        statusSig += `${st.id}:${st.shortLabel}:${st.stacks}:${st.tone};`;
+      }
+    }
+    const bondBadge = foe.bondStatusBadge;
+    const bondSig = bondBadge ? `${bondBadge.label}:${bondBadge.met ? 1 : 0}` : '';
+    const intentMiniText = intentVisual !== null ? intentVisual.miniText : '';
+    const layoutKey = `${isSelectedTarget ? 1 : 0}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${foe.weakness}|${bondSig}|${statusSig}`;
 
-    const headerW = ctx.measureText(headerText).width;
-    const intentW = intentVisual !== null ? ctx.measureText(intentVisual.miniText).width : 0;
-    const pillW = clamp(Math.ceil(Math.max(headerW, intentW, rawTotalW)) + 18, 148, 178);
-    const plusBadgeW = Math.ceil(ctx.measureText('+2').width);
-    const displayTokens = fitBackFoeMiniTokens(rawTokens, rawWidths, pillW - 16, tokenGap, plusBadgeW);
-    const tokenWidths = displayTokens.map((t) => Math.ceil(ctx.measureText(t.text).width));
-    const tokensTotalW =
-      displayTokens.length > 0
-        ? tokenWidths.reduce((a, b) => a + b, 0) + tokenGap * Math.max(0, displayTokens.length - 1)
-        : 0;
-    const hasIntent = intentVisual !== null;
+    let layout = this.backFoeMiniLayoutCache.get(layoutKey);
+    if (layout === undefined) {
+      const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
+      const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
+      let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+      let headerW = ctx.measureText(headerText).width;
+      if (headerW > 160 && foe.row === 'back') {
+        headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+        headerW = ctx.measureText(headerText).width;
+      }
+      const rawTokens = buildBackFoeMiniTokens(foe);
+      const rawWidths: number[] = [];
+      let rawTotalW = 0;
+      for (let i = 0; i < rawTokens.length; i += 1) {
+        const tok = rawTokens[i];
+        const w = tok ? Math.ceil(ctx.measureText(tok.text).width) : 0;
+        rawWidths.push(w);
+        rawTotalW += w;
+      }
+      if (rawTokens.length > 1) {
+        rawTotalW += tokenGap * (rawTokens.length - 1);
+      }
+
+      const intentW = intentVisual !== null ? ctx.measureText(intentVisual.miniText).width : 0;
+      const pillW = clamp(Math.ceil(Math.max(headerW, intentW, rawTotalW)) + 18, 148, 178);
+      const plusBadgeW = this.measureMono12CeilWidth(ctx, '+2');
+      const displayTokens = fitBackFoeMiniTokens(
+        rawTokens,
+        rawWidths,
+        pillW - 16,
+        tokenGap,
+        plusBadgeW,
+      );
+      let tokenWidths: readonly number[];
+      let tokensTotalW = 0;
+      if (displayTokens === rawTokens) {
+        tokenWidths = rawWidths;
+        tokensTotalW = rawTotalW;
+      } else {
+        const fittedWidths: number[] = [];
+        for (let i = 0; i < displayTokens.length; i += 1) {
+          const tok = displayTokens[i];
+          const w = tok ? Math.ceil(ctx.measureText(tok.text).width) : 0;
+          fittedWidths.push(w);
+          tokensTotalW += w;
+        }
+        if (displayTokens.length > 1) {
+          tokensTotalW += tokenGap * (displayTokens.length - 1);
+        }
+        tokenWidths = fittedWidths;
+      }
+      const hasIntent = intentVisual !== null;
+      const hasStatuses = displayTokens.length > 0;
+      const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
+      layout = {
+        headerText,
+        pillW,
+        pillH,
+        displayTokens,
+        tokenWidths,
+        tokensTotalW,
+      };
+      if (this.backFoeMiniLayoutCache.size >= MAX_BACK_FOE_MINI_LAYOUT_CACHE) {
+        this.backFoeMiniLayoutCache.clear();
+      }
+      this.backFoeMiniLayoutCache.set(layoutKey, layout);
+    }
+
+    const { headerText, pillW, pillH, displayTokens, tokenWidths, tokensTotalW } = layout;
     const hasStatuses = displayTokens.length > 0;
-    const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
     const plateRect = computeBackFoeMiniPlateRect(pos, pillW, pillH, BATTLE_BACK_SPRITE_SIZE);
     const pillX = plateRect.x;
 
@@ -5658,63 +6139,49 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textBaseline = 'middle';
     const hpLabel = `气血 ${safeHp}/${safeMaxHp}`;
     drawHaloText(ctx, hpLabel, barX, readoutY, PALETTE.textPrimary, 2.2);
-    const hpRightBound = barX + Math.ceil(ctx.measureText(hpLabel).width) + 8;
+    const hpRightBound = barX + this.measureMono12CeilWidth(ctx, hpLabel) + 8;
 
     let rightCursor = barX + barW;
     if (safeShield > 0) {
       const shieldLabel = `盾 ${safeShield}`;
       ctx.textAlign = 'right';
       drawHaloText(ctx, shieldLabel, rightCursor, readoutY, PALETTE.allyTeal, 2.2);
-      rightCursor -= Math.ceil(ctx.measureText(shieldLabel).width) + 8;
+      rightCursor -= this.measureMono12CeilWidth(ctx, shieldLabel) + 8;
     }
 
-    const foeStatuses = (foe.statuses ?? []).filter(
-      (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
-    );
-    if (foeStatuses.length > 0) {
+    const foeStatusChips = getCachedPrimaryFoeStatusChips(foe.statuses);
+    if (foeStatusChips.length > 0) {
       let drawnStatuses = 0;
-      const maxDirect = foeStatuses.length > 2 ? 2 : foeStatuses.length;
-      const overflowReserve = foeStatuses.length > 2 ? 26 : 0;
+      const maxDirect = foeStatusChips.length > 2 ? 2 : foeStatusChips.length;
+      const overflowReserve = foeStatusChips.length > 2 ? 26 : 0;
       for (let i = 0; i < maxDirect; i += 1) {
-        const st = foeStatuses[i];
-        if (!st) continue;
-        const stStacks = Math.floor(st.stacks);
-        const stText = `${st.shortLabel.trim()}${stStacks}${st.id === 'seal' && stStacks >= 3 ? '↓' : ''}`;
-        const stW = Math.ceil(ctx.measureText(stText).width);
+        const chip = foeStatusChips[i];
+        if (!chip) continue;
+        const stW = this.measureMono12CeilWidth(ctx, chip.text);
         const chipW = stW + 8;
         const chipH = 15;
         if (rightCursor - chipW - overflowReserve < hpRightBound) {
           break;
         }
-        const stColor =
-          st.tone === 'corrode'
-            ? PALETTE.clanCorrode
-            : st.tone === 'seal'
-              ? PALETTE.amberBright
-              : st.tone === 'echo'
-                ? PALETTE.clanEcho
-                : st.tone === 'ember'
-                  ? PALETTE.clanEmber
-                  : PALETTE.dangerCoral;
         const chipX = rightCursor - chipW;
         const chipY = Math.round(readoutY - 7);
         traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 2);
         ctx.fillStyle = 'rgba(11, 15, 26, 0.9)';
         ctx.fill();
-        ctx.strokeStyle = withAlpha(stColor, 0.85);
+        ctx.strokeStyle = withAlpha(chip.color, 0.85);
         ctx.lineWidth = 1;
         ctx.stroke();
 
         ctx.textAlign = 'center';
-        drawHaloText(ctx, stText, chipX + chipW * 0.5, readoutY + 0.5, stColor, 1.8);
+        drawHaloText(ctx, chip.text, chipX + chipW * 0.5, readoutY + 0.5, chip.color, 1.8);
         rightCursor -= chipW + 4;
         drawnStatuses += 1;
       }
-      const hiddenCount = foeStatuses.length - drawnStatuses;
+      const hiddenCount = foeStatusChips.length - drawnStatuses;
       if (hiddenCount > 0) {
         ctx.textAlign = 'right';
         const overflowText = `+${hiddenCount}`;
-        const ovW = Math.ceil(ctx.measureText(overflowText).width);
+        const ovW = this.measureMono12CeilWidth(ctx, overflowText);
         if (rightCursor - ovW >= hpRightBound) {
           drawHaloText(ctx, overflowText, rightCursor, readoutY, PALETTE.textSecondary, 2);
         }
@@ -6119,6 +6586,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearHeldMovement();
     this.encounterGlides.clear();
     this.pactReplacedMemberName = null;
+    this.exploreLeadSwapWhisper = null;
     if (this.reducedMotionMql !== null) {
       const mql = this.reducedMotionMql;
       this.reducedMotionMql = null;
@@ -6160,6 +6628,14 @@ export class ExploreScene extends Phaser.Scene {
     this.battleEntranceExploreDungeonView = null;
     this.battleEntranceExploreSprites = [];
     this.lastSyncedBattleHudAlpha = 1;
+    this.lastSyncedHudVm = null;
+    this.lastSyncedHudStateKey = '';
+    this.backFoeMiniLayoutCache.clear();
+    this.backFoeMiniLayoutCtx = null;
+    this.mono12WidthCache.clear();
+    this.mono12WidthCtx = null;
+    lastResolvedBattleRef = null;
+    lastResolvedBattleUnits = null;
     this.pendingBattleStartFeedback = null;
     this.battleOutroView = null;
     this.battleOutroRemainingSec = 0;
