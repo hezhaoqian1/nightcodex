@@ -14,6 +14,7 @@ import {
 } from '../src/data/index';
 import {
   applyBondFailure,
+  computeEvadeDecisionThreshold,
   computeRawSkillDamage,
   createSeedRange,
   evaluateBondChance,
@@ -1593,7 +1594,110 @@ describe('Nightcodex headless balance simulator', () => {
     expect(unsolvedSeeds).toEqual([]);
   });
 
-  it('proves rescued build-around relics provide strictly positive win-rate contribution in their intended dream teams', () => {
+  it('eliminates IEEE-754 float cliffs in evade cost threshold calculation (P0-4)', () => {
+    // 0.1 + (-0.06) === 0.04000000000000001 in IEEE-754, which used to suppress relic_mist_clasp.
+    const mistClasp = computeEvadeDecisionThreshold(-0.06);
+    expect(mistClasp.evadeCostBp).toBe(400);
+    expect(mistClasp.hpRatioThreshold).toBe(0.62);
+
+    const shadowCompass = computeEvadeDecisionThreshold(-0.07);
+    expect(shadowCompass.evadeCostBp).toBe(300);
+    expect(shadowCompass.hpRatioThreshold).toBe(0.62);
+
+    const lantern = computeEvadeDecisionThreshold(-0.05);
+    expect(lantern.evadeCostBp).toBe(500);
+    expect(lantern.hpRatioThreshold).toBe(0.42);
+
+    const baseline = computeEvadeDecisionThreshold(0);
+    expect(baseline.evadeCostBp).toBe(1000);
+    expect(baseline.hpRatioThreshold).toBe(0.42);
+
+    const malformed = computeEvadeDecisionThreshold(Number.NaN);
+    expect(malformed.evadeCostBp).toBe(1000);
+    expect(malformed.hpRatioThreshold).toBe(0.42);
+  });
+
+  it('does not trigger weaknessOnBreak relics when enemy shield breaks from corrode EOT DoT (P1-3)', () => {
+    const baseMoss = SPECIES_BY_ID.get('corrode_moss')!;
+    const baseStele = SPECIES_BY_ID.get('seal_stele')!;
+    const pureCorrodeSkill: SkillDef = {
+      id: 'test_pure_corrode',
+      name: '试蚀',
+      clan: 'corrode',
+      element: 'wood',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } }],
+      tags: ['corrode'],
+      description: '施加 2 层腐蚀。',
+    };
+    const directBreakSkill: SkillDef = {
+      id: 'test_direct_break',
+      name: '试破',
+      clan: 'corrode',
+      element: 'wood',
+      trigger: 'active',
+      target: 'enemy_single',
+      cost: { type: 'none' },
+      effects: [{ kind: 'damage', power: 10 }],
+      tags: ['damage'],
+      description: '造成 10 点伤害。',
+    };
+    const makeDataset = (skill: SkillDef): CodexDataset => ({
+      ...CODEX_DATASET,
+      skills: [...CODEX_DATASET.skills, skill],
+      affixes: [],
+      species: CODEX_DATASET.species.map((sp) => {
+        if (sp.id === baseMoss.id) {
+          return { ...sp, stats: { hp: 300, atk: 12, def: 20, spd: 20 }, skillIds: [skill.id, skill.id, skill.id] };
+        }
+        if (sp.id === baseStele.id) {
+          return {
+            ...sp,
+            stats: { hp: 180, atk: 4, def: 10, spd: 5 },
+            startingShield: 3,
+            baseBondRate: 0.9,
+            baseHostility: 0,
+            bondCondition: { type: 'min_weakness', stacks: 1, description: '需至少 1 层虚弱。' },
+            skillIds: [pureCorrodeSkill.id, pureCorrodeSkill.id, pureCorrodeSkill.id],
+          };
+        }
+        return sp;
+      }),
+      encounters: [
+        {
+          id: 'enc_p1_3_corrode_break',
+          name: '试盾',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'boss',
+          weight: 100,
+          enemies: [{ speciesId: baseStele.id, row: 'front', levelScale: 1 }],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+      ],
+    });
+
+    // Corrode EOT (2 stacks * 3 = 6 dmg) breaks the 3-pt shield, but must NOT trigger relic_shatter_net (+2 weakness)
+    const corrodeRun = simulateRun(makeDataset(pureCorrodeSkill), 75001, {
+      maxFloor: 1,
+      startingSpeciesIds: [baseMoss.id, baseMoss.id, baseMoss.id],
+      startingRelicIds: ['relic_shatter_net'],
+    });
+    expect(corrodeRun.bondAttempts).toBe(0);
+
+    // Control: direct skill damage breaking the same 3-pt shield DOES trigger relic_shatter_net (+2 weakness), unlocking bonding
+    const directRun = simulateRun(makeDataset(directBreakSkill), 75001, {
+      maxFloor: 1,
+      startingSpeciesIds: [baseMoss.id, baseMoss.id, baseMoss.id],
+      startingRelicIds: ['relic_shatter_net'],
+    });
+    expect(directRun.bondAttempts).toBeGreaterThan(0);
+  });
+
+  it('proves rescued build-around relics provide strictly positive win-rate contribution in their intended dream teams and preserve rarity ordering', () => {
     const seeds = Array.from({ length: 400 }, (_, i) => 30001 + i);
     const dreamChecks: readonly {
       readonly relicId: string;
@@ -1608,8 +1712,12 @@ describe('Nightcodex headless balance simulator', () => {
       { relicId: 'relic_offering_bowl', squad: ['seal_ink', 'echo_well', 'corrode_moss'] },
       { relicId: 'relic_well_chime', squad: ['corrode_moss', 'corrode_abyss', 'echo_well'] },
       { relicId: 'relic_still_incense', squad: ['corrode_moss', 'corrode_abyss', 'corrode_fume'] },
+      { relicId: 'relic_watch_buckler', squad: ['echo_eave', 'echo_bamboo', 'ember_candle'] },
+      { relicId: 'relic_pilgrim_bowl', squad: ['corrode_moss', 'corrode_abyss', 'seal_stele'] },
+      { relicId: 'relic_fracture_mirror', squad: ['corrode_moss', 'corrode_abyss', 'echo_well'] },
     ];
 
+    const winsByRelic = new Map<string, number>();
     for (const check of dreamChecks) {
       let baseWins = 0;
       let withRelicWins = 0;
@@ -1632,10 +1740,16 @@ describe('Nightcodex headless balance simulator', () => {
           withRelicWins += 1;
         }
       }
+      winsByRelic.set(check.relicId, withRelicWins);
       expect(
         withRelicWins,
         `${check.relicId} must outperform baseline in its intended archetype (${String(withRelicWins)} vs ${String(baseWins)})`,
       ).toBeGreaterThan(baseWins);
     }
+
+    // Rare relic_fracture_mirror must strictly outperform Common relic_well_chime in their shared weakness-control dream team
+    expect(winsByRelic.get('relic_fracture_mirror')!).toBeGreaterThan(
+      winsByRelic.get('relic_well_chime')!,
+    );
   });
 });

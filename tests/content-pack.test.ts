@@ -244,7 +244,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // hp_pct cost -> integer basis points (10000 = 100%)
     expect(byId.get('ember_sear')?.cost).toEqual({ type: 'hp_pct', amount: 1000 });
-    expect(byId.get('ember_furnace')?.cost).toEqual({ type: 'hp_pct', amount: 1500 });
+    expect(byId.get('ember_furnace')?.cost).toEqual({ type: 'hp_pct', amount: 1100 });
 
     // stacks, charge, cooldown, none costs
     expect(byId.get('corrode_bloom')?.cost).toEqual({
@@ -336,7 +336,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       basePower: 20,
       weaknessStacks: 2,
       statusId: 'charge_lock',
-      statusStacks: 1,
+      statusStacks: 2,
       cost: { type: 'stacks', amount: 2, statusId: 'seal', from: 'target' },
     });
     // v1.2 rich integer fields (basePower, chargeGain, rowTarget, cost.from, effects[]) ready for M2-D2/D3
@@ -482,10 +482,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         {
           hook: 'on_hit',
           triggerStatusId: 'weakness',
-          op: { op: 'apply_weakness', stacks: 1, target: 'enemy' },
+          op: { op: 'apply_weakness', stacks: 2, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1600 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1900 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -2012,5 +2012,131 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         }
       }
     }
+  });
+
+  it('prevents quality-audit regressions: unclipped evade relics with accurate flee/vision copy, surviving corrode_sulfur vulnerable, break-relic corrode EOT note, and 0/960 affix stat diffs', () => {
+    // 1. P0-1: Zero silent modify_evade_cost_bp clipping & accurate live flee-hostility + vision copy on all evade_cost_delta relics
+    for (const relic of CODEX_DATASET.relics) {
+      for (const [role, mod, text] of [
+        ['benefit', relic.benefit, relic.benefitText],
+        ['drawback', relic.drawback, relic.drawbackText],
+      ] as const) {
+        if (mod.type !== 'evade_cost_delta') continue;
+        const rawBp = Math.round((mod.value / 0.1) * 10000);
+        expect(
+          Math.abs(rawBp),
+          `${relic.id} (${role}) evade_cost_delta=${String(mod.value)} clips at +/-10000 bp (raw=${String(rawBp)})`,
+        ).toBeLessThanOrEqual(10000);
+        expect(text, `${relic.id} (${role}) must not describe non-existent flee HP cost`).not.toMatch(/气血绕战|行军气血损耗|行军损耗降低/);
+        expect(text, `${relic.id} (${role}) must describe live flee hostility effect`).toContain('敌意');
+        expect(text, `${relic.id} (${role}) must describe live dungeon vision delta`).toContain('视野');
+      }
+    }
+
+    // 2. P0-3: corrode_sulfur vulnerable stacks must survive enemy EOT decay into next turn in live src/sim
+    const enterSingleBattle = (
+      seed: number,
+      starterParty: readonly { readonly speciesId: string }[],
+      content: ContentPack,
+    ): RunState => {
+      let state = createRun(seed, { starterParty, content });
+      const dirs: readonly ('up' | 'down' | 'left' | 'right')[] = ['up', 'down', 'left', 'right'];
+      const ddx = [0, 0, -1, 1] as const;
+      const ddy = [-1, 1, 0, 0] as const;
+      for (let guard = 0; guard < 120 && state.phase === 'explore'; guard += 1) {
+        const targetEnc = state.dungeon.encounters.find((e) => !e.resolved);
+        if (targetEnc === undefined) break;
+        const { width, height, tiles, playerPos } = state.dungeon;
+        const startIdx = playerPos.y * width + playerPos.x;
+        const goalIdx = targetEnc.pos.y * width + targetEnc.pos.x;
+        const firstDir = new Int8Array(width * height).fill(-1);
+        const visited = new Uint8Array(width * height);
+        const queue: number[] = [startIdx];
+        visited[startIdx] = 1;
+        let head = 0;
+        let chosen: 'up' | 'down' | 'left' | 'right' | null = null;
+        while (head < queue.length) {
+          const cur = queue[head++]!;
+          if (cur === goalIdx) {
+            chosen = dirs[firstDir[cur]!] ?? null;
+            break;
+          }
+          const cx = cur % width;
+          const cy = Math.floor(cur / width);
+          for (let d = 0; d < 4; d += 1) {
+            const nx = cx + ddx[d]!;
+            const ny = cy + ddy[d]!;
+            if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+            const nIdx = ny * width + nx;
+            if (visited[nIdx] === 1 || tiles[nIdx] === 'wall') continue;
+            visited[nIdx] = 1;
+            firstDir[nIdx] = cur === startIdx ? d : firstDir[cur]!;
+            queue.push(nIdx);
+          }
+        }
+        if (chosen === null) break;
+        state = step(state, { type: 'move', dir: chosen }, content);
+      }
+      expect(state.phase).toBe('battle');
+      expect(state.battle).not.toBeNull();
+      return state;
+    };
+    const getStatus = (
+      statuses: readonly { readonly id: string; readonly stacks: number }[],
+      id: string,
+    ): number => statuses.reduce((sum, st) => (st.id === id ? sum + st.stacks : sum), 0);
+
+    const sulfurPack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'seal_edict', weight: 10, tier: 'common' }],
+    };
+    const sulfurBattle = enterSingleBattle(74001, [{ speciesId: 'corrode_fume' }, { speciesId: 'corrode_moss' }], sulfurPack);
+    const chargedSulfur: RunState = {
+      ...sulfurBattle,
+      party: {
+        ...sulfurBattle.party,
+        members: sulfurBattle.party.members.map((m, idx) => (idx === 0 ? { ...m, charge: 2 } : m)),
+      },
+      battle: {
+        ...sulfurBattle.battle!,
+        enemies: sulfurBattle.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 140, maxHp: 140, shield: 0, statuses: [{ id: 'corrode', stacks: 2, duration: 3 }] } : e,
+        ),
+      },
+    };
+    const afterSulfur = step(chargedSulfur, { type: 'use_skill', skillIndex: 1 }, sulfurPack);
+    expect(afterSulfur.phase).toBe('battle');
+    expect(
+      getStatus(afterSulfur.battle?.enemies[0]?.statuses ?? [], 'vulnerable'),
+      'corrode_sulfur vulnerable must survive enemy EOT decay into next turn',
+    ).toBeGreaterThanOrEqual(1);
+
+    // 3. P1-3: Break-weakness relics accurately note corrode EOT shield-break exclusion matching live src/sim
+    for (const id of ['relic_shatter_net', 'relic_bone_harpoon', 'relic_blunt_chisel'] as const) {
+      const relic = CODEX_DATASET.relics.find((r) => r.id === id);
+      expect(relic?.benefitText, `${id} benefitText should clarify corrode EOT break does not trigger`).toContain('腐蚀');
+    }
+
+    // 4. P2-1: Zero HP/ATK/DEF/SPD rounding diffs across ALL 40 affixes x 24 species = 960 pairs in live createRun
+    const statDiffs: string[] = [];
+    for (const sp of CODEX_DATASET.species) {
+      for (const af of CODEX_DATASET.affixes) {
+        const expectedHp = Math.max(24, Math.round((sp.stats.hp + (af.statMods.hp ?? 0)) * (1 + (af.statPctMods?.hp ?? 0))));
+        const expectedAtk = Math.max(4, Math.round((sp.stats.atk + (af.statMods.atk ?? 0)) * (1 + (af.statPctMods?.atk ?? 0))));
+        const expectedDef = Math.max(2, Math.round((sp.stats.def + (af.statMods.def ?? 0)) * (1 + (af.statPctMods?.def ?? 0))));
+        const expectedSpd = Math.max(2, Math.round((sp.stats.spd + (af.statMods.spd ?? 0)) * (1 + (af.statPctMods?.spd ?? 0))));
+        const run = createRun(74002, {
+          starterParty: [{ speciesId: sp.id, affixes: [af.id] }],
+          content: CONTENT_PACK,
+        });
+        const m = run.party.members[0]!;
+        if (m.maxHp !== expectedHp || m.atk !== expectedAtk || m.def !== expectedDef || m.spd !== expectedSpd) {
+          statDiffs.push(
+            `${sp.id}+${af.id}: live(${m.maxHp}/${m.atk}/${m.def}/${m.spd}) vs expected(${expectedHp}/${expectedAtk}/${expectedDef}/${expectedSpd})`,
+          );
+        }
+      }
+    }
+    expect(statDiffs).toEqual([]);
   });
 });
