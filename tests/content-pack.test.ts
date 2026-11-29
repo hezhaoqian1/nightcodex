@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   CONTENT_PACK,
@@ -483,10 +485,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         {
           hook: 'on_hit',
           triggerStatusId: 'weakness',
-          op: { op: 'apply_weakness', stacks: 2, target: 'enemy' },
+          op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1300 } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -300 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -2113,7 +2115,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toBeGreaterThanOrEqual(1);
 
     // 3. P1-3: Break-weakness relics accurately note corrode EOT shield-break exclusion matching live src/sim
-    for (const id of ['relic_shatter_net', 'relic_bone_harpoon', 'relic_blunt_chisel'] as const) {
+    for (const id of ['relic_shatter_net', 'relic_bone_harpoon', 'relic_breach_lock'] as const) {
       const relic = CODEX_DATASET.relics.find((r) => r.id === id);
       expect(relic?.benefitText, `${id} benefitText should clarify corrode EOT break does not trigger`).toContain('腐蚀');
     }
@@ -2335,9 +2337,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'wood',
       new Set<string>(),
     );
-    // relic_fracture_mirror (+2) + relic_hush_talisman (+1) = +3 permanent weakness bonus;
+    // relic_fracture_mirror (+3) + relic_hush_talisman (+1) = +4 permanent weakness bonus;
     // relic_shatter_net (+2) on_break bonus; affix_waning_moon (+1) oncePerBattle weakness bonus
-    expect(freshMod.weaknessStatusBonus).toBe(3);
+    expect(freshMod.weaknessStatusBonus).toBe(4);
     expect(freshMod.breakWeaknessBonus).toBe(2);
     expect(freshMod.onceWeaknessStatusBonus).toBe(1);
 
@@ -2349,7 +2351,75 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'wood',
       spentKeys,
     );
-    expect(spentMod.weaknessStatusBonus).toBe(3);
+    expect(spentMod.weaknessStatusBonus).toBe(4);
     expect(spentMod.onceWeaknessStatusBonus).toBe(0);
+  });
+
+  it('prevents Round-7 deep-audit copy/doc/popover regressions (P0-3 playstyleTip strip parity, P2-3 active popover length <= 92, P2-4 CODEX.md sync, P1-6 live-sim-bench AI)', () => {
+    const skillByName = new Map(CODEX_DATASET.skills.map((s) => [s.name, s]));
+
+    // 1. P0-3: Every 剥 N 盾 claim in species playstyleTip must match the cited [J]/[K]/[L] skill's actual strip_shield power
+    const stripMismatches: string[] = [];
+    for (const sp of CODEX_DATASET.species) {
+      const tip = sp.playstyleTip ?? '';
+      const re = /\[[JKL]\]「([^」]+)」[^；。]{0,20}?剥\s*(\d+)\s*盾/g;
+      for (const m of tip.matchAll(re)) {
+        const skillName = m[1]!;
+        const claimed = Number(m[2]!);
+        const sk = skillByName.get(skillName);
+        const actual = sk?.effects.find((ef) => ef.kind === 'strip_shield')?.power ?? 0;
+        if (actual !== claimed) {
+          stripMismatches.push(`${sp.id}.${skillName}: playstyleTip claims 剥 ${String(claimed)} 盾 vs actual ${String(actual)}`);
+        }
+      }
+    }
+    expect(stripMismatches, 'Species playstyleTip strip_shield values must match skills.ts').toEqual([]);
+
+    // 2. P2-3: Active skill descriptions must stay <= 92 chars so blocked .nc-skill-popover never clips unscrollably at 1121-1200px
+    const tooLong = CODEX_DATASET.skills
+      .filter((s) => s.trigger === 'active' && s.description.length > 92)
+      .map((s) => `${s.id} (${String(s.description.length)}c)`);
+    expect(tooLong, 'Active skill descriptions must fit <= 92 chars inside .nc-skill-popover').toEqual([]);
+
+    // 3. P2-4: docs/CODEX.md live summary ranges & relic_corridor_chime multiplier must match data
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexDoc, 'CODEX.md must list relic_corridor_chime multiplier as ×2.80').toContain('`回廊编磬`（×2.80）');
+    const minHpPctDmg = Math.min(
+      ...CODEX_DATASET.skills
+        .filter((s) => s.cost.type === 'hp_pct')
+        .map((s) => s.effects.find((ef) => ef.kind === 'damage')?.power ?? 999),
+    );
+    const maxDetonatePerStack = Math.max(
+      ...CODEX_DATASET.skills
+        .flatMap((s) => s.effects)
+        .filter((ef) => ef.kind === 'detonate_status')
+        .map((ef) => ef.detonate?.powerPerStack ?? 0),
+    );
+    expect(codexDoc, `CODEX.md hp_pct summary must start at ${String(minHpPctDmg)}`).toContain(`自损技：\`${String(minHpPctDmg)}\``);
+    expect(codexDoc, `CODEX.md detonate powerPerStack summary must reach ${String(maxDetonatePerStack)}`).toContain(
+      `~ ${String(maxDetonatePerStack)}\` 点/层`,
+    );
+
+    // 4. P1-6: live-sim-bench AI must cast seal_bulwark when seal_stele is pressured even with residual seal_rebound shield (> 0)
+    let bulwarkCasts = 0;
+    for (const seed of [10001, 10002, 10003, 10004, 10005, 10006]) {
+      const starters = ['seal_stele', 'corrode_moss', 'ember_candle'] as const;
+      const res = simulateLiveRun(seed, { maxFloors: 2, starterSpeciesIds: starters, recordSteps: true });
+      let state = createRun(seed, {
+        maxFloors: 2,
+        starterParty: starters.map((speciesId) => ({ speciesId })),
+        content: CONTENT_PACK,
+      });
+      for (const rec of res.recordedSteps ?? []) {
+        if (state.phase === 'battle' && rec.input.type === 'use_skill') {
+          const active = state.party.members[state.party.activeIndex];
+          if (active?.speciesId === 'seal_stele' && active.skillIds[rec.input.skillIndex] === 'seal_bulwark') {
+            bulwarkCasts += 1;
+          }
+        }
+        state = step(state, rec.input, CONTENT_PACK);
+      }
+    }
+    expect(bulwarkCasts, 'live-sim-bench AI must cast seal_bulwark meaningfully on pressured seal_stele').toBeGreaterThanOrEqual(4);
   });
 });

@@ -593,6 +593,7 @@ interface SkillCandidate {
   readonly estDamage: number;
   readonly estHpDamage: number;
   readonly weaknessGain: number;
+  readonly statusSetupScore: number;
   readonly breaksShield: boolean;
   readonly isLethal: boolean;
   readonly isActiveCombatSkill: boolean;
@@ -630,7 +631,11 @@ function createBfsScratch(initialCells: number): BfsScratch {
   };
 }
 
-function runBfsFromPlayer(floor: DungeonFloor, scratch: BfsScratch): void {
+function runBfsFromPlayer(
+  floor: DungeonFloor,
+  scratch: BfsScratch,
+  avoidEncounters = false,
+): void {
   const width = floor.width;
   const height = floor.height;
   const total = width * height;
@@ -655,6 +660,20 @@ function runBfsFromPlayer(floor: DungeonFloor, scratch: BfsScratch): void {
   const startIdx = startY * width + startX;
   if (floor.tiles[startIdx] === undefined || floor.tiles[startIdx] === 'wall') {
     return;
+  }
+
+  let blockedEncounters: Set<number> | null = null;
+  if (avoidEncounters) {
+    blockedEncounters = new Set<number>();
+    for (const enc of floor.encounters) {
+      if (enc.resolved) {
+        continue;
+      }
+      const idx = enc.pos.y * width + enc.pos.x;
+      if (idx !== startIdx) {
+        blockedEncounters.add(idx);
+      }
+    }
   }
 
   let head = 0;
@@ -688,6 +707,9 @@ function runBfsFromPlayer(floor: DungeonFloor, scratch: BfsScratch): void {
       }
       const tile = floor.tiles[nIdx];
       if (tile === undefined || tile === 'wall') {
+        continue;
+      }
+      if (blockedEncounters !== null && blockedEncounters.has(nIdx)) {
         continue;
       }
       dist[nIdx] = curDist + 1;
@@ -787,7 +809,11 @@ function partyNeedsShrineRecovery(state: RunState): boolean {
   return false;
 }
 
-function chooseExploreInput(state: RunState, scratch: BfsScratch): SimInput {
+function chooseExploreInput(
+  state: RunState,
+  scratch: BfsScratch,
+  allowEncounterAvoidance = true,
+): SimInput {
   const active = state.party.members[state.party.activeIndex];
   if (active !== undefined && active.hp * 100 < active.maxHp * 35) {
     let healthiestIdx = -1;
@@ -812,8 +838,45 @@ function chooseExploreInput(state: RunState, scratch: BfsScratch): SimInput {
   }
 
   const floor = state.dungeon;
-  runBfsFromPlayer(floor, scratch);
 
+  // Prefer encounter-safe paths to shrines/stairs while exploring cleanly (capped to prevent patrol oscillation)
+  if (floor.stairsUnlocked) {
+    if (
+      floor.playerPos.x === floor.stairsPos.x &&
+      floor.playerPos.y === floor.stairsPos.y
+    ) {
+      return { type: 'descend' };
+    }
+    if (allowEncounterAvoidance) {
+      runBfsFromPlayer(floor, scratch, true);
+      const safeShrine = findNearestReachableShrine(floor, scratch);
+      if (safeShrine !== null) {
+        const dir = getBfsFirstDirection(floor, scratch, safeShrine.shrine.pos);
+        if (dir !== null) {
+          return { type: 'move', dir };
+        }
+      }
+      const safeStairsDir = getBfsFirstDirection(floor, scratch, floor.stairsPos);
+      if (safeStairsDir !== null) {
+        return { type: 'move', dir: safeStairsDir };
+      }
+    }
+  } else if (allowEncounterAvoidance) {
+    runBfsFromPlayer(floor, scratch, true);
+    const safeShrine = findNearestReachableShrine(floor, scratch);
+    if (
+      safeShrine !== null &&
+      (safeShrine.distance <= NEARBY_SHRINE_BOSS_FLOOR_DIST ||
+        partyNeedsShrineRecovery(state))
+    ) {
+      const dir = getBfsFirstDirection(floor, scratch, safeShrine.shrine.pos);
+      if (dir !== null) {
+        return { type: 'move', dir };
+      }
+    }
+  }
+
+  runBfsFromPlayer(floor, scratch, false);
   const nearestShrine = findNearestReachableShrine(floor, scratch);
   if (!floor.stairsUnlocked) {
     if (
@@ -842,13 +905,6 @@ function chooseExploreInput(state: RunState, scratch: BfsScratch): SimInput {
       if (dir !== null) {
         return { type: 'move', dir };
       }
-    }
-
-    if (
-      floor.playerPos.x === floor.stairsPos.x &&
-      floor.playerPos.y === floor.stairsPos.y
-    ) {
-      return { type: 'descend' };
     }
 
     const stairsDir = getBfsFirstDirection(floor, scratch, floor.stairsPos);
@@ -917,6 +973,7 @@ function buildSkillCandidates(
         estDamage: strike.totalDamage,
         estHpDamage: strike.hpDamage,
         weaknessGain,
+        statusSetupScore: 0,
         breaksShield: strike.breaksShield,
         isLethal: strike.isLethal,
         isActiveCombatSkill: true,
@@ -1121,11 +1178,28 @@ function buildSkillCandidates(
         (isHealSkill && !hasDamageEffect));
     const isAllyAll = skillDef?.target === 'ally_all';
 
+    let statusSetupScore = 0;
+    if (skillDef?.effects !== undefined && skillDef.effects.length > 0) {
+      for (const eff of skillDef.effects) {
+        if (eff.kind === 'apply_status') {
+          const stacks = Math.max(0, Math.floor(eff.stacks));
+          if (eff.statusId === 'corrode' || eff.statusId === 'vulnerable') {
+            statusSetupScore += stacks * 160;
+          } else if (eff.statusId === 'charge_lock') {
+            statusSetupScore += stacks * 180;
+          } else if (eff.statusId === 'seal' || eff.statusId === 'echo' || eff.statusId === 'ember') {
+            statusSetupScore += stacks * 110;
+          }
+        }
+      }
+    }
+
     candidates.push({
       skillIndex: idx,
       estDamage,
       estHpDamage,
       weaknessGain,
+      statusSetupScore,
       breaksShield,
       isLethal,
       isActiveCombatSkill,
@@ -1260,6 +1334,51 @@ function chooseBattleInput(
     }
   }
 
+  // Switch out on WuXing disadvantage or critically low HP BEFORE wasting a heal/support turn into lethal counter damage
+  if (!switchedInBattle && !canKillNow) {
+    const isDisadvantaged =
+      getWuXingRelation(actor.element, primaryEnemy.element) === 'disadvantage';
+    const isCriticallyLow = actor.maxHp > 0 && actor.hp * 100 < actor.maxHp * 35;
+    if (isDisadvantaged || isCriticallyLow) {
+      let bestBenchIdx = -1;
+      let bestBenchScore = -1;
+      for (let i = 0; i < state.party.members.length; i += 1) {
+        if (i === state.party.activeIndex) {
+          continue;
+        }
+        const ally = state.party.members[i];
+        if (ally === undefined || ally.hp <= 0 || ally.maxHp <= 0) {
+          continue;
+        }
+        const rel = getWuXingRelation(ally.element, primaryEnemy.element);
+        if (isDisadvantaged && rel === 'advantage' && ally.hp * 100 >= ally.maxHp * 40) {
+          const score = 10000 + ally.hp;
+          if (score > bestBenchScore) {
+            bestBenchScore = score;
+            bestBenchIdx = i;
+          }
+        } else if (
+          isCriticallyLow &&
+          rel !== 'disadvantage' &&
+          ally.hp * 100 >= ally.maxHp * 50
+        ) {
+          const score = (rel === 'advantage' ? 5000 : 1000) + ally.hp;
+          if (score > bestBenchScore) {
+            bestBenchScore = score;
+            bestBenchIdx = i;
+          }
+        }
+      }
+      if (bestBenchIdx !== -1) {
+        return {
+          input: { type: 'switch_active', memberIndex: bestBenchIdx },
+          didSwitch: true,
+          didStalemateSwitch: false,
+        };
+      }
+    }
+  }
+
   // Emergency defensive/support casting when HP is pressured and no immediate kill is available
   if (!canKillNow) {
     const supportCandidates = allCandidates.filter((c) => c.isSupportSkill);
@@ -1271,7 +1390,7 @@ function chooseBattleInput(
       const chosenSupport = supportCandidates.find((c) =>
         c.isHealSkill
           ? (c.isAllyAll ? anyLivingAllyDamaged : actorPressured)
-          : actorPressured && actor.shield === 0,
+          : actorPressured && actor.shield < 12,
       );
       if (chosenSupport !== undefined) {
         return {
@@ -1280,39 +1399,6 @@ function chooseBattleInput(
           didStalemateSwitch: false,
         };
       }
-    }
-  }
-
-  if (
-    !switchedInBattle &&
-    !canKillNow &&
-    getWuXingRelation(actor.element, primaryEnemy.element) === 'disadvantage'
-  ) {
-    let bestBenchIdx = -1;
-    let bestBenchHp = -1;
-    for (let i = 0; i < state.party.members.length; i += 1) {
-      if (i === state.party.activeIndex) {
-        continue;
-      }
-      const ally = state.party.members[i];
-      if (ally === undefined || ally.hp <= 0 || ally.maxHp <= 0) {
-        continue;
-      }
-      if (
-        ally.hp * 100 >= ally.maxHp * 40 &&
-        getWuXingRelation(ally.element, primaryEnemy.element) === 'advantage' &&
-        ally.hp > bestBenchHp
-      ) {
-        bestBenchHp = ally.hp;
-        bestBenchIdx = i;
-      }
-    }
-    if (bestBenchIdx !== -1) {
-      return {
-        input: { type: 'switch_active', memberIndex: bestBenchIdx },
-        didSwitch: true,
-        didStalemateSwitch: false,
-      };
     }
   }
 
@@ -1376,7 +1462,7 @@ function chooseBattleInput(
   let bestScore = Number.NEGATIVE_INFINITY;
   for (const c of candidates) {
     const score =
-      c.estDamage * 100 + c.weaknessGain * 250 + (c.breaksShield ? 400 : 0);
+      c.estDamage * 100 + c.weaknessGain * 250 + c.statusSetupScore + (c.breaksShield ? 400 : 0);
     if (
       bestSkill === null ||
       score > bestScore ||
@@ -1436,10 +1522,16 @@ export function simulateLiveRun(
   let lastStalemateSwitchTurn = -100;
   let minEnemyTotalHpSeen = Number.POSITIVE_INFINITY;
   let stagnantEnemyHpTurns = 0;
+  let currentExploreFloor = state.floor;
+  let floorExploreSteps = 0;
 
   for (let iter = 0; iter < maxSteps; iter += 1) {
     if (state.phase === 'victory' || state.phase === 'gameover') {
       break;
+    }
+    if (state.floor !== currentExploreFloor) {
+      currentExploreFloor = state.floor;
+      floorExploreSteps = 0;
     }
 
     let nextInput: SimInput;
@@ -1478,7 +1570,8 @@ export function simulateLiveRun(
       lastStalemateSwitchTurn = -100;
       minEnemyTotalHpSeen = Number.POSITIVE_INFINITY;
       stagnantEnemyHpTurns = 0;
-      nextInput = chooseExploreInput(state, scratch);
+      floorExploreSteps += 1;
+      nextInput = chooseExploreInput(state, scratch, floorExploreSteps <= 36);
     } else {
       nextInput = { type: 'choose_reward', optionIndex: 0 };
     }

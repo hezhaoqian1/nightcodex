@@ -1565,6 +1565,9 @@ describe('Nightcodex headless balance simulator', () => {
       ['corrode_moss', 'corrode_abyss', 'echo_chime'],
       ['corrode_moss', 'corrode_rust', 'seal_stele'],
       ['corrode_moss', 'corrode_rust', 'ember_kiln'],
+      ['corrode_fume', 'corrode_abyss', 'corrode_salt'],
+      ['echo_eave', 'echo_bamboo', 'echo_chime'],
+      ['seal_edict', 'seal_script', 'echo_well'],
     ];
 
     let defaultBlindClears = 0;
@@ -2147,15 +2150,21 @@ describe('Nightcodex headless balance simulator', () => {
       ).toBeGreaterThanOrEqual(comPeg);
     }
 
-    // 4. P1-3: Dead evade traps rescued & higher-tier seal/bond/mitigation relics must not lose to lower-tier peers
-    const bondSquad: readonly [string, string, string] = ['seal_ink', 'echo_well', 'corrode_moss'];
-    const bondBase = countWins(bondSquad, null);
-    const lantern = countWins(bondSquad, 'relic_night_lantern');
+    // 4. P1-3: Dungeon scout/evade ladder (Uncommon compass >= Common lantern >= base on fragile scout squad) & higher-tier seal/bond/mitigation relics
+    const scoutSquad: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'ember_candle'];
+    const scoutBase = countWins(scoutSquad, null);
+    const lantern = countWins(scoutSquad, 'relic_night_lantern');
+    const compass = countWins(scoutSquad, 'relic_shadow_compass');
     expect(
       lantern,
-      `relic_night_lantern (${String(lantern)} vs base ${String(bondBase)}) must not be a severe trap`,
-    ).toBeGreaterThanOrEqual(bondBase - 12);
+      `Common relic_night_lantern (${String(lantern)}) must outperform baseline (${String(scoutBase)}) on fragile scout squad`,
+    ).toBeGreaterThanOrEqual(scoutBase);
+    expect(
+      compass,
+      `Uncommon relic_shadow_compass (${String(compass)}) must not lose to Common relic_night_lantern (${String(lantern)}) on scout squad`,
+    ).toBeGreaterThanOrEqual(lantern);
 
+    const bondSquad: readonly [string, string, string] = ['seal_ink', 'echo_well', 'corrode_moss'];
     const uncSpirit = countWins(bondSquad, 'relic_spirit_ring');
     const comSnare = countWins(bondSquad, 'relic_oath_snare');
     expect(
@@ -2309,13 +2318,14 @@ describe('Nightcodex headless balance simulator', () => {
       `Rare relic_war_drum (${String(drumWins)}) must not lose to Uncommon relic_pilgrim_bowl (${String(pilgrimWins)})`,
     ).toBeGreaterThanOrEqual(pilgrimWins);
 
-    // Break-weakness ladder: Uncommon relic_blunt_chisel & relic_shatter_net beat baseline on break squad
+    // Break-weakness & calm-hostility ladders: Uncommon relic_blunt_chisel (calm -24) beats baseline on bond squad & relic_shatter_net beats baseline on break squad
+    const calmBondSq: readonly [string, string, string] = ['seal_ink', 'echo_well', 'corrode_moss'];
+    expect(
+      winsOf(calmBondSq, 'relic_blunt_chisel'),
+      'Uncommon relic_blunt_chisel (unique hostility -24) must outperform baseline on bond squad',
+    ).toBeGreaterThan(winsOf(calmBondSq));
     const breakSq: readonly [string, string, string] = ['corrode_rust', 'corrode_thorn', 'seal_script'];
     const breakBase = winsOf(breakSq);
-    expect(
-      winsOf(breakSq, 'relic_blunt_chisel'),
-      'Uncommon relic_blunt_chisel must outperform baseline on break squad',
-    ).toBeGreaterThan(breakBase);
     expect(
       winsOf(breakSq, 'relic_shatter_net'),
       'Uncommon relic_shatter_net must outperform baseline on break squad',
@@ -2323,5 +2333,158 @@ describe('Nightcodex headless balance simulator', () => {
 
     // Rescued relic_still_incense uses real max_hp_mult drawback (not DoT-bypassed damage_mult)
     expect(relicById.get('relic_still_incense')!.drawback.type).toBe('max_hp_mult');
+  });
+
+  it('prevents Round-7 deep-audit simulation & balance regressions (P0-1 real hostility evade, P0-2 F5 Guardian Boss, P1-1/2/4/7 ladders & traps, P2-1/2 weak outliers)', () => {
+    // 1. P0-1: computeEvadeDecisionThreshold must not clamp evade_cost_delta > 0 to baseline, and evade must cost hostility (0 HP)
+    const baseEvade = computeEvadeDecisionThreshold(0);
+    const snareEvade = computeEvadeDecisionThreshold(0.1);
+    expect(
+      snareEvade.hpRatioThreshold,
+      'Positive evade_cost_delta (+0.10) must reduce evade willingness below baseline (0.42)',
+    ).toBeLessThan(baseEvade.hpRatioThreshold);
+
+    let sawEvadeTrace = false;
+    for (let seed = 10001; seed <= 10120; seed += 1) {
+      const res = simulateRun(CODEX_DATASET, seed, {
+        maxFloor: 5,
+        startingRelicIds: ['relic_shadow_compass'],
+        recordTrace: true,
+      });
+      for (const line of res.trace) {
+        if (line.includes('[Evade]')) {
+          sawEvadeTrace = true;
+          expect(line, 'Evade trace must model real src/sim hostility cost instead of phantom HP loss').not.toContain('气血');
+          expect(line, 'Evade trace must record floor hostility delta').toContain('敌意');
+        }
+      }
+    }
+    expect(sawEvadeTrace, 'Expected at least one evade event in seed window to verify real hostility model').toBe(true);
+
+    // 2. P0-2: Every Floor-5 clear must fight at least 1 Floor-5 elite/boss Guardian encounter (mirroring src/sim F5 Guardian promotion)
+    let f5Clears = 0;
+    let f5ClearsWithoutGuardian = 0;
+    for (let seed = 10001; seed <= 10200; seed += 1) {
+      const res = simulateRun(CODEX_DATASET, seed, { maxFloor: 5 });
+      if (res.cleared) {
+        f5Clears += 1;
+        const f5Battles = res.battles.filter((b) => b.floor === 5);
+        if (!f5Battles.some((b) => b.kind === 'elite' || b.kind === 'boss')) {
+          f5ClearsWithoutGuardian += 1;
+        }
+      }
+    }
+    expect(f5Clears).toBeGreaterThan(0);
+    expect(
+      f5ClearsWithoutGuardian,
+      'Zero Floor-5 clears may bypass a Floor-5 Guardian Elite/Boss fight',
+    ).toBe(0);
+
+    // Helper for paired OOS N=600 counterfactuals (77001..77600)
+    const oosSeeds = Array.from({ length: 600 }, (_, i) => 77001 + i);
+    const countRelicWins = (squad: readonly [string, string, string], relicId?: string): number => {
+      let w = 0;
+      for (const seed of oosSeeds) {
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: squad,
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          w += 1;
+        }
+      }
+      return w;
+    };
+
+    // 3. P1-1: Rare relic_fracture_mirror must beat baseline AND >= Common relic_well_chime on weakness dream squad
+    const weakDream: readonly [string, string, string] = ['corrode_fume', 'corrode_abyss', 'ember_pine'];
+    const weakBase = countRelicWins(weakDream);
+    const mirrorWins = countRelicWins(weakDream, 'relic_fracture_mirror');
+    const chimeWins = countRelicWins(weakDream, 'relic_well_chime');
+    expect(
+      mirrorWins,
+      `Rare relic_fracture_mirror (${String(mirrorWins)}) must beat baseline (${String(weakBase)}) on weakness dream`,
+    ).toBeGreaterThan(weakBase);
+    expect(
+      mirrorWins,
+      `Rare relic_fracture_mirror (${String(mirrorWins)}) must not lose to Common relic_well_chime (${String(chimeWins)})`,
+    ).toBeGreaterThanOrEqual(chimeWins);
+
+    // 4. P1-2: Rare relic_still_incense > Uncommon relic_brine_jar on corrode dream squad
+    const corDream: readonly [string, string, string] = ['corrode_fume', 'corrode_abyss', 'corrode_thorn'];
+    const stillWins = countRelicWins(corDream, 'relic_still_incense');
+    const brineWins = countRelicWins(corDream, 'relic_brine_jar');
+    expect(
+      stillWins,
+      `Rare relic_still_incense (${String(stillWins)}) must beat Uncommon relic_brine_jar (${String(brineWins)}) on corrode dream`,
+    ).toBeGreaterThanOrEqual(brineWins);
+
+    // 5. P2-1: Common relic_offering_bowl (values 0.14 / 1.12 locked by tests/relics.test.ts:898-903) stays non-negative on bond squad
+    const bondDream: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'seal_ink'];
+    const bondBase = countRelicWins(bondDream);
+    const bowlWins = countRelicWins(bondDream, 'relic_offering_bowl');
+    expect(
+      bowlWins,
+      `Common relic_offering_bowl (${String(bowlWins)}) must not severely underperform baseline (${String(bondBase)}) on bond squad`,
+    ).toBeGreaterThanOrEqual(bondBase - 6);
+
+    // 6. P2-2: corrode_rust must stay within 3pp (18 wins / 600) of peer corrode_thorn on balanced squad
+    const rustWins = countRelicWins(['corrode_rust', 'seal_edict', 'echo_chime']);
+    const thornWins = countRelicWins(['corrode_thorn', 'seal_edict', 'echo_chime']);
+    expect(
+      rustWins,
+      `corrode_rust (${String(rustWins)}) must stay within 18 wins (3pp) of peer corrode_thorn (${String(thornWins)})`,
+    ).toBeGreaterThanOrEqual(thornWins - 18);
+
+    // 7. P1-4: Rescued Uncommon/Rare glass-cannon affixes must be net non-negative on matching synergy squads,
+    // and affix_waning_moon copy must explicitly state 每战首次
+    const waningMoon = CODEX_DATASET.affixes.find((a) => a.id === 'affix_waning_moon')!;
+    expect(waningMoon.description).toContain('每战首次');
+
+    const affixOosSeeds = Array.from({ length: 400 }, (_, i) => 78001 + i);
+    const evalAffixOos = (affixId: string, squad: readonly [string, string, string]): { base: number; test: number } => {
+      const target = CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
+      const noop = {
+        id: 'affix_noop_ref',
+        name: '平纹',
+        rarity: target.rarity,
+        statMods: {},
+        bonusTag: 'ref',
+        description: '无效果对照词条。',
+      };
+      const baseDs: CodexDataset = { ...CODEX_DATASET, affixes: [noop] };
+      const testDs: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
+      let base = 0;
+      let test = 0;
+      for (const seed of affixOosSeeds) {
+        if (simulateRun(baseDs, seed, { maxFloor: 5, startingSpeciesIds: squad }).cleared) base += 1;
+        if (simulateRun(testDs, seed, { maxFloor: 5, startingSpeciesIds: squad }).cleared) test += 1;
+      }
+      return { base, test };
+    };
+
+    for (const [id, sq] of [
+      ['affix_night_resonance', ['echo_eave', 'echo_bamboo', 'echo_chime']],
+      ['affix_waning_moon', ['corrode_fume', 'corrode_abyss', 'ember_pine']],
+      ['affix_sealed_pulse', ['seal_script', 'echo_well', 'seal_edict']],
+      ['affix_pierce_seam', ['corrode_rust', 'corrode_thorn', 'ember_kiln']],
+      ['affix_edged_ward', ['corrode_thorn', 'ember_kiln', 'echo_string']],
+      ['affix_hollow_bone', ['echo_eave', 'echo_bamboo', 'echo_chime']],
+    ] as const) {
+      const r = evalAffixOos(id, sq);
+      expect(
+        r.test,
+        `Rescued affix ${id} (${String(r.test)} vs noop ${String(r.base)}) must not be a net-negative trap on synergy squad`,
+      ).toBeGreaterThanOrEqual(r.base);
+    }
+
+    const blightCor = evalAffixOos('affix_abyss_blight', corDream);
+    const mistCor = evalAffixOos('affix_corrode_mist', corDream);
+    expect(
+      blightCor.test,
+      `Rare affix_abyss_blight (${String(blightCor.test)}) must not lose to Uncommon affix_corrode_mist (${String(mistCor.test)}) on corrode dream`,
+    ).toBeGreaterThanOrEqual(mistCor.test);
   });
 });

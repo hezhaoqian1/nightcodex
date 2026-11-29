@@ -2346,7 +2346,8 @@
 }
 
 .nc-codex-modal,
-.nc-settlement-card {
+.nc-settlement-card,
+.nc-sanctuary-modal {
   animation: nc-panel-enter 200ms var(--nc-ease-ink);
 }
 
@@ -2365,10 +2366,12 @@
 [data-nc-motion="reduced"] .nc-codex-modal,
 [data-nc-motion="reduced"] .nc-settlement-card,
 [data-nc-motion="reduced"] .nc-shrine-modal,
+[data-nc-motion="reduced"] .nc-sanctuary-modal,
 [data-nc-motion="reduced"] .nc-pact-replace-card,
 .nc-motion--reduced .nc-codex-modal,
 .nc-motion--reduced .nc-settlement-card,
 .nc-motion--reduced .nc-shrine-modal,
+.nc-motion--reduced .nc-sanctuary-modal,
 .nc-motion--reduced .nc-pact-replace-card {
   animation: none;
 }
@@ -2377,6 +2380,7 @@
 [data-nc-motion="reduced"] .nc-filter-chip,
 [data-nc-motion="reduced"] .nc-codex-card,
 [data-nc-motion="reduced"] .nc-shrine-card,
+[data-nc-motion="reduced"] .nc-sanctuary-card,
 [data-nc-motion="reduced"] .nc-pact-replace-slot,
 [data-nc-motion="reduced"] .nc-party-slot,
 [data-nc-motion="reduced"] .nc-relic-slot,
@@ -2394,6 +2398,7 @@
 .nc-motion--reduced .nc-filter-chip,
 .nc-motion--reduced .nc-codex-card,
 .nc-motion--reduced .nc-shrine-card,
+.nc-motion--reduced .nc-sanctuary-card,
 .nc-motion--reduced .nc-pact-replace-slot,
 .nc-motion--reduced .nc-party-slot,
 .nc-motion--reduced .nc-relic-slot,
@@ -2410,6 +2415,9 @@
 [data-nc-motion="reduced"] .nc-codex-card:hover,
 [data-nc-motion="reduced"] .nc-shrine-card:hover,
 [data-nc-motion="reduced"] .nc-shrine-card:active,
+[data-nc-motion="reduced"] .nc-sanctuary-card:hover,
+[data-nc-motion="reduced"] .nc-sanctuary-card:focus-visible,
+[data-nc-motion="reduced"] .nc-sanctuary-card:active,
 [data-nc-motion="reduced"] .nc-pact-replace-slot:hover:not(:disabled),
 [data-nc-motion="reduced"] .nc-pact-replace-slot:focus-visible:not(:disabled),
 [data-nc-motion="reduced"] .nc-pact-replace-slot:active:not(:disabled),
@@ -2421,6 +2429,9 @@
 .nc-motion--reduced .nc-codex-card:hover,
 .nc-motion--reduced .nc-shrine-card:hover,
 .nc-motion--reduced .nc-shrine-card:active,
+.nc-motion--reduced .nc-sanctuary-card:hover,
+.nc-motion--reduced .nc-sanctuary-card:focus-visible,
+.nc-motion--reduced .nc-sanctuary-card:active,
 .nc-motion--reduced .nc-pact-replace-slot:hover:not(:disabled),
 .nc-motion--reduced .nc-pact-replace-slot:focus-visible:not(:disabled),
 .nc-motion--reduced .nc-pact-replace-slot:active:not(:disabled) {
@@ -2436,6 +2447,7 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-modal,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-modal,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-sanctuary-modal,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-card {
     animation: none;
   }
@@ -2444,10 +2456,12 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-btn,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-filter-chip,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-sanctuary-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-party-slot,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-relic-slot,
@@ -2462,12 +2476,16 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-filter-chip:active,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-relic-slot:active,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-card:hover,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-card:hover,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-card:active,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-sanctuary-card:hover,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-sanctuary-card:focus-visible,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-sanctuary-card:active,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:hover:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:focus-visible:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:active:not(:disabled) {
@@ -3257,6 +3275,270 @@
 }
 
 /* ==========================================================================
+   Rest Sanctuary Tactical Choice Modal (◎ 憩息火盆抉择)
+   ========================================================================== */
+
+.nc-sanctuary-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 56;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(11, 15, 26, 0.8);
+  pointer-events: auto;
+}
+
+.nc-sanctuary-backdrop[hidden] {
+  display: none;
+}
+
+.nc-sanctuary-modal {
+  width: min(760px, calc(100% - 24px));
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  padding: 18px 22px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: linear-gradient(180deg, rgba(16, 32, 46, 0.98) 0%, rgba(14, 20, 34, 0.98) 100%);
+  border: 1px solid var(--nc-ally-teal);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-jade-dark),
+    0 20px 52px rgba(11, 15, 26, 0.86);
+}
+
+.nc-sanctuary-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-sanctuary-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 2px;
+  background: rgba(35, 78, 82, 0.5);
+  border: 1px solid var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.nc-sanctuary-title {
+  margin: 0;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-lg);
+  font-weight: 700;
+  color: var(--nc-jade-bright);
+  letter-spacing: 0.05em;
+}
+
+.nc-sanctuary-status {
+  margin: 0;
+  font-size: var(--nc-fs-sm);
+  color: var(--nc-text-secondary);
+}
+
+.nc-sanctuary-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.nc-sanctuary-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 15px 12px;
+  text-align: left;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  border-top: 3px solid var(--nc-ally-teal);
+  background: linear-gradient(180deg, rgba(25, 34, 56, 0.96) 0%, rgba(18, 25, 43, 0.97) 100%);
+  box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
+  color: var(--nc-text-primary);
+  font-family: var(--nc-font-sans);
+  cursor: pointer;
+  transition:
+    transform 140ms var(--nc-ease-ink),
+    border-color 140ms var(--nc-ease-ink),
+    box-shadow 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink);
+}
+
+.nc-sanctuary-card--kindle {
+  border-top-color: var(--nc-amber-primary);
+}
+
+.nc-sanctuary-card--meditate {
+  border-top-color: var(--nc-ally-teal);
+}
+
+.nc-sanctuary-card:hover,
+.nc-sanctuary-card:focus-visible {
+  transform: translateY(-2px);
+  border-color: var(--nc-jade-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-jade-mid),
+    0 10px 24px rgba(11, 15, 26, 0.6);
+  outline: none;
+}
+
+.nc-sanctuary-card--kindle:hover,
+.nc-sanctuary-card--kindle:focus-visible {
+  border-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-primary),
+    0 10px 24px rgba(11, 15, 26, 0.6);
+}
+
+.nc-sanctuary-card:active {
+  transform: translateY(0);
+}
+
+.nc-sanctuary-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nc-sanctuary-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+}
+
+.nc-sanctuary-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+}
+
+.nc-sanctuary-tag--kindle {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-sanctuary-tag--meditate {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-sanctuary-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-md);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  line-height: 1.3;
+}
+
+.nc-sanctuary-effects {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+}
+
+.nc-sanctuary-effect {
+  padding: 7px 9px;
+  border-radius: var(--nc-radius);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-sanctuary-effect--upside {
+  background: rgba(35, 78, 82, 0.34);
+  border: 1px solid var(--nc-jade-mid);
+}
+
+.nc-sanctuary-effect--downside {
+  background: rgba(42, 20, 28, 0.42);
+  border: 1px dashed var(--nc-danger-coral);
+}
+
+.nc-sanctuary-effect-tag {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.nc-sanctuary-effect-tag--upside {
+  color: var(--nc-jade-bright);
+}
+
+.nc-sanctuary-effect-tag--downside {
+  color: var(--nc-danger-coral);
+}
+
+.nc-sanctuary-effect-text {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.45;
+  color: var(--nc-text-primary);
+}
+
+.nc-sanctuary-card-cta {
+  padding-top: 8px;
+  border-top: 1px solid var(--nc-border-subtle);
+  text-align: center;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-jade-bright);
+}
+
+.nc-sanctuary-card--kindle .nc-sanctuary-card-cta {
+  color: var(--nc-amber-bright);
+}
+
+.nc-sanctuary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.nc-sanctuary-leave-btn {
+  min-height: 36px;
+  padding: 6px 18px;
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.92);
+  color: var(--nc-text-secondary);
+  font-size: var(--nc-fs-sm);
+}
+
+.nc-sanctuary-leave-btn:hover {
+  border-style: solid;
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-text-primary);
+}
+
+/* ==========================================================================
    Post-Run Settlement Overlay (胜利 / 陨落结算台)
    ========================================================================== */
 
@@ -3569,6 +3851,24 @@
     gap: 7px;
   }
 
+  .nc-sanctuary-backdrop {
+    padding: 10px;
+  }
+
+  .nc-sanctuary-modal {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .nc-sanctuary-cards {
+    gap: 9px;
+  }
+
+  .nc-sanctuary-card {
+    padding: 10px 11px;
+    gap: 7px;
+  }
+
   .nc-settlement-card {
     width: min(680px, 100%);
     max-height: 100%;
@@ -3799,6 +4099,10 @@
   }
 
   .nc-shrine-cards {
+    grid-template-columns: 1fr;
+  }
+
+  .nc-sanctuary-cards {
     grid-template-columns: 1fr;
   }
 }

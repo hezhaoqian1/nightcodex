@@ -663,7 +663,7 @@ describe('R6 Polish & Edge-Case Audit Regression Fixes (5 Verified Bugs)', () =>
         pactedCount: 1,
         discoveredAffixes: [],
       };
-      const count = Object.keys(entries).length; // 26
+      const count = Object.keys(entries).length; // baseSpeciesCount + 2
       return {
         entries,
         pactedSpeciesCount: count,
@@ -672,7 +672,10 @@ describe('R6 Polish & Edge-Case Audit Regression Fixes (5 Verified Bugs)', () =>
       };
     };
 
-    // 4a. Resume mode with 26/26 codex save
+    const baseSpeciesCount = CONTENT_PACK.species.length;
+    const expandedTotal = baseSpeciesCount + 2;
+
+    // 4a. Resume mode with expanded (base + 2) codex save
     const storageResume = createMemoryStorage();
     const expandedCodex = buildExpandedCodex();
     const baseRun = createRun(77, {
@@ -696,41 +699,42 @@ describe('R6 Polish & Edge-Case Audit Regression Fixes (5 Verified Bugs)', () =>
     installFakeWindow('', storageResume);
     const resumeScene = new ExploreScene() as unknown as ExploreSceneTestAccess;
     try {
-      expect(resumeScene.runState!.codex.pactedSpeciesCount).toBe(26);
-      expect(resumeScene.runState!.codex.totalSpeciesCount).toBe(26);
+      expect(resumeScene.runState!.codex.pactedSpeciesCount).toBe(expandedTotal);
+      expect(resumeScene.runState!.codex.totalSpeciesCount).toBe(expandedTotal);
       expect(resumeScene.runState!.codex.pactedSpeciesCount).toBeLessThanOrEqual(
         resumeScene.runState!.codex.totalSpeciesCount,
       );
       expect(resumeScene.runState!.codex.globalBonusBp).toBe(1000);
-      expect(resumeScene.saveNotice?.text ?? '').toContain('26/26');
-      expect(resumeScene.saveNotice?.text ?? '').not.toContain('26/24');
+      expect(resumeScene.saveNotice?.text ?? '').toContain(`${expandedTotal}/${expandedTotal}`);
+      expect(resumeScene.saveNotice?.text ?? '').not.toContain(`${expandedTotal}/${baseSpeciesCount}`);
       // Persisted run save MUST remain valid if reloaded
       expect(loadRunSave(storageResume).status).toBe('ok');
     } finally {
       resumeScene.dispose();
     }
 
-    // 4b. Fresh boot with 26/26 meta save (no run save)
+    // 4b. Fresh boot with expanded (base + 2) meta save (no run save)
     const storageFresh = createMemoryStorage();
     expect(saveMetaProgress(expandedMeta, storageFresh).ok).toBe(true);
     installFakeWindow('', storageFresh);
     const freshScene = new ExploreScene() as unknown as ExploreSceneTestAccess;
     try {
-      expect(freshScene.runState!.codex.pactedSpeciesCount).toBe(26);
-      expect(freshScene.runState!.codex.totalSpeciesCount).toBe(26);
+      expect(freshScene.runState!.codex.pactedSpeciesCount).toBe(expandedTotal);
+      expect(freshScene.runState!.codex.totalSpeciesCount).toBe(expandedTotal);
       expect(freshScene.runState!.codex.pactedSpeciesCount).toBeLessThanOrEqual(
         freshScene.runState!.codex.totalSpeciesCount,
       );
-      expect(freshScene.saveNotice?.text ?? '').toContain('26/26');
-      expect(freshScene.saveNotice?.text ?? '').not.toContain('26/24');
+      expect(freshScene.saveNotice?.text ?? '').toContain(`${expandedTotal}/${expandedTotal}`);
+      expect(freshScene.saveNotice?.text ?? '').not.toContain(`${expandedTotal}/${baseSpeciesCount}`);
       // Fresh run persisted to localStorage MUST reload cleanly without failing pacted <= total validation!
       expect(loadRunSave(storageFresh).status).toBe('ok');
     } finally {
       freshScene.dispose();
     }
 
-    // 4c. Stale 5/48 save STILL heals cleanly to 5/24
+    // 4c. Stale inflated-total save STILL heals cleanly to 5/baseSpeciesCount
     const storageStale48 = createMemoryStorage();
+    const staleTotal = Math.max(48, baseSpeciesCount + 12);
     const fiveEntries: Record<
       string,
       {
@@ -753,8 +757,8 @@ describe('R6 Polish & Edge-Case Audit Regression Fixes (5 Verified Bugs)', () =>
       codex: {
         entries: fiveEntries,
         pactedSpeciesCount: 5,
-        totalSpeciesCount: 48,
-        globalBonusBp: Math.floor((5 * 1000) / 48),
+        totalSpeciesCount: staleTotal,
+        globalBonusBp: Math.floor((5 * 1000) / staleTotal),
       },
     };
     expect(saveRunState(stale48Run, storageStale48).ok).toBe(true);

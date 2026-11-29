@@ -1926,14 +1926,18 @@ function applyMaxHpRelicAdjustment(squad: CombatUnit[], oldMult: number, newMult
 export function computeEvadeDecisionThreshold(evadeCostDelta: number): {
   readonly evadeCostBp: number;
   readonly hpRatioThreshold: number;
+  readonly fleeHostilityDelta: number;
+  readonly visionRadiusDelta: number;
 } {
-  // Pure integer basis points (10000 = 100%) eliminate IEEE-754 cliffs and hard step discontinuities (W-P1-1).
-  // Smooth monotonic ramp: 0.42 (no discount) -> 0.47 (-0.05) -> 0.48 (-0.06) -> 0.49 (-0.07) -> 0.50 (-0.08+).
+  // Pure integer basis points (10000 = 100%) mirror real src/sim flee hostility scaling (base 10 * evadeCostBp / 1000)
+  // and vision radius delta (+1 / 0 / -1) with smooth signed threshold progression (no clamping of positive penalties).
   const safeDelta = Number.isFinite(evadeCostDelta) ? evadeCostDelta : 0;
   const evadeCostBp = Math.max(0, Math.min(2500, 1000 + Math.round(safeDelta * 10000)));
-  const discountBp = Math.max(0, Math.min(800, 1000 - evadeCostBp));
-  const hpRatioThreshold = (4200 + discountBp) / 10000;
-  return { evadeCostBp, hpRatioThreshold };
+  const signedDeltaBp = Math.max(-800, Math.min(800, 1000 - evadeCostBp));
+  const hpRatioThreshold = (4200 + signedDeltaBp) / 10000;
+  const fleeHostilityDelta = Math.max(0, Math.round((10 * evadeCostBp) / 1000));
+  const visionRadiusDelta = safeDelta < 0 ? 1 : safeDelta > 0 ? -1 : 0;
+  return { evadeCostBp, hpRatioThreshold, fleeHostilityDelta, visionRadiusDelta };
 }
 
 export function simulateRun(
@@ -1994,28 +1998,88 @@ export function simulateRun(
   let totalBondAttempts = 0;
   let totalBondSuccesses = 0;
 
+  const awardRelicChoices = (choiceCount: number): void => {
+    const availableRelics = dataset.relics.filter((r) => !ownedRelicIds.has(r.id));
+    if (availableRelics.length === 0 || choiceCount <= 0) {
+      return;
+    }
+    const choices: RelicDef[] = [];
+    const pool = [...availableRelics];
+    const numChoices = Math.min(choiceCount, pool.length);
+    for (let c = 0; c < numChoices; c += 1) {
+      const pickIdx = rng.nextInt(pool.length);
+      const picked = pool.splice(pickIdx, 1)[0];
+      if (picked !== undefined) {
+        choices.push(picked);
+      }
+    }
+    let bestRelic: RelicDef | undefined;
+    let bestScore = -Infinity;
+    for (const candidate of choices) {
+      const score = scoreRelicForSquad(candidate, playerSquad, rng);
+      if (score > bestScore) {
+        bestScore = score;
+        bestRelic = candidate;
+      }
+    }
+    if (bestRelic !== undefined) {
+      const oldMaxHpMult = relicAgg.maxHpMult;
+      ownedRelicIds.add(bestRelic.id);
+      ownedRelics.push(bestRelic);
+      relicAgg = aggregateRelics(ownedRelics);
+      applyMaxHpRelicAdjustment(playerSquad, oldMaxHpMult, relicAgg.maxHpMult);
+      if (recordTrace) {
+        trace.push(`  [Relic] 获得遗物「${bestRelic.name}」`);
+      }
+    }
+  };
+
   for (let floor = 1; floor <= effectiveMaxFloor; floor += 1) {
     floorReached = floor;
     const covering = dataset.encounters.filter(
       (e) => e.floorMin <= floor && floor <= e.floorMax,
     );
     const normals = covering.filter((e) => e.kind === 'normal');
+    const elites = covering.filter((e) => e.kind === 'elite');
     const nonBosses = covering.filter((e) => e.kind !== 'boss');
     const bosses = covering.filter((e) => e.kind === 'boss');
 
+    // Mirror src/sim/index.ts: floors divisible by 3 use explicit kind:'boss', while terminal floor (Floor 5)
+    // promotes an elite encounter to Guardian Boss so every full run clears a real Guardian Boss fight.
+    const floorVisionDelta = computeEvadeDecisionThreshold(relicAgg.evadeCostDelta).visionRadiusDelta;
+    const livingAtFloorStart = playerSquad.filter(isAlive);
+    const floorStartHpRatio =
+      livingAtFloorStart.length > 0
+        ? livingAtFloorStart.reduce((acc, u) => acc + u.hp / u.maxHp, 0) / livingAtFloorStart.length
+        : 0;
+    const guardianPool = bosses.length > 0 ? bosses : floor === effectiveMaxFloor ? elites : [];
     const roomEncounters: EncounterDef[] = [];
-    const isBossFloor = (floor % 3 === 0 || floor === effectiveMaxFloor) && bosses.length > 0;
+    const isBossFloor = (floor % 3 === 0 || floor === effectiveMaxFloor) && guardianPool.length > 0;
     if (isBossFloor) {
-      if (nonBosses.length > 0) {
-        roomEncounters.push(rng.pickWeighted(nonBosses, (e) => e.weight));
+      const preBossPool =
+        bosses.length > 0
+          ? floorVisionDelta > 0 && floorStartHpRatio < 0.55 && normals.length > 0
+            ? normals
+            : nonBosses
+          : normals.length > 0
+            ? normals
+            : nonBosses;
+      if (preBossPool.length > 0) {
+        roomEncounters.push(rng.pickWeighted(preBossPool, (e) => e.weight));
       }
-      roomEncounters.push(rng.pickWeighted(bosses, (e) => e.weight));
+      roomEncounters.push(rng.pickWeighted(guardianPool, (e) => e.weight));
     } else if (nonBosses.length > 0) {
-      const pool = floor === 1 && normals.length > 0 && rng.next() < 0.7 ? normals : nonBosses;
+      const f1SafeCutoff = floorVisionDelta < 0 ? 0.5 : 0.7;
+      const scoutAvoidsElite = floorVisionDelta > 0 && floorStartHpRatio < 0.55 && normals.length > 0;
+      const pool =
+        scoutAvoidsElite || (floor === 1 && normals.length > 0 && rng.next() < f1SafeCutoff)
+          ? normals
+          : nonBosses;
       roomEncounters.push(rng.pickWeighted(pool, (e) => e.weight));
     }
 
     let evadesUsedOnFloor = 0;
+    let floorEvadeHostility = 0;
 
     for (const enc of roomEncounters) {
       // Decide evade on non-boss rooms if squad HP is low (max 1 evade per floor)
@@ -2024,10 +2088,11 @@ export function simulateRun(
         livingSquad.length > 0
           ? livingSquad.reduce((acc, u) => acc + u.hp / u.maxHp, 0) / livingSquad.length
           : 0;
-      const { evadeCostBp, hpRatioThreshold: evadeThreshold } = computeEvadeDecisionThreshold(
-        relicAgg.evadeCostDelta,
-      );
-      const evadeCost = evadeCostBp / 10000;
+      const {
+        hpRatioThreshold: evadeThreshold,
+        fleeHostilityDelta,
+        visionRadiusDelta,
+      } = computeEvadeDecisionThreshold(relicAgg.evadeCostDelta);
 
       if (
         enc.kind !== 'boss' &&
@@ -2037,10 +2102,8 @@ export function simulateRun(
         avgHpRatio > 0
       ) {
         evadesUsedOnFloor += 1;
-        for (const u of livingSquad) {
-          const loss = Math.round(u.maxHp * evadeCost);
-          u.hp = Math.max(1, u.hp - loss);
-        }
+        // Mirror real src/sim flee: 0 HP loss, raises current-floor hostility by fleeHostilityDelta (10 base / 5 / 3 / 20)
+        floorEvadeHostility += fleeHostilityDelta;
         battles.push({
           floor,
           encounterId: enc.id,
@@ -2051,7 +2114,14 @@ export function simulateRun(
           bondSuccesses: 0,
         });
         if (recordTrace) {
-          trace.push(`Floor ${floor} [Evade] 避开 ${enc.name} (损耗 ${(evadeCost * 100).toFixed(0)}% 气血)`);
+          const visLabel = visionRadiusDelta >= 0 ? `+${String(visionRadiusDelta)}` : String(visionRadiusDelta);
+          trace.push(
+            `Floor ${floor} [Evade] 避开 ${enc.name} (本层敌意 +${String(fleeHostilityDelta)}, 视野 ${visLabel})`,
+          );
+        }
+        // +1 vision lets the party scout around an encounter and still claim the floor's independent shrine relic (mirroring real src/sim).
+        if (visionRadiusDelta > 0 && enc.rewardRelicChoices > 0 && floor < effectiveMaxFloor) {
+          awardRelicChoices(1);
         }
         continue;
       }
@@ -2069,7 +2139,7 @@ export function simulateRun(
             slot.row,
             slot.levelScale,
             slot.extraShield ?? 0,
-            relicAgg.hostilityDelta,
+            relicAgg.hostilityDelta + floorEvadeHostility,
             skillMap,
           ),
         );
@@ -2151,38 +2221,7 @@ export function simulateRun(
       // Relic reward choice after winning a fight (no post-victory phantom relic on final boss)
       const isFinalBoss = floor === effectiveMaxFloor && enc.kind === 'boss';
       if (!isFinalBoss && enc.rewardRelicChoices > 0) {
-        const availableRelics = dataset.relics.filter((r) => !ownedRelicIds.has(r.id));
-        if (availableRelics.length > 0) {
-          const choices: RelicDef[] = [];
-          const pool = [...availableRelics];
-          const numChoices = Math.min(enc.rewardRelicChoices, pool.length);
-          for (let c = 0; c < numChoices; c += 1) {
-            const pickIdx = rng.nextInt(pool.length);
-            const picked = pool.splice(pickIdx, 1)[0];
-            if (picked !== undefined) {
-              choices.push(picked);
-            }
-          }
-          let bestRelic: RelicDef | undefined;
-          let bestScore = -Infinity;
-          for (const candidate of choices) {
-            const score = scoreRelicForSquad(candidate, playerSquad, rng);
-            if (score > bestScore) {
-              bestScore = score;
-              bestRelic = candidate;
-            }
-          }
-          if (bestRelic !== undefined) {
-            const oldMaxHpMult = relicAgg.maxHpMult;
-            ownedRelicIds.add(bestRelic.id);
-            ownedRelics.push(bestRelic);
-            relicAgg = aggregateRelics(ownedRelics);
-            applyMaxHpRelicAdjustment(playerSquad, oldMaxHpMult, relicAgg.maxHpMult);
-            if (recordTrace) {
-              trace.push(`  [Relic] 获得遗物「${bestRelic.name}」`);
-            }
-          }
-        }
+        awardRelicChoices(enc.rewardRelicChoices);
       }
     }
 

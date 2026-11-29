@@ -120,9 +120,11 @@ const VALID_INPUT_TYPES: ReadonlySet<string> = new Set([
   'attempt_pact',
   'flee',
   'choose_reward',
+  'choose_sanctuary',
   'descend',
   'restart',
 ]);
+const VALID_SANCTUARY_CHOICES: ReadonlySet<string> = new Set(['kindle', 'meditate', 'leave']);
 
 function safeNonNegInt(value: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -194,6 +196,7 @@ const MAX_DUNGEON_DIM = 128;
 const MAX_ROOMS = 256;
 const MAX_ENCOUNTERS = 256;
 const MAX_SHRINES = 256;
+const MAX_SANCTUARIES = 64;
 const MAX_BATTLE_ENEMIES = 16;
 const MAX_RELICS = 256;
 const MAX_LAST_EVENTS = 512;
@@ -404,28 +407,64 @@ function isValidRoom(value: unknown, width: number, height: number): boolean {
   );
 }
 
-function isValidEncounterNode(value: unknown, width: number, height: number): boolean {
-  return (
-    isPlainRecord(value) &&
-    isValidNonEmptyId(value['id']) &&
-    isValidNonEmptyId(value['speciesId']) &&
-    isPointInBounds(value['pos'], width, height) &&
-    typeof value['tier'] === 'string' &&
-    VALID_ENCOUNTER_TIERS.has(value['tier']) &&
-    typeof value['aiState'] === 'string' &&
-    VALID_AI_STATES.has(value['aiState']) &&
-    isBoundedNonNegInt(value['aggroRadius']) &&
-    typeof value['resolved'] === 'boolean'
-  );
+function isValidEncounterNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly string[],
+): boolean {
+  if (
+    !isPlainRecord(value) ||
+    !isValidNonEmptyId(value['id']) ||
+    !isValidNonEmptyId(value['speciesId']) ||
+    !isPointInBounds(value['pos'], width, height) ||
+    typeof value['tier'] !== 'string' ||
+    !VALID_ENCOUNTER_TIERS.has(value['tier']) ||
+    typeof value['aiState'] !== 'string' ||
+    !VALID_AI_STATES.has(value['aiState']) ||
+    !isBoundedNonNegInt(value['aggroRadius']) ||
+    typeof value['resolved'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const pos = value['pos'] as { readonly x: number; readonly y: number };
+  return tiles[pos.y * width + pos.x] !== 'wall';
 }
 
-function isValidShrineNode(value: unknown, width: number, height: number): boolean {
-  return (
-    isPlainRecord(value) &&
-    isValidNonEmptyId(value['id']) &&
-    isPointInBounds(value['pos'], width, height) &&
-    typeof value['claimed'] === 'boolean'
-  );
+function isValidShrineNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly string[],
+): boolean {
+  if (
+    !isPlainRecord(value) ||
+    !isValidNonEmptyId(value['id']) ||
+    !isPointInBounds(value['pos'], width, height) ||
+    typeof value['claimed'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const pos = value['pos'] as { readonly x: number; readonly y: number };
+  return tiles[pos.y * width + pos.x] !== 'wall';
+}
+
+function isValidSanctuaryNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+): value is { readonly id: string; readonly pos: { readonly x: number; readonly y: number }; readonly used: boolean } {
+  if (
+    !isPlainRecord(value) ||
+    !isValidNonEmptyId(value['id']) ||
+    !isPointInBounds(value['pos'], width, height) ||
+    typeof value['used'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const pos = value['pos'] as { readonly x: number; readonly y: number };
+  return tiles[pos.y * width + pos.x] !== 'wall';
 }
 
 function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
@@ -681,18 +720,52 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !dungeon['rooms'].every((r) => isValidRoom(r, width, height)) ||
     !Array.isArray(dungeon['encounters']) ||
     dungeon['encounters'].length > MAX_ENCOUNTERS ||
-    !dungeon['encounters'].every((e) => isValidEncounterNode(e, width, height)) ||
+    !dungeon['encounters'].every((e) =>
+      isValidEncounterNode(e, width, height, tiles as readonly string[]),
+    ) ||
     !Array.isArray(dungeon['shrines']) ||
     dungeon['shrines'].length > MAX_SHRINES ||
-    !dungeon['shrines'].every((s) => isValidShrineNode(s, width, height)) ||
+    !dungeon['shrines'].every((s) =>
+      isValidShrineNode(s, width, height, tiles as readonly string[]),
+    ) ||
     !isPointInBounds(dungeon['playerPos'], width, height) ||
     !isPointInBounds(dungeon['stairsPos'], width, height)
   ) {
     return false;
   }
   const playerPos = dungeon['playerPos'] as { readonly x: number; readonly y: number };
-  if (tiles[playerPos.y * width + playerPos.x] === 'wall') {
+  const stairsPos = dungeon['stairsPos'] as { readonly x: number; readonly y: number };
+  if (
+    tiles[playerPos.y * width + playerPos.x] === 'wall' ||
+    tiles[stairsPos.y * width + stairsPos.x] === 'wall'
+  ) {
     return false;
+  }
+  const encounters = dungeon['encounters'] as readonly {
+    readonly id: string;
+    readonly tier: string;
+    readonly resolved: boolean;
+  }[];
+  const seenEncounterIds = new Set<string>();
+  for (const encounter of encounters) {
+    if (seenEncounterIds.has(encounter.id)) {
+      return false;
+    }
+    seenEncounterIds.add(encounter.id);
+  }
+  const shrines = dungeon['shrines'] as readonly { readonly id: string }[];
+  const seenShrineIds = new Set<string>();
+  for (const shrine of shrines) {
+    if (seenShrineIds.has(shrine.id)) {
+      return false;
+    }
+    seenShrineIds.add(shrine.id);
+  }
+  if (dungeon['stairsUnlocked'] === false) {
+    const hasUnresolvedBoss = encounters.some((e) => e.tier === 'boss' && !e.resolved);
+    if (dungeon['isBossFloor'] !== true || !hasUnresolvedBoss) {
+      return false;
+    }
   }
 
   const party = value['party'];
@@ -898,6 +971,49 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
   }
 
+  const sanctuaryMode = value['sanctuaryMode'];
+  if (sanctuaryMode !== undefined && typeof sanctuaryMode !== 'boolean') {
+    return false;
+  }
+
+  const sanctuaries = dungeon['sanctuaries'];
+  let validSanctuaries: readonly { readonly id: string; readonly used: boolean }[] | undefined;
+  if (sanctuaries !== undefined) {
+    if (sanctuaryMode !== true || !Array.isArray(sanctuaries) || sanctuaries.length > MAX_SANCTUARIES) {
+      return false;
+    }
+    const seenSanctuaryIds = new Set<string>();
+    const checked: { readonly id: string; readonly used: boolean }[] = [];
+    for (const node of sanctuaries) {
+      if (!isValidSanctuaryNode(node, width, height, tiles)) {
+        return false;
+      }
+      if (seenSanctuaryIds.has(node.id)) {
+        return false;
+      }
+      seenSanctuaryIds.add(node.id);
+      checked.push({ id: node.id, used: node.used });
+    }
+    validSanctuaries = checked;
+  }
+
+  const pendingSanctuaryId = value['pendingSanctuaryId'];
+  if (pendingSanctuaryId !== undefined) {
+    if (
+      sanctuaryMode !== true ||
+      phase !== 'explore' ||
+      (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
+      !isValidNonEmptyId(pendingSanctuaryId) ||
+      validSanctuaries === undefined
+    ) {
+      return false;
+    }
+    const matchedSanctuary = validSanctuaries.find((s) => s.id === pendingSanctuaryId);
+    if (matchedSanctuary === undefined || matchedSanctuary.used) {
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -950,6 +1066,17 @@ function isValidSimEvent(value: unknown): boolean {
       );
     case 'shrine_claimed':
       return typeof value['shrineId'] === 'string' && isValidPoint(value['pos']);
+    case 'sanctuary_entered':
+      return isValidNonEmptyId(value['sanctuaryId']) && isValidPoint(value['pos']);
+    case 'sanctuary_resolved':
+      return (
+        isValidNonEmptyId(value['sanctuaryId']) &&
+        typeof value['choice'] === 'string' &&
+        VALID_SANCTUARY_CHOICES.has(value['choice']) &&
+        isSafeInt(value['hostilityDelta']) &&
+        value['hostilityDelta'] >= -MAX_BOUNDED_RUN_INT &&
+        value['hostilityDelta'] <= MAX_BOUNDED_RUN_INT
+      );
     case 'waited':
       return isNonNegSafeInt(value['tick']);
     case 'interacted':

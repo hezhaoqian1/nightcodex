@@ -94,6 +94,18 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
     };
   }
 
+  const sanctuary = movedFloor.sanctuaries?.find(
+    (s) => !s.used && s.pos.x === targetX && s.pos.y === targetY,
+  );
+  if (sanctuary !== undefined) {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'sanctuary',
+      sanctuaryId: sanctuary.id,
+    };
+  }
+
   if (tileAt(movedFloor, targetX, targetY) === 'stairs_down') {
     return {
       floor: movedFloor,
@@ -161,6 +173,35 @@ export function markShrineClaimed(
   return {
     ...floor,
     shrines,
+  };
+}
+
+/**
+ * Pure helper to mark a rest sanctuary node used.
+ * Never mutates the input floor.
+ */
+export function markSanctuaryUsed(
+  floor: DungeonFloor,
+  sanctuaryId: string,
+): DungeonFloor {
+  const existingList = floor.sanctuaries;
+  if (existingList === undefined) {
+    return floor;
+  }
+  const idx = existingList.findIndex((s) => s.id === sanctuaryId);
+  if (idx === -1) {
+    return floor;
+  }
+  const existing = existingList[idx];
+  if (existing === undefined || existing.used) {
+    return floor;
+  }
+  const sanctuaries = existingList.map((s, i) =>
+    i === idx ? { ...s, used: true } : s,
+  );
+  return {
+    ...floor,
+    sanctuaries,
   };
 }
 

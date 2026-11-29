@@ -44,6 +44,7 @@ import type {
   NewlyBoundBeastView,
   RelicView,
   RoomMarker,
+  SanctuaryPromptView,
   SettlementView,
   ShrineOfferView,
   SkillSlotView,
@@ -872,6 +873,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
+  for (const sanctuary of dungeon.sanctuaries ?? []) {
+    if (!sanctuary.used) {
+      markerMap.set(`${sanctuary.pos.x},${sanctuary.pos.y}`, 'sanctuary');
+    }
+  }
+
   let chasingCount = 0;
   for (const enc of dungeon.encounters) {
     if (enc.resolved) continue;
@@ -992,6 +999,75 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
   return {
     shrineId,
     options,
+  };
+}
+
+function projectSanctuaryPrompt(state: RunState): SanctuaryPromptView | null {
+  if (
+    state.phase !== 'explore' ||
+    state.sanctuaryMode !== true ||
+    typeof state.pendingSanctuaryId !== 'string'
+  ) {
+    return null;
+  }
+  const sanctuaryId = state.pendingSanctuaryId.trim();
+  if (sanctuaryId.length === 0) {
+    return null;
+  }
+  const sanctuary = state.dungeon.sanctuaries?.find(
+    (s) => s.id === sanctuaryId && !s.used,
+  );
+  if (sanctuary === undefined) {
+    return null;
+  }
+
+  const floorHostility = safeNonNegInt(state.floorHostility, 0);
+  const members = state.party.members ?? [];
+  let livingCount = 0;
+  let faintedCount = 0;
+  let kindleTotalHeal = 0;
+  let meditateTotalHeal = 0;
+
+  for (const member of members) {
+    const maxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
+    const hp = Math.min(maxHp, safeNonNegInt(member.hp, 0));
+    if (hp <= 0) {
+      faintedCount += 1;
+      kindleTotalHeal += Math.min(maxHp, Math.max(1, Math.floor((maxHp * 35) / 100)));
+    } else {
+      livingCount += 1;
+      if (hp < maxHp) {
+        kindleTotalHeal += Math.min(
+          maxHp - hp,
+          Math.max(1, Math.floor((maxHp * 45) / 100)),
+        );
+        meditateTotalHeal += Math.min(
+          maxHp - hp,
+          Math.max(1, Math.floor((maxHp * 15) / 100)),
+        );
+      }
+    }
+  }
+
+  const rawMedDelta = Math.max(0, floorHostility - 15) - floorHostility;
+  const meditateActualHostilityDelta = rawMedDelta === 0 ? 0 : rawMedDelta;
+
+  return {
+    sanctuaryId,
+    floor: safeNonNegInt(state.floor, 1),
+    floorHostility,
+    livingCount,
+    faintedCount,
+    partyCount: members.length,
+    kindleLivingHealPct: 45,
+    kindleRevivePct: 35,
+    kindleHostilityDelta: 10,
+    kindleTotalHeal,
+    meditateHostilityRelief: 15,
+    meditateActualHostilityDelta,
+    meditateLivingHealPct: 15,
+    meditateTotalHeal,
+    meditateChargeGain: 1,
   };
 }
 
@@ -1541,6 +1617,20 @@ function formatWhisperForEvent(
         ? `${prefix}启封遗物祭坛 (${ev.pos.x}, ${ev.pos.y}) · 回复并获遗物`
         : `${prefix}启封遗物祭坛 · 回复并获遗物`;
     }
+    case 'sanctuary_entered':
+      return isFinitePoint(ev.pos)
+        ? `${prefix}步入憩息火盆 (${ev.pos.x}, ${ev.pos.y}) · 择一休整或暂留`
+        : `${prefix}步入憩息火盆 · 择一休整或暂留`;
+    case 'sanctuary_resolved':
+      if (ev.choice === 'kindle') {
+        return `${prefix}燃灯疗伤 · 全队大幅回血并复苏倒地（本层敌意 +${ev.hostilityDelta}）`;
+      }
+      if (ev.choice === 'meditate') {
+        return ev.hostilityDelta < 0
+          ? `${prefix}敛息镇魂 · 本层敌意 ${ev.hostilityDelta} · 存活回血并充能 +1`
+          : `${prefix}敛息镇魂 · 存活小幅回血并充能 +1`;
+      }
+      return `${prefix}暂留憩息火盆未启封 · 立于火盆旁按 [E] 可随时再启`;
     case 'floor_descended':
       return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
     case 'fled':
@@ -1593,6 +1683,8 @@ function formatWhisperForEvent(
           return `${prefix}本战结契次数已耗尽`;
         case 'target_fainted':
           return `${prefix}所选目标已退场，请切换目标`;
+        case 'sanctuary_choice_pending':
+          return `${prefix}请先抉择憩息火盆方案（[1] 燃灯 / [2] 敛息 / [0] 暂留）`;
         default:
           return null;
       }
@@ -1608,6 +1700,8 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'encounter_triggered',
   'floor_descended',
   'shrine_claimed',
+  'sanctuary_entered',
+  'sanctuary_resolved',
   'fled',
   'shield_broken',
 ]);
@@ -1620,6 +1714,17 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
     state.pendingShrineOffer.relicIds.length > 0
   ) {
     return '祭坛启封 · 三选一取用遗物，或按 [0]/[S]/[Esc] 跳过';
+  }
+  if (
+    state.phase === 'explore' &&
+    state.sanctuaryMode === true &&
+    typeof state.pendingSanctuaryId === 'string' &&
+    state.pendingSanctuaryId.trim().length > 0 &&
+    state.dungeon.sanctuaries?.some(
+      (s) => s.id === state.pendingSanctuaryId && !s.used,
+    ) === true
+  ) {
+    return '◎ 憩息火盆已启 · [1] 燃灯疗伤 / [2] 敛息镇魂 / [0]/[S]/[Esc] 暂留';
   }
   const { lastEvents, tick } = state;
   const prefix = tick > 0 ? `#${tick} ` : '';
@@ -2049,6 +2154,7 @@ function projectWithIndex(
   );
   const codex = projectCodex(state, index);
   const shrineOffer = projectShrineOffer(state, index);
+  const sanctuaryPrompt = projectSanctuaryPrompt(state);
 
   return {
     phase: state.phase,
@@ -2062,6 +2168,7 @@ function projectWithIndex(
     audioMuted,
     latestEventLine: formatLatestWhisper(state, index),
     ...(shrineOffer !== null ? { shrineOffer } : {}),
+    ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
   };
 }
 

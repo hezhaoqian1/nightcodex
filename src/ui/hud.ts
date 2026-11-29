@@ -944,8 +944,17 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '首领', marker: 'boss' },
 ];
 
-function buildMinimapLegend(): HTMLDivElement {
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+function buildMinimapLegend(): {
+  readonly element: HTMLDivElement;
+  readonly canvases: readonly HTMLCanvasElement[];
+} {
   const legend = createEl('div', 'nc-minimap-legend');
+  const canvases: HTMLCanvasElement[] = [];
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
     const iconCanvas = createEl('canvas', 'nc-legend-canvas');
@@ -957,12 +966,13 @@ function buildMinimapLegend(): HTMLDivElement {
         drawRoomMarker(ctx, entry.marker, 6, 6, 11);
       }
     }
+    canvases.push(iconCanvas);
     const label = createEl('span', undefined, entry.label);
     item.appendChild(iconCanvas);
     item.appendChild(label);
     legend.appendChild(item);
   }
-  return legend;
+  return { element: legend, canvases };
 }
 
 /**
@@ -1095,7 +1105,8 @@ export function mountHud(
   const minimapCanvas = createEl('canvas', 'nc-minimap-canvas');
   minimapFrame.appendChild(minimapCanvas);
 
-  const minimapLegend = buildMinimapLegend();
+  const { element: minimapLegend, canvases: legendCanvases } = buildMinimapLegend();
+  const relicCanvases: HTMLCanvasElement[] = [];
 
   minimapPanel.appendChild(minimapHeader);
   minimapPanel.appendChild(minimapFrame);
@@ -1479,6 +1490,14 @@ export function mountHud(
     return sig;
   }
 
+  function clearRelicList(): void {
+    for (const canvas of relicCanvases) {
+      releaseCanvas(canvas);
+    }
+    relicCanvases.length = 0;
+    relicList.replaceChildren();
+  }
+
   function renderRelics(relics: readonly RelicView[]): void {
     currentRelics = relics;
     relicCount.textContent = `${relics.length} 件`;
@@ -1498,7 +1517,7 @@ export function mountHud(
     hasRenderedRelics = true;
     lastRelicSignature = nextSig;
 
-    relicList.replaceChildren();
+    clearRelicList();
     relicPanel.classList.toggle('nc-relic-panel--empty', relics.length === 0);
 
     if (relics.length === 0) {
@@ -1537,6 +1556,7 @@ export function mountHud(
           color: isDepleted ? PALETTE.textSecondary : undefined,
         });
       }
+      relicCanvases.push(iconCanvas);
       btn.appendChild(iconCanvas);
       btn.appendChild(createEl('span', 'nc-relic-name', relic.name));
 
@@ -2343,6 +2363,21 @@ export function mountHud(
     window.removeEventListener('resize', onWindowResize);
     if (wroteDatasetMotion && container.dataset) {
       delete container.dataset.ncMotion;
+    }
+    clearRelicList();
+    releaseCanvas(minimapCanvas);
+    releaseCanvas(factorWeakCanvas);
+    releaseCanvas(factorHostCanvas);
+    for (const canvas of legendCanvases) {
+      releaseCanvas(canvas);
+    }
+    for (const slot of partySlots) {
+      releaseCanvas(slot.portraitCanvas);
+      releaseCanvas(slot.elementCanvas);
+      releaseCanvas(slot.clanCanvas);
+      releaseCanvas(slot.shieldCanvas);
+      releaseCanvas(slot.weaknessCanvas);
+      releaseCanvas(slot.chargeCanvas);
     }
     root.remove();
   }
