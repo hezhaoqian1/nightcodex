@@ -412,6 +412,7 @@ export function mountCodexModal(
 
   const detailPane = createEl('aside', 'nc-codex-detail-pane');
   detailPane.setAttribute('aria-label', '兽影详情');
+  detailPane.tabIndex = 0;
 
   body.appendChild(gridPane);
   body.appendChild(detailPane);
@@ -1381,13 +1382,18 @@ export function mountCodexModal(
     selectedSpeciesId = targetId;
     renderCodexView();
     const targetCard = renderedCardButtons.find((card) => card.dataset.speciesId === targetId);
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const hostMotion = container.dataset?.ncMotion;
+    const reduced =
+      hostMotion === 'reduced'
+        ? true
+        : hostMotion === 'full'
+          ? false
+          : typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches === true;
     targetCard?.scrollIntoView?.({
       block: 'nearest',
-      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      behavior: reduced ? 'auto' : 'smooth',
     });
     options?.onUiSound?.('confirm');
   };
@@ -1488,6 +1494,17 @@ export function mountCodexModal(
         event.key === 'End') &&
       renderedCardButtons.length > 0
     ) {
+      const activeEl = document.activeElement;
+      if (activeEl instanceof Node && detailPane.contains(activeEl)) {
+        return;
+      }
+      if (
+        (event.key === 'Home' || event.key === 'End') &&
+        activeEl instanceof Node &&
+        filterBar.contains(activeEl)
+      ) {
+        return;
+      }
       const curIdx = renderedCardButtons.findIndex(
         (btn) => btn.dataset.speciesId === selectedSpeciesId,
       );

@@ -310,8 +310,9 @@
 .nc-battle-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 3px;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
   margin-top: 2px;
   padding-top: 5px;
   border-top: 1px solid var(--nc-border-subtle);
@@ -319,10 +320,13 @@
 
 .nc-battle-action-btn {
   min-height: 26px;
-  padding: 2px 6px;
+  min-width: 0;
+  padding: 3px 6px;
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nc-battle-action-btn--target {
@@ -370,6 +374,11 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.nc-topbar .nc-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .nc-floor-badge {
@@ -544,6 +553,7 @@
 .nc-skill-slot {
   display: inline-flex;
   flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
 }
 
@@ -638,7 +648,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .nc-binding-target {
@@ -693,25 +704,31 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .nc-binding-factors {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+  min-width: 0;
 }
 
 .nc-factor-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: var(--nc-radius);
   font-size: var(--nc-fs-xs);
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: var(--nc-bg-panel);
   border: 1px solid var(--nc-border-strong);
 }
@@ -733,13 +750,18 @@
 }
 
 .nc-condition-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 10px;
+  display: inline-block;
+  vertical-align: middle;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 9px;
   border-radius: var(--nc-radius);
   font-size: var(--nc-fs-xs);
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nc-condition-pill--met {
@@ -777,9 +799,9 @@
 .nc-party-slot {
   appearance: none;
   position: relative;
-  width: 212px;
+  width: 218px;
   min-height: 138px;
-  padding: 10px 10px 8px;
+  padding: 10px 8px 8px;
   text-align: left;
   display: flex;
   flex-direction: column;
@@ -857,7 +879,7 @@
 .nc-slot-header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -936,15 +958,19 @@
 .nc-slot-emblems {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
+}
+
+.nc-slot-emblems .nc-emblem-tag {
+  gap: 2px;
 }
 
 .nc-slot-affixes {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
   overflow: hidden;
 }
@@ -954,14 +980,14 @@
   vertical-align: middle;
   flex: 0 1 auto;
   min-width: 0;
-  padding: 0 3px;
+  padding: 0 4px;
   border-radius: 2px;
   font-size: var(--nc-fs-xs);
   line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 68px;
+  max-width: 88px;
   background: var(--nc-ink-deep);
   border: 1px solid var(--nc-border-strong);
   color: var(--nc-text-secondary);
@@ -969,6 +995,7 @@
 
 .nc-affix-chip--more {
   flex: 0 0 auto;
+  padding: 0 3px;
 }
 
 .nc-affix-chip--positive {
@@ -977,6 +1004,7 @@
 }
 
 .nc-affix-chip--tradeoff {
+  border-style: dotted;
   border-color: var(--nc-amber-primary);
   color: var(--nc-amber-bright);
 }
@@ -1863,6 +1891,11 @@
   scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
 }
 
+.nc-codex-detail-pane:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: -2px;
+}
+
 .nc-detail-hero {
   display: flex;
   flex-direction: row;
@@ -2057,9 +2090,19 @@
     --nc-safe-pad: 12px;
   }
 
+  .nc-topbar {
+    gap: 8px;
+  }
+
   .nc-topbar-left,
   .nc-topbar-right {
-    gap: 6px;
+    gap: 4px;
+  }
+
+  .nc-topbar .nc-btn {
+    min-height: 30px;
+    padding: 2px 6px;
+    gap: 4px;
   }
 
   .nc-party-strip {
@@ -2073,7 +2116,7 @@
   }
 
   .nc-status-badge {
-    padding: 1px 5px;
+    padding: 1px 4px;
   }
 
   .nc-minimap-panel {
@@ -2275,44 +2318,75 @@
   flex-shrink: 0;
 }
 
+[data-nc-motion="reduced"] .nc-btn--coach-pulse,
 .nc-hud--reduced-motion .nc-btn--coach-pulse {
   animation: none;
   box-shadow: 0 0 0 2px var(--nc-amber-bright);
 }
 
+[data-nc-motion="reduced"] .nc-codex-modal,
+[data-nc-motion="reduced"] .nc-settlement-card {
+  animation: none;
+}
+
+[data-nc-motion="reduced"] .nc-btn,
+[data-nc-motion="reduced"] .nc-filter-chip,
+[data-nc-motion="reduced"] .nc-codex-card,
+[data-nc-motion="reduced"] .nc-party-slot,
+[data-nc-motion="reduced"] .nc-relic-slot,
+[data-nc-motion="reduced"] .nc-codex-progress-fill,
+[data-nc-motion="reduced"] .nc-binding-meter-fill,
+[data-nc-motion="reduced"] .nc-bar-hp,
+[data-nc-motion="reduced"] .nc-bar-shield,
 .nc-hud--reduced-motion .nc-btn,
 .nc-hud--reduced-motion .nc-party-slot,
-.nc-hud--reduced-motion .nc-relic-slot {
+.nc-hud--reduced-motion .nc-relic-slot,
+.nc-hud--reduced-motion .nc-binding-meter-fill,
+.nc-hud--reduced-motion .nc-bar-hp,
+.nc-hud--reduced-motion .nc-bar-shield {
   transition-duration: 0.01ms !important;
 }
 
+[data-nc-motion="reduced"] .nc-btn:active:not(:disabled),
+[data-nc-motion="reduced"] .nc-filter-chip:active,
+[data-nc-motion="reduced"] .nc-relic-slot:active,
+[data-nc-motion="reduced"] .nc-codex-card:hover,
+.nc-hud--reduced-motion .nc-btn:active:not(:disabled),
+.nc-hud--reduced-motion .nc-relic-slot:active {
+  transform: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .nc-btn--coach-pulse {
+  :not([data-nc-motion="full"]) > .nc-hud .nc-btn--coach-pulse {
     animation: none;
     box-shadow: 0 0 0 2px var(--nc-amber-bright);
   }
 
-  .nc-codex-modal,
-  .nc-settlement-card {
+  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-codex-modal,
+  :not([data-nc-motion="full"]) > .nc-settlement-backdrop .nc-settlement-card {
     animation: none;
   }
 
-  .nc-btn,
-  .nc-filter-chip,
-  .nc-codex-card,
-  .nc-party-slot,
-  .nc-relic-slot,
-  .nc-codex-progress-fill,
-  .nc-binding-meter-fill,
-  .nc-bar-hp,
-  .nc-bar-shield {
+  :not([data-nc-motion="full"]) > .nc-hud .nc-btn,
+  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-btn,
+  :not([data-nc-motion="full"]) > .nc-settlement-backdrop .nc-btn,
+  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-filter-chip,
+  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-codex-card,
+  :not([data-nc-motion="full"]) > .nc-hud .nc-party-slot,
+  :not([data-nc-motion="full"]) > .nc-hud .nc-relic-slot,
+  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-codex-progress-fill,
+  :not([data-nc-motion="full"]) > .nc-hud .nc-binding-meter-fill,
+  :not([data-nc-motion="full"]) > .nc-hud .nc-bar-hp,
+  :not([data-nc-motion="full"]) > .nc-hud .nc-bar-shield {
     transition-duration: 0.01ms !important;
   }
 
-  .nc-btn:active:not(:disabled),
-  .nc-filter-chip:active,
-  .nc-relic-slot:active,
-  .nc-codex-card:hover {
+  :not([data-nc-motion="full"]) > .nc-hud .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]) > .nc-settlement-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-filter-chip:active,
+  :not([data-nc-motion="full"]) > .nc-hud .nc-relic-slot:active,
+  :not([data-nc-motion="full"]) > .nc-codex-backdrop .nc-codex-card:hover {
     transform: none !important;
   }
 }
@@ -2833,7 +2907,7 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(11, 15, 26, 0.72);
+  background: rgba(8, 12, 22, 0.86);
   pointer-events: auto;
 }
 
@@ -3146,34 +3220,93 @@
   }
 }
 
-/* 1280x720 desktop inspector density: bring inherent skill cards above the fold without shrinking fonts below 12px */
+/* 1280x720 desktop density: popover clearance above back-row mini-plate + Codex inspector skills above the fold (all fonts >= 12px) */
 @media (max-height: 780px) {
+  .nc-skill-popover {
+    max-height: 100px;
+    padding: 6px 10px;
+    overflow-y: auto;
+  }
+
+  .nc-relic-popover {
+    max-height: 122px;
+    overflow-y: auto;
+  }
+
+  .nc-relic-pop-row {
+    padding: 3px 6px;
+  }
+
+  .nc-codex-header {
+    padding: 9px 16px;
+  }
+
+  .nc-codex-guide-bar {
+    padding: 6px 16px;
+    gap: 8px;
+  }
+
+  .nc-codex-filters {
+    padding: 6px 16px;
+    gap: 6px 10px;
+  }
+
   .nc-codex-detail-pane {
     padding: 10px 12px;
-    gap: 7px;
+    gap: 6px;
   }
 
   .nc-detail-hero {
     gap: 10px;
-    padding-bottom: 7px;
+    padding-bottom: 6px;
   }
 
   .nc-detail-portrait-frame {
-    width: 84px;
-    height: 84px;
+    width: 78px;
+    height: 78px;
   }
 
   .nc-detail-portrait-frame canvas {
-    width: 76px !important;
-    height: 76px !important;
+    width: 70px !important;
+    height: 70px !important;
   }
 
   .nc-detail-hero-info {
     gap: 4px;
   }
 
+  .nc-detail-badges {
+    gap: 4px;
+  }
+
+  .nc-detail-pill {
+    padding: 1px 7px;
+  }
+
+  .nc-detail-motif {
+    line-height: 1.32;
+  }
+
+  .nc-detail-section {
+    gap: 4px;
+  }
+
+  .nc-codex-acq-box {
+    padding: 6px 9px;
+    gap: 3px;
+  }
+
   .nc-codex-acq-box--compact {
     padding: 4px 8px;
+  }
+
+  .nc-codex-stats-grid {
+    gap: 4px;
+  }
+
+  .nc-codex-stat-cell {
+    padding: 3px 5px;
+    gap: 1px;
   }
 
   .nc-codex-playstyle-card {
@@ -3185,9 +3318,22 @@
     line-height: 1.38;
   }
 
+  .nc-codex-weakness-note {
+    padding-top: 3px;
+    line-height: 1.35;
+  }
+
+  .nc-codex-skill-list {
+    gap: 4px;
+  }
+
   .nc-codex-skill-card {
     padding: 6px 8px;
-    gap: 3px;
+    gap: 2px;
+  }
+
+  .nc-codex-skill-desc {
+    line-height: 1.38;
   }
 }
 
