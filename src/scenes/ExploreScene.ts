@@ -649,6 +649,8 @@ export class ExploreScene extends Phaser.Scene {
   private battleBackdropKey = '';
   private settlementBackdropCanvas: HTMLCanvasElement | null = null;
   private settlementBackdropKey = '';
+  private hasActiveFoeTrail = false;
+  private readonly railSpriteCache = new Map<string, HTMLCanvasElement>();
 
   private elapsedSec = 0;
   private frameAccumSec = 0;
@@ -718,6 +720,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideTo = null;
       this.playerGlideElapsedSec = 0;
       this.foeTrailHpByUid.clear();
+      this.hasActiveFoeTrail = false;
     }
     this.stageDirty = true;
   };
@@ -1060,10 +1063,8 @@ export class ExploreScene extends Phaser.Scene {
 
     let hasActiveTrailEase = false;
     const activeBattleForTrail = this.currentVm.battle ?? this.battleOutroView;
-    if (activeBattleForTrail !== null && this.foeTrailHpByUid.size > 0) {
-      const liveFoeIds = new Set<string>();
+    if (this.hasActiveFoeTrail && activeBattleForTrail !== null && this.foeTrailHpByUid.size > 0) {
       for (const foe of activeBattleForTrail.foes) {
-        liveFoeIds.add(foe.instanceId);
         const curTrail = this.foeTrailHpByUid.get(foe.instanceId);
         const targetHp = safeInt(foe.hp, 0);
         if (curTrail === undefined) {
@@ -1083,9 +1084,19 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
       for (const uid of this.foeTrailHpByUid.keys()) {
-        if (!liveFoeIds.has(uid)) {
+        let aliveInBattle = false;
+        for (let i = 0; i < activeBattleForTrail.foes.length; i += 1) {
+          if (activeBattleForTrail.foes[i]?.instanceId === uid) {
+            aliveInBattle = true;
+            break;
+          }
+        }
+        if (!aliveInBattle) {
           this.foeTrailHpByUid.delete(uid);
         }
+      }
+      if (!hasActiveTrailEase) {
+        this.hasActiveFoeTrail = false;
       }
     }
 
@@ -1782,6 +1793,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideTo = null;
       this.playerGlideElapsedSec = 0;
       this.foeTrailHpByUid.clear();
+      this.hasActiveFoeTrail = false;
       this.battleOutroView = null;
       this.battleOutroRemainingSec = 0;
       this.battleOutroHideFoePlate = false;
@@ -1809,6 +1821,7 @@ export class ExploreScene extends Phaser.Scene {
     // Seed enemy trailing damage bars from pre-step HP so damage chunks slide down smoothly
     if (this.reducedMotion) {
       this.foeTrailHpByUid.clear();
+      this.hasActiveFoeTrail = false;
     } else if (prevBattleView !== null && nextState.phase === 'battle' && nextState.battle !== null) {
       for (const prevFoe of prevBattleView.foes) {
         const existingTrail = this.foeTrailHpByUid.get(prevFoe.instanceId);
@@ -1817,11 +1830,15 @@ export class ExploreScene extends Phaser.Scene {
           this.foeTrailHpByUid.set(prevFoe.instanceId, prevHp);
         }
       }
+      this.hasActiveFoeTrail = true;
     } else if (nextState.phase === 'battle' && nextState.battle !== null) {
       this.foeTrailHpByUid.clear();
       for (const foe of nextState.battle.enemies) {
         this.foeTrailHpByUid.set(foe.uid, safeInt(foe.hp, 0));
       }
+      this.hasActiveFoeTrail = false;
+    } else {
+      this.hasActiveFoeTrail = false;
     }
 
     if (nextState.phase !== 'explore') {
@@ -1897,6 +1914,7 @@ export class ExploreScene extends Phaser.Scene {
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
       this.foeTrailHpByUid.clear();
+      this.hasActiveFoeTrail = false;
       const keepOutro =
         prevBattleView !== null &&
         nextState.phase === 'explore' &&
@@ -2508,8 +2526,8 @@ export class ExploreScene extends Phaser.Scene {
       ctx.arc(cx, cy, tileSize * 0.39, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.45);
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.78);
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.arc(cx, cy, tileSize * 0.39, 0, Math.PI * 2);
       ctx.stroke();
@@ -2899,7 +2917,7 @@ export class ExploreScene extends Phaser.Scene {
         speciesId: unit.speciesId,
         clan: unit.clan,
         element: unit.element,
-        affixes: unit.affixes.map((a) => a.id),
+        affixes: unit.affixes.length > 0 ? unit.affixes.map((a) => a.id) : [],
         isBoss: unit.isBoss,
         facing: unit.side === 'ally' ? 'right' : 'left',
         hitFlash: tf.hitFlash,
@@ -2939,7 +2957,7 @@ export class ExploreScene extends Phaser.Scene {
       traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
       ctx.fillStyle = 'rgba(11, 15, 26, 0.78)';
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.72);
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.92);
       ctx.lineWidth = 1;
       ctx.stroke();
 
@@ -3197,19 +3215,56 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineWidth = slot.isCurrent ? 2 : 1.25;
       ctx.stroke();
 
-      drawCreature(
-        ctx,
-        {
-          speciesId: slot.speciesId,
-          clan: slot.clan,
-          element: slot.element,
-          facing: slot.side === 'ally' ? 'right' : 'left',
-        },
-        sx,
-        sy,
-        22,
-        this.getAnimTimeSec(),
-      );
+      const railFacing = slot.side === 'ally' ? 'right' : 'left';
+      const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
+      let railBadge = this.railSpriteCache.get(railKey);
+      if (railBadge === undefined && typeof document !== 'undefined') {
+        if (this.railSpriteCache.size >= 32) {
+          for (const oldCanvas of this.railSpriteCache.values()) {
+            oldCanvas.width = 0;
+            oldCanvas.height = 0;
+          }
+          this.railSpriteCache.clear();
+        }
+        const badgeCanvas = document.createElement('canvas');
+        badgeCanvas.width = 28;
+        badgeCanvas.height = 28;
+        const badgeCtx = badgeCanvas.getContext('2d');
+        if (badgeCtx) {
+          drawCreature(
+            badgeCtx,
+            {
+              speciesId: slot.speciesId,
+              clan: slot.clan,
+              element: slot.element,
+              facing: railFacing,
+            },
+            14,
+            14,
+            22,
+            0,
+          );
+          this.railSpriteCache.set(railKey, badgeCanvas);
+          railBadge = badgeCanvas;
+        }
+      }
+      if (railBadge !== undefined && typeof ctx.drawImage === 'function') {
+        ctx.drawImage(railBadge, Math.round(sx - 14), Math.round(sy - 14));
+      } else {
+        drawCreature(
+          ctx,
+          {
+            speciesId: slot.speciesId,
+            clan: slot.clan,
+            element: slot.element,
+            facing: railFacing,
+          },
+          sx,
+          sy,
+          22,
+          0,
+        );
+      }
       ctx.restore();
 
       if (showSpd && slot.spd !== undefined) {
@@ -3353,7 +3408,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.font = `600 12px ${FONT_MONO}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    const hpLabel = `HP ${safeHp}/${safeMaxHp}`;
+    const hpLabel = `气血 ${safeHp}/${safeMaxHp}`;
     drawHaloText(ctx, hpLabel, barX, readoutY, PALETTE.textPrimary, 2.2);
     const hpRightBound = barX + Math.ceil(ctx.measureText(hpLabel).width) + 8;
 
@@ -3765,6 +3820,12 @@ export class ExploreScene extends Phaser.Scene {
     this.chasingTrails.clear();
     this.pactedEncounterIds.clear();
     this.foeTrailHpByUid.clear();
+    this.hasActiveFoeTrail = false;
+    for (const badgeCanvas of this.railSpriteCache.values()) {
+      badgeCanvas.width = 0;
+      badgeCanvas.height = 0;
+    }
+    this.railSpriteCache.clear();
     this.playerGlideFrom = null;
     this.playerGlideTo = null;
     this.playerGlideElapsedSec = 0;

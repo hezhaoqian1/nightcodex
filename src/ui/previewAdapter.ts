@@ -7,11 +7,13 @@
  * - Exposes only frozen static snapshots for UI layout inspection and screenshot audits.
  */
 
+import { CONTENT_PACK } from '../data/content-pack';
 import type {
   AffixView,
   BattleEventView,
   BattleView,
   CodexEntryView,
+  CodexSkillSummaryView,
   CodexView,
   DungeonView,
   FogState,
@@ -376,234 +378,193 @@ function makeAffix(
   return { id, name, summary, polarity };
 }
 
-const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
-  // Corrode clan (3)
-  {
-    speciesId: 'ink_corrode_01',
-    name: '渊蚀兽',
-    clan: 'corrode',
-    element: 'water',
-    discovered: true,
-    boundCount: 2,
-    rarity: 'common',
-    lore: '栖于断渠暗井的墨玉残影，外壳常年渗出冷蚀水雾，专擅削薄护盾并留下虚弱裂纹。',
-    signatureAffixes: [
-      makeAffix('afx_corrode_tide', '潮蚀甲', '击破敌方护盾时额外附加 1 层虚弱', 'positive'),
+function buildPreviewCodexData(): { readonly codex: CodexView; readonly totalSpecies: number } {
+  const skillsById = new Map(CONTENT_PACK.skills.map((sk) => [sk.id, sk]));
+  const habitatBySpecies = new Map<string, Set<number>>();
+  for (const enc of CONTENT_PACK.encounters) {
+    const addFloors = (id: string | undefined): void => {
+      if (!id) return;
+      let set = habitatBySpecies.get(id);
+      if (!set) {
+        set = new Set<number>();
+        habitatBySpecies.set(id, set);
+      }
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        set.add(f);
+      }
+    };
+    addFloors(enc.speciesId);
+    addFloors(enc.partnerSpeciesId);
+    for (const slot of enc.enemySlots ?? []) {
+      addFloors(slot.speciesId);
+    }
+  }
+
+  const boundCounts: Readonly<Record<string, number>> = {
+    corrode_moss: 2,
+    seal_stele: 1,
+    echo_eave: 2,
+    ember_candle: 1,
+    echo_chime: 1,
+  };
+  const seenUnboundIds = new Set<string>(['corrode_rust', 'seal_vermilion', 'ember_kiln']);
+  const sampleAffixes: Readonly<Record<string, readonly AffixView[]>> = {
+    corrode_moss: [
+      makeAffix('afx_moss_drain', '腐木返青', '目标每有 1 层虚弱，自身回合末回复 3 气血', 'positive'),
       makeAffix('afx_thin_carapace', '薄壳回潮', '回合初获 6 护盾，但承受火行伤害 +15%', 'tradeoff'),
     ],
-    bondHint: null,
-    minFloor: 1,
-    habitatLabel: '第 1 层',
-  },
-  {
-    speciesId: 'moss_corrode_04',
-    name: '苔蚀兽',
-    clan: 'corrode',
-    element: 'wood',
-    discovered: true,
-    boundCount: 0,
-    rarity: 'common',
-    lore: '沿潮湿碑缝滋生的青苔蚀体，会在漫长对峙中汲取腐朽生机以修补缺口。',
-    signatureAffixes: [
-      makeAffix('afx_moss_drain', '腐木返青', '目标每有 1 层虚弱，自身回合末回复 3 生命', 'positive'),
-      makeAffix('afx_slow_root', '滞根', '换人离场后护盾减半', 'tradeoff'),
-    ],
-    bondHint: null,
-    minFloor: 1,
-    habitatLabel: '第 1–2 层',
-  },
-  {
-    speciesId: 'rust_corrode_05',
-    name: '锈蚀兽',
-    clan: 'corrode',
-    element: 'metal',
-    discovered: false,
-    boundCount: 0,
-    rarity: 'rare',
-    lore: '古铜礼器剥落而成的稀世残影，边缘浮动的碎棱能持续削蚀敌方铭文甲胄。',
-    signatureAffixes: [
-      makeAffix('afx_rust_edge', '剥铜刃', '普攻无视目标 30% 护盾', 'positive'),
-      makeAffix('afx_corrosive_aura', '锈雾蔓延', '每回合双方同时附加 1 层虚弱', 'cursed'),
-    ],
-    bondHint: '需在单场战斗中令其叠加至少 3 层虚弱',
-    minFloor: 2,
-    habitatLabel: '第 2–4 层',
-  },
-
-  // Seal clan (3)
-  {
-    speciesId: 'jade_seal_02',
-    name: '玄印兽',
-    clan: 'seal',
-    element: 'earth',
-    discovered: true,
-    boundCount: 1,
-    rarity: 'common',
-    lore: '以旧殿镇石凝形的方印之兽，重心沉稳如碑，常守于后排分担前线重击。',
-    signatureAffixes: [
+    seal_stele: [
       makeAffix('afx_seal_ward', '磐印镇守', '位于后排时为主战兽分担 20% 伤害', 'positive'),
       makeAffix('afx_heavy_stele', '重铭石阶', '叠印上限 +2，但切换入场时清空充能', 'tradeoff'),
     ],
-    bondHint: null,
-    minFloor: 1,
-    habitatLabel: '第 1–2 层',
-  },
-  {
-    speciesId: 'bronze_seal_06',
-    name: '铜印兽',
-    clan: 'seal',
-    element: 'metal',
-    discovered: true,
-    boundCount: 1,
-    rarity: 'common',
-    lore: '青铜符印重叠而成的双翼碑兽，善将受击时的震荡转化为沉重的反击印记。',
-    signatureAffixes: [
-      makeAffix('afx_bronze_counter', '铭锋反振', '护盾承伤后获得 1 层叠印', 'positive'),
-      makeAffix('afx_rigid_stance', '固印', '无法主动撤至后排，但初始护盾 +14', 'tradeoff'),
-    ],
-    bondHint: null,
-    minFloor: 2,
-    habitatLabel: '第 2–3 层',
-  },
-  {
-    speciesId: 'stele_seal_07',
-    name: '镇碑印兽',
-    clan: 'seal',
-    element: 'earth',
-    discovered: true,
-    boundCount: 0,
-    rarity: 'boss',
-    lore: '镇守第三层古庭石门的巨型篆碑，周身悬垂青铜星盘刻度，三枚护碑不碎则寸步难越。',
-    signatureAffixes: [
-      makeAffix('afx_boss_tri_ward', '三重镇碑', '开战获得三段高额护盾，每击破一段降低其敌意', 'positive'),
-      makeAffix('afx_boss_quake', '碑压四野', '每 3 回合震击前后排，但自身暴露 1 层虚弱', 'tradeoff'),
-    ],
-    bondHint: '第 3 层首领：须击碎三枚碑盾后方可尝试结契',
-    minFloor: 3,
-    habitatLabel: '第 3 层首领',
-  },
-
-  // Echo clan (3)
-  {
-    speciesId: 'moon_echo_08',
-    name: '月鸣兽',
-    clan: 'echo',
-    element: 'water',
-    discovered: true,
-    boundCount: 0,
-    rarity: 'rare',
-    lore: '悬于残檐月影间的双弦共鸣体，每一次挥击都会在半拍之后唤起清越回声。',
-    signatureAffixes: [
-      makeAffix('afx_moon_reverb', '月弦重响', '技能命中后于下回合初再次触发 40% 回声伤害', 'positive'),
-      makeAffix('afx_glass_harmonic', '脆鸣', '护盾被击破时立刻额外获得 2 层虚弱', 'tradeoff'),
-    ],
-    bondHint: '需先击破其护盾',
-    minFloor: 2,
-    habitatLabel: '第 2–3 层',
-  },
-  {
-    speciesId: 'chime_echo_09',
-    name: '磬鸣兽',
-    clan: 'echo',
-    element: 'metal',
-    discovered: true,
-    boundCount: 1,
-    rarity: 'common',
-    lore: '碎玉编磬化成的游鸣残影，双弧音片随步律轻颤，可借同族回响加速队伍充能。',
-    signatureAffixes: [
+    echo_eave: [
       makeAffix('afx_chime_cadence', '清磬协律', '队友触发克制攻击时，自身获得 1 点充能', 'positive'),
-      makeAffix('afx_hollow_bell', '空腔', '最大生命 -10%，但初始充能 +1', 'tradeoff'),
+      makeAffix('afx_hollow_bell', '空腔', '最大气血 -10%，但初始充能 +1', 'tradeoff'),
     ],
-    bondHint: null,
-    minFloor: 1,
-    habitatLabel: '第 1–2 层',
-  },
-  {
-    speciesId: 'reed_echo_10',
-    name: '芦鸣兽',
-    clan: 'echo',
-    element: 'wood',
-    discovered: false,
-    boundCount: 0,
-    rarity: 'common',
-    lore: '废池枯苇随夜风低吟所聚的回声兽影，擅在换人瞬间留下生息余韵。',
-    signatureAffixes: [
-      makeAffix('afx_reed_whisper', '风苇余韵', '换人离场时为接替者附加 10 点护盾', 'positive'),
-      makeAffix('afx_wind_sway', '易散', '受金行克制时额外失去 1 点充能', 'cursed'),
-    ],
-    bondHint: null,
-    minFloor: 3,
-    habitatLabel: '第 3–4 层',
-  },
-
-  // Ember clan (3)
-  {
-    speciesId: 'cinder_ember_03',
-    name: '残烬兽',
-    clan: 'ember',
-    element: 'fire',
-    discovered: true,
-    boundCount: 2,
-    rarity: 'common',
-    lore: '冷灶余炭中尚未熄灭的棱形火魂，以焚烧自身为代价换取撕裂暗夜的炽烈一击。',
-    signatureAffixes: [
+    ember_candle: [
       makeAffix('afx_ember_rekindle', '余薪续燃', '满充能施放技能后为下一次攻击附加灼纹', 'positive'),
-      makeAffix('afx_scorched_core', '焦核自焚', '火行伤害 +22%，施放技能自损 8% 最大生命', 'cursed'),
+      makeAffix('afx_scorched_core', '焦核自焚', '火行伤害 +22%，施放技能自损 8% 最大气血', 'cursed'),
     ],
-    bondHint: null,
-    minFloor: 1,
-    habitatLabel: '第 1 层',
-  },
-  {
-    speciesId: 'kiln_ember_11',
-    name: '窑烬兽',
-    clan: 'ember',
-    element: 'earth',
-    discovered: false,
-    boundCount: 0,
-    rarity: 'common',
-    lore: '旧陶窑深处凝结的裂釉炭兽，外坚内炽，护盾破碎之际会将余热泼洒向前排。',
-    signatureAffixes: [
-      makeAffix('afx_kiln_burst', '窑裂余温', '护盾耗尽时对敌方前排造成等量余烬伤害', 'positive'),
-      makeAffix('afx_slow_burn', '闷火', '每回合末自损 4 生命换取 1 点充能', 'tradeoff'),
+    echo_chime: [
+      makeAffix('afx_moon_reverb', '月弦重响', '技能命中后于下回合初再次触发回声伤害', 'positive'),
     ],
-    bondHint: null,
-    minFloor: 4,
-    habitatLabel: '第 4–5 层',
-  },
-  {
-    speciesId: 'wick_ember_12',
-    name: '灯烬兽',
-    clan: 'ember',
-    element: 'fire',
-    discovered: false,
-    boundCount: 0,
-    rarity: 'common',
-    lore: '游走于旧纸灯笼边缘的微弱星火，以自身薪灰点亮迷雾，却也引来暗处敌意。',
-    signatureAffixes: [
-      makeAffix('afx_wick_glow', '孤灯引路', '在队伍中时，进入新战斗首回合全队获 1 点充能', 'positive'),
-      makeAffix('afx_moth_lure', '明火招敌', '敌方首回合敌意 +5', 'cursed'),
+    corrode_rust: [
+      makeAffix('afx_rust_edge', '剥铜刃', '普攻无视目标 30% 护盾', 'positive'),
     ],
-    bondHint: null,
-    minFloor: 5,
-    habitatLabel: '第 5 层',
-  },
-];
+  };
 
-const PREVIEW_CODEX: CodexView = {
-  totalSpecies: 48,
-  discoveredCount: 8,
-  boundSpeciesCount: 5,
-  completionPct: 10,
-  globalBonusPct: 2,
-  globalBonusSummary: '兽谱共鸣：下局全局加成 +2%',
-  nextTarget: {
-    speciesId: 'moss_corrode_04',
-    floorLabel: '第 1–2 层',
-    summary: '第 1–2 层可遇「苔蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
-  },
-  entries: PREVIEW_CODEX_ENTRIES,
-};
+  const formatSkillCost = (sk: (typeof CONTENT_PACK.skills)[number]): string | undefined => {
+    const cost = sk.cost;
+    if (!cost || cost.type === 'none') return undefined;
+    const amt = Math.max(1, Math.round(cost.amount));
+    if (cost.type === 'charge') return `充${amt}`;
+    if (cost.type === 'hp_pct') return `血-${Math.max(1, Math.round(Math.min(10000, amt) / 100))}%`;
+    if (cost.type === 'cooldown') return `冷${amt}`;
+    if (cost.type === 'stacks') {
+      const labelMap: Readonly<Record<string, string>> = {
+        corrode: '蚀',
+        seal: '印',
+        echo: '鸣',
+        ember: '烬',
+        weakness: '弱',
+      };
+      return `${labelMap[cost.statusId ?? ''] ?? '层'}×${amt}`;
+    }
+    return undefined;
+  };
+
+  const extractNotes = (raw: string): { playstyleTip?: string; weaknessNote?: string } => {
+    let working = raw.trim();
+    let weaknessNote: string | undefined;
+    const weakStart = working.lastIndexOf('（弱点：');
+    if (weakStart >= 0 && working.endsWith('）')) {
+      weaknessNote = working.slice(weakStart + '（弱点：'.length, -1).trim() || undefined;
+      working = working.slice(0, weakStart).trim();
+    }
+    const playIdx = working.indexOf('【玩法说明】');
+    const playstyleTip =
+      playIdx >= 0 ? working.slice(playIdx + '【玩法说明】'.length).trim() || undefined : undefined;
+    return {
+      ...(playstyleTip ? { playstyleTip } : {}),
+      ...(weaknessNote ? { weaknessNote } : {}),
+    };
+  };
+
+  const entries: CodexEntryView[] = CONTENT_PACK.species.map((sp) => {
+    const boundCount = boundCounts[sp.id] ?? 0;
+    const discovered = boundCount > 0 || seenUnboundIds.has(sp.id);
+    const floors = Array.from(habitatBySpecies.get(sp.id) ?? []).sort((a, b) => a - b);
+    const minFloor = floors[0] ?? 1;
+    const maxFloor = floors[floors.length - 1] ?? minFloor;
+    const habitatLabel = minFloor === maxFloor ? `第 ${minFloor} 层` : `第 ${minFloor}–${maxFloor} 层`;
+    const skills: CodexSkillSummaryView[] = discovered
+      ? sp.skillIds
+          .map((id) => skillsById.get(id))
+          .filter((sk): sk is NonNullable<typeof sk> => sk !== undefined)
+          .map((sk) => {
+            const costTag = formatSkillCost(sk);
+            return {
+              id: sk.id,
+              name: sk.name,
+              trigger: sk.trigger === 'active' ? 'active' : 'passive',
+              ...(costTag ? { costTag } : {}),
+              ...(sk.rowTarget ? { rowTarget: sk.rowTarget } : {}),
+              description: sk.description.trim() || '固有夜兽秘技。',
+            };
+          })
+      : [];
+    const notes = discovered ? extractNotes(sp.description) : {};
+    const bondHint =
+      sp.bondCondition?.kind === 'shield_broken'
+        ? '需先击破其护盾'
+        : sp.bondCondition?.kind === 'min_weakness'
+          ? `目标需叠满 ${sp.bondCondition.value ?? 2} 层虚弱`
+          : sp.bondCondition?.kind === 'clear_adds'
+            ? '需先清除场上随从'
+            : sp.bondCondition?.kind === 'hp_below_pct'
+              ? `需将目标气血压至 ${sp.bondCondition.value ?? 50}% 以下`
+              : sp.bondCondition?.kind === 'advantage_hits'
+                ? `需以五行克制命中 ${sp.bondCondition.value ?? 1} 次`
+                : null;
+
+    return {
+      speciesId: sp.id,
+      name: sp.name,
+      clan: sp.clan,
+      element: sp.element,
+      discovered,
+      boundCount,
+      rarity: sp.rarity,
+      lore: sp.description,
+      signatureAffixes: discovered ? (sampleAffixes[sp.id] ?? []) : [],
+      bondHint,
+      minFloor,
+      habitatLabel,
+      ...(discovered
+        ? {
+            baseStats: {
+              maxHp: sp.baseStats.maxHp,
+              atk: sp.baseStats.atk,
+              def: sp.baseStats.def,
+              spd: sp.baseStats.spd,
+            },
+            skills,
+            ...notes,
+          }
+        : {}),
+    };
+  });
+
+  const totalSpecies = entries.length;
+  const boundSpeciesCount = entries.filter((e) => e.boundCount > 0).length;
+  const discoveredCount = entries.filter((e) => e.discovered).length;
+  const completionPct = totalSpecies > 0 ? Math.round((boundSpeciesCount * 100) / totalSpecies) : 0;
+  const globalBonusPct = Math.round(((boundSpeciesCount * 10) / Math.max(1, totalSpecies)) * 10) / 10;
+  const nextSeen = entries.find((e) => e.discovered && e.boundCount === 0);
+
+  return {
+    totalSpecies,
+    codex: {
+      totalSpecies,
+      discoveredCount,
+      boundSpeciesCount,
+      completionPct,
+      globalBonusPct,
+      globalBonusSummary: `兽谱共鸣：下局开局气血/攻/防 +${globalBonusPct.toFixed(1)}% (${boundSpeciesCount}/${totalSpecies}, 满谱 +10%)`,
+      nextTarget: nextSeen
+        ? {
+            speciesId: nextSeen.speciesId,
+            floorLabel: nextSeen.habitatLabel ?? '第 1–2 层',
+            summary: `${nextSeen.habitatLabel ?? '第 1–2 层'}可遇「${nextSeen.name}」（曾遭遇未结契，战中按 [P] 结契）`,
+          }
+        : null,
+      entries,
+    },
+  };
+}
+
+const PREVIEW_CODEX_DATA = buildPreviewCodexData();
+const PREVIEW_CODEX: CodexView = PREVIEW_CODEX_DATA.codex;
 
 const PREVIEW_BATTLE_FOES: readonly UnitView[] = [
   {
@@ -707,19 +668,20 @@ const PREVIEW_SETTLEMENT: SettlementView = {
   floorReached: 3,
   maxFloor: 5,
   turnsElapsed: 42,
-  newlyBoundSpecies: ['渊蚀兽', '磬鸣兽'],
+  newlyBoundSpecies: ['苔蚀兽', '磬鸣兽'],
   newlyBoundBeasts: [
-    { speciesId: 'ink_corrode_01', name: '渊蚀兽', clan: 'corrode', element: 'water' },
-    { speciesId: 'chime_echo_09', name: '磬鸣兽', clan: 'echo', element: 'metal' },
+    { speciesId: 'corrode_moss', name: '苔蚀兽', clan: 'corrode', element: 'wood' },
+    { speciesId: 'echo_chime', name: '磬鸣兽', clan: 'echo', element: 'metal' },
   ],
   relicsCollected: 4,
   battlesWon: 9,
   pactsSucceeded: 3,
   pactsAttempted: 4,
-  codexBoundCount: 5,
-  codexTotalSpecies: 48,
-  nextRunBonusPct: 2,
-  nextTargetHint: '第 1 层可遇「苔蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
+  codexBoundCount: PREVIEW_CODEX.boundSpeciesCount,
+  codexTotalSpecies: PREVIEW_CODEX.totalSpecies,
+  nextRunBonusPct: PREVIEW_CODEX.globalBonusPct,
+  nextTargetHint:
+    PREVIEW_CODEX.nextTarget?.summary ?? '第 1–2 层可遇「锈蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
 };
 
 const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFreeze({

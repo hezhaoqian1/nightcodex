@@ -215,8 +215,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   const offsetX = Math.floor((minimapW - gridW) / 2);
   const offsetY = Math.floor((minimapH - gridH) / 2);
 
-  // Subtle architectural grid frame
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.7);
+  // Architectural grid frame (>= 3.0:1 against bgAbyss)
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.85);
   ctx.lineWidth = 1;
   ctx.strokeRect(offsetX - 0.5, offsetY - 0.5, gridW + 1, gridH + 1);
 
@@ -287,8 +287,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     const eWalk = x + 1 < cols && walkableGrid[y * cols + (x + 1)] !== 0;
     if (!nWalk || !sWalk || !wWalk || !eWalk) {
       ctx.strokeStyle = isVis
-        ? withAlpha(PALETTE.borderStrong, 0.95)
-        : withAlpha(PALETTE.borderStrong, 0.72);
+        ? PALETTE.textMuted
+        : withAlpha(PALETTE.borderStrong, 0.92);
       ctx.lineWidth = 1;
       ctx.beginPath();
       if (!nWalk) {
@@ -1128,12 +1128,14 @@ export function mountHud(
     if (bindingBar.hidden || battleActions.hidden || inspectedSkillSlot === null) {
       inspectedSkillSlot = null;
       skillPopover.hidden = true;
+      root.classList.remove('nc-hud--skill-open');
       return;
     }
     const sk = currentActiveSkills[inspectedSkillSlot];
     if (!sk) {
       inspectedSkillSlot = null;
       skillPopover.hidden = true;
+      root.classList.remove('nc-hud--skill-open');
       return;
     }
     skillPopTitle.textContent = `[${sk.keyHint}] ${sk.name}`;
@@ -1167,6 +1169,7 @@ export function mountHud(
           ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
           : '施放当前主战夜兽的主动技。';
     skillPopover.hidden = false;
+    root.classList.add('nc-hud--skill-open');
   }
 
   bindingBar.appendChild(skillPopover);
@@ -1270,6 +1273,7 @@ export function mountHud(
 
     if (!relic) {
       relicPopover.hidden = true;
+      root.classList.remove('nc-hud--relic-open');
       return;
     }
 
@@ -1294,6 +1298,7 @@ export function mountHud(
           ? '○ 本局已耗尽'
           : '● 生效中';
     relicPopover.hidden = false;
+    root.classList.add('nc-hud--relic-open');
   }
 
   function computeRelicSignature(relics: readonly RelicView[]): string {
