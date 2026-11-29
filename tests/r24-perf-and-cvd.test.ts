@@ -785,9 +785,10 @@ describe('R24-05 & R24-06a — 60 FPS hot-path measureText caching, zero-alloc c
     const exploreSrc = fs.readFileSync(path.resolve(__dirname, '../src/scenes/ExploreScene.ts'), 'utf8');
     const tilesSrc = fs.readFileSync(path.resolve(__dirname, '../src/render/tiles.ts'), 'utf8');
 
-    // ExploreScene.ts: bounded WeakMap cache helper + hoisted traceOctagon, traceDiamond, drawCuePill
-    expect(exploreSrc).toContain('WeakMap<CanvasRenderingContext2D, Map<string, number>>');
-    expect(exploreSrc).toContain('function measureFontTextCached(');
+    // ExploreScene.ts: bounded text-width caches + hoisted traceOctagon, traceDiamond, drawCuePill
+    expect(exploreSrc).toContain('stageTextWidthCache');
+    expect(exploreSrc).toContain('private measureFontCeilWidth(');
+    expect(exploreSrc).toContain('private measureMono12CeilWidth(');
     expect(exploreSrc).not.toMatch(/const traceOctagon\s*=/);
     expect(exploreSrc).not.toMatch(/const traceDiamond\s*=/);
     expect(exploreSrc).not.toMatch(/const drawCuePill\s*=/);

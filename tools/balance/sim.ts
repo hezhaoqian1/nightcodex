@@ -2072,8 +2072,7 @@ export function simulateRun(
     const guardianPool = bosses.length > 0 ? bosses : floor === effectiveMaxFloor ? elites : [];
     const roomEncounters: EncounterDef[] = [];
     const isBossFloor = (floor % 3 === 0 || floor === effectiveMaxFloor) && guardianPool.length > 0;
-    const scoutHpCutoff = 0.72;
-    let scoutedAroundElite = false;
+    const scoutHpCutoff = 0.88;
     if (isBossFloor) {
       const preBossPool =
         bosses.length > 0
@@ -2083,23 +2082,17 @@ export function simulateRun(
           : normals.length > 0
             ? normals
             : nonBosses;
-      if (preBossPool === normals && bosses.length > 0) {
-        scoutedAroundElite = true;
-      }
       if (preBossPool.length > 0) {
         roomEncounters.push(rng.pickWeighted(preBossPool, (e) => e.weight));
       }
       roomEncounters.push(rng.pickWeighted(guardianPool, (e) => e.weight));
     } else if (nonBosses.length > 0) {
-      const f1SafeCutoff =
-        floorVisionDelta >= 2 ? 0.92 : floorVisionDelta > 0 ? 0.85 : floorVisionDelta < 0 ? 0.5 : 0.7;
+      const f1SafeCutoff = floorVisionDelta < 0 ? 0.5 : 0.7;
       const scoutAvoidsElite = floorVisionDelta > 0 && floorStartHpRatio < scoutHpCutoff && normals.length > 0;
-      const f1Roll = floor === 1 && normals.length > 0 ? rng.next() : 1;
-      const f1Safe = floor === 1 && normals.length > 0 && f1Roll < f1SafeCutoff;
-      if (scoutAvoidsElite || (f1Safe && floorVisionDelta > 0 && f1Roll >= 0.7)) {
-        scoutedAroundElite = true;
-      }
-      const pool = scoutAvoidsElite || f1Safe ? normals : nonBosses;
+      const pool =
+        scoutAvoidsElite || (floor === 1 && normals.length > 0 && rng.next() < f1SafeCutoff)
+          ? normals
+          : nonBosses;
       roomEncounters.push(rng.pickWeighted(pool, (e) => e.weight));
     }
 
@@ -2144,9 +2137,9 @@ export function simulateRun(
             `Floor ${floor} [Evade] 避开 ${enc.name} (本层敌意 +${String(fleeHostilityDelta)}, 视野 ${visLabel})`,
           );
         }
-        // +1/+2 vision lets the party scout around an encounter and still claim the floor's independent shrine relic (mirroring real src/sim).
+        // +vision lets the party scout around an encounter and still reach the floor's independent shrine relic (1 choice, mirroring real src/sim).
         if (visionRadiusDelta > 0 && enc.rewardRelicChoices > 0 && floor < effectiveMaxFloor) {
-          awardRelicChoices(visionRadiusDelta >= 2 ? 2 : 1);
+          awardRelicChoices(1);
         }
         continue;
       }
@@ -2243,16 +2236,10 @@ export function simulateRun(
         break;
       }
 
-      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss)
+      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss; visionRadius does not multiply shrine choices in src/sim)
       const isFinalBoss = floor === effectiveMaxFloor && enc.kind === 'boss';
       if (!isFinalBoss && enc.rewardRelicChoices > 0) {
-        const visionShrineChoices =
-          scoutedAroundElite && floorVisionDelta > 0
-            ? Math.max(floorVisionDelta >= 2 ? 3 : 2, enc.rewardRelicChoices)
-            : floorVisionDelta >= 2
-              ? Math.max(2, enc.rewardRelicChoices)
-              : enc.rewardRelicChoices;
-        awardRelicChoices(visionShrineChoices);
+        awardRelicChoices(enc.rewardRelicChoices);
       }
     }
 

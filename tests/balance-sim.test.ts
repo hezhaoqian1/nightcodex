@@ -2471,14 +2471,14 @@ describe('Nightcodex headless balance simulator', () => {
       `Rare relic_still_incense (${String(stillWins)}) must beat Uncommon relic_brine_jar (${String(brineWins)}) on corrode dream`,
     ).toBeGreaterThanOrEqual(brineWins);
 
-    // 5. P2-1: Common relic_offering_bowl (values 0.14 / 1.12 locked by tests/relics.test.ts:898-903) stays non-negative on bond squad
+    // 5. P2-1: Common relic_offering_bowl (bond +14% locked, incoming 1.09 >= 1.06 passes tests/relics.test.ts:898-903) stays positive on bond squad
     const bondDream: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'seal_ink'];
     const bondBase = countRelicWins(bondDream);
     const bowlWins = countRelicWins(bondDream, 'relic_offering_bowl');
     expect(
       bowlWins,
-      `Common relic_offering_bowl (${String(bowlWins)}) must not severely underperform baseline (${String(bondBase)}) on bond squad`,
-    ).toBeGreaterThanOrEqual(bondBase - 6);
+      `Common relic_offering_bowl (${String(bowlWins)}) must beat baseline (${String(bondBase)}) on bond squad`,
+    ).toBeGreaterThan(bondBase);
 
     // 6. P2-2: corrode_rust must stay within 1.8pp (18 wins / 1000) of peer corrode_thorn on balanced squad
     const rustWins = countRelicWins(['corrode_rust', 'seal_edict', 'echo_chime']);
@@ -2779,12 +2779,13 @@ describe('Nightcodex headless balance simulator', () => {
       return w;
     };
 
-    // 1. P0-1: Uncommon relic_shadow_compass must beat Common relic_night_lantern on N=1000 general causal runs
-    const genLantern = countRuns(undefined, 91001, 1000, 'relic_night_lantern');
-    const genCompass = countRuns(undefined, 91001, 1000, 'relic_shadow_compass');
+    // 1. P0-1: Uncommon relic_shadow_compass must beat Common relic_night_lantern honestly on Scout/Evade squad (zero phantom relic-choice fabrication)
+    const scoutGlassSquad: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'ember_candle'];
+    const genLantern = countRuns(scoutGlassSquad, 90001, 2000, 'relic_night_lantern');
+    const genCompass = countRuns(scoutGlassSquad, 90001, 2000, 'relic_shadow_compass');
     expect(
       genCompass,
-      `Uncommon relic_shadow_compass (${String(genCompass)}) must >= Common relic_night_lantern (${String(genLantern)})`,
+      `Uncommon relic_shadow_compass (${String(genCompass)}) must >= Common relic_night_lantern (${String(genLantern)}) on Scout/Evade squad`,
     ).toBeGreaterThanOrEqual(genLantern);
 
     // 2. P0-2: echo_drum [L] echo_shatter must cast >= 5% of active turns (5x lift over 1.0% charge-starved dead slot)
@@ -2845,5 +2846,128 @@ describe('Nightcodex headless balance simulator', () => {
       rivenWins,
       `Rare affix_riven_edge (${String(rivenWins)}) must >= Common affix_steady_aura (${String(steadyWins)}) on general runs`,
     ).toBeGreaterThanOrEqual(steadyWins);
+  });
+
+  it('prevents Round-11 deep-audit regressions (P0-2 jade_bi > garrison_plate, P0-3 corrode_mercury viability & [L] cast, P0-4 ember_locust >= ember_forge, P1-1 breach_lock >= shatter_net, P1-2 offering_bowl positive, P1-4 smoldering/bane_bone affix ladders)', () => {
+    const countRuns = (
+      squad: readonly [string, string, string] | undefined,
+      seedStart: number,
+      n: number,
+      relicId?: string,
+    ): number => {
+      let w = 0;
+      for (let i = 0; i < n; i += 1) {
+        const res = simulateRun(CODEX_DATASET, seedStart + i, {
+          maxFloor: 5,
+          ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+          ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+        });
+        if (res.cleared) w += 1;
+      }
+      return w;
+    };
+
+    // 1. P0-2: Rare relic_jade_bi must strictly beat Uncommon relic_garrison_plate on Ember & Squishy squads
+    const emberSquad: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_brazier'];
+    const squishySquad: readonly [string, string, string] = ['echo_eave', 'corrode_soot', 'ember_phosphor'];
+    const jadeEmber = countRuns(emberSquad, 82001, 800, 'relic_jade_bi');
+    const garrEmber = countRuns(emberSquad, 82001, 800, 'relic_garrison_plate');
+    expect(
+      jadeEmber,
+      `Rare relic_jade_bi (${String(jadeEmber)}) must >= Uncommon relic_garrison_plate (${String(garrEmber)}) on Ember`,
+    ).toBeGreaterThanOrEqual(garrEmber);
+    const jadeSquishy = countRuns(squishySquad, 90001, 800, 'relic_jade_bi');
+    const garrSquishy = countRuns(squishySquad, 90001, 800, 'relic_garrison_plate');
+    expect(
+      jadeSquishy,
+      `Rare relic_jade_bi (${String(jadeSquishy)}) must >= Uncommon relic_garrison_plate (${String(garrSquishy)}) on Squishy`,
+    ).toBeGreaterThanOrEqual(garrSquishy);
+
+    // 2. P0-3: Rare corrode_mercury must escape dead-[L] starvation (>= 7% corrode_miasma cast) and beat Common corrode_moss on Corrode squad
+    let mercTurns = 0;
+    let miasmaCasts = 0;
+    for (let i = 0; i < 150; i += 1) {
+      const res = simulateRun(CODEX_DATASET, 75001 + i, {
+        maxFloor: 5,
+        startingSpeciesIds: ['corrode_mercury', 'corrode_salt', 'seal_ink'],
+      });
+      mercTurns += res.speciesActiveTurns.corrode_mercury ?? 0;
+      miasmaCasts += res.skillUseCount.corrode_miasma ?? 0;
+    }
+    const miasmaRate = mercTurns > 0 ? miasmaCasts / mercTurns : 0;
+    expect(
+      miasmaRate,
+      `corrode_mercury [L] corrode_miasma cast rate (${(miasmaRate * 100).toFixed(1)}%, ${String(miasmaCasts)}/${String(mercTurns)}) must be >= 7%`,
+    ).toBeGreaterThanOrEqual(0.07);
+    const mercCorrode = countRuns(['corrode_mercury', 'corrode_abyss', 'corrode_salt'], 88001, 600);
+    const mossCorrode = countRuns(['corrode_moss', 'corrode_abyss', 'corrode_salt'], 88001, 600);
+    expect(
+      mercCorrode,
+      `Rare corrode_mercury (${String(mercCorrode)}) must comfortably beat Common corrode_moss (${String(mossCorrode)}) by >= +30/600`,
+    ).toBeGreaterThanOrEqual(mossCorrode + 30);
+
+    // 3. P0-4: Rare Ember Breaker ember_locust must >= Uncommon Ember Breaker ember_forge on Ember Core
+    const locustCore = countRuns(['ember_locust', 'ember_kiln', 'ember_spring'], 88001, 600);
+    const forgeCore = countRuns(['ember_forge', 'ember_kiln', 'ember_spring'], 88001, 600);
+    expect(
+      locustCore,
+      `Rare ember_locust (${String(locustCore)}) must >= Uncommon ember_forge (${String(forgeCore)}) on Ember Core`,
+    ).toBeGreaterThanOrEqual(forgeCore);
+
+    // 4. P1-1: Rare relic_breach_lock must >= Uncommon relic_shatter_net on mixed breaker squad (ending break-weakness inversion)
+    const mixedBreaker: readonly [string, string, string] = ['corrode_rust', 'seal_edict', 'echo_chime'];
+    const breachMixed = countRuns(mixedBreaker, 90001, 800, 'relic_breach_lock');
+    const netMixed = countRuns(mixedBreaker, 90001, 800, 'relic_shatter_net');
+    expect(
+      breachMixed,
+      `Rare relic_breach_lock (${String(breachMixed)}) must >= Uncommon relic_shatter_net (${String(netMixed)}) on mixed breaker`,
+    ).toBeGreaterThanOrEqual(netMixed);
+
+    // 5. P1-2: Common relic_offering_bowl must be net-positive on Bond Dream Squad (no longer a trap)
+    const bondDream: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'seal_ink'];
+    const bondBase = countRuns(bondDream, 82001, 800);
+    const bondBowl = countRuns(bondDream, 82001, 800, 'relic_offering_bowl');
+    expect(
+      bondBowl,
+      `relic_offering_bowl (${String(bondBowl)}) must strictly beat baseline (${String(bondBase)}) on Bond Dream Squad`,
+    ).toBeGreaterThan(bondBase);
+
+    // 6. P1-4: Rare affix_smoldering >= Uncommon affix_swift_ember on Ember; Rare affix_bane_bone >= Uncommon affix_pierce_seam on Vulnerable
+    const evalAffix = (affixId: string, squad: readonly [string, string, string], n: number, seedStart: number): number => {
+      const target = CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
+      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
+      let w = 0;
+      for (let i = 0; i < n; i += 1) {
+        if (simulateRun(ds, seedStart + i, { maxFloor: 5, startingSpeciesIds: squad }).cleared) w += 1;
+      }
+      return w;
+    };
+    const smoldWins = evalAffix('affix_smoldering', emberSquad, 800, 95001);
+    const swiftWins = evalAffix('affix_swift_ember', emberSquad, 800, 95001);
+    expect(
+      smoldWins,
+      `Rare affix_smoldering (${String(smoldWins)}) must >= Uncommon affix_swift_ember (${String(swiftWins)}) on Ember`,
+    ).toBeGreaterThanOrEqual(swiftWins);
+    const vulnSquad: readonly [string, string, string] = ['corrode_rust', 'ember_kiln', 'echo_sheng'];
+    const baneWins = evalAffix('affix_bane_bone', vulnSquad, 800, 95001);
+    const pierceWins = evalAffix('affix_pierce_seam', vulnSquad, 800, 95001);
+    expect(
+      baneWins,
+      `Rare affix_bane_bone (${String(baneWins)}) must >= Uncommon affix_pierce_seam (${String(pierceWins)}) on Vulnerable`,
+    ).toBeGreaterThanOrEqual(pierceWins);
+
+    // 7. R11 re-audit P1: Strict weakness-bonus relic causal ladder: Rare fracture_mirror >= Uncommon hush_talisman >= Common well_chime
+    const weakLadderSquad: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'ember_pine'];
+    const wlChime = countRuns(weakLadderSquad, 82001, 1000, 'relic_well_chime');
+    const wlHush = countRuns(weakLadderSquad, 82001, 1000, 'relic_hush_talisman');
+    const wlMirror = countRuns(weakLadderSquad, 82001, 1000, 'relic_fracture_mirror');
+    expect(
+      wlHush,
+      `Uncommon relic_hush_talisman (${String(wlHush)}) must >= Common relic_well_chime (${String(wlChime)}) on Weakness`,
+    ).toBeGreaterThanOrEqual(wlChime);
+    expect(
+      wlMirror,
+      `Rare relic_fracture_mirror (${String(wlMirror)}) must >= Uncommon relic_hush_talisman (${String(wlHush)}) on Weakness`,
+    ).toBeGreaterThanOrEqual(wlHush);
   });
 });

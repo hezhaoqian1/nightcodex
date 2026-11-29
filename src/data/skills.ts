@@ -175,9 +175,10 @@ export const SKILLS: readonly SkillDef[] = [
           bonusEffect: 'damage',
         },
       },
+      { kind: 'shield', power: 6 },
     ],
-    tags: ['payoff', 'detonate', 'pierce', 'seal', 'fire'],
-    description: '需目标≥2层印记：首段穿盾 14 点火伤，再引爆清空目标全部「印记」（每层追加 13 点火伤，先扣护盾），可直享队友落印池一步收割。',
+    tags: ['payoff', 'detonate', 'pierce', 'shield', 'seal', 'fire'],
+    description: '需目标≥2层印记：首段穿盾 14 点火伤，清印每层追 13 点火伤（先扣护盾），并自凝 6 点护盾稳住收割阵脚。',
   },
   {
     id: 'seal_shackle',
@@ -822,11 +823,11 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 11, echoRatio: 0.45 },
+      { kind: 'damage', power: 12, echoRatio: 0.45 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'backline', 'echo', 'fire'],
-    description: '无耗、+1 充能：越排满伤击敌后排（空顺延前排），造成 11 点火伤（蓄 45% 余响）并挂 2 层「回声」，单发凑齐断弦门槛。',
+    description: '无耗、+1 充能：越排满伤击敌后排（空顺延前排），造成 12 点火伤（蓄 45% 余响）并挂 2 层「回声」，单发凑齐断弦门槛。',
   },
   {
     id: 'echo_snap',
@@ -837,7 +838,7 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_back',
     cost: { type: 'stacks', statusId: 'echo', value: 2, from: 'target' },
     effects: [
-      { kind: 'damage', power: 10, pierceShield: true },
+      { kind: 'damage', power: 13, pierceShield: true },
       {
         kind: 'detonate_status',
         detonate: {
@@ -850,7 +851,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'backline', 'pierce', 'echo', 'fire'],
-    description: '需目标≥2层回声：越排锁定敌后排（空顺延前排），首段穿盾 10 点火伤，再清空全部「回声」每层追加 10 点火伤（先扣盾）。',
+    description: '需目标≥2层回声：越排锁定敌后排（空顺延前排），首段穿盾 13 点火伤，再清空全部「回声」每层追加 10 点火伤（先扣盾）。',
   },
   {
     id: 'echo_surge',
@@ -1200,7 +1201,9 @@ export const SKILLS: readonly SkillDef[] = [
     trigger: 'active',
     target: 'enemy_single',
     cost: { type: 'stacks', statusId: 'corrode', value: 2, from: 'target' },
+    chargeGain: 1,
     effects: [
+      { kind: 'strip_shield', power: 14 },
       { kind: 'damage', power: 10 },
       {
         kind: 'detonate_status',
@@ -1212,10 +1215,11 @@ export const SKILLS: readonly SkillDef[] = [
           bonusEffect: 'damage',
         },
       },
+      { kind: 'shield', power: 8 },
       { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 2, target: 'target' } },
     ],
-    tags: ['payoff', 'detonate', 'control', 'charge_lock', 'corrode', 'metal'],
-    description: '需目标 ≥2 层「腐蚀」：造成 10 点金行伤害，引爆清空其全部「腐蚀」（每层追加 11 点金伤，均先扣护盾），并附 2 层「封能」（回合末减 1 层，后手亦锁下轮充能）。',
+    tags: ['payoff', 'detonate', 'shield_break', 'shield', 'control', 'charge_lock', 'corrode', 'metal'],
+    description: '需目标≥2蚀、+1充能：先剥14盾，打10金伤并清蚀每层+11伤（先扣盾），自凝8盾并附2层「封能」（回合末-1层，后手亦锁次轮充能）。',
   },
   {
     id: 'seal_pin',
@@ -1416,11 +1420,12 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 8, hits: 2, echoRatio: 0.55 },
+      { kind: 'damage', power: 8, hits: 2, echoRatio: 0.5 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'target' } },
+      { kind: 'shield', power: 6 },
     ],
-    tags: ['generator', 'multi_hit', 'echo', 'wood'],
-    description: '获 1 充能：轻振漆斗笙管连吹单体，打出 2 段每段 8 点木行伤害，蓄积 55% 高额回声余响（回合末/换阵释放）并挂 1 层「回声」，兼顾速铺与换阵爆发。',
+    tags: ['generator', 'multi_hit', 'shield', 'echo', 'wood'],
+    description: '无耗、+1 充能：轻振漆斗笙管连吹单体，2 段各 8 点木伤（蓄 50% 余响）挂 1 层「回声」并自凝 6 点护盾。',
   },
   {
     id: 'echo_chorus',
@@ -1509,10 +1514,10 @@ export const SKILLS: readonly SkillDef[] = [
           bonusEffect: 'weakness',
         },
       },
-      { kind: 'shield', power: 6 },
+      { kind: 'shield', power: 5 },
     ],
     tags: ['payoff', 'shield_break', 'detonate', 'self_damage', 'shield', 'weakness', 'bond_setup', 'ember', 'metal'],
-    description: '自损 10% 最大气血：剥敌前排 12 盾并打 14 金伤，借全薪每层 +6 伤转虚弱（至多 3 层、仅耗 1 薪），自凝 6 盾；气血≤消耗值禁放。',
+    description: '自损 10% 最大气血：剥敌前排 12 盾并打 14 金伤，借全薪每层 +6 伤转虚弱（至多 3 层、仅耗 1 薪），自凝 5 盾；气血≤消耗值禁放。',
   },
   {
     id: 'ember_signal',
@@ -1855,11 +1860,11 @@ export const SKILLS: readonly SkillDef[] = [
     effects: [
       { kind: 'damage', power: 7, hits: 2, echoRatio: 0.4 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 2, target: 'target' } },
-      { kind: 'calm_hostility', hostilityDelta: -6 },
+      { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
-    tags: ['generator', 'multi_hit', 'calm', 'bond_setup', 'echo', 'wood'],
+    tags: ['generator', 'multi_hit', 'vulnerable', 'echo', 'wood'],
     description:
-      '获 1 充能：沉擂空木古鼓连震敌前排（空顺延后排），2 段各 7 点木伤并蓄 40% 余响（回合末/换阵释放），叠 2 层「回声」并降 6 点敌意。',
+      '获 1 充能：沉擂空木古鼓连震敌前排（空顺延后排），2 段各 7 点木伤蓄 40% 余响，叠 2 层「回声」与 2 层「易伤」（次轮留 1 层）。',
   },
   {
     id: 'echo_reverberate',
@@ -2045,9 +2050,10 @@ export const SKILLS: readonly SkillDef[] = [
         },
       },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
+      { kind: 'shield', power: 12 },
     ],
-    tags: ['payoff', 'breaker', 'shield_break', 'detonate', 'self_damage', 'vulnerable', 'ember', 'wood'],
+    tags: ['payoff', 'breaker', 'shield_break', 'detonate', 'self_damage', 'vulnerable', 'shield', 'ember', 'wood'],
     description:
-      '自损 10% 最大气血：敌前排（前排空顺延后排）剥 22 盾、14 木伤，燃尽「薪火」每层 +8 伤挂 2 易伤（回合末 -1 层）；0 薪无追伤，气血≤消耗值禁放（须留≥1血）。',
+      '自损10%最大气血：敌前排剥22盾、14木伤，燃尽「薪火」每层+8伤挂2易伤（次轮留1层）并自凝12盾；0薪无追伤，血≤耗禁放。',
   },
 ];
