@@ -268,6 +268,10 @@ export function mountCodexModal(
   let previouslyFocused: HTMLElement | null = null;
   let undiscoveredCollapsed = false;
   let renderedCardButtons: HTMLButtonElement[] = [];
+  const cardCacheBySpecies = new Map<
+    string,
+    { readonly key: string; readonly button: HTMLButtonElement }
+  >();
   const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
 
   // =========================================================================
@@ -642,41 +646,41 @@ export function mountCodexModal(
       detailPane.appendChild(hintBox);
     }
 
-    // Clear acquisition guidance box: tells the player where & how to get this beast
+    // Clear acquisition guidance box: compact single-line for bound beasts so stats + playstyleTip sit above the fold
     const habitatDesc = entry.habitatLabel ?? '深层夜墟';
-    const acqBox = createEl(
-      'section',
-      boundCount > 0
-        ? 'nc-codex-acq-box nc-codex-acq-box--bound'
-        : isSeen
-          ? 'nc-codex-acq-box nc-codex-acq-box--seen'
-          : 'nc-codex-acq-box',
-    );
-    acqBox.appendChild(
-      createEl(
-        'h4',
-        'nc-detail-section-title',
-        boundCount > 0
-          ? '收录状态 · 已入谱'
-          : isSkipped
+    if (boundCount > 0) {
+      const boundStrip = createEl(
+        'div',
+        'nc-codex-acq-box nc-codex-acq-box--bound nc-codex-acq-box--compact',
+        `✓ 已永久入谱（${habitatDesc}，结契 ×${boundCount}）· 持续生效下局共鸣`,
+      );
+      detailPane.appendChild(boundStrip);
+    } else {
+      const acqBox = createEl(
+        'section',
+        isSeen ? 'nc-codex-acq-box nc-codex-acq-box--seen' : 'nc-codex-acq-box',
+      );
+      acqBox.appendChild(
+        createEl(
+          'h4',
+          'nc-detail-section-title',
+          isSkipped
             ? '收录状态 · 刻意暂略'
             : isSeen
               ? '曾遇目标 · 结契指引'
               : '结契指引 · 如何入谱',
-      ),
-    );
-    const acqText =
-      boundCount > 0
-        ? `已永久收录（出没于${habitatDesc}，累计结契 ${boundCount} 次），持续为后续每局提供兽谱全局共鸣加成。`
-        : isSkipped
-          ? `你已将此兽标为暂略（出没于${habitatDesc}）；「下一只待契」与「待追寻」列表会自动跳过它。`
-          : isSeen
-            ? `已交锋记录档案（出没于${habitatDesc}）；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中压低血量或叠出虚弱后按 [P] 尝试结契。`
-            : `建议深入${habitatDesc}探查，遭遇此族系异兽后即可解锁档案并按 [P] 尝试结契。`;
-    acqBox.appendChild(createEl('p', 'nc-codex-acq-text', acqText));
-    detailPane.appendChild(acqBox);
+        ),
+      );
+      const acqText = isSkipped
+        ? `你已将此兽标为暂略（出没于${habitatDesc}）；「下一只待契」与「待追寻」列表会自动跳过它。`
+        : isSeen
+          ? `已交锋记录档案（出没于${habitatDesc}）；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中压低血量或叠出虚弱后按 [P] 尝试结契。`
+          : `建议深入${habitatDesc}探查，遭遇此族系异兽后即可解锁档案并按 [P] 尝试结契。`;
+      acqBox.appendChild(createEl('p', 'nc-codex-acq-text', acqText));
+      detailPane.appendChild(acqBox);
+    }
 
-    // Base stats & innate skills for revealed beasts so Codex works as a real tactical build planner
+    // Base stats strip for revealed beasts
     if (revealed && entry.baseStats !== undefined) {
       const statsSection = createEl('section', 'nc-detail-section');
       statsSection.appendChild(createEl('h4', 'nc-detail-section-title', '基础属性'));
@@ -695,6 +699,46 @@ export function mountCodexModal(
       }
       statsSection.appendChild(statsGrid);
       detailPane.appendChild(statsSection);
+    }
+
+    // Extract playstyleTip & weaknessNote (explicit fields or fallback parse) and display ABOVE skills above the fold
+    let displayLore = entry.lore;
+    let displayPlaystyle = entry.playstyleTip?.trim() ?? '';
+    let displayWeakness = entry.weaknessNote?.trim() ?? '';
+    if (revealed) {
+      let cleanLore = entry.lore.trim();
+      const weakStart = cleanLore.lastIndexOf('（弱点：');
+      if (weakStart >= 0 && cleanLore.endsWith('）')) {
+        if (!displayWeakness) {
+          displayWeakness = cleanLore.slice(weakStart + '（弱点：'.length, -1).trim();
+        }
+        cleanLore = cleanLore.slice(0, weakStart).trim();
+      }
+      const playIdx = cleanLore.indexOf('【玩法说明】');
+      if (playIdx >= 0) {
+        if (!displayPlaystyle) {
+          displayPlaystyle = cleanLore.slice(playIdx + '【玩法说明】'.length).trim();
+        }
+        cleanLore = cleanLore.slice(0, playIdx).trim();
+      }
+      displayLore = cleanLore.length > 0 ? cleanLore : entry.lore;
+    }
+
+    if (revealed && (displayPlaystyle.length > 0 || displayWeakness.length > 0)) {
+      const playSection = createEl('section', 'nc-detail-section');
+      const playCard = createEl('div', 'nc-codex-playstyle-card');
+      playCard.appendChild(createEl('h4', 'nc-codex-playstyle-title', '玩法要点与弱点'));
+      if (displayPlaystyle.length > 0) {
+        playCard.appendChild(createEl('p', 'nc-codex-playstyle-text', displayPlaystyle));
+      }
+      if (displayWeakness.length > 0) {
+        const weakRow = createEl('p', 'nc-codex-weakness-note');
+        weakRow.appendChild(createEl('span', 'nc-codex-weakness-tag', '弱点'));
+        weakRow.appendChild(createEl('span', undefined, displayWeakness));
+        playCard.appendChild(weakRow);
+      }
+      playSection.appendChild(playCard);
+      detailPane.appendChild(playSection);
     }
 
     if (revealed && entry.skills !== undefined && entry.skills.length > 0) {
@@ -737,14 +781,14 @@ export function mountCodexModal(
       detailPane.appendChild(skillsSection);
     }
 
-    // Lore section
+    // Lore section (clean flavor text without duplicating surfaced playstyle/weakness notes)
     const loreSection = createEl('section', 'nc-detail-section');
     loreSection.appendChild(createEl('h4', 'nc-detail-section-title', '兽谱纪要'));
     const loreText = createEl(
       'p',
       'nc-detail-lore',
       revealed
-        ? entry.lore
+        ? displayLore
         : '此兽尚隐于深层夜雾之中，遭遇后方可记录完整档案与特征词条。',
     );
     loreSection.appendChild(loreText);
@@ -839,6 +883,20 @@ export function mountCodexModal(
     const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
     const isSeen = boundCount <= 0 && !isSkipped && entry.discovered;
     const isUndiscovered = boundCount <= 0 && !isSkipped && !entry.discovered;
+    const stateTag = boundCount > 0 ? 'b' : isSkipped ? 'k' : isSeen ? 's' : 'u';
+    const cacheKey = `${entry.speciesId}|${entry.name}|${entry.clan}|${entry.element}|${entry.rarity}|${revealed ? '1' : '0'}|${stateTag}|${boundCount}|${entry.habitatLabel ?? ''}|${entry.bondHint ? '1' : '0'}`;
+    const cached = cardCacheBySpecies.get(entry.speciesId);
+    if (cached && cached.key === cacheKey) {
+      cached.button.classList.toggle('nc-codex-card--selected', isSelected);
+      cached.button.setAttribute('aria-pressed', String(isSelected));
+      if (isSelected) {
+        cached.button.setAttribute('aria-current', 'true');
+      } else {
+        cached.button.removeAttribute('aria-current');
+      }
+      return cached.button;
+    }
+
     const cardClasses = [
       'nc-codex-card',
       isSelected ? 'nc-codex-card--selected' : '',
@@ -964,6 +1022,7 @@ export function mountCodexModal(
     }
     card.appendChild(footerRow);
 
+    cardCacheBySpecies.set(entry.speciesId, { key: cacheKey, button: card });
     return card;
   }
 
@@ -1397,7 +1456,7 @@ export function mountCodexModal(
       const skillSig = (e.skills ?? [])
         .map((s) => `${s.id}:${s.trigger}:${s.costTag ?? ''}:${s.rowTarget ?? ''}`)
         .join(',');
-      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${affixSig}:${statSig}:${skillSig}`;
+      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}`;
     }
     return sig;
   }
@@ -1485,6 +1544,8 @@ export function mountCodexModal(
     guideLocateBtn.removeEventListener('click', onGuideLocateClick);
     guideMissingBtn.removeEventListener('click', onGuideMissingClick);
     window.removeEventListener('keydown', onWindowKeyDown, true);
+    cardCacheBySpecies.clear();
+    renderedCardButtons = [];
     backdrop.remove();
   }
 

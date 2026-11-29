@@ -107,8 +107,12 @@ export {
   collectCreatureAffixOnHitOps,
   computeFleeHostilityDelta,
   computeRelicCombatProfile,
+  consumeRelicStatusBonus,
+  markOnceKeysConsumed,
   resolveAttackerRelicModifiers,
+  serializeTriggeredOnceKeys,
   type AttackerRelicModifiers,
   type RelicCombatProfile,
+  type RelicStatusBonusEntry,
   type RelicStatusOp,
 } from './relics';

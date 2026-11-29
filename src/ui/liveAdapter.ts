@@ -416,7 +416,7 @@ function projectStatuses(
 function computeSelfHpCostDeltaBp(
   unit: CreatureInstance,
   skillElement: Element | undefined,
-  battleTurn: number,
+  triggeredOnceKeys: readonly string[] | undefined,
   relics: RunState['relics'] | undefined,
   index: ContentIndex,
 ): number {
@@ -429,11 +429,14 @@ function computeSelfHpCostDeltaBp(
     const def = index.relicsById.get(relic.id);
     if (!def) continue;
     const trigs = def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
-    for (const trig of trigs) {
-      if (trig.hook !== 'on_hit' || trig.op.op !== 'modify_self_hp_cost_bp') continue;
+    for (let trigIdx = 0; trigIdx < trigs.length; trigIdx += 1) {
+      const trig = trigs[trigIdx];
+      if (!trig || trig.hook !== 'on_hit' || trig.op.op !== 'modify_self_hp_cost_bp') continue;
       if (trig.clanFilter !== undefined && trig.clanFilter !== unit.clan) continue;
       if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) continue;
-      if (trig.oncePerBattle === true && battleTurn > 1) continue;
+      if (trig.oncePerBattle === true && triggeredOnceKeys?.includes(`relic:${relic.id}:${trigIdx}`)) {
+        continue;
+      }
       const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
       deltaBp += Math.max(-7500, Math.min(10000, val));
     }
@@ -476,7 +479,7 @@ function projectUnitSkills(
   backRowTarget?: CreatureInstance,
   hasExplicitTarget = false,
   relics?: RunState['relics'],
-  battleTurn = 1,
+  triggeredOnceKeys?: readonly string[],
 ): readonly SkillSlotView[] {
   const keyHints = ['J', 'K', 'L'] as const;
   const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
@@ -527,7 +530,7 @@ function projectUnitSkills(
         const selfHpCostDeltaBp = computeSelfHpCostDeltaBp(
           unit,
           def?.element ?? unit.element,
-          battleTurn,
+          triggeredOnceKeys,
           relics,
           index,
         );
@@ -625,7 +628,7 @@ function projectUnit(
   backRowTarget?: CreatureInstance,
   hasExplicitTarget = false,
   relics?: RunState['relics'],
-  battleTurn = 1,
+  triggeredOnceKeys?: readonly string[],
 ): UnitView {
   const skills =
     side === 'ally'
@@ -637,7 +640,7 @@ function projectUnit(
           backRowTarget,
           hasExplicitTarget,
           relics,
-          battleTurn,
+          triggeredOnceKeys,
         )
       : [];
   const statuses = projectStatuses(unit.statuses);
@@ -821,6 +824,34 @@ function projectCodexSpeciesSkills(
   return out;
 }
 
+function extractCodexNotes(rawDescription: string): {
+  readonly playstyleTip?: string;
+  readonly weaknessNote?: string;
+} {
+  let working = rawDescription.trim();
+  let weaknessNote: string | undefined;
+  const weakStart = working.lastIndexOf('（弱点：');
+  if (weakStart >= 0 && working.endsWith('）')) {
+    const cleaned = working.slice(weakStart + '（弱点：'.length, -1).trim();
+    if (cleaned.length > 0) {
+      weaknessNote = cleaned;
+    }
+    working = working.slice(0, weakStart).trim();
+  }
+  let playstyleTip: string | undefined;
+  const playIdx = working.indexOf('【玩法说明】');
+  if (playIdx >= 0) {
+    const cleaned = working.slice(playIdx + '【玩法说明】'.length).trim();
+    if (cleaned.length > 0) {
+      playstyleTip = cleaned;
+    }
+  }
+  return {
+    ...(playstyleTip !== undefined ? { playstyleTip } : {}),
+    ...(weaknessNote !== undefined ? { weaknessNote } : {}),
+  };
+}
+
 function projectCodex(state: RunState, index: ContentIndex): CodexView {
   const { codex } = state;
   const addedIds = new Set<string>();
@@ -833,6 +864,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     const discovered = rec !== undefined && (rec.seenCount > 0 || rec.pactedCount > 0);
     const habitat = formatHabitat(index.habitatBySpecies.get(sp.id));
     const speciesSkills = discovered ? projectCodexSpeciesSkills(sp.skillIds, index) : [];
+    const notes = discovered ? extractCodexNotes(sp.description) : {};
     entries.push({
       speciesId: sp.id,
       name: sp.name,
@@ -854,6 +886,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
               spd: safeNonNegInt(sp.baseStats.spd, 1),
             },
             skills: speciesSkills,
+            ...notes,
           }
         : {}),
     });
@@ -1643,7 +1676,7 @@ function projectWithIndex(
       backRowEnemyTarget,
       hasExplicitTarget,
       state.relics,
-      state.battle?.turn ?? 1,
+      state.battle?.triggeredOnceKeys,
     ),
   );
   const codex = projectCodex(state, index);

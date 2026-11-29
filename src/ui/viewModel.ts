@@ -169,6 +169,8 @@ export interface CodexEntryView {
   readonly habitatLabel?: string;
   readonly baseStats?: CodexBaseStatsView;
   readonly skills?: readonly CodexSkillSummaryView[];
+  readonly playstyleTip?: string;
+  readonly weaknessNote?: string;
 }
 
 export interface CodexNextTargetView {

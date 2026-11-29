@@ -190,6 +190,7 @@
   background: var(--nc-bg-panel);
   border-style: dashed;
   border-color: var(--nc-border-strong);
+  box-shadow: none;
   color: var(--nc-text-secondary);
 }
 
@@ -336,11 +337,11 @@
 }
 
 .nc-battle-action-btn:disabled {
-  opacity: 0.82;
   cursor: not-allowed;
-  background: rgba(14, 20, 34, 0.72);
+  background: rgba(14, 20, 34, 0.9);
   border-style: dashed;
   border-color: var(--nc-border-strong);
+  box-shadow: none;
   color: var(--nc-text-secondary);
 }
 
@@ -556,14 +557,14 @@
 
 .nc-skill-popover {
   position: absolute;
-  left: 0;
-  bottom: calc(100% + 8px);
+  left: calc(100% + 12px);
+  bottom: 0;
   z-index: 48;
-  width: min(460px, 100%);
-  padding: 9px 11px;
+  width: min(454px, calc(100vw - 814px));
+  padding: 8px 11px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   pointer-events: none;
   background: rgba(14, 20, 34, 0.98);
   border-color: var(--nc-amber-primary);
@@ -1354,13 +1355,13 @@
 .nc-relic-popover {
   position: absolute;
   right: 0;
-  bottom: calc(100% + 10px);
-  width: 288px;
-  padding: 10px 12px;
+  bottom: calc(100% + 6px);
+  width: 312px;
+  padding: 7px 10px;
   z-index: 45;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   background: rgba(18, 25, 43, 0.98);
   border: 1px solid var(--nc-amber-primary);
   box-shadow: inset 0 0 0 1px var(--nc-amber-muted);
@@ -1372,13 +1373,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--nc-border-subtle);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nc-border-strong);
 }
 
 .nc-relic-pop-name {
   font-family: var(--nc-font-serif);
-  font-size: var(--nc-fs-md);
+  font-size: var(--nc-fs-base);
   font-weight: 700;
   color: var(--nc-text-primary);
 }
@@ -1396,12 +1397,12 @@
 .nc-relic-pop-row {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
+  gap: 1px;
+  padding: 4px 7px;
   border-radius: 2px;
   background: var(--nc-bg-panel);
   font-size: var(--nc-fs-xs);
-  line-height: 1.45;
+  line-height: 1.35;
 }
 
 .nc-relic-pop-row--upside {
@@ -1427,7 +1428,8 @@
 
 .nc-relic-pop-desc {
   color: var(--nc-text-primary);
-  font-size: var(--nc-fs-sm);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
 }
 
 .nc-relic-pop-foot {
@@ -1696,7 +1698,7 @@
 
 .nc-codex-card--undiscovered .nc-codex-card-stage {
   border-style: dashed;
-  border-color: var(--nc-border-subtle);
+  border-color: var(--nc-border-strong);
   background: var(--nc-bg-abyss);
 }
 
@@ -1755,7 +1757,7 @@
   height: 64px;
   margin-top: 20px;
   border-radius: 2px;
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   background: var(--nc-bg-abyss);
   display: flex;
   align-items: center;
@@ -2048,9 +2050,15 @@
   }
 
   .nc-relic-popover {
-    width: 340px;
-    padding: 8px 10px;
-    gap: 5px;
+    width: min(312px, calc(100vw - 24px));
+    padding: 7px 9px;
+    gap: 4px;
+  }
+
+  .nc-skill-popover {
+    left: 0;
+    bottom: calc(100% + 8px);
+    width: min(440px, 100%);
   }
 
   .nc-relic-pop-desc {
@@ -2103,9 +2111,10 @@
 }
 
 .nc-coach-strip--explore {
-  left: var(--nc-safe-pad);
-  bottom: 168px;
-  max-width: min(740px, calc(100% - 32px));
+  top: calc(var(--nc-topbar-h) + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(660px, calc(100vw - 440px));
 }
 
 .nc-coach-strip--battle {
@@ -2113,6 +2122,13 @@
   bottom: 144px;
   width: min(476px, calc(100% - 804px));
   flex-wrap: nowrap;
+}
+
+.nc-hud--skill-open .nc-coach-strip--battle,
+.nc-hud--relic-open .nc-coach-strip--battle {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .nc-coach-tag {
@@ -2270,7 +2286,7 @@
   padding: 6px 10px;
   border-radius: var(--nc-radius);
   background: rgba(14, 20, 34, 0.9);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   border-left: 3px solid var(--nc-border-strong);
 }
 
@@ -2384,7 +2400,7 @@
 }
 
 .nc-codex-card--bound .nc-codex-card-stage {
-  border-color: var(--nc-jade-mid);
+  border-color: var(--nc-ally-teal);
   background: radial-gradient(circle at 50% 45%, rgba(60, 126, 123, 0.34) 0%, var(--nc-bg-abyss) 78%);
 }
 
@@ -2448,7 +2464,7 @@
 .nc-codex-card-bound--skipped {
   border: 1px dashed var(--nc-danger-coral);
   color: var(--nc-danger-coral);
-  background: rgba(230, 141, 128, 0.14);
+  background: var(--nc-ink-deep);
 }
 
 .nc-codex-card-foot {
@@ -2534,6 +2550,62 @@
 .nc-codex-acq-box--bound {
   border-left-color: var(--nc-ally-teal);
   background: rgba(24, 52, 58, 0.42);
+}
+
+.nc-codex-acq-box--compact {
+  padding: 5px 9px;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-jade-bright);
+  line-height: 1.35;
+}
+
+.nc-codex-playstyle-card {
+  padding: 7px 9px;
+  border-radius: var(--nc-radius);
+  background: rgba(42, 32, 18, 0.56);
+  border: 1px solid var(--nc-amber-primary);
+  border-left: 3px solid var(--nc-amber-bright);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nc-codex-playstyle-title {
+  margin: 0;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--nc-amber-bright);
+}
+
+.nc-codex-playstyle-text {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.45;
+  color: var(--nc-text-primary);
+}
+
+.nc-codex-weakness-note {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(226, 164, 79, 0.34);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.4;
+  color: var(--nc-text-secondary);
+}
+
+.nc-codex-weakness-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-danger-coral);
+  background: var(--nc-ink-deep);
+  color: var(--nc-danger-coral);
+  font-weight: 700;
 }
 
 .nc-codex-acq-box--seen {
@@ -2932,8 +3004,9 @@
   }
 
   .nc-coach-strip--explore {
-    bottom: 158px;
-    max-width: min(610px, calc(100% - 24px));
+    top: calc(var(--nc-topbar-h) + 8px);
+    bottom: auto;
+    max-width: min(520px, calc(100vw - 380px));
     padding: 6px 10px;
   }
 
@@ -3041,7 +3114,7 @@
   }
 
   .nc-relic-popover {
-    width: min(340px, calc(100vw - 24px));
+    width: min(312px, calc(100vw - 24px));
   }
 
   .nc-codex-detail-pane {
