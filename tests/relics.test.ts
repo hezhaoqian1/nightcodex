@@ -795,7 +795,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_war_drum',
         squad: ['seal_stele', 'ember_shrine', 'corrode_salt'],
         check: ({ baseDescend, relicDescend }) => {
-          // +16% extra between-floor healing on descend
+          // +17% extra between-floor healing on descend
           expect(relicDescend.party.members[0]!.hp).toBeGreaterThan(baseDescend.party.members[0]!.hp);
         },
       },
@@ -803,7 +803,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_bronze_clepsydra',
         squad: ['seal_script', 'seal_jade', 'echo_well'],
         check: ({ baseT1, relicT1 }) => {
-          // Lossless v1.3 clanFilter:'seal' +28% damage amplifier lowers enemy HP faster (deduplicated from relic_seal_tablet)
+          // Lossless v1.3 clanFilter:'seal' +34% damage amplifier lowers enemy HP faster (deduplicated from relic_seal_tablet)
           expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
@@ -838,7 +838,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_abyss_inkstone',
         squad: ['echo_tide', 'corrode_abyss', 'ember_phosphor'],
         check: ({ baseT1, relicT1 }) => {
-          // Lossless v1.3 elementFilter:'water' +36% burst offense on echo_tide's echo_surge lowers enemy HP faster
+          // Lossless v1.3 elementFilter:'water' +38% burst offense on echo_tide's echo_surge lowers enemy HP faster
           expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
@@ -855,7 +855,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_offering_bowl',
         squad: ['seal_ink', 'echo_well', 'corrode_moss'],
         check: ({ baseEnter, relicEnter }) => {
-          // +1400 bp pact bonus with +13% incoming damage risk reflected in intent
+          // +1400 bp pact bonus with +12% incoming damage risk reflected in intent
           expect(relicEnter.battle!.pactFactors.chanceBp).toBe(
             baseEnter.battle!.pactFactors.chanceBp + 1400,
           );
