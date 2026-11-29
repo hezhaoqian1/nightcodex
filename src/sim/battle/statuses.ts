@@ -232,11 +232,11 @@ export function decayTransientStatuses(unit: CreatureInstance): CreatureInstance
 }
 
 /**
- * Clears all transient in-battle statuses (including `weakness`) when returning to exploration.
+ * Clears all transient in-battle statuses (including `weakness`) and shields when returning to exploration.
  */
 export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
-  if (unit.statuses.length === 0 && unit.weakness === 0) {
+  if (unit.statuses.length === 0 && unit.weakness === 0 && unit.shield === 0) {
     return unit;
   }
-  return { ...unit, statuses: [], weakness: 0 };
+  return { ...unit, statuses: [], weakness: 0, shield: 0 };
 }

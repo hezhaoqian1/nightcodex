@@ -3179,6 +3179,7 @@ export function runStandaloneBattleTrace(
         member.statuses.vulnerable = 0;
         member.statuses.charge_lock = 0;
         member.pendingEchoDamage = 0;
+        member.shield = 0;
         if (member.hp > 0 && member.hp < member.maxHp) {
           const healAmount = Math.min(
             member.maxHp - member.hp,

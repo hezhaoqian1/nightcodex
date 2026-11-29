@@ -1,10 +1,12 @@
 import type {
+  AffixDef,
   AtomicOp,
   Clan,
   ContentPack,
   CreatureInstance,
   Element,
   PartyState,
+  Rarity,
   RelicDef,
   RelicInstance,
   SimEvent,
@@ -1161,6 +1163,112 @@ export function applyRelicPickupMaxHpMod(
     };
   });
   return changed ? { ...party, members: nextMembers } : party;
+}
+
+function affixRarityWeight(rarity: Rarity): number {
+  if (rarity === 'common') return 10;
+  if (rarity === 'uncommon') return 6;
+  if (rarity === 'rare') return 3;
+  return 10;
+}
+
+/**
+ * Pure-integer deterministic affix roller mirroring `tools/balance/sim.ts` rarity weights
+ * (`common: 10`, `uncommon: 6`, `rare: 3`, fallback `10`; 45% chance for 2 affixes when >= 2 exist).
+ */
+export function rollDeterministicAffixes(
+  content: ContentPack | undefined,
+  nextUint32: () => number,
+): readonly string[] {
+  if (content === undefined || content.affixes.length === 0) {
+    return [];
+  }
+
+  const pool: { readonly id: string; readonly rarity: Rarity }[] = [];
+  const seenIds = new Set<string>();
+  for (const affix of content.affixes as readonly AffixDef[]) {
+    const trimmed = affix.id.trim();
+    if (trimmed.length === 0 || isUnsafeRecordKey(trimmed) || seenIds.has(trimmed)) {
+      continue;
+    }
+    seenIds.add(trimmed);
+    pool.push({ id: trimmed, rarity: affix.rarity });
+  }
+  if (pool.length === 0) {
+    return [];
+  }
+
+  const countRoll = (nextUint32() >>> 0) % 10000;
+  const count = countRoll < 4500 && pool.length >= 2 ? 2 : 1;
+  const chosen: string[] = [];
+  const used = new Set<string>();
+
+  for (let i = 0; i < count; i += 1) {
+    const remaining = pool.filter((entry) => !used.has(entry.id));
+    if (remaining.length === 0) {
+      break;
+    }
+    let totalWeight = 0;
+    for (const entry of remaining) {
+      totalWeight += affixRarityWeight(entry.rarity);
+    }
+    if (totalWeight <= 0) {
+      break;
+    }
+    let roll = (nextUint32() >>> 0) % totalWeight;
+    let picked = remaining[remaining.length - 1]!;
+    for (const entry of remaining) {
+      const weight = affixRarityWeight(entry.rarity);
+      if (roll < weight) {
+        picked = entry;
+        break;
+      }
+      roll -= weight;
+    }
+    used.add(picked.id);
+    chosen.push(picked.id);
+  }
+
+  return chosen;
+}
+
+/**
+ * Applies all currently active `modify_max_hp_bp` relics to a single creature's `maxHp`
+ * using the exact sequential half-up integer basis-point math of `applyRelicPickupMaxHpMod`.
+ */
+export function applyActiveRelicMaxHpMods(
+  baseMaxHp: number,
+  relics: readonly RelicInstance[] | undefined,
+  content?: ContentPack,
+): number {
+  let maxHp = clampInt(baseMaxHp, 1, MAX_SAFE_UNIT_HP, 1);
+  if (content === undefined || content.relics.length === 0) {
+    return maxHp;
+  }
+  const activeRelics = collectActiveRelics(relics);
+  if (activeRelics.length === 0) {
+    return maxHp;
+  }
+  for (const relic of activeRelics) {
+    const def = content.relics.find((r) => r.id === relic.id);
+    if (def === undefined) {
+      continue;
+    }
+    let rawMaxHpDeltaBp = 0;
+    for (const trig of collectRelicEffects(def)) {
+      if (trig.op.op === 'modify_max_hp_bp') {
+        rawMaxHpDeltaBp += clampInt(trig.op.value, -5000, 10000);
+      }
+    }
+    const maxHpDeltaBp = clampInt(rawMaxHpDeltaBp, -5000, 10000);
+    if (maxHpDeltaBp !== 0) {
+      maxHp = Math.max(
+        1,
+        Math.min(MAX_SAFE_UNIT_HP, Math.floor((maxHp * (BP_UNIT + maxHpDeltaBp) + 5000) / BP_UNIT)),
+      );
+    }
+  }
+  return maxHp;
 }
 
 /**
