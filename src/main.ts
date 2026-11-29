@@ -23,6 +23,20 @@ import {
   type TileKind,
   type WuXingRelation,
 } from './sim/index';
+import {
+  clearRunSave,
+  hasCodexChanged,
+  hasNewRelics,
+  loadMetaSave,
+  loadRunSave,
+  mergeMetaFromRun,
+  parseBootQuery,
+  resolveBootPlan,
+  saveMetaProgress,
+  saveRunState,
+  type BootSaveNotice,
+  type MetaProgress,
+} from './save/storage';
 
 const CANVAS_WIDTH = 1280;
 const CANVAS_HEIGHT = 720;
@@ -404,6 +418,29 @@ interface StepCombatAnalysis {
   readonly floorDescended: boolean;
 }
 
+function createEmptyStepCombatAnalysis(): StepCombatAnalysis {
+  return {
+    backRowEventIndices: new Set<number>(),
+    backRowHitByUid: new Map<string, PartyHitRecord>(),
+    frontHitByUid: new Map<string, PartyHitRecord>(),
+    backRowHits: [],
+    frontHits: [],
+    playerHits: [],
+    manualSwitch: null,
+    autoSwitches: [],
+    ignoredReason: null,
+    fleeBlocked: false,
+    weaknessApplied: 0,
+    weaknessTotal: 0,
+    pactOutcome: null,
+    healTotal: 0,
+    shieldGained: 0,
+    castSkillId: null,
+    shrineClaimed: false,
+    floorDescended: false,
+  };
+}
+
 function resolveWuXingMatchup(attacker: Element, defender: Element): WuXingRelation {
   if (WUXING_ADVANTAGE_TARGET[attacker] === defender) {
     return 'advantage';
@@ -782,44 +819,28 @@ function analyzeLastStepCombat(
   };
 }
 
-function resolveInitialSeed(): number {
-  if (typeof window === 'undefined') {
-    return DEFAULT_SEED;
+function resolveBootSaveBadge(
+  notice: BootSaveNotice,
+  pactedSpeciesCount: number,
+  totalSpeciesCount: number,
+): { readonly text: string; readonly color: string } | null {
+  switch (notice) {
+    case 'resumed':
+      return { text: '✦ 已续档', color: TEXT_COLORS.logJade };
+    case 'run_degraded':
+      return { text: '⚠ 存档已重置', color: TEXT_COLORS.logAmber };
+    case 'meta_loaded':
+      return {
+        text: `✦ 兽谱 ${String(pactedSpeciesCount)}/${String(totalSpeciesCount)}`,
+        color: TEXT_COLORS.logJade,
+      };
+    case 'none':
+      return null;
+    default: {
+      const _exhaustive: never = notice;
+      return _exhaustive;
+    }
   }
-  const params = new URLSearchParams(window.location.search);
-  const raw = params.get('seed');
-  if (raw === null) {
-    return DEFAULT_SEED;
-  }
-  const trimmed = raw.trim();
-  if (!/^-?\d+$/.test(trimmed)) {
-    return DEFAULT_SEED;
-  }
-  const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isSafeInteger(parsed)) {
-    return DEFAULT_SEED;
-  }
-  return parsed;
-}
-
-function resolveInitialMaxFloors(): number | undefined {
-  if (typeof window === 'undefined') {
-    return undefined;
-  }
-  const params = new URLSearchParams(window.location.search);
-  const raw = params.get('floors');
-  if (raw === null) {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    return undefined;
-  }
-  const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 12) {
-    return undefined;
-  }
-  return parsed;
 }
 
 function manhattan(a: Point, b: Point): number {
@@ -959,6 +980,11 @@ function strokeDiamond(
 
 class ExploreScene extends Phaser.Scene {
   private runState: RunState;
+  private metaProgress: MetaProgress | null;
+  private persistRun: boolean;
+  private persistMeta: boolean;
+  private attemptRecorded: boolean;
+  private bootSaveBadge: { readonly text: string; readonly color: string } | null;
   private eventLog: LogEntry[] = [];
   private chasingTrails = new Map<string, Point[]>();
   private pactedEncounterIds = new Set<string>();
@@ -973,6 +999,7 @@ class ExploreScene extends Phaser.Scene {
   private settlementGraphics: Phaser.GameObjects.Graphics | null = null;
 
   private headerStatusText: Phaser.GameObjects.Text | null = null;
+  private headerSaveBadgeText: Phaser.GameObjects.Text | null = null;
   private headerChasingText: Phaser.GameObjects.Text | null = null;
   private headerMetaText: Phaser.GameObjects.Text | null = null;
 
@@ -1007,14 +1034,79 @@ class ExploreScene extends Phaser.Scene {
 
   constructor() {
     super({ key: 'ExploreScene' });
-    const maxFloors = resolveInitialMaxFloors() ?? DEFAULT_RUN_FLOORS;
-    this.runState = createRun(resolveInitialSeed(), {
-      starterParty: DEFAULT_STARTER_PARTY,
-      maxFloors,
-      content: CONTENT_PACK,
+    const query = parseBootQuery(typeof window !== 'undefined' ? window.location.search : '');
+    const metaResult = query.freshMeta ? ({ status: 'empty' } as const) : loadMetaSave();
+    const runResult =
+      (query.explicitSeed !== null || query.freshMeta) && !query.forceResume
+        ? ({ status: 'empty' } as const)
+        : loadRunSave();
+    const bootPlan = resolveBootPlan(query, metaResult, runResult, {
+      defaultSeed: DEFAULT_SEED,
+      defaultFloors: DEFAULT_RUN_FLOORS,
     });
-    this.lastStepCombat = analyzeLastStepCombat(this.runState, this.runState.party.activeIndex);
-    this.appendEventsFromState(this.runState, this.lastStepCombat);
+    this.persistRun = bootPlan.persistRun;
+    this.persistMeta = bootPlan.persistMeta;
+
+    this.metaProgress =
+      !query.freshMeta && metaResult.status === 'ok'
+        ? {
+            codex: metaResult.data.codex,
+            unlockedRelicIds: metaResult.data.unlockedRelicIds,
+            bestFloor: metaResult.data.bestFloor,
+            runsCompleted: metaResult.data.runsCompleted,
+            runsAttempted: metaResult.data.runsAttempted,
+          }
+        : null;
+
+    if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
+      this.runState = bootPlan.resumedState;
+      this.attemptRecorded = true;
+      this.lastStepCombat = createEmptyStepCombatAnalysis();
+      this.eventLog.push({
+        text: `已从本地存档精确恢复：第 ${String(this.runState.floor)} 层 · 第 ${String(this.runState.stats.stepsTaken)} 步`,
+        color: TEXT_COLORS.logJade,
+      });
+      this.bootSaveBadge = resolveBootSaveBadge(
+        bootPlan.notice,
+        this.runState.codex.pactedSpeciesCount,
+        this.runState.codex.totalSpeciesCount,
+      );
+    } else {
+      this.runState = createRun(bootPlan.seed, {
+        starterParty: DEFAULT_STARTER_PARTY,
+        maxFloors: bootPlan.maxFloors,
+        content: CONTENT_PACK,
+        ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
+        ...(bootPlan.initialUnlockedRelicIds !== undefined
+          ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
+          : {}),
+      });
+      this.attemptRecorded = false;
+      this.lastStepCombat = analyzeLastStepCombat(this.runState, this.runState.party.activeIndex);
+      this.appendEventsFromState(this.runState, this.lastStepCombat);
+      if (bootPlan.notice === 'run_degraded') {
+        this.eventLog.push({
+          text: '本地局内存档异常，已安全开启新局',
+          color: TEXT_COLORS.logAmber,
+        });
+        if (bootPlan.metaLoaded) {
+          this.eventLog.push({
+            text: `已载入本地兽谱 ${String(this.runState.codex.pactedSpeciesCount)}/${String(this.runState.codex.totalSpeciesCount)}`,
+            color: TEXT_COLORS.logJade,
+          });
+        }
+      } else if (bootPlan.notice === 'meta_loaded') {
+        this.eventLog.push({
+          text: `已载入本地兽谱 ${String(this.runState.codex.pactedSpeciesCount)}/${String(this.runState.codex.totalSpeciesCount)}`,
+          color: TEXT_COLORS.logJade,
+        });
+      }
+      this.bootSaveBadge = resolveBootSaveBadge(
+        bootPlan.notice,
+        this.runState.codex.pactedSpeciesCount,
+        this.runState.codex.totalSpeciesCount,
+      );
+    }
   }
 
   public create(): void {
@@ -1086,6 +1178,15 @@ class ExploreScene extends Phaser.Scene {
         color: TEXT_COLORS.body,
       })
       .setOrigin(0, 0.5);
+
+    this.headerSaveBadgeText = this.add
+      .text(816, midY, '', {
+        fontFamily: FONT_MONO,
+        fontSize: '12px',
+        color: TEXT_COLORS.logJade,
+      })
+      .setOrigin(1, 0.5)
+      .setVisible(false);
 
     this.headerChasingText = this.add
       .text(964, midY, '', {
@@ -1699,7 +1800,74 @@ class ExploreScene extends Phaser.Scene {
     }
     this.updatePresentationState(input, nextState);
     this.appendEventsFromState(nextState, this.lastStepCombat);
+    this.bootSaveBadge = null;
+    this.persistAfterDispatch(input, prevState, nextState);
     this.renderState();
+  }
+
+  private persistAfterDispatch(input: Input, prevState: RunState, nextState: RunState): void {
+    if (!this.persistRun && !this.persistMeta) {
+      return;
+    }
+
+    if (input.type === 'restart') {
+      if (this.persistRun) {
+        clearRunSave();
+      }
+      if (this.persistMeta) {
+        const mergedPrev = mergeMetaFromRun(this.metaProgress, prevState, {
+          incrementAttempted: false,
+          incrementCompleted: false,
+        });
+        this.metaProgress = mergeMetaFromRun(mergedPrev, nextState, {
+          incrementAttempted: false,
+          incrementCompleted: false,
+        });
+        saveMetaProgress(this.metaProgress);
+      }
+      this.attemptRecorded = false;
+      return;
+    }
+
+    if (nextState.phase === 'victory' || nextState.phase === 'gameover') {
+      if (this.persistRun) {
+        clearRunSave();
+      }
+      const enteredVictory = prevState.phase !== 'victory' && nextState.phase === 'victory';
+      const enteredGameover = prevState.phase !== 'gameover' && nextState.phase === 'gameover';
+      if (this.persistMeta && (enteredVictory || enteredGameover)) {
+        this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
+          incrementCompleted: enteredVictory,
+          incrementAttempted: !this.attemptRecorded,
+        });
+        this.attemptRecorded = true;
+        saveMetaProgress(this.metaProgress);
+      }
+      return;
+    }
+
+    if (this.persistRun) {
+      saveRunState(nextState);
+    }
+    if (!this.persistMeta) {
+      return;
+    }
+    const firstStep = !this.attemptRecorded && nextState.tick > 0;
+    const reachedFloor = Math.max(nextState.stats.maxFloorReached, nextState.floor);
+    if (
+      firstStep ||
+      hasCodexChanged(prevState.codex, nextState.codex) ||
+      hasNewRelics(this.metaProgress, nextState) ||
+      reachedFloor > (this.metaProgress?.bestFloor ?? 0)
+    ) {
+      this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
+        incrementAttempted: firstStep,
+      });
+      if (firstStep) {
+        this.attemptRecorded = true;
+      }
+      saveMetaProgress(this.metaProgress);
+    }
   }
 
   private updatePresentationState(input: Input, nextState: RunState): void {
@@ -2075,9 +2243,6 @@ class ExploreScene extends Phaser.Scene {
     const phaseLabel = PHASE_LABELS[this.runState.phase];
 
     if (this.headerStatusText !== null) {
-      this.headerStatusText.setText(
-        `第 ${String(this.runState.floor)}/${String(this.runState.maxFloors)} 层${bossTag}  ·  ${phaseLabel}  ·  敌意 ${String(this.runState.floorHostility)}  ·  步数 ${String(this.runState.stats.stepsTaken)}`,
-      );
       const statusColor =
         this.runState.phase === 'battle'
           ? TEXT_COLORS.logAmber
@@ -2085,6 +2250,21 @@ class ExploreScene extends Phaser.Scene {
             ? TEXT_COLORS.logJade
             : TEXT_COLORS.body;
       this.headerStatusText.setColor(statusColor);
+      fitTextToWidth(
+        this.headerStatusText,
+        `第 ${String(this.runState.floor)}/${String(this.runState.maxFloors)} 层${bossTag}  ·  ${phaseLabel}  ·  敌意 ${String(this.runState.floorHostility)}  ·  步数 ${String(this.runState.stats.stepsTaken)}`,
+        445,
+      );
+    }
+
+    if (this.headerSaveBadgeText !== null) {
+      if (this.bootSaveBadge !== null) {
+        this.headerSaveBadgeText.setColor(this.bootSaveBadge.color);
+        fitTextToWidth(this.headerSaveBadgeText, this.bootSaveBadge.text, 135);
+        this.headerSaveBadgeText.setVisible(true);
+      } else {
+        this.headerSaveBadgeText.setVisible(false);
+      }
     }
 
     const chasingCount = dungeon.encounters.filter(
@@ -2852,7 +3032,7 @@ class ExploreScene extends Phaser.Scene {
         rowText.setText('');
         continue;
       }
-      rowText.setText(truncateText(entry.text, 30));
+      fitTextToWidth(rowText, entry.text, PANEL_W - PANEL_PAD * 2);
       rowText.setColor(entry.color);
     }
   }
