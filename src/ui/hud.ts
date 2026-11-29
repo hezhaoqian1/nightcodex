@@ -215,6 +215,24 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   ctx.lineWidth = 1;
   ctx.strokeRect(offsetX - 0.5, offsetY - 0.5, gridW + 1, gridH + 1);
 
+  // Pre-index walkable state so wall-to-floor boundary strokes render cleanly even at cellSize = 4
+  const walkableGrid = new Uint8Array(cols * rows);
+  for (const cell of dungeon.cells) {
+    if (
+      !Number.isFinite(cell.x) ||
+      !Number.isFinite(cell.y) ||
+      cell.x < 0 ||
+      cell.x >= cols ||
+      cell.y < 0 ||
+      cell.y >= rows
+    ) {
+      continue;
+    }
+    if (cell.fog !== 'hidden' && cell.walkable) {
+      walkableGrid[cell.y * cols + cell.x] = cell.fog === 'visible' ? 2 : 1;
+    }
+  }
+
   for (const cell of dungeon.cells) {
     if (
       !Number.isFinite(cell.x) ||
@@ -238,18 +256,10 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     if (!cell.walkable) {
       ctx.fillStyle = cell.fog === 'visible' ? PALETTE.inkWash : PALETTE.inkMid;
       ctx.fillRect(px, py, cellSize, cellSize);
-      if (cellSize >= 5) {
-        ctx.strokeStyle =
-          cell.fog === 'visible'
-            ? withAlpha(PALETTE.borderStrong, 0.65)
-            : withAlpha(PALETTE.borderSubtle, 0.75);
-        ctx.lineWidth = 0.75;
-        ctx.strokeRect(px + 0.5, py + 0.5, Math.max(1, cellSize - 1), Math.max(1, cellSize - 1));
-      }
       continue;
     }
 
-    // Walkable chamber / corridor cell
+    // Walkable chamber / corridor cell with clear contrast over abyss
     if (cell.fog === 'visible') {
       ctx.fillStyle = cell.hasLantern ? PALETTE.bgElevated : PALETTE.bgPanel;
     } else {
@@ -258,14 +268,41 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     ctx.fillRect(px, py, cellSize, cellSize);
 
     if (cell.fog === 'visible' && cell.hasLantern) {
-      ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.18);
+      ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.22);
       ctx.fillRect(px, py, cellSize, cellSize);
     }
 
-    if (cellSize >= 5) {
-      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, cell.fog === 'visible' ? 0.5 : 0.35);
-      ctx.lineWidth = 0.5;
-      ctx.strokeRect(px + 0.25, py + 0.25, Math.max(1, cellSize - 0.5), Math.max(1, cellSize - 0.5));
+    // Crisp wall-to-floor perimeter boundary lines (>= 3.0:1) even on dense 28x28 live floors
+    const isVis = cell.fog === 'visible';
+    const x = cell.x;
+    const y = cell.y;
+    const nWalk = y > 0 && walkableGrid[(y - 1) * cols + x] !== 0;
+    const sWalk = y + 1 < rows && walkableGrid[(y + 1) * cols + x] !== 0;
+    const wWalk = x > 0 && walkableGrid[y * cols + (x - 1)] !== 0;
+    const eWalk = x + 1 < cols && walkableGrid[y * cols + (x + 1)] !== 0;
+    if (!nWalk || !sWalk || !wWalk || !eWalk) {
+      ctx.strokeStyle = isVis
+        ? withAlpha(PALETTE.borderStrong, 0.95)
+        : withAlpha(PALETTE.borderStrong, 0.72);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (!nWalk) {
+        ctx.moveTo(px, py + 0.5);
+        ctx.lineTo(px + cellSize, py + 0.5);
+      }
+      if (!sWalk) {
+        ctx.moveTo(px, py + cellSize - 0.5);
+        ctx.lineTo(px + cellSize, py + cellSize - 0.5);
+      }
+      if (!wWalk) {
+        ctx.moveTo(px + 0.5, py);
+        ctx.lineTo(px + 0.5, py + cellSize);
+      }
+      if (!eWalk) {
+        ctx.moveTo(px + cellSize - 0.5, py);
+        ctx.lineTo(px + cellSize - 0.5, py + cellSize);
+      }
+      ctx.stroke();
     }
 
     if (cell.marker !== 'none') {
@@ -578,7 +615,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   slot.clanLabel.textContent = CLAN_LABELS[unit.clan].short;
 
   // Dual HP + Shield bars & tabular readout
-  slot.hpText.textContent = `${safeHp}/${safeMaxHp}`;
+  const isLowHp = safeHp > 0 && safeHp / safeMaxHp <= 0.3;
+  slot.hpText.textContent = isLowHp ? `${safeHp}/${safeMaxHp} · 危` : `${safeHp}/${safeMaxHp}`;
 
   if (safeShield > 0) {
     slot.shieldWrap.hidden = false;
@@ -599,8 +637,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   const shieldPct = clampPct(Math.min(100 - hpPct, (safeShield / denom) * 100));
 
   slot.hpBar.style.width = `${hpPct.toFixed(1)}%`;
-  slot.hpBar.className =
-    safeHp / safeMaxHp <= 0.3 ? 'nc-bar-hp nc-bar-hp--low' : 'nc-bar-hp';
+  slot.hpBar.className = isLowHp ? 'nc-bar-hp nc-bar-hp--low' : 'nc-bar-hp';
   slot.shieldBar.style.width = `${shieldPct.toFixed(1)}%`;
   slot.shieldBar.hidden = safeShield <= 0;
 
@@ -641,16 +678,44 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     }
   }
 
-  // Compact clan/combat status pills (memoized to avoid redundant DOM teardown)
+  // Compact clan/combat status pills with tooltips, +N overflow, and memoized DOM diffing
   const validStatuses = (unit.statuses ?? []).filter(
     (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
   );
   const nextStatusKey = validStatuses
-    .slice(0, 2)
-    .map((st) => `${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}`)
+    .map(
+      (st) =>
+        `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
+    )
     .join('|');
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
+    const describeStatus = (st: (typeof validStatuses)[number]): string => {
+      const label = st.shortLabel.trim();
+      const stacks = Math.floor(st.stacks);
+      const durSuffix =
+        Number.isFinite(st.duration) && Math.floor(st.duration) > 0
+          ? `（余 ${Math.floor(st.duration)} 回合）`
+          : '';
+      switch (st.id) {
+        case 'corrode':
+          return `${label}×${stacks}${durSuffix}：回合末持续侵蚀掉血并削弱护甲`;
+        case 'seal':
+          return `${label}×${stacks}${durSuffix}：≥3 层降低行动速度，并可被刻印技引爆`;
+        case 'echo':
+          return `${label}×${stacks}${durSuffix}：积蓄幽鸣共鸣，强化后续回响`;
+        case 'pending_echo':
+          return `${label} ${stacks}${durSuffix}：回合末将触发追加回响伤害`;
+        case 'ember':
+          return `${label}×${stacks}${durSuffix}：提升残薪攻势并可供消耗爆发`;
+        case 'vulnerable':
+          return `${label}×${stacks}${durSuffix}：受到伤害提高`;
+        case 'charge_lock':
+          return `${label}×${stacks}${durSuffix}：暂时无法获得充能`;
+        default:
+          return `${label}×${stacks}${durSuffix}`;
+      }
+    };
     slot.statusPillsWrap.replaceChildren();
     if (validStatuses.length > 0) {
       slot.statusPillsWrap.hidden = false;
@@ -660,7 +725,18 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           `nc-status-badge nc-status-badge--${st.tone} nc-num`,
           `${st.shortLabel.trim()}${Math.floor(st.stacks)}`,
         );
+        chip.title = describeStatus(st);
         slot.statusPillsWrap.appendChild(chip);
+      }
+      if (validStatuses.length > 2) {
+        const hiddenStatuses = validStatuses.slice(2);
+        const overflowChip = createEl(
+          'span',
+          'nc-status-badge nc-num',
+          `+${hiddenStatuses.length}`,
+        );
+        overflowChip.title = hiddenStatuses.map(describeStatus).join('；');
+        slot.statusPillsWrap.appendChild(overflowChip);
       }
     } else {
       slot.statusPillsWrap.hidden = true;
@@ -694,11 +770,13 @@ function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): numbe
                   ? 6
                   : 0;
     const packed =
-      (fogCode << 5) |
-      (markerCode << 2) |
-      (c.walkable ? 2 : 0) |
-      (c.chasing ? 1 : 0) |
-      (c.hasLantern ? 128 : 0);
+      ((c.x & 255) << 16) ^
+      ((c.y & 255) << 8) ^
+      ((fogCode << 5) |
+        (markerCode << 2) |
+        (c.walkable ? 2 : 0) |
+        (c.chasing ? 1 : 0) |
+        (c.hasLantern ? 128 : 0));
     h ^= packed;
     h = Math.imul(h, 0x01000193);
   }
@@ -744,6 +822,9 @@ export function mountHud(
 ): HudController {
   let destroyed = false;
   let currentRelics: readonly RelicView[] = [];
+  let lastRelicSignature = '';
+  let lastMinimapSignature = '';
+  let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
 
@@ -791,7 +872,7 @@ export function mountHud(
   saveBtn.hidden = true;
   saveBtn.setAttribute('aria-label', '立即确认保存本地进度');
 
-  const codexBtn = createEl('button', 'nc-btn nc-btn--amber');
+  const codexBtn = createEl('button', 'nc-btn nc-btn--amber nc-codex-btn');
   codexBtn.type = 'button';
   const codexBtnText = createEl('span', undefined, '兽谱 (0/0)');
   const codexBtnPct = createEl('span', 'nc-codex-btn-pct nc-num', '0%');
@@ -1078,8 +1159,14 @@ export function mountHud(
     relicPopover.hidden = false;
   }
 
-  let lastRelicsSig: string | null = null;
-  let lastMinimapSig: string | null = null;
+  function computeRelicSignature(relics: readonly RelicView[]): string {
+    if (relics.length === 0) return 'empty';
+    let sig = `${relics.length}`;
+    for (const r of relics) {
+      sig += `|${r.id}:${r.category}:${r.charges ?? 'p'}:${r.active ? '1' : '0'}:${r.name}:${r.upside}:${r.downside}`;
+    }
+    return sig;
+  }
 
   function renderRelics(relics: readonly RelicView[]): void {
     currentRelics = relics;
@@ -1092,14 +1179,12 @@ export function mountHud(
       hoveredRelicId = null;
     }
 
-    const nextSig = relics
-      .map((r) => `${r.id}|${r.category}|${r.active ? 1 : 0}|${r.charges ?? 'n'}|${r.name}`)
-      .join(';;');
-    if (lastRelicsSig === nextSig) {
+    const nextSig = computeRelicSignature(relics);
+    if (nextSig === lastRelicSignature && relicList.children.length > 0) {
       syncRelicPopover();
       return;
     }
-    lastRelicsSig = nextSig;
+    lastRelicSignature = nextSig;
 
     relicList.replaceChildren();
 
@@ -1313,7 +1398,12 @@ export function mountHud(
         const blocked = sk?.castable === false;
         btn.textContent = `[${keyLabel}] ${nameLabel}${costSuffix}${blocked ? ' ✕' : ''}`;
         btn.disabled = blocked;
-        btn.title = sk?.blockedReason ?? '';
+        const skillDesc = sk?.description?.trim() ?? '';
+        const blockedMsg = sk?.blockedReason?.trim() ?? '';
+        btn.title =
+          blockedMsg.length > 0 && skillDesc.length > 0
+            ? `${blockedMsg} · ${skillDesc}`
+            : blockedMsg || skillDesc;
         btn.dataset.skillIndex = String(sk?.skillIndex ?? i);
       }
 
@@ -1326,15 +1416,23 @@ export function mountHud(
         const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
         targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-        targetBtn.title = '按 [Tab] 或 [Q] 切换技能攻击目标（后排目标受 60% 伤害）';
+        targetBtn.title = '按 [Tab] 或 [Q] 切换技能攻击目标（后排目标受 60% 伤害；[P] 结契仍锁定前锋目标）';
       }
 
       const canPact = binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
       pactBtn.disabled = !canPact;
+      const targetDiffersFromPact =
+        showTargetCycle &&
+        battle.selectedTargetName !== undefined &&
+        battle.selectedTargetName !== null &&
+        battle.selectedTargetName !== binding.targetName;
       pactBtn.textContent =
         attemptsRem !== undefined && attemptsRem <= 0
           ? '[P] 结契次数耗尽'
-          : `[P] 结契 ${chance}%`;
+          : targetDiffersFromPact
+            ? `[P] 结契·${binding.targetName} ${chance}%`
+            : `[P] 结契 ${chance}%`;
+      pactBtn.title = `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
 
       const canFlee = battle.canFlee !== false && battle.isBoss !== true;
       fleeBtn.disabled = !canFlee;
@@ -1462,6 +1560,14 @@ export function mountHud(
     }
   };
 
+  const onWindowResize = (): void => {
+    if (destroyed || lastDungeonView === null) {
+      return;
+    }
+    lastMinimapSignature = '';
+    renderMinimap(minimapCanvas, lastDungeonView);
+  };
+
   codexBtn.addEventListener('click', onCodexClick);
   saveBtn.addEventListener('click', onSaveClick);
   muteBtn.addEventListener('click', onMuteClick);
@@ -1474,6 +1580,7 @@ export function mountHud(
   coachDismissBtn.addEventListener('click', onCoachDismissClick);
   document.addEventListener('mousedown', onDocumentPointerDown);
   window.addEventListener('keydown', onWindowKeyDown);
+  window.addEventListener('resize', onWindowResize);
 
   container.appendChild(root);
 
@@ -1516,6 +1623,7 @@ export function mountHud(
     if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
       whisperBar.hidden = false;
       whisperBar.textContent = vm.saveNotice.text;
+      whisperBar.title = vm.saveNotice.text;
       whisperBar.className =
         vm.saveNotice.tone === 'warn'
           ? 'nc-whisper-bar nc-whisper-bar--warn'
@@ -1523,9 +1631,11 @@ export function mountHud(
     } else if (vm.latestEventLine && vm.latestEventLine.trim().length > 0) {
       whisperBar.hidden = false;
       whisperBar.textContent = vm.latestEventLine;
+      whisperBar.title = vm.latestEventLine;
       whisperBar.className = 'nc-whisper-bar';
     } else {
       whisperBar.hidden = true;
+      whisperBar.title = '';
       whisperBar.className = 'nc-whisper-bar';
     }
 
@@ -1552,16 +1662,17 @@ export function mountHud(
     muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
     muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
 
-    // Minimap (memoized so battle/mute/target updates skip redundant minimap redraws)
+    // Minimap (fold FNV-1a hash of non-hidden cells & DPR so resolved markers always repaint)
     minimapCoord.textContent =
       vm.dungeon.exploredPct !== undefined
         ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
         : `(${safePlayerX}, ${safePlayerY})`;
-    const mmSize = getMinimapCssSize();
-    const cellsHash = hashMinimapCells(vm.dungeon.cells);
-    const minimapSig = `${safeFloor}|${safeTurn}|${safePlayerX}|${safePlayerY}|${vm.dungeon.exploredPct ?? ''}|${safeChasing}|${vm.dungeon.stairsUnlocked === false ? 0 : 1}|${vm.dungeon.cells.length}|${cellsHash}|${mmSize.w}x${mmSize.h}`;
-    if (lastMinimapSig !== minimapSig) {
-      lastMinimapSig = minimapSig;
+    lastDungeonView = vm.dungeon;
+    const { w: cssW, h: cssH } = getMinimapCssSize();
+    const cellHash = hashMinimapCells(vm.dungeon.cells);
+    const minimapSig = `${vm.dungeon.floor}:${vm.dungeon.width}x${vm.dungeon.height}:${safePlayerX},${safePlayerY}:${vm.dungeon.exploredPct ?? ''}:${safeChasing}:${vm.dungeon.stairsUnlocked === false ? 0 : 1}:${cellHash}:${cssW}x${cssH}@${getHiDpiRatio()}`;
+    if (minimapSig !== lastMinimapSignature) {
+      lastMinimapSignature = minimapSig;
       renderMinimap(minimapCanvas, vm.dungeon);
     }
 
@@ -1635,6 +1746,7 @@ export function mountHud(
     relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
     document.removeEventListener('mousedown', onDocumentPointerDown);
     window.removeEventListener('keydown', onWindowKeyDown);
+    window.removeEventListener('resize', onWindowResize);
     root.remove();
   }
 

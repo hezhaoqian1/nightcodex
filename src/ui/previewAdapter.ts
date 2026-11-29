@@ -576,7 +576,7 @@ const PREVIEW_CODEX: CodexView = {
   nextTarget: {
     speciesId: 'moss_corrode_04',
     floorLabel: '第 1 层',
-    summary: '第 1 层可遇「苔蚀兽」（曾遭遇未收服，战中按 [P] 结契）',
+    summary: '第 1 层可遇「苔蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
   },
   entries: PREVIEW_CODEX_ENTRIES,
 };
@@ -695,7 +695,7 @@ const PREVIEW_SETTLEMENT: SettlementView = {
   codexBoundCount: 5,
   codexTotalSpecies: 48,
   nextRunBonusPct: 2,
-  nextTargetHint: '第 1 层可遇「苔蚀兽」（曾遭遇未收服，战中按 [P] 结契）',
+  nextTargetHint: '第 1 层可遇「苔蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
 };
 
 const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFreeze({

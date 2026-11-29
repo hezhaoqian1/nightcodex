@@ -41,6 +41,7 @@ export interface SkillSlotView {
   readonly cooldownRemaining?: number;
   readonly castable?: boolean;
   readonly blockedReason?: string | null;
+  readonly description?: string | null;
 }
 
 export type StatusTone = 'corrode' | 'seal' | 'echo' | 'ember' | 'debuff';

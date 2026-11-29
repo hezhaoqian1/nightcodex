@@ -495,7 +495,7 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
       '[K] 秘法·充2 ✕',
       '[L] 燃焰·血-10%',
       '[Tab] ◎苔蚀兽·后',
-      '[P] 结契 62%',
+      '[P] 结契·月鸣兽 62%',
       '[F] 撤退',
     ]);
     expect(visibleActions[1]?.disabled).toBe(true);
@@ -659,7 +659,7 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
         ...battleVm,
         onboarding: {
           mode: 'battle_pact',
-          stepTag: '收服时机 · 2/2',
+          stepTag: '结契时机 · 2/2',
           text: '按 [P] 尝试结契',
           highlightAction: 'pact',
         },
@@ -799,7 +799,7 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
       false,
     );
     expect(title?.textContent).toBe('止步第 2/5 层');
-    expect(activeDom.host.findByClass('nc-settlement-bound-title')?.textContent).toBe('本局尚未新收异兽');
+    expect(activeDom.host.findByClass('nc-settlement-bound-title')?.textContent).toBe('本局尚未新契夜兽');
 
     overlay.destroy();
     expect(activeDom.host.children.length).toBe(0);

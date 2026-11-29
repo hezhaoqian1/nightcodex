@@ -123,17 +123,15 @@ function drawHiddenTile(
   ctx.fillStyle = PALETTE.bgAbyss;
   ctx.fillRect(x, y, size, size);
 
-  // Barely perceptible ink-mist vignette so unexplored abyss feels nocturnal rather than flat.
-  const rng = createVisualRng(hashVisualSeed(`fog:${tile.gridX}:${tile.gridY}`));
-  const mistCx = x + size * (0.3 + rng() * 0.4);
-  const mistCy = y + size * (0.3 + rng() * 0.4);
-  const mistRadius = Math.max(1, size * 0.72);
-  const mist = ctx.createRadialGradient(mistCx, mistCy, 0, mistCx, mistCy, mistRadius);
-  mist.addColorStop(0, withAlpha(PALETTE.inkMid, 0.065));
-  mist.addColorStop(0.6, withAlpha(PALETTE.inkDeep, 0.035));
-  mist.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
-  ctx.fillStyle = mist;
-  ctx.fillRect(x, y, size, size);
+  // Zero-gradient deterministic ink-dust micro-glint so unexplored abyss stays atmospheric at 60 FPS.
+  const h = hashVisualSeed(`fog:${tile.gridX}:${tile.gridY}`);
+  if ((h & 3) === 0) {
+    const gx = x + Math.round(((h >>> 2) % 60 + 20) * size * 0.01);
+    const gy = y + Math.round(((h >>> 9) % 60 + 20) * size * 0.01);
+    const r = Math.max(1, Math.round(size * 0.05));
+    ctx.fillStyle = withAlpha(PALETTE.inkMid, 0.22);
+    ctx.fillRect(gx, gy, r, r);
+  }
 }
 
 function drawFlagstoneSlabBevel(
@@ -759,7 +757,7 @@ export function drawDungeonTile(
   }
 
   if (tile.fog === 'explored') {
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.62);
+    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.50);
     ctx.fillRect(x, y, size, size);
   }
 
@@ -1103,6 +1101,32 @@ function drawViewportVignette(
   ctx.fillRect(0, 0, width, height);
 }
 
+interface StaticDungeonCache {
+  readonly dungeon: DungeonRenderView;
+  readonly width: number;
+  readonly height: number;
+  readonly tileSize: number;
+  readonly originX: number;
+  readonly originY: number;
+  readonly canvas: HTMLCanvasElement;
+  readonly visibleWalkableCells: readonly DungeonRenderCell[];
+  readonly visibleWallCells: readonly DungeonRenderCell[];
+  readonly activeLanternCells: readonly DungeonRenderCell[];
+  readonly animatedSealCells: readonly DungeonRenderCell[];
+  readonly animatedLanternSconceCells: readonly DungeonRenderCell[];
+  readonly showPlayerLight: boolean;
+}
+
+let cachedStaticDungeon: StaticDungeonCache | null = null;
+
+function canUseStaticViewportCache(ctx: CanvasRenderingContext2D): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function' &&
+    typeof ctx.drawImage === 'function'
+  );
+}
+
 export function drawDungeonViewport(
   ctx: CanvasRenderingContext2D,
   dungeon: DungeonRenderView,
@@ -1124,16 +1148,14 @@ export function drawDungeonViewport(
   ctx.rect(0, 0, width, height);
   ctx.clip();
 
-  // Solid nocturnal abyss backdrop.
-  ctx.fillStyle = PALETTE.bgAbyss;
-  ctx.fillRect(0, 0, width, height);
-
   if (
     !Number.isFinite(dungeon.width) ||
     !Number.isFinite(dungeon.height) ||
     dungeon.width <= 0 ||
     dungeon.height <= 0
   ) {
+    ctx.fillStyle = PALETTE.bgAbyss;
+    ctx.fillRect(0, 0, width, height);
     drawViewportVignette(ctx, width, height);
     ctx.restore();
     return;
@@ -1150,50 +1172,164 @@ export function drawDungeonViewport(
 
   const originX = Math.round(width * 0.5 - (focusX + 0.5) * tileSize);
   const originY = Math.round(height * 0.5 - (focusY + 0.5) * tileSize);
+  const playerCx = originX + (focusX + 0.5) * tileSize;
+  const playerCy = originY + (focusY + 0.5) * tileSize;
 
-  const cellLookup = new Map<string, DungeonRenderCell>();
-  const onScreenCells: DungeonRenderCell[] = [];
-  const visibleWalkableCells: DungeonRenderCell[] = [];
-  const visibleWallCells: DungeonRenderCell[] = [];
-  const activeLanternCells: DungeonRenderCell[] = [];
-  const lightCullMargin = tileSize * (TILE_METRICS.lanternRadiusTiles + 1);
+  let visibleWalkableCells: readonly DungeonRenderCell[];
+  let visibleWallCells: readonly DungeonRenderCell[];
+  let activeLanternCells: readonly DungeonRenderCell[];
+  let animatedSealCells: readonly DungeonRenderCell[];
+  let animatedLanternSconceCells: readonly DungeonRenderCell[];
+  let showPlayerLight: boolean;
 
-  for (const cell of dungeon.cells) {
-    cellLookup.set(cellKey(cell.x, cell.y), cell);
+  const useCache = canUseStaticViewportCache(ctx);
+  if (
+    useCache &&
+    cachedStaticDungeon !== null &&
+    cachedStaticDungeon.dungeon === dungeon &&
+    cachedStaticDungeon.width === width &&
+    cachedStaticDungeon.height === height &&
+    cachedStaticDungeon.tileSize === tileSize &&
+    cachedStaticDungeon.originX === originX &&
+    cachedStaticDungeon.originY === originY
+  ) {
+    ctx.drawImage(cachedStaticDungeon.canvas, 0, 0);
+    visibleWalkableCells = cachedStaticDungeon.visibleWalkableCells;
+    visibleWallCells = cachedStaticDungeon.visibleWallCells;
+    activeLanternCells = cachedStaticDungeon.activeLanternCells;
+    animatedSealCells = cachedStaticDungeon.animatedSealCells;
+    animatedLanternSconceCells = cachedStaticDungeon.animatedLanternSconceCells;
+    showPlayerLight = cachedStaticDungeon.showPlayerLight;
+  } else {
+    const cellLookup = new Map<string, DungeonRenderCell>();
+    const onScreenCells: DungeonRenderCell[] = [];
+    const visWalk: DungeonRenderCell[] = [];
+    const visWall: DungeonRenderCell[] = [];
+    const actLantern: DungeonRenderCell[] = [];
+    const animSeals: DungeonRenderCell[] = [];
+    const animSconces: DungeonRenderCell[] = [];
+    const lightCullMargin = tileSize * (TILE_METRICS.lanternRadiusTiles + 1);
 
-    const tx = originX + cell.x * tileSize;
-    const ty = originY + cell.y * tileSize;
+    for (const cell of dungeon.cells) {
+      cellLookup.set(cellKey(cell.x, cell.y), cell);
 
-    const inViewport =
-      tx + tileSize > 0 && tx < width && ty + tileSize > 0 && ty < height;
-    if (inViewport) {
-      onScreenCells.push(cell);
-      if (cell.fog === 'visible') {
-        if (cell.walkable) {
-          visibleWalkableCells.push(cell);
-        } else {
-          visibleWallCells.push(cell);
+      const tx = originX + cell.x * tileSize;
+      const ty = originY + cell.y * tileSize;
+
+      const inViewport =
+        tx + tileSize > 0 && tx < width && ty + tileSize > 0 && ty < height;
+      if (inViewport) {
+        onScreenCells.push(cell);
+        if (cell.fog === 'visible') {
+          if (cell.walkable) {
+            visWalk.push(cell);
+          } else {
+            visWall.push(cell);
+          }
+          if (cell.marker !== 'none') {
+            animSeals.push(cell);
+          }
+          if (cell.hasLantern) {
+            animSconces.push(cell);
+          }
         }
+      }
+
+      if (
+        cell.fog === 'visible' &&
+        cell.hasLantern &&
+        tx + tileSize + lightCullMargin > 0 &&
+        tx - lightCullMargin < width &&
+        ty + tileSize + lightCullMargin > 0 &&
+        ty - lightCullMargin < height
+      ) {
+        actLantern.push(cell);
       }
     }
 
-    if (
-      cell.fog === 'visible' &&
-      cell.hasLantern &&
-      tx + tileSize + lightCullMargin > 0 &&
-      tx - lightCullMargin < width &&
-      ty + tileSize + lightCullMargin > 0 &&
-      ty - lightCullMargin < height
-    ) {
-      activeLanternCells.push(cell);
+    const playerCell = hasValidPlayer
+      ? cellLookup.get(cellKey(Math.round(dungeon.playerX), Math.round(dungeon.playerY)))
+      : undefined;
+    showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
+
+    let staticCanvas: HTMLCanvasElement | null = null;
+    let staticCtx: CanvasRenderingContext2D | null = null;
+    if (useCache) {
+      staticCanvas = cachedStaticDungeon?.canvas ?? document.createElement('canvas');
+      if (staticCanvas.width !== width || staticCanvas.height !== height) {
+        staticCanvas.width = width;
+        staticCanvas.height = height;
+      }
+      staticCtx = staticCanvas.getContext('2d');
     }
+
+    const targetCtx = staticCtx ?? ctx;
+    targetCtx.save();
+    if (typeof targetCtx.setLineDash === 'function') {
+      targetCtx.setLineDash([]);
+    }
+    targetCtx.fillStyle = PALETTE.bgAbyss;
+    targetCtx.fillRect(0, 0, width, height);
+
+    // Pass 1: Render static terrain & explored seals (hidden tiles already backed by bgAbyss).
+    for (const cell of onScreenCells) {
+      if (cell.fog === 'hidden') {
+        continue;
+      }
+      const tx = originX + cell.x * tileSize;
+      const ty = originY + cell.y * tileSize;
+      drawDungeonTile(
+        targetCtx,
+        {
+          gridX: cell.x,
+          gridY: cell.y,
+          walkable: cell.walkable,
+          fog: cell.fog,
+          marker: cell.fog === 'visible' ? 'none' : cell.marker,
+          hasLantern: cell.fog === 'visible' ? false : cell.hasLantern,
+        },
+        tx,
+        ty,
+        tileSize,
+        0,
+      );
+    }
+
+    // Pass 2: Wall-to-floor architectural rims, cast wall shadows, and soft fog edges.
+    drawCorridorDepthPass(targetCtx, onScreenCells, cellLookup, originX, originY, tileSize);
+    targetCtx.restore();
+
+    if (staticCanvas !== null && staticCtx !== null) {
+      cachedStaticDungeon = {
+        dungeon,
+        width,
+        height,
+        tileSize,
+        originX,
+        originY,
+        canvas: staticCanvas,
+        visibleWalkableCells: visWalk,
+        visibleWallCells: visWall,
+        activeLanternCells: actLantern,
+        animatedSealCells: animSeals,
+        animatedLanternSconceCells: animSconces,
+        showPlayerLight,
+      };
+      ctx.drawImage(staticCanvas, 0, 0);
+    }
+
+    visibleWalkableCells = visWalk;
+    visibleWallCells = visWall;
+    activeLanternCells = actLantern;
+    animatedSealCells = animSeals;
+    animatedLanternSconceCells = animSconces;
   }
 
-  // Pass 1: Render visible-viewport dungeon tiles.
-  for (const cell of onScreenCells) {
+  // Dynamic Pass 2b: Animated room floor seals & wall sconces on currently visible tiles only
+  for (const cell of animatedSealCells) {
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
-    drawDungeonTile(
+    drawFloorRoomSeal(
       ctx,
       {
         gridX: cell.x,
@@ -1209,18 +1345,32 @@ export function drawDungeonViewport(
       t,
     );
   }
-
-  // Pass 2: Wall-to-floor architectural rims, cast wall shadows, and soft fog edges.
-  drawCorridorDepthPass(ctx, onScreenCells, cellLookup, originX, originY, tileSize);
+  for (const cell of animatedLanternSconceCells) {
+    const tx = originX + cell.x * tileSize;
+    const ty = originY + cell.y * tileSize;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(tx, ty, tileSize, tileSize);
+    ctx.clip();
+    drawLanternSconce(
+      ctx,
+      {
+        gridX: cell.x,
+        gridY: cell.y,
+        walkable: cell.walkable,
+        fog: cell.fog,
+        marker: cell.marker,
+        hasLantern: cell.hasLantern,
+      },
+      tx,
+      ty,
+      tileSize,
+      t,
+    );
+    ctx.restore();
+  }
 
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
-  const playerCx = originX + (focusX + 0.5) * tileSize;
-  const playerCy = originY + (focusY + 0.5) * tileSize;
-  const playerCell = hasValidPlayer
-    ? cellLookup.get(cellKey(Math.round(dungeon.playerX), Math.round(dungeon.playerY)))
-    : undefined;
-  const showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
-
   const drawLightPoolsForClip = (cells: readonly DungeonRenderCell[], intensityScale: number): void => {
     if (cells.length === 0) return;
     ctx.save();

@@ -23,6 +23,12 @@ import {
 } from '../render/tiles';
 import { BattleVfxDirector } from '../render/vfx';
 import {
+  computeBackFoeMiniPlateRect,
+  projectDomRectToCanvas,
+  resolveExploreOnboardingHint,
+  shouldIdleRedrawStage,
+} from './sceneHelpers';
+import {
   clearRunSave,
   hasCodexChanged,
   hasNewRelics,
@@ -593,13 +599,15 @@ export class ExploreScene extends Phaser.Scene {
   private readonly uiContainerOption: HTMLElement | undefined;
   private readonly previewScenario: PreviewScenario | null;
   private readonly isPreview: boolean;
-  private readonly reducedMotion: boolean;
+  private reducedMotion: boolean;
+  private reducedMotionMql: MediaQueryList | null = null;
   private audio: NightcodexAudio;
   private readonly vfx: BattleVfxDirector;
   private readonly vmSource: UiViewModelSource;
 
   private runState: RunState | null;
   private currentVm: UiViewModel;
+  private lastDungeonSource: UiViewModel['dungeon'] | null = null;
   private stageDungeonView: DungeonRenderView;
 
   private readonly chasingTrails = new Map<string, Point[]>();
@@ -670,11 +678,13 @@ export class ExploreScene extends Phaser.Scene {
       const inSprite =
         Math.abs(pointer.x - entry.pos.x) <= halfHit &&
         Math.abs(pointer.y - entry.pos.y) <= halfHit;
+      const plateRect = computeBackFoeMiniPlateRect(entry.pos, 178, 60, entry.size);
       const inBackMiniPlate =
         !entry.isFront &&
-        Math.abs(pointer.x - entry.pos.x) <= 92 &&
-        pointer.y >= entry.pos.y + entry.size * 0.5 &&
-        pointer.y <= entry.pos.y + entry.size * 0.5 + 72;
+        pointer.x >= plateRect.x &&
+        pointer.x <= plateRect.x + plateRect.width &&
+        pointer.y >= plateRect.y - 8 &&
+        pointer.y <= plateRect.y + plateRect.height + 4;
       if (inSprite || inBackMiniPlate) {
         this.selectBattleTarget(entry.slotIndex);
         return;
@@ -690,6 +700,12 @@ export class ExploreScene extends Phaser.Scene {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.flushSaveSilently();
     }
+  };
+
+  private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
+    this.reducedMotion = event.matches;
+    this.vfx.setReducedMotion(event.matches);
+    this.stageDirty = true;
   };
 
   constructor(options?: ExploreSceneOptions) {
@@ -794,6 +810,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.currentVm = this.readSnapshot();
+    this.lastDungeonSource = this.currentVm.dungeon;
     this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
   }
 
@@ -919,6 +936,12 @@ export class ExploreScene extends Phaser.Scene {
     if (!this.isPreview && typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.reducedMotion = this.reducedMotionMql.matches;
+      this.vfx.setReducedMotion(this.reducedMotion);
+      this.reducedMotionMql.addEventListener?.('change', this.handleReducedMotionChange);
+    }
 
     this.input.on('pointerdown', this.handleStagePointerDown);
     this.input.keyboard?.on('keydown', this.handleKeyDown);
@@ -963,13 +986,18 @@ export class ExploreScene extends Phaser.Scene {
       this.vfx.getActiveParticleCount() > 0;
     const isStaticPhase =
       this.currentVm.phase === 'victory' || this.currentVm.phase === 'gameover';
-    const allowIdleTimer = !isStaticPhase && !this.reducedMotion;
     this.frameAccumSec += dtSec;
 
     if (
-      this.stageDirty ||
-      hasActiveVfx ||
-      (allowIdleTimer && this.frameAccumSec >= STAGE_FRAME_INTERVAL_SEC)
+      shouldIdleRedrawStage({
+        stageDirty: this.stageDirty,
+        hasActiveVfx,
+        codexOpen: this.codexModal?.isOpen() === true,
+        settlementOpen: this.settlementOverlay?.isOpen() === true || isStaticPhase,
+        reducedMotion: this.reducedMotion,
+        frameAccumSec: this.frameAccumSec,
+        intervalSec: STAGE_FRAME_INTERVAL_SEC,
+      })
     ) {
       this.frameAccumSec = 0;
       this.stageDirty = false;
@@ -1047,61 +1075,15 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private resolveOnboardingHint(snapshot: UiViewModel): OnboardingHintView | null {
-    if (this.isPreview || this.onboardingDismissed || this.runState === null) {
+    if (this.isPreview || this.runState === null) {
       return null;
     }
-    const state = this.runState;
-    if (
-      state.codex.pactedSpeciesCount > state.party.members.length ||
-      state.stats.battlesWon > 0 ||
-      state.stats.pactsSucceeded > 0 ||
-      state.stats.pactsAttempted > 0 ||
-      (this.metaProgress?.runsAttempted ?? 0) > 0
-    ) {
-      return null;
-    }
-
-    if (state.phase === 'explore' && state.floor === 1 && state.stats.stepsTaken <= 6) {
-      return {
-        mode: 'explore',
-        stepTag: '初入夜墟 · 1/2',
-        text: '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上石阶按 [E] 下探，右上 [C] 查兽谱',
-        highlightAction: null,
-      };
-    }
-
-    if (state.phase === 'battle' && state.battle !== null) {
-      const primaryFoe = state.battle.enemies.find((e) => e.hp > 0);
-      if (
-        state.battle.turn === 1 &&
-        primaryFoe !== undefined &&
-        primaryFoe.hp === primaryFoe.maxHp &&
-        primaryFoe.weakness === 0
-      ) {
-        return {
-          mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
-          text: '先按 [J] 出招压制（双敌按 [Tab] 切目标）；等敌兽血量压低或叠出虚弱后，按 [P] 结契收进兽谱！',
-          highlightAction: 'skill0',
-        };
-      }
-      if (snapshot.battle?.binding?.conditionMet === false) {
-        return {
-          mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
-          text: '此兽有稀有结契条件：先按 [J]/[K] 达成左侧条件并叠虚弱，再按 [P] 收服。',
-          highlightAction: 'skill0',
-        };
-      }
-      return {
-        mode: 'battle_pact',
-        stepTag: '收服时机 · 2/2',
-        text: '敌兽已现破绽！按 [P] 尝试结契收进兽谱（左方金条即真实成功率，收服后永久保留）。',
-        highlightAction: 'pact',
-      };
-    }
-
-    return null;
+    return resolveExploreOnboardingHint(
+      this.runState,
+      snapshot,
+      this.metaProgress?.runsAttempted ?? 0,
+      this.onboardingDismissed,
+    );
   }
 
   private readSnapshot(): UiViewModel {
@@ -1296,7 +1278,10 @@ export class ExploreScene extends Phaser.Scene {
 
   private refreshViewModel(): void {
     this.currentVm = this.readSnapshot();
-    this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
+    if (this.currentVm.dungeon !== this.lastDungeonSource) {
+      this.lastDungeonSource = this.currentVm.dungeon;
+      this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
+    }
     this.hud?.update(this.currentVm, { isPreview: this.isPreview });
     this.settlementOverlay?.update(
       this.currentVm.settlement,
@@ -1307,6 +1292,10 @@ export class ExploreScene extends Phaser.Scene {
       this.codexModal.update(this.currentVm.codex);
     }
     this.stageDirty = true;
+  }
+
+  private getAnimTimeSec(): number {
+    return this.reducedMotion ? 0 : this.elapsedSec;
   }
 
   private unlockAudioIfNeeded(): void {
@@ -1866,12 +1855,20 @@ export class ExploreScene extends Phaser.Scene {
       (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
       (battleEv.targetId !== null ? elemById.get(battleEv.targetId) : undefined);
 
+    const codexEl = this.uiContainer?.querySelector('.nc-codex-btn') ?? null;
+    const codexButtonPos = projectDomRectToCanvas(
+      codexEl?.getBoundingClientRect(),
+      this.game.canvas?.getBoundingClientRect(),
+      VIEWPORT,
+      { x: 1096, y: 24 },
+    );
+
     this.vfx.trigger(battleEv, {
       ...(sourcePos !== undefined ? { sourcePos } : {}),
       ...(targetPos !== undefined ? { targetPos } : {}),
       ...(element !== undefined ? { element } : {}),
       ...(battle.binding !== null ? { bindChancePct: battle.binding.chancePct } : {}),
-      codexButtonPos: { x: 1096, y: 24 },
+      codexButtonPos,
     });
     this.audio.playBattleEvent(battleEv, element);
   }
@@ -1915,7 +1912,8 @@ export class ExploreScene extends Phaser.Scene {
     width: number,
     height: number,
   ): void {
-    drawDungeonViewport(ctx, this.stageDungeonView, width, height, this.elapsedSec);
+    const animTime = this.getAnimTimeSec();
+    drawDungeonViewport(ctx, this.stageDungeonView, width, height, animTime);
 
     if (this.stageDungeonView.width <= 0 || this.stageDungeonView.height <= 0) {
       return;
@@ -1983,7 +1981,7 @@ export class ExploreScene extends Phaser.Scene {
         cx,
         cy,
         Math.round(tileSize * 0.88),
-        this.elapsedSec,
+        animTime,
       );
 
       if (enc.chasing || enc.tier === 'boss') {
@@ -1996,7 +1994,7 @@ export class ExploreScene extends Phaser.Scene {
     if (hasAdjacentEncounter) {
       const playerCx = originX + (playerPos.x + 0.5) * tileSize;
       const playerCy = originY + (playerPos.y + 0.5) * tileSize;
-      drawPlayerToken(ctx, playerCx, playerCy, tileSize, this.elapsedSec);
+      drawPlayerToken(ctx, playerCx, playerCy, tileSize, animTime);
     }
 
     // Pass D: Contextual stairs prompt pill when standing on stairs
@@ -2090,7 +2088,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       const cx = originX + (enc.pos.x + 0.5) * tileSize;
       const cy = originY + (enc.pos.y + 0.5) * tileSize;
-      const alpha = vis ? 0.65 : 0.3;
+      const alpha = vis ? 0.72 : 0.58;
       const wasPacted = this.pactedEncounterIds.has(enc.id);
       if (wasPacted) {
         ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
@@ -2206,7 +2204,7 @@ export class ExploreScene extends Phaser.Scene {
   ): void {
     ctx.save();
     if (chasing) {
-      const pulse = 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.4);
+      const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.4);
       const auraR = tileSize * (0.54 + 0.04 * pulse);
       // Zero-allocation concentric ochre glow instead of per-frame createRadialGradient
       ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.12);
@@ -2317,7 +2315,7 @@ export class ExploreScene extends Phaser.Scene {
     const pillW = Math.ceil(textW) + 30;
     const pillH = 30;
     const pillX = Math.round((width - pillW) * 0.5);
-    const pillY = 534 - Math.round(pillH * 0.5);
+    const pillY = 486 - Math.round(pillH * 0.5);
 
     traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
     ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
@@ -2601,7 +2599,7 @@ export class ExploreScene extends Phaser.Scene {
       default:
         return {
           fill: isEnraged ? withAlpha(PALETTE.dangerCoral, 0.16) : withAlpha(PALETTE.inkDeep, 0.72),
-          border: isEnraged ? PALETTE.dangerCoral : PALETTE.borderSubtle,
+          border: isEnraged ? PALETTE.dangerCoral : PALETTE.borderStrong,
           textColor: isEnraged ? PALETTE.amberBright : PALETTE.textSecondary,
           plateText: `▶ ${intent.label || `前锋 · 预计 ${estDmg} 伤`}`,
           miniText: intent.shortLabel ?? `▶ 前锋 ${estDmg}伤`,
@@ -2651,7 +2649,7 @@ export class ExploreScene extends Phaser.Scene {
       0,
       0,
       size,
-      this.elapsedSec,
+      this.getAnimTimeSec(),
     );
     ctx.restore();
   }
@@ -2718,11 +2716,8 @@ export class ExploreScene extends Phaser.Scene {
     const hasIntent = intentVisual !== null;
     const hasStatuses = validStatuses.length > 0;
     const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
-    const pillX = clamp(
-      Math.round(pos.x - pillW * 0.5),
-      BATTLE_STAGE_SLOTS.foeFront.x + 80,
-      VIEWPORT.width - VIEWPORT.safePadding - pillW,
-    );
+    const plateRect = computeBackFoeMiniPlateRect(pos, pillW, pillH, BATTLE_BACK_SPRITE_SIZE);
+    const pillX = plateRect.x;
 
     traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
     ctx.fillStyle = 'rgba(14, 20, 34, 0.94)';
@@ -2875,12 +2870,17 @@ export class ExploreScene extends Phaser.Scene {
               ? '遭追袭'
               : '我先手';
 
-    const railW = Math.min(460, Math.max(264, 84 + slotsWidth + 74));
+    ctx.save();
+    ctx.font = `700 12px ${FONT_MONO}`;
+    const turnLabelW = Math.ceil(ctx.measureText(turnLabel).width);
+    const tagLabelW = Math.ceil(ctx.measureText(tagLabel).width);
+    const leftPad = Math.max(82, turnLabelW + 24);
+    const rightPad = Math.max(74, tagLabelW + 28);
+    const railW = Math.min(540, Math.max(264, leftPad + slotsWidth + rightPad));
     const railH = 38;
     const railX = Math.round(anchor.x - railW * 0.5);
     const railY = Math.round(anchor.y - railH * 0.5);
 
-    ctx.save();
     traceRoundedRect(ctx, railX, railY, railW, railH, 4);
     ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
     ctx.fill();
@@ -2895,7 +2895,7 @@ export class ExploreScene extends Phaser.Scene {
     drawHaloText(ctx, turnLabel, railX + 12, anchor.y + 0.5, PALETTE.amberBright, 2.2);
 
     // Center: SPD-ordered actor badges (ally teal square / foe ochre diamond + 22px live creature + 速N)
-    const startX = railX + 82;
+    const startX = railX + leftPad;
     for (let i = 0; i < turnOrder.length; i += 1) {
       const slot = turnOrder[i];
       if (!slot) continue;
@@ -2935,7 +2935,7 @@ export class ExploreScene extends Phaser.Scene {
         sx,
         sy,
         22,
-        this.elapsedSec,
+        this.getAnimTimeSec(),
       );
       ctx.restore();
 
@@ -3130,8 +3130,24 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     if (hpW > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(barX, barY, hpW, barH);
+      ctx.clip();
+
       ctx.fillStyle = PALETTE.foeOchre;
       ctx.fillRect(barX, barY, hpW, barH);
+
+      // Right-slant dark hatch stripes on enemy HP bar per docs/ART.md §3.2
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.24);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (let d = -barH; d < hpW + barH; d += 8) {
+        ctx.moveTo(barX + d, barY + barH);
+        ctx.lineTo(barX + d + barH, barY);
+      }
+      ctx.stroke();
+      ctx.restore();
     }
 
     if (safeShield > 0 && shieldW > 0) {
@@ -3409,6 +3425,10 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    if (this.reducedMotionMql !== null) {
+      this.reducedMotionMql.removeEventListener?.('change', this.handleReducedMotionChange);
+      this.reducedMotionMql = null;
     }
 
     if (this.uiContainer !== null) {
