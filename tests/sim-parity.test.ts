@@ -85,13 +85,18 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(suiteA.matchedScenarioCount).toBe(1);
     expect(suiteA.divergedScenarioCount).toBe(6);
 
-    // 1. raw_encounter_entry diverges immediately at Frame 0
+    // 1. raw_encounter_entry: M2-C aligns dual-enemy formation (enemies.length=2, front+back, authored species),
+    // while Frame 0 still diverges on levelScale, starter affixes, starting charge/hostility & active row convention
     const rawEntry = requireScenario(suiteA.scenarios, 'raw_encounter_entry');
     expect(rawEntry.frame0Matched).toBe(false);
     expect(rawEntry.firstDivergenceFrame).toBe(0);
     expect(rawEntry.fieldDiffs.length).toBeGreaterThan(0);
     const rawFields = new Set(rawEntry.fieldDiffs.map((d) => d.field));
-    expect(rawFields.has('enemies.length')).toBe(true);
+    expect(rawFields.has('enemies.length')).toBe(false);
+    expect(rawFields.has('enemies[0].speciesId')).toBe(false);
+    expect(rawFields.has('enemies[1].speciesId')).toBe(false);
+    expect(rawFields.has('enemies[0].row')).toBe(false);
+    expect(rawFields.has('enemies[1].row')).toBe(false);
     expect(rawFields.has('enemies[0].maxHp')).toBe(true);
     expect(rawFields.has('party[0].row')).toBe(true);
     expect(rawFields.has('party[0].charge')).toBe(true);
@@ -235,7 +240,8 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
 
     const compactMd = formatParityCompactSummary(null, suiteA);
     expect(compactMd).toContain('| 场景 | 第几帧 | 哪个字段 | 实机 (`src/sim`) | 模拟器 (`sim.ts`) | 类别 |');
-    expect(compactMd).toContain('`enemies.length`');
+    expect(compactMd).toContain('`enemies[0].hp`');
+    expect(compactMd).toContain('M2-C 双敌前后排已对齐（enemies.length=2, front+back）');
     expect(compactMd).toContain('`normalized_spd_initiative`');
     expect(compactMd).toContain('导演支柱 4：速度先手');
     expect(compactMd).toContain('`normalized_charge_gated_skill` | 无分叉');
@@ -247,7 +253,7 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     });
     expect(onlyDivergedMd).not.toContain('`normalized_charge_gated_skill` | 无分叉');
     expect(onlyDivergedMd).not.toContain('`truncated`');
-    expect(onlyDivergedMd).toContain('`enemies.length`');
+    expect(onlyDivergedMd).toContain('`enemies[0].hp`');
 
     // Unknown CLI flag validator
     expect(

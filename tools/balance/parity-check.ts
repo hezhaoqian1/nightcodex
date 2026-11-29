@@ -95,6 +95,7 @@ export interface LegacyParityScenarioSpec {
   readonly floor: number;
   readonly starterSpeciesIds: readonly string[];
   readonly enemySpeciesId: string;
+  readonly partnerSpeciesId?: string;
   readonly encounterId?: string;
   readonly actions: readonly LockstepBattleAction[];
 }
@@ -138,13 +139,14 @@ export interface LegacyParitySuiteReport {
 export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   {
     id: 'raw_encounter_entry',
-    title: 'Raw Encounter Entry (Frame 0 Structural Divergence)',
-    focus: 'Enemy count, levelScale, random affixes, preferredRow, starting charge/hostility, and on_enter setup',
+    title: 'Raw Encounter Entry (M2-C Dual-Enemy Formation vs Frame 0 Scaling/Affixes)',
+    focus: 'Verifies M2-C dual-enemy front+back formation (enemies.length=2) while pinpointing remaining Frame 0 levelScale, affixes, charge & hostility diffs',
     mode: 'raw_encounter',
     seed: 10001,
     floor: 1,
     starterSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
     enemySpeciesId: 'corrode_moss',
+    partnerSpeciesId: 'ember_candle',
     encounterId: 'enc_f1_moss_candle',
     actions: [{ type: 'use_skill', skillIndex: 0 }],
   },
@@ -508,6 +510,7 @@ function enterRealBattle(
   seed: number,
   starterSpeciesIds: readonly string[],
   enemySpeciesId: string,
+  partnerSpeciesId?: string,
 ): RealBattleEntry {
   const singleEnemyPack: ContentPack = {
     ...CONTENT_PACK,
@@ -516,6 +519,7 @@ function enterRealBattle(
         floorMin: 1,
         floorMax: 1,
         speciesId: enemySpeciesId,
+        ...(partnerSpeciesId !== undefined ? { partnerSpeciesId } : {}),
         weight: 10,
         tier: 'common',
       },
@@ -907,7 +911,12 @@ function diffCanonicalFrames(
 }
 
 function runSingleLegacyScenario(spec: LegacyParityScenarioSpec): LegacyScenarioResult {
-  const entry = enterRealBattle(spec.seed, spec.starterSpeciesIds, spec.enemySpeciesId);
+  const entry = enterRealBattle(
+    spec.seed,
+    spec.starterSpeciesIds,
+    spec.enemySpeciesId,
+    spec.partnerSpeciesId,
+  );
   let realState = entry.state;
   const initialRealBattle = realState.battle;
   if (initialRealBattle === null) {
@@ -1231,18 +1240,40 @@ export function computePillarStatus(
   }
 
   if (raw !== undefined) {
-    const enemyCountDiff = raw.fieldDiffs.find((d) => d.field === 'enemies.length');
+    const isFrame0Div = raw.firstDivergenceFrame === 0;
+    const enemyCountDiff = isFrame0Div
+      ? raw.fieldDiffs.find((d) => d.field === 'enemies.length')
+      : undefined;
+    const enemyRowDiff = isFrame0Div
+      ? raw.fieldDiffs.find(
+          (d) => d.field === 'enemies[0].row' || d.field === 'enemies[1].row',
+        )
+      : undefined;
+    const enemySpeciesDiff = isFrame0Div
+      ? raw.fieldDiffs.find(
+          (d) => d.field === 'enemies[0].speciesId' || d.field === 'enemies[1].speciesId',
+        )
+      : undefined;
+    const dualFormationAligned =
+      isFrame0Div &&
+      enemyCountDiff === undefined &&
+      enemyRowDiff === undefined &&
+      enemySpeciesDiff === undefined;
     rows.push({
       id: 'pillar_dual_enemies',
       name: '导演支柱 1：双敌前后排同场（2v3 遭遇模型）',
-      owner: 'mon-core (M2-C)',
+      owner: 'mon-core (M2-C/M2-D)',
       aligned: raw.firstDivergenceFrame === null,
       summary:
         raw.firstDivergenceFrame === null
           ? 'raw_encounter_entry 第 0 帧入战 0 分叉'
-          : enemyCountDiff !== undefined
-            ? `第 0 帧分叉：enemies.length 实机=${enemyCountDiff.realEngine} vs 模拟器=${enemyCountDiff.standaloneSim}（共 ${String(raw.fieldDiffs.length)} 项初始差异）`
-            : `第 ${String(raw.firstDivergenceFrame)} 帧仍有 ${String(raw.fieldDiffs.length)} 项入战/属性差异`,
+          : !isFrame0Div
+            ? `第 0 帧双敌入战已对齐；第 ${String(raw.firstDivergenceFrame)} 帧仍有 ${String(raw.fieldDiffs.length)} 项战斗差异`
+            : enemyCountDiff !== undefined
+              ? `第 0 帧分叉：enemies.length 实机=${enemyCountDiff.realEngine} vs 模拟器=${enemyCountDiff.standaloneSim}（共 ${String(raw.fieldDiffs.length)} 项初始差异）`
+              : dualFormationAligned
+                ? `M2-C 双敌前后排已对齐（enemies.length=2, front+back）；第 0 帧剩余 ${String(raw.fieldDiffs.length)} 项缩放/词条/起手充能差异`
+                : `第 0 帧仍有 ${String(raw.fieldDiffs.length)} 项入战/属性差异`,
     });
   }
 
@@ -1254,7 +1285,7 @@ export function computePillarStatus(
     rows.push({
       id: 'pillar_clan_statuses',
       name: '导演支柱 2：族系状态 DoT/削甲与复合技能效果',
-      owner: 'mon-core (M2-C)',
+      owner: 'mon-core (M2-D)',
       aligned: openDot.length === 0,
       summary:
         openDot.length === 0
@@ -1269,28 +1300,31 @@ export function computePillarStatus(
     rows.push({
       id: 'pillar_enemy_ai',
       name: '导演支柱 3：敌方全技能 AI 与被动触发',
-      owner: 'mon-core (M2-C)',
+      owner: 'mon-core (M2-C/M2-D)',
       aligned: openAi.length === 0,
       summary:
         openAi.length === 0
           ? 'hp_pct / switch_and_sweep 全部 0 分叉'
-          : `${String(openAi.length)}/${String(aiScenarios.length)} 场景存在分叉（首个分叉 ${openAi.map((s) => `${s.id}@F${String(s.firstDivergenceFrame)}`).join(', ')}）`,
+          : `M2-C 敌方主动技 AI 已接入；${String(openAi.length)}/${String(aiScenarios.length)} 场景因被动/AI选招仍有分叉（${openAi.map((s) => `${s.id}@F${String(s.firstDivergenceFrame)}`).join(', ')}）`,
     });
   }
 
   if (spd !== undefined) {
     const hpDiff = spd.fieldDiffs.find((d) => d.field === 'party[0].hp');
+    const realActedFirst = hpDiff !== undefined && Number(hpDiff.realEngine) < 104;
     rows.push({
       id: 'pillar_spd_initiative',
       name: '导演支柱 4：速度先手（SPD 决定行动顺序）',
-      owner: 'mon-core (M2-C)',
+      owner: 'mon-core (M2-C/M2-D)',
       aligned: spd.firstDivergenceFrame === null,
       summary:
         spd.firstDivergenceFrame === null
           ? 'normalized_spd_initiative 全帧 0 分叉（速度先手已对齐）'
-          : hpDiff !== undefined
-            ? `第 ${String(spd.firstDivergenceFrame)} 帧分叉：高速敌兽先破盾伤血（party[0].hp 实机=${hpDiff.realEngine} vs 模拟器=${hpDiff.standaloneSim}，共 ${String(spd.fieldDiffs.length)} 项）`
-            : `第 ${String(spd.firstDivergenceFrame)} 帧存在 ${String(spd.fieldDiffs.length)} 项先手顺序分叉`,
+          : hpDiff !== undefined && realActedFirst
+            ? `M2-C 速度先手顺序已对齐（实机高速敌先破盾 104→${hpDiff.realEngine}）；剩余伤害公式/M2-D 腐蚀/被动/AI 差异（实机=${hpDiff.realEngine} vs 模拟器=${hpDiff.standaloneSim}，共 ${String(spd.fieldDiffs.length)} 项）`
+            : hpDiff !== undefined
+              ? `第 ${String(spd.firstDivergenceFrame)} 帧分叉：高速敌兽未先手（party[0].hp 实机=${hpDiff.realEngine} vs 模拟器=${hpDiff.standaloneSim}，共 ${String(spd.fieldDiffs.length)} 项）`
+              : `第 ${String(spd.firstDivergenceFrame)} 帧存在 ${String(spd.fieldDiffs.length)} 项先手顺序分叉`,
     });
   }
 

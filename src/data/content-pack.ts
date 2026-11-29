@@ -651,6 +651,7 @@ interface MutableEncounterEntry {
   readonly floorMax: number;
   readonly speciesId: string;
   readonly tier: EncounterTier;
+  partnerSpeciesId?: string;
   weight: number;
 }
 
@@ -699,16 +700,23 @@ function mapEncounters(
       if (speciesId.length === 0) {
         continue;
       }
+      const companion = enc.enemies
+        .map((other) => other.speciesId.trim())
+        .find((otherId) => otherId.length > 0 && otherId !== speciesId);
       const key = `${String(floorMin)}|${String(floorMax)}|${speciesId}|${tier}`;
       const existing = deduped.get(key);
       if (existing !== undefined) {
         existing.weight += weight;
+        if (existing.partnerSpeciesId === undefined && companion !== undefined) {
+          existing.partnerSpeciesId = companion;
+        }
       } else {
         deduped.set(key, {
           floorMin,
           floorMax,
           speciesId,
           tier,
+          ...(companion !== undefined ? { partnerSpeciesId: companion } : {}),
           weight,
         });
       }
@@ -723,6 +731,9 @@ function mapEncounters(
       speciesId: entry.speciesId,
       weight: entry.weight,
       tier: entry.tier,
+      ...(entry.partnerSpeciesId !== undefined
+        ? { partnerSpeciesId: entry.partnerSpeciesId }
+        : {}),
     });
   }
   return entries;

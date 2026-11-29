@@ -575,8 +575,32 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       encounterableSpecies.add(enc.speciesId);
     }
 
-    // All 24 species remain encounterable across Floors 1..5
+    // All 24 species remain encounterable across Floors 1..5, and every live 2-enemy authored entry carries a valid partnerSpeciesId
     expect(encounterableSpecies.size).toBe(24);
+    const speciesIdSet = new Set(CONTENT_PACK.species.map((s) => s.id));
+    for (const enc of CONTENT_PACK.encounters) {
+      expect(enc.partnerSpeciesId).toBeDefined();
+      expect(enc.partnerSpeciesId).not.toBe(enc.speciesId);
+      if (enc.partnerSpeciesId !== undefined) {
+        expect(speciesIdSet.has(enc.partnerSpeciesId)).toBe(true);
+      }
+    }
+    // Concrete authored duo checks (normal, elite, boss)
+    expect(
+      CONTENT_PACK.encounters.find(
+        (e) => e.floorMin === 1 && e.speciesId === 'corrode_moss' && e.tier === 'common',
+      )?.partnerSpeciesId,
+    ).toBe('ember_candle');
+    expect(
+      CONTENT_PACK.encounters.find(
+        (e) => e.floorMin === 1 && e.speciesId === 'corrode_rust' && e.tier === 'elite',
+      )?.partnerSpeciesId,
+    ).toBe('ember_candle');
+    expect(
+      CONTENT_PACK.encounters.find(
+        (e) => e.floorMin === 3 && e.speciesId === 'corrode_abyss' && e.tier === 'boss',
+      )?.partnerSpeciesId,
+    ).toBe('corrode_rust');
 
     // Floor 3 boss pool contains ONLY the 3 rare bosses (zero uncommon sidekicks)
     const floor3Bosses = CONTENT_PACK.encounters
@@ -666,8 +690,22 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
 
     expect(dedupPack.encounters).toEqual([
-      { floorMin: 1, floorMax: 2, speciesId: 'corrode_moss', weight: 35, tier: 'common' },
-      { floorMin: 1, floorMax: 2, speciesId: 'echo_eave', weight: 20, tier: 'common' },
+      {
+        floorMin: 1,
+        floorMax: 2,
+        speciesId: 'corrode_moss',
+        weight: 35,
+        tier: 'common',
+        partnerSpeciesId: 'echo_eave',
+      },
+      {
+        floorMin: 1,
+        floorMax: 2,
+        speciesId: 'echo_eave',
+        weight: 20,
+        tier: 'common',
+        partnerSpeciesId: 'corrode_moss',
+      },
       { floorMin: 1, floorMax: 2, speciesId: 'corrode_moss', weight: 10, tier: 'elite' },
       { floorMin: 3, floorMax: 3, speciesId: 'ember_kiln', weight: 50, tier: 'boss' },
     ]);
