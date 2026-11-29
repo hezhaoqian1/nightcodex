@@ -770,7 +770,7 @@
 .nc-party-strip {
   pointer-events: auto;
   display: flex;
-  align-items: flex-end;
+  align-items: stretch;
   gap: 10px;
 }
 
@@ -778,7 +778,7 @@
   appearance: none;
   position: relative;
   width: 212px;
-  min-height: 104px;
+  min-height: 138px;
   padding: 10px 10px 8px;
   text-align: left;
   display: flex;
@@ -936,7 +936,55 @@
 .nc-slot-emblems {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nc-slot-affixes {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nc-affix-chip {
+  display: inline-block;
+  vertical-align: middle;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0 3px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 68px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
+.nc-affix-chip--more {
+  flex: 0 0 auto;
+}
+
+.nc-affix-chip--positive {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-affix-chip--tradeoff {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-affix-chip--cursed {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
 }
 
 .nc-emblem-tag {
@@ -1649,8 +1697,8 @@
 
 .nc-codex-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-  gap: 9px;
+  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  gap: 7px;
 }
 
 .nc-codex-empty {
@@ -1797,7 +1845,7 @@
 /* Right Detail Inspector */
 
 .nc-codex-detail-pane {
-  width: 364px;
+  width: 344px;
   flex-shrink: 0;
   overflow-y: auto;
   padding: 12px 14px;
@@ -2141,7 +2189,7 @@
 
 .nc-coach-strip--battle {
   right: var(--nc-safe-pad);
-  bottom: 144px;
+  bottom: 164px;
   width: min(460px, calc(100% - 816px));
   flex-wrap: nowrap;
 }
@@ -2458,6 +2506,10 @@
     0 0 0 1px var(--nc-amber-bright);
 }
 
+.nc-codex-card--seen.nc-codex-card--selected .nc-codex-card-stage {
+  border-color: var(--nc-amber-bright);
+}
+
 .nc-codex-card-bound--ok {
   border: 1px solid var(--nc-ally-teal);
   color: var(--nc-jade-bright);
@@ -2499,7 +2551,7 @@
 }
 
 .nc-codex-card-role {
-  padding: 1px 4px;
+  padding: 1px 3px;
   border-radius: 2px;
   background: rgba(25, 34, 56, 0.92);
   border: 1px solid var(--nc-border-strong);
@@ -2510,7 +2562,7 @@
 }
 
 .nc-codex-card-floor {
-  padding: 1px 4px;
+  padding: 1px 3px;
   border-radius: 2px;
   background: rgba(14, 20, 34, 0.9);
   border: 1px solid var(--nc-border-strong);
@@ -3075,6 +3127,10 @@
 
 /* Graceful 1920x1080 Full-HD proportions so overlays and HUD scale cleanly */
 @media (min-width: 1680px) and (min-height: 940px) {
+  :root {
+    --nc-safe-pad: clamp(20px, 3vw, 48px);
+  }
+
   .nc-minimap-panel {
     width: 236px;
     padding: 10px;

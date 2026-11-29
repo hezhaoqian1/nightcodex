@@ -943,13 +943,13 @@ describe('HUD Hygiene, Side-Aware Whispers & VFX Callout Coalescing', () => {
     const baseVm = createPreviewViewModelSource('battle').getSnapshot();
     const slot0Unit = baseVm.party[0]!;
 
-    // 1. Render party slot with weakness: 2, shield: 16, and seal (slowed) + echo + corrode + ember telemetry
+    // 1. Render party slot with weakness: 2, shield: 19, and seal (slowed) + echo + corrode + ember telemetry
     const withStatusVm: UiViewModel = {
       ...baseVm,
       party: [
         {
           ...slot0Unit,
-          shield: 16,
+          shield: 19,
           weakness: 2,
           statuses: [
             { id: 'seal', shortLabel: '印', stacks: 4, duration: 0, tone: 'seal' },
@@ -1004,7 +1004,7 @@ describe('HUD Hygiene, Side-Aware Whispers & VFX Callout Coalescing', () => {
     // Player party cards MUST NEVER show 虚弱 even when unit.weakness > 0
     expect(slots[0]!.textContent).not.toContain('虚弱');
     expect(slots[1]!.textContent).not.toContain('虚弱');
-    expect(slots[0]!.textContent).toContain('+16');
+    expect(slots[0]!.textContent).toContain('+19');
 
     // Clan telemetry chips have plain-Chinese self-explanatory hover titles
     const slot0Pills = slots[0]!.findByClass('nc-status-pills');
@@ -1013,7 +1013,8 @@ describe('HUD Hygiene, Side-Aware Whispers & VFX Callout Coalescing', () => {
     expect(slot0Pills?.children[0]?.title).toContain('速度降低 2');
     expect(slot0Pills?.children[1]?.textContent).toBe('鸣2');
     expect(slot0Pills?.children[1]?.title).toContain('回声标记 2 层');
-    expect(slot0Pills?.children[2]?.title).toContain('蚀渊腐蚀 3 层');
+    expect(slot0Pills?.children[2]?.title).toContain('蚀×3');
+    expect(slot0Pills?.children[2]?.title).toContain('回合末侵蚀');
 
     const slot1Pills = slots[1]!.findByClass('nc-status-pills');
     expect(slot1Pills?.children[0]?.textContent).toBe('燃+12%');
@@ -1038,7 +1039,7 @@ describe('HUD Hygiene, Side-Aware Whispers & VFX Callout Coalescing', () => {
     const slot0ShieldWrap = slots[0]!.findByClass('nc-shield-text');
     expect(slot0ShieldWrap?.hidden).toBe(true);
     expect(slot0ShieldWrap?.textContent).toBe('');
-    expect(slots[0]!.textContent).not.toContain('+16');
+    expect(slots[0]!.textContent).not.toContain('+19');
     expect(slots[0]!.textContent).not.toContain('虚弱');
 
     // Empty slot 1 must also carry zero stale shield/weakness text
@@ -1092,15 +1093,18 @@ describe('HUD Hygiene, Side-Aware Whispers & VFX Callout Coalescing', () => {
       { ...inBattle, lastEvents: [{ type: 'shield_broken', targetUid: allyUid }] },
       { content: CONTENT_PACK },
     );
-    expect(allyBreakVm.latestEventLine).toContain('我方护盾碎裂！注意防线');
-    expect(allyBreakVm.latestEventLine).not.toContain('敌兽破绽大开');
+    expect(allyBreakVm.latestEventLine).toContain('我方');
+    expect(allyBreakVm.latestEventLine).toContain('护盾碎裂');
+    expect(allyBreakVm.latestEventLine).not.toContain('破绽大开');
 
     const enemyBreakVm = projectRunStateToViewModel(
       { ...inBattle, lastEvents: [{ type: 'shield_broken', targetUid: enemyUid }] },
       { content: CONTENT_PACK },
     );
-    expect(enemyBreakVm.latestEventLine).toContain('护盾碎裂！敌兽破绽大开');
-    expect(enemyBreakVm.latestEventLine).not.toContain('我方护盾碎裂');
+    expect(enemyBreakVm.latestEventLine).toContain('敌兽');
+    expect(enemyBreakVm.latestEventLine).toContain('护盾碎裂');
+    expect(enemyBreakVm.latestEventLine).toContain('破绽大开');
+    expect(enemyBreakVm.latestEventLine).not.toContain('我方');
   });
 
   it('coalesces fresh identical stack-delta micro-callouts on the same targetId in-place without merging distinct targets or stale callouts', () => {

@@ -241,6 +241,7 @@ export function interpolateStepGlide(
   elapsedSec: number,
   durationSec: number,
   reducedMotion: boolean,
+  mode: 'ease' | 'linear' = 'ease',
 ): Point2D {
   if (
     reducedMotion ||
@@ -252,6 +253,12 @@ export function interpolateStepGlide(
     return to;
   }
   const t = Math.max(0, Math.min(1, elapsedSec / durationSec));
+  if (mode === 'linear') {
+    return {
+      x: from.x + (to.x - from.x) * t,
+      y: from.y + (to.y - from.y) * t,
+    };
+  }
   const inv = 1 - t;
   const inv2 = inv * inv;
   const eased = 1 - inv2 * inv2 * inv;
