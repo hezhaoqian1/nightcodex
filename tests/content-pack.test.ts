@@ -360,7 +360,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       basePower: 30,
       effects: [
         { kind: 'damage', power: 30, pierceShield: true },
-        { kind: 'apply_status', statusId: 'vulnerable', stacks: 1, target: 'target' },
+        { kind: 'apply_status', statusId: 'vulnerable', stacks: 2, target: 'target' },
         { kind: 'apply_status', statusId: 'ember', stacks: 3, target: 'self' },
       ],
     });
@@ -450,7 +450,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_status', statusId: 'ember', stacks: 1, duration: 3, target: 'self' },
         },
       ],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1400, target: 'self' } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -2400 } },
     });
     expect(relicById.get('relic_vermilion_cord')).toMatchObject({
       category: 'pact',
@@ -482,7 +482,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 1800, target: 'self' } },
+      downside: { hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 2000, target: 'self' } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -1224,13 +1224,16 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
         const actor = preCastState.party.members[0]!;
         const enemiesPre = preCastState.battle?.enemies ?? [];
+        const firstLivingFrontIdx = enemiesPre.findIndex((e) => e.hp > 0 && e.row === 'front');
+        const firstLivingIdx = enemiesPre.findIndex((e) => e.hp > 0);
+        const fallbackIdx = firstLivingFrontIdx !== -1 ? firstLivingFrontIdx : Math.max(0, firstLivingIdx);
         const resolvedEnemyIdx =
           skillDef.rowTarget === 'back'
             ? (() => {
                 const backIdx = enemiesPre.findIndex((e) => e.hp > 0 && e.row === 'back');
-                return backIdx !== -1 ? backIdx : 0;
+                return backIdx !== -1 ? backIdx : fallbackIdx;
               })()
-            : 0;
+            : fallbackIdx;
         const enemy = enemiesPre[resolvedEnemyIdx];
         expect(enemy).toBeDefined();
         if (enemy === undefined) continue;
@@ -1265,8 +1268,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           if (hasDamageOrDetonate) {
             expect(attackEv).toBeDefined();
             if (attackEv !== undefined && attackEv.type === 'attack_resolved') {
+              const hitTarget = enemiesPre.find((e) => e.uid === attackEv.targetUid) ?? enemy;
               expect(attackEv.skillId).toBe(expectedSkillId);
-              expect(attackEv.relation).toBe(getExpectedRelation(skillDef.element, enemy.element));
+              expect(
+                attackEv.relation,
+                `species=${actor.speciesId} skill=${expectedSkillId} skillElem=${skillDef.element} target=${hitTarget.speciesId}(${hitTarget.element})`,
+              ).toBe(getExpectedRelation(skillDef.element, hitTarget.element));
               expect(attackEv.damage + attackEv.blockedByShield).toBeGreaterThanOrEqual(1);
             }
           }
@@ -1710,5 +1717,148 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       expect(rel.downside).not.toBe('无额外代价');
       expect(rel.downside.length).toBeGreaterThan(2);
     }
+  });
+
+  it('prevents dead-on-arrival EOT evaporation for post-damage vulnerable skills and slow charge_lock ultimates in live src/sim', () => {
+    const enterSingleBattle = (
+      seed: number,
+      starterParty: readonly StarterCreatureSpec[],
+      content: ContentPack,
+    ): RunState => {
+      let state = createRun(seed, { starterParty, content });
+      const dirs: readonly ('up' | 'down' | 'left' | 'right')[] = ['up', 'down', 'left', 'right'];
+      const ddx = [0, 0, -1, 1] as const;
+      const ddy = [-1, 1, 0, 0] as const;
+      for (let guard = 0; guard < 120 && state.phase === 'explore'; guard += 1) {
+        const targetEnc = state.dungeon.encounters.find((e) => !e.resolved);
+        if (targetEnc === undefined) break;
+        const { width, height, tiles, playerPos } = state.dungeon;
+        const startIdx = playerPos.y * width + playerPos.x;
+        const goalIdx = targetEnc.pos.y * width + targetEnc.pos.x;
+        const firstDir = new Int8Array(width * height).fill(-1);
+        const visited = new Uint8Array(width * height);
+        const queue: number[] = [startIdx];
+        visited[startIdx] = 1;
+        let head = 0;
+        let chosen: 'up' | 'down' | 'left' | 'right' | null = null;
+        while (head < queue.length) {
+          const cur = queue[head++]!;
+          if (cur === goalIdx) {
+            chosen = dirs[firstDir[cur]!] ?? null;
+            break;
+          }
+          const cx = cur % width;
+          const cy = Math.floor(cur / width);
+          for (let d = 0; d < 4; d += 1) {
+            const nx = cx + ddx[d]!;
+            const ny = cy + ddy[d]!;
+            if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+            const nIdx = ny * width + nx;
+            if (visited[nIdx] === 1 || tiles[nIdx] === 'wall') continue;
+            visited[nIdx] = 1;
+            firstDir[nIdx] = cur === startIdx ? d : firstDir[cur]!;
+            queue.push(nIdx);
+          }
+        }
+        if (chosen === null) break;
+        state = step(state, { type: 'move', dir: chosen }, content);
+      }
+      expect(state.phase).toBe('battle');
+      expect(state.battle).not.toBeNull();
+      return state;
+    };
+
+    const getStatus = (
+      statuses: readonly { readonly id: string; readonly stacks: number }[],
+      id: string,
+    ): number => statuses.reduce((sum, st) => (st.id === id ? sum + st.stacks : sum), 0);
+
+    // 1. Post-damage vulnerable skills must retain >= 1 vulnerable stack on the enemy at the start of the NEXT player turn (after EOT decay)
+    const vulnCases: readonly {
+      readonly speciesId: string;
+      readonly skillIndex: number;
+      readonly chargeNeeded: number;
+      readonly seed: number;
+      readonly enemySpeciesId: string;
+    }[] = [
+      { speciesId: 'seal_vermilion', skillIndex: 2, chargeNeeded: 0, seed: 71001, enemySpeciesId: 'seal_edict' }, // uni_cinder_thrust
+      { speciesId: 'ember_kiln', skillIndex: 1, chargeNeeded: 0, seed: 71002, enemySpeciesId: 'seal_edict' }, // ember_furnace
+      { speciesId: 'ember_brazier', skillIndex: 1, chargeNeeded: 2, seed: 71003, enemySpeciesId: 'seal_edict' }, // ember_molten
+      { speciesId: 'seal_jade', skillIndex: 2, chargeNeeded: 1, seed: 71004, enemySpeciesId: 'seal_edict' }, // uni_jade_bolt
+    ];
+
+    for (const tc of vulnCases) {
+      const tankPack: ContentPack = {
+        ...CONTENT_PACK,
+        encounters: [{ floorMin: 1, floorMax: 1, speciesId: tc.enemySpeciesId, weight: 10, tier: 'common' }],
+      };
+      let battleState = enterSingleBattle(tc.seed, [{ speciesId: tc.speciesId }, { speciesId: 'seal_stele' }], tankPack);
+      if (tc.chargeNeeded > 0) {
+        battleState = {
+          ...battleState,
+          party: {
+            ...battleState.party,
+            members: battleState.party.members.map((m, idx) =>
+              idx === 0 ? { ...m, charge: Math.max(m.charge, tc.chargeNeeded) } : m,
+            ),
+          },
+        };
+      }
+      const afterTurn = step(battleState, { type: 'use_skill', skillIndex: tc.skillIndex }, tankPack);
+      expect(afterTurn.phase).toBe('battle');
+      const livingEnemy = afterTurn.battle?.enemies[0];
+      expect(livingEnemy, `${tc.speciesId} skillIndex ${tc.skillIndex} should leave enemy alive`).toBeDefined();
+      expect(
+        getStatus(livingEnemy?.statuses ?? [], 'vulnerable'),
+        `${tc.speciesId} skillIndex ${tc.skillIndex} vulnerable must survive EOT decay into next turn`,
+      ).toBeGreaterThanOrEqual(1);
+    }
+
+    // 2. Slow/mid charge_lock skills (seal_gavel SPD 8, echo_undertow SPD 10, uni_night_tide SPD 15 vs faster corrode_moss/corrode_fume) must retain >= 1 charge_lock into next turn
+    const lockCases: readonly {
+      readonly speciesId: string;
+      readonly skillIndex: number;
+      readonly seed: number;
+      readonly enemySpeciesId: string;
+    }[] = [
+      { speciesId: 'seal_edict', skillIndex: 1, seed: 72001, enemySpeciesId: 'corrode_moss' }, // seal_gavel (SPD 8 < 14)
+      { speciesId: 'echo_tide', skillIndex: 1, seed: 72002, enemySpeciesId: 'corrode_moss' }, // echo_undertow (SPD 10 < 14)
+      { speciesId: 'echo_well', skillIndex: 2, seed: 72003, enemySpeciesId: 'corrode_fume' }, // uni_night_tide (SPD 15 < 17)
+    ];
+
+    for (const tc of lockCases) {
+      const fastFoePack: ContentPack = {
+        ...CONTENT_PACK,
+        encounters: [{ floorMin: 1, floorMax: 1, speciesId: tc.enemySpeciesId, weight: 10, tier: 'common' }],
+      };
+      let battleState = enterSingleBattle(tc.seed, [{ speciesId: tc.speciesId }, { speciesId: 'seal_stele' }], fastFoePack);
+      battleState = {
+        ...battleState,
+        party: {
+          ...battleState.party,
+          members: battleState.party.members.map((m, idx) => (idx === 0 ? { ...m, charge: 2 } : m)),
+        },
+      };
+      const afterTurn = step(battleState, { type: 'use_skill', skillIndex: tc.skillIndex }, fastFoePack);
+      expect(afterTurn.phase).toBe('battle');
+      const foe = afterTurn.battle?.enemies[0];
+      expect(
+        getStatus(foe?.statuses ?? [], 'charge_lock'),
+        `${tc.speciesId} slow charge_lock skill must survive EOT decay to block enemy next turn`,
+      ).toBeGreaterThanOrEqual(1);
+    }
+
+    // 3. Switch-in on_enter vulnerable (echo_bamboo echo_rustle) must survive EOT decay into next turn after switching in
+    const tankSwitchPack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'seal_edict', weight: 10, tier: 'common' }],
+    };
+    const switchBattle = enterSingleBattle(72004, [{ speciesId: 'seal_stele' }, { speciesId: 'echo_bamboo' }], tankSwitchPack);
+    const afterSwitch = step(switchBattle, { type: 'switch_active', memberIndex: 1 }, tankSwitchPack);
+    expect(afterSwitch.phase).toBe('battle');
+    expect(
+      getStatus(afterSwitch.battle?.enemies[0]?.statuses ?? [], 'vulnerable'),
+      'echo_bamboo on_enter echo_rustle vulnerable must survive EOT decay into next turn after switch-in',
+    ).toBeGreaterThanOrEqual(1);
   });
 });

@@ -320,7 +320,7 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
             !CLAN_SET.has(primaryStatusId) &&
             primaryStatusId !== 'charge_lock'
           ) {
-            // Prioritize clan core resource/status (e.g. ember_furnace's ember:3 over vulnerable:1)
+            // Prioritize clan core resource/status (e.g. ember_furnace's ember:3 over vulnerable:2)
             // without overwriting signature hard control (seal_shackle's charge_lock:1).
             primaryStatusId = eff.status.statusId;
             primaryStatusStacks = stacks;

@@ -436,4 +436,108 @@ describe('CodexDataset static validation', () => {
     expect(res.ok).toBe(false);
     expect(res.errors.some((e) => e.code === 'INVALID_BOND_CONDITION')).toBe(true);
   });
+
+  it('prevents strict numeric dominance across relics (including effective hostility-to-bond equivalence) and across all 40 affixes', () => {
+    const rarityRank: Record<'common' | 'uncommon' | 'rare', number> = {
+      common: 0,
+      uncommon: 1,
+      rare: 2,
+    };
+
+    const normalizeBenefit = (
+      mod: RelicDef['benefit'],
+    ): { readonly axis: string; readonly strength: number; readonly clamped: boolean } => {
+      if (mod.type === 'hostility_delta' && mod.value < 0) {
+        // Hostility only contributes -0.5%/pt to bond chance and clamps at 0 -> upper-bounded by |delta| * 0.005 bond_rate_bonus
+        return { axis: 'effective_bond_rate', strength: Math.abs(mod.value) * 0.005, clamped: true };
+      }
+      if (mod.type === 'bond_rate_bonus' && mod.value > 0) {
+        return { axis: 'effective_bond_rate', strength: mod.value, clamped: false };
+      }
+      const scope = `${mod.clan ?? '*'}|${mod.element ?? '*'}|${mod.statusId ?? '*'}`;
+      const strength =
+        mod.type === 'incoming_damage_mult' || mod.type === 'self_hp_cost_mult'
+          ? 1 - mod.value
+          : mod.type === 'evade_cost_delta'
+            ? -mod.value
+            : mod.type === 'damage_mult' || mod.type === 'max_hp_mult'
+              ? mod.value - 1
+              : mod.value;
+      return { axis: `${mod.type}|${scope}`, strength, clamped: false };
+    };
+
+    const normalizeDrawback = (
+      mod: RelicDef['drawback'],
+    ): { readonly axis: string; readonly severity: number } => {
+      const severity =
+        mod.type === 'damage_mult' || mod.type === 'max_hp_mult'
+          ? 1 - mod.value
+          : mod.type === 'incoming_damage_mult'
+            ? mod.value - 1
+            : Math.abs(mod.value);
+      return { axis: mod.type, severity };
+    };
+
+    const dominatedRelics: string[] = [];
+    for (const a of CODEX_DATASET.relics) {
+      for (const b of CODEX_DATASET.relics) {
+        if (a.id === b.id || rarityRank[a.rarity] > rarityRank[b.rarity]) continue;
+        const ba = normalizeBenefit(a.benefit);
+        const bb = normalizeBenefit(b.benefit);
+        const da = normalizeDrawback(a.drawback);
+        const db = normalizeDrawback(b.drawback);
+        if (ba.axis !== bb.axis || da.axis !== db.axis) continue;
+        const benefitStrictlyBetterOrEqual =
+          ba.strength > bb.strength + 1e-9 ||
+          (Math.abs(ba.strength - bb.strength) <= 1e-9 && (!ba.clamped || bb.clamped));
+        const drawbackLighterOrEqual = da.severity <= db.severity + 1e-9;
+        const strictlyBetterSomewhere =
+          ba.strength > bb.strength + 1e-9 ||
+          (!ba.clamped && bb.clamped) ||
+          da.severity < db.severity - 1e-9;
+        if (benefitStrictlyBetterOrEqual && drawbackLighterOrEqual && strictlyBetterSomewhere) {
+          dominatedRelics.push(`${a.id} (${a.rarity}) strictly dominates ${b.id} (${b.rarity})`);
+        }
+      }
+    }
+    expect(dominatedRelics).toEqual([]);
+
+    // No affix may strictly dominate any other affix (even across rarities) across all 24 species
+    const dominatedAffixes: string[] = [];
+    for (const a of CODEX_DATASET.affixes) {
+      for (const b of CODEX_DATASET.affixes) {
+        if (a.id === b.id) continue;
+        const aGuard = a.bonusTag === 'guard' ? 1 : 0;
+        const bGuard = b.bonusTag === 'guard' ? 1 : 0;
+        const aBond = a.bonusTag === 'bond' ? 1 : 0;
+        const bBond = b.bonusTag === 'bond' ? 1 : 0;
+        if (aGuard < bGuard || aBond < bBond) continue;
+        if (b.bonusStatus !== undefined && a.bonusStatus !== b.bonusStatus) continue;
+
+        let allGe = true;
+        let someGt = aGuard > bGuard || aBond > bBond || (a.bonusStatus !== undefined && b.bonusStatus === undefined);
+        for (const sp of CODEX_DATASET.species) {
+          const calc = (af: typeof a) => ({
+            hp: Math.max(24, Math.round((sp.stats.hp + (af.statMods.hp ?? 0)) * (1 + (af.statPctMods?.hp ?? 0)))),
+            atk: Math.max(4, Math.round((sp.stats.atk + (af.statMods.atk ?? 0)) * (1 + (af.statPctMods?.atk ?? 0)))),
+            def: Math.max(2, Math.round((sp.stats.def + (af.statMods.def ?? 0)) * (1 + (af.statPctMods?.def ?? 0)))),
+            spd: Math.max(2, Math.round((sp.stats.spd + (af.statMods.spd ?? 0)) * (1 + (af.statPctMods?.spd ?? 0)))),
+          });
+          const sa = calc(a);
+          const sb = calc(b);
+          if (sa.hp < sb.hp || sa.atk < sb.atk || sa.def < sb.def || sa.spd < sb.spd) {
+            allGe = false;
+            break;
+          }
+          if (sa.hp > sb.hp || sa.atk > sb.atk || sa.def > sb.def || sa.spd > sb.spd) {
+            someGt = true;
+          }
+        }
+        if (allGe && someGt) {
+          dominatedAffixes.push(`${a.id} (${a.rarity}) strictly dominates ${b.id} (${b.rarity})`);
+        }
+      }
+    }
+    expect(dominatedAffixes).toEqual([]);
+  });
 });
