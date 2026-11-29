@@ -3440,6 +3440,51 @@
   }
 }
 
+/* 1280x720 desktop inspector density: bring inherent skill cards above the fold without shrinking fonts below 12px */
+@media (max-height: 780px) {
+  .nc-codex-detail-pane {
+    padding: 10px 12px;
+    gap: 7px;
+  }
+
+  .nc-detail-hero {
+    gap: 10px;
+    padding-bottom: 7px;
+  }
+
+  .nc-detail-portrait-frame {
+    width: 84px;
+    height: 84px;
+  }
+
+  .nc-detail-portrait-frame canvas {
+    width: 76px !important;
+    height: 76px !important;
+  }
+
+  .nc-detail-hero-info {
+    gap: 4px;
+  }
+
+  .nc-codex-acq-box--compact {
+    padding: 4px 8px;
+  }
+
+  .nc-codex-playstyle-card {
+    padding: 6px 8px;
+    gap: 3px;
+  }
+
+  .nc-codex-playstyle-text {
+    line-height: 1.38;
+  }
+
+  .nc-codex-skill-card {
+    padding: 6px 8px;
+    gap: 3px;
+  }
+}
+
 /* Graceful 1920x1080 Full-HD proportions so overlays and HUD scale cleanly */
 @media (min-width: 1680px) and (min-height: 940px) {
   :root {

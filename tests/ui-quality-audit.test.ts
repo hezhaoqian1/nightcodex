@@ -12,6 +12,7 @@ import { BattleVfxDirector } from '../src/render/vfx';
 import {
   computeBackFoeMiniPlateRect,
   computeEncounterStatusPillY,
+  computeWallBumpOffset,
   interpolateStepGlide,
   projectDomRectToCanvas,
   resolveExploreOnboardingHint,
@@ -2490,5 +2491,93 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     expect(css).toMatch(/\.nc-codex-card--seen\.nc-codex-card--selected\s+\.nc-codex-card-stage\s*\{[^}]*border-color:\s*var\(--nc-amber-bright\)/);
     expect(css).toContain('.nc-affix-chip');
     expect(css).toContain('.nc-affix-chip--more');
+    expect(css).toContain('@media (max-height: 780px)');
+  });
+
+  it('Tactile dungeon bump/shrine helpers & Codex keyboard arrow/Home/End navigation work cleanly', () => {
+    // 1. Wall-bump spring offset produces directional impulse mid-window and zero at boundaries / reducedMotion
+    const midRight = computeWallBumpOffset(1, 0, 0.055, 0.115, false, 6);
+    expect(midRight.x).toBeGreaterThan(4);
+    expect(midRight.y).toBe(0);
+    const midUp = computeWallBumpOffset(0, -1, 0.055, 0.115, false, 6);
+    expect(midUp.y).toBeLessThan(-4);
+    expect(computeWallBumpOffset(1, 0, 0.055, 0.115, true, 6)).toEqual({ x: 0, y: 0 });
+    expect(computeWallBumpOffset(1, 0, 0.12, 0.115, false, 6)).toEqual({ x: 0, y: 0 });
+    expect(computeWallBumpOffset(1, 0, 0, 0.115, false, 6)).toEqual({ x: 0, y: 0 });
+
+    // 2. ExploreScene hooks move_blocked -> playerWallBump & shrine_claimed -> shrineBurst cleanly
+    const sceneSrc = fs.readFileSync(path.resolve(__dirname, '../src/scenes/ExploreScene.ts'), 'utf8');
+    expect(sceneSrc).toContain("ev.type === 'move_blocked'");
+    expect(sceneSrc).toContain("ev.type === 'shrine_claimed'");
+    expect(sceneSrc).toContain('computeWallBumpOffset');
+    expect(sceneSrc).toContain('this.shrineBurst = null');
+
+    // 3. Codex modal keyboard navigation (ArrowRight, ArrowLeft, End, Home) updates selected beast & ignores Alt+Arrow
+    const dom = installFakeDom();
+    const winKeyListeners: Array<(e: KeyboardEvent) => void> = [];
+    const origWinAdd = (globalThis as { window?: { addEventListener?: unknown } }).window?.addEventListener;
+    const origWinRemove = (globalThis as { window?: { removeEventListener?: unknown } }).window?.removeEventListener;
+    (globalThis as unknown as { window: Record<string, unknown> }).window.addEventListener = (
+      type: string,
+      fn: (e: KeyboardEvent) => void,
+    ) => {
+      if (type === 'keydown') winKeyListeners.push(fn);
+    };
+    (globalThis as unknown as { window: Record<string, unknown> }).window.removeEventListener = () => {};
+    try {
+      const sounds: string[] = [];
+      const codexCtrl = mountCodexModal(dom.host as unknown as HTMLElement, undefined, {
+        onUiSound: (v) => sounds.push(v),
+        persistSkipState: false,
+      });
+      const snap = createPreviewViewModelSource('battle').getSnapshot();
+      codexCtrl.open(snap.codex);
+
+      const getSelectedName = () => dom.host.findByClass('nc-detail-name')?.textContent ?? '';
+      const initialName = getSelectedName();
+      expect(initialName.length).toBeGreaterThan(0);
+
+      const fireKey = (key: string, mods: { altKey?: boolean; ctrlKey?: boolean } = {}) => {
+        let prevented = false;
+        const ev = {
+          key,
+          altKey: mods.altKey === true,
+          ctrlKey: mods.ctrlKey === true,
+          metaKey: false,
+          shiftKey: false,
+          preventDefault() { prevented = true; },
+          stopPropagation() {},
+        } as unknown as KeyboardEvent;
+        for (const fn of winKeyListeners) fn(ev);
+        return prevented;
+      };
+
+      // Alt+ArrowRight must NOT be hijacked (browser shortcut preserved)
+      expect(fireKey('ArrowRight', { altKey: true })).toBe(false);
+      expect(getSelectedName()).toBe(initialName);
+
+      // ArrowRight advances selection to the 2nd species card
+      expect(fireKey('ArrowRight')).toBe(true);
+      const secondName = getSelectedName();
+      expect(secondName).not.toBe(initialName);
+      expect(sounds).toContain('focus');
+
+      // ArrowLeft steps cleanly back to the 1st species card
+      expect(fireKey('ArrowLeft')).toBe(true);
+      expect(getSelectedName()).toBe(initialName);
+
+      // End jumps to the final entry, Home jumps back to the first
+      expect(fireKey('End')).toBe(true);
+      const lastName = getSelectedName();
+      expect(lastName).not.toBe(initialName);
+      expect(fireKey('Home')).toBe(true);
+      expect(getSelectedName()).toBe(initialName);
+
+      codexCtrl.destroy();
+    } finally {
+      (globalThis as unknown as { window: Record<string, unknown> }).window.addEventListener = origWinAdd;
+      (globalThis as unknown as { window: Record<string, unknown> }).window.removeEventListener = origWinRemove;
+      dom.restore();
+    }
   });
 });
