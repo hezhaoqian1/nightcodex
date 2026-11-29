@@ -58,10 +58,18 @@ All M1+ batch/Monte Carlo balance harnesses in `tools/balance/**` MUST drive run
     - Even turns (`battle.turn % 2 === 0`): `targetRow: 'all'` — executes a two-row sweep hitting the active `'front'` beast at `10000` bp (`100%`) AND every living `'back'` beast (in ascending party index order) at `6000` bp (`60%`), emitting a separate `attack_resolved` (plus `shield_broken` / `unit_fainted` if applicable) per target hit.
     - `EnemyIntent.estimatedDamage` always reflects the front-row damage against the current active beast and strictly matches the turn about to execute. Auto-switch or `'gameover'` resolution runs strictly after all targets of that enemy's sweep resolve, so a promoted bench beast is never double-hit by the same sweep; if only a back-row beast faints, `activeIndex` stays on the surviving front beast.
   - Switching (`'switch_active'`) in `'battle'` swaps `'front'`/`'back'` rows, emits `active_switched`, and **consumes the player's turn** — immediately executing living enemies' telegraphed counter-attack (`'front'` on odd turns, `'all'` sweep on even turns) against the updated formation and advancing `battle.turn + 1`.
-- **Pure Integer Attack Formula (ZERO floats)**:
-  - `SkillDef.power` is an integer percentage (`100 = 1.0x ATK`, default `100`).
-  - `raw = Math.max(1, Math.floor((actor.atk * power) / 100) - Math.floor(target.def / 2))`
-  - `totalDmg = Math.max(1, Math.floor((raw * wuxingBp * rowBp) / 100000000))`
+- **Canonical Pure-Integer Attack Formula (ZERO floats — Hyperbolic `defFactor`)**:
+  - `effDef10 = Math.max(10, rawDef * 10 - Math.min(rawDef * 6, corrodeStacks * 15))` (exact `10×` scaled integer DEF; `corrode` shreds `1.5` DEF/stack up to `60%` of raw DEF, floored at `1.0` DEF).
+  - Hyperbolic integer `defFactor`: `400 / (400 + effDef10)` (algebraically identical to `100 / (100 + effDef * 2.5)` with zero floating-point division).
+  - Raw damage in basis points (`BP_UNIT = 10000`):
+    - Structured skill with `basePower > 0`: `atkCoeffBp = Math.min(6500, Math.floor((basePower * 6500) / 16))`, `rawSkillBp = basePower * powerScaleBp + actor.atk * atkCoeffBp`.
+    - Legacy percentage skill (`power`, `100 = 1.0× ATK`): `rawSkillBp = Math.max(1, Math.floor((actor.atk * power) / 100)) * 10000`.
+  - Sequential pure-integer scaling:
+    1. `scaled = Math.floor((rawSkillBp * 400) / (400 + effDef10))`
+    2. `scaled = Math.floor((scaled * wuxingBp) / 10000)` (`13500 / 10000 / 7500`)
+    3. `scaled = Math.floor((scaled * rowBp) / 10000)` (`10000` front / `6000` back / `8500` `enemy_all` back)
+    4. Optional status bp multipliers: `vulnerable` (`10000 + min(4800, stacks * 1200)`), `weakness` (`10000 - min(3500, stacks * 700)`), `ember` (`10000 + floor(missingHpBp * 2500 / 10000) + min(5, emberStacks) * 600`), plus relic `offenseBp` / `defenseBp`.
+    5. Half-up integer round: `totalDmg = Math.max(1, Math.floor((scaled + 5000) / 10000))`.
   - Shield absorbs damage first (`blockedByShield = Math.min(target.shield, totalDmg)`), then HP (`hpDamage = Math.min(target.hp, totalDmg - blockedByShield)`). Reducing a positive shield to `0` emits `shield_broken` (and sets `battle.enemyShieldBroken = true` for enemy targets).
 
 ### Four Clans (四族系) & General Enums
@@ -196,10 +204,10 @@ import type { ContentPack, SpeciesDef, SkillDef, AffixDef, RelicDef, FloorEncoun
 ```
 
 - **`SpeciesDef`**: `{ id, name, title, description, element, clan, rarity, preferredRow, baseStats: { maxHp, atk, def, spd }, startingShield?, basePactBp?, skillIds, baseHostility, bondCondition?, visualSeed, silhouetteId, accentToken }`.
-- **`SkillDef`**: `{ id, name, description, element, clan?, trigger, target, effect, power, cost, weaknessStacks?, statusId?, statusStacks? }`.
+- **`SkillDef`**: `{ id, name, description, element, clan?, trigger, target, rowTarget?, effect, power, basePower?, chargeGain?, cost: { type, amount, statusId?, from? }, weaknessStacks?, statusId?, statusStacks?, effects?: readonly SimSkillEffect[] }`.
 - **`AffixDef`**: `{ id, name, description, rarity, clanAffinity?, statMod?: { maxHpBp?, atkBp?, defBp?, spdFlat?, pactBonusBp? }, effects?: readonly TriggeredEffect[], downside?: TriggeredEffect }`.
 - **`RelicDef`**: `{ id, name, description, category, rarity, synergyTags, upsideSummary, downsideSummary, effects: readonly TriggeredEffect[], dungeonMod?: DungeonRelicMod, downside?: TriggeredEffect }`.
-- **`FloorEncounterEntry`**: `{ floorMin, floorMax, speciesId, weight, tier: 'common' | 'elite' | 'boss', minPartyLevel?, partnerSpeciesId? }`.
+- **`FloorEncounterEntry`**: `{ floorMin, floorMax, speciesId, weight, tier: 'common' | 'elite' | 'boss', minPartyLevel?, partnerSpeciesId?, encounterId?, enemySlots?: readonly FloorEncounterEnemySlot[] }`.
 - **Locked Unit & Formation Guarantees (for `mon-content` & `mon-ui`)**:
   - `PactConditionDef` (`kind: 'hp_below_pct'`): `value` is integer `0..100` percent (default `50`; strictly `hp * 100 < maxHp * value`).
   - `SkillDef.power`: integer percentage (`100 = 1.0x ATK`).

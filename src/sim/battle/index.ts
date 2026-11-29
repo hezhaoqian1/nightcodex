@@ -10,6 +10,31 @@ export {
 } from './wuxing';
 
 export {
+  ATK_COEFF_BASE_POWER_DIVISOR,
+  BP_UNIT,
+  CORRODE_MAX_SHRED_TENTHS_NUMERATOR,
+  CORRODE_SHRED_TENTHS_PER_STACK,
+  DEF_FACTOR_NUMERATOR,
+  DEF_TENTHS_SCALE,
+  EMBER_MISSING_HP_MAX_BP,
+  EMBER_STACK_BP,
+  ENEMY_ALL_BACK_ROW_BP,
+  MAX_ATK_COEFF_BP,
+  MAX_EMBER_DAMAGE_STACKS,
+  MAX_VULNERABLE_BP,
+  MAX_WEAKNESS_BP,
+  MIN_EFFECTIVE_DEF_TENTHS,
+  VULNERABLE_BP_PER_STACK,
+  WEAKNESS_BP_PER_STACK,
+  computeIntegerRawSkillDamageBp,
+  computeIntegerSkillDamage,
+  effectiveDefInt,
+  effectiveDefTenths,
+  type DamageCalculation,
+  type IntegerDamageParams,
+} from './damage';
+
+export {
   DEFAULT_MAX_CHARGE,
   DEFAULT_MAX_PACT_ATTEMPTS,
   MAX_WEAKNESS_STACKS,
@@ -25,7 +50,6 @@ export {
   selectEnemySkill,
   syncEnemyRows,
   syncPartyRows,
-  type DamageCalculation,
   type EnemyFormationSlot,
   type FallbackSpeciesProfile,
 } from './combat';

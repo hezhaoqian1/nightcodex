@@ -22,9 +22,10 @@ import type {
   SkillEffectKind,
   SkillTarget,
   SkillTrigger,
-  WuXingRelation,
 } from '../types';
-import { resolveWuXingRelation, rowDamageWeightBp, wuxingMultiplierBp } from './wuxing';
+import { computeIntegerSkillDamage, type DamageCalculation } from './damage';
+
+export type { DamageCalculation } from './damage';
 
 export const DEFAULT_MAX_CHARGE = 4;
 export const DEFAULT_MAX_PACT_ATTEMPTS = 3;
@@ -40,7 +41,6 @@ const SAME_CLAN_PACT_BP = 800;
 const HOSTILITY_PENALTY_BP = 50;
 const MIN_PACT_BP = 500;
 const MAX_PACT_BP = 9500;
-const COMBINED_BP_SCALE = 100000000;
 const STRIP_SHIELD_MULT_BP = 15000;
 const POST_BATTLE_HEAL_BP = 1000;
 const ENEMY_FLOOR_HP_STEP_BP = 700;
@@ -98,11 +98,6 @@ export function resolveFallbackSpeciesProfile(
 
 function resolveEnemyTargetRow(turn: number): BattleRow | 'all' {
   return turn % 2 === 0 ? 'all' : 'front';
-}
-
-export interface DamageCalculation {
-  readonly relation: WuXingRelation;
-  readonly totalDamage: number;
 }
 
 interface SkillSpec {
@@ -187,19 +182,14 @@ export function calculateAttackDamage(
   defenderElement: Element,
   defenderRow: BattleRow,
 ): DamageCalculation {
-  const power = Math.max(1, Math.floor(skillPower));
-  const raw = Math.max(
-    1,
-    Math.floor((attackerAtk * power) / 100) - Math.floor(defenderDef / 2),
-  );
-  const relation = resolveWuXingRelation(attackElement, defenderElement);
-  const wuxingBp = wuxingMultiplierBp(relation);
-  const rowBp = rowDamageWeightBp(defenderRow);
-  const totalDamage = Math.max(
-    1,
-    Math.floor((raw * wuxingBp * rowBp) / COMBINED_BP_SCALE),
-  );
-  return { relation, totalDamage };
+  return computeIntegerSkillDamage({
+    attackerAtk,
+    skillPower,
+    attackElement,
+    defenderDef,
+    defenderElement,
+    defenderRow,
+  });
 }
 
 function applyDamageToUnit(

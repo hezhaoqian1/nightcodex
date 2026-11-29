@@ -167,15 +167,16 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(calmDiff?.standaloneSim).toBe('8');
 
     // Scenario 7: Director Pillar 4 — non-commutative SPD initiative (slow seal_stele SPD=8 vs fast corrode_thorn SPD=14)
-    // Post-M2-C: fast corrode_thorn acts first in realEngine, breaking seal_stele's 22 shield and dealing 13 HP (104 -> 91)
-    // before seal_stele casts seal_bulwark; remaining gap vs standaloneSim (72) is damage formula + corrode DoT (M2-D).
+    // Post-M2-D1: fast corrode_thorn acts first with integer hyperbolic defFactor (400 / (400 + effDef10)),
+    // breaking seal_stele's 22 shield and dealing 10 HP (104 -> 94) before seal_stele casts seal_bulwark;
+    // remaining gap vs standaloneSim (72) is basePower/strip_shield/corrode DoT/passives (M2-D2/D3 + v1.2 content-pack).
     const spdInit = requireScenario(suiteA.scenarios, 'normalized_spd_initiative');
     const spdFields = new Set(spdInit.fieldDiffs.map((d) => d.field));
     expect(spdFields.has('party[0].hp')).toBe(true);
     expect(spdFields.has('party[0].shield')).toBe(true);
     expect(spdFields.has('party[0].charge')).toBe(true);
     const spdHpDiff = spdInit.fieldDiffs.find((d) => d.field === 'party[0].hp');
-    expect(spdHpDiff?.realEngine).toBe('91');
+    expect(spdHpDiff?.realEngine).toBe('94');
     expect(spdHpDiff?.standaloneSim).toBe('72');
 
     // Explicit non-commutative differential proof: turnOrder='spd' vs 'player_first' diverge solely due to turn order

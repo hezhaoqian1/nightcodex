@@ -3,14 +3,19 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import { stateHash as hashValue } from '../src/sim/hash';
 import {
   BACK_ROW_DAMAGE_BP,
+  ENEMY_ALL_BACK_ROW_BP,
   FRONT_ROW_DAMAGE_BP,
   WUXING_ADVANTAGE_BP,
   WUXING_DISADVANTAGE_BP,
   WUXING_NEUTRAL_BP,
   buildEnemyIntents,
   calculateAttackDamage,
+  computeIntegerRawSkillDamageBp,
+  computeIntegerSkillDamage,
   computePactFactors,
   createEnemyCreature,
+  effectiveDefInt,
+  effectiveDefTenths,
   resolveFallbackSpeciesProfile,
   resolveWuXingRelation,
   rowDamageWeightBp,
@@ -751,9 +756,10 @@ describe('v1.1 UI display fields, weaknessBp calibration, and ContentPack wiring
     expect(withWeakness.breakdown.baseBp).toBe(3200);
 
     // Custom skill power 150 & element water vs fire:
-    // raw = floor(20 * 150 / 100) - floor(6 / 2) = 30 - 3 = 27
-    // water > fire (13500 bp), front (10000 bp) => floor(27 * 13500 * 10000 / 1e8) = 36
-    // shield 8 blocked => 28 HP damage!
+    // rawBp = floor(20 * 150 / 100) * 10000 = 300000
+    // hyperbolic integer defFactor (def 6 -> effDef10 = 60): floor(300000 * 400 / 460) = 260869
+    // water > fire (13500 bp), front (10000 bp) => floor(260869 * 13500 / 10000) = 352173 -> half-up = 35
+    // shield 8 blocked => 27 HP damage!
     const afterStrike = step(deepFreeze(battled), { type: 'use_skill', skillIndex: 0 }, content);
     const attackEvent = afterStrike.lastEvents[0];
     expect(attackEvent).toMatchObject({
@@ -761,7 +767,7 @@ describe('v1.1 UI display fields, weaknessBp calibration, and ContentPack wiring
       skillId: 'heavy_surge',
       relation: 'advantage',
       blockedByShield: 8,
-      damage: 28,
+      damage: 27,
     });
   });
 });
@@ -874,7 +880,7 @@ describe('deep-freeze purity & deterministic full battle replay', () => {
     expect(inBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'min_weakness', value: 2 });
 
     // 3. Partial shield absorption without breaking (blockedByShield > 0, hpDamage === 0, no shield_broken)
-    // atk 12, def 4 -> raw 10, water>fire 13500 bp -> 13 damage vs 30 shield -> 17 shield left, 0 HP damage.
+    // atk 12, def 4 -> effDef10=40, floor(120000*400/440)=109090, water>fire 13500 bp -> 147271 -> half-up 15 damage vs 30 shield -> 15 shield left, 0 HP damage.
     const afterPartial = step(deepFreeze(inBattle), { type: 'use_skill', skillIndex: 0 }, pack);
     const partialAtk = afterPartial.lastEvents.find(
       (ev) => ev.type === 'attack_resolved' && ev.actorUid === inBattle.party.members[0]?.uid,
@@ -882,11 +888,11 @@ describe('deep-freeze purity & deterministic full battle replay', () => {
     expect(partialAtk).toMatchObject({
       type: 'attack_resolved',
       damage: 0,
-      blockedByShield: 13,
+      blockedByShield: 15,
       relation: 'advantage',
     });
     expect(afterPartial.lastEvents.some((ev) => ev.type === 'shield_broken')).toBe(false);
-    expect(afterPartial.battle?.enemies[0]?.shield).toBe(17);
+    expect(afterPartial.battle?.enemies[0]?.shield).toBe(15);
     expect(afterPartial.battle?.enemies[0]?.hp).toBe(40);
 
     // 4. Multi-enemy targetIndex validation, retargeting pactTargetUid, clear_adds, hp_below_pct, min_weakness
@@ -1407,7 +1413,7 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
         }),
         makeSpecies('fire_target', 'fire', 'ember', {
           baseStats: { maxHp: 220, atk: 8, def: 6, spd: 7 },
-          startingShield: 10,
+          startingShield: 14,
           basePactBp: 2500,
           baseHostility: 10,
         }),
@@ -1428,10 +1434,10 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
     expect(battled.battle?.pactFactors.chanceBp).toBe(2000);
 
     // Turn 1: probe_weakness (skillIndex 1, power 65, +1 weakness) + water>fire advantage (+1) + shield break (+2) = +4 weakness!
-    // raw = floor(14 * 65 / 100) - floor(6 / 2) = 9 - 3 = 6; adv 1.35x -> 8 (not breaking shield 10 yet!)
-    // So Turn 1 deals 8 shield dmg (2 shield left) and adds +2 weakness (probe +1, advantage +1)!
+    // raw = floor(14 * 65 / 100) = 9, def 6 -> floor(90000*400/460)=78260, adv 13500 bp -> 105651 -> half-up 11 dmg (3 shield left!)
+    // So Turn 1 deals 11 shield dmg (3 shield left) and adds +2 weakness (probe +1, advantage +1)!
     const afterProbe1 = step(deepFreeze(battled), { type: 'use_skill', skillIndex: 1 }, content);
-    expect(afterProbe1.battle?.enemies[0]?.shield).toBe(2);
+    expect(afterProbe1.battle?.enemies[0]?.shield).toBe(3);
     expect(afterProbe1.battle?.enemies[0]?.weakness).toBe(2);
     expect(afterProbe1.battle?.pactFactors.breakdown.weaknessBp).toBe(1600);
     expect(afterProbe1.battle?.pactFactors.chanceBp).toBe(3600);
@@ -2970,8 +2976,8 @@ describe('M2-B: active skill costs (charge / hp_pct), charge loop, passive gate,
       (ev) => ev.type === 'attack_resolved' && ev.actorUid === actorUid,
     );
     expect(aoeHits).toHaveLength(2);
-    expect(afterAoe.battle?.enemies[0]?.hp).toBe(76);
-    expect(afterAoe.battle?.enemies[1]?.hp).toBe(76);
+    expect(afterAoe.battle?.enemies[0]?.hp).toBe(75);
+    expect(afterAoe.battle?.enemies[1]?.hp).toBe(75);
     expect(afterAoe.battle?.enemyAdvantageHits).toBe(2);
   });
 
@@ -3812,5 +3818,215 @@ describe('M2-C: dual-enemy front/back formation, full enemy skill AI, speed-orde
     const nextA = step(deepFreeze(afterSlowTurn), { type: 'use_skill', skillIndex: 0 }, spdPack);
     const nextB = step(deepFreeze(rt), { type: 'use_skill', skillIndex: 0 }, spdPack);
     expect(stateHash(nextA)).toBe(stateHash(nextB));
+  });
+});
+
+describe('M2-D1: canonical pure-integer hyperbolic defFactor damage formula (zero-float lockstep)', () => {
+  it('computes exact integer effectiveDefTenths/effectiveDefInt with corrode shred (cap 60%, floor 1.0 DEF)', () => {
+    expect(effectiveDefTenths(10, 0)).toBe(100);
+    expect(effectiveDefInt(10, 0)).toBe(10);
+    // corrode = 1 on DEF 9: shred = min(54, 15) = 15 -> effDef10 = 75 -> half-up 8
+    expect(effectiveDefTenths(9, 1)).toBe(75);
+    expect(effectiveDefInt(9, 1)).toBe(8);
+    // corrode = 2 on DEF 10: shred = min(60, 30) = 30 -> effDef10 = 70 -> 7
+    expect(effectiveDefTenths(10, 2)).toBe(70);
+    expect(effectiveDefInt(10, 2)).toBe(7);
+    // corrode cap at 60% of DEF: DEF 10, corrode 10 -> shred = 60 -> effDef10 = 40 -> 4
+    expect(effectiveDefTenths(10, 10)).toBe(40);
+    expect(effectiveDefInt(10, 10)).toBe(4);
+    // Floor at 1.0 DEF (10 tenths) even on DEF 0 or negative/NaN
+    expect(effectiveDefTenths(0, 5)).toBe(10);
+    expect(effectiveDefTenths(-5, 0)).toBe(10);
+    expect(effectiveDefTenths(Number.NaN, Number.POSITIVE_INFINITY)).toBe(10);
+  });
+
+  it('matches canonical basePower + hyperbolic defFactor (400 / (400 + effDef10)) and status multipliers with zero floats', () => {
+    // ember_candle (ATK 19, fire) ember_kindle (basePower 15) vs corrode_moss (DEF 10, wood): 21 dmg (84 -> 63)
+    expect(computeIntegerRawSkillDamageBp(19, 15, 10000)).toBe(265767);
+    expect(
+      computeIntegerSkillDamage({
+        attackerAtk: 19,
+        skillPower: 120,
+        basePower: 15,
+        attackElement: 'fire',
+        defenderDef: 10,
+        defenderElement: 'wood',
+        defenderRow: 'front',
+      }),
+    ).toEqual({ relation: 'neutral', totalDamage: 21 });
+
+    // corrode_moss (ATK 14, wood) corrode_spore (basePower 12) vs ember_candle (DEF 9, fire): 15 dmg
+    expect(computeIntegerRawSkillDamageBp(14, 12, 10000)).toBe(188250);
+    expect(
+      computeIntegerSkillDamage({
+        attackerAtk: 14,
+        skillPower: 96,
+        basePower: 12,
+        attackElement: 'wood',
+        defenderDef: 9,
+        defenderElement: 'fire',
+        defenderRow: 'front',
+      }),
+    ).toEqual({ relation: 'neutral', totalDamage: 15 });
+
+    // corrode_thorn (ATK 16, metal) corrode_dissolve (basePower 22) vs seal_stele (DEF 15, earth): 24 dmg
+    expect(computeIntegerRawSkillDamageBp(16, 22, 10000)).toBe(324000);
+    expect(
+      computeIntegerSkillDamage({
+        attackerAtk: 16,
+        skillPower: 176,
+        basePower: 22,
+        attackElement: 'metal',
+        defenderDef: 15,
+        defenderElement: 'earth',
+        defenderRow: 'front',
+      }),
+    ).toEqual({ relation: 'neutral', totalDamage: 24 });
+
+    // Status multipliers: vulnerable (+12%/stack cap +48%), weakness (-7%/stack cap -35%), ember (missing HP + ember stacks), enemy_all back row (8500 bp)
+    const baseNeutral = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'fire',
+      defenderDef: 10,
+      defenderElement: 'wood',
+      defenderRow: 'front',
+    }).totalDamage;
+    const withVuln = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'fire',
+      defenderDef: 10,
+      defenderElement: 'wood',
+      defenderRow: 'front',
+      defenderVulnerableStacks: 4, // +48%
+    }).totalDamage;
+    const withWeak = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'fire',
+      defenderDef: 10,
+      defenderElement: 'wood',
+      defenderRow: 'front',
+      attackerWeaknessStacks: 5, // -35%
+    }).totalDamage;
+    const withEmber = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'fire',
+      defenderDef: 10,
+      defenderElement: 'wood',
+      defenderRow: 'front',
+      attackerClan: 'ember',
+      attackerHp: 42,
+      attackerMaxHp: 84, // 50% missing HP (+12.5%)
+      attackerEmberStacks: 3, // +18%
+    }).totalDamage;
+    const withAllBackRow = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'fire',
+      defenderDef: 10,
+      defenderElement: 'wood',
+      defenderRow: 'back',
+      rowWeightBp: ENEMY_ALL_BACK_ROW_BP,
+    }).totalDamage;
+
+    const withRelics = computeIntegerSkillDamage({
+      attackerAtk: 20,
+      skillPower: 100,
+      basePower: 16,
+      attackElement: 'fire',
+      defenderDef: 10,
+      defenderElement: 'wood',
+      defenderRow: 'front',
+      offenseBp: 12000,
+      defenseBp: 9000,
+    }).totalDamage;
+
+    expect(baseNeutral).toBe(23);
+    expect(withVuln).toBe(34);
+    expect(withWeak).toBe(15);
+    expect(withEmber).toBe(30);
+    expect(withAllBackRow).toBe(20);
+    expect(withRelics).toBe(25);
+  });
+
+  it('clamps extreme finite inputs, zero maxHp, and sub-1 fractional inputs without NaN, Infinity, or >2^53 precision loss', () => {
+    // Huge finite inputs (1e308, MAX_SAFE_INTEGER, 1e12) must never produce NaN, Infinity, or unsafe integers
+    const hugeDef = effectiveDefTenths(1e308, 1e308);
+    expect(Number.isSafeInteger(hugeDef)).toBe(true);
+    expect(hugeDef).toBeGreaterThanOrEqual(10);
+
+    const hugeRaw = computeIntegerRawSkillDamageBp(1e308, 1e308, 1e308);
+    expect(Number.isSafeInteger(hugeRaw)).toBe(true);
+    expect(hugeRaw).toBeGreaterThan(0);
+
+    const extremeDmg = computeIntegerSkillDamage({
+      attackerAtk: 1e308,
+      skillPower: 1e308,
+      basePower: 1e308,
+      powerScaleBp: 1e308,
+      attackElement: 'water',
+      defenderDef: 1e308,
+      defenderElement: 'fire',
+      defenderRow: 'front',
+      rowWeightBp: 1e308,
+      defenderCorrodeStacks: 1e308,
+      defenderVulnerableStacks: 1e308,
+      attackerClan: 'ember',
+      attackerHp: 0,
+      attackerMaxHp: 1e308,
+      attackerEmberStacks: Number.MAX_SAFE_INTEGER,
+      offenseBp: 1e308,
+      defenseBp: 1e308,
+    });
+    expect(Number.isSafeInteger(extremeDmg.totalDamage)).toBe(true);
+    expect(extremeDmg.totalDamage).toBeGreaterThanOrEqual(1);
+
+    const legacyExtreme = computeIntegerSkillDamage({
+      attackerAtk: 1e12,
+      skillPower: 1e10,
+      attackElement: 'metal',
+      defenderDef: 1e15,
+      defenderElement: 'wood',
+      defenderRow: 'front',
+    });
+    expect(Number.isSafeInteger(legacyExtreme.totalDamage)).toBe(true);
+    expect(legacyExtreme.totalDamage).toBeGreaterThanOrEqual(1);
+
+    // Zero maxHp ember attacker and sub-1 fractional overrides fall back cleanly instead of zeroing out
+    const zeroMaxHpEmber = computeIntegerSkillDamage({
+      attackerAtk: 19,
+      skillPower: 120,
+      basePower: 15,
+      powerScaleBp: 0.5, // floors to 0 -> defaults to 10000
+      attackElement: 'fire',
+      defenderDef: 10,
+      defenderElement: 'wood',
+      defenderRow: 'front',
+      rowWeightBp: 0.5, // floors to 0 -> defaults to rowDamageWeightBp('front') = 10000
+      attackerClan: 'ember',
+      attackerHp: 0,
+      attackerMaxHp: 0,
+    });
+    expect(zeroMaxHpEmber.totalDamage).toBe(21);
+
+    // Sub-1 fractional basePower falls back cleanly to legacy skillPower path
+    const subOneBase = computeIntegerSkillDamage({
+      attackerAtk: 24,
+      skillPower: 100,
+      basePower: 0.5,
+      attackElement: 'water',
+      defenderDef: 8,
+      defenderElement: 'water',
+      defenderRow: 'front',
+    });
+    expect(subOneBase.totalDamage).toBe(20);
   });
 });
