@@ -30,6 +30,7 @@ import {
   createSeedRange as createLiveBenchSeeds,
   formatLiveBenchMarkdown,
   runLiveEngineBench,
+  simulateLiveRun,
 } from '../tools/balance/live-sim-bench';
 
 function collectNonIntegerNumbers(value: unknown, path = 'CONTENT_PACK'): string[] {
@@ -457,12 +458,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_vermilion_cord')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1500 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1700 } },
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
-      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2000 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1800, target: 'self' } },
+      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2600 } }],
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1700, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -485,12 +486,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 2, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1900 } },
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1300 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -1400 } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -1000 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -1789,10 +1790,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         expect(afx.summary.length).toBeGreaterThan(4);
       }
     }
-    expect(projectedAffixIds.size).toBe(40);
+    expect(projectedAffixIds.size).toBe(CONTENT_PACK.affixes.length);
 
-    // 2. All 40 relics project with real Chinese names, upside summaries, and downside summaries (zero fallbacks)
-    expect(vm.relics).toHaveLength(40);
+    // 2. All 50 relics project with real Chinese names, upside summaries, and downside summaries (zero fallbacks)
+    expect(vm.relics).toHaveLength(CONTENT_PACK.relics.length);
     for (const rel of vm.relics) {
       expect(rel.name).not.toBe(rel.id);
       expect(rel.upside).not.toContain('待内容包载入');
@@ -2176,5 +2177,75 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const brineJar = CODEX_DATASET.relics.find((r) => r.id === 'relic_brine_jar')!;
     const stillIncense = CODEX_DATASET.relics.find((r) => r.id === 'relic_still_incense')!;
     expect(stillIncense.benefit.value).toBeGreaterThan(brineJar.benefit.value);
+  });
+
+  it('prevents round-3 quality-audit regressions: zero echo_snap back-row timeout with real echo_snap casts, true support skill casting, and additive start_charge copy', () => {
+    // 1. P0-1 & P1-1: echo_snap (rowTarget: 'back', hybrid damage + detonate_status) must resolve back-row stacks,
+    // never time out on [10003, 10005, 10010], AND actually be selected & cast in live combat (not 0 casts!)
+    let echoSnapCasts = 0;
+    for (const seed of [10001, 10002, 10003, 10005, 10010, 10012, 10014, 10015]) {
+      const starters = ['echo_bamboo', 'echo_string', 'echo_tide'] as const;
+      const res = simulateLiveRun(seed, {
+        maxFloors: 5,
+        starterSpeciesIds: starters,
+        recordSteps: true,
+      });
+      expect(res.timedOut, `seed ${String(seed)} echo back-row squad must not hit 1,200-step timeout`).toBe(false);
+      let state = createRun(seed, {
+        maxFloors: 5,
+        starterParty: starters.map((speciesId) => ({ speciesId })),
+        content: CONTENT_PACK,
+      });
+      for (const rec of res.recordedSteps ?? []) {
+        if (rec.input.type === 'use_skill' && state.phase === 'battle') {
+          const active = state.party.members[state.party.activeIndex];
+          if (active?.skillIds[rec.input.skillIndex] === 'echo_snap') {
+            echoSnapCasts += 1;
+          }
+        }
+        state = step(state, rec.input, CONTENT_PACK);
+      }
+    }
+    expect(echoSnapCasts, 'live-sim-bench must score detonate_status and actually cast echo_snap').toBeGreaterThan(0);
+
+    // 2. P1-3: live-sim-bench must cast true active shield/heal support skills under HP pressure
+    // Replay state and verify exact skillId is one of the 4 pure support skills (never a damage skill!)
+    const trueSupportIds = new Set(['seal_bulwark', 'echo_lullaby', 'corrode_siphon', 'seal_scroll']);
+    let trueSupportCasts = 0;
+    for (let seed = 10001; seed <= 10015; seed += 1) {
+      const starters = ['seal_stele', 'echo_well', 'seal_jade'] as const;
+      const res = simulateLiveRun(seed, {
+        maxFloors: 3,
+        starterSpeciesIds: starters,
+        recordSteps: true,
+      });
+      let state = createRun(seed, {
+        maxFloors: 3,
+        starterParty: starters.map((speciesId) => ({ speciesId })),
+        content: CONTENT_PACK,
+      });
+      for (const rec of res.recordedSteps ?? []) {
+        if (rec.input.type === 'use_skill' && state.phase === 'battle') {
+          const active = state.party.members[state.party.activeIndex];
+          const skillId = active?.skillIds[rec.input.skillIndex];
+          if (skillId !== undefined && trueSupportIds.has(skillId)) {
+            trueSupportCasts += 1;
+          }
+        }
+        state = step(state, rec.input, CONTENT_PACK);
+      }
+    }
+    expect(trueSupportCasts, 'live-sim-bench must cast genuine shield/heal support skills under pressure').toBeGreaterThan(0);
+
+    // 3. P1-4: start_charge relics must use additive phrasing matching live src/sim (base 1 + bonus)
+    for (const [id, expectedPhrase] of [
+      ['relic_scorched_tallies', '+2'],
+      ['relic_night_oil_lamp', '+1'],
+    ] as const) {
+      const relic = CODEX_DATASET.relics.find((r) => r.id === id);
+      expect(relic?.benefitText, `${id} benefitText must clarify additive charge gain`).toContain('额外获得');
+      expect(relic?.benefitText, `${id} benefitText must include ${expectedPhrase}`).toContain(expectedPhrase);
+      expect(relic?.benefitText, `${id} benefitText must not falsely say 开场即持`).not.toContain('开场即持');
+    }
   });
 });

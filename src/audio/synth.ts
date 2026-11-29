@@ -177,6 +177,7 @@ interface AudioContextConstructorHost {
 
 interface ThrottleStamp {
   readonly ctxTimeSec: number;
+  readonly baseCtxSec: number;
   readonly wallTimeMs: number;
 }
 
@@ -616,6 +617,7 @@ export class NightcodexAudio {
     options?: {
       readonly element?: ElementId;
       readonly variant?: 'focus' | 'confirm';
+      readonly delaySec?: number;
     },
   ): boolean {
     if (!this.isUnlocked() || this.muted || this.ctx === null || this.sfxGain === null) {
@@ -633,8 +635,14 @@ export class NightcodexAudio {
     }
 
     const nowCtx = this.getSafeCurrentTime(this.ctx);
+    const rawDelay = options?.delaySec;
+    const delaySec =
+      typeof rawDelay === 'number' && Number.isFinite(rawDelay)
+        ? Math.max(0, Math.min(0.45, rawDelay))
+        : 0;
+    const scheduledSec = nowCtx + delaySec;
     const shouldThrottle = THROTTLED_CUES.has(cue);
-    if (shouldThrottle && this.isCueThrottled(cue, nowCtx)) {
+    if (shouldThrottle && this.isCueThrottled(cue, scheduledSec, nowCtx)) {
       return false;
     }
 
@@ -644,46 +652,46 @@ export class NightcodexAudio {
     try {
       switch (cue) {
         case 'footstep':
-          this.playFootstep(this.ctx, this.sfxGain, nowCtx);
+          this.playFootstep(this.ctx, this.sfxGain, scheduledSec);
           break;
         case 'ui-click':
-          this.playUiClick(this.ctx, this.sfxGain, nowCtx, variant);
+          this.playUiClick(this.ctx, this.sfxGain, scheduledSec, variant);
           break;
         case 'hit-light':
-          this.playHitLight(this.ctx, this.sfxGain, nowCtx, element);
+          this.playHitLight(this.ctx, this.sfxGain, scheduledSec, element);
           break;
         case 'hit-heavy':
-          this.playHitHeavy(this.ctx, this.sfxGain, nowCtx, 1.0, element);
+          this.playHitHeavy(this.ctx, this.sfxGain, scheduledSec, 1.0, element);
           break;
         case 'hit-crit':
-          this.playHitCrit(this.ctx, this.sfxGain, nowCtx, element);
+          this.playHitCrit(this.ctx, this.sfxGain, scheduledSec, element);
           break;
         case 'shield-break':
-          this.playShieldBreak(this.ctx, this.sfxGain, nowCtx, element);
+          this.playShieldBreak(this.ctx, this.sfxGain, scheduledSec, element);
           break;
         case 'weakness-add':
-          this.playWeaknessAdd(this.ctx, this.sfxGain, nowCtx, element);
+          this.playWeaknessAdd(this.ctx, this.sfxGain, scheduledSec, element);
           break;
         case 'heal':
-          this.playHeal(this.ctx, this.sfxGain, nowCtx);
+          this.playHeal(this.ctx, this.sfxGain, scheduledSec);
           break;
         case 'unit-swap':
-          this.playUnitSwap(this.ctx, this.sfxGain, nowCtx);
+          this.playUnitSwap(this.ctx, this.sfxGain, scheduledSec);
           break;
         case 'unit-defeat':
-          this.playUnitDefeat(this.ctx, this.sfxGain, nowCtx);
+          this.playUnitDefeat(this.ctx, this.sfxGain, scheduledSec);
           break;
         case 'bind-cast':
-          this.playBindCast(this.ctx, this.sfxGain, nowCtx);
+          this.playBindCast(this.ctx, this.sfxGain, scheduledSec);
           break;
         case 'bind-success':
-          this.playBindSuccess(this.ctx, this.sfxGain, nowCtx);
+          this.playBindSuccess(this.ctx, this.sfxGain, scheduledSec);
           break;
         case 'bind-fail':
-          this.playBindFail(this.ctx, this.sfxGain, nowCtx);
+          this.playBindFail(this.ctx, this.sfxGain, scheduledSec);
           break;
         case 'boss-gong':
-          this.playBossGong(this.ctx, this.sfxGain, nowCtx);
+          this.playBossGong(this.ctx, this.sfxGain, scheduledSec);
           break;
         default: {
           const exhaustiveCheck: never = cue;
@@ -692,7 +700,7 @@ export class NightcodexAudio {
         }
       }
       if (shouldThrottle) {
-        this.recordCueTime(cue, nowCtx);
+        this.recordCueTime(cue, scheduledSec, nowCtx);
       }
       return true;
     } catch {
@@ -703,12 +711,21 @@ export class NightcodexAudio {
   public playBattleEvent(
     event: Pick<BattleEventView, 'kind' | 'effectiveness' | 'value'>,
     element?: ElementId,
+    delaySec?: number,
   ): boolean {
     const cue = mapBattleEventToSfx(event);
     if (cue === null) {
       return false;
     }
-    return this.playCue(cue, element !== undefined ? { element } : undefined);
+    return this.playCue(
+      cue,
+      element !== undefined || delaySec !== undefined
+        ? {
+            ...(element !== undefined ? { element } : {}),
+            ...(delaySec !== undefined ? { delaySec } : {}),
+          }
+        : undefined,
+    );
   }
 
   /**
@@ -1020,22 +1037,41 @@ export class NightcodexAudio {
     return Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0 ? ctx.currentTime : 0;
   }
 
-  private isCueThrottled(cue: SfxCueId, nowCtxSec: number): boolean {
+  private isCueThrottled(
+    cue: SfxCueId,
+    scheduledCtxSec: number,
+    currentCtxSec: number,
+  ): boolean {
     const prev = this.lastCueTime.get(cue);
     if (prev === undefined) {
       return false;
     }
-    if (nowCtxSec < prev.ctxTimeSec) {
+    // Only treat as a clock reset when the underlying AudioContext clock itself regresses.
+    if (currentCtxSec < prev.baseCtxSec) {
       return false;
     }
-    const deltaCtxMs = (nowCtxSec - prev.ctxTimeSec) * 1000;
-    const deltaWallMs = Math.max(0, Date.now() - prev.wallTimeMs);
-    const elapsedMs = deltaCtxMs > 0 ? deltaCtxMs : deltaWallMs;
-    return elapsedMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
+    const deltaCtxMs = (scheduledCtxSec - prev.ctxTimeSec) * 1000;
+    // Live advancing AudioContext clock is authoritative (never fall back to wall clock on 0ms collisions).
+    if (currentCtxSec > prev.baseCtxSec) {
+      return deltaCtxMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
+    }
+    // Frozen AudioContext clock (e.g. OfflineAudioContext / stalled audio thread): combine
+    // scheduled delay delta with wall-clock elapsed time so staggered cues neither overlap nor lock out.
+    const wallElapsedMs = Math.max(0, Date.now() - prev.wallTimeMs);
+    const effectiveDeltaMs = deltaCtxMs + wallElapsedMs;
+    return effectiveDeltaMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
   }
 
-  private recordCueTime(cue: SfxCueId, nowCtxSec: number): void {
-    this.lastCueTime.set(cue, { ctxTimeSec: nowCtxSec, wallTimeMs: Date.now() });
+  private recordCueTime(
+    cue: SfxCueId,
+    scheduledCtxSec: number,
+    currentCtxSec: number,
+  ): void {
+    this.lastCueTime.set(cue, {
+      ctxTimeSec: scheduledCtxSec,
+      baseCtxSec: currentCtxSec,
+      wallTimeMs: Date.now(),
+    });
   }
 
   /** Subtle ±3% pitch variation for rapid repeated cues (pure presentation). */

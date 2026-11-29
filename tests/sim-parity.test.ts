@@ -78,37 +78,21 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     }
   });
 
-  it('deterministically pinpoints Frame 0 raw divergence and Frame 1 normalized divergences between sim.ts and src/sim', () => {
+  it('achieves 7/7 ZERO-DIFF frame-by-frame parity between sim.ts and src/sim across all raw and normalized scenarios (Option A)', () => {
     const suiteA = runLegacyVsRealParitySuite();
     const suiteB = runLegacyVsRealParitySuite();
 
     expect(suiteA.reportHash).toBe(suiteB.reportHash);
     expect(suiteA).toEqual(suiteB);
     expect(suiteA.scenarioCount).toBe(7);
-    // All 7/7 scenarios now match bit-for-bit at Frame 0, and 6/7 scenarios are 100% ZERO-DIFF across ALL frames!
-    // Only raw_encounter_entry@Frame 1 remains with 2 genuine combat-rule diffs (hp_pct floor vs round; universal +2 break weakness).
-    expect(suiteA.matchedScenarioCount).toBe(6);
-    expect(suiteA.divergedScenarioCount).toBe(1);
+    // Director Option A ruling: sim.ts globally aligns hp_pct integer floor & universal +1/+2 weakness (capped at 5) with src/sim -> TRUE 7/7 ZERO-DIFF!
+    expect(suiteA.matchedScenarioCount).toBe(7);
+    expect(suiteA.divergedScenarioCount).toBe(0);
+    expect(suiteA.divergenceCategories).toEqual([]);
 
-    // 1. raw_encounter_entry: Frame 0 is 100% ZERO-DIFF (dual enemies, rows, scaled stats, charge=1, baseHostility);
-    // Frame 1 isolates the exact 2 genuine engine-vs-sim combat-rule diffs: enemies[1].hp (21 vs 20) & enemies[1].weakness (2 vs 0)
-    const rawEntry = requireScenario(suiteA.scenarios, 'raw_encounter_entry');
-    expect(rawEntry.frame0Matched).toBe(true);
-    expect(rawEntry.firstDivergenceFrame).toBe(1);
-    expect(rawEntry.fieldDiffs).toHaveLength(2);
-    const rawFields = new Set(rawEntry.fieldDiffs.map((d) => d.field));
-    expect(rawFields).toEqual(new Set(['enemies[1].hp', 'enemies[1].weakness']));
-    expect(rawEntry.fieldDiffs.find((d) => d.field === 'enemies[1].hp')).toMatchObject({
-      realEngine: '21',
-      standaloneSim: '20',
-    });
-    expect(rawEntry.fieldDiffs.find((d) => d.field === 'enemies[1].weakness')).toMatchObject({
-      realEngine: '2',
-      standaloneSim: '0',
-    });
-
-    // 2. All 6 normalized_* scenarios are 100% ZERO-DIFF across ALL frames (including Frame 2 post-pact recruit & recovery)!
+    // All 7/7 scenarios (including raw_encounter_entry Frame 0 & Frame 1 and all 6 normalized_* scenarios) are 100% ZERO-DIFF!
     for (const id of [
+      'raw_encounter_entry',
       'normalized_basic_attack',
       'normalized_hp_pct_finisher',
       'normalized_charge_gated_skill',
@@ -190,26 +174,21 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(filtered.divergedScenarioCount).toBe(0);
     expect(() => runLegacyVsRealParitySuite(['nonexistent_scenario'])).toThrow(/Unknown scenario/);
 
-    // Pillar board (both live=null and liveReport provided) & compact / verbose null-live formatting
+    // Pillar board (both live=null and liveReport provided): ALL pillars now ALIGNED!
     const pillarsNoLive = computePillarStatus(null, suiteA);
     expect(pillarsNoLive.length).toBe(5);
-    expect(pillarsNoLive.find((p) => p.id === 'skill_cost_gates')?.aligned).toBe(true);
-    expect(pillarsNoLive.find((p) => p.id === 'pillar_clan_statuses')?.aligned).toBe(true);
-    expect(pillarsNoLive.find((p) => p.id === 'pillar_enemy_ai')?.aligned).toBe(true);
-    expect(pillarsNoLive.find((p) => p.id === 'pillar_dual_enemies')?.aligned).toBe(false);
-    expect(pillarsNoLive.find((p) => p.id === 'pillar_spd_initiative')?.aligned).toBe(true);
+    expect(pillarsNoLive.every((p) => p.aligned)).toBe(true);
 
     const liveSample = verifyLiveBenchLockstep([10001], 2);
     const pillarsWithLive = computePillarStatus(liveSample, suiteA);
     expect(pillarsWithLive.length).toBe(6);
-    expect(pillarsWithLive.find((p) => p.id === 'single_sim_lockstep')?.aligned).toBe(true);
+    expect(pillarsWithLive.every((p) => p.aligned)).toBe(true);
 
     const compactMd = formatParityCompactSummary(null, suiteA);
+    expect(compactMd).toContain('ZERO-DIFF (7/7 全零分叉');
     expect(compactMd).toContain('| 场景 | 第几帧 | 哪个字段 | 实机 (`src/sim`) | 模拟器 (`sim.ts`) | 类别 |');
-    expect(compactMd).toContain('`enemies[1].hp`');
-    expect(compactMd).toContain('`enemies[1].weakness`');
-    expect(compactMd).toContain('第 0 帧双敌入战已对齐；第 1 帧仍有 2 项战斗差异');
-    expect(compactMd).toContain('`normalized_spd_initiative`');
+    expect(compactMd).toContain('`raw_encounter_entry` | 无分叉');
+    expect(compactMd).toContain('`normalized_spd_initiative` | 无分叉');
     expect(compactMd).toContain('导演支柱 4：速度先手');
     expect(compactMd).toContain('`normalized_basic_attack` | 无分叉');
     expect(compactMd).toContain('`normalized_hp_pct_finisher` | 无分叉');
@@ -221,10 +200,10 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
       onlyDiverged: true,
       maxRowsPerScenario: Number.POSITIVE_INFINITY,
     });
+    expect(onlyDivergedMd).not.toContain('`raw_encounter_entry` | 无分叉');
     expect(onlyDivergedMd).not.toContain('`normalized_basic_attack` | 无分叉');
     expect(onlyDivergedMd).not.toContain('`normalized_charge_gated_skill` | 无分叉');
     expect(onlyDivergedMd).not.toContain('`normalized_pact_and_enrage` | 无分叉');
-    expect(onlyDivergedMd).toContain('`enemies[1].weakness`');
 
     // Unknown CLI flag validator
     expect(

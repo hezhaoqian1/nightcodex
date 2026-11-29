@@ -79,6 +79,8 @@ export interface StructuredSkillParams {
   readonly detonateDamageOnceKeys?: readonly string[];
   readonly echoRatioOnceKeys?: readonly string[];
   readonly triggeredOnceKeys?: Set<string>;
+  readonly brokenEnemyUids?: Set<string>;
+  readonly enemyAdvantageHitsByUid?: Map<string, number>;
   readonly breakWeaknessEnemyStacks?: number;
   readonly breakWeaknessSelfStacks?: number;
   readonly onImmediateBreakOrHit?: (input: ImmediateCascadeInput) => ImmediateCascadeSnapshot;
@@ -119,6 +121,7 @@ export interface EchoDischargeParams {
   readonly events: SimEvent[];
   readonly echoDamageBp?: number;
   readonly defenseBp?: number;
+  readonly brokenEnemyUids?: Set<string>;
   readonly breakWeaknessEnemyStacks?: number;
   readonly breakWeaknessSelfStacks?: number;
 }
@@ -471,6 +474,7 @@ export function executeStructuredSkillEffects(
     if (dmg.shieldBroken) {
       if (defenderSide === 'enemy') {
         enemyShieldBroken = true;
+        params.brokenEnemyUids?.add(target.uid);
       }
       if (params.onImmediateBreakOrHit === undefined) {
         brokenTargetIndices.push(oppIdx);
@@ -486,6 +490,12 @@ export function executeStructuredSkillEffects(
 
     if (defenderSide === 'enemy' && calc.relation === 'advantage') {
       enemyAdvantageHits += 1;
+      if (params.enemyAdvantageHitsByUid !== undefined) {
+        params.enemyAdvantageHitsByUid.set(
+          target.uid,
+          (params.enemyAdvantageHitsByUid.get(target.uid) ?? 0) + 1,
+        );
+      }
     }
 
     if (defenderSide === 'enemy' && !dmg.fainted && updatedTarget.hp > 0) {
@@ -906,6 +916,7 @@ export function executeStructuredSkillEffects(
             events.push({ type: 'shield_broken', targetUid: opp.uid });
             if (defenderSide === 'enemy') {
               enemyShieldBroken = true;
+              params.brokenEnemyUids?.add(opp.uid);
               if (breakEnemyWeaknessBonus > 0 && updatedOpp.hp > 0) {
                 updatedOpp = applyStatusWithEvent(
                   updatedOpp,
@@ -1105,6 +1116,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
     params.events.push({ type: 'shield_broken', targetUid: target.uid });
     if (defenderSide === 'enemy') {
       enemyShieldBroken = true;
+      params.brokenEnemyUids?.add(target.uid);
       const enemyWeakBonus = clampInt(params.breakWeaknessEnemyStacks ?? 0, 0, 5, 0);
       if (enemyWeakBonus > 0 && !dmg.fainted && updatedTarget.hp > 0) {
         updatedTarget = applyStatusWithEvent(updatedTarget, STATUS_WEAKNESS, enemyWeakBonus, params.events);

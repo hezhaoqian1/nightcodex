@@ -356,6 +356,7 @@ export interface UiActionHandlers {
   readonly onOpenCodex?: () => void;
   readonly onCloseOverlay?: () => void;
   readonly onToggleMute?: () => void;
+  readonly onToggleMotionMode?: () => void;
   readonly onSelectRelic?: (relicId: string) => void;
   readonly onUseSkill?: (skillIndex: number) => void;
   readonly onCycleTarget?: () => void;

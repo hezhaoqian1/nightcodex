@@ -707,7 +707,7 @@ function projectUnit(
           triggeredOnceKeys,
         )
       : [];
-  const statuses = projectStatuses(unit.statuses);
+  const statuses = Number.isFinite(unit.hp) && unit.hp > 0 ? projectStatuses(unit.statuses) : [];
   const clanTelemetry = projectUnitClanTelemetry(unit, side);
 
   return {
@@ -1355,8 +1355,19 @@ function formatWhisperForEvent(
       const name = resolveNameWithIndex(ev.speciesId, index);
       return `${prefix}第 ${ev.floor} 层镇守现身 · ${name}`;
     }
-    case 'shield_broken':
-      return `${prefix}护盾碎裂！敌兽破绽大开`;
+    case 'shield_broken': {
+      const brokenAlly = state.party.members.find((m) => m.uid === ev.targetUid);
+      if (brokenAlly !== undefined) {
+        const allyName = resolveNameWithIndex(brokenAlly.speciesId, index);
+        return `${prefix}我方「${allyName}」护盾碎裂！`;
+      }
+      const brokenFoe = state.battle?.enemies.find((e) => e.uid === ev.targetUid);
+      if (brokenFoe !== undefined) {
+        const foeName = resolveNameWithIndex(brokenFoe.speciesId, index);
+        return `${prefix}敌兽「${foeName}」护盾碎裂！破绽大开`;
+      }
+      return `${prefix}护盾碎裂！破绽大开`;
+    }
     case 'weakness_applied':
       return `${prefix}破绽叠加 +${ev.stacks}（共 ${ev.totalWeakness}/5 层）`;
     case 'status_applied': {
@@ -1441,10 +1452,11 @@ function formatWhisperForEvent(
       const bonusTenths = bpToTenths(state.codex.globalBonusBp);
       if (bound > 0 && total > 0 && bonusTenths > 0) {
         const pctLabel = formatTenthsPct(bonusTenths);
-        const verb = ev.type === 'run_restarted' ? '已继承兽谱' : '当前兽谱';
-        return `踏入夜墟 · ${verb} ${bound}/${total}（共鸣 +${pctLabel} 血/攻/防）`;
+        return ev.type === 'run_restarted'
+          ? `已继承兽谱 ${bound}/${total} · 共鸣 +${pctLabel}`
+          : `踏入夜墟 · 兽谱 ${bound}/${total}（共鸣 +${pctLabel}）`;
       }
-      return `踏入夜墟 · 提灯下潜（WASD 移动 · Space 等候 · C 兽谱）`;
+      return `踏入夜墟 · WASD 探路 · C 兽谱`;
     }
     case 'reward_chosen':
       return ev.optionIndex === -1 ? `${prefix}已跳过本次祭坛遗物，保留当前配置` : null;
@@ -1494,7 +1506,7 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
     state.pendingShrineOffer !== null &&
     state.pendingShrineOffer.relicIds.length > 0
   ) {
-    return '祭坛启封 · 三选一取用遗物，或按 [Esc] 跳过';
+    return '祭坛启封 · 三选一取用遗物，或按 [0]/[S]/[Esc] 跳过';
   }
   const { lastEvents, tick } = state;
   const prefix = tick > 0 ? `#${tick} ` : '';

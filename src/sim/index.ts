@@ -14,6 +14,8 @@ import {
   handleUseSkill,
   resolveFallbackSpeciesProfile,
   rollDeterministicAffixes,
+  serializeBrokenEnemyUids,
+  serializeEnemyAdvantageHitsByUid,
   serializeTriggeredOnceKeys,
   syncEnemyRows,
   syncPartyRows,
@@ -173,7 +175,10 @@ function applyBp(base: number, bp: number, minValue = 1): number {
   return clamped === 0 ? 0 : clamped;
 }
 
-function resolveCarriedCodexBonusBp(codex: CodexSnapshot | undefined): number {
+function resolveCarriedCodexBonusBp(
+  codex: CodexSnapshot | undefined,
+  contentSpeciesCount?: number,
+): number {
   if (codex === undefined || codex === null || typeof codex !== 'object') {
     return 0;
   }
@@ -182,11 +187,11 @@ function resolveCarriedCodexBonusBp(codex: CodexSnapshot | undefined): number {
     return 0;
   }
   const rawTotal = codex.totalSpeciesCount;
-  const totalSpeciesCount =
+  const carriedTotal =
     typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
       ? Math.min(MAX_SAFE_STAT, Math.floor(rawTotal))
       : 0;
-  if (totalSpeciesCount <= 0) {
+  if (carriedTotal <= 0) {
     return 0;
   }
   const entriesObj = rawEntries as Record<string, unknown>;
@@ -208,7 +213,12 @@ function resolveCarriedCodexBonusBp(codex: CodexSnapshot | undefined): number {
       pactedSpeciesCount += 1;
     }
   }
-  return Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount));
+  const effectiveTotal = Math.max(
+    carriedTotal,
+    contentSpeciesCount !== undefined && contentSpeciesCount > 0 ? contentSpeciesCount : 0,
+    pactedSpeciesCount,
+  );
+  return Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / effectiveTotal));
 }
 
 function createInitialStats(): RunStats {
@@ -234,8 +244,11 @@ function sanitizeAffixes(affixes: readonly string[] | undefined): readonly strin
   }
   const result: string[] = [];
   for (const raw of affixes) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
     const trimmed = raw.trim();
-    if (trimmed.length > 0 && !result.includes(trimmed)) {
+    if (trimmed.length > 0 && !isUnsafeCodexKey(trimmed) && !result.includes(trimmed)) {
       result.push(trimmed);
     }
   }
@@ -716,7 +729,7 @@ function createInitialParty(members: readonly CreatureInstance[]): PartyState {
 
 function computeCodexSummary(
   entries: Readonly<Record<string, CodexEntry>>,
-  totalSpeciesCount: number,
+  rawTotalSpeciesCount: number,
 ): CodexSnapshot {
   let pactedSpeciesCount = 0;
   for (const key of Object.keys(entries)) {
@@ -725,6 +738,9 @@ function computeCodexSummary(
       pactedSpeciesCount += 1;
     }
   }
+
+  const totalSpeciesCount =
+    rawTotalSpeciesCount > 0 ? Math.max(rawTotalSpeciesCount, pactedSpeciesCount) : 0;
 
   const globalBonusBp =
     totalSpeciesCount > 0
@@ -799,10 +815,12 @@ function cloneCodexWithStarters(
           : undefined;
         if (entry !== undefined && entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
           const typed = entry as CodexEntry;
+          const pactedCount = safeNonNegCodexInt(typed.pactedCount);
+          const rawSeenCount = safeNonNegCodexInt(typed.seenCount);
           clonedEntries[key] = {
             speciesId: typeof typed.speciesId === 'string' && typed.speciesId.length > 0 ? typed.speciesId : key,
-            seenCount: safeNonNegCodexInt(typed.seenCount),
-            pactedCount: safeNonNegCodexInt(typed.pactedCount),
+            seenCount: pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount,
+            pactedCount,
             discoveredAffixes: Array.isArray(typed.discoveredAffixes)
               ? mergeAffixList([], typed.discoveredAffixes)
               : [],
@@ -836,18 +854,18 @@ function cloneCodexWithStarters(
     }
   }
 
-  const fallbackTotal =
-    contentSpeciesCount !== undefined && contentSpeciesCount > 0
-      ? contentSpeciesCount
-      : DEFAULT_TOTAL_SPECIES;
+  const hasContentCount = contentSpeciesCount !== undefined && contentSpeciesCount > 0;
+  const fallbackTotal = hasContentCount ? contentSpeciesCount : DEFAULT_TOTAL_SPECIES;
   const rawTotal =
     codex !== undefined && codex !== null && typeof codex === 'object'
       ? codex.totalSpeciesCount
       : fallbackTotal;
-  const totalSpeciesCount =
+  const carriedTotal =
     typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
       ? Math.min(MAX_SAFE_STAT, Math.floor(rawTotal))
       : 0;
+  const totalSpeciesCount =
+    carriedTotal > 0 ? Math.max(carriedTotal, hasContentCount ? contentSpeciesCount : 0) : 0;
 
   return computeCodexSummary(clonedEntries, totalSpeciesCount);
 }
@@ -1240,6 +1258,8 @@ function enterBattle(
   let enterDamageTaken = state.stats.damageTaken;
   let enterCreaturesLost = state.stats.creaturesLost;
   const enterTriggeredOnceKeys = new Set<string>();
+  const enterBrokenEnemyUids = new Set<string>();
+  const enterAdvantageHitsByUid = new Map<string, number>();
 
   if (content !== undefined) {
     let passiveState: PassiveExecutionState = {
@@ -1257,6 +1277,8 @@ function enterBattle(
       relics: state.relics,
       battleTurn: 1,
       triggeredOnceKeys: enterTriggeredOnceKeys,
+      brokenEnemyUids: enterBrokenEnemyUids,
+      enemyAdvantageHitsByUid: enterAdvantageHitsByUid,
     };
 
     const promoteEnterReplacement = (): void => {
@@ -1406,11 +1428,15 @@ function enterBattle(
     content,
   ).pactBonusBp;
   const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
+  const serializedEnterBrokenUids = serializeBrokenEnemyUids(enterBrokenEnemyUids);
+  const serializedEnterAdvantageHits = serializeEnemyAdvantageHitsByUid(enterAdvantageHitsByUid);
   const battle =
     enterShieldBroken ||
     enterAdvantageHits > 0 ||
     livingEnemies.length !== enemies.length ||
-    serializedEnterOnceKeys !== undefined
+    serializedEnterOnceKeys !== undefined ||
+    serializedEnterBrokenUids !== undefined ||
+    serializedEnterAdvantageHits !== undefined
       ? {
           ...baseBattle,
           enemyShieldBroken: enterShieldBroken,
@@ -1426,9 +1452,17 @@ function enterBattle(
             content,
             enterAdvantageHits,
             postEnterPactBonusBp,
+            serializedEnterBrokenUids,
+            serializedEnterAdvantageHits,
           ),
           ...(serializedEnterOnceKeys !== undefined
             ? { triggeredOnceKeys: serializedEnterOnceKeys }
+            : {}),
+          ...(serializedEnterBrokenUids !== undefined
+            ? { brokenEnemyUids: serializedEnterBrokenUids }
+            : {}),
+          ...(serializedEnterAdvantageHits !== undefined
+            ? { enemyAdvantageHitsByUid: serializedEnterAdvantageHits }
             : {}),
         }
       : baseBattle;
@@ -1606,7 +1640,10 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       ? loadout.maxFloors
       : DEFAULT_MAX_FLOORS;
 
-  const carriedCodexBonusBp = resolveCarriedCodexBonusBp(loadout.codex);
+  const carriedCodexBonusBp = resolveCarriedCodexBonusBp(
+    loadout.codex,
+    loadout.content?.species.length,
+  );
   const cursor = createRngCursor(createRngState(normalizedSeed));
   const members: CreatureInstance[] = [];
   for (let i = 0; i < loadout.starterParty.length; i += 1) {
@@ -1865,6 +1902,20 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'battle' || state.battle === null) {
         return withIgnored(state, nextTick, input, 'not_in_battle_phase');
       }
+      if (!state.party.members.some((member) => member.hp > 0)) {
+        return {
+          ...state,
+          tick: nextTick,
+          phase: 'gameover',
+          battle: null,
+          stats: {
+            ...state.stats,
+            deathFloor: state.floor,
+            deathCause: 'party_defeated',
+          },
+          lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+        };
+      }
       if (state.battle.isBoss) {
         return {
           ...state,
@@ -1982,7 +2033,18 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           : nextUint32(state.rngState).value;
       const cursor = createRngCursor(createRngState(nextSeed));
 
-      const carriedCodexBonusBp = resolveCarriedCodexBonusBp(state.codex);
+      const restartContentCount =
+        content !== undefined && content.species.length >= 2 ? content.species.length : undefined;
+      const restartSourceCodex: CodexSnapshot =
+        restartContentCount !== undefined &&
+        state.codex.totalSpeciesCount > 0 &&
+        state.codex.totalSpeciesCount !== restartContentCount
+          ? computeCodexSummary(state.codex.entries, restartContentCount)
+          : state.codex;
+      const carriedCodexBonusBp = resolveCarriedCodexBonusBp(
+        restartSourceCodex,
+        content?.species.length,
+      );
       const sourceMembers = state.party.members.slice(0, 3);
       const members: CreatureInstance[] =
         sourceMembers.length > 0
@@ -1997,7 +2059,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             )
           : [
               createStarterCreature(
-                { speciesId: 'starter_echo' },
+                { speciesId: content?.species[0]?.id ?? 'starter_echo' },
                 cursor.nextUint32(),
                 0,
                 content,
@@ -2023,7 +2085,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         dungeon,
         party: createInitialParty(members),
         relics: [],
-        codex: cloneCodexWithStarters(state.codex, members, content?.species.length),
+        codex: cloneCodexWithStarters(restartSourceCodex, members, content?.species.length),
         battle: null,
         stats: createInitialStats(),
         lastEvents: [{ type: 'run_restarted', seed: nextSeed }],

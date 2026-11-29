@@ -186,8 +186,15 @@ class FakeElement extends FakeNode {
     // No-op in headless stub
   }
 
+  public focusCount = 0;
+  public isConnected = true;
+
   public focus(): void {
-    // No-op in headless stub
+    this.focusCount += 1;
+    const doc = (globalThis as { document?: { activeElement?: unknown } }).document;
+    if (doc) {
+      doc.activeElement = this;
+    }
   }
 
   public findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
@@ -216,7 +223,11 @@ function installFakeDom(): { readonly host: FakeElement; readonly restore: () =>
   for (const key of GLOBAL_DOM_KEYS) {
     prevDescriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
   }
-  const fakeDocument = {
+  const fakeDocument: {
+    activeElement: FakeElement | null;
+    createElement(tag: string): FakeElement;
+  } = {
+    activeElement: null,
     createElement(tag: string): FakeElement {
       return new FakeElement(tag);
     },
@@ -635,10 +646,62 @@ describe('Shrine 3-Choose-1 Relic Choice + Skip (祭坛遗物三选一 + 跳过�
         },
       },
       {
-        label: 'pendingShrineOffer outside explore phase',
+        label: 'phantom shrineId not in dungeon.shrines',
+        state: {
+          ...pending,
+          pendingShrineOffer: {
+            shrineId: 'phantom-shrine-99',
+            relicIds: [pending.pendingShrineOffer!.relicIds[0]!],
+          },
+        },
+      },
+      {
+        label: 'unclaimed shrineId in dungeon.shrines',
+        state: {
+          ...pending,
+          dungeon: {
+            ...pending.dungeon,
+            shrines: pending.dungeon.shrines.map((s) => ({ ...s, claimed: false })),
+          },
+        },
+      },
+      {
+        label: 'offered relic already held in state.relics',
+        state: {
+          ...pending,
+          relics: [
+            {
+              id: pending.pendingShrineOffer!.relicIds[0]!,
+              active: true,
+              charges: 0,
+              maxCharges: null,
+              triggeredCount: 0,
+            },
+          ],
+        },
+      },
+      {
+        label: 'pendingShrineOffer outside explore phase (victory)',
         state: {
           ...pending,
           phase: 'victory',
+          battle: null,
+        },
+      },
+      {
+        label: 'phase:reward with null pendingShrineOffer strictly rejected (R2-P1 / R3-P2-1)',
+        state: {
+          ...pending,
+          phase: 'reward',
+          battle: null,
+          pendingShrineOffer: null,
+        },
+      },
+      {
+        label: 'phase:reward with active pendingShrineOffer strictly rejected',
+        state: {
+          ...pending,
+          phase: 'reward',
           battle: null,
         },
       },
@@ -709,6 +772,9 @@ describe('Shrine 3-Choose-1 Relic Choice + Skip (祭坛遗物三选一 + 跳过�
       })),
     };
 
+    const prevTriggerBtn = new FakeElement('button');
+    prevTriggerBtn.focus();
+
     modal.update(offerView);
     expect(modal.isOpen()).toBe(true);
 
@@ -716,6 +782,8 @@ describe('Shrine 3-Choose-1 Relic Choice + Skip (祭坛遗物三选一 + 跳过�
       el.className.split(/\s+/).includes('nc-shrine-card'),
     );
     expect(cards).toHaveLength(3);
+    // Opening focuses the first option card for immediate keyboard accessibility
+    expect(cards[0]!.focusCount).toBe(1);
 
     expect(cards[0]!.textContent).toContain('[1]');
     expect(cards[0]!.textContent).toContain('战斗遗物');
@@ -743,14 +811,17 @@ describe('Shrine 3-Choose-1 Relic Choice + Skip (祭坛遗物三选一 + 跳过�
     const skipBtn = activeDom.host.findByClass('nc-shrine-skip-btn');
     expect(skipBtn).not.toBeNull();
     expect(skipBtn!.textContent).toContain('[0]');
+    expect(skipBtn!.textContent).toContain('[S]');
     expect(skipBtn!.textContent).toContain('[Esc]');
     expect(skipBtn!.textContent).toContain('跳过');
     skipBtn!.dispatch('click');
     expect(onSkip).toHaveBeenCalledTimes(1);
 
-    // Closing with null
+    // Closing with null restores focus to previously focused control
+    const focusCountBeforeClose = prevTriggerBtn.focusCount;
     modal.update(null);
     expect(modal.isOpen()).toBe(false);
+    expect(prevTriggerBtn.focusCount).toBe(focusCountBeforeClose + 1);
 
     // 1-option offer works cleanly
     modal.update({ shrineId: 'shrine-2-0', options: [offerView.options[0]!] });
@@ -805,5 +876,14 @@ describe('Shrine 3-Choose-1 Relic Choice + Skip (祭坛遗物三选一 + 跳过�
       const content = fs.readFileSync(path.resolve(rel), 'utf8');
       expect(findForbiddenTerm(content), `Originality check failed for ${rel}`).toBeNull();
     }
+
+    // Verify ExploreScene clears held movement whenever Shrine Offer Modal opens (cd7f3de integration)
+    const exploreSrc = fs.readFileSync(path.resolve('src/scenes/ExploreScene.ts'), 'utf8');
+    expect(exploreSrc).toContain('nextShrineOffer !== null');
+    expect(exploreSrc).toContain('shrineOfferActive');
+    expect(exploreSrc).toContain("event.code === 'KeyS'");
+    expect(exploreSrc).toContain('nextState.pendingShrineOffer != null');
+    // Expanded 50-relic CONTENT_PACK compatibility
+    expect(CONTENT_PACK.relics.length).toBeGreaterThanOrEqual(50);
   });
 });

@@ -53,6 +53,15 @@ export function mountShrineOfferModal(
   let openState = false;
   let lastRenderSignature: string | null = null;
   let cardListenerCleanups: (() => void)[] = [];
+  let previouslyFocused: HTMLElement | null = null;
+
+  const restoreFocus = (): void => {
+    const target = previouslyFocused;
+    previouslyFocused = null;
+    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
+      target.focus?.();
+    }
+  };
 
   const clearCardListeners = (): void => {
     for (const cleanup of cardListenerCleanups) {
@@ -91,7 +100,7 @@ export function mountShrineOfferModal(
   const skipBtn = createEl(
     'button',
     'nc-btn nc-shrine-skip-btn',
-    '[0] / [Esc] 暂不取用（跳过）',
+    '[0] / [S] / [Esc] 暂不取用（跳过）',
   );
   skipBtn.type = 'button';
   footer.appendChild(skipBtn);
@@ -114,6 +123,7 @@ export function mountShrineOfferModal(
     if (destroyed) {
       return;
     }
+    const wasOpen = openState;
     if (offer === null || offer.options.length === 0) {
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
@@ -122,6 +132,9 @@ export function mountShrineOfferModal(
       openState = false;
       backdrop.hidden = true;
       lastRenderSignature = null;
+      if (wasOpen) {
+        restoreFocus();
+      }
       return;
     }
 
@@ -130,6 +143,11 @@ export function mountShrineOfferModal(
       offer.shrineId,
       options.map((opt) => [opt.id, opt.name, opt.category, opt.upside, opt.downside]),
     ]);
+
+    if (!wasOpen && typeof document !== 'undefined') {
+      const active = document.activeElement;
+      previouslyFocused = active instanceof HTMLElement ? active : null;
+    }
 
     openState = true;
     backdrop.hidden = false;
@@ -145,6 +163,7 @@ export function mountShrineOfferModal(
     clearCardListeners();
     cardsRow.replaceChildren();
 
+    let firstCard: HTMLButtonElement | null = null;
     for (let i = 0; i < options.length; i += 1) {
       const relic = options[i];
       if (relic === undefined) {
@@ -157,6 +176,9 @@ export function mountShrineOfferModal(
       card.type = 'button';
       card.dataset.optionIndex = String(optionIndex);
       card.dataset.relicId = relic.id;
+      if (firstCard === null) {
+        firstCard = card;
+      }
 
       const cardHead = createEl('div', 'nc-shrine-card-head');
       cardHead.appendChild(createEl('span', 'nc-shrine-key nc-num', `[${optionIndex + 1}]`));
@@ -203,6 +225,10 @@ export function mountShrineOfferModal(
 
       cardsRow.appendChild(card);
     }
+
+    if (!wasOpen) {
+      firstCard?.focus?.();
+    }
   }
 
   function isOpen(): boolean {
@@ -213,12 +239,16 @@ export function mountShrineOfferModal(
     if (destroyed) {
       return;
     }
+    const wasOpen = openState;
     destroyed = true;
     openState = false;
     lastRenderSignature = null;
     clearCardListeners();
     skipBtn.removeEventListener('click', onSkipClick);
     backdrop.remove();
+    if (wasOpen) {
+      restoreFocus();
+    }
   }
 
   return { update, isOpen, destroy };

@@ -179,6 +179,9 @@ const MAX_RELICS = 256;
 const MAX_LAST_EVENTS = 512;
 const MAX_CODEX_ENTRIES = 512;
 const MAX_ID_ARRAY_LEN = 256;
+const MAX_UNIT_STATUSES = 32;
+const MAX_SKILL_COOLDOWNS = 64;
+const MAX_ONCE_KEYS = 256;
 
 function compareCodeUnits(a: string, b: string): number {
   if (a === b) return 0;
@@ -253,7 +256,9 @@ function isValidStatusEffect(value: unknown): boolean {
   );
 }
 
-function isValidCreatureInstance(value: unknown): value is { readonly hp: number } {
+function isValidCreatureInstance(
+  value: unknown,
+): value is { readonly uid: string; readonly hp: number } {
   if (!isPlainRecord(value)) {
     return false;
   }
@@ -266,6 +271,7 @@ function isValidCreatureInstance(value: unknown): value is { readonly hp: number
   if (
     typeof value['uid'] !== 'string' ||
     value['uid'].length === 0 ||
+    isUnsafeKey(value['uid']) ||
     typeof value['speciesId'] !== 'string' ||
     value['speciesId'].length === 0 ||
     isUnsafeKey(value['speciesId']) ||
@@ -292,6 +298,7 @@ function isValidCreatureInstance(value: unknown): value is { readonly hp: number
     !isValidSafeIdArray(value['skillIds'], false) ||
     !isValidSafeIdArray(value['affixes'], true) ||
     !Array.isArray(value['statuses']) ||
+    value['statuses'].length > MAX_UNIT_STATUSES ||
     !value['statuses'].every(isValidStatusEffect)
   ) {
     return false;
@@ -489,7 +496,7 @@ function isValidRngState(value: unknown): boolean {
 }
 
 function isValidCanonicalOnceKeys(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length === 0) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ONCE_KEYS) {
     return false;
   }
   let prev = '';
@@ -506,7 +513,11 @@ function isValidCanonicalOnceKeys(value: unknown): boolean {
   return true;
 }
 
-function isValidPendingShrineOffer(value: unknown): boolean {
+function isValidPendingShrineOffer(
+  value: unknown,
+  shrines: readonly { readonly id: string; readonly claimed: boolean }[],
+  heldRelicIds: ReadonlySet<string>,
+): boolean {
   if (!isPlainRecord(value)) {
     return false;
   }
@@ -520,7 +531,86 @@ function isValidPendingShrineOffer(value: unknown): boolean {
   ) {
     return false;
   }
-  return isValidSafeIdArray(relicIds, true) && relicIds.length >= 1 && relicIds.length <= 3;
+  const matchedShrine = shrines.find((s) => s.id === shrineId);
+  if (matchedShrine === undefined || !matchedShrine.claimed) {
+    return false;
+  }
+  if (!isValidSafeIdArray(relicIds, true) || relicIds.length < 1 || relicIds.length > 3) {
+    return false;
+  }
+  for (const id of relicIds) {
+    if (heldRelicIds.has(id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidBrokenEnemyUids(
+  value: unknown,
+  validEnemyUids: ReadonlySet<string>,
+): boolean {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_BATTLE_ENEMIES) {
+    return false;
+  }
+  let prev = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const uid = value[i];
+    if (
+      typeof uid !== 'string' ||
+      uid.length === 0 ||
+      uid !== uid.trim() ||
+      isUnsafeKey(uid) ||
+      !validEnemyUids.has(uid)
+    ) {
+      return false;
+    }
+    if (i > 0 && !(prev < uid)) {
+      return false;
+    }
+    prev = uid;
+  }
+  return true;
+}
+
+function isValidEnemyAdvantageHitsByUid(
+  value: unknown,
+  totalAdvantageHits: number,
+  validEnemyUids: ReadonlySet<string>,
+): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length === 0 || keys.length > MAX_BATTLE_ENEMIES) {
+    return false;
+  }
+  let sum = 0;
+  let prev = '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (
+      key.length === 0 ||
+      key !== key.trim() ||
+      isUnsafeKey(key) ||
+      !validEnemyUids.has(key)
+    ) {
+      return false;
+    }
+    if (i > 0 && !(prev < key)) {
+      return false;
+    }
+    prev = key;
+    const count = value[key];
+    if (!isPositiveSafeInt(count)) {
+      return false;
+    }
+    sum += count;
+    if (sum > totalAdvantageHits) {
+      return false;
+    }
+  }
+  return sum === totalAdvantageHits;
 }
 
 function isValidRunStateShape(value: unknown): value is RunState {
@@ -612,10 +702,15 @@ function isValidRunStateShape(value: unknown): value is RunState {
   ) {
     return false;
   }
+  const seenPartyUids = new Set<string>();
   for (const member of members) {
     if (!isValidCreatureInstance(member)) {
       return false;
     }
+    if (seenPartyUids.has(member.uid)) {
+      return false;
+    }
+    seenPartyUids.add(member.uid);
   }
   if (isResumablePhase(phase as RunPhase)) {
     const activeMember = members[activeIndex] as { readonly hp: number } | undefined;
@@ -655,7 +750,10 @@ function isValidRunStateShape(value: unknown): value is RunState {
       !isPlainRecord(battle['skillCooldowns']) ||
       !isNonNegSafeInt(battle['pactAttempts']) ||
       !isPositiveSafeInt(battle['maxPactAttempts']) ||
-      (battle['pactTargetUid'] !== null && typeof battle['pactTargetUid'] !== 'string') ||
+      (battle['pactTargetUid'] !== null &&
+        (typeof battle['pactTargetUid'] !== 'string' ||
+          battle['pactTargetUid'].length === 0 ||
+          isUnsafeKey(battle['pactTargetUid']))) ||
       !isValidPactFactors(battle['pactFactors']) ||
       battle['awaitingAction'] !== 'player' ||
       typeof battle['isBoss'] !== 'boolean' ||
@@ -664,8 +762,42 @@ function isValidRunStateShape(value: unknown): value is RunState {
     ) {
       return false;
     }
+    const enemyUidSet = new Set<string>();
+    for (const enemy of battle['enemies']) {
+      if (enemyUidSet.has(enemy.uid)) {
+        return false;
+      }
+      enemyUidSet.add(enemy.uid);
+    }
+    if (
+      battle['pactTargetUid'] !== null &&
+      !enemyUidSet.has(battle['pactTargetUid'] as string)
+    ) {
+      return false;
+    }
+    if (
+      battle['brokenEnemyUids'] !== undefined &&
+      (!battle['enemyShieldBroken'] ||
+        !isValidBrokenEnemyUids(battle['brokenEnemyUids'], enemyUidSet))
+    ) {
+      return false;
+    }
+    if (
+      battle['enemyAdvantageHitsByUid'] !== undefined &&
+      !isValidEnemyAdvantageHitsByUid(
+        battle['enemyAdvantageHitsByUid'],
+        battle['enemyAdvantageHits'] as number,
+        enemyUidSet,
+      )
+    ) {
+      return false;
+    }
     const cooldowns = battle['skillCooldowns'];
-    for (const key of Object.keys(cooldowns)) {
+    const cooldownKeys = Object.keys(cooldowns);
+    if (cooldownKeys.length > MAX_SKILL_COOLDOWNS) {
+      return false;
+    }
+    for (const key of cooldownKeys) {
       if (isUnsafeKey(key) || !isNonNegSafeInt(cooldowns[key])) {
         return false;
       }
@@ -694,7 +826,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !isNonNegSafeInt(stats['battlesWon']) ||
     !isNonNegSafeInt(stats['pactsAttempted']) ||
     !isNonNegSafeInt(stats['pactsSucceeded']) ||
-    !isValidStringArray(stats['newlyPactedSpeciesIds']) ||
+    !isValidSafeIdArray(stats['newlyPactedSpeciesIds'], true) ||
     !isNonNegSafeInt(stats['encountersAvoided']) ||
     !isNonNegSafeInt(stats['creaturesLost']) ||
     !isNonNegSafeInt(stats['damageDealt']) ||
@@ -723,7 +855,17 @@ function isValidRunStateShape(value: unknown): value is RunState {
 
   const pendingShrineOffer = value['pendingShrineOffer'];
   if (pendingShrineOffer !== undefined && pendingShrineOffer !== null) {
-    if (phase !== 'explore' || !isValidPendingShrineOffer(pendingShrineOffer)) {
+    const shrineList = dungeon['shrines'] as readonly {
+      readonly id: string;
+      readonly claimed: boolean;
+    }[];
+    const heldRelicIds = new Set(
+      (relics as readonly { readonly id: string }[]).map((r) => r.id),
+    );
+    if (
+      phase !== 'explore' ||
+      !isValidPendingShrineOffer(pendingShrineOffer, shrineList, heldRelicIds)
+    ) {
       return false;
     }
   }
@@ -979,7 +1121,13 @@ export function loadMetaSave(storage?: StorageLike | null): LoadResult<MetaSaveP
   if (!rawRes.ok) {
     return { status: 'empty', reason: 'storage_unavailable' };
   }
-  if (rawRes.value === null || rawRes.value.trim().length === 0) {
+  if (rawRes.value === null) {
+    return { status: 'empty', reason: 'not_found' };
+  }
+  if (rawRes.value.length > MAX_META_SAVE_CHARS) {
+    return { status: 'corrupted', reason: 'oversized_payload' };
+  }
+  if (rawRes.value.trim().length === 0) {
     return { status: 'empty', reason: 'not_found' };
   }
   if (rawRes.value.length > MAX_META_SAVE_CHARS) {
@@ -1076,7 +1224,14 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
   if (!rawRes.ok) {
     return { status: 'empty', reason: 'storage_unavailable' };
   }
-  if (rawRes.value === null || rawRes.value.trim().length === 0) {
+  if (rawRes.value === null) {
+    return { status: 'empty', reason: 'not_found' };
+  }
+  if (rawRes.value.length > MAX_RUN_SAVE_CHARS) {
+    safeRemoveItem(target, RUN_STORAGE_KEY);
+    return { status: 'corrupted', reason: 'oversized_payload' };
+  }
+  if (rawRes.value.trim().length === 0) {
     return { status: 'empty', reason: 'not_found' };
   }
   if (rawRes.value.length > MAX_RUN_SAVE_CHARS) {
@@ -1193,7 +1348,29 @@ export function hasNewRelics(meta: MetaProgress | null, state: RunState): boolea
   return state.relics.some((relic) => !held.has(relic.id));
 }
 
-function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSnapshot): CodexSnapshot {
+function normalizeCodexTotal(
+  codex: CodexSnapshot,
+  authoritativeTotal: number | null,
+): CodexSnapshot {
+  if (authoritativeTotal === null || codex.totalSpeciesCount === authoritativeTotal) {
+    return codex;
+  }
+  const pacted = isNonNegSafeInt(codex.pactedSpeciesCount) ? codex.pactedSpeciesCount : 0;
+  const totalSpeciesCount = Math.max(authoritativeTotal, pacted);
+  const globalBonusBp =
+    totalSpeciesCount > 0 ? Math.min(1000, Math.floor((pacted * 1000) / totalSpeciesCount)) : 0;
+  return {
+    ...codex,
+    totalSpeciesCount,
+    globalBonusBp,
+  };
+}
+
+function mergeCodexMonotonic(
+  prev: CodexSnapshot | undefined,
+  incoming: CodexSnapshot,
+  authoritativeTotal: number | null = null,
+): CodexSnapshot {
   if (prev === undefined) {
     const cloned: Record<string, CodexEntry> = {};
     let pactedSpeciesCount = 0;
@@ -1210,14 +1387,19 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
           pactedSpeciesCount += 1;
         }
         cloned[key] = {
-          speciesId: entry.speciesId,
+          speciesId: key,
           seenCount,
           pactedCount,
           discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
         };
       }
     }
-    const rawTotal = isNonNegSafeInt(incoming.totalSpeciesCount) ? incoming.totalSpeciesCount : 0;
+    const rawTotal =
+      authoritativeTotal !== null
+        ? authoritativeTotal
+        : isNonNegSafeInt(incoming.totalSpeciesCount)
+          ? incoming.totalSpeciesCount
+          : 0;
     const totalSpeciesCount = Math.max(rawTotal, pactedSpeciesCount);
     const globalBonusBp =
       totalSpeciesCount > 0
@@ -1241,7 +1423,7 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
       const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
       const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
       mergedEntries[key] = {
-        speciesId: entry.speciesId,
+        speciesId: key,
         seenCount: pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount,
         pactedCount,
         discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
@@ -1265,7 +1447,7 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
       : undefined;
     if (existing === undefined) {
       mergedEntries[key] = {
-        speciesId: entry.speciesId,
+        speciesId: key,
         seenCount: incomingSeen,
         pactedCount: incomingPacted,
         discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
@@ -1274,7 +1456,7 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
       const nextPacted = Math.max(existing.pactedCount, incomingPacted);
       const nextSeen = Math.max(existing.seenCount, incomingSeen, nextPacted > 0 ? 1 : 0);
       mergedEntries[key] = {
-        speciesId: existing.speciesId,
+        speciesId: key,
         seenCount: nextSeen,
         pactedCount: nextPacted,
         discoveredAffixes: canonicalizeSafeIdList(
@@ -1292,11 +1474,17 @@ function mergeCodexMonotonic(prev: CodexSnapshot | undefined, incoming: CodexSna
       pactedSpeciesCount += 1;
     }
   }
-  const totalSpeciesCount = Math.max(
-    prev.totalSpeciesCount,
-    incoming.totalSpeciesCount,
-    pactedSpeciesCount,
-  );
+  const incomingTotal = isPositiveSafeInt(incoming.totalSpeciesCount)
+    ? incoming.totalSpeciesCount
+    : 0;
+  const prevTotal = isPositiveSafeInt(prev.totalSpeciesCount) ? prev.totalSpeciesCount : 0;
+  const baseTotal =
+    authoritativeTotal !== null
+      ? authoritativeTotal
+      : incomingTotal > 0
+        ? incomingTotal
+        : prevTotal;
+  const totalSpeciesCount = Math.max(baseTotal, pactedSpeciesCount);
   const globalBonusBp =
     totalSpeciesCount > 0
       ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount))
@@ -1316,6 +1504,7 @@ export function mergeMetaFromRun(
   options?: {
     readonly incrementCompleted?: boolean;
     readonly incrementAttempted?: boolean;
+    readonly authoritativeTotalSpecies?: number;
   },
 ): MetaProgress {
   const unlockedRelicIds: string[] = [];
@@ -1335,8 +1524,14 @@ export function mergeMetaFromRun(
     }
   }
 
+  const authoritativeTotal =
+    options?.authoritativeTotalSpecies !== undefined &&
+    isPositiveSafeInt(options.authoritativeTotalSpecies)
+      ? options.authoritativeTotalSpecies
+      : null;
+
   return {
-    codex: mergeCodexMonotonic(prev?.codex, state.codex),
+    codex: mergeCodexMonotonic(prev?.codex, state.codex, authoritativeTotal),
     unlockedRelicIds,
     bestFloor: Math.max(prev?.bestFloor ?? 0, state.stats.maxFloorReached, state.floor),
     runsCompleted: (prev?.runsCompleted ?? 0) + (options?.incrementCompleted ? 1 : 0),
@@ -1385,9 +1580,25 @@ export function resolveBootPlan(
   query: BootQueryOptions,
   metaResult: LoadResult<MetaSavePayload>,
   runResult: LoadResult<RunSavePayload>,
-  defaults: { readonly defaultSeed: number; readonly defaultFloors: number },
+  defaults: {
+    readonly defaultSeed: number;
+    readonly defaultFloors: number;
+    readonly authoritativeTotalSpecies?: number;
+  },
 ): BootPlan {
-  const metaData = !query.freshMeta && metaResult.status === 'ok' ? metaResult.data : null;
+  const rawMetaData = !query.freshMeta && metaResult.status === 'ok' ? metaResult.data : null;
+  const authoritativeTotal =
+    defaults.authoritativeTotalSpecies !== undefined &&
+    isPositiveSafeInt(defaults.authoritativeTotalSpecies)
+      ? defaults.authoritativeTotalSpecies
+      : null;
+  const healedInitialCodex: CodexSnapshot | undefined =
+    rawMetaData === null ? undefined : normalizeCodexTotal(rawMetaData.codex, authoritativeTotal);
+  const healResumedRun = (state: RunState): RunState => {
+    const normalizedCodex = normalizeCodexTotal(state.codex, authoritativeTotal);
+    return normalizedCodex === state.codex ? state : { ...state, codex: normalizedCodex };
+  };
+  const metaData = rawMetaData;
   const isSeedIsolated = query.explicitSeed !== null && !query.forceResume;
   const isFreshIsolated = query.freshMeta && !query.forceResume;
   const persistRun = !isSeedIsolated && !isFreshIsolated;
@@ -1397,13 +1608,14 @@ export function resolveBootPlan(
     metaResult.status !== 'version_mismatch' &&
     metaResult.status !== 'corrupted';
 
-  // Explicit `?resume=1` resumes any valid saved run verbatim.
+  // Explicit `?resume=1` resumes any valid saved run (healing stale codex totals when authoritativeTotalSpecies is provided).
   if (query.forceResume && runResult.status === 'ok') {
+    const resumedState = healResumedRun(runResult.data.state);
     return {
       mode: 'resume',
-      resumedState: runResult.data.state,
-      seed: runResult.data.state.seed,
-      maxFloors: runResult.data.state.maxFloors,
+      resumedState,
+      seed: resumedState.seed,
+      maxFloors: resumedState.maxFloors,
       initialCodex: undefined,
       initialUnlockedRelicIds: undefined,
       metaLoaded: metaData !== null,
@@ -1429,16 +1641,17 @@ export function resolveBootPlan(
     };
   }
 
-  // Default URL (or matching `?floors=`): resume saved active run verbatim if present and valid.
+  // Default URL (or matching `?floors=`): resume saved active run (healing stale codex totals when authoritativeTotalSpecies is provided).
   if (
     runResult.status === 'ok' &&
     (query.explicitFloors === null || runResult.data.state.maxFloors === query.explicitFloors)
   ) {
+    const resumedState = healResumedRun(runResult.data.state);
     return {
       mode: 'resume',
-      resumedState: runResult.data.state,
-      seed: runResult.data.state.seed,
-      maxFloors: runResult.data.state.maxFloors,
+      resumedState,
+      seed: resumedState.seed,
+      maxFloors: resumedState.maxFloors,
       initialCodex: undefined,
       initialUnlockedRelicIds: undefined,
       metaLoaded: metaData !== null,
@@ -1461,7 +1674,7 @@ export function resolveBootPlan(
     resumedState: null,
     seed: query.explicitSeed ?? defaults.defaultSeed,
     maxFloors: query.explicitFloors ?? defaults.defaultFloors,
-    initialCodex: metaData?.codex,
+    initialCodex: healedInitialCodex,
     initialUnlockedRelicIds: metaData?.unlockedRelicIds,
     metaLoaded: metaData !== null,
     persistRun,

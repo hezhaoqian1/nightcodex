@@ -21,6 +21,75 @@ export interface StageBoxRect {
   readonly height: number;
 }
 
+export type MotionMode = 'full' | 'reduced';
+
+export const MOTION_MODE_STORAGE_KEY = 'nightcodex.ui.motionMode.v1';
+
+/**
+ * Reads the persisted user animation preference (`'full'` | `'reduced'`),
+ * returning `null` when unset or inaccessible (e.g., sandboxed iframe SecurityError).
+ */
+export function loadStoredMotionMode(): MotionMode | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    const storage = window.localStorage;
+    if (!storage) {
+      return null;
+    }
+    const raw = storage.getItem(MOTION_MODE_STORAGE_KEY);
+    if (raw === 'full' || raw === 'reduced') {
+      return raw;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists the user animation preference (`'full'` | `'reduced'`) to localStorage.
+ */
+export function saveStoredMotionMode(mode: MotionMode): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    const storage = window.localStorage;
+    if (!storage) {
+      return;
+    }
+    storage.setItem(MOTION_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota / privacy mode / SecurityError failures
+  }
+}
+
+/**
+ * Resolves the effective animation stimulus mode (`'full'` | `'reduced'`).
+ * - Explicit user selection in localStorage always takes precedence (so RDP users can opt back into `'full'`).
+ * - When unset (`null`), defaults to `'full'`, falling back to `'reduced'` stimulus only when OS
+ *   `prefers-reduced-motion: reduce` is enabled.
+ * - Spatial/positional continuity (walk glide, roamer glide, battle lunge/recoil/faint) is NEVER disabled.
+ */
+export function resolveEffectiveMotionMode(
+  storedChoice: MotionMode | null,
+  osPrefersReducedMotion: boolean,
+): MotionMode {
+  if (storedChoice !== null) {
+    return storedChoice;
+  }
+  return osPrefersReducedMotion ? 'reduced' : 'full';
+}
+
+export function resolveReducedStimulus(
+  storedChoice: MotionMode | null,
+  osPrefersReducedMotion: boolean,
+): boolean {
+  return resolveEffectiveMotionMode(storedChoice, osPrefersReducedMotion) === 'reduced';
+}
+
 export interface StageRedrawDecisionInput {
   readonly stageDirty: boolean;
   readonly hasActiveVfx: boolean;
@@ -247,6 +316,7 @@ export function interpolateStepGlide(
   elapsedSec: number,
   durationSec: number,
   reducedMotion: boolean,
+  mode: 'ease' | 'linear' = 'ease',
 ): Point2D {
   if (
     reducedMotion ||
@@ -258,6 +328,12 @@ export function interpolateStepGlide(
     return to;
   }
   const t = Math.max(0, Math.min(1, elapsedSec / durationSec));
+  if (mode === 'linear') {
+    return {
+      x: from.x + (to.x - from.x) * t,
+      y: from.y + (to.y - from.y) * t,
+    };
+  }
   const inv = 1 - t;
   const inv2 = inv * inv;
   const eased = 1 - inv2 * inv2 * inv;

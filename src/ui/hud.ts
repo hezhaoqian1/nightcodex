@@ -38,6 +38,9 @@ import type {
 export interface HudUpdateOptions {
   readonly isPreview?: boolean;
   readonly inBattleOutro?: boolean;
+  readonly motionMode?: 'full' | 'reduced';
+  readonly reducedStimulus?: boolean;
+  readonly osReducedMotion?: boolean;
 }
 
 export interface HudController {
@@ -362,6 +365,7 @@ interface PartySlotRefs {
   readonly elementLabel: HTMLSpanElement;
   readonly clanCanvas: HTMLCanvasElement;
   readonly clanLabel: HTMLSpanElement;
+  readonly affixWrap: HTMLSpanElement;
   readonly hpText: HTMLSpanElement;
   readonly shieldWrap: HTMLSpanElement;
   readonly shieldCanvas: HTMLCanvasElement;
@@ -379,6 +383,7 @@ interface PartySlotRefs {
   portraitKey: string;
   elementKey: string;
   clanKey: string;
+  affixKey: string;
   shieldDrawn: boolean;
   weakDrawn: boolean;
   chargeKey: string;
@@ -435,8 +440,12 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   clanTag.appendChild(clanCanvas);
   clanTag.appendChild(clanLabel);
 
+  const affixWrap = createEl('span', 'nc-slot-affixes');
+  affixWrap.hidden = true;
+
   emblemsRow.appendChild(elTag);
   emblemsRow.appendChild(clanTag);
+  emblemsRow.appendChild(affixWrap);
   identity.appendChild(emblemsRow);
   header.appendChild(identity);
   contentWrap.appendChild(header);
@@ -467,6 +476,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const statusRow = createEl('div', 'nc-slot-status-row');
 
   const weaknessBadge = createEl('span', 'nc-status-badge nc-num');
+  weaknessBadge.hidden = true;
   const weaknessCanvas = createEl('canvas', 'nc-canvas-icon');
   const weaknessText = createEl('span');
   weaknessBadge.appendChild(weaknessCanvas);
@@ -507,6 +517,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     elementLabel,
     clanCanvas,
     clanLabel,
+    affixWrap,
     hpText,
     shieldWrap,
     shieldCanvas,
@@ -524,6 +535,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     portraitKey: '',
     elementKey: '',
     clanKey: '',
+    affixKey: '',
     shieldDrawn: false,
     weakDrawn: false,
     chargeKey: '',
@@ -540,11 +552,20 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.activeSeal.hidden = true;
     slot.emptyLabel.hidden = false;
     slot.contentWrap.style.display = 'none';
+    slot.shieldWrap.hidden = true;
+    slot.shieldText.textContent = '';
+    slot.weaknessBadge.hidden = true;
+    slot.weaknessText.textContent = '';
     if (slot.statusKey !== '') {
       slot.statusPillsWrap.replaceChildren();
       slot.statusKey = '';
     }
     slot.statusPillsWrap.hidden = true;
+    if (slot.affixKey !== '') {
+      slot.affixWrap.replaceChildren();
+      slot.affixKey = '';
+    }
+    slot.affixWrap.hidden = true;
     slot.portraitKey = '';
     slot.elementKey = '';
     slot.clanKey = '';
@@ -561,9 +582,11 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     ? 'nc-party-slot nc-party-slot--active'
     : 'nc-party-slot';
   slot.button.setAttribute('aria-pressed', String(unit.isActive));
+  const affixSummaryAria =
+    unit.affixes.length > 0 ? `，词条：${unit.affixes.map((a) => a.name).join('、')}` : '';
   slot.button.setAttribute(
     'aria-label',
-    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}`,
+    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}`,
   );
   slot.activeSeal.hidden = !unit.isActive;
   slot.emptyLabel.hidden = true;
@@ -620,6 +643,34 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   }
   slot.clanLabel.textContent = CLAN_LABELS[unit.clan].short;
 
+  // Compact rolled affix short tag(s) in emblems row (0px extra card height; full hover description)
+  const nextAffixKey = unit.affixes.map((a) => `${a.id}:${a.polarity}:${a.name}`).join('|');
+  if (slot.affixKey !== nextAffixKey) {
+    slot.affixKey = nextAffixKey;
+    slot.affixWrap.replaceChildren();
+    if (unit.affixes.length > 0) {
+      slot.affixWrap.hidden = false;
+      const fullTooltip = unit.affixes
+        .map((a) => `${a.name}：${a.summary}`)
+        .join('；');
+      const first = unit.affixes[0]!;
+      const primaryChip = createEl(
+        'span',
+        `nc-affix-chip nc-affix-chip--${first.polarity}`,
+        first.name,
+      );
+      primaryChip.title = fullTooltip;
+      slot.affixWrap.appendChild(primaryChip);
+      if (unit.affixes.length > 1) {
+        const moreChip = createEl('span', 'nc-affix-chip nc-affix-chip--more nc-num', `+${unit.affixes.length - 1}`);
+        moreChip.title = fullTooltip;
+        slot.affixWrap.appendChild(moreChip);
+      }
+    } else {
+      slot.affixWrap.hidden = true;
+    }
+  }
+
   // Dual HP + Shield bars & tabular readout
   const isFainted = safeHp <= 0;
   const isLowHp = safeHp > 0 && safeHp / safeMaxHp <= 0.3;
@@ -629,7 +680,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
       ? `${safeHp}/${safeMaxHp} · 危`
       : `${safeHp}/${safeMaxHp}`;
 
-  if (safeShield > 0) {
+  if (!isFainted && safeShield > 0) {
     slot.shieldWrap.hidden = false;
     slot.shieldText.textContent = `+${safeShield}`;
     if (!slot.shieldDrawn) {
@@ -641,35 +692,35 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     }
   } else {
     slot.shieldWrap.hidden = true;
+    slot.shieldText.textContent = '';
   }
 
   const denom = Math.max(safeMaxHp, safeHp + safeShield);
   const hpPct = clampPct((safeHp / denom) * 100);
-  const shieldPct = clampPct(Math.min(100 - hpPct, (safeShield / denom) * 100));
+  const shieldPct = isFainted ? 0 : clampPct(Math.min(100 - hpPct, (safeShield / denom) * 100));
 
   slot.hpBar.style.width = `${hpPct.toFixed(1)}%`;
   slot.hpBar.className = isLowHp ? 'nc-bar-hp nc-bar-hp--low' : 'nc-bar-hp';
   slot.shieldBar.style.width = `${shieldPct.toFixed(1)}%`;
-  slot.shieldBar.hidden = safeShield <= 0;
+  slot.shieldBar.hidden = isFainted || safeShield <= 0;
 
-  // Weakness badge (hidden at 0 stacks to eliminate scanning clutter)
-  const safeWeak = safeInt(unit.weakness, 0);
-  slot.weaknessBadge.hidden = safeWeak <= 0;
-  if (safeWeak > 0) {
-    slot.weaknessText.textContent = `虚弱 ${safeWeak}`;
-    slot.weaknessBadge.className = 'nc-status-badge nc-status-badge--weakness nc-num';
-    if (!slot.weakDrawn) {
-      slot.weakDrawn = true;
-      const weakCtx = prepareCanvas(slot.weaknessCanvas, 13, 13);
-      if (weakCtx) {
-        drawStatusGlyph(weakCtx, 'weakness', 6.5, 6.5, 13, {
-          color: PALETTE.weaknessViolet,
-        });
-      }
+  if (isFainted) {
+    slot.weaknessBadge.hidden = true;
+    slot.chargeBadge.hidden = true;
+    if (slot.statusKey !== 'fainted') {
+      slot.statusKey = 'fainted';
+      slot.statusPillsWrap.replaceChildren();
     }
+    slot.statusPillsWrap.hidden = true;
+    return;
   }
 
+  // Weakness is strictly an enemy-side pact stat; never display a misleading 虚弱 badge on player party cards.
+  slot.weaknessBadge.hidden = true;
+  slot.weaknessText.textContent = '';
+
   // Charge badge (supports null maxCharge when live sim does not expose charge cap yet)
+  slot.chargeBadge.hidden = false;
   const safeCharge = safeInt(unit.charge, 0);
   const safeMaxCharge = unit.maxCharge !== null ? safeInt(unit.maxCharge, 1) : null;
   const isChargeFull = safeMaxCharge !== null && safeCharge >= safeMaxCharge;
@@ -689,7 +740,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     }
   }
 
-  // Compact clan/combat status pills (memoized, with live clan telemetry & explanatory tooltips)
+  // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)
   const validStatuses = (unit.statuses ?? []).filter(
     (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
   );
@@ -709,7 +760,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
       )
       .join('|') +
-    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}`;
+    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}`;
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
     const formatChipText = (st: (typeof validStatuses)[number]): string => {
@@ -719,7 +770,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
         return `${label}${stacks}↓`;
       }
       if (st.id === 'ember' && emberBonusPct > 0) {
-        return `${label}${stacks} +${emberBonusPct}%`;
+        return `${label}${stacks}+${emberBonusPct}%`;
       }
       return `${label}${stacks}`;
     };
@@ -736,24 +787,24 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           const eot = clanTelemetry?.corrodeEotDamage ?? 0;
           const detail =
             eot > 0
-              ? `回合末侵蚀 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}`
-              : '回合末持续侵蚀掉血并削弱护甲';
+              ? `回合末侵蚀 -${eot} 气血${shred > 0 ? `并破甲 -${shred}` : ''}（前/后排均会发作）`
+              : '回合末持续侵蚀掉血并削弱护甲（前/后排均会发作）';
           return `${label}×${stacks}${durSuffix}：${detail}`;
         }
         case 'seal': {
           const slow = clanTelemetry?.sealSlow ?? 0;
           return slow > 0
-            ? `${label}×${stacks}${durSuffix}：当前缓速 -${slow} 速度，并可被刻印技引爆`
-            : `${label}×${stacks}${durSuffix}：≥3 层降低行动速度，并可被刻印技引爆`;
+            ? `刻印 ${stacks} 层${durSuffix}：速度降低 ${slow}（最高 -4），敌方技能可引爆`
+            : `刻印 ${stacks} 层${durSuffix}：满 3 层起降速（最高 -4），敌方技能可引爆`;
         }
         case 'echo':
-          return `${label}×${stacks}${durSuffix}：积蓄幽鸣共鸣，强化后续回响`;
+          return `回声标记 ${stacks} 层${durSuffix}：可触发余响联动`;
         case 'pending_echo':
-          return `${label} ${stacks}${durSuffix}：回合末将触发追加回响伤害`;
+          return `余响蓄势 ${stacks}${durSuffix}：回合末或换阵时追加回响伤害`;
         case 'ember':
           return emberBonusPct > 0
-            ? `${label}×${stacks}${durSuffix}：当前残薪攻势 +${emberBonusPct}%（含失血增伤）`
-            : `${label}×${stacks}${durSuffix}：提升残薪攻势并可供消耗爆发`;
+            ? `残薪增伤 +${emberBonusPct}%${durSuffix}（按已损气血与烬 ${stacks} 层累加）`
+            : `残薪烬火 ${stacks} 层${durSuffix}：按已损气血与烬层累加增伤`;
         case 'vulnerable':
           return `${label}×${stacks}${durSuffix}：受到伤害提高`;
         case 'charge_lock':
@@ -771,8 +822,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     if (!hasEmberStatus && emberBonusPct > 0) {
       displayChips.unshift({
         tone: 'ember',
-        text: `燃势+${emberBonusPct}%`,
-        title: `残薪失血燃势：当前攻击伤害 +${emberBonusPct}%（气血越低越炽）`,
+        text: `燃+${emberBonusPct}%`,
+        title: `残薪增伤 +${emberBonusPct}%（按已损气血与烬层累加）`,
       });
     }
     slot.statusPillsWrap.replaceChildren();
@@ -946,6 +997,11 @@ export function mountHud(
   codexBtn.appendChild(codexBtnPct);
   codexBtn.appendChild(codexBtnKey);
 
+  const motionBtn = createEl('button', 'nc-btn nc-motion-btn', '动画：完整');
+  motionBtn.type = 'button';
+  motionBtn.setAttribute('aria-pressed', 'false');
+  motionBtn.setAttribute('aria-label', '切换动画模式：完整或精简');
+
   const muteBtn = createEl('button', 'nc-btn');
   muteBtn.type = 'button';
   muteBtn.setAttribute('aria-pressed', 'false');
@@ -954,6 +1010,7 @@ export function mountHud(
   topRight.appendChild(previewBadge);
   topRight.appendChild(saveBtn);
   topRight.appendChild(codexBtn);
+  topRight.appendChild(motionBtn);
   topRight.appendChild(muteBtn);
 
   topBar.appendChild(topLeft);
@@ -1671,7 +1728,10 @@ export function mountHud(
               ? `[P] 契·${binding.targetName} ${chance}%`
               : `[P] 结契·${binding.targetName} ${chance}%`
             : `[P] 结契 ${chance}%`;
-      pactBtn.title = `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
+      const isPartyFull = battle.allies.length >= 3;
+      pactBtn.title = isPartyFull
+        ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将自动替换后排伤势最重或较弱成员）`
+        : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`;
 
       const canFlee = battle.canFlee !== false && battle.isBoss !== true;
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
@@ -1953,8 +2013,14 @@ export function mountHud(
     }
   };
 
+  const onMotionClick = (): void => {
+    motionBtn.blur();
+    handlers?.onToggleMotionMode?.();
+  };
+
   codexBtn.addEventListener('click', onCodexClick);
   saveBtn.addEventListener('click', onSaveClick);
+  motionBtn.addEventListener('click', onMotionClick);
   muteBtn.addEventListener('click', onMuteClick);
   skillBtn0.addEventListener('click', onSkill0Click);
   skillBtn1.addEventListener('click', onSkill1Click);
@@ -2047,6 +2113,19 @@ export function mountHud(
       'aria-label',
       `打开兽谱，已结契 ${safeBoundCount}/${safeTotalSpecies}，完成度 ${safeCompletionPct}%`,
     );
+
+    const motionMode = options?.motionMode ?? (options?.reducedStimulus ? 'reduced' : 'full');
+    const isReducedMode = motionMode === 'reduced';
+    const osAutoReduced = isReducedMode && options?.osReducedMotion === true;
+    motionBtn.textContent = isReducedMode ? '动画：精简' : '动画：完整';
+    motionBtn.setAttribute('aria-pressed', String(isReducedMode));
+    motionBtn.className = isReducedMode ? 'nc-btn nc-motion-btn nc-btn--active' : 'nc-btn nc-motion-btn';
+    motionBtn.title = osAutoReduced
+      ? '当前：精简（跟随系统「减少动画」关闭震屏、闪白与大片粒子；走路、灰者滑移与战斗位移照常播放）。点击可切回完整动画。'
+      : isReducedMode
+        ? '当前：精简动画（已关闭震屏、闪白与大片粒子；保留走路、灰者滑移与战斗位移）。点击切换回完整。'
+        : '当前：完整动画（含震屏、闪白与粒子特效）。点击切换为精简模式。';
+    root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
 
     muteBtn.textContent = vm.audioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
     muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
@@ -2157,6 +2236,7 @@ export function mountHud(
     }
     codexBtn.removeEventListener('click', onCodexClick);
     saveBtn.removeEventListener('click', onSaveClick);
+    motionBtn.removeEventListener('click', onMotionClick);
     muteBtn.removeEventListener('click', onMuteClick);
     skillBtn0.removeEventListener('click', onSkill0Click);
     skillBtn1.removeEventListener('click', onSkill1Click);

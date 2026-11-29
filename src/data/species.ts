@@ -325,7 +325,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'uncommon',
     role: 'controller',
     preferredRow: 'back',
-    stats: { hp: 88, atk: 17, def: 11, spd: 16 },
+    stats: { hp: 96, atk: 18, def: 11, spd: 16 },
     skillIds: ['seal_vine', 'seal_chisel', 'uni_jade_bolt'],
     weaknessNote: '惧金行琢玉（1.35倍）；气血与护甲双薄，虽擅以木行藤印克制土行重盾并锁能控场，但极怕金行爆发直切后排。',
     weaknessTags: ['metal_weak', 'low_hp', 'low_def', 'backline_fragile'],
