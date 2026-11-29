@@ -11,12 +11,12 @@
 
 | 验证目标 | 一键命令 | 耗时 | 预期输出 / 作用 |
 |---|---|---|---|
-| **全仓回归门禁** | `npm run typecheck && npm test` | ~2.3s | TS 0 错 + 16 文件 266/266 全绿（含 `sim-parity`、`content-pack`、`relics`、`balance-sim`、`ui-quality-audit`） |
+| **全仓回归门禁** | `npm run typecheck && npm test` | ~2.7s | TS 0 错 + 17 文件 283/283 全绿（含 `sim-parity`、`content-pack`、`relics`、`balance-sim`、`ui-quality-audit`） |
 | **内容库静态校验** | `node --import ./tools/balance/ts-loader.mjs tools/balance/validate.ts` | <0.2s | 校验 24 兽 / 60 技 / 40 遗物 / 40 词条 / 27 遭遇（0 错 0 警） |
-| **逐帧锁步对齐检查** | `npm run parity` | ~0.8s | 单模拟器逐帧锁步（`536/536` `bb13c4b34152ee5a`）+ **7/7 第 0 帧全对齐 + `6/7 ZERO-DIFF` (`0d8c25cc7bb77234`)**，仅余 `raw_encounter_entry@F1` 2 项真实规则差 |
-| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~0.6s | 真实 `src/sim` + M2-E 无损 v1.3 40 遗物/40 词条（`684e400f`：`2.0%` [4/200]，F1–3 `80.5%`，0 超时，24/24 兽 & 40/40 遗物） |
-| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~5.8s | 真无损 M2-E 大样本基线（`037a3335`：`2.7%` [54/2000]，F1–3 `77.5%`，0 超时，24/24 兽 & 40/40 遗物） |
-| **独立模拟器千局基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --seed=10001` | ~0.2s | 24 兽在场胜率贡献、40 遗物 Delta/百分位、Bottom 3 诊断（纯整数基线 `016836cdac9a2a6b` 零漂移：F1–3 `38.8%` / 通关 `14.8%` / `0` 告警） |
+| **逐帧锁步对齐检查** | `npm run parity` | ~0.8s | 单模拟器逐帧锁步（`576/576` `7caaef4350484a40`）+ **7/7 第 0 帧全对齐 + `6/7 ZERO-DIFF` (`0d8c25cc7bb77234`)**，仅余 `raw_encounter_entry@F1` 2 项真实规则差 |
+| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~0.7s | 真实 `src/sim` + M2-E 无损 v1.3 40 遗物/40 词条（`74482a8b`：`0.5%` [1/200]，F1–3 `77.0%`，0 超时，24/24 兽 & 40/40 遗物） |
+| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~6.5s | 真无损 M2-E 大样本实机压测（详见 `docs/BALANCE.md` §11.4–§11.6） |
+| **独立模拟器千局基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --seed=10001` | ~0.2s | 24 兽在场胜率贡献、40 遗物 Delta/百分位、Bottom 3 诊断（`ef2a24fcedb1f5ea`：F1–3 `37.0%` / 通关 `13.8%` / `0` 告警；`N=2000` `5525a8bde166fbab` `14.2%` / `0` 告警） |
 
 ### 1.1 `parity-check.ts` 常用开发者参数
 

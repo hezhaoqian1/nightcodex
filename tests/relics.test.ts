@@ -218,7 +218,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     const enteredMaxHp = walkToFirstEncounter(lowHpWithMaxHpRelics, CONTENT_PACK);
     expect(enteredMaxHp.phase).toBe('battle');
     expect(enteredMaxHp.party.members[0]!.hp).toBe(3);
-    expect(enteredMaxHp.party.members[0]!.shield).toBe(14);
+    expect(enteredMaxHp.party.members[0]!.shield).toBe(16);
     expect(enteredMaxHp.party.members[0]!.charge).toBe(3);
     const scaledParty = applyRelicPickupMaxHpMod(base.party, 'relic_scorched_tallies', CONTENT_PACK);
     expect(scaledParty.members[0]!.maxHp).toBeLessThan(base.party.members[0]!.maxHp);
@@ -795,7 +795,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_war_drum',
         squad: ['seal_stele', 'ember_shrine', 'corrode_salt'],
         check: ({ baseDescend, relicDescend }) => {
-          // +17% extra between-floor healing on descend
+          // +16% extra between-floor healing on descend
           expect(relicDescend.party.members[0]!.hp).toBeGreaterThan(baseDescend.party.members[0]!.hp);
         },
       },
@@ -846,7 +846,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_jade_pendant',
         squad: ['echo_eave', 'corrode_rust', 'seal_script'],
         check: ({ baseT1, relicT1, baseDescend, relicDescend }) => {
-          // +36% burst offense with -15% floor heal tradeoff
+          // +38% burst offense with -13% floor heal tradeoff
           expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
           expect(relicDescend.party.members[0]!.hp).toBeLessThan(baseDescend.party.members[0]!.hp);
         },
@@ -855,9 +855,9 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_offering_bowl',
         squad: ['seal_ink', 'echo_well', 'corrode_moss'],
         check: ({ baseEnter, relicEnter }) => {
-          // +1200 bp pact bonus with +17% incoming damage risk reflected in intent
+          // +1800 bp pact bonus with +13% incoming damage risk reflected in intent
           expect(relicEnter.battle!.pactFactors.chanceBp).toBe(
-            baseEnter.battle!.pactFactors.chanceBp + 1200,
+            baseEnter.battle!.pactFactors.chanceBp + 1800,
           );
           expect(relicEnter.battle!.enemyIntents[0]!.estimatedDamage).toBeGreaterThan(
             baseEnter.battle!.enemyIntents[0]!.estimatedDamage,
@@ -880,9 +880,9 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_still_incense',
         squad: ['corrode_moss', 'corrode_abyss', 'corrode_fume'],
         check: ({ baseT1, relicT1 }) => {
-          // +1 corrode on hit accelerates corrode stacking & DoT
+          // Rare +2 corrode on hit accelerates corrode stacking & DoT (outscales Common/Uncommon +1)
           expect(getStacks(relicT1.battle!.enemies[0], 'corrode')).toBe(
-            getStacks(baseT1.battle!.enemies[0], 'corrode') + 1,
+            getStacks(baseT1.battle!.enemies[0], 'corrode') + 2,
           );
         },
       },

@@ -1594,26 +1594,25 @@ describe('Nightcodex headless balance simulator', () => {
     expect(unsolvedSeeds).toEqual([]);
   });
 
-  it('eliminates IEEE-754 float cliffs in evade cost threshold calculation (P0-4)', () => {
+  it('eliminates IEEE-754 float cliffs and step discontinuities in evade cost threshold calculation (P0-4 / W-P1-1)', () => {
     // 0.1 + (-0.06) === 0.04000000000000001 in IEEE-754, which used to suppress relic_mist_clasp.
-    const mistClasp = computeEvadeDecisionThreshold(-0.06);
-    expect(mistClasp.evadeCostBp).toBe(400);
-    expect(mistClasp.hpRatioThreshold).toBe(0.62);
-
     const shadowCompass = computeEvadeDecisionThreshold(-0.07);
-    expect(shadowCompass.evadeCostBp).toBe(300);
-    expect(shadowCompass.hpRatioThreshold).toBe(0.62);
-
+    const mistClasp = computeEvadeDecisionThreshold(-0.06);
     const lantern = computeEvadeDecisionThreshold(-0.05);
-    expect(lantern.evadeCostBp).toBe(500);
-    expect(lantern.hpRatioThreshold).toBe(0.42);
-
     const baseline = computeEvadeDecisionThreshold(0);
-    expect(baseline.evadeCostBp).toBe(1000);
-    expect(baseline.hpRatioThreshold).toBe(0.42);
-
     const malformed = computeEvadeDecisionThreshold(Number.NaN);
+
+    expect(shadowCompass.evadeCostBp).toBe(300);
+    expect(mistClasp.evadeCostBp).toBe(400);
+    expect(lantern.evadeCostBp).toBe(500);
+    expect(baseline.evadeCostBp).toBe(1000);
     expect(malformed.evadeCostBp).toBe(1000);
+
+    // Strictly smooth monotonic progression with zero step-cliff discontinuity
+    expect(shadowCompass.hpRatioThreshold).toBeGreaterThan(mistClasp.hpRatioThreshold);
+    expect(mistClasp.hpRatioThreshold).toBeGreaterThan(lantern.hpRatioThreshold);
+    expect(lantern.hpRatioThreshold).toBeGreaterThan(baseline.hpRatioThreshold);
+    expect(baseline.hpRatioThreshold).toBe(0.42);
     expect(malformed.hpRatioThreshold).toBe(0.42);
   });
 
@@ -1750,6 +1749,44 @@ describe('Nightcodex headless balance simulator', () => {
     // Rare relic_fracture_mirror must strictly outperform Common relic_well_chime in their shared weakness-control dream team
     expect(winsByRelic.get('relic_fracture_mirror')!).toBeGreaterThan(
       winsByRelic.get('relic_well_chime')!,
+    );
+  });
+
+  it('prevents round-2 relic trap & rarity-inversion regressions on out-of-sample seeds (70001..70400)', () => {
+    const seeds = Array.from({ length: 400 }, (_, i) => 70001 + i);
+    const countWins = (
+      squad: readonly [string, string, string],
+      relicId?: string,
+    ): number => {
+      let wins = 0;
+      for (const seed of seeds) {
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: squad,
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+
+    // W-P0-2: relic_offering_bowl must no longer be a 10/10 trap in bond-tank squad
+    const bondTank: readonly [string, string, string] = ['seal_ink', 'echo_well', 'corrode_moss'];
+    expect(countWins(bondTank, 'relic_offering_bowl')).toBeGreaterThan(countWins(bondTank));
+
+    // W-P1-2: Rare relic_jade_bi must beat Common relic_bronze_ruler in fast-tempo squad
+    const fastTempo: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'ember_candle'];
+    expect(countWins(fastTempo, 'relic_jade_bi')).toBeGreaterThan(
+      countWins(fastTempo, 'relic_bronze_ruler'),
+    );
+
+    // W-P1-2: Rare relic_still_incense (+2 corrode) must beat Uncommon relic_brine_jar (+1 corrode) in pure corrode burst
+    const corrodeBurst: readonly [string, string, string] = ['corrode_abyss', 'corrode_fume', 'corrode_thorn'];
+    expect(countWins(corrodeBurst, 'relic_still_incense')).toBeGreaterThan(
+      countWins(corrodeBurst, 'relic_brine_jar'),
     );
   });
 });

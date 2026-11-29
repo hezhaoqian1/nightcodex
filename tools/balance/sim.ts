@@ -1438,17 +1438,27 @@ function chooseBestActiveSkill(
         case 'strip_shield':
           score += primaryOpp !== undefined && primaryOpp.shield > 0 ? 22 : -4;
           break;
-        case 'heal':
-          score += unit.hp / unit.maxHp < 0.72 ? 26 : 4;
+        case 'heal': {
+          const needsHeal =
+            unit.side === 'player' && sk.target === 'ally_all'
+              ? ctx.playerSquad.some((a) => isAlive(a) && a.hp / a.maxHp < 0.78)
+              : unit.hp / unit.maxHp < 0.72;
+          score += needsHeal ? 26 : 4;
           break;
+        }
         case 'shield': {
           const shieldAmt = eff.power ?? 12;
           score += unit.shield < 18 ? shieldAmt * 1.1 : shieldAmt * 0.75;
           break;
         }
-        case 'gain_charge':
-          score += unit.statuses.charge_lock === 0 && unit.charge < 2 ? 11 : 1;
+        case 'gain_charge': {
+          const needsCharge =
+            unit.side === 'player' && sk.target === 'ally_all'
+              ? ctx.playerSquad.some((a) => isAlive(a) && a.statuses.charge_lock === 0 && a.charge < 2)
+              : unit.statuses.charge_lock === 0 && unit.charge < 2;
+          score += needsCharge ? 11 : 1;
           break;
+        }
         case 'calm_hostility':
           score += primaryOpp !== undefined && primaryOpp.hostility > 20 ? 10 : 1;
           break;
@@ -1836,10 +1846,12 @@ export function computeEvadeDecisionThreshold(evadeCostDelta: number): {
   readonly evadeCostBp: number;
   readonly hpRatioThreshold: number;
 } {
-  // Pure integer basis points (10000 = 100%) eliminate IEEE-754 cliffs like 0.1 + (-0.06) = 0.04000000000000001 > 0.04.
+  // Pure integer basis points (10000 = 100%) eliminate IEEE-754 cliffs and hard step discontinuities (W-P1-1).
+  // Smooth monotonic ramp: 0.42 (no discount) -> 0.47 (-0.05) -> 0.48 (-0.06) -> 0.49 (-0.07) -> 0.50 (-0.08+).
   const safeDelta = Number.isFinite(evadeCostDelta) ? evadeCostDelta : 0;
   const evadeCostBp = Math.max(0, Math.min(2500, 1000 + Math.round(safeDelta * 10000)));
-  const hpRatioThreshold = evadeCostBp <= 400 ? 0.62 : 0.42;
+  const discountBp = Math.max(0, Math.min(800, 1000 - evadeCostBp));
+  const hpRatioThreshold = (4200 + discountBp) / 10000;
   return { evadeCostBp, hpRatioThreshold };
 }
 

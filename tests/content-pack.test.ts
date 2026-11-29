@@ -490,7 +490,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -2000 } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -1400 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -2138,5 +2138,43 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }
     }
     expect(statDiffs).toEqual([]);
+  });
+
+  it('prevents round-2 quality-audit regressions: zero card-game jargon or false full-HP replacement copy, accurate ember_stoke note, and rare shield/corrode progression', () => {
+    const forbiddenJargonRe = /[0-9]+\s*费|高费|大招|开大|收编|满血新兽|满血夜兽|首战自带 1 充能/;
+    const hits: string[] = [];
+    const scan = (label: string, text: string | undefined): void => {
+      if (text !== undefined && forbiddenJargonRe.test(text)) {
+        hits.push(`${label}: ${text}`);
+      }
+    };
+
+    for (const sp of CODEX_DATASET.species) {
+      scan(`species.${sp.id}.lore`, sp.lore);
+      scan(`species.${sp.id}.weaknessNote`, sp.weaknessNote);
+      scan(`species.${sp.id}.playstyleTip`, sp.playstyleTip);
+      scan(`species.${sp.id}.bondCondition`, sp.bondCondition?.description);
+    }
+    for (const sk of CODEX_DATASET.skills) {
+      scan(`skill.${sk.id}.description`, sk.description);
+    }
+    for (const r of CODEX_DATASET.relics) {
+      scan(`relic.${r.id}.benefitText`, r.benefitText);
+      scan(`relic.${r.id}.drawbackText`, r.drawbackText);
+      scan(`relic.${r.id}.lore`, r.lore);
+    }
+    for (const af of CODEX_DATASET.affixes) {
+      scan(`affix.${af.id}.description`, af.description);
+    }
+    expect(hits, 'src/data/** must contain zero card-game/military jargon or false full-HP replacement claims').toEqual([]);
+
+    // Rare relics must strictly outscale lower-rarity peers sharing the same primary benefit axis
+    const bronzeRuler = CODEX_DATASET.relics.find((r) => r.id === 'relic_bronze_ruler')!;
+    const jadeBi = CODEX_DATASET.relics.find((r) => r.id === 'relic_jade_bi')!;
+    expect(jadeBi.benefit.value).toBeGreaterThan(bronzeRuler.benefit.value);
+
+    const brineJar = CODEX_DATASET.relics.find((r) => r.id === 'relic_brine_jar')!;
+    const stillIncense = CODEX_DATASET.relics.find((r) => r.id === 'relic_still_incense')!;
+    expect(stillIncense.benefit.value).toBeGreaterThan(brineJar.benefit.value);
   });
 });

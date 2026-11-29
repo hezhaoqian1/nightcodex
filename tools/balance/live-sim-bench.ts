@@ -52,6 +52,39 @@ const DIR_DY: readonly number[] = [-1, 0, 1, 0];
 const SKILL_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
   CONTENT_PACK.skills.map((skill) => [skill.id, skill]),
 );
+const RELIC_BY_ID = new Map(CONTENT_PACK.relics.map((relic) => [relic.id, relic]));
+
+function computeActiveSelfHpCostScaleBp(state: RunState): number {
+  let deltaBp = 0;
+  for (const inst of state.relics) {
+    if (!inst.active) continue;
+    const def = RELIC_BY_ID.get(inst.id);
+    if (def === undefined) continue;
+    for (const eff of def.effects) {
+      if (eff.op.op === 'modify_self_hp_cost_bp') {
+        deltaBp += eff.op.value;
+      }
+    }
+    if (def.downside?.op.op === 'modify_self_hp_cost_bp') {
+      deltaBp += def.downside.op.value;
+    }
+  }
+  return Math.max(0, Math.min(20000, 10000 + deltaBp));
+}
+
+function estimateLiveDirectDamage(
+  atk: number,
+  skillPower: number,
+  enemyDef: number,
+  enemyCorrodeStacks: number,
+  wuxingBp: number,
+): number {
+  const maxCorrodeShred10 = Math.floor(enemyDef * 6);
+  const effDef10 = Math.max(0, enemyDef * 10 - Math.min(maxCorrodeShred10, enemyCorrodeStacks * 15));
+  const scaled = Math.floor((atk * skillPower) / 100);
+  const mitigated = Math.max(1, Math.floor((scaled * 400) / (400 + effDef10)));
+  return Math.max(1, Math.floor((mitigated * wuxingBp) / 10000));
+}
 
 export interface LiveRunOptions {
   readonly maxFloors?: number;
@@ -427,8 +460,13 @@ function buildSkillCandidates(
   actor: CreatureInstance,
   enemy: CreatureInstance,
   skillCooldowns: Readonly<Record<string, number>>,
+  selfHpCostScaleBp: number,
 ): readonly SkillCandidate[] {
   const candidates: SkillCandidate[] = [];
+  const enemyCorrodeStacks = enemy.statuses.reduce(
+    (sum, st) => (st.id === 'corrode' ? sum + st.stacks : sum),
+    0,
+  );
 
   if (actor.skillIds.length === 0) {
     const fallbackSpecs: readonly {
@@ -440,14 +478,13 @@ function buildSkillCandidates(
       { index: 1, power: 65, weakness: 1 },
     ];
     for (const spec of fallbackSpecs) {
-      const raw = Math.max(
-        1,
-        Math.floor((actor.atk * spec.power) / 100) - Math.floor(enemy.def / 2),
-      );
       const relation = getWuXingRelation(actor.element, enemy.element);
-      const estDamage = Math.max(
-        1,
-        Math.floor((raw * getWuXingMultiplierBp(relation)) / 10000),
+      const estDamage = estimateLiveDirectDamage(
+        actor.atk,
+        spec.power,
+        enemy.def,
+        enemyCorrodeStacks,
+        getWuXingMultiplierBp(relation),
       );
       const breaksShield = enemy.shield > 0 && estDamage >= enemy.shield;
       const isLethal = estDamage >= enemy.hp + enemy.shield;
@@ -509,8 +546,12 @@ function buildSkillCandidates(
         }
       }
       if (skillDef.cost.type === 'hp_pct' && skillDef.cost.amount > 0) {
-        const hpCostBp = Math.max(0, Math.min(10000, Math.floor(skillDef.cost.amount)));
-        const hpCost = Math.max(1, Math.floor((actor.maxHp * hpCostBp) / 10000));
+        const baseHpCostBp = Math.max(0, Math.min(10000, Math.floor(skillDef.cost.amount)));
+        const baseHpCost = Math.max(1, Math.floor((actor.maxHp * baseHpCostBp) / 10000));
+        const hpCost =
+          selfHpCostScaleBp === 10000
+            ? baseHpCost
+            : Math.max(1, Math.floor((baseHpCost * selfHpCostScaleBp + 5000) / 10000));
         if (actor.hp <= hpCost) {
           continue;
         }
@@ -540,13 +581,12 @@ function buildSkillCandidates(
     let breaksShield = false;
     let isLethal = false;
     if (!isNonDamage) {
-      const raw = Math.max(
-        1,
-        Math.floor((actor.atk * power) / 100) - Math.floor(enemy.def / 2),
-      );
-      estDamage = Math.max(
-        1,
-        Math.floor((raw * getWuXingMultiplierBp(relation)) / 10000),
+      estDamage = estimateLiveDirectDamage(
+        actor.atk,
+        power,
+        enemy.def,
+        enemyCorrodeStacks,
+        getWuXingMultiplierBp(relation),
       );
       const shieldEff =
         skillDef?.effect === 'strip_shield' && enemy.shield > 0
@@ -648,7 +688,13 @@ function chooseBattleInput(
     return { input: { type: 'attempt_pact' }, didSwitch: false };
   }
 
-  const allCandidates = buildSkillCandidates(actor, primaryEnemy, battle.skillCooldowns);
+  const selfHpCostScaleBp = computeActiveSelfHpCostScaleBp(state);
+  const allCandidates = buildSkillCandidates(
+    actor,
+    primaryEnemy,
+    battle.skillCooldowns,
+    selfHpCostScaleBp,
+  );
   const activeCombatCandidates = allCandidates.filter((c) => c.isActiveCombatSkill);
   const candidates =
     activeCombatCandidates.length > 0 ? activeCombatCandidates : allCandidates;
