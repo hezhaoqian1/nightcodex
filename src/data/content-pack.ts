@@ -5,10 +5,12 @@ import type {
   ContentPack,
   DungeonRelicMod,
   EncounterTier,
+  FloorEncounterEnemySlot,
   FloorEncounterEntry,
   PactConditionDef,
   RelicCategory as SimRelicCategory,
   RelicDef as SimRelicDef,
+  SimSkillEffect,
   SkillCost as SimSkillCost,
   SkillDef as SimSkillDef,
   SkillEffectKind,
@@ -28,6 +30,7 @@ import type {
   RelicModifier,
   SkillCost as DataSkillCost,
   SkillDef as DataSkillDef,
+  SkillEffect as DataSkillEffect,
   SkillTarget as DataSkillTarget,
   SpeciesDef as DataSpeciesDef,
   SpeciesRole,
@@ -103,10 +106,9 @@ function mapBondCondition(condition: BondCondition): PactConditionDef {
       return { kind: 'min_weakness', value: Math.max(1, toInt(condition.stacks)) };
     case 'element_counter_hit':
       return { kind: 'advantage_hits', value: 1 };
-    case 'min_floor':
-      // Floor availability is already enforced by FloorEncounterEntry.floorMin;
-      // in-battle v1 PactConditionDef locks hp_below_pct.value to integer percent 0..100 (50 = 50% HP).
-      return { kind: 'hp_below_pct', value: 50 };
+    case 'hp_below_pct':
+      // Both data & live v1 PactConditionDef use integer percent 1..99 (50 = strictly below 50% HP).
+      return { kind: 'hp_below_pct', value: Math.max(1, Math.min(99, toInt(condition.pct))) };
     default: {
       const _exhaustive: never = condition;
       return _exhaustive;
@@ -187,12 +189,92 @@ function mapSkillCost(cost: DataSkillCost): SimSkillCost {
         type: 'stacks',
         amount: Math.max(0, toInt(cost.value)),
         statusId: cost.statusId,
+        from: cost.from,
       };
     default: {
       const _exhaustive: never = cost;
       return _exhaustive;
     }
   }
+}
+
+function mapSkillEffects(effects: readonly DataSkillEffect[]): readonly SimSkillEffect[] {
+  const mapped: SimSkillEffect[] = [];
+  for (const eff of effects) {
+    switch (eff.kind) {
+      case 'damage':
+        mapped.push({
+          kind: 'damage',
+          power: Math.max(1, toInt(eff.power ?? 0)),
+          ...(eff.hits !== undefined && eff.hits > 1 ? { hits: toInt(eff.hits) } : {}),
+          ...(eff.pierceShield === true ? { pierceShield: true } : {}),
+          ...(eff.echoRatio !== undefined && eff.echoRatio > 0
+            ? { echoRatioBp: toBp(eff.echoRatio) }
+            : {}),
+        });
+        break;
+      case 'shield':
+        mapped.push({
+          kind: 'shield',
+          power: Math.max(0, toInt(eff.power ?? 0)),
+        });
+        break;
+      case 'heal':
+        mapped.push({
+          kind: 'heal',
+          power: Math.max(0, toInt(eff.power ?? 0)),
+        });
+        break;
+      case 'apply_status':
+        if (eff.status !== undefined) {
+          mapped.push({
+            kind: 'apply_status',
+            statusId: eff.status.statusId,
+            stacks: Math.max(0, toInt(eff.status.stacks)),
+            target: eff.status.target,
+          });
+        }
+        break;
+      case 'detonate_status':
+        if (eff.detonate !== undefined) {
+          mapped.push({
+            kind: 'detonate_status',
+            statusId: eff.detonate.statusId,
+            from: eff.detonate.from,
+            consumeAll: eff.detonate.consumeAll,
+            powerPerStack: Math.max(1, toInt(eff.detonate.powerPerStack)),
+            ...(eff.detonate.bonusEffect !== undefined
+              ? { bonusEffect: eff.detonate.bonusEffect }
+              : {}),
+          });
+        }
+        break;
+      case 'gain_charge':
+        mapped.push({
+          kind: 'gain_charge',
+          amount: Math.max(1, toInt(eff.chargeGain ?? 1)),
+        });
+        break;
+      case 'strip_shield':
+        mapped.push({
+          kind: 'strip_shield',
+          ...(eff.power !== undefined ? { power: Math.max(0, toInt(eff.power)) } : {}),
+        });
+        break;
+      case 'calm_hostility':
+        mapped.push({
+          kind: 'calm_hostility',
+          delta: toInt(eff.hostilityDelta ?? 0),
+        });
+        break;
+      default: {
+        const _exhaustive: never = eff.kind;
+        void _exhaustive;
+        break;
+      }
+    }
+  }
+  return mapped;
 }
 
 function mapSkill(skill: DataSkillDef): SimSkillDef {
@@ -235,10 +317,11 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
             primaryStatusStacks += stacks;
           } else if (
             CLAN_SET.has(eff.status.statusId) &&
-            !CLAN_SET.has(primaryStatusId)
+            !CLAN_SET.has(primaryStatusId) &&
+            primaryStatusId !== 'charge_lock'
           ) {
-            // Prioritize clan core resource/status (corrode/seal/echo/ember) over secondary debuffs
-            // (e.g. ember_furnace's ember:3 over vulnerable:1; seal_shackle's seal:2 over charge_lock:1)
+            // Prioritize clan core resource/status (e.g. ember_furnace's ember:3 over vulnerable:1)
+            // without overwriting signature hard control (seal_shackle's charge_lock:1).
             primaryStatusId = eff.status.statusId;
             primaryStatusStacks = stacks;
           }
@@ -257,7 +340,7 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
           } else {
             detonateDamagePower += totalDetonatePower;
             if (eff.detonate.bonusEffect === 'weakness') {
-              weaknessStacks += 1;
+              weaknessStacks += Math.max(1, Math.min(3, baselineStacks));
             }
           }
         }
@@ -283,7 +366,10 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
 
   if (firstEffectKind === 'strip_shield' && stripShieldPower > 0) {
     effect = 'strip_shield';
-    power = Math.max(1, toInt(stripShieldPower * SKILL_ATTACK_PCT_PER_FLAT));
+    power = Math.max(
+      1,
+      toInt(Math.max(stripShieldPower, damagePower + detonateDamagePower) * SKILL_ATTACK_PCT_PER_FLAT),
+    );
   } else if (damagePower + detonateDamagePower > 0) {
     effect = 'damage';
     power = Math.max(1, toInt((damagePower + detonateDamagePower) * SKILL_ATTACK_PCT_PER_FLAT));
@@ -313,6 +399,20 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
     power = 0;
   }
 
+  const rowTarget: 'front' | 'back' | undefined =
+    skill.target === 'enemy_front'
+      ? 'front'
+      : skill.target === 'enemy_back'
+        ? 'back'
+        : undefined;
+  const flatAttackPower =
+    effect === 'strip_shield'
+      ? Math.max(1, toInt(Math.max(stripShieldPower, damagePower + detonateDamagePower)))
+      : effect === 'damage'
+        ? Math.max(1, toInt(damagePower + detonateDamagePower))
+        : undefined;
+  const mappedEffects = mapSkillEffects(skill.effects);
+
   return {
     id: skill.id,
     name: skill.name,
@@ -321,13 +421,19 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
     ...(skill.clan !== 'universal' ? { clan: skill.clan } : {}),
     trigger: skill.trigger,
     target: mapSkillTarget(skill.target),
+    ...(rowTarget !== undefined ? { rowTarget } : {}),
     effect,
     power,
+    ...(flatAttackPower !== undefined ? { basePower: flatAttackPower } : {}),
+    ...(skill.chargeGain !== undefined && skill.chargeGain > 0
+      ? { chargeGain: toInt(skill.chargeGain) }
+      : {}),
     cost: mapSkillCost(skill.cost),
     ...(weaknessStacks > 0 ? { weaknessStacks } : {}),
     ...(primaryStatusId !== undefined && primaryStatusStacks > 0
       ? { statusId: primaryStatusId, statusStacks: primaryStatusStacks }
       : {}),
+    ...(mappedEffects.length > 0 ? { effects: mappedEffects } : {}),
   };
 }
 
@@ -538,31 +644,8 @@ function buildDungeonRelicMod(relic: DataRelicDef): DungeonRelicMod | undefined 
 
 function mapRelic(relic: DataRelicDef): SimRelicDef {
   const dungeonMod = buildDungeonRelicMod(relic);
-  const isScopedVsGlobalDamage =
-    relic.benefit.type === 'damage_mult' &&
-    (relic.benefit.element !== undefined || relic.benefit.clan !== undefined) &&
-    relic.drawback.type === 'damage_mult' &&
-    relic.drawback.element === undefined &&
-    relic.drawback.clan === undefined;
-
-  let primaryEffect: TriggeredEffect;
-  let downsideEffect: TriggeredEffect;
-
-  if (isScopedVsGlobalDamage) {
-    // v1 AtomicOp add_damage_bp lacks element/clan filters; project net scoped upside
-    // (benefit * drawback - 1) and map the unscoped penalty to a distinct non-cancelling hook.
-    primaryEffect = {
-      hook: 'on_hit',
-      op: { op: 'add_damage_bp', value: toBp(relic.benefit.value * relic.drawback.value - 1) },
-    };
-    downsideEffect = {
-      hook: 'on_damaged',
-      op: { op: 'reduce_damage_taken_bp', value: toBp(relic.drawback.value - 1) },
-    };
-  } else {
-    primaryEffect = mapRelicModifierToEffect(relic.benefit);
-    downsideEffect = mapRelicModifierToEffect(relic.drawback);
-  }
+  const primaryEffect: TriggeredEffect = mapRelicModifierToEffect(relic.benefit);
+  const downsideEffect: TriggeredEffect = mapRelicModifierToEffect(relic.drawback);
 
   return {
     id: relic.id,
@@ -671,7 +754,31 @@ interface MutableEncounterEntry {
   readonly floorMax: number;
   readonly speciesId: string;
   readonly tier: EncounterTier;
+  partnerSpeciesId?: string;
+  encounterId?: string;
+  enemySlots?: readonly FloorEncounterEnemySlot[];
   weight: number;
+}
+
+function mapEncounterEnemySlots(
+  enemies: readonly DataEncounterDef['enemies'][number][],
+): readonly FloorEncounterEnemySlot[] {
+  const slots: FloorEncounterEnemySlot[] = [];
+  for (const slot of enemies) {
+    const speciesId = slot.speciesId.trim();
+    if (speciesId.length === 0) {
+      continue;
+    }
+    slots.push({
+      speciesId,
+      row: slot.row,
+      levelScaleBp: Math.max(1, toBp(slot.levelScale)),
+      ...(slot.extraShield !== undefined && slot.extraShield > 0
+        ? { extraShield: toInt(slot.extraShield) }
+        : {}),
+    });
+  }
+  return slots;
 }
 
 function selectEncounterSlotsForTier(
@@ -713,22 +820,39 @@ function mapEncounters(
     const floorMax = Math.max(floorMin, toInt(enc.floorMax));
     const tier = mapEncounterTier(enc.kind);
     const weight = Math.max(1, toInt(enc.weight));
+    const authoredSlots = mapEncounterEnemySlots(enc.enemies);
+    const encounterId = enc.id.trim();
 
     for (const slot of selectEncounterSlotsForTier(enc, rarityById)) {
       const speciesId = slot.speciesId.trim();
       if (speciesId.length === 0) {
         continue;
       }
+      const companion = enc.enemies
+        .map((other) => other.speciesId.trim())
+        .find((otherId) => otherId.length > 0 && otherId !== speciesId);
       const key = `${String(floorMin)}|${String(floorMax)}|${speciesId}|${tier}`;
       const existing = deduped.get(key);
       if (existing !== undefined) {
         existing.weight += weight;
+        if (existing.partnerSpeciesId === undefined && companion !== undefined) {
+          existing.partnerSpeciesId = companion;
+        }
+        if (existing.encounterId === undefined && encounterId.length > 0) {
+          existing.encounterId = encounterId;
+        }
+        if (existing.enemySlots === undefined && authoredSlots.length > 0) {
+          existing.enemySlots = authoredSlots;
+        }
       } else {
         deduped.set(key, {
           floorMin,
           floorMax,
           speciesId,
           tier,
+          ...(companion !== undefined ? { partnerSpeciesId: companion } : {}),
+          ...(encounterId.length > 0 ? { encounterId } : {}),
+          ...(authoredSlots.length > 0 ? { enemySlots: authoredSlots } : {}),
           weight,
         });
       }
@@ -743,6 +867,13 @@ function mapEncounters(
       speciesId: entry.speciesId,
       weight: entry.weight,
       tier: entry.tier,
+      ...(entry.partnerSpeciesId !== undefined
+        ? { partnerSpeciesId: entry.partnerSpeciesId }
+        : {}),
+      ...(entry.encounterId !== undefined ? { encounterId: entry.encounterId } : {}),
+      ...(entry.enemySlots !== undefined && entry.enemySlots.length > 0
+        ? { enemySlots: entry.enemySlots }
+        : {}),
     });
   }
   return entries;

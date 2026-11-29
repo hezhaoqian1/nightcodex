@@ -257,6 +257,8 @@ describe('Nightcodex headless balance simulator', () => {
     mossStatuses.weakness = 2;
     const mossSnap: BondTargetSnapshot = {
       species: moss,
+      hp: 84,
+      maxHp: 84,
       hostility: 20,
       statuses: mossStatuses,
       shieldBroken: false,
@@ -290,7 +292,7 @@ describe('Nightcodex headless balance simulator', () => {
     const abyssStatuses = makeEmptyStatuses();
     abyssStatuses.weakness = 2;
     const abyssBlocked = evaluateBondChance(
-      { species: abyss, hostility: 40, statuses: abyssStatuses, shieldBroken: false, hitByElements: new Set() },
+      { species: abyss, hp: 100, maxHp: 100, hostility: 40, statuses: abyssStatuses, shieldBroken: false, hitByElements: new Set() },
       1,
       3,
       0,
@@ -299,7 +301,7 @@ describe('Nightcodex headless balance simulator', () => {
     expect(abyssBlocked.chance).toBe(0);
     abyssStatuses.weakness = 3;
     const abyssOpen = evaluateBondChance(
-      { species: abyss, hostility: 40, statuses: abyssStatuses, shieldBroken: false, hitByElements: new Set() },
+      { species: abyss, hp: 100, maxHp: 100, hostility: 40, statuses: abyssStatuses, shieldBroken: false, hitByElements: new Set() },
       1,
       3,
       0,
@@ -309,14 +311,14 @@ describe('Nightcodex headless balance simulator', () => {
 
     // shield_broken (seal_script)
     const scriptBlocked = evaluateBondChance(
-      { species: script, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set() },
+      { species: script, hp: 90, maxHp: 90, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set() },
       1,
       2,
       0,
     );
     expect(scriptBlocked.conditionMet).toBe(false);
     const scriptOpen = evaluateBondChance(
-      { species: script, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: true, hitByElements: new Set() },
+      { species: script, hp: 90, maxHp: 90, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: true, hitByElements: new Set() },
       1,
       2,
       0,
@@ -325,35 +327,35 @@ describe('Nightcodex headless balance simulator', () => {
 
     // element_counter_hit (echo_chime requires wood hit)
     const chimeBlocked = evaluateBondChance(
-      { species: chime, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set(['fire']) },
+      { species: chime, hp: 96, maxHp: 96, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set(['fire']) },
       1,
       3,
       0,
     );
     expect(chimeBlocked.conditionMet).toBe(false);
     const chimeOpen = evaluateBondChance(
-      { species: chime, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set(['wood']) },
+      { species: chime, hp: 96, maxHp: 96, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set(['wood']) },
       1,
       3,
       0,
     );
     expect(chimeOpen.conditionMet).toBe(true);
 
-    // min_floor (ember_kiln requires floor >= 3)
-    const kilnBlocked = evaluateBondChance(
-      { species: kiln, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set() },
-      1,
-      2,
-      0,
-    );
-    expect(kilnBlocked.conditionMet).toBe(false);
-    const kilnOpen = evaluateBondChance(
-      { species: kiln, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set() },
+    // hp_below_pct (ember_kiln requires strictly < 50% HP, matching src/sim/battle/combat.ts)
+    const kilnBlockedAtHalf = evaluateBondChance(
+      { species: kiln, hp: 56, maxHp: 112, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set() },
       1,
       3,
       0,
     );
-    expect(kilnOpen.conditionMet).toBe(true);
+    expect(kilnBlockedAtHalf.conditionMet).toBe(false);
+    const kilnOpenBelowHalf = evaluateBondChance(
+      { species: kiln, hp: 55, maxHp: 112, hostility: 40, statuses: makeEmptyStatuses(), shieldBroken: false, hitByElements: new Set() },
+      1,
+      3,
+      0,
+    );
+    expect(kilnOpenBelowHalf.conditionMet).toBe(true);
   });
 
   it('exercises elemental multipliers and relic trade-offs during fixed-squad runs', () => {
@@ -692,7 +694,7 @@ describe('Nightcodex headless balance simulator', () => {
     expect(well).toBeDefined();
     if (!emberKiln || !echoChime || !moss || !well) return;
 
-    // 1. Boss bonding test: ember_kiln (min_floor: 3) in a floor 3 kind='boss' encounter
+    // 1. Boss bonding test: ember_kiln (hp_below_pct: 50) in a floor 3 kind='boss' encounter
     const highBondRelic: RelicDef = {
       id: 'test_high_bond_relic',
       name: '测验契绳',
@@ -1052,7 +1054,7 @@ describe('Nightcodex headless balance simulator', () => {
       weaknessTags: ['low_spd'],
       baseBondRate: 0.15,
       baseHostility: 60,
-      bondCondition: { type: 'min_floor', floor: 3, description: '测试条件' },
+      bondCondition: { type: 'min_weakness', stacks: 9, description: '测试条件' },
       lore: '测试。',
     };
     const finalBossOnlyDataset: CodexDataset = {
@@ -1224,7 +1226,7 @@ describe('Nightcodex headless balance simulator', () => {
       weaknessTags: ['low_hp'],
       baseBondRate: 0.05,
       baseHostility: 95,
-      bondCondition: { type: 'min_floor', floor: 5, description: '测试禁契' },
+      bondCondition: { type: 'min_weakness', stacks: 9, description: '测试禁契' },
       lore: '测试。',
     };
 
@@ -1242,7 +1244,7 @@ describe('Nightcodex headless balance simulator', () => {
       weaknessTags: ['low_spd'],
       baseBondRate: 0.05,
       baseHostility: 95,
-      bondCondition: { type: 'min_floor', floor: 5, description: '测试禁契' },
+      bondCondition: { type: 'min_weakness', stacks: 9, description: '测试禁契' },
       lore: '测试。',
     };
 
@@ -1429,7 +1431,7 @@ describe('Nightcodex headless balance simulator', () => {
       weaknessTags: ['low_spd'],
       baseBondRate: 0.05,
       baseHostility: 95,
-      bondCondition: { type: 'min_floor', floor: 5, description: '测试禁契' },
+      bondCondition: { type: 'min_weakness', stacks: 9, description: '测试禁契' },
       lore: '测试。',
     };
 

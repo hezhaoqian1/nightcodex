@@ -294,7 +294,7 @@ describe('CodexDataset static validation', () => {
       ...sp,
       rarity: 'boss',
       stats: { hp: 120, atk: 24, def: 20, spd: 18 },
-      bondCondition: { type: 'min_floor', floor: 3, description: '测试条件' },
+      bondCondition: { type: 'hp_below_pct', pct: 50, description: '测试条件' },
     };
 
     const resOmni = validateDataset(brokenOmni);
@@ -420,5 +420,20 @@ describe('CodexDataset static validation', () => {
     const resActives = validateDataset(brokenActives);
     expect(resActives.ok).toBe(false);
     expect(resActives.errors.some((e) => e.code === 'SPECIES_INSUFFICIENT_ACTIVE_SKILLS')).toBe(true);
+  });
+
+  it('catches out-of-range hp_below_pct bondCondition values', () => {
+    const brokenPct = cloneDataset(CODEX_DATASET);
+    const kilnIdx = brokenPct.species.findIndex((s) => s.id === 'ember_kiln');
+    expect(kilnIdx).toBeGreaterThanOrEqual(0);
+    const kiln = brokenPct.species[kilnIdx];
+    if (kiln === undefined) return;
+    brokenPct.species[kilnIdx] = {
+      ...kiln,
+      bondCondition: { type: 'hp_below_pct', pct: 100, description: '非法门槛' },
+    };
+    const res = validateDataset(brokenPct);
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.code === 'INVALID_BOND_CONDITION')).toBe(true);
   });
 });

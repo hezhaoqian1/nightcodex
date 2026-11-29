@@ -16,7 +16,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'corrode', 'wood', 'debuff'],
-    description: '主动无耗、获 1 点充能：喷吐冷苔浊雾造成 12 点木行伤害，并附加 2 层「腐蚀」；直伤偏低，重在持续铺蚀。',
+    description: '【无耗·+1充能·铺蚀起手】喷吐冷苔浊雾浸蚀单体，造成 12 点木行伤害并挂 2 层「腐蚀」（削防与回合末侵蚀）；直伤清浅，专为引爆技埋雷。',
   },
   {
     id: 'corrode_rend',
@@ -73,7 +73,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'corrode', 'weakness', 'bond_setup'],
-    description: '须目标至少有 2 层「腐蚀」：引爆并清空其全部「腐蚀」（每层 9 点木行威力）并转化虚弱，额外附加 1 层「虚弱」以便结契。',
+    description: '【需目标 ≥2 层腐蚀·清层转弱】引爆并清空目标全部「腐蚀」（每层 9 点木行溃蚀伤害，并按层数转化等量「虚弱」、至多 3 层），额外再补 1 层「虚弱」——一击既打出溃蚀爆发又把敌兽压入结契窗口。',
   },
   {
     id: 'corrode_miasma',
@@ -193,7 +193,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
     tags: ['control', 'charge_lock', 'seal', 'metal'],
-    description: '耗 1 点充能：掷出鸟虫篆符片造成 19 点金行伤害，施加 1 层「封能」锁死目标蓄势并落刻 2 层「印记」。',
+    description: '【耗 1 充能·先手锁大招】掷出鸟虫篆符片斩出 19 点金行伤害，施加 1 层「封能」当场断绝敌方蓄势，并落刻 2 层「印记」顺势铺开引印节奏。',
   },
   {
     id: 'seal_aegis',
@@ -218,7 +218,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'shield', 'weakness', 'seal', 'metal'],
-    description: '须目标至少有 2 层「印记」：掷落金箓造成 14 点穿盾金行伤害，收束目标全部「印记」化为自身护盾（每层 10 点）并施加 2 层「虚弱」。',
+    description: '【需目标 ≥2 层印记·穿盾反化厚甲】金箓直穿护盾造成 14 点金行伤害，收束目标全部「印记」化为自身护盾（每层 10 点）并附 2 层「虚弱」——脆身极速控场手转眼披上铁壁并打开结契口。',
   },
 
   // ==================== 幽鸣族 (echo) — 6 技 ====================
@@ -299,7 +299,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['passive', 'on_enter', 'swap_synergy', 'multi_hit', 'echo', 'earth'],
-    description: '登场换入触发：沉重石磬落阵共鸣，对敌方全阵造成 2 段每段 7 点土行震击，附 30% 余响，全阵 1 层「回声」。',
+    description: '【登场换入自动触发·不耗行动】换阵落地瞬间石磬齐鸣，免费向敌方全阵打出 2 段每段 7 点土行震击（附 30% 回声余响）并全阵挂 1 层「回声」——只换人不亏节奏，越换越痛。',
   },
   {
     id: 'echo_shatter',
@@ -323,7 +323,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'echo', 'weakness', 'earth'],
-    description: '耗 2 点充能：引爆敌方全阵累计的「回声」（每层 9 点土行余震）并全体施加 1 层「虚弱」；未叠足回声前威力平平。',
+    description: '【耗 2 充能·全阵回声清场】一槌引爆并清空敌方全阵「回声」（每层 9 点土行余震，无视直伤减成类遗物惩罚）并全体挂 1 层「虚弱」；叠满回声后一击翻盘，未铺层时切勿空放。',
   },
 
   // ==================== 残薪族 (ember) — 6 技 ====================
@@ -341,7 +341,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
     tags: ['generator', 'ember', 'fire'],
-    description: '主动无耗、获 1 点充能：挥焰造成 15 点火行伤害，并为自身蓄积 2 层「薪火」，为后续燃爆积势。',
+    description: '【无耗·+1充能·蓄焰起手】挥焰直击单体造成 15 点火行伤害并自蓄 2 层「薪火」（每层 +6% 增伤，上限 5 层），一回合同时备齐充能与薪火底料。',
   },
   {
     id: 'ember_sear',
@@ -382,7 +382,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['bruiser', 'heal', 'detonate', 'shield', 'ember', 'wood'],
-    description: '耗 1 点充能：以焦木抽击造成 15 点木行伤害并自愈 10 点气血，同时将自身全部「薪火」化为护盾（每层 5 点）。',
+    description: '【耗 1 充能·炼焰为盾血】以焦木重抽单体造成 15 点木行伤害、立刻自愈 10 点气血，并将自身全部「薪火」反向炼成护盾（每层 5 点）——越打越硬的残薪反打核心技。',
   },
   {
     id: 'ember_flare',
@@ -396,7 +396,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 1, target: 'self' } },
     ],
     tags: ['passive', 'on_hit', 'ember', 'wood'],
-    description: '受击触发（每回合至多 1 次，须气血受损）：受击后为自身增添 1 层「薪火」，为焦木续烬积势。',
+    description: '【受击自动触发·须气血受损·每回合至多 1 次】每当真身气血受损，焦木裂纹便暗燃回涨 1 层「薪火」——敌人打得越狠，下回合「焦木续烬」炼出的护盾就越厚。',
   },
   {
     id: 'ember_furnace',
@@ -412,7 +412,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 3, target: 'self' } },
     ],
     tags: ['burst', 'pierce', 'self_damage', 'ember', 'earth'],
-    description: '自损 15% 最大气血：启开古窑对敌前排倾泻 30 点穿盾土行重击、附加 1 层「易伤」并自叠 3 层「薪火」；反噬极重且易误杀结契目标。',
+    description: '【自损 15% 最大气血·穿盾暴燃】轰然掀窑对敌方前排倾泻 30 点无视护盾的土行重击，附 1 层「易伤」并一口气自蓄 3 层「薪火」——单发即凑齐下回合「薪尽爆燃」全部门槛，但反噬极重且极易误杀结契目标。',
   },
   {
     id: 'ember_pyre',
@@ -436,7 +436,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'ember', 'fire'],
-    description: '须自身至少有 3 层「薪火」：燃尽全部「薪火」引爆全阵（基础 14 点加每层 9 点火行伤害），爆发后薪火归零。',
+    description: '【需自身 ≥3 层薪火·焚尽全阵】燃尽自身全部「薪火」引爆敌方全阵，倾泻基础 14 点加每层 9 点火行爆燃伤害（配合残血背水增伤瞬间清场）；爆发后薪火归零，出手前须算好残局退路。',
   },
 
   // ==================== 通用战术技 (universal) — 6 技 ====================
@@ -454,7 +454,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'heal', power: 12 },
     ],
     tags: ['universal', 'weakness', 'calm', 'heal', 'bond_setup', 'wood'],
-    description: '冷却 2 回合：凝出冷露令目标附加 2 层「虚弱」并安抚 10 点敌意，自身回复 12 点气血；无直接伤害，专为结契与续航而生。',
+    description: '【冷却 2 回合·零伤保契】不伤目标分毫，以冷苔清露直压 2 层「虚弱」、平息 10 点敌意，并自愈 12 点气血；残血稀有兽防误杀、稳拉结契率的一锤定音之技。',
   },
   {
     id: 'uni_iron_break',
@@ -502,7 +502,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['universal', 'generator', 'seal', 'calm', 'metal'],
-    description: '主动无耗、获 1 点充能：铁笔点脉造成 12 点金行轻击，附加 1 层「印记」并微降敌意 6 点；攻势温和，偏重铺垫与控怒。',
+    description: '【无耗·+1充能·极速落印】先手铁笔点脉造成 12 点金行轻击，落刻 1 层「印记」并压低 6 点敌意；攻势克制，在控怒的同时为「古篆封能」与「金箓引盾」铺纹。',
   },
   {
     id: 'uni_night_tide',
@@ -534,7 +534,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 8 },
     ],
     tags: ['universal', 'generator', 'shield', 'earth'],
-    description: '主动无耗、获 1 点充能：踏稳石阶撞击敌方前排，造成 12 点土行伤害并为自身提供 8 点护盾；攻守均衡但无法越排打击。',
+    description: '【无耗·+1充能·盾攻稳场】踏稳石阶重撞敌方前排造成 12 点土行伤害并自凝 8 点护盾；攻守扎实且稳攒充能，但无法越排打击后排。',
   },
 
   // ==================== 蚀渊族扩充 (corrode) — 新增 6 技 ====================
@@ -590,11 +590,11 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'strip_shield', power: 12 },
-      { kind: 'damage', power: 11 },
+      { kind: 'damage', power: 6, hits: 2 },
       { kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } },
     ],
-    tags: ['generator', 'shield_break', 'corrode', 'wood'],
-    description: '主动无耗、获 1 点充能：倒刺枯藤钻裂敌方前排 12 点护盾并造成 11 点木行伤害，附加 2 层「腐蚀」；专克土盾但仅限前排。',
+    tags: ['generator', 'shield_break', 'multi_hit', 'corrode', 'wood'],
+    description: '主动无耗、获 1 点充能：倒刺枯藤先剥离敌方前排 12 点护盾，再连抽 2 段每段 6 点木行伤害并附加 2 层「腐蚀」；专克土盾但仅限前排且遇高甲易受减伤。',
   },
   {
     id: 'corrode_gall',
@@ -659,7 +659,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'weakness', 'vulnerable', 'bond_setup', 'corrode', 'fire'],
-    description: '耗 2 点充能：点燃敌方全阵（基础 8 点火行伤害），引爆并清空全阵「腐蚀」（每层 8 点威力并转虚弱）且全体附 1 层「易伤」。',
+    description: '耗 2 点充能：点燃敌方全阵（基础 8 点火行伤害），引爆并清空全阵「腐蚀」（每层 8 点威力，并按层数转化等量「虚弱」、至多 3 层）且全体附 1 层「易伤」。',
   },
 
   // ==================== 刻印族扩充 (seal) — 新增 6 技 ====================
@@ -706,12 +706,12 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 14 },
-      { kind: 'damage', power: 13 },
+      { kind: 'strip_shield', power: 12 },
+      { kind: 'damage', power: 11 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'seal', 'wood'],
-    description: '主动无耗、获 1 点充能：以缠碑青藤剥离敌方前排 14 点护盾并造成 13 点木行伤害，落刻 2 层「印记」；专为拆解厚盾土兽而生。',
+    description: '主动无耗、获 1 点充能：以缠碑青藤剥离敌方前排 12 点护盾并造成 11 点木行伤害，落刻 2 层「印记」；直伤较轻且仅限前排，专克土行厚盾。',
   },
   {
     id: 'seal_chisel',
@@ -735,7 +735,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 1, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'control', 'charge_lock', 'weakness', 'bond_setup', 'seal', 'wood'],
-    description: '须目标至少有 2 层「印记」：以青玉镇圭击碎其全部「印记」（每层 10 点木行威力并转化虚弱），同时施加 1 层「封能」断其蓄势。',
+    description: '须目标至少有 2 层「印记」：以青玉镇圭击碎其全部「印记」（每层 10 点木行威力，并按层数转化等量「虚弱」、至多 3 层），同时施加 1 层「封能」断其蓄势。',
   },
   {
     id: 'seal_decree',
@@ -892,7 +892,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -12 },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'control', 'charge_lock', 'weakness', 'calm', 'bond_setup', 'echo', 'water'],
-    description: '耗 2 点充能：低频潮鸣震荡敌方全阵，按「回声」层数结算水行余波转虚弱（每层 5 点，各仅耗 1 层），全体「封能」1 层并降敌意 12 点。',
+    description: '耗 2 点充能：低频潮鸣震荡敌方全阵，按当前「回声」层数结算水行余波并转化等量「虚弱」（每层 5 点伤害、至多 3 层虚弱，各仅耗 1 层「回声」），全体「封能」1 层并降敌意 12 点。',
   },
 
   // ==================== 残薪族扩充 (ember) — 新增 6 技 ====================
@@ -925,7 +925,7 @@ export const SKILLS: readonly SkillDef[] = [
     effects: [
       { kind: 'damage', power: 13 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
-      { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
+      { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['aoe', 'bruiser', 'self_damage', 'weakness', 'bond_setup', 'ember', 'wood'],
     description: '自损 10% 最大气血并获 1 点充能：泼洒燃松脂横扫敌方全阵造成 13 点木行伤害并施加 1 层「虚弱」，同时为自身蓄积 2 层「薪火」，为焦木续烬铺垫节奏。',

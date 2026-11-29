@@ -35,6 +35,48 @@ export {
 } from './damage';
 
 export {
+  STATUS_CHARGE_LOCK,
+  STATUS_CORRODE,
+  STATUS_ECHO,
+  STATUS_EMBER,
+  STATUS_PENDING_ECHO,
+  STATUS_SEAL,
+  STATUS_VULNERABLE,
+  STATUS_WEAKNESS,
+  addStatusStacks,
+  applyCorrodeEndOfTurn,
+  clearBattleStatuses,
+  computeCorrodeDot,
+  computePendingEchoGain,
+  decayTransientStatuses,
+  effectiveUnitSpd,
+  getStatusStacks,
+  setStatusStacks,
+  type CorrodeTickResult,
+  type StatusMutationResult,
+} from './statuses';
+
+export {
+  dischargePendingEcho,
+  executeStructuredSkillEffects,
+  resolveRowTargetIndices,
+  type EchoDischargeParams,
+  type EchoDischargeResult,
+  type StructuredSkillParams,
+  type StructuredSkillResult,
+} from './effects';
+
+export {
+  MAX_PASSIVE_DEPTH,
+  triggerHitAndBreakPassives,
+  triggerUnitPassives,
+  type HitAndBreakCascadeParams,
+  type PassiveExecutionState,
+  type PassiveTriggerKind,
+  type TriggerPassiveParams,
+} from './passives';
+
+export {
   DEFAULT_MAX_CHARGE,
   DEFAULT_MAX_PACT_ATTEMPTS,
   MAX_WEAKNESS_STACKS,
@@ -42,6 +84,7 @@ export {
   calculateAttackDamage,
   computePactFactors,
   createEnemyCreature,
+  createEnemyCreatureFromSlot,
   createInitialBattleState,
   handleAttemptPact,
   handleBattleSwitch,

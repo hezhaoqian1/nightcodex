@@ -627,8 +627,17 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         if (sp.bondCondition.type === 'min_weakness' && sp.bondCondition.stacks < 1) {
           addError('INVALID_BOND_CONDITION', `${basePath}.bondCondition.stacks`, `min_weakness stacks must be >= 1.`);
         }
-        if (sp.bondCondition.type === 'min_floor' && sp.bondCondition.floor < 1) {
-          addError('INVALID_BOND_CONDITION', `${basePath}.bondCondition.floor`, `min_floor must be >= 1.`);
+        if (
+          sp.bondCondition.type === 'hp_below_pct' &&
+          (!Number.isFinite(sp.bondCondition.pct) ||
+            sp.bondCondition.pct <= 0 ||
+            sp.bondCondition.pct >= 100)
+        ) {
+          addError(
+            'INVALID_BOND_CONDITION',
+            `${basePath}.bondCondition.pct`,
+            `hp_below_pct pct must be in (0, 100).`,
+          );
         }
         if (sp.bondCondition.type === 'element_counter_hit' && !ELEMENT_SET.has(sp.bondCondition.element)) {
           addError('INVALID_BOND_CONDITION', `${basePath}.bondCondition.element`, `Invalid bondCondition element.`);

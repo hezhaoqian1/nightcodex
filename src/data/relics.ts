@@ -106,14 +106,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'sustain', 'ember', 'low_hp'],
     benefit: {
       type: 'heal_between_floors',
-      value: 0.13,
+      value: 0.1,
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.18,
+      value: -0.22,
     },
-    benefitText: '每推进一层全队额外回复 13% 最大气血，允许每层以血换节奏硬拼',
-    drawbackText: '苦药气味令野兽抗拒，结契成功率降低 18%，迫使转向纯战推进',
+    benefitText: '每推进一层全队额外回复 10% 最大气血，允许每层以血换节奏硬拼',
+    drawbackText: '苦药气味令野兽抗拒，结契成功率降低 22%，迫使转向纯战推进',
     lore: '石井边捞起的旧木瓢，内壁青苔渗出的清露能迅速止血。',
   },
   {
@@ -198,14 +198,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['ember', 'self_damage', 'low_hp', 'burst'],
     benefit: {
       type: 'self_hp_cost_mult',
-      value: 0.55,
+      value: 0.45,
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.88,
+      value: 0.92,
     },
-    benefitText: '所有消耗自身气血比例的技能血耗降低 45%（×0.55），让高危燃血重击变为可连发的控血引擎',
-    drawbackText: '浅腹瓷盏难蓄长气，全队最大气血上限降低 12%，必须如履薄冰般在低血区间精算斩杀',
+    benefitText: '所有消耗自身气血比例的技能血耗降低 55%（×0.45），让高危燃血重击变为可连发的控血引擎',
+    drawbackText: '浅腹瓷盏难蓄长气，全队最大气血上限降低 8%，必须精算控血区间稳住容错',
     lore: '荒祠供桌下的裂釉浅瓷灯盏，盏底凝着暗红残脂，以半滴心血即可引燃烈焰。',
   },
   {
@@ -217,14 +217,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       element: 'metal',
-      value: 1.48,
+      value: 1.28,
     },
     drawback: {
-      type: 'damage_mult',
-      value: 0.82,
+      type: 'hostility_delta',
+      value: 18,
     },
-    benefitText: '所有「金行」技能伤害放大 48%（抵消全局减成后仍净增约 21%），鼓励跨族重组纯金锐攻与破甲链',
-    drawbackText: '寒铁孤煞排斥他行，全队非引爆直接伤害整体降低 18%，非金行技能输出大减，逼迫舍弃杂色混编',
+    benefitText: '所有「金行」技能及金行引爆伤害提高 28%，鼓励跨族重组纯金锐攻与破甲链',
+    drawbackText: '寒铁杀气惊扰暗廊兽群，敌方开场初始敌意提高 18 点，强行结契难度骤增，逼迫以金行锐锋速战压制',
     lore: '从崩塌铁匠铺灰烬里掘出的乌沉铁锥，锥尖久历夜露而不锈，专裂木石。',
   },
   {
@@ -258,11 +258,11 @@ export const RELICS: readonly RelicDef[] = [
       value: 2,
     },
     drawback: {
-      type: 'incoming_damage_mult',
-      value: 1.15,
+      type: 'bond_rate_bonus',
+      value: -0.18,
     },
     benefitText: '任意族夜兽施加「易伤」时额外 +2 层，瞬间叠满破防增伤窗口，围绕易伤组建跨族集火秒杀流',
-    drawbackText: '断戈凶煞伤敌亦露己绽，全队承受的所有伤害提高 15%，必须在易伤窗口内抢先击溃强敌',
+    drawbackText: '断戈凶煞只杀不契，结契成功率降低 18%，舍弃沿途收编替补、专走易伤强攻斩杀推进',
     lore: '半截斜插在残垣砖缝里的青铜古戈，戈刃崩口处仍留着劈开重甲的寒芒。',
   },
   // ==================== 新增地牢遗物 (dungeon +3 -> 共 5) ====================
@@ -310,13 +310,13 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'calm', 'bond', 'control', 'echo'],
     benefit: {
       type: 'hostility_delta',
-      value: -12,
+      value: -18,
     },
     drawback: {
       type: 'heal_between_floors',
       value: -0.18,
     },
-    benefitText: '沉香先入暗廊安抚兽魂，敌方开场初始敌意降低 12 点，让沿途遭遇更温和易结契',
+    benefitText: '沉香先入暗廊安抚兽魂，敌方开场初始敌意大幅降低 18 点，让高怒精锐与稀有兽更温和易结契',
     drawbackText: '残烟涩脉隔绝草木清露，每层推进时的休整回血骤减 18%（仅余 4%），迫使借高频结契换入满血新兽维持续航',
     lore: '青铜三足矮身香盂，余灰里埋着旧庙残香，烟缕过处躁兽皆低首敛爪。',
   },
@@ -329,13 +329,13 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['bond', 'calm', 'echo', 'seal', 'control'],
     benefit: {
       type: 'hostility_delta',
-      value: -12,
+      value: -10,
     },
     drawback: {
       type: 'damage_mult',
       value: 0.84,
     },
-    benefitText: '井铃清响涤荡戾气，敌方开场初始敌意降低 12 点，专治高怒稀有兽并缓解结契失手后的狂躁',
+    benefitText: '井铃清响涤荡戾气，敌方开场初始敌意降低 10 点，专治高怒稀有兽并缓解结契失手后的狂躁',
     drawbackText: '摇铃息怒须收杀锋，全队直接伤害降低 16%（引爆结算不受减成），迫使从猛攻转向安抚收编',
     lore: '从荒院枯井绳索上解下的绿锈小铜铃，轻晃一声便如井水回澜般抚平躁意。',
   },
@@ -629,14 +629,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'calm', 'bond', 'control', 'echo'],
     benefit: {
       type: 'hostility_delta',
-      value: -14,
+      value: -15,
     },
     drawback: {
       type: 'max_hp_mult',
       value: 0.85,
     },
-    benefitText: '玉光清越先声抚戾，敌方开场初始敌意降低 14 点，让沿途精锐与高怒夜兽更易和平结契',
-    drawbackText: '佩玉轻身不堪重创，全队最大气血上限降低 15%，面对强敌与首领正面重击时容错大幅缩水',
+    benefitText: '玉光清越先声抚戾，敌方开场初始敌意降低 15 点，让沿途精锐与高怒夜兽更易和平结契',
+    drawbackText: '佩玉轻身不堪重创，全队最大气血上限降低 15%，面对强敌与首领正面重击时容错明显缩水',
     lore: '雕饰云纹的缺口白玉佩玦，悬于腰际冷光微漾，过廊时能令躁动夜兽暂敛爪牙。',
   },
   {
@@ -666,13 +666,13 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['bond', 'calm', 'echo', 'seal', 'control'],
     benefit: {
       type: 'hostility_delta',
-      value: -15,
+      value: -12,
     },
     drawback: {
       type: 'incoming_damage_mult',
       value: 1.14,
     },
-    benefitText: '冷灰残香先声示诚，敌方开场初始敌意降低 15 点且不降输出，大幅缓冲结契失手后的敌意反扑',
+    benefitText: '冷灰残香先声示诚，敌方开场初始敌意降低 12 点且不降输出，有效缓冲结契失手后的敌意反扑',
     drawbackText: '敞怀献供疏于守御，全队承受的所有伤害提高 14%，拖延战局将承受惨重血线代价',
     lore: '荒庙石龛前的裂纹青瓷供碗，盛以旧香冷灰便可平息兽戾，却也令持碗者无暇举盾。',
   },
@@ -744,7 +744,7 @@ export const RELICS: readonly RelicDef[] = [
       type: 'evade_cost_delta',
       value: 0.12,
     },
-    benefitText: '结契成功率提高 14% 且不削减气血、火力与层间回复，专为全盛迎战精锐与高阶稀有兽而设',
+    benefitText: '结契成功率提高 14% 且不削减单战攻防面板，专为正面强攻精锐与高阶稀有兽而设',
     drawbackText: '携索入廊只进不退，避开遭遇的行军气血损耗提高 12%（升至 22%），彻底断绝绕逃退路、每房皆须正面猎契',
     lore: '浸过松烟与古漆的铁芯捕契索，收放沉稳不损己身，唯套索一出便再无避战回旋余地。',
   },
