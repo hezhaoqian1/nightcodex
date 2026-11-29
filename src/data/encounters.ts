@@ -256,7 +256,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
 
   // ========================
   // Floor 4: 敕令深阙 (4 normal + 1 elite)
-  // Post-Floor-3-Boss escalation; debuts ember_brazier (min_floor 4) & seal_edict
+  // Post-Floor-3-Boss escalation; debuts ember_brazier & seal_edict on F4+
   // ========================
   {
     id: 'enc_f4_brazier_phosphor',

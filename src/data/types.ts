@@ -115,7 +115,7 @@ export interface BaseStats {
 export type BondCondition =
   | { readonly type: 'shield_broken'; readonly description: string }
   | { readonly type: 'min_weakness'; readonly stacks: number; readonly description: string }
-  | { readonly type: 'min_floor'; readonly floor: number; readonly description: string }
+  | { readonly type: 'hp_below_pct'; readonly pct: number; readonly description: string }
   | { readonly type: 'element_counter_hit'; readonly element: Element; readonly description: string };
 
 export interface SpeciesDef {

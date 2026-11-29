@@ -85,13 +85,18 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(suiteA.matchedScenarioCount).toBe(1);
     expect(suiteA.divergedScenarioCount).toBe(6);
 
-    // 1. raw_encounter_entry diverges immediately at Frame 0
+    // 1. raw_encounter_entry: M2-C aligns dual-enemy formation (enemies.length=2, front+back, authored species),
+    // while Frame 0 still diverges on levelScale, starter affixes, starting charge/hostility & active row convention
     const rawEntry = requireScenario(suiteA.scenarios, 'raw_encounter_entry');
     expect(rawEntry.frame0Matched).toBe(false);
     expect(rawEntry.firstDivergenceFrame).toBe(0);
     expect(rawEntry.fieldDiffs.length).toBeGreaterThan(0);
     const rawFields = new Set(rawEntry.fieldDiffs.map((d) => d.field));
-    expect(rawFields.has('enemies.length')).toBe(true);
+    expect(rawFields.has('enemies.length')).toBe(false);
+    expect(rawFields.has('enemies[0].speciesId')).toBe(false);
+    expect(rawFields.has('enemies[1].speciesId')).toBe(false);
+    expect(rawFields.has('enemies[0].row')).toBe(false);
+    expect(rawFields.has('enemies[1].row')).toBe(false);
     expect(rawFields.has('enemies[0].maxHp')).toBe(true);
     expect(rawFields.has('party[0].row')).toBe(true);
     expect(rawFields.has('party[0].charge')).toBe(true);
@@ -164,7 +169,7 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     // Scenario 7: Director Pillar 4 — non-commutative SPD initiative (slow seal_stele SPD=8 vs fast corrode_thorn SPD=14)
     // Post-M2-D1: fast corrode_thorn acts first with integer hyperbolic defFactor (400 / (400 + effDef10)),
     // breaking seal_stele's 22 shield and dealing 10 HP (104 -> 94) before seal_stele casts seal_bulwark;
-    // remaining gap vs standaloneSim (76) is basePower/strip_shield/corrode_seep passive (M2-D2/D3 + content-pack).
+    // remaining gap vs standaloneSim (72) is basePower/strip_shield/corrode_seep passive (M2-D3 + content-pack).
     const spdInit = requireScenario(suiteA.scenarios, 'normalized_spd_initiative');
     const spdFields = new Set(spdInit.fieldDiffs.map((d) => d.field));
     expect(spdFields.has('party[0].hp')).toBe(true);
@@ -172,7 +177,7 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(spdFields.has('party[0].charge')).toBe(true);
     const spdHpDiff = spdInit.fieldDiffs.find((d) => d.field === 'party[0].hp');
     expect(spdHpDiff?.realEngine).toBe('94');
-    expect(spdHpDiff?.standaloneSim).toBe('76');
+    expect(spdHpDiff?.standaloneSim).toBe('72');
 
     // Explicit non-commutative differential proof: turnOrder='spd' vs 'player_first' diverge solely due to turn order
     const spdBaseConfig = {
@@ -193,10 +198,10 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     });
     expect(traceSpdOrder.frames[0]?.frameHash).toBe(tracePlayerFirst.frames[0]?.frameHash);
     expect(traceSpdOrder.frames[1]?.frameHash).not.toBe(tracePlayerFirst.frames[1]?.frameHash);
-    expect(traceSpdOrder.frames[1]?.party[0]?.hp).toBe(76);
+    expect(traceSpdOrder.frames[1]?.party[0]?.hp).toBe(72);
     expect(tracePlayerFirst.frames[1]?.party[0]?.hp).toBe(104);
     expect(traceSpdOrder.frames[1]?.party[0]?.shield).toBe(27);
-    expect(tracePlayerFirst.frames[1]?.party[0]?.shield).toBe(17);
+    expect(tracePlayerFirst.frames[1]?.party[0]?.shield).toBe(15);
 
     // Pre-enemy validation gate under turnOrder='spd': rejected player input MUST NOT let faster enemies attack
     const rejectedSpdTrace = runStandaloneBattleTrace(CODEX_DATASET, {
@@ -236,7 +241,8 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
 
     const compactMd = formatParityCompactSummary(null, suiteA);
     expect(compactMd).toContain('| 场景 | 第几帧 | 哪个字段 | 实机 (`src/sim`) | 模拟器 (`sim.ts`) | 类别 |');
-    expect(compactMd).toContain('`enemies.length`');
+    expect(compactMd).toContain('`enemies[0].hp`');
+    expect(compactMd).toContain('M2-C 双敌前后排已对齐（enemies.length=2, front+back）');
     expect(compactMd).toContain('`normalized_spd_initiative`');
     expect(compactMd).toContain('导演支柱 4：速度先手');
     expect(compactMd).toContain('`normalized_charge_gated_skill` | 无分叉');
@@ -248,7 +254,7 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     });
     expect(onlyDivergedMd).not.toContain('`normalized_charge_gated_skill` | 无分叉');
     expect(onlyDivergedMd).not.toContain('`truncated`');
-    expect(onlyDivergedMd).toContain('`enemies.length`');
+    expect(onlyDivergedMd).toContain('`enemies[0].hp`');
 
     // Unknown CLI flag validator
     expect(
