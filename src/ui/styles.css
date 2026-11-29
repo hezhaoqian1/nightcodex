@@ -555,7 +555,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px 4px;
+  gap: 2px 3px;
   padding-top: 4px;
   border-top: 1px solid var(--nc-border-subtle);
 }
@@ -564,7 +564,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 1px 5px;
+  padding: 0 4px;
   border-radius: 2px;
   border: 1px solid var(--nc-border-subtle);
   background: var(--nc-ink-deep);
@@ -4945,13 +4945,19 @@
   }
 
   .nc-floor-telemetry {
-    gap: 2px 3px;
+    gap: 2px 2px;
     padding-top: 3px;
   }
 
   .nc-floor-chip {
     padding: 0 3px;
     line-height: 1.2;
+  }
+}
+
+@media (max-height: 660px) {
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
+    max-height: 176px;
   }
 }
 

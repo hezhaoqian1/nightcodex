@@ -1117,6 +1117,7 @@ export function mountHud(
   let hasRenderedRelics = false;
   let lastMinimapSignature = '';
   let lastFloorTelemetrySignature = '';
+  let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastMinimapDungeonRef: DungeonView | null = null;
   let lastMinimapW = 0;
   let lastMinimapH = 0;
@@ -1252,11 +1253,16 @@ export function mountHud(
 
   function renderFloorTelemetry(telemetry: FloorTelemetryView | undefined): void {
     if (!telemetry) {
-      if (lastFloorTelemetrySignature !== 'none') {
+      if (lastFloorTelemetrySignature !== 'none' || lastFloorTelemetryRef !== undefined) {
         lastFloorTelemetrySignature = 'none';
+        lastFloorTelemetryRef = undefined;
         floorTelemetryEl.hidden = true;
         floorTelemetryEl.replaceChildren();
       }
+      return;
+    }
+
+    if (telemetry === lastFloorTelemetryRef && lastFloorTelemetrySignature !== '') {
       return;
     }
 
@@ -1278,6 +1284,7 @@ export function mountHud(
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
     const nextSig = `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${stairsStatus}|${safeStairsLabel}`;
+    lastFloorTelemetryRef = telemetry;
     if (nextSig === lastFloorTelemetrySignature) {
       return;
     }
@@ -1289,7 +1296,7 @@ export function mountHud(
     const exploredChip = createEl(
       'span',
       'nc-floor-chip nc-floor-chip--explored nc-num',
-      `探索 ${safeExploredPct}%`,
+      `探索${safeExploredPct}%`,
     );
     exploredChip.dataset.telemetryKind = 'explored';
     exploredChip.title = `当前已探明本层可行走区域 ${safeExploredPct}%`;
@@ -1300,7 +1307,7 @@ export function mountHud(
       safeRoamers > 0
         ? 'nc-floor-chip nc-floor-chip--roamers nc-num'
         : 'nc-floor-chip nc-floor-chip--roamers nc-floor-chip--clear nc-num',
-      safeRoamers > 0 ? `异兽 ${safeRoamers}` : '异兽 已清',
+      safeRoamers > 0 ? `异兽${safeRoamers}` : '异兽已清',
     );
     roamerChip.dataset.telemetryKind = 'roamers';
     roamerChip.title =
@@ -1313,7 +1320,7 @@ export function mountHud(
       const relicChip = createEl(
         'span',
         'nc-floor-chip nc-floor-chip--relic nc-num',
-        `遗物 ${safeRelics}`,
+        `遗物${safeRelics}`,
       );
       relicChip.dataset.telemetryKind = 'relic';
       relicChip.title = `已探明区域内尚有 ${safeRelics} 处未领取遗物祭坛`;
@@ -1324,7 +1331,7 @@ export function mountHud(
       const sanctuaryChip = createEl(
         'span',
         'nc-floor-chip nc-floor-chip--sanctuary nc-num',
-        `憩息 ${safeSanctuaries}`,
+        `憩息${safeSanctuaries}`,
       );
       sanctuaryChip.dataset.telemetryKind = 'sanctuary';
       sanctuaryChip.title = `已探明区域内尚有 ${safeSanctuaries} 处未使用憩息火盆`;
@@ -2692,7 +2699,9 @@ export function mountHud(
     const hideMinimapInBattle = vm.phase === 'battle' || options?.inBattleOutro === true;
     minimapPanel.hidden = hideMinimapInBattle;
     lastDungeonView = vm.dungeon;
-    if (!hideMinimapInBattle) {
+    if (hideMinimapInBattle) {
+      lastFloorTelemetryRef = undefined;
+    } else {
       minimapCoord.textContent =
         vm.dungeon.floorTelemetry !== undefined
           ? `(${safePlayerX}, ${safePlayerY})`
@@ -2825,6 +2834,8 @@ export function mountHud(
       delete container.dataset.ncMotion;
     }
     clearRelicList();
+    lastFloorTelemetryRef = undefined;
+    lastFloorTelemetrySignature = '';
     releaseCanvas(minimapCanvas);
     releaseCanvas(factorWeakCanvas);
     releaseCanvas(factorHostCanvas);

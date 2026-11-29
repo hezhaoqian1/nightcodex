@@ -22,17 +22,19 @@ export const FLOOR_STAIRS_LABELS: Readonly<Record<FloorStairsStatus, string>> = 
   unlocked: '石阶·已启',
 };
 
+function isWalkableTile(tile: unknown): boolean {
+  return tile === 'floor' || tile === 'corridor' || tile === 'stairs_down';
+}
+
 function isInBoundsPoint(
   pos: Point | null | undefined,
   width: number,
   height: number,
 ): pos is Point {
-  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+  if (!pos || !Number.isInteger(pos.x) || !Number.isInteger(pos.y)) {
     return false;
   }
-  const x = Math.floor(pos.x);
-  const y = Math.floor(pos.y);
-  return x >= 0 && x < width && y >= 0 && y < height;
+  return pos.x >= 0 && pos.x < width && pos.y >= 0 && pos.y < height;
 }
 
 function isTileExploredAt(
@@ -44,7 +46,7 @@ function isTileExploredAt(
   if (!isInBoundsPoint(pos, width, height)) {
     return false;
   }
-  const idx = Math.floor(pos.y) * width + Math.floor(pos.x);
+  const idx = pos.y * width + pos.x;
   return explored[idx] === true;
 }
 
@@ -82,7 +84,7 @@ export function computeFloorTelemetry(
 
   for (let i = 0; i < scanCells; i += 1) {
     const tile = tiles[i];
-    if (tile === undefined || tile === 'wall') {
+    if (!isWalkableTile(tile)) {
       continue;
     }
     totalWalkable += 1;

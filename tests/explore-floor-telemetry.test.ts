@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { VIEWPORT } from '../src/render/coords';
+import { computeRoamerScoutPillRect } from '../src/scenes/sceneHelpers';
 import {
   createRun,
   step,
@@ -656,6 +657,33 @@ describe('computeFloorTelemetry — strict anti-spoiler invariants & accuracy', 
     expect(safeResult.discoveredUnclaimedSanctuaries).toBe(0);
     expect(safeResult.stairsStatus).toBe('undiscovered');
     expect(safeResult.stairsLabel).toBe('石阶·未寻');
+
+    // [P2-3] Fractional coordinates (e.g. { x: 1.9, y: 2.1 }) and null/unknown tiles must be strictly rejected
+    const fractionalAndBadTiles = buildSyntheticFloor({
+      exploredCoords: [
+        [1, 1],
+        [1, 2],
+        [2, 2],
+      ],
+      shrines: [{ id: 'shrine_frac', pos: { x: 1.9, y: 2.1 }, claimed: false }],
+      sanctuaries: [{ id: 'sanc_frac', pos: { x: 1.5, y: 1.5 }, used: false }],
+      stairsPos: { x: 2.4, y: 2.7 },
+      tiles: [
+        'wall', 'wall', 'wall', 'wall', 'wall',
+        'wall', 'floor', null as unknown as TileKind, 'bogus_tile' as unknown as TileKind, 'wall',
+        'wall', 'corridor', 'floor', 'wall', 'wall',
+        'wall', 'wall', 'wall', 'wall', 'wall',
+        'wall', 'wall', 'wall', 'wall', 'wall',
+      ],
+    });
+    const strictResult = computeFloorTelemetry(fractionalAndBadTiles);
+    // Only 3 valid walkable tiles exist: (1,1) floor, (1,2) corridor, (2,2) floor — all 3 explored => 100%
+    // (null and 'bogus_tile' must NOT be treated as walkable!)
+    expect(strictResult.exploredPct).toBe(100);
+    expect(strictResult.discoveredUnclaimedRelics).toBe(0);
+    expect(strictResult.discoveredUnclaimedSanctuaries).toBe(0);
+    expect(strictResult.stairsStatus).toBe('undiscovered');
+    expect(strictResult.stairsLabel).toBe('石阶·未寻');
   });
 });
 
@@ -677,6 +705,8 @@ describe('LiveAdapter projectDungeon -> floorTelemetry wiring', () => {
     const vm1 = source.getSnapshot();
     const expected1 = computeFloorTelemetry(run.dungeon);
     expect(vm1.dungeon.floorTelemetry).toEqual(expected1);
+    // [P2-1] DungeonView.exploredPct must stay strictly unified with floorTelemetry.exploredPct
+    expect(vm1.dungeon.exploredPct).toBe(vm1.dungeon.floorTelemetry?.exploredPct);
     expect(vm1.dungeon.floorTelemetry?.exploredPct).toBeGreaterThan(0);
     expect(vm1.dungeon.floorTelemetry?.exploredPct).toBeLessThanOrEqual(100);
     expect(vm1.dungeon.floorTelemetry?.remainingRoamers).toBe(
@@ -839,7 +869,7 @@ describe('HUD .nc-floor-telemetry ribbon inside .nc-minimap-panel', () => {
     expect(telemetryEl?.title).toContain('已探明');
 
     const initialChips = telemetryEl?.children ?? [];
-    expect(initialChips.map((c) => c.textContent)).toEqual(['探索 24%', '异兽 5', '石阶·未寻']);
+    expect(initialChips.map((c) => c.textContent)).toEqual(['探索24%', '异兽5', '石阶·未寻']);
     expect(telemetryEl?.textContent).not.toContain('遗物');
     expect(telemetryEl?.textContent).not.toContain('憩息');
     expect(initialChips[0]?.className).toContain('nc-num');
@@ -863,6 +893,27 @@ describe('HUD .nc-floor-telemetry ribbon inside .nc-minimap-panel', () => {
     expect(telemetryEl?.children[1]).toBe(initialChips[1]);
     expect(telemetryEl?.children[2]).toBe(initialChips[2]);
 
+    // 2b. [P2-2] Reference-identity zero-allocation fast path: repeating the exact same floorTelemetry ref
+    // must short-circuit BEFORE even reading fields / trimming strings!
+    const stairsLabelGetter = vi.fn(() => '石阶·未寻');
+    const trackedTelemetry: FloorTelemetryView = {
+      exploredPct: 24,
+      remainingRoamers: 5,
+      discoveredUnclaimedRelics: 0,
+      discoveredUnclaimedSanctuaries: 0,
+      stairsStatus: 'undiscovered',
+      get stairsLabel() {
+        return stairsLabelGetter();
+      },
+    };
+    const vmSameRef = buildExploreVm(trackedTelemetry);
+    hud.update(vmSameRef, { isPreview: false });
+    expect(stairsLabelGetter).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).not.toHaveBeenCalled();
+    hud.update(vmSameRef, { isPreview: false });
+    expect(stairsLabelGetter).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).not.toHaveBeenCalled();
+
     // 3. Discover unclaimed relic + sanctuary + boss-locked stairs -> conditional amber/jade chips appear
     hud.update(
       buildExploreVm({
@@ -878,10 +929,10 @@ describe('HUD .nc-floor-telemetry ribbon inside .nc-minimap-panel', () => {
     expect(replaceSpy).toHaveBeenCalledTimes(1);
     const activeChips = telemetryEl?.children ?? [];
     expect(activeChips.map((c) => c.textContent)).toEqual([
-      '探索 68%',
-      '异兽 2',
-      '遗物 1',
-      '憩息 1',
+      '探索68%',
+      '异兽2',
+      '遗物1',
+      '憩息1',
       '石阶·镇守锁',
     ]);
     expect(activeChips[2]?.className).toContain('nc-floor-chip--relic');
@@ -901,7 +952,7 @@ describe('HUD .nc-floor-telemetry ribbon inside .nc-minimap-panel', () => {
       { isPreview: false },
     );
     const clearedChips = telemetryEl?.children ?? [];
-    expect(clearedChips.map((c) => c.textContent)).toEqual(['探索 100%', '异兽 已清', '石阶·已启']);
+    expect(clearedChips.map((c) => c.textContent)).toEqual(['探索100%', '异兽已清', '石阶·已启']);
     expect(clearedChips[1]?.className).toContain('nc-floor-chip--clear');
     expect(clearedChips[2]?.className).toContain('nc-floor-chip--stairs-unlocked');
 
@@ -927,16 +978,28 @@ describe('HUD .nc-floor-telemetry ribbon inside .nc-minimap-panel', () => {
     );
     expect(minimapCoord?.textContent).toBe('(5, 4)');
     expect(telemetryEl?.children.map((c) => c.textContent)).toEqual([
-      '探索 0%',
-      '异兽 已清',
+      '探索0%',
+      '异兽已清',
       '石阶·未寻',
     ]);
 
     // 7. Returning to explore without floorTelemetry hides .nc-floor-telemetry cleanly
-    hud.update(buildExploreVm(undefined), { isPreview: false });
+    // and preserves legacy .nc-minimap-coord % fallback when exploredPct is provided
+    const legacyExploreBase = buildExploreVm(undefined);
+    hud.update(
+      {
+        ...legacyExploreBase,
+        dungeon: {
+          ...legacyExploreBase.dungeon,
+          exploredPct: 42,
+        },
+      },
+      { isPreview: false },
+    );
     expect(minimapPanel?.hidden).toBe(false);
     expect(telemetryEl?.hidden).toBe(true);
     expect(telemetryEl?.children).toHaveLength(0);
+    expect(minimapCoord?.textContent).toBe('(5, 4) · 42%');
 
     hud.destroy();
     expect(activeDom.windowListeners.length).toBe(0);
@@ -945,11 +1008,33 @@ describe('HUD .nc-floor-telemetry ribbon inside .nc-minimap-panel', () => {
 });
 
 // =============================================================================
-// 4. CSS Hygiene, Responsive Breakpoints & Forbidden Term Audit
+// 4. Minimap Clearance Geometry, CSS Hygiene & Forbidden Term Audit
 // =============================================================================
 
-describe('Floor telemetry CSS hygiene & forbidden-term audit', () => {
-  it('defines compact .nc-floor-telemetry styles with >= 12px fonts, valid custom properties, and zero forbidden terms', () => {
+describe('Floor telemetry layout clearance, CSS hygiene & forbidden-term audit', () => {
+  it('[P1-1] clamps roamer scout pill cleanly left of expanded minimap at y = 310 & y = 324 (1280×720 & 1024×640)', () => {
+    // desiredY = roamerCenterY - tileSize/2 (26) - pillH (24) - 6 = roamerCenterY - 56
+    // roamerCenterY = 366 -> y = 310 (inside 1280×720 bottom 313px & 1024×640 projected bottom 318.75px)
+    // roamerCenterY = 380 -> y = 324 (inside 1024×640 projected bottom 318.75px + margin)
+    for (const [roamerCenterY, expectedY] of [
+      [366, 310],
+      [380, 324],
+    ] as const) {
+      const rect = computeRoamerScoutPillRect({
+        roamerPos: { x: 14, y: 7 },
+        playerPos: { x: 8, y: 8 },
+        roamerCenterX: 1190,
+        roamerCenterY,
+        tileSize: 52,
+        hasStatusPill: false,
+        pillWidth: 250,
+      });
+      expect(rect.y).toBe(expectedY);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(VIEWPORT.width - 236);
+    }
+  });
+
+  it('defines compact .nc-floor-telemetry styles, caps 660px explore relic popover <= 180px, enforces >= 12px fonts, and has zero forbidden terms', () => {
     const rawCss = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
     const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -960,6 +1045,17 @@ describe('Floor telemetry CSS hygiene & forbidden-term audit', () => {
     expect(css).toContain('.nc-floor-chip--stairs-undiscovered');
     expect(css).toContain('.nc-floor-chip--stairs-locked');
     expect(css).toContain('.nc-floor-chip--stairs-unlocked');
+
+    // [P1-1] Explore-mode .nc-relic-popover cap inside @media (max-height: 660px) must be <= 180px and cascade after max-height: 780px
+    const h780Idx = css.lastIndexOf('@media (max-height: 780px)');
+    const h660Match = /@media\s*\(max-height:\s*660px\)\s*\{([\s\S]*?)\n\}/.exec(css);
+    expect(h660Match).not.toBeNull();
+    expect(h660Match?.index ?? -1).toBeGreaterThan(h780Idx);
+    const popoverCapMatch = /\.nc-binding-bar\[hidden\]\s*\+\s*\.nc-bottom-dock\s+\.nc-relic-popover\s*\{[^}]*max-height:\s*(\d+)px/i.exec(
+      h660Match?.[1] ?? '',
+    );
+    expect(popoverCapMatch).not.toBeNull();
+    expect(Number.parseInt(popoverCapMatch?.[1] ?? '999', 10)).toBeLessThanOrEqual(180);
 
     // Preserve FHD 236px minimap rule tested by ui-quality-audit
     expect(css).toMatch(/\.nc-minimap-panel\s*\{\s*width:\s*236px;/);
@@ -975,9 +1071,11 @@ describe('Floor telemetry CSS hygiene & forbidden-term audit', () => {
       expect(definedVars.has(match[1] ?? '')).toBe(true);
     }
 
-    // Zero forbidden terminology in new helper module and telemetry labels
+    // Zero forbidden terminology in new helper module AND HUD telemetry copy
     const helperSrc = fs.readFileSync(path.resolve('src/ui/floorTelemetry.ts'), 'utf8');
+    const hudSrc = fs.readFileSync(path.resolve('src/ui/hud.ts'), 'utf8');
     expect(helperSrc).not.toMatch(FORBIDDEN_TERMS_RE);
+    expect(hudSrc).not.toMatch(FORBIDDEN_TERMS_RE);
     expect(helperSrc).not.toMatch(/from\s+['"]\.\.\/scenes\//);
   });
 });
