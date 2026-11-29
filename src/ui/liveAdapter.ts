@@ -68,6 +68,7 @@ import type {
   UnitSwitchForecastView,
   UnitView,
 } from './viewModel';
+import { computeFloorTelemetry } from './floorTelemetry';
 
 export interface LiveAdapterOptions {
   readonly content?: ContentPack;
@@ -2814,6 +2815,7 @@ function projectDungeon(state: RunState): DungeonView {
     exploredPct,
     floorHostility: state.floorHostility,
     stairsUnlocked: dungeon.stairsUnlocked,
+    floorTelemetry: computeFloorTelemetry(dungeon),
     cells,
   };
 }

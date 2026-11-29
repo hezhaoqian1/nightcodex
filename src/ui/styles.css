@@ -551,6 +551,70 @@
   flex-shrink: 0;
 }
 
+.nc-floor-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--nc-border-subtle);
+}
+
+.nc-floor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-subtle);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.nc-floor-chip--clear {
+  border-color: var(--nc-jade-mid);
+  background: rgba(35, 78, 82, 0.34);
+  color: var(--nc-jade-bright);
+}
+
+.nc-floor-chip--relic {
+  border-color: var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.16);
+  color: var(--nc-amber-bright);
+}
+
+.nc-floor-chip--sanctuary {
+  border-color: var(--nc-ally-teal);
+  background: rgba(104, 195, 183, 0.15);
+  color: var(--nc-jade-bright);
+}
+
+.nc-floor-chip--stairs-undiscovered {
+  border-style: dotted;
+  border-color: var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-muted);
+}
+
+.nc-floor-chip--stairs-locked {
+  border-style: dashed;
+  border-color: var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.16);
+  color: var(--nc-amber-bright);
+}
+
+.nc-floor-chip--stairs-unlocked {
+  border-style: solid;
+  border-color: var(--nc-jade-bright);
+  background: rgba(35, 78, 82, 0.56);
+  box-shadow: 0 0 6px rgba(122, 212, 200, 0.28);
+  color: var(--nc-jade-bright);
+}
+
 /* ---------- Bottom Region: Contextual Binding Bar + Permanent Dock ---------- */
 
 .nc-bottom-region {
@@ -2412,6 +2476,17 @@
   .nc-minimap-panel {
     width: 170px;
     padding: 6px;
+    gap: 4px;
+  }
+
+  .nc-floor-telemetry {
+    gap: 2px 3px;
+    padding-top: 3px;
+  }
+
+  .nc-floor-chip {
+    padding: 0 4px;
+    line-height: 1.25;
   }
 
   .nc-bottom-region {
@@ -4205,6 +4280,21 @@
 
 /* 1280x720 desktop density: popover clearance above back-row mini-plate + compact party cards + Codex inspector skills above the fold (all fonts >= 12px) */
 @media (max-height: 780px) {
+  .nc-minimap-panel {
+    padding-top: 6px;
+    padding-bottom: 6px;
+    gap: 4px;
+  }
+
+  .nc-floor-telemetry {
+    gap: 2px 3px;
+    padding-top: 3px;
+  }
+
+  .nc-floor-chip {
+    padding: 0 4px;
+  }
+
   .nc-bottom-region {
     gap: 12px;
   }
@@ -4840,6 +4930,28 @@
 
   .nc-settlement-metrics {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 780px), (max-height: 660px) {
+  .nc-minimap-panel {
+    padding: 5px 6px;
+    gap: 3px;
+  }
+
+  .nc-minimap-legend {
+    gap: 2px 4px;
+    padding-top: 1px;
+  }
+
+  .nc-floor-telemetry {
+    gap: 2px 3px;
+    padding-top: 3px;
+  }
+
+  .nc-floor-chip {
+    padding: 0 3px;
+    line-height: 1.2;
   }
 }
 
