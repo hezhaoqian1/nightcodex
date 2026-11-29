@@ -2516,6 +2516,519 @@ export function formatReportMarkdown(report: BatchReport): string {
   return lines.join('\n');
 }
 
+export type LockstepBattleAction =
+  | { readonly type: 'use_skill'; readonly skillIndex: number }
+  | { readonly type: 'switch_active'; readonly partyIndex: number }
+  | { readonly type: 'attempt_pact' };
+
+export interface CanonicalUnitSnapshot {
+  readonly speciesId: string;
+  readonly row: 'front' | 'back';
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly atk: number;
+  readonly def: number;
+  readonly spd: number;
+  readonly shield: number;
+  readonly charge: number;
+  readonly weakness: number;
+  readonly hostility: number;
+  readonly enrageStacks: number;
+}
+
+export interface CanonicalBattleFrame {
+  readonly frame: number;
+  readonly turn: number;
+  readonly phase: 'battle' | 'explore' | 'gameover';
+  readonly activeIndex: number;
+  readonly floorHostility: number;
+  readonly enemyShieldBroken: boolean;
+  readonly enemyAdvantageHits: number;
+  readonly pactChanceBp: number | null;
+  readonly pactConditionMet: boolean | null;
+  readonly party: readonly CanonicalUnitSnapshot[];
+  readonly enemies: readonly CanonicalUnitSnapshot[];
+  readonly frameHash: string;
+}
+
+export type CanonicalBattleFrameBody = Omit<CanonicalBattleFrame, 'frameHash'>;
+
+export interface StandaloneBattleTraceConfig {
+  readonly seed: number;
+  readonly floor: number;
+  readonly starterSpeciesIds: readonly string[];
+  readonly enemySpeciesId: string;
+  readonly encounterId?: string;
+  readonly mode: 'raw_encounter' | 'normalized_entry';
+  readonly actions: readonly LockstepBattleAction[];
+}
+
+export interface StandaloneBattleStepRecord {
+  readonly frame: number;
+  readonly action: LockstepBattleAction;
+  readonly actionConsumedTurn: boolean;
+  readonly actionRejectedReason: string | null;
+}
+
+export interface StandaloneBattleTrace {
+  readonly mode: 'raw_encounter' | 'normalized_entry';
+  readonly seed: number;
+  readonly floor: number;
+  readonly encounterId: string;
+  readonly frames: readonly CanonicalBattleFrame[];
+  readonly steps: readonly StandaloneBattleStepRecord[];
+  readonly traceHash: string;
+}
+
+function canonicalizeUnitSnapshot(unit: CanonicalUnitSnapshot): CanonicalUnitSnapshot {
+  return {
+    speciesId: unit.speciesId,
+    row: unit.row,
+    hp: unit.hp,
+    maxHp: unit.maxHp,
+    atk: unit.atk,
+    def: unit.def,
+    spd: unit.spd,
+    shield: unit.shield,
+    charge: unit.charge,
+    weakness: unit.weakness,
+    hostility: unit.hostility,
+    enrageStacks: unit.enrageStacks,
+  };
+}
+
+export function computeCanonicalFrameHash(frame: CanonicalBattleFrameBody): string {
+  return fnv1aHash(
+    JSON.stringify({
+      frame: frame.frame,
+      turn: frame.turn,
+      phase: frame.phase,
+      activeIndex: frame.activeIndex,
+      floorHostility: frame.floorHostility,
+      enemyShieldBroken: frame.enemyShieldBroken,
+      enemyAdvantageHits: frame.enemyAdvantageHits,
+      pactChanceBp: frame.pactChanceBp,
+      pactConditionMet: frame.pactConditionMet,
+      party: frame.party.map(canonicalizeUnitSnapshot),
+      enemies: frame.enemies.map(canonicalizeUnitSnapshot),
+    }),
+  );
+}
+
+function snapshotCombatUnit(unit: CombatUnit): CanonicalUnitSnapshot {
+  const isBondedEnemy = unit.side === 'enemy' && unit.bonded;
+  return {
+    speciesId: unit.species.id,
+    row: unit.row,
+    hp: isBondedEnemy ? 0 : unit.hp,
+    maxHp: unit.maxHp,
+    atk: Math.round(effectiveAtk(unit)),
+    def: Math.round(effectiveDef(unit)),
+    spd: Math.round(effectiveSpd(unit)),
+    shield: isBondedEnemy ? 0 : unit.shield,
+    charge: unit.charge,
+    weakness: unit.statuses.weakness,
+    hostility: unit.hostility,
+    enrageStacks: unit.side === 'enemy' ? unit.bondFailCount : 0,
+  };
+}
+
+export function runStandaloneBattleTrace(
+  dataset: CodexDataset,
+  config: StandaloneBattleTraceConfig,
+): StandaloneBattleTrace {
+  if (config.starterSpeciesIds.length === 0) {
+    throw new Error('runStandaloneBattleTrace requires at least one starterSpeciesId.');
+  }
+
+  const speciesMap = new Map<string, SpeciesDef>();
+  for (const sp of dataset.species) {
+    speciesMap.set(sp.id, sp);
+  }
+  const skillMap = new Map<string, SkillDef>();
+  for (const sk of dataset.skills) {
+    skillMap.set(sk.id, sk);
+  }
+
+  const starterSpecies: SpeciesDef[] = [];
+  for (const id of config.starterSpeciesIds) {
+    const sp = speciesMap.get(id);
+    if (sp === undefined) {
+      throw new Error(`Unknown starter species ID "${id}" in runStandaloneBattleTrace.`);
+    }
+    starterSpecies.push(sp);
+  }
+
+  const enemySpecies = speciesMap.get(config.enemySpeciesId);
+  if (enemySpecies === undefined) {
+    throw new Error(`Unknown enemy species ID "${config.enemySpeciesId}" in runStandaloneBattleTrace.`);
+  }
+
+  const rng = createRng(config.seed);
+  const relicAgg = aggregateRelics([]);
+
+  let playerSquad: CombatUnit[];
+  let enemies: CombatUnit[];
+  let resolvedEncounterId: string;
+
+  if (config.mode === 'raw_encounter') {
+    let encounter =
+      config.encounterId !== undefined
+        ? dataset.encounters.find((e) => e.id === config.encounterId)
+        : undefined;
+    if (encounter === undefined) {
+      encounter = dataset.encounters.find(
+        (e) =>
+          e.floorMin <= config.floor &&
+          config.floor <= e.floorMax &&
+          e.enemies.some((slot) => slot.speciesId === config.enemySpeciesId),
+      );
+    }
+    if (encounter === undefined) {
+      encounter = dataset.encounters.find((e) =>
+        e.enemies.some((slot) => slot.speciesId === config.enemySpeciesId),
+      );
+    }
+
+    playerSquad = starterSpecies.map((sp, idx) =>
+      createPlayerUnit(idx, sp, rollAffixesForBeast(dataset, rng), skillMap, 0),
+    );
+
+    if (encounter !== undefined) {
+      resolvedEncounterId = encounter.id;
+      enemies = [];
+      for (const [slotIdx, slot] of encounter.enemies.entries()) {
+        const sp = speciesMap.get(slot.speciesId);
+        if (sp === undefined) {
+          continue;
+        }
+        enemies.push(
+          createEnemyUnit(
+            slotIdx,
+            sp,
+            slot.row,
+            slot.levelScale,
+            slot.extraShield ?? 0,
+            relicAgg.hostilityDelta,
+            skillMap,
+          ),
+        );
+      }
+    } else {
+      resolvedEncounterId = `raw_${config.enemySpeciesId}`;
+      enemies = [createEnemyUnit(0, enemySpecies, 'front', 1.0, 0, relicAgg.hostilityDelta, skillMap)];
+    }
+  } else {
+    resolvedEncounterId = config.encounterId ?? `normalized_${config.enemySpeciesId}`;
+    playerSquad = starterSpecies.map((sp, idx) => {
+      const unit = createPlayerUnit(idx, sp, [], skillMap, 0);
+      unit.row = idx === 0 ? 'front' : 'back';
+      unit.charge = 1;
+      unit.hostility = Math.max(0, Math.floor(sp.baseHostility));
+      return unit;
+    });
+    const enemyUnit = createEnemyUnit(0, enemySpecies, 'front', 1.0, 0, 0, skillMap);
+    enemyUnit.charge = 1;
+    enemyUnit.hostility = Math.max(0, Math.floor(enemySpecies.baseHostility));
+    enemyUnit.shield = Math.max(0, Math.floor(enemySpecies.startingShield ?? 0));
+    enemies = [enemyUnit];
+  }
+
+  const ctx: BattleContext = {
+    floor: config.floor,
+    relicAgg,
+    playerSquad,
+    activePlayerIndex: 0,
+    enemies,
+    rng,
+    trace: [],
+    recordTrace: false,
+    speciesDamageDealt: {},
+    speciesActiveTurns: {},
+    skillUseCount: {},
+    skillDamageDealt: {},
+    bondAttempts: 0,
+    bondSuccesses: 0,
+    bondedSpecies: [],
+  };
+
+  if (config.mode === 'raw_encounter') {
+    const activeStart = getActivePlayer(ctx);
+    if (activeStart !== undefined) {
+      triggerPassiveSkills(ctx, activeStart, 'on_enter', ctx.enemies[0], 0);
+      for (const enemy of ctx.enemies) {
+        triggerPassiveSkills(ctx, enemy, 'on_enter', activeStart, 0);
+      }
+    }
+  }
+
+  let turn = 1;
+  let enemyAdvantageHits = 0;
+
+  const resolvePhase = (): 'battle' | 'explore' | 'gameover' => {
+    if (!ctx.playerSquad.some(isAlive)) {
+      return 'gameover';
+    }
+    if (!ctx.enemies.some(isAlive)) {
+      return 'explore';
+    }
+    return 'battle';
+  };
+
+  const captureFrame = (frameIndex: number): CanonicalBattleFrame => {
+    const phase = resolvePhase();
+    let pactChanceBp: number | null = null;
+    let pactConditionMet: boolean | null = null;
+
+    if (phase === 'battle') {
+      const primaryEnemy = ctx.enemies.find(isAlive);
+      const active = ctx.playerSquad[ctx.activePlayerIndex];
+      if (primaryEnemy !== undefined) {
+        const sameClanCount = ctx.playerSquad.filter(
+          (u) => u.species.clan === primaryEnemy.species.clan,
+        ).length;
+        const affixBondBonus = active !== undefined ? getAffixBondBonus(active) : 0;
+        const evaluation = evaluateBondChance(
+          primaryEnemy,
+          sameClanCount,
+          ctx.floor,
+          0,
+          affixBondBonus,
+        );
+        pactChanceBp = Math.round(evaluation.breakdown.clampedChance * 10000);
+        pactConditionMet = evaluation.conditionMet;
+      }
+    }
+
+    const body: CanonicalBattleFrameBody = {
+      frame: frameIndex,
+      turn,
+      phase,
+      activeIndex: ctx.activePlayerIndex,
+      floorHostility: 0,
+      enemyShieldBroken: ctx.enemies.some((e) => e.shieldBroken),
+      enemyAdvantageHits,
+      pactChanceBp,
+      pactConditionMet,
+      party: ctx.playerSquad.map(snapshotCombatUnit),
+      enemies: ctx.enemies.map(snapshotCombatUnit),
+    };
+
+    return {
+      ...body,
+      frameHash: computeCanonicalFrameHash(body),
+    };
+  };
+
+  const frames: CanonicalBattleFrame[] = [captureFrame(0)];
+  const steps: StandaloneBattleStepRecord[] = [];
+
+  for (const action of config.actions) {
+    if (resolvePhase() !== 'battle') {
+      break;
+    }
+
+    for (const u of ctx.playerSquad) {
+      u.onHitTriggeredThisTurn = false;
+    }
+    for (const e of ctx.enemies) {
+      e.onHitTriggeredThisTurn = false;
+    }
+
+    let actionConsumedTurn = false;
+    let actionRejectedReason: string | null = null;
+
+    switch (action.type) {
+      case 'use_skill': {
+        const active = getActivePlayer(ctx);
+        if (active === undefined) {
+          actionRejectedReason = 'no_active_creature';
+          break;
+        }
+        const skill = active.skills[action.skillIndex];
+        if (skill === undefined) {
+          actionRejectedReason = 'skill_index_out_of_bounds';
+          break;
+        }
+        const livingEnemies = ctx.enemies.filter(isAlive);
+        const frontOpp = livingEnemies.find((e) => e.row === 'front') ?? livingEnemies[0];
+        const backOpp = livingEnemies.find((e) => e.row === 'back') ?? frontOpp;
+        const primaryOpp = skill.target === 'enemy_back' ? backOpp : frontOpp;
+
+        if (skill.trigger !== 'active') {
+          actionRejectedReason = 'passive_skill_not_castable';
+          break;
+        }
+        if (!isSkillAffordable(active, skill, primaryOpp, ctx.relicAgg.selfHpCostMult)) {
+          switch (skill.cost.type) {
+            case 'charge':
+              actionRejectedReason = 'insufficient_charge';
+              break;
+            case 'hp_pct':
+              actionRejectedReason = 'insufficient_hp';
+              break;
+            case 'cooldown':
+              actionRejectedReason = 'skill_on_cooldown';
+              break;
+            case 'stacks':
+              actionRejectedReason = 'insufficient_stacks';
+              break;
+            default:
+              actionRejectedReason = 'cost_not_met';
+              break;
+          }
+          break;
+        }
+
+        const isOffensiveSkill = skill.effects.some(
+          (eff) =>
+            eff.kind === 'damage' ||
+            eff.kind === 'strip_shield' ||
+            eff.kind === 'detonate_status',
+        );
+        if (
+          isOffensiveSkill &&
+          primaryOpp !== undefined &&
+          getElementMultiplier(skill.element, primaryOpp.species.element) > 1.0
+        ) {
+          enemyAdvantageHits += 1;
+        }
+
+        executeSkill(ctx, active, skill, 0);
+        actionConsumedTurn = true;
+        break;
+      }
+
+      case 'switch_active': {
+        const targetIdx = action.partyIndex;
+        if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= ctx.playerSquad.length) {
+          actionRejectedReason = 'member_index_out_of_bounds';
+          break;
+        }
+        if (targetIdx === ctx.activePlayerIndex) {
+          actionRejectedReason = 'member_already_active';
+          break;
+        }
+        const incoming = ctx.playerSquad[targetIdx];
+        if (incoming === undefined || !isAlive(incoming)) {
+          actionRejectedReason = 'member_fainted';
+          break;
+        }
+        const outgoing = ctx.playerSquad[ctx.activePlayerIndex];
+        if (outgoing !== undefined) {
+          dischargeEcho(ctx, outgoing, 0);
+        }
+        ctx.activePlayerIndex = targetIdx;
+        for (const [idx, member] of ctx.playerSquad.entries()) {
+          member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
+        }
+        triggerPassiveSkills(ctx, incoming, 'on_enter', ctx.enemies.find(isAlive), 0);
+        actionConsumedTurn = true;
+        break;
+      }
+
+      case 'attempt_pact': {
+        const active = getActivePlayer(ctx);
+        const target = ctx.enemies.find(isAlive);
+        if (active === undefined || target === undefined) {
+          actionRejectedReason = 'no_living_enemy';
+          break;
+        }
+        const sameClanCount = ctx.playerSquad.filter(
+          (u) => u.species.clan === target.species.clan,
+        ).length;
+        const evaluation = evaluateBondChance(
+          target,
+          sameClanCount,
+          ctx.floor,
+          0,
+          getAffixBondBonus(active),
+        );
+        if (!evaluation.conditionMet) {
+          actionRejectedReason = 'pact_condition_not_met';
+          break;
+        }
+        actionConsumedTurn = true;
+        ctx.bondAttempts += 1;
+        if (ctx.rng.next() < evaluation.chance) {
+          target.bonded = true;
+          ctx.bondSuccesses += 1;
+          ctx.bondedSpecies.push(target.species);
+        } else {
+          target.bondFailCount += 1;
+          applyBondFailure(target);
+        }
+        break;
+      }
+    }
+
+    if (actionConsumedTurn && resolvePhase() === 'battle') {
+      for (const enemy of ctx.enemies) {
+        if (!isAlive(enemy)) {
+          continue;
+        }
+        const currentActive = getActivePlayer(ctx);
+        if (currentActive === undefined) {
+          break;
+        }
+        const chosenSkill = chooseBestActiveSkill(ctx, enemy, [currentActive]);
+        if (chosenSkill !== undefined) {
+          executeSkill(ctx, enemy, chosenSkill, 0);
+        }
+      }
+
+      const endActive = getActivePlayer(ctx);
+      if (endActive !== undefined) {
+        processEndOfTurnEffects(ctx, endActive);
+      }
+      for (const enemy of ctx.enemies) {
+        processEndOfTurnEffects(ctx, enemy);
+      }
+
+      if (config.mode === 'normalized_entry') {
+        getActivePlayer(ctx);
+        for (const [idx, member] of ctx.playerSquad.entries()) {
+          member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
+        }
+      }
+
+      if (resolvePhase() === 'battle') {
+        turn += 1;
+      }
+    }
+
+    const nextFrameIndex = frames.length;
+    frames.push(captureFrame(nextFrameIndex));
+    steps.push({
+      frame: nextFrameIndex,
+      action,
+      actionConsumedTurn,
+      actionRejectedReason,
+    });
+  }
+
+  const traceHash = fnv1aHash(
+    JSON.stringify({
+      mode: config.mode,
+      seed: config.seed,
+      floor: config.floor,
+      encounterId: resolvedEncounterId,
+      frameHashes: frames.map((f) => f.frameHash),
+      steps: steps.map((s) => `${String(s.frame)}:${s.action.type}:${s.actionConsumedTurn ? '1' : '0'}:${s.actionRejectedReason ?? ''}`),
+    }),
+  );
+
+  return {
+    mode: config.mode,
+    seed: config.seed,
+    floor: config.floor,
+    encounterId: resolvedEncounterId,
+    frames,
+    steps,
+    traceHash,
+  };
+}
+
 function parseNumericFlag(args: readonly string[], prefix: string, fallback: number): number {
   for (const arg of args) {
     if (arg.startsWith(prefix)) {
