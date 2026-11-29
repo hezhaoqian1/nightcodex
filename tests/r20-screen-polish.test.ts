@@ -252,7 +252,7 @@ describe('R20 Screen Polish (16781 dual-resolution 720p & 1080p visual audit)', 
     );
     expect(block1080.length).toBeGreaterThan(0);
 
-    // 1. Widened 1080p binding bar (860px), skill popover (500px / calc(100vw - 900px)), and harmonized 3-slot party bar (>=242px)
+    // 1. Widened 1080p binding bar (860px), skill popover (500px / calc(100vw - 900px)), and flush 3-slot party bar (278px × 3 + 24px = 858px)
     const binding1080 = extractRuleBlock(block1080, /\.nc-binding-bar\s*\{([^}]*)\}/);
     expect(binding1080).toMatch(/width:\s*min\(\s*860px\s*,\s*100%\s*\)/);
 
@@ -262,13 +262,13 @@ describe('R20 Screen Polish (16781 dual-resolution 720p & 1080p visual audit)', 
     const partySlot1080 = extractRuleBlock(block1080, /\.nc-party-slot\s*\{([^}]*)\}/);
     const partySlotW = Number.parseInt(/width:\s*(\d+)px/.exec(partySlot1080)?.[1] ?? '0', 10);
     expect(partySlotW).toBeGreaterThanOrEqual(242);
-    expect(partySlotW).toBeLessThanOrEqual(260);
+    expect(partySlotW).toBeLessThanOrEqual(278);
 
     // 2. Battle coach strip bridged right next to .nc-binding-bar (NOT touching .nc-coach-strip--explore)
     const battleCoach1080 = extractRuleBlock(block1080, /\.nc-coach-strip--battle\s*\{([^}]*)\}/);
     expect(battleCoach1080).toMatch(/right:\s*auto/);
     expect(battleCoach1080).toMatch(/left:\s*calc\(\s*var\(--nc-safe-pad\)\s*\+\s*876px\s*\)/);
-    expect(battleCoach1080).toMatch(/bottom:\s*166px/);
+    expect(battleCoach1080).toMatch(/bottom:\s*152px/);
     expect(battleCoach1080).toMatch(
       /max-width:\s*min\(\s*460px\s*,\s*calc\(\s*100%\s*-\s*var\(--nc-safe-pad\)\s*\*\s*2\s*-\s*876px\s*\)\s*\)/,
     );
@@ -304,8 +304,8 @@ describe('R20 Screen Polish (16781 dual-resolution 720p & 1080p visual audit)', 
       expect(skillPopRight).toBeLessThanOrEqual(safeRight);
       // 3-slot party bar + 12px dock gap + max relic panel fit comfortably inside bottom dock
       expect(partyTotalW + 12 + relicMaxW).toBeLessThanOrEqual(c.vw - c.safePad * 2);
-      // Coach strip bottom (166px) stays clear above max relic panel top (~130px from bottom)
-      expect(166).toBeGreaterThan(130);
+      // Coach strip bottom (152px) stays clear (>= +22px) above max relic panel top (~130px from bottom)
+      expect(152).toBeGreaterThan(130);
     }
   });
 

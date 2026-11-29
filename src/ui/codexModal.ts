@@ -897,13 +897,17 @@ export function mountCodexModal(
     }
 
     // Clear acquisition guidance box: compact single-line for bound beasts so stats + playstyleTip sit above the fold
-    const habitatDesc = entry.habitatLabel ?? '深层夜墟';
+    const rawHabitat = entry.habitatLabel?.trim() ?? '';
+    const habitatDesc = rawHabitat.length > 0 ? rawHabitat : '深层夜墟';
     if (boundCount > 0) {
+      const compactHabitat =
+        rawHabitat.length > 0 ? formatCompactCardFloorLabel(rawHabitat) : habitatDesc;
       const boundStrip = createEl(
         'div',
         'nc-codex-acq-box nc-codex-acq-box--bound nc-codex-acq-box--compact',
-        `✓ 已永久入谱（${habitatDesc}，结契 ×${boundCount}）· 持续生效下局共鸣`,
+        `✓ 已入谱（${compactHabitat} · ×${boundCount}）· 生效下局共鸣`,
       );
+      boundStrip.title = `已永久入谱（${habitatDesc}，结契 ×${boundCount}）· 持续生效下局共鸣`;
       detailPane.appendChild(boundStrip);
     } else {
       const acqBox = createEl(
