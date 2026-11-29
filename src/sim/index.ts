@@ -1023,9 +1023,20 @@ function enterBattle(
     to: 'battle',
   });
 
-  // Apply battle-start relic & creature-affix hooks before `on_enter` passives.
+  // Reset per-battle base shields cleanly before applying battle-start relic & creature-affix hooks.
   let nextParty = state.party;
   if (content !== undefined) {
+    const resetMembers = nextParty.members.map((member) => {
+      const speciesDef = content.species.find((s) => s.id === member.speciesId);
+      const baseShield = member.hp > 0 ? resolveStartingShield(speciesDef) : 0;
+      return member.shield === baseShield ? member : { ...member, shield: baseShield };
+    });
+    if (resetMembers.some((member, idx) => member !== nextParty.members[idx])) {
+      nextParty = {
+        ...nextParty,
+        members: resetMembers,
+      };
+    }
     const battleStartHooks = applyBattleStartRelicAndAffixHooks({
       party: nextParty,
       enemies,

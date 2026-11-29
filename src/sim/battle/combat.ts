@@ -3062,6 +3062,55 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     if (enemies.some((enemy) => enemy.hp > 0)) {
+      for (let idx = 0; idx < partyMembers.length; idx += 1) {
+        if (idx === activeIndex) {
+          continue;
+        }
+        const benchMember = partyMembers[idx];
+        if (benchMember === undefined || benchMember.hp <= 0) {
+          continue;
+        }
+        let nextBenchMember = benchMember;
+        const benchCorrodeTick = applyCorrodeEndOfTurn(benchMember, 'player');
+        if (benchCorrodeTick.damageTotal > 0) {
+          nextBenchMember = benchCorrodeTick.updatedUnit;
+          partyMembers = partyMembers.map((member, memberIdx) =>
+            memberIdx === idx ? nextBenchMember : member,
+          );
+          damageTaken += benchCorrodeTick.hpDamage;
+          events.push({
+            type: 'status_damage',
+            targetUid: benchMember.uid,
+            statusId: 'corrode',
+            damage: benchCorrodeTick.hpDamage,
+            blockedByShield: benchCorrodeTick.blockedByShield,
+            remainingHp: nextBenchMember.hp,
+            stacks: benchCorrodeTick.remainingCorrode + 1,
+          });
+          if (benchCorrodeTick.shieldBroken) {
+            events.push({ type: 'shield_broken', targetUid: benchMember.uid });
+          }
+          if (benchCorrodeTick.fainted) {
+            creaturesLost += 1;
+            events.push({ type: 'unit_fainted', uid: benchMember.uid, side: 'player' });
+            if (!partyMembers.some((member) => member.hp > 0)) {
+              return makeGameoverState('corrode');
+            }
+            continue;
+          }
+        }
+        if (nextBenchMember.hp > 0) {
+          const decayedBench = decayTransientStatuses(nextBenchMember);
+          if (decayedBench !== nextBenchMember) {
+            partyMembers = partyMembers.map((member, memberIdx) =>
+              memberIdx === idx ? decayedBench : member,
+            );
+          }
+        }
+      }
+    }
+
+    if (enemies.some((enemy) => enemy.hp > 0)) {
       for (let i = 0; i < enemies.length; i += 1) {
         const endEnemy = enemies[i];
         if (endEnemy === undefined || endEnemy.hp <= 0) {
