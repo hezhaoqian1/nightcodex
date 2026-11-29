@@ -138,6 +138,22 @@ export interface RelicView {
   readonly active: boolean;
 }
 
+export interface CodexBaseStatsView {
+  readonly maxHp: number;
+  readonly atk: number;
+  readonly def: number;
+  readonly spd: number;
+}
+
+export interface CodexSkillSummaryView {
+  readonly id: string;
+  readonly name: string;
+  readonly trigger: 'active' | 'passive';
+  readonly costTag?: string | null;
+  readonly rowTarget?: RowPosition;
+  readonly description: string;
+}
+
 export interface CodexEntryView {
   readonly speciesId: string;
   readonly name: string;
@@ -151,6 +167,8 @@ export interface CodexEntryView {
   readonly bondHint: string | null;
   readonly minFloor?: number;
   readonly habitatLabel?: string;
+  readonly baseStats?: CodexBaseStatsView;
+  readonly skills?: readonly CodexSkillSummaryView[];
 }
 
 export interface CodexNextTargetView {

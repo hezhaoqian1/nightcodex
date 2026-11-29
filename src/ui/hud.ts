@@ -29,6 +29,7 @@ import type {
   DungeonView,
   RelicView,
   RoomMarker,
+  SkillSlotView,
   UiActionHandlers,
   UiViewModel,
   UnitView,
@@ -1062,13 +1063,27 @@ export function mountHud(
   bindingBottom.appendChild(battleActionHint);
 
   const battleActions = createEl('div', 'nc-battle-actions');
-  const skillBtn0 = createEl('button', 'nc-btn nc-battle-action-btn', '[J] 基础击');
-  skillBtn0.type = 'button';
-  const skillBtn1 = createEl('button', 'nc-btn nc-battle-action-btn', '[K] 压制破绽');
-  skillBtn1.type = 'button';
-  const skillBtn2 = createEl('button', 'nc-btn nc-battle-action-btn', '[L] 秘技');
-  skillBtn2.type = 'button';
-  skillBtn2.hidden = true;
+  const buildSkillSlot = (
+    slotIdx: number,
+    initialLabel: string,
+    initiallyHidden = false,
+  ): { readonly wrap: HTMLSpanElement; readonly btn: HTMLButtonElement } => {
+    const wrap = createEl('span', 'nc-skill-slot');
+    wrap.dataset.skillSlot = String(slotIdx);
+    wrap.hidden = initiallyHidden;
+    const btn = createEl('button', 'nc-btn nc-battle-action-btn', initialLabel);
+    btn.type = 'button';
+    btn.dataset.skillSlot = String(slotIdx);
+    btn.hidden = initiallyHidden;
+    wrap.appendChild(btn);
+    return { wrap, btn };
+  };
+  const skillSlot0 = buildSkillSlot(0, '[J] 基础击');
+  const skillSlot1 = buildSkillSlot(1, '[K] 压制破绽');
+  const skillSlot2 = buildSkillSlot(2, '[L] 秘技', true);
+  const skillBtn0 = skillSlot0.btn;
+  const skillBtn1 = skillSlot1.btn;
+  const skillBtn2 = skillSlot2.btn;
   const targetBtn = createEl('button', 'nc-btn nc-battle-action-btn nc-battle-action-btn--target', '[Tab] 切目标');
   targetBtn.type = 'button';
   targetBtn.hidden = true;
@@ -1077,13 +1092,79 @@ export function mountHud(
   const fleeBtn = createEl('button', 'nc-btn nc-battle-action-btn', '[F] 撤退');
   fleeBtn.type = 'button';
 
-  battleActions.appendChild(skillBtn0);
-  battleActions.appendChild(skillBtn1);
-  battleActions.appendChild(skillBtn2);
+  battleActions.appendChild(skillSlot0.wrap);
+  battleActions.appendChild(skillSlot1.wrap);
+  battleActions.appendChild(skillSlot2.wrap);
   battleActions.appendChild(targetBtn);
   battleActions.appendChild(pactBtn);
   battleActions.appendChild(fleeBtn);
 
+  // Instant hover/focus skill inspection popover floating cleanly above bindingBar
+  const skillPopover = createEl('div', 'nc-skill-popover nc-panel-frame');
+  skillPopover.setAttribute('role', 'tooltip');
+  skillPopover.hidden = true;
+  const skillPopHead = createEl('div', 'nc-skill-pop-head');
+  const skillPopTitle = createEl('strong', 'nc-skill-pop-title', '');
+  const skillPopBadges = createEl('div', 'nc-skill-pop-badges');
+  skillPopHead.appendChild(skillPopTitle);
+  skillPopHead.appendChild(skillPopBadges);
+  const skillPopDesc = createEl('p', 'nc-skill-pop-desc', '');
+  const skillPopStatus = createEl('p', 'nc-skill-pop-status', '');
+  skillPopStatus.hidden = true;
+  skillPopover.appendChild(skillPopHead);
+  skillPopover.appendChild(skillPopDesc);
+  skillPopover.appendChild(skillPopStatus);
+
+  let currentActiveSkills: readonly SkillSlotView[] = [];
+  let currentBattleLivingFoeCount = 0;
+  let inspectedSkillSlot: number | null = null;
+
+  function syncSkillPopover(): void {
+    if (bindingBar.hidden || battleActions.hidden || inspectedSkillSlot === null) {
+      inspectedSkillSlot = null;
+      skillPopover.hidden = true;
+      return;
+    }
+    const sk = currentActiveSkills[inspectedSkillSlot];
+    if (!sk) {
+      inspectedSkillSlot = null;
+      skillPopover.hidden = true;
+      return;
+    }
+    skillPopTitle.textContent = `[${sk.keyHint}] ${sk.name}`;
+    skillPopBadges.replaceChildren();
+    if (sk.rowTarget === 'back') {
+      skillPopBadges.appendChild(
+        createEl(
+          'span',
+          'nc-skill-pop-badge nc-skill-pop-badge--back',
+          currentBattleLivingFoeCount >= 2 ? '越排 · 默认锁后排' : '越排技',
+        ),
+      );
+    }
+    if (sk.costTag && sk.costTag.trim().length > 0) {
+      skillPopBadges.appendChild(
+        createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', sk.costTag),
+      );
+    }
+    if (sk.castable === false && sk.blockedReason && sk.blockedReason.trim().length > 0) {
+      skillPopStatus.hidden = false;
+      skillPopStatus.textContent = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
+    } else {
+      skillPopStatus.hidden = true;
+      skillPopStatus.textContent = '';
+    }
+    const desc = sk.description?.trim() ?? '';
+    skillPopDesc.textContent =
+      desc.length > 0
+        ? desc
+        : sk.rowTarget === 'back'
+          ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
+          : '施放当前主战夜兽的主动技。';
+    skillPopover.hidden = false;
+  }
+
+  bindingBar.appendChild(skillPopover);
   bindingBar.appendChild(bindingTop);
   bindingBar.appendChild(bindingTrack);
   bindingBar.appendChild(bindingBottom);
@@ -1375,10 +1456,18 @@ export function mountHud(
     const binding = battle?.binding ?? null;
     if (!battle || !binding) {
       bindingBar.hidden = true;
+      currentActiveSkills = [];
+      currentBattleLivingFoeCount = 0;
+      inspectedSkillSlot = null;
+      skillPopover.hidden = true;
       return;
     }
 
     bindingBar.hidden = false;
+    currentActiveSkills = battle.activeSkills ?? [];
+    const livingFoeCount =
+      battle.livingFoeCount ?? battle.foes.filter((f) => f.hp > 0).length;
+    currentBattleLivingFoeCount = livingFoeCount;
     bindingTargetName.textContent = binding.targetName;
     bindingTurnTag.textContent = `第 ${safeInt(battle.turn, 1)} 回合`;
     bindingTurnTag.hidden = false;
@@ -1438,44 +1527,52 @@ export function mountHud(
       handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
     battleActions.hidden = !hasInteractiveActions;
     if (hasInteractiveActions) {
-      const skillBtns = [skillBtn0, skillBtn1, skillBtn2] as const;
+      const skillSlots = [skillSlot0, skillSlot1, skillSlot2] as const;
       const defaultFallbacks: readonly { readonly key: string; readonly name: string }[] = [
         { key: 'J', name: '基础击' },
         { key: 'K', name: '压制破绽' },
       ];
       const hasExplicitSkills = battle.activeSkills !== undefined;
-      for (let i = 0; i < skillBtns.length; i++) {
-        const btn = skillBtns[i];
-        if (!btn) continue;
+      for (let i = 0; i < skillSlots.length; i++) {
+        const slot = skillSlots[i];
+        if (!slot) continue;
+        const { wrap, btn } = slot;
         const sk = battle.activeSkills?.[i];
         const fallback = hasExplicitSkills ? undefined : defaultFallbacks[i];
         if (!sk && !fallback) {
+          wrap.hidden = true;
+          wrap.classList.remove('nc-skill-slot--disabled');
           btn.hidden = true;
           btn.disabled = true;
           delete btn.dataset.skillIndex;
           continue;
         }
+        wrap.hidden = false;
         btn.hidden = false;
         const keyLabel = sk?.keyHint ?? fallback?.key ?? String(i + 1);
         const nameLabel = sk?.name ?? fallback?.name ?? '秘技';
+        const backSuffix =
+          sk?.rowTarget === 'back' && livingFoeCount >= 2 ? '·后' : '';
         const costSuffix =
           sk?.costTag !== undefined && sk.costTag !== null && sk.costTag.length > 0
             ? `·${sk.costTag}`
             : '';
         const blocked = sk?.castable === false;
-        btn.textContent = `[${keyLabel}] ${nameLabel}${costSuffix}${blocked ? ' ✕' : ''}`;
+        btn.textContent = `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
         btn.disabled = blocked;
+        wrap.classList.toggle('nc-skill-slot--disabled', blocked);
         const skillDesc = sk?.description?.trim() ?? '';
         const blockedMsg = sk?.blockedReason?.trim() ?? '';
-        btn.title =
-          blockedMsg.length > 0 && skillDesc.length > 0
-            ? `${blockedMsg} · ${skillDesc}`
-            : blockedMsg || skillDesc;
+        const backTip =
+          sk?.rowTarget === 'back'
+            ? '自动越排锁定后排敌兽（按 [Tab] 或点击敌兽可手动指定目标）'
+            : '';
+        const tipText = [blockedMsg, backTip, skillDesc].filter((s) => s.length > 0).join(' · ');
+        btn.title = tipText;
+        wrap.title = blocked ? tipText : '';
         btn.dataset.skillIndex = String(sk?.skillIndex ?? i);
       }
 
-      const livingFoeCount =
-        battle.livingFoeCount ?? battle.foes.filter((f) => f.hp > 0).length;
       const showTargetCycle = handlers?.onCycleTarget !== undefined && livingFoeCount >= 2;
       targetBtn.hidden = !showTargetCycle;
       if (showTargetCycle) {
@@ -1522,6 +1619,7 @@ export function mountHud(
     } else {
       battleActionHint.hidden = true;
     }
+    syncSkillPopover();
   }
 
   // =========================================================================
@@ -1553,18 +1651,82 @@ export function mountHud(
     return fallback;
   };
 
+  const readInspectedSkillSlot = (target: EventTarget | null): number | null => {
+    const el =
+      target instanceof Element
+        ? target
+        : target instanceof Node
+          ? target.parentElement
+          : null;
+    if (!el) {
+      return null;
+    }
+    const slotEl = el.closest('[data-skill-slot]');
+    if (!(slotEl instanceof HTMLElement)) {
+      return null;
+    }
+    const parsed = Number.parseInt(slotEl.dataset.skillSlot ?? '', 10);
+    return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+  };
+
+  const onSkillPointerOver = (event: MouseEvent): void => {
+    const slot = readInspectedSkillSlot(event.target);
+    if (slot === null) {
+      return;
+    }
+    inspectedSkillSlot = slot;
+    syncSkillPopover();
+  };
+
+  const onSkillPointerOut = (event: MouseEvent): void => {
+    if (readInspectedSkillSlot(event.target) === null) {
+      return;
+    }
+    if (readInspectedSkillSlot(event.relatedTarget) !== null) {
+      return;
+    }
+    inspectedSkillSlot = null;
+    syncSkillPopover();
+  };
+
+  const onSkillFocusIn = (event: FocusEvent): void => {
+    const slot = readInspectedSkillSlot(event.target);
+    if (slot === null) {
+      return;
+    }
+    inspectedSkillSlot = slot;
+    syncSkillPopover();
+  };
+
+  const onSkillFocusOut = (event: FocusEvent): void => {
+    if (readInspectedSkillSlot(event.target) === null) {
+      return;
+    }
+    if (readInspectedSkillSlot(event.relatedTarget) !== null) {
+      return;
+    }
+    inspectedSkillSlot = null;
+    syncSkillPopover();
+  };
+
   const onSkill0Click = (): void => {
     skillBtn0.blur();
+    inspectedSkillSlot = null;
+    syncSkillPopover();
     handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn0, 0));
   };
 
   const onSkill1Click = (): void => {
     skillBtn1.blur();
+    inspectedSkillSlot = null;
+    syncSkillPopover();
     handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn1, 1));
   };
 
   const onSkill2Click = (): void => {
     skillBtn2.blur();
+    inspectedSkillSlot = null;
+    syncSkillPopover();
     handlers?.onUseSkill?.(readBtnSkillIndex(skillBtn2, 2));
   };
 
@@ -1616,11 +1778,20 @@ export function mountHud(
       return;
     }
 
-    if (event.key === 'Escape' && (pinnedRelicId !== null || hoveredRelicId !== null)) {
+    if (
+      event.key === 'Escape' &&
+      (pinnedRelicId !== null || hoveredRelicId !== null || inspectedSkillSlot !== null)
+    ) {
       event.preventDefault();
-      pinnedRelicId = null;
-      hoveredRelicId = null;
-      syncRelicPopover();
+      if (pinnedRelicId !== null || hoveredRelicId !== null) {
+        pinnedRelicId = null;
+        hoveredRelicId = null;
+        syncRelicPopover();
+      }
+      if (inspectedSkillSlot !== null) {
+        inspectedSkillSlot = null;
+        syncSkillPopover();
+      }
       return;
     }
 
@@ -1651,6 +1822,10 @@ export function mountHud(
   skillBtn0.addEventListener('click', onSkill0Click);
   skillBtn1.addEventListener('click', onSkill1Click);
   skillBtn2.addEventListener('click', onSkill2Click);
+  battleActions.addEventListener('mouseover', onSkillPointerOver);
+  battleActions.addEventListener('mouseout', onSkillPointerOut);
+  battleActions.addEventListener('focusin', onSkillFocusIn);
+  battleActions.addEventListener('focusout', onSkillFocusOut);
   targetBtn.addEventListener('click', onTargetClick);
   pactBtn.addEventListener('click', onPactClick);
   fleeBtn.addEventListener('click', onFleeClick);
@@ -1831,6 +2006,10 @@ export function mountHud(
     skillBtn0.removeEventListener('click', onSkill0Click);
     skillBtn1.removeEventListener('click', onSkill1Click);
     skillBtn2.removeEventListener('click', onSkill2Click);
+    battleActions.removeEventListener('mouseover', onSkillPointerOver);
+    battleActions.removeEventListener('mouseout', onSkillPointerOut);
+    battleActions.removeEventListener('focusin', onSkillFocusIn);
+    battleActions.removeEventListener('focusout', onSkillFocusOut);
     targetBtn.removeEventListener('click', onTargetClick);
     pactBtn.removeEventListener('click', onPactClick);
     fleeBtn.removeEventListener('click', onFleeClick);

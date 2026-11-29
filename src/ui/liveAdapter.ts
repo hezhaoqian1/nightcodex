@@ -34,6 +34,7 @@ import type {
   BindingTelemetryView,
   CodexEntryView,
   CodexNextTargetView,
+  CodexSkillSummaryView,
   CodexView,
   DungeonView,
   EnemyIntentView,
@@ -308,20 +309,28 @@ function projectAffix(affixId: string, index: ContentIndex): AffixView {
     };
   }
   const stat = def.statMod;
+  const finiteStat = (v: number | undefined): number =>
+    v !== undefined && Number.isFinite(v) ? v : 0;
   const hasNegativeStat =
     stat !== undefined &&
-    ((stat.maxHpBp ?? 0) < 0 ||
-      (stat.atkBp ?? 0) < 0 ||
-      (stat.defBp ?? 0) < 0 ||
-      (stat.spdFlat ?? 0) < 0 ||
-      (stat.pactBonusBp ?? 0) < 0);
+    (finiteStat(stat.maxHpBp) < 0 ||
+      finiteStat(stat.atkBp) < 0 ||
+      finiteStat(stat.defBp) < 0 ||
+      finiteStat(stat.hpFlat) < 0 ||
+      finiteStat(stat.atkFlat) < 0 ||
+      finiteStat(stat.defFlat) < 0 ||
+      finiteStat(stat.spdFlat) < 0 ||
+      finiteStat(stat.pactBonusBp) < 0);
   const hasPositiveStat =
     stat !== undefined &&
-    ((stat.maxHpBp ?? 0) > 0 ||
-      (stat.atkBp ?? 0) > 0 ||
-      (stat.defBp ?? 0) > 0 ||
-      (stat.spdFlat ?? 0) > 0 ||
-      (stat.pactBonusBp ?? 0) > 0);
+    (finiteStat(stat.maxHpBp) > 0 ||
+      finiteStat(stat.atkBp) > 0 ||
+      finiteStat(stat.defBp) > 0 ||
+      finiteStat(stat.hpFlat) > 0 ||
+      finiteStat(stat.atkFlat) > 0 ||
+      finiteStat(stat.defFlat) > 0 ||
+      finiteStat(stat.spdFlat) > 0 ||
+      finiteStat(stat.pactBonusBp) > 0);
   const hasPositive = (def.effects && def.effects.length > 0) || hasPositiveStat;
   const hasNegative = def.downside !== undefined || hasNegativeStat;
   const polarity: AffixView['polarity'] = hasNegative
@@ -692,6 +701,54 @@ function projectRelics(state: RunState, index: ContentIndex): readonly RelicView
   });
 }
 
+function formatCodexSkillCostTag(def: SkillDef): string | null {
+  const cost = def.cost;
+  const amount =
+    cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+      ? Math.floor(cost.amount)
+      : 0;
+  if (cost === undefined || amount <= 0) {
+    return null;
+  }
+  switch (cost.type) {
+    case 'charge':
+      return `充${amount}`;
+    case 'hp_pct':
+      return `血-${Math.max(1, Math.round(Math.min(10000, amount) / 100))}%`;
+    case 'cooldown':
+      return `冷${amount}`;
+    case 'stacks': {
+      const stId = cost.statusId?.trim() ?? '';
+      const stLabel = stId.length > 0 ? resolveStatusDisplay(stId).shortLabel : '层';
+      return `${stLabel}×${amount}`;
+    }
+    default:
+      return null;
+  }
+}
+
+function projectCodexSpeciesSkills(
+  skillIds: readonly string[],
+  index: ContentIndex,
+): readonly CodexSkillSummaryView[] {
+  const out: CodexSkillSummaryView[] = [];
+  for (const id of skillIds) {
+    const def = index.skillsById.get(id);
+    if (!def) continue;
+    const desc = def.description.trim();
+    const costTag = formatCodexSkillCostTag(def);
+    out.push({
+      id: def.id,
+      name: def.name,
+      trigger: def.trigger === 'active' ? 'active' : 'passive',
+      ...(costTag !== null ? { costTag } : {}),
+      ...(def.rowTarget !== undefined ? { rowTarget: def.rowTarget } : {}),
+      description: desc.length > 0 ? desc : '固有夜兽秘技。',
+    });
+  }
+  return out;
+}
+
 function projectCodex(state: RunState, index: ContentIndex): CodexView {
   const { codex } = state;
   const addedIds = new Set<string>();
@@ -703,6 +760,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       : undefined;
     const discovered = rec !== undefined && (rec.seenCount > 0 || rec.pactedCount > 0);
     const habitat = formatHabitat(index.habitatBySpecies.get(sp.id));
+    const speciesSkills = discovered ? projectCodexSpeciesSkills(sp.skillIds, index) : [];
     entries.push({
       speciesId: sp.id,
       name: sp.name,
@@ -715,6 +773,17 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       signatureAffixes: (rec?.discoveredAffixes ?? []).map((id) => projectAffix(id, index)),
       bondHint: formatBondConditionLabel(sp.bondCondition),
       ...habitat,
+      ...(discovered
+        ? {
+            baseStats: {
+              maxHp: safeNonNegInt(sp.baseStats.maxHp, 1),
+              atk: safeNonNegInt(sp.baseStats.atk, 1),
+              def: safeNonNegInt(sp.baseStats.def, 0),
+              spd: safeNonNegInt(sp.baseStats.spd, 1),
+            },
+            skills: speciesSkills,
+          }
+        : {}),
     });
     addedIds.add(sp.id);
   }

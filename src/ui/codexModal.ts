@@ -673,6 +673,67 @@ export function mountCodexModal(
     acqBox.appendChild(createEl('p', 'nc-codex-acq-text', acqText));
     detailPane.appendChild(acqBox);
 
+    // Base stats & innate skills for revealed beasts so Codex works as a real tactical build planner
+    if (revealed && entry.baseStats !== undefined) {
+      const statsSection = createEl('section', 'nc-detail-section');
+      statsSection.appendChild(createEl('h4', 'nc-detail-section-title', '基础属性'));
+      const statsGrid = createEl('div', 'nc-codex-stats-grid');
+      const statPairs: readonly { readonly label: string; readonly value: number }[] = [
+        { label: '气血', value: safeInt(entry.baseStats.maxHp, 1) },
+        { label: '攻击', value: safeInt(entry.baseStats.atk, 1) },
+        { label: '防御', value: safeInt(entry.baseStats.def, 0) },
+        { label: '速度', value: safeInt(entry.baseStats.spd, 1) },
+      ];
+      for (const pair of statPairs) {
+        const cell = createEl('div', 'nc-codex-stat-cell');
+        cell.appendChild(createEl('span', 'nc-codex-stat-label', pair.label));
+        cell.appendChild(createEl('strong', 'nc-codex-stat-val nc-num', String(pair.value)));
+        statsGrid.appendChild(cell);
+      }
+      statsSection.appendChild(statsGrid);
+      detailPane.appendChild(statsSection);
+    }
+
+    if (revealed && entry.skills !== undefined && entry.skills.length > 0) {
+      const skillsSection = createEl('section', 'nc-detail-section');
+      skillsSection.appendChild(createEl('h4', 'nc-detail-section-title', '固有技能'));
+      const skillList = createEl('div', 'nc-codex-skill-list');
+      for (const sk of entry.skills) {
+        const skCard = createEl(
+          'div',
+          sk.trigger === 'passive'
+            ? 'nc-codex-skill-card nc-codex-skill-card--passive'
+            : 'nc-codex-skill-card',
+        );
+        const skHead = createEl('div', 'nc-codex-skill-head');
+        skHead.appendChild(createEl('span', 'nc-codex-skill-name', sk.name));
+        const skTags = createEl('div', 'nc-codex-skill-tags');
+        skTags.appendChild(
+          createEl(
+            'span',
+            sk.trigger === 'passive'
+              ? 'nc-codex-skill-tag nc-codex-skill-tag--passive'
+              : 'nc-codex-skill-tag',
+            sk.trigger === 'passive' ? '被动' : '主动',
+          ),
+        );
+        if (sk.rowTarget === 'back') {
+          skTags.appendChild(createEl('span', 'nc-codex-skill-tag nc-codex-skill-tag--back', '越排'));
+        }
+        if (sk.costTag && sk.costTag.trim().length > 0) {
+          skTags.appendChild(
+            createEl('span', 'nc-codex-skill-tag nc-codex-skill-tag--cost nc-num', sk.costTag),
+          );
+        }
+        skHead.appendChild(skTags);
+        skCard.appendChild(skHead);
+        skCard.appendChild(createEl('p', 'nc-codex-skill-desc', sk.description));
+        skillList.appendChild(skCard);
+      }
+      skillsSection.appendChild(skillList);
+      detailPane.appendChild(skillsSection);
+    }
+
     // Lore section
     const loreSection = createEl('section', 'nc-detail-section');
     loreSection.appendChild(createEl('h4', 'nc-detail-section-title', '兽谱纪要'));
@@ -699,7 +760,13 @@ export function mountCodexModal(
       );
       affixList.appendChild(hiddenAffix);
     } else if (entry.signatureAffixes.length === 0) {
-      affixList.appendChild(createEl('p', 'nc-affix-summary', '暂无特征词条记录。'));
+      affixList.appendChild(
+        createEl(
+          'p',
+          'nc-affix-summary',
+          '尚未记录变异词条；战斗中遭遇携词条个体后将自动收录。',
+        ),
+      );
     } else {
       for (const affix of entry.signatureAffixes) {
         const card = createEl('div', `nc-affix-card nc-affix-card--${affix.polarity}`);
@@ -1316,8 +1383,14 @@ export function mountCodexModal(
   function computeCodexSignature(codex: CodexView): string {
     let sig = `${codex.boundSpeciesCount}/${codex.totalSpecies}:${codex.discoveredCount}:${codex.completionPct}:${codex.globalBonusSummary}:${codex.nextTarget?.speciesId ?? ''}:${codex.nextTarget?.floorLabel ?? ''}:${codex.nextTarget?.summary ?? ''}`;
     for (const e of codex.entries) {
-      const affixIds = e.signatureAffixes.map((a) => a.id).join(',');
-      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${affixIds}`;
+      const affixSig = e.signatureAffixes.map((a) => `${a.id}:${a.polarity}`).join(',');
+      const statSig = e.baseStats
+        ? `${e.baseStats.maxHp}/${e.baseStats.atk}/${e.baseStats.def}/${e.baseStats.spd}`
+        : '';
+      const skillSig = (e.skills ?? [])
+        .map((s) => `${s.id}:${s.trigger}:${s.costTag ?? ''}:${s.rowTarget ?? ''}`)
+        .join(',');
+      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${affixSig}:${statSig}:${skillSig}`;
     }
     return sig;
   }

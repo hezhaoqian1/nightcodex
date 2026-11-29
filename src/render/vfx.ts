@@ -1990,6 +1990,10 @@ export class BattleVfxDirector {
         ) {
           return true;
         }
+        // Never overlap foeBack mini-plate below back-row foe slot (minX = foeFront.x + 80 = 860)
+        if (candX + candHalfW > 860 && drawY + candHalfH > 382) {
+          return true;
+        }
         if (drawY - candHalfH < 56 || drawY + candHalfH > VIEWPORT.height - 148) {
           return true;
         }
@@ -2004,7 +2008,8 @@ export class BattleVfxDirector {
           continue;
         }
         const existingHalfW = estimateHalfW(existing.text, existing.fontSize);
-        if (Math.abs(existing.x - candX) >= existingHalfW + candHalfW + 6) {
+        const existingHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
+        if (Math.abs(existing.x - candX) >= existingHalfW + candHalfW + 8) {
           continue;
         }
         const existingRemaining = existing.durationMs - existing.ageMs;
@@ -2012,6 +2017,7 @@ export class BattleVfxDirector {
           continue;
         }
         const overlapEnd = Math.min(totalMs, existingRemaining);
+        const minGapY = Math.max(34, existingHalfH + candHalfH + 4);
         for (const dt of sampleOffsets) {
           if (dt > overlapEnd) {
             break;
@@ -2020,7 +2026,7 @@ export class BattleVfxDirector {
             existing.y +
             this.computeCalloutOffsetY(existing.ageMs + dt, existing.durationMs);
           const candDrawY = candY + this.computeCalloutOffsetY(dt, totalMs);
-          if (Math.abs(existingDrawY - candDrawY) < 26) {
+          if (Math.abs(existingDrawY - candDrawY) < minGapY) {
             return true;
           }
         }
@@ -2039,13 +2045,13 @@ export class BattleVfxDirector {
       // Phase 2: only fall back below crown (dy > 0) if all above-crown lanes are occupied
       const preferRight = baseX < 280;
       const dxOrder = preferRight
-        ? [0, 88, 176, -88, 264, -176, 352]
+        ? [0, 94, 188, -94, 282, -188, 376]
         : baseX > VIEWPORT.width - 280
-          ? [0, -88, -176, 88, -264, 176, -352]
-          : [0, 88, -88, 176, -176, 264, -264];
+          ? [0, -96, -192, 96, -288, -384]
+          : [0, 94, -94, 188, -188, 282, -282];
       const dyPhases: readonly (readonly number[])[] = [
-        [0, -28, -56, -84],
-        [28, 56, 84, 112, 140],
+        [0, -36, -72, -108],
+        [36, 72, 108, 144],
       ];
 
       let found = false;

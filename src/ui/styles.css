@@ -526,6 +526,7 @@
 /* ---------- Battle Binding Telemetry Bar ---------- */
 
 .nc-binding-bar {
+  position: relative;
   pointer-events: auto;
   align-self: flex-start;
   width: min(768px, 100%);
@@ -537,6 +538,96 @@
   border: 1px solid var(--nc-amber-primary);
   box-shadow: inset 0 0 0 1px var(--nc-amber-muted);
   border-radius: var(--nc-radius);
+}
+
+.nc-skill-slot {
+  display: inline-flex;
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+.nc-skill-slot--disabled {
+  cursor: not-allowed;
+}
+
+.nc-skill-slot > .nc-btn:disabled {
+  pointer-events: none;
+}
+
+.nc-skill-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 48;
+  width: min(460px, 100%);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+  background: rgba(14, 20, 34, 0.98);
+  border-color: var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-subtle),
+    0 10px 26px rgba(11, 15, 26, 0.72);
+}
+
+.nc-skill-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nc-skill-pop-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-skill-pop-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.nc-skill-pop-badge {
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-primary);
+}
+
+.nc-skill-pop-badge--back {
+  border-color: var(--nc-el-water);
+  color: var(--nc-el-water);
+  background: rgba(109, 186, 224, 0.14);
+}
+
+.nc-skill-pop-badge--cost {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  background: rgba(226, 164, 79, 0.14);
+}
+
+.nc-skill-pop-desc {
+  margin: 0;
+  font-size: var(--nc-fs-sm);
+  line-height: 1.45;
+  color: var(--nc-text-primary);
+}
+
+.nc-skill-pop-status {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-danger-coral);
 }
 
 .nc-binding-top {
@@ -2455,6 +2546,112 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.5;
+}
+
+.nc-codex-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.nc-codex-stat-cell {
+  padding: 5px 6px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.nc-codex-stat-label {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-muted);
+}
+
+.nc-codex-stat-val {
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+}
+
+.nc-codex-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nc-codex-skill-card {
+  padding: 7px 9px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-bg-indigo);
+  border: 1px solid var(--nc-border-strong);
+  border-left: 3px solid var(--nc-amber-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-codex-skill-card--passive {
+  border-left-color: var(--nc-ally-teal);
+}
+
+.nc-codex-skill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nc-codex-skill-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+}
+
+.nc-codex-skill-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.nc-codex-skill-tag {
+  padding: 0 5px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-secondary);
+}
+
+.nc-codex-skill-tag--passive {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+  background: rgba(35, 78, 82, 0.42);
+}
+
+.nc-codex-skill-tag--back {
+  border-color: var(--nc-el-water);
+  color: var(--nc-el-water);
+  background: rgba(109, 186, 224, 0.14);
+}
+
+.nc-codex-skill-tag--cost {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  background: rgba(226, 164, 79, 0.14);
+}
+
+.nc-codex-skill-desc {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.45;
+  color: var(--nc-text-secondary);
 }
 
 /* ==========================================================================

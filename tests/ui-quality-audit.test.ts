@@ -1452,4 +1452,247 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     expect(css).toContain('.nc-relic-slot:active');
     expect(css).toContain('transition: width 220ms var(--nc-ease-ink);');
   });
+
+  it('projects Codex baseStats/skills & v1.3 flat-stat affix polarity, renders battle back-row tag + skill popover, and de-overlaps 8 back-foe burst callouts', () => {
+    // 1. Codex baseStats & innate skills projected for discovered entries only, hidden on undiscovered
+    const run = createRun(20261129, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+    const revealedEntry = vm.codex.entries.find((e) => e.speciesId === 'echo_eave');
+    const hiddenEntry = vm.codex.entries.find((e) => !e.discovered && e.boundCount === 0);
+    expect(revealedEntry?.baseStats?.maxHp).toBeGreaterThan(0);
+    expect(revealedEntry?.skills?.length).toBeGreaterThanOrEqual(2);
+    expect(revealedEntry?.skills?.some((s) => s.rowTarget === 'back')).toBe(true);
+    expect(hiddenEntry?.baseStats).toBeUndefined();
+    expect(hiddenEntry?.skills).toBeUndefined();
+
+    // 2. v1.3 flat-stat affix polarity (hpFlat/atkFlat/defFlat) classifies tradeoff & cursed accurately
+    const flatContent = {
+      ...CONTENT_PACK,
+      affixes: [
+        ...CONTENT_PACK.affixes,
+        {
+          id: 'afx_flat_tradeoff',
+          name: '厚壳迟步',
+          description: '气血 +14，速度 -2',
+          rarity: 'common' as const,
+          statMod: { hpFlat: 14, spdFlat: -2 },
+          effects: [],
+        },
+        {
+          id: 'afx_flat_cursed',
+          name: '脆骨',
+          description: '防御 -3',
+          rarity: 'common' as const,
+          statMod: { defFlat: -3 },
+          effects: [],
+        },
+      ],
+    };
+    const withFlatAffixes: RunState = {
+      ...run,
+      party: {
+        ...run.party,
+        members: [{ ...run.party.members[0]!, affixes: ['afx_flat_tradeoff', 'afx_flat_cursed'] }],
+      },
+    };
+    const flatVm = projectRunStateToViewModel(withFlatAffixes, { content: flatContent });
+    expect(flatVm.party[0]?.affixes.map((a) => a.polarity)).toEqual(['tradeoff', 'cursed']);
+
+    // 3. Codex modal renders baseStats + innate skills; HUD renders back-row tag + instant skill hover popover
+    const dom = installFakeDom();
+    try {
+      const codex = mountCodexModal(dom.host as unknown as HTMLElement);
+      codex.open(vm.codex);
+      expect(dom.host.findByClass('nc-codex-stats-grid')).not.toBeNull();
+      expect(dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-codex-skill-card')).length).toBeGreaterThanOrEqual(2);
+      // Updating open codex with revised baseStats must bypass stale signature cache and re-render detail panel
+      const revisedCodex = {
+        ...vm.codex,
+        entries: vm.codex.entries.map((entry) =>
+          entry.discovered && entry.baseStats
+            ? { ...entry, baseStats: { ...entry.baseStats, maxHp: 999 } }
+            : entry,
+        ),
+      };
+      codex.update(revisedCodex);
+      const statTextAfterUpdate = dom.host
+        .findAll((el) => el.className.split(/\s+/).includes('nc-codex-stat-val'))
+        .map((el) => el.textContent);
+      expect(statTextAfterUpdate).toContain('999');
+      codex.destroy();
+
+      const hud = mountHud(dom.host as unknown as HTMLElement, {
+        onUseSkill: vi.fn(),
+        onAttemptPact: vi.fn(),
+        onCycleTarget: vi.fn(),
+      });
+      const previewBattle = createPreviewViewModelSource('battle').getSnapshot();
+      const battleWithBackSkill: UiViewModel = {
+        ...previewBattle,
+        battle: {
+          ...previewBattle.battle!,
+          livingFoeCount: 2,
+          activeSkills: [
+            {
+              id: 'echo_bell',
+              name: '檐铃惊夜',
+              keyHint: 'J',
+              skillIndex: 0,
+              rowTarget: 'back',
+              castable: true,
+              description: '越过前锋直击后排敌兽并附加 1 层鸣。',
+            },
+            {
+              id: 'echo_snap',
+              name: '断弦绝响',
+              keyHint: 'K',
+              skillIndex: 1,
+              rowTarget: 'back',
+              costTag: '鸣×2',
+              castable: false,
+              blockedReason: '需目标「鸣」×2',
+              description: '引爆后排敌兽全部鸣层造成爆发伤害。',
+            },
+          ],
+        },
+      };
+      hud.update(battleWithBackSkill, { isPreview: false });
+      const skillWraps = dom.host.findAll((el) =>
+        el.className.split(/\s+/).includes('nc-skill-slot'),
+      );
+      const skillBtns = dom.host.findAll(
+        (el) => el.tagName === 'BUTTON' && el.dataset.skillSlot !== undefined,
+      );
+      expect(skillBtns[0]?.textContent).toBe('[J] 檐铃惊夜·后');
+      expect(skillBtns[1]?.textContent).toBe('[K] 断弦绝响·后·鸣×2 ✕');
+      expect(skillBtns[1]?.disabled).toBe(true);
+      expect(skillWraps[1]?.className).toContain('nc-skill-slot--disabled');
+
+      // Hovering disabled [K]'s wrapper opens the instant skill popover with blocked reason & back-row badge
+      const actionsEl = dom.host.findByClass('nc-battle-actions');
+      const actionsListeners =
+        (actionsEl as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })
+          ?.listeners ?? [];
+      const wrap1 = skillWraps[1]!;
+      const origClosest = wrap1.closest.bind(wrap1);
+      wrap1.closest = (sel?: string) => (sel?.includes('data-skill-slot') ? wrap1 : null);
+      for (const l of actionsListeners) {
+        if (l.type === 'mouseover') l.listener({ target: wrap1 });
+      }
+      const popover = dom.host.findByClass('nc-skill-popover');
+      expect(popover?.hidden).toBe(false);
+      expect(dom.host.findByClass('nc-skill-pop-title')?.textContent).toBe('[K] 断弦绝响');
+      expect(dom.host.findByClass('nc-skill-pop-status')?.hidden).toBe(false);
+      expect(dom.host.findByClass('nc-skill-pop-status')?.textContent).toContain('需目标「鸣」×2');
+
+      // Moving mouse off unrelated non-skill button ([Tab]) must NOT clobber open skill popover
+      const targetBtnEl = dom.host.findByClass('nc-battle-action-btn--target');
+      for (const l of actionsListeners) {
+        if (l.type === 'mouseout') l.listener({ target: targetBtnEl, relatedTarget: null });
+      }
+      expect(popover?.hidden).toBe(false);
+
+      // Escape key dismisses open skill popover (WCAG 1.4.13)
+      for (const l of dom.windowListeners) {
+        if (l.type === 'keydown') {
+          l.listener({
+            key: 'Escape',
+            defaultPrevented: false,
+            repeat: false,
+            ctrlKey: false,
+            metaKey: false,
+            altKey: false,
+            target: null,
+            preventDefault: vi.fn(),
+          });
+        }
+      }
+      expect(popover?.hidden).toBe(true);
+
+      // 3-skill -> hover [L] (slot 2) -> swap to 2-skill -> swap back to 3-skill must NOT resurrect ghost popover
+      const battleWith3Skills: UiViewModel = {
+        ...battleWithBackSkill,
+        battle: {
+          ...battleWithBackSkill.battle!,
+          activeSkills: [
+            ...battleWithBackSkill.battle!.activeSkills!,
+            {
+              id: 'moss_soothe',
+              name: '冷苔润契',
+              keyHint: 'L',
+              skillIndex: 2,
+              costTag: '冷2',
+              castable: true,
+              description: '压低敌意并回气血。',
+            },
+          ],
+        },
+      };
+      hud.update(battleWith3Skills, { isPreview: false });
+      const wrap2 = skillWraps[2]!;
+      const origClosest2 = wrap2.closest.bind(wrap2);
+      wrap2.closest = (sel?: string) => (sel?.includes('data-skill-slot') ? wrap2 : null);
+      for (const l of actionsListeners) {
+        if (l.type === 'mouseover') l.listener({ target: wrap2 });
+      }
+      expect(popover?.hidden).toBe(false);
+      // Swap to 2-skill beast (slot 2 disappears), then back to 3-skill beast without mouseout
+      hud.update(battleWithBackSkill, { isPreview: false });
+      expect(popover?.hidden).toBe(true);
+      hud.update(battleWith3Skills, { isPreview: false });
+      expect(popover?.hidden).toBe(true);
+      wrap2.closest = origClosest2;
+
+      // Re-open [K] and verify explicit mouseout hides popover cleanly
+      for (const l of actionsListeners) {
+        if (l.type === 'mouseover') l.listener({ target: wrap1 });
+      }
+      expect(popover?.hidden).toBe(false);
+      for (const l of actionsListeners) {
+        if (l.type === 'mouseout') l.listener({ target: wrap1, relatedTarget: null });
+      }
+      expect(popover?.hidden).toBe(true);
+      wrap1.closest = origClosest;
+      hud.destroy();
+    } finally {
+      dom.restore();
+    }
+
+    // 4. 8 simultaneous burst callouts on back-row foe never touch vertically (< 30px) or cover back-foe mini-plate (y > 382 at x > 860)
+    const vfx = new BattleVfxDirector({ reducedMotion: false });
+    const spy = createTextSpyCanvasCtx();
+    const backPos = BATTLE_STAGE_SLOTS.foeBack;
+    const burstEvents = [
+      { id: 'b1', kind: 'hit' as const, sourceId: 'a1', targetId: 'f2', value: 9, effectiveness: 'disadvantage' as const, label: '' },
+      { id: 'b2', kind: 'hit' as const, sourceId: 'a1', targetId: 'f2', value: 9, effectiveness: 'disadvantage' as const, label: '' },
+      { id: 'b3', kind: 'shield_break' as const, sourceId: 'a1', targetId: 'f2', value: null, effectiveness: null, label: '破盾' },
+      { id: 'b4', kind: 'weakness_add' as const, sourceId: 'a1', targetId: 'f2', value: 2, effectiveness: null, label: '虚弱 +2' },
+      { id: 'b5', kind: 'weakness_add' as const, sourceId: 'a1', targetId: 'f2', value: 1, effectiveness: null, label: '鸣 +1' },
+      { id: 'b6', kind: 'weakness_add' as const, sourceId: 'a1', targetId: 'f2', value: 1, effectiveness: null, label: '鸣 +1' },
+      { id: 'b7', kind: 'weakness_add' as const, sourceId: 'a1', targetId: 'f2', value: 2, effectiveness: null, label: '烬 +2' },
+      { id: 'b8', kind: 'weakness_add' as const, sourceId: 'a1', targetId: 'f2', value: 1, effectiveness: null, label: '蚀 +1' },
+    ];
+    for (const ev of burstEvents) {
+      vfx.trigger(ev, { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: backPos, element: 'metal' });
+    }
+    vfx.update(0.16);
+    vfx.draw(spy.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(spy.texts.length).toBeGreaterThanOrEqual(7);
+    for (let i = 0; i < spy.texts.length; i += 1) {
+      const a = spy.texts[i]!;
+      // Must stay clear of back-foe mini-plate band (minX = foeFront.x + 80 = 860, y > 382)
+      if (a.x > 860) {
+        expect(a.y).toBeLessThanOrEqual(382);
+      }
+      for (let j = i + 1; j < spy.texts.length; j += 1) {
+        const b = spy.texts[j]!;
+        if (Math.abs(a.x - b.x) < 62) {
+          expect(Math.abs(a.y - b.y)).toBeGreaterThanOrEqual(28);
+        }
+      }
+    }
+  });
 });
