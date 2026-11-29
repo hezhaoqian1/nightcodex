@@ -1307,6 +1307,28 @@ function resolvePartnerSpeciesId(
   return undefined;
 }
 
+function alignEncounterSlotsToLead(
+  slots: readonly FloorEncounterEnemySlot[],
+  leadSpeciesId: string,
+): readonly FloorEncounterEnemySlot[] {
+  const leadIdx = slots.findIndex((s) => s.speciesId.trim() === leadSpeciesId);
+  if (leadIdx <= 0) {
+    return slots;
+  }
+  const leadSlot = slots[leadIdx]!;
+  const aligned: FloorEncounterEnemySlot[] = [{ ...leadSlot, row: 'front' }];
+  for (let idx = 0; idx < slots.length; idx += 1) {
+    if (idx === leadIdx) {
+      continue;
+    }
+    const other = slots[idx];
+    if (other !== undefined) {
+      aligned.push({ ...other, row: 'back' });
+    }
+  }
+  return aligned;
+}
+
 function resolveEncounterEnemySlots(
   encounter: EncounterNode,
   floor: number,
@@ -1315,23 +1337,35 @@ function resolveEncounterEnemySlots(
   if (content === undefined || content.encounters.length === 0) {
     return undefined;
   }
+  const leadSpeciesId = encounter.speciesId.trim();
   const activeWithSlots = content.encounters.filter(
     (entry) =>
       entry.floorMin <= floor &&
       floor <= entry.floorMax &&
-      entry.speciesId.trim() === encounter.speciesId &&
+      entry.speciesId.trim() === leadSpeciesId &&
       entry.enemySlots !== undefined &&
       entry.enemySlots.length > 0,
   );
-  const exact = activeWithSlots.find((entry) => entry.tier === encounter.tier);
+  const pickAlignedForTier = (
+    tier: EncounterNode['tier'],
+  ): readonly FloorEncounterEnemySlot[] | undefined => {
+    const tierEntries = activeWithSlots.filter((entry) => entry.tier === tier);
+    const chosen =
+      tierEntries.find((entry) => entry.enemySlots?.[0]?.speciesId.trim() === leadSpeciesId) ??
+      tierEntries[0];
+    return chosen?.enemySlots !== undefined
+      ? alignEncounterSlotsToLead(chosen.enemySlots, leadSpeciesId)
+      : undefined;
+  };
+  const exact = pickAlignedForTier(encounter.tier);
   if (exact !== undefined) {
-    return exact.enemySlots;
+    return exact;
   }
   // Promoted Floor-5 Guardian Bosses draw from eliteEntries when no boss entry exists on that floor
   if (encounter.tier === 'boss') {
-    const eliteFallback = activeWithSlots.find((entry) => entry.tier === 'elite');
+    const eliteFallback = pickAlignedForTier('elite');
     if (eliteFallback !== undefined) {
-      return eliteFallback.enemySlots;
+      return eliteFallback;
     }
   }
   return undefined;
