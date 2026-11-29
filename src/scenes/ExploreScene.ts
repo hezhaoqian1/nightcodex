@@ -677,6 +677,7 @@ export class ExploreScene extends Phaser.Scene {
   private playerGlideFrom: Point2D | null = null;
   private playerGlideTo: Point | null = null;
   private playerGlideElapsedSec = 0;
+  private playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
   private playerGlideLinear = false;
   private playerWallBump: { dx: number; dy: number; elapsedSec: number; durationSec: number } | null = null;
   private shrineBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null = null;
@@ -1544,11 +1545,12 @@ export class ExploreScene extends Phaser.Scene {
     // Spatial walk & roamer glides ALWAYS run smoothly even when OS prefers-reduced-motion is active
     if (this.playerGlideFrom !== null && this.playerGlideTo !== null) {
       this.playerGlideElapsedSec += dtSec;
-      const graceSec = this.heldMoveDirs.length > 0 ? 0.025 : 0;
-      if (this.playerGlideElapsedSec >= PLAYER_STEP_GLIDE_SEC + graceSec) {
+      const graceSec = this.heldMoveDirs.length > 0 ? MAX_DELTA_SEC : 0;
+      if (this.playerGlideElapsedSec >= this.playerGlideDurationSec + graceSec) {
         this.playerGlideFrom = null;
         this.playerGlideTo = null;
         this.playerGlideElapsedSec = 0;
+        this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
         this.playerGlideLinear = false;
         this.stageDirty = true;
       }
@@ -1603,8 +1605,8 @@ export class ExploreScene extends Phaser.Scene {
       !this.pactReplaceModal?.isOpen()
     ) {
       this.heldMoveCooldownSec -= dtSec;
-      if (this.heldMoveCooldownSec <= 0.0005) {
-        const carryoverSec = clamp(-this.heldMoveCooldownSec, 0, HOLD_MOVE_INTERVAL_SEC * 0.45);
+      if (this.heldMoveCooldownSec <= 0) {
+        const carryoverSec = clamp(-this.heldMoveCooldownSec, 0, HOLD_MOVE_INTERVAL_SEC * 0.5);
         const activeDir = this.heldMoveDirs[this.heldMoveDirs.length - 1]?.dir;
         if (activeDir !== undefined) {
           this.heldMoveCooldownSec = Math.max(0.02, HOLD_MOVE_INTERVAL_SEC - carryoverSec);
@@ -1848,12 +1850,16 @@ export class ExploreScene extends Phaser.Scene {
 
   private scheduleDebouncedRunSave(): void {
     this.runSaveDirty = true;
-    if (this.pendingRunSaveTimer !== null) {
-      return;
-    }
+    // True debounce: reset the timer on every explore step and defer synchronous
+    // localStorage writes while a movement key is actively held so mid-walk saves
+    // never cause periodic 350ms frame pacing spikes.
+    this.cancelPendingRunSave();
     this.pendingRunSaveTimer = setTimeout(() => {
       this.pendingRunSaveTimer = null;
       if (!this.runSaveDirty || this.cleanedUp || this.runState === null || !this.persistRun) {
+        return;
+      }
+      if (this.heldMoveDirs.length > 0 && this.runState.phase === 'explore') {
         return;
       }
       this.runSaveDirty = false;
@@ -2144,6 +2150,15 @@ export class ExploreScene extends Phaser.Scene {
   private clearHeldMovement(): void {
     this.heldMoveDirs.length = 0;
     this.heldMoveCooldownSec = 0;
+    if (
+      this.runSaveDirty &&
+      this.persistRun &&
+      !this.cleanedUp &&
+      this.runState !== null &&
+      this.runState.phase === 'explore'
+    ) {
+      this.scheduleDebouncedRunSave();
+    }
   }
 
   private getCurrentPlayerVisualPos(fallback: Point): Point2D {
@@ -2152,7 +2167,7 @@ export class ExploreScene extends Phaser.Scene {
         this.playerGlideFrom,
         this.playerGlideTo,
         this.playerGlideElapsedSec,
-        PLAYER_STEP_GLIDE_SEC,
+        this.playerGlideDurationSec,
         false,
         this.playerGlideLinear ? 'linear' : 'ease',
       );
@@ -2182,6 +2197,16 @@ export class ExploreScene extends Phaser.Scene {
     const idx = this.heldMoveDirs.findIndex((entry) => entry.code === event.code);
     if (idx >= 0) {
       this.heldMoveDirs.splice(idx, 1);
+    }
+    if (
+      this.heldMoveDirs.length === 0 &&
+      this.runSaveDirty &&
+      this.persistRun &&
+      !this.cleanedUp &&
+      this.runState !== null &&
+      this.runState.phase === 'explore'
+    ) {
+      this.scheduleDebouncedRunSave();
     }
   }
 
@@ -2626,6 +2651,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
       this.playerGlideElapsedSec = 0;
+      this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
       this.playerGlideLinear = false;
       this.playerWallBump = null;
       this.shrineBurst = null;
@@ -2653,13 +2679,23 @@ export class ExploreScene extends Phaser.Scene {
       nextState.pendingShrineOffer == null &&
       manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
     ) {
-      // Chain smoothly from the currently drawn visual position instead of snapping back to tile center
+      // Chain smoothly from the currently drawn visual position and lock velocity <= 1 / PLAYER_STEP_GLIDE_SEC
       const curVisual = this.getCurrentPlayerVisualPos(prevState.dungeon.playerPos);
+      const segDist = Math.hypot(
+        nextState.dungeon.playerPos.x - curVisual.x,
+        nextState.dungeon.playerPos.y - curVisual.y,
+      );
+      const glideDurationSec =
+        segDist > 1.001 ? PLAYER_STEP_GLIDE_SEC * segDist : PLAYER_STEP_GLIDE_SEC;
       this.playerWallBump = null;
       this.playerGlideFrom = curVisual;
       this.playerGlideTo = { ...nextState.dungeon.playerPos };
-      this.playerGlideElapsedSec = clamp(glideCarryoverSec, 0, PLAYER_STEP_GLIDE_SEC * 0.5);
+      this.playerGlideDurationSec = glideDurationSec;
+      this.playerGlideElapsedSec = clamp(glideCarryoverSec, 0, glideDurationSec * 0.5);
       this.playerGlideLinear = this.heldMoveDirs.length > 0;
+      if (this.heldMoveDirs.length > 0 && glideDurationSec > PLAYER_STEP_GLIDE_SEC + 0.0005) {
+        this.heldMoveCooldownSec = Math.max(0.02, glideDurationSec - this.playerGlideElapsedSec);
+      }
     } else if (
       nextState.phase !== 'explore' ||
       nextState.pendingShrineOffer != null ||
@@ -2674,6 +2710,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
       this.playerGlideElapsedSec = 0;
+      this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
       this.playerGlideLinear = false;
     }
 
@@ -3343,7 +3380,8 @@ export class ExploreScene extends Phaser.Scene {
       if (isStepGliding && this.playerGlideFrom !== null) {
         const fromCx = originX + (this.playerGlideFrom.x + 0.5) * tileSize;
         const fromCy = originY + (this.playerGlideFrom.y + 0.5) * tileSize;
-        const wakeAlpha = 0.34 * (1 - clamp(this.playerGlideElapsedSec / PLAYER_STEP_GLIDE_SEC, 0, 1));
+        const wakeAlpha =
+          0.34 * (1 - clamp(this.playerGlideElapsedSec / Math.max(0.01, this.playerGlideDurationSec), 0, 1));
         if (wakeAlpha > 0.02) {
           ctx.save();
           ctx.strokeStyle = withAlpha(PALETTE.amberBright, wakeAlpha);
@@ -5435,6 +5473,7 @@ export class ExploreScene extends Phaser.Scene {
     this.playerGlideFrom = null;
     this.playerGlideTo = null;
     this.playerGlideElapsedSec = 0;
+    this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
     this.playerGlideLinear = false;
     this.playerWallBump = null;
     this.shrineBurst = null;

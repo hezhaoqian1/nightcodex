@@ -130,9 +130,10 @@ export interface StageRedrawDecisionInput {
   readonly vfxIntervalSec?: number;
 }
 
-// Slight tolerance below 16.67ms (1/64s = 15.625ms) absorbs standard 60Hz VSync jitter
-// (16.4-16.66ms) without dropping frames while still pacing 120Hz/144Hz panels to 60 FPS.
-const DEFAULT_VFX_INTERVAL_SEC = 1 / 64;
+// Tolerance below 16.67ms (1/75s = 13.33ms) absorbs Windows/DWM 60Hz VSync jitter
+// (14.5-17.8ms) and 75Hz panels without dropping frames (which would otherwise double-step
+// smooth glides to ~0.21-0.24 tiles on the following frame) while still pacing 120Hz/144Hz panels.
+const DEFAULT_VFX_INTERVAL_SEC = 1 / 75;
 
 /**
  * Decides whether ExploreScene should redraw its 1280x720 stage canvas on an update tick.
