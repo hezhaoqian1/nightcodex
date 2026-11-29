@@ -50,6 +50,12 @@ export interface ShrineNode {
   readonly claimed: boolean;
 }
 
+export interface SanctuaryNode {
+  readonly id: string;
+  readonly pos: Point;
+  readonly used: boolean;
+}
+
 export interface DungeonFloor {
   readonly width: number;
   readonly height: number;
@@ -62,6 +68,7 @@ export interface DungeonFloor {
   readonly stairsPos: Point;
   readonly encounters: readonly EncounterNode[];
   readonly shrines: readonly ShrineNode[];
+  readonly sanctuaries?: readonly SanctuaryNode[];
   readonly visionRadius: number;
   readonly visible: readonly boolean[];
   readonly explored: readonly boolean[];
@@ -74,12 +81,13 @@ export interface DungeonConfig {
   readonly visionRadius?: number;
   readonly targetRooms?: number;
   readonly isBossFloor?: boolean;
+  readonly includeSanctuary?: boolean;
   readonly speciesPool?: readonly string[];
   readonly eliteSpeciesPool?: readonly string[];
   readonly bossSpeciesId?: string;
 }
 
-export type MoveOutcome = 'moved' | 'blocked' | 'encounter' | 'shrine' | 'stairs';
+export type MoveOutcome = 'moved' | 'blocked' | 'encounter' | 'shrine' | 'sanctuary' | 'stairs';
 
 export interface MoveResult {
   readonly floor: DungeonFloor;
@@ -87,6 +95,7 @@ export interface MoveResult {
   readonly outcome: MoveOutcome;
   readonly encounterId?: string;
   readonly shrineId?: string;
+  readonly sanctuaryId?: string;
 }
 
 export interface EncounterStepEvent {

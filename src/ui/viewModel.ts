@@ -163,6 +163,24 @@ export interface ShrineOfferView {
   readonly options: readonly RelicView[];
 }
 
+export interface SanctuaryPromptView {
+  readonly sanctuaryId: string;
+  readonly floor: number;
+  readonly floorHostility: number;
+  readonly livingCount: number;
+  readonly faintedCount: number;
+  readonly partyCount: number;
+  readonly kindleLivingHealPct: number;
+  readonly kindleRevivePct: number;
+  readonly kindleHostilityDelta: number;
+  readonly kindleTotalHeal: number;
+  readonly meditateHostilityRelief: number;
+  readonly meditateActualHostilityDelta: number;
+  readonly meditateLivingHealPct: number;
+  readonly meditateTotalHeal: number;
+  readonly meditateChargeGain: number;
+}
+
 export interface CodexBaseStatsView {
   readonly maxHp: number;
   readonly atk: number;
@@ -351,6 +369,7 @@ export interface UiViewModel {
   readonly onboarding?: OnboardingHintView | null;
   readonly relicToast?: RelicToastView | null;
   readonly shrineOffer?: ShrineOfferView | null;
+  readonly sanctuaryPrompt?: SanctuaryPromptView | null;
 }
 
 export interface UiViewModelSource {

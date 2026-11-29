@@ -18,6 +18,7 @@ export type {
   Point,
   Room,
   RoomKind,
+  SanctuaryNode,
   ShrineNode,
   TileKind,
 } from './types';
@@ -28,6 +29,7 @@ export {
   advanceEncounters,
   findPath,
   markEncounterResolved,
+  markSanctuaryUsed,
   markShrineClaimed,
   movePlayer,
 } from './movement';

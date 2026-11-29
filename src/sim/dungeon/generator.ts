@@ -22,6 +22,7 @@ import type {
   Point,
   Room,
   RoomKind,
+  SanctuaryNode,
   ShrineNode,
   TileKind,
 } from './types';
@@ -1098,6 +1099,91 @@ export function generateDungeonFloor(
     kind: r.kind,
   }));
 
+  // 8. Optional deterministic rest sanctuary placement (zero extra RNG; omitted unless opted in).
+  let sanctuaries: readonly SanctuaryNode[] | undefined;
+  if (config?.includeSanctuary === true) {
+    if (floorIndex < 2) {
+      sanctuaries = [];
+    } else {
+      const isFreeSanctuaryTile = (p: Point): boolean => {
+        if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) {
+          return false;
+        }
+        const idx = p.y * width + p.x;
+        const tile = tiles[idx];
+        if (tile === undefined || tile === 'wall' || tile === 'stairs_down') {
+          return false;
+        }
+        return occupied[idx] === 0 && (distFromSpawn[idx] ?? -1) >= 0;
+      };
+
+      let chosenPos: Point | undefined;
+      const nonSpawnRoomsForSanctuary = finalizedRooms.filter((r) => r.kind !== 'spawn');
+      const normalCenterCandidates = nonSpawnRoomsForSanctuary.filter(
+        (r) => r.kind === 'normal' && isFreeSanctuaryTile(r.center),
+      );
+      const otherCenterCandidates =
+        normalCenterCandidates.length > 0
+          ? normalCenterCandidates
+          : nonSpawnRoomsForSanctuary.filter((r) => isFreeSanctuaryTile(r.center));
+
+      if (otherCenterCandidates.length > 0) {
+        const sortedCenters = [...otherCenterCandidates].sort((a, b) => {
+          const da = manhattan(a.center, playerPos);
+          const db = manhattan(b.center, playerPos);
+          return da !== db ? da - db : a.id - b.id;
+        });
+        const pickedRoom = sortedCenters[Math.floor(sortedCenters.length / 2)];
+        if (pickedRoom !== undefined) {
+          chosenPos = { x: pickedRoom.center.x, y: pickedRoom.center.y };
+        }
+      }
+
+      if (chosenPos === undefined) {
+        const orderedRooms = [
+          ...nonSpawnRoomsForSanctuary.filter((r) => r.kind === 'normal'),
+          ...nonSpawnRoomsForSanctuary.filter((r) => r.kind !== 'normal'),
+          ...finalizedRooms.filter((r) => r.kind === 'spawn'),
+        ];
+        for (const room of orderedRooms) {
+          for (let y = room.y; y < room.y + room.height && chosenPos === undefined; y += 1) {
+            for (let x = room.x; x < room.x + room.width && chosenPos === undefined; x += 1) {
+              const p: Point = { x, y };
+              if (isFreeSanctuaryTile(p)) {
+                chosenPos = p;
+              }
+            }
+          }
+          if (chosenPos !== undefined) {
+            break;
+          }
+        }
+      }
+
+      if (chosenPos === undefined) {
+        for (let y = 1; y < height - 1 && chosenPos === undefined; y += 1) {
+          for (let x = 1; x < width - 1 && chosenPos === undefined; x += 1) {
+            const p: Point = { x, y };
+            if (isFreeSanctuaryTile(p)) {
+              chosenPos = p;
+            }
+          }
+        }
+      }
+
+      sanctuaries =
+        chosenPos !== undefined
+          ? [
+              {
+                id: `sanctuary_f${floorIndex}_0`,
+                pos: chosenPos,
+                used: false,
+              },
+            ]
+          : [];
+    }
+  }
+
   return {
     width,
     height,
@@ -1110,6 +1196,7 @@ export function generateDungeonFloor(
     stairsPos,
     encounters,
     shrines,
+    ...(sanctuaries !== undefined ? { sanctuaries } : {}),
     visionRadius,
     visible,
     explored,
