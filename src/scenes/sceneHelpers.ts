@@ -297,14 +297,29 @@ export interface WeaknessBenchAllyHint {
   readonly skillName: string;
 }
 
+type WeaknessSkillGate = 'charge' | 'cooldown' | 'stacks' | 'hp_pct' | 'other' | null;
+
 interface ResolvedWeaknessSkill {
   readonly skillId: string;
   readonly skillName: string;
   readonly keyHint: string;
   readonly castable: boolean;
+  readonly gate: WeaknessSkillGate;
+  readonly requiredStatusId?: string;
 }
 
 const ACTIVE_SKILL_KEY_HINTS = ['J', 'K', 'L'] as const;
+const DEFAULT_FALLBACK_SKILL_IDS = ['basic_strike', 'probe_weakness'] as const;
+const PROBE_WEAKNESS_DISPLAY_NAME = '压制破绽';
+const NON_WEAKNESS_DESC_SKILL_IDS: ReadonlySet<string> = new Set(['corrode_dissolve']);
+const STATUS_DISPLAY_LABELS: Readonly<Record<string, string>> = {
+  corrode: '腐蚀',
+  seal: '印记',
+  echo: '回声',
+  ember: '薪火',
+  weakness: '虚弱',
+};
+const SKILL_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, SkillDef>>();
 
 function skillDefAppliesWeakness(skill: SkillDef | undefined): boolean {
   if (!skill) {
@@ -337,15 +352,33 @@ function buildSkillLookup(content?: ContentPack): ReadonlyMap<string, SkillDef> 
   if (!content || !Array.isArray(content.skills)) {
     return null;
   }
+  const cached = SKILL_LOOKUP_CACHE.get(content);
+  if (cached !== undefined) {
+    return cached;
+  }
   const map = new Map<string, SkillDef>();
   for (const skill of content.skills) {
     map.set(skill.id, skill);
   }
+  SKILL_LOOKUP_CACHE.set(content, map);
   return map;
 }
 
+function getEffectiveSkillIds(unit: CreatureInstance): readonly string[] {
+  if (Array.isArray(unit.skillIds) && unit.skillIds.length > 0) {
+    return unit.skillIds;
+  }
+  return DEFAULT_FALLBACK_SKILL_IDS;
+}
+
 function readStatusStacks(unit: CreatureInstance | undefined, statusId: string): number {
-  if (!unit || !Array.isArray(unit.statuses)) {
+  if (!unit) {
+    return 0;
+  }
+  if (statusId === 'weakness') {
+    return Number.isFinite(unit.weakness) && unit.weakness > 0 ? Math.floor(unit.weakness) : 0;
+  }
+  if (!Array.isArray(unit.statuses)) {
     return 0;
   }
   let total = 0;
@@ -357,23 +390,49 @@ function readStatusStacks(unit: CreatureInstance | undefined, statusId: string):
   return total;
 }
 
-function isSkillDefCastableNow(
+function inferGateFromBlockedReason(
+  blockedReason: string | null | undefined,
+  costType?: SkillDef['cost']['type'],
+): WeaknessSkillGate {
+  if (typeof blockedReason === 'string') {
+    if (blockedReason.startsWith('冷却')) return 'cooldown';
+    if (blockedReason.startsWith('需充能')) return 'charge';
+    if (blockedReason === '气血不足') return 'hp_pct';
+    if (blockedReason.includes('「')) return 'stacks';
+  }
+  if (costType === 'charge' || costType === 'cooldown' || costType === 'stacks' || costType === 'hp_pct') {
+    return costType;
+  }
+  return 'other';
+}
+
+function evaluateWeaknessSkillGate(
   unit: CreatureInstance,
   skill: SkillDef,
   battle: BattleState | null,
   primaryFoe: CreatureInstance | undefined,
-): boolean {
+  options: { readonly turnAdvance: boolean; readonly slotView?: SkillSlotView },
+): {
+  readonly castable: boolean;
+  readonly gate: WeaknessSkillGate;
+  readonly requiredStatusId?: string;
+} {
   if (skill.trigger !== 'active') {
-    return false;
+    return { castable: false, gate: 'other' };
   }
+
   const cdKey = `${unit.uid}:${skill.id}`;
+  const cooldowns = battle?.skillCooldowns;
   const rawCd =
-    battle?.skillCooldowns !== undefined &&
-    Object.prototype.hasOwnProperty.call(battle.skillCooldowns, cdKey)
-      ? (battle.skillCooldowns[cdKey] ?? 0)
+    cooldowns !== undefined &&
+    cooldowns !== null &&
+    Object.prototype.hasOwnProperty.call(cooldowns, cdKey)
+      ? (cooldowns[cdKey] ?? 0)
       : 0;
-  if (Number.isFinite(rawCd) && rawCd > 0) {
-    return false;
+  const normalizedCd = Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
+  const effectiveCd = options.turnAdvance ? Math.max(0, normalizedCd - 1) : normalizedCd;
+  if (effectiveCd > 0) {
+    return { castable: false, gate: 'cooldown' };
   }
 
   const cost = skill.cost;
@@ -381,31 +440,125 @@ function isSkillDefCastableNow(
     cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
       ? Math.floor(cost.amount)
       : 0;
-  if (amount <= 0) {
-    return true;
-  }
-  switch (cost.type) {
-    case 'none':
-    case 'cooldown':
-      return true;
-    case 'charge':
-      return unit.charge >= amount;
-    case 'hp_pct': {
-      const clampedBp = Math.min(10000, amount);
-      const hpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
-      return unit.hp > hpCost;
-    }
-    case 'stacks': {
-      const statusId = cost.statusId?.trim() ?? '';
-      if (statusId.length > 0 && cost.from !== undefined) {
-        const holder = cost.from === 'self' ? unit : primaryFoe;
-        return readStatusStacks(holder, statusId) >= amount;
+  if (amount > 0) {
+    switch (cost.type) {
+      case 'none':
+      case 'cooldown':
+        break;
+      case 'charge':
+        if (unit.charge < amount) {
+          return { castable: false, gate: 'charge' };
+        }
+        break;
+      case 'hp_pct': {
+        if (
+          !options.turnAdvance &&
+          options.slotView?.castable === false &&
+          options.slotView.blockedReason === '气血不足'
+        ) {
+          return { castable: false, gate: 'hp_pct' };
+        }
+        const clampedBp = Math.min(10000, amount);
+        const hpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+        if (unit.hp <= hpCost) {
+          return { castable: false, gate: 'hp_pct' };
+        }
+        break;
       }
-      return unit.charge >= amount;
+      case 'stacks': {
+        const statusId = cost.statusId?.trim() ?? '';
+        if (statusId.length > 0 && cost.from !== undefined) {
+          const holder = cost.from === 'self' ? unit : primaryFoe;
+          const rawStacks = readStatusStacks(holder, statusId);
+          // Living switch advances a turn, and EOT corrode decays enemy/self corrode by 1.
+          const effectiveStacks =
+            options.turnAdvance && statusId === 'corrode'
+              ? Math.max(0, rawStacks - 1)
+              : rawStacks;
+          if (effectiveStacks < amount) {
+            return { castable: false, gate: 'stacks', requiredStatusId: statusId };
+          }
+        } else if (unit.charge < amount) {
+          return { castable: false, gate: 'charge' };
+        }
+        break;
+      }
+      default:
+        break;
     }
-    default:
-      return true;
   }
+
+  // For skills whose weakness only comes from `detonate_status(bonusEffect: 'weakness')`
+  // (e.g. `corrode_sulfur`, `echo_undertow`), verify target actually holds >0 stacks to detonate.
+  if (Array.isArray(skill.effects) && skill.effects.length > 0) {
+    const hasDirectWeakness = skill.effects.some(
+      (eff) => eff.kind === 'apply_status' && eff.statusId === 'weakness' && eff.stacks > 0,
+    );
+    if (!hasDirectWeakness) {
+      const detonateEffects = skill.effects.filter(
+        (eff): eff is Extract<(typeof skill.effects)[number], { readonly kind: 'detonate_status' }> =>
+          eff.kind === 'detonate_status' && eff.bonusEffect === 'weakness',
+      );
+      if (detonateEffects.length > 0) {
+        const anyDetonateReady = detonateEffects.some((eff) => {
+          const holder = eff.from === 'self' ? unit : primaryFoe;
+          const rawStacks = readStatusStacks(holder, eff.statusId);
+          const effectiveStacks =
+            options.turnAdvance && eff.statusId === 'corrode'
+              ? Math.max(0, rawStacks - 1)
+              : rawStacks;
+          return effectiveStacks > 0;
+        });
+        if (!anyDetonateReady) {
+          return {
+            castable: false,
+            gate: 'stacks',
+            requiredStatusId: detonateEffects[0]!.statusId,
+          };
+        }
+      }
+    }
+  }
+
+  if (!options.turnAdvance && options.slotView?.castable === false) {
+    return {
+      castable: false,
+      gate: inferGateFromBlockedReason(options.slotView.blockedReason, cost?.type),
+      ...(cost?.type === 'stacks' && cost.statusId ? { requiredStatusId: cost.statusId } : {}),
+    };
+  }
+
+  return { castable: true, gate: null };
+}
+
+function slot0GainsCharge(
+  unit: CreatureInstance | undefined,
+  skillById: ReadonlyMap<string, SkillDef> | null,
+): boolean {
+  if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0 || skillById === null) {
+    return false;
+  }
+  const skillIds = getEffectiveSkillIds(unit);
+  for (const skillId of skillIds) {
+    const def = skillById.get(skillId);
+    if (def !== undefined && def.trigger !== 'active') {
+      continue;
+    }
+    if (!def) {
+      return false;
+    }
+    if (typeof def.chargeGain === 'number' && Number.isFinite(def.chargeGain) && def.chargeGain > 0) {
+      return true;
+    }
+    if (
+      Array.isArray(def.effects) &&
+      def.effects.some((eff) => eff.kind === 'gain_charge' && eff.amount > 0)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return false;
 }
 
 function resolvePrimaryLivingFoe(battle: BattleState | null): CreatureInstance | undefined {
@@ -439,31 +592,33 @@ function resolveActiveWeaknessSkillsForUnit(
   battle: BattleState | null,
   primaryFoe: CreatureInstance | undefined,
   skillById: ReadonlyMap<string, SkillDef> | null,
+  turnAdvance = false,
 ): readonly ResolvedWeaknessSkill[] {
-  if (!unit) {
+  if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return [];
   }
 
   const slotViewById = new Map<string, SkillSlotView>();
   if (Array.isArray(unitView?.skills)) {
-    for (const slot of unitView.skills) {
+    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
       slotViewById.set(slot.id, slot);
     }
   }
 
   const resolved: ResolvedWeaknessSkill[] = [];
   if (skillById !== null) {
-    const skillIds = Array.isArray(unit.skillIds) ? unit.skillIds : [];
+    const skillIds = getEffectiveSkillIds(unit);
     let activeSlotIdx = 0;
     for (const skillId of skillIds) {
       const def = skillById.get(skillId);
       if (def !== undefined && def.trigger !== 'active') {
         continue;
       }
-      const keyHint =
-        slotViewById.get(skillId)?.keyHint ??
-        ACTIVE_SKILL_KEY_HINTS[activeSlotIdx] ??
-        String(activeSlotIdx + 1);
+      if (activeSlotIdx >= ACTIVE_SKILL_KEY_HINTS.length) {
+        break;
+      }
+      const slotView = slotViewById.get(skillId);
+      const keyHint = slotView?.keyHint ?? ACTIVE_SKILL_KEY_HINTS[activeSlotIdx]!;
       activeSlotIdx += 1;
 
       const appliesWeakness = skillId === 'probe_weakness' || skillDefAppliesWeakness(def);
@@ -471,46 +626,86 @@ function resolveActiveWeaknessSkillsForUnit(
         continue;
       }
 
-      const slotView = slotViewById.get(skillId);
       const skillName =
-        slotView?.name ?? def?.name ?? (skillId === 'probe_weakness' ? '探破虚实' : skillId);
-      const castable =
-        typeof slotView?.castable === 'boolean'
-          ? slotView.castable
-          : def !== undefined
-            ? isSkillDefCastableNow(unit, def, battle, primaryFoe)
-            : true;
-      resolved.push({ skillId, skillName, keyHint, castable });
+        slotView?.name ??
+        def?.name ??
+        (skillId === 'probe_weakness' ? PROBE_WEAKNESS_DISPLAY_NAME : skillId);
+      if (skillId === 'probe_weakness') {
+        resolved.push({
+          skillId,
+          skillName,
+          keyHint,
+          castable: true,
+          gate: null,
+        });
+        continue;
+      }
+
+      const gateInfo =
+        def !== undefined
+          ? evaluateWeaknessSkillGate(unit, def, battle, primaryFoe, { turnAdvance, slotView })
+          : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
+      resolved.push({
+        skillId,
+        skillName,
+        keyHint,
+        castable: gateInfo.castable,
+        gate: gateInfo.gate,
+        ...(gateInfo.requiredStatusId !== undefined
+          ? { requiredStatusId: gateInfo.requiredStatusId }
+          : {}),
+      });
     }
     return resolved;
   }
 
-  // Fallback when ContentPack is omitted: inspect projected SkillSlotView metadata.
+  // Fallback when ContentPack is omitted: inspect projected SkillSlotView metadata (max 3 slots).
   if (Array.isArray(unitView?.skills) && unitView.skills.length > 0) {
-    for (const slot of unitView.skills) {
+    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+      if (NON_WEAKNESS_DESC_SKILL_IDS.has(slot.id)) {
+        continue;
+      }
       const looksLikeWeakness =
         slot.id === 'probe_weakness' ||
         (typeof slot.description === 'string' && slot.description.includes('虚弱'));
       if (!looksLikeWeakness) {
         continue;
       }
+      const cdRem =
+        typeof slot.cooldownRemaining === 'number' && Number.isFinite(slot.cooldownRemaining)
+          ? Math.max(0, Math.floor(slot.cooldownRemaining))
+          : 0;
+      const blockedByCdOnly =
+        slot.castable === false &&
+        cdRem > 0 &&
+        (slot.blockedReason === null ||
+          slot.blockedReason === undefined ||
+          slot.blockedReason.startsWith('冷却'));
+      const castable =
+        turnAdvance && blockedByCdOnly ? cdRem <= 1 : slot.castable !== false;
+      const gate: WeaknessSkillGate = castable
+        ? null
+        : inferGateFromBlockedReason(slot.blockedReason);
       resolved.push({
         skillId: slot.id,
         skillName: slot.name,
         keyHint: slot.keyHint,
-        castable: slot.castable !== false,
+        castable,
+        gate,
       });
     }
     return resolved;
   }
 
-  if (Array.isArray(unit.skillIds) && unit.skillIds.includes('probe_weakness')) {
-    const idx = unit.skillIds.indexOf('probe_weakness');
+  const effectiveSkillIds = getEffectiveSkillIds(unit).slice(0, ACTIVE_SKILL_KEY_HINTS.length);
+  const probeIdx = effectiveSkillIds.indexOf('probe_weakness');
+  if (probeIdx >= 0) {
     resolved.push({
       skillId: 'probe_weakness',
-      skillName: '探破虚实',
-      keyHint: ACTIVE_SKILL_KEY_HINTS[idx] ?? 'K',
+      skillName: PROBE_WEAKNESS_DISPLAY_NAME,
+      keyHint: ACTIVE_SKILL_KEY_HINTS[probeIdx] ?? 'K',
       castable: true,
+      gate: null,
     });
   }
   return resolved;
@@ -519,17 +714,19 @@ function resolveActiveWeaknessSkillsForUnit(
 /**
  * Pure helper detecting whether a creature possesses any weakness-applying skill
  * (`apply_status` with `statusId: 'weakness'`, `detonate_status` with `bonusEffect: 'weakness'`,
- * or legacy `weaknessStacks > 0` / `effect === 'apply_weakness'`).
+ * legacy `weaknessStacks > 0` / `effect === 'apply_weakness'`, or default `[K] probe_weakness`
+ * when `unit.skillIds` is empty per `combat.ts:452-478`).
  */
 export function unitHasWeaknessSkill(
   unit: CreatureInstance | null | undefined,
   content?: ContentPack,
 ): boolean {
-  if (!unit || !Array.isArray(unit.skillIds) || unit.skillIds.length === 0) {
+  if (!unit) {
     return false;
   }
+  const skillIds = getEffectiveSkillIds(unit);
   const skillById = buildSkillLookup(content);
-  for (const skillId of unit.skillIds) {
+  for (const skillId of skillIds) {
     if (skillId === 'probe_weakness') {
       return true;
     }
@@ -542,8 +739,9 @@ export function unitHasWeaknessSkill(
 
 /**
  * Pure helper that checks whether the active ally currently lacks an immediately usable
- * weakness-applying skill and, if so, finds the first living bench ally that can apply
- * weakness (preferring bench allies with an immediately castable active weakness skill).
+ * weakness-applying skill and, if so, finds the first living bench ally whose weakness skill
+ * will actually be ready to cast on switch-in (mirroring sim turn-advance semantics for
+ * living switches vs zero-advance forced switches when the active ally has fainted).
  */
 export function findWeaknessBenchAlly(
   state: RunState,
@@ -557,23 +755,29 @@ export function findWeaknessBenchAlly(
 
   const activeIndex = state.party.activeIndex;
   const activeMember = members[activeIndex];
+  const activeAlive =
+    activeMember !== undefined && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
   const primaryFoe = resolvePrimaryLivingFoe(state.battle);
   const skillById = buildSkillLookup(content);
 
-  const activeView =
-    activeMember !== undefined ? findPartyUnitView(snapshot, activeMember, activeIndex) : undefined;
-  const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
-    activeMember,
-    activeView,
-    state.battle,
-    primaryFoe,
-    skillById,
-  );
-  if (activeWeaknessSkills.some((sk) => sk.castable)) {
-    return null;
+  if (activeAlive) {
+    const activeView = findPartyUnitView(snapshot, activeMember, activeIndex);
+    const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
+      activeMember,
+      activeView,
+      state.battle,
+      primaryFoe,
+      skillById,
+      false,
+    );
+    if (activeWeaknessSkills.some((sk) => sk.castable)) {
+      return null;
+    }
   }
 
-  let fallbackBench: WeaknessBenchAllyHint | null = null;
+  // Living switch consumes a turn (CD -1, enemy corrode -1); forced switch when active fainted does not.
+  const switchAdvancesTurn = activeAlive;
+
   for (let idx = 0; idx < members.length; idx += 1) {
     if (idx === activeIndex) {
       continue;
@@ -589,34 +793,27 @@ export function findWeaknessBenchAlly(
       state.battle,
       primaryFoe,
       skillById,
+      switchAdvancesTurn,
     );
-    if (benchWeaknessSkills.length === 0) {
+    const readySkill = benchWeaknessSkills.find((sk) => sk.castable);
+    if (readySkill === undefined) {
       continue;
     }
 
     const displayName =
       memberView?.name ??
-      content?.species.find((s) => s.id === member.speciesId)?.name ??
+      (Array.isArray(content?.species)
+        ? content.species.find((s) => s.id === member.speciesId)?.name
+        : undefined) ??
       member.speciesId;
-    const castableSkill = benchWeaknessSkills.find((sk) => sk.castable);
-    if (castableSkill !== undefined) {
-      return {
-        slotNumber: idx + 1,
-        name: displayName,
-        skillName: castableSkill.skillName,
-      };
-    }
-
-    if (fallbackBench === null && activeWeaknessSkills.length === 0) {
-      fallbackBench = {
-        slotNumber: idx + 1,
-        name: displayName,
-        skillName: benchWeaknessSkills[0]!.skillName,
-      };
-    }
+    return {
+      slotNumber: idx + 1,
+      name: displayName,
+      skillName: readySkill.skillName,
+    };
   }
 
-  return fallbackBench;
+  return null;
 }
 
 /**
@@ -659,7 +856,62 @@ export function resolveExploreOnboardingHint(
       return null;
     }
 
-    if (snapshot.battle?.binding?.conditionMet === false) {
+    const members = Array.isArray(state.party?.members) ? state.party.members : [];
+    const activeMember = members[state.party.activeIndex];
+    const activeFainted =
+      activeMember !== undefined && (!Number.isFinite(activeMember.hp) || activeMember.hp <= 0);
+
+    const bindingView = snapshot.battle?.binding ?? null;
+    const conditionMet = bindingView !== null ? bindingView.conditionMet : state.battle.pactFactors.conditionMet;
+    const rawChanceBp = state.battle.pactFactors.chanceBp;
+    const chancePct =
+      bindingView !== null
+        ? bindingView.chancePct
+        : Number.isFinite(rawChanceBp)
+          ? Math.round(rawChanceBp / 100)
+          : 0;
+    const isUntouched = primaryFoe.hp === primaryFoe.maxHp;
+
+    // When active ally has fainted, combat.ts rejects skills & [P] (`no_active_creature`) until switched.
+    if (activeFainted) {
+      const livingBenchIdx = members.findIndex(
+        (m, idx) =>
+          idx !== state.party.activeIndex &&
+          m !== undefined &&
+          Number.isFinite(m.hp) &&
+          m.hp > 0,
+      );
+      if (livingBenchIdx < 0) {
+        return null;
+      }
+      const needsWeaknessSetup =
+        conditionMet === false || (primaryFoe.weakness === 0 && (isUntouched || chancePct < 40));
+      if (needsWeaknessSetup) {
+        const bench = findWeaknessBenchAlly(state, snapshot, content);
+        if (bench !== null) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '首战指引 · 2/2',
+            text: `当前主战已倒下：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`,
+            highlightAction: 'skill0',
+          };
+        }
+        return {
+          mode: 'battle_attack',
+          stepTag: '首战指引 · 2/2',
+          text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再借挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`,
+          highlightAction: 'skill0',
+        };
+      }
+      return {
+        mode: 'battle_attack',
+        stepTag: '首战指引 · 2/2',
+        text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再按 [P] 尝试结契入谱！`,
+        highlightAction: 'skill0',
+      };
+    }
+
+    if (conditionMet === false) {
       return {
         mode: 'battle_attack',
         stepTag: '首战指引 · 2/2',
@@ -668,13 +920,8 @@ export function resolveExploreOnboardingHint(
       };
     }
 
-    const chancePct = snapshot.battle?.binding?.chancePct ?? 0;
-    const isUntouched = primaryFoe.hp === primaryFoe.maxHp;
-
     if (primaryFoe.weakness === 0 && (isUntouched || chancePct < 40)) {
       const bench = findWeaknessBenchAlly(state, snapshot, content);
-      const members = state.party?.members ?? [];
-      const activeMember = members[state.party.activeIndex];
       const activeView =
         activeMember !== undefined
           ? findPartyUnitView(snapshot, activeMember, state.party.activeIndex)
@@ -686,6 +933,7 @@ export function resolveExploreOnboardingHint(
         state.battle,
         primaryFoe,
         skillById,
+        false,
       );
 
       if (bench !== null) {
@@ -717,9 +965,32 @@ export function resolveExploreOnboardingHint(
 
       const activeGated = activeWeaknessSkills[0];
       if (activeGated !== undefined) {
-        const text = isUntouched
-          ? `先按 [J] 出招蓄能（双敌按 [Tab] 切目标），蓄满后施放「${activeGated.skillName}」或借遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
-          : `敌兽尚无虚弱：先按 [J] 蓄能施放「${activeGated.skillName}」或借遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+        let text: string;
+        if (activeGated.gate === 'charge') {
+          const isChargeLocked = readStatusStacks(activeMember, 'charge_lock') > 0;
+          const canGainChargeWithSlot0 = slot0GainsCharge(activeMember, skillById);
+          if (isChargeLocked) {
+            text = `当前处于封能状态暂无法蓄能：先出招周旋待封能解除后再施放「${activeGated.skillName}」，或借破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`;
+          } else if (canGainChargeWithSlot0) {
+            text = isUntouched
+              ? `先按 [J] 出招蓄能（双敌按 [Tab] 切目标），蓄满后施放「${activeGated.skillName}」或借遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
+              : `敌兽尚无虚弱：先按 [J] 蓄能施放「${activeGated.skillName}」或借遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+          } else {
+            text = `敌兽尚无虚弱：待充能就绪后施放「${activeGated.skillName}」，或借破盾遗物叠高虚弱（每层 +8% 结契率）后再按 [P] 结契！`;
+          }
+        } else if (activeGated.gate === 'cooldown') {
+          text = `「${activeGated.skillName}」尚在冷却中：先用其他招式周旋待冷却结束，或借破盾遗物叠高虚弱（每层 +8% 结契率）后再按 [P] 结契！`;
+        } else if (activeGated.gate === 'stacks') {
+          const statusLabel =
+            (activeGated.requiredStatusId !== undefined
+              ? STATUS_DISPLAY_LABELS[activeGated.requiredStatusId]
+              : undefined) ?? '前置状态';
+          text = `「${activeGated.skillName}」需先叠足「${statusLabel}」：先出招铺层后再施放挂弱，或借破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`;
+        } else if (activeGated.gate === 'hp_pct') {
+          text = `当前气血不足以发动「${activeGated.skillName}」：先稳住血线或借破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+        } else {
+          text = `敌兽尚无虚弱：先创造条件施放「${activeGated.skillName}」或借破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+        }
         return {
           mode: 'battle_attack',
           stepTag: '首战指引 · 2/2',

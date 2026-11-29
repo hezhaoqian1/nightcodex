@@ -257,10 +257,44 @@ function walkIntoFirstBattle(
     starterParty,
     content: CONTENT_PACK,
   });
-  const dirs = ['up', 'right', 'down', 'left'] as const;
-  for (let i = 0; i < 40 && state.phase !== 'battle'; i += 1) {
-    const dir = i < 5 ? 'up' : i < 10 ? 'right' : dirs[i % dirs.length]!;
-    state = step(state, { type: 'move', dir }, CONTENT_PACK);
+  const dirs = [
+    { dir: 'up' as const, dx: 0, dy: -1 },
+    { dir: 'down' as const, dx: 0, dy: 1 },
+    { dir: 'left' as const, dx: -1, dy: 0 },
+    { dir: 'right' as const, dx: 1, dy: 0 },
+  ];
+  for (let steps = 0; steps < 60 && state.phase !== 'battle'; steps += 1) {
+    const { width, height, tiles, playerPos, encounters } = state.dungeon;
+    const targets = new Set(
+      encounters.filter((e) => !e.resolved).map((e) => `${e.pos.x},${e.pos.y}`),
+    );
+    const startKey = `${playerPos.x},${playerPos.y}`;
+    const visited = new Set<string>([startKey]);
+    const queue: Array<{ x: number; y: number; firstDir: 'up' | 'down' | 'left' | 'right' | null }> = [
+      { x: playerPos.x, y: playerPos.y, firstDir: null },
+    ];
+    let chosenDir: 'up' | 'down' | 'left' | 'right' | null = null;
+    while (queue.length > 0 && chosenDir === null) {
+      const cur = queue.shift()!;
+      for (const d of dirs) {
+        const nx = cur.x + d.dx;
+        const ny = cur.y + d.dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const key = `${nx},${ny}`;
+        if (visited.has(key)) continue;
+        const tile = tiles[ny * width + nx];
+        if (tile === 'wall') continue;
+        visited.add(key);
+        const firstDir = cur.firstDir ?? d.dir;
+        if (targets.has(key)) {
+          chosenDir = firstDir;
+          break;
+        }
+        queue.push({ x: nx, y: ny, firstDir });
+      }
+    }
+    if (chosenDir === null) break;
+    state = step(state, { type: 'move', dir: chosenDir }, CONTENT_PACK);
   }
   expect(state.phase).toBe('battle');
   expect(state.battle).not.toBeNull();
@@ -339,10 +373,10 @@ describe('Track A: Option B Pact & Onboarding UX Honesty + Battle Switch Coach',
     // echo_eave has charge-2-gated echo_shatter which applies weakness
     expect(unitHasWeaknessSkill(echoEave!, CONTENT_PACK)).toBe(true);
 
-    // Null/empty safety
+    // Null safety + empty skillIds fallback (combat.ts:452-478 grants [K] probe_weakness)
     expect(unitHasWeaknessSkill(null, CONTENT_PACK)).toBe(false);
     expect(unitHasWeaknessSkill(undefined, CONTENT_PACK)).toBe(false);
-    expect(unitHasWeaknessSkill({ ...emberCandle!, skillIds: [] }, CONTENT_PACK)).toBe(false);
+    expect(unitHasWeaknessSkill({ ...emberCandle!, skillIds: [] }, CONTENT_PACK)).toBe(true);
 
     // Custom ContentPack verifying legacy apply_weakness, weaknessStacks, and detonate_status(bonusEffect: 'weakness')
     const legacySkills: readonly SkillDef[] = [
@@ -782,5 +816,666 @@ describe('Track A: Option B Pact & Onboarding UX Honesty + Battle Switch Coach',
     expect(exploreSrc).toMatch(
       /resolveExploreOnboardingHint\(\s*this\.runState,\s*snapshot,\s*this\.metaProgress\?\.runsAttempted \?\? 0,\s*this\.onboardingDismissed,\s*CONTENT_PACK,?\s*\)/,
     );
+  });
+
+  // ===========================================================================
+  // RedTeam Review Regression Suite (Blocking Issues #1-#4 + Polish)
+  // ===========================================================================
+
+  it('fainted active ally (hp <= 0) never gets coached to cast skills, and forced switch respects zero turn-advance', () => {
+    const base = walkIntoFirstBattle();
+    const foe = base.battle!.enemies[0]!;
+    const mossUid = base.party.members[1]!.uid;
+
+    // Case A: [2] 苔蚀兽 is active with hp=0, [1] 檐鸣兽 has 2 charge (ready on forced switch!)
+    const deadMossChargedEchoState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        activeIndex: 1,
+        members: base.party.members.map((m, idx) =>
+          idx === 1 ? { ...m, hp: 0 } : idx === 0 ? { ...m, charge: 2 } : m,
+        ),
+      },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, foe.maxHp - 12), weakness: 0 } : e,
+        ),
+        pactFactors: {
+          ...base.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const deadMossVm = projectRunStateToViewModel(deadMossChargedEchoState, {
+      content: CONTENT_PACK,
+    });
+    expect(
+      findWeaknessBenchAlly(deadMossChargedEchoState, deadMossVm, CONTENT_PACK),
+    ).toEqual({
+      slotNumber: 1,
+      name: '檐鸣兽',
+      skillName: '余音震律',
+    });
+    const deadMossHint = resolveExploreOnboardingHint(
+      deadMossChargedEchoState,
+      deadMossVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(deadMossHint?.mode).toBe('battle_attack');
+    expect(deadMossHint?.text).not.toContain('冷苔润契');
+    expect(deadMossHint?.text).toContain('[1]');
+    expect(deadMossHint?.text).toContain('檐鸣兽');
+    expect(deadMossHint?.text).toContain('余音震律');
+    expect(findForbiddenTerm(deadMossHint!.text)).toBeNull();
+
+    // Case B: [1] 檐鸣兽 is active with hp=0 (forced switch does NOT advance turn):
+    // - bench [2] 苔蚀兽 has uni_moss_dew on cd=1 -> NOT ready on forced switch!
+    const deadEchoMossCd1State: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        activeIndex: 0,
+        members: base.party.members.map((m, idx) => (idx === 0 ? { ...m, hp: 0 } : m)),
+      },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        skillCooldowns: { [`${mossUid}:uni_moss_dew`]: 1 },
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, foe.maxHp - 12), weakness: 0, statuses: [] } : e,
+        ),
+        pactFactors: {
+          ...base.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const deadEchoMossCd1Vm = projectRunStateToViewModel(deadEchoMossCd1State, {
+      content: CONTENT_PACK,
+    });
+    expect(
+      findWeaknessBenchAlly(deadEchoMossCd1State, deadEchoMossCd1Vm, CONTENT_PACK),
+    ).toBeNull();
+    const deadEchoHint = resolveExploreOnboardingHint(
+      deadEchoMossCd1State,
+      deadEchoMossCd1Vm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(deadEchoHint?.mode).toBe('battle_attack');
+    expect(deadEchoHint?.text).not.toContain('按 [J]');
+    expect(deadEchoHint?.text).not.toContain('冷苔润契');
+    expect(deadEchoHint?.text).toContain('[2]');
+    expect(findForbiddenTerm(deadEchoHint!.text)).toBeNull();
+
+    // Case C: forced switch does NOT decay enemy corrode -> foe corrode=2 IS enough for bench corrode_bloom!
+    const deadEchoCorrode2State: RunState = {
+      ...deadEchoMossCd1State,
+      battle: {
+        ...deadEchoMossCd1State.battle!,
+        skillCooldowns: { [`${mossUid}:uni_moss_dew`]: 2 },
+        enemies: deadEchoMossCd1State.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? { ...e, statuses: [{ id: 'corrode', stacks: 2, duration: 2 }] }
+            : e,
+        ),
+      },
+    };
+    const deadEchoCorrode2Vm = projectRunStateToViewModel(deadEchoCorrode2State, {
+      content: CONTENT_PACK,
+    });
+    expect(
+      findWeaknessBenchAlly(deadEchoCorrode2State, deadEchoCorrode2Vm, CONTENT_PACK),
+    ).toEqual({
+      slotNumber: 2,
+      name: '苔蚀兽',
+      skillName: '腐渊溃爆',
+    });
+
+    // Case D: fainted active ally + weakened foe -> combat.ts:3897 blocks [P] with no_active_creature,
+    // so onboarding must coach switching in a living ally before [P] instead of returning battle_pact!
+    const deadActiveWeakenedFoeState: RunState = {
+      ...deadMossChargedEchoState,
+      battle: {
+        ...deadMossChargedEchoState.battle!,
+        enemies: deadMossChargedEchoState.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, weakness: 2 } : e,
+        ),
+        pactFactors: {
+          ...deadMossChargedEchoState.battle!.pactFactors,
+          weakness: 2,
+          chanceBp: 4800,
+          conditionMet: true,
+        },
+      },
+    };
+    const deadActiveWeakenedVm = projectRunStateToViewModel(deadActiveWeakenedFoeState, {
+      content: CONTENT_PACK,
+    });
+    const deadPactHint = resolveExploreOnboardingHint(
+      deadActiveWeakenedFoeState,
+      deadActiveWeakenedVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(deadPactHint?.mode).toBe('battle_attack');
+    expect(deadPactHint?.text).toContain('[1]');
+    expect(deadPactHint?.text).toContain('[P]');
+    expect(findForbiddenTerm(deadPactHint!.text)).toBeNull();
+  });
+
+  it('bench switch coach never recommends unready bench skills and mirrors living-switch CD decrement & corrode EOT decay', () => {
+    const base = walkIntoFirstBattle();
+    const foe = base.battle!.enemies[0]!;
+    const mossUid = base.party.members[1]!.uid;
+
+    // 1. Active ember_candle (0 weakness skills), bench moss fainted, bench echo_eave has charge=0 (NOT castable!)
+    // -> must NOT return echo_eave or falsely claim "切出「檐鸣兽」施放「余音震律」"
+    const unreadyBenchState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        activeIndex: 2,
+        members: base.party.members.map((m, idx) =>
+          idx === 1 ? { ...m, hp: 0 } : idx === 0 ? { ...m, charge: 0 } : m,
+        ),
+      },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, foe.maxHp - 10), weakness: 0 } : e,
+        ),
+        pactFactors: {
+          ...base.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const unreadyBenchVm = projectRunStateToViewModel(unreadyBenchState, {
+      content: CONTENT_PACK,
+    });
+    expect(findWeaknessBenchAlly(unreadyBenchState, unreadyBenchVm, CONTENT_PACK)).toBeNull();
+    const unreadyHint = resolveExploreOnboardingHint(
+      unreadyBenchState,
+      unreadyBenchVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(unreadyHint?.mode).toBe('battle_attack');
+    expect(unreadyHint?.text).not.toContain('切出「檐鸣兽」');
+    expect(unreadyHint?.text).not.toContain('余音震律');
+    expect(findForbiddenTerm(unreadyHint!.text)).toBeNull();
+
+    // 2. Living switch advances a turn: bench moss uni_moss_dew with cd=1 WILL be ready next turn -> returned!
+    const livingSwitchCd1State: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        activeIndex: 0,
+        members: base.party.members.map((m, idx) => (idx === 0 ? { ...m, charge: 0 } : m)),
+      },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        skillCooldowns: { [`${mossUid}:uni_moss_dew`]: 1 },
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, foe.maxHp - 10), weakness: 0, statuses: [] } : e,
+        ),
+        pactFactors: {
+          ...base.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const livingSwitchCd1Vm = projectRunStateToViewModel(livingSwitchCd1State, {
+      content: CONTENT_PACK,
+    });
+    expect(
+      findWeaknessBenchAlly(livingSwitchCd1State, livingSwitchCd1Vm, CONTENT_PACK),
+    ).toEqual({
+      slotNumber: 2,
+      name: '苔蚀兽',
+      skillName: '冷苔润契',
+    });
+
+    // 3. Living switch with bench moss uni_moss_dew cd=2 -> STILL on CD (cd=1) next turn -> null!
+    const livingSwitchCd2State: RunState = {
+      ...livingSwitchCd1State,
+      battle: {
+        ...livingSwitchCd1State.battle!,
+        skillCooldowns: { [`${mossUid}:uni_moss_dew`]: 2 },
+      },
+    };
+    const livingSwitchCd2Vm = projectRunStateToViewModel(livingSwitchCd2State, {
+      content: CONTENT_PACK,
+    });
+    expect(
+      findWeaknessBenchAlly(livingSwitchCd2State, livingSwitchCd2Vm, CONTENT_PACK),
+    ).toBeNull();
+
+    // 4. Living switch decays enemy corrode by 1 at EOT:
+    // - enemy corrode=2 -> decays to 1 (< 2 required by corrode_bloom) -> NOT ready!
+    const livingSwitchCorrode2State: RunState = {
+      ...livingSwitchCd2State,
+      battle: {
+        ...livingSwitchCd2State.battle!,
+        enemies: livingSwitchCd2State.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, statuses: [{ id: 'corrode', stacks: 2, duration: 2 }] } : e,
+        ),
+      },
+    };
+    const livingSwitchCorrode2Vm = projectRunStateToViewModel(livingSwitchCorrode2State, {
+      content: CONTENT_PACK,
+    });
+    expect(
+      findWeaknessBenchAlly(livingSwitchCorrode2State, livingSwitchCorrode2Vm, CONTENT_PACK),
+    ).toBeNull();
+
+    // - enemy corrode=3 -> decays to 2 (>= 2 required by corrode_bloom) -> READY!
+    const livingSwitchCorrode3State: RunState = {
+      ...livingSwitchCd2State,
+      battle: {
+        ...livingSwitchCd2State.battle!,
+        enemies: livingSwitchCd2State.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, statuses: [{ id: 'corrode', stacks: 3, duration: 2 }] } : e,
+        ),
+      },
+    };
+    const livingSwitchCorrode3Vm = projectRunStateToViewModel(livingSwitchCorrode3State, {
+      content: CONTENT_PACK,
+    });
+    expect(
+      findWeaknessBenchAlly(livingSwitchCorrode3State, livingSwitchCorrode3Vm, CONTENT_PACK),
+    ).toEqual({
+      slotNumber: 2,
+      name: '苔蚀兽',
+      skillName: '腐渊溃爆',
+    });
+  });
+
+  it('active gated weakness coaching respects real gate reason (stacks, cooldown, charge_lock, hp_pct) without falsely saying 按 [J] 蓄能', () => {
+    const base = walkIntoFirstBattle();
+    const foe = base.battle!.enemies[0]!;
+    const mossUid = base.party.members[1]!.uid;
+
+    // 1. corrode_moss active with uni_moss_dew on cd=2 and enemy corrode=0 -> stack-gated (腐渊溃爆 needs 腐蚀)
+    const mossOnCdState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        activeIndex: 1,
+        members: base.party.members.map((m, idx) => (idx === 0 ? { ...m, charge: 0 } : m)),
+      },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        skillCooldowns: { [`${mossUid}:uni_moss_dew`]: 2 },
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, foe.maxHp - 12), weakness: 0, statuses: [] } : e,
+        ),
+        pactFactors: {
+          ...base.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const mossOnCdVm = projectRunStateToViewModel(mossOnCdState, { content: CONTENT_PACK });
+    const mossOnCdHint = resolveExploreOnboardingHint(
+      mossOnCdState,
+      mossOnCdVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(mossOnCdHint?.mode).toBe('battle_attack');
+    expect(mossOnCdHint?.text).not.toContain('蓄能');
+    expect(mossOnCdHint?.text).toContain('腐蚀');
+    expect(findForbiddenTerm(mossOnCdHint!.text)).toBeNull();
+
+    // 2. echo_well active with uni_night_tide on cd=2 -> cooldown-gated (no "蓄能")
+    const wellBase = walkIntoFirstBattle([{ speciesId: 'echo_well' }]);
+    const wellUid = wellBase.party.members[0]!.uid;
+    const wellFoe = wellBase.battle!.enemies[0]!;
+    const wellCdState: RunState = {
+      ...wellBase,
+      battle: {
+        ...wellBase.battle!,
+        turn: 2,
+        skillCooldowns: { [`${wellUid}:uni_night_tide`]: 2 },
+        enemies: wellBase.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, wellFoe.maxHp - 10), weakness: 0 } : e,
+        ),
+        pactFactors: {
+          ...wellBase.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const wellCdVm = projectRunStateToViewModel(wellCdState, { content: CONTENT_PACK });
+    const wellCdHint = resolveExploreOnboardingHint(wellCdState, wellCdVm, 0, false, CONTENT_PACK);
+    expect(wellCdHint?.mode).toBe('battle_attack');
+    expect(wellCdHint?.text).not.toContain('蓄能');
+    expect(wellCdHint?.text).toContain('冷却');
+    expect(findForbiddenTerm(wellCdHint!.text)).toBeNull();
+
+    // 3. echo_eave active at charge=0 WITH charge_lock status (and bench moss fainted) -> no "按 [J] 蓄能"
+    const chargeLockedState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        activeIndex: 0,
+        members: base.party.members.map((m, idx) =>
+          idx === 0
+            ? { ...m, charge: 0, statuses: [{ id: 'charge_lock', stacks: 1, duration: 1 }] }
+            : idx === 1
+              ? { ...m, hp: 0 }
+              : m,
+        ),
+      },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, foe.maxHp - 12), weakness: 0 } : e,
+        ),
+        pactFactors: {
+          ...base.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const chargeLockedVm = projectRunStateToViewModel(chargeLockedState, { content: CONTENT_PACK });
+    const chargeLockedHint = resolveExploreOnboardingHint(
+      chargeLockedState,
+      chargeLockedVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(chargeLockedHint?.mode).toBe('battle_attack');
+    expect(chargeLockedHint?.text).not.toContain('按 [J] 蓄能');
+    expect(chargeLockedHint?.text).toContain('封能');
+    expect(findForbiddenTerm(chargeLockedHint!.text)).toBeNull();
+
+    // 4. ember_pine active with hp too low to pay hp_pct cost of 灼松饲焰 -> no "蓄能", mentions 气血不足
+    const pineBase = walkIntoFirstBattle([{ speciesId: 'ember_pine' }]);
+    const pineFoe = pineBase.battle!.enemies[0]!;
+    const pineLowHpState: RunState = {
+      ...pineBase,
+      party: {
+        ...pineBase.party,
+        members: pineBase.party.members.map((m) => ({ ...m, hp: 5 })),
+      },
+      battle: {
+        ...pineBase.battle!,
+        turn: 2,
+        enemies: pineBase.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, pineFoe.maxHp - 10), weakness: 0 } : e,
+        ),
+        pactFactors: {
+          ...pineBase.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const pineLowHpVm = projectRunStateToViewModel(pineLowHpState, { content: CONTENT_PACK });
+    const pineLowHpHint = resolveExploreOnboardingHint(
+      pineLowHpState,
+      pineLowHpVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(pineLowHpHint?.mode).toBe('battle_attack');
+    expect(pineLowHpHint?.text).not.toContain('蓄能');
+    expect(pineLowHpHint?.text).toContain('气血不足');
+    expect(findForbiddenTerm(pineLowHpHint!.text)).toBeNull();
+  });
+
+  it('recognizes default [K] probe_weakness (压制破绽) on empty skillIds, enforces 3-slot cap, checks detonate target stacks, avoids corrode_dissolve false-positive, and falls back when snapshot.battle is null', () => {
+    const base = walkIntoFirstBattle();
+    const foe = base.battle!.enemies[0]!;
+
+    // 1. Empty skillIds defaults to [J] basic_strike + [K] probe_weakness (压制破绽) even with CONTENT_PACK passed
+    const emptySkillIdsState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        activeIndex: 0,
+        members: base.party.members.map((m, idx) => (idx === 0 ? { ...m, skillIds: [] } : m)),
+      },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, foe.maxHp - 10), weakness: 0 } : e,
+        ),
+        pactFactors: {
+          ...base.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const emptySkillIdsVm = projectRunStateToViewModel(emptySkillIdsState, {
+      content: CONTENT_PACK,
+    });
+    expect(findWeaknessBenchAlly(emptySkillIdsState, emptySkillIdsVm, CONTENT_PACK)).toBeNull();
+    const probeHint = resolveExploreOnboardingHint(
+      emptySkillIdsState,
+      emptySkillIdsVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(probeHint?.mode).toBe('battle_attack');
+    expect(probeHint?.text).toContain('[K]');
+    expect(probeHint?.text).toContain('压制破绽');
+    expect(probeHint?.text).not.toContain('探破虚实');
+    expect(findForbiddenTerm(probeHint!.text)).toBeNull();
+
+    // 2. 3-slot active cap: a 4th active skill (slot index 3) beyond [J]/[K]/[L] is NOT coached
+    const fourSkillState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        activeIndex: 2,
+        members: base.party.members.map((m, idx) =>
+          idx === 2
+            ? {
+                ...m,
+                skillIds: ['ember_kindle', 'ember_sear', 'ember_pyre', 'uni_moss_dew'],
+              }
+            : idx === 1
+              ? { ...m, hp: 0 }
+              : { ...m, charge: 0 },
+        ),
+      },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, foe.maxHp - 10), weakness: 0 } : e,
+        ),
+        pactFactors: {
+          ...base.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const fourSkillVm = projectRunStateToViewModel(fourSkillState, { content: CONTENT_PACK });
+    const fourSkillHint = resolveExploreOnboardingHint(
+      fourSkillState,
+      fourSkillVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(fourSkillHint?.mode).toBe('battle_attack');
+    expect(fourSkillHint?.text).not.toContain('[4]');
+    expect(fourSkillHint?.text).not.toContain('冷苔润契');
+
+    // 3. detonate_status(bonusEffect: 'weakness') without stack cost (corrode_sulfur) needs foe corrode > 0
+    const fumeBase = walkIntoFirstBattle([
+      { speciesId: 'ember_candle' },
+      { speciesId: 'corrode_fume' },
+    ]);
+    const fumeFoe = fumeBase.battle!.enemies[0]!;
+    const fumeNoCorrodeState: RunState = {
+      ...fumeBase,
+      party: {
+        ...fumeBase.party,
+        activeIndex: 0,
+        members: fumeBase.party.members.map((m, idx) => (idx === 1 ? { ...m, charge: 1 } : m)),
+      },
+      battle: {
+        ...fumeBase.battle!,
+        turn: 2,
+        enemies: fumeBase.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? { ...e, hp: Math.max(1, fumeFoe.maxHp - 10), weakness: 0, statuses: [] }
+            : e,
+        ),
+        pactFactors: {
+          ...fumeBase.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const fumeNoCorrodeVm = projectRunStateToViewModel(fumeNoCorrodeState, {
+      content: CONTENT_PACK,
+    });
+    expect(findWeaknessBenchAlly(fumeNoCorrodeState, fumeNoCorrodeVm, CONTENT_PACK)).toBeNull();
+
+    // With corrode=2 (decays to 1 after living switch -> > 0!), corrode_sulfur IS ready on switch!
+    const fumeCorrode2State: RunState = {
+      ...fumeNoCorrodeState,
+      battle: {
+        ...fumeNoCorrodeState.battle!,
+        enemies: fumeNoCorrodeState.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, statuses: [{ id: 'corrode', stacks: 2, duration: 2 }] } : e,
+        ),
+      },
+    };
+    const fumeCorrode2Vm = projectRunStateToViewModel(fumeCorrode2State, {
+      content: CONTENT_PACK,
+    });
+    expect(findWeaknessBenchAlly(fumeCorrode2State, fumeCorrode2Vm, CONTENT_PACK)).toEqual({
+      slotNumber: 2,
+      name: '瘴蚀兽',
+      skillName: '硫烟燃蚀',
+    });
+
+    // 4. content === undefined fallback must NOT false-positive on corrode_dissolve (化盾溶骨)
+    const rustBase = walkIntoFirstBattle([
+      { speciesId: 'ember_candle' },
+      { speciesId: 'corrode_rust' },
+    ]);
+    const rustFoe = rustBase.battle!.enemies[0]!;
+    const rustBenchState: RunState = {
+      ...rustBase,
+      party: {
+        ...rustBase.party,
+        activeIndex: 0,
+        members: rustBase.party.members.map((m, idx) => (idx === 1 ? { ...m, charge: 1 } : m)),
+      },
+      battle: {
+        ...rustBase.battle!,
+        turn: 2,
+        enemies: rustBase.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, rustFoe.maxHp - 10), weakness: 0 } : e,
+        ),
+        pactFactors: {
+          ...rustBase.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        },
+      },
+    };
+    const rustBenchVm = projectRunStateToViewModel(rustBenchState, { content: CONTENT_PACK });
+    expect(findWeaknessBenchAlly(rustBenchState, rustBenchVm, undefined)).toBeNull();
+
+    // 5. snapshot.battle === null falls back to state.battle.pactFactors (conditionMet & chanceBp)
+    const highChanceState: RunState = {
+      ...base,
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: Math.max(1, foe.maxHp - 12), weakness: 0 } : e,
+        ),
+        pactFactors: {
+          ...base.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 4600,
+          conditionMet: true,
+        },
+      },
+    };
+    const nullBattleVm: UiViewModel = {
+      ...projectRunStateToViewModel(highChanceState, { content: CONTENT_PACK }),
+      battle: null,
+    };
+    const fallbackPactHint = resolveExploreOnboardingHint(
+      highChanceState,
+      nullBattleVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(fallbackPactHint?.mode).toBe('battle_pact');
+    expect(fallbackPactHint?.highlightAction).toBe('pact');
+
+    const unmetCondState: RunState = {
+      ...highChanceState,
+      battle: {
+        ...highChanceState.battle!,
+        pactFactors: {
+          ...highChanceState.battle!.pactFactors,
+          chanceBp: 5200,
+          conditionMet: false,
+        },
+      },
+    };
+    const fallbackCondHint = resolveExploreOnboardingHint(
+      unmetCondState,
+      nullBattleVm,
+      0,
+      false,
+      CONTENT_PACK,
+    );
+    expect(fallbackCondHint?.mode).toBe('battle_attack');
+    expect(fallbackCondHint?.text).toContain('稀有结契条件');
   });
 });
