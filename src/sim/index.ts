@@ -1,7 +1,11 @@
 import {
   DEFAULT_MAX_CHARGE,
+  applyBattleStartRelicAndAffixHooks,
+  applyRelicPickupMaxHpMod,
   clearBattleStatuses,
+  computeFleeHostilityDelta,
   computePactFactors,
+  computeRelicCombatProfile,
   createEnemyCreature,
   createEnemyCreatureFromSlot,
   createInitialBattleState,
@@ -12,6 +16,7 @@ import {
   syncEnemyRows,
   syncPartyRows,
   triggerUnitPassives,
+  type PassiveExecutionState,
 } from './battle';
 import {
   advanceEncounters,
@@ -19,6 +24,7 @@ import {
   markEncounterResolved,
   markShrineClaimed,
   movePlayer,
+  updateFloorVisibility,
   type DungeonConfig,
   type DungeonFloor,
   type EncounterNode,
@@ -59,6 +65,9 @@ const DESCEND_REVIVE_BP = 2500;
 const FLOOR_GROWTH_MAX_HP = 3;
 const FLOOR_GROWTH_ATK = 1;
 const FLOOR_GROWTH_DEF = 1;
+const BASE_VISION_RADIUS = 7;
+const MIN_VISION_RADIUS = 3;
+const MAX_VISION_RADIUS = 10;
 
 const FALLBACK_SHRINE_RELIC_IDS: readonly string[] = [
   'relic_moon_lantern',
@@ -427,6 +436,7 @@ function applyShrineBlessing(
 
   let nextRelics = relics;
   let nextRngState = rngState;
+  let nextParty = partyChanged ? { ...party, members: healedMembers } : party;
   if (available.length > 0) {
     const draw = nextUint32(rngState);
     nextRngState = draw.state;
@@ -442,17 +452,26 @@ function applyShrineBlessing(
           triggeredCount: 0,
         },
       ];
+      nextParty = applyRelicPickupMaxHpMod(nextParty, chosenId, content);
     }
   }
 
   return {
-    party: partyChanged ? { ...party, members: healedMembers } : party,
+    party: nextParty,
     relics: nextRelics,
     rngState: nextRngState,
   };
 }
 
-function advancePartyOnDescend(party: PartyState, events: SimEvent[]): PartyState {
+function advancePartyOnDescend(
+  party: PartyState,
+  events: SimEvent[],
+  relics?: readonly RelicInstance[],
+  content?: ContentPack,
+): PartyState {
+  const floorHealDeltaBp = computeRelicCombatProfile(relics, party, content).floorHealDeltaBp;
+  const livingHealBp = Math.max(0, Math.min(7000, DESCEND_HEAL_LIVING_BP + floorHealDeltaBp));
+  const reviveHealBp = Math.max(500, Math.min(7500, DESCEND_REVIVE_BP + floorHealDeltaBp));
   const members = party.members.map((member) => {
     const wasUndamaged = member.hp >= member.maxHp;
     const wasFainted = member.hp <= 0;
@@ -474,11 +493,14 @@ function advancePartyOnDescend(party: PartyState, events: SimEvent[]): PartyStat
     }
 
     const baseHpAfterGrowth = wasFainted ? 0 : member.hp + FLOOR_GROWTH_MAX_HP;
-    const healBp = wasFainted ? DESCEND_REVIVE_BP : DESCEND_HEAL_LIVING_BP;
-    const healAmount = Math.min(
-      nextMaxHp - baseHpAfterGrowth,
-      Math.max(1, Math.floor((nextMaxHp * healBp) / 10000)),
-    );
+    const healBp = wasFainted ? reviveHealBp : livingHealBp;
+    const healAmount =
+      healBp > 0
+        ? Math.min(
+            nextMaxHp - baseHpAfterGrowth,
+            Math.max(1, Math.floor((nextMaxHp * healBp) / 10000)),
+          )
+        : 0;
     const resultingHp = baseHpAfterGrowth + healAmount;
     if (healAmount > 0) {
       events.push({
@@ -717,12 +739,18 @@ function buildDungeonConfig(
   maxFloors: number,
   content?: ContentPack,
   cursor?: RngCursor,
+  visionRadiusDelta = 0,
 ): DungeonConfig {
   const isBossFloor = floorIndex % 3 === 0 || (maxFloors >= 5 && floorIndex === maxFloors);
+  const visionRadius =
+    visionRadiusDelta !== 0
+      ? Math.max(MIN_VISION_RADIUS, Math.min(MAX_VISION_RADIUS, BASE_VISION_RADIUS + visionRadiusDelta))
+      : undefined;
   if (content === undefined || content.encounters.length === 0) {
     return {
       floorIndex,
       isBossFloor,
+      ...(visionRadius !== undefined ? { visionRadius } : {}),
     };
   }
 
@@ -783,6 +811,7 @@ function buildDungeonConfig(
   return {
     floorIndex,
     isBossFloor,
+    ...(visionRadius !== undefined ? { visionRadius } : {}),
     ...(speciesPool.length > 0 ? { speciesPool } : {}),
     ...(eliteSpeciesPool.length > 0 ? { eliteSpeciesPool } : {}),
     ...(bossSpeciesId !== undefined ? { bossSpeciesId } : {}),
@@ -993,8 +1022,21 @@ function enterBattle(
     to: 'battle',
   });
 
-  // Trigger battle-start structured `on_enter` passives (active starter first, then spawned enemies).
+  // Apply battle-start relic & creature-affix hooks before `on_enter` passives.
   let nextParty = state.party;
+  if (content !== undefined) {
+    const battleStartHooks = applyBattleStartRelicAndAffixHooks({
+      party: nextParty,
+      enemies,
+      relics: state.relics,
+      events,
+      content,
+    });
+    nextParty = battleStartHooks.party;
+    enemies = [...battleStartHooks.enemies];
+  }
+
+  // Trigger battle-start structured `on_enter` passives (active starter first, then spawned enemies).
   let enterShieldBroken = false;
   let enterAdvantageHits = 0;
   let enterDamageDealt = state.stats.damageDealt;
@@ -1002,7 +1044,7 @@ function enterBattle(
   let enterCreaturesLost = state.stats.creaturesLost;
 
   if (content !== undefined) {
-    let passiveState = {
+    let passiveState: PassiveExecutionState = {
       partyMembers: nextParty.members,
       activeIndex: nextParty.activeIndex,
       enemies: enemies as readonly CreatureInstance[],
@@ -1014,6 +1056,8 @@ function enterBattle(
       activeFainted: false,
       events,
       onHitTriggeredUids: new Set<string>(),
+      relics: state.relics,
+      battleTurn: 1,
     };
 
     const promoteEnterReplacement = (): void => {
@@ -1154,8 +1198,14 @@ function enterBattle(
     nextParty,
     state.floorHostility,
     content,
+    state.relics,
   );
   const livingEnemies = enemies.filter((e) => e.hp > 0);
+  const postEnterPactBonusBp = computeRelicCombatProfile(
+    state.relics,
+    nextParty,
+    content,
+  ).pactBonusBp;
   const battle =
     enterShieldBroken || enterAdvantageHits > 0 || livingEnemies.length !== enemies.length
       ? {
@@ -1172,6 +1222,7 @@ function enterBattle(
             livingEnemies.length,
             content,
             enterAdvantageHits,
+            postEnterPactBonusBp,
           ),
         }
       : baseBattle;
@@ -1287,12 +1338,24 @@ function handleDescend(
 
   const nextFloor = state.floor + 1;
   const cursor = createRngCursor(state.rngState);
+  const descendRelicProfile = computeRelicCombatProfile(state.relics, state.party, content);
   const nextDungeon = generateDungeonFloor(
     cursor,
-    buildDungeonConfig(nextFloor, state.maxFloors, content, cursor),
+    buildDungeonConfig(
+      nextFloor,
+      state.maxFloors,
+      content,
+      cursor,
+      descendRelicProfile.visionRadiusDelta,
+    ),
   );
   const descendEvents: SimEvent[] = [];
-  const grownParty = advancePartyOnDescend(state.party, descendEvents);
+  const grownParty = advancePartyOnDescend(
+    state.party,
+    descendEvents,
+    state.relics,
+    content,
+  );
   descendEvents.push({
     type: 'floor_descended',
     floor: nextFloor,
@@ -1304,7 +1367,7 @@ function handleDescend(
     tick: nextTick,
     rngState: cursor.getState(),
     floor: nextFloor,
-    floorHostility: 0,
+    floorHostility: Math.max(0, descendRelicProfile.floorHostilityDelta),
     dungeon: nextDungeon,
     party: grownParty,
     stats: {
@@ -1437,6 +1500,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         ];
         let shrineState = state;
         let nextRngState = state.rngState;
+        let effectiveClaimedFloor = claimedFloor;
         if (moveResult.shrineId !== undefined) {
           events.push({
             type: 'shrine_claimed',
@@ -1457,10 +1521,25 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             party: blessing.party,
             relics: blessing.relics,
           };
+          const shrineRelicProfile = computeRelicCombatProfile(
+            blessing.relics,
+            blessing.party,
+            content,
+          );
+          const desiredVisionRadius = Math.max(
+            MIN_VISION_RADIUS,
+            Math.min(MAX_VISION_RADIUS, BASE_VISION_RADIUS + shrineRelicProfile.visionRadiusDelta),
+          );
+          if (desiredVisionRadius !== effectiveClaimedFloor.visionRadius) {
+            effectiveClaimedFloor = updateFloorVisibility({
+              ...effectiveClaimedFloor,
+              visionRadius: desiredVisionRadius,
+            });
+          }
         }
         return advanceEncountersAndMaybeEngage(
           shrineState,
-          claimedFloor,
+          effectiveClaimedFloor,
           nextRngState,
           nextTick,
           state.stats.stepsTaken + 1,
@@ -1576,11 +1655,16 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           lastEvents: [{ type: 'fled', succeeded: false, hostilityDelta: 0 }],
         };
       }
+      const fleeHostilityDelta = computeFleeHostilityDelta(
+        FLEE_HOSTILITY_DELTA,
+        state.relics,
+        content,
+      );
       return {
         ...state,
         tick: nextTick,
         phase: 'explore',
-        floorHostility: state.floorHostility + FLEE_HOSTILITY_DELTA,
+        floorHostility: state.floorHostility + fleeHostilityDelta,
         dungeon: calmFledEncounter(state.dungeon, state.battle.encounterId),
         party: {
           ...state.party,
@@ -1592,7 +1676,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           encountersAvoided: state.stats.encountersAvoided + 1,
         },
         lastEvents: [
-          { type: 'fled', succeeded: true, hostilityDelta: FLEE_HOSTILITY_DELTA },
+          { type: 'fled', succeeded: true, hostilityDelta: fleeHostilityDelta },
           { type: 'phase_changed', from: 'battle', to: 'explore' },
         ],
       };

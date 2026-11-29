@@ -96,3 +96,19 @@ export {
   type EnemyFormationSlot,
   type FallbackSpeciesProfile,
 } from './combat';
+
+export {
+  EMPTY_ATTACKER_RELIC_MODIFIERS,
+  EMPTY_RELIC_COMBAT_PROFILE,
+  adjustSkillHpCostByRelics,
+  applyBattleStartRelicAndAffixHooks,
+  applyPlayerOnHitRelicAndAffixHooks,
+  applyRelicPickupMaxHpMod,
+  collectCreatureAffixOnHitOps,
+  computeFleeHostilityDelta,
+  computeRelicCombatProfile,
+  resolveAttackerRelicModifiers,
+  type AttackerRelicModifiers,
+  type RelicCombatProfile,
+  type RelicStatusOp,
+} from './relics';

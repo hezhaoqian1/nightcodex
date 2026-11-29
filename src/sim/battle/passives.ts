@@ -1,6 +1,7 @@
 import type {
   ContentPack,
   CreatureInstance,
+  RelicInstance,
   SimEvent,
   SkillCost,
   SkillDef,
@@ -10,6 +11,10 @@ import {
   executeStructuredSkillEffects,
   resolveRowTargetIndices,
 } from './effects';
+import {
+  computeRelicCombatProfile,
+  resolveAttackerRelicModifiers,
+} from './relics';
 import { STATUS_CHARGE_LOCK, getStatusStacks, setStatusStacks } from './statuses';
 
 export type PassiveTriggerKind = 'on_enter' | 'on_hit' | 'on_turn_end' | 'on_break';
@@ -28,6 +33,8 @@ export interface PassiveExecutionState {
   readonly activeFainted: boolean;
   readonly events: SimEvent[];
   readonly onHitTriggeredUids: Set<string>;
+  readonly relics?: readonly RelicInstance[];
+  readonly battleTurn?: number;
 }
 
 export interface TriggerPassiveParams {
@@ -229,6 +236,18 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       }
     }
 
+    const passiveRelicProfile = computeRelicCombatProfile(cur.relics, undefined, params.content);
+    const passiveAttackerMod =
+      params.ownerSide === 'player'
+        ? resolveAttackerRelicModifiers(
+            cur.relics,
+            updatedOwner,
+            skillDef.element,
+            params.content,
+            cur.battleTurn ?? 1,
+          )
+        : undefined;
+
     const res = executeStructuredSkillEffects({
       casterSide: params.ownerSide,
       casterIndex: params.ownerIndex,
@@ -248,6 +267,18 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       damageTaken: cur.damageTaken,
       creaturesLost: cur.creaturesLost,
       events: cur.events,
+      ...(passiveAttackerMod !== undefined
+        ? {
+            offenseBp: passiveAttackerMod.offenseBp,
+            detonateOffenseBp: passiveAttackerMod.detonateOffenseBp,
+            echoRatioDeltaBp: passiveAttackerMod.echoRatioDeltaBp,
+            statusBonusByStatusId: passiveAttackerMod.statusBonusByStatusId,
+            breakWeaknessEnemyStacks: passiveRelicProfile.breakWeaknessEnemyStacks,
+            breakWeaknessSelfStacks: passiveRelicProfile.breakWeaknessSelfStacks,
+          }
+        : {
+            defenseBp: passiveRelicProfile.defenseBp,
+          }),
       onImmediateBreakOrHit: (snap) =>
         triggerHitAndBreakPassives({
           state: {
@@ -262,6 +293,8 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             activeFainted: snap.activeFainted,
             events: cur.events,
             onHitTriggeredUids: cur.onHitTriggeredUids,
+            ...(cur.relics !== undefined ? { relics: cur.relics } : {}),
+            ...(cur.battleTurn !== undefined ? { battleTurn: cur.battleTurn } : {}),
           },
           attackerSide: params.ownerSide,
           attackerIndex: params.ownerIndex,

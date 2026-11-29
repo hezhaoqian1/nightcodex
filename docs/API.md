@@ -261,3 +261,22 @@ Persistence lives strictly outside `src/sim/**` (wall-clock `savedAt` exists ONL
 - **Integrity & Safe Downgrade**: `loadRunSave()` validates `schemaVersion === 1`, plain-object `RunState` shape, resumable phase, and exact `stateHash(state) === payload.stateHash`. Any JSON error, schema mismatch, or hash mismatch clears ONLY `nightcodex.run.v1` and degrades to a fresh run while keeping `nightcodex.meta.v1` intact. Missing `localStorage` or `QuotaExceededError` degrades without throwing.
 - **Boot Precedence**: Default URL auto-resumes a valid `nightcodex.run.v1` verbatim (`persistRun = true`, `persistMeta = true` unless `meta` is a future schema version); explicit `?seed=<int>` or `?fresh=1` (without `?resume=1`) launches an isolated fresh run (`persistRun = false`, `persistMeta = false`) without modifying saved slots; `?floors=<1..12>` resumes only when the saved run matches `maxFloors`; `?resume=1` forces resume when a valid run save exists.
 
+---
+
+## 8. Relic, Affix & Codex Progression Execution Semantics (M2-E)
+
+All relic, creature affix, and carried codex bonuses execute inside pure integer `src/sim/**` with zero floating-point math and zero `RunState` schema changes:
+
+- **Carried Codex Starter Scaling (`createRun` / `restart`)**: When `loadout.codex` (or `state.codex` on `restart`) carries `globalBonusBp` (`0..1000` bp = `0%..+10%`), starter `maxHp`, `atk`, and `def` scale via `floor((base * (10000 + affixBp + codexBp) + 5000) / 10000)`. Fresh runs with `loadout.codex === undefined` receive `0` bp. `restart` resets to base species stats before applying `codex.globalBonusBp` (never compounding).
+- **Relic Hooks (`state.relics` with `active === true`)**:
+  - `on_battle_start`: Applies `add_shield` (active front ally), `apply_status` (active self), `gain_charge` (living party, respecting `charge_lock`), `heal_hp_bp` (living party), `drain_hp_bp` (active self, clamped `>= 1 HP`, never causing Frame-0 self-KO), and `modify_hostility` (living enemies).
+  - `on_hit`: Resolves attacker-scoped `add_damage_bp` (honoring optional `clanFilter`, `elementFilter`, and `oncePerBattle` on `battle.turn === 1`; global direct-damage drawbacks exempt `detonate_status`), `modify_self_hp_cost_bp` (checked in both `handleUseSkill` legality and deduction), `modify_echo_ratio_bp`, `apply_status` / `apply_weakness` (side-scoped `triggerStatusId` boosts matching skill effects; unscoped ops apply once per cast after at least one enemy is hit), and `heal_hp_bp` / safe `>= 1 HP` `drain_hp_bp`. Pure non-damage skills never trigger `on_hit` hooks.
+  - `on_damaged`: Aggregates `reduce_damage_taken_bp` into `defenseBp` (`2500..30000` bp), applied to enemy attacks, enemy EOT `dischargePendingEcho`, and `battle.enemyIntents[].estimatedDamage`.
+  - `on_break`: Adds `apply_weakness` stacks to broken enemies / self on shield breaks across structured skills, legacy strikes, and `dischargePendingEcho`.
+  - `on_turn_end`: Scales `dischargePendingEcho` damage via `add_damage_bp` (`echoDamageBp`) and `modify_echo_ratio_bp` at end of turn and switch-out.
+  - `on_pact_calc`: Adds `modify_pact_bp` (plus active ally `AffixStatMod.pactBonusBp`) into `computePactFactors().chanceBp` (`500..9500` bp).
+  - `on_floor_enter`: Adjusts `descend` living heal (`0..7000` bp) and fainted revive (`500..7500` bp, guaranteeing `>= 1 HP` revival), and scales `flee` hostility via `modify_evade_cost_bp`.
+  - Shrine pickup & `dungeonMod`: `modify_max_hp_bp` applies once on shrine claim (clamping living `hp >= 1` and preserving fainted `0`); `visionRadiusDelta` recomputes FOV immediately (`3..10` tiles, base `7`) and persists across `descend`; `floorHostilityDelta` applies on `descend` without double-counting relics that also declare `on_battle_start modify_hostility`.
+- **Creature Affix Hooks**: `AffixStatMod` (`maxHpBp`, `atkBp`, `defBp`, `hpFlat`, `atkFlat`, `defFlat`, `spdFlat`) applies on starter creation; `pactBonusBp` applies while the beast is active; `on_battle_start add_shield` and `on_hit apply_status`/`apply_weakness` (honoring `oncePerBattle` on Turn 1) fire automatically during battle.
+
+
