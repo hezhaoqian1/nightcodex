@@ -396,6 +396,7 @@ export interface Loadout {
   readonly codex?: CodexSnapshot;
   readonly unlockedRelicIds?: readonly string[];
   readonly maxFloors?: number;
+  readonly rollStarterAffixes?: boolean;
 }
 
 export type Input =
@@ -404,7 +405,7 @@ export type Input =
   | { readonly type: 'interact' }
   | { readonly type: 'use_skill'; readonly skillIndex: number; readonly targetIndex?: number }
   | { readonly type: 'switch_active'; readonly memberIndex: number }
-  | { readonly type: 'attempt_pact'; readonly targetIndex?: number }
+  | { readonly type: 'attempt_pact'; readonly targetIndex?: number; readonly replaceSlotIndex?: number }
   | { readonly type: 'flee' }
   | { readonly type: 'choose_reward'; readonly optionIndex: number }
   | { readonly type: 'descend' }

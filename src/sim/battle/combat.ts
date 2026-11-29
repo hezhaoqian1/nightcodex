@@ -1,6 +1,7 @@
 import { markEncounterResolved } from '../dungeon';
 import { createRngCursor } from '../rng';
 import type {
+  AffixDef,
   BattleRow,
   BattleState,
   Clan,
@@ -40,11 +41,13 @@ import {
 } from './passives';
 import {
   adjustSkillHpCostByRelics,
+  applyActiveRelicMaxHpMods,
   applyPlayerOnHitRelicAndAffixHooks,
   computeRelicCombatProfile,
   consumeRelicStatusBonus,
   markOnceKeysConsumed,
   resolveAttackerRelicModifiers,
+  rollDeterministicAffixes,
   serializeTriggeredOnceKeys,
 } from './relics';
 import {
@@ -103,6 +106,12 @@ const PACT_FAIL_ENEMY_HOSTILITY_DELTA = 15;
 const PACT_FAIL_FLOOR_HOSTILITY_DELTA = 5;
 const PACT_FAIL_ATK_MULT_BP = 12500;
 const PACT_FAIL_DEF_MULT_BP = 11500;
+const RECRUIT_FLOOR_GROWTH_MAX_HP = 3;
+const RECRUIT_FLOOR_GROWTH_ATK = 1;
+const RECRUIT_FLOOR_GROWTH_DEF = 1;
+const MAX_SAFE_RECRUIT_STAT = 1000000;
+const MIN_RECRUIT_STAT_BP = -9999;
+const MAX_RECRUIT_STAT_BP = 100000;
 
 const ELEMENTS: readonly Element[] = ['metal', 'wood', 'water', 'fire', 'earth'];
 const CLANS: readonly Clan[] = ['corrode', 'seal', 'echo', 'ember'];
@@ -857,27 +866,160 @@ function applyPostBattleRecovery(party: PartyState, events: SimEvent[]): PartySt
   return changed ? { ...party, members } : party;
 }
 
+function compareCodeUnits(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+function sanitizeAffixIds(affixes: readonly string[] | undefined): readonly string[] {
+  if (affixes === undefined || affixes.length === 0) {
+    return [];
+  }
+  const result: string[] = [];
+  for (const raw of affixes) {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !result.includes(trimmed)) {
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
+function mergeCodexAffixList(
+  existing: readonly string[],
+  added?: readonly string[],
+): readonly string[] {
+  const merged: string[] = [];
+  for (const raw of existing) {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !merged.includes(trimmed)) {
+      merged.push(trimmed);
+    }
+  }
+  if (added !== undefined) {
+    for (const raw of added) {
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !merged.includes(trimmed)) {
+        merged.push(trimmed);
+      }
+    }
+  }
+  merged.sort(compareCodeUnits);
+  return merged;
+}
+
+function applyRecruitBp(base: number, bp: number, minValue: number): number {
+  const safeBase = clampInt(base, minValue, MAX_SAFE_RECRUIT_STAT, minValue);
+  const safeBp = clampInt(bp, MIN_RECRUIT_STAT_BP, MAX_RECRUIT_STAT_BP, 0);
+  if (safeBp === 0) {
+    return safeBase === 0 ? 0 : safeBase;
+  }
+  const scaled = Math.floor((safeBase * (10000 + safeBp) + 5000) / 10000);
+  if (!Number.isFinite(scaled)) {
+    return MAX_SAFE_RECRUIT_STAT;
+  }
+  const clamped = Math.max(minValue, Math.min(MAX_SAFE_RECRUIT_STAT, scaled));
+  return clamped === 0 ? 0 : clamped;
+}
+
+function resolveSpeciesRarityRank(speciesId: string, content?: ContentPack): number {
+  const rarity = content?.species.find((s) => s.id === speciesId)?.rarity;
+  if (rarity === 'boss') return 4;
+  if (rarity === 'rare') return 3;
+  if (rarity === 'uncommon') return 2;
+  return 1;
+}
+
+function selectFullPartyReplacementSlot(
+  partyMembers: readonly CreatureInstance[],
+  activeIndex: number,
+  target: CreatureInstance,
+  replaceSlotIndex: number | undefined,
+  content?: ContentPack,
+): number {
+  if (
+    replaceSlotIndex !== undefined &&
+    Number.isInteger(replaceSlotIndex) &&
+    replaceSlotIndex >= 0 &&
+    replaceSlotIndex < partyMembers.length
+  ) {
+    const activeMember = partyMembers[activeIndex];
+    if (replaceSlotIndex !== activeIndex || (activeMember !== undefined && activeMember.hp <= 0)) {
+      return replaceSlotIndex;
+    }
+  }
+
+  const firstFaintedIdx = partyMembers.findIndex((member) => member.hp <= 0);
+  if (firstFaintedIdx !== -1) {
+    return firstFaintedIdx;
+  }
+
+  let weakestBenchIdx = -1;
+  let weakestRank = Number.MAX_SAFE_INTEGER;
+  let weakestHpRatioBp = Number.MAX_SAFE_INTEGER;
+
+  for (let idx = 0; idx < partyMembers.length; idx += 1) {
+    if (idx === activeIndex) {
+      continue;
+    }
+    const member = partyMembers[idx];
+    if (member === undefined) {
+      continue;
+    }
+    const rank = resolveSpeciesRarityRank(member.speciesId, content);
+    const safeMaxHp = Math.max(1, Math.floor(member.maxHp));
+    const safeHp = Math.max(0, Math.floor(member.hp));
+    const hpRatioBp = Math.floor((safeHp * 10000) / safeMaxHp);
+
+    const isLowerPriority =
+      weakestBenchIdx === -1 ||
+      rank < weakestRank ||
+      (rank === weakestRank && hpRatioBp < weakestHpRatioBp) ||
+      (rank === weakestRank && hpRatioBp === weakestHpRatioBp && idx > weakestBenchIdx);
+    if (isLowerPriority) {
+      weakestBenchIdx = idx;
+      weakestRank = rank;
+      weakestHpRatioBp = hpRatioBp;
+    }
+  }
+
+  if (weakestBenchIdx === -1) {
+    return -1;
+  }
+
+  const targetRank = resolveSpeciesRarityRank(target.speciesId, content);
+  const alreadyOwned = partyMembers.some((member) => member.speciesId === target.speciesId);
+  if (targetRank > weakestRank || (targetRank === weakestRank && !alreadyOwned)) {
+    return weakestBenchIdx;
+  }
+  return -1;
+}
+
 function recordSpeciesPacted(
   codex: CodexSnapshot,
   speciesId: string,
+  discoveredAffixes?: readonly string[],
 ): { readonly codex: CodexSnapshot; readonly isNewlyPacted: boolean } {
   const existing = Object.prototype.hasOwnProperty.call(codex.entries, speciesId)
     ? codex.entries[speciesId]
     : undefined;
   const isNewlyPacted = existing === undefined || existing.pactedCount === 0;
+  const hasAddedAffixes = discoveredAffixes !== undefined && discoveredAffixes.length > 0;
   const updatedEntry: CodexEntry =
     existing === undefined
       ? {
           speciesId,
           seenCount: 1,
           pactedCount: 1,
-          discoveredAffixes: [],
+          discoveredAffixes: hasAddedAffixes ? mergeCodexAffixList([], discoveredAffixes) : [],
         }
       : {
           speciesId: existing.speciesId,
           seenCount: Math.max(1, existing.seenCount),
           pactedCount: existing.pactedCount + 1,
-          discoveredAffixes: [...existing.discoveredAffixes],
+          discoveredAffixes: hasAddedAffixes
+            ? mergeCodexAffixList(existing.discoveredAffixes, discoveredAffixes)
+            : [...existing.discoveredAffixes],
         };
 
   const nextEntries: Record<string, CodexEntry> = {
@@ -912,10 +1054,22 @@ function createRecruitedCreature(
   encounter: EncounterNode | undefined,
   floor: number,
   uidSeed: number,
+  nextUint32: () => number,
+  relics: readonly RelicInstance[],
+  codexBonusBp: number,
   content?: ContentPack,
+  allowAffixRoll = true,
 ): CreatureInstance {
   const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
   const speciesDef = content?.species.find((s) => s.id === target.speciesId);
+
+  const inheritedAffixes = sanitizeAffixIds(target.affixes);
+  const affixes: readonly string[] =
+    inheritedAffixes.length > 0
+      ? inheritedAffixes
+      : allowAffixRoll && content !== undefined && content.affixes.length > 0
+        ? rollDeterministicAffixes(content, nextUint32)
+        : [];
 
   let maxHp: number;
   let atk: number;
@@ -925,11 +1079,70 @@ function createRecruitedCreature(
   let skillIds: readonly string[];
 
   if (speciesDef !== undefined) {
-    maxHp = Math.max(1, Math.floor(speciesDef.baseStats.maxHp));
-    atk = Math.max(1, Math.floor(speciesDef.baseStats.atk));
-    def = Math.max(0, Math.floor(speciesDef.baseStats.def));
-    spd = Math.max(1, Math.floor(speciesDef.baseStats.spd));
-    level = 1;
+    let maxHpBp = 0;
+    let atkBp = 0;
+    let defBp = 0;
+    let hpFlat = 0;
+    let atkFlat = 0;
+    let defFlat = 0;
+    let spdFlat = 0;
+
+    if (content !== undefined && affixes.length > 0) {
+      for (const affixId of affixes) {
+        const affixDef: AffixDef | undefined = content.affixes.find((a) => a.id === affixId);
+        const statMod = affixDef?.statMod;
+        if (statMod !== undefined) {
+          maxHpBp += clampInt(statMod.maxHpBp ?? 0, MIN_RECRUIT_STAT_BP, MAX_RECRUIT_STAT_BP, 0);
+          atkBp += clampInt(statMod.atkBp ?? 0, MIN_RECRUIT_STAT_BP, MAX_RECRUIT_STAT_BP, 0);
+          defBp += clampInt(statMod.defBp ?? 0, MIN_RECRUIT_STAT_BP, MAX_RECRUIT_STAT_BP, 0);
+          hpFlat += clampInt(statMod.hpFlat ?? 0, -MAX_SAFE_RECRUIT_STAT, MAX_SAFE_RECRUIT_STAT, 0);
+          atkFlat += clampInt(statMod.atkFlat ?? 0, -MAX_SAFE_RECRUIT_STAT, MAX_SAFE_RECRUIT_STAT, 0);
+          defFlat += clampInt(statMod.defFlat ?? 0, -MAX_SAFE_RECRUIT_STAT, MAX_SAFE_RECRUIT_STAT, 0);
+          spdFlat += clampInt(statMod.spdFlat ?? 0, -MAX_SAFE_RECRUIT_STAT, MAX_SAFE_RECRUIT_STAT, 0);
+        }
+      }
+    }
+
+    const safeCodexBp =
+      typeof codexBonusBp === 'number' && Number.isFinite(codexBonusBp) && codexBonusBp > 0
+        ? Math.min(1000, Math.floor(codexBonusBp))
+        : 0;
+
+    const speciesHp = clampInt(speciesDef.baseStats.maxHp, 1, MAX_SAFE_RECRUIT_STAT, 1);
+    const speciesAtk = clampInt(speciesDef.baseStats.atk, 1, MAX_SAFE_RECRUIT_STAT, 1);
+    const speciesDefVal = clampInt(speciesDef.baseStats.def, 0, MAX_SAFE_RECRUIT_STAT, 0);
+    const speciesSpd = clampInt(speciesDef.baseStats.spd, 1, MAX_SAFE_RECRUIT_STAT, 1);
+
+    const baseMaxHp = clampInt(speciesHp + hpFlat, 1, MAX_SAFE_RECRUIT_STAT, 1);
+    const baseAtk = clampInt(speciesAtk + atkFlat, 1, MAX_SAFE_RECRUIT_STAT, 1);
+    const baseDef = clampInt(speciesDefVal + defFlat, 0, MAX_SAFE_RECRUIT_STAT, 0);
+
+    level = clampInt(floor, 1, MAX_SAFE_RECRUIT_STAT, 1);
+    const gainedLevels = Math.max(0, level - 1);
+
+    const lv1MaxHp = applyRecruitBp(baseMaxHp, maxHpBp + safeCodexBp, 1);
+    const lv1Atk = applyRecruitBp(baseAtk, atkBp + safeCodexBp, 1);
+    const lv1Def = applyRecruitBp(baseDef, defBp + safeCodexBp, 0);
+
+    maxHp = clampInt(
+      lv1MaxHp + gainedLevels * RECRUIT_FLOOR_GROWTH_MAX_HP,
+      1,
+      MAX_SAFE_RECRUIT_STAT,
+      1,
+    );
+    atk = clampInt(
+      lv1Atk + gainedLevels * RECRUIT_FLOOR_GROWTH_ATK,
+      1,
+      MAX_SAFE_RECRUIT_STAT,
+      1,
+    );
+    def = clampInt(
+      lv1Def + gainedLevels * RECRUIT_FLOOR_GROWTH_DEF,
+      0,
+      MAX_SAFE_RECRUIT_STAT,
+      0,
+    );
+    spd = clampInt(speciesSpd + spdFlat, 1, MAX_SAFE_RECRUIT_STAT, 1);
     skillIds = [...speciesDef.skillIds];
   } else {
     // Recompute clean un-enraged base stats matching floor tier so failed pacts cannot inflate recruited stats.
@@ -956,6 +1169,8 @@ function createRecruitedCreature(
     skillIds = [];
   }
 
+  maxHp = applyActiveRelicMaxHpMods(maxHp, relics, content);
+
   const startHp = Math.max(1, Math.min(maxHp, Math.max(Math.floor(maxHp / 2), target.hp)));
 
   return {
@@ -976,7 +1191,7 @@ function createRecruitedCreature(
     weakness: 0,
     hostility: 0,
     skillIds,
-    affixes: [...target.affixes],
+    affixes,
     statuses: [],
   };
 }
@@ -1557,7 +1772,7 @@ function applyWeaknessToUnit(
 type PlayerTurnAction =
   | { readonly kind: 'use_skill'; readonly skillSpec: SkillSpec; readonly targetIdx: number }
   | { readonly kind: 'switch_active'; readonly toIndex: number }
-  | { readonly kind: 'attempt_pact'; readonly targetIdx: number };
+  | { readonly kind: 'attempt_pact'; readonly targetIdx: number; readonly replaceSlotIndex?: number };
 
 interface TurnQueueActor {
   readonly side: 'player' | 'enemy';
@@ -2403,24 +2618,57 @@ function resolveSpeedOrderedBattleTurn(
           enraged: false,
         });
 
-        const codexUpdate = recordSpeciesPacted(codex, target.speciesId);
+        const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
+        const allowAffixRoll = partyMembers.some((member) => member.affixes.length > 0);
+        let recruited: CreatureInstance | null = null;
+
+        if (partyMembers.length < state.party.maxSize) {
+          recruited = createRecruitedCreature(
+            target,
+            encounterNode,
+            state.floor,
+            cursor.nextUint32(),
+            () => cursor.nextUint32(),
+            state.relics,
+            0,
+            content,
+            allowAffixRoll,
+          );
+          partyMembers = syncPartyRows([...partyMembers, recruited], activeIndex);
+        } else {
+          const replaceIdx = selectFullPartyReplacementSlot(
+            partyMembers,
+            activeIndex,
+            target,
+            playerAction.replaceSlotIndex,
+            content,
+          );
+          if (replaceIdx >= 0 && replaceIdx < partyMembers.length) {
+            recruited = createRecruitedCreature(
+              target,
+              encounterNode,
+              state.floor,
+              cursor.nextUint32(),
+              () => cursor.nextUint32(),
+              state.relics,
+              0,
+              content,
+              allowAffixRoll,
+            );
+            const replacedMembers = partyMembers.map((member, idx) =>
+              idx === replaceIdx ? recruited! : member,
+            );
+            partyMembers = syncPartyRows(replacedMembers, activeIndex);
+          }
+        }
+
+        const discoveredForCodex = recruited !== null ? recruited.affixes : target.affixes;
+        const codexUpdate = recordSpeciesPacted(codex, target.speciesId, discoveredForCodex);
         codex = codexUpdate.codex;
         if (codexUpdate.isNewlyPacted && !newlyPactedSpeciesIds.includes(target.speciesId)) {
           newlyPactedSpeciesIds = [...newlyPactedSpeciesIds, target.speciesId];
         }
         pactsSucceeded += 1;
-
-        if (partyMembers.length < state.party.maxSize) {
-          const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
-          const recruited = createRecruitedCreature(
-            target,
-            encounterNode,
-            state.floor,
-            cursor.nextUint32(),
-            content,
-          );
-          partyMembers = syncPartyRows([...partyMembers, recruited], activeIndex);
-        }
 
         rngState = cursor.getState();
         enemies = syncEnemyRows(
@@ -3062,6 +3310,55 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     if (enemies.some((enemy) => enemy.hp > 0)) {
+      for (let idx = 0; idx < partyMembers.length; idx += 1) {
+        if (idx === activeIndex) {
+          continue;
+        }
+        const benchMember = partyMembers[idx];
+        if (benchMember === undefined || benchMember.hp <= 0) {
+          continue;
+        }
+        let nextBenchMember = benchMember;
+        const benchCorrodeTick = applyCorrodeEndOfTurn(benchMember, 'player');
+        if (benchCorrodeTick.damageTotal > 0) {
+          nextBenchMember = benchCorrodeTick.updatedUnit;
+          partyMembers = partyMembers.map((member, memberIdx) =>
+            memberIdx === idx ? nextBenchMember : member,
+          );
+          damageTaken += benchCorrodeTick.hpDamage;
+          events.push({
+            type: 'status_damage',
+            targetUid: benchMember.uid,
+            statusId: 'corrode',
+            damage: benchCorrodeTick.hpDamage,
+            blockedByShield: benchCorrodeTick.blockedByShield,
+            remainingHp: nextBenchMember.hp,
+            stacks: benchCorrodeTick.remainingCorrode + 1,
+          });
+          if (benchCorrodeTick.shieldBroken) {
+            events.push({ type: 'shield_broken', targetUid: benchMember.uid });
+          }
+          if (benchCorrodeTick.fainted) {
+            creaturesLost += 1;
+            events.push({ type: 'unit_fainted', uid: benchMember.uid, side: 'player' });
+            if (!partyMembers.some((member) => member.hp > 0)) {
+              return makeGameoverState('corrode');
+            }
+            continue;
+          }
+        }
+        if (nextBenchMember.hp > 0) {
+          const decayedBench = decayTransientStatuses(nextBenchMember);
+          if (decayedBench !== nextBenchMember) {
+            partyMembers = partyMembers.map((member, memberIdx) =>
+              memberIdx === idx ? decayedBench : member,
+            );
+          }
+        }
+      }
+    }
+
+    if (enemies.some((enemy) => enemy.hp > 0)) {
       for (let i = 0; i < enemies.length; i += 1) {
         const endEnemy = enemies[i];
         if (endEnemy === undefined || endEnemy.hp <= 0) {
@@ -3464,7 +3761,11 @@ export function handleAttemptPact(
   return resolveSpeedOrderedBattleTurn(
     state,
     battle,
-    { kind: 'attempt_pact', targetIdx },
+    {
+      kind: 'attempt_pact',
+      targetIdx,
+      ...(input.replaceSlotIndex !== undefined ? { replaceSlotIndex: input.replaceSlotIndex } : {}),
+    },
     nextTick,
     content,
   );

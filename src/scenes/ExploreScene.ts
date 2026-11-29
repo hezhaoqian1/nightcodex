@@ -780,6 +780,7 @@ export class ExploreScene extends Phaser.Scene {
           starterParty: DEFAULT_STARTER_PARTY,
           maxFloors: bootPlan.maxFloors,
           content: CONTENT_PACK,
+          rollStarterAffixes: true,
           ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
           ...(bootPlan.initialUnlockedRelicIds !== undefined
             ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }

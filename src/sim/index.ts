@@ -13,6 +13,7 @@ import {
   handleBattleSwitch,
   handleUseSkill,
   resolveFallbackSpeciesProfile,
+  rollDeterministicAffixes,
   serializeTriggeredOnceKeys,
   syncEnemyRows,
   syncPartyRows,
@@ -575,16 +576,29 @@ function computeCodexSummary(
   };
 }
 
+function compareCodeUnits(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 function mergeAffixList(
   existing: readonly string[],
   added: readonly string[],
 ): readonly string[] {
-  const merged = [...existing];
-  for (const affixId of added) {
-    if (!merged.includes(affixId)) {
-      merged.push(affixId);
+  const merged: string[] = [];
+  for (const raw of existing) {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !merged.includes(trimmed)) {
+      merged.push(trimmed);
     }
   }
+  for (const raw of added) {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !merged.includes(trimmed)) {
+      merged.push(trimmed);
+    }
+  }
+  merged.sort(compareCodeUnits);
   return merged;
 }
 
@@ -639,7 +653,7 @@ function cloneCodexWithStarters(
         speciesId: starter.speciesId,
         seenCount: 1,
         pactedCount: 1,
-        discoveredAffixes: [...starter.affixes],
+        discoveredAffixes: mergeAffixList([], starter.affixes),
       };
     } else {
       clonedEntries[starter.speciesId] = {
@@ -1023,9 +1037,20 @@ function enterBattle(
     to: 'battle',
   });
 
-  // Apply battle-start relic & creature-affix hooks before `on_enter` passives.
+  // Reset per-battle base shields cleanly before applying battle-start relic & creature-affix hooks.
   let nextParty = state.party;
   if (content !== undefined) {
+    const resetMembers = nextParty.members.map((member) => {
+      const speciesDef = content.species.find((s) => s.id === member.speciesId);
+      const baseShield = member.hp > 0 ? resolveStartingShield(speciesDef) : 0;
+      return member.shield === baseShield ? member : { ...member, shield: baseShield };
+    });
+    if (resetMembers.some((member, idx) => member !== nextParty.members[idx])) {
+      nextParty = {
+        ...nextParty,
+        members: resetMembers,
+      };
+    }
     const battleStartHooks = applyBattleStartRelicAndAffixHooks({
       party: nextParty,
       enemies,
@@ -1416,8 +1441,16 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   for (let i = 0; i < loadout.starterParty.length; i += 1) {
     const spec = loadout.starterParty[i];
     if (spec !== undefined) {
+      const uidSeed = cursor.nextUint32();
+      const effectiveSpec: StarterCreatureSpec =
+        loadout.rollStarterAffixes === true && spec.affixes === undefined
+          ? {
+              ...spec,
+              affixes: rollDeterministicAffixes(loadout.content, () => cursor.nextUint32()),
+            }
+          : spec;
       members.push(
-        createStarterCreature(spec, cursor.nextUint32(), i, loadout.content, carriedCodexBonusBp),
+        createStarterCreature(effectiveSpec, uidSeed, i, loadout.content, carriedCodexBonusBp),
       );
     }
   }
