@@ -42,7 +42,10 @@ import {
   adjustSkillHpCostByRelics,
   applyPlayerOnHitRelicAndAffixHooks,
   computeRelicCombatProfile,
+  consumeRelicStatusBonus,
+  markOnceKeysConsumed,
   resolveAttackerRelicModifiers,
+  serializeTriggeredOnceKeys,
 } from './relics';
 import {
   STATUS_CHARGE_LOCK,
@@ -1629,6 +1632,7 @@ function resolveSpeedOrderedBattleTurn(
 
   const newlyAppliedCooldowns = new Map<string, number>();
   const onHitTriggeredUids = new Set<string>();
+  const triggeredOnceKeys = new Set<string>(battle.triggeredOnceKeys ?? []);
   const events: SimEvent[] = [];
   const relicProfile = computeRelicCombatProfile(state.relics, state.party, content);
   const cadenceTargetRow = resolveEnemyTargetRow(battle.turn);
@@ -1648,6 +1652,7 @@ function resolveSpeedOrderedBattleTurn(
     onHitTriggeredUids,
     relics: state.relics,
     battleTurn: battle.turn,
+    triggeredOnceKeys,
   });
 
   const applyPassiveState = (next: PassiveExecutionState): boolean => {
@@ -1743,7 +1748,7 @@ function resolveSpeedOrderedBattleTurn(
           currentActive,
           currentActive.element,
           content,
-          battle.turn,
+          triggeredOnceKeys,
         );
         const echoOut = dischargePendingEcho({
           sourceSide: 'player',
@@ -1760,6 +1765,9 @@ function resolveSpeedOrderedBattleTurn(
           breakWeaknessEnemyStacks: relicProfile.breakWeaknessEnemyStacks,
           breakWeaknessSelfStacks: relicProfile.breakWeaknessSelfStacks,
         });
+        if (echoOut.discharged) {
+          markOnceKeysConsumed(switchEchoMod.echoDamageOnceKeys, triggeredOnceKeys);
+        }
         partyMembers = echoOut.partyMembers;
         enemies = syncEnemyRows(echoOut.enemies);
         enemyShieldBroken = echoOut.enemyShieldBroken;
@@ -1840,7 +1848,7 @@ function resolveSpeedOrderedBattleTurn(
           currentActive,
           skillSpec.element,
           content,
-          battle.turn,
+          triggeredOnceKeys,
         );
         const isRealStack = usesRealStackCost(skillSpec.cost);
         const chargeCost =
@@ -1852,6 +1860,9 @@ function resolveSpeedOrderedBattleTurn(
           skillSpec.cost,
           attackerMod.selfHpCostDeltaBp,
         );
+        if (hpCost > 0) {
+          markOnceKeysConsumed(attackerMod.selfHpCostOnceKeys, triggeredOnceKeys);
+        }
         const cooldownTurns = skillSpec.cost.type === 'cooldown' ? skillSpec.cost.amount : 0;
         if (cooldownTurns > 0) {
           newlyAppliedCooldowns.set(
@@ -1917,9 +1928,16 @@ function resolveSpeedOrderedBattleTurn(
             creaturesLost,
             events,
             offenseBp: attackerMod.offenseBp,
+            permanentOffenseBp: attackerMod.permanentOffenseBp,
             detonateOffenseBp: attackerMod.detonateOffenseBp,
+            permanentDetonateOffenseBp: attackerMod.permanentDetonateOffenseBp,
             echoRatioDeltaBp: attackerMod.echoRatioDeltaBp,
             statusBonusByStatusId: attackerMod.statusBonusByStatusId,
+            statusBonusEntriesByStatusId: attackerMod.statusBonusEntriesByStatusId,
+            directDamageOnceKeys: attackerMod.directDamageOnceKeys,
+            detonateDamageOnceKeys: attackerMod.detonateDamageOnceKeys,
+            echoRatioOnceKeys: attackerMod.echoRatioOnceKeys,
+            triggeredOnceKeys,
             breakWeaknessEnemyStacks: relicProfile.breakWeaknessEnemyStacks,
             breakWeaknessSelfStacks: relicProfile.breakWeaknessSelfStacks,
             ...(content !== undefined
@@ -1940,6 +1958,7 @@ function resolveSpeedOrderedBattleTurn(
                         onHitTriggeredUids,
                         relics: state.relics,
                         battleTurn: battle.turn,
+                        triggeredOnceKeys,
                       },
                       attackerSide: 'player',
                       attackerIndex: activeIndex,
@@ -2000,6 +2019,7 @@ function resolveSpeedOrderedBattleTurn(
               hitTargetUids: res.hitTargetUids,
               attackerMod,
               events,
+              triggeredOnceKeys,
             });
             partyMembers = onHitHooks.partyMembers;
             enemies = onHitHooks.enemies;
@@ -2045,10 +2065,14 @@ function resolveSpeedOrderedBattleTurn(
           continue;
         }
 
-        const legacyWeaknessBonus =
-          Object.prototype.hasOwnProperty.call(attackerMod.statusBonusByStatusId, 'enemy:weakness')
-            ? clampInt(attackerMod.statusBonusByStatusId['enemy:weakness'] ?? 0, 0, 5, 0)
-            : 0;
+        const resolveLegacyWeaknessBonus = (): number =>
+          consumeRelicStatusBonus(
+            attackerMod.statusBonusByStatusId,
+            attackerMod.statusBonusEntriesByStatusId,
+            'enemy',
+            'weakness',
+            triggeredOnceKeys,
+          );
 
         if (skillSpec.effect === 'shield') {
           const shieldGain = Math.max(1, skillSpec.power);
@@ -2070,6 +2094,8 @@ function resolveSpeedOrderedBattleTurn(
                     return acc;
                   }, [])
                 : [effectiveTargetIdx];
+            const hasLivingWeakTarget = weakTargetIndices.some((idx) => (enemies[idx]?.hp ?? 0) > 0);
+            const legacyWeaknessBonus = hasLivingWeakTarget ? resolveLegacyWeaknessBonus() : 0;
             const updated = [...enemies];
             for (const idx of weakTargetIndices) {
               const enemy = updated[idx];
@@ -2125,7 +2151,6 @@ function resolveSpeedOrderedBattleTurn(
           }
         } else if (skillSpec.effect === 'apply_weakness') {
           if (effectiveTargetIdx !== -1) {
-            const stacks = Math.max(1, skillSpec.weaknessStacks) + legacyWeaknessBonus;
             const weakTargetIndices =
               skillSpec.target === 'enemy_all'
                 ? enemies.reduce<number[]>((acc, enemy, idx) => {
@@ -2133,6 +2158,10 @@ function resolveSpeedOrderedBattleTurn(
                     return acc;
                   }, [])
                 : [effectiveTargetIdx];
+            const hasLivingWeakTarget = weakTargetIndices.some((idx) => (enemies[idx]?.hp ?? 0) > 0);
+            const stacks =
+              Math.max(1, skillSpec.weaknessStacks) +
+              (hasLivingWeakTarget ? resolveLegacyWeaknessBonus() : 0);
             const updated = [...enemies];
             for (const idx of weakTargetIndices) {
               const enemy = updated[idx];
@@ -2152,6 +2181,8 @@ function resolveSpeedOrderedBattleTurn(
                     return acc;
                   }, [])
                 : [effectiveTargetIdx];
+            const hasLivingWeakTarget = weakTargetIndices.some((idx) => (enemies[idx]?.hp ?? 0) > 0);
+            const legacyWeaknessBonus = hasLivingWeakTarget ? resolveLegacyWeaknessBonus() : 0;
             const updated = [...enemies];
             for (const idx of weakTargetIndices) {
               const enemy = updated[idx];
@@ -2178,6 +2209,7 @@ function resolveSpeedOrderedBattleTurn(
           const legacyBroken: number[] = [];
           const legacyDamaged: number[] = [];
           const legacyHitTargetUids: string[] = [];
+          let legacyAttackWeakBonus: number | undefined;
 
           for (const idx of hitIndices) {
             const target = updated[idx];
@@ -2233,8 +2265,13 @@ function resolveSpeedOrderedBattleTurn(
 
             // Stack weakness cleanly on surviving enemies via skill weakness (+N + relic bonus), WuXing advantage (+1), and shield break (+2 + relic bonus).
             if (!dmg.fainted && updatedEnemy.hp > 0) {
-              const skillWeakGain =
-                skillSpec.weaknessStacks > 0 ? skillSpec.weaknessStacks + legacyWeaknessBonus : 0;
+              let skillWeakGain = 0;
+              if (skillSpec.weaknessStacks > 0) {
+                if (legacyAttackWeakBonus === undefined) {
+                  legacyAttackWeakBonus = resolveLegacyWeaknessBonus();
+                }
+                skillWeakGain = skillSpec.weaknessStacks + legacyAttackWeakBonus;
+              }
               const rawWeaknessGain =
                 skillWeakGain +
                 (calc.relation === 'advantage' ? 1 : 0) +
@@ -2253,6 +2290,9 @@ function resolveSpeedOrderedBattleTurn(
           }
 
           enemies = syncEnemyRows(updated);
+          if (legacyHitTargetUids.length > 0) {
+            markOnceKeysConsumed(attackerMod.directDamageOnceKeys, triggeredOnceKeys);
+          }
           if (content !== undefined && (legacyBroken.length > 0 || legacyDamaged.length > 0)) {
             const cascade = triggerHitAndBreakPassives({
               state: buildPassiveState(),
@@ -2284,6 +2324,7 @@ function resolveSpeedOrderedBattleTurn(
               hitTargetUids: legacyHitTargetUids,
               attackerMod,
               events,
+              triggeredOnceKeys,
             });
             partyMembers = legacyOnHit.partyMembers;
             enemies = syncEnemyRows(legacyOnHit.enemies);
@@ -2928,7 +2969,7 @@ function resolveSpeedOrderedBattleTurn(
             eotActor,
             eotActor?.element,
             content,
-            battle.turn,
+            triggeredOnceKeys,
           );
           const echoRes = dischargePendingEcho({
             sourceSide: 'player',
@@ -2945,6 +2986,9 @@ function resolveSpeedOrderedBattleTurn(
             breakWeaknessEnemyStacks: relicProfile.breakWeaknessEnemyStacks,
             breakWeaknessSelfStacks: relicProfile.breakWeaknessSelfStacks,
           });
+          if (echoRes.discharged) {
+            markOnceKeysConsumed(eotEchoMod.echoDamageOnceKeys, triggeredOnceKeys);
+          }
           partyMembers = echoRes.partyMembers;
           enemies = syncEnemyRows(echoRes.enemies);
           enemyShieldBroken = echoRes.enemyShieldBroken;
@@ -3134,8 +3178,11 @@ function resolveSpeedOrderedBattleTurn(
   const nextTurn = battle.turn + 1;
   const nextRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content);
 
+  const { triggeredOnceKeys: _prevBattleOnceKeys, ...battleBase } = battle;
+  void _prevBattleOnceKeys;
+  const serializedOnceKeys = serializeTriggeredOnceKeys(triggeredOnceKeys);
   const nextBattle: BattleState = {
-    ...battle,
+    ...battleBase,
     turn: nextTurn,
     enemies,
     enemyIntents: buildEnemyIntents(
@@ -3166,6 +3213,7 @@ function resolveSpeedOrderedBattleTurn(
       nextRelicProfile.pactBonusBp,
     ),
     awaitingAction: 'player',
+    ...(serializedOnceKeys !== undefined ? { triggeredOnceKeys: serializedOnceKeys } : {}),
   };
 
   return {
@@ -3288,7 +3336,7 @@ export function handleUseSkill(
     actor,
     skillSpec.element,
     content,
-    battle.turn,
+    new Set<string>(battle.triggeredOnceKeys ?? []),
   );
   const hpCost = computeSkillHpCost(actor, skillSpec.cost, useAttackerMod.selfHpCostDeltaBp);
   if (hpCost > 0 && actor.hp <= hpCost) {
@@ -3413,6 +3461,7 @@ export function handleBattleSwitch(
       return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
     }
     const events: SimEvent[] = [{ type: 'active_switched', fromIndex, toIndex }];
+    const switchTriggeredOnceKeys = new Set<string>(state.battle.triggeredOnceKeys ?? []);
     let partyMembers = syncPartyRows(state.party.members, toIndex);
     let activeIndex = toIndex;
     let enemies = state.battle.enemies;
@@ -3442,6 +3491,7 @@ export function handleBattleSwitch(
             onHitTriggeredUids: new Set<string>(),
             relics: state.relics,
             battleTurn: state.battle.turn,
+            triggeredOnceKeys: switchTriggeredOnceKeys,
           },
           ownerSide: 'player',
           ownerIndex: activeIndex,
@@ -3520,12 +3570,15 @@ export function handleBattleSwitch(
     const primaryEnemy = livingEnemies[0] ?? null;
     const livingPartyCount = partyMembers.filter((m) => m.hp > 0).length;
     const switchRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content);
+    const { triggeredOnceKeys: _prevSwitchOnceKeys, ...switchBattleBase } = state.battle;
+    void _prevSwitchOnceKeys;
+    const serializedSwitchOnceKeys = serializeTriggeredOnceKeys(switchTriggeredOnceKeys);
     return {
       ...state,
       tick: nextTick,
       party: nextParty,
       battle: {
-        ...state.battle,
+        ...switchBattleBase,
         enemies,
         enemyIntents: buildEnemyIntents(
           enemies,
@@ -3551,6 +3604,9 @@ export function handleBattleSwitch(
           enemyAdvantageHits,
           switchRelicProfile.pactBonusBp,
         ),
+        ...(serializedSwitchOnceKeys !== undefined
+          ? { triggeredOnceKeys: serializedSwitchOnceKeys }
+          : {}),
       },
       stats: {
         ...state.stats,

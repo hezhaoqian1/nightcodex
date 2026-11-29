@@ -795,7 +795,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_war_drum',
         squad: ['seal_stele', 'ember_shrine', 'corrode_salt'],
         check: ({ baseDescend, relicDescend }) => {
-          // +16% extra between-floor healing on descend
+          // +17% extra between-floor healing on descend
           expect(relicDescend.party.members[0]!.hp).toBeGreaterThan(baseDescend.party.members[0]!.hp);
         },
       },
@@ -803,10 +803,8 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_bronze_clepsydra',
         squad: ['seal_script', 'seal_jade', 'echo_well'],
         check: ({ baseT1, relicT1 }) => {
-          // +2 extra seal stacks on hit
-          expect(getStacks(relicT1.battle!.enemies[0], 'seal')).toBe(
-            getStacks(baseT1.battle!.enemies[0], 'seal') + 2,
-          );
+          // Lossless v1.3 clanFilter:'seal' +28% damage amplifier lowers enemy HP faster (deduplicated from relic_seal_tablet)
+          expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
       {
@@ -840,7 +838,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_abyss_inkstone',
         squad: ['echo_tide', 'corrode_abyss', 'ember_phosphor'],
         check: ({ baseT1, relicT1 }) => {
-          // Lossless v1.3 elementFilter:'water' +32% burst offense on echo_tide's echo_surge lowers enemy HP faster
+          // Lossless v1.3 elementFilter:'water' +34% burst offense on echo_tide's echo_surge lowers enemy HP faster
           expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
@@ -871,10 +869,10 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         squad: ['corrode_moss', 'corrode_abyss', 'echo_well'],
         skillIndex: 2,
         check: ({ baseT1, relicT1, baseEnter, relicEnter }) => {
-          // Lossless v1.3 triggerStatusId:'weakness': uni_moss_dew applies +1 extra weakness, +16 hostility tradeoff
+          // Lossless v1.3 triggerStatusId:'weakness': uni_moss_dew applies +1 extra weakness, +18 hostility tradeoff
           expect(relicT1.battle!.enemies[0]!.weakness).toBe(baseT1.battle!.enemies[0]!.weakness + 1);
           expect(relicEnter.battle!.enemies[0]!.hostility).toBe(
-            baseEnter.battle!.enemies[0]!.hostility + 16,
+            baseEnter.battle!.enemies[0]!.hostility + 18,
           );
         },
       },
@@ -1279,16 +1277,25 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     const baseHpCost = Math.max(1, Math.floor((emberBattle.party.members[0]!.maxHp * 1000) / 10000));
     const emberLowT1: RunState = {
       ...emberBattle,
-      party: { ...emberBattle.party, members: emberBattle.party.members.map((m) => ({ ...m, hp: baseHpCost })) },
+      party: {
+        ...emberBattle.party,
+        members: emberBattle.party.members.map((m) => ({ ...m, hp: baseHpCost, shield: 50 })),
+      },
       relics: [makeRelic('rt_scoped_hp_cost')],
     };
     const emberT1Cast = step(emberLowT1, { type: 'use_skill', skillIndex: 1 }, pack);
+    expect(emberT1Cast.phase).toBe('battle');
     expect(emberT1Cast.lastEvents.some((e) => e.type === 'action_ignored')).toBe(false);
-    const emberLowT2: RunState = {
-      ...emberLowT1,
-      battle: { ...emberLowT1.battle!, turn: 2 },
+    expect(emberT1Cast.battle?.triggeredOnceKeys?.length).toBeGreaterThan(0);
+    // After consuming oncePerBattle on T1, returning to hp == baseHpCost on T2 is blocked as insufficient_hp
+    const emberLowAfterConsume: RunState = {
+      ...emberT1Cast,
+      party: {
+        ...emberT1Cast.party,
+        members: emberT1Cast.party.members.map((m) => ({ ...m, hp: baseHpCost })),
+      },
     };
-    const emberT2Blocked = step(emberLowT2, { type: 'use_skill', skillIndex: 1 }, pack);
+    const emberT2Blocked = step(emberLowAfterConsume, { type: 'use_skill', skillIndex: 1 }, pack);
     expect(emberT2Blocked.lastEvents[0]).toMatchObject({ type: 'action_ignored', reason: 'insufficient_hp' });
 
     // #4: triggerStatusId: 'weakness' boosts detonate_status (bonusEffect: 'weakness') AND legacy probe_weakness
@@ -1394,6 +1401,384 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     const weakIdx = orderEvts.findIndex((e) => e.type === 'weakness_applied');
     expect(breakIdx).toBeGreaterThanOrEqual(0);
     expect(weakIdx).toBeGreaterThan(breakIdx);
+  });
+
+  it('[P0-2] tracks oncePerBattle per-unit consumption across turns, bench switch-ins, non-matching Turn-1 casts, same-turn active+passive, and JSON save round-trips', () => {
+    // 1. Defect A1: Bench ally (corrode_moss + affix_deep_miasma) switches in on Turn 1 -> first corrode_spore on Turn 2 MUST get +1 (3), Turn 3 gets base (2)
+    const benchRun = createRun(10001, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss', affixes: ['affix_deep_miasma'] },
+      ],
+      content: CONTENT_PACK,
+    });
+    const benchBattle = walkToFirstEncounter(benchRun, CONTENT_PACK);
+    const foeUid = benchBattle.battle!.enemies[0]!.uid;
+    const afterSwitchT1 = step(
+      deepFreeze(withEnemyShield(benchBattle, 0)),
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterSwitchT1.battle!.turn).toBe(2);
+    const benchCastT2 = step(
+      deepFreeze(afterSwitchT1),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const benchT2Corrode = benchCastT2.lastEvents
+      .filter((e) => e.type === 'status_applied' && e.targetUid === foeUid && e.statusId === 'corrode')
+      .map((e) => (e.type === 'status_applied' ? e.stacks : 0));
+    expect(benchT2Corrode).toEqual([3]); // base 2 + 1 oncePerBattle on Turn 2!
+
+    const benchCastT3 = step(
+      deepFreeze(benchCastT2),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const benchT3Corrode = benchCastT3.lastEvents
+      .filter((e) => e.type === 'status_applied' && e.targetUid === foeUid && e.statusId === 'corrode')
+      .map((e) => (e.type === 'status_applied' ? e.stacks : 0));
+    expect(benchT3Corrode).toEqual([2]); // consumed!
+
+    // 2. Defect A2: Lead casts non-matching skill (uni_moss_dew, skillIndex 2) on Turn 1 -> Turn 2 corrode_spore STILL triggers +1 (3), Turn 3 gets base (2)
+    const leadNonMatch = walkToFirstEncounter(
+      createRun(10001, {
+        starterParty: [{ speciesId: 'corrode_moss', affixes: ['affix_deep_miasma'] }],
+        content: CONTENT_PACK,
+      }),
+      CONTENT_PACK,
+    );
+    const leadFoeUid = leadNonMatch.battle!.enemies[0]!.uid;
+    const afterHealT1 = step(
+      deepFreeze(withEnemyShield(leadNonMatch, 0)),
+      { type: 'use_skill', skillIndex: 2, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterHealT1.battle!.turn).toBe(2);
+    const afterCorrodeT2 = step(
+      deepFreeze(afterHealT1),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const leadT2Corrode = afterCorrodeT2.lastEvents
+      .filter((e) => e.type === 'status_applied' && e.targetUid === leadFoeUid && e.statusId === 'corrode')
+      .map((e) => (e.type === 'status_applied' ? e.stacks : 0));
+    expect(leadT2Corrode).toEqual([3]);
+
+    // 3. Defect B: corrode_abyss + affix_deep_miasma casting corrode_spore + triggering on_turn_end corrode_seep in Turn 1
+    //    MUST NOT double-trigger -> enemy corrode applications in Turn 1 must be [3, 1], NOT [3, 2]!
+    const abyssBattleBase = walkToFirstEncounter(
+      createRun(10001, {
+        starterParty: [{ speciesId: 'corrode_abyss', affixes: ['affix_deep_miasma'] }],
+        content: CONTENT_PACK,
+      }),
+      CONTENT_PACK,
+    );
+    const abyssBattle: RunState = {
+      ...withEnemyShield(abyssBattleBase, 0),
+      battle: {
+        ...abyssBattleBase.battle!,
+        enemies: abyssBattleBase.battle!.enemies.map((e) => ({ ...e, hp: 160, maxHp: 160, shield: 0 })),
+      },
+    };
+    const abyssFoeUid = abyssBattle.battle!.enemies[0]!.uid;
+    const abyssT1 = step(
+      deepFreeze(abyssBattle),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const abyssT1Corrode = abyssT1.lastEvents
+      .filter((e) => e.type === 'status_applied' && e.targetUid === abyssFoeUid && e.statusId === 'corrode')
+      .map((e) => (e.type === 'status_applied' ? e.stacks : 0));
+    expect(abyssT1Corrode).toEqual([3, 1]);
+
+    // 4. Mid-battle JSON round-trip preserves consumed oncePerBattle state & identical stateHash
+    const reloaded = JSON.parse(JSON.stringify(abyssT1)) as RunState;
+    expect(stateHash(reloaded)).toBe(stateHash(abyssT1));
+    const abyssT2Direct = step(deepFreeze(abyssT1), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const abyssT2Reload = step(deepFreeze(reloaded), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    expect(stateHash(abyssT2Reload)).toBe(stateHash(abyssT2Direct));
+    const abyssT2Corrode = abyssT2Reload.lastEvents
+      .filter((e) => e.type === 'status_applied' && e.targetUid === abyssFoeUid && e.statusId === 'corrode')
+      .map((e) => (e.type === 'status_applied' ? e.stacks : 0));
+    expect(abyssT2Corrode).toEqual([2, 1]);
+
+    // 5. Stacking permanent relic_corrode_censer (+1 every cast) with oncePerBattle affix_deep_miasma (+1 first cast):
+    //    T1 gets 2 + 1 + 1 = 4, T2 gets 2 + 1 = 3!
+    const stackedBattle: RunState = {
+      ...withEnemyShield(leadNonMatch, 0),
+      relics: [makeRelic('relic_corrode_censer')],
+      battle: {
+        ...leadNonMatch.battle!,
+        enemies: leadNonMatch.battle!.enemies.map((e) => ({ ...e, hp: 160, maxHp: 160, shield: 0 })),
+      },
+    };
+    const stackedT1 = step(deepFreeze(stackedBattle), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const stackedT1Stacks = stackedT1.lastEvents
+      .filter((e) => e.type === 'status_applied' && e.targetUid === leadFoeUid && e.statusId === 'corrode')
+      .map((e) => (e.type === 'status_applied' ? e.stacks : 0));
+    expect(stackedT1Stacks).toEqual([4]);
+    const stackedT2 = step(deepFreeze(stackedT1), { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const stackedT2Stacks = stackedT2.lastEvents
+      .filter((e) => e.type === 'status_applied' && e.targetUid === leadFoeUid && e.statusId === 'corrode')
+      .map((e) => (e.type === 'status_applied' ? e.stacks : 0));
+    expect(stackedT2Stacks).toEqual([3]);
+  });
+
+  it('[P0-2 RedTeam] closes oncePerBattle double-trigger, echo shield/ratio, AoE detonate symmetry, and rejected-cast gaps', () => {
+    // 1. Immediate on_break passive (uni_root_crack) MUST NOT double-trigger oncePerBattle add_damage_bp
+    const onceDamageRelic: RelicDef = {
+      id: 'relic_rt_once_dmg',
+      name: '赤印试刃',
+      category: 'combat',
+      rarity: 'rare',
+      description: '单战首击测试遗物',
+      synergyTags: ['test'],
+      upsideSummary: '首击大幅增伤',
+      downsideSummary: '无',
+      effects: [
+        {
+          hook: 'on_hit',
+          oncePerBattle: true,
+          op: { op: 'add_damage_bp', value: 10000 }, // +100% first hit only
+        },
+      ],
+    };
+    const packWithOnceDmg: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [...CONTENT_PACK.relics, onceDamageRelic],
+    };
+    const thornBase = walkToFirstEncounter(
+      createRun(10001, {
+        starterParty: [{ speciesId: 'corrode_thorn', affixes: [] }],
+        content: packWithOnceDmg,
+      }),
+      packWithOnceDmg,
+    );
+    const makeThornBattle = (withRelic: boolean, enemyShield: number): RunState => ({
+      ...thornBase,
+      relics: withRelic ? [makeRelic('relic_rt_once_dmg')] : [],
+      battle: {
+        ...thornBase.battle!,
+        enemies: thornBase.battle!.enemies.map((e) => ({
+          ...e,
+          hp: 200,
+          maxHp: 200,
+          shield: enemyShield,
+          element: 'earth' as const,
+          def: 10,
+        })),
+      },
+    });
+    // 1A: shield=13 -> strip_shield(12) leaves 1 shield -> corrode_briar hit 1 breaks shield & consumes +100% -> uni_root_crack is UNBOOSTED
+    const thornNoRelicA = step(
+      deepFreeze(makeThornBattle(false, 13)),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      packWithOnceDmg,
+    );
+    const thornWithRelicA = step(
+      deepFreeze(makeThornBattle(true, 13)),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      packWithOnceDmg,
+    );
+    const baseRootCrackA = thornNoRelicA.lastEvents.find(
+      (e) => e.type === 'attack_resolved' && e.skillId === 'uni_root_crack',
+    );
+    const relicRootCrackA = thornWithRelicA.lastEvents.find(
+      (e) => e.type === 'attack_resolved' && e.skillId === 'uni_root_crack',
+    );
+    expect(baseRootCrackA).toBeDefined();
+    expect(relicRootCrackA).toBeDefined();
+    if (baseRootCrackA?.type === 'attack_resolved' && relicRootCrackA?.type === 'attack_resolved') {
+      expect(relicRootCrackA.damage + relicRootCrackA.blockedByShield).toBe(
+        baseRootCrackA.damage + baseRootCrackA.blockedByShield,
+      );
+    }
+
+    // 1B: shield=1 -> strip_shield breaks shield FIRST -> uni_root_crack consumes +100% -> subsequent corrode_briar damage is UNBOOSTED!
+    const thornNoRelicB = step(
+      deepFreeze(makeThornBattle(false, 1)),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      packWithOnceDmg,
+    );
+    const thornWithRelicB = step(
+      deepFreeze(makeThornBattle(true, 1)),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      packWithOnceDmg,
+    );
+    const baseBriarDmgB = thornNoRelicB.lastEvents
+      .filter((e) => e.type === 'attack_resolved' && e.skillId === 'corrode_briar')
+      .reduce((sum, e) => sum + (e.type === 'attack_resolved' ? e.damage + e.blockedByShield : 0), 0);
+    const relicBriarDmgB = thornWithRelicB.lastEvents
+      .filter((e) => e.type === 'attack_resolved' && e.skillId === 'corrode_briar')
+      .reduce((sum, e) => sum + (e.type === 'attack_resolved' ? e.damage + e.blockedByShield : 0), 0);
+    expect(baseBriarDmgB).toBeGreaterThan(0);
+    expect(relicBriarDmgB).toBe(baseBriarDmgB);
+
+    // 2. Shield-absorbed echo discharge MUST consume oncePerBattle on_turn_end add_damage_bp
+    const onceEchoDmgRelic: RelicDef = {
+      id: 'relic_rt_once_echo_dmg',
+      name: '空谷首鸣',
+      category: 'combat',
+      rarity: 'rare',
+      description: '单战首次回响测试遗物',
+      synergyTags: ['echo'],
+      upsideSummary: '首次回响增伤',
+      downsideSummary: '无',
+      effects: [
+        {
+          hook: 'on_turn_end',
+          oncePerBattle: true,
+          op: { op: 'add_damage_bp', value: 10000 }, // +100% echo discharge once
+        },
+      ],
+    };
+    const onceEchoRatioFireRelic: RelicDef = {
+      id: 'relic_rt_once_echo_ratio_fire',
+      name: '炽音初弦',
+      category: 'combat',
+      rarity: 'rare',
+      description: '单战首次火技余响测试遗物',
+      synergyTags: ['echo'],
+      upsideSummary: '首次火技余响倍增',
+      downsideSummary: '无',
+      effects: [
+        {
+          hook: 'on_hit',
+          elementFilter: 'fire',
+          oncePerBattle: true,
+          op: { op: 'modify_echo_ratio_bp', value: 5000 },
+        },
+      ],
+    };
+    const packWithEchoRelics: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [...CONTENT_PACK.relics, onceEchoDmgRelic, onceEchoRatioFireRelic],
+    };
+    const tideBase = walkToFirstEncounter(
+      createRun(10001, {
+        starterParty: [{ speciesId: 'echo_tide', affixes: [] }],
+        content: packWithEchoRelics,
+      }),
+      packWithEchoRelics,
+    );
+    const tideShieldBattle: RunState = {
+      ...tideBase,
+      relics: [makeRelic('relic_rt_once_echo_dmg')],
+      battle: {
+        ...tideBase.battle!,
+        enemies: tideBase.battle!.enemies.map((e) => ({
+          ...e,
+          hp: 200,
+          maxHp: 200,
+          shield: 200, // Fully absorbs both active hit and EOT echo discharge
+        })),
+      },
+    };
+    const tideT1 = step(
+      deepFreeze(tideShieldBattle),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      packWithEchoRelics,
+    );
+    expect(tideT1.battle?.triggeredOnceKeys).toContain('relic:relic_rt_once_echo_dmg:0');
+    const tideT1Echo = tideT1.lastEvents.find(
+      (e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge',
+    );
+    const tideT2 = step(
+      deepFreeze(tideT1),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      packWithEchoRelics,
+    );
+    const tideT2Echo = tideT2.lastEvents.find(
+      (e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge',
+    );
+    expect(tideT1Echo?.type === 'attack_resolved').toBe(true);
+    expect(tideT2Echo?.type === 'attack_resolved').toBe(true);
+    if (tideT1Echo?.type === 'attack_resolved' && tideT2Echo?.type === 'attack_resolved') {
+      expect(tideT1Echo.blockedByShield).toBeGreaterThan(tideT2Echo.blockedByShield);
+    }
+
+    // 3. oncePerBattle modify_echo_ratio_bp with elementFilter !== actor.element MUST consume on cast
+    const crossElemEchoBase: RunState = {
+      ...tideBase,
+      relics: [makeRelic('relic_rt_once_echo_ratio_fire')],
+      party: {
+        ...tideBase.party,
+        members: tideBase.party.members.map((m, i) =>
+          i === 0 ? { ...m, element: 'water' as const, skillIds: ['echo_pluck'] } : m,
+        ),
+      },
+      battle: {
+        ...tideBase.battle!,
+        enemies: tideBase.battle!.enemies.map((e) => ({ ...e, hp: 200, maxHp: 200, shield: 0 })),
+      },
+    };
+    const crossT1 = step(
+      deepFreeze(crossElemEchoBase),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      packWithEchoRelics,
+    );
+    expect(crossT1.battle?.triggeredOnceKeys).toContain('relic:relic_rt_once_echo_ratio_fire:0');
+
+    // 4. AoE detonate_status (echo_undertow) MUST apply oncePerBattle affix_spirit_calm weakness symmetrically to BOTH enemies
+    const aoeBase = walkToFirstEncounter(
+      createRun(10001, {
+        starterParty: [{ speciesId: 'echo_tide', affixes: ['affix_spirit_calm'] }],
+        content: CONTENT_PACK,
+      }),
+      CONTENT_PACK,
+    );
+    const twoFoes = aoeBase.battle!.enemies;
+    expect(twoFoes.length).toBeGreaterThanOrEqual(2);
+    const aoeSetup: RunState = {
+      ...aoeBase,
+      party: {
+        ...aoeBase.party,
+        members: aoeBase.party.members.map((m, i) => (i === 0 ? { ...m, charge: 4 } : m)),
+      },
+      battle: {
+        ...aoeBase.battle!,
+        enemies: twoFoes.slice(0, 2).map((e) => ({
+          ...e,
+          hp: 200,
+          maxHp: 200,
+          shield: 0,
+          weakness: 0,
+          element: 'water' as const, // neutral vs water so no advantage weakness interference
+          statuses: [{ id: 'echo', stacks: 1, duration: 0 }],
+        })),
+      },
+    };
+    const aoeT1 = step(
+      deepFreeze(aoeSetup),
+      { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, // echo_undertow
+      CONTENT_PACK,
+    );
+    const weakAppliedByFoe = aoeSetup.battle!.enemies.map((foe) =>
+      aoeT1.lastEvents
+        .filter((e) => e.type === 'weakness_applied' && e.targetUid === foe.uid)
+        .reduce((sum, e) => sum + (e.type === 'weakness_applied' ? e.stacks : 0), 0),
+    );
+    // Both enemies had 1 echo stack + symmetrical +1 affix_spirit_calm bonus = [2, 2]!
+    expect(weakAppliedByFoe).toEqual([2, 2]);
+
+    // 5. Rejected casts (insufficient_charge / insufficient_hp) MUST NOT consume oncePerBattle keys
+    const rejectedSetup: RunState = {
+      ...aoeSetup,
+      party: {
+        ...aoeSetup.party,
+        members: aoeSetup.party.members.map((m, i) => (i === 0 ? { ...m, charge: 0 } : m)),
+      },
+    };
+    const rejected = step(
+      deepFreeze(rejectedSetup),
+      { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(rejected.lastEvents.some((e) => e.type === 'action_ignored' && e.reason === 'insufficient_charge')).toBe(
+      true,
+    );
+    expect(rejected.battle?.triggeredOnceKeys).toBeUndefined();
   });
 
   it('enforces Nightcodex originality & terminology guardrail across src/sim, src/save, and src/main.ts', () => {

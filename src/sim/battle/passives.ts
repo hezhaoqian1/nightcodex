@@ -35,6 +35,7 @@ export interface PassiveExecutionState {
   readonly onHitTriggeredUids: Set<string>;
   readonly relics?: readonly RelicInstance[];
   readonly battleTurn?: number;
+  readonly triggeredOnceKeys?: Set<string>;
 }
 
 export interface TriggerPassiveParams {
@@ -244,7 +245,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             updatedOwner,
             skillDef.element,
             params.content,
-            cur.battleTurn ?? 1,
+            cur.triggeredOnceKeys,
           )
         : undefined;
 
@@ -270,9 +271,18 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       ...(passiveAttackerMod !== undefined
         ? {
             offenseBp: passiveAttackerMod.offenseBp,
+            permanentOffenseBp: passiveAttackerMod.permanentOffenseBp,
             detonateOffenseBp: passiveAttackerMod.detonateOffenseBp,
+            permanentDetonateOffenseBp: passiveAttackerMod.permanentDetonateOffenseBp,
             echoRatioDeltaBp: passiveAttackerMod.echoRatioDeltaBp,
             statusBonusByStatusId: passiveAttackerMod.statusBonusByStatusId,
+            statusBonusEntriesByStatusId: passiveAttackerMod.statusBonusEntriesByStatusId,
+            directDamageOnceKeys: passiveAttackerMod.directDamageOnceKeys,
+            detonateDamageOnceKeys: passiveAttackerMod.detonateDamageOnceKeys,
+            echoRatioOnceKeys: passiveAttackerMod.echoRatioOnceKeys,
+            ...(cur.triggeredOnceKeys !== undefined
+              ? { triggeredOnceKeys: cur.triggeredOnceKeys }
+              : {}),
             breakWeaknessEnemyStacks: passiveRelicProfile.breakWeaknessEnemyStacks,
             breakWeaknessSelfStacks: passiveRelicProfile.breakWeaknessSelfStacks,
           }
@@ -295,6 +305,9 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             onHitTriggeredUids: cur.onHitTriggeredUids,
             ...(cur.relics !== undefined ? { relics: cur.relics } : {}),
             ...(cur.battleTurn !== undefined ? { battleTurn: cur.battleTurn } : {}),
+            ...(cur.triggeredOnceKeys !== undefined
+              ? { triggeredOnceKeys: cur.triggeredOnceKeys }
+              : {}),
           },
           attackerSide: params.ownerSide,
           attackerIndex: params.ownerIndex,

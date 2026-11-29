@@ -344,6 +344,8 @@ export interface BattleState {
   readonly pactFactors: PactFactors;
   readonly awaitingAction: 'player' | 'enemy' | 'resolved';
   readonly isBoss: boolean;
+  /** Canonical sorted per-battle `oncePerBattle` consumption keys (`<uid>:affix:<id>:<idx>` / `relic:<id>:<idx>`). */
+  readonly triggeredOnceKeys?: readonly string[];
 }
 
 export interface RelicInstance {

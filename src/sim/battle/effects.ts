@@ -13,6 +13,11 @@ import {
   computeIntegerSkillDamage,
 } from './damage';
 import {
+  consumeRelicStatusBonus,
+  markOnceKeysConsumed,
+  type RelicStatusBonusEntry,
+} from './relics';
+import {
   STATUS_CHARGE_LOCK,
   STATUS_CORRODE,
   STATUS_EMBER,
@@ -63,10 +68,17 @@ export interface StructuredSkillParams {
   readonly creaturesLost: number;
   readonly events: SimEvent[];
   readonly offenseBp?: number;
+  readonly permanentOffenseBp?: number;
   readonly detonateOffenseBp?: number;
+  readonly permanentDetonateOffenseBp?: number;
   readonly defenseBp?: number;
   readonly echoRatioDeltaBp?: number;
   readonly statusBonusByStatusId?: Readonly<Record<string, number>>;
+  readonly statusBonusEntriesByStatusId?: Readonly<Record<string, readonly RelicStatusBonusEntry[]>>;
+  readonly directDamageOnceKeys?: readonly string[];
+  readonly detonateDamageOnceKeys?: readonly string[];
+  readonly echoRatioOnceKeys?: readonly string[];
+  readonly triggeredOnceKeys?: Set<string>;
   readonly breakWeaknessEnemyStacks?: number;
   readonly breakWeaknessSelfStacks?: number;
   readonly onImmediateBreakOrHit?: (input: ImmediateCascadeInput) => ImmediateCascadeSnapshot;
@@ -120,6 +132,7 @@ export interface EchoDischargeResult {
   readonly creaturesLost: number;
   readonly activeFainted: boolean;
   readonly brokenTargetIndices: readonly number[];
+  readonly discharged: boolean;
 }
 
 /**
@@ -173,23 +186,6 @@ function clampInt(value: number, min: number, max: number, fallback = min): numb
   const floored = Math.floor(value);
   const clamped = floored < min ? min : floored > max ? max : floored;
   return clamped === 0 ? 0 : clamped;
-}
-
-function resolveRelicStatusBonus(
-  bonusMap: Readonly<Record<string, number>> | undefined,
-  side: 'self' | 'enemy',
-  statusId: string,
-): number {
-  if (bonusMap === undefined) {
-    return 0;
-  }
-  const scopedKey = `${side}:${statusId}`;
-  const raw = Object.prototype.hasOwnProperty.call(bonusMap, scopedKey)
-    ? bonusMap[scopedKey]
-    : Object.prototype.hasOwnProperty.call(bonusMap, statusId)
-      ? bonusMap[statusId]
-      : 0;
-  return clampInt(raw ?? 0, 0, 10, 0);
 }
 
 function scaleSupportAmount(caster: CreatureInstance, power: number): number {
@@ -380,6 +376,9 @@ export function executeStructuredSkillEffects(
     creaturesLost = next.creaturesLost;
   };
 
+  let ownDirectDamageClaimed = false;
+  let ownDetonateDamageClaimed = false;
+
   const applyHitToOpponent = (
     oppIdx: number,
     basePower: number,
@@ -403,7 +402,29 @@ export function executeStructuredSkillEffects(
       opponents,
       hasLivingFrontOverride,
     );
-    const activeOffenseBp = isDetonate ? params.detonateOffenseBp : params.offenseBp;
+    const hitOnceKeys = isDetonate ? params.detonateDamageOnceKeys : params.directDamageOnceKeys;
+    const alreadyClaimedByOwnCast = isDetonate ? ownDetonateDamageClaimed : ownDirectDamageClaimed;
+    const consumedByPriorCascade =
+      !alreadyClaimedByOwnCast &&
+      hitOnceKeys !== undefined &&
+      hitOnceKeys.length > 0 &&
+      params.triggeredOnceKeys !== undefined &&
+      hitOnceKeys.some((k) => params.triggeredOnceKeys!.has(k));
+    const activeOffenseBp = isDetonate
+      ? consumedByPriorCascade
+        ? (params.permanentDetonateOffenseBp ?? params.detonateOffenseBp)
+        : params.detonateOffenseBp
+      : consumedByPriorCascade
+        ? (params.permanentOffenseBp ?? params.offenseBp)
+        : params.offenseBp;
+    if (!consumedByPriorCascade && hitOnceKeys !== undefined && hitOnceKeys.length > 0) {
+      markOnceKeysConsumed(hitOnceKeys, params.triggeredOnceKeys);
+      if (isDetonate) {
+        ownDetonateDamageClaimed = true;
+      } else {
+        ownDirectDamageClaimed = true;
+      }
+    }
     const calc = computeIntegerSkillDamage({
       attackerAtk: caster.atk,
       skillPower: 100,
@@ -567,6 +588,9 @@ export function executeStructuredSkillEffects(
             if (casterNow !== undefined && casterNow.hp > 0) {
               const gain = computePendingEchoGain(totalDealt, echoRatioBp, targetDivisor);
               if (gain > 0) {
+                if (baseEchoRatioBp > 0) {
+                  markOnceKeysConsumed(params.echoRatioOnceKeys, params.triggeredOnceKeys);
+                }
                 const updatedCaster = addStatusStacks(
                   casterNow,
                   STATUS_PENDING_ECHO,
@@ -630,10 +654,23 @@ export function executeStructuredSkillEffects(
       case 'apply_status': {
         const statusSideKey: 'self' | 'enemy' =
           eff.target === 'self' || eff.target === 'ally_all' ? 'self' : 'enemy';
-        const relicStatusBonus = resolveRelicStatusBonus(
+        const hasLivingRecipient =
+          eff.target === 'self'
+            ? caster.hp > 0
+            : eff.target === 'ally_all'
+              ? allies.some((a) => a.hp > 0)
+              : eff.target === 'enemy_all'
+                ? opponents.some((o) => o.hp > 0)
+                : params.targetIndices.some((oppIdx) => (opponents[oppIdx]?.hp ?? 0) > 0);
+        if (!hasLivingRecipient) {
+          break;
+        }
+        const relicStatusBonus = consumeRelicStatusBonus(
           params.statusBonusByStatusId,
+          params.statusBonusEntriesByStatusId,
           statusSideKey,
           eff.statusId,
+          params.triggeredOnceKeys,
         );
         const stacks = clampInt(eff.stacks + relicStatusBonus, 1, 99);
         if (eff.target === 'self') {
@@ -706,6 +743,7 @@ export function executeStructuredSkillEffects(
               updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
           } else {
+            let selfDetonateWaveWeakBonus: number | undefined;
             for (const oppIdx of params.targetIndices) {
               const detCaster = getCaster();
               if (detCaster === undefined || detCaster.hp <= 0) {
@@ -726,14 +764,22 @@ export function executeStructuredSkillEffects(
               if (dealt > 0 && bonus === 'weakness') {
                 const oppAfter = opponents[oppIdx];
                 if (oppAfter !== undefined && oppAfter.hp > 0) {
-                  const weakBonus =
-                    params.casterSide === 'player'
-                      ? resolveRelicStatusBonus(params.statusBonusByStatusId, 'enemy', STATUS_WEAKNESS)
-                      : 0;
+                  if (selfDetonateWaveWeakBonus === undefined) {
+                    selfDetonateWaveWeakBonus =
+                      params.casterSide === 'player'
+                        ? consumeRelicStatusBonus(
+                            params.statusBonusByStatusId,
+                            params.statusBonusEntriesByStatusId,
+                            'enemy',
+                            STATUS_WEAKNESS,
+                            params.triggeredOnceKeys,
+                          )
+                        : 0;
+                  }
                   opponents[oppIdx] = applyStatusWithEvent(
                     oppAfter,
                     STATUS_WEAKNESS,
-                    clampInt(clampInt(stacks, 1, 3) + weakBonus, 1, 5),
+                    clampInt(clampInt(stacks, 1, 3) + selfDetonateWaveWeakBonus, 1, 5),
                     events,
                   );
                 }
@@ -743,6 +789,7 @@ export function executeStructuredSkillEffects(
           break;
         }
 
+        let targetDetonateWaveWeakBonus: number | undefined;
         for (const oppIdx of params.targetIndices) {
           const detCaster = getCaster();
           if (detCaster === undefined || detCaster.hp <= 0) {
@@ -788,14 +835,22 @@ export function executeStructuredSkillEffects(
             if (dealt > 0 && bonus === 'weakness') {
               const oppAfter = opponents[oppIdx];
               if (oppAfter !== undefined && oppAfter.hp > 0) {
-                const weakBonus =
-                  params.casterSide === 'player'
-                    ? resolveRelicStatusBonus(params.statusBonusByStatusId, 'enemy', STATUS_WEAKNESS)
-                    : 0;
+                if (targetDetonateWaveWeakBonus === undefined) {
+                  targetDetonateWaveWeakBonus =
+                    params.casterSide === 'player'
+                      ? consumeRelicStatusBonus(
+                          params.statusBonusByStatusId,
+                          params.statusBonusEntriesByStatusId,
+                          'enemy',
+                          STATUS_WEAKNESS,
+                          params.triggeredOnceKeys,
+                        )
+                      : 0;
+                }
                 opponents[oppIdx] = applyStatusWithEvent(
                   oppAfter,
                   STATUS_WEAKNESS,
-                  clampInt(clampInt(stacks, 1, 3) + weakBonus, 1, 5),
+                  clampInt(clampInt(stacks, 1, 3) + targetDetonateWaveWeakBonus, 1, 5),
                   events,
                 );
               }
@@ -968,6 +1023,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
       creaturesLost: params.creaturesLost,
       activeFainted: false,
       brokenTargetIndices: [],
+      discharged: false,
     };
   }
 
@@ -982,6 +1038,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
       creaturesLost: params.creaturesLost,
       activeFainted: false,
       brokenTargetIndices: [],
+      discharged: false,
     };
   }
 
@@ -1002,6 +1059,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
       creaturesLost: params.creaturesLost,
       activeFainted: false,
       brokenTargetIndices: [],
+      discharged: false,
     };
   }
 
@@ -1084,5 +1142,6 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
     creaturesLost,
     activeFainted,
     brokenTargetIndices,
+    discharged: true,
   };
 }

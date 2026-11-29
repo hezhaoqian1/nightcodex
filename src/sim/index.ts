@@ -13,6 +13,7 @@ import {
   handleBattleSwitch,
   handleUseSkill,
   resolveFallbackSpeciesProfile,
+  serializeTriggeredOnceKeys,
   syncEnemyRows,
   syncPartyRows,
   triggerUnitPassives,
@@ -1042,6 +1043,7 @@ function enterBattle(
   let enterDamageDealt = state.stats.damageDealt;
   let enterDamageTaken = state.stats.damageTaken;
   let enterCreaturesLost = state.stats.creaturesLost;
+  const enterTriggeredOnceKeys = new Set<string>();
 
   if (content !== undefined) {
     let passiveState: PassiveExecutionState = {
@@ -1058,6 +1060,7 @@ function enterBattle(
       onHitTriggeredUids: new Set<string>(),
       relics: state.relics,
       battleTurn: 1,
+      triggeredOnceKeys: enterTriggeredOnceKeys,
     };
 
     const promoteEnterReplacement = (): void => {
@@ -1206,8 +1209,12 @@ function enterBattle(
     nextParty,
     content,
   ).pactBonusBp;
+  const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
   const battle =
-    enterShieldBroken || enterAdvantageHits > 0 || livingEnemies.length !== enemies.length
+    enterShieldBroken ||
+    enterAdvantageHits > 0 ||
+    livingEnemies.length !== enemies.length ||
+    serializedEnterOnceKeys !== undefined
       ? {
           ...baseBattle,
           enemyShieldBroken: enterShieldBroken,
@@ -1224,6 +1231,9 @@ function enterBattle(
             enterAdvantageHits,
             postEnterPactBonusBp,
           ),
+          ...(serializedEnterOnceKeys !== undefined
+            ? { triggeredOnceKeys: serializedEnterOnceKeys }
+            : {}),
         }
       : baseBattle;
 

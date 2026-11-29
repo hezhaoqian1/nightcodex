@@ -416,7 +416,7 @@ function projectStatuses(
 function computeSelfHpCostDeltaBp(
   unit: CreatureInstance,
   skillElement: Element | undefined,
-  battleTurn: number,
+  triggeredOnceKeys: readonly string[] | undefined,
   relics: RunState['relics'] | undefined,
   index: ContentIndex,
 ): number {
@@ -429,11 +429,14 @@ function computeSelfHpCostDeltaBp(
     const def = index.relicsById.get(relic.id);
     if (!def) continue;
     const trigs = def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
-    for (const trig of trigs) {
-      if (trig.hook !== 'on_hit' || trig.op.op !== 'modify_self_hp_cost_bp') continue;
+    for (let trigIdx = 0; trigIdx < trigs.length; trigIdx += 1) {
+      const trig = trigs[trigIdx];
+      if (!trig || trig.hook !== 'on_hit' || trig.op.op !== 'modify_self_hp_cost_bp') continue;
       if (trig.clanFilter !== undefined && trig.clanFilter !== unit.clan) continue;
       if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) continue;
-      if (trig.oncePerBattle === true && battleTurn > 1) continue;
+      if (trig.oncePerBattle === true && triggeredOnceKeys?.includes(`relic:${relic.id}:${trigIdx}`)) {
+        continue;
+      }
       const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
       deltaBp += Math.max(-7500, Math.min(10000, val));
     }
@@ -476,7 +479,7 @@ function projectUnitSkills(
   backRowTarget?: CreatureInstance,
   hasExplicitTarget = false,
   relics?: RunState['relics'],
-  battleTurn = 1,
+  triggeredOnceKeys?: readonly string[],
 ): readonly SkillSlotView[] {
   const keyHints = ['J', 'K', 'L'] as const;
   const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
@@ -527,7 +530,7 @@ function projectUnitSkills(
         const selfHpCostDeltaBp = computeSelfHpCostDeltaBp(
           unit,
           def?.element ?? unit.element,
-          battleTurn,
+          triggeredOnceKeys,
           relics,
           index,
         );
@@ -625,7 +628,7 @@ function projectUnit(
   backRowTarget?: CreatureInstance,
   hasExplicitTarget = false,
   relics?: RunState['relics'],
-  battleTurn = 1,
+  triggeredOnceKeys?: readonly string[],
 ): UnitView {
   const skills =
     side === 'ally'
@@ -637,7 +640,7 @@ function projectUnit(
           backRowTarget,
           hasExplicitTarget,
           relics,
-          battleTurn,
+          triggeredOnceKeys,
         )
       : [];
   const statuses = projectStatuses(unit.statuses);
@@ -1673,7 +1676,7 @@ function projectWithIndex(
       backRowEnemyTarget,
       hasExplicitTarget,
       state.relics,
-      state.battle?.turn ?? 1,
+      state.battle?.triggeredOnceKeys,
     ),
   );
   const codex = projectCodex(state, index);

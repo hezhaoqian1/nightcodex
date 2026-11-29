@@ -596,5 +596,51 @@ describe('M0-D dual-slot local save (nightcodex.meta.v1 + nightcodex.run.v1)', (
       expect(reloadedMeta.data.runsCompleted).toBe(0);
       expect(reloadedMeta.data.runsAttempted).toBe(0);
     }
+
+    // 8. Non-canonical or corrupted BattleState.triggeredOnceKeys rejected cleanly, canonical accepted
+    if (baseBattle.battle !== null) {
+      expectCorrupted(
+        { ...baseBattle, battle: { ...baseBattle.battle, triggeredOnceKeys: [] } },
+        'empty triggeredOnceKeys array',
+      );
+      expectCorrupted(
+        {
+          ...baseBattle,
+          battle: { ...baseBattle.battle, triggeredOnceKeys: ['relic:a:0', 'relic:a:0'] },
+        },
+        'duplicate triggeredOnceKeys',
+      );
+      expectCorrupted(
+        {
+          ...baseBattle,
+          battle: { ...baseBattle.battle, triggeredOnceKeys: ['relic:z:0', 'relic:a:0'] },
+        },
+        'unsorted triggeredOnceKeys',
+      );
+      expectCorrupted(
+        {
+          ...baseBattle,
+          battle: { ...baseBattle.battle, triggeredOnceKeys: ['__proto__'] },
+        },
+        'unsafe prototype key in triggeredOnceKeys',
+      );
+      expectCorrupted(
+        {
+          ...baseBattle,
+          battle: { ...baseBattle.battle, triggeredOnceKeys: [123] },
+        },
+        'non-string triggeredOnceKeys item',
+      );
+      const validOnceBattle: RunState = {
+        ...baseBattle,
+        battle: { ...baseBattle.battle, triggeredOnceKeys: ['p0:affix:a:0', 'relic:b:1'] },
+      };
+      expect(saveRunState(validOnceBattle, storage, () => 2500).ok).toBe(true);
+      const loadedOnce = loadRunSave(storage);
+      expect(loadedOnce.status).toBe('ok');
+      if (loadedOnce.status === 'ok') {
+        expect(loadedOnce.data.state.battle?.triggeredOnceKeys).toEqual(['p0:affix:a:0', 'relic:b:1']);
+      }
+    }
   });
 });
