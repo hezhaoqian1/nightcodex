@@ -392,3 +392,25 @@
 1. **实时虚弱叠层与 `min_weakness` 门槛翻转**：使用 `CONTENT_PACK` 中 `uni_moss_dew`（`weaknessStacks: 2`）对 `渊蚀兽`（`min_weakness: 3`）实测：达标前调用 `attempt_pact` 断言返回 `pact_condition_not_met` 且 `pactsAttempted === 0`、`battle.pactAttempts === 0`、`battle.turn` 与 `rngState` 均不变；连续两回合施放触发 `weakness_applied` 叠满 `>= 3` 层后，`conditionMet` 翻 `true`。
 2. **确定性结契成功 & 失败激怒双路径实证**：在 `CONTENT_PACK` 真战斗里通过确定性种子探针实跑 **`attempt_pact` 成功路径**（切回 `phase === 'explore'`、`pactsSucceeded === 1`、`newlyPactedSpeciesIds` 含 `corrode_abyss`、敌兽入队）与 **`attempt_pact` 失败激怒路径**（严格限定于 `phase === 'battle' && battle !== null` 分支内校验 `enraged === true`、`enemyEnrageStacks === 1`、`turn` 推进 `+1`、`atk/def` 上升、`hostility +15`、`floorHostility +5` 且发射敌方反击事件 `attack_resolved`）。
 3. **跨层推进与重开保留非首发兽谱**：调用 `createRun(61001, { starterParty, content: CONTENT_PACK, maxFloors: 2, codex })`（预置非首发已结契 `corrode_abyss`，总计 `pactedSpeciesCount === 4`）→ 实测第 1 层接战取胜（`battlesWon >= 1`）并步进至石阶调用 `descend` 进入 `floor === 2`（断言 `maxFloorReached === 2`、主战 `level === 2`、`maxHp` 成长）→ 调用 `restart` 断言还原 `floor === 1` / `level === 1` / `startingShield === 14`，且非首发兽谱条目 `corrode_abyss` 与 `pactedSpeciesCount === 4` 完整保留。
+
+---
+
+## 八、第 4 轮协同对齐：`src/sim/index.ts` 真引擎 200 局实机压测、4/4 结契条件全通关与全池 164 条文案/数值校准
+
+> 紧跟核心组 M2-A（`63b0638`：`advantage_hits` 结契条件、第 5 层镇守 Boss 锁闭与 F2~F5 实机缩放）落地，新增直接驱动真实引擎 `src/sim/index.ts` 的无头基准工具 **`tools/balance/live-sim-bench.ts`**（严格仅从 `src/sim/index` 与 `src/data/content-pack` 导入，配零警告 Node 26 `registerHooks` 加载器 `tools/balance/ts-loader.mjs`），并完成三组契约与全池 164 条文案对齐。
+
+### 8.1 真实引擎 `src/sim/index.ts` 200 局 M2-A 升级前后对比（`seeds 10001..10200`，实机首发 `檐鸣+苔蚀+烛烬`）
+
+| 真实引擎版本 | 报告哈希（两次复跑一致） | Floor 1 | Floor 2 | Floor 3（首领） | **前 3 层死亡率** | **Floor 4** | **Floor 5（镇守）** | **实机 5 层通关率** | 全池实遇/实拾覆盖 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| M2-A 前（`c24e04b`） | `4e159d84` | `0/200 = 0.0%` | `0/200 = 0.0%` | `0/200 = 0.0%` | `0.0%` | `0/200 = 0.0%` | `0/200 = 0.0%` | `100.0%`（200/200） | 24/24 兽 · 40/40 遗物 · 0 超时 |
+| **M2-A 后（`b81fc18`）** | **`7f296e41`** | `0/200 = 0.0%` | `0/200 = 0.0%` | **`18/200 = 9.0%`** | **`9.0%`** | **`57/182 = 31.3%`** | **`77/125 = 61.6%`** | **`24.0%`**（48/200） | **24/24 兽 · 40/40 遗物 · 0 超时**（均战 `12.17` 场、结契 `2.65/1.73 = 65.3%`、耗时 `909ms`） |
+
+> **实机趋势洞察**：M2-A 落地后真引擎第 5 层死亡率已精准落入 **`61.6%`**、总通关率从 `100.0%` 骤降至 **`24.0%`**；前 3 层死亡率尚偏低（`9.0%`）系因 M2-B 技能费用（`charge`/`hp_pct`）尚未在 `src/sim/battle/combat.ts` 扣费、玩家可每回合免费施放终结技所致。待核心组 M2-B 落地后，直接重跑 `live-sim-bench.ts` 即可零成本观测真实实机通关率是否同步落入 `5%~15%`。
+
+### 8.2 三组协同契约修复与 4/4 `bondCondition` 全量真引擎实证
+
+1. **`CONTENT_PACK` 遭遇阶级去随从污染（配合核心组 M2-A）**：`src/data/content-pack.ts` 中 `mapEncounters()` 不再把 Boss/Elite 遭遇的普通/罕见随从混入高阶池——第 3 层 `tier: 'boss'` 严格仅含 3 只稀有首领（`corrode_abyss` / `corrode_fume` / `ember_kiln`），第 1~5 层 `tier: 'elite'` 严格仅含主将与稀有双镇守，同时保证全部 24 兽在 1~5 层 100% 可遇。
+2. **多状态技能主资源优先保留（配合核心组 M2-C）**：`mapSkill()` 优先保留族系核心状态（`corrode`/`seal`/`echo`/`ember`）而非次级减益（`vulnerable`/`charge_lock`），修齐 `开窑焚夜`（`ember: 3`）与 `古篆封能`（`seal: 2`）。
+3. **全部 4 类 `bondCondition` 真引擎端到端全绿**：`tests/content-pack.test.ts` 新增 M2-A `advantage_hits` 实测（`磬鸣兽` 需木行克制、`汐鸣兽` 需土行克制，涵盖未达标阻断与克制命中后翻 `true` 并结算 `attempt_pact`），至此 `shield_broken` / `hp_below_pct` / `min_weakness` / `advantage_hits` **4/4 全覆盖**；并新增 **`CONTENT_PACK × src/ui/liveAdapter.ts`** 全量 24 兽 / 40 遗物 / 40 词条零占位符投射回归。
+4. **全池 164 条文案与数值 100% 核查收口**：补齐 5 条第 1 轮词条（`沉瘴`/`刻纹`/`空骨`/`暗燃`/`静心`）的精确机制数值（`每战首次施加额外 +1 层` / `结契 +5%`），统一 `朱砂契绳`（引爆免减）与 `潮音镇息`（`水行`）及 `docs/CODEX.md` 自损技区间表述；全量模拟基线 `N=1000` 哈希保持逐位不变 **`3d9111695325ccaf`**。

@@ -33,7 +33,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { atk: 0.06 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
-    description: '周身萦绕旧瘴，气血 +6、攻击 +6%，速度 -1，强化腐蚀相性。',
+    description: '周身萦绕旧瘴，气血 +6、攻击 +6%，速度 -1，每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_carved_vein',
@@ -43,7 +43,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { def: 0.08 },
     bonusStatus: 'seal',
     bonusTag: 'seal',
-    description: '体表生出古篆刻纹，防御 +2、速度 +1 且防御 +8%，攻击 -1，强化叠印相性。',
+    description: '体表生出古篆刻纹，防御 +2、速度 +1 且防御 +8%，攻击 -1，每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_hollow_bone',
@@ -52,7 +52,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statMods: { atk: 2, spd: 2, hp: -8 },
     bonusStatus: 'echo',
     bonusTag: 'echo',
-    description: '骨腔中空易生余振，攻击 +2、速度 +2，气血 -8，强化回声相性。',
+    description: '骨腔中空易生余振，攻击 +2、速度 +2，气血 -8，每战首次施加「回声」额外 +1 层。',
   },
   {
     id: 'affix_smoldering',
@@ -62,7 +62,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { atk: 0.1 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
-    description: '心火隐燃不灭，攻击 +4 且攻击 +10%，气血 -10，强化薪火爆发。',
+    description: '心火隐燃不灭，攻击 +4 且攻击 +10%，气血 -10，每战首次叠加「薪火」额外 +1 层。',
   },
   {
     id: 'affix_spirit_calm',
@@ -71,7 +71,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statMods: { hp: 12, def: 2, atk: -2 },
     bonusStatus: 'weakness',
     bonusTag: 'bond',
-    description: '灵息沉稳通透，气血 +12、防御 +2，攻击 -2，更善于牵引虚弱与结契。',
+    description: '灵息沉稳通透，气血 +12、防御 +2，攻击 -2，每战首次施加「虚弱」额外 +1 层且在场尝试结契成功率额外 +5%。',
   },
   // ==================== 新增普通词条 (common +5 -> 共 8) ====================
   {

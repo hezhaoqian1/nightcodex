@@ -25,6 +25,12 @@ import {
   type StarterCreatureSpec,
   type WuXingRelation,
 } from '../src/sim/index';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import {
+  createSeedRange as createLiveBenchSeeds,
+  formatLiveBenchMarkdown,
+  runLiveEngineBench,
+} from '../tools/balance/live-sim-bench';
 
 function collectNonIntegerNumbers(value: unknown, path = 'CONTENT_PACK'): string[] {
   if (typeof value === 'number') {
@@ -294,6 +300,19 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       statusId: 'ember',
       statusStacks: 1,
     });
+    // Multi-status skills prioritize clan core resource/status (ember/seal) over secondary debuffs (vulnerable/charge_lock)
+    expect(byId.get('ember_furnace')).toMatchObject({
+      effect: 'damage',
+      power: 240,
+      statusId: 'ember',
+      statusStacks: 3,
+    });
+    expect(byId.get('seal_shackle')).toMatchObject({
+      effect: 'damage',
+      power: 152,
+      statusId: 'seal',
+      statusStacks: 2,
+    });
 
     // Enemy-targeted skill with apply_status + secondary self-heal must map to apply_status, not heal
     const syntheticSkillPack = buildContentPack({
@@ -522,24 +541,39 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     }
   });
 
-  it('flattens and deduplicates encounters by (floorMin, floorMax, speciesId, tier) and scales dynamically to 0 or 48+ species', () => {
-    // 1. Live dataset deduplication invariant: keys unique & total weight matches valid source slot weights
+  it('flattens and deduplicates encounters by (floorMin, floorMax, speciesId, tier), keeps Boss/Elite leads clean, and scales dynamically', () => {
+    // 1. Live dataset deduplication invariant: keys unique, Boss/Elite pools exclude low-tier sidekicks, all 24 species encounterable
     const encKeys = new Set<string>();
-    let mappedTotalWeight = 0;
+    const encounterableSpecies = new Set<string>();
     for (const enc of CONTENT_PACK.encounters) {
       const key = `${String(enc.floorMin)}|${String(enc.floorMax)}|${enc.speciesId}|${enc.tier}`;
       expect(encKeys.has(key)).toBe(false);
       encKeys.add(key);
-      mappedTotalWeight += enc.weight;
+      expect(enc.weight).toBeGreaterThan(0);
+      encounterableSpecies.add(enc.speciesId);
     }
 
-    let expectedTotalWeight = 0;
-    for (const enc of CODEX_DATASET.encounters) {
-      if (Number.isFinite(enc.weight) && enc.weight > 0) {
-        expectedTotalWeight += Math.max(1, Math.round(enc.weight)) * enc.enemies.length;
-      }
-    }
-    expect(mappedTotalWeight).toBe(expectedTotalWeight);
+    // All 24 species remain encounterable across Floors 1..5
+    expect(encounterableSpecies.size).toBe(24);
+
+    // Floor 3 boss pool contains ONLY the 3 rare bosses (zero uncommon sidekicks)
+    const floor3Bosses = CONTENT_PACK.encounters
+      .filter((e) => e.floorMin <= 3 && e.floorMax >= 3 && e.tier === 'boss')
+      .map((e) => e.speciesId)
+      .sort();
+    expect(floor3Bosses).toEqual(['corrode_abyss', 'corrode_fume', 'ember_kiln']);
+
+    // Elite pools per floor keep only true leads & rare co-guardians (no common/uncommon backline sidekicks)
+    const elitesOnFloor = (floor: number): string[] =>
+      CONTENT_PACK.encounters
+        .filter((e) => e.floorMin <= floor && e.floorMax >= floor && e.tier === 'elite')
+        .map((e) => e.speciesId)
+        .sort();
+    expect(elitesOnFloor(1)).toEqual(['corrode_rust']);
+    expect(elitesOnFloor(2)).toEqual(['seal_script']);
+    expect(elitesOnFloor(3)).toEqual(['echo_chime', 'seal_script']);
+    expect(elitesOnFloor(4)).toEqual(['seal_edict']);
+    expect(elitesOnFloor(5)).toEqual(['corrode_abyss', 'corrode_fume', 'ember_brazier', 'seal_edict']);
 
     // 2. Controlled synthetic encounter deduplication & tier mapping
     const dedupPack = buildContentPack({
@@ -1297,7 +1331,162 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(restarted.floor).toBe(1);
     expect(restarted.party.members[0]?.level).toBe(1);
     expect(restarted.party.members[0]?.shield).toBe(14);
+    // 6. Live M2-A advantage_hits bondCondition verification on echo_chime (earth, weak to wood) & echo_tide (water, weak to earth)
+    const advantageCases: readonly {
+      readonly seed: number;
+      readonly enemyId: string;
+      readonly starterId: string;
+    }[] = [
+      { seed: 62001, enemyId: 'echo_chime', starterId: 'corrode_moss' },
+      { seed: 62002, enemyId: 'echo_tide', starterId: 'seal_stele' },
+    ];
+    for (const ac of advantageCases) {
+      const advPack: ContentPack = {
+        ...CONTENT_PACK,
+        encounters: [{ floorMin: 1, floorMax: 1, speciesId: ac.enemyId, weight: 10, tier: 'common' }],
+      };
+      let advBattle = walkIntoBattle(
+        ac.seed,
+        [{ speciesId: ac.starterId }, { speciesId: 'ember_candle' }],
+        advPack,
+      );
+      expect(advBattle.battle?.enemies[0]?.speciesId).toBe(ac.enemyId);
+      expect(advBattle.battle?.enemyAdvantageHits).toBe(0);
+      expect(advBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'advantage_hits', value: 1 });
+      expect(advBattle.battle?.pactFactors.conditionMet).toBe(false);
+
+      const blockedAdvPact = step(advBattle, { type: 'attempt_pact' }, advPack);
+      expect(blockedAdvPact.lastEvents).toEqual([
+        { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_not_met' },
+      ]);
+      expect(blockedAdvPact.battle?.pactAttempts).toBe(0);
+      expect(blockedAdvPact.battle?.turn).toBe(advBattle.battle?.turn);
+      expect(blockedAdvPact.rngState).toBe(advBattle.rngState);
+
+      // Cast skillIndex 0 (wood corrode_spore vs earth echo_chime; earth seal_etch vs water echo_tide)
+      advBattle = step(advBattle, { type: 'use_skill', skillIndex: 0 }, advPack);
+      expect(advBattle.phase).toBe('battle');
+      expect(advBattle.battle?.enemyAdvantageHits).toBeGreaterThanOrEqual(1);
+      expect(advBattle.battle?.pactFactors.conditionMet).toBe(true);
+
+      const resolvedAdvPact = step(advBattle, { type: 'attempt_pact' }, advPack);
+      expect(
+        resolvedAdvPact.lastEvents.some(
+          (ev) => ev.type === 'pact_attempted' && ev.speciesId === ac.enemyId,
+        ),
+      ).toBe(true);
+      expect(
+        resolvedAdvPact.lastEvents.some(
+          (ev) => ev.type === 'pact_resolved' && ev.speciesId === ac.enemyId,
+        ),
+      ).toBe(true);
+    }
+
     expect(restarted.codex.pactedSpeciesCount).toBe(4);
     expect(restarted.codex.entries['corrode_abyss']?.pactedCount).toBe(1);
+  });
+
+  it('runs deterministic multi-floor live engine benchmark via tools/balance/live-sim-bench.ts', () => {
+    const seeds = createLiveBenchSeeds(10001, 10);
+    const benchA = runLiveEngineBench(seeds, { maxFloors: 5 });
+    const benchB = runLiveEngineBench(seeds, { maxFloors: 5 });
+
+    expect(benchA.reportHash).toBe(benchB.reportHash);
+    expect(benchA.floorStats).toEqual(benchB.floorStats);
+    expect(benchA.timeoutCount).toBe(0);
+    expect(benchA.clearCount + benchA.gameoverCount).toBe(10);
+    expect(benchA.floorStats).toHaveLength(5);
+
+    let expectedEntered = 10;
+    for (const row of benchA.floorStats) {
+      expect(row.enteredRuns).toBe(expectedEntered);
+      expect(row.deathsOnFloor).toBeGreaterThanOrEqual(0);
+      expect(row.deathsOnFloor).toBeLessThanOrEqual(row.enteredRuns);
+      expectedEntered -= row.deathsOnFloor;
+    }
+    expect(expectedEntered).toBe(benchA.clearCount);
+
+    const md = formatLiveBenchMarkdown(benchA);
+    expect(md).toContain('# Nightcodex Live Engine Benchmark Report');
+    expect(md).toContain('| Floor 5 |');
+  });
+
+  it('projects every species, relic, and affix in CONTENT_PACK cleanly through mon-ui liveAdapter without fallback placeholders', () => {
+    const allAffixIds = CONTENT_PACK.affixes.map((a) => a.id);
+    const codexEntries: Record<
+      string,
+      {
+        readonly speciesId: string;
+        readonly seenCount: number;
+        readonly pactedCount: number;
+        readonly discoveredAffixes: readonly string[];
+      }
+    > = {};
+    for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
+      const sp = CONTENT_PACK.species[i];
+      if (sp === undefined) continue;
+      // Distribute all 40 affixes across the 24 species so every affix is projected
+      const assignedAffixes = allAffixIds.filter((_, idx) => idx % CONTENT_PACK.species.length === i);
+      codexEntries[sp.id] = {
+        speciesId: sp.id,
+        seenCount: 1,
+        pactedCount: 1,
+        discoveredAffixes: assignedAffixes,
+      };
+    }
+
+    const baseState = createRun(70001, {
+      starterParty: [
+        { speciesId: 'echo_eave', affixes: allAffixIds.slice(0, 3) },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+      codex: {
+        entries: codexEntries,
+        pactedSpeciesCount: CONTENT_PACK.species.length,
+        totalSpeciesCount: CONTENT_PACK.species.length,
+        globalBonusBp: 1000,
+      },
+    });
+    const stateWithAllRelics: RunState = {
+      ...baseState,
+      relics: CONTENT_PACK.relics.map((r) => ({
+        id: r.id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      })),
+    };
+
+    const vm = projectRunStateToViewModel(stateWithAllRelics, { content: CONTENT_PACK });
+
+    // 1. All 24 species project with localized Chinese names, non-empty lore, and zero missing-pack fallback strings
+    expect(vm.codex.totalSpecies).toBe(24);
+    expect(vm.codex.entries).toHaveLength(24);
+    const projectedAffixIds = new Set<string>();
+    for (const entry of vm.codex.entries) {
+      expect(entry.name).not.toBe(entry.speciesId);
+      expect(entry.lore).not.toContain('待载入完整兽谱志异');
+      expect(entry.lore.length).toBeGreaterThan(4);
+      for (const afx of entry.signatureAffixes) {
+        projectedAffixIds.add(afx.id);
+        expect(afx.name).not.toBe(afx.id);
+        expect(afx.summary).not.toContain('待内容包载入');
+        expect(afx.summary.length).toBeGreaterThan(4);
+      }
+    }
+    expect(projectedAffixIds.size).toBe(40);
+
+    // 2. All 40 relics project with real Chinese names, upside summaries, and downside summaries (zero fallbacks)
+    expect(vm.relics).toHaveLength(40);
+    for (const rel of vm.relics) {
+      expect(rel.name).not.toBe(rel.id);
+      expect(rel.upside).not.toContain('待内容包载入');
+      expect(rel.upside.length).toBeGreaterThan(2);
+      expect(rel.downside).not.toBe('无额外代价');
+      expect(rel.downside.length).toBeGreaterThan(2);
+    }
   });
 });

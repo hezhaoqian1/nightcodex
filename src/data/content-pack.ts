@@ -233,6 +233,14 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
             primaryStatusStacks = stacks;
           } else if (primaryStatusId === eff.status.statusId) {
             primaryStatusStacks += stacks;
+          } else if (
+            CLAN_SET.has(eff.status.statusId) &&
+            !CLAN_SET.has(primaryStatusId)
+          ) {
+            // Prioritize clan core resource/status (corrode/seal/echo/ember) over secondary debuffs
+            // (e.g. ember_furnace's ember:3 over vulnerable:1; seal_shackle's seal:2 over charge_lock:1)
+            primaryStatusId = eff.status.statusId;
+            primaryStatusStacks = stacks;
           }
         }
         break;
@@ -666,7 +674,35 @@ interface MutableEncounterEntry {
   weight: number;
 }
 
-function mapEncounters(encounters: readonly DataEncounterDef[]): readonly FloorEncounterEntry[] {
+function selectEncounterSlotsForTier(
+  enc: DataEncounterDef,
+  rarityById: ReadonlyMap<string, DataSpeciesDef['rarity']>,
+): readonly DataEncounterDef['enemies'][number][] {
+  if (enc.kind === 'normal' || enc.enemies.length <= 1) {
+    return enc.enemies;
+  }
+  if (enc.kind === 'boss') {
+    const rareLeads = enc.enemies.filter((slot) => rarityById.get(slot.speciesId.trim()) === 'rare');
+    if (rareLeads.length > 0) {
+      return rareLeads;
+    }
+    const first = enc.enemies[0];
+    return first !== undefined ? [first] : [];
+  }
+  // enc.kind === 'elite': keep primary lead (index 0) and any rare co-guardians; exclude common/uncommon sidekicks
+  return enc.enemies.filter(
+    (slot, index) => index === 0 || rarityById.get(slot.speciesId.trim()) === 'rare',
+  );
+}
+
+function mapEncounters(
+  encounters: readonly DataEncounterDef[],
+  species: readonly DataSpeciesDef[],
+): readonly FloorEncounterEntry[] {
+  const rarityById = new Map<string, DataSpeciesDef['rarity']>();
+  for (const sp of species) {
+    rarityById.set(sp.id, sp.rarity);
+  }
   const deduped = new Map<string, MutableEncounterEntry>();
 
   for (const enc of encounters) {
@@ -678,7 +714,7 @@ function mapEncounters(encounters: readonly DataEncounterDef[]): readonly FloorE
     const tier = mapEncounterTier(enc.kind);
     const weight = Math.max(1, toInt(enc.weight));
 
-    for (const slot of enc.enemies) {
+    for (const slot of selectEncounterSlotsForTier(enc, rarityById)) {
       const speciesId = slot.speciesId.trim();
       if (speciesId.length === 0) {
         continue;
@@ -719,7 +755,7 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
     skills: dataset.skills.map(mapSkill),
     affixes: dataset.affixes.map(mapAffix),
     relics: dataset.relics.map(mapRelic),
-    encounters: mapEncounters(dataset.encounters),
+    encounters: mapEncounters(dataset.encounters, dataset.species),
   };
 }
 
