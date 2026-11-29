@@ -843,24 +843,60 @@ function wuxingMultiplierBpView(relation: WuXingRelation): number {
   return WUXING_NEUTRAL_BP;
 }
 
-function isPureShieldPiercingSkill(skillDef: SkillDef | undefined): boolean {
+const BACK_ROW_DAMAGE_BP_VIEW = 6000;
+
+function splitPiercingAndShieldableDamage(
+  adjusted: number,
+  skillDef: SkillDef | undefined,
+  actor: CreatureInstance,
+  previewTarget: CreatureInstance | undefined,
+): { readonly piercing: number; readonly shieldable: number } {
+  if (adjusted <= 0) {
+    return { piercing: 0, shieldable: 0 };
+  }
   const effects = skillDef?.effects;
   if (!Array.isArray(effects) || effects.length === 0) {
-    return false;
+    return { piercing: 0, shieldable: adjusted };
   }
-  let hasPiercingDamage = false;
+  let piercingPower = 0;
+  let shieldablePower = 0;
   for (const eff of effects) {
     if (eff.kind === 'damage') {
+      const hits =
+        eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
+          ? Math.floor(eff.hits)
+          : 1;
+      const power = Number.isFinite(eff.power) && eff.power > 0 ? Math.floor(eff.power) : 0;
+      const total = power * hits;
       if (eff.pierceShield === true) {
-        hasPiercingDamage = true;
+        piercingPower += total;
       } else {
-        return false;
+        shieldablePower += total;
       }
     } else if (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield') {
-      return false;
+      const holder = eff.from === 'self' ? actor : previewTarget;
+      const stacks = readUnitStatusStacks(holder, eff.statusId);
+      if (stacks > 0) {
+        const perStack =
+          Number.isFinite(eff.powerPerStack) && eff.powerPerStack > 0
+            ? Math.floor(eff.powerPerStack)
+            : 1;
+        shieldablePower += stacks * perStack;
+      }
     }
   }
-  return hasPiercingDamage;
+  if (piercingPower <= 0) {
+    return { piercing: 0, shieldable: adjusted };
+  }
+  if (shieldablePower <= 0) {
+    return { piercing: adjusted, shieldable: 0 };
+  }
+  const totalPower = piercingPower + shieldablePower;
+  const piercing = Math.min(
+    adjusted,
+    Math.max(1, Math.floor((adjusted * piercingPower + Math.floor(totalPower / 2)) / totalPower)),
+  );
+  return { piercing, shieldable: adjusted - piercing };
 }
 
 function computeUnitSwitchForecast(
@@ -877,9 +913,19 @@ function computeUnitSwitchForecast(
   if (benchHp <= 0) {
     return undefined;
   }
-  const livingEnemies = (battle.enemies ?? []).filter(
-    (e): e is CreatureInstance => e !== undefined && e !== null && Number.isFinite(e.hp) && e.hp > 0,
-  );
+  const rawBattleEnemies = battle.enemies ?? [];
+  const livingEnemies: CreatureInstance[] = [];
+  const livingByUid = new Map<
+    string,
+    { readonly actor: CreatureInstance; readonly slotIndex: number }
+  >();
+  for (let i = 0; i < rawBattleEnemies.length; i += 1) {
+    const foe = rawBattleEnemies[i];
+    if (foe !== undefined && foe !== null && Number.isFinite(foe.hp) && foe.hp > 0) {
+      livingEnemies.push(foe);
+      livingByUid.set(foe.uid, { actor: foe, slotIndex: i });
+    }
+  }
   if (livingEnemies.length === 0) {
     return undefined;
   }
@@ -927,15 +973,53 @@ function computeUnitSwitchForecast(
 
   let shieldableDamage = 0;
   let piercingDamage = 0;
+  let hasAnyEnemyDirectDamage = false;
+
   if (!isForcedSwitch) {
-    const livingByUid = new Map<string, CreatureInstance>();
-    for (const foe of livingEnemies) {
-      livingByUid.set(foe.uid, foe);
-    }
-    const backPreviewTarget = (state.party.members ?? []).find(
+    const partyMembers = state.party.members ?? [];
+    const backPreviewTarget = partyMembers.find(
       (m) => m !== undefined && m !== null && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'back',
     );
+    const firstLivingBench = partyMembers.find(
+      (m, idx) =>
+        idx !== state.party.activeIndex &&
+        m !== undefined &&
+        m !== null &&
+        Number.isFinite(m.hp) &&
+        m.hp > 0,
+    );
+    const hasOtherLivingBenchBesidesSelf = partyMembers.some(
+      (m, idx) =>
+        idx !== state.party.activeIndex &&
+        m !== undefined &&
+        m !== null &&
+        Number.isFinite(m.hp) &&
+        m.hp > 0 &&
+        m.uid !== benchUnit.uid,
+    );
+    const postOtherPromoBackTarget = partyMembers.find(
+      (m, idx) =>
+        idx !== state.party.activeIndex &&
+        m !== undefined &&
+        m !== null &&
+        Number.isFinite(m.hp) &&
+        m.hp > 0 &&
+        m.uid !== firstLivingBench?.uid,
+    );
+
     const activeEffSpd = Math.max(1, resolveEffectiveSpd(activeMember));
+
+    interface QualifiedEnemyIntent {
+      readonly intent: EnemyIntent;
+      readonly actor: CreatureInstance;
+      readonly slotIndex: number;
+      readonly actorEffSpd: number;
+      readonly rawDamage: number;
+      readonly skillDef: SkillDef | undefined;
+    }
+
+    const fasterIntents: QualifiedEnemyIntent[] = [];
+    const afterSwitchIntents: QualifiedEnemyIntent[] = [];
 
     for (const intent of battle.enemyIntents ?? []) {
       if (
@@ -946,45 +1030,189 @@ function computeUnitSwitchForecast(
       ) {
         continue;
       }
-      const actor = livingByUid.get(intent.actorUid);
-      if (actor === undefined) {
+      const actorEntry = livingByUid.get(intent.actorUid);
+      if (actorEntry === undefined) {
         continue;
       }
+      hasAnyEnemyDirectDamage = true;
       const rawDamage = Math.max(1, Math.round(intent.estimatedDamage));
       const skillDef = index.skillsById.get(intent.skillId);
+      const actorEffSpd = Math.max(1, resolveEffectiveSpd(actorEntry.actor));
+      const qualified: QualifiedEnemyIntent = {
+        intent,
+        actor: actorEntry.actor,
+        slotIndex: actorEntry.slotIndex,
+        actorEffSpd,
+        rawDamage,
+        skillDef,
+      };
+      if (actorEffSpd > activeEffSpd) {
+        fasterIntents.push(qualified);
+      } else {
+        afterSwitchIntents.push(qualified);
+      }
+    }
 
-      let adjusted: number;
+    // Mirror combat.ts:1938-1947 speed sort: SPD desc, then ascending battle.enemies slot index.
+    const bySpeedOrder = (a: QualifiedEnemyIntent, b: QualifiedEnemyIntent): number =>
+      b.actorEffSpd - a.actorEffSpd || a.slotIndex - b.slotIndex;
+    fasterIntents.sort(bySpeedOrder);
+    afterSwitchIntents.sort(bySpeedOrder);
+
+    const rescaleDamageFromDefender = (
+      rawDamage: number,
+      skillDef: SkillDef | undefined,
+      actor: CreatureInstance,
+      fromDefender: CreatureInstance | undefined,
+    ): number => {
+      if (fromDefender === undefined || fromDefender.uid === benchUnit.uid) {
+        return rawDamage;
+      }
+      const attackElement = skillDef?.element ?? actor.element;
+      const fromMultBp = wuxingMultiplierBpView(
+        resolveWuXingRelationView(attackElement, fromDefender.element),
+      );
+      const benchMultBp = wuxingMultiplierBpView(
+        resolveWuXingRelationView(attackElement, benchUnit.element),
+      );
+      return Math.max(
+        1,
+        Math.floor((rawDamage * benchMultBp + Math.floor(fromMultBp / 2)) / fromMultBp),
+      );
+    };
+
+    const rescaleFrontDamageForBench = (
+      rawDamage: number,
+      skillDef: SkillDef | undefined,
+      actor: CreatureInstance,
+    ): number => rescaleDamageFromDefender(rawDamage, skillDef, actor, activeMember);
+
+    const addBenchDamage = (
+      adjusted: number,
+      entry: QualifiedEnemyIntent,
+    ): void => {
+      const previewTarget = entry.intent.targetRow === 'back' ? backPreviewTarget : activeMember;
+      const split = splitPiercingAndShieldableDamage(
+        adjusted,
+        entry.skillDef,
+        entry.actor,
+        previewTarget,
+      );
+      piercingDamage += split.piercing;
+      shieldableDamage += split.shieldable;
+    };
+
+    let simulatedActiveHp = safeNonNegInt(activeMember.hp, 0);
+    let simulatedActiveShield = safeNonNegInt(activeMember.shield, 0);
+    let benchAutoPromoted = false;
+    let otherBenchAutoPromoted = false;
+
+    // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
+    for (const entry of fasterIntents) {
+      const { intent, actor, rawDamage, skillDef } = entry;
+      if (simulatedActiveHp > 0) {
+        if (intent.targetRow === 'back') {
+          if (backPreviewTarget !== undefined && benchUnit.uid === backPreviewTarget.uid) {
+            addBenchDamage(rawDamage, entry);
+          }
+          continue;
+        }
+        if (intent.targetRow === 'all') {
+          const frontAdjusted = rescaleFrontDamageForBench(rawDamage, skillDef, actor);
+          const backAoEDamage = Math.max(
+            1,
+            Math.floor((frontAdjusted * BACK_ROW_DAMAGE_BP_VIEW + 5000) / 10000),
+          );
+          addBenchDamage(backAoEDamage, entry);
+        }
+        // Apply front/AoE hit to activeMember to detect mid-turn KO + auto-promotion.
+        const activeSplit = splitPiercingAndShieldableDamage(
+          rawDamage,
+          skillDef,
+          actor,
+          activeMember,
+        );
+        const activeBlocked = Math.min(activeSplit.shieldable, simulatedActiveShield);
+        simulatedActiveShield -= activeBlocked;
+        simulatedActiveHp = Math.max(
+          0,
+          simulatedActiveHp - (activeSplit.piercing + (activeSplit.shieldable - activeBlocked)),
+        );
+        if (simulatedActiveHp <= 0) {
+          if (firstLivingBench?.uid === benchUnit.uid) {
+            benchAutoPromoted = true;
+          } else {
+            otherBenchAutoPromoted = true;
+          }
+        }
+        continue;
+      }
+
+      if (benchAutoPromoted) {
+        if (intent.targetRow === 'back') {
+          if (!hasOtherLivingBenchBesidesSelf && backPreviewTarget?.uid === benchUnit.uid) {
+            addBenchDamage(rawDamage, entry);
+          }
+          continue;
+        }
+        addBenchDamage(rescaleFrontDamageForBench(rawDamage, skillDef, actor), entry);
+      } else if (otherBenchAutoPromoted) {
+        if (intent.targetRow === 'all') {
+          const frontAdjusted = rescaleFrontDamageForBench(rawDamage, skillDef, actor);
+          const backAoEDamage = Math.max(
+            1,
+            Math.floor((frontAdjusted * BACK_ROW_DAMAGE_BP_VIEW + 5000) / 10000),
+          );
+          addBenchDamage(backAoEDamage, entry);
+        } else if (
+          intent.targetRow === 'back' &&
+          postOtherPromoBackTarget?.uid === benchUnit.uid
+        ) {
+          addBenchDamage(
+            rescaleDamageFromDefender(rawDamage, skillDef, actor, backPreviewTarget),
+            entry,
+          );
+        }
+      }
+    }
+
+    // 2. Post-switch phase: enemies slower than or tied with activeMember act after switch_active
+    // (or after auto-promotion if activeMember was KO'd before its speed slot).
+    for (const entry of afterSwitchIntents) {
+      const { intent, actor, rawDamage, skillDef } = entry;
+      if (otherBenchAutoPromoted) {
+        // Active was KO'd and a different bench ally took front; switch_active to benchUnit is skipped.
+        if (intent.targetRow === 'all') {
+          const frontAdjusted = rescaleFrontDamageForBench(rawDamage, skillDef, actor);
+          const backAoEDamage = Math.max(
+            1,
+            Math.floor((frontAdjusted * BACK_ROW_DAMAGE_BP_VIEW + 5000) / 10000),
+          );
+          addBenchDamage(backAoEDamage, entry);
+        } else if (
+          intent.targetRow === 'back' &&
+          postOtherPromoBackTarget?.uid === benchUnit.uid
+        ) {
+          addBenchDamage(
+            rescaleDamageFromDefender(rawDamage, skillDef, actor, backPreviewTarget),
+            entry,
+          );
+        }
+        continue;
+      }
+
+      // benchUnit is now in the front row (either via switch_active or via auto-promotion).
       if (intent.targetRow === 'back') {
-        // Back-row snipe intents are precomputed by sim against the first living back-row ally.
-        // Only if benchUnit IS that back-row target AND actor outspeeds active (ties go to player)
-        // does the snipe land on benchUnit before the switch — and rawDamage already reflects benchUnit's WuXing.
-        if (backPreviewTarget === undefined || benchUnit.uid !== backPreviewTarget.uid) {
-          continue;
+        if (
+          benchAutoPromoted &&
+          !hasOtherLivingBenchBesidesSelf &&
+          backPreviewTarget?.uid === benchUnit.uid
+        ) {
+          addBenchDamage(rawDamage, entry);
         }
-        const actorEffSpd = Math.max(1, resolveEffectiveSpd(actor));
-        if (actorEffSpd <= activeEffSpd) {
-          continue;
-        }
-        adjusted = rawDamage;
-      } else {
-        const attackElement = skillDef?.element ?? actor.element;
-        const activeMultBp = wuxingMultiplierBpView(
-          resolveWuXingRelationView(attackElement, activeMember.element),
-        );
-        const benchMultBp = wuxingMultiplierBpView(
-          resolveWuXingRelationView(attackElement, benchUnit.element),
-        );
-        adjusted = Math.max(
-          1,
-          Math.floor((rawDamage * benchMultBp + Math.floor(activeMultBp / 2)) / activeMultBp),
-        );
+        continue;
       }
-
-      if (isPureShieldPiercingSkill(skillDef)) {
-        piercingDamage += adjusted;
-      } else {
-        shieldableDamage += adjusted;
-      }
+      addBenchDamage(rescaleFrontDamageForBench(rawDamage, skillDef, actor), entry);
     }
   }
 
@@ -1060,7 +1288,9 @@ function computeUnitSwitchForecast(
   } else {
     let damageClause: string;
     if (estimatedIncomingDamage === 0) {
-      damageClause = '换入耗1回合，本回合预计承伤 0（敌方无直伤）';
+      damageClause = hasAnyEnemyDirectDamage
+        ? '换入耗1回合，本回合预计承伤 0（敌袭落于他位）'
+        : '换入耗1回合，本回合预计承伤 0（敌方无直伤）';
     } else if (benchShield > 0 && piercingDamage > 0) {
       damageClause =
         shieldAbsorbed > 0

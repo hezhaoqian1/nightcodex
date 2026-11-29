@@ -1222,4 +1222,234 @@ describe('Track C: Battle Switch-In WuXing Matchup & Incoming-Risk Forecast', ()
     expect(vm.party[1]?.switchForecast?.estimatedNetDamage).toBe(0);
     expect(vm.party[1]?.switchForecast?.lethalRisk).toBe(false);
   });
+
+  // ===========================================================================
+  // Round 2 RedTeam Regression Tests (SPD Turn Order, Mixed Pierce Split, Zero-Dmg Copy)
+  // ===========================================================================
+
+  it('RedTeam R2 #1a + #3: faster enemy front strike hits slow active before switch (0 dmg to bench) with honest （敌袭落于他位） vs （敌方无直伤） copy', () => {
+    const base = walkIntoFirstBattle(16780);
+    const templateFoe = base.battle!.enemies[0]!;
+
+    // Slow active seal_stele (SPD 8, hp 80) vs fast enemy seal_script (SPD 19, front strike 22 dmg)
+    const fastFrontState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        { speciesId: 'seal_stele', element: 'earth', row: 'front', hp: 80, maxHp: 80, shield: 0, spd: 8, statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 9, element: 'wood', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 10, element: 'fire', statuses: [] },
+      ],
+      enemies: [
+        { ...templateFoe, uid: 'foe_fast', speciesId: 'seal_script', element: 'metal', row: 'front', hp: 50, maxHp: 50, spd: 19, statuses: [] },
+      ],
+      enemyIntents: [
+        {
+          actorUid: 'foe_fast',
+          skillId: 'basic_strike',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 22,
+        },
+      ],
+    });
+    const fastFrontVm = projectRunStateToViewModel(fastFrontState, { content: CONTENT_PACK });
+
+    // Both bench slots take 0 damage because fast enemy strikes activeMember before activeMember's SPD-8 switch slot!
+    expect(fastFrontVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    expect(fastFrontVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(0);
+    expect(fastFrontVm.party[1]?.switchForecast?.tooltip).toContain('（敌袭落于他位）');
+    expect(fastFrontVm.party[1]?.switchForecast?.tooltip).not.toContain('（敌方无直伤）');
+    expect(findForbiddenTerm(fastFrontVm.party[1]!.switchForecast!.tooltip)).toBeNull();
+
+    expect(fastFrontVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    expect(fastFrontVm.party[2]?.switchForecast?.tooltip).toContain('（敌袭落于他位）');
+
+    // Contrast: when living enemies have ZERO direct attack intents, tooltip says （敌方无直伤）
+    const noAttackState = makeCustomBattleState(fastFrontState, {
+      enemies: [
+        { ...templateFoe, uid: 'foe_defend', element: 'earth', row: 'front', hp: 50, maxHp: 50, spd: 19, statuses: [] },
+      ],
+      enemyIntents: [
+        {
+          actorUid: 'foe_defend',
+          skillId: 'seal_bulwark',
+          targetSide: 'enemy',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+      ],
+    });
+    const noAttackVm = projectRunStateToViewModel(noAttackState, { content: CONTENT_PACK });
+    expect(noAttackVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    expect(noAttackVm.party[1]?.switchForecast?.tooltip).toContain('（敌方无直伤）');
+    expect(noAttackVm.party[1]?.switchForecast?.tooltip).not.toContain('（敌袭落于他位）');
+  });
+
+  it('RedTeam R2 #1b: faster enemy KOing low-HP active auto-promotes first living bench ally so subsequent faster enemy hits it at front row', () => {
+    const base = walkIntoFirstBattle(16780);
+    const templateFoe = base.battle!.enemies[0]!;
+
+    // Slow active (SPD 8, hp 15, earth) vs 2 faster enemies:
+    // - foe_ko (SPD 19, earth, 20 dmg front) KO's active (15 - 20 <= 0) -> auto-promotes slot 2 (wood) to front!
+    // - foe_followup (SPD 15, metal, 18 dmg vs earth active -> round(18 * 13500 / 10000) = 24 vs wood!) hits promoted slot 2!
+    // - slot 3 (fire) is NOT first living bench ally -> stays in back row, switch skipped -> takes 0 from both front strikes!
+    const midTurnKoState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        { row: 'front', hp: 15, maxHp: 80, shield: 0, spd: 8, element: 'earth', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 9, element: 'wood', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 10, element: 'fire', statuses: [] },
+      ],
+      enemies: [
+        { ...templateFoe, uid: 'foe_followup', element: 'metal', row: 'front', hp: 50, maxHp: 50, spd: 15, statuses: [] },
+        { ...templateFoe, uid: 'foe_ko', element: 'earth', row: 'back', hp: 50, maxHp: 50, spd: 19, statuses: [] },
+      ],
+      enemyIntents: [
+        // Deliberately placed out of SPD order in enemyIntents to verify SPD-desc sorting!
+        {
+          actorUid: 'foe_followup',
+          skillId: 'basic_strike',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 18,
+        },
+        {
+          actorUid: 'foe_ko',
+          skillId: 'basic_strike',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 20,
+        },
+      ],
+    });
+
+    const vm = projectRunStateToViewModel(midTurnKoState, { content: CONTENT_PACK });
+    // Slot 2 (first living bench ally) is auto-promoted after foe_ko KO's active -> takes 24 from foe_followup!
+    expect(vm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(24);
+    expect(vm.party[1]?.switchForecast?.estimatedNetDamage).toBe(24);
+    // Slot 3 is NOT auto-promoted and active died before switch slot -> takes 0 from front strikes!
+    expect(vm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    expect(vm.party[2]?.switchForecast?.tooltip).toContain('（敌袭落于他位）');
+  });
+
+  it('RedTeam R2 #1c: faster enemy targetRow === "all" AoE hits bench ally at 60% back-row damage (6000 bp) before slow switch', () => {
+    const base = walkIntoFirstBattle(16780);
+    const templateFoe = base.battle!.enemies[0]!;
+
+    // Metal AoE (20 dmg vs metal active -> front-adjusted vs wood bench = round(20*13500/10000) = 27)
+    // Faster enemy (SPD 19 > active SPD 8): bench is still in back row -> round(27 * 6000 / 10000) = 16!
+    const fastAoeState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        { row: 'front', hp: 80, maxHp: 80, shield: 0, spd: 8, element: 'metal', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 9, element: 'wood', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 10, element: 'fire', statuses: [] },
+      ],
+      enemies: [
+        { ...templateFoe, uid: 'foe_aoe', element: 'metal', row: 'front', hp: 60, maxHp: 60, spd: 19, statuses: [] },
+      ],
+      enemyIntents: [
+        {
+          actorUid: 'foe_aoe',
+          skillId: 'basic_strike',
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 20,
+        },
+      ],
+    });
+    const fastAoeVm = projectRunStateToViewModel(fastAoeState, { content: CONTENT_PACK });
+    expect(fastAoeVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(16);
+    expect(fastAoeVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(16);
+    // Fire bench: front-adjusted = round(20 * 7500 / 10000) = 15 -> 60% back-row = round(15 * 6000 / 10000) = 9
+    expect(fastAoeVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(9);
+
+    // Slower enemy (SPD 6 <= active SPD 8): player switches first -> bench is in front row -> full 100% (27 & 15)!
+    const slowAoeState = makeCustomBattleState(fastAoeState, {
+      enemies: [
+        { ...templateFoe, uid: 'foe_aoe', element: 'metal', row: 'front', hp: 60, maxHp: 60, spd: 6, statuses: [] },
+      ],
+      enemyIntents: fastAoeState.battle!.enemyIntents,
+    });
+    const slowAoeVm = projectRunStateToViewModel(slowAoeState, { content: CONTENT_PACK });
+    expect(slowAoeVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(27);
+    expect(slowAoeVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(15);
+  });
+
+  it('RedTeam R2 #2: power-weighted pierceShield split handles mixed skills (0-stack corrode_gall = 100% piercing; 2-seal seal_cinnabar = proportional piercing + shieldable)', () => {
+    const base = walkIntoFirstBattle(16780);
+    const templateFoe = base.battle!.enemies[0]!;
+
+    // Case A: corrode_gall (wood, damage 11 pierceShield + detonate corrode 5/stack) with 0 corrode on active
+    // -> shieldablePower = 0 -> 100% piercing! Bench (fire, neutral vs wood, hp 18, shield 30) takes 20 net -> 危·致死!
+    const gallZeroState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        { row: 'front', hp: 80, maxHp: 80, shield: 0, spd: 16, element: 'wood', statuses: [] },
+        { row: 'back', hp: 18, maxHp: 84, shield: 30, spd: 9, element: 'fire', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 10, element: 'fire', statuses: [] },
+      ],
+      enemies: [
+        { ...templateFoe, uid: 'foe_gall', element: 'wood', row: 'front', hp: 50, maxHp: 50, spd: 10, statuses: [] },
+      ],
+      enemyIntents: [
+        {
+          actorUid: 'foe_gall',
+          skillId: 'corrode_gall',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 20,
+        },
+      ],
+    });
+    const gallZeroVm = projectRunStateToViewModel(gallZeroState, { content: CONTENT_PACK });
+    const gallFc = gallZeroVm.party[1]?.switchForecast;
+    expect(gallFc?.estimatedIncomingDamage).toBe(20);
+    expect(gallFc?.estimatedNetDamage).toBe(20);
+    expect(gallFc?.lethalRisk).toBe(true);
+    expect(gallFc?.badgeLabel).toBe('危·致死');
+    expect(gallFc?.tooltip).toContain('穿盾直伤无视护盾');
+
+    // Case B: seal_cinnabar (fire, damage 14 pierceShield + detonate seal 13/stack) with 2 seal stacks on active
+    // piercingPower = 14, shieldablePower = 2 * 13 = 26, totalPower = 40; adjusted = 40
+    // -> piercing = 14, shieldable = 26; bench shield = 20 absorbs 20 -> net = 14 + (26 - 20) = 20!
+    const cinnabarState = makeCustomBattleState(base, {
+      activeIndex: 0,
+      partyOverrides: [
+        {
+          row: 'front',
+          hp: 80,
+          maxHp: 80,
+          shield: 0,
+          spd: 16,
+          element: 'fire',
+          statuses: [{ id: 'seal', stacks: 2, duration: 2 }],
+        },
+        { row: 'back', hp: 30, maxHp: 84, shield: 20, spd: 9, element: 'fire', statuses: [] },
+        { row: 'back', hp: 84, maxHp: 84, shield: 0, spd: 10, element: 'fire', statuses: [] },
+      ],
+      enemies: [
+        { ...templateFoe, uid: 'foe_cinnabar', element: 'fire', row: 'front', hp: 50, maxHp: 50, spd: 10, statuses: [] },
+      ],
+      enemyIntents: [
+        {
+          actorUid: 'foe_cinnabar',
+          skillId: 'seal_cinnabar',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 40,
+        },
+      ],
+    });
+    const cinnabarVm = projectRunStateToViewModel(cinnabarState, { content: CONTENT_PACK });
+    const cinFc = cinnabarVm.party[1]?.switchForecast;
+    expect(cinFc?.estimatedIncomingDamage).toBe(40);
+    expect(cinFc?.estimatedNetDamage).toBe(20);
+    expect(cinFc?.lethalRisk).toBe(false);
+    expect(cinFc?.highRisk).toBe(true);
+    expect(cinFc?.tooltip).toContain('含穿盾 14');
+    expect(cinFc?.tooltip).toContain('护盾抵消 20');
+    expect(cinFc?.tooltip).toContain('净伤 20');
+    expect(findForbiddenTerm(cinFc!.tooltip)).toBeNull();
+  });
 });
