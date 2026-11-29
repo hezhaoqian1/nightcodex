@@ -67,6 +67,11 @@ export interface UnitClanTelemetryView {
   readonly emberBonusPct: number;
 }
 
+export interface UnitBondBadgeView {
+  readonly label: string;
+  readonly met: boolean;
+}
+
 export interface UnitView {
   readonly instanceId: string;
   readonly speciesId: string;
@@ -88,6 +93,7 @@ export interface UnitView {
   readonly spd?: number;
   readonly statuses?: readonly StatusEffectView[];
   readonly clanTelemetry?: UnitClanTelemetryView;
+  readonly bondStatusBadge?: UnitBondBadgeView;
   readonly affixes: readonly AffixView[];
   readonly skills?: readonly SkillSlotView[];
 }
@@ -108,6 +114,7 @@ export interface BindingTelemetryView {
   readonly chancePct: number;
   readonly breakdown: BindingFactorBreakdown;
   readonly bondConditionLabel: string | null;
+  readonly bondConditionProgress?: string | null;
   readonly conditionMet: boolean;
   readonly attemptsRemaining?: number;
   readonly maxAttempts?: number;

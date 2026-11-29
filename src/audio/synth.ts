@@ -528,6 +528,35 @@ export class NightcodexAudio {
   }
 
   /**
+   * Pre-creates the underlying `AudioContext`, master mixing graph, and deterministic
+   * white/pink noise buffers during scene/floor initialization without calling `resume()`
+   * or starting playback, so the player's first keypress never stalls on audio init.
+   */
+  public prewarm(): boolean {
+    if (this.disposed) {
+      return false;
+    }
+
+    if (this.ctx !== null) {
+      return this.ctx.state !== 'closed';
+    }
+
+    const created = this.resolveContext();
+    if (created === null || created.state === 'closed') {
+      return false;
+    }
+
+    try {
+      this.initializeGraph(created);
+    } catch {
+      safeCloseContext(created);
+      return false;
+    }
+    this.ctx = created;
+    return true;
+  }
+
+  /**
    * Lazily constructs and unlocks the underlying `AudioContext` and master mixing graph.
    * Must be invoked from a user interaction handler in browsers; safely returns `false`
    * in headless environments where `AudioContext` is unavailable.
@@ -537,25 +566,11 @@ export class NightcodexAudio {
       return false;
     }
 
-    if (this.ctx === null) {
-      const created = this.resolveContext();
-      if (created === null) {
-        return false;
-      }
-      if (created.state === 'closed') {
-        return false;
-      }
-
-      try {
-        this.initializeGraph(created);
-      } catch {
-        safeCloseContext(created);
-        return false;
-      }
-      this.ctx = created;
+    if (this.ctx === null && !this.prewarm()) {
+      return false;
     }
 
-    if (this.ctx.state === 'closed') {
+    if (this.ctx === null || this.ctx.state === 'closed') {
       this.unlocked = false;
       return false;
     }

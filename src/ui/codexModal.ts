@@ -417,6 +417,7 @@ export function mountCodexModal(
 
   const detailPane = createEl('aside', 'nc-codex-detail-pane');
   detailPane.setAttribute('aria-label', '兽影详情');
+  detailPane.tabIndex = 0;
 
   body.appendChild(gridPane);
   body.appendChild(detailPane);
@@ -1386,18 +1387,24 @@ export function mountCodexModal(
     selectedSpeciesId = targetId;
     renderCodexView();
     const targetCard = renderedCardButtons.find((card) => card.dataset.speciesId === targetId);
+    const hostMotion = container.dataset?.ncMotion;
     const parentClassList = backdrop.parentElement?.classList;
-    const prefersReducedMotion = parentClassList?.contains('nc-motion--full')
-      ? false
-      : parentClassList?.contains('nc-motion--reduced')
+    const reduced =
+      hostMotion === 'reduced'
         ? true
-        : resolveReducedStimulus(
-            options?.persistSkipState === false ? null : loadStoredMotionMode(),
-            detectOsReducedMotion(),
-          );
+        : hostMotion === 'full'
+          ? false
+          : parentClassList?.contains('nc-motion--full')
+            ? false
+            : parentClassList?.contains('nc-motion--reduced')
+              ? true
+              : resolveReducedStimulus(
+                  options?.persistSkipState === false ? null : loadStoredMotionMode(),
+                  detectOsReducedMotion(),
+                );
     targetCard?.scrollIntoView?.({
       block: 'nearest',
-      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      behavior: reduced ? 'auto' : 'smooth',
     });
     options?.onUiSound?.('confirm');
   };
@@ -1498,6 +1505,17 @@ export function mountCodexModal(
         event.key === 'End') &&
       renderedCardButtons.length > 0
     ) {
+      const activeEl = document.activeElement;
+      if (activeEl instanceof Node && detailPane.contains(activeEl)) {
+        return;
+      }
+      if (
+        (event.key === 'Home' || event.key === 'End') &&
+        activeEl instanceof Node &&
+        filterBar.contains(activeEl)
+      ) {
+        return;
+      }
       const curIdx = renderedCardButtons.findIndex(
         (btn) => btn.dataset.speciesId === selectedSpeciesId,
       );

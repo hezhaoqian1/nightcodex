@@ -4,8 +4,9 @@
  */
 
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../render/coords';
+import { PALETTE } from '../render/palette';
 import type { Rarity, RunState } from '../sim/index';
-import type { OnboardingHintView, UiViewModel } from '../ui/viewModel';
+import type { OnboardingHintView, UiViewModel, UnitView } from '../ui/viewModel';
 
 export interface SimpleRect {
   readonly left: number;
@@ -603,4 +604,147 @@ export function resolveBackRowSnipeTargetIndex(
     return null;
   }
   return backIdx;
+}
+
+export interface BackFoeMiniToken {
+  readonly text: string;
+  readonly color: string;
+}
+
+/**
+ * Builds the compact status/bond token row for a back-row foe mini-plate (max 3 slots,
+ * with `+N` overflow). Prepends `bondStatusBadge` so X-P2-1 per-enemy bond progress stays
+ * visible ahead of secondary statuses and skips redundant `弱N` when already shown by `弱x/y`.
+ */
+export function buildBackFoeMiniTokens(
+  foe: Pick<UnitView, 'weakness' | 'statuses' | 'bondStatusBadge'>,
+): readonly BackFoeMiniToken[] {
+  const allTokens: BackFoeMiniToken[] = [];
+  const bondBadge = foe.bondStatusBadge;
+  const bondLabel =
+    bondBadge && bondBadge.label.trim().length > 0 ? bondBadge.label.trim() : null;
+  if (bondLabel !== null && bondBadge) {
+    allTokens.push({
+      text: bondLabel,
+      color: bondBadge.met ? PALETTE.allyTeal : PALETTE.amberPrimary,
+    });
+  }
+
+  const safeWeak = Number.isFinite(foe.weakness) ? Math.max(0, Math.floor(foe.weakness)) : 0;
+  if (safeWeak > 0 && !(bondLabel !== null && bondLabel.startsWith('弱'))) {
+    allTokens.push({ text: `弱${safeWeak}`, color: PALETTE.weaknessViolet });
+  }
+
+  for (const st of foe.statuses ?? []) {
+    if (
+      st.shortLabel.trim().length === 0 ||
+      !Number.isFinite(st.stacks) ||
+      Math.floor(st.stacks) <= 0
+    ) {
+      continue;
+    }
+    const stStacks = Math.floor(st.stacks);
+    const stSuffix = st.id === 'seal' && stStacks >= 3 ? '↓' : '';
+    allTokens.push({
+      text: `${st.shortLabel.trim()}${stStacks}${stSuffix}`,
+      color:
+        st.tone === 'corrode'
+          ? PALETTE.clanCorrode
+          : st.tone === 'seal'
+            ? PALETTE.amberBright
+            : st.tone === 'echo'
+              ? PALETTE.clanEcho
+              : st.tone === 'ember'
+                ? PALETTE.clanEmber
+                : PALETTE.dangerCoral,
+    });
+  }
+
+  if (allTokens.length > 3) {
+    return [
+      ...allTokens.slice(0, 2),
+      { text: `+${allTokens.length - 2}`, color: PALETTE.textSecondary },
+    ];
+  }
+  return allTokens;
+}
+
+/**
+ * Fits already-capped back-row mini-plate tokens into `maxWidth` pixels, replacing any
+ * overflowing trailing tokens with an explicit `+N` indicator rather than dropping them silently.
+ */
+export function fitBackFoeMiniTokens(
+  tokens: readonly BackFoeMiniToken[],
+  widths: readonly number[],
+  maxWidth: number,
+  gapPx: number,
+  overflowBadgeWidthPx = 24,
+): readonly BackFoeMiniToken[] {
+  if (tokens.length <= 1 || !Number.isFinite(maxWidth) || maxWidth <= 0) {
+    return tokens;
+  }
+  const totalW =
+    widths.reduce((sum, w) => sum + (Number.isFinite(w) ? Math.max(0, w) : 0), 0) +
+    gapPx * Math.max(0, tokens.length - 1);
+  if (totalW <= maxWidth) {
+    return tokens;
+  }
+
+  // Keep as many leading tokens as fit alongside a trailing `+N` overflow badge (always keep token 0).
+  const kept: BackFoeMiniToken[] = [];
+  let usedW = 0;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    const w = Number.isFinite(widths[i]) ? Math.max(0, widths[i]!) : 0;
+    const remainingAfter = tokens.length - 1 - i;
+    const neededWithOverflow =
+      usedW + (kept.length > 0 ? gapPx : 0) + w + (remainingAfter > 0 ? gapPx + overflowBadgeWidthPx : 0);
+    if (i === 0 || neededWithOverflow <= maxWidth) {
+      usedW += (kept.length > 0 ? gapPx : 0) + w;
+      kept.push(tok);
+    } else {
+      break;
+    }
+  }
+
+  const droppedCount = tokens.length - kept.length;
+  if (droppedCount <= 0) {
+    return kept;
+  }
+  // If the last token was already `+K`, merge counts cleanly into `+(K + droppedCount - 1)`
+  const lastRaw = tokens[tokens.length - 1];
+  const existingPlus = lastRaw && /^\+(\d+)$/.exec(lastRaw.text);
+  const totalOverflow = existingPlus ? Number(existingPlus[1]) + (droppedCount - 1) : droppedCount;
+  return [...kept, { text: `+${totalOverflow}`, color: PALETTE.textSecondary }];
+}
+
+/**
+ * Terminal resting pose for defeated units matching the end of `defeat_fade` in `vfx.ts`,
+ * preventing fallen combatants from popping back upright after the collapse tween completes.
+ */
+export const FAINTED_RESTING_POSE = Object.freeze({
+  offsetY: 27,
+  scaleX: 0.86,
+  scaleY: 0.68,
+  alpha: 0.22,
+});
+
+/**
+ * Aligns battle SFX cue delay (seconds) with staggered `motionDelayMs`, adding a small
+ * 55ms intra-beat micro-stagger only for repeated `hit-light` cues within the same beat.
+ */
+export function computeBattleAudioDelaySec(
+  motionDelayMs: number,
+  mappedCue: string | null,
+  hitLightIntraBeatIdx: number,
+): number | undefined {
+  const baseSec =
+    Number.isFinite(motionDelayMs) && motionDelayMs > 0 ? motionDelayMs / 1000 : 0;
+  const microSec =
+    mappedCue === 'hit-light' && hitLightIntraBeatIdx > 0
+      ? Math.min(0.33, hitLightIntraBeatIdx * 0.055)
+      : 0;
+  const totalSec = baseSec + microSec;
+  return totalSec > 0 ? totalSec : undefined;
 }

@@ -1966,3 +1966,60 @@ export function renderCreatureToCanvas(
   }
   return canvas;
 }
+
+/**
+ * Pre-warms deterministic species genomes, cached Canvas2D gradients, and browser
+ * path/gradient pipelines for an upcoming floor's creatures on a single tiny scratch
+ * canvas so first-sight roamers and battle entry never stall mid-frame.
+ */
+export function prewarmCreatureRenderer(
+  specs: readonly CreatureRenderSpec[],
+  sizes: readonly number[],
+): number {
+  if (
+    specs.length === 0 ||
+    sizes.length === 0 ||
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function'
+  ) {
+    return 0;
+  }
+  const maxSize = sizes.reduce((m, s) => (Number.isFinite(s) && s > m ? s : m), 0);
+  if (maxSize <= 0) {
+    return 0;
+  }
+  const dim = Math.max(32, Math.ceil(maxSize * 1.15));
+  const scratch = document.createElement('canvas');
+  scratch.width = dim;
+  scratch.height = dim;
+  const ctx = scratch.getContext('2d');
+  if (!ctx) {
+    scratch.width = 0;
+    scratch.height = 0;
+    return 0;
+  }
+
+  let warmed = 0;
+  const seen = new Set<string>();
+  try {
+    for (const spec of specs) {
+      for (const size of sizes) {
+        if (!Number.isFinite(size) || size <= 0) {
+          continue;
+        }
+        const key = `${spec.speciesId}|${spec.clan}|${spec.element}|${spec.isBoss ? 1 : 0}|${Math.round(size)}`;
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        ctx.clearRect(0, 0, dim, dim);
+        drawCreature(ctx, spec, dim / 2, dim / 2, size, 0);
+        warmed += 1;
+      }
+    }
+  } finally {
+    scratch.width = 0;
+    scratch.height = 0;
+  }
+  return warmed;
+}
