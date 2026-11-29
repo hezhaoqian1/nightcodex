@@ -114,7 +114,8 @@ describe('M0-D dual-slot local save (nightcodex.meta.v1 + nightcodex.run.v1)', (
     const battle1 = step(battle0, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
     const battle2 = step(battle1, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK); // uni_moss_dew sets cooldown: 2!
     expect(battle2.phase).toBe('battle');
-    expect(Object.keys(battle2.battle!.skillCooldowns)).toHaveLength(1);
+    const activeUid = battle2.party.members[battle2.party.activeIndex]!.uid;
+    expect(battle2.battle!.skillCooldowns[`${activeUid}:uni_moss_dew`]).toBe(2);
 
     const write = saveRunState(battle2, storage, () => 1795910500000);
     expect(write).toEqual({ ok: true });

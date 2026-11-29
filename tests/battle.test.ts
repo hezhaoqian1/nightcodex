@@ -14,6 +14,8 @@ import {
   resolveFallbackSpeciesProfile,
   resolveWuXingRelation,
   rowDamageWeightBp,
+  selectEnemySkill,
+  syncEnemyRows,
   wuxingMultiplierBp,
 } from '../src/sim/battle';
 import {
@@ -327,7 +329,7 @@ describe('3-beast party, front/back row weights, and fallback wild profiles', ()
 });
 
 describe('in-battle switch turn consumption & validation', () => {
-  it('swaps front/back rows, runs enemy counter-attack against new front beast, and increments turn; ignores invalid switches', () => {
+  it('swaps front/back rows in speed order, consumes turn, and ignores invalid switches', () => {
     const run = createRun(2026, {
       starterParty: [
         { speciesId: 'starter_echo' },
@@ -342,6 +344,9 @@ describe('in-battle switch turn consumption & validation', () => {
     const oldFrontHp = battled.party.members[0]?.hp ?? 0;
     const newFrontHp = battled.party.members[1]?.hp ?? 0;
     const back2Hp = battled.party.members[2]?.hp ?? 0;
+    const foe = battled.battle?.enemies[0];
+    const frontSpd = battled.party.members[0]?.spd ?? 0;
+    const enemyFaster = (foe?.spd ?? 0) > frontSpd;
 
     const afterSwitch = step(deepFreeze(battled), { type: 'switch_active', memberIndex: 1 });
     expect(afterSwitch.phase).toBe('battle');
@@ -351,19 +356,26 @@ describe('in-battle switch turn consumption & validation', () => {
     expect(afterSwitch.party.members[2]?.row).toBe('back');
     expect(afterSwitch.battle?.turn).toBe(2);
 
-    // Enemy counter-attacked the newly active member (index 1), leaving index 0 & 2 untouched.
-    expect(afterSwitch.party.members[0]?.hp).toBe(oldFrontHp);
-    expect((afterSwitch.party.members[1]?.hp ?? 0) < newFrontHp).toBe(true);
+    // Speed order: if enemy is faster, it hits outgoing front before switch; if player is faster/tied, switch resolves first and enemy hits incoming front!
+    if (enemyFaster) {
+      expect((afterSwitch.party.members[0]?.hp ?? 0) < oldFrontHp).toBe(true);
+      expect(afterSwitch.party.members[1]?.hp).toBe(newFrontHp);
+    } else {
+      expect(afterSwitch.party.members[0]?.hp).toBe(oldFrontHp);
+      expect((afterSwitch.party.members[1]?.hp ?? 0) < newFrontHp).toBe(true);
+    }
     expect(afterSwitch.party.members[2]?.hp).toBe(back2Hp);
-    expect(afterSwitch.lastEvents[0]).toEqual({
-      type: 'active_switched',
-      fromIndex: 0,
-      toIndex: 1,
-    });
     expect(
       afterSwitch.lastEvents.some(
-        (ev) =>
-          ev.type === 'attack_resolved' && ev.targetUid === afterSwitch.party.members[1]?.uid,
+        (ev) => ev.type === 'active_switched' && ev.fromIndex === 0 && ev.toIndex === 1,
+      ),
+    ).toBe(true);
+    const expectedTargetUid = enemyFaster
+      ? afterSwitch.party.members[0]?.uid
+      : afterSwitch.party.members[1]?.uid;
+    expect(
+      afterSwitch.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.targetUid === expectedTargetUid,
       ),
     ).toBe(true);
 
@@ -510,23 +522,23 @@ describe('attack, shield break, faint, victory, and Floor 3 boss stairs unlock',
     const expectedEnemyDmg = battleState.battle?.enemyIntents[0]?.estimatedDamage ?? -1;
     const playerHpBefore = battleState.party.members[0]?.hp ?? 0;
 
-    // Turn 1: iron_striker descended 2 floors (F1->F2->F3, atk 24 -> 26) vs F3 boss_warden (base 65/12/8, scaled 109 HP / 10 DEF, shield 20)
-    // raw = 26 - floor(10 / 2) = 21, fire>metal 1.35x => 28 total dmg: 20 blocked by shield -> shield breaks -> 8 HP damage (109 -> 101)!
+    // Turn 1: iron_striker descended 2 floors (F1->F2->F3, atk 24 -> 26) vs F3 boss_warden (base 65/12/8, scaled 94 HP / 8 DEF, shield 20)
+    // raw = 26 - floor(8 / 2) = 22, fire>metal 1.35x => 29 total dmg: 20 blocked by shield -> shield breaks -> 9 HP damage (94 -> 85)!
     battleState = step(deepFreeze(battleState), { type: 'use_skill', skillIndex: 0 }, content);
     expect(battleState.phase).toBe('battle');
     expect(battleState.battle?.enemyShieldBroken).toBe(true);
     expect(battleState.battle?.enemyAdvantageHits).toBe(1);
     expect(battleState.battle?.enemies[0]?.shield).toBe(0);
-    expect(battleState.battle?.enemies[0]?.hp).toBe(101);
+    expect(battleState.battle?.enemies[0]?.hp).toBe(85);
     expect(battleState.battle?.enemies[0]?.weakness).toBe(3);
     expect(battleState.battle?.pactFactors.conditionMet).toBe(true);
-    expect(battleState.stats.damageDealt).toBe(8);
+    expect(battleState.stats.damageDealt).toBe(9);
 
     const playerHit = battleState.lastEvents[0];
     expect(playerHit).toMatchObject({
       type: 'attack_resolved',
       skillId: 'flame_cleave',
-      damage: 8,
+      damage: 9,
       blockedByShield: 20,
       relation: 'advantage',
       isCrit: false,
@@ -1875,7 +1887,7 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
       fled.dungeon.encounters.find((enc) => enc.id === singleBattle.battle?.encounterId)?.aiState,
     ).toBe('idle');
 
-    // 4. Shrine heals wounded (+30%), revives fainted (0 -> 30%), reduces floorHostility by 10 (clamped at 0), and trims/dedupes relic ID
+    // 4. Shrine heals wounded (+15%), revives fainted (0 -> 20%), reduces floorHostility by 10 (clamped at 0), and trims/dedupes relic ID
     const targetShrine = start.dungeon.shrines.find((s) => !s.claimed);
     expect(targetShrine).toBeDefined();
     if (targetShrine !== undefined) {
@@ -1909,15 +1921,15 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
           party: {
             ...start.party,
             members: [
-              { ...start.party.members[0]!, hp: 40 }, // wounded (max 120 -> +36 => 76)
-              { ...start.party.members[1]!, hp: 0 }, // fainted (max 100 -> revive 30)
+              { ...start.party.members[0]!, hp: 40 }, // wounded (max 120 -> +18 => 58)
+              { ...start.party.members[1]!, hp: 0 }, // fainted (max 100 -> revive 20)
             ],
           },
         });
         const afterShrine = step(woundedBeforeShrine, { type: 'move', dir: spot.dir }, content);
         expect(afterShrine.floorHostility).toBe(0);
-        expect(afterShrine.party.members[0]?.hp).toBe(76);
-        expect(afterShrine.party.members[1]?.hp).toBe(30);
+        expect(afterShrine.party.members[0]?.hp).toBe(58);
+        expect(afterShrine.party.members[1]?.hp).toBe(20);
         expect(afterShrine.relics).toEqual([
           { id: 'relic_trimmed', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
         ]);
@@ -1925,7 +1937,7 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
       }
     }
 
-    // 5. Floor descent heals wounded (+25%) & revives fainted (30%) while preserving activeIndex & rows
+    // 5. Floor descent heals wounded (+20%) & revives fainted (25%) while preserving activeIndex & rows
     const woundedOnStairs: RunState = deepFreeze({
       ...start,
       dungeon: {
@@ -1937,8 +1949,8 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
         ...start.party,
         activeIndex: 0,
         members: [
-          { ...start.party.members[0]!, hp: 20, row: 'front' }, // nextMaxHp 123 -> 23 + floor(123*0.25)=30 => 53
-          { ...start.party.members[1]!, hp: 0, row: 'back' }, // nextMaxHp 103 -> revive floor(103*0.30)=30
+          { ...start.party.members[0]!, hp: 20, row: 'front' }, // nextMaxHp 123 -> 23 + floor(123*0.20)=24 => 47
+          { ...start.party.members[1]!, hp: 0, row: 'back' }, // nextMaxHp 103 -> revive floor(103*0.25)=25
         ],
       },
     });
@@ -1947,8 +1959,8 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
     expect(descended.party.activeIndex).toBe(0);
     expect(descended.party.members[0]?.row).toBe('front');
     expect(descended.party.members[1]?.row).toBe('back');
-    expect(descended.party.members[0]?.hp).toBe(53);
-    expect(descended.party.members[1]?.hp).toBe(30);
+    expect(descended.party.members[0]?.hp).toBe(47);
+    expect(descended.party.members[1]?.hp).toBe(25);
     expect(descended.lastEvents.filter((ev) => ev.type === 'heal_resolved')).toHaveLength(2);
     expect(descended.lastEvents[descended.lastEvents.length - 1]).toEqual({
       type: 'floor_descended',
@@ -3086,5 +3098,719 @@ describe('M2-B: active skill costs (charge / hp_pct), charge loop, passive gate,
     const afterFailedPact = step(deepFreeze(turn7), { type: 'attempt_pact' }, pack);
     expect(afterFailedPact.phase).toBe('battle');
     expect(afterFailedPact.battle?.skillCooldowns).toEqual({ [keyATwo]: 1 });
+  });
+});
+
+describe('M2-C: dual-enemy front/back formation, full enemy skill AI, speed-ordered turns, and lower shrine heal', () => {
+  it('spawns front + back enemies in CONTENT_PACK & explicit partnerSpeciesId, enforces 60% back-row damage reduction, and promotes back enemy to front on lead defeat or pact', () => {
+    // 1. Live CONTENT_PACK Floor 1 encounter spawns 2 enemies (front + back) and records both species in codex
+    const liveRun = createRun(9401, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const { state: liveBattle } = walkIntoEncounter(liveRun, CONTENT_PACK);
+    expect(liveBattle.phase).toBe('battle');
+    expect(liveBattle.battle?.enemies).toHaveLength(2);
+    expect(liveBattle.battle?.enemies[0]?.row).toBe('front');
+    expect(liveBattle.battle?.enemies[1]?.row).toBe('back');
+    expect(liveBattle.battle?.enemyIntents).toHaveLength(2);
+    const e0Spec = liveBattle.battle!.enemies[0]!.speciesId;
+    const e1Spec = liveBattle.battle!.enemies[1]!.speciesId;
+    expect(liveBattle.codex.entries[e0Spec]?.seenCount).toBeGreaterThanOrEqual(1);
+    expect(liveBattle.codex.entries[e1Spec]?.seenCount).toBeGreaterThanOrEqual(1);
+
+    // 2. Explicit partnerSpeciesId pairs exact front + back enemies, applies 60% back damage while front lives, and promotes back to front when front falls!
+    const duoPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('duo_hero', 'water', 'echo', {
+          baseStats: { maxHp: 180, atk: 24, def: 10, spd: 15 },
+          skillIds: ['water_bolt'],
+        }),
+        makeSpecies('duo_front_foe', 'water', 'echo', {
+          baseStats: { maxHp: 30, atk: 10, def: 8, spd: 6 },
+          basePactBp: 9500,
+          baseHostility: 0,
+        }),
+        makeSpecies('duo_back_foe', 'water', 'echo', {
+          baseStats: { maxHp: 200, atk: 10, def: 8, spd: 6 },
+        }),
+      ],
+      skills: [
+        {
+          id: 'water_bolt',
+          name: '寒水劲矢',
+          description: '水行直击。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        {
+          floorMin: 1,
+          floorMax: 1,
+          speciesId: 'duo_front_foe',
+          partnerSpeciesId: 'duo_back_foe',
+          weight: 10,
+          tier: 'common',
+        },
+      ],
+    };
+
+    const duoRun = createRun(9402, { starterParty: [{ speciesId: 'duo_hero' }], content: duoPack });
+    const { state: duoBattle } = walkIntoEncounter(duoRun, duoPack);
+    expect(duoBattle.battle?.enemies).toHaveLength(2);
+    expect(duoBattle.battle?.enemies[0]?.speciesId).toBe('duo_front_foe');
+    expect(duoBattle.battle?.enemies[0]?.row).toBe('front');
+    expect(duoBattle.battle?.enemies[1]?.speciesId).toBe('duo_back_foe');
+    expect(duoBattle.battle?.enemies[1]?.row).toBe('back');
+
+    // Hitting back enemy while front lives applies 60% back-row weight
+    const backFoeDef = duoBattle.battle!.enemies[1]!.def;
+    const expectedBackDmg = calculateAttackDamage(24, 100, 'water', backFoeDef, 'water', 'back').totalDamage;
+    const expectedFrontDmg = calculateAttackDamage(24, 100, 'water', backFoeDef, 'water', 'front').totalDamage;
+    expect(expectedBackDmg).toBeLessThan(expectedFrontDmg);
+
+    const hitBackWhileFrontLives = step(
+      deepFreeze(duoBattle),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      duoPack,
+    );
+    const backHitEv = hitBackWhileFrontLives.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === duoBattle.party.members[0]?.uid,
+    );
+    expect(backHitEv?.type === 'attack_resolved' ? backHitEv.damage : -1).toBe(expectedBackDmg);
+    expect(hitBackWhileFrontLives.battle?.enemies[1]?.row).toBe('back');
+
+    // Defeating front enemy (index 0) promotes back enemy (index 1) to row: 'front' immediately!
+    const killFront = step(
+      deepFreeze(duoBattle),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      duoPack,
+    );
+    expect(killFront.battle?.enemies[0]?.hp).toBe(0);
+    expect(killFront.battle?.enemies[1]?.row).toBe('front');
+    expect(killFront.battle?.pactTargetUid).toBe(duoBattle.battle?.enemies[1]?.uid);
+
+    // Now hitting promoted enemy 1 deals full 100% front-row damage!
+    const hitPromoted = step(
+      deepFreeze(killFront),
+      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      duoPack,
+    );
+    const promotedHitEv = hitPromoted.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === duoBattle.party.members[0]?.uid,
+    );
+    expect(promotedHitEv?.type === 'attack_resolved' ? promotedHitEv.damage : -1).toBe(expectedFrontDmg);
+
+    // Pacting front enemy (index 0) ALSO promotes surviving back enemy (index 1) to 'front'!
+    const pactFront = step(
+      deepFreeze(duoBattle),
+      { type: 'attempt_pact', targetIndex: 0 },
+      duoPack,
+    );
+    expect(pactFront.phase).toBe('battle');
+    expect(pactFront.battle?.enemies[0]?.hp).toBe(0);
+    expect(pactFront.battle?.enemies[1]?.row).toBe('front');
+
+    // syncEnemyRows helper idempotence check
+    expect(syncEnemyRows(duoBattle.battle!.enemies)).toBe(duoBattle.battle!.enemies);
+  });
+
+  it('runs deterministic full enemy skill AI (shield + cooldown, heal when wounded, charge spend, hp_pct burst, enemy_all AoE) matching telegraphed enemyIntents', () => {
+    const aiPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('ai_hero', 'water', 'echo', {
+          baseStats: { maxHp: 200, atk: 12, def: 8, spd: 12 },
+          startingShield: 10,
+          skillIds: ['ai_jab'],
+        }),
+        makeSpecies('ai_bench', 'water', 'echo', {
+          baseStats: { maxHp: 200, atk: 10, def: 8, spd: 8 },
+          skillIds: ['ai_jab'],
+        }),
+        makeSpecies('ai_shielder', 'earth', 'seal', {
+          baseStats: { maxHp: 140, atk: 10, def: 10, spd: 8 },
+          skillIds: ['enemy_basic', 'enemy_wall'],
+        }),
+        makeSpecies('ai_healer', 'water', 'echo', {
+          baseStats: { maxHp: 140, atk: 10, def: 10, spd: 8 },
+          skillIds: ['enemy_basic', 'enemy_mend'],
+        }),
+        makeSpecies('ai_charger', 'water', 'corrode', {
+          baseStats: { maxHp: 140, atk: 16, def: 10, spd: 8 },
+          skillIds: ['enemy_basic', 'enemy_aoe_burst'],
+        }),
+      ],
+      skills: [
+        {
+          id: 'ai_jab',
+          name: '轻刺',
+          description: '低伤轻击。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 50,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'enemy_basic',
+          name: '爪击',
+          description: '免费蓄能攻击。',
+          element: 'earth',
+          clan: 'seal',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 80,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'enemy_wall',
+          name: '石壁固阵',
+          description: '冷却 2 回合叠 22 盾。',
+          element: 'earth',
+          clan: 'seal',
+          trigger: 'active',
+          target: 'self',
+          effect: 'shield',
+          power: 22,
+          cost: { type: 'cooldown', amount: 2 },
+        },
+        {
+          id: 'enemy_mend',
+          name: '夜露愈阵',
+          description: '冷却 2 回合全队回血 24。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'ally_all',
+          effect: 'heal',
+          power: 24,
+          cost: { type: 'cooldown', amount: 2 },
+        },
+        {
+          id: 'enemy_aoe_burst',
+          name: '浊潮横扫',
+          description: '耗 2 充能群攻全阵。',
+          element: 'water',
+          clan: 'corrode',
+          trigger: 'active',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 160,
+          cost: { type: 'charge', amount: 2 },
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'ai_shielder', weight: 10, tier: 'common' },
+      ],
+    };
+
+    // 1. Shield AI: unshielded ai_shielder telegraphs enemy_wall (targetSide: 'enemy', estimatedDamage: 0), casts it, gains 22 shield, sets cooldown = 2, then attacks on Turn 2!
+    const shieldRun = createRun(9411, {
+      starterParty: [{ speciesId: 'ai_hero' }, { speciesId: 'ai_bench' }],
+      content: aiPack,
+    });
+    const { state: shieldBattle0 } = walkIntoEncounter(shieldRun, aiPack);
+    const shielder0 = shieldBattle0.battle!.enemies[0]!;
+    expect(shieldBattle0.battle?.enemyIntents[0]).toEqual({
+      actorUid: shielder0.uid,
+      skillId: 'enemy_wall',
+      targetSide: 'enemy',
+      targetRow: 'front',
+      estimatedDamage: 0,
+    });
+
+    const shieldBattle1 = step(deepFreeze(shieldBattle0), { type: 'use_skill', skillIndex: 0 }, aiPack);
+    expect(shieldBattle1.battle?.enemies[0]?.shield).toBe(22);
+    expect(shieldBattle1.battle?.skillCooldowns[`${shielder0.uid}:enemy_wall`]).toBe(2);
+    // No enemy attack on Turn 1; on Turn 2 while enemy_wall is on cooldown, intent switches to enemy_basic with damage > 0!
+    expect(
+      shieldBattle1.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === shielder0.uid,
+      ),
+    ).toBe(false);
+    expect(shieldBattle1.battle?.enemyIntents[0]?.skillId).toBe('enemy_basic');
+    expect(shieldBattle1.battle?.enemyIntents[0]?.targetSide).toBe('player');
+    expect((shieldBattle1.battle?.enemyIntents[0]?.estimatedDamage ?? 0) > 0).toBe(true);
+
+    // 2. Heal AI: ai_healer attacks at full HP, but chooses enemy_mend & emits heal_resolved when wounded (< 72% HP)!
+    const healPack: ContentPack = {
+      ...aiPack,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'ai_healer', weight: 10, tier: 'common' }],
+    };
+    const healRun = createRun(9412, { starterParty: [{ speciesId: 'ai_hero' }], content: healPack });
+    const { state: healBattle0 } = walkIntoEncounter(healRun, healPack);
+    expect(healBattle0.battle?.enemyIntents[0]?.skillId).toBe('enemy_basic');
+
+    const woundedHealBattle: RunState = deepFreeze({
+      ...healBattle0,
+      battle: {
+        ...healBattle0.battle!,
+        enemies: healBattle0.battle!.enemies.map((e) => ({ ...e, hp: 60 })),
+      },
+    });
+    const woundedIntents = buildEnemyIntents(
+      woundedHealBattle.battle!.enemies,
+      woundedHealBattle.party.members[0],
+      1,
+      healPack,
+      {},
+      1,
+    );
+    expect(woundedIntents[0]).toMatchObject({
+      skillId: 'enemy_mend',
+      targetSide: 'enemy',
+      targetRow: 'all',
+      estimatedDamage: 0,
+    });
+    const afterHealTurn = step(woundedHealBattle, { type: 'use_skill', skillIndex: 0 }, healPack);
+    const healerUid = healBattle0.battle!.enemies[0]!.uid;
+    expect(
+      afterHealTurn.lastEvents.some(
+        (ev) => ev.type === 'heal_resolved' && ev.actorUid === healerUid && ev.targetUid === healerUid && ev.amount === 24,
+      ),
+    ).toBe(true);
+    expect(afterHealTurn.battle?.skillCooldowns[`${healerUid}:enemy_mend`]).toBe(2);
+
+    // 3. Charge-loop + enemy_all AI: ai_charger starts at charge 1 (builds to 2 via enemy_basic on Turn 1), then telegraphs & fires enemy_aoe_burst hitting BOTH front & back on Turn 2, dropping charge 2 -> 0!
+    const chargePack: ContentPack = {
+      ...aiPack,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'ai_charger', weight: 10, tier: 'common' }],
+    };
+    const chargeRun = createRun(9413, {
+      starterParty: [{ speciesId: 'ai_hero' }, { speciesId: 'ai_bench' }],
+      content: chargePack,
+    });
+    const { state: chargeBattle0 } = walkIntoEncounter(chargeRun, chargePack);
+    expect(chargeBattle0.battle?.enemies[0]?.charge).toBe(1);
+    expect(chargeBattle0.battle?.enemyIntents[0]?.skillId).toBe('enemy_basic');
+
+    const chargeBattle1 = step(deepFreeze(chargeBattle0), { type: 'use_skill', skillIndex: 0 }, chargePack);
+    expect(chargeBattle1.battle?.enemies[0]?.charge).toBe(2);
+    expect(chargeBattle1.battle?.enemyIntents[0]?.skillId).toBe('enemy_aoe_burst');
+    expect(chargeBattle1.battle?.enemyIntents[0]?.targetRow).toBe('all');
+
+    const chargeBattle2 = step(deepFreeze(chargeBattle1), { type: 'use_skill', skillIndex: 0 }, chargePack);
+    expect(chargeBattle2.battle?.enemies[0]?.charge).toBe(0);
+    const aoeEvents = chargeBattle2.lastEvents.filter(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'enemy_aoe_burst',
+    );
+    expect(aoeEvents).toHaveLength(2);
+
+    // Direct selectEnemySkill determinism check
+    const chosen = selectEnemySkill(
+      chargeBattle1.battle!.enemies[0]!,
+      chargeBattle1.battle!.enemies,
+      chargeBattle1.party.members[0],
+      2,
+      {},
+      chargePack,
+    );
+    expect(chosen.skillId).toBe('enemy_aoe_burst');
+
+    // 4. Enemy hp_pct burst & self-KO guard + pure power-0 apply_status (zero phantom damage) + symmetric player/enemy stacks charge gate!
+    const edgeAiPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('edge_hero', 'water', 'echo', {
+          baseStats: { maxHp: 220, atk: 12, def: 8, spd: 12 },
+          skillIds: ['ai_jab', 'edge_status_zero', 'edge_stacks_payoff'],
+        }),
+        makeSpecies('edge_blood_foe', 'fire', 'ember', {
+          baseStats: { maxHp: 100, atk: 18, def: 8, spd: 8 },
+          skillIds: ['enemy_basic', 'enemy_blood_burst'],
+        }),
+        makeSpecies('edge_status_foe', 'wood', 'corrode', {
+          baseStats: { maxHp: 120, atk: 18, def: 8, spd: 8 },
+          skillIds: ['edge_status_zero'],
+        }),
+      ],
+      skills: [
+        ...aiPack.skills,
+        {
+          id: 'enemy_blood_burst',
+          name: '燃血猛焰',
+          description: '自损 15% 气血猛攻。',
+          element: 'fire',
+          clan: 'ember',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 200,
+          cost: { type: 'hp_pct', amount: 1500 },
+        },
+        {
+          id: 'edge_status_zero',
+          name: '纯态无伤印',
+          description: '零伤纯状态技。',
+          element: 'wood',
+          clan: 'corrode',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'apply_status',
+          power: 0,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'edge_stacks_payoff',
+          name: '引印终结',
+          description: '需 2 蓄能/层数终结技。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 180,
+          cost: { type: 'stacks', amount: 2, statusId: 'echo' },
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'edge_blood_foe', weight: 10, tier: 'common' },
+      ],
+    };
+
+    const bloodRun = createRun(9414, { starterParty: [{ speciesId: 'edge_hero' }], content: edgeAiPack });
+    const { state: bloodBattle0 } = walkIntoEncounter(bloodRun, edgeAiPack);
+    const bloodFoeHpBefore = bloodBattle0.battle!.enemies[0]!.hp;
+    // Healthy enemy (100 HP) telegraphs & casts hp_pct burst, losing exact 15 recoil HP in addition to player jab HP damage!
+    expect(bloodBattle0.battle?.enemyIntents[0]?.skillId).toBe('enemy_blood_burst');
+    const bloodBattle1 = step(deepFreeze(bloodBattle0), { type: 'use_skill', skillIndex: 0 }, edgeAiPack);
+    expect(
+      bloodBattle1.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'enemy_blood_burst',
+      ),
+    ).toBe(true);
+    const playerJabEv = bloodBattle1.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === bloodBattle0.party.members[0]?.uid,
+    );
+    expect(playerJabEv?.type).toBe('attack_resolved');
+    const jabHpDmg = playerJabEv?.type === 'attack_resolved' ? playerJabEv.damage : -1;
+    const jabBlocked = playerJabEv?.type === 'attack_resolved' ? playerJabEv.blockedByShield : -1;
+    expect(jabHpDmg + jabBlocked).toBeGreaterThan(0);
+    expect(bloodBattle1.battle?.enemies[0]?.hp).toBe(bloodFoeHpBefore - jabHpDmg - 15);
+    // Enemy at 15 HP (<= hpCost 15) MUST NOT self-KO — both selectEnemySkill AND runtime step() fall back to enemy_basic!
+    const lowHpFoeBattle: RunState = deepFreeze({
+      ...bloodBattle0,
+      battle: {
+        ...bloodBattle0.battle!,
+        enemies: bloodBattle0.battle!.enemies.map((e) => ({ ...e, hp: 15 })),
+      },
+    });
+    expect(
+      selectEnemySkill(
+        lowHpFoeBattle.battle!.enemies[0]!,
+        lowHpFoeBattle.battle!.enemies,
+        lowHpFoeBattle.party.members[0],
+        1,
+        {},
+        edgeAiPack,
+      ).skillId,
+    ).toBe('enemy_basic');
+    const afterLowHpStep = step(lowHpFoeBattle, { type: 'use_skill', skillIndex: 1 }, edgeAiPack);
+    expect(afterLowHpStep.phase).toBe('battle');
+    expect(afterLowHpStep.battle?.enemies[0]?.hp).toBe(15);
+    expect(
+      afterLowHpStep.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'enemy_blood_burst',
+      ),
+    ).toBe(false);
+    expect(
+      afterLowHpStep.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'enemy_basic',
+      ),
+    ).toBe(true);
+
+    // Symmetric stacks charge gate for player: rejected at charge 1, succeeds & consumes 2 charge at charge 2!
+    const stacksBlocked = step(deepFreeze(bloodBattle0), { type: 'use_skill', skillIndex: 2 }, edgeAiPack);
+    expect(stacksBlocked.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'use_skill', reason: 'insufficient_charge' },
+    ]);
+    expect(bloodBattle1.party.members[0]?.charge).toBe(2);
+    const stacksCast = step(deepFreeze(bloodBattle1), { type: 'use_skill', skillIndex: 2 }, edgeAiPack);
+    expect(stacksCast.party.members[0]?.charge).toBe(0);
+    expect(
+      stacksCast.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'edge_stacks_payoff',
+      ),
+    ).toBe(true);
+
+    // Pure power-0 apply_status skill produces estimatedDamage: 0 and deals ZERO phantom damage for BOTH player and enemy!
+    const statusPack: ContentPack = {
+      ...edgeAiPack,
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'edge_status_foe', weight: 10, tier: 'common' },
+      ],
+    };
+    const statusRun = createRun(9415, { starterParty: [{ speciesId: 'edge_hero' }], content: statusPack });
+    const { state: statusBattle0 } = walkIntoEncounter(statusRun, statusPack);
+    expect(statusBattle0.battle?.enemyIntents[0]).toMatchObject({
+      skillId: 'edge_status_zero',
+      targetSide: 'player',
+      estimatedDamage: 0,
+    });
+    const statusBattle1 = step(deepFreeze(statusBattle0), { type: 'use_skill', skillIndex: 1 }, statusPack);
+    expect(statusBattle1.lastEvents.some((ev) => ev.type === 'attack_resolved')).toBe(false);
+    expect(statusBattle1.party.members[0]?.hp).toBe(220);
+    expect(statusBattle1.battle?.enemies[0]?.hp).toBe(120);
+  });
+
+  it('enforces speed-ordered turn execution (SPD desc -> player tie-break -> slot asc), dead-before-acting skip, speed-ordered switching, and fail-closed invalid input gating', () => {
+    const spdPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('slow_hero', 'water', 'echo', {
+          baseStats: { maxHp: 120, atk: 20, def: 8, spd: 8 },
+          skillIds: ['hero_free', 'hero_charge2'],
+        }),
+        makeSpecies('fragile_slow', 'water', 'echo', {
+          baseStats: { maxHp: 10, atk: 20, def: 4, spd: 6 },
+          skillIds: ['hero_free'],
+        }),
+        makeSpecies('fast_bench', 'water', 'echo', {
+          baseStats: { maxHp: 120, atk: 20, def: 8, spd: 18 },
+          skillIds: ['hero_free'],
+        }),
+        makeSpecies('fast_foe', 'earth', 'seal', {
+          baseStats: { maxHp: 120, atk: 22, def: 6, spd: 15 },
+          skillIds: ['foe_strike'],
+        }),
+        makeSpecies('tie_foe', 'earth', 'seal', {
+          baseStats: { maxHp: 120, atk: 12, def: 6, spd: 8 },
+          skillIds: ['foe_strike'],
+        }),
+      ],
+      skills: [
+        {
+          id: 'hero_free',
+          name: '疾水击',
+          description: '水行普攻。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'hero_charge2',
+          name: '二充秘技',
+          description: '需 2 充能。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 180,
+          cost: { type: 'charge', amount: 2 },
+        },
+        {
+          id: 'foe_strike',
+          name: '镇石撞击',
+          description: '土行撞击。',
+          element: 'earth',
+          clan: 'seal',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          cost: { type: 'none', amount: 0 },
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'fast_foe', weight: 10, tier: 'common' },
+      ],
+    };
+
+    // 1. Faster enemy (spd 15) acts BEFORE slower player (spd 8) in lastEvents order!
+    const slowRun = createRun(9421, {
+      starterParty: [{ speciesId: 'slow_hero' }, { speciesId: 'fast_bench' }],
+      content: spdPack,
+    });
+    const { state: slowBattle } = walkIntoEncounter(slowRun, spdPack);
+    const slowUid = slowBattle.party.members[0]!.uid;
+    const foeUid = slowBattle.battle!.enemies[0]!.uid;
+
+    // Invalid input (insufficient_charge) MUST fail closed BEFORE faster enemy can act!
+    const rejected = step(deepFreeze(slowBattle), { type: 'use_skill', skillIndex: 1 }, spdPack);
+    expect(rejected.party.members[0]?.hp).toBe(120);
+    expect(rejected.battle?.turn).toBe(1);
+    expect(rejected.lastEvents).toEqual([
+      { type: 'action_ignored', inputType: 'use_skill', reason: 'insufficient_charge' },
+    ]);
+
+    // Valid attack: fast_foe attacks FIRST, then slow_hero attacks SECOND!
+    const afterSlowTurn = step(deepFreeze(slowBattle), { type: 'use_skill', skillIndex: 0 }, spdPack);
+    const attackOrder = afterSlowTurn.lastEvents
+      .filter((ev) => ev.type === 'attack_resolved')
+      .map((ev) => (ev.type === 'attack_resolved' ? ev.actorUid : ''));
+    expect(attackOrder).toEqual([foeUid, slowUid]);
+
+    // Slower player switching out: fast_foe hits slow_hero FIRST, THEN switch to fast_bench resolves!
+    const afterSlowSwitch = step(
+      deepFreeze(slowBattle),
+      { type: 'switch_active', memberIndex: 1 },
+      spdPack,
+    );
+    expect(afterSlowSwitch.party.activeIndex).toBe(1);
+    expect((afterSlowSwitch.party.members[0]?.hp ?? 0) < 120).toBe(true);
+    expect(afterSlowSwitch.party.members[1]?.hp).toBe(120);
+    expect(afterSlowSwitch.lastEvents[0]?.type).toBe('attack_resolved');
+    expect(afterSlowSwitch.lastEvents[1]).toEqual({
+      type: 'active_switched',
+      fromIndex: 0,
+      toIndex: 1,
+    });
+
+    // Faster player (fast_bench spd 18) switching back to slow_hero on Turn 2 (even sweep):
+    // switch resolves FIRST -> incoming slow_hero takes full 100% front damage, outgoing fast_bench takes only 60% back-row splash!
+    const slowHpBefore = afterSlowSwitch.party.members[0]!.hp;
+    const afterFastSwitch = step(
+      deepFreeze(afterSlowSwitch),
+      { type: 'switch_active', memberIndex: 0 },
+      spdPack,
+    );
+    expect(afterFastSwitch.party.activeIndex).toBe(0);
+    const slowDmgTaken = slowHpBefore - (afterFastSwitch.party.members[0]?.hp ?? 0);
+    const benchDmgTaken = 120 - (afterFastSwitch.party.members[1]?.hp ?? 0);
+    expect(slowDmgTaken).toBeGreaterThan(benchDmgTaken);
+    expect(benchDmgTaken).toBeGreaterThan(0);
+    expect(afterFastSwitch.lastEvents[0]).toEqual({
+      type: 'active_switched',
+      fromIndex: 1,
+      toIndex: 0,
+    });
+
+    // 2. Faster enemy KO'ing fragile_slow (spd 6, 10 HP) BEFORE its speed slot skips dead beast's attack & auto-switches cleanly!
+    const koRun = createRun(9422, {
+      starterParty: [{ speciesId: 'fragile_slow' }, { speciesId: 'fast_bench' }],
+      content: spdPack,
+    });
+    const { state: koBattle } = walkIntoEncounter(koRun, spdPack);
+    const fragileUid = koBattle.party.members[0]!.uid;
+    const foeHpBefore = koBattle.battle!.enemies[0]!.hp;
+
+    const afterKoTurn = step(deepFreeze(koBattle), { type: 'use_skill', skillIndex: 0 }, spdPack);
+    expect(afterKoTurn.phase).toBe('battle');
+    expect(afterKoTurn.party.members[0]?.hp).toBe(0);
+    expect(afterKoTurn.party.activeIndex).toBe(1);
+    // Dead fragile_slow NEVER attacked from the grave, enemy HP untouched!
+    expect(afterKoTurn.battle?.enemies[0]?.hp).toBe(foeHpBefore);
+    expect(
+      afterKoTurn.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === fragileUid,
+      ),
+    ).toBe(false);
+
+    // 3. Speed tie (slow_hero spd 8 === tie_foe spd 8): player wins tie deterministically!
+    const tiePack: ContentPack = {
+      ...spdPack,
+      encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'tie_foe', weight: 10, tier: 'common' }],
+    };
+    const tieRun = createRun(9423, { starterParty: [{ speciesId: 'slow_hero' }], content: tiePack });
+    const { state: tieBattle } = walkIntoEncounter(tieRun, tiePack);
+    const afterTie = step(deepFreeze(tieBattle), { type: 'use_skill', skillIndex: 0 }, tiePack);
+    const tieOrder = afterTie.lastEvents
+      .filter((ev) => ev.type === 'attack_resolved')
+      .map((ev) => (ev.type === 'attack_resolved' ? ev.actorUid : ''));
+    expect(tieOrder).toEqual([tieBattle.party.members[0]!.uid, tieBattle.battle!.enemies[0]!.uid]);
+
+    // 4. Faster enemy hits player, THEN slower player finishes battle -> damageTaken preserved on victory!
+    const finishState: RunState = deepFreeze({
+      ...slowBattle,
+      battle: {
+        ...slowBattle.battle!,
+        enemies: slowBattle.battle!.enemies.map((e) => ({ ...e, hp: 5 })),
+      },
+    });
+    const afterFinish = step(finishState, { type: 'use_skill', skillIndex: 0 }, spdPack);
+    expect(afterFinish.phase).toBe('explore');
+    expect(afterFinish.stats.battlesWon).toBe(1);
+    expect(afterFinish.stats.damageTaken).toBeGreaterThan(0);
+
+    // 5. Faster enemy healing itself above hp_below_pct before slower attempt_pact aborts pact cleanly (no RNG burned, no pactAttempts incremented)!
+    const healPactPack: ContentPack = {
+      version: 1,
+      species: [
+        makeSpecies('slow_tamer', 'water', 'echo', {
+          baseStats: { maxHp: 200, atk: 10, def: 10, spd: 6 },
+          skillIds: ['hero_free'],
+        }),
+        makeSpecies('fast_mender', 'water', 'echo', {
+          baseStats: { maxHp: 100, atk: 10, def: 10, spd: 16 },
+          basePactBp: 9500,
+          baseHostility: 0,
+          bondCondition: { kind: 'hp_below_pct', value: 50 },
+          skillIds: ['foe_strike', 'fast_heal_self'],
+        }),
+      ],
+      skills: [
+        ...spdPack.skills,
+        {
+          id: 'fast_heal_self',
+          name: '疾愈护身',
+          description: '高速自愈 30 气血。',
+          element: 'water',
+          clan: 'echo',
+          trigger: 'active',
+          target: 'self',
+          effect: 'heal',
+          power: 30,
+          cost: { type: 'cooldown', amount: 2 },
+        },
+      ],
+      affixes: [],
+      relics: [],
+      encounters: [
+        { floorMin: 1, floorMax: 1, speciesId: 'fast_mender', weight: 10, tier: 'common' },
+      ],
+    };
+    const hpPactRun = createRun(9424, { starterParty: [{ speciesId: 'slow_tamer' }], content: healPactPack });
+    const { state: hpPactBattle0 } = walkIntoEncounter(hpPactRun, healPactPack);
+    // Drop fast_mender to 40/100 HP (< 50%, so bondCondition is met at turn start)
+    const hpPactReady: RunState = deepFreeze({
+      ...hpPactBattle0,
+      battle: {
+        ...hpPactBattle0.battle!,
+        enemies: hpPactBattle0.battle!.enemies.map((e) => ({ ...e, hp: 40 })),
+      },
+    });
+    const afterHealedPact = step(hpPactReady, { type: 'attempt_pact' }, healPactPack);
+    expect(afterHealedPact.phase).toBe('battle');
+    expect(afterHealedPact.battle?.enemies[0]?.hp).toBe(70); // healed 40 -> 70 (>= 50%!) BEFORE slow_tamer's speed slot
+    expect(afterHealedPact.battle?.pactAttempts).toBe(0);
+    expect(afterHealedPact.stats.pactsAttempted).toBe(0);
+    expect(afterHealedPact.rngState).toEqual(hpPactReady.rngState);
+    expect(afterHealedPact.lastEvents.some((ev) => ev.type === 'pact_attempted')).toBe(false);
+
+    // 6. Full JSON round-trip determinism on speed-ordered battle step
+    const rt = JSON.parse(JSON.stringify(afterSlowTurn)) as RunState;
+    expect(stateHash(rt)).toBe(stateHash(afterSlowTurn));
+    const nextA = step(deepFreeze(afterSlowTurn), { type: 'use_skill', skillIndex: 0 }, spdPack);
+    const nextB = step(deepFreeze(rt), { type: 'use_skill', skillIndex: 0 }, spdPack);
+    expect(stateHash(nextA)).toBe(stateHash(nextB));
   });
 });

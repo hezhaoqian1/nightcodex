@@ -43,17 +43,25 @@ const MAX_PACT_BP = 9500;
 const COMBINED_BP_SCALE = 100000000;
 const STRIP_SHIELD_MULT_BP = 15000;
 const POST_BATTLE_HEAL_BP = 1000;
-const ENEMY_FLOOR_HP_STEP_BP = 1300;
-const ENEMY_FLOOR_ATK_STEP_BP = 1100;
-const ENEMY_FLOOR_DEF_STEP_BP = 800;
-const ENEMY_ELITE_HP_BP = 11200;
-const ENEMY_ELITE_ATK_BP = 10800;
-const ENEMY_ELITE_DEF_BP = 10500;
-const ENEMY_BOSS_HP_BP = 13500;
-const ENEMY_BOSS_ATK_BP = 11800;
-const ENEMY_BOSS_DEF_BP = 11200;
+const ENEMY_FLOOR_HP_STEP_BP = 700;
+const ENEMY_FLOOR_ATK_STEP_BP = 600;
+const ENEMY_FLOOR_DEF_STEP_BP = 400;
+const ENEMY_ELITE_HP_BP = 10800;
+const ENEMY_ELITE_ATK_BP = 10500;
+const ENEMY_ELITE_DEF_BP = 10400;
+const ENEMY_BOSS_HP_BP = 12800;
+const ENEMY_BOSS_ATK_BP = 11200;
+const ENEMY_BOSS_DEF_BP = 10800;
 const ENEMY_ELITE_SHIELD_STEP = 3;
 const ENEMY_BOSS_LATE_SHIELD_STEP = 6;
+const DUO_FRONT_HP_BP = 5100;
+const DUO_FRONT_ATK_BP = 5100;
+const DUO_FRONT_DEF_BP = 5800;
+const DUO_FRONT_SHIELD_BP = 5500;
+const DUO_BACK_HP_BP = 4300;
+const DUO_BACK_ATK_BP = 4300;
+const DUO_BACK_DEF_BP = 4800;
+const DUO_BACK_SHIELD_BP = 3500;
 const MAX_ENEMY_SCALE_FLOOR_DELTA = 20;
 const PACT_FAIL_ENEMY_HOSTILITY_DELTA = 15;
 const PACT_FAIL_FLOOR_HOSTILITY_DELTA = 5;
@@ -154,6 +162,21 @@ export function syncPartyRows(
     const nextRow: BattleRow = index === activeIndex ? 'front' : 'back';
     return member.row === nextRow ? member : { ...member, row: nextRow };
   });
+}
+
+export function syncEnemyRows(
+  enemies: readonly CreatureInstance[],
+): readonly CreatureInstance[] {
+  if (enemies.some((enemy) => enemy.hp > 0 && enemy.row === 'front')) {
+    return enemies;
+  }
+  const firstLivingIdx = enemies.findIndex((enemy) => enemy.hp > 0);
+  if (firstLivingIdx === -1) {
+    return enemies;
+  }
+  return enemies.map((enemy, idx) =>
+    idx === firstLivingIdx && enemy.row !== 'front' ? { ...enemy, row: 'front' as const } : enemy,
+  );
 }
 
 export function calculateAttackDamage(
@@ -257,7 +280,10 @@ function resolveSkillSpecById(
   const target: SkillTarget = skillDef?.target ?? 'enemy_active';
   const effect: SkillEffectKind = skillDef?.effect ?? 'damage';
   const isNonDamageEffect =
-    effect === 'shield' || effect === 'heal' || effect === 'apply_weakness';
+    effect === 'shield' ||
+    effect === 'heal' ||
+    effect === 'apply_weakness' ||
+    effect === 'apply_status';
   const power = isNonDamageEffect
     ? skillDef !== undefined && Number.isFinite(skillDef.power) && skillDef.power >= 0
       ? Math.floor(skillDef.power)
@@ -330,12 +356,181 @@ function resolveSkillSpec(
   return resolveSkillSpecById(actor, actor.skillIds[skillIndex] ?? DEFAULT_SKILL_ID, content);
 }
 
-function resolveEnemyAttackSpec(enemy: CreatureInstance, content?: ContentPack): SkillSpec {
-  const spec = resolveSkillSpecById(enemy, enemy.skillIds[0] ?? DEFAULT_SKILL_ID, content);
-  if (spec.power <= 0) {
-    return { ...spec, power: DEFAULT_SKILL_POWER };
+function computeSkillHpCost(actor: CreatureInstance, cost: SkillCost): number {
+  if (cost.type !== 'hp_pct' || !Number.isFinite(actor.maxHp) || actor.maxHp <= 0) {
+    return 0;
   }
-  return spec;
+  const hpCostBp = clampInt(cost.amount, 0, 10000);
+  if (hpCostBp <= 0) {
+    return 0;
+  }
+  return Math.max(1, Math.floor((Math.floor(actor.maxHp) * hpCostBp) / 10000));
+}
+
+function isSkillLegalForUnit(
+  actor: CreatureInstance,
+  spec: SkillSpec,
+  skillCooldowns: Readonly<Record<string, number>>,
+): boolean {
+  if (spec.trigger !== 'active') {
+    return false;
+  }
+  if (getSkillCooldownRemaining(skillCooldowns, actor.uid, spec.skillId) > 0) {
+    return false;
+  }
+  if (
+    (spec.cost.type === 'charge' || spec.cost.type === 'stacks') &&
+    spec.cost.amount > 0 &&
+    actor.charge < spec.cost.amount
+  ) {
+    return false;
+  }
+  const hpCost = computeSkillHpCost(actor, spec.cost);
+  if (hpCost > 0 && actor.hp <= hpCost) {
+    return false;
+  }
+  return true;
+}
+
+function createFallbackEnemyStrike(enemy: CreatureInstance): SkillSpec {
+  return {
+    skillId: DEFAULT_SKILL_ID,
+    element: enemy.element,
+    trigger: 'active',
+    target: 'enemy_active',
+    effect: 'damage',
+    power: DEFAULT_SKILL_POWER,
+    cost: { type: 'none', amount: 0 },
+    weaknessStacks: 0,
+  };
+}
+
+function scoreEnemySkillSpec(
+  enemy: CreatureInstance,
+  enemies: readonly CreatureInstance[],
+  activePlayer: CreatureInstance | undefined,
+  livingPartyCount: number,
+  spec: SkillSpec,
+  needsChargeForFinisher: boolean,
+): number {
+  let score = 0;
+
+  if (spec.effect === 'damage' || spec.effect === 'strip_shield') {
+    const effPower = spec.power > 0 ? spec.power : DEFAULT_SKILL_POWER;
+    const estDamage =
+      activePlayer !== undefined
+        ? calculateAttackDamage(
+            enemy.atk,
+            effPower,
+            spec.element,
+            activePlayer.def,
+            activePlayer.element,
+            activePlayer.row,
+          ).totalDamage
+        : Math.max(1, enemy.atk);
+
+    if (spec.effect === 'strip_shield') {
+      score += activePlayer !== undefined && activePlayer.shield > 0 ? estDamage * 15 : estDamage * 9;
+    } else {
+      score += estDamage * 10;
+    }
+
+    if (spec.target === 'enemy_all' && livingPartyCount > 1) {
+      score += Math.floor((estDamage * 6 * (livingPartyCount - 1)) / 10);
+    }
+    if (spec.weaknessStacks > 0) {
+      score += spec.weaknessStacks * 25;
+    }
+    if (activePlayer !== undefined && estDamage >= activePlayer.hp + activePlayer.shield) {
+      score += 250;
+    }
+    if (spec.cost.type === 'hp_pct' && enemy.maxHp > 0 && enemy.hp * 100 < enemy.maxHp * 35) {
+      score -= 120;
+    }
+  } else if (spec.effect === 'heal') {
+    const healTargets =
+      spec.target === 'ally_all' ? enemies.filter((ally) => ally.hp > 0) : [enemy];
+    const needsHeal = healTargets.some((unit) => unit.maxHp > 0 && unit.hp * 100 < unit.maxHp * 72);
+    score += needsHeal ? Math.max(1, spec.power) * 14 + 120 : 20;
+  } else if (spec.effect === 'shield') {
+    const shieldGain = Math.max(1, spec.power);
+    score += enemy.shield < 18 ? shieldGain * 11 : shieldGain * 4;
+    if (spec.weaknessStacks > 0) {
+      score += spec.weaknessStacks * 25;
+    }
+  } else if (spec.effect === 'apply_weakness') {
+    const stacks = Math.max(1, spec.weaknessStacks);
+    score += activePlayer !== undefined && activePlayer.weakness < 3 ? stacks * 30 : 10;
+  } else if (spec.power > 0) {
+    const estDamage =
+      activePlayer !== undefined
+        ? calculateAttackDamage(
+            enemy.atk,
+            spec.power,
+            spec.element,
+            activePlayer.def,
+            activePlayer.element,
+            activePlayer.row,
+          ).totalDamage
+        : Math.max(1, enemy.atk);
+    score += estDamage * 8;
+  } else {
+    score += 35;
+  }
+
+  if (spec.cost.type === 'none' && enemy.charge < enemy.maxCharge) {
+    score += needsChargeForFinisher ? 40 : 10;
+  }
+
+  return score;
+}
+
+export function selectEnemySkill(
+  enemy: CreatureInstance,
+  enemies: readonly CreatureInstance[],
+  activePlayer: CreatureInstance | undefined,
+  livingPartyCount: number,
+  skillCooldowns: Readonly<Record<string, number>>,
+  content?: ContentPack,
+): SkillSpec {
+  if (enemy.skillIds.length === 0) {
+    return createFallbackEnemyStrike(enemy);
+  }
+
+  const allSpecs = enemy.skillIds.map((id) => resolveSkillSpecById(enemy, id, content));
+  const needsChargeForFinisher = allSpecs.some(
+    (spec) =>
+      spec.trigger === 'active' &&
+      (spec.cost.type === 'charge' || spec.cost.type === 'stacks') &&
+      spec.cost.amount >= 2 &&
+      enemy.charge < spec.cost.amount,
+  );
+
+  let bestSpec: SkillSpec | null = null;
+  let bestScore = Number.NEGATIVE_INFINITY;
+
+  for (const spec of allSpecs) {
+    if (!isSkillLegalForUnit(enemy, spec, skillCooldowns)) {
+      continue;
+    }
+    const score = scoreEnemySkillSpec(
+      enemy,
+      enemies,
+      activePlayer,
+      livingPartyCount,
+      spec,
+      needsChargeForFinisher,
+    );
+    if (bestSpec === null || score > bestScore) {
+      bestScore = score;
+      bestSpec = spec;
+    }
+  }
+
+  if (bestSpec !== null) {
+    return bestSpec;
+  }
+  return createFallbackEnemyStrike(enemy);
 }
 
 function applyPostBattleRecovery(party: PartyState, events: SimEvent[]): PartyState {
@@ -503,14 +698,18 @@ function scaleEnemyStat(
   return Math.max(minValue, afterTier);
 }
 
+export type EnemyFormationSlot = 'solo' | 'duo_front' | 'duo_back';
+
 export function createEnemyCreature(
   encounter: EncounterNode,
   floor: number,
   uidSeed: number,
   content?: ContentPack,
+  formation: EnemyFormationSlot = 'solo',
 ): CreatureInstance {
   const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
   const speciesDef = content?.species.find((s) => s.id === encounter.speciesId);
+  const row: BattleRow = formation === 'duo_back' ? 'back' : 'front';
 
   let element: Element;
   let clan: Clan;
@@ -594,12 +793,24 @@ export function createEnemyCreature(
     skillIds = [DEFAULT_SKILL_ID];
   }
 
+  if (formation === 'duo_front') {
+    maxHp = Math.max(1, Math.floor((maxHp * DUO_FRONT_HP_BP) / 10000));
+    atk = Math.max(1, Math.floor((atk * DUO_FRONT_ATK_BP) / 10000));
+    def = Math.max(0, Math.floor((def * DUO_FRONT_DEF_BP) / 10000));
+    shield = Math.floor((shield * DUO_FRONT_SHIELD_BP) / 10000);
+  } else if (formation === 'duo_back') {
+    maxHp = Math.max(1, Math.floor((maxHp * DUO_BACK_HP_BP) / 10000));
+    atk = Math.max(1, Math.floor((atk * DUO_BACK_ATK_BP) / 10000));
+    def = Math.max(0, Math.floor((def * DUO_BACK_DEF_BP) / 10000));
+    shield = Math.floor((shield * DUO_BACK_SHIELD_BP) / 10000);
+  }
+
   return {
     uid: `enemy_${suffix}`,
     speciesId: encounter.speciesId,
     element,
     clan,
-    row: 'front',
+    row,
     level: safeFloor,
     hp: maxHp,
     maxHp,
@@ -622,19 +833,52 @@ export function buildEnemyIntents(
   activePlayer: CreatureInstance | undefined,
   turn: number,
   content?: ContentPack,
+  skillCooldowns: Readonly<Record<string, number>> = {},
+  livingPartyCount = 1,
 ): readonly EnemyIntent[] {
-  const targetRow = resolveEnemyTargetRow(turn);
+  const cadenceTargetRow = resolveEnemyTargetRow(turn);
   const intents: EnemyIntent[] = [];
   for (const enemy of enemies) {
     if (enemy.hp <= 0) {
       continue;
     }
-    const spec = resolveEnemyAttackSpec(enemy, content);
+    const spec = selectEnemySkill(
+      enemy,
+      enemies,
+      activePlayer,
+      livingPartyCount,
+      skillCooldowns,
+      content,
+    );
+    if (spec.effect === 'shield' || spec.effect === 'heal') {
+      intents.push({
+        actorUid: enemy.uid,
+        skillId: spec.skillId,
+        targetSide: 'enemy',
+        targetRow: spec.target === 'ally_all' ? 'all' : enemy.row,
+        estimatedDamage: 0,
+      });
+      continue;
+    }
+    if (spec.effect === 'apply_weakness' || (spec.effect === 'apply_status' && spec.power <= 0)) {
+      intents.push({
+        actorUid: enemy.uid,
+        skillId: spec.skillId,
+        targetSide: 'player',
+        targetRow: spec.target === 'enemy_all' ? 'all' : 'front',
+        estimatedDamage: 0,
+      });
+      continue;
+    }
+    const effPower = spec.power > 0 ? spec.power : DEFAULT_SKILL_POWER;
+    const usesEvenTurnSweep = enemy.row === 'front' && cadenceTargetRow === 'all';
+    const targetRow: BattleRow | 'all' =
+      spec.target === 'enemy_all' || usesEvenTurnSweep ? 'all' : 'front';
     const estimatedDamage =
       activePlayer !== undefined
         ? calculateAttackDamage(
             enemy.atk,
-            spec.power,
+            effPower,
             spec.element,
             activePlayer.def,
             activePlayer.element,
@@ -778,14 +1022,13 @@ function getSkillCooldownRemaining(
   return raw !== undefined && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
 }
 
-function advanceSkillCooldowns(
+function advanceSkillCooldownsBatch(
   cooldowns: Readonly<Record<string, number>>,
-  appliedKey?: string,
-  appliedTurns = 0,
+  newlyApplied: ReadonlyMap<string, number>,
 ): Readonly<Record<string, number>> {
   const next: Record<string, number> = {};
   for (const key of Object.keys(cooldowns)) {
-    if (appliedKey !== undefined && key === appliedKey) {
+    if (newlyApplied.has(key)) {
       continue;
     }
     const raw = cooldowns[key];
@@ -794,82 +1037,538 @@ function advanceSkillCooldowns(
       next[key] = remaining;
     }
   }
-  if (appliedKey !== undefined && Number.isFinite(appliedTurns) && appliedTurns > 0) {
-    next[appliedKey] = Math.floor(appliedTurns);
+  for (const [key, turns] of newlyApplied.entries()) {
+    if (Number.isFinite(turns) && turns > 0) {
+      next[key] = Math.floor(turns);
+    }
   }
   return next;
 }
 
+function mergeActiveCooldowns(
+  baseCooldowns: Readonly<Record<string, number>>,
+  newlyApplied: ReadonlyMap<string, number>,
+): Readonly<Record<string, number>> {
+  if (newlyApplied.size === 0) {
+    return baseCooldowns;
+  }
+  const merged: Record<string, number> = { ...baseCooldowns };
+  for (const [key, turns] of newlyApplied.entries()) {
+    if (Number.isFinite(turns) && turns > 0) {
+      merged[key] = Math.floor(turns);
+    }
+  }
+  return merged;
+}
+
 export function createInitialBattleState(
   encounter: EncounterNode,
-  enemy: CreatureInstance,
+  enemyOrEnemies: CreatureInstance | readonly CreatureInstance[],
   party: PartyState,
   floorHostility: number,
   content?: ContentPack,
 ): BattleState {
   const isBoss = encounter.tier === 'boss';
-  const enemies: readonly CreatureInstance[] = [enemy];
+  const rawEnemies: readonly CreatureInstance[] = Array.isArray(enemyOrEnemies)
+    ? enemyOrEnemies
+    : [enemyOrEnemies];
+  const enemies = syncEnemyRows(rawEnemies);
+  const livingEnemies = enemies.filter((enemy) => enemy.hp > 0);
+  const primaryEnemy = livingEnemies[0] ?? null;
   const activePlayer = party.members[party.activeIndex];
+  const livingPartyCount = party.members.filter((member) => member.hp > 0).length;
   return {
     turn: 1,
     encounterId: encounter.id,
     enemies,
-    enemyIntents: buildEnemyIntents(enemies, activePlayer, 1, content),
+    enemyIntents: buildEnemyIntents(enemies, activePlayer, 1, content, {}, livingPartyCount),
     enemyEnrageStacks: 0,
     enemyShieldBroken: false,
     enemyAdvantageHits: 0,
     skillCooldowns: {},
     pactAttempts: 0,
     maxPactAttempts: DEFAULT_MAX_PACT_ATTEMPTS,
-    pactTargetUid: enemy.uid,
-    pactFactors: computePactFactors(enemy, party, floorHostility, isBoss, false, 1, content, 0),
+    pactTargetUid: primaryEnemy?.uid ?? null,
+    pactFactors: computePactFactors(
+      primaryEnemy,
+      party,
+      floorHostility,
+      isBoss,
+      false,
+      livingEnemies.length,
+      content,
+      0,
+    ),
     awaitingAction: 'player',
     isBoss,
   };
 }
 
-interface CounterTurnOverrides {
-  readonly rngState?: RngState;
-  readonly floorHostility?: number;
-  readonly enemyEnrageStacks?: number;
-  readonly pactAttempts?: number;
-  readonly codex?: CodexSnapshot;
-  readonly pactsAttempted?: number;
-  readonly pactsSucceeded?: number;
-  readonly newlyPactedSpeciesIds?: readonly string[];
+function applyWeaknessToUnit(
+  unit: CreatureInstance,
+  rawGain: number,
+  events: SimEvent[],
+): CreatureInstance {
+  if (unit.hp <= 0 || rawGain <= 0) {
+    return unit;
+  }
+  const addedWeakness = Math.min(
+    Math.max(0, MAX_WEAKNESS_STACKS - unit.weakness),
+    rawGain,
+  );
+  if (addedWeakness <= 0) {
+    return unit;
+  }
+  const totalWeakness = unit.weakness + addedWeakness;
+  events.push({
+    type: 'weakness_applied',
+    targetUid: unit.uid,
+    stacks: addedWeakness,
+    totalWeakness,
+  });
+  return {
+    ...unit,
+    weakness: totalWeakness,
+  };
 }
 
-function runEnemyCounterAttackTurn(
+type PlayerTurnAction =
+  | { readonly kind: 'use_skill'; readonly skillSpec: SkillSpec; readonly targetIdx: number }
+  | { readonly kind: 'switch_active'; readonly toIndex: number }
+  | { readonly kind: 'attempt_pact'; readonly targetIdx: number };
+
+interface TurnQueueActor {
+  readonly side: 'player' | 'enemy';
+  readonly slotIndex: number;
+  readonly uid: string;
+  readonly spd: number;
+}
+
+function buildSpeedTurnQueue(
+  partyMembers: readonly CreatureInstance[],
+  activeIndex: number,
+  enemies: readonly CreatureInstance[],
+): readonly TurnQueueActor[] {
+  const queue: TurnQueueActor[] = [];
+  const activePlayer = partyMembers[activeIndex];
+  if (activePlayer !== undefined && activePlayer.hp > 0) {
+    queue.push({
+      side: 'player',
+      slotIndex: activeIndex,
+      uid: activePlayer.uid,
+      spd: activePlayer.spd,
+    });
+  }
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i];
+    if (enemy !== undefined && enemy.hp > 0) {
+      queue.push({
+        side: 'enemy',
+        slotIndex: i,
+        uid: enemy.uid,
+        spd: enemy.spd,
+      });
+    }
+  }
+  // Deterministic speed order: SPD desc -> player wins speed ties -> ascending slotIndex
+  queue.sort((a, b) => {
+    const spdDiff = b.spd - a.spd;
+    if (spdDiff !== 0) {
+      return spdDiff;
+    }
+    if (a.side !== b.side) {
+      return a.side === 'player' ? -1 : 1;
+    }
+    return a.slotIndex - b.slotIndex;
+  });
+  return queue;
+}
+
+function resolveSpeedOrderedBattleTurn(
   state: RunState,
   battle: BattleState,
-  enemies: readonly CreatureInstance[],
-  enemyShieldBroken: boolean,
-  enemyAdvantageHits: number,
-  skillCooldowns: Readonly<Record<string, number>>,
-  initialParty: PartyState,
+  playerAction: PlayerTurnAction,
   nextTick: number,
-  damageDealt: number,
-  events: SimEvent[],
   content?: ContentPack,
-  overrides?: CounterTurnOverrides,
 ): RunState {
-  let partyMembers: readonly CreatureInstance[] = initialParty.members;
-  let activeIndex = initialParty.activeIndex;
+  let partyMembers: readonly CreatureInstance[] = state.party.members;
+  let activeIndex = state.party.activeIndex;
+  let enemies: readonly CreatureInstance[] = battle.enemies;
+  let rngState: RngState = state.rngState;
+  let floorHostility = state.floorHostility;
+  let enemyEnrageStacks = battle.enemyEnrageStacks;
+  let enemyShieldBroken = battle.enemyShieldBroken;
+  let enemyAdvantageHits = battle.enemyAdvantageHits;
+  let pactAttempts = battle.pactAttempts;
+  let codex: CodexSnapshot = state.codex;
+  let damageDealt = state.stats.damageDealt;
   let damageTaken = state.stats.damageTaken;
   let creaturesLost = state.stats.creaturesLost;
-  const targetRow = resolveEnemyTargetRow(battle.turn);
-  const rngState = overrides?.rngState ?? state.rngState;
-  const floorHostility = overrides?.floorHostility ?? state.floorHostility;
-  const enemyEnrageStacks = overrides?.enemyEnrageStacks ?? battle.enemyEnrageStacks;
-  const pactAttempts = overrides?.pactAttempts ?? battle.pactAttempts;
-  const codex = overrides?.codex ?? state.codex;
-  const pactsAttempted = overrides?.pactsAttempted ?? state.stats.pactsAttempted;
-  const pactsSucceeded = overrides?.pactsSucceeded ?? state.stats.pactsSucceeded;
-  const newlyPactedSpeciesIds =
-    overrides?.newlyPactedSpeciesIds ?? state.stats.newlyPactedSpeciesIds;
+  let pactsAttempted = state.stats.pactsAttempted;
+  let pactsSucceeded = state.stats.pactsSucceeded;
+  let newlyPactedSpeciesIds = state.stats.newlyPactedSpeciesIds;
 
-  for (const enemy of enemies) {
-    if (enemy.hp <= 0) {
+  const newlyAppliedCooldowns = new Map<string, number>();
+  const events: SimEvent[] = [];
+  const cadenceTargetRow = resolveEnemyTargetRow(battle.turn);
+  const turnQueue = buildSpeedTurnQueue(partyMembers, activeIndex, enemies);
+
+  for (const queueActor of turnQueue) {
+    if (!enemies.some((enemy) => enemy.hp > 0) || !partyMembers.some((member) => member.hp > 0)) {
+      break;
+    }
+
+    if (queueActor.side === 'player') {
+      const currentActive = partyMembers[activeIndex];
+      // If a faster enemy already KO'd the active beast before its speed slot, skip the KO'd beast's action.
+      if (
+        currentActive === undefined ||
+        currentActive.hp <= 0 ||
+        currentActive.uid !== queueActor.uid
+      ) {
+        continue;
+      }
+
+      if (playerAction.kind === 'switch_active') {
+        const incoming = partyMembers[playerAction.toIndex];
+        if (incoming === undefined || incoming.hp <= 0 || playerAction.toIndex === activeIndex) {
+          continue;
+        }
+        const fromIndex = activeIndex;
+        activeIndex = playerAction.toIndex;
+        partyMembers = syncPartyRows(partyMembers, activeIndex);
+        events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
+        continue;
+      }
+
+      if (playerAction.kind === 'use_skill') {
+        const skillSpec = playerAction.skillSpec;
+        const chargeCost =
+          skillSpec.cost.type === 'charge' || skillSpec.cost.type === 'stacks'
+            ? skillSpec.cost.amount
+            : 0;
+        const hpCost = computeSkillHpCost(currentActive, skillSpec.cost);
+        const cooldownTurns = skillSpec.cost.type === 'cooldown' ? skillSpec.cost.amount : 0;
+        if (cooldownTurns > 0) {
+          newlyAppliedCooldowns.set(
+            makeSkillCooldownKey(currentActive.uid, skillSpec.skillId),
+            cooldownTurns,
+          );
+        }
+
+        const nextCharge =
+          skillSpec.cost.type === 'none'
+            ? Math.min(currentActive.maxCharge, currentActive.charge + 1)
+            : chargeCost > 0
+              ? Math.max(0, currentActive.charge - chargeCost)
+              : currentActive.charge;
+        // Clamp recoil to >= 1 HP if a faster enemy chipped HP before the player's speed slot.
+        const spentHp = hpCost > 0 ? Math.max(1, currentActive.hp - hpCost) : currentActive.hp;
+        const spentActor: CreatureInstance = {
+          ...currentActive,
+          hp: spentHp,
+          charge: nextCharge,
+        };
+        partyMembers = partyMembers.map((member, idx) =>
+          idx === activeIndex ? spentActor : member,
+        );
+
+        let effectiveTargetIdx = playerAction.targetIdx;
+        const requestedTarget = enemies[effectiveTargetIdx];
+        if (requestedTarget === undefined || requestedTarget.hp <= 0) {
+          effectiveTargetIdx = enemies.findIndex((enemy) => enemy.hp > 0);
+        }
+
+        if (skillSpec.effect === 'shield') {
+          const shieldGain = Math.max(1, skillSpec.power);
+          if (skillSpec.target === 'ally_all') {
+            partyMembers = partyMembers.map((member) =>
+              member.hp > 0 ? { ...member, shield: member.shield + shieldGain } : member,
+            );
+          } else {
+            // Both self/ally_active and enemy_active shield skills (e.g., corrode_siphon) shield the caster, never the foe.
+            partyMembers = partyMembers.map((member, idx) =>
+              idx === activeIndex ? { ...member, shield: member.shield + shieldGain } : member,
+            );
+          }
+          if (skillSpec.weaknessStacks > 0 && effectiveTargetIdx !== -1) {
+            const weakTargetIndices =
+              skillSpec.target === 'enemy_all'
+                ? enemies.reduce<number[]>((acc, enemy, idx) => {
+                    if (enemy.hp > 0) acc.push(idx);
+                    return acc;
+                  }, [])
+                : [effectiveTargetIdx];
+            const updated = [...enemies];
+            for (const idx of weakTargetIndices) {
+              const enemy = updated[idx];
+              if (enemy !== undefined && enemy.hp > 0) {
+                updated[idx] = applyWeaknessToUnit(enemy, skillSpec.weaknessStacks, events);
+              }
+            }
+            enemies = updated;
+          }
+        } else if (skillSpec.effect === 'heal') {
+          const healPower = Math.max(1, skillSpec.power);
+          if (skillSpec.target === 'ally_all') {
+            partyMembers = partyMembers.map((member) => {
+              if (member.hp <= 0 || member.hp >= member.maxHp) {
+                return member;
+              }
+              const amount = Math.min(member.maxHp - member.hp, healPower);
+              if (amount <= 0) {
+                return member;
+              }
+              const resultingHp = member.hp + amount;
+              events.push({
+                type: 'heal_resolved',
+                actorUid: spentActor.uid,
+                targetUid: member.uid,
+                amount,
+                resultingHp,
+              });
+              return { ...member, hp: resultingHp };
+            });
+          } else {
+            const selfNow = partyMembers[activeIndex];
+            if (selfNow !== undefined && selfNow.hp > 0 && selfNow.hp < selfNow.maxHp) {
+              const amount = Math.min(selfNow.maxHp - selfNow.hp, healPower);
+              if (amount > 0) {
+                const resultingHp = selfNow.hp + amount;
+                events.push({
+                  type: 'heal_resolved',
+                  actorUid: spentActor.uid,
+                  targetUid: selfNow.uid,
+                  amount,
+                  resultingHp,
+                });
+                partyMembers = partyMembers.map((member, idx) =>
+                  idx === activeIndex ? { ...member, hp: resultingHp } : member,
+                );
+              }
+            }
+          }
+        } else if (skillSpec.effect === 'apply_weakness') {
+          if (effectiveTargetIdx !== -1) {
+            const stacks = Math.max(1, skillSpec.weaknessStacks);
+            const weakTargetIndices =
+              skillSpec.target === 'enemy_all'
+                ? enemies.reduce<number[]>((acc, enemy, idx) => {
+                    if (enemy.hp > 0) acc.push(idx);
+                    return acc;
+                  }, [])
+                : [effectiveTargetIdx];
+            const updated = [...enemies];
+            for (const idx of weakTargetIndices) {
+              const enemy = updated[idx];
+              if (enemy !== undefined && enemy.hp > 0) {
+                updated[idx] = applyWeaknessToUnit(enemy, stacks, events);
+              }
+            }
+            enemies = updated;
+          }
+        } else if (skillSpec.effect === 'apply_status' && skillSpec.power <= 0) {
+          // Pure status-only skill (power 0): apply optional weaknessStacks without phantom damage.
+          if (skillSpec.weaknessStacks > 0 && effectiveTargetIdx !== -1) {
+            const weakTargetIndices =
+              skillSpec.target === 'enemy_all'
+                ? enemies.reduce<number[]>((acc, enemy, idx) => {
+                    if (enemy.hp > 0) acc.push(idx);
+                    return acc;
+                  }, [])
+                : [effectiveTargetIdx];
+            const updated = [...enemies];
+            for (const idx of weakTargetIndices) {
+              const enemy = updated[idx];
+              if (enemy !== undefined && enemy.hp > 0) {
+                updated[idx] = applyWeaknessToUnit(enemy, skillSpec.weaknessStacks, events);
+              }
+            }
+            enemies = updated;
+          }
+        } else if (effectiveTargetIdx !== -1) {
+          const isStripShield = skillSpec.effect === 'strip_shield';
+          const hitIndices =
+            skillSpec.target === 'enemy_all'
+              ? enemies.reduce<number[]>((acc, enemy, idx) => {
+                  if (enemy.hp > 0) acc.push(idx);
+                  return acc;
+                }, [])
+              : [effectiveTargetIdx];
+          const updated = [...enemies];
+
+          for (const idx of hitIndices) {
+            const target = updated[idx];
+            if (target === undefined || target.hp <= 0) {
+              continue;
+            }
+            const calc = calculateAttackDamage(
+              spentActor.atk,
+              skillSpec.power,
+              skillSpec.element,
+              target.def,
+              target.element,
+              target.row,
+            );
+            const dmg = applyDamageToUnit(target, calc.totalDamage, isStripShield);
+            let updatedEnemy = dmg.updatedTarget;
+            damageDealt += dmg.hpDamage;
+            events.push({
+              type: 'attack_resolved',
+              actorUid: spentActor.uid,
+              targetUid: target.uid,
+              skillId: skillSpec.skillId,
+              damage: dmg.hpDamage,
+              relation: calc.relation,
+              isCrit: false,
+              blockedByShield: dmg.blockedByShield,
+            });
+
+            if (dmg.shieldBroken) {
+              enemyShieldBroken = true;
+              events.push({ type: 'shield_broken', targetUid: target.uid });
+            }
+
+            if (calc.relation === 'advantage') {
+              enemyAdvantageHits += 1;
+            }
+
+            // Stack weakness cleanly on surviving enemies via skill weakness (+N), WuXing advantage (+1), and shield break (+2).
+            if (!dmg.fainted && updatedEnemy.hp > 0) {
+              const rawWeaknessGain =
+                skillSpec.weaknessStacks +
+                (calc.relation === 'advantage' ? 1 : 0) +
+                (dmg.shieldBroken ? 2 : 0);
+              updatedEnemy = applyWeaknessToUnit(updatedEnemy, rawWeaknessGain, events);
+            }
+
+            if (dmg.fainted) {
+              events.push({ type: 'unit_fainted', uid: target.uid, side: 'enemy' });
+            }
+
+            updated[idx] = updatedEnemy;
+          }
+
+          enemies = syncEnemyRows(updated);
+        }
+
+        if (!enemies.some((enemy) => enemy.hp > 0)) {
+          break;
+        }
+        continue;
+      }
+
+      // playerAction.kind === 'attempt_pact'
+      const targetIdx = playerAction.targetIdx;
+      const target = enemies[targetIdx];
+      if (target === undefined || target.hp <= 0) {
+        continue;
+      }
+      const livePartyState: PartyState = {
+        ...state.party,
+        members: partyMembers,
+        activeIndex,
+      };
+      const livingEnemyCount = enemies.filter((enemy) => enemy.hp > 0).length;
+      const factors = computePactFactors(
+        target,
+        livePartyState,
+        floorHostility,
+        battle.isBoss,
+        enemyShieldBroken,
+        livingEnemyCount,
+        content,
+        enemyAdvantageHits,
+      );
+      // A faster enemy (e.g., self/ally heal) may have invalidated bondCondition before our speed slot.
+      if (!factors.conditionMet) {
+        continue;
+      }
+      const cursor = createRngCursor(rngState);
+      const rollBp = cursor.nextUint32() % 10000;
+      const succeeded = rollBp < factors.chanceBp;
+      pactAttempts += 1;
+      pactsAttempted += 1;
+
+      events.push({
+        type: 'pact_attempted',
+        speciesId: target.speciesId,
+        targetUid: target.uid,
+        chanceBp: factors.chanceBp,
+      });
+
+      if (succeeded) {
+        events.push({
+          type: 'pact_resolved',
+          speciesId: target.speciesId,
+          succeeded: true,
+          chanceBp: factors.chanceBp,
+          enraged: false,
+        });
+
+        const codexUpdate = recordSpeciesPacted(codex, target.speciesId);
+        codex = codexUpdate.codex;
+        if (codexUpdate.isNewlyPacted && !newlyPactedSpeciesIds.includes(target.speciesId)) {
+          newlyPactedSpeciesIds = [...newlyPactedSpeciesIds, target.speciesId];
+        }
+        pactsSucceeded += 1;
+
+        if (partyMembers.length < state.party.maxSize) {
+          const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
+          const recruited = createRecruitedCreature(
+            target,
+            encounterNode,
+            state.floor,
+            cursor.nextUint32(),
+            content,
+          );
+          partyMembers = syncPartyRows([...partyMembers, recruited], activeIndex);
+        }
+
+        rngState = cursor.getState();
+        enemies = syncEnemyRows(
+          enemies.map((enemy, idx) =>
+            idx === targetIdx ? { ...enemy, hp: 0, shield: 0 } : enemy,
+          ),
+        );
+        if (!enemies.some((enemy) => enemy.hp > 0)) {
+          break;
+        }
+      } else {
+        // Failed pact enrages the target: ATK +25% (min +2), DEF +15% (min +1), hostility +15, floorHostility +5.
+        const enragedAtk = Math.max(
+          target.atk + 2,
+          Math.floor((target.atk * PACT_FAIL_ATK_MULT_BP) / 10000),
+        );
+        const enragedDef = Math.max(
+          target.def + 1,
+          Math.floor((target.def * PACT_FAIL_DEF_MULT_BP) / 10000),
+        );
+        const enragedTarget: CreatureInstance = {
+          ...target,
+          atk: enragedAtk,
+          def: enragedDef,
+          hostility: target.hostility + PACT_FAIL_ENEMY_HOSTILITY_DELTA,
+        };
+        enemies = enemies.map((enemy, idx) => (idx === targetIdx ? enragedTarget : enemy));
+        floorHostility += PACT_FAIL_FLOOR_HOSTILITY_DELTA;
+        enemyEnrageStacks += 1;
+        rngState = cursor.getState();
+
+        events.push({
+          type: 'pact_resolved',
+          speciesId: target.speciesId,
+          succeeded: false,
+          chanceBp: factors.chanceBp,
+          enraged: true,
+        });
+      }
+      continue;
+    }
+
+    // Enemy turn execution in its exact speed slot
+    const enemy = enemies[queueActor.slotIndex];
+    if (enemy === undefined || enemy.hp <= 0) {
       continue;
     }
     const activeMember = partyMembers[activeIndex];
@@ -877,6 +1576,141 @@ function runEnemyCounterAttackTurn(
       break;
     }
 
+    const livingPartyCount = partyMembers.filter((member) => member.hp > 0).length;
+    const effectiveCooldowns = mergeActiveCooldowns(battle.skillCooldowns, newlyAppliedCooldowns);
+    const spec = selectEnemySkill(
+      enemy,
+      enemies,
+      activeMember,
+      livingPartyCount,
+      effectiveCooldowns,
+      content,
+    );
+
+    const enemyChargeCost =
+      spec.cost.type === 'charge' || spec.cost.type === 'stacks' ? spec.cost.amount : 0;
+    const enemyHpCost = computeSkillHpCost(enemy, spec.cost);
+    const enemyCooldownTurns = spec.cost.type === 'cooldown' ? spec.cost.amount : 0;
+    if (enemyCooldownTurns > 0) {
+      newlyAppliedCooldowns.set(makeSkillCooldownKey(enemy.uid, spec.skillId), enemyCooldownTurns);
+    }
+    const nextEnemyCharge =
+      spec.cost.type === 'none'
+        ? Math.min(enemy.maxCharge, enemy.charge + 1)
+        : enemyChargeCost > 0
+          ? Math.max(0, enemy.charge - enemyChargeCost)
+          : enemy.charge;
+    const spentEnemyHp = enemyHpCost > 0 ? Math.max(1, enemy.hp - enemyHpCost) : enemy.hp;
+    const spentEnemy: CreatureInstance = {
+      ...enemy,
+      hp: spentEnemyHp,
+      charge: nextEnemyCharge,
+    };
+    enemies = enemies.map((unit, idx) => (idx === queueActor.slotIndex ? spentEnemy : unit));
+
+    if (spec.effect === 'shield') {
+      const shieldGain = Math.max(1, spec.power);
+      if (spec.target === 'ally_all') {
+        enemies = enemies.map((unit) =>
+          unit.hp > 0 ? { ...unit, shield: unit.shield + shieldGain } : unit,
+        );
+      } else {
+        enemies = enemies.map((unit, idx) =>
+          idx === queueActor.slotIndex ? { ...unit, shield: unit.shield + shieldGain } : unit,
+        );
+      }
+      if (spec.weaknessStacks > 0) {
+        const weakTargets =
+          spec.target === 'enemy_all'
+            ? partyMembers.reduce<number[]>((acc, member, idx) => {
+                if (member.hp > 0) acc.push(idx);
+                return acc;
+              }, [])
+            : [activeIndex];
+        const updatedParty = [...partyMembers];
+        for (const idx of weakTargets) {
+          const targetMember = updatedParty[idx];
+          if (targetMember !== undefined && targetMember.hp > 0) {
+            updatedParty[idx] = applyWeaknessToUnit(targetMember, spec.weaknessStacks, events);
+          }
+        }
+        partyMembers = updatedParty;
+      }
+      continue;
+    }
+
+    if (spec.effect === 'heal') {
+      const healPower = Math.max(1, spec.power);
+      if (spec.target === 'ally_all') {
+        enemies = enemies.map((unit) => {
+          if (unit.hp <= 0 || unit.hp >= unit.maxHp) {
+            return unit;
+          }
+          const amount = Math.min(unit.maxHp - unit.hp, healPower);
+          if (amount <= 0) {
+            return unit;
+          }
+          const resultingHp = unit.hp + amount;
+          events.push({
+            type: 'heal_resolved',
+            actorUid: spentEnemy.uid,
+            targetUid: unit.uid,
+            amount,
+            resultingHp,
+          });
+          return { ...unit, hp: resultingHp };
+        });
+      } else {
+        const selfNow = enemies[queueActor.slotIndex];
+        if (selfNow !== undefined && selfNow.hp > 0 && selfNow.hp < selfNow.maxHp) {
+          const amount = Math.min(selfNow.maxHp - selfNow.hp, healPower);
+          if (amount > 0) {
+            const resultingHp = selfNow.hp + amount;
+            events.push({
+              type: 'heal_resolved',
+              actorUid: spentEnemy.uid,
+              targetUid: selfNow.uid,
+              amount,
+              resultingHp,
+            });
+            enemies = enemies.map((unit, idx) =>
+              idx === queueActor.slotIndex ? { ...unit, hp: resultingHp } : unit,
+            );
+          }
+        }
+      }
+      continue;
+    }
+
+    if (spec.effect === 'apply_weakness') {
+      const stacks = Math.max(1, spec.weaknessStacks);
+      const weakTargets =
+        spec.target === 'enemy_all'
+          ? partyMembers.reduce<number[]>((acc, member, idx) => {
+              if (member.hp > 0) acc.push(idx);
+              return acc;
+            }, [])
+          : [activeIndex];
+      const updatedParty = [...partyMembers];
+      for (const idx of weakTargets) {
+        const targetMember = updatedParty[idx];
+        if (targetMember !== undefined && targetMember.hp > 0) {
+          updatedParty[idx] = applyWeaknessToUnit(targetMember, stacks, events);
+        }
+      }
+      partyMembers = updatedParty;
+      continue;
+    }
+
+    if (spec.effect === 'apply_status' && spec.power <= 0) {
+      continue;
+    }
+
+    const effPower = spec.power > 0 ? spec.power : DEFAULT_SKILL_POWER;
+    const isStripShield = spec.effect === 'strip_shield';
+    const usesEvenTurnSweep = spentEnemy.row === 'front' && cadenceTargetRow === 'all';
+    const targetRow: BattleRow | 'all' =
+      spec.target === 'enemy_all' || usesEvenTurnSweep ? 'all' : 'front';
     const targetIndices: number[] = [activeIndex];
     if (targetRow === 'all') {
       for (let i = 0; i < partyMembers.length; i += 1) {
@@ -890,9 +1724,7 @@ function runEnemyCounterAttackTurn(
       }
     }
 
-    const spec = resolveEnemyAttackSpec(enemy, content);
     let activeFainted = false;
-
     for (const targetIdx of targetIndices) {
       const targetMember = partyMembers[targetIdx];
       if (targetMember === undefined || targetMember.hp <= 0) {
@@ -900,22 +1732,20 @@ function runEnemyCounterAttackTurn(
       }
 
       const calc = calculateAttackDamage(
-        enemy.atk,
-        spec.power,
+        spentEnemy.atk,
+        effPower,
         spec.element,
         targetMember.def,
         targetMember.element,
         targetMember.row,
       );
-      const dmg = applyDamageToUnit(targetMember, calc.totalDamage);
-      partyMembers = partyMembers.map((member, idx) =>
-        idx === targetIdx ? dmg.updatedTarget : member,
-      );
+      const dmg = applyDamageToUnit(targetMember, calc.totalDamage, isStripShield);
+      let updatedMember = dmg.updatedTarget;
       damageTaken += dmg.hpDamage;
 
       events.push({
         type: 'attack_resolved',
-        actorUid: enemy.uid,
+        actorUid: spentEnemy.uid,
         targetUid: targetMember.uid,
         skillId: spec.skillId,
         damage: dmg.hpDamage,
@@ -927,6 +1757,14 @@ function runEnemyCounterAttackTurn(
       if (dmg.shieldBroken) {
         events.push({ type: 'shield_broken', targetUid: targetMember.uid });
       }
+
+      if (!dmg.fainted && updatedMember.hp > 0 && spec.weaknessStacks > 0) {
+        updatedMember = applyWeaknessToUnit(updatedMember, spec.weaknessStacks, events);
+      }
+
+      partyMembers = partyMembers.map((member, idx) =>
+        idx === targetIdx ? updatedMember : member,
+      );
 
       if (dmg.fainted) {
         creaturesLost += 1;
@@ -948,7 +1786,7 @@ function runEnemyCounterAttackTurn(
           phase: 'gameover',
           floorHostility,
           party: {
-            ...initialParty,
+            ...state.party,
             members: partyMembers,
             activeIndex,
           },
@@ -963,7 +1801,7 @@ function runEnemyCounterAttackTurn(
             damageTaken,
             creaturesLost,
             deathFloor: state.floor,
-            deathCause: enemy.speciesId,
+            deathCause: spentEnemy.speciesId,
           },
           lastEvents: events,
         };
@@ -977,24 +1815,66 @@ function runEnemyCounterAttackTurn(
   }
 
   const nextParty: PartyState = {
-    ...initialParty,
+    ...state.party,
     members: partyMembers,
     activeIndex,
   };
+
+  if (!enemies.some((enemy) => enemy.hp > 0)) {
+    const resolvedDungeon = markEncounterResolved(state.dungeon, battle.encounterId);
+    const recoveredParty = applyPostBattleRecovery(nextParty, events);
+    events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
+    return {
+      ...state,
+      tick: nextTick,
+      rngState,
+      phase: 'explore',
+      floorHostility,
+      dungeon: resolvedDungeon,
+      party: recoveredParty,
+      codex,
+      battle: null,
+      stats: {
+        ...state.stats,
+        battlesWon: state.stats.battlesWon + 1,
+        pactsAttempted,
+        pactsSucceeded,
+        newlyPactedSpeciesIds,
+        damageDealt,
+        damageTaken,
+        creaturesLost,
+      },
+      lastEvents: events,
+    };
+  }
+
+  const nextSkillCooldowns = advanceSkillCooldownsBatch(
+    battle.skillCooldowns,
+    newlyAppliedCooldowns,
+  );
+  enemies = syncEnemyRows(enemies);
   const livingEnemies = enemies.filter((enemy) => enemy.hp > 0);
   const primaryEnemy = livingEnemies[0] ?? null;
   const activePlayer = nextParty.members[nextParty.activeIndex];
+  const nextLivingPartyCount = nextParty.members.filter((member) => member.hp > 0).length;
   const nextTurn = battle.turn + 1;
 
   const nextBattle: BattleState = {
     ...battle,
     turn: nextTurn,
     enemies,
-    enemyIntents: buildEnemyIntents(enemies, activePlayer, nextTurn, content),
+    enemyIntents: buildEnemyIntents(
+      enemies,
+      activePlayer,
+      nextTurn,
+      content,
+      nextSkillCooldowns,
+      nextLivingPartyCount,
+    ),
     enemyEnrageStacks,
     enemyShieldBroken,
     enemyAdvantageHits,
-    skillCooldowns,
+    skillCooldowns: nextSkillCooldowns,
     pactAttempts,
     pactTargetUid: primaryEnemy?.uid ?? null,
     pactFactors: computePactFactors(
@@ -1028,34 +1908,6 @@ function runEnemyCounterAttackTurn(
       creaturesLost,
     },
     lastEvents: events,
-  };
-}
-
-function applyWeaknessToEnemy(
-  enemy: CreatureInstance,
-  rawGain: number,
-  events: SimEvent[],
-): CreatureInstance {
-  if (enemy.hp <= 0 || rawGain <= 0) {
-    return enemy;
-  }
-  const addedWeakness = Math.min(
-    Math.max(0, MAX_WEAKNESS_STACKS - enemy.weakness),
-    rawGain,
-  );
-  if (addedWeakness <= 0) {
-    return enemy;
-  }
-  const totalWeakness = enemy.weakness + addedWeakness;
-  events.push({
-    type: 'weakness_applied',
-    targetUid: enemy.uid,
-    stacks: addedWeakness,
-    totalWeakness,
-  });
-  return {
-    ...enemy,
-    weakness: totalWeakness,
   };
 }
 
@@ -1111,240 +1963,28 @@ export function handleUseSkill(
   }
 
   // Enforce cooldown, charge, and hp_pct active skill costs before mutating state or advancing turns.
-  const cooldownKey = makeSkillCooldownKey(actor.uid, skillSpec.skillId);
   if (getSkillCooldownRemaining(battle.skillCooldowns, actor.uid, skillSpec.skillId) > 0) {
     return ignoreAction(state, nextTick, input, 'skill_on_cooldown');
   }
 
-  const chargeCost = skillSpec.cost.type === 'charge' ? skillSpec.cost.amount : 0;
+  const chargeCost =
+    skillSpec.cost.type === 'charge' || skillSpec.cost.type === 'stacks'
+      ? skillSpec.cost.amount
+      : 0;
   if (chargeCost > 0 && actor.charge < chargeCost) {
     return ignoreAction(state, nextTick, input, 'insufficient_charge');
   }
 
-  const hpCostBp =
-    skillSpec.cost.type === 'hp_pct' ? clampInt(skillSpec.cost.amount, 0, 10000) : 0;
-  const hpCost =
-    hpCostBp > 0 ? Math.max(1, Math.floor((actor.maxHp * hpCostBp) / 10000)) : 0;
+  const hpCost = computeSkillHpCost(actor, skillSpec.cost);
   if (hpCost > 0 && actor.hp <= hpCost) {
     return ignoreAction(state, nextTick, input, 'insufficient_hp');
   }
 
-  const cooldownTurns = skillSpec.cost.type === 'cooldown' ? skillSpec.cost.amount : 0;
-  const nextSkillCooldowns = advanceSkillCooldowns(
-    battle.skillCooldowns,
-    cooldownTurns > 0 ? cooldownKey : undefined,
-    cooldownTurns,
-  );
-
-  const nextCharge =
-    skillSpec.cost.type === 'none'
-      ? Math.min(actor.maxCharge, actor.charge + 1)
-      : chargeCost > 0
-        ? Math.max(0, actor.charge - chargeCost)
-        : actor.charge;
-  const spentActor: CreatureInstance = {
-    ...actor,
-    hp: actor.hp - hpCost,
-    charge: nextCharge,
-  };
-  let nextPartyMembers: readonly CreatureInstance[] = state.party.members.map((member, idx) =>
-    idx === activeIdx ? spentActor : member,
-  );
-  let nextEnemies: readonly CreatureInstance[] = battle.enemies;
-  let enemyShieldBroken = battle.enemyShieldBroken;
-  let enemyAdvantageHits = battle.enemyAdvantageHits;
-  let damageDealt = state.stats.damageDealt;
-  const events: SimEvent[] = [];
-
-  if (skillSpec.effect === 'shield') {
-    const shieldGain = Math.max(1, skillSpec.power);
-    if (skillSpec.target === 'ally_all') {
-      nextPartyMembers = nextPartyMembers.map((member) =>
-        member.hp > 0 ? { ...member, shield: member.shield + shieldGain } : member,
-      );
-    } else {
-      // Both self/ally_active and enemy_active shield skills (e.g., corrode_siphon) shield the caster, never the foe.
-      nextPartyMembers = nextPartyMembers.map((member, idx) =>
-        idx === activeIdx ? { ...member, shield: member.shield + shieldGain } : member,
-      );
-    }
-    if (skillSpec.weaknessStacks > 0) {
-      const weakTargetIndices =
-        skillSpec.target === 'enemy_all'
-          ? nextEnemies.reduce<number[]>((acc, enemy, idx) => {
-              if (enemy.hp > 0) acc.push(idx);
-              return acc;
-            }, [])
-          : [targetIdx];
-      const updated = [...nextEnemies];
-      for (const idx of weakTargetIndices) {
-        const enemy = updated[idx];
-        if (enemy !== undefined && enemy.hp > 0) {
-          updated[idx] = applyWeaknessToEnemy(enemy, skillSpec.weaknessStacks, events);
-        }
-      }
-      nextEnemies = updated;
-    }
-  } else if (skillSpec.effect === 'heal') {
-    const healPower = Math.max(1, skillSpec.power);
-    if (skillSpec.target === 'ally_all') {
-      nextPartyMembers = nextPartyMembers.map((member) => {
-        if (member.hp <= 0 || member.hp >= member.maxHp) {
-          return member;
-        }
-        const amount = Math.min(member.maxHp - member.hp, healPower);
-        if (amount <= 0) {
-          return member;
-        }
-        const resultingHp = member.hp + amount;
-        events.push({
-          type: 'heal_resolved',
-          actorUid: spentActor.uid,
-          targetUid: member.uid,
-          amount,
-          resultingHp,
-        });
-        return { ...member, hp: resultingHp };
-      });
-    } else {
-      const currentActor = nextPartyMembers[activeIdx];
-      if (currentActor !== undefined && currentActor.hp > 0 && currentActor.hp < currentActor.maxHp) {
-        const amount = Math.min(currentActor.maxHp - currentActor.hp, healPower);
-        if (amount > 0) {
-          const resultingHp = currentActor.hp + amount;
-          events.push({
-            type: 'heal_resolved',
-            actorUid: spentActor.uid,
-            targetUid: currentActor.uid,
-            amount,
-            resultingHp,
-          });
-          nextPartyMembers = nextPartyMembers.map((member, idx) =>
-            idx === activeIdx ? { ...member, hp: resultingHp } : member,
-          );
-        }
-      }
-    }
-  } else if (skillSpec.effect === 'apply_weakness') {
-    const stacks = Math.max(1, skillSpec.weaknessStacks);
-    const weakTargetIndices =
-      skillSpec.target === 'enemy_all'
-        ? nextEnemies.reduce<number[]>((acc, enemy, idx) => {
-            if (enemy.hp > 0) acc.push(idx);
-            return acc;
-          }, [])
-        : [targetIdx];
-    const updated = [...nextEnemies];
-    for (const idx of weakTargetIndices) {
-      const enemy = updated[idx];
-      if (enemy !== undefined && enemy.hp > 0) {
-        updated[idx] = applyWeaknessToEnemy(enemy, stacks, events);
-      }
-    }
-    nextEnemies = updated;
-  } else {
-    const isStripShield = skillSpec.effect === 'strip_shield';
-    const hitIndices =
-      skillSpec.target === 'enemy_all'
-        ? nextEnemies.reduce<number[]>((acc, enemy, idx) => {
-            if (enemy.hp > 0) acc.push(idx);
-            return acc;
-          }, [])
-        : [targetIdx];
-    const updated = [...nextEnemies];
-
-    for (const idx of hitIndices) {
-      const target = updated[idx];
-      if (target === undefined || target.hp <= 0) {
-        continue;
-      }
-      const calc = calculateAttackDamage(
-        spentActor.atk,
-        skillSpec.power,
-        skillSpec.element,
-        target.def,
-        target.element,
-        target.row,
-      );
-      const dmg = applyDamageToUnit(target, calc.totalDamage, isStripShield);
-      let updatedEnemy = dmg.updatedTarget;
-      damageDealt += dmg.hpDamage;
-      events.push({
-        type: 'attack_resolved',
-        actorUid: spentActor.uid,
-        targetUid: target.uid,
-        skillId: skillSpec.skillId,
-        damage: dmg.hpDamage,
-        relation: calc.relation,
-        isCrit: false,
-        blockedByShield: dmg.blockedByShield,
-      });
-
-      if (dmg.shieldBroken) {
-        enemyShieldBroken = true;
-        events.push({ type: 'shield_broken', targetUid: target.uid });
-      }
-
-      if (calc.relation === 'advantage') {
-        enemyAdvantageHits += 1;
-      }
-
-      // Stack weakness cleanly on surviving enemies via skill weakness (+N), WuXing advantage (+1), and shield break (+2).
-      if (!dmg.fainted && updatedEnemy.hp > 0) {
-        const rawWeaknessGain =
-          skillSpec.weaknessStacks +
-          (calc.relation === 'advantage' ? 1 : 0) +
-          (dmg.shieldBroken ? 2 : 0);
-        updatedEnemy = applyWeaknessToEnemy(updatedEnemy, rawWeaknessGain, events);
-      }
-
-      if (dmg.fainted) {
-        events.push({ type: 'unit_fainted', uid: target.uid, side: 'enemy' });
-      }
-
-      updated[idx] = updatedEnemy;
-    }
-
-    nextEnemies = updated;
-  }
-
-  const updatedParty: PartyState = {
-    ...state.party,
-    members: nextPartyMembers,
-  };
-
-  const hasLivingEnemy = nextEnemies.some((enemy) => enemy.hp > 0);
-  if (!hasLivingEnemy) {
-    const resolvedDungeon = markEncounterResolved(state.dungeon, battle.encounterId);
-    const recoveredParty = applyPostBattleRecovery(updatedParty, events);
-    events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
-    return {
-      ...state,
-      tick: nextTick,
-      phase: 'explore',
-      dungeon: resolvedDungeon,
-      party: recoveredParty,
-      battle: null,
-      stats: {
-        ...state.stats,
-        battlesWon: state.stats.battlesWon + 1,
-        damageDealt,
-      },
-      lastEvents: events,
-    };
-  }
-
-  return runEnemyCounterAttackTurn(
+  return resolveSpeedOrderedBattleTurn(
     state,
     battle,
-    nextEnemies,
-    enemyShieldBroken,
-    enemyAdvantageHits,
-    nextSkillCooldowns,
-    updatedParty,
+    { kind: 'use_skill', skillSpec, targetIdx },
     nextTick,
-    damageDealt,
-    events,
     content,
   );
 }
@@ -1405,180 +2045,41 @@ export function handleAttemptPact(
     return ignoreAction(state, nextTick, input, 'pact_condition_not_met');
   }
 
-  const cursor = createRngCursor(state.rngState);
-  const rollBp = cursor.nextUint32() % 10000;
-  const succeeded = rollBp < factors.chanceBp;
-  const nextPactAttempts = battle.pactAttempts + 1;
-  const nextStatsPactsAttempted = state.stats.pactsAttempted + 1;
-
-  const events: SimEvent[] = [
-    {
-      type: 'pact_attempted',
-      speciesId: target.speciesId,
-      targetUid: target.uid,
-      chanceBp: factors.chanceBp,
-    },
-  ];
-
-  if (succeeded) {
-    events.push({
-      type: 'pact_resolved',
-      speciesId: target.speciesId,
-      succeeded: true,
-      chanceBp: factors.chanceBp,
-      enraged: false,
-    });
-
-    const codexUpdate = recordSpeciesPacted(state.codex, target.speciesId);
-    const newlyPactedSpeciesIds =
-      codexUpdate.isNewlyPacted && !state.stats.newlyPactedSpeciesIds.includes(target.speciesId)
-        ? [...state.stats.newlyPactedSpeciesIds, target.speciesId]
-        : state.stats.newlyPactedSpeciesIds;
-    const nextStatsPactsSucceeded = state.stats.pactsSucceeded + 1;
-
-    let nextParty = state.party;
-    if (state.party.members.length < state.party.maxSize) {
-      const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
-      const recruited = createRecruitedCreature(
-        target,
-        encounterNode,
-        state.floor,
-        cursor.nextUint32(),
-        content,
-      );
-      nextParty = {
-        ...state.party,
-        members: syncPartyRows([...state.party.members, recruited], state.party.activeIndex),
-      };
-    }
-
-    const nextEnemies = battle.enemies.map((enemy, idx) =>
-      idx === targetIdx ? { ...enemy, hp: 0, shield: 0 } : enemy,
-    );
-    const hasLivingEnemy = nextEnemies.some((enemy) => enemy.hp > 0);
-    if (!hasLivingEnemy) {
-      const resolvedDungeon = markEncounterResolved(state.dungeon, battle.encounterId);
-      const recoveredParty = applyPostBattleRecovery(nextParty, events);
-      events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
-      return {
-        ...state,
-        tick: nextTick,
-        rngState: cursor.getState(),
-        phase: 'explore',
-        dungeon: resolvedDungeon,
-        party: recoveredParty,
-        codex: codexUpdate.codex,
-        battle: null,
-        stats: {
-          ...state.stats,
-          battlesWon: state.stats.battlesWon + 1,
-          pactsAttempted: nextStatsPactsAttempted,
-          pactsSucceeded: nextStatsPactsSucceeded,
-          newlyPactedSpeciesIds,
-        },
-        lastEvents: events,
-      };
-    }
-
-    return runEnemyCounterAttackTurn(
-      state,
-      battle,
-      nextEnemies,
-      battle.enemyShieldBroken,
-      battle.enemyAdvantageHits,
-      advanceSkillCooldowns(battle.skillCooldowns),
-      nextParty,
-      nextTick,
-      state.stats.damageDealt,
-      events,
-      content,
-      {
-        rngState: cursor.getState(),
-        pactAttempts: nextPactAttempts,
-        codex: codexUpdate.codex,
-        pactsAttempted: nextStatsPactsAttempted,
-        pactsSucceeded: nextStatsPactsSucceeded,
-        newlyPactedSpeciesIds,
-      },
-    );
-  }
-
-  // Failed pact enrages the target: ATK +25% (min +2), DEF +15% (min +1), hostility +15, floorHostility +5.
-  const enragedAtk = Math.max(
-    target.atk + 2,
-    Math.floor((target.atk * PACT_FAIL_ATK_MULT_BP) / 10000),
-  );
-  const enragedDef = Math.max(
-    target.def + 1,
-    Math.floor((target.def * PACT_FAIL_DEF_MULT_BP) / 10000),
-  );
-  const enragedTarget: CreatureInstance = {
-    ...target,
-    atk: enragedAtk,
-    def: enragedDef,
-    hostility: target.hostility + PACT_FAIL_ENEMY_HOSTILITY_DELTA,
-  };
-  const enragedEnemies = battle.enemies.map((enemy, idx) =>
-    idx === targetIdx ? enragedTarget : enemy,
-  );
-
-  events.push({
-    type: 'pact_resolved',
-    speciesId: target.speciesId,
-    succeeded: false,
-    chanceBp: factors.chanceBp,
-    enraged: true,
-  });
-
-  return runEnemyCounterAttackTurn(
+  return resolveSpeedOrderedBattleTurn(
     state,
     battle,
-    enragedEnemies,
-    battle.enemyShieldBroken,
-    battle.enemyAdvantageHits,
-    advanceSkillCooldowns(battle.skillCooldowns),
-    state.party,
+    { kind: 'attempt_pact', targetIdx },
     nextTick,
-    state.stats.damageDealt,
-    events,
     content,
-    {
-      rngState: cursor.getState(),
-      floorHostility: state.floorHostility + PACT_FAIL_FLOOR_HOSTILITY_DELTA,
-      enemyEnrageStacks: battle.enemyEnrageStacks + 1,
-      pactAttempts: nextPactAttempts,
-      pactsAttempted: nextStatsPactsAttempted,
-    },
   );
 }
 
 export function handleBattleSwitch(
   state: RunState,
-  switchedParty: PartyState,
+  toIndex: number,
   nextTick: number,
-  switchEvent: SimEvent,
   content?: ContentPack,
 ): RunState {
   if (state.battle === null) {
+    const fromIndex = state.party.activeIndex;
+    const switchedParty: PartyState = {
+      ...state.party,
+      activeIndex: toIndex,
+      members: syncPartyRows(state.party.members, toIndex),
+    };
     return {
       ...state,
       tick: nextTick,
       party: switchedParty,
-      lastEvents: [switchEvent],
+      lastEvents: [{ type: 'active_switched', fromIndex, toIndex }],
     };
   }
 
-  return runEnemyCounterAttackTurn(
+  return resolveSpeedOrderedBattleTurn(
     state,
     state.battle,
-    state.battle.enemies,
-    state.battle.enemyShieldBroken,
-    state.battle.enemyAdvantageHits,
-    advanceSkillCooldowns(state.battle.skillCooldowns),
-    switchedParty,
+    { kind: 'switch_active', toIndex },
     nextTick,
-    state.stats.damageDealt,
-    [switchEvent],
     content,
   );
 }
