@@ -5,6 +5,7 @@ import { CODEX_DATASET } from '../src/data/index';
 import { simulateLiveRun } from '../tools/balance/live-sim-bench';
 import {
   computePillarStatus,
+  findUnknownFlags,
   formatParityCompactSummary,
   formatParityReportMarkdown,
   runLegacyVsRealParitySuite,
@@ -235,6 +236,34 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(compactMd).toContain('`enemies.length`');
     expect(compactMd).toContain('`normalized_spd_initiative`');
     expect(compactMd).toContain('导演支柱 4：速度先手');
+    expect(compactMd).toContain('`normalized_charge_gated_skill` | 无分叉');
+    expect(compactMd).toContain('`truncated`');
+
+    const onlyDivergedMd = formatParityCompactSummary(null, suiteA, {
+      onlyDiverged: true,
+      maxRowsPerScenario: Number.POSITIVE_INFINITY,
+    });
+    expect(onlyDivergedMd).not.toContain('`normalized_charge_gated_skill` | 无分叉');
+    expect(onlyDivergedMd).not.toContain('`truncated`');
+    expect(onlyDivergedMd).toContain('`enemies.length`');
+
+    // Unknown CLI flag validator
+    expect(
+      findUnknownFlags([
+        '--verbose',
+        '--all-diffs',
+        '--only-diverged',
+        '--skip-live',
+        '--scenario=normalized_spd_initiative',
+        '--seeds=10001,10002',
+        '--max-floors=5',
+        '-h',
+      ]),
+    ).toEqual([]);
+    expect(findUnknownFlags(['--scneario=foo', '--strict', '--bad'])).toEqual([
+      '--scneario=foo',
+      '--bad',
+    ]);
 
     const skippedVerboseMd = formatParityReportMarkdown(null, suiteA);
     expect(skippedVerboseMd).toContain('SKIPPED (`--skip-live`)');

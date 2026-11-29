@@ -1297,10 +1297,18 @@ export function computePillarStatus(
   return rows;
 }
 
+export interface CompactSummaryOptions {
+  readonly onlyDiverged?: boolean;
+  readonly maxRowsPerScenario?: number;
+}
+
 export function formatParityCompactSummary(
   liveReport: LiveLockstepReport | null,
   legacyReport: LegacyParitySuiteReport,
+  options?: CompactSummaryOptions,
 ): string {
+  const onlyDiverged = options?.onlyDiverged === true;
+  const maxRowsPerScenario = options?.maxRowsPerScenario ?? 8;
   const pillars = computePillarStatus(liveReport, legacyReport);
   const lines: string[] = [];
 
@@ -1334,12 +1342,13 @@ export function formatParityCompactSummary(
   lines.push('|---|---|---|---|---|---|');
   for (const sc of legacyReport.scenarios) {
     if (sc.firstDivergenceFrame === null) {
-      lines.push(
-        `| \`${sc.id}\` | 无分叉 | — | 逐帧哈希一致 | 逐帧哈希一致 | \`aligned\` |`,
-      );
+      if (!onlyDiverged) {
+        lines.push(
+          `| \`${sc.id}\` | 无分叉 | — | 逐帧哈希一致 | 逐帧哈希一致 | \`aligned\` |`,
+        );
+      }
       continue;
     }
-    const maxRowsPerScenario = 8;
     const prioritizedDiffs = [...sc.fieldDiffs].sort((a, b) => {
       const rank = (d: ParityFieldDiff): number => {
         if (d.field === 'enemies.length' || d.field === 'party.length') return 0;
@@ -1349,21 +1358,24 @@ export function formatParityCompactSummary(
       };
       return rank(a) - rank(b);
     });
-    const shownDiffs = prioritizedDiffs.slice(0, maxRowsPerScenario);
+    const shownDiffs =
+      Number.isFinite(maxRowsPerScenario) && maxRowsPerScenario >= 0
+        ? prioritizedDiffs.slice(0, maxRowsPerScenario)
+        : prioritizedDiffs;
     for (const diff of shownDiffs) {
       lines.push(
         `| \`${sc.id}\` | Frame ${String(sc.firstDivergenceFrame)} | \`${diff.field}\` | \`${diff.realEngine}\` | \`${diff.standaloneSim}\` | \`${diff.category}\` |`,
       );
     }
-    if (sc.fieldDiffs.length > maxRowsPerScenario) {
+    if (shownDiffs.length < prioritizedDiffs.length) {
       lines.push(
-        `| \`${sc.id}\` | Frame ${String(sc.firstDivergenceFrame)} | _...余 ${String(sc.fieldDiffs.length - maxRowsPerScenario)} 项差异_ | 见 \`--verbose\` | 见 \`--verbose\` | \`truncated\` |`,
+        `| \`${sc.id}\` | Frame ${String(sc.firstDivergenceFrame)} | _...余 ${String(prioritizedDiffs.length - shownDiffs.length)} 项差异_ | 见 \`--all-diffs\` | 见 \`--verbose\` | \`truncated\` |`,
       );
     }
   }
   lines.push('');
   lines.push(
-    '> 提示：传 `--verbose` 查看全帧全字段明细；传 `--scenario=<id>` 单跑指定场景（加 `--skip-live` 耗时 <30ms）；传 `--strict` 在存在任意分叉时以退出码 1 失败。',
+    '> 提示：传 `--all-diffs` 展开全部首帧差异；传 `--only-diverged` 隐藏已对齐场景；传 `--verbose` 查看全帧明细；传 `--scenario=<id> --skip-live` 秒测单场景（<30ms）；传 `--strict` 在存在任意分叉时以退出码 1 失败。',
   );
 
   return lines.join('\n');
@@ -1421,6 +1433,8 @@ function printUsage(): void {
       '',
       'Options:',
       '  --verbose               Print full multi-frame markdown report for every scenario',
+      '  --all-diffs             Show every first-divergence field without 8-row truncation',
+      '  --only-diverged         Omit already-aligned scenarios from the compact table',
       '  --json                  Print machine-readable JSON { liveReport, legacyReport, pillars }',
       '  --scenario=<id1,id2>    Run only the specified scenario(s)',
       '  --skip-live             Skip 5-floor live-sim-bench lockstep replay (fast <30ms iteration)',
@@ -1435,6 +1449,24 @@ function printUsage(): void {
   );
 }
 
+export function findUnknownFlags(args: readonly string[]): readonly string[] {
+  const knownFlags = new Set([
+    '--verbose',
+    '--all-diffs',
+    '--only-diverged',
+    '--json',
+    '--strict',
+    '--skip-live',
+    '--help',
+    '-h',
+  ]);
+  const knownPrefixes = ['--scenario=', '--seeds=', '--max-floors='];
+  return args.filter(
+    (arg) =>
+      !knownFlags.has(arg) && !knownPrefixes.some((prefix) => arg.startsWith(prefix)),
+  );
+}
+
 function runCli(): void {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
@@ -1442,7 +1474,16 @@ function runCli(): void {
     return;
   }
 
+  const unknownFlags = findUnknownFlags(args);
+  if (unknownFlags.length > 0) {
+    console.error(`Unknown option(s): ${unknownFlags.join(', ')}\nRun with --help for usage.`);
+    process.exitCode = 2;
+    return;
+  }
+
   const verbose = args.includes('--verbose');
+  const allDiffs = args.includes('--all-diffs');
+  const onlyDiverged = args.includes('--only-diverged');
   const jsonOutput = args.includes('--json');
   const strict = args.includes('--strict');
   const skipLive = args.includes('--skip-live');
@@ -1468,7 +1509,12 @@ function runCli(): void {
   } else if (verbose) {
     console.log(formatParityReportMarkdown(liveReport, legacyReport));
   } else {
-    console.log(formatParityCompactSummary(liveReport, legacyReport));
+    console.log(
+      formatParityCompactSummary(liveReport, legacyReport, {
+        onlyDiverged,
+        maxRowsPerScenario: allDiffs ? Number.POSITIVE_INFINITY : 8,
+      }),
+    );
   }
 
   if (liveReport !== null && !liveReport.allMatched) {

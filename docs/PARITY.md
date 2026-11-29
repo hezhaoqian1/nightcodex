@@ -20,13 +20,15 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts
 | 参数 | 作用 | 典型场景 |
 |---|---|---|
 | *(无参数)* | 输出**单模拟器锁步结论 + 导演 4 大支柱对齐看板 + 全场景首个分叉点总表**（`第几帧 / 哪个字段 / 实机 / 模拟器`） | 每次引擎大改后日常验收（约 0.9s） |
+| `--all-diffs` | 展开每个场景首个分叉帧的**全部差异字段**（关闭默认 8 行折叠） | 一次看清 `raw_encounter_entry` 全部 28 项初始差异 |
+| `--only-diverged` | 在总表中隐藏已达到 `无分叉` 的场景，仅显示仍有分叉的场景 | 聚焦剩余未清零分叉 |
 | `--scenario=<id>` | 仅跑指定 1 个或多个场景（逗号分隔），搭配 `--skip-live` 耗时 **`< 30ms`** | 正在修单一机制（如速度先手、双敌）时秒级循环调试 |
 | `--skip-live` | 跳过 Part 1（5 层 927 帧全流程回放），仅跑 Part 2 战斗锁步场景 | 快速迭代战斗公式/状态/AI |
-| `--verbose` | 输出全部 7 个场景的**完整逐帧明细表**（含被折叠的 Frame 0 全 28 项字段及后续 Frame 2 差异） | 深入排查某场景全部字段偏差 |
+| `--verbose` | 输出全部 7 个场景的**完整逐帧明细表**（含 Frame 0 与后续 Frame 2 差异） | 深入排查多回合累计偏差 |
 | `--json` | 输出机器可读 JSON（`{ liveReport, legacyReport, pillars }`） | 脚本解析或自动化归档 |
 | `--strict` | 只要单模拟器锁步失败 **或** 存在任意场景分叉，以退出码 `1` 退出 | 终局对齐后接入 CI 门禁 |
 | `--seeds=10001,10002,10003` / `--max-floors=5` | 自定义 Part 1 全流程锁步回放的种子与层数 | 扩展大样本确定性压测 |
-| `--help` | 打印完整参数与可用场景清单 | 快速查阅 |
+| `--help` | 打印完整参数与可用场景清单（传入未知参数将报错并以退出码 `2` 退出） | 快速查阅 |
 
 **开发循环示例**：
 
@@ -85,3 +87,47 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts --stri
 3. **当看板全部 4 大支柱翻为 `ALIGNED`（`7/7 ZERO-DIFF`、`--strict` 退出码 0）**：
    - 在 `SYNC.md` 通知内容组；
    - 内容组立刻用零分叉单模拟器 `tools/balance/live-sim-bench.ts --runs=200`（及 1,000/2,000 局大样本）解冻并校准最终实机难度曲线（前 3 层 `30%~45%`、新档通关 `5%~15%`）。
+
+---
+
+## 五、四支柱精确对齐规范速查（`mon-core` M2-C 施工图纸）
+
+以下为当前内容组模拟器（`tools/balance/sim.ts`）经 5,000 局零告警与 200 种子 100% 有解验证的精确规则口径，供核心组实现 M2-C 四大支柱时直接对照：
+
+1. **支柱 1：双敌前后排同场（2v3 遭遇模型）**
+   - 完整 1~5 层 27 个双敌组合定义在 `src/data/encounters.ts`（每场明确给出 `front` / `back` 站位、`levelScale`、`extraShield`）；
+   - 目标路由：`enemy_front` 仅打存活前排（前排全灭时顺延打后排）、`enemy_back` 优先越排直切后排、`enemy_all` 全体命中（有存活前排时后排按行权减伤）。
+2. **支柱 2：四族状态、DoT/削甲与回合末固定结算序**（`tools/balance/sim.ts:641-650, 1522-1578`）
+   - **腐蚀（`corrode`）**：降低有效防御 `min(rawDef * 60%, corrode * 1.5)`（整数化建议按 bp：`min(def * 6000, corrode * 15000)`）；回合末先受侵蚀伤（敌方 `corrode * 3`，我方 `round(corrode * 3 * 0.75)`，先扣盾可触发破盾），结算后 `corrode - 1`。
+   - **印记（`seal`）**：累计 `>= 3` 层减速 `min(4, seal - 2)`（最低速度 `1`），并供 `detonate_status` 引爆转伤/转盾/转虚弱。
+   - **回声（`echo`）**：带 `echoRatio` 技能命中后暂存 `pendingEchoDamage`，在**换人离场**或**回合末**释放余响（`dischargeEcho`，`sim.ts:1001`）。
+   - **薪火（`ember`）**：残薪族/技能增伤 `1 + missingHpRatio * 0.25 + min(5, ember) * 0.06`（整数化按 bp），供 `ember_pyre`/`ember_char`/`ember_chill`/`ember_molten` 引爆清空。
+   - **通用状态**：`vulnerable` 承伤 `+12%/层`（上限 `+48%`，回合末 `-1`）；`weakness` 造成伤害 `-7%/层`（上限 `-35%`，不自动衰减）；`charge_lock` 禁止 `chargeGain`（回合末 `-1`）。
+   - **回合末严格执行序（`processEndOfTurnEffects`）**：① `corrode` DoT 与 `-1` → ② `dischargeEcho` 余响 → ③ `on_turn_end` 被动（如 `seal_rebound`、`ember_stoke`）→ ④ `vulnerable`/`charge_lock`/技能冷却各 `-1`。
+3. **支柱 3：敌方全技能 AI 与 4 类被动触发护栏**（`sim.ts:875-895, 966-977, 1316-1435`）
+   - 敌方每回合从全部 3 个技能中筛选 `trigger === 'active'` 且费用满足的候选，按预期克制/破盾/状态收益选招（不再固定只放 `skillIds[0]`）。
+   - 4 类被动护栏：`on_enter`（开战/主动换人/阵亡替补登场触发）、`on_hit`（**须实际扣血 > 0** 且**每单位每回合至多 1 次**防永动）、`on_turn_end`（回合末存活触发）、`on_break`（直接击破/回声/剥盾触发，侵蚀 DoT 破盾不归属攻击方 `on_break`）。
+4. **支柱 4：速度先手（SPD Initiative）与拒放前置校验**（`sim.ts:2839-3042`）
+   - 先校验玩家指令合法性与费用/冷却/结契前置条件；若被拒（`insufficient_charge` / `insufficient_hp` / `skill_on_cooldown` / `insufficient_stacks` / `passive_skill_not_castable` / `pact_condition_not_met`），**立即返回 `action_ignored`，绝不推进回合、绝不触发高速敌兽先攻**。
+   - 合法指令生效后，按 `effectiveSpd` 降序结算行动（同速玩家先手；`switch_active` 换人优先于敌方行动）；若高速敌兽先手击倒我方主战，跳过该主战原定攻击并顺位替补。
+5. **需要双方在 M2-C 合并时敲定统一的 3 处细微口径（零浮点红线优先）**
+   - **纯整数伤害公式统一**：`src/sim` 严守零浮点红线，建议 M2-C 在 `src/sim` 落地整数版 `defFactor`（如 `Math.floor((raw * 1000) / (1000 + def * 25))`）或双方统一到同一纯整数公式，随后内容组同步收敛 `sim.ts` 以达成严格 0 分叉；
+   - **开战初始 `charge` 与 `party[0].row`**：当前 `src/sim` 为主战固定 `'front'` + 起手 `charge=1`（便于首回合立即决策 1 费技），`sim.ts` 为起手 `charge=0` + `preferredRow`——建议沿用 `src/sim` 固定前排与起手 `charge=1`，确定后我方一键对齐；
+   - **后排威胁方式**：双敌 + 敌方全技能 AI 落地后，敌方 `enemy_back`（如 `檐铃惊夜`/`焦弦惊尾`）与 `enemy_all` 技能将自然威胁我方后排，可与核心组确认是否保留或替代现有「偶数回合 60% 全体扫击」。
+
+---
+
+## 六、逐字段分叉源码定位表（看到报错字段 → 直接跳转行号）
+
+| 分叉类别 (`Category`) | 典型字段 | 实机源码落点（`src/sim/battle/combat.ts`） | 模拟器源码落点（`tools/balance/sim.ts`） |
+|---|---|---|---|
+| `encounter_composition` | `enemies.length`、`party.length` | `createInitialBattleState` (`L803`)、`createEnemyCreature` (`L506`) | `createEnemyUnit` (`L593`)、`runStandaloneBattleTrace` (`L2637`) |
+| `damage_and_healing` | `enemies[0].hp`、`party[0].hp` | `calculateAttackDamage` (`L159`)、`handleUseSkill` (`L1062`) | `computeRawSkillDamage` (`L652`)、`applyDamageHit` (`L897`) |
+| `shield_and_break` | `party[0].shield`、`enemyShieldBroken` | `applyDamageToUnit` (`L182`)、`handleUseSkill` (`L1062`) | `applyDamageHit` (`L948-972`)、`processEndOfTurnEffects` (`L1528-1562`) |
+| `charge_economy` | `party[0].charge`、`enemies[0].charge` | `handleUseSkill` (`L1062`)、`runEnemyCounterAttackTurn` (`L842`) | `executeSkill` (`L1134`)、`resolveEffect` (`L1273`) |
+| `stat_scaling_and_affixes` | `*.maxHp`、`*.atk`、`*.def`、`*.spd` | `scaleEnemyStat` (`L495`)、`createEnemyCreature` (`L506`) | `createPlayerUnit` (`L535`)、`createEnemyUnit` (`L593`)、`effectiveAtk`/`Def`/`Spd` (`L637-650`) |
+| `status_and_weakness` | `*.weakness` | `applyWeaknessToEnemy` (`L1034`) | `applyStatusEffect` (`L982`)、`processEndOfTurnEffects` (`L1522`) |
+| `hostility_and_pact` | `*.hostility`、`pactChanceBp`、`pactConditionMet` | `computePactFactors` (`L696`)、`handleAttemptPact` (`L1352`) | `evaluateBondChance` (`L136`)、`applyBondFailure` (`L186`) |
+| `row_and_formation` | `party[0].row` | `syncPartyRows` (`L149`)、`resolveEnemyTargetRow` (`L91`) | `createPlayerUnit` (`L570`)、`runStandaloneBattleTrace` (`L2710, L2726, L2970-2972, L3034-3036`) |
+| `action_gate_and_validation` | `actionRejected` | `ignoreAction` (`L141`)、`handleUseSkill` (`L1062`) | `isSkillAffordable` (`L770`)、`runStandaloneBattleTrace` (`L2878-2917, L2952-2964, L2982-2999`) |
+
