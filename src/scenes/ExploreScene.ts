@@ -1,0 +1,2544 @@
+import Phaser from 'phaser';
+import { NightcodexAudio } from '../audio/synth';
+import { CONTENT_PACK } from '../data/content-pack';
+import {
+  BATTLE_FIXED_ANCHORS,
+  BATTLE_STAGE_SLOTS,
+  SPRITE_SIZES,
+  VIEWPORT,
+  type Point2D,
+} from '../render/coords';
+import { drawCreature } from '../render/creatures';
+import {
+  drawClanEmblem,
+  drawElementEmblem,
+  drawStatusGlyph,
+} from '../render/emblems';
+import { PALETTE, withAlpha, type ClanId, type ElementId } from '../render/palette';
+import {
+  drawDungeonViewport,
+  drawPlayerToken,
+  type DungeonRenderCell,
+  type DungeonRenderView,
+} from '../render/tiles';
+import { BattleVfxDirector } from '../render/vfx';
+import {
+  clearRunSave,
+  hasCodexChanged,
+  hasNewRelics,
+  loadMetaSave,
+  loadRunSave,
+  mergeMetaFromRun,
+  parseBootQuery,
+  resolveBootPlan,
+  saveMetaProgress,
+  saveRunState,
+  type BootSaveNotice,
+  type MetaProgress,
+} from '../save/storage';
+import {
+  createRun,
+  step,
+  type Direction,
+  type DungeonFloor,
+  type EncounterTier,
+  type Input,
+  type Point,
+  type RunState,
+  type StarterCreatureSpec,
+} from '../sim/index';
+import { mountCodexModal, type CodexModalController } from '../ui/codexModal';
+import { mountHud, type HudController } from '../ui/hud';
+import {
+  createLiveViewModelSource,
+  projectSimBattleEvents,
+  resolveVisualClanForSpecies,
+} from '../ui/liveAdapter';
+import {
+  createPreviewViewModelSource,
+  parsePreviewScenario,
+  type PreviewScenario,
+} from '../ui/previewAdapter';
+import type {
+  BattleEventView,
+  BattleView,
+  DungeonView,
+  EnemyIntentView,
+  SaveNoticeView,
+  TurnOrderSlotView,
+  UiViewModel,
+  UiViewModelSource,
+  UnitView,
+} from '../ui/viewModel';
+
+export interface ExploreSceneOptions {
+  readonly uiContainer?: HTMLElement;
+}
+
+interface ViewportMetrics {
+  readonly tileSize: number;
+  readonly originX: number;
+  readonly originY: number;
+}
+
+interface StageEncounterSprite {
+  readonly id: string;
+  readonly speciesId: string;
+  readonly pos: Point;
+  readonly tier: EncounterTier;
+  readonly chasing: boolean;
+}
+
+interface PositionedBattleUnit {
+  readonly unit: UnitView;
+  readonly pos: Point2D;
+  readonly size: number;
+  readonly isFront: boolean;
+}
+
+const STAGE_TEXTURE_KEY = 'nightcodex-stage';
+const DEFAULT_SEED = 20261128;
+const DEFAULT_MAX_FLOORS = 5;
+const DEFAULT_STARTER_PARTY: readonly StarterCreatureSpec[] = [
+  { speciesId: 'echo_eave' },
+  { speciesId: 'corrode_moss' },
+  { speciesId: 'ember_candle' },
+];
+const MAX_TRAIL_POINTS = 6;
+const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
+const MAX_DELTA_SEC = 0.05;
+const BATTLE_BACK_SPRITE_SIZE = 84;
+
+const FONT_SERIF =
+  '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "Microsoft YaHei", serif';
+const FONT_SANS = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+const FONT_MONO =
+  '"JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace';
+
+const KEY_TO_DIR: Readonly<Record<string, Direction>> = {
+  ArrowUp: 'up',
+  KeyW: 'up',
+  ArrowDown: 'down',
+  KeyS: 'down',
+  ArrowLeft: 'left',
+  KeyA: 'left',
+  ArrowRight: 'right',
+  KeyD: 'right',
+};
+
+const PREVENT_DEFAULT_CODES: ReadonlySet<string> = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Space',
+]);
+
+function resolveBootSaveNotice(
+  notice: BootSaveNotice,
+  metaDegraded: boolean,
+  runDegraded: boolean,
+  state: RunState,
+): SaveNoticeView | null {
+  const boundCount = state.codex.pactedSpeciesCount;
+  const totalCount = Math.max(state.codex.totalSpeciesCount, CONTENT_PACK.species.length);
+
+  if (metaDegraded && notice === 'resumed') {
+    return {
+      tone: 'warn',
+      text: `⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），局内进度已续接（第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}）`,
+    };
+  }
+  if (metaDegraded && runDegraded) {
+    return {
+      tone: 'warn',
+      text: '⚠ 本地局内存档已清理，兽谱存档校验异常（原槽位已保护未覆盖），已安全开启新夜潜',
+    };
+  }
+  if (metaDegraded) {
+    return {
+      tone: 'warn',
+      text: '⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），已安全以临时记录启程',
+    };
+  }
+  if (runDegraded || notice === 'run_degraded') {
+    return {
+      tone: 'warn',
+      text: `⚠ 本地局内存档校验失败并已自动清理，已保留兽谱（${boundCount}/${totalCount}）重开`,
+    };
+  }
+  if (notice === 'resumed') {
+    return {
+      tone: 'saved',
+      text: `✓ 已从本地存档续接 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
+    };
+  }
+  if (notice === 'meta_loaded') {
+    return {
+      tone: 'saved',
+      text: `✓ 已从本地恢复兽谱（${boundCount}/${totalCount}）· 提灯启程`,
+    };
+  }
+  return null;
+}
+
+function resolvePreviewScenario(): PreviewScenario | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  return parsePreviewScenario(window.location.search);
+}
+
+function detectReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  return target.isContentEditable;
+}
+
+function samePoint(a: Point, b: Point): boolean {
+  return a.x === b.x && a.y === b.y;
+}
+
+function manhattan(a: Point, b: Point): number {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
+function isTileVisible(floor: DungeonFloor, pos: Point): boolean {
+  if (pos.x < 0 || pos.y < 0 || pos.x >= floor.width || pos.y >= floor.height) {
+    return false;
+  }
+  return floor.visible[pos.y * floor.width + pos.x] === true;
+}
+
+function computeViewportMetrics(
+  dungeon: DungeonRenderView,
+  width: number,
+  height: number,
+): ViewportMetrics {
+  const rawTileSize = Math.floor(
+    Math.min((width * 0.72) / dungeon.width, (height * 0.76) / dungeon.height),
+  );
+  const tileSize = Math.max(48, Math.min(64, rawTileSize));
+  const originX = Math.round(width * 0.5 - (dungeon.playerX + 0.5) * tileSize);
+  const originY = Math.round(height * 0.5 - (dungeon.playerY + 0.5) * tileSize);
+  return { tileSize, originX, originY };
+}
+
+function buildStageDungeonView(dungeon: DungeonView): DungeonRenderView {
+  const cells: DungeonRenderCell[] = dungeon.cells.map((cell) => ({
+    x: cell.x,
+    y: cell.y,
+    walkable: cell.walkable,
+    fog: cell.fog,
+    marker: cell.marker === 'encounter' || cell.marker === 'boss' ? 'none' : cell.marker,
+    hasLantern: cell.hasLantern,
+  }));
+
+  return {
+    width: dungeon.width,
+    height: dungeon.height,
+    playerX: dungeon.playerX,
+    playerY: dungeon.playerY,
+    cells,
+  };
+}
+
+function safeInt(value: number, min = 0): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  return Math.max(min, Math.round(value));
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (value < min) {
+    return min;
+  }
+  if (value > max) {
+    return max;
+  }
+  return value;
+}
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const r = Math.max(0, Math.min(radius, width * 0.5, height * 0.5));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawHaloText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fillColor: string,
+  strokeWidth = 3,
+  maxWidth?: number,
+): void {
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.miterLimit = 2;
+  ctx.strokeStyle = PALETTE.inkDeep;
+  ctx.lineWidth = strokeWidth;
+  if (maxWidth !== undefined) {
+    ctx.strokeText(text, x, y, maxWidth);
+    ctx.fillStyle = fillColor;
+    ctx.fillText(text, x, y, maxWidth);
+  } else {
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = fillColor;
+    ctx.fillText(text, x, y);
+  }
+  ctx.restore();
+}
+
+function drawCornerBrackets(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  len: number,
+  color: string,
+): void {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.lineCap = 'square';
+  ctx.beginPath();
+  // Top-left
+  ctx.moveTo(x, y + len);
+  ctx.lineTo(x, y);
+  ctx.lineTo(x + len, y);
+  // Top-right
+  ctx.moveTo(x + w - len, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + len);
+  // Bottom-left
+  ctx.moveTo(x, y + h - len);
+  ctx.lineTo(x, y + h);
+  ctx.lineTo(x + len, y + h);
+  // Bottom-right
+  ctx.moveTo(x + w - len, y + h);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + w, y + h - len);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function resolveBattleUnits(battle: BattleView): {
+  readonly allies: readonly PositionedBattleUnit[];
+  readonly foes: readonly PositionedBattleUnit[];
+  readonly primaryFoe: UnitView | null;
+} {
+  const allies: PositionedBattleUnit[] = [];
+  const activeAllyIdx = battle.allies.findIndex((u) => u.isActive);
+  const frontAllyIdx =
+    activeAllyIdx >= 0
+      ? activeAllyIdx
+      : Math.max(
+          0,
+          battle.allies.findIndex((u) => u.row === 'front'),
+        );
+
+  let allyBackIdx = 0;
+  for (let i = 0; i < battle.allies.length; i += 1) {
+    const unit = battle.allies[i];
+    if (unit === undefined) {
+      continue;
+    }
+    if (i === frontAllyIdx) {
+      allies.push({
+        unit,
+        pos: BATTLE_STAGE_SLOTS.allyFront,
+        size: SPRITE_SIZES.portrait,
+        isFront: true,
+      });
+    } else {
+      const slot =
+        BATTLE_STAGE_SLOTS.allyBackSlots[allyBackIdx] ??
+        BATTLE_STAGE_SLOTS.allyBackSlots[BATTLE_STAGE_SLOTS.allyBackSlots.length - 1];
+      allyBackIdx += 1;
+      if (slot !== undefined) {
+        allies.push({
+          unit,
+          pos: slot,
+          size: BATTLE_BACK_SPRITE_SIZE,
+          isFront: false,
+        });
+      }
+    }
+  }
+
+  const foes: PositionedBattleUnit[] = [];
+  const activeFoeIdx = battle.foes.findIndex((u) => u.isActive);
+  const frontFoeIdx =
+    activeFoeIdx >= 0
+      ? activeFoeIdx
+      : Math.max(
+          0,
+          battle.foes.findIndex((u) => u.row === 'front'),
+        );
+
+  let primaryFoe: UnitView | null = null;
+  let foeBackIdx = 0;
+  for (let i = 0; i < battle.foes.length; i += 1) {
+    const unit = battle.foes[i];
+    if (unit === undefined) {
+      continue;
+    }
+    if (i === frontFoeIdx) {
+      primaryFoe = unit;
+      foes.push({
+        unit,
+        pos: BATTLE_STAGE_SLOTS.foeFront,
+        size: SPRITE_SIZES.portrait,
+        isFront: true,
+      });
+    } else {
+      const slot =
+        BATTLE_STAGE_SLOTS.foeBackSlots[foeBackIdx] ??
+        BATTLE_STAGE_SLOTS.foeBackSlots[BATTLE_STAGE_SLOTS.foeBackSlots.length - 1];
+      foeBackIdx += 1;
+      if (slot !== undefined) {
+        foes.push({
+          unit,
+          pos: slot,
+          size: BATTLE_BACK_SPRITE_SIZE,
+          isFront: false,
+        });
+      }
+    }
+  }
+
+  return { allies, foes, primaryFoe };
+}
+
+function drawOctagonalPlinth(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  isFront: boolean,
+): void {
+  const chamferX = rx * 0.56;
+  const chamferY = ry * 0.56;
+  const traceOctagon = (scaleX: number, scaleY: number, offsetY: number): void => {
+    const ox = rx * scaleX;
+    const oy = ry * scaleY;
+    const cxChamfer = chamferX * scaleX;
+    const cyChamfer = chamferY * scaleY;
+    const py = cy + offsetY;
+    ctx.beginPath();
+    ctx.moveTo(cx - cxChamfer, py - oy);
+    ctx.lineTo(cx + cxChamfer, py - oy);
+    ctx.lineTo(cx + ox, py - cyChamfer);
+    ctx.lineTo(cx + ox, py + cyChamfer);
+    ctx.lineTo(cx + cxChamfer, py + oy);
+    ctx.lineTo(cx - cxChamfer, py + oy);
+    ctx.lineTo(cx - ox, py + cyChamfer);
+    ctx.lineTo(cx - ox, py - cyChamfer);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  // Ground shadow
+  traceOctagon(1.08, 1.12, 6);
+  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+  ctx.fill();
+
+  // Carved stone base thickness
+  traceOctagon(1, 1, 4);
+  ctx.fillStyle = PALETTE.inkDeep;
+  ctx.fill();
+
+  // Top face
+  traceOctagon(1, 1, 0);
+  ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
+  ctx.fill();
+  ctx.strokeStyle = withAlpha(PALETTE.allyTeal, isFront ? 0.92 : 0.65);
+  ctx.lineWidth = isFront ? 2 : 1.4;
+  ctx.stroke();
+
+  // Inner carved jade ring
+  traceOctagon(0.76, 0.74, 0);
+  ctx.strokeStyle = withAlpha(PALETTE.jadeMid, isFront ? 0.62 : 0.42);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Subtle ally chevron marker on front rim for shape redundancy
+  if (isFront) {
+    ctx.fillStyle = withAlpha(PALETTE.allyTeal, 0.88);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + ry - 2);
+    ctx.lineTo(cx + 6, cy + ry - 8);
+    ctx.lineTo(cx - 6, cy + ry - 8);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawDiamondPlinth(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  isFront: boolean,
+  isBoss: boolean,
+): void {
+  const traceDiamond = (scaleX: number, scaleY: number, offsetY: number): void => {
+    const ox = rx * scaleX;
+    const oy = ry * scaleY;
+    const py = cy + offsetY;
+    ctx.beginPath();
+    ctx.moveTo(cx, py - oy);
+    ctx.lineTo(cx + ox, py);
+    ctx.lineTo(cx, py + oy);
+    ctx.lineTo(cx - ox, py);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  // Ground shadow
+  traceDiamond(1.1, 1.14, 6);
+  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+  ctx.fill();
+
+  // Boss aura ring
+  if (isBoss) {
+    traceDiamond(1.16, 1.18, 0);
+    ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.42);
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Stone base thickness
+  traceDiamond(1, 1, 4);
+  ctx.fillStyle = PALETTE.inkDeep;
+  ctx.fill();
+
+  // Top face
+  traceDiamond(1, 1, 0);
+  ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
+  ctx.fill();
+  ctx.strokeStyle = withAlpha(
+    isBoss ? PALETTE.amberBright : PALETTE.foeOchre,
+    isFront ? 0.94 : 0.65,
+  );
+  ctx.lineWidth = isFront ? 2 : 1.4;
+  ctx.stroke();
+
+  // Inner carved facet
+  traceDiamond(0.72, 0.7, 0);
+  ctx.strokeStyle = withAlpha(PALETTE.foeOchre, isFront ? 0.56 : 0.36);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+export class ExploreScene extends Phaser.Scene {
+  private readonly uiContainerOption: HTMLElement | undefined;
+  private readonly previewScenario: PreviewScenario | null;
+  private readonly isPreview: boolean;
+  private readonly audio: NightcodexAudio;
+  private readonly vfx: BattleVfxDirector;
+  private readonly vmSource: UiViewModelSource;
+
+  private runState: RunState | null;
+  private currentVm: UiViewModel;
+  private stageDungeonView: DungeonRenderView;
+
+  private readonly chasingTrails = new Map<string, Point[]>();
+  private readonly pactedEncounterIds = new Set<string>();
+  private activeBattleEncounterId: string | null = null;
+  private lastEncounterInitiatedBy: 'player' | 'enemy' | null = null;
+  private battleOutroView: BattleView | null = null;
+  private battleOutroRemainingSec = 0;
+  private battleOutroHideFoePlate = false;
+
+  private readonly persistRun: boolean;
+  private readonly persistMeta: boolean;
+  private readonly metaProtected: boolean;
+  private metaProgress: MetaProgress | null = null;
+  private saveNotice: SaveNoticeView | null = null;
+  private hasSavedProgress = false;
+
+  private uiContainer: HTMLElement | null = null;
+  private hud: HudController | null = null;
+  private codexModal: CodexModalController | null = null;
+  private stageTexture: Phaser.Textures.CanvasTexture | null = null;
+  private stageCtx: CanvasRenderingContext2D | null = null;
+  private stageImage: Phaser.GameObjects.Image | null = null;
+
+  private elapsedSec = 0;
+  private frameAccumSec = 0;
+  private stageDirty = true;
+  private cleanedUp = false;
+
+  private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    this.onKeyDown(event);
+  };
+
+  private readonly handlePointerDown = (): void => {
+    this.unlockAudioIfNeeded();
+  };
+
+  private readonly handlePageHide = (): void => {
+    this.flushSaveSilently();
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.flushSaveSilently();
+    }
+  };
+
+  constructor(options?: ExploreSceneOptions) {
+    super({ key: 'ExploreScene' });
+    this.uiContainerOption = options?.uiContainer;
+    this.previewScenario = resolvePreviewScenario();
+    this.isPreview = this.previewScenario !== null;
+    this.audio = new NightcodexAudio();
+    this.vfx = new BattleVfxDirector({ reducedMotion: detectReducedMotion() });
+
+    if (this.previewScenario !== null) {
+      this.persistRun = false;
+      this.persistMeta = false;
+      this.metaProtected = false;
+      this.runState = null;
+      this.vmSource = createPreviewViewModelSource(this.previewScenario);
+    } else {
+      const search = typeof window !== 'undefined' ? window.location.search : '';
+      const bootQuery = parseBootQuery(search);
+      const isIsolatedBoot =
+        !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
+      const metaRes = isIsolatedBoot
+        ? ({ status: 'empty', reason: 'not_found' } as const)
+        : loadMetaSave();
+      const runRes = isIsolatedBoot
+        ? ({ status: 'empty', reason: 'not_found' } as const)
+        : loadRunSave();
+      const bootPlan = resolveBootPlan(bootQuery, metaRes, runRes, {
+        defaultSeed: DEFAULT_SEED,
+        defaultFloors: DEFAULT_MAX_FLOORS,
+      });
+
+      const metaDegraded =
+        metaRes.status === 'corrupted' || metaRes.status === 'version_mismatch';
+      const runDegraded =
+        runRes.status === 'corrupted' || runRes.status === 'version_mismatch';
+
+      this.persistRun = bootPlan.persistRun;
+      this.persistMeta = bootPlan.persistMeta && !metaDegraded;
+      this.metaProtected = metaDegraded;
+      this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
+
+      if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
+        this.runState = bootPlan.resumedState;
+        this.activeBattleEncounterId = bootPlan.resumedState.battle?.encounterId ?? null;
+        this.hasSavedProgress = true;
+      } else {
+        this.runState = createRun(bootPlan.seed, {
+          starterParty: DEFAULT_STARTER_PARTY,
+          maxFloors: bootPlan.maxFloors,
+          content: CONTENT_PACK,
+          ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
+          ...(bootPlan.initialUnlockedRelicIds !== undefined
+            ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
+            : {}),
+        });
+        if (this.persistRun) {
+          const runWrite = saveRunState(this.runState);
+          if (runWrite.ok) {
+            this.hasSavedProgress = true;
+          }
+        }
+        if (this.persistMeta && this.metaProgress === null && !metaDegraded) {
+          this.metaProgress = mergeMetaFromRun(null, this.runState);
+          const metaWrite = saveMetaProgress(this.metaProgress);
+          if (metaWrite.ok) {
+            this.hasSavedProgress = true;
+          }
+        }
+      }
+
+      this.saveNotice = resolveBootSaveNotice(
+        bootPlan.notice,
+        metaDegraded,
+        runDegraded,
+        this.runState,
+      );
+
+      this.vmSource = createLiveViewModelSource(
+        () => {
+          if (this.runState === null) {
+            throw new Error('Live RunState is unavailable');
+          }
+          return this.runState;
+        },
+        { content: CONTENT_PACK, getAudioMuted: () => this.audio.isMuted() },
+      );
+    }
+
+    this.currentVm = this.readSnapshot();
+    this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
+  }
+
+  public create(): void {
+    this.cleanedUp = false;
+    this.elapsedSec = 0;
+    this.frameAccumSec = 0;
+    this.stageDirty = true;
+
+    this.uiContainer = this.resolveUiContainer();
+
+    if (this.textures.exists(STAGE_TEXTURE_KEY)) {
+      this.textures.remove(STAGE_TEXTURE_KEY);
+    }
+    const canvasTex = this.textures.createCanvas(
+      STAGE_TEXTURE_KEY,
+      VIEWPORT.width,
+      VIEWPORT.height,
+    );
+    this.stageTexture = canvasTex;
+    this.stageCtx = canvasTex !== null ? canvasTex.getContext() : null;
+    if (canvasTex !== null) {
+      this.stageImage = this.add.image(
+        VIEWPORT.width / 2,
+        VIEWPORT.height / 2,
+        STAGE_TEXTURE_KEY,
+      );
+    }
+
+    if (this.uiContainer !== null) {
+      this.hud = mountHud(this.uiContainer, {
+        onSelectPartySlot: (slotIndex: number) => {
+          this.unlockAudioIfNeeded();
+          if (!this.isPreview && !this.codexModal?.isOpen()) {
+            this.dispatch({ type: 'switch_active', memberIndex: slotIndex });
+          }
+        },
+        onOpenCodex: () => {
+          this.unlockAudioIfNeeded();
+          this.toggleCodex();
+        },
+        onToggleMute: () => {
+          this.unlockAudioIfNeeded();
+          this.toggleMute();
+        },
+        onUseSkill: (skillIndex: number) => {
+          this.unlockAudioIfNeeded();
+          if (!this.isPreview && !this.codexModal?.isOpen()) {
+            this.dispatch({ type: 'use_skill', skillIndex });
+          }
+        },
+        onAttemptPact: () => {
+          this.unlockAudioIfNeeded();
+          if (!this.isPreview && !this.codexModal?.isOpen()) {
+            this.dispatch({ type: 'attempt_pact' });
+          }
+        },
+        onFlee: () => {
+          this.unlockAudioIfNeeded();
+          if (!this.isPreview && !this.codexModal?.isOpen()) {
+            this.dispatch({ type: 'flee' });
+          }
+        },
+        onManualSave: () => {
+          this.unlockAudioIfNeeded();
+          this.flushSaveManually();
+        },
+      });
+
+      this.codexModal = mountCodexModal(this.uiContainer, () => {
+        this.audio.playCue('ui-click', { variant: 'focus' });
+      });
+
+      this.uiContainer.addEventListener('pointerdown', this.handlePointerDown);
+    }
+
+    if (!this.isPreview && typeof window !== 'undefined') {
+      window.addEventListener('pagehide', this.handlePageHide);
+    }
+    if (!this.isPreview && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+
+    this.input.on('pointerdown', this.handlePointerDown);
+    this.input.keyboard?.on('keydown', this.handleKeyDown);
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.teardownResources();
+    });
+    this.events.once(Phaser.Scenes.Events.DESTROY, () => {
+      this.teardownResources();
+    });
+
+    this.refreshViewModel();
+    this.redrawStage();
+  }
+
+  public override update(_time: number, delta: number): void {
+    const rawDtSec = Number.isFinite(delta) ? delta / 1000 : 0;
+    const dtSec = clamp(rawDtSec, 0, MAX_DELTA_SEC);
+    if (dtSec <= 0) {
+      return;
+    }
+
+    this.elapsedSec += dtSec;
+    if (this.battleOutroRemainingSec > 0) {
+      this.battleOutroRemainingSec = Math.max(0, this.battleOutroRemainingSec - dtSec);
+      if (this.battleOutroRemainingSec <= 0) {
+        this.battleOutroView = null;
+        this.battleOutroHideFoePlate = false;
+        this.vfx.clear();
+        this.stageDirty = true;
+      }
+    }
+    this.vfx.update(dtSec);
+
+    const hasActiveVfx =
+      this.battleOutroRemainingSec > 0 ||
+      this.vfx.getActiveEffectCount() > 0 ||
+      this.vfx.getActiveParticleCount() > 0;
+    this.frameAccumSec += dtSec;
+
+    if (this.stageDirty || hasActiveVfx || this.frameAccumSec >= STAGE_FRAME_INTERVAL_SEC) {
+      this.frameAccumSec = 0;
+      this.stageDirty = false;
+      this.redrawStage();
+    }
+  }
+
+  private resolveUiContainer(): HTMLElement | null {
+    if (this.uiContainerOption !== undefined) {
+      return this.uiContainerOption;
+    }
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    const parent = this.game.canvas?.parentElement;
+    if (parent instanceof HTMLElement) {
+      return parent;
+    }
+    const app = document.getElementById('app');
+    return app instanceof HTMLElement ? app : document.body;
+  }
+
+  private readSnapshot(): UiViewModel {
+    const snapshot = this.vmSource.getSnapshot();
+    if (this.isPreview) {
+      const muted = this.audio.isMuted();
+      if (snapshot.audioMuted !== muted) {
+        return { ...snapshot, audioMuted: muted };
+      }
+      return snapshot;
+    }
+    const saveStatusLabel =
+      this.metaProtected || this.saveNotice?.tone === 'warn'
+        ? '⚠ 存档异常'
+        : this.hasSavedProgress && (this.persistRun || this.persistMeta)
+          ? '✓ 进度已保存'
+          : null;
+    if (this.saveNotice !== null || saveStatusLabel !== null) {
+      return {
+        ...snapshot,
+        ...(saveStatusLabel !== null ? { saveStatusLabel } : {}),
+        ...(this.saveNotice !== null ? { saveNotice: this.saveNotice } : {}),
+      };
+    }
+    return snapshot;
+  }
+
+  private flushSaveSilently(): void {
+    if (this.isPreview || this.runState === null || (!this.persistRun && !this.persistMeta)) {
+      return;
+    }
+    const state = this.runState;
+    const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
+    if (this.persistRun) {
+      if (isTerminal) {
+        clearRunSave();
+      } else if (saveRunState(state).ok) {
+        this.hasSavedProgress = true;
+      }
+    }
+    if (this.persistMeta) {
+      this.metaProgress = mergeMetaFromRun(this.metaProgress, state);
+      if (saveMetaProgress(this.metaProgress).ok) {
+        this.hasSavedProgress = true;
+      }
+    }
+  }
+
+  private flushSaveManually(): void {
+    if (this.isPreview || this.runState === null) {
+      return;
+    }
+    if (!this.persistRun && !this.persistMeta) {
+      this.saveNotice = {
+        tone: 'saved',
+        text: '当前为隔离试玩会话（带 ?seed= 或 ?fresh=1 参数，不覆写本地存档）',
+      };
+      this.refreshViewModel();
+      return;
+    }
+
+    const state = this.runState;
+    const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
+    let runAttempted = false;
+    let runOk = true;
+    let metaAttempted = false;
+    let metaOk = true;
+
+    if (this.persistRun) {
+      if (isTerminal) {
+        clearRunSave();
+      } else {
+        runAttempted = true;
+        runOk = saveRunState(state).ok;
+      }
+    }
+    if (this.persistMeta) {
+      metaAttempted = true;
+      this.metaProgress = mergeMetaFromRun(this.metaProgress, state);
+      metaOk = saveMetaProgress(this.metaProgress).ok;
+    }
+
+    const anyWriteAttempted = runAttempted || metaAttempted;
+    const allWritesOk = runOk && metaOk;
+
+    if (anyWriteAttempted && allWritesOk) {
+      this.hasSavedProgress = true;
+      const boundCount = state.codex.pactedSpeciesCount;
+      const totalCount = Math.max(state.codex.totalSpeciesCount, CONTENT_PACK.species.length);
+      this.saveNotice = this.metaProtected
+        ? {
+            tone: 'warn',
+            text: `✓ 局内进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（原异常兽谱槽位保持未覆盖）`,
+          }
+        : {
+            tone: 'saved',
+            text: `✓ 进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
+          };
+      this.audio.playCue('ui-click', { variant: 'confirm' });
+    } else if (!anyWriteAttempted && isTerminal && this.metaProtected) {
+      this.saveNotice = {
+        tone: 'warn',
+        text: '本局已结算（原异常兽谱槽位保持未覆盖）',
+      };
+    } else {
+      this.saveNotice = {
+        tone: 'warn',
+        text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+      };
+    }
+    this.refreshViewModel();
+  }
+
+  private refreshViewModel(): void {
+    this.currentVm = this.readSnapshot();
+    this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
+    this.hud?.update(this.currentVm, { isPreview: this.isPreview });
+    if (this.codexModal?.isOpen()) {
+      this.codexModal.update(this.currentVm.codex);
+    }
+    this.stageDirty = true;
+  }
+
+  private unlockAudioIfNeeded(): void {
+    if (this.audio.isUnlocked()) {
+      return;
+    }
+    if (this.audio.unlock()) {
+      this.syncAmbience();
+    }
+  }
+
+  private syncAmbience(): void {
+    if (!this.audio.isUnlocked()) {
+      return;
+    }
+    const isBossContext =
+      this.runState?.dungeon.isBossFloor === true || this.currentVm.battle?.isBoss === true;
+    this.audio.startAmbience(isBossContext ? 'boss' : 'normal');
+  }
+
+  private toggleCodex(): void {
+    if (this.codexModal === null) {
+      return;
+    }
+    if (this.codexModal.isOpen()) {
+      this.codexModal.close();
+      return;
+    }
+    this.codexModal.open(this.currentVm.codex);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+  }
+
+  private toggleMute(): void {
+    const muted = this.audio.toggleMuted();
+    if (!muted) {
+      this.syncAmbience();
+      this.audio.playCue('ui-click', { variant: 'focus' });
+    }
+    this.refreshViewModel();
+  }
+
+  private onKeyDown(event: KeyboardEvent): void {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    if (isEditableTarget(event.target)) {
+      return;
+    }
+
+    this.unlockAudioIfNeeded();
+
+    if (event.code === 'KeyC' && !event.repeat) {
+      event.preventDefault();
+      this.toggleCodex();
+      return;
+    }
+
+    if (event.code === 'KeyM' && !event.repeat) {
+      event.preventDefault();
+      this.toggleMute();
+      return;
+    }
+
+    if (this.codexModal?.isOpen()) {
+      if (event.code === 'Space') {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (PREVENT_DEFAULT_CODES.has(event.code)) {
+      event.preventDefault();
+    }
+
+    if (event.code === 'Escape' && !event.repeat) {
+      this.vfx.skipBossIntro();
+      this.stageDirty = true;
+      return;
+    }
+
+    if (this.isPreview) {
+      return;
+    }
+
+    const input = this.mapKeyToInput(event.code, event.repeat);
+    if (input !== null) {
+      if (event.code === 'Enter') {
+        event.preventDefault();
+      }
+      this.dispatch(input);
+    }
+  }
+
+  private mapKeyToInput(code: string, isRepeat: boolean): Input | null {
+    const inBattle = this.runState?.phase === 'battle' && this.runState.battle !== null;
+
+    if (inBattle) {
+      if (isRepeat) {
+        return null;
+      }
+      if (code === 'Space' || code === 'Enter' || code === 'KeyJ') {
+        return {
+          type: 'use_skill',
+          skillIndex: this.currentVm.battle?.activeSkills?.[0]?.skillIndex ?? 0,
+        };
+      }
+      if (code === 'KeyK') {
+        const activeSkills = this.currentVm.battle?.activeSkills;
+        if (activeSkills !== undefined) {
+          const second = activeSkills[1];
+          return second !== undefined ? { type: 'use_skill', skillIndex: second.skillIndex } : null;
+        }
+        return { type: 'use_skill', skillIndex: 1 };
+      }
+      if (code === 'KeyL') {
+        const third = this.currentVm.battle?.activeSkills?.[2];
+        return third !== undefined ? { type: 'use_skill', skillIndex: third.skillIndex } : null;
+      }
+      if (code === 'KeyP') {
+        return { type: 'attempt_pact' };
+      }
+      if (code === 'Digit1') {
+        return { type: 'switch_active', memberIndex: 0 };
+      }
+      if (code === 'Digit2') {
+        return { type: 'switch_active', memberIndex: 1 };
+      }
+      if (code === 'Digit3') {
+        return { type: 'switch_active', memberIndex: 2 };
+      }
+      if (code === 'KeyF') {
+        return { type: 'flee' };
+      }
+      if (code === 'KeyR') {
+        return { type: 'restart' };
+      }
+      return null;
+    }
+
+    const dir = KEY_TO_DIR[code];
+    if (dir !== undefined) {
+      return { type: 'move', dir };
+    }
+    if (code === 'Space') {
+      return { type: 'wait' };
+    }
+    if (isRepeat) {
+      return null;
+    }
+    if (code === 'KeyE' || code === 'Enter') {
+      return { type: 'interact' };
+    }
+    if (code === 'KeyF') {
+      return { type: 'flee' };
+    }
+    if (code === 'KeyR') {
+      return { type: 'restart' };
+    }
+    if (code === 'Digit1') {
+      return { type: 'switch_active', memberIndex: 0 };
+    }
+    if (code === 'Digit2') {
+      return { type: 'switch_active', memberIndex: 1 };
+    }
+    if (code === 'Digit3') {
+      return { type: 'switch_active', memberIndex: 2 };
+    }
+    return null;
+  }
+
+  private dispatch(input: Input): void {
+    if (this.isPreview || this.runState === null) {
+      return;
+    }
+
+    const prevState = this.runState;
+    const prevBattleView = this.currentVm.battle;
+    if (this.battleOutroRemainingSec > 0) {
+      this.battleOutroView = null;
+      this.battleOutroRemainingSec = 0;
+      this.battleOutroHideFoePlate = false;
+      this.vfx.clear();
+    }
+
+    const nextState = step(prevState, input, CONTENT_PACK);
+    this.runState = nextState;
+    this.saveNotice = null;
+    this.persistProgressAfterStep(prevState, nextState, input);
+    this.updatePresentationState(input, nextState, prevBattleView);
+    this.refreshViewModel();
+    this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
+    this.syncAmbience();
+    this.stageDirty = false;
+    this.frameAccumSec = 0;
+    this.redrawStage();
+  }
+
+  private persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void {
+    const isTerminal = nextState.phase === 'victory' || nextState.phase === 'gameover';
+    const wasTerminal = prevState.phase === 'victory' || prevState.phase === 'gameover';
+
+    if (this.persistRun) {
+      if (isTerminal) {
+        clearRunSave();
+      } else if (saveRunState(nextState).ok) {
+        this.hasSavedProgress = true;
+      }
+    }
+
+    if (this.persistMeta) {
+      const justTerminated = !wasTerminal && isTerminal;
+      const justWon = !wasTerminal && nextState.phase === 'victory';
+      const shouldPersistMeta =
+        justTerminated ||
+        input.type === 'restart' ||
+        hasCodexChanged(prevState.codex, nextState.codex) ||
+        hasNewRelics(this.metaProgress, nextState) ||
+        nextState.floor > (this.metaProgress?.bestFloor ?? 0);
+      if (shouldPersistMeta) {
+        this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
+          incrementCompleted: justWon,
+          incrementAttempted: justTerminated,
+        });
+        if (saveMetaProgress(this.metaProgress).ok) {
+          this.hasSavedProgress = true;
+        }
+      }
+    }
+  }
+
+  private updatePresentationState(
+    input: Input,
+    nextState: RunState,
+    prevBattleView: BattleView | null,
+  ): void {
+    const descended = nextState.lastEvents.some((ev) => ev.type === 'floor_descended');
+    if (input.type === 'restart' || descended) {
+      this.chasingTrails.clear();
+      this.pactedEncounterIds.clear();
+      this.activeBattleEncounterId = null;
+      this.lastEncounterInitiatedBy = null;
+      this.battleOutroView = null;
+      this.battleOutroRemainingSec = 0;
+      this.battleOutroHideFoePlate = false;
+      this.vfx.clear();
+    }
+
+    if (nextState.battle !== null) {
+      this.activeBattleEncounterId = nextState.battle.encounterId;
+    }
+
+    let pactSucceeded = false;
+    let hadBattleFinishStrike = false;
+    let hadFlee = false;
+    for (const ev of nextState.lastEvents) {
+      if (ev.type === 'encounter_moved') {
+        if (ev.aiState === 'chasing') {
+          const existing = this.chasingTrails.get(ev.encounterId) ?? [];
+          const trail = [...existing];
+          const lastPoint = trail[trail.length - 1];
+          if (lastPoint === undefined || !samePoint(lastPoint, ev.from)) {
+            trail.push(ev.from);
+          }
+          trail.push(ev.to);
+          const trimmed =
+            trail.length > MAX_TRAIL_POINTS
+              ? trail.slice(trail.length - MAX_TRAIL_POINTS)
+              : trail;
+          this.chasingTrails.set(ev.encounterId, trimmed);
+        } else {
+          this.chasingTrails.delete(ev.encounterId);
+        }
+      } else if (ev.type === 'encounter_triggered') {
+        this.lastEncounterInitiatedBy = ev.initiatedBy;
+        this.activeBattleEncounterId = ev.encounterId;
+      } else if (ev.type === 'pact_resolved' && ev.succeeded) {
+        pactSucceeded = true;
+        if (this.activeBattleEncounterId !== null) {
+          this.pactedEncounterIds.add(this.activeBattleEncounterId);
+        }
+      } else if (ev.type === 'unit_fainted' || ev.type === 'attack_resolved') {
+        hadBattleFinishStrike = true;
+      } else if (ev.type === 'fled') {
+        hadFlee = true;
+      }
+    }
+
+    if (nextState.phase !== 'battle') {
+      this.lastEncounterInitiatedBy = null;
+      this.activeBattleEncounterId = null;
+      const keepOutro =
+        prevBattleView !== null &&
+        nextState.phase === 'explore' &&
+        !hadFlee &&
+        (pactSucceeded || hadBattleFinishStrike);
+      if (keepOutro) {
+        const closingEvents = projectSimBattleEvents(
+          nextState.lastEvents,
+          nextState.tick,
+          nextState.party.members,
+        );
+        if (closingEvents.length > 0) {
+          this.battleOutroView = {
+            ...prevBattleView,
+            recentEvents: closingEvents,
+          };
+          this.battleOutroRemainingSec = pactSucceeded ? 0.82 : 0.42;
+          this.battleOutroHideFoePlate = pactSucceeded;
+        } else {
+          this.battleOutroView = null;
+          this.battleOutroRemainingSec = 0;
+          this.battleOutroHideFoePlate = false;
+          this.vfx.clear();
+        }
+      } else {
+        this.battleOutroView = null;
+        this.battleOutroRemainingSec = 0;
+        this.battleOutroHideFoePlate = false;
+        this.vfx.clear();
+      }
+    }
+
+    const activeChasingIds = new Set<string>();
+    for (const enc of nextState.dungeon.encounters) {
+      if (!enc.resolved && enc.aiState === 'chasing') {
+        activeChasingIds.add(enc.id);
+      }
+    }
+    for (const trailId of this.chasingTrails.keys()) {
+      if (!activeChasingIds.has(trailId)) {
+        this.chasingTrails.delete(trailId);
+      }
+    }
+  }
+
+  private triggerFeedbackForStep(
+    state: RunState,
+    vm: UiViewModel,
+    prevBattleView: BattleView | null,
+  ): void {
+    let playedBattleAudio = false;
+    const feedbackBattle = vm.battle ?? this.battleOutroView;
+    if (feedbackBattle !== null && feedbackBattle.recentEvents.length > 0) {
+      const layoutBattle = vm.battle ?? prevBattleView ?? feedbackBattle;
+      const { allies, foes } = resolveBattleUnits(layoutBattle);
+      const posById = new Map<string, Point2D>();
+      const elemById = new Map<string, ElementId>();
+
+      for (const entry of allies) {
+        posById.set(entry.unit.instanceId, entry.pos);
+        elemById.set(entry.unit.instanceId, entry.unit.element);
+      }
+      for (const entry of foes) {
+        posById.set(entry.unit.instanceId, entry.pos);
+        elemById.set(entry.unit.instanceId, entry.unit.element);
+      }
+
+      for (const battleEv of feedbackBattle.recentEvents) {
+        this.triggerBattleEventFeedback(battleEv, layoutBattle, posById, elemById);
+        playedBattleAudio = true;
+      }
+    }
+
+    for (const ev of state.lastEvents) {
+      switch (ev.type) {
+        case 'moved':
+          this.audio.playCue('footstep');
+          break;
+        case 'shrine_claimed':
+          this.audio.playCue('heal');
+          break;
+        case 'unit_fainted':
+          this.audio.playCue('unit-defeat');
+          break;
+        case 'floor_descended':
+          this.audio.playCue(ev.isBossFloor ? 'boss-gong' : 'ui-click', {
+            variant: 'confirm',
+          });
+          break;
+        case 'fled':
+          this.audio.playCue(ev.succeeded ? 'unit-swap' : 'ui-click', {
+            variant: 'focus',
+          });
+          break;
+        case 'active_switched':
+          if (!playedBattleAudio) {
+            this.audio.playCue('unit-swap');
+          }
+          break;
+        case 'encounter_triggered':
+          if (ev.tier !== 'boss' && !playedBattleAudio) {
+            this.audio.playCue('ui-click', { variant: 'confirm' });
+          }
+          break;
+        case 'run_restarted':
+          this.audio.playCue('ui-click', { variant: 'confirm' });
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  private triggerBattleEventFeedback(
+    battleEv: BattleEventView,
+    battle: BattleView,
+    posById: ReadonlyMap<string, Point2D>,
+    elemById: ReadonlyMap<string, ElementId>,
+  ): void {
+    const isSwap = battleEv.kind === 'swap';
+    const sourcePos = isSwap
+      ? BATTLE_FIXED_ANCHORS.swapLanding
+      : battleEv.sourceId !== null
+        ? posById.get(battleEv.sourceId)
+        : undefined;
+    const targetPos = isSwap
+      ? BATTLE_STAGE_SLOTS.allyBack
+      : battleEv.targetId !== null
+        ? posById.get(battleEv.targetId)
+        : undefined;
+    const element =
+      (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
+      (battleEv.targetId !== null ? elemById.get(battleEv.targetId) : undefined);
+
+    this.vfx.trigger(battleEv, {
+      ...(sourcePos !== undefined ? { sourcePos } : {}),
+      ...(targetPos !== undefined ? { targetPos } : {}),
+      ...(element !== undefined ? { element } : {}),
+      ...(battle.binding !== null ? { bindChancePct: battle.binding.chancePct } : {}),
+      codexButtonPos: { x: 1096, y: 24 },
+    });
+    this.audio.playBattleEvent(battleEv, element);
+  }
+
+  private redrawStage(): void {
+    const ctx = this.stageCtx;
+    const tex = this.stageTexture;
+    if (ctx === null || tex === null) {
+      return;
+    }
+
+    const vm = this.currentVm;
+    const w = VIEWPORT.width;
+    const h = VIEWPORT.height;
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    if (vm.phase === 'battle' && vm.battle !== null) {
+      this.renderBattleStage(ctx, vm.battle, w, h, false);
+    } else if (this.battleOutroView !== null && this.battleOutroRemainingSec > 0) {
+      this.renderBattleStage(ctx, this.battleOutroView, w, h, this.battleOutroHideFoePlate);
+    } else if (vm.phase === 'victory' || vm.phase === 'gameover') {
+      this.renderSettlementStage(ctx, vm, w, h);
+    } else {
+      this.renderExploreStage(ctx, vm, w, h);
+    }
+
+    ctx.restore();
+    tex.refresh();
+  }
+
+  // ===========================================================================
+  // Explore Stage
+  // ===========================================================================
+
+  private renderExploreStage(
+    ctx: CanvasRenderingContext2D,
+    vm: UiViewModel,
+    width: number,
+    height: number,
+  ): void {
+    drawDungeonViewport(ctx, this.stageDungeonView, width, height, this.elapsedSec);
+
+    if (this.stageDungeonView.width <= 0 || this.stageDungeonView.height <= 0) {
+      return;
+    }
+
+    const metrics = computeViewportMetrics(this.stageDungeonView, width, height);
+    const { tileSize, originX, originY } = metrics;
+
+    // Subtle sealed ward ring if stairs are locked and currently visible
+    if (this.runState !== null && !this.runState.dungeon.stairsUnlocked) {
+      const stairsPos = this.runState.dungeon.stairsPos;
+      if (isTileVisible(this.runState.dungeon, stairsPos)) {
+        const sx = originX + (stairsPos.x + 0.5) * tileSize;
+        const sy = originY + (stairsPos.y + 0.5) * tileSize;
+        ctx.save();
+        ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.85);
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.arc(sx, sy, tileSize * 0.42, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Pass A0: Resolved encounter remnants (ash cross for defeated, jade seal ring for pacted)
+    if (this.runState !== null) {
+      this.drawResolvedRemnants(ctx, this.runState.dungeon, metrics);
+    }
+
+    // Pass A: Chasing beast movement trails (strictly clipped to currently visible tiles)
+    if (this.runState !== null) {
+      this.drawChasingTrails(ctx, this.runState.dungeon, metrics);
+    }
+
+    // Pass B: Visible unresolved wild encounters
+    const visibleSprites = this.collectVisibleEncounterSprites(vm);
+    const playerPos: Point = { x: vm.dungeon.playerX, y: vm.dungeon.playerY };
+    let hasAdjacentEncounter = false;
+
+    for (const enc of visibleSprites) {
+      const cx = originX + (enc.pos.x + 0.5) * tileSize;
+      const cy = originY + (enc.pos.y + 0.5) * tileSize;
+      if (cx + tileSize < 0 || cx - tileSize > width || cy + tileSize < 0 || cy - tileSize > height) {
+        continue;
+      }
+
+      const dist = manhattan(enc.pos, playerPos);
+      if (dist <= 1) {
+        hasAdjacentEncounter = true;
+      }
+
+      const visual = resolveVisualClanForSpecies(enc.speciesId, CONTENT_PACK);
+      this.drawEncounterFloorRing(ctx, cx, cy, tileSize, enc.tier, enc.chasing);
+
+      drawCreature(
+        ctx,
+        {
+          speciesId: enc.speciesId,
+          clan: visual.clan,
+          element: visual.element,
+          isBoss: enc.tier === 'boss',
+          facing: enc.pos.x >= playerPos.x ? 'left' : 'right',
+        },
+        cx,
+        cy,
+        Math.round(tileSize * 0.88),
+        this.elapsedSec,
+      );
+
+      if (enc.chasing || enc.tier === 'boss') {
+        const label = enc.chasing ? `追击 · 距${dist}` : `镇守 · 距${dist}`;
+        this.drawEncounterStatusPill(ctx, cx, cy + tileSize * 0.5 + 4, label, enc.chasing, width);
+      }
+    }
+
+    // Pass C: Player token top-pass if any encounter is within Manhattan distance <= 1
+    if (hasAdjacentEncounter) {
+      const playerCx = originX + (playerPos.x + 0.5) * tileSize;
+      const playerCy = originY + (playerPos.y + 0.5) * tileSize;
+      drawPlayerToken(ctx, playerCx, playerCy, tileSize, this.elapsedSec);
+    }
+
+    // Pass D: Contextual stairs prompt pill when standing on stairs
+    if (this.isPlayerOnStairs(vm)) {
+      const unlocked =
+        this.runState !== null
+          ? this.runState.dungeon.stairsUnlocked
+          : vm.dungeon.stairsUnlocked !== false;
+      this.drawStairsPromptPill(ctx, width, unlocked);
+    }
+  }
+
+  private collectVisibleEncounterSprites(vm: UiViewModel): readonly StageEncounterSprite[] {
+    if (this.runState !== null) {
+      const dungeon = this.runState.dungeon;
+      const sprites: StageEncounterSprite[] = [];
+      for (const enc of dungeon.encounters) {
+        if (enc.resolved) {
+          continue;
+        }
+        if (dungeon.visible[enc.pos.y * dungeon.width + enc.pos.x] !== true) {
+          continue;
+        }
+        sprites.push({
+          id: enc.id,
+          speciesId: enc.speciesId,
+          pos: enc.pos,
+          tier: enc.tier,
+          chasing: enc.aiState === 'chasing',
+        });
+      }
+      return sprites;
+    }
+
+    // Preview mode: draw procedural creatures for visible encounter/boss markers
+    const previewSprites: StageEncounterSprite[] = [];
+    for (const cell of vm.dungeon.cells) {
+      if (cell.fog !== 'visible') {
+        continue;
+      }
+      if (cell.marker === 'boss') {
+        previewSprites.push({
+          id: `preview_boss_${cell.x}_${cell.y}`,
+          speciesId: 'stele_seal_07',
+          pos: { x: cell.x, y: cell.y },
+          tier: 'boss',
+          chasing: cell.chasing === true,
+        });
+      } else if (cell.marker === 'encounter') {
+        previewSprites.push({
+          id: `preview_enc_${cell.x}_${cell.y}`,
+          speciesId: (cell.x + cell.y) % 2 === 0 ? 'moss_corrode_04' : 'moon_echo_08',
+          pos: { x: cell.x, y: cell.y },
+          tier: 'common',
+          chasing: cell.chasing === true,
+        });
+      }
+    }
+    return previewSprites;
+  }
+
+  private isPlayerOnStairs(vm: UiViewModel): boolean {
+    if (vm.phase !== 'explore') {
+      return false;
+    }
+    if (this.runState !== null) {
+      return samePoint(this.runState.dungeon.playerPos, this.runState.dungeon.stairsPos);
+    }
+    const cell = vm.dungeon.cells.find(
+      (c) => c.x === vm.dungeon.playerX && c.y === vm.dungeon.playerY,
+    );
+    return cell?.marker === 'exit';
+  }
+
+  private drawResolvedRemnants(
+    ctx: CanvasRenderingContext2D,
+    dungeon: DungeonFloor,
+    metrics: ViewportMetrics,
+  ): void {
+    const { tileSize, originX, originY } = metrics;
+    ctx.save();
+    for (const enc of dungeon.encounters) {
+      if (!enc.resolved) {
+        continue;
+      }
+      const idx = enc.pos.y * dungeon.width + enc.pos.x;
+      const vis = dungeon.visible[idx] === true;
+      const exp = dungeon.explored[idx] === true;
+      if (!vis && !exp) {
+        continue;
+      }
+      const cx = originX + (enc.pos.x + 0.5) * tileSize;
+      const cy = originY + (enc.pos.y + 0.5) * tileSize;
+      const alpha = vis ? 0.65 : 0.3;
+      const wasPacted = this.pactedEncounterIds.has(enc.id);
+      if (wasPacted) {
+        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(cx, cy, tileSize * 0.24, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = withAlpha(PALETTE.jadeBright, alpha * 0.7);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const arm = tileSize * 0.16;
+        ctx.strokeStyle = withAlpha(PALETTE.textMuted, alpha);
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(cx - arm, cy - arm);
+        ctx.lineTo(cx + arm, cy + arm);
+        ctx.moveTo(cx + arm, cy - arm);
+        ctx.lineTo(cx - arm, cy + arm);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawChasingTrails(
+    ctx: CanvasRenderingContext2D,
+    dungeon: DungeonFloor,
+    metrics: ViewportMetrics,
+  ): void {
+    const { tileSize, originX, originY } = metrics;
+
+    ctx.save();
+    for (const enc of dungeon.encounters) {
+      if (enc.resolved || enc.aiState !== 'chasing') {
+        continue;
+      }
+      const trail = this.chasingTrails.get(enc.id);
+      if (trail === undefined || trail.length < 2) {
+        continue;
+      }
+
+      const segmentCount = trail.length - 1;
+      for (let i = 0; i < segmentCount; i += 1) {
+        const ptA = trail[i];
+        const ptB = trail[i + 1];
+        if (
+          ptA === undefined ||
+          ptB === undefined ||
+          !isTileVisible(dungeon, ptA) ||
+          !isTileVisible(dungeon, ptB)
+        ) {
+          continue;
+        }
+
+        const ax = originX + (ptA.x + 0.5) * tileSize;
+        const ay = originY + (ptA.y + 0.5) * tileSize;
+        const bx = originX + (ptB.x + 0.5) * tileSize;
+        const by = originY + (ptB.y + 0.5) * tileSize;
+        const t = (i + 1) / segmentCount;
+
+        // Warm amber-ochre dashed trajectory segment
+        ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.34 + 0.52 * t);
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Glowing midpoint pip
+        ctx.setLineDash([]);
+        ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.38 + 0.55 * t);
+        ctx.beginPath();
+        ctx.arc((ax + bx) * 0.5, (ay + by) * 0.5, 2 + 1.1 * t, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Fading footprint rings along historical steps
+      ctx.setLineDash([]);
+      for (let i = 0; i < segmentCount; i += 1) {
+        const pt = trail[i];
+        if (pt === undefined || !isTileVisible(dungeon, pt)) {
+          continue;
+        }
+        const cx = originX + (pt.x + 0.5) * tileSize;
+        const cy = originY + (pt.y + 0.5) * tileSize;
+        const t = (i + 1) / segmentCount;
+
+        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.28 + 0.54 * t);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 4 + 2.4 * t, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.32 + 0.52 * t);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2 + 1.4 * t, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawEncounterFloorRing(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    tileSize: number,
+    tier: EncounterTier,
+    chasing: boolean,
+  ): void {
+    ctx.save();
+    if (chasing) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.4);
+      const auraR = tileSize * (0.54 + 0.04 * pulse);
+      const aura = ctx.createRadialGradient(cx, cy, tileSize * 0.1, cx, cy, auraR);
+      aura.addColorStop(0, withAlpha(PALETTE.foeOchre, 0.24));
+      aura.addColorStop(0.65, withAlpha(PALETTE.foeOchre, 0.14));
+      aura.addColorStop(1, withAlpha(PALETTE.foeOchre, 0));
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Outer breathing amberBright alert ring
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.8 + 0.2 * pulse);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, tileSize * (0.46 + 0.025 * pulse), 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Inner foeOchre alert ring
+      ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.92);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, tileSize * 0.38, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (tier === 'boss' || tier === 'elite') {
+      const ringColor = tier === 'boss' ? PALETTE.amberPrimary : PALETTE.foeOchre;
+      ctx.fillStyle = withAlpha(ringColor, 0.14);
+      ctx.beginPath();
+      ctx.arc(cx, cy, tileSize * 0.44, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = withAlpha(
+        tier === 'boss' ? PALETTE.amberBright : PALETTE.foeOchre,
+        0.74,
+      );
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, tileSize * 0.42, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.28);
+      ctx.beginPath();
+      ctx.arc(cx, cy, tileSize * 0.39, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.45);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, tileSize * 0.39, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawEncounterStatusPill(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    topY: number,
+    label: string,
+    chasing: boolean,
+    viewportWidth: number,
+  ): void {
+    ctx.save();
+    ctx.font = `600 12px ${FONT_MONO}`;
+    const textW = ctx.measureText(label).width;
+    const pillW = Math.ceil(textW) + 16;
+    const pillH = 20;
+    const pillX = clamp(
+      Math.round(cx - pillW * 0.5),
+      VIEWPORT.safePadding,
+      viewportWidth - VIEWPORT.safePadding - pillW,
+    );
+    const pillY = clamp(Math.round(topY), 60, VIEWPORT.height - 154);
+
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = chasing ? PALETTE.foeOchre : PALETTE.amberPrimary;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawHaloText(
+      ctx,
+      label,
+      pillX + pillW * 0.5,
+      pillY + pillH * 0.5 + 0.5,
+      PALETTE.amberBright,
+      2.5,
+    );
+    ctx.restore();
+  }
+
+  private drawStairsPromptPill(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    unlocked: boolean,
+  ): void {
+    const label = unlocked
+      ? '★ 已立于石阶之上 · 按 [E] 或 [Enter] 下探深层'
+      : '石阶被镇守封印 · 尚不可下探';
+    const accent = unlocked ? PALETTE.jadeBright : PALETTE.dangerCoral;
+
+    ctx.save();
+    ctx.font = `600 13px ${FONT_MONO}`;
+    const textW = ctx.measureText(label).width;
+    const pillW = Math.ceil(textW) + 30;
+    const pillH = 30;
+    const pillX = Math.round((width - pillW) * 0.5);
+    const pillY = 534 - Math.round(pillH * 0.5);
+
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawHaloText(ctx, label, width * 0.5, 534.5, accent, 3);
+    ctx.restore();
+  }
+
+  // ===========================================================================
+  // Battle Stage
+  // ===========================================================================
+
+  private renderBattleStage(
+    ctx: CanvasRenderingContext2D,
+    battle: BattleView,
+    width: number,
+    height: number,
+    hidePrimaryFoePlate = false,
+  ): void {
+    // 1. Underlying nocturnal ruin floor + calm dim veil + radial combat spotlight
+    drawDungeonViewport(ctx, this.stageDungeonView, width, height, this.elapsedSec);
+
+    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+    ctx.fillRect(0, 0, width, height);
+
+    const spotCx = 605;
+    const spotCy = 312;
+    const spotlight = ctx.createRadialGradient(spotCx, spotCy, 36, spotCx, spotCy, 460);
+    spotlight.addColorStop(0, withAlpha(PALETTE.inkWash, 0.28));
+    spotlight.addColorStop(0.55, withAlpha(PALETTE.amberPrimary, 0.06));
+    spotlight.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+    ctx.fillStyle = spotlight;
+    ctx.fillRect(0, 0, width, height);
+
+    const { allies, foes, primaryFoe } = resolveBattleUnits(battle);
+    const cam = this.vfx.getCameraOffset();
+
+    // 2. Combat stage world (subject to damped camera shake)
+    ctx.save();
+    ctx.translate(cam.x, cam.y);
+
+    // Subtle carved stage arena ring linking front positions
+    ctx.save();
+    ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.34);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(605, 356, 330, 62, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Draw back-row pedestals + units first, then front-row pedestals + units
+    const backAllies = allies.filter((u) => !u.isFront);
+    const frontAllies = allies.filter((u) => u.isFront);
+    const backFoes = foes.filter((u) => !u.isFront);
+    const frontFoes = foes.filter((u) => u.isFront);
+
+    for (const entry of backAllies) {
+      this.drawBattleUnitWithPedestal(ctx, entry);
+    }
+    for (const entry of backFoes) {
+      this.drawBattleUnitWithPedestal(ctx, entry);
+      this.drawBackFoeMiniPlate(ctx, entry.unit, entry.pos);
+    }
+    for (const entry of frontAllies) {
+      this.drawBattleUnitWithPedestal(ctx, entry);
+    }
+    for (const entry of frontFoes) {
+      this.drawBattleUnitWithPedestal(ctx, entry);
+    }
+
+    // Fixed Anchor #2: Enemy status plate + telegraphed intent at BATTLE_FIXED_ANCHORS.foePrimaryPlate
+    // Dissolves cleanly on pact success outro so the golden seal banner has unobstructed sky.
+    if (primaryFoe !== null && !hidePrimaryFoePlate) {
+      const leadIntent =
+        battle.enemyIntents?.find((it) => it.actorUid === primaryFoe.instanceId) ??
+        battle.enemyIntents?.[0] ??
+        null;
+      const effectiveHostility =
+        battle.binding?.targetInstanceId === primaryFoe.instanceId &&
+        battle.binding.effectiveHostility !== undefined
+          ? battle.binding.effectiveHostility
+          : primaryFoe.hostility;
+      this.drawEnemyStatusPlate(
+        ctx,
+        primaryFoe,
+        leadIntent,
+        battle.enemyEnrageStacks ?? 0,
+        effectiveHostility,
+      );
+    }
+
+    // Battle VFX director cleanly on top (Fixed Anchor #3 callouts & #4 swap choreography)
+    this.vfx.draw(ctx, width, height);
+    ctx.restore();
+
+    // Fixed Anchor #1: Invariant Turn Order Rail at BATTLE_FIXED_ANCHORS.turnOrderRail (640, 68)
+    this.drawFixedTurnOrderRail(ctx, battle, primaryFoe);
+  }
+
+  private drawBattleUnitWithPedestal(
+    ctx: CanvasRenderingContext2D,
+    entry: PositionedBattleUnit,
+  ): void {
+    const { unit, pos, size, isFront } = entry;
+    const plinthY = pos.y + size * 0.37;
+
+    if (unit.side === 'ally') {
+      drawOctagonalPlinth(ctx, pos.x, plinthY, size * 0.56, size * 0.19, isFront);
+    } else {
+      drawDiamondPlinth(
+        ctx,
+        pos.x,
+        plinthY,
+        size * 0.62,
+        size * 0.21,
+        isFront,
+        unit.isBoss,
+      );
+    }
+
+    const tf = this.vfx.getUnitTransform(unit.instanceId);
+    const faintedAlpha = unit.hp <= 0 ? 0.34 : 1;
+    ctx.save();
+    ctx.globalAlpha *= tf.alpha * faintedAlpha;
+    ctx.translate(pos.x + tf.offsetX, pos.y + tf.offsetY);
+    ctx.scale(tf.scaleX, tf.scaleY);
+
+    drawCreature(
+      ctx,
+      {
+        speciesId: unit.speciesId,
+        clan: unit.clan,
+        element: unit.element,
+        affixes: unit.affixes.map((a) => a.id),
+        isBoss: unit.isBoss,
+        facing: unit.side === 'ally' ? 'right' : 'left',
+        hitFlash: tf.hitFlash,
+      },
+      0,
+      0,
+      size,
+      this.elapsedSec,
+    );
+    ctx.restore();
+  }
+
+  private drawBackFoeMiniPlate(
+    ctx: CanvasRenderingContext2D,
+    foe: UnitView,
+    pos: Point2D,
+  ): void {
+    const safeHp = safeInt(foe.hp, 0);
+    const safeMaxHp = safeInt(foe.maxHp, 1);
+    const label = `${foe.name} ${safeHp}/${safeMaxHp}`;
+
+    ctx.save();
+    ctx.font = `600 12px ${FONT_MONO}`;
+    const textW = ctx.measureText(label).width;
+    const pillW = Math.ceil(textW) + 18;
+    const pillH = 22;
+    const pillX = Math.round(pos.x - pillW * 0.5);
+    const pillY = Math.round(pos.y + BATTLE_BACK_SPRITE_SIZE * 0.5 + 8);
+
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.78);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawHaloText(ctx, label, pos.x, pillY + pillH * 0.5 + 0.5, PALETTE.textPrimary, 2.5);
+    ctx.restore();
+  }
+
+  private drawFixedTurnOrderRail(
+    ctx: CanvasRenderingContext2D,
+    battle: BattleView,
+    primaryFoe: UnitView | null,
+  ): void {
+    const anchor = BATTLE_FIXED_ANCHORS.turnOrderRail;
+    const isBoss = battle.isBoss === true || primaryFoe?.isBoss === true;
+    const enrageStacks = safeInt(battle.enemyEnrageStacks ?? 0, 0);
+    const turnOrder: readonly TurnOrderSlotView[] =
+      battle.turnOrder && battle.turnOrder.length > 0
+        ? battle.turnOrder
+        : [
+            ...battle.allies
+              .filter((u) => u.isActive && u.hp > 0)
+              .map((u) => ({
+                instanceId: u.instanceId,
+                speciesId: u.speciesId,
+                name: u.name,
+                side: 'ally' as const,
+                clan: u.clan,
+                element: u.element,
+                isCurrent: true,
+              })),
+            ...battle.foes
+              .filter((u) => u.hp > 0)
+              .map((u) => ({
+                instanceId: u.instanceId,
+                speciesId: u.speciesId,
+                name: u.name,
+                side: 'foe' as const,
+                clan: u.clan,
+                element: u.element,
+                isCurrent: false,
+              })),
+          ];
+
+    const slotStride = 40;
+    const slotsWidth = Math.max(1, turnOrder.length) * slotStride;
+    const turnLabel = `第 ${safeInt(battle.turn, 1)} 回合`;
+    const tagLabel =
+      enrageStacks > 0
+        ? `激怒×${enrageStacks}`
+        : isBoss
+          ? '镇守'
+          : this.lastEncounterInitiatedBy === 'enemy'
+            ? '遭追袭'
+            : '先手';
+
+    const railW = Math.min(430, Math.max(250, 96 + slotsWidth + 72));
+    const railH = 38;
+    const railX = Math.round(anchor.x - railW * 0.5);
+    const railY = Math.round(anchor.y - railH * 0.5);
+
+    ctx.save();
+    traceRoundedRect(ctx, railX, railY, railW, railH, 4);
+    ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = enrageStacks > 0 || isBoss ? PALETTE.dangerCoral : PALETTE.borderStrong;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Left: Turn counter
+    ctx.font = `700 12px ${FONT_MONO}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    drawHaloText(ctx, turnLabel, railX + 12, anchor.y + 0.5, PALETTE.amberBright, 2.2);
+
+    // Center: Turn-order actor badges (ally teal square / foe ochre diamond + 24px live creature)
+    const startX = railX + 86;
+    for (let i = 0; i < turnOrder.length; i += 1) {
+      const slot = turnOrder[i];
+      if (!slot) continue;
+      const sx = startX + i * slotStride + 14;
+      const sy = anchor.y + (slot.isCurrent ? 3 : 0);
+      const half = slot.isCurrent ? 14 : 12;
+
+      ctx.save();
+      if (slot.side === 'ally') {
+        traceRoundedRect(ctx, sx - half, sy - half, half * 2, half * 2, 3);
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - half - 1);
+        ctx.lineTo(sx + half + 1, sy);
+        ctx.lineTo(sx, sy + half + 1);
+        ctx.lineTo(sx - half - 1, sy);
+        ctx.closePath();
+      }
+      ctx.fillStyle = PALETTE.bgIndigo;
+      ctx.fill();
+      ctx.strokeStyle = slot.isCurrent
+        ? PALETTE.amberBright
+        : slot.side === 'ally'
+          ? PALETTE.allyTeal
+          : PALETTE.foeOchre;
+      ctx.lineWidth = slot.isCurrent ? 2 : 1.25;
+      ctx.stroke();
+
+      drawCreature(
+        ctx,
+        {
+          speciesId: slot.speciesId,
+          clan: slot.clan,
+          element: slot.element,
+          facing: slot.side === 'ally' ? 'right' : 'left',
+        },
+        sx,
+        sy,
+        22,
+        this.elapsedSec,
+      );
+      ctx.restore();
+
+      if (i < turnOrder.length - 1) {
+        ctx.fillStyle = PALETTE.textMuted;
+        ctx.font = `600 12px ${FONT_MONO}`;
+        ctx.textAlign = 'center';
+        ctx.fillText('›', sx + slotStride * 0.5, anchor.y + 0.5);
+      }
+    }
+
+    // Right: Crisp state tag
+    ctx.font = `700 12px ${FONT_SANS}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    const tagColor =
+      enrageStacks > 0 || isBoss
+        ? PALETTE.dangerCoral
+        : this.lastEncounterInitiatedBy === 'enemy'
+          ? PALETTE.foeOchre
+          : PALETTE.allyTeal;
+    drawHaloText(ctx, tagLabel, railX + railW - 12, anchor.y + 0.5, tagColor, 2.2);
+    ctx.restore();
+  }
+
+  private drawEnemyStatusPlate(
+    ctx: CanvasRenderingContext2D,
+    foe: UnitView,
+    intent: EnemyIntentView | null,
+    enrageStacks: number,
+    effectiveHostility: number,
+  ): void {
+    const plateAnchor = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
+    const plateW = plateAnchor.width;
+    const plateH = intent !== null ? plateAnchor.height : 74;
+    const plateX = Math.round(plateAnchor.cx - plateW * 0.5);
+    const plateY = plateAnchor.y;
+
+    const safeHp = safeInt(foe.hp, 0);
+    const safeMaxHp = safeInt(foe.maxHp, 1);
+    const safeShield = safeInt(foe.shield, 0);
+    const safeWeak = safeInt(foe.weakness, 0);
+    const safeHostility = safeInt(effectiveHostility, 0);
+    const isEnraged = enrageStacks > 0;
+
+    ctx.save();
+    // Framed nocturnal panel backdrop
+    traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 3);
+    ctx.fillStyle = 'rgba(18, 25, 43, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = isEnraged
+      ? PALETTE.dangerCoral
+      : foe.isBoss
+        ? PALETTE.amberPrimary
+        : PALETTE.borderStrong;
+    ctx.lineWidth = isEnraged ? 1.6 : 1.25;
+    ctx.stroke();
+
+    ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.75);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(plateX + 2.5, plateY + 2.5, plateW - 5, plateH - 5);
+
+    // Left semantic accent stripe
+    ctx.fillStyle = isEnraged || foe.isBoss ? PALETTE.dangerCoral : PALETTE.foeOchre;
+    ctx.fillRect(plateX + 1, plateY + 1, 3, plateH - 2);
+
+    // Row 1: Clan emblem (16px) + Element emblem (16px) + Name (14px serif bold) + optional tag
+    const row1Y = plateY + 16;
+    const clan: ClanId = foe.clan;
+    const element: ElementId = foe.element;
+    drawClanEmblem(ctx, clan, plateX + 20, row1Y, SPRITE_SIZES.emblemSmall);
+    drawElementEmblem(ctx, element, plateX + 40, row1Y, SPRITE_SIZES.emblemSmall);
+
+    let nameMaxW = plateW - 66;
+    const rightTag = isEnraged ? `激怒×${enrageStacks}` : foe.isBoss ? '镇守' : null;
+    if (rightTag !== null) {
+      const tagW = isEnraged ? 54 : 38;
+      const tagH = 18;
+      const tagX = plateX + plateW - tagW - 10;
+      const tagY = row1Y - tagH * 0.5;
+      traceRoundedRect(ctx, tagX, tagY, tagW, tagH, 2);
+      ctx.fillStyle = PALETTE.dangerCoral;
+      ctx.fill();
+
+      ctx.font = `700 12px ${FONT_SANS}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = PALETTE.textOnAmber;
+      ctx.fillText(rightTag, tagX + tagW * 0.5, row1Y + 0.5);
+      nameMaxW -= tagW + 8;
+    }
+
+    ctx.font = `700 14px ${FONT_SERIF}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    drawHaloText(ctx, foe.name, plateX + 54, row1Y + 0.5, PALETTE.textPrimary, 2.5, nameMaxW);
+
+    // Row 2: Tabular HP + Shield readout & bar with 135° hatched shield overlay
+    const barX = plateX + 12;
+    const barW = plateW - 24;
+    const readoutY = plateY + 33;
+    const barY = plateY + 42;
+    const barH = 9;
+
+    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    drawHaloText(ctx, `HP ${safeHp}/${safeMaxHp}`, barX, readoutY, PALETTE.textPrimary, 2.2);
+
+    if (safeShield > 0) {
+      ctx.textAlign = 'right';
+      drawHaloText(ctx, `盾 ${safeShield}`, barX + barW, readoutY, PALETTE.allyTeal, 2.2);
+    }
+
+    // Track background
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.fillRect(barX, barY, barW, barH);
+
+    const denom = Math.max(safeMaxHp, safeHp + safeShield);
+    const hpW = Math.round(barW * clamp(safeHp / denom, 0, 1));
+    const shieldW = Math.min(
+      barW - hpW,
+      Math.round(barW * clamp(safeShield / denom, 0, 1)),
+    );
+
+    if (hpW > 0) {
+      ctx.fillStyle = PALETTE.foeOchre;
+      ctx.fillRect(barX, barY, hpW, barH);
+    }
+
+    if (safeShield > 0 && shieldW > 0) {
+      const shX = barX + hpW;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(shX, barY, shieldW, barH);
+      ctx.clip();
+
+      ctx.fillStyle = PALETTE.allyTeal;
+      ctx.fillRect(shX, barY, shieldW, barH);
+
+      // 135° diagonal hatch lines for colorblind-safe shield redundancy
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.42);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let d = -barH; d < shieldW + barH; d += 6) {
+        ctx.moveTo(shX + d, barY + barH);
+        ctx.lineTo(shX + d + barH, barY);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = PALETTE.borderStrong;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+
+    // Row 3: Compact status badges (虚弱 W/5 in weaknessViolet, 敌意 H in foeOchre, 12px)
+    const row3Y = plateY + 62;
+    ctx.font = `600 12px ${FONT_MONO}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+
+    drawStatusGlyph(ctx, 'weakness', barX + 7, row3Y, 13, {
+      color: PALETTE.weaknessViolet,
+    });
+    drawHaloText(
+      ctx,
+      `虚弱 ${safeWeak}/5`,
+      barX + 18,
+      row3Y + 0.5,
+      PALETTE.weaknessViolet,
+      2.2,
+    );
+
+    const hostilityX = plateX + 142;
+    drawStatusGlyph(ctx, 'hostility', hostilityX + 7, row3Y, 13, {
+      color: PALETTE.foeOchre,
+    });
+    drawHaloText(
+      ctx,
+      `敌意 ${safeHostility}`,
+      hostilityX + 18,
+      row3Y + 0.5,
+      PALETTE.foeOchre,
+      2.2,
+    );
+
+    // Row 4: Telegraphed enemy intent strip (front single-target vs full-party sweep)
+    if (intent !== null) {
+      const intentY = plateY + 78;
+      const isSweep = intent.targetRow === 'all';
+      ctx.fillStyle =
+        isSweep || isEnraged ? withAlpha(PALETTE.dangerCoral, 0.16) : withAlpha(PALETTE.inkDeep, 0.72);
+      ctx.fillRect(barX, plateY + 70, barW, 18);
+      ctx.strokeStyle = isSweep || isEnraged ? PALETTE.dangerCoral : PALETTE.borderSubtle;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
+
+      const intentPrefix = isSweep ? '▲ 群攻 · ' : '▶ 前锋 · ';
+      const intentText = `${intentPrefix}预计 ${safeInt(intent.estimatedDamage, 0)} 伤${isSweep ? ' (后排60%)' : ''}`;
+      ctx.font = `600 12px ${FONT_MONO}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(
+        ctx,
+        intentText,
+        plateAnchor.cx,
+        intentY + 1,
+        isSweep || isEnraged ? PALETTE.amberBright : PALETTE.textSecondary,
+        2,
+        barW - 8,
+      );
+    }
+
+    ctx.restore();
+  }
+
+  // ===========================================================================
+  // Victory / Defeat Settlement Overlay
+  // ===========================================================================
+
+  private renderSettlementStage(
+    ctx: CanvasRenderingContext2D,
+    vm: UiViewModel,
+    width: number,
+    height: number,
+  ): void {
+    drawDungeonViewport(ctx, this.stageDungeonView, width, height, this.elapsedSec);
+
+    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+    ctx.fillRect(0, 0, width, height);
+
+    const isVictory =
+      vm.settlement !== null ? vm.settlement.outcome === 'victory' : vm.phase === 'victory';
+    const floorReached =
+      vm.settlement !== null
+        ? safeInt(vm.settlement.floorReached, 1)
+        : safeInt(this.runState?.stats.maxFloorReached ?? vm.dungeon.floor, 1);
+    const turnsElapsed =
+      vm.settlement !== null
+        ? safeInt(vm.settlement.turnsElapsed, 0)
+        : safeInt(this.runState?.stats.stepsTaken ?? vm.dungeon.turn, 0);
+    const relicsCollected =
+      vm.settlement !== null
+        ? safeInt(vm.settlement.relicsCollected, 0)
+        : vm.relics.length;
+    const newlyBoundList = vm.settlement?.newlyBoundSpecies ?? [];
+    const battlesWon = safeInt(vm.settlement?.battlesWon ?? this.runState?.stats.battlesWon ?? 0, 0);
+    const pactsSucc = safeInt(
+      vm.settlement?.pactsSucceeded ?? this.runState?.stats.pactsSucceeded ?? 0,
+      0,
+    );
+    const pactsAtt = safeInt(
+      vm.settlement?.pactsAttempted ?? this.runState?.stats.pactsAttempted ?? 0,
+      0,
+    );
+
+    const tabletW = 540;
+    const tabletH = 224;
+    const centerX = 640;
+    const centerY = 316;
+    const tabletX = Math.round(centerX - tabletW * 0.5);
+    const tabletY = Math.round(centerY - tabletH * 0.5);
+
+    const accentColor = isVictory ? PALETTE.jadeBright : PALETTE.dangerCoral;
+    const title = isVictory ? '【凯旋】夜墟终层已踏破' : '【陨落】夜行探查失利';
+    const statsLine = `深入第 ${floorReached} 层 · 总步数 ${turnsElapsed} · 胜场 ${battlesWon} · 结契 ${pactsSucc}/${pactsAtt} · 遗物 ${relicsCollected}`;
+    const codexLine =
+      newlyBoundList.length > 0
+        ? `兽谱留存（${vm.codex.boundSpeciesCount}/${vm.codex.totalSpecies}）· 本局新入谱：${newlyBoundList.join('、')}`
+        : `兽谱留存（${vm.codex.boundSpeciesCount}/${vm.codex.totalSpecies}）· ${vm.codex.globalBonusSummary}`;
+    const promptLine = '按 [R] 携带兽谱开启下一夜下潜';
+
+    ctx.save();
+    // Outer ink drop glow
+    traceRoundedRect(ctx, tabletX - 4, tabletY - 4, tabletW + 8, tabletH + 8, 6);
+    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.85);
+    ctx.fill();
+
+    // Carved stone tablet body
+    traceRoundedRect(ctx, tabletX, tabletY, tabletW, tabletH, 4);
+    ctx.fillStyle = 'rgba(18, 25, 43, 0.96)';
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.amberPrimary;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Inner recessed ink border
+    ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.85);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(tabletX + 6.5, tabletY + 6.5, tabletW - 13, tabletH - 13);
+
+    // Subtle amber corner brackets
+    drawCornerBrackets(ctx, tabletX + 3, tabletY + 3, tabletW - 6, tabletH - 6, 12, accentColor);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Title (22px serif bold)
+    ctx.font = `700 22px ${FONT_SERIF}`;
+    drawHaloText(ctx, title, centerX, tabletY + 52, accentColor, 4, tabletW - 40);
+
+    // Ornamental divider line
+    ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.55);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(tabletX + 48, tabletY + 86);
+    ctx.lineTo(tabletX + tabletW - 48, tabletY + 86);
+    ctx.stroke();
+
+    // Stats line (13px mono)
+    ctx.font = `500 13px ${FONT_MONO}`;
+    drawHaloText(
+      ctx,
+      statsLine,
+      centerX,
+      tabletY + 112,
+      PALETTE.textPrimary,
+      3,
+      tabletW - 36,
+    );
+
+    // Codex persistence line (12px sans)
+    ctx.font = `500 12px ${FONT_SANS}`;
+    drawHaloText(
+      ctx,
+      codexLine,
+      centerX,
+      tabletY + 140,
+      PALETTE.jadeBright,
+      2.4,
+      tabletW - 36,
+    );
+
+    // Prompt pill (13px)
+    ctx.font = `600 13px ${FONT_MONO}`;
+    const promptW = Math.ceil(ctx.measureText(promptLine).width) + 28;
+    const promptH = 28;
+    const promptX = Math.round(centerX - promptW * 0.5);
+    const promptY = tabletY + 170;
+    traceRoundedRect(ctx, promptX, promptY, promptW, promptH, 3);
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.amberPrimary;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    drawHaloText(ctx, promptLine, centerX, promptY + promptH * 0.5 + 0.5, PALETTE.amberBright, 2.5);
+    ctx.restore();
+  }
+
+  // ===========================================================================
+  // Resource Cleanup
+  // ===========================================================================
+
+  private teardownResources(): void {
+    if (this.cleanedUp) {
+      return;
+    }
+    this.cleanedUp = true;
+
+    this.input.off('pointerdown', this.handlePointerDown);
+    this.input.keyboard?.off('keydown', this.handleKeyDown);
+
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.handlePageHide);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+
+    if (this.uiContainer !== null) {
+      this.uiContainer.removeEventListener('pointerdown', this.handlePointerDown);
+      this.uiContainer = null;
+    }
+
+    this.hud?.destroy();
+    this.hud = null;
+
+    this.codexModal?.destroy();
+    this.codexModal = null;
+    this.battleOutroView = null;
+    this.battleOutroRemainingSec = 0;
+    this.battleOutroHideFoePlate = false;
+
+    this.audio.dispose();
+    this.vfx.clear();
+
+    this.stageImage?.destroy();
+    this.stageImage = null;
+    this.stageCtx = null;
+    this.stageTexture = null;
+
+    if (this.textures !== undefined && this.textures.exists(STAGE_TEXTURE_KEY)) {
+      this.textures.remove(STAGE_TEXTURE_KEY);
+    }
+  }
+}

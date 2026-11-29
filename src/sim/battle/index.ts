@@ -22,7 +22,10 @@ export {
   handleBattleSwitch,
   handleUseSkill,
   resolveFallbackSpeciesProfile,
+  selectEnemySkill,
+  syncEnemyRows,
   syncPartyRows,
   type DamageCalculation,
+  type EnemyFormationSlot,
   type FallbackSpeciesProfile,
 } from './combat';

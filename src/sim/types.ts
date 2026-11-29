@@ -202,6 +202,7 @@ export interface FloorEncounterEntry {
   readonly weight: number;
   readonly tier: EncounterTier;
   readonly minPartyLevel?: number;
+  readonly partnerSpeciesId?: string;
 }
 
 export interface ContentPack {

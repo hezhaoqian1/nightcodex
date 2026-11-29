@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import Phaser from 'phaser';
 import { CONTENT_PACK } from './data/content-pack';
 import {
@@ -270,6 +271,7 @@ const PREVENT_DEFAULT_CODES: ReadonlySet<string> = new Set([
   'ArrowLeft',
   'ArrowRight',
   'Space',
+  'Tab',
 ]);
 
 const DIR_LABELS: Readonly<Record<Direction, string>> = {
@@ -620,7 +622,10 @@ function formatSkillCompactTag(
     tags.push(`冷${String(cdLeft)}✗`);
   } else if (def.cost.type === 'cooldown' && def.cost.amount > 0) {
     tags.push(`冷${String(Math.floor(def.cost.amount))}`);
-  } else if (def.cost.type === 'charge' && def.cost.amount > 0) {
+  } else if (
+    (def.cost.type === 'charge' || def.cost.type === 'stacks') &&
+    def.cost.amount > 0
+  ) {
     const sufficient = actor.charge >= def.cost.amount;
     tags.push(sufficient ? `充${String(def.cost.amount)}` : `充${String(def.cost.amount)}✗`);
   } else if (def.cost.type === 'hp_pct' && def.cost.amount > 0) {
@@ -674,7 +679,8 @@ function analyzeLastStepCombat(
   }
 
   let currentFrontIndex = initialFrontIndex;
-  let seenEnemyAttack = false;
+  const partyUids = new Set(state.party.members.map((m) => m.uid));
+  const faintedPartyUids = new Set<string>();
   let manualSwitch: SwitchRecord | null = null;
   const autoSwitches: SwitchRecord[] = [];
   let ignoredReason: string | null = null;
@@ -691,11 +697,17 @@ function analyzeLastStepCombat(
     if (event === undefined) {
       continue;
     }
+    if (event.type === 'unit_fainted' && event.side === 'player') {
+      faintedPartyUids.add(event.uid);
+      continue;
+    }
     if (event.type === 'active_switched') {
-      if (!seenEnemyAttack) {
-        manualSwitch = { fromIndex: event.fromIndex, toIndex: event.toIndex };
-      } else {
+      const fromMember = state.party.members[event.fromIndex];
+      const wasFainted = fromMember !== undefined && faintedPartyUids.has(fromMember.uid);
+      if (wasFainted) {
         autoSwitches.push({ fromIndex: event.fromIndex, toIndex: event.toIndex });
+      } else {
+        manualSwitch = { fromIndex: event.fromIndex, toIndex: event.toIndex };
       }
       currentFrontIndex = event.toIndex;
       continue;
@@ -709,8 +721,10 @@ function analyzeLastStepCombat(
       continue;
     }
     if (event.type === 'weakness_applied') {
-      weaknessApplied += event.stacks;
-      weaknessTotal = event.totalWeakness;
+      if (!partyUids.has(event.targetUid)) {
+        weaknessApplied += event.stacks;
+        weaknessTotal = event.totalWeakness;
+      }
       continue;
     }
     if (event.type === 'pact_resolved') {
@@ -723,7 +737,9 @@ function analyzeLastStepCombat(
       continue;
     }
     if (event.type === 'heal_resolved') {
-      healTotal += event.amount;
+      if (partyUids.has(event.targetUid)) {
+        healTotal += event.amount;
+      }
       continue;
     }
     if (event.type === 'shrine_claimed') {
@@ -740,7 +756,6 @@ function analyzeLastStepCombat(
 
     const targetPartyIdx = state.party.members.findIndex((m) => m.uid === event.targetUid);
     if (targetPartyIdx !== -1) {
-      seenEnemyAttack = true;
       const member = state.party.members[targetPartyIdx];
       if (member === undefined) {
         continue;
@@ -990,6 +1005,7 @@ class ExploreScene extends Phaser.Scene {
   private pactedEncounterIds = new Set<string>();
   private lastEncounterInitiatedBy: 'player' | 'enemy' | null = null;
   private bossJustUnlockedStairs = false;
+  private selectedEnemyIndex = 0;
   private lastStepCombat: StepCombatAnalysis;
 
   private mapGraphics: Phaser.GameObjects.Graphics | null = null;
@@ -1673,6 +1689,36 @@ class ExploreScene extends Phaser.Scene {
       .setOrigin(0.5);
   }
 
+  private resolveSelectedEnemyIndex(battle: BattleState): number {
+    const selected = battle.enemies[this.selectedEnemyIndex];
+    if (selected !== undefined && selected.hp > 0) {
+      return this.selectedEnemyIndex;
+    }
+    const firstLiving = battle.enemies.findIndex((enemy) => enemy.hp > 0);
+    return firstLiving >= 0 ? firstLiving : 0;
+  }
+
+  private cycleSelectedEnemyTarget(): void {
+    const battle = this.runState.battle;
+    if (this.runState.phase !== 'battle' || battle === null) {
+      return;
+    }
+    const livingIndices: number[] = [];
+    for (let i = 0; i < battle.enemies.length; i += 1) {
+      if ((battle.enemies[i]?.hp ?? 0) > 0) {
+        livingIndices.push(i);
+      }
+    }
+    if (livingIndices.length <= 1) {
+      return;
+    }
+    const currentIdx = this.resolveSelectedEnemyIndex(battle);
+    const pos = livingIndices.indexOf(currentIdx);
+    const nextIdx = livingIndices[(pos + 1) % livingIndices.length] ?? livingIndices[0] ?? 0;
+    this.selectedEnemyIndex = nextIdx;
+    this.renderState();
+  }
+
   private bindKeyboard(): void {
     this.input.keyboard?.on('keydown', (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -1681,6 +1727,15 @@ class ExploreScene extends Phaser.Scene {
 
       if (PREVENT_DEFAULT_CODES.has(event.code)) {
         event.preventDefault();
+      }
+
+      if (
+        !event.repeat &&
+        this.runState.phase === 'battle' &&
+        (event.code === 'Tab' || event.code === 'KeyQ')
+      ) {
+        this.cycleSelectedEnemyTarget();
+        return;
       }
 
       const input = this.mapKeyToInput(event.code, event.repeat);
@@ -1693,21 +1748,22 @@ class ExploreScene extends Phaser.Scene {
   private mapKeyToInput(code: string, isRepeat: boolean): Input | null {
     const inBattle = this.runState.phase === 'battle' && this.runState.battle !== null;
 
-    if (inBattle) {
+    if (inBattle && this.runState.battle !== null) {
       if (isRepeat) {
         return null;
       }
+      const targetIndex = this.resolveSelectedEnemyIndex(this.runState.battle);
       if (code === 'Space' || code === 'Enter' || code === 'KeyJ') {
-        return { type: 'use_skill', skillIndex: 0 };
+        return { type: 'use_skill', skillIndex: 0, targetIndex };
       }
       if (code === 'KeyK') {
-        return { type: 'use_skill', skillIndex: 1 };
+        return { type: 'use_skill', skillIndex: 1, targetIndex };
       }
       if (code === 'KeyL') {
-        return { type: 'use_skill', skillIndex: 2 };
+        return { type: 'use_skill', skillIndex: 2, targetIndex };
       }
       if (code === 'KeyP') {
-        return { type: 'attempt_pact' };
+        return { type: 'attempt_pact', targetIndex };
       }
       if (code === 'Digit1') {
         return { type: 'switch_active', memberIndex: 0 };
@@ -1797,6 +1853,11 @@ class ExploreScene extends Phaser.Scene {
       nextState.phase === 'explore'
     ) {
       this.pactedEncounterIds.add(prevBattleEncounterId);
+    }
+    if (nextState.phase === 'battle' && nextState.battle !== null) {
+      this.selectedEnemyIndex = this.resolveSelectedEnemyIndex(nextState.battle);
+    } else {
+      this.selectedEnemyIndex = 0;
     }
     this.updatePresentationState(input, nextState);
     this.appendEventsFromState(nextState, this.lastStepCombat);
@@ -2159,11 +2220,15 @@ class ExploreScene extends Phaser.Scene {
         };
       }
 
-      case 'heal_resolved':
+      case 'heal_resolved': {
+        const isPartyHeal = state.party.members.some((m) => m.uid === event.targetUid);
         return {
-          text: `${prefix}回复 ${String(event.amount)} 点气血`,
-          color: TEXT_COLORS.logJade,
+          text: isPartyHeal
+            ? `${prefix}我方回复 ${String(event.amount)} 气血`
+            : `${prefix}敌兽回复 ${String(event.amount)} 气血`,
+          color: isPartyHeal ? TEXT_COLORS.logJade : TEXT_COLORS.logAmber,
         };
+      }
 
       case 'attack_missed':
         return {
@@ -2177,11 +2242,15 @@ class ExploreScene extends Phaser.Scene {
           color: TEXT_COLORS.logAmber,
         };
 
-      case 'weakness_applied':
+      case 'weakness_applied': {
+        const isPartyTarget = state.party.members.some((m) => m.uid === event.targetUid);
         return {
-          text: `${prefix}破绽叠加至 ${String(event.totalWeakness)} 层`,
-          color: TEXT_COLORS.logAmber,
+          text: isPartyTarget
+            ? `${prefix}我方受削弱至 ${String(event.totalWeakness)} 层`
+            : `${prefix}敌破绽叠加至 ${String(event.totalWeakness)} 层`,
+          color: isPartyTarget ? TEXT_COLORS.logAlert : TEXT_COLORS.logAmber,
         };
+      }
 
       case 'status_applied':
         return {
@@ -2933,13 +3002,16 @@ class ExploreScene extends Phaser.Scene {
   }
 
   private formatBattlePanelText(battle: BattleState): string {
-    const enemy = battle.enemies.find((e) => e.hp > 0) ?? battle.enemies[0];
+    const selectedIdx = this.resolveSelectedEnemyIndex(battle);
+    const enemy =
+      battle.enemies[selectedIdx] ?? battle.enemies.find((e) => e.hp > 0) ?? battle.enemies[0];
     if (enemy === undefined) {
       return '敌情未知\n[Space/J] 强攻 · [K] 压制 · [P] 结契';
     }
 
-    const pactPctStr = formatBpPct(battle.pactFactors.chanceBp);
-    const condSuffix = battle.pactFactors.conditionMet ? '' : '（未成）';
+    const factors = this.resolvePactFactorsForTarget(battle, enemy);
+    const pactPctStr = formatBpPct(factors.chanceBp);
+    const condSuffix = factors.conditionMet ? '' : '（未成）';
     const enrageTag =
       battle.enemyEnrageStacks > 0 ? ` 🔥激怒×${String(battle.enemyEnrageStacks)}` : '';
     const bossTag = battle.isBoss ? ' [镇守]' : '';
@@ -3263,11 +3335,18 @@ class ExploreScene extends Phaser.Scene {
         .setVisible(true);
     }
 
-    const hasSweepIntent = battle.enemyIntents.some((intent) => intent.targetRow === 'all');
+    const hasSweepIntent = battle.enemyIntents.some(
+      (intent) => intent.targetSide === 'player' && intent.targetRow === 'all' && intent.estimatedDamage > 0,
+    );
+    const hasSupportIntent = battle.enemyIntents.every(
+      (intent) => intent.targetSide === 'enemy' || intent.estimatedDamage <= 0,
+    );
     if (this.battleIntentPillText !== null) {
       const pillLabel = hasSweepIntent
         ? '⚠ 敌方意图：横扫前后排（后援波及 60%）'
-        : '敌方意图：猛击前锋（承伤 100%）';
+        : hasSupportIntent
+          ? '敌方意图：蓄势/辅助（本回合无直伤）'
+          : '敌方意图：猛击前锋（按速度先后结算）';
       this.battleIntentPillText
         .setText(pillLabel)
         .setColor(
@@ -3304,7 +3383,9 @@ class ExploreScene extends Phaser.Scene {
       gfx.strokeRect(pillX + 0.5, pillY + 0.5, pillW - 1, pillH - 1);
     }
 
+    const selectedEnemyIdx = this.resolveSelectedEnemyIndex(battle);
     const leadEnemy =
+      battle.enemies[selectedEnemyIdx] ??
       battle.enemies.find((e) => e.uid === battle.pactTargetUid && e.hp > 0) ??
       battle.enemies.find((e) => e.hp > 0) ??
       battle.enemies[0];
@@ -3331,10 +3412,12 @@ class ExploreScene extends Phaser.Scene {
 
     if (this.battleActionHintText !== null) {
       const activeMember = this.runState.party.members[this.runState.party.activeIndex];
-      const slot2Hint = hasActiveSlot2Skill(activeMember) ? '  ·  [L] 秘技' : '';
+      const slot2Hint = hasActiveSlot2Skill(activeMember) ? ' · [L]秘技' : '';
+      const livingEnemiesCount = battle.enemies.filter((e) => e.hp > 0).length;
+      const targetHint = livingEnemiesCount >= 2 ? ' · [Tab]切目标' : '';
       const hintLine = battle.isBoss
-        ? `[Space/J] 强攻  ·  [K] 压制${slot2Hint}  ·  [P] 尝试结契  ·  [1/2/3] 换人(耗回合)  ·  镇守不可撤退  ·  [R] 重开`
-        : `[Space/J] 强攻  ·  [K] 压制${slot2Hint}  ·  [P] 尝试结契  ·  [1/2/3] 换人(耗回合)  ·  [F] 撤退(+10敌意)  ·  [R] 重开`;
+        ? `[J]强攻 · [K]压制${slot2Hint}${targetHint} · [P]结契 · [1/2/3]换人 · 镇守禁撤 · [R]重开`
+        : `[J]强攻 · [K]压制${slot2Hint}${targetHint} · [P]结契 · [1/2/3]换人 · [F]撤退(+10敌意) · [R]重开`;
       this.battleActionHintText.setPosition(MAP_BOX_X + MAP_BOX_W / 2, hintY + hintH / 2).setVisible(true);
       fitTextToWidth(this.battleActionHintText, hintLine, hintW - 20);
     }
@@ -3350,6 +3433,9 @@ class ExploreScene extends Phaser.Scene {
     );
     const baseTier: EncounterTier = encounterNode?.tier ?? (battle.isBoss ? 'boss' : 'common');
     const isEnraged = battle.enemyEnrageStacks > 0;
+    const activePlayer = this.runState.party.members[this.runState.party.activeIndex];
+    const selectedIdx = this.resolveSelectedEnemyIndex(battle);
+    const livingEnemyCount = battle.enemies.filter((e) => e.hp > 0).length;
 
     // Left Zone of Top Row: X = 38..532 (W = 494), Y = 110..286 (H = 176)
     const zoneX = MAP_BOX_X + 18;
@@ -3380,6 +3466,7 @@ class ExploreScene extends Phaser.Scene {
       const tier: EncounterTier = i === 0 ? baseTier : 'common';
       const isBossCard = tier === 'boss';
       const enragedCard = !isFainted && isEnraged;
+      const isTargeted = !isFainted && livingEnemyCount >= 2 && i === selectedIdx;
 
       const cardFill = isFainted
         ? COLORS.battleCardFaintedFill
@@ -3392,26 +3479,32 @@ class ExploreScene extends Phaser.Scene {
         ? COLORS.battleCardFaintedBorder
         : enragedCard
           ? COLORS.battleCardEnragedBorder
-          : isBossCard
-            ? COLORS.battleCardBossBorder
-            : COLORS.battleCardBorder;
+          : isTargeted
+            ? COLORS.battleCardActiveBorder
+            : isBossCard
+              ? COLORS.battleCardBossBorder
+              : COLORS.battleCardBorder;
 
       gfx.fillStyle(cardFill, 1);
       gfx.fillRect(cardX, cardY, cardW, cardH);
-      gfx.lineStyle(enragedCard ? 2 : isBossCard ? 1.6 : 1.2, cardBorder, 0.98);
+      gfx.lineStyle(enragedCard || isTargeted ? 2 : isBossCard ? 1.6 : 1.2, cardBorder, 0.98);
       gfx.strokeRect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
 
       if (enragedCard) {
         gfx.fillStyle(COLORS.battleCardEnragedBorder, 0.9);
         gfx.fillRect(cardX + 2, cardY + 2, cardW - 4, 3);
+      } else if (isTargeted) {
+        gfx.fillStyle(COLORS.battleCardActiveBorder, 0.9);
+        gfx.fillRect(cardX + 2, cardY + 2, cardW - 4, 3);
       }
 
+      const rowShort = enemy.row === 'back' ? '后60%' : '前锋';
       const badgeLabel = enragedCard
         ? count >= 2
-          ? `🔥×${String(battle.enemyEnrageStacks)}`
+          ? `🔥×${String(battle.enemyEnrageStacks)}·${rowShort}`
           : `🔥 激怒×${String(battle.enemyEnrageStacks)} · ${ELEMENT_LABELS[enemy.element]}/${CLAN_LABELS[enemy.clan]}`
         : count >= 2
-          ? `${ELEMENT_LABELS[enemy.element]}·${CLAN_LABELS[enemy.clan]}`
+          ? `${ELEMENT_LABELS[enemy.element]}·${rowShort}`
           : `五行·${ELEMENT_LABELS[enemy.element]}  |  氏族·${CLAN_LABELS[enemy.clan]}`;
       widgets.badgeText
         .setPosition(cardX + cardW - 14, cardY + 14)
@@ -3433,6 +3526,7 @@ class ExploreScene extends Phaser.Scene {
             ? TEXT_COLORS.logAlert
             : TEXT_COLORS.title;
       const titleMaxW = Math.max(40, cardW - 28 - Math.ceil(widgets.badgeText.width) - 8);
+      const targetPrefix = isTargeted ? '◎' : '';
       widgets.titleText
         .setFontSize(count >= 2 ? '13px' : '16px')
         .setPosition(cardX + 14, cardY + 12)
@@ -3440,7 +3534,9 @@ class ExploreScene extends Phaser.Scene {
         .setVisible(true);
       fitTextToWidth(
         widgets.titleText,
-        `${getSpeciesName(enemy.speciesId)} [${TIER_LABELS[tier]}]`,
+        count >= 2
+          ? `${targetPrefix}${getSpeciesName(enemy.speciesId)}${isBossCard ? '[镇]' : ''}`
+          : `${getSpeciesName(enemy.speciesId)} [${TIER_LABELS[tier]}]`,
         titleMaxW,
       );
 
@@ -3462,11 +3558,13 @@ class ExploreScene extends Phaser.Scene {
 
       const atkTag = enragedCard ? `${String(enemy.atk)}↑` : String(enemy.atk);
       const defTag = enragedCard ? `${String(enemy.def)}↑` : String(enemy.def);
+      const fastTag =
+        !isFainted && activePlayer !== undefined && enemy.spd > activePlayer.spd ? '⚡' : '';
       const weakTag = enemy.weakness > 0 ? ` · 虚弱 ${String(enemy.weakness)}/5` : '';
       const statsLine =
         count >= 2
-          ? `攻${atkTag} 防${defTag}${enemy.weakness > 0 ? ` 虚${String(enemy.weakness)}` : ''}`
-          : `攻 ${atkTag} · 防 ${defTag} · 速 ${String(enemy.spd)}${weakTag}`;
+          ? `攻${atkTag} 速${String(enemy.spd)}${fastTag} 充${String(enemy.charge)}${enemy.weakness > 0 ? ` 虚${String(enemy.weakness)}` : ''}`
+          : `攻 ${atkTag} · 防 ${defTag} · 速 ${String(enemy.spd)}${fastTag} · 充${String(enemy.charge)}/${String(enemy.maxCharge)}${weakTag}`;
       const statsMaxW = Math.max(40, cardW - 28 - Math.ceil(widgets.hpText.width) - 8);
       widgets.statsText
         .setPosition(cardX + 14, cardY + 38)
@@ -3535,7 +3633,8 @@ class ExploreScene extends Phaser.Scene {
         continue;
       }
 
-      const isSweep = intent.targetRow === 'all';
+      const isSupportIntent = intent.targetSide === 'enemy' || intent.estimatedDamage <= 0;
+      const isSweep = !isSupportIntent && intent.targetRow === 'all';
       gfx.fillStyle(
         enragedCard
           ? COLORS.battleEnrageBannerFill
@@ -3566,26 +3665,39 @@ class ExploreScene extends Phaser.Scene {
       gfx.fillRect(boxX + 2, boxY + 2, enragedCard || isSweep ? 4 : 3, boxH - 4);
 
       const est = String(intent.estimatedDamage);
+      const intentSkillDef = SKILL_DEF_BY_ID.get(intent.skillId);
+      const intentSkillName = truncateText(getSkillName(intent.skillId), count >= 2 ? 5 : 8);
+      const speedCue =
+        activePlayer !== undefined && enemy.spd > activePlayer.spd ? '⚡先手 · ' : '';
       let intentTitle: string;
       let intentSub: string;
-      if (isSweep) {
+      if (intent.targetSide === 'enemy') {
+        const isHealIntent = intentSkillDef?.effect === 'heal';
+        intentTitle = isHealIntent
+          ? `✦ ${intentSkillName}（回血）`
+          : `🛡 ${intentSkillName}（叠盾）`;
+        intentSub = isHealIntent
+          ? `${speedCue}回复敌方气血 · 无直伤`
+          : `${speedCue}构筑护盾 · 本回合无直伤`;
+      } else if (intent.estimatedDamage <= 0) {
+        intentTitle = `◈ ${intentSkillName}（削弱）`;
+        intentSub = `${speedCue}施加减益效果 · 无直伤`;
+      } else if (isSweep) {
         intentTitle =
           count <= 1
-            ? `⚠ 本回合意图：横扫前后排（前锋预计 ${est} 伤 · 后援 60%）`
-            : `⚠ 横扫（前${est} · 后60%）`;
+            ? `⚠ ${intentSkillName}：横扫前后排（前锋 ${est} · 后援 60%）`
+            : `⚠ ${intentSkillName}（前${est}·后60%）`;
         intentSub = enragedCard
-          ? `🔥 激怒 ×${String(battle.enemyEnrageStacks)} 加成中！全员承伤均已跃升！`
-          : count >= 2
-            ? '全员受击 · 可换人抵挡'
-            : '全员受击！可按 [1/2/3] 换克制属性或高血量异兽抵挡';
+          ? `🔥 激怒 ×${String(battle.enemyEnrageStacks)} 加成中！全员承伤跃升！`
+          : `${speedCue}全员受击 · 可 [1/2/3] 换人`;
       } else {
         intentTitle =
-          count >= 2 ? `猛击前锋（预计 ${est} 伤）` : `本回合意图：猛击前锋（预计 ${est} 伤）`;
+          count >= 2
+            ? `${intentSkillName}（前锋 ${est}伤）`
+            : `${intentSkillName}：猛击前锋（预计 ${est} 伤）`;
         intentSub = enragedCard
-          ? `🔥 激怒 ×${String(battle.enemyEnrageStacks)} 加成中！本次反击伤害已跃升！`
-          : count >= 2
-            ? '仅命中前锋（100%）'
-            : '仅命中主战前锋（承伤 100%） · 后援不受波及';
+          ? `🔥 激怒 ×${String(battle.enemyEnrageStacks)} 加成中！反击伤害跃升！`
+          : `${speedCue}仅命中前锋（100%）`;
       }
 
       widgets.intentTitleText
@@ -3614,6 +3726,86 @@ class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private resolvePactFactorsForTarget(
+    battle: BattleState,
+    leadEnemy: CreatureInstance | undefined,
+  ): BattleState['pactFactors'] {
+    if (leadEnemy === undefined || leadEnemy.hp <= 0 || leadEnemy.uid === battle.pactTargetUid) {
+      return battle.pactFactors;
+    }
+    const spDef = CONTENT_PACK.species.find((s) => s.id === leadEnemy.speciesId);
+    let sameClanCount = 0;
+    for (const m of this.runState.party.members) {
+      if (m.hp > 0 && m.clan === leadEnemy.clan) {
+        sameClanCount += 1;
+      }
+    }
+    const baseBp =
+      spDef?.basePactBp !== undefined && Number.isFinite(spDef.basePactBp)
+        ? Math.max(0, Math.floor(spDef.basePactBp))
+        : 2500;
+    const weakness = Number.isFinite(leadEnemy.weakness)
+      ? Math.max(0, Math.floor(leadEnemy.weakness))
+      : 0;
+    const rawHostility =
+      (Number.isFinite(this.runState.floorHostility) ? Math.floor(this.runState.floorHostility) : 0) +
+      (Number.isFinite(leadEnemy.hostility) ? Math.floor(leadEnemy.hostility) : 0);
+    const hostility = Math.max(0, rawHostility);
+    const weaknessBp = weakness * 800;
+    const sameClanBp = sameClanCount * 800;
+    const hostilityPenaltyBp = hostility * 50;
+    const rawChance = baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp;
+    const chanceBp = Number.isFinite(rawChance)
+      ? Math.max(500, Math.min(9500, Math.floor(rawChance)))
+      : 500;
+    const livingEnemyCount = battle.enemies.filter((e) => e.hp > 0).length;
+    const bondCondition =
+      spDef?.bondCondition ?? (battle.isBoss ? { kind: 'shield_broken' as const } : null);
+    let conditionMet = true;
+    if (bondCondition !== null && bondCondition.kind !== 'none') {
+      if (bondCondition.kind === 'shield_broken') {
+        conditionMet = battle.enemyShieldBroken;
+      } else if (bondCondition.kind === 'min_weakness') {
+        const req =
+          bondCondition.value !== undefined && Number.isFinite(bondCondition.value)
+            ? Math.max(1, Math.floor(bondCondition.value))
+            : 1;
+        conditionMet = weakness >= req;
+      } else if (bondCondition.kind === 'clear_adds') {
+        conditionMet = livingEnemyCount <= 1;
+      } else if (bondCondition.kind === 'advantage_hits') {
+        const req =
+          bondCondition.value !== undefined && Number.isFinite(bondCondition.value)
+            ? Math.max(1, Math.floor(bondCondition.value))
+            : 1;
+        const safeAdv = Number.isFinite(battle.enemyAdvantageHits)
+          ? Math.max(0, Math.floor(battle.enemyAdvantageHits))
+          : 0;
+        conditionMet = safeAdv >= req;
+      } else if (bondCondition.kind === 'hp_below_pct') {
+        const pct =
+          bondCondition.value !== undefined && Number.isFinite(bondCondition.value)
+            ? Math.floor(bondCondition.value)
+            : 50;
+        conditionMet =
+          Number.isFinite(leadEnemy.maxHp) &&
+          leadEnemy.maxHp > 0 &&
+          leadEnemy.hp * 100 < leadEnemy.maxHp * pct;
+      } else {
+        conditionMet = false;
+      }
+    }
+    return {
+      weakness,
+      sameClanCount,
+      hostility,
+      chanceBp,
+      breakdown: { baseBp, weaknessBp, sameClanBp, hostilityPenaltyBp },
+      bondCondition,
+      conditionMet,
+    };
+  }
+
   private renderBattlePactCard(
     gfx: Phaser.GameObjects.Graphics,
     battle: BattleState,
@@ -3630,7 +3822,7 @@ class ExploreScene extends Phaser.Scene {
     const cardW = 382;
     const cardH = 176;
 
-    const factors = battle.pactFactors;
+    const factors = this.resolvePactFactorsForTarget(battle, leadEnemy);
     const { breakdown } = factors;
     const chanceStr = formatBpPct(factors.chanceBp);
     const baseStr = formatBpPct(breakdown.baseBp);
@@ -3658,9 +3850,13 @@ class ExploreScene extends Phaser.Scene {
     gfx.lineStyle(isEnraged || (canAttempt && factors.chanceBp >= 5500) ? 1.6 : 1.2, cardBorder, 0.95);
     gfx.strokeRect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
 
+    const targetLabel =
+      leadEnemy !== undefined && battle.enemies.length >= 2
+        ? `结契·${truncateText(getSpeciesName(leadEnemy.speciesId), 6)} · 余 ${String(remainingAttempts)}/${String(battle.maxPactAttempts)}`
+        : `结契成功率 · 余 ${String(remainingAttempts)}/${String(battle.maxPactAttempts)} 次`;
     widgets.titleText
       .setPosition(cardX + 14, cardY + 13)
-      .setText(`结契成功率 · 余 ${String(remainingAttempts)}/${String(battle.maxPactAttempts)} 次`)
+      .setText(targetLabel)
       .setColor(TEXT_COLORS.section)
       .setVisible(true);
 
@@ -3891,14 +4087,18 @@ class ExploreScene extends Phaser.Scene {
         } else if (combat.shieldGained > 0) {
           segments.push(`我方稳固阵势(护盾+${String(combat.shieldGained)})`);
         } else if (combat.frontHits.length > 0 || combat.backRowHits.length > 0) {
-          const castDef =
-            combat.castSkillId !== null ? SKILL_DEF_BY_ID.get(combat.castSkillId) : undefined;
-          if (castDef?.effect === 'heal') {
-            segments.push(`我方施展${truncateText(castDef.name, 6)}(气血已满)`);
-          } else if (castDef?.effect === 'apply_weakness') {
-            segments.push(`我方施展${truncateText(castDef.name, 6)}(敌虚弱已满层)`);
+          if (hasAutoSwitches) {
+            segments.push('我方前锋先手遭击倒，未及出手');
           } else {
-            segments.push('我方稳固阵势(护盾生效)');
+            const castDef =
+              combat.castSkillId !== null ? SKILL_DEF_BY_ID.get(combat.castSkillId) : undefined;
+            if (castDef?.effect === 'heal') {
+              segments.push(`我方施展${truncateText(castDef.name, 6)}(气血已满)`);
+            } else if (castDef?.effect === 'apply_weakness') {
+              segments.push(`我方施展${truncateText(castDef.name, 6)}(敌虚弱已满层)`);
+            } else if (castDef?.effect === 'shield') {
+              segments.push('我方稳固阵势(护盾生效)');
+            }
           }
         }
       }
@@ -4003,7 +4203,8 @@ class ExploreScene extends Phaser.Scene {
       gfx.fillRect(stripX + 2, row2Y + 2, 4, row2H - 4);
 
       const rem = Math.max(0, battle.maxPactAttempts - battle.pactAttempts);
-      const nextPctStr = formatBpPct(battle.pactFactors.chanceBp);
+      const targetFactors = this.resolvePactFactorsForTarget(battle, leadEnemy);
+      const nextPctStr = formatBpPct(targetFactors.chanceBp);
       const advice =
         rem > 0
           ? `余 ${String(rem)} 次，可先 [K] 叠虚弱或直接击破`
@@ -4017,7 +4218,7 @@ class ExploreScene extends Phaser.Scene {
           .setVisible(true);
         fitTextToWidth(
           this.battleFeedbackSecondaryText,
-          `🔥 激怒后果：敌兽攻+25%/防+15%、敌意+20 至 ${String(battle.pactFactors.hostility)}（当前结契率 ${nextPctStr} · ${advice}）`,
+          `🔥 激怒后果：敌兽攻+25%/防+15%、敌意+20 至 ${String(targetFactors.hostility)}（当前结契率 ${nextPctStr} · ${advice}）`,
           stripW - 30,
         );
       }
@@ -4029,9 +4230,10 @@ class ExploreScene extends Phaser.Scene {
       gfx.fillStyle(COLORS.battlePactReadyBorder, 0.95);
       gfx.fillRect(stripX + 2, row2Y + 2, 4, row2H - 4);
 
-      const nextPctStr = formatBpPct(battle.pactFactors.chanceBp);
+      const targetFactors = this.resolvePactFactorsForTarget(battle, leadEnemy);
+      const nextPctStr = formatBpPct(targetFactors.chanceBp);
       const canPactNow =
-        battle.pactFactors.conditionMet && battle.pactAttempts < battle.maxPactAttempts;
+        targetFactors.conditionMet && battle.pactAttempts < battle.maxPactAttempts;
       const pactTail = canPactNow
         ? '可按 [P] 尝试结契'
         : battle.pactAttempts >= battle.maxPactAttempts
@@ -4289,7 +4491,7 @@ class ExploreScene extends Phaser.Scene {
         .setVisible(true);
       fitTextToWidth(
         widgets.statsText,
-        `HP ${String(member.hp)}/${String(member.maxHp)} · 充${String(member.charge)}/${String(member.maxCharge)} · 攻${String(member.atk)} 防${String(member.def)}${shieldSuffix} · Lv.${String(member.level)}`,
+        `HP ${String(member.hp)}/${String(member.maxHp)} · 充${String(member.charge)}/${String(member.maxCharge)} · 攻${String(member.atk)} 防${String(member.def)} 速${String(member.spd)}${shieldSuffix}`,
         cardW - 24,
       );
 

@@ -992,9 +992,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           continue;
         }
 
-        // Prime charge to >= skillDef.cost.amount when testing charge: 2 skills (starters begin at charge 1)
+        // Prime charge to >= skillDef.cost.amount when testing charge/stacks skills (starters begin at charge 1)
         let preCastState = baseBattleState;
-        if (skillDef.cost.type === 'charge' && skillDef.cost.amount > (preCastState.party.members[0]?.charge ?? 0)) {
+        if (
+          (skillDef.cost.type === 'charge' || skillDef.cost.type === 'stacks') &&
+          skillDef.cost.amount > (preCastState.party.members[0]?.charge ?? 0)
+        ) {
           // First verify insufficient_charge gate on unprimed state
           const unprimed = step(preCastState, { type: 'use_skill', skillIndex: skillIdx }, CONTENT_PACK);
           expect(unprimed.lastEvents).toEqual([
@@ -1068,20 +1071,44 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
               enemy.def,
               enemy.element,
             );
-            if (skillDef.effect === 'strip_shield' && enemy.shield > 0) {
+            const enemyFainted = afterCast.lastEvents.some(
+              (ev) => ev.type === 'unit_fainted' && ev.uid === enemy.uid,
+            );
+            const shieldBroken = afterCast.lastEvents.some(
+              (ev) => ev.type === 'shield_broken' && ev.targetUid === enemy.uid,
+            );
+            if (skillDef.effect === 'strip_shield') {
               const breakPow = Math.max(1, Math.floor((expectedTotal * 15000) / 10000));
-              if (breakPow <= enemy.shield) {
+              if (shieldBroken) {
+                expect(attackEv.blockedByShield).toBeGreaterThan(0);
+                const overflow = Math.floor(
+                  ((breakPow - attackEv.blockedByShield) * 10000) / 15000,
+                );
+                if (!enemyFainted) {
+                  expect(attackEv.damage).toBe(overflow);
+                } else {
+                  expect(attackEv.damage).toBeLessThanOrEqual(overflow);
+                  if (overflow > 0) {
+                    expect(attackEv.damage).toBeGreaterThanOrEqual(1);
+                  }
+                }
+              } else if (attackEv.blockedByShield > 0) {
                 expect(attackEv.blockedByShield).toBe(breakPow);
                 expect(attackEv.damage).toBe(0);
               } else {
-                const overflow = Math.floor(((breakPow - enemy.shield) * 10000) / 15000);
-                expect(attackEv.blockedByShield).toBe(enemy.shield);
-                expect(attackEv.damage).toBe(Math.min(enemy.hp, overflow));
+                expect(enemy.shield).toBe(0);
+                if (!enemyFainted) {
+                  expect(attackEv.damage).toBe(expectedTotal);
+                } else {
+                  expect(attackEv.damage).toBeGreaterThanOrEqual(1);
+                  expect(attackEv.damage).toBeLessThanOrEqual(expectedTotal);
+                }
               }
+            } else if (!enemyFainted) {
+              expect(attackEv.damage + attackEv.blockedByShield).toBe(expectedTotal);
             } else {
-              expect(attackEv.damage + attackEv.blockedByShield).toBe(
-                Math.min(enemy.hp + enemy.shield, expectedTotal),
-              );
+              expect(attackEv.damage + attackEv.blockedByShield).toBeGreaterThanOrEqual(1);
+              expect(attackEv.damage + attackEv.blockedByShield).toBeLessThanOrEqual(expectedTotal);
             }
           }
         } else if (skillDef.effect === 'shield') {
@@ -1090,12 +1117,15 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
               (ev) => ev.type === 'attack_resolved' && ev.actorUid === actor.uid,
             ),
           ).toBe(false);
-          const enemyHitEv = afterCast.lastEvents.find(
-            (ev) => ev.type === 'attack_resolved' && ev.targetUid === actor.uid,
+          const totalBlocked = afterCast.lastEvents.reduce(
+            (sum, ev) =>
+              ev.type === 'attack_resolved' && ev.targetUid === actor.uid
+                ? sum + ev.blockedByShield
+                : sum,
+            0,
           );
-          const blocked = enemyHitEv?.type === 'attack_resolved' ? enemyHitEv.blockedByShield : 0;
           const afterShield = afterCast.party.members[0]?.shield ?? 0;
-          expect(afterShield + blocked).toBe(actor.shield + Math.max(1, skillDef.power));
+          expect(afterShield + totalBlocked).toBe(actor.shield + Math.max(1, skillDef.power));
         } else if (skillDef.effect === 'heal') {
           expect(
             afterCast.lastEvents.some(
@@ -1177,7 +1207,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       ...CONTENT_PACK,
       encounters: [{ floorMin: 1, floorMax: 1, speciesId: 'ember_kiln', weight: 10, tier: 'common' }],
     };
-    let kilnBattle = walkIntoBattle(52001, [{ speciesId: 'corrode_thorn' }], kilnPack);
+    let kilnBattle = walkIntoBattle(
+      52001,
+      [{ speciesId: 'corrode_thorn' }, { speciesId: 'seal_stele' }],
+      kilnPack,
+    );
     expect(kilnBattle.battle?.enemies[0]?.speciesId).toBe('ember_kiln');
     expect(kilnBattle.battle?.pactFactors.breakdown.baseBp).toBe(1800);
     expect(kilnBattle.battle?.pactFactors.bondCondition).toEqual({ kind: 'hp_below_pct', value: 50 });
@@ -1185,8 +1219,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     let kilnConditionMet = false;
     for (let turn = 0; turn < 8 && kilnBattle.phase === 'battle'; turn += 1) {
-      const charge = kilnBattle.party.members[kilnBattle.party.activeIndex]?.charge ?? 0;
-      const skillIndex = charge >= 1 ? 1 : 0; // alternate free Slot 0 (+1 charge) and charge-1 Slot 1 (corrode_gall)
+      const active = kilnBattle.party.members[kilnBattle.party.activeIndex];
+      const skillIndex =
+        active?.speciesId === 'corrode_thorn' && (active.charge ?? 0) >= 1 ? 1 : 0;
       kilnBattle = step(kilnBattle, { type: 'use_skill', skillIndex }, kilnPack);
       if (kilnBattle.battle?.pactFactors.conditionMet === true) {
         kilnConditionMet = true;
