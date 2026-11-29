@@ -554,6 +554,13 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     if (sp.lore.trim().length === 0) {
       addError('MISSING_LORE', `${basePath}.lore`, `Species "${sp.id}" must have lore text.`);
     }
+    if (sp.playstyleTip !== undefined && sp.playstyleTip.trim().length === 0) {
+      addError(
+        'EMPTY_PLAYSTYLE_TIP',
+        `${basePath}.playstyleTip`,
+        `Species "${sp.id}" playstyleTip must be non-empty when provided.`,
+      );
+    }
 
     if (!Number.isFinite(sp.baseBondRate) || sp.baseBondRate < 0.15 || sp.baseBondRate > 0.55) {
       addError(

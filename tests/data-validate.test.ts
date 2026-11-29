@@ -540,4 +540,14 @@ describe('CodexDataset static validation', () => {
     }
     expect(dominatedAffixes).toEqual([]);
   });
+
+  it('rejects empty whitespace-only species playstyleTip', () => {
+    const broken = cloneDataset(CODEX_DATASET);
+    const sp = broken.species[0];
+    if (sp === undefined) throw new Error('missing species[0]');
+    broken.species[0] = { ...sp, playstyleTip: '   ' };
+    const result = validateDataset(broken);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.code === 'EMPTY_PLAYSTYLE_TIP')).toBe(true);
+  });
 });

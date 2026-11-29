@@ -1861,4 +1861,67 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'echo_bamboo on_enter echo_rustle vulnerable must survive EOT decay into next turn after switch-in',
     ).toBeGreaterThanOrEqual(1);
   });
+
+  it('projects Codex UI playstyle guides for the 3 spotlight beasts and matches live [J]/[K]/[L] skill slots', () => {
+    const spotlightCases: readonly {
+      readonly speciesId: string;
+      readonly expectedSlots: readonly { readonly keyHint: string; readonly name: string }[];
+      readonly expectedKeywords: readonly string[];
+    }[] = [
+      {
+        speciesId: 'echo_eave',
+        expectedSlots: [
+          { keyHint: 'J', name: '檐铃惊夜' },
+          { keyHint: 'K', name: '余音震律' },
+        ],
+        expectedKeywords: ['【玩法说明】', '[J]「檐铃惊夜」', '断檐余鸣', '[K]「余音震律」', '40%'],
+      },
+      {
+        speciesId: 'ember_shrine',
+        expectedSlots: [
+          { keyHint: 'J', name: '挑灯引薪' },
+          { keyHint: 'K', name: '焦木续烬' },
+        ],
+        expectedKeywords: ['【玩法说明】', '[J]「挑灯引薪」', '灰龛返照', '[K]「焦木续烬」', '10 点气血'],
+      },
+      {
+        speciesId: 'seal_script',
+        expectedSlots: [
+          { keyHint: 'J', name: '寒笔定息' },
+          { keyHint: 'K', name: '古篆封能' },
+          { keyHint: 'L', name: '金箓引盾' },
+        ],
+        expectedKeywords: ['【玩法说明】', 'SPD 19', '[J]「寒笔定息」', '[K]「古篆封能」', '[L]「金箓引盾」'],
+      },
+    ];
+
+    for (const tc of spotlightCases) {
+      const rawSpecies = CODEX_DATASET.species.find((s) => s.id === tc.speciesId);
+      expect(rawSpecies?.playstyleTip?.trim().length ?? 0).toBeGreaterThan(20);
+
+      const packSpecies = CONTENT_PACK.species.find((s) => s.id === tc.speciesId);
+      expect(packSpecies?.description).toContain('【玩法说明】');
+      expect(packSpecies?.description).toContain('（弱点：');
+
+      // Project through mon-ui liveAdapter to verify both Codex UI lore and live [J]/[K]/[L] HUD skill slots
+      const state = createRun(73001, {
+        starterParty: [{ speciesId: tc.speciesId }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+      });
+      const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+
+      const codexEntry = vm.codex.entries.find((e) => e.speciesId === tc.speciesId);
+      expect(codexEntry, `${tc.speciesId} must exist in live Codex UI view model`).toBeDefined();
+      for (const kw of tc.expectedKeywords) {
+        expect(codexEntry?.lore, `${tc.speciesId} Codex UI lore missing "${kw}"`).toContain(kw);
+      }
+
+      const activeAlly = vm.party.find((u) => u.isActive);
+      expect(activeAlly?.speciesId).toBe(tc.speciesId);
+      expect(
+        activeAlly?.skills?.map((s) => ({ keyHint: s.keyHint, name: s.name })),
+        `${tc.speciesId} playstyleTip keybindings must match live [J]/[K]/[L] HUD slots`,
+      ).toEqual(tc.expectedSlots);
+    }
+  });
 });

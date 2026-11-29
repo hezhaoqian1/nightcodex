@@ -118,10 +118,13 @@ function mapBondCondition(condition: BondCondition): PactConditionDef {
 
 function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
   const title = `${CLAN_TITLE_ZH[species.clan]}·${ROLE_TITLE_ZH[species.role]}`;
+  const playstyleTip = species.playstyleTip?.trim() ?? '';
+  const baseLore =
+    playstyleTip.length > 0 ? `${species.lore} 【玩法说明】${playstyleTip}` : species.lore;
   const description =
     species.weaknessNote.trim().length > 0
-      ? `${species.lore}（弱点：${species.weaknessNote}）`
-      : species.lore;
+      ? `${baseLore}（弱点：${species.weaknessNote}）`
+      : baseLore;
 
   const mapped: SimSpeciesDef = {
     id: species.id,
