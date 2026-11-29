@@ -615,4 +615,214 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     allowEvade: false,
     rewardRelicChoices: 0,
   },
+
+  // =========================================================================
+  // Batch 4B 扩编遭遇（+14 组 → 55 遭遇总计，零新增 F3 首领 / 零新增 F5 精锐）
+  // 覆盖全部 12 只 Batch 4B 新兽（全谱 48/48 均可实遇结契）
+  // =========================================================================
+  // Floor 1 (4B): +2 normal + 1 elite
+  {
+    id: 'enc_f1_clepsydra_chain',
+    name: '铜漏赤链',
+    floorMin: 1,
+    floorMax: 1,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'echo_clepsydra', row: 'front', levelScale: 0.59 },
+      { speciesId: 'ember_chain', row: 'back', levelScale: 0.53 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f1_bronze_lacquer',
+    name: '青铜朱漆',
+    floorMin: 1,
+    floorMax: 1,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'seal_lacquer', row: 'front', levelScale: 0.59 },
+      { speciesId: 'corrode_bronze', row: 'back', levelScale: 0.53 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f1_elite_inscribe',
+    name: '金铭卫廊',
+    floorMin: 1,
+    floorMax: 1,
+    kind: 'elite',
+    weight: 28,
+    enemies: [
+      { speciesId: 'seal_inscribe', row: 'front', levelScale: 0.64, extraShield: 5 },
+      { speciesId: 'seal_lacquer', row: 'back', levelScale: 0.54 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 2 (4B): +2 normal + 1 elite
+  {
+    id: 'enc_f2_hearth_soot',
+    name: '土灶黑烟',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'ember_hearth', row: 'front', levelScale: 0.58, extraShield: 3 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.53 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_drum_inscribe',
+    name: '木鼓金铭',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'echo_drum', row: 'front', levelScale: 0.6, extraShield: 4 },
+      { speciesId: 'seal_inscribe', row: 'back', levelScale: 0.53 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_elite_rime',
+    name: '寒霜镇碑',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'elite',
+    weight: 26,
+    enemies: [
+      { speciesId: 'seal_rime', row: 'front', levelScale: 0.62, extraShield: 5 },
+      { speciesId: 'echo_drum', row: 'back', levelScale: 0.54 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 3 (4B): +2 normal + 1 elite (NO new Floor 3 bosses)
+  {
+    id: 'enc_f3_drum_torch',
+    name: '空鼓炽炬',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 26,
+    enemies: [
+      { speciesId: 'echo_drum', row: 'front', levelScale: 0.47, extraShield: 3 },
+      { speciesId: 'echo_torch', row: 'back', levelScale: 0.42, extraShield: 1 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_hearth_soot',
+    name: '暗灶焦烟',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 26,
+    enemies: [
+      { speciesId: 'ember_hearth', row: 'front', levelScale: 0.47, extraShield: 3 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.42 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_elite_rime_torch',
+    name: '寒霜炽炬',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'elite',
+    weight: 20,
+    enemies: [
+      { speciesId: 'seal_rime', row: 'front', levelScale: 0.51, extraShield: 5 },
+      { speciesId: 'echo_torch', row: 'back', levelScale: 0.45, extraShield: 2 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 4 (4B): +2 normal + 1 elite
+  {
+    id: 'enc_f4_ruin_soot',
+    name: '颓墟焦烟',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'corrode_ruin', row: 'front', levelScale: 0.65, extraShield: 4 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.58 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f4_locust_inscribe',
+    name: '焦槐铭甲',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 25,
+    enemies: [
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.66, extraShield: 5 },
+      { speciesId: 'seal_inscribe', row: 'back', levelScale: 0.58 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f4_elite_ruin_drum',
+    name: '残墟战鼓',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'elite',
+    weight: 26,
+    enemies: [
+      { speciesId: 'corrode_ruin', row: 'front', levelScale: 0.68, extraShield: 6 },
+      { speciesId: 'echo_drum', row: 'back', levelScale: 0.61, extraShield: 3 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 5 (4B): +2 normal (NO new Floor 5 elites)
+  {
+    id: 'enc_f5_ruin_torch',
+    name: '颓墟惊炬',
+    floorMin: 5,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 22,
+    enemies: [
+      { speciesId: 'corrode_ruin', row: 'front', levelScale: 0.53, extraShield: 4 },
+      { speciesId: 'echo_torch', row: 'back', levelScale: 0.44, extraShield: 2 },
+    ],
+    allowEvade: false,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f5_locust_rime',
+    name: '焦槐霜箓',
+    floorMin: 5,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 22,
+    enemies: [
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.54, extraShield: 5 },
+      { speciesId: 'seal_rime', row: 'back', levelScale: 0.44, extraShield: 2 },
+    ],
+    allowEvade: false,
+    rewardRelicChoices: 0,
+  },
 ];
