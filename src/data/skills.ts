@@ -72,7 +72,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
-    tags: ['payoff', 'detonate', 'corrode', 'weakness', 'bond_setup'],
+    tags: ['payoff', 'detonate', 'corrode', 'weakness', 'bond_setup', 'wood'],
     description: '【需目标 ≥2 层腐蚀·清层转弱】引爆并清空目标全部「腐蚀」（每层 9 点木行溃蚀伤害，并按层数转化等量「虚弱」、至多 3 层），额外再补 1 层「虚弱」——因腐蚀每回合末自然 -1 层，单兽需连铺两合或借队友叠层后一击把敌兽压入结契窗口。',
   },
   {
@@ -341,7 +341,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
     tags: ['generator', 'ember', 'fire'],
-    description: '【无耗·+1充能·蓄焰起手】挥焰直击单体造成 15 点火行伤害并自蓄 2 层「薪火」（每层 +6% 增伤，上限 5 层），一回合同时备齐充能与薪火底料。',
+    description: '【无耗·+1充能·蓄焰起手】挥焰直击单体造成 15 点火行伤害并自蓄 2 层「薪火」（每层 +6% 增伤、被动增伤上限 5 层；超出层数仍可留作引爆消耗），一回合同时备齐充能与薪火底料。',
   },
   {
     id: 'ember_sear',

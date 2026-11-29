@@ -135,6 +135,7 @@ export interface SpeciesDef {
   readonly baseHostility: number;
   readonly bondCondition?: BondCondition;
   readonly lore: string;
+  readonly playstyleTip?: string;
 }
 
 export type RelicCategory = 'combat' | 'dungeon' | 'bond';

@@ -107,6 +107,8 @@ export const SPECIES: readonly SpeciesDef[] = [
       description: '须先击破其身外古篆护盾、震散浮空符片后，方可趁隙结契。',
     },
     lore: '悬停古殿残梁的青铜符篆异兽，双翼由刻满鸟虫古篆的断片浮空拼合；翼梢轻振便抢占全谱第一先手，以禁纹锁断强敌蓄势。',
+    playstyleTip:
+      '全谱第一极速（SPD 19）配开场 22 点古篆盾，专治高危精锐与首领：起手即可趁先手按 [K]「古篆封能」抢断敌方本回合充能并落 2 层「印记」（充能不足或想叠高盾时先按 [J]「寒笔定息」轻击攒能、压 6 点敌意并落 1 印，连招凑满 3 印还能让目标在行动轨上减速）；只要目标身上 ≥2 层印记，按 [L]「金箓引盾」直穿护盾反抽 20~30+ 点新盾并附 2 层「虚弱」，一招把脆身控场打成铁壁并顺势打开 [P] 结契窗口。护盾告破且面对火行爆发时务必切人保命。',
   },
   {
     id: 'echo_eave',
@@ -118,11 +120,13 @@ export const SPECIES: readonly SpeciesDef[] = [
     preferredRow: 'back',
     stats: { hp: 78, atk: 15, def: 9, spd: 16 },
     skillIds: ['echo_bell', 'echo_shatter', 'echo_wind'],
-    weaknessNote: '惧火行灼翼（1.35倍）；血薄甲脆且单段伤害偏低，面对厚盾重甲前排易陷入刮痧，极怕火行直击。',
+    weaknessNote: '惧火行灼翼（1.35倍）；血薄甲脆且单段伤害偏低，面对厚盾重甲前排难破其防，极怕火行直击。',
     weaknessTags: ['fire_weak', 'low_hp', 'low_atk', 'low_def', 'armor_walled'],
     baseBondRate: 0.46,
     baseHostility: 20,
-    lore: '栖身破庙飞檐断铃间的瘦影蝠兽，振翅夹带铁马余响；既能越过前排铁壁直切敌方脆皮后排，又能主战回合末自动补铃叠满「回声」后一举震律清场。',
+    lore: '栖身破庙飞檐断铃间的瘦影夜翼兽，振翅夹带铁马余响；既能越过前排铁壁直切敌方薄甲后排，又能主战回合末自动补铃叠满「回声」后一举震律清场。',
+    playstyleTip:
+      '开局不用硬啃前排厚盾——连按 [J]「檐铃惊夜」直接越排满伤点杀敌后排（无视后排 40% 掩护减伤；无后排时自动转打前排），每回合末主战站场还会自动触发「断檐余鸣」顺势补出一记越排金伤与 1 层「回声」，1 回合连叠 2 层回声并结算余响；充能满 2 点后按 [K]「余音震律」一槌引爆全阵回声清场并挂全体「虚弱」开结契口。注意别拿它硬扛火行或重甲前排，残血及时换人避险。',
   },
   {
     id: 'echo_well',
@@ -138,7 +142,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     weaknessTags: ['earth_weak', 'low_atk', 'low_burst', 'team_reliant'],
     baseBondRate: 0.38,
     baseHostility: 16,
-    lore: '盘踞枯井青砖壁的水纹鸣兽，吐息如空谷涟漪；一曲「空井安魂」能同时奶起全队、给全员渡气充能并大幅压低全阵敌意，是稀有兽结契队的定海神针。',
+    lore: '盘踞枯井青砖壁的水纹鸣兽，吐息如空谷涟漪；一曲「空井安魂」能同时回护全队气血、给全员渡气充能并大幅压低全阵敌意，是稀有兽结契队的定海神针。',
   },
   {
     id: 'echo_chime',
@@ -150,7 +154,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     preferredRow: 'front',
     stats: { hp: 96, atk: 20, def: 11, spd: 12 },
     skillIds: ['uni_stone_step', 'echo_toll', 'echo_shatter'],
-    weaknessNote: '惧木行裂石（1.35倍）；石甲脆薄、防御平平，极依赖换阵铺满「回声」后引爆收割，怕遭先手封能断掉 2 费大招或被木行强攻速切。',
+    weaknessNote: '惧木行裂石（1.35倍）；石甲脆薄、防御平平，极依赖换阵铺满「回声」后引爆收割，怕遭先手封能断掉 2 充能绝技或被木行强攻速切。',
     weaknessTags: ['wood_weak', 'low_def', 'slow_windup', 'control_weak'],
     baseBondRate: 0.2,
     baseHostility: 42,
@@ -192,6 +196,8 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseBondRate: 0.3,
     baseHostility: 36,
     lore: '从焚焦古木龛余灰中苏醒的焦木角兽，外焦内韧——别家残薪以血换命，它偏借敌人重击燃旺木纹「薪火」，再反手把烈焰炼成护盾与生机。',
+    playstyleTip:
+      '把「残薪必烧血」反着打：让它顶在前排，起手按 [J]「挑灯引薪」攒 1 充能与 2 层「薪火」，故意靠真身吃一轮敌击触发被动「灰龛返照」（气血受损自动再涨 1 层「薪火」，每回合至多 1 次、护盾全挡时不触发）；下回合攒够 3 层以上薪火后按 [K]「焦木续烬」，一记木行反打同时自愈 10 点气血，并把全部薪火炼成 15~25+ 点厚盾（每层 5 点）。打土行前排自带木克土奇效，但遇到金行高伤或「封能」断招时要立刻换人。',
   },
   {
     id: 'ember_kiln',
@@ -352,7 +358,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     weaknessTags: ['water_weak', 'low_hp', 'low_def', 'backline_fragile'],
     baseBondRate: 0.32,
     baseHostility: 36,
-    lore: '寄灵于焦尾断琴与残弦间的炽音狐兽，拨弦生火；一曲「焦弦惊尾」配回合末「断檐余鸣」顷刻叠满 3 层回声，下回合崩弦越排绝杀敌阵后排核心。',
+    lore: '寄灵于焦尾断琴与残弦间的炽音灵兽，拨弦生火；一曲「焦弦惊尾」配回合末「断檐余鸣」顷刻叠满 3 层回声，下回合崩弦越排绝杀敌阵后排核心。',
   },
   {
     id: 'echo_tide',
