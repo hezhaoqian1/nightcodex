@@ -123,6 +123,8 @@ export interface BondEvaluation {
 
 export interface BondTargetSnapshot {
   readonly species: SpeciesDef;
+  readonly hp: number;
+  readonly maxHp: number;
   readonly hostility: number;
   readonly statuses: Readonly<Record<StatusId, number>>;
   readonly shieldBroken: boolean;
@@ -136,7 +138,7 @@ function clamp(value: number, min: number, max: number): number {
 export function evaluateBondChance(
   target: BondTargetSnapshot,
   sameClanCount: number,
-  floor: number,
+  _floor: number,
   relicBondBonus: number,
   affixBondBonus = 0,
 ): BondEvaluation {
@@ -158,8 +160,8 @@ export function evaluateBondChance(
       case 'min_weakness':
         conditionMet = target.statuses.weakness >= cond.stacks;
         break;
-      case 'min_floor':
-        conditionMet = floor >= cond.floor;
+      case 'hp_below_pct':
+        conditionMet = target.maxHp > 0 && target.hp * 100 < target.maxHp * cond.pct;
         break;
       case 'element_counter_hit':
         conditionMet = target.hitByElements.has(cond.element);
@@ -333,7 +335,7 @@ interface CombatUnit {
   readonly statuses: Record<StatusId, number>;
   readonly cooldowns: Map<string, number>;
   readonly hitByElements: Set<Element>;
-  readonly usedAffixStatusBonus: Set<StatusId>;
+  readonly usedAffixStatusBonus: Set<string>;
 }
 
 function createEmptyStatuses(): Record<StatusId, number> {
@@ -683,16 +685,14 @@ function getAffixBondBonus(unit: CombatUnit): number {
 }
 
 function consumeAffixStatusBonus(unit: CombatUnit, statusId: StatusId): number {
-  if (unit.usedAffixStatusBonus.has(statusId)) {
-    return 0;
-  }
+  let bonus = 0;
   for (const affix of unit.affixes) {
-    if (affix.bonusStatus === statusId) {
-      unit.usedAffixStatusBonus.add(statusId);
-      return 1;
+    if (affix.bonusStatus === statusId && !unit.usedAffixStatusBonus.has(affix.id)) {
+      unit.usedAffixStatusBonus.add(affix.id);
+      bonus += 1;
     }
   }
-  return 0;
+  return bonus;
 }
 
 function getDatasetMaxFloor(dataset: CodexDataset): number {
@@ -1017,10 +1017,14 @@ function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): v
 
   const ratioBonus =
     source.side === 'player' ? getEchoRatioBonus(ctx.relicAgg, source.species.clan) : 0;
-  const totalEcho = Math.max(1, Math.round(source.pendingEchoDamage * (1 + ratioBonus)));
+  const rawEcho = Math.max(1, Math.round(source.pendingEchoDamage * (1 + ratioBonus)));
 
   const target = opponents[0];
   if (target !== undefined) {
+    const totalEcho =
+      target.side === 'player'
+        ? Math.max(1, Math.round(rawEcho * ctx.relicAgg.incomingDamageMult))
+        : rawEcho;
     const hadShield = target.shield > 0;
     let rem = totalEcho;
     if (target.shield > 0) {
@@ -1357,9 +1361,19 @@ function chooseBestActiveSkill(
         }
         case 'detonate_status': {
           if (eff.detonate !== undefined) {
-            const holder = eff.detonate.from === 'self' ? unit : primaryOpp;
-            const stacks = holder?.statuses[eff.detonate.statusId] ?? 0;
-            score += stacks > 0 ? stacks * eff.detonate.powerPerStack * 3.5 : -10;
+            if (eff.detonate.from === 'self') {
+              const stacks = unit.statuses[eff.detonate.statusId];
+              score += stacks > 0 ? stacks * eff.detonate.powerPerStack * 3.5 : -10;
+            } else if (sk.target === 'enemy_all') {
+              let totalStacks = 0;
+              for (const opp of livingOpponents) {
+                totalStacks += opp.statuses[eff.detonate.statusId];
+              }
+              score += totalStacks > 0 ? totalStacks * eff.detonate.powerPerStack * 3.5 : -10;
+            } else {
+              const stacks = primaryOpp?.statuses[eff.detonate.statusId] ?? 0;
+              score += stacks > 0 ? stacks * eff.detonate.powerPerStack * 3.5 : -10;
+            }
           }
           break;
         }
@@ -1409,14 +1423,6 @@ function chooseBestActiveSkill(
 
     if (sk.cost.type === 'hp_pct' && unit.hp / unit.maxHp < 0.35) {
       score -= 10;
-    }
-    if (sk.cost.type === 'charge' && sk.cost.value === 1) {
-      const hasTwoChargePayoff = unit.skills.some(
-        (other) => other.cost.type === 'charge' && other.cost.value >= 2,
-      );
-      if (hasTwoChargePayoff && (primaryOpp?.statuses.seal ?? 0) >= 1) {
-        score -= 8;
-      }
     }
     if (sk.cost.type === 'none') {
       score += 0.5;
@@ -1551,15 +1557,18 @@ function processEndOfTurnEffects(ctx: BattleContext, unit: CombatUnit): void {
     return;
   }
 
-  // Pending Echo discharge
-  dischargeEcho(ctx, unit, 0);
-
-  // Passive on_turn_end skills
+  // Passive on_turn_end skills run BEFORE pending Echo discharge so same-turn
+  // echo-generating passives (e.g. echo_wind) resolve without a full-turn delay.
   const opp =
     unit.side === 'player'
       ? ctx.enemies.find(isAlive)
       : getActivePlayer(ctx);
   triggerPassiveSkills(ctx, unit, 'on_turn_end', opp, 0);
+
+  // Pending Echo discharge
+  if (isAlive(unit)) {
+    dischargeEcho(ctx, unit, 0);
+  }
 
   // Decay transient debuffs & cooldowns
   if (unit.statuses.vulnerable > 0) {

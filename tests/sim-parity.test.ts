@@ -169,7 +169,7 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     expect(spdFields.has('party[0].charge')).toBe(true);
     const spdHpDiff = spdInit.fieldDiffs.find((d) => d.field === 'party[0].hp');
     expect(spdHpDiff?.realEngine).toBe('104');
-    expect(spdHpDiff?.standaloneSim).toBe('76');
+    expect(spdHpDiff?.standaloneSim).toBe('72');
 
     // Explicit non-commutative differential proof: turnOrder='spd' vs 'player_first' diverge solely due to turn order
     const spdBaseConfig = {
@@ -190,10 +190,10 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     });
     expect(traceSpdOrder.frames[0]?.frameHash).toBe(tracePlayerFirst.frames[0]?.frameHash);
     expect(traceSpdOrder.frames[1]?.frameHash).not.toBe(tracePlayerFirst.frames[1]?.frameHash);
-    expect(traceSpdOrder.frames[1]?.party[0]?.hp).toBe(76);
+    expect(traceSpdOrder.frames[1]?.party[0]?.hp).toBe(72);
     expect(tracePlayerFirst.frames[1]?.party[0]?.hp).toBe(104);
     expect(traceSpdOrder.frames[1]?.party[0]?.shield).toBe(27);
-    expect(tracePlayerFirst.frames[1]?.party[0]?.shield).toBe(17);
+    expect(tracePlayerFirst.frames[1]?.party[0]?.shield).toBe(15);
 
     // Pre-enemy validation gate under turnOrder='spd': rejected player input MUST NOT let faster enemies attack
     const rejectedSpdTrace = runStandaloneBattleTrace(CODEX_DATASET, {

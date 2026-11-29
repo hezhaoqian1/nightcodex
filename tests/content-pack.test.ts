@@ -300,7 +300,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       statusId: 'ember',
       statusStacks: 1,
     });
-    // Multi-status skills prioritize clan core resource/status (ember/seal) over secondary debuffs (vulnerable/charge_lock)
+    // Multi-status skills prioritize clan core resource (ember) over secondary debuffs (vulnerable),
+    // while preserving signature hard control (charge_lock on seal_shackle).
     expect(byId.get('ember_furnace')).toMatchObject({
       effect: 'damage',
       power: 240,
@@ -310,8 +311,28 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(byId.get('seal_shackle')).toMatchObject({
       effect: 'damage',
       power: 152,
-      statusId: 'seal',
-      statusStacks: 2,
+      statusId: 'charge_lock',
+      statusStacks: 1,
+    });
+    // strip_shield skills never under-scale below their combined damage + detonate power
+    expect(byId.get('ember_resin')).toMatchObject({
+      effect: 'strip_shield',
+      power: 104,
+    });
+    expect(byId.get('ember_molten')).toMatchObject({
+      effect: 'strip_shield',
+      power: 160,
+    });
+    // detonate_status(weakness) scales weaknessStacks by baselineStacks (capped at 3)
+    expect(byId.get('corrode_bloom')).toMatchObject({
+      effect: 'damage',
+      weaknessStacks: 3,
+    });
+    expect(byId.get('seal_chisel')).toMatchObject({
+      effect: 'damage',
+      weaknessStacks: 2,
+      statusId: 'charge_lock',
+      statusStacks: 1,
     });
 
     // Enemy-targeted skill with apply_status + secondary self-heal must map to apply_status, not heal
@@ -427,7 +448,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       ],
     });
     expect(affixById.get('affix_spirit_calm')).toMatchObject({
-      statMod: { maxHpBp: 1200, atkBp: -1000, defBp: 1600, pactBonusBp: 500 },
+      statMod: { maxHpBp: 2000, atkBp: -1800, defBp: 2400, pactBonusBp: 500 },
       effects: [{ hook: 'on_hit', op: { op: 'apply_weakness', stacks: 1, target: 'enemy' } }],
     });
     expect(affixById.get('affix_smoldering')).toMatchObject({
@@ -510,23 +531,24 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(syntheticPack.relics[3]?.dungeonMod).toEqual({ visionRadiusDelta: -1 });
     expect(syntheticPack.relics[4]?.dungeonMod).toEqual({ floorHostilityDelta: -10 });
 
-    // Regression: self_hp_cost_mult scales against reference hp_pct cost (not raw 4500 bp per hit)
+    // Regression: self_hp_cost_mult scales against reference hp_pct cost (not raw 5500 bp per hit)
     const bloodBowl = relicById.get('relic_blood_wick_bowl');
     expect(bloodBowl?.effects[0]).toEqual({
       hook: 'on_hit',
-      op: { op: 'heal_hp_bp', value: 540, target: 'self' },
+      op: { op: 'heal_hp_bp', value: 660, target: 'self' },
     });
 
-    // Regression: scoped vs global damage_mult (relic_cold_iron_awl) must not collapse into pure upside
+    // Regression: relic_cold_iron_awl maps metal damage upside + hostility downside cleanly without fake fragility
     const coldAwl = relicById.get('relic_cold_iron_awl');
     expect(coldAwl?.effects[0]).toEqual({
       hook: 'on_hit',
-      op: { op: 'add_damage_bp', value: 2136 },
+      op: { op: 'add_damage_bp', value: 2800 },
     });
     expect(coldAwl?.downside).toEqual({
-      hook: 'on_damaged',
-      op: { op: 'reduce_damage_taken_bp', value: -1800 },
+      hook: 'on_battle_start',
+      op: { op: 'modify_hostility', delta: 18 },
     });
+    expect(coldAwl?.dungeonMod).toEqual({ floorHostilityDelta: 18 });
 
     // Invariant across all live relics: primary effect and downside must never share the same (hook, op)
     for (const relic of CONTENT_PACK.relics) {
