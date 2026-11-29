@@ -331,7 +331,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
 
   // ========================
   // Floor 5: 永夜残殿 (3 normal + 2 elite, incl. M1 Guardian Elite)
-  // Bosses remain strictly on floors divisible by 3 (Floor 3 / 6 / 9)
+  // Explicit kind: 'boss' remains on floors divisible by 3 (Floor 3 / 6 / 9);
+  // in 5-floor runs src/sim/index.ts promotes a Floor-5 elite lead to Guardian Boss to lock the final stairs.
   // Terminal M1 floor: non-evadable final challenge & rewardRelicChoices = 0 (no post-victory phantom relic)
   // ========================
   {
@@ -342,8 +343,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 28,
     enemies: [
-      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.59, extraShield: 5 },
-      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.51 },
+      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.62, extraShield: 5 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.54 },
     ],
     allowEvade: false,
     rewardRelicChoices: 0,
@@ -356,8 +357,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 26,
     enemies: [
-      { speciesId: 'echo_chime', row: 'front', levelScale: 0.6, extraShield: 5 },
-      { speciesId: 'echo_tide', row: 'back', levelScale: 0.51 },
+      { speciesId: 'echo_chime', row: 'front', levelScale: 0.63, extraShield: 5 },
+      { speciesId: 'echo_tide', row: 'back', levelScale: 0.54 },
     ],
     allowEvade: false,
     rewardRelicChoices: 0,
@@ -370,8 +371,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 26,
     enemies: [
-      { speciesId: 'ember_brazier', row: 'front', levelScale: 0.58, extraShield: 6 },
-      { speciesId: 'seal_jade', row: 'back', levelScale: 0.5, extraShield: 3 },
+      { speciesId: 'ember_brazier', row: 'front', levelScale: 0.61, extraShield: 6 },
+      { speciesId: 'seal_jade', row: 'back', levelScale: 0.53, extraShield: 3 },
     ],
     allowEvade: false,
     rewardRelicChoices: 0,

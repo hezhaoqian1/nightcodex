@@ -171,13 +171,13 @@ export const SKILLS: readonly SkillDef[] = [
           statusId: 'seal',
           from: 'target',
           consumeAll: true,
-          powerPerStack: 10,
+          powerPerStack: 13,
           bonusEffect: 'damage',
         },
       },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'seal', 'fire'],
-    description: '【需目标 ≥2 层印记·首段穿盾爆印】首段以朱砂无视护盾造成 14 点火行伤害，随即引爆清空目标全部「印记」（每层追加 10 点火行裂印伤，该段先扣护盾）——可直享队友落印池一步引爆。',
+    description: '需目标≥2层印记：首段穿盾 14 点火伤，再引爆清空目标全部「印记」（每层追加 13 点火伤，先扣护盾），可直享队友落印池一步收割。',
   },
   {
     id: 'seal_shackle',
@@ -299,7 +299,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['passive', 'on_enter', 'swap_synergy', 'multi_hit', 'echo', 'earth'],
-    description: '【登场换入自动触发·不耗行动】换阵落地瞬间石磬齐鸣，免费向敌方全阵打出 2 段每段 7 点土行震击（附 30% 回声余响）并全阵挂 1 层「回声」——只换人不亏节奏，越换越痛。',
+    description: '首发入战或换阵落地自动触发（不耗行动）：石磬齐鸣向敌全阵打出 2 段每段 7 点土行震击（蓄 30% 余响）并全阵挂 1 层「回声」。',
   },
   {
     id: 'echo_shatter',
@@ -357,7 +357,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 14 },
     ],
     tags: ['burst', 'self_damage', 'shield', 'ember', 'fire'],
-    description: '【自损 10% 最大气血·不获充能·盾护重焰】优先轰击敌方前排（前排清空顺延后排）倾泻 26 点火行重伤，自叠 2 层「薪火」并凝出 14 点护盾缓冲反噬，顺势触发残薪背水增伤并为「薪尽爆燃」垫满层数；当前气血不高于消耗值时无法施放（须留至少 1 点气血）。',
+    description: '自损 10% 最大气血：优先轰击敌前排（空则顺延后排）26 点火伤，自叠 2 层「薪火」并凝 14 点护盾；气血≤消耗值禁放（须留≥1血）。',
   },
   {
     id: 'ember_char',
@@ -412,7 +412,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 3, target: 'self' } },
     ],
     tags: ['burst', 'pierce', 'self_damage', 'vulnerable', 'ember', 'earth'],
-    description: '【自损 11% 最大气血·穿盾暴燃】优先轰击敌方前排（前排清空顺延后排）倾泻 30 点无视护盾的土行重击，附 2 层「易伤」（回合末衰减 1 层、次轮仍留 +12% 承伤）并一口气自蓄 3 层「薪火」直通下回合「薪尽爆燃」；当前气血不高于消耗值时无法施放（须留至少 1 点气血）。',
+    description: '自损 11% 最大气血：敌前排（空则顺延后排）30 点穿盾土伤，挂 2 层「易伤」（回合末 -1 层）并自蓄 3 层「薪火」；气血≤消耗值禁放。',
   },
   {
     id: 'ember_pyre',
@@ -706,12 +706,12 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 14 },
-      { kind: 'damage', power: 18 },
+      { kind: 'strip_shield', power: 12 },
+      { kind: 'damage', power: 14 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'seal', 'wood'],
-    description: '【无耗·+1充能·藤篆剥盾】优先以缠碑青藤剥离敌方前排（前排清空顺延后排）14 点护盾并造成 18 点木行伤害，落刻 2 层「印记」；专克土行厚盾并迅速叠印。',
+    description: '无耗、+1 充能：优先剥离敌前排（空则顺延后排）12 点护盾并造成 14 点木行伤害，落刻 2 层「印记」，专克土行重盾。',
   },
   {
     id: 'seal_chisel',
@@ -728,14 +728,14 @@ export const SKILLS: readonly SkillDef[] = [
           statusId: 'seal',
           from: 'target',
           consumeAll: true,
-          powerPerStack: 16,
+          powerPerStack: 12,
           bonusEffect: 'weakness',
         },
       },
       { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'control', 'charge_lock', 'weakness', 'bond_setup', 'seal', 'wood'],
-    description: '须目标至少有 2 层「印记」：以青玉镇圭击碎其全部「印记」（每层 16 点木行威力，并按层数转化等量「虚弱」、至多 3 层），同时施加 2 层「封能」（回合末衰减 1 层，即便后手命中亦稳锁敌方下回合充能）。',
+    description: '需目标≥2层印记：引爆清空其全部「印记」（每层 12 点木伤并转等量「虚弱」，至多 3 层），同时挂 2 层「封能」（回合末 -1 层，稳锁次轮充能）。',
   },
   {
     id: 'seal_decree',
@@ -892,7 +892,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -12 },
     ],
     tags: ['payoff', 'detonate', 'aoe', 'control', 'charge_lock', 'weakness', 'calm', 'bond_setup', 'echo', 'water'],
-    description: '【耗 2 充能·全阵控场转弱】按敌方全阵各自「回声」层数结算每层 5 点水行余波并转化等量「虚弱」（至多 3 层、各仅耗 1 层；0 层目标不吃余波/转弱），同时全阵附 2 层「封能」（回合末衰减 1 层，即便后手施放亦稳锁敌方下回合充能）并降敌意 12 点——先借「暗汐低鸣」/「潮息返韵」铺层收益最佳。',
+    description: '耗 2 充能：按敌全阵各自「回声」每层 5 点水伤并转等量「虚弱」（至多 3 层、各仅耗 1 层；0 层不触发），全阵挂 2 层「封能」（回合末 -1 层）并降 12 敌意。',
   },
 
   // ==================== 残薪族扩充 (ember) — 新增 6 技 ====================
@@ -907,11 +907,11 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'strip_shield', power: 12 },
-      { kind: 'damage', power: 16 },
+      { kind: 'damage', power: 14 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
     tags: ['generator', 'shield_break', 'ember', 'wood'],
-    description: '【无耗·+1充能·剥盾蓄薪】优先撞裂敌方前排（前排清空顺延后排）12 点护盾并造成 16 点木行伤害，为自身蓄积 2 层「薪火」。',
+    description: '无耗、+1 充能：优先剥离敌前排（空则顺延后排）12 点护盾并造成 14 点木行伤害，自蓄 2 层「薪火」。',
   },
   {
     id: 'ember_sap',
@@ -923,12 +923,12 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'hp_pct', value: 0.08 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 16 },
+      { kind: 'damage', power: 14 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['aoe', 'bruiser', 'self_damage', 'weakness', 'bond_setup', 'ember', 'wood'],
-    description: '【自损 8% 最大气血·+1充能·群扫铺薪】全谱唯一回能燃血技：泼洒燃松脂横扫敌方全阵造成 16 点木行群伤并全体挂 1 层「虚弱」，同时自蓄 2 层「薪火」直通下回合「焦木续烬」；当前气血不高于消耗值时无法施放（须留至少 1 点气血）。',
+    description: '自损 8% 最大气血、+1 充能：燃松脂横扫敌全阵造成 14 点木伤并全阵挂 1 层「虚弱」，自蓄 2 层「薪火」；气血≤消耗值禁放（须留≥1血）。',
   },
   {
     id: 'ember_wisp',
@@ -956,7 +956,7 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_single',
     cost: { type: 'hp_pct', value: 0.08 },
     effects: [
-      { kind: 'damage', power: 15, pierceShield: true },
+      { kind: 'damage', power: 18, pierceShield: true },
       {
         kind: 'detonate_status',
         detonate: {
@@ -970,7 +970,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'self_damage', 'vulnerable', 'ember', 'water'],
-    description: '【自损 8% 最大气血·首段穿盾燃焰】首段无视护盾直刺 15 点水行伤害，随即燃尽自身全部「薪火」（每层追加 9 点水行冷焰爆伤，该段先扣护盾）并挂 2 层「易伤」；0 层薪火亦可施放但无爆伤，当前气血不高于消耗值时禁放（须留至少 1 点气血）。',
+    description: '自损 8% 最大气血：首段穿盾 18 点水伤，燃尽全部「薪火」（每层追 9 点水伤，先扣盾；0 薪无追伤）挂 2 层「易伤」；气血≤消耗值禁放（须留≥1血）。',
   },
   {
     id: 'ember_stoke',
@@ -1011,7 +1011,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'shield_break', 'vulnerable', 'ember', 'metal'],
-    description: '【耗 2 充能·剥盾倾炉】优先瓦解敌方前排 16 点护盾（前排清空顺延后排）并造成 16 点金行伤害，随即燃尽自身全部「薪火」（每层追加 9 点金行爆伤）且附 2 层「易伤」（回合末衰减 1 层、次轮仍留 +12% 承伤）；0 层薪火亦可施放但爆发大减，蓄满再倾炉。',
+    description: '耗 2 充能：优先敌前排（空则顺延后排）剥 16 盾、16 点金伤，燃尽全部「薪火」（每层追 9 点金伤；0 薪无追伤）并挂 2 层「易伤」（回合末 -1 层）。',
   },
 
   // ==================== 通用战术技扩充 (universal) — 新增 6 技 ====================

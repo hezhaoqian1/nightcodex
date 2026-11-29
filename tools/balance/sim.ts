@@ -196,12 +196,6 @@ export interface SimRunOptions {
   readonly recordTrace?: boolean;
   readonly startingSpeciesIds?: readonly [string, string, string];
   readonly startingRelicIds?: readonly string[];
-  /**
-   * Optional A/B experiment toggle (defaults to `false` = canonical `src/sim` Option A rules:
-   * universal +1 WuXing advantage weakness & +2 shield-break weakness on living enemies, capped at 5).
-   * Set `true` only to benchmark Option B (no free combat weakness; weakness strictly via skills/relics).
-   */
-  readonly disableUniversalCombatWeakness?: boolean;
 }
 
 export interface RunBattleSummary {
@@ -871,7 +865,6 @@ interface BattleContext {
   bondAttempts: number;
   bondSuccesses: number;
   readonly bondedSpecies: SpeciesDef[];
-  readonly disableUniversalCombatWeakness: boolean;
 }
 
 function addDamageRecord(record: Record<string, number>, key: string, amount: number): void {
@@ -1035,19 +1028,19 @@ function applyDamageHit(
     defender.shieldBroken = true;
   }
 
-  // Canonical Option A (aligned with src/sim/battle/effects.ts:487-498 & docs/API.md:118-121):
-  // living enemy defenders receive +1 weakness on WuXing advantage and +2 (+ relic weaknessOnBreak) on shield break, capped at 5.
-  if (defender.side === 'enemy' && isAlive(defender)) {
-    const universalWeakness = ctx.disableUniversalCombatWeakness
-      ? 0
-      : (wuxingBp > 10000 ? 1 : 0) + (shieldBrokenNow ? 2 : 0);
-    const relicBreakWeakness =
-      shieldBrokenNow && attacker.side === 'player' ? ctx.relicAgg.weaknessOnBreak : 0;
-    const totalWeakness = universalWeakness + relicBreakWeakness;
-    if (totalWeakness > 0) {
+  // Canonical Option B (aligned with src/sim/battle/effects.ts:501-506 & docs/API.md:118-121):
+  // living enemy defenders receive NO free WuXing/shield-break weakness; only explicit skill/passive/relic/affix weakness (capped at 5).
+  if (
+    defender.side === 'enemy' &&
+    isAlive(defender) &&
+    shieldBrokenNow &&
+    attacker.side === 'player'
+  ) {
+    const relicBreakWeakness = ctx.relicAgg.weaknessOnBreak;
+    if (relicBreakWeakness > 0) {
       defender.statuses.weakness = Math.min(
         MAX_WEAKNESS_STACKS,
-        defender.statuses.weakness + totalWeakness,
+        defender.statuses.weakness + relicBreakWeakness,
       );
     }
   }
@@ -2098,7 +2091,6 @@ export function simulateRun(
         bondAttempts: 0,
         bondSuccesses: 0,
         bondedSpecies: [],
-        disableUniversalCombatWeakness: options?.disableUniversalCombatWeakness === true,
       };
 
       const summary = runBattle(ctx, enc);
@@ -2919,7 +2911,6 @@ export function runStandaloneBattleTrace(
     bondAttempts: 0,
     bondSuccesses: 0,
     bondedSpecies: [],
-    disableUniversalCombatWeakness: true, // Option B: aligned with src/sim (no universal free WuXing/break weakness)
   };
 
   if (config.mode === 'raw_encounter') {
@@ -3296,12 +3287,10 @@ function runCli(): void {
   const seed = Math.floor(parseNumericFlag(args, '--seed=', 10001));
   const maxFloorArg = parseNumericFlag(args, '--max-floor=', 0);
   const codexBonus = parseNumericFlag(args, '--codex-bonus=', 0);
-  const disableUniversalCombatWeakness = args.includes('--experiment-no-free-weakness');
   const options: SimRunOptions = {
     ...(maxFloorArg > 0 ? { maxFloor: Math.floor(maxFloorArg) } : {}),
     codexCompletionBonus: codexBonus,
     recordTrace: single,
-    ...(disableUniversalCombatWeakness ? { disableUniversalCombatWeakness: true } : {}),
   };
 
   if (single) {
