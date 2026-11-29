@@ -50,6 +50,7 @@ import {
   projectDomRectToCanvas,
   resolveBackRowSnipeTargetIndex,
   resolveBattleFrontAllyIndex,
+  resolveBossBattleTacticalHint,
   resolveEffectiveMotionMode,
   resolveExploreOnboardingHint,
   resolveFrontTargetReticleLabel,
@@ -59,6 +60,7 @@ import {
   resolveSkillDispatchTargetIndex,
   safeMatchMedia,
   saveStoredMotionMode,
+  shouldForwardTargetCycleAfterEntranceSkip,
   shouldIdleRedrawStage,
   shouldOpenPactReplaceModal,
   shouldPreventStageKeyDefault,
@@ -736,6 +738,7 @@ export class ExploreScene extends Phaser.Scene {
   private codexModal: CodexModalController | null = null;
   private pactReplaceModal: PactReplaceModalController | null = null;
   private onboardingDismissed = false;
+  private bossCoachDismissed = false;
   private relicToast: RelicToastView | null = null;
   private relicToastRemainingSec = 0;
   private stageTexture: Phaser.Textures.CanvasTexture | null = null;
@@ -1144,11 +1147,14 @@ export class ExploreScene extends Phaser.Scene {
         },
         onCycleTarget: () => {
           this.unlockAudioIfNeeded();
+          let forwardTargetCycle = true;
           if (this.battleEntrance.isActive()) {
+            const prevPhase = this.battleEntrance.getSnapshot().phase;
             this.skipBattleEntrance();
-            return;
+            forwardTargetCycle = shouldForwardTargetCycleAfterEntranceSkip(prevPhase);
           }
           if (
+            forwardTargetCycle &&
             !this.isPreview &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
@@ -1199,7 +1205,11 @@ export class ExploreScene extends Phaser.Scene {
         },
         onDismissOnboarding: () => {
           this.unlockAudioIfNeeded();
-          this.onboardingDismissed = true;
+          if (this.runState?.phase === 'battle' && this.runState.battle?.isBoss === true) {
+            this.bossCoachDismissed = true;
+          } else {
+            this.onboardingDismissed = true;
+          }
           this.audio.playCue('ui-click', { variant: 'focus' });
           this.refreshViewModel();
         },
@@ -1977,6 +1987,15 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview || this.runState === null) {
       return null;
     }
+    if (this.runState.phase === 'battle' && this.runState.battle?.isBoss === true) {
+      if (this.bossCoachDismissed) {
+        return null;
+      }
+      const bossHint = resolveBossBattleTacticalHint(this.runState, snapshot, CONTENT_PACK);
+      if (bossHint !== null) {
+        return bossHint;
+      }
+    }
     return resolveExploreOnboardingHint(
       this.runState,
       snapshot,
@@ -2508,8 +2527,19 @@ export class ExploreScene extends Phaser.Scene {
       ) {
         return;
       }
+      const prevPhase = this.battleEntrance.getSnapshot().phase;
       event.preventDefault();
       this.skipBattleEntrance();
+      if (
+        (event.code === 'Tab' || event.code === 'KeyQ') &&
+        shouldForwardTargetCycleAfterEntranceSkip(prevPhase) &&
+        !this.isPreview &&
+        !this.isAnyModalOrPendingChoiceOpen() &&
+        this.runState?.phase === 'battle' &&
+        this.runState.battle !== null
+      ) {
+        this.cycleBattleTarget();
+      }
       return;
     }
 
@@ -3038,6 +3068,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     const descended = nextState.lastEvents.some((ev) => ev.type === 'floor_descended');
     if (input.type === 'restart' || descended) {
+      this.bossCoachDismissed = false;
       this.pactReplaceModal?.close();
       this.clearHeldMovement();
       this.chasingTrails.clear();
@@ -3184,6 +3215,9 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (nextState.battle !== null) {
+      if (prevState.battle?.encounterId !== nextState.battle.encounterId) {
+        this.bossCoachDismissed = false;
+      }
       this.activeBattleEncounterId = nextState.battle.encounterId;
     }
 
@@ -3329,6 +3363,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (nextState.phase !== 'battle') {
+      this.bossCoachDismissed = false;
       this.battleEntrance.reset();
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;

@@ -3,6 +3,7 @@
  * Strictly read-only presentation logic: zero gameplay math, RNG, or state mutation.
  */
 
+import type { BattleEntrancePhase } from '../render/battleEntrance';
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type FogState, type Point2D } from '../render/coords';
 import { ELEMENT_LABELS, PALETTE, type ElementId } from '../render/palette';
 import type {
@@ -403,6 +404,23 @@ function skillDefAppliesWeakness(skill: SkillDef | undefined): boolean {
   return false;
 }
 
+function skillDefStripsShield(skill: SkillDef | undefined): boolean {
+  if (!skill) {
+    return false;
+  }
+  if (skill.effect === 'strip_shield') {
+    return true;
+  }
+  if (Array.isArray(skill.effects)) {
+    for (const eff of skill.effects) {
+      if (eff.kind === 'strip_shield') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function buildSkillLookup(content?: ContentPack): ReadonlyMap<string, SkillDef> | null {
   if (!content || !Array.isArray(content.skills)) {
     return null;
@@ -513,6 +531,7 @@ function evaluateWeaknessSkillGate(
     readonly slotView?: SkillSlotView;
     readonly relics?: RunState['relics'];
     readonly content?: ContentPack;
+    readonly requireWeaknessDetonate?: boolean;
   },
 ): {
   readonly castable: boolean;
@@ -604,7 +623,7 @@ function evaluateWeaknessSkillGate(
 
   // For skills whose weakness only comes from `detonate_status(bonusEffect: 'weakness')`
   // (e.g. `corrode_sulfur`, `echo_undertow`), verify target actually holds >0 stacks to detonate.
-  if (Array.isArray(skill.effects) && skill.effects.length > 0) {
+  if (options.requireWeaknessDetonate !== false && Array.isArray(skill.effects) && skill.effects.length > 0) {
     const hasDirectWeakness = skill.effects.some(
       (eff) => eff.kind === 'apply_status' && eff.statusId === 'weakness' && eff.stacks > 0,
     );
@@ -984,10 +1003,372 @@ export function findWeaknessBenchAlly(
   };
 }
 
+interface ResolvedStripShieldSkill {
+  readonly skillId: string;
+  readonly skillName: string;
+  readonly keyHint: string;
+  readonly castable: boolean;
+}
+
+interface StripShieldBenchAllyRiskHint {
+  readonly slotNumber: number;
+  readonly name: string;
+  readonly skillName: string;
+  readonly counteredByEnemyElement: ElementId | null;
+}
+
+function resolveUnitDisplayName(
+  unit: CreatureInstance,
+  unitView: UnitView | undefined,
+  content?: ContentPack,
+  fallback = '夜兽',
+): string {
+  const fromView = unitView?.name?.trim();
+  if (fromView && fromView.length > 0) {
+    return fromView;
+  }
+  const fromPack = buildSpeciesLookup(content)?.get(unit.speciesId)?.name?.trim();
+  if (fromPack && fromPack.length > 0) {
+    return fromPack;
+  }
+  const raw = unit.speciesId.trim();
+  return raw.length > 0 ? raw : fallback;
+}
+
+function resolveActiveStripShieldSkillsForUnit(
+  unit: CreatureInstance | undefined,
+  unitView: UnitView | undefined,
+  battle: BattleState | null,
+  targetFoe: CreatureInstance | undefined,
+  skillById: ReadonlyMap<string, SkillDef> | null,
+  turnAdvance = false,
+  relics?: RunState['relics'],
+  content?: ContentPack,
+): readonly ResolvedStripShieldSkill[] {
+  if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0) {
+    return [];
+  }
+
+  const slotViewById = new Map<string, SkillSlotView>();
+  if (Array.isArray(unitView?.skills)) {
+    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+      slotViewById.set(slot.id, slot);
+    }
+  }
+
+  const resolved: ResolvedStripShieldSkill[] = [];
+  if (skillById !== null) {
+    const skillIds = getEffectiveSkillIds(unit);
+    let activeSlotIdx = 0;
+    for (const skillId of skillIds) {
+      const def = skillById.get(skillId);
+      if (def !== undefined && def.trigger !== 'active') {
+        continue;
+      }
+      if (activeSlotIdx >= ACTIVE_SKILL_KEY_HINTS.length) {
+        break;
+      }
+      const slotView = slotViewById.get(skillId);
+      const keyHint = slotView?.keyHint ?? ACTIVE_SKILL_KEY_HINTS[activeSlotIdx]!;
+      activeSlotIdx += 1;
+
+      if (!skillDefStripsShield(def)) {
+        continue;
+      }
+
+      const skillName = slotView?.name ?? def?.name ?? skillId;
+      const gateInfo =
+        def !== undefined
+          ? evaluateWeaknessSkillGate(unit, def, battle, targetFoe, {
+              turnAdvance,
+              slotView,
+              relics,
+              content,
+              requireWeaknessDetonate: false,
+            })
+          : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
+      resolved.push({
+        skillId,
+        skillName,
+        keyHint,
+        castable: gateInfo.castable,
+      });
+    }
+    return resolved;
+  }
+
+  // Fallback when ContentPack is omitted: inspect projected SkillSlotView metadata (max 3 slots).
+  if (Array.isArray(unitView?.skills) && unitView.skills.length > 0) {
+    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+      const desc = typeof slot.description === 'string' ? slot.description : '';
+      const looksLikeStripShield = desc.includes('剥') && desc.includes('盾');
+      if (!looksLikeStripShield) {
+        continue;
+      }
+      const cdRem =
+        typeof slot.cooldownRemaining === 'number' && Number.isFinite(slot.cooldownRemaining)
+          ? Math.max(0, Math.floor(slot.cooldownRemaining))
+          : 0;
+      const blockedByCdOnly =
+        slot.castable === false &&
+        cdRem > 0 &&
+        (slot.blockedReason === null ||
+          slot.blockedReason === undefined ||
+          slot.blockedReason.startsWith('冷却'));
+      const castable =
+        turnAdvance && blockedByCdOnly ? cdRem <= 1 : slot.castable !== false;
+      resolved.push({
+        skillId: slot.id,
+        skillName: slot.name,
+        keyHint: slot.keyHint,
+        castable,
+      });
+    }
+  }
+
+  return resolved;
+}
+
+function findStripShieldBenchAllyWithRisk(
+  state: RunState,
+  snapshot: UiViewModel,
+  boss: CreatureInstance,
+  turnAdvance: boolean,
+  content?: ContentPack,
+): StripShieldBenchAllyRiskHint | null {
+  const members = state.party?.members;
+  if (!Array.isArray(members) || members.length === 0) {
+    return null;
+  }
+
+  const activeIndex = state.party.activeIndex;
+  const skillById = buildSkillLookup(content);
+  let firstCounteredFallback: StripShieldBenchAllyRiskHint | null = null;
+
+  for (let idx = 0; idx < members.length; idx += 1) {
+    if (idx === activeIndex) {
+      continue;
+    }
+    const member = members[idx];
+    if (!member || !Number.isFinite(member.hp) || member.hp <= 0) {
+      continue;
+    }
+    const memberView = findPartyUnitView(snapshot, member, idx);
+    const benchStripSkills = resolveActiveStripShieldSkillsForUnit(
+      member,
+      memberView,
+      state.battle,
+      boss,
+      skillById,
+      turnAdvance,
+      state.relics,
+      content,
+    );
+    const readySkill = benchStripSkills.find((sk) => sk.castable);
+    if (readySkill === undefined) {
+      continue;
+    }
+
+    const displayName = resolveUnitDisplayName(member, memberView, content);
+    const counteredByEnemyElement = findCounteringLivingEnemyElement(state.battle, member.element);
+    const candidate: StripShieldBenchAllyRiskHint = {
+      slotNumber: idx + 1,
+      name: displayName,
+      skillName: readySkill.skillName,
+      counteredByEnemyElement,
+    };
+    if (counteredByEnemyElement === null) {
+      return candidate;
+    }
+    if (firstCounteredFallback === null) {
+      firstCounteredFallback = candidate;
+    }
+  }
+
+  return firstCounteredFallback;
+}
+
+/**
+ * Pure read-only tactical coach for Guardian Boss battles (Floors 3 & 5):
+ * - Priority 0: Empty-party safety (`null`) & forced-switch guidance when active ally is fainted.
+ * - Priority 1: Boss shield still intact (`!bossShieldBroken && boss.shield > 0`) — recommends
+ *   active ally's castable `strip_shield` skill (highlighting `[J]/[K]/[L]`), else living bench
+ *   ally with castable `strip_shield` (`[1/2/3]`), else focused WuXing shield break.
+ * - Priority 2: Heavy `corrode` warning on living active ally (`corrode >= 3`, or `corrode >= 2`
+ *   when `hp <= maxHp * 0.35`).
+ * - Priority 3: Post-shield-break pact opening (`bossShieldBroken && bossAlive && bindingView`
+ *   targeting boss with `conditionMet`), highlighting `[P]` once `chancePct >= 40`.
+ */
+export function resolveBossBattleTacticalHint(
+  state: RunState,
+  snapshot: UiViewModel,
+  content?: ContentPack,
+): OnboardingHintView | null {
+  if (state.phase !== 'battle' || state.battle === null || state.battle.isBoss !== true) {
+    return null;
+  }
+
+  const enemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
+  const hasLivingEnemy = enemies.some(
+    (e) => e !== undefined && Number.isFinite(e.hp) && e.hp > 0,
+  );
+  if (!hasLivingEnemy) {
+    return null;
+  }
+
+  const members = Array.isArray(state.party?.members) ? state.party.members : [];
+  const activeMember = members[state.party.activeIndex];
+  if (members.length === 0 || activeMember === undefined) {
+    return null;
+  }
+
+  const boss = enemies[0];
+  const bossAlive = boss !== undefined && Number.isFinite(boss.hp) && boss.hp > 0;
+  const bossShieldBroken =
+    boss !== undefined &&
+    Array.isArray(state.battle.brokenEnemyUids) &&
+    state.battle.brokenEnemyUids.length > 0
+      ? state.battle.brokenEnemyUids.includes(boss.uid)
+      : state.battle.enemyShieldBroken === true;
+  const bossShield =
+    bossAlive && Number.isFinite(boss.shield) && boss.shield > 0
+      ? Math.max(1, Math.round(boss.shield))
+      : 0;
+
+  const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
+  if (activeFainted) {
+    const uncounteredLivingBenchIdx = members.findIndex(
+      (m, idx) =>
+        idx !== state.party.activeIndex &&
+        m !== undefined &&
+        Number.isFinite(m.hp) &&
+        m.hp > 0 &&
+        findCounteringLivingEnemyElement(state.battle, m.element) === null,
+    );
+    const firstLivingBenchIdx = members.findIndex(
+      (m, idx) =>
+        idx !== state.party.activeIndex &&
+        m !== undefined &&
+        Number.isFinite(m.hp) &&
+        m.hp > 0,
+    );
+    const livingBenchIdx =
+      uncounteredLivingBenchIdx >= 0 ? uncounteredLivingBenchIdx : firstLivingBenchIdx;
+    if (livingBenchIdx < 0) {
+      return null;
+    }
+    if (bossAlive && !bossShieldBroken && bossShield > 0) {
+      const stripBench = findStripShieldBenchAllyWithRisk(state, snapshot, boss, false, content);
+      if (stripBench !== null) {
+        const counterWarn =
+          stripBench.counteredByEnemyElement !== null
+            ? `（注意遭${ELEMENT_LABELS[stripBench.counteredByEnemyElement]}行克制，换入不耗回合但后续承伤较高）`
+            : '';
+        return {
+          mode: 'battle_attack',
+          stepTag: '镇守换阵',
+          text: `当前主战已倒下：按 [${stripBench.slotNumber}] 切出「${stripBench.name}」施放「${stripBench.skillName}」破盾接战${counterWarn}！`,
+          highlightAction: null,
+        };
+      }
+    }
+    return {
+      mode: 'battle_attack',
+      stepTag: '镇守换阵',
+      text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战！`,
+      highlightAction: null,
+    };
+  }
+
+  const bossView =
+    boss !== undefined
+      ? (snapshot.battle?.foes?.find((f) => f.instanceId === boss.uid) ?? snapshot.battle?.foes?.[0])
+      : undefined;
+  const bossName =
+    boss !== undefined ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
+
+  // Priority 1: Boss shield still intact & boss shield not yet broken
+  if (bossAlive && !bossShieldBroken && bossShield > 0) {
+    const activeView = findPartyUnitView(snapshot, activeMember, state.party.activeIndex);
+    const skillById = buildSkillLookup(content);
+    const activeStripSkills = resolveActiveStripShieldSkillsForUnit(
+      activeMember,
+      activeView,
+      state.battle,
+      boss,
+      skillById,
+      false,
+      state.relics,
+      content,
+    );
+    const activeCastable = activeStripSkills.find((sk) => sk.castable);
+    if (activeCastable !== undefined) {
+      return {
+        mode: 'battle_attack',
+        stepTag: '镇守破盾',
+        text: `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`,
+        highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
+      };
+    }
+
+    const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+    if (benchStrip !== null) {
+      return {
+        mode: 'battle_attack',
+        stepTag: '镇守破盾',
+        text: `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`,
+        highlightAction: null,
+      };
+    }
+
+    return {
+      mode: 'battle_attack',
+      stepTag: '镇守破盾',
+      text: `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！`,
+      highlightAction: null,
+    };
+  }
+
+  // Priority 2: Heavy corrode alert on living active ally in Boss fight
+  const activeCorrode = readStatusStacks(activeMember, 'corrode');
+  const safeMaxHp =
+    Number.isFinite(activeMember.maxHp) && activeMember.maxHp > 0 ? activeMember.maxHp : 1;
+  if (activeCorrode >= 3 || (activeCorrode >= 2 && activeMember.hp * 100 <= safeMaxHp * 35)) {
+    return {
+      mode: 'battle_attack',
+      stepTag: '镇守腐毒',
+      text: `当前主战身中 ${activeCorrode} 层「腐蚀」，回合末将受重创并削甲，注意回复、叠盾或按 [1/2/3] 换阵止损！`,
+      highlightAction: null,
+    };
+  }
+
+  // Priority 3: Boss shield broken & living boss targeted with pact condition met
+  const bindingView = snapshot.battle?.binding ?? null;
+  if (
+    bossAlive &&
+    bossShieldBroken &&
+    bindingView !== null &&
+    bindingView.targetInstanceId === boss.uid &&
+    bindingView.conditionMet === true &&
+    (bindingView.attemptsRemaining === undefined || bindingView.attemptsRemaining > 0)
+  ) {
+    return {
+      mode: 'battle_pact',
+      stepTag: '破盾契机',
+      text: `「${bossName}」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！`,
+      highlightAction: bindingView.chancePct >= 40 ? 'pact' : null,
+    };
+  }
+
+  return null;
+}
+
 /**
  * Determines whether a brand-new player should see a minimal first-minute explore
- * or first-battle guidance hint. Retires permanently once the player has attempted
- * a pact, won a battle, expanded their codex, or played any prior run.
+ * or first-battle guidance hint, or a Guardian Boss tactical shield/corrode hint.
+ * First-minute onboarding retires permanently once the player has attempted
+ * a pact, won a battle, expanded their codex, or played any prior run; Boss
+ * tactical hints remain active on Guardian Boss encounters unless dismissed.
  */
 export function resolveExploreOnboardingHint(
   state: RunState,
@@ -998,6 +1379,12 @@ export function resolveExploreOnboardingHint(
 ): OnboardingHintView | null {
   if (dismissed) {
     return null;
+  }
+  if (state.phase === 'battle' && state.battle?.isBoss === true) {
+    const bossHint = resolveBossBattleTacticalHint(state, snapshot, content);
+    if (bossHint !== null) {
+      return bossHint;
+    }
   }
   if (
     state.codex.pactedSpeciesCount > state.party.members.length ||
@@ -1343,6 +1730,18 @@ const BATTLE_OUTRO_BLOCKED_KEY_CODES: ReadonlySet<string> = new Set([
  */
 export function isBattleOutroBlockedKey(code: string): boolean {
   return BATTLE_OUTRO_BLOCKED_KEY_CODES.has(code);
+}
+
+/**
+ * Determines whether a non-turn-consuming target-cycle action (`[Tab]`/`[Q]` or HUD target button)
+ * that skips an active battle entrance should also immediately cycle targets in the same action.
+ * Returns `true` ONLY during `'arrive'`, when the battle stage, enemies, and binding bar are already
+ * visibly landed; never during opaque `'alert'` or `'wipe'` (blind skip-only) or `'idle'`.
+ */
+export function shouldForwardTargetCycleAfterEntranceSkip(
+  phase: BattleEntrancePhase,
+): boolean {
+  return phase === 'arrive';
 }
 
 export interface PactReplaceTriggerInput {
