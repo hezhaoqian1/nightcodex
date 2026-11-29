@@ -1413,7 +1413,7 @@ function computeDungeonStaticSignature(
 }
 
 interface StaticDungeonCache {
-  readonly dungeon: DungeonRenderView;
+  dungeon: DungeonRenderView;
   readonly staticSignature: string;
   readonly width: number;
   readonly height: number;
@@ -1566,6 +1566,9 @@ export function drawDungeonViewport(
     Math.abs(originX - cachedStaticDungeon.originX) <= cachedStaticDungeon.pad &&
     Math.abs(originY - cachedStaticDungeon.originY) <= cachedStaticDungeon.pad
   ) {
+    if (!sameDungeonRef) {
+      cachedStaticDungeon.dungeon = dungeon;
+    }
     const dx = originX - cachedStaticDungeon.originX - cachedStaticDungeon.pad;
     const dy = originY - cachedStaticDungeon.originY - cachedStaticDungeon.pad;
     ctx.drawImage(cachedStaticDungeon.canvas, dx, dy);

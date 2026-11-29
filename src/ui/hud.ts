@@ -27,6 +27,8 @@ import {
 import type {
   BattleView,
   DungeonView,
+  FloorStairsStatus,
+  FloorTelemetryView,
   RelicView,
   RoomMarker,
   SkillSlotView,
@@ -47,6 +49,8 @@ export interface HudUpdateOptions {
 export interface HudController {
   update(vm: UiViewModel, options?: HudUpdateOptions): void;
   setBattleHudAlpha?(alpha: number): void;
+  cycleSkillInspect?(): number | null;
+  clearSkillInspect?(): void;
   destroy(): void;
 }
 
@@ -57,6 +61,16 @@ const MINIMAP_DESKTOP_H = 126;
 const MINIMAP_COMPACT_W = 152;
 const MINIMAP_COMPACT_H = 112;
 const PARTY_SLOT_COUNT = 3;
+
+const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
+const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
+const MINIMAP_SURVEY_AMBER_STROKE = withAlpha(PALETTE.amberPrimary, 0.45);
+const MINIMAP_PLAYER_HALO_FILL = withAlpha(PALETTE.amberPrimary, 0.28);
+const MINIMAP_PLAYER_BEACON_STROKE = withAlpha(PALETTE.amberBright, 0.32);
+
+const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
+const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可三选一启封';
+const EMPTY_RELIC_ARIA_LABEL = '遗物栏，当前 0 件，探索夜墟古坛可三选一启封遗物';
 
 const RELIC_CATEGORY_LABELS: Readonly<Record<RelicView['category'], string>> = {
   combat: '战斗遗物',
@@ -198,10 +212,17 @@ function drawPlayerDiamond(
   ctx.save();
   try {
     if (withHalo) {
-      ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.28);
+      ctx.fillStyle = MINIMAP_PLAYER_HALO_FILL;
       ctx.beginPath();
       ctx.arc(cx, cy, radius * 1.9, 0, Math.PI * 2);
       ctx.fill();
+
+      // Subtle concentric outer lantern beacon ring so player stands out in dark Room-1 abyss
+      ctx.strokeStyle = MINIMAP_PLAYER_BEACON_STROKE;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 2.8, 0, Math.PI * 2);
+      ctx.stroke();
     }
 
     ctx.beginPath();
@@ -220,6 +241,114 @@ function drawPlayerDiamond(
     ctx.beginPath();
     ctx.arc(cx, cy, Math.max(1, radius * 0.26), 0, Math.PI * 2);
     ctx.fill();
+  } finally {
+    ctx.restore();
+  }
+}
+
+function drawMinimapSurveyFrame(
+  ctx: CanvasRenderingContext2D,
+  minimapW: number,
+  minimapH: number,
+  offsetX: number,
+  offsetY: number,
+  gridW: number,
+  gridH: number,
+): void {
+  ctx.save();
+  try {
+    const inset = 2.5;
+    const left = inset;
+    const top = inset;
+    const right = minimapW - inset;
+    const bottom = minimapH - inset;
+    const arm = Math.max(6, Math.min(9, Math.floor(Math.min(minimapW, minimapH) * 0.065)));
+
+    // 1. Crisp 1px sumi-ink architectural L-bracket corner ticks inside the minimap viewport border
+    ctx.strokeStyle = MINIMAP_CORNER_OUTER_STROKE;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    // Top-left
+    ctx.moveTo(left, top + arm);
+    ctx.lineTo(left, top);
+    ctx.lineTo(left + arm, top);
+    // Top-right
+    ctx.moveTo(right - arm, top);
+    ctx.lineTo(right, top);
+    ctx.lineTo(right, top + arm);
+    // Bottom-left
+    ctx.moveTo(left, bottom - arm);
+    ctx.lineTo(left, bottom);
+    ctx.lineTo(left + arm, bottom);
+    // Bottom-right
+    ctx.moveTo(right - arm, bottom);
+    ctx.lineTo(right, bottom);
+    ctx.lineTo(right, bottom - arm);
+    ctx.stroke();
+
+    // 2. Subtle warm-amber inner corner ticks + 4 cardinal midpoint survey ticks + grid corner accents
+    const innerInset = inset + 2;
+    const iLeft = innerInset;
+    const iTop = innerInset;
+    const iRight = minimapW - innerInset;
+    const iBottom = minimapH - innerInset;
+    const innerArm = Math.max(3, arm - 4);
+    const midX = Math.floor(minimapW / 2) + 0.5;
+    const midY = Math.floor(minimapH / 2) + 0.5;
+    const tickLen = 3;
+
+    // Dungeon grid architectural border (>= 3.0:1 against bgAbyss)
+    const gx0 = offsetX - 0.5;
+    const gy0 = offsetY - 0.5;
+    const gx1 = offsetX + gridW + 0.5;
+    const gy1 = offsetY + gridH + 0.5;
+    ctx.strokeStyle = MINIMAP_GRID_FRAME_STROKE;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(gx0, gy0, gridW + 1, gridH + 1);
+
+    const gridArm = Math.max(3, Math.min(4, Math.floor(Math.min(gridW, gridH) * 0.08)));
+    const hasInnerCornerRoom = offsetX > innerInset + 2 || offsetY > innerInset + 2;
+    ctx.strokeStyle = MINIMAP_SURVEY_AMBER_STROKE;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    // Inner viewport corner accent ticks (skipped only if grid border sits flush against both axes)
+    if (hasInnerCornerRoom) {
+      ctx.moveTo(iLeft, iTop + innerArm);
+      ctx.lineTo(iLeft, iTop);
+      ctx.lineTo(iLeft + innerArm, iTop);
+      ctx.moveTo(iRight - innerArm, iTop);
+      ctx.lineTo(iRight, iTop);
+      ctx.lineTo(iRight, iTop + innerArm);
+      ctx.moveTo(iLeft, iBottom - innerArm);
+      ctx.lineTo(iLeft, iBottom);
+      ctx.lineTo(iLeft + innerArm, iBottom);
+      ctx.moveTo(iRight - innerArm, iBottom);
+      ctx.lineTo(iRight, iBottom);
+      ctx.lineTo(iRight, iBottom - innerArm);
+    }
+    // Cardinal N/S/W/E surveyor edge ticks
+    ctx.moveTo(midX, top);
+    ctx.lineTo(midX, top + tickLen);
+    ctx.moveTo(midX, bottom);
+    ctx.lineTo(midX, bottom - tickLen);
+    ctx.moveTo(left, midY);
+    ctx.lineTo(left + tickLen, midY);
+    ctx.moveTo(right, midY);
+    ctx.lineTo(right - tickLen, midY);
+    // Dungeon grid corner accent ticks
+    ctx.moveTo(gx0, gy0 + gridArm);
+    ctx.lineTo(gx0, gy0);
+    ctx.lineTo(gx0 + gridArm, gy0);
+    ctx.moveTo(gx1 - gridArm, gy0);
+    ctx.lineTo(gx1, gy0);
+    ctx.lineTo(gx1, gy0 + gridArm);
+    ctx.moveTo(gx0, gy1 - gridArm);
+    ctx.lineTo(gx0, gy1);
+    ctx.lineTo(gx0 + gridArm, gy1);
+    ctx.moveTo(gx1 - gridArm, gy1);
+    ctx.lineTo(gx1, gy1);
+    ctx.lineTo(gx1, gy1 - gridArm);
+    ctx.stroke();
   } finally {
     ctx.restore();
   }
@@ -245,10 +374,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   const offsetX = Math.floor((minimapW - gridW) / 2);
   const offsetY = Math.floor((minimapH - gridH) / 2);
 
-  // Architectural grid frame (>= 3.0:1 against bgAbyss)
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.85);
-  ctx.lineWidth = 1;
-  ctx.strokeRect(offsetX - 0.5, offsetY - 0.5, gridW + 1, gridH + 1);
+  // Sumi-ink architectural viewport corner brackets, cardinal survey ticks & grid border
+  drawMinimapSurveyFrame(ctx, minimapW, minimapH, offsetX, offsetY, gridW, gridH);
 
   // Pre-index walkable state so wall-to-floor boundary strokes render cleanly even at cellSize = 4
   const walkableGrid = new Uint8Array(cols * rows);
@@ -433,11 +560,8 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const emptyLabel = createEl('span', undefined, `空位 ${index + 1}`);
   button.appendChild(emptyLabel);
 
-  const contentWrap = createEl('div');
+  const contentWrap = createEl('div', 'nc-slot-content');
   contentWrap.style.display = 'none';
-  contentWrap.style.flexDirection = 'column';
-  contentWrap.style.gap = '6px';
-  contentWrap.style.width = '100%';
 
   // Header: 32px creature canvas + identity
   const header = createEl('div', 'nc-slot-header');
@@ -1117,6 +1241,8 @@ export function mountHud(
   let lastRelicSignature = '';
   let hasRenderedRelics = false;
   let lastMinimapSignature = '';
+  let lastFloorTelemetrySignature = '';
+  let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastMinimapDungeonRef: DungeonView | null = null;
   let lastMinimapW = 0;
   let lastMinimapH = 0;
@@ -1235,12 +1361,127 @@ export function mountHud(
   minimapFrame.appendChild(minimapCanvas);
 
   const { element: minimapLegend, canvases: legendCanvases } = buildMinimapLegend();
+  const floorTelemetryEl = createEl('div', 'nc-floor-telemetry');
+  floorTelemetryEl.hidden = true;
+  floorTelemetryEl.setAttribute(
+    'aria-label',
+    '本层目标状态（仅统计已探明区域内的未领遗物/憩息与石阶状态）',
+  );
+  floorTelemetryEl.title = '仅统计已探明区域内的未领遗物/憩息与石阶状态';
   const relicCanvases: HTMLCanvasElement[] = [];
 
   minimapPanel.appendChild(minimapHeader);
   minimapPanel.appendChild(minimapFrame);
   minimapPanel.appendChild(minimapLegend);
+  minimapPanel.appendChild(floorTelemetryEl);
   root.appendChild(minimapPanel);
+
+  function renderFloorTelemetry(telemetry: FloorTelemetryView | undefined): void {
+    if (!telemetry) {
+      if (lastFloorTelemetrySignature !== 'none' || lastFloorTelemetryRef !== undefined) {
+        lastFloorTelemetrySignature = 'none';
+        lastFloorTelemetryRef = undefined;
+        floorTelemetryEl.hidden = true;
+        floorTelemetryEl.replaceChildren();
+      }
+      return;
+    }
+
+    if (telemetry === lastFloorTelemetryRef && lastFloorTelemetrySignature !== '') {
+      return;
+    }
+
+    const safeExploredPct = clampPct(safeInt(telemetry.exploredPct, 0));
+    const safeRoamers = safeInt(telemetry.remainingRoamers, 0);
+    const safeRelics = safeInt(telemetry.discoveredUnclaimedRelics, 0);
+    const safeSanctuaries = safeInt(telemetry.discoveredUnclaimedSanctuaries, 0);
+    const stairsStatus: FloorStairsStatus =
+      telemetry.stairsStatus === 'locked_boss' || telemetry.stairsStatus === 'unlocked'
+        ? telemetry.stairsStatus
+        : 'undiscovered';
+    const fallbackStairsLabel =
+      stairsStatus === 'unlocked'
+        ? '石阶·已启'
+        : stairsStatus === 'locked_boss'
+          ? '石阶·镇守锁'
+          : '石阶·未寻';
+    const rawLabel = telemetry.stairsLabel?.trim() ?? '';
+    const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
+
+    const nextSig = `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${stairsStatus}|${safeStairsLabel}`;
+    lastFloorTelemetryRef = telemetry;
+    if (nextSig === lastFloorTelemetrySignature) {
+      return;
+    }
+    lastFloorTelemetrySignature = nextSig;
+    floorTelemetryEl.hidden = false;
+
+    const chips: HTMLSpanElement[] = [];
+
+    const exploredChip = createEl(
+      'span',
+      'nc-floor-chip nc-floor-chip--explored nc-num',
+      `探索${safeExploredPct}%`,
+    );
+    exploredChip.dataset.telemetryKind = 'explored';
+    exploredChip.title = `当前已探明本层可行走区域 ${safeExploredPct}%`;
+    chips.push(exploredChip);
+
+    const roamerChip = createEl(
+      'span',
+      safeRoamers > 0
+        ? 'nc-floor-chip nc-floor-chip--roamers nc-num'
+        : 'nc-floor-chip nc-floor-chip--roamers nc-floor-chip--clear nc-num',
+      safeRoamers > 0 ? `异兽${safeRoamers}` : '异兽已清',
+    );
+    roamerChip.dataset.telemetryKind = 'roamers';
+    roamerChip.title =
+      safeRoamers > 0
+        ? `本层尚余 ${safeRoamers} 处未解决游荡异兽`
+        : '本层游荡异兽已全部清剿';
+    chips.push(roamerChip);
+
+    if (safeRelics > 0) {
+      const relicChip = createEl(
+        'span',
+        'nc-floor-chip nc-floor-chip--relic nc-num',
+        `遗物${safeRelics}`,
+      );
+      relicChip.dataset.telemetryKind = 'relic';
+      relicChip.title = `已探明区域内尚有 ${safeRelics} 处未领取遗物祭坛`;
+      chips.push(relicChip);
+    }
+
+    if (safeSanctuaries > 0) {
+      const sanctuaryChip = createEl(
+        'span',
+        'nc-floor-chip nc-floor-chip--sanctuary nc-num',
+        `憩息${safeSanctuaries}`,
+      );
+      sanctuaryChip.dataset.telemetryKind = 'sanctuary';
+      sanctuaryChip.title = `已探明区域内尚有 ${safeSanctuaries} 处未使用憩息火盆`;
+      chips.push(sanctuaryChip);
+    }
+
+    const stairsClass =
+      stairsStatus === 'unlocked'
+        ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-unlocked'
+        : stairsStatus === 'locked_boss'
+          ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-locked'
+          : 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-undiscovered';
+    const stairsChip = createEl('span', stairsClass, safeStairsLabel);
+    stairsChip.dataset.telemetryKind = 'stairs';
+    stairsChip.dataset.stairsStatus = stairsStatus;
+    stairsChip.title =
+      stairsStatus === 'unlocked'
+        ? '下层石阶已探明并启封，可前往下探'
+        : stairsStatus === 'locked_boss'
+          ? '已探明下层石阶，需先击败或结契本层镇守首领解封'
+          : '下层石阶尚未探明';
+    chips.push(stairsChip);
+
+    floorTelemetryEl.replaceChildren(...chips);
+  }
 
   // =========================================================================
   // 2b. Non-Blocking Shrine Relic Acquisition Toast (top-center)
@@ -1431,14 +1672,30 @@ export function mountHud(
   skillPopover.appendChild(skillPopDesc);
   skillPopover.appendChild(skillPopImpact);
 
+  const skillSlotRefs = [skillSlot0, skillSlot1, skillSlot2] as const;
   let currentActiveSkills: readonly SkillSlotView[] = [];
   let currentBattleLivingFoeCount = 0;
   let inspectedSkillSlot: number | null = null;
+  let lastHighlightedSkillSlot: number | null = null;
   let lastSkillPopoverKey = '';
   let lastBindingTargetMetaKey = '';
 
+  function syncInspectedSkillHighlight(activeSlot: number | null): void {
+    if (lastHighlightedSkillSlot === activeSlot) {
+      return;
+    }
+    if (lastHighlightedSkillSlot !== null) {
+      skillSlotRefs[lastHighlightedSkillSlot]?.wrap.classList.remove('nc-skill-slot--inspected');
+    }
+    lastHighlightedSkillSlot = activeSlot;
+    if (activeSlot !== null) {
+      skillSlotRefs[activeSlot]?.wrap.classList.add('nc-skill-slot--inspected');
+    }
+  }
+
   function closeSkillPopover(): void {
     inspectedSkillSlot = null;
+    syncInspectedSkillHighlight(null);
     if (!skillPopover.hidden || lastSkillPopoverKey !== '') {
       lastSkillPopoverKey = '';
       skillPopover.hidden = true;
@@ -1458,9 +1715,10 @@ export function mountHud(
       closeSkillPopover();
       return;
     }
+    const inspectableCount = Math.min(currentActiveSkills.length, skillSlotRefs.length);
     const impact = sk.impactPreview;
     const nextPopKey =
-      `${sk.id}|${sk.keyHint}|${sk.name}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|` +
+      `${sk.id}|${sk.keyHint}|${sk.name}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
       `${impact?.targetSummary ?? ''}|${impact?.matchupTag ?? ''}|${impact?.matchupTone ?? ''}|${impact?.effectSummary ?? ''}`;
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
@@ -1479,6 +1737,11 @@ export function mountHud(
         skillPopBadges.appendChild(
           createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', sk.costTag),
         );
+      }
+      if (inspectableCount > 1) {
+        const inspectKeyBadge = createEl('span', 'nc-skill-pop-badge nc-num', '[I] 切招');
+        inspectKeyBadge.title = '按 [I] 切换招式预览，按 [Esc] 关闭';
+        skillPopBadges.appendChild(inspectKeyBadge);
       }
       if (sk.castable === false && sk.blockedReason && sk.blockedReason.trim().length > 0) {
         const statusText = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
@@ -1538,6 +1801,7 @@ export function mountHud(
     }
     skillPopover.hidden = false;
     root.classList.add('nc-hud--skill-open');
+    syncInspectedSkillHighlight(inspectedSkillSlot);
   }
 
   bindingBar.appendChild(skillPopover);
@@ -1567,11 +1831,12 @@ export function mountHud(
   }
 
   const relicPanel = createEl('section', 'nc-relic-panel nc-panel-frame');
-  relicPanel.setAttribute('aria-label', '遗物栏');
+  relicPanel.setAttribute('aria-label', EMPTY_RELIC_ARIA_LABEL);
+  relicPanel.title = EMPTY_RELIC_TOOLTIP;
 
   const relicHeader = createEl('div', 'nc-relic-header');
   const relicTitle = createEl('span', 'nc-relic-title', '遗物栏');
-  const relicCount = createEl('span', 'nc-relic-count nc-num', '0 件');
+  const relicCount = createEl('span', 'nc-relic-count nc-num', EMPTY_RELIC_COUNT_LABEL);
   relicHeader.appendChild(relicTitle);
   relicHeader.appendChild(relicCount);
 
@@ -1692,7 +1957,6 @@ export function mountHud(
 
   function renderRelics(relics: readonly RelicView[]): void {
     currentRelics = relics;
-    relicCount.textContent = `${relics.length} 件`;
 
     if (pinnedRelicId && !relics.some((r) => r.id === pinnedRelicId)) {
       pinnedRelicId = null;
@@ -1709,10 +1973,18 @@ export function mountHud(
     hasRenderedRelics = true;
     lastRelicSignature = nextSig;
 
-    clearRelicList();
-    relicPanel.classList.toggle('nc-relic-panel--empty', relics.length === 0);
+    const isEmpty = relics.length === 0;
+    relicCount.textContent = isEmpty ? EMPTY_RELIC_COUNT_LABEL : `${relics.length} 件`;
+    relicPanel.title = isEmpty ? EMPTY_RELIC_TOOLTIP : '';
+    relicPanel.setAttribute(
+      'aria-label',
+      isEmpty ? EMPTY_RELIC_ARIA_LABEL : `遗物栏，已持有 ${relics.length} 件`,
+    );
 
-    if (relics.length === 0) {
+    clearRelicList();
+    relicPanel.classList.toggle('nc-relic-panel--empty', isEmpty);
+
+    if (isEmpty) {
       relicList.hidden = true;
       syncRelicPopover();
       return;
@@ -2027,7 +2299,7 @@ export function mountHud(
           sk?.rowTarget === 'back'
             ? '自动越排锁定后排敌兽（按 [Tab] 或点击敌兽可手动指定目标）'
             : '';
-        const tipText = [blockedMsg, impactTip, backTip, skillDesc]
+        const tipText = [blockedMsg, impactTip, backTip, skillDesc, '按 [I] 切换招式预览']
           .filter((s) => s.length > 0)
           .join(' · ');
         btn.title = tipText;
@@ -2212,11 +2484,13 @@ export function mountHud(
 
   const onPactClick = (): void => {
     pactBtn.blur();
+    closeSkillPopover();
     handlers?.onAttemptPact?.();
   };
 
   const onFleeClick = (): void => {
     fleeBtn.blur();
+    closeSkillPopover();
     handlers?.onFlee?.();
   };
 
@@ -2243,7 +2517,7 @@ export function mountHud(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.repeat) {
+    if (event.defaultPrevented || event.repeat || event.isComposing === true || event.key === 'Process') {
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -2470,6 +2744,40 @@ export function mountHud(
     applyBattleHudAlpha(alpha);
   }
 
+  function clearSkillInspect(): void {
+    if (destroyed) {
+      return;
+    }
+    closeSkillPopover();
+  }
+
+  function cycleSkillInspect(): number | null {
+    if (
+      destroyed ||
+      bindingBar.hidden ||
+      battleActions.hidden ||
+      bindingBar.style.pointerEvents === 'none'
+    ) {
+      closeSkillPopover();
+      return null;
+    }
+    const inspectableCount = Math.min(currentActiveSkills.length, skillSlotRefs.length);
+    if (inspectableCount <= 0) {
+      closeSkillPopover();
+      return null;
+    }
+    if (inspectedSkillSlot === null || skillPopover.hidden || inspectedSkillSlot < 0) {
+      inspectedSkillSlot = 0;
+    } else if (inspectedSkillSlot + 1 < inspectableCount) {
+      inspectedSkillSlot += 1;
+    } else {
+      closeSkillPopover();
+      return null;
+    }
+    syncSkillPopover();
+    return inspectedSkillSlot;
+  }
+
   function update(vm: UiViewModel, options?: HudUpdateOptions): void {
     if (destroyed) {
       return;
@@ -2583,11 +2891,16 @@ export function mountHud(
     const hideMinimapInBattle = vm.phase === 'battle' || options?.inBattleOutro === true;
     minimapPanel.hidden = hideMinimapInBattle;
     lastDungeonView = vm.dungeon;
-    if (!hideMinimapInBattle) {
+    if (hideMinimapInBattle) {
+      lastFloorTelemetryRef = undefined;
+    } else {
       minimapCoord.textContent =
-        vm.dungeon.exploredPct !== undefined
-          ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
-          : `(${safePlayerX}, ${safePlayerY})`;
+        vm.dungeon.floorTelemetry !== undefined
+          ? `(${safePlayerX}, ${safePlayerY})`
+          : vm.dungeon.exploredPct !== undefined
+            ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
+            : `(${safePlayerX}, ${safePlayerY})`;
+      renderFloorTelemetry(vm.dungeon.floorTelemetry);
       const mmSize = getMinimapCssSize();
       const dpr = getHiDpiRatio();
       const sameRefAndViewport =
@@ -2713,6 +3026,8 @@ export function mountHud(
       delete container.dataset.ncMotion;
     }
     clearRelicList();
+    lastFloorTelemetryRef = undefined;
+    lastFloorTelemetrySignature = '';
     releaseCanvas(minimapCanvas);
     releaseCanvas(factorWeakCanvas);
     releaseCanvas(factorHostCanvas);
@@ -2729,8 +3044,9 @@ export function mountHud(
       releaseCanvas(slot.weaknessCanvas);
       releaseCanvas(slot.chargeCanvas);
     }
+    closeSkillPopover();
     root.remove();
   }
 
-  return { update, setBattleHudAlpha, destroy };
+  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, destroy };
 }

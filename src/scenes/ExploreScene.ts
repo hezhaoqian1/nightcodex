@@ -206,6 +206,13 @@ const FONT_SERIF =
 const FONT_SANS = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
 const FONT_MONO =
   '"JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace';
+const FONT_MONO_12 = `600 12px ${FONT_MONO}`;
+const ALLY_KEY_LABELS = ['[1]', '[2]', '[3]'] as const;
+const ALLY_FAINT_KEY_LABELS = ['[1] ✕', '[2] ✕', '[3] ✕'] as const;
+const ALLY_KEY_BADGE_FILL = 'rgba(14, 20, 34, 0.92)';
+const ALLY_KEY_BADGE_HEIGHT = 18;
+const ALLY_KEY_BADGE_PAD_X = 10;
+const ALLY_KEY_BADGE_MAX_BOTTOM_Y = 410;
 
 const KEY_TO_DIR: Readonly<Record<string, Direction>> = {
   ArrowUp: 'up',
@@ -2445,6 +2452,7 @@ export class ExploreScene extends Phaser.Scene {
       this.codexModal.close();
       return;
     }
+    this.hud?.clearSkillInspect?.();
     this.pactReplaceModal?.close();
     this.clearHeldMovement();
     this.codexModal.open(this.currentVm.codex);
@@ -2535,6 +2543,7 @@ export class ExploreScene extends Phaser.Scene {
       bindingView?.chancePct ??
       Math.max(0, Math.min(100, Math.round(battle.pactFactors.chanceBp / 100)));
 
+    this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.pactReplaceModal.open({
       targetIndex: livingTargetIdx,
@@ -2626,7 +2635,14 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private onKeyDown(event: KeyboardEvent): void {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
+    if (
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (isEditableTarget(event.target)) {
@@ -2824,6 +2840,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (event.code === 'Escape' && !event.repeat) {
+      this.hud?.clearSkillInspect?.();
       this.vfx.skipBossIntro();
       this.stageDirty = true;
       return;
@@ -2858,6 +2875,24 @@ export class ExploreScene extends Phaser.Scene {
       this.heldMoveDirs.push({ code: event.code, dir: moveDir });
       this.heldMoveCooldownSec = HOLD_MOVE_INTERVAL_SEC;
       this.dispatch({ type: 'move', dir: moveDir }, false, 0);
+      return;
+    }
+
+    if (
+      event.code === 'KeyI' &&
+      !event.repeat &&
+      !settlementOpen &&
+      this.battleOutroRemainingSec <= 0 &&
+      this.runState?.phase === 'battle' &&
+      this.runState.battle !== null &&
+      !this.isAnyModalOrPendingChoiceOpen()
+    ) {
+      event.preventDefault();
+      const hasSkills = (this.currentVm.battle?.activeSkills?.length ?? 0) > 0;
+      this.hud?.cycleSkillInspect?.();
+      if (hasSkills) {
+        this.audio.playCue('ui-click', { variant: 'focus' });
+      }
       return;
     }
 
@@ -3036,6 +3071,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview || this.runState === null) {
       return;
     }
+    this.hud?.clearSkillInspect?.();
 
     const prevState = this.runState;
     const prevBattleView = this.currentVm.battle;
@@ -4927,6 +4963,15 @@ export class ExploreScene extends Phaser.Scene {
 
     const drawStagePlates = entrance === null || entrance.plateAlpha > 0.01;
     if (drawStagePlates) {
+      const allyBadgeAlpha = entrance !== null ? entrance.plateAlpha : 1;
+      const allyBadgeSlideX = entrance !== null ? entrance.allyBackSlideX : 0;
+      for (let i = 0; i < allies.length; i += 1) {
+        const entry = allies[i];
+        if (entry && !entry.isFront) {
+          this.drawBackAllyKeyBadge(ctx, entry, allyBadgeSlideX, allyBadgeAlpha);
+        }
+      }
+
       ctx.save();
       if (entrance !== null) {
         ctx.translate(0, entrance.plateOffsetY);
@@ -5319,6 +5364,81 @@ export class ExploreScene extends Phaser.Scene {
     if (unit.hp > 0 && unit.clanTelemetry !== undefined && entrance === null) {
       this.drawUnitClanPresenceAura(ctx, entry, tf.offsetX, tf.offsetY);
     }
+  }
+
+  private resolveBackAllyPartySlotIndex(entry: PositionedBattleUnit): number {
+    const party = this.currentVm.party;
+    const targetId = entry.unit.instanceId;
+    for (let i = 0; i < party.length; i += 1) {
+      if (party[i]?.instanceId === targetId) {
+        return i;
+      }
+    }
+    return entry.slotIndex;
+  }
+
+  private drawBackAllyKeyBadge(
+    ctx: CanvasRenderingContext2D,
+    entry: PositionedBattleUnit,
+    slideX = 0,
+    alpha = 1,
+  ): void {
+    const safeAlpha = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+    if (entry.isFront || safeAlpha <= 0.01) {
+      return;
+    }
+    const { pos, size } = entry;
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(size) || size <= 0) {
+      return;
+    }
+    const partyIdx = this.resolveBackAllyPartySlotIndex(entry);
+    const isFainted = safeInt(entry.unit.hp, 0) <= 0;
+    const label = isFainted ? ALLY_FAINT_KEY_LABELS[partyIdx] : ALLY_KEY_LABELS[partyIdx];
+    if (label === undefined) {
+      return;
+    }
+
+    const plinthY = pos.y + size * 0.37;
+    const pedestalRy = size * 0.19;
+    const safeSlideX = Number.isFinite(slideX) ? slideX : 0;
+
+    ctx.save();
+    ctx.globalAlpha *= safeAlpha;
+    ctx.font = FONT_MONO_12;
+    const textW = this.measureMono12CeilWidth(ctx, label);
+    const rawBadgeW = Math.max(28, textW + ALLY_KEY_BADGE_PAD_X);
+    const badgeW = rawBadgeW % 2 === 0 ? rawBadgeW : rawBadgeW + 1;
+    const badgeH = ALLY_KEY_BADGE_HEIGHT;
+    const baseBadgeX = clamp(
+      Math.round(pos.x - badgeW * 0.5),
+      VIEWPORT.safePadding,
+      VIEWPORT.width - VIEWPORT.safePadding - badgeW,
+    );
+    const badgeX = baseBadgeX + safeSlideX;
+    const badgeY = clamp(
+      Math.round(plinthY + pedestalRy + 5),
+      VIEWPORT.safePadding,
+      ALLY_KEY_BADGE_MAX_BOTTOM_Y - badgeH,
+    );
+
+    traceRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
+    ctx.fillStyle = ALLY_KEY_BADGE_FILL;
+    ctx.fill();
+    ctx.strokeStyle = isFainted ? PALETTE.borderStrong : PALETTE.amberPrimary;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawHaloText(
+      ctx,
+      label,
+      badgeX + badgeW * 0.5,
+      badgeY + badgeH * 0.5 + 0.5,
+      isFainted ? PALETTE.textMuted : PALETTE.amberBright,
+      2,
+    );
+    ctx.restore();
   }
 
   private drawUnitClanPresenceAura(

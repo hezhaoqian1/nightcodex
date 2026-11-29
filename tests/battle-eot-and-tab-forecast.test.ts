@@ -838,7 +838,7 @@ describe('Track G Part 2: [Tab] Target-Synced Switch Forecast Matchup Clarity', 
     const tabCandle = tabBackVm.party[2]?.switchForecast;
 
     // Bench [2] 苔蚀兽 (Wood) vs selected target 简印兽 (Wood) -> neutral offensive matchup,
-    // BUT incoming damage STILL totals 38 (22 from Metal Enemy 0 + 16 from Wood Enemy 1) >= 45% of 80 (36) -> 承压 !
+    // BUT living front Metal 钟鸣兽 still counters Wood (and incoming damage totals 38 >= 36) -> 侧克 ▼ (disadvantage, highRisk: true)!
     expect(tabMoss?.matchup).toBe('neutral');
     expect(tabMoss?.counteredByEnemyElement).toBeNull();
     expect(tabMoss?.countersEnemyElement).toBeNull();
@@ -847,8 +847,8 @@ describe('Track G Part 2: [Tab] Target-Synced Switch Forecast Matchup Clarity', 
     expect(tabMoss?.estimatedNetDamage).toBe(38);
     expect(tabMoss?.highRisk).toBe(true);
     expect(tabMoss?.lethalRisk).toBe(false);
-    expect(tabMoss?.badgeLabel).toBe('承压 !');
-    expect(tabMoss?.badgeTone).toBe('risk');
+    expect(tabMoss?.badgeLabel).toBe('侧克 ▼');
+    expect(tabMoss?.badgeTone).toBe('disadvantage');
     expect(tabMoss?.tooltip).toContain('目标「简印兽」(木行)');
     expect(tabMoss?.tooltip).toContain('另受场上金行克制');
     expect(findForbiddenTerm(tabMoss!.tooltip)).toBeNull();

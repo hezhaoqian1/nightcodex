@@ -176,6 +176,17 @@ export interface MinimapCellView {
   readonly chasing?: boolean;
 }
 
+export type FloorStairsStatus = 'undiscovered' | 'locked_boss' | 'unlocked';
+
+export interface FloorTelemetryView {
+  readonly exploredPct: number;
+  readonly remainingRoamers: number;
+  readonly discoveredUnclaimedRelics: number;
+  readonly discoveredUnclaimedSanctuaries: number;
+  readonly stairsStatus: FloorStairsStatus;
+  readonly stairsLabel: string;
+}
+
 export interface DungeonView {
   readonly floor: number;
   readonly maxFloor: number;
@@ -189,6 +200,7 @@ export interface DungeonView {
   readonly exploredPct?: number;
   readonly floorHostility?: number;
   readonly stairsUnlocked?: boolean;
+  readonly floorTelemetry?: FloorTelemetryView;
   readonly cells: readonly MinimapCellView[];
 }
 

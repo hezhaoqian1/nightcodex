@@ -68,6 +68,7 @@ import type {
   UnitSwitchForecastView,
   UnitView,
 } from './viewModel';
+import { computeFloorTelemetry } from './floorTelemetry';
 
 export interface LiveAdapterOptions {
   readonly content?: ContentPack;
@@ -2034,6 +2035,40 @@ function computePlayerDefenseBpView(
  * targeting a living battle ally. Mirrors `applyCorrodeEndOfTurn` (`src/sim/battle/statuses.ts`)
  * and `dischargePendingEcho` (`src/sim/battle/effects.ts`) bit-for-bit without mutation or RNG.
  */
+function computeEnemyPendingEchoDamageView(
+  livingEnemies: readonly CreatureInstance[],
+  relics: RunState['relics'],
+  index: ContentIndex,
+): number {
+  let echoDamage = 0;
+  const defenseBp = computePlayerDefenseBpView(relics, index);
+  for (const enemy of livingEnemies) {
+    const enemyCorrodeStacks = readClampedStatusStacks(enemy, 'corrode', MAX_CORRODE_STACKS_VIEW);
+    if (enemyCorrodeStacks > 0) {
+      const enemyCorrodeDot = enemyCorrodeStacks * 3;
+      const enemyShield = safeNonNegInt(enemy.shield, 0);
+      const enemyHp = safeNonNegInt(enemy.hp, 0);
+      const enemyCorrodeHpDmg = enemyCorrodeDot - Math.min(enemyShield, enemyCorrodeDot);
+      if (enemyCorrodeHpDmg >= enemyHp) {
+        continue;
+      }
+    }
+    const rawPending = readClampedStatusStacks(
+      enemy,
+      'pending_echo',
+      MAX_PENDING_ECHO_STACKS_VIEW,
+    );
+    if (rawPending > 0) {
+      const effectivePending =
+        defenseBp !== BP_UNIT_VIEW
+          ? Math.max(1, Math.floor((rawPending * defenseBp + 5000) / BP_UNIT_VIEW))
+          : rawPending;
+      echoDamage += effectivePending;
+    }
+  }
+  return echoDamage;
+}
+
 function computeUnitEotWarning(
   unit: CreatureInstance,
   isActive: boolean,
@@ -2060,34 +2095,9 @@ function computeUnitEotWarning(
   const corrodeDamage =
     corrodeStacks > 0 ? Math.max(1, Math.floor((corrodeStacks * 9 + 2) / 4)) : 0;
 
-  let echoDamage = 0;
-  if (isActive) {
-    const defenseBp = computePlayerDefenseBpView(state.relics, index);
-    for (const enemy of livingEnemies) {
-      const enemyCorrodeStacks = readClampedStatusStacks(enemy, 'corrode', MAX_CORRODE_STACKS_VIEW);
-      if (enemyCorrodeStacks > 0) {
-        const enemyCorrodeDot = enemyCorrodeStacks * 3;
-        const enemyShield = safeNonNegInt(enemy.shield, 0);
-        const enemyHp = safeNonNegInt(enemy.hp, 0);
-        const enemyCorrodeHpDmg = enemyCorrodeDot - Math.min(enemyShield, enemyCorrodeDot);
-        if (enemyCorrodeHpDmg >= enemyHp) {
-          continue;
-        }
-      }
-      const rawPending = readClampedStatusStacks(
-        enemy,
-        'pending_echo',
-        MAX_PENDING_ECHO_STACKS_VIEW,
-      );
-      if (rawPending > 0) {
-        const effectivePending =
-          defenseBp !== BP_UNIT_VIEW
-            ? Math.max(1, Math.floor((rawPending * defenseBp + 5000) / BP_UNIT_VIEW))
-            : rawPending;
-        echoDamage += effectivePending;
-      }
-    }
-  }
+  const echoDamage = isActive
+    ? computeEnemyPendingEchoDamageView(livingEnemies, state.relics, index)
+    : 0;
 
   const totalDamage = corrodeDamage + echoDamage;
   if (totalDamage <= 0) {
@@ -2252,6 +2262,9 @@ function computeUnitSwitchForecast(
   let shieldableDamage = 0;
   let piercingDamage = 0;
   let hasAnyEnemyDirectDamage = false;
+  let otherBenchAutoPromoted = false;
+  let benchEotCorrodeDamage = 0;
+  let benchEotEchoDamage = 0;
 
   if (!isForcedSwitch) {
     const partyMembers = state.party.members ?? [];
@@ -2383,7 +2396,6 @@ function computeUnitSwitchForecast(
     let simulatedActiveHp = safeNonNegInt(activeMember.hp, 0);
     let simulatedActiveShield = safeNonNegInt(activeMember.shield, 0);
     let benchAutoPromoted = false;
-    let otherBenchAutoPromoted = false;
 
     // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
     for (const entry of fasterIntents) {
@@ -2492,6 +2504,21 @@ function computeUnitSwitchForecast(
       }
       addBenchDamage(rescaleFrontDamageForBench(rawDamage, skillDef, actor), entry);
     }
+
+    // 3. End-of-Turn phase: switching consumes a turn, so benchUnit's own pre-existing
+    // `corrode` DoT ticks at EOT, and when benchUnit holds the front active slot at EOT
+    // (`!otherBenchAutoPromoted`), surviving enemies' stored `pending_echo` discharges onto it.
+    const benchCorrodeStacks = readClampedStatusStacks(
+      benchUnit,
+      'corrode',
+      MAX_CORRODE_STACKS_VIEW,
+    );
+    benchEotCorrodeDamage =
+      benchCorrodeStacks > 0 ? Math.max(1, Math.floor((benchCorrodeStacks * 9 + 2) / 4)) : 0;
+    if (!otherBenchAutoPromoted) {
+      benchEotEchoDamage = computeEnemyPendingEchoDamageView(livingEnemies, state.relics, index);
+    }
+    shieldableDamage += benchEotCorrodeDamage + benchEotEchoDamage;
   }
 
   const estimatedIncomingDamage = shieldableDamage + piercingDamage;
@@ -2508,6 +2535,7 @@ function computeUnitSwitchForecast(
   let highRisk = false;
   let badgeLabel: string | null = null;
   let badgeTone: SwitchBadgeTone | null = null;
+  const hasSideCounter = explicitFocusEnemy !== null && otherCounteringElement !== null;
 
   if (isForcedSwitch) {
     highRisk = false;
@@ -2517,6 +2545,9 @@ function computeUnitSwitchForecast(
     } else if (matchup === 'advantage') {
       badgeLabel = '克敌 ▲';
       badgeTone = 'advantage';
+    } else if (hasSideCounter) {
+      badgeLabel = '侧克 ▼';
+      badgeTone = 'disadvantage';
     }
   } else if (matchup === 'disadvantage') {
     highRisk = true;
@@ -2527,9 +2558,13 @@ function computeUnitSwitchForecast(
     badgeLabel = '危·致死';
     badgeTone = 'lethal';
   } else if (matchup === 'advantage') {
-    highRisk = heavyDamageRisk;
+    highRisk = heavyDamageRisk || hasSideCounter;
     badgeLabel = '克敌 ▲';
     badgeTone = 'advantage';
+  } else if (hasSideCounter) {
+    highRisk = true;
+    badgeLabel = '侧克 ▼';
+    badgeTone = 'disadvantage';
   } else if (heavyDamageRisk) {
     highRisk = true;
     badgeLabel = '承压 !';
@@ -2556,7 +2591,7 @@ function computeUnitSwitchForecast(
     const otherCounterLabel =
       otherCounteringElement !== null ? getElementLabelSafe(otherCounteringElement) : null;
     const otherCounterNote =
-      otherCounterLabel !== null ? `（另受场上${otherCounterLabel}行克制）` : '';
+      otherCounterLabel !== null ? `（另受场上${otherCounterLabel}行克制，受击 1.35×）` : '';
     if (matchup === 'advantage') {
       matchupSummary = `对${focusTag}克制 1.35×${otherCounterNote}`;
     } else if (matchup === 'disadvantage') {
@@ -2599,7 +2634,7 @@ function computeUnitSwitchForecast(
     const parts: string[] = [
       `主战已退场：切入「${unitName}」不耗回合（免受本回合敌袭）`,
     ];
-    if (matchup !== 'neutral') {
+    if (matchup !== 'neutral' || hasSideCounter) {
       parts.push(matchupSummary);
     }
     if (skillsSummary.length > 0) {
@@ -2607,18 +2642,31 @@ function computeUnitSwitchForecast(
     }
     tooltip = parts.join(' · ');
   } else {
+    const eotDetailParts: string[] = [];
+    if (benchEotCorrodeDamage > 0) {
+      eotDetailParts.push(`侵蚀 ${benchEotCorrodeDamage}`);
+    }
+    if (benchEotEchoDamage > 0) {
+      eotDetailParts.push(`余响 ${benchEotEchoDamage}`);
+    }
+    const eotClause = eotDetailParts.length > 0 ? `含回合末${eotDetailParts.join(' + ')}` : '';
+
     let damageClause: string;
     if (estimatedIncomingDamage === 0) {
       damageClause = hasAnyEnemyDirectDamage
         ? '换入耗1回合，本回合预计承伤 0（敌袭落于他位）'
         : '换入耗1回合，本回合预计承伤 0（敌方无直伤）';
     } else if (benchShield > 0 && piercingDamage > 0) {
+      const eotPrefix = eotClause.length > 0 ? `${eotClause}，` : '';
       damageClause =
         shieldAbsorbed > 0
-          ? `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（含穿盾 ${piercingDamage}，护盾抵消 ${shieldAbsorbed}，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`
-          : `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（穿盾直伤无视护盾，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`;
+          ? `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（${eotPrefix}含穿盾 ${piercingDamage}，护盾抵消 ${shieldAbsorbed}，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`
+          : `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（${eotPrefix}穿盾直伤无视护盾，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`;
     } else if (benchShield > 0) {
-      damageClause = `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（护盾抵消 ${shieldAbsorbed}，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`;
+      const eotPrefix = eotClause.length > 0 ? `${eotClause}，` : '';
+      damageClause = `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（${eotPrefix}护盾抵消 ${shieldAbsorbed}，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`;
+    } else if (eotClause.length > 0) {
+      damageClause = `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（${eotClause}${lethalRisk ? '，危·致死' : ''}）`;
     } else {
       damageClause = `换入耗1回合，预计承伤 ${estimatedIncomingDamage}${lethalRisk ? '（危·致死）' : ''}`;
     }
@@ -2769,7 +2817,6 @@ function projectDungeon(state: RunState): DungeonView {
 
   markerMap.set(`${dungeon.stairsPos.x},${dungeon.stairsPos.y}`, 'exit');
 
-  let exploredCount = 0;
   const cells: MinimapCellView[] = [];
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -2777,9 +2824,6 @@ function projectDungeon(state: RunState): DungeonView {
       const tile = dungeon.tiles[idx] ?? 'wall';
       const isVisible = dungeon.visible[idx] === true;
       const isExplored = dungeon.explored[idx] === true;
-      if (isExplored || isVisible) {
-        exploredCount += 1;
-      }
       const fog: FogState = isVisible ? 'visible' : isExplored ? 'explored' : 'hidden';
       const key = `${x},${y}`;
       const marker: RoomMarker = tile === 'stairs_down' ? 'exit' : (markerMap.get(key) ?? 'none');
@@ -2797,8 +2841,7 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const totalCells = width * height;
-  const exploredPct = totalCells > 0 ? Math.round((exploredCount * 100) / totalCells) : 0;
+  const floorTelemetry = computeFloorTelemetry(dungeon);
   const titleName = FLOOR_TITLES[(state.floor - 1) % FLOOR_TITLES.length] ?? '夜庭深处';
 
   return {
@@ -2811,9 +2854,10 @@ function projectDungeon(state: RunState): DungeonView {
     playerY: dungeon.playerPos.y,
     turn: state.stats.stepsTaken,
     chasingCount,
-    exploredPct,
+    exploredPct: floorTelemetry.exploredPct,
     floorHostility: state.floorHostility,
     stairsUnlocked: dungeon.stairsUnlocked,
+    floorTelemetry,
     cells,
   };
 }
