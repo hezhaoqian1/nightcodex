@@ -1789,4 +1789,162 @@ describe('Nightcodex headless balance simulator', () => {
       countWins(corrodeBurst, 'relic_brine_jar'),
     );
   });
+
+  it('prevents round-3 relic traps, bond rarity inversion, and enemy_all oncePerBattle affix asymmetry', () => {
+    const seeds = Array.from({ length: 400 }, (_, i) => 85001 + i);
+    const countWins = (
+      squad: readonly [string, string, string],
+      relicId?: string,
+    ): number => {
+      let wins = 0;
+      for (const seed of seeds) {
+        if (
+          simulateRun(CODEX_DATASET, seed, {
+            maxFloor: 5,
+            startingSpeciesIds: squad,
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+
+    // P0-2: Rescued shadow_compass, bone_harpoon, cinder_flint must beat baseline in their intended archetypes
+    const evadeGlass: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'ember_candle'];
+    expect(countWins(evadeGlass, 'relic_shadow_compass')).toBeGreaterThan(countWins(evadeGlass));
+
+    const breakSquad: readonly [string, string, string] = ['corrode_rust', 'corrode_thorn', 'echo_well'];
+    expect(countWins(breakSquad, 'relic_bone_harpoon')).toBeGreaterThan(countWins(breakSquad));
+
+    const fireMono: readonly [string, string, string] = ['ember_candle', 'seal_vermilion', 'corrode_fume'];
+    expect(countWins(fireMono, 'relic_cinder_flint')).toBeGreaterThan(countWins(fireMono));
+
+    // P0-3: Strict bond rarity hierarchy — Rare cinnabar_casket > Uncommon spirit_ring > Common offering_bowl
+    const bondCtrl: readonly [string, string, string] = ['seal_ink', 'echo_well', 'corrode_moss'];
+    const bcBowl = countWins(bondCtrl, 'relic_offering_bowl');
+    const bcRing = countWins(bondCtrl, 'relic_spirit_ring');
+    const bcCasket = countWins(bondCtrl, 'relic_cinnabar_casket');
+    expect(bcRing).toBeGreaterThan(bcBowl);
+    expect(bcCasket).toBeGreaterThan(bcRing);
+
+    const bondWeak: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'echo_well'];
+    const bwBowl = countWins(bondWeak, 'relic_offering_bowl');
+    const bwRing = countWins(bondWeak, 'relic_spirit_ring');
+    expect(bwRing).toBeGreaterThan(bwBowl);
+    // Rare fracture_mirror must also stay strictly ahead of Common well_chime on out-of-sample 85001..85400
+    expect(countWins(bondWeak, 'relic_fracture_mirror')).toBeGreaterThan(
+      countWins(bondWeak, 'relic_well_chime'),
+    );
+
+    // P2-2: Non-tautological test — enemy_all apply_status with a oncePerBattle bonusStatus affix must apply +1 to BOTH enemies.
+    // Enemy HP=24 (sim floor): 7 base corrode -> 21 EOT dmg (Battle 1 takes >= 2 turns);
+    // 7+1=8 corrode on BOTH enemies -> 24 EOT dmg kills BOTH on Turn 1 EOT (r.battles[0].turns === 1)!
+    const aoeSkill: SkillDef = {
+      id: 'test_aoe_corrode',
+      name: '试蚀全阵',
+      clan: 'corrode',
+      element: 'wood',
+      trigger: 'active',
+      target: 'enemy_all',
+      cost: { type: 'none' },
+      chargeGain: 1,
+      effects: [
+        { kind: 'apply_status', status: { statusId: 'corrode', stacks: 7, target: 'enemy_all' } },
+      ],
+      tags: ['test'],
+      description: '全阵施加 7 层腐蚀',
+    };
+    const dummyPassSkill: SkillDef = {
+      id: 'test_dummy_pass',
+      name: '试蓄待发',
+      clan: 'corrode',
+      element: 'wood',
+      trigger: 'active',
+      target: 'self',
+      cost: { type: 'none' },
+      chargeGain: 1,
+      effects: [{ kind: 'apply_status', status: { statusId: 'ember', stacks: 1, target: 'self' } }],
+      tags: ['test'],
+      description: '回合 1 攒 1 充能',
+    };
+    const baseHero = SPECIES_BY_ID.get('corrode_moss')!;
+    const baseEnemy = SPECIES_BY_ID.get('seal_stele')!;
+    const testHero: SpeciesDef = {
+      ...baseHero,
+      id: 'test_aoe_hero',
+      stats: { hp: 30, atk: 10, def: 4, spd: 20 },
+      skillIds: [aoeSkill.id, aoeSkill.id, aoeSkill.id],
+      startingShield: 0,
+    };
+    const testDummy: SpeciesDef = {
+      ...baseEnemy,
+      id: 'test_aoe_dummy',
+      stats: { hp: 24, atk: 10, def: 10, spd: 1 },
+      skillIds: [dummyPassSkill.id, dummyPassSkill.id, dummyPassSkill.id],
+      startingShield: 0,
+      baseBondRate: 0,
+      baseHostility: 100,
+    };
+    const baseAffix = CODEX_DATASET.affixes.find((a) => a.id === 'affix_deep_miasma')!;
+    const testAffix = {
+      id: 'test_affix_miasma',
+      name: baseAffix.name,
+      rarity: baseAffix.rarity,
+      statMods: {},
+      bonusStatus: 'corrode' as const,
+      description: baseAffix.description,
+    };
+    const makeDataset = (affixes: CodexDataset['affixes']): CodexDataset => ({
+      ...CODEX_DATASET,
+      species: [testHero, testDummy],
+      skills: [aoeSkill, dummyPassSkill],
+      affixes,
+      encounters: [
+        {
+          id: 'enc_test_aoe_affix',
+          name: '双靶试蚀',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 100,
+          enemies: [
+            { speciesId: testDummy.id, row: 'front', levelScale: 1 },
+            { speciesId: testDummy.id, row: 'back', levelScale: 1 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+      ],
+    });
+    const controlDataset = makeDataset([]);
+    const affixDataset = makeDataset([testAffix]);
+    let controlTurn1Kills = 0;
+    let affixTurn1Kills = 0;
+    for (let seed = 88001; seed <= 88040; seed += 1) {
+      const ctrl = simulateRun(controlDataset, seed, {
+        maxFloor: 1,
+        startingSpeciesIds: [testHero.id, testHero.id, testHero.id],
+      });
+      if (ctrl.battles[0]?.turns === 1) {
+        controlTurn1Kills += 1;
+      }
+      const res = simulateRun(affixDataset, seed, {
+        maxFloor: 1,
+        startingSpeciesIds: [testHero.id, testHero.id, testHero.id],
+      });
+      if (res.battles[0]?.turns === 1) {
+        affixTurn1Kills += 1;
+      }
+    }
+    expect(
+      controlTurn1Kills,
+      'Control without corrode bonusStatus affix must NEVER kill both 24-HP dummies in 1 turn',
+    ).toBe(0);
+    expect(
+      affixTurn1Kills,
+      'enemy_all apply_status with oncePerBattle bonusStatus affix must apply +1 to BOTH enemies and end Battle 1 on Turn 1',
+    ).toBeGreaterThan(0);
+  });
 });

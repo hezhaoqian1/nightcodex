@@ -838,7 +838,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_abyss_inkstone',
         squad: ['echo_tide', 'corrode_abyss', 'ember_phosphor'],
         check: ({ baseT1, relicT1 }) => {
-          // Lossless v1.3 elementFilter:'water' +34% burst offense on echo_tide's echo_surge lowers enemy HP faster
+          // Lossless v1.3 elementFilter:'water' +36% burst offense on echo_tide's echo_surge lowers enemy HP faster
           expect(relicT1.battle!.enemies[0]!.hp).toBeLessThan(baseT1.battle!.enemies[0]!.hp);
         },
       },
@@ -855,9 +855,9 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         relicId: 'relic_offering_bowl',
         squad: ['seal_ink', 'echo_well', 'corrode_moss'],
         check: ({ baseEnter, relicEnter }) => {
-          // +1800 bp pact bonus with +13% incoming damage risk reflected in intent
+          // +1400 bp pact bonus with +13% incoming damage risk reflected in intent
           expect(relicEnter.battle!.pactFactors.chanceBp).toBe(
-            baseEnter.battle!.pactFactors.chanceBp + 1800,
+            baseEnter.battle!.pactFactors.chanceBp + 1400,
           );
           expect(relicEnter.battle!.enemyIntents[0]!.estimatedDamage).toBeGreaterThan(
             baseEnter.battle!.enemyIntents[0]!.estimatedDamage,
@@ -869,10 +869,10 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         squad: ['corrode_moss', 'corrode_abyss', 'echo_well'],
         skillIndex: 2,
         check: ({ baseT1, relicT1, baseEnter, relicEnter }) => {
-          // Lossless v1.3 triggerStatusId:'weakness': uni_moss_dew applies +1 extra weakness, +18 hostility tradeoff
+          // Lossless v1.3 triggerStatusId:'weakness': uni_moss_dew applies +1 extra weakness, +15 hostility tradeoff
           expect(relicT1.battle!.enemies[0]!.weakness).toBe(baseT1.battle!.enemies[0]!.weakness + 1);
           expect(relicEnter.battle!.enemies[0]!.hostility).toBe(
-            baseEnter.battle!.enemies[0]!.hostility + 18,
+            baseEnter.battle!.enemies[0]!.hostility + 15,
           );
         },
       },

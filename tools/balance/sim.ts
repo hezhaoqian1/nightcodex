@@ -1026,6 +1026,7 @@ function applyStatusEffect(
   target: CombatUnit,
   statusId: StatusId,
   baseStacks: number,
+  precomputedAffixBonus?: number,
 ): void {
   if (!isAlive(target)) {
     return;
@@ -1033,7 +1034,10 @@ function applyStatusEffect(
   let stacks = baseStacks;
   if (caster.side === 'player') {
     stacks += getClanStatusBonus(ctx.relicAgg, caster.species.clan, statusId);
-    stacks += consumeAffixStatusBonus(caster, statusId);
+    stacks +=
+      precomputedAffixBonus !== undefined
+        ? precomputedAffixBonus
+        : consumeAffixStatusBonus(caster, statusId);
   }
   const finalStacks = Math.max(1, Math.round(stacks));
   target.statuses[statusId] += finalStacks;
@@ -1246,20 +1250,24 @@ function resolveEffect(
         break;
       }
       const { statusId, stacks, target: statusTarget } = eff.status;
-      if (statusTarget === 'self') {
-        applyStatusEffect(ctx, caster, caster, statusId, stacks);
-      } else if (statusTarget === 'ally_all') {
-        for (const ally of allies.filter(isAlive)) {
-          applyStatusEffect(ctx, caster, ally, statusId, stacks);
-        }
-      } else if (statusTarget === 'enemy_all') {
-        for (const opp of opponents.filter(isAlive)) {
-          applyStatusEffect(ctx, caster, opp, statusId, stacks);
-        }
-      } else {
-        for (const t of targets) {
-          applyStatusEffect(ctx, caster, t, statusId, stacks);
-        }
+      const recipients: CombatUnit[] =
+        statusTarget === 'self'
+          ? isAlive(caster)
+            ? [caster]
+            : []
+          : statusTarget === 'ally_all'
+            ? allies.filter(isAlive)
+            : statusTarget === 'enemy_all'
+              ? opponents.filter(isAlive)
+              : targets.filter(isAlive);
+      if (recipients.length === 0) {
+        break;
+      }
+      // Consume oncePerBattle affix status bonus ONCE per cast so AoE (enemy_all) applies symmetrically to all hit targets (parity with src/sim 1b9f296)
+      const affixBonus =
+        caster.side === 'player' ? consumeAffixStatusBonus(caster, statusId) : 0;
+      for (const recipient of recipients) {
+        applyStatusEffect(ctx, caster, recipient, statusId, stacks, affixBonus);
       }
       break;
     }
@@ -1280,18 +1288,38 @@ function resolveEffect(
         if (bonus === 'shield') {
           caster.shield += scaleSupportPoints(caster, totalPower);
         } else {
-          for (const target of detTargets) {
-            if (isAlive(target) && target.side !== caster.side) {
-              applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true);
-              if (bonus === 'weakness') {
-                applyStatusEffect(ctx, caster, target, 'weakness', Math.max(1, Math.min(3, stacks)));
-              }
+          const livingTargets = detTargets.filter((t) => isAlive(t) && t.side !== caster.side);
+          const weaknessAffixBonus =
+            bonus === 'weakness' && caster.side === 'player' && livingTargets.length > 0
+              ? consumeAffixStatusBonus(caster, 'weakness')
+              : 0;
+          for (const target of livingTargets) {
+            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true);
+            if (bonus === 'weakness') {
+              applyStatusEffect(
+                ctx,
+                caster,
+                target,
+                'weakness',
+                Math.max(1, Math.min(3, stacks)),
+                weaknessAffixBonus,
+              );
             }
           }
         }
         break;
       }
 
+      const eligibleWeaknessTargets =
+        bonus === 'weakness'
+          ? detTargets.filter(
+              (t) => isAlive(t) && t.side !== caster.side && t.statuses[det.statusId] > 0,
+            )
+          : [];
+      const targetWeaknessAffixBonus =
+        bonus === 'weakness' && caster.side === 'player' && eligibleWeaknessTargets.length > 0
+          ? consumeAffixStatusBonus(caster, 'weakness')
+          : 0;
       for (const target of detTargets) {
         const stacks = target.statuses[det.statusId];
         if (stacks <= 0) {
@@ -1304,7 +1332,14 @@ function resolveEffect(
         } else if (bonus === 'weakness') {
           if (isAlive(target) && target.side !== caster.side) {
             applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true);
-            applyStatusEffect(ctx, caster, target, 'weakness', Math.max(1, Math.min(3, stacks)));
+            applyStatusEffect(
+              ctx,
+              caster,
+              target,
+              'weakness',
+              Math.max(1, Math.min(3, stacks)),
+              targetWeaknessAffixBonus,
+            );
           }
         } else {
           if (isAlive(target) && target.side !== caster.side) {
