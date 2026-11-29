@@ -124,6 +124,7 @@ export interface StageRedrawDecisionInput {
   readonly settlementOpen: boolean;
   readonly shrineOfferOpen?: boolean;
   readonly pactReplaceOpen?: boolean;
+  readonly sanctuaryOpen?: boolean;
   readonly reducedMotion: boolean;
   readonly frameAccumSec: number;
   readonly intervalSec: number;
@@ -148,7 +149,8 @@ export function shouldIdleRedrawStage(input: StageRedrawDecisionInput): boolean 
     input.codexOpen ||
     input.settlementOpen ||
     input.shrineOfferOpen === true ||
-    input.pactReplaceOpen === true
+    input.pactReplaceOpen === true ||
+    input.sanctuaryOpen === true
   ) {
     return false;
   }
@@ -175,13 +177,14 @@ export interface StageKeyDefaultContext {
   readonly settlementOpen: boolean;
   readonly shrineOfferOpen?: boolean;
   readonly pactReplaceOpen?: boolean;
+  readonly sanctuaryOpen?: boolean;
   readonly isInteractiveTarget: boolean;
 }
 
 /**
  * Decides whether ExploreScene should call `preventDefault()` on a stage keydown event.
  * Preserves native Spacebar activation for focused `<button>` / dialog controls when Codex,
- * Shrine Offer, Settlement, or Pact Replacement overlays are open while still preventing unintended page scroll elsewhere.
+ * Shrine Offer, Sanctuary, Settlement, or Pact Replacement overlays are open while still preventing unintended page scroll elsewhere.
  */
 export function shouldPreventStageKeyDefault(
   code: string,
@@ -195,7 +198,8 @@ export function shouldPreventStageKeyDefault(
     (ctx.codexOpen ||
       ctx.settlementOpen ||
       ctx.shrineOfferOpen === true ||
-      ctx.pactReplaceOpen === true) &&
+      ctx.pactReplaceOpen === true ||
+      ctx.sanctuaryOpen === true) &&
     ctx.isInteractiveTarget
   ) {
     return false;

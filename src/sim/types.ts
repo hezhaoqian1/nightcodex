@@ -7,6 +7,7 @@ import type {
   Point,
   Room,
   RoomKind,
+  SanctuaryNode,
   ShrineNode,
   TileKind,
 } from './dungeon';
@@ -22,6 +23,7 @@ export type {
   RngState,
   Room,
   RoomKind,
+  SanctuaryNode,
   ShrineNode,
   TileKind,
 };
@@ -399,6 +401,8 @@ export interface StarterCreatureSpec {
   readonly affixes?: readonly string[];
 }
 
+export type SanctuaryChoice = 'kindle' | 'meditate' | 'leave';
+
 export interface Loadout {
   readonly starterParty: readonly StarterCreatureSpec[];
   readonly content?: ContentPack;
@@ -407,6 +411,7 @@ export interface Loadout {
   readonly maxFloors?: number;
   readonly rollStarterAffixes?: boolean;
   readonly shrineChoiceMode?: boolean;
+  readonly sanctuaryMode?: boolean;
 }
 
 export type Input =
@@ -418,6 +423,7 @@ export type Input =
   | { readonly type: 'attempt_pact'; readonly targetIndex?: number; readonly replaceSlotIndex?: number }
   | { readonly type: 'flee' }
   | { readonly type: 'choose_reward'; readonly optionIndex: number }
+  | { readonly type: 'choose_sanctuary'; readonly choice: SanctuaryChoice }
   | { readonly type: 'descend' }
   | { readonly type: 'restart'; readonly seed?: number };
 
@@ -452,6 +458,13 @@ export type SimEvent =
       readonly initiatedBy: 'player' | 'enemy';
     }
   | { readonly type: 'shrine_claimed'; readonly shrineId: string; readonly pos: Point }
+  | { readonly type: 'sanctuary_entered'; readonly sanctuaryId: string; readonly pos: Point }
+  | {
+      readonly type: 'sanctuary_resolved';
+      readonly sanctuaryId: string;
+      readonly choice: SanctuaryChoice;
+      readonly hostilityDelta: number;
+    }
   | { readonly type: 'waited'; readonly tick: number }
   | { readonly type: 'interacted'; readonly floor: number; readonly pos: Point }
   | { readonly type: 'floor_descended'; readonly floor: number; readonly isBossFloor: boolean }
@@ -544,4 +557,6 @@ export interface RunState {
   readonly lastEvents: readonly SimEvent[];
   readonly shrineChoiceMode?: boolean;
   readonly pendingShrineOffer?: ShrineOffer | null;
+  readonly sanctuaryMode?: boolean;
+  readonly pendingSanctuaryId?: string;
 }

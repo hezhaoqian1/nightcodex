@@ -26,6 +26,7 @@ import {
   advanceEncounters,
   generateDungeonFloor,
   markEncounterResolved,
+  markSanctuaryUsed,
   markShrineClaimed,
   movePlayer,
   updateFloorVisibility,
@@ -52,6 +53,7 @@ import type {
   RngState,
   RunState,
   RunStats,
+  SanctuaryChoice,
   ShrineOffer,
   SimEvent,
   SpeciesDef,
@@ -65,6 +67,12 @@ const FLEE_HOSTILITY_DELTA = 10;
 const SHRINE_HEAL_LIVING_BP = 1500;
 const SHRINE_REVIVE_BP = 2000;
 const SHRINE_HOSTILITY_RELIEF = 10;
+const SANCTUARY_KINDLE_HEAL_PCT = 45;
+const SANCTUARY_KINDLE_REVIVE_PCT = 35;
+const SANCTUARY_KINDLE_HOSTILITY_DELTA = 10;
+const SANCTUARY_MEDITATE_HEAL_PCT = 15;
+const SANCTUARY_MEDITATE_HOSTILITY_RELIEF = 15;
+const SANCTUARY_MEDITATE_CHARGE_GAIN = 1;
 const DESCEND_HEAL_LIVING_BP = 2000;
 const DESCEND_REVIVE_BP = 2500;
 const FLOOR_GROWTH_MAX_HP = 3;
@@ -123,6 +131,8 @@ export type {
   RunPhase,
   RunState,
   RunStats,
+  SanctuaryChoice,
+  SanctuaryNode,
   ShrineNode,
   ShrineOffer,
   SimEvent,
@@ -412,6 +422,183 @@ function omitPendingShrineOffer(state: RunState): RunState {
   }
   const { pendingShrineOffer: _cleared, ...rest } = state;
   return rest;
+}
+
+function hasPendingSanctuary(state: RunState): state is RunState & {
+  readonly pendingSanctuaryId: string;
+} {
+  return (
+    state.sanctuaryMode === true &&
+    typeof state.pendingSanctuaryId === 'string' &&
+    state.pendingSanctuaryId.trim().length > 0
+  );
+}
+
+function omitPendingSanctuaryId(state: RunState): RunState {
+  if (!('pendingSanctuaryId' in state)) {
+    return state;
+  }
+  const { pendingSanctuaryId: _cleared, ...rest } = state;
+  return rest;
+}
+
+function handleChooseSanctuary(
+  state: RunState,
+  input: Extract<Input, { readonly type: 'choose_sanctuary' }>,
+  nextTick: number,
+): RunState {
+  if (state.phase !== 'explore') {
+    return withIgnored(state, nextTick, input, 'not_in_explore_phase');
+  }
+  if (!hasPendingSanctuary(state)) {
+    return withIgnored(state, nextTick, input, 'no_pending_sanctuary');
+  }
+  const sanctuaryId = state.pendingSanctuaryId;
+  const sanctuary = state.dungeon.sanctuaries?.find((s) => s.id === sanctuaryId);
+  if (sanctuary === undefined || sanctuary.used) {
+    return withIgnored(state, nextTick, input, 'sanctuary_not_found');
+  }
+
+  const choice: SanctuaryChoice = input.choice;
+  if (choice !== 'kindle' && choice !== 'meditate' && choice !== 'leave') {
+    return withIgnored(state, nextTick, input, 'invalid_sanctuary_choice');
+  }
+
+  if (choice === 'leave') {
+    return {
+      ...omitPendingSanctuaryId(state),
+      tick: nextTick,
+      lastEvents: [
+        {
+          type: 'sanctuary_resolved',
+          sanctuaryId,
+          choice: 'leave',
+          hostilityDelta: 0,
+        },
+      ],
+    };
+  }
+
+  const events: SimEvent[] = [];
+  let partyChanged = false;
+
+  if (choice === 'kindle') {
+    const healedMembers = state.party.members.map((member) => {
+      if (member.hp <= 0) {
+        const revivedHp = Math.min(
+          member.maxHp,
+          Math.max(1, Math.floor((member.maxHp * SANCTUARY_KINDLE_REVIVE_PCT) / 100)),
+        );
+        partyChanged = true;
+        events.push({
+          type: 'heal_resolved',
+          actorUid: member.uid,
+          targetUid: member.uid,
+          amount: revivedHp,
+          resultingHp: revivedHp,
+        });
+        return { ...member, hp: revivedHp };
+      }
+      if (member.hp >= member.maxHp) {
+        return member;
+      }
+      const healAmount = Math.min(
+        member.maxHp - member.hp,
+        Math.max(1, Math.floor((member.maxHp * SANCTUARY_KINDLE_HEAL_PCT) / 100)),
+      );
+      if (healAmount <= 0) {
+        return member;
+      }
+      partyChanged = true;
+      const resultingHp = member.hp + healAmount;
+      events.push({
+        type: 'heal_resolved',
+        actorUid: member.uid,
+        targetUid: member.uid,
+        amount: healAmount,
+        resultingHp,
+      });
+      return { ...member, hp: resultingHp };
+    });
+
+    const nextParty: PartyState = partyChanged
+      ? { ...state.party, members: healedMembers }
+      : state.party;
+    const nextHostility = state.floorHostility + SANCTUARY_KINDLE_HOSTILITY_DELTA;
+    const nextDungeon = markSanctuaryUsed(state.dungeon, sanctuaryId);
+    events.push({
+      type: 'sanctuary_resolved',
+      sanctuaryId,
+      choice: 'kindle',
+      hostilityDelta: SANCTUARY_KINDLE_HOSTILITY_DELTA,
+    });
+
+    return {
+      ...omitPendingSanctuaryId(state),
+      tick: nextTick,
+      floorHostility: nextHostility,
+      dungeon: nextDungeon,
+      party: nextParty,
+      lastEvents: events,
+    };
+  }
+
+  // choice === 'meditate'
+  const nextHostility = Math.max(0, state.floorHostility - SANCTUARY_MEDITATE_HOSTILITY_RELIEF);
+  const rawDelta = nextHostility - state.floorHostility;
+  const hostilityDelta = rawDelta === 0 ? 0 : rawDelta;
+
+  const meditatedMembers = state.party.members.map((member) => {
+    if (member.hp <= 0) {
+      return member;
+    }
+    let resultingHp = member.hp;
+    if (member.hp < member.maxHp) {
+      const healAmount = Math.min(
+        member.maxHp - member.hp,
+        Math.max(1, Math.floor((member.maxHp * SANCTUARY_MEDITATE_HEAL_PCT) / 100)),
+      );
+      if (healAmount > 0) {
+        resultingHp = member.hp + healAmount;
+        events.push({
+          type: 'heal_resolved',
+          actorUid: member.uid,
+          targetUid: member.uid,
+          amount: healAmount,
+          resultingHp,
+        });
+      }
+    }
+    const resultingCharge = Math.min(
+      member.maxCharge,
+      member.charge + SANCTUARY_MEDITATE_CHARGE_GAIN,
+    );
+    if (resultingHp !== member.hp || resultingCharge !== member.charge) {
+      partyChanged = true;
+      return { ...member, hp: resultingHp, charge: resultingCharge };
+    }
+    return member;
+  });
+
+  const nextParty: PartyState = partyChanged
+    ? { ...state.party, members: meditatedMembers }
+    : state.party;
+  const nextDungeon = markSanctuaryUsed(state.dungeon, sanctuaryId);
+  events.push({
+    type: 'sanctuary_resolved',
+    sanctuaryId,
+    choice: 'meditate',
+    hostilityDelta,
+  });
+
+  return {
+    ...omitPendingSanctuaryId(state),
+    tick: nextTick,
+    floorHostility: nextHostility,
+    dungeon: nextDungeon,
+    party: nextParty,
+    lastEvents: events,
+  };
 }
 
 function healPartyAtShrine(party: PartyState, events: SimEvent[]): PartyState {
@@ -944,6 +1131,7 @@ function buildDungeonConfig(
   content?: ContentPack,
   cursor?: RngCursor,
   visionRadiusDelta = 0,
+  includeSanctuary = false,
 ): DungeonConfig {
   const isBossFloor = floorIndex % 3 === 0 || (maxFloors >= 5 && floorIndex === maxFloors);
   const visionRadius =
@@ -955,6 +1143,7 @@ function buildDungeonConfig(
       floorIndex,
       isBossFloor,
       ...(visionRadius !== undefined ? { visionRadius } : {}),
+      ...(includeSanctuary ? { includeSanctuary: true } : {}),
     };
   }
 
@@ -1016,6 +1205,7 @@ function buildDungeonConfig(
     floorIndex,
     isBossFloor,
     ...(visionRadius !== undefined ? { visionRadius } : {}),
+    ...(includeSanctuary ? { includeSanctuary: true } : {}),
     ...(speciesPool.length > 0 ? { speciesPool } : {}),
     ...(eliteSpeciesPool.length > 0 ? { eliteSpeciesPool } : {}),
     ...(bossSpeciesId !== undefined ? { bossSpeciesId } : {}),
@@ -1587,6 +1777,7 @@ function handleDescend(
       content,
       cursor,
       descendRelicProfile.visionRadiusDelta,
+      state.sanctuaryMode === true,
     ),
   );
   const descendEvents: SimEvent[] = [];
@@ -1603,7 +1794,7 @@ function handleDescend(
   });
 
   return {
-    ...state,
+    ...omitPendingSanctuaryId(state),
     tick: nextTick,
     rngState: cursor.getState(),
     floor: nextFloor,
@@ -1665,7 +1856,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
 
   const dungeon = generateDungeonFloor(
     cursor,
-    buildDungeonConfig(1, maxFloors, loadout.content, cursor),
+    buildDungeonConfig(1, maxFloors, loadout.content, cursor, 0, loadout.sanctuaryMode === true),
   );
   const starterSpeciesIds = members.map((m) => m.speciesId);
 
@@ -1693,6 +1884,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       },
     ],
     ...(loadout.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
+    ...(loadout.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
   };
 }
 
@@ -1706,6 +1898,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+      }
+      if (hasPendingSanctuary(state)) {
+        return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
       }
 
       const fromPos = state.dungeon.playerPos;
@@ -1769,6 +1964,38 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         );
       }
 
+      if (
+        moveResult.outcome === 'sanctuary' &&
+        state.sanctuaryMode === true &&
+        moveResult.sanctuaryId !== undefined
+      ) {
+        const movedEvent: SimEvent = {
+          type: 'moved',
+          dir: input.dir,
+          from: fromPos,
+          to: moveResult.floor.playerPos,
+          floor: state.floor,
+        };
+        return {
+          ...omitPendingSanctuaryId(state),
+          tick: nextTick,
+          dungeon: moveResult.floor,
+          pendingSanctuaryId: moveResult.sanctuaryId,
+          stats: {
+            ...state.stats,
+            stepsTaken: state.stats.stepsTaken + 1,
+          },
+          lastEvents: [
+            movedEvent,
+            {
+              type: 'sanctuary_entered',
+              sanctuaryId: moveResult.sanctuaryId,
+              pos: moveResult.floor.playerPos,
+            },
+          ],
+        };
+      }
+
       const movedEvent: SimEvent = {
         type: 'moved',
         dir: input.dir,
@@ -1794,6 +2021,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
       }
+      if (hasPendingSanctuary(state)) {
+        return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
+      }
       const rngAdvance = nextUint32(state.rngState);
       return advanceEncountersAndMaybeEngage(
         state,
@@ -1812,6 +2042,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+      }
+      if (hasPendingSanctuary(state)) {
+        return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
       }
       if (isStandingOnStairs(state.dungeon)) {
         return handleDescend(state, nextTick, input, content);
@@ -1833,6 +2066,29 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           content,
         );
       }
+      const unusedSanctuaryHere =
+        state.sanctuaryMode === true
+          ? state.dungeon.sanctuaries?.find(
+              (s) =>
+                !s.used &&
+                s.pos.x === state.dungeon.playerPos.x &&
+                s.pos.y === state.dungeon.playerPos.y,
+            )
+          : undefined;
+      if (unusedSanctuaryHere !== undefined) {
+        return {
+          ...omitPendingSanctuaryId(state),
+          tick: nextTick,
+          pendingSanctuaryId: unusedSanctuaryHere.id,
+          lastEvents: [
+            {
+              type: 'sanctuary_entered',
+              sanctuaryId: unusedSanctuaryHere.id,
+              pos: state.dungeon.playerPos,
+            },
+          ],
+        };
+      }
       return {
         ...state,
         tick: nextTick,
@@ -1853,6 +2109,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
       }
+      if (hasPendingSanctuary(state)) {
+        return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
+      }
       return handleDescend(state, nextTick, input, content);
     }
 
@@ -1862,6 +2121,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (state.phase === 'explore' && hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+      }
+      if (state.phase === 'explore' && hasPendingSanctuary(state)) {
+        return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
       }
       if (
         state.phase === 'battle' &&
@@ -2029,6 +2291,10 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       return withIgnored(state, nextTick, input, 'reward_module_pending');
     }
 
+    case 'choose_sanctuary': {
+      return handleChooseSanctuary(state, input, nextTick);
+    }
+
     case 'restart': {
       const nextSeed =
         input.seed !== undefined
@@ -2072,7 +2338,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
 
       const dungeon = generateDungeonFloor(
         cursor,
-        buildDungeonConfig(1, state.maxFloors, content, cursor),
+        buildDungeonConfig(1, state.maxFloors, content, cursor, 0, state.sanctuaryMode === true),
       );
 
       return {
@@ -2093,6 +2359,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         stats: createInitialStats(),
         lastEvents: [{ type: 'run_restarted', seed: nextSeed }],
         ...(state.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
+        ...(state.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
       };
     }
 
