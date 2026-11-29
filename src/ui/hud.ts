@@ -41,6 +41,7 @@ export interface HudUpdateOptions {
   readonly motionMode?: 'full' | 'reduced';
   readonly reducedStimulus?: boolean;
   readonly osReducedMotion?: boolean;
+  readonly battleHudAlpha?: number;
 }
 
 export interface HudController {
@@ -2307,6 +2308,60 @@ export function mountHud(
       'nc-hud--explore-coach-open',
       activeOnboarding !== null && activeOnboarding.mode === 'explore',
     );
+
+    // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
+    // and stays non-interactive while fading in during entrance arrival.
+    const isLiveBattlePhase =
+      vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
+    const hudAlpha =
+      isLiveBattlePhase &&
+      options?.battleHudAlpha !== undefined &&
+      Number.isFinite(options.battleHudAlpha)
+        ? Math.max(0, Math.min(1, options.battleHudAlpha))
+        : 1;
+    const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
+
+    if (hudAlpha <= 0.01) {
+      bindingBar.hidden = true;
+      bindingBar.style.opacity = '';
+      bindingBar.style.pointerEvents = '';
+      if (inspectedSkillSlot !== null) {
+        inspectedSkillSlot = null;
+        skillPopover.hidden = true;
+        root.classList.remove('nc-hud--skill-open');
+      }
+      if (isBattleCoach) {
+        coachStrip.hidden = true;
+      }
+      coachStrip.style.opacity = '';
+      coachStrip.style.pointerEvents = '';
+    } else if (hudAlpha < 0.99) {
+      const alphaStr = hudAlpha.toFixed(3);
+      if (!bindingBar.hidden) {
+        bindingBar.style.opacity = alphaStr;
+        bindingBar.style.pointerEvents = 'none';
+      } else {
+        bindingBar.style.opacity = '';
+        bindingBar.style.pointerEvents = '';
+      }
+      if (inspectedSkillSlot !== null) {
+        inspectedSkillSlot = null;
+        skillPopover.hidden = true;
+        root.classList.remove('nc-hud--skill-open');
+      }
+      if (isBattleCoach && !coachStrip.hidden) {
+        coachStrip.style.opacity = alphaStr;
+        coachStrip.style.pointerEvents = 'none';
+      } else {
+        coachStrip.style.opacity = '';
+        coachStrip.style.pointerEvents = '';
+      }
+    } else {
+      bindingBar.style.opacity = '';
+      bindingBar.style.pointerEvents = '';
+      coachStrip.style.opacity = '';
+      coachStrip.style.pointerEvents = '';
+    }
 
     const actionsVisible = !bindingBar.hidden && !battleActions.hidden;
     const highlightSkill0 =
