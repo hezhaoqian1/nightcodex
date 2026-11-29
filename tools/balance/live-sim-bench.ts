@@ -983,6 +983,18 @@ function buildSkillCandidates(
       ? 0
       : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - resolvedTarget.weakness), rawWeakness);
 
+    const isHealSkill =
+      skillDef !== undefined &&
+      (skillDef.effect === 'heal' ||
+        (skillDef.effects?.some((eff) => eff.kind === 'heal') ?? false));
+    const hasDamageEffect =
+      skillDef !== undefined &&
+      (skillDef.effect === 'damage' ||
+        skillDef.effect === 'strip_shield' ||
+        (skillDef.effects?.some(
+          (eff) => eff.kind === 'damage' || eff.kind === 'detonate_status' || eff.kind === 'strip_shield',
+        ) ??
+          false));
     const isActiveCombatSkill =
       skillDef === undefined ||
       (skillDef.trigger === 'active' &&
@@ -992,11 +1004,9 @@ function buildSkillCandidates(
     const isSupportSkill =
       skillDef !== undefined &&
       skillDef.trigger === 'active' &&
-      (skillDef.effect === 'shield' || skillDef.effect === 'heal');
-    const isHealSkill =
-      skillDef !== undefined &&
-      (skillDef.effect === 'heal' ||
-        (skillDef.effects?.some((eff) => eff.kind === 'heal') ?? false));
+      (skillDef.effect === 'shield' ||
+        skillDef.effect === 'heal' ||
+        (isHealSkill && !hasDamageEffect));
     const isAllyAll = skillDef?.target === 'ally_all';
 
     candidates.push({
@@ -1042,6 +1052,9 @@ function wouldAdvancePactSetup(
         return true;
       }
     }
+    if (cond.kind === 'advantage_hits' && candidate.relation === 'advantage') {
+      return true;
+    }
   }
   if (
     factors.chanceBp < PACT_ATTEMPT_MIN_BP &&
@@ -1058,6 +1071,7 @@ function chooseBattleInput(
   battle: BattleState,
   switchedInBattle: boolean,
   lastStalemateSwitchTurn: number,
+  stagnantEnemyHpTurns: number,
 ): { readonly input: SimInput; readonly didSwitch: boolean; readonly didStalemateSwitch: boolean } {
   const actor = state.party.members[state.party.activeIndex];
   const primaryEnemy = battle.enemies.find((enemy) => enemy.hp > 0);
@@ -1071,7 +1085,7 @@ function chooseBattleInput(
   const wantPact = hasOpenPartySlot || isUnpactedInCodex;
 
   if (
-    (wantPact || (battle.turn >= 12 && primaryEnemy.shield > 0)) &&
+    (wantPact || (battle.turn >= 12 && (primaryEnemy.shield > 0 || stagnantEnemyHpTurns >= 6))) &&
     battle.pactAttempts === 0 &&
     battle.pactFactors.conditionMet &&
     battle.pactFactors.chanceBp >= PACT_ATTEMPT_MIN_BP
@@ -1087,20 +1101,21 @@ function chooseBattleInput(
   const canKillNow = candidates.some((c) => c.isLethal);
 
   // Stalemate breaker: if active unit deals 0 HP damage into regenerating enemy shield for >= 8 turns,
-  // swap to a living bench ally that outputs strictly higher damage or HP damage (4-turn cooldown so
-  // Turn-1 WuXing switches never lock out stalemate breaking). In non-boss fights stalled past turn 20
-  // with no higher-damage bench ally available, flee cleanly instead of looping to 1,200 steps.
+  // OR total enemy HP fails to drop for >= 6 turns (catching heal-regen loops like seal_ink vs seal_ink),
+  // swap to a living bench ally that outputs strictly higher damage/HP damage (4-turn cooldown).
+  // In non-boss fights stalled past turn 20 (or 12 stagnant HP turns), flee cleanly instead of timing out.
   const bestActiveEstDamage = candidates.reduce((m, c) => Math.max(m, c.estDamage), 0);
   const bestActiveHpDamage = candidates.reduce((m, c) => Math.max(m, c.estHpDamage), 0);
+  const isShieldStalemate = primaryEnemy.shield > 0 && bestActiveHpDamage === 0;
+  const isHpStagnant = stagnantEnemyHpTurns >= 6;
   if (
     !canKillNow &&
     battle.turn >= 8 &&
-    primaryEnemy.shield > 0 &&
-    bestActiveHpDamage === 0
+    (isShieldStalemate || isHpStagnant)
   ) {
     if (battle.turn - lastStalemateSwitchTurn >= 4) {
       let bestBenchIdx = -1;
-      let bestBenchScore = bestActiveEstDamage;
+      let bestBenchScore = bestActiveEstDamage + (bestActiveHpDamage > 0 ? 1000 : 0);
       for (let i = 0; i < state.party.members.length; i += 1) {
         if (i === state.party.activeIndex) {
           continue;
@@ -1128,7 +1143,7 @@ function chooseBattleInput(
         };
       }
     }
-    if (battle.turn >= 20 && !battle.isBoss) {
+    if ((battle.turn >= 20 || stagnantEnemyHpTurns >= 12) && !battle.isBoss) {
       return { input: { type: 'flee' }, didSwitch: false, didStalemateSwitch: false };
     }
   }
@@ -1307,6 +1322,8 @@ export function simulateLiveRun(
   let currentBattleKey = '';
   let switchedInCurrentBattle = false;
   let lastStalemateSwitchTurn = -100;
+  let minEnemyTotalHpSeen = Number.POSITIVE_INFINITY;
+  let stagnantEnemyHpTurns = 0;
 
   for (let iter = 0; iter < maxSteps; iter += 1) {
     if (state.phase === 'victory' || state.phase === 'gameover') {
@@ -1316,16 +1333,25 @@ export function simulateLiveRun(
     let nextInput: SimInput;
     if (state.phase === 'battle' && state.battle !== null) {
       const battleKey = `${String(state.floor)}|${state.battle.encounterId}`;
+      const enemyTotalHp = state.battle.enemies.reduce((acc, e) => acc + Math.max(0, e.hp), 0);
       if (battleKey !== currentBattleKey) {
         currentBattleKey = battleKey;
         switchedInCurrentBattle = false;
         lastStalemateSwitchTurn = -100;
+        minEnemyTotalHpSeen = enemyTotalHp;
+        stagnantEnemyHpTurns = 0;
+      } else if (enemyTotalHp < minEnemyTotalHpSeen) {
+        minEnemyTotalHpSeen = enemyTotalHp;
+        stagnantEnemyHpTurns = 0;
+      } else {
+        stagnantEnemyHpTurns += 1;
       }
       const decision = chooseBattleInput(
         state,
         state.battle,
         switchedInCurrentBattle,
         lastStalemateSwitchTurn,
+        stagnantEnemyHpTurns,
       );
       if (decision.didSwitch) {
         switchedInCurrentBattle = true;
@@ -1338,6 +1364,8 @@ export function simulateLiveRun(
       currentBattleKey = '';
       switchedInCurrentBattle = false;
       lastStalemateSwitchTurn = -100;
+      minEnemyTotalHpSeen = Number.POSITIVE_INFINITY;
+      stagnantEnemyHpTurns = 0;
       nextInput = chooseExploreInput(state, scratch);
     } else {
       nextInput = { type: 'choose_reward', optionIndex: 0 };
