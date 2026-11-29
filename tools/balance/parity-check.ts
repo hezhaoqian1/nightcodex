@@ -90,12 +90,21 @@ export interface LegacyParityScenarioSpec {
   readonly title: string;
   readonly focus: string;
   readonly mode: 'raw_encounter' | 'normalized_entry';
+  readonly turnOrder?: 'player_first' | 'spd';
   readonly seed: number;
   readonly floor: number;
   readonly starterSpeciesIds: readonly string[];
   readonly enemySpeciesId: string;
   readonly encounterId?: string;
   readonly actions: readonly LockstepBattleAction[];
+}
+
+export interface PillarAlignmentRow {
+  readonly id: string;
+  readonly name: string;
+  readonly owner: string;
+  readonly aligned: boolean;
+  readonly summary: string;
 }
 
 export interface LegacyScenarioResult {
@@ -202,6 +211,18 @@ export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
       { type: 'use_skill', skillIndex: 2 },
       { type: 'attempt_pact' },
     ],
+  },
+  {
+    id: 'normalized_spd_initiative',
+    title: 'Normalized Speed Initiative (Slow seal_stele SPD=8 vs Fast corrode_thorn SPD=14)',
+    focus: 'Director Pillar 4 (速度先手): non-commutative — fast corrode_thorn (SPD 14) breaks 22 shield & hits HP before slow seal_stele (SPD 8) casts seal_bulwark',
+    mode: 'normalized_entry',
+    turnOrder: 'spd',
+    seed: 10006,
+    floor: 1,
+    starterSpeciesIds: ['seal_stele', 'corrode_moss'],
+    enemySpeciesId: 'corrode_thorn',
+    actions: [{ type: 'use_skill', skillIndex: 1 }],
   },
 ];
 
@@ -924,6 +945,7 @@ function runSingleLegacyScenario(spec: LegacyParityScenarioSpec): LegacyScenario
     enemySpeciesId: spec.enemySpeciesId,
     ...(spec.encounterId !== undefined ? { encounterId: spec.encounterId } : {}),
     mode: spec.mode,
+    ...(spec.turnOrder !== undefined ? { turnOrder: spec.turnOrder } : {}),
     actions: spec.actions,
   });
 
@@ -1008,8 +1030,23 @@ function runSingleLegacyScenario(spec: LegacyParityScenarioSpec): LegacyScenario
   };
 }
 
-export function runLegacyVsRealParitySuite(): LegacyParitySuiteReport {
-  const scenarios = LEGACY_PARITY_SCENARIOS.map(runSingleLegacyScenario);
+export function runLegacyVsRealParitySuite(
+  scenarioIds?: readonly string[],
+): LegacyParitySuiteReport {
+  let selectedSpecs = LEGACY_PARITY_SCENARIOS;
+  if (scenarioIds !== undefined && scenarioIds.length > 0) {
+    const requested = new Set(scenarioIds);
+    const known = new Set(LEGACY_PARITY_SCENARIOS.map((s) => s.id));
+    const unknown = [...requested].filter((id) => !known.has(id));
+    if (unknown.length > 0) {
+      throw new Error(
+        `Unknown scenario ID(s): ${unknown.join(', ')}. Available: ${[...known].join(', ')}`,
+      );
+    }
+    selectedSpecs = LEGACY_PARITY_SCENARIOS.filter((s) => requested.has(s.id));
+  }
+
+  const scenarios = selectedSpecs.map(runSingleLegacyScenario);
 
   let matchedScenarioCount = 0;
   let divergedScenarioCount = 0;
@@ -1061,7 +1098,7 @@ function formatActionLabel(action: LockstepBattleAction): string {
 }
 
 export function formatParityReportMarkdown(
-  liveReport: LiveLockstepReport,
+  liveReport: LiveLockstepReport | null,
   legacyReport: LegacyParitySuiteReport,
 ): string {
   const lines: string[] = [];
@@ -1069,26 +1106,31 @@ export function formatParityReportMarkdown(
   lines.push('');
 
   lines.push('## Part 1: Live Bench (`live-sim-bench.ts`) vs Real Engine (`src/sim/index.ts`) Lockstep');
-  lines.push(`- **Lockstep Status**: ${liveReport.allMatched ? 'PASS (100% Bit-Identical)' : 'FAIL (Divergence Detected)'}`);
-  lines.push(`- **Report Hash (FNV-1a)**: \`${liveReport.reportHash}\``);
-  lines.push(`- **Seeds Verified**: ${liveReport.seeds.map((s) => `\`${String(s)}\``).join(', ')} (MaxFloors=${String(liveReport.maxFloors)})`);
-  lines.push(`- **Matched Frames**: ${String(liveReport.matchedFrames)} / ${String(liveReport.totalFrames)}`);
-  lines.push(
-    `- **First Divergence**: ${
-      liveReport.firstDivergenceFrame === null
-        ? 'None (`null`)'
-        : `seed=${String(liveReport.firstDivergenceSeed)}, frame=${String(liveReport.firstDivergenceFrame)}`
-    }`,
-  );
-  lines.push('');
-  lines.push('| Seed | Frames Matched | JSON Round-Trip Frame | Round-Trip Hash OK | First Divergence | Final State Hash |');
-  lines.push('|---:|---:|---:|---|---|---|');
-  for (const row of liveReport.seedResults) {
+  if (liveReport === null) {
+    lines.push('- **Lockstep Status**: SKIPPED (`--skip-live`)');
+    lines.push('');
+  } else {
+    lines.push(`- **Lockstep Status**: ${liveReport.allMatched ? 'PASS (100% Bit-Identical)' : 'FAIL (Divergence Detected)'}`);
+    lines.push(`- **Report Hash (FNV-1a)**: \`${liveReport.reportHash}\``);
+    lines.push(`- **Seeds Verified**: ${liveReport.seeds.map((s) => `\`${String(s)}\``).join(', ')} (MaxFloors=${String(liveReport.maxFloors)})`);
+    lines.push(`- **Matched Frames**: ${String(liveReport.matchedFrames)} / ${String(liveReport.totalFrames)}`);
     lines.push(
-      `| ${String(row.seed)} | ${String(row.matchedFrames)}/${String(row.totalFrames)} | Frame ${String(row.serializedRoundTripFrame)} | ${row.roundTripHashMatched ? 'PASS' : 'FAIL'} | ${row.firstDivergenceFrame === null ? 'None' : `Frame ${String(row.firstDivergenceFrame)}`} | \`${row.finalStateHash}\` |`,
+      `- **First Divergence**: ${
+        liveReport.firstDivergenceFrame === null
+          ? 'None (`null`)'
+          : `seed=${String(liveReport.firstDivergenceSeed)}, frame=${String(liveReport.firstDivergenceFrame)}`
+      }`,
     );
+    lines.push('');
+    lines.push('| Seed | Frames Matched | JSON Round-Trip Frame | Round-Trip Hash OK | First Divergence | Final State Hash |');
+    lines.push('|---:|---:|---:|---|---|---|');
+    for (const row of liveReport.seedResults) {
+      lines.push(
+        `| ${String(row.seed)} | ${String(row.matchedFrames)}/${String(row.totalFrames)} | Frame ${String(row.serializedRoundTripFrame)} | ${row.roundTripHashMatched ? 'PASS' : 'FAIL'} | ${row.firstDivergenceFrame === null ? 'None' : `Frame ${String(row.firstDivergenceFrame)}`} | \`${row.finalStateHash}\` |`,
+      );
+    }
+    lines.push('');
   }
-  lines.push('');
 
   lines.push('## Part 2: Standalone Balance Sim (`tools/balance/sim.ts`) vs Real Engine (`src/sim/index.ts`)');
   lines.push(`- **Suite Hash (FNV-1a)**: \`${legacyReport.reportHash}\``);
@@ -1148,17 +1190,221 @@ export function formatParityReportMarkdown(
   return lines.join('\n');
 }
 
-function parseSeedsFlag(args: readonly string[]): readonly number[] {
-  for (const arg of args) {
-    if (arg.startsWith('--seeds=')) {
-      const parsed = arg
-        .slice('--seeds='.length)
-        .split(',')
-        .map((part) => Number.parseInt(part.trim(), 10))
-        .filter((num) => Number.isSafeInteger(num));
-      if (parsed.length > 0) {
-        return parsed;
+export function computePillarStatus(
+  liveReport: LiveLockstepReport | null,
+  legacyReport: LegacyParitySuiteReport,
+): readonly PillarAlignmentRow[] {
+  const byId = new Map(legacyReport.scenarios.map((s) => [s.id, s]));
+  const raw = byId.get('raw_encounter_entry');
+  const basic = byId.get('normalized_basic_attack');
+  const hpPct = byId.get('normalized_hp_pct_finisher');
+  const chargeGate = byId.get('normalized_charge_gated_skill');
+  const sw = byId.get('normalized_switch_and_sweep');
+  const pact = byId.get('normalized_pact_and_enrage');
+  const spd = byId.get('normalized_spd_initiative');
+
+  const rows: PillarAlignmentRow[] = [];
+
+  if (liveReport !== null) {
+    rows.push({
+      id: 'single_sim_lockstep',
+      name: '单模拟器逐帧锁步（live-sim-bench ↔ src/sim）',
+      owner: 'mon-content + mon-core',
+      aligned: liveReport.allMatched,
+      summary: liveReport.allMatched
+        ? `${String(liveReport.matchedFrames)}/${String(liveReport.totalFrames)} 帧 100% 一致（含中段 JSON 存档）`
+        : `第 ${String(liveReport.firstDivergenceFrame)} 帧分叉（seed=${String(liveReport.firstDivergenceSeed)}）`,
+    });
+  }
+
+  if (chargeGate !== undefined) {
+    rows.push({
+      id: 'skill_cost_gates',
+      name: '主动技费用/充能门禁（M2-B）',
+      owner: 'mon-core',
+      aligned: chargeGate.firstDivergenceFrame === null,
+      summary:
+        chargeGate.firstDivergenceFrame === null
+          ? 'normalized_charge_gated_skill 全帧 0 分叉（insufficient_charge 对齐）'
+          : `第 ${String(chargeGate.firstDivergenceFrame)} 帧存在 ${String(chargeGate.fieldDiffs.length)} 处费用门禁分叉`,
+    });
+  }
+
+  if (raw !== undefined) {
+    const enemyCountDiff = raw.fieldDiffs.find((d) => d.field === 'enemies.length');
+    rows.push({
+      id: 'pillar_dual_enemies',
+      name: '导演支柱 1：双敌前后排同场（2v3 遭遇模型）',
+      owner: 'mon-core (M2-C)',
+      aligned: raw.firstDivergenceFrame === null,
+      summary:
+        raw.firstDivergenceFrame === null
+          ? 'raw_encounter_entry 第 0 帧入战 0 分叉'
+          : enemyCountDiff !== undefined
+            ? `第 0 帧分叉：enemies.length 实机=${enemyCountDiff.realEngine} vs 模拟器=${enemyCountDiff.standaloneSim}（共 ${String(raw.fieldDiffs.length)} 项初始差异）`
+            : `第 ${String(raw.firstDivergenceFrame)} 帧仍有 ${String(raw.fieldDiffs.length)} 项入战/属性差异`,
+    });
+  }
+
+  if (basic !== undefined || hpPct !== undefined || pact !== undefined) {
+    const dotScenarios = [basic, hpPct, pact].filter(
+      (s): s is LegacyScenarioResult => s !== undefined,
+    );
+    const openDot = dotScenarios.filter((s) => s.firstDivergenceFrame !== null);
+    rows.push({
+      id: 'pillar_clan_statuses',
+      name: '导演支柱 2：族系状态 DoT/削甲与复合技能效果',
+      owner: 'mon-core (M2-C)',
+      aligned: openDot.length === 0,
+      summary:
+        openDot.length === 0
+          ? 'basic / hp_pct / pact 全部 0 分叉'
+          : `${String(openDot.length)}/${String(dotScenarios.length)} 场景存在分叉（首个分叉 ${openDot.map((s) => `${s.id}@F${String(s.firstDivergenceFrame)}`).join(', ')}）`,
+    });
+  }
+
+  if (hpPct !== undefined || sw !== undefined) {
+    const aiScenarios = [hpPct, sw].filter((s): s is LegacyScenarioResult => s !== undefined);
+    const openAi = aiScenarios.filter((s) => s.firstDivergenceFrame !== null);
+    rows.push({
+      id: 'pillar_enemy_ai',
+      name: '导演支柱 3：敌方全技能 AI 与被动触发',
+      owner: 'mon-core (M2-C)',
+      aligned: openAi.length === 0,
+      summary:
+        openAi.length === 0
+          ? 'hp_pct / switch_and_sweep 全部 0 分叉'
+          : `${String(openAi.length)}/${String(aiScenarios.length)} 场景存在分叉（首个分叉 ${openAi.map((s) => `${s.id}@F${String(s.firstDivergenceFrame)}`).join(', ')}）`,
+    });
+  }
+
+  if (spd !== undefined) {
+    const hpDiff = spd.fieldDiffs.find((d) => d.field === 'party[0].hp');
+    rows.push({
+      id: 'pillar_spd_initiative',
+      name: '导演支柱 4：速度先手（SPD 决定行动顺序）',
+      owner: 'mon-core (M2-C)',
+      aligned: spd.firstDivergenceFrame === null,
+      summary:
+        spd.firstDivergenceFrame === null
+          ? 'normalized_spd_initiative 全帧 0 分叉（速度先手已对齐）'
+          : hpDiff !== undefined
+            ? `第 ${String(spd.firstDivergenceFrame)} 帧分叉：高速敌兽先破盾伤血（party[0].hp 实机=${hpDiff.realEngine} vs 模拟器=${hpDiff.standaloneSim}，共 ${String(spd.fieldDiffs.length)} 项）`
+            : `第 ${String(spd.firstDivergenceFrame)} 帧存在 ${String(spd.fieldDiffs.length)} 项先手顺序分叉`,
+    });
+  }
+
+  return rows;
+}
+
+export interface CompactSummaryOptions {
+  readonly onlyDiverged?: boolean;
+  readonly maxRowsPerScenario?: number;
+}
+
+export function formatParityCompactSummary(
+  liveReport: LiveLockstepReport | null,
+  legacyReport: LegacyParitySuiteReport,
+  options?: CompactSummaryOptions,
+): string {
+  const onlyDiverged = options?.onlyDiverged === true;
+  const maxRowsPerScenario = options?.maxRowsPerScenario ?? 8;
+  const pillars = computePillarStatus(liveReport, legacyReport);
+  const lines: string[] = [];
+
+  lines.push('# Nightcodex 引擎 vs 模拟器逐帧锁步对齐检查');
+  lines.push('');
+  const liveBanner =
+    liveReport === null
+      ? 'SKIPPED (--skip-live)'
+      : liveReport.allMatched
+        ? `PASS (${String(liveReport.matchedFrames)}/${String(liveReport.totalFrames)} 帧一致, hash=${liveReport.reportHash})`
+        : `FAIL (seed=${String(liveReport.firstDivergenceSeed)}, frame=${String(liveReport.firstDivergenceFrame)})`;
+  const legacyBanner =
+    legacyReport.divergedScenarioCount === 0
+      ? `ZERO-DIFF (${String(legacyReport.matchedScenarioCount)}/${String(legacyReport.scenarioCount)} 全零分叉, hash=${legacyReport.reportHash})`
+      : `${String(legacyReport.matchedScenarioCount)}/${String(legacyReport.scenarioCount)} 零分叉, ${String(legacyReport.divergedScenarioCount)} 场景分叉 (suite=${legacyReport.reportHash})`;
+
+  lines.push(`- **单模拟器锁步**：${liveBanner}`);
+  lines.push(`- **旧模拟器 vs 实机逐帧比对**：${legacyBanner}`);
+  lines.push('');
+
+  lines.push('## 核心对齐进度看板（导演拍板 4 大支柱）');
+  lines.push('| 状态 | 对齐项 | 负责方 | 实测结论 |');
+  lines.push('|---|---|---|---|');
+  for (const p of pillars) {
+    lines.push(`| ${p.aligned ? 'ALIGNED' : 'OPEN'} | ${p.name} | ${p.owner} | ${p.summary} |`);
+  }
+  lines.push('');
+
+  lines.push('## 全场景首个分叉点明细（第几帧 / 哪个字段 / 实机 / 模拟器）');
+  lines.push('| 场景 | 第几帧 | 哪个字段 | 实机 (`src/sim`) | 模拟器 (`sim.ts`) | 类别 |');
+  lines.push('|---|---|---|---|---|---|');
+  for (const sc of legacyReport.scenarios) {
+    if (sc.firstDivergenceFrame === null) {
+      if (!onlyDiverged) {
+        lines.push(
+          `| \`${sc.id}\` | 无分叉 | — | 逐帧哈希一致 | 逐帧哈希一致 | \`aligned\` |`,
+        );
       }
+      continue;
+    }
+    const prioritizedDiffs = [...sc.fieldDiffs].sort((a, b) => {
+      const rank = (d: ParityFieldDiff): number => {
+        if (d.field === 'enemies.length' || d.field === 'party.length') return 0;
+        if (d.field === 'actionRejected' || d.field === 'turn' || d.field === 'phase') return 1;
+        if (d.field === 'enemies[0].maxHp' || d.field === 'enemies[0].hp') return 2;
+        return 3;
+      };
+      return rank(a) - rank(b);
+    });
+    const shownDiffs =
+      Number.isFinite(maxRowsPerScenario) && maxRowsPerScenario >= 0
+        ? prioritizedDiffs.slice(0, maxRowsPerScenario)
+        : prioritizedDiffs;
+    for (const diff of shownDiffs) {
+      lines.push(
+        `| \`${sc.id}\` | Frame ${String(sc.firstDivergenceFrame)} | \`${diff.field}\` | \`${diff.realEngine}\` | \`${diff.standaloneSim}\` | \`${diff.category}\` |`,
+      );
+    }
+    if (shownDiffs.length < prioritizedDiffs.length) {
+      lines.push(
+        `| \`${sc.id}\` | Frame ${String(sc.firstDivergenceFrame)} | _...余 ${String(prioritizedDiffs.length - shownDiffs.length)} 项差异_ | 见 \`--all-diffs\` | 见 \`--verbose\` | \`truncated\` |`,
+      );
+    }
+  }
+  lines.push('');
+  lines.push(
+    '> 提示：传 `--all-diffs` 展开全部首帧差异；传 `--only-diverged` 隐藏已对齐场景；传 `--verbose` 查看全帧明细；传 `--scenario=<id> --skip-live` 秒测单场景（<30ms）；传 `--strict` 在存在任意分叉时以退出码 1 失败。',
+  );
+
+  return lines.join('\n');
+}
+
+function parseListFlag(args: readonly string[], prefix: string): readonly string[] | undefined {
+  for (const arg of args) {
+    if (arg.startsWith(prefix)) {
+      const items = arg
+        .slice(prefix.length)
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (items.length > 0) {
+        return items;
+      }
+    }
+  }
+  return undefined;
+}
+
+function parseSeedsFlag(args: readonly string[]): readonly number[] {
+  const raw = parseListFlag(args, '--seeds=');
+  if (raw !== undefined) {
+    const parsed = raw
+      .map((part) => Number.parseInt(part, 10))
+      .filter((num) => Number.isSafeInteger(num));
+    if (parsed.length > 0) {
+      return parsed;
     }
   }
   return [10001, 10002, 10003];
@@ -1176,14 +1422,106 @@ function parseIntFlag(args: readonly string[], prefix: string, fallback: number)
   return fallback;
 }
 
+function printUsage(): void {
+  const scenarioList = LEGACY_PARITY_SCENARIOS.map((s) => `  - ${s.id}: ${s.title}`).join('\n');
+  console.log(
+    [
+      'Nightcodex Frame-by-Frame Engine Parity CLI',
+      '',
+      'Usage:',
+      '  node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts [options]',
+      '',
+      'Options:',
+      '  --verbose               Print full multi-frame markdown report for every scenario',
+      '  --all-diffs             Show every first-divergence field without 8-row truncation',
+      '  --only-diverged         Omit already-aligned scenarios from the compact table',
+      '  --json                  Print machine-readable JSON { liveReport, legacyReport, pillars }',
+      '  --scenario=<id1,id2>    Run only the specified scenario(s)',
+      '  --skip-live             Skip 5-floor live-sim-bench lockstep replay (fast <30ms iteration)',
+      '  --seeds=10001,10002,... Seeds for Part 1 live lockstep replay (default: 10001,10002,10003)',
+      '  --max-floors=5          Max floors for Part 1 live lockstep replay (default: 5)',
+      '  --strict                Exit with code 1 if live lockstep fails OR any scenario diverges',
+      '  --help                  Show this help message',
+      '',
+      'Available scenarios:',
+      scenarioList,
+    ].join('\n'),
+  );
+}
+
+export function findUnknownFlags(args: readonly string[]): readonly string[] {
+  const knownFlags = new Set([
+    '--verbose',
+    '--all-diffs',
+    '--only-diverged',
+    '--json',
+    '--strict',
+    '--skip-live',
+    '--help',
+    '-h',
+  ]);
+  const knownPrefixes = ['--scenario=', '--seeds=', '--max-floors='];
+  return args.filter(
+    (arg) =>
+      !knownFlags.has(arg) && !knownPrefixes.some((prefix) => arg.startsWith(prefix)),
+  );
+}
+
 function runCli(): void {
   const args = process.argv.slice(2);
+  if (args.includes('--help') || args.includes('-h')) {
+    printUsage();
+    return;
+  }
+
+  const unknownFlags = findUnknownFlags(args);
+  if (unknownFlags.length > 0) {
+    console.error(`Unknown option(s): ${unknownFlags.join(', ')}\nRun with --help for usage.`);
+    process.exitCode = 2;
+    return;
+  }
+
+  const verbose = args.includes('--verbose');
+  const allDiffs = args.includes('--all-diffs');
+  const onlyDiverged = args.includes('--only-diverged');
+  const jsonOutput = args.includes('--json');
+  const strict = args.includes('--strict');
+  const skipLive = args.includes('--skip-live');
   const seeds = parseSeedsFlag(args);
   const maxFloors = Math.max(1, parseIntFlag(args, '--max-floors=', DEFAULT_MAX_FLOORS));
+  const scenarioIds = parseListFlag(args, '--scenario=');
 
-  const liveReport = verifyLiveBenchLockstep(seeds, maxFloors);
-  const legacyReport = runLegacyVsRealParitySuite();
-  console.log(formatParityReportMarkdown(liveReport, legacyReport));
+  const liveReport = skipLive ? null : verifyLiveBenchLockstep(seeds, maxFloors);
+  const legacyReport = runLegacyVsRealParitySuite(scenarioIds);
+
+  if (jsonOutput) {
+    console.log(
+      JSON.stringify(
+        {
+          liveReport,
+          legacyReport,
+          pillars: computePillarStatus(liveReport, legacyReport),
+        },
+        null,
+        2,
+      ),
+    );
+  } else if (verbose) {
+    console.log(formatParityReportMarkdown(liveReport, legacyReport));
+  } else {
+    console.log(
+      formatParityCompactSummary(liveReport, legacyReport, {
+        onlyDiverged,
+        maxRowsPerScenario: allDiffs ? Number.POSITIVE_INFINITY : 8,
+      }),
+    );
+  }
+
+  if (liveReport !== null && !liveReport.allMatched) {
+    process.exitCode = 1;
+  } else if (strict && legacyReport.divergedScenarioCount > 0) {
+    process.exitCode = 1;
+  }
 }
 
 function isMainModule(): boolean {
