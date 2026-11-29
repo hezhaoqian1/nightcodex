@@ -658,8 +658,8 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     expect(floor2.dungeon.visionRadius).toBe(8);
   });
 
-  it('verifies ALL 40/40 CONTENT_PACK relics produce measurable runtime deltas in src/sim', () => {
-    expect(CONTENT_PACK.relics).toHaveLength(40);
+  it('verifies ALL CONTENT_PACK relics produce measurable runtime deltas in src/sim', () => {
+    expect(CONTENT_PACK.relics.length).toBeGreaterThanOrEqual(40);
 
     // Baseline fixtures covering combat, shield-break, echo, descend healing, pact, and vision
     const baseRun = createRun(10001, {

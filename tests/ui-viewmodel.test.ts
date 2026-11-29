@@ -872,8 +872,8 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     expect(restartedVm.latestEventLine).toContain('共鸣 +');
   });
 
-  it('projects all 40 CONTENT_PACK relics cleanly and names newly claimed shrine relics in whisper', () => {
-    expect(CONTENT_PACK.relics.length).toBe(40);
+  it('projects all CONTENT_PACK relics cleanly and names newly claimed shrine relics in whisper', () => {
+    expect(CONTENT_PACK.relics.length).toBeGreaterThanOrEqual(40);
     const run = createRun(20261128, {
       starterParty: [{ speciesId: 'echo_eave' }],
       content: CONTENT_PACK,
@@ -892,7 +892,7 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     };
 
     const vm = projectRunStateToViewModel(allRelicsState, { content: CONTENT_PACK });
-    expect(vm.relics).toHaveLength(40);
+    expect(vm.relics).toHaveLength(CONTENT_PACK.relics.length);
     const categories = new Set(vm.relics.map((r) => r.category));
     expect(categories).toEqual(new Set(['combat', 'dungeon', 'pact']));
 

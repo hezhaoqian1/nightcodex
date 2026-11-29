@@ -2743,9 +2743,6 @@ export class ExploreScene extends Phaser.Scene {
     }
     for (const entry of frontAllies) {
       this.drawBattleUnitWithPedestal(ctx, entry);
-      if (entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
-        this.drawUnitClanTelemetryRibbon(ctx, entry);
-      }
     }
     for (const entry of frontFoes) {
       const isTargeted =
@@ -2754,13 +2751,23 @@ export class ExploreScene extends Phaser.Scene {
       if (isTargeted) {
         this.drawTargetLockReticle(ctx, entry, true);
       }
-      if (!hidePrimaryFoePlate && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
+    }
+
+    // World-space VFX (shatter rings, impact sparks, particles) beneath enemy status/mini-plates & clan ribbons so telemetry stays razor-sharp
+    this.vfx.draw(ctx, width, height, 'world');
+
+    for (const entry of frontAllies) {
+      if (entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
         this.drawUnitClanTelemetryRibbon(ctx, entry);
       }
     }
-
-    // World-space VFX (shatter rings, impact sparks, particles) beneath enemy status/mini-plates so HP & intent stay razor-sharp
-    this.vfx.draw(ctx, width, height, 'world');
+    if (!hidePrimaryFoePlate) {
+      for (const entry of frontFoes) {
+        if (entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
+          this.drawUnitClanTelemetryRibbon(ctx, entry);
+        }
+      }
+    }
 
     for (const entry of backFoes) {
       const isTargeted =

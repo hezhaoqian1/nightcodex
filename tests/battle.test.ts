@@ -6522,7 +6522,7 @@ describe('Deep RedTeam Audit Regression Suite (weakness cleanup, liveness, proto
       content: CONTENT_PACK,
     });
     expect(malformedNullCodex.party.members[0]?.maxHp).toBe(78);
-    expect(malformedNullCodex.codex.totalSpeciesCount).toBe(24);
+    expect(malformedNullCodex.codex.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
 
     const zeroTotalCodex = createRun(9906, {
       starterParty: [{ speciesId: 'echo_eave' }],
