@@ -89,14 +89,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'striker',
     preferredRow: 'front',
     stats: { hp: 96, atk: 21, def: 10, spd: 13 },
+    startingShield: 8,
     skillIds: ['seal_etch', 'seal_cinnabar', 'uni_cinder_thrust'],
-    weaknessNote: '惧水行浇熄（1.35倍）；前排无自保护盾且护甲偏薄（DEF 10），若落印节奏被换人打断极易遭反手重创。',
+    weaknessNote: '惧水行浇熄（1.35倍）；前排开场仅 8 盾且护甲偏薄（DEF 10），若落印节奏被换人打断极易遭反手重创。',
     weaknessTags: ['water_weak', 'low_def', 'setup_dependent'],
     baseBondRate: 0.32,
     baseHostility: 38,
     lore: '眉心烙着朱砂残印的赤影古兽，步履轻疾，常趁敌身落纹之际一击裂印穿盾。',
     playstyleTip:
-      '刻印队的纯火收割锐锋：最适合由碑印、墨印或敕印先铺好「印记」后换入，目标身上 ≥2 层印记即可直按 [K]「朱砂裂印」首段穿盾并引爆全部印记重创强敌；队友未铺印时先按 [J]「落碑刻纹」单发叠满 2 印，遇厚盾残血强敌则按 [L]「残火穿锋」24 点火伤穿盾挂易伤收尾。身板偏薄且惧水行，打完爆发及时换回重盾队友。',
+      '刻印队的纯火收割锐锋：开场 8 盾，最适合由碑印、墨印或敕印先铺好「印记」后换入，目标身上 ≥2 层印记即可直按 [K]「朱砂裂印」首段穿盾清印收割并自凝 6 盾；队友未铺印时先按 [J]「落碑刻纹」单发叠满 2 印，遇厚盾残血强敌则按 [L]「残火穿锋」24 点火伤穿盾挂易伤收尾。身板偏薄且惧水行，打完爆发及时换回重盾队友。',
   },
   {
     id: 'seal_script',
@@ -385,9 +386,10 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'uncommon',
     role: 'striker',
     preferredRow: 'back',
-    stats: { hp: 80, atk: 20, def: 9, spd: 17 },
+    stats: { hp: 84, atk: 20, def: 9, spd: 17 },
+    startingShield: 6,
     skillIds: ['echo_pluck', 'echo_snap', 'echo_wind'],
-    weaknessNote: '惧水行绝弦（1.35倍）；血薄甲脆且偏向点杀后排，一旦己方前排失守或遭水行反切，断弦后极易瞬间退场。',
+    weaknessNote: '惧水行绝弦（1.35倍）；气血单薄（HP 84）且甲脆仅 6 初始盾，偏向点杀后排，遭水行反切极易迅速退场。',
     weaknessTags: ['water_weak', 'low_hp', 'low_def', 'backline_fragile'],
     baseBondRate: 0.32,
     baseHostility: 36,
@@ -527,6 +529,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'striker',
     preferredRow: 'front',
     stats: { hp: 108, atk: 22, def: 13, spd: 11 },
+    startingShield: 12,
     skillIds: ['corrode_amalgam', 'corrode_quell', 'corrode_miasma'],
     weaknessNote: '汞躯迟重（SPD 11）且「沉汞锁脉」须先铺 ≥2 层腐蚀，遭火行炙散（1.35倍）抢攻或先手封能极易断档。',
     weaknessTags: ['fire_weak', 'low_spd', 'stack_dependent', 'control_weak'],
@@ -539,7 +542,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '凝于废陵汞池深处的冷银古兽，体表液银沉缓流转，能顺隙渗甲冷蚀敌躯并压断气脉。',
     playstyleTip:
-      '穿盾叠蚀与清蚀锁能重锋：起手按 [J]「寒汞浸锋」穿盾挂 3 蚀攒能，次轮敌身留 2 蚀即按 [K]「沉汞锁脉」清蚀重斩并挂 2 层「封能」锁下轮充能；满 2 充能按 [L]「渊潮漫蚀」全阵铺蚀压弱。速缓惧火，宜配护盾。',
+      '穿盾叠蚀与清蚀锁能重锋：开场 12 盾，起手按 [J]「寒汞浸锋」穿盾挂 3 蚀攒能，次轮敌身留 2 蚀即按 [K]「沉汞锁脉」先剥 14 盾再清蚀重斩、自凝 8 盾挂 2 层「封能」并回 1 充能；满 2 充能按 [L]「渊潮漫蚀」全阵铺蚀压弱。速缓惧火。',
   },
   {
     id: 'seal_slip',
@@ -660,7 +663,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '栖身荒乐坊断漆匣间的古笙灵兽，漆斗上参差并立十余细管；轻振笙簧抢占先机，和鸣流转护持全队。',
     playstyleTip:
-      'SPD 18 先手护壁鸣爆核：开场 8 盾，首合抢按 [K]「千簧共振」为全队含待命凝 15 盾攒能并挂敌全阵 2 鸣 2 易伤；冷却中按 [J]「古笙和鸣」双吹蓄 55% 余响攒满 2 充能，再按 [L]「余音震律」爆全阵挂弱。忌扛金行。',
+      'SPD 18 先手护壁鸣爆核：开场 8 盾，首合抢按 [K]「千簧共振」为全队含待命凝 15 盾攒能并挂敌全阵 2 鸣 2 易伤；冷却中按 [J]「古笙和鸣」双段 8 伤蓄 50% 余响兼自凝 6 盾攒满 2 充能，再按 [L]「余音震律」爆全阵挂弱。忌扛金行。',
   },
   {
     id: 'ember_spring',
@@ -697,7 +700,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 36,
     lore: '凝生于荒废铸坊淬水槽与冷铁范模间的锋脊金兽，落地铁浪淬裂敌盾，肋间余铁常留微焰续燃不熄。',
     playstyleTip:
-      '无惧封能的破盾留薪前锋：开场 8 盾，首发或换入触「淬火入阵」免费剥 10 盾、蓄 1 薪挂 2 易伤；按 [J]「挑灯引薪」无损叠 2 薪后，按 [K]「余铁续焰」自损 10% 血剥 12 盾、自凝 6 盾并转至多 3 层「虚弱」（仅耗 1 薪）。甲薄惧火。',
+      '无惧封能的破盾留薪前锋：开场 8 盾，首发或换入触「淬火入阵」免费剥 10 盾、蓄 1 薪挂 2 易伤；按 [J]「挑灯引薪」无损叠 2 薪后，按 [K]「余铁续焰」自损 10% 血剥 12 盾、自凝 5 盾并借全薪转至多 3 层「虚弱」（仅耗 1 薪）。甲薄惧火。',
   },
   {
     id: 'ember_beacon',
@@ -888,7 +891,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 32,
     lore: '荒祠空心古楠战鼓凝灵所化的沉躯木兽，鼓革轻震便乱敌息；既能急擂截能，亦擅一槌引爆满阵余音。',
     playstyleTip:
-      '前排锁能清场木鼓手：开场 12 盾，按 [J]「木鼓沉擂」蓄 40% 余响、叠 2 鸣降 6 怒攒能；按 [K]「震鼓截音」（2 回合冷却、+1 充能）蓄 50% 余响挂 2 鸣 2 封能；满 2 充能按 [L]「余音震律」爆全阵挂弱。防金行与封能。',
+      '前排锁能清场木鼓手：开场 12 盾，按 [J]「木鼓沉擂」蓄 40% 余响、叠 2 鸣与 2 易伤攒能；按 [K]「震鼓截音」（2 回合冷却、+1 充能）蓄 50% 余响挂 2 鸣 2 封能；满 2 充能按 [L]「余音震律」爆全阵挂弱。防金行与封能。',
   },
   {
     id: 'echo_torch',
@@ -961,8 +964,9 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'breaker',
     preferredRow: 'front',
     stats: { hp: 114, atk: 21, def: 11, spd: 10 },
+    startingShield: 12,
     skillIds: ['ember_bough', 'ember_split_root', 'uni_root_crack'],
-    weaknessNote: '无盾且皮甲偏疏、出手迟缓，破垒须烧血，遇金行伐槐（1.35倍）易失守，结契慎防误杀。',
+    weaknessNote: '开场 12 盾但皮甲偏疏、出手迟缓（SPD 10），破垒须烧血，遇金行伐槐（1.35倍）易失守，结契慎防误杀。',
     weaknessTags: ['metal_weak', 'low_def', 'low_spd', 'self_damage', 'overkill_risk'],
     baseBondRate: 0.19,
     baseHostility: 50,
@@ -973,6 +977,6 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '由废院雷击枯槐暗燃而生的焦木巨兽，炭纹间涌动橘火；烈根专劈土石厚壁，盾裂即迸根追斩。',
     playstyleTip:
-      '深层木焰破壁核：先按 [J]「焦槐裂壁」无损剥 14 盾、双段 4 木伤蓄 2 薪挂 2 易伤；血足按 [K]「燃根破垒」自损 10% 血剥 22 盾、燃尽全薪爆木伤挂 2 易伤；破盾触发「裂石断根」追 10 木伤与 2 易伤。无盾惧金，残血换阵。',
+      '深层木焰破壁核：开场 12 盾，先按 [J]「焦槐裂壁」无损剥 14 盾、双段 4 木伤蓄 2 薪挂 2 易伤；血足按 [K]「燃根破垒」自损 10% 血剥 22 盾、燃尽全薪爆木伤挂 2 易伤并自凝 12 盾；破盾触发「裂石断根」追 10 木伤与 2 易伤。惧金，残血换阵。',
   },
 ];

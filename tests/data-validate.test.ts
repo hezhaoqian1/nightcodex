@@ -1121,4 +1121,37 @@ describe('CodexDataset static validation', () => {
       .map((r) => `${r.id}(cat=${r.category})`);
     expect(antiBondMisclassified, 'Anti-bond relics must not carry category bond or synergyTag bond').toEqual([]);
   });
+
+  it('prevents Round-11 deep-audit structural regressions (P1-3 weakness tier scaling 1<2<3, zero echo_flute/echo_reed & echo_ripple/echo_beat clones)', () => {
+    // 1. P1-3: Weakness bonus relics must form a strict Common < Uncommon < Rare tier ladder (1 < 2 < 3)
+    const wellChime = CODEX_DATASET.relics.find((r) => r.id === 'relic_well_chime')!;
+    const hushTalisman = CODEX_DATASET.relics.find((r) => r.id === 'relic_hush_talisman')!;
+    const fractureMirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_fracture_mirror')!;
+    expect(
+      hushTalisman.benefit.value,
+      'Uncommon relic_hush_talisman weakness bonus must strictly beat Common relic_well_chime',
+    ).toBeGreaterThan(wellChime.benefit.value);
+    expect(
+      fractureMirror.benefit.value,
+      'Rare relic_fracture_mirror weakness bonus must strictly beat Uncommon relic_hush_talisman',
+    ).toBeGreaterThan(hushTalisman.benefit.value);
+
+    // 2. P1-3: echo_reed (Rare) must not be a structural effect-signature clone of echo_flute (Common), and echo_beat must not clone echo_ripple's calm_hostility bundle
+    const sigOf = (id: string): string => {
+      const sk = CODEX_DATASET.skills.find((s) => s.id === id)!;
+      const kinds = sk.effects
+        .map((e) => (e.kind === 'apply_status' ? `status:${e.status?.statusId ?? ''}` : e.kind))
+        .sort()
+        .join('+');
+      return `${sk.clan}|${sk.element}|${sk.trigger}|${sk.target}|${sk.cost.type}|${kinds}`;
+    };
+    expect(sigOf('echo_reed'), 'Rare echo_reed must not share identical effect signature with Common echo_flute').not.toBe(
+      sigOf('echo_flute'),
+    );
+    const echoBeat = CODEX_DATASET.skills.find((s) => s.id === 'echo_beat')!;
+    expect(
+      echoBeat.effects.some((e) => e.kind === 'calm_hostility'),
+      'echo_beat must differentiate structurally from echo_ripple instead of duplicating damage+echo+calm_hostility',
+    ).toBe(false);
+  });
 });

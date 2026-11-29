@@ -465,8 +465,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
-      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2200 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 2000, target: 'self' } },
+      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2300 } }],
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1400, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -488,12 +488,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1800 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1100 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -800 } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -1000 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -540,7 +540,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(affixById.get('affix_smoldering')).toMatchObject({
       clanAffinity: 'ember',
-      statMod: { hpFlat: -4, atkFlat: 4, spdFlat: 2, atkBp: 1000, defBp: -600 },
+      statMod: { hpFlat: -2, atkFlat: 4, spdFlat: 3, atkBp: 1200, defBp: -600 },
       effects: [
         {
           hook: 'on_hit',
@@ -2337,9 +2337,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'wood',
       new Set<string>(),
     );
-    // relic_fracture_mirror (+3) + relic_hush_talisman (+1) = +4 permanent weakness bonus;
+    // relic_fracture_mirror (+3) + relic_hush_talisman (+2) = +5 permanent weakness bonus;
     // relic_shatter_net (+2) on_break bonus; affix_waning_moon (+1) oncePerBattle weakness bonus
-    expect(freshMod.weaknessStatusBonus).toBe(4);
+    expect(freshMod.weaknessStatusBonus).toBe(5);
     expect(freshMod.breakWeaknessBonus).toBe(2);
     expect(freshMod.onceWeaknessStatusBonus).toBe(1);
 
@@ -2351,7 +2351,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'wood',
       spentKeys,
     );
-    expect(spentMod.weaknessStatusBonus).toBe(4);
+    expect(spentMod.weaknessStatusBonus).toBe(5);
     expect(spentMod.onceWeaknessStatusBonus).toBe(0);
   });
 
@@ -2479,8 +2479,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // 2. P2-1: docs/PARITY.md §6 must track current combat.ts/sim.ts lines and docs/BALANCE.md must not cite stale echoRatio 0.60
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
-    expect(parityDoc, 'PARITY.md §6 must sync updated createInitialBattleState line').toContain('combat.ts:1824');
-    expect(parityDoc, 'PARITY.md §6 must sync updated runStandaloneBattleTrace line').toContain('L2860');
+    expect(parityDoc, 'PARITY.md §6 must sync updated createInitialBattleState line').toContain('combat.ts:1831');
+    expect(parityDoc, 'PARITY.md §6 must sync updated runStandaloneBattleTrace line').toContain('L2847');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
     expect(balanceDoc, 'BALANCE.md must not cite stale echoRatio 0.30~0.60 after R8').not.toContain('0.30~0.60');
   });
@@ -2488,12 +2488,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   it('prevents Round-10 doc drift regressions (P1-3 PARITY.md §6 combat.ts lines, CODEX.md §9 R15 habitatLabels, BALANCE.md affix name)', () => {
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     for (const ref of [
-      'combat.ts:1694',
-      'combat.ts:1824',
-      'combat.ts:1879',
-      'combat.ts:1959',
-      'combat.ts:3790',
-      'combat.ts:3890',
+      'combat.ts:1701',
+      'combat.ts:1831',
+      'combat.ts:1886',
+      'combat.ts:1966',
+      'combat.ts:3797',
+      'combat.ts:3897',
     ]) {
       expect(parityDoc, `PARITY.md §6 must track shifted ${ref}`).toContain(ref);
     }
@@ -2507,5 +2507,41 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
     expect(balanceDoc, 'BALANCE.md must not cite nonexistent affix name 哑印 (use 锁息)').not.toContain('哑印');
+  });
+
+  it('prevents Round-11 regressions (P0-1 zero phantom sim.ts relic-choice buff, P1-5 post-7362f8d PARITY.md line sync, P2-1 zero 待重做 in CODEX.md UI subtitle)', () => {
+    // 1. P0-1: tools/balance/sim.ts must not fabricate phantom 2x-3x relic choices for visionRadiusDelta >= 2
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8');
+    expect(simSrc, 'sim.ts must not fabricate phantom visionShrineChoices relic-choice multiplier').not.toContain(
+      'visionShrineChoices',
+    );
+    expect(simSrc, 'sim.ts must not grant extra relic choices on evade for visionRadiusDelta >= 2').not.toContain(
+      'visionRadiusDelta >= 2 ? 2 : 1',
+    );
+
+    // 2. P1-5: docs/PARITY.md must track all 12 post-7362f8d combat.ts lines + relics.ts:1081 + API.md:210
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    for (const ref of [
+      'combat.ts:145',
+      'combat.ts:198',
+      'combat.ts:206',
+      'combat.ts:253',
+      'combat.ts:1223',
+      'combat.ts:1368',
+      'combat.ts:1701',
+      'combat.ts:1831',
+      'combat.ts:1886',
+      'combat.ts:1966',
+      'combat.ts:3797',
+      'combat.ts:3897',
+      'relics.ts:1081',
+      'API.md:210',
+    ]) {
+      expect(parityDoc, `PARITY.md must sync post-7362f8d reference ${ref}`).toContain(ref);
+    }
+
+    // 3. P2-1: docs/CODEX.md UI subtitle column must not contain unfinished developer TODO 待重做
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexDoc, 'CODEX.md UI-facing subtitle must not leave 待重做').not.toContain('燃血群扫·待重做');
   });
 });
