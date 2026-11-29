@@ -137,6 +137,10 @@ function buildForbiddenRules(): readonly ForbiddenRule[] {
   const zhFranchiseB = ['\u53e3', '\u888b', '\u5996', '\u602a'].join('');
   const zhFranchiseC = ['\u795e', '\u5947', '\u5b9d', '\u8d1d'].join('');
   const zhFranchiseD = ['\u5ba0', '\u7269', '\u5c0f', '\u7cbe', '\u7075'].join('');
+  const zhWildBeast = ['\u91ce', '\u517d'].join('');
+  const zhCapture = ['\u6536', '\u670d'].join('');
+  const zhTameBeast = ['\u9a6f', '\u517d'].join('');
+  const zhTrapBeast = ['\u6355', '\u517d'].join('');
 
   return [
     { label: 'forbidden_en_full', pattern: new RegExp(enFull, 'i') },
@@ -150,6 +154,10 @@ function buildForbiddenRules(): readonly ForbiddenRule[] {
     { label: 'forbidden_zh_franchise_b', pattern: new RegExp(zhFranchiseB) },
     { label: 'forbidden_zh_franchise_c', pattern: new RegExp(zhFranchiseC) },
     { label: 'forbidden_zh_franchise_d', pattern: new RegExp(zhFranchiseD) },
+    { label: 'forbidden_zh_wild_beast', pattern: new RegExp(zhWildBeast) },
+    { label: 'forbidden_zh_capture', pattern: new RegExp(zhCapture) },
+    { label: 'forbidden_zh_tame_beast', pattern: new RegExp(zhTameBeast) },
+    { label: 'forbidden_zh_trap_beast', pattern: new RegExp(zhTrapBeast) },
   ];
 }
 

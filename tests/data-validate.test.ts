@@ -130,6 +130,24 @@ describe('CodexDataset static validation', () => {
     const resZh = validateDataset(brokenZh);
     expect(resZh.ok).toBe(false);
     expect(resZh.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+
+    // Originality & register guardrail: 野兽 / 收服 / 驯兽 / 捕兽 must fail validation immediately
+    const bannedTerms = [
+      ['\u91ce', '\u517d'].join(''),
+      ['\u6536', '\u670d'].join(''),
+      ['\u9a6f', '\u517d'].join(''),
+      ['\u6355', '\u517d'].join(''),
+    ];
+    for (const term of bannedTerms) {
+      const brokenTerm = cloneDataset(CODEX_DATASET);
+      const targetRelic = brokenTerm.relics[0];
+      expect(targetRelic).toBeDefined();
+      if (targetRelic === undefined) continue;
+      brokenTerm.relics[0] = { ...targetRelic, lore: `遗迹器物不可写入「${term}」措辞。` };
+      const resTerm = validateDataset(brokenTerm);
+      expect(resTerm.ok, `Expected FORBIDDEN_TERM for banned term "${term}"`).toBe(false);
+      expect(resTerm.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+    }
   });
 
   it('catches species missing weaknessNote or weaknessTags', () => {

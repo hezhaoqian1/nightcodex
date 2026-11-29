@@ -120,13 +120,13 @@ export const SPECIES: readonly SpeciesDef[] = [
     preferredRow: 'back',
     stats: { hp: 78, atk: 15, def: 9, spd: 16 },
     skillIds: ['echo_bell', 'echo_shatter', 'echo_wind'],
-    weaknessNote: '惧火行灼翼（1.35倍）；血薄甲脆且单段伤害偏低，面对厚盾重甲前排易陷入刮痧，极怕火行直击。',
+    weaknessNote: '惧火行灼翼（1.35倍）；血薄甲脆且单段伤害偏低，面对厚盾重甲前排难破其防，极怕火行直击。',
     weaknessTags: ['fire_weak', 'low_hp', 'low_atk', 'low_def', 'armor_walled'],
     baseBondRate: 0.46,
     baseHostility: 20,
-    lore: '栖身破庙飞檐断铃间的瘦影蝠兽，振翅夹带铁马余响；既能越过前排铁壁直切敌方脆皮后排，又能主战回合末自动补铃叠满「回声」后一举震律清场。',
+    lore: '栖身破庙飞檐断铃间的瘦影夜翼兽，振翅夹带铁马余响；既能越过前排铁壁直切敌方薄甲后排，又能主战回合末自动补铃叠满「回声」后一举震律清场。',
     playstyleTip:
-      '开局不用硬啃前排厚盾——连按 [J]「檐铃惊夜」直接越排满伤点杀敌后排（无视后排 40% 掩护减伤；无后排时自动转打前排），每回合末主战站场还会自动触发「断檐余鸣」白补一记越排金伤与 1 层「回声」，1 回合连叠 2 层回声并结算余响；充能满 2 点后按 [K]「余音震律」一槌引爆全阵回声清场并挂全体「虚弱」开结契口。注意别拿它硬扛火行或重甲前排，残血及时换人避险。',
+      '开局不用硬啃前排厚盾——连按 [J]「檐铃惊夜」直接越排满伤点杀敌后排（无视后排 40% 掩护减伤；无后排时自动转打前排），每回合末主战站场还会自动触发「断檐余鸣」顺势补出一记越排金伤与 1 层「回声」，1 回合连叠 2 层回声并结算余响；充能满 2 点后按 [K]「余音震律」一槌引爆全阵回声清场并挂全体「虚弱」开结契口。注意别拿它硬扛火行或重甲前排，残血及时换人避险。',
   },
   {
     id: 'echo_well',
@@ -142,7 +142,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     weaknessTags: ['earth_weak', 'low_atk', 'low_burst', 'team_reliant'],
     baseBondRate: 0.38,
     baseHostility: 16,
-    lore: '盘踞枯井青砖壁的水纹鸣兽，吐息如空谷涟漪；一曲「空井安魂」能同时奶起全队、给全员渡气充能并大幅压低全阵敌意，是稀有兽结契队的定海神针。',
+    lore: '盘踞枯井青砖壁的水纹鸣兽，吐息如空谷涟漪；一曲「空井安魂」能同时回护全队气血、给全员渡气充能并大幅压低全阵敌意，是稀有兽结契队的定海神针。',
   },
   {
     id: 'echo_chime',
@@ -154,7 +154,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     preferredRow: 'front',
     stats: { hp: 96, atk: 20, def: 11, spd: 12 },
     skillIds: ['uni_stone_step', 'echo_toll', 'echo_shatter'],
-    weaknessNote: '惧木行裂石（1.35倍）；石甲脆薄、防御平平，极依赖换阵铺满「回声」后引爆收割，怕遭先手封能断掉 2 费大招或被木行强攻速切。',
+    weaknessNote: '惧木行裂石（1.35倍）；石甲脆薄、防御平平，极依赖换阵铺满「回声」后引爆收割，怕遭先手封能断掉 2 充能绝技或被木行强攻速切。',
     weaknessTags: ['wood_weak', 'low_def', 'slow_windup', 'control_weak'],
     baseBondRate: 0.2,
     baseHostility: 42,
@@ -358,7 +358,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     weaknessTags: ['water_weak', 'low_hp', 'low_def', 'backline_fragile'],
     baseBondRate: 0.32,
     baseHostility: 36,
-    lore: '寄灵于焦尾断琴与残弦间的炽音狐兽，拨弦生火；一曲「焦弦惊尾」配回合末「断檐余鸣」顷刻叠满 3 层回声，下回合崩弦越排绝杀敌阵后排核心。',
+    lore: '寄灵于焦尾断琴与残弦间的炽音灵兽，拨弦生火；一曲「焦弦惊尾」配回合末「断檐余鸣」顷刻叠满 3 层回声，下回合崩弦越排绝杀敌阵后排核心。',
   },
   {
     id: 'echo_tide',
