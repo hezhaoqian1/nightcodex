@@ -1,7 +1,7 @@
 # 夜谱（Nightcodex）—— 平衡说明与数值验收文档（BALANCE）
 
 > **致玩家与后续维护者**：本文档前半部分用直白语言介绍《夜谱》的难度定位、四族构筑哲学、结契透明度与一键复现方式；后半部分完整保留全周期固定种子压测、红队反事实审计与逐帧锁步工程日志。  
-> **当前状态**：难度曲线已于 M2-C（`c8773bb`）达标冻结（**前 3 层死亡率 `42.5%`、2,000 局新档通关 `16.3%` [`30a0b8b4`] / 200 局 `12.0%` [`1b0efb71`]、必选项消融零拐杖**）。*注：当前工作分支已合入核心组 M2-D1（`e3412f5`）减伤模块，因 M2-D2/M2-D3 的 `basePower`/`effects[]`/状态尚在施工，当前 HEAD 实跑 `live-sim-bench.ts` 会暂出过渡态高伤尖峰（`63fe03b5` / `40760eb2`，详见 §9.3），待 M2-D2/M2-D3 合入达成 `7/7 ZERO-DIFF` 后执行最后一次终审确认即可封板。*
+> **当前状态**：难度曲线已于 M2-C（`c8773bb`）达标冻结（**前 3 层死亡率 `42.5%`、2,000 局新档通关 `16.3%` [`30a0b8b4`] / 200 局 `12.0%` [`1b0efb71`]、必选项消融零拐杖**）。*注：当前工作分支已合入核心组 M2-D3（`e992397`，含 `powerScaleBp`、四族状态、4 类被动与 `enemySlots[]`）并将 `sim.ts` 收敛至纯整数 `400/(400+effDef10)` 公式（`N=1000` `77a594d936542533` F1–3 `36.7%` / 通关 `14.2%` / 0 告警），`npm run parity` 已达 **`4/7` 全帧零分叉（`eb8fc0b6c1be1abc`）+ 支柱 3 `ALIGNED`**；因 40 件遗物战斗钩子尚未接入 `src/sim/battle/combat.ts`，当前 HEAD 实跑 `live-sim-bench.ts` 暂呈玩家无遗物加成的偏难态（`7e138f0a` / `ccc971cc`，详见 §9.3），待遗物钩子接通与最后 3 处收口至 `7/7 ZERO-DIFF` 后执行终审封板。*
 
 ---
 
@@ -38,7 +38,7 @@ npm run typecheck && npm test && node --import ./tools/balance/ts-loader.mjs too
 npm run parity
 
 # 真实引擎 200 局快测 / 2000 局全测（支持 --seed= / --starters= / --json / --help；
-# M2-C 冻结基线 c8773bb 为 1b0efb71 / 30a0b8b4，当前 M2-D1 过渡态输出 63fe03b5 / 40760eb2 见 §9.3）
+# M2-C 冻结基线 c8773bb 为 1b0efb71 / 30a0b8b4，当前 M2-D3 e992397 待接遗物钩子暂输出 7e138f0a / ccc971cc 见 §9.3）
 node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200
 node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000
 
@@ -527,7 +527,9 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
 
 > 仅靠 M2-C 结构对齐 + 补齐原生 `partnerSpeciesId`（**零难度数值修改**），实机前 3 层死亡率已从 `9.5%` 跃升至 **`42.5%`**（与 `sim.ts` `36.9%` 仅差 `5.6pp` 且稳落 `30~45%` 区间），2,000 局新档通关率已压至 **`16.3%`**（距 `≤15%` 仅差 `1.3pp`，200 局为 `12.0%`）。**2026-11-29 09:55 导演正式拍板：难度曲线合格、数字到此冻结不再微调。**
 >
-> **M2-D1（`e3412f5`）过渡期实测备忘**：核心组已落地纯整数双曲线 `damage.ts`（`400 / (400 + effDef10)`）并开放 v1.2 可选字段，我方已在 `src/data/content-pack.ts` 全量填齐 `basePower`/`chargeGain`/`rowTarget`/`cost.from`/`effects[]`/`encounterId`/`enemySlots[]`。因 M2-D1 尚未接入 `basePower`/`powerScaleBp` 与 `effects[]`（自盾/自愈/被动，排入 M2-D2/M2-D3），当前过渡态 `live-sim-bench.ts` 暂呈低攻双敌取消线性减防后的高伤尖峰（`N=200` `63fe03b5` F1–3 `94.5%` / 通关 `0.0%`；`N=2000` `40760eb2` F1–3 `93.0%` / 通关 `0.1%`；`npm run parity` Part 1 `586/586` 帧一致 `5f89632e9f2840a2`、Part 2 `2571ddc175726533`、`normalized_spd_initiative` 实机 `104→94`），已同步 `SYNC.md` 待 M2-D2/M2-D3 合入达成 `7/7 ZERO-DIFF` 后做最后一次终审确认。
+> **M2-D1 → M2-D3（`e3412f5` → `6328482` → `f60c07a` → `e992397`）锁步 `4/7 ZERO-DIFF` 突破与实机现状备忘**：
+> 1. **锁步对齐重大突破（`npm run parity` `eb8fc0b6c1be1abc`）**：合入 M2-D3（`e992397`，已接通 `powerScaleBp`、`scaleSupportAmount`、结构化技能去除偶回合扫击、4 类被动与 `enemySlots[]`）并将 `tools/balance/sim.ts` 收敛至纯整数 `400/(400+effDef10)` 公式（`N=1000` `77a594d936542533`：F1–3 **`36.7%`** / 5 层通关 **`14.2%`** / **0 告警**）后，**`normalized_basic_attack`、`normalized_hp_pct_finisher`、`normalized_charge_gated_skill`、`normalized_switch_and_sweep` 四大场景全部 100% 全帧零分叉（`4/7`）、支柱 3 正式 `ALIGNED`、`raw_encounter_entry` 双敌 10 项面板字段 0 分叉、`normalized_pact_and_enrage` Frame 0+1 0 分叉、`normalized_spd_initiative` 仅余 1 字段 1 HP（`73 vs 72`）**！Part 1 单模拟器锁步 **`472/472` 帧一致（`d05194db54e6d41f`）**。
+> 2. **M2-D3 (`e992397`) 实机 200 / 2,000 局实测与遗物钩子待接说明**：`e992397` 补齐 `powerScaleBp` 后，实机 1 层死亡率由 `71.5%` 显著回落至 **`27.9%`**（`N=2000` `ccc971cc`：F1 `27.9%` / F1–3 `83.7%` / 通关 `0.3%` [5/2000]，24/24 兽 & 40/40 遗物全恢复、0 超时；`N=200` `7e138f0a`：F1 `21.5%` / F1–3 `90.5%` / 通关 `0.5%` [1/200]）。当前比 M2-C（`16.3%`）偏难的主因是敌方已全量开启 M2-D2/D3 四族 DoT 与 4 类被动，而玩家收集到的 40 件遗物战斗钩子（`damage_mult`/`incomingDamageMult`/`startShield`/`maxHpMult`/`healBetweenFloors` 等）尚未接入 `src/sim/battle/combat.ts`；待遗物战斗钩子与最后 3 处收口至 `7/7 ZERO-DIFF` 后执行终审封板。
 
 ---
 

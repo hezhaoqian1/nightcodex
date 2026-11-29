@@ -894,6 +894,20 @@ function triggerPassiveSkills(
   }
 }
 
+function getElementMultiplierBp(attack: Element, defender: Element): number {
+  const mult = getElementMultiplier(attack, defender);
+  if (mult > 1) return 13500;
+  if (mult < 1) return 7500;
+  return 10000;
+}
+
+function effectiveDefTenths(unit: CombatUnit): number {
+  const rawDef = Math.max(0, Math.floor(unit.baseDef * unit.rageMult));
+  const corrode = Math.max(0, Math.floor(unit.statuses.corrode));
+  const shred10 = Math.min(rawDef * 6, corrode * 15);
+  return Math.max(10, rawDef * 10 - shred10);
+}
+
 function applyDamageHit(
   ctx: BattleContext,
   attacker: CombatUnit,
@@ -908,20 +922,50 @@ function applyDamageHit(
     return 0;
   }
 
-  const elemMult = getElementMultiplier(skill.element, defender.species.element);
+  // Canonical pure-integer (zero-float) hyperbolic damage formula aligned bit-for-bit with src/sim/battle/damage.ts
+  const safeAtk = Math.max(0, Math.floor(effectiveAtk(attacker)));
+  const safeBasePower = Math.max(0, Math.floor(basePower));
+  const powerScaleBp = Math.max(1, Math.round(attacker.powerScale * 10000));
+  const atkCoeffBp =
+    safeBasePower >= 16 ? 6500 : Math.floor((safeBasePower * 6500) / 16);
+  const rawSkillBp = safeBasePower * powerScaleBp + safeAtk * atkCoeffBp;
+
+  const effDef10 = effectiveDefTenths(defender);
+  let scaled = Math.floor((rawSkillBp * 400) / (400 + effDef10));
+
+  const wuxingBp = getElementMultiplierBp(skill.element, defender.species.element);
   const hasLivingFront =
     defender.side === 'player'
       ? false
       : ctx.enemies.some((e) => isAlive(e) && e.row === 'front');
-  const rowMult =
-    defender.row === 'back' && hasLivingFront && skill.target === 'enemy_all' ? 0.85 : 1.0;
-  const vulnMult = 1 + Math.min(0.48, defender.statuses.vulnerable * 0.12);
-  const weakMult = 1 - Math.min(0.35, attacker.statuses.weakness * 0.07);
-  const missingHpRatio = clamp(1 - attacker.hp / attacker.maxHp, 0, 1);
-  const emberMult =
-    attacker.species.clan === 'ember' || skill.clan === 'ember'
-      ? 1 + missingHpRatio * 0.25 + Math.min(5, attacker.statuses.ember) * 0.06
-      : 1.0;
+  const rowBp =
+    defender.row === 'back' && hasLivingFront && skill.target === 'enemy_all' ? 8500 : 10000;
+
+  scaled = Math.floor((scaled * wuxingBp) / 10000);
+  scaled = Math.floor((scaled * rowBp) / 10000);
+
+  const vulnStacks = Math.max(0, Math.floor(defender.statuses.vulnerable));
+  if (vulnStacks > 0) {
+    const vulnBp = 10000 + Math.min(4800, vulnStacks * 1200);
+    scaled = Math.floor((scaled * vulnBp) / 10000);
+  }
+
+  const weakStacks = Math.max(0, Math.floor(attacker.statuses.weakness));
+  if (weakStacks > 0) {
+    const weakBp = 10000 - Math.min(3500, weakStacks * 700);
+    scaled = Math.floor((scaled * weakBp) / 10000);
+  }
+
+  if (attacker.species.clan === 'ember' || skill.clan === 'ember') {
+    const maxHp = Math.max(0, Math.floor(attacker.maxHp));
+    const hp = Math.max(0, Math.min(maxHp, Math.floor(attacker.hp)));
+    const missingHpBp = maxHp > 0 ? Math.floor(((maxHp - hp) * 10000) / maxHp) : 0;
+    const emberStacks = Math.min(5, Math.max(0, Math.floor(attacker.statuses.ember)));
+    const emberBp = 10000 + Math.floor((missingHpBp * 2500) / 10000) + emberStacks * 600;
+    if (emberBp !== 10000) {
+      scaled = Math.floor((scaled * emberBp) / 10000);
+    }
+  }
 
   const relicOffenseMult =
     attacker.side === 'player'
@@ -930,19 +974,16 @@ function applyDamageHit(
   const relicDefenseMult =
     defender.side === 'player' ? ctx.relicAgg.incomingDamageMult : 1.0;
 
-  const defFactor = 100 / (100 + effectiveDef(defender) * 2.5);
-  const rawDamage =
-    computeRawSkillDamage(effectiveAtk(attacker), basePower, attacker.powerScale) *
-    defFactor *
-    elemMult *
-    rowMult *
-    vulnMult *
-    weakMult *
-    emberMult *
-    relicOffenseMult *
-    relicDefenseMult;
+  const offenseBp = Math.max(1, Math.round(relicOffenseMult * 10000));
+  if (offenseBp !== 10000) {
+    scaled = Math.floor((scaled * offenseBp) / 10000);
+  }
+  const defenseBp = Math.max(1, Math.round(relicDefenseMult * 10000));
+  if (defenseBp !== 10000) {
+    scaled = Math.floor((scaled * defenseBp) / 10000);
+  }
 
-  const finalDamage = Math.max(1, Math.round(rawDamage));
+  const finalDamage = Math.max(1, Math.floor((scaled + 5000) / 10000));
   defender.hitByElements.add(skill.element);
 
   const hadShield = defender.shield > 0;
