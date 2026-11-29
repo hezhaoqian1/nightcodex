@@ -1370,6 +1370,34 @@
   font-weight: 700;
 }
 
+/* End-of-Turn Corrode / Pending Echo Damage & Lethal Warning Badge (colorblind-safe) */
+
+.nc-eot-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 100%;
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-amber-primary);
+  background: rgba(36, 26, 20, 0.96);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-eot-badge--lethal {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(46, 18, 26, 0.98);
+  color: var(--nc-danger-coral);
+  font-weight: 700;
+}
+
 /* ---------- Bottom-Right Relic Bar ---------- */
 
 .nc-relic-panel {
@@ -2334,6 +2362,10 @@
   }
 
   .nc-switch-badge {
+    padding: 1px 4px;
+  }
+
+  .nc-eot-badge {
     padding: 1px 4px;
   }
 

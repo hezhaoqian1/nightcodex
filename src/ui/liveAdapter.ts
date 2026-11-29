@@ -64,6 +64,7 @@ import type {
   UiViewModelSource,
   UnitBondBadgeView,
   UnitClanTelemetryView,
+  UnitEotWarningView,
   UnitSwitchForecastView,
   UnitView,
 } from './viewModel';
@@ -810,7 +811,7 @@ function projectUnitClanTelemetry(
   if (!Number.isFinite(unit.hp) || unit.hp <= 0) {
     return undefined;
   }
-  const corrodeStacks = readUnitStatusStacks(unit, 'corrode');
+  const corrodeStacks = Math.min(99, readUnitStatusStacks(unit, 'corrode'));
   const rawDef = Number.isFinite(unit.def) && unit.def > 0 ? Math.floor(unit.def) : 0;
   let corrodeDefShred = 0;
   let corrodeEotDamage = 0;
@@ -1964,11 +1965,180 @@ function splitPiercingAndShieldableDamage(
   return { piercing, shieldable: adjusted - piercing };
 }
 
+const MAX_CORRODE_STACKS_VIEW = 99;
+const MAX_PENDING_ECHO_STACKS_VIEW = 1000000;
+
+function readClampedStatusStacks(
+  unit: CreatureInstance | undefined,
+  statusId: string,
+  cap: number,
+): number {
+  if (unit === undefined || !Number.isFinite(unit.hp) || unit.hp <= 0) {
+    return 0;
+  }
+  let total = 0;
+  for (const st of unit.statuses ?? []) {
+    if (st && st.id === statusId && Number.isFinite(st.stacks) && st.stacks > 0) {
+      const clamped = Math.min(cap, Math.floor(st.stacks));
+      total = Math.min(cap, total + clamped);
+    }
+  }
+  return total;
+}
+
+function getElementLabelSafe(element: unknown): string | null {
+  if (
+    typeof element === 'string' &&
+    Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, element)
+  ) {
+    return ELEMENT_LABELS[element as Element] ?? null;
+  }
+  return null;
+}
+
+function computePlayerDefenseBpView(
+  relics: RunState['relics'] | undefined,
+  index: ContentIndex,
+): number {
+  if (!relics || relics.length === 0) {
+    return BP_UNIT_VIEW;
+  }
+  let defenseReduceBp = 0;
+  for (const relic of relics) {
+    if (!relic || !relic.active) {
+      continue;
+    }
+    const def = index.relicsById.get(relic.id);
+    if (!def) {
+      continue;
+    }
+    const trigs =
+      def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
+    for (const trig of trigs) {
+      if (!trig || trig.hook !== 'on_damaged' || trig.op.op !== 'reduce_damage_taken_bp') {
+        continue;
+      }
+      defenseReduceBp += clampIntView(trig.op.value, -20000, 7500, 0);
+    }
+  }
+  return clampIntView(
+    BP_UNIT_VIEW - defenseReduceBp,
+    MIN_RELIC_MULT_BP_VIEW,
+    MAX_RELIC_MULT_BP_VIEW,
+    BP_UNIT_VIEW,
+  );
+}
+
+/**
+ * Pure read-only integer projection of End-of-Turn `corrode` DoT + enemy `pending_echo` discharge
+ * targeting a living battle ally. Mirrors `applyCorrodeEndOfTurn` (`src/sim/battle/statuses.ts`)
+ * and `dischargePendingEcho` (`src/sim/battle/effects.ts`) bit-for-bit without mutation or RNG.
+ */
+function computeUnitEotWarning(
+  unit: CreatureInstance,
+  isActive: boolean,
+  state: RunState,
+  index: ContentIndex,
+): UnitEotWarningView | undefined {
+  const battle = state.battle;
+  if (state.phase !== 'battle' || battle === null) {
+    return undefined;
+  }
+  const unitHp = safeNonNegInt(unit.hp, 0);
+  if (unitHp <= 0) {
+    return undefined;
+  }
+  const livingEnemies = (battle.enemies ?? []).filter(
+    (foe): foe is CreatureInstance =>
+      foe !== undefined && foe !== null && Number.isFinite(foe.hp) && foe.hp > 0,
+  );
+  if (livingEnemies.length === 0) {
+    return undefined;
+  }
+
+  const corrodeStacks = readClampedStatusStacks(unit, 'corrode', MAX_CORRODE_STACKS_VIEW);
+  const corrodeDamage =
+    corrodeStacks > 0 ? Math.max(1, Math.floor((corrodeStacks * 9 + 2) / 4)) : 0;
+
+  let echoDamage = 0;
+  if (isActive) {
+    const defenseBp = computePlayerDefenseBpView(state.relics, index);
+    for (const enemy of livingEnemies) {
+      const enemyCorrodeStacks = readClampedStatusStacks(enemy, 'corrode', MAX_CORRODE_STACKS_VIEW);
+      if (enemyCorrodeStacks > 0) {
+        const enemyCorrodeDot = enemyCorrodeStacks * 3;
+        const enemyShield = safeNonNegInt(enemy.shield, 0);
+        const enemyHp = safeNonNegInt(enemy.hp, 0);
+        const enemyCorrodeHpDmg = enemyCorrodeDot - Math.min(enemyShield, enemyCorrodeDot);
+        if (enemyCorrodeHpDmg >= enemyHp) {
+          continue;
+        }
+      }
+      const rawPending = readClampedStatusStacks(
+        enemy,
+        'pending_echo',
+        MAX_PENDING_ECHO_STACKS_VIEW,
+      );
+      if (rawPending > 0) {
+        const effectivePending =
+          defenseBp !== BP_UNIT_VIEW
+            ? Math.max(1, Math.floor((rawPending * defenseBp + 5000) / BP_UNIT_VIEW))
+            : rawPending;
+        echoDamage += effectivePending;
+      }
+    }
+  }
+
+  const totalDamage = corrodeDamage + echoDamage;
+  if (totalDamage <= 0) {
+    return undefined;
+  }
+
+  const unitShield = safeNonNegInt(unit.shield, 0);
+  const corrodeBlocked = Math.min(unitShield, corrodeDamage);
+  const shieldAfterCorrode = unitShield - corrodeBlocked;
+  const corrodeHpDamage = corrodeDamage - corrodeBlocked;
+  const echoBlocked = Math.min(shieldAfterCorrode, echoDamage);
+  const echoHpDamage = echoDamage - echoBlocked;
+  const shieldAbsorbed = corrodeBlocked + echoBlocked;
+  const netHpDamage = corrodeHpDamage + echoHpDamage;
+  const lethalRisk = netHpDamage >= unitHp;
+  const badgeLabel = lethalRisk ? '末·致死!' : `末-${totalDamage}`;
+
+  const parts: string[] = [];
+  if (corrodeDamage > 0 && echoDamage > 0) {
+    parts.push(`回合末预计受创 ${totalDamage}（侵蚀 ${corrodeDamage} + 敌方余响 ${echoDamage}）`);
+  } else if (corrodeDamage > 0) {
+    parts.push(`回合末侵蚀余毒预计受创 ${corrodeDamage}（${corrodeStacks} 层）`);
+  } else {
+    parts.push(`回合末敌方余响预计受创 ${echoDamage}`);
+  }
+  if (shieldAbsorbed > 0) {
+    parts.push(`护盾抵消 ${shieldAbsorbed}，净损 ${netHpDamage} 气血`);
+  } else {
+    parts.push(`净损 ${netHpDamage} 气血`);
+  }
+  if (lethalRisk) {
+    parts.push(`⚠ 回合末致死风险（当前气血 ${unitHp}）`);
+  }
+
+  return {
+    corrodeDamage,
+    echoDamage,
+    totalDamage,
+    netHpDamage,
+    lethalRisk,
+    badgeLabel,
+    tooltip: parts.join(' · '),
+  };
+}
+
 function computeUnitSwitchForecast(
   benchUnit: CreatureInstance,
   state: RunState,
   benchSkills: readonly SkillSlotView[],
   index: ContentIndex,
+  selectedEnemy?: CreatureInstance | null,
 ): UnitSwitchForecastView | undefined {
   const battle = state.battle;
   if (state.phase !== 'battle' || battle === null) {
@@ -1995,42 +2165,85 @@ function computeUnitSwitchForecast(
     return undefined;
   }
 
-  let counteredByEnemyElement: Element | null = null;
-  for (const foe of livingEnemies) {
-    if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
-      counteredByEnemyElement = foe.element;
-      break;
-    }
-  }
+  const explicitFocusEnemy =
+    selectedEnemy !== undefined &&
+    selectedEnemy !== null &&
+    Number.isFinite(selectedEnemy.hp) &&
+    selectedEnemy.hp > 0
+      ? selectedEnemy
+      : null;
 
-  const primaryFoe =
+  const frontFoe =
     (battle.pactTargetUid !== null
       ? livingEnemies.find((e) => e.uid === battle.pactTargetUid)
       : undefined) ??
     livingEnemies.find((e) => e.row === 'front') ??
     livingEnemies[0];
 
+  const focusEnemy = explicitFocusEnemy ?? frontFoe;
+  const targetName =
+    focusEnemy !== undefined ? resolveNameWithIndex(focusEnemy.speciesId, index) : undefined;
+
+  let counteredByEnemyElement: Element | null = null;
   let countersEnemyElement: Element | null = null;
-  if (
-    primaryFoe !== undefined &&
-    resolveWuXingRelationView(benchUnit.element, primaryFoe.element) === 'advantage'
-  ) {
-    countersEnemyElement = primaryFoe.element;
+  let counteringFoe: CreatureInstance | undefined;
+  let advantageFoe: CreatureInstance | undefined;
+  let otherCounteringElement: Element | null = null;
+  let matchup: WuXingRelation;
+
+  if (explicitFocusEnemy !== null) {
+    // Explicit [Tab] target mode: compute offensive WuXing matchup strictly against the selected enemy,
+    // while incoming damage simulation below still evaluates ALL living enemy intents.
+    const relVsFocus = resolveWuXingRelationView(benchUnit.element, explicitFocusEnemy.element);
+    matchup = relVsFocus;
+    if (relVsFocus === 'advantage') {
+      countersEnemyElement = explicitFocusEnemy.element;
+      advantageFoe = explicitFocusEnemy;
+    } else if (relVsFocus === 'disadvantage') {
+      counteredByEnemyElement = explicitFocusEnemy.element;
+      counteringFoe = explicitFocusEnemy;
+    }
+    if (matchup !== 'disadvantage') {
+      for (const foe of livingEnemies) {
+        if (foe.uid === explicitFocusEnemy.uid) continue;
+        if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
+          otherCounteringElement = foe.element;
+          break;
+        }
+      }
+    }
   } else {
     for (const foe of livingEnemies) {
-      if (resolveWuXingRelationView(benchUnit.element, foe.element) === 'advantage') {
-        countersEnemyElement = foe.element;
+      if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
+        counteredByEnemyElement = foe.element;
+        counteringFoe = foe;
         break;
       }
     }
-  }
 
-  const matchup: WuXingRelation =
-    counteredByEnemyElement !== null
-      ? 'disadvantage'
-      : countersEnemyElement !== null
-        ? 'advantage'
-        : 'neutral';
+    if (
+      frontFoe !== undefined &&
+      resolveWuXingRelationView(benchUnit.element, frontFoe.element) === 'advantage'
+    ) {
+      countersEnemyElement = frontFoe.element;
+      advantageFoe = frontFoe;
+    } else {
+      for (const foe of livingEnemies) {
+        if (resolveWuXingRelationView(benchUnit.element, foe.element) === 'advantage') {
+          countersEnemyElement = foe.element;
+          advantageFoe = foe;
+          break;
+        }
+      }
+    }
+
+    matchup =
+      counteredByEnemyElement !== null
+        ? 'disadvantage'
+        : countersEnemyElement !== null
+          ? 'advantage'
+          : 'neutral';
+  }
 
   const activeMember = state.party.members[state.party.activeIndex];
   const isForcedSwitch =
@@ -2329,14 +2542,57 @@ function computeUnitSwitchForecast(
       ? `招式：${benchSkills.map((sk) => `[${sk.keyHint}]${sk.name}`).join(' / ')}`
       : '';
 
-  const matchupSummary =
-    matchup === 'disadvantage' && counteredByEnemyElement !== null
-      ? countersEnemyElement !== null
-        ? `遭敌方${ELEMENT_LABELS[counteredByEnemyElement]}行克制（×1.35），同时克制${ELEMENT_LABELS[countersEnemyElement]}行`
-        : `遭敌方${ELEMENT_LABELS[counteredByEnemyElement]}行克制（×1.35）`
-      : matchup === 'advantage' && countersEnemyElement !== null
-        ? `克制敌方${ELEMENT_LABELS[countersEnemyElement]}行（×1.35）`
-        : '五行持平';
+  let matchupSummary: string;
+  if (explicitFocusEnemy !== null) {
+    const focusElLabel = getElementLabelSafe(explicitFocusEnemy.element);
+    const focusTag =
+      targetName !== undefined
+        ? focusElLabel !== null
+          ? `目标「${targetName}」(${focusElLabel}行)`
+          : `目标「${targetName}」`
+        : focusElLabel !== null
+          ? `敌方${focusElLabel}行`
+          : '目标';
+    const otherCounterLabel =
+      otherCounteringElement !== null ? getElementLabelSafe(otherCounteringElement) : null;
+    const otherCounterNote =
+      otherCounterLabel !== null ? `（另受场上${otherCounterLabel}行克制）` : '';
+    if (matchup === 'advantage') {
+      matchupSummary = `对${focusTag}克制 1.35×${otherCounterNote}`;
+    } else if (matchup === 'disadvantage') {
+      matchupSummary = `遭${focusTag}克制（×1.35）`;
+    } else {
+      matchupSummary = `对${focusTag}五行持平${otherCounterNote}`;
+    }
+  } else {
+    const counterLabel =
+      counteredByEnemyElement !== null ? getElementLabelSafe(counteredByEnemyElement) : null;
+    const advLabel =
+      countersEnemyElement !== null ? getElementLabelSafe(countersEnemyElement) : null;
+    if (matchup === 'disadvantage' && counterLabel !== null) {
+      const counterName =
+        counteringFoe !== undefined
+          ? resolveNameWithIndex(counteringFoe.speciesId, index)
+          : targetName;
+      const counterPrefix =
+        counterName !== undefined
+          ? `遭目标「${counterName}」${counterLabel}行克制（×1.35）`
+          : `遭敌方${counterLabel}行克制（×1.35）`;
+      matchupSummary =
+        advLabel !== null ? `${counterPrefix}，同时克制${advLabel}行` : counterPrefix;
+    } else if (matchup === 'advantage' && advLabel !== null) {
+      const advName =
+        advantageFoe !== undefined
+          ? resolveNameWithIndex(advantageFoe.speciesId, index)
+          : targetName;
+      matchupSummary =
+        advName !== undefined
+          ? `克制敌方${advLabel}行「${advName}」（×1.35）`
+          : `克制敌方${advLabel}行（×1.35）`;
+    } else {
+      matchupSummary = targetName !== undefined ? `对目标「${targetName}」五行持平` : '五行持平';
+    }
+  }
 
   let tooltip: string;
   if (isForcedSwitch) {
@@ -2376,6 +2632,7 @@ function computeUnitSwitchForecast(
     matchup,
     counteredByEnemyElement,
     countersEnemyElement,
+    ...(targetName !== undefined ? { targetName } : {}),
     estimatedIncomingDamage,
     estimatedNetDamage,
     highRisk,
@@ -2402,6 +2659,7 @@ function projectUnit(
   bondStatusBadge?: UnitBondBadgeView,
   battleForecastState?: RunState,
   livingEnemies?: readonly CreatureInstance[],
+  selectedEnemyForSwitch?: CreatureInstance | null,
 ): UnitView {
   const skills =
     side === 'ally'
@@ -2421,7 +2679,17 @@ function projectUnit(
   const clanTelemetry = projectUnitClanTelemetry(unit, side);
   const switchForecast =
     side === 'ally' && !isActive && battleForecastState !== undefined
-      ? computeUnitSwitchForecast(unit, battleForecastState, skills, index)
+      ? computeUnitSwitchForecast(
+          unit,
+          battleForecastState,
+          skills,
+          index,
+          selectedEnemyForSwitch,
+        )
+      : undefined;
+  const eotWarning =
+    side === 'ally' && battleForecastState !== undefined
+      ? computeUnitEotWarning(unit, isActive, battleForecastState, index)
       : undefined;
 
   return {
@@ -2446,6 +2714,7 @@ function projectUnit(
     ...(clanTelemetry !== undefined ? { clanTelemetry } : {}),
     ...(bondStatusBadge !== undefined ? { bondStatusBadge } : {}),
     ...(switchForecast !== undefined ? { switchForecast } : {}),
+    ...(eotWarning !== undefined ? { eotWarning } : {}),
     affixes: unit.affixes.map((id) => projectAffix(id, index)),
     ...(skills.length > 0 ? { skills } : {}),
   };
@@ -3870,6 +4139,8 @@ function projectWithIndex(
   const battleForecastState =
     state.phase === 'battle' && state.battle !== null ? state : undefined;
 
+  const selectedEnemyForSwitch = hasExplicitTarget ? requestedEnemy : undefined;
+
   const party = state.party.members.map((member, idx) =>
     projectUnit(
       member,
@@ -3886,6 +4157,7 @@ function projectWithIndex(
       undefined,
       battleForecastState,
       livingBattleEnemies,
+      selectedEnemyForSwitch,
     ),
   );
   const codex = projectCodex(state, index);

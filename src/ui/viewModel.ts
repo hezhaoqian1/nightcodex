@@ -88,6 +88,7 @@ export interface UnitSwitchForecastView {
   readonly matchup: WuXingRelation;
   readonly counteredByEnemyElement: ElementId | null;
   readonly countersEnemyElement: ElementId | null;
+  readonly targetName?: string;
   readonly estimatedIncomingDamage: number;
   readonly estimatedNetDamage: number;
   readonly highRisk: boolean;
@@ -95,6 +96,16 @@ export interface UnitSwitchForecastView {
   readonly isForcedSwitch: boolean;
   readonly badgeLabel: string | null;
   readonly badgeTone: SwitchBadgeTone | null;
+  readonly tooltip: string;
+}
+
+export interface UnitEotWarningView {
+  readonly corrodeDamage: number;
+  readonly echoDamage: number;
+  readonly totalDamage: number;
+  readonly netHpDamage: number;
+  readonly lethalRisk: boolean;
+  readonly badgeLabel: string;
   readonly tooltip: string;
 }
 
@@ -121,6 +132,7 @@ export interface UnitView {
   readonly clanTelemetry?: UnitClanTelemetryView;
   readonly bondStatusBadge?: UnitBondBadgeView;
   readonly switchForecast?: UnitSwitchForecastView;
+  readonly eotWarning?: UnitEotWarningView;
   readonly affixes: readonly AffixView[];
   readonly skills?: readonly SkillSlotView[];
 }
