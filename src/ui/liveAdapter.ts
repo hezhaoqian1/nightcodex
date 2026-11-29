@@ -1503,14 +1503,14 @@ function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyInte
     };
   }
   if (intent.targetRow === 'all') {
-    const backPct = def?.effects !== undefined && def.effects.length > 0 ? 85 : 60;
+    // Player back-row allies hit by enemy AoE take BACK_ROW_DAMAGE_BP (60%), per src/sim/battle/effects.ts:292-295
     return {
       actorUid: intent.actorUid,
       targetRow: intent.targetRow,
       estimatedDamage: estDmg,
       kind: 'sweep',
       skillName,
-      label: `群攻 · 预计 ${estDmg} 伤 (后排${backPct}%)`,
+      label: `群攻 · 预计 ${estDmg} 伤 (后排60%)`,
       shortLabel: `▲ 群攻 ${estDmg}伤`,
     };
   }

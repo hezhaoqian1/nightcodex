@@ -872,7 +872,7 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     expect(restartedVm.latestEventLine).toContain('共鸣 +');
   });
 
-  it('projects all CONTENT_PACK relics cleanly and names newly claimed shrine relics in whisper', () => {
+  it('projects all CONTENT_PACK relics cleanly, scales dynamically with pack size, names newly claimed shrine relics, and reports 60% back-row damage on enemy AoE intents', () => {
     expect(CONTENT_PACK.relics.length).toBeGreaterThanOrEqual(40);
     const run = createRun(20261128, {
       starterParty: [{ speciesId: 'echo_eave' }],
@@ -912,6 +912,78 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     const lastDef = CONTENT_PACK.relics[CONTENT_PACK.relics.length - 1]!;
     expect(vm.latestEventLine).toContain(`获「${lastDef.name}」`);
     expect((vm.latestEventLine ?? '').length).toBeLessThanOrEqual(42);
+
+    // X-P1-1: Enemy structured AoE intent (enemy_all with effects[]) must report (后排60%) matching effects.ts:295
+    const aoeSkill = CONTENT_PACK.skills.find(
+      (sk) => sk.target === 'enemy_all' && (sk.effects?.length ?? 0) > 0,
+    );
+    expect(aoeSkill).toBeDefined();
+    const foeUnit = {
+      uid: 'foe_aoe_1',
+      speciesId: 'corrode_moss',
+      name: '苔蚀兽',
+      clan: 'corrode' as const,
+      element: 'wood' as const,
+      row: 'front' as const,
+      level: 1,
+      hp: 60,
+      maxHp: 60,
+      atk: 14,
+      def: 10,
+      spd: 12,
+      shield: 0,
+      weakness: 0,
+      hostility: 18,
+      charge: 1,
+      maxCharge: 4,
+      affixes: [] as readonly string[],
+      statuses: [] as const,
+      skillIds: [aoeSkill!.id],
+    };
+    const battleWithEnemyAoe: RunState = {
+      ...run,
+      phase: 'battle',
+      battle: {
+        encounterId: 'enc_aoe_test',
+        isBoss: false,
+        turn: 1,
+        enemies: [foeUnit],
+        enemyIntents: [
+          {
+            actorUid: foeUnit.uid,
+            skillId: aoeSkill!.id,
+            targetSide: 'player',
+            targetRow: 'all',
+            estimatedDamage: 18,
+          },
+        ],
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: foeUnit.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 18,
+          chanceBp: 3900,
+          breakdown: {
+            baseBp: 4800,
+            weaknessBp: 0,
+            sameClanBp: 0,
+            hostilityPenaltyBp: 900,
+          },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        awaitingAction: 'player',
+      },
+    };
+    const aoeVm = projectRunStateToViewModel(battleWithEnemyAoe, { content: CONTENT_PACK });
+    expect(aoeVm.battle?.enemyIntents?.[0]?.label).toContain('(后排60%)');
+    expect(aoeVm.battle?.enemyIntents?.[0]?.label).not.toContain('后排85%');
   });
 
   it('guards settlement and codex resonance against totalSpecies mismatch, sub-tenth deltas, NaN/Infinity fields, and dirty newlyPactedSpeciesIds', () => {
