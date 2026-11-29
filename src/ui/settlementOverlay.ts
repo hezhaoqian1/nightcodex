@@ -1,0 +1,341 @@
+/**
+ * Accessible Post-Run Settlement Overlay (胜利 / 陨落结算台) for Nightcodex (夜谱).
+ *
+ * Strictly presentation-only:
+ * - Consumes immutable `SettlementView` and `CodexView` snapshots; zero game logic or mutation.
+ * - Shows concrete run telemetry, newly bound beasts (with live 32px procedural sprites),
+ *   permanent Codex carryover & next-run global resonance bonus, and one-click replay / Codex entry.
+ */
+
+import { SPRITE_SIZES } from '../render/coords';
+import { drawCreature } from '../render/creatures';
+import { CLAN_LABELS, ELEMENT_LABELS } from '../render/palette';
+import type { CodexView, SettlementView } from './viewModel';
+
+export interface SettlementOverlayHandlers {
+  readonly onRestartRun?: () => void;
+  readonly onOpenCodex?: () => void;
+}
+
+export interface SettlementOverlayController {
+  update(settlement: SettlementView | null, codex: CodexView, isPreview?: boolean): void;
+  isOpen(): boolean;
+  destroy(): void;
+}
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) {
+    el.className = className;
+  }
+  if (text !== undefined) {
+    el.textContent = text;
+  }
+  return el;
+}
+
+function safeInt(value: number, min = 0, fallback = min): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.round(value));
+}
+
+function clampPct(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, value));
+}
+
+function getHiDpiRatio(): number {
+  const raw = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return 1;
+  }
+  return Math.min(raw, 2);
+}
+
+function drawMiniSprite(
+  canvas: HTMLCanvasElement,
+  speciesId: string,
+  clan: SettlementView['newlyBoundBeasts'] extends readonly (infer T)[] | undefined
+    ? T extends { clan: infer C }
+      ? C
+      : never
+    : never,
+  element: SettlementView['newlyBoundBeasts'] extends readonly (infer T)[] | undefined
+    ? T extends { element: infer E }
+      ? E
+      : never
+    : never,
+): void {
+  const cssSize = SPRITE_SIZES.icon;
+  const dpr = getHiDpiRatio();
+  const target = Math.max(1, Math.round(cssSize * dpr));
+  canvas.width = target;
+  canvas.height = target;
+  canvas.style.width = `${cssSize}px`;
+  canvas.style.height = `${cssSize}px`;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssSize, cssSize);
+  drawCreature(
+    ctx,
+    {
+      speciesId,
+      clan,
+      element,
+      facing: 'right',
+    },
+    cssSize / 2,
+    cssSize / 2,
+    cssSize,
+    0,
+  );
+}
+
+let nextSettlementTitleId = 1;
+
+export function mountSettlementOverlay(
+  container: HTMLElement,
+  handlers?: SettlementOverlayHandlers,
+): SettlementOverlayController {
+  let destroyed = false;
+  let openState = false;
+
+  const backdrop = createEl('div', 'nc-settlement-backdrop');
+  backdrop.hidden = true;
+
+  const titleId = `nc-settlement-title-${nextSettlementTitleId++}`;
+  const card = createEl('section', 'nc-settlement-card nc-panel-frame');
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'true');
+  card.setAttribute('aria-labelledby', titleId);
+
+  // Header
+  const header = createEl('header', 'nc-settlement-header');
+  const badge = createEl('span', 'nc-settlement-badge', '夜行止步');
+  const titleEl = createEl('h2', 'nc-settlement-title', '');
+  titleEl.id = titleId;
+  const subtitleEl = createEl('p', 'nc-settlement-subtitle', '');
+  header.appendChild(badge);
+  header.appendChild(titleEl);
+  header.appendChild(subtitleEl);
+  card.appendChild(header);
+
+  // 3-column metrics
+  const metricsRow = createEl('div', 'nc-settlement-metrics');
+
+  const floorCard = createEl('div', 'nc-settlement-metric');
+  floorCard.appendChild(createEl('span', 'nc-settlement-metric-label', '本局深入'));
+  const floorVal = createEl('strong', 'nc-settlement-metric-val nc-num', '第 1/5 层');
+  const floorSub = createEl('span', 'nc-settlement-metric-sub nc-num', '');
+  floorCard.appendChild(floorVal);
+  floorCard.appendChild(floorSub);
+
+  const pactCard = createEl('div', 'nc-settlement-metric');
+  pactCard.appendChild(createEl('span', 'nc-settlement-metric-label', '本局结契与收获'));
+  const pactVal = createEl('strong', 'nc-settlement-metric-val nc-num', '0/0');
+  const pactSub = createEl('span', 'nc-settlement-metric-sub nc-num', '');
+  pactCard.appendChild(pactVal);
+  pactCard.appendChild(pactSub);
+
+  const powerCard = createEl('div', 'nc-settlement-metric nc-settlement-metric--highlight');
+  powerCard.appendChild(createEl('span', 'nc-settlement-metric-label', '下局永久变强'));
+  const powerVal = createEl('strong', 'nc-settlement-metric-val nc-settlement-metric-val--amber nc-num', '共鸣 +0%');
+  const powerBarTrack = createEl('div', 'nc-settlement-bar-track');
+  const powerBarFill = createEl('div', 'nc-settlement-bar-fill');
+  powerBarTrack.appendChild(powerBarFill);
+  const powerSub = createEl('span', 'nc-settlement-metric-sub nc-num', '');
+  powerCard.appendChild(powerVal);
+  powerCard.appendChild(powerBarTrack);
+  powerCard.appendChild(powerSub);
+
+  metricsRow.appendChild(floorCard);
+  metricsRow.appendChild(pactCard);
+  metricsRow.appendChild(powerCard);
+  card.appendChild(metricsRow);
+
+  // Newly bound showcase
+  const boundSection = createEl('div', 'nc-settlement-bound-box');
+  const boundHead = createEl('div', 'nc-settlement-bound-title', '本局新入谱之兽（已永久保留）');
+  const boundList = createEl('div', 'nc-settlement-bound-list');
+  boundSection.appendChild(boundHead);
+  boundSection.appendChild(boundList);
+  card.appendChild(boundSection);
+
+  // Next-run target hook
+  const nextHook = createEl('div', 'nc-settlement-next-hook');
+  nextHook.hidden = true;
+  card.appendChild(nextHook);
+
+  // Action footer
+  const footer = createEl('div', 'nc-settlement-actions');
+  const restartBtn = createEl('button', 'nc-btn nc-btn--active nc-settlement-cta', '[R] 携兽谱再潜一夜');
+  restartBtn.type = 'button';
+  const codexBtn = createEl('button', 'nc-btn nc-btn--amber', '[C] 翻阅兽谱 · 查尚缺与出没层');
+  codexBtn.type = 'button';
+  footer.appendChild(restartBtn);
+  footer.appendChild(codexBtn);
+  card.appendChild(footer);
+
+  backdrop.appendChild(card);
+
+  const onRestartClick = (): void => {
+    restartBtn.blur();
+    handlers?.onRestartRun?.();
+  };
+
+  const onCodexClick = (): void => {
+    codexBtn.blur();
+    handlers?.onOpenCodex?.();
+  };
+
+  restartBtn.addEventListener('click', onRestartClick);
+  codexBtn.addEventListener('click', onCodexClick);
+  container.appendChild(backdrop);
+
+  function update(settlement: SettlementView | null, codex: CodexView, isPreview = false): void {
+    if (destroyed) {
+      return;
+    }
+    if (settlement === null) {
+      openState = false;
+      backdrop.hidden = true;
+      return;
+    }
+
+    openState = true;
+    backdrop.hidden = false;
+
+    const isVictory = settlement.outcome === 'victory';
+    const floorReached = safeInt(settlement.floorReached, 1);
+    const maxFloor = safeInt(settlement.maxFloor ?? 5, floorReached);
+    const turns = safeInt(settlement.turnsElapsed, 0);
+    const battlesWon = safeInt(settlement.battlesWon ?? 0, 0);
+    const pactsSucc = safeInt(settlement.pactsSucceeded ?? 0, 0);
+    const pactsAtt = safeInt(settlement.pactsAttempted ?? 0, 0);
+    const relics = safeInt(settlement.relicsCollected, 0);
+
+    const boundCount = safeInt(settlement.codexBoundCount ?? codex.boundSpeciesCount, 0);
+    const totalSpecies = Math.max(1, safeInt(settlement.codexTotalSpecies ?? codex.totalSpecies, 1));
+    const missingCount = Math.max(0, totalSpecies - boundCount);
+    const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
+    const nextBonusPct = safeInt(settlement.nextRunBonusPct ?? codex.globalBonusPct ?? 0, 0);
+
+    card.className = isVictory
+      ? 'nc-settlement-card nc-settlement-card--victory nc-panel-frame'
+      : 'nc-settlement-card nc-settlement-card--defeat nc-panel-frame';
+
+    badge.className = isVictory
+      ? 'nc-settlement-badge nc-settlement-badge--victory'
+      : 'nc-settlement-badge nc-settlement-badge--defeat';
+    badge.textContent = isVictory ? '★ 凯旋归夜' : '夜行止步';
+
+    const deathCause = settlement.deathCauseName?.trim() ?? '';
+    titleEl.textContent = isVictory
+      ? `夜墟深坛已净 · 踏破第 ${floorReached} 层`
+      : `止步第 ${floorReached}/${maxFloor} 层${deathCause.length > 0 ? ` · 败于「${deathCause}」` : ''}`;
+
+    subtitleEl.textContent = isVictory
+      ? '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
+      : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
+
+    const richBeasts = (settlement.newlyBoundBeasts ?? []).filter(
+      (beast) => beast.name.trim().length > 0,
+    );
+    const fallbackNames = settlement.newlyBoundSpecies
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0);
+    const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
+
+    floorVal.textContent = `第 ${floorReached}/${maxFloor} 层`;
+    floorSub.textContent = `行走 ${turns} 步 · 胜 ${battlesWon} 战`;
+
+    pactVal.textContent = `结契 ${pactsSucc}/${pactsAtt}`;
+    pactSub.textContent = `新入谱 ${newlyBoundCount} 种 · 遗物 ${relics} 件`;
+
+    powerVal.textContent =
+      nextBonusPct > 0 ? `下局共鸣 +${nextBonusPct}%` : `兽谱 ${boundCount}/${totalSpecies}`;
+    powerBarFill.style.width = `${completionPct}%`;
+    powerSub.textContent =
+      missingCount > 0
+        ? `已录 ${boundCount}/${totalSpecies}（${completionPct}%）· 尚缺 ${missingCount} 种`
+        : `全谱 ${boundCount}/${totalSpecies} 已圆满收录！`;
+
+    // Newly bound beasts list
+    boundList.replaceChildren();
+    if (richBeasts.length > 0) {
+      boundHead.textContent = `本局新入谱之兽（+${richBeasts.length} 种，永久保留）`;
+      for (const beast of richBeasts.slice(0, 6)) {
+        const chip = createEl('div', 'nc-settlement-beast-chip');
+        const sprite = createEl('canvas', 'nc-canvas-icon');
+        drawMiniSprite(sprite, beast.speciesId, beast.clan, beast.element);
+        const info = createEl('div', 'nc-settlement-beast-info');
+        info.appendChild(createEl('span', 'nc-settlement-beast-name', beast.name.trim()));
+        info.appendChild(
+          createEl(
+            'span',
+            'nc-settlement-beast-meta',
+            `${CLAN_LABELS[beast.clan].short} · ${ELEMENT_LABELS[beast.element]}行`,
+          ),
+        );
+        chip.appendChild(sprite);
+        chip.appendChild(info);
+        boundList.appendChild(chip);
+      }
+    } else if (fallbackNames.length > 0) {
+      boundHead.textContent = `本局新入谱之兽（+${fallbackNames.length} 种，永久保留）`;
+      for (const name of fallbackNames.slice(0, 6)) {
+        boundList.appendChild(createEl('span', 'nc-settlement-beast-pill', name));
+      }
+    } else {
+      boundHead.textContent = '本局尚未新收异兽';
+      boundList.appendChild(
+        createEl(
+          'p',
+          'nc-settlement-bound-empty',
+          '战斗中压低敌兽血量或用克制/破盾叠出虚弱后，按 [P] 结契即可永久收入兽谱并提升后续每局全局共鸣。',
+        ),
+      );
+    }
+
+    const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? null;
+    if (hintText && hintText.trim().length > 0) {
+      nextHook.hidden = false;
+      nextHook.textContent = `◎ 下一夜追寻建议：${hintText}`;
+    } else {
+      nextHook.hidden = true;
+    }
+
+    restartBtn.disabled = isPreview || handlers?.onRestartRun === undefined;
+    restartBtn.textContent = isPreview ? '预览模式结算展示' : '[R] 携兽谱再潜一夜';
+    codexBtn.hidden = handlers?.onOpenCodex === undefined;
+  }
+
+  function isOpen(): boolean {
+    return openState && !destroyed;
+  }
+
+  function destroy(): void {
+    if (destroyed) {
+      return;
+    }
+    destroyed = true;
+    openState = false;
+    restartBtn.removeEventListener('click', onRestartClick);
+    codexBtn.removeEventListener('click', onCodexClick);
+    backdrop.remove();
+  }
+
+  return { update, isOpen, destroy };
+}

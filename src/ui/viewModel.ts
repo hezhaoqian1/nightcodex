@@ -147,6 +147,14 @@ export interface CodexEntryView {
   readonly lore: string;
   readonly signatureAffixes: readonly AffixView[];
   readonly bondHint: string | null;
+  readonly minFloor?: number;
+  readonly habitatLabel?: string;
+}
+
+export interface CodexNextTargetView {
+  readonly speciesId: string;
+  readonly floorLabel: string;
+  readonly summary: string;
 }
 
 export interface CodexView {
@@ -155,6 +163,8 @@ export interface CodexView {
   readonly boundSpeciesCount: number;
   readonly completionPct: number;
   readonly globalBonusSummary: string;
+  readonly globalBonusPct?: number;
+  readonly nextTarget?: CodexNextTargetView | null;
   readonly entries: readonly CodexEntryView[];
 }
 
@@ -221,15 +231,36 @@ export interface BattleView {
   readonly livingFoeCount?: number;
 }
 
+export interface NewlyBoundBeastView {
+  readonly speciesId: string;
+  readonly name: string;
+  readonly clan: ClanId;
+  readonly element: ElementId;
+}
+
 export interface SettlementView {
   readonly outcome: 'victory' | 'defeat';
   readonly floorReached: number;
+  readonly maxFloor?: number;
   readonly turnsElapsed: number;
   readonly newlyBoundSpecies: readonly string[];
+  readonly newlyBoundBeasts?: readonly NewlyBoundBeastView[];
   readonly relicsCollected: number;
   readonly battlesWon?: number;
   readonly pactsSucceeded?: number;
   readonly pactsAttempted?: number;
+  readonly deathCauseName?: string | null;
+  readonly codexBoundCount?: number;
+  readonly codexTotalSpecies?: number;
+  readonly nextRunBonusPct?: number;
+  readonly nextTargetHint?: string | null;
+}
+
+export interface OnboardingHintView {
+  readonly mode: 'explore' | 'battle_attack' | 'battle_pact';
+  readonly stepTag: string;
+  readonly text: string;
+  readonly highlightAction?: 'skill0' | 'pact' | null;
 }
 
 export interface SaveNoticeView {
@@ -251,6 +282,7 @@ export interface UiViewModel {
   readonly latestEventLine?: string | null;
   readonly saveStatusLabel?: string | null;
   readonly saveNotice?: SaveNoticeView | null;
+  readonly onboarding?: OnboardingHintView | null;
 }
 
 export interface UiViewModelSource {
@@ -269,4 +301,6 @@ export interface UiActionHandlers {
   readonly onAttemptPact?: () => void;
   readonly onFlee?: () => void;
   readonly onManualSave?: () => void;
+  readonly onDismissOnboarding?: () => void;
+  readonly onRestartRun?: () => void;
 }

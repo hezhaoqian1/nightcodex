@@ -50,6 +50,10 @@ import {
 import { mountCodexModal, type CodexModalController } from '../ui/codexModal';
 import { mountHud, type HudController } from '../ui/hud';
 import {
+  mountSettlementOverlay,
+  type SettlementOverlayController,
+} from '../ui/settlementOverlay';
+import {
   createLiveViewModelSource,
   projectSimBattleEvents,
   resolveVisualClanForSpecies,
@@ -64,6 +68,7 @@ import type {
   BattleView,
   DungeonView,
   EnemyIntentView,
+  OnboardingHintView,
   SaveNoticeView,
   TurnOrderSlotView,
   UiViewModel,
@@ -609,7 +614,9 @@ export class ExploreScene extends Phaser.Scene {
 
   private uiContainer: HTMLElement | null = null;
   private hud: HudController | null = null;
+  private settlementOverlay: SettlementOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
+  private onboardingDismissed = false;
   private stageTexture: Phaser.Textures.CanvasTexture | null = null;
   private stageCtx: CanvasRenderingContext2D | null = null;
   private stageImage: Phaser.GameObjects.Image | null = null;
@@ -793,7 +800,11 @@ export class ExploreScene extends Phaser.Scene {
       this.hud = mountHud(this.uiContainer, {
         onSelectPartySlot: (slotIndex: number) => {
           this.unlockAudioIfNeeded();
-          if (!this.isPreview && !this.codexModal?.isOpen()) {
+          if (
+            !this.isPreview &&
+            !this.codexModal?.isOpen() &&
+            !this.settlementOverlay?.isOpen()
+          ) {
             this.dispatch({ type: 'switch_active', memberIndex: slotIndex });
           }
         },
@@ -836,6 +847,31 @@ export class ExploreScene extends Phaser.Scene {
         onManualSave: () => {
           this.unlockAudioIfNeeded();
           this.flushSaveManually();
+        },
+        onDismissOnboarding: () => {
+          this.unlockAudioIfNeeded();
+          this.onboardingDismissed = true;
+          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.refreshViewModel();
+        },
+        onRestartRun: () => {
+          this.unlockAudioIfNeeded();
+          if (!this.isPreview && !this.codexModal?.isOpen()) {
+            this.dispatch({ type: 'restart' });
+          }
+        },
+      });
+
+      this.settlementOverlay = mountSettlementOverlay(this.uiContainer, {
+        onRestartRun: () => {
+          this.unlockAudioIfNeeded();
+          if (!this.isPreview && !this.codexModal?.isOpen()) {
+            this.dispatch({ type: 'restart' });
+          }
+        },
+        onOpenCodex: () => {
+          this.unlockAudioIfNeeded();
+          this.toggleCodex();
         },
       });
 
@@ -968,6 +1004,64 @@ export class ExploreScene extends Phaser.Scene {
     this.redrawStage();
   }
 
+  private resolveOnboardingHint(snapshot: UiViewModel): OnboardingHintView | null {
+    if (this.isPreview || this.onboardingDismissed || this.runState === null) {
+      return null;
+    }
+    const state = this.runState;
+    if (
+      state.codex.pactedSpeciesCount > state.party.members.length ||
+      state.stats.battlesWon > 0 ||
+      state.stats.pactsSucceeded > 0 ||
+      state.stats.pactsAttempted > 0 ||
+      (this.metaProgress?.runsAttempted ?? 0) > 0
+    ) {
+      return null;
+    }
+
+    if (state.phase === 'explore' && state.floor === 1 && state.stats.stepsTaken <= 6) {
+      return {
+        mode: 'explore',
+        stepTag: '初入夜墟 · 1/2',
+        text: '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上石阶按 [E] 下探，右上 [C] 查兽谱',
+        highlightAction: null,
+      };
+    }
+
+    if (state.phase === 'battle' && state.battle !== null) {
+      const primaryFoe = state.battle.enemies.find((e) => e.hp > 0);
+      if (
+        state.battle.turn === 1 &&
+        primaryFoe !== undefined &&
+        primaryFoe.hp === primaryFoe.maxHp &&
+        primaryFoe.weakness === 0
+      ) {
+        return {
+          mode: 'battle_attack',
+          stepTag: '首战指引 · 2/2',
+          text: '先按 [J] 出招压制（双敌按 [Tab] 切目标）；等敌兽血量压低或叠出虚弱后，按 [P] 结契收进兽谱！',
+          highlightAction: 'skill0',
+        };
+      }
+      if (snapshot.battle?.binding?.conditionMet === false) {
+        return {
+          mode: 'battle_attack',
+          stepTag: '首战指引 · 2/2',
+          text: '此兽有稀有结契条件：先按 [J]/[K] 达成左侧条件并叠虚弱，再按 [P] 收服。',
+          highlightAction: 'skill0',
+        };
+      }
+      return {
+        mode: 'battle_pact',
+        stepTag: '收服时机 · 2/2',
+        text: '敌兽已现破绽！按 [P] 尝试结契收进兽谱（左方金条即真实成功率，收服后永久保留）。',
+        highlightAction: 'pact',
+      };
+    }
+
+    return null;
+  }
+
   private readSnapshot(): UiViewModel {
     const snapshot = this.vmSource.getSnapshot();
     if (this.isPreview) {
@@ -995,12 +1089,20 @@ export class ExploreScene extends Phaser.Scene {
       };
     }
 
-    if (this.saveNotice !== null || saveStatusLabel !== null || battle !== snapshot.battle) {
+    const onboarding = this.resolveOnboardingHint(snapshot);
+
+    if (
+      this.saveNotice !== null ||
+      saveStatusLabel !== null ||
+      battle !== snapshot.battle ||
+      onboarding !== null
+    ) {
       return {
         ...snapshot,
         battle,
         ...(saveStatusLabel !== null ? { saveStatusLabel } : {}),
         ...(this.saveNotice !== null ? { saveNotice: this.saveNotice } : {}),
+        ...(onboarding !== null ? { onboarding } : {}),
       };
     }
     return snapshot;
@@ -1096,6 +1198,11 @@ export class ExploreScene extends Phaser.Scene {
     this.currentVm = this.readSnapshot();
     this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
     this.hud?.update(this.currentVm, { isPreview: this.isPreview });
+    this.settlementOverlay?.update(
+      this.currentVm.settlement,
+      this.currentVm.codex,
+      this.isPreview,
+    );
     if (this.codexModal?.isOpen()) {
       this.codexModal.update(this.currentVm.codex);
     }
@@ -1206,7 +1313,18 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private mapKeyToInput(code: string, isRepeat: boolean): Input | null {
-    const inBattle = this.runState?.phase === 'battle' && this.runState.battle !== null;
+    const phase = this.runState?.phase;
+    if (phase === 'gameover' || phase === 'victory') {
+      if (isRepeat) {
+        return null;
+      }
+      if (code === 'KeyR') {
+        return { type: 'restart' };
+      }
+      return null;
+    }
+
+    const inBattle = phase === 'battle' && this.runState?.battle !== null;
 
     if (inBattle) {
       if (isRepeat) {
@@ -2822,6 +2940,11 @@ export class ExploreScene extends Phaser.Scene {
     ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
     ctx.fillRect(0, 0, width, height);
 
+    // Interactive DOM SettlementOverlay renders cleanly on top when mounted
+    if (this.settlementOverlay !== null) {
+      return;
+    }
+
     const isVictory =
       vm.settlement !== null ? vm.settlement.outcome === 'victory' : vm.phase === 'victory';
     const floorReached =
@@ -2968,6 +3091,9 @@ export class ExploreScene extends Phaser.Scene {
 
     this.hud?.destroy();
     this.hud = null;
+
+    this.settlementOverlay?.destroy();
+    this.settlementOverlay = null;
 
     this.codexModal?.destroy();
     this.codexModal = null;

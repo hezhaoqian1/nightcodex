@@ -616,6 +616,67 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
     expect(vm.battle?.activeSkills?.[0]?.costTag).toMatch(/×\d+$/);
     expect(vm.latestEventLine).toContain('施加「蚀」×2');
   });
+
+  it('projects floor habitats for all 24 CONTENT_PACK species, next unbound codex target, and rich post-death settlement', () => {
+    const run = createRun(20261128, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+    });
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+
+    // Every CONTENT_PACK species must have an actionable floor habitat label & floor-ascending order
+    expect(vm.codex.entries.length).toBe(CONTENT_PACK.species.length);
+    for (const entry of vm.codex.entries) {
+      expect(entry.minFloor).toBeGreaterThanOrEqual(1);
+      expect(entry.minFloor).toBeLessThanOrEqual(5);
+      expect(entry.habitatLabel).toMatch(/^第 \d/);
+    }
+    for (let i = 1; i < vm.codex.entries.length; i++) {
+      expect(vm.codex.entries[i]?.minFloor ?? 99).toBeGreaterThanOrEqual(
+        vm.codex.entries[i - 1]?.minFloor ?? 0,
+      );
+    }
+
+    // Next target must point to an unbound Floor 1 species
+    expect(vm.codex.nextTarget).not.toBeNull();
+    expect(vm.codex.nextTarget?.floorLabel).toMatch(/^第 1/);
+    expect(vm.codex.nextTarget?.summary).toMatch(/^第 1/);
+
+    // Post-death settlement must resolve deathCauseName, newlyBoundBeasts, and next-run resonance bonus
+    const defeatedRun: RunState = {
+      ...run,
+      phase: 'gameover',
+      stats: {
+        ...run.stats,
+        maxFloorReached: 3,
+        stepsTaken: 88,
+        battlesWon: 5,
+        pactsAttempted: 3,
+        pactsSucceeded: 1,
+        newlyPactedSpeciesIds: ['seal_ink'],
+        deathFloor: 3,
+        deathCause: 'corrode_abyss',
+      },
+    };
+    const defeatVm = projectRunStateToViewModel(defeatedRun, { content: CONTENT_PACK });
+    expect(defeatVm.settlement?.outcome).toBe('defeat');
+    expect(defeatVm.settlement?.floorReached).toBe(3);
+    expect(defeatVm.settlement?.maxFloor).toBe(run.maxFloors);
+    expect(defeatVm.settlement?.deathCauseName).toBe('渊蚀兽');
+    expect(defeatVm.settlement?.newlyBoundBeasts?.[0]).toEqual({
+      speciesId: 'seal_ink',
+      name: '墨印兽',
+      clan: 'seal',
+      element: 'water',
+    });
+    expect(defeatVm.settlement?.codexBoundCount).toBe(defeatVm.codex.boundSpeciesCount);
+    expect(defeatVm.settlement?.nextRunBonusPct).toBe(defeatVm.codex.globalBonusPct);
+    expect(defeatVm.settlement?.nextTargetHint).toBeTruthy();
+  });
 });
 
 describe('Isolated preview ViewModel adapter', () => {
@@ -669,6 +730,7 @@ describe('UI import boundary and originality redlines', () => {
       'src/ui/previewAdapter.ts',
       'src/ui/hud.ts',
       'src/ui/codexModal.ts',
+      'src/ui/settlementOverlay.ts',
       'src/ui/styles.css',
     ];
 

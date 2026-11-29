@@ -729,6 +729,20 @@ export function mountHud(
   whisperBar.hidden = true;
   root.appendChild(whisperBar);
 
+  // Minimal First-Minute Onboarding Coach Strip (shown only for fresh runs, auto-dismisses)
+  const coachStrip = createEl('aside', 'nc-coach-strip');
+  coachStrip.hidden = true;
+  coachStrip.setAttribute('aria-label', '初入夜墟指引');
+  const coachTag = createEl('span', 'nc-coach-tag', '');
+  const coachText = createEl('span', 'nc-coach-text', '');
+  const coachDismissBtn = createEl('button', 'nc-btn nc-coach-dismiss', '知道了');
+  coachDismissBtn.type = 'button';
+  coachDismissBtn.setAttribute('aria-label', '关闭新手指引');
+  coachStrip.appendChild(coachTag);
+  coachStrip.appendChild(coachText);
+  coachStrip.appendChild(coachDismissBtn);
+  root.appendChild(coachStrip);
+
   // =========================================================================
   // 2. Top-Right Minimap Panel
   // =========================================================================
@@ -1300,6 +1314,11 @@ export function mountHud(
     handlers?.onFlee?.();
   };
 
+  const onCoachDismissClick = (): void => {
+    coachDismissBtn.blur();
+    handlers?.onDismissOnboarding?.();
+  };
+
   const onDocumentPointerDown = (event: MouseEvent): void => {
     if (!pinnedRelicId) {
       return;
@@ -1348,6 +1367,7 @@ export function mountHud(
   targetBtn.addEventListener('click', onTargetClick);
   pactBtn.addEventListener('click', onPactClick);
   fleeBtn.addEventListener('click', onFleeClick);
+  coachDismissBtn.addEventListener('click', onCoachDismissClick);
   document.addEventListener('mousedown', onDocumentPointerDown);
   window.addEventListener('keydown', onWindowKeyDown);
 
@@ -1448,6 +1468,36 @@ export function mountHud(
 
     // Contextual Battle Binding Telemetry & Actions
     renderBinding(vm.battle);
+
+    // First-minute onboarding coach strip & action button pulse highlight
+    const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
+    const activeOnboarding =
+      rawOnboarding !== null && rawOnboarding.text.trim().length > 0 ? rawOnboarding : null;
+    if (activeOnboarding !== null) {
+      coachStrip.hidden = false;
+      coachStrip.className =
+        activeOnboarding.mode === 'explore'
+          ? 'nc-coach-strip nc-coach-strip--explore'
+          : 'nc-coach-strip nc-coach-strip--battle';
+      coachTag.textContent = activeOnboarding.stepTag;
+      coachText.textContent = activeOnboarding.text.trim();
+    } else {
+      coachStrip.hidden = true;
+    }
+
+    const actionsVisible = !bindingBar.hidden && !battleActions.hidden;
+    const highlightSkill0 =
+      actionsVisible &&
+      activeOnboarding?.highlightAction === 'skill0' &&
+      !skillBtn0.hidden &&
+      !skillBtn0.disabled;
+    const highlightPact =
+      actionsVisible &&
+      activeOnboarding?.highlightAction === 'pact' &&
+      !pactBtn.hidden &&
+      !pactBtn.disabled;
+    skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
+    pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
   }
 
   function destroy(): void {
@@ -1464,6 +1514,7 @@ export function mountHud(
     targetBtn.removeEventListener('click', onTargetClick);
     pactBtn.removeEventListener('click', onPactClick);
     fleeBtn.removeEventListener('click', onFleeClick);
+    coachDismissBtn.removeEventListener('click', onCoachDismissClick);
     relicList.removeEventListener('click', onRelicClick);
     relicList.removeEventListener('mouseover', onRelicPointerOver);
     relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
