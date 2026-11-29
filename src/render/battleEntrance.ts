@@ -226,6 +226,37 @@ function rgba(rgb: RgbTuple, alpha: number): string {
   return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${a.toFixed(3)})`;
 }
 
+const MAX_CACHED_BANNER_GRADIENTS_PER_CTX = 32;
+const bannerGradientCacheByCtx = new WeakMap<
+  CanvasRenderingContext2D,
+  Map<string, CanvasGradient>
+>();
+
+function getCachedBannerBgGradient(
+  ctx: CanvasRenderingContext2D,
+  halfH: number,
+): CanvasGradient {
+  const qHalfH = Math.round(halfH * 2) / 2;
+  const key = `banner:${qHalfH}`;
+  let cache = bannerGradientCacheByCtx.get(ctx);
+  if (cache === undefined) {
+    cache = new Map<string, CanvasGradient>();
+    bannerGradientCacheByCtx.set(ctx, cache);
+  }
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const grad = ctx.createLinearGradient(0, -qHalfH, 0, qHalfH);
+  grad.addColorStop(0, rgba(RGB_INK_DEEP, 0.96));
+  grad.addColorStop(1, rgba(RGB_BG_ABYSS, 0.94));
+  if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
+    cache.clear();
+  }
+  cache.set(key, grad);
+  return grad;
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (value < min) return min;
   if (value > max) return max;
@@ -1402,10 +1433,7 @@ export class BattleEntranceDirector {
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW, -halfH, tabletW, tabletH, chamfer);
       if (typeof ctx.createLinearGradient === 'function') {
-        const bgGrad = ctx.createLinearGradient(0, -halfH, 0, halfH);
-        bgGrad.addColorStop(0, rgba(RGB_INK_DEEP, 0.96));
-        bgGrad.addColorStop(1, rgba(RGB_BG_ABYSS, 0.94));
-        ctx.fillStyle = bgGrad;
+        ctx.fillStyle = getCachedBannerBgGradient(ctx, halfH);
       } else {
         ctx.fillStyle = rgba(RGB_BG_ABYSS, 0.94);
       }

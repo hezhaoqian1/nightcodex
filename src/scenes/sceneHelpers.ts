@@ -898,21 +898,21 @@ export function resolveExploreOnboardingHint(
             mode: 'battle_attack',
             stepTag: '首战指引 · 2/2',
             text: `当前主战已倒下：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`,
-            highlightAction: 'skill0',
+            highlightAction: null,
           };
         }
         return {
           mode: 'battle_attack',
           stepTag: '首战指引 · 2/2',
           text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再借挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`,
-          highlightAction: 'skill0',
+          highlightAction: null,
         };
       }
       return {
         mode: 'battle_attack',
         stepTag: '首战指引 · 2/2',
         text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再按 [P] 尝试结契入谱！`,
-        highlightAction: 'skill0',
+        highlightAction: null,
       };
     }
 

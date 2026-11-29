@@ -116,6 +116,38 @@ const MINOR_CALLOUT_DURATION_MS = 560;
 const STACK_DELTA_CALLOUT_RE = /^(印|鸣|蚀|弱|烬)(\s*)\+(\d+)$/;
 const CALLOUT_HAS_DIGIT_RE = /\d/;
 
+const MAX_CACHED_IMPACT_FLASH_GRADIENTS_PER_CTX = 64;
+const impactFlashGradientCacheByCtx = new WeakMap<
+  CanvasRenderingContext2D,
+  Map<string, CanvasGradient>
+>();
+
+function getCachedImpactFlashGradient(
+  ctx: CanvasRenderingContext2D,
+  secondaryColor: string,
+  color: string,
+): CanvasGradient {
+  let cache = impactFlashGradientCacheByCtx.get(ctx);
+  if (cache === undefined) {
+    cache = new Map<string, CanvasGradient>();
+    impactFlashGradientCacheByCtx.set(ctx, cache);
+  }
+  const key = `${secondaryColor}|${color}`;
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const grad = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1);
+  grad.addColorStop(0, withAlpha(WARM_IVORY_GLOW, 0.78));
+  grad.addColorStop(0.48, withAlpha(secondaryColor, 0.42));
+  grad.addColorStop(1, withAlpha(color, 0));
+  if (cache.size >= MAX_CACHED_IMPACT_FLASH_GRADIENTS_PER_CTX) {
+    cache.clear();
+  }
+  cache.set(key, grad);
+  return grad;
+}
+
 type ParticleKind =
   | 'diamond'
   | 'ink_drop'
@@ -3008,11 +3040,11 @@ export class BattleVfxDirector {
         if (candX - halfW < 790 && drawY + halfH > 424) {
           return true;
         }
-        // Never overlap foeBack creature crown & shatter ring (918..1014, 280..382)
+        // Never overlap foeBack `[J] 越排目标` pill (916..1016, 262..282), creature crown & shatter ring (256..382)
         if (
-          candX + halfW > 918 &&
-          candX - halfW < 1014 &&
-          drawY + halfH > 280 &&
+          candX + halfW > 916 &&
+          candX - halfW < 1016 &&
+          drawY + halfH > 256 &&
           drawY - halfH < 382
         ) {
           return true;
@@ -3264,8 +3296,8 @@ export class BattleVfxDirector {
     const maxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - candHalfW - 12);
     const jitterX = (rng() * 2 - 1) * 10;
     const baseX = clamp(x + jitterX, minX, maxX);
-    // Keep back-row foe burst callouts elevated clear of the back-foe shatter ring (y <= 264)
-    const baseY = baseX > 880 ? Math.min(y, 264) : y;
+    // Keep back-row foe burst callouts elevated clear of `[J] 越排目标` pill (y=262..282) & crown (y <= 236)
+    const baseY = baseX > 880 ? Math.min(y, 236) : y;
     const resolved = findClearPosition(baseX, baseY, candHalfW, candHalfH, -1, startAge);
 
     this.callouts.push({
@@ -4518,19 +4550,22 @@ export class BattleVfxDirector {
     if (alpha <= 0.01) return;
 
     const coreR = (30 + 20 * e) * effect.scale;
+    const safeCoreR = Math.max(1, coreR);
     ctx.save();
     ctx.translate(effect.x, effect.y);
 
-    // Tight target-localized warm ivory-gold & elemental radial core burst (NEVER full-screen)
+    // Tight target-localized warm ivory-gold & elemental radial core burst (NEVER full-screen; cached per-ctx)
     if (typeof ctx.createRadialGradient === 'function') {
-      const grad = ctx.createRadialGradient(0, 0, Math.max(0.5, coreR * 0.08), 0, 0, coreR);
-      grad.addColorStop(0, withAlpha(WARM_IVORY_GLOW, alpha * 0.78));
-      grad.addColorStop(0.48, withAlpha(effect.secondaryColor, alpha * 0.42));
-      grad.addColorStop(1, withAlpha(effect.color, 0));
+      const grad = getCachedImpactFlashGradient(ctx, effect.secondaryColor, effect.color);
+      const prevAlpha = Number.isFinite(ctx.globalAlpha) ? clamp(ctx.globalAlpha, 0, 1) : 1;
+      ctx.save();
+      ctx.scale(safeCoreR, safeCoreR);
+      ctx.globalAlpha = clamp(prevAlpha * alpha, 0, 1);
       ctx.beginPath();
-      ctx.arc(0, 0, coreR, 0, Math.PI * 2);
+      ctx.arc(0, 0, 1, 0, Math.PI * 2);
       ctx.fillStyle = grad;
       ctx.fill();
+      ctx.restore();
     } else {
       ctx.beginPath();
       ctx.arc(0, 0, coreR * 0.65, 0, Math.PI * 2);

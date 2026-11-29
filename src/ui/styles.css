@@ -87,6 +87,8 @@
 .nc-codex-backdrop *,
 .nc-shrine-backdrop,
 .nc-shrine-backdrop *,
+.nc-sanctuary-backdrop,
+.nc-sanctuary-backdrop *,
 .nc-settlement-backdrop,
 .nc-settlement-backdrop *,
 .nc-pact-replace-backdrop,
@@ -97,6 +99,7 @@
 .nc-hud [hidden],
 .nc-codex-backdrop [hidden],
 .nc-shrine-backdrop [hidden],
+.nc-sanctuary-backdrop [hidden],
 .nc-settlement-backdrop [hidden],
 .nc-pact-replace-backdrop [hidden] {
   display: none !important;
@@ -105,6 +108,7 @@
 .nc-hud,
 .nc-codex-backdrop,
 .nc-shrine-backdrop,
+.nc-sanctuary-backdrop,
 .nc-settlement-backdrop,
 .nc-pact-replace-backdrop {
   font-family: var(--nc-font-sans);
@@ -166,6 +170,7 @@
 .nc-filter-chip:focus-visible,
 .nc-codex-card:focus-visible,
 .nc-shrine-card:focus-visible,
+.nc-sanctuary-card:focus-visible,
 .nc-pact-replace-slot:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: 2px;
@@ -3056,7 +3061,7 @@
   padding: 2px 10px;
   border-radius: 2px;
   background: rgba(35, 78, 82, 0.45);
-  border: 1px solid var(--nc-jade-mid);
+  border: 1px solid var(--nc-ally-teal);
   color: var(--nc-jade-bright);
   font-size: var(--nc-fs-xs);
   font-weight: 700;
@@ -3213,7 +3218,7 @@
 
 .nc-shrine-effect--upside {
   background: rgba(35, 78, 82, 0.34);
-  border: 1px solid var(--nc-jade-mid);
+  border: 1px solid var(--nc-ally-teal);
 }
 
 .nc-shrine-effect--downside {
@@ -3391,7 +3396,6 @@
   box-shadow:
     inset 0 0 0 1px var(--nc-jade-mid),
     0 10px 24px rgba(11, 15, 26, 0.6);
-  outline: none;
 }
 
 .nc-sanctuary-card--kindle:hover,
@@ -3473,7 +3477,7 @@
 
 .nc-sanctuary-effect--upside {
   background: rgba(35, 78, 82, 0.34);
-  border: 1px solid var(--nc-jade-mid);
+  border: 1px solid var(--nc-ally-teal);
 }
 
 .nc-sanctuary-effect--downside {
