@@ -698,8 +698,17 @@ export function mountCodexModal(
   let detailScrollRafId: number | null = null;
   let lastDetailHasMoreBelow = false;
 
+  function cancelDetailScrollRaf(): void {
+    if (detailScrollRafId !== null) {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(detailScrollRafId);
+      }
+      detailScrollRafId = null;
+    }
+  }
+
   function syncDetailScrollCue(): void {
-    if (destroyed) {
+    if (destroyed || !openState) {
       return;
     }
     const maxScroll = detailPane.scrollHeight - detailPane.clientHeight;
@@ -715,20 +724,28 @@ export function mountCodexModal(
   }
 
   function scheduleDetailScrollCue(): void {
+    if (destroyed || !openState) {
+      return;
+    }
     syncDetailScrollCue();
     if (
       typeof window !== 'undefined' &&
       typeof window.requestAnimationFrame === 'function'
     ) {
-      if (detailScrollRafId !== null && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(detailScrollRafId);
-      }
+      cancelDetailScrollRaf();
       detailScrollRafId = window.requestAnimationFrame(() => {
         detailScrollRafId = null;
         syncDetailScrollCue();
       });
     }
   }
+
+  const onWindowResize = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
+    scheduleDetailScrollCue();
+  };
 
   function renderDetailPanel(entry: CodexEntryView | null): void {
     releaseCanvases(detailCanvases);
@@ -1951,8 +1968,8 @@ export function mountCodexModal(
   closeBtn.addEventListener('click', onCloseBtnClick);
   guideLocateBtn.addEventListener('click', onGuideLocateClick);
   guideMissingBtn.addEventListener('click', onGuideMissingClick);
-  detailPane.addEventListener('scroll', syncDetailScrollCue);
-  window.addEventListener('resize', syncDetailScrollCue);
+  detailPane.addEventListener('scroll', syncDetailScrollCue, { passive: true });
+  window.addEventListener('resize', onWindowResize);
   window.addEventListener('keydown', onWindowKeyDown, true);
 
   container.appendChild(backdrop);
@@ -2035,6 +2052,7 @@ export function mountCodexModal(
       return;
     }
     openState = false;
+    cancelDetailScrollRaf();
     backdrop.hidden = true;
     if (previouslyFocused && previouslyFocused.isConnected) {
       previouslyFocused.focus();
@@ -2063,14 +2081,9 @@ export function mountCodexModal(
     guideLocateBtn.removeEventListener('click', onGuideLocateClick);
     guideMissingBtn.removeEventListener('click', onGuideMissingClick);
     detailPane.removeEventListener('scroll', syncDetailScrollCue);
-    window.removeEventListener('resize', syncDetailScrollCue);
+    window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('keydown', onWindowKeyDown, true);
-    if (detailScrollRafId !== null) {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(detailScrollRafId);
-      }
-      detailScrollRafId = null;
-    }
+    cancelDetailScrollRaf();
     releaseCanvases(detailCanvases);
     detailCanvases = [];
     for (const cachedCard of cardCacheBySpecies.values()) {
