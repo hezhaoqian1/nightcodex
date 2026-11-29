@@ -4,7 +4,7 @@
  */
 
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../render/coords';
-import { PALETTE } from '../render/palette';
+import { ELEMENT_LABELS, PALETTE, type ElementId } from '../render/palette';
 import type {
   BattleState,
   ContentPack,
@@ -299,6 +299,41 @@ export interface WeaknessBenchAllyHint {
   readonly slotNumber: number;
   readonly name: string;
   readonly skillName: string;
+}
+
+export interface WeaknessBenchAllyRiskHint extends WeaknessBenchAllyHint {
+  readonly counteredByEnemyElement: ElementId | null;
+}
+
+const WUXING_ADVANTAGE_TARGET: Readonly<Record<ElementId, ElementId>> = {
+  metal: 'wood',
+  wood: 'earth',
+  earth: 'water',
+  water: 'fire',
+  fire: 'metal',
+};
+
+/**
+ * Pure read-only helper returning the element of the first living enemy that has
+ * WuXing advantage against `defenderElement`, or `null` when uncountered.
+ */
+export function findCounteringLivingEnemyElement(
+  battle: BattleState | null,
+  defenderElement: ElementId,
+): ElementId | null {
+  if (!battle) {
+    return null;
+  }
+  const enemies: readonly CreatureInstance[] = Array.isArray(battle.enemies) ? battle.enemies : [];
+  for (const foe of enemies) {
+    if (!foe || !Number.isFinite(foe.hp) || foe.hp <= 0) {
+      continue;
+    }
+    if (WUXING_ADVANTAGE_TARGET[foe.element] === defenderElement) {
+      return foe.element;
+    }
+  }
+  return null;
 }
 
 type WeaknessSkillGate = 'charge' | 'cooldown' | 'stacks' | 'hp_pct' | 'other' | null;
@@ -742,16 +777,17 @@ export function unitHasWeaknessSkill(
 }
 
 /**
- * Pure helper that checks whether the active ally currently lacks an immediately usable
- * weakness-applying skill and, if so, finds the first living bench ally whose weakness skill
- * will actually be ready to cast on switch-in (mirroring sim turn-advance semantics for
- * living switches vs zero-advance forced switches when the active ally has fainted).
+ * WuXing-counter-aware helper checking whether the active ally lacks an immediately usable
+ * weakness-applying skill and, if so, selecting a living bench ally whose weakness skill
+ * will be ready to cast on switch-in (mirroring sim turn-advance semantics).
+ * When multiple bench allies qualify, prefers one NOT countered by any living enemy;
+ * otherwise returns the first countered candidate with `counteredByEnemyElement` populated.
  */
-export function findWeaknessBenchAlly(
+export function findWeaknessBenchAllyWithRisk(
   state: RunState,
   snapshot: UiViewModel,
   content?: ContentPack,
-): WeaknessBenchAllyHint | null {
+): WeaknessBenchAllyRiskHint | null {
   const members = state.party?.members;
   if (!Array.isArray(members) || members.length === 0) {
     return null;
@@ -781,6 +817,7 @@ export function findWeaknessBenchAlly(
 
   // Living switch consumes a turn (CD -1, enemy corrode -1); forced switch when active fainted does not.
   const switchAdvancesTurn = activeAlive;
+  let firstCounteredFallback: WeaknessBenchAllyRiskHint | null = null;
 
   for (let idx = 0; idx < members.length; idx += 1) {
     if (idx === activeIndex) {
@@ -810,14 +847,43 @@ export function findWeaknessBenchAlly(
         ? content.species.find((s) => s.id === member.speciesId)?.name
         : undefined) ??
       member.speciesId;
-    return {
+    const counteredByEnemyElement = findCounteringLivingEnemyElement(state.battle, member.element);
+    const candidate: WeaknessBenchAllyRiskHint = {
       slotNumber: idx + 1,
       name: displayName,
       skillName: readySkill.skillName,
+      counteredByEnemyElement,
     };
+    if (counteredByEnemyElement === null) {
+      return candidate;
+    }
+    if (firstCounteredFallback === null) {
+      firstCounteredFallback = candidate;
+    }
   }
 
-  return null;
+  return firstCounteredFallback;
+}
+
+/**
+ * Pure helper that checks whether the active ally currently lacks an immediately usable
+ * weakness-applying skill and, if so, finds the best living bench ally (preferring one not
+ * countered by any living enemy) whose weakness skill will be ready to cast on switch-in.
+ */
+export function findWeaknessBenchAlly(
+  state: RunState,
+  snapshot: UiViewModel,
+  content?: ContentPack,
+): WeaknessBenchAllyHint | null {
+  const resolved = findWeaknessBenchAllyWithRisk(state, snapshot, content);
+  if (resolved === null) {
+    return null;
+  }
+  return {
+    slotNumber: resolved.slotNumber,
+    name: resolved.name,
+    skillName: resolved.skillName,
+  };
 }
 
 /**
@@ -878,25 +944,39 @@ export function resolveExploreOnboardingHint(
 
     // When active ally has fainted, combat.ts rejects skills & [P] (`no_active_creature`) until switched.
     if (activeFainted) {
-      const livingBenchIdx = members.findIndex(
+      const uncounteredLivingBenchIdx = members.findIndex(
+        (m, idx) =>
+          idx !== state.party.activeIndex &&
+          m !== undefined &&
+          Number.isFinite(m.hp) &&
+          m.hp > 0 &&
+          findCounteringLivingEnemyElement(state.battle, m.element) === null,
+      );
+      const firstLivingBenchIdx = members.findIndex(
         (m, idx) =>
           idx !== state.party.activeIndex &&
           m !== undefined &&
           Number.isFinite(m.hp) &&
           m.hp > 0,
       );
+      const livingBenchIdx =
+        uncounteredLivingBenchIdx >= 0 ? uncounteredLivingBenchIdx : firstLivingBenchIdx;
       if (livingBenchIdx < 0) {
         return null;
       }
       const needsWeaknessSetup =
         conditionMet === false || (primaryFoe.weakness === 0 && (isUntouched || chancePct < 40));
       if (needsWeaknessSetup) {
-        const bench = findWeaknessBenchAlly(state, snapshot, content);
+        const bench = findWeaknessBenchAllyWithRisk(state, snapshot, content);
         if (bench !== null) {
+          const counterWarn =
+            bench.counteredByEnemyElement !== null
+              ? `（注意遭${ELEMENT_LABELS[bench.counteredByEnemyElement]}行克制，换入不耗回合但后续承伤较高）`
+              : '';
           return {
             mode: 'battle_attack',
             stepTag: '首战指引 · 2/2',
-            text: `当前主战已倒下：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`,
+            text: `当前主战已倒下：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`,
             highlightAction: 'skill0',
           };
         }
@@ -925,7 +1005,7 @@ export function resolveExploreOnboardingHint(
     }
 
     if (primaryFoe.weakness === 0 && (isUntouched || chancePct < 40)) {
-      const bench = findWeaknessBenchAlly(state, snapshot, content);
+      const bench = findWeaknessBenchAllyWithRisk(state, snapshot, content);
       const activeView =
         activeMember !== undefined
           ? findPartyUnitView(snapshot, activeMember, state.party.activeIndex)
@@ -941,11 +1021,15 @@ export function resolveExploreOnboardingHint(
       );
 
       if (bench !== null) {
+        const counterWarn =
+          bench.counteredByEnemyElement !== null
+            ? `（注意遭${ELEMENT_LABELS[bench.counteredByEnemyElement]}行克制，换入承伤较高）`
+            : '';
         const text = isUntouched
-          ? `先按 [J] 出招（双敌按 [Tab] 切目标），或按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
+          ? `先按 [J] 出招（双敌按 [Tab] 切目标），或按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`
           : activeWeaknessSkills.length === 0
-            ? `当前主战无挂弱技：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`
-            : `当前主战暂无可用挂弱技：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+            ? `当前主战无挂弱技：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`
+            : `当前主战暂无可用挂弱技：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`;
         return {
           mode: 'battle_attack',
           stepTag: '首战指引 · 2/2',

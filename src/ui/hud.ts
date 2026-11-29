@@ -402,6 +402,7 @@ interface PartySlotRefs {
   readonly chargeBadge: HTMLSpanElement;
   readonly chargeCanvas: HTMLCanvasElement;
   readonly chargeText: HTMLSpanElement;
+  readonly switchBadge: HTMLSpanElement;
   readonly statusPillsWrap: HTMLSpanElement;
   readonly onClick: () => void;
   portraitKey: string;
@@ -411,6 +412,7 @@ interface PartySlotRefs {
   shieldDrawn: boolean;
   weakDrawn: boolean;
   chargeKey: string;
+  switchForecastKey: string;
   statusKey: string;
 }
 
@@ -512,11 +514,15 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   chargeBadge.appendChild(chargeCanvas);
   chargeBadge.appendChild(chargeText);
 
+  const switchBadge = createEl('span', 'nc-switch-badge nc-num');
+  switchBadge.hidden = true;
+
   const statusPillsWrap = createEl('span', 'nc-status-pills');
   statusPillsWrap.hidden = true;
 
   statusRow.appendChild(weaknessBadge);
   statusRow.appendChild(chargeBadge);
+  statusRow.appendChild(switchBadge);
   statusRow.appendChild(statusPillsWrap);
   contentWrap.appendChild(statusRow);
 
@@ -554,6 +560,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     chargeBadge,
     chargeCanvas,
     chargeText,
+    switchBadge,
     statusPillsWrap,
     onClick,
     portraitKey: '',
@@ -563,8 +570,20 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     shieldDrawn: false,
     weakDrawn: false,
     chargeKey: '',
+    switchForecastKey: '',
     statusKey: '',
   };
+}
+
+function clearPartySlotSwitchBadge(slot: PartySlotRefs): void {
+  if (slot.switchForecastKey === '' && slot.switchBadge.hidden) {
+    return;
+  }
+  slot.switchForecastKey = '';
+  slot.switchBadge.hidden = true;
+  slot.switchBadge.textContent = '';
+  slot.switchBadge.title = '';
+  slot.switchBadge.className = 'nc-switch-badge nc-num';
 }
 
 function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index: number): void {
@@ -581,6 +600,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.shieldText.textContent = '';
     slot.weaknessBadge.hidden = true;
     slot.weaknessText.textContent = '';
+    clearPartySlotSwitchBadge(slot);
     if (slot.statusKey !== '') {
       slot.statusPillsWrap.replaceChildren();
       slot.statusKey = '';
@@ -601,8 +621,9 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   const safeHp = safeInt(unit.hp, 0);
   const safeMaxHp = safeInt(unit.maxHp, 1);
   const safeShield = safeInt(unit.shield, 0);
+  const isFainted = safeHp <= 0;
 
-  slot.button.disabled = safeHp <= 0;
+  slot.button.disabled = isFainted;
   slot.button.className = unit.isActive
     ? 'nc-party-slot nc-party-slot--active'
     : 'nc-party-slot';
@@ -617,14 +638,19 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
           .join('；')
       : '';
   const affixSummaryAria = affixDetails.length > 0 ? `，词条：${affixDetails}` : '';
-  slot.button.setAttribute(
-    'aria-label',
-    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}`,
-  );
-  slot.button.title =
+  const forecast = !isFainted && !unit.isActive ? unit.switchForecast : undefined;
+  const forecastTooltip =
+    forecast !== undefined && forecast.tooltip.trim().length > 0 ? forecast.tooltip.trim() : '';
+  const forecastSummaryAria = forecastTooltip.length > 0 ? `，${forecastTooltip}` : '';
+  const baseTitle =
     affixDetails.length > 0
       ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
       : `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）`;
+  slot.button.setAttribute(
+    'aria-label',
+    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${forecastSummaryAria}`,
+  );
+  slot.button.title = forecastTooltip.length > 0 ? `${baseTitle} · ${forecastTooltip}` : baseTitle;
   slot.activeSeal.hidden = !unit.isActive;
   slot.emptyLabel.hidden = true;
   slot.contentWrap.style.display = 'flex';
@@ -714,7 +740,6 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   }
 
   // Dual HP + Shield bars & tabular readout
-  const isFainted = safeHp <= 0;
   const isLowHp = safeHp > 0 && safeHp / safeMaxHp <= 0.3;
   slot.hpText.textContent = isFainted
     ? `${safeHp}/${safeMaxHp} · 已退场`
@@ -749,6 +774,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   if (isFainted) {
     slot.weaknessBadge.hidden = true;
     slot.chargeBadge.hidden = true;
+    clearPartySlotSwitchBadge(slot);
     if (slot.statusKey !== 'fainted') {
       slot.statusKey = 'fainted';
       slot.statusPillsWrap.replaceChildren();
@@ -780,6 +806,30 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
         color: isChargeFull ? PALETTE.amberBright : PALETTE.textSecondary,
       });
     }
+  }
+
+  // Compact battle switch-in matchup & incoming-risk badge (living bench allies only; memoized, zero canvases)
+  const rawBadgeLabel = forecast?.badgeLabel?.trim() ?? '';
+  if (forecast !== undefined && rawBadgeLabel.length > 0) {
+    const tone =
+      forecast.badgeTone ??
+      (forecast.lethalRisk
+        ? 'lethal'
+        : forecast.matchup === 'disadvantage'
+          ? 'disadvantage'
+          : forecast.matchup === 'advantage'
+            ? 'advantage'
+            : 'risk');
+    const nextSwitchKey = `${tone}|${rawBadgeLabel}|${forecastTooltip}`;
+    if (slot.switchForecastKey !== nextSwitchKey) {
+      slot.switchForecastKey = nextSwitchKey;
+      slot.switchBadge.hidden = false;
+      slot.switchBadge.className = `nc-switch-badge nc-switch-badge--${tone} nc-num`;
+      slot.switchBadge.textContent = rawBadgeLabel;
+      slot.switchBadge.title = forecastTooltip;
+    }
+  } else {
+    clearPartySlotSwitchBadge(slot);
   }
 
   // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)

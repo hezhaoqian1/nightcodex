@@ -27,6 +27,7 @@ import type {
   SkillDef,
   SpeciesDef,
   StatusEffectState,
+  WuXingRelation,
 } from '../sim/index';
 import type {
   AffixView,
@@ -50,11 +51,13 @@ import type {
   SkillSlotView,
   StatusEffectView,
   StatusTone,
+  SwitchBadgeTone,
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
   UnitBondBadgeView,
   UnitClanTelemetryView,
+  UnitSwitchForecastView,
   UnitView,
 } from './viewModel';
 
@@ -793,6 +796,231 @@ function projectUnitClanTelemetry(
   };
 }
 
+const WUXING_ADVANTAGE_BP = 13500;
+const WUXING_NEUTRAL_BP = 10000;
+const WUXING_DISADVANTAGE_BP = 7500;
+
+const WUXING_ADVANTAGE_TARGET: Readonly<Record<Element, Element>> = {
+  metal: 'wood',
+  wood: 'earth',
+  earth: 'water',
+  water: 'fire',
+  fire: 'metal',
+};
+
+function resolveWuXingRelationView(
+  attackElement: Element,
+  defenderElement: Element,
+): WuXingRelation {
+  if (WUXING_ADVANTAGE_TARGET[attackElement] === defenderElement) {
+    return 'advantage';
+  }
+  if (WUXING_ADVANTAGE_TARGET[defenderElement] === attackElement) {
+    return 'disadvantage';
+  }
+  return 'neutral';
+}
+
+function wuxingMultiplierBpView(relation: WuXingRelation): number {
+  if (relation === 'advantage') {
+    return WUXING_ADVANTAGE_BP;
+  }
+  if (relation === 'disadvantage') {
+    return WUXING_DISADVANTAGE_BP;
+  }
+  return WUXING_NEUTRAL_BP;
+}
+
+function computeUnitSwitchForecast(
+  benchUnit: CreatureInstance,
+  state: RunState,
+  benchSkills: readonly SkillSlotView[],
+  index: ContentIndex,
+): UnitSwitchForecastView | undefined {
+  const battle = state.battle;
+  if (state.phase !== 'battle' || battle === null) {
+    return undefined;
+  }
+  const benchHp = safeNonNegInt(benchUnit.hp, 0);
+  if (benchHp <= 0) {
+    return undefined;
+  }
+  const livingEnemies = (battle.enemies ?? []).filter((e) => Number.isFinite(e.hp) && e.hp > 0);
+  if (livingEnemies.length === 0) {
+    return undefined;
+  }
+
+  let counteredByEnemyElement: Element | null = null;
+  for (const foe of livingEnemies) {
+    if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
+      counteredByEnemyElement = foe.element;
+      break;
+    }
+  }
+
+  const primaryFoe =
+    (battle.pactTargetUid !== null
+      ? livingEnemies.find((e) => e.uid === battle.pactTargetUid)
+      : undefined) ??
+    livingEnemies.find((e) => e.row === 'front') ??
+    livingEnemies[0];
+
+  let countersEnemyElement: Element | null = null;
+  if (
+    primaryFoe !== undefined &&
+    resolveWuXingRelationView(benchUnit.element, primaryFoe.element) === 'advantage'
+  ) {
+    countersEnemyElement = primaryFoe.element;
+  } else {
+    for (const foe of livingEnemies) {
+      if (resolveWuXingRelationView(benchUnit.element, foe.element) === 'advantage') {
+        countersEnemyElement = foe.element;
+        break;
+      }
+    }
+  }
+
+  const matchup: WuXingRelation =
+    counteredByEnemyElement !== null
+      ? 'disadvantage'
+      : countersEnemyElement !== null
+        ? 'advantage'
+        : 'neutral';
+
+  const activeMember = state.party.members[state.party.activeIndex];
+  const isForcedSwitch =
+    activeMember === undefined || !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
+
+  let estimatedIncomingDamage = 0;
+  if (!isForcedSwitch) {
+    const livingByUid = new Map<string, CreatureInstance>();
+    for (const foe of livingEnemies) {
+      livingByUid.set(foe.uid, foe);
+    }
+    for (const intent of battle.enemyIntents ?? []) {
+      if (
+        !intent ||
+        intent.targetSide === 'enemy' ||
+        !Number.isFinite(intent.estimatedDamage) ||
+        intent.estimatedDamage <= 0
+      ) {
+        continue;
+      }
+      const actor = livingByUid.get(intent.actorUid);
+      if (actor === undefined) {
+        continue;
+      }
+      const rawDamage = Math.max(1, Math.round(intent.estimatedDamage));
+      const attackElement = index.skillsById.get(intent.skillId)?.element ?? actor.element;
+      const activeMultBp = wuxingMultiplierBpView(
+        resolveWuXingRelationView(attackElement, activeMember.element),
+      );
+      const benchMultBp = wuxingMultiplierBpView(
+        resolveWuXingRelationView(attackElement, benchUnit.element),
+      );
+      const adjusted = Math.max(
+        1,
+        Math.floor((rawDamage * benchMultBp + Math.floor(activeMultBp / 2)) / activeMultBp),
+      );
+      estimatedIncomingDamage += adjusted;
+    }
+  }
+
+  const benchShield = safeNonNegInt(benchUnit.shield, 0);
+  const estimatedNetDamage = isForcedSwitch
+    ? 0
+    : Math.max(0, estimatedIncomingDamage - benchShield);
+  const heavyThreshold = Math.floor((benchHp * 45 + 99) / 100);
+  const lethalRisk = !isForcedSwitch && estimatedIncomingDamage > 0 && estimatedNetDamage >= benchHp;
+  const heavyDamageRisk =
+    !isForcedSwitch && estimatedIncomingDamage > 0 && estimatedNetDamage >= heavyThreshold;
+
+  let highRisk = false;
+  let badgeLabel: string | null = null;
+  let badgeTone: SwitchBadgeTone | null = null;
+
+  if (isForcedSwitch) {
+    highRisk = false;
+    if (matchup === 'disadvantage') {
+      badgeLabel = '遭克 ▼';
+      badgeTone = 'disadvantage';
+    } else if (matchup === 'advantage') {
+      badgeLabel = '克敌 ▲';
+      badgeTone = 'advantage';
+    }
+  } else if (matchup === 'disadvantage') {
+    highRisk = true;
+    badgeLabel = lethalRisk ? '危·致死' : '遭克 ▼';
+    badgeTone = lethalRisk ? 'lethal' : 'disadvantage';
+  } else if (lethalRisk) {
+    highRisk = true;
+    badgeLabel = '危·致死';
+    badgeTone = 'lethal';
+  } else if (matchup === 'advantage') {
+    highRisk = heavyDamageRisk;
+    badgeLabel = '克敌 ▲';
+    badgeTone = 'advantage';
+  } else if (heavyDamageRisk) {
+    highRisk = true;
+    badgeLabel = '承压 !';
+    badgeTone = 'risk';
+  }
+
+  const unitName = resolveNameWithIndex(benchUnit.speciesId, index);
+  const skillsSummary =
+    benchSkills.length > 0
+      ? `招式：${benchSkills.map((sk) => `[${sk.keyHint}]${sk.name}`).join(' / ')}`
+      : '';
+
+  const matchupSummary =
+    matchup === 'disadvantage' && counteredByEnemyElement !== null
+      ? countersEnemyElement !== null
+        ? `遭敌方${ELEMENT_LABELS[counteredByEnemyElement]}行克制（×1.35），同时克制${ELEMENT_LABELS[countersEnemyElement]}行`
+        : `遭敌方${ELEMENT_LABELS[counteredByEnemyElement]}行克制（×1.35）`
+      : matchup === 'advantage' && countersEnemyElement !== null
+        ? `克制敌方${ELEMENT_LABELS[countersEnemyElement]}行（×1.35）`
+        : '五行持平';
+
+  let tooltip: string;
+  if (isForcedSwitch) {
+    const parts: string[] = [
+      `主战已退场：切入「${unitName}」不耗回合（免受本回合敌袭）`,
+    ];
+    if (matchup !== 'neutral') {
+      parts.push(matchupSummary);
+    }
+    if (skillsSummary.length > 0) {
+      parts.push(skillsSummary);
+    }
+    tooltip = parts.join(' · ');
+  } else {
+    const damageClause =
+      estimatedIncomingDamage === 0
+        ? '换入耗1回合，本回合预计承伤 0（敌方无直伤）'
+        : benchShield > 0
+          ? `换入耗1回合，预计承伤 ${estimatedIncomingDamage}（护盾抵消 ${Math.min(estimatedIncomingDamage, benchShield)}，净伤 ${estimatedNetDamage}${lethalRisk ? '，危·致死' : ''}）`
+          : `换入耗1回合，预计承伤 ${estimatedIncomingDamage}${lethalRisk ? '（危·致死）' : ''}`;
+    tooltip =
+      skillsSummary.length > 0
+        ? `切入「${unitName}」：${matchupSummary} · ${damageClause} · ${skillsSummary}`
+        : `切入「${unitName}」：${matchupSummary} · ${damageClause}`;
+  }
+
+  return {
+    matchup,
+    counteredByEnemyElement,
+    countersEnemyElement,
+    estimatedIncomingDamage,
+    estimatedNetDamage,
+    highRisk,
+    lethalRisk,
+    isForcedSwitch,
+    badgeLabel,
+    badgeTone,
+    tooltip,
+  };
+}
+
 function projectUnit(
   unit: CreatureInstance,
   side: 'ally' | 'foe',
@@ -806,6 +1034,7 @@ function projectUnit(
   relics?: RunState['relics'],
   triggeredOnceKeys?: readonly string[],
   bondStatusBadge?: UnitBondBadgeView,
+  battleForecastState?: RunState,
 ): UnitView {
   const skills =
     side === 'ally'
@@ -822,6 +1051,10 @@ function projectUnit(
       : [];
   const statuses = Number.isFinite(unit.hp) && unit.hp > 0 ? projectStatuses(unit.statuses) : [];
   const clanTelemetry = projectUnitClanTelemetry(unit, side);
+  const switchForecast =
+    side === 'ally' && !isActive && battleForecastState !== undefined
+      ? computeUnitSwitchForecast(unit, battleForecastState, skills, index)
+      : undefined;
 
   return {
     instanceId: unit.uid,
@@ -844,6 +1077,7 @@ function projectUnit(
     ...(statuses.length > 0 ? { statuses } : {}),
     ...(clanTelemetry !== undefined ? { clanTelemetry } : {}),
     ...(bondStatusBadge !== undefined ? { bondStatusBadge } : {}),
+    ...(switchForecast !== undefined ? { switchForecast } : {}),
     affixes: unit.affixes.map((id) => projectAffix(id, index)),
     ...(skills.length > 0 ? { skills } : {}),
   };
@@ -2137,6 +2371,9 @@ function projectWithIndex(
     battleEnemies.find((e) => e.hp > 0 && e.row === 'back') ?? primaryEnemyTarget;
   const hasExplicitTarget = requestedEnemy !== undefined && requestedEnemy.hp > 0;
 
+  const battleForecastState =
+    state.phase === 'battle' && state.battle !== null ? state : undefined;
+
   const party = state.party.members.map((member, idx) =>
     projectUnit(
       member,
@@ -2150,6 +2387,8 @@ function projectWithIndex(
       hasExplicitTarget,
       state.relics,
       state.battle?.triggeredOnceKeys,
+      undefined,
+      battleForecastState,
     ),
   );
   const codex = projectCodex(state, index);
