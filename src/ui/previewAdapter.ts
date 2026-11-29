@@ -392,6 +392,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_thin_carapace', '薄壳回潮', '回合初获 6 护盾，但承受火行伤害 +15%', 'tradeoff'),
     ],
     bondHint: null,
+    minFloor: 1,
+    habitatLabel: '第 1 层',
   },
   {
     speciesId: 'moss_corrode_04',
@@ -407,6 +409,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_slow_root', '滞根', '换人离场后护盾减半', 'tradeoff'),
     ],
     bondHint: null,
+    minFloor: 1,
+    habitatLabel: '第 1–2 层',
   },
   {
     speciesId: 'rust_corrode_05',
@@ -422,6 +426,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_corrosive_aura', '锈雾蔓延', '每回合双方同时附加 1 层虚弱', 'cursed'),
     ],
     bondHint: '需在单场战斗中令其叠加至少 3 层虚弱',
+    minFloor: 2,
+    habitatLabel: '第 2–4 层',
   },
 
   // Seal clan (3)
@@ -439,6 +445,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_heavy_stele', '重铭石阶', '叠印上限 +2，但切换入场时清空充能', 'tradeoff'),
     ],
     bondHint: null,
+    minFloor: 1,
+    habitatLabel: '第 1–2 层',
   },
   {
     speciesId: 'bronze_seal_06',
@@ -454,6 +462,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_rigid_stance', '固印', '无法主动撤至后排，但初始护盾 +14', 'tradeoff'),
     ],
     bondHint: null,
+    minFloor: 2,
+    habitatLabel: '第 2–3 层',
   },
   {
     speciesId: 'stele_seal_07',
@@ -469,6 +479,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_boss_quake', '碑压四野', '每 3 回合震击前后排，但自身暴露 1 层虚弱', 'tradeoff'),
     ],
     bondHint: '第 3 层首领：须击碎三枚碑盾后方可尝试结契',
+    minFloor: 3,
+    habitatLabel: '第 3 层首领',
   },
 
   // Echo clan (3)
@@ -486,6 +498,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_glass_harmonic', '脆鸣', '护盾被击破时立刻额外获得 2 层虚弱', 'tradeoff'),
     ],
     bondHint: '需先击破其护盾',
+    minFloor: 2,
+    habitatLabel: '第 2–3 层',
   },
   {
     speciesId: 'chime_echo_09',
@@ -501,6 +515,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_hollow_bell', '空腔', '最大生命 -10%，但初始充能 +1', 'tradeoff'),
     ],
     bondHint: null,
+    minFloor: 1,
+    habitatLabel: '第 1–2 层',
   },
   {
     speciesId: 'reed_echo_10',
@@ -516,6 +532,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_wind_sway', '易散', '受金行克制时额外失去 1 点充能', 'cursed'),
     ],
     bondHint: null,
+    minFloor: 3,
+    habitatLabel: '第 3–4 层',
   },
 
   // Ember clan (3)
@@ -533,6 +551,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_scorched_core', '焦核自焚', '火行伤害 +22%，施放技能自损 8% 最大生命', 'cursed'),
     ],
     bondHint: null,
+    minFloor: 1,
+    habitatLabel: '第 1 层',
   },
   {
     speciesId: 'kiln_ember_11',
@@ -548,6 +568,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_slow_burn', '闷火', '每回合末自损 4 生命换取 1 点充能', 'tradeoff'),
     ],
     bondHint: null,
+    minFloor: 4,
+    habitatLabel: '第 4–5 层',
   },
   {
     speciesId: 'wick_ember_12',
@@ -563,6 +585,8 @@ const PREVIEW_CODEX_ENTRIES: readonly CodexEntryView[] = [
       makeAffix('afx_moth_lure', '明火招敌', '敌方首回合敌意 +5', 'cursed'),
     ],
     bondHint: null,
+    minFloor: 5,
+    habitatLabel: '第 5 层',
   },
 ];
 
@@ -575,8 +599,8 @@ const PREVIEW_CODEX: CodexView = {
   globalBonusSummary: '兽谱共鸣：下局全局加成 +2%',
   nextTarget: {
     speciesId: 'moss_corrode_04',
-    floorLabel: '第 1 层',
-    summary: '第 1 层可遇「苔蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
+    floorLabel: '第 1–2 层',
+    summary: '第 1–2 层可遇「苔蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
   },
   entries: PREVIEW_CODEX_ENTRIES,
 };

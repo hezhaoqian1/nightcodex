@@ -1562,6 +1562,15 @@ describe('3. Exhaustive mapBattleEventToSfx and all 13 procedural SfxCueIds', ()
     };
 
     const footstepPeak = measureMaxRampGain('footstep');
+    const uiClickFocusPeak = measureMaxRampGain('ui-click');
+    mockCtx.advanceTime(0.1);
+    const uiConfirmGainStart = mockCtx.gains.length;
+    expect(audio.playCue('ui-click', { variant: 'confirm' })).toBe(true);
+    const uiClickConfirmPeak = Math.max(
+      ...mockCtx.gains
+        .slice(uiConfirmGainStart)
+        .flatMap((g) => g.gain.events.map((e) => e.value ?? 0)),
+    );
     const routineLightPeak = measureMaxRampGain('hit-light');
     const routineHeavyPeak = measureMaxRampGain('hit-heavy');
     const swapPeak = measureMaxRampGain('unit-swap');
@@ -1569,10 +1578,13 @@ describe('3. Exhaustive mapBattleEventToSfx and all 13 procedural SfxCueIds', ()
     const bossGongPeak = measureMaxRampGain('boss-gong');
 
     expect(footstepPeak).toBeLessThan(0.04);
+    expect(uiClickFocusPeak).toBeLessThan(0.07);
+    expect(uiClickConfirmPeak).toBeLessThan(0.07);
     expect(routineLightPeak).toBeLessThan(0.05);
     expect(routineHeavyPeak).toBeLessThan(0.06);
     expect(swapPeak).toBeLessThan(0.06);
     expect(bindSuccessPeak).toBeGreaterThan(routineHeavyPeak * 3);
+    expect(bindSuccessPeak).toBeGreaterThan(uiClickConfirmPeak * 2.5);
     expect(defeatPeakGain).toBeGreaterThan(routineHeavyPeak * 3.5);
     expect(bossGongPeak).toBeGreaterThan(routineHeavyPeak * 6);
 

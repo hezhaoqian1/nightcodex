@@ -1213,7 +1213,7 @@ export class NightcodexAudio {
     });
   }
 
-  /** 2. `ui-click`: bamboo/jade tap sine (D4 293.66Hz; confirm adds A4 440.00Hz +35ms), atk 3ms, dec 45–85ms, peak 0.14 */
+  /** 2. `ui-click`: tactile restrained jade tap sine (D4 293.66Hz; confirm adds A4 440.00Hz +35ms), atk 4ms, dec 45–85ms, peak ~0.06 */
   private playUiClick(
     ctx: AudioContext,
     dest: GainNode,
@@ -1228,18 +1228,18 @@ export class NightcodexAudio {
       setParamValue(firstOsc.frequency, PENTATONIC_D_HZ.D4 * pitch, t);
 
       const firstDecay = variant === 'confirm' ? 0.055 : 0.045;
-      const firstPeak = variant === 'confirm' ? 0.11 : 0.14;
+      const firstPeak = variant === 'confirm' ? 0.048 : 0.052;
 
       const firstGain = ctx.createGain();
       nodes.push(firstGain);
       setParamValue(firstGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(firstGain.gain, firstPeak, t + 0.003);
-      expRampParam(firstGain.gain, MIN_EXP_GAIN, t + 0.003 + firstDecay);
+      linearRampParam(firstGain.gain, firstPeak, t + 0.004);
+      expRampParam(firstGain.gain, MIN_EXP_GAIN, t + 0.004 + firstDecay);
 
       firstOsc.connect(firstGain);
       firstGain.connect(dest);
       firstOsc.start(t);
-      firstOsc.stop(t + 0.006 + firstDecay);
+      firstOsc.stop(t + 0.008 + firstDecay);
 
       if (variant === 'confirm') {
         const t2 = t + 0.035;
@@ -1251,7 +1251,7 @@ export class NightcodexAudio {
         const secondGain = ctx.createGain();
         nodes.push(secondGain);
         setParamValue(secondGain.gain, MIN_EXP_GAIN, t2);
-        linearRampParam(secondGain.gain, 0.13, t2 + 0.003);
+        linearRampParam(secondGain.gain, 0.058, t2 + 0.004);
         expRampParam(secondGain.gain, MIN_EXP_GAIN, t2 + 0.088);
 
         secondOsc.connect(secondGain);
@@ -1391,7 +1391,7 @@ export class NightcodexAudio {
   ): void {
     const elMul = getElementFilterMultiplier(element);
     this.runTrackedVoice((sources, nodes) => {
-      // Scaled heavy impact body so impact + bronze chime sums cleanly at 0.34 in one atomic voice
+      // Scaled heavy impact body so impact + bronze chime sums cleanly around ~0.09 in one atomic voice
       this.appendHitHeavyLayers(ctx, dest, t, 0.72, element, sources, nodes);
 
       const chimeLp = ctx.createBiquadFilter();
