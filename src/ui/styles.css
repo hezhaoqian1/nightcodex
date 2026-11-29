@@ -1023,15 +1023,18 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px 6px;
+  min-height: 22px;
+  max-height: 44px;
+  overflow: hidden;
+  gap: 2px 4px;
 }
 
 .nc-status-badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   max-width: 100%;
-  padding: 1px 6px;
+  padding: 1px 5px;
   border-radius: 2px;
   font-size: var(--nc-fs-xs);
   line-height: 1.35;
@@ -1056,9 +1059,11 @@
 .nc-status-pills {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
   max-width: 100%;
-  gap: 4px;
+  overflow: hidden;
+  gap: 3px;
 }
 
 .nc-status-badge--corrode {
@@ -1644,7 +1649,7 @@
 
 .nc-codex-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
   gap: 9px;
 }
 
@@ -2137,7 +2142,7 @@
 .nc-coach-strip--battle {
   right: var(--nc-safe-pad);
   bottom: 144px;
-  width: min(476px, calc(100% - 804px));
+  width: min(460px, calc(100% - 816px));
   flex-wrap: nowrap;
 }
 
@@ -2489,12 +2494,12 @@
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 3px;
   margin-top: 2px;
 }
 
 .nc-codex-card-role {
-  padding: 1px 6px;
+  padding: 1px 4px;
   border-radius: 2px;
   background: rgba(25, 34, 56, 0.92);
   border: 1px solid var(--nc-border-strong);
@@ -2505,7 +2510,7 @@
 }
 
 .nc-codex-card-floor {
-  padding: 1px 6px;
+  padding: 1px 4px;
   border-radius: 2px;
   background: rgba(14, 20, 34, 0.9);
   border: 1px solid var(--nc-border-strong);

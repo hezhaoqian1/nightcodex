@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { NightcodexAudio } from '../audio/synth';
+import { mapBattleEventToSfx, NightcodexAudio } from '../audio/synth';
 import { CONTENT_PACK } from '../data/content-pack';
 import {
   BATTLE_FIXED_ANCHORS,
@@ -759,6 +759,7 @@ export class ExploreScene extends Phaser.Scene {
       const bootPlan = resolveBootPlan(bootQuery, metaRes, runRes, {
         defaultSeed: DEFAULT_SEED,
         defaultFloors: DEFAULT_MAX_FLOORS,
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
       });
 
       const metaDegraded =
@@ -775,6 +776,24 @@ export class ExploreScene extends Phaser.Scene {
         this.runState = bootPlan.resumedState;
         this.activeBattleEncounterId = bootPlan.resumedState.battle?.encounterId ?? null;
         this.hasSavedProgress = true;
+        const resumedHealed =
+          runRes.status === 'ok' &&
+          bootPlan.resumedState.codex.totalSpeciesCount !==
+            runRes.data.state.codex.totalSpeciesCount;
+        if (resumedHealed && this.persistRun) {
+          saveRunState(this.runState);
+        }
+        if (
+          this.persistMeta &&
+          !metaDegraded &&
+          this.metaProgress !== null &&
+          this.metaProgress.codex.totalSpeciesCount !== this.runState.codex.totalSpeciesCount
+        ) {
+          this.metaProgress = mergeMetaFromRun(this.metaProgress, this.runState, {
+            authoritativeTotalSpecies: CONTENT_PACK.species.length,
+          });
+          saveMetaProgress(this.metaProgress);
+        }
       } else {
         this.runState = createRun(bootPlan.seed, {
           starterParty: DEFAULT_STARTER_PARTY,
@@ -794,8 +813,15 @@ export class ExploreScene extends Phaser.Scene {
             this.saveWriteFailed = true;
           }
         }
-        if (this.persistMeta && this.metaProgress === null && !metaDegraded) {
-          this.metaProgress = mergeMetaFromRun(null, this.runState);
+        if (
+          this.persistMeta &&
+          !metaDegraded &&
+          (this.metaProgress === null ||
+            this.metaProgress.codex.totalSpeciesCount !== this.runState.codex.totalSpeciesCount)
+        ) {
+          this.metaProgress = mergeMetaFromRun(this.metaProgress, this.runState, {
+            authoritativeTotalSpecies: CONTENT_PACK.species.length,
+          });
           const metaWrite = saveMetaProgress(this.metaProgress);
           if (metaWrite.ok) {
             this.hasSavedProgress = true;
@@ -1338,7 +1364,9 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     if (this.persistMeta) {
-      this.metaProgress = mergeMetaFromRun(this.metaProgress, state);
+      this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      });
       if (saveMetaProgress(this.metaProgress).ok) {
         this.hasSavedProgress = true;
       } else {
@@ -1380,7 +1408,9 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.persistMeta) {
       metaAttempted = true;
-      this.metaProgress = mergeMetaFromRun(this.metaProgress, state);
+      this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      });
       metaOk = saveMetaProgress(this.metaProgress).ok;
     }
 
@@ -1763,6 +1793,7 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
           incrementCompleted: justWon,
           incrementAttempted: justTerminated,
+          authoritativeTotalSpecies: CONTENT_PACK.species.length,
         });
         const metaWrite = saveMetaProgress(this.metaProgress);
         if (metaWrite.ok) {
@@ -1811,6 +1842,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleOutroHideFoePlate = false;
       this.relicToast = null;
       this.relicToastRemainingSec = 0;
+      this.battleBackdropKey = '';
+      this.settlementBackdropKey = '';
       this.vfx.clear();
     } else if (
       !this.reducedMotion &&
@@ -2031,7 +2064,12 @@ export class ExploreScene extends Phaser.Scene {
         (ev) => ev.type === 'pact_resolved' && ev.succeeded,
       );
 
+      if (feedbackBattle.recentEvents.length > 0) {
+        this.vfx.beginTurnStep();
+      }
       let passedSwap = false;
+      let hitLightBatchIdx = 0;
+      let playedWeaknessAddInStep = false;
       for (const battleEv of feedbackBattle.recentEvents) {
         const usePrevForTargets =
           prevBattleView !== null &&
@@ -2042,6 +2080,20 @@ export class ExploreScene extends Phaser.Scene {
         const fallbackPosMap = usePrevForTargets ? nextMaps.pos : prevMaps.pos;
         const layoutBattle = usePrevForTargets ? prevBattleView : (vm.battle ?? feedbackBattle);
 
+        const mappedCue = mapBattleEventToSfx(battleEv);
+        let skipAudio = false;
+        let audioDelaySec: number | undefined;
+        if (mappedCue === 'weakness-add') {
+          if (playedWeaknessAddInStep) {
+            skipAudio = true;
+          } else {
+            playedWeaknessAddInStep = true;
+          }
+        } else if (mappedCue === 'hit-light') {
+          audioDelaySec = Math.min(0.33, hitLightBatchIdx * 0.055);
+          hitLightBatchIdx += 1;
+        }
+
         this.triggerBattleEventFeedback(
           battleEv,
           layoutBattle,
@@ -2049,6 +2101,8 @@ export class ExploreScene extends Phaser.Scene {
           fallbackPosMap,
           prevMaps.pos,
           mergedElem,
+          skipAudio,
+          audioDelaySec,
         );
         playedBattleAudio = true;
 
@@ -2105,6 +2159,8 @@ export class ExploreScene extends Phaser.Scene {
     fallbackPosById: ReadonlyMap<string, Point2D>,
     prevPosById: ReadonlyMap<string, Point2D>,
     elemById: ReadonlyMap<string, ElementId>,
+    skipAudio = false,
+    audioDelaySec?: number,
   ): void {
     const isSwap = battleEv.kind === 'swap';
     const sourcePos = isSwap
@@ -2139,7 +2195,9 @@ export class ExploreScene extends Phaser.Scene {
       ...(battle.binding !== null ? { bindChancePct: battle.binding.chancePct } : {}),
       ...(codexButtonPos !== undefined ? { codexButtonPos } : {}),
     });
-    this.audio.playBattleEvent(battleEv, element);
+    if (!skipAudio) {
+      this.audio.playBattleEvent(battleEv, element, audioDelaySec);
+    }
   }
 
   private redrawStage(): void {
@@ -2642,7 +2700,8 @@ export class ExploreScene extends Phaser.Scene {
 
   private getBackdropDungeonKey(width: number, height: number): string {
     const d = this.currentVm.dungeon;
-    return `${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}`;
+    const seed = this.runState?.seed ?? '';
+    return `${seed}|${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}`;
   }
 
   private drawCachedBattleBackdrop(
@@ -2702,7 +2761,12 @@ export class ExploreScene extends Phaser.Scene {
     this.drawCachedBattleBackdrop(ctx, width, height);
 
     const { allies, foes, primaryFoe } = resolveBattleUnits(battle);
-    const livingFoeCount = battle.foes.filter((f) => f.hp > 0).length;
+    let livingFoeCount = 0;
+    for (let i = 0; i < battle.foes.length; i += 1) {
+      if ((battle.foes[i]?.hp ?? 0) > 0) {
+        livingFoeCount += 1;
+      }
+    }
     const selectedTargetIdx =
       !this.isPreview &&
       this.currentVm.phase === 'battle' &&
@@ -2725,16 +2789,16 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
     ctx.restore();
 
-    // Draw back-row pedestals + units first, then front-row pedestals + units
-    const backAllies = allies.filter((u) => !u.isFront);
-    const frontAllies = allies.filter((u) => u.isFront);
-    const backFoes = foes.filter((u) => !u.isFront);
-    const frontFoes = foes.filter((u) => u.isFront);
-
-    for (const entry of backAllies) {
-      this.drawBattleUnitWithPedestal(ctx, entry);
+    // Draw back-row pedestals + units first, then front-row pedestals + units (zero per-frame filter allocations)
+    for (let i = 0; i < allies.length; i += 1) {
+      const entry = allies[i];
+      if (entry && !entry.isFront) {
+        this.drawBattleUnitWithPedestal(ctx, entry);
+      }
     }
-    for (const entry of backFoes) {
+    for (let i = 0; i < foes.length; i += 1) {
+      const entry = foes[i];
+      if (!entry || entry.isFront) continue;
       const isTargeted =
         selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
       this.drawBattleUnitWithPedestal(ctx, entry);
@@ -2742,10 +2806,15 @@ export class ExploreScene extends Phaser.Scene {
         this.drawTargetLockReticle(ctx, entry, false);
       }
     }
-    for (const entry of frontAllies) {
-      this.drawBattleUnitWithPedestal(ctx, entry);
+    for (let i = 0; i < allies.length; i += 1) {
+      const entry = allies[i];
+      if (entry && entry.isFront) {
+        this.drawBattleUnitWithPedestal(ctx, entry);
+      }
     }
-    for (const entry of frontFoes) {
+    for (let i = 0; i < foes.length; i += 1) {
+      const entry = foes[i];
+      if (!entry || !entry.isFront) continue;
       const isTargeted =
         selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
       this.drawBattleUnitWithPedestal(ctx, entry);
@@ -2757,20 +2826,24 @@ export class ExploreScene extends Phaser.Scene {
     // World-space VFX (shatter rings, impact sparks, particles) beneath enemy status/mini-plates & clan ribbons so telemetry stays razor-sharp
     this.vfx.draw(ctx, width, height, 'world');
 
-    for (const entry of frontAllies) {
-      if (entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
+    for (let i = 0; i < allies.length; i += 1) {
+      const entry = allies[i];
+      if (entry && entry.isFront && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
         this.drawUnitClanTelemetryRibbon(ctx, entry);
       }
     }
     if (!hidePrimaryFoePlate) {
-      for (const entry of frontFoes) {
-        if (entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
+      for (let i = 0; i < foes.length; i += 1) {
+        const entry = foes[i];
+        if (entry && entry.isFront && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
           this.drawUnitClanTelemetryRibbon(ctx, entry);
         }
       }
     }
 
-    for (const entry of backFoes) {
+    for (let i = 0; i < foes.length; i += 1) {
+      const entry = foes[i];
+      if (!entry || entry.isFront) continue;
       const isTargeted =
         selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
       const backIntent =
@@ -2783,7 +2856,14 @@ export class ExploreScene extends Phaser.Scene {
     // Fixed Anchor #2: Enemy status plate + telegraphed intent at BATTLE_FIXED_ANCHORS.foePrimaryPlate
     // Dissolves cleanly on pact success outro so the golden seal banner has unobstructed sky.
     if (primaryFoe !== null && !hidePrimaryFoePlate) {
-      const primaryFoeSlotIdx = frontFoes[0]?.slotIndex ?? -1;
+      let primaryFoeSlotIdx = -1;
+      for (let i = 0; i < foes.length; i += 1) {
+        const entry = foes[i];
+        if (entry?.isFront) {
+          primaryFoeSlotIdx = entry.slotIndex;
+          break;
+        }
+      }
       const isPrimaryTargeted =
         selectedTargetIdx >= 0 && primaryFoeSlotIdx === selectedTargetIdx && primaryFoe.hp > 0;
       const leadIntent =
@@ -3130,46 +3210,47 @@ export class ExploreScene extends Phaser.Scene {
     let color0 = '';
     let text1 = '';
     let color1 = '';
-    let count = 0;
+    let shownCount = 0;
+    let totalCues = 0;
     const pushCue = (text: string, color: string): void => {
-      if (count === 0) {
+      totalCues += 1;
+      if (shownCount === 0) {
         text0 = text;
         color0 = color;
-        count = 1;
-      } else if (count === 1) {
+        shownCount = 1;
+      } else if (shownCount === 1) {
         text1 = text;
         color1 = color;
-        count = 2;
+        shownCount = 2;
       }
     };
 
-    if (t.corrodeStacks > 0) {
-      const shredTag = t.corrodeDefShred > 0 ? `·破甲-${t.corrodeDefShred}` : '';
-      pushCue(`蚀×${t.corrodeStacks}${shredTag}·末-${t.corrodeEotDamage}`, PALETTE.clanCorrode);
-    }
-    if (t.sealStacks > 0) {
-      pushCue(
-        t.sealSlow > 0
-          ? `印×${t.sealStacks} · 缓速-${t.sealSlow}`
-          : `印×${t.sealStacks}（3层缓速）`,
-        t.sealSlow > 0 ? PALETTE.amberBright : PALETTE.clanSeal,
-      );
-    }
-    if (t.pendingEcho > 0) {
-      pushCue(`◎ 余响蓄能 ${t.pendingEcho}`, PALETTE.clanEcho);
-    } else if (t.echoStacks > 0) {
-      pushCue(`鸣×${t.echoStacks} · 可引爆`, PALETTE.clanEcho);
-    }
+    // Priority order: active offense threat (Ember ATK boost) -> active corrode EOT -> active seal slow -> echo -> passive seal
     if (t.emberStacks > 0 || t.emberBonusPct > 0) {
       const label =
         t.emberStacks > 0
           ? t.emberBonusPct > 0
-            ? `烬×${t.emberStacks} · 攻+${t.emberBonusPct}%`
+            ? `烬×${t.emberStacks}·攻+${t.emberBonusPct}%`
             : `烬×${t.emberStacks}`
-          : `燃势 · 攻+${t.emberBonusPct}%`;
+          : `燃势·攻+${t.emberBonusPct}%`;
       pushCue(label, PALETTE.clanEmber);
     }
-    if (count === 0) {
+    if (t.corrodeStacks > 0) {
+      const shredTag = t.corrodeDefShred > 0 ? `·破甲-${t.corrodeDefShred}` : '';
+      pushCue(`蚀×${t.corrodeStacks}${shredTag}·末-${t.corrodeEotDamage}`, PALETTE.clanCorrode);
+    }
+    if (t.sealStacks > 0 && t.sealSlow > 0) {
+      pushCue(`印×${t.sealStacks}·缓-${t.sealSlow}`, PALETTE.amberBright);
+    }
+    if (t.pendingEcho > 0) {
+      pushCue(`◎余响 ${t.pendingEcho}`, PALETTE.clanEcho);
+    } else if (t.echoStacks > 0) {
+      pushCue(`鸣×${t.echoStacks}·引爆`, PALETTE.clanEcho);
+    }
+    if (t.sealStacks > 0 && t.sealSlow === 0) {
+      pushCue(`印×${t.sealStacks}(3层缓)`, PALETTE.clanSeal);
+    }
+    if (shownCount === 0) {
       return;
     }
 
@@ -3183,25 +3264,29 @@ export class ExploreScene extends Phaser.Scene {
       : Math.round(entry.pos.y + entry.size * 0.37 + entry.size * 0.25 + 5);
     const maxRowW = isFoe ? plate.width : 310;
     const pillH = 20;
-    const gap = 6;
+    const gap = 5;
+    const overflowCount = Math.max(0, totalCues - shownCount);
+    const overflowW = overflowCount > 0 ? 30 : 0;
+    const availableW = maxRowW - (overflowCount > 0 ? overflowW + gap : 0);
 
     ctx.save();
     ctx.font = `600 12px ${FONT_MONO}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const rawW0 = Math.ceil(ctx.measureText(text0).width) + 18;
-    const rawW1 = count === 2 ? Math.ceil(ctx.measureText(text1).width) + 18 : 0;
-    const maxSingleW = count === 2 ? Math.floor((maxRowW - gap) * 0.58) : maxRowW;
-    let w0 = Math.min(maxSingleW, Math.max(82, rawW0));
-    let w1 = count === 2 ? Math.min(maxRowW - gap - w0, Math.max(76, rawW1)) : 0;
-    if (count === 2 && w0 + gap + w1 > maxRowW) {
-      const scale = (maxRowW - gap) / (w0 + w1);
+    const rawW0 = Math.ceil(ctx.measureText(text0).width) + 16;
+    const rawW1 = shownCount === 2 ? Math.ceil(ctx.measureText(text1).width) + 16 : 0;
+    const maxSingleW = shownCount === 2 ? Math.floor((availableW - gap) * 0.56) : availableW;
+    let w0 = Math.min(maxSingleW, Math.max(76, rawW0));
+    let w1 = shownCount === 2 ? Math.min(availableW - gap - w0, Math.max(70, rawW1)) : 0;
+    if (shownCount === 2 && w0 + gap + w1 > availableW) {
+      const scale = (availableW - gap) / (w0 + w1);
       w0 = Math.floor(w0 * scale);
-      w1 = maxRowW - gap - w0;
+      w1 = availableW - gap - w0;
     }
 
-    const totalW = count === 2 ? w0 + gap + w1 : w0;
+    const totalW =
+      (shownCount === 2 ? w0 + gap + w1 : w0) + (overflowCount > 0 ? gap + overflowW : 0);
     const startX = Math.round(centerX - totalW * 0.5);
 
     const drawCuePill = (px: number, pw: number, text: string, color: string): void => {
@@ -3222,13 +3307,34 @@ export class ExploreScene extends Phaser.Scene {
         pillY + pillH * 0.5 + 0.5,
         color,
         2,
-        pw - 12,
+        pw - 10,
       );
     };
 
     drawCuePill(startX, w0, text0, color0);
-    if (count === 2 && w1 >= 48) {
-      drawCuePill(startX + w0 + gap, w1, text1, color1);
+    let cursorX = startX + w0;
+    if (shownCount === 2 && w1 >= 48) {
+      cursorX += gap;
+      drawCuePill(cursorX, w1, text1, color1);
+      cursorX += w1;
+    }
+    if (overflowCount > 0) {
+      cursorX += gap;
+      traceRoundedRect(ctx, cursorX, pillY, overflowW, pillH, 3);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.borderStrong;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      drawHaloText(
+        ctx,
+        `+${overflowCount}`,
+        cursorX + overflowW * 0.5,
+        pillY + pillH * 0.5 + 0.5,
+        PALETTE.textPrimary,
+        2,
+        overflowW - 4,
+      );
     }
     ctx.restore();
   }
@@ -3801,9 +3907,13 @@ export class ExploreScene extends Phaser.Scene {
     if (trailW > trailStart) {
       const isCorrodeTrail = this.foeTrailToneByUid.get(foe.instanceId) === 'corrode';
       ctx.fillStyle = isCorrodeTrail
-        ? withAlpha(PALETTE.clanCorrode, 0.86)
+        ? withAlpha(PALETTE.jadeBright, 0.88)
         : withAlpha(PALETTE.amberBright, 0.72);
       ctx.fillRect(barX + trailStart, barY, trailW - trailStart, barH);
+      if (trailStart > 0) {
+        ctx.fillStyle = PALETTE.inkDeep;
+        ctx.fillRect(barX + trailStart, barY, 1.5, barH);
+      }
     }
 
     if (hpW > 0) {
@@ -3825,15 +3935,30 @@ export class ExploreScene extends Phaser.Scene {
       }
       ctx.stroke();
 
-      // Active corrode preview segment on right edge of HP bar so players see upcoming EOT HP drop
+      // High-contrast (>= 6.5:1) colorblind-safe corrode EOT HP-loss preview with dark cut seam + jade hazard ticks
       const pendingCorrodeDot = foe.clanTelemetry?.corrodeEotDamage ?? 0;
-      if (pendingCorrodeDot > 0 && safeShield === 0) {
+      const hpCorrodeLoss = Math.max(0, pendingCorrodeDot - safeShield);
+      if (hpCorrodeLoss > 0) {
         const dotW = Math.min(
           hpW,
-          Math.max(4, Math.round(barW * clamp(pendingCorrodeDot / denom, 0, 1))),
+          Math.max(6, Math.round(barW * clamp(hpCorrodeLoss / denom, 0, 1))),
         );
-        ctx.fillStyle = withAlpha(PALETTE.clanCorrode, 0.78);
-        ctx.fillRect(barX + hpW - dotW, barY, dotW, barH);
+        const dotX = barX + hpW - dotW;
+        ctx.fillStyle = PALETTE.inkDeep;
+        ctx.fillRect(dotX, barY, dotW, barH);
+
+        ctx.strokeStyle = PALETTE.jadeBright;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let d = -barH; d < dotW + barH; d += 5) {
+          ctx.moveTo(dotX + d, barY + barH);
+          ctx.lineTo(dotX + d + barH, barY);
+        }
+        ctx.stroke();
+
+        // Crisp 1.5px dark divider separating surviving HP from impending corrode loss
+        ctx.fillStyle = PALETTE.inkDeep;
+        ctx.fillRect(dotX, barY, 1.5, barH);
       }
       ctx.restore();
     }
@@ -3857,6 +3982,10 @@ export class ExploreScene extends Phaser.Scene {
         ctx.lineTo(shX + d + barH, barY);
       }
       ctx.stroke();
+      if (hpW > 0) {
+        ctx.fillStyle = PALETTE.inkDeep;
+        ctx.fillRect(shX, barY, 1.5, barH);
+      }
       ctx.restore();
     }
 

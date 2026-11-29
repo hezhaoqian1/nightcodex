@@ -72,6 +72,34 @@ function walkToFirstEncounter(initial: RunState, content: ContentPack): RunState
   return state;
 }
 
+/**
+ * Pins Floor 1 common encounters to a neutral 2-enemy fixture (no on_enter direct damage,
+ * no starting shield) so relic mechanics tests stay decoupled from Batch 4A/4B encounter expansion.
+ */
+function withPinnedFloor1Encounter(pack: ContentPack): ContentPack {
+  const mossCandle = pack.encounters.find(
+    (e) => e.floorMin === 1 && e.tier === 'common' && e.speciesId === 'corrode_moss',
+  );
+  return {
+    ...pack,
+    encounters: mossCandle
+      ? [mossCandle]
+      : [
+          {
+            floorMin: 1,
+            floorMax: 5,
+            speciesId: 'corrode_moss',
+            weight: 1,
+            tier: 'common',
+            enemySlots: [
+              { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 6000 },
+              { speciesId: 'ember_candle', row: 'back', levelScaleBp: 5300 },
+            ],
+          },
+        ],
+  };
+}
+
 function stepOntoFirstShrine(initial: RunState, content: ContentPack): RunState {
   const shrine = initial.dungeon.shrines.find((s) => !s.claimed);
   if (shrine === undefined) {
@@ -180,10 +208,11 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
       downsideSummary: '开场失血50%',
       effects: [{ hook: 'on_battle_start', op: { op: 'drain_hp_bp', value: 5000, target: 'self' } }],
     };
-    const packWithDrain: ContentPack = {
+    const packWithDrain: ContentPack = withPinnedFloor1Encounter({
       ...CONTENT_PACK,
       relics: [...CONTENT_PACK.relics, drainRelic],
-    };
+    });
+    const pinnedPack = withPinnedFloor1Encounter(CONTENT_PACK);
     const base = createRun(10001, {
       starterParty: [{ speciesId: 'echo_eave' }],
       content: packWithDrain,
@@ -215,7 +244,7 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         makeRelic('relic_jade_bi'), // +14 shield, -1500 maxHp bp
       ],
     };
-    const enteredMaxHp = walkToFirstEncounter(lowHpWithMaxHpRelics, CONTENT_PACK);
+    const enteredMaxHp = walkToFirstEncounter(lowHpWithMaxHpRelics, pinnedPack);
     expect(enteredMaxHp.phase).toBe('battle');
     expect(enteredMaxHp.party.members[0]!.hp).toBe(3);
     expect(enteredMaxHp.party.members[0]!.shield).toBe(16);
@@ -1057,11 +1086,12 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
       },
     ]);
 
+    const pinnedExtraPack = withPinnedFloor1Encounter(extraPack);
     const legacyBase = createRun(10001, {
       starterParty: [{ speciesId: 'starter_echo' }],
-      content: extraPack,
+      content: pinnedExtraPack,
     });
-    const battle0 = withEnemyShield(walkToFirstEncounter(legacyBase, extraPack), 2);
+    const battle0 = withEnemyShield(walkToFirstEncounter(legacyBase, pinnedExtraPack), 2);
     const battle1: RunState = {
       ...battle0,
       party: {
@@ -1186,11 +1216,11 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
         ],
       },
     ];
-    const pack: ContentPack = {
+    const pack: ContentPack = withPinnedFloor1Encounter({
       ...CONTENT_PACK,
       relics: [...CONTENT_PACK.relics, ...extraRelics],
       affixes: [...CONTENT_PACK.affixes, ...extraAffixes],
-    };
+    });
 
     // #1: Passive execution respects player offenseBp (echo_eave's EOT echo_wind) and enemy defenseBp
     const echoBase = walkToFirstEncounter(
@@ -1721,12 +1751,13 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
     expect(crossT1.battle?.triggeredOnceKeys).toContain('relic:relic_rt_once_echo_ratio_fire:0');
 
     // 4. AoE detonate_status (echo_undertow) MUST apply oncePerBattle affix_spirit_calm weakness symmetrically to BOTH enemies
+    const aoePinnedPack = withPinnedFloor1Encounter(CONTENT_PACK);
     const aoeBase = walkToFirstEncounter(
       createRun(10001, {
         starterParty: [{ speciesId: 'echo_tide', affixes: ['affix_spirit_calm'] }],
-        content: CONTENT_PACK,
+        content: aoePinnedPack,
       }),
-      CONTENT_PACK,
+      aoePinnedPack,
     );
     const twoFoes = aoeBase.battle!.enemies;
     expect(twoFoes.length).toBeGreaterThanOrEqual(2);
