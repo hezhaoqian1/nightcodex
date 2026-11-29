@@ -240,7 +240,11 @@ export function mountSettlementOverlay(
     const totalSpecies = Math.max(1, safeInt(settlement.codexTotalSpecies ?? codex.totalSpecies, 1));
     const missingCount = Math.max(0, totalSpecies - boundCount);
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
-    const nextBonusPct = safeInt(settlement.nextRunBonusPct ?? codex.globalBonusPct ?? 0, 0);
+    const rawBonusPct = settlement.nextRunBonusPct ?? codex.globalBonusPct ?? 0;
+    const safeBonusPct = Number.isFinite(rawBonusPct) && rawBonusPct > 0 ? Math.round(rawBonusPct * 10) / 10 : 0;
+    const formattedBonusPct = Number.isInteger(safeBonusPct)
+      ? String(safeBonusPct)
+      : safeBonusPct.toFixed(1).replace(/\.0$/, '');
     const deathCause = settlement.deathCauseName?.trim() ?? '';
     const richBeasts = (settlement.newlyBoundBeasts ?? []).filter(
       (beast) => beast.name.trim().length > 0,
@@ -251,6 +255,17 @@ export function mountSettlementOverlay(
     const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';
     const restartDisabled = isPreview || handlers?.onRestartRun === undefined;
     const codexHidden = handlers?.onOpenCodex === undefined;
+    const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
+    const prevBoundCount = safeInt(
+      settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
+      0,
+    );
+    const bonusLabel =
+      settlement.nextRunBonusLabel?.trim() ||
+      (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
+    const deltaLabel = settlement.runBonusDeltaLabel?.trim() || '';
+    const milestoneLabel = settlement.nextMilestoneLabel?.trim() || '';
+    const carryoverLines = (settlement.carryoverBullets ?? []).slice(0, 3);
 
     const signature = JSON.stringify([
       isVictory ? 'V' : 'D',
@@ -262,8 +277,13 @@ export function mountSettlementOverlay(
       pactsAtt,
       relics,
       boundCount,
+      prevBoundCount,
       totalSpecies,
-      nextBonusPct,
+      safeBonusPct,
+      bonusLabel,
+      deltaLabel,
+      milestoneLabel,
+      carryoverLines,
       deathCause,
       hintText,
       restartDisabled,
@@ -297,22 +317,11 @@ export function mountSettlementOverlay(
       ? '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
       : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
 
-    const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
-
     floorVal.textContent = `第 ${floorReached}/${maxFloor} 层`;
     floorSub.textContent = `行走 ${turns} 步 · 胜 ${battlesWon} 战`;
 
     pactVal.textContent = `结契 ${pactsSucc}/${pactsAtt}`;
     pactSub.textContent = `新入谱 ${newlyBoundCount} 种 · 遗物 ${relics} 件`;
-
-    const prevBoundCount = safeInt(
-      settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
-      0,
-    );
-    const bonusLabel =
-      settlement.nextRunBonusLabel?.trim() ||
-      (nextBonusPct > 0 ? `+${nextBonusPct}%` : '+0%');
-    const deltaLabel = settlement.runBonusDeltaLabel?.trim() || '';
 
     powerVal.textContent =
       deltaLabel.length > 0

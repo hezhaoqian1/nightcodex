@@ -234,21 +234,21 @@ const PREVIEW_DUNGEON_FLOOR_3: DungeonView = {
 const PREVIEW_PARTY: readonly UnitView[] = [
   {
     instanceId: 'party_01',
-    speciesId: 'ink_corrode_01',
-    name: '渊蚀兽',
+    speciesId: 'corrode_moss',
+    name: '苔蚀兽',
     clan: 'corrode',
-    element: 'water',
+    element: 'wood',
     side: 'ally',
     row: 'front',
     isActive: true,
     isBoss: false,
-    hp: 78,
-    maxHp: 96,
+    hp: 68,
+    maxHp: 84,
     shield: 18,
     weakness: 1,
     hostility: 0,
     charge: 2,
-    maxCharge: 3,
+    maxCharge: 4,
     affixes: [
       {
         id: 'afx_corrode_tide',
@@ -266,21 +266,21 @@ const PREVIEW_PARTY: readonly UnitView[] = [
   },
   {
     instanceId: 'party_02',
-    speciesId: 'jade_seal_02',
-    name: '玄印兽',
+    speciesId: 'seal_stele',
+    name: '碑印兽',
     clan: 'seal',
     element: 'earth',
     side: 'ally',
     row: 'back',
     isActive: false,
     isBoss: false,
-    hp: 112,
-    maxHp: 112,
+    hp: 104,
+    maxHp: 104,
     shield: 24,
     weakness: 0,
     hostility: 0,
     charge: 1,
-    maxCharge: 3,
+    maxCharge: 4,
     affixes: [
       {
         id: 'afx_seal_ward',
@@ -298,8 +298,8 @@ const PREVIEW_PARTY: readonly UnitView[] = [
   },
   {
     instanceId: 'party_03',
-    speciesId: 'cinder_ember_03',
-    name: '残烬兽',
+    speciesId: 'ember_candle',
+    name: '烛烬兽',
     clan: 'ember',
     element: 'fire',
     side: 'ally',
@@ -307,12 +307,12 @@ const PREVIEW_PARTY: readonly UnitView[] = [
     isActive: false,
     isBoss: false,
     hp: 54,
-    maxHp: 82,
+    maxHp: 84,
     shield: 0,
     weakness: 2,
     hostility: 0,
     charge: 3,
-    maxCharge: 3,
+    maxCharge: 4,
     affixes: [
       {
         id: 'afx_ember_rekindle',
@@ -323,7 +323,7 @@ const PREVIEW_PARTY: readonly UnitView[] = [
       {
         id: 'afx_scorched_core',
         name: '焦核自焚',
-        summary: '火行伤害 +22%，施放技能自损 8% 最大生命',
+        summary: '火行伤害 +22%，施放技能自损 8% 最大气血',
         polarity: 'cursed',
       },
     ],
@@ -569,21 +569,21 @@ const PREVIEW_CODEX: CodexView = PREVIEW_CODEX_DATA.codex;
 const PREVIEW_BATTLE_FOES: readonly UnitView[] = [
   {
     instanceId: 'foe_01',
-    speciesId: 'moon_echo_08',
-    name: '月鸣兽',
+    speciesId: 'echo_eave',
+    name: '檐鸣兽',
     clan: 'echo',
-    element: 'water',
+    element: 'metal',
     side: 'foe',
     row: 'front',
     isActive: true,
     isBoss: false,
     hp: 46,
-    maxHp: 90,
+    maxHp: 78,
     shield: 0,
     weakness: 2,
     hostility: 24,
     charge: 2,
-    maxCharge: 3,
+    maxCharge: 4,
     affixes: [
       makeAffix('afx_moon_reverb', '月弦重响', '技能命中后于下回合初再次触发 40% 回声伤害', 'positive'),
       makeAffix('afx_glass_harmonic', '脆鸣', '护盾被击破时立刻额外获得 2 层虚弱', 'tradeoff'),
@@ -591,23 +591,23 @@ const PREVIEW_BATTLE_FOES: readonly UnitView[] = [
   },
   {
     instanceId: 'foe_02',
-    speciesId: 'moss_corrode_04',
-    name: '苔蚀兽',
+    speciesId: 'corrode_rust',
+    name: '锈蚀兽',
     clan: 'corrode',
-    element: 'wood',
+    element: 'metal',
     side: 'foe',
     row: 'back',
     isActive: false,
     isBoss: false,
     hp: 64,
-    maxHp: 74,
+    maxHp: 88,
     shield: 12,
     weakness: 0,
     hostility: 10,
     charge: 1,
-    maxCharge: 3,
+    maxCharge: 4,
     affixes: [
-      makeAffix('afx_moss_drain', '腐木返青', '目标每有 1 层虚弱，自身回合末回复 3 生命', 'positive'),
+      makeAffix('afx_rust_edge', '剥铜刃', '普攻无视目标 30% 护盾', 'positive'),
     ],
   },
 ];
@@ -620,7 +620,7 @@ const PREVIEW_BATTLE_EVENTS: readonly BattleEventView[] = [
     targetId: 'foe_01',
     value: 18,
     effectiveness: 'neutral',
-    label: '渊蚀兽击破了月鸣兽的护盾',
+    label: '苔蚀兽击破了檐鸣兽的护盾',
   },
   {
     id: 'evt_preview_02',
@@ -629,7 +629,7 @@ const PREVIEW_BATTLE_EVENTS: readonly BattleEventView[] = [
     targetId: 'foe_01',
     value: 2,
     effectiveness: null,
-    label: '潮蚀甲生效：月鸣兽叠加至 2 层虚弱',
+    label: '潮蚀甲生效：檐鸣兽叠加至 2 层虚弱',
   },
   {
     id: 'evt_preview_03',
@@ -638,7 +638,7 @@ const PREVIEW_BATTLE_EVENTS: readonly BattleEventView[] = [
     targetId: 'party_01',
     value: 14,
     effectiveness: 'advantage',
-    label: '苔蚀兽木行克制击中渊蚀兽（护盾吸收 14）',
+    label: '锈蚀兽金行克制击中苔蚀兽（护盾吸收 14）',
   },
 ];
 
@@ -648,8 +648,8 @@ const PREVIEW_BATTLE: BattleView = {
   foes: PREVIEW_BATTLE_FOES,
   binding: {
     targetInstanceId: 'foe_01',
-    targetSpeciesId: 'moon_echo_08',
-    targetName: '月鸣兽',
+    targetSpeciesId: 'echo_eave',
+    targetName: '檐鸣兽',
     chancePct: 62,
     breakdown: {
       weaknessBonusPct: 24,
@@ -671,7 +671,7 @@ const PREVIEW_SETTLEMENT: SettlementView = {
   newlyBoundSpecies: ['苔蚀兽', '磬鸣兽'],
   newlyBoundBeasts: [
     { speciesId: 'corrode_moss', name: '苔蚀兽', clan: 'corrode', element: 'wood' },
-    { speciesId: 'echo_chime', name: '磬鸣兽', clan: 'echo', element: 'metal' },
+    { speciesId: 'echo_chime', name: '磬鸣兽', clan: 'echo', element: 'earth' },
   ],
   relicsCollected: 4,
   battlesWon: 9,
@@ -679,9 +679,10 @@ const PREVIEW_SETTLEMENT: SettlementView = {
   pactsAttempted: 4,
   codexBoundCount: PREVIEW_CODEX.boundSpeciesCount,
   codexTotalSpecies: PREVIEW_CODEX.totalSpecies,
-  nextRunBonusPct: PREVIEW_CODEX.globalBonusPct,
+  nextRunBonusPct: PREVIEW_CODEX.globalBonusPct ?? 0,
+  nextRunBonusLabel: `开局气血/攻/防 +${(PREVIEW_CODEX.globalBonusPct ?? 0).toFixed(1)}%`,
   nextTargetHint:
-    PREVIEW_CODEX.nextTarget?.summary ?? '第 1–2 层可遇「锈蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
+    PREVIEW_CODEX.nextTarget?.summary ?? '第 1–3 层可遇「锈蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
 };
 
 const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFreeze({

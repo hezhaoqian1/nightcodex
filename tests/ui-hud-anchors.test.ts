@@ -500,7 +500,7 @@ describe('mountHud interactive callbacks, M2-C/M2-D rendering, and teardown hygi
       '[K] 秘法·充2 ✕',
       '[L] 燃焰·血-10%',
       '[Tab] ◎苔蚀兽·后',
-      '[P] 结契·月鸣兽 62%',
+      '[P] 契·檐鸣兽 62%',
       '[F] 撤退',
     ]);
     expect(visibleActions[1]?.disabled).toBe(true);
