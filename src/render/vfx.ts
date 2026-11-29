@@ -1238,29 +1238,50 @@ export class BattleVfxDirector {
     targetPos: Point2D,
     rng: () => number,
   ): void {
-    this.stageEffects.push({
-      kind: 'weakness_glyph',
-      ageMs: 0,
-      durationMs: WEAKNESS_TOTAL_MS,
-      freezeDuringHitstop: false,
-      x: targetPos.x,
-      y: targetPos.y - 34,
-      sourceX: targetPos.x,
-      sourceY: targetPos.y - 58, // Drops 24px over 220ms
-      auxX: 0,
-      auxY: 24,
-      color: PALETTE.weaknessViolet,
-      secondaryColor: PALETTE.textPrimary,
-      angle: 0,
-      scale: 1,
-      seedPhase: rng() * Math.PI * 2,
-      bindChancePct: 0,
-      targetId: event.targetId,
-      label: '',
-      isHeavy: false,
-    });
+    const stacks =
+      event.value !== null && Number.isFinite(event.value)
+        ? Math.max(1, Math.round(event.value))
+        : 1;
+    const customLabel = event.label?.trim() ?? '';
+    const statusColorMap: readonly [string, string][] = [
+      ['蚀', PALETTE.clanCorrode],
+      ['印', PALETTE.amberBright],
+      ['余响', PALETTE.clanEcho],
+      ['鸣', PALETTE.clanEcho],
+      ['烬', PALETTE.clanEmber],
+      ['易', PALETTE.dangerCoral],
+      ['封', PALETTE.dangerCoral],
+    ];
+    const matchedStatus = statusColorMap.find(([prefix]) => customLabel.startsWith(prefix));
+    const isWeakness = matchedStatus === undefined;
+    const calloutText = isWeakness ? `弱+${stacks}` : customLabel;
+    const statusColor = matchedStatus ? matchedStatus[1] : PALETTE.weaknessViolet;
 
-    // 6 violet micro-diamonds
+    if (isWeakness) {
+      this.stageEffects.push({
+        kind: 'weakness_glyph',
+        ageMs: 0,
+        durationMs: WEAKNESS_TOTAL_MS,
+        freezeDuringHitstop: false,
+        x: targetPos.x,
+        y: targetPos.y - 34,
+        sourceX: targetPos.x,
+        sourceY: targetPos.y - 58, // Drops 24px over 220ms
+        auxX: 0,
+        auxY: 24,
+        color: statusColor,
+        secondaryColor: PALETTE.textPrimary,
+        angle: 0,
+        scale: 1,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: event.targetId,
+        label: '',
+        isHeavy: false,
+      });
+    }
+
+    // 6 status-tinted micro-diamonds
     for (let i = 0; i < 6; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
@@ -1279,22 +1300,18 @@ export class BattleVfxDirector {
       slot.size = 3.2 + rng() * 2.4;
       slot.angle = angle;
       slot.spin = (rng() - 0.5) * 7;
-      slot.color = PALETTE.weaknessViolet;
+      slot.color = statusColor;
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 1;
       slot.freezeDuringHitstop = false;
     }
 
-    const stacks =
-      event.value !== null && Number.isFinite(event.value)
-        ? Math.max(1, Math.round(event.value))
-        : 1;
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
-      `弱+${stacks}`,
+      calloutText,
       16,
-      PALETTE.weaknessViolet,
+      statusColor,
       null,
       false,
       rng,
@@ -1924,16 +1941,58 @@ export class BattleVfxDirector {
     banner: boolean,
     rng: () => number,
   ): void {
-    const jitterX = (rng() * 2 - 1) * 12;
-    let targetX = clamp(x + jitterX, 64, VIEWPORT.width - 64);
-    let targetY = y;
+    const safeFs = safeFontSize(fontSize);
+    const estimateHalfW = (txt: string, fs: number): number =>
+      Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6);
+    const candHalfW = estimateHalfW(text, safeFs);
+    const candHalfH = Math.ceil(safeFs * 0.6) + 4;
+    const minX = Math.max(64, candHalfW + 12);
+    const maxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - candHalfW - 12);
+    const jitterX = (rng() * 2 - 1) * 10;
+    const baseX = clamp(x + jitterX, minX, maxX);
+    const baseY = y;
     const totalMs = VFX_TIMING_MS.calloutTotal;
     const sampleOffsets = [0, 25, 50, 80, 120, 200, 320, 480, 600] as const;
+
+    const plate = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
+    const plateLeft = plate.cx - plate.width * 0.5;
+    const plateRight = plate.cx + plate.width * 0.5;
+    const rail = BATTLE_FIXED_ANCHORS.turnOrderRail;
+
+    const intersectsHudExclusion = (candX: number, candY: number): boolean => {
+      for (const dt of sampleOffsets) {
+        const drawY = candY + this.computeCalloutOffsetY(dt, totalMs);
+        // Never overlap foePrimaryPlate or turnOrderRail at any point in flight
+        if (
+          candX + candHalfW > plateLeft - 6 &&
+          candX - candHalfW < plateRight + 6 &&
+          drawY + candHalfH > plate.y - 6 &&
+          drawY - candHalfH < plate.y + plate.height + 8
+        ) {
+          return true;
+        }
+        if (
+          drawY - candHalfH < rail.y + 22 &&
+          candX + candHalfW > rail.x - 220 &&
+          candX - candHalfW < rail.x + 220
+        ) {
+          return true;
+        }
+        if (drawY - candHalfH < 56 || drawY + candHalfH > VIEWPORT.height - 148) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     const collidesWithExisting = (candX: number, candY: number): boolean => {
       for (let i = 0; i < this.callouts.length; i++) {
         const existing = this.callouts[i];
-        if (existing === undefined || Math.abs(existing.x - candX) >= 72) {
+        if (existing === undefined) {
+          continue;
+        }
+        const existingHalfW = estimateHalfW(existing.text, existing.fontSize);
+        if (Math.abs(existing.x - candX) >= existingHalfW + candHalfW + 6) {
           continue;
         }
         const existingRemaining = existing.durationMs - existing.ageMs;
@@ -1957,20 +2016,49 @@ export class BattleVfxDirector {
       return false;
     };
 
-    // Trajectory-aware vertical de-overlap so staggered callouts never pass through each other mid-flight
-    let horizNudgeCount = 0;
-    for (let pass = 0; pass < 8; pass++) {
-      if (!collidesWithExisting(targetX, targetY)) {
-        break;
-      }
-      if (targetY - 26 >= 104) {
-        targetY -= 26;
-      } else {
-        // Vertical ceiling reached: nudge horizontally on alternating sides starting at step 1
-        const sign = horizNudgeCount % 2 === 0 ? 1 : -1;
-        const step = Math.floor(horizNudgeCount / 2) + 1;
-        horizNudgeCount += 1;
-        targetX = clamp(x + sign * 76 * step, 64, VIEWPORT.width - 64);
+    const isClear = (candX: number, candY: number): boolean =>
+      !intersectsHudExclusion(candX, candY) && !collidesWithExisting(candX, candY);
+
+    let targetX = baseX;
+    let targetY = baseY;
+
+    if (!isClear(targetX, targetY)) {
+      // Phase 1: stay at or above crown (dy <= 0): vertical stack at dx=0 first, then horizontal flank
+      // Phase 2: only fall back below crown (dy > 0) if all above-crown lanes are occupied
+      const preferRight = baseX < 280;
+      const dxOrder = preferRight
+        ? [0, 88, 176, -88, 264, -176, 352]
+        : baseX > VIEWPORT.width - 280
+          ? [0, -88, -176, 88, -264, 176, -352]
+          : [0, 88, -88, 176, -176, 264, -264];
+      const dyPhases: readonly (readonly number[])[] = [
+        [0, -28, -56, -84],
+        [28, 56, 84, 112, 140],
+      ];
+
+      let found = false;
+      for (const dyOrder of dyPhases) {
+        for (const dx of dxOrder) {
+          const cx = baseX + dx;
+          if (cx < minX || cx > maxX) {
+            continue;
+          }
+          for (const dy of dyOrder) {
+            const cy = baseY + dy;
+            if (isClear(cx, cy)) {
+              targetX = cx;
+              targetY = cy;
+              found = true;
+              break;
+            }
+          }
+          if (found) {
+            break;
+          }
+        }
+        if (found) {
+          break;
+        }
       }
     }
 
@@ -1980,7 +2068,7 @@ export class BattleVfxDirector {
       x: targetX,
       y: targetY,
       text,
-      fontSize: safeFontSize(fontSize),
+      fontSize: safeFs,
       color,
       element,
       banner,

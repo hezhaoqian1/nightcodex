@@ -911,7 +911,7 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
 
     const lastDef = CONTENT_PACK.relics[CONTENT_PACK.relics.length - 1]!;
     expect(vm.latestEventLine).toContain(`获「${lastDef.name}」`);
-    expect(vm.latestEventLine).toContain(lastDef.upsideSummary);
+    expect((vm.latestEventLine ?? '').length).toBeLessThanOrEqual(42);
   });
 
   it('guards settlement and codex resonance against totalSpecies mismatch, sub-tenth deltas, NaN/Infinity fields, and dirty newlyPactedSpeciesIds', () => {

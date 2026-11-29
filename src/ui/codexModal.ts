@@ -29,7 +29,26 @@ export interface CodexModalController {
 
 type ClanFilter = 'all' | ClanId;
 type ElementFilter = 'all' | ElementId;
-type StatusFilter = 'all' | 'bound' | 'unbound';
+type FloorFilter = 'all' | '1' | '2' | '3' | '4' | '5';
+type StatusFilter = 'all' | 'bound' | 'unbound' | 'skipped';
+
+const SKIP_STORAGE_KEY = 'nightcodex.codex_skip.v1';
+
+const CLAN_TACTICAL_ROLES: Readonly<Record<ClanId, { readonly short: string; readonly full: string }>> = {
+  corrode: { short: '侵蚀·削甲', full: '持续侵蚀掉血并削弱护甲，适合拉长回合消耗' },
+  seal: { short: '叠印·厚盾', full: '叠加刻印降低敌速并筑盾反制，适合稳健控场' },
+  echo: { short: '蓄鸣·先手', full: '高速抢先手并积蓄回合末追加回响，适合节奏压制' },
+  ember: { short: '燃血·爆发', full: '以气血或薪火换取高额爆发输出，适合速攻收割' },
+};
+
+const FLOOR_FILTER_OPTIONS: readonly { readonly value: FloorFilter; readonly label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: '1', label: '1层' },
+  { value: '2', label: '2层' },
+  { value: '3', label: '3层' },
+  { value: '4', label: '4层' },
+  { value: '5', label: '5层' },
+];
 
 const CLAN_FILTER_OPTIONS: readonly { readonly value: ClanFilter; readonly label: string }[] = [
   { value: 'all', label: '全部' },
@@ -51,8 +70,55 @@ const ELEMENT_FILTER_OPTIONS: readonly { readonly value: ElementFilter; readonly
 const STATUS_FILTER_OPTIONS: readonly { readonly value: StatusFilter; readonly label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'bound', label: '已结契' },
-  { value: 'unbound', label: '未结契' },
+  { value: 'unbound', label: '待追寻' },
+  { value: 'skipped', label: '已暂略' },
 ];
+
+function loadSkippedSpecies(): Set<string> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return new Set<string>();
+    }
+    const raw = window.localStorage.getItem(SKIP_STORAGE_KEY);
+    if (!raw) return new Set<string>();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set<string>();
+    return new Set(parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0));
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function saveSkippedSpecies(ids: ReadonlySet<string>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return;
+    }
+    window.localStorage.setItem(SKIP_STORAGE_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // Ignore storage quota/privacy mode failures; skip markers still work for current session
+  }
+}
+
+function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
+  const habitat = entry.habitatLabel ?? '';
+  const rangeMatch = /第\s*(\d+)\s*[–\-~]\s*(\d+)\s*层/.exec(habitat);
+  if (rangeMatch) {
+    const lo = Number.parseInt(rangeMatch[1] ?? '0', 10);
+    const hi = Number.parseInt(rangeMatch[2] ?? '0', 10);
+    if (Number.isFinite(lo) && Number.isFinite(hi)) {
+      return floorNum >= lo && floorNum <= hi;
+    }
+  }
+  const singleMatch = /第\s*(\d+)\s*层/.exec(habitat);
+  if (singleMatch) {
+    const f = Number.parseInt(singleMatch[1] ?? '0', 10);
+    if (Number.isFinite(f)) {
+      return floorNum === f;
+    }
+  }
+  return entry.minFloor === floorNum;
+}
 
 const POLARITY_LABELS: Readonly<Record<AffixView['polarity'], string>> = {
   positive: '▲ 增益',
@@ -187,9 +253,11 @@ export function mountCodexModal(
   let lastCodexSignature = '';
   let clanFilter: ClanFilter = 'all';
   let elementFilter: ElementFilter = 'all';
+  let floorFilter: FloorFilter = 'all';
   let statusFilter: StatusFilter = 'all';
   let selectedSpeciesId: string | null = null;
   let previouslyFocused: HTMLElement | null = null;
+  const skippedSpeciesIds = loadSkippedSpecies();
 
   // =========================================================================
   // Modal Skeleton
@@ -282,12 +350,13 @@ export function mountCodexModal(
 
   const clanChipButtons: HTMLButtonElement[] = [];
   const elementChipButtons: HTMLButtonElement[] = [];
+  const floorChipButtons: HTMLButtonElement[] = [];
   const statusChipButtons: HTMLButtonElement[] = [];
 
   function buildFilterGroup<T extends string>(
     groupLabel: string,
     options: readonly { readonly value: T; readonly label: string }[],
-    kind: 'clan' | 'element' | 'status',
+    kind: 'clan' | 'element' | 'floor' | 'status',
     targetList: HTMLButtonElement[],
   ): HTMLDivElement {
     const group = createEl('div', 'nc-filter-group');
@@ -311,6 +380,7 @@ export function mountCodexModal(
     return group;
   }
 
+  filterBar.appendChild(buildFilterGroup('层数', FLOOR_FILTER_OPTIONS, 'floor', floorChipButtons));
   filterBar.appendChild(buildFilterGroup('族系', CLAN_FILTER_OPTIONS, 'clan', clanChipButtons));
   filterBar.appendChild(buildFilterGroup('五行', ELEMENT_FILTER_OPTIONS, 'element', elementChipButtons));
   filterBar.appendChild(buildFilterGroup('收录', STATUS_FILTER_OPTIONS, 'status', statusChipButtons));
@@ -338,23 +408,63 @@ export function mountCodexModal(
   // =========================================================================
   function getFilteredEntries(entries: readonly CodexEntryView[]): readonly CodexEntryView[] {
     return entries.filter((entry) => {
+      if (floorFilter !== 'all') {
+        const floorNum = Number.parseInt(floorFilter, 10);
+        if (!entryMatchesFloor(entry, floorNum)) {
+          return false;
+        }
+      }
       if (clanFilter !== 'all' && entry.clan !== clanFilter) {
         return false;
       }
       if (elementFilter !== 'all' && entry.element !== elementFilter) {
         return false;
       }
-      if (statusFilter === 'bound' && entry.boundCount <= 0) {
+      const safeBound = safeInt(entry.boundCount, 0);
+      const isSkipped = safeBound <= 0 && skippedSpeciesIds.has(entry.speciesId);
+      if (statusFilter === 'bound' && safeBound <= 0) {
         return false;
       }
-      if (statusFilter === 'unbound' && entry.boundCount > 0) {
+      if (statusFilter === 'unbound' && (safeBound > 0 || isSkipped)) {
+        return false;
+      }
+      if (statusFilter === 'skipped' && !isSkipped) {
         return false;
       }
       return true;
     });
   }
 
+  function resolvePreferredNextTarget(codex: CodexView): {
+    readonly speciesId: string;
+    readonly floorLabel: string;
+    readonly summary: string;
+  } | null {
+    const base = codex.nextTarget ?? null;
+    if (base !== null && !skippedSpeciesIds.has(base.speciesId)) {
+      return base;
+    }
+    const candidate = codex.entries.find(
+      (e) => safeInt(e.boundCount, 0) <= 0 && !skippedSpeciesIds.has(e.speciesId),
+    );
+    if (!candidate) {
+      return null;
+    }
+    const floorLabel =
+      candidate.habitatLabel ??
+      (candidate.minFloor ? `第 ${candidate.minFloor} 层` : '深层夜墟');
+    const summary = candidate.discovered
+      ? `${floorLabel}可遇「${candidate.name}」（曾遭遇未结契，战中按 [P] 结契）`
+      : `${floorLabel}可寻「未知${CLAN_LABELS[candidate.clan].name} · ${ELEMENT_LABELS[candidate.element]}行」`;
+    return { speciesId: candidate.speciesId, floorLabel, summary };
+  }
+
   function syncFilterChipStates(): void {
+    for (const btn of floorChipButtons) {
+      const active = btn.dataset.filterValue === floorFilter;
+      btn.classList.toggle('nc-filter-chip--active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
     for (const btn of clanChipButtons) {
       const active = btn.dataset.filterValue === clanFilter;
       btn.classList.toggle('nc-filter-chip--active', active);
@@ -383,16 +493,20 @@ export function mountCodexModal(
 
     const displayName = entry.discovered ? entry.name : '未知之兽';
     const clanMeta = CLAN_LABELS[entry.clan];
+    const roleMeta = CLAN_TACTICAL_ROLES[entry.clan];
     const elementText = ELEMENT_LABELS[entry.element];
+    const boundCount = safeInt(entry.boundCount, 0);
+    const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
 
-    // Hero block: 128x128 procedural Canvas portrait
+    // Compact horizontal hero block so bond conditions & lore stay above the fold at 1280x720
     const hero = createEl('div', 'nc-detail-hero');
     const portraitFrame = createEl('div', 'nc-detail-portrait-frame');
     const portraitCanvas = createEl('canvas', 'nc-canvas-icon');
-    drawEntryCreature(portraitCanvas, entry, SPRITE_SIZES.portrait);
+    drawEntryCreature(portraitCanvas, entry, 96);
     portraitFrame.appendChild(portraitCanvas);
     hero.appendChild(portraitFrame);
 
+    const heroInfo = createEl('div', 'nc-detail-hero-info');
     const titleRow = createEl('div', 'nc-detail-title-row');
     const nameHeading = createEl('h3', 'nc-detail-name', displayName);
     titleRow.appendChild(nameHeading);
@@ -407,9 +521,9 @@ export function mountCodexModal(
       rSeal.style.position = 'static';
       titleRow.appendChild(rSeal);
     }
-    hero.appendChild(titleRow);
+    heroInfo.appendChild(titleRow);
 
-    // Clan + Element + Bound badges
+    // Clan + Element + Floor + Bound badges
     const badges = createEl('div', 'nc-detail-badges');
 
     const clanPill = createEl('span', 'nc-detail-pill');
@@ -444,11 +558,20 @@ export function mountCodexModal(
     elPill.appendChild(elCanvas);
     elPill.appendChild(createEl('span', undefined, `五行 · ${elementText}`));
 
-    const boundCount = safeInt(entry.boundCount, 0);
     const boundPill = createEl(
       'span',
-      boundCount > 0 ? 'nc-detail-pill nc-detail-pill--bound nc-num' : 'nc-detail-pill nc-num',
-      boundCount > 0 ? `✓ 已结契 ×${boundCount}` : entry.discovered ? '曾遇 · 未结契' : '尚未遭遇',
+      boundCount > 0
+        ? 'nc-detail-pill nc-detail-pill--bound nc-num'
+        : isSkipped
+          ? 'nc-detail-pill nc-detail-pill--skipped'
+          : 'nc-detail-pill nc-num',
+      boundCount > 0
+        ? `✓ 已结契 ×${boundCount}`
+        : isSkipped
+          ? '⊘ 已标记暂略'
+          : entry.discovered
+            ? '曾遇 · 未结契'
+            : '尚未遭遇',
     );
 
     badges.appendChild(clanPill);
@@ -462,12 +585,38 @@ export function mountCodexModal(
       badges.appendChild(floorPill);
     }
     badges.appendChild(boundPill);
-    hero.appendChild(badges);
+    heroInfo.appendChild(badges);
 
-    const motifLine = createEl('p', 'nc-detail-motif', `族系母题：${clanMeta.motif}`);
-    hero.appendChild(motifLine);
+    const motifLine = createEl(
+      'p',
+      'nc-detail-motif',
+      `定位：${roleMeta.short}（${roleMeta.full}）`,
+    );
+    heroInfo.appendChild(motifLine);
 
+    if (boundCount <= 0) {
+      const skipBtn = createEl(
+        'button',
+        isSkipped ? 'nc-btn nc-btn--active nc-codex-skip-btn' : 'nc-btn nc-codex-skip-btn',
+        isSkipped ? '✓ 恢复追寻此兽' : '⊘ 暂不追寻（避开此兽）',
+      );
+      skipBtn.type = 'button';
+      skipBtn.dataset.skipSpeciesId = entry.speciesId;
+      skipBtn.setAttribute('aria-pressed', String(isSkipped));
+      skipBtn.title = '标记个人暂略清单：该兽会从「待追寻」推荐中避开，随时可恢复';
+      heroInfo.appendChild(skipBtn);
+    }
+
+    hero.appendChild(heroInfo);
     detailPane.appendChild(hero);
+
+    // Rare / Boss Binding Condition Hint lifted above the fold so players immediately see requirements
+    if (entry.bondHint) {
+      const hintBox = createEl('section', 'nc-bond-hint-box');
+      hintBox.appendChild(createEl('h4', 'nc-detail-section-title', '✦ 特殊结契条件'));
+      hintBox.appendChild(createEl('p', 'nc-bond-hint-text', entry.bondHint));
+      detailPane.appendChild(hintBox);
+    }
 
     // Clear acquisition guidance box: tells the player where & how to get this beast
     const habitatDesc = entry.habitatLabel ?? '深层夜墟';
@@ -479,15 +628,21 @@ export function mountCodexModal(
       createEl(
         'h4',
         'nc-detail-section-title',
-        boundCount > 0 ? '收录状态 · 已入谱' : '结契指引 · 如何入谱',
+        boundCount > 0
+          ? '收录状态 · 已入谱'
+          : isSkipped
+            ? '收录状态 · 刻意暂略'
+            : '结契指引 · 如何入谱',
       ),
     );
     const acqText =
       boundCount > 0
         ? `已永久收录（出没于${habitatDesc}，累计结契 ${boundCount} 次），持续为后续每局提供兽谱全局共鸣加成。`
-        : entry.discovered
-          ? `出没于${habitatDesc}；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中压低血量或叠出虚弱后按 [P] 尝试结契。`
-          : `建议深入${habitatDesc}探查，遭遇此族系异兽后即可解锁档案并按 [P] 尝试结契。`;
+        : isSkipped
+          ? `你已将此兽标为暂略（出没于${habitatDesc}）；「下一只待契」与「待追寻」列表会自动跳过它。`
+          : entry.discovered
+            ? `出没于${habitatDesc}；${entry.bondHint ? `需先满足「${entry.bondHint}」，` : ''}战斗中压低血量或叠出虚弱后按 [P] 尝试结契。`
+            : `建议深入${habitatDesc}探查，遭遇此族系异兽后即可解锁档案并按 [P] 尝试结契。`;
     acqBox.appendChild(createEl('p', 'nc-codex-acq-text', acqText));
     detailPane.appendChild(acqBox);
 
@@ -538,14 +693,6 @@ export function mountCodexModal(
 
     affixSection.appendChild(affixList);
     detailPane.appendChild(affixSection);
-
-    // Rare / Boss Binding Condition Hint
-    if (entry.bondHint) {
-      const hintBox = createEl('section', 'nc-bond-hint-box');
-      hintBox.appendChild(createEl('h4', 'nc-detail-section-title', '结契条件'));
-      hintBox.appendChild(createEl('p', 'nc-bond-hint-text', entry.bondHint));
-      detailPane.appendChild(hintBox);
-    }
   }
 
   function syncSelectedCardInPlace(): void {
@@ -599,14 +746,24 @@ export function mountCodexModal(
     bonusEl.textContent = currentCodex.globalBonusSummary;
     bonusEl.title = currentCodex.globalBonusSummary;
 
-    // Guide bar: next unbound target & floor
-    const nextTarget = currentCodex.nextTarget ?? null;
+    // Guide bar: next unbound (and non-skipped) target & floor
+    const nextTarget = resolvePreferredNextTarget(currentCodex);
+    const skippedCount = currentCodex.entries.filter(
+      (e) => safeInt(e.boundCount, 0) <= 0 && skippedSpeciesIds.has(e.speciesId),
+    ).length;
+    const wantedMissingCount = Math.max(0, missingCount - skippedCount);
     if (nextTarget !== null) {
-      guideText.textContent = `◎ 下一只待契：${nextTarget.summary}`;
+      guideText.textContent =
+        skippedCount > 0
+          ? `◎ 下一只待契：${nextTarget.summary}（已暂略 ${skippedCount} 种）`
+          : `◎ 下一只待契：${nextTarget.summary}`;
       guideLocateBtn.hidden = false;
       guideLocateBtn.textContent = `定位（${nextTarget.floorLabel}）→`;
     } else if (missingCount === 0 && totalSpecies > 0) {
       guideText.textContent = `✓ 全谱 ${boundSpeciesCount}/${totalSpecies} 已圆满收录，全局共鸣已达满阶！`;
+      guideLocateBtn.hidden = true;
+    } else if (skippedCount > 0 && wantedMissingCount === 0) {
+      guideText.textContent = `尚余 ${missingCount} 种均已标为暂略，可切至「已暂略」随时恢复追寻。`;
       guideLocateBtn.hidden = true;
     } else {
       guideText.textContent = `已结契 ${boundSpeciesCount} 种，尚缺 ${missingCount} 种待探索。`;
@@ -617,7 +774,7 @@ export function mountCodexModal(
     guideMissingBtn.hidden = missingCount === 0;
     guideMissingBtn.textContent = showingUnboundOnly
       ? '显示全部'
-      : `只看尚缺 (${missingCount})`;
+      : `只看尚缺 (${wantedMissingCount})`;
     guideMissingBtn.setAttribute('aria-pressed', String(showingUnboundOnly));
     guideMissingBtn.className = showingUnboundOnly
       ? 'nc-btn nc-codex-guide-btn nc-btn--active'
@@ -647,10 +804,12 @@ export function mountCodexModal(
     for (const entry of filtered) {
       const isSelected = selectedEntry !== null && entry.speciesId === selectedEntry.speciesId;
       const boundCount = safeInt(entry.boundCount, 0);
+      const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
       const cardClasses = [
         'nc-codex-card',
         isSelected ? 'nc-codex-card--selected' : '',
         boundCount > 0 ? 'nc-codex-card--bound' : '',
+        isSkipped ? 'nc-codex-card--skipped' : '',
         entry.discovered ? '' : 'nc-codex-card--undiscovered',
       ]
         .filter(Boolean)
@@ -668,9 +827,16 @@ export function mountCodexModal(
       const ariaParts = [
         displayName,
         CLAN_LABELS[entry.clan].name,
+        CLAN_TACTICAL_ROLES[entry.clan].short,
         `${ELEMENT_LABELS[entry.element]}行`,
         entry.habitatLabel?.trim() ?? '',
-        boundCount > 0 ? `已结契 ${boundCount} 次` : entry.discovered ? '曾遭遇未结契' : '尚未遭遇',
+        boundCount > 0
+          ? `已结契 ${boundCount} 次`
+          : isSkipped
+            ? '已标记暂略'
+            : entry.discovered
+              ? '曾遭遇未结契'
+              : '尚未遭遇',
       ].filter((part) => part.length > 0);
       card.setAttribute('aria-label', ariaParts.join('，'));
 
@@ -686,15 +852,17 @@ export function mountCodexModal(
         );
       }
 
-      // Clear status badge: ✓ 已契 / 曾遇 / 未遇
+      // Clear status badge: ✓ 已契 / ⊘ 暂略 / 曾遇 / 未遇
       const boundPill = createEl(
         'span',
         boundCount > 0
           ? 'nc-codex-card-bound nc-codex-card-bound--ok nc-num'
-          : entry.discovered
-            ? 'nc-codex-card-bound nc-codex-card-bound--seen nc-num'
-            : 'nc-codex-card-bound nc-codex-card-bound--none nc-num',
-        boundCount > 0 ? '✓ 已契' : entry.discovered ? '曾遇' : '未遇',
+          : isSkipped
+            ? 'nc-codex-card-bound nc-codex-card-bound--skipped'
+            : entry.discovered
+              ? 'nc-codex-card-bound nc-codex-card-bound--seen nc-num'
+              : 'nc-codex-card-bound nc-codex-card-bound--none nc-num',
+        boundCount > 0 ? '✓ 已契' : isSkipped ? '⊘ 暂略' : entry.discovered ? '曾遇' : '未遇',
       );
       card.appendChild(boundPill);
 
@@ -747,9 +915,19 @@ export function mountCodexModal(
       metaRow.appendChild(elTag);
       card.appendChild(metaRow);
 
+      // Tactical role + floor habitat row so cards are immediately actionable, never identical grey tiles
+      const footerRow = createEl('div', 'nc-codex-card-foot');
+      footerRow.appendChild(
+        createEl(
+          'span',
+          'nc-codex-card-role',
+          entry.bondHint ? `✦ ${CLAN_TACTICAL_ROLES[entry.clan].short}` : CLAN_TACTICAL_ROLES[entry.clan].short,
+        ),
+      );
       if (entry.habitatLabel) {
-        card.appendChild(createEl('span', 'nc-codex-card-floor nc-num', entry.habitatLabel));
+        footerRow.appendChild(createEl('span', 'nc-codex-card-floor nc-num', entry.habitatLabel));
       }
+      card.appendChild(footerRow);
 
       gridContainer.appendChild(card);
 
@@ -782,7 +960,11 @@ export function mountCodexModal(
       return;
     }
 
-    if (kind === 'clan') {
+    if (kind === 'floor') {
+      if (val === 'all' || val === '1' || val === '2' || val === '3' || val === '4' || val === '5') {
+        floorFilter = val;
+      }
+    } else if (kind === 'clan') {
       if (val === 'all' || val === 'corrode' || val === 'seal' || val === 'echo' || val === 'ember') {
         clanFilter = val;
       }
@@ -798,12 +980,37 @@ export function mountCodexModal(
         elementFilter = val;
       }
     } else if (kind === 'status') {
-      if (val === 'all' || val === 'bound' || val === 'unbound') {
+      if (val === 'all' || val === 'bound' || val === 'unbound' || val === 'skipped') {
         statusFilter = val;
       }
     }
 
     renderCodexView();
+  };
+
+  const onDetailClick = (event: MouseEvent): void => {
+    if (!(event.target instanceof Element)) {
+      return;
+    }
+    const btn = event.target.closest('button[data-skip-species-id]');
+    if (!(btn instanceof HTMLButtonElement)) {
+      return;
+    }
+    const spId = btn.dataset.skipSpeciesId?.trim() ?? '';
+    if (spId.length === 0) {
+      return;
+    }
+    if (skippedSpeciesIds.has(spId)) {
+      skippedSpeciesIds.delete(spId);
+    } else {
+      skippedSpeciesIds.add(spId);
+    }
+    saveSkippedSpecies(skippedSpeciesIds);
+    renderCodexView();
+    const replacementSkipBtn = detailPane.querySelector?.('button[data-skip-species-id]');
+    if (replacementSkipBtn instanceof HTMLButtonElement) {
+      replacementSkipBtn.focus();
+    }
   };
 
   const onGridClick = (event: MouseEvent): void => {
@@ -833,13 +1040,14 @@ export function mountCodexModal(
   };
 
   const onGuideLocateClick = (): void => {
-    const targetId = currentCodex?.nextTarget?.speciesId ?? null;
+    const targetId = currentCodex ? (resolvePreferredNextTarget(currentCodex)?.speciesId ?? null) : null;
     if (!targetId) {
       return;
     }
+    floorFilter = 'all';
     clanFilter = 'all';
     elementFilter = 'all';
-    if (statusFilter === 'bound') {
+    if (statusFilter === 'bound' || statusFilter === 'skipped') {
       statusFilter = 'all';
     }
     selectedSpeciesId = targetId;
@@ -901,6 +1109,7 @@ export function mountCodexModal(
 
   filterBar.addEventListener('click', onFilterClick);
   gridContainer.addEventListener('click', onGridClick);
+  detailPane.addEventListener('click', onDetailClick);
   backdrop.addEventListener('click', onBackdropClick);
   closeBtn.addEventListener('click', onCloseBtnClick);
   guideLocateBtn.addEventListener('click', onGuideLocateClick);
@@ -983,6 +1192,7 @@ export function mountCodexModal(
     openState = false;
     filterBar.removeEventListener('click', onFilterClick);
     gridContainer.removeEventListener('click', onGridClick);
+    detailPane.removeEventListener('click', onDetailClick);
     backdrop.removeEventListener('click', onBackdropClick);
     closeBtn.removeEventListener('click', onCloseBtnClick);
     guideLocateBtn.removeEventListener('click', onGuideLocateClick);

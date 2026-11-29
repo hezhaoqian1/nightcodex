@@ -615,8 +615,13 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   slot.clanLabel.textContent = CLAN_LABELS[unit.clan].short;
 
   // Dual HP + Shield bars & tabular readout
+  const isFainted = safeHp <= 0;
   const isLowHp = safeHp > 0 && safeHp / safeMaxHp <= 0.3;
-  slot.hpText.textContent = isLowHp ? `${safeHp}/${safeMaxHp} · 危` : `${safeHp}/${safeMaxHp}`;
+  slot.hpText.textContent = isFainted
+    ? `${safeHp}/${safeMaxHp} · 已退场`
+    : isLowHp
+      ? `${safeHp}/${safeMaxHp} · 危`
+      : `${safeHp}/${safeMaxHp}`;
 
   if (safeShield > 0) {
     slot.shieldWrap.hidden = false;
@@ -1183,13 +1188,21 @@ export function mountHud(
     popUpsideDesc.textContent = relic.upside;
     popDownsideDesc.textContent = relic.downside;
     const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
+    const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
     popChargeInfo.textContent =
       safeCharges === null
-        ? '充能：被动常驻'
-        : safeCharges > 0
-          ? `剩余充能：${safeCharges}`
-          : '充能：已耗尽';
-    popStateInfo.textContent = relic.active ? '● 生效中' : '○ 未激活';
+        ? '机制：被动常驻'
+        : !isDepleted && safeCharges > 0
+          ? `限次可用 · 余 ${safeCharges} 次`
+          : '限次已耗尽（下局重置）';
+    popStateInfo.textContent =
+      safeCharges === null
+        ? isDepleted
+          ? '○ 未生效'
+          : '● 生效中'
+        : isDepleted
+          ? '○ 本局已耗尽'
+          : '● 生效中';
     relicPopover.hidden = false;
   }
 
@@ -1233,13 +1246,23 @@ export function mountHud(
     relicList.hidden = false;
 
     for (const relic of relics) {
+      const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
+      const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
       const btn = createEl(
         'button',
-        `nc-relic-slot nc-relic-slot--${relic.category}${relic.active ? '' : ' nc-relic-slot--inactive'}`,
+        `nc-relic-slot nc-relic-slot--${relic.category}${isDepleted ? ' nc-relic-slot--inactive' : ''}`,
       );
       btn.type = 'button';
       btn.dataset.relicId = relic.id;
-      const ariaDesc = `${relic.name}（${RELIC_CATEGORY_LABELS[relic.category]}），增益：${relic.upside}，代价：${relic.downside}`;
+      const stateDesc =
+        safeCharges === null
+          ? isDepleted
+            ? '未生效'
+            : '被动常驻'
+          : safeCharges > 0 && relic.active
+            ? `限次可用，余 ${safeCharges} 次`
+            : '本局次数已耗尽';
+      const ariaDesc = `${relic.name}（${RELIC_CATEGORY_LABELS[relic.category]} · ${stateDesc}），增益：${relic.upside}，代价：${relic.downside}`;
       btn.setAttribute('aria-label', ariaDesc);
       btn.title = ariaDesc;
 
@@ -1247,20 +1270,23 @@ export function mountHud(
       const iconCtx = prepareCanvas(iconCanvas, 16, 16);
       if (iconCtx) {
         drawRelicCategoryEmblem(iconCtx, relic.category, 8, 8, 15, {
-          color: relic.active ? undefined : PALETTE.textSecondary,
+          color: isDepleted ? PALETTE.textSecondary : undefined,
         });
       }
       btn.appendChild(iconCanvas);
       btn.appendChild(createEl('span', 'nc-relic-name', relic.name));
 
-      if (relic.charges !== null) {
-        const count = safeInt(relic.charges, 0);
+      if (safeCharges !== null) {
         const badge = createEl(
           'span',
-          count > 0 ? 'nc-relic-charge nc-num' : 'nc-relic-charge nc-relic-charge--empty nc-num',
-          String(count),
+          !isDepleted && safeCharges > 0
+            ? 'nc-relic-charge nc-num'
+            : 'nc-relic-charge nc-relic-charge--empty nc-num',
+          !isDepleted && safeCharges > 0 ? `余${safeCharges}次` : '已耗尽',
         );
         btn.appendChild(badge);
+      } else if (isDepleted) {
+        btn.appendChild(createEl('span', 'nc-relic-charge nc-relic-charge--empty', '未生效'));
       }
 
       relicList.appendChild(btn);
@@ -1477,7 +1503,9 @@ export function mountHud(
         ? showTargetCycle
           ? '[F] 撤退'
           : '[F] 撤退 (+10敌意)'
-        : '镇守不可撤退';
+        : showTargetCycle
+          ? '不可撤退'
+          : '镇守不可撤退';
       fleeBtn.title = canFlee ? '撤退脱战（本层敌意 +10）' : '镇守首领不可撤退';
       battleActionHint.hidden = true;
     } else if (battle.canFlee !== undefined) {

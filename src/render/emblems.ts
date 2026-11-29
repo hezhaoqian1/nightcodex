@@ -895,18 +895,24 @@ export function drawRelicCategoryEmblem(
   withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
     switch (category) {
       case 'combat': {
+        // Upright carved ritual blade with crossguard (1-bit clear weapon silhouette, never mistaken for "×")
         ctx.lineCap = 'square';
         ctx.lineJoin = 'miter';
         ctx.beginPath();
-        ctx.moveTo(-0.74 * r, -0.74 * r);
-        ctx.lineTo(0.74 * r, 0.74 * r);
-        ctx.moveTo(0.74 * r, -0.74 * r);
-        ctx.lineTo(-0.74 * r, 0.74 * r);
-        ctx.stroke();
+        ctx.moveTo(0, -0.94 * r);
+        ctx.lineTo(0.34 * r, -0.22 * r);
+        ctx.lineTo(0.14 * r, 0.36 * r);
+        ctx.lineTo(-0.14 * r, 0.36 * r);
+        ctx.lineTo(-0.34 * r, -0.22 * r);
+        ctx.closePath();
+        ctx.fill();
 
         ctx.beginPath();
-        traceDiamond(ctx, 0, 0, 0.36 * r, 0.36 * r);
-        ctx.fill();
+        ctx.moveTo(-0.56 * r, 0.38 * r);
+        ctx.lineTo(0.56 * r, 0.38 * r);
+        ctx.moveTo(0, 0.38 * r);
+        ctx.lineTo(0, 0.90 * r);
+        ctx.stroke();
         break;
       }
 

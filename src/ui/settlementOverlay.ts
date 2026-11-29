@@ -366,10 +366,28 @@ export function mountSettlementOverlay(
         chip.appendChild(info);
         boundList.appendChild(chip);
       }
+      if (richBeasts.length > 6) {
+        boundList.appendChild(
+          createEl(
+            'span',
+            'nc-settlement-beast-pill nc-num',
+            `+ 其余 ${richBeasts.length - 6} 种`,
+          ),
+        );
+      }
     } else if (fallbackNames.length > 0) {
       boundHead.textContent = `本局新入谱之兽（+${fallbackNames.length} 种，永久保留）`;
       for (const name of fallbackNames.slice(0, 6)) {
         boundList.appendChild(createEl('span', 'nc-settlement-beast-pill', name));
+      }
+      if (fallbackNames.length > 6) {
+        boundList.appendChild(
+          createEl(
+            'span',
+            'nc-settlement-beast-pill nc-num',
+            `+ 其余 ${fallbackNames.length - 6} 种`,
+          ),
+        );
       }
     } else {
       boundHead.textContent = '本局尚未新契夜兽';

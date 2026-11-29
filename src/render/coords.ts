@@ -75,7 +75,7 @@ export interface Point2D {
  */
 const ALLY_BACK_SLOTS: readonly [Point2D, Point2D] = [
   { x: 196, y: 222 },
-  { x: 256, y: 348 },
+  { x: 256, y: 318 },
 ];
 
 const FOE_BACK_SLOTS: readonly [Point2D, Point2D] = [

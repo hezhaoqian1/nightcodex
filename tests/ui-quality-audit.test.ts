@@ -3,10 +3,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { BATTLE_FIXED_ANCHORS, BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
+import { drawRelicCategoryEmblem } from '../src/render/emblems';
+import { PALETTE } from '../src/render/palette';
 import { drawDungeonViewport } from '../src/render/tiles';
 import { BattleVfxDirector } from '../src/render/vfx';
 import {
   computeBackFoeMiniPlateRect,
+  computeEncounterStatusPillY,
   projectDomRectToCanvas,
   resolveExploreOnboardingHint,
   shouldIdleRedrawStage,
@@ -14,8 +17,9 @@ import {
 import { createRun, step, type RunState } from '../src/sim/index';
 import { mountCodexModal } from '../src/ui/codexModal';
 import { mountHud } from '../src/ui/hud';
-import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import { createLiveViewModelSource, projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
+import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
 import type { BattleView, UiViewModel } from '../src/ui/viewModel';
 
 // =============================================================================
@@ -88,6 +92,7 @@ function createTextSpyCanvasCtx(): {
     setLineDash() {},
     clearRect() {},
     fillRect() {},
+    drawImage() {},
     strokeRect() {
       strokes.push(currentStroke);
     },
@@ -813,5 +818,307 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     const rect1 = computeBackFoeMiniPlateRect(BATTLE_STAGE_SLOTS.foeBackSlots[1], 178, 60);
     expect(rect1.x + rect1.width).toBeLessThanOrEqual(VIEWPORT.width - VIEWPORT.safePadding);
     expect(rect1.x).toBeGreaterThanOrEqual(BATTLE_STAGE_SLOTS.foeFront.x + 80);
+  });
+
+  // Round 2 [L-2] + [L-3]: Status callouts honor true label/color and NEVER collide with foePrimaryPlate, turnOrderRail, or pile onto x=64
+  it('renders true non-weakness status labels/colors and keeps 5+ callouts outside foePrimaryPlate, turnOrderRail, and left x=64 pileup', () => {
+    const vfx = new BattleVfxDirector({ reducedMotion: false });
+    const foePos = BATTLE_STAGE_SLOTS.foeFront;
+    const allyBackPos = BATTLE_STAGE_SLOTS.allyBackSlots[0];
+
+    const foeEvents = [
+      { id: 'r2_1', kind: 'hit' as const, sourceId: 'a0', targetId: 'f0', value: 16, effectiveness: 'neutral' as const, label: '16' },
+      { id: 'r2_2', kind: 'shield_break' as const, sourceId: 'a0', targetId: 'f0', value: null, effectiveness: null, label: '破盾' },
+      { id: 'r2_3', kind: 'weakness_add' as const, sourceId: 'a0', targetId: 'f0', value: 2, effectiveness: null, label: '蚀 +2' },
+      { id: 'r2_4', kind: 'weakness_add' as const, sourceId: 'a0', targetId: 'f0', value: 2, effectiveness: null, label: '印 +2' },
+      { id: 'r2_5', kind: 'weakness_add' as const, sourceId: 'a0', targetId: 'f0', value: 1, effectiveness: null, label: '烬 +1' },
+    ];
+    for (const ev of foeEvents) {
+      vfx.trigger(ev, { targetPos: foePos, sourcePos: BATTLE_STAGE_SLOTS.allyFront, element: 'water' });
+    }
+    for (let i = 0; i < 4; i += 1) {
+      vfx.trigger(
+        { id: `r2_ally_${i}`, kind: 'weakness_add', sourceId: 'f0', targetId: 'a1', value: 1, effectiveness: null, label: `印 +${i + 1}` },
+        { targetPos: allyBackPos, sourcePos: foePos, element: 'earth' },
+      );
+    }
+
+    const plate = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
+    const plateLeft = plate.cx - plate.width * 0.5;
+    const plateRight = plate.cx + plate.width * 0.5;
+    const rail = BATTLE_FIXED_ANCHORS.turnOrderRail;
+    const spy = createTextSpyCanvasCtx();
+
+    let sawCorrodeLabel = false;
+    let sawFakeWeakLabel = false;
+    for (let t = 0; t <= 620; t += 40) {
+      spy.clearTexts();
+      vfx.draw(spy.ctx, VIEWPORT.width, VIEWPORT.height);
+      for (const item of spy.texts) {
+        if (item.text.includes('蚀')) sawCorrodeLabel = true;
+        if (item.text.startsWith('弱+')) sawFakeWeakLabel = true;
+
+        const halfW = Math.max(24, item.text.length * item.fontSize * 0.42);
+        const halfH = item.fontSize * 0.55;
+        const hitsPlate =
+          item.x + halfW > plateLeft &&
+          item.x - halfW < plateRight &&
+          item.y + halfH > plate.y &&
+          item.y - halfH < plate.y + plate.height;
+        expect(hitsPlate).toBe(false);
+
+        const hitsRail =
+          item.y - halfH < rail.y + 19 &&
+          item.x + halfW > rail.x - 210 &&
+          item.x - halfW < rail.x + 210;
+        expect(hitsRail).toBe(false);
+      }
+
+      // Check zero pairwise text-box overlap across all active callouts
+      for (let i = 0; i < spy.texts.length; i += 1) {
+        for (let j = i + 1; j < spy.texts.length; j += 1) {
+          const a = spy.texts[i]!;
+          const b = spy.texts[j]!;
+          const minX = Math.max(24, a.text.length * a.fontSize * 0.42) + Math.max(24, b.text.length * b.fontSize * 0.42);
+          const overlapX = Math.abs(a.x - b.x) < minX;
+          const overlapY = Math.abs(a.y - b.y) < 18;
+          expect(overlapX && overlapY).toBe(false);
+        }
+      }
+      vfx.update(0.04);
+    }
+
+    expect(sawCorrodeLabel).toBe(true);
+    expect(sawFakeWeakLabel).toBe(false);
+  });
+
+  // Round 2 [L-1] + [L-4] + [L-5] + [P-1]: Stairs prompt text centered, AOE intent respects label, codex rect only queried on bind_success
+  it('centers stairs prompt text inside pill, respects M2 AOE intent label, and avoids per-event getBoundingClientRect thrash', () => {
+    const sceneSrc = fs.readFileSync(path.resolve('src/scenes/ExploreScene.ts'), 'utf8');
+
+    // [L-1] Stale hardcoded 534.5 text Y inside drawStairsPromptPill must be gone
+    const stairsFn = sceneSrc.slice(sceneSrc.indexOf('private drawStairsPromptPill'), sceneSrc.indexOf('private getBackdropDungeonKey'));
+    expect(stairsFn).not.toContain('534.5');
+    expect(stairsFn).toContain('pillY + pillH * 0.5');
+
+    // [L-4] Chasing pill flips ABOVE enemy tile when player stands immediately south
+    const encCy = 300;
+    const tileSize = 56;
+    const flippedY = computeEncounterStatusPillY({ x: 5, y: 4 }, { x: 5, y: 5 }, encCy, tileSize, 20);
+    expect(flippedY + 20).toBeLessThan(encCy - tileSize * 0.5);
+    const normalY = computeEncounterStatusPillY({ x: 5, y: 6 }, { x: 5, y: 5 }, encCy, tileSize, 20);
+    expect(normalY).toBeGreaterThan(encCy + tileSize * 0.5);
+
+    // [L-5] Sweep intent must honor intent.label (e.g. 后排85%) instead of hardcoding 后排60%
+    const sweepBlock = sceneSrc.slice(sceneSrc.indexOf("case 'sweep':"), sceneSrc.indexOf("case 'attack':"));
+    expect(sweepBlock).toContain('intent.label');
+
+    // [P-1] getBoundingClientRect must only run when battleEv.kind === 'bind_success'
+    const feedbackFn = sceneSrc.slice(
+      sceneSrc.indexOf('private triggerBattleEventFeedback'),
+      sceneSrc.indexOf('private redrawStage'),
+    );
+    expect(feedbackFn).toMatch(/bind_success[\s\S]*getBoundingClientRect/);
+  });
+
+  // Round 2 [C-1] + [C-2] + [C-3] + [C-4]: Explored wall rim contrast >= 3.0:1 and zero subtle-border/opacity violations
+  it('enforces >= 3.0:1 explored wall rims, non-dimmed disabled button borders, standalone strong borders, and bright amber codex pct', () => {
+    const tilesSrc = fs.readFileSync(path.resolve('src/render/tiles.ts'), 'utf8');
+    const rimMatch = /withAlpha\(PALETTE\.borderStrong,\s*isVisible\s*\?\s*0\.82\s*:\s*(0\.\d+)\)/.exec(tilesSrc);
+    expect(Number.parseFloat(rimMatch?.[1] ?? '0')).toBeGreaterThanOrEqual(0.72);
+
+    const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+    const extractBlock = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+      return m?.[1] ?? '';
+    };
+
+    expect(extractBlock('.nc-btn:disabled,\n.nc-btn--active:disabled')).not.toMatch(/opacity:\s*0\.[0-7]/);
+    expect(extractBlock('.nc-codex-empty')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-affix-card')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-codex-card-floor')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-settlement-metric')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-settlement-bound-box')).toContain('--nc-border-strong');
+    expect(extractBlock('.nc-codex-btn-pct')).toContain('--nc-amber-bright');
+    expect(extractBlock('.nc-codex-card--skipped')).not.toMatch(/opacity:\s*0\.[0-8]/);
+    expect(extractBlock('.nc-codex-card--skipped.nc-codex-card--selected')).toContain('--nc-amber-bright');
+    expect(css).toContain('.nc-party-slot:disabled');
+  });
+
+  // Round 2 [P-2] + [P-3] + [P-4]: Memoized dungeon snapshot, cached vignette/lantern glow, and 60 FPS VFX cap
+  it('memoizes unchanged dungeon ViewModel, caches idle vignette/lantern glow gradients, and caps VFX redraws at 60 FPS', () => {
+    // [P-2] Unchanged RunState dungeon must reuse exact DungeonView reference across mute toggles
+    const run = createRun(20261128, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    let muted = false;
+    const source = createLiveViewModelSource(() => run, {
+      content: CONTENT_PACK,
+      getAudioMuted: () => muted,
+    });
+    const snap1 = source.getSnapshot();
+    muted = true;
+    const snap2 = source.getSnapshot();
+    expect(snap2.dungeon).toBe(snap1.dungeon);
+
+    // [P-3] Idle explore frame with cached dungeon + 4 lanterns must allocate <= 3 radial gradients per frame
+    dom = installFakeDom();
+    const cells = [];
+    for (let y = 0; y < 12; y += 1) {
+      for (let x = 0; x < 16; x += 1) {
+        const walkable = x > 1 && x < 14 && y > 1 && y < 10;
+        const hasLantern = !walkable && ((x === 5 || x === 10) && (y === 1 || y === 10));
+        cells.push({ x, y, walkable, fog: 'visible' as const, marker: 'none' as const, hasLantern });
+      }
+    }
+    const dungeon = { width: 16, height: 12, playerX: 7, playerY: 5, cells };
+    const warmup = createTextSpyCanvasCtx();
+    drawDungeonViewport(warmup.ctx, dungeon, VIEWPORT.width, VIEWPORT.height, 0);
+    const frame2 = createTextSpyCanvasCtx();
+    drawDungeonViewport(frame2.ctx, dungeon, VIEWPORT.width, VIEWPORT.height, 0.25);
+    expect(frame2.radialGradientCalls).toBeLessThanOrEqual(3);
+
+    // [P-4] 120Hz monitor ticks (8.3ms) during active VFX stay capped at 60 FPS, while 60Hz VSync jitter (16.4ms) never drops to 30 FPS
+    expect(
+      shouldIdleRedrawStage({
+        stageDirty: false,
+        hasActiveVfx: true,
+        codexOpen: false,
+        settlementOpen: false,
+        reducedMotion: false,
+        frameAccumSec: 0.0083,
+        intervalSec: 1 / 24,
+      }),
+    ).toBe(false);
+    expect(
+      shouldIdleRedrawStage({
+        stageDirty: false,
+        hasActiveVfx: true,
+        codexOpen: false,
+        settlementOpen: false,
+        reducedMotion: false,
+        frameAccumSec: 0.0164,
+        intervalSec: 1 / 24,
+      }),
+    ).toBe(true);
+  });
+
+  // Round 2 [User Relic & Codex Clarity] + [L-7] + [L-8] + [G-5]:
+  // Non-X combat emblem, explicit charge/depleted labels, fainted party label, settlement 7+ overflow, concise shrine whisper, Codex floor filter + skip toggle
+  it('clarifies relic charges/depleted states, avoids X-like combat emblem, shows fainted/7+ overflow, concise topbar/whisper, and supports Codex floor filter & skip markers', () => {
+    // 1. Combat relic emblem must draw an upright blade (uses fill()), NOT crossed diagonal X lines
+    const emSpy = createTextSpyCanvasCtx();
+    let fills = 0;
+    const rawCtx = emSpy.ctx as unknown as Record<string, (...args: unknown[]) => void>;
+    const origFill = rawCtx.fill!;
+    rawCtx.fill = (...args: unknown[]) => { fills += 1; origFill(...args); };
+    drawRelicCategoryEmblem(emSpy.ctx, 'combat', 8, 8, 16);
+    expect(fills).toBeGreaterThanOrEqual(1);
+    const emblemsSrc = fs.readFileSync(path.resolve('src/render/emblems.ts'), 'utf8');
+    const combatCase = emblemsSrc.slice(emblemsSrc.indexOf("case 'combat':"), emblemsSrc.indexOf("case 'dungeon':"));
+    expect(combatCase).not.toContain('lineTo(0.74 * r, 0.74 * r)');
+
+    // 2. HUD relic bar displays explicit "余2次", "已耗尽", "未生效" with consistent popover copy, and fainted party slot displays "已退场"
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement);
+    const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+    hud.update(
+      {
+        ...snap,
+        party: snap.party.map((u, idx) => (idx === 1 ? { ...u, hp: 0 } : u)),
+        relics: [
+          { id: 'r1', name: '青铜夜灯', category: 'dungeon', upside: 'u', downside: 'd', charges: null, active: true },
+          { id: 'r2', name: '半璧契符', category: 'pact', upside: 'u', downside: 'd', charges: 2, active: true },
+          { id: 'r3', name: '残灰香炉', category: 'combat', upside: 'u', downside: 'd', charges: 0, active: false },
+          { id: 'r4', name: '寂铜古印', category: 'combat', upside: 'u', downside: 'd', charges: null, active: false },
+          { id: 'r5', name: '裂纹编磬', category: 'combat', upside: 'u', downside: 'd', charges: 2, active: false },
+        ],
+      },
+      { isPreview: false },
+    );
+    const chargeBadges = dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-relic-charge'));
+    expect(chargeBadges.map((b) => b.textContent)).toEqual(['余2次', '已耗尽', '未生效', '已耗尽']);
+    const hpTexts = dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-hp-text'));
+    expect(hpTexts[1]?.textContent).toContain('已退场');
+
+    // Verify popover footer stays consistent with slot badges when active === false (passive vs charged)
+    const relicListEl = dom.host.findByClass('nc-relic-list');
+    const relicSlots = dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-relic-slot'));
+    const origClosest = relicSlots[3]!.closest.bind(relicSlots[3]!);
+    relicSlots[3]!.closest = () => relicSlots[3]!;
+    relicSlots[4]!.closest = () => relicSlots[4]!;
+    const listListeners = (relicListEl as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })?.listeners ?? [];
+    for (const l of listListeners) {
+      if (l.type === 'click') l.listener({ target: relicSlots[3] });
+    }
+    const popFootSpans = dom.host.findByClass('nc-relic-pop-foot')?.children ?? [];
+    expect(popFootSpans.map((s) => s.textContent)).toEqual(['机制：被动常驻', '○ 未生效']);
+    for (const l of listListeners) {
+      if (l.type === 'click') l.listener({ target: relicSlots[4] });
+    }
+    expect(popFootSpans.map((s) => s.textContent)).toEqual(['限次已耗尽（下局重置）', '○ 本局已耗尽']);
+    relicSlots[3]!.closest = origClosest;
+    hud.destroy();
+
+    // 3. Settlement overlay shows "+ 其余 2 种" overflow pill when 8 beasts are newly bound
+    const settle = mountSettlementOverlay(dom.host as unknown as HTMLElement);
+    const eightBeasts = Array.from({ length: 8 }, (_, i) => ({
+      speciesId: `sp_${i}`,
+      name: `夜兽${i + 1}`,
+      clan: 'echo' as const,
+      element: 'metal' as const,
+    }));
+    settle.update(
+      {
+        outcome: 'victory',
+        floorReached: 5,
+        maxFloor: 5,
+        turnsElapsed: 120,
+        newlyBoundSpecies: eightBeasts.map((b) => b.name),
+        newlyBoundBeasts: eightBeasts,
+        relicsCollected: 3,
+      },
+      snap.codex,
+      false,
+    );
+    const boundListTexts = (dom.host.findByClass('nc-settlement-bound-list')?.children ?? [])
+      .map((c) => c.textContent)
+      .join(' ');
+    expect(boundListTexts).toContain('其余 2 种');
+    settle.destroy();
+
+    // 4. Live floorTitle drops redundant "第 X 层 · " prefix and shrine_claimed whisper stays concise
+    const liveRun = createRun(20261128, { starterParty: [{ speciesId: 'echo_eave' }], content: CONTENT_PACK });
+    const firstRelic = CONTENT_PACK.relics[0]!;
+    const shrineVm = projectRunStateToViewModel(
+      {
+        ...liveRun,
+        relics: [{ id: firstRelic.id, charges: 0, maxCharges: null, active: true, triggeredCount: 0 }],
+        lastEvents: [{ type: 'shrine_claimed', shrineId: 's1', pos: { x: 2, y: 2 } }],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(shrineVm.dungeon.floorTitle).not.toMatch(/^第 \d+ 层/);
+    expect(shrineVm.latestEventLine).toContain(`「${firstRelic.name}」`);
+    expect((shrineVm.latestEventLine ?? '').length).toBeLessThanOrEqual(42);
+
+    // 5. Codex exposes floor filter chips, clan tactical roles on cards, and "暂不追寻" skip toggle for unbound beasts
+    const codex = mountCodexModal(dom.host as unknown as HTMLElement);
+    codex.open(shrineVm.codex);
+    const floorFilterBtns = dom.host.findAll((el) => el.dataset.filterKind === 'floor');
+    expect(floorFilterBtns.length).toBeGreaterThanOrEqual(6);
+    const roleTags = dom.host.findAll((el) => el.className.split(/\s+/).includes('nc-codex-card-role'));
+    expect(roleTags.length).toBeGreaterThan(0);
+    // Click "定位" to jump to the next unbound target, which exposes the skip toggle in the detail pane
+    const locateBtn = dom.host.findByClass('nc-codex-guide-btn');
+    const clickListeners = (locateBtn as unknown as { listeners?: Array<{ type: string; listener: (e: unknown) => void }> })?.listeners ?? [];
+    for (const l of clickListeners) {
+      if (l.type === 'click') l.listener({ target: locateBtn });
+    }
+    const skipBtn = dom.host.findByClass('nc-codex-skip-btn');
+    expect(skipBtn).not.toBeNull();
+    codex.destroy();
   });
 });

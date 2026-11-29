@@ -930,7 +930,7 @@ describe('BattleVfxDirector — All 11 BattleEventKinds & rendering invariants',
   });
 
   it('de-overlaps stacked simultaneous callouts, clamps edge callouts inside viewport safePadding, and handles minimal Canvas2D contexts without optional methods', () => {
-    // 1. Multiple simultaneous hits at the same position de-overlap vertically.
+    // 1. Multiple simultaneous hits at the same position de-overlap cleanly without hitting foePrimaryPlate.
     const stackDir = new BattleVfxDirector();
     for (let i = 0; i < 3; i++) {
       stackDir.trigger(
@@ -942,11 +942,33 @@ describe('BattleVfxDirector — All 11 BattleEventKinds & rendering invariants',
     const stackRec = createRecordingCanvas2D();
     stackDir.draw(stackRec.ctx, VIEWPORT.width, VIEWPORT.height);
     assertFrameInvariants(stackRec, VIEWPORT.width, VIEWPORT.height);
-    // Callouts translate to (drawX, drawY) right before drawing text; capture callout translates.
-    const calloutYs = stackRec.translates.slice(-3).map((pt) => pt.y);
-    expect(calloutYs.length).toBe(3);
-    expect(Math.abs((calloutYs[0] ?? 0) - (calloutYs[1] ?? 0))).toBeGreaterThanOrEqual(20);
-    expect(Math.abs((calloutYs[1] ?? 0) - (calloutYs[2] ?? 0))).toBeGreaterThanOrEqual(20);
+    const calloutPts = stackRec.translates.slice(-3);
+    expect(calloutPts.length).toBe(3);
+    for (let i = 0; i < calloutPts.length; i += 1) {
+      for (let j = i + 1; j < calloutPts.length; j += 1) {
+        const a = calloutPts[i]!;
+        const b = calloutPts[j]!;
+        const separated = Math.abs(a.x - b.x) >= 60 || Math.abs(a.y - b.y) >= 20;
+        expect(separated).toBe(true);
+      }
+    }
+
+    // 1b. Over allyFront (open vertical headspace), 3 simultaneous hits still de-overlap vertically.
+    const allyStackDir = new BattleVfxDirector();
+    for (let i = 0; i < 3; i++) {
+      allyStackDir.trigger(
+        makeEvent({ id: `ev_ally_stack_${i}`, kind: 'hit', value: 10 + i, effectiveness: 'neutral' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront },
+      );
+    }
+    allyStackDir.update(0.15);
+    const allyStackRec = createRecordingCanvas2D();
+    allyStackDir.draw(allyStackRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    assertFrameInvariants(allyStackRec, VIEWPORT.width, VIEWPORT.height);
+    const allyYs = allyStackRec.translates.slice(-3).map((pt) => pt.y);
+    expect(allyYs.length).toBe(3);
+    expect(Math.abs((allyYs[0] ?? 0) - (allyYs[1] ?? 0))).toBeGreaterThanOrEqual(20);
+    expect(Math.abs((allyYs[1] ?? 0) - (allyYs[2] ?? 0))).toBeGreaterThanOrEqual(20);
 
     // 2. Corner targetPos callouts clamp cleanly within [safePadding, width/height - safePadding].
     const cornerDir = new BattleVfxDirector();

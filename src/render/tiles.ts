@@ -655,17 +655,10 @@ function drawLanternSconce(
   const halfW = size * 0.088;
   const halfH = size * 0.088;
 
-  // Compact local warm ember halo inside the tile.
+  // Compact local warm ember halo inside the tile (reuses cached glow sprite when available).
   if (isVisible) {
     const glowR = Math.max(1, size * (0.24 + 0.025 * breath));
-    const glow = ctx.createRadialGradient(lx, ly, 0, lx, ly, glowR);
-    glow.addColorStop(0, withAlpha(PALETTE.amberBright, 0.34 + 0.05 * breath));
-    glow.addColorStop(0.42, withAlpha(PALETTE.amberPrimary, 0.18 + 0.03 * breath));
-    glow.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(lx, ly, glowR, 0, Math.PI * 2);
-    ctx.fill();
+    drawLanternLightPool(ctx, lx, ly, glowR, 0.36 + 0.05 * breath);
   }
 
   // Ground / sconce shadow.
@@ -975,8 +968,8 @@ function drawCorridorDepthPass(
     const east = cellLookup.get(cellKey(cell.x + 1, cell.y));
 
     if (!cell.walkable) {
-      // Accentuate moonlit border edges where carved walls meet walkable corridors.
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, isVisible ? 0.82 : 0.3);
+      // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.0:1 WCAG AA even in explored fog).
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, isVisible ? 0.82 : 0.74);
       ctx.lineWidth = rimWidth;
       ctx.beginPath();
       if (north !== undefined && north.walkable && north.fog !== 'hidden') {
@@ -1061,6 +1054,36 @@ function drawCorridorDepthPass(
   ctx.restore();
 }
 
+let cachedLanternGlowSprite: HTMLCanvasElement | null = null;
+let cachedViewportVignette: { width: number; height: number; canvas: HTMLCanvasElement } | null = null;
+
+function getLanternGlowSprite(): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return null;
+  }
+  if (cachedLanternGlowSprite !== null) {
+    return cachedLanternGlowSprite;
+  }
+  const size = 128;
+  const half = size * 0.5;
+  const sprite = document.createElement('canvas');
+  sprite.width = size;
+  sprite.height = size;
+  const sCtx = sprite.getContext('2d');
+  if (!sCtx) {
+    return null;
+  }
+  const grad = sCtx.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0, withAlpha(PALETTE.amberBright, 1));
+  grad.addColorStop(0.28, withAlpha(PALETTE.amberPrimary, 0.68));
+  grad.addColorStop(0.62, withAlpha(PALETTE.amberMuted, 0.28));
+  grad.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+  sCtx.fillStyle = grad;
+  sCtx.fillRect(0, 0, size, size);
+  cachedLanternGlowSprite = sprite;
+  return sprite;
+}
+
 function drawLanternLightPool(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -1068,7 +1091,15 @@ function drawLanternLightPool(
   radius: number,
   peakAlpha: number,
 ): void {
-  if (radius <= 0 || peakAlpha <= 0) {
+  if (!Number.isFinite(radius) || !Number.isFinite(peakAlpha) || radius <= 0 || peakAlpha <= 0) {
+    return;
+  }
+  const sprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
+  if (sprite !== null) {
+    ctx.save();
+    ctx.globalAlpha *= peakAlpha;
+    ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
+    ctx.restore();
     return;
   }
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
@@ -1087,6 +1118,46 @@ function drawViewportVignette(
   width: number,
   height: number,
 ): void {
+  if (
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function' &&
+    typeof ctx.drawImage === 'function'
+  ) {
+    if (
+      cachedViewportVignette === null ||
+      cachedViewportVignette.width !== width ||
+      cachedViewportVignette.height !== height
+    ) {
+      const canvas = cachedViewportVignette?.canvas ?? document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const vCtx = canvas.getContext('2d');
+      if (vCtx) {
+        const cx = width * 0.5;
+        const cy = height * 0.5;
+        const innerR = Math.max(1, Math.min(width, height) * 0.36);
+        const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
+        vCtx.clearRect(0, 0, width, height);
+        const vignette = vCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+        vignette.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+        vignette.addColorStop(0.62, withAlpha(PALETTE.bgAbyss, 0.08));
+        vignette.addColorStop(0.86, withAlpha(PALETTE.bgAbyss, 0.34));
+        vignette.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.62));
+        vCtx.fillStyle = vignette;
+        vCtx.fillRect(0, 0, width, height);
+        cachedViewportVignette = { width, height, canvas };
+      }
+    }
+    if (
+      cachedViewportVignette !== null &&
+      cachedViewportVignette.width === width &&
+      cachedViewportVignette.height === height
+    ) {
+      ctx.drawImage(cachedViewportVignette.canvas, 0, 0);
+      return;
+    }
+  }
+
   const cx = width * 0.5;
   const cy = height * 0.5;
   const innerR = Math.max(1, Math.min(width, height) * 0.36);
@@ -1127,12 +1198,17 @@ function canUseStaticViewportCache(ctx: CanvasRenderingContext2D): boolean {
   );
 }
 
+export interface DungeonViewportOptions {
+  readonly skipPlayerToken?: boolean;
+}
+
 export function drawDungeonViewport(
   ctx: CanvasRenderingContext2D,
   dungeon: DungeonRenderView,
   width: number,
   height: number,
   timeSec?: number,
+  options?: DungeonViewportOptions,
 ): void {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     return;
@@ -1226,7 +1302,7 @@ export function drawDungeonViewport(
           } else {
             visWall.push(cell);
           }
-          if (cell.marker !== 'none') {
+          if (cell.marker === 'exit' || cell.marker === 'boss') {
             animSeals.push(cell);
           }
           if (cell.hasLantern) {
@@ -1285,7 +1361,10 @@ export function drawDungeonViewport(
           gridY: cell.y,
           walkable: cell.walkable,
           fog: cell.fog,
-          marker: cell.fog === 'visible' ? 'none' : cell.marker,
+          marker:
+            cell.fog === 'visible' && (cell.marker === 'exit' || cell.marker === 'boss')
+              ? 'none'
+              : cell.marker,
           hasLantern: cell.fog === 'visible' ? false : cell.hasLantern,
         },
         tx,
@@ -1412,8 +1491,8 @@ export function drawDungeonViewport(
   // Pass 4: Soft nocturnal edge vignette framing the stage.
   drawViewportVignette(ctx, width, height);
 
-  // Pass 5: Player lantern-bearer token rendered cleanly on top.
-  if (hasValidPlayer) {
+  // Pass 5: Player lantern-bearer token rendered cleanly on top (unless caller draws Pass C top-pass).
+  if (hasValidPlayer && options?.skipPlayerToken !== true) {
     drawPlayerToken(ctx, playerCx, playerCy, tileSize, t);
   }
 
