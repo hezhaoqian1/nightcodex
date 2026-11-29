@@ -288,6 +288,9 @@ function matchesSimpleSelector(el: FakeElement, sel: string): boolean {
   if (sel.includes('data-filter-kind')) {
     return el.tagName === 'BUTTON' && el.dataset.filterKind !== undefined;
   }
+  if (sel.includes('data-skill-slot')) {
+    return el.dataset.skillSlot !== undefined;
+  }
   if (sel.includes('button:not([disabled])')) {
     return el.tagName === 'BUTTON' && !el.disabled;
   }
@@ -609,9 +612,9 @@ describe('R10 UI Fixes — Motion Contract, Copy Hygiene, 720p Layout, Affix A11
 
     // 1. 720p popover clearance inside @media (max-height: 780px)
     const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
-    expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*max-height:\s*100px/);
+    expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*max-height:\s*106px/);
     expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*padding:\s*6px\s+10px/);
-    expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*overflow-y:\s*auto/);
+    expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*overflow:\s*hidden/);
     expect(block780).toMatch(/\.nc-relic-popover\s*\{[^}]*max-height:\s*122px/);
     expect(block780).toMatch(/\.nc-relic-popover\s*\{[^}]*overflow-y:\s*auto/);
 
@@ -627,11 +630,11 @@ describe('R10 UI Fixes — Motion Contract, Copy Hygiene, 720p Layout, Affix A11
     expect(css).toMatch(/\.nc-condition-pill\s*\{[^}]*white-space:\s*nowrap/);
 
     // 3. 4-char affix chips not truncated at 1280x720
-    expect(css).toMatch(/\.nc-affix-chip\s*\{[^}]*max-width:\s*88px/);
+    expect(css).toMatch(/\.nc-affix-chip\s*\{[^}]*max-width:\s*96px/);
     expect(css).toMatch(/\.nc-affix-chip\s*\{[^}]*padding:\s*0\s+4px/);
     expect(css).toMatch(/\.nc-affix-chip\s*\{[^}]*font-size:\s*var\(--nc-fs-xs\)/);
     expect(css).toMatch(/\.nc-slot-affixes\s*\{[^}]*gap:\s*2px/);
-    expect(css).toMatch(/\.nc-slot-emblems\s*\{[^}]*gap:\s*3px/);
+    expect(css).toMatch(/\.nc-slot-emblems\s*\{[^}]*gap:\s*2px/);
 
     // 4. Codex 720p inspector density under @media (max-height: 780px)
     expect(block780).toMatch(/\.nc-codex-detail-pane\s*\{[^}]*gap:\s*6px/);
@@ -803,5 +806,227 @@ describe('R10 UI Fixes — Motion Contract, Copy Hygiene, 720p Layout, Affix A11
     expect(firstStatusBadge).toContain('--nc-border-strong');
     expect(css).toMatch(/\.nc-slot-status-row\s*\{[^}]*flex-wrap:\s*wrap/);
     expect(css).toMatch(/\.nc-slot-status-row\s*\{[^}]*max-height:\s*44px/);
+  });
+});
+
+describe('R11 UI Fixes — Skill Popover Priority, Battle Action Ellipsis & 640p Fit, Motion Preservation & 720p Affix Polish', () => {
+  it('R11 P1-3: renders .nc-skill-pop-status above .nc-skill-pop-desc in .nc-skill-popover and clamps 720p description inside max-height: 106px', () => {
+    activeDom = installFakeDom(false);
+    const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+    const longDesc =
+      '引爆目标身上全部「蚀」层，每层造成额外真实伤害并削减敌方护盾与防御；若击破护盾则使目标陷入虚弱状态并返还 1 点充能，供我方后排夜兽衔接收割。';
+    const vm: UiViewModel = {
+      ...baseBattle,
+      battle: {
+        ...baseBattle.battle!,
+        activeSkills: [
+          {
+            id: 'corrode_burst',
+            name: '腐渊溃爆',
+            keyHint: 'K',
+            skillIndex: 1,
+            costTag: '蚀×2',
+            castable: false,
+            blockedReason: '需目标「蚀」×2',
+            description: longDesc,
+          },
+        ],
+      },
+    };
+
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: () => {},
+      onAttemptPact: () => {},
+    });
+    hud.update(vm, { isPreview: false });
+
+    const actionsEl = activeDom.host.findByClass('nc-battle-actions')!;
+    const slotWrap0 = activeDom.host.findAll((el) => el.classList.contains('nc-skill-slot'))[0]!;
+    for (const entry of actionsEl.listeners) {
+      if (entry.type === 'mouseover') {
+        entry.listener({ target: slotWrap0 });
+      }
+    }
+
+    const popover = activeDom.host.findByClass('nc-skill-popover')!;
+    expect(popover.hidden).toBe(false);
+
+    // Critical uncastable status line MUST sit immediately after .nc-skill-pop-head and ABOVE .nc-skill-pop-desc
+    const childClasses = popover.children.map((c) => c.className);
+    const headIdx = childClasses.findIndex((c) => c.includes('nc-skill-pop-head'));
+    const statusIdx = childClasses.findIndex((c) => c.includes('nc-skill-pop-status'));
+    const descIdx = childClasses.findIndex((c) => c.includes('nc-skill-pop-desc'));
+    expect(headIdx).toBe(0);
+    expect(statusIdx).toBe(1);
+    expect(descIdx).toBe(2);
+
+    const statusEl = popover.findByClass('nc-skill-pop-status')!;
+    expect(statusEl.hidden).toBe(false);
+    expect(statusEl.textContent).toBe('✕ 当前不可施放：需目标「蚀」×2');
+
+    hud.destroy();
+
+    // CSS contract: base max-height stays 126px, 720p media bumps to 106px + clamps desc to 3 lines cleanly
+    const css = readStylesCss();
+    expect(css).toMatch(/\.nc-skill-popover\s*\{[^}]*max-height:\s*126px/);
+    expect(css).toMatch(/\.nc-skill-pop-head\s*\{[^}]*flex-shrink:\s*0/);
+    expect(css).toMatch(/\.nc-skill-pop-status\s*\{[^}]*flex-shrink:\s*0/);
+
+    const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
+    expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*max-height:\s*106px/);
+    expect(block780).toMatch(/\.nc-skill-popover\s*\{[^}]*overflow:\s*hidden/);
+    expect(block780).toMatch(/\.nc-skill-pop-desc\s*\{[^}]*display:\s*-webkit-box/);
+    expect(block780).toMatch(/\.nc-skill-pop-desc\s*\{[^}]*-webkit-box-orient:\s*vertical/);
+    expect(block780).toMatch(/\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*3/);
+    expect(block780).toMatch(/\.nc-skill-pop-desc\s*\{[^}]*overflow:\s*hidden/);
+  });
+
+  it('R11 P1-4: enables real text-overflow ellipsis on .nc-battle-action-btn, locks [P]/[F] with flex-shrink: 0, and tightens 1024x640 binding chips', () => {
+    activeDom = installFakeDom(false);
+    const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+    const vm: UiViewModel = {
+      ...baseBattle,
+      battle: {
+        ...baseBattle.battle!,
+        binding: {
+          ...baseBattle.battle!.binding!,
+          bondConditionLabel: '需以克制属性命中 2 次',
+          bondConditionProgress: '1/2',
+          conditionMet: false,
+        },
+      },
+    };
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: () => {},
+      onCycleTarget: () => {},
+      onAttemptPact: () => {},
+      onFlee: () => {},
+    });
+    hud.update(vm, { isPreview: false });
+
+    const pactBtn = activeDom.host.findByClass('nc-battle-action-btn--pact');
+    const fleeBtn = activeDom.host.findByClass('nc-battle-action-btn--flee');
+    expect(pactBtn).not.toBeNull();
+    expect(fleeBtn).not.toBeNull();
+    expect(pactBtn!.textContent).toContain('[P]');
+    expect(fleeBtn!.textContent).toContain('[F]');
+
+    const condPill = activeDom.host.findByClass('nc-condition-pill')!;
+    expect(condPill.textContent).toContain('（1/2）');
+
+    hud.destroy();
+
+    const css = readStylesCss();
+    const actionBtnBlock = /\.nc-battle-action-btn\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(actionBtnBlock).toMatch(/display:\s*block/);
+    expect(actionBtnBlock).toMatch(/text-align:\s*center/);
+    expect(actionBtnBlock).toMatch(/min-width:\s*0/);
+    expect(actionBtnBlock).toMatch(/white-space:\s*nowrap/);
+    expect(actionBtnBlock).toMatch(/overflow:\s*hidden/);
+    expect(actionBtnBlock).toMatch(/text-overflow:\s*ellipsis/);
+
+    expect(css).toMatch(
+      /\.nc-battle-action-btn--pact\s*,\s*\.nc-battle-action-btn--flee\s*\{[^}]*flex-shrink:\s*0/,
+    );
+
+    const compactBlock = extractMediaBlock(
+      css,
+      /@media\s*\(\s*max-width:\s*1120px\s*\)\s*,\s*\(\s*max-height:\s*680px\s*\)/,
+    );
+    expect(compactBlock).toMatch(/\.nc-binding-factors\s*\{[^}]*gap:\s*4px/);
+    expect(compactBlock).toMatch(/\.nc-factor-chip\s*\{[^}]*padding:\s*2px\s+5px/);
+  });
+
+  it('R11 P2-5: standalone hud.update(vm) without motion options preserves container data-nc-motion and falls back to OS prefers-reduced-motion safely', () => {
+    activeDom = installFakeDom(false);
+    const snap = createPreviewViewModelSource('battle').getSnapshot();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    const hudRoot = activeDom.host.findByClass('nc-hud')!;
+    const motionBtn = activeDom.host.findByClass('nc-motion-btn')!;
+
+    // 1. Pre-existing data-nc-motion="reduced" must NOT be clobbered by standalone hud.update(snap)
+    activeDom.host.dataset.ncMotion = 'reduced';
+    hud.update(snap);
+    expect(activeDom.host.dataset.ncMotion).toBe('reduced');
+    expect(hudRoot.classList.contains('nc-hud--reduced-motion')).toBe(true);
+    expect(motionBtn.textContent).toBe('动画：精简');
+    expect(motionBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Also preserved when non-motion options are passed
+    hud.update(snap, { isPreview: false });
+    expect(activeDom.host.dataset.ncMotion).toBe('reduced');
+    expect(hudRoot.classList.contains('nc-hud--reduced-motion')).toBe(true);
+
+    // 2. Pre-existing data-nc-motion="full" stays 'full' even when OS prefers reduced motion
+    activeDom.setOsReducedMotion(true);
+    activeDom.host.dataset.ncMotion = 'full';
+    hud.update(snap);
+    expect(activeDom.host.dataset.ncMotion).toBe('full');
+    expect(hudRoot.classList.contains('nc-hud--reduced-motion')).toBe(false);
+    expect(motionBtn.textContent).toBe('动画：完整');
+
+    // 3. Unset data-nc-motion + OS prefers-reduced-motion=true -> resolves reduced & never stamps 'full'
+    delete activeDom.host.dataset.ncMotion;
+    activeDom.setOsReducedMotion(true);
+    hud.update(snap);
+    expect(activeDom.host.dataset.ncMotion).not.toBe('full');
+    expect(hudRoot.classList.contains('nc-hud--reduced-motion')).toBe(true);
+    expect(motionBtn.textContent).toBe('动画：精简');
+    expect(motionBtn.title).toContain('跟随系统「减少动画」');
+
+    // 4. Unset data-nc-motion + OS prefers-reduced-motion=false -> keeps dataset unset so CSS @media fallback works
+    delete activeDom.host.dataset.ncMotion;
+    activeDom.setOsReducedMotion(false);
+    hud.update(snap);
+    expect(activeDom.host.dataset.ncMotion).toBeUndefined();
+    expect(hudRoot.classList.contains('nc-hud--reduced-motion')).toBe(false);
+    expect(motionBtn.textContent).toBe('动画：完整');
+
+    // 5. Throwing window.matchMedia is safely caught without crashing
+    const winRef = (globalThis as unknown as { window: { matchMedia: (q: string) => unknown } }).window;
+    const origMatchMedia = winRef.matchMedia;
+    winRef.matchMedia = () => {
+      throw new Error('matchMedia unavailable');
+    };
+    try {
+      delete activeDom.host.dataset.ncMotion;
+      expect(() => hud.update(snap)).not.toThrow();
+      expect(hudRoot.classList.contains('nc-hud--reduced-motion')).toBe(false);
+    } finally {
+      winRef.matchMedia = origMatchMedia;
+    }
+
+    // 6. Host-owned data-nc-motion is preserved on destroy() when HUD never received explicit motion options
+    activeDom.host.dataset.ncMotion = 'reduced';
+    hud.update(snap);
+    hud.destroy();
+    expect(activeDom.host.dataset.ncMotion).toBe('reduced');
+
+    // 7. Explicit options write container.dataset.ncMotion deterministically and clean up on destroy()
+    const hud2 = mountHud(activeDom.host as unknown as HTMLElement);
+    hud2.update(snap, { motionMode: 'reduced' });
+    expect(activeDom.host.dataset.ncMotion).toBe('reduced');
+    hud2.update(snap, { motionMode: 'full' });
+    expect(activeDom.host.dataset.ncMotion).toBe('full');
+    hud2.update(snap, { reducedStimulus: true });
+    expect(activeDom.host.dataset.ncMotion).toBe('reduced');
+    hud2.update(snap, { reducedStimulus: false });
+    expect(activeDom.host.dataset.ncMotion).toBe('full');
+    hud2.destroy();
+    expect(activeDom.host.dataset.ncMotion).toBeUndefined();
+  });
+
+  it('R11 Bonus 720p Polish: widens .nc-party-slot to 224px (preserving 186px compact), .nc-affix-chip max-width to 96px, and .nc-slot-emblems gap to 2px', () => {
+    const css = readStylesCss();
+    const basePartySlot = /\.nc-party-slot\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(basePartySlot).toMatch(/width:\s*224px/);
+    expect(css).toMatch(/\.nc-affix-chip\s*\{[^}]*max-width:\s*96px/);
+    expect(css).toMatch(/\.nc-slot-emblems\s*\{[^}]*gap:\s*2px/);
+
+    const compactBlock = extractMediaBlock(
+      css,
+      /@media\s*\(\s*max-width:\s*1120px\s*\)\s*,\s*\(\s*max-height:\s*680px\s*\)/,
+    );
+    expect(compactBlock).toMatch(/\.nc-party-slot\s*\{[^}]*width:\s*186px/);
   });
 });

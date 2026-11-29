@@ -109,6 +109,18 @@ function getHiDpiRatio(): number {
   return Math.min(raw, 2);
 }
 
+function detectOsReducedMotion(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 function prepareCanvas(
   canvas: HTMLCanvasElement,
   cssWidth: number,
@@ -961,6 +973,7 @@ export function mountHud(
   handlers?: UiActionHandlers,
 ): HudController {
   let destroyed = false;
+  let wroteDatasetMotion = false;
   let currentRelics: readonly RelicView[] = [];
   let lastRelicSignature = '';
   let hasRenderedRelics = false;
@@ -1228,9 +1241,17 @@ export function mountHud(
   const targetBtn = createEl('button', 'nc-btn nc-battle-action-btn nc-battle-action-btn--target', '[Tab] 切目标');
   targetBtn.type = 'button';
   targetBtn.hidden = true;
-  const pactBtn = createEl('button', 'nc-btn nc-btn--amber nc-battle-action-btn', '[P] 尝试结契');
+  const pactBtn = createEl(
+    'button',
+    'nc-btn nc-btn--amber nc-battle-action-btn nc-battle-action-btn--pact',
+    '[P] 尝试结契',
+  );
   pactBtn.type = 'button';
-  const fleeBtn = createEl('button', 'nc-btn nc-battle-action-btn', '[F] 撤退');
+  const fleeBtn = createEl(
+    'button',
+    'nc-btn nc-battle-action-btn nc-battle-action-btn--flee',
+    '[F] 撤退',
+  );
   fleeBtn.type = 'button';
 
   battleActions.appendChild(skillSlot0.wrap);
@@ -1249,12 +1270,12 @@ export function mountHud(
   const skillPopBadges = createEl('div', 'nc-skill-pop-badges');
   skillPopHead.appendChild(skillPopTitle);
   skillPopHead.appendChild(skillPopBadges);
-  const skillPopDesc = createEl('p', 'nc-skill-pop-desc', '');
   const skillPopStatus = createEl('p', 'nc-skill-pop-status', '');
   skillPopStatus.hidden = true;
+  const skillPopDesc = createEl('p', 'nc-skill-pop-desc', '');
   skillPopover.appendChild(skillPopHead);
-  skillPopover.appendChild(skillPopDesc);
   skillPopover.appendChild(skillPopStatus);
+  skillPopover.appendChild(skillPopDesc);
 
   let currentActiveSkills: readonly SkillSlotView[] = [];
   let currentBattleLivingFoeCount = 0;
@@ -2149,9 +2170,26 @@ export function mountHud(
       `打开兽谱，已结契 ${safeBoundCount}/${safeTotalSpecies}，完成度 ${safeCompletionPct}%`,
     );
 
-    const motionMode = options?.motionMode ?? (options?.reducedStimulus ? 'reduced' : 'full');
+    const hasExplicitMotion =
+      options?.motionMode !== undefined || options?.reducedStimulus !== undefined;
+    const existingDatasetMotion =
+      container.dataset?.ncMotion === 'reduced' || container.dataset?.ncMotion === 'full'
+        ? container.dataset.ncMotion
+        : undefined;
+    let resolvedOsReduced = options?.osReducedMotion === true;
+    let motionMode: 'full' | 'reduced';
+    if (options?.motionMode !== undefined) {
+      motionMode = options.motionMode;
+    } else if (options?.reducedStimulus !== undefined) {
+      motionMode = options.reducedStimulus ? 'reduced' : 'full';
+    } else if (existingDatasetMotion !== undefined) {
+      motionMode = existingDatasetMotion;
+    } else {
+      resolvedOsReduced = options?.osReducedMotion === true || detectOsReducedMotion();
+      motionMode = resolvedOsReduced ? 'reduced' : 'full';
+    }
     const isReducedMode = motionMode === 'reduced';
-    const osAutoReduced = isReducedMode && options?.osReducedMotion === true;
+    const osAutoReduced = isReducedMode && resolvedOsReduced;
     motionBtn.textContent = isReducedMode ? '动画：精简' : '动画：完整';
     motionBtn.setAttribute('aria-pressed', String(isReducedMode));
     motionBtn.className = isReducedMode ? 'nc-btn nc-motion-btn nc-btn--active' : 'nc-btn nc-motion-btn';
@@ -2161,8 +2199,9 @@ export function mountHud(
         ? '当前：精简动画（已关闭震屏、受击暖闪与大片粒子；保留走路、游荡异兽滑移与战斗位移）。点击切换回完整。'
         : '当前：完整动画（含震屏、受击暖闪与粒子特效）。点击切换为精简模式。';
     root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
-    if (container.dataset) {
+    if (container.dataset && hasExplicitMotion) {
       container.dataset.ncMotion = isReducedMode ? 'reduced' : 'full';
+      wroteDatasetMotion = true;
     }
 
     muteBtn.textContent = vm.audioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
@@ -2302,7 +2341,7 @@ export function mountHud(
       pendingResizeRafId = null;
     }
     window.removeEventListener('resize', onWindowResize);
-    if (container.dataset) {
+    if (wroteDatasetMotion && container.dataset) {
       delete container.dataset.ncMotion;
     }
     root.remove();
