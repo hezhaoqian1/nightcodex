@@ -597,14 +597,14 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
   });
 
   it('Priority 1: coaches exact active [J]/[K]/[L] strip_shield skill with accurate highlightAction on Floor 3/5 Boss', () => {
-    // Case A: [J] (`skill0`) strip_shield — corrode_rust has `corrode_rend` (`锈牙裂甲`) in slot 0
+    // Case A: [J] (`skill0`) strip_shield on explicit `shield_broken` Boss (`seal_edict`) -> claims `[P]` unlock!
     const caseJ = makeFloor3BossBattle({
       partySpecs: [
         { speciesId: 'corrode_rust' },
         { speciesId: 'echo_eave' },
         { speciesId: 'ember_candle' },
       ],
-      bossSpeciesId: 'corrode_abyss',
+      bossSpeciesId: 'seal_edict',
       bossShield: 24,
       enemyShieldBroken: false,
     });
@@ -613,11 +613,11 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(hintJ!.stepTag).toBe('镇守破盾');
     expect(hintJ!.highlightAction).toBe('skill0');
     expect(hintJ!.text).toBe(
-      '镇守「渊蚀兽」尚余 24 盾：先按 [J] 施放「锈牙裂甲」剥盾破防，击碎护盾后解锁 [P] 结契！',
+      '镇守「敕印兽」尚余 24 盾：先按 [J] 施放「锈牙裂甲」剥盾破防，击碎护盾后解锁 [P] 结契！',
     );
     assertCleanTerminology(hintJ!.text);
 
-    // Case B: [K] (`skill1`) strip_shield (`corrode_dissolve` `化盾溶骨`, cost 1 charge)
+    // Case B: [K] (`skill1`) strip_shield (`corrode_dissolve` `化盾溶骨`, cost 1 charge) on non-`shield_broken` F5 Boss (`corrode_fume`)
     const caseK = makeFloor3BossBattle({
       floor: 5,
       bossSpeciesId: 'corrode_fume',
@@ -635,11 +635,12 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(hintK!.stepTag).toBe('镇守破盾');
     expect(hintK!.highlightAction).toBe('skill1');
     expect(hintK!.text).toBe(
-      '镇守「瘴蚀兽」尚余 30 盾：先按 [K] 施放「化盾溶骨」剥盾破防，击碎护盾后解锁 [P] 结契！',
+      '镇守「瘴蚀兽」尚余 30 盾：先按 [K] 施放「化盾溶骨」剥盾破防，击碎护盾后再推进结契或集火击溃！',
     );
+    expect(hintK!.text).not.toContain('解锁 [P] 结契');
     assertCleanTerminology(hintK!.text);
 
-    // Case C: [L] (`skill2`) strip_shield (`ember_split_root` `燃根破垒`, hp_pct cost 10%)
+    // Case C: [L] (`skill2`) strip_shield (`ember_split_root` `燃根破垒`, hp_pct cost 10%) on non-`shield_broken` F5 Boss (`ember_kiln`)
     const caseL = makeFloor3BossBattle({
       floor: 5,
       bossSpeciesId: 'ember_kiln',
@@ -662,8 +663,9 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(hintL!.stepTag).toBe('镇守破盾');
     expect(hintL!.highlightAction).toBe('skill2');
     expect(hintL!.text).toBe(
-      '镇守「窑烬兽」尚余 18 盾：先按 [L] 施放「燃根破垒」剥盾破防，击碎护盾后解锁 [P] 结契！',
+      '镇守「窑烬兽」尚余 18 盾：先按 [L] 施放「燃根破垒」剥盾破防，击碎护盾后再推进结契或集火击溃！',
     );
+    expect(hintL!.text).not.toContain('解锁 [P] 结契');
     assertCleanTerminology(hintL!.text);
   });
 
@@ -689,12 +691,38 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(benchHint!.stepTag).toBe('镇守破盾');
     expect(benchHint!.highlightAction).toBeNull();
     expect(benchHint!.text).toBe(
-      '镇守「渊蚀兽」尚余 20 盾：可按 [2] 切出「锈蚀兽」施放「锈牙裂甲」破盾，击碎护盾后解锁 [P] 结契！',
+      '镇守「渊蚀兽」尚余 20 盾：可按 [2] 切出「锈蚀兽」施放「锈牙裂甲」破盾，击碎护盾破防后再推进结契或集火击溃！',
     );
+    expect(benchHint!.text).not.toContain('解锁 [P] 结契');
     assertCleanTerminology(benchHint!.text);
 
+    // Same bench case against an explicit `shield_broken` boss (`seal_edict`) -> unlocks `[P]`
+    const benchShieldBoss = makeFloor3BossBattle({
+      partySpecs: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_rust' },
+        { speciesId: 'ember_candle' },
+      ],
+      bossSpeciesId: 'seal_edict',
+      bossShield: 20,
+      enemyShieldBroken: false,
+      modifyMembers: (members) =>
+        members.map((m, idx) =>
+          idx === 0 ? { ...m, skillIds: ['ember_quench', 'echo_chirp', 'echo_resonator'] } : m,
+        ),
+    });
+    const benchShieldHint = resolveBossBattleTacticalHint(
+      benchShieldBoss.state,
+      benchShieldBoss.vm,
+      CONTENT_PACK,
+    );
+    expect(benchShieldHint!.text).toBe(
+      '镇守「敕印兽」尚余 20 盾：可按 [2] 切出「锈蚀兽」施放「锈牙裂甲」破盾，击碎护盾后解锁 [P] 结契！',
+    );
+    assertCleanTerminology(benchShieldHint!.text);
+
     // When active ally's strip_shield (`corrode_dissolve`) is blocked by insufficient charge (0 < 1)
-    // AND bench has no strip_shield -> generic WuXing shield-break fallback
+    // AND bench has no strip_shield -> generic WuXing shield-break fallback (honest non-shield_broken vs shield_broken)
     const genericCase = makeFloor3BossBattle({
       partySpecs: [
         { speciesId: 'echo_eave' },
@@ -718,9 +746,34 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(genericHint!.stepTag).toBe('镇守破盾');
     expect(genericHint!.highlightAction).toBeNull();
     expect(genericHint!.text).toBe(
-      '镇守「渊蚀兽」尚余 16 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！',
+      '镇守「渊蚀兽」尚余 16 盾：集中攻击或用五行克制击碎护盾破防！',
     );
+    expect(genericHint!.text).not.toContain('破盾后方可按 [P] 结契');
     assertCleanTerminology(genericHint!.text);
+
+    const genericShieldBoss = makeFloor3BossBattle({
+      partySpecs: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      bossSpeciesId: 'seal_edict',
+      bossShield: 16,
+      enemyShieldBroken: false,
+      modifyMembers: (members) =>
+        members.map((m, idx) =>
+          idx === 0 ? { ...m, charge: 0, skillIds: ['echo_chirp', 'corrode_dissolve'] } : m,
+        ),
+    });
+    const genericShieldHint = resolveBossBattleTacticalHint(
+      genericShieldBoss.state,
+      genericShieldBoss.vm,
+      CONTENT_PACK,
+    );
+    expect(genericShieldHint!.text).toBe(
+      '镇守「敕印兽」尚余 16 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！',
+    );
+    assertCleanTerminology(genericShieldHint!.text);
 
     // Per-UID shield_broken isolation: add's shield broken (`brokenEnemyUids: ['foe_add_1']`)
     // does NOT silence Boss shield-break coaching while Boss still holds shield!
@@ -847,8 +900,32 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(p1Wins!.stepTag).toBe('镇守破盾');
   });
 
-  it('Priority 3: coaches post-shield-break pact opening and highlights [P] only when chancePct >= 40', () => {
-    // High chance (>= 40%) -> highlights `'pact'`
+  it('Priority 3: coaches post-shield-break pact opening accurately for shield_broken vs non-shield_broken bosses and highlights [P] only when chancePct >= 40', () => {
+    // 1. Explicit `shield_broken` boss (`seal_edict`) with high chance (>= 40%) -> highlights `'pact'` & says `护盾已破、结契口已开！`
+    const shieldBossReady = makeFloor3BossBattle({
+      bossSpeciesId: 'seal_edict',
+      bossShield: 0,
+      bossWeakness: 3,
+      enemyShieldBroken: true,
+      brokenEnemyUids: ['foe_boss_0'],
+      pactConditionMet: true,
+      pactChanceBp: 4600,
+    });
+    const shieldBossHint = resolveBossBattleTacticalHint(
+      shieldBossReady.state,
+      shieldBossReady.vm,
+      CONTENT_PACK,
+    );
+    expect(shieldBossHint).not.toBeNull();
+    expect(shieldBossHint!.mode).toBe('battle_pact');
+    expect(shieldBossHint!.stepTag).toBe('破盾契机');
+    expect(shieldBossHint!.highlightAction).toBe('pact');
+    expect(shieldBossHint!.text).toBe(
+      '「敕印兽」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！',
+    );
+    assertCleanTerminology(shieldBossHint!.text);
+
+    // 2. Non-`shield_broken` boss (`corrode_abyss`, `min_weakness`) once BOTH shield broken AND conditionMet -> accurate copy
     const readyHigh = makeFloor3BossBattle({
       bossSpeciesId: 'corrode_abyss',
       bossShield: 0,
@@ -864,11 +941,23 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(highHint!.stepTag).toBe('破盾契机');
     expect(highHint!.highlightAction).toBe('pact');
     expect(highHint!.text).toBe(
-      '「渊蚀兽」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！',
+      '「渊蚀兽」护盾已破且结契条件已达成！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！',
     );
     assertCleanTerminology(highHint!.text);
 
-    // Lower chance (< 40%) -> still shows `破盾契机` copy, `highlightAction: null`
+    // 3. Non-`shield_broken` boss (`corrode_abyss`) with shield broken but conditionMet === false -> null (never lies!)
+    const condUnmet = makeFloor3BossBattle({
+      bossSpeciesId: 'corrode_abyss',
+      bossShield: 0,
+      bossWeakness: 0,
+      enemyShieldBroken: true,
+      brokenEnemyUids: ['foe_boss_0'],
+      pactConditionMet: false,
+      pactChanceBp: 4600,
+    });
+    expect(resolveBossBattleTacticalHint(condUnmet.state, condUnmet.vm, CONTENT_PACK)).toBeNull();
+
+    // 4. Lower chance (< 40%) -> still shows `破盾契机` copy, `highlightAction: null`
     const readyLow = makeFloor3BossBattle({
       bossSpeciesId: 'corrode_abyss',
       bossShield: 0,
@@ -884,7 +973,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(lowHint!.highlightAction).toBeNull();
     assertCleanTerminology(lowHint!.text);
 
-    // Targeting back add (`selectedTargetIndex: 1`) -> bindingView targets add, NOT boss -> null
+    // 5. Targeting back add (`selectedTargetIndex: 1`) -> bindingView targets add, NOT boss -> null
     const targetingAdd = makeFloor3BossBattle({
       bossSpeciesId: 'corrode_abyss',
       bossShield: 0,
@@ -895,6 +984,234 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
       selectedTargetIndex: 1,
     });
     expect(resolveBossBattleTacticalHint(targetingAdd.state, targetingAdd.vm, CONTENT_PACK)).toBeNull();
+  });
+
+  it('RedTeam R1 regressions: P1-1 fallback boss, P1-2 single-target vs AoE Tab targeting, P2-3 empty brokenEnemyUids, P2-4 pierce-shield omission, P2-5 maxHp/overflow safety', () => {
+    // [P1-1] Fallback boss (species without explicit bondCondition promoted to Boss -> defaults to `shield_broken`)
+    const fallbackBoss = makeFloor3BossBattle({
+      partySpecs: [
+        { speciesId: 'corrode_rust' },
+        { speciesId: 'echo_eave' },
+        { speciesId: 'ember_candle' },
+      ],
+      bossSpeciesId: 'corrode_moss', // common species: bondCondition === undefined -> boss default shield_broken
+      bossShield: 15,
+      enemyShieldBroken: false,
+    });
+    const fallbackHint = resolveBossBattleTacticalHint(
+      fallbackBoss.state,
+      fallbackBoss.vm,
+      CONTENT_PACK,
+    );
+    expect(fallbackHint).not.toBeNull();
+    expect(fallbackHint!.stepTag).toBe('镇守破盾');
+    expect(fallbackHint!.highlightAction).toBe('skill0');
+    expect(fallbackHint!.text).toContain('击碎护盾后解锁 [P] 结契！');
+    assertCleanTerminology(fallbackHint!.text);
+
+    // [P1-2] Single-target `strip_shield` (`corrode_rend`) while `[Tab]` targets sidekick (`selectedTargetIndex: 1`)
+    // MUST NOT pulse `[J]` — coaches `[Tab]` back to Boss first with `highlightAction: null`!
+    const singleTargetSidekick = makeFloor3BossBattle({
+      partySpecs: [
+        { speciesId: 'corrode_rust' },
+        { speciesId: 'echo_eave' },
+        { speciesId: 'ember_candle' },
+      ],
+      bossSpeciesId: 'seal_edict',
+      bossShield: 22,
+      enemyShieldBroken: false,
+      selectedTargetIndex: 1,
+    });
+    const singleSidekickHint = resolveBossBattleTacticalHint(
+      singleTargetSidekick.state,
+      singleTargetSidekick.vm,
+      CONTENT_PACK,
+    );
+    expect(singleSidekickHint).not.toBeNull();
+    expect(singleSidekickHint!.stepTag).toBe('镇守破盾');
+    expect(singleSidekickHint!.highlightAction).toBeNull();
+    expect(singleSidekickHint!.text).toBe(
+      '镇守「敕印兽」尚余 22 盾：先按 [Tab] 切回镇守，再按 [J] 施放「锈牙裂甲」剥盾破防，击碎护盾后解锁 [P] 结契！',
+    );
+    assertCleanTerminology(singleSidekickHint!.text);
+
+    // [P1-2] AoE `strip_shield` (`seal_sear`, `target: 'enemy_all'`) while `[Tab]` targets sidekick (`selectedTargetIndex: 1`)
+    // STILL pulses `[J]` directly because AoE strips the Boss's shield too!
+    const aoeSidekick = makeFloor3BossBattle({
+      partySpecs: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      bossSpeciesId: 'corrode_abyss',
+      bossShield: 22,
+      enemyShieldBroken: false,
+      selectedTargetIndex: 1,
+      modifyMembers: (members) =>
+        members.map((m, idx) => (idx === 0 ? { ...m, skillIds: ['seal_sear', 'echo_chirp'] } : m)),
+    });
+    const aoeSidekickHint = resolveBossBattleTacticalHint(
+      aoeSidekick.state,
+      aoeSidekick.vm,
+      CONTENT_PACK,
+    );
+    expect(aoeSidekickHint).not.toBeNull();
+    expect(aoeSidekickHint!.stepTag).toBe('镇守破盾');
+    expect(aoeSidekickHint!.highlightAction).toBe('skill0');
+    expect(aoeSidekickHint!.text).not.toContain('[Tab]');
+    expect(aoeSidekickHint!.text).toContain('烙铁压印');
+    assertCleanTerminology(aoeSidekickHint!.text);
+
+    // [P2-3] Explicit empty `brokenEnemyUids: []` with `enemyShieldBroken: true` mirrors `combat.ts:1647-1650`:
+    // `bossShieldBroken` MUST be `false` -> Priority 1 STILL fires (and Priority 3 does NOT fire when shield === 0)!
+    const emptyBrokenUidsShielded = makeFloor3BossBattle({
+      partySpecs: [
+        { speciesId: 'corrode_rust' },
+        { speciesId: 'echo_eave' },
+        { speciesId: 'ember_candle' },
+      ],
+      bossSpeciesId: 'seal_edict',
+      bossShield: 16,
+      enemyShieldBroken: true,
+      brokenEnemyUids: [],
+    });
+    const emptyBrokenP1 = resolveBossBattleTacticalHint(
+      emptyBrokenUidsShielded.state,
+      emptyBrokenUidsShielded.vm,
+      CONTENT_PACK,
+    );
+    expect(emptyBrokenP1).not.toBeNull();
+    expect(emptyBrokenP1!.stepTag).toBe('镇守破盾');
+
+    const emptyBrokenUidsZeroShield = makeFloor3BossBattle({
+      bossSpeciesId: 'seal_edict',
+      bossShield: 0,
+      enemyShieldBroken: true,
+      brokenEnemyUids: [],
+      pactConditionMet: true,
+      pactChanceBp: 5000,
+    });
+    expect(
+      resolveBossBattleTacticalHint(
+        emptyBrokenUidsZeroShield.state,
+        emptyBrokenUidsZeroShield.vm,
+        CONTENT_PACK,
+      ),
+    ).toBeNull();
+
+    // [P2-4] Omitted `ContentPack` fallback MUST NOT misclassify pierce-shield skills (`uni_cinder_thrust` / `corrode_amalgam`)
+    // as `strip_shield`, while still recognizing genuine `strip_shield` descriptions (`corrode_rend`)!
+    const pierceFallback = makeFloor3BossBattle({
+      bossSpeciesId: 'seal_edict',
+      bossShield: 20,
+      enemyShieldBroken: false,
+      modifyMembers: (members) =>
+        members.map((m, idx) =>
+          idx === 0 ? { ...m, skillIds: ['uni_cinder_thrust', 'corrode_amalgam'] } : m,
+        ),
+    });
+    const pierceHint = resolveBossBattleTacticalHint(
+      pierceFallback.state,
+      pierceFallback.vm,
+      undefined, // ContentPack omitted!
+    );
+    expect(pierceHint).not.toBeNull();
+    expect(pierceHint!.stepTag).toBe('镇守破盾');
+    expect(pierceHint!.highlightAction).toBeNull();
+    expect(pierceHint!.text).toContain('集中攻击或用五行克制击碎护盾');
+    expect(pierceHint!.text).not.toContain('残火穿锋');
+    expect(pierceHint!.text).not.toContain('寒汞浸锋');
+
+    const realStripFallback = makeFloor3BossBattle({
+      partySpecs: [
+        { speciesId: 'corrode_rust' },
+        { speciesId: 'echo_eave' },
+        { speciesId: 'ember_candle' },
+      ],
+      bossSpeciesId: 'seal_edict',
+      bossShield: 20,
+      enemyShieldBroken: false,
+    });
+    const realStripFallbackHint = resolveBossBattleTacticalHint(
+      realStripFallback.state,
+      realStripFallback.vm,
+      undefined, // ContentPack omitted!
+    );
+    expect(realStripFallbackHint).not.toBeNull();
+    expect(realStripFallbackHint!.highlightAction).toBe('skill0');
+    expect(realStripFallbackHint!.text).toContain('锈牙裂甲');
+
+    // [P2-5] Invalid `maxHp` (`0` / `NaN` / `-50`) and huge-number overflow (`1e308`) with `corrode: 2`
+    for (const badMaxHp of [0, -50, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const badMaxCase = makeFloor3BossBattle({
+        bossShield: 0,
+        enemyShieldBroken: true,
+        brokenEnemyUids: ['foe_boss_0'],
+        pactConditionMet: false,
+        modifyMembers: (members) =>
+          members.map((m, idx) =>
+            idx === 0
+              ? {
+                  ...m,
+                  hp: 10,
+                  maxHp: badMaxHp,
+                  statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+                }
+              : m,
+          ),
+      });
+      expect(
+        resolveBossBattleTacticalHint(badMaxCase.state, badMaxCase.vm, CONTENT_PACK),
+      ).toBeNull();
+    }
+
+    // Overflow guard: `1e308 * 100 === Infinity` must NOT falsely satisfy `Infinity <= Infinity`
+    const overflowHealthy = makeFloor3BossBattle({
+      bossShield: 0,
+      enemyShieldBroken: true,
+      brokenEnemyUids: ['foe_boss_0'],
+      pactConditionMet: false,
+      modifyMembers: (members) =>
+        members.map((m, idx) =>
+          idx === 0
+            ? {
+                ...m,
+                hp: 1e308,
+                maxHp: 1e308,
+                statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+              }
+            : m,
+        ),
+    });
+    expect(
+      resolveBossBattleTacticalHint(overflowHealthy.state, overflowHealthy.vm, CONTENT_PACK),
+    ).toBeNull();
+
+    // Overflow guard: huge numbers genuinely at 30% HP DO trigger Priority 2!
+    const overflowLow = makeFloor3BossBattle({
+      bossShield: 0,
+      enemyShieldBroken: true,
+      brokenEnemyUids: ['foe_boss_0'],
+      pactConditionMet: false,
+      modifyMembers: (members) =>
+        members.map((m, idx) =>
+          idx === 0
+            ? {
+                ...m,
+                hp: 3e307,
+                maxHp: 1e308,
+                statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+              }
+            : m,
+        ),
+    });
+    const overflowLowHint = resolveBossBattleTacticalHint(
+      overflowLow.state,
+      overflowLow.vm,
+      CONTENT_PACK,
+    );
+    expect(overflowLowHint).not.toBeNull();
+    expect(overflowLowHint!.stepTag).toBe('镇守腐毒');
   });
 
   it('Priority 0: safely returns null on empty party and forced-switch hint on fainted active ally', () => {

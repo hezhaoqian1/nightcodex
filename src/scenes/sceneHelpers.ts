@@ -368,6 +368,10 @@ const ACTIVE_SKILL_KEY_HINTS = ['J', 'K', 'L'] as const;
 const DEFAULT_FALLBACK_SKILL_IDS = ['basic_strike', 'probe_weakness'] as const;
 const PROBE_WEAKNESS_DISPLAY_NAME = '压制破绽';
 const NON_WEAKNESS_DESC_SKILL_IDS: ReadonlySet<string> = new Set(['corrode_dissolve']);
+const NON_STRIP_SHIELD_DESC_SKILL_IDS: ReadonlySet<string> = new Set([
+  'uni_cinder_thrust',
+  'corrode_amalgam',
+]);
 const STATUS_DISPLAY_LABELS: Readonly<Record<string, string>> = {
   corrode: '腐蚀',
   seal: '印记',
@@ -1008,6 +1012,7 @@ interface ResolvedStripShieldSkill {
   readonly skillName: string;
   readonly keyHint: string;
   readonly castable: boolean;
+  readonly isAoe: boolean;
 }
 
 interface StripShieldBenchAllyRiskHint {
@@ -1092,6 +1097,7 @@ function resolveActiveStripShieldSkillsForUnit(
         skillName,
         keyHint,
         castable: gateInfo.castable,
+        isAoe: def?.target === 'enemy_all',
       });
     }
     return resolved;
@@ -1100,8 +1106,15 @@ function resolveActiveStripShieldSkillsForUnit(
   // Fallback when ContentPack is omitted: inspect projected SkillSlotView metadata (max 3 slots).
   if (Array.isArray(unitView?.skills) && unitView.skills.length > 0) {
     for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+      if (NON_STRIP_SHIELD_DESC_SKILL_IDS.has(slot.id)) {
+        continue;
+      }
       const desc = typeof slot.description === 'string' ? slot.description : '';
-      const looksLikeStripShield = desc.includes('剥') && desc.includes('盾');
+      const looksLikeStripShield =
+        desc.includes('剥') &&
+        desc.includes('盾') &&
+        !desc.includes('不会剥') &&
+        !desc.includes('不剥');
       if (!looksLikeStripShield) {
         continue;
       }
@@ -1122,6 +1135,7 @@ function resolveActiveStripShieldSkillsForUnit(
         skillName: slot.name,
         keyHint: slot.keyHint,
         castable,
+        isAoe: desc.includes('全阵') || desc.includes('全体') || desc.includes('各敌'),
       });
     }
   }
@@ -1224,16 +1238,23 @@ export function resolveBossBattleTacticalHint(
 
   const boss = enemies[0];
   const bossAlive = boss !== undefined && Number.isFinite(boss.hp) && boss.hp > 0;
-  const bossShieldBroken =
-    boss !== undefined &&
-    Array.isArray(state.battle.brokenEnemyUids) &&
-    state.battle.brokenEnemyUids.length > 0
-      ? state.battle.brokenEnemyUids.includes(boss.uid)
-      : state.battle.enemyShieldBroken === true;
+  const bossShieldBroken = Array.isArray(state.battle.brokenEnemyUids)
+    ? boss !== undefined && state.battle.brokenEnemyUids.includes(boss.uid)
+    : state.battle.enemyShieldBroken === true;
   const bossShield =
     bossAlive && Number.isFinite(boss.shield) && boss.shield > 0
       ? Math.max(1, Math.round(boss.shield))
       : 0;
+
+  const bossSpecies =
+    boss !== undefined ? buildSpeciesLookup(content)?.get(boss.speciesId) : undefined;
+  const bossBondCondition =
+    bossSpecies?.bondCondition ??
+    (boss !== undefined && state.battle.pactTargetUid === boss.uid
+      ? state.battle.pactFactors.bondCondition
+      : null) ??
+    { kind: 'shield_broken' as const };
+  const bossPactRequiresShieldBreak = bossBondCondition.kind === 'shield_broken';
 
   const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
   if (activeFainted) {
@@ -1286,6 +1307,7 @@ export function resolveBossBattleTacticalHint(
       : undefined;
   const bossName =
     boss !== undefined ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
+  const bindingView = snapshot.battle?.binding ?? null;
 
   // Priority 1: Boss shield still intact & boss shield not yet broken
   if (bossAlive && !bossShieldBroken && bossShield > 0) {
@@ -1301,12 +1323,29 @@ export function resolveBossBattleTacticalHint(
       state.relics,
       content,
     );
-    const activeCastable = activeStripSkills.find((sk) => sk.castable);
+    const targetingOtherFoe =
+      bindingView !== null && bindingView.targetInstanceId !== boss.uid;
+    const activeCastable =
+      (targetingOtherFoe
+        ? activeStripSkills.find((sk) => sk.castable && sk.isAoe)
+        : undefined) ?? activeStripSkills.find((sk) => sk.castable);
     if (activeCastable !== undefined) {
+      if (targetingOtherFoe && !activeCastable.isAoe) {
+        return {
+          mode: 'battle_attack',
+          stepTag: '镇守破盾',
+          text: bossPactRequiresShieldBreak
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
+            : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后再推进结契或集火击溃！`,
+          highlightAction: null,
+        };
+      }
       return {
         mode: 'battle_attack',
         stepTag: '镇守破盾',
-        text: `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`,
+        text: bossPactRequiresShieldBreak
+          ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
+          : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后再推进结契或集火击溃！`,
         highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
       };
     }
@@ -1316,7 +1355,9 @@ export function resolveBossBattleTacticalHint(
       return {
         mode: 'battle_attack',
         stepTag: '镇守破盾',
-        text: `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`,
+        text: bossPactRequiresShieldBreak
+          ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`
+          : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾破防后再推进结契或集火击溃！`,
         highlightAction: null,
       };
     }
@@ -1324,16 +1365,23 @@ export function resolveBossBattleTacticalHint(
     return {
       mode: 'battle_attack',
       stepTag: '镇守破盾',
-      text: `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！`,
+      text: bossPactRequiresShieldBreak
+        ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！`
+        : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾破防！`,
       highlightAction: null,
     };
   }
 
   // Priority 2: Heavy corrode alert on living active ally in Boss fight
   const activeCorrode = readStatusStacks(activeMember, 'corrode');
-  const safeMaxHp =
-    Number.isFinite(activeMember.maxHp) && activeMember.maxHp > 0 ? activeMember.maxHp : 1;
-  if (activeCorrode >= 3 || (activeCorrode >= 2 && activeMember.hp * 100 <= safeMaxHp * 35)) {
+  const hasValidMaxHp = Number.isFinite(activeMember.maxHp) && activeMember.maxHp > 0;
+  const isLowHpForCorrode =
+    hasValidMaxHp &&
+    (activeMember.hp <= Number.MAX_SAFE_INTEGER / 100 &&
+    activeMember.maxHp <= Number.MAX_SAFE_INTEGER / 100
+      ? activeMember.hp * 100 <= activeMember.maxHp * 35
+      : activeMember.hp / activeMember.maxHp <= 0.35);
+  if (activeCorrode >= 3 || (activeCorrode >= 2 && isLowHpForCorrode)) {
     return {
       mode: 'battle_attack',
       stepTag: '镇守腐毒',
@@ -1343,7 +1391,6 @@ export function resolveBossBattleTacticalHint(
   }
 
   // Priority 3: Boss shield broken & living boss targeted with pact condition met
-  const bindingView = snapshot.battle?.binding ?? null;
   if (
     bossAlive &&
     bossShieldBroken &&
@@ -1355,7 +1402,9 @@ export function resolveBossBattleTacticalHint(
     return {
       mode: 'battle_pact',
       stepTag: '破盾契机',
-      text: `「${bossName}」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！`,
+      text: bossPactRequiresShieldBreak
+        ? `「${bossName}」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！`
+        : `「${bossName}」护盾已破且结契条件已达成！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！`,
       highlightAction: bindingView.chancePct >= 40 ? 'pact' : null,
     };
   }
