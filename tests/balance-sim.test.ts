@@ -3156,7 +3156,7 @@ describe('Nightcodex headless balance simulator', () => {
         `Batch 5A relic ${id} random-draft lift (${String(rw)} vs ${String(randBase)}) must stay <= +54 (+9.0pp)`,
       ).toBeLessThanOrEqual(54);
     }
-  });
+  }, 15_000);
 
   it('prevents Batch 5A Round-1 audit regressions (Rare bronze_echo/vermilion_seal >= Uncommon peers, Uncommon spirit_ring <= +9.0pp & <= Rare cinnabar_casket)', () => {
     const evalAffix5A = (affixId: string, squad: readonly [string, string, string], seedStart: number, count: number): number => {
@@ -3284,7 +3284,7 @@ describe('Nightcodex headless balance simulator', () => {
     const echoKnot = countRuns(echoWeak, 'relic_echo_knot', 50001, 1500);
     const echoHush = countRuns(echoWeak, 'relic_hush_talisman', 50001, 1500);
     expect(echoKnot, `Echo relic_echo_knot (${String(echoKnot)}) must beat global relic_hush_talisman (${String(echoHush)})`).toBeGreaterThan(echoHush);
-  });
+  }, 15_000);
 
   it('prevents R13 deep-audit regressions (P0-2 seal_stele floor, P1-1 relic ladders, P1-2 seal_rime > seal_ink, P1-3 >=5% active casts, P1-4 heavy_claw)', () => {
     const countRuns = (

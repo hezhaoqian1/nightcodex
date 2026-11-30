@@ -593,12 +593,12 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 8 },
+      { kind: 'strip_shield', power: 12 },
       { kind: 'damage', power: 5, hits: 2 },
-      { kind: 'apply_status', status: { statusId: 'corrode', stacks: 3, target: 'target' } },
+      { kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'multi_hit', 'corrode', 'wood'],
-    description: '无耗、+1 充能：优先攻敌前排（空顺延后排），剥 8 盾再 2 段每段 5 木伤，直挂 3 层「腐蚀」速蓄「毒棘穿石」；碎盾即触「裂石断根」。',
+    description: '无耗、+1 充能：优先攻敌前排（空顺延后排），剥 12 盾再 2 段每段 5 木伤挂 2 层「腐蚀」；碎盾即触「裂石断根」。',
   },
   {
     id: 'corrode_gall',

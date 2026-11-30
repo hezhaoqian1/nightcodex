@@ -915,7 +915,7 @@ function mapEncounters(
       if (slotWeight > maxRawWeight) maxRawWeight = slotWeight;
       bucketGcd = bucketGcd === 0 ? slotWeight : gcd(bucketGcd, slotWeight);
     }
-    const divisor = maxRawWeight > 50 && bucketGcd > 1 ? bucketGcd : 1;
+    const divisor = maxRawWeight > 200 && bucketGcd > 1 ? bucketGcd : 1;
     for (const [encId, list] of encMap.entries()) {
       const raw = rawWeights.get(encId);
       if (raw === undefined) continue;

@@ -505,7 +505,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
       effects: [{ hook: 'on_turn_end', clanFilter: 'echo', op: { op: 'add_damage_bp', value: 6000 } }],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -400 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -100 } },
     });
 
     // Affixes v1.3 lossless mapping: flat stats vs percentage bp + oncePerBattle triggerStatusId
@@ -2487,7 +2487,13 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 2. P2-1: docs/PARITY.md §6 must track current combat.ts/sim.ts lines and docs/BALANCE.md must not cite stale echoRatio 0.60
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     expect(parityDoc, 'PARITY.md §6 must sync updated createInitialBattleState line').toContain('combat.ts:1853');
-    expect(parityDoc, 'PARITY.md §6 must sync updated runStandaloneBattleTrace line').toContain('L2847');
+    expect(parityDoc, 'PARITY.md §6 must sync updated runStandaloneBattleTrace line').toContain('L2850');
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8').split(/\r?\n/);
+    const traceLine = simSrc.findIndex((l) => l.includes('export function runStandaloneBattleTrace')) + 1;
+    expect(traceLine).toBeGreaterThan(0);
+    expect(parityDoc, `PARITY.md §6 must match actual sim.ts runStandaloneBattleTrace line L${String(traceLine)}`).toContain(
+      `\`runStandaloneBattleTrace\` (\`L${String(traceLine)}\`)`,
+    );
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
     expect(balanceDoc, 'BALANCE.md must not cite stale echoRatio 0.30~0.60 after R8').not.toContain('0.30~0.60');
   });
@@ -2499,8 +2505,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'combat.ts:1853',
       'combat.ts:1908',
       'combat.ts:1988',
-      'combat.ts:3819',
-      'combat.ts:3919',
+      'combat.ts:3849',
+      'combat.ts:3949',
     ]) {
       expect(parityDoc, `PARITY.md §6 must track shifted ${ref}`).toContain(ref);
     }
@@ -2539,8 +2545,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'combat.ts:1853',
       'combat.ts:1908',
       'combat.ts:1988',
-      'combat.ts:3819',
-      'combat.ts:3919',
+      'combat.ts:3849',
+      'combat.ts:3949',
       'relics.ts:1081',
       'API.md:210',
     ]) {
@@ -2759,12 +2765,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ]);
   });
 
-  it('prevents R13 P1-5 CONTENT_PACK.encounters > 50 sim-clamp drift and P1-8 PARITY.md combat.ts line drift', () => {
-    // 1. P1-5: Every encounter entry weight in CONTENT_PACK.encounters must stay <= 50 so src/sim Math.min(50, weight) never silently distorts ratios
+  it('prevents R13 P1-5 CONTENT_PACK.encounters > 200 sim-clamp drift and P1-8 PARITY.md combat.ts line drift', () => {
+    // 1. P1-5: Every encounter entry weight in CONTENT_PACK.encounters must stay <= 200 (matching src/sim MAX_ENCOUNTER_ENTRY_WEIGHT=200 after core R17)
     const clampedEntries = CONTENT_PACK.encounters
-      .filter((e) => e.weight > 50)
+      .filter((e) => e.weight > 200)
       .map((e) => `${e.encounterId ?? e.speciesId} (F${String(e.floorMin)}-${String(e.floorMax)} ${e.tier}): weight=${String(e.weight)}`);
-    expect(clampedEntries, 'All CONTENT_PACK.encounters weights must be <= 50 after per-bucket GCD reduction').toEqual([]);
+    expect(clampedEntries, 'All CONTENT_PACK.encounters weights must be <= 200 after per-bucket GCD reduction').toEqual([]);
 
     // 2. P1-8: Every combat.ts line citation in docs/PARITY.md §6 must match actual function definition line
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');

@@ -146,10 +146,10 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     });
     expect(traceSpdOrder.frames[0]?.frameHash).toBe(tracePlayerFirst.frames[0]?.frameHash);
     expect(traceSpdOrder.frames[1]?.frameHash).not.toBe(tracePlayerFirst.frames[1]?.frameHash);
-    expect(traceSpdOrder.frames[1]?.party[0]?.hp).toBe(82);
+    expect(traceSpdOrder.frames[1]?.party[0]?.hp).toBe(78);
     expect(tracePlayerFirst.frames[1]?.party[0]?.hp).toBe(104);
-    expect(traceSpdOrder.frames[1]?.party[0]?.shield).toBe(25);
-    expect(tracePlayerFirst.frames[1]?.party[0]?.shield).toBe(21);
+    expect(traceSpdOrder.frames[1]?.party[0]?.shield).toBe(27);
+    expect(tracePlayerFirst.frames[1]?.party[0]?.shield).toBe(19);
 
     // Pre-enemy validation gate under turnOrder='spd': rejected player input MUST NOT let faster enemies attack
     const rejectedSpdTrace = runStandaloneBattleTrace(CODEX_DATASET, {

@@ -54,10 +54,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.04,
+      value: -0.01,
     },
     benefitText: '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 60%（×1.60）',
-    drawbackText: '断铎凄鸣扰乱夜兽灵息，结契成功率降低 4%，更偏重高频换人回声清场推进',
+    drawbackText: '断铎凄鸣微扰夜兽灵息，结契成功率降低 1%，更偏重高频换人回声清场推进',
     lore: '断檐下悬了百年的缺口铜铃，风停后余响仍绕梁三息。',
   },
   {
@@ -997,12 +997,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.89,
+      value: 0.88,
     },
     benefitText:
       '墨玉催动全阵锐势，全队所有技能及状态引爆伤害提高 24%，全面拔高跨族强攻与爆发上限',
     drawbackText:
-      '古玉阴寒暗耗气血，全队最大气血上限降低 11%，须凭高额输出抢先破敌或借护盾兜底',
+      '古玉阴寒暗耗气血，全队最大气血上限降低 12%，须凭高额输出抢先破敌或借护盾兜底',
     lore: '旧鞘尽毁后仅存的漆黑玉珌，握之寒意透腕，却能将全队攻势凝成一线直穿重甲。',
   },
   {
@@ -1102,12 +1102,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.05,
+      value: -0.06,
     },
     benefitText:
       '青纱障目卸去来势，全队承受的敌方攻击与回声伤害降低 10% 且保留满额火力，大幅稳固暗廊长线承伤',
     drawbackText:
-      '寒纱覆体微隔生机，每推进一层时的休整回血削减 5%，须凭减伤与战内护盾减少跨层损耗',
+      '寒纱覆体微隔生机，每推进一层时的休整回血削减 6%，须凭减伤与战内护盾减少跨层损耗',
     lore: '残楼帷幔裁改的墨青薄披，夜色下微光难透，既能卸去锋锐重击，亦令沿途休养稍缓。',
   },
 
