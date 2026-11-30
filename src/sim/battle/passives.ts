@@ -160,6 +160,9 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     if (owner === undefined || owner.hp <= 0) {
       break;
     }
+    if (params.trigger === 'on_hit' && cur.onHitTriggeredUids.has(owner.uid)) {
+      break;
+    }
     if (!cur.partyMembers.some((m) => m.hp > 0) || !cur.enemies.some((e) => e.hp > 0)) {
       break;
     }
@@ -296,13 +299,17 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
         ? {
             offenseBp: passiveAttackerMod.offenseBp,
             permanentOffenseBp: passiveAttackerMod.permanentOffenseBp,
+            permanentOffenseDeltaBp: passiveAttackerMod.permanentOffenseDeltaBp,
             detonateOffenseBp: passiveAttackerMod.detonateOffenseBp,
             permanentDetonateOffenseBp: passiveAttackerMod.permanentDetonateOffenseBp,
+            permanentDetonateOffenseDeltaBp: passiveAttackerMod.permanentDetonateOffenseDeltaBp,
             echoRatioDeltaBp: passiveAttackerMod.echoRatioDeltaBp,
             statusBonusByStatusId: passiveAttackerMod.statusBonusByStatusId,
             statusBonusEntriesByStatusId: passiveAttackerMod.statusBonusEntriesByStatusId,
             directDamageOnceKeys: passiveAttackerMod.directDamageOnceKeys,
             detonateDamageOnceKeys: passiveAttackerMod.detonateDamageOnceKeys,
+            directDamageOnceEntries: passiveAttackerMod.directDamageOnceEntries,
+            detonateDamageOnceEntries: passiveAttackerMod.detonateDamageOnceEntries,
             echoRatioOnceKeys: passiveAttackerMod.echoRatioOnceKeys,
             ...(cur.triggeredOnceKeys !== undefined
               ? { triggeredOnceKeys: cur.triggeredOnceKeys }

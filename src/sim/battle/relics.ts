@@ -74,11 +74,18 @@ export interface RelicStatusBonusEntry {
   readonly onceKey?: string;
 }
 
+export interface RelicDamageOnceEntry {
+  readonly key: string;
+  readonly deltaBp: number;
+}
+
 export interface AttackerRelicModifiers {
   readonly offenseBp: number;
   readonly permanentOffenseBp: number;
+  readonly permanentOffenseDeltaBp: number;
   readonly detonateOffenseBp: number;
   readonly permanentDetonateOffenseBp: number;
+  readonly permanentDetonateOffenseDeltaBp: number;
   readonly echoRatioDeltaBp: number;
   readonly echoDamageBp: number;
   readonly selfHpCostDeltaBp: number;
@@ -86,6 +93,8 @@ export interface AttackerRelicModifiers {
   readonly statusBonusEntriesByStatusId: Readonly<Record<string, readonly RelicStatusBonusEntry[]>>;
   readonly directDamageOnceKeys: readonly string[];
   readonly detonateDamageOnceKeys: readonly string[];
+  readonly directDamageOnceEntries: readonly RelicDamageOnceEntry[];
+  readonly detonateDamageOnceEntries: readonly RelicDamageOnceEntry[];
   readonly selfHpCostOnceKeys: readonly string[];
   readonly echoRatioOnceKeys: readonly string[];
   readonly echoDamageOnceKeys: readonly string[];
@@ -126,8 +135,10 @@ export const EMPTY_RELIC_COMBAT_PROFILE: RelicCombatProfile = Object.freeze({
 export const EMPTY_ATTACKER_RELIC_MODIFIERS: AttackerRelicModifiers = Object.freeze({
   offenseBp: BP_UNIT,
   permanentOffenseBp: BP_UNIT,
+  permanentOffenseDeltaBp: 0,
   detonateOffenseBp: BP_UNIT,
   permanentDetonateOffenseBp: BP_UNIT,
+  permanentDetonateOffenseDeltaBp: 0,
   echoRatioDeltaBp: 0,
   echoDamageBp: BP_UNIT,
   selfHpCostDeltaBp: 0,
@@ -135,6 +146,8 @@ export const EMPTY_ATTACKER_RELIC_MODIFIERS: AttackerRelicModifiers = Object.fre
   statusBonusEntriesByStatusId: {},
   directDamageOnceKeys: [],
   detonateDamageOnceKeys: [],
+  directDamageOnceEntries: [],
+  detonateDamageOnceEntries: [],
   selfHpCostOnceKeys: [],
   echoRatioOnceKeys: [],
   echoDamageOnceKeys: [],
@@ -144,6 +157,28 @@ export const EMPTY_ATTACKER_RELIC_MODIFIERS: AttackerRelicModifiers = Object.fre
   onHitHealBp: 0,
   onHitDrainBp: 0,
 });
+
+export function resolveLiveOffenseBpForOnceEntries(
+  permanentDeltaBp: number,
+  entries: readonly RelicDamageOnceEntry[],
+  triggeredOnceKeys?: ReadonlySet<string>,
+): { readonly offenseBp: number; readonly unconsumedKeys: readonly string[] } {
+  let remainingDelta = 0;
+  const unconsumedKeys: string[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (entry === undefined) continue;
+    if (triggeredOnceKeys !== undefined && triggeredOnceKeys.has(entry.key)) {
+      continue;
+    }
+    remainingDelta += entry.deltaBp;
+    unconsumedKeys.push(entry.key);
+  }
+  return {
+    offenseBp: clampInt(BP_UNIT + permanentDeltaBp + remainingDelta, MIN_MULT_BP, MAX_MULT_BP),
+    unconsumedKeys,
+  };
+}
 
 function compareCodeUnits(a: string, b: string): number {
   if (a === b) return 0;
@@ -421,14 +456,17 @@ export function computeRelicCombatProfile(
 
   let pactBonusBp = 0;
   const activeMember =
-    party !== undefined ? party.members[party.activeIndex] : undefined;
+    party !== undefined && Array.isArray(party.members)
+      ? party.members[party.activeIndex]
+      : undefined;
+  const activeAffixes = Array.isArray(activeMember?.affixes) ? activeMember.affixes : [];
   if (
     activeMember !== undefined &&
     activeMember.hp > 0 &&
-    activeMember.affixes.length > 0 &&
+    activeAffixes.length > 0 &&
     content.affixes.length > 0
   ) {
-    for (const affixId of activeMember.affixes) {
+    for (const affixId of activeAffixes) {
       const affixDef = content.affixes.find((a) => a.id === affixId);
       const bonus = affixDef?.statMod?.pactBonusBp;
       if (bonus !== undefined && Number.isFinite(bonus)) {
@@ -717,7 +755,8 @@ export function resolveAttackerRelicModifiers(
   }
 
   const activeRelics = collectActiveRelics(relics);
-  const hasAffixes = attacker.affixes.length > 0 && content.affixes.length > 0;
+  const attackerAffixes = Array.isArray(attacker.affixes) ? attacker.affixes : [];
+  const hasAffixes = attackerAffixes.length > 0 && content.affixes.length > 0;
   if ((activeRelics.length === 0 || content.relics.length === 0) && !hasAffixes) {
     return EMPTY_ATTACKER_RELIC_MODIFIERS;
   }
@@ -738,6 +777,8 @@ export function resolveAttackerRelicModifiers(
   ) as Record<string, RelicStatusBonusEntry[]>;
   const directDamageOnceKeys: string[] = [];
   const detonateDamageOnceKeys: string[] = [];
+  const directDamageOnceEntries: RelicDamageOnceEntry[] = [];
+  const detonateDamageOnceEntries: RelicDamageOnceEntry[] = [];
   const selfHpCostOnceKeys: string[] = [];
   const echoRatioOnceKeys: string[] = [];
   const echoDamageOnceKeys: string[] = [];
@@ -775,8 +816,10 @@ export function resolveAttackerRelicModifiers(
             }
             if (trig.oncePerBattle === true) {
               directDamageOnceKeys.push(onceKey);
+              directDamageOnceEntries.push({ key: onceKey, deltaBp: val });
               if (!isGlobalPenalty) {
                 detonateDamageOnceKeys.push(onceKey);
+                detonateDamageOnceEntries.push({ key: onceKey, deltaBp: val });
               }
             } else {
               permOffenseDeltaBp += val;
@@ -833,7 +876,7 @@ export function resolveAttackerRelicModifiers(
   }
 
   if (hasAffixes) {
-    for (const affixId of attacker.affixes) {
+    for (const affixId of attackerAffixes) {
       const def = content.affixes.find((a) => a.id === affixId);
       if (def?.effects === undefined) {
         continue;
@@ -863,8 +906,10 @@ export function resolveAttackerRelicModifiers(
   return {
     offenseBp: clampInt(BP_UNIT + offenseDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
     permanentOffenseBp: clampInt(BP_UNIT + permOffenseDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
+    permanentOffenseDeltaBp: permOffenseDeltaBp,
     detonateOffenseBp: clampInt(BP_UNIT + detonateOffenseDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
     permanentDetonateOffenseBp: clampInt(BP_UNIT + permDetonateOffenseDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
+    permanentDetonateOffenseDeltaBp: permDetonateOffenseDeltaBp,
     echoRatioDeltaBp: clampInt(echoRatioDeltaBp, -10000, MAX_ECHO_RATIO_DELTA_BP),
     echoDamageBp: clampInt(BP_UNIT + echoDamageDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
     selfHpCostDeltaBp: clampInt(selfHpCostDeltaBp, -7500, MAX_SELF_HP_COST_DELTA_BP),
@@ -872,6 +917,8 @@ export function resolveAttackerRelicModifiers(
     statusBonusEntriesByStatusId,
     directDamageOnceKeys,
     detonateDamageOnceKeys,
+    directDamageOnceEntries,
+    detonateDamageOnceEntries,
     selfHpCostOnceKeys,
     echoRatioOnceKeys,
     echoDamageOnceKeys,
@@ -894,11 +941,12 @@ export function collectCreatureAffixOnHitOps(
   triggeredOnceKeys?: ReadonlySet<string>,
   skillElement?: Element,
 ): readonly RelicStatusOp[] {
-  if (content === undefined || unit.affixes.length === 0 || content.affixes.length === 0) {
+  const unitAffixes = Array.isArray(unit?.affixes) ? unit.affixes : [];
+  if (content === undefined || unitAffixes.length === 0 || content.affixes.length === 0) {
     return [];
   }
   const ops: RelicStatusOp[] = [];
-  for (const affixId of unit.affixes) {
+  for (const affixId of unitAffixes) {
     const def = content.affixes.find((a) => a.id === affixId);
     if (def?.effects === undefined) {
       continue;
@@ -1291,7 +1339,9 @@ export function applyBattleStartRelicAndAffixHooks(params: {
   }
 
   const profile = computeRelicCombatProfile(params.relics, params.party, content);
-  const hasAnyPartyAffix = params.party.members.some((m) => m.affixes.length > 0);
+  const hasAnyPartyAffix = params.party.members.some(
+    (m) => Array.isArray(m.affixes) && m.affixes.length > 0,
+  );
   if (!profile.hasActiveEffects && !hasAnyPartyAffix) {
     return { party: params.party, enemies: params.enemies };
   }
@@ -1304,9 +1354,10 @@ export function applyBattleStartRelicAndAffixHooks(params: {
     let updated = member;
 
     // 1. Creature affix battle-start shields (`on_battle_start` `add_shield`)
-    if (updated.affixes.length > 0 && content.affixes.length > 0) {
+    const updatedAffixes = Array.isArray(updated.affixes) ? updated.affixes : [];
+    if (updatedAffixes.length > 0 && content.affixes.length > 0) {
       let affixShield = 0;
-      for (const affixId of updated.affixes) {
+      for (const affixId of updatedAffixes) {
         const affixDef = content.affixes.find((a) => a.id === affixId);
         if (affixDef?.effects === undefined) continue;
         for (const trig of affixDef.effects) {
