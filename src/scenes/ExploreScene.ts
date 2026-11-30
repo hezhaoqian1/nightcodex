@@ -20,7 +20,14 @@ import {
   drawStatusGlyph,
   type EmblemOptions,
 } from '../render/emblems';
-import { PALETTE, withAlpha, type ClanId, type ElementId } from '../render/palette';
+import { getFloorMinimapPalette, getFloorTheme } from '../render/floorThemes';
+import {
+  PALETTE,
+  registerAlphaTableHex,
+  withAlpha,
+  type ClanId,
+  type ElementId,
+} from '../render/palette';
 import {
   disposeTileCaches,
   drawDungeonViewport,
@@ -158,12 +165,78 @@ import type {
   OnboardingHintView,
   RelicToastView,
   SaveNoticeView,
+  SkillSlotView,
   StatusEffectView,
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
   UnitView,
 } from '../ui/viewModel';
+
+const DEFAULT_SKILL_SLOT_KEYS = ['J', 'K', 'L'] as const;
+
+let floorThemeAlphaHexesRegistered = false;
+
+function ensureFloorThemeAlphaHexesRegistered(): void {
+  if (floorThemeAlphaHexesRegistered) {
+    return;
+  }
+  floorThemeAlphaHexesRegistered = true;
+  for (let floor = 1; floor <= 5; floor += 1) {
+    const themePalette = getFloorTheme(floor).palette;
+    for (const val of Object.values(themePalette)) {
+      registerAlphaTableHex(val);
+    }
+    const minimapPalette = getFloorMinimapPalette(floor);
+    for (const val of Object.values(minimapPalette)) {
+      registerAlphaTableHex(val);
+    }
+  }
+}
+
+export function resolveBackRowSnipeKeys(
+  activeSkills:
+    | ReadonlyArray<
+        Pick<SkillSlotView, 'name' | 'rowTarget'> & {
+          readonly keyHint?: string;
+          readonly key?: string;
+        }
+      >
+    | undefined,
+): readonly string[] {
+  if (!Array.isArray(activeSkills) || activeSkills.length === 0) {
+    return [];
+  }
+  const keys: string[] = [];
+  for (let i = 0; i < activeSkills.length; i += 1) {
+    const sk = activeSkills[i];
+    if (
+      sk !== undefined &&
+      sk !== null &&
+      (sk.rowTarget === 'back' || (typeof sk.name === 'string' && sk.name.endsWith('·后')))
+    ) {
+      const rawKey =
+        typeof sk.keyHint === 'string' && sk.keyHint.trim().length > 0
+          ? sk.keyHint.trim()
+          : typeof sk.key === 'string' && sk.key.trim().length > 0
+            ? sk.key.trim()
+            : (DEFAULT_SKILL_SLOT_KEYS[i] ?? String(i + 1));
+      if (!keys.includes(rawKey)) {
+        keys.push(rawKey);
+      }
+    }
+  }
+  return keys;
+}
+
+function formatBackSnipeKeyPrefix(backSnipeKeys: readonly string[]): string {
+  let prefix = '';
+  for (let i = 0; i < backSnipeKeys.length; i += 1) {
+    if (i > 0) prefix += '/';
+    prefix += `[${backSnipeKeys[i]}]`;
+  }
+  return prefix;
+}
 
 export interface ExploreSceneOptions {
   readonly uiContainer?: HTMLElement;
@@ -2253,6 +2326,10 @@ export class ExploreScene extends Phaser.Scene {
    * floor initialization so first-sight roamers and battle entry stay strictly < 50ms.
    */
   private prewarmFloorAssets(): void {
+    // 0. Register all 5 floors' theme & minimap palette hexes into Tier-1 PALETTE_ALPHA_TABLES once
+    // so 2F-5F wall/floor/minimap withAlpha() calls stay O(1) with zero Tier-2 LRU churn.
+    ensureFloorThemeAlphaHexesRegistered();
+
     // 1. Pre-create AudioContext & deterministic white/pink noise buffers (suspended, zero autoplay)
     if (!this.isPreview && !this.audioDisposed) {
       this.audio.prewarm();
@@ -2272,6 +2349,11 @@ export class ExploreScene extends Phaser.Scene {
       const backdrop = this.battleBackdropCanvas ?? document.createElement('canvas');
       backdrop.width = VIEWPORT.width;
       backdrop.height = VIEWPORT.height;
+      const bCtx = typeof backdrop.getContext === 'function' ? backdrop.getContext('2d') : null;
+      if (bCtx !== null) {
+        bCtx.fillStyle = PALETTE.bgAbyss;
+        bCtx.fillRect(0, 0, 1, 1);
+      }
       this.battleBackdropCanvas = backdrop;
       this.battleBackdropKey = '';
     }
@@ -2523,7 +2605,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.elapsedSec += dtSec;
-    if (this.gpuWarmupCanvas !== null && this.gpuWarmupReleaseFrames > 0) {
+    if (this.gpuWarmupReleaseFrames > 0) {
       this.gpuWarmupReleaseFrames -= 1;
       if (this.gpuWarmupReleaseFrames <= 0) {
         this.releaseGpuWarmupCanvas();
@@ -5498,6 +5580,35 @@ export class ExploreScene extends Phaser.Scene {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
+    // Pre-warm GPU texture uploads for warmup + both 1280x720 battle canvases BEFORE the main stage
+    // overwrites (0, 0) so CrGpuMain uploads textures at boot with zero visual artifact.
+    if (this.gpuWarmupReleaseFrames > 0 && typeof ctx.drawImage === 'function') {
+      ctx.save();
+      ctx.globalAlpha = 0.01;
+      if (
+        this.gpuWarmupCanvas !== null &&
+        this.gpuWarmupCanvas.width > 0 &&
+        this.gpuWarmupCanvas.height > 0
+      ) {
+        ctx.drawImage(this.gpuWarmupCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+      }
+      if (
+        this.battleBackdropCanvas !== null &&
+        this.battleBackdropCanvas.width > 0 &&
+        this.battleBackdropCanvas.height > 0
+      ) {
+        ctx.drawImage(this.battleBackdropCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+      }
+      if (
+        this.battleSpotlightCanvas !== null &&
+        this.battleSpotlightCanvas.width > 0 &&
+        this.battleSpotlightCanvas.height > 0
+      ) {
+        ctx.drawImage(this.battleSpotlightCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+      }
+      ctx.restore();
+    }
+
     const entSnap = this.battleEntrance.getSnapshot();
     if (
       entSnap.active &&
@@ -5536,13 +5647,6 @@ export class ExploreScene extends Phaser.Scene {
       this.renderSettlementStage(ctx, vm, w, h);
     } else {
       this.renderExploreStage(ctx, vm, w, h);
-    }
-
-    if (this.gpuWarmupCanvas !== null && this.gpuWarmupReleaseFrames > 0 && typeof ctx.drawImage === 'function') {
-      ctx.save();
-      ctx.globalAlpha = 0.01;
-      ctx.drawImage(this.gpuWarmupCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
-      ctx.restore();
     }
 
     ctx.restore();
@@ -6616,13 +6720,15 @@ export class ExploreScene extends Phaser.Scene {
       livingFoeCount >= 2
         ? this.resolveSelectedTargetIndex(battle)
         : -1;
+    const backSnipeKeys = resolveBackRowSnipeKeys(battle.activeSkills);
+    const hasBackSnipe = backSnipeKeys.length > 0;
     const backSnipeTargetIdx =
       !this.isPreview &&
       this.currentVm.phase === 'battle' &&
       !hidePrimaryFoePlate
         ? resolveBackRowSnipeTargetIndex({
             enemies: battle.foes,
-            primarySkillRowTarget: battle.activeSkills?.[0]?.rowTarget,
+            primarySkillRowTarget: hasBackSnipe ? 'back' : battle.activeSkills?.[0]?.rowTarget,
             hasManualTargetSelection: this.hasManualTargetSelection,
             ...(selectedTargetIdx >= 0 ? { selectedTargetIndex: selectedTargetIdx } : {}),
           })
@@ -6765,7 +6871,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.globalAlpha *= entrance.plateAlpha;
       }
       if (backSnipeEntry !== null) {
-        this.drawBackSnipePill(ctx, backSnipeEntry);
+        this.drawBackSnipePill(ctx, backSnipeEntry, backSnipeKeys);
       }
       if (frontTargetEntry !== null) {
         this.drawTargetLockPill(ctx, frontTargetEntry, backSnipeEntry !== null);
@@ -6796,7 +6902,6 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
       const isFrontCleared = !hasLivingFrontFoe;
-      const isBackSnipeActive = battle.activeSkills?.[0]?.rowTarget === 'back';
       for (let i = 0; i < foes.length; i += 1) {
         const entry = foes[i];
         if (!entry || entry.isFront) continue;
@@ -6820,7 +6925,7 @@ export class ExploreScene extends Phaser.Scene {
           backIntent,
           isTargeted,
           isFrontCleared,
-          isBackSnipeActive,
+          backSnipeKeys,
         );
       }
 
@@ -7035,10 +7140,16 @@ export class ExploreScene extends Phaser.Scene {
   private drawBackSnipePill(
     ctx: CanvasRenderingContext2D,
     entry: PositionedBattleUnit,
+    backSnipeKeys?: readonly string[],
   ): void {
     const { pos, size } = entry;
-    // Compact `[J] 越排满伤` pill raised cleanly above back-row sprite crown/halo & rendered post-world-VFX (font >= 12px)
-    const label = '[J] 越排满伤';
+    // Compact `[J] 越排满伤` (or `[K]`/`[L]`/`[J]/[K]`) pill raised cleanly above back-row sprite crown/halo & rendered post-world-VFX (font >= 12px)
+    const label =
+      backSnipeKeys === undefined ||
+      backSnipeKeys.length === 0 ||
+      (backSnipeKeys.length === 1 && backSnipeKeys[0] === 'J')
+        ? '[J] 越排满伤'
+        : `${formatBackSnipeKeyPrefix(backSnipeKeys)} 越排满伤`;
 
     ctx.save();
     ctx.font = FONT_MONO_12_BOLD;
@@ -7650,7 +7761,7 @@ export class ExploreScene extends Phaser.Scene {
     intent: EnemyIntentView | null,
     isSelectedTarget: boolean,
     isFrontCleared = false,
-    isBackSnipeActive = false,
+    backSnipe: boolean | readonly string[] = false,
   ): void {
     const safeHp = safeInt(foe.hp, 0);
     const safeMaxHp = safeInt(foe.maxHp, 1);
@@ -7708,8 +7819,18 @@ export class ExploreScene extends Phaser.Scene {
     }
     const bondBadge = foe.bondStatusBadge;
     const bondSig = bondBadge ? `${bondBadge.label}:${bondBadge.met ? 1 : 0}` : '';
+    const backSnipeKeyList = Array.isArray(backSnipe) ? backSnipe : backSnipe ? ['J'] : [];
+    const isBackSnipeActive = backSnipeKeyList.length > 0;
+    const isPrimaryOnlyBackSnipe =
+      backSnipeKeyList.length === 1 && backSnipeKeyList[0] === 'J';
+    const backSnipeKeyPrefix = isBackSnipeActive
+      ? isPrimaryOnlyBackSnipe
+        ? '[J]'
+        : formatBackSnipeKeyPrefix(backSnipeKeyList)
+      : '';
+    const snipeSig = isBackSnipeActive ? (isPrimaryOnlyBackSnipe ? 'J' : backSnipeKeyPrefix) : '0';
     const intentMiniText = intentVisual !== null ? intentVisual.miniText : '';
-    const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${isBackSnipeActive ? 1 : 0}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${foe.weakness}|${bondSig}|${statusSig}`;
+    const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${foe.weakness}|${bondSig}|${statusSig}`;
 
     let layout = this.backFoeMiniLayoutCache.get(layoutKey);
     if (layout === undefined) {
@@ -7719,13 +7840,21 @@ export class ExploreScene extends Phaser.Scene {
           ? isFrontCleared
             ? '后100%'
             : isBackSnipeActive
-              ? '后60%·越排满'
+              ? isPrimaryOnlyBackSnipe
+                ? '后60%·越排满'
+                : `后60%·${backSnipeKeyPrefix} 越排满伤`
               : '后60%'
           : '前锋';
       let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
       let headerW = this.measureMono12CeilWidth(ctx, headerText);
       if (headerW > 160 && foe.row === 'back') {
-        const compactRowTag = isFrontCleared ? '后100%' : isBackSnipeActive ? '越排满伤' : '后';
+        const compactRowTag = isFrontCleared
+          ? '后100%'
+          : isBackSnipeActive
+            ? isPrimaryOnlyBackSnipe
+              ? '越排满伤'
+              : `${backSnipeKeyPrefix} 越排满`
+            : '后';
         headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${compactRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
         headerW = this.measureMono12CeilWidth(ctx, headerText);
       }

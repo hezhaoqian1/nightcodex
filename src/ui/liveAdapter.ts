@@ -115,6 +115,14 @@ function bpToDisplayPct(bp: number): number {
   return Math.round(bp / 100);
 }
 
+type NarrowRecord<T> = unknown extends T
+  ? Record<string, unknown>
+  : Extract<NonNullable<T>, object>;
+
+function isRecord<T>(value: T): value is T & NarrowRecord<T> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function safeNonNegInt(value: number, fallback = 0): number {
   if (!Number.isFinite(value)) {
     return fallback;
@@ -591,12 +599,12 @@ function computeSelfHpCostDeltaBp(
   relics: RunState['relics'] | undefined,
   index: ContentIndex,
 ): number {
-  if (!relics || relics.length === 0) {
+  if (!Array.isArray(relics) || relics.length === 0) {
     return 0;
   }
   let deltaBp = 0;
   for (const relic of relics) {
-    if (!relic.active) continue;
+    if (!isRecord(relic) || !relic.active) continue;
     const def = index.relicsById.get(relic.id);
     if (!def) continue;
     const trigs = def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
@@ -620,12 +628,12 @@ function computeFleeHostilityDeltaView(
   index: ContentIndex,
 ): number {
   const baseDelta = 10;
-  if (!relics || relics.length === 0) {
+  if (!Array.isArray(relics) || relics.length === 0) {
     return baseDelta;
   }
   let deltaBp = 0;
   for (const relic of relics) {
-    if (!relic.active) continue;
+    if (!isRecord(relic) || !relic.active) continue;
     const def = index.relicsById.get(relic.id);
     if (!def) continue;
     const trigs = def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
@@ -1263,9 +1271,9 @@ function resolvePreviewAttackerMods(
           : undefined
         : (triggeredOnceKeys as ReadonlySet<string>);
 
-  if (relics && relics.length > 0) {
+  if (Array.isArray(relics) && relics.length > 0) {
     for (const relic of relics) {
-      if (!relic.active) continue;
+      if (!isRecord(relic) || !relic.active) continue;
       const def = index.relicsById.get(relic.id);
       if (!def) continue;
       const trigs =
@@ -2348,12 +2356,12 @@ function computePlayerDefenseBpView(
   relics: RunState['relics'] | undefined,
   index: ContentIndex,
 ): number {
-  if (!relics || relics.length === 0) {
+  if (!Array.isArray(relics) || relics.length === 0) {
     return BP_UNIT_VIEW;
   }
   let defenseReduceBp = 0;
   for (const relic of relics) {
-    if (!relic || !relic.active) {
+    if (!isRecord(relic) || !relic.active) {
       continue;
     }
     const def = index.relicsById.get(relic.id);
@@ -2701,7 +2709,7 @@ function computeUnitEotWarning(
     parts.push(`净损 ${netHpDamage} 气血`);
   }
   if (lethalRisk) {
-    parts.push(`⚠ 回合末致死风险（当前气血 ${unitHp}）`);
+    parts.push(`▲ 回合末致死风险（当前气血 ${unitHp}）`);
   }
 
   return {
@@ -2738,9 +2746,15 @@ function simulateUnitSwitchIncoming(
   rawBattleEnemies: readonly (CreatureInstance | null | undefined)[],
   index: ContentIndex,
 ): SwitchIncomingSimResult {
-  const activeMember = state.party.members[state.party.activeIndex];
+  const safePartyMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const safeActiveIndex =
+    isRecord(state.party) && typeof state.party.activeIndex === 'number'
+      ? state.party.activeIndex
+      : -1;
+  const activeMember = safePartyMembers[safeActiveIndex];
   const isForcedSwitch =
-    activeMember === undefined || !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
+    !isRecord(activeMember) || !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
 
   let shieldableDamage = 0;
   let piercingDamage = 0;
@@ -2765,12 +2779,12 @@ function simulateUnitSwitchIncoming(
         livingByUid.set(foe.uid, { actor: foe, slotIndex: i });
       }
     }
-    const partyMembers = state.party.members ?? [];
-    const activeIndex = state.party.activeIndex;
-    const benchIndex = partyMembers.findIndex((m) => m !== undefined && m !== null && m.uid === benchUnit.uid);
+    const partyMembers = safePartyMembers;
+    const activeIndex = safeActiveIndex;
+    const benchIndex = partyMembers.findIndex((m) => isRecord(m) && m.uid === benchUnit.uid);
     benchFoundInParty = benchIndex >= 0;
     const backPreviewTarget = partyMembers.find(
-      (m) => m !== undefined && m !== null && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'back',
+      (m) => isRecord(m) && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'back',
     );
 
     const activeEffSpd = Math.max(1, resolveEffectiveSpd(activeMember));
@@ -6349,129 +6363,248 @@ function projectUnit(
     ...(bondStatusBadge !== undefined ? { bondStatusBadge } : {}),
     ...(switchForecast !== undefined ? { switchForecast } : {}),
     ...(eotWarning !== undefined ? { eotWarning } : {}),
-    affixes: unit.affixes.map((id) => projectAffix(id, index)),
+    affixes: Array.isArray(unit.affixes)
+      ? unit.affixes
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => projectAffix(id, index))
+      : [],
     ...(skills.length > 0 ? { skills } : {}),
   };
 }
 
 function projectDungeon(state: RunState): DungeonView {
-  const { dungeon } = state;
-  const { width, height } = dungeon;
-  const markerMap = new Map<string, RoomMarker>();
-  const chasingSet = new Set<string>();
-  const lanternSet = new Set<string>();
+  const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
+  const width =
+    rawDungeon !== null &&
+    typeof rawDungeon.width === 'number' &&
+    Number.isInteger(rawDungeon.width) &&
+    rawDungeon.width > 0
+      ? rawDungeon.width
+      : 0;
+  const height =
+    rawDungeon !== null &&
+    typeof rawDungeon.height === 'number' &&
+    Number.isInteger(rawDungeon.height) &&
+    rawDungeon.height > 0
+      ? rawDungeon.height
+      : 0;
+  const totalCells = width * height;
 
-  for (const room of dungeon.rooms) {
-    if (room.kind === 'spawn') {
-      markerMap.set(`${room.center.x},${room.center.y}`, 'entrance');
-    }
-    const topWallY = room.y - 1;
-    if (topWallY >= 0) {
-      lanternSet.add(`${room.x},${topWallY}`);
-      lanternSet.add(`${room.x + room.width - 1},${topWallY}`);
-    }
-  }
+  const markerGrid: (RoomMarker | undefined)[] = new Array(totalCells);
+  const chasingGrid = new Uint8Array(totalCells);
+  const lanternGrid = new Uint8Array(totalCells);
 
-  for (const shrine of dungeon.shrines) {
-    if (!shrine.claimed) {
-      markerMap.set(`${shrine.pos.x},${shrine.pos.y}`, 'relic');
+  const toCellIdx = (x: unknown, y: unknown): number => {
+    if (
+      typeof x !== 'number' ||
+      typeof y !== 'number' ||
+      !Number.isInteger(x) ||
+      !Number.isInteger(y) ||
+      x < 0 ||
+      x >= width ||
+      y < 0 ||
+      y >= height
+    ) {
+      return -1;
     }
-  }
+    return y * width + x;
+  };
 
-  for (const sanctuary of dungeon.sanctuaries ?? []) {
-    if (!sanctuary.used) {
-      markerMap.set(`${sanctuary.pos.x},${sanctuary.pos.y}`, 'sanctuary');
+  const rooms = rawDungeon !== null && Array.isArray(rawDungeon.rooms) ? rawDungeon.rooms : [];
+  for (let i = 0; i < rooms.length; i += 1) {
+    const room = rooms[i];
+    if (!isRecord(room)) continue;
+    if (room.kind === 'spawn' && isRecord(room.center)) {
+      const centerIdx = toCellIdx(room.center.x, room.center.y);
+      if (centerIdx >= 0) {
+        markerGrid[centerIdx] = 'entrance';
+      }
     }
-  }
-
-  for (const vault of dungeon.vaults ?? []) {
-    if (!vault.opened) {
-      markerMap.set(`${vault.pos.x},${vault.pos.y}`, 'vault');
-    }
-  }
-
-  let chasingCount = 0;
-  for (const enc of dungeon.encounters) {
-    if (enc.resolved) continue;
-    if (enc.aiState === 'chasing') {
-      chasingCount += 1;
-    }
-    // Strict FOV privacy: never expose unseen encounters on minimap or fog tiles.
-    const encIdx = enc.pos.y * width + enc.pos.x;
-    if (dungeon.visible[encIdx] === true) {
-      const key = `${enc.pos.x},${enc.pos.y}`;
-      markerMap.set(key, enc.tier === 'boss' ? 'boss' : 'encounter');
-      if (enc.aiState === 'chasing') {
-        chasingSet.add(key);
+    if (
+      typeof room.x === 'number' &&
+      typeof room.y === 'number' &&
+      typeof room.width === 'number'
+    ) {
+      const topWallY = room.y - 1;
+      if (topWallY >= 0) {
+        const leftIdx = toCellIdx(room.x, topWallY);
+        if (leftIdx >= 0) {
+          lanternGrid[leftIdx] = 1;
+        }
+        const rightIdx = toCellIdx(room.x + room.width - 1, topWallY);
+        if (rightIdx >= 0) {
+          lanternGrid[rightIdx] = 1;
+        }
       }
     }
   }
 
-  markerMap.set(`${dungeon.stairsPos.x},${dungeon.stairsPos.y}`, 'exit');
+  const shrines =
+    rawDungeon !== null && Array.isArray(rawDungeon.shrines) ? rawDungeon.shrines : [];
+  for (let i = 0; i < shrines.length; i += 1) {
+    const shrine = shrines[i];
+    if (!isRecord(shrine) || shrine.claimed === true || !isRecord(shrine.pos)) continue;
+    const shrineIdx = toCellIdx(shrine.pos.x, shrine.pos.y);
+    if (shrineIdx >= 0) {
+      markerGrid[shrineIdx] = 'relic';
+    }
+  }
 
-  const cells: MinimapCellView[] = [];
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const idx = y * width + x;
-      const tile = dungeon.tiles[idx] ?? 'wall';
-      const isVisible = dungeon.visible[idx] === true;
-      const isExplored = dungeon.explored[idx] === true;
+  const sanctuaries =
+    rawDungeon !== null && Array.isArray(rawDungeon.sanctuaries) ? rawDungeon.sanctuaries : [];
+  for (let i = 0; i < sanctuaries.length; i += 1) {
+    const sanctuary = sanctuaries[i];
+    if (!isRecord(sanctuary) || sanctuary.used === true || !isRecord(sanctuary.pos)) continue;
+    const sanctuaryIdx = toCellIdx(sanctuary.pos.x, sanctuary.pos.y);
+    if (sanctuaryIdx >= 0) {
+      markerGrid[sanctuaryIdx] = 'sanctuary';
+    }
+  }
+
+  const vaults = rawDungeon !== null && Array.isArray(rawDungeon.vaults) ? rawDungeon.vaults : [];
+  for (let i = 0; i < vaults.length; i += 1) {
+    const vault = vaults[i];
+    if (!isRecord(vault) || vault.opened === true || !isRecord(vault.pos)) continue;
+    const vaultIdx = toCellIdx(vault.pos.x, vault.pos.y);
+    if (vaultIdx >= 0) {
+      markerGrid[vaultIdx] = 'vault';
+    }
+  }
+
+  const tiles = rawDungeon !== null && Array.isArray(rawDungeon.tiles) ? rawDungeon.tiles : [];
+  const visible =
+    rawDungeon !== null && Array.isArray(rawDungeon.visible) ? rawDungeon.visible : [];
+  const explored =
+    rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
+  const encounters =
+    rawDungeon !== null && Array.isArray(rawDungeon.encounters) ? rawDungeon.encounters : [];
+
+  let chasingCount = 0;
+  for (let i = 0; i < encounters.length; i += 1) {
+    const enc = encounters[i];
+    if (!isRecord(enc) || enc.resolved === true) continue;
+    if (enc.aiState === 'chasing') {
+      chasingCount += 1;
+    }
+    // Strict FOV privacy: never expose unseen encounters on minimap or fog tiles.
+    if (!isRecord(enc.pos)) continue;
+    const encIdx = toCellIdx(enc.pos.x, enc.pos.y);
+    if (encIdx >= 0 && visible[encIdx] === true) {
+      markerGrid[encIdx] = enc.tier === 'boss' ? 'boss' : 'encounter';
+      if (enc.aiState === 'chasing') {
+        chasingGrid[encIdx] = 1;
+      }
+    }
+  }
+
+  if (rawDungeon !== null && isRecord(rawDungeon.stairsPos)) {
+    const exitIdx = toCellIdx(rawDungeon.stairsPos.x, rawDungeon.stairsPos.y);
+    if (exitIdx >= 0) {
+      markerGrid[exitIdx] = 'exit';
+    }
+  }
+
+  const cells: MinimapCellView[] = new Array<MinimapCellView>(totalCells);
+  let idx = 0;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const tile = tiles[idx] ?? 'wall';
+      const isVisible = visible[idx] === true;
+      const isExplored = explored[idx] === true;
       const fog: FogState = isVisible ? 'visible' : isExplored ? 'explored' : 'hidden';
-      const key = `${x},${y}`;
-      const marker: RoomMarker = tile === 'stairs_down' ? 'exit' : (markerMap.get(key) ?? 'none');
-      const isChasing = chasingSet.has(key);
+      const marker: RoomMarker = tile === 'stairs_down' ? 'exit' : (markerGrid[idx] ?? 'none');
+      const isChasing = chasingGrid[idx] === 1;
 
-      cells.push({
+      cells[idx] = {
         x,
         y,
         walkable: tile !== 'wall',
         fog,
         marker,
-        hasLantern: tile === 'wall' && lanternSet.has(key),
+        hasLantern: tile === 'wall' && lanternGrid[idx] === 1,
         ...(isChasing ? { chasing: true } : {}),
-      });
+      };
+      idx += 1;
     }
   }
 
-  const floorTelemetry = computeFloorTelemetry(dungeon);
-  const titleName = FLOOR_TITLES[(state.floor - 1) % FLOOR_TITLES.length] ?? '夜庭深处';
+  const floorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null);
+  const safeFloor =
+    typeof state.floor === 'number' && Number.isFinite(state.floor)
+      ? Math.max(1, Math.floor(state.floor))
+      : 1;
+  const safeMaxFloors =
+    typeof state.maxFloors === 'number' && Number.isFinite(state.maxFloors)
+      ? Math.max(1, Math.floor(state.maxFloors))
+      : 1;
+  const titleName = FLOOR_TITLES[(safeFloor - 1) % FLOOR_TITLES.length] ?? '夜庭深处';
+  const playerPos = rawDungeon !== null && isRecord(rawDungeon.playerPos) ? rawDungeon.playerPos : null;
+  const playerX =
+    playerPos !== null && typeof playerPos.x === 'number' && Number.isFinite(playerPos.x)
+      ? playerPos.x
+      : 0;
+  const playerY =
+    playerPos !== null && typeof playerPos.y === 'number' && Number.isFinite(playerPos.y)
+      ? playerPos.y
+      : 0;
+  const statsRec = isRecord(state.stats) ? state.stats : null;
+  const turn =
+    statsRec !== null && typeof statsRec.stepsTaken === 'number' && Number.isFinite(statsRec.stepsTaken)
+      ? statsRec.stepsTaken
+      : 0;
+  const floorHostility =
+    typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
+      ? state.floorHostility
+      : 0;
+  const stairsUnlocked = rawDungeon !== null ? Boolean(rawDungeon.stairsUnlocked) : false;
 
   return {
-    floor: state.floor,
-    maxFloor: state.maxFloors,
+    floor: safeFloor,
+    maxFloor: safeMaxFloors,
     floorTitle: titleName,
     width,
     height,
-    playerX: dungeon.playerPos.x,
-    playerY: dungeon.playerPos.y,
-    turn: state.stats.stepsTaken,
+    playerX,
+    playerY,
+    turn,
     chasingCount,
     exploredPct: floorTelemetry.exploredPct,
-    floorHostility: state.floorHostility,
-    stairsUnlocked: dungeon.stairsUnlocked,
+    floorHostility,
+    stairsUnlocked,
     floorTelemetry,
     cells,
   };
 }
 
 function projectRelics(state: RunState, index: ContentIndex): readonly RelicView[] {
-  return state.relics.map((inst) => {
+  if (!Array.isArray(state.relics)) {
+    return [];
+  }
+  const out: RelicView[] = [];
+  for (let i = 0; i < state.relics.length; i += 1) {
+    const inst = state.relics[i];
+    if (!isRecord(inst) || typeof inst.id !== 'string') continue;
     const def = index.relicsById.get(inst.id);
-    return {
+    const chargesNum =
+      typeof inst.charges === 'number' && Number.isFinite(inst.charges) ? inst.charges : 0;
+    const hasMaxCharges =
+      typeof inst.maxCharges === 'number' && Number.isFinite(inst.maxCharges);
+    out.push({
       id: inst.id,
       name: def?.name ?? inst.id,
       category: def?.category ?? 'combat',
       upside: def?.upsideSummary ?? '遗物增益待内容包载入',
       downside: def?.downsideSummary ?? '无额外代价',
-      charges: inst.maxCharges !== null ? inst.charges : inst.charges > 0 ? inst.charges : null,
-      active: inst.active,
-    };
-  });
+      charges: hasMaxCharges ? chargesNum : chargesNum > 0 ? chargesNum : null,
+      active: Boolean(inst.active),
+    });
+  }
+  return out;
 }
 
 function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferView | null {
   const offer = state.pendingShrineOffer;
-  if (state.phase !== 'explore' || offer === undefined || offer === null) {
+  if (state.phase !== 'explore' || !isRecord(offer)) {
     return null;
   }
   const shrineId = typeof offer.shrineId === 'string' ? offer.shrineId.trim() : '';
@@ -6521,21 +6654,29 @@ function projectSanctuaryPrompt(state: RunState): SanctuaryPromptView | null {
   if (sanctuaryId.length === 0) {
     return null;
   }
-  const sanctuary = state.dungeon.sanctuaries?.find(
-    (s) => s.id === sanctuaryId && !s.used,
+  const sanctuaries =
+    isRecord(state.dungeon) && Array.isArray(state.dungeon.sanctuaries)
+      ? state.dungeon.sanctuaries
+      : [];
+  const sanctuary = sanctuaries.find(
+    (s) => isRecord(s) && s.id === sanctuaryId && !s.used,
   );
   if (sanctuary === undefined) {
     return null;
   }
 
   const floorHostility = safeNonNegInt(state.floorHostility, 0);
-  const members = state.party.members ?? [];
+  const rawMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
   let livingCount = 0;
   let faintedCount = 0;
+  let partyCount = 0;
   let kindleTotalHeal = 0;
   let meditateTotalHeal = 0;
 
-  for (const member of members) {
+  for (const member of rawMembers) {
+    if (!isRecord(member)) continue;
+    partyCount += 1;
     const maxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
     const hp = Math.min(maxHp, safeNonNegInt(member.hp, 0));
     if (hp <= 0) {
@@ -6565,7 +6706,7 @@ function projectSanctuaryPrompt(state: RunState): SanctuaryPromptView | null {
     floorHostility,
     livingCount,
     faintedCount,
-    partyCount: members.length,
+    partyCount,
     kindleLivingHealPct: 45,
     kindleRevivePct: 35,
     kindleHostilityDelta: 10,
@@ -6590,12 +6731,17 @@ function countAlertableEncountersNearVault(
   origin: { readonly x: number; readonly y: number },
   alertRadius: number,
 ): number {
+  if (!isRecord(dungeon) || !isRecord(origin)) {
+    return 0;
+  }
   const { width, height, tiles, encounters } = dungeon;
   if (
     !Number.isInteger(width) ||
     !Number.isInteger(height) ||
     width <= 0 ||
     height <= 0 ||
+    !Array.isArray(tiles) ||
+    !Array.isArray(encounters) ||
     tiles.length < width * height ||
     !Number.isInteger(origin.x) ||
     !Number.isInteger(origin.y) ||
@@ -6618,10 +6764,11 @@ function countAlertableEncountersNearVault(
   for (let i = 0; i < encounters.length; i += 1) {
     const enc = encounters[i];
     if (
-      enc === undefined ||
-      enc.resolved ||
+      !isRecord(enc) ||
+      enc.resolved === true ||
       enc.aiState !== 'idle' ||
       enc.tier === 'boss' ||
+      !isRecord(enc.pos) ||
       !Number.isInteger(enc.pos.x) ||
       !Number.isInteger(enc.pos.y)
     ) {
@@ -6687,7 +6834,9 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
   if (vaultId.length === 0) {
     return null;
   }
-  const vault = state.dungeon.vaults?.find((v) => v.id === vaultId && !v.opened);
+  const vaults =
+    isRecord(state.dungeon) && Array.isArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
+  const vault = vaults.find((v) => isRecord(v) && v.id === vaultId && !v.opened);
   if (vault === undefined) {
     return null;
   }
@@ -6696,13 +6845,19 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
   const plunderHostilityAfter =
     floorHostility >= 100 ? floorHostility : Math.min(100, floorHostility + 8);
   const alertRadius = safeNonNegInt(vault.alertRadius, 0);
-  const nearbyAlertableCount = countAlertableEncountersNearVault(
-    state.dungeon,
-    vault.pos,
-    alertRadius,
-  );
+  const nearbyAlertableCount = isRecord(vault.pos)
+    ? countAlertableEncountersNearVault(state.dungeon, vault.pos, alertRadius)
+    : 0;
 
-  const heldRelicIds = new Set<string>(state.relics.map((r) => r.id));
+  const heldRelicIds = new Set<string>();
+  if (Array.isArray(state.relics)) {
+    for (let i = 0; i < state.relics.length; i += 1) {
+      const r = state.relics[i];
+      if (isRecord(r) && typeof r.id === 'string') {
+        heldRelicIds.add(r.id);
+      }
+    }
+  }
   let hasUnownedHighTierRelic = false;
   let hasUnownedCommonRelic = false;
   for (const relic of index.relicsById.values()) {
@@ -6723,9 +6878,11 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     }
   }
 
-  const members = state.party.members ?? [];
+  const members =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
   let plunderFallbackTotalHeal = 0;
   for (const member of members) {
+    if (!isRecord(member)) continue;
     const maxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
     const hp = Math.min(maxHp, safeNonNegInt(member.hp, 0));
     if (hp > 0 && hp < maxHp) {
@@ -6736,11 +6893,15 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     }
   }
 
-  const activeMember = members[state.party.activeIndex];
+  const activeIdx =
+    isRecord(state.party) && typeof state.party.activeIndex === 'number'
+      ? state.party.activeIndex
+      : -1;
+  const activeMember = members[activeIdx];
   const skimTarget =
-    activeMember !== undefined && safeNonNegInt(activeMember.hp, 0) > 0
+    isRecord(activeMember) && safeNonNegInt(activeMember.hp, 0) > 0
       ? activeMember
-      : members.find((m) => safeNonNegInt(m.hp, 0) > 0);
+      : members.find((m) => isRecord(m) && safeNonNegInt(m.hp, 0) > 0);
   let skimFallbackHeal = 0;
   if (skimTarget !== undefined) {
     const maxHp = Math.max(1, safeNonNegInt(skimTarget.maxHp, 1));
@@ -6841,28 +7002,36 @@ function extractCodexNotes(rawDescription: string): {
 }
 
 function projectCodex(state: RunState, index: ContentIndex): CodexView {
-  const { codex } = state;
+  const rawCodex = isRecord(state.codex) ? state.codex : null;
+  const codexEntries =
+    rawCodex !== null && isRecord(rawCodex.entries)
+      ? (rawCodex.entries as RunState['codex']['entries'])
+      : {};
   const addedIds = new Set<string>();
   const entries: CodexEntryView[] = [];
 
   for (const sp of index.speciesById.values()) {
-    const rec = Object.prototype.hasOwnProperty.call(codex.entries, sp.id)
-      ? codex.entries[sp.id]
+    const rec = Object.prototype.hasOwnProperty.call(codexEntries, sp.id)
+      ? codexEntries[sp.id]
       : undefined;
-    const discovered = rec !== undefined && (rec.seenCount > 0 || rec.pactedCount > 0);
+    const discovered = isRecord(rec) && (rec.seenCount > 0 || rec.pactedCount > 0);
     const habitat = formatHabitat(index.habitatBySpecies.get(sp.id));
     const speciesSkills = discovered ? projectCodexSpeciesSkills(sp.skillIds, index) : [];
     const notes = discovered ? extractCodexNotes(sp.description) : {};
+    const discoveredAffixes =
+      isRecord(rec) && Array.isArray(rec.discoveredAffixes) ? rec.discoveredAffixes : [];
     entries.push({
       speciesId: sp.id,
       name: sp.name,
       clan: sp.clan,
       element: sp.element,
       discovered,
-      boundCount: rec?.pactedCount ?? 0,
+      boundCount: isRecord(rec) ? safeNonNegInt(rec.pactedCount, 0) : 0,
       rarity: sp.rarity,
       lore: sp.description,
-      signatureAffixes: (rec?.discoveredAffixes ?? []).map((id) => projectAffix(id, index)),
+      signatureAffixes: discoveredAffixes
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => projectAffix(id, index)),
       bondHint: formatBondConditionLabel(sp.bondCondition),
       ...habitat,
       ...(discovered
@@ -6881,21 +7050,24 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     addedIds.add(sp.id);
   }
 
-  for (const [speciesId, rec] of Object.entries(codex.entries)) {
-    if (addedIds.has(speciesId)) continue;
+  for (const [speciesId, rec] of Object.entries(codexEntries)) {
+    if (addedIds.has(speciesId) || !isRecord(rec)) continue;
     const visual = resolveVisualClanForSpecies(speciesId);
     const datasetEntry = SPECIES_BY_ID.get(speciesId);
     const habitat = formatHabitat(index.habitatBySpecies.get(speciesId));
+    const recAffixes = Array.isArray(rec.discoveredAffixes) ? rec.discoveredAffixes : [];
     entries.push({
       speciesId,
       name: resolveNameWithIndex(speciesId, index),
       clan: datasetEntry?.clan ?? visual.clan,
       element: datasetEntry?.element ?? visual.element,
       discovered: rec.seenCount > 0 || rec.pactedCount > 0,
-      boundCount: rec.pactedCount,
+      boundCount: safeNonNegInt(rec.pactedCount, 0),
       rarity: datasetEntry?.rarity ?? 'common',
       lore: datasetEntry?.lore ?? '夜谱已录兽影。',
-      signatureAffixes: rec.discoveredAffixes.map((id) => projectAffix(id, index)),
+      signatureAffixes: recAffixes
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => projectAffix(id, index)),
       bondHint: datasetEntry?.bondCondition?.description ?? null,
       ...habitat,
     });
@@ -6903,10 +7075,14 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   }
 
   // Ensure current party starters appear as bound entries in minimal M0 Codex even if codex.entries is empty.
-  for (const member of state.party.members) {
+  const partyMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  for (const member of partyMembers) {
+    if (!isRecord(member) || typeof member.speciesId !== 'string') continue;
     if (addedIds.has(member.speciesId)) continue;
     const datasetEntry = SPECIES_BY_ID.get(member.speciesId);
     const habitat = formatHabitat(index.habitatBySpecies.get(member.speciesId));
+    const memberAffixes: readonly unknown[] = Array.isArray(member.affixes) ? member.affixes : [];
     entries.push({
       speciesId: member.speciesId,
       name: resolveNameWithIndex(member.speciesId, index),
@@ -6916,7 +7092,9 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       boundCount: 1,
       rarity: datasetEntry?.rarity ?? 'common',
       lore: datasetEntry?.lore ?? '随行入夜的初始结契之兽。',
-      signatureAffixes: member.affixes.map((id) => projectAffix(id, index)),
+      signatureAffixes: memberAffixes
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => projectAffix(id, index)),
       bondHint: datasetEntry?.bondCondition?.description ?? null,
       ...habitat,
     });
@@ -6941,17 +7119,18 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
 
   const discoveredCount = entries.filter((e) => e.discovered).length;
   const boundCount = Math.max(
-    safeNonNegInt(codex.pactedSpeciesCount, 0),
+    safeNonNegInt(rawCodex !== null ? rawCodex.pactedSpeciesCount : 0, 0),
     entries.filter((e) => e.boundCount > 0).length,
   );
   const totalSpecies = Math.max(
-    safeNonNegInt(codex.totalSpeciesCount, 0),
+    safeNonNegInt(rawCodex !== null ? rawCodex.totalSpeciesCount : 0, 0),
     entries.length,
   );
   const completionPct =
     totalSpecies > 0 ? Math.round((boundCount / totalSpecies) * 100) : 0;
-  const safeBonusBp = Number.isFinite(codex.globalBonusBp)
-    ? Math.max(0, Math.min(1000, codex.globalBonusBp))
+  const rawBonusBp = rawCodex !== null ? rawCodex.globalBonusBp : 0;
+  const safeBonusBp = Number.isFinite(rawBonusBp)
+    ? Math.max(0, Math.min(1000, rawBonusBp))
     : 0;
   const bonusPct = bpToDisplayPct(safeBonusBp);
   const bonusTenths = bpToTenths(safeBonusBp);
@@ -6992,10 +7171,14 @@ export function projectSimBattleEvents(
   tick: number,
   partyMembers: readonly CreatureInstance[],
 ): readonly BattleEventView[] {
+  if (!Array.isArray(events)) {
+    return [];
+  }
+  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
   const out: BattleEventView[] = [];
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
-    if (!ev) continue;
+    if (!isRecord(ev)) continue;
     const id = `sim_${tick}_${i}`;
     switch (ev.type) {
       case 'attack_resolved': {
@@ -7137,8 +7320,10 @@ export function projectSimBattleEvents(
         break;
       }
       case 'active_switched': {
-        const fromUid = partyMembers[ev.fromIndex]?.uid ?? null;
-        const toUid = partyMembers[ev.toIndex]?.uid ?? null;
+        const fromMember = safeParty[ev.fromIndex];
+        const toMember = safeParty[ev.toIndex];
+        const fromUid = isRecord(fromMember) && typeof fromMember.uid === 'string' ? fromMember.uid : null;
+        const toUid = isRecord(toMember) && typeof toMember.uid === 'string' ? toMember.uid : null;
         out.push({
           id,
           kind: 'swap',
@@ -7242,12 +7427,16 @@ function formatWhisperForEvent(
       return `${prefix}第 ${ev.floor} 层镇守现身 · ${name}`;
     }
     case 'shield_broken': {
-      const brokenAlly = state.party.members.find((m) => m.uid === ev.targetUid);
+      const safeMembers =
+        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+      const brokenAlly = safeMembers.find((m) => isRecord(m) && m.uid === ev.targetUid);
       if (brokenAlly !== undefined) {
         const allyName = resolveNameWithIndex(brokenAlly.speciesId, index);
         return `${prefix}我方「${allyName}」护盾碎裂！`;
       }
-      const brokenFoe = state.battle?.enemies.find((e) => e.uid === ev.targetUid);
+      const safeEnemies =
+        isRecord(state.battle) && Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
+      const brokenFoe = safeEnemies.find((e) => isRecord(e) && e.uid === ev.targetUid);
       if (brokenFoe !== undefined) {
         const foeName = resolveNameWithIndex(brokenFoe.speciesId, index);
         return `${prefix}敌兽「${foeName}」护盾碎裂！破绽大开`;
@@ -7299,14 +7488,20 @@ function formatWhisperForEvent(
     case 'heal_resolved':
       return `${prefix}休整回复 +${ev.amount} 气血`;
     case 'shrine_claimed': {
-      const latestRelic = state.relics[state.relics.length - 1];
-      const relicDef = latestRelic ? index.relicsById.get(latestRelic.id) : undefined;
+      const latestRelic =
+        Array.isArray(state.relics) && state.relics.length > 0
+          ? state.relics[state.relics.length - 1]
+          : undefined;
+      const relicDef =
+        isRecord(latestRelic) && typeof latestRelic.id === 'string'
+          ? index.relicsById.get(latestRelic.id)
+          : undefined;
       if (relicDef) {
         const catShort =
           relicDef.category === 'combat'
             ? '战斗'
             : relicDef.category === 'dungeon'
-              ? '地牢'
+              ? '行夜'
               : '结契';
         return `${prefix}启封遗物祭坛 · 获「${relicDef.name}」(${catShort}) · 休整回血`;
       }
@@ -7432,43 +7627,50 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
 function formatLatestWhisper(state: RunState, index: ContentIndex): string | null {
   if (
     state.phase === 'explore' &&
-    state.pendingShrineOffer !== undefined &&
-    state.pendingShrineOffer !== null &&
+    isRecord(state.pendingShrineOffer) &&
+    Array.isArray(state.pendingShrineOffer.relicIds) &&
     state.pendingShrineOffer.relicIds.length > 0
   ) {
-    return '祭坛启封 · 三选一取用遗物，或按 [0]/[S]/[Esc] 跳过';
+    return '祭坛启封 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
   }
+  const safeSanctuaries =
+    isRecord(state.dungeon) && Array.isArray(state.dungeon.sanctuaries)
+      ? state.dungeon.sanctuaries
+      : [];
   if (
     state.phase === 'explore' &&
     state.sanctuaryMode === true &&
     typeof state.pendingSanctuaryId === 'string' &&
     state.pendingSanctuaryId.trim().length > 0 &&
-    state.dungeon.sanctuaries?.some(
-      (s) => s.id === state.pendingSanctuaryId && !s.used,
+    safeSanctuaries.some(
+      (s) => isRecord(s) && s.id === state.pendingSanctuaryId && !s.used,
     ) === true
   ) {
     return '◎ 憩息火盆已启 · [1] 燃灯疗伤 / [2] 敛息镇魂 / [0]/[S]/[Esc] 暂留';
   }
+  const safeVaults =
+    isRecord(state.dungeon) && Array.isArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
   if (
     state.phase === 'explore' &&
     state.vaultMode === true &&
     typeof state.pendingVaultId === 'string' &&
     state.pendingVaultId.trim().length > 0 &&
-    state.dungeon.vaults?.some((v) => v.id === state.pendingVaultId && !v.opened) === true
+    safeVaults.some((v) => isRecord(v) && v.id === state.pendingVaultId && !v.opened) === true
   ) {
     return '◆ 藏器宝库已启 · [1] 破印夺珍 / [2] 慎启偏匣 / [0]/[S]/[Esc] 暂离';
   }
-  const { lastEvents, tick } = state;
+  const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+  const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
   const prefix = tick > 0 ? `#${tick} ` : '';
   for (let i = lastEvents.length - 1; i >= 0; i--) {
     const ev = lastEvents[i];
-    if (!ev || !HEADLINE_EVENT_TYPES.has(ev.type)) continue;
+    if (!isRecord(ev) || !HEADLINE_EVENT_TYPES.has(ev.type)) continue;
     const line = formatWhisperForEvent(ev, state, index, prefix);
     if (line !== null) return line;
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
     const ev = lastEvents[i];
-    if (!ev) continue;
+    if (!isRecord(ev)) continue;
     const line = formatWhisperForEvent(ev, state, index, prefix);
     if (line !== null) return line;
   }
@@ -7593,8 +7795,9 @@ function computeRelicAndAffixPactBonusBpView(
 ): number {
   const MAX_PACT_BONUS_BP = 5000;
   let bonusBp = 0;
-  for (const relic of state.relics ?? []) {
-    if (!relic.active) {
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  for (const relic of safeRelics) {
+    if (!isRecord(relic) || !relic.active) {
       continue;
     }
     const def = index.relicsById.get(relic.id);
@@ -7610,9 +7813,16 @@ function computeRelicAndAffixPactBonusBpView(
       }
     }
   }
-  const activeMember = state.party.members[state.party.activeIndex];
-  if (activeMember && activeMember.hp > 0) {
-    for (const affixId of activeMember.affixes ?? []) {
+  const safeMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const activeIdx =
+    isRecord(state.party) && typeof state.party.activeIndex === 'number'
+      ? state.party.activeIndex
+      : -1;
+  const activeMember = safeMembers[activeIdx];
+  if (isRecord(activeMember) && activeMember.hp > 0 && Array.isArray(activeMember.affixes)) {
+    for (const affixId of activeMember.affixes) {
+      if (typeof affixId !== 'string') continue;
       const affixDef = index.affixesById.get(affixId);
       const val = affixDef?.statMod?.pactBonusBp;
       if (val !== undefined && Number.isFinite(val)) {
@@ -7630,12 +7840,13 @@ function projectBattle(
   selectedTargetIndex?: number,
 ): BattleView | null {
   const { battle } = state;
-  if (state.phase !== 'battle' || !battle) {
+  if (state.phase !== 'battle' || !isRecord(battle)) {
     return null;
   }
 
-  const rawEnemies = (battle.enemies ?? []).filter(
-    (enemy): enemy is CreatureInstance => enemy !== undefined && enemy !== null,
+  const rawBattleEnemies = battle.enemies;
+  const rawEnemies = (Array.isArray(rawBattleEnemies) ? rawBattleEnemies : []).filter(
+    (enemy): enemy is CreatureInstance => isRecord(enemy),
   );
   const livingFrontIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0 && enemy.row === 'front');
   const firstLivingIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0);
@@ -7725,8 +7936,10 @@ function projectBattle(
       ? Math.max(0, Math.floor(rawPactTarget.weakness))
       : 0;
     let sameClanCount = 0;
-    for (const member of state.party.members) {
-      if (member.hp > 0 && member.clan === rawPactTarget.clan) {
+    const safePartyMembers =
+      isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+    for (const member of safePartyMembers) {
+      if (isRecord(member) && member.hp > 0 && member.clan === rawPactTarget.clan) {
         sameClanCount += 1;
       }
     }
@@ -7812,9 +8025,12 @@ function projectBattle(
         }
       : null;
 
-  const enemyIntents: EnemyIntentView[] = (battle.enemyIntents ?? []).map((intent) =>
-    projectEnemyIntent(intent, index, state.party.members),
-  );
+  const safePartyMembersForBattle =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawIntents = battle.enemyIntents;
+  const enemyIntents: EnemyIntentView[] = (Array.isArray(rawIntents) ? rawIntents : [])
+    .filter((intent): intent is EnemyIntent => isRecord(intent))
+    .map((intent) => projectEnemyIntent(intent, index, safePartyMembersForBattle));
 
   // Speed-ordered turn queue mirroring sim execution order:
   // SPD descending -> ally wins speed ties -> ascending slot index.
@@ -7891,7 +8107,11 @@ function projectBattle(
     allies: partyViews,
     foes,
     binding,
-    recentEvents: projectSimBattleEvents(state.lastEvents, state.tick, state.party.members),
+    recentEvents: projectSimBattleEvents(
+      state.lastEvents,
+      state.tick,
+      safePartyMembersForBattle,
+    ),
     canFlee: !battle.isBoss,
     fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
     isBoss: battle.isBoss,
@@ -7911,9 +8131,15 @@ function projectSettlement(
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
   }
+  const rawStats = isRecord(state.stats) ? state.stats : null;
+  const rawCodex = isRecord(state.codex) ? state.codex : null;
   const seenNewlyBoundIds = new Set<string>();
   const newlyBoundBeasts: NewlyBoundBeastView[] = [];
-  for (const rawId of state.stats.newlyPactedSpeciesIds ?? []) {
+  const newlyPactedIds =
+    rawStats !== null && Array.isArray(rawStats.newlyPactedSpeciesIds)
+      ? rawStats.newlyPactedSpeciesIds
+      : [];
+  for (const rawId of newlyPactedIds) {
     const id = typeof rawId === 'string' ? rawId.trim() : '';
     if (id.length === 0 || seenNewlyBoundIds.has(id)) {
       continue;
@@ -7931,7 +8157,8 @@ function projectSettlement(
     });
   }
 
-  const rawDeathCause = state.stats.deathCause?.trim() ?? '';
+  const rawDeathCause =
+    rawStats !== null && typeof rawStats.deathCause === 'string' ? rawStats.deathCause.trim() : '';
   const deathCauseName =
     rawDeathCause.length === 0
       ? null
@@ -7946,13 +8173,14 @@ function projectSettlement(
   const boundCount = safeNonNegInt(codexView.boundSpeciesCount, 0);
   const discoveredCount = safeNonNegInt(codexView.discoveredCount, boundCount);
   const totalSpecies = Math.max(1, safeNonNegInt(codexView.totalSpecies, 1));
-  const simTotalRaw = safeNonNegInt(state.codex.totalSpeciesCount, 0);
+  const simTotalRaw = safeNonNegInt(rawCodex !== null ? rawCodex.totalSpeciesCount : 0, 0);
   const simTotalSpecies = simTotalRaw > 0 ? simTotalRaw : totalSpecies;
   const effectiveNewlyBound = Math.min(boundCount, newlyBoundBeasts.length);
   const prevBoundCount = Math.max(0, boundCount - effectiveNewlyBound);
 
-  const currBonusBp = Number.isFinite(state.codex.globalBonusBp)
-    ? Math.max(0, Math.min(1000, Math.floor(state.codex.globalBonusBp)))
+  const rawGlobalBonusBp = rawCodex !== null ? rawCodex.globalBonusBp : Number.NaN;
+  const currBonusBp = Number.isFinite(rawGlobalBonusBp)
+    ? Math.max(0, Math.min(1000, Math.floor(rawGlobalBonusBp)))
     : Math.min(1000, Math.floor((boundCount * 1000) / simTotalSpecies));
   const prevBonusBp =
     effectiveNewlyBound === 0
@@ -7986,15 +8214,15 @@ function projectSettlement(
 
   return {
     outcome: state.phase === 'victory' ? 'victory' : 'defeat',
-    floorReached: state.stats.maxFloorReached,
-    maxFloor: state.maxFloors,
-    turnsElapsed: state.stats.stepsTaken,
+    floorReached: safeNonNegInt(rawStats !== null ? rawStats.maxFloorReached : 1, 1),
+    maxFloor: safeNonNegInt(state.maxFloors, 1),
+    turnsElapsed: safeNonNegInt(rawStats !== null ? rawStats.stepsTaken : 0, 0),
     newlyBoundSpecies: newlyBoundBeasts.map((b) => b.name),
     newlyBoundBeasts,
-    relicsCollected: state.relics.length,
-    battlesWon: state.stats.battlesWon,
-    pactsSucceeded: state.stats.pactsSucceeded,
-    pactsAttempted: state.stats.pactsAttempted,
+    relicsCollected: Array.isArray(state.relics) ? state.relics.length : 0,
+    battlesWon: safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0),
+    pactsSucceeded: safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0),
+    pactsAttempted: safeNonNegInt(rawStats !== null ? rawStats.pactsAttempted : 0, 0),
     deathCauseName,
     codexBoundCount: boundCount,
     previousCodexBoundCount: prevBoundCount,
@@ -8009,19 +8237,23 @@ function projectSettlement(
 }
 
 function computeUncoveredPartyCodexKey(
-  members: readonly CreatureInstance[],
-  codexEntries: RunState['codex']['entries'],
+  members: readonly CreatureInstance[] | undefined,
+  codexEntries: RunState['codex']['entries'] | undefined,
   index: ContentIndex,
 ): string {
+  if (!Array.isArray(members) || members.length === 0) {
+    return '';
+  }
+  const safeEntries = isRecord(codexEntries) ? codexEntries : null;
   let key = '';
   let seen: Set<string> | null = null;
   for (let i = 0; i < members.length; i += 1) {
     const member = members[i];
-    if (member === undefined) continue;
+    if (!isRecord(member) || typeof member.speciesId !== 'string') continue;
     const speciesId = member.speciesId;
     if (
       index.speciesById.has(speciesId) ||
-      Object.prototype.hasOwnProperty.call(codexEntries, speciesId)
+      (safeEntries !== null && Object.prototype.hasOwnProperty.call(safeEntries, speciesId))
     ) {
       continue;
     }
@@ -8031,10 +8263,11 @@ function computeUncoveredPartyCodexKey(
       continue;
     }
     seen.add(speciesId);
-    const affixes = member.affixes;
+    const affixes = Array.isArray(member.affixes) ? member.affixes : [];
     let affixPart = `${affixes.length}:`;
     for (let j = 0; j < affixes.length; j += 1) {
-      const affixId = affixes[j] ?? '';
+      const rawAffix = affixes[j];
+      const affixId = typeof rawAffix === 'string' ? rawAffix : '';
       affixPart += `${affixId.length}:${affixId},`;
     }
     key += `${speciesId.length}:${speciesId}|${member.clan}|${member.element}|${affixPart};`;
@@ -8051,9 +8284,11 @@ function projectWithIndex(
   precomputedCodex?: CodexView,
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
 ): UiViewModel {
-  const battleEnemies = state.phase === 'battle' ? (state.battle?.enemies ?? []) : [];
+  const rawBattleEnemies =
+    state.phase === 'battle' && isRecord(state.battle) ? state.battle.enemies : undefined;
+  const battleEnemies = Array.isArray(rawBattleEnemies) ? rawBattleEnemies : [];
   const livingBattleEnemies = battleEnemies.filter(
-    (e): e is CreatureInstance => e !== undefined && e !== null && Number.isFinite(e.hp) && e.hp > 0,
+    (e): e is CreatureInstance => isRecord(e) && Number.isFinite(e.hp) && e.hp > 0,
   );
   const requestedEnemy =
     selectedTargetIndex !== undefined &&
@@ -8063,39 +8298,48 @@ function projectWithIndex(
       ? battleEnemies[selectedTargetIndex]
       : undefined;
   const hasExplicitTarget =
-    requestedEnemy !== undefined &&
-    requestedEnemy !== null &&
-    Number.isFinite(requestedEnemy.hp) &&
-    requestedEnemy.hp > 0;
+    isRecord(requestedEnemy) && Number.isFinite(requestedEnemy.hp) && requestedEnemy.hp > 0;
   const primaryEnemyTarget = hasExplicitTarget ? requestedEnemy : livingBattleEnemies[0];
   const backRowEnemyTarget =
     livingBattleEnemies.find((e) => e.row === 'back') ?? primaryEnemyTarget;
 
   const battleForecastState =
-    state.phase === 'battle' && state.battle !== null ? state : undefined;
+    state.phase === 'battle' && isRecord(state.battle) ? state : undefined;
 
   const selectedEnemyForSwitch = hasExplicitTarget ? requestedEnemy : undefined;
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const rawPartyMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const activePartyIndex =
+    isRecord(state.party) && typeof state.party.activeIndex === 'number'
+      ? state.party.activeIndex
+      : -1;
 
-  const party = state.party.members.map((member, idx) =>
-    projectUnit(
-      member,
-      'ally',
-      idx === state.party.activeIndex,
-      false,
-      index,
-      state.battle?.skillCooldowns,
-      primaryEnemyTarget,
-      backRowEnemyTarget,
-      hasExplicitTarget,
-      state.relics,
-      state.battle?.triggeredOnceKeys,
-      undefined,
-      battleForecastState,
-      livingBattleEnemies,
-      selectedEnemyForSwitch,
-      switchIncomingSimCache,
-    ),
-  );
+  const party: UnitView[] = [];
+  for (let idx = 0; idx < rawPartyMembers.length; idx += 1) {
+    const member = rawPartyMembers[idx];
+    if (!isRecord(member)) continue;
+    party.push(
+      projectUnit(
+        member,
+        'ally',
+        idx === activePartyIndex,
+        false,
+        index,
+        isRecord(state.battle) ? state.battle.skillCooldowns : undefined,
+        primaryEnemyTarget,
+        backRowEnemyTarget,
+        hasExplicitTarget,
+        safeRelics,
+        isRecord(state.battle) ? state.battle.triggeredOnceKeys : undefined,
+        undefined,
+        battleForecastState,
+        livingBattleEnemies,
+        selectedEnemyForSwitch,
+        switchIncomingSimCache,
+      ),
+    );
+  }
   const codex = precomputedCodex ?? projectCodex(state, index);
   const shrineOffer = projectShrineOffer(state, index);
   const sanctuaryPrompt = projectSanctuaryPrompt(state);
@@ -8207,37 +8451,46 @@ export function createLiveViewModelSource(
         index = buildContentIndex(currentContent);
         cachedCodexView = null;
       }
+      const stepsTaken =
+        isRecord(state.stats) && typeof state.stats.stepsTaken === 'number'
+          ? state.stats.stepsTaken
+          : 0;
       if (
         cachedDungeonView === null ||
         state.dungeon !== lastDungeonRef ||
         state.floor !== lastFloor ||
         state.maxFloors !== lastMaxFloors ||
         state.floorHostility !== lastHostility ||
-        state.stats.stepsTaken !== lastSteps
+        stepsTaken !== lastSteps
       ) {
         lastDungeonRef = state.dungeon;
         lastFloor = state.floor;
         lastMaxFloors = state.maxFloors;
         lastHostility = state.floorHostility;
-        lastSteps = state.stats.stepsTaken;
+        lastSteps = stepsTaken;
         cachedDungeonView = projectDungeon(state);
       }
 
-      const codex = state.codex;
-      const partyMembers = state.party.members;
+      const codex = isRecord(state.codex) ? state.codex : null;
+      const codexEntries = codex !== null && isRecord(codex.entries) ? codex.entries : null;
+      const codexPactedCount = codex !== null ? codex.pactedSpeciesCount : -1;
+      const codexTotalCount = codex !== null ? codex.totalSpeciesCount : -1;
+      const codexGlobalBonusBp = codex !== null ? codex.globalBonusBp : -1;
+      const partyMembers =
+        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : null;
       let codexDirty =
         cachedCodexView === null ||
         codex !== lastCodexRef ||
-        codex.entries !== lastCodexEntriesRef ||
-        !Object.is(codex.pactedSpeciesCount, lastCodexPactedCount) ||
-        !Object.is(codex.totalSpeciesCount, lastCodexTotalCount) ||
-        !Object.is(codex.globalBonusBp, lastCodexGlobalBonusBp);
+        codexEntries !== lastCodexEntriesRef ||
+        !Object.is(codexPactedCount, lastCodexPactedCount) ||
+        !Object.is(codexTotalCount, lastCodexTotalCount) ||
+        !Object.is(codexGlobalBonusBp, lastCodexGlobalBonusBp);
 
       let nextUncoveredPartyKey = lastUncoveredPartyCodexKey;
       if (codexDirty || partyMembers !== lastCodexPartyMembersRef) {
         nextUncoveredPartyKey = computeUncoveredPartyCodexKey(
-          partyMembers,
-          codex.entries,
+          partyMembers ?? undefined,
+          codexEntries ?? undefined,
           index,
         );
         if (!codexDirty && nextUncoveredPartyKey !== lastUncoveredPartyCodexKey) {
@@ -8250,30 +8503,34 @@ export function createLiveViewModelSource(
       if (cachedCodexView === null || codexDirty) {
         const nextCodexView = projectCodex(state, index);
         lastCodexRef = codex;
-        lastCodexEntriesRef = codex.entries;
-        lastCodexPactedCount = codex.pactedSpeciesCount;
-        lastCodexTotalCount = codex.totalSpeciesCount;
-        lastCodexGlobalBonusBp = codex.globalBonusBp;
+        lastCodexEntriesRef = codexEntries;
+        lastCodexPactedCount = codexPactedCount;
+        lastCodexTotalCount = codexTotalCount;
+        lastCodexGlobalBonusBp = codexGlobalBonusBp;
         lastCodexPartyMembersRef = partyMembers;
         lastUncoveredPartyCodexKey = nextUncoveredPartyKey;
         cachedCodexView = nextCodexView;
       }
 
-      const activeBattle = state.phase === 'battle' ? state.battle : null;
+      const activeBattle = state.phase === 'battle' && isRecord(state.battle) ? state.battle : null;
+      const activePartyIndex =
+        isRecord(state.party) && typeof state.party.activeIndex === 'number'
+          ? state.party.activeIndex
+          : -1;
       if (
         activeBattle === null ||
         activeBattle !== lastSwitchSimBattleRef ||
         state.party !== lastSwitchSimPartyRef ||
-        state.party.members !== lastSwitchSimPartyMembersRef ||
-        !Object.is(state.party.activeIndex, lastSwitchSimActiveIndex) ||
+        partyMembers !== lastSwitchSimPartyMembersRef ||
+        !Object.is(activePartyIndex, lastSwitchSimActiveIndex) ||
         state.relics !== lastSwitchSimRelicsRef ||
         currentContent !== lastSwitchSimContentRef
       ) {
         lastSwitchSimBattleRef = activeBattle;
-        lastSwitchSimPartyRef = activeBattle !== null ? state.party : null;
-        lastSwitchSimPartyMembersRef = activeBattle !== null ? state.party.members : null;
-        lastSwitchSimActiveIndex = activeBattle !== null ? state.party.activeIndex : -1;
-        lastSwitchSimRelicsRef = activeBattle !== null ? state.relics : null;
+        lastSwitchSimPartyRef = activeBattle !== null && isRecord(state.party) ? state.party : null;
+        lastSwitchSimPartyMembersRef = activeBattle !== null ? partyMembers : null;
+        lastSwitchSimActiveIndex = activeBattle !== null ? activePartyIndex : -1;
+        lastSwitchSimRelicsRef = activeBattle !== null && Array.isArray(state.relics) ? state.relics : null;
         lastSwitchSimContentRef = currentContent;
         cachedSwitchSimByBenchUnit.clear();
       }
