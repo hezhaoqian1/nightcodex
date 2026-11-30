@@ -3,7 +3,12 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
-import { drawRoomMarker } from '../src/render/emblems';
+import {
+  drawClanEmblem,
+  drawRelicCategoryEmblem,
+  drawRoomMarker,
+  drawStatusGlyph,
+} from '../src/render/emblems';
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
 import { PALETTE, contrastRatio, hexToRgb } from '../src/render/palette';
 import {
@@ -144,6 +149,7 @@ interface MarkerRecordedCtx {
   readonly coarseGeometryOps: string[];
   readonly paintColors: string[];
   readonly strokeColors: string[];
+  readonly strokeLineWidths: number[];
   readonly fillColors: string[];
   readonly dashCalls: readonly (readonly number[])[];
   readonly strokedSubpaths: number[];
@@ -175,6 +181,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
   const coarseGeometryOps: string[] = [];
   const paintColors: string[] = [];
   const strokeColors: string[] = [];
+  const strokeLineWidths: number[] = [];
   const fillColors: string[] = [];
   const dashCalls: (readonly number[])[] = [];
   const strokedSubpaths: number[] = [];
@@ -464,6 +471,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
     stroke(): void {
       paintColors.push(currentStrokeStyle);
       strokeColors.push(currentStrokeStyle);
+      strokeLineWidths.push(currentLineWidth);
       strokedSubpaths.push(currentPathMoveCount);
       const cloned: SubpathRecord[] = currentSubpaths.map((sp) => ({
         pts: sp.pts.slice(),
@@ -531,6 +539,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
       });
       paintColors.push(currentStrokeStyle);
       strokeColors.push(currentStrokeStyle);
+      strokeLineWidths.push(currentLineWidth);
       geometryOps.push(`SR(${wx0.toFixed(2)},${wy0.toFixed(2)},${w.toFixed(2)},${h.toFixed(2)})`);
       coarseGeometryOps.push(`SR(${Math.round(wx0)},${Math.round(wy0)},${Math.round(w)},${Math.round(h)})`);
     },
@@ -575,8 +584,8 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
     const dim = Math.max(1, Math.round(size));
     const ss = dim <= 24 ? 4 : 2;
     const grid = new Float32Array(dim * dim);
-    const originX = cx - size * 0.5;
-    const originY = cy - size * 0.5;
+    const originX = cx - dim * 0.5;
+    const originY = cy - dim * 0.5;
     for (let py = 0; py < dim; py += 1) {
       for (let px = 0; px < dim; px += 1) {
         let hits = 0;
@@ -656,6 +665,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
     coarseGeometryOps,
     paintColors,
     strokeColors,
+    strokeLineWidths,
     fillColors,
     dashCalls,
     strokedSubpaths,
@@ -1290,6 +1300,475 @@ describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/2
     const eliteGrid = eliteRec.rasterize1Bit(8, 8, 16);
     for (let x = 0; x < 16; x += 1) {
       expect(eliteGrid[6 * 16 + x], `elite @16px open gap under crown (${x},6)`).toBeLessThan(0.25);
+    }
+  });
+
+  it('scales default stroke lineWidth below 1.5px at compact minimap sizes (<12px) while preserving exact Math.max(1.5, size * 0.095) at >=12px', () => {
+    const primaryStrokeMarkers: readonly Exclude<RoomMarker, 'none'>[] = [
+      'entrance',
+      'encounter',
+      'relic',
+      'sanctuary',
+      'exit',
+      'boss',
+      'vault',
+      'trap',
+      'altar',
+      'secret',
+    ];
+
+    // Compact minimap sizes 7..11.2px scale proportionally down to 1.0..1.288px instead of bloated 1.5px
+    for (const size of [7, 8, 9, 9.6, 10, 10.24, 11, 11.2] as const) {
+      const expectedLw = Math.max(1.0, size * 0.115);
+      expect(expectedLw, `@${size}px expected lw must be strictly below 1.5px`).toBeLessThan(1.5);
+      for (const marker of primaryStrokeMarkers) {
+        const rec = createMarkerRecordingCtx();
+        drawRoomMarker(rec.ctx, marker, 24, 24, size, { monochrome: true });
+        expect(rec.strokeLineWidths.length, `${marker} @${size}px stroked`).toBeGreaterThan(0);
+        expect(rec.strokeLineWidths[0], `${marker} @${size}px primary stroke lineWidth`).toBeCloseTo(expectedLw, 6);
+        expect(rec.strokeLineWidths[0], `${marker} @${size}px primary stroke lineWidth < 1.5`).toBeLessThan(1.5);
+        for (const sw of rec.strokeLineWidths) {
+          expect(sw, `${marker} @${size}px stroke lineWidth <= primary lw`).toBeLessThanOrEqual(
+            expectedLw + 1e-6,
+          );
+          expect(sw, `${marker} @${size}px stroke lineWidth < 1.5`).toBeLessThan(1.5);
+        }
+      }
+
+      // Encounter crossed blades and exit staircase must stay <= primary lw at <12px
+      const encounterRec = createMarkerRecordingCtx();
+      drawRoomMarker(encounterRec.ctx, 'encounter', 24, 24, size, { monochrome: true });
+      expect(encounterRec.strokeLineWidths.length).toBe(2);
+      expect(encounterRec.strokeLineWidths[1], `encounter @${size}px blades lineWidth`).toBeCloseTo(
+        Math.max(0.9, expectedLw * 0.9),
+        6,
+      );
+
+      const exitRec = createMarkerRecordingCtx();
+      drawRoomMarker(exitRec.ctx, 'exit', 24, 24, size, { monochrome: true });
+      expect(exitRec.strokeLineWidths.length).toBe(2);
+      expect(exitRec.strokeLineWidths[1], `exit @${size}px stair lineWidth`).toBeCloseTo(
+        Math.max(0.86, expectedLw * 0.86),
+        6,
+      );
+
+      // Other emblems.ts exports must also avoid secondary > primary inversion at <12px
+      const sealRec = createMarkerRecordingCtx();
+      drawClanEmblem(sealRec.ctx, 'seal', 24, 24, size, { monochrome: true });
+      expect(sealRec.strokeLineWidths[0]).toBeCloseTo(expectedLw, 6);
+      expect(sealRec.strokeLineWidths[1]).toBeCloseTo(Math.max(0.85, expectedLw * 0.85), 6);
+      expect(sealRec.strokeLineWidths[1]).toBeLessThanOrEqual(expectedLw + 1e-6);
+
+      const emberRec = createMarkerRecordingCtx();
+      drawClanEmblem(emberRec.ctx, 'ember', 24, 24, size, { monochrome: true });
+      expect(emberRec.strokeLineWidths[0]).toBeCloseTo(Math.max(1.1, expectedLw * 1.1), 6);
+
+      const shieldRec = createMarkerRecordingCtx();
+      drawStatusGlyph(shieldRec.ctx, 'shield', 24, 24, size, { monochrome: true });
+      expect(shieldRec.strokeLineWidths[0]).toBeCloseTo(expectedLw, 6);
+      expect(shieldRec.strokeLineWidths[1]).toBeCloseTo(Math.max(0.88, expectedLw * 0.88), 6);
+      expect(shieldRec.strokeLineWidths[1]).toBeLessThanOrEqual(expectedLw + 1e-6);
+
+      const dungeonRelicRec = createMarkerRecordingCtx();
+      drawRelicCategoryEmblem(dungeonRelicRec.ctx, 'dungeon', 24, 24, size, { monochrome: true });
+      expect(dungeonRelicRec.strokeLineWidths[0]).toBeCloseTo(expectedLw, 6);
+      expect(dungeonRelicRec.strokeLineWidths[2]).toBeCloseTo(Math.max(1.0, expectedLw), 6);
+      expect(dungeonRelicRec.strokeLineWidths[2]).toBeLessThanOrEqual(expectedLw + 1e-6);
+
+      const pactRelicRec = createMarkerRecordingCtx();
+      drawRelicCategoryEmblem(pactRelicRec.ctx, 'pact', 24, 24, size, { monochrome: true });
+      expect(pactRelicRec.strokeLineWidths[0]).toBeCloseTo(expectedLw, 6);
+      expect(pactRelicRec.strokeLineWidths[1]).toBeCloseTo(Math.max(0.82, expectedLw * 0.82), 6);
+      expect(pactRelicRec.strokeLineWidths[1]).toBeLessThanOrEqual(expectedLw + 1e-6);
+
+      // Vault clasp bar scales cleanly across the entire <12px band
+      const vaultRec = createMarkerRecordingCtx();
+      drawRoomMarker(vaultRec.ctx, 'vault', 24, 24, size, { monochrome: true });
+      expect(vaultRec.strokeLineWidths.length).toBe(2);
+      expect(vaultRec.strokeLineWidths[1], `vault @${size}px clasp lineWidth`).toBeCloseTo(
+        Math.max(0.9, expectedLw * 0.78),
+        6,
+      );
+
+      // Elite halberd shafts must also scale down cleanly below 1.25px for <12px instead of exceeding primary lw
+      const eliteRec = createMarkerRecordingCtx();
+      drawRoomMarker(eliteRec.ctx, 'elite', 24, 24, size, { monochrome: true });
+      expect(eliteRec.strokeLineWidths.length).toBe(1);
+      expect(eliteRec.strokeLineWidths[0], `elite @${size}px shaft lineWidth`).toBeLessThan(1.25);
+      expect(eliteRec.strokeLineWidths[0], `elite @${size}px shaft lineWidth <= primary lw`).toBeLessThanOrEqual(
+        expectedLw + 1e-6,
+      );
+    }
+
+    // Sizes >= 12px remain 100% bit-identical to Math.max(1.5, size * 0.095)
+    for (const size of [12, 14, 16, 24, 32, 64] as const) {
+      const expectedLw = Math.max(1.5, size * 0.095);
+      for (const marker of primaryStrokeMarkers) {
+        const rec = createMarkerRecordingCtx();
+        drawRoomMarker(rec.ctx, marker, 48, 48, size, { monochrome: true });
+        expect(rec.strokeLineWidths.length, `${marker} @${size}px stroked`).toBeGreaterThan(0);
+        expect(rec.strokeLineWidths[0], `${marker} @${size}px exact >=12px lineWidth`).toBe(expectedLw);
+      }
+
+      const vaultRec = createMarkerRecordingCtx();
+      drawRoomMarker(vaultRec.ctx, 'vault', 48, 48, size, { monochrome: true });
+      expect(vaultRec.strokeLineWidths[1], `vault @${size}px exact >=12px clasp lineWidth`).toBe(
+        Math.max(1.0, expectedLw * 0.68),
+      );
+
+      const eliteRec = createMarkerRecordingCtx();
+      drawRoomMarker(eliteRec.ctx, 'elite', 48, 48, size, { monochrome: true });
+      expect(eliteRec.strokeLineWidths[0], `elite @${size}px exact >=12px shaft lineWidth`).toBe(
+        Math.max(1.25, expectedLw * 0.86),
+      );
+
+      const encounterRec = createMarkerRecordingCtx();
+      drawRoomMarker(encounterRec.ctx, 'encounter', 48, 48, size, { monochrome: true });
+      expect(encounterRec.strokeLineWidths[1], `encounter @${size}px exact >=12px blades lineWidth`).toBe(
+        Math.max(1.3, expectedLw * 0.9),
+      );
+
+      const exitRec = createMarkerRecordingCtx();
+      drawRoomMarker(exitRec.ctx, 'exit', 48, 48, size, { monochrome: true });
+      expect(exitRec.strokeLineWidths[1], `exit @${size}px exact >=12px stair lineWidth`).toBe(
+        Math.max(1.3, expectedLw * 0.86),
+      );
+
+      const sealRec = createMarkerRecordingCtx();
+      drawClanEmblem(sealRec.ctx, 'seal', 48, 48, size, { monochrome: true });
+      expect(sealRec.strokeLineWidths[1]).toBe(Math.max(1.2, expectedLw * 0.85));
+
+      const emberRec = createMarkerRecordingCtx();
+      drawClanEmblem(emberRec.ctx, 'ember', 48, 48, size, { monochrome: true });
+      expect(emberRec.strokeLineWidths[0]).toBe(Math.max(1.5, expectedLw * 1.1));
+
+      const shieldRec = createMarkerRecordingCtx();
+      drawStatusGlyph(shieldRec.ctx, 'shield', 48, 48, size, { monochrome: true });
+      expect(shieldRec.strokeLineWidths[1]).toBe(Math.max(1.3, expectedLw * 0.88));
+
+      const dungeonRelicRec = createMarkerRecordingCtx();
+      drawRelicCategoryEmblem(dungeonRelicRec.ctx, 'dungeon', 48, 48, size, { monochrome: true });
+      expect(dungeonRelicRec.strokeLineWidths[2]).toBe(Math.max(1.3, expectedLw));
+
+      const pactRelicRec = createMarkerRecordingCtx();
+      drawRelicCategoryEmblem(pactRelicRec.ctx, 'pact', 48, 48, size, { monochrome: true });
+      expect(pactRelicRec.strokeLineWidths[1]).toBe(Math.max(1.2, expectedLw * 0.82));
+    }
+
+    // Explicit valid lineWidth overrides are honored at both compact (<12px) and standard (>=12px) sizes
+    for (const size of [9, 10, 16] as const) {
+      const customRec = createMarkerRecordingCtx();
+      drawRoomMarker(customRec.ctx, 'trap', 24, 24, size, { monochrome: true, lineWidth: 2.25 });
+      expect(customRec.strokeLineWidths[0], `trap @${size}px explicit lineWidth`).toBe(2.25);
+
+      // Invalid lineWidth options fall back cleanly to the size-resolved default
+      const expectedFallback = size < 12 ? Math.max(1.0, size * 0.115) : Math.max(1.5, size * 0.095);
+      for (const badLw of [0, -1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const fallbackRec = createMarkerRecordingCtx();
+        drawRoomMarker(fallbackRec.ctx, 'trap', 24, 24, size, { monochrome: true, lineWidth: badLw });
+        expect(fallbackRec.strokeLineWidths[0], `trap @${size}px invalid lw=${badLw} fallback`).toBeCloseTo(
+          expectedFallback,
+          6,
+        );
+      }
+    }
+
+    // Strict cap/miter bounds (<= size/2) & pure 1-bit monochrome across all 11 sizes x all 11 markers (mono + color)
+    const cx = 48;
+    const cy = 48;
+    for (const size of [7, 8, 9, 10, 11, 12, 14, 16, 24, 32, 64] as const) {
+      const half = size * 0.5;
+      for (const marker of ALL_ACTIVE_MARKERS) {
+        const mono = createMarkerRecordingCtx();
+        drawRoomMarker(mono.ctx, marker, cx, cy, size, { monochrome: true });
+        expect(mono.saveDepth(), `${marker} mono @${size}px saveDepth`).toBe(0);
+        expect(new Set(mono.paintColors), `${marker} mono @${size}px pure 1-bit`).toEqual(
+          new Set([PALETTE.textPrimary]),
+        );
+        for (const c of mono.paintColors) {
+          expect(c.startsWith('rgba('), `${marker} mono @${size}px no rgba`).toBe(false);
+        }
+        expect(
+          mono.maxStrokeExpandedExtent(cx, cy),
+          `${marker} mono @${size}px exact cap/miter extent must stay strictly <= ${half}`,
+        ).toBeLessThanOrEqual(half);
+
+        const col = createMarkerRecordingCtx();
+        drawRoomMarker(col.ctx, marker, cx, cy, size);
+        expect(col.saveDepth(), `${marker} color @${size}px saveDepth`).toBe(0);
+        expect(
+          col.maxStrokeExpandedExtent(cx, cy),
+          `${marker} color @${size}px exact cap/miter extent must stay strictly <= ${half}`,
+        ).toBeLessThanOrEqual(half);
+      }
+    }
+  });
+
+  it('maintains 11/11 distinct 1-bit rasterized silhouettes, pairwise IoU/Hamming separation, open negative space, and exact bounds at 9px and 10px minimap scales', () => {
+    const newSet = new Set<string>(NEW_SPECIAL_MARKERS);
+
+    for (const size of [9, 10] as const) {
+      const half = size * 0.5;
+      const exactSignatures = new Map<string, string>();
+      const bitmapSignatures = new Map<string, string>();
+      const bitmaps = new Map<string, Uint8Array>();
+
+      for (const marker of ALL_ACTIVE_MARKERS) {
+        const mono = createMarkerRecordingCtx();
+        drawRoomMarker(mono.ctx, marker, 32, 32, size, { monochrome: true });
+        expect(mono.saveDepth(), `${marker} mono @${size}px saveDepth`).toBe(0);
+        expect(new Set(mono.paintColors), `${marker} mono @${size}px pure 1-bit`).toEqual(
+          new Set([PALETTE.textPrimary]),
+        );
+        expect(mono.minX(), `${marker} @${size}px minX`).toBeGreaterThanOrEqual(32 - half - 0.01);
+        expect(mono.maxX(), `${marker} @${size}px maxX`).toBeLessThanOrEqual(32 + half + 0.01);
+        expect(mono.minY(), `${marker} @${size}px minY`).toBeGreaterThanOrEqual(32 - half - 0.01);
+        expect(mono.maxY(), `${marker} @${size}px maxY`).toBeLessThanOrEqual(32 + half + 0.01);
+
+        if (newSet.has(marker)) {
+          expect(
+            mono.maxStrokeExpandedExtent(32, 32),
+            `${marker} mono @${size}px exact cap/miter extent`,
+          ).toBeLessThanOrEqual(half + 0.01);
+
+          const col = createMarkerRecordingCtx();
+          drawRoomMarker(col.ctx, marker, 32, 32, size);
+          expect(col.saveDepth(), `${marker} color @${size}px saveDepth`).toBe(0);
+          expect(
+            col.maxStrokeExpandedExtent(32, 32),
+            `${marker} color @${size}px exact cap/miter extent`,
+          ).toBeLessThanOrEqual(half + 0.01);
+        }
+
+        const exactSig = mono.geometryOps.join('|');
+        const grid = mono.rasterize1Bit(32, 32, size);
+        const binary = new Uint8Array(grid.length);
+        let bitStr = '';
+        let litCount = 0;
+        for (let k = 0; k < grid.length; k += 1) {
+          const on = grid[k]! >= 0.35 ? 1 : 0;
+          binary[k] = on;
+          bitStr += on === 1 ? '1' : '0';
+          litCount += on;
+        }
+        expect(litCount, `${marker} @${size}px visible foreground pixels`).toBeGreaterThan(8);
+
+        expect(
+          exactSignatures.has(exactSig),
+          `@${size}px exact monochrome geometry collision: ${marker} vs ${exactSignatures.get(exactSig)}`,
+        ).toBe(false);
+        exactSignatures.set(exactSig, marker);
+
+        expect(
+          bitmapSignatures.has(bitStr),
+          `@${size}px 1-bit rasterized bitmap collision: ${marker} vs ${bitmapSignatures.get(bitStr)}`,
+        ).toBe(false);
+        bitmapSignatures.set(bitStr, marker);
+        bitmaps.set(marker, binary);
+
+        // Verify left-right symmetry on all 5 new markers at compact scales
+        if (newSet.has(marker)) {
+          for (let y = 0; y < size; y += 1) {
+            for (let x = 0; x < size; x += 1) {
+              expect(
+                grid[y * size + x],
+                `${marker} @${size}px horizontal mirror symmetry at (${x},${y})`,
+              ).toBeCloseTo(grid[y * size + (size - 1 - x)]!, 5);
+            }
+          }
+        }
+      }
+
+      expect(exactSignatures.size, `@${size}px 11 distinct exact silhouettes`).toBe(11);
+      expect(bitmapSignatures.size, `@${size}px 11 distinct 1-bit bitmaps`).toBe(11);
+
+      // Pairwise 1-bit pixel separation across all 55 pairs (stricter bar for every pair involving any new marker)
+      const maxAllIou = size === 9 ? 0.60 : 0.64;
+      const minAllHamming = 16;
+      const maxNewIou = size === 9 ? 0.55 : 0.52;
+      const minNewHamming = size === 9 ? 18 : 20;
+
+      for (let i = 0; i < ALL_ACTIVE_MARKERS.length; i += 1) {
+        for (let j = i + 1; j < ALL_ACTIVE_MARKERS.length; j += 1) {
+          const mA = ALL_ACTIVE_MARKERS[i]!;
+          const mB = ALL_ACTIVE_MARKERS[j]!;
+          const a = bitmaps.get(mA)!;
+          const b = bitmaps.get(mB)!;
+          let inter = 0;
+          let union = 0;
+          let hamming = 0;
+          for (let k = 0; k < a.length; k += 1) {
+            if (a[k] === 1 && b[k] === 1) inter += 1;
+            if (a[k] === 1 || b[k] === 1) union += 1;
+            if (a[k] !== b[k]) hamming += 1;
+          }
+          const iou = union > 0 ? inter / union : 0;
+          const involvesNew = newSet.has(mA) || newSet.has(mB);
+          const allowedIou = involvesNew ? maxNewIou : maxAllIou;
+          const requiredHamming = involvesNew ? minNewHamming : minAllHamming;
+
+          expect(
+            iou,
+            `@${size}px 1-bit IoU(${mA}, ${mB})=${iou.toFixed(3)} exceeds ${allowedIou}`,
+          ).toBeLessThanOrEqual(allowedIou);
+          expect(
+            hamming,
+            `@${size}px 1-bit Hamming(${mA}, ${mB})=${hamming} below ${requiredHamming}`,
+          ).toBeGreaterThanOrEqual(requiredHamming);
+        }
+      }
+    }
+
+    // Explicit 1-bit internal negative-space checks for all 5 new markers at 9px & 10px:
+    const rasterMarker = (marker: NewSpecialMarker, size: number): Float32Array => {
+      const rec = createMarkerRecordingCtx();
+      const c = size * 0.5;
+      drawRoomMarker(rec.ctx, marker, c, c, size, { monochrome: true });
+      return rec.rasterize1Bit(c, c, size);
+    };
+
+    // 1) vault: open upper chamber AND open lower margin inside the coffer frame at 9px & 10px
+    const vault9 = rasterMarker('vault', 9);
+    for (const x of [2, 3, 4, 5, 6]) {
+      expect(vault9[2 * 9 + x], `vault @9px open upper chamber (${x},2)`).toBeLessThan(0.25);
+      expect(vault9[6 * 9 + x], `vault @9px open lower margin (${x},6)`).toBeLessThan(0.25);
+    }
+    const vault10 = rasterMarker('vault', 10);
+    for (const x of [2, 3, 4, 5, 6, 7]) {
+      expect(vault10[2 * 10 + x], `vault @10px open upper chamber (${x},2)`).toBeLessThan(0.25);
+      expect(vault10[7 * 10 + x], `vault @10px open lower margin (${x},7)`).toBeLessThan(0.25);
+    }
+
+    // 2) trap: open horizontal gap separating snare jaws from pressure-plate baseline at 9px & 10px
+    const trap9 = rasterMarker('trap', 9);
+    for (let x = 0; x < 9; x += 1) {
+      expect(trap9[6 * 9 + x], `trap @9px open gap row (${x},6)`).toBeLessThan(0.25);
+    }
+    const trap10 = rasterMarker('trap', 10);
+    for (let x = 0; x < 10; x += 1) {
+      expect(trap10[6 * 10 + x], `trap @10px open gap row (${x},6)`).toBeLessThan(0.25);
+      expect(trap10[7 * 10 + x], `trap @10px open gap row (${x},7)`).toBeLessThan(0.25);
+    }
+
+    // 3) altar: open crescent chalice interior around offering diamond at 9px, 10px & 11px
+    const altar9 = rasterMarker('altar', 9);
+    for (const x of [3, 4, 5]) {
+      expect(altar9[4 * 9 + x], `altar @9px open chalice interior (${x},4)`).toBeLessThan(0.25);
+    }
+    const altar10 = rasterMarker('altar', 10);
+    for (const x of [3, 4, 5, 6]) {
+      expect(altar10[4 * 10 + x], `altar @10px open chalice interior (${x},4)`).toBeLessThan(0.25);
+    }
+    const altar11 = rasterMarker('altar', 11);
+    for (const x of [3, 4, 5, 6, 7]) {
+      expect(altar11[4 * 11 + x], `altar @11px open chalice interior (${x},4)`).toBeLessThan(0.25);
+    }
+
+    // 4) elite: open horizontal gap separating 3-prong crown from crossed halberds at 9px, 10px & 11px
+    const elite9 = rasterMarker('elite', 9);
+    for (let x = 0; x < 9; x += 1) {
+      expect(elite9[3 * 9 + x], `elite @9px open gap under crown (${x},3)`).toBeLessThan(0.25);
+    }
+    const elite10 = rasterMarker('elite', 10);
+    for (let x = 0; x < 10; x += 1) {
+      expect(elite10[3 * 10 + x], `elite @10px open gap under crown (${x},3)`).toBeLessThan(0.25);
+      expect(elite10[4 * 10 + x], `elite @10px open gap under crown (${x},4)`).toBeLessThan(0.25);
+    }
+    const elite11 = rasterMarker('elite', 11);
+    for (let x = 0; x < 11; x += 1) {
+      expect(elite11[4 * 11 + x], `elite @11px open gap under crown (${x},4)`).toBeLessThan(0.25);
+    }
+
+    // 5) secret: open doorway arch-break gap separating crown from jambs at 9px, 10px & 11px
+    const secret9 = rasterMarker('secret', 9);
+    for (let x = 0; x < 9; x += 1) {
+      expect(secret9[3 * 9 + x], `secret @9px open arch-break gap (${x},3)`).toBeLessThan(0.25);
+    }
+    const secret10 = rasterMarker('secret', 10);
+    for (let x = 0; x < 10; x += 1) {
+      expect(secret10[3 * 10 + x], `secret @10px open arch-break gap (${x},3)`).toBeLessThan(0.25);
+    }
+    const secret11 = rasterMarker('secret', 11);
+    for (let x = 0; x < 11; x += 1) {
+      expect(secret11[3 * 11 + x], `secret @11px open arch-break gap (${x},3)`).toBeLessThan(0.25);
+    }
+
+    // 6) Unified sub-12 compact continuity: real fractional minimap sizes (9.6, 10.24, 10.5, 11.2px)
+    //    must NOT suffer a size-inversion cliff or sanctuary/vault IoU spike across (10, 12)
+    for (const fracSize of [9.6, 10.24, 10.5, 11.2] as const) {
+      const dim = Math.round(fracSize);
+      const half = fracSize * 0.5;
+      const fracBitmaps = new Map<string, Uint8Array>();
+
+      for (const marker of ALL_ACTIVE_MARKERS) {
+        const rec = createMarkerRecordingCtx();
+        drawRoomMarker(rec.ctx, marker, 32, 32, fracSize, { monochrome: true });
+        expect(rec.saveDepth(), `${marker} @${fracSize}px saveDepth`).toBe(0);
+        expect(
+          rec.maxStrokeExpandedExtent(32, 32),
+          `${marker} @${fracSize}px exact cap/miter extent <= ${half}`,
+        ).toBeLessThanOrEqual(half);
+
+        const grid = rec.rasterize1Bit(32, 32, fracSize);
+        const binary = new Uint8Array(grid.length);
+        for (let k = 0; k < grid.length; k += 1) {
+          binary[k] = grid[k]! >= 0.35 ? 1 : 0;
+        }
+        fracBitmaps.set(marker, binary);
+
+        if (newSet.has(marker)) {
+          for (let y = 0; y < dim; y += 1) {
+            for (let x = 0; x < dim; x += 1) {
+              expect(
+                grid[y * dim + x],
+                `${marker} @${fracSize}px horizontal mirror symmetry at (${x},${y})`,
+              ).toBeCloseTo(grid[y * dim + (dim - 1 - x)]!, 5);
+            }
+          }
+        }
+      }
+
+      for (let i = 0; i < ALL_ACTIVE_MARKERS.length; i += 1) {
+        for (let j = i + 1; j < ALL_ACTIVE_MARKERS.length; j += 1) {
+          const mA = ALL_ACTIVE_MARKERS[i]!;
+          const mB = ALL_ACTIVE_MARKERS[j]!;
+          if (!newSet.has(mA) && !newSet.has(mB)) continue;
+          const a = fracBitmaps.get(mA)!;
+          const b = fracBitmaps.get(mB)!;
+          let inter = 0;
+          let union = 0;
+          let hamming = 0;
+          for (let k = 0; k < a.length; k += 1) {
+            if (a[k] === 1 && b[k] === 1) inter += 1;
+            if (a[k] === 1 || b[k] === 1) union += 1;
+            if (a[k] !== b[k]) hamming += 1;
+          }
+          const iou = union > 0 ? inter / union : 0;
+          expect(
+            iou,
+            `@${fracSize}px 1-bit IoU(${mA}, ${mB})=${iou.toFixed(3)} exceeds 0.55`,
+          ).toBeLessThanOrEqual(0.55);
+          expect(
+            hamming,
+            `@${fracSize}px 1-bit Hamming(${mA}, ${mB})=${hamming} below 22`,
+          ).toBeGreaterThanOrEqual(22);
+        }
+      }
+    }
+
+    // Monotonic extent growth across 9 -> 10 -> 10.24 -> 11 -> 11.2px (no size-inversion cliff for any new marker)
+    for (const marker of NEW_SPECIAL_MARKERS) {
+      let prevExtent = 0;
+      for (const s of [9, 10, 10.24, 11, 11.2] as const) {
+        const rec = createMarkerRecordingCtx();
+        drawRoomMarker(rec.ctx, marker, 32, 32, s, { monochrome: true });
+        const ext = rec.maxStrokeExpandedExtent(32, 32);
+        expect(
+          ext,
+          `${marker} extent must scale monotonically across <12px (${s}px=${ext.toFixed(3)} vs prev=${prevExtent.toFixed(3)})`,
+        ).toBeGreaterThan(prevExtent);
+        prevExtent = ext;
+      }
     }
   });
 
