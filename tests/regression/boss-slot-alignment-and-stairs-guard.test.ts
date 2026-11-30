@@ -11,11 +11,14 @@ import {
   createRun,
   stateHash,
   step,
+  type ContentPack,
   type Direction,
   type EncounterNode,
   type EncounterTier,
+  type FloorEncounterEnemySlot,
   type FloorEncounterEntry,
   type RunState,
+  type SpeciesDef,
 } from '../../src/sim/index';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 
@@ -74,7 +77,35 @@ function descendToFloor(seed: number, targetFloor: number, maxFloors = 5): RunSt
   return state;
 }
 
-function stepIntoEncounter(state: RunState, encounter: EncounterNode): RunState {
+const MAX_BOSS_SWAP_SEED_SCAN = 300;
+
+function buildCandidateBossSeeds(
+  baselineSeeds: readonly number[],
+  limit = MAX_BOSS_SWAP_SEED_SCAN,
+): readonly number[] {
+  const seen = new Set<number>();
+  const seeds: number[] = [];
+  for (const seed of baselineSeeds) {
+    if (seeds.length >= limit) break;
+    if (!seen.has(seed)) {
+      seen.add(seed);
+      seeds.push(seed);
+    }
+  }
+  for (let seed = 1; seeds.length < limit; seed += 1) {
+    if (!seen.has(seed)) {
+      seen.add(seed);
+      seeds.push(seed);
+    }
+  }
+  return seeds;
+}
+
+function stepIntoEncounter(
+  state: RunState,
+  encounter: EncounterNode,
+  content: ContentPack = CONTENT_PACK,
+): RunState {
   const { width, height, tiles, encounters, shrines, sanctuaries, vaults } = state.dungeon;
   const blockedApproach = new Set<string>([
     ...encounters
@@ -96,7 +127,7 @@ function stepIntoEncounter(state: RunState, encounter: EncounterNode): RunState 
         playerPos: { x: px, y: py },
       },
     };
-    const next = step(pre, { type: 'move', dir: d.dir }, CONTENT_PACK);
+    const next = step(pre, { type: 'move', dir: d.dir }, content);
     if (
       next.phase === 'battle' &&
       next.battle !== null &&
@@ -111,13 +142,16 @@ function stepIntoEncounter(state: RunState, encounter: EncounterNode): RunState 
 function findFloorBossEncounterEntry(
   floor: number,
   leadSpeciesId: string,
+  content: ContentPack = CONTENT_PACK,
 ): FloorEncounterEntry | undefined {
   const normalizedLead = leadSpeciesId.trim();
-  const activeWithSlots = CONTENT_PACK.encounters.filter(
+  const activeWithSlots = content.encounters.filter(
     (entry) =>
       entry.floorMin <= floor &&
       floor <= entry.floorMax &&
       entry.speciesId.trim() === normalizedLead &&
+      Number.isFinite(entry.weight) &&
+      Math.floor(entry.weight) > 0 &&
       entry.enemySlots !== undefined &&
       entry.enemySlots.length > 0,
   );
@@ -131,8 +165,12 @@ function findFloorBossEncounterEntry(
   return pickForTier('boss') ?? pickForTier('elite');
 }
 
-function expectedScaledMaxHp(speciesId: string, scaleBp: number): number {
-  const baseHp = CONTENT_PACK.species.find((sp) => sp.id === speciesId)?.baseStats.maxHp ?? 0;
+function expectedScaledMaxHp(
+  speciesId: string,
+  scaleBp: number,
+  content: ContentPack = CONTENT_PACK,
+): number {
+  const baseHp = content.species.find((sp) => sp.id === speciesId)?.baseStats.maxHp ?? 0;
   return Math.max(20, Math.floor((baseHp * scaleBp + 5000) / 10000));
 }
 
@@ -144,8 +182,9 @@ function expectedScaledShield(
   speciesId: string,
   scaleBp: number,
   extraShield: number,
+  content: ContentPack = CONTENT_PACK,
 ): number {
-  const species = CONTENT_PACK.species.find((sp) => sp.id === speciesId);
+  const species = content.species.find((sp) => sp.id === speciesId);
   const baseShield = species?.startingShield ?? 0;
   let shield = Math.max(0, Math.floor((baseShield * scaleBp + 5000) / 10000) + extraShield);
 
@@ -155,7 +194,7 @@ function expectedScaledShield(
       : Math.max(1, Math.floor((power * casterScaleBp + 5000) / 10000));
 
   for (const skillId of species?.skillIds ?? []) {
-    const skill = CONTENT_PACK.skills.find((sk) => sk.id === skillId);
+    const skill = content.skills.find((sk) => sk.id === skillId);
     if (skill?.trigger !== 'on_enter' || skill.cost.type !== 'none') continue;
     for (const eff of skill.effects ?? []) {
       if (eff.kind === 'shield' && eff.power > 0) {
@@ -198,10 +237,7 @@ function writeHashValidRunSave(storage: StorageLike, tamperedState: RunState): v
 describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scaling & stairs anti-tamper (d854aaf, 9803f47, 52f5214)', () => {
   it('locks stairs until boss resolution and aligns Floor 3 & Floor 5 Boss enemies[0] with announced species, levelScaleBp, and extraShield swap across seeds', () => {
     const baselineSeeds = [42, 101, 20261128] as const;
-    const candidateSeeds: readonly number[] = [
-      ...baselineSeeds,
-      ...Array.from({ length: 40 }, (_, i) => i + 1),
-    ];
+    const candidateSeeds = buildCandidateBossSeeds(baselineSeeds, MAX_BOSS_SWAP_SEED_SCAN);
 
     const unswappedByPairKey = new Map<string, Floor5BossObservation>();
     const swappedByPairKey = new Map<string, Floor5BossObservation>();
@@ -213,7 +249,7 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
     let sawSwapped = false;
 
     for (let seedIdx = 0; seedIdx < candidateSeeds.length; seedIdx += 1) {
-      if (seedIdx >= baselineSeeds.length && matchedPair !== null) {
+      if (seedIdx >= baselineSeeds.length && sawUnswapped && sawSwapped && matchedPair !== null) {
         break;
       }
       const seed = candidateSeeds[seedIdx]!;
@@ -531,6 +567,266 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
       expect(unswapped.leadMaxHp).toBeGreaterThan(swapped.partnerMaxHp);
     }
     expect(unswapped.leadEffectiveHp).toBeGreaterThan(swapped.partnerEffectiveHp);
+  });
+
+  it('deterministically enforces alignEncounterSlotsToLead boss slot invariants (levelScaleBp, extraShield, row & VM isBoss) independent of CONTENT_PACK F5 pool size', () => {
+    const templateSpecies = CONTENT_PACK.species[0];
+    const activeSkill = CONTENT_PACK.skills.find((sk) => sk.trigger === 'active');
+    expect(templateSpecies, 'CONTENT_PACK must provide at least one species template').toBeDefined();
+    expect(activeSkill, 'CONTENT_PACK must provide at least one active skill').toBeDefined();
+    if (templateSpecies === undefined || activeSkill === undefined) {
+      return;
+    }
+
+    // Pure synthetic species with controlled base stats and no passive on_enter ally shield noise.
+    const synthFront: SpeciesDef = {
+      ...templateSpecies,
+      id: 'synth_boss_alpha',
+      name: '合成首领甲',
+      rarity: 'rare',
+      baseStats: { maxHp: 120, atk: 24, def: 12, spd: 14 },
+      startingShield: 10,
+      skillIds: [activeSkill.id],
+    };
+    const synthBackOne: SpeciesDef = {
+      ...templateSpecies,
+      id: 'synth_boss_beta',
+      name: '合成护卫乙',
+      rarity: 'rare',
+      baseStats: { maxHp: 100, atk: 22, def: 10, spd: 13 },
+      startingShield: 6,
+      skillIds: [activeSkill.id],
+    };
+    const synthBackTwo: SpeciesDef = {
+      ...templateSpecies,
+      id: 'synth_boss_gamma',
+      name: '合成护卫丙',
+      rarity: 'rare',
+      baseStats: { maxHp: 80, atk: 20, def: 8, spd: 12 },
+      startingShield: 0,
+      skillIds: [activeSkill.id],
+    };
+
+    const threeSlotTemplate: readonly FloorEncounterEnemySlot[] = [
+      { speciesId: synthFront.id, row: 'front', levelScaleBp: 15500, extraShield: 18 },
+      { speciesId: synthBackOne.id, row: 'back', levelScaleBp: 11200, extraShield: 4 },
+      { speciesId: synthBackTwo.id, row: 'back', levelScaleBp: 10400, extraShield: 0 },
+    ];
+
+    const syntheticPackThreeSlot: ContentPack = {
+      ...CONTENT_PACK,
+      species: [...CONTENT_PACK.species, synthFront, synthBackOne, synthBackTwo],
+      encounters: [
+        {
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: synthFront.id,
+          tier: 'boss',
+          weight: 100,
+          encounterId: 'synth_f5_trio',
+          enemySlots: threeSlotTemplate,
+        },
+        {
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: synthBackOne.id,
+          tier: 'boss',
+          weight: 100,
+          encounterId: 'synth_f5_trio',
+          enemySlots: threeSlotTemplate,
+        },
+        {
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: synthBackTwo.id,
+          tier: 'boss',
+          weight: 100,
+          encounterId: 'synth_f5_trio',
+          enemySlots: threeSlotTemplate,
+        },
+      ],
+    };
+
+    const baseFloor5 = descendToFloor(42, 5, 5);
+    const baseBossNode = baseFloor5.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved);
+    expect(baseBossNode).toBeDefined();
+    if (baseBossNode === undefined) {
+      return;
+    }
+
+    const triggerSyntheticBoss = (leadSpeciesId: string, pack: ContentPack): RunState => {
+      const updatedBoss: EncounterNode = { ...baseBossNode, speciesId: leadSpeciesId };
+      const preparedFloor5: RunState = {
+        ...baseFloor5,
+        dungeon: {
+          ...baseFloor5.dungeon,
+          encounters: baseFloor5.dungeon.encounters.map((enc) =>
+            enc.id === updatedBoss.id ? updatedBoss : enc,
+          ),
+        },
+      };
+      return stepIntoEncounter(preparedFloor5, updatedBoss, pack);
+    };
+
+    // Case 1: Unswapped lead (slot 0), slot-1 promotion, and slot-2 promotion on a 3-slot boss encounter.
+    const unswappedBattle = triggerSyntheticBoss(synthFront.id, syntheticPackThreeSlot);
+    const promotedSlot1Battle = triggerSyntheticBoss(synthBackOne.id, syntheticPackThreeSlot);
+    const promotedSlot2Battle = triggerSyntheticBoss(synthBackTwo.id, syntheticPackThreeSlot);
+
+    const expectedCases: ReadonlyArray<{
+      readonly label: string;
+      readonly battle: RunState;
+      readonly expectedOrder: ReadonlyArray<{
+        readonly speciesId: string;
+        readonly row: 'front' | 'back';
+        readonly scaleBp: number;
+        readonly extraShield: number;
+      }>;
+    }> = [
+      {
+        label: 'unswapped slot 0',
+        battle: unswappedBattle,
+        expectedOrder: [
+          { speciesId: synthFront.id, row: 'front', scaleBp: 15500, extraShield: 18 },
+          { speciesId: synthBackOne.id, row: 'back', scaleBp: 11200, extraShield: 4 },
+          { speciesId: synthBackTwo.id, row: 'back', scaleBp: 10400, extraShield: 0 },
+        ],
+      },
+      {
+        label: 'promoted slot 1 <-> demoted slot 0 (slot 2 untouched)',
+        battle: promotedSlot1Battle,
+        expectedOrder: [
+          { speciesId: synthBackOne.id, row: 'front', scaleBp: 15500, extraShield: 18 },
+          { speciesId: synthFront.id, row: 'back', scaleBp: 11200, extraShield: 4 },
+          { speciesId: synthBackTwo.id, row: 'back', scaleBp: 10400, extraShield: 0 },
+        ],
+      },
+      {
+        label: 'promoted slot 2 <-> demoted slot 0 (slot 1 untouched)',
+        battle: promotedSlot2Battle,
+        expectedOrder: [
+          { speciesId: synthBackTwo.id, row: 'front', scaleBp: 15500, extraShield: 18 },
+          { speciesId: synthFront.id, row: 'back', scaleBp: 10400, extraShield: 0 },
+          { speciesId: synthBackOne.id, row: 'back', scaleBp: 11200, extraShield: 4 },
+        ],
+      },
+    ];
+
+    for (const tc of expectedCases) {
+      expect(tc.battle.phase, tc.label).toBe('battle');
+      expect(tc.battle.battle?.isBoss, tc.label).toBe(true);
+      const enemies = tc.battle.battle?.enemies ?? [];
+      expect(enemies, tc.label).toHaveLength(tc.expectedOrder.length);
+
+      const appeared = tc.battle.lastEvents.find((ev) => ev.type === 'boss_appeared');
+      expect(appeared?.type === 'boss_appeared' ? appeared.speciesId : undefined, tc.label).toBe(
+        tc.expectedOrder[0]!.speciesId,
+      );
+
+      const vm = projectRunStateToViewModel(tc.battle, { content: syntheticPackThreeSlot });
+      expect(vm.battle?.foes[0]?.isBoss, `${tc.label} vm lead isBoss`).toBe(true);
+      expect(vm.battle?.foes[0]?.speciesId, `${tc.label} vm lead species`).toBe(
+        tc.expectedOrder[0]!.speciesId,
+      );
+
+      for (let i = 0; i < tc.expectedOrder.length; i += 1) {
+        const enemy = enemies[i]!;
+        const expected = tc.expectedOrder[i]!;
+        expect(enemy.speciesId, `${tc.label} slot[${i}] species`).toBe(expected.speciesId);
+        expect(enemy.row, `${tc.label} slot[${i}] row`).toBe(expected.row);
+        expect(effectivePowerScaleBp(enemy.powerScaleBp), `${tc.label} slot[${i}] scaleBp`).toBe(
+          expected.scaleBp,
+        );
+        expect(enemy.maxHp, `${tc.label} slot[${i}] maxHp`).toBe(
+          expectedScaledMaxHp(expected.speciesId, expected.scaleBp, syntheticPackThreeSlot),
+        );
+        expect(enemy.shield, `${tc.label} slot[${i}] shield`).toBe(
+          expectedScaledShield(
+            expected.speciesId,
+            expected.scaleBp,
+            expected.extraShield,
+            syntheticPackThreeSlot,
+          ),
+        );
+        if (i > 0) {
+          expect(vm.battle?.foes[i]?.isBoss, `${tc.label} vm back[${i}] isBoss`).toBe(false);
+        }
+      }
+    }
+
+    // Cross-orientation monotonicity on the exact same species: promoted front strictly beats back-row stats.
+    const betaFront = promotedSlot1Battle.battle!.enemies[0]!;
+    const betaBack = unswappedBattle.battle!.enemies[1]!;
+    expect(effectivePowerScaleBp(betaFront.powerScaleBp)).toBeGreaterThan(
+      effectivePowerScaleBp(betaBack.powerScaleBp),
+    );
+    expect(betaFront.maxHp).toBeGreaterThan(betaBack.maxHp);
+    expect(betaFront.shield).toBeGreaterThan(betaBack.shield);
+
+    const alphaFront = unswappedBattle.battle!.enemies[0]!;
+    const alphaBack = promotedSlot1Battle.battle!.enemies[1]!;
+    expect(effectivePowerScaleBp(alphaFront.powerScaleBp)).toBeGreaterThan(
+      effectivePowerScaleBp(alphaBack.powerScaleBp),
+    );
+    expect(alphaFront.maxHp).toBeGreaterThan(alphaBack.maxHp);
+    expect(alphaFront.shield).toBeGreaterThan(alphaBack.shield);
+
+    // Case 2: Asymmetric undefined extraShield swaps cleanly in BOTH directions (no stale shield bleed).
+    const asymFrontHasShield: readonly FloorEncounterEnemySlot[] = [
+      { speciesId: synthFront.id, row: 'front', levelScaleBp: 14000, extraShield: 14 },
+      { speciesId: synthBackTwo.id, row: 'back', levelScaleBp: 10000 },
+    ];
+    const packAsymA: ContentPack = {
+      ...syntheticPackThreeSlot,
+      encounters: [
+        {
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: synthBackTwo.id,
+          tier: 'boss',
+          weight: 100,
+          encounterId: 'synth_f5_asym_a',
+          enemySlots: asymFrontHasShield,
+        },
+      ],
+    };
+    const asymABattle = triggerSyntheticBoss(synthBackTwo.id, packAsymA);
+    expect(asymABattle.battle?.enemies[0]?.speciesId).toBe(synthBackTwo.id);
+    expect(asymABattle.battle?.enemies[0]?.shield).toBe(
+      expectedScaledShield(synthBackTwo.id, 14000, 14, packAsymA),
+    );
+    expect(asymABattle.battle?.enemies[1]?.speciesId).toBe(synthFront.id);
+    expect(asymABattle.battle?.enemies[1]?.shield).toBe(
+      expectedScaledShield(synthFront.id, 10000, 0, packAsymA),
+    );
+
+    const asymBackHasShield: readonly FloorEncounterEnemySlot[] = [
+      { speciesId: synthFront.id, row: 'front', levelScaleBp: 14000 },
+      { speciesId: synthBackTwo.id, row: 'back', levelScaleBp: 10000, extraShield: 10 },
+    ];
+    const packAsymB: ContentPack = {
+      ...syntheticPackThreeSlot,
+      encounters: [
+        {
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: synthBackTwo.id,
+          tier: 'boss',
+          weight: 100,
+          encounterId: 'synth_f5_asym_b',
+          enemySlots: asymBackHasShield,
+        },
+      ],
+    };
+    const asymBBattle = triggerSyntheticBoss(synthBackTwo.id, packAsymB);
+    expect(asymBBattle.battle?.enemies[0]?.speciesId).toBe(synthBackTwo.id);
+    expect(asymBBattle.battle?.enemies[0]?.shield).toBe(
+      expectedScaledShield(synthBackTwo.id, 14000, 0, packAsymB),
+    );
+    expect(asymBBattle.battle?.enemies[1]?.speciesId).toBe(synthFront.id);
+    expect(asymBBattle.battle?.enemies[1]?.shield).toBe(
+      expectedScaledShield(synthFront.id, 10000, 10, packAsymB),
+    );
   });
 
   it('rejects hash-valid tampered boss-floor saves where stairsUnlocked is true while boss encounter remains unresolved', () => {

@@ -24,6 +24,7 @@ import {
   updateHubSelection,
   type MetaProgress,
   type MetaUnlockNotice,
+  type RunPreRunBaseline,
   type StorageLike,
 } from '../../src/save/storage';
 import { buildPreRunSettlementBaseline } from '../../src/scenes/ExploreScene';
@@ -60,7 +61,27 @@ const DIRS: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readon
   { dir: 'right', dx: 1, dy: 0 },
 ];
 
-const CANDIDATE_RUN_SEEDS = [20261128, 42, 101, 7, 13, 19, 23] as const;
+const MAX_DYNAMIC_SEED_SCAN = 200;
+
+function buildCandidateRunSeeds(limit = MAX_DYNAMIC_SEED_SCAN): readonly number[] {
+  const preferred = [20261128, 42, 101, 7, 13, 19, 23];
+  const seen = new Set<number>();
+  const seeds: number[] = [];
+  for (const seed of preferred) {
+    if (seeds.length >= limit) break;
+    if (!seen.has(seed)) {
+      seen.add(seed);
+      seeds.push(seed);
+    }
+  }
+  for (let seed = 1; seeds.length < limit; seed += 1) {
+    if (!seen.has(seed)) {
+      seen.add(seed);
+      seeds.push(seed);
+    }
+  }
+  return seeds;
+}
 
 function findFirstStepToTargets(
   state: RunState,
@@ -316,17 +337,17 @@ function assertUnlockNoticesTransitioned(
   }
 }
 
-describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks at settlement (fbaead2)', () => {
+describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks at settlement (fbaead2, 1035af1)', () => {
   it('emits newly crossed starter & relic unlocks after real wild pacts, mid-run mergeMetaFromRun, reload, and settlement, and clears active run slot', () => {
     const storage = new MemoryStorage();
     const fixedNow = (): number => 1796100100000;
 
-    // 1. Start fresh default meta and find a seed that binds 3 distinct wild species through real
-    //    exploration/battles (3 -> 6 bound), crossing starter_species and starting_relic unlocks.
+    // 1. Start fresh default meta and dynamically scan up to 200 seeds (early exit on first match)
+    //    to bind 3 distinct wild species through real exploration/battles (3 -> 6 bound).
     const defaultMeta = createDefaultMetaProgress(CONTENT_PACK);
     let preRunMeta: MetaProgress | null = null;
     let afterPacts: RunState | null = null;
-    for (const seed of CANDIDATE_RUN_SEEDS) {
+    for (const seed of buildCandidateRunSeeds()) {
       const runStart = createRun(seed, buildHubRunLoadout(defaultMeta, CONTENT_PACK));
       const candidatePreMeta: MetaProgress = mergeMetaFromRun(defaultMeta, runStart, {
         authoritativeTotalSpecies: CONTENT_PACK.species.length,
@@ -478,16 +499,16 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     expect(nextCommitted.meta.lastRunUnlocks).toEqual([]);
   });
 
-  it('emits 6-species relic unlock on Run 2 when a newly unlocked unbound starter binds via createRun (extraRewindSpeciesIds)', () => {
+  it('persists RunPreRunBaseline across saveRunState -> loadRunSave F5 reload and emits 夜巡竹灯 (relic_start_night_lantern) on Run 2 when an unbound starter binds via createRun (1035af1)', () => {
     const fixedNow = (): number => 1796100200000;
 
-    // 1. Complete Run 1 with 2 real wild pacts (3 -> 5 bound) and dynamically pick ANY unlocked
-    //    starter that remains unbound in codex after Run 1 settlement (with bounded seed fallback).
+    // 1. Complete Run 1 with 2 real wild pacts (3 -> 5 bound) using dynamic seed scan (up to 200 seeds,
+    //    immediate early exit) and dynamically pick ANY unlocked starter still unbound in codex.
     let storage: MemoryStorage | null = null;
     let run1Meta: MetaProgress | null = null;
     let unboundStarterId: string | undefined;
 
-    for (const seed of CANDIDATE_RUN_SEEDS) {
+    for (const seed of buildCandidateRunSeeds()) {
       const candidateStorage = new MemoryStorage();
       const defaultMeta = createDefaultMetaProgress(CONTENT_PACK);
       const run1Start = createRun(seed, buildHubRunLoadout(defaultMeta, CONTENT_PACK));
@@ -530,11 +551,11 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       }
     }
 
-    expect(storage, 'candidate seed should settle Run 1 cleanly').not.toBeNull();
-    expect(run1Meta, 'candidate seed should produce Run 1 meta with 5 bound species').not.toBeNull();
+    expect(storage, 'dynamic seed scan should settle Run 1 cleanly').not.toBeNull();
+    expect(run1Meta, 'dynamic seed scan should produce Run 1 meta with 5 bound species').not.toBeNull();
     expect(
       unboundStarterId,
-      'candidate seed should unlock at least one starter that is still unbound in codex',
+      'dynamic seed scan should unlock at least one starter that is still unbound in codex',
     ).toBeDefined();
     if (storage === null || run1Meta === null || unboundStarterId === undefined) {
       return;
@@ -564,13 +585,20 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     );
     expect(preRun2UnboundStarterIds).toEqual([unboundStarterId]);
 
+    const preRunBaseline: RunPreRunBaseline = {
+      bestFloor: preRun2Meta.bestFloor,
+      unlockedRelicIds: [...preRun2Meta.unlockedRelicIds],
+      unboundStarterIds: [...preRun2UnboundStarterIds],
+    };
+
     // 3. Embark Run 2: `createRun` binds the unbound starter (5 -> 6) without adding it to `newlyPactedSpeciesIds`.
     const run2Start = createRun(101, buildHubRunLoadout(preRun2Meta, CONTENT_PACK));
     expect(run2Start.codex.pactedSpeciesCount).toBe(6);
     expect(run2Start.codex.entries[unboundStarterId]?.pactedCount).toBe(1);
     expect(run2Start.stats.newlyPactedSpeciesIds).toEqual([]);
 
-    // Mid-run crash-resilient save writes the 6-species codex into meta AND saves active run.
+    // Mid-run crash-resilient save writes the 6-species codex into meta AND persists `preRunBaseline`
+    // alongside the active run save (`saveRunState(state, storage, fixedNow, { preRunBaseline })`).
     const midRun2Meta = mergeMetaFromRun(preRun2Meta, run2Start, {
       authoritativeTotalSpecies: CONTENT_PACK.species.length,
       content: CONTENT_PACK,
@@ -578,14 +606,30 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     expect(saveMetaProgress(midRun2Meta, storage, fixedNow, { content: CONTENT_PACK })).toEqual({
       ok: true,
     });
-    expect(saveRunState(run2Start, storage, fixedNow)).toEqual({ ok: true });
+    expect(saveRunState(run2Start, storage, fixedNow, { preRunBaseline })).toEqual({ ok: true });
     expect(midRun2Meta.codex.pactedSpeciesCount).toBe(6);
 
-    // 4. Run 2 ends in gameover with zero wild pacts.
+    // 4. Simulate a real mid-run F5 reload: restore BOTH meta and run save (including `preRunBaseline`)
+    //    strictly from `storage` without relying on any pre-reload in-memory fields.
+    const reloadedRun2MetaRes = loadMetaSave(storage, { content: CONTENT_PACK });
+    const reloadedRun2SaveRes = loadRunSave(storage);
+    expect(reloadedRun2MetaRes.status).toBe('ok');
+    expect(reloadedRun2SaveRes.status).toBe('ok');
+    if (reloadedRun2MetaRes.status !== 'ok' || reloadedRun2SaveRes.status !== 'ok') {
+      return;
+    }
+    expect(reloadedRun2SaveRes.data.preRunBaseline).toEqual(preRunBaseline);
+    const restoredBaseline = reloadedRun2SaveRes.data.preRunBaseline;
+    expect(restoredBaseline).toBeDefined();
+    if (restoredBaseline === undefined) {
+      return;
+    }
+
+    // 5. Run 2 ends in gameover after F5 reload with zero wild pacts.
     const run2Terminal: RunState = {
-      ...run2Start,
+      ...reloadedRun2SaveRes.data.state,
       phase: 'gameover',
-      stats: { ...run2Start.stats, deathFloor: 1, deathCause: 'party_defeated' },
+      stats: { ...reloadedRun2SaveRes.data.state.stats, deathFloor: 1, deathCause: 'party_defeated' },
     };
 
     // Authoritative expected unlock list computed dynamically against clean `preRun2Meta`.
@@ -595,26 +639,44 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     expect(
       expectedRun2Unlocks.some((u) => u.kind === 'starting_relic' && typeof u.relicId === 'string'),
     ).toBe(true);
+    expect(
+      expectedRun2Unlocks.some(
+        (u) =>
+          u.id === 'relic_start_night_lantern' &&
+          u.kind === 'starting_relic' &&
+          u.relicId === 'relic_night_lantern' &&
+          u.title === '夜巡竹灯',
+      ),
+    ).toBe(true);
 
-    // Control proof: WITHOUT `extraRewindSpeciesIds`, the unbound starter is not rewound and unlocks are swallowed!
-    const baselineWithoutExtra = buildPreRunSettlementBaseline(
-      midRun2Meta,
+    // Control proof: WITHOUT persisted `preRunBaseline.unboundStarterIds` (pre-1035af1 F5 reload behavior),
+    // a legacy save omits `preRunBaseline`, the unbound starter is not rewound, and `夜巡竹灯` is swallowed!
+    const legacyStorage = new MemoryStorage();
+    expect(saveRunState(run2Start, legacyStorage, fixedNow)).toEqual({ ok: true });
+    const legacyLoadRes = loadRunSave(legacyStorage);
+    expect(legacyLoadRes.status).toBe('ok');
+    if (legacyLoadRes.status === 'ok') {
+      expect(legacyLoadRes.data.preRunBaseline).toBeUndefined();
+    }
+    const baselineWithoutPersisted = buildPreRunSettlementBaseline(
+      reloadedRun2MetaRes.data,
       run2Terminal,
-      preRun2Meta.bestFloor,
-      preRun2Meta.unlockedRelicIds,
+      reloadedRun2MetaRes.data.bestFloor,
+      [...reloadedRun2MetaRes.data.unlockedRelicIds],
       [],
     );
-    expect(settleRunToMeta(baselineWithoutExtra, run2Terminal, CONTENT_PACK).lastRunUnlocks).toEqual(
-      [],
-    );
+    expect(
+      settleRunToMeta(baselineWithoutPersisted, run2Terminal, CONTENT_PACK).lastRunUnlocks,
+    ).toEqual([]);
 
-    // Fixed path: WITH `extraRewindSpeciesIds`, the 5 -> 6 unlock diff matches clean settlement exactly.
+    // Fixed 1035af1 F5 path: feed `loadRunSave(storage).data.preRunBaseline` directly into
+    // `buildPreRunSettlementBaseline` (mirroring ExploreScene resume + settlement).
     const run2Baseline = buildPreRunSettlementBaseline(
-      midRun2Meta,
+      reloadedRun2MetaRes.data,
       run2Terminal,
-      preRun2Meta.bestFloor,
-      preRun2Meta.unlockedRelicIds,
-      preRun2UnboundStarterIds,
+      restoredBaseline.bestFloor,
+      restoredBaseline.unlockedRelicIds,
+      restoredBaseline.unboundStarterIds,
     );
     expect(run2Baseline?.codex.pactedSpeciesCount).toBe(5);
 
@@ -628,6 +690,16 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
 
     expect(run2Commit.metaWrite).toEqual({ ok: true });
     expect(run2Commit.meta.lastRunUnlocks).toEqual(expectedRun2Unlocks);
+    expect(
+      run2Commit.meta.lastRunUnlocks?.some(
+        (u) =>
+          u.id === 'relic_start_night_lantern' &&
+          u.kind === 'starting_relic' &&
+          u.relicId === 'relic_night_lantern' &&
+          u.title === '夜巡竹灯',
+      ),
+    ).toBe(true);
+    expect(run2Commit.meta.lastRunSummary?.codexBoundBefore).toBe(5);
     assertUnlockNoticesTransitioned(preRun2Meta, run2Commit.meta, expectedRun2Unlocks);
 
     const loadedRun2Meta = loadMetaSave(storage, { content: CONTENT_PACK });
@@ -635,20 +707,21 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     if (loadedRun2Meta.status === 'ok') {
       expect(loadedRun2Meta.data.schemaVersion).toBe(META_SCHEMA_VERSION);
       expect(loadedRun2Meta.data.lastRunUnlocks).toEqual(expectedRun2Unlocks);
+      expect(loadedRun2Meta.data.lastRunSummary?.codexBoundBefore).toBe(5);
       expect(loadedRun2Meta.data.codex.pactedSpeciesCount).toBe(6);
     }
     expect(storage.getItem(RUN_STORAGE_KEY)).toBeNull();
     expect(loadRunSave(storage)).toEqual({ status: 'empty', reason: 'not_found' });
   });
 
-  it('preserves both mid-run species unlocks and victory difficulty unlock (abyssal) while rewinding bestFloor/relics cleanly', () => {
+  it('preserves both mid-run species unlocks and victory difficulty unlock (abyssal) while rewinding bestFloor/relics cleanly across F5 reload', () => {
     const storage = new MemoryStorage();
     const fixedNow = (): number => 1796100250000;
 
     const defaultMeta = createDefaultMetaProgress(CONTENT_PACK);
     let preRunMeta: MetaProgress | null = null;
     let afterTwoPacts: RunState | null = null;
-    for (const seed of CANDIDATE_RUN_SEEDS) {
+    for (const seed of buildCandidateRunSeeds()) {
       const runStart = createRun(seed, buildHubRunLoadout(defaultMeta, CONTENT_PACK));
       const candidatePreMeta = mergeMetaFromRun(defaultMeta, runStart, {
         authoritativeTotalSpecies: CONTENT_PACK.species.length,
@@ -664,8 +737,8 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
         break;
       }
     }
-    expect(preRunMeta, 'should initialize pre-run meta on a candidate seed').not.toBeNull();
-    expect(afterTwoPacts, 'should bind 2 real wild species on a candidate seed').not.toBeNull();
+    expect(preRunMeta, 'dynamic seed scan should initialize pre-run meta').not.toBeNull();
+    expect(afterTwoPacts, 'dynamic seed scan should bind 2 real wild species').not.toBeNull();
     if (preRunMeta === null || afterTwoPacts === null) {
       return;
     }
@@ -680,8 +753,14 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       return;
     }
 
+    const preRunBaseline: RunPreRunBaseline = {
+      bestFloor: preRunMeta.bestFloor,
+      unlockedRelicIds: [...preRunMeta.unlockedRelicIds],
+      unboundStarterIds: [],
+    };
+
     // Mid-run: pact 2 real wild species (3 -> 5, crossing species-milestone unlock(s)),
-    // collect a relic, reach Floor 5, and eagerly persist mid-run meta + active run.
+    // collect a relic, reach Floor 5, and eagerly persist mid-run meta + active run with preRunBaseline.
     const floor5Active: RunState = {
       ...afterTwoPacts,
       floor: 5,
@@ -709,11 +788,23 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     expect(saveMetaProgress(midRunMeta, storage, fixedNow, { content: CONTENT_PACK })).toEqual({
       ok: true,
     });
-    expect(saveRunState(floor5Active, storage, fixedNow)).toEqual({ ok: true });
-    expect(loadRunSave(storage).status).toBe('ok');
+    expect(saveRunState(floor5Active, storage, fixedNow, { preRunBaseline })).toEqual({ ok: true });
+    const reloadedMidRunMeta = loadMetaSave(storage, { content: CONTENT_PACK });
+    const reloadedFloor5Save = loadRunSave(storage);
+    expect(reloadedMidRunMeta.status).toBe('ok');
+    expect(reloadedFloor5Save.status).toBe('ok');
+    if (reloadedMidRunMeta.status !== 'ok' || reloadedFloor5Save.status !== 'ok') {
+      return;
+    }
+    expect(reloadedFloor5Save.data.preRunBaseline).toEqual(preRunBaseline);
+    const restoredPreRun = reloadedFloor5Save.data.preRunBaseline;
+    expect(restoredPreRun).toBeDefined();
+    if (restoredPreRun === undefined) {
+      return;
+    }
 
     const victoryState: RunState = {
-      ...floor5Active,
+      ...reloadedFloor5Save.data.state,
       phase: 'victory',
     };
 
@@ -726,15 +817,17 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     ).toBe(true);
 
     // Control proof: naive settlement without baseline emits ONLY `difficulty_abyssal` and swallows species unlocks!
-    const naiveVictory = settleRunToMeta(midRunMeta, victoryState, CONTENT_PACK);
+    const naiveVictory = settleRunToMeta(reloadedMidRunMeta.data, victoryState, CONTENT_PACK);
     expect((naiveVictory.lastRunUnlocks ?? []).map((u) => u.id)).toEqual(['difficulty_abyssal']);
 
-    // Fixed path: baseline rewinds codex, bestFloor, and unlockedRelicIds; settlement monotonically restores all of them.
+    // Fixed path: restored F5 preRunBaseline rewinds codex, bestFloor, and unlockedRelicIds;
+    // settlement monotonically restores all of them.
     const baseline = buildPreRunSettlementBaseline(
-      midRunMeta,
+      reloadedMidRunMeta.data,
       victoryState,
-      preRunMeta.bestFloor,
-      preRunMeta.unlockedRelicIds,
+      restoredPreRun.bestFloor,
+      restoredPreRun.unlockedRelicIds,
+      restoredPreRun.unboundStarterIds,
     );
     expect(baseline?.bestFloor).toBe(1);
     expect(baseline?.unlockedRelicIds).toEqual([]);

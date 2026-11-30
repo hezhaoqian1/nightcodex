@@ -3,6 +3,7 @@ import { CONTENT_PACK } from '../../src/data/content-pack';
 import { mergeCodexMonotonic } from '../../src/save/progression';
 import {
   DEFAULT_STARTER_SPECIES_IDS,
+  DEFAULT_UNLOCK_RULES,
   META_SCHEMA_VERSION,
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
@@ -12,6 +13,7 @@ import {
   evaluateMetaProgress,
   loadMetaSave,
   loadRunSave,
+  resolvePackUnlockRules,
   saveMetaProgress,
   saveRunState,
   type HubLastRunSummary,
@@ -28,6 +30,7 @@ import {
   type CodexSnapshot,
   type RelicInstance,
   type RunState,
+  type UnlockRuleDef,
 } from '../../src/sim/index';
 
 class MemoryStorage implements StorageLike {
@@ -229,11 +232,50 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
     expect(saveRunState(cleanRun, controlStorage, () => 1796100500000)).toEqual({ ok: true });
     expect(loadRunSave(controlStorage).status).toBe('ok');
 
+    // Dynamically derive the starting-relic pool and a guaranteed non-starting shrine relic from
+    // `resolvePackUnlockRules(CONTENT_PACK)` + `CONTENT_PACK.relics` (never hardcoding relic IDs).
+    const knownRelicIdSet = new Set(CONTENT_PACK.relics.map((relic) => relic.id));
+    const isStartingRelicRule = (
+      rule: UnlockRuleDef,
+    ): rule is UnlockRuleDef & {
+      readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string };
+    } => rule.reward.kind === 'starting_relic';
+    const startingRelicPool: readonly string[] = Array.from(
+      new Set(
+        resolvePackUnlockRules(CONTENT_PACK)
+          .filter(isStartingRelicRule)
+          .map((rule) => rule.reward.relicId)
+          .filter((id) => knownRelicIdSet.has(id)),
+      ),
+    );
+    expect(
+      startingRelicPool.length,
+      'CONTENT_PACK should define >= 5 starting-relic unlock rules',
+    ).toBeGreaterThanOrEqual(5);
+
+    const allowedStartingRelicSet = new Set<string>([
+      ...startingRelicPool,
+      ...DEFAULT_UNLOCK_RULES.filter(isStartingRelicRule).map((rule) => rule.reward.relicId),
+    ]);
+    const nonStartingShrineRelicId = CONTENT_PACK.relics.find(
+      (relic) => !allowedStartingRelicSet.has(relic.id),
+    )?.id;
+    expect(
+      nonStartingShrineRelicId,
+      'CONTENT_PACK should include at least one non-starting shrine relic',
+    ).toBeDefined();
+    if (nonStartingShrineRelicId === undefined) {
+      return;
+    }
+
+    const fiveStartingRelicIds = startingRelicPool.slice(0, 5);
+    const firstStartingRelicId = fiveStartingRelicIds[0]!;
+
     // (a) Unowned startingRelicIds (relic not present in state.relics).
     const unownedRelicRun: RunState = {
       ...cleanRun,
       relics: [],
-      startingRelicIds: ['relic_night_lantern'],
+      startingRelicIds: [firstStartingRelicId],
     };
     const storageA = new MemoryStorage();
     writeHashValidRunSave(storageA, unownedRelicRun);
@@ -247,13 +289,6 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
     // (b) startingRelicIds exceeding cap (> 4), even when all 5 genuine starting-pool relics are
     //     owned in state.relics (4 owned starting-pool relics pass as a positive control so ONLY
     //     the `> 4` cap guard can reject the 5-relic variant, unmasked by 5bd90f6's pool check).
-    const fiveStartingRelicIds = [
-      'relic_night_lantern',
-      'relic_vermilion_cord',
-      'relic_bronze_ruler',
-      'relic_echo_bell',
-      'relic_obsidian_jade',
-    ] as const;
     const fiveRelicInstances: RelicInstance[] = fiveStartingRelicIds.map((id) => ({
       id,
       active: true,
@@ -292,7 +327,7 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
     const dupRelicRun: RunState = {
       ...cleanRun,
       relics: [fiveRelicInstances[0]!],
-      startingRelicIds: ['relic_night_lantern', 'relic_night_lantern'],
+      startingRelicIds: [firstStartingRelicId, firstStartingRelicId],
     };
     const storageB2 = new MemoryStorage();
     writeHashValidRunSave(storageB2, dupRelicRun);
@@ -303,14 +338,14 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
       ...cleanRun,
       relics: [
         {
-          id: 'relic_corrode_censer',
+          id: nonStartingShrineRelicId,
           active: true,
           charges: 0,
           maxCharges: 0,
           triggeredCount: 0,
         },
       ],
-      startingRelicIds: ['relic_corrode_censer'],
+      startingRelicIds: [nonStartingShrineRelicId],
     };
     const storageB3 = new MemoryStorage();
     writeHashValidRunSave(storageB3, shrineOnlyStartingRun);
