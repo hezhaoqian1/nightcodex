@@ -13,6 +13,8 @@ import {
   step,
   type Direction,
   type EncounterNode,
+  type EncounterTier,
+  type FloorEncounterEntry,
   type RunState,
 } from '../../src/sim/index';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
@@ -73,17 +75,20 @@ function descendToFloor(seed: number, targetFloor: number, maxFloors = 5): RunSt
 }
 
 function stepIntoEncounter(state: RunState, encounter: EncounterNode): RunState {
-  const { width, height, tiles, encounters } = state.dungeon;
-  const otherOccupied = new Set(
-    encounters
+  const { width, height, tiles, encounters, shrines, sanctuaries, vaults } = state.dungeon;
+  const blockedApproach = new Set<string>([
+    ...encounters
       .filter((e) => !e.resolved && e.id !== encounter.id)
       .map((e) => `${e.pos.x},${e.pos.y}`),
-  );
+    ...shrines.filter((s) => !s.claimed).map((s) => `${s.pos.x},${s.pos.y}`),
+    ...(sanctuaries ?? []).filter((s) => !s.used).map((s) => `${s.pos.x},${s.pos.y}`),
+    ...(vaults ?? []).filter((v) => !v.opened).map((v) => `${v.pos.x},${v.pos.y}`),
+  ]);
   for (const d of DIRS) {
     const px = encounter.pos.x - d.dx;
     const py = encounter.pos.y - d.dy;
     if (px < 0 || py < 0 || px >= width || py >= height) continue;
-    if (tiles[py * width + px] === 'wall' || otherOccupied.has(`${px},${py}`)) continue;
+    if (tiles[py * width + px] === 'wall' || blockedApproach.has(`${px},${py}`)) continue;
     const pre: RunState = {
       ...state,
       dungeon: {
@@ -92,11 +97,92 @@ function stepIntoEncounter(state: RunState, encounter: EncounterNode): RunState 
       },
     };
     const next = step(pre, { type: 'move', dir: d.dir }, CONTENT_PACK);
-    if (next.phase === 'battle' && next.battle !== null) {
+    if (
+      next.phase === 'battle' &&
+      next.battle !== null &&
+      next.battle.encounterId === encounter.id
+    ) {
       return next;
     }
   }
   throw new Error(`Could not step into encounter ${encounter.id} (${encounter.speciesId})`);
+}
+
+function findFloorBossEncounterEntry(
+  floor: number,
+  leadSpeciesId: string,
+): FloorEncounterEntry | undefined {
+  const normalizedLead = leadSpeciesId.trim();
+  const activeWithSlots = CONTENT_PACK.encounters.filter(
+    (entry) =>
+      entry.floorMin <= floor &&
+      floor <= entry.floorMax &&
+      entry.speciesId.trim() === normalizedLead &&
+      entry.enemySlots !== undefined &&
+      entry.enemySlots.length > 0,
+  );
+  const pickForTier = (tier: EncounterTier): FloorEncounterEntry | undefined => {
+    const tierEntries = activeWithSlots.filter((entry) => entry.tier === tier);
+    return (
+      tierEntries.find((entry) => entry.enemySlots?.[0]?.speciesId.trim() === normalizedLead) ??
+      tierEntries[0]
+    );
+  };
+  return pickForTier('boss') ?? pickForTier('elite');
+}
+
+function expectedScaledMaxHp(speciesId: string, scaleBp: number): number {
+  const baseHp = CONTENT_PACK.species.find((sp) => sp.id === speciesId)?.baseStats.maxHp ?? 0;
+  return Math.max(20, Math.floor((baseHp * scaleBp + 5000) / 10000));
+}
+
+function effectivePowerScaleBp(powerScaleBp: number | undefined): number {
+  return powerScaleBp ?? 10000;
+}
+
+function expectedScaledShield(
+  speciesId: string,
+  scaleBp: number,
+  extraShield: number,
+): number {
+  const species = CONTENT_PACK.species.find((sp) => sp.id === speciesId);
+  const baseShield = species?.startingShield ?? 0;
+  let shield = Math.max(0, Math.floor((baseShield * scaleBp + 5000) / 10000) + extraShield);
+
+  const scalePassiveShield = (power: number, casterScaleBp: number): number =>
+    casterScaleBp === 10000
+      ? power
+      : Math.max(1, Math.floor((power * casterScaleBp + 5000) / 10000));
+
+  for (const skillId of species?.skillIds ?? []) {
+    const skill = CONTENT_PACK.skills.find((sk) => sk.id === skillId);
+    if (skill?.trigger !== 'on_enter' || skill.cost.type !== 'none') continue;
+    for (const eff of skill.effects ?? []) {
+      if (eff.kind === 'shield' && eff.power > 0) {
+        shield += scalePassiveShield(eff.power, scaleBp);
+      }
+    }
+  }
+
+  return shield;
+}
+
+interface Floor5BossObservation {
+  readonly seed: number;
+  readonly frontScaleBp: number;
+  readonly frontExtraShield: number;
+  readonly backScaleBp: number;
+  readonly backExtraShield: number;
+  readonly leadSpeciesId: string;
+  readonly leadPowerScaleBp: number;
+  readonly leadMaxHp: number;
+  readonly leadShield: number;
+  readonly leadEffectiveHp: number;
+  readonly partnerSpeciesId: string;
+  readonly partnerPowerScaleBp: number;
+  readonly partnerMaxHp: number;
+  readonly partnerShield: number;
+  readonly partnerEffectiveHp: number;
 }
 
 function writeHashValidRunSave(storage: StorageLike, tamperedState: RunState): void {
@@ -111,14 +197,27 @@ function writeHashValidRunSave(storage: StorageLike, tamperedState: RunState): v
 
 describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scaling & stairs anti-tamper (d854aaf, 9803f47, 52f5214)', () => {
   it('locks stairs until boss resolution and aligns Floor 3 & Floor 5 Boss enemies[0] with announced species, levelScaleBp, and extraShield swap across seeds', () => {
-    const seeds = [42, 101, 20261128] as const;
+    const baselineSeeds = [42, 101, 20261128] as const;
+    const candidateSeeds: readonly number[] = [
+      ...baselineSeeds,
+      ...Array.from({ length: 40 }, (_, i) => i + 1),
+    ];
 
-    let seed42SealEdictFrontShield = -1;
-    let seed42EmberBrazierBackShield = -1;
-    let seed20261128EmberBrazierFrontShield = -1;
-    let seed20261128SealEdictBackShield = -1;
+    const unswappedByPairKey = new Map<string, Floor5BossObservation>();
+    const swappedByPairKey = new Map<string, Floor5BossObservation>();
+    let matchedPair: {
+      readonly unswapped: Floor5BossObservation;
+      readonly swapped: Floor5BossObservation;
+    } | null = null;
+    let sawUnswapped = false;
+    let sawSwapped = false;
 
-    for (const seed of seeds) {
+    for (let seedIdx = 0; seedIdx < candidateSeeds.length; seedIdx += 1) {
+      if (seedIdx >= baselineSeeds.length && matchedPair !== null) {
+        break;
+      }
+      const seed = candidateSeeds[seedIdx]!;
+
       // Floor 1 common enemy effective HP baseline for monotonicity check.
       const floor1 = createRun(seed, {
         starterParty: DEFAULT_STARTERS,
@@ -174,7 +273,12 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
       expect(f3Appeared?.type === 'boss_appeared' ? f3Appeared.speciesId : undefined).toBe(
         f3BossNode!.speciesId,
       );
-      const f3EffectiveHp = (f3BossLead?.maxHp ?? 0) + (f3BossLead?.shield ?? 0);
+      const f3Entry = findFloorBossEncounterEntry(3, f3BossNode!.speciesId);
+      const f3CanonicalFront = f3Entry?.enemySlots?.[0];
+      expect(f3CanonicalFront, `seed=${seed} F3 canonical front slot`).toBeDefined();
+      expect(effectivePowerScaleBp(f3BossLead?.powerScaleBp), `seed=${seed} F3 lead scaleBp`).toBe(
+        f3CanonicalFront!.levelScaleBp,
+      );
 
       // Floor 5 Boss floor checks.
       const floor5 = descendToFloor(seed, 5, 5);
@@ -208,6 +312,7 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
       expect(f5BossBattle.battle?.isBoss).toBe(true);
 
       const f5BossLead = f5BossBattle.battle?.enemies[0];
+      expect(f5BossLead, `seed=${seed} F5 lead enemy`).toBeDefined();
       expect(f5BossLead?.speciesId, `seed=${seed} F5 lead species`).toBe(f5BossNode!.speciesId);
       expect(f5BossLead?.row, `seed=${seed} F5 lead row`).toBe('front');
       expect(f5BossLead?.hp, `seed=${seed} F5 lead hp`).toBeGreaterThan(0);
@@ -227,64 +332,205 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
         expect(f5Vm.battle.foes[1]?.isBoss).toBe(false);
       }
 
-      // Scaling monotonicity: Floor 5 boss carries full front-boss scaling (strictly above Floor 3 boss
-      // and back-row partner), and its effective HP (maxHp + shield) exceeds Floor 1 common enemies.
-      const f5EffectiveHp = (f5BossLead?.maxHp ?? 0) + (f5BossLead?.shield ?? 0);
+      // Dynamic lookup against CONTENT_PACK.encounters & CONTENT_PACK.species (no hardcoded balance literals).
+      const f5Entry = findFloorBossEncounterEntry(5, f5BossNode!.speciesId);
+      expect(f5Entry, `seed=${seed} F5 boss entry for ${f5BossNode!.speciesId}`).toBeDefined();
+      const canonicalSlots = f5Entry?.enemySlots;
+      expect(
+        canonicalSlots !== undefined && canonicalSlots.length >= 2,
+        `seed=${seed} F5 boss multi-slot definition`,
+      ).toBe(true);
+      const frontSlot = canonicalSlots![0]!;
+      const leadIdx = canonicalSlots!.findIndex(
+        (slot) => slot.speciesId.trim() === f5BossNode!.speciesId,
+      );
+      expect(leadIdx, `seed=${seed} F5 lead slot index`).toBeGreaterThanOrEqual(0);
+
+      const isSwapped = leadIdx > 0;
+      const partnerSlotIdx = isSwapped ? leadIdx : 1;
+      const backSlot = canonicalSlots![partnerSlotIdx]!;
+      const expectedPartnerSpeciesId = isSwapped
+        ? frontSlot.speciesId.trim()
+        : backSlot.speciesId.trim();
+      const frontScaleBp = frontSlot.levelScaleBp;
+      const frontExtraShield = frontSlot.extraShield ?? 0;
+      const backScaleBp = backSlot.levelScaleBp;
+      const backExtraShield = backSlot.extraShield ?? 0;
+
+      const f5Partner = f5BossBattle.battle?.enemies[1];
+      expect(f5Partner, `seed=${seed} F5 boss partner`).toBeDefined();
+
+      // Exact slot-alignment verification (catches d854aaf lead mismatch + 9803f47 scale/extraShield swap bugs).
+      const leadScaleBp = effectivePowerScaleBp(f5BossLead!.powerScaleBp);
+      const partnerScaleBp = effectivePowerScaleBp(f5Partner!.powerScaleBp);
+      const f3LeadScaleBp = effectivePowerScaleBp(f3BossLead?.powerScaleBp);
+      const expectedLeadMaxHp = expectedScaledMaxHp(f5BossLead!.speciesId, frontScaleBp);
+      const expectedLeadShield = expectedScaledShield(
+        f5BossLead!.speciesId,
+        frontScaleBp,
+        frontExtraShield,
+      );
+      expect(leadScaleBp, `seed=${seed} F5 lead powerScaleBp`).toBe(frontScaleBp);
+      expect(f5BossLead!.maxHp, `seed=${seed} F5 lead maxHp`).toBe(expectedLeadMaxHp);
+      expect(f5BossLead!.shield, `seed=${seed} F5 lead shield`).toBe(expectedLeadShield);
+
+      const expectedPartnerMaxHp = expectedScaledMaxHp(expectedPartnerSpeciesId, backScaleBp);
+      const expectedPartnerShield = expectedScaledShield(
+        expectedPartnerSpeciesId,
+        backScaleBp,
+        backExtraShield,
+      );
+      expect(f5Partner!.speciesId, `seed=${seed} F5 partner speciesId`).toBe(
+        expectedPartnerSpeciesId,
+      );
+      expect(partnerScaleBp, `seed=${seed} F5 partner powerScaleBp`).toBe(backScaleBp);
+      expect(f5Partner!.maxHp, `seed=${seed} F5 partner maxHp`).toBe(expectedPartnerMaxHp);
+      expect(f5Partner!.shield, `seed=${seed} F5 partner shield`).toBe(expectedPartnerShield);
+
+      // Scaling monotonicity: Floor 5 boss carries full front-boss scaling (strictly above Floor 3 boss,
+      // strictly above back-row partner, strictly above its own back-slot scaling, and above Floor 1 commons).
+      const f5EffectiveHp = f5BossLead!.maxHp + f5BossLead!.shield;
+      const f5PartnerEffectiveHp = f5Partner!.maxHp + f5Partner!.shield;
       expect(f5EffectiveHp, `seed=${seed} F5 boss effective HP vs F1 common`).toBeGreaterThan(
         floor1EffectiveHp,
       );
+      expect(leadScaleBp, `seed=${seed} F5 boss scale vs F3 boss scale`).toBeGreaterThan(
+        f3LeadScaleBp,
+      );
       expect(
-        f5BossLead?.powerScaleBp ?? 0,
-        `seed=${seed} F5 boss scale vs F3 boss scale`,
-      ).toBeGreaterThan(f3BossLead?.powerScaleBp ?? 0);
-      const f5Partner = f5BossBattle.battle?.enemies[1];
-      if (f5Partner !== undefined) {
-        expect(
-          f5BossLead?.powerScaleBp ?? 0,
-          `seed=${seed} promoted F5 lead must inherit boss powerScaleBp above back partner`,
-        ).toBeGreaterThan(f5Partner.powerScaleBp ?? 0);
-      }
+        f5BossLead!.maxHp,
+        `seed=${seed} F5 lead maxHp must strictly exceed same-species F3 boss scale`,
+      ).toBeGreaterThan(expectedScaledMaxHp(f5BossLead!.speciesId, f3LeadScaleBp));
+      expect(
+        leadScaleBp,
+        `seed=${seed} F5 lead powerScaleBp above back partner`,
+      ).toBeGreaterThan(partnerScaleBp);
+      const sameSpeciesBackEffectiveHp =
+        expectedScaledMaxHp(f5BossLead!.speciesId, backScaleBp) +
+        expectedScaledShield(f5BossLead!.speciesId, backScaleBp, backExtraShield);
+      expect(
+        f5EffectiveHp,
+        `seed=${seed} F5 lead effective HP must strictly exceed same-species back-slot effective HP`,
+      ).toBeGreaterThan(sameSpeciesBackEffectiveHp);
 
-      // Specific historical regression pin (d854aaf + 9803f47):
-      // seed=42 Floor 5 boss promotes `seal_edict` from back slot (0.52, extraShield 3) to front boss
-      // slot (0.61, extraShield 6), demoting `ember_brazier` to back slot (0.52, extraShield 3).
-      const expectedScaledShield = (speciesId: string, scaleBp: number, extraShield: number): number => {
-        const baseShield =
-          CONTENT_PACK.species.find((sp) => sp.id === speciesId)?.startingShield ?? 0;
-        return Math.max(0, Math.floor((baseShield * scaleBp + 5000) / 10000) + extraShield);
+      const encounterKey =
+        f5Entry!.encounterId ?? canonicalSlots!.map((slot) => slot.speciesId.trim()).join('|');
+      const pairKey = `${encounterKey}|${String(partnerSlotIdx)}`;
+      const observation: Floor5BossObservation = {
+        seed,
+        frontScaleBp,
+        frontExtraShield,
+        backScaleBp,
+        backExtraShield,
+        leadSpeciesId: f5BossLead!.speciesId,
+        leadPowerScaleBp: leadScaleBp,
+        leadMaxHp: f5BossLead!.maxHp,
+        leadShield: f5BossLead!.shield,
+        leadEffectiveHp: f5EffectiveHp,
+        partnerSpeciesId: f5Partner!.speciesId,
+        partnerPowerScaleBp: partnerScaleBp,
+        partnerMaxHp: f5Partner!.maxHp,
+        partnerShield: f5Partner!.shield,
+        partnerEffectiveHp: f5PartnerEffectiveHp,
       };
 
-      if (seed === 42) {
-        expect(f5BossNode!.speciesId).toBe('seal_edict');
-        expect(f5BossLead?.speciesId).toBe('seal_edict');
-        expect(f5BossLead?.powerScaleBp).toBe(6100);
-        expect(f5BossLead?.shield).toBe(27);
-        expect(f5EffectiveHp).toBeGreaterThan(f3EffectiveHp);
-        expect(f5Partner?.speciesId).toBe('ember_brazier');
-        expect(f5Partner?.powerScaleBp).toBe(5200);
-        expect(f5Partner?.shield).toBe(expectedScaledShield('ember_brazier', 5200, 3));
-        seed42SealEdictFrontShield = f5BossLead?.shield ?? -1;
-        seed42EmberBrazierBackShield = f5Partner?.shield ?? -1;
-      }
-
-      if (seed === 20261128) {
-        expect(f5BossNode!.speciesId).toBe('ember_brazier');
-        expect(f5BossLead?.speciesId).toBe('ember_brazier');
-        expect(f5BossLead?.powerScaleBp).toBe(6100);
-        expect(f5BossLead?.shield).toBe(expectedScaledShield('ember_brazier', 6100, 6));
-        expect(f5EffectiveHp).toBeGreaterThan(f3EffectiveHp);
-        expect(f5Partner?.speciesId).toBe('seal_edict');
-        expect(f5Partner?.powerScaleBp).toBe(5200);
-        expect(f5Partner?.shield).toBe(21);
-        seed20261128EmberBrazierFrontShield = f5BossLead?.shield ?? -1;
-        seed20261128SealEdictBackShield = f5Partner?.shield ?? -1;
+      if (isSwapped) {
+        sawSwapped = true;
+        if (!swappedByPairKey.has(pairKey)) {
+          swappedByPairKey.set(pairKey, observation);
+        }
+        const counterpart = unswappedByPairKey.get(pairKey);
+        if (counterpart !== undefined && matchedPair === null) {
+          matchedPair = { unswapped: counterpart, swapped: observation };
+        }
+      } else {
+        sawUnswapped = true;
+        if (!unswappedByPairKey.has(pairKey)) {
+          unswappedByPairKey.set(pairKey, observation);
+        }
+        const counterpart = swappedByPairKey.get(pairKey);
+        if (counterpart !== undefined && matchedPair === null) {
+          matchedPair = { unswapped: observation, swapped: counterpart };
+        }
       }
     }
 
-    // Cross-seed proof that `alignEncounterSlotsToLead` swaps `extraShield` (+6 front vs +3 back)
-    // alongside `levelScaleBp` (6100 vs 5200) rather than leaving front extraShield on the demoted unit.
-    expect(seed42SealEdictFrontShield).toBeGreaterThan(seed20261128SealEdictBackShield + 3);
-    expect(seed20261128EmberBrazierFrontShield).toBeGreaterThan(seed42EmberBrazierBackShield + 3);
+    // Dynamic cross-seed proof that `alignEncounterSlotsToLead` swaps both `levelScaleBp` and
+    // `extraShield` whenever a back-slot species is promoted to Floor 5 Boss lead (d854aaf + 9803f47).
+    expect(sawUnswapped, 'scanned seeds must include an unswapped Floor 5 boss lead').toBe(true);
+    expect(sawSwapped, 'scanned seeds must include a promoted back-slot Floor 5 boss lead').toBe(
+      true,
+    );
+    expect(
+      matchedPair,
+      'scanned seeds must yield an unswapped + swapped pair for the same Floor 5 encounter',
+    ).not.toBeNull();
+
+    const { unswapped, swapped } = matchedPair!;
+    expect(swapped.leadSpeciesId).toBe(unswapped.partnerSpeciesId);
+    expect(unswapped.leadSpeciesId).toBe(swapped.partnerSpeciesId);
+
+    const promotedSpeciesId = swapped.leadSpeciesId;
+    const expectedPromotedShieldDelta =
+      expectedScaledShield(
+        promotedSpeciesId,
+        swapped.frontScaleBp,
+        swapped.frontExtraShield,
+      ) -
+      expectedScaledShield(
+        promotedSpeciesId,
+        unswapped.backScaleBp,
+        unswapped.backExtraShield,
+      );
+    expect(
+      swapped.leadShield - unswapped.partnerShield,
+      `promoted ${promotedSpeciesId} (seed=${swapped.seed} front vs seed=${unswapped.seed} back) exact shield delta`,
+    ).toBe(expectedPromotedShieldDelta);
+    if (
+      swapped.frontExtraShield > unswapped.backExtraShield ||
+      (swapped.frontScaleBp > unswapped.backScaleBp && expectedPromotedShieldDelta > 0)
+    ) {
+      expect(
+        swapped.leadShield,
+        `promoted ${promotedSpeciesId} front shield must strictly exceed back-row shield`,
+      ).toBeGreaterThan(unswapped.partnerShield);
+    }
+    if (swapped.frontScaleBp > unswapped.backScaleBp) {
+      expect(swapped.leadPowerScaleBp).toBeGreaterThan(unswapped.partnerPowerScaleBp);
+      expect(swapped.leadMaxHp).toBeGreaterThan(unswapped.partnerMaxHp);
+    }
+    expect(swapped.leadEffectiveHp).toBeGreaterThan(unswapped.partnerEffectiveHp);
+
+    const demotedSpeciesId = unswapped.leadSpeciesId;
+    const expectedDemotedShieldDelta =
+      expectedScaledShield(
+        demotedSpeciesId,
+        unswapped.frontScaleBp,
+        unswapped.frontExtraShield,
+      ) -
+      expectedScaledShield(
+        demotedSpeciesId,
+        swapped.backScaleBp,
+        swapped.backExtraShield,
+      );
+    expect(
+      unswapped.leadShield - swapped.partnerShield,
+      `demoted ${demotedSpeciesId} (seed=${unswapped.seed} front vs seed=${swapped.seed} back) exact shield delta`,
+    ).toBe(expectedDemotedShieldDelta);
+    if (
+      unswapped.frontExtraShield > swapped.backExtraShield ||
+      (unswapped.frontScaleBp > swapped.backScaleBp && expectedDemotedShieldDelta > 0)
+    ) {
+      expect(
+        unswapped.leadShield,
+        `demoted ${demotedSpeciesId} front shield must strictly exceed back-row shield`,
+      ).toBeGreaterThan(swapped.partnerShield);
+    }
+    if (unswapped.frontScaleBp > swapped.backScaleBp) {
+      expect(unswapped.leadPowerScaleBp).toBeGreaterThan(swapped.partnerPowerScaleBp);
+      expect(unswapped.leadMaxHp).toBeGreaterThan(swapped.partnerMaxHp);
+    }
+    expect(unswapped.leadEffectiveHp).toBeGreaterThan(swapped.partnerEffectiveHp);
   });
 
   it('rejects hash-valid tampered boss-floor saves where stairsUnlocked is true while boss encounter remains unresolved', () => {
