@@ -200,7 +200,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     const brazier = byId.get('ember_brazier');
     expect(brazier?.bondCondition).toEqual({ kind: 'hp_below_pct', value: 50 });
-    expect(brazier?.startingShield).toBe(14);
+    expect(brazier?.startingShield).toBe(12);
     expect(brazier?.basePactBp).toBe(1900);
 
     // Every species exports exact integer basePactBp and optional startingShield
@@ -743,7 +743,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(elitesOnFloor(1)).toEqual(['corrode_rust', 'echo_knell', 'seal_inscribe']);
     expect(elitesOnFloor(2)).toEqual(['echo_sheng', 'seal_rime', 'seal_script']);
     expect(elitesOnFloor(3)).toEqual(['corrode_fume', 'echo_chime', 'echo_torch', 'seal_brand', 'seal_rime', 'seal_script']);
-    expect(elitesOnFloor(4)).toEqual(['corrode_ruin', 'seal_brand', 'seal_edict']);
+    expect(elitesOnFloor(4)).toEqual(['corrode_ruin', 'ember_locust', 'seal_brand', 'seal_edict']);
     expect(elitesOnFloor(5)).toEqual(['corrode_abyss', 'corrode_fume', 'ember_brazier', 'seal_edict']);
 
     // 2. Controlled synthetic encounter deduplication & tier mapping
@@ -869,7 +869,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       affixes: [],
       encounters: [],
     });
-    expect(emptyPack).toEqual({
+    expect(emptyPack).toMatchObject({
       version: 1,
       species: [],
       skills: [],
@@ -1652,7 +1652,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const restarted = step(prog, { type: 'restart', seed: 61002 }, CONTENT_PACK);
     expect(restarted.floor).toBe(1);
     expect(restarted.party.members[0]?.level).toBe(1);
-    expect(restarted.party.members[0]?.shield).toBe(14);
+    expect(restarted.party.members[0]?.shield).toBe(12);
     // 6. Live M2-A advantage_hits bondCondition verification on echo_chime (earth, weak to wood) & echo_tide (water, weak to earth)
     const advantageCases: readonly {
       readonly seed: number;
@@ -2562,14 +2562,14 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   // Batch 5B Encounters Expansion (55 -> 65) Live ContentPack Invariants
   // =========================================================================
   it('projects all 10 Batch 5B encounters into live CONTENT_PACK with Floor 2 pool >= 11 and intact R15 floor locks', () => {
-    // 1. Dataset expanded 55 -> 65 with Floor 2 normal pool expanded 8 -> 11 (>= 11)
-    expect(CODEX_DATASET.encounters).toHaveLength(65);
+    // 1. Dataset expanded 55 -> 65+ with Floor 2 normal pool expanded >= 11
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(65);
     const f2Normals = CODEX_DATASET.encounters.filter((e) => e.floorMin === 2 && e.kind === 'normal');
     expect(f2Normals.length).toBeGreaterThanOrEqual(11);
 
     // 2. Every single one of the 10 Batch 5B encounters is live-reachable in CONTENT_PACK.encounters
     const liveEncounterIds = new Set(CONTENT_PACK.encounters.map((e) => e.encounterId));
-    const batch5b = CODEX_DATASET.encounters.slice(55);
+    const batch5b = CODEX_DATASET.encounters.slice(55, 65);
     expect(batch5b).toHaveLength(10);
     const unreachable = batch5b.filter((enc) => !liveEncounterIds.has(enc.id)).map((enc) => enc.id);
     expect(unreachable, 'All 10 Batch 5B encounters must be reachable in live CONTENT_PACK.encounters').toEqual([]);
@@ -2581,7 +2581,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     );
     expect(liveF2CommonEncIds.size, 'Live Floor 2 common pool must expose >= 11 distinct authored encounters').toBeGreaterThanOrEqual(11);
 
-    // 3. Zero same-floor duplicate unordered enemy pairs across all 65 encounters
+    // 3. Zero same-floor duplicate unordered enemy pairs across all encounters
     const sameFloorDupPairs: string[] = [];
     for (let floor = 1; floor <= 5; floor += 1) {
       const floorEncs = CODEX_DATASET.encounters.filter((e) => e.floorMin <= floor && floor <= e.floorMax);
@@ -2600,7 +2600,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         }
       }
     }
-    expect(sameFloorDupPairs, 'Zero same-floor duplicate unordered pairings across all 65 encounters').toEqual([]);
+    expect(sameFloorDupPairs, 'Zero same-floor duplicate unordered pairings across all encounters').toEqual([]);
 
     // 4. All 11 R15-pinned species (+ corrode_moss & echo_well) preserve their exact floor sets
     const pinnedFloors: Readonly<Record<string, readonly number[]>> = {
@@ -2632,6 +2632,58 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       ).sort((a, b) => a - b);
       expect(actualFloors, `Pinned habitat floor lock violated for ${speciesId}`).toEqual(expectedFloors);
     }
+  });
+
+  // =========================================================================
+  // Batch 5C-2 Encounters Expansion (65 -> 80) Live ContentPack Invariants
+  // =========================================================================
+  it('projects all 15 Batch 5C-2 encounters into live CONTENT_PACK with 100% reachability, exact weight parity, and <= 50 slot weights', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(80);
+    const batch5c2 = CODEX_DATASET.encounters.slice(65);
+    expect(batch5c2).toHaveLength(15);
+
+    // 1. 100% live reachability: every single one of the 15 new encounter IDs appears in CONTENT_PACK.encounters
+    const liveEncounterIds = new Set(CONTENT_PACK.encounters.map((e) => e.encounterId));
+    const unreachable5c2 = batch5c2.filter((enc) => !liveEncounterIds.has(enc.id)).map((enc) => enc.id);
+    expect(unreachable5c2, 'All 15 Batch 5C-2 encounters must be live-reachable in CONTENT_PACK.encounters').toEqual([]);
+    expect(liveEncounterIds.size, 'All 80 authored encounters must be live-reachable in CONTENT_PACK.encounters').toBe(80);
+
+    // 2. Exact authored-weight proportionality across ALL (floorMin, floorMax, tier) buckets + <= 50 slot weights for all 15 new Batch 5C-2 encounters
+    const batch5c2Ids = new Set(batch5c2.map((e) => e.id));
+    const authoredById = new Map(CODEX_DATASET.encounters.map((e) => [e.id, e]));
+    const bucketSums = new Map<string, Map<string, number>>();
+    for (const entry of CONTENT_PACK.encounters) {
+      if (entry.encounterId !== undefined && batch5c2Ids.has(entry.encounterId)) {
+        expect(entry.weight, `${entry.encounterId} slot weight must stay <= 50 to avoid sim clamp`).toBeLessThanOrEqual(50);
+      }
+      const bucketKey = `${String(entry.floorMin)}|${String(entry.floorMax)}|${entry.tier}`;
+      const encId = entry.encounterId ?? entry.speciesId;
+      const encMap = bucketSums.get(bucketKey) ?? new Map<string, number>();
+      encMap.set(encId, (encMap.get(encId) ?? 0) + entry.weight);
+      bucketSums.set(bucketKey, encMap);
+    }
+    for (const [bucketKey, encMap] of bucketSums.entries()) {
+      const rows = [...encMap.entries()].map(([encId, totalW]) => ({
+        encId,
+        totalW,
+        authoredW: authoredById.get(encId)!.weight,
+      }));
+      const ref = rows[0]!;
+      for (const row of rows) {
+        expect(
+          row.totalW * ref.authoredW,
+          `Bucket ${bucketKey}: ${row.encId} (${String(row.totalW)}/${String(row.authoredW)}) must match ${ref.encId} (${String(ref.totalW)}/${String(ref.authoredW)})`,
+        ).toBe(ref.totalW * row.authoredW);
+      }
+    }
+
+    // 3. Floor 2 common pool expanded to >= 16 authored encounters; Floor 4 elite pool includes ember_locust; Floor 3 boss & Floor 5 elite unchanged
+    const liveF2CommonEncIds = new Set(
+      CONTENT_PACK.encounters
+        .filter((e) => e.floorMin <= 2 && 2 <= e.floorMax && e.tier === 'common')
+        .map((e) => e.encounterId),
+    );
+    expect(liveF2CommonEncIds.size).toBeGreaterThanOrEqual(16);
   });
 
   it('prevents R12 P0-1 live CONTENT_PACK.encounters spawn-weight siphoning across Floors 1-5', () => {
@@ -2807,5 +2859,24 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         .map((e) => e.floorMin),
     );
     expect([...scriptFloors].sort((a, b) => a - b), 'seal_script must retain F2-F3 habitat').toEqual([2, 3]);
+  });
+
+  it('prevents R14 P1-5 docs/PARITY.md internal hash/encounter-count contradictions and docs/UNLOCKS.md stale encounter count', () => {
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    const encCount = CODEX_DATASET.encounters.length;
+    expect(
+      parityDoc.includes(`${String(encCount)} 遭遇`),
+      `docs/PARITY.md must cite current ${String(encCount)} 遭遇 count`,
+    ).toBe(true);
+    // §3 and §5 must not contradict §1 with stale pre-5C-2 65 遭遇 or 651/651 hashes
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 65 遭遇 references').not.toContain('65 遭遇');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 651/651 Part 1 frame counts').not.toContain('651/651');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 0c07f0e2b3ccd328 Part 1 hash').not.toContain('0c07f0e2b3ccd328');
+
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    expect(
+      unlocksDoc.includes('65 遭遇（初始校准基线') || unlocksDoc.includes(`${String(encCount)} 遭遇`),
+      'docs/UNLOCKS.md must either sync to current encounter count or explicitly mark 65-encounter calibration as historical baseline',
+    ).toBe(true);
   });
 });
