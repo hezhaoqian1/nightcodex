@@ -2858,14 +2858,20 @@ describe('post-fix quality audit regression suite (shrine guards, sanctuary/ambu
       const vault = floor.vaults?.[0];
       const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
       if (vault === undefined || vaultRoom === undefined) return false;
-      return floor.encounters.some(
-        (e) =>
-          !e.resolved &&
-          e.tier !== 'boss' &&
-          !pointInRoom(e.pos, vaultRoom) &&
-          Math.abs(e.pos.x - vault.pos.x) + Math.abs(e.pos.y - vault.pos.y) <=
-            vault.alertRadius,
-      );
+      const walkDist = bfsDistancesFrom(floor, vault.pos);
+      return floor.encounters.some((e) => {
+        if (e.resolved || e.tier === 'boss' || pointInRoom(e.pos, vaultRoom)) {
+          return false;
+        }
+        const mDist =
+          Math.abs(e.pos.x - vault.pos.x) + Math.abs(e.pos.y - vault.pos.y);
+        const wDist = walkDist[e.pos.y * floor.width + e.pos.x] ?? -1;
+        return (
+          mDist <= vault.alertRadius &&
+          wDist >= 0 &&
+          wDist <= vault.alertRadius + 4
+        );
+      });
     };
 
     for (let i = 0; i < SEEDS_1000.length; i++) {
@@ -3218,5 +3224,267 @@ describe('post-fix quality audit regression suite (shrine guards, sanctuary/ambu
         }
       }
     }
+  });
+
+  it('[P1] prevents chokepoint/corridor encounters from spawning in spawnRoom doorways or Turn-1 LOS + aggro across 1000 profile floors and compact 18x14 maps while preserving 4F aqueduct chokepoint density', () => {
+    const isOrthogonallyAdjacentToRoom = (p: Point, room: Room): boolean =>
+      pointInRoom({ x: p.x, y: p.y - 1 }, room) ||
+      pointInRoom({ x: p.x + 1, y: p.y }, room) ||
+      pointInRoom({ x: p.x, y: p.y + 1 }, room) ||
+      pointInRoom({ x: p.x - 1, y: p.y }, room);
+
+    const checkStandardBatch = (includeVault: boolean): void => {
+      let spawnDoorwayCorridorEncounters = 0;
+      let turn1LosAggroCorridorEncounters = 0;
+      let turn0VisibleCorridorEncounters = 0;
+      let withinAggroCorridorEncounters = 0;
+      let f4TotalFloors = 0;
+      let f4ZeroCorridorFloors = 0;
+      let f4CorridorEncSum = 0;
+
+      for (let s = 0; s < 200; s++) {
+        const baseSeed = SEEDS_1000[s]!;
+        for (let floorIndex = 1; floorIndex <= 5; floorIndex++) {
+          const seed = baseSeed + floorIndex * 97;
+          const floor = generateDungeonFloor(createTestRng(seed), {
+            floorIndex,
+            useFloorProfile: true,
+            includeVault,
+            includeSanctuary: true,
+            includeTraps: true,
+          });
+          const val = validateDungeonFloor(floor, { requireBossHall: true });
+          expect(val.ok).toBe(true);
+
+          const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn')!;
+          let corridorEncOnFloor = 0;
+
+          for (const enc of floor.encounters) {
+            if (enc.resolved) continue;
+            const idx = enc.pos.y * floor.width + enc.pos.x;
+            if (floor.tiles[idx] !== 'corridor') continue;
+            corridorEncOnFloor++;
+
+            if (isOrthogonallyAdjacentToRoom(enc.pos, spawnRoom)) {
+              spawnDoorwayCorridorEncounters++;
+            }
+            const visibleAtStart = floor.visible[idx] === true;
+            const mDist =
+              Math.abs(enc.pos.x - floor.playerPos.x) +
+              Math.abs(enc.pos.y - floor.playerPos.y);
+            if (visibleAtStart) {
+              turn0VisibleCorridorEncounters++;
+            }
+            if (mDist <= enc.aggroRadius) {
+              withinAggroCorridorEncounters++;
+            }
+            if (visibleAtStart && mDist <= enc.aggroRadius) {
+              turn1LosAggroCorridorEncounters++;
+            }
+          }
+
+          if (floorIndex === 4) {
+            f4TotalFloors++;
+            f4CorridorEncSum += corridorEncOnFloor;
+            if (corridorEncOnFloor === 0) {
+              f4ZeroCorridorFloors++;
+            }
+          }
+        }
+      }
+
+      const label = includeVault ? 'includeVault=true' : 'includeVault=false';
+      expect(
+        spawnDoorwayCorridorEncounters,
+        `${label}: spawnDoorwayCorridorEncounters`,
+      ).toBe(0);
+      expect(
+        turn1LosAggroCorridorEncounters,
+        `${label}: turn1LosAggroCorridorEncounters`,
+      ).toBe(0);
+      expect(
+        turn0VisibleCorridorEncounters,
+        `${label}: turn0VisibleCorridorEncounters`,
+      ).toBe(0);
+      expect(
+        withinAggroCorridorEncounters,
+        `${label}: withinAggroCorridorEncounters`,
+      ).toBe(0);
+      expect(f4TotalFloors).toBe(200);
+      expect(f4ZeroCorridorFloors, `${label}: f4ZeroCorridorFloors`).toBe(0);
+      // With includeVault=true, vault sentinel relocation lifts 4F corridor avg >= 1.2 (~1.33);
+      // with includeVault=false, 2nd chokepoint roll requires spare tiers beyond shrines (~1.21 pop mean, ~1.16 on this 200-seed batch).
+      expect(
+        f4CorridorEncSum / f4TotalFloors,
+        `${label}: f4AvgCorridorEnc`,
+      ).toBeGreaterThanOrEqual(includeVault ? 1.2 : 1.15);
+    };
+
+    checkStandardBatch(false);
+    checkStandardBatch(true);
+
+    // Compact 18x14 maps across 200 procedural floors (40 seeds x 5 floors) + constant RNGs
+    // (both profile and legacy modes), plus explicit visionRadius & targetRooms=5 stress checks.
+    const zeroRng: DungeonRng = { nextFloat: () => 0, nextInt: (min) => min };
+    const maxRng: DungeonRng = { nextFloat: () => 0.999999, nextInt: (_min, max) => max };
+    let compactSpawnDoorwayCorridor = 0;
+    let compactTurn1LosAggroCorridor = 0;
+    let compactNonF4Vis0Corridor = 0;
+    let compactNonF4WithinAggroCorridor = 0;
+    let compactF4UnnecessaryFallback = 0;
+    let compactF4ProfileZeroCorridor = 0;
+
+    const isCorridorDoorwayTile = (floor: DungeonFloor, x: number, y: number): boolean => {
+      if (floor.tiles[y * floor.width + x] !== 'corridor') return false;
+      return (
+        (y > 0 && floor.tiles[(y - 1) * floor.width + x] === 'floor') ||
+        (y < floor.height - 1 && floor.tiles[(y + 1) * floor.width + x] === 'floor') ||
+        (x > 0 && floor.tiles[y * floor.width + (x - 1)] === 'floor') ||
+        (x < floor.width - 1 && floor.tiles[y * floor.width + (x + 1)] === 'floor')
+      );
+    };
+
+    const inspectCompact = (floor: DungeonFloor, useFloorProfile: boolean): void => {
+      expect(
+        validateDungeonFloor(
+          floor,
+          useFloorProfile ? { requireBossHall: true } : undefined,
+        ).ok,
+      ).toBe(true);
+      expect(floor.encounters.length).toBeGreaterThanOrEqual(4);
+      const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn')!;
+      const isRequired4F = useFloorProfile && floor.floorIndex === 4;
+      let corridorCount = 0;
+      let nonStrictCorridorOnFloor = 0;
+
+      for (const enc of floor.encounters) {
+        if (enc.resolved) continue;
+        const idx = enc.pos.y * floor.width + enc.pos.x;
+        if (floor.tiles[idx] !== 'corridor') continue;
+        corridorCount++;
+        if (isOrthogonallyAdjacentToRoom(enc.pos, spawnRoom)) {
+          compactSpawnDoorwayCorridor++;
+        }
+        const visibleAtStart = floor.visible[idx] === true;
+        const mDist =
+          Math.abs(enc.pos.x - floor.playerPos.x) +
+          Math.abs(enc.pos.y - floor.playerPos.y);
+        if (visibleAtStart && mDist <= enc.aggroRadius) {
+          compactTurn1LosAggroCorridor++;
+        }
+        if (!isRequired4F) {
+          if (visibleAtStart) compactNonF4Vis0Corridor++;
+          if (mDist <= enc.aggroRadius) compactNonF4WithinAggroCorridor++;
+        } else if (visibleAtStart || mDist <= enc.aggroRadius) {
+          nonStrictCorridorOnFloor++;
+          // Compact fallback on 4F is ONLY legal when NO strict-safe doorway existed
+          // on the map (and never on secondary/extra corridor placements).
+          let strictDoorwayAvailable = false;
+          for (let y = 1; y < floor.height - 1 && !strictDoorwayAvailable; y++) {
+            for (let x = 1; x < floor.width - 1 && !strictDoorwayAvailable; x++) {
+              if (!isCorridorDoorwayTile(floor, x, y)) continue;
+              const cand = { x, y };
+              if (isOrthogonallyAdjacentToRoom(cand, spawnRoom)) continue;
+              const cIdx = y * floor.width + x;
+              if (floor.visible[cIdx] === true) continue;
+              const cDist =
+                Math.abs(x - floor.playerPos.x) + Math.abs(y - floor.playerPos.y);
+              if (cDist <= enc.aggroRadius) continue;
+              const occupiedByOther = floor.encounters.some(
+                (other) => other.id !== enc.id && other.pos.x === x && other.pos.y === y,
+              );
+              if (!occupiedByOther) {
+                strictDoorwayAvailable = true;
+              }
+            }
+          }
+          if (strictDoorwayAvailable || enc.id !== 'enc-4-1') {
+            compactF4UnnecessaryFallback++;
+          }
+        }
+      }
+      if (nonStrictCorridorOnFloor > 1) {
+        compactF4UnnecessaryFallback += nonStrictCorridorOnFloor - 1;
+      }
+      if (isRequired4F && corridorCount === 0) {
+        compactF4ProfileZeroCorridor++;
+      }
+    };
+
+    // Regression probe for compact 5F Step 6.3c Turn-0 visible doorway leak (seed 222237).
+    inspectCompact(
+      generateDungeonFloor(createTestRng(222237), {
+        width: 18,
+        height: 14,
+        floorIndex: 5,
+        useFloorProfile: true,
+        includeVault: false,
+        includeSanctuary: true,
+        includeTraps: true,
+      }),
+      true,
+    );
+
+    for (const useFloorProfile of [true, false]) {
+      for (const includeVault of [false, true]) {
+        for (let s = 0; s < 40; s++) {
+          const baseSeed = SEEDS_1000[s]!;
+          for (let floorIndex = 1; floorIndex <= 5; floorIndex++) {
+            const floor = generateDungeonFloor(createTestRng(baseSeed + floorIndex * 131), {
+              width: 18,
+              height: 14,
+              floorIndex,
+              useFloorProfile,
+              includeVault,
+              includeSanctuary: true,
+              includeTraps: true,
+            });
+            inspectCompact(floor, useFloorProfile);
+          }
+        }
+        for (const rng of [zeroRng, maxRng]) {
+          for (let floorIndex = 1; floorIndex <= 5; floorIndex++) {
+            const floor = generateDungeonFloor(rng, {
+              width: 18,
+              height: 14,
+              floorIndex,
+              useFloorProfile,
+              includeVault,
+              includeSanctuary: true,
+              includeTraps: true,
+            });
+            inspectCompact(floor, useFloorProfile);
+          }
+        }
+      }
+    }
+
+    for (const visionRadius of [1, 10, 20]) {
+      for (let s = 0; s < 15; s++) {
+        for (let floorIndex = 1; floorIndex <= 5; floorIndex++) {
+          const floor = generateDungeonFloor(
+            createTestRng(SEEDS_1000[s]! + floorIndex * 53 + visionRadius * 19),
+            {
+              width: 18,
+              height: 14,
+              floorIndex,
+              useFloorProfile: true,
+              visionRadius,
+              targetRooms: 5,
+              includeVault: true,
+              includeSanctuary: true,
+            },
+          );
+          inspectCompact(floor, true);
+        }
+      }
+    }
+
+    expect(compactSpawnDoorwayCorridor).toBe(0);
+    expect(compactTurn1LosAggroCorridor).toBe(0);
+    expect(compactNonF4Vis0Corridor).toBe(0);
+    expect(compactNonF4WithinAggroCorridor).toBe(0);
+    expect(compactF4UnnecessaryFallback).toBe(0);
+    expect(compactF4ProfileZeroCorridor).toBe(0);
   });
 });
