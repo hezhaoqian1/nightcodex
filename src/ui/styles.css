@@ -5229,6 +5229,10 @@
   .nc-relic-popover {
     max-height: 122px;
   }
+
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
+    max-height: 176px;
+  }
 }
 
 [data-nc-motion="reduced"] .nc-codex-search-input,
