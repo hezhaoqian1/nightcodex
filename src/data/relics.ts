@@ -632,14 +632,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['burst', 'breaker', 'echo', 'seal', 'corrode', 'ember'],
     benefit: {
       type: 'damage_mult',
-      value: 1.15,
+      value: 1.14,
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.07,
+      value: -0.065,
     },
-    benefitText: '玉振清鸣催动全阵攻势，全队所有技能及状态引爆伤害提高 15%，适配跨系混编速斩队',
-    drawbackText: '寒玉佩身涩阻清露，每层推进时的休整回血削减 7%，迫使凭速战收割与战内护盾保住血线',
+    benefitText: '玉振清鸣催动全阵攻势，全队所有技能及状态引爆伤害提高 14%，适配跨系混编速斩队',
+    drawbackText: '寒玉佩身涩阻清露，每层推进时的休整回血削减 6.5%，迫使凭速战收割与战内护盾保住血线',
     lore: '雕饰云纹的缺口白玉佩玦，悬于腰际清越催锋，却令沿途生机难聚。',
   },
   {
@@ -879,10 +879,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.07,
+      value: 1.09,
     },
     benefitText: '每场战斗开场为首发夜兽赋予 15 点石甲护盾且不折损气血上限与输出，稳吃暗廊遭遇的首轮冲击',
-    drawbackText: '重甲缝隙笨拙难避，全队承受的敌方攻击与回声伤害提高 7%，护盾健在时占尽先机、拖入持久战破盾后便须速切防线止损',
+    drawbackText: '重甲缝隙笨拙难避，全队承受的敌方攻击与回声伤害提高 9%，护盾健在时占尽先机、拖入持久战破盾后便须速切防线止损',
     lore: '荒关石门旁卸下的厚重片甲，虽已斑驳生苔，披挂入廊仍能替首发夜兽硬挡开局杀锋，唯盾碎后极难闪避重击。',
   },
   {
@@ -993,14 +993,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['burst', 'breaker', 'corrode', 'seal', 'echo', 'ember'],
     benefit: {
       type: 'damage_mult',
-      value: 1.23,
+      value: 1.24,
     },
     drawback: {
       type: 'max_hp_mult',
       value: 0.88,
     },
     benefitText:
-      '墨玉催动全阵锐势，全队所有技能及状态引爆伤害提高 23%，全面拔高跨族强攻与爆发上限',
+      '墨玉催动全阵锐势，全队所有技能及状态引爆伤害提高 24%，全面拔高跨族强攻与爆发上限',
     drawbackText:
       '古玉阴寒暗耗气血，全队最大气血上限降低 12%，须凭高额输出抢先破敌或借护盾兜底',
     lore: '旧鞘尽毁后仅存的漆黑玉珌，握之寒意透腕，却能将全队攻势凝成一线直穿重甲。',

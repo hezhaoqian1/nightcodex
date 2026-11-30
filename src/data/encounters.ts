@@ -385,8 +385,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 20,
     enemies: [
-      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.61, extraShield: 2 },
-      { speciesId: 'corrode_abyss', row: 'back', levelScale: 0.52 },
+      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.61, extraShield: 6 },
+      { speciesId: 'corrode_abyss', row: 'back', levelScale: 0.52, extraShield: 3 },
     ],
     allowEvade: false,
     rewardRelicChoices: 0,
