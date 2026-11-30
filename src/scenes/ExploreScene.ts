@@ -1111,6 +1111,8 @@ export class ExploreScene extends Phaser.Scene {
   private stageDirty = true;
   private cleanedUp = false;
   private audioDisposed = false;
+  private readonly seenKeyDownEvents = new WeakSet<KeyboardEvent>();
+  private readonly seenKeyUpEvents = new WeakSet<KeyboardEvent>();
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     this.onKeyDown(event);
@@ -2026,6 +2028,10 @@ export class ExploreScene extends Phaser.Scene {
     if (typeof window !== 'undefined') {
       window.addEventListener('blur', this.handleWindowBlur);
       window.addEventListener('contextmenu', this.handleWindowBlur);
+      window.removeEventListener('keydown', this.handleKeyDown, false);
+      window.removeEventListener('keyup', this.handleKeyUp, false);
+      window.addEventListener('keydown', this.handleKeyDown, false);
+      window.addEventListener('keyup', this.handleKeyUp, false);
     }
     if (!this.isPreview && typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
@@ -2054,8 +2060,6 @@ export class ExploreScene extends Phaser.Scene {
     this.input.on('pointermove', this.handleStagePointerMove);
     this.input.on('pointerout', this.handleStagePointerOut);
     this.input.on('gameout', this.handleStagePointerOut);
-    this.input.keyboard?.on('keydown', this.handleKeyDown);
-    this.input.keyboard?.on('keyup', this.handleKeyUp);
 
     this.events.off(Phaser.Scenes.Events.SHUTDOWN, this.handleSceneShutdown);
     this.events.off(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy);
@@ -3575,6 +3579,12 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private onKeyUp(event: KeyboardEvent): void {
+    if (typeof event === 'object' && event !== null && this.seenKeyUpEvents !== undefined) {
+      if (this.seenKeyUpEvents.has(event)) {
+        return;
+      }
+      this.seenKeyUpEvents.add(event);
+    }
     if (KEY_TO_DIR[event.code] === undefined) {
       return;
     }
@@ -3604,6 +3614,12 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private onKeyDown(event: KeyboardEvent): void {
+    if (typeof event === 'object' && event !== null && this.seenKeyDownEvents !== undefined) {
+      if (this.seenKeyDownEvents.has(event)) {
+        return;
+      }
+      this.seenKeyDownEvents.add(event);
+    }
     if (
       event.defaultPrevented ||
       event.ctrlKey ||
@@ -3662,9 +3678,13 @@ export class ExploreScene extends Phaser.Scene {
     const sanctuaryOpen = this.sanctuaryModal?.isOpen() === true;
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
     const isInteractiveTarget =
-      event.target instanceof HTMLButtonElement ||
-      (event.target instanceof HTMLElement &&
-        (event.target.tagName === 'A' ||
+      (typeof HTMLButtonElement !== 'undefined' &&
+        event.target instanceof HTMLButtonElement &&
+        event.target.tagName === 'BUTTON') ||
+      (typeof HTMLElement !== 'undefined' &&
+        event.target instanceof HTMLElement &&
+        (event.target.tagName === 'BUTTON' ||
+          event.target.tagName === 'A' ||
           event.target.getAttribute('role') === 'button' ||
           event.target.tabIndex >= 0));
 
@@ -3791,6 +3811,19 @@ export class ExploreScene extends Phaser.Scene {
 
     if (this.isBaseCampBlocking() && !codexOpen) {
       this.clearHeldMovement();
+      if (
+        shouldPreventStageKeyDefault(event.code, {
+          codexOpen,
+          settlementOpen,
+          shrineOfferOpen,
+          sanctuaryOpen,
+          pactReplaceOpen,
+          baseCampOpen: true,
+          isInteractiveTarget,
+        })
+      ) {
+        event.preventDefault?.();
+      }
       return;
     }
 
@@ -3828,6 +3861,13 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (
+      isInteractiveTarget &&
+      (event.code === 'Enter' || event.code === 'NumpadEnter' || event.code === 'Space')
+    ) {
+      return;
+    }
+
+    if (
       shouldPreventStageKeyDefault(event.code, {
         codexOpen,
         settlementOpen,
@@ -3836,10 +3876,11 @@ export class ExploreScene extends Phaser.Scene {
         isInteractiveTarget,
       })
     ) {
-      event.preventDefault();
+      event.preventDefault?.();
     }
 
     if (event.code === 'Escape' && !event.repeat) {
+      event.preventDefault?.();
       this.hud?.clearSkillInspect?.();
       this.vfx.skipBossIntro();
       this.stageDirty = true;
@@ -3851,9 +3892,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (this.battleOutroRemainingSec > 0 && isBattleOutroBlockedKey(event.code)) {
-      if (event.code === 'Space' || event.code === 'Enter' || event.code === 'Tab') {
-        event.preventDefault();
-      }
+      event.preventDefault?.();
       return;
     }
 
@@ -3864,6 +3903,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runState.pendingShrineOffer == null &&
       this.runState.pendingSanctuaryId == null
     ) {
+      event.preventDefault?.();
       // Ignore OS key-repeat events entirely; continuous walk is paced smoothly inside update()
       if (event.repeat) {
         return;
@@ -3887,7 +3927,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runState.battle !== null &&
       !this.isAnyModalOrPendingChoiceOpen()
     ) {
-      event.preventDefault();
+      event.preventDefault?.();
       const hasSkills = (this.currentVm.battle?.activeSkills?.length ?? 0) > 0;
       this.hud?.cycleSkillInspect?.();
       if (hasSkills) {
@@ -3901,7 +3941,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runState?.phase === 'battle' &&
       this.runState.battle !== null
     ) {
-      event.preventDefault();
+      event.preventDefault?.();
       if (!event.repeat) {
         this.cycleBattleTarget();
       }
@@ -3910,9 +3950,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const input = this.mapKeyToInput(event.code, event.repeat);
     if (input !== null) {
-      if (event.code === 'Enter') {
-        event.preventDefault();
-      }
+      event.preventDefault?.();
       if (input.type === 'attempt_pact') {
         this.requestAttemptPact();
         return;
@@ -7937,13 +7975,13 @@ export class ExploreScene extends Phaser.Scene {
     this.input?.off('pointermove', this.handleStagePointerMove);
     this.input?.off('pointerout', this.handleStagePointerOut);
     this.input?.off('gameout', this.handleStagePointerOut);
-    this.input?.keyboard?.off('keydown', this.handleKeyDown);
-    this.input?.keyboard?.off('keyup', this.handleKeyUp);
 
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.handlePageHide);
       window.removeEventListener('blur', this.handleWindowBlur);
       window.removeEventListener('contextmenu', this.handleWindowBlur);
+      window.removeEventListener('keydown', this.handleKeyDown, false);
+      window.removeEventListener('keyup', this.handleKeyUp, false);
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
