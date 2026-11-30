@@ -1,0 +1,1843 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
+import { drawRoomMarker } from '../src/render/emblems';
+import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
+import { PALETTE, contrastRatio, hexToRgb } from '../src/render/palette';
+import {
+  disposeTileCaches,
+  drawDungeonTile,
+  drawDungeonViewport,
+  type DungeonRenderCell,
+  type DungeonRenderView,
+} from '../src/render/tiles';
+
+// =============================================================================
+// Constants & Marker Groups
+// =============================================================================
+
+const LEGACY_ACTIVE_MARKERS = [
+  'entrance',
+  'encounter',
+  'relic',
+  'sanctuary',
+  'exit',
+  'boss',
+] as const satisfies readonly Exclude<RoomMarker, 'none'>[];
+
+const NEW_SPECIAL_MARKERS = [
+  'vault',
+  'trap',
+  'altar',
+  'elite',
+  'secret',
+] as const satisfies readonly Exclude<RoomMarker, 'none'>[];
+
+type LegacyActiveMarker = (typeof LEGACY_ACTIVE_MARKERS)[number];
+type NewSpecialMarker = (typeof NEW_SPECIAL_MARKERS)[number];
+
+const ALL_ACTIVE_MARKERS: readonly Exclude<RoomMarker, 'none'>[] = [
+  ...LEGACY_ACTIVE_MARKERS,
+  ...NEW_SPECIAL_MARKERS,
+];
+
+const ALL_MARKERS: readonly RoomMarker[] = ['none', ...ALL_ACTIVE_MARKERS];
+
+const MARKER_SIZES = [11, 16, 24, 32, 64] as const;
+const ALL_FLOORS: readonly FloorNumber[] = [1, 2, 3, 4, 5];
+
+const EXPECTED_NEW_PRIMARY_COLORS: Readonly<Record<NewSpecialMarker, string>> = {
+  vault: PALETTE.amberBright,
+  trap: PALETTE.dangerCoral,
+  altar: PALETTE.weaknessViolet,
+  elite: PALETTE.foeOchre,
+  secret: PALETTE.jadeBright,
+};
+
+const EXPECTED_LEGACY_PRIMARY_COLORS: Readonly<Record<LegacyActiveMarker, string>> = {
+  entrance: PALETTE.textPrimary,
+  encounter: PALETTE.foeOchre,
+  relic: PALETTE.jadeBright,
+  sanctuary: PALETTE.allyTeal,
+  exit: PALETTE.amberBright,
+  boss: PALETTE.dangerCoral,
+};
+
+// =============================================================================
+// Machado 2009 Severity 1.0 Linear-RGB CVD Simulation Helpers
+// =============================================================================
+
+type Matrix3x3 = readonly [
+  readonly [number, number, number],
+  readonly [number, number, number],
+  readonly [number, number, number],
+];
+
+const MACHADO_PROTAN: Matrix3x3 = [
+  [0.152286, 1.052583, -0.204868],
+  [0.114503, 0.786281, 0.099216],
+  [-0.003882, -0.048116, 1.051998],
+];
+
+const MACHADO_DEUTAN: Matrix3x3 = [
+  [0.367322, 0.860646, -0.227968],
+  [0.280085, 0.672501, 0.047413],
+  [-0.01182, 0.04294, 0.968881],
+];
+
+const MACHADO_TRITAN: Matrix3x3 = [
+  [1.255528, -0.076749, -0.178779],
+  [-0.078411, 0.930809, 0.147602],
+  [0.004733, 0.691367, 0.3039],
+];
+
+function channelToLinear(channel: number): number {
+  const c = channel / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function simulatedLuminance(hex: string, m: Matrix3x3): number {
+  const { r, g, b } = hexToRgb(hex);
+  const lr = channelToLinear(r);
+  const lg = channelToLinear(g);
+  const lb = channelToLinear(b);
+  const nr = Math.max(0, Math.min(1, m[0][0] * lr + m[0][1] * lg + m[0][2] * lb));
+  const ng = Math.max(0, Math.min(1, m[1][0] * lr + m[1][1] * lg + m[1][2] * lb));
+  const nb = Math.max(0, Math.min(1, m[2][0] * lr + m[2][1] * lg + m[2][2] * lb));
+  return 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+}
+
+function cvdContrastRatio(hexA: string, hexB: string, m: Matrix3x3): number {
+  const la = simulatedLuminance(hexA, m);
+  const lb = simulatedLuminance(hexB, m);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+// =============================================================================
+// Geometry-Aware Canvas2D Recording & Supersampled 1-Bit Rasterization Harness
+// =============================================================================
+
+interface PathPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+interface SubpathRecord {
+  readonly pts: PathPoint[];
+  closed: boolean;
+}
+
+interface RasterShape {
+  readonly type: 'fill' | 'stroke';
+  readonly subpaths: readonly SubpathRecord[];
+  readonly lineWidth: number;
+  readonly lineCap: string;
+  readonly lineJoin: string;
+  readonly miterLimit: number;
+}
+
+interface MarkerRecordedCtx {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly geometryOps: string[];
+  readonly coarseGeometryOps: string[];
+  readonly paintColors: string[];
+  readonly strokeColors: string[];
+  readonly fillColors: string[];
+  readonly dashCalls: readonly (readonly number[])[];
+  readonly strokedSubpaths: number[];
+  readonly minX: () => number;
+  readonly maxX: () => number;
+  readonly minY: () => number;
+  readonly maxY: () => number;
+  readonly maxStrokeExpandedExtent: (cx: number, cy: number) => number;
+  readonly rasterize1Bit: (cx: number, cy: number, size: number) => Float32Array;
+  readonly saveDepth: () => number;
+}
+
+function pointInPolygon(px: number, py: number, pts: readonly PathPoint[]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i]!.x;
+    const yi = pts[i]!.y;
+    const xj = pts[j]!.x;
+    const yj = pts[j]!.y;
+    if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function createMarkerRecordingCtx(): MarkerRecordedCtx {
+  const geometryOps: string[] = [];
+  const coarseGeometryOps: string[] = [];
+  const paintColors: string[] = [];
+  const strokeColors: string[] = [];
+  const fillColors: string[] = [];
+  const dashCalls: (readonly number[])[] = [];
+  const strokedSubpaths: number[] = [];
+  const shapes: RasterShape[] = [];
+
+  let depth = 0;
+  let tx = 0;
+  let ty = 0;
+  let currentLineWidth = 1;
+  let currentLineCap = 'butt';
+  let currentLineJoin = 'miter';
+  let currentMiterLimit = 10;
+  let currentStrokeStyle = '';
+  let currentFillStyle = '';
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let exactMinX = Number.POSITIVE_INFINITY;
+  let exactMaxX = Number.NEGATIVE_INFINITY;
+  let exactMinY = Number.POSITIVE_INFINITY;
+  let exactMaxY = Number.NEGATIVE_INFINITY;
+  let currentPathMoveCount = 0;
+
+  let currentSubpaths: SubpathRecord[] = [];
+  let activeSubpath: SubpathRecord | null = null;
+
+  interface StackFrame {
+    readonly tx: number;
+    readonly ty: number;
+    readonly lineWidth: number;
+    readonly lineCap: string;
+    readonly lineJoin: string;
+    readonly miterLimit: number;
+    readonly strokeStyle: string;
+    readonly fillStyle: string;
+  }
+  const stack: StackFrame[] = [];
+
+  const recordVertex = (wx: number, wy: number): void => {
+    if (wx < minX) minX = wx;
+    if (wx > maxX) maxX = wx;
+    if (wy < minY) minY = wy;
+    if (wy > maxY) maxY = wy;
+  };
+
+  const expandExactBounds = (wx: number, wy: number): void => {
+    if (wx < exactMinX) exactMinX = wx;
+    if (wx > exactMaxX) exactMaxX = wx;
+    if (wy < exactMinY) exactMinY = wy;
+    if (wy > exactMaxY) exactMaxY = wy;
+  };
+
+  const expandStrokeBounds = (
+    subpaths: readonly SubpathRecord[],
+    lw: number,
+    cap: string,
+    join: string,
+    miterLim: number,
+  ): void => {
+    const half = lw * 0.5;
+    for (const sp of subpaths) {
+      const pts = sp.pts;
+      const n = pts.length;
+      if (n === 0) continue;
+      for (let i = 0; i < n; i += 1) {
+        const pt = pts[i]!;
+        const px = pt.x;
+        const py = pt.y;
+        if (!sp.closed && (i === 0 || i === n - 1) && n >= 2) {
+          const neighbor = i === 0 ? pts[1]! : pts[n - 2]!;
+          const dx = px - neighbor.x;
+          const dy = py - neighbor.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const ux = dx / len;
+          const uy = dy / len;
+          const nx = -uy;
+          const ny = ux;
+          if (cap === 'square') {
+            expandExactBounds(px + (ux + nx) * half, py + (uy + ny) * half);
+            expandExactBounds(px + (ux - nx) * half, py + (uy - ny) * half);
+          } else if (cap === 'butt') {
+            expandExactBounds(px + nx * half, py + ny * half);
+            expandExactBounds(px - nx * half, py - ny * half);
+          } else {
+            expandExactBounds(px - half, py - half);
+            expandExactBounds(px + half, py + half);
+          }
+        } else {
+          const prev = pts[(i - 1 + n) % n];
+          const next = pts[(i + 1) % n];
+          if (prev !== undefined && next !== undefined && (sp.closed || (i > 0 && i < n - 1))) {
+            const v1x = px - prev.x;
+            const v1y = py - prev.y;
+            const v2x = next.x - px;
+            const v2y = next.y - py;
+            const l1 = Math.hypot(v1x, v1y);
+            const l2 = Math.hypot(v2x, v2y);
+            if (l1 > 1e-6 && l2 > 1e-6) {
+              const u1x = v1x / l1;
+              const u1y = v1y / l1;
+              const u2x = v2x / l2;
+              const u2y = v2y / l2;
+              const dot = -u1x * u2x + -u1y * u2y;
+              const sinHalf = Math.sqrt(Math.max(0, (1 - dot) * 0.5));
+              if (join === 'miter' && sinHalf > 1e-4 && 1 / sinHalf <= miterLim) {
+                const miterLen = half / sinHalf;
+                const bx = u1x - u2x;
+                const by = u1y - u2y;
+                const bl = Math.hypot(bx, by);
+                if (bl > 1e-6) {
+                  expandExactBounds(px + (bx / bl) * miterLen, py + (by / bl) * miterLen);
+                }
+              }
+            }
+          }
+          expandExactBounds(px - half, py - half);
+          expandExactBounds(px + half, py + half);
+        }
+      }
+    }
+  };
+
+  const mock = {
+    get strokeStyle(): string {
+      return currentStrokeStyle;
+    },
+    set strokeStyle(v: string) {
+      currentStrokeStyle = String(v);
+    },
+    get fillStyle(): string {
+      return currentFillStyle;
+    },
+    set fillStyle(v: string) {
+      currentFillStyle = String(v);
+    },
+    get lineWidth(): number {
+      return currentLineWidth;
+    },
+    set lineWidth(v: number) {
+      currentLineWidth = v;
+    },
+    get lineCap(): string {
+      return currentLineCap;
+    },
+    set lineCap(v: string) {
+      currentLineCap = v;
+    },
+    get lineJoin(): string {
+      return currentLineJoin;
+    },
+    set lineJoin(v: string) {
+      currentLineJoin = v;
+    },
+    get miterLimit(): number {
+      return currentMiterLimit;
+    },
+    set miterLimit(v: number) {
+      currentMiterLimit = v;
+    },
+    globalAlpha: 1,
+    save(): void {
+      depth += 1;
+      stack.push({
+        tx,
+        ty,
+        lineWidth: currentLineWidth,
+        lineCap: currentLineCap,
+        lineJoin: currentLineJoin,
+        miterLimit: currentMiterLimit,
+        strokeStyle: currentStrokeStyle,
+        fillStyle: currentFillStyle,
+      });
+    },
+    restore(): void {
+      depth -= 1;
+      const prev = stack.pop();
+      if (prev !== undefined) {
+        tx = prev.tx;
+        ty = prev.ty;
+        currentLineWidth = prev.lineWidth;
+        currentLineCap = prev.lineCap;
+        currentLineJoin = prev.lineJoin;
+        currentMiterLimit = prev.miterLimit;
+        currentStrokeStyle = prev.strokeStyle;
+        currentFillStyle = prev.fillStyle;
+      }
+    },
+    translate(dx: number, dy: number): void {
+      tx += dx;
+      ty += dy;
+    },
+    scale(): void {},
+    rotate(): void {},
+    beginPath(): void {
+      currentPathMoveCount = 0;
+      currentSubpaths = [];
+      activeSubpath = null;
+      geometryOps.push('beginPath');
+      coarseGeometryOps.push('beginPath');
+    },
+    closePath(): void {
+      if (activeSubpath !== null) {
+        activeSubpath.closed = true;
+      }
+      geometryOps.push('closePath');
+      coarseGeometryOps.push('closePath');
+    },
+    moveTo(x: number, y: number): void {
+      currentPathMoveCount += 1;
+      const wx = x + tx;
+      const wy = y + ty;
+      recordVertex(wx, wy);
+      activeSubpath = { pts: [{ x: wx, y: wy }], closed: false };
+      currentSubpaths.push(activeSubpath);
+      geometryOps.push(`M(${wx.toFixed(2)},${wy.toFixed(2)})`);
+      coarseGeometryOps.push(`M(${Math.round(wx)},${Math.round(wy)})`);
+    },
+    lineTo(x: number, y: number): void {
+      const wx = x + tx;
+      const wy = y + ty;
+      recordVertex(wx, wy);
+      if (activeSubpath === null) {
+        activeSubpath = { pts: [], closed: false };
+        currentSubpaths.push(activeSubpath);
+      }
+      activeSubpath.pts.push({ x: wx, y: wy });
+      geometryOps.push(`L(${wx.toFixed(2)},${wy.toFixed(2)})`);
+      coarseGeometryOps.push(`L(${Math.round(wx)},${Math.round(wy)})`);
+    },
+    arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, ccw = false): void {
+      const wx = x + tx;
+      const wy = y + ty;
+      let start = startAngle;
+      let end = endAngle;
+      if (!ccw) {
+        while (end < start) end += Math.PI * 2;
+      } else {
+        while (end > start) end -= Math.PI * 2;
+      }
+      const steps = Math.max(24, Math.ceil(Math.abs(end - start) * 16));
+      if (activeSubpath === null) {
+        activeSubpath = { pts: [], closed: false };
+        currentSubpaths.push(activeSubpath);
+      }
+      for (let i = 0; i <= steps; i += 1) {
+        const a = start + (end - start) * (i / steps);
+        const px = wx + Math.cos(a) * radius;
+        const py = wy + Math.sin(a) * radius;
+        recordVertex(px, py);
+        activeSubpath.pts.push({ x: px, y: py });
+      }
+      geometryOps.push(
+        `A(${wx.toFixed(2)},${wy.toFixed(2)},${radius.toFixed(2)},${startAngle.toFixed(2)},${endAngle.toFixed(2)},${ccw ? 1 : 0})`,
+      );
+      coarseGeometryOps.push(
+        `A(${Math.round(wx)},${Math.round(wy)},${Math.round(radius)},${startAngle.toFixed(1)},${endAngle.toFixed(1)})`,
+      );
+    },
+    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+      const wx = x + tx;
+      const wy = y + ty;
+      recordVertex(cpx + tx, cpy + ty);
+      recordVertex(wx, wy);
+      if (activeSubpath === null) {
+        activeSubpath = { pts: [], closed: false };
+        currentSubpaths.push(activeSubpath);
+      }
+      activeSubpath.pts.push({ x: wx, y: wy });
+      geometryOps.push(`Q(${(cpx + tx).toFixed(2)},${(cpy + ty).toFixed(2)},${wx.toFixed(2)},${wy.toFixed(2)})`);
+      coarseGeometryOps.push(`Q(${Math.round(wx)},${Math.round(wy)})`);
+    },
+    bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void {
+      const wx = x + tx;
+      const wy = y + ty;
+      recordVertex(cp1x + tx, cp1y + ty);
+      recordVertex(cp2x + tx, cp2y + ty);
+      recordVertex(wx, wy);
+      if (activeSubpath === null) {
+        activeSubpath = { pts: [], closed: false };
+        currentSubpaths.push(activeSubpath);
+      }
+      activeSubpath.pts.push({ x: wx, y: wy });
+      geometryOps.push(`C(${wx.toFixed(2)},${wy.toFixed(2)})`);
+      coarseGeometryOps.push(`C(${Math.round(wx)},${Math.round(wy)})`);
+    },
+    stroke(): void {
+      paintColors.push(currentStrokeStyle);
+      strokeColors.push(currentStrokeStyle);
+      strokedSubpaths.push(currentPathMoveCount);
+      const cloned: SubpathRecord[] = currentSubpaths.map((sp) => ({
+        pts: sp.pts.slice(),
+        closed: sp.closed,
+      }));
+      expandStrokeBounds(cloned, currentLineWidth, currentLineCap, currentLineJoin, currentMiterLimit);
+      shapes.push({
+        type: 'stroke',
+        subpaths: cloned,
+        lineWidth: currentLineWidth,
+        lineCap: currentLineCap,
+        lineJoin: currentLineJoin,
+        miterLimit: currentMiterLimit,
+      });
+      geometryOps.push('stroke');
+      coarseGeometryOps.push('stroke');
+    },
+    fill(): void {
+      paintColors.push(currentFillStyle);
+      fillColors.push(currentFillStyle);
+      const cloned: SubpathRecord[] = currentSubpaths.map((sp) => {
+        for (const pt of sp.pts) {
+          expandExactBounds(pt.x, pt.y);
+        }
+        return { pts: sp.pts.slice(), closed: true };
+      });
+      shapes.push({
+        type: 'fill',
+        subpaths: cloned,
+        lineWidth: 0,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+      });
+      geometryOps.push('fill');
+      coarseGeometryOps.push('fill');
+    },
+    strokeRect(x: number, y: number, w: number, h: number): void {
+      const wx0 = x + tx;
+      const wy0 = y + ty;
+      const wx1 = wx0 + w;
+      const wy1 = wy0 + h;
+      const half = currentLineWidth * 0.5;
+      recordVertex(wx0, wy0);
+      recordVertex(wx1, wy1);
+      expandExactBounds(wx0 - half, wy0 - half);
+      expandExactBounds(wx1 + half, wy1 + half);
+      shapes.push({
+        type: 'stroke',
+        subpaths: [
+          {
+            pts: [
+              { x: wx0, y: wy0 },
+              { x: wx1, y: wy0 },
+              { x: wx1, y: wy1 },
+              { x: wx0, y: wy1 },
+            ],
+            closed: true,
+          },
+        ],
+        lineWidth: currentLineWidth,
+        lineCap: 'square',
+        lineJoin: 'miter',
+        miterLimit: currentMiterLimit,
+      });
+      paintColors.push(currentStrokeStyle);
+      strokeColors.push(currentStrokeStyle);
+      geometryOps.push(`SR(${wx0.toFixed(2)},${wy0.toFixed(2)},${w.toFixed(2)},${h.toFixed(2)})`);
+      coarseGeometryOps.push(`SR(${Math.round(wx0)},${Math.round(wy0)},${Math.round(w)},${Math.round(h)})`);
+    },
+    fillRect(x: number, y: number, w: number, h: number): void {
+      const wx0 = x + tx;
+      const wy0 = y + ty;
+      const wx1 = wx0 + w;
+      const wy1 = wy0 + h;
+      recordVertex(wx0, wy0);
+      recordVertex(wx1, wy1);
+      expandExactBounds(wx0, wy0);
+      expandExactBounds(wx1, wy1);
+      shapes.push({
+        type: 'fill',
+        subpaths: [
+          {
+            pts: [
+              { x: wx0, y: wy0 },
+              { x: wx1, y: wy0 },
+              { x: wx1, y: wy1 },
+              { x: wx0, y: wy1 },
+            ],
+            closed: true,
+          },
+        ],
+        lineWidth: 0,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+      });
+      paintColors.push(currentFillStyle);
+      fillColors.push(currentFillStyle);
+      geometryOps.push(`FR(${wx0.toFixed(2)},${wy0.toFixed(2)},${w.toFixed(2)},${h.toFixed(2)})`);
+      coarseGeometryOps.push(`FR(${Math.round(wx0)},${Math.round(wy0)},${Math.round(w)},${Math.round(h)})`);
+    },
+    setLineDash(segments: readonly number[]): void {
+      dashCalls.push(segments);
+    },
+  };
+
+  const rasterize1Bit = (cx: number, cy: number, size: number): Float32Array => {
+    const dim = Math.max(1, Math.round(size));
+    const ss = dim <= 24 ? 4 : 2;
+    const grid = new Float32Array(dim * dim);
+    const originX = cx - size * 0.5;
+    const originY = cy - size * 0.5;
+    for (let py = 0; py < dim; py += 1) {
+      for (let px = 0; px < dim; px += 1) {
+        let hits = 0;
+        for (let sy = 0; sy < ss; sy += 1) {
+          for (let sx = 0; sx < ss; sx += 1) {
+            const x = originX + px + (sx + 0.5) / ss;
+            const y = originY + py + (sy + 0.5) / ss;
+            let covered = false;
+            for (const sh of shapes) {
+              if (sh.type === 'fill') {
+                for (const sp of sh.subpaths) {
+                  if (sp.pts.length >= 3 && pointInPolygon(x, y, sp.pts)) {
+                    covered = true;
+                    break;
+                  }
+                }
+              } else {
+                const half = sh.lineWidth * 0.5;
+                for (const sp of sh.subpaths) {
+                  const pts = sp.pts;
+                  const segCount = sp.closed ? pts.length : pts.length - 1;
+                  for (let i = 0; i < segCount; i += 1) {
+                    const p1 = pts[i]!;
+                    const p2 = pts[(i + 1) % pts.length]!;
+                    const isStart = !sp.closed && i === 0;
+                    const isEnd = !sp.closed && i === segCount - 1;
+                    const dx = p2.x - p1.x;
+                    const dy = p2.y - p1.y;
+                    const len = Math.hypot(dx, dy);
+                    if (len < 1e-6) continue;
+                    const ux = dx / len;
+                    const uy = dy / len;
+                    const proj = (x - p1.x) * ux + (y - p1.y) * uy;
+                    const perp = Math.abs(-(x - p1.x) * uy + (y - p1.y) * ux);
+                    if (proj >= 0 && proj <= len && perp <= half) {
+                      covered = true;
+                      break;
+                    }
+                    if (isStart && sh.lineCap === 'square' && proj >= -half && proj <= 0 && perp <= half) {
+                      covered = true;
+                      break;
+                    }
+                    if (isEnd && sh.lineCap === 'square' && proj >= len && proj <= len + half && perp <= half) {
+                      covered = true;
+                      break;
+                    }
+                    if (isStart && sh.lineCap === 'round' && Math.hypot(x - p1.x, y - p1.y) <= half) {
+                      covered = true;
+                      break;
+                    }
+                    if (isEnd && sh.lineCap === 'round' && Math.hypot(x - p2.x, y - p2.y) <= half) {
+                      covered = true;
+                      break;
+                    }
+                    if (!isStart && Math.hypot(x - p1.x, y - p1.y) <= half) {
+                      covered = true;
+                      break;
+                    }
+                  }
+                  if (covered) break;
+                }
+              }
+              if (covered) break;
+            }
+            if (covered) hits += 1;
+          }
+        }
+        grid[py * dim + px] = hits / (ss * ss);
+      }
+    }
+    return grid;
+  };
+
+  return {
+    ctx: mock as unknown as CanvasRenderingContext2D,
+    geometryOps,
+    coarseGeometryOps,
+    paintColors,
+    strokeColors,
+    fillColors,
+    dashCalls,
+    strokedSubpaths,
+    minX: () => minX,
+    maxX: () => maxX,
+    minY: () => minY,
+    maxY: () => maxY,
+    maxStrokeExpandedExtent: (cx: number, cy: number) => {
+      if (!Number.isFinite(exactMinX)) return 0;
+      return Math.max(
+        Math.abs(exactMinX - cx),
+        Math.abs(exactMaxX - cx),
+        Math.abs(exactMinY - cy),
+        Math.abs(exactMaxY - cy),
+      );
+    },
+    rasterize1Bit,
+    saveDepth: () => depth,
+  };
+}
+
+// =============================================================================
+// Spy DOM & Tile Viewport Recording Harness (for StaticDungeonCache Tests)
+// =============================================================================
+
+interface RecordedViewportOp {
+  readonly op: string;
+  readonly geometry: string;
+  readonly style?: string;
+  readonly x?: number;
+  readonly y?: number;
+}
+
+interface SpyTileCtxHandle {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly ops: RecordedViewportOp[];
+  readonly styles: string[];
+  readonly clipRects: Array<{ readonly x: number; readonly y: number; readonly w: number; readonly h: number }>;
+  readonly counts: {
+    stroke: number;
+    fill: number;
+    fillRect: number;
+    strokeRect: number;
+    clearRect: number;
+    clip: number;
+    drawImage: number;
+  };
+  readonly getSaveDepth: () => number;
+  readonly reset: () => void;
+}
+
+function createSpyTileCtx(): SpyTileCtxHandle {
+  const ops: RecordedViewportOp[] = [];
+  const styles: string[] = [];
+  const clipRects: Array<{ readonly x: number; readonly y: number; readonly w: number; readonly h: number }> = [];
+  let pendingRects: Array<{ readonly x: number; readonly y: number; readonly w: number; readonly h: number }> = [];
+  const counts = {
+    stroke: 0,
+    fill: 0,
+    fillRect: 0,
+    strokeRect: 0,
+    clearRect: 0,
+    clip: 0,
+    drawImage: 0,
+  };
+
+  let saveDepth = 0;
+  let fillStyle: unknown = '';
+  let strokeStyle: unknown = '';
+  let lineWidth = 1;
+  let globalAlpha = 1;
+  let globalCompositeOperation = 'source-over';
+  let tx = 0;
+  let ty = 0;
+
+  interface StackFrame {
+    fillStyle: unknown;
+    strokeStyle: unknown;
+    lineWidth: number;
+    globalAlpha: number;
+    globalCompositeOperation: string;
+    tx: number;
+    ty: number;
+  }
+  const stack: StackFrame[] = [];
+
+  const fmtStyle = (s: unknown): string => {
+    if (typeof s === 'string') return s;
+    if (s !== null && typeof s === 'object' && '__gradKey' in s) {
+      return String((s as { __gradKey: string }).__gradKey);
+    }
+    return 'obj';
+  };
+
+  const ctx = {
+    get fillStyle() {
+      return fillStyle;
+    },
+    set fillStyle(v: unknown) {
+      fillStyle = v;
+    },
+    get strokeStyle() {
+      return strokeStyle;
+    },
+    set strokeStyle(v: unknown) {
+      strokeStyle = v;
+    },
+    get lineWidth() {
+      return lineWidth;
+    },
+    set lineWidth(v: number) {
+      lineWidth = v;
+    },
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    miterLimit: 10,
+    get globalAlpha() {
+      return globalAlpha;
+    },
+    set globalAlpha(v: number) {
+      globalAlpha = v;
+    },
+    get globalCompositeOperation() {
+      return globalCompositeOperation;
+    },
+    set globalCompositeOperation(v: string) {
+      globalCompositeOperation = v;
+    },
+    save(): void {
+      saveDepth += 1;
+      stack.push({ fillStyle, strokeStyle, lineWidth, globalAlpha, globalCompositeOperation, tx, ty });
+      ops.push({ op: 'save', geometry: 'save' });
+    },
+    restore(): void {
+      saveDepth -= 1;
+      const prev = stack.pop();
+      if (prev !== undefined) {
+        fillStyle = prev.fillStyle;
+        strokeStyle = prev.strokeStyle;
+        lineWidth = prev.lineWidth;
+        globalAlpha = prev.globalAlpha;
+        globalCompositeOperation = prev.globalCompositeOperation;
+        tx = prev.tx;
+        ty = prev.ty;
+      }
+      ops.push({ op: 'restore', geometry: 'restore' });
+    },
+    translate(x: number, y: number): void {
+      tx += x;
+      ty += y;
+      ops.push({ op: 'translate', geometry: `translate(${x.toFixed(1)},${y.toFixed(1)})` });
+    },
+    scale(sx: number, sy: number): void {
+      ops.push({ op: 'scale', geometry: `scale(${sx.toFixed(2)},${sy.toFixed(2)})` });
+    },
+    rotate(a: number): void {
+      ops.push({ op: 'rotate', geometry: `rotate(${a.toFixed(2)})` });
+    },
+    beginPath(): void {
+      pendingRects = [];
+      ops.push({ op: 'beginPath', geometry: 'beginPath' });
+    },
+    closePath(): void {
+      ops.push({ op: 'closePath', geometry: 'closePath' });
+    },
+    moveTo(x: number, y: number): void {
+      ops.push({ op: 'moveTo', geometry: `M(${(x + tx).toFixed(1)},${(y + ty).toFixed(1)})`, x: x + tx, y: y + ty });
+    },
+    lineTo(x: number, y: number): void {
+      ops.push({ op: 'lineTo', geometry: `L(${(x + tx).toFixed(1)},${(y + ty).toFixed(1)})`, x: x + tx, y: y + ty });
+    },
+    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+      ops.push({
+        op: 'qCurve',
+        geometry: `Q(${(cpx + tx).toFixed(1)},${(cpy + ty).toFixed(1)},${(x + tx).toFixed(1)},${(y + ty).toFixed(1)})`,
+        x: x + tx,
+        y: y + ty,
+      });
+    },
+    bezierCurveTo(): void {
+      ops.push({ op: 'bezier', geometry: 'bezier' });
+    },
+    arc(x: number, y: number, r: number, s: number, e: number): void {
+      ops.push({
+        op: 'arc',
+        geometry: `A(${(x + tx).toFixed(1)},${(y + ty).toFixed(1)},${r.toFixed(1)},${s.toFixed(2)},${e.toFixed(2)})`,
+        x: x + tx,
+        y: y + ty,
+      });
+    },
+    rect(x: number, y: number, w: number, h: number): void {
+      const rx = x + tx;
+      const ry = y + ty;
+      pendingRects.push({ x: rx, y: ry, w, h });
+      ops.push({ op: 'rect', geometry: `R(${rx.toFixed(1)},${ry.toFixed(1)},${w.toFixed(1)},${h.toFixed(1)})`, x: rx, y: ry });
+    },
+    clip(): void {
+      counts.clip += 1;
+      for (const r of pendingRects) {
+        clipRects.push(r);
+      }
+      ops.push({ op: 'clip', geometry: 'clip' });
+    },
+    clearRect(x: number, y: number, w: number, h: number): void {
+      counts.clearRect += 1;
+      ops.push({ op: 'clearRect', geometry: `CR(${x.toFixed(1)},${y.toFixed(1)},${w.toFixed(1)},${h.toFixed(1)})` });
+    },
+    fillRect(x: number, y: number, w: number, h: number): void {
+      counts.fillRect += 1;
+      const s = fmtStyle(fillStyle);
+      styles.push(s);
+      ops.push({
+        op: 'fillRect',
+        geometry: `FR(${(x + tx).toFixed(1)},${(y + ty).toFixed(1)},${w.toFixed(1)},${h.toFixed(1)})`,
+        style: s,
+        x: x + tx,
+        y: y + ty,
+      });
+    },
+    strokeRect(x: number, y: number, w: number, h: number): void {
+      counts.strokeRect += 1;
+      const s = fmtStyle(strokeStyle);
+      styles.push(s);
+      ops.push({
+        op: 'strokeRect',
+        geometry: `SR(${(x + tx).toFixed(1)},${(y + ty).toFixed(1)},${w.toFixed(1)},${h.toFixed(1)})`,
+        style: s,
+        x: x + tx,
+        y: y + ty,
+      });
+    },
+    fill(): void {
+      counts.fill += 1;
+      const s = fmtStyle(fillStyle);
+      styles.push(s);
+      ops.push({ op: 'fill', geometry: 'fill', style: s });
+    },
+    stroke(): void {
+      counts.stroke += 1;
+      const s = fmtStyle(strokeStyle);
+      styles.push(s);
+      ops.push({ op: 'stroke', geometry: 'stroke', style: s });
+    },
+    drawImage(_img: unknown, dx: number, dy: number, dw?: number, dh?: number): void {
+      counts.drawImage += 1;
+      ops.push({
+        op: 'drawImage',
+        geometry:
+          dw !== undefined && dh !== undefined
+            ? `DI(${dx.toFixed(1)},${dy.toFixed(1)},${dw.toFixed(1)},${dh.toFixed(1)})`
+            : `DI(${dx.toFixed(1)},${dy.toFixed(1)})`,
+      });
+    },
+    setLineDash(): void {},
+    createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
+      const stops: string[] = [];
+      const grad = {
+        __gradKey: `L(${Math.round(x0)},${Math.round(y0)},${Math.round(x1)},${Math.round(y1)})`,
+        addColorStop(offset: number, color: string) {
+          stops.push(`${offset}:${color}`);
+          grad.__gradKey = `L(${stops.join(',')})`;
+        },
+      };
+      return grad as unknown as CanvasGradient;
+    },
+    createRadialGradient() {
+      const stops: string[] = [];
+      const grad = {
+        __gradKey: 'R()',
+        addColorStop(offset: number, color: string) {
+          stops.push(`${offset}:${color}`);
+          grad.__gradKey = `R(${stops.join(',')})`;
+        },
+      };
+      return grad as unknown as CanvasGradient;
+    },
+  } as unknown as CanvasRenderingContext2D;
+
+  return {
+    ctx,
+    ops,
+    styles,
+    clipRects,
+    counts,
+    getSaveDepth: () => saveDepth,
+    reset: () => {
+      ops.length = 0;
+      styles.length = 0;
+      clipRects.length = 0;
+      pendingRects = [];
+      counts.stroke = 0;
+      counts.fill = 0;
+      counts.fillRect = 0;
+      counts.strokeRect = 0;
+      counts.clearRect = 0;
+      counts.clip = 0;
+      counts.drawImage = 0;
+    },
+  };
+}
+
+interface FakeCanvasElement {
+  width: number;
+  height: number;
+  readonly ctxHandle: SpyTileCtxHandle;
+  getContext(kind: string): CanvasRenderingContext2D | null;
+}
+
+interface InstalledSpyDom {
+  readonly createdCanvases: FakeCanvasElement[];
+  readonly findStaticDungeonCanvas: (vpW?: number, vpH?: number) => FakeCanvasElement | undefined;
+  readonly restore: () => void;
+}
+
+function installSpyDom(): InstalledSpyDom {
+  const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const createdCanvases: FakeCanvasElement[] = [];
+
+  const fakeDocument = {
+    createElement(tag: string) {
+      if (tag.toLowerCase() === 'canvas') {
+        const ctxHandle = createSpyTileCtx();
+        const canvas: FakeCanvasElement = {
+          width: 0,
+          height: 0,
+          ctxHandle,
+          getContext(kind: string) {
+            return kind === '2d' ? ctxHandle.ctx : null;
+          },
+        };
+        createdCanvases.push(canvas);
+        return canvas;
+      }
+      return {};
+    },
+  };
+
+  Object.defineProperty(globalThis, 'document', {
+    value: fakeDocument,
+    configurable: true,
+    writable: true,
+  });
+
+  return {
+    createdCanvases,
+    findStaticDungeonCanvas: (vpW = VIEWPORT.width, vpH = VIEWPORT.height) =>
+      createdCanvases.find((c) => c.width > vpW && c.height > vpH),
+    restore: () => {
+      if (prevDocDesc === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+    },
+  };
+}
+
+function extractUniqueRgbaStrings(styles: readonly string[]): string[] {
+  const set = new Set<string>();
+  const re = /rgba\([^)]+\)/g;
+  for (const s of styles) {
+    let match: RegExpExecArray | null = re.exec(s);
+    while (match !== null) {
+      set.add(match[0]);
+      match = re.exec(s);
+    }
+    re.lastIndex = 0;
+  }
+  return Array.from(set).sort();
+}
+
+function buildMarkerTestDungeon(
+  width: number,
+  height: number,
+  overrideCell: (x: number, y: number) => Partial<DungeonRenderCell> | undefined,
+  floor: FloorNumber = 1,
+): DungeonRenderView {
+  const cells: DungeonRenderCell[] = [];
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const isBorder = x === 0 || y === 0 || x === width - 1 || y === height - 1;
+      const base: DungeonRenderCell = {
+        x,
+        y,
+        walkable: !isBorder,
+        fog: isBorder ? 'explored' : 'visible',
+        marker: 'none',
+        hasLantern: false,
+      };
+      const patch = overrideCell(x, y);
+      cells.push(patch !== undefined ? { ...base, ...patch } : base);
+    }
+  }
+  return {
+    floor,
+    width,
+    height,
+    playerX: Math.floor(width / 2),
+    playerY: Math.floor(height / 2),
+    cells,
+  };
+}
+
+function extractTileClipSignature(
+  ops: readonly RecordedViewportOp[],
+  tileX: number,
+  tileY: number,
+  tileSize: number,
+): string[] {
+  // Find every drawDungeonTile clipped block matching exact rect (tileX, tileY, tileSize, tileSize),
+  // skipping the outer tryIncrementalStaticPatch wrapper (which immediately follows clip with clearRect).
+  const targetRect = `R(${tileX.toFixed(1)},${tileY.toFixed(1)},${tileSize.toFixed(1)},${tileSize.toFixed(1)})`;
+  const blocks: string[][] = [];
+  for (let i = 0; i < ops.length; i += 1) {
+    if (
+      ops[i]?.op === 'save' &&
+      ops[i + 1]?.op === 'beginPath' &&
+      ops[i + 2]?.op === 'rect' &&
+      ops[i + 2]?.geometry === targetRect &&
+      ops[i + 3]?.op === 'clip' &&
+      ops[i + 4]?.op !== 'clearRect'
+    ) {
+      const block: string[] = [];
+      let depth = 1;
+      block.push('save');
+      let j = i + 1;
+      while (j < ops.length && depth > 0) {
+        const cur = ops[j]!;
+        if (cur.op === 'save') depth += 1;
+        else if (cur.op === 'restore') depth -= 1;
+        block.push(cur.style !== undefined ? `${cur.op}:${cur.geometry}:${cur.style}` : `${cur.op}:${cur.geometry}`);
+        j += 1;
+      }
+      blocks.push(block);
+    }
+  }
+  return blocks[blocks.length - 1] ?? [];
+}
+
+let activeDom: InstalledSpyDom | null = null;
+
+afterEach(() => {
+  disposeTileCaches();
+  if (activeDom !== null) {
+    activeDom.restore();
+    activeDom = null;
+  }
+});
+
+// =============================================================================
+// 1. Exhaustive Geometry, Bounds, Colorblind-Safe 1-Bit Uniqueness & Purity
+// =============================================================================
+
+describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/24/32/64px)', () => {
+  it('draws all 11 active markers with balanced saveDepth, strict bounding-box containment, and 1-bit monochrome purity at 11/16/24/32/64px', () => {
+    const cx = 48;
+    const cy = 48;
+    const sharedDashRefs = new Set<readonly number[]>();
+
+    for (const size of MARKER_SIZES) {
+      const half = size * 0.5;
+      for (const marker of ALL_ACTIVE_MARKERS) {
+        // 1. Default color mode
+        const col = createMarkerRecordingCtx();
+        drawRoomMarker(col.ctx, marker, cx, cy, size);
+        expect(col.saveDepth(), `${marker} color @${size}px saveDepth`).toBe(0);
+        expect(col.paintColors.length, `${marker} color @${size}px painted`).toBeGreaterThan(0);
+        expect(col.minX(), `${marker} color @${size}px minX`).toBeGreaterThanOrEqual(cx - half - 0.01);
+        expect(col.maxX(), `${marker} color @${size}px maxX`).toBeLessThanOrEqual(cx + half + 0.01);
+        expect(col.minY(), `${marker} color @${size}px minY`).toBeGreaterThanOrEqual(cy - half - 0.01);
+        expect(col.maxY(), `${marker} color @${size}px maxY`).toBeLessThanOrEqual(cy + half + 0.01);
+
+        // 2. Strict 1-bit monochrome mode (default textPrimary)
+        const mono = createMarkerRecordingCtx();
+        drawRoomMarker(mono.ctx, marker, cx, cy, size, { monochrome: true });
+        expect(mono.saveDepth(), `${marker} mono @${size}px saveDepth`).toBe(0);
+        expect(mono.paintColors.length, `${marker} mono @${size}px painted`).toBeGreaterThan(0);
+        const monoPalette = new Set(mono.paintColors);
+        expect(monoPalette.size, `${marker} mono @${size}px single color`).toBe(1);
+        expect(monoPalette.has(PALETTE.textPrimary), `${marker} mono @${size}px textPrimary`).toBe(true);
+        for (const c of mono.paintColors) {
+          expect(c.startsWith('rgba('), `${marker} mono @${size}px no rgba`).toBe(false);
+        }
+        expect(mono.minX(), `${marker} mono @${size}px minX`).toBeGreaterThanOrEqual(cx - half - 0.01);
+        expect(mono.maxX(), `${marker} mono @${size}px maxX`).toBeLessThanOrEqual(cx + half + 0.01);
+        expect(mono.minY(), `${marker} mono @${size}px minY`).toBeGreaterThanOrEqual(cy - half - 0.01);
+        expect(mono.maxY(), `${marker} mono @${size}px maxY`).toBeLessThanOrEqual(cy + half + 0.01);
+
+        // 3. Strict 1-bit monochrome with custom override color
+        const customMono = createMarkerRecordingCtx();
+        drawRoomMarker(customMono.ctx, marker, cx, cy, size, { monochrome: true, color: PALETTE.amberBright });
+        expect(customMono.saveDepth()).toBe(0);
+        expect(new Set(customMono.paintColors)).toEqual(new Set([PALETTE.amberBright]));
+
+        // 4. All 5 new markers also keep EXACT cap/miter stroke-expanded extents strictly inside [-size/2, +size/2]
+        if ((NEW_SPECIAL_MARKERS as readonly string[]).includes(marker)) {
+          expect(
+            mono.maxStrokeExpandedExtent(cx, cy),
+            `${marker} @${size}px exact stroke/cap/miter extent must fit inside size/2=${half}`,
+          ).toBeLessThanOrEqual(half + 0.01);
+          expect(
+            col.maxStrokeExpandedExtent(cx, cy),
+            `${marker} color @${size}px exact stroke/cap/miter extent must fit inside size/2=${half}`,
+          ).toBeLessThanOrEqual(half + 0.01);
+        }
+
+        // Track shared EMPTY_LINE_DASH reference (zero per-call array allocations, zero dash reliance)
+        for (const segs of [...col.dashCalls, ...mono.dashCalls]) {
+          expect(segs.length, `${marker} @${size}px must not use setLineDash patterns`).toBe(0);
+          sharedDashRefs.add(segs);
+        }
+      }
+    }
+
+    // Minimap cell icons can render down to 7px..14px (src/ui/hud.ts) — verify zero cap/miter clipping even at 7/8/9/10/12/14px!
+    for (const miniSize of [7, 8, 9, 10, 12, 14] as const) {
+      const half = miniSize * 0.5;
+      for (const marker of NEW_SPECIAL_MARKERS) {
+        const rec = createMarkerRecordingCtx();
+        drawRoomMarker(rec.ctx, marker, cx, cy, miniSize, { monochrome: true });
+        expect(rec.saveDepth()).toBe(0);
+        expect(
+          rec.maxStrokeExpandedExtent(cx, cy),
+          `${marker} minimap @${miniSize}px exact stroke/cap/miter extent must fit inside ${half}`,
+        ).toBeLessThanOrEqual(half + 0.01);
+      }
+    }
+
+    expect(sharedDashRefs.size).toBe(1);
+  });
+
+  it('produces 11/11 mutually distinct pure-geometry AND rasterized 1-bit pixel silhouettes in monochrome:true mode at EVERY size (11, 16, 24, 32, 64px)', () => {
+    for (const size of MARKER_SIZES) {
+      const exactSignatures = new Map<string, string>();
+      const coarsePixelSignatures = new Map<string, string>();
+      const bitmapSignatures = new Map<string, string>();
+      const bitmaps = new Map<string, Uint8Array>();
+
+      for (const marker of ALL_ACTIVE_MARKERS) {
+        const rec = createMarkerRecordingCtx();
+        drawRoomMarker(rec.ctx, marker, 32, 32, size, { monochrome: true });
+
+        const exactSig = rec.geometryOps.join('|');
+        const coarseSig = rec.coarseGeometryOps.join('|');
+        const grid = rec.rasterize1Bit(32, 32, size);
+        const binary = new Uint8Array(grid.length);
+        let bitStr = '';
+        let litCount = 0;
+        for (let k = 0; k < grid.length; k += 1) {
+          const on = grid[k]! >= 0.35 ? 1 : 0;
+          binary[k] = on;
+          bitStr += on === 1 ? '1' : '0';
+          litCount += on;
+        }
+        expect(litCount, `${marker} @${size}px must rasterize visible 1-bit foreground pixels`).toBeGreaterThan(8);
+
+        expect(
+          exactSignatures.has(exactSig),
+          `@${size}px exact monochrome geometry collision between "${marker}" and "${exactSignatures.get(exactSig)}"`,
+        ).toBe(false);
+        exactSignatures.set(exactSig, marker);
+
+        expect(
+          coarsePixelSignatures.has(coarseSig),
+          `@${size}px integer-pixel silhouette collision between "${marker}" and "${coarsePixelSignatures.get(coarseSig)}"`,
+        ).toBe(false);
+        coarsePixelSignatures.set(coarseSig, marker);
+
+        expect(
+          bitmapSignatures.has(bitStr),
+          `@${size}px 1-bit RASTERIZED BITMAP collision between "${marker}" and "${bitmapSignatures.get(bitStr)}"`,
+        ).toBe(false);
+        bitmapSignatures.set(bitStr, marker);
+        bitmaps.set(marker, binary);
+      }
+
+      expect(exactSignatures.size, `@${size}px exact distinct monochrome silhouettes`).toBe(11);
+      expect(coarsePixelSignatures.size, `@${size}px coarse-pixel distinct monochrome silhouettes`).toBe(11);
+      expect(bitmapSignatures.size, `@${size}px 1-bit rasterized distinct silhouettes`).toBe(11);
+
+      // Pairwise 1-bit pixel separation across all 55 pairs (no two markers collapse into near-identical bitmaps)
+      const maxAllowedIou = size === 11 ? 0.62 : 0.57;
+      const minRequiredHamming = size === 11 ? 18 : size === 16 ? 38 : 60;
+      for (let i = 0; i < ALL_ACTIVE_MARKERS.length; i += 1) {
+        for (let j = i + 1; j < ALL_ACTIVE_MARKERS.length; j += 1) {
+          const mA = ALL_ACTIVE_MARKERS[i]!;
+          const mB = ALL_ACTIVE_MARKERS[j]!;
+          const a = bitmaps.get(mA)!;
+          const b = bitmaps.get(mB)!;
+          let inter = 0;
+          let union = 0;
+          let hamming = 0;
+          for (let k = 0; k < a.length; k += 1) {
+            if (a[k] === 1 && b[k] === 1) inter += 1;
+            if (a[k] === 1 || b[k] === 1) union += 1;
+            if (a[k] !== b[k]) hamming += 1;
+          }
+          const iou = union > 0 ? inter / union : 0;
+          expect(
+            iou,
+            `@${size}px 1-bit IoU(${mA}, ${mB})=${iou.toFixed(3)} exceeds ${maxAllowedIou}`,
+          ).toBeLessThanOrEqual(maxAllowedIou);
+          expect(
+            hamming,
+            `@${size}px 1-bit Hamming(${mA}, ${mB})=${hamming} below ${minRequiredHamming}`,
+          ).toBeGreaterThanOrEqual(minRequiredHamming);
+        }
+      }
+    }
+
+    // Explicit 1-bit negative-space legibility checks at 11px minimap legend scale:
+    // 1) vault must preserve BOTH an open upper chamber row (y=3) AND open lower margin row (y=7) inside its square frame
+    const vaultRec = createMarkerRecordingCtx();
+    drawRoomMarker(vaultRec.ctx, 'vault', 5.5, 5.5, 11, { monochrome: true });
+    const vaultGrid = vaultRec.rasterize1Bit(5.5, 5.5, 11);
+    for (const interiorX of [3, 4, 5, 6, 7]) {
+      expect(vaultGrid[3 * 11 + interiorX], `vault @11px open upper chamber (${interiorX},3)`).toBeLessThan(0.25);
+      expect(vaultGrid[7 * 11 + interiorX], `vault @11px open lower margin (${interiorX},7)`).toBeLessThan(0.25);
+    }
+
+    // 2) trap must preserve a crisp open gap row (y=7) between the opposing snare jaws and pressure-plate baseline
+    const trapRec = createMarkerRecordingCtx();
+    drawRoomMarker(trapRec.ctx, 'trap', 5.5, 5.5, 11, { monochrome: true });
+    const trapGrid = trapRec.rasterize1Bit(5.5, 5.5, 11);
+    for (let x = 0; x < 11; x += 1) {
+      expect(trapGrid[7 * 11 + x], `trap @11px open gap above baseline (${x},7)`).toBeLessThan(0.25);
+    }
+
+    // 3) elite must preserve an open horizontal gap separating the 3-prong crown from the crossed halberds at 16px
+    const eliteRec = createMarkerRecordingCtx();
+    drawRoomMarker(eliteRec.ctx, 'elite', 8, 8, 16, { monochrome: true });
+    const eliteGrid = eliteRec.rasterize1Bit(8, 8, 16);
+    for (let x = 0; x < 16; x += 1) {
+      expect(eliteGrid[6 * 16 + x], `elite @16px open gap under crown (${x},6)`).toBeLessThan(0.25);
+    }
+  });
+
+  it('enforces explicit multi-segment geometry for secret (zero setLineDash) and exact locked PALETTE colors for all 11 markers', () => {
+    for (const marker of NEW_SPECIAL_MARKERS) {
+      const rec = createMarkerRecordingCtx();
+      drawRoomMarker(rec.ctx, marker, 32, 32, 24);
+      const expectedPrimary = EXPECTED_NEW_PRIMARY_COLORS[marker];
+      expect(rec.paintColors.includes(expectedPrimary), `${marker} must paint primary ${expectedPrimary}`).toBe(true);
+
+      if (marker === 'elite') {
+        expect(new Set(rec.paintColors)).toEqual(new Set([PALETTE.foeOchre, PALETTE.amberBright]));
+        // Custom color override suppresses secondary pip to honor caller tint cleanly
+        const tinted = createMarkerRecordingCtx();
+        drawRoomMarker(tinted.ctx, 'elite', 32, 32, 24, { color: PALETTE.textPrimary });
+        expect(new Set(tinted.paintColors)).toEqual(new Set([PALETTE.textPrimary]));
+      } else {
+        expect(new Set(rec.paintColors)).toEqual(new Set([expectedPrimary]));
+      }
+    }
+
+    // Secret marker explicitly draws 3 separate broken doorframe segments without setLineDash
+    // and succeeds identically on minimal Canvas2D stubs where ctx.setLineDash is undefined
+    const secretRec = createMarkerRecordingCtx();
+    drawRoomMarker(secretRec.ctx, 'secret', 32, 32, 24, { monochrome: true });
+    expect(secretRec.dashCalls.every((d) => d.length === 0)).toBe(true);
+    expect(secretRec.strokedSubpaths.length).toBe(1);
+    expect(secretRec.strokedSubpaths[0]).toBe(3);
+    expect(secretRec.fillColors.length).toBe(1);
+
+    const noDashRec = createMarkerRecordingCtx();
+    Reflect.deleteProperty(noDashRec.ctx as unknown as Record<string, unknown>, 'setLineDash');
+    drawRoomMarker(noDashRec.ctx, 'secret', 32, 32, 24, { monochrome: true });
+    expect(noDashRec.saveDepth()).toBe(0);
+    expect(noDashRec.geometryOps).toEqual(secretRec.geometryOps);
+
+    // All 6 legacy active markers keep their exact primary colors, stroke/fill structure, and deterministic output intact
+    const expectedLegacyStrokeFill: Readonly<Record<LegacyActiveMarker, readonly [number, number]>> = {
+      entrance: [1, 0],
+      encounter: [2, 0],
+      relic: [1, 2],
+      sanctuary: [1, 1],
+      exit: [2, 0],
+      boss: [2, 1],
+    };
+    for (const marker of LEGACY_ACTIVE_MARKERS) {
+      const recA = createMarkerRecordingCtx();
+      const recB = createMarkerRecordingCtx();
+      drawRoomMarker(recA.ctx, marker, 32, 32, 24);
+      drawRoomMarker(recB.ctx, marker, 32, 32, 24);
+      expect(recA.geometryOps).toEqual(recB.geometryOps);
+      expect(recA.paintColors).toEqual(recB.paintColors);
+      expect(recA.paintColors.includes(EXPECTED_LEGACY_PRIMARY_COLORS[marker])).toBe(true);
+      const [expStrokes, expFills] = expectedLegacyStrokeFill[marker];
+      expect(recA.strokeColors.length, `legacy ${marker} stroke count`).toBe(expStrokes);
+      expect(recA.fillColors.length, `legacy ${marker} fill count`).toBe(expFills);
+    }
+
+    // Boss keeps its amberPrimary inner diamond in default color mode and pure 1-bit in monochrome
+    const bossColor = createMarkerRecordingCtx();
+    drawRoomMarker(bossColor.ctx, 'boss', 32, 32, 24);
+    expect(new Set(bossColor.paintColors)).toEqual(new Set([PALETTE.dangerCoral, PALETTE.amberPrimary]));
+  });
+
+  it('safely no-ops on marker="none" and degenerate non-positive or non-finite inputs', () => {
+    const rec = createMarkerRecordingCtx();
+
+    for (const size of MARKER_SIZES) {
+      drawRoomMarker(rec.ctx, 'none', 16, 16, size);
+      drawRoomMarker(rec.ctx, 'none', 16, 16, size, { monochrome: true });
+    }
+
+    for (const marker of ALL_ACTIVE_MARKERS) {
+      drawRoomMarker(rec.ctx, marker, 16, 16, 0);
+      drawRoomMarker(rec.ctx, marker, 16, 16, -12);
+      drawRoomMarker(rec.ctx, marker, 16, 16, Number.NaN);
+      drawRoomMarker(rec.ctx, marker, 16, 16, Number.POSITIVE_INFINITY);
+      drawRoomMarker(rec.ctx, marker, Number.NaN, 16, 24);
+      drawRoomMarker(rec.ctx, marker, 16, Number.NEGATIVE_INFINITY, 24);
+    }
+
+    expect(rec.geometryOps.length).toBe(0);
+    expect(rec.paintColors.length).toBe(0);
+    expect(rec.saveDepth()).toBe(0);
+
+    // Invalid lineWidth gracefully falls back to default stroke width without throwing
+    for (const marker of NEW_SPECIAL_MARKERS) {
+      for (const badLw of [0, -3, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const safe = createMarkerRecordingCtx();
+        drawRoomMarker(safe.ctx, marker, 24, 24, 24, { lineWidth: badLw });
+        expect(safe.saveDepth()).toBe(0);
+        expect(safe.paintColors.length).toBeGreaterThan(0);
+      }
+    }
+
+    // Corrupted / unknown runtime marker value safely no-ops without crashing in both drawRoomMarker & drawDungeonTile
+    const unknownMarker = 'corrupted_unknown_marker' as unknown as RoomMarker;
+    const unknownEmblemRec = createMarkerRecordingCtx();
+    drawRoomMarker(unknownEmblemRec.ctx, unknownMarker, 24, 24, 24);
+    expect(unknownEmblemRec.saveDepth()).toBe(0);
+    expect(unknownEmblemRec.paintColors.length).toBe(0);
+
+    const unknownTileRec = createSpyTileCtx();
+    drawDungeonTile(
+      unknownTileRec.ctx,
+      { floor: 1, gridX: 2, gridY: 2, walkable: true, fog: 'visible', marker: unknownMarker, hasLantern: false },
+      0,
+      0,
+      48,
+      0.5,
+    );
+    expect(unknownTileRec.getSaveDepth()).toBe(0);
+  });
+});
+
+// =============================================================================
+// 2. WCAG 2.1 AA Contrast & Machado 2009 CVD Guards Across All 5 Floors
+// =============================================================================
+
+describe('New room markers: WCAG 2.1 AA (>= 4.5:1) & Machado P/D/T CVD contrast across all 5 floors', () => {
+  it('clears >= 4.5:1 in Normal vision AND Protanopia / Deuteranopia / Tritanopia on every floorBase & floorWash (1F-5F)', () => {
+    const cvdModes = [
+      ['Protanopia', MACHADO_PROTAN],
+      ['Deuteranopia', MACHADO_DEUTAN],
+      ['Tritanopia', MACHADO_TRITAN],
+    ] as const;
+
+    for (const marker of NEW_SPECIAL_MARKERS) {
+      // Extract actual rendered colors directly from drawRoomMarker
+      const rec = createMarkerRecordingCtx();
+      drawRoomMarker(rec.ctx, marker, 32, 32, 24);
+      const renderedHexes = Array.from(new Set(rec.paintColors)).filter((c) => /^#[0-9A-F]{6}$/i.test(c));
+      expect(renderedHexes.length, `${marker} must paint valid hex palette tokens`).toBeGreaterThan(0);
+
+      for (const fgHex of renderedHexes) {
+        for (const floor of ALL_FLOORS) {
+          const p = FLOOR_THEMES[floor].palette;
+          for (const [surfaceName, bgHex] of [
+            ['floorBase', p.floorBase],
+            ['floorWash', p.floorWash],
+          ] as const) {
+            const normalCr = contrastRatio(fgHex, bgHex);
+            expect(
+              normalCr,
+              `${marker} (${fgHex}) on ${floor}F ${surfaceName} (${bgHex}) Normal CR=${normalCr.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(4.5);
+
+            for (const [modeName, matrix] of cvdModes) {
+              const cvdCr = cvdContrastRatio(fgHex, bgHex, matrix);
+              expect(
+                cvdCr,
+                `${marker} (${fgHex}) on ${floor}F ${surfaceName} (${bgHex}) [${modeName}] CR=${cvdCr.toFixed(2)}`,
+              ).toBeGreaterThanOrEqual(4.5);
+            }
+          }
+        }
+      }
+    }
+  });
+});
+
+// =============================================================================
+// 3. Dungeon Tile & Incremental Static Cache Patching (Uint16Array 4-Bit Marker)
+// =============================================================================
+
+describe('Dungeon tile & viewport static cache: all 12 RoomMarkers, 4-bit packing & zero WITH_ALPHA_CACHE churn', () => {
+  it('renders all 12 RoomMarkers deterministically across all 5 floors, suppresses hidden fog, and causes zero WITH_ALPHA_CACHE churn on all 5 new markers', () => {
+    const fogStates: readonly FogState[] = ['hidden', 'explored', 'visible'];
+    const sampleTimes = [0, 0.17, 0.43, 1.19, 2.71] as const;
+
+    for (const floor of ALL_FLOORS) {
+      for (const fog of fogStates) {
+        for (const marker of ALL_MARKERS) {
+          const recA = createSpyTileCtx();
+          const recB = createSpyTileCtx();
+          const input = { floor, gridX: 3, gridY: 4, walkable: true, fog, marker, hasLantern: false };
+          drawDungeonTile(recA.ctx, input, 0, 0, 48, 0.6);
+          drawDungeonTile(recB.ctx, input, 0, 0, 48, 0.6);
+          expect(recA.getSaveDepth()).toBe(0);
+          expect(recA.ops).toEqual(recB.ops);
+        }
+      }
+
+      // Hidden fog must strictly suppress every new special marker (identical to marker='none')
+      const hiddenPlain = createSpyTileCtx();
+      drawDungeonTile(
+        hiddenPlain.ctx,
+        { floor, gridX: 2, gridY: 2, walkable: true, fog: 'hidden', marker: 'none', hasLantern: false },
+        0,
+        0,
+        48,
+        0.5,
+      );
+      for (const marker of NEW_SPECIAL_MARKERS) {
+        const hiddenMarker = createSpyTileCtx();
+        drawDungeonTile(
+          hiddenMarker.ctx,
+          { floor, gridX: 2, gridY: 2, walkable: true, fog: 'hidden', marker, hasLantern: false },
+          0,
+          0,
+          48,
+          0.5,
+        );
+        expect(hiddenMarker.ops, `${floor}F hidden ${marker} must not leak`).toEqual(hiddenPlain.ops);
+      }
+    }
+
+    // Zero WITH_ALPHA_CACHE continuous-float churn across animation frames for all 5 new markers
+    // (disable player light fallback gradient via non-finite player coords so only floor/marker rgba strings are observed)
+    for (const marker of NEW_SPECIAL_MARKERS) {
+      let refTileRgba: string[] | null = null;
+      let refViewportRgba: string[] | null = null;
+      const baseDungeon = buildMarkerTestDungeon(
+        9,
+        7,
+        (x, y) => (x === 3 && y === 3 ? { marker, fog: 'visible' } : undefined),
+        3,
+      );
+      const dungeon: DungeonRenderView = {
+        ...baseDungeon,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+      };
+
+      for (const t of sampleTimes) {
+        const tileRec = createSpyTileCtx();
+        drawDungeonTile(
+          tileRec.ctx,
+          { floor: 3, gridX: 3, gridY: 3, walkable: true, fog: 'visible', marker, hasLantern: false },
+          0,
+          0,
+          48,
+          t,
+        );
+        expect(tileRec.getSaveDepth()).toBe(0);
+        const tileRgba = extractUniqueRgbaStrings(tileRec.styles);
+        if (refTileRgba === null) refTileRgba = tileRgba;
+        else expect(tileRgba, `drawDungeonTile ${marker} at t=${t} must not churn withAlpha`).toEqual(refTileRgba);
+
+        const vpRec = createSpyTileCtx();
+        drawDungeonViewport(vpRec.ctx, dungeon, VIEWPORT.width, VIEWPORT.height, t, { skipPlayerToken: true });
+        expect(vpRec.getSaveDepth()).toBe(0);
+        const vpRgba = extractUniqueRgbaStrings(vpRec.styles);
+        if (refViewportRgba === null) refViewportRgba = vpRgba;
+        else expect(vpRgba, `drawDungeonViewport ${marker} at t=${t} must not churn withAlpha`).toEqual(refViewportRgba);
+      }
+    }
+  });
+
+  it('cleanly detects and incrementally patches every 4-bit marker transition (including 3-bit collision pairs trap:8<->none:0, altar:9<->entrance:1, elite:10<->encounter:2, secret:11<->relic:3) with bit-for-bit cold redraw parity', () => {
+    const w = 14;
+    const h = 10;
+    const rawTileSize = Math.floor(
+      Math.min((VIEWPORT.width * 0.72) / w, (VIEWPORT.height * 0.76) / h),
+    );
+    const tileSize = Math.max(48, Math.min(64, rawTileSize));
+    const pad = tileSize * 2;
+    const baseOriginX = Math.round(VIEWPORT.width * 0.5 - (Math.floor(w / 2) + 0.5) * tileSize);
+    const baseOriginY = Math.round(VIEWPORT.height * 0.5 - (Math.floor(h / 2) + 0.5) * tileSize);
+    const drawOriginX = baseOriginX + pad;
+    const drawOriginY = baseOriginY + pad;
+
+    const targetX = 4;
+    const targetY = 4;
+    const targetPxX = drawOriginX + targetX * tileSize;
+    const targetPxY = drawOriginY + targetY * tileSize;
+
+    const transitions: readonly {
+      readonly from: RoomMarker;
+      readonly to: RoomMarker;
+      readonly fog?: FogState;
+      readonly label: string;
+    }[] = [
+      { from: 'vault', to: 'none', label: 'vault(7) -> none(0)' },
+      { from: 'trap', to: 'none', label: 'trap(8) -> none(0) [old 3-bit collision!]' },
+      { from: 'trap', to: 'none', fog: 'explored', label: 'explored trap(8) -> none(0) [old 3-bit collision!]' },
+      { from: 'none', to: 'trap', label: 'none(0) -> trap(8) [old 3-bit collision!]' },
+      { from: 'vault', to: 'altar', label: 'vault(7) -> altar(9)' },
+      { from: 'altar', to: 'entrance', label: 'altar(9) -> entrance(1) [old 3-bit collision!]' },
+      { from: 'elite', to: 'encounter', label: 'elite(10) -> encounter(2) [old 3-bit collision!]' },
+      { from: 'secret', to: 'relic', label: 'secret(11) -> relic(3) [old 3-bit collision!]' },
+      { from: 'secret', to: 'none', label: 'secret(11) -> none(0)' },
+      { from: 'altar', to: 'none', label: 'altar(9) -> none(0)' },
+      { from: 'elite', to: 'none', label: 'elite(10) -> none(0)' },
+      { from: 'vault', to: 'boss', label: 'static vault(7) -> animated boss(6)' },
+      { from: 'boss', to: 'trap', label: 'animated boss(6) -> static trap(8)' },
+      { from: 'trap', to: 'exit', label: 'static trap(8) -> animated exit(5)' },
+      { from: 'exit', to: 'secret', label: 'animated exit(5) -> static secret(11)' },
+    ];
+
+    for (const tc of transitions) {
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+        activeDom = null;
+      }
+
+      const tileFog: FogState = tc.fog ?? 'visible';
+      const v0 = buildMarkerTestDungeon(
+        w,
+        h,
+        (x, y) => (x === targetX && y === targetY ? { marker: tc.from, fog: tileFog } : undefined),
+        2,
+      );
+      const v1 = buildMarkerTestDungeon(
+        w,
+        h,
+        (x, y) => (x === targetX && y === targetY ? { marker: tc.to, fog: tileFog } : undefined),
+        2,
+      );
+
+      // 1. Incremental update v0 -> v1
+      activeDom = installSpyDom();
+      const incMain = createSpyTileCtx();
+      drawDungeonViewport(incMain.ctx, v0, VIEWPORT.width, VIEWPORT.height, 0.1, { skipPlayerToken: true });
+      const staticCanvas = activeDom.findStaticDungeonCanvas()!;
+      expect(staticCanvas, `${tc.label}: static canvas created`).toBeDefined();
+      const fullBuildStrokes = staticCanvas.ctxHandle.counts.stroke;
+
+      staticCanvas.ctxHandle.reset();
+      drawDungeonViewport(incMain.ctx, v1, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+      expect(incMain.getSaveDepth(), `${tc.label}: main saveDepth`).toBe(0);
+      expect(staticCanvas.ctxHandle.getSaveDepth(), `${tc.label}: static saveDepth`).toBe(0);
+
+      // Must take incremental dirty-patch fast path (clearRect === 1, far fewer strokes than full redraw)
+      expect(staticCanvas.ctxHandle.counts.clearRect, `${tc.label}: dirty patch must run`).toBe(1);
+      expect(staticCanvas.ctxHandle.counts.stroke, `${tc.label}: must not trigger full redraw`).toBeLessThan(
+        fullBuildStrokes * 0.25,
+      );
+      const patchedTileSig = extractTileClipSignature(staticCanvas.ctxHandle.ops, targetPxX, targetPxY, tileSize);
+      expect(patchedTileSig.length, `${tc.label}: target tile repainted`).toBeGreaterThan(5);
+
+      // 2. Cold full redraw reference for v1 must match the patched target tile bit-for-bit!
+      disposeTileCaches();
+      activeDom.restore();
+      activeDom = installSpyDom();
+      const refMain = createSpyTileCtx();
+      drawDungeonViewport(refMain.ctx, v1, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+      const refCanvas = activeDom.findStaticDungeonCanvas()!;
+      const refTileSig = extractTileClipSignature(refCanvas.ctxHandle.ops, targetPxX, targetPxY, tileSize);
+
+      expect(patchedTileSig, `${tc.label}: patched tile must match cold redraw bit-for-bit`).toEqual(refTileSig);
+    }
+  });
+
+  it('cycles all 12 RoomMarkers sequentially on a visible tile without missed patches, suppresses hidden marker flips, and keeps hasLantern isolated from CELL_STATE_NEIGHBOR_MASK', () => {
+    const w = 12;
+    const h = 8;
+    activeDom = installSpyDom();
+    const main = createSpyTileCtx();
+
+    // Cold build starting with 'none'
+    drawDungeonViewport(
+      main.ctx,
+      buildMarkerTestDungeon(w, h, (x, y) => (x === 4 && y === 4 ? { marker: 'none' } : undefined), 4),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.0,
+      { skipPlayerToken: true },
+    );
+    const staticCanvas = activeDom.findStaticDungeonCanvas()!;
+    expect(staticCanvas).toBeDefined();
+
+    // Cycle through every remaining marker and back to 'none' -> EVERY step must trigger dirty patch!
+    const cycle: readonly RoomMarker[] = [...ALL_ACTIVE_MARKERS, 'none'];
+    for (let i = 0; i < cycle.length; i += 1) {
+      const marker = cycle[i]!;
+      staticCanvas.ctxHandle.reset();
+      drawDungeonViewport(
+        main.ctx,
+        buildMarkerTestDungeon(w, h, (x, y) => (x === 4 && y === 4 ? { marker } : undefined), 4),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        (i + 1) * 0.1,
+        { skipPlayerToken: true },
+      );
+      expect(main.getSaveDepth()).toBe(0);
+      expect(staticCanvas.ctxHandle.getSaveDepth()).toBe(0);
+      expect(staticCanvas.ctxHandle.counts.clearRect, `cycle step -> ${marker} must dirty-patch`).toBe(1);
+    }
+
+    // Hidden cell flipping trap(8) <-> none(0) must NOT trigger any static patch (zero fog leak)
+    const hiddenBase = buildMarkerTestDungeon(
+      w,
+      h,
+      (x, y) => (x === 2 && y === 2 ? { fog: 'hidden', marker: 'trap' } : undefined),
+      4,
+    );
+    drawDungeonViewport(main.ctx, hiddenBase, VIEWPORT.width, VIEWPORT.height, 2.0, { skipPlayerToken: true });
+    staticCanvas.ctxHandle.reset();
+    const hiddenNext = buildMarkerTestDungeon(
+      w,
+      h,
+      (x, y) => (x === 2 && y === 2 ? { fog: 'hidden', marker: 'none' } : undefined),
+      4,
+    );
+    drawDungeonViewport(main.ctx, hiddenNext, VIEWPORT.width, VIEWPORT.height, 2.1, { skipPlayerToken: true });
+    expect(staticCanvas.ctxHandle.counts.clearRect).toBe(0);
+
+    // Toggling hasLantern (bit 7 = 0x80) on a visible cell must dirty ONLY that 1 cell (NOT 5 cells via old 0x87 mask!)
+    const lanternOff = buildMarkerTestDungeon(
+      w,
+      h,
+      (x, y) => (x === 5 && y === 4 ? { hasLantern: false, marker: 'vault' } : undefined),
+      4,
+    );
+    drawDungeonViewport(main.ctx, lanternOff, VIEWPORT.width, VIEWPORT.height, 3.0, { skipPlayerToken: true });
+    staticCanvas.ctxHandle.reset();
+    const lanternOn = buildMarkerTestDungeon(
+      w,
+      h,
+      (x, y) => (x === 5 && y === 4 ? { hasLantern: true, marker: 'vault' } : undefined),
+      4,
+    );
+    drawDungeonViewport(main.ctx, lanternOn, VIEWPORT.width, VIEWPORT.height, 3.1, { skipPlayerToken: true });
+    expect(staticCanvas.ctxHandle.counts.clearRect).toBe(1);
+    // Clip path for dirty patch contains exactly 1 cell rect + 1 drawDungeonTile rect = 2 clip rects (NOT 10!)
+    expect(staticCanvas.ctxHandle.clipRects.length).toBe(2);
+  });
+
+  it('hits steady-state StaticDungeonCache with 0 redraws & 0 WITH_ALPHA_CACHE churn, handles scroll-shift + simultaneous trap disarm, and triggers full rebuild on floor swap', () => {
+    const w = 14;
+    const h = 10;
+    activeDom = installSpyDom();
+    const main = createSpyTileCtx();
+
+    // Place all 5 new special markers simultaneously on floor 1
+    const baseView = buildMarkerTestDungeon(
+      w,
+      h,
+      (x, y) => {
+        if (x === 3 && y === 3) return { marker: 'vault' };
+        if (x === 4 && y === 3) return { marker: 'trap' };
+        if (x === 5 && y === 3) return { marker: 'altar' };
+        if (x === 6 && y === 3) return { marker: 'elite' };
+        if (x === 7 && y === 3) return { marker: 'secret' };
+        return undefined;
+      },
+      1,
+    );
+    const noPlayerView: DungeonRenderView = {
+      ...baseView,
+      playerX: Number.NaN,
+      playerY: Number.NaN,
+    };
+
+    // Cold build
+    drawDungeonViewport(main.ctx, noPlayerView, VIEWPORT.width, VIEWPORT.height, 0.0, { skipPlayerToken: true });
+    const staticCanvas = activeDom.findStaticDungeonCanvas()!;
+    expect(staticCanvas).toBeDefined();
+    const coldStrokes = staticCanvas.ctxHandle.counts.stroke;
+    expect(coldStrokes).toBeGreaterThan(20);
+
+    // 1. Steady-state hits across multiple frames & new object refs with identical cell content:
+    //    0 static redraws, 0 clearRects, and identical rgba style set (zero WITH_ALPHA_CACHE churn on real cached path)
+    let steadyRgbaRef: string[] | null = null;
+    for (const t of [0.17, 0.43, 1.29, 2.83] as const) {
+      staticCanvas.ctxHandle.reset();
+      main.reset();
+      const clonedSameContent: DungeonRenderView = {
+        ...noPlayerView,
+        cells: noPlayerView.cells.map((c) => ({ ...c })),
+      };
+      drawDungeonViewport(main.ctx, clonedSameContent, VIEWPORT.width, VIEWPORT.height, t, { skipPlayerToken: true });
+      expect(main.getSaveDepth()).toBe(0);
+      expect(staticCanvas.ctxHandle.counts.clearRect, `steady frame t=${t}: 0 dirty patches`).toBe(0);
+      expect(staticCanvas.ctxHandle.counts.stroke, `steady frame t=${t}: 0 static strokes`).toBe(0);
+      const rgba = extractUniqueRgbaStrings(main.styles);
+      if (steadyRgbaRef === null) steadyRgbaRef = rgba;
+      else expect(rgba, `cached viewport steady frame t=${t}: 0 WITH_ALPHA_CACHE churn`).toEqual(steadyRgbaRef);
+    }
+
+    // 2. Scroll-shift + simultaneous trap(8) -> none(0) change on a large grid where camera shifts beyond cache pad
+    disposeTileCaches();
+    activeDom.restore();
+    activeDom = installSpyDom();
+    const shiftMain = createSpyTileCtx();
+    const shiftW = 24;
+    const shiftH = 16;
+    const shiftBase = buildMarkerTestDungeon(
+      shiftW,
+      shiftH,
+      (x, y) => (x === 10 && y === 8 ? { marker: 'trap' } : undefined),
+      3,
+    );
+    const shiftV0: DungeonRenderView = { ...shiftBase, playerX: 8, playerY: 8 };
+    drawDungeonViewport(shiftMain.ctx, shiftV0, VIEWPORT.width, VIEWPORT.height, 0.0, { skipPlayerToken: true });
+    const shiftStatic = activeDom.findStaticDungeonCanvas()!;
+    const shiftColdStrokes = shiftStatic.ctxHandle.counts.stroke;
+
+    shiftStatic.ctxHandle.reset();
+    // Move player by 3 tiles (> 2-tile pad) to force integer-pixel scroll-shift AND disarm trap(8) -> none(0) in same frame
+    const shiftV1: DungeonRenderView = {
+      ...buildMarkerTestDungeon(
+        shiftW,
+        shiftH,
+        (x, y) => (x === 10 && y === 8 ? { marker: 'none' } : undefined),
+        3,
+      ),
+      playerX: 11,
+      playerY: 8,
+    };
+    drawDungeonViewport(shiftMain.ctx, shiftV1, VIEWPORT.width, VIEWPORT.height, 0.1, { skipPlayerToken: true });
+    expect(shiftMain.getSaveDepth()).toBe(0);
+    expect(shiftStatic.ctxHandle.getSaveDepth()).toBe(0);
+    // Incremental scroll-shift copies staticCanvas via drawImage, then dirty-patches newly exposed strips + disarmed trap tile
+    expect(shiftStatic.ctxHandle.counts.drawImage).toBe(1);
+    expect(shiftStatic.ctxHandle.counts.clearRect).toBe(1);
+    expect(shiftStatic.ctxHandle.counts.stroke).toBeLessThan(shiftColdStrokes * 0.75);
+
+    // 3. Cross-floor transition (3F -> 5F) with new markers present must skip incremental patch and run full rebuild
+    shiftStatic.ctxHandle.reset();
+    const floor5View: DungeonRenderView = {
+      ...shiftV1,
+      floor: 5,
+    };
+    drawDungeonViewport(shiftMain.ctx, floor5View, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+    expect(shiftMain.getSaveDepth()).toBe(0);
+    expect(shiftStatic.ctxHandle.getSaveDepth()).toBe(0);
+    expect(shiftStatic.ctxHandle.counts.clearRect, 'floor swap must run full redraw, not incremental clearRect').toBe(0);
+    expect(shiftStatic.ctxHandle.counts.stroke, 'floor swap must redraw full viewport').toBeGreaterThan(
+      shiftColdStrokes * 0.5,
+    );
+  });
+
+  it('verifies Uint16Array static state packing, zero incremental heap allocations, and strict redline hygiene across edited render modules', () => {
+    const tilesSrc = fs.readFileSync(path.resolve('src/render/tiles.ts'), 'utf8');
+    expect(tilesSrc).toContain('Uint16Array');
+    expect(tilesSrc).toContain('CELL_STATE_PRESENT = 0x100');
+
+    const patchStart = tilesSrc.indexOf('function tryIncrementalStaticPatch(');
+    const patchEnd = tilesSrc.indexOf('\nfunction canUseStaticViewportCache(', patchStart);
+    expect(patchStart).toBeGreaterThan(-1);
+    expect(patchEnd).toBeGreaterThan(patchStart);
+    const patchBody = tilesSrc.slice(patchStart, patchEnd);
+    expect(patchBody).not.toContain('new Uint16Array');
+    expect(patchBody).not.toContain('new Uint8Array');
+    expect(patchBody).not.toContain('new Map');
+
+    // Redlines across all 3 edited source modules
+    const ownedFiles = ['src/render/coords.ts', 'src/render/emblems.ts', 'src/render/tiles.ts'];
+    for (const rel of ownedFiles) {
+      const src = fs.readFileSync(path.resolve(rel), 'utf8');
+      expect(src, `${rel}: no @ts-ignore`).not.toContain('@ts-ignore');
+      expect(src, `${rel}: no eslint-disable`).not.toContain('eslint-disable');
+      expect(src, `${rel}: no Math.random`).not.toContain('Math.random');
+      expect(src, `${rel}: no Date.now`).not.toContain('Date.now');
+      expect(src, `${rel}: no explicit any type`).not.toMatch(/:\s*any\b|\bas\s+any\b/);
+    }
+  });
+});

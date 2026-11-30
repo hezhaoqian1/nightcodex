@@ -230,6 +230,11 @@ const MARKER_SEAL_STYLES: Readonly<Record<ActiveRoomMarker, MarkerSealStyle>> = 
   sanctuary: { ringAccent: PALETTE.jadeBright },
   exit: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
   boss: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
+  vault: { ringAccent: PALETTE.amberBright },
+  trap: { ringAccent: PALETTE.dangerCoral },
+  altar: { ringAccent: PALETTE.weaknessViolet },
+  elite: { ringAccent: PALETTE.foeOchre },
+  secret: { ringAccent: PALETTE.jadeBright },
 };
 
 function normalizeTime(timeSec?: number): number {
@@ -920,6 +925,9 @@ function drawFloorRoomSeal(
   }
 
   const style = MARKER_SEAL_STYLES[tile.marker];
+  if (style === undefined) {
+    return;
+  }
   const scale = size / TILE_METRICS.size;
   const cx = x + size * 0.5;
   const cy = y + size * 0.5;
@@ -1762,20 +1770,23 @@ function fillLocalLinearGradientRect(
   ctx.restore();
 }
 
-// Packed per-cell static-cache state (1 byte per grid cell):
-//   bit 7 (0x80): cell present in dungeon.cells (1 = present, 0 = absent)
-//   bit 6 (0x40): hasLantern (0 | 1)
-//   bits 5..3 (0x38): marker code (0..7)
-//   bits 2..1 (0x06): fog code (0 = hidden, 1 = explored, 2 = visible)
-//   bit 0 (0x01): walkable (0 | 1)
-const CELL_STATE_PRESENT = 0x80;
+// Packed per-cell static-cache state (2 bytes per grid cell in Uint16Array):
+//   bit 8 (0x100): cell present in dungeon.cells (1 = present, 0 = absent)
+//   bit 7 (0x080): hasLantern (0 | 1)
+//   bits 6..3 (0x078): marker code (0..15; 0..11 RoomMarker values, 15 fallback)
+//   bits 2..1 (0x006): fog code (0 = hidden, 1 = explored, 2 = visible)
+//   bit 0 (0x001): walkable (0 | 1)
+const CELL_STATE_PRESENT = 0x100;
+const CELL_STATE_LANTERN_MASK = 0x80;
 const CELL_STATE_FOG_MASK = 0x06;
 const CELL_STATE_WALKABLE_MASK = 0x01;
-const CELL_STATE_NEIGHBOR_MASK = 0x87; // present | fog | walkable (all fields read by Pass 2 cardinal neighbors)
+const CELL_STATE_NEIGHBOR_MASK =
+  CELL_STATE_PRESENT | CELL_STATE_FOG_MASK | CELL_STATE_WALKABLE_MASK; // 0x107: present | fog | walkable (all fields read by Pass 2 cardinal neighbors)
 const MAX_CACHED_GRID_CELLS = 65536;
 const INCREMENTAL_DIRTY_FLOOR_RATIO = 0.4;
 const INCREMENTAL_WALKABLE_DIFF_RATIO = 0.1;
 const EMPTY_UINT8 = new Uint8Array(0);
+const EMPTY_UINT16 = new Uint16Array(0);
 
 function encodeFogCode(fog: FogState): number {
   return fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
@@ -1797,18 +1808,28 @@ function encodeMarkerCode(marker: RoomMarker): number {
       return 5;
     case 'boss':
       return 6;
-    default:
+    case 'vault':
       return 7;
+    case 'trap':
+      return 8;
+    case 'altar':
+      return 9;
+    case 'elite':
+      return 10;
+    case 'secret':
+      return 11;
+    default:
+      return 15;
   }
 }
 
 function packCellState(cell: DungeonRenderCell): number {
   return (
     CELL_STATE_PRESENT |
-    (cell.hasLantern ? 0x40 : 0) |
-    ((encodeMarkerCode(cell.marker) & 0x07) << 3) |
+    (cell.hasLantern ? CELL_STATE_LANTERN_MASK : 0) |
+    ((encodeMarkerCode(cell.marker) & 0x0f) << 3) |
     ((encodeFogCode(cell.fog) & 0x03) << 1) |
-    (cell.walkable ? 1 : 0)
+    (cell.walkable ? CELL_STATE_WALKABLE_MASK : 0)
   );
 }
 
@@ -1858,7 +1879,7 @@ function computeDungeonStaticSignature(
       ((cell.y & 0x1ff) << 9) |
       ((cell.walkable ? 1 : 0) << 8) |
       (encodeFogCode(cell.fog) << 6) |
-      (encodeMarkerCode(cell.marker) << 2) |
+      ((encodeMarkerCode(cell.marker) & 0x0f) << 2) |
       (cell.hasLantern ? 1 : 0);
     h1 = Math.imul(h1 ^ packed, 0x01000193);
     h2 = Math.imul(h2 ^ (packed + 0x517cc1b7), 0x85ebca6b);
@@ -1893,8 +1914,8 @@ interface StaticDungeonCache {
   readonly gridWidth: number;
   readonly gridHeight: number;
   hasValidGrid: boolean;
-  prevCellStates: Uint8Array;
-  nextCellStates: Uint8Array;
+  prevCellStates: Uint16Array;
+  nextCellStates: Uint16Array;
   dirtyFlags: Uint8Array;
   gridCells: Array<DungeonRenderCell | undefined>;
   readonly dirtyDrawCells: DungeonRenderCell[];
@@ -2271,7 +2292,7 @@ function tryIncrementalStaticPatch(
       : undefined;
   const showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
 
-  // Swap pre-allocated Uint8Array state snapshots in place (zero per-step allocations).
+  // Swap pre-allocated Uint16Array state snapshots in place (zero per-step allocations).
   prevCache.prevCellStates = nextStates;
   prevCache.nextCellStates = prevStates;
   prevCache.dungeon = dungeon;
@@ -3024,14 +3045,14 @@ export function drawDungeonViewport(
       const prevCellStates = isGridEligible
         ? canReuseBuffers
           ? prevCache.prevCellStates
-          : new Uint8Array(totalGridCells)
-        : EMPTY_UINT8;
+          : new Uint16Array(totalGridCells)
+        : EMPTY_UINT16;
       const nextCellStates =
         hasOffscreen && isGridEligible
           ? canReuseBuffers
             ? prevCache.nextCellStates
-            : new Uint8Array(totalGridCells)
-          : EMPTY_UINT8;
+            : new Uint16Array(totalGridCells)
+          : EMPTY_UINT16;
       const dirtyFlags =
         hasOffscreen && isGridEligible
           ? canReuseBuffers
