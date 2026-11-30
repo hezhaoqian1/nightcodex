@@ -4402,9 +4402,9 @@
   }
 
   .nc-party-slot {
-    min-height: 108px;
-    padding: 9px 8px 4px;
-    gap: 2px;
+    min-height: 112px;
+    padding: 9px 8px 5px;
+    gap: 3px;
   }
 
   .nc-party-slot--active {
@@ -4440,6 +4440,10 @@
   }
 
   .nc-slot-content {
+    gap: 4px;
+  }
+
+  .nc-party-slot--active .nc-slot-content {
     gap: 2px;
   }
 
