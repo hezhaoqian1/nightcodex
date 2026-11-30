@@ -24,6 +24,7 @@ import {
   type RunState,
   type SkillDef,
   type SpeciesDef,
+  type TrapKind,
   type UnlockRuleDef,
 } from '../sim/index';
 import {
@@ -41,6 +42,7 @@ import {
   updateHubSelection,
   type EvaluatedUnlockRule,
   type HubLastRunSummary,
+  type HubRunLoadoutOptions,
   type HubSelectionInput,
   type HubSelectionResult,
   type MetaEvaluationResult,
@@ -62,6 +64,7 @@ export {
   updateHubSelection,
   type EvaluatedUnlockRule,
   type HubLastRunSummary,
+  type HubRunLoadoutOptions,
   type HubSelectionInput,
   type HubSelectionResult,
   type MetaEvaluationResult,
@@ -198,6 +201,29 @@ const VALID_INPUT_TYPES: ReadonlySet<string> = new Set([
 ]);
 const VALID_SANCTUARY_CHOICES: ReadonlySet<string> = new Set(['kindle', 'meditate', 'leave']);
 const VALID_VAULT_CHOICES: ReadonlySet<string> = new Set(['plunder', 'skim', 'leave']);
+const VALID_TRAP_KINDS: ReadonlySet<string> = new Set([
+  'spike_plate',
+  'ember_vent',
+  'corrode_snare',
+]);
+const VALID_TRAP_NODE_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'pos',
+  'kind',
+  'triggered',
+  'disarmed',
+  'visible',
+]);
+const VALID_TRAP_TRIGGERED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'trapId',
+  'kind',
+  'pos',
+  'actorUid',
+  'damage',
+  'chargeGained',
+  'hostilityDelta',
+]);
 
 function safeNonNegInt(value: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -315,6 +341,10 @@ const MAX_SANCTUARIES = 64;
 const MAX_VAULTS = 4;
 const MAX_VAULT_ALERT_RADIUS = 64;
 const MAX_VAULT_PLUNDER_HOSTILITY_DELTA = 8;
+const MAX_TRAPS = 16;
+const MAX_TRAP_DAMAGE = 20;
+const MAX_TRAP_CHARGE_GAINED = 1;
+const MAX_TRAP_HOSTILITY_DELTA = 10;
 const MAX_BATTLE_ENEMIES = 16;
 const MAX_RELICS = 256;
 const MAX_STARTING_RELICS = 4;
@@ -1217,6 +1247,7 @@ interface ValidatedRoomShape {
   readonly y: number;
   readonly width: number;
   readonly height: number;
+  readonly center: { readonly x: number; readonly y: number };
   readonly kind: string;
 }
 
@@ -1345,6 +1376,46 @@ function isValidVaultNode(
   }
   const pos = value['pos'] as { readonly x: number; readonly y: number };
   return tiles[pos.y * width + pos.x] !== 'wall';
+}
+
+function isValidTrapNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+): value is {
+  readonly id: string;
+  readonly pos: { readonly x: number; readonly y: number };
+  readonly kind: TrapKind;
+  readonly triggered: boolean;
+  readonly disarmed: boolean;
+  readonly visible: boolean;
+} {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length !== VALID_TRAP_NODE_KEYS.size || !keys.every((k) => VALID_TRAP_NODE_KEYS.has(k))) {
+    return false;
+  }
+  const pos = value['pos'];
+  const kind = value['kind'];
+  if (
+    !isValidNonEmptyId(value['id']) ||
+    !isPointInBounds(pos, width, height) ||
+    !isPlainRecord(pos) ||
+    Object.keys(pos).length !== 2 ||
+    typeof kind !== 'string' ||
+    !VALID_TRAP_KINDS.has(kind) ||
+    typeof value['triggered'] !== 'boolean' ||
+    typeof value['disarmed'] !== 'boolean' ||
+    typeof value['visible'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const typedPos = pos as { readonly x: number; readonly y: number };
+  const tile = tiles[typedPos.y * width + typedPos.x];
+  return tile !== 'wall' && tile !== 'stairs_down';
 }
 
 function isValidCodexSnapshot(
@@ -1599,11 +1670,17 @@ function computeReachableTileMask(
   width: number,
   height: number,
   start: { readonly x: number; readonly y: number },
+  blockedMask?: Uint8Array,
 ): Uint8Array {
   const total = width * height;
   const visited = new Uint8Array(total);
   const startIdx = start.y * width + start.x;
-  if (startIdx < 0 || startIdx >= total || tiles[startIdx] === 'wall') {
+  if (
+    startIdx < 0 ||
+    startIdx >= total ||
+    tiles[startIdx] === 'wall' ||
+    (blockedMask !== undefined && blockedMask[startIdx] === 1)
+  ) {
     return visited;
   }
   const queue = new Int32Array(total);
@@ -1617,28 +1694,44 @@ function computeReachableTileMask(
     const cy = (cur - cx) / width;
     if (cx > 0) {
       const ni = cur - 1;
-      if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+      if (
+        visited[ni] === 0 &&
+        tiles[ni] !== 'wall' &&
+        (blockedMask === undefined || blockedMask[ni] === 0)
+      ) {
         visited[ni] = 1;
         queue[tail++] = ni;
       }
     }
     if (cx + 1 < width) {
       const ni = cur + 1;
-      if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+      if (
+        visited[ni] === 0 &&
+        tiles[ni] !== 'wall' &&
+        (blockedMask === undefined || blockedMask[ni] === 0)
+      ) {
         visited[ni] = 1;
         queue[tail++] = ni;
       }
     }
     if (cy > 0) {
       const ni = cur - width;
-      if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+      if (
+        visited[ni] === 0 &&
+        tiles[ni] !== 'wall' &&
+        (blockedMask === undefined || blockedMask[ni] === 0)
+      ) {
         visited[ni] = 1;
         queue[tail++] = ni;
       }
     }
     if (cy + 1 < height) {
       const ni = cur + width;
-      if (visited[ni] === 0 && tiles[ni] !== 'wall') {
+      if (
+        visited[ni] === 0 &&
+        tiles[ni] !== 'wall' &&
+        (blockedMask === undefined || blockedMask[ni] === 0)
+      ) {
         visited[ni] = 1;
         queue[tail++] = ni;
       }
@@ -2467,6 +2560,239 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
   }
 
+  const trapMode = value['trapMode'];
+  if (trapMode !== undefined && typeof trapMode !== 'boolean') {
+    return false;
+  }
+
+  const traps = dungeon['traps'];
+  if (trapMode === true && traps === undefined) {
+    return false;
+  }
+  let validTraps:
+    | readonly {
+        readonly id: string;
+        readonly pos: { readonly x: number; readonly y: number };
+        readonly kind: TrapKind;
+        readonly triggered: boolean;
+        readonly disarmed: boolean;
+        readonly visible: boolean;
+      }[]
+    | undefined;
+  if (traps !== undefined) {
+    if (trapMode !== true || !Array.isArray(traps) || traps.length > MAX_TRAPS) {
+      return false;
+    }
+    const seenTrapIds = new Set<string>();
+    const seenTrapPos = new Set<number>();
+    const spawnRooms = dungeonRooms.filter((r) => r.kind === 'spawn');
+    const stairsRooms = dungeonRooms.filter((r) => r.kind === 'stairs');
+    const checked: {
+      readonly id: string;
+      readonly pos: { readonly x: number; readonly y: number };
+      readonly kind: TrapKind;
+      readonly triggered: boolean;
+      readonly disarmed: boolean;
+      readonly visible: boolean;
+    }[] = [];
+    const activeTrapMask = new Uint8Array(width * height);
+    let activeTrapCount = 0;
+
+    for (const node of traps) {
+      if (!isValidTrapNode(node, width, height, tiles)) {
+        return false;
+      }
+      if (seenTrapIds.has(node.id)) {
+        return false;
+      }
+      const tIdx = node.pos.y * width + node.pos.x;
+      if (seenTrapPos.has(tIdx) || reachable[tIdx] !== 1) {
+        return false;
+      }
+      if (
+        (node.pos.x === stairsPos.x && node.pos.y === stairsPos.y) ||
+        tiles[tIdx] === 'stairs_down'
+      ) {
+        return false;
+      }
+      if (shrines.some((sh) => sh.pos.x === node.pos.x && sh.pos.y === node.pos.y)) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => s.pos.x === node.pos.x && s.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      if (
+        validVaults !== undefined &&
+        validVaults.some((v) => v.pos.x === node.pos.x && v.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      if (
+        encounters.some(
+          (enc) =>
+            !enc.resolved &&
+            enc.aiState === 'idle' &&
+            ((stats['encountersAvoided'] as number) === 0 || enc.tier === 'boss') &&
+            enc.pos.x === node.pos.x &&
+            enc.pos.y === node.pos.y,
+        )
+      ) {
+        return false;
+      }
+      if (
+        spawnRooms.some(
+          (sr) =>
+            (sr.center.x === node.pos.x && sr.center.y === node.pos.y) ||
+            (dungeonRooms.length >= 2 && isPointInValidatedRoom(node.pos, sr)),
+        )
+      ) {
+        return false;
+      }
+      if (
+        dungeonRooms.length >= 2 &&
+        stairsRooms.some((sr) => isPointInValidatedRoom(node.pos, sr))
+      ) {
+        return false;
+      }
+      if (
+        !node.triggered &&
+        !node.disarmed &&
+        node.pos.x === playerPos.x &&
+        node.pos.y === playerPos.y
+      ) {
+        return false;
+      }
+      seenTrapIds.add(node.id);
+      seenTrapPos.add(tIdx);
+      if (!node.triggered && !node.disarmed) {
+        activeTrapMask[tIdx] = 1;
+        activeTrapCount += 1;
+      }
+      checked.push({
+        id: node.id,
+        pos: node.pos,
+        kind: node.kind,
+        triggered: node.triggered,
+        disarmed: node.disarmed,
+        visible: node.visible,
+      });
+    }
+
+    if (activeTrapCount > 0) {
+      const trapFreeReachable = computeReachableTileMask(
+        tiles as readonly string[],
+        width,
+        height,
+        playerPos,
+        activeTrapMask,
+      );
+      if (trapFreeReachable[stairsPos.y * width + stairsPos.x] !== 1) {
+        return false;
+      }
+      if (
+        shrines.some((sh) => {
+          const idx = sh.pos.y * width + sh.pos.x;
+          return reachable[idx] === 1 && trapFreeReachable[idx] !== 1;
+        })
+      ) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => {
+          const idx = s.pos.y * width + s.pos.x;
+          return reachable[idx] === 1 && trapFreeReachable[idx] !== 1;
+        })
+      ) {
+        return false;
+      }
+      if (
+        validVaults !== undefined &&
+        validVaults.some((v) => {
+          const idx = v.pos.y * width + v.pos.x;
+          return reachable[idx] === 1 && trapFreeReachable[idx] !== 1;
+        })
+      ) {
+        return false;
+      }
+      if (
+        encounters.some((enc) => {
+          if (enc.tier !== 'boss' || enc.resolved) {
+            return false;
+          }
+          const idx = enc.pos.y * width + enc.pos.x;
+          if (reachable[idx] !== 1 || trapFreeReachable[idx] === 1) {
+            return false;
+          }
+          if (enc.aiState === 'chasing' && activeTrapMask[idx] === 1) {
+            const ex = enc.pos.x;
+            const ey = enc.pos.y;
+            const hasTrapFreeNeighbor =
+              (ey > 0 && trapFreeReachable[(ey - 1) * width + ex] === 1) ||
+              (ey + 1 < height && trapFreeReachable[(ey + 1) * width + ex] === 1) ||
+              (ex > 0 && trapFreeReachable[ey * width + (ex - 1)] === 1) ||
+              (ex + 1 < width && trapFreeReachable[ey * width + (ex + 1)] === 1);
+            if (hasTrapFreeNeighbor) {
+              return false;
+            }
+          }
+          return true;
+        })
+      ) {
+        return false;
+      }
+      for (const room of dungeonRooms) {
+        const cx = room.center.x;
+        const cy = room.center.y;
+        const cIdx = cy * width + cx;
+        if (
+          cx >= 0 &&
+          cy >= 0 &&
+          cx < width &&
+          cy < height &&
+          tiles[cIdx] !== 'wall' &&
+          activeTrapMask[cIdx] === 0
+        ) {
+          if (reachable[cIdx] === 1 && trapFreeReachable[cIdx] !== 1) {
+            return false;
+          }
+        } else {
+          const x0 = Math.max(0, room.x);
+          const y0 = Math.max(0, room.y);
+          const x1 = Math.min(width, room.x + room.width);
+          const y1 = Math.min(height, room.y + room.height);
+          let hasReachableWalkable = false;
+          let hasTrapFreeWalkable = false;
+          for (let ry = y0; ry < y1; ry += 1) {
+            const roomRowOffset: number = ry * width;
+            for (let rx = x0; rx < x1; rx += 1) {
+              const rIdx: number = roomRowOffset + rx;
+              if (tiles[rIdx] !== 'wall' && reachable[rIdx] === 1) {
+                hasReachableWalkable = true;
+                if (trapFreeReachable[rIdx] === 1) {
+                  hasTrapFreeWalkable = true;
+                  break;
+                }
+              }
+            }
+            if (hasTrapFreeWalkable) {
+              break;
+            }
+          }
+          if (hasReachableWalkable && !hasTrapFreeWalkable) {
+            return false;
+          }
+        }
+      }
+    }
+
+    validTraps = checked;
+  }
+
+  let trapTriggeredCount = 0;
   for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
     const evType = ev['type'];
     if (evType === 'vault_entered' || evType === 'vault_resolved') {
@@ -2489,6 +2815,58 @@ function isValidRunStateShape(value: unknown): value is RunState {
         ) {
           return false;
         }
+      }
+    }
+    if (evType === 'trap_triggered') {
+      trapTriggeredCount += 1;
+      if (trapTriggeredCount > 1 || trapMode !== true || validTraps === undefined) {
+        return false;
+      }
+      const evTrapId = ev['trapId'];
+      const matchedTrap =
+        typeof evTrapId === 'string'
+          ? validTraps.find((t) => t.id === evTrapId)
+          : undefined;
+      if (
+        matchedTrap === undefined ||
+        !matchedTrap.triggered ||
+        matchedTrap.disarmed ||
+        ev['kind'] !== matchedTrap.kind ||
+        !isPointInBounds(ev['pos'], width, height) ||
+        (ev['pos'] as { readonly x: number; readonly y: number }).x !== matchedTrap.pos.x ||
+        (ev['pos'] as { readonly x: number; readonly y: number }).y !== matchedTrap.pos.y ||
+        playerPos.x !== matchedTrap.pos.x ||
+        playerPos.y !== matchedTrap.pos.y
+      ) {
+        return false;
+      }
+      const evActorUid = ev['actorUid'];
+      if (
+        (evActorUid === null && isResumablePhase(phase as RunPhase)) ||
+        (typeof evActorUid === 'string' && !seenPartyUids.has(evActorUid))
+      ) {
+        return false;
+      }
+      const currentFloor = value['floor'] as number;
+      const evDamage = ev['damage'] as number;
+      const evHostilityDelta = ev['hostilityDelta'] as number;
+      const maxFloorDamage =
+        matchedTrap.kind === 'spike_plate'
+          ? clampSaveInt(4 + currentFloor * 2, 1, MAX_TRAP_DAMAGE)
+          : matchedTrap.kind === 'ember_vent'
+            ? clampSaveInt(2 + currentFloor, 1, 12)
+            : clampSaveInt(2 + currentFloor, 1, 10);
+      const maxFloorHostilityDelta =
+        matchedTrap.kind === 'corrode_snare'
+          ? clampSaveInt(3 + currentFloor, 1, MAX_TRAP_HOSTILITY_DELTA)
+          : 0;
+      if (
+        evDamage > maxFloorDamage ||
+        evDamage > (stats['damageTaken'] as number) ||
+        evHostilityDelta > maxFloorHostilityDelta ||
+        evHostilityDelta > (value['floorHostility'] as number)
+      ) {
+        return false;
       }
     }
   }
@@ -2645,6 +3023,40 @@ function isValidSimEvent(value: unknown): boolean {
         return false;
       }
       return true;
+    }
+    case 'trap_triggered': {
+      const keys = Object.keys(value);
+      const kind = value['kind'];
+      const pos = value['pos'];
+      const actorUid = value['actorUid'];
+      const damage = value['damage'];
+      const chargeGained = value['chargeGained'];
+      const hostilityDelta = value['hostilityDelta'];
+      if (
+        keys.length !== VALID_TRAP_TRIGGERED_EVENT_KEYS.size ||
+        !keys.every((k) => VALID_TRAP_TRIGGERED_EVENT_KEYS.has(k)) ||
+        !isValidNonEmptyId(value['trapId']) ||
+        typeof kind !== 'string' ||
+        !VALID_TRAP_KINDS.has(kind) ||
+        !isValidPoint(pos) ||
+        Object.keys(pos).length !== 2 ||
+        (actorUid !== null && !isValidNonEmptyId(actorUid)) ||
+        !isBoundedNonNegInt(damage, MAX_TRAP_DAMAGE) ||
+        !isBoundedNonNegInt(chargeGained, MAX_TRAP_CHARGE_GAINED) ||
+        !isBoundedNonNegInt(hostilityDelta, MAX_TRAP_HOSTILITY_DELTA)
+      ) {
+        return false;
+      }
+      if (actorUid === null && (damage > 0 || chargeGained > 0)) {
+        return false;
+      }
+      if (kind === 'spike_plate') {
+        return chargeGained === 0 && hostilityDelta === 0;
+      }
+      if (kind === 'ember_vent') {
+        return damage <= 12 && hostilityDelta === 0;
+      }
+      return damage <= 10 && chargeGained === 0;
     }
     case 'waited':
       return isNonNegSafeInt(value['tick']);

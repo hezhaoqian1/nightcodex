@@ -1805,6 +1805,7 @@ export class ExploreScene extends Phaser.Scene {
           getAudioMuted: () => this.audio.isMuted(),
           getSelectedTargetIndex: () =>
             this.hasManualTargetSelection ? this.selectedTargetIndex : undefined,
+          getMetaProgress: () => this.metaProgress,
         },
       );
     }
@@ -3043,11 +3044,17 @@ export class ExploreScene extends Phaser.Scene {
           effectiveNewlyBound > 0
             ? `兽谱进度永久继承：${syncedPrev}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种${starterPart}，${isVictoryOutcome ? '跨局永久留存' : '战败不重置'}）`
             : `兽谱进度永久保留：当前 ${boundCount}/${totalSpecies} 种，重开直接继承全部已录档案`;
-        const nextMilestoneLabel = settlement.nextMilestoneLabel ?? '';
+        const nextStepTenths = bpToTenths(
+          Math.min(1000, Math.floor(((boundCount + 1) * 1000) / simTotal)),
+        );
+        const resonanceMilestoneLabel =
+          boundCount >= totalSpecies
+            ? `已达全谱满阶共鸣 +10%（${totalSpecies}/${totalSpecies} 夜兽全录）`
+            : `再结契 1 种新夜兽 → 共鸣跃升至 +${fmtTenths(nextStepTenths)}（满谱上限 +10%）`;
         const bullet1 =
           runBonusDeltaLabel !== null
             ? `兽谱全局共鸣提升：+${fmtTenths(prevTenths)} → ${nextRunBonusLabel}（本局 ${runBonusDeltaLabel}；下局开局全队气血/攻击/防御同步生效，上限 +10%）`
-            : `兽谱全局共鸣保留：当前 ${nextRunBonusLabel}（下局开局全队气血/攻击/防御生效 · ${nextMilestoneLabel}）`;
+            : `兽谱全局共鸣保留：当前 ${nextRunBonusLabel}（下局开局全队气血/攻击/防御生效 · ${resonanceMilestoneLabel}）`;
         const prevBullets = settlement.carryoverBullets ?? [];
         const carryoverBullets =
           prevBullets.length >= 3

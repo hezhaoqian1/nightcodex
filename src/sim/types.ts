@@ -11,6 +11,8 @@ import type {
   SanctuaryNode,
   ShrineNode,
   TileKind,
+  TrapKind,
+  TrapNode,
   VaultNode,
 } from './dungeon';
 import type { RngState } from './rng';
@@ -29,6 +31,8 @@ export type {
   SanctuaryNode,
   ShrineNode,
   TileKind,
+  TrapKind,
+  TrapNode,
   VaultNode,
 };
 
@@ -467,6 +471,7 @@ export interface Loadout {
   readonly shrineChoiceMode?: boolean;
   readonly sanctuaryMode?: boolean;
   readonly vaultMode?: boolean;
+  readonly trapMode?: boolean;
 }
 
 export type Input =
@@ -535,6 +540,16 @@ export type SimEvent =
       readonly healed?: number;
       readonly hostilityDelta?: number;
       readonly alertedEncounterIds?: readonly string[];
+    }
+  | {
+      readonly type: 'trap_triggered';
+      readonly trapId: string;
+      readonly kind: TrapKind;
+      readonly pos: Point;
+      readonly actorUid: string | null;
+      readonly damage: number;
+      readonly chargeGained: number;
+      readonly hostilityDelta: number;
     }
   | { readonly type: 'waited'; readonly tick: number }
   | { readonly type: 'interacted'; readonly floor: number; readonly pos: Point }
@@ -632,6 +647,7 @@ export interface RunState {
   readonly pendingSanctuaryId?: string;
   readonly vaultMode?: boolean;
   readonly pendingVaultId?: string;
+  readonly trapMode?: boolean;
   /** Optional non-standard difficulty ID (omitted when 'standard' for zero hash drift). */
   readonly difficultyId?: string;
   /** Optional validated starting relic IDs granted at run start (omitted when empty). */

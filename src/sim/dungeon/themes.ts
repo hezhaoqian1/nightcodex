@@ -1418,23 +1418,59 @@ function countDryTacticalLoops(
   return tacticalLoops;
 }
 
+function findSpawnRoomProtectedTile(
+  width: number,
+  height: number,
+  room: Room,
+  dry: Uint8Array,
+): Point | null {
+  if (
+    isInBounds(width, height, room.center.x, room.center.y) &&
+    dry[room.center.y * width + room.center.x] === 1
+  ) {
+    return room.center;
+  }
+
+  const minX = Math.max(0, Math.floor(room.x));
+  const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
+  const minY = Math.max(0, Math.floor(room.y));
+  const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
+  if (!(minX <= maxX && minY <= maxY)) {
+    return null;
+  }
+
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      if (dry[y * width + x] === 1) {
+        return { x, y };
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
  * Deterministically builds the `width * height` low-lying tide mask for a floor.
  *
  * - Non-4F floors return an all-`false` array of length `width * height`.
- * - On 4F (`aqueduct`), marks redundant aqueduct corridors and local room drainage
- *   trenches while strictly protecting:
- *   1. Walls and stairs tiles, `playerPos`, `stairsPos`, every unresolved
- *      `encounter`, and every `shrine`, `sanctuary`, and `vault` tile.
- *   2. Dry-tile graph connectivity (unique bottlenecks are never flooded, and
- *      every pair of non-flooded tiles in the same component stays mutually reachable
- *      via dry paths).
+ * - On 4F (`aqueduct`), marks redundant aqueduct corridors and varied local room
+ *   drainage trenches while strictly protecting:
+ *   1. Walls and stairs tiles, valid `spawn` room centers (falling back to
+ *      `playerPos` only when no valid `spawn` room exists), `stairsPos`, every
+ *      unresolved `'idle'` `encounter`, and every `shrine`, `sanctuary`, `vault`,
+ *      and active (untriggered, undisarmed) `trap` tile.
+ *   2. Both dry-tile graph connectivity (`G \ floodedTiles`) and simultaneously
+ *      dry+trap-free connectivity (`G \ (activeTraps ∪ floodedTiles)`), so unique
+ *      hazard-free bottlenecks are never flooded and active traps are never marooned.
  *   3. Fair corridor timing (4-connected flooded corridor runs never exceed 2 tiles
  *      so every flooded shortcut is cleanly crossable within the 4-turn tide period)
- *      and dry flanking loops (floors with >= 2 base room-corridor loops always
- *      retain at least 1 completely dry flanking loop during surge).
+ *      and flanking loops (floors with >= 2 base dry loops retain >= 1 dry flanking
+ *      loop in `G \ floodedTiles`, and floors with >= 2 base dry+trap-free loops
+ *      retain >= 1 simultaneously dry+trap-free flanking loop in
+ *      `G \ (activeTraps ∪ floodedTiles)` during surge).
  *   4. Raised safe walkways inside every room (>= 60% of each room's walkable tiles
- *      remain dry).
+ *      remain dry and trap-free when available).
  */
 export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   if (!hasValidGridDimensions(floor)) {
@@ -1473,10 +1509,13 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     return mask;
   }
 
-  markProtectedPoint(protectedMask, width, height, floor.playerPos);
+  // Sort rooms deterministically up front so spawn protection and room drainage are
+  // completely invariant to `floor.rooms` array order.
+  const sortedRooms = [...floor.rooms].sort(compareRoomsDeterministic);
+
   markProtectedPoint(protectedMask, width, height, floor.stairsPos);
   for (const encounter of floor.encounters) {
-    if (!encounter.resolved) {
+    if (!encounter.resolved && encounter.aiState === 'idle') {
       markProtectedPoint(protectedMask, width, height, encounter.pos);
     }
   }
@@ -1489,10 +1528,13 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   for (const vault of floor.vaults ?? []) {
     markProtectedPoint(protectedMask, width, height, vault.pos);
   }
+  for (const trap of floor.traps ?? []) {
+    if (!trap.triggered && !trap.disarmed) {
+      markProtectedPoint(protectedMask, width, height, trap.pos);
+    }
+  }
 
   // 2. Map tiles to their enclosing room (if any) and establish per-room dry high-ground quotas.
-  //    Sort rooms deterministically so the tide mask is invariant to `floor.rooms` array order.
-  const sortedRooms = [...floor.rooms].sort(compareRoomsDeterministic);
   const roomIndexByTile = new Int32Array(total).fill(-1);
   const roomDryCount = new Int32Array(sortedRooms.length);
   const roomMinDry = new Int32Array(sortedRooms.length);
@@ -1524,6 +1566,48 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
       walkableInRoom > 0 ? Math.max(1, Math.ceil(walkableInRoom * 0.6)) : 0;
   }
 
+  // Mark active traps as non-safe in `dry` so connectivity and tactical-loop checks
+  // preserve G \ (activeTraps U floodedTiles), while keeping a `walkableDry` snapshot
+  // so flooding never maroons an active trap tile or collapses dry flanking loops
+  // in G \ floodedTiles.
+  let walkableDry: Uint8Array | null = null;
+  for (const trap of floor.traps ?? []) {
+    if (trap.triggered || trap.disarmed) {
+      continue;
+    }
+    if (!isInBounds(width, height, trap.pos.x, trap.pos.y)) {
+      continue;
+    }
+    const idx = trap.pos.y * width + trap.pos.x;
+    if (dry[idx] === 1) {
+      if (walkableDry === null) {
+        walkableDry = dry.slice();
+      }
+      dry[idx] = 0;
+      const r = roomIndexByTile[idx] ?? -1;
+      if (r !== -1) {
+        roomDryCount[r] = (roomDryCount[r] ?? 0) - 1;
+      }
+    }
+  }
+
+  // Protect a dry+trap-free anchor inside each valid `spawn` room (falling back to
+  // `playerPos` only when no `spawn` room contains a dry+trap-free tile).
+  let hasValidSpawnRoom = false;
+  for (const room of sortedRooms) {
+    if (room.kind !== 'spawn') {
+      continue;
+    }
+    const spawnAnchor = findSpawnRoomProtectedTile(width, height, room, dry);
+    if (spawnAnchor !== null) {
+      markProtectedPoint(protectedMask, width, height, spawnAnchor);
+      hasValidSpawnRoom = true;
+    }
+  }
+  if (!hasValidSpawnRoom) {
+    markProtectedPoint(protectedMask, width, height, floor.playerPos);
+  }
+
   const loopScratch: TacticalLoopScratch = {
     roomComp: new Int32Array(total),
     outside: new Uint8Array(total),
@@ -1534,6 +1618,14 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   const minDryLoops =
     baseCorridorLoops >= 2
       ? Math.max(1, Math.floor(baseCorridorLoops / 2))
+      : 0;
+  const baseWalkableDryLoops =
+    walkableDry !== null
+      ? countDryTacticalLoops(floor, walkableDry, loopScratch)
+      : 0;
+  const minWalkableDryLoops =
+    baseWalkableDryLoops >= 2
+      ? Math.max(1, Math.floor(baseWalkableDryLoops / 2))
       : 0;
 
   const visitedStamp = new Int32Array(total);
@@ -1570,8 +1662,28 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     ) {
       return false;
     }
+    if (walkableDry !== null) {
+      stamp++;
+      if (
+        !canRemoveWithoutDisconnectingDry(
+          width,
+          height,
+          walkableDry,
+          visitedStamp,
+          stamp,
+          x,
+          y,
+        )
+      ) {
+        return false;
+      }
+    }
     const mayAffectLoops =
       minDryLoops > 0 && mayTileRemovalReduceTacticalLoops(floor, dry, x, y);
+    const mayAffectWalkableLoops =
+      walkableDry !== null &&
+      minWalkableDryLoops > 0 &&
+      mayTileRemovalReduceTacticalLoops(floor, walkableDry, x, y);
     dry[idx] = 0;
     if (
       mayAffectLoops &&
@@ -1579,6 +1691,17 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     ) {
       dry[idx] = 1;
       return false;
+    }
+    if (walkableDry !== null) {
+      walkableDry[idx] = 0;
+      if (
+        mayAffectWalkableLoops &&
+        countDryTacticalLoops(floor, walkableDry, loopScratch) < minWalkableDryLoops
+      ) {
+        walkableDry[idx] = 1;
+        dry[idx] = 1;
+        return false;
+      }
     }
     mask[idx] = true;
     if (r !== -1) {
@@ -1624,8 +1747,33 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   }
 
   const floodSegment = (seg: readonly number[]): number => {
+    const len = seg.length;
+    if (len === 0) {
+      return 0;
+    }
+    const firstIdx = seg[0];
+    let startOffset = 0;
+    if (len >= 3 && firstIdx !== undefined) {
+      const x0 = firstIdx % width;
+      const y0 = Math.trunc(firstIdx / width);
+      const segSeed =
+        (Math.imul(x0 + 1, 73856093) ^
+          Math.imul(y0 + 1, 19349663) ^
+          Math.imul(len, 83492791)) >>>
+        0;
+      const placementMode = segSeed % 3;
+      if (placementMode === 1) {
+        startOffset = Math.max(1, Math.floor((len - 1) / 2));
+      } else if (placementMode === 2) {
+        startOffset = len - 2;
+      }
+    }
     let floodedInSeg = 0;
-    for (const idx of seg) {
+    for (let k = 0; k < len; k++) {
+      const idx = seg[(startOffset + k) % len];
+      if (idx === undefined) {
+        continue;
+      }
       const x = idx % width;
       const y = (idx - x) / width;
       if (tryFloodTile(x, y)) {
@@ -1677,22 +1825,54 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     }
 
     if (rw >= 4 && rh >= 4) {
-      // Central horizontal drainage trench flanked by upper/lower raised stone curbs.
-      const trenchY = minY + Math.floor(rh / 2);
-      for (let x = minX + 1; x <= maxX - 1; x++) {
-        tryFloodRoomFloorTile(x, trenchY);
-      }
-      // For taller chambers, add staggered inner grate pockets on alternating rows.
-      if (rh >= 6) {
+      // Deterministic coordinate/dimension hash independent of `floor.rooms` order.
+      // Every pattern is <= 1 tile thick strictly inside [minX+1..maxX-1] x [minY+1..maxY-1]
+      // so dry perimeter walkways and dry interior cardinal neighbors remain intact even for rh >= 8.
+      const patternSeed =
+        (Math.imul(minX + 1, 73856093) ^
+          Math.imul(minY + 1, 19349663) ^
+          Math.imul(rw, 83492791) ^
+          Math.imul(rh, 2971215073)) >>>
+        0;
+      const variant = patternSeed % 4;
+
+      if (rh > rw || variant === 1) {
+        // Vertical interior drainage channel leaving perimeter walkways dry.
+        const trenchX = Math.floor((minX + maxX) / 2);
         for (let y = minY + 1; y <= maxY - 1; y++) {
-          if (y === trenchY) continue;
-          if ((y - minY) % 2 === 1) {
-            for (let x = minX + 1; x <= maxX - 1; x++) {
-              if ((x - minX) % 2 === 1) {
-                tryFloodRoomFloorTile(x, y);
-              }
-            }
-          }
+          tryFloodRoomFloorTile(trenchX, y);
+        }
+      } else if (variant === 0) {
+        // Classic horizontal center drainage channel flanked by upper/lower raised stone curbs.
+        const trenchY = minY + Math.floor(rh / 2);
+        for (let x = minX + 1; x <= maxX - 1; x++) {
+          tryFloodRoomFloorTile(x, trenchY);
+        }
+      } else if (variant === 2) {
+        // Offset perimeter-safe side channel keeping edges and the room center walkway dry.
+        const sideY =
+          rh === 4
+            ? minY + 1
+            : ((patternSeed >>> 4) & 1) === 0
+              ? minY + 1
+              : maxY - 1;
+        for (let x = minX + 1; x <= maxX - 1; x++) {
+          tryFloodRoomFloorTile(x, sideY);
+        }
+      } else {
+        // Staggered twin interior drainage basins at opposite interior quadrants, leaving center dry.
+        // On compact 4x4 rooms, (maxX-1, maxY-1) coincides with room.center=(minX+2, minY+2),
+        // so prefer the anti-diagonal pair first to keep room.center dry.
+        const mirror =
+          (rw === 4 && rh === 4) || ((patternSeed >>> 4) & 1) === 1;
+        const ax = mirror ? maxX - 1 : minX + 1;
+        const bx = mirror ? minX + 1 : maxX - 1;
+        const floodedPrimary =
+          (tryFloodRoomFloorTile(ax, minY + 1) ? 1 : 0) +
+          (tryFloodRoomFloorTile(bx, maxY - 1) ? 1 : 0);
+        if (floodedPrimary === 0) {
+          tryFloodRoomFloorTile(bx, minY + 1);
+          tryFloodRoomFloorTile(ax, maxY - 1);
         }
       }
     } else if (rw >= 4 && rh === 3) {
@@ -1756,6 +1936,10 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
  * Evaluates the deterministic 4F corrode tide state at `turn`.
  * Reuses `existingMask` when provided with matching grid size on a tide-active floor;
  * non-tide floors always return `'calm'` with an all-`false` mask.
+ *
+ * Callers stepping mid-run turns should pass the Turn-0 `existingMask` or use
+ * `advanceCorrodeTide(prevState, nextTurn)` so the Turn-0 flooded mask remains
+ * immutable across turns even when encounters chase or resolve.
  */
 export function evaluateCorrodeTide(
   floor: DungeonFloor,
@@ -1782,6 +1966,32 @@ export function evaluateCorrodeTide(
     turn: normalizedTurn,
     phase,
     floodedMask,
+  };
+}
+
+/**
+ * Purely advances an existing `CorrodeTideTileState` to `nextTurn` while reusing
+ * `prev.floodedMask` verbatim so mid-run player movement, chasing enemies, or
+ * encounter resolution never trigger unwarned surge mask flips.
+ *
+ * Returns `prev` by reference when the normalized turn and phase are unchanged.
+ */
+export function advanceCorrodeTide(
+  prev: CorrodeTideTileState,
+  nextTurn: number,
+): CorrodeTideTileState {
+  const normalizedTurn = Number.isFinite(nextTurn) ? Math.floor(nextTurn) || 0 : 0;
+  const phase = computeCorrodeTidePhase(normalizedTurn, prev.period);
+
+  if (Object.is(normalizedTurn, prev.turn) && phase === prev.phase) {
+    return prev;
+  }
+
+  return {
+    period: prev.period,
+    turn: normalizedTurn,
+    phase,
+    floodedMask: prev.floodedMask,
   };
 }
 
