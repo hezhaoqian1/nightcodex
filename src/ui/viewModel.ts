@@ -237,6 +237,19 @@ export interface SanctuaryPromptView {
   readonly meditateChargeGain: number;
 }
 
+export interface VaultPromptView {
+  readonly vaultId: string;
+  readonly floor: number;
+  readonly floorHostility: number;
+  readonly plunderHostilityAfter: number;
+  readonly alertRadius: number;
+  readonly nearbyAlertableCount: number;
+  readonly hasUnownedHighTierRelic: boolean;
+  readonly hasUnownedCommonRelic: boolean;
+  readonly plunderFallbackTotalHeal: number;
+  readonly skimFallbackHeal: number;
+}
+
 export interface CodexBaseStatsView {
   readonly maxHp: number;
   readonly atk: number;
@@ -427,6 +440,7 @@ export interface UiViewModel {
   readonly relicToast?: RelicToastView | null;
   readonly shrineOffer?: ShrineOfferView | null;
   readonly sanctuaryPrompt?: SanctuaryPromptView | null;
+  readonly pendingVault?: VaultPromptView | null;
 }
 
 export interface UiViewModelSource {

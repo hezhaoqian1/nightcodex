@@ -100,6 +100,17 @@ function clampPct(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
+const SETTLEMENT_BONUS_CONCISE_THRESHOLD = 12;
+
+function formatSettlementBonusHeadline(bonusLabel: string): string {
+  const trimmed = bonusLabel.trim();
+  if (trimmed.length <= SETTLEMENT_BONUS_CONCISE_THRESHOLD) {
+    return trimmed;
+  }
+  const pctMatch = /[+-]?\d+(?:\.\d+)?%/.exec(trimmed);
+  return pctMatch ? pctMatch[0] : trimmed;
+}
+
 function getHiDpiRatio(): number {
   const raw = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
   if (!Number.isFinite(raw) || raw <= 0) {
@@ -588,13 +599,18 @@ export function mountSettlementOverlay(
     pactVal.textContent = `结契 ${pactsSucc}/${pactsAtt}`;
     pactSub.textContent = `新入谱 ${newlyBoundCount} 种 · 遗物 ${relics} 件`;
 
+    const headlineBonusLabel = formatSettlementBonusHeadline(bonusLabel);
+    const fullPowerLabel =
+      deltaLabel.length > 0 ? `共鸣 ${bonusLabel} (${deltaLabel})` : `共鸣 ${bonusLabel}`;
     if (deltaLabel.length > 0) {
-      powerVal.textContent = `共鸣 ${bonusLabel} `;
+      powerVal.textContent = `共鸣 ${headlineBonusLabel} `;
       powerDeltaChip.textContent = `(${deltaLabel})`;
       powerVal.appendChild(powerDeltaChip);
     } else {
-      powerVal.textContent = `共鸣 ${bonusLabel}`;
+      powerVal.textContent = `共鸣 ${headlineBonusLabel}`;
     }
+    powerVal.title = fullPowerLabel;
+    safeSetAttr(powerVal, 'aria-label', fullPowerLabel);
     const codexDelta = Math.max(0, boundCount - prevBoundCount);
     powerBarFill.style.width = `${completionPct}%`;
     powerSub.textContent =
