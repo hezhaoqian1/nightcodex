@@ -1018,7 +1018,10 @@ function cellKey(x: number, y: number): string {
 function drawCorridorDepthPass(
   ctx: CanvasRenderingContext2D,
   onScreenCells: readonly DungeonRenderCell[],
-  cellLookup: ReadonlyMap<string, DungeonRenderCell>,
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: ReadonlyMap<string, DungeonRenderCell> | null,
   originX: number,
   originY: number,
   tileSize: number,
@@ -1032,7 +1035,8 @@ function drawCorridorDepthPass(
   ctx.save();
   ctx.lineCap = 'butt';
 
-  for (const cell of onScreenCells) {
+  for (let i = 0; i < onScreenCells.length; i += 1) {
+    const cell = onScreenCells[i]!;
     if (cell.fog === 'hidden') {
       continue;
     }
@@ -1041,10 +1045,22 @@ function drawCorridorDepthPass(
     const ty = originY + cell.y * tileSize;
     const isVisible = cell.fog === 'visible';
 
-    const north = cellLookup.get(cellKey(cell.x, cell.y - 1));
-    const south = cellLookup.get(cellKey(cell.x, cell.y + 1));
-    const west = cellLookup.get(cellKey(cell.x - 1, cell.y));
-    const east = cellLookup.get(cellKey(cell.x + 1, cell.y));
+    let north: DungeonRenderCell | undefined;
+    let south: DungeonRenderCell | undefined;
+    let west: DungeonRenderCell | undefined;
+    let east: DungeonRenderCell | undefined;
+    if (gridCells !== null) {
+      const idx = cell.y * gridWidth + cell.x;
+      north = cell.y > 0 ? gridCells[idx - gridWidth] : undefined;
+      south = cell.y + 1 < gridHeight ? gridCells[idx + gridWidth] : undefined;
+      west = cell.x > 0 ? gridCells[idx - 1] : undefined;
+      east = cell.x + 1 < gridWidth ? gridCells[idx + 1] : undefined;
+    } else if (cellLookup !== null) {
+      north = cellLookup.get(cellKey(cell.x, cell.y - 1));
+      south = cellLookup.get(cellKey(cell.x, cell.y + 1));
+      west = cellLookup.get(cellKey(cell.x - 1, cell.y));
+      east = cellLookup.get(cellKey(cell.x + 1, cell.y));
+    }
 
     if (!cell.walkable) {
       // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.3:1 WCAG AA vs both bgPanel & inkWash).
@@ -1379,6 +1395,21 @@ function fillLocalLinearGradientRect(
   ctx.restore();
 }
 
+// Packed per-cell static-cache state (1 byte per grid cell):
+//   bit 7 (0x80): cell present in dungeon.cells (1 = present, 0 = absent)
+//   bit 6 (0x40): hasLantern (0 | 1)
+//   bits 5..3 (0x38): marker code (0..7)
+//   bits 2..1 (0x06): fog code (0 = hidden, 1 = explored, 2 = visible)
+//   bit 0 (0x01): walkable (0 | 1)
+const CELL_STATE_PRESENT = 0x80;
+const CELL_STATE_FOG_MASK = 0x06;
+const CELL_STATE_WALKABLE_MASK = 0x01;
+const CELL_STATE_NEIGHBOR_MASK = 0x87; // present | fog | walkable (all fields read by Pass 2 cardinal neighbors)
+const MAX_CACHED_GRID_CELLS = 65536;
+const INCREMENTAL_DIRTY_FLOOR_RATIO = 0.4;
+const INCREMENTAL_WALKABLE_DIFF_RATIO = 0.1;
+const EMPTY_UINT8 = new Uint8Array(0);
+
 function encodeFogCode(fog: FogState): number {
   return fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
 }
@@ -1404,19 +1435,47 @@ function encodeMarkerCode(marker: RoomMarker): number {
   }
 }
 
+function packCellState(cell: DungeonRenderCell): number {
+  return (
+    CELL_STATE_PRESENT |
+    (cell.hasLantern ? 0x40 : 0) |
+    ((encodeMarkerCode(cell.marker) & 0x07) << 3) |
+    ((encodeFogCode(cell.fog) & 0x03) << 1) |
+    (cell.walkable ? 1 : 0)
+  );
+}
+
+interface DungeonStaticSignature {
+  h1: number;
+  h2: number;
+  width: number;
+  height: number;
+  cellCount: number;
+  showPlayerLight: boolean;
+}
+
+const SCRATCH_STATIC_SIGNATURE: DungeonStaticSignature = {
+  h1: 0,
+  h2: 0,
+  width: 0,
+  height: 0,
+  cellCount: 0,
+  showPlayerLight: false,
+};
+
 function computeDungeonStaticSignature(
   dungeon: DungeonRenderView,
   hasValidPlayer: boolean,
-): { readonly signature: string; readonly showPlayerLight: boolean } {
+): DungeonStaticSignature {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  const mix = (n: number): void => {
-    h1 = Math.imul(h1 ^ n, 0x01000193);
-    h2 = Math.imul(h2 ^ (n + 0x517cc1b7), 0x85ebca6b);
-  };
-  mix(dungeon.width);
-  mix(dungeon.height);
-  mix(dungeon.cells.length);
+  h1 = Math.imul(h1 ^ dungeon.width, 0x01000193);
+  h2 = Math.imul(h2 ^ (dungeon.width + 0x517cc1b7), 0x85ebca6b);
+  h1 = Math.imul(h1 ^ dungeon.height, 0x01000193);
+  h2 = Math.imul(h2 ^ (dungeon.height + 0x517cc1b7), 0x85ebca6b);
+  h1 = Math.imul(h1 ^ dungeon.cells.length, 0x01000193);
+  h2 = Math.imul(h2 ^ (dungeon.cells.length + 0x517cc1b7), 0x85ebca6b);
+
   const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
   const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
   let playerFogHidden = false;
@@ -1429,41 +1488,56 @@ function computeDungeonStaticSignature(
       (encodeFogCode(cell.fog) << 6) |
       (encodeMarkerCode(cell.marker) << 2) |
       (cell.hasLantern ? 1 : 0);
-    mix(packed);
+    h1 = Math.imul(h1 ^ packed, 0x01000193);
+    h2 = Math.imul(h2 ^ (packed + 0x517cc1b7), 0x85ebca6b);
     if (hasValidPlayer && cell.x === px && cell.y === py && cell.fog === 'hidden') {
       playerFogHidden = true;
     }
   }
-  const showPlayerLight = hasValidPlayer && !playerFogHidden;
-  return {
-    signature: `${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}:${dungeon.width}x${dungeon.height}:${dungeon.cells.length}`,
-    showPlayerLight,
-  };
+  SCRATCH_STATIC_SIGNATURE.h1 = h1 >>> 0;
+  SCRATCH_STATIC_SIGNATURE.h2 = h2 >>> 0;
+  SCRATCH_STATIC_SIGNATURE.width = dungeon.width;
+  SCRATCH_STATIC_SIGNATURE.height = dungeon.height;
+  SCRATCH_STATIC_SIGNATURE.cellCount = dungeon.cells.length;
+  SCRATCH_STATIC_SIGNATURE.showPlayerLight = hasValidPlayer && !playerFogHidden;
+  return SCRATCH_STATIC_SIGNATURE;
 }
 
 interface StaticDungeonCache {
   dungeon: DungeonRenderView;
-  readonly staticSignature: string;
+  sigH1: number;
+  sigH2: number;
+  sigWidth: number;
+  sigHeight: number;
+  sigCellCount: number;
   readonly width: number;
   readonly height: number;
   readonly pad: number;
   readonly tileSize: number;
-  readonly originX: number;
-  readonly originY: number;
+  originX: number;
+  originY: number;
+  readonly gridWidth: number;
+  readonly gridHeight: number;
+  hasValidGrid: boolean;
+  prevCellStates: Uint8Array;
+  nextCellStates: Uint8Array;
+  dirtyFlags: Uint8Array;
+  gridCells: Array<DungeonRenderCell | undefined>;
+  readonly dirtyDrawCells: DungeonRenderCell[];
   readonly canvas: HTMLCanvasElement;
-  readonly visibleWalkableCells: readonly DungeonRenderCell[];
-  readonly visibleWallCells: readonly DungeonRenderCell[];
-  readonly activeLanternCells: readonly DungeonRenderCell[];
-  readonly animatedSealCells: readonly DungeonRenderCell[];
-  readonly animatedLanternSconceCells: readonly DungeonRenderCell[];
-  readonly showPlayerLight: boolean;
+  readonly visibleWalkableCells: DungeonRenderCell[];
+  readonly visibleWallCells: DungeonRenderCell[];
+  readonly activeLanternCells: DungeonRenderCell[];
+  readonly animatedSealCells: DungeonRenderCell[];
+  readonly animatedLanternSconceCells: DungeonRenderCell[];
+  showPlayerLight: boolean;
 }
 
 let cachedStaticDungeon: StaticDungeonCache | null = null;
 
 /**
- * Releases module-level offscreen tile/vignette/static-dungeon canvases to avoid
- * retaining ~7.4 MB of backing buffers and detached dungeon views after unmount.
+ * Releases module-level offscreen tile/vignette/static-dungeon canvases and compact
+ * grid snapshot buffers to avoid retaining backing buffers and detached dungeon views after unmount.
  */
 export function disposeTileCaches(): void {
   playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
@@ -1481,8 +1555,353 @@ export function disposeTileCaches(): void {
   if (cachedStaticDungeon !== null) {
     cachedStaticDungeon.canvas.width = 0;
     cachedStaticDungeon.canvas.height = 0;
+    cachedStaticDungeon.gridCells.length = 0;
+    cachedStaticDungeon.dirtyDrawCells.length = 0;
+    cachedStaticDungeon.visibleWalkableCells.length = 0;
+    cachedStaticDungeon.visibleWallCells.length = 0;
+    cachedStaticDungeon.activeLanternCells.length = 0;
+    cachedStaticDungeon.animatedSealCells.length = 0;
+    cachedStaticDungeon.animatedLanternSconceCells.length = 0;
     cachedStaticDungeon = null;
   }
+}
+
+function renderStaticTilesToContext(
+  targetCtx: CanvasRenderingContext2D,
+  cellsToDraw: readonly DungeonRenderCell[],
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: ReadonlyMap<string, DungeonRenderCell> | null,
+  drawOriginX: number,
+  drawOriginY: number,
+  tileSize: number,
+): void {
+  // Pass 1: Render static terrain & explored seals (hidden tiles already backed by bgAbyss).
+  for (let i = 0; i < cellsToDraw.length; i += 1) {
+    const cell = cellsToDraw[i]!;
+    if (cell.fog === 'hidden') {
+      continue;
+    }
+    const tx = drawOriginX + cell.x * tileSize;
+    const ty = drawOriginY + cell.y * tileSize;
+    SCRATCH_TILE_INPUT.gridX = cell.x;
+    SCRATCH_TILE_INPUT.gridY = cell.y;
+    SCRATCH_TILE_INPUT.walkable = cell.walkable;
+    SCRATCH_TILE_INPUT.fog = cell.fog;
+    SCRATCH_TILE_INPUT.marker =
+      cell.fog === 'visible' && (cell.marker === 'exit' || cell.marker === 'boss')
+        ? 'none'
+        : cell.marker;
+    SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
+    drawDungeonTile(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
+  }
+
+  // Pass 2: Wall-to-floor architectural rims, cast wall shadows, and soft fog edges.
+  drawCorridorDepthPass(
+    targetCtx,
+    cellsToDraw,
+    gridCells,
+    gridWidth,
+    gridHeight,
+    cellLookup,
+    drawOriginX,
+    drawOriginY,
+    tileSize,
+  );
+}
+
+/**
+ * Attempts an incremental dirty-tile (and optional integer-pixel scroll-shift) update of the
+ * cached offscreen static dungeon buffer. Returns `true` when the cache has been updated in place
+ * with pixel-exact parity to a full redraw, or `false` when the caller should run a full redraw
+ * (e.g., floor swap, >40% dirty cells, or irregular cell coordinates).
+ */
+function tryIncrementalStaticPatch(
+  prevCache: StaticDungeonCache,
+  staticCanvas: HTMLCanvasElement,
+  staticCtx: CanvasRenderingContext2D,
+  dungeon: DungeonRenderView,
+  hasValidPlayer: boolean,
+  effectiveOriginX: number,
+  effectiveOriginY: number,
+  shiftX: number,
+  shiftY: number,
+  pad: number,
+  bufW: number,
+  bufH: number,
+  tileSize: number,
+  sigInfo: DungeonStaticSignature | null,
+): boolean {
+  const gridWidth = prevCache.gridWidth;
+  const gridHeight = prevCache.gridHeight;
+  const totalGridCells = gridWidth * gridHeight;
+  const effDrawOriginX = effectiveOriginX + pad;
+  const effDrawOriginY = effectiveOriginY + pad;
+
+  const prevStates = prevCache.prevCellStates;
+  const nextStates = prevCache.nextCellStates;
+  const dirtyFlags = prevCache.dirtyFlags;
+  const gridCells = prevCache.gridCells;
+  nextStates.fill(0);
+  dirtyFlags.fill(0);
+  gridCells.fill(undefined);
+
+  const visWalk = prevCache.visibleWalkableCells;
+  const visWall = prevCache.visibleWallCells;
+  const actLantern = prevCache.activeLanternCells;
+  const animSeals = prevCache.animatedSealCells;
+  const animSconces = prevCache.animatedLanternSconceCells;
+  visWalk.length = 0;
+  visWall.length = 0;
+  actLantern.length = 0;
+  animSeals.length = 0;
+  animSconces.length = 0;
+
+  let onScreenNonHiddenCount = 0;
+  const lightCullMargin = tileSize * (TILE_METRICS.lanternRadiusTiles + 1) + pad;
+
+  for (let i = 0; i < dungeon.cells.length; i += 1) {
+    const cell = dungeon.cells[i]!;
+    const cx = cell.x;
+    const cy = cell.y;
+    if (
+      !Number.isInteger(cx) ||
+      !Number.isInteger(cy) ||
+      cx < 0 ||
+      cx >= gridWidth ||
+      cy < 0 ||
+      cy >= gridHeight
+    ) {
+      return false;
+    }
+    const idx = cy * gridWidth + cx;
+    if (nextStates[idx] !== 0) {
+      // Duplicate coordinates require Map-based full redraw fallback.
+      return false;
+    }
+    nextStates[idx] = packCellState(cell);
+    gridCells[idx] = cell;
+
+    const tx = effDrawOriginX + cx * tileSize;
+    const ty = effDrawOriginY + cy * tileSize;
+    const inBuffer = tx + tileSize > 0 && tx < bufW && ty + tileSize > 0 && ty < bufH;
+    if (inBuffer) {
+      if (cell.fog !== 'hidden') {
+        onScreenNonHiddenCount += 1;
+      }
+      if (cell.fog === 'visible') {
+        if (cell.walkable) {
+          visWalk.push(cell);
+        } else {
+          visWall.push(cell);
+        }
+        if (cell.marker === 'exit' || cell.marker === 'boss') {
+          animSeals.push(cell);
+        }
+        if (cell.hasLantern) {
+          animSconces.push(cell);
+        }
+      }
+    }
+
+    if (
+      cell.fog === 'visible' &&
+      cell.hasLantern &&
+      tx + tileSize + lightCullMargin > 0 &&
+      tx - lightCullMargin < bufW &&
+      ty + tileSize + lightCullMargin > 0 &&
+      ty - lightCullMargin < bufH
+    ) {
+      actLantern.push(cell);
+    }
+  }
+
+  let changedCellCount = 0;
+  let walkableDiffCount = 0;
+
+  for (let idx = 0; idx < totalGridCells; idx += 1) {
+    const prev = prevStates[idx]!;
+    const next = nextStates[idx]!;
+    if (prev !== next) {
+      const diff = prev ^ next;
+      if ((diff & CELL_STATE_WALKABLE_MASK) !== 0) {
+        walkableDiffCount += 1;
+      }
+      const bothPresentHidden =
+        (prev & CELL_STATE_PRESENT) !== 0 &&
+        (next & CELL_STATE_PRESENT) !== 0 &&
+        (prev & CELL_STATE_FOG_MASK) === 0 &&
+        (next & CELL_STATE_FOG_MASK) === 0;
+      if (!bothPresentHidden) {
+        changedCellCount += 1;
+        dirtyFlags[idx] = 1;
+        if ((diff & CELL_STATE_NEIGHBOR_MASK) !== 0) {
+          // Exact Pass 2 dependency radius R = 1 (4 cardinal neighbors read by drawCorridorDepthPass).
+          const cy = Math.trunc(idx / gridWidth);
+          const cx = idx - cy * gridWidth;
+          if (cy > 0) dirtyFlags[idx - gridWidth] = 1;
+          if (cy + 1 < gridHeight) dirtyFlags[idx + gridWidth] = 1;
+          if (cx > 0) dirtyFlags[idx - 1] = 1;
+          if (cx + 1 < gridWidth) dirtyFlags[idx + 1] = 1;
+        }
+      }
+    }
+  }
+
+  if (
+    changedCellCount > totalGridCells * INCREMENTAL_DIRTY_FLOOR_RATIO ||
+    walkableDiffCount > totalGridCells * INCREMENTAL_WALKABLE_DIFF_RATIO
+  ) {
+    return false;
+  }
+
+  const hasShift = shiftX !== 0 || shiftY !== 0;
+  const validX0 = shiftX > 0 ? shiftX : 0;
+  const validX1 = shiftX < 0 ? bufW + shiftX : bufW;
+  const validY0 = shiftY > 0 ? shiftY : 0;
+  const validY1 = shiftY < 0 ? bufH + shiftY : bufH;
+
+  const dirtyDrawCells = prevCache.dirtyDrawCells;
+  dirtyDrawCells.length = 0;
+
+  const minGx = Math.max(0, Math.floor(-effDrawOriginX / tileSize));
+  const maxGx = Math.min(gridWidth - 1, Math.ceil((bufW - effDrawOriginX) / tileSize) - 1);
+  const minGy = Math.max(0, Math.floor(-effDrawOriginY / tileSize));
+  const maxGy = Math.min(gridHeight - 1, Math.ceil((bufH - effDrawOriginY) / tileSize) - 1);
+
+  let dirtyClipCount = 0;
+  let dirtyMinX = bufW;
+  let dirtyMinY = bufH;
+  let dirtyMaxX = 0;
+  let dirtyMaxY = 0;
+
+  for (let gy = minGy; gy <= maxGy; gy += 1) {
+    const rowOffset = gy * gridWidth;
+    const ty = effDrawOriginY + gy * tileSize;
+    const visY0 = ty < 0 ? 0 : ty;
+    const visY1 = ty + tileSize > bufH ? bufH : ty + tileSize;
+    if (visY1 <= visY0) continue;
+
+    for (let gx = minGx; gx <= maxGx; gx += 1) {
+      const idx = rowOffset + gx;
+      const tx = effDrawOriginX + gx * tileSize;
+      const visX0 = tx < 0 ? 0 : tx;
+      const visX1 = tx + tileSize > bufW ? bufW : tx + tileSize;
+      if (visX1 <= visX0) continue;
+
+      const cell = gridCells[idx];
+      const isNowNonHidden = cell !== undefined && cell.fog !== 'hidden';
+      const wasNonHidden = (prevStates[idx]! & CELL_STATE_FOG_MASK) !== 0;
+
+      let isDirty = dirtyFlags[idx] !== 0;
+      if (!isDirty && hasShift && isNowNonHidden) {
+        if (visX0 < validX0 || visX1 > validX1 || visY0 < validY0 || visY1 > validY1) {
+          isDirty = true;
+          dirtyFlags[idx] = 1;
+        }
+      }
+
+      if (!isDirty || (!isNowNonHidden && !wasNonHidden)) {
+        dirtyFlags[idx] = 0;
+        continue;
+      }
+
+      dirtyClipCount += 1;
+      if (visX0 < dirtyMinX) dirtyMinX = visX0;
+      if (visY0 < dirtyMinY) dirtyMinY = visY0;
+      if (visX1 > dirtyMaxX) dirtyMaxX = visX1;
+      if (visY1 > dirtyMaxY) dirtyMaxY = visY1;
+      if (isNowNonHidden) {
+        dirtyDrawCells.push(cell);
+      }
+    }
+  }
+
+  if (
+    onScreenNonHiddenCount > 0 &&
+    dirtyDrawCells.length > onScreenNonHiddenCount * 0.75 &&
+    dirtyDrawCells.length > 16
+  ) {
+    return false;
+  }
+
+  if (hasShift) {
+    staticCtx.save();
+    staticCtx.drawImage(staticCanvas, shiftX, shiftY);
+    staticCtx.fillStyle = PALETTE.bgAbyss;
+    if (shiftX > 0) {
+      staticCtx.fillRect(0, 0, shiftX, bufH);
+    } else if (shiftX < 0) {
+      staticCtx.fillRect(bufW + shiftX, 0, -shiftX, bufH);
+    }
+    if (shiftY > 0) {
+      staticCtx.fillRect(validX0, 0, validX1 - validX0, shiftY);
+    } else if (shiftY < 0) {
+      staticCtx.fillRect(validX0, bufH + shiftY, validX1 - validX0, -shiftY);
+    }
+    staticCtx.restore();
+  }
+
+  if (dirtyClipCount > 0) {
+    staticCtx.save();
+    if (typeof staticCtx.setLineDash === 'function') {
+      staticCtx.setLineDash(EMPTY_LINE_DASH);
+    }
+    staticCtx.beginPath();
+    for (let gy = minGy; gy <= maxGy; gy += 1) {
+      const rowOffset = gy * gridWidth;
+      const ty = effDrawOriginY + gy * tileSize;
+      for (let gx = minGx; gx <= maxGx; gx += 1) {
+        if (dirtyFlags[rowOffset + gx] !== 0) {
+          staticCtx.rect(effDrawOriginX + gx * tileSize, ty, tileSize, tileSize);
+        }
+      }
+    }
+    staticCtx.clip();
+    staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+    staticCtx.fillStyle = PALETTE.bgAbyss;
+    staticCtx.fillRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+
+    if (dirtyDrawCells.length > 0) {
+      renderStaticTilesToContext(
+        staticCtx,
+        dirtyDrawCells,
+        gridCells,
+        gridWidth,
+        gridHeight,
+        null,
+        effDrawOriginX,
+        effDrawOriginY,
+        tileSize,
+      );
+    }
+    staticCtx.restore();
+  }
+
+  const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
+  const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
+  const playerCell =
+    hasValidPlayer && px >= 0 && px < gridWidth && py >= 0 && py < gridHeight
+      ? gridCells[py * gridWidth + px]
+      : undefined;
+  const showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
+
+  // Swap pre-allocated Uint8Array state snapshots in place (zero per-step allocations).
+  prevCache.prevCellStates = nextStates;
+  prevCache.nextCellStates = prevStates;
+  prevCache.dungeon = dungeon;
+  if (sigInfo !== null) {
+    prevCache.sigH1 = sigInfo.h1;
+    prevCache.sigH2 = sigInfo.h2;
+    prevCache.sigWidth = sigInfo.width;
+    prevCache.sigHeight = sigInfo.height;
+    prevCache.sigCellCount = sigInfo.cellCount;
+  }
+  prevCache.originX = effectiveOriginX;
+  prevCache.originY = effectiveOriginY;
+  prevCache.showPlayerLight = showPlayerLight;
+  return true;
 }
 
 function canUseStaticViewportCache(ctx: CanvasRenderingContext2D): boolean {
@@ -1626,7 +2045,11 @@ export function drawDungeonViewport(
     (useCache &&
       cachedStaticDungeon !== null &&
       sigInfo !== null &&
-      cachedStaticDungeon.staticSignature === sigInfo.signature &&
+      cachedStaticDungeon.sigH1 === sigInfo.h1 &&
+      cachedStaticDungeon.sigH2 === sigInfo.h2 &&
+      cachedStaticDungeon.sigWidth === sigInfo.width &&
+      cachedStaticDungeon.sigHeight === sigInfo.height &&
+      cachedStaticDungeon.sigCellCount === sigInfo.cellCount &&
       cachedStaticDungeon.showPlayerLight === sigInfo.showPlayerLight);
 
   if (
@@ -1652,6 +2075,7 @@ export function drawDungeonViewport(
     animatedLanternSconceCells = cachedStaticDungeon.animatedLanternSconceCells;
     showPlayerLight = cachedStaticDungeon.showPlayerLight;
   } else {
+    const prevCache = cachedStaticDungeon;
     const cacheOriginX = Math.round(rawOriginX);
     const cacheOriginY = Math.round(rawOriginY);
     let staticCanvas: HTMLCanvasElement | null = null;
@@ -1659,14 +2083,16 @@ export function drawDungeonViewport(
     let pad = 0;
     let bufW = width;
     let bufH = height;
+    let canvasResized = false;
     if (useCache) {
       const candidatePad = tileSize * 2;
       const candidateW = width + candidatePad * 2;
       const candidateH = height + candidatePad * 2;
-      staticCanvas = cachedStaticDungeon?.canvas ?? document.createElement('canvas');
+      staticCanvas = prevCache?.canvas ?? document.createElement('canvas');
       if (staticCanvas.width !== candidateW || staticCanvas.height !== candidateH) {
         staticCanvas.width = candidateW;
         staticCanvas.height = candidateH;
+        canvasResized = true;
       }
       staticCtx = staticCanvas.getContext('2d');
       if (staticCtx !== null) {
@@ -1681,116 +2107,290 @@ export function drawDungeonViewport(
     const drawOriginX = hasOffscreen ? cacheOriginX + pad : originX;
     const drawOriginY = hasOffscreen ? cacheOriginY + pad : originY;
 
-    const cellLookup = new Map<string, DungeonRenderCell>();
-    const onScreenCells: DungeonRenderCell[] = [];
-    const visWalk: DungeonRenderCell[] = [];
-    const visWall: DungeonRenderCell[] = [];
-    const actLantern: DungeonRenderCell[] = [];
-    const animSeals: DungeonRenderCell[] = [];
-    const animSconces: DungeonRenderCell[] = [];
-    const lightCullMargin = tileSize * (TILE_METRICS.lanternRadiusTiles + 1) + pad;
+    const gridWidth = dungeon.width;
+    const gridHeight = dungeon.height;
+    const totalGridCells = gridWidth * gridHeight;
+    const isGridEligible =
+      Number.isInteger(gridWidth) &&
+      Number.isInteger(gridHeight) &&
+      gridWidth > 0 &&
+      gridHeight > 0 &&
+      totalGridCells <= MAX_CACHED_GRID_CELLS;
 
-    for (const cell of dungeon.cells) {
-      cellLookup.set(cellKey(cell.x, cell.y), cell);
+    let patchedCache: StaticDungeonCache | null = null;
+    if (
+      hasOffscreen &&
+      staticCanvas !== null &&
+      staticCtx !== null &&
+      !canvasResized &&
+      prevCache !== null &&
+      prevCache.hasValidGrid &&
+      isGridEligible &&
+      prevCache.canvas === staticCanvas &&
+      prevCache.width === width &&
+      prevCache.height === height &&
+      prevCache.tileSize === tileSize &&
+      prevCache.pad === pad &&
+      prevCache.gridWidth === gridWidth &&
+      prevCache.gridHeight === gridHeight &&
+      prevCache.prevCellStates.length === totalGridCells
+    ) {
+      const withinPad =
+        Math.abs(originX - prevCache.originX) <= pad &&
+        Math.abs(originY - prevCache.originY) <= pad;
+      let effectiveOriginX = prevCache.originX;
+      let effectiveOriginY = prevCache.originY;
+      let shiftX = 0;
+      let shiftY = 0;
+      let canTryPatch = withinPad;
 
-      const tx = drawOriginX + cell.x * tileSize;
-      const ty = drawOriginY + cell.y * tileSize;
-
-      const inBuffer =
-        tx + tileSize > 0 && tx < bufW && ty + tileSize > 0 && ty < bufH;
-      if (inBuffer) {
-        onScreenCells.push(cell);
-        if (cell.fog === 'visible') {
-          if (cell.walkable) {
-            visWalk.push(cell);
-          } else {
-            visWall.push(cell);
-          }
-          if (cell.marker === 'exit' || cell.marker === 'boss') {
-            animSeals.push(cell);
-          }
-          if (cell.hasLantern) {
-            animSconces.push(cell);
-          }
+      if (!withinPad) {
+        const candShiftX = cacheOriginX - prevCache.originX;
+        const candShiftY = cacheOriginY - prevCache.originY;
+        if (
+          Math.abs(candShiftX) < bufW &&
+          Math.abs(candShiftY) < bufH &&
+          typeof staticCtx.drawImage === 'function'
+        ) {
+          effectiveOriginX = cacheOriginX;
+          effectiveOriginY = cacheOriginY;
+          shiftX = candShiftX;
+          shiftY = candShiftY;
+          canTryPatch = true;
         }
       }
 
       if (
-        cell.fog === 'visible' &&
-        cell.hasLantern &&
-        tx + tileSize + lightCullMargin > 0 &&
-        tx - lightCullMargin < bufW &&
-        ty + tileSize + lightCullMargin > 0 &&
-        ty - lightCullMargin < bufH
+        canTryPatch &&
+        tryIncrementalStaticPatch(
+          prevCache,
+          staticCanvas,
+          staticCtx,
+          dungeon,
+          hasValidPlayer,
+          effectiveOriginX,
+          effectiveOriginY,
+          shiftX,
+          shiftY,
+          pad,
+          bufW,
+          bufH,
+          tileSize,
+          sigInfo,
+        )
       ) {
-        actLantern.push(cell);
+        patchedCache = prevCache;
       }
     }
 
-    const playerCell = hasValidPlayer
-      ? cellLookup.get(cellKey(Math.round(dungeon.playerX), Math.round(dungeon.playerY)))
-      : undefined;
-    showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
+    if (patchedCache !== null) {
+      ctx.drawImage(
+        patchedCache.canvas,
+        originX - patchedCache.originX - pad,
+        originY - patchedCache.originY - pad,
+      );
+      visibleWalkableCells = patchedCache.visibleWalkableCells;
+      visibleWallCells = patchedCache.visibleWallCells;
+      activeLanternCells = patchedCache.activeLanternCells;
+      animatedSealCells = patchedCache.animatedSealCells;
+      animatedLanternSconceCells = patchedCache.animatedLanternSconceCells;
+      showPlayerLight = patchedCache.showPlayerLight;
+    } else {
+      const canReuseBuffers =
+        hasOffscreen &&
+        prevCache !== null &&
+        isGridEligible &&
+        prevCache.gridWidth === gridWidth &&
+        prevCache.gridHeight === gridHeight &&
+        prevCache.prevCellStates.length === totalGridCells;
 
-    const targetCtx = staticCtx ?? ctx;
-    targetCtx.save();
-    if (typeof targetCtx.setLineDash === 'function') {
-      targetCtx.setLineDash(EMPTY_LINE_DASH);
-    }
-    targetCtx.fillStyle = PALETTE.bgAbyss;
-    targetCtx.fillRect(0, 0, bufW, bufH);
+      const prevCellStates = isGridEligible
+        ? canReuseBuffers
+          ? prevCache.prevCellStates
+          : new Uint8Array(totalGridCells)
+        : EMPTY_UINT8;
+      const nextCellStates =
+        hasOffscreen && isGridEligible
+          ? canReuseBuffers
+            ? prevCache.nextCellStates
+            : new Uint8Array(totalGridCells)
+          : EMPTY_UINT8;
+      const dirtyFlags =
+        hasOffscreen && isGridEligible
+          ? canReuseBuffers
+            ? prevCache.dirtyFlags
+            : new Uint8Array(totalGridCells)
+          : EMPTY_UINT8;
+      const gridCells: Array<DungeonRenderCell | undefined> = isGridEligible
+        ? canReuseBuffers
+          ? prevCache.gridCells
+          : new Array<DungeonRenderCell | undefined>(totalGridCells)
+        : [];
+      const dirtyDrawCells = canReuseBuffers ? prevCache.dirtyDrawCells : [];
 
-    // Pass 1: Render static terrain & explored seals (hidden tiles already backed by bgAbyss).
-    for (const cell of onScreenCells) {
-      if (cell.fog === 'hidden') {
-        continue;
+      if (isGridEligible) {
+        prevCellStates.fill(0);
+        gridCells.fill(undefined);
       }
-      const tx = drawOriginX + cell.x * tileSize;
-      const ty = drawOriginY + cell.y * tileSize;
-      SCRATCH_TILE_INPUT.gridX = cell.x;
-      SCRATCH_TILE_INPUT.gridY = cell.y;
-      SCRATCH_TILE_INPUT.walkable = cell.walkable;
-      SCRATCH_TILE_INPUT.fog = cell.fog;
-      SCRATCH_TILE_INPUT.marker =
-        cell.fog === 'visible' && (cell.marker === 'exit' || cell.marker === 'boss')
-          ? 'none'
-          : cell.marker;
-      SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
-      drawDungeonTile(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
-    }
+      dirtyDrawCells.length = 0;
 
-    // Pass 2: Wall-to-floor architectural rims, cast wall shadows, and soft fog edges.
-    drawCorridorDepthPass(targetCtx, onScreenCells, cellLookup, drawOriginX, drawOriginY, tileSize);
-    targetCtx.restore();
+      let validGrid = isGridEligible;
+      let cellLookup: Map<string, DungeonRenderCell> | null = validGrid
+        ? null
+        : new Map<string, DungeonRenderCell>();
+      const onScreenCells: DungeonRenderCell[] = [];
+      const visWalk = canReuseBuffers ? prevCache.visibleWalkableCells : [];
+      const visWall = canReuseBuffers ? prevCache.visibleWallCells : [];
+      const actLantern = canReuseBuffers ? prevCache.activeLanternCells : [];
+      const animSeals = canReuseBuffers ? prevCache.animatedSealCells : [];
+      const animSconces = canReuseBuffers ? prevCache.animatedLanternSconceCells : [];
+      visWalk.length = 0;
+      visWall.length = 0;
+      actLantern.length = 0;
+      animSeals.length = 0;
+      animSconces.length = 0;
+      const lightCullMargin = tileSize * (TILE_METRICS.lanternRadiusTiles + 1) + pad;
 
-    if (hasOffscreen && staticCanvas !== null) {
-      const staticSignature =
-        sigInfo?.signature ?? computeDungeonStaticSignature(dungeon, hasValidPlayer).signature;
-      cachedStaticDungeon = {
-        dungeon,
-        staticSignature,
-        width,
-        height,
-        pad,
+      for (let i = 0; i < dungeon.cells.length; i += 1) {
+        const cell = dungeon.cells[i]!;
+        if (validGrid) {
+          const cx = cell.x;
+          const cy = cell.y;
+          if (
+            !Number.isInteger(cx) ||
+            !Number.isInteger(cy) ||
+            cx < 0 ||
+            cx >= gridWidth ||
+            cy < 0 ||
+            cy >= gridHeight
+          ) {
+            validGrid = false;
+          } else {
+            const idx = cy * gridWidth + cx;
+            if (prevCellStates[idx] !== 0) {
+              validGrid = false;
+            } else {
+              prevCellStates[idx] = packCellState(cell);
+              gridCells[idx] = cell;
+            }
+          }
+          if (!validGrid) {
+            cellLookup = new Map<string, DungeonRenderCell>();
+            for (let j = 0; j <= i; j += 1) {
+              const prevCell = dungeon.cells[j]!;
+              cellLookup.set(cellKey(prevCell.x, prevCell.y), prevCell);
+            }
+          }
+        } else if (cellLookup !== null) {
+          cellLookup.set(cellKey(cell.x, cell.y), cell);
+        }
+
+        const tx = drawOriginX + cell.x * tileSize;
+        const ty = drawOriginY + cell.y * tileSize;
+
+        const inBuffer =
+          tx + tileSize > 0 && tx < bufW && ty + tileSize > 0 && ty < bufH;
+        if (inBuffer) {
+          onScreenCells.push(cell);
+          if (cell.fog === 'visible') {
+            if (cell.walkable) {
+              visWalk.push(cell);
+            } else {
+              visWall.push(cell);
+            }
+            if (cell.marker === 'exit' || cell.marker === 'boss') {
+              animSeals.push(cell);
+            }
+            if (cell.hasLantern) {
+              animSconces.push(cell);
+            }
+          }
+        }
+
+        if (
+          cell.fog === 'visible' &&
+          cell.hasLantern &&
+          tx + tileSize + lightCullMargin > 0 &&
+          tx - lightCullMargin < bufW &&
+          ty + tileSize + lightCullMargin > 0 &&
+          ty - lightCullMargin < bufH
+        ) {
+          actLantern.push(cell);
+        }
+      }
+
+      const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
+      const py = hasValidPlayer ? Math.round(dungeon.playerY) : -1;
+      const playerCell = !hasValidPlayer
+        ? undefined
+        : validGrid
+          ? px >= 0 && px < gridWidth && py >= 0 && py < gridHeight
+            ? gridCells[py * gridWidth + px]
+            : undefined
+          : cellLookup?.get(cellKey(px, py));
+      showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
+
+      const targetCtx = staticCtx ?? ctx;
+      targetCtx.save();
+      if (typeof targetCtx.setLineDash === 'function') {
+        targetCtx.setLineDash(EMPTY_LINE_DASH);
+      }
+      targetCtx.fillStyle = PALETTE.bgAbyss;
+      targetCtx.fillRect(0, 0, bufW, bufH);
+
+      renderStaticTilesToContext(
+        targetCtx,
+        onScreenCells,
+        validGrid ? gridCells : null,
+        gridWidth,
+        gridHeight,
+        validGrid ? null : cellLookup,
+        drawOriginX,
+        drawOriginY,
         tileSize,
-        originX: cacheOriginX,
-        originY: cacheOriginY,
-        canvas: staticCanvas,
-        visibleWalkableCells: visWalk,
-        visibleWallCells: visWall,
-        activeLanternCells: actLantern,
-        animatedSealCells: animSeals,
-        animatedLanternSconceCells: animSconces,
-        showPlayerLight,
-      };
-      ctx.drawImage(staticCanvas, originX - cacheOriginX - pad, originY - cacheOriginY - pad);
-    }
+      );
+      targetCtx.restore();
 
-    visibleWalkableCells = visWalk;
-    visibleWallCells = visWall;
-    activeLanternCells = actLantern;
-    animatedSealCells = animSeals;
-    animatedLanternSconceCells = animSconces;
+      if (hasOffscreen && staticCanvas !== null) {
+        const sig = sigInfo ?? computeDungeonStaticSignature(dungeon, hasValidPlayer);
+        cachedStaticDungeon = {
+          dungeon,
+          sigH1: sig.h1,
+          sigH2: sig.h2,
+          sigWidth: sig.width,
+          sigHeight: sig.height,
+          sigCellCount: sig.cellCount,
+          width,
+          height,
+          pad,
+          tileSize,
+          originX: cacheOriginX,
+          originY: cacheOriginY,
+          gridWidth,
+          gridHeight,
+          hasValidGrid: validGrid,
+          prevCellStates,
+          nextCellStates,
+          dirtyFlags,
+          gridCells,
+          dirtyDrawCells,
+          canvas: staticCanvas,
+          visibleWalkableCells: visWalk,
+          visibleWallCells: visWall,
+          activeLanternCells: actLantern,
+          animatedSealCells: animSeals,
+          animatedLanternSconceCells: animSconces,
+          showPlayerLight,
+        };
+        ctx.drawImage(staticCanvas, originX - cacheOriginX - pad, originY - cacheOriginY - pad);
+      }
+
+      visibleWalkableCells = visWalk;
+      visibleWallCells = visWall;
+      activeLanternCells = actLantern;
+      animatedSealCells = animSeals;
+      animatedLanternSconceCells = animSconces;
+    }
   }
 
   // Dynamic Pass 2b: Animated room floor seals & wall sconces on currently visible tiles only
