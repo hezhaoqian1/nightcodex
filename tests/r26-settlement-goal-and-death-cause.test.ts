@@ -510,6 +510,8 @@ describe('R26 DoT & Status Death-Cause Enemy Attribution (src/ui/liveAdapter.ts)
       { content: CONTENT_PACK },
     );
     expect(typeof protoVm.settlement?.deathCauseName).toBe('string');
+    expect(protoVm.settlement?.deathCauseName).not.toContain('function ');
+    expect(protoVm.settlement?.deathCauseName).not.toContain('[native code]');
   });
 
   it('contains zero forbidden originality terms across new and edited source files', () => {

@@ -88,21 +88,6 @@ function safeNonNegInt(value: unknown): number {
     : 0;
 }
 
-function addSafeIds(target: Set<string>, rawList: unknown): void {
-  if (!Array.isArray(rawList)) {
-    return;
-  }
-  for (const item of rawList) {
-    if (typeof item !== 'string') {
-      continue;
-    }
-    const trimmed = item.trim();
-    if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
-      target.add(trimmed);
-    }
-  }
-}
-
 function sanitizePack(content: ContentPack | null | undefined): ContentPack {
   const base: ContentPack = isRecordObject(content) ? content : CONTENT_PACK;
   const rawSpecies = Array.isArray(base.species) ? base.species : [];
@@ -149,8 +134,9 @@ function resolveRewardTitle(
   }
   switch (rule.reward.kind) {
     case 'starter_species': {
-      const spName = knownSpeciesById.get(rule.reward.speciesId)?.name?.trim();
-      return spName && spName.length > 0 ? spName : rule.reward.speciesId;
+      const rawName = knownSpeciesById.get(rule.reward.speciesId)?.name;
+      const spName = typeof rawName === 'string' ? rawName.trim() : '';
+      return spName.length > 0 ? spName : rule.reward.speciesId;
     }
     case 'starting_relic':
       return knownRelicsById.get(rule.reward.relicId) ?? rule.reward.relicId;
@@ -187,9 +173,9 @@ function formatGoalLabel(
       return `距解锁${targetNoun}还差 ${remaining} 种${clanLabel}入谱`;
     }
     case 'bound_species': {
-      const rawSpeciesName = knownSpeciesById.get(rule.condition.speciesId)?.name?.trim();
-      const speciesName =
-        rawSpeciesName && rawSpeciesName.length > 0 ? rawSpeciesName : rule.condition.speciesId;
+      const rawName = knownSpeciesById.get(rule.condition.speciesId)?.name;
+      const rawSpeciesName = typeof rawName === 'string' ? rawName.trim() : '';
+      const speciesName = rawSpeciesName.length > 0 ? rawSpeciesName : rule.condition.speciesId;
       return `距解锁${targetNoun}还需结契「${speciesName}」入谱`;
     }
     case 'reach_floor':
@@ -309,25 +295,13 @@ export function resolveNextSettlementUnlockGoal(
   const bestFloor = safeNonNegInt(safeMeta?.['bestFloor']);
   const runsCompleted = safeNonNegInt(safeMeta?.['runsCompleted']);
 
+  // Derive unlocked sets strictly from authoritative progress (codex + bestFloor +
+  // runsCompleted + pack defaults), matching evaluateMetaProgress() without trusting
+  // cached meta.unlocked*Ids or in-run shrine loot unlockedRelicIds.
   const unlockedStarterSet = new Set<string>(resolveDefaultStarterSpeciesIds(pack));
-  addSafeIds(unlockedStarterSet, safeMeta?.['unlockedStarterIds']);
-
   const unlockedStartingRelicSet = new Set<string>();
-  if (Array.isArray(safeMeta?.['unlockedStartingRelicIds'])) {
-    addSafeIds(unlockedStartingRelicSet, safeMeta['unlockedStartingRelicIds']);
-  } else if (
-    Array.isArray(safeMeta?.['unlockedRelicIds']) &&
-    safeMeta['codex'] === undefined &&
-    safeMeta['runsAttempted'] === undefined
-  ) {
-    addSafeIds(unlockedStartingRelicSet, safeMeta['unlockedRelicIds']);
-  }
-
   const unlockedDifficultySet = new Set<string>(['standard']);
-  addSafeIds(unlockedDifficultySet, safeMeta?.['unlockedDifficultyIds']);
-
   const unlockedRuleSet = new Set<string>();
-  addSafeIds(unlockedRuleSet, safeMeta?.['unlockedRuleIds']);
 
   const rules = resolvePackUnlockRules(pack);
   const evaluated: EvaluatedCandidate[] = [];

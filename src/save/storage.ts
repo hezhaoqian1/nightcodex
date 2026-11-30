@@ -2724,10 +2724,68 @@ function isValidRunStateShape(value: unknown): value is RunState {
             return false;
           }
           const idx = enc.pos.y * width + enc.pos.x;
-          return reachable[idx] === 1 && trapFreeReachable[idx] !== 1;
+          if (reachable[idx] !== 1 || trapFreeReachable[idx] === 1) {
+            return false;
+          }
+          if (enc.aiState === 'chasing' && activeTrapMask[idx] === 1) {
+            const ex = enc.pos.x;
+            const ey = enc.pos.y;
+            const hasTrapFreeNeighbor =
+              (ey > 0 && trapFreeReachable[(ey - 1) * width + ex] === 1) ||
+              (ey + 1 < height && trapFreeReachable[(ey + 1) * width + ex] === 1) ||
+              (ex > 0 && trapFreeReachable[ey * width + (ex - 1)] === 1) ||
+              (ex + 1 < width && trapFreeReachable[ey * width + (ex + 1)] === 1);
+            if (hasTrapFreeNeighbor) {
+              return false;
+            }
+          }
+          return true;
         })
       ) {
         return false;
+      }
+      for (const room of dungeonRooms) {
+        const cx = room.center.x;
+        const cy = room.center.y;
+        const cIdx = cy * width + cx;
+        if (
+          cx >= 0 &&
+          cy >= 0 &&
+          cx < width &&
+          cy < height &&
+          tiles[cIdx] !== 'wall' &&
+          activeTrapMask[cIdx] === 0
+        ) {
+          if (reachable[cIdx] === 1 && trapFreeReachable[cIdx] !== 1) {
+            return false;
+          }
+        } else {
+          const x0 = Math.max(0, room.x);
+          const y0 = Math.max(0, room.y);
+          const x1 = Math.min(width, room.x + room.width);
+          const y1 = Math.min(height, room.y + room.height);
+          let hasReachableWalkable = false;
+          let hasTrapFreeWalkable = false;
+          for (let ry = y0; ry < y1; ry += 1) {
+            const roomRowOffset: number = ry * width;
+            for (let rx = x0; rx < x1; rx += 1) {
+              const rIdx: number = roomRowOffset + rx;
+              if (tiles[rIdx] !== 'wall' && reachable[rIdx] === 1) {
+                hasReachableWalkable = true;
+                if (trapFreeReachable[rIdx] === 1) {
+                  hasTrapFreeWalkable = true;
+                  break;
+                }
+              }
+            }
+            if (hasTrapFreeWalkable) {
+              break;
+            }
+          }
+          if (hasReachableWalkable && !hasTrapFreeWalkable) {
+            return false;
+          }
+        }
       }
     }
 
@@ -2772,6 +2830,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
       if (
         matchedTrap === undefined ||
         !matchedTrap.triggered ||
+        matchedTrap.disarmed ||
         ev['kind'] !== matchedTrap.kind ||
         !isPointInBounds(ev['pos'], width, height) ||
         (ev['pos'] as { readonly x: number; readonly y: number }).x !== matchedTrap.pos.x ||
@@ -2782,7 +2841,10 @@ function isValidRunStateShape(value: unknown): value is RunState {
         return false;
       }
       const evActorUid = ev['actorUid'];
-      if (typeof evActorUid === 'string' && !seenPartyUids.has(evActorUid)) {
+      if (
+        (evActorUid === null && isResumablePhase(phase as RunPhase)) ||
+        (typeof evActorUid === 'string' && !seenPartyUids.has(evActorUid))
+      ) {
         return false;
       }
       const currentFloor = value['floor'] as number;

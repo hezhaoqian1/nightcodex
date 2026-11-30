@@ -70,12 +70,16 @@ import type {
   VaultPromptView,
 } from './viewModel';
 import { computeFloorTelemetry } from './floorTelemetry';
-import { resolveNextSettlementUnlockGoal } from '../save/unlockGoals';
+import {
+  resolveNextSettlementUnlockGoal,
+  type SettlementUnlockGoalMeta,
+} from '../save/unlockGoals';
 
 export interface LiveAdapterOptions {
   readonly content?: ContentPack;
   readonly getAudioMuted?: () => boolean;
   readonly getSelectedTargetIndex?: () => number | undefined;
+  readonly getMetaProgress?: () => SettlementUnlockGoalMeta | null;
 }
 
 interface SpeciesHabitatInfo {
@@ -7960,10 +7964,10 @@ function resolveKnownBattleEnemyName(
   ordered.push(...livingFront, ...livingOther, ...faintedFront, ...faintedOther);
   for (const enemy of ordered) {
     const speciesId = enemy.speciesId.trim();
-    const knownName =
+    const rawKnownName =
       index.speciesById.get(speciesId)?.name ?? SPECIES_BY_ID.get(speciesId)?.name ?? null;
-    if (knownName !== null) {
-      const trimmed = knownName.trim();
+    if (typeof rawKnownName === 'string') {
+      const trimmed = rawKnownName.trim();
       if (trimmed.length > 0) {
         return trimmed.slice(0, 24);
       }
@@ -7972,7 +7976,97 @@ function resolveKnownBattleEnemyName(
   return null;
 }
 
-function resolveDeathCauseLabel(state: RunState, index: ContentIndex): string | null {
+const ENCOUNTER_TIER_PRIORITY: Readonly<Record<string, number>> = {
+  boss: 0,
+  elite: 1,
+  common: 2,
+};
+
+function resolveAdjacentEncounterEnemyName(state: RunState, index: ContentIndex): string | null {
+  const dungeon = state.dungeon;
+  if (!dungeon || !Array.isArray(dungeon.encounters) || dungeon.encounters.length === 0) {
+    return null;
+  }
+  const px = dungeon.playerPos?.x;
+  const py = dungeon.playerPos?.y;
+  if (typeof px !== 'number' || !Number.isFinite(px) || typeof py !== 'number' || !Number.isFinite(py)) {
+    return null;
+  }
+  let bestDist = 2;
+  let bestTierRank = 99;
+  let bestChaseRank = 99;
+  let bestSpeciesId: string | null = null;
+
+  for (const enc of dungeon.encounters) {
+    if (!enc || enc.resolved) {
+      continue;
+    }
+    const ex = enc.pos?.x;
+    const ey = enc.pos?.y;
+    if (typeof ex !== 'number' || !Number.isFinite(ex) || typeof ey !== 'number' || !Number.isFinite(ey)) {
+      continue;
+    }
+    const dist = Math.abs(ex - px) + Math.abs(ey - py);
+    if (dist > 1) {
+      continue;
+    }
+    const sid = typeof enc.speciesId === 'string' ? enc.speciesId.trim() : '';
+    if (sid.length === 0) {
+      continue;
+    }
+    const tierRank = Object.prototype.hasOwnProperty.call(ENCOUNTER_TIER_PRIORITY, enc.tier)
+      ? ENCOUNTER_TIER_PRIORITY[enc.tier]!
+      : 3;
+    const chaseRank = enc.aiState === 'chasing' ? 0 : 1;
+    if (
+      dist < bestDist ||
+      (dist === bestDist && tierRank < bestTierRank) ||
+      (dist === bestDist && tierRank === bestTierRank && chaseRank < bestChaseRank)
+    ) {
+      bestDist = dist;
+      bestTierRank = tierRank;
+      bestChaseRank = chaseRank;
+      bestSpeciesId = sid;
+    }
+  }
+
+  if (bestSpeciesId === null) {
+    return null;
+  }
+  const rawKnownName =
+    index.speciesById.get(bestSpeciesId)?.name ?? SPECIES_BY_ID.get(bestSpeciesId)?.name ?? null;
+  if (typeof rawKnownName === 'string') {
+    const trimmed = rawKnownName.trim();
+    if (trimmed.length > 0) {
+      return trimmed.slice(0, 24);
+    }
+  }
+  return null;
+}
+
+function hadBattleGameoverEvent(events: RunState['lastEvents']): boolean {
+  if (!Array.isArray(events) || events.length === 0) {
+    return false;
+  }
+  for (const ev of events) {
+    if (
+      ev !== null &&
+      typeof ev === 'object' &&
+      ev.type === 'phase_changed' &&
+      ev.from === 'battle' &&
+      ev.to === 'gameover'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveDeathCauseLabel(
+  state: RunState,
+  index: ContentIndex,
+  lastBattleEnemies?: readonly CreatureInstance[],
+): string | null {
   const rawDeathCause =
     typeof state.stats?.deathCause === 'string' ? state.stats.deathCause.trim() : '';
   if (rawDeathCause.length === 0) {
@@ -7983,7 +8077,12 @@ function resolveDeathCauseLabel(state: RunState, index: ContentIndex): string | 
   }
   if (Object.prototype.hasOwnProperty.call(STATUS_DEATH_CAUSE_LABELS, rawDeathCause)) {
     const baseLabel = STATUS_DEATH_CAUSE_LABELS[rawDeathCause]!;
-    const enemyName = resolveKnownBattleEnemyName(state.battle?.enemies, index);
+    const enemyName =
+      resolveKnownBattleEnemyName(state.battle?.enemies, index) ??
+      resolveKnownBattleEnemyName(lastBattleEnemies, index) ??
+      (hadBattleGameoverEvent(state.lastEvents)
+        ? resolveAdjacentEncounterEnemyName(state, index)
+        : null);
     if (enemyName !== null && !baseLabel.includes(enemyName)) {
       return `${baseLabel} · ${enemyName}`;
     }
@@ -7996,6 +8095,8 @@ function projectSettlement(
   state: RunState,
   codexView: CodexView,
   index: ContentIndex,
+  meta?: SettlementUnlockGoalMeta | null,
+  lastBattleEnemies?: readonly CreatureInstance[],
 ): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
@@ -8020,7 +8121,7 @@ function projectSettlement(
     });
   }
 
-  const deathCauseName = resolveDeathCauseLabel(state, index);
+  const deathCauseName = resolveDeathCauseLabel(state, index, lastBattleEnemies);
 
   const boundCount = safeNonNegInt(codexView.boundSpeciesCount, 0);
   const discoveredCount = safeNonNegInt(codexView.discoveredCount, boundCount);
@@ -8051,12 +8152,18 @@ function projectSettlement(
     boundCount >= totalSpecies
       ? `已达全谱满阶共鸣 +10%（${totalSpecies}/${totalSpecies} 夜兽全录）`
       : `再结契 1 种新夜兽 → 共鸣跃升至 +${formatTenthsPct(nextStepTenths)}（满谱上限 +10%）`;
+  const careerBestFloor = Math.max(
+    safeNonNegInt(state.floor, 0),
+    safeNonNegInt(state.stats?.maxFloorReached ?? 0, 0),
+    safeNonNegInt(meta?.bestFloor ?? 0, 0),
+  );
+  const careerRunsCompleted = Math.max(
+    state.phase === 'victory' ? 1 : 0,
+    safeNonNegInt(meta?.runsCompleted ?? 0, 0),
+  );
   const nextUnlockGoal = resolveNextSettlementUnlockGoal(state.codex, index.content, {
-    bestFloor: Math.max(
-      safeNonNegInt(state.floor, 0),
-      safeNonNegInt(state.stats?.maxFloorReached ?? 0, 0),
-    ),
-    runsCompleted: state.phase === 'victory' ? 1 : 0,
+    bestFloor: careerBestFloor,
+    runsCompleted: careerRunsCompleted,
   });
   const nextMilestoneLabel =
     nextUnlockGoal !== null
@@ -8144,6 +8251,8 @@ function projectWithIndex(
   precomputedDungeon?: DungeonView,
   precomputedCodex?: CodexView,
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
+  meta?: SettlementUnlockGoalMeta | null,
+  lastBattleEnemies?: readonly CreatureInstance[],
 ): UiViewModel {
   const battleEnemies = state.phase === 'battle' ? (state.battle?.enemies ?? []) : [];
   const livingBattleEnemies = battleEnemies.filter(
@@ -8203,7 +8312,7 @@ function projectWithIndex(
     relics: projectRelics(state, index),
     codex,
     battle: projectBattle(state, party, index, selectedTargetIndex),
-    settlement: projectSettlement(state, codex, index),
+    settlement: projectSettlement(state, codex, index, meta, lastBattleEnemies),
     audioMuted,
     latestEventLine: formatLatestWhisper(state, index),
     ...(shrineOffer !== null ? { shrineOffer } : {}),
@@ -8218,6 +8327,8 @@ export function projectRunStateToViewModel(
     readonly content?: ContentPack;
     readonly audioMuted?: boolean;
     readonly selectedTargetIndex?: number;
+    readonly meta?: SettlementUnlockGoalMeta | null;
+    readonly lastBattleEnemies?: readonly CreatureInstance[];
   },
 ): UiViewModel {
   return projectWithIndex(
@@ -8225,6 +8336,11 @@ export function projectRunStateToViewModel(
     buildContentIndex(options?.content),
     Boolean(options?.audioMuted),
     options?.selectedTargetIndex,
+    undefined,
+    undefined,
+    undefined,
+    options?.meta,
+    options?.lastBattleEnemies,
   );
 }
 
@@ -8254,7 +8370,13 @@ export function createLiveViewModelSource(
   let lastVmContentRef: ContentPack | undefined = undefined;
   let lastVmTargetIndex: number | undefined = undefined;
   let lastVmAudioMuted = false;
+  let lastVmMetaRef: SettlementUnlockGoalMeta | null = null;
+  let lastVmBattleEnemiesRef: readonly CreatureInstance[] | undefined = undefined;
   let cachedViewModel: UiViewModel | null = null;
+
+  let lastBattleRunSeed: number | null = null;
+  let lastBattleFloor = -1;
+  let lastBattleEnemies: readonly CreatureInstance[] | undefined = undefined;
 
   let lastSwitchSimBattleRef: BattleState | null = null;
   let lastSwitchSimPartyRef: RunState['party'] | null = null;
@@ -8271,6 +8393,20 @@ export function createLiveViewModelSource(
       const currentContent = options?.content;
       const audioMuted = Boolean(options?.getAudioMuted?.());
       const rawSelectedTargetIndex = options?.getSelectedTargetIndex?.();
+      const isTerminalPhase = state.phase === 'gameover' || state.phase === 'victory';
+      const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
+      if (state.phase === 'battle' && state.battle !== null) {
+        lastBattleRunSeed = state.seed;
+        lastBattleFloor = state.floor;
+        lastBattleEnemies = state.battle.enemies;
+      } else if (
+        state.phase === 'explore' ||
+        state.seed !== lastBattleRunSeed ||
+        state.floor !== lastBattleFloor
+      ) {
+        lastBattleEnemies = undefined;
+      }
+      const terminalBattleEnemies = isTerminalPhase ? lastBattleEnemies : undefined;
       const effectiveTargetIndex =
         state.phase === 'battle' && state.battle !== null
           ? rawSelectedTargetIndex === 0
@@ -8282,7 +8418,9 @@ export function createLiveViewModelSource(
         cachedViewModel !== null &&
         state === lastVmStateRef &&
         currentContent === lastVmContentRef &&
-        Object.is(effectiveTargetIndex, lastVmTargetIndex)
+        Object.is(effectiveTargetIndex, lastVmTargetIndex) &&
+        (!isTerminalPhase ||
+          (currentMeta === lastVmMetaRef && terminalBattleEnemies === lastVmBattleEnemiesRef))
       ) {
         if (audioMuted === lastVmAudioMuted) {
           return cachedViewModel;
@@ -8380,11 +8518,15 @@ export function createLiveViewModelSource(
         cachedDungeonView,
         cachedCodexView,
         activeBattle !== null ? cachedSwitchSimByBenchUnit : undefined,
+        currentMeta,
+        terminalBattleEnemies,
       );
       lastVmStateRef = state;
       lastVmContentRef = currentContent;
       lastVmTargetIndex = effectiveTargetIndex;
       lastVmAudioMuted = audioMuted;
+      lastVmMetaRef = currentMeta;
+      lastVmBattleEnemiesRef = terminalBattleEnemies;
       cachedViewModel = nextVm;
       return nextVm;
     },

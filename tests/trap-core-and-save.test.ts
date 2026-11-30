@@ -875,6 +875,9 @@ describe('Trap Corridor (机关走廊) Core Sim Contract, Determinism, Hub Passt
         playerPos: pA!,
         visible: fleeVisible,
         explored: fleeExplored,
+        traps: floor2.dungeon.traps!.map((t) =>
+          t.id === trap0.id ? { ...t, triggered: true } : t,
+        ),
         encounters: floor2.dungeon.encounters.map((e, idx) =>
           idx === 0
             ? { ...e, pos: pB!, tier: 'common' as const, aiState: 'chasing' as const, resolved: false }
