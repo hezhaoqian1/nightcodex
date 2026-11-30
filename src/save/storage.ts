@@ -384,9 +384,8 @@ const MAX_TRAP_DAMAGE = 20;
 const MAX_TRAP_CHARGE_GAINED = 1;
 const MAX_TRAP_HOSTILITY_DELTA = 10;
 const MAX_FLOOR_THEME_TURN = 1_000_000;
-const MAX_FLOOR_THEME_TURN_SLACK = 10_000;
-const MAX_PATROL_LANTERNS = 8;
-const MAX_PATROL_LANTERN_LIGHT_RADIUS = 6;
+const MAX_PATROL_LANTERNS = 2;
+const PATROL_LANTERN_LIGHT_RADIUS = 3;
 const CORRODE_TIDE_PERIOD = 4;
 const MAX_CORRODE_TIDE_SURGE_DAMAGE = 10;
 const MAX_BATTLE_ENEMIES = 16;
@@ -1482,6 +1481,7 @@ function isValidPatrolLanternNode(
   width: number,
   height: number,
   tiles: readonly unknown[],
+  reachable: Uint8Array,
 ): value is PatrolLanternNode {
   if (!isPlainRecord(value)) {
     return false;
@@ -1500,20 +1500,30 @@ function isValidPatrolLanternNode(
   if (
     !isValidNonEmptyId(id) ||
     !Array.isArray(route) ||
-    route.length < 1 ||
+    route.length < 2 ||
     route.length > width * height * 2 ||
     !isBoundedNonNegInt(routeIndex, route.length - 1) ||
-    !isBoundedPositiveInt(lightRadius, MAX_PATROL_LANTERN_LIGHT_RADIUS)
+    lightRadius !== PATROL_LANTERN_LIGHT_RADIUS
   ) {
     return false;
   }
+  const typedRoute: { readonly x: number; readonly y: number }[] = [];
   for (const pt of route) {
     if (!isPointInBounds(pt, width, height) || !isPlainRecord(pt) || Object.keys(pt).length !== 2) {
       return false;
     }
     const typedPt = pt as { readonly x: number; readonly y: number };
-    const tile = tiles[typedPt.y * width + typedPt.x];
-    if (tile === undefined || tile === 'wall') {
+    const ptIdx = typedPt.y * width + typedPt.x;
+    const tile = tiles[ptIdx];
+    if (tile === undefined || tile === 'wall' || reachable[ptIdx] !== 1) {
+      return false;
+    }
+    typedRoute.push(typedPt);
+  }
+  for (let i = 0; i < typedRoute.length; i += 1) {
+    const cur = typedRoute[i]!;
+    const next = typedRoute[(i + 1) % typedRoute.length]!;
+    if (Math.abs(cur.x - next.x) + Math.abs(cur.y - next.y) !== 1) {
       return false;
     }
   }
@@ -1574,6 +1584,8 @@ function isValidFloorThemeRuntimeState(
   width: number,
   height: number,
   tiles: readonly unknown[],
+  reachable: Uint8Array,
+  roomCount: number,
 ): value is FloorThemeRuntimeState {
   if (!isPlainRecord(value)) {
     return false;
@@ -1591,7 +1603,7 @@ function isValidFloorThemeRuntimeState(
     !VALID_FLOOR_RULE_IDS.has(ruleId) ||
     ruleId !== expectedFloorRuleIdForFloor(floor) ||
     !isBoundedNonNegInt(turn, MAX_FLOOR_THEME_TURN) ||
-    turn > stepsTaken + MAX_FLOOR_THEME_TURN_SLACK
+    turn > stepsTaken
   ) {
     return false;
   }
@@ -1599,13 +1611,14 @@ function isValidFloorThemeRuntimeState(
     if (
       corrodeTide !== undefined ||
       !Array.isArray(patrolLanterns) ||
-      patrolLanterns.length > MAX_PATROL_LANTERNS
+      patrolLanterns.length > MAX_PATROL_LANTERNS ||
+      (roomCount >= 2 && patrolLanterns.length < 1)
     ) {
       return false;
     }
     const seenLanternIds = new Set<string>();
     for (const node of patrolLanterns) {
-      if (!isValidPatrolLanternNode(node, width, height, tiles)) {
+      if (!isValidPatrolLanternNode(node, width, height, tiles, reachable)) {
         return false;
       }
       if (seenLanternIds.has(node.id)) {
@@ -3014,17 +3027,191 @@ function isValidRunStateShape(value: unknown): value is RunState {
         width,
         height,
         tiles,
+        reachable,
+        dungeonRooms.length,
       )
     ) {
       return false;
     }
     validatedFloorTheme = rawFloorTheme;
+
+    if (
+      validatedFloorTheme.ruleId === 'corrode_tide' &&
+      validatedFloorTheme.corrodeTide !== undefined
+    ) {
+      const floodedMask = validatedFloorTheme.corrodeTide.floodedMask;
+      const floodBlockMask = new Uint8Array(width * height);
+      let floodedCount = 0;
+      for (let i = 0; i < floodedMask.length; i += 1) {
+        if (floodedMask[i]) {
+          floodBlockMask[i] = 1;
+          floodedCount += 1;
+        }
+      }
+      if (dungeonRooms.length >= 2 && floodedCount === 0) {
+        return false;
+      }
+      if (shrines.some((sh) => floodBlockMask[sh.pos.y * width + sh.pos.x] === 1)) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => floodBlockMask[s.pos.y * width + s.pos.x] === 1)
+      ) {
+        return false;
+      }
+      if (
+        validVaults !== undefined &&
+        validVaults.some((v) => floodBlockMask[v.pos.y * width + v.pos.x] === 1)
+      ) {
+        return false;
+      }
+      let activeTrapCountForTide = 0;
+      if (validTraps !== undefined) {
+        for (const t of validTraps) {
+          if (!t.triggered && !t.disarmed) {
+            activeTrapCountForTide += 1;
+            if (floodBlockMask[t.pos.y * width + t.pos.x] === 1) {
+              return false;
+            }
+          }
+        }
+      }
+      const verifyDryConnectivity = (
+        blockMask: Uint8Array,
+        dryMask: Uint8Array,
+      ): boolean => {
+        if (shrines.some((sh) => {
+          const idx = sh.pos.y * width + sh.pos.x;
+          return reachable[idx] === 1 && dryMask[idx] !== 1;
+        })) {
+          return false;
+        }
+        if (
+          validSanctuaries !== undefined &&
+          validSanctuaries.some((s) => {
+            const idx = s.pos.y * width + s.pos.x;
+            return reachable[idx] === 1 && dryMask[idx] !== 1;
+          })
+        ) {
+          return false;
+        }
+        if (
+          validVaults !== undefined &&
+          validVaults.some((v) => {
+            const idx = v.pos.y * width + v.pos.x;
+            return reachable[idx] === 1 && dryMask[idx] !== 1;
+          })
+        ) {
+          return false;
+        }
+        if (
+          encounters.some((enc) => {
+            if (enc.tier !== 'boss' || enc.resolved) {
+              return false;
+            }
+            const idx = enc.pos.y * width + enc.pos.x;
+            if (reachable[idx] !== 1 || dryMask[idx] === 1) {
+              return false;
+            }
+            if (enc.aiState === 'chasing' && blockMask[idx] === 1) {
+              const ex = enc.pos.x;
+              const ey = enc.pos.y;
+              const hasDryNeighbor =
+                (ey > 0 && dryMask[(ey - 1) * width + ex] === 1) ||
+                (ey + 1 < height && dryMask[(ey + 1) * width + ex] === 1) ||
+                (ex > 0 && dryMask[ey * width + (ex - 1)] === 1) ||
+                (ex + 1 < width && dryMask[ey * width + (ex + 1)] === 1);
+              if (hasDryNeighbor) {
+                return false;
+              }
+            }
+            return true;
+          })
+        ) {
+          return false;
+        }
+        for (const room of dungeonRooms) {
+          const cx = room.center.x;
+          const cy = room.center.y;
+          const cIdx = cy * width + cx;
+          if (
+            cx >= 0 &&
+            cy >= 0 &&
+            cx < width &&
+            cy < height &&
+            tiles[cIdx] !== 'wall' &&
+            blockMask[cIdx] === 0 &&
+            reachable[cIdx] === 1 &&
+            dryMask[cIdx] === 1
+          ) {
+            continue;
+          }
+          const x0 = Math.max(0, room.x);
+          const y0 = Math.max(0, room.y);
+          const x1 = Math.min(width, room.x + room.width);
+          const y1 = Math.min(height, room.y + room.height);
+          let hasReachableWalkable = false;
+          let hasDryWalkable = false;
+          for (let ry = y0; ry < y1; ry += 1) {
+            const tideRowOffset: number = ry * width;
+            for (let rx = x0; rx < x1; rx += 1) {
+              const rIdx: number = tideRowOffset + rx;
+              if (tiles[rIdx] !== 'wall' && reachable[rIdx] === 1) {
+                hasReachableWalkable = true;
+                if (dryMask[rIdx] === 1) {
+                  hasDryWalkable = true;
+                  break;
+                }
+              }
+            }
+            if (hasDryWalkable) {
+              break;
+            }
+          }
+          if (hasReachableWalkable && !hasDryWalkable) {
+            return false;
+          }
+        }
+        return true;
+      };
+
+      const dryReachable = computeReachableTileMask(
+        tiles as readonly string[],
+        width,
+        height,
+        stairsPos,
+        floodBlockMask,
+      );
+      if (!verifyDryConnectivity(floodBlockMask, dryReachable)) {
+        return false;
+      }
+      if (activeTrapCountForTide > 0 && validTraps !== undefined) {
+        const dryTrapBlockMask = new Uint8Array(floodBlockMask);
+        for (const t of validTraps) {
+          if (!t.triggered && !t.disarmed) {
+            dryTrapBlockMask[t.pos.y * width + t.pos.x] = 1;
+          }
+        }
+        const dryTrapReachable = computeReachableTileMask(
+          tiles as readonly string[],
+          width,
+          height,
+          stairsPos,
+          dryTrapBlockMask,
+        );
+        if (!verifyDryConnectivity(dryTrapBlockMask, dryTrapReachable)) {
+          return false;
+        }
+      }
+    }
   } else if (rawFloorTheme !== undefined) {
     return false;
   }
 
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
+  let turnHazardDamage = 0;
   for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
     const evType = ev['type'];
     if (evType === 'vault_entered' || evType === 'vault_resolved') {
@@ -3092,9 +3279,10 @@ function isValidRunStateShape(value: unknown): value is RunState {
         matchedTrap.kind === 'corrode_snare'
           ? clampSaveInt(3 + currentFloor, 1, MAX_TRAP_HOSTILITY_DELTA)
           : 0;
+      turnHazardDamage += evDamage;
       if (
         evDamage > maxFloorDamage ||
-        evDamage > (stats['damageTaken'] as number) ||
+        turnHazardDamage > (stats['damageTaken'] as number) ||
         evHostilityDelta > maxFloorHostilityDelta ||
         evHostilityDelta > (value['floorHostility'] as number)
       ) {
@@ -3135,7 +3323,8 @@ function isValidRunStateShape(value: unknown): value is RunState {
       const currentFloor = value['floor'] as number;
       const evDamage = ev['damage'] as number;
       const maxSurgeDamage = clampSaveInt(2 + currentFloor, 1, MAX_CORRODE_TIDE_SURGE_DAMAGE);
-      if (evDamage > maxSurgeDamage || evDamage > (stats['damageTaken'] as number)) {
+      turnHazardDamage += evDamage;
+      if (evDamage > maxSurgeDamage || turnHazardDamage > (stats['damageTaken'] as number)) {
         return false;
       }
     }

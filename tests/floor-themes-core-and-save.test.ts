@@ -982,8 +982,8 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
         state: { ...f1, floorTheme: { ruleId: 'standard_lantern', turn: 1.5 } },
       },
       {
-        label: 'floorTheme.turn exceeding stepsTaken + 10000',
-        state: { ...f1, floorTheme: { ruleId: 'standard_lantern', turn: 10001 } },
+        label: 'floorTheme.turn exceeding stepsTaken',
+        state: { ...f1, floorTheme: { ruleId: 'standard_lantern', turn: 1 } },
       },
       {
         label: 'floorTheme.turn exceeding 1_000_000',
@@ -1396,6 +1396,234 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
         reason: 'invalid_run_fields',
       });
     }
+  });
+
+  it('[RedTeam R28 P1-1/P1-2/P2-1/P2-2] rejects forged 4F floodedMask, 3F patrolLantern cheats, turn > stepsTaken, and combined hazard damage overflow', () => {
+    const storage = createMemoryStorage();
+    const writeTampered = (mutated: RunState): ReturnType<typeof loadRunSave> => {
+      storage.setItem(
+        RUN_STORAGE_KEY,
+        JSON.stringify({
+          schemaVersion: SAVE_SCHEMA_VERSION,
+          savedAt: 1796400000000,
+          stateHash: stateHash(mutated),
+          state: mutated,
+        }),
+      );
+      return loadRunSave(storage);
+    };
+
+    const fullRun = createRun(4242, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      floorThemeMode: true,
+      trapMode: true,
+      vaultMode: true,
+      sanctuaryMode: true,
+      shrineChoiceMode: true,
+      content: CONTENT_PACK,
+    });
+    const descendTo = (base: RunState, targetFloor: number): RunState => {
+      let cur = base;
+      while (cur.floor < targetFloor) {
+        cur = step(
+          {
+            ...cur,
+            dungeon: { ...cur.dungeon, playerPos: cur.dungeon.stairsPos, stairsUnlocked: true },
+          },
+          { type: 'interact' },
+          CONTENT_PACK,
+        );
+      }
+      return cur;
+    };
+
+    const f3 = descendTo(fullRun, 3);
+    const f4 = descendTo(f3, 4);
+    const lantern0 = f3.floorTheme!.patrolLanterns![0]!;
+    const f4Width = f4.dungeon.width;
+    const baseMask = [...f4.floorTheme!.corrodeTide!.floodedMask];
+
+    // P1-1a: 100% walkable tiles flooded (floods shrines/vaults/active traps/spawn & destroys dry paths)
+    const allFloodedMask = f4.dungeon.tiles.map((t) => t !== 'wall' && t !== 'stairs_down');
+    expect(
+      writeTampered({
+        ...f4,
+        floorTheme: {
+          ...f4.floorTheme!,
+          corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: allFloodedMask },
+        },
+      }),
+      'all-walkable floodedMask',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-1b: flooding an active trap tile on 4F
+    const activeTrap4 = f4.dungeon.traps!.find((t) => !t.triggered && !t.disarmed)!;
+    const trapFloodedMask = [...baseMask];
+    trapFloodedMask[activeTrap4.pos.y * f4Width + activeTrap4.pos.x] = true;
+    expect(
+      writeTampered({
+        ...f4,
+        floorTheme: {
+          ...f4.floorTheme!,
+          corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: trapFloodedMask },
+        },
+      }),
+      'active trap flooded on 4F',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-1c: flooding a shrine tile on 4F
+    const shrine4 = f4.dungeon.shrines[0]!;
+    const shrineFloodedMask = [...baseMask];
+    shrineFloodedMask[shrine4.pos.y * f4Width + shrine4.pos.x] = true;
+    expect(
+      writeTampered({
+        ...f4,
+        floorTheme: {
+          ...f4.floorTheme!,
+          corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: shrineFloodedMask },
+        },
+      }),
+      'shrine flooded on 4F',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-1d: disabling 4F corrode tide with all-false floodedMask on multi-room floor
+    expect(
+      writeTampered({
+        ...f4,
+        floorTheme: {
+          ...f4.floorTheme!,
+          corrodeTide: {
+            ...f4.floorTheme!.corrodeTide!,
+            floodedMask: baseMask.map(() => false),
+          },
+        },
+      }),
+      'all-false floodedMask on multi-room 4F',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-2a: 3F patrolLanterns > 2 (vision cheat)
+    expect(
+      writeTampered({
+        ...f3,
+        floorTheme: {
+          ...f3.floorTheme!,
+          patrolLanterns: [
+            lantern0,
+            { ...lantern0, id: 'patrol_lantern_2' },
+            { ...lantern0, id: 'patrol_lantern_3' },
+          ],
+        },
+      }),
+      '3F > 2 patrol lanterns',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-2b: 3F patrolLantern with forged lightRadius = 6 (must be 3)
+    expect(
+      writeTampered({
+        ...f3,
+        floorTheme: {
+          ...f3.floorTheme!,
+          patrolLanterns: [{ ...lantern0, lightRadius: 6 }],
+        },
+      }),
+      '3F patrol lantern lightRadius !== 3',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-2c: 3F patrolLantern with route.length === 1 (stationary cheat)
+    expect(
+      writeTampered({
+        ...f3,
+        floorTheme: {
+          ...f3.floorTheme!,
+          patrolLanterns: [{ ...lantern0, route: [lantern0.route[0]!], routeIndex: 0 }],
+        },
+      }),
+      '3F patrol lantern route.length === 1',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-2d: 3F patrolLantern with non-step-1 teleporting route
+    const farPt = lantern0.route.find(
+      (p) => Math.abs(p.x - lantern0.route[0]!.x) + Math.abs(p.y - lantern0.route[0]!.y) > 2,
+    )!;
+    expect(
+      writeTampered({
+        ...f3,
+        floorTheme: {
+          ...f3.floorTheme!,
+          patrolLanterns: [{ ...lantern0, route: [lantern0.route[0]!, farPt], routeIndex: 0 }],
+        },
+      }),
+      '3F patrol lantern teleport route',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-2e: 3F patrolLanterns: [] on multi-room floor
+    expect(
+      writeTampered({
+        ...f3,
+        floorTheme: { ...f3.floorTheme!, patrolLanterns: [] },
+      }),
+      '3F empty patrolLanterns on multi-room floor',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P2-1: floorTheme.turn > stats.stepsTaken (e.g., turn=500 at stepsTaken=0)
+    expect(
+      writeTampered({
+        ...fullRun,
+        floorTheme: { ruleId: 'standard_lantern', turn: 500 },
+      }),
+      'floorTheme.turn > stats.stepsTaken',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P2-2: combined trap_triggered (6) + corrode_tide_surge (6) > stats.damageTaken (6)
+    const floodedIdx = baseMask.findIndex((b) => b === true);
+    const floodedPos = { x: floodedIdx % f4Width, y: Math.floor(floodedIdx / f4Width) };
+    // Triggered trap (disarmed=false, triggered=true) on floodedPos is allowed on past-triggered trap,
+    // so the combined damage overflow MUST be caught by turnHazardDamage <= stats.damageTaken!
+    const combinedState: RunState = {
+      ...f4,
+      stats: { ...f4.stats, stepsTaken: 10, damageTaken: 6 },
+      dungeon: {
+        ...f4.dungeon,
+        playerPos: floodedPos,
+        traps: f4.dungeon.traps!.map((t, idx) =>
+          idx === 0 ? { ...t, pos: floodedPos, kind: 'corrode_snare' as const, triggered: true, disarmed: false } : t,
+        ),
+      },
+      floorHostility: 10,
+      floorTheme: {
+        ruleId: 'corrode_tide',
+        turn: 3,
+        corrodeTide: {
+          ...f4.floorTheme!.corrodeTide!,
+          turn: 3,
+          phase: 'surge',
+        },
+      },
+      lastEvents: [
+        {
+          type: 'trap_triggered',
+          trapId: f4.dungeon.traps![0]!.id,
+          kind: 'corrode_snare',
+          pos: floodedPos,
+          actorUid: f4.party.members[0]!.uid,
+          damage: 6,
+          chargeGained: 0,
+          hostilityDelta: 7,
+        },
+        {
+          type: 'corrode_tide_surge',
+          pos: floodedPos,
+          actorUid: f4.party.members[0]!.uid,
+          damage: 6,
+          floorTurn: 3,
+        },
+      ],
+    };
+    expect(writeTampered(combinedState), 'combined trap+surge damage > damageTaken').toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
   });
 
   it('contains zero forbidden originality terms across all touched files', () => {
