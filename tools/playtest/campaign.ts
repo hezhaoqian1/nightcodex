@@ -118,7 +118,7 @@ export interface CampaignRun2EmbarkCheck {
 export interface CampaignMidRunReloadCheck {
   readonly triggered: boolean;
   readonly passed: boolean;
-  readonly trigger: 'battle_exit' | 'floor_descend' | null;
+  readonly trigger: 'battle_exit' | 'floor_descend' | 'explore_checkpoint' | null;
   readonly floor: number | null;
   readonly stepCount: number | null;
   readonly relicCount: number | null;
@@ -1397,8 +1397,17 @@ export async function runBaseCampCampaign(
       midRunReloadOnce: async ({ shadow, trigger, capturePreReloadSegment }) => {
         const reloadErrors: string[] = [];
         const expectedHash = hashShadow(shadow);
-        const preReloadSlots = await readBrowserStorageSlots(page);
-        const preReloadSave = loadRunSave(createMemoryStorage(preReloadSlots));
+        // Plain explore moves use ExploreScene.scheduleDebouncedRunSave(); wait briefly for the
+        // debounced auto-save timer to flush `expectedHash` before reading pre-F5 storage.
+        const preReloadSave =
+          trigger === 'explore_checkpoint'
+            ? await pollUntil(
+                async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),
+                (res) => res.status === 'ok' && hashShadow(res.data.state) === expectedHash,
+                2000,
+                25,
+              )
+            : loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page)));
         let savedHash: string | null = null;
         let preReloadSavedAt: number | null = null;
         let preReloadBaselinePresent = false;
@@ -1537,7 +1546,7 @@ export async function runBaseCampCampaign(
 
     if (!run2MidRunReload.triggered) {
       failureReasons.push(
-        `${run2.runLabel}: mid-run F5 reload was never triggered (Run 2 ended before battle exit or floor descent)`,
+        `${run2.runLabel}: mid-run F5 reload was never triggered (Run 2 ended before explore checkpoint, battle exit, or floor descent)`,
       );
     } else if (!run2MidRunReload.passed) {
       failureReasons.push(...run2MidRunReload.errors);

@@ -71,6 +71,7 @@ import {
   decideExploreAction,
   findFloor1WalkCorridor,
   resolveBackRowDamageMultiplier,
+  stepShadow,
   verifyDomMatchesShadow,
 } from '../../tools/playtest/strategy';
 
@@ -242,6 +243,8 @@ function makeMatchingBattleDom(
     baseCampOpen: false,
     shrineOpen: false,
     sanctuaryOpen: false,
+    vaultOpen: false,
+    vaultOptionCount: 0,
     pactReplaceOpen: false,
     settlementOpen: false,
     settlementOutcome: null,
@@ -2605,7 +2608,8 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(deriveExpectedEmbarkSeed(0xffffffff, 0xffffffff)).toBe(0xffffffff);
       expect(deriveExpectedEmbarkSeed(0, 0)).toBe(1);
 
-      // Battle entrance timings match BATTLE_ENTRANCE_MS and exact BattleEntranceDirector hudAlpha >= 0.99 threshold!
+      // Battle entrance timings match BATTLE_ENTRANCE_MS, exact hudAlpha >= 0.99 threshold (hud.ts:3062),
+      // AND exact BattleEntranceDirector inputLocked === false unlock instant (battleEntrance.ts:1123)!
       const cases: ReadonlyArray<{
         readonly preset: 'normal' | 'os-reduced' | 'ui-reduced';
         readonly isBoss: boolean;
@@ -2623,7 +2627,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         const timings = resolveBattleEntranceTimings(c.preset, c.isBoss);
         expect(timings.expectedTotalMs).toBe(c.expectedTotal);
 
-        const sample = (ms: number): number => {
+        const sample = (ms: number): { readonly hudAlpha: number; readonly inputLocked: boolean } => {
           director.start({
             isBoss: c.isBoss,
             reducedMotion: c.preset === 'ui-reduced',
@@ -2633,10 +2637,18 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           });
           if (ms > 0) director.update(ms / 1000);
           const snap = director.getSnapshot();
-          return snap.active ? snap.hudAlpha : 1;
+          return {
+            hudAlpha: snap.active ? snap.hudAlpha : 1,
+            inputLocked: snap.active ? snap.inputLocked : false,
+          };
         };
-        expect(sample(timings.exactHudThresholdMs)).toBeGreaterThanOrEqual(0.99);
-        expect(sample(timings.exactHudThresholdMs - 1)).toBeLessThan(0.99);
+        expect(sample(timings.exactHudThresholdMs).hudAlpha).toBeGreaterThanOrEqual(0.99);
+        expect(sample(timings.exactHudThresholdMs - 1).hudAlpha).toBeLessThan(0.99);
+        // Non-tautological R45 inputLocked contract check: locked 1ms prior, unlocked at exact expectedInputUnlockMs!
+        expect(sample(timings.expectedInputUnlockMs).inputLocked).toBe(false);
+        expect(sample(timings.expectedInputUnlockMs - 1).inputLocked).toBe(true);
+        expect(timings.expectedInputUnlockMs).toBeGreaterThanOrEqual(timings.exactHudThresholdMs);
+        expect(timings.expectedInputUnlockMs).toBeLessThan(timings.expectedTotalMs);
       }
     });
 
@@ -2724,7 +2736,8 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(hwLowHzEnv.gpuDisabled).toBe(false);
       expect(hwLowHzEnv.rendererMode).toBe('hardware-gpu');
       expect(hwLowHzEnv.measuredHz).toBe(24);
-      expect(hwLowHzEnv.lowHzWarning).toBeUndefined();
+      expect(hwLowHzEnv.lowHzWarning).toContain('gpuDisabled=false');
+      expect(hwLowHzEnv.lowHzWarning).toContain(LOW_HZ_NON_COMPARABLE_TAG);
 
       expect(formatEnvironmentLine(hwLowHzEnv)).toContain(
         `renderer=hardware-gpu ${LOW_HZ_NON_COMPARABLE_TAG}`,
@@ -3115,6 +3128,491 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(formatReloadSegmentsLine({ preReload: seg24Hz, postReload: seg24Hz })).toContain(
         LOW_HZ_NON_COMPARABLE_TAG,
       );
+    });
+
+    it('[R45 & 4-Category Audit] unlocks probe promptly at expectedInputUnlockMs (< totalMs), handles preHudFrames=4 low-Hz, excludes single-battle low-Hz cooldown, detects segment Hz drift, guards vault/baseCamp DOM leaks & supports vault/F1-elite tactics', () => {
+      // 1. Single-battle low-Hz cooldown exclusion (entries.length === 1 MUST NOT leak cooldown into --motion=both!)
+      const singleLowHzErrors = validateBattleEntries(
+        [
+          {
+            runLabel: 'gpu-24hz-single-normal',
+            motion: 'normal',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [
+              {
+                battleIndex: 1,
+                floor: 1,
+                isBoss: false,
+                speciesId: 'seal_stele',
+                expectedTotalMs: 1020,
+                expectedInputUnlockMs: 820,
+                hudVisibleMs: 1850,
+                entranceDurationMs: 2150,
+                frameCount: 45,
+                medianMs: 41.7,
+                maxFrameMs: 44,
+                p95FrameMs: 43,
+                droppedFramesVsMedian: 0,
+                maxExcessOverMedianMs: 2.3,
+                framesOver20ms: 45,
+                framesOver33ms: 45,
+                framesOver50ms: 0,
+                longTasksCount: 0,
+                longTasksMaxMs: 0,
+              },
+            ],
+          },
+          {
+            runLabel: 'gpu-24hz-single-os',
+            motion: 'os-reduced',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [
+              {
+                battleIndex: 1,
+                floor: 1,
+                isBoss: false,
+                speciesId: 'seal_stele',
+                expectedTotalMs: 1020,
+                expectedInputUnlockMs: 820,
+                hudVisibleMs: 1500,
+                entranceDurationMs: 1750,
+                frameCount: 40,
+                medianMs: 41.7,
+                maxFrameMs: 44,
+                p95FrameMs: 43,
+                droppedFramesVsMedian: 0,
+                maxExcessOverMedianMs: 2.3,
+                framesOver20ms: 40,
+                framesOver33ms: 40,
+                framesOver50ms: 0,
+                longTasksCount: 0,
+                longTasksMaxMs: 0,
+              },
+            ],
+          },
+        ],
+        'both',
+      );
+      expect(singleLowHzErrors).toEqual([]);
+
+      // 2. Cross-reload effectiveHz drift detection in aggregateProbeTelemetry (>20% drift warns)
+      const makeHzSeg = (hz: number, medianMs: number): ProbeTelemetrySegment => ({
+        errors: [],
+        warnings: [],
+        framePacing: {
+          totalFrames: 60,
+          medianMs,
+          effectiveHz: hz,
+          maxFrameMs: medianMs + 2,
+          p95Ms: medianMs + 1,
+          p99Ms: medianMs + 2,
+          over20ms: medianMs > 20 ? 60 : 0,
+          over33ms: medianMs > 33 ? 60 : 0,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 2,
+          bootFrames: 5,
+          bootMaxFrameMs: medianMs + 5,
+        },
+        longTasks: {
+          supported: true,
+          bootCount: 0,
+          bootMaxMs: 0,
+          gameplayCount: 0,
+          gameplayMaxMs: 0,
+          gameplayTotalMs: 0,
+          totalCount: 0,
+          maxDurationMs: 0,
+        },
+        battleEntries: [],
+        rawFrames: { gameplayFrameDeltas: [medianMs, medianMs], bootFrameDeltas: [medianMs] },
+      });
+      const drifted = aggregateProbeTelemetry([makeHzSeg(60, 16.67), makeHzSeg(24, 41.7)]);
+      expect(drifted.segmentHzDriftPct).toBe(60);
+      expect(drifted.segmentHzDriftWarning).toContain('60Hz vs 24Hz');
+      const stable = aggregateProbeTelemetry([makeHzSeg(60, 16.67), makeHzSeg(58, 17.24)]);
+      expect(stable.segmentHzDriftWarning).toBeUndefined();
+
+      // 3. Probe R45 instant-unlock (expectedInputUnlockMs=340 vs expectedTotalMs=840) + preHudFrames=4 low-Hz detection
+      let nowMs = 100;
+      let rafCb: ((ts: number) => void) | null = null;
+      const keydowns: Array<() => void> = [];
+      const mutHook: { cb: (() => void) | null } = { cb: null };
+      const bindingBarEl = { hidden: true, style: { opacity: '0' } };
+      const fakeWindow: Record<string, unknown> = {
+        addEventListener: (ev: string, fn: () => void) => {
+          if (ev === 'keydown') keydowns.push(fn);
+        },
+        requestAnimationFrame: (cb: (ts: number) => void) => {
+          rafCb = cb;
+          return 1;
+        },
+      };
+      const fakeDocument = {
+        querySelector: (sel: string) => (sel === '.nc-binding-bar' ? bindingBarEl : null),
+      };
+      const fakePerformance = { now: () => nowMs };
+      class FakeMutObs {
+        constructor(cb: () => void) {
+          mutHook.cb = cb;
+        }
+        observe(): void {}
+        disconnect(): void {}
+      }
+      const initProbe = new Function(
+        'window',
+        'document',
+        'performance',
+        'PerformanceObserver',
+        'MutationObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      ) as (
+        w: Record<string, unknown>,
+        d: typeof fakeDocument,
+        p: typeof fakePerformance,
+        po: undefined,
+        mo: typeof FakeMutObs,
+        ctx2d: undefined,
+      ) => void;
+      initProbe(fakeWindow, fakeDocument, fakePerformance, undefined, FakeMutObs, undefined);
+      const probe = fakeWindow.__ncPlaytestProbe as Record<string, (...args: unknown[]) => unknown>;
+      const tick = (t: number): void => {
+        nowMs = t;
+        const cb = rafCb;
+        rafCb = null;
+        cb?.(t);
+      };
+      tick(100);
+      probe.markGameplayReady!();
+      // 3a. Real R45 ui-reduced instant-unlock (840 / exactHudThresholdMs=317 / expectedInputUnlockMs=340)
+      const uiTimings = resolveBattleEntranceTimings('ui-reduced', false);
+      probe.beginBattleEntry!(uiTimings.expectedTotalMs, uiTimings.exactHudThresholdMs, {
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_stele',
+        expectedInputUnlockMs: uiTimings.expectedInputUnlockMs,
+      });
+      nowMs = 200;
+      for (const fn of keydowns) fn();
+      // 19 clean 60Hz frames (~316.7ms) -> HUD clears -> 4 more frames (~66.7ms >= remaining+36) unlocks << 840ms!
+      for (let i = 1; i <= 19; i += 1) {
+        tick(200 + i * 16.67);
+      }
+      bindingBarEl.hidden = false;
+      bindingBarEl.style.opacity = '';
+      mutHook.cb?.();
+      const uiStatusAtHud = probe.getBattleEntryStatus!() as BattleEntryStatus;
+      expect(uiStatusAtHud.expectedInputUnlockMs).toBe(uiTimings.expectedInputUnlockMs);
+      expect(uiStatusAtHud.readyForInput).toBe(false);
+      for (let i = 20; i <= 23; i += 1) {
+        tick(200 + i * 16.67);
+      }
+      expect((probe.getBattleEntryStatus!() as BattleEntryStatus).readyForInput).toBe(true);
+      const r45Metric = probe.endBattleEntry!() as BattleEntryMetric;
+      expect(r45Metric.expectedInputUnlockMs).toBe(uiTimings.expectedInputUnlockMs);
+      expect(r45Metric.expectedTotalMs).toBe(uiTimings.expectedTotalMs);
+      expect(r45Metric.entranceDurationMs).toBeLessThan(450);
+
+      // 3b. Non-tautological preHudFrames === 4 low-Hz divergence guard:
+      // With total=250, exactHudThresholdMs=160, expectedInputUnlockMs=210 (remaining=50, buffer=36 -> 86ms):
+      // 4 pre-HUD frames of 60ms give clampedElapsedBeforeHudMs = 4*50 = 200 > 160 (40ms overshoot if isLowHz=false!).
+      // - Under buggy preHudFrames >= 6 (isLowHz=false): effectiveRemaining=10, postCap=50 -> Frame 1 (50 >= 46) unlocks EARLY!
+      // - Under fixed preHudFrames >= 4 (isLowHz=true): effectiveRemaining=50, postCap=160/4=40 -> Frame 1 (40 < 86) & Frame 2 (80 < 86) stay FALSE, Frame 3 (120 >= 86) unlocks!
+      bindingBarEl.hidden = true;
+      bindingBarEl.style.opacity = '0';
+      probe.beginBattleEntry!(250, 160, {
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_stele',
+        expectedInputUnlockMs: 210,
+      });
+      nowMs = 1000;
+      for (const fn of keydowns) fn();
+      for (let i = 1; i <= 4; i += 1) {
+        tick(1000 + i * 60);
+      }
+      bindingBarEl.hidden = false;
+      bindingBarEl.style.opacity = '';
+      mutHook.cb?.();
+      tick(1000 + 5 * 60); // post-HUD frame 1: +40ms < 86ms (fails if isLowHz=false!)
+      expect((probe.getBattleEntryStatus!() as BattleEntryStatus).readyForInput).toBe(false);
+      tick(1000 + 6 * 60); // post-HUD frame 2: +80ms < 86ms
+      expect((probe.getBattleEntryStatus!() as BattleEntryStatus).readyForInput).toBe(false);
+      tick(1000 + 7 * 60); // post-HUD frame 3: +120ms >= 86ms
+      expect((probe.getBattleEntryStatus!() as BattleEntryStatus).readyForInput).toBe(true);
+      probe.endBattleEntry!();
+
+      // 4. Vault mode (`?vault=1`) strategy & DOM verification + baseCampOpen leak guard
+      const vaultRun = createShadowRun(42, 5, { vaultMode: true });
+      const firstVault = vaultRun.dungeon.vaults?.[0];
+      expect(firstVault).toBeDefined();
+      const pendingVaultState: RunState = {
+        ...vaultRun,
+        pendingVaultId: firstVault!.id,
+      };
+      const healthyVaultPlan = decideExploreAction(pendingVaultState, {
+        stepsOnFloor: 1,
+        battlesOnFloor: 0,
+      });
+      expect(healthyVaultPlan.keys).toEqual(['Digit1']);
+      expect(healthyVaultPlan.simInput).toEqual({ type: 'choose_vault', choice: 'plunder' });
+
+      const injuredVaultState: RunState = {
+        ...pendingVaultState,
+        party: {
+          ...pendingVaultState.party,
+          members: pendingVaultState.party.members.map((m, idx) =>
+            idx === 0 ? { ...m, hp: 0 } : m,
+          ),
+        },
+      };
+      const cautiousVaultPlan = decideExploreAction(injuredVaultState, {
+        stepsOnFloor: 1,
+        battlesOnFloor: 0,
+      });
+      expect(cautiousVaultPlan.keys).toEqual(['Digit2']);
+      expect(cautiousVaultPlan.simInput).toEqual({ type: 'choose_vault', choice: 'skim' });
+
+      const cleanExploreDom: DomSnapshot = {
+        ready: true,
+        floorBadgeText: `第 ${vaultRun.floor}/${vaultRun.maxFloors} 层`,
+        floor: vaultRun.floor,
+        maxFloors: vaultRun.maxFloors,
+        stepCount: vaultRun.stats.stepsTaken,
+        relicCount: vaultRun.relics.length,
+        relicIds: vaultRun.relics.map((r) => r.id),
+        codexPactedCount: vaultRun.codex.pactedSpeciesCount,
+        minimapHidden: false,
+        playerX: vaultRun.dungeon.playerPos.x,
+        playerY: vaultRun.dungeon.playerPos.y,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '当前：完整动画',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: false,
+        bindingTargetName: '',
+        bindingChancePct: null,
+        conditionPillState: 'hidden',
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        vaultOptionCount: 0,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: vaultRun.party.members.map((m, index) => ({
+          index,
+          empty: false,
+          active: index === vaultRun.party.activeIndex,
+          name: SPECIES_BY_ID.get(m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+      };
+      expect(verifyDomMatchesShadow(cleanExploreDom, vaultRun)).toEqual([]);
+      expect(
+        verifyDomMatchesShadow({ ...cleanExploreDom, baseCampOpen: true }, vaultRun).some((e) =>
+          e.includes('baseCampOverlay'),
+        ),
+      ).toBe(true);
+      expect(
+        verifyDomMatchesShadow({ ...cleanExploreDom, vaultOpen: false }, pendingVaultState).some(
+          (e) => e.includes('vault modal mismatch'),
+        ),
+      ).toBe(true);
+      expect(
+        verifyDomMatchesShadow({ ...cleanExploreDom, vaultOpen: true, vaultOptionCount: 2 }, pendingVaultState),
+      ).toEqual([]);
+      expect(
+        verifyDomMatchesShadow(
+          { ...cleanExploreDom, vaultOpen: true, vaultOptionCount: 1 },
+          pendingVaultState,
+        ).some((e) => e.includes('vault option count mismatch')),
+      ).toBe(true);
+
+      // 4b. Non-tautological findFloor1WalkCorridor vault avoidance guard (P1-1):
+      // Vertical branch 'up' (5 tiles: (5,5)->(5,0)) has an unopened vault at (5,0) (5 steps north);
+      // without `pendingVaultId != null`, 'up' walks onto (5,0) with straightCount=5 -> score 305,
+      // beating clean horizontal branch x=4..8 ('right', holdMaxTiles=4 -> score 301)!
+      // With the fix, 'up' sets overshootHazard=true (score 60) -> selects clean horizontal 'right'!
+      const vw = 12;
+      const vh = 10;
+      const vTiles: TileKind[] = new Array<TileKind>(vw * vh).fill('wall');
+      for (let y = 0; y <= 5; y += 1) vTiles[y * vw + 5] = 'floor';
+      for (let x = 4; x <= 8; x += 1) vTiles[5 * vw + x] = 'floor';
+      const vaultCorridorFloor: DungeonFloor = {
+        ...vaultRun.dungeon,
+        width: vw,
+        height: vh,
+        tiles: vTiles,
+        explored: new Array<boolean>(vw * vh).fill(true),
+        visible: new Array<boolean>(vw * vh).fill(true),
+        playerPos: { x: 5, y: 5 },
+        stairsPos: { x: 8, y: 5 },
+        stairsUnlocked: false,
+        encounters: [],
+        shrines: [],
+        sanctuaries: [],
+        vaults: [{ id: 'vault_north_tip', pos: { x: 5, y: 0 }, opened: false, alertRadius: 6 }],
+      };
+      const vaultTileTestState: RunState = {
+        ...vaultRun,
+        vaultMode: true,
+        dungeon: vaultCorridorFloor,
+      };
+      const corridorWithVault = findFloor1WalkCorridor(vaultTileTestState);
+      expect(corridorWithVault).not.toBeNull();
+      // Fails mathematically if strategy.ts omits `pendingVaultId != null` (since 'up' 305 > 'right' 301!)
+      expect(['left', 'right']).toContain(corridorWithVault!.holdDir);
+      const fullVaultReplayDirs = [
+        ...corridorWithVault!.approachMoves,
+        ...corridorWithVault!.singleStepMoves,
+        ...Array.from({ length: corridorWithVault!.holdMaxTiles }, () => corridorWithVault!.holdDir),
+      ];
+      let simCursor = vaultTileTestState;
+      for (const d of fullVaultReplayDirs) {
+        simCursor = stepShadow(simCursor, { type: 'move', dir: d });
+        expect(simCursor.pendingVaultId).toBeUndefined();
+      }
+      // Single-corridor map (y=0..5) with unopened vault at (5,2) (3 steps north):
+      // With fix: max straightCount=2 < 3 -> returns null; without fix: straightCount=3 -> non-null!
+      const singleBranchTiles: TileKind[] = new Array<TileKind>(vw * vh).fill('wall');
+      for (let y = 0; y <= 5; y += 1) singleBranchTiles[y * vw + 5] = 'floor';
+      expect(
+        findFloor1WalkCorridor({
+          ...vaultTileTestState,
+          dungeon: {
+            ...vaultCorridorFloor,
+            tiles: singleBranchTiles,
+            stairsPos: { x: 5, y: 0 },
+            vaults: [{ id: 'vault_north_mid', pos: { x: 5, y: 2 }, opened: false, alertRadius: 6 }],
+          },
+        }),
+      ).toBeNull();
+
+      // 5. Tactical F1 elite retreat when carrying relic_night_lantern against a Fire-advantage 2-foe elite
+      //    PLUS battle-phase vaultOpen / baseCampOpen leak checks!
+      const lantern = CONTENT_PACK.relics.find((r) => r.id === 'relic_night_lantern');
+      expect(lantern).toBeDefined();
+      const baseBattle = makeBattleRunState({
+        enemies: [
+          makeEnemy('corrode_rust', 'f1_elite_front', 'front', { hp: 50, maxHp: 50 }),
+          makeEnemy('ember_candle', 'f1_elite_back', 'back', { hp: 40, maxHp: 40 }),
+        ],
+      });
+      const eliteEncounterId = baseBattle.dungeon.encounters[0]!.id;
+      const f1EliteWithLantern: RunState = {
+        ...baseBattle,
+        floor: 1,
+        relics: [{ id: lantern!.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+        dungeon: {
+          ...baseBattle.dungeon,
+          encounters: baseBattle.dungeon.encounters.map((e) =>
+            e.id === eliteEncounterId ? { ...e, tier: 'elite' as const } : e,
+          ),
+        },
+        battle: {
+          ...baseBattle.battle!,
+          encounterId: eliteEncounterId,
+          isBoss: false,
+        },
+      };
+      const battleDom = makeMatchingBattleDom(f1EliteWithLantern);
+      expect(
+        verifyDomMatchesShadow({ ...battleDom, vaultOpen: true }, f1EliteWithLantern).some((e) =>
+          e.includes('unexpected vault modal'),
+        ),
+      ).toBe(true);
+      expect(
+        verifyDomMatchesShadow({ ...battleDom, baseCampOpen: true }, f1EliteWithLantern).some((e) =>
+          e.includes('unexpected baseCampOverlay'),
+        ),
+      ).toBe(true);
+      const elitePlan = decideBattleAction(f1EliteWithLantern, new BattleUiMirror());
+      expect(elitePlan.keys).toEqual(['KeyF']);
+      expect(elitePlan.simInput).toEqual({ type: 'flee' });
+      expect(elitePlan.reason).toBe('flee_floor1_elite_tactical');
+
+      // Anti-oscillation guard: once floorHostility >= 5 OR encountersAvoided > 0 (even with 0-cost
+      // evade relic_shadow_compass keeping floorHostility === 0!), never loop-flee!
+      const postFleeEliteState: RunState = { ...f1EliteWithLantern, floorHostility: 5 };
+      expect(decideBattleAction(postFleeEliteState, new BattleUiMirror()).reason).not.toBe(
+        'flee_floor1_elite_tactical',
+      );
+      const compass = CONTENT_PACK.relics.find((r) => r.id === 'relic_shadow_compass');
+      expect(compass).toBeDefined();
+      const postCompassFleeState: RunState = {
+        ...f1EliteWithLantern,
+        floorHostility: 0,
+        relics: [
+          ...f1EliteWithLantern.relics,
+          { id: compass!.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ],
+        stats: { ...f1EliteWithLantern.stats, encountersAvoided: 1 },
+      };
+      expect(decideBattleAction(postCompassFleeState, new BattleUiMirror()).reason).not.toBe(
+        'flee_floor1_elite_tactical',
+      );
+
+      // Mirror explore guard: with floorHostility=0 & encountersAvoided=1 (relic_shadow_compass flee),
+      // cautiousShrineOnFloor1 MUST skip an elite-blocked shrine instead of walking back into the elite!
+      const sw = 9;
+      const sh = 5;
+      const shrineTiles: TileKind[] = new Array<TileKind>(sw * sh).fill('wall');
+      for (let x = 1; x <= 7; x += 1) shrineTiles[2 * sw + x] = 'floor';
+      const eliteShrineExploreState: RunState = {
+        ...vaultRun,
+        floor: 1,
+        floorHostility: 0,
+        relics: [{ id: compass!.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+        stats: { ...vaultRun.stats, encountersAvoided: 1 },
+        dungeon: {
+          ...vaultRun.dungeon,
+          width: sw,
+          height: sh,
+          tiles: shrineTiles,
+          explored: new Array<boolean>(sw * sh).fill(true),
+          visible: new Array<boolean>(sw * sh).fill(true),
+          playerPos: { x: 4, y: 2 },
+          stairsPos: { x: 1, y: 2 },
+          stairsUnlocked: true,
+          shrines: [{ id: 'shrine_east', pos: { x: 7, y: 2 }, claimed: false }],
+          sanctuaries: [],
+          vaults: [],
+          encounters: [
+            {
+              id: 'enc_f1_elite_blocker',
+              speciesId: 'corrode_rust',
+              pos: { x: 6, y: 2 },
+              aiState: 'idle',
+              aggroRadius: 0,
+              tier: 'elite',
+              resolved: false,
+            },
+          ],
+        },
+      };
+      const postCompassExplorePlan = decideExploreAction(eliteShrineExploreState, {
+        stepsOnFloor: 5,
+        battlesOnFloor: 1,
+      });
+      // Must NOT walk east into elite-blocked shrine; must head west toward unlocked stairs!
+      expect(postCompassExplorePlan.reason).toBe('seek_stairs');
+      expect(postCompassExplorePlan.simInput).toEqual({ type: 'move', dir: 'left' });
+
+      // formatReloadSegmentsLine renders segmentHzDriftPct & segmentHzDriftWarning cleanly
+      const seg60ForDrift = toReloadSegmentMetrics(makeHzSeg(60, 16.67));
+      const seg24ForDrift = toReloadSegmentMetrics(makeHzSeg(24, 41.7));
+      const driftedLine = formatReloadSegmentsLine(
+        { preReload: seg60ForDrift, postReload: seg24ForDrift },
+        { segmentHzDriftPct: 60, segmentHzDriftWarning: 'Cross-reload effectiveHz drifted 60%' },
+      );
+      expect(driftedLine).toContain('hzDrift=60%');
+      expect(driftedLine).toContain('WARNING: Cross-reload effectiveHz drifted 60%');
     });
   });
 });

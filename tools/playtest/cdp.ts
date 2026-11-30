@@ -56,10 +56,10 @@ export function attachMeasuredHzToEnvironment(
     devicePixelRatio: env.devicePixelRatio,
     measuredHz: roundedHz,
   };
-  if (env.gpuDisabled && roundedHz < 50) {
+  if (roundedHz < 50) {
     return {
       ...base,
-      lowHzWarning: `gpuDisabled=true (${env.rendererMode}) measured ${roundedHz}Hz < 50Hz ${LOW_HZ_NON_COMPARABLE_TAG}`,
+      lowHzWarning: `gpuDisabled=${String(env.gpuDisabled)} (${env.rendererMode}) measured ${roundedHz}Hz < 50Hz ${LOW_HZ_NON_COMPARABLE_TAG}`,
     };
   }
   return base;

@@ -92,13 +92,15 @@ export function toReloadSegmentMetrics(
 
 export interface BattleEntranceExpectedTimings {
   readonly expectedTotalMs: number;
+  readonly expectedInputUnlockMs: number;
   readonly exactHudThresholdMs: number;
 }
 
 const BATTLE_ENTRANCE_TIMINGS_CACHE = new Map<string, BattleEntranceExpectedTimings>();
 
 /**
- * Derives `expectedTotalMs` and exact `hudAlpha >= 0.99` threshold directly from
+ * Derives `expectedTotalMs`, `expectedInputUnlockMs` (`!inputLocked`), and exact
+ * `hudAlpha >= 0.99` threshold (`hud.ts:applyBattleHudAlpha`) directly from
  * `src/render/battleEntrance.ts` (`BATTLE_ENTRANCE_MS` + `BattleEntranceDirector`)
  * so playtest timing budgets never drift from the live renderer.
  */
@@ -120,7 +122,7 @@ export function resolveBattleEntranceTimings(
       : BATTLE_ENTRANCE_MS.normalTotal;
 
   const director = new BattleEntranceDirector();
-  const sampleHudAlpha = (ms: number): number => {
+  const sampleAt = (ms: number): { readonly hudAlpha: number; readonly inputLocked: boolean } => {
     director.start({
       isBoss,
       reducedMotion,
@@ -132,23 +134,38 @@ export function resolveBattleEntranceTimings(
       director.update(ms / 1000);
     }
     const snap = director.getSnapshot();
-    return snap.active ? snap.hudAlpha : 1;
+    return {
+      hudAlpha: snap.active ? snap.hudAlpha : 1,
+      inputLocked: snap.active ? snap.inputLocked : false,
+    };
   };
 
-  let lo = 0;
-  let hi = expectedTotalMs;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (sampleHudAlpha(mid) >= 0.99) {
-      hi = mid;
+  let hudLo = 0;
+  let hudHi = expectedTotalMs;
+  while (hudLo < hudHi) {
+    const mid = (hudLo + hudHi) >>> 1;
+    if (sampleAt(mid).hudAlpha >= 0.99) {
+      hudHi = mid;
     } else {
-      lo = mid + 1;
+      hudLo = mid + 1;
+    }
+  }
+
+  let unlockLo = 0;
+  let unlockHi = expectedTotalMs;
+  while (unlockLo < unlockHi) {
+    const mid = (unlockLo + unlockHi) >>> 1;
+    if (!sampleAt(mid).inputLocked) {
+      unlockHi = mid;
+    } else {
+      unlockLo = mid + 1;
     }
   }
 
   const resolved: BattleEntranceExpectedTimings = {
     expectedTotalMs,
-    exactHudThresholdMs: lo,
+    expectedInputUnlockMs: unlockLo,
+    exactHudThresholdMs: hudLo,
   };
   BATTLE_ENTRANCE_TIMINGS_CACHE.set(cacheKey, resolved);
   return resolved;
@@ -192,8 +209,13 @@ export interface PlaythroughSummary {
   readonly longTasks: LongTaskSummary;
   readonly battleEntries: readonly BattleEntryMetric[];
   readonly battleEntryMaxFrameMs: number;
+  readonly battleEntryColdMaxFrameMs: number;
+  readonly battleEntrySteadyMaxFrameMs: number;
   readonly battleEntryFramesOver33ms: number;
   readonly battleEntryFramesOver50ms: number;
+  readonly vaultsResolved: number;
+  readonly segmentHzDriftPct?: number;
+  readonly segmentHzDriftWarning?: string;
   readonly reloadSegments?: {
     readonly preReload: ReloadSegmentMetrics;
     readonly postReload: ReloadSegmentMetrics;
@@ -208,7 +230,7 @@ export interface PlaythroughSummary {
 export interface MidRunReloadContext {
   readonly page: CdpPage;
   readonly shadow: RunState;
-  readonly trigger: 'battle_exit' | 'floor_descend';
+  readonly trigger: 'battle_exit' | 'floor_descend' | 'explore_checkpoint';
   readonly actionsTaken: number;
   readonly capturePreReloadSegment: () => Promise<void>;
 }
@@ -420,6 +442,17 @@ export function validateBattleEntries(
     'ui-reduced': [],
   };
 
+  const rawEntryCounts: Record<MotionPreset, number> = {
+    normal: 0,
+    'os-reduced': 0,
+    'ui-reduced': 0,
+  };
+  const lowHzFilteredCounts: Record<MotionPreset, number> = {
+    normal: 0,
+    'os-reduced': 0,
+    'ui-reduced': 0,
+  };
+
   for (const run of runs) {
     presentModes.add(run.motion);
     const runMedianMs = run.framePacing?.medianMs ?? 0;
@@ -437,6 +470,7 @@ export function validateBattleEntries(
     const runBossEntries: BattleEntryMetric[] = [];
 
     for (const entry of run.battleEntries) {
+      rawEntryCounts[run.motion] += 1;
       if (entry.frameCount === 0) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) captured 0 frames during battle entrance`,
@@ -458,16 +492,17 @@ export function validateBattleEntries(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had ${entry.longTasksCount} LongTask(s) during battle entrance (max=${entry.longTasksMaxMs}ms)`,
         );
       }
-      const upperBudgetMs = entry.expectedTotalMs * maxWallScale + 600;
-      const lowerBudgetMs = entry.expectedTotalMs * minWallScale * 0.7;
+      const targetUnlockMs = entry.expectedInputUnlockMs ?? entry.expectedTotalMs;
+      const upperBudgetMs = targetUnlockMs * maxWallScale + 600;
+      const lowerBudgetMs = targetUnlockMs * minWallScale * 0.7;
       if (entry.entranceDurationMs > upperBudgetMs) {
         errors.push(
-          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms exceeded budget ${round2(upperBudgetMs)}ms (expected=${entry.expectedTotalMs}ms, maxWallScale=${round2(maxWallScale)})`,
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms exceeded budget ${round2(upperBudgetMs)}ms (expected=${targetUnlockMs}ms, maxWallScale=${round2(maxWallScale)})`,
         );
       }
       if (entry.entranceDurationMs < lowerBudgetMs) {
         errors.push(
-          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms fell below lower bound ${round2(lowerBudgetMs)}ms (expected=${entry.expectedTotalMs}ms, minWallScale=${round2(minWallScale)})`,
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms fell below lower bound ${round2(lowerBudgetMs)}ms (expected=${targetUnlockMs}ms, minWallScale=${round2(minWallScale)})`,
         );
       }
       if (entry.isBoss) {
@@ -478,16 +513,17 @@ export function validateBattleEntries(
     }
 
     // At low-Hz (e.g. --gpu 24Hz), Battle #1 of each browser load segment overlaps Phaser's
-    // 120-frame startup cooldown; exclude `(segmentBattleIndex ?? battleIndex) === 1` whenever
-    // remaining post-cooldown entries exist for apples-to-apples cross-mode comparison.
+    // 120-frame startup cooldown; ALWAYS exclude `(segmentBattleIndex ?? battleIndex) === 1`
+    // from cross-mode averages (never fall back to comparing single-battle cooldown runs).
     const filterLowHzCooldown = (
       entries: readonly BattleEntryMetric[],
     ): readonly BattleEntryMetric[] => {
-      if (!isLowHz || entries.length < 2) {
+      if (!isLowHz) {
         return entries;
       }
       const filtered = entries.filter((e) => (e.segmentBattleIndex ?? e.battleIndex) !== 1);
-      return filtered.length > 0 ? filtered : entries;
+      lowHzFilteredCounts[run.motion] += entries.length - filtered.length;
+      return filtered;
     };
 
     for (const entry of filterLowHzCooldown(runNonBossEntries)) {
@@ -502,13 +538,18 @@ export function validateBattleEntries(
     const useBossPool = nonBossDurations.normal.length === 0 && bossDurations.normal.length > 0;
     const pool = useBossPool ? bossDurations : nonBossDurations;
     const poolLabel = useBossPool ? 'boss' : 'normal';
+    const isCooldownOnlyMode = (preset: MotionPreset): boolean =>
+      rawEntryCounts[preset] > 0 &&
+      lowHzFilteredCounts[preset] === rawEntryCounts[preset] &&
+      nonBossDurations[preset].length === 0 &&
+      bossDurations[preset].length === 0;
 
     if (pool.normal.length > 0) {
       const mean = (vals: readonly number[]): number =>
         vals.reduce((acc, v) => acc + v, 0) / vals.length;
       const normalMean = mean(pool.normal);
 
-      if (presentModes.has('ui-reduced')) {
+      if (presentModes.has('ui-reduced') && !isCooldownOnlyMode('ui-reduced')) {
         if (pool['ui-reduced'].length === 0) {
           errors.push(
             `motion=both: ui-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
@@ -523,7 +564,7 @@ export function validateBattleEntries(
         }
       }
 
-      if (presentModes.has('os-reduced')) {
+      if (presentModes.has('os-reduced') && !isCooldownOnlyMode('os-reduced')) {
         if (pool['os-reduced'].length === 0) {
           errors.push(
             `motion=both: os-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
@@ -539,6 +580,7 @@ export function validateBattleEntries(
       }
     } else if (
       presentModes.has('normal') &&
+      !isCooldownOnlyMode('normal') &&
       (nonBossDurations['ui-reduced'].length > 0 ||
         bossDurations['ui-reduced'].length > 0 ||
         nonBossDurations['os-reduced'].length > 0 ||
@@ -641,6 +683,7 @@ export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
     `bc=${dom.baseCampOpen ? 1 : 0}`,
     `sh=${dom.shrineOpen ? 1 : 0}`,
     `sa=${dom.sanctuaryOpen ? 1 : 0}`,
+    `va=${dom.vaultOpen ? 1 : 0}`,
     `pr=${dom.pactReplaceOpen ? 1 : 0}`,
     `set=${dom.settlementOpen ? String(dom.settlementOutcome) : '0'}`,
     `p=[${slots}]`,
@@ -662,6 +705,7 @@ export async function captureTaggedScreenshot(
   screenshotsDir: string | null,
   label: string,
   tag: string,
+  settleBeforeMs = 0,
 ): Promise<string | null> {
   if (screenshotsDir === null) {
     return null;
@@ -670,6 +714,9 @@ export async function captureTaggedScreenshot(
   const outPath = path.join(screenshotsDir, `${safeLabel}-${tag}.png`);
   await pausePerfRecording(page);
   try {
+    if (settleBeforeMs > 0) {
+      await sleep(settleBeforeMs);
+    }
     await page.captureScreenshot(outPath);
   } finally {
     try {
@@ -703,12 +750,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     desyncErrors.push(...options.motionVerification.notes.map((n) => `[${options.runLabel}] ${n}`));
   }
 
-  const maybeShot = async (tag: string): Promise<void> => {
+  const maybeShot = async (tag: string, settleBeforeMs = 0): Promise<void> => {
     const outPath = await captureTaggedScreenshot(
       page,
       options.screenshotsDir,
       options.runLabel,
       tag,
+      settleBeforeMs,
     );
     if (outPath !== null) {
       screenshots.push(outPath);
@@ -739,6 +787,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedBattleShot = false;
   let capturedBossShot = false;
   let capturedShrineShot = false;
+  let capturedVaultShot = false;
+  let vaultsResolved = 0;
   let verifiedBattleCanvas = false;
   const capturedFloors = new Set<number>([shadow.floor]);
   let midRunReloadTriggered = false;
@@ -757,7 +807,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   } | null = null;
 
   const runMidRunReloadHookIfDue = async (
-    trigger: 'battle_exit' | 'floor_descend',
+    trigger: 'battle_exit' | 'floor_descend' | 'explore_checkpoint',
   ): Promise<void> => {
     if (
       options.midRunReloadOnce === undefined ||
@@ -844,14 +894,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
     if (enteringBattle) {
       const isBoss = nextShadow.battle?.isBoss === true;
-      const { expectedTotalMs, exactHudThresholdMs } = resolveBattleEntranceTimings(
-        options.preset,
-        isBoss,
-      );
+      const { expectedTotalMs, expectedInputUnlockMs, exactHudThresholdMs } =
+        resolveBattleEntranceTimings(options.preset, isBoss);
       await beginBattleEntry(page, expectedTotalMs, exactHudThresholdMs, {
         floor: nextShadow.floor,
         isBoss,
         speciesId: nextShadow.battle?.enemies[0]?.speciesId ?? '',
+        expectedInputUnlockMs,
       });
     }
 
@@ -1103,19 +1152,32 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         }
       }
       desyncErrors.push(...stepSync.errors);
+      if (shadow.lastEvents.some((ev) => ev.type === 'vault_resolved' && ev.choice !== 'leave')) {
+        vaultsResolved += 1;
+      }
       if (descendingFloor) {
         domCheckpoints.push(serializeDomCheckpoint(`floor-transition#${shadow.floor}`, stepSync.dom));
         if (!capturedFloors.has(shadow.floor)) {
           capturedFloors.add(shadow.floor);
           if (options.screenshotsDir !== null) {
-            await sleep(80);
-            await maybeShot(`floor-${shadow.floor}`);
+            await maybeShot(`floor-${shadow.floor}`, 80);
           }
         }
         await runMidRunReloadHookIfDue('floor_descend');
       } else if (!capturedShrineShot && shadow.pendingShrineOffer != null && stepSync.dom.shrineOpen) {
         capturedShrineShot = true;
         await maybeShot('shrine');
+      } else if (!capturedVaultShot && shadow.pendingVaultId != null && stepSync.dom.vaultOpen) {
+        capturedVaultShot = true;
+        await maybeShot('vault');
+      } else if (
+        shadow.phase === 'explore' &&
+        shadow.pendingShrineOffer == null &&
+        shadow.pendingSanctuaryId == null &&
+        shadow.pendingVaultId == null &&
+        shadow.stats.stepsTaken >= 6
+      ) {
+        await runMidRunReloadHookIfDue('explore_checkpoint');
       }
     }
 
@@ -1157,11 +1219,21 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       : undefined;
 
   let battleEntryMaxFrameMs = 0;
+  let battleEntryColdMaxFrameMs = 0;
+  let battleEntrySteadyMaxFrameMs = 0;
   let battleEntryFramesOver33ms = 0;
   let battleEntryFramesOver50ms = 0;
   for (const entry of telemetry.battleEntries) {
     if (entry.maxFrameMs > battleEntryMaxFrameMs) {
       battleEntryMaxFrameMs = entry.maxFrameMs;
+    }
+    const segIdx = entry.segmentBattleIndex ?? entry.battleIndex;
+    if (segIdx === 1) {
+      if (entry.maxFrameMs > battleEntryColdMaxFrameMs) {
+        battleEntryColdMaxFrameMs = entry.maxFrameMs;
+      }
+    } else if (entry.maxFrameMs > battleEntrySteadyMaxFrameMs) {
+      battleEntrySteadyMaxFrameMs = entry.maxFrameMs;
     }
     battleEntryFramesOver33ms += entry.framesOver33ms;
     battleEntryFramesOver50ms += entry.framesOver50ms;
@@ -1214,8 +1286,17 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     longTasks: telemetry.longTasks,
     battleEntries: telemetry.battleEntries,
     battleEntryMaxFrameMs: Math.round(battleEntryMaxFrameMs * 100) / 100,
+    battleEntryColdMaxFrameMs: Math.round(battleEntryColdMaxFrameMs * 100) / 100,
+    battleEntrySteadyMaxFrameMs: Math.round(battleEntrySteadyMaxFrameMs * 100) / 100,
     battleEntryFramesOver33ms,
     battleEntryFramesOver50ms,
+    vaultsResolved,
+    ...(telemetry.segmentHzDriftPct !== undefined
+      ? { segmentHzDriftPct: telemetry.segmentHzDriftPct }
+      : {}),
+    ...(telemetry.segmentHzDriftWarning !== undefined
+      ? { segmentHzDriftWarning: telemetry.segmentHzDriftWarning }
+      : {}),
     ...(reloadSegments !== undefined ? { reloadSegments } : {}),
     errors: telemetry.errors,
     warnings: telemetry.warnings,
