@@ -1626,6 +1626,7 @@ function mapEncounterMoves(moves: readonly EncounterStepEvent[]): SimEvent[] {
 function resolvePartnerSpeciesId(
   encounter: EncounterNode,
   floor: number,
+  seed: number,
   cursor: RngCursor,
   content?: ContentPack,
 ): string | undefined {
@@ -1633,16 +1634,18 @@ function resolvePartnerSpeciesId(
     return undefined;
   }
 
+  const leadSpeciesId = encounter.speciesId.trim();
   const activeEntries: FloorEncounterEntry[] = [];
   const distinctSpecies = new Set<string>();
-  let explicitPartner: string | undefined;
+  const exactPartnerEntries: FloorEncounterEntry[] = [];
+  const fallbackPartnerEntries: FloorEncounterEntry[] = [];
 
   for (const entry of content.encounters) {
     if (floor < entry.floorMin || floor > entry.floorMax) {
       continue;
     }
     const speciesId = entry.speciesId.trim();
-    if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
+    if (speciesId.length === 0 || clampEncounterEntryWeight(entry.weight) <= 0) {
       continue;
     }
     activeEntries.push(entry);
@@ -1650,28 +1653,43 @@ function resolvePartnerSpeciesId(
 
     const candidatePartner = entry.partnerSpeciesId?.trim();
     if (
-      explicitPartner === undefined &&
       candidatePartner !== undefined &&
       candidatePartner.length > 0 &&
-      speciesId === encounter.speciesId &&
-      entry.tier === encounter.tier
+      speciesId === leadSpeciesId
     ) {
-      explicitPartner = candidatePartner;
+      if (entry.tier === encounter.tier) {
+        exactPartnerEntries.push(entry);
+      } else {
+        fallbackPartnerEntries.push(entry);
+      }
     }
   }
 
-  if (explicitPartner !== undefined) {
-    return explicitPartner;
+  if (exactPartnerEntries.length > 0) {
+    const chosen = pickWeightedEncounterEntry(
+      exactPartnerEntries,
+      seed,
+      floor,
+      encounter.id,
+      encounter.tier,
+    );
+    const chosenPartner = chosen?.partnerSpeciesId?.trim();
+    if (chosenPartner !== undefined && chosenPartner.length > 0) {
+      return chosenPartner;
+    }
   }
 
-  for (const entry of activeEntries) {
-    const candidatePartner = entry.partnerSpeciesId?.trim();
-    if (
-      candidatePartner !== undefined &&
-      candidatePartner.length > 0 &&
-      entry.speciesId.trim() === encounter.speciesId
-    ) {
-      return candidatePartner;
+  if (fallbackPartnerEntries.length > 0) {
+    const chosen = pickWeightedEncounterEntry(
+      fallbackPartnerEntries,
+      seed,
+      floor,
+      encounter.id,
+      encounter.tier,
+    );
+    const chosenPartner = chosen?.partnerSpeciesId?.trim();
+    if (chosenPartner !== undefined && chosenPartner.length > 0) {
+      return chosenPartner;
     }
   }
 
@@ -1680,22 +1698,20 @@ function resolvePartnerSpeciesId(
   }
 
   const commonDifferent = activeEntries.filter(
-    (entry) => entry.tier === 'common' && entry.speciesId.trim() !== encounter.speciesId,
+    (entry) => entry.tier === 'common' && entry.speciesId.trim() !== leadSpeciesId,
   );
   if (commonDifferent.length > 0) {
     return pickWeightedSpeciesId(commonDifferent, cursor);
   }
 
   const nonBossDifferent = activeEntries.filter(
-    (entry) => entry.tier !== 'boss' && entry.speciesId.trim() !== encounter.speciesId,
+    (entry) => entry.tier !== 'boss' && entry.speciesId.trim() !== leadSpeciesId,
   );
   if (nonBossDifferent.length > 0) {
     return pickWeightedSpeciesId(nonBossDifferent, cursor);
   }
 
-  const anyDifferent = activeEntries.filter(
-    (entry) => entry.speciesId.trim() !== encounter.speciesId,
-  );
+  const anyDifferent = activeEntries.filter((entry) => entry.speciesId.trim() !== leadSpeciesId);
   if (anyDifferent.length > 0) {
     return pickWeightedSpeciesId(anyDifferent, cursor);
   }
@@ -1945,9 +1961,88 @@ function alignEncounterSlotsToLead(
   return aligned;
 }
 
+function clampEncounterEntryWeight(weight: number): number {
+  if (!Number.isFinite(weight) || weight <= 0) {
+    return 0;
+  }
+  return Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(weight)));
+}
+
+function hashEncounterSelectionUint32(
+  seed: number,
+  floor: number,
+  encounterId: string,
+  tier: string,
+): number {
+  let h = 0x811c9dc5;
+  const mixUint32 = (value: number): void => {
+    const u = value >>> 0;
+    h = Math.imul(h ^ (u & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 8) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 16) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 24) & 0xff), 0x01000193) >>> 0;
+  };
+  const mixString = (text: string): void => {
+    mixUint32(text.length);
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      h = Math.imul(h ^ (code & 0xff), 0x01000193) >>> 0;
+      h = Math.imul(h ^ ((code >>> 8) & 0xff), 0x01000193) >>> 0;
+    }
+  };
+  mixUint32(Number.isFinite(seed) ? (seed | 0) >>> 0 : 0);
+  mixUint32(Number.isFinite(floor) ? (floor | 0) >>> 0 : 0);
+  mixString(encounterId);
+  mixString(tier);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function pickWeightedEncounterEntry<T extends FloorEncounterEntry>(
+  entries: readonly T[],
+  seed: number,
+  floor: number,
+  encounterId: string,
+  tier: string,
+): T | undefined {
+  if (entries.length === 0) {
+    return undefined;
+  }
+  const weighted: Array<{ readonly entry: T; readonly weight: number }> = [];
+  let totalWeight = 0;
+  for (const entry of entries) {
+    const weight = clampEncounterEntryWeight(entry.weight);
+    if (weight <= 0) {
+      continue;
+    }
+    weighted.push({ entry, weight });
+    totalWeight += weight;
+  }
+  if (weighted.length === 0 || totalWeight <= 0) {
+    return undefined;
+  }
+  if (weighted.length === 1) {
+    return weighted[0]!.entry;
+  }
+  const roll = hashEncounterSelectionUint32(seed, floor, encounterId, tier) % totalWeight;
+  let cumulative = 0;
+  for (const item of weighted) {
+    cumulative += item.weight;
+    if (roll < cumulative) {
+      return item.entry;
+    }
+  }
+  return weighted[weighted.length - 1]!.entry;
+}
+
 function resolveEncounterEnemySlots(
   encounter: EncounterNode,
   floor: number,
+  seed: number,
   content?: ContentPack,
 ): readonly FloorEncounterEnemySlot[] | undefined {
   if (content === undefined || content.encounters.length === 0) {
@@ -1959,6 +2054,7 @@ function resolveEncounterEnemySlots(
       entry.floorMin <= floor &&
       floor <= entry.floorMax &&
       entry.speciesId.trim() === leadSpeciesId &&
+      clampEncounterEntryWeight(entry.weight) > 0 &&
       entry.enemySlots !== undefined &&
       entry.enemySlots.length > 0,
   );
@@ -1966,9 +2062,7 @@ function resolveEncounterEnemySlots(
     tier: EncounterNode['tier'],
   ): readonly FloorEncounterEnemySlot[] | undefined => {
     const tierEntries = activeWithSlots.filter((entry) => entry.tier === tier);
-    const chosen =
-      tierEntries.find((entry) => entry.enemySlots?.[0]?.speciesId.trim() === leadSpeciesId) ??
-      tierEntries[0];
+    const chosen = pickWeightedEncounterEntry(tierEntries, seed, floor, encounter.id, tier);
     return chosen?.enemySlots !== undefined
       ? alignEncounterSlotsToLead(chosen.enemySlots, leadSpeciesId)
       : undefined;
@@ -2037,7 +2131,7 @@ function enterBattle(
   const cursor = createRngCursor(rngState);
   const isBoss = encounter.tier === 'boss';
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
-  const explicitSlots = resolveEncounterEnemySlots(encounter, state.floor, content);
+  const explicitSlots = resolveEncounterEnemySlots(encounter, state.floor, state.seed, content);
   let enemies: CreatureInstance[] = [];
 
   if (explicitSlots !== undefined && explicitSlots.length > 0) {
@@ -2049,7 +2143,13 @@ function enterBattle(
     }
   } else {
     const leadUidSeed = cursor.nextUint32();
-    const partnerSpeciesId = resolvePartnerSpeciesId(encounter, state.floor, cursor, content);
+    const partnerSpeciesId = resolvePartnerSpeciesId(
+      encounter,
+      state.floor,
+      state.seed,
+      cursor,
+      content,
+    );
     const hasPartner = partnerSpeciesId !== undefined;
     const leadEnemy = applyDifficultyToFallbackEnemy(
       createEnemyCreature(
