@@ -7,6 +7,7 @@
  * - `E` unresolved common encounter
  * - `X` unresolved elite or boss encounter
  * - `!` unclaimed relic shrine
+ * - `$` unopened treasure vault
  * - `>` stairs descending to the next floor
  * - `#` visible wall
  * - `.` visible room floor
@@ -16,7 +17,7 @@
  * - ` ` unexplored tile ('fog' mode)
  */
 
-import type { DungeonFloor, EncounterNode, ShrineNode } from './types';
+import type { DungeonFloor, EncounterNode, ShrineNode, VaultNode } from './types';
 
 export type AsciiRenderMode = 'fog' | 'full';
 
@@ -57,6 +58,23 @@ export function renderDungeonAscii(
     }
   }
 
+  const vaultAt = new Array<VaultNode | undefined>(width * height);
+  if (floor.vaults !== undefined) {
+    for (const vault of floor.vaults) {
+      if (
+        !vault.opened &&
+        Number.isInteger(vault.pos.x) &&
+        Number.isInteger(vault.pos.y) &&
+        vault.pos.x >= 0 &&
+        vault.pos.x < width &&
+        vault.pos.y >= 0 &&
+        vault.pos.y < height
+      ) {
+        vaultAt[vault.pos.y * width + vault.pos.x] = vault;
+      }
+    }
+  }
+
   const lines: string[] = new Array<string>(height);
 
   for (let y = 0; y < height; y++) {
@@ -88,6 +106,10 @@ export function renderDungeonAscii(
           row += '!';
           continue;
         }
+        if (vaultAt[idx] !== undefined) {
+          row += '$';
+          continue;
+        }
         if (tile === 'stairs_down') {
           row += '>';
           continue;
@@ -104,6 +126,8 @@ export function renderDungeonAscii(
         // living encounters remain hidden in fog.
         if (shrineAt[idx] !== undefined) {
           row += '!';
+        } else if (vaultAt[idx] !== undefined) {
+          row += '$';
         } else if (tile === 'stairs_down') {
           row += '>';
         } else if (tile === 'wall') {
