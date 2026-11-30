@@ -1052,7 +1052,7 @@ function cloneCodexWithStarters(
           const rawSeenCount = safeNonNegCodexInt(typed.seenCount);
           clonedEntries[key] = {
             speciesId: typeof typed.speciesId === 'string' && typed.speciesId.length > 0 ? typed.speciesId : key,
-            seenCount: pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount,
+            seenCount: Math.max(pactedCount, rawSeenCount),
             pactedCount,
             discoveredAffixes: Array.isArray(typed.discoveredAffixes)
               ? mergeAffixList([], typed.discoveredAffixes)
@@ -1078,10 +1078,11 @@ function cloneCodexWithStarters(
         discoveredAffixes: mergeAffixList([], starter.affixes),
       };
     } else {
+      const nextPacted = Math.max(1, existing.pactedCount);
       clonedEntries[starter.speciesId] = {
         speciesId: existing.speciesId,
-        seenCount: Math.max(1, existing.seenCount),
-        pactedCount: Math.max(1, existing.pactedCount),
+        seenCount: Math.max(nextPacted, existing.seenCount),
+        pactedCount: nextPacted,
         discoveredAffixes: mergeAffixList(existing.discoveredAffixes, starter.affixes),
       };
     }
@@ -1636,6 +1637,33 @@ function resolveEncounterEnemySlots(
   return undefined;
 }
 
+function hasLivingPartyMember(party: PartyState): boolean {
+  return party.members.some((member) => member.hp > 0);
+}
+
+function transitionExploreToPartyDefeated(
+  state: RunState,
+  nextTick: number,
+  priorEvents: readonly SimEvent[] = [],
+  dungeon: DungeonFloor = state.dungeon,
+  nextStepsTaken: number = state.stats.stepsTaken,
+): RunState {
+  return {
+    ...omitPendingSanctuaryId(omitPendingShrineOffer(state)),
+    tick: nextTick,
+    phase: 'gameover',
+    dungeon,
+    battle: null,
+    stats: {
+      ...state.stats,
+      stepsTaken: nextStepsTaken,
+      deathFloor: state.floor,
+      deathCause: 'party_defeated',
+    },
+    lastEvents: [...priorEvents, { type: 'phase_changed', from: 'explore', to: 'gameover' }],
+  };
+}
+
 function enterBattle(
   state: RunState,
   dungeon: DungeonFloor,
@@ -1647,6 +1675,15 @@ function enterBattle(
   priorEvents: readonly SimEvent[],
   content?: ContentPack,
 ): RunState {
+  if (!hasLivingPartyMember(state.party)) {
+    return transitionExploreToPartyDefeated(
+      { ...state, rngState },
+      nextTick,
+      priorEvents,
+      dungeon,
+      nextStepsTaken,
+    );
+  }
   const cursor = createRngCursor(rngState);
   const isBoss = encounter.tier === 'boss';
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
@@ -2061,6 +2098,9 @@ function handleDescend(
   input: Input,
   content?: ContentPack,
 ): RunState {
+  if (!hasLivingPartyMember(state.party)) {
+    return transitionExploreToPartyDefeated(state, nextTick);
+  }
   if (!isStandingOnStairs(state.dungeon)) {
     return withIgnored(state, nextTick, input, 'not_on_stairs');
   }
