@@ -202,12 +202,12 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
       expect(explicitFalseState.rngState).toEqual(defaultState.rngState);
       expect(stateHash(explicitFalseState)).toBe(stateHash(defaultState));
 
-      // stateHash must hash dedupeFloorEncounters ONLY when true (even on synthetic false states)
+      // Forged non-canonical dedupeFloorEncounters: false MUST NOT collide with canonical omitted stateHash
       const syntheticFalseState: RunState = {
         ...defaultState,
         dedupeFloorEncounters: false,
       };
-      expect(stateHash(syntheticFalseState)).toBe(stateHash(defaultState));
+      expect(stateHash(syntheticFalseState)).not.toBe(stateHash(defaultState));
 
       // Descend across all 5 floors with zero drift
       for (let floor = 2; floor <= 5; floor += 1) {
@@ -490,6 +490,32 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
       expect(stateHash(run)).toBe(stateHash(baselineDedup));
     }
 
+    // Reversing content.species order across Floors 1..5 MUST produce bit-for-bit identical encounters & stateHash
+    const reversedSpeciesPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: [...CONTENT_PACK.species].reverse(),
+    };
+    let forwardSpeciesRun = createRun(20261209, {
+      starterParty: DEFAULT_STARTERS,
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      dedupeFloorEncounters: true,
+    });
+    let reversedSpeciesRun = createRun(20261209, {
+      starterParty: DEFAULT_STARTERS,
+      content: reversedSpeciesPack,
+      maxFloors: 5,
+      dedupeFloorEncounters: true,
+    });
+    for (let floor = 1; floor <= 5; floor += 1) {
+      expect(reversedSpeciesRun.dungeon.encounters).toEqual(forwardSpeciesRun.dungeon.encounters);
+      expect(stateHash(reversedSpeciesRun)).toBe(stateHash(forwardSpeciesRun));
+      if (floor < 5) {
+        forwardSpeciesRun = descendOneFloor(forwardSpeciesRun, CONTENT_PACK);
+        reversedSpeciesRun = descendOneFloor(reversedSpeciesRun, reversedSpeciesPack);
+      }
+    }
+
     // Persistence across descend, restart (explicit + implicit seed), JSON round-trip, and combined opt-in modes
     const fullRunA = createRun(20261202, {
       starterParty: DEFAULT_STARTERS,
@@ -702,12 +728,13 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
     expect(checkedEliteCollision).toBe(true);
 
     // 3. Cross-floor fallback when pool has only 2 pairs shared across F1 & F2 (prevFloor exhausted -> floorOnly fallback!)
+    // Use heavily skewed weights (200 vs 1) so non-deduped baseline F2 collapses to 1 unique pair (non-vacuous!).
     const twoPairPack = buildSyntheticPack([
       {
         floorMin: 1,
         floorMax: 2,
         speciesId: 'corrode_moss',
-        weight: 50,
+        weight: 200,
         tier: 'common',
         encounterId: 'two_a',
         enemySlots: [
@@ -719,7 +746,7 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
         floorMin: 1,
         floorMax: 2,
         speciesId: 'seal_stele',
-        weight: 50,
+        weight: 1,
         tier: 'common',
         encounterId: 'two_b',
         enemySlots: [
@@ -728,25 +755,78 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
         ],
       },
     ]);
-    const twoF1 = createRun(5050, {
+    let skewedTwoPairSeed = -1;
+    for (let s = 5050; s < 5150; s += 1) {
+      const rawF1 = createRun(s, {
+        starterParty: DEFAULT_STARTERS,
+        content: twoPairPack,
+        maxFloors: 2,
+      });
+      const rawF2 = descendOneFloor(rawF1, twoPairPack);
+      const rawF2Pairs = resolveLiveEncounterPairs(rawF2, twoPairPack)
+        .filter((r) => r.enc.tier === 'common')
+        .map((r) => r.pairKey);
+      if (rawF2Pairs.length >= 2 && new Set(rawF2Pairs).size === 1) {
+        skewedTwoPairSeed = s;
+        break;
+      }
+    }
+    expect(skewedTwoPairSeed).toBeGreaterThanOrEqual(5050);
+
+    const twoOffF1 = createRun(skewedTwoPairSeed, {
+      starterParty: DEFAULT_STARTERS,
+      content: twoPairPack,
+      maxFloors: 2,
+    });
+    const twoOffF2 = descendOneFloor(twoOffF1, twoPairPack);
+    const twoOffF2CommonPairs = resolveLiveEncounterPairs(twoOffF2, twoPairPack)
+      .filter((r) => r.enc.tier === 'common')
+      .map((r) => r.pairKey);
+    expect(new Set(twoOffF2CommonPairs).size).toBe(1);
+
+    const twoF1 = createRun(skewedTwoPairSeed, {
       starterParty: DEFAULT_STARTERS,
       content: twoPairPack,
       maxFloors: 2,
       dedupeFloorEncounters: true,
     });
+    const twoF1CommonPairs = resolveLiveEncounterPairs(twoF1, twoPairPack)
+      .filter((r) => r.enc.tier === 'common')
+      .map((r) => r.pairKey);
+    // F1 contains BOTH pairs, so prevFloorPairKeys exhausts 100% of F2's pool and forces floorOnlyCandidates fallback!
+    expect(new Set(twoF1CommonPairs).size).toBe(2);
     const twoF2 = descendOneFloor(twoF1, twoPairPack);
+    expect(twoF2.rngState).toEqual(twoOffF2.rngState);
     const twoF2CommonPairs = resolveLiveEncounterPairs(twoF2, twoPairPack)
       .filter((r) => r.enc.tier === 'common')
       .map((r) => r.pairKey);
     expect(new Set(twoF2CommonPairs).size).toBe(2);
 
-    // 4. Legacy partnerSpeciesId-only pack (no enemySlots) + invalid weights (0, -5, NaN)
+    // 4. Legacy partnerSpeciesId-only pack (no enemySlots):
+    //    - Unordered mirrored partner collision (corrode_moss+ember_candle vs ember_candle+corrode_moss)
+    //    - fallbackPartnerEntries (common corrode_moss inherits elite partnerSpeciesId)
+    //    - Invalid weights (0, NaN) excluded + live battle pair verification
     const partnerOnlyPack = buildSyntheticPack([
       {
         floorMin: 1,
         floorMax: 1,
         speciesId: 'corrode_moss',
         partnerSpeciesId: 'ember_candle',
+        weight: 200,
+        tier: 'elite',
+      },
+      {
+        floorMin: 1,
+        floorMax: 1,
+        speciesId: 'corrode_moss',
+        weight: 200,
+        tier: 'common',
+      },
+      {
+        floorMin: 1,
+        floorMax: 1,
+        speciesId: 'ember_candle',
+        partnerSpeciesId: 'corrode_moss',
         weight: 200,
         tier: 'common',
       },
@@ -799,12 +879,41 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
         tier: 'common',
       },
     ]);
-    const partnerOff = createRun(6060, {
+    let mirroredPartnerSeed = -1;
+    for (let s = 6060; s < 6160; s += 1) {
+      const probe = createRun(s, {
+        starterParty: DEFAULT_STARTERS,
+        content: partnerOnlyPack,
+        maxFloors: 1,
+      });
+      const hasElite = probe.dungeon.encounters.some((e) => e.tier === 'elite');
+      const commonIds = probe.dungeon.encounters
+        .filter((e) => e.tier === 'common')
+        .map((e) => e.speciesId);
+      if (
+        hasElite &&
+        commonIds.includes('corrode_moss') &&
+        commonIds.includes('ember_candle')
+      ) {
+        mirroredPartnerSeed = s;
+        break;
+      }
+    }
+    expect(mirroredPartnerSeed).toBeGreaterThanOrEqual(6060);
+
+    const partnerOff = createRun(mirroredPartnerSeed, {
       starterParty: DEFAULT_STARTERS,
       content: partnerOnlyPack,
       maxFloors: 1,
     });
-    const partnerOn = createRun(6060, {
+    const partnerOffPairs = resolveLiveEncounterPairs(partnerOff, partnerOnlyPack);
+    const partnerOffCommonPairs = partnerOffPairs
+      .filter((r) => r.enc.tier === 'common')
+      .map((r) => r.pairKey);
+    // Baseline has mirrored corrode_moss|ember_candle duplicates (via fallbackPartnerEntries + mirrored entry)
+    expect(partnerOffCommonPairs.filter((p) => p === 'corrode_moss|ember_candle').length).toBeGreaterThanOrEqual(2);
+
+    const partnerOn = createRun(mirroredPartnerSeed, {
       starterParty: DEFAULT_STARTERS,
       content: partnerOnlyPack,
       maxFloors: 1,
@@ -816,7 +925,15 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
       .map((e) => e.speciesId);
     expect(partnerCommonSpecies.includes('ember_spring')).toBe(false);
     expect(partnerCommonSpecies.includes('corrode_rust')).toBe(false);
-    expect(new Set(partnerCommonSpecies).size).toBe(partnerCommonSpecies.length);
+    const partnerOnLivePairs = resolveLiveEncounterPairs(partnerOn, partnerOnlyPack);
+    const partnerOnElitePair = partnerOnLivePairs.find((r) => r.enc.tier === 'elite')!.pairKey;
+    expect(partnerOnElitePair).toBe('corrode_moss|ember_candle');
+    const partnerOnCommonPairs = partnerOnLivePairs
+      .filter((r) => r.enc.tier === 'common')
+      .map((r) => r.pairKey);
+    // Neither corrode_moss (fallbackPartnerEntries) nor ember_candle (mirrored pair) may collide with elite or each other!
+    expect(partnerOnCommonPairs.includes(partnerOnElitePair)).toBe(false);
+    expect(new Set(partnerOnCommonPairs).size).toBe(partnerOnCommonPairs.length);
   });
 
   it('forwards dedupeFloorEncounters strictly when true in buildHubRunLoadout and validates save round-trip & tamper rejection', () => {
@@ -872,23 +989,108 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
       expect(stateHash(loadedLegacy.data.state)).toBe(stateHash(legacyRun));
     }
 
-    // Tampering dedupeFloorEncounters without recomputing stateHash -> state_hash_mismatch
-    const hashMismatchStorage = createMemoryStorage();
-    saveRunState(run, hashMismatchStorage, () => 1_700_000_000_300);
-    const rawSaved = JSON.parse(hashMismatchStorage.getItem(RUN_STORAGE_KEY)!) as {
+    // Full combined-mode (all 6 opt-in modes) save/load round-trip across ALL 5 floors + mid-battle on deduped encounter
+    const allModesLoadout = buildHubRunLoadout(meta, CONTENT_PACK, {
+      maxFloors: 5,
+      dedupeFloorEncounters: true,
+      floorThemeMode: true,
+      trapMode: true,
+      vaultMode: true,
+      sanctuaryMode: true,
+      shrineChoiceMode: true,
+    });
+    let combinedRun = createRun(20261211, allModesLoadout);
+    for (let floor = 1; floor <= 5; floor += 1) {
+      const floorMem = createMemoryStorage();
+      expect(saveRunState(combinedRun, floorMem, () => 1_700_000_000_210 + floor)).toEqual({ ok: true });
+      const loadedFloor = loadRunSave(floorMem);
+      expect(loadedFloor.status, `combined 6-mode explore F${String(floor)}`).toBe('ok');
+      if (loadedFloor.status === 'ok') {
+        expect(loadedFloor.data.state.dedupeFloorEncounters).toBe(true);
+        expect(stateHash(loadedFloor.data.state)).toBe(stateHash(combinedRun));
+      }
+      // Also enter a live battle on a common encounter on this floor and round-trip mid-battle save
+      const commonEnc = combinedRun.dungeon.encounters.find((e) => !e.resolved && e.tier === 'common');
+      expect(commonEnc).toBeDefined();
+      const midBattle = stepIntoEncounter(combinedRun, commonEnc!, CONTENT_PACK);
+      expect(midBattle.phase).toBe('battle');
+      const battleMem = createMemoryStorage();
+      expect(saveRunState(midBattle, battleMem, () => 1_700_000_000_250 + floor)).toEqual({ ok: true });
+      const loadedBattle = loadRunSave(battleMem);
+      expect(loadedBattle.status, `combined 6-mode mid-battle F${String(floor)}`).toBe('ok');
+      if (loadedBattle.status === 'ok') {
+        expect(loadedBattle.data.state.dedupeFloorEncounters).toBe(true);
+        expect(stateHash(loadedBattle.data.state)).toBe(stateHash(midBattle));
+      }
+      if (floor < 5) {
+        combinedRun = descendOneFloor(combinedRun, CONTENT_PACK);
+      }
+    }
+
+    // Tampering dedupeFloorEncounters: deleting `true` or injecting `true` into legacy save without recomputing hash -> state_hash_mismatch
+    const deleteTrueMem = createMemoryStorage();
+    saveRunState(run, deleteTrueMem, () => 1_700_000_000_300);
+    const rawTrueSaved = JSON.parse(deleteTrueMem.getItem(RUN_STORAGE_KEY)!) as {
       schemaVersion: number;
       savedAt: number;
       stateHash: string;
       state: Record<string, unknown>;
     };
-    rawSaved.state['dedupeFloorEncounters'] = false;
-    hashMismatchStorage.setItem(RUN_STORAGE_KEY, JSON.stringify(rawSaved));
-    expect(loadRunSave(hashMismatchStorage)).toEqual({
+    delete rawTrueSaved.state['dedupeFloorEncounters'];
+    deleteTrueMem.setItem(RUN_STORAGE_KEY, JSON.stringify(rawTrueSaved));
+    expect(loadRunSave(deleteTrueMem)).toEqual({
       status: 'corrupted',
       reason: 'state_hash_mismatch',
     });
 
-    // Tampered non-boolean values (even with recomputed matching stateHash!) MUST be rejected as invalid_run_fields
+    const injectTrueLegacyMem = createMemoryStorage();
+    saveRunState(legacyRun, injectTrueLegacyMem, () => 1_700_000_000_310);
+    const rawLegacySaved = JSON.parse(injectTrueLegacyMem.getItem(RUN_STORAGE_KEY)!) as {
+      schemaVersion: number;
+      savedAt: number;
+      stateHash: string;
+      state: Record<string, unknown>;
+    };
+    rawLegacySaved.state['dedupeFloorEncounters'] = true;
+    injectTrueLegacyMem.setItem(RUN_STORAGE_KEY, JSON.stringify(rawLegacySaved));
+    expect(loadRunSave(injectTrueLegacyMem)).toEqual({
+      status: 'corrupted',
+      reason: 'state_hash_mismatch',
+    });
+
+    // [P1] Anti-tamper: injecting non-canonical dedupeFloorEncounters: false into legacy OR dedupe saves
+    // MUST be rejected (both with unchanged stateHash AND with recomputed matching stateHash!)
+    const legacyFalseUnchangedMem = createMemoryStorage();
+    saveRunState(legacyRun, legacyFalseUnchangedMem, () => 1_700_000_000_320);
+    const rawLegacyFalse = JSON.parse(legacyFalseUnchangedMem.getItem(RUN_STORAGE_KEY)!) as {
+      schemaVersion: number;
+      savedAt: number;
+      stateHash: string;
+      state: Record<string, unknown>;
+    };
+    rawLegacyFalse.state['dedupeFloorEncounters'] = false;
+    legacyFalseUnchangedMem.setItem(RUN_STORAGE_KEY, JSON.stringify(rawLegacyFalse));
+    expect(loadRunSave(legacyFalseUnchangedMem)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    const dedupeFalseUnchangedMem = createMemoryStorage();
+    saveRunState(run, dedupeFalseUnchangedMem, () => 1_700_000_000_330);
+    const rawDedupeFalse = JSON.parse(dedupeFalseUnchangedMem.getItem(RUN_STORAGE_KEY)!) as {
+      schemaVersion: number;
+      savedAt: number;
+      stateHash: string;
+      state: Record<string, unknown>;
+    };
+    rawDedupeFalse.state['dedupeFloorEncounters'] = false;
+    dedupeFalseUnchangedMem.setItem(RUN_STORAGE_KEY, JSON.stringify(rawDedupeFalse));
+    expect(loadRunSave(dedupeFalseUnchangedMem)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // Tampered non-canonical / non-boolean values (even with recomputed matching stateHash!) MUST be rejected as invalid_run_fields
     const writeTampered = (tamperedState: unknown) => {
       const mem = createMemoryStorage();
       const payload = {
@@ -901,7 +1103,16 @@ describe('Opt-In Zero-RNG-Drift Floor Encounter Deduplication (dedupeFloorEncoun
       return loadRunSave(mem);
     };
 
+    expect(
+      writeTampered({ ...legacyRun, dedupeFloorEncounters: false }),
+      'legacy run with forged dedupeFloorEncounters=false (recomputed hash)',
+    ).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
     const badValues: readonly { readonly label: string; readonly value: unknown }[] = [
+      { label: 'boolean false', value: false },
       { label: 'string "yes"', value: 'yes' },
       { label: 'string "true"', value: 'true' },
       { label: 'number 1', value: 1 },

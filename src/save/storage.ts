@@ -3017,7 +3017,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
 
   const dedupeFloorEncounters = value['dedupeFloorEncounters'];
-  if (dedupeFloorEncounters !== undefined && typeof dedupeFloorEncounters !== 'boolean') {
+  if (dedupeFloorEncounters !== undefined && dedupeFloorEncounters !== true) {
     return false;
   }
 

@@ -4063,16 +4063,5 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
 }
 
 export function stateHash(state: RunState): string {
-  if (
-    state !== null &&
-    typeof state === 'object' &&
-    !Array.isArray(state) &&
-    (Object.getPrototypeOf(state) === Object.prototype || Object.getPrototypeOf(state) === null) &&
-    Object.prototype.hasOwnProperty.call(state, 'dedupeFloorEncounters') &&
-    state.dedupeFloorEncounters === false
-  ) {
-    const { dedupeFloorEncounters: _omitted, ...normalized } = state;
-    return computeStateHash(normalized);
-  }
   return computeStateHash(state);
 }
