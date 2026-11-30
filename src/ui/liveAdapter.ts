@@ -1149,21 +1149,57 @@ interface PreviewStatusBonusEntry {
   readonly onceKey?: string;
 }
 
+interface PreviewDamageOnceEntry {
+  readonly key: string;
+  readonly deltaBp: number;
+}
+
 interface PreviewAttackerMods {
   readonly offenseBp: number;
   readonly permanentOffenseBp: number;
+  readonly permanentOffenseDeltaBp: number;
   readonly detonateOffenseBp: number;
   readonly permanentDetonateOffenseBp: number;
+  readonly permanentDetonateOffenseDeltaBp: number;
   readonly echoRatioDeltaBp: number;
   readonly echoDamageBp: number;
   readonly directDamageOnceKeys: readonly string[];
   readonly detonateDamageOnceKeys: readonly string[];
+  readonly directDamageOnceEntries: readonly PreviewDamageOnceEntry[];
+  readonly detonateDamageOnceEntries: readonly PreviewDamageOnceEntry[];
   readonly echoRatioOnceKeys: readonly string[];
   readonly echoDamageOnceKeys: readonly string[];
   readonly selfHpCostDeltaBp: number;
   readonly breakWeaknessEnemyStacks: number;
   readonly breakWeaknessSelfStacks: number;
   readonly statusBonusEntries: ReadonlyMap<string, readonly PreviewStatusBonusEntry[]>;
+}
+
+function resolvePreviewLiveOffenseBp(
+  permanentDeltaBp: number,
+  entries: readonly PreviewDamageOnceEntry[],
+  simConsumedOnce: ReadonlySet<string>,
+): { readonly offenseBp: number; readonly activeKeys: readonly string[] } {
+  const safeBase = Number.isFinite(permanentDeltaBp) ? Math.trunc(permanentDeltaBp) : 0;
+  let totalDeltaBp = safeBase;
+  const activeKeys: string[] = [];
+  for (const entry of entries) {
+    if (simConsumedOnce.has(entry.key)) {
+      continue;
+    }
+    const safeDelta = Number.isFinite(entry.deltaBp) ? Math.trunc(entry.deltaBp) : 0;
+    totalDeltaBp += safeDelta;
+    activeKeys.push(entry.key);
+  }
+  return {
+    offenseBp: clampIntView(
+      BP_UNIT_VIEW + totalDeltaBp,
+      MIN_RELIC_MULT_BP_VIEW,
+      MAX_RELIC_MULT_BP_VIEW,
+      BP_UNIT_VIEW,
+    ),
+    activeKeys,
+  };
 }
 
 function recordPreviewStatusBonus(
@@ -1210,6 +1246,8 @@ function resolvePreviewAttackerMods(
   let echoDamageDeltaBp = 0;
   const directDamageOnceKeys: string[] = [];
   const detonateDamageOnceKeys: string[] = [];
+  const directDamageOnceEntries: PreviewDamageOnceEntry[] = [];
+  const detonateDamageOnceEntries: PreviewDamageOnceEntry[] = [];
   const echoRatioOnceKeys: string[] = [];
   const echoDamageOnceKeys: string[] = [];
   let selfHpCostDeltaBp = 0;
@@ -1275,8 +1313,10 @@ function resolvePreviewAttackerMods(
           }
           if (trig.oncePerBattle === true) {
             directDamageOnceKeys.push(onceKey);
+            directDamageOnceEntries.push({ key: onceKey, deltaBp: val });
             if (!isGlobalPenalty) {
               detonateDamageOnceKeys.push(onceKey);
+              detonateDamageOnceEntries.push({ key: onceKey, deltaBp: val });
             }
           } else {
             permOffenseDeltaBp += val;
@@ -1327,6 +1367,7 @@ function resolvePreviewAttackerMods(
       MAX_RELIC_MULT_BP_VIEW,
       BP_UNIT_VIEW,
     ),
+    permanentOffenseDeltaBp: permOffenseDeltaBp,
     detonateOffenseBp: clampIntView(
       BP_UNIT_VIEW + detonateOffenseDeltaBp,
       MIN_RELIC_MULT_BP_VIEW,
@@ -1339,6 +1380,7 @@ function resolvePreviewAttackerMods(
       MAX_RELIC_MULT_BP_VIEW,
       BP_UNIT_VIEW,
     ),
+    permanentDetonateOffenseDeltaBp: permDetonateOffenseDeltaBp,
     echoRatioDeltaBp: clampIntView(echoRatioDeltaBp, -10000, 20000, 0),
     echoDamageBp: clampIntView(
       BP_UNIT_VIEW + echoDamageDeltaBp,
@@ -1348,6 +1390,8 @@ function resolvePreviewAttackerMods(
     ),
     directDamageOnceKeys,
     detonateDamageOnceKeys,
+    directDamageOnceEntries,
+    detonateDamageOnceEntries,
     echoRatioOnceKeys,
     echoDamageOnceKeys,
     selfHpCostDeltaBp: clampIntView(selfHpCostDeltaBp, -7500, 10000, 0),
@@ -1682,8 +1726,8 @@ function computeSkillImpactPreview(
     depth: number,
     trackDetonateMissing: boolean,
   ): void => {
-    let ownDirectDamageClaimed = false;
-    let ownDetonateDamageClaimed = false;
+    let claimedDirectOffenseBp: number | null = null;
+    let claimedDetonateOffenseBp: number | null = null;
 
     const applyHitToSimTarget = (
       t: TargetPreviewSim,
@@ -1701,29 +1745,28 @@ function computeSkillImpactPreview(
         activeRowTarget,
         waveHasLivingFront,
       );
-      const hitOnceKeys = isDetonate
-        ? activeMods.detonateDamageOnceKeys
-        : activeMods.directDamageOnceKeys;
-      const alreadyClaimed = isDetonate ? ownDetonateDamageClaimed : ownDirectDamageClaimed;
-      const consumedByPriorCascade =
-        !alreadyClaimed &&
-        hitOnceKeys.length > 0 &&
-        hitOnceKeys.some((k) => simConsumedOnce.has(k));
-      const activeOffenseBp = isDetonate
-        ? consumedByPriorCascade
-          ? activeMods.permanentDetonateOffenseBp
-          : activeMods.detonateOffenseBp
-        : consumedByPriorCascade
-          ? activeMods.permanentOffenseBp
-          : activeMods.offenseBp;
-      if (!consumedByPriorCascade && hitOnceKeys.length > 0) {
-        for (const k of hitOnceKeys) {
+      const alreadyClaimedBp = isDetonate ? claimedDetonateOffenseBp : claimedDirectOffenseBp;
+      let activeOffenseBp: number;
+      if (alreadyClaimedBp !== null) {
+        activeOffenseBp = alreadyClaimedBp;
+      } else {
+        const resolved = resolvePreviewLiveOffenseBp(
+          isDetonate
+            ? activeMods.permanentDetonateOffenseDeltaBp
+            : activeMods.permanentOffenseDeltaBp,
+          isDetonate
+            ? activeMods.detonateDamageOnceEntries
+            : activeMods.directDamageOnceEntries,
+          simConsumedOnce,
+        );
+        activeOffenseBp = resolved.offenseBp;
+        for (const k of resolved.activeKeys) {
           simConsumedOnce.add(k);
         }
         if (isDetonate) {
-          ownDetonateDamageClaimed = true;
+          claimedDetonateOffenseBp = activeOffenseBp;
         } else {
-          ownDirectDamageClaimed = true;
+          claimedDirectOffenseBp = activeOffenseBp;
         }
       }
       const calc = computePreviewSkillDamage({
@@ -3687,8 +3730,8 @@ function simulateUnitSwitchIncoming(
         simConsumedOnce,
         index,
       );
-      let ownDirectDamageClaimed = false;
-      let ownDetonateDamageClaimed = false;
+      let claimedDirectOffenseBp: number | null = null;
+      let claimedDetonateOffenseBp: number | null = null;
 
       const applyHitToSimEnemy = (
         targetEnemy: SimEnemyState,
@@ -3707,27 +3750,28 @@ function simulateUnitSwitchIncoming(
           skillDef.rowTarget,
           waveHasLivingFront,
         );
-        const hitOnceKeys = isDetonate ? mods.detonateDamageOnceKeys : mods.directDamageOnceKeys;
-        const alreadyClaimed = isDetonate ? ownDetonateDamageClaimed : ownDirectDamageClaimed;
-        const consumedByPriorCascade =
-          !alreadyClaimed &&
-          hitOnceKeys.length > 0 &&
-          hitOnceKeys.some((k) => simConsumedOnce.has(k));
-        const activeOffenseBp = isDetonate
-          ? consumedByPriorCascade
-            ? mods.permanentDetonateOffenseBp
-            : mods.detonateOffenseBp
-          : consumedByPriorCascade
-            ? mods.permanentOffenseBp
-            : mods.offenseBp;
-        if (!consumedByPriorCascade && hitOnceKeys.length > 0) {
-          for (const k of hitOnceKeys) {
+        const alreadyClaimedBp = isDetonate ? claimedDetonateOffenseBp : claimedDirectOffenseBp;
+        let activeOffenseBp: number;
+        if (alreadyClaimedBp !== null) {
+          activeOffenseBp = alreadyClaimedBp;
+        } else {
+          const resolved = resolvePreviewLiveOffenseBp(
+            isDetonate
+              ? mods.permanentDetonateOffenseDeltaBp
+              : mods.permanentOffenseDeltaBp,
+            isDetonate
+              ? mods.detonateDamageOnceEntries
+              : mods.directDamageOnceEntries,
+            simConsumedOnce,
+          );
+          activeOffenseBp = resolved.offenseBp;
+          for (const k of resolved.activeKeys) {
             simConsumedOnce.add(k);
           }
           if (isDetonate) {
-            ownDetonateDamageClaimed = true;
+            claimedDetonateOffenseBp = activeOffenseBp;
           } else {
-            ownDirectDamageClaimed = true;
+            claimedDirectOffenseBp = activeOffenseBp;
           }
         }
         const hitDmg = computePreviewSkillDamage({

@@ -4,17 +4,20 @@ import { runBaseCampCampaign, type CampaignReport } from './campaign';
 import {
   DEFAULT_VITE_PORT,
   launchManagedChrome,
+  resolvePlaytestEnvironment,
   sleep,
   startViteServer,
   type BrowserErrorEvent,
   type CdpBrowserClient,
   type CdpPage,
   type ManagedChromeHandle,
+  type PlaytestEnvironmentInfo,
   type ViteServerHandle,
 } from './cdp';
 import {
   configureMotionPreset,
   playRunOnPage,
+  validateBattleEntries,
   waitForAppReady,
   waitForDomSync,
   type BattleLogEntry,
@@ -42,6 +45,7 @@ import {
 
 export {
   playRunOnPage,
+  validateBattleEntries,
   type BattleLogEntry,
   type MotionCliOption,
   type MotionPreset,
@@ -57,6 +61,7 @@ interface CliOptions {
   readonly motion: MotionCliOption;
   readonly verifyDeterminism: boolean;
   readonly campaign: boolean;
+  readonly gpu: boolean;
   readonly screenshotsDir: string | null;
   readonly port: number;
   readonly maxSteps: number;
@@ -95,6 +100,7 @@ interface DeterminismCheckReport {
 
 interface FullPlaytestReport {
   readonly ok: boolean;
+  readonly environment: PlaytestEnvironmentInfo;
   readonly port: number;
   readonly floors: number;
   readonly motionOption: MotionCliOption;
@@ -122,6 +128,7 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
   let motion: MotionCliOption = 'normal';
   let verifyDeterminism = false;
   let campaign = false;
+  let gpu = false;
   let screenshotsDir: string | null = null;
   let port = DEFAULT_VITE_PORT;
   let maxSteps = 900;
@@ -135,6 +142,8 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
       verifyDeterminism = true;
     } else if (arg === '--campaign') {
       campaign = true;
+    } else if (arg === '--gpu') {
+      gpu = true;
     } else if (arg === '--json') {
       json = true;
     } else if (arg.startsWith('--seed=')) {
@@ -193,6 +202,7 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
     motion,
     verifyDeterminism,
     campaign,
+    gpu,
     screenshotsDir,
     port,
     maxSteps,
@@ -216,6 +226,7 @@ Options:
   --motion=<mode>              normal | os-reduced | ui-reduced | both (default: normal)
   --verify-determinism         Run each seed twice in fresh pages & verify identical finalStateHash
   --campaign                   Run full-night persistent 2-run Base Camp + F5 reload campaign
+  --gpu                        Enable hardware GPU compositor (default: --disable-gpu for canonical 60Hz)
   --screenshots=<dir>          Capture PNG screenshots at key moments
   --port=<int>                 Fixed Vite dev port (default: 16788)
   --max-steps=<int>            Safety action limit per run (default: 900)
@@ -290,8 +301,17 @@ async function runWalkBurst(
 
   try {
     let shadow = initialShadow;
+    const waitBlitOrRecord = async (stage: string): Promise<void> => {
+      const settled = await waitForBlitStationary(page, 3, 1500);
+      if (!settled) {
+        desyncErrors.push(
+          `[walkBurst/${preset}/${stage}] waitForBlitStationary timed out after 1500ms`,
+        );
+      }
+    };
+
     // Let initial render settle onto static cache.
-    await waitForBlitStationary(page, 3, 1500);
+    await waitBlitOrRecord('initialSettle');
 
     // 1. Approach corridor start (if needed)
     for (const dir of plan.approachMoves) {
@@ -304,18 +324,19 @@ async function runWalkBurst(
       context: `walkBurst/${preset}/approach`,
     });
     desyncErrors.push(...preSingleSync.errors);
-    await waitForBlitStationary(page, 3, 1500);
+    await waitBlitOrRecord('postApproach');
 
     // 2. Single-step walk sample (sample each discrete step in its own session so inter-step settle frames never appear as mid-walk stalls)
     let singleStepMetrics: WalkSampleMetrics | null = null;
     if (plan.singleStepMoves.length > 0) {
       const stepSamples: WalkSampleMetrics[] = [];
-      for (const dir of plan.singleStepMoves) {
-        await waitForBlitStationary(page, 3, 1500);
+      for (let idx = 0; idx < plan.singleStepMoves.length; idx += 1) {
+        const dir = plan.singleStepMoves[idx]!;
+        await waitBlitOrRecord(`preSingleStep#${idx}`);
         await beginWalkSession(page, 'single-step');
         await page.pressKey(DIR_TO_KEY[dir]);
         shadow = stepShadow(shadow, { type: 'move', dir });
-        await waitForBlitStationary(page, 3, 1500);
+        await waitBlitOrRecord(`postSingleStep#${idx}`);
         const rawStep = await endWalkSession(page);
         if (rawStep !== null) {
           stepSamples.push(rawStep);
@@ -369,11 +390,13 @@ async function runWalkBurst(
       }
     }
 
-    // 3. Continuous held-key walk across >= 3 straight tiles
-    await waitForBlitStationary(page, 3, 1500);
+    // 3. Continuous held-key walk keeping >= 1 safe overshoot buffer tile
+    await waitBlitOrRecord('preContinuousHold');
     const startPos = shadow.dungeon.playerPos;
     const holdKey = DIR_TO_KEY[plan.holdDir];
-    const targetHoldTiles = Math.min(plan.holdMaxTiles, Math.max(3, Math.min(4, plan.holdMaxTiles - 1)));
+    const targetHoldTiles =
+      plan.holdMaxTiles >= 4 ? Math.min(4, plan.holdMaxTiles - 1) : Math.max(2, plan.holdMaxTiles - 1);
+    const minRequiredHoldTiles = plan.holdMaxTiles >= 4 ? 3 : 2;
     const holdSafetyTimeoutMs = 1200;
 
     await beginWalkSession(page, 'continuous-hold');
@@ -404,7 +427,7 @@ async function runWalkBurst(
     }
 
     // Allow final tile's 140ms glide to complete smoothly before closing session.
-    await waitForBlitStationary(page, 3, 1500);
+    await waitBlitOrRecord('postContinuousHold');
     const rawHold = await endWalkSession(page);
     const domAfterHold = await readDomSnapshot(page);
 
@@ -419,7 +442,12 @@ async function runWalkBurst(
       const movedDist =
         Math.abs(next.dungeon.playerPos.x - prevPos.x) +
         Math.abs(next.dungeon.playerPos.y - prevPos.y);
-      if (next.phase !== 'explore' || movedDist !== 1) {
+      if (
+        next.phase !== 'explore' ||
+        next.pendingShrineOffer != null ||
+        next.pendingSanctuaryId != null ||
+        movedDist !== 1
+      ) {
         break;
       }
       shadow = next;
@@ -442,7 +470,7 @@ async function runWalkBurst(
     const telemetry = await collectProbeTelemetry(page);
     const holdOk =
       continuousHoldMetrics !== null &&
-      tilesWalked >= 3 &&
+      tilesWalked >= minRequiredHoldTiles &&
       continuousHoldMetrics.activeFrames >= 6 &&
       continuousHoldMetrics.meanPxPerFrame > 0.5 &&
       continuousHoldMetrics.snapFrames === 0;
@@ -564,6 +592,13 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
   console.log(
     `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
   );
+  if (r.reloadSegments !== undefined) {
+    const pre = r.reloadSegments.preReload;
+    const post = r.reloadSegments.postReload;
+    console.log(
+      `  reloadSegments: preReload(frames=${pre.frames}, max=${pre.maxFrameMs}ms, bootMax=${pre.bootMaxFrameMs}ms, lt=${pre.gameplayLongTasks}/${pre.bootLongTasks}) | postReload(frames=${post.frames}, max=${post.maxFrameMs}ms, bootMax=${post.bootMaxFrameMs}ms, lt=${post.gameplayLongTasks}/${post.bootLongTasks})`,
+    );
+  }
   console.log(
     `  integrity: browserErrors=${r.errors.length} desyncErrors=${r.desyncErrors.length} chasePillLeaks=${r.battleChasePillLeaks}/${r.battleCheckpointsChecked}${r.warnings.length > 0 ? ` favicon404Warnings=${r.warnings.length}` : ''}${r.screenshots.length > 0 ? ` screenshots=${r.screenshots.length}` : ''}`,
   );
@@ -575,11 +610,16 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
   }
 }
 
+function formatEnvironmentLine(env: PlaytestEnvironmentInfo): string {
+  return `Environment: git=${env.gitSha} | chrome=${env.chromeVersion} | renderer=${env.rendererMode} (gpuDisabled=${String(env.gpuDisabled)}) | viewport=${env.viewport}@${env.devicePixelRatio}x`;
+}
+
 function printCampaignHumanReport(report: CampaignReport): void {
   console.log('\n=========== NIGHTCODEX BASE CAMP PERSISTENT CAMPAIGN ===========');
   console.log(
     `Status: ${report.ok ? 'PASS' : 'FAIL'} | Label: ${report.label} | Boot: ${report.bootUrl} | Floors: ${report.floors} | Motion: ${report.motion} | Wall: ${report.wallDurationMs}ms`,
   );
+  console.log(formatEnvironmentLine(report.environment));
   console.log(
     `Totals: browserErrors=${report.totalBrowserErrors} | desyncErrors=${report.totalDesyncErrors} | warnings=${report.totalBrowserWarnings} | screenshots=${report.screenshots.length}`,
   );
@@ -679,6 +719,7 @@ function printHumanReport(report: FullPlaytestReport): void {
   console.log(
     `Status: ${report.ok ? 'PASS' : 'FAIL'} | Port: ${report.port} | Floors: ${report.floors} | Motion: ${report.motionOption} | Determinism: ${report.verifyDeterminism}`,
   );
+  console.log(formatEnvironmentLine(report.environment));
 
   console.log('\n--- Walk Sample Bursts (Floor 1 Canvas2D Tile-Cache Blits) ---');
   for (const wb of report.walkBursts) {
@@ -829,6 +870,7 @@ async function main(): Promise<void> {
     }
 
     pendingChromeLaunch = launchManagedChrome({
+      disableGpu: !opts.gpu,
       signal: abortController.signal,
     });
     const launchedChrome = await pendingChromeLaunch;
@@ -840,6 +882,14 @@ async function main(): Promise<void> {
       throw new Error('Aborted by signal during Chrome launch');
     }
 
+    const environment = resolvePlaytestEnvironment({
+      repoRoot,
+      chromeVersion: chrome.chromeVersion,
+      gpuDisabled: chrome.gpuDisabled,
+      viewport: '1280x720',
+      devicePixelRatio: 1,
+    });
+
     if (opts.campaign) {
       const campaigns: CampaignReport[] = [];
       for (const preset of presets) {
@@ -849,6 +899,7 @@ async function main(): Promise<void> {
         const label = presets.length === 1 ? 'campaign' : `campaign-${preset}`;
         const campReport = await runBaseCampCampaign({
           browser: chrome.browser,
+          environment,
           baseUrl: vite.url,
           floors: opts.floors,
           preset,
@@ -864,23 +915,44 @@ async function main(): Promise<void> {
         return;
       }
 
-      const allOk = campaigns.length > 0 && campaigns.every((c) => c.ok);
+      const campaignRuns: PlaythroughSummary[] = campaigns.flatMap((c) =>
+        [c.run1, c.run2].filter((r): r is PlaythroughSummary => r !== null),
+      );
+      const crossMotionErrors =
+        opts.motion === 'both'
+          ? validateBattleEntries(campaignRuns, opts.motion).filter((e) =>
+              e.startsWith('motion=both:'),
+            )
+          : [];
+      const combinedFailures = [
+        ...campaigns.flatMap((c) => c.failureReasons),
+        ...crossMotionErrors,
+      ];
+      const allOk =
+        campaigns.length > 0 && campaigns.every((c) => c.ok) && crossMotionErrors.length === 0;
       if (opts.json) {
         const jsonPayload =
           campaigns.length === 1
             ? campaigns[0]!
             : {
                 ok: allOk,
+                environment,
                 port: opts.port,
                 floors: opts.floors,
                 motionOption: opts.motion,
                 campaigns,
-                failureReasons: campaigns.flatMap((c) => c.failureReasons),
+                failureReasons: combinedFailures,
               };
         console.log(JSON.stringify(jsonPayload, null, 2));
       } else {
         for (const campReport of campaigns) {
           printCampaignHumanReport(campReport);
+        }
+        if (crossMotionErrors.length > 0) {
+          console.log('--- Cross-Motion Battle Entry Failures ---');
+          for (const err of crossMotionErrors) {
+            console.log(`  - ${err}`);
+          }
         }
       }
 
@@ -1004,8 +1076,11 @@ async function main(): Promise<void> {
       return;
     }
 
+    failureReasons.push(...validateBattleEntries(runs, opts.motion));
+
     const report: FullPlaytestReport = {
       ok: failureReasons.length === 0,
+      environment,
       port: opts.port,
       floors: opts.floors,
       motionOption: opts.motion,

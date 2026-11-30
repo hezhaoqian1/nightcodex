@@ -243,12 +243,16 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   const longTasks = [];
   let longTaskSupported = false;
   let gameplayReadyTs = null;
+  let perfResetTs = 0;
   try {
     if (typeof PerformanceObserver !== 'undefined') {
       const obs = new PerformanceObserver((list) => {
         const entries = list.getEntries();
         for (let i = 0; i < entries.length; i += 1) {
           const entry = entries[i];
+          if (entry.startTime < perfResetTs) {
+            continue;
+          }
           const phase = gameplayReadyTs !== null && entry.startTime >= gameplayReadyTs ? 'gameplay' : 'boot';
           longTasks.push({
             startTime: round2(entry.startTime),
@@ -407,6 +411,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   let activeBattleEntry = null;
   const completedBattleEntries = [];
   let battleEntryCounter = 0;
+  let bindingBarObserver = null;
+  let observedBindingBar = null;
 
   // Anchor battle-entry start strictly inside the browser on the triggering keydown event (t = 0ms,
   // zero Node<->Chrome CDP IPC skew, covering the full zoom + ink-wash + HUD fade-in + arrive phases),
@@ -433,11 +439,89 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     return Boolean(bar && !bar.hidden && bar.style.opacity === '');
   };
 
+  const disconnectBindingBarObserver = () => {
+    if (bindingBarObserver !== null) {
+      try {
+        bindingBarObserver.disconnect();
+      } catch {
+        // Ignore observer disconnect errors.
+      }
+      bindingBarObserver = null;
+    }
+    observedBindingBar = null;
+  };
+
+  const recordHudVisibleIfReady = () => {
+    if (activeBattleEntry === null || activeBattleEntry.hudVisibleAtMs !== null) {
+      return;
+    }
+    if (!checkBindingBarFull()) {
+      return;
+    }
+    const now = performance.now();
+    if (activeBattleEntry.entranceActualStartTs === null) {
+      activeBattleEntry.entranceActualStartTs = now;
+    }
+    const hudMs = Math.max(0, now - activeBattleEntry.entranceActualStartTs);
+    activeBattleEntry.hudVisibleAtMs = hudMs;
+    const preHudFrames = activeBattleEntry.preHudFrames;
+    const preHudAvgDt =
+      preHudFrames > 0 ? activeBattleEntry.preHudWallSum / preHudFrames : 16.67;
+    const isLowHz = preHudFrames >= 6 && preHudAvgDt > 25;
+    activeBattleEntry.postHudPerFrameCap = isLowHz
+      ? Math.min(50, Math.max(12, activeBattleEntry.exactHudThresholdMs / preHudFrames))
+      : 50;
+    const hudOvershootMs = isLowHz
+      ? 0
+      : Math.max(
+          0,
+          Math.min(
+            50,
+            activeBattleEntry.clampedElapsedBeforeHudMs - activeBattleEntry.exactHudThresholdMs,
+          ),
+        );
+    activeBattleEntry.effectiveRemainingAfterHudMs = Math.max(
+      0,
+      activeBattleEntry.remainingAfterHudMs - hudOvershootMs,
+    );
+    if (
+      activeBattleEntry.effectiveRemainingAfterHudMs <= 0 &&
+      activeBattleEntry.entranceFinishedAtMs === null
+    ) {
+      activeBattleEntry.entranceFinishedAtMs = hudMs;
+      activeBattleEntry.entranceFinishedTs = now;
+    }
+  };
+
+  const ensureBindingBarObserver = () => {
+    if (typeof MutationObserver === 'undefined') {
+      return;
+    }
+    const bar = document.querySelector('.nc-binding-bar');
+    if (!bar) {
+      return;
+    }
+    if (observedBindingBar === bar && bindingBarObserver !== null) {
+      return;
+    }
+    disconnectBindingBarObserver();
+    observedBindingBar = bar;
+    bindingBarObserver = new MutationObserver(() => {
+      recordHudVisibleIfReady();
+    });
+    bindingBarObserver.observe(bar, {
+      attributes: true,
+      attributeFilter: ['hidden', 'style'],
+    });
+  };
+
   const onRaf = (ts) => {
     rafSeq += 1;
     if (prevRafTs !== null) {
       const dt = Math.max(0, ts - prevRafTs);
-      if (activePerfPauseStart === null) {
+      const isPerfPaused = activePerfPauseStart !== null;
+      const isSkippedPostPauseRaf = !isPerfPaused && skipNextGameplayRaf;
+      if (!isPerfPaused) {
         if (skipNextGameplayRaf) {
           skipNextGameplayRaf = false;
         } else if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
@@ -485,28 +569,48 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       }
 
       if (activeBattleEntry !== null) {
+        if (observedBindingBar === null) {
+          ensureBindingBarObserver();
+        }
         if (activeBattleEntry.entranceActualStartTs === null && checkBattleEntered()) {
-          activeBattleEntry.entranceActualStartTs = ts;
+          activeBattleEntry.entranceActualStartTs = performance.now();
         }
         if (
           activeBattleEntry.entranceActualStartTs !== null &&
-          activeBattleEntry.entranceFinishedAtMs === null
+          activeBattleEntry.entranceFinishedAtMs === null &&
+          ts > activeBattleEntry.entranceActualStartTs &&
+          !isPerfPaused &&
+          !isSkippedPostPauseRaf
         ) {
-          activeBattleEntry.frameDeltas.push(dt);
+          const effectiveDt =
+            prevRafTs >= activeBattleEntry.entranceActualStartTs
+              ? dt
+              : Math.max(0, ts - activeBattleEntry.entranceActualStartTs);
+          activeBattleEntry.frameDeltas.push(effectiveDt);
+          if (activeBattleEntry.hudVisibleAtMs === null) {
+            activeBattleEntry.preHudFrames += 1;
+            activeBattleEntry.preHudWallSum += effectiveDt;
+            activeBattleEntry.clampedElapsedBeforeHudMs += Math.min(effectiveDt, 50);
+          }
         }
         if (activeBattleEntry.entranceActualStartTs !== null) {
           if (activeBattleEntry.hudVisibleAtMs === null) {
-            if (checkBindingBarFull()) {
-              activeBattleEntry.hudVisibleAtMs = ts - activeBattleEntry.entranceActualStartTs;
-            }
+            recordHudVisibleIfReady();
           } else {
-            activeBattleEntry.clampedElapsedSinceHudMs += Math.min(dt, 50);
+            activeBattleEntry.clampedElapsedSinceHudMs += Math.min(
+              dt,
+              activeBattleEntry.postHudPerFrameCap,
+            );
             if (
               activeBattleEntry.entranceFinishedAtMs === null &&
-              activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.remainingAfterHudMs
+              activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.effectiveRemainingAfterHudMs
             ) {
-              activeBattleEntry.entranceFinishedAtMs = ts - activeBattleEntry.entranceActualStartTs;
-              activeBattleEntry.entranceFinishedTs = ts;
+              const now = performance.now();
+              activeBattleEntry.entranceFinishedAtMs = Math.max(
+                0,
+                now - activeBattleEntry.entranceActualStartTs,
+              );
+              activeBattleEntry.entranceFinishedTs = now;
             }
           }
         }
@@ -879,6 +983,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const total = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 1020;
       const hudThreshold =
         Number.isFinite(rawHudThreshold) && rawHudThreshold >= 0 ? rawHudThreshold : 764;
+      const remainingAfterHudMs = Math.max(0, total - hudThreshold);
       activeBattleEntry = {
         battleIndex: battleEntryCounter,
         floor: Number(meta && meta.floor) || 1,
@@ -886,15 +991,21 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         speciesId: String((meta && meta.speciesId) || ''),
         expectedTotalMs: total,
         exactHudThresholdMs: hudThreshold,
-        remainingAfterHudMs: Math.max(0, total - hudThreshold),
+        remainingAfterHudMs,
+        effectiveRemainingAfterHudMs: remainingAfterHudMs,
+        postHudPerFrameCap: 50,
         startTs: performance.now(),
         entranceActualStartTs: null,
         entranceFinishedTs: null,
         frameDeltas: [],
+        preHudFrames: 0,
+        preHudWallSum: 0,
+        clampedElapsedBeforeHudMs: 0,
         clampedElapsedSinceHudMs: 0,
         hudVisibleAtMs: null,
         entranceFinishedAtMs: null,
       };
+      ensureBindingBarObserver();
       return battleEntryCounter;
     },
 
@@ -915,7 +1026,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const hudVisible = activeBattleEntry.hudVisibleAtMs !== null;
       const readyForInput =
         hudVisible &&
-        activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.remainingAfterHudMs + 120;
+        activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.effectiveRemainingAfterHudMs + 120;
       return {
         active: true,
         hudVisible,
@@ -934,6 +1045,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       }
       const entry = activeBattleEntry;
       activeBattleEntry = null;
+      disconnectBindingBarObserver();
       const endTs = performance.now();
       const deltas = entry.frameDeltas;
       const sorted = deltas.slice().sort((a, b) => a - b);
@@ -997,6 +1109,22 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       return metric;
     },
 
+    resetPerfBuffers() {
+      perfResetTs = performance.now();
+      bootFrameDeltas.length = 0;
+      gameplayFrameDeltas.length = 0;
+      longTasks.length = 0;
+      completedBattleEntries.length = 0;
+      perfPauseWindows.length = 0;
+      activePerfPauseStart = null;
+      skipNextGameplayRaf = false;
+      gameplayReadyTs = null;
+      battleEntryCounter = 0;
+      activeBattleEntry = null;
+      disconnectBindingBarObserver();
+      return true;
+    },
+
     readDom,
 
     getRawFrameDeltas() {
@@ -1023,6 +1151,10 @@ export async function installPassiveProbe(page: CdpPage): Promise<void> {
 
 export async function markGameplayReady(page: CdpPage): Promise<void> {
   await page.evaluate<number>('window.__ncPlaytestProbe.markGameplayReady()');
+}
+
+export async function resetPerfBuffers(page: CdpPage): Promise<void> {
+  await page.evaluate<boolean>('window.__ncPlaytestProbe.resetPerfBuffers()');
 }
 
 export async function pausePerfRecording(page: CdpPage): Promise<void> {
@@ -1421,13 +1553,15 @@ export async function collectProbeTelemetry(
   options?: {
     readonly cdpErrorStartIndex?: number;
     readonly cdpWarningStartIndex?: number;
+    readonly probeErrorStartIndex?: number;
   },
 ): Promise<ProbeTelemetrySnapshot> {
   const probe = await page.evaluate<Omit<ProbeTelemetrySnapshot, 'warnings'>>(
     'window.__ncPlaytestProbe.getTelemetry()',
   );
   const cdpErrors = page.getCdpErrors().slice(options?.cdpErrorStartIndex ?? 0);
-  const mergedErrors = deduplicateBrowserErrors(cdpErrors, probe.errors);
+  const probeErrors = probe.errors.slice(options?.probeErrorStartIndex ?? 0);
+  const mergedErrors = deduplicateBrowserErrors(cdpErrors, probeErrors);
   const warnings: BrowserErrorEvent[] = page
     .getCdpWarnings()
     .slice(options?.cdpWarningStartIndex ?? 0);
@@ -1443,6 +1577,7 @@ export async function collectProbeTelemetrySegment(
   options?: {
     readonly cdpErrorStartIndex?: number;
     readonly cdpWarningStartIndex?: number;
+    readonly probeErrorStartIndex?: number;
   },
 ): Promise<ProbeTelemetrySegment> {
   const telemetry = await collectProbeTelemetry(page, options);

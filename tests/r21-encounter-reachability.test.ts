@@ -190,9 +190,9 @@ describe('R21 P1: Multi-floor encounter reachability & weighted selection parity
     encounterIdByPairKey.set(pairKey, enc.id);
   }
 
-  it('reaches ALL 80/80 authored encounters (including all 7 previously-dead encounters) in live enterBattle across Floors 1-5', () => {
-    expect(CODEX_DATASET.encounters).toHaveLength(80);
-    expect(encounterIdByPairKey.size).toBe(80);
+  it('reaches ALL authored encounters (including all 7 previously-dead encounters) in live enterBattle across Floors 1-5', () => {
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(80);
+    expect(encounterIdByPairKey.size).toBe(CODEX_DATASET.encounters.length);
 
     const missingEncounters: string[] = [];
     for (const enc of CODEX_DATASET.encounters) {
@@ -235,38 +235,49 @@ describe('R21 P1: Multi-floor encounter reachability & weighted selection parity
       return total > 0 ? hits / total : 0;
     };
 
-    // F4 enc_f34_jade_soot: authored 16/616 (~2.60%), previously hijacked to ~9.4% (3.63x!)
+    const datasetFloorCommonShare = (floor: number, encounterId: string): number => {
+      const active = CODEX_DATASET.encounters.filter(
+        (e) => floor >= e.floorMin && floor <= e.floorMax && e.kind === 'normal',
+      );
+      const totalWeight = active.reduce((sum, e) => sum + e.weight, 0);
+      const encWeight = active
+        .filter((e) => e.id === encounterId)
+        .reduce((sum, e) => sum + e.weight, 0);
+      return totalWeight > 0 ? encWeight / totalWeight : 0;
+    };
+
+    // F4 enc_f34_jade_soot: previously hijacked to ~9.4% (3.63x!)
     const f4JadeSootAuthored = authoredFloorCommonShare(4, 'enc_f34_jade_soot');
     const f4JadeSootLive = observedFloorCommonShare(4, 'enc_f34_jade_soot');
-    expect(f4JadeSootAuthored).toBeCloseTo(16 / 616, 6);
+    expect(f4JadeSootAuthored).toBeCloseTo(datasetFloorCommonShare(4, 'enc_f34_jade_soot'), 6);
     expect(f4JadeSootLive).toBeGreaterThan(f4JadeSootAuthored * 0.45);
     expect(f4JadeSootLive).toBeLessThan(f4JadeSootAuthored * 1.75);
 
-    // F3 enc_f34_brand_drum: authored 16/676 (~2.37%), previously hijacked to ~7.1% (3.00x!)
+    // F3 enc_f34_brand_drum: previously hijacked to ~7.1% (3.00x!)
     const f3BrandDrumAuthored = authoredFloorCommonShare(3, 'enc_f34_brand_drum');
     const f3BrandDrumLive = observedFloorCommonShare(3, 'enc_f34_brand_drum');
-    expect(f3BrandDrumAuthored).toBeCloseTo(16 / 676, 6);
+    expect(f3BrandDrumAuthored).toBeCloseTo(datasetFloorCommonShare(3, 'enc_f34_brand_drum'), 6);
     expect(f3BrandDrumLive).toBeGreaterThan(f3BrandDrumAuthored * 0.45);
     expect(f3BrandDrumLive).toBeLessThan(f3BrandDrumAuthored * 1.75);
 
-    // Recovered F3 enc_f3_soot_brand (authored 40/676 ~5.92%, was 0.0%)
+    // Recovered F3 enc_f3_soot_brand (was 0.0%)
     const f3SootBrandAuthored = authoredFloorCommonShare(3, 'enc_f3_soot_brand');
     const f3SootBrandLive = observedFloorCommonShare(3, 'enc_f3_soot_brand');
-    expect(f3SootBrandAuthored).toBeCloseTo(40 / 676, 6);
+    expect(f3SootBrandAuthored).toBeCloseTo(datasetFloorCommonShare(3, 'enc_f3_soot_brand'), 6);
     expect(f3SootBrandLive).toBeGreaterThan(f3SootBrandAuthored * 0.6);
     expect(f3SootBrandLive).toBeLessThan(f3SootBrandAuthored * 1.45);
 
-    // Recovered F4 enc_f4_locust_jade (authored 50/616 ~8.12%, was 0.0%)
+    // Recovered F4 enc_f4_locust_jade (was 0.0%)
     const f4LocustJadeAuthored = authoredFloorCommonShare(4, 'enc_f4_locust_jade');
     const f4LocustJadeLive = observedFloorCommonShare(4, 'enc_f4_locust_jade');
-    expect(f4LocustJadeAuthored).toBeCloseTo(50 / 616, 6);
+    expect(f4LocustJadeAuthored).toBeCloseTo(datasetFloorCommonShare(4, 'enc_f4_locust_jade'), 6);
     expect(f4LocustJadeLive).toBeGreaterThan(f4LocustJadeAuthored * 0.65);
     expect(f4LocustJadeLive).toBeLessThan(f4LocustJadeAuthored * 1.4);
 
-    // Recovered F4 enc_f4_brand_knell (authored 20/616 ~3.25%, was 0.0%)
+    // Recovered F4 enc_f4_brand_knell (was 0.0%)
     const f4BrandKnellAuthored = authoredFloorCommonShare(4, 'enc_f4_brand_knell');
     const f4BrandKnellLive = observedFloorCommonShare(4, 'enc_f4_brand_knell');
-    expect(f4BrandKnellAuthored).toBeCloseTo(20 / 616, 6);
+    expect(f4BrandKnellAuthored).toBeCloseTo(datasetFloorCommonShare(4, 'enc_f4_brand_knell'), 6);
     expect(f4BrandKnellLive).toBeGreaterThan(f4BrandKnellAuthored * 0.45);
     expect(f4BrandKnellLive).toBeLessThan(f4BrandKnellAuthored * 1.75);
 

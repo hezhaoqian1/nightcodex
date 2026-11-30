@@ -37,9 +37,13 @@ const ROOM_MARKER_COLORS: Readonly<Record<Exclude<RoomMarker, 'none'>, string>> 
   encounter: PALETTE.foeOchre,
   relic: PALETTE.jadeBright,
   sanctuary: PALETTE.allyTeal,
-  vault: PALETTE.amberPrimary,
   exit: PALETTE.amberBright,
   boss: PALETTE.dangerCoral,
+  vault: PALETTE.amberBright,
+  trap: PALETTE.dangerCoral,
+  altar: PALETTE.weaknessViolet,
+  elite: PALETTE.foeOchre,
+  secret: PALETTE.jadeBright,
 };
 
 const STATUS_GLYPH_COLORS: Readonly<Record<StatusGlyphKind, string>> = {
@@ -677,36 +681,6 @@ export function drawRoomMarker(
         break;
       }
 
-      case 'vault': {
-        // Sealed bronze treasure coffer: chamfered lid box, horizontal lid seam, and central jade seal diamond.
-        ctx.lineCap = 'square';
-        ctx.lineJoin = 'miter';
-
-        ctx.beginPath();
-        ctx.moveTo(-0.86 * r, -0.44 * r);
-        ctx.lineTo(-0.62 * r, -0.78 * r);
-        ctx.lineTo(0.62 * r, -0.78 * r);
-        ctx.lineTo(0.86 * r, -0.44 * r);
-        ctx.lineTo(0.86 * r, 0.74 * r);
-        ctx.lineTo(-0.86 * r, 0.74 * r);
-        ctx.closePath();
-        ctx.stroke();
-
-        ctx.lineWidth = Math.max(1.2, lw * 0.85);
-        ctx.beginPath();
-        ctx.moveTo(-0.86 * r, -0.10 * r);
-        ctx.lineTo(0.86 * r, -0.10 * r);
-        ctx.stroke();
-
-        const claspColor =
-          monochrome || options?.color !== undefined ? primary : PALETTE.jadeBright;
-        ctx.fillStyle = claspColor;
-        ctx.beginPath();
-        traceDiamond(ctx, 0, -0.10 * r, 0.30 * r, 0.34 * r);
-        ctx.fill();
-        break;
-      }
-
       case 'exit': {
         // Stepped descending stair glyph framed by an arch.
         ctx.lineCap = 'square';
@@ -764,6 +738,156 @@ export function drawRoomMarker(
         ctx.fillStyle = coreColor;
         ctx.beginPath();
         traceDiamond(ctx, 0, 0.14 * r, 0.36 * r, 0.26 * r);
+        ctx.fill();
+        break;
+      }
+
+      case 'vault': {
+        // Double-chamber coffer frame with horizontal clasp bar and solid inverted-trapezoid keyhole lock.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        const outerHalf = 0.78 * r;
+        ctx.strokeRect(-outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
+
+        // Inner horizontal lid clasp bar flush against the outer frame (leaves crisp open upper chamber at 11px)
+        const claspY = -0.14 * r;
+        ctx.lineCap = 'butt';
+        ctx.lineWidth = Math.max(1.0, lw * 0.68);
+        ctx.beginPath();
+        ctx.moveTo(-outerHalf, claspY);
+        ctx.lineTo(outerHalf, claspY);
+        ctx.stroke();
+
+        // Solid centered inverted-trapezoid keyhole lock plate with clean bottom clearance at 11px
+        ctx.beginPath();
+        ctx.moveTo(-0.30 * r, -0.16 * r);
+        ctx.lineTo(0.30 * r, -0.16 * r);
+        ctx.lineTo(0.16 * r, 0.34 * r);
+        ctx.lineTo(-0.16 * r, 0.34 * r);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+
+      case 'trap': {
+        // Opposing inward-pointing triangular snare jaws over a crisp horizontal pressure-plate baseline.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        // Left & right inward-pointing triangular snare jaws (vertically balanced with clean gap above plate)
+        ctx.beginPath();
+        for (const dir of SIGN_PAIR) {
+          ctx.moveTo(dir * 0.86 * r, -0.82 * r);
+          ctx.lineTo(dir * 0.14 * r, -0.22 * r);
+          ctx.lineTo(dir * 0.86 * r, 0.36 * r);
+          ctx.closePath();
+        }
+        ctx.fill();
+
+        // Crisp horizontal pressure-plate baseline beneath the snare jaws
+        ctx.beginPath();
+        ctx.moveTo(-0.86 * r, 0.78 * r);
+        ctx.lineTo(0.86 * r, 0.78 * r);
+        ctx.stroke();
+        break;
+      }
+
+      case 'altar': {
+        // Flared trapezoid stone plinth supporting an upward-facing crescent chalice and offering diamond.
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'miter';
+
+        // Bottom flared trapezoid stone plinth (visibly wider than the chalice waist even at 11px)
+        ctx.beginPath();
+        ctx.moveTo(-0.40 * r, 0.50 * r);
+        ctx.lineTo(0.40 * r, 0.50 * r);
+        ctx.lineTo(0.86 * r, 0.88 * r);
+        ctx.lineTo(-0.86 * r, 0.88 * r);
+        ctx.closePath();
+        ctx.fill();
+
+        // Upward-facing crescent chalice arc resting on top of the plinth
+        ctx.beginPath();
+        ctx.arc(0, -0.24 * r, 0.62 * r, -Math.PI * 0.02, Math.PI * 1.02, false);
+        ctx.stroke();
+
+        // Centered vertical offering droplet/diamond above the crescent
+        ctx.beginPath();
+        traceDiamond(ctx, 0, -0.52 * r, 0.23 * r, 0.36 * r);
+        ctx.fill();
+        break;
+      }
+
+      case 'elite': {
+        // Heavy 3-prong trial crown crest over tall crossed Eastern halberd shafts.
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+
+        // Solid 3-prong trial crown crest in the upper third
+        ctx.beginPath();
+        ctx.moveTo(-0.66 * r, -0.34 * r);
+        ctx.lineTo(-0.86 * r, -0.86 * r);
+        ctx.lineTo(-0.34 * r, -0.56 * r);
+        ctx.lineTo(0, -0.96 * r);
+        ctx.lineTo(0.34 * r, -0.56 * r);
+        ctx.lineTo(0.86 * r, -0.86 * r);
+        ctx.lineTo(0.66 * r, -0.34 * r);
+        ctx.closePath();
+        ctx.fill();
+
+        // Subtle amberBright crown-heart pip in default color mode (strictly 1-bit in monochrome)
+        if (!monochrome && options?.color === undefined) {
+          ctx.fillStyle = PALETTE.amberBright;
+          ctx.beginPath();
+          traceDiamond(ctx, 0, -0.54 * r, 0.13 * r, 0.13 * r);
+          ctx.fill();
+          ctx.fillStyle = primary;
+        }
+
+        // Tall steep crossed halberd shafts below with clean open X legs
+        ctx.lineWidth = Math.max(1.25, lw * 0.86);
+        ctx.beginPath();
+        for (const dir of SIGN_PAIR) {
+          ctx.moveTo(dir * 0.72 * r, -0.06 * r);
+          ctx.lineTo(-dir * 0.72 * r, 0.92 * r);
+        }
+        ctx.stroke();
+
+        // Sharp outward triangular halberd axe-ears flanking the upper shaft tips
+        ctx.beginPath();
+        for (const dir of SIGN_PAIR) {
+          ctx.moveTo(dir * 0.72 * r, -0.06 * r);
+          ctx.lineTo(dir * 0.92 * r, 0.16 * r);
+          ctx.lineTo(dir * 0.56 * r, 0.10 * r);
+          ctx.closePath();
+        }
+        ctx.fill();
+        break;
+      }
+
+      case 'secret': {
+        // Explicit 3-segment broken/gapped archway doorframe (zero setLineDash reliance) + centered diamond spark.
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+
+        ctx.beginPath();
+        // Segment 1: left broken doorway jamb
+        ctx.moveTo(-0.78 * r, 0.86 * r);
+        ctx.lineTo(-0.78 * r, -0.10 * r);
+        // Segment 2: top gapped chamfered archway crown
+        ctx.moveTo(-0.56 * r, -0.56 * r);
+        ctx.lineTo(-0.22 * r, -0.82 * r);
+        ctx.lineTo(0.22 * r, -0.82 * r);
+        ctx.lineTo(0.56 * r, -0.56 * r);
+        // Segment 3: right broken doorway jamb
+        ctx.moveTo(0.78 * r, -0.10 * r);
+        ctx.lineTo(0.78 * r, 0.86 * r);
+        ctx.stroke();
+
+        // Crisp 4-point diamond spark centered in the doorway gap
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0.16 * r, 0.34 * r, 0.44 * r);
         ctx.fill();
         break;
       }

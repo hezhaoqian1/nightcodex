@@ -15,6 +15,8 @@ import {
 import {
   consumeRelicStatusBonus,
   markOnceKeysConsumed,
+  resolveLiveOffenseBpForOnceEntries,
+  type RelicDamageOnceEntry,
   type RelicStatusBonusEntry,
 } from './relics';
 import {
@@ -69,14 +71,18 @@ export interface StructuredSkillParams {
   readonly events: SimEvent[];
   readonly offenseBp?: number;
   readonly permanentOffenseBp?: number;
+  readonly permanentOffenseDeltaBp?: number;
   readonly detonateOffenseBp?: number;
   readonly permanentDetonateOffenseBp?: number;
+  readonly permanentDetonateOffenseDeltaBp?: number;
   readonly defenseBp?: number;
   readonly echoRatioDeltaBp?: number;
   readonly statusBonusByStatusId?: Readonly<Record<string, number>>;
   readonly statusBonusEntriesByStatusId?: Readonly<Record<string, readonly RelicStatusBonusEntry[]>>;
   readonly directDamageOnceKeys?: readonly string[];
   readonly detonateDamageOnceKeys?: readonly string[];
+  readonly directDamageOnceEntries?: readonly RelicDamageOnceEntry[];
+  readonly detonateDamageOnceEntries?: readonly RelicDamageOnceEntry[];
   readonly echoRatioOnceKeys?: readonly string[];
   readonly triggeredOnceKeys?: Set<string>;
   readonly brokenEnemyUids?: Set<string>;
@@ -381,6 +387,8 @@ export function executeStructuredSkillEffects(
 
   let ownDirectDamageClaimed = false;
   let ownDetonateDamageClaimed = false;
+  let claimedDirectOffenseBp: number | undefined;
+  let claimedDetonateOffenseBp: number | undefined;
 
   const applyHitToOpponent = (
     oppIdx: number,
@@ -406,26 +414,83 @@ export function executeStructuredSkillEffects(
       hasLivingFrontOverride,
     );
     const hitOnceKeys = isDetonate ? params.detonateDamageOnceKeys : params.directDamageOnceKeys;
+    const hitOnceEntries = isDetonate
+      ? params.detonateDamageOnceEntries
+      : params.directDamageOnceEntries;
     const alreadyClaimedByOwnCast = isDetonate ? ownDetonateDamageClaimed : ownDirectDamageClaimed;
-    const consumedByPriorCascade =
-      !alreadyClaimedByOwnCast &&
-      hitOnceKeys !== undefined &&
-      hitOnceKeys.length > 0 &&
-      params.triggeredOnceKeys !== undefined &&
-      hitOnceKeys.some((k) => params.triggeredOnceKeys!.has(k));
-    const activeOffenseBp = isDetonate
-      ? consumedByPriorCascade
-        ? (params.permanentDetonateOffenseBp ?? params.detonateOffenseBp)
-        : params.detonateOffenseBp
-      : consumedByPriorCascade
-        ? (params.permanentOffenseBp ?? params.offenseBp)
-        : params.offenseBp;
-    if (!consumedByPriorCascade && hitOnceKeys !== undefined && hitOnceKeys.length > 0) {
-      markOnceKeysConsumed(hitOnceKeys, params.triggeredOnceKeys);
-      if (isDetonate) {
-        ownDetonateDamageClaimed = true;
+    let activeOffenseBp: number | undefined;
+    if (alreadyClaimedByOwnCast) {
+      activeOffenseBp = isDetonate
+        ? (claimedDetonateOffenseBp ?? params.detonateOffenseBp)
+        : (claimedDirectOffenseBp ?? params.offenseBp);
+    } else if (
+      hitOnceEntries !== undefined &&
+      hitOnceEntries.length > 0 &&
+      params.triggeredOnceKeys !== undefined
+    ) {
+      const anyPriorConsumed = hitOnceEntries.some((entry) =>
+        params.triggeredOnceKeys!.has(entry.key),
+      );
+      if (!anyPriorConsumed) {
+        activeOffenseBp = isDetonate ? params.detonateOffenseBp : params.offenseBp;
+        markOnceKeysConsumed(
+          hitOnceEntries.map((entry) => entry.key),
+          params.triggeredOnceKeys,
+        );
+        if (isDetonate) {
+          ownDetonateDamageClaimed = true;
+          claimedDetonateOffenseBp = activeOffenseBp;
+        } else {
+          ownDirectDamageClaimed = true;
+          claimedDirectOffenseBp = activeOffenseBp;
+        }
       } else {
-        ownDirectDamageClaimed = true;
+        const permDeltaBp = isDetonate
+          ? (params.permanentDetonateOffenseDeltaBp ??
+            (params.permanentDetonateOffenseBp !== undefined
+              ? params.permanentDetonateOffenseBp - BP_UNIT
+              : 0))
+          : (params.permanentOffenseDeltaBp ??
+            (params.permanentOffenseBp !== undefined ? params.permanentOffenseBp - BP_UNIT : 0));
+        const live = resolveLiveOffenseBpForOnceEntries(
+          permDeltaBp,
+          hitOnceEntries,
+          params.triggeredOnceKeys,
+        );
+        activeOffenseBp = live.offenseBp;
+        if (live.unconsumedKeys.length > 0) {
+          markOnceKeysConsumed(live.unconsumedKeys, params.triggeredOnceKeys);
+          if (isDetonate) {
+            ownDetonateDamageClaimed = true;
+            claimedDetonateOffenseBp = activeOffenseBp;
+          } else {
+            ownDirectDamageClaimed = true;
+            claimedDirectOffenseBp = activeOffenseBp;
+          }
+        }
+      }
+    } else {
+      const consumedByPriorCascade =
+        hitOnceKeys !== undefined &&
+        hitOnceKeys.length > 0 &&
+        params.triggeredOnceKeys !== undefined &&
+        hitOnceKeys.some((k) => params.triggeredOnceKeys!.has(k));
+      activeOffenseBp = isDetonate
+        ? consumedByPriorCascade
+          ? (params.permanentDetonateOffenseBp ?? params.detonateOffenseBp)
+          : params.detonateOffenseBp
+        : consumedByPriorCascade
+          ? (params.permanentOffenseBp ?? params.offenseBp)
+          : params.offenseBp;
+      if (!consumedByPriorCascade && hitOnceKeys !== undefined && hitOnceKeys.length > 0) {
+        markOnceKeysConsumed(hitOnceKeys, params.triggeredOnceKeys);
+        if (isDetonate) {
+          ownDetonateDamageClaimed = true;
+          claimedDetonateOffenseBp = activeOffenseBp;
+        } else {
+          ownDirectDamageClaimed = true;
+          claimedDirectOffenseBp = activeOffenseBp;
+        }
       }
     }
     const calc = computeIntegerSkillDamage({

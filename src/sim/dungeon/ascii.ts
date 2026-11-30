@@ -9,6 +9,7 @@
  * - `!` unclaimed relic shrine
  * - `$` unopened treasure vault
  * - `>` stairs descending to the next floor
+ * - `^` active visible corridor trap
  * - `#` visible wall
  * - `.` visible room floor
  * - `,` visible stone corridor
@@ -17,7 +18,13 @@
  * - ` ` unexplored tile ('fog' mode)
  */
 
-import type { DungeonFloor, EncounterNode, ShrineNode, VaultNode } from './types';
+import type {
+  DungeonFloor,
+  EncounterNode,
+  ShrineNode,
+  TrapNode,
+  VaultNode,
+} from './types';
 
 export type AsciiRenderMode = 'fog' | 'full';
 
@@ -75,6 +82,26 @@ export function renderDungeonAscii(
     }
   }
 
+  let trapAt: Array<TrapNode | undefined> | null = null;
+  if (floor.traps !== undefined && floor.traps.length > 0) {
+    trapAt = new Array<TrapNode | undefined>(width * height);
+    for (const trap of floor.traps) {
+      if (
+        !trap.triggered &&
+        !trap.disarmed &&
+        trap.visible &&
+        Number.isInteger(trap.pos.x) &&
+        Number.isInteger(trap.pos.y) &&
+        trap.pos.x >= 0 &&
+        trap.pos.x < width &&
+        trap.pos.y >= 0 &&
+        trap.pos.y < height
+      ) {
+        trapAt[trap.pos.y * width + trap.pos.x] = trap;
+      }
+    }
+  }
+
   const lines: string[] = new Array<string>(height);
 
   for (let y = 0; y < height; y++) {
@@ -114,6 +141,10 @@ export function renderDungeonAscii(
           row += '>';
           continue;
         }
+        if (trapAt !== null && trapAt[idx] !== undefined) {
+          row += '^';
+          continue;
+        }
         if (tile === 'wall') {
           row += '#';
         } else if (tile === 'corridor') {
@@ -130,6 +161,8 @@ export function renderDungeonAscii(
           row += '$';
         } else if (tile === 'stairs_down') {
           row += '>';
+        } else if (trapAt !== null && trapAt[idx] !== undefined) {
+          row += '^';
         } else if (tile === 'wall') {
           row += '+';
         } else {

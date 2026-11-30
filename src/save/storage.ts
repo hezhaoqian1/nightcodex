@@ -101,11 +101,19 @@ export interface CommitSettledRunResult {
   readonly metaWrite: SaveWriteResult;
 }
 
+export interface RunPreRunBaseline {
+  readonly bestFloor: number;
+  readonly unlockedRelicIds: readonly string[];
+  readonly unboundStarterIds: readonly string[];
+}
+
 export interface RunSavePayload {
   readonly schemaVersion: typeof SAVE_SCHEMA_VERSION;
   readonly savedAt: number;
   readonly stateHash: string;
   readonly state: RunState;
+  readonly preRunBaseline?: RunPreRunBaseline;
+  readonly baselineHash?: string;
 }
 
 export type LoadResult<T> =
@@ -564,6 +572,8 @@ function isValidHubLastRunSummary(value: unknown): value is HubLastRunSummary {
   const battlesWon = value['battlesWon'];
   const difficultyId = value['difficultyId'];
   const deathCause = value['deathCause'];
+  const relicsCollected = value['relicsCollected'];
+  const codexBoundBefore = value['codexBoundBefore'];
   return (
     (outcome === 'victory' || outcome === 'gameover') &&
     isBoundedPositiveInt(floorReached, 1000) &&
@@ -573,7 +583,9 @@ function isValidHubLastRunSummary(value: unknown): value is HubLastRunSummary {
     isBoundedNonNegInt(battlesWon) &&
     isValidNonEmptyId(difficultyId) &&
     (deathCause === null ||
-      (typeof deathCause === 'string' && deathCause.length <= MAX_DEATH_CAUSE_LEN))
+      (typeof deathCause === 'string' && deathCause.length <= MAX_DEATH_CAUSE_LEN)) &&
+    (relicsCollected === undefined || isBoundedNonNegInt(relicsCollected, MAX_RELICS)) &&
+    (codexBoundBefore === undefined || isBoundedNonNegInt(codexBoundBefore, MAX_CODEX_ENTRIES))
   );
 }
 
@@ -652,6 +664,13 @@ function isConsistentHubLastRunSummary(
       return false;
     }
   }
+  if (
+    summary.codexBoundBefore !== undefined &&
+    summary.codexBoundBefore >
+      Math.max(0, safeNonNegInt(codex.pactedSpeciesCount) - summary.newlyPactedSpeciesIds.length)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -717,6 +736,10 @@ function cloneHubLastRunSummary(summary: HubLastRunSummary): HubLastRunSummary {
     battlesWon: summary.battlesWon,
     difficultyId: summary.difficultyId,
     deathCause: summary.deathCause,
+    ...(summary.relicsCollected !== undefined ? { relicsCollected: summary.relicsCollected } : {}),
+    ...(summary.codexBoundBefore !== undefined
+      ? { codexBoundBefore: summary.codexBoundBefore }
+      : {}),
   };
 }
 
@@ -3370,10 +3393,123 @@ export function commitSettledRunToStorage(
   };
 }
 
+export function computePreRunBaselineHash(
+  runStateHash: string,
+  preRunBaseline: RunPreRunBaseline,
+): string {
+  const hasher = new Fnv1a64Hasher();
+  feedCanonicalMetaValue(
+    {
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      stateHash: runStateHash,
+      bestFloor: preRunBaseline.bestFloor,
+      unlockedRelicIds: preRunBaseline.unlockedRelicIds,
+      unboundStarterIds: preRunBaseline.unboundStarterIds,
+    },
+    hasher,
+    new Set<object>(),
+  );
+  return hasher.digestHex();
+}
+
+const VALID_PRE_RUN_BASELINE_KEYS = new Set([
+  'bestFloor',
+  'unlockedRelicIds',
+  'unboundStarterIds',
+]);
+
+function isValidRunPreRunBaseline(value: unknown, state: RunState): value is RunPreRunBaseline {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  for (const key of Object.keys(value)) {
+    if (!VALID_PRE_RUN_BASELINE_KEYS.has(key)) {
+      return false;
+    }
+  }
+  const bestFloor = value['bestFloor'];
+  const unlockedRelicIds = value['unlockedRelicIds'];
+  const unboundStarterIds = value['unboundStarterIds'];
+  if (
+    !isBoundedNonNegInt(bestFloor, 1000) ||
+    !isValidSafeIdArray(unlockedRelicIds, true) ||
+    unlockedRelicIds.length > MAX_RELICS ||
+    !isValidSafeIdArray(unboundStarterIds, true) ||
+    unboundStarterIds.length > 3
+  ) {
+    return false;
+  }
+  if (!unlockedRelicIds.every((id) => KNOWN_RELIC_IDS.has(id))) {
+    return false;
+  }
+  const codexEntries = state.codex.entries;
+  return unboundStarterIds.every((sid) => {
+    if (!KNOWN_SPECIES_BY_ID.has(sid) && !FALLBACK_STARTER_SPECIES_IDS.has(sid)) {
+      return false;
+    }
+    const entry = Object.prototype.hasOwnProperty.call(codexEntries, sid)
+      ? codexEntries[sid]
+      : undefined;
+    return entry !== undefined && entry.pactedCount >= 1;
+  });
+}
+
+function sanitizeRunPreRunBaseline(
+  baseline: RunPreRunBaseline | undefined,
+  state: RunState,
+): RunPreRunBaseline | undefined {
+  if (baseline === undefined || !isPlainRecord(baseline)) {
+    return undefined;
+  }
+  const bestFloor = Math.min(1000, safeNonNegInt(baseline.bestFloor));
+  const unlockedRelicIds: string[] = [];
+  if (Array.isArray(baseline.unlockedRelicIds)) {
+    for (const raw of baseline.unlockedRelicIds) {
+      if (typeof raw !== 'string') continue;
+      const trimmed = raw.trim();
+      if (
+        trimmed.length > 0 &&
+        !isUnsafeKey(trimmed) &&
+        KNOWN_RELIC_IDS.has(trimmed) &&
+        !unlockedRelicIds.includes(trimmed) &&
+        unlockedRelicIds.length < MAX_RELICS
+      ) {
+        unlockedRelicIds.push(trimmed);
+      }
+    }
+  }
+  const codexEntries = state.codex?.entries;
+  const unboundStarterIds: string[] = [];
+  if (Array.isArray(baseline.unboundStarterIds)) {
+    for (const raw of baseline.unboundStarterIds) {
+      if (typeof raw !== 'string') continue;
+      const trimmed = raw.trim();
+      if (
+        trimmed.length > 0 &&
+        !isUnsafeKey(trimmed) &&
+        (KNOWN_SPECIES_BY_ID.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
+        codexEntries !== undefined &&
+        Object.prototype.hasOwnProperty.call(codexEntries, trimmed) &&
+        (codexEntries[trimmed]?.pactedCount ?? 0) >= 1 &&
+        !unboundStarterIds.includes(trimmed) &&
+        unboundStarterIds.length < 3
+      ) {
+        unboundStarterIds.push(trimmed);
+      }
+    }
+  }
+  return {
+    bestFloor,
+    unlockedRelicIds,
+    unboundStarterIds,
+  };
+}
+
 export function saveRunState(
   state: RunState,
   storage?: StorageLike | null,
   now?: () => number,
+  options?: { readonly preRunBaseline?: RunPreRunBaseline },
 ): SaveWriteResult {
   const target = getStorage(storage);
   const hasLivingMember =
@@ -3391,11 +3527,18 @@ export function saveRunState(
   }
   try {
     const hash = stateHash(state);
+    const cleanBaseline = sanitizeRunPreRunBaseline(options?.preRunBaseline, state);
     const payload: RunSavePayload = {
       schemaVersion: SAVE_SCHEMA_VERSION,
       savedAt: safeTimestamp(now),
       stateHash: hash,
       state,
+      ...(cleanBaseline !== undefined
+        ? {
+            preRunBaseline: cleanBaseline,
+            baselineHash: computePreRunBaselineHash(hash, cleanBaseline),
+          }
+        : {}),
     };
     target.setItem(RUN_STORAGE_KEY, JSON.stringify(payload));
     return { ok: true };
@@ -3454,11 +3597,18 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
   const savedAt = parsed['savedAt'];
   const expectedHash = parsed['stateHash'];
   const rawState = parsed['state'];
+  const rawBaseline = parsed['preRunBaseline'];
+  const rawBaselineHash = parsed['baselineHash'];
   if (
     !isNonNegSafeInt(savedAt) ||
     typeof expectedHash !== 'string' ||
     expectedHash.length === 0 ||
-    !isValidRunStateShape(rawState)
+    !isValidRunStateShape(rawState) ||
+    (rawBaseline === undefined && rawBaselineHash !== undefined) ||
+    (rawBaseline !== undefined &&
+      (!isValidRunPreRunBaseline(rawBaseline, rawState) ||
+        typeof rawBaselineHash !== 'string' ||
+        rawBaselineHash.length === 0))
   ) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'corrupted', reason: 'invalid_run_fields' };
@@ -3477,6 +3627,14 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
     return { status: 'corrupted', reason: 'state_hash_mismatch' };
   }
 
+  if (rawBaseline !== undefined) {
+    const expectedBaselineHash = computePreRunBaselineHash(computedHash, rawBaseline);
+    if (rawBaselineHash !== expectedBaselineHash) {
+      safeRemoveItem(target, RUN_STORAGE_KEY);
+      return { status: 'corrupted', reason: 'baseline_hash_mismatch' };
+    }
+  }
+
   if (!isResumablePhase(rawState.phase)) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'empty', reason: 'terminal_phase' };
@@ -3489,6 +3647,16 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
       savedAt,
       stateHash: expectedHash,
       state: rawState,
+      ...(rawBaseline !== undefined
+        ? {
+            preRunBaseline: {
+              bestFloor: rawBaseline.bestFloor,
+              unlockedRelicIds: [...rawBaseline.unlockedRelicIds],
+              unboundStarterIds: [...rawBaseline.unboundStarterIds],
+            },
+            baselineHash: rawBaselineHash as string,
+          }
+        : {}),
     },
   };
 }
@@ -3595,16 +3763,23 @@ export function mergeMetaFromRun(
       : null;
 
   const mergedCodex = mergeCodexMonotonic(prev?.codex, state.codex, authoritativeTotal);
-  const nextBestFloor = Math.max(
-    safeNonNegInt(prev?.bestFloor ?? 0),
-    safeNonNegInt(state.stats.maxFloorReached),
-    safeNonNegInt(state.floor),
+  const nextBestFloor = Math.min(
+    1000,
+    Math.max(
+      safeNonNegInt(prev?.bestFloor ?? 0),
+      safeNonNegInt(state.stats.maxFloorReached),
+      safeNonNegInt(state.floor),
+    ),
   );
-  const nextRunsCompleted =
-    safeNonNegInt(prev?.runsCompleted ?? 0) + (options?.incrementCompleted ? 1 : 0);
-  const nextRunsAttempted = Math.max(
-    nextRunsCompleted,
-    safeNonNegInt(prev?.runsAttempted ?? 0) + (options?.incrementAttempted ? 1 : 0),
+  const prevCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(prev?.runsCompleted ?? 0));
+  const prevAttempted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(prev?.runsAttempted ?? 0));
+  const nextRunsCompleted = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    prevCompleted + (options?.incrementCompleted ? 1 : 0),
+  );
+  const nextRunsAttempted = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    Math.max(nextRunsCompleted, prevAttempted + (options?.incrementAttempted ? 1 : 0)),
   );
 
   const mergedBase: MetaProgress = {

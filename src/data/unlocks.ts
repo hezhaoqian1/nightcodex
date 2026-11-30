@@ -226,7 +226,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'echo', count: 6 },
     title: '磬鸣兽',
     conditionLabel: '幽鸣族入谱 6 种夜兽',
-    detail: '幽鸣族·土·稀有：换阵入场震全阵并叠回声，高机动换位构筑核心。',
+    detail: '幽鸣族·土·稀有：开场 4 点护盾，换阵入场震全阵并叠回声，高机动换位构筑核心。',
   },
   {
     id: 'starter_ember_kiln',
@@ -244,6 +244,6 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 24 },
     title: '墨玉剑珌',
     conditionLabel: '兽谱累计入谱 24 种夜兽（半谱里程碑）',
-    detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 24%，最大气血上限降低 12%。',
+    detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 21%，最大气血上限降低 12%。',
   },
 ];

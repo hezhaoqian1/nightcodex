@@ -56,6 +56,9 @@ const BFS_NEIGHBORS: readonly Point[] = [
  *   are walked over freely as `'moved'`.
  * - `'stairs_down'` on target tile -> player steps onto the tile (`moved: true`,
  *   `outcome: 'stairs'`, FOV updated).
+ * - Active corridor trap (`!triggered && !disarmed`) on target tile -> player
+ *   steps onto the tile (`moved: true`, `outcome: 'trap'`, `trapId`, FOV
+ *   updated). Triggered or disarmed traps are walked over freely as `'moved'`.
  * - Open floor/corridor -> player steps onto the tile (`moved: true`,
  *   `outcome: 'moved'`, FOV updated).
  */
@@ -130,6 +133,22 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       floor: movedFloor,
       moved: true,
       outcome: 'stairs',
+    };
+  }
+
+  const activeTrap = movedFloor.traps?.find(
+    (t) =>
+      !t.triggered &&
+      !t.disarmed &&
+      t.pos.x === targetX &&
+      t.pos.y === targetY,
+  );
+  if (activeTrap !== undefined) {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'trap',
+      trapId: activeTrap.id,
     };
   }
 
@@ -250,6 +269,64 @@ export function markVaultOpened(
   return {
     ...floor,
     vaults,
+  };
+}
+
+/**
+ * Pure helper to mark a corridor trap triggered.
+ * Idempotent and never mutates the input floor.
+ */
+export function markTrapTriggered(
+  floor: DungeonFloor,
+  trapId: string,
+): DungeonFloor {
+  const existingList = floor.traps;
+  if (existingList === undefined) {
+    return floor;
+  }
+  const idx = existingList.findIndex((t) => t.id === trapId);
+  if (idx === -1) {
+    return floor;
+  }
+  const existing = existingList[idx];
+  if (existing === undefined || existing.triggered) {
+    return floor;
+  }
+  const traps = existingList.map((t, i) =>
+    i === idx ? { ...t, triggered: true } : t,
+  );
+  return {
+    ...floor,
+    traps,
+  };
+}
+
+/**
+ * Pure helper to mark a corridor trap disarmed.
+ * Idempotent and never mutates the input floor.
+ */
+export function markTrapDisarmed(
+  floor: DungeonFloor,
+  trapId: string,
+): DungeonFloor {
+  const existingList = floor.traps;
+  if (existingList === undefined) {
+    return floor;
+  }
+  const idx = existingList.findIndex((t) => t.id === trapId);
+  if (idx === -1) {
+    return floor;
+  }
+  const existing = existingList[idx];
+  if (existing === undefined || existing.disarmed) {
+    return floor;
+  }
+  const traps = existingList.map((t, i) =>
+    i === idx ? { ...t, disarmed: true } : t,
+  );
+  return {
+    ...floor,
+    traps,
   };
 }
 

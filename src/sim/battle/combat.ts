@@ -2328,14 +2328,14 @@ function resolveSpeedOrderedBattleTurn(
             creaturesLost,
             events,
             offenseBp: attackerMod.offenseBp,
-            permanentOffenseBp: attackerMod.permanentOffenseBp,
+            permanentOffenseBp: attackerMod.permanentOffenseBp, permanentOffenseDeltaBp: attackerMod.permanentOffenseDeltaBp,
             detonateOffenseBp: attackerMod.detonateOffenseBp,
-            permanentDetonateOffenseBp: attackerMod.permanentDetonateOffenseBp,
+            permanentDetonateOffenseBp: attackerMod.permanentDetonateOffenseBp, permanentDetonateOffenseDeltaBp: attackerMod.permanentDetonateOffenseDeltaBp,
             echoRatioDeltaBp: attackerMod.echoRatioDeltaBp,
             statusBonusByStatusId: attackerMod.statusBonusByStatusId,
             statusBonusEntriesByStatusId: attackerMod.statusBonusEntriesByStatusId,
-            directDamageOnceKeys: attackerMod.directDamageOnceKeys,
-            detonateDamageOnceKeys: attackerMod.detonateDamageOnceKeys,
+            directDamageOnceKeys: attackerMod.directDamageOnceKeys, directDamageOnceEntries: attackerMod.directDamageOnceEntries,
+            detonateDamageOnceKeys: attackerMod.detonateDamageOnceKeys, detonateDamageOnceEntries: attackerMod.detonateDamageOnceEntries,
             echoRatioOnceKeys: attackerMod.echoRatioOnceKeys,
             triggeredOnceKeys,
             brokenEnemyUids,
@@ -2803,7 +2803,7 @@ function resolveSpeedOrderedBattleTurn(
         });
 
         const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
-        const allowAffixRoll = partyMembers.some((member) => member.affixes.length > 0);
+        const allowAffixRoll = partyMembers.some((member) => Array.isArray(member.affixes) && member.affixes.length > 0);
         let recruited: CreatureInstance | null = null;
 
         if (partyMembers.length < state.party.maxSize) {
@@ -4082,6 +4082,7 @@ export function handleBattleSwitch(
     if (content !== undefined) {
       let guard = 0;
       const maxChainSteps = Math.max(1, partyMembers.length);
+      const onHitTriggeredUids = new Set<string>();
       while (guard < maxChainSteps && enemies.some((e) => e.hp > 0)) {
         guard += 1;
         const enterState = triggerUnitPassives({
@@ -4096,7 +4097,7 @@ export function handleBattleSwitch(
             creaturesLost,
             activeFainted: false,
             events,
-            onHitTriggeredUids: new Set<string>(),
+            onHitTriggeredUids,
             relics: state.relics,
             battleTurn: state.battle.turn,
             triggeredOnceKeys: switchTriggeredOnceKeys,

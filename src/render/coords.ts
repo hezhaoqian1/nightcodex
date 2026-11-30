@@ -67,9 +67,13 @@ export type RoomMarker =
   | 'encounter'
   | 'relic'
   | 'sanctuary'
-  | 'vault'
   | 'exit'
-  | 'boss';
+  | 'boss'
+  | 'vault'
+  | 'trap'
+  | 'altar'
+  | 'elite'
+  | 'secret';
 
 export interface Point2D {
   readonly x: number;
