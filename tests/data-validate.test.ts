@@ -5,6 +5,9 @@ import {
   ELEMENTS,
   ELEMENT_COUNTER,
   ELEMENT_WEAKNESS,
+  SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+  SANCTUARY_DIFFICULTIES,
+  SANCTUARY_UNLOCK_RULES,
   computeStatBudget,
   findForbiddenTerm,
   getElementMultiplier,
@@ -1356,5 +1359,133 @@ describe('CodexDataset static validation', () => {
       misleadingChargeTips,
       'Species with zero charge-spending skills must not promise charge-building in playstyleTip',
     ).toEqual([]);
+  });
+
+  it('validates Sanctuary unlock table (12 balanced starters, 5 starting relics, 3 difficulties, zero forbidden terms/slang, monotonic pacing)', () => {
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    const diffById = new Map(SANCTUARY_DIFFICULTIES.map((d) => [d.id, d]));
+
+    // 1. Default starters & difficulty structure
+    expect(SANCTUARY_DEFAULT_STARTER_SPECIES_IDS).toEqual([
+      'echo_eave',
+      'corrode_moss',
+      'ember_candle',
+    ]);
+    expect(SANCTUARY_DIFFICULTIES.map((d) => d.id)).toEqual(['standard', 'ashen', 'abyssal']);
+    expect(SANCTUARY_DIFFICULTIES[0]).toMatchObject({
+      id: 'standard',
+      enemyScaleBp: 10000,
+      enemyExtraShield: 0,
+      floorHostilityStart: 0,
+    });
+    for (const d of SANCTUARY_DIFFICULTIES) {
+      expect(Number.isInteger(d.enemyScaleBp)).toBe(true);
+      expect(Number.isInteger(d.enemyExtraShield ?? 0)).toBe(true);
+      expect(Number.isInteger(d.floorHostilityStart ?? 0)).toBe(true);
+    }
+    expect(SANCTUARY_DIFFICULTIES[1]!.enemyScaleBp).toBeGreaterThan(SANCTUARY_DIFFICULTIES[0]!.enemyScaleBp);
+    expect(SANCTUARY_DIFFICULTIES[2]!.enemyScaleBp).toBeGreaterThan(SANCTUARY_DIFFICULTIES[1]!.enemyScaleBp);
+
+    // 2. 20 unique rules (4 defaults + 16 unlockables) with unique IDs, strictly increasing order, and unique reward targets
+    expect(SANCTUARY_UNLOCK_RULES).toHaveLength(20);
+    const seenIds = new Set<string>();
+    const seenRewards = new Set<string>();
+    let prevOrder = 0;
+    const starterByClanRarity = new Map<string, number>();
+    let startingRelicRuleCount = 0;
+    let difficultyRuleCount = 0;
+    const codexRelicCounts: number[] = [];
+
+    for (const rule of SANCTUARY_UNLOCK_RULES) {
+      expect(seenIds.has(rule.id), `duplicate unlock rule id ${rule.id}`).toBe(false);
+      seenIds.add(rule.id);
+      expect(rule.order, `non-monotonic order at ${rule.id}`).toBeGreaterThan(prevOrder);
+      prevOrder = rule.order;
+
+      const rewardKey =
+        rule.reward.kind === 'starter_species'
+          ? `starter:${rule.reward.speciesId}`
+          : rule.reward.kind === 'starting_relic'
+            ? `relic:${rule.reward.relicId}`
+            : `difficulty:${rule.reward.difficultyId}`;
+      expect(seenRewards.has(rewardKey), `duplicate reward ${rewardKey}`).toBe(false);
+      seenRewards.add(rewardKey);
+
+      if (rule.reward.kind === 'starter_species') {
+        const sp = speciesById.get(rule.reward.speciesId);
+        expect(sp, `unknown starter species ${rule.reward.speciesId}`).toBeDefined();
+        expect(rule.title).toBe(sp!.name);
+        const key = `${sp!.clan}:${sp!.rarity}`;
+        starterByClanRarity.set(key, (starterByClanRarity.get(key) ?? 0) + 1);
+      } else if (rule.reward.kind === 'starting_relic') {
+        const rel = relicById.get(rule.reward.relicId);
+        expect(rel, `unknown starting relic ${rule.reward.relicId}`).toBeDefined();
+        expect(rule.title).toBe(rel!.name);
+        startingRelicRuleCount += 1;
+        if (rule.condition.kind === 'codex_bound_count') {
+          codexRelicCounts.push(rule.condition.count);
+        }
+      } else {
+        const diff = diffById.get(rule.reward.difficultyId);
+        expect(diff, `unknown difficulty ${rule.reward.difficultyId}`).toBeDefined();
+        expect(rule.title).toBe(diff!.name);
+        difficultyRuleCount += 1;
+      }
+
+      // Copy hygiene: zero forbidden terms & zero modern gaming slang
+      const slangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课)/;
+      const allTexts = [rule.title, rule.conditionLabel, rule.detail ?? ''];
+      for (const text of allTexts) {
+        expect(findForbiddenTerm(text), `forbidden term in ${rule.id}: ${text}`).toBeNull();
+        expect(slangRegex.test(text), `modern slang in ${rule.id}: ${text}`).toBe(false);
+      }
+
+      // Starter detail accuracy: never claim solo 腐蚀引爆 without detonate_status or 破盾 without strip_shield
+      if (rule.reward.kind === 'starter_species' && rule.detail !== undefined) {
+        const sp = speciesById.get(rule.reward.speciesId)!;
+        const spSkills = sp.skillIds
+          .map((sid) => CODEX_DATASET.skills.find((sk) => sk.id === sid))
+          .filter((sk): sk is SkillDef => sk !== undefined);
+        const hasDetonate = spSkills.some((sk) => sk.effects.some((e) => e.kind === 'detonate_status'));
+        const hasStripShield = spSkills.some((sk) => sk.effects.some((e) => e.kind === 'strip_shield'));
+        if (!hasDetonate) {
+          expect(
+            /专精[^，。]*腐蚀引爆/.test(rule.detail),
+            `${rule.id} (${sp.id}) lacks detonate_status skills and must not claim solo 腐蚀引爆`,
+          ).toBe(false);
+        }
+        if (!hasStripShield) {
+          expect(
+            /破盾/.test(rule.detail),
+            `${rule.id} (${sp.id}) lacks strip_shield skills and must not claim 破盾`,
+          ).toBe(false);
+        }
+      }
+    }
+
+    // 3. Exact 4 clans × (1 common + 1 uncommon + 1 rare) = 12 starters, 5 starting relics, 3 difficulties
+    for (const clan of ['corrode', 'seal', 'echo', 'ember'] as const) {
+      for (const rarity of ['common', 'uncommon', 'rare'] as const) {
+        expect(
+          starterByClanRarity.get(`${clan}:${rarity}`),
+          `expected exactly 1 ${clan} ${rarity} starter`,
+        ).toBe(1);
+      }
+    }
+    expect(startingRelicRuleCount).toBe(5);
+    expect(difficultyRuleCount).toBe(3);
+
+    // 4. Starting relic codex milestones strictly increasing & starting at >= 6 (no Run-1 dump)
+    expect(codexRelicCounts).toEqual([6, 10, 16, 20, 24]);
+
+    // 5. All difficulty copy strings also clean of forbidden terms & slang
+    const diffSlangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课)/;
+    for (const d of SANCTUARY_DIFFICULTIES) {
+      for (const text of [d.name, d.description, d.badgeLabel ?? '']) {
+        expect(findForbiddenTerm(text), `forbidden term in difficulty ${d.id}: ${text}`).toBeNull();
+        expect(diffSlangRegex.test(text), `modern slang in difficulty ${d.id}: ${text}`).toBe(false);
+      }
+    }
   });
 });

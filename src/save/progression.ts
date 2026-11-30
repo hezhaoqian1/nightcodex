@@ -363,7 +363,7 @@ export function mergeCodexMonotonic(
       if (entry !== undefined) {
         const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
         const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
-        const seenCount = pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount;
+        const seenCount = Math.max(pactedCount, rawSeenCount);
         if (pactedCount > 0) {
           pactedSpeciesCount += 1;
         }
@@ -407,7 +407,7 @@ export function mergeCodexMonotonic(
       const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
       mergedEntries[key] = {
         speciesId: key,
-        seenCount: pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount,
+        seenCount: Math.max(pactedCount, rawSeenCount),
         pactedCount,
         discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
       };
@@ -426,7 +426,7 @@ export function mergeCodexMonotonic(
     }
     const incomingPacted = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
     const incomingSeenRaw = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
-    const incomingSeen = incomingPacted > 0 ? Math.max(1, incomingSeenRaw) : incomingSeenRaw;
+    const incomingSeen = Math.max(incomingPacted, incomingSeenRaw);
     const existing = Object.prototype.hasOwnProperty.call(mergedEntries, key)
       ? mergedEntries[key]
       : undefined;
@@ -439,7 +439,7 @@ export function mergeCodexMonotonic(
       };
     } else {
       const nextPacted = Math.max(existing.pactedCount, incomingPacted);
-      const nextSeen = Math.max(existing.seenCount, incomingSeen, nextPacted > 0 ? 1 : 0);
+      const nextSeen = Math.max(existing.seenCount, incomingSeen, nextPacted);
       mergedEntries[key] = {
         speciesId: key,
         seenCount: nextSeen,

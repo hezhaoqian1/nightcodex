@@ -564,11 +564,21 @@ describe('R10 deep quality audit fixes (5 verified bugs: 4x P1 + 1x P2)', () => 
     });
     expect(loadRunSave(s3).status).toBe('corrupted');
 
-    // 4. Legitimate pendingSanctuaryId WHEN standing on sanctuary.pos MUST load as 'ok'
+    // 4. Legitimate pendingSanctuaryId WHEN standing on visible/explored sanctuary.pos MUST load as 'ok'
     const s4 = createMemoryStorage();
+    const sanctIdx = sanct.pos.y * floor2.dungeon.width + sanct.pos.x;
+    const sanctVisible = [...floor2.dungeon.visible];
+    const sanctExplored = [...floor2.dungeon.explored];
+    sanctVisible[sanctIdx] = true;
+    sanctExplored[sanctIdx] = true;
     writeTamperedRun(s4, {
       ...floor2,
-      dungeon: { ...floor2.dungeon, playerPos: sanct.pos },
+      dungeon: {
+        ...floor2.dungeon,
+        playerPos: sanct.pos,
+        visible: sanctVisible,
+        explored: sanctExplored,
+      },
       pendingSanctuaryId: sanct.id,
     });
     expect(loadRunSave(s4).status).toBe('ok');

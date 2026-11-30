@@ -238,7 +238,7 @@ function getOrCreateGradientCache(ctx: CanvasRenderingContext2D): Map<string, Ca
   return cache;
 }
 
-function getCachedGradientHit(
+function lookupCachedGradient(
   cache: Map<string, CanvasGradient>,
   key: string,
 ): CanvasGradient | undefined {
@@ -269,7 +269,7 @@ function storeCachedGradient(
 function makeInkGradient(ctx: CanvasRenderingContext2D, topY: number, botY: number): CanvasGradient {
   const cache = getOrCreateGradientCache(ctx);
   const key = `ink:${Math.round(topY * 2)}:${Math.round(botY * 2)}`;
-  const existing = getCachedGradientHit(cache, key);
+  const existing = lookupCachedGradient(cache, key);
   if (existing !== undefined) {
     return existing;
   }
@@ -283,7 +283,7 @@ function makeInkGradient(ctx: CanvasRenderingContext2D, topY: number, botY: numb
 function makeJadeGradient(ctx: CanvasRenderingContext2D, topY: number, botY: number): CanvasGradient {
   const cache = getOrCreateGradientCache(ctx);
   const key = `jade:${Math.round(topY * 2)}:${Math.round(botY * 2)}`;
-  const existing = getCachedGradientHit(cache, key);
+  const existing = lookupCachedGradient(cache, key);
   if (existing !== undefined) {
     return existing;
   }
@@ -305,7 +305,7 @@ const SCRATCH_ELEMENT_EMBLEM_OPTS: { color: string; lineWidth: number } = {
 function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number): CanvasGradient {
   const cache = getOrCreateGradientCache(ctx);
   const key = `flash:${Math.round(r * 2)}`;
-  const existing = getCachedGradientHit(cache, key);
+  const existing = lookupCachedGradient(cache, key);
   if (existing !== undefined) {
     return existing;
   }
@@ -521,7 +521,7 @@ function drawFloatingRune(
     const glowR = effectiveRad * 1.52;
     const cache = getOrCreateGradientCache(ctx);
     const key = `rune:${primaryColor}:${Math.round(effectiveRad * 2)}`;
-    let glow = getCachedGradientHit(cache, key);
+    let glow = lookupCachedGradient(cache, key);
     if (glow === undefined) {
       const g = ctx.createRadialGradient(0, 0, effectiveRad * 0.15, 0, 0, glowR);
       g.addColorStop(0, withAlpha(primaryColor, 0.3));
@@ -801,7 +801,7 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
     const glowR = s * 1.85;
     const cache = getOrCreateGradientCache(ctx);
     const key = `boss:${Math.round(s * 2)}`;
-    let glow = getCachedGradientHit(cache, key);
+    let glow = lookupCachedGradient(cache, key);
     if (glow === undefined) {
       const g = ctx.createRadialGradient(0, 0, s * 0.2, 0, 0, glowR);
       g.addColorStop(0, withAlpha(PALETTE.amberBright, 0.34));
@@ -2811,7 +2811,7 @@ function drawEmberClan(
     const rimBotY = 0.25 * ay * r;
     const rimCache = getOrCreateGradientCache(ctx);
     const rimKey = `erim:${m.clanColor}:${Math.round(peakY * 2)}:${Math.round(rimBotY * 2)}`;
-    let rimGrad = getCachedGradientHit(rimCache, rimKey);
+    let rimGrad = lookupCachedGradient(rimCache, rimKey);
     if (rimGrad === undefined) {
       const gr = ctx.createLinearGradient(0, peakY, 0, rimBotY);
       gr.addColorStop(0, PALETTE.amberBright);

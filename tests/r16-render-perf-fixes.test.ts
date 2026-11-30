@@ -632,11 +632,12 @@ describe('R16 [P2] 2.1: creatures.ts bounded LRU gradient cache & targetCtx prew
     expect(maxMatch).not.toBeNull();
     expect(Number(maxMatch![1])).toBeGreaterThanOrEqual(512);
 
-    const fnStart = src.indexOf('function getCachedGradient(');
+    const fnStart = src.indexOf('function storeCachedGradient(');
     expect(fnStart).toBeGreaterThan(-1);
     const fnEnd = src.indexOf('\nfunction ', fnStart + 1);
     const fnSlice = src.slice(fnStart, fnEnd > fnStart ? fnEnd : fnStart + 900);
     expect(fnSlice).not.toMatch(/cache\.clear\s*\(\s*\)/);
     expect(fnSlice).toContain('cache.keys().next().value');
+    expect(src).toContain('function lookupCachedGradient(');
   });
 });
