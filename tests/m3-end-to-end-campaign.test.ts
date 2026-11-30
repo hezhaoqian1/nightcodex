@@ -1782,7 +1782,7 @@ describe('M3 E2E Pillar 4 — Cross-Layer Anti-Tamper & Valid Meta Recovery via 
       }
     };
 
-    // Attack 1: Raw tamper of nightcodex.run.v1 injecting unowned relic_obsidian_jade without updating stateHash
+    // Attack 1: Shape-valid raw tamper of nightcodex.run.v1 injecting relic_obsidian_jade into BOTH relics & startingRelicIds without updating stateHash -> state_hash_mismatch
     expect(saveRunState(floor5State, storage, () => 1796310050000).ok).toBe(true);
     const savedRunPayload = JSON.parse(storage.getItem(RUN_STORAGE_KEY)!) as {
       schemaVersion: number;
@@ -1796,27 +1796,58 @@ describe('M3 E2E Pillar 4 — Cross-Layer Anti-Tamper & Valid Meta Recovery via 
         ...savedRunPayload,
         state: {
           ...savedRunPayload.state,
+          relics: [
+            ...savedRunPayload.state.relics,
+            {
+              id: 'relic_obsidian_jade',
+              active: true,
+              charges: 0,
+              maxCharges: null,
+              triggeredCount: 0,
+            },
+          ],
           startingRelicIds: ['relic_night_lantern', 'relic_obsidian_jade'],
         },
       }),
     );
-    assertDegradedRunPreservesMeta('state_hash_mismatch', 'raw-unowned-startingRelicIds');
+    assertDegradedRunPreservesMeta('state_hash_mismatch', 'raw-shape-valid-startingRelicIds-hash-tamper');
 
-    // Attack 2: Forging unknown/cheat startingRelicIds WITH recomputed valid stateHash
+    // Attack 2: Hash-valid forgery injecting known-but-unowned relic_obsidian_jade into startingRelicIds WITHOUT owning it in state.relics (locks in seenRelicIds.has(id) guard!)
+    writeHashValidRun({
+      ...floor5State,
+      startingRelicIds: ['relic_night_lantern', 'relic_obsidian_jade'],
+    });
+    assertDegradedRunPreservesMeta('invalid_run_fields', 'hash-valid-known-unowned-startingRelicIds');
+
+    // Attack 3: Hash-valid forgery exceeding MAX_STARTING_RELICS (5 > 4) even when all 5 exist in state.relics
+    writeHashValidRun({
+      ...floor5State,
+      relics: ALL_5_STARTING_RELICS.map((id) => ({
+        id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      })),
+      startingRelicIds: [...ALL_5_STARTING_RELICS],
+    });
+    assertDegradedRunPreservesMeta('invalid_run_fields', 'hash-valid-over-cap-startingRelicIds');
+
+    // Attack 4: Forging unknown/cheat startingRelicIds WITH recomputed valid stateHash
     writeHashValidRun({
       ...floor5State,
       startingRelicIds: ['relic_forged_unowned_cheat'],
     });
     assertDegradedRunPreservesMeta('invalid_run_fields', 'hash-valid-unknown-startingRelicIds');
 
-    // Attack 3: Forging invalid difficultyId WITH recomputed valid stateHash
+    // Attack 5: Forging invalid difficultyId WITH recomputed valid stateHash
     writeHashValidRun({
       ...floor5State,
       difficultyId: 'standard',
     });
     assertDegradedRunPreservesMeta('invalid_run_fields', 'hash-valid-explicit-standard-difficultyId');
 
-    // Attack 4: Floor-5 Boss skip exploit — forcing stairsUnlocked: true while boss is unresolved WITH recomputed valid stateHash!
+    // Attack 6: Floor-5 Boss skip exploit — forcing stairsUnlocked: true while boss is unresolved WITH recomputed valid stateHash!
     writeHashValidRun({
       ...floor5State,
       dungeon: {
