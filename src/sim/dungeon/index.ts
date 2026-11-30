@@ -49,3 +49,32 @@ export type {
   DungeonValidationResult,
   ValidateDungeonOptions,
 } from './validator';
+export {
+  advancePatrolLanterns,
+  applyPatrolLanternVisibility,
+  BASE_BOSS_AGGRO_RADIUS,
+  BASE_NORMAL_AGGRO_RADIUS,
+  buildCorrodeTideMask,
+  computeCorrodeTidePhase,
+  computeFloorAggroRadius,
+  computeFloorVisionRadius,
+  createPatrolLanterns,
+  evaluateCorrodeTide,
+  FLOOR_STRUCTURAL_PROFILES,
+  getFloorStructuralProfile,
+  getPatrolLanternPosition,
+  isTileUnderCorrodeTide,
+  MAX_VISION_RADIUS,
+  MIN_VISION_RADIUS,
+  normalizeCampaignFloor,
+} from './themes';
+export type {
+  BossHallSpec,
+  CampaignFloorNumber,
+  CorrodeTidePhase,
+  CorrodeTideTileState,
+  FloorArchetypeId,
+  FloorRuleId,
+  FloorStructuralProfile,
+  PatrolLanternNode,
+} from './themes';

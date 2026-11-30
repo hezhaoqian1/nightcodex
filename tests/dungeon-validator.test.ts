@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as dungeonModule from '../src/sim/dungeon';
 import {
   advanceEncounters,
   alertEncountersNear,
@@ -734,7 +735,7 @@ describe('backward-compatibility & zero RNG drift', () => {
     }
   });
 
-  it('consumes zero extra RNG when includeVault: true (preserves tiles, encounters, shrines, sanctuaries across regular & 3F/5F boss floors)', () => {
+  it('consumes zero extra RNG when includeVault: true (preserves tiles, shrines, sanctuaries, boss/elite positions, and repositions at most 1 common patrol sentinel)', () => {
     for (let seed = 1; seed <= 25; seed++) {
       const floorIndex = (seed % 5) + 1;
       const isBossFloor = floorIndex === 3 || floorIndex === 5;
@@ -756,15 +757,45 @@ describe('backward-compatibility & zero RNG drift', () => {
       // Exact RNG stream position preserved after generation
       expect(rngVault.nextInt(0, 1_000_000)).toBe(rngBase.nextInt(0, 1_000_000));
 
-      // All non-vault state remains identical
+      // All non-vault map/entity/FOV state remains identical
       expect(withVault.tiles).toEqual(withoutVault.tiles);
       expect(withVault.playerPos).toEqual(withoutVault.playerPos);
       expect(withVault.stairsPos).toEqual(withoutVault.stairsPos);
       expect(withVault.shrines).toEqual(withoutVault.shrines);
-      expect(withVault.encounters).toEqual(withoutVault.encounters);
       expect(withVault.sanctuaries).toEqual(withoutVault.sanctuaries);
       expect(withVault.visible).toEqual(withoutVault.visible);
       expect(withVault.explored).toEqual(withoutVault.explored);
+
+      // Encounters: identical count, IDs, species, tiers, aggroRadius; bosses & elites never move;
+      // at most 1 'common' encounter may be deterministically repositioned near the vault.
+      expect(withVault.encounters.length).toBe(withoutVault.encounters.length);
+      let movedCommonCount = 0;
+      const vault = withVault.vaults?.[0];
+      const vaultRoom = withVault.rooms.find((r) => r.kind === 'vault');
+      for (let i = 0; i < withoutVault.encounters.length; i++) {
+        const baseEnc = withoutVault.encounters[i]!;
+        const vaultEnc = withVault.encounters[i]!;
+        expect(vaultEnc.id).toBe(baseEnc.id);
+        expect(vaultEnc.speciesId).toBe(baseEnc.speciesId);
+        expect(vaultEnc.tier).toBe(baseEnc.tier);
+        expect(vaultEnc.aiState).toBe(baseEnc.aiState);
+        expect(vaultEnc.aggroRadius).toBe(baseEnc.aggroRadius);
+        expect(vaultEnc.resolved).toBe(baseEnc.resolved);
+        const moved =
+          vaultEnc.pos.x !== baseEnc.pos.x || vaultEnc.pos.y !== baseEnc.pos.y;
+        if (moved) {
+          expect(vaultEnc.tier).toBe('common');
+          movedCommonCount++;
+          if (vault !== undefined && vaultRoom !== undefined) {
+            expect(pointInRoom(vaultEnc.pos, vaultRoom)).toBe(false);
+            const mDist =
+              Math.abs(vaultEnc.pos.x - vault.pos.x) +
+              Math.abs(vaultEnc.pos.y - vault.pos.y);
+            expect(mDist).toBeLessThanOrEqual(vault.alertRadius);
+          }
+        }
+      }
+      expect(movedCommonCount).toBeLessThanOrEqual(1);
     }
   });
 });
@@ -2054,5 +2085,757 @@ describe('vault gameplay interactions & ASCII rendering', () => {
     expect(renderDungeonAscii(opened, 'fog').split('\n')[1]?.[5]).toBe(':');
     expect(renderDungeonAscii(opened, 'full').split('\n')[1]?.[5]).toBe('.');
     expect(renderDungeonAscii(opened, 'full')).not.toContain('$');
+  });
+});
+
+describe('retrospective audit regression suite ([P2-7], [P1-4], [P2-6], [P0-1])', () => {
+  const SEEDS_1000: readonly number[] = Array.from(
+    { length: 1000 },
+    (_, i) => (i + 1) * 7919 + 17,
+  );
+
+  it('[P2-7] countRoomDoorways rejects 0-exit Ring1 niches and 2-doorway-into-1-corridor bottlenecks', () => {
+    const parseGrid = (rows: readonly string[]): { tiles: TileKind[]; width: number; height: number } => {
+      const height = rows.length;
+      const width = rows[0]!.length;
+      const tiles: TileKind[] = [];
+      for (const row of rows) {
+        for (const ch of row) {
+          tiles.push(ch === '#' ? 'wall' : ch === ',' ? 'corridor' : 'floor');
+        }
+      }
+      return { tiles, width, height };
+    };
+    const roomBox = { x: 2, y: 4, width: 4, height: 3 }; // x: 2..5, y: 4..6
+    const asRoom: Room = {
+      id: 0,
+      ...roomBox,
+      center: { x: 3, y: 5 },
+      kind: 'vault',
+    };
+    const wrapFloor = (g: { tiles: TileKind[]; width: number; height: number }): DungeonFloor => ({
+      floorIndex: 1,
+      isBossFloor: false,
+      stairsUnlocked: true,
+      width: g.width,
+      height: g.height,
+      tiles: g.tiles,
+      rooms: [asRoom],
+      playerPos: asRoom.center,
+      stairsPos: asRoom.center,
+      encounters: [],
+      shrines: [],
+      sanctuaries: [],
+      vaults: [],
+      explored: g.tiles.map(() => false),
+      visible: g.tiles.map(() => false),
+      visionRadius: 7,
+    });
+
+    // Counterexample 1a: 1-tile dead-end Ring1 niche on south + 1 real exit on north -> 1 & NOT flankable
+    const gNiche1 = parseGrid([
+      '#########',
+      '###,#####',
+      '###,#####',
+      '###,#####',
+      '##....###',
+      '##....###',
+      '##....###',
+      '###,#####',
+      '#########',
+    ]);
+    expect(isRoomTrulyFlankable(wrapFloor(gNiche1), asRoom)).toBe(false);
+    expect(countRoomDoorways(gNiche1.tiles, gNiche1.width, gNiche1.height, roomBox)).toBe(1);
+
+    // Counterexample 1b: 2-tile wide dead-end Ring1 niche on south + 1 real exit on north -> 1 & NOT flankable
+    const gNiche2 = parseGrid([
+      '#########',
+      '###,#####',
+      '###,#####',
+      '###,#####',
+      '##....###',
+      '##....###',
+      '##....###',
+      '###,,####',
+      '#########',
+    ]);
+    expect(isRoomTrulyFlankable(wrapFloor(gNiche2), asRoom)).toBe(false);
+    expect(countRoomDoorways(gNiche2.tiles, gNiche2.width, gNiche2.height, roomBox)).toBe(1);
+
+    // Counterexample 1c: isolated 1-tile Ring1 alcove with zero Ring2 exits -> 0
+    const gOnlyNiche = parseGrid([
+      '#########',
+      '#########',
+      '#########',
+      '###,#####',
+      '##....###',
+      '##....###',
+      '##....###',
+      '#########',
+    ]);
+    expect(isRoomTrulyFlankable(wrapFloor(gOnlyNiche), asRoom)).toBe(false);
+    expect(countRoomDoorways(gOnlyNiche.tiles, gOnlyNiche.width, gOnlyNiche.height, roomBox)).toBe(0);
+
+    // Counterexample 2a: two Ring1 doorways (2,3) & (4,3) separated by room-edge wall (3,4)
+    // feeding one shared 4-connected Ring2 corridor cluster {(2,2),(3,2),(4,2)} -> 1 & NOT flankable
+    const gSharedRing2ViaEdgeWall = parseGrid([
+      '#########',
+      '###,#####',
+      '##,,,####',
+      '##,,,####',
+      '##.#..###',
+      '##....###',
+      '##....###',
+      '#########',
+    ]);
+    expect(isRoomTrulyFlankable(wrapFloor(gSharedRing2ViaEdgeWall), asRoom)).toBe(false);
+    expect(
+      countRoomDoorways(
+        gSharedRing2ViaEdgeWall.tiles,
+        gSharedRing2ViaEdgeWall.width,
+        gSharedRing2ViaEdgeWall.height,
+        roomBox,
+      ),
+    ).toBe(1);
+
+    // Counterexample 2b: two Ring1 gaps (2,3) & (4,3) separated by Ring1 wall (3,3)
+    // both feeding one shared 4-connected Ring2 corridor cluster {(2,2),(3,2),(4,2)} -> 1
+    const gSharedRing2ViaWallPillar = parseGrid([
+      '#########',
+      '###,#####',
+      '##,,,####',
+      '##,#,####',
+      '##....###',
+      '##....###',
+      '##....###',
+      '#########',
+    ]);
+    expect(
+      countRoomDoorways(
+        gSharedRing2ViaWallPillar.tiles,
+        gSharedRing2ViaWallPillar.width,
+        gSharedRing2ViaWallPillar.height,
+        roomBox,
+      ),
+    ).toBe(1);
+
+    // Counterexample 3a/3b: multi-wall doorways (2 opposite & 4 cardinal) connected
+    // by an open Ring2 loop with >= 2 Ring3 exits must NOT falsely collapse to 1
+    const loopBox = { x: 3, y: 3, width: 4, height: 3 };
+    const gLoop2 = parseGrid([
+      '####,#####',
+      '#,,,,,,,,#',
+      '#,######,#',
+      '#,#....#,#',
+      '#,,....,,#',
+      '#,#....#,#',
+      '#,######,#',
+      '#,,,,,,,,#',
+      '####,#####',
+    ]);
+    expect(countRoomDoorways(gLoop2.tiles, gLoop2.width, gLoop2.height, loopBox)).toBe(2);
+
+    const gLoop4 = parseGrid([
+      '####,#####',
+      '#,,,,,,,,#',
+      '#,##,###,#',
+      '#,#....#,#',
+      ',,,....,,,',
+      '#,#....#,#',
+      '#,##,###,#',
+      '#,,,,,,,,#',
+      '####,#####',
+    ]);
+    expect(countRoomDoorways(gLoop4.tiles, gLoop4.width, gLoop4.height, loopBox)).toBe(4);
+
+    // Counterexample 3c: open island room (full open Ring1 + Ring2 + Ring3) -> 4
+    const gIsland12 = parseGrid([
+      '############',
+      '#..........#',
+      '#..........#',
+      '#..........#',
+      '#..........#',
+      '#..........#',
+      '#..........#',
+      '#..........#',
+      '#..........#',
+      '#..........#',
+      '#..........#',
+      '############',
+    ]);
+    expect(
+      countRoomDoorways(gIsland12.tiles, gIsland12.width, gIsland12.height, {
+        x: 4,
+        y: 4,
+        width: 4,
+        height: 4,
+      }),
+    ).toBe(4);
+
+    // Real generated regressions (under Mulberry32 createTestRng):
+    // - Seed 4593037 F5 Room 4 has separate North + East doorways connected via an open Ring2 loop -> 2
+    const fLoopSeed = generateDungeonFloor(createTestRng(4593037), {
+      floorIndex: 5,
+      useFloorProfile: true,
+      includeSanctuary: true,
+      includeVault: true,
+    });
+    const loopRoom = fLoopSeed.rooms[4]!;
+    expect(isRoomTrulyFlankable(fLoopSeed, loopRoom)).toBe(true);
+    expect(
+      countRoomDoorways(fLoopSeed.tiles, fLoopSeed.width, fLoopSeed.height, loopRoom),
+    ).toBe(2);
+
+    // - Seed 514752 F5 Room 3 funnels two east doors through a single Ring2 cut vertex -> 1
+    const fBottleSeed = generateDungeonFloor(createTestRng(514752), {
+      floorIndex: 5,
+      useFloorProfile: true,
+      includeSanctuary: true,
+      includeVault: true,
+    });
+    const bottleRoom = fBottleSeed.rooms[3]!;
+    expect(
+      countRoomDoorways(fBottleSeed.tiles, fBottleSeed.width, fBottleSeed.height, bottleRoom),
+    ).toBe(1);
+  });
+
+  it('[P1-4] eliminates guarded dead-end vault traps and achieves >=900/1000 external-guarded flankable vaults on 1000 seeds', () => {
+    let totalVaults = 0;
+    let flankableVaults = 0;
+    let vaultsWithExternalGuard = 0;
+    let flankableAndGuardedVaults = 0;
+    let guardedDeadEndsWithFlankableAlt = 0;
+
+    for (let i = 0; i < SEEDS_1000.length; i++) {
+      const floorIndex = (i % 5) + 1;
+      const floor = generateDungeonFloor(createTestRng(SEEDS_1000[i]!), {
+        floorIndex,
+        isBossFloor: floorIndex === 3 || floorIndex === 5,
+        includeSanctuary: true,
+        includeVault: true,
+      });
+      const res = validateDungeonFloor(floor);
+      expect(res.ok).toBe(true);
+
+      const vault = floor.vaults?.[0];
+      if (vault === undefined) continue;
+      totalVaults++;
+
+      const vaultRoom = floor.rooms.find((r) => r.kind === 'vault')!;
+      const isFlankable = isRoomTrulyFlankable(floor, vaultRoom);
+      if (isFlankable) {
+        flankableVaults++;
+      }
+
+      const walkDist = bfsDistancesFrom(floor, vault.pos);
+      const hasExternalGuard = floor.encounters.some((e) => {
+        if (e.resolved || e.tier === 'boss' || pointInRoom(e.pos, vaultRoom)) {
+          return false;
+        }
+        const mDist =
+          Math.abs(e.pos.x - vault.pos.x) + Math.abs(e.pos.y - vault.pos.y);
+        const wDist = walkDist[e.pos.y * floor.width + e.pos.x] ?? -1;
+        return (
+          mDist <= vault.alertRadius &&
+          wDist >= 0 &&
+          wDist <= vault.alertRadius + 4
+        );
+      });
+      if (hasExternalGuard) {
+        vaultsWithExternalGuard++;
+      }
+      if (isFlankable && hasExternalGuard) {
+        flankableAndGuardedVaults++;
+      }
+
+      if (!isFlankable && hasExternalGuard) {
+        const hasFlankableAlternative = floor.rooms.some((r) => {
+          if (r.kind !== 'normal') return false;
+          const hasSanc = (floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, r));
+          return !hasSanc && isRoomTrulyFlankable(floor, r);
+        });
+        if (hasFlankableAlternative) {
+          guardedDeadEndsWithFlankableAlt++;
+        }
+      }
+    }
+
+    expect(totalVaults).toBe(1000);
+    expect(flankableVaults).toBeGreaterThanOrEqual(990);
+    expect(guardedDeadEndsWithFlankableAlt).toBe(0);
+    expect(vaultsWithExternalGuard).toBeGreaterThanOrEqual(900);
+    expect(flankableAndGuardedVaults).toBeGreaterThanOrEqual(900);
+
+    // Regression: relocated vault patrol sentinels must avoid Turn-1 spawn-doorway ambushes
+    // across 200 seeds (both legacy & profile modes): strictly outside player initial FOV
+    // and outside sentinel aggroRadius from playerPos on standard 44x28 maps.
+    for (const useFloorProfile of [false, true]) {
+      for (let i = 0; i < 200; i++) {
+        const seed = SEEDS_1000[i]!;
+        const floorIndex = (i % 5) + 1;
+        const baseCfg = useFloorProfile
+          ? { floorIndex, useFloorProfile: true, includeSanctuary: true }
+          : {
+              floorIndex,
+              isBossFloor: floorIndex === 3 || floorIndex === 5,
+              includeSanctuary: true,
+            };
+        const baseFloor = generateDungeonFloor(createTestRng(seed), {
+          ...baseCfg,
+          includeVault: false,
+        });
+        const vaultFloor = generateDungeonFloor(createTestRng(seed), {
+          ...baseCfg,
+          includeVault: true,
+        });
+        for (let j = 0; j < baseFloor.encounters.length; j++) {
+          const before = baseFloor.encounters[j]!;
+          const after = vaultFloor.encounters[j]!;
+          if (before.pos.x !== after.pos.x || before.pos.y !== after.pos.y) {
+            const dPlayer =
+              Math.abs(after.pos.x - vaultFloor.playerPos.x) +
+              Math.abs(after.pos.y - vaultFloor.playerPos.y);
+            expect(dPlayer).toBeGreaterThan(after.aggroRadius);
+            expect(
+              vaultFloor.visible[after.pos.y * vaultFloor.width + after.pos.x],
+            ).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('[P2-6] validator catches empty/whitespace speciesId, unresolved boss outside stairsRoom, and sanctuary inside spawnRoom', () => {
+    // 1. Empty / whitespace speciesId
+    const base = generateDungeonFloor(createTestRng(12345), {
+      floorIndex: 2,
+      includeSanctuary: true,
+    });
+    expect(validateDungeonFloor(base).ok).toBe(true);
+    const enc0 = base.encounters[0]!;
+
+    const emptySpeciesRes = validateDungeonFloor(
+      deepFreeze({
+        ...base,
+        encounters: [{ ...enc0, speciesId: '' }, ...base.encounters.slice(1)],
+      }),
+    );
+    expect(emptySpeciesRes.ok).toBe(false);
+    expect(emptySpeciesRes.errors.some((e) => e.includes('speciesId'))).toBe(true);
+
+    const wsSpeciesRes = validateDungeonFloor(
+      deepFreeze({
+        ...base,
+        encounters: [{ ...enc0, speciesId: '   \t  ' }, ...base.encounters.slice(1)],
+      }),
+    );
+    expect(wsSpeciesRes.ok).toBe(false);
+    expect(wsSpeciesRes.errors.some((e) => e.includes('speciesId'))).toBe(true);
+
+    // 2. Unresolved boss moved outside stairsRoom on multi-room boss floor
+    const bossFloor = generateDungeonFloor(createTestRng(3030), { floorIndex: 3 });
+    expect(validateDungeonFloor(bossFloor).ok).toBe(true);
+    const boss = bossFloor.encounters.find((e) => e.tier === 'boss')!;
+    const stairsRoom = bossFloor.rooms.find((r) => r.kind === 'stairs')!;
+    const spawnRoom = bossFloor.rooms.find((r) => r.kind === 'spawn')!;
+    const otherRoom = bossFloor.rooms.find(
+      (r) => r.id !== stairsRoom.id && r.id !== spawnRoom.id,
+    )!;
+
+    let remoteTile: Point | undefined;
+    for (let y = otherRoom.y; y < otherRoom.y + otherRoom.height && remoteTile === undefined; y++) {
+      for (let x = otherRoom.x; x < otherRoom.x + otherRoom.width && remoteTile === undefined; x++) {
+        const idx = y * bossFloor.width + x;
+        const isFree =
+          bossFloor.tiles[idx] === 'floor' &&
+          !bossFloor.encounters.some((e) => e.pos.x === x && e.pos.y === y) &&
+          !bossFloor.shrines.some((s) => s.pos.x === x && s.pos.y === y);
+        if (isFree) {
+          remoteTile = { x, y };
+        }
+      }
+    }
+    expect(remoteTile).toBeDefined();
+
+    const displacedBossFloor: DungeonFloor = deepFreeze({
+      ...bossFloor,
+      encounters: bossFloor.encounters.map((e) =>
+        e.id === boss.id ? { ...e, pos: remoteTile! } : e,
+      ),
+    });
+    const displacedBossRes = validateDungeonFloor(displacedBossFloor);
+    expect(displacedBossRes.ok).toBe(false);
+    expect(
+      displacedBossRes.errors.some(
+        (e) => e.includes('boss') && e.includes('stairs room'),
+      ),
+    ).toBe(true);
+
+    // Allowed when explicitly opted out or when boss is resolved
+    expect(
+      validateDungeonFloor(displacedBossFloor, {
+        allowBossOutsideStairs: true,
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateDungeonFloor(markEncounterResolved(displacedBossFloor, boss.id)).ok,
+    ).toBe(true);
+
+    // 3. Sanctuary inside spawnRoom on multi-room floor
+    const baseSpawnRoom = base.rooms.find((r) => r.kind === 'spawn')!;
+    const sanctuary0 = base.sanctuaries![0]!;
+    const spawnSancTile: Point =
+      baseSpawnRoom.x !== base.playerPos.x || baseSpawnRoom.y !== base.playerPos.y
+        ? { x: baseSpawnRoom.x, y: baseSpawnRoom.y }
+        : { x: baseSpawnRoom.x + 1, y: baseSpawnRoom.y };
+
+    const sanctuaryInSpawnFloor: DungeonFloor = deepFreeze({
+      ...base,
+      sanctuaries: [{ ...sanctuary0, pos: spawnSancTile }],
+    });
+    const sancInSpawnRes = validateDungeonFloor(sanctuaryInSpawnFloor);
+    expect(sancInSpawnRes.ok).toBe(false);
+    expect(
+      sancInSpawnRes.errors.some(
+        (e) => e.includes('Sanctuary') && e.includes('spawn room'),
+      ),
+    ).toBe(true);
+    expect(
+      validateDungeonFloor(sanctuaryInSpawnFloor, {
+        allowSanctuaryInSpawn: true,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it('[P0-1] re-exports themes API from dungeon barrel and generates 1000/1000 valid five-floor structural profiles with 3F/5F boss halls', () => {
+    // Barrel re-exports from ./themes
+    expect(typeof dungeonModule.getFloorStructuralProfile).toBe('function');
+    expect(typeof dungeonModule.computeFloorVisionRadius).toBe('function');
+    expect(typeof dungeonModule.computeFloorAggroRadius).toBe('function');
+    expect(typeof dungeonModule.createPatrolLanterns).toBe('function');
+    expect(typeof dungeonModule.buildCorrodeTideMask).toBe('function');
+    expect(dungeonModule.FLOOR_STRUCTURAL_PROFILES).toBeDefined();
+
+    const perFloorAspectSum: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    const perFloorCorridorEncSum: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    const perFloorCount: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    const perFloorLayouts: Record<number, Set<string>> = {
+      1: new Set(),
+      2: new Set(),
+      3: new Set(),
+      4: new Set(),
+      5: new Set(),
+    };
+
+    let f3QualifiedBossHalls = 0;
+    let f5QualifiedBossHalls = 0;
+
+    for (let i = 0; i < SEEDS_1000.length; i++) {
+      const floorIndex = (i % 5) + 1;
+      const floor = generateDungeonFloor(createTestRng(SEEDS_1000[i]!), {
+        floorIndex,
+        useFloorProfile: true,
+        includeSanctuary: true,
+        includeVault: true,
+      });
+
+      const res = validateDungeonFloor(floor, {
+        requireBossHall: true,
+      });
+      expect(res.ok).toBe(true);
+      expect(res.errors).toEqual([]);
+
+      const metrics = res.metrics;
+      perFloorCount[floorIndex] = (perFloorCount[floorIndex] ?? 0) + 1;
+      perFloorAspectSum[floorIndex] =
+        (perFloorAspectSum[floorIndex] ?? 0) + metrics.meanRoomAspectRatio;
+      perFloorCorridorEncSum[floorIndex] =
+        (perFloorCorridorEncSum[floorIndex] ?? 0) + metrics.corridorEncounterCount;
+
+      if ((perFloorCount[floorIndex] ?? 0) <= 50) {
+        perFloorLayouts[floorIndex]?.add(renderDungeonAscii(floor, 'full'));
+      }
+
+      if (floorIndex === 2) {
+        expect(floor.visionRadius).toBe(5);
+      } else {
+        expect(floor.visionRadius).toBe(7);
+      }
+
+      if (floorIndex === 3) {
+        expect(floor.isBossFloor).toBe(true);
+        if (
+          metrics.stairsRoomWidth >= 9 &&
+          metrics.stairsRoomHeight >= 7 &&
+          metrics.stairsRoomPillarCount >= 4
+        ) {
+          f3QualifiedBossHalls++;
+        }
+      } else if (floorIndex === 5) {
+        expect(floor.isBossFloor).toBe(true);
+        if (
+          metrics.stairsRoomWidth >= 10 &&
+          metrics.stairsRoomHeight >= 7 &&
+          metrics.stairsRoomPillarCount >= 4
+        ) {
+          f5QualifiedBossHalls++;
+        }
+        for (const enc of floor.encounters) {
+          expect(enc.aggroRadius).toBe(enc.tier === 'boss' ? 8 : 7);
+        }
+      } else {
+        expect(floor.isBossFloor).toBe(false);
+        for (const enc of floor.encounters) {
+          expect(enc.aggroRadius).toBe(6);
+        }
+        if (floorIndex === 4) {
+          expect(metrics.corridorEncounterCount).toBeGreaterThanOrEqual(1);
+        }
+      }
+    }
+
+    const avgAspect1F = (perFloorAspectSum[1] ?? 0) / (perFloorCount[1] ?? 1);
+    const avgAspect2F = (perFloorAspectSum[2] ?? 0) / (perFloorCount[2] ?? 1);
+    const avgCorridor1F = (perFloorCorridorEncSum[1] ?? 0) / (perFloorCount[1] ?? 1);
+    const avgCorridor4F = (perFloorCorridorEncSum[4] ?? 0) / (perFloorCount[4] ?? 1);
+
+    expect(avgAspect2F).toBeGreaterThan(avgAspect1F + 0.15);
+    expect(f3QualifiedBossHalls).toBe(200);
+    expect(f5QualifiedBossHalls).toBe(200);
+    expect(avgCorridor4F).toBeGreaterThan(avgCorridor1F + 0.5);
+
+    for (const f of [1, 2, 3, 4, 5]) {
+      expect(perFloorLayouts[f]?.size ?? 0).toBeGreaterThanOrEqual(45);
+    }
+  });
+
+  it('[P0-1] supports compact 18x14 & constant-RNG floors under useFloorProfile, preserves default-mode byte parity, and catches requireBossHall violations', () => {
+    const zeroRng: DungeonRng = { nextFloat: () => 0, nextInt: (min) => min };
+    const maxRng: DungeonRng = { nextFloat: () => 0.999999, nextInt: (_min, max) => max };
+
+    for (const rng of [zeroRng, maxRng]) {
+      for (const floorIndex of [1, 2, 3, 4, 5]) {
+        const compact = generateDungeonFloor(rng, {
+          width: 18,
+          height: 14,
+          floorIndex,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+        });
+        const res = validateDungeonFloor(compact, {
+          requireBossHall: true,
+        });
+        expect(res.ok).toBe(true);
+        expect(res.errors).toEqual([]);
+      }
+    }
+
+    // Default vs explicit useFloorProfile: false byte-identical
+    for (let floorIndex = 1; floorIndex <= 5; floorIndex++) {
+      const a = generateDungeonFloor(createTestRng(777 * floorIndex), { floorIndex });
+      const b = generateDungeonFloor(createTestRng(777 * floorIndex), {
+        floorIndex,
+        useFloorProfile: false,
+      });
+      expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+    }
+
+    // requireBossHall negative checks on 3F & 5F
+    const f3 = generateDungeonFloor(createTestRng(33033), {
+      floorIndex: 3,
+      useFloorProfile: true,
+    });
+    expect(validateDungeonFloor(f3, { requireBossHall: true }).ok).toBe(true);
+
+    const f3Stairs = f3.rooms.find((r) => r.kind === 'stairs')!;
+    // 1. Remove all interior pillars from 3F boss hall -> fails requireBossHall
+    const noPillarTiles = f3.tiles.slice();
+    let firstPillarIdx = -1;
+    for (let y = f3Stairs.y + 1; y < f3Stairs.y + f3Stairs.height - 1; y++) {
+      for (let x = f3Stairs.x + 1; x < f3Stairs.x + f3Stairs.width - 1; x++) {
+        const idx = y * f3.width + x;
+        if (noPillarTiles[idx] === 'wall') {
+          if (firstPillarIdx === -1) firstPillarIdx = idx;
+          noPillarTiles[idx] = 'floor';
+        }
+      }
+    }
+    expect(firstPillarIdx).toBeGreaterThan(-1);
+    const noPillarRes = validateDungeonFloor(
+      deepFreeze({ ...f3, tiles: noPillarTiles }),
+      { requireBossHall: true },
+    );
+    expect(noPillarRes.ok).toBe(false);
+    expect(noPillarRes.errors.some((e) => e.includes('pillar'))).toBe(true);
+
+    // 2. Break symmetry by removing only 1 pillar -> fails requireBossHall
+    const asymTiles = f3.tiles.slice();
+    asymTiles[firstPillarIdx] = 'floor';
+    const asymRes = validateDungeonFloor(
+      deepFreeze({ ...f3, tiles: asymTiles }),
+      { requireBossHall: true },
+    );
+    expect(asymRes.ok).toBe(false);
+    expect(
+      asymRes.errors.some((e) => e.includes('pillar') || e.includes('symmetric')),
+    ).toBe(true);
+
+    // 3. Undersized 5F boss hall (e.g. legacy 5F floor with small stairsRoom) -> fails requireBossHall
+    const legacyF5 = generateDungeonFloor(createTestRng(55055), {
+      floorIndex: 5,
+      isBossFloor: true,
+    });
+    const legacyF5Res = validateDungeonFloor(legacyF5, {
+      requireBossHall: true,
+    });
+    expect(legacyF5Res.ok).toBe(false);
+
+    // 4. Adding an extra off-axis asymmetric 5th pillar to a valid 4-pillar boss hall -> fails symmetry check
+    const extraAsymTiles = f3.tiles.slice();
+    const extraPillarPos: Point = { x: f3Stairs.x + 1, y: f3Stairs.y + 2 };
+    extraAsymTiles[extraPillarPos.y * f3.width + extraPillarPos.x] = 'wall';
+    const extraAsymRes = validateDungeonFloor(
+      deepFreeze({ ...f3, tiles: extraAsymTiles }),
+      { requireBossHall: true },
+    );
+    expect(extraAsymRes.ok).toBe(false);
+    expect(extraAsymRes.errors.some((e) => e.includes('symmetric'))).toBe(true);
+
+    // 5. Explicit config overrides (visionRadius, isBossFloor, targetRooms) honored under useFloorProfile
+    const overrideF2 = generateDungeonFloor(createTestRng(22022), {
+      floorIndex: 2,
+      useFloorProfile: true,
+      visionRadius: 9,
+      targetRooms: 6,
+    });
+    expect(overrideF2.visionRadius).toBe(9);
+    expect(overrideF2.rooms.length).toBeLessThanOrEqual(6);
+    expect(validateDungeonFloor(overrideF2).ok).toBe(true);
+
+    const overrideF3NonBoss = generateDungeonFloor(createTestRng(33034), {
+      floorIndex: 3,
+      useFloorProfile: true,
+      isBossFloor: false,
+    });
+    expect(overrideF3NonBoss.isBossFloor).toBe(false);
+    expect(overrideF3NonBoss.stairsUnlocked).toBe(true);
+    expect(overrideF3NonBoss.encounters.some((e) => e.tier === 'boss')).toBe(false);
+    expect(validateDungeonFloor(overrideF3NonBoss, { requireBossHall: true }).ok).toBe(true);
+
+    // 6. Tight boundary dimensions (19x14, 20x15, 22x16) preserve boss halls cleanly under requireBossHall
+    for (const [w, h] of [
+      [19, 14],
+      [20, 15],
+      [22, 16],
+    ] as const) {
+      for (const floorIndex of [3, 5]) {
+        const tight = generateDungeonFloor(createTestRng(w * 997 + h * 31 + floorIndex), {
+          width: w,
+          height: h,
+          floorIndex,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+        });
+        const tightRes = validateDungeonFloor(tight, { requireBossHall: true });
+        expect(tightRes.ok).toBe(true);
+        expect(tightRes.errors).toEqual([]);
+      }
+    }
+
+    // 7. validateDungeonBatch forwards requireBossHall cleanly
+    const batchProfileReport = validateDungeonBatch(
+      SEEDS_1000.slice(0, 100),
+      (seed, idx) =>
+        generateDungeonFloor(createTestRng(seed), {
+          floorIndex: (idx % 5) + 1,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+        }),
+      { requireBossHall: true },
+    );
+    expect(batchProfileReport.passedSeeds).toBe(100);
+    expect(batchProfileReport.failedSeeds).toBe(0);
+
+    // 8. Generator sanitizes whitespace-only speciesPool / eliteSpeciesPool / bossSpeciesId
+    for (const badSpeciesCfg of [
+      { floorIndex: 3, useFloorProfile: true, bossSpeciesId: '   ' },
+      { floorIndex: 2, useFloorProfile: true, speciesPool: ['   ', '\t'] },
+      { floorIndex: 2, useFloorProfile: true, eliteSpeciesPool: ['  '] },
+    ] as const) {
+      const sanitizedFloor = generateDungeonFloor(createTestRng(424242), {
+        ...badSpeciesCfg,
+        includeSanctuary: true,
+        includeVault: true,
+      });
+      const sanitizedRes = validateDungeonFloor(sanitizedFloor, {
+        requireBossHall: true,
+      });
+      expect(sanitizedRes.ok).toBe(true);
+      expect(sanitizedRes.errors).toEqual([]);
+    }
+
+    // 9. Extreme dimensions (120x80, 18x80, 120x14, 24x17) & out-of-range floorIndex + themes integration
+    for (const [w, h] of [
+      [120, 80],
+      [18, 80],
+      [120, 14],
+      [24, 17],
+    ] as const) {
+      for (const floorIndex of [3, 5]) {
+        const extreme = generateDungeonFloor(createTestRng(w * 31 + h * 17 + floorIndex), {
+          width: w,
+          height: h,
+          floorIndex,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+        });
+        expect(validateDungeonFloor(extreme, { requireBossHall: true }).ok).toBe(true);
+      }
+    }
+    for (const fi of [0, -2, Number.NaN, 99]) {
+      const f = generateDungeonFloor(createTestRng(9911), {
+        floorIndex: fi,
+        useFloorProfile: true,
+        includeSanctuary: true,
+        includeVault: true,
+      });
+      expect(validateDungeonFloor(f, { requireBossHall: true }).ok).toBe(true);
+    }
+
+    // 10. 3F patrol lanterns + 4F corrode tide & guaranteed corridor chokepoint preservation with vault enabled
+    for (let i = 0; i < 20; i++) {
+      const seed = SEEDS_1000[i]!;
+      const f3Prof = generateDungeonFloor(createTestRng(seed), {
+        floorIndex: 3,
+        useFloorProfile: true,
+        includeSanctuary: true,
+        includeVault: true,
+      });
+      const lanterns = dungeonModule.createPatrolLanterns(f3Prof);
+      expect(lanterns.length).toBeGreaterThanOrEqual(1);
+      const litF3 = dungeonModule.applyPatrolLanternVisibility(
+        f3Prof,
+        dungeonModule.advancePatrolLanterns(lanterns, 2),
+      );
+      expect(validateDungeonFloor(litF3, { requireBossHall: true }).ok).toBe(true);
+
+      const f4Prof = generateDungeonFloor(createTestRng(seed), {
+        floorIndex: 4,
+        useFloorProfile: true,
+        includeSanctuary: true,
+        includeVault: true,
+      });
+      const f4Val = validateDungeonFloor(f4Prof, { requireBossHall: true });
+      expect(f4Val.ok).toBe(true);
+      expect(f4Val.metrics.corridorEncounterCount).toBeGreaterThanOrEqual(1);
+      const tideMask = dungeonModule.buildCorrodeTideMask(f4Prof);
+      expect(tideMask.some(Boolean)).toBe(true);
+      const surgeState = dungeonModule.evaluateCorrodeTide(f4Prof, 3, tideMask);
+      expect(surgeState.phase).toBe('surge');
+    }
   });
 });

@@ -6,6 +6,7 @@
  * and zero mutable module state.
  */
 
+import { getFloorStructuralProfile } from './themes';
 import type {
   DungeonFloor,
   EncounterAiState,
@@ -19,6 +20,9 @@ import type {
 export interface ValidateDungeonOptions {
   readonly allowEncountersInSpawn?: boolean;
   readonly allowPlayerOutsideSpawn?: boolean;
+  readonly allowBossOutsideStairs?: boolean;
+  readonly allowSanctuaryInSpawn?: boolean;
+  readonly requireBossHall?: boolean;
 }
 
 export interface DungeonMetricRange {
@@ -37,6 +41,11 @@ export interface DungeonFloorMetrics {
   readonly sanctuaryCount: number;
   readonly vaultCount: number;
   readonly hasDetourLoop: boolean;
+  readonly stairsRoomWidth: number;
+  readonly stairsRoomHeight: number;
+  readonly stairsRoomPillarCount: number;
+  readonly meanRoomAspectRatio: number;
+  readonly corridorEncounterCount: number;
 }
 
 export interface DungeonValidationResult {
@@ -392,6 +401,9 @@ export function validateDungeonFloor(
   const { width, height, tiles, visible, explored, rooms } = floor;
   const allowEncountersInSpawn = options?.allowEncountersInSpawn === true;
   const allowPlayerOutsideSpawn = options?.allowPlayerOutsideSpawn === true;
+  const allowBossOutsideStairs = options?.allowBossOutsideStairs === true;
+  const allowSanctuaryInSpawn = options?.allowSanctuaryInSpawn === true;
+  const requireBossHall = options?.requireBossHall === true;
 
   // 1. Dimensions, floor metadata, and flat array length checks.
   const widthValid = Number.isInteger(width) && width >= 1;
@@ -795,6 +807,8 @@ export function validateDungeonFloor(
   }
 
   // Sanctuaries (optional)
+  const uniqueSpawnRoomForEntities = spawnRooms.length === 1 ? spawnRooms[0] : undefined;
+  const uniqueStairsRoomForEntities = stairsRooms.length === 1 ? stairsRooms[0] : undefined;
   const sanctuaries = floor.sanctuaries ?? [];
   const seenSanctuaryIds = new Set<string>();
   for (const sanctuary of sanctuaries) {
@@ -804,6 +818,17 @@ export function validateDungeonFloor(
       errors.push(`Duplicate sanctuary id: "${sanctuary.id}"`);
     } else {
       seenSanctuaryIds.add(sanctuary.id);
+    }
+    if (
+      !allowSanctuaryInSpawn &&
+      rooms.length >= 2 &&
+      uniqueSpawnRoomForEntities !== undefined &&
+      isRoomGeometryValid(uniqueSpawnRoomForEntities) &&
+      isPointInRoom(sanctuary.pos, uniqueSpawnRoomForEntities)
+    ) {
+      errors.push(
+        `Sanctuary "${sanctuary.id}" at (${sanctuary.pos.x}, ${sanctuary.pos.y}) cannot be placed inside the spawn room`,
+      );
     }
     checkEntityPosition(`sanctuary "${sanctuary.id}"`, sanctuary.pos, true);
   }
@@ -831,6 +856,7 @@ export function validateDungeonFloor(
   const seenEncounterIds = new Set<string>();
   let bossCount = 0;
   let unresolvedBossCount = 0;
+  let corridorEncounterCount = 0;
 
   for (const enc of floor.encounters) {
     if (enc.id.length === 0) {
@@ -839,6 +865,9 @@ export function validateDungeonFloor(
       errors.push(`Duplicate encounter id: "${enc.id}"`);
     } else {
       seenEncounterIds.add(enc.id);
+    }
+    if (typeof enc.speciesId !== 'string' || enc.speciesId.trim().length === 0) {
+      errors.push(`Encounter "${enc.id}" has empty or invalid speciesId`);
     }
     if (!isValidEncounterTier(enc.tier)) {
       errors.push(`Encounter "${enc.id}" has invalid tier "${String(enc.tier)}"`);
@@ -853,10 +882,29 @@ export function validateDungeonFloor(
         `Encounter "${enc.id}" has invalid aggroRadius: ${String(enc.aggroRadius)}`,
       );
     }
+    if (
+      gridUsable &&
+      isPointInBounds(enc.pos, width, height) &&
+      tiles[enc.pos.y * width + enc.pos.x] === 'corridor'
+    ) {
+      corridorEncounterCount++;
+    }
     if (enc.tier === 'boss') {
       bossCount++;
       if (!enc.resolved) {
         unresolvedBossCount++;
+        if (
+          !allowBossOutsideStairs &&
+          floor.isBossFloor &&
+          rooms.length >= 2 &&
+          uniqueStairsRoomForEntities !== undefined &&
+          isRoomGeometryValid(uniqueStairsRoomForEntities) &&
+          !isPointInRoom(enc.pos, uniqueStairsRoomForEntities)
+        ) {
+          errors.push(
+            `Unresolved boss encounter "${enc.id}" at (${enc.pos.x}, ${enc.pos.y}) is outside stairs room #${uniqueStairsRoomForEntities.id}`,
+          );
+        }
       }
     }
     if (!enc.resolved && !allowEncountersInSpawn) {
@@ -979,6 +1027,108 @@ export function validateDungeonFloor(
     ? detectDetourLoop(width, height, rooms, dist)
     : false;
 
+  // 10. Room proportion & boss-hall structural metrics (+ optional strict boss-hall contract).
+  let validRoomCount = 0;
+  let roomAspectSum = 0;
+  for (const room of rooms) {
+    if (!isRoomGeometryValid(room)) continue;
+    validRoomCount++;
+    roomAspectSum +=
+      Math.max(room.width, room.height) / Math.min(room.width, room.height);
+  }
+  const meanRoomAspectRatio =
+    validRoomCount > 0 ? roomAspectSum / validRoomCount : 0;
+
+  let stairsRoomWidth = 0;
+  let stairsRoomHeight = 0;
+  let stairsRoomPillarCount = 0;
+  const stairsRoomInteriorPillars: Point[] = [];
+
+  if (
+    uniqueStairsRoomForEntities !== undefined &&
+    isRoomGeometryValid(uniqueStairsRoomForEntities)
+  ) {
+    stairsRoomWidth = uniqueStairsRoomForEntities.width;
+    stairsRoomHeight = uniqueStairsRoomForEntities.height;
+    if (gridUsable) {
+      const innerMinX = Math.max(0, uniqueStairsRoomForEntities.x + 1);
+      const innerMaxX = Math.min(
+        width - 1,
+        uniqueStairsRoomForEntities.x + uniqueStairsRoomForEntities.width - 2,
+      );
+      const innerMinY = Math.max(0, uniqueStairsRoomForEntities.y + 1);
+      const innerMaxY = Math.min(
+        height - 1,
+        uniqueStairsRoomForEntities.y + uniqueStairsRoomForEntities.height - 2,
+      );
+      for (let y = innerMinY; y <= innerMaxY; y++) {
+        const rowOffset = y * width;
+        for (let x = innerMinX; x <= innerMaxX; x++) {
+          if (tiles[rowOffset + x] === 'wall') {
+            stairsRoomPillarCount++;
+            stairsRoomInteriorPillars.push({ x, y });
+          }
+        }
+      }
+    }
+  }
+
+  if (requireBossHall && floor.isBossFloor && gridUsable) {
+    const bossHallSpec = getFloorStructuralProfile(floor.floorIndex).bossHall;
+    if (
+      bossHallSpec !== null &&
+      width >= bossHallSpec.minWidth + 4 &&
+      height >= bossHallSpec.minHeight + 4
+    ) {
+      if (
+        uniqueStairsRoomForEntities === undefined ||
+        !isRoomGeometryValid(uniqueStairsRoomForEntities)
+      ) {
+        errors.push(
+          `Boss hall validation failed: floor ${floor.floorIndex} is missing a unique valid stairs room`,
+        );
+      } else {
+        if (
+          uniqueStairsRoomForEntities.width < bossHallSpec.minWidth ||
+          uniqueStairsRoomForEntities.height < bossHallSpec.minHeight
+        ) {
+          errors.push(
+            `Boss hall room #${uniqueStairsRoomForEntities.id} dimensions ${uniqueStairsRoomForEntities.width}x${uniqueStairsRoomForEntities.height} are smaller than required ${bossHallSpec.minWidth}x${bossHallSpec.minHeight} for floor ${floor.floorIndex}`,
+          );
+        }
+        if (bossHallSpec.symmetricPillars) {
+          if (stairsRoomPillarCount < 4) {
+            errors.push(
+              `Boss hall room #${uniqueStairsRoomForEntities.id} has ${stairsRoomPillarCount} interior pillar(s), expected at least 4 symmetric pillars`,
+            );
+          }
+          const xMin = uniqueStairsRoomForEntities.x;
+          const xMax =
+            uniqueStairsRoomForEntities.x + uniqueStairsRoomForEntities.width - 1;
+          const yMin = uniqueStairsRoomForEntities.y;
+          const yMax =
+            uniqueStairsRoomForEntities.y + uniqueStairsRoomForEntities.height - 1;
+          for (const pillar of stairsRoomInteriorPillars) {
+            const mirrorX = xMin + xMax - pillar.x;
+            const mirrorY = yMin + yMax - pillar.y;
+            const hasHorizontalMirror =
+              isPointInBounds({ x: mirrorX, y: pillar.y }, width, height) &&
+              tiles[pillar.y * width + mirrorX] === 'wall';
+            const hasVerticalMirror =
+              isPointInBounds({ x: pillar.x, y: mirrorY }, width, height) &&
+              tiles[mirrorY * width + pillar.x] === 'wall';
+            if (!hasHorizontalMirror || !hasVerticalMirror) {
+              errors.push(
+                `Boss hall room #${uniqueStairsRoomForEntities.id} interior pillars are not horizontally and vertically symmetric (first mismatch at (${pillar.x}, ${pillar.y}))`,
+              );
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
   const metrics: DungeonFloorMetrics = {
     roomCount: rooms.length,
     roomKindCounts,
@@ -989,6 +1139,11 @@ export function validateDungeonFloor(
     sanctuaryCount: sanctuaries.length,
     vaultCount: vaults.length,
     hasDetourLoop,
+    stairsRoomWidth,
+    stairsRoomHeight,
+    stairsRoomPillarCount,
+    meanRoomAspectRatio,
+    corridorEncounterCount,
   };
 
   return {
@@ -1039,6 +1194,7 @@ function finalizeRange(acc: MetricAccumulator): DungeonMetricRange {
 export function validateDungeonBatch(
   seeds: readonly number[],
   generateForSeed: (seed: number, index: number) => DungeonFloor,
+  options?: ValidateDungeonOptions,
 ): DungeonBatchReport {
   const totalSeeds = seeds.length;
   let passedSeeds = 0;
@@ -1066,7 +1222,7 @@ export function validateDungeonBatch(
     const seed = seeds[i];
     if (seed === undefined) continue;
     const floor = generateForSeed(seed, i);
-    const result = validateDungeonFloor(floor);
+    const result = validateDungeonFloor(floor, options);
 
     if (result.ok) {
       passedSeeds++;
