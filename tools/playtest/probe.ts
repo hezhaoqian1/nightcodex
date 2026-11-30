@@ -107,6 +107,9 @@ export interface DomSnapshot {
   readonly relicIds: readonly string[];
   readonly codexPactedCount: number | null;
   readonly minimapHidden: boolean;
+  readonly floorTelemetryVisible?: boolean;
+  readonly floorTelemetryVaultCount?: number;
+  readonly floorTelemetryTrapCount?: number;
   readonly playerX: number | null;
   readonly playerY: number | null;
   readonly motionBtnText: string;
@@ -445,7 +448,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
   const checkBindingBarFull = () => {
     const bar = document.querySelector('.nc-binding-bar');
-    return Boolean(bar && !bar.hidden && bar.style.opacity === '');
+    return Boolean(bar && !bar.hidden && bar.style.opacity === '' && bar.style.pointerEvents !== 'none');
   };
 
   const disconnectBindingBarObserver = () => {
@@ -751,6 +754,18 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
     const minimapPanel = document.querySelector('.nc-minimap-panel');
     const minimapHidden = minimapPanel ? Boolean(minimapPanel.hidden) : true;
+    const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
+    const floorTelemetryVisible = Boolean(
+      floorTelemetryEl &&
+        !floorTelemetryEl.hidden &&
+        !(typeof floorTelemetryEl.closest === 'function' && floorTelemetryEl.closest('[hidden]')),
+    );
+    const vaultChipEl = floorTelemetryVisible ? floorTelemetryEl.querySelector('.nc-floor-chip--vault') : null;
+    const vaultChipMatch = vaultChipEl ? /宝库\\s*(\\d+)/.exec(String(vaultChipEl.textContent || '')) : null;
+    const floorTelemetryVaultCount = vaultChipMatch ? Number.parseInt(vaultChipMatch[1], 10) : 0;
+    const trapChipEl = floorTelemetryVisible ? floorTelemetryEl.querySelector('.nc-floor-chip--trap') : null;
+    const trapChipMatch = trapChipEl ? /机关\\s*(\\d+)/.exec(String(trapChipEl.textContent || '')) : null;
+    const floorTelemetryTrapCount = trapChipMatch ? Number.parseInt(trapChipMatch[1], 10) : 0;
     const coordEl = document.querySelector('.nc-minimap-coord');
     const minimapCoordText = coordEl ? String(coordEl.textContent || '').trim() : '';
     const coordMatch = /\\(\\s*(-?\\d+)\\s*,\\s*(-?\\d+)\\s*\\)/.exec(minimapCoordText);
@@ -842,6 +857,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       relicIds,
       codexPactedCount,
       minimapHidden,
+      floorTelemetryVisible,
+      floorTelemetryVaultCount,
+      floorTelemetryTrapCount,
       playerX,
       playerY,
       motionBtnText,
@@ -997,7 +1015,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const rawHudThreshold = Number(exactHudThresholdMs);
       const total = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 1020;
       const hudThreshold =
-        Number.isFinite(rawHudThreshold) && rawHudThreshold >= 0 ? rawHudThreshold : 764;
+        Number.isFinite(rawHudThreshold) && rawHudThreshold >= 0 ? rawHudThreshold : 820;
       const rawUnlock =
         meta && meta.expectedInputUnlockMs !== undefined ? Number(meta.expectedInputUnlockMs) : total;
       const expectedInputUnlockMs =
