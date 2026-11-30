@@ -1163,10 +1163,10 @@ function buildUnlockNoticeFromRule(rule: UnlockRuleDef): MetaUnlockNotice {
 }
 
 function normalizePrevMetaForNonTerminal(
-  prevMeta: MetaProgress | null,
+  prevMeta: MetaProgress | null | undefined,
   pack: ContentPack,
 ): MetaProgress {
-  if (prevMeta === null) {
+  if (!isRecordObject(prevMeta)) {
     return createDefaultMetaProgress(pack);
   }
   const unlockedRelicIds: string[] = [];
@@ -1360,10 +1360,9 @@ export function settleRunToMeta(
     0,
     mergedCodex.pactedSpeciesCount - newlyPactedSpeciesIds.length,
   );
-  const rawPrevCodexBound =
-    prevMeta === null
-      ? 0
-      : safeNonNegInt(isRecordObject(prevMeta.codex) ? prevMeta.codex.pactedSpeciesCount : 0);
+  const rawPrevCodexBound = !isRecordObject(prevMeta)
+    ? 0
+    : safeNonNegInt(isRecordObject(prevMeta.codex) ? prevMeta.codex.pactedSpeciesCount : 0);
   const codexBoundBefore = Math.min(maxPossibleBefore, rawPrevCodexBound);
 
   const lastRunSummary: HubLastRunSummary = {

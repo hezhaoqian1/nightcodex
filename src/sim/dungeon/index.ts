@@ -23,6 +23,8 @@ export type {
   SanctuaryNode,
   ShrineNode,
   TileKind,
+  TrapKind,
+  TrapNode,
   VaultNode,
 } from './types';
 
@@ -35,6 +37,8 @@ export {
   markEncounterResolved,
   markSanctuaryUsed,
   markShrineClaimed,
+  markTrapDisarmed,
+  markTrapTriggered,
   markVaultOpened,
   movePlayer,
 } from './movement';

@@ -35,6 +35,17 @@ export interface DungeonRenderCell {
   readonly hasLantern: boolean;
 }
 
+export interface PatrolLanternRenderItem {
+  readonly x: number;
+  readonly y: number;
+  readonly lightRadius?: number;
+}
+
+export interface CorrodeTideRenderState {
+  readonly phase: 'calm' | 'warning' | 'surge';
+  readonly floodedMask: readonly boolean[];
+}
+
 export interface DungeonRenderView {
   readonly floor?: number;
   readonly width: number;
@@ -42,6 +53,8 @@ export interface DungeonRenderView {
   readonly playerX: number;
   readonly playerY: number;
   readonly cells: readonly DungeonRenderCell[];
+  readonly patrolLanterns?: readonly PatrolLanternRenderItem[];
+  readonly corrodeTide?: CorrodeTideRenderState;
 }
 
 export interface TileRenderInput {
@@ -101,6 +114,28 @@ const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
   marker: 'none',
   hasLantern: false,
 };
+
+interface ResolvedPatrolLantern {
+  x: number;
+  y: number;
+  lightRadius: number;
+  phaseIndex: number;
+}
+
+/** Reusable scratch pool and active list for 3F visible patrol lanterns (zero per-frame heap allocations). */
+const SCRATCH_PATROL_LANTERN_POOL: ResolvedPatrolLantern[] = [];
+const SCRATCH_VISIBLE_PATROL_LANTERNS: ResolvedPatrolLantern[] = [];
+
+/** Reusable scratch list of currently visible walkable tiles flooded by 4F corrosive tide. */
+const SCRATCH_FLOODED_VISIBLE_CELLS: DungeonRenderCell[] = [];
+
+/** Precomputed unit vertices for an 8-sided chamfered antique-bronze hanging ritual lantern. */
+const PATROL_LANTERN_OCT_X: readonly number[] = Object.freeze(
+  Array.from({ length: 8 }, (_, k) => Math.cos(k * (Math.PI * 0.25) + Math.PI * 0.125)),
+);
+const PATROL_LANTERN_OCT_Y: readonly number[] = Object.freeze(
+  Array.from({ length: 8 }, (_, k) => Math.sin(k * (Math.PI * 0.25) + Math.PI * 0.125)),
+);
 /** Subtle slab wash alphas blended over `PALETTE.bgIndigo` using `PALETTE.bgPanel`. */
 const FLOOR_WASH_ALPHAS = [0, 0.28, 0.54] as const;
 
@@ -195,6 +230,11 @@ const MARKER_SEAL_STYLES: Readonly<Record<ActiveRoomMarker, MarkerSealStyle>> = 
   sanctuary: { ringAccent: PALETTE.jadeBright },
   exit: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
   boss: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
+  vault: { ringAccent: PALETTE.amberBright },
+  trap: { ringAccent: PALETTE.dangerCoral },
+  altar: { ringAccent: PALETTE.weaknessViolet },
+  elite: { ringAccent: PALETTE.foeOchre },
+  secret: { ringAccent: PALETTE.jadeBright },
 };
 
 function normalizeTime(timeSec?: number): number {
@@ -885,6 +925,9 @@ function drawFloorRoomSeal(
   }
 
   const style = MARKER_SEAL_STYLES[tile.marker];
+  if (style === undefined) {
+    return;
+  }
   const scale = size / TILE_METRICS.size;
   const cx = x + size * 0.5;
   const cy = y + size * 0.5;
@@ -1580,15 +1623,22 @@ function fillViewportVignetteGradient(
   const cx = width * 0.5;
   const cy = height * 0.5;
   const isCloisterMist = floor === 2;
-  const innerR = Math.max(1, Math.min(width, height) * (isCloisterMist ? 0.3 : 0.36));
+  const isBellGallery = floor === 5;
+  const innerRatio = isCloisterMist ? 0.3 : isBellGallery ? 0.34 : 0.36;
+  const innerR = Math.max(1, Math.min(width, height) * innerRatio);
   const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
 
   const vignette = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
   if (isCloisterMist) {
     vignette.addColorStop(0, withAlpha(abyssBg, 0));
     vignette.addColorStop(0.58, withAlpha(palette.wallFace, 0.14));
-    vignette.addColorStop(0.82, withAlpha(abyssBg, 0.44));
-    vignette.addColorStop(1, withAlpha(abyssBg, 0.7));
+    vignette.addColorStop(0.82, withAlpha(abyssBg, 0.36));
+    vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
+  } else if (isBellGallery) {
+    vignette.addColorStop(0, withAlpha(abyssBg, 0));
+    vignette.addColorStop(0.64, withAlpha(palette.wallFace, 0.14));
+    vignette.addColorStop(0.86, withAlpha(abyssBg, 0.38));
+    vignette.addColorStop(1, withAlpha(abyssBg, 0.66));
   } else {
     vignette.addColorStop(0, withAlpha(abyssBg, 0));
     vignette.addColorStop(0.62, withAlpha(abyssBg, 0.08));
@@ -1720,20 +1770,23 @@ function fillLocalLinearGradientRect(
   ctx.restore();
 }
 
-// Packed per-cell static-cache state (1 byte per grid cell):
-//   bit 7 (0x80): cell present in dungeon.cells (1 = present, 0 = absent)
-//   bit 6 (0x40): hasLantern (0 | 1)
-//   bits 5..3 (0x38): marker code (0..7)
-//   bits 2..1 (0x06): fog code (0 = hidden, 1 = explored, 2 = visible)
-//   bit 0 (0x01): walkable (0 | 1)
-const CELL_STATE_PRESENT = 0x80;
+// Packed per-cell static-cache state (2 bytes per grid cell in Uint16Array):
+//   bit 8 (0x100): cell present in dungeon.cells (1 = present, 0 = absent)
+//   bit 7 (0x080): hasLantern (0 | 1)
+//   bits 6..3 (0x078): marker code (0..15; 0..11 RoomMarker values, 15 fallback)
+//   bits 2..1 (0x006): fog code (0 = hidden, 1 = explored, 2 = visible)
+//   bit 0 (0x001): walkable (0 | 1)
+const CELL_STATE_PRESENT = 0x100;
+const CELL_STATE_LANTERN_MASK = 0x80;
 const CELL_STATE_FOG_MASK = 0x06;
 const CELL_STATE_WALKABLE_MASK = 0x01;
-const CELL_STATE_NEIGHBOR_MASK = 0x87; // present | fog | walkable (all fields read by Pass 2 cardinal neighbors)
+const CELL_STATE_NEIGHBOR_MASK =
+  CELL_STATE_PRESENT | CELL_STATE_FOG_MASK | CELL_STATE_WALKABLE_MASK; // 0x107: present | fog | walkable (all fields read by Pass 2 cardinal neighbors)
 const MAX_CACHED_GRID_CELLS = 65536;
 const INCREMENTAL_DIRTY_FLOOR_RATIO = 0.4;
 const INCREMENTAL_WALKABLE_DIFF_RATIO = 0.1;
 const EMPTY_UINT8 = new Uint8Array(0);
+const EMPTY_UINT16 = new Uint16Array(0);
 
 function encodeFogCode(fog: FogState): number {
   return fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
@@ -1755,18 +1808,28 @@ function encodeMarkerCode(marker: RoomMarker): number {
       return 5;
     case 'boss':
       return 6;
-    default:
+    case 'vault':
       return 7;
+    case 'trap':
+      return 8;
+    case 'altar':
+      return 9;
+    case 'elite':
+      return 10;
+    case 'secret':
+      return 11;
+    default:
+      return 15;
   }
 }
 
 function packCellState(cell: DungeonRenderCell): number {
   return (
     CELL_STATE_PRESENT |
-    (cell.hasLantern ? 0x40 : 0) |
-    ((encodeMarkerCode(cell.marker) & 0x07) << 3) |
+    (cell.hasLantern ? CELL_STATE_LANTERN_MASK : 0) |
+    ((encodeMarkerCode(cell.marker) & 0x0f) << 3) |
     ((encodeFogCode(cell.fog) & 0x03) << 1) |
-    (cell.walkable ? 1 : 0)
+    (cell.walkable ? CELL_STATE_WALKABLE_MASK : 0)
   );
 }
 
@@ -1816,7 +1879,7 @@ function computeDungeonStaticSignature(
       ((cell.y & 0x1ff) << 9) |
       ((cell.walkable ? 1 : 0) << 8) |
       (encodeFogCode(cell.fog) << 6) |
-      (encodeMarkerCode(cell.marker) << 2) |
+      ((encodeMarkerCode(cell.marker) & 0x0f) << 2) |
       (cell.hasLantern ? 1 : 0);
     h1 = Math.imul(h1 ^ packed, 0x01000193);
     h2 = Math.imul(h2 ^ (packed + 0x517cc1b7), 0x85ebca6b);
@@ -1851,8 +1914,8 @@ interface StaticDungeonCache {
   readonly gridWidth: number;
   readonly gridHeight: number;
   hasValidGrid: boolean;
-  prevCellStates: Uint8Array;
-  nextCellStates: Uint8Array;
+  prevCellStates: Uint16Array;
+  nextCellStates: Uint16Array;
   dirtyFlags: Uint8Array;
   gridCells: Array<DungeonRenderCell | undefined>;
   readonly dirtyDrawCells: DungeonRenderCell[];
@@ -1896,6 +1959,9 @@ export function disposeTileCaches(): void {
     cachedStaticDungeon.animatedLanternSconceCells.length = 0;
     cachedStaticDungeon = null;
   }
+  SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
+  SCRATCH_PATROL_LANTERN_POOL.length = 0;
+  SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
 }
 
 function renderStaticTilesToContext(
@@ -2226,7 +2292,7 @@ function tryIncrementalStaticPatch(
       : undefined;
   const showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
 
-  // Swap pre-allocated Uint8Array state snapshots in place (zero per-step allocations).
+  // Swap pre-allocated Uint16Array state snapshots in place (zero per-step allocations).
   prevCache.prevCellStates = nextStates;
   prevCache.nextCellStates = prevStates;
   prevCache.dungeon = dungeon;
@@ -2258,10 +2324,426 @@ export interface DungeonViewportOptions {
   readonly cameraY?: number;
 }
 
+function drawCorrodeTideOverlay(
+  ctx: CanvasRenderingContext2D,
+  corrodeTide: CorrodeTideRenderState,
+  gridWidth: number,
+  gridHeight: number,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  t: number,
+): void {
+  if (corrodeTide === null || corrodeTide === undefined || typeof corrodeTide !== 'object') {
+    return;
+  }
+  const phase = corrodeTide.phase;
+  if (phase !== 'calm' && phase !== 'warning' && phase !== 'surge') {
+    return;
+  }
+  if (
+    !Number.isInteger(gridWidth) ||
+    !Number.isInteger(gridHeight) ||
+    gridWidth <= 0 ||
+    gridHeight <= 0 ||
+    visibleWalkableCells.length === 0
+  ) {
+    return;
+  }
+  const mask = corrodeTide.floodedMask;
+  const totalCells = gridWidth * gridHeight;
+  if (mask === undefined || mask === null || typeof mask.length !== 'number' || !(mask.length >= totalCells)) {
+    return;
+  }
+
+  SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+  for (let i = 0; i < visibleWalkableCells.length; i += 1) {
+    const cell = visibleWalkableCells[i]!;
+    if (
+      Number.isInteger(cell.x) &&
+      Number.isInteger(cell.y) &&
+      cell.x >= 0 &&
+      cell.x < gridWidth &&
+      cell.y >= 0 &&
+      cell.y < gridHeight &&
+      mask[cell.y * gridWidth + cell.x] === true
+    ) {
+      SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
+    }
+  }
+
+  const floodedCount = SCRATCH_FLOODED_VISIBLE_CELLS.length;
+  if (floodedCount === 0) {
+    return;
+  }
+
+  const p = theme.palette;
+  const scale = tileSize / TILE_METRICS.size;
+  const baseAlpha =
+    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+
+  ctx.save();
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash(EMPTY_LINE_DASH);
+  }
+
+  if (phase === 'calm') {
+    const inset = tileSize * 0.16;
+    const tick = tileSize * 0.14;
+    ctx.strokeStyle = withAlpha(p.accentDark, 0.34);
+    ctx.lineWidth = Math.max(1.1, 1.35 * scale);
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    for (let i = 0; i < floodedCount; i += 1) {
+      const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
+      const tx = originX + cell.x * tileSize;
+      const ty = originY + cell.y * tileSize;
+      const x0 = tx + inset;
+      const y0 = ty + inset;
+      const x1 = tx + tileSize - inset;
+      const y1 = ty + tileSize - inset;
+      ctx.moveTo(x0, y0 + tick);
+      ctx.lineTo(x0, y0);
+      ctx.lineTo(x0 + tick, y0);
+      ctx.moveTo(x1 - tick, y0);
+      ctx.lineTo(x1, y0);
+      ctx.lineTo(x1, y0 + tick);
+      ctx.moveTo(x0, y1 - tick);
+      ctx.lineTo(x0, y1);
+      ctx.lineTo(x0 + tick, y1);
+      ctx.moveTo(x1 - tick, y1);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x1, y1 - tick);
+    }
+    ctx.stroke();
+  } else if (phase === 'warning') {
+    const pulse = 0.5 + 0.5 * Math.sin(t * 5.2);
+    const inset = tileSize * 0.08;
+    const innerSize = tileSize - inset * 2;
+    const bracketInset = tileSize * 0.14;
+    const bracketLen = tileSize * 0.16;
+
+    // Layer 1: Soft pulsing corrosive caution wash (zero withAlpha churn via ctx.globalAlpha).
+    ctx.save();
+    ctx.globalAlpha = baseAlpha * (0.12 + 0.06 * pulse);
+    ctx.fillStyle = p.accentMid;
+    ctx.beginPath();
+    for (let i = 0; i < floodedCount; i += 1) {
+      const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
+      const tx = originX + cell.x * tileSize;
+      const ty = originY + cell.y * tileSize;
+      ctx.rect(tx + inset, ty + inset, innerSize, innerSize);
+    }
+    ctx.fill();
+    ctx.restore();
+    ctx.globalAlpha = baseAlpha;
+
+    // Layer 2: Pulsing caution inner border & 4 glowing corner L-brackets.
+    ctx.save();
+    ctx.globalAlpha = baseAlpha * (0.52 + 0.24 * pulse);
+    ctx.strokeStyle = p.accentBright;
+    ctx.lineWidth = Math.max(1.3, 1.6 * scale);
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    for (let i = 0; i < floodedCount; i += 1) {
+      const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
+      const tx = originX + cell.x * tileSize;
+      const ty = originY + cell.y * tileSize;
+      ctx.rect(tx + inset, ty + inset, innerSize, innerSize);
+      const bx0 = tx + bracketInset;
+      const by0 = ty + bracketInset;
+      const bx1 = tx + tileSize - bracketInset;
+      const by1 = ty + tileSize - bracketInset;
+      ctx.moveTo(bx0, by0 + bracketLen);
+      ctx.lineTo(bx0, by0);
+      ctx.lineTo(bx0 + bracketLen, by0);
+      ctx.moveTo(bx1 - bracketLen, by0);
+      ctx.lineTo(bx1, by0);
+      ctx.lineTo(bx1, by0 + bracketLen);
+      ctx.moveTo(bx0, by1 - bracketLen);
+      ctx.lineTo(bx0, by1);
+      ctx.lineTo(bx0 + bracketLen, by1);
+      ctx.moveTo(bx1 - bracketLen, by1);
+      ctx.lineTo(bx1, by1);
+      ctx.lineTo(bx1, by1 - bracketLen);
+    }
+    ctx.stroke();
+    ctx.restore();
+    ctx.globalAlpha = baseAlpha;
+  } else {
+    // 'surge': active corrosive emerald-teal flood sheen + crisp luminous rim + drifting horizontal ripples.
+    // Layer 1: Dark corrosive surge wash (preserves >= 4.5:1 entity contrast over flooded stone).
+    ctx.fillStyle = withAlpha(p.accentDark, 0.38);
+    ctx.beginPath();
+    for (let i = 0; i < floodedCount; i += 1) {
+      const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
+      const tx = originX + cell.x * tileSize;
+      const ty = originY + cell.y * tileSize;
+      ctx.rect(tx, ty, tileSize, tileSize);
+    }
+    ctx.fill();
+
+    // Layer 2: Crisp luminous tide inner border.
+    const rimInset = tileSize * 0.06;
+    const rimSize = tileSize - rimInset * 2;
+    ctx.strokeStyle = withAlpha(p.accentBright, 0.64);
+    ctx.lineWidth = Math.max(1.2, 1.45 * scale);
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    for (let i = 0; i < floodedCount; i += 1) {
+      const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
+      const tx = originX + cell.x * tileSize;
+      const ty = originY + cell.y * tileSize;
+      ctx.rect(tx + rimInset, ty + rimInset, rimSize, rimSize);
+    }
+    ctx.stroke();
+
+    // Layer 3: Animated horizontal liquid ripples wrapped strictly inside [tx + pad, tx + tileSize - pad].
+    const pad = tileSize * 0.14;
+    const span = tileSize - pad * 2;
+    if (span > 2) {
+      const ripplePulse = 0.5 + 0.5 * Math.sin(t * 3.8);
+      ctx.save();
+      ctx.globalAlpha = baseAlpha * (0.24 + 0.12 * ripplePulse);
+      ctx.strokeStyle = p.accentBright;
+      ctx.lineWidth = Math.max(1.0, 1.25 * scale);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let i = 0; i < floodedCount; i += 1) {
+        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
+        const tx = originX + cell.x * tileSize;
+        const ty = originY + cell.y * tileSize;
+        const innerLeft = tx + pad;
+        const innerRight = tx + tileSize - pad;
+        const tilePhase = cell.x * 0.9 + cell.y * 1.3;
+
+        for (let r = 0; r < 3; r += 1) {
+          const rowFrac = r === 0 ? 0.28 : r === 1 ? 0.52 : 0.74;
+          const ry = ty + tileSize * rowFrac;
+          const barLen = span * (r === 1 ? 0.44 : 0.34);
+          const rawNorm = (t * 0.32 + tilePhase * 0.17 + r * 0.37) % 1;
+          const shifted = rawNorm < 0 ? rawNorm + 1 : rawNorm;
+          const norm = shifted >= 1 ? 0 : shifted;
+          const x0 = innerLeft + norm * span;
+          const x1 = x0 + barLen;
+          if (x1 <= innerRight) {
+            ctx.moveTo(x0, ry);
+            ctx.lineTo(x1, ry);
+          } else {
+            if (innerRight - x0 > 0.5) {
+              ctx.moveTo(x0, ry);
+              ctx.lineTo(innerRight, ry);
+            }
+            const wrapEnd = Math.min(innerRight, innerLeft + (x1 - innerRight));
+            if (wrapEnd - innerLeft > 0.5) {
+              ctx.moveTo(innerLeft, ry);
+              ctx.lineTo(wrapEnd, ry);
+            }
+          }
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+      ctx.globalAlpha = baseAlpha;
+    }
+  }
+
+  SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+  ctx.restore();
+}
+
+function collectVisiblePatrolLanterns(
+  rawLanterns: readonly PatrolLanternRenderItem[] | undefined,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+): void {
+  SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
+  if (
+    rawLanterns === undefined ||
+    rawLanterns === null ||
+    typeof rawLanterns.length !== 'number' ||
+    rawLanterns.length === 0 ||
+    visibleWalkableCells.length === 0
+  ) {
+    return;
+  }
+
+  for (let i = 0; i < rawLanterns.length; i += 1) {
+    const item = rawLanterns[i];
+    if (
+      item === undefined ||
+      item === null ||
+      typeof item.x !== 'number' ||
+      typeof item.y !== 'number' ||
+      !Number.isFinite(item.x) ||
+      !Number.isFinite(item.y)
+    ) {
+      continue;
+    }
+    const gx = Math.round(item.x);
+    const gy = Math.round(item.y);
+    let visible = false;
+    for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+      const cell = visibleWalkableCells[j]!;
+      if (cell.x === gx && cell.y === gy) {
+        visible = true;
+        break;
+      }
+    }
+    if (!visible) {
+      continue;
+    }
+
+    const clampedRadius =
+      typeof item.lightRadius === 'number' && Number.isFinite(item.lightRadius)
+        ? Math.max(1, Math.min(6, item.lightRadius))
+        : 3;
+
+    const slotIdx = SCRATCH_VISIBLE_PATROL_LANTERNS.length;
+    let slot = SCRATCH_PATROL_LANTERN_POOL[slotIdx];
+    if (slot === undefined) {
+      slot = { x: 0, y: 0, lightRadius: 3, phaseIndex: 0 };
+      SCRATCH_PATROL_LANTERN_POOL.push(slot);
+    }
+    slot.x = item.x;
+    slot.y = item.y;
+    slot.lightRadius = clampedRadius;
+    slot.phaseIndex = i;
+    SCRATCH_VISIBLE_PATROL_LANTERNS.push(slot);
+  }
+}
+
+function traceOctagon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(cx + PATROL_LANTERN_OCT_X[0]! * rx, cy + PATROL_LANTERN_OCT_Y[0]! * ry);
+  for (let k = 1; k < 8; k += 1) {
+    ctx.lineTo(cx + PATROL_LANTERN_OCT_X[k]! * rx, cy + PATROL_LANTERN_OCT_Y[k]! * ry);
+  }
+  ctx.closePath();
+}
+
+function drawPatrolLanternBeacon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  t: number,
+  idx: number,
+): void {
+  const p = theme.palette;
+  const scale = tileSize / TILE_METRICS.size;
+  const bob = Math.sin(t * 3.1 + idx * 1.7) * tileSize * 0.045;
+  const breath = 0.5 + 0.5 * Math.sin(t * 2.6 + idx * 1.9);
+  const ly = cy + bob;
+  const r = tileSize * 0.24;
+  const rx = r;
+  const ry = r * 1.06;
+
+  ctx.save();
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash(EMPTY_LINE_DASH);
+  }
+  const baseAlpha =
+    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+
+  // 1. Ground contact shadow (shrinks subtly as the lantern bobs upward, i.e. negative bob in +Y-down Canvas2D).
+  const bobNorm = tileSize > 0 ? bob / (tileSize * 0.045) : 0;
+  const shadowScale = 1 + bobNorm * 0.12;
+  ctx.fillStyle = withAlpha(p.abyssBg, 0.52);
+  fillScaledEllipse(ctx, cx, cy + tileSize * 0.3, r * 0.72 * shadowScale, r * 0.28 * shadowScale);
+
+  // 2. Outer warm breathing aura disc (ctx.globalAlpha + PALETTE.amberPrimary -> zero withAlpha churn).
+  ctx.save();
+  ctx.globalAlpha = baseAlpha * (0.14 + 0.08 * breath);
+  ctx.fillStyle = PALETTE.amberPrimary;
+  ctx.beginPath();
+  ctx.arc(cx, ly, r * (1.42 + 0.1 * breath), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.globalAlpha = baseAlpha;
+
+  // 3. Hanging bronze bail ring (top) & lower bronze finial drop (ink outline + antique bronze).
+  const bailY = ly - ry * 1.12;
+  const bailR = Math.max(1.5, r * 0.22);
+  const finialTopY = ly + ry * 0.92;
+  const finialBotY = ly + ry * 1.28;
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = p.abyssBg;
+  ctx.lineWidth = Math.max(2.2, 2.7 * scale);
+  ctx.beginPath();
+  ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
+  ctx.moveTo(cx, finialTopY);
+  ctx.lineTo(cx, finialBotY);
+  ctx.stroke();
+
+  ctx.strokeStyle = p.wallTrimStrong;
+  ctx.lineWidth = Math.max(1.15, 1.45 * scale);
+  ctx.beginPath();
+  ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
+  ctx.moveTo(cx, finialTopY);
+  ctx.lineTo(cx, finialBotY);
+  ctx.stroke();
+
+  ctx.fillStyle = p.wallTrimStrong;
+  ctx.beginPath();
+  ctx.arc(cx, finialBotY, Math.max(1.1, r * 0.12), 0, Math.PI * 2);
+  ctx.fill();
+
+  // 4. Octagonal antique-bronze floating ritual lantern cage (dark backing + ink outline + bronze rim + amber filigree).
+  traceOctagon(ctx, cx, ly, rx, ry);
+  ctx.fillStyle = withAlpha(p.abyssBg, 0.88);
+  ctx.fill();
+  ctx.strokeStyle = p.abyssBg;
+  ctx.lineWidth = Math.max(2.6, 3.2 * scale);
+  ctx.lineJoin = 'miter';
+  ctx.stroke();
+
+  ctx.strokeStyle = p.wallTrimStrong;
+  ctx.lineWidth = Math.max(1.55, 1.95 * scale);
+  ctx.stroke();
+
+  traceOctagon(ctx, cx, ly, rx * 0.72, ry * 0.72);
+  ctx.strokeStyle = PALETTE.amberPrimary;
+  ctx.lineWidth = Math.max(0.95, 1.15 * scale);
+  ctx.stroke();
+
+  // 5. Crisp warm ember core (amberPrimary -> amberBright -> parchment spark).
+  ctx.fillStyle = PALETTE.amberPrimary;
+  ctx.beginPath();
+  ctx.arc(cx, ly, Math.max(1.8, r * (0.44 + 0.05 * breath)), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = PALETTE.amberBright;
+  ctx.beginPath();
+  ctx.arc(cx, ly, Math.max(1.2, r * (0.26 + 0.03 * breath)), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = PALETTE.textPrimary;
+  ctx.beginPath();
+  ctx.arc(cx, ly, Math.max(0.85, r * 0.1), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
 function drawLightPoolsForClip(
   ctx: CanvasRenderingContext2D,
   cells: readonly DungeonRenderCell[],
   activeLanternCells: readonly DungeonRenderCell[],
+  visiblePatrolLanterns: readonly ResolvedPatrolLantern[],
   originX: number,
   originY: number,
   tileSize: number,
@@ -2289,6 +2771,16 @@ function drawLightPoolsForClip(
     const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
     const peakAlpha = (0.145 + 0.024 * breath) * intensityScale;
     drawLanternLightPool(ctx, anchor.x, anchor.y, radius, peakAlpha);
+  }
+
+  for (let i = 0; i < visiblePatrolLanterns.length; i += 1) {
+    const lantern = visiblePatrolLanterns[i]!;
+    const lcx = originX + (lantern.x + 0.5) * tileSize;
+    const lcy = originY + (lantern.y + 0.5) * tileSize;
+    const breath = Math.sin(t * 2.4 + lantern.phaseIndex * 1.9);
+    const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
+    const peakAlpha = (0.155 + 0.024 * breath) * intensityScale;
+    drawLanternLightPool(ctx, lcx, lcy, radius, peakAlpha);
   }
 
   if (showPlayerLight) {
@@ -2553,14 +3045,14 @@ export function drawDungeonViewport(
       const prevCellStates = isGridEligible
         ? canReuseBuffers
           ? prevCache.prevCellStates
-          : new Uint8Array(totalGridCells)
-        : EMPTY_UINT8;
+          : new Uint16Array(totalGridCells)
+        : EMPTY_UINT16;
       const nextCellStates =
         hasOffscreen && isGridEligible
           ? canReuseBuffers
             ? prevCache.nextCellStates
-            : new Uint8Array(totalGridCells)
-          : EMPTY_UINT8;
+            : new Uint16Array(totalGridCells)
+          : EMPTY_UINT16;
       const dirtyFlags =
         hasOffscreen && isGridEligible
           ? canReuseBuffers
@@ -2741,6 +3233,23 @@ export function drawDungeonViewport(
     }
   }
 
+  // Dynamic Pass 2a: 4F corrosive tide overlays on visible walkable flooded tiles
+  // (rendered strictly after static cache blit and before seals, sconces, beacons, and entities).
+  if (dungeon.corrodeTide !== undefined && dungeon.corrodeTide !== null) {
+    drawCorrodeTideOverlay(
+      ctx,
+      dungeon.corrodeTide,
+      dungeon.width,
+      dungeon.height,
+      visibleWalkableCells,
+      originX,
+      originY,
+      tileSize,
+      theme,
+      t,
+    );
+  }
+
   // Dynamic Pass 2b: Animated room floor seals & wall sconces on currently visible tiles only
   for (const cell of animatedSealCells) {
     const tx = originX + cell.x * tileSize;
@@ -2772,13 +3281,37 @@ export function drawDungeonViewport(
     ctx.restore();
   }
 
+  // Dynamic Pass 2c: 3F floating antique-bronze patrol lantern beacons clipped strictly to visible walkable tiles.
+  collectVisiblePatrolLanterns(dungeon.patrolLanterns, visibleWalkableCells);
+  if (SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0) {
+    ctx.save();
+    ctx.beginPath();
+    for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+      const cell = visibleWalkableCells[j]!;
+      ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+    }
+    ctx.clip();
+    for (let i = 0; i < SCRATCH_VISIBLE_PATROL_LANTERNS.length; i += 1) {
+      const lantern = SCRATCH_VISIBLE_PATROL_LANTERNS[i]!;
+      const lcx = originX + (lantern.x + 0.5) * tileSize;
+      const lcy = originY + (lantern.y + 0.5) * tileSize;
+      drawPatrolLanternBeacon(ctx, lcx, lcy, tileSize, theme, t, lantern.phaseIndex);
+    }
+    ctx.restore();
+  }
+
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
-  if (activeLanternCells.length > 0 || showPlayerLight) {
+  if (
+    activeLanternCells.length > 0 ||
+    showPlayerLight ||
+    SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0
+  ) {
     // Full warm lantern pool on walkable stone; restrained 0.34x graze on wall caps to prevent grey blowout.
     drawLightPoolsForClip(
       ctx,
       visibleWalkableCells,
       activeLanternCells,
+      SCRATCH_VISIBLE_PATROL_LANTERNS,
       originX,
       originY,
       tileSize,
@@ -2792,6 +3325,7 @@ export function drawDungeonViewport(
       ctx,
       visibleWallCells,
       activeLanternCells,
+      SCRATCH_VISIBLE_PATROL_LANTERNS,
       originX,
       originY,
       tileSize,
@@ -2802,6 +3336,7 @@ export function drawDungeonViewport(
       0.34,
     );
   }
+  SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
 
   // Pass 4: Soft nocturnal edge vignette framing the stage.
   drawViewportVignette(ctx, width, height, resolvedFloor);

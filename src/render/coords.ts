@@ -61,7 +61,19 @@ export const SPRITE_NORMALIZED = {
 } as const;
 
 export type FogState = 'hidden' | 'explored' | 'visible';
-export type RoomMarker = 'none' | 'entrance' | 'encounter' | 'relic' | 'sanctuary' | 'exit' | 'boss';
+export type RoomMarker =
+  | 'none'
+  | 'entrance'
+  | 'encounter'
+  | 'relic'
+  | 'sanctuary'
+  | 'exit'
+  | 'boss'
+  | 'vault'
+  | 'trap'
+  | 'altar'
+  | 'elite'
+  | 'secret';
 
 export interface Point2D {
   readonly x: number;

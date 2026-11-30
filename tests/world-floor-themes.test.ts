@@ -17,8 +17,10 @@ import {
   disposeTileCaches,
   drawDungeonTile,
   drawDungeonViewport,
+  type CorrodeTideRenderState,
   type DungeonRenderCell,
   type DungeonRenderView,
+  type PatrolLanternRenderItem,
   type TileRenderInput,
 } from '../src/render/tiles';
 
@@ -30,6 +32,8 @@ interface RecordedOp {
   readonly op: string;
   readonly geometry: string;
   readonly style?: string;
+  readonly alpha?: number;
+  readonly compositeOp?: string;
 }
 
 interface RecordingCtxHandle {
@@ -67,6 +71,8 @@ function createRecordingCtx(): RecordingCtxHandle {
     fillStyle: unknown;
     strokeStyle: unknown;
     lineWidth: number;
+    globalAlpha: number;
+    globalCompositeOperation: string;
     tx: number;
     ty: number;
   }
@@ -74,6 +80,8 @@ function createRecordingCtx(): RecordingCtxHandle {
   let fillStyle: unknown = '';
   let strokeStyle: unknown = '';
   let lineWidth = 1;
+  let globalAlpha = 1;
+  let globalCompositeOperation = 'source-over';
   let tx = 0;
   let ty = 0;
 
@@ -88,7 +96,7 @@ function createRecordingCtx(): RecordingCtxHandle {
   const recordPaint = (op: string, geom: string, paint: unknown): void => {
     const s = formatStyle(paint);
     styles.push(s);
-    ops.push({ op, geometry: geom, style: s });
+    ops.push({ op, geometry: geom, style: s, alpha: globalAlpha, compositeOp: globalCompositeOperation });
   };
 
   const ctx = {
@@ -113,11 +121,21 @@ function createRecordingCtx(): RecordingCtxHandle {
     lineCap: 'butt',
     lineJoin: 'miter',
     miterLimit: 10,
-    globalAlpha: 1,
-    globalCompositeOperation: 'source-over',
+    get globalAlpha() {
+      return globalAlpha;
+    },
+    set globalAlpha(v: number) {
+      globalAlpha = v;
+    },
+    get globalCompositeOperation() {
+      return globalCompositeOperation;
+    },
+    set globalCompositeOperation(v: string) {
+      globalCompositeOperation = v;
+    },
     save(): void {
       saveDepth += 1;
-      stack.push({ fillStyle, strokeStyle, lineWidth, tx, ty });
+      stack.push({ fillStyle, strokeStyle, lineWidth, globalAlpha, globalCompositeOperation, tx, ty });
       ops.push({ op: 'save', geometry: 'save' });
     },
     restore(): void {
@@ -127,6 +145,8 @@ function createRecordingCtx(): RecordingCtxHandle {
         fillStyle = prev.fillStyle;
         strokeStyle = prev.strokeStyle;
         lineWidth = prev.lineWidth;
+        globalAlpha = prev.globalAlpha;
+        globalCompositeOperation = prev.globalCompositeOperation;
         tx = prev.tx;
         ty = prev.ty;
       }
@@ -208,9 +228,13 @@ function createRecordingCtx(): RecordingCtxHandle {
       counts.stroke += 1;
       recordPaint('stroke', 'stroke', strokeStyle);
     },
-    drawImage(_img: unknown, dx: number, dy: number): void {
+    drawImage(_img: unknown, dx: number, dy: number, dw?: number, dh?: number): void {
       counts.drawImage += 1;
-      ops.push({ op: 'drawImage', geometry: `drawImage(${dx.toFixed(1)},${dy.toFixed(1)})` });
+      const geometry =
+        dw !== undefined && dh !== undefined
+          ? `drawImage(${dx.toFixed(1)},${dy.toFixed(1)},${dw.toFixed(1)},${dh.toFixed(1)})`
+          : `drawImage(${dx.toFixed(1)},${dy.toFixed(1)})`;
+      ops.push({ op: 'drawImage', geometry, alpha: globalAlpha, compositeOp: globalCompositeOperation });
     },
     setLineDash(segments: readonly number[]): void {
       ops.push({ op: 'setLineDash', geometry: `setLineDash(${segments.length})` });
@@ -759,8 +783,49 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       expect(getFloorMinimapPalette(floor)).toBe(m);
       expect(Object.isFrozen(m)).toBe(true);
 
-      expect(m.wallRimExplored).toBe(withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.56));
+      expect(m.wallRimExplored).toBe(withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.72));
       expect(m.floorLantern).toBe(withAlpha(p.lanternCorePrimary, 0.24));
+
+      // Minimap explored perimeter rim must clear WCAG 1.4.11 (>= 3.0:1) in Normal + Machado P/D/T CVD
+      // both when composited over wallExplored AND when stroked on floorExplored bordering wallExplored.
+      const miniRimAlpha = floor === 1 ? 0.88 : 0.72;
+      const miniRimOnWall = blendHex(p.wallRimColor, m.wallExplored, miniRimAlpha);
+      const miniRimOnFloor = blendHex(p.wallRimColor, m.floorExplored, miniRimAlpha);
+      const miniWallExpRgb = hexToRgb(m.wallExplored);
+      expect(
+        lumContrastRatio(
+          rgbLuminance(miniRimOnWall.r, miniRimOnWall.g, miniRimOnWall.b),
+          relativeLuminance(m.wallExplored),
+        ),
+        `${floor}F minimap wallRimExplored over wallExplored [Normal]`,
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        lumContrastRatio(
+          rgbLuminance(miniRimOnFloor.r, miniRimOnFloor.g, miniRimOnFloor.b),
+          relativeLuminance(m.wallExplored),
+        ),
+        `${floor}F minimap wallRimExplored over floorExplored vs wallExplored [Normal]`,
+      ).toBeGreaterThanOrEqual(3.0);
+      for (const [modeName, matrix] of [
+        ['Protanopia', MACHADO_PROTAN],
+        ['Deuteranopia', MACHADO_DEUTAN],
+        ['Tritanopia', MACHADO_TRITAN],
+      ] as const) {
+        expect(
+          lumContrastRatio(
+            simulatedLuminanceRgb(miniRimOnWall.r, miniRimOnWall.g, miniRimOnWall.b, matrix),
+            simulatedLuminanceRgb(miniWallExpRgb.r, miniWallExpRgb.g, miniWallExpRgb.b, matrix),
+          ),
+          `${floor}F minimap wallRimExplored over wallExplored [${modeName}]`,
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
+          lumContrastRatio(
+            simulatedLuminanceRgb(miniRimOnFloor.r, miniRimOnFloor.g, miniRimOnFloor.b, matrix),
+            simulatedLuminanceRgb(miniWallExpRgb.r, miniWallExpRgb.g, miniWallExpRgb.b, matrix),
+          ),
+          `${floor}F minimap wallRimExplored over floorExplored vs wallExplored [${modeName}]`,
+        ).toBeGreaterThanOrEqual(3.0);
+      }
 
       expect(relativeLuminance(m.bg), `${floor}F bg < floorExplored`).toBeLessThan(relativeLuminance(m.floorExplored));
       expect(relativeLuminance(m.floorExplored), `${floor}F floorExplored < floorVisible`).toBeLessThan(
@@ -1559,7 +1624,7 @@ describe('Static dungeon cache & gradient cache floor-transition safety', () => 
     drawDungeonViewport(directF2.ctx, buildDungeonView(2), VIEWPORT.width, VIEWPORT.height, 0);
 
     const expectedF1Vignette = `R(0:${withAlpha(p1.abyssBg, 0)},0.62:${withAlpha(p1.abyssBg, 0.08)},0.86:${withAlpha(p1.abyssBg, 0.34)},1:${withAlpha(p1.abyssBg, 0.62)})`;
-    const expectedF2Vignette = `R(0:${withAlpha(p2.abyssBg, 0)},0.58:${withAlpha(p2.wallFace, 0.14)},0.82:${withAlpha(p2.abyssBg, 0.44)},1:${withAlpha(p2.abyssBg, 0.7)})`;
+    const expectedF2Vignette = `R(0:${withAlpha(p2.abyssBg, 0)},0.58:${withAlpha(p2.wallFace, 0.14)},0.82:${withAlpha(p2.abyssBg, 0.36)},1:${withAlpha(p2.abyssBg, 0.62)})`;
     const expectedOuterR = Math.hypot(VIEWPORT.width * 0.5, VIEWPORT.height * 0.5) * 1.04;
 
     expect(directF1.styles.includes(expectedF1Vignette), '1F direct vignette must stay bit-identical').toBe(true);
@@ -1905,11 +1970,880 @@ describe('Determinism, degenerate floor normalization, and originality redline',
       decodeCodes([31934, 28789, 29699]),
       decodeCodes([22823, 24072, 29699]),
     ];
-    for (const rel of ['docs/WORLD.md', 'src/render/floorThemes.ts']) {
+    for (const rel of ['docs/WORLD.md', 'src/render/floorThemes.ts', 'src/render/tiles.ts']) {
       const text = fs.readFileSync(path.resolve(rel), 'utf8').toLowerCase();
       for (const word of forbidden) {
         expect(text.includes(word), `${rel} must not contain forbidden term`).toBe(false);
       }
     }
+  });
+});
+
+// =============================================================================
+// 6. Dynamic Floor-Rule Visuals (4F corrodeTide, 3F patrolLanterns, 5F Vignette)
+// =============================================================================
+
+describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twilight vignette)', () => {
+  function buildCleanRuleView(
+    floor: FloorNumber,
+    opts?: {
+      readonly playerX?: number;
+      readonly playerY?: number;
+      readonly corrodeTide?: CorrodeTideRenderState;
+      readonly patrolLanterns?: readonly PatrolLanternRenderItem[];
+    },
+  ): DungeonRenderView {
+    const width = 10;
+    const height = 8;
+    const cells: DungeonRenderCell[] = [];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const isWall =
+          x === 0 || y === 0 || x === width - 1 || y === height - 1 || (x === 4 && y === 3);
+        let fog: FogState = 'visible';
+        if (x === 1 && y === 1) {
+          fog = 'hidden';
+        } else if (x === 2 && y === 6) {
+          fog = 'explored';
+        }
+        cells.push({
+          x,
+          y,
+          walkable: !isWall,
+          fog,
+          marker: 'none',
+          hasLantern: false,
+        });
+      }
+    }
+    return {
+      floor,
+      width,
+      height,
+      playerX: opts?.playerX ?? Number.NaN,
+      playerY: opts?.playerY ?? Number.NaN,
+      cells,
+      ...(opts?.corrodeTide !== undefined ? { corrodeTide: opts.corrodeTide } : {}),
+      ...(opts?.patrolLanterns !== undefined ? { patrolLanterns: opts.patrolLanterns } : {}),
+    };
+  }
+
+  function extractUniqueRgbaStrings(styles: readonly string[]): string[] {
+    const rgbaSet = new Set<string>();
+    const re = /rgba\([^)]+\)/g;
+    for (const s of styles) {
+      const matches = s.match(re);
+      if (matches !== null) {
+        for (const m of matches) {
+          rgbaSet.add(m);
+        }
+      }
+    }
+    return Array.from(rgbaSet).sort();
+  }
+
+  it('renders distinct 4F corrodeTide overlays across calm/warning/surge, emits zero tide ops on dry/wall/hidden/explored tiles, clamps surge ripples strictly inside tiles, avoids WITH_ALPHA_CACHE churn, and triggers zero static redraws', () => {
+    const p4 = FLOOR_THEMES[4].palette;
+    const width = 10;
+    const height = 8;
+    const total = width * height;
+    const tileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / width, (VIEWPORT.height * 0.76) / height))),
+    );
+    const originX = Math.round(VIEWPORT.width * 0.5 - ((width - 1) * 0.5 + 0.5) * tileSize);
+    const originY = Math.round(VIEWPORT.height * 0.5 - ((height - 1) * 0.5 + 0.5) * tileSize);
+
+    const baselineView = buildCleanRuleView(4);
+    const baselineRec = createRecordingCtx();
+    drawDungeonViewport(baselineRec.ctx, baselineView, VIEWPORT.width, VIEWPORT.height, 0.25, {
+      skipPlayerToken: true,
+    });
+    expect(baselineRec.getSaveDepth()).toBe(0);
+    expect(baselineRec.ctx.globalAlpha).toBe(1);
+
+    // 1. ZERO tide ops when floodedMask only sets wall (4,3), hidden walkable (1,1), explored walkable (2,6), or all dry.
+    const nonVisibleOrWallMask = new Array<boolean>(total).fill(false);
+    nonVisibleOrWallMask[3 * width + 4] = true; // visible wall
+    nonVisibleOrWallMask[1 * width + 1] = true; // hidden walkable
+    nonVisibleOrWallMask[6 * width + 2] = true; // explored walkable
+    const allDryMask = new Array<boolean>(total).fill(false);
+
+    for (const mask of [allDryMask, nonVisibleOrWallMask]) {
+      for (const phase of ['calm', 'warning', 'surge'] as const) {
+        const rec = createRecordingCtx();
+        drawDungeonViewport(
+          rec.ctx,
+          buildCleanRuleView(4, { corrodeTide: { phase, floodedMask: mask } }),
+          VIEWPORT.width,
+          VIEWPORT.height,
+          0.25,
+          { skipPlayerToken: true },
+        );
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.ops, `phase=${phase} must emit zero tide ops on dry/wall/hidden/explored`).toEqual(baselineRec.ops);
+      }
+    }
+
+    // 2. Two visible walkable flooded tiles (3,3) and (5,3), PLUS flooded wall/hidden/explored tiles that must be ignored.
+    const mixedMask = [...nonVisibleOrWallMask];
+    mixedMask[3 * width + 3] = true;
+    mixedMask[3 * width + 5] = true;
+
+    const calmRec = createRecordingCtx();
+    const warnRec = createRecordingCtx();
+    const surgeRec = createRecordingCtx();
+    drawDungeonViewport(
+      calmRec.ctx,
+      buildCleanRuleView(4, { corrodeTide: { phase: 'calm', floodedMask: mixedMask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      warnRec.ctx,
+      buildCleanRuleView(4, { corrodeTide: { phase: 'warning', floodedMask: mixedMask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      surgeRec.ctx,
+      buildCleanRuleView(4, { corrodeTide: { phase: 'surge', floodedMask: mixedMask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+
+    for (const rec of [calmRec, warnRec, surgeRec]) {
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.ctx.globalAlpha).toBe(1);
+      expect(rec.ops.length).toBeGreaterThan(baselineRec.ops.length);
+    }
+
+    const phaseSigs = new Set([
+      calmRec.ops.map((o) => `${o.op}:${o.geometry}:${o.style ?? ''}`).join('|'),
+      warnRec.ops.map((o) => `${o.op}:${o.geometry}:${o.style ?? ''}`).join('|'),
+      surgeRec.ops.map((o) => `${o.op}:${o.geometry}:${o.style ?? ''}`).join('|'),
+    ]);
+    expect(phaseSigs.size).toBe(3);
+
+    // Calm: single batched stroke using accentDark@0.34 with exactly 8 corner-tick moveTos (4 corners * 2 visible tiles).
+    const calmStrokeStyle = withAlpha(p4.accentDark, 0.34);
+    const calmStrokeIdx = calmRec.ops.findIndex((o) => o.op === 'stroke' && o.style === calmStrokeStyle);
+    expect(calmStrokeIdx).toBeGreaterThan(-1);
+    let calmBeginIdx = calmStrokeIdx;
+    while (calmBeginIdx > 0 && calmRec.ops[calmBeginIdx]!.op !== 'beginPath') {
+      calmBeginIdx -= 1;
+    }
+    const calmMoves = calmRec.ops.slice(calmBeginIdx, calmStrokeIdx).filter((o) => o.op === 'moveTo');
+    expect(calmMoves).toHaveLength(8);
+
+    // Warning: pulsing fill (accentMid) + pulsing stroke (accentBright) with globalAlpha < 1 that varies over time.
+    const warnFillOp = warnRec.ops.find((o) => o.op === 'fill' && o.style === p4.accentMid);
+    const warnStrokeOp = warnRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright);
+    expect(warnFillOp).toBeDefined();
+    expect(warnStrokeOp).toBeDefined();
+    expect(warnFillOp!.alpha).toBeGreaterThanOrEqual(0.12 - 1e-6);
+    expect(warnFillOp!.alpha).toBeLessThanOrEqual(0.18 + 1e-6);
+    expect(warnStrokeOp!.alpha).toBeGreaterThanOrEqual(0.52 - 1e-6);
+    expect(warnStrokeOp!.alpha).toBeLessThanOrEqual(0.76 + 1e-6);
+
+    // Surge: dark corrosive wash (accentDark@0.38) + luminous rim (accentBright@0.64) + animated ripples (accentBright).
+    expect(surgeRec.ops.some((o) => o.op === 'fill' && o.style === withAlpha(p4.accentDark, 0.38))).toBe(true);
+    expect(surgeRec.ops.some((o) => o.op === 'stroke' && o.style === withAlpha(p4.accentBright, 0.64))).toBe(true);
+    expect(surgeRec.ops.some((o) => o.op === 'stroke' && o.style === p4.accentBright)).toBe(true);
+
+    // 3. Surge ripple coordinates must remain strictly inside [tx + pad, tx + tileSize - pad] across all timeSec values.
+    const pad = tileSize * 0.14;
+    const floodedBoxes = [
+      { x0: originX + 3 * tileSize + pad - 0.15, x1: originX + 4 * tileSize - pad + 0.15, y0: originY + 3 * tileSize + pad - 0.15, y1: originY + 4 * tileSize - pad + 0.15 },
+      { x0: originX + 5 * tileSize + pad - 0.15, x1: originX + 6 * tileSize - pad + 0.15, y0: originY + 3 * tileSize + pad - 0.15, y1: originY + 4 * tileSize - pad + 0.15 },
+    ];
+    for (const sampleT of [-3.7, 0, 0.17, 0.43, 1.19, 9.8]) {
+      const rRec = createRecordingCtx();
+      drawDungeonViewport(
+        rRec.ctx,
+        buildCleanRuleView(4, { corrodeTide: { phase: 'surge', floodedMask: mixedMask } }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        sampleT,
+        { skipPlayerToken: true },
+      );
+      const rippleStrokeIdx = rRec.ops.findIndex((o) => o.op === 'stroke' && o.style === p4.accentBright);
+      expect(rippleStrokeIdx).toBeGreaterThan(-1);
+      let rBegin = rippleStrokeIdx;
+      while (rBegin > 0 && rRec.ops[rBegin]!.op !== 'beginPath') {
+        rBegin -= 1;
+      }
+      const segOps = rRec.ops.slice(rBegin, rippleStrokeIdx).filter((o) => o.op === 'moveTo' || o.op === 'lineTo');
+      expect(segOps.length).toBeGreaterThanOrEqual(12); // >= 2 tiles * 3 wave rows * 2 endpoints
+      for (const seg of segOps) {
+        const m = /^(?:moveTo|lineTo)\((-?\d+\.\d),(-?\d+\.\d)\)$/.exec(seg.geometry);
+        expect(m, `unexpected ripple geometry ${seg.geometry}`).not.toBeNull();
+        const px = Number(m![1]);
+        const py = Number(m![2]);
+        const insideAny = floodedBoxes.some((b) => px >= b.x0 && px <= b.x1 && py >= b.y0 && py <= b.y1);
+        expect(insideAny, `ripple point (${px},${py}) at t=${sampleT} bled outside flooded tiles`).toBe(true);
+      }
+    }
+
+    // 4. ZERO WITH_ALPHA_CACHE continuous-float churn across multiple animation frames (t = 0, 0.17, 0.43, 1.19).
+    const frameTimes = [0, 0.17, 0.43, 1.19] as const;
+    for (const phase of ['calm', 'warning', 'surge'] as const) {
+      let refRgbaSet: string[] | null = null;
+      const observedWarnAlphas = new Set<string>();
+      const observedSurgeRippleSeqs = new Set<string>();
+      for (const sampleT of frameTimes) {
+        const rec = createRecordingCtx();
+        drawDungeonViewport(
+          rec.ctx,
+          buildCleanRuleView(4, { corrodeTide: { phase, floodedMask: mixedMask } }),
+          VIEWPORT.width,
+          VIEWPORT.height,
+          sampleT,
+          { skipPlayerToken: true },
+        );
+        const rgbaSet = extractUniqueRgbaStrings(rec.styles);
+        if (refRgbaSet === null) {
+          refRgbaSet = rgbaSet;
+        } else {
+          expect(rgbaSet, `phase=${phase} at t=${sampleT} must NOT churn withAlpha rgba strings`).toEqual(refRgbaSet);
+        }
+        if (phase === 'warning') {
+          const op = rec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright);
+          observedWarnAlphas.add((op?.alpha ?? 0).toFixed(4));
+        } else if (phase === 'surge') {
+          const idx = rec.ops.findIndex((o) => o.op === 'stroke' && o.style === p4.accentBright);
+          let b = idx;
+          while (b > 0 && rec.ops[b]!.op !== 'beginPath') b -= 1;
+          observedSurgeRippleSeqs.add(rec.ops.slice(b, idx).map((o) => o.geometry).join(','));
+        }
+      }
+      if (phase === 'warning') {
+        expect(observedWarnAlphas.size).toBeGreaterThan(2);
+      }
+      if (phase === 'surge') {
+        expect(observedSurgeRippleSeqs.size).toBeGreaterThan(2);
+      }
+    }
+
+    // 5. Changing corrodeTide.phase or floodedMask reuses cachedStaticDungeon with ZERO static redraws!
+    activeDom = installSpyDom();
+    const mainSpy = createRecordingCtx();
+    drawDungeonViewport(
+      mainSpy.ctx,
+      buildCleanRuleView(4, { corrodeTide: { phase: 'calm', floodedMask: mixedMask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.1,
+      { skipPlayerToken: true },
+    );
+    const staticCanvas = activeDom.findStaticDungeonCanvas();
+    expect(staticCanvas).toBeDefined();
+
+    const maskB = new Array<boolean>(total).fill(false);
+    maskB[4 * width + 6] = true;
+    maskB[5 * width + 7] = true;
+
+    staticCanvas!.ctxHandle.reset();
+    drawDungeonViewport(
+      mainSpy.ctx,
+      buildCleanRuleView(4, { corrodeTide: { phase: 'warning', floodedMask: mixedMask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.3,
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      mainSpy.ctx,
+      buildCleanRuleView(4, { corrodeTide: { phase: 'surge', floodedMask: mixedMask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.5,
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      mainSpy.ctx,
+      buildCleanRuleView(4, { corrodeTide: { phase: 'surge', floodedMask: maskB } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.7,
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(mainSpy.ctx, buildCleanRuleView(4), VIEWPORT.width, VIEWPORT.height, 0.9, {
+      skipPlayerToken: true,
+    });
+
+    expect(staticCanvas!.ctxHandle.counts.stroke).toBe(0);
+    expect(staticCanvas!.ctxHandle.counts.fill).toBe(0);
+    expect(staticCanvas!.ctxHandle.counts.fillRect).toBe(0);
+    expect(staticCanvas!.ctxHandle.counts.clearRect).toBe(0);
+
+    // 6. Malformed corrodeTide inputs degrade safely to baseline with saveDepth === 0.
+    disposeTileCaches();
+    activeDom.restore();
+    activeDom = null;
+
+    const malformedCases: CorrodeTideRenderState[] = [
+      null as unknown as CorrodeTideRenderState,
+      { phase: 'surge', floodedMask: [true, true] },
+      { phase: 'surge', floodedMask: { length: Number.NaN } as unknown as readonly boolean[] },
+      { phase: 'invalid_phase' as unknown as 'calm', floodedMask: mixedMask },
+      { phase: 'warning', floodedMask: null as unknown as readonly boolean[] },
+    ];
+    for (const badTide of malformedCases) {
+      const rec = createRecordingCtx();
+      drawDungeonViewport(
+        rec.ctx,
+        buildCleanRuleView(4, { corrodeTide: badTide }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.25,
+        { skipPlayerToken: true },
+      );
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.ctx.globalAlpha).toBe(1);
+      expect(rec.ops).toEqual(baselineRec.ops);
+    }
+
+    // 7. WCAG 2.1 AA >= 4.5:1 contrast guard for 4F surge (accentDark@0.38) & peak warning (accentMid@0.18)
+    // composited over both floorBase and floorWash against all 9 required foreground tokens.
+    const requiredFgs = [
+      ['textPrimary', PALETTE.textPrimary],
+      ['textSecondary', PALETTE.textSecondary],
+      ['textMuted', PALETTE.textMuted],
+      ['amberPrimary', PALETTE.amberPrimary],
+      ['amberBright', PALETTE.amberBright],
+      ['allyTeal', PALETTE.allyTeal],
+      ['foeOchre', PALETTE.foeOchre],
+      ['dangerCoral', PALETTE.dangerCoral],
+      ['jadeBright', PALETTE.jadeBright],
+    ] as const;
+    for (const [groundName, groundHex] of [
+      ['floorBase', p4.floorBase],
+      ['floorWash', p4.floorWash],
+    ] as const) {
+      for (const [overlayName, overlayHex, overlayAlpha] of [
+        ['surge', p4.accentDark, 0.38],
+        ['warningPeak', p4.accentMid, 0.18],
+      ] as const) {
+        const comp = blendHex(overlayHex, groundHex, overlayAlpha);
+        const compLum = rgbLuminance(comp.r, comp.g, comp.b);
+        for (const [fgName, fgHex] of requiredFgs) {
+          const ratio = lumContrastRatio(relativeLuminance(fgHex), compLum);
+          expect(
+            ratio,
+            `4F ${overlayName} over ${groundName} vs ${fgName} (${ratio.toFixed(2)}:1)`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it('renders 3F patrolLanterns beacon + Pass-3 light pool only on visible walkable tiles (zero fog leak), triggers zero static redraws on movement, avoids WITH_ALPHA_CACHE churn, and clamps malformed inputs', () => {
+    const p3 = FLOOR_THEMES[3].palette;
+    // Clean 3F map: zero wall sconces (activeLanternCells empty) and player off-grid (showPlayerLight false).
+    const baselineView = buildCleanRuleView(3);
+    const baselineRec = createRecordingCtx();
+    drawDungeonViewport(baselineRec.ctx, baselineView, VIEWPORT.width, VIEWPORT.height, 0.25, {
+      skipPlayerToken: true,
+    });
+    expect(baselineRec.getSaveDepth()).toBe(0);
+    expect(baselineRec.ops.some((o) => o.compositeOp === 'lighter')).toBe(false);
+
+    // 1. Fog-of-war & wall safety: lanterns on hidden (1,1), explored (2,6), wall (4,3), or OOB (99,99) emit ZERO ops!
+    const occludedRec = createRecordingCtx();
+    drawDungeonViewport(
+      occludedRec.ctx,
+      buildCleanRuleView(3, {
+        patrolLanterns: [
+          { x: 1, y: 1, lightRadius: 4 }, // hidden walkable
+          { x: 2, y: 6, lightRadius: 4 }, // explored walkable
+          { x: 4, y: 3, lightRadius: 4 }, // visible wall
+          { x: 99, y: 99, lightRadius: 4 }, // off-grid
+          { x: Number.NaN, y: 3 },
+          { x: 3, y: Number.POSITIVE_INFINITY },
+        ],
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+    expect(occludedRec.getSaveDepth()).toBe(0);
+    expect(occludedRec.ops).toEqual(baselineRec.ops);
+
+    // Malformed patrolLanterns array / null elements also degrade cleanly to baseline.
+    for (const badList of [
+      null as unknown as readonly PatrolLanternRenderItem[],
+      [null, undefined] as unknown as readonly PatrolLanternRenderItem[],
+    ]) {
+      const badRec = createRecordingCtx();
+      drawDungeonViewport(
+        badRec.ctx,
+        buildCleanRuleView(3, { patrolLanterns: badList }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.25,
+        { skipPlayerToken: true },
+      );
+      expect(badRec.getSaveDepth()).toBe(0);
+      expect(badRec.ctx.globalAlpha).toBe(1);
+      expect(badRec.ops).toEqual(baselineRec.ops);
+    }
+
+    // 1b. Fractional boundary coordinates clip Pass 2c strictly to visibleWalkableCells (no hidden/explored/wall bleed).
+    const fracRec = createRecordingCtx();
+    const fracView = buildCleanRuleView(3, {
+      patrolLanterns: [
+        { x: 1.51, y: 1, lightRadius: 3 }, // rounds to visible (2,1), adjacent to hidden (1,1)
+        { x: 3.49, y: 3, lightRadius: 3 }, // rounds to visible (3,3), adjacent to wall (4,3)
+      ],
+    });
+    const fracTileSize = Math.max(
+      16,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / fracView.width, (VIEWPORT.height * 0.76) / fracView.height))),
+    );
+    const fracOriginX = Math.floor((VIEWPORT.width - fracView.width * fracTileSize) * 0.5);
+    const fracOriginY = Math.floor((VIEWPORT.height - fracView.height * fracTileSize) * 0.5);
+    drawDungeonViewport(fracRec.ctx, fracView, VIEWPORT.width, VIEWPORT.height, 0.25, {
+      skipPlayerToken: true,
+    });
+    expect(fracRec.getSaveDepth()).toBe(0);
+    expect(fracRec.ctx.globalAlpha).toBe(1);
+    const clipIndices: number[] = [];
+    for (let idx = 0; idx < fracRec.ops.length; idx += 1) {
+      if (fracRec.ops[idx]!.op === 'clip') {
+        clipIndices.push(idx);
+      }
+    }
+    // Last 3 clips are Pass 2c (visibleWalkableCells) + Pass 3 walkable clip + Pass 3 wall clip.
+    expect(clipIndices.length).toBeGreaterThanOrEqual(4);
+    const pass2cClipIdx = clipIndices[clipIndices.length - 3]!;
+    const pass3WalkClipIdx = clipIndices[clipIndices.length - 2]!;
+    let pass2cPathStart = pass2cClipIdx - 1;
+    while (pass2cPathStart > 0 && fracRec.ops[pass2cPathStart]!.op !== 'beginPath') {
+      pass2cPathStart -= 1;
+    }
+    const pass2cClipRects = fracRec.ops
+      .slice(pass2cPathStart + 1, pass2cClipIdx)
+      .filter((o) => o.op === 'rect')
+      .map((o) => o.geometry);
+    expect(pass2cClipRects.length).toBe(45); // 8x6 interior = 48 minus wall (4,3), hidden (1,1), explored (2,6)
+    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 2 * fracTileSize).toFixed(1)},${(fracOriginY + 1 * fracTileSize).toFixed(1)},`))).toBe(true);
+    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 3 * fracTileSize).toFixed(1)},${(fracOriginY + 3 * fracTileSize).toFixed(1)},`))).toBe(true);
+    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 1 * fracTileSize).toFixed(1)},${(fracOriginY + 1 * fracTileSize).toFixed(1)},`))).toBe(false);
+    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 2 * fracTileSize).toFixed(1)},${(fracOriginY + 6 * fracTileSize).toFixed(1)},`))).toBe(false);
+    expect(pass2cClipRects.some((g) => g.startsWith(`rect(${(fracOriginX + 4 * fracTileSize).toFixed(1)},${(fracOriginY + 3 * fracTileSize).toFixed(1)},`))).toBe(false);
+    // Both fractional beacons must be painted strictly inside the Pass 2c clip block (before Pass 3).
+    const pass2cOps = fracRec.ops.slice(pass2cClipIdx + 1, pass3WalkClipIdx);
+    expect(pass2cOps.filter((o) => o.op === 'fill' && o.style === PALETTE.textPrimary)).toHaveLength(2);
+
+    // 1c. Stable phaseIndex: hiding lantern #0 in fog must NOT snap lantern #1's Pass 2c bob/breath OR Pass 3 light-pool phase!
+    const bothVisibleRec = createRecordingCtx();
+    const firstHiddenRec = createRecordingCtx();
+    const singleAsIndex0Rec = createRecordingCtx();
+    drawDungeonViewport(
+      bothVisibleRec.ctx,
+      buildCleanRuleView(3, {
+        patrolLanterns: [
+          { x: 2, y: 2, lightRadius: 3 },
+          { x: 5, y: 3, lightRadius: 3 },
+        ],
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.73,
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      firstHiddenRec.ctx,
+      buildCleanRuleView(3, {
+        patrolLanterns: [
+          { x: 1, y: 1, lightRadius: 3 }, // hidden in fog
+          { x: 5, y: 3, lightRadius: 3 }, // still source index 1!
+        ],
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.73,
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      singleAsIndex0Rec.ctx,
+      buildCleanRuleView(3, {
+        patrolLanterns: [
+          { x: 5, y: 3, lightRadius: 3 }, // negative control: same position at source index 0
+        ],
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.73,
+      { skipPlayerToken: true },
+    );
+
+    const extractLanternPhaseSignature = (rec: RecordingCtxHandle) => {
+      const sparkArcs: string[] = [];
+      const auraAlphas: number[] = [];
+      const lighterPoolArcs: string[] = [];
+      const lighterPoolStyles: string[] = [];
+      for (let idx = 0; idx < rec.ops.length; idx += 1) {
+        const op = rec.ops[idx]!;
+        if (op.op === 'fill' && op.style === PALETTE.textPrimary && idx > 0 && rec.ops[idx - 1]!.op === 'arc') {
+          sparkArcs.push(rec.ops[idx - 1]!.geometry);
+        }
+        if (
+          op.op === 'fill' &&
+          op.style === PALETTE.amberPrimary &&
+          op.alpha !== undefined &&
+          op.alpha < 1
+        ) {
+          auraAlphas.push(op.alpha);
+        }
+        if (op.op === 'fill' && op.compositeOp === 'lighter' && idx > 0 && rec.ops[idx - 1]!.op === 'arc') {
+          lighterPoolArcs.push(rec.ops[idx - 1]!.geometry);
+          lighterPoolStyles.push(op.style ?? '');
+        }
+      }
+      return { sparkArcs, auraAlphas, lighterPoolArcs, lighterPoolStyles };
+    };
+
+    const sigBoth = extractLanternPhaseSignature(bothVisibleRec);
+    const sigFirstHidden = extractLanternPhaseSignature(firstHiddenRec);
+    const sigSingle0 = extractLanternPhaseSignature(singleAsIndex0Rec);
+
+    expect(sigBoth.sparkArcs).toHaveLength(2);
+    expect(sigFirstHidden.sparkArcs).toHaveLength(1);
+    expect(sigSingle0.sparkArcs).toHaveLength(1);
+    expect(sigBoth.auraAlphas).toHaveLength(2);
+    expect(sigFirstHidden.auraAlphas).toHaveLength(1);
+    expect(sigSingle0.auraAlphas).toHaveLength(1);
+    // Direct-mode Pass 3 renders walkable clip first (N lanterns), then wall clip (N lanterns)
+    expect(sigBoth.lighterPoolArcs).toHaveLength(4);
+    expect(sigFirstHidden.lighterPoolArcs).toHaveLength(2);
+    expect(sigSingle0.lighterPoolArcs).toHaveLength(2);
+
+    // Lantern #1 in firstHidden (entry 0) MUST exactly match Lantern #1 in bothVisible (entry 1) in BOTH Pass 2c & Pass 3!
+    expect(sigFirstHidden.sparkArcs[0]).toBe(sigBoth.sparkArcs[1]);
+    expect(sigFirstHidden.auraAlphas[0]).toBeCloseTo(sigBoth.auraAlphas[1]!, 6);
+    expect(sigFirstHidden.lighterPoolArcs[0]).toBe(sigBoth.lighterPoolArcs[1]);
+    expect(sigFirstHidden.lighterPoolStyles[0]).toBe(sigBoth.lighterPoolStyles[1]);
+    // Negative control: same position at source index 0 produces measurably different bob, breath, and Pass-3 pool!
+    expect(sigSingle0.sparkArcs[0]).not.toBe(sigFirstHidden.sparkArcs[0]);
+    expect(sigSingle0.auraAlphas[0]).not.toBeCloseTo(sigFirstHidden.auraAlphas[0]!, 4);
+    expect(sigSingle0.lighterPoolArcs[0]).not.toBe(sigFirstHidden.lighterPoolArcs[0]);
+    expect(sigSingle0.lighterPoolStyles[0]).not.toBe(sigFirstHidden.lighterPoolStyles[0]);
+
+    // 2. Visible walkable patrol lantern emits octagonal bronze beacon + Pass-3 light pools (walkable 1.0x + wall 0.34x)
+    // EVEN when activeLanternCells is empty and player is off-grid/hidden!
+    const visRec = createRecordingCtx();
+    drawDungeonViewport(
+      visRec.ctx,
+      buildCleanRuleView(3, {
+        patrolLanterns: [{ x: 3, y: 3, lightRadius: 3 }],
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+    expect(visRec.getSaveDepth()).toBe(0);
+    expect(visRec.ctx.globalAlpha).toBe(1);
+    expect(visRec.ops.length).toBeGreaterThan(baselineRec.ops.length);
+    // Octagonal bronze frame + amber filigree + warm ember core tokens present
+    expect(visRec.ops.some((o) => o.op === 'stroke' && o.style === p3.wallTrimStrong)).toBe(true);
+    expect(visRec.ops.some((o) => o.op === 'stroke' && o.style === PALETTE.amberPrimary)).toBe(true);
+    expect(visRec.ops.some((o) => o.op === 'fill' && o.style === PALETTE.amberBright)).toBe(true);
+    expect(visRec.ops.some((o) => o.op === 'fill' && o.style === PALETTE.textPrimary)).toBe(true);
+    // Pass 3 additive light pools entered for BOTH walkable and wall clip passes (2 lighter fills in direct mode)
+    const lighterPools = visRec.ops.filter((o) => o.compositeOp === 'lighter' && o.op === 'fill');
+    expect(lighterPools).toHaveLength(2);
+
+    // Also verify when player stands on a hidden tile (showPlayerLight === false): patrol lantern still lights Pass 3!
+    const hiddenPlayerRec = createRecordingCtx();
+    drawDungeonViewport(
+      hiddenPlayerRec.ctx,
+      buildCleanRuleView(3, {
+        playerX: 1,
+        playerY: 1, // hidden cell
+        patrolLanterns: [{ x: 3, y: 3, lightRadius: 3 }],
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+    expect(hiddenPlayerRec.getSaveDepth()).toBe(0);
+    expect(hiddenPlayerRec.ops.filter((o) => o.compositeOp === 'lighter' && o.op === 'fill')).toHaveLength(2);
+
+    // 3. Clamp lightRadius cleanly: negative -> 1, >6 -> 6, NaN/undefined -> 3.
+    const rNeg = createRecordingCtx();
+    const rOne = createRecordingCtx();
+    const rHuge = createRecordingCtx();
+    const rSix = createRecordingCtx();
+    const rNaN = createRecordingCtx();
+    const rDef = createRecordingCtx();
+    const rThree = createRecordingCtx();
+    drawDungeonViewport(rNeg.ctx, buildCleanRuleView(3, { patrolLanterns: [{ x: 3, y: 3, lightRadius: -5 }] }), VIEWPORT.width, VIEWPORT.height, 0.25, { skipPlayerToken: true });
+    drawDungeonViewport(rOne.ctx, buildCleanRuleView(3, { patrolLanterns: [{ x: 3, y: 3, lightRadius: 1 }] }), VIEWPORT.width, VIEWPORT.height, 0.25, { skipPlayerToken: true });
+    drawDungeonViewport(rHuge.ctx, buildCleanRuleView(3, { patrolLanterns: [{ x: 3, y: 3, lightRadius: 42 }] }), VIEWPORT.width, VIEWPORT.height, 0.25, { skipPlayerToken: true });
+    drawDungeonViewport(rSix.ctx, buildCleanRuleView(3, { patrolLanterns: [{ x: 3, y: 3, lightRadius: 6 }] }), VIEWPORT.width, VIEWPORT.height, 0.25, { skipPlayerToken: true });
+    drawDungeonViewport(rNaN.ctx, buildCleanRuleView(3, { patrolLanterns: [{ x: 3, y: 3, lightRadius: Number.NaN }] }), VIEWPORT.width, VIEWPORT.height, 0.25, { skipPlayerToken: true });
+    drawDungeonViewport(rDef.ctx, buildCleanRuleView(3, { patrolLanterns: [{ x: 3, y: 3 }] }), VIEWPORT.width, VIEWPORT.height, 0.25, { skipPlayerToken: true });
+    drawDungeonViewport(rThree.ctx, buildCleanRuleView(3, { patrolLanterns: [{ x: 3, y: 3, lightRadius: 3 }] }), VIEWPORT.width, VIEWPORT.height, 0.25, { skipPlayerToken: true });
+    expect(rNeg.ops).toEqual(rOne.ops);
+    expect(rHuge.ops).toEqual(rSix.ops);
+    expect(rNaN.ops).toEqual(rThree.ops);
+    expect(rDef.ops).toEqual(rThree.ops);
+    expect(rOne.ops).not.toEqual(rSix.ops);
+
+    // 4. DOM cached path: moving patrolLanterns reuses cachedStaticDungeon with ZERO static redraws,
+    // emits 0.34x restrained wall graze vs 1.0x floor pool, and causes ZERO WITH_ALPHA_CACHE churn across frames!
+    activeDom = installSpyDom();
+    const mainSpy = createRecordingCtx();
+    drawDungeonViewport(
+      mainSpy.ctx,
+      buildCleanRuleView(3, { patrolLanterns: [{ x: 3, y: 3, lightRadius: 3 }] }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0,
+      { skipPlayerToken: true },
+    );
+    const staticCanvas = activeDom.findStaticDungeonCanvas();
+    expect(staticCanvas).toBeDefined();
+
+    // Check Pass-3 light pool intensity ratio (wall graze === 0.34 * floor pool)
+    const lighterImages = mainSpy.ops.filter((o) => o.op === 'drawImage' && o.compositeOp === 'lighter');
+    expect(lighterImages).toHaveLength(2);
+    expect(lighterImages[1]!.alpha! / lighterImages[0]!.alpha!).toBeCloseTo(0.34, 4);
+
+    // Move lantern across multiple positions & check ZERO static redraws
+    staticCanvas!.ctxHandle.reset();
+    let refRgbaSet: string[] | null = null;
+    const moves: readonly (readonly PatrolLanternRenderItem[])[] = [
+      [{ x: 3, y: 3, lightRadius: 3 }],
+      [{ x: 5, y: 3, lightRadius: 3 }],
+      [
+        { x: 5, y: 4, lightRadius: 4 },
+        { x: 2, y: 3, lightRadius: 2 },
+      ],
+      [],
+    ];
+    const times = [0, 0.17, 0.43, 1.19] as const;
+    for (let i = 0; i < times.length; i += 1) {
+      const frameRec = createRecordingCtx();
+      drawDungeonViewport(
+        frameRec.ctx,
+        buildCleanRuleView(3, { patrolLanterns: moves[i]! }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        times[i]!,
+        { skipPlayerToken: true },
+      );
+      expect(frameRec.getSaveDepth()).toBe(0);
+      if (i < 3) {
+        const rgbaSet = extractUniqueRgbaStrings(frameRec.styles);
+        if (refRgbaSet === null) {
+          refRgbaSet = rgbaSet;
+        } else {
+          expect(rgbaSet, `patrolLantern frame ${i} must NOT churn withAlpha rgba strings`).toEqual(refRgbaSet);
+        }
+      }
+    }
+    expect(staticCanvas!.ctxHandle.counts.stroke).toBe(0);
+    expect(staticCanvas!.ctxHandle.counts.fill).toBe(0);
+    expect(staticCanvas!.ctxHandle.counts.fillRect).toBe(0);
+    expect(staticCanvas!.ctxHandle.counts.clearRect).toBe(0);
+  });
+
+  it('renders refined 5F twilight-amethyst edge vignette identically on cached offscreen and direct fallback paths while keeping 1F bit-identical', () => {
+    const p1 = FLOOR_THEMES[1].palette;
+    const p5 = FLOOR_THEMES[5].palette;
+    const expectedOuterR = Math.hypot(VIEWPORT.width * 0.5, VIEWPORT.height * 0.5) * 1.04;
+    const expectedF1Vignette = `R(0:${withAlpha(p1.abyssBg, 0)},0.62:${withAlpha(p1.abyssBg, 0.08)},0.86:${withAlpha(p1.abyssBg, 0.34)},1:${withAlpha(p1.abyssBg, 0.62)})`;
+    const expectedF5Vignette = `R(0:${withAlpha(p5.abyssBg, 0)},0.64:${withAlpha(p5.wallFace, 0.14)},0.86:${withAlpha(p5.abyssBg, 0.38)},1:${withAlpha(p5.abyssBg, 0.66)})`;
+
+    interface RadialCapture {
+      readonly x0: number;
+      readonly y0: number;
+      readonly r0: number;
+      readonly r1: number;
+    }
+
+    // 1. Direct fallback path (no DOM)
+    const directF1 = createRecordingCtx();
+    const directF5 = createRecordingCtx();
+    const capturedF1: RadialCapture[] = [];
+    const capturedF5: RadialCapture[] = [];
+    const orig1 = directF1.ctx.createRadialGradient.bind(directF1.ctx);
+    const orig5 = directF5.ctx.createRadialGradient.bind(directF5.ctx);
+    (directF1.ctx as unknown as { createRadialGradient: typeof orig1 }).createRadialGradient = (
+      x0,
+      y0,
+      r0,
+      x1,
+      y1,
+      r1,
+    ) => {
+      capturedF1.push({ x0, y0, r0, r1 });
+      return orig1(x0, y0, r0, x1, y1, r1);
+    };
+    (directF5.ctx as unknown as { createRadialGradient: typeof orig5 }).createRadialGradient = (
+      x0,
+      y0,
+      r0,
+      x1,
+      y1,
+      r1,
+    ) => {
+      capturedF5.push({ x0, y0, r0, r1 });
+      return orig5(x0, y0, r0, x1, y1, r1);
+    };
+
+    drawDungeonViewport(directF1.ctx, buildDungeonView(1), VIEWPORT.width, VIEWPORT.height, 0);
+    drawDungeonViewport(directF5.ctx, buildDungeonView(5), VIEWPORT.width, VIEWPORT.height, 0);
+
+    expect(directF1.styles.includes(expectedF1Vignette)).toBe(true);
+    expect(directF5.styles.includes(expectedF5Vignette)).toBe(true);
+    const vig1 = capturedF1.find((g) => g.r0 > 0 && g.x0 === VIEWPORT.width * 0.5 && g.y0 === VIEWPORT.height * 0.5);
+    const vig5 = capturedF5.find((g) => g.r0 > 0 && g.x0 === VIEWPORT.width * 0.5 && g.y0 === VIEWPORT.height * 0.5);
+    expect(vig1).toBeDefined();
+    expect(vig5).toBeDefined();
+    expect(vig1!.r0).toBeCloseTo(VIEWPORT.height * 0.36, 4);
+    expect(vig5!.r0).toBeCloseTo(VIEWPORT.height * 0.34, 4);
+    expect(vig1!.r1).toBeCloseTo(expectedOuterR, 4);
+    expect(vig5!.r1).toBeCloseTo(expectedOuterR, 4);
+
+    // 2. Cached offscreen path (DOM installed): identical stops & radii, zero backing reallocation, steady-frame 0 redraws
+    activeDom = installSpyDom();
+    const mainSpy = createRecordingCtx();
+    drawDungeonViewport(mainSpy.ctx, buildDungeonView(1), VIEWPORT.width, VIEWPORT.height, 0);
+    const vigCanvas = activeDom.findVignetteCanvas();
+    expect(vigCanvas).toBeDefined();
+    expect(vigCanvas!.ctxHandle.styles.includes(expectedF1Vignette)).toBe(true);
+
+    const cachedRadii: RadialCapture[] = [];
+    const origCached = vigCanvas!.ctxHandle.ctx.createRadialGradient.bind(vigCanvas!.ctxHandle.ctx);
+    (vigCanvas!.ctxHandle.ctx as unknown as { createRadialGradient: typeof origCached }).createRadialGradient = (
+      x0,
+      y0,
+      r0,
+      x1,
+      y1,
+      r1,
+    ) => {
+      cachedRadii.push({ x0, y0, r0, r1 });
+      return origCached(x0, y0, r0, x1, y1, r1);
+    };
+
+    vigCanvas!.ctxHandle.reset();
+    drawDungeonViewport(mainSpy.ctx, buildDungeonView(5), VIEWPORT.width, VIEWPORT.height, 0.2);
+    expect(vigCanvas!.getWidthSetCount()).toBe(1);
+    expect(vigCanvas!.getHeightSetCount()).toBe(1);
+    expect(vigCanvas!.ctxHandle.styles.includes(expectedF5Vignette)).toBe(true);
+    expect(cachedRadii).toHaveLength(1);
+    expect(cachedRadii[0]!.r0).toBeCloseTo(VIEWPORT.height * 0.34, 4);
+    expect(cachedRadii[0]!.r1).toBeCloseTo(expectedOuterR, 4);
+
+    // Steady 5F frame -> 0 vignette redraws
+    vigCanvas!.ctxHandle.reset();
+    drawDungeonViewport(mainSpy.ctx, buildDungeonView(5), VIEWPORT.width, VIEWPORT.height, 0.5);
+    expect(vigCanvas!.ctxHandle.counts.fillRect).toBe(0);
+    expect(vigCanvas!.ctxHandle.counts.clearRect).toBe(0);
+
+    // Transition back 5F -> 1F -> restores exact 1F vignette
+    vigCanvas!.ctxHandle.reset();
+    drawDungeonViewport(mainSpy.ctx, buildDungeonView(1), VIEWPORT.width, VIEWPORT.height, 0.8);
+    expect(vigCanvas!.ctxHandle.styles.includes(expectedF1Vignette)).toBe(true);
+
+    // 3. 3F & 4F backward compatibility: retain standard 0.36 / [0, 0.08, 0.34, 0.62] abyssBg curve in both cached & direct paths.
+    for (const f of [3, 4] as const) {
+      const pf = FLOOR_THEMES[f].palette;
+      const expectedStd = `R(0:${withAlpha(pf.abyssBg, 0)},0.62:${withAlpha(pf.abyssBg, 0.08)},0.86:${withAlpha(pf.abyssBg, 0.34)},1:${withAlpha(pf.abyssBg, 0.62)})`;
+      cachedRadii.length = 0;
+      vigCanvas!.ctxHandle.reset();
+      drawDungeonViewport(mainSpy.ctx, buildDungeonView(f), VIEWPORT.width, VIEWPORT.height, 1.0);
+      expect(vigCanvas!.ctxHandle.styles.includes(expectedStd), `${f}F cached vignette must keep standard curve`).toBe(true);
+      expect(cachedRadii).toHaveLength(1);
+      expect(cachedRadii[0]!.r0).toBeCloseTo(VIEWPORT.height * 0.36, 4);
+    }
+
+    // Restore DOM before verifying direct (non-DOM) fallback path for 3F & 4F
+    disposeTileCaches();
+    activeDom.restore();
+    activeDom = null;
+    for (const f of [3, 4] as const) {
+      const pf = FLOOR_THEMES[f].palette;
+      const expectedStd = `R(0:${withAlpha(pf.abyssBg, 0)},0.62:${withAlpha(pf.abyssBg, 0.08)},0.86:${withAlpha(pf.abyssBg, 0.34)},1:${withAlpha(pf.abyssBg, 0.62)})`;
+      const directF = createRecordingCtx();
+      const directRadii: RadialCapture[] = [];
+      const origF = directF.ctx.createRadialGradient.bind(directF.ctx);
+      (directF.ctx as unknown as { createRadialGradient: typeof origF }).createRadialGradient = (
+        x0,
+        y0,
+        r0,
+        x1,
+        y1,
+        r1,
+      ) => {
+        directRadii.push({ x0, y0, r0, r1 });
+        return origF(x0, y0, r0, x1, y1, r1);
+      };
+      drawDungeonViewport(directF.ctx, buildDungeonView(f), VIEWPORT.width, VIEWPORT.height, 0);
+      expect(directF.styles.includes(expectedStd), `${f}F direct vignette must keep standard curve`).toBe(true);
+      const vigF = directRadii.find((g) => g.r0 > 0 && g.x0 === VIEWPORT.width * 0.5 && g.y0 === VIEWPORT.height * 0.5);
+      expect(vigF).toBeDefined();
+      expect(vigF!.r0).toBeCloseTo(VIEWPORT.height * 0.36, 4);
+    }
+  });
+
+  it('guards 2F floorBase-vs-abyssBg legibility and 3F wallTrimStrong focal-anchor desaturation', () => {
+    // 2F floorBase vs abyssBg must stay clearly separated (>= 16 RGB distance) so explored corridors never melt into void.
+    const p2 = FLOOR_THEMES[2].palette;
+    const f2Floor = hexToRgb(p2.floorBase);
+    const f2Abyss = hexToRgb(p2.abyssBg);
+    const f2Sep = Math.hypot(f2Floor.r - f2Abyss.r, f2Floor.g - f2Abyss.g, f2Floor.b - f2Abyss.b);
+    expect(f2Sep).toBeGreaterThanOrEqual(16);
+
+    // 3F wallTrimStrong must stay desaturated weathered bronze-stone (HSV Sat <= 0.40) so it never competes with amberPrimary (65% sat).
+    const p3Trim = hexToRgb(FLOOR_THEMES[3].palette.wallTrimStrong);
+    const maxC = Math.max(p3Trim.r, p3Trim.g, p3Trim.b);
+    const minC = Math.min(p3Trim.r, p3Trim.g, p3Trim.b);
+    const hsvSat = maxC === 0 ? 0 : (maxC - minC) / maxC;
+    expect(hsvSat).toBeLessThanOrEqual(0.4);
+  });
+
+  it('guards static-cache isolation & zero dynamic withAlpha float churn in src/render/tiles.ts', () => {
+    const tilesSrc = fs.readFileSync(path.resolve('src/render/tiles.ts'), 'utf8');
+
+    // computeDungeonStaticSignature & packCellState must NEVER hash dynamic floor-rule overlays
+    const sigStart = tilesSrc.indexOf('function computeDungeonStaticSignature(');
+    const sigEnd = tilesSrc.indexOf('\ninterface StaticDungeonCache', sigStart);
+    expect(sigStart).toBeGreaterThan(-1);
+    expect(sigEnd).toBeGreaterThan(sigStart);
+    const sigBody = tilesSrc.slice(sigStart, sigEnd);
+    expect(sigBody).not.toContain('corrodeTide');
+    expect(sigBody).not.toContain('patrolLanterns');
+
+    const packStart = tilesSrc.indexOf('function packCellState(');
+    const packEnd = tilesSrc.indexOf('\ninterface DungeonStaticSignature', packStart);
+    expect(packStart).toBeGreaterThan(-1);
+    expect(packEnd).toBeGreaterThan(packStart);
+    const packBody = tilesSrc.slice(packStart, packEnd);
+    expect(packBody).not.toContain('corrodeTide');
+    expect(packBody).not.toContain('patrolLanterns');
+
+    // New dynamic pass helpers must NEVER pass continuous animation terms into withAlpha(...)
+    const tideStart = tilesSrc.indexOf('function drawCorrodeTideOverlay(');
+    const lightStart = tilesSrc.indexOf('function drawLightPoolsForClip(', tideStart);
+    expect(tideStart).toBeGreaterThan(-1);
+    expect(lightStart).toBeGreaterThan(tideStart);
+    const dynamicHelpers = tilesSrc.slice(tideStart, lightStart);
+    expect(dynamicHelpers).not.toMatch(/withAlpha\([^)]*(?:pulse|breath|Math\.sin|bob)/);
+    expect(tilesSrc).toContain('SCRATCH_VISIBLE_PATROL_LANTERNS');
   });
 });
