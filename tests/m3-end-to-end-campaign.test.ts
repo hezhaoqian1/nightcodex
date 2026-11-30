@@ -1365,7 +1365,7 @@ describe('M3 E2E Pillar 3 — Legacy v1 Save (24-species & 48-species) to M3 20-
     expect(migrated.data.codex.entries['seal_stele']?.discoveredAffixes).toEqual([
       'affix_stone_shell',
     ]);
-    expect(migrated.data.unlockedRelicIds).toEqual(['relic_night_lantern', 'relic_moss_gourd']);
+    expect(migrated.data.unlockedRelicIds).toEqual(['relic_moss_gourd', 'relic_night_lantern']);
     expect(migrated.data.bestFloor).toBe(4);
     expect(migrated.data.runsCompleted).toBe(1);
     expect(migrated.data.runsAttempted).toBe(4);

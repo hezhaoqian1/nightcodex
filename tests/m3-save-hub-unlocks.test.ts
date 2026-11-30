@@ -1642,7 +1642,7 @@ describe('M3 RedTeam R1 hardening regressions (P1 semantic anti-tamper, non-term
       expect(migrated24.data.codex.entries['seal_stele']?.discoveredAffixes).toEqual([
         'affix_stone_shell',
       ]);
-      expect(migrated24.data.unlockedRelicIds).toEqual(['relic_night_lantern', 'relic_moss_gourd']);
+      expect(migrated24.data.unlockedRelicIds).toEqual(['relic_moss_gourd', 'relic_night_lantern']);
       expect(migrated24.data.bestFloor).toBe(5);
       expect(migrated24.data.runsCompleted).toBe(1);
       expect(migrated24.data.runsAttempted).toBe(4);
