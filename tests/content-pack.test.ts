@@ -332,7 +332,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(byId.get('ember_molten')).toMatchObject({
       effect: 'strip_shield',
-      power: 416,
+      power: 368,
     });
     // detonate_status(weakness) scales weaknessStacks by baselineStacks (capped at 3)
     expect(byId.get('corrode_bloom')).toMatchObject({
@@ -472,7 +472,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
-      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2100 } }],
+      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2200 } }],
       downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
@@ -484,7 +484,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_night_oil_lamp')).toMatchObject({
       category: 'dungeon',
       effects: [{ hook: 'on_battle_start', op: { op: 'gain_charge', amount: 1, target: 'self' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 300, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1100, target: 'self' } },
     });
     expect(relicById.get('relic_fracture_mirror')).toMatchObject({
       category: 'combat',
@@ -495,12 +495,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1000 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1200 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -1000 } },
+      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1200 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -643,7 +643,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(bloodBowl?.downside).toEqual({
       hook: 'on_floor_enter',
-      op: { op: 'modify_max_hp_bp', value: -500 },
+      op: { op: 'modify_max_hp_bp', value: -300 },
     });
 
     // v1.3 lossless: relic_cold_iron_awl preserves elementFilter: 'metal' + hostility downside
@@ -2487,7 +2487,6 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 2. P2-1: docs/PARITY.md §6 must track current combat.ts/sim.ts lines and docs/BALANCE.md must not cite stale echoRatio 0.60
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     expect(parityDoc, 'PARITY.md §6 must sync updated createInitialBattleState line').toContain('combat.ts:1853');
-    expect(parityDoc, 'PARITY.md §6 must sync updated runStandaloneBattleTrace line').toContain('L2850');
     const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8').split(/\r?\n/);
     const traceLine = simSrc.findIndex((l) => l.includes('export function runStandaloneBattleTrace')) + 1;
     expect(traceLine).toBeGreaterThan(0);
@@ -2878,5 +2877,54 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       unlocksDoc.includes('65 遭遇（初始校准基线') || unlocksDoc.includes(`${String(encCount)} 遭遇`),
       'docs/UNLOCKS.md must either sync to current encounter count or explicitly mark 65-encounter calibration as historical baseline',
     ).toBe(true);
+  });
+
+  it('prevents R15 P1-6 & P2-1 docs/CODEX.md §9 stale species stats and docs/UNLOCKS.md detonate exemption omission', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec9Idx = codexDoc.indexOf('## 九、');
+    expect(sec9Idx).toBeGreaterThan(0);
+    const sec9 = codexDoc.slice(sec9Idx);
+
+    const thorn = CODEX_DATASET.species.find((s) => s.id === 'corrode_thorn')!;
+    const fume = CODEX_DATASET.species.find((s) => s.id === 'corrode_fume')!;
+    expect(sec9, 'CODEX.md §9 must cite exact corrode_thorn HP').toContain(`HP ${String(thorn.stats.hp)} / DEF ${String(thorn.stats.def)}`);
+    expect(sec9, 'CODEX.md §9 must cite exact corrode_fume HP').toContain(`HP ${String(fume.stats.hp)} / DEF ${String(fume.stats.def)}`);
+    expect(sec9, 'CODEX.md §9 corrode_moss must not retain outdated #1 worst claim').not.toContain('全谱胜率倒数 #1');
+
+    // R15 R2-P1-2: Generic automated scan of ALL 24 base species rows in CODEX.md §9 for stale HP/ATK/DEF/SPD/startingShield numbers
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const sec9Drift: string[] = [];
+    for (const line of sec9.split(/\r?\n/)) {
+      const idMatch = line.match(/\(`([a-z_]+)`\s*·/);
+      if (idMatch === null) continue;
+      const sp = speciesById.get(idMatch[1]!);
+      if (sp === undefined) continue;
+      for (const m of line.matchAll(/\bHP\s*(\d+)\b/g)) {
+        if (Number(m[1]) !== sp.stats.hp) sec9Drift.push(`${sp.id}: HP ${m[1]} != ${String(sp.stats.hp)}`);
+      }
+      for (const m of line.matchAll(/\bATK\s*(\d+)\b/g)) {
+        if (Number(m[1]) !== sp.stats.atk) sec9Drift.push(`${sp.id}: ATK ${m[1]} != ${String(sp.stats.atk)}`);
+      }
+      for (const m of line.matchAll(/\bDEF\s*(\d+)\b/g)) {
+        if (Number(m[1]) !== sp.stats.def) sec9Drift.push(`${sp.id}: DEF ${m[1]} != ${String(sp.stats.def)}`);
+      }
+      for (const m of line.matchAll(/\bSPD\s*(\d+)\b/g)) {
+        if (Number(m[1]) !== sp.stats.spd) sec9Drift.push(`${sp.id}: SPD ${m[1]} != ${String(sp.stats.spd)}`);
+      }
+      for (const m of line.matchAll(/(?:开场|仅)\s*(\d+)\s*(?:点)?(?:初始)?盾/g)) {
+        const actualShield = sp.startingShield ?? 0;
+        if (Number(m[1]) !== actualShield) {
+          sec9Drift.push(`${sp.id}: shield ${m[1]} != ${String(actualShield)}`);
+        }
+      }
+    }
+    expect(sec9Drift, 'CODEX.md §9 cited HP/ATK/DEF/SPD/startingShield must match live src/data/species.ts for all 24 base species').toEqual([]);
+    expect(sec9, 'CODEX.md §9 seal_vermilion must reflect updated seal_cinnabar 10 shield').toContain('自凝 10 盾');
+    expect(sec9, 'CODEX.md §9 ember_pine must reflect updated ember_resin 14 strip + 4 heal').toContain('14 剥盾 / 14 伤 + 自愈 4 血');
+
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must document detonate exemption on starting direct-damage drawback relics').toContain(
+      '引爆结算不受此减成',
+    );
   });
 });

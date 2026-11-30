@@ -1699,4 +1699,74 @@ describe('CodexDataset static validation', () => {
       'uni_frost_quill must not share identical effect signature with seal_frost_mark',
     ).not.toBe(sigOf(frostMark));
   });
+
+  it('prevents R15 5-category audit regressions (P1-7 zero modern slang 拉满/面板, P2-1 unlocks detonate exemption & no SPD abbr, P2-3 integer-percent relic modifiers)', () => {
+    // 1. P1-7: Zero modern slang ('拉满' / '面板') across all player-facing copy
+    const slangRe = /拉满|面板/;
+    const slangHits: string[] = [];
+    for (const r of CODEX_DATASET.relics) {
+      if (slangRe.test(`${r.benefitText} ${r.drawbackText} ${r.lore}`)) {
+        slangHits.push(`relic:${r.id}`);
+      }
+    }
+    for (const sp of CODEX_DATASET.species) {
+      if (slangRe.test(`${sp.weaknessNote} ${sp.lore} ${sp.playstyleTip ?? ''}`)) {
+        slangHits.push(`species:${sp.id}`);
+      }
+    }
+    for (const sk of CODEX_DATASET.skills) {
+      if (slangRe.test(sk.description)) {
+        slangHits.push(`skill:${sk.id}`);
+      }
+    }
+    expect(slangHits, 'Player-facing content must not contain modern slang 拉满/面板').toEqual([]);
+
+    // 2. P2-1: Sanctuary starting relic unlock details must state detonate exemption and avoid English SPD abbreviation
+    const cordRule = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_vermilion_cord')!;
+    const rulerRule = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_bronze_ruler')!;
+    const scriptRule = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'starter_seal_script')!;
+    expect(cordRule.detail, 'relic_start_vermilion_cord detail must mention detonate exemption').toContain('引爆结算不受此减成');
+    expect(rulerRule.detail, 'relic_start_bronze_ruler detail must mention detonate exemption').toContain('引爆结算不受此减成');
+    expect(scriptRule.detail, 'starter_seal_script detail must not contain English abbreviation SPD').not.toMatch(/\bSPD\b/);
+
+    // 2b. R15 R2-P1-1: Every Sanctuary starter_species detail citing "开场 N 点护盾" must strictly equal species.startingShield
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const staleUnlockShields: string[] = [];
+    for (const rule of SANCTUARY_UNLOCK_RULES) {
+      if (rule.reward.kind !== 'starter_species') continue;
+      const m = (rule.detail ?? '').match(/开场\s*(\d+)\s*点(?:厚)?护盾/);
+      if (m !== null) {
+        const cited = Number(m[1]);
+        const sp = speciesById.get(rule.reward.speciesId);
+        const actual = sp?.startingShield ?? 0;
+        if (cited !== actual) {
+          staleUnlockShields.push(`${rule.id}(${rule.reward.speciesId}): cited=${String(cited)} != actual=${String(actual)}`);
+        }
+      }
+    }
+    expect(staleUnlockShields, 'Sanctuary starter_species detail shield numbers must strictly match species.startingShield').toEqual([]);
+
+    // 3. P2-3: Zero 3-decimal single-window overfitted relic modifier values (all fractional values must be clean integer percentages)
+    const nonIntPct: string[] = [];
+    for (const r of CODEX_DATASET.relics) {
+      for (const [side, mod] of [
+        ['benefit', r.benefit],
+        ['drawback', r.drawback],
+      ] as const) {
+        const isFractional =
+          mod.type === 'damage_mult' ||
+          mod.type === 'max_hp_mult' ||
+          mod.type === 'incoming_damage_mult' ||
+          mod.type === 'self_hp_cost_mult' ||
+          mod.type === 'bond_rate_bonus' ||
+          mod.type === 'heal_between_floors' ||
+          mod.type === 'echo_ratio_bonus' ||
+          mod.type === 'evade_cost_delta';
+        if (isFractional && Math.abs(Math.round(mod.value * 100) - mod.value * 100) > 1e-6) {
+          nonIntPct.push(`${r.id}.${side}=${String(mod.value)}`);
+        }
+      }
+    }
+    expect(nonIntPct, 'All fractional relic modifiers must be clean integer percentages (no 3-decimal noise)').toEqual([]);
+  });
 });

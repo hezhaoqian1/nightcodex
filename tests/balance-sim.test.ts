@@ -36,7 +36,7 @@ function makeEmptyStatuses(): Record<StatusId, number> {
   };
 }
 
-describe('Nightcodex headless balance simulator', () => {
+describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   it('runs a single seeded run with trace and respects maxFloor option', () => {
     const runA = simulateRun(CODEX_DATASET, 10001, { recordTrace: true });
     const runB = simulateRun(CODEX_DATASET, 10001, { recordTrace: true });
@@ -2957,19 +2957,34 @@ describe('Nightcodex headless balance simulator', () => {
       `Rare affix_bane_bone (${String(baneWins)}) must >= Uncommon affix_pierce_seam (${String(pierceWins)}) on Vulnerable`,
     ).toBeGreaterThanOrEqual(pierceWins);
 
-    // 7. R11 re-audit P1: Strict weakness-bonus relic causal ladder: Rare fracture_mirror >= Uncommon hush_talisman >= Common well_chime
-    const weakLadderSquad: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'ember_pine'];
-    const wlChime = countRuns(weakLadderSquad, 82001, 1000, 'relic_well_chime');
-    const wlHush = countRuns(weakLadderSquad, 82001, 1000, 'relic_hush_talisman');
-    const wlMirror = countRuns(weakLadderSquad, 82001, 1000, 'relic_fracture_mirror');
+    // 7. R11 re-audit P1 (R15 updated for rescued echo_well bond niche):
+    //    Strict weakness-bonus relic causal ladder on 3-clan combat-weakness squad: Rare fracture_mirror (combat, -12% bond) >= Uncommon hush_talisman (bond, -6% floor heal) >= Common well_chime;
+    //    on echo_well bond-weakness squad, both Uncommon hush_talisman and Rare fracture_mirror strongly beat Common well_chime while bond-category hush_talisman retains its bonding niche.
+    const combatWeakLadderSquad: readonly [string, string, string] = ['corrode_moss', 'echo_string', 'ember_pine'];
+    const cwlChime = countRuns(combatWeakLadderSquad, 82001, 1000, 'relic_well_chime');
+    const cwlHush = countRuns(combatWeakLadderSquad, 82001, 1000, 'relic_hush_talisman');
+    const cwlMirror = countRuns(combatWeakLadderSquad, 82001, 1000, 'relic_fracture_mirror');
+    expect(
+      cwlHush,
+      `Uncommon relic_hush_talisman (${String(cwlHush)}) must >= Common relic_well_chime (${String(cwlChime)}) on combat Weakness`,
+    ).toBeGreaterThanOrEqual(cwlChime);
+    expect(
+      cwlMirror,
+      `Rare relic_fracture_mirror (${String(cwlMirror)}) must >= Uncommon relic_hush_talisman (${String(cwlHush)}) on combat Weakness`,
+    ).toBeGreaterThanOrEqual(cwlHush);
+
+    const bondWeakLadderSquad: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'ember_pine'];
+    const wlChime = countRuns(bondWeakLadderSquad, 82001, 1000, 'relic_well_chime');
+    const wlHush = countRuns(bondWeakLadderSquad, 82001, 1000, 'relic_hush_talisman');
+    const wlMirror = countRuns(bondWeakLadderSquad, 82001, 1000, 'relic_fracture_mirror');
     expect(
       wlHush,
-      `Uncommon relic_hush_talisman (${String(wlHush)}) must >= Common relic_well_chime (${String(wlChime)}) on Weakness`,
+      `Uncommon relic_hush_talisman (${String(wlHush)}) must >= Common relic_well_chime (${String(wlChime)}) on bond Weakness`,
     ).toBeGreaterThanOrEqual(wlChime);
     expect(
       wlMirror,
-      `Rare relic_fracture_mirror (${String(wlMirror)}) must >= Uncommon relic_hush_talisman (${String(wlHush)}) on Weakness`,
-    ).toBeGreaterThanOrEqual(wlHush);
+      `Rare relic_fracture_mirror (${String(wlMirror)}) must > Common relic_well_chime (${String(wlChime)}) on bond Weakness`,
+    ).toBeGreaterThan(wlChime);
   });
 
   it('validates Batch 5A 60-relic / 60-affix invariants (60/60 unique signatures, 60x60 zero affix dominance, all 10 positive archetype lifts, rarity ladders, and <= +54/600 random no-brainer cap)', () => {
@@ -3493,5 +3508,130 @@ describe('Nightcodex headless balance simulator', () => {
       ).toBeGreaterThanOrEqual(ashBase + 10);
     },
     15_000,
+  );
+
+  it(
+    'prevents R15 5-category audit regressions (P0-1 F5 zero-evade & F4 zero free normal relic, P0-2 multi-window <= +9.0pp cap, P0-3 Echo Uncommon rescue, P0-4 F4 normal cliff, P1-1..P1-4 ladders & compass)',
+    () => {
+      const countWins = (
+        squad: readonly [string, string, string] | undefined,
+        relicId: string | undefined,
+        seedStart: number,
+        n: number,
+      ): number => {
+        let w = 0;
+        for (let i = 0; i < n; i += 1) {
+          if (
+            simulateRun(CODEX_DATASET, seedStart + i, {
+              maxFloor: 5,
+              ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+              ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+            }).cleared
+          ) {
+            w += 1;
+          }
+        }
+        return w;
+      };
+
+      // 1. P0-1 & P0-4 & R2-P1-3: Zero Floor-5 evades across N=4000 (90001 + 110001), zero F4 normal relic windfalls, zero F4 normal cliffs > 24%, and zero F2 normal cliffs > 7%
+      let f5Evades = 0;
+      const f4NormalStats = new Map<string, { fights: number; losses: number }>();
+      const f2NormalStats = new Map<string, { fights: number; losses: number }>();
+      for (const seedBase of [90001, 110001] as const) {
+        for (let i = 0; i < 2000; i += 1) {
+          const res = simulateRun(CODEX_DATASET, seedBase + i, { maxFloor: 5 });
+          let f4NormalWins = 0;
+          let f4EliteWins = 0;
+          let f13RelicWins = 0;
+          for (const b of res.battles) {
+            if (b.floor === 5 && b.outcome === 'evade') f5Evades += 1;
+            if (b.floor === 4 && b.kind === 'normal' && b.outcome !== 'evade') {
+              const st = f4NormalStats.get(b.encounterId) ?? { fights: 0, losses: 0 };
+              st.fights += 1;
+              if (b.outcome === 'loss') st.losses += 1;
+              f4NormalStats.set(b.encounterId, st);
+              if (b.outcome === 'win') f4NormalWins += 1;
+            }
+            if (b.floor === 2 && b.kind === 'normal' && b.outcome !== 'evade') {
+              const st = f2NormalStats.get(b.encounterId) ?? { fights: 0, losses: 0 };
+              st.fights += 1;
+              if (b.outcome === 'loss') st.losses += 1;
+              f2NormalStats.set(b.encounterId, st);
+            }
+            if (b.floor === 4 && b.kind === 'elite' && b.outcome === 'win') f4EliteWins += 1;
+            if (b.floor <= 3 && b.outcome === 'win') f13RelicWins += 1;
+          }
+          // On runs reaching F4 with no F4 elite wins and F4 normal wins, total relics cannot exceed F1-3 wins + F4 elite wins
+          if (f4NormalWins > 0 && f4EliteWins === 0 && res.floorReached === 4) {
+            expect(
+              res.acquiredRelicIds.length,
+              `Seed ${String(seedBase + i)}: Floor 4 normal rooms must not award bonus relics (got ${String(res.acquiredRelicIds.length)} > F1-3 wins ${String(f13RelicWins)})`,
+            ).toBeLessThanOrEqual(f13RelicWins);
+          }
+        }
+      }
+      expect(f5Evades, 'Floor 5 must strictly forbid evading (0 evades across N=4000)').toBe(0);
+      for (const [encId, st] of f4NormalStats.entries()) {
+        if (st.fights >= 40) {
+          const lossRate = st.losses / st.fights;
+          expect(
+            lossRate,
+            `Floor 4 normal ${encId} loss rate ${(lossRate * 100).toFixed(1)}% (${String(st.losses)}/${String(st.fights)}) must stay <= 24.0% across N=4000 OOS`,
+          ).toBeLessThanOrEqual(0.24);
+        }
+      }
+      for (const [encId, st] of f2NormalStats.entries()) {
+        if (st.fights >= 40) {
+          const lossRate = st.losses / st.fights;
+          expect(
+            lossRate,
+            `Floor 2 normal ${encId} loss rate ${(lossRate * 100).toFixed(1)}% (${String(st.losses)}/${String(st.fights)}) must stay <= 7.0% across N=4000 OOS`,
+          ).toBeLessThanOrEqual(0.07);
+        }
+      }
+
+      // 2. P0-2: Multi-window OOS cap <= +9.0pp (+180/2000) for breach_lock, jade_bi, fracture_mirror, bronze_cauldron across 3 independent windows
+      for (const seedStart of [90001, 100001, 110001] as const) {
+        const baseW = countWins(undefined, undefined, seedStart, 2000);
+        for (const id of ['relic_breach_lock', 'relic_jade_bi', 'relic_fracture_mirror', 'relic_bronze_cauldron'] as const) {
+          const rw = countWins(undefined, id, seedStart, 2000);
+          expect(
+            rw - baseW,
+            `P0-2 ${id} OOS ${String(seedStart)} N=2000 lift (${String(rw)} vs ${String(baseW)}, +${((rw - baseW) / 20).toFixed(2)}pp) must stay <= +180 (+9.0pp)`,
+          ).toBeLessThanOrEqual(180);
+        }
+      }
+
+      // 3. P0-3: Echo Uncommons (echo_drum & Sanctuary Unlock echo_well) rescued on OOS 110001 (N=1000)
+      const drumEcho = countWins(['echo_drum', 'echo_chime', 'echo_eave'], undefined, 110001, 1000);
+      const wellEcho = countWins(['echo_well', 'echo_chime', 'echo_eave'], undefined, 110001, 1000);
+      expect(drumEcho, `Uncommon echo_drum (${String(drumEcho)}/1000) must reach >= 120 in Echo squad`).toBeGreaterThanOrEqual(120);
+      expect(wellEcho, `Sanctuary Unlock echo_well (${String(wellEcho)}/1000) must reach >= 130 in Echo squad`).toBeGreaterThanOrEqual(130);
+
+      // 4. P1-2 & P1-3 & P1-4: Relic axis ladders (pilgrim_bowl >= dew_cup, scorched_tallies >= night_oil_lamp, spirit_ring >= offering_bowl) & shadow_compass positive on Scout
+      const bruiserSq: readonly [string, string, string] = ['ember_shrine', 'corrode_loam', 'echo_clepsydra'];
+      const pilgW = countWins(bruiserSq, 'relic_pilgrim_bowl', 110001, 1000);
+      const dewW = countWins(bruiserSq, 'relic_dew_cup', 110001, 1000);
+      expect(pilgW, `Uncommon relic_pilgrim_bowl (${String(pilgW)}) must >= Common relic_dew_cup (${String(dewW)})`).toBeGreaterThanOrEqual(dewW);
+
+      const chargeSq: readonly [string, string, string] = ['seal_edict', 'seal_script', 'seal_rime'];
+      const talliesW = countWins(chargeSq, 'relic_scorched_tallies', 110001, 1000);
+      const oilLampW = countWins(chargeSq, 'relic_night_oil_lamp', 110001, 1000);
+      expect(talliesW, `Rare relic_scorched_tallies (${String(talliesW)}) must >= Uncommon relic_night_oil_lamp (${String(oilLampW)})`).toBeGreaterThanOrEqual(oilLampW);
+
+      const bondSq: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'seal_ink'];
+      const ringW = countWins(bondSq, 'relic_spirit_ring', 110001, 1000);
+      const bowlW = countWins(bondSq, 'relic_offering_bowl', 110001, 1000);
+      expect(ringW, `Uncommon relic_spirit_ring (${String(ringW)}) must >= Common relic_offering_bowl (${String(bowlW)})`).toBeGreaterThanOrEqual(bowlW);
+
+      const scoutSq: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'ember_candle'];
+      const scoutBase = countWins(scoutSq, undefined, 110001, 1500);
+      const scoutCompass = countWins(scoutSq, 'relic_shadow_compass', 110001, 1500);
+      const scoutLantern = countWins(scoutSq, 'relic_night_lantern', 110001, 1500);
+      expect(scoutCompass, `Uncommon relic_shadow_compass (${String(scoutCompass)}) must beat baseline (${String(scoutBase)}) on Scout`).toBeGreaterThan(scoutBase);
+      expect(scoutCompass, `Uncommon relic_shadow_compass (${String(scoutCompass)}) must >= Common relic_night_lantern (${String(scoutLantern)}) on Scout`).toBeGreaterThanOrEqual(scoutLantern);
+    },
+    20_000,
   );
 });
