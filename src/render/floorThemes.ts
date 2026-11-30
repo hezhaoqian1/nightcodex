@@ -33,15 +33,15 @@ export type FloorSurfaceMotif =
 export interface FloorThemePalette {
   /** Unexplored void, viewport backdrop, vignette edge, and cast shadow ink. */
   readonly abyssBg: string;
-  /** Subtle micro-glint dust tone inside hidden fog tiles. */
+  /** Subtle micro-glint dust tone used by single-tile `drawHiddenTile` rendering (skipped in batched viewport static caches where hidden tiles inherit solid `abyssBg`). */
   readonly abyssGlint: string;
   /** Primary walkable floor stone base (strictly dark L < 0.015). */
   readonly floorBase: string;
-  /** Secondary tonal wash blended across individual stone slabs (L < 0.025). */
+  /** Secondary tonal wash blended across individual stone slabs (strictly dark L <= 0.022). */
   readonly floorWash: string;
-  /** South-facing 2.5D masonry wall face (L < 0.020). */
+  /** South-facing 2.5D masonry wall face (strictly dark L <= 0.022, L >= floorWash). */
   readonly wallFace: string;
-  /** Raised top stone coping cap of wall tiles. */
+  /** Raised non-walkable top stone coping cap of wall tiles (2.5D step L ≈ 0.041–0.044). */
   readonly wallCap: string;
   /** Deep shadow/mortar ink inside wall joints and carved reliefs. */
   readonly wallShadowInk: string;
@@ -65,6 +65,21 @@ export interface FloorThemePalette {
   readonly lanternCoreBright: string;
   /** Dimmed lantern core under explored fog memory. */
   readonly lanternCoreMuted: string;
+}
+
+export interface FloorMinimapPalette {
+  /** Unexplored fog backdrop matching the floor's abyss ink. */
+  readonly bg: string;
+  /** Currently visible wall cells on the minimap. */
+  readonly wallVisible: string;
+  /** Explored-fog memory wall cells on the minimap. */
+  readonly wallExplored: string;
+  /** Currently visible walkable floor cells on the minimap. */
+  readonly floorVisible: string;
+  /** Explored-fog memory walkable floor cells on the minimap. */
+  readonly floorExplored: string;
+  /** High-contrast wall-to-floor perimeter outline color. */
+  readonly wallRim: string;
 }
 
 export interface FloorThemeSpec {
@@ -115,10 +130,10 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     palette: Object.freeze({
       abyssBg: '#091117',
       abyssGlint: '#19313B',
-      floorBase: '#0F1C22',
-      floorWash: '#162830',
+      floorBase: '#0D191F',
+      floorWash: '#13222A',
       wallFace: '#14242C',
-      wallCap: '#1D323B',
+      wallCap: '#233E4A',
       wallShadowInk: '#0C161C',
       wallTrimSubtle: '#2F505E',
       wallTrimStrong: '#5F8E9E',
@@ -140,15 +155,15 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     motif: 'seal_grid',
     palette: Object.freeze({
       abyssBg: '#0D0C16',
-      abyssGlint: '#27233B',
+      abyssGlint: '#2E2945',
       floorBase: '#171524',
       floorWash: '#221F33',
-      wallFace: '#1E1B2D',
-      wallCap: '#302B45',
+      wallFace: '#232035',
+      wallCap: '#3D3658',
       wallShadowInk: '#12101D',
       wallTrimSubtle: '#4A4161',
       wallTrimStrong: '#B57E3A',
-      wallRimColor: '#C9B28B',
+      wallRimColor: '#B6ACC4',
       accentDark: '#4D3722',
       accentMid: '#8A7660',
       accentBright: PALETTE.amberPrimary,
@@ -168,9 +183,9 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
       abyssBg: '#071212',
       abyssGlint: '#17302E',
       floorBase: '#0C1B1A',
-      floorWash: '#132927',
-      wallFace: '#112523',
-      wallCap: '#19322F',
+      floorWash: '#112523',
+      wallFace: '#122725',
+      wallCap: '#21403C',
       wallShadowInk: '#091716',
       wallTrimSubtle: '#2A4F4A',
       wallTrimStrong: '#528F82',
@@ -192,11 +207,11 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     motif: 'bell_arc',
     palette: Object.freeze({
       abyssBg: '#0E0A16',
-      abyssGlint: '#2B1F3B',
+      abyssGlint: '#332546',
       floorBase: '#181222',
       floorWash: '#241B32',
-      wallFace: '#21192E',
-      wallCap: '#352745',
+      wallFace: '#251C34',
+      wallCap: '#423257',
       wallShadowInk: '#120D1B',
       wallTrimSubtle: '#4E3B63',
       wallTrimStrong: '#8E73AB',
@@ -210,6 +225,25 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
       lanternCoreMuted: PALETTE.amberMuted,
     }),
   }),
+});
+
+function buildMinimapPalette(p: FloorThemePalette): FloorMinimapPalette {
+  return Object.freeze({
+    bg: p.abyssBg,
+    wallVisible: p.wallCap,
+    wallExplored: p.abyssGlint,
+    floorVisible: p.floorWash,
+    floorExplored: p.floorBase,
+    wallRim: p.wallRimColor,
+  });
+}
+
+const FLOOR_MINIMAP_PALETTES: Readonly<Record<FloorNumber, FloorMinimapPalette>> = Object.freeze({
+  1: buildMinimapPalette(FLOOR_THEMES[1].palette),
+  2: buildMinimapPalette(FLOOR_THEMES[2].palette),
+  3: buildMinimapPalette(FLOOR_THEMES[3].palette),
+  4: buildMinimapPalette(FLOOR_THEMES[4].palette),
+  5: buildMinimapPalette(FLOOR_THEMES[5].palette),
 });
 
 /**
@@ -236,6 +270,14 @@ export function resolveFloorNumber(floor?: number): FloorNumber {
  */
 export function getFloorTheme(floor?: number): FloorThemeSpec {
   return FLOOR_THEMES[resolveFloorNumber(floor)];
+}
+
+/**
+ * Returns the pre-frozen, zero-allocation minimap color palette for a given dungeon floor
+ * (defaulting to Floor 1, whose tokens match `PALETTE` minimap colors 1:1).
+ */
+export function getFloorMinimapPalette(floor?: number): FloorMinimapPalette {
+  return FLOOR_MINIMAP_PALETTES[resolveFloorNumber(floor)];
 }
 
 const SEED_PREFIX_FLOOR_1 = hashVisualSeed('floor:f1:');
@@ -412,7 +454,7 @@ function drawSteleCloisterFloor(
 
   // Crisp cool limestone bevel hairlines along the long horizontal plinth courses.
   const bevelInset = mortarW * 0.85;
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.32);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.36);
   ctx.lineWidth = Math.max(0.75, 0.9 * scale);
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
@@ -423,9 +465,22 @@ function drawSteleCloisterFloor(
   drawSlabBevel(ctx, x, row2Y, botJointX - x, row3H, bevelInset);
   drawSlabBevel(ctx, botJointX, row2Y, x + size - botJointX, row3H, bevelInset);
 
+  // Subtle weathered highlight lips just beneath the two long broken-stele horizontal joints.
+  if (size > mortarW * 2.4) {
+    const seamLipOffset = Math.max(0.8, 0.95 * scale);
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.16);
+    ctx.lineWidth = Math.max(0.7, 0.85 * scale);
+    ctx.beginPath();
+    ctx.moveTo(x + mortarW, row1Y + seamLipOffset);
+    ctx.lineTo(x + size - mortarW, row1Y + seamLipOffset);
+    ctx.moveTo(x + mortarW, row2Y + seamLipOffset);
+    ctx.lineTo(x + size - mortarW, row2Y + seamLipOffset);
+    ctx.stroke();
+  }
+
   // Clean incised horizontal & transverse mortar grooves.
   const halfMortar = mortarW * 0.5;
-  ctx.strokeStyle = withAlpha(p.crackInk, 0.62);
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.68);
   ctx.lineWidth = mortarW;
   ctx.beginPath();
   ctx.moveTo(x, y + halfMortar);
@@ -444,34 +499,34 @@ function drawSteleCloisterFloor(
   ctx.lineTo(botJointX, y + size);
   ctx.stroke();
 
-  // Deterministic cloister details: incised epitaph ticks (~36%), cleavage crack (~26%), lichen (~26%).
+  // Deterministic cloister details: incised epitaph ticks (~42%), cleavage crack (~28%), layered lichen (~32%).
   const epitaphRoll = nextTileRng();
   const crackRoll = nextTileRng();
   const lichenRoll = nextTileRng();
 
-  if (epitaphRoll < 0.36) {
+  if (epitaphRoll < 0.42) {
     // Carve 2-3 vertical broken-stele inscription ticks into the widest central plinth slab.
     const wideLeft = parity === 0 ? midJointX + size * 0.08 : x + size * 0.08;
     const wideSpan = parity === 0 ? x + size - midJointX - size * 0.16 : midJointX - x - size * 0.16;
     if (wideSpan > size * 0.24) {
       const tickCount = nextTileRng() < 0.5 ? 2 : 3;
-      const tickTop = row1Y + row2H * 0.26;
-      const tickBot = row1Y + row2H * 0.74;
+      const tickTop = row1Y + row2H * 0.24;
+      const tickBot = row1Y + row2H * 0.76;
       const stepX = wideSpan / (tickCount + 1);
 
-      // Subtle mineral highlight lip beside carved epitaph strokes.
-      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.18);
-      ctx.lineWidth = Math.max(0.7, 0.85 * scale);
+      // Crisp pale limestone highlight lip beside carved vertical epitaph strokes.
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
+      ctx.lineWidth = Math.max(0.8, 0.95 * scale);
       ctx.beginPath();
       for (let i = 1; i <= tickCount; i += 1) {
-        const tx = wideLeft + stepX * i + 0.75 * scale;
+        const tx = wideLeft + stepX * i + 0.85 * scale;
         ctx.moveTo(tx, tickTop);
         ctx.lineTo(tx, tickBot);
       }
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(p.crackInk, 0.56);
-      ctx.lineWidth = Math.max(0.8, 1.0 * scale);
+      ctx.strokeStyle = withAlpha(p.abyssBg, 0.76);
+      ctx.lineWidth = Math.max(0.9, 1.1 * scale);
       ctx.beginPath();
       for (let i = 1; i <= tickCount; i += 1) {
         const tx = wideLeft + stepX * i;
@@ -482,7 +537,7 @@ function drawSteleCloisterFloor(
     }
   }
 
-  if (crackRoll < 0.26) {
+  if (crackRoll < 0.28) {
     // Crisp angular limestone cleavage line + subtle pale verdigris mineral vein sheen.
     const startX = nextTileRng() < 0.5 ? topJointX : botJointX;
     const startY = nextTileRng() < 0.5 ? row1Y : row2Y;
@@ -493,18 +548,18 @@ function drawSteleCloisterFloor(
     const endX = Math.max(x + mortarW, Math.min(x + size - mortarW, midX + dirX * size * (0.11 + nextTileRng() * 0.09)));
     const endY = Math.max(y + mortarW, Math.min(y + size - mortarW, midY + dirY * size * (0.10 + nextTileRng() * 0.08)));
 
-    ctx.strokeStyle = withAlpha(p.accentBright, 0.16);
+    ctx.strokeStyle = withAlpha(p.accentBright, 0.22);
     ctx.lineWidth = Math.max(0.75, 0.9 * scale);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'miter';
     ctx.beginPath();
-    ctx.moveTo(startX + 0.7 * scale, startY + 0.7 * scale);
-    ctx.lineTo(midX + 0.7 * scale, midY + 0.7 * scale);
-    ctx.lineTo(endX + 0.7 * scale, endY + 0.7 * scale);
+    ctx.moveTo(startX + 0.75 * scale, startY + 0.75 * scale);
+    ctx.lineTo(midX + 0.75 * scale, midY + 0.75 * scale);
+    ctx.lineTo(endX + 0.75 * scale, endY + 0.75 * scale);
     ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(p.crackInk, 0.58);
-    ctx.lineWidth = Math.max(0.8, 1.0 * scale);
+    ctx.strokeStyle = withAlpha(p.abyssBg, 0.68);
+    ctx.lineWidth = Math.max(0.85, 1.05 * scale);
     ctx.beginPath();
     ctx.moveTo(startX, startY);
     ctx.lineTo(midX, midY);
@@ -513,29 +568,35 @@ function drawSteleCloisterFloor(
     ctx.lineCap = 'butt';
   }
 
-  if (lichenRoll < 0.26) {
-    // Creeping pale verdigris-jade lichen clusters tucked into slab intersections.
+  if (lichenRoll < 0.32) {
+    // Layered creeping verdigris-jade moss & lichen clusters tucked into horizontal slab seams.
     const anchorPick = Math.floor(nextTileRng() * 3);
     const lx = anchorPick === 0 ? topJointX : anchorPick === 1 ? midJointX : botJointX;
     const ly = anchorPick === 0 ? row1Y : anchorPick === 1 ? row1Y : row2Y;
-    const fleckCount = 3 + Math.floor(nextTileRng() * 3);
+    const fleckCount = 4 + Math.floor(nextTileRng() * 3);
     for (let i = 0; i < fleckCount; i += 1) {
-      const fx = lx + (nextTileRng() - 0.5) * size * 0.18;
+      const fx = lx + (nextTileRng() - 0.5) * size * 0.22;
       const fy = ly + (nextTileRng() - 0.5) * size * 0.11;
-      const rx = Math.max(0.9, size * (0.022 + nextTileRng() * 0.026));
-      const ry = Math.max(0.7, size * (0.015 + nextTileRng() * 0.019));
-      ctx.fillStyle =
-        i === fleckCount - 1
-          ? withAlpha(p.accentMid, 0.28)
-          : withAlpha(p.accentDark, 0.42);
-      fillLocalEllipse(ctx, fx, fy, rx, ry);
+      const rx = Math.max(0.9, size * (0.024 + nextTileRng() * 0.028));
+      const ry = Math.max(0.7, size * (0.015 + nextTileRng() * 0.02));
+      if (i === fleckCount - 1) {
+        ctx.fillStyle = withAlpha(p.accentBright, 0.22);
+        fillLocalEllipse(ctx, fx, fy, rx * 0.65, ry * 0.65);
+      } else if (i >= fleckCount - 3) {
+        ctx.fillStyle = withAlpha(p.accentMid, 0.36);
+        fillLocalEllipse(ctx, fx, fy, rx * 0.85, ry * 0.85);
+      } else {
+        ctx.fillStyle = withAlpha(p.accentDark, 0.5);
+        fillLocalEllipse(ctx, fx, fy, rx, ry);
+      }
     }
   }
 }
 
 /**
  * 3F · 镇碑古庭 (Warden's Seal Court — Mid Boss Floor):
- * Concentric square ceremonial seal-grid flagstones with corner miter seams and antique bronze inlays.
+ * Calm concentric square ceremonial seal-grid flagstones with restrained checkerboard bronze
+ * corner brackets (keeping warm accents well within the <=10% focal budget).
  */
 function drawSealCourtFloor(
   ctx: CanvasRenderingContext2D,
@@ -570,59 +631,59 @@ function drawSealCourtFloor(
   ctx.fillStyle = withAlpha(p.floorWash, innerWash);
   ctx.fillRect(innerX, innerY, innerS, innerS);
 
-  // Outer border mortar + concentric square groove + diagonal miter seams.
+  // Subtle cool obsidian inner bevel inside the concentric seal frame.
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+  ctx.lineWidth = Math.max(0.75, 0.85 * scale);
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  drawSlabBevel(ctx, innerX, innerY, innerS, innerS, mortarW * 0.8);
+
+  // Clean outer border mortar + concentric square groove (no cluttered diagonal X seams).
   const halfMortar = mortarW * 0.5;
   ctx.strokeStyle = withAlpha(p.crackInk, 0.62);
   ctx.lineWidth = mortarW;
-  ctx.lineCap = 'butt';
-  ctx.lineJoin = 'miter';
   ctx.beginPath();
   ctx.moveTo(x, y + halfMortar);
   ctx.lineTo(x + size, y + halfMortar);
   ctx.moveTo(x + halfMortar, y);
   ctx.lineTo(x + halfMortar, y + size);
   ctx.rect(innerX, innerY, innerS, innerS);
-  ctx.moveTo(x, y);
-  ctx.lineTo(innerX, innerY);
-  ctx.moveTo(x + size, y);
-  ctx.lineTo(innerX + innerS, innerY);
-  ctx.moveTo(x, y + size);
-  ctx.lineTo(innerX, innerY + innerS);
-  ctx.moveTo(x + size, y + size);
-  ctx.lineTo(innerX + innerS, innerY + innerS);
   ctx.stroke();
 
-  // Subtle bronze ritual corner brackets on inner square.
-  const tick = size * 0.1;
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, checker === 0 ? 0.28 : 0.18);
-  ctx.lineWidth = Math.max(0.85, 1.0 * scale);
-  ctx.beginPath();
-  ctx.moveTo(innerX + tick, innerY);
-  ctx.lineTo(innerX, innerY);
-  ctx.lineTo(innerX, innerY + tick);
-  ctx.moveTo(innerX + innerS - tick, innerY);
-  ctx.lineTo(innerX + innerS, innerY);
-  ctx.lineTo(innerX + innerS, innerY + tick);
-  ctx.moveTo(innerX + tick, innerY + innerS);
-  ctx.lineTo(innerX, innerY + innerS);
-  ctx.lineTo(innerX, innerY + innerS - tick);
-  ctx.moveTo(innerX + innerS - tick, innerY + innerS);
-  ctx.lineTo(innerX + innerS, innerY + innerS);
-  ctx.lineTo(innerX + innerS, innerY + innerS - tick);
-  ctx.stroke();
+  // Restrained antique bronze ritual corner brackets on alternating checkerboard ceremony stones only.
+  if (checker === 0) {
+    const tick = size * 0.1;
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
+    ctx.lineWidth = Math.max(0.85, 1.0 * scale);
+    ctx.beginPath();
+    ctx.moveTo(innerX + tick, innerY);
+    ctx.lineTo(innerX, innerY);
+    ctx.lineTo(innerX, innerY + tick);
+    ctx.moveTo(innerX + innerS - tick, innerY);
+    ctx.lineTo(innerX + innerS, innerY);
+    ctx.lineTo(innerX + innerS, innerY + tick);
+    ctx.moveTo(innerX + tick, innerY + innerS);
+    ctx.lineTo(innerX, innerY + innerS);
+    ctx.lineTo(innerX, innerY + innerS - tick);
+    ctx.moveTo(innerX + innerS - tick, innerY + innerS);
+    ctx.lineTo(innerX + innerS, innerY + innerS);
+    ctx.lineTo(innerX + innerS, innerY + innerS - tick);
+    ctx.stroke();
+  }
 
   // Subtle center seal pin on alternating stones (~30%).
   if (nextTileRng() < 0.3) {
     const pinR = Math.max(1.1, size * 0.036);
-    ctx.fillStyle = withAlpha(p.accentMid, 0.34);
+    ctx.fillStyle = withAlpha(p.accentMid, 0.32);
     ctx.fillRect(x + size * 0.5 - pinR, y + size * 0.5 - pinR, pinR * 2, pinR * 2);
   }
 }
 
 /**
  * 4F · 蚀渊暗渠 (Corroding Abyss Aqueduct):
- * Twin curb stone rails framing a recessed drainage conduit crossed by parallel iron-grate slats
- * and subtle verdigris mineral runoff.
+ * Broad damp deep-teal slate flagstones with crisp mortar seams and subtle top-left wet glint,
+ * punctuated sparsely (~34%, strictly non-adjacent orthogonally) by recessed 3-bar iron drainage
+ * grate frames with verdigris mineral seepage.
  */
 function drawAqueductFloor(
   ctx: CanvasRenderingContext2D,
@@ -636,62 +697,185 @@ function drawAqueductFloor(
   const p = theme.palette;
   const scale = size / TILE_METRICS.size;
   const mortarW = Math.max(1, TILE_METRICS.mortarWidth * scale);
+  const halfMortar = mortarW * 0.5;
   seedTileRng(hashGridSeed(SEED_PREFIX_FLOOR_4, 'floor:f4:', gridX, gridY));
 
   ctx.fillStyle = p.floorBase;
   ctx.fillRect(x, y, size, size);
 
-  const curbH = size * 0.19;
-  const channelY = y + curbH;
-  const channelH = size - curbH * 2;
+  // Sparse checkerboard-gated deterministic roll (~34% coverage, zero orthogonal clumping).
+  const grateRoll = nextTileRng();
+  const hasGrate = ((gridX + gridY) & 1) === 0 && grateRoll < 0.68;
 
-  // Raised damp stone curb rails top & bottom.
-  ctx.fillStyle = withAlpha(p.floorWash, 0.42 + nextTileRng() * 0.18);
-  ctx.fillRect(x, y, size, curbH);
-  ctx.fillRect(x, y + size - curbH, size, curbH);
+  // Damp slate tonal wash across broad stone slabs.
+  const baseWash = pickWashAlpha();
+  if (baseWash > 0) {
+    ctx.fillStyle = withAlpha(p.floorWash, baseWash);
+    ctx.fillRect(x, y, size, size);
+  }
 
-  // Recessed darker conduit bed between curbs.
-  ctx.fillStyle = withAlpha(p.crackInk, 0.36);
-  ctx.fillRect(x, channelY, size, channelH);
-
-  // Parallel vertical drainage grate slits across the central conduit.
-  const slatCount = 4;
-  const slatStep = size / slatCount;
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.44);
-  ctx.lineWidth = Math.max(1.1, 1.45 * scale);
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
-  ctx.beginPath();
-  for (let i = 0; i < slatCount; i += 1) {
-    const sx = x + slatStep * (i + 0.5);
-    ctx.moveTo(sx, channelY + scale);
-    ctx.lineTo(sx, channelY + channelH - scale);
-  }
-  ctx.stroke();
 
-  // Sharp dark slit recesses beside each grate bar + curb mortar seams.
-  ctx.strokeStyle = withAlpha(p.crackInk, 0.68);
-  ctx.lineWidth = mortarW;
-  ctx.beginPath();
-  ctx.moveTo(x, channelY);
-  ctx.lineTo(x + size, channelY);
-  ctx.moveTo(x, channelY + channelH);
-  ctx.lineTo(x + size, channelY + channelH);
-  for (let i = 1; i < slatCount; i += 1) {
-    const gx = x + slatStep * i;
-    ctx.moveTo(gx, channelY);
-    ctx.lineTo(gx, channelY + channelH);
-  }
-  ctx.stroke();
+  if (hasGrate) {
+    // Broad wet slate collar around a centered recessed 3-bar iron drainage basin.
+    const bevelInset = mortarW * 0.9;
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+    ctx.lineWidth = Math.max(0.75, 0.85 * scale);
+    drawSlabBevel(ctx, x, y, size, size, bevelInset);
 
-  // Damp verdigris mineral seepage flecks along the conduit curb (~30%).
-  if (nextTileRng() < 0.3) {
-    const sx = x + size * (0.18 + nextTileRng() * 0.64);
-    const sy = nextTileRng() < 0.5 ? channelY : channelY + channelH;
-    ctx.fillStyle = withAlpha(p.accentDark, 0.46);
-    fillLocalEllipse(ctx, sx, sy, Math.max(1.4, size * 0.065), Math.max(0.8, size * 0.025));
-    ctx.fillStyle = withAlpha(p.accentBright, 0.2);
-    fillLocalEllipse(ctx, sx + scale, sy, Math.max(0.9, size * 0.032), Math.max(0.6, size * 0.015));
+    // Outer broad slate perimeter mortar.
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.64);
+    ctx.lineWidth = mortarW;
+    ctx.beginPath();
+    ctx.moveTo(x, y + halfMortar);
+    ctx.lineTo(x + size, y + halfMortar);
+    ctx.moveTo(x + halfMortar, y);
+    ctx.lineTo(x + halfMortar, y + size);
+    ctx.stroke();
+
+    const padX = size * 0.17;
+    const padY = size * 0.2;
+    const fx = x + padX;
+    const fy = y + padY;
+    const fw = size - padX * 2;
+    const fh = size - padY * 2;
+
+    // Recessed dark drainage basin bed.
+    ctx.fillStyle = withAlpha(p.crackInk, 0.62);
+    ctx.fillRect(fx, fy, fw, fh);
+
+    // Subtle damp stone inner lip along the lower-right rim of the recessed drainage frame.
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.34);
+    ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+    ctx.beginPath();
+    ctx.moveTo(fx + scale, fy + fh + scale * 0.5);
+    ctx.lineTo(fx + fw + scale * 0.5, fy + fh + scale * 0.5);
+    ctx.lineTo(fx + fw + scale * 0.5, fy + scale);
+    ctx.stroke();
+
+    // Three parallel vertical iron drainage grate bars inside the recessed basin.
+    if (fw > 2 && fh > scale * 2) {
+      const barCount = 3;
+      const barStep = fw / (barCount + 1);
+      ctx.strokeStyle = withAlpha(p.abyssBg, 0.72);
+      ctx.lineWidth = Math.max(1.0, 1.2 * scale);
+      ctx.beginPath();
+      for (let i = 1; i <= barCount; i += 1) {
+        const bx = fx + barStep * i + 0.8 * scale;
+        ctx.moveTo(bx, fy + scale);
+        ctx.lineTo(bx, fy + fh - scale);
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
+      ctx.lineWidth = Math.max(1.1, 1.35 * scale);
+      ctx.beginPath();
+      for (let i = 1; i <= barCount; i += 1) {
+        const bx = fx + barStep * i;
+        ctx.moveTo(bx, fy + scale);
+        ctx.lineTo(bx, fy + fh - scale);
+      }
+      ctx.stroke();
+    }
+
+    // Crisp incised stone drainage frame border.
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
+    ctx.lineWidth = mortarW;
+    ctx.strokeRect(fx, fy, fw, fh);
+
+    // Subtle verdigris mineral seepage along the wet frame edge.
+    const seepOnTop = nextTileRng() < 0.5;
+    const sx = fx + fw * (0.2 + nextTileRng() * 0.6);
+    const sy = seepOnTop ? fy : fy + fh;
+    ctx.fillStyle = withAlpha(p.accentDark, 0.48);
+    fillLocalEllipse(ctx, sx, sy, Math.max(1.4, size * 0.068), Math.max(0.8, size * 0.026));
+    ctx.fillStyle = withAlpha(p.accentBright, 0.22);
+    fillLocalEllipse(ctx, sx + scale * 0.8, sy, Math.max(0.85, size * 0.03), Math.max(0.55, size * 0.015));
+    return;
+  }
+
+  // Calm broad wet-slate flagstone paver with balanced horizontal/vertical cross-joints & top-left water sheen.
+  // Drawn from nextTileRng() (strictly independent of the checkerboard parity used for sparse grates).
+  const horizontalSplit = nextTileRng() < 0.5;
+  const splitRatio = 0.42 + nextTileRng() * 0.16;
+  const subWash = pickWashAlpha();
+
+  if (horizontalSplit) {
+    const splitY = y + size * splitRatio;
+    if (subWash > 0) {
+      ctx.fillStyle = withAlpha(p.floorWash, subWash * 0.7);
+      ctx.fillRect(x, splitY, size, y + size - splitY);
+    }
+    const bevelInset = mortarW * 0.9;
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+    ctx.lineWidth = Math.max(0.75, 0.85 * scale);
+    drawSlabBevel(ctx, x, y, size, splitY - y, bevelInset);
+    drawSlabBevel(ctx, x, splitY, size, y + size - splitY, bevelInset);
+
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.62);
+    ctx.lineWidth = mortarW;
+    ctx.beginPath();
+    ctx.moveTo(x, y + halfMortar);
+    ctx.lineTo(x + size, y + halfMortar);
+    ctx.moveTo(x + halfMortar, y);
+    ctx.lineTo(x + halfMortar, y + size);
+    ctx.moveTo(x, splitY);
+    ctx.lineTo(x + size, splitY);
+    ctx.stroke();
+  } else {
+    const splitX = x + size * splitRatio;
+    if (subWash > 0) {
+      ctx.fillStyle = withAlpha(p.floorWash, subWash * 0.7);
+      ctx.fillRect(splitX, y, x + size - splitX, size);
+    }
+    const bevelInset = mortarW * 0.9;
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+    ctx.lineWidth = Math.max(0.75, 0.85 * scale);
+    drawSlabBevel(ctx, x, y, splitX - x, size, bevelInset);
+    drawSlabBevel(ctx, splitX, y, x + size - splitX, size, bevelInset);
+
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.62);
+    ctx.lineWidth = mortarW;
+    ctx.beginPath();
+    ctx.moveTo(x, y + halfMortar);
+    ctx.lineTo(x + size, y + halfMortar);
+    ctx.moveTo(x + halfMortar, y);
+    ctx.lineTo(x + halfMortar, y + size);
+    ctx.moveTo(splitX, y);
+    ctx.lineTo(splitX, y + size);
+    ctx.stroke();
+  }
+
+  // Subtle top-left diagonal wet slate sheen glint (~45%).
+  if (nextTileRng() < 0.45) {
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.14);
+    ctx.lineWidth = Math.max(0.7, 0.8 * scale);
+    ctx.beginPath();
+    ctx.moveTo(x + size * 0.12, y + size * 0.24);
+    ctx.lineTo(x + size * 0.24, y + size * 0.12);
+    ctx.stroke();
+  }
+
+  // Occasional quiet verdigris dampness tucked cleanly along the active interior slate mortar seam (~24%).
+  if (nextTileRng() < 0.24) {
+    const seamPos = 0.2 + nextTileRng() * 0.6;
+    const mx = horizontalSplit ? x + size * seamPos : x + size * splitRatio;
+    const my = horizontalSplit ? y + size * splitRatio : y + size * seamPos;
+    const majorR = Math.max(1.1, size * 0.045);
+    const minorR = Math.max(0.75, size * 0.022);
+    const hiMajorR = Math.max(0.75, size * 0.022);
+    const hiMinorR = Math.max(0.55, size * 0.014);
+    ctx.fillStyle = withAlpha(p.accentDark, 0.4);
+    fillLocalEllipse(ctx, mx, my, horizontalSplit ? majorR : minorR, horizontalSplit ? minorR : majorR);
+    ctx.fillStyle = withAlpha(p.accentMid, 0.22);
+    fillLocalEllipse(
+      ctx,
+      horizontalSplit ? mx + scale * 0.7 : mx,
+      horizontalSplit ? my : my + scale * 0.7,
+      horizontalSplit ? hiMajorR : hiMinorR,
+      horizontalSplit ? hiMinorR : hiMajorR,
+    );
   }
 }
 
@@ -1079,10 +1263,10 @@ export function drawThemedWallCapRelief(
   ctx.lineCap = 'square';
   ctx.lineJoin = 'miter';
   ctx.lineWidth = grooveW;
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.36);
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
   traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, offset, offset);
 
-  ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.58);
+  ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
   traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, 0, 0);
 
   ctx.lineCap = prevLineCap;

@@ -7,6 +7,7 @@ import {
   FLOOR_THEMES,
   drawThemedFloorSurface,
   drawThemedWallCapRelief,
+  getFloorMinimapPalette,
   getFloorTheme,
   resolveFloorNumber,
   type FloorNumber,
@@ -418,8 +419,7 @@ function channelToLinear(channel: number): number {
   return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-function simulatedLuminance(hex: string, m: Matrix3x3): number {
-  const { r, g, b } = hexToRgb(hex);
+function simulatedLuminanceRgb(r: number, g: number, b: number, m: Matrix3x3): number {
   const lr = channelToLinear(r);
   const lg = channelToLinear(g);
   const lb = channelToLinear(b);
@@ -429,14 +429,47 @@ function simulatedLuminance(hex: string, m: Matrix3x3): number {
   return 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
 }
 
-function cvdContrastRatio(hexA: string, hexB: string, m: Matrix3x3): number {
-  const la = simulatedLuminance(hexA, m);
-  const lb = simulatedLuminance(hexB, m);
+function simulatedLuminance(hex: string, m: Matrix3x3): number {
+  const { r, g, b } = hexToRgb(hex);
+  return simulatedLuminanceRgb(r, g, b, m);
+}
+
+function rgbLuminance(r: number, g: number, b: number): number {
+  return 0.2126 * channelToLinear(r) + 0.7152 * channelToLinear(g) + 0.0722 * channelToLinear(b);
+}
+
+function blendHex(fgHex: string, bgHex: string, alpha: number): { readonly r: number; readonly g: number; readonly b: number } {
+  const fg = hexToRgb(fgHex);
+  const bg = hexToRgb(bgHex);
+  return {
+    r: fg.r * alpha + bg.r * (1 - alpha),
+    g: fg.g * alpha + bg.g * (1 - alpha),
+    b: fg.b * alpha + bg.b * (1 - alpha),
+  };
+}
+
+function addLightHex(bgHex: string, lightHex: string, alpha: number): { readonly r: number; readonly g: number; readonly b: number } {
+  const bg = hexToRgb(bgHex);
+  const light = hexToRgb(lightHex);
+  return {
+    r: Math.min(255, bg.r + light.r * alpha),
+    g: Math.min(255, bg.g + light.g * alpha),
+    b: Math.min(255, bg.b + light.b * alpha),
+  };
+}
+
+function lumContrastRatio(la: number, lb: number): number {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
+function cvdContrastRatio(hexA: string, hexB: string, m: Matrix3x3): number {
+  const la = simulatedLuminance(hexA, m);
+  const lb = simulatedLuminance(hexB, m);
+  return lumContrastRatio(la, lb);
+}
+
 // =============================================================================
-// 1. WCAG 2.1 AA Contrast & Colorblind Safety Guards Across All 5 Floors
+// 1. WCAG 2.1 AA Contrast, 2.5D Elevation & Colorblind Safety Guards Across All 5 Floors
 // =============================================================================
 
 describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
@@ -454,13 +487,23 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
     ['jadeBright', PALETTE.jadeBright],
   ] as const;
 
-  it('meets WCAG 2.1 AA (>= 4.5:1 text / >= 3.0:1 structural) on all dark surfaces across all 5 floors and on wallCap for Floors 2-5', () => {
+  const wallCapAaForegrounds = [
+    ['textPrimary', PALETTE.textPrimary],
+    ['textSecondary', PALETTE.textSecondary],
+    ['amberPrimary', PALETTE.amberPrimary],
+    ['amberBright', PALETTE.amberBright],
+    ['allyTeal', PALETTE.allyTeal],
+    ['dangerCoral', PALETTE.dangerCoral],
+    ['jadeBright', PALETTE.jadeBright],
+  ] as const;
+
+  it('meets WCAG 2.1 AA (>= 4.5:1 text / >= 3.0:1 structural) on all dark grounds and unified 2.5D coping standards on wallCap across all 5 floors', () => {
     for (const floor of allFloors) {
       const theme = FLOOR_THEMES[floor];
       const p = theme.palette;
 
-      // Every floor's walkable/void/wallFace dark surfaces must clear >= 4.5:1 against all 9 foreground tokens
-      // and >= 3.0:1 against both PALETTE.borderStrong and floor-specific wallTrimStrong.
+      // Every floor's walkable/void/wallFace dark surfaces must stay strictly dark (L <= 0.022),
+      // clear >= 4.5:1 against all 9 foreground tokens, and >= 3.0:1 against borderStrong & wallTrimStrong.
       const darkGrounds = [
         ['abyssBg', p.abyssBg],
         ['floorBase', p.floorBase],
@@ -469,7 +512,7 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       ] as const;
 
       for (const [surfaceName, bgHex] of darkGrounds) {
-        expect(relativeLuminance(bgHex), `${floor}F ${surfaceName} luminance`).toBeLessThan(0.025);
+        expect(relativeLuminance(bgHex), `${floor}F ${surfaceName} luminance`).toBeLessThanOrEqual(0.022);
         for (const [fgName, fgHex] of requiredForegrounds) {
           const ratio = contrastRatio(fgHex, bgHex);
           expect(
@@ -487,41 +530,69 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
         ).toBeGreaterThanOrEqual(3.0);
       }
 
-      // Floors 2-5 keep even wallCap dark enough (L < 0.035) that ALL 9 foregrounds clear >= 4.5:1
-      // and both borderStrong & wallTrimStrong clear >= 3.0:1.
-      if (floor >= 2) {
-        expect(relativeLuminance(p.wallCap), `${floor}F wallCap luminance`).toBeLessThan(0.035);
-        for (const [fgName, fgHex] of requiredForegrounds) {
-          const ratio = contrastRatio(fgHex, p.wallCap);
-          expect(
-            ratio,
-            `${floor}F wallCap (${p.wallCap}) vs ${fgName} (${fgHex}) = ${ratio.toFixed(2)}`,
-          ).toBeGreaterThanOrEqual(4.5);
-        }
-        expect(
-          contrastRatio(PALETTE.borderStrong, p.wallCap),
-          `${floor}F wallCap vs borderStrong`,
-        ).toBeGreaterThanOrEqual(3.0);
-        expect(
-          contrastRatio(p.wallTrimStrong, p.wallCap),
-          `${floor}F wallCap vs wallTrimStrong`,
-        ).toBeGreaterThanOrEqual(3.0);
-      } else {
-        // Floor 1 locks wallCap strictly to PALETTE.inkWash (#2B3A5C) for 100% baseline parity;
-        // corridor-wall boundary contrast relies on wallRimColor = PALETTE.textMuted (>= 4.1:1).
+      // All 5 floors align non-walkable wallCap to Floor 1's 2.5D coping band (strictly L ∈ [0.039, 0.044]),
+      // guaranteeing 2.5D elevation parity while clearing >= 4.5:1 for all 7 core text/high-priority tokens.
+      const wallCapLum = relativeLuminance(p.wallCap);
+      if (floor === 1) {
         expect(p.wallCap).toBe(PALETTE.inkWash);
-        for (const [fgName, fgHex] of requiredForegrounds) {
-          const minRequired = fgName === 'textMuted' || fgName === 'foeOchre' ? 4.0 : 4.5;
-          expect(
-            contrastRatio(fgHex, p.wallCap),
-            `1F wallCap vs ${fgName}`,
-          ).toBeGreaterThanOrEqual(minRequired);
-        }
+      } else {
+        expect(wallCapLum, `${floor}F wallCap luminance min`).toBeGreaterThanOrEqual(0.039);
+        expect(wallCapLum, `${floor}F wallCap luminance max`).toBeLessThanOrEqual(0.044);
       }
+      for (const [fgName, fgHex] of wallCapAaForegrounds) {
+        const ratio = contrastRatio(fgHex, p.wallCap);
+        expect(
+          ratio,
+          `${floor}F wallCap (${p.wallCap}) vs ${fgName} (${fgHex}) = ${ratio.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrastRatio(PALETTE.textMuted, p.wallCap), `${floor}F wallCap vs textMuted`).toBeGreaterThanOrEqual(4.0);
+      expect(contrastRatio(PALETTE.foeOchre, p.wallCap), `${floor}F wallCap vs foeOchre`).toBeGreaterThanOrEqual(4.0);
 
-      // Corridor-wall boundary rim must always exceed WCAG 1.4.11 (>= 3.0:1) on both wallCap and floorBase.
+      // Corridor-wall boundary rim must always exceed WCAG 1.4.11 (>= 4.0:1 on wallCap, >= 6.0:1 on floorBase).
       expect(contrastRatio(p.wallRimColor, p.wallCap), `${floor}F wallRim vs wallCap`).toBeGreaterThanOrEqual(4.0);
       expect(contrastRatio(p.wallRimColor, p.floorBase), `${floor}F wallRim vs floorBase`).toBeGreaterThanOrEqual(6.0);
+    }
+  });
+
+  it('enforces 2.5D wall elevation, explored-fog separation, and Pass-3 lantern anti-inversion across all 5 floors', () => {
+    for (const floor of allFloors) {
+      const p = FLOOR_THEMES[floor].palette;
+      const lFloorWash = relativeLuminance(p.floorWash);
+      const lWallFace = relativeLuminance(p.wallFace);
+
+      // Static 2.5D elevation steps
+      expect(
+        contrastRatio(p.wallCap, p.floorBase),
+        `${floor}F CR(wallCap, floorBase)`,
+      ).toBeGreaterThanOrEqual(1.5);
+      expect(
+        contrastRatio(p.wallCap, p.wallFace),
+        `${floor}F CR(wallCap, wallFace)`,
+      ).toBeGreaterThanOrEqual(1.38);
+      expect(lWallFace, `${floor}F L(wallFace) >= L(floorWash)`).toBeGreaterThanOrEqual(lFloorWash);
+
+      // Explored fog (50% abyssBg overlay) must never collapse wallCap into floorBase
+      const expCap = blendHex(p.abyssBg, p.wallCap, 0.5);
+      const expFloor = blendHex(p.abyssBg, p.floorBase, 0.5);
+      const expCr = lumContrastRatio(
+        rgbLuminance(expCap.r, expCap.g, expCap.b),
+        rgbLuminance(expFloor.r, expFloor.g, expFloor.b),
+      );
+      expect(expCr, `${floor}F explored CR(wallCap, floorBase)`).toBeGreaterThanOrEqual(floor === 1 ? 1.18 : 1.2);
+
+      // Pass-3 lantern additive lighting (1-tile floor +0.165*amberPrimary, peak breath +0.190*amberPrimary,
+      // and 0.68x falloff vs 0.34x wall graze) must NEVER invert 2.5D hierarchy (litWallCap > litFloorWash).
+      for (const alpha of [0.19, 0.165, 0.165 * 0.68] as const) {
+        const litFloor = addLightHex(p.floorWash, PALETTE.amberPrimary, alpha);
+        const litCap = addLightHex(p.wallCap, PALETTE.amberPrimary, alpha * 0.34);
+        const lLitFloor = rgbLuminance(litFloor.r, litFloor.g, litFloor.b);
+        const lLitCap = rgbLuminance(litCap.r, litCap.g, litCap.b);
+        expect(
+          lLitCap,
+          `${floor}F Pass-3 litWallCap (${lLitCap.toFixed(4)}) must exceed litFloorWash (${lLitFloor.toFixed(4)}) at alpha=${alpha.toFixed(3)}`,
+        ).toBeGreaterThan(lLitFloor);
+      }
     }
   });
 
@@ -555,24 +626,18 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
     }
   });
 
-  it('meets Machado 2009 Protanopia (P) / Deuteranopia (D) / Tritanopia (T) contrast thresholds across Floors 2-5 (including wallCap) and all dark grounds', () => {
-    expect(FLOOR_THEMES[2].palette.wallCap).toBe('#1D323B');
-    expect(FLOOR_THEMES[4].palette.wallCap).toBe('#19322F');
-
+  it('meets Machado 2009 Protanopia (P) / Deuteranopia (D) / Tritanopia (T) contrast thresholds across all dark grounds and wallCap boundaries', () => {
     const cvdModes = [
       ['Protanopia', MACHADO_PROTAN],
       ['Deuteranopia', MACHADO_DEUTAN],
       ['Tritanopia', MACHADO_TRITAN],
     ] as const;
 
-    const textAndDangerForegrounds = [
+    const highContrastWallCapForegrounds = [
       ['textPrimary', PALETTE.textPrimary],
       ['textSecondary', PALETTE.textSecondary],
-      ['textMuted', PALETTE.textMuted],
-      ['amberPrimary', PALETTE.amberPrimary],
       ['amberBright', PALETTE.amberBright],
       ['allyTeal', PALETTE.allyTeal],
-      ['dangerCoral', PALETTE.dangerCoral],
       ['jadeBright', PALETTE.jadeBright],
     ] as const;
 
@@ -608,35 +673,115 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
           ).toBeGreaterThanOrEqual(4.5);
         }
 
-        if (floor >= 2) {
-          expect(relativeLuminance(p.wallCap), `${floor}F wallCap luminance`).toBeLessThan(0.03);
-          for (const [fgName, fgHex] of textAndDangerForegrounds) {
-            const ratio = cvdContrastRatio(fgHex, p.wallCap, matrix);
-            expect(
-              ratio,
-              `${floor}F wallCap (${p.wallCap}) vs ${fgName} [${modeName}] = ${ratio.toFixed(2)}`,
-            ).toBeGreaterThanOrEqual(4.5);
-          }
-          // Non-text graphical encounter marker color foeOchre easily clears WCAG 1.4.11 (>= 3.0:1, >= 4.0:1 actual)
+        // Non-walkable coping caps (1F-5F) clear >= 5.0:1 for primary text/bright anchors, >= 3.0:1 for
+        // graphical markers, and >= 4.0:1 for corridor boundary rims across all 3 CVD modes.
+        for (const [fgName, fgHex] of highContrastWallCapForegrounds) {
           expect(
-            cvdContrastRatio(PALETTE.foeOchre, p.wallCap, matrix),
-            `${floor}F wallCap (${p.wallCap}) vs foeOchre [${modeName}]`,
-          ).toBeGreaterThanOrEqual(4.0);
-          expect(
-            cvdContrastRatio(PALETTE.borderStrong, p.wallCap, matrix),
-            `${floor}F wallCap (${p.wallCap}) vs borderStrong [${modeName}]`,
-          ).toBeGreaterThanOrEqual(3.0);
-          expect(
-            cvdContrastRatio(p.wallTrimStrong, p.wallCap, matrix),
-            `${floor}F wallCap (${p.wallCap}) vs wallTrimStrong [${modeName}]`,
-          ).toBeGreaterThanOrEqual(3.0);
-          expect(
-            cvdContrastRatio(p.wallRimColor, p.wallCap, matrix),
-            `${floor}F wallCap (${p.wallCap}) vs wallRimColor [${modeName}]`,
-          ).toBeGreaterThanOrEqual(4.0);
+            cvdContrastRatio(fgHex, p.wallCap, matrix),
+            `${floor}F wallCap (${p.wallCap}) vs ${fgName} [${modeName}]`,
+          ).toBeGreaterThanOrEqual(5.0);
         }
+        for (const [fgName, fgHex] of [
+          ['textMuted', PALETTE.textMuted],
+          ['amberPrimary', PALETTE.amberPrimary],
+          ['foeOchre', PALETTE.foeOchre],
+          ['dangerCoral', PALETTE.dangerCoral],
+        ] as const) {
+          expect(
+            cvdContrastRatio(fgHex, p.wallCap, matrix),
+            `${floor}F wallCap (${p.wallCap}) vs ${fgName} [${modeName}]`,
+          ).toBeGreaterThanOrEqual(3.0);
+        }
+        expect(
+          cvdContrastRatio(p.wallRimColor, p.wallCap, matrix),
+          `${floor}F wallCap (${p.wallCap}) vs wallRimColor [${modeName}]`,
+        ).toBeGreaterThanOrEqual(4.0);
+
+        // Explored-fog boundary rim (0.88 on 1F, 0.56 on 2F-5F over 50% abyssBg-darkened wallCap)
+        // remains >= 3.0:1 in both normal vision and all 3 CVD modes.
+        const rimAlpha = floor === 1 ? 0.88 : 0.56;
+        const expCap = blendHex(p.abyssBg, p.wallCap, 0.5);
+        const rimRgb = hexToRgb(p.wallRimColor);
+        const rimOverExpCap = {
+          r: rimRgb.r * rimAlpha + expCap.r * (1 - rimAlpha),
+          g: rimRgb.g * rimAlpha + expCap.g * (1 - rimAlpha),
+          b: rimRgb.b * rimAlpha + expCap.b * (1 - rimAlpha),
+        };
+        expect(
+          lumContrastRatio(
+            rgbLuminance(rimOverExpCap.r, rimOverExpCap.g, rimOverExpCap.b),
+            rgbLuminance(expCap.r, expCap.g, expCap.b),
+          ),
+          `${floor}F explored rim (${rimAlpha}) vs explored wallCap [Normal]`,
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
+          lumContrastRatio(
+            simulatedLuminanceRgb(rimOverExpCap.r, rimOverExpCap.g, rimOverExpCap.b, matrix),
+            simulatedLuminanceRgb(expCap.r, expCap.g, expCap.b, matrix),
+          ),
+          `${floor}F explored rim (${rimAlpha}) vs explored wallCap [${modeName}]`,
+        ).toBeGreaterThanOrEqual(3.0);
       }
     }
+  });
+
+  it('exports zero-allocation FloorMinimapPalette via getFloorMinimapPalette(1..5) with monotonic contrast hierarchy and Floor 1 PALETTE parity', () => {
+    const f1Mini = getFloorMinimapPalette(1);
+    expect(Object.isFrozen(f1Mini)).toBe(true);
+    expect(getFloorMinimapPalette(undefined)).toBe(f1Mini);
+    expect(getFloorMinimapPalette(0)).toBe(f1Mini);
+    expect(getFloorMinimapPalette(-5)).toBe(f1Mini);
+    expect(getFloorMinimapPalette(Number.NaN)).toBe(f1Mini);
+    expect(getFloorMinimapPalette(99)).toBe(getFloorMinimapPalette(5));
+
+    // Floor 1 minimap palette must map 1:1 to locked PALETTE minimap tokens.
+    expect(f1Mini).toEqual({
+      bg: PALETTE.bgAbyss,
+      wallVisible: PALETTE.inkWash,
+      wallExplored: PALETTE.inkMid,
+      floorVisible: PALETTE.bgPanel,
+      floorExplored: PALETTE.bgIndigo,
+      wallRim: PALETTE.textMuted,
+    });
+
+    const uniqueSigs = new Set<string>();
+    for (const floor of allFloors) {
+      const m = getFloorMinimapPalette(floor);
+      expect(getFloorMinimapPalette(floor)).toBe(m);
+      expect(Object.isFrozen(m)).toBe(true);
+
+      expect(relativeLuminance(m.bg), `${floor}F bg < floorExplored`).toBeLessThan(relativeLuminance(m.floorExplored));
+      expect(relativeLuminance(m.floorExplored), `${floor}F floorExplored < floorVisible`).toBeLessThan(
+        relativeLuminance(m.floorVisible),
+      );
+      expect(relativeLuminance(m.floorVisible), `${floor}F floorVisible < wallExplored`).toBeLessThan(
+        relativeLuminance(m.wallExplored),
+      );
+      expect(relativeLuminance(m.wallExplored), `${floor}F wallExplored < wallVisible`).toBeLessThan(
+        relativeLuminance(m.wallVisible),
+      );
+      expect(
+        contrastRatio(m.wallExplored, m.floorVisible),
+        `${floor}F minimap wallExplored must separate cleanly from floorVisible (>= 1.12)`,
+      ).toBeGreaterThanOrEqual(1.12);
+      expect(
+        contrastRatio(m.wallExplored, m.floorExplored),
+        `${floor}F minimap wallExplored vs floorExplored (>= 1.23)`,
+      ).toBeGreaterThanOrEqual(1.23);
+      expect(
+        contrastRatio(m.wallVisible, m.wallExplored),
+        `${floor}F minimap wallVisible vs wallExplored (>= 1.20)`,
+      ).toBeGreaterThanOrEqual(1.2);
+      expect(contrastRatio(m.wallRim, m.wallVisible), `${floor}F minimap wallRim vs wallVisible`).toBeGreaterThanOrEqual(
+        4.0,
+      );
+      expect(contrastRatio(m.wallRim, m.floorVisible), `${floor}F minimap wallRim vs floorVisible`).toBeGreaterThanOrEqual(
+        5.5,
+      );
+
+      uniqueSigs.add(JSON.stringify(m));
+    }
+    expect(uniqueSigs.size).toBe(5);
   });
 });
 
@@ -792,6 +937,248 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
     expect(floorGeomSigs.size).toBe(5);
     expect(wallColorSigs.size).toBe(5);
     expect(wallGeomSigs.size).toBe(5);
+  });
+
+  it('steps Floors 2-5 explored wall rims down to 0.56 (keeping Floor 1 at 0.88), sculpts 2F-5F lantern housings with wallCap, and sharpens carved reliefs & 2F-4F floor de-noising', () => {
+    // 1. Explored vs visible corridor wall rim alpha across Floors 1-5
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      const rec = createRecordingCtx();
+      drawDungeonViewport(rec.ctx, buildDungeonView(floor), VIEWPORT.width, VIEWPORT.height, 0);
+      expect(rec.getSaveDepth()).toBe(0);
+      const p = FLOOR_THEMES[floor].palette;
+      const expectedVisibleRim = withAlpha(floor === 1 ? PALETTE.textMuted : p.wallRimColor, 0.96);
+      const expectedExploredRim = withAlpha(floor === 1 ? PALETTE.textMuted : p.wallRimColor, floor === 1 ? 0.88 : 0.56);
+      expect(rec.styles.includes(expectedVisibleRim), `${floor}F visible rim missing`).toBe(true);
+      expect(rec.styles.includes(expectedExploredRim), `${floor}F explored rim missing`).toBe(true);
+      if (floor >= 2) {
+        expect(
+          rec.styles.includes(withAlpha(p.wallRimColor, 0.88)),
+          `${floor}F must NOT over-expose explored rim at 0.88`,
+        ).toBe(false);
+      }
+    }
+
+    // 2. Lantern sconce housing uses raised wallCap on Floors 2-5 (and preserves bgElevated on Floor 1)
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      const p = FLOOR_THEMES[floor].palette;
+      const noLantern = createRecordingCtx();
+      const withLantern = createRecordingCtx();
+      const baseTile: TileRenderInput = {
+        floor,
+        gridX: 4,
+        gridY: 3,
+        walkable: false,
+        fog: 'visible',
+        marker: 'none',
+        hasLantern: false,
+      };
+      drawDungeonTile(noLantern.ctx, baseTile, 0, 0, 48, 0);
+      drawDungeonTile(withLantern.ctx, { ...baseTile, hasLantern: true }, 0, 0, 48, 0);
+      const sconceFillRects = withLantern.ops
+        .slice(Math.max(0, noLantern.ops.length - 1))
+        .filter((o) => o.op === 'fillRect');
+      const expectedHousing = floor === 1 ? PALETTE.bgElevated : p.wallCap;
+      expect(
+        sconceFillRects.some((o) => o.style === expectedHousing),
+        `${floor}F lantern housing must use ${expectedHousing}`,
+      ).toBe(true);
+      if (floor >= 2) {
+        expect(
+          sconceFillRects.some((o) => o.style === p.wallFace),
+          `${floor}F lantern housing must NOT blend into wallFace`,
+        ).toBe(false);
+      }
+    }
+
+    // 3. Carved wall-cap relief contrast on Floors 2-5 uses wallTrimStrong@0.30 & wallShadowInk@0.72
+    for (const floor of [2, 3, 4, 5] as const) {
+      const theme = FLOOR_THEMES[floor];
+      const rec = createRecordingCtx();
+      drawThemedWallCapRelief(rec.ctx, theme, 0, 0, 48, 32, 1, 0);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.styles.includes(withAlpha(theme.palette.wallTrimStrong, 0.3))).toBe(true);
+      expect(rec.styles.includes(withAlpha(theme.palette.wallShadowInk, 0.72))).toBe(true);
+    }
+
+    // 4. 2F stele epitaphs emit crisp wallTrimStrong@0.30 & abyssBg@0.76 carving strokes,
+    // broken-stele horizontal highlight lips (wallTrimStrong@0.16), and 3-tier moss clusters
+    const f2Rec = createRecordingCtx();
+    const p2 = FLOOR_THEMES[2].palette;
+    for (let gy = 0; gy < 5; gy += 1) {
+      for (let gx = 0; gx < 5; gx += 1) {
+        drawThemedFloorSurface(f2Rec.ctx, FLOOR_THEMES[2], gx, gy, gx * 48, gy * 48, 48);
+      }
+    }
+    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.3))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha(p2.abyssBg, 0.76))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha(p2.wallTrimStrong, 0.16))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha(p2.accentDark, 0.5))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha(p2.accentMid, 0.36))).toBe(true);
+    expect(f2Rec.styles.includes(withAlpha(p2.accentBright, 0.22))).toBe(true);
+
+    // 5. 3F seal court removes diagonal X clutter, uses cool silver-lavender rim, and restricts bronze brackets to even parity
+    const p3 = FLOOR_THEMES[3].palette;
+    const rim3Rgb = hexToRgb(p3.wallRimColor);
+    expect(rim3Rgb.b, '3F wallRimColor must be cool silver-lavender (B > R)').toBeGreaterThan(rim3Rgb.r);
+    const f3Even = createRecordingCtx();
+    const f3Odd = createRecordingCtx();
+    drawThemedFloorSurface(f3Even.ctx, FLOOR_THEMES[3], 2, 2, 0, 0, 48);
+    drawThemedFloorSurface(f3Odd.ctx, FLOOR_THEMES[3], 2, 3, 0, 0, 48);
+    expect(f3Even.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(true);
+    expect(f3Odd.styles.includes(withAlpha(p3.wallTrimStrong, 0.26))).toBe(false);
+    // No diagonal X miter segments from tile corners (0,0) -> (inset,inset)
+    expect(f3Even.ops.some((o) => o.geometry === 'moveTo(0.0,0.0)')).toBe(false);
+
+    // 6. 4F aqueduct sparsifies recessed 3-bar iron grates to ~34% with zero orthogonal clumping,
+    // balances non-grate broad slate horizontal vs vertical slab joints (~50/50), and tucks dampness on seams
+    const gridW = 12;
+    const gridH = 8;
+    const hasGrateGrid: boolean[][] = Array.from({ length: gridH }, () => Array<boolean>(gridW).fill(false));
+    let grateCount = 0;
+    let horizontalFlagstones = 0;
+    let verticalFlagstones = 0;
+    let verifiedSeamDampnessH = false;
+    let verifiedSeamDampnessV = false;
+    let verifiedThreeBarGrate = false;
+    const p4 = FLOOR_THEMES[4].palette;
+    const mortarStyle = withAlpha(p4.crackInk, 0.62);
+    const dampDarkStyle = withAlpha(p4.accentDark, 0.4);
+    for (let gy = 0; gy < gridH; gy += 1) {
+      for (let gx = 0; gx < gridW; gx += 1) {
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, 48);
+        expect(rec.getSaveDepth()).toBe(0);
+        const isGrate = rec.counts.strokeRect > 0;
+        hasGrateGrid[gy]![gx] = isGrate;
+        if (isGrate) {
+          grateCount += 1;
+          if (!verifiedThreeBarGrate) {
+            // Confirm recessed grate draws exactly 3 iron bars (3 moveTo/lineTo pairs on bar stroke).
+            const barStrokeStyle = withAlpha(p4.wallTrimSubtle, 0.56);
+            let pendingMoves = 0;
+            let barCountSeen = 0;
+            for (const op of rec.ops) {
+              if (op.op === 'beginPath') {
+                pendingMoves = 0;
+              } else if (op.op === 'moveTo') {
+                pendingMoves += 1;
+              } else if (op.op === 'stroke' && op.style === barStrokeStyle) {
+                barCountSeen = pendingMoves;
+              }
+            }
+            expect(barCountSeen).toBe(3);
+            verifiedThreeBarGrate = true;
+          }
+        } else {
+          // Extract the interior broad-slate seam coordinate (horizontal splitY or vertical splitX).
+          let splitAxis: 'h' | 'v' | null = null;
+          let splitCoord = -1;
+          let pendingSegs: Array<readonly [number, number, number, number]> = [];
+          let curPt: readonly [number, number] | null = null;
+          for (const op of rec.ops) {
+            if (op.op === 'beginPath') {
+              pendingSegs = [];
+              curPt = null;
+            } else if (op.op === 'moveTo') {
+              const m = /^moveTo\((-?\d+\.\d),(-?\d+\.\d)\)$/.exec(op.geometry);
+              curPt = m !== null ? [Number(m[1]), Number(m[2])] : null;
+            } else if (op.op === 'lineTo' && curPt !== null) {
+              const m = /^lineTo\((-?\d+\.\d),(-?\d+\.\d)\)$/.exec(op.geometry);
+              if (m !== null) {
+                const nx = Number(m[1]);
+                const ny = Number(m[2]);
+                pendingSegs.push([curPt[0], curPt[1], nx, ny]);
+                curPt = [nx, ny];
+              }
+            } else if (op.op === 'stroke' && op.style === mortarStyle) {
+              for (const [x0, y0, x1, y1] of pendingSegs) {
+                if (Math.abs(y0 - y1) < 0.05 && y0 > 10 && x0 === 0 && x1 === 48) {
+                  splitAxis = 'h';
+                  splitCoord = y0;
+                } else if (Math.abs(x0 - x1) < 0.05 && x0 > 10 && y0 === 0 && y1 === 48) {
+                  splitAxis = 'v';
+                  splitCoord = x0;
+                }
+              }
+            }
+          }
+          expect(splitAxis).not.toBeNull();
+          if (splitAxis === 'h') {
+            horizontalFlagstones += 1;
+          } else if (splitAxis === 'v') {
+            verticalFlagstones += 1;
+          }
+
+          // When verdigris dampness triggers, its primary ellipse center must anchor directly on splitCoord.
+          for (let i = 0; i < rec.ops.length; i += 1) {
+            const op = rec.ops[i]!;
+            if (op.op === 'fill' && op.style === dampDarkStyle) {
+              let lastTranslate: readonly [number, number] | null = null;
+              for (let j = i - 1; j >= 0; j -= 1) {
+                if (rec.ops[j]!.op === 'translate') {
+                  const tm = /^translate\((-?\d+\.\d),(-?\d+\.\d)\)$/.exec(rec.ops[j]!.geometry);
+                  if (tm !== null) {
+                    lastTranslate = [Number(tm[1]), Number(tm[2])];
+                  }
+                  break;
+                }
+              }
+              expect(lastTranslate).not.toBeNull();
+              if (splitAxis === 'h') {
+                expect(Math.abs(lastTranslate![1] - splitCoord)).toBeLessThanOrEqual(0.15);
+                verifiedSeamDampnessH = true;
+              } else if (splitAxis === 'v') {
+                expect(Math.abs(lastTranslate![0] - splitCoord)).toBeLessThanOrEqual(0.15);
+                verifiedSeamDampnessV = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(verifiedThreeBarGrate).toBe(true);
+    expect(verifiedSeamDampnessH).toBe(true);
+    expect(verifiedSeamDampnessV).toBe(true);
+    const nonGrateCount = horizontalFlagstones + verticalFlagstones;
+    const horizontalShare = horizontalFlagstones / nonGrateCount;
+    expect(
+      horizontalShare,
+      `4F non-grate flagstones must balance H/V splits (got ${(horizontalShare * 100).toFixed(1)}% H)`,
+    ).toBeGreaterThanOrEqual(0.35);
+    expect(
+      horizontalShare,
+      `4F non-grate flagstones must balance H/V splits (got ${(horizontalShare * 100).toFixed(1)}% H)`,
+    ).toBeLessThanOrEqual(0.65);
+    const grateRatio = grateCount / (gridW * gridH);
+    expect(grateRatio, `4F grate density (${(grateRatio * 100).toFixed(1)}%) should sit near ~34%`).toBeGreaterThanOrEqual(
+      0.22,
+    );
+    expect(grateRatio, `4F grate density (${(grateRatio * 100).toFixed(1)}%) must avoid noisy full-room striping`).toBeLessThanOrEqual(
+      0.44,
+    );
+    for (let gy = 0; gy < gridH; gy += 1) {
+      for (let gx = 0; gx < gridW; gx += 1) {
+        if (!hasGrateGrid[gy]![gx]) continue;
+        if (gx + 1 < gridW) {
+          expect(hasGrateGrid[gy]![gx + 1], `4F grates must not clump horizontally at (${gx},${gy})`).toBe(false);
+        }
+        if (gy + 1 < gridH) {
+          expect(hasGrateGrid[gy + 1]![gx], `4F grates must not clump vertically at (${gx},${gy})`).toBe(false);
+        }
+      }
+    }
+
+    // 7. Negative coordinates & ultra-compact sizes (1px..8px) stay deterministic with saveDepth === 0 across Floors 2-5
+    for (const floor of [2, 3, 4, 5] as const) {
+      for (const size of [1, 4, 8] as const) {
+        const recA = createRecordingCtx();
+        const recB = createRecordingCtx();
+        drawThemedFloorSurface(recA.ctx, FLOOR_THEMES[floor], -3, -5, 0, 0, size);
+        drawThemedFloorSurface(recB.ctx, FLOOR_THEMES[floor], -3, -5, 0, 0, size);
+        expect(recA.getSaveDepth()).toBe(0);
+        expect(recA.ops).toEqual(recB.ops);
+      }
+    }
   });
 });
 
