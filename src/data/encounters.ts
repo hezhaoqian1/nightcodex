@@ -247,8 +247,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'boss',
     weight: 34,
     enemies: [
-      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.59, extraShield: 12 },
-      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.51, extraShield: 5 },
+      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.6, extraShield: 13 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.52, extraShield: 5 },
     ],
     allowEvade: false,
     rewardRelicChoices: 3,
@@ -447,8 +447,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 28,
     enemies: [
-      { speciesId: 'echo_knell', row: 'front', levelScale: 0.56, extraShield: 12 },
-      { speciesId: 'seal_slip', row: 'back', levelScale: 0.55, extraShield: 6 },
+      { speciesId: 'echo_knell', row: 'front', levelScale: 0.56, extraShield: 24 },
+      { speciesId: 'seal_slip', row: 'back', levelScale: 0.7, extraShield: 16 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -566,7 +566,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     weight: 25,
     enemies: [
       { speciesId: 'echo_knell', row: 'front', levelScale: 0.52 },
-      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.45 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.43 },
     ],
     allowEvade: true,
     rewardRelicChoices: 0,
@@ -1053,7 +1053,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     weight: 8,
     enemies: [
       { speciesId: 'corrode_loam', row: 'front', levelScale: 0.5 },
-      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.43 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.41 },
     ],
     allowEvade: true,
     rewardRelicChoices: 1,
@@ -1182,8 +1182,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 26,
     enemies: [
-      { speciesId: 'ember_locust', row: 'front', levelScale: 0.59, extraShield: 5 },
-      { speciesId: 'echo_knell', row: 'back', levelScale: 0.51, extraShield: 2 },
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.57, extraShield: 2 },
+      { speciesId: 'echo_knell', row: 'back', levelScale: 0.49 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
