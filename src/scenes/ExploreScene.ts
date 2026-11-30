@@ -75,7 +75,6 @@ import {
 import {
   RUN_STORAGE_KEY,
   buildHubRunLoadout,
-  clearRunSave,
   commitSettledRunToStorage,
   createDefaultMetaProgress,
   hasCodexChanged,
@@ -93,6 +92,7 @@ import {
   updateHubSelection,
   type BootSaveNotice,
   type MetaProgress,
+  type RunPreRunBaseline,
 } from '../save/storage';
 import {
   createRun,
@@ -909,7 +909,10 @@ export function deriveEmbarkSeed(baseSeed: number, runsAttempted: number): numbe
   if (safeRuns === 0) {
     return safeBase;
   }
-  return ((safeBase + safeRuns) >>> 0) || 1;
+  const span = 0xffffffff;
+  const baseOffset = (safeBase - 1) % span;
+  const runOffset = safeRuns % span;
+  return 1 + ((baseOffset + runOffset) % span);
 }
 
 export function buildPreRunSettlementBaseline(
@@ -1111,7 +1114,7 @@ export class ExploreScene extends Phaser.Scene {
   private baseCampOpen = false;
   private openBaseCampOnCreate = false;
   private lastRunPrevCodexCount: number | null = null;
-  private lastRunRelicsCollected = 0;
+  private lastRunRelicsCollected: number | null = null;
   private onboardingDismissed = false;
   private bossCoachDismissed = false;
   private relicToast: RelicToastView | null = null;
@@ -1539,7 +1542,13 @@ export class ExploreScene extends Phaser.Scene {
       this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
 
       if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
-        this.preRunUnboundStarterIds = [];
+        if (runRes.status === 'ok' && runRes.data.preRunBaseline !== undefined) {
+          this.preRunBestFloor = runRes.data.preRunBaseline.bestFloor;
+          this.preRunUnlockedRelicIds = [...runRes.data.preRunBaseline.unlockedRelicIds];
+          this.preRunUnboundStarterIds = [...runRes.data.preRunBaseline.unboundStarterIds];
+        } else {
+          this.preRunUnboundStarterIds = [];
+        }
         this.runState = bootPlan.resumedState;
         this.activeBattleEncounterId = this.runState.battle?.encounterId ?? null;
         this.hasSavedProgress = true;
@@ -1549,7 +1558,9 @@ export class ExploreScene extends Phaser.Scene {
             runRes.data.state.codex.totalSpeciesCount ||
             bootPlan.resumedState.codex.globalBonusBp !== runRes.data.state.codex.globalBonusBp);
         if (resumedHealed && this.persistRun) {
-          saveRunState(this.runState);
+          saveRunState(this.runState, undefined, undefined, {
+            preRunBaseline: this.getRunPreRunBaseline(),
+          });
         }
         if (
           this.persistMeta &&
@@ -1615,7 +1626,9 @@ export class ExploreScene extends Phaser.Scene {
           this.hasSavedProgress = true;
         } else {
           if (this.persistRun) {
-            const runWrite = saveRunState(this.runState);
+            const runWrite = saveRunState(this.runState, undefined, undefined, {
+              preRunBaseline: this.getRunPreRunBaseline(),
+            });
             if (runWrite.ok) {
               this.hasSavedProgress = true;
             } else {
@@ -2818,10 +2831,75 @@ export class ExploreScene extends Phaser.Scene {
           ? `${snapshot.latestEventLine}（已替换「${this.pactReplacedMemberName}」）`
           : snapshot.latestEventLine;
 
+    let settlement = snapshot.settlement;
+    if (settlement !== null && this.lastRunPrevCodexCount !== null) {
+      const boundCount = Math.max(
+        0,
+        Math.floor(settlement.codexBoundCount ?? snapshot.codex.boundSpeciesCount),
+      );
+      const totalSpecies = Math.max(
+        1,
+        Math.floor(settlement.codexTotalSpecies ?? snapshot.codex.totalSpecies),
+      );
+      const syncedPrev = Math.max(0, Math.min(boundCount, Math.floor(this.lastRunPrevCodexCount)));
+      if (syncedPrev !== settlement.previousCodexBoundCount) {
+        const simTotalRaw = this.runState?.codex.totalSpeciesCount ?? 0;
+        const simTotal = simTotalRaw > 0 ? simTotalRaw : totalSpecies;
+        const rawCurrBp = this.runState?.codex.globalBonusBp;
+        const currBp =
+          typeof rawCurrBp === 'number' && Number.isFinite(rawCurrBp)
+            ? Math.max(0, Math.min(1000, Math.floor(rawCurrBp)))
+            : Math.min(1000, Math.floor((boundCount * 1000) / simTotal));
+        const effectiveNewlyBound = Math.max(0, boundCount - syncedPrev);
+        const prevBp =
+          effectiveNewlyBound === 0
+            ? currBp
+            : Math.min(currBp, Math.min(1000, Math.floor((syncedPrev * 1000) / simTotal)));
+        const bpToTenths = (bp: number): number => Math.max(0, Math.round(bp / 10));
+        const fmtTenths = (tenths: number): string =>
+          tenths % 10 === 0 ? `${tenths / 10}%` : `${(tenths / 10).toFixed(1)}%`;
+        const currTenths = bpToTenths(currBp);
+        const prevTenths = bpToTenths(prevBp);
+        const deltaTenths = Math.max(0, currTenths - prevTenths);
+        const nextRunBonusLabel = `+${fmtTenths(currTenths)}`;
+        const runBonusDeltaLabel = deltaTenths > 0 ? `+${fmtTenths(deltaTenths)}` : null;
+        const wildNewlyBound =
+          (settlement.newlyBoundBeasts?.length ?? 0) > 0
+            ? settlement.newlyBoundBeasts!.length
+            : settlement.newlyBoundSpecies.length;
+        const starterNewlyBound = Math.max(0, effectiveNewlyBound - wildNewlyBound);
+        const isVictoryOutcome = settlement.outcome === 'victory';
+        const starterPart =
+          starterNewlyBound > 0 ? `，含首发首次入谱 ${starterNewlyBound} 种` : '';
+        const bullet0 =
+          effectiveNewlyBound > 0
+            ? `兽谱进度永久继承：${syncedPrev}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种${starterPart}，${isVictoryOutcome ? '跨局永久留存' : '战败不重置'}）`
+            : `兽谱进度永久保留：当前 ${boundCount}/${totalSpecies} 种，重开直接继承全部已录档案`;
+        const nextMilestoneLabel = settlement.nextMilestoneLabel ?? '';
+        const bullet1 =
+          runBonusDeltaLabel !== null
+            ? `兽谱全局共鸣提升：+${fmtTenths(prevTenths)} → ${nextRunBonusLabel}（本局 ${runBonusDeltaLabel}；下局开局全队气血/攻击/防御同步生效，上限 +10%）`
+            : `兽谱全局共鸣保留：当前 ${nextRunBonusLabel}（下局开局全队气血/攻击/防御生效 · ${nextMilestoneLabel}）`;
+        const prevBullets = settlement.carryoverBullets ?? [];
+        const carryoverBullets =
+          prevBullets.length >= 3
+            ? [bullet0, bullet1, ...prevBullets.slice(2)]
+            : [bullet0, bullet1];
+        settlement = {
+          ...settlement,
+          previousCodexBoundCount: syncedPrev,
+          nextRunBonusLabel,
+          runBonusDeltaLabel,
+          carryoverBullets,
+        };
+      }
+    }
+
     if (
       this.saveNotice !== null ||
       saveStatusLabel !== null ||
       battle !== snapshot.battle ||
+      settlement !== snapshot.settlement ||
       onboarding !== null ||
       this.relicToast !== null ||
       latestEventLine !== snapshot.latestEventLine
@@ -2829,6 +2907,7 @@ export class ExploreScene extends Phaser.Scene {
       return {
         ...snapshot,
         battle,
+        settlement,
         ...(latestEventLine !== undefined ? { latestEventLine } : {}),
         ...(saveStatusLabel !== null ? { saveStatusLabel } : {}),
         ...(this.saveNotice !== null ? { saveNotice: this.saveNotice } : {}),
@@ -2837,6 +2916,14 @@ export class ExploreScene extends Phaser.Scene {
       };
     }
     return snapshot;
+  }
+
+  private getRunPreRunBaseline(): RunPreRunBaseline {
+    return {
+      bestFloor: this.preRunBestFloor ?? 0,
+      unlockedRelicIds: [...(this.preRunUnlockedRelicIds ?? [])],
+      unboundStarterIds: [...this.preRunUnboundStarterIds],
+    };
   }
 
   private cancelPendingRunSave(): void {
@@ -2864,10 +2951,19 @@ export class ExploreScene extends Phaser.Scene {
       const state = this.runState;
       const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
       if (isTerminal) {
-        clearRunSave();
+        if (!this.tryClearRunSave()) {
+          this.saveWriteFailed = true;
+          this.saveNotice = {
+            tone: 'warn',
+            text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+          };
+          this.refreshViewModel();
+        }
         return;
       }
-      const write = saveRunState(state);
+      const write = saveRunState(state, undefined, undefined, {
+        preRunBaseline: this.getRunPreRunBaseline(),
+      });
       if (write.ok) {
         const wasFailed = this.saveWriteFailed;
         this.hasSavedProgress = true;
@@ -2901,8 +2997,14 @@ export class ExploreScene extends Phaser.Scene {
     let anyFailed = false;
     if (this.persistRun) {
       if (isTerminal) {
-        clearRunSave();
-      } else if (saveRunState(state).ok) {
+        if (!this.tryClearRunSave()) {
+          anyFailed = true;
+        }
+      } else if (
+        saveRunState(state, undefined, undefined, {
+          preRunBaseline: this.getRunPreRunBaseline(),
+        }).ok
+      ) {
         this.hasSavedProgress = true;
       } else {
         anyFailed = true;
@@ -2985,7 +3087,9 @@ export class ExploreScene extends Phaser.Scene {
         runOk = this.tryClearRunSave();
       } else {
         runAttempted = true;
-        runOk = saveRunState(state).ok;
+        runOk = saveRunState(state, undefined, undefined, {
+          preRunBaseline: this.getRunPreRunBaseline(),
+        }).ok;
       }
     }
     if (this.persistMeta) {
@@ -3206,7 +3310,9 @@ export class ExploreScene extends Phaser.Scene {
       ...(this.lastRunPrevCodexCount !== null
         ? { previousCodexBoundCount: this.lastRunPrevCodexCount }
         : {}),
-      relicsCollected: this.lastRunRelicsCollected,
+      ...(this.lastRunRelicsCollected !== null
+        ? { relicsCollected: this.lastRunRelicsCollected }
+        : {}),
     });
   }
 
@@ -3407,6 +3513,8 @@ export class ExploreScene extends Phaser.Scene {
     const loadout =
       meta === null && prevState !== null ? { ...baseLoadout, codex: prevState.codex } : baseLoadout;
     const codexBeforeRun = meta?.codex ?? prevState?.codex;
+    this.preRunBestFloor = meta?.bestFloor ?? 0;
+    this.preRunUnlockedRelicIds = [...(meta?.unlockedRelicIds ?? [])];
     this.preRunUnboundStarterIds = loadout.starterParty
       .map((spec) => spec.speciesId)
       .filter((id) => (codexBeforeRun?.entries[id]?.pactedCount ?? 0) === 0);
@@ -3417,7 +3525,7 @@ export class ExploreScene extends Phaser.Scene {
     this.baseCampOpen = false;
     this.openBaseCampOnCreate = false;
     this.lastRunPrevCodexCount = null;
-    this.lastRunRelicsCollected = 0;
+    this.lastRunRelicsCollected = null;
     this.runState = freshRun;
     this.bossCoachDismissed = false;
     this.pactReplaceModal?.close();
@@ -3467,7 +3575,9 @@ export class ExploreScene extends Phaser.Scene {
     this.prewarmFloorAssets();
 
     if (this.persistRun) {
-      const runWrite = saveRunState(freshRun);
+      const runWrite = saveRunState(freshRun, undefined, undefined, {
+        preRunBaseline: this.getRunPreRunBaseline(),
+      });
       if (runWrite.ok) {
         this.hasSavedProgress = true;
         this.saveWriteFailed = false;
@@ -4262,7 +4372,9 @@ export class ExploreScene extends Phaser.Scene {
         this.cancelPendingRunSave();
         this.runSaveDirty = false;
         if (!wasTerminal) {
-          clearRunSave();
+          if (!this.tryClearRunSave()) {
+            anyWriteFailed = true;
+          }
         }
       } else {
         const isCriticalRunTransition =
@@ -4271,19 +4383,24 @@ export class ExploreScene extends Phaser.Scene {
           input.type === 'restart' ||
           input.type === 'choose_reward' ||
           input.type === 'choose_sanctuary' ||
+          input.type === 'choose_vault' ||
           nextState.phase === 'battle' ||
           nextState.lastEvents.some(
             (ev) =>
               ev.type === 'shrine_claimed' ||
               ev.type === 'sanctuary_entered' ||
               ev.type === 'sanctuary_resolved' ||
+              ev.type === 'vault_entered' ||
+              ev.type === 'vault_resolved' ||
               ev.type === 'floor_descended' ||
               ev.type === 'pact_resolved',
           );
         if (isCriticalRunTransition) {
           this.cancelPendingRunSave();
           this.runSaveDirty = false;
-          const runWrite = saveRunState(nextState);
+          const runWrite = saveRunState(nextState, undefined, undefined, {
+            preRunBaseline: this.getRunPreRunBaseline(),
+          });
           if (runWrite.ok) {
             this.hasSavedProgress = true;
             anyWriteSucceeded = true;
@@ -4307,13 +4424,6 @@ export class ExploreScene extends Phaser.Scene {
         )
       : null;
     if (justTerminated) {
-      this.lastRunPrevCodexCount =
-        settlementBaseline !== null
-          ? settlementBaseline.codex.pactedSpeciesCount
-          : Math.max(
-              0,
-              nextState.codex.pactedSpeciesCount - nextState.stats.newlyPactedSpeciesIds.length,
-            );
       this.lastRunRelicsCollected = nextState.relics.length;
     }
 
@@ -4321,6 +4431,11 @@ export class ExploreScene extends Phaser.Scene {
       if (justTerminated) {
         const committed = commitSettledRunToStorage(settlementBaseline, nextState, CONTENT_PACK);
         this.metaProgress = committed.meta;
+        this.lastRunPrevCodexCount =
+          committed.meta.lastRunSummary?.codexBoundBefore ??
+          (settlementBaseline !== null
+            ? settlementBaseline.codex.pactedSpeciesCount
+            : 0);
         this.preRunUnboundStarterIds = [];
         if (committed.metaWrite.ok) {
           this.hasSavedProgress = true;
@@ -4356,6 +4471,11 @@ export class ExploreScene extends Phaser.Scene {
       }
     } else if (justTerminated) {
       this.metaProgress = settleRunToMeta(settlementBaseline, nextState, CONTENT_PACK);
+      this.lastRunPrevCodexCount =
+        this.metaProgress.lastRunSummary?.codexBoundBefore ??
+        (settlementBaseline !== null
+          ? settlementBaseline.codex.pactedSpeciesCount
+          : 0);
       this.preRunUnboundStarterIds = [];
     } else if (input.type === 'restart') {
       this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;

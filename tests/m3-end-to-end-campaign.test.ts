@@ -1039,6 +1039,8 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
       battlesWon: 4,
       difficultyId: 'standard',
       deathCause: 'seal_edict',
+      relicsCollected: 0,
+      codexBoundBefore: 0,
     });
     // Exact Run 1 unlock diff: ONLY starter_seal_stele at 5 bound (zero default_* noise!)
     expect(commit1.meta.lastRunUnlocks?.map((u) => u.id)).toEqual(['starter_seal_stele']);
@@ -1135,6 +1137,8 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
       battlesWon: 7,
       difficultyId: 'standard',
       deathCause: 'corrode_abyss',
+      relicsCollected: 0,
+      codexBoundBefore: 5,
     });
 
     // Exact Run 2 unlock diff: 2 starting relics (6 & 10) + 4 clan-3 starters + ashen (12),
@@ -1278,6 +1282,8 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
       battlesWon: 11,
       difficultyId: 'ashen',
       deathCause: null,
+      relicsCollected: 1,
+      codexBoundBefore: 12,
     });
     expect(commit3.meta.lastRunUnlocks?.map((u) => u.id)).toEqual(['difficulty_abyssal']);
     expect(commit3.meta.lastRunUnlocks?.[0]).toMatchObject({

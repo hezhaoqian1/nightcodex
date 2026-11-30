@@ -899,9 +899,14 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
     }
     const totalSpecies = Math.max(1, content.species.length, meta.codex.totalSpeciesCount);
     const boundAfter = Math.min(totalSpecies, safeNonNegInt(meta.codex.pactedSpeciesCount, 0));
-    const boundBefore = Math.max(
-      0,
-      input.previousCodexBoundCount ?? boundAfter - newlyBoundBeasts.length,
+    const boundBefore = Math.min(
+      boundAfter,
+      Math.max(
+        0,
+        input.previousCodexBoundCount ??
+          summary.codexBoundBefore ??
+          boundAfter - newlyBoundBeasts.length,
+      ),
     );
     const rawBpAfter = meta.codex.globalBonusBp;
     const bpAfter =
@@ -931,7 +936,7 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
       floorReached: safeNonNegInt(summary.floorReached, 1),
       maxFloor: Math.max(1, safeNonNegInt(summary.maxFloors, 5)),
       battlesWon: safeNonNegInt(summary.battlesWon, 0),
-      relicsCollected: safeNonNegInt(input.relicsCollected, 0),
+      relicsCollected: safeNonNegInt(input.relicsCollected ?? summary.relicsCollected, 0),
       newlyBoundBeasts,
       codexBoundBefore: boundBefore,
       codexBoundAfter: boundAfter,
