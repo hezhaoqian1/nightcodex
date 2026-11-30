@@ -308,10 +308,13 @@ function runWalkableBfs(floor: DungeonFloor, startIdx: number): BfsTree {
   let head = 0;
 
   while (head < queue.length) {
-    const cur = queue[head++]!;
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
     const cx = cur % width;
     const cy = (cur - cx) / width;
-    const nextDist = dist[cur]! + 1;
+    const nextDist = (dist[cur] ?? 0) + 1;
 
     for (const [dx, dy] of CARDINAL_DIRS) {
       const nx = cx + dx;
@@ -363,12 +366,16 @@ function buildClosedBackAndForthRoute(path: readonly Point[]): readonly Point[] 
   }
   const route: Point[] = [];
   for (let i = 0; i < path.length; i++) {
-    const pt = path[i]!;
-    route.push({ x: pt.x, y: pt.y });
+    const pt = path[i];
+    if (pt !== undefined) {
+      route.push({ x: pt.x, y: pt.y });
+    }
   }
   for (let i = path.length - 2; i >= 1; i--) {
-    const pt = path[i]!;
-    route.push({ x: pt.x, y: pt.y });
+    const pt = path[i];
+    if (pt !== undefined) {
+      route.push({ x: pt.x, y: pt.y });
+    }
   }
   return route;
 }
@@ -448,10 +455,16 @@ function selectLongestConnectedAnchorPair(
   let bestBfs: BfsTree | null = null;
 
   for (let i = 0; i < candidates.length - 1; i++) {
-    const startIdx = candidates[i]!;
+    const startIdx = candidates[i];
+    if (startIdx === undefined) {
+      continue;
+    }
     const bfs = runWalkableBfs(floor, startIdx);
     for (let j = i + 1; j < candidates.length; j++) {
-      const goalIdx = candidates[j]!;
+      const goalIdx = candidates[j];
+      if (goalIdx === undefined) {
+        continue;
+      }
       const d = bfs.dist[goalIdx] ?? -1;
       if (d <= 0) {
         continue;
@@ -533,7 +546,10 @@ function findFallbackWalkableRoute(floor: DungeonFloor): readonly Point[] {
         const queue: number[] = [startIdx];
         let head = 0;
         while (head < queue.length) {
-          const cur = queue[head++]!;
+          const cur = queue[head++];
+          if (cur === undefined) {
+            break;
+          }
           const cx = cur % width;
           const cy = (cur - cx) / width;
           for (const [dx, dy] of CARDINAL_DIRS) {
@@ -788,22 +804,40 @@ export function getPatrolLanternPosition(lantern: PatrolLanternNode): Point | nu
 }
 
 /**
- * Purely computes real shadowcast FOV (`computeVisible`) from every active patrol
- * lantern and merges illuminated tiles into `floor.visible` and `floor.explored`,
- * strictly preserving `visible ⊆ explored` without mutating `floor`.
+ * Purely recomputes clean player shadowcast FOV (`computeVisible` from
+ * `floor.playerPos` within `floor.visionRadius`), unions real shadowcast FOV
+ * from every active patrol lantern, and merges illuminated tiles into
+ * `floor.explored` — strictly preserving `visible ⊆ explored` and cleanly
+ * decaying vacated lantern tiles back to `visible: false, explored: true`
+ * on stationary `'wait'` turns without mutating `floor`.
  *
- * Returns `floor` unchanged (by reference) when there are no lanterns or no new
- * visible/explored tiles are added.
+ * Returns `floor` unchanged (by reference) when `visible` and `explored`
+ * already match the recomputed masks element-by-element.
  */
 export function applyPatrolLanternVisibility(
   floor: DungeonFloor,
   lanterns: readonly PatrolLanternNode[],
 ): DungeonFloor {
-  if (lanterns.length === 0 || !hasValidGridDimensions(floor)) {
+  if (!hasValidGridDimensions(floor)) {
     return floor;
   }
 
   const total = floor.width * floor.height;
+  const playerVisible = isInBounds(
+    floor.width,
+    floor.height,
+    floor.playerPos.x,
+    floor.playerPos.y,
+  )
+    ? computeVisible(
+        floor.width,
+        floor.height,
+        floor.tiles,
+        floor.playerPos,
+        floor.visionRadius,
+      )
+    : null;
+
   let mergedLanternLit: Uint8Array | null = null;
 
   for (const lantern of lanterns) {
@@ -834,19 +868,20 @@ export function applyPatrolLanternVisibility(
     }
   }
 
-  if (mergedLanternLit === null) {
-    return floor;
-  }
-
-  let changed = false;
-  for (let i = 0; i < total; i++) {
-    const prevVis = floor.visible[i] === true;
-    const prevExp = floor.explored[i] === true;
-    const nextVis = prevVis || mergedLanternLit[i] === 1;
-    const nextExp = prevExp || nextVis;
-    if (nextVis !== prevVis || nextExp !== prevExp) {
-      changed = true;
-      break;
+  let changed =
+    floor.visible.length !== total || floor.explored.length !== total;
+  if (!changed) {
+    for (let i = 0; i < total; i++) {
+      const prevVis = floor.visible[i] === true;
+      const prevExp = floor.explored[i] === true;
+      const nextVis =
+        (playerVisible !== null && playerVisible[i] === true) ||
+        (mergedLanternLit !== null && mergedLanternLit[i] === 1);
+      const nextExp = prevExp || nextVis;
+      if (nextVis !== prevVis || nextExp !== prevExp) {
+        changed = true;
+        break;
+      }
     }
   }
 
@@ -857,7 +892,9 @@ export function applyPatrolLanternVisibility(
   const nextVisible = new Array<boolean>(total);
   const nextExplored = new Array<boolean>(total);
   for (let i = 0; i < total; i++) {
-    const vis = floor.visible[i] === true || mergedLanternLit[i] === 1;
+    const vis =
+      (playerVisible !== null && playerVisible[i] === true) ||
+      (mergedLanternLit !== null && mergedLanternLit[i] === 1);
     nextVisible[i] = vis;
     nextExplored[i] = floor.explored[i] === true || vis;
   }
@@ -966,7 +1003,10 @@ function canRemoveWithoutDisconnectingDry(
   if (s) neighbors.push(idx + width);
   if (w) neighbors.push(idx - 1);
 
-  const start = neighbors[0]!;
+  const start = neighbors[0];
+  if (start === undefined) {
+    return false;
+  }
   const t1 = neighbors[1] ?? -1;
   const t2 = neighbors[2] ?? -1;
   const t3 = neighbors[3] ?? -1;
@@ -978,7 +1018,10 @@ function canRemoveWithoutDisconnectingDry(
   let head = 0;
 
   while (head < queue.length && remainingTargets > 0) {
-    const cur = queue[head++]!;
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
     const cx = cur % width;
     const cy = (cur - cx) / width;
 
@@ -1030,18 +1073,367 @@ function markProtectedPoint(
   }
 }
 
+const MAX_CORRIDOR_FLOOD_RUN = 2;
+
+function wouldExceedCorridorFloodRunLimit(
+  floor: DungeonFloor,
+  mask: readonly boolean[],
+  startIdx: number,
+  maxRunSize: number,
+): boolean {
+  if (floor.tiles[startIdx] !== 'corridor') {
+    return false;
+  }
+  const width = floor.width;
+  const height = floor.height;
+  const seen = new Set<number>([startIdx]);
+  const queue: number[] = [startIdx];
+  let head = 0;
+
+  while (head < queue.length) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    for (const [dx, dy] of CARDINAL_DIRS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nxt = ny * width + nx;
+      if (seen.has(nxt)) {
+        continue;
+      }
+      if (floor.tiles[nxt] === 'corridor' && mask[nxt] === true) {
+        seen.add(nxt);
+        if (seen.size > maxRunSize) {
+          return true;
+        }
+        queue.push(nxt);
+      }
+    }
+  }
+
+  return seen.size > maxRunSize;
+}
+
+function hasFloodedCorridorNeighbor(
+  floor: DungeonFloor,
+  mask: readonly boolean[],
+  x: number,
+  y: number,
+): boolean {
+  const width = floor.width;
+  const height = floor.height;
+  for (const [dx, dy] of CARDINAL_DIRS) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+      continue;
+    }
+    const nxt = ny * width + nx;
+    if (floor.tiles[nxt] === 'corridor' && mask[nxt] === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasFloodedNonCorridorNeighbor(
+  floor: DungeonFloor,
+  mask: readonly boolean[],
+  x: number,
+  y: number,
+): boolean {
+  const width = floor.width;
+  const height = floor.height;
+  for (const [dx, dy] of CARDINAL_DIRS) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+      continue;
+    }
+    const nxt = ny * width + nx;
+    const tile = floor.tiles[nxt];
+    if (tile !== undefined && tile !== 'wall' && tile !== 'corridor' && mask[nxt] === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const OCTILE_DIRS: readonly (readonly [number, number])[] = Object.freeze([
+  Object.freeze([0, -1] as const),
+  Object.freeze([1, -1] as const),
+  Object.freeze([1, 0] as const),
+  Object.freeze([1, 1] as const),
+  Object.freeze([0, 1] as const),
+  Object.freeze([-1, 1] as const),
+  Object.freeze([-1, 0] as const),
+  Object.freeze([-1, -1] as const),
+]);
+
+function mayTileRemovalReduceTacticalLoops(
+  floor: DungeonFloor,
+  dry: Uint8Array,
+  x: number,
+  y: number,
+): boolean {
+  const width = floor.width;
+  const height = floor.height;
+  const idx = y * width + x;
+  if (floor.tiles[idx] === 'corridor') {
+    return true;
+  }
+
+  let dryCount = 0;
+  let transitions = 0;
+  let prevNonDry = false;
+  let firstNonDry = false;
+
+  for (let d = 0; d < 8; d++) {
+    const dir = OCTILE_DIRS[d];
+    if (dir === undefined) {
+      return true;
+    }
+    const nx = x + dir[0];
+    const ny = y + dir[1];
+    let isNonDry = true;
+    if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+      const nIdx = ny * width + nx;
+      if (dry[nIdx] === 1) {
+        if (floor.tiles[nIdx] === 'corridor') {
+          return true;
+        }
+        isNonDry = false;
+        dryCount++;
+      }
+    }
+    if (d === 0) {
+      firstNonDry = isNonDry;
+    } else if (isNonDry && !prevNonDry) {
+      transitions++;
+    }
+    prevNonDry = isNonDry;
+  }
+  if (firstNonDry && !prevNonDry) {
+    transitions++;
+  }
+
+  // When all non-dry 8-neighbors form <= 1 contiguous arc in the 8-ring and
+  // all dry 8-neighbors are non-corridor (forming the complementary contiguous
+  // 4-connected arc), removing (x, y) cannot merge non-dry components, split
+  // any dry room component, or detach any corridor/room boundary from a hole.
+  return dryCount === 0 || transitions > 1;
+}
+
+interface TacticalLoopScratch {
+  readonly roomComp: Int32Array;
+  readonly outside: Uint8Array;
+  readonly holeVisited: Uint8Array;
+  readonly queue: Int32Array;
+}
+
+/**
+ * Exact O(W * H) topological tactical-loop counter via the Discrete Jordan Curve
+ * Theorem on Z^2 (4-connected dry walkable paths are dual to 8-connected non-dry
+ * barrier regions).
+ *
+ * Counts finite interior 8-connected non-dry hole components that:
+ * 1. Contain at least one architectural `'wall'` tile (so room-interior flooded
+ *    drainage trenches never masquerade as new flanking loops), AND
+ * 2. Border at least one dry `'corridor'` tile or span >= 2 distinct 4-connected
+ *    dry non-corridor room regions (excluding isolated single-room interior pillars).
+ *
+ * Unlike a corridor-component bipartite approximation, this remains 100% exact on
+ * merged T/`+`/H-junction corridor mega-components, multi-branch aqueduct grids,
+ * and room-less pure-corridor loops, and is completely invariant to `floor.rooms` order.
+ */
+function countDryTacticalLoops(
+  floor: DungeonFloor,
+  dry: Uint8Array,
+  scratch: TacticalLoopScratch,
+): number {
+  const width = floor.width;
+  const height = floor.height;
+  if (width < 3 || height < 3) {
+    return 0;
+  }
+  const total = width * height;
+  const { roomComp, outside, holeVisited, queue } = scratch;
+
+  roomComp.fill(-1);
+  let roomCount = 0;
+
+  for (let i = 0; i < total; i++) {
+    if (roomComp[i] !== -1 || dry[i] !== 1) {
+      continue;
+    }
+    const tile = floor.tiles[i];
+    if (tile === undefined || tile === 'wall' || tile === 'corridor') {
+      continue;
+    }
+    const id = roomCount++;
+    roomComp[i] = id;
+    let qHead = 0;
+    let qTail = 0;
+    queue[qTail++] = i;
+    while (qHead < qTail) {
+      const cur = queue[qHead++];
+      if (cur === undefined) {
+        break;
+      }
+      const cx = cur % width;
+      const cy = (cur - cx) / width;
+      for (const [dx, dy] of CARDINAL_DIRS) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+          continue;
+        }
+        const nxt = ny * width + nx;
+        if (roomComp[nxt] !== -1 || dry[nxt] !== 1) {
+          continue;
+        }
+        const nxtTile = floor.tiles[nxt];
+        if (nxtTile === undefined || nxtTile === 'wall' || nxtTile === 'corridor') {
+          continue;
+        }
+        roomComp[nxt] = id;
+        queue[qTail++] = nxt;
+      }
+    }
+  }
+
+  outside.fill(0);
+  let outHead = 0;
+  let outTail = 0;
+  const seedOutside = (x: number, y: number): void => {
+    const idx = y * width + x;
+    if (dry[idx] === 0 && outside[idx] === 0) {
+      outside[idx] = 1;
+      queue[outTail++] = idx;
+    }
+  };
+  for (let x = 0; x < width; x++) {
+    seedOutside(x, 0);
+    seedOutside(x, height - 1);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    seedOutside(0, y);
+    seedOutside(width - 1, y);
+  }
+
+  while (outHead < outTail) {
+    const cur = queue[outHead++];
+    if (cur === undefined) {
+      break;
+    }
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    for (const [dx, dy] of OCTILE_DIRS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nxt = ny * width + nx;
+      if (dry[nxt] === 0 && outside[nxt] === 0) {
+        outside[nxt] = 1;
+        queue[outTail++] = nxt;
+      }
+    }
+  }
+
+  holeVisited.fill(0);
+  let tacticalLoops = 0;
+
+  for (let y = 1; y < height - 1; y++) {
+    const rowOffset = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const startIdx = rowOffset + x;
+      if (
+        dry[startIdx] === 1 ||
+        outside[startIdx] === 1 ||
+        holeVisited[startIdx] === 1
+      ) {
+        continue;
+      }
+      let hHead = 0;
+      let hTail = 0;
+      holeVisited[startIdx] = 1;
+      queue[hTail++] = startIdx;
+
+      let containsWall = floor.tiles[startIdx] === 'wall';
+      let touchesCorridor = false;
+      let firstRoomComp = -1;
+      let spansMultipleRooms = false;
+
+      while (hHead < hTail) {
+        const cur = queue[hHead++];
+        if (cur === undefined) {
+          break;
+        }
+        if (floor.tiles[cur] === 'wall') {
+          containsWall = true;
+        }
+        const cx = cur % width;
+        const cy = (cur - cx) / width;
+        for (const [dx, dy] of OCTILE_DIRS) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+            continue;
+          }
+          const nxt = ny * width + nx;
+          if (dry[nxt] === 0) {
+            if (outside[nxt] === 0 && holeVisited[nxt] === 0) {
+              holeVisited[nxt] = 1;
+              queue[hTail++] = nxt;
+            }
+          } else if (floor.tiles[nxt] === 'corridor') {
+            touchesCorridor = true;
+          } else {
+            const rc = roomComp[nxt] ?? -1;
+            if (rc !== -1) {
+              if (firstRoomComp === -1) {
+                firstRoomComp = rc;
+              } else if (rc !== firstRoomComp) {
+                spansMultipleRooms = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (containsWall && (touchesCorridor || spansMultipleRooms)) {
+        tacticalLoops++;
+      }
+    }
+  }
+
+  return tacticalLoops;
+}
+
 /**
  * Deterministically builds the `width * height` low-lying tide mask for a floor.
  *
  * - Non-4F floors return an all-`false` array of length `width * height`.
  * - On 4F (`aqueduct`), marks redundant aqueduct corridors and local room drainage
  *   trenches while strictly protecting:
- *   1. Walls and stairs tiles, `playerPos`, `stairsPos`, and every `shrine`,
- *      `sanctuary`, and `vault` tile.
+ *   1. Walls and stairs tiles, `playerPos`, `stairsPos`, every unresolved
+ *      `encounter`, and every `shrine`, `sanctuary`, and `vault` tile.
  *   2. Dry-tile graph connectivity (unique bottlenecks are never flooded, and
  *      every pair of non-flooded tiles in the same component stays mutually reachable
  *      via dry paths).
- *   3. Raised safe walkways inside every room (>= 60% of each room's walkable tiles
+ *   3. Fair corridor timing (4-connected flooded corridor runs never exceed 2 tiles
+ *      so every flooded shortcut is cleanly crossable within the 4-turn tide period)
+ *      and dry flanking loops (floors with >= 2 base room-corridor loops always
+ *      retain at least 1 completely dry flanking loop during surge).
+ *   4. Raised safe walkways inside every room (>= 60% of each room's walkable tiles
  *      remain dry).
  */
 export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
@@ -1083,6 +1475,11 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
 
   markProtectedPoint(protectedMask, width, height, floor.playerPos);
   markProtectedPoint(protectedMask, width, height, floor.stairsPos);
+  for (const encounter of floor.encounters) {
+    if (!encounter.resolved) {
+      markProtectedPoint(protectedMask, width, height, encounter.pos);
+    }
+  }
   for (const shrine of floor.shrines) {
     markProtectedPoint(protectedMask, width, height, shrine.pos);
   }
@@ -1101,7 +1498,10 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   const roomMinDry = new Int32Array(sortedRooms.length);
 
   for (let r = 0; r < sortedRooms.length; r++) {
-    const room = sortedRooms[r]!;
+    const room = sortedRooms[r];
+    if (room === undefined) {
+      continue;
+    }
     const minX = Math.max(0, Math.floor(room.x));
     const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
     const minY = Math.max(0, Math.floor(room.y));
@@ -1124,6 +1524,18 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
       walkableInRoom > 0 ? Math.max(1, Math.ceil(walkableInRoom * 0.6)) : 0;
   }
 
+  const loopScratch: TacticalLoopScratch = {
+    roomComp: new Int32Array(total),
+    outside: new Uint8Array(total),
+    holeVisited: new Uint8Array(total),
+    queue: new Int32Array(total),
+  };
+  const baseCorridorLoops = countDryTacticalLoops(floor, dry, loopScratch);
+  const minDryLoops =
+    baseCorridorLoops >= 2
+      ? Math.max(1, Math.floor(baseCorridorLoops / 2))
+      : 0;
+
   const visitedStamp = new Int32Array(total);
   let stamp = 0;
 
@@ -1132,8 +1544,24 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     if (dry[idx] !== 1 || protectedMask[idx] === 1) {
       return false;
     }
-    const r = roomIndexByTile[idx]!;
-    if (r !== -1 && roomDryCount[r]! <= roomMinDry[r]!) {
+    const r = roomIndexByTile[idx] ?? -1;
+    if (r !== -1 && (roomDryCount[r] ?? 0) <= (roomMinDry[r] ?? 0)) {
+      return false;
+    }
+    const isCorridorTile = floor.tiles[idx] === 'corridor';
+    if (isCorridorTile) {
+      if (
+        wouldExceedCorridorFloodRunLimit(
+          floor,
+          mask,
+          idx,
+          MAX_CORRIDOR_FLOOD_RUN,
+        ) ||
+        hasFloodedNonCorridorNeighbor(floor, mask, x, y)
+      ) {
+        return false;
+      }
+    } else if (hasFloodedCorridorNeighbor(floor, mask, x, y)) {
       return false;
     }
     stamp++;
@@ -1142,17 +1570,26 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     ) {
       return false;
     }
+    const mayAffectLoops =
+      minDryLoops > 0 && mayTileRemovalReduceTacticalLoops(floor, dry, x, y);
     dry[idx] = 0;
+    if (
+      mayAffectLoops &&
+      countDryTacticalLoops(floor, dry, loopScratch) < minDryLoops
+    ) {
+      dry[idx] = 1;
+      return false;
+    }
     mask[idx] = true;
     if (r !== -1) {
-      roomDryCount[r] = roomDryCount[r]! - 1;
+      roomDryCount[r] = (roomDryCount[r] ?? 0) - 1;
     }
     return true;
   };
 
   // Pass 1: Prioritize aqueduct corridor segments, alternating segments so flooded
-  // shortcuts and dry high-ground bypasses stay distributed across multi-loop floors
-  // while unique connectivity bottlenecks are strictly preserved dry.
+  // shortcuts (capped to <= 2 consecutive tiles) and dry high-ground flanking loops
+  // stay balanced while unique connectivity bottlenecks remain strictly dry.
   const corridorVisited = new Uint8Array(total);
   const corridorSegments: number[][] = [];
 
@@ -1164,7 +1601,10 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     corridorVisited[i] = 1;
     let head = 0;
     while (head < seg.length) {
-      const cur = seg[head++]!;
+      const cur = seg[head++];
+      if (cur === undefined) {
+        break;
+      }
       const cx = cur % width;
       const cy = (cur - cx) / width;
       for (const [dx, dy] of CARDINAL_DIRS) {
@@ -1197,21 +1637,35 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
 
   let floodedCorridorTiles = 0;
   for (let s = 0; s < corridorSegments.length; s += 2) {
-    floodedCorridorTiles += floodSegment(corridorSegments[s]!);
+    const seg = corridorSegments[s];
+    if (seg !== undefined) {
+      floodedCorridorTiles += floodSegment(seg);
+    }
   }
   if (floodedCorridorTiles === 0) {
     const maxOddSegments = Math.max(1, Math.floor(corridorSegments.length / 2));
     let floodedOddSegments = 0;
     for (let s = 1; s < corridorSegments.length && floodedOddSegments < maxOddSegments; s += 2) {
-      if (floodSegment(corridorSegments[s]!) > 0) {
+      const seg = corridorSegments[s];
+      if (seg !== undefined && floodSegment(seg) > 0) {
         floodedOddSegments++;
       }
     }
   }
 
   // Pass 2: Local drainage trenches / grate bands inside rooms (preserving raised dry walkways).
+  const tryFloodRoomFloorTile = (x: number, y: number): boolean => {
+    if (floor.tiles[y * width + x] !== 'floor') {
+      return false;
+    }
+    return tryFloodTile(x, y);
+  };
+
   for (let r = 0; r < sortedRooms.length; r++) {
-    const room = sortedRooms[r]!;
+    const room = sortedRooms[r];
+    if (room === undefined) {
+      continue;
+    }
     const minX = Math.max(0, Math.floor(room.x));
     const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
     const minY = Math.max(0, Math.floor(room.y));
@@ -1226,7 +1680,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
       // Central horizontal drainage trench flanked by upper/lower raised stone curbs.
       const trenchY = minY + Math.floor(rh / 2);
       for (let x = minX + 1; x <= maxX - 1; x++) {
-        tryFloodTile(x, trenchY);
+        tryFloodRoomFloorTile(x, trenchY);
       }
       // For taller chambers, add staggered inner grate pockets on alternating rows.
       if (rh >= 6) {
@@ -1235,7 +1689,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
           if ((y - minY) % 2 === 1) {
             for (let x = minX + 1; x <= maxX - 1; x++) {
               if ((x - minX) % 2 === 1) {
-                tryFloodTile(x, y);
+                tryFloodRoomFloorTile(x, y);
               }
             }
           }
@@ -1245,25 +1699,25 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
       // Elongated 3-high horizontal chamber: inner horizontal trench preserving full perimeter.
       const trenchY = minY + 1;
       for (let x = minX + 1; x <= maxX - 1; x++) {
-        tryFloodTile(x, trenchY);
+        tryFloodRoomFloorTile(x, trenchY);
       }
     } else if (rw === 3 && rh >= 4) {
       // Elongated 3-wide vertical chamber: inner vertical trench preserving full perimeter.
       const trenchX = minX + 1;
       for (let y = minY + 1; y <= maxY - 1; y++) {
-        tryFloodTile(trenchX, y);
+        tryFloodRoomFloorTile(trenchX, y);
       }
     } else if (rw >= 3 && rh >= 3) {
       // Compact 3x3 room: flood central basin while preserving the full perimeter walkway.
       const cx = minX + Math.floor(rw / 2);
       const cy = minY + Math.floor(rh / 2);
-      tryFloodTile(cx, cy);
+      tryFloodRoomFloorTile(cx, cy);
     } else {
       // Minimal 2x2 room fallback: checkerboard selection gated by dry quota & connectivity.
       for (let y = minY; y <= maxY; y++) {
         for (let x = minX; x <= maxX; x++) {
           if (((x - minX) + (y - minY)) % 2 === 1) {
-            tryFloodTile(x, y);
+            tryFloodRoomFloorTile(x, y);
           }
         }
       }

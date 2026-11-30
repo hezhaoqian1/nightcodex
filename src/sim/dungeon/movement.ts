@@ -3,7 +3,7 @@
  * 4-directional BFS pathfinding for nocturnal ruin floors.
  */
 
-import { updateFloorVisibility } from './fov';
+import { computeVisible, updateFloorVisibility } from './fov';
 import { isWalkable, tileAt } from './generator';
 import type {
   AdvanceEncountersResult,
@@ -543,8 +543,11 @@ export function findPath(
  * Deterministically advances all unresolved encounters on `floor` by one turn.
  *
  * Behavior (iterating unresolved encounters in array order):
- * - `'idle'` encounters check if they are visible to the player (`floor.visible`,
- *   symmetric FOV) and within Manhattan distance `<= enc.aggroRadius`. If spotted,
+ * - `'idle'` encounters check if they are visible (`floor.visible`), within
+ *   Manhattan distance `<= enc.aggroRadius`, AND in direct symmetric player
+ *   line-of-sight (`computeVisible` from `floor.playerPos` within
+ *   `floor.visionRadius`) so external light sources (e.g. 3F patrol lanterns
+ *   illuminating across a solid wall) never cause telepathic aggro. If spotted,
  *   they transition to `'chasing'`.
  * - `'chasing'` encounters engage immediately (`triggeredEncounterId`) when
  *   Manhattan distance to `floor.playerPos` is 1, stopping further encounter
@@ -559,6 +562,21 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   const movedEncounters: EncounterStepEvent[] = [];
   let changed = false;
   let triggeredEncounterId: string | undefined;
+  let playerLos: readonly boolean[] | null = null;
+
+  const validGrid =
+    Number.isInteger(floor.width) &&
+    Number.isInteger(floor.height) &&
+    floor.width > 0 &&
+    floor.height > 0;
+  const validPlayerPos =
+    validGrid &&
+    Number.isInteger(floor.playerPos.x) &&
+    Number.isInteger(floor.playerPos.y) &&
+    floor.playerPos.x >= 0 &&
+    floor.playerPos.x < floor.width &&
+    floor.playerPos.y >= 0 &&
+    floor.playerPos.y < floor.height;
 
   for (let i = 0; i < nextEncounters.length; i++) {
     const enc = nextEncounters[i];
@@ -571,16 +589,30 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
 
     if (aiState === 'idle') {
       const inBounds =
+        validGrid &&
+        Number.isInteger(enc.pos.x) &&
+        Number.isInteger(enc.pos.y) &&
         enc.pos.x >= 0 &&
         enc.pos.x < floor.width &&
         enc.pos.y >= 0 &&
         enc.pos.y < floor.height;
-      const isVisible =
-        inBounds && floor.visible[enc.pos.y * floor.width + enc.pos.x] === true;
-      if (isVisible && dist <= enc.aggroRadius) {
-        aiState = 'chasing';
-        nextEncounters[i] = { ...enc, aiState };
-        changed = true;
+      const encIdx = inBounds ? enc.pos.y * floor.width + enc.pos.x : -1;
+      const isVisible = encIdx >= 0 && floor.visible[encIdx] === true;
+      if (validPlayerPos && isVisible && dist <= enc.aggroRadius) {
+        if (playerLos === null) {
+          playerLos = computeVisible(
+            floor.width,
+            floor.height,
+            floor.tiles,
+            floor.playerPos,
+            floor.visionRadius,
+          );
+        }
+        if (playerLos[encIdx] === true) {
+          aiState = 'chasing';
+          nextEncounters[i] = { ...enc, aiState };
+          changed = true;
+        }
       }
     }
 
