@@ -27,6 +27,11 @@ export {
   type ValidationSummary,
 } from './validate';
 export { SPECIES, SKILLS, RELICS, AFFIXES, ENCOUNTERS };
+export {
+  SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+  SANCTUARY_DIFFICULTIES,
+  SANCTUARY_UNLOCK_RULES,
+} from './unlocks';
 
 function buildLookupMap<T extends { readonly id: string }>(
   items: readonly T[],
