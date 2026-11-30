@@ -69,15 +69,15 @@ const MINIMAP_SURVEY_AMBER_STROKE = withAlpha(PALETTE.amberPrimary, 0.62);
 const MINIMAP_PLAYER_HALO_FILL = withAlpha(PALETTE.amberPrimary, 0.28);
 const MINIMAP_PLAYER_BEACON_STROKE = withAlpha(PALETTE.amberBright, 0.50);
 const MINIMAP_WALL_VISIBLE_STROKE = PALETTE.textMuted;
-const MINIMAP_WALL_EXPLORED_STROKE = withAlpha(PALETTE.borderStrong, 0.92);
+const MINIMAP_WALL_EXPLORED_STROKE = withAlpha(PALETTE.borderStrong, 1);
 const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.22);
 const MINIMAP_CHASING_HALO_FILL = withAlpha(PALETTE.foeOchre, 0.28);
 
 let minimapWalkableGridScratch = new Uint8Array(0);
 
 const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
-const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可三选一启封';
-const EMPTY_RELIC_ARIA_LABEL = '遗物栏，当前 0 件，探索夜墟古坛可三选一启封遗物';
+const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可择一启封';
+const EMPTY_RELIC_ARIA_LABEL = '遗物栏，当前 0 件，探索夜墟古坛可择一启封遗物';
 
 const RELIC_CATEGORY_LABELS: Readonly<Record<RelicView['category'], string>> = {
   combat: '战斗遗物',
@@ -1373,36 +1373,62 @@ interface LegendEntry {
   readonly conditionalVault?: boolean;
 }
 
+function encodeMinimapMarkerCode(marker: string): number {
+  switch (marker) {
+    case 'none':
+      return 0;
+    case 'encounter':
+      return 1;
+    case 'relic':
+      return 2;
+    case 'sanctuary':
+      return 3;
+    case 'exit':
+      return 4;
+    case 'boss':
+      return 5;
+    case 'entrance':
+      return 6;
+    case 'vault':
+      return 7;
+    case 'trap':
+      return 8;
+    case 'altar':
+      return 9;
+    case 'elite':
+      return 10;
+    case 'secret':
+      return 11;
+    case 'start':
+      return 12;
+    case 'shrine':
+      return 13;
+    case 'stairs':
+      return 14;
+    default:
+      return 15;
+  }
+}
+
 function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
     if (!c) continue;
     const fogCode = c.fog === 'visible' ? 2 : c.fog === 'explored' ? 1 : 0;
-    const markerCode =
-      c.marker === 'encounter'
-        ? 1
-        : c.marker === 'relic'
-          ? 2
-          : c.marker === 'sanctuary'
-            ? 3
-            : c.marker === 'exit'
-              ? 4
-              : c.marker === 'boss'
-                ? 5
-                : c.marker === 'entrance'
-                  ? 6
-                  : (c.marker as string) === 'vault'
-                    ? 7
-                    : 0;
+    const marker: string = c.marker;
+    const markerCode = encodeMinimapMarkerCode(marker);
+    // 25-bit non-overlapping packing:
+    // bit 0: chasing, bit 1: walkable, bits 2..5: marker (4-bit), bits 6..7: fog (2-bit),
+    // bit 8: hasLantern, bits 9..16: y, bits 17..24: x
     const packed =
-      ((c.x & 255) << 16) ^
-      ((c.y & 255) << 8) ^
-      ((fogCode << 5) |
-        (markerCode << 2) |
-        (c.walkable ? 2 : 0) |
-        (c.chasing ? 1 : 0) |
-        (c.hasLantern ? 128 : 0));
+      ((c.x & 255) << 17) |
+      ((c.y & 255) << 9) |
+      (c.hasLantern ? 256 : 0) |
+      (fogCode << 6) |
+      (markerCode << 2) |
+      (c.walkable ? 2 : 0) |
+      (c.chasing ? 1 : 0);
     h ^= packed;
     h = Math.imul(h, 0x01000193);
   }
@@ -1411,7 +1437,11 @@ function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): numbe
 
 function dungeonHasVault(dungeon: DungeonView): boolean {
   for (let i = 0; i < dungeon.cells.length; i += 1) {
-    if ((dungeon.cells[i]!.marker as string) === 'vault') {
+    const cell = dungeon.cells[i]!;
+    if (
+      (cell.fog === 'explored' || cell.fog === 'visible') &&
+      (cell.marker as string) === 'vault'
+    ) {
       return true;
     }
   }
@@ -1612,7 +1642,7 @@ export function mountHud(
   // 2. Top-Right Minimap Panel
   // =========================================================================
   const minimapPanel = createEl('section', 'nc-minimap-panel nc-panel-frame');
-  minimapPanel.setAttribute('aria-label', '地牢小地图');
+  minimapPanel.setAttribute('aria-label', '夜墟小地图');
 
   const minimapHeader = createEl('div', 'nc-minimap-header');
   const minimapTitle = createEl('span', 'nc-minimap-title', '小地图');
@@ -2462,17 +2492,35 @@ export function mountHud(
     const hasLivingFoe = battle.foes.some((f) => f.hp > 0);
     const frontCleared =
       hasLivingFoe && !battle.foes.some((f) => f.hp > 0 && f.row === 'front');
-    const primarySkill = battle.activeSkills?.[0];
-    const primaryTargetsBack =
-      primarySkill !== undefined &&
-      (primarySkill.rowTarget === 'back' || primarySkill.name.endsWith('·后'));
+    const defaultSkillKeys = ['J', 'K', 'L'] as const;
+    const backSnipeKeys: string[] = [];
+    const activeSkillsList = battle.activeSkills ?? [];
+    for (let i = 0; i < activeSkillsList.length; i += 1) {
+      const sk = activeSkillsList[i];
+      if (sk !== undefined && (sk.rowTarget === 'back' || sk.name.endsWith('·后'))) {
+        const rawHint = sk.keyHint?.trim();
+        const hint =
+          rawHint !== undefined && rawHint.length > 0
+            ? rawHint
+            : (defaultSkillKeys[i] ?? String(i + 1));
+        const keyToken = `[${hint}]`;
+        if (!backSnipeKeys.includes(keyToken)) {
+          backSnipeKeys.push(keyToken);
+        }
+      }
+    }
+    const hasBackSnipe = backSnipeKeys.length > 0;
+    const backSnipeKeysLabel = backSnipeKeys.join('/');
+    const backSnipePhrase = hasBackSnipe ? `${backSnipeKeysLabel} 越排满伤` : '';
+    const isPrimaryOnlyBackSnipe =
+      backSnipeKeys.length === 1 && backSnipeKeys[0] === '[J]';
     const backMetaMode =
       metaRow !== 'back'
         ? 'front'
         : frontCleared
           ? 'back_exposed'
-          : primaryTargetsBack
-            ? 'back_snipe'
+          : hasBackSnipe
+            ? `back_snipe:${backSnipeKeysLabel}`
             : 'back_guarded';
     const nextTargetMetaKey = `${binding.targetName}|${metaEl ?? ''}|${metaRow ?? ''}|${backMetaMode}|${metaShield ?? ''}|${metaHp ?? ''}|${metaMaxHp ?? ''}`;
     if (lastBindingTargetMetaKey !== nextTargetMetaKey) {
@@ -2484,7 +2532,13 @@ export function mountHud(
       if (metaRow !== undefined) {
         if (metaRow === 'back') {
           metaParts.push(
-            frontCleared ? '后100%' : primaryTargetsBack ? '后60%·越排满' : '后60%',
+            frontCleared
+              ? '后100%'
+              : hasBackSnipe
+                ? isPrimaryOnlyBackSnipe
+                  ? '后60%·越排满'
+                  : `后60%·${backSnipePhrase}`
+                : '后60%',
           );
         } else {
           metaParts.push('前排');
@@ -2510,6 +2564,9 @@ export function mountHud(
                 : '后排（单攻60% / 群攻85% / 越排100%）'
               : '前排',
           );
+          if (metaRow === 'back' && !frontCleared && hasBackSnipe) {
+            tipParts.push(backSnipePhrase);
+          }
         }
         if (metaHp !== undefined && metaMaxHp !== undefined) {
           tipParts.push(`气血 ${metaHp}/${metaMaxHp}`);
@@ -3059,7 +3116,7 @@ export function mountHud(
       }
       coachStrip.style.opacity = '';
       coachStrip.style.pointerEvents = '';
-    } else if (hudAlpha < 0.99) {
+    } else if (hudAlpha < 1) {
       const alphaStr = hudAlpha.toFixed(3);
       bindingBar.hidden = !lastBindingBaseVisible;
       if (!bindingBar.hidden) {
