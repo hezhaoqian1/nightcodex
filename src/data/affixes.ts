@@ -394,9 +394,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_basalt_plate',
     name: '玄甲',
     rarity: 'common',
-    statMods: { def: 5, hp: 8, spd: -3 },
+    statMods: { def: 5, hp: 10, spd: -2 },
     bonusTag: 'armor',
-    description: '玄石凝甲重逾千钧，防御 +5、最大气血 +8，速度 -3，保留完整攻击却舍弃先手。',
+    description: '玄石凝甲重逾千钧，防御 +5、最大气血 +10，速度 -2，保留完整攻击却舍弃先手。',
   },
   {
     id: 'affix_drifting_haze',
@@ -609,9 +609,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_still_well',
     name: '沉井',
     rarity: 'common',
-    statMods: { hp: 14, def: 2, spd: 1, atk: -2 },
+    statMods: { hp: 14, def: 1, spd: 1, atk: -4 },
     bonusTag: 'support',
-    description: '井气沉静稳健周旋，最大气血 +14、防御 +2、速度 +1，攻击 -2。',
+    description: '井气沉静稳健周旋，最大气血 +14、防御 +1、速度 +1，攻击 -4。',
   },
 
   // ==================== Batch 5C-1 新增精良词条 (uncommon +4 -> 25) ====================
@@ -619,11 +619,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_calm_incense',
     name: '宁香',
     rarity: 'uncommon',
-    statMods: { hp: 12, def: 3, spd: 1, atk: -4 },
-    statPctMods: { hp: 0.08, atk: -0.08 },
+    statMods: { hp: 8, def: 2, spd: 1, atk: -4 },
+    statPctMods: { hp: 0.06, atk: -0.08 },
     bonusTag: 'bond',
     description:
-      '古香凝定抚平兽戾，最大气血 +12 且 +8%、防御 +3、速度 +1，攻击 -4 且 -8%；在场尝试结契时成功率额外 +5%。',
+      '古香凝定抚平兽戾，最大气血 +8 且 +6%、防御 +2、速度 +1，攻击 -4 且 -8%；在场尝试结契时成功率额外 +5%。',
   },
   {
     id: 'affix_frost_mist',
@@ -675,12 +675,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_jade_edict',
     name: '玉篆',
     rarity: 'rare',
-    statMods: { hp: 14, def: 5, spd: 4, atk: -3 },
-    statPctMods: { hp: 0.1, def: 0.12, atk: -0.08 },
+    statMods: { hp: 10, def: 3, spd: 2, atk: -4 },
+    statPctMods: { hp: 0.08, def: 0.08, atk: -0.08 },
     bonusStatus: 'seal',
     bonusTag: 'seal',
     description:
-      '玉版深篆厚壁先手，最大气血 +14 且 +10%、防御 +5 且 +12%、速度 +4，攻击 -3 且 -8%；每战首次施加「印记」额外 +1 层。',
+      '玉版深篆厚壁先手，最大气血 +10 且 +8%、防御 +3 且 +8%、速度 +2，攻击 -4 且 -8%；每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_chime_gale',
