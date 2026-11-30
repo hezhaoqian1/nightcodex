@@ -16,6 +16,14 @@ import {
   type RoomMarker,
 } from './coords';
 import { drawRoomMarker } from './emblems';
+import {
+  drawThemedFloorSurface,
+  drawThemedWallCapRelief,
+  getFloorTheme,
+  resolveFloorNumber,
+  type FloorNumber,
+  type FloorThemeSpec,
+} from './floorThemes';
 
 export interface DungeonRenderCell {
   readonly x: number;
@@ -27,6 +35,7 @@ export interface DungeonRenderCell {
 }
 
 export interface DungeonRenderView {
+  readonly floor?: number;
   readonly width: number;
   readonly height: number;
   readonly playerX: number;
@@ -35,6 +44,7 @@ export interface DungeonRenderView {
 }
 
 export interface TileRenderInput {
+  readonly floor?: number;
   readonly gridX: number;
   readonly gridY: number;
   readonly walkable: boolean;
@@ -62,6 +72,7 @@ interface MutableAnchor2D {
 }
 
 interface MutableTileRenderInput {
+  floor: FloorNumber;
   gridX: number;
   gridY: number;
   walkable: boolean;
@@ -81,6 +92,7 @@ const SCRATCH_ROOM_MARKER_OPTS: { lineWidth: number } = { lineWidth: 1.7 };
 
 /** Reusable mutable TileRenderInput scratch record for synchronous single-tile draw passes. */
 const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
+  floor: 1,
   gridX: 0,
   gridY: 0,
   walkable: false,
@@ -149,8 +161,9 @@ function drawHiddenTile(
   x: number,
   y: number,
   size: number,
+  theme: FloorThemeSpec,
 ): void {
-  ctx.fillStyle = PALETTE.bgAbyss;
+  ctx.fillStyle = theme.palette.abyssBg;
   ctx.fillRect(x, y, size, size);
 
   // Zero-gradient deterministic ink-dust micro-glint so unexplored abyss stays atmospheric at 60 FPS.
@@ -159,7 +172,7 @@ function drawHiddenTile(
     const gx = x + Math.round(((h >>> 2) % 60 + 20) * size * 0.01);
     const gy = y + Math.round(((h >>> 9) % 60 + 20) * size * 0.01);
     const r = Math.max(1, Math.round(size * 0.05));
-    ctx.fillStyle = withAlpha(PALETTE.inkMid, 0.22);
+    ctx.fillStyle = withAlpha(theme.palette.abyssGlint, 0.22);
     ctx.fillRect(gx, gy, r, r);
   }
 }
@@ -591,6 +604,193 @@ function drawCarvedRuinWall(
   }
 }
 
+function drawThemedRuinWall(
+  ctx: CanvasRenderingContext2D,
+  tile: TileRenderInput,
+  theme: FloorThemeSpec,
+  x: number,
+  y: number,
+  size: number,
+): void {
+  const p = theme.palette;
+  const scale = size / TILE_METRICS.size;
+  const bevelH = TILE_METRICS.bevelHeight * scale;
+  const rng = createVisualRng(hashVisualSeed(`wall:f${theme.floor}:${tile.gridX}:${tile.gridY}`));
+
+  const capH = size * 0.68;
+  const faceY = y + capH;
+  const faceH = size - capH;
+  const sizeKey = Math.round(size * 10);
+  const fKey = `f${theme.floor}`;
+
+  // 1. South-facing floor-themed masonry wall face.
+  ctx.fillStyle = p.wallFace;
+  ctx.fillRect(x, faceY, size, faceH);
+
+  const faceShade = getCachedTileLinearGradient(
+    ctx,
+    `wallFace:${fKey}:${sizeKey}`,
+    0,
+    capH,
+    0,
+    size,
+    [
+      [0, withAlpha(p.abyssBg, 0.44)],
+      [0.28, withAlpha(p.wallFace, 0)],
+      [0.7, withAlpha(p.wallShadowInk, 0.28)],
+      [1, withAlpha(p.abyssBg, 0.74)],
+    ],
+  );
+  fillLocalLinearGradientRect(ctx, x, y, 0, capH, size, faceH, faceShade);
+
+  // Seeded masonry courses on the south wall face.
+  const faceMidY = faceY + faceH * (0.44 + rng() * 0.12);
+  const topBrickX = x + size * (0.24 + rng() * 0.52);
+  const botBrickX1 = x + size * (0.16 + rng() * 0.22);
+  const botBrickX2 = x + size * (0.62 + rng() * 0.22);
+
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+  ctx.lineWidth = Math.max(0.75, 0.85 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x + scale, faceMidY + scale);
+  ctx.lineTo(x + size - scale, faceMidY + scale);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(p.abyssBg, 0.66);
+  ctx.lineWidth = Math.max(1, 1.15 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x, faceMidY);
+  ctx.lineTo(x + size, faceMidY);
+  ctx.moveTo(topBrickX, faceY);
+  ctx.lineTo(topBrickX, faceMidY);
+  ctx.moveTo(botBrickX1, faceMidY);
+  ctx.lineTo(botBrickX1, y + size);
+  ctx.moveTo(botBrickX2, faceMidY);
+  ctx.lineTo(botBrickX2, y + size);
+  ctx.stroke();
+
+  // 2. Raised top stone coping cap.
+  ctx.fillStyle = p.wallCap;
+  ctx.fillRect(x, y, size, capH);
+
+  const capShade = getCachedTileLinearGradient(
+    ctx,
+    `wallCap:${fKey}:${sizeKey}`,
+    0,
+    0,
+    0,
+    capH,
+    [
+      [0, withAlpha(p.wallTrimStrong, 0.16)],
+      [0.45, withAlpha(p.wallCap, 0)],
+      [1, withAlpha(p.wallShadowInk, 0.24)],
+    ],
+  );
+  fillLocalLinearGradientRect(ctx, x, y, 0, 0, size, capH, capShade);
+
+  // Floor-specific stone seams on the wall coping cap.
+  const capSplitX = x + size * (0.26 + rng() * 0.48);
+  const hasSecondarySeam = rng() < 0.5;
+  const secondarySeamY = y + capH * (0.36 + rng() * 0.26);
+
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.34);
+  ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+  ctx.beginPath();
+  ctx.moveTo(capSplitX + scale, y + scale);
+  ctx.lineTo(capSplitX + scale, faceY - scale);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.58);
+  ctx.lineWidth = Math.max(1, 1.15 * scale);
+  ctx.beginPath();
+  ctx.moveTo(capSplitX, y);
+  ctx.lineTo(capSplitX, faceY);
+  if (hasSecondarySeam) {
+    ctx.moveTo(x, secondarySeamY);
+    ctx.lineTo(capSplitX, secondarySeamY);
+  }
+  ctx.stroke();
+
+  // Floor-specific carved architectural relief on coping caps (distinct from 1F's cartouche).
+  const reliefRoll = rng();
+  const reliefVariant = rng() < 0.55 ? 0 : 1;
+  if (reliefRoll < 0.58) {
+    drawThemedWallCapRelief(ctx, theme, x, y, size, capH, scale, reliefVariant);
+  }
+
+  // Crisp upper & side stone highlight edges for 2.5D readability.
+  const edgeW = Math.max(1, 1.25 * scale);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.58);
+  ctx.lineWidth = edgeW;
+  ctx.beginPath();
+  ctx.moveTo(x + edgeW * 0.5, y);
+  ctx.lineTo(x + edgeW * 0.5, faceY);
+  ctx.moveTo(x + size - edgeW * 0.5, y);
+  ctx.lineTo(x + size - edgeW * 0.5, faceY);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.72);
+  ctx.lineWidth = Math.max(1.2, 1.45 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x, y + scale * 0.75);
+  ctx.lineTo(x + size, y + scale * 0.75);
+  ctx.stroke();
+
+  // Front coping overhang highlight lip + crisp underside shadow line.
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.68);
+  ctx.lineWidth = Math.max(1.1, 1.25 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x, faceY - scale * 0.65);
+  ctx.lineTo(x + size, faceY - scale * 0.65);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(p.abyssBg, 0.8);
+  ctx.lineWidth = Math.max(1.3, 1.75 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x, faceY + scale * 0.8);
+  ctx.lineTo(x + size, faceY + scale * 0.8);
+  ctx.stroke();
+
+  // Grounding drop shadow along the bottom edge of the wall.
+  const shadowH = Math.max(2, Math.min(faceH * 0.55, bevelH * 0.75));
+  const dropShadow = getCachedTileLinearGradient(
+    ctx,
+    `wallDrop:${fKey}:${sizeKey}`,
+    0,
+    size - shadowH,
+    0,
+    size,
+    [
+      [0, withAlpha(p.abyssBg, 0)],
+      [1, withAlpha(p.abyssBg, 0.82)],
+    ],
+  );
+  fillLocalLinearGradientRect(ctx, x, y, 0, size - shadowH, size, shadowH, dropShadow);
+
+  // Floor-themed lichen / mineral patina tucked into wall mortar.
+  const accentChance = theme.floor === 2 || theme.floor === 4 ? 0.22 : 0.14;
+  if (rng() < accentChance) {
+    ctx.fillStyle = withAlpha(p.accentDark, 0.38);
+    fillScaledEllipse(
+      ctx,
+      topBrickX + (rng() - 0.5) * size * 0.08,
+      faceMidY,
+      Math.max(1.0, size * 0.034),
+      Math.max(0.7, size * 0.019),
+    );
+    if (rng() < 0.5) {
+      ctx.fillStyle = withAlpha(p.accentMid, 0.24);
+      fillScaledEllipse(
+        ctx,
+        topBrickX + size * 0.02,
+        faceMidY - scale * 0.5,
+        Math.max(0.7, size * 0.018),
+        Math.max(0.6, size * 0.012),
+      );
+    }
+  }
+}
+
 function drawFloorRoomSeal(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
@@ -635,20 +835,22 @@ function drawFloorRoomSeal(
     }
   }
 
+  const theme = getFloorTheme(tile.floor);
+
   // Recessed circular stone medallion well carved into the flagstone.
-  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.34);
+  ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.34);
   ctx.beginPath();
   ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
   ctx.fill();
 
   // Engraved outer stone groove + subtle bevel rim.
-  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+  ctx.strokeStyle = withAlpha(theme.palette.abyssBg, 0.72);
   ctx.lineWidth = Math.max(1.4, 2.0 * scale);
   ctx.beginPath();
   ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.44);
+  ctx.strokeStyle = withAlpha(theme.palette.wallTrimSubtle, 0.44);
   ctx.lineWidth = Math.max(0.85, 1.0 * scale);
   ctx.beginPath();
   ctx.arc(cx, cy, Math.max(1, ringR - 1.2 * scale), 0, Math.PI * 2);
@@ -707,6 +909,9 @@ function drawLanternSconce(
   size: number,
   timeSec: number,
 ): void {
+  const floor = resolveFloorNumber(tile.floor);
+  const theme = getFloorTheme(floor);
+  const p = theme.palette;
   const scale = size / TILE_METRICS.size;
   const anchor = getLanternAnchor(tile.walkable, x, y, size);
   const isVisible = tile.fog === 'visible';
@@ -725,32 +930,32 @@ function drawLanternSconce(
   }
 
   // Ground / sconce shadow.
-  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.62);
+  ctx.fillStyle = withAlpha(p.abyssBg, 0.62);
   fillScaledEllipse(ctx, lx, ly + halfH * 0.95, halfW * 1.12, halfH * 0.45);
 
   // Carved dark stone plinth base.
-  ctx.fillStyle = PALETTE.inkDeep;
+  ctx.fillStyle = p.wallShadowInk;
   ctx.fillRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.72);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.72);
   ctx.lineWidth = Math.max(0.8, 0.95 * scale);
   ctx.strokeRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
 
   // Carved stone lantern housing box.
-  ctx.fillStyle = PALETTE.bgElevated;
+  ctx.fillStyle = floor === 1 ? PALETTE.bgElevated : p.wallFace;
   ctx.fillRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.75);
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.75);
   ctx.lineWidth = Math.max(0.8, 0.95 * scale);
   ctx.strokeRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
 
   // Miniature upturned Eastern stone pavilion eaves cap.
-  ctx.fillStyle = PALETTE.inkWash;
+  ctx.fillStyle = p.wallCap;
   ctx.beginPath();
   ctx.moveTo(lx, ly - halfH * 1.12);
   ctx.lineTo(lx + halfW * 1.16, ly - halfH * 0.42);
   ctx.lineTo(lx - halfW * 1.16, ly - halfH * 0.42);
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.78);
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.78);
   ctx.lineWidth = Math.max(0.8, 0.9 * scale);
   ctx.stroke();
 
@@ -759,12 +964,12 @@ function drawLanternSconce(
   const outerCoreR = Math.max(1.2, size * 0.056 * coreScale);
   const innerCoreR = Math.max(0.8, size * 0.03 * coreScale);
 
-  ctx.fillStyle = isVisible ? PALETTE.amberPrimary : PALETTE.amberMuted;
+  ctx.fillStyle = isVisible ? p.lanternCorePrimary : p.lanternCoreMuted;
   ctx.beginPath();
   ctx.arc(lx, ly, outerCoreR, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = isVisible ? PALETTE.amberBright : PALETTE.amberPrimary;
+  ctx.fillStyle = isVisible ? p.lanternCoreBright : p.lanternCorePrimary;
   ctx.beginPath();
   ctx.arc(lx, ly, innerCoreR, 0, Math.PI * 2);
   ctx.fill();
@@ -783,6 +988,8 @@ export function drawDungeonTile(
   }
 
   const t = normalizeTime(timeSec);
+  const floor = resolveFloorNumber(tile.floor);
+  const theme = getFloorTheme(floor);
 
   ctx.save();
   if (typeof ctx.setLineDash === 'function') {
@@ -793,15 +1000,21 @@ export function drawDungeonTile(
   ctx.clip();
 
   if (tile.fog === 'hidden') {
-    drawHiddenTile(ctx, tile, x, y, size);
+    drawHiddenTile(ctx, tile, x, y, size, theme);
     ctx.restore();
     return;
   }
 
   if (tile.walkable) {
-    drawFlagstoneFloor(ctx, tile, x, y, size);
-  } else {
+    if (floor === 1) {
+      drawFlagstoneFloor(ctx, tile, x, y, size);
+    } else {
+      drawThemedFloorSurface(ctx, theme, tile.gridX, tile.gridY, x, y, size);
+    }
+  } else if (floor === 1) {
     drawCarvedRuinWall(ctx, tile, x, y, size);
+  } else {
+    drawThemedRuinWall(ctx, tile, theme, x, y, size);
   }
 
   if (tile.marker !== 'none') {
@@ -813,7 +1026,7 @@ export function drawDungeonTile(
   }
 
   if (tile.fog === 'explored') {
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.50);
+    ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.50);
     ctx.fillRect(x, y, size, size);
   }
 
@@ -1025,7 +1238,12 @@ function drawCorridorDepthPass(
   originX: number,
   originY: number,
   tileSize: number,
+  floor: FloorNumber = 1,
 ): void {
+  const theme = getFloorTheme(floor);
+  const rimColor = theme.palette.wallRimColor;
+  const abyssBg = theme.palette.abyssBg;
+  const gradPrefix = floor === 1 ? '' : `f${floor}:`;
   const scale = tileSize / TILE_METRICS.size;
   const rimWidth = Math.max(1.2, 1.6 * scale);
   const northShadowH = tileSize * 0.16;
@@ -1063,8 +1281,11 @@ function drawCorridorDepthPass(
     }
 
     if (!cell.walkable) {
-      // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.3:1 WCAG AA vs both bgPanel & inkWash).
-      ctx.strokeStyle = withAlpha(PALETTE.textMuted, isVisible ? 0.96 : 0.88);
+      // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.3:1 WCAG AA vs both wallFace & wallCap).
+      ctx.strokeStyle =
+        floor === 1
+          ? withAlpha(PALETTE.textMuted, isVisible ? 0.96 : 0.88)
+          : withAlpha(rimColor, isVisible ? 0.96 : 0.88);
       ctx.lineWidth = rimWidth;
       ctx.beginPath();
       if (north !== undefined && north.walkable && north.fog !== 'hidden') {
@@ -1091,14 +1312,14 @@ function drawCorridorDepthPass(
         const alpha = isVisible ? 0.48 : 0.22;
         const shadow = getCachedTileLinearGradient(
           ctx,
-          `northShadow:${tsKey}:${alpha}`,
+          `${gradPrefix}northShadow:${tsKey}:${alpha}`,
           0,
           0,
           0,
           northShadowH,
           [
-            [0, withAlpha(PALETTE.bgAbyss, alpha)],
-            [1, withAlpha(PALETTE.bgAbyss, 0)],
+            [0, withAlpha(abyssBg, alpha)],
+            [1, withAlpha(abyssBg, 0)],
           ],
         );
         fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, tileSize, northShadowH, shadow);
@@ -1107,14 +1328,14 @@ function drawCorridorDepthPass(
         const alpha = isVisible ? 0.26 : 0.14;
         const shadow = getCachedTileLinearGradient(
           ctx,
-          `westShadow:${tsKey}:${alpha}`,
+          `${gradPrefix}westShadow:${tsKey}:${alpha}`,
           0,
           0,
           westShadowW,
           0,
           [
-            [0, withAlpha(PALETTE.bgAbyss, alpha)],
-            [1, withAlpha(PALETTE.bgAbyss, 0)],
+            [0, withAlpha(abyssBg, alpha)],
+            [1, withAlpha(abyssBg, 0)],
           ],
         );
         fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, westShadowW, tileSize, shadow);
@@ -1136,14 +1357,14 @@ function drawCorridorDepthPass(
     if (northMist > 0) {
       const grad = getCachedTileLinearGradient(
         ctx,
-        `mistN:${tsKeyMist}:${northMist}`,
+        `${gradPrefix}mistN:${tsKeyMist}:${northMist}`,
         0,
         0,
         0,
         mistFeather,
         [
-          [0, withAlpha(PALETTE.bgAbyss, northMist)],
-          [1, withAlpha(PALETTE.bgAbyss, 0)],
+          [0, withAlpha(abyssBg, northMist)],
+          [1, withAlpha(abyssBg, 0)],
         ],
       );
       fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, tileSize, mistFeather, grad);
@@ -1152,14 +1373,14 @@ function drawCorridorDepthPass(
     if (southMist > 0) {
       const grad = getCachedTileLinearGradient(
         ctx,
-        `mistS:${tsKeyMist}:${southMist}`,
+        `${gradPrefix}mistS:${tsKeyMist}:${southMist}`,
         0,
         tileSize,
         0,
         tileSize - mistFeather,
         [
-          [0, withAlpha(PALETTE.bgAbyss, southMist)],
-          [1, withAlpha(PALETTE.bgAbyss, 0)],
+          [0, withAlpha(abyssBg, southMist)],
+          [1, withAlpha(abyssBg, 0)],
         ],
       );
       fillLocalLinearGradientRect(ctx, tx, ty, 0, tileSize - mistFeather, tileSize, mistFeather, grad);
@@ -1168,14 +1389,14 @@ function drawCorridorDepthPass(
     if (westMist > 0) {
       const grad = getCachedTileLinearGradient(
         ctx,
-        `mistW:${tsKeyMist}:${westMist}`,
+        `${gradPrefix}mistW:${tsKeyMist}:${westMist}`,
         0,
         0,
         mistFeather,
         0,
         [
-          [0, withAlpha(PALETTE.bgAbyss, westMist)],
-          [1, withAlpha(PALETTE.bgAbyss, 0)],
+          [0, withAlpha(abyssBg, westMist)],
+          [1, withAlpha(abyssBg, 0)],
         ],
       );
       fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, mistFeather, tileSize, grad);
@@ -1184,14 +1405,14 @@ function drawCorridorDepthPass(
     if (eastMist > 0) {
       const grad = getCachedTileLinearGradient(
         ctx,
-        `mistE:${tsKeyMist}:${eastMist}`,
+        `${gradPrefix}mistE:${tsKeyMist}:${eastMist}`,
         tileSize,
         0,
         tileSize - mistFeather,
         0,
         [
-          [0, withAlpha(PALETTE.bgAbyss, eastMist)],
-          [1, withAlpha(PALETTE.bgAbyss, 0)],
+          [0, withAlpha(abyssBg, eastMist)],
+          [1, withAlpha(abyssBg, 0)],
         ],
       );
       fillLocalLinearGradientRect(ctx, tx, ty, tileSize - mistFeather, 0, mistFeather, tileSize, grad);
@@ -1202,7 +1423,12 @@ function drawCorridorDepthPass(
 }
 
 let cachedLanternGlowSprite: HTMLCanvasElement | null = null;
-let cachedViewportVignette: { width: number; height: number; canvas: HTMLCanvasElement } | null = null;
+let cachedViewportVignette: {
+  width: number;
+  height: number;
+  floor: FloorNumber;
+  canvas: HTMLCanvasElement;
+} | null = null;
 
 function getLanternGlowSprite(): HTMLCanvasElement | null {
   if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
@@ -1264,7 +1490,9 @@ function drawViewportVignette(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
+  floor: FloorNumber = 1,
 ): void {
+  const abyssBg = getFloorTheme(floor).palette.abyssBg;
   if (
     typeof document !== 'undefined' &&
     typeof document.createElement === 'function' &&
@@ -1273,11 +1501,16 @@ function drawViewportVignette(
     if (
       cachedViewportVignette === null ||
       cachedViewportVignette.width !== width ||
-      cachedViewportVignette.height !== height
+      cachedViewportVignette.height !== height ||
+      cachedViewportVignette.floor !== floor
     ) {
       const canvas = cachedViewportVignette?.canvas ?? document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
+      if (canvas.width !== width) {
+        canvas.width = width;
+      }
+      if (canvas.height !== height) {
+        canvas.height = height;
+      }
       const vCtx = canvas.getContext('2d');
       if (vCtx) {
         const cx = width * 0.5;
@@ -1286,19 +1519,20 @@ function drawViewportVignette(
         const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
         vCtx.clearRect(0, 0, width, height);
         const vignette = vCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-        vignette.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-        vignette.addColorStop(0.62, withAlpha(PALETTE.bgAbyss, 0.08));
-        vignette.addColorStop(0.86, withAlpha(PALETTE.bgAbyss, 0.34));
-        vignette.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.62));
+        vignette.addColorStop(0, withAlpha(abyssBg, 0));
+        vignette.addColorStop(0.62, withAlpha(abyssBg, 0.08));
+        vignette.addColorStop(0.86, withAlpha(abyssBg, 0.34));
+        vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
         vCtx.fillStyle = vignette;
         vCtx.fillRect(0, 0, width, height);
-        cachedViewportVignette = { width, height, canvas };
+        cachedViewportVignette = { width, height, floor, canvas };
       }
     }
     if (
       cachedViewportVignette !== null &&
       cachedViewportVignette.width === width &&
-      cachedViewportVignette.height === height
+      cachedViewportVignette.height === height &&
+      cachedViewportVignette.floor === floor
     ) {
       ctx.drawImage(cachedViewportVignette.canvas, 0, 0);
       return;
@@ -1311,10 +1545,10 @@ function drawViewportVignette(
   const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
 
   const vignette = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-  vignette.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-  vignette.addColorStop(0.62, withAlpha(PALETTE.bgAbyss, 0.08));
-  vignette.addColorStop(0.86, withAlpha(PALETTE.bgAbyss, 0.34));
-  vignette.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.62));
+  vignette.addColorStop(0, withAlpha(abyssBg, 0));
+  vignette.addColorStop(0.62, withAlpha(abyssBg, 0.08));
+  vignette.addColorStop(0.86, withAlpha(abyssBg, 0.34));
+  vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, width, height);
 }
@@ -1371,7 +1605,7 @@ function getCachedTileLinearGradient(
   for (const [offset, color] of stops) {
     grad.addColorStop(offset, color);
   }
-  if (cache.size >= 64) {
+  if (cache.size >= 128) {
     cache.clear();
   }
   cache.set(key, grad);
@@ -1446,6 +1680,7 @@ function packCellState(cell: DungeonRenderCell): number {
 }
 
 interface DungeonStaticSignature {
+  floor: FloorNumber;
   h1: number;
   h2: number;
   width: number;
@@ -1455,6 +1690,7 @@ interface DungeonStaticSignature {
 }
 
 const SCRATCH_STATIC_SIGNATURE: DungeonStaticSignature = {
+  floor: 1,
   h1: 0,
   h2: 0,
   width: 0,
@@ -1467,8 +1703,11 @@ function computeDungeonStaticSignature(
   dungeon: DungeonRenderView,
   hasValidPlayer: boolean,
 ): DungeonStaticSignature {
+  const resolvedFloor = resolveFloorNumber(dungeon.floor);
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
+  h1 = Math.imul(h1 ^ resolvedFloor, 0x01000193);
+  h2 = Math.imul(h2 ^ (resolvedFloor + 0x517cc1b7), 0x85ebca6b);
   h1 = Math.imul(h1 ^ dungeon.width, 0x01000193);
   h2 = Math.imul(h2 ^ (dungeon.width + 0x517cc1b7), 0x85ebca6b);
   h1 = Math.imul(h1 ^ dungeon.height, 0x01000193);
@@ -1494,6 +1733,7 @@ function computeDungeonStaticSignature(
       playerFogHidden = true;
     }
   }
+  SCRATCH_STATIC_SIGNATURE.floor = resolvedFloor;
   SCRATCH_STATIC_SIGNATURE.h1 = h1 >>> 0;
   SCRATCH_STATIC_SIGNATURE.h2 = h2 >>> 0;
   SCRATCH_STATIC_SIGNATURE.width = dungeon.width;
@@ -1505,6 +1745,7 @@ function computeDungeonStaticSignature(
 
 interface StaticDungeonCache {
   dungeon: DungeonRenderView;
+  floor: FloorNumber;
   sigH1: number;
   sigH2: number;
   sigWidth: number;
@@ -1576,8 +1817,9 @@ function renderStaticTilesToContext(
   drawOriginX: number,
   drawOriginY: number,
   tileSize: number,
+  floor: FloorNumber,
 ): void {
-  // Pass 1: Render static terrain & explored seals (hidden tiles already backed by bgAbyss).
+  // Pass 1: Render static terrain & explored seals (hidden tiles already backed by floor abyssBg).
   for (let i = 0; i < cellsToDraw.length; i += 1) {
     const cell = cellsToDraw[i]!;
     if (cell.fog === 'hidden') {
@@ -1585,6 +1827,7 @@ function renderStaticTilesToContext(
     }
     const tx = drawOriginX + cell.x * tileSize;
     const ty = drawOriginY + cell.y * tileSize;
+    SCRATCH_TILE_INPUT.floor = floor;
     SCRATCH_TILE_INPUT.gridX = cell.x;
     SCRATCH_TILE_INPUT.gridY = cell.y;
     SCRATCH_TILE_INPUT.walkable = cell.walkable;
@@ -1608,6 +1851,7 @@ function renderStaticTilesToContext(
     drawOriginX,
     drawOriginY,
     tileSize,
+    floor,
   );
 }
 
@@ -1826,10 +2070,13 @@ function tryIncrementalStaticPatch(
     return false;
   }
 
+  const floor = prevCache.floor;
+  const abyssBg = getFloorTheme(floor).palette.abyssBg;
+
   if (hasShift) {
     staticCtx.save();
     staticCtx.drawImage(staticCanvas, shiftX, shiftY);
-    staticCtx.fillStyle = PALETTE.bgAbyss;
+    staticCtx.fillStyle = abyssBg;
     if (shiftX > 0) {
       staticCtx.fillRect(0, 0, shiftX, bufH);
     } else if (shiftX < 0) {
@@ -1860,7 +2107,7 @@ function tryIncrementalStaticPatch(
     }
     staticCtx.clip();
     staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
-    staticCtx.fillStyle = PALETTE.bgAbyss;
+    staticCtx.fillStyle = abyssBg;
     staticCtx.fillRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
 
     if (dirtyDrawCells.length > 0) {
@@ -1874,6 +2121,7 @@ function tryIncrementalStaticPatch(
         effDrawOriginX,
         effDrawOriginY,
         tileSize,
+        floor,
       );
     }
     staticCtx.restore();
@@ -1976,6 +2224,8 @@ export function drawDungeonViewport(
   }
 
   const t = normalizeTime(timeSec);
+  const resolvedFloor = resolveFloorNumber(dungeon.floor);
+  const theme = getFloorTheme(resolvedFloor);
 
   ctx.save();
   if (typeof ctx.setLineDash === 'function') {
@@ -1991,9 +2241,9 @@ export function drawDungeonViewport(
     dungeon.width <= 0 ||
     dungeon.height <= 0
   ) {
-    ctx.fillStyle = PALETTE.bgAbyss;
+    ctx.fillStyle = theme.palette.abyssBg;
     ctx.fillRect(0, 0, width, height);
-    drawViewportVignette(ctx, width, height);
+    drawViewportVignette(ctx, width, height, resolvedFloor);
     ctx.restore();
     return;
   }
@@ -2035,7 +2285,10 @@ export function drawDungeonViewport(
 
   const useCache = canUseStaticViewportCache(ctx);
   const sameDungeonRef =
-    useCache && cachedStaticDungeon !== null && cachedStaticDungeon.dungeon === dungeon;
+    useCache &&
+    cachedStaticDungeon !== null &&
+    cachedStaticDungeon.dungeon === dungeon &&
+    cachedStaticDungeon.floor === resolvedFloor;
   const sigInfo =
     useCache && !sameDungeonRef
       ? computeDungeonStaticSignature(dungeon, hasValidPlayer)
@@ -2045,6 +2298,7 @@ export function drawDungeonViewport(
     (useCache &&
       cachedStaticDungeon !== null &&
       sigInfo !== null &&
+      cachedStaticDungeon.floor === sigInfo.floor &&
       cachedStaticDungeon.sigH1 === sigInfo.h1 &&
       cachedStaticDungeon.sigH2 === sigInfo.h2 &&
       cachedStaticDungeon.sigWidth === sigInfo.width &&
@@ -2124,6 +2378,7 @@ export function drawDungeonViewport(
       staticCtx !== null &&
       !canvasResized &&
       prevCache !== null &&
+      prevCache.floor === resolvedFloor &&
       prevCache.hasValidGrid &&
       isGridEligible &&
       prevCache.canvas === staticCanvas &&
@@ -2335,7 +2590,7 @@ export function drawDungeonViewport(
       if (typeof targetCtx.setLineDash === 'function') {
         targetCtx.setLineDash(EMPTY_LINE_DASH);
       }
-      targetCtx.fillStyle = PALETTE.bgAbyss;
+      targetCtx.fillStyle = theme.palette.abyssBg;
       targetCtx.fillRect(0, 0, bufW, bufH);
 
       renderStaticTilesToContext(
@@ -2348,6 +2603,7 @@ export function drawDungeonViewport(
         drawOriginX,
         drawOriginY,
         tileSize,
+        resolvedFloor,
       );
       targetCtx.restore();
 
@@ -2355,6 +2611,7 @@ export function drawDungeonViewport(
         const sig = sigInfo ?? computeDungeonStaticSignature(dungeon, hasValidPlayer);
         cachedStaticDungeon = {
           dungeon,
+          floor: resolvedFloor,
           sigH1: sig.h1,
           sigH2: sig.h2,
           sigWidth: sig.width,
@@ -2397,6 +2654,7 @@ export function drawDungeonViewport(
   for (const cell of animatedSealCells) {
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
+    SCRATCH_TILE_INPUT.floor = resolvedFloor;
     SCRATCH_TILE_INPUT.gridX = cell.x;
     SCRATCH_TILE_INPUT.gridY = cell.y;
     SCRATCH_TILE_INPUT.walkable = cell.walkable;
@@ -2412,6 +2670,7 @@ export function drawDungeonViewport(
     ctx.beginPath();
     ctx.rect(tx, ty, tileSize, tileSize);
     ctx.clip();
+    SCRATCH_TILE_INPUT.floor = resolvedFloor;
     SCRATCH_TILE_INPUT.gridX = cell.x;
     SCRATCH_TILE_INPUT.gridY = cell.y;
     SCRATCH_TILE_INPUT.walkable = cell.walkable;
@@ -2454,7 +2713,7 @@ export function drawDungeonViewport(
   }
 
   // Pass 4: Soft nocturnal edge vignette framing the stage.
-  drawViewportVignette(ctx, width, height);
+  drawViewportVignette(ctx, width, height, resolvedFloor);
 
   // Pass 5: Player lantern-bearer token rendered cleanly on top (unless caller draws Pass C top-pass).
   if (hasValidPlayer && options?.skipPlayerToken !== true) {

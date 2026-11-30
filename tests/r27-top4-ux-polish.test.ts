@@ -669,8 +669,8 @@ describe('R27 Top-4 Live 16781 UX Polish', () => {
     expect(block780).toMatch(/\.nc-codex-playstyle-card\s*\{[^}]*padding:\s*5px\s+8px[^}]*gap:\s*2px/s);
     expect(block780).toMatch(/\.nc-codex-playstyle-text\s*\{[^}]*line-height:\s*1\.32/);
 
-    // 3. Verifies unlocked 720p vertical compaction & reduced 14px bottom scroll fade
-    expect(block780).toMatch(/\.nc-codex-detail-pane::after\s*\{[^}]*margin:\s*auto\s+-12px\s+-10px[^}]*height:\s*14px/s);
+    // 3. Verifies unlocked 720p vertical compaction & 24px bottom scroll-cue fade strip (fits 12px ↓ 下滑查看更多技能)
+    expect(block780).toMatch(/\.nc-codex-detail-pane::after\s*\{[^}]*margin:\s*auto\s+-12px\s+-10px[^}]*height:\s*24px/s);
     expect(block780).toMatch(/\.nc-detail-section\s*\{[^}]*gap:\s*2px/);
     expect(block780).toMatch(/\.nc-detail-section-title\s*\{[^}]*line-height:\s*1\.25/);
     expect(block780).toMatch(/\.nc-codex-stat-label\s*,\s*\.nc-codex-stat-val\s*\{[^}]*line-height:\s*1\.2/);

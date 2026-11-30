@@ -25,6 +25,7 @@ import type {
   SanctuaryNode,
   ShrineNode,
   TileKind,
+  VaultNode,
 } from './types';
 
 const DEFAULT_WIDTH = 44;
@@ -44,6 +45,7 @@ const DEFAULT_SPECIES_POOL = [
 const DEFAULT_BOSS_SPECIES_ID = 'boss_ruin_warden';
 const DEFAULT_AGGRO_RADIUS = 6;
 const BOSS_AGGRO_RADIUS = 7;
+const VAULT_ALERT_RADIUS = 9;
 
 interface MutableRoom {
   readonly id: number;
@@ -989,6 +991,8 @@ export function generateDungeonFloor(
     switch (kind) {
       case 'shrine':
         return 0;
+      case 'vault':
+        return 1;
       case 'normal':
         return 1;
       case 'stairs':
@@ -1171,6 +1175,10 @@ export function generateDungeonFloor(
         }
       }
 
+      if (chosenPos !== undefined) {
+        occupied[chosenPos.y * width + chosenPos.x] = 1;
+      }
+
       sanctuaries =
         chosenPos !== undefined
           ? [
@@ -1184,6 +1192,131 @@ export function generateDungeonFloor(
     }
   }
 
+  // 9. Optional deterministic treasure vault placement (zero extra RNG; omitted unless opted in).
+  let outputRooms: readonly Room[] = finalizedRooms;
+  let vaults: readonly VaultNode[] | undefined;
+  if (config?.includeVault === true) {
+    const isFreeVaultTile = (p: Point): boolean => {
+      if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) {
+        return false;
+      }
+      if (pointInRoom(p, spawnRoom)) {
+        return false;
+      }
+      const idx = p.y * width + p.x;
+      const tile = tiles[idx];
+      if (tile === undefined || tile === 'wall' || tile === 'stairs_down') {
+        return false;
+      }
+      return occupied[idx] === 0 && (distFromSpawn[idx] ?? -1) >= 0;
+    };
+
+    const spawnAdjacentIds = adj[spawnRoom.id] ?? [];
+
+    interface VaultCandidate {
+      readonly room: MutableRoom;
+      readonly pos: Point;
+      readonly centerFree: boolean;
+      readonly hasSanctuary: boolean;
+      readonly isAdjacentToSpawn: boolean;
+      readonly degree: number;
+      readonly hasNearbyGuard: boolean;
+      readonly spawnDist: number;
+    }
+
+    const candidates: VaultCandidate[] = [];
+    for (const room of rooms) {
+      if (room.kind !== 'normal') {
+        continue;
+      }
+
+      let bestPos: Point | undefined;
+      let centerFree = false;
+      if (isFreeVaultTile(room.center)) {
+        bestPos = { x: room.center.x, y: room.center.y };
+        centerFree = true;
+      } else {
+        let bestCenterDist = Number.MAX_SAFE_INTEGER;
+        for (let y = room.y; y < room.y + room.height; y += 1) {
+          for (let x = room.x; x < room.x + room.width; x += 1) {
+            const p: Point = { x, y };
+            if (!isFreeVaultTile(p)) {
+              continue;
+            }
+            const d = manhattan(p, room.center);
+            if (d < bestCenterDist) {
+              bestCenterDist = d;
+              bestPos = p;
+            }
+          }
+        }
+      }
+
+      if (bestPos === undefined) {
+        continue;
+      }
+
+      const candidatePos = bestPos;
+      const hasSanctuary =
+        sanctuaries !== undefined &&
+        sanctuaries.some((s) => pointInRoom(s.pos, room));
+      const isAdjacentToSpawn = spawnAdjacentIds.includes(room.id);
+      const degree = adj[room.id]?.length ?? 0;
+      const hasNearbyGuard = encounters.some(
+        (enc) =>
+          !enc.resolved &&
+          (pointInRoom(enc.pos, room) ||
+            manhattan(enc.pos, candidatePos) <= VAULT_ALERT_RADIUS),
+      );
+      const spawnDist = distFromSpawn[room.center.y * width + room.center.x] ?? 0;
+
+      candidates.push({
+        room,
+        pos: candidatePos,
+        centerFree,
+        hasSanctuary,
+        isAdjacentToSpawn,
+        degree,
+        hasNearbyGuard,
+        spawnDist,
+      });
+    }
+
+    candidates.sort((a, b) => {
+      const sancDiff = (a.hasSanctuary ? 1 : 0) - (b.hasSanctuary ? 1 : 0);
+      if (sancDiff !== 0) return sancDiff;
+      const adjDiff = (a.isAdjacentToSpawn ? 1 : 0) - (b.isAdjacentToSpawn ? 1 : 0);
+      if (adjDiff !== 0) return adjDiff;
+      const degDiff = a.degree - b.degree;
+      if (degDiff !== 0) return degDiff;
+      const guardDiff = (b.hasNearbyGuard ? 1 : 0) - (a.hasNearbyGuard ? 1 : 0);
+      if (guardDiff !== 0) return guardDiff;
+      const centerDiff = (b.centerFree ? 1 : 0) - (a.centerFree ? 1 : 0);
+      if (centerDiff !== 0) return centerDiff;
+      const distDiff = b.spawnDist - a.spawnDist;
+      if (distDiff !== 0) return distDiff;
+      return a.room.id - b.room.id;
+    });
+
+    const chosen = candidates[0];
+    if (chosen !== undefined) {
+      occupied[chosen.pos.y * width + chosen.pos.x] = 1;
+      outputRooms = finalizedRooms.map((r) =>
+        r.id === chosen.room.id ? { ...r, kind: 'vault' } : r,
+      );
+      vaults = [
+        {
+          id: `vault_f${floorIndex}_0`,
+          pos: chosen.pos,
+          opened: false,
+          alertRadius: VAULT_ALERT_RADIUS,
+        },
+      ];
+    } else {
+      vaults = [];
+    }
+  }
+
   return {
     width,
     height,
@@ -1191,12 +1324,13 @@ export function generateDungeonFloor(
     isBossFloor,
     stairsUnlocked: !isBossFloor,
     tiles,
-    rooms: finalizedRooms,
+    rooms: outputRooms,
     playerPos,
     stairsPos,
     encounters,
     shrines,
     ...(sanctuaries !== undefined ? { sanctuaries } : {}),
+    ...(vaults !== undefined ? { vaults } : {}),
     visionRadius,
     visible,
     explored,
