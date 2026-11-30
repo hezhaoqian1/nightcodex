@@ -246,8 +246,17 @@ function pickFloorWashAlpha(rng: () => number): number {
   return FLOOR_WASH_ALPHAS[idx] ?? 0;
 }
 
-function getVisualPhase(tag: string, gridX: number, gridY: number): number {
-  return (hashVisualSeed(`${tag}:${gridX}:${gridY}`) % 6283) / 1000;
+type VisualPhaseTag = 'marker' | 'lantern';
+
+const PHASE_SEED_MARKER = hashVisualSeed('marker:');
+const PHASE_SEED_LANTERN = hashVisualSeed('lantern:');
+
+function getVisualPhase(tag: VisualPhaseTag, gridX: number, gridY: number): number {
+  const seed =
+    tag === 'lantern'
+      ? hashGridSeed(PHASE_SEED_LANTERN, 'lantern:', gridX, gridY)
+      : hashGridSeed(PHASE_SEED_MARKER, 'marker:', gridX, gridY);
+  return (seed % 6283) / 1000;
 }
 
 function getLanternAnchor(walkable: boolean, x: number, y: number, size: number): Anchor2D {
@@ -1141,17 +1150,28 @@ export function drawDungeonTile(
     drawThemedRuinWall(ctx, tile, theme, x, y, size);
   }
 
-  if (tile.marker !== 'none') {
-    drawFloorRoomSeal(ctx, tile, x, y, size, t);
-  }
-
-  if (tile.hasLantern) {
-    drawLanternSconce(ctx, tile, x, y, size, t);
-  }
-
   if (tile.fog === 'explored') {
-    ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.50);
+    if (tile.hasLantern) {
+      drawLanternSconce(ctx, tile, x, y, size, t);
+    }
+    ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.5);
     ctx.fillRect(x, y, size, size);
+    if (tile.marker !== 'none') {
+      ctx.save();
+      const baseAlpha =
+        typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+      ctx.globalAlpha = baseAlpha * 0.78;
+      drawFloorRoomSeal(ctx, tile, x, y, size, t);
+      ctx.restore();
+    }
+  } else {
+    if (tile.marker !== 'none') {
+      drawFloorRoomSeal(ctx, tile, x, y, size, t);
+    }
+
+    if (tile.hasLantern) {
+      drawLanternSconce(ctx, tile, x, y, size, t);
+    }
   }
 
   ctx.restore();
@@ -1352,6 +1372,124 @@ function cellKey(x: number, y: number): string {
   return `${x},${y}`;
 }
 
+interface CorridorDepthStops {
+  readonly rimVisible: string;
+  readonly rimExplored: string;
+  readonly northVisible: LinearGradientStops;
+  readonly northExplored: LinearGradientStops;
+  readonly westVisible: LinearGradientStops;
+  readonly westExplored: LinearGradientStops;
+  readonly mistStrong: LinearGradientStops;
+  readonly mistSoft: LinearGradientStops;
+}
+
+interface CorridorDepthGradKeys {
+  readonly northVis: string;
+  readonly northExp: string;
+  readonly westVis: string;
+  readonly westExp: string;
+  readonly mistNStrong: string;
+  readonly mistNSoft: string;
+  readonly mistSStrong: string;
+  readonly mistSSoft: string;
+  readonly mistWStrong: string;
+  readonly mistWSoft: string;
+  readonly mistEStrong: string;
+  readonly mistESoft: string;
+}
+
+function buildAbyssFadeStops(abyssBg: string, alpha: number): LinearGradientStops {
+  return Object.freeze([
+    Object.freeze([0, withAlpha(abyssBg, alpha)] as const),
+    Object.freeze([1, withAlpha(abyssBg, 0)] as const),
+  ]);
+}
+
+function resolveFloorRimStroke(floor: FloorNumber, isVisible: boolean): string {
+  return floor === 1
+    ? withAlpha(PALETTE.textMuted, isVisible ? 0.96 : 0.88)
+    : withAlpha(getFloorTheme(floor).palette.wallRimColor, isVisible ? 0.96 : 0.56);
+}
+
+function buildCorridorDepthStops(floor: FloorNumber): CorridorDepthStops {
+  const abyssBg = getFloorTheme(floor).palette.abyssBg;
+  const soft = buildAbyssFadeStops(abyssBg, 0.22);
+  return Object.freeze({
+    rimVisible: resolveFloorRimStroke(floor, true),
+    rimExplored: resolveFloorRimStroke(floor, false),
+    northVisible: buildAbyssFadeStops(abyssBg, 0.48),
+    northExplored: soft,
+    westVisible: buildAbyssFadeStops(abyssBg, 0.26),
+    westExplored: buildAbyssFadeStops(abyssBg, 0.14),
+    mistStrong: buildAbyssFadeStops(abyssBg, 0.34),
+    mistSoft: soft,
+  });
+}
+
+const CORRIDOR_DEPTH_STOPS: Readonly<Record<FloorNumber, CorridorDepthStops>> = Object.freeze({
+  1: buildCorridorDepthStops(1),
+  2: buildCorridorDepthStops(2),
+  3: buildCorridorDepthStops(3),
+  4: buildCorridorDepthStops(4),
+  5: buildCorridorDepthStops(5),
+});
+
+const CORRIDOR_GRAD_PREFIXES: Readonly<Record<FloorNumber, string>> = Object.freeze({
+  1: '',
+  2: 'f2:',
+  3: 'f3:',
+  4: 'f4:',
+  5: 'f5:',
+});
+
+const MAX_CORRIDOR_KEY_CACHE_PER_FLOOR = 32;
+const CORRIDOR_DEPTH_KEY_CACHES: Readonly<Record<FloorNumber, Map<number, CorridorDepthGradKeys>>> =
+  Object.freeze({
+    1: new Map<number, CorridorDepthGradKeys>(),
+    2: new Map<number, CorridorDepthGradKeys>(),
+    3: new Map<number, CorridorDepthGradKeys>(),
+    4: new Map<number, CorridorDepthGradKeys>(),
+    5: new Map<number, CorridorDepthGradKeys>(),
+  });
+
+function getCorridorDepthGradKeys(floor: FloorNumber, tsKey: number): CorridorDepthGradKeys {
+  const cache = CORRIDOR_DEPTH_KEY_CACHES[floor];
+  const existing = cache.get(tsKey);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const gradPrefix = CORRIDOR_GRAD_PREFIXES[floor];
+  const keys: CorridorDepthGradKeys = Object.freeze({
+    northVis: `${gradPrefix}northShadow:${tsKey}:0.48`,
+    northExp: `${gradPrefix}northShadow:${tsKey}:0.22`,
+    westVis: `${gradPrefix}westShadow:${tsKey}:0.26`,
+    westExp: `${gradPrefix}westShadow:${tsKey}:0.14`,
+    mistNStrong: `${gradPrefix}mistN:${tsKey}:0.34`,
+    mistNSoft: `${gradPrefix}mistN:${tsKey}:0.22`,
+    mistSStrong: `${gradPrefix}mistS:${tsKey}:0.34`,
+    mistSSoft: `${gradPrefix}mistS:${tsKey}:0.22`,
+    mistWStrong: `${gradPrefix}mistW:${tsKey}:0.34`,
+    mistWSoft: `${gradPrefix}mistW:${tsKey}:0.22`,
+    mistEStrong: `${gradPrefix}mistE:${tsKey}:0.34`,
+    mistESoft: `${gradPrefix}mistE:${tsKey}:0.22`,
+  });
+  if (cache.size >= MAX_CORRIDOR_KEY_CACHE_PER_FLOOR) {
+    cache.clear();
+  }
+  cache.set(tsKey, keys);
+  return keys;
+}
+
+function resolveEdgeMistAlpha(
+  neighbor: DungeonRenderCell | undefined,
+  isVisible: boolean,
+): number {
+  if (neighbor === undefined) return 0;
+  if (neighbor.fog === 'hidden') return isVisible ? 0.34 : 0.22;
+  if (isVisible && neighbor.fog === 'explored') return 0.22;
+  return 0;
+}
+
 function drawCorridorDepthPass(
   ctx: CanvasRenderingContext2D,
   onScreenCells: readonly DungeonRenderCell[],
@@ -1364,10 +1502,8 @@ function drawCorridorDepthPass(
   tileSize: number,
   floor: FloorNumber = 1,
 ): void {
-  const theme = getFloorTheme(floor);
-  const rimColor = theme.palette.wallRimColor;
-  const abyssBg = theme.palette.abyssBg;
-  const gradPrefix = floor === 1 ? '' : `f${floor}:`;
+  const depthStops = CORRIDOR_DEPTH_STOPS[floor];
+  const gradKeys = getCorridorDepthGradKeys(floor, Math.round(tileSize * 10));
   const scale = tileSize / TILE_METRICS.size;
   const rimWidth = Math.max(1.2, 1.6 * scale);
   const northShadowH = tileSize * 0.16;
@@ -1408,10 +1544,7 @@ function drawCorridorDepthPass(
       // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.0:1 in both visible & explored states).
       // Floor 1 retains its locked 0.88 explored rim baseline; Floors 2-5 step explored rims down to 0.56
       // to keep visible-vs-explored FOV hierarchy unmistakable while still clearing >= 3.1:1 on 50% abyss-dimmed stone.
-      ctx.strokeStyle =
-        floor === 1
-          ? withAlpha(PALETTE.textMuted, isVisible ? 0.96 : 0.88)
-          : withAlpha(rimColor, isVisible ? 0.96 : 0.56);
+      ctx.strokeStyle = isVisible ? depthStops.rimVisible : depthStops.rimExplored;
       ctx.lineWidth = rimWidth;
       ctx.beginPath();
       if (north !== undefined && north.walkable && north.fog !== 'hidden') {
@@ -1433,113 +1566,82 @@ function drawCorridorDepthPass(
       ctx.stroke();
     } else {
       // Cast subtle architectural wall shadows onto adjacent walkable flagstones.
-      const tsKey = Math.round(tileSize * 10);
       if (north !== undefined && !north.walkable && north.fog !== 'hidden') {
-        const alpha = isVisible ? 0.48 : 0.22;
         const shadow = getCachedTileLinearGradient(
           ctx,
-          `${gradPrefix}northShadow:${tsKey}:${alpha}`,
+          isVisible ? gradKeys.northVis : gradKeys.northExp,
           0,
           0,
           0,
           northShadowH,
-          [
-            [0, withAlpha(abyssBg, alpha)],
-            [1, withAlpha(abyssBg, 0)],
-          ],
+          isVisible ? depthStops.northVisible : depthStops.northExplored,
         );
         fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, tileSize, northShadowH, shadow);
       }
       if (west !== undefined && !west.walkable && west.fog !== 'hidden') {
-        const alpha = isVisible ? 0.26 : 0.14;
         const shadow = getCachedTileLinearGradient(
           ctx,
-          `${gradPrefix}westShadow:${tsKey}:${alpha}`,
+          isVisible ? gradKeys.westVis : gradKeys.westExp,
           0,
           0,
           westShadowW,
           0,
-          [
-            [0, withAlpha(abyssBg, alpha)],
-            [1, withAlpha(abyssBg, 0)],
-          ],
+          isVisible ? depthStops.westVisible : depthStops.westExplored,
         );
         fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, westShadowW, tileSize, shadow);
       }
     }
 
     // Soft nocturnal ink-mist feather along edges bordering hidden or explored fog.
-    const tsKeyMist = Math.round(tileSize * 10);
-    const mistAlpha = isVisible ? 0.34 : 0.22;
-    const exploredFeatherAlpha = 0.22;
-    const edgeMistAlpha = (neighbor: DungeonRenderCell | undefined): number => {
-      if (neighbor === undefined) return 0;
-      if (neighbor.fog === 'hidden') return mistAlpha;
-      if (isVisible && neighbor.fog === 'explored') return exploredFeatherAlpha;
-      return 0;
-    };
-
-    const northMist = edgeMistAlpha(north);
+    const northMist = resolveEdgeMistAlpha(north, isVisible);
     if (northMist > 0) {
       const grad = getCachedTileLinearGradient(
         ctx,
-        `${gradPrefix}mistN:${tsKeyMist}:${northMist}`,
+        northMist === 0.34 ? gradKeys.mistNStrong : gradKeys.mistNSoft,
         0,
         0,
         0,
         mistFeather,
-        [
-          [0, withAlpha(abyssBg, northMist)],
-          [1, withAlpha(abyssBg, 0)],
-        ],
+        northMist === 0.34 ? depthStops.mistStrong : depthStops.mistSoft,
       );
       fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, tileSize, mistFeather, grad);
     }
-    const southMist = edgeMistAlpha(south);
+    const southMist = resolveEdgeMistAlpha(south, isVisible);
     if (southMist > 0) {
       const grad = getCachedTileLinearGradient(
         ctx,
-        `${gradPrefix}mistS:${tsKeyMist}:${southMist}`,
+        southMist === 0.34 ? gradKeys.mistSStrong : gradKeys.mistSSoft,
         0,
         tileSize,
         0,
         tileSize - mistFeather,
-        [
-          [0, withAlpha(abyssBg, southMist)],
-          [1, withAlpha(abyssBg, 0)],
-        ],
+        southMist === 0.34 ? depthStops.mistStrong : depthStops.mistSoft,
       );
       fillLocalLinearGradientRect(ctx, tx, ty, 0, tileSize - mistFeather, tileSize, mistFeather, grad);
     }
-    const westMist = edgeMistAlpha(west);
+    const westMist = resolveEdgeMistAlpha(west, isVisible);
     if (westMist > 0) {
       const grad = getCachedTileLinearGradient(
         ctx,
-        `${gradPrefix}mistW:${tsKeyMist}:${westMist}`,
+        westMist === 0.34 ? gradKeys.mistWStrong : gradKeys.mistWSoft,
         0,
         0,
         mistFeather,
         0,
-        [
-          [0, withAlpha(abyssBg, westMist)],
-          [1, withAlpha(abyssBg, 0)],
-        ],
+        westMist === 0.34 ? depthStops.mistStrong : depthStops.mistSoft,
       );
       fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, mistFeather, tileSize, grad);
     }
-    const eastMist = edgeMistAlpha(east);
+    const eastMist = resolveEdgeMistAlpha(east, isVisible);
     if (eastMist > 0) {
       const grad = getCachedTileLinearGradient(
         ctx,
-        `${gradPrefix}mistE:${tsKeyMist}:${eastMist}`,
+        eastMist === 0.34 ? gradKeys.mistEStrong : gradKeys.mistESoft,
         tileSize,
         0,
         tileSize - mistFeather,
         0,
-        [
-          [0, withAlpha(abyssBg, eastMist)],
-          [1, withAlpha(abyssBg, 0)],
-        ],
+        eastMist === 0.34 ? depthStops.mistStrong : depthStops.mistSoft,
       );
       fillLocalLinearGradientRect(ctx, tx, ty, tileSize - mistFeather, 0, mistFeather, tileSize, grad);
     }
@@ -1937,6 +2039,11 @@ let cachedStaticDungeon: StaticDungeonCache | null = null;
 export function disposeTileCaches(): void {
   playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
   tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+  CORRIDOR_DEPTH_KEY_CACHES[1].clear();
+  CORRIDOR_DEPTH_KEY_CACHES[2].clear();
+  CORRIDOR_DEPTH_KEY_CACHES[3].clear();
+  CORRIDOR_DEPTH_KEY_CACHES[4].clear();
+  CORRIDOR_DEPTH_KEY_CACHES[5].clear();
   if (cachedLanternGlowSprite !== null) {
     cachedLanternGlowSprite.width = 0;
     cachedLanternGlowSprite.height = 0;
@@ -2336,6 +2443,7 @@ function drawCorrodeTideOverlay(
   theme: FloorThemeSpec,
   t: number,
 ): void {
+  SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
   if (corrodeTide === null || corrodeTide === undefined || typeof corrodeTide !== 'object') {
     return;
   }
@@ -2358,7 +2466,6 @@ function drawCorrodeTideOverlay(
     return;
   }
 
-  SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
   for (let i = 0; i < visibleWalkableCells.length; i += 1) {
     const cell = visibleWalkableCells[i]!;
     if (
@@ -2390,9 +2497,10 @@ function drawCorrodeTideOverlay(
   }
 
   if (phase === 'calm') {
-    const inset = tileSize * 0.16;
+    // Crisp outer corner L-ticks well outside dry grates (0.17/0.20), clearing >= 1.85:1 on both floorBase & floorWash.
+    const inset = tileSize * 0.08;
     const tick = tileSize * 0.14;
-    ctx.strokeStyle = withAlpha(p.accentDark, 0.34);
+    ctx.strokeStyle = withAlpha(p.accentMid, 0.62);
     ctx.lineWidth = Math.max(1.1, 1.35 * scale);
     ctx.lineCap = 'square';
     ctx.lineJoin = 'miter';
@@ -2423,12 +2531,12 @@ function drawCorrodeTideOverlay(
     const pulse = 0.5 + 0.5 * Math.sin(t * 5.2);
     const inset = tileSize * 0.08;
     const innerSize = tileSize - inset * 2;
-    const bracketInset = tileSize * 0.14;
-    const bracketLen = tileSize * 0.16;
+    const bracketInset = tileSize * 0.08;
+    const bracketLen = tileSize * 0.2;
 
-    // Layer 1: Soft pulsing corrosive caution wash (zero withAlpha churn via ctx.globalAlpha).
+    // Layer 1: Lighter pulsing caution wash (peak 0.12 -> strictly dimmer than active 'surge' fill).
     ctx.save();
-    ctx.globalAlpha = baseAlpha * (0.12 + 0.06 * pulse);
+    ctx.globalAlpha = baseAlpha * (0.07 + 0.05 * pulse);
     ctx.fillStyle = p.accentMid;
     ctx.beginPath();
     for (let i = 0; i < floodedCount; i += 1) {
@@ -2441,9 +2549,9 @@ function drawCorrodeTideOverlay(
     ctx.restore();
     ctx.globalAlpha = baseAlpha;
 
-    // Layer 2: Pulsing caution inner border & 4 glowing corner L-brackets.
+    // Layer 2: Pulsing broken corner L-brackets ONLY (no solid perimeter box; peak 0.64 < 'surge' solid rim 0.82).
     ctx.save();
-    ctx.globalAlpha = baseAlpha * (0.52 + 0.24 * pulse);
+    ctx.globalAlpha = baseAlpha * (0.44 + 0.2 * pulse);
     ctx.strokeStyle = p.accentBright;
     ctx.lineWidth = Math.max(1.3, 1.6 * scale);
     ctx.lineCap = 'square';
@@ -2453,7 +2561,6 @@ function drawCorrodeTideOverlay(
       const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
       const tx = originX + cell.x * tileSize;
       const ty = originY + cell.y * tileSize;
-      ctx.rect(tx + inset, ty + inset, innerSize, innerSize);
       const bx0 = tx + bracketInset;
       const by0 = ty + bracketInset;
       const bx1 = tx + tileSize - bracketInset;
@@ -2475,9 +2582,9 @@ function drawCorrodeTideOverlay(
     ctx.restore();
     ctx.globalAlpha = baseAlpha;
   } else {
-    // 'surge': active corrosive emerald-teal flood sheen + crisp luminous rim + drifting horizontal ripples.
-    // Layer 1: Dark corrosive surge wash (preserves >= 4.5:1 entity contrast over flooded stone).
-    ctx.fillStyle = withAlpha(p.accentDark, 0.38);
+    // 'surge': active corrosive sheen (strictly brighter than 'warning' while preserving >= 4.5:1 AA foreground contrast)
+    // + full solid brighter luminous rim + stronger animated horizontal ripples.
+    ctx.fillStyle = withAlpha(p.accentMid, 0.2);
     ctx.beginPath();
     for (let i = 0; i < floodedCount; i += 1) {
       const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
@@ -2487,11 +2594,11 @@ function drawCorrodeTideOverlay(
     }
     ctx.fill();
 
-    // Layer 2: Crisp luminous tide inner border.
+    // Layer 2: Full solid brighter luminous tide rim (unmistakably escalated vs 'warning' broken corner brackets).
     const rimInset = tileSize * 0.06;
     const rimSize = tileSize - rimInset * 2;
-    ctx.strokeStyle = withAlpha(p.accentBright, 0.64);
-    ctx.lineWidth = Math.max(1.2, 1.45 * scale);
+    ctx.strokeStyle = withAlpha(p.accentBright, 0.82);
+    ctx.lineWidth = Math.max(1.5, 1.85 * scale);
     ctx.lineCap = 'square';
     ctx.lineJoin = 'miter';
     ctx.beginPath();
@@ -2503,13 +2610,13 @@ function drawCorrodeTideOverlay(
     }
     ctx.stroke();
 
-    // Layer 3: Animated horizontal liquid ripples wrapped strictly inside [tx + pad, tx + tileSize - pad].
+    // Layer 3: Stronger animated horizontal liquid ripples wrapped strictly inside [tx + pad, tx + tileSize - pad].
     const pad = tileSize * 0.14;
     const span = tileSize - pad * 2;
     if (span > 2) {
       const ripplePulse = 0.5 + 0.5 * Math.sin(t * 3.8);
       ctx.save();
-      ctx.globalAlpha = baseAlpha * (0.24 + 0.12 * ripplePulse);
+      ctx.globalAlpha = baseAlpha * (0.4 + 0.16 * ripplePulse);
       ctx.strokeStyle = p.accentBright;
       ctx.lineWidth = Math.max(1.0, 1.25 * scale);
       ctx.lineCap = 'round';
@@ -2553,13 +2660,20 @@ function drawCorrodeTideOverlay(
     }
   }
 
-  SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
   ctx.restore();
 }
 
 function collectVisiblePatrolLanterns(
   rawLanterns: readonly PatrolLanternRenderItem[] | undefined,
-  visibleWalkableCells: readonly DungeonRenderCell[],
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  allCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  viewportWidth: number,
+  viewportHeight: number,
 ): void {
   SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
   if (
@@ -2567,10 +2681,18 @@ function collectVisiblePatrolLanterns(
     rawLanterns === null ||
     typeof rawLanterns.length !== 'number' ||
     rawLanterns.length === 0 ||
-    visibleWalkableCells.length === 0
+    allCells.length === 0
   ) {
     return;
   }
+
+  const useGridLookup =
+    gridCells !== null &&
+    Number.isInteger(gridWidth) &&
+    Number.isInteger(gridHeight) &&
+    gridWidth > 0 &&
+    gridHeight > 0 &&
+    gridCells.length >= gridWidth * gridHeight;
 
   for (let i = 0; i < rawLanterns.length; i += 1) {
     const item = rawLanterns[i];
@@ -2584,24 +2706,43 @@ function collectVisiblePatrolLanterns(
     ) {
       continue;
     }
-    const gx = Math.round(item.x);
-    const gy = Math.round(item.y);
-    let visible = false;
-    for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-      const cell = visibleWalkableCells[j]!;
-      if (cell.x === gx && cell.y === gy) {
-        visible = true;
-        break;
-      }
-    }
-    if (!visible) {
-      continue;
-    }
 
     const clampedRadius =
       typeof item.lightRadius === 'number' && Number.isFinite(item.lightRadius)
         ? Math.max(1, Math.min(6, item.lightRadius))
         : 3;
+
+    const cullMargin = tileSize * (clampedRadius * 0.72 + 1);
+    const tx = originX + item.x * tileSize;
+    const ty = originY + item.y * tileSize;
+    if (
+      tx + tileSize + cullMargin <= 0 ||
+      tx - cullMargin >= viewportWidth ||
+      ty + tileSize + cullMargin <= 0 ||
+      ty - cullMargin >= viewportHeight
+    ) {
+      continue;
+    }
+
+    const gx = Math.round(item.x);
+    const gy = Math.round(item.y);
+    let cell: DungeonRenderCell | undefined;
+    if (useGridLookup) {
+      if (gx >= 0 && gx < gridWidth && gy >= 0 && gy < gridHeight) {
+        cell = gridCells[gy * gridWidth + gx];
+      }
+    } else {
+      for (let j = allCells.length - 1; j >= 0; j -= 1) {
+        const candidate = allCells[j]!;
+        if (candidate.x === gx && candidate.y === gy) {
+          cell = candidate;
+          break;
+        }
+      }
+    }
+    if (cell === undefined || cell.fog !== 'visible' || !cell.walkable) {
+      continue;
+    }
 
     const slotIdx = SCRATCH_VISIBLE_PATROL_LANTERNS.length;
     let slot = SCRATCH_PATROL_LANTERN_POOL[slotIdx];
@@ -2864,6 +3005,7 @@ export function drawDungeonViewport(
   let activeLanternCells: readonly DungeonRenderCell[];
   let animatedSealCells: readonly DungeonRenderCell[];
   let animatedLanternSconceCells: readonly DungeonRenderCell[];
+  let activeGridCells: readonly (DungeonRenderCell | undefined)[] | null;
   let showPlayerLight: boolean;
 
   const useCache = canUseStaticViewportCache(ctx);
@@ -2910,6 +3052,7 @@ export function drawDungeonViewport(
     activeLanternCells = cachedStaticDungeon.activeLanternCells;
     animatedSealCells = cachedStaticDungeon.animatedSealCells;
     animatedLanternSconceCells = cachedStaticDungeon.animatedLanternSconceCells;
+    activeGridCells = cachedStaticDungeon.hasValidGrid ? cachedStaticDungeon.gridCells : null;
     showPlayerLight = cachedStaticDungeon.showPlayerLight;
   } else {
     const prevCache = cachedStaticDungeon;
@@ -3032,6 +3175,7 @@ export function drawDungeonViewport(
       activeLanternCells = patchedCache.activeLanternCells;
       animatedSealCells = patchedCache.animatedSealCells;
       animatedLanternSconceCells = patchedCache.animatedLanternSconceCells;
+      activeGridCells = patchedCache.hasValidGrid ? patchedCache.gridCells : null;
       showPlayerLight = patchedCache.showPlayerLight;
     } else {
       const canReuseBuffers =
@@ -3230,24 +3374,60 @@ export function drawDungeonViewport(
       activeLanternCells = actLantern;
       animatedSealCells = animSeals;
       animatedLanternSconceCells = animSconces;
+      activeGridCells = validGrid ? gridCells : null;
     }
   }
 
   // Dynamic Pass 2a: 4F corrosive tide overlays on visible walkable flooded tiles
-  // (rendered strictly after static cache blit and before seals, sconces, beacons, and entities).
+  // (rendered strictly after static cache blit and before ALL room seals, sconces, beacons, and entities).
   if (dungeon.corrodeTide !== undefined && dungeon.corrodeTide !== null) {
-    drawCorrodeTideOverlay(
-      ctx,
-      dungeon.corrodeTide,
-      dungeon.width,
-      dungeon.height,
-      visibleWalkableCells,
-      originX,
-      originY,
-      tileSize,
-      theme,
-      t,
-    );
+    try {
+      drawCorrodeTideOverlay(
+        ctx,
+        dungeon.corrodeTide,
+        dungeon.width,
+        dungeon.height,
+        visibleWalkableCells,
+        originX,
+        originY,
+        tileSize,
+        theme,
+        t,
+      );
+      // Re-stamp non-animated room seals on flooded visible tiles strictly above the tide overlay
+      // (animated 'exit'/'boss' seals render immediately next in Pass 2b).
+      let hasFloodedStaticSeal = false;
+      for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
+        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
+        if (cell.marker !== 'none' && cell.marker !== 'exit' && cell.marker !== 'boss') {
+          hasFloodedStaticSeal = true;
+          break;
+        }
+      }
+      if (hasFloodedStaticSeal) {
+        ctx.save();
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+        for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
+          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i]!;
+          if (cell.marker !== 'none' && cell.marker !== 'exit' && cell.marker !== 'boss') {
+            const tx = originX + cell.x * tileSize;
+            const ty = originY + cell.y * tileSize;
+            SCRATCH_TILE_INPUT.floor = resolvedFloor;
+            SCRATCH_TILE_INPUT.gridX = cell.x;
+            SCRATCH_TILE_INPUT.gridY = cell.y;
+            SCRATCH_TILE_INPUT.walkable = cell.walkable;
+            SCRATCH_TILE_INPUT.fog = cell.fog;
+            SCRATCH_TILE_INPUT.marker = cell.marker;
+            SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+            drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
+          }
+        }
+        ctx.restore();
+      }
+    } finally {
+      SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+    }
   }
 
   // Dynamic Pass 2b: Animated room floor seals & wall sconces on currently visible tiles only
@@ -3282,22 +3462,60 @@ export function drawDungeonViewport(
   }
 
   // Dynamic Pass 2c: 3F floating antique-bronze patrol lantern beacons clipped strictly to visible walkable tiles.
-  collectVisiblePatrolLanterns(dungeon.patrolLanterns, visibleWalkableCells);
-  if (SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0) {
-    ctx.save();
-    ctx.beginPath();
-    for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-      const cell = visibleWalkableCells[j]!;
-      ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
-    }
-    ctx.clip();
+  collectVisiblePatrolLanterns(
+    dungeon.patrolLanterns,
+    activeGridCells,
+    dungeon.width,
+    dungeon.height,
+    dungeon.cells,
+    originX,
+    originY,
+    tileSize,
+    width,
+    height,
+  );
+  if (SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0 && visibleWalkableCells.length > 0) {
+    // Beacon visual radius (bob + outer aura + bronze frame) stays strictly <= 0.41 * tileSize;
+    // skip wasted clip & beacon draw calls for off-screen lanterns while preserving edge-gliding beacons.
+    const beaconCullMargin = tileSize * 0.6;
+    let hasOnScreenBeacon = false;
     for (let i = 0; i < SCRATCH_VISIBLE_PATROL_LANTERNS.length; i += 1) {
       const lantern = SCRATCH_VISIBLE_PATROL_LANTERNS[i]!;
       const lcx = originX + (lantern.x + 0.5) * tileSize;
       const lcy = originY + (lantern.y + 0.5) * tileSize;
-      drawPatrolLanternBeacon(ctx, lcx, lcy, tileSize, theme, t, lantern.phaseIndex);
+      if (
+        lcx + beaconCullMargin > 0 &&
+        lcx - beaconCullMargin < width &&
+        lcy + beaconCullMargin > 0 &&
+        lcy - beaconCullMargin < height
+      ) {
+        hasOnScreenBeacon = true;
+        break;
+      }
     }
-    ctx.restore();
+    if (hasOnScreenBeacon) {
+      ctx.save();
+      ctx.beginPath();
+      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+        const cell = visibleWalkableCells[j]!;
+        ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+      }
+      ctx.clip();
+      for (let i = 0; i < SCRATCH_VISIBLE_PATROL_LANTERNS.length; i += 1) {
+        const lantern = SCRATCH_VISIBLE_PATROL_LANTERNS[i]!;
+        const lcx = originX + (lantern.x + 0.5) * tileSize;
+        const lcy = originY + (lantern.y + 0.5) * tileSize;
+        if (
+          lcx + beaconCullMargin > 0 &&
+          lcx - beaconCullMargin < width &&
+          lcy + beaconCullMargin > 0 &&
+          lcy - beaconCullMargin < height
+        ) {
+          drawPatrolLanternBeacon(ctx, lcx, lcy, tileSize, theme, t, lantern.phaseIndex);
+        }
+      }
+      ctx.restore();
+    }
   }
 
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
