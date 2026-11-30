@@ -1063,16 +1063,19 @@ export function updateHubSelection(
   };
 }
 
+export interface HubRunLoadoutOptions {
+  readonly maxFloors?: number;
+  readonly shrineChoiceMode?: boolean;
+  readonly sanctuaryMode?: boolean;
+  readonly vaultMode?: boolean;
+  readonly trapMode?: boolean;
+  readonly rollStarterAffixes?: boolean;
+}
+
 export function buildHubRunLoadout(
   meta: MetaProgress | null,
   content?: ContentPack,
-  options?: {
-    readonly maxFloors?: number;
-    readonly shrineChoiceMode?: boolean;
-    readonly sanctuaryMode?: boolean;
-    readonly vaultMode?: boolean;
-    readonly rollStarterAffixes?: boolean;
-  },
+  options?: HubRunLoadoutOptions,
 ): Loadout {
   const pack = content ?? CONTENT_PACK;
   const evaluated = evaluateMetaProgress(meta, pack);
@@ -1122,6 +1125,7 @@ export function buildHubRunLoadout(
       : {}),
     ...(options?.sanctuaryMode !== undefined ? { sanctuaryMode: options.sanctuaryMode } : {}),
     ...(options?.vaultMode !== undefined ? { vaultMode: options.vaultMode } : {}),
+    ...(options?.trapMode === true ? { trapMode: true } : {}),
   };
 }
 

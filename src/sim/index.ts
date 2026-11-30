@@ -31,6 +31,7 @@ import {
   markEncounterResolved,
   markSanctuaryUsed,
   markShrineClaimed,
+  markTrapTriggered,
   markVaultOpened,
   movePlayer,
   updateFloorVisibility,
@@ -38,6 +39,7 @@ import {
   type DungeonFloor,
   type EncounterNode,
   type EncounterStepEvent,
+  type TrapNode,
 } from './dungeon';
 import { stateHash as computeStateHash } from './hash';
 import { createRngCursor, createRngState, nextUint32, normalizeSeed, type RngCursor } from './rng';
@@ -84,6 +86,17 @@ const VAULT_PLUNDER_FALLBACK_HEAL_BP = 2500;
 const VAULT_PLUNDER_FALLBACK_CHARGE_GAIN = 1;
 const VAULT_PLUNDER_HOSTILITY_DELTA = 8;
 const MAX_VAULT_FLOOR_HOSTILITY = 100;
+const MAX_TRAP_FLOOR_HOSTILITY = 100;
+const TRAP_SPIKE_BASE_DAMAGE = 4;
+const TRAP_SPIKE_FLOOR_SCALE = 2;
+const TRAP_SPIKE_MAX_DAMAGE = 20;
+const TRAP_EMBER_BASE_DAMAGE = 2;
+const TRAP_EMBER_MAX_DAMAGE = 12;
+const TRAP_EMBER_CHARGE_GAIN = 1;
+const TRAP_CORRODE_BASE_DAMAGE = 2;
+const TRAP_CORRODE_MAX_DAMAGE = 10;
+const TRAP_CORRODE_BASE_HOSTILITY = 3;
+const TRAP_CORRODE_MAX_HOSTILITY = 10;
 const DESCEND_HEAL_LIVING_BP = 2000;
 const DESCEND_REVIVE_BP = 2500;
 const FLOOR_GROWTH_MAX_HP = 3;
@@ -201,6 +214,8 @@ export type {
   StarterCreatureSpec,
   StatusEffectState,
   TileKind,
+  TrapKind,
+  TrapNode,
   TriggeredEffect,
   UnlockCondition,
   UnlockReward,
@@ -579,6 +594,113 @@ function omitPendingVaultId(state: RunState): RunState {
   }
   const { pendingVaultId: _cleared, ...rest } = state;
   return rest;
+}
+
+function clampTrapInt(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  const floored = Math.floor(value);
+  const clamped = floored < min ? min : floored > max ? max : floored;
+  return clamped === 0 ? 0 : clamped;
+}
+
+function resolveTrapTrigger(
+  state: RunState,
+  floor: DungeonFloor,
+  trap: TrapNode,
+): {
+  readonly dungeon: DungeonFloor;
+  readonly party: PartyState;
+  readonly floorHostility: number;
+  readonly damageTakenDelta: number;
+  readonly event: Extract<SimEvent, { readonly type: 'trap_triggered' }>;
+} {
+  const triggeredFloor = markTrapTriggered(floor, trap.id);
+  const safeFloor = safeFiniteInt(state.floor, 1, 1000);
+  const activeMember = state.party.members[state.party.activeIndex];
+  const targetIdx =
+    activeMember !== undefined && activeMember.hp > 0
+      ? state.party.activeIndex
+      : state.party.members.findIndex((m) => m.hp > 0);
+  const targetMember = targetIdx >= 0 ? state.party.members[targetIdx] : undefined;
+  const actorUid: string | null = targetMember !== undefined ? targetMember.uid : null;
+  const hp = targetMember !== undefined ? targetMember.hp : 0;
+
+  let damage = 0;
+  let chargeGained = 0;
+  let hostilityDelta = 0;
+
+  if (trap.kind === 'spike_plate') {
+    const rawDamage = clampTrapInt(
+      TRAP_SPIKE_BASE_DAMAGE + safeFloor * TRAP_SPIKE_FLOOR_SCALE,
+      1,
+      TRAP_SPIKE_MAX_DAMAGE,
+    );
+    damage = hp > 1 ? Math.min(hp - 1, rawDamage) : 0;
+  } else if (trap.kind === 'ember_vent') {
+    const rawDamage = clampTrapInt(
+      TRAP_EMBER_BASE_DAMAGE + safeFloor,
+      1,
+      TRAP_EMBER_MAX_DAMAGE,
+    );
+    damage = hp > 1 ? Math.min(hp - 1, rawDamage) : 0;
+    if (targetMember !== undefined) {
+      const nextCharge = Math.min(
+        targetMember.maxCharge,
+        targetMember.charge + TRAP_EMBER_CHARGE_GAIN,
+      );
+      chargeGained = Math.max(0, nextCharge - targetMember.charge);
+    }
+  } else {
+    const rawDamage = clampTrapInt(
+      TRAP_CORRODE_BASE_DAMAGE + safeFloor,
+      1,
+      TRAP_CORRODE_MAX_DAMAGE,
+    );
+    damage = hp > 1 ? Math.min(hp - 1, rawDamage) : 0;
+    const rawHostilityGain = clampTrapInt(
+      TRAP_CORRODE_BASE_HOSTILITY + safeFloor,
+      1,
+      TRAP_CORRODE_MAX_HOSTILITY,
+    );
+    const safeHostility = safeFiniteInt(state.floorHostility, 0, MAX_SAFE_STAT);
+    const cappedNextHostility = Math.min(
+      MAX_TRAP_FLOOR_HOSTILITY,
+      safeHostility + rawHostilityGain,
+    );
+    hostilityDelta = Math.max(0, cappedNextHostility - safeHostility);
+  }
+
+  const nextHostility = state.floorHostility + hostilityDelta;
+  let nextParty = state.party;
+  if (targetMember !== undefined && (damage > 0 || chargeGained > 0)) {
+    const resultingHp = Math.max(1, targetMember.hp - damage);
+    const resultingCharge = targetMember.charge + chargeGained;
+    nextParty = {
+      ...state.party,
+      members: state.party.members.map((m, idx) =>
+        idx === targetIdx ? { ...m, hp: resultingHp, charge: resultingCharge } : m,
+      ),
+    };
+  }
+
+  return {
+    dungeon: triggeredFloor,
+    party: nextParty,
+    floorHostility: nextHostility,
+    damageTakenDelta: damage,
+    event: {
+      type: 'trap_triggered',
+      trapId: trap.id,
+      kind: trap.kind,
+      pos: triggeredFloor.playerPos,
+      actorUid,
+      damage,
+      chargeGained,
+      hostilityDelta,
+    },
+  };
 }
 
 function collectVaultRelicCandidates(
@@ -1528,6 +1650,7 @@ function buildDungeonConfig(
   visionRadiusDelta = 0,
   includeSanctuary = false,
   includeVault = false,
+  includeTraps = false,
 ): DungeonConfig {
   const isBossFloor = floorIndex % 3 === 0 || (maxFloors >= 5 && floorIndex === maxFloors);
   const visionRadius =
@@ -1541,6 +1664,7 @@ function buildDungeonConfig(
       ...(visionRadius !== undefined ? { visionRadius } : {}),
       ...(includeSanctuary ? { includeSanctuary: true } : {}),
       ...(includeVault ? { includeVault: true } : {}),
+      ...(includeTraps ? { includeTraps: true } : {}),
     };
   }
 
@@ -1604,6 +1728,7 @@ function buildDungeonConfig(
     ...(visionRadius !== undefined ? { visionRadius } : {}),
     ...(includeSanctuary ? { includeSanctuary: true } : {}),
     ...(includeVault ? { includeVault: true } : {}),
+    ...(includeTraps ? { includeTraps: true } : {}),
     ...(speciesPool.length > 0 ? { speciesPool } : {}),
     ...(eliteSpeciesPool.length > 0 ? { eliteSpeciesPool } : {}),
     ...(bossSpeciesId !== undefined ? { bossSpeciesId } : {}),
@@ -2595,6 +2720,7 @@ function handleDescend(
       descendRelicProfile.visionRadiusDelta,
       state.sanctuaryMode === true,
       state.vaultMode === true,
+      state.trapMode === true,
     ),
   );
   const descendEvents: SimEvent[] = [];
@@ -2695,6 +2821,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       startRelicProfile.visionRadiusDelta,
       loadout.sanctuaryMode === true,
       loadout.vaultMode === true,
+      loadout.trapMode === true,
     ),
   );
   const initialFloorHostility = Math.max(
@@ -2729,6 +2856,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     ...(loadout.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
     ...(loadout.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
     ...(loadout.vaultMode === true ? { vaultMode: true } : {}),
+    ...(loadout.trapMode === true ? { trapMode: true } : {}),
     ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
     ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
   };
@@ -2883,6 +3011,47 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
               },
             ],
           };
+        }
+      }
+
+      if (
+        moveResult.outcome === 'trap' &&
+        state.trapMode === true &&
+        moveResult.trapId !== undefined
+      ) {
+        const matchedTrap = moveResult.floor.traps?.find(
+          (t) => t.id === moveResult.trapId && !t.triggered && !t.disarmed,
+        );
+        if (matchedTrap !== undefined) {
+          const movedEvent: SimEvent = {
+            type: 'moved',
+            dir: input.dir,
+            from: fromPos,
+            to: moveResult.floor.playerPos,
+            floor: state.floor,
+          };
+          const resolvedTrap = resolveTrapTrigger(state, moveResult.floor, matchedTrap);
+          const trapState: RunState = {
+            ...state,
+            floorHostility: resolvedTrap.floorHostility,
+            party: resolvedTrap.party,
+            stats:
+              resolvedTrap.damageTakenDelta > 0
+                ? {
+                    ...state.stats,
+                    damageTaken: state.stats.damageTaken + resolvedTrap.damageTakenDelta,
+                  }
+                : state.stats,
+          };
+          return advanceEncountersAndMaybeEngage(
+            trapState,
+            resolvedTrap.dungeon,
+            state.rngState,
+            nextTick,
+            state.stats.stepsTaken + 1,
+            [movedEvent, resolvedTrap.event],
+            content,
+          );
         }
       }
 
@@ -3349,6 +3518,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           restartRelicProfile.visionRadiusDelta,
           state.sanctuaryMode === true,
           state.vaultMode === true,
+          state.trapMode === true,
         ),
       );
       const initialFloorHostility = Math.max(
@@ -3376,6 +3546,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         ...(state.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
         ...(state.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
         ...(state.vaultMode === true ? { vaultMode: true } : {}),
+        ...(state.trapMode === true ? { trapMode: true } : {}),
         ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
         ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
       };
