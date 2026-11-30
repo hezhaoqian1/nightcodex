@@ -53,6 +53,11 @@ type ClanFilter = 'all' | ClanId;
 
 const HARVEST_CARD_STAGGER_MS = 260;
 const UNLOCK_DING_POST_FLIP_MS = 220;
+const UNLOCK_DETAIL_MAX_CHARS = 18;
+
+const SIG_FIELD = '\u001f';
+const SIG_RECORD = '\u001e';
+const SIG_GROUP = '\u001d';
 
 const SQUAD_PORTRAIT_CSS_SIZE = 44;
 const ROSTER_PORTRAIT_CSS_SIZE = 48;
@@ -296,7 +301,7 @@ function drawStarterPortrait(
   if (locked && !isUndiscovered) {
     ctx.save();
     try {
-      ctx.globalAlpha = 0.82;
+      ctx.globalAlpha = 0.88;
       drawCreature(ctx, spec, cssSize / 2, cssSize / 2, cssSize, 0);
     } finally {
       ctx.restore();
@@ -380,41 +385,72 @@ function isButtonOrLinkElement(target: unknown): boolean {
   return tag === 'BUTTON' || tag === 'A';
 }
 
+function formatConciseUnlockDetail(
+  rawDetail: string,
+  maxChars = UNLOCK_DETAIL_MAX_CHARS,
+): string {
+  const trimmed = rawDetail.trim();
+  if (trimmed.length <= maxChars) {
+    return trimmed;
+  }
+  const colonIdx = trimmed.search(/[：:]/);
+  if (colonIdx >= 4 && colonIdx <= maxChars) {
+    return trimmed.slice(0, colonIdx).trim();
+  }
+  let bestStop = -1;
+  for (let i = 4; i <= maxChars && i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '，' || ch === '；' || ch === '。' || ch === ',' || ch === ';') {
+      bestStop = i;
+    }
+  }
+  if (bestStop >= 4) {
+    return trimmed.slice(0, bestStop).trim();
+  }
+  return `${trimmed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
 function computeHarvestSignature(lastRun: BaseCampLastRunView | null): string | null {
   if (lastRun === null) {
     return null;
   }
-  return JSON.stringify([
-    lastRun.outcome,
-    safeInt(lastRun.floorReached, 1),
-    safeInt(lastRun.maxFloor, 1),
-    safeInt(lastRun.battlesWon, 0),
-    safeInt(lastRun.relicsCollected, 0),
-    safeInt(lastRun.codexBoundBefore, 0),
-    safeInt(lastRun.codexBoundAfter, 0),
-    safeInt(lastRun.codexTotal, 1),
-    lastRun.bonusPctAfter,
-    lastRun.bonusDeltaLabel ?? '',
-    lastRun.newlyBoundBeasts.map((b) => [b.speciesId, b.name, b.clan, b.element]),
-    lastRun.unlockNotices.map((n) => [n.id, n.kind, n.title, n.detail, n.speciesId ?? '']),
-  ]);
+  let out =
+    `${lastRun.outcome}${SIG_FIELD}${safeInt(lastRun.floorReached, 1)}${SIG_FIELD}${safeInt(lastRun.maxFloor, 1)}` +
+    `${SIG_FIELD}${safeInt(lastRun.battlesWon, 0)}${SIG_FIELD}${safeInt(lastRun.relicsCollected, 0)}` +
+    `${SIG_FIELD}${safeInt(lastRun.codexBoundBefore, 0)}${SIG_FIELD}${safeInt(lastRun.codexBoundAfter, 0)}` +
+    `${SIG_FIELD}${safeInt(lastRun.codexTotal, 1)}${SIG_FIELD}${lastRun.bonusPctAfter}` +
+    `${SIG_FIELD}${lastRun.bonusDeltaLabel ?? ''}${SIG_GROUP}${lastRun.newlyBoundBeasts.length}`;
+  for (let i = 0; i < lastRun.newlyBoundBeasts.length; i += 1) {
+    const b = lastRun.newlyBoundBeasts[i]!;
+    out += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${b.name}${SIG_FIELD}${b.clan}${SIG_FIELD}${b.element}`;
+  }
+  out += `${SIG_GROUP}${lastRun.unlockNotices.length}`;
+  for (let i = 0; i < lastRun.unlockNotices.length; i += 1) {
+    const n = lastRun.unlockNotices[i]!;
+    out += `${SIG_RECORD}${n.id}${SIG_FIELD}${n.kind}${SIG_FIELD}${n.title}${SIG_FIELD}${n.detail}${SIG_FIELD}${n.speciesId ?? ''}`;
+  }
+  return out;
 }
 
 function computeSquadSignature(view: BaseCampView, isPreview: boolean): string {
   const starterMap = new Map<string, BaseCampStarterOptionView>();
-  for (const s of view.starters) {
+  for (let i = 0; i < view.starters.length; i += 1) {
+    const s = view.starters[i]!;
     starterMap.set(s.speciesId, s);
   }
-  return JSON.stringify([
-    view.maxPartySize,
-    isPreview,
-    view.selectedStarterIds.map((id) => {
-      const s = starterMap.get(id);
-      return s
-        ? [s.speciesId, s.name, s.clan, s.element, s.maxHp, s.atk, s.def, s.spd, s.rarity]
-        : [id];
-    }),
-  ]);
+  let out = `${view.maxPartySize}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${view.selectedStarterIds.length}`;
+  for (let i = 0; i < view.selectedStarterIds.length; i += 1) {
+    const id = view.selectedStarterIds[i]!;
+    const s = starterMap.get(id);
+    if (s) {
+      out +=
+        `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${s.name}${SIG_FIELD}${s.clan}${SIG_FIELD}${s.element}` +
+        `${SIG_FIELD}${s.maxHp}${SIG_FIELD}${s.atk}${SIG_FIELD}${s.def}${SIG_FIELD}${s.spd}${SIG_FIELD}${s.rarity}`;
+    } else {
+      out += `${SIG_RECORD}${id}`;
+    }
+  }
+  return out;
 }
 
 function computeRosterSignature(
@@ -423,24 +459,23 @@ function computeRosterSignature(
   clan: ClanFilter,
   isPreview: boolean,
 ): string {
-  return JSON.stringify([
-    availability,
-    clan,
-    isPreview,
-    view.maxPartySize,
-    view.selectedStarterIds,
-    view.unlockedCount,
-    view.lockedCount,
-    view.starters.map((s) => [
-      s.speciesId,
-      s.state,
-      s.selectedSlotNumber,
-      s.unlockedJustNow,
-      s.discovered,
-      s.unlockConditionLabel,
-      s.unlockProgressLabel ?? '',
-    ]),
-  ]);
+  let out =
+    `${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${view.maxPartySize}` +
+    `${SIG_FIELD}${view.unlockedCount}${SIG_FIELD}${view.lockedCount}` +
+    `${SIG_GROUP}${view.selectedStarterIds.length}`;
+  for (let i = 0; i < view.selectedStarterIds.length; i += 1) {
+    out += `${SIG_FIELD}${view.selectedStarterIds[i]!}`;
+  }
+  out += `${SIG_GROUP}${view.starters.length}`;
+  for (let i = 0; i < view.starters.length; i += 1) {
+    const s = view.starters[i]!;
+    out +=
+      `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${s.name}${SIG_FIELD}${s.state}` +
+      `${SIG_FIELD}${s.selectedSlotNumber ?? ''}${SIG_FIELD}${s.unlockedJustNow ? '1' : '0'}` +
+      `${SIG_FIELD}${s.discovered ? '1' : '0'}${SIG_FIELD}${s.unlockConditionLabel}` +
+      `${SIG_FIELD}${s.unlockProgressLabel ?? ''}`;
+  }
+  return out;
 }
 
 interface HarvestCardHandle {
@@ -995,9 +1030,12 @@ export function mountBaseCampOverlay(
       if (notice.speciesId) {
         pill.dataset.speciesId = notice.speciesId;
       }
+      const fullDetail = notice.detail.trim();
+      pill.title = fullDetail.length > 0 ? `${notice.title}：${fullDetail}` : notice.title;
       pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', notice.title));
-      if (notice.detail.trim().length > 0) {
-        pill.appendChild(createEl('span', 'nc-basecamp-unlock-detail', notice.detail));
+      if (fullDetail.length > 0) {
+        const conciseDetail = formatConciseUnlockDetail(fullDetail);
+        pill.appendChild(createEl('span', 'nc-basecamp-unlock-detail', conciseDetail));
       }
       unlockPills.push(pill);
       unlockStripEl.appendChild(pill);
@@ -1202,13 +1240,16 @@ export function mountBaseCampOverlay(
   function renderLoadout(view: BaseCampView, isPreview: boolean): void {
     const relics = view.startingRelicOptions ?? [];
     const diffs = view.difficultyOptions ?? [];
-    const sig = JSON.stringify([
-      isPreview,
-      view.selectedStartingRelicId ?? null,
-      view.selectedDifficultyId ?? 'standard',
-      relics.map((r) => [r.id, r.unlocked, r.selected, r.progressLabel ?? '']),
-      diffs.map((d) => [d.id, d.unlocked, d.selected, d.progressLabel ?? '']),
-    ]);
+    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${view.selectedStartingRelicId ?? ''}${SIG_FIELD}${view.selectedDifficultyId ?? 'standard'}${SIG_GROUP}${relics.length}`;
+    for (let i = 0; i < relics.length; i += 1) {
+      const r = relics[i]!;
+      sig += `${SIG_RECORD}${r.id}${SIG_FIELD}${r.unlocked ? '1' : '0'}${SIG_FIELD}${r.selected ? '1' : '0'}${SIG_FIELD}${r.progressLabel ?? ''}`;
+    }
+    sig += `${SIG_GROUP}${diffs.length}`;
+    for (let i = 0; i < diffs.length; i += 1) {
+      const d = diffs[i]!;
+      sig += `${SIG_RECORD}${d.id}${SIG_FIELD}${d.unlocked ? '1' : '0'}${SIG_FIELD}${d.selected ? '1' : '0'}${SIG_FIELD}${d.progressLabel ?? ''}`;
+    }
     if (sig === lastLoadoutSignature) {
       return;
     }
@@ -1571,10 +1612,29 @@ export function mountBaseCampOverlay(
 
     const speciesId = starter.speciesId;
     const onCardClick = (): void => {
-      if (destroyed || btn.disabled) {
+      if (destroyed || btn.disabled || currentIsPreview) {
         return;
       }
-      handlers?.onToggleStarter?.(speciesId);
+      const toggle = handlers?.onToggleStarter;
+      if (toggle === undefined) {
+        return;
+      }
+      if (currentView !== null) {
+        const maxParty = Math.max(1, safeInt(currentView.maxPartySize, 3));
+        const selectedIds = currentView.selectedStarterIds;
+        const alreadySelected = selectedIds.includes(speciesId);
+        if (!alreadySelected && selectedIds.length >= maxParty) {
+          const removeId = selectedIds[selectedIds.length - 1];
+          if (removeId !== undefined && removeId !== speciesId) {
+            toggle(removeId);
+            if (!destroyed && openState && !currentIsPreview) {
+              toggle(speciesId);
+            }
+            return;
+          }
+        }
+      }
+      toggle(speciesId);
     };
     btn.addEventListener('click', onCardClick);
 
@@ -1619,6 +1679,20 @@ export function mountBaseCampOverlay(
 
     const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
     const isSquadFull = view.selectedStarterIds.length >= maxParty;
+    const lastSelectedId =
+      isSquadFull && view.selectedStarterIds.length > 0
+        ? view.selectedStarterIds[view.selectedStarterIds.length - 1]
+        : undefined;
+    const lastSelectedStarter =
+      lastSelectedId !== undefined
+        ? view.starters.find((s) => s.speciesId === lastSelectedId)
+        : undefined;
+    const lastSlotNum = view.selectedStarterIds.length;
+    const lastSelectedName = lastSelectedStarter?.name.trim() ?? '';
+    const quickSwapHint =
+      lastSelectedName.length > 0
+        ? `点击替换 [${lastSlotNum}] ${lastSelectedName}`
+        : '点击替换末位后排';
 
     const filtered = view.starters.filter((starter) => {
       if (availabilityFilter === 'unlocked' && starter.state === 'locked') {
@@ -1686,6 +1760,7 @@ export function mountBaseCampOverlay(
       // Selected or Unlocked interactive starter button (patched in place)
       const entry = getOrCreateInteractiveRosterCard(starter, dpr);
       const isSelected = starter.state === 'selected';
+      const isQuickSwap = !isSelected && isSquadFull;
       const classes = ['nc-starter-card'];
       if (isSelected) {
         classes.push('nc-starter-card--selected');
@@ -1694,27 +1769,39 @@ export function mountBaseCampOverlay(
         if (starter.unlockedJustNow) {
           classes.push('nc-starter-card--just-unlocked');
         }
-        if (isSquadFull) {
-          classes.push('nc-starter-card--squad-full');
+        if (isQuickSwap) {
+          classes.push('nc-starter-card--quick-swap');
         }
       }
       entry.el.className = classes.join(' ');
       entry.el.dataset.starterState = starter.state;
+      if (isQuickSwap) {
+        entry.el.dataset.quickSwap = 'true';
+      } else {
+        delete entry.el.dataset.quickSwap;
+      }
       entry.el.setAttribute('aria-pressed', String(isSelected));
 
       const isSoleSelected = isSelected && view.selectedStarterIds.length <= 1;
       const cardDisabled =
         isPreview ||
         handlers?.onToggleStarter === undefined ||
-        isSoleSelected ||
-        (!isSelected && isSquadFull);
+        isSoleSelected;
       entry.el.disabled = cardDisabled;
       if (cardDisabled) {
         entry.el.setAttribute('aria-disabled', 'true');
       } else if (typeof entry.el.removeAttribute === 'function') {
         entry.el.removeAttribute('aria-disabled');
       }
-      entry.el.title = isSoleSelected ? '出征底线（至少保留 1 只夜兽）' : '';
+      entry.el.title = isSoleSelected
+        ? '出征底线（至少保留 1 只夜兽）'
+        : isSelected
+          ? `点击将「${starter.name}」移出出征阵容`
+          : isQuickSwap
+            ? lastSelectedName.length > 0
+              ? `阵容已满 ${view.selectedStarterIds.length}/${maxParty}：点击用「${starter.name}」替换 [${lastSlotNum}]「${lastSelectedName}」`
+              : `阵容已满 ${view.selectedStarterIds.length}/${maxParty}：点击用「${starter.name}」替换末位后排`
+            : `点击将「${starter.name}」编入出征阵容`;
 
       let badgeText: string;
       let badgeClass: string;
@@ -1742,10 +1829,18 @@ export function mountBaseCampOverlay(
         ? '出征底线（至少保留 1 只）'
         : isSelected
           ? '点击移出'
-          : isSquadFull
-            ? `阵容已满 ${view.selectedStarterIds.length}/${maxParty} · 先点左侧移出`
+          : isQuickSwap
+            ? quickSwapHint
             : '点击入队';
       entry.actionHintEl.textContent = actionHintText;
+      entry.el.setAttribute(
+        'aria-label',
+        isSoleSelected
+          ? `${starter.name}，${badgeText}，出征底线，至少保留 1 只夜兽`
+          : isSelected
+            ? `${starter.name}，${badgeText}，点击移出出征阵容`
+            : `${starter.name}，${CLAN_LABELS[starter.clan].short}，${ELEMENT_LABELS[starter.element]}行，${actionHintText}`,
+      );
 
       desiredNodes.push(entry.el);
     }
@@ -1823,6 +1918,7 @@ export function mountBaseCampOverlay(
       const focusables = collectFocusableButtons();
       if (focusables.length === 0) {
         event.preventDefault?.();
+        event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         shell.focus?.();
         return;
@@ -1835,16 +1931,20 @@ export function mountBaseCampOverlay(
       if (event.shiftKey) {
         if (!insideModal || active === first || active === shell) {
           event.preventDefault?.();
+          event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           last.focus?.();
         } else {
+          event.stopPropagation?.();
           event.stopImmediatePropagation?.();
         }
       } else if (!insideModal || active === last) {
         event.preventDefault?.();
+        event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         first.focus?.();
       } else {
+        event.stopPropagation?.();
         event.stopImmediatePropagation?.();
       }
       return;
@@ -1853,7 +1953,7 @@ export function mountBaseCampOverlay(
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    if (event.repeat || event.isComposing === true || event.key === 'Process') {
+    if (event.isComposing === true || event.key === 'Process') {
       return;
     }
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
@@ -1864,13 +1964,16 @@ export function mountBaseCampOverlay(
     if (event.code === 'KeyC' || event.key === 'c' || event.key === 'C') {
       if (handlers?.onOpenCodex !== undefined) {
         event.preventDefault?.();
+        event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        handlers.onOpenCodex();
+        if (!event.repeat) {
+          handlers.onOpenCodex();
+        }
       }
       return;
     }
 
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' || event.code === 'Enter' || event.code === 'NumpadEnter') {
       if (isButtonOrLinkElement(active) || isButtonOrLinkElement(event.target)) {
         return;
       }
@@ -1881,8 +1984,11 @@ export function mountBaseCampOverlay(
         handlers?.onStartRun !== undefined
       ) {
         event.preventDefault?.();
+        event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        handlers.onStartRun([...currentView.selectedStarterIds]);
+        if (!event.repeat) {
+          handlers.onStartRun([...currentView.selectedStarterIds]);
+        }
       }
     }
   };

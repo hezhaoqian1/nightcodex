@@ -987,7 +987,7 @@ describe('mountBaseCampOverlay', () => {
     expect(onStartRun).not.toHaveBeenCalled();
     higherDialog.remove();
 
-    // 2. Full 3/3 squad disables unselected unlocked cards with explicit capacity hint
+    // 2. Full 3/3 squad keeps unselected unlocked cards enabled for 1-click quick-swap of slot 3
     const fullView = buildBaseCampView({
       content: CONTENT_PACK,
       meta,
@@ -998,11 +998,12 @@ describe('mountBaseCampOverlay', () => {
       env.container,
       (el) => el.classList.contains('nc-starter-card') && el.dataset.speciesId === 'echo_knell',
     )[0]!;
-    expect(knellFullCard.disabled).toBe(true);
-    expect(knellFullCard.textContent).toContain('阵容已满 3/3 · 先点左侧移出');
+    expect(knellFullCard.disabled).toBe(false);
+    expect(knellFullCard.textContent).toContain('点击替换 [3] 烛烬兽');
     onToggleStarter.mockClear();
     knellFullCard.click();
-    expect(onToggleStarter).not.toHaveBeenCalled();
+    expect(onToggleStarter).toHaveBeenNthCalledWith(1, 'ember_candle');
+    expect(onToggleStarter).toHaveBeenNthCalledWith(2, 'echo_knell');
 
     // 3. Empty squad disables [Enter] 提灯出征
     const emptySquadView: BaseCampView = {
