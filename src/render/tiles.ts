@@ -20,6 +20,7 @@ import {
   drawThemedFloorSurface,
   drawThemedWallCapRelief,
   getFloorTheme,
+  hashGridSeed,
   resolveFloorNumber,
   type FloorNumber,
   type FloorThemeSpec,
@@ -102,6 +103,90 @@ const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
 };
 /** Subtle slab wash alphas blended over `PALETTE.bgIndigo` using `PALETTE.bgPanel`. */
 const FLOOR_WASH_ALPHAS = [0, 0.28, 0.54] as const;
+
+type ThemedWallFloor = 2 | 3 | 4 | 5;
+type LinearGradientStops = readonly (readonly [number, string])[];
+
+const FLOOR_KEY_PREFIXES: Readonly<Record<ThemedWallFloor, string>> = Object.freeze({
+  2: 'f2',
+  3: 'f3',
+  4: 'f4',
+  5: 'f5',
+});
+const WALL_SEED_PREFIX_STRS: Readonly<Record<ThemedWallFloor, string>> = Object.freeze({
+  2: 'wall:f2:',
+  3: 'wall:f3:',
+  4: 'wall:f4:',
+  5: 'wall:f5:',
+});
+const WALL_SEED_PREFIX_HASHES: Readonly<Record<ThemedWallFloor, number>> = Object.freeze({
+  2: hashVisualSeed('wall:f2:'),
+  3: hashVisualSeed('wall:f3:'),
+  4: hashVisualSeed('wall:f4:'),
+  5: hashVisualSeed('wall:f5:'),
+});
+
+function buildThemedWallFaceStops(floor: ThemedWallFloor): LinearGradientStops {
+  const p = getFloorTheme(floor).palette;
+  return Object.freeze([
+    Object.freeze([0, withAlpha(p.abyssBg, 0.44)] as const),
+    Object.freeze([0.28, withAlpha(p.wallFace, 0)] as const),
+    Object.freeze([0.7, withAlpha(p.wallShadowInk, 0.28)] as const),
+    Object.freeze([1, withAlpha(p.abyssBg, 0.74)] as const),
+  ]);
+}
+
+function buildThemedWallCapStops(floor: ThemedWallFloor): LinearGradientStops {
+  const p = getFloorTheme(floor).palette;
+  return Object.freeze([
+    Object.freeze([0, withAlpha(p.wallTrimStrong, 0.16)] as const),
+    Object.freeze([0.45, withAlpha(p.wallCap, 0)] as const),
+    Object.freeze([1, withAlpha(p.wallShadowInk, 0.24)] as const),
+  ]);
+}
+
+function buildThemedWallDropStops(floor: ThemedWallFloor): LinearGradientStops {
+  const p = getFloorTheme(floor).palette;
+  return Object.freeze([
+    Object.freeze([0, withAlpha(p.abyssBg, 0)] as const),
+    Object.freeze([1, withAlpha(p.abyssBg, 0.82)] as const),
+  ]);
+}
+
+const THEMED_WALL_FACE_STOPS: Readonly<Record<ThemedWallFloor, LinearGradientStops>> = Object.freeze({
+  2: buildThemedWallFaceStops(2),
+  3: buildThemedWallFaceStops(3),
+  4: buildThemedWallFaceStops(4),
+  5: buildThemedWallFaceStops(5),
+});
+
+const THEMED_WALL_CAP_STOPS: Readonly<Record<ThemedWallFloor, LinearGradientStops>> = Object.freeze({
+  2: buildThemedWallCapStops(2),
+  3: buildThemedWallCapStops(3),
+  4: buildThemedWallCapStops(4),
+  5: buildThemedWallCapStops(5),
+});
+
+const THEMED_WALL_DROP_STOPS: Readonly<Record<ThemedWallFloor, LinearGradientStops>> = Object.freeze({
+  2: buildThemedWallDropStops(2),
+  3: buildThemedWallDropStops(3),
+  4: buildThemedWallDropStops(4),
+  5: buildThemedWallDropStops(5),
+});
+
+/** Dedicated synchronous Mulberry32 scalar state for `drawThemedRuinWall` (independent of `floorThemes.ts`). */
+let wallRngState = 0;
+
+function seedWallRng(seed: number): void {
+  wallRngState = seed >>> 0;
+}
+
+function nextWallRng(): number {
+  wallRngState = (wallRngState + 0x6d2b79f5) >>> 0;
+  let t = Math.imul(wallRngState ^ (wallRngState >>> 15), 1 | wallRngState);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
 
 const MARKER_SEAL_STYLES: Readonly<Record<ActiveRoomMarker, MarkerSealStyle>> = {
   entrance: { ringAccent: PALETTE.borderStrong },
@@ -613,15 +698,23 @@ function drawThemedRuinWall(
   size: number,
 ): void {
   const p = theme.palette;
+  const themedFloor: ThemedWallFloor = theme.floor === 1 ? 2 : theme.floor;
   const scale = size / TILE_METRICS.size;
   const bevelH = TILE_METRICS.bevelHeight * scale;
-  const rng = createVisualRng(hashVisualSeed(`wall:f${theme.floor}:${tile.gridX}:${tile.gridY}`));
+  seedWallRng(
+    hashGridSeed(
+      WALL_SEED_PREFIX_HASHES[themedFloor],
+      WALL_SEED_PREFIX_STRS[themedFloor],
+      tile.gridX,
+      tile.gridY,
+    ),
+  );
 
   const capH = size * 0.68;
   const faceY = y + capH;
   const faceH = size - capH;
   const sizeKey = Math.round(size * 10);
-  const fKey = `f${theme.floor}`;
+  const fKey = FLOOR_KEY_PREFIXES[themedFloor];
 
   // 1. South-facing floor-themed masonry wall face.
   ctx.fillStyle = p.wallFace;
@@ -634,20 +727,15 @@ function drawThemedRuinWall(
     capH,
     0,
     size,
-    [
-      [0, withAlpha(p.abyssBg, 0.44)],
-      [0.28, withAlpha(p.wallFace, 0)],
-      [0.7, withAlpha(p.wallShadowInk, 0.28)],
-      [1, withAlpha(p.abyssBg, 0.74)],
-    ],
+    THEMED_WALL_FACE_STOPS[themedFloor],
   );
   fillLocalLinearGradientRect(ctx, x, y, 0, capH, size, faceH, faceShade);
 
   // Seeded masonry courses on the south wall face.
-  const faceMidY = faceY + faceH * (0.44 + rng() * 0.12);
-  const topBrickX = x + size * (0.24 + rng() * 0.52);
-  const botBrickX1 = x + size * (0.16 + rng() * 0.22);
-  const botBrickX2 = x + size * (0.62 + rng() * 0.22);
+  const faceMidY = faceY + faceH * (0.44 + nextWallRng() * 0.12);
+  const topBrickX = x + size * (0.24 + nextWallRng() * 0.52);
+  const botBrickX1 = x + size * (0.16 + nextWallRng() * 0.22);
+  const botBrickX2 = x + size * (0.62 + nextWallRng() * 0.22);
 
   ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
   ctx.lineWidth = Math.max(0.75, 0.85 * scale);
@@ -680,18 +768,14 @@ function drawThemedRuinWall(
     0,
     0,
     capH,
-    [
-      [0, withAlpha(p.wallTrimStrong, 0.16)],
-      [0.45, withAlpha(p.wallCap, 0)],
-      [1, withAlpha(p.wallShadowInk, 0.24)],
-    ],
+    THEMED_WALL_CAP_STOPS[themedFloor],
   );
   fillLocalLinearGradientRect(ctx, x, y, 0, 0, size, capH, capShade);
 
   // Floor-specific stone seams on the wall coping cap.
-  const capSplitX = x + size * (0.26 + rng() * 0.48);
-  const hasSecondarySeam = rng() < 0.5;
-  const secondarySeamY = y + capH * (0.36 + rng() * 0.26);
+  const capSplitX = x + size * (0.26 + nextWallRng() * 0.48);
+  const hasSecondarySeam = nextWallRng() < 0.5;
+  const secondarySeamY = y + capH * (0.36 + nextWallRng() * 0.26);
 
   ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.34);
   ctx.lineWidth = Math.max(0.75, 0.9 * scale);
@@ -712,8 +796,8 @@ function drawThemedRuinWall(
   ctx.stroke();
 
   // Floor-specific carved architectural relief on coping caps (distinct from 1F's cartouche).
-  const reliefRoll = rng();
-  const reliefVariant = rng() < 0.55 ? 0 : 1;
+  const reliefRoll = nextWallRng();
+  const reliefVariant = nextWallRng() < 0.55 ? 0 : 1;
   if (reliefRoll < 0.58) {
     drawThemedWallCapRelief(ctx, theme, x, y, size, capH, scale, reliefVariant);
   }
@@ -760,25 +844,22 @@ function drawThemedRuinWall(
     size - shadowH,
     0,
     size,
-    [
-      [0, withAlpha(p.abyssBg, 0)],
-      [1, withAlpha(p.abyssBg, 0.82)],
-    ],
+    THEMED_WALL_DROP_STOPS[themedFloor],
   );
   fillLocalLinearGradientRect(ctx, x, y, 0, size - shadowH, size, shadowH, dropShadow);
 
   // Floor-themed lichen / mineral patina tucked into wall mortar.
-  const accentChance = theme.floor === 2 || theme.floor === 4 ? 0.22 : 0.14;
-  if (rng() < accentChance) {
+  const accentChance = themedFloor === 2 || themedFloor === 4 ? 0.22 : 0.14;
+  if (nextWallRng() < accentChance) {
     ctx.fillStyle = withAlpha(p.accentDark, 0.38);
     fillScaledEllipse(
       ctx,
-      topBrickX + (rng() - 0.5) * size * 0.08,
+      topBrickX + (nextWallRng() - 0.5) * size * 0.08,
       faceMidY,
       Math.max(1.0, size * 0.034),
       Math.max(0.7, size * 0.019),
     );
-    if (rng() < 0.5) {
+    if (nextWallRng() < 0.5) {
       ctx.fillStyle = withAlpha(p.accentMid, 0.24);
       fillScaledEllipse(
         ctx,
@@ -1488,13 +1569,42 @@ function drawLanternLightPool(
   ctx.fill();
 }
 
+function fillViewportVignetteGradient(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  floor: FloorNumber,
+): void {
+  const palette = getFloorTheme(floor).palette;
+  const abyssBg = palette.abyssBg;
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  const isCloisterMist = floor === 2;
+  const innerR = Math.max(1, Math.min(width, height) * (isCloisterMist ? 0.3 : 0.36));
+  const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
+
+  const vignette = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+  if (isCloisterMist) {
+    vignette.addColorStop(0, withAlpha(abyssBg, 0));
+    vignette.addColorStop(0.58, withAlpha(palette.wallFace, 0.14));
+    vignette.addColorStop(0.82, withAlpha(abyssBg, 0.44));
+    vignette.addColorStop(1, withAlpha(abyssBg, 0.7));
+  } else {
+    vignette.addColorStop(0, withAlpha(abyssBg, 0));
+    vignette.addColorStop(0.62, withAlpha(abyssBg, 0.08));
+    vignette.addColorStop(0.86, withAlpha(abyssBg, 0.34));
+    vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
+  }
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, width, height);
+}
+
 function drawViewportVignette(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   floor: FloorNumber = 1,
 ): void {
-  const abyssBg = getFloorTheme(floor).palette.abyssBg;
   if (
     typeof document !== 'undefined' &&
     typeof document.createElement === 'function' &&
@@ -1515,18 +1625,8 @@ function drawViewportVignette(
       }
       const vCtx = canvas.getContext('2d');
       if (vCtx) {
-        const cx = width * 0.5;
-        const cy = height * 0.5;
-        const innerR = Math.max(1, Math.min(width, height) * 0.36);
-        const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
         vCtx.clearRect(0, 0, width, height);
-        const vignette = vCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-        vignette.addColorStop(0, withAlpha(abyssBg, 0));
-        vignette.addColorStop(0.62, withAlpha(abyssBg, 0.08));
-        vignette.addColorStop(0.86, withAlpha(abyssBg, 0.34));
-        vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
-        vCtx.fillStyle = vignette;
-        vCtx.fillRect(0, 0, width, height);
+        fillViewportVignetteGradient(vCtx, width, height, floor);
         cachedViewportVignette = { width, height, floor, canvas };
       }
     }
@@ -1541,18 +1641,7 @@ function drawViewportVignette(
     }
   }
 
-  const cx = width * 0.5;
-  const cy = height * 0.5;
-  const innerR = Math.max(1, Math.min(width, height) * 0.36);
-  const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
-
-  const vignette = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-  vignette.addColorStop(0, withAlpha(abyssBg, 0));
-  vignette.addColorStop(0.62, withAlpha(abyssBg, 0.08));
-  vignette.addColorStop(0.86, withAlpha(abyssBg, 0.34));
-  vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, width, height);
+  fillViewportVignetteGradient(ctx, width, height, floor);
 }
 
 let playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
