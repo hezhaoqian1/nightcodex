@@ -578,4 +578,130 @@ export const AFFIXES: readonly AffixDef[] = [
     description:
       '古铜沉鸣厚积蓄震，最大气血 +10 且 +8%、攻击 +4 且 +10%、防御 +2，速度 -3；每战首次施加「回声」额外 +1 层。',
   },
+
+  // ==================== Batch 5C-1 新增普通词条 (common +4 -> 27) ====================
+  {
+    id: 'affix_iron_scale',
+    name: '铁鳞',
+    rarity: 'common',
+    statMods: { atk: 2, spd: 2, hp: -4, def: -1 },
+    bonusTag: 'guard',
+    description: '细铁叠鳞轻灵护身，开场附带 6 点护盾，攻击 +2、速度 +2，最大气血 -4、防御 -1。',
+  },
+  {
+    id: 'affix_dew_breath',
+    name: '露息',
+    rarity: 'common',
+    statMods: { def: 4, spd: 2, hp: -6, atk: -1 },
+    bonusTag: 'bond',
+    description:
+      '清露润甲轻步安魂，防御 +4、速度 +2，最大气血 -6、攻击 -1；在场尝试结契时成功率额外 +5%。',
+  },
+  {
+    id: 'affix_ridge_spine',
+    name: '脊骨',
+    rarity: 'common',
+    statMods: { atk: 3, def: 3, hp: -8 },
+    bonusTag: 'bruiser',
+    description: '硬脊突刺刚锐兼备，攻击 +3、防御 +3，最大气血 -8。',
+  },
+  {
+    id: 'affix_still_well',
+    name: '沉井',
+    rarity: 'common',
+    statMods: { hp: 14, def: 2, spd: 1, atk: -2 },
+    bonusTag: 'support',
+    description: '井气沉静稳健周旋，最大气血 +14、防御 +2、速度 +1，攻击 -2。',
+  },
+
+  // ==================== Batch 5C-1 新增精良词条 (uncommon +4 -> 25) ====================
+  {
+    id: 'affix_calm_incense',
+    name: '宁香',
+    rarity: 'uncommon',
+    statMods: { hp: 12, def: 3, spd: 1, atk: -4 },
+    statPctMods: { hp: 0.08, atk: -0.08 },
+    bonusTag: 'bond',
+    description:
+      '古香凝定抚平兽戾，最大气血 +12 且 +8%、防御 +3、速度 +1，攻击 -4 且 -8%；在场尝试结契时成功率额外 +5%。',
+  },
+  {
+    id: 'affix_frost_mist',
+    name: '霜霭',
+    rarity: 'uncommon',
+    statMods: { hp: 2, atk: 3, spd: 3, def: -3 },
+    statPctMods: { atk: 0.06, def: -0.06 },
+    bonusStatus: 'weakness',
+    bonusTag: 'skirmisher',
+    description:
+      '冷霭疾掠破势挫锋，最大气血 +2、攻击 +3 且 +6%、速度 +3，防御 -3 且 -6%；每战首次施加「虚弱」额外 +1 层。',
+  },
+  {
+    id: 'affix_rust_barb',
+    name: '锈刺',
+    rarity: 'uncommon',
+    statMods: { hp: 12, def: 3, atk: 1, spd: -3 },
+    statPctMods: { hp: 0.06, def: 0.06 },
+    bonusStatus: 'vulnerable',
+    bonusTag: 'bulwark',
+    description:
+      '残锈倒刺沉甲裂敌，最大气血 +12 且 +6%、防御 +3 且 +6%、攻击 +1，速度 -3；每战首次施加「易伤」额外 +1 层。',
+  },
+  {
+    id: 'affix_still_jade',
+    name: '定玉',
+    rarity: 'uncommon',
+    statMods: { atk: 3, def: 2, spd: 2, hp: -6 },
+    statPctMods: { atk: 0.08, hp: -0.04 },
+    bonusStatus: 'charge_lock',
+    bonusTag: 'controller',
+    description:
+      '青玉凝锐疾手截能，攻击 +3 且 +8%、防御 +2、速度 +2，最大气血 -6 且 -4%；每战首次施加「封能」额外 +1 层。',
+  },
+
+  // ==================== Batch 5C-1 新增稀有词条 (rare +4 -> 20) ====================
+  {
+    id: 'affix_miasma_tide',
+    name: '瘴潮',
+    rarity: 'rare',
+    statMods: { hp: 8, atk: 4, spd: 3, def: -3 },
+    statPctMods: { hp: 0.06, atk: 0.08, def: -0.06 },
+    bonusStatus: 'corrode',
+    bonusTag: 'corrode',
+    description:
+      '浊潮疾卷侵骨蚀甲，最大气血 +8 且 +6%、攻击 +4 且 +8%、速度 +3，防御 -3 且 -6%；每战首次施加「腐蚀」额外 +1 层。',
+  },
+  {
+    id: 'affix_jade_edict',
+    name: '玉篆',
+    rarity: 'rare',
+    statMods: { hp: 14, def: 5, spd: 4, atk: -3 },
+    statPctMods: { hp: 0.1, def: 0.12, atk: -0.08 },
+    bonusStatus: 'seal',
+    bonusTag: 'seal',
+    description:
+      '玉版深篆厚壁先手，最大气血 +14 且 +10%、防御 +5 且 +12%、速度 +4，攻击 -3 且 -8%；每战首次施加「印记」额外 +1 层。',
+  },
+  {
+    id: 'affix_chime_gale',
+    name: '磬风',
+    rarity: 'rare',
+    statMods: { atk: 4, spd: 4, def: 1, hp: -6 },
+    statPctMods: { atk: 0.1, hp: -0.04 },
+    bonusStatus: 'echo',
+    bonusTag: 'echo',
+    description:
+      '石磬乘风急振连响，攻击 +4 且 +10%、速度 +4、防御 +1，最大气血 -6 且 -4%；每战首次施加「回声」额外 +1 层。',
+  },
+  {
+    id: 'affix_kiln_core',
+    name: '窑魄',
+    rarity: 'rare',
+    statMods: { hp: 12, atk: 4, spd: 2, def: -3 },
+    statPctMods: { hp: 0.08, atk: 0.1, def: -0.08 },
+    bonusStatus: 'ember',
+    bonusTag: 'ember',
+    description:
+      '窑心炽魄烈势逼人，最大气血 +12 且 +8%、攻击 +4 且 +10%、速度 +2，防御 -3 且 -8%；每战首次叠加「薪火」额外 +1 层。',
+  },
 ];
