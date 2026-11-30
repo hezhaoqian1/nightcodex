@@ -949,12 +949,18 @@ describe('M3 v1 -> v2 lossless migration, v2 anti-tamper & commitSettledRunToSto
       content: CONTENT_PACK,
     });
 
-    // Valid non-standard difficultyId + valid startingRelicIds
-    const validEnhanced: RunState = {
-      ...base,
+    // Valid non-standard difficultyId + valid owned startingRelicIds
+    const validEnhanced = createRun(20261130, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
       difficultyId: 'ashen',
       startingRelicIds: ['relic_night_lantern'],
-    };
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
     expect(saveRunState(validEnhanced, storage, () => 1000).ok).toBe(true);
     const loadedValid = loadRunSave(storage);
     expect(loadedValid.status).toBe('ok');
