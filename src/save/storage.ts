@@ -3345,7 +3345,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
 
   const battleRewardMode = value['battleRewardMode'];
-  if (battleRewardMode !== undefined && typeof battleRewardMode !== 'boolean') {
+  if (battleRewardMode !== undefined && battleRewardMode !== true) {
     return false;
   }
 

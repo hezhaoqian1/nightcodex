@@ -230,9 +230,9 @@ describe('Opt-In Elite & Non-Final Boss Post-Battle Relic Choice Rewards (battle
     expect(falseRun.rngState).toEqual(defaultRun.rngState);
     expect(stateHash(falseRun)).toBe(stateHash(defaultRun));
 
-    // stateHash normalizes synthetic battleRewardMode: false to match omitted default
+    // stateHash stays strictly canonical: forged { ...legacyState, battleRewardMode: false } NEVER collides with omitted legacyState
     const syntheticFalse: RunState = { ...defaultRun, battleRewardMode: false };
-    expect(stateHash(syntheticFalse)).toBe(stateHash(defaultRun));
+    expect(stateHash(syntheticFalse)).not.toBe(stateHash(defaultRun));
 
     // Legacy choose_reward in explore -> not_in_reward_phase; in reward -> reward_module_pending
     const legacyExploreChoose = step(defaultRun, { type: 'choose_reward', optionIndex: 0 }, CONTENT_PACK);
@@ -1014,34 +1014,71 @@ describe('Opt-In Elite & Non-Final Boss Post-Battle Relic Choice Rewards (battle
     expect(saveRunState(skipped, posMem, () => 3000).ok).toBe(true);
     expect(loadRunSave(posMem).status).toBe('ok');
 
-    // Hash mismatch check (flip battleRewardMode true -> false without recomputing hash)
-    const mismatchMem = createMemoryStorage();
-    saveRunState(pending, mismatchMem, () => 1500);
-    const rawSaved = JSON.parse(mismatchMem.getItem(RUN_STORAGE_KEY)!) as {
-      schemaVersion: number;
-      savedAt: number;
-      stateHash: string;
-      state: Record<string, unknown>;
+    const legacyRun = createRun(eliteCase.seed, {
+      starterParty: DEFAULT_STARTERS,
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    expect(saveRunState(legacyRun, posMem, () => 3500).ok).toBe(true);
+    expect(loadRunSave(posMem).status).toBe('ok');
+
+    // 1. Injecting battleRewardMode:false (unchanged stateHash) into BOTH active & legacy saves -> invalid_run_fields
+    const tamperWithoutRehash = (
+      baseState: RunState,
+      mutate: (rawState: Record<string, unknown>) => void,
+    ) => {
+      const mem = createMemoryStorage();
+      saveRunState(baseState, mem, () => 1500);
+      const rawSaved = JSON.parse(mem.getItem(RUN_STORAGE_KEY)!) as {
+        schemaVersion: number;
+        savedAt: number;
+        stateHash: string;
+        state: Record<string, unknown>;
+      };
+      mutate(rawSaved.state);
+      mem.setItem(RUN_STORAGE_KEY, JSON.stringify(rawSaved));
+      return loadRunSave(mem);
     };
-    rawSaved.state['battleRewardMode'] = false;
-    mismatchMem.setItem(RUN_STORAGE_KEY, JSON.stringify(rawSaved));
-    expect(loadRunSave(mismatchMem)).toEqual({
+
+    expect(
+      tamperWithoutRehash(pending, (s) => {
+        s['battleRewardMode'] = false;
+      }),
+    ).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+    expect(
+      tamperWithoutRehash(eliteCase.state, (s) => {
+        s['battleRewardMode'] = false;
+      }),
+    ).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+    expect(
+      tamperWithoutRehash(legacyRun, (s) => {
+        s['battleRewardMode'] = false;
+      }),
+    ).toEqual({
       status: 'corrupted',
       reason: 'invalid_run_fields',
     });
 
-    // Also test state_hash_mismatch on an enabled save without pendingBattleReward
-    const enabledIdleMem = createMemoryStorage();
-    saveRunState(eliteCase.state, enabledIdleMem, () => 1600);
-    const rawIdle = JSON.parse(enabledIdleMem.getItem(RUN_STORAGE_KEY)!) as {
-      schemaVersion: number;
-      savedAt: number;
-      stateHash: string;
-      state: Record<string, unknown>;
-    };
-    rawIdle.state['battleRewardMode'] = false;
-    enabledIdleMem.setItem(RUN_STORAGE_KEY, JSON.stringify(rawIdle));
-    expect(loadRunSave(enabledIdleMem)).toEqual({
+    // 2. Deleting battleRewardMode from a true save or injecting battleRewardMode:true into a legacy save (unchanged stateHash) -> state_hash_mismatch
+    expect(
+      tamperWithoutRehash(eliteCase.state, (s) => {
+        delete s['battleRewardMode'];
+      }),
+    ).toEqual({
+      status: 'corrupted',
+      reason: 'state_hash_mismatch',
+    });
+    expect(
+      tamperWithoutRehash(legacyRun, (s) => {
+        s['battleRewardMode'] = true;
+      }),
+    ).toEqual({
       status: 'corrupted',
       reason: 'state_hash_mismatch',
     });
@@ -1110,7 +1147,15 @@ describe('Opt-In Elite & Non-Final Boss Post-Battle Relic Choice Rewards (battle
     };
 
     const badCases: readonly { readonly label: string; readonly state: unknown }[] = [
-      // Non-boolean battleRewardMode
+      // Canonical contract (undefined | true): reject false (on both active & legacy saves) and all non-booleans even with recomputed matching stateHash
+      {
+        label: 'battleRewardMode=false on active save (recomputed hash)',
+        state: { ...eliteCase.state, battleRewardMode: false },
+      },
+      {
+        label: 'battleRewardMode=false on legacy save (recomputed hash)',
+        state: { ...legacyRun, battleRewardMode: false },
+      },
       { label: 'battleRewardMode="true"', state: { ...eliteCase.state, battleRewardMode: 'true' } },
       { label: 'battleRewardMode=1', state: { ...eliteCase.state, battleRewardMode: 1 } },
       { label: 'battleRewardMode=null', state: { ...eliteCase.state, battleRewardMode: null } },
