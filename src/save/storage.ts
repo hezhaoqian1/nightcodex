@@ -300,6 +300,7 @@ const MAX_SHRINES = 256;
 const MAX_SANCTUARIES = 64;
 const MAX_BATTLE_ENEMIES = 16;
 const MAX_RELICS = 256;
+const MAX_STARTING_RELICS = 4;
 const MAX_LAST_EVENTS = 512;
 const MAX_CODEX_ENTRIES = 512;
 const MAX_ID_ARRAY_LEN = 256;
@@ -585,14 +586,24 @@ function isConsistentHubLastRunSummary(
     return false;
   }
   const entries = codex?.entries;
-  if (entries === null || entries === undefined || typeof entries !== 'object') {
+  if (
+    entries === null ||
+    entries === undefined ||
+    typeof entries !== 'object' ||
+    Array.isArray(entries)
+  ) {
     return false;
   }
   for (const speciesId of summary.newlyPactedSpeciesIds) {
     const entry = Object.prototype.hasOwnProperty.call(entries, speciesId)
       ? entries[speciesId]
       : undefined;
-    if (entry === undefined || safeNonNegInt(entry.pactedCount) < 1) {
+    if (
+      entry === undefined ||
+      entry === null ||
+      typeof entry !== 'object' ||
+      safeNonNegInt(entry.pactedCount) < 1
+    ) {
       return false;
     }
   }
@@ -2028,8 +2039,8 @@ function isValidRunStateShape(value: unknown): value is RunState {
     if (
       !isValidSafeIdArray(startingRelicIds, true) ||
       startingRelicIds.length < 1 ||
-      startingRelicIds.length > 8 ||
-      !startingRelicIds.every((id) => KNOWN_RELICS_BY_ID.has(id))
+      startingRelicIds.length > MAX_STARTING_RELICS ||
+      !startingRelicIds.every((id) => KNOWN_RELICS_BY_ID.has(id) && seenRelicIds.has(id))
     ) {
       return false;
     }
@@ -2310,8 +2321,27 @@ export function saveMetaProgress(
     Math.max(runsCompleted, safeNonNegInt(meta.runsAttempted)),
   );
 
+  const hasSanitizableCodex =
+    meta.codex !== null &&
+    typeof meta.codex === 'object' &&
+    !Array.isArray(meta.codex) &&
+    meta.codex.entries !== null &&
+    typeof meta.codex.entries === 'object' &&
+    !Array.isArray(meta.codex.entries);
+  const sanitizedCodex: CodexSnapshot =
+    hasSanitizableCodex &&
+    typeof meta.codex.totalSpeciesCount === 'number' &&
+    Number.isFinite(meta.codex.totalSpeciesCount) &&
+    meta.codex.totalSpeciesCount >= 1
+      ? mergeCodexMonotonic(
+          undefined,
+          meta.codex,
+          Math.min(MAX_BOUNDED_RUN_INT, Math.floor(meta.codex.totalSpeciesCount)),
+        )
+      : meta.codex;
+
   const sanitizedForEval: MetaProgress = {
-    codex: meta.codex,
+    codex: sanitizedCodex,
     unlockedRelicIds,
     bestFloor,
     runsCompleted,
@@ -2348,7 +2378,7 @@ export function saveMetaProgress(
     isValidHubLastRunSummary(meta.lastRunSummary) &&
     isConsistentHubLastRunSummary(
       meta.lastRunSummary,
-      meta.codex,
+      sanitizedCodex,
       bestFloor,
       runsCompleted,
       runsAttempted,
@@ -2384,7 +2414,7 @@ export function saveMetaProgress(
   try {
     const hashBody: MetaHashInput = {
       schemaVersion: META_SCHEMA_VERSION,
-      codex: meta.codex,
+      codex: sanitizedCodex,
       unlockedRelicIds,
       bestFloor,
       runsCompleted,
@@ -2404,7 +2434,7 @@ export function saveMetaProgress(
       schemaVersion: META_SCHEMA_VERSION,
       savedAt: safeTimestamp(now),
       metaHash,
-      codex: meta.codex,
+      codex: sanitizedCodex,
       unlockedRelicIds,
       bestFloor,
       runsCompleted,
@@ -2937,6 +2967,7 @@ export function mergeMetaFromRun(
     readonly incrementCompleted?: boolean;
     readonly incrementAttempted?: boolean;
     readonly authoritativeTotalSpecies?: number;
+    readonly content?: ContentPack;
   },
 ): MetaProgress {
   const unlockedRelicIds: string[] = [];
@@ -2962,22 +2993,44 @@ export function mergeMetaFromRun(
       ? options.authoritativeTotalSpecies
       : null;
 
-  return {
-    codex: mergeCodexMonotonic(prev?.codex, state.codex, authoritativeTotal),
+  const mergedCodex = mergeCodexMonotonic(prev?.codex, state.codex, authoritativeTotal);
+  const nextBestFloor = Math.max(
+    safeNonNegInt(prev?.bestFloor ?? 0),
+    safeNonNegInt(state.stats.maxFloorReached),
+    safeNonNegInt(state.floor),
+  );
+  const nextRunsCompleted =
+    safeNonNegInt(prev?.runsCompleted ?? 0) + (options?.incrementCompleted ? 1 : 0);
+  const nextRunsAttempted = Math.max(
+    nextRunsCompleted,
+    safeNonNegInt(prev?.runsAttempted ?? 0) + (options?.incrementAttempted ? 1 : 0),
+  );
+
+  const mergedBase: MetaProgress = {
+    codex: mergedCodex,
     unlockedRelicIds,
-    bestFloor: Math.max(prev?.bestFloor ?? 0, state.stats.maxFloorReached, state.floor),
-    runsCompleted: (prev?.runsCompleted ?? 0) + (options?.incrementCompleted ? 1 : 0),
-    runsAttempted: (prev?.runsAttempted ?? 0) + (options?.incrementAttempted ? 1 : 0),
-    ...(prev?.unlockedStarterIds !== undefined
-      ? { unlockedStarterIds: [...prev.unlockedStarterIds] }
+    bestFloor: nextBestFloor,
+    runsCompleted: nextRunsCompleted,
+    runsAttempted: nextRunsAttempted,
+  };
+
+  const hasV2UnlockFields =
+    prev?.unlockedStarterIds !== undefined ||
+    prev?.unlockedStartingRelicIds !== undefined ||
+    prev?.unlockedDifficultyIds !== undefined ||
+    prev?.unlockedRuleIds !== undefined;
+  const evaluated = hasV2UnlockFields ? evaluateMetaProgress(mergedBase, options?.content) : null;
+
+  return {
+    ...mergedBase,
+    ...(evaluated !== null
+      ? {
+          unlockedStarterIds: evaluated.unlockedStarterIds,
+          unlockedStartingRelicIds: evaluated.unlockedStartingRelicIds,
+          unlockedDifficultyIds: evaluated.unlockedDifficultyIds,
+          unlockedRuleIds: evaluated.unlockedRuleIds,
+        }
       : {}),
-    ...(prev?.unlockedStartingRelicIds !== undefined
-      ? { unlockedStartingRelicIds: [...prev.unlockedStartingRelicIds] }
-      : {}),
-    ...(prev?.unlockedDifficultyIds !== undefined
-      ? { unlockedDifficultyIds: [...prev.unlockedDifficultyIds] }
-      : {}),
-    ...(prev?.unlockedRuleIds !== undefined ? { unlockedRuleIds: [...prev.unlockedRuleIds] } : {}),
     ...(prev?.selectedStarterIds !== undefined
       ? { selectedStarterIds: [...prev.selectedStarterIds] }
       : {}),

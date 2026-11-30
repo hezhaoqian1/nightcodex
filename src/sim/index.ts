@@ -93,6 +93,7 @@ const MIN_DIFFICULTY_MAX_FLOORS = 1;
 const MAX_DIFFICULTY_MAX_FLOORS = 12;
 const MAX_ENCOUNTER_SLOT_SCALE_BP = 50000;
 const MAX_ENCOUNTER_SLOT_EXTRA_SHIELD = 100000;
+const MAX_ENCOUNTER_ENTRY_WEIGHT = 200;
 
 interface ResolvedDifficultyProfile {
   readonly id: string;
@@ -1157,7 +1158,7 @@ function pickWeightedSpeciesId(
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
-    const weight = Math.max(1, Math.min(50, Math.floor(entry.weight)));
+    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
     for (let w = 0; w < weight; w += 1) {
       weighted.push(speciesId);
     }
@@ -1208,7 +1209,7 @@ function buildDungeonConfig(
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
-    const weight = Math.max(1, Math.min(50, Math.floor(entry.weight)));
+    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
     if (entry.tier === 'boss') {
       bossEntries.push(entry);
     } else if (entry.tier === 'elite') {
