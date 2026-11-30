@@ -3176,7 +3176,8 @@ export function prewarmCreatureRenderer(
         targetCtx.clip();
       }
       for (const spec of specs) {
-        const warmSpec = spec.hitFlash ? { ...spec, hitFlash: 0 } : spec;
+        const warmSpec =
+          spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
         for (const size of validSizes) {
           const key = `${spec.speciesId}|${spec.clan}|${spec.element}|${spec.isBoss ? 1 : 0}|${Math.round(size)}`;
           if (seen.has(key)) {
@@ -3225,8 +3226,10 @@ export function prewarmCreatureRenderer(
         continue;
       }
       seen.add(key);
+      const warmSpec =
+        spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
       ctx.clearRect(0, 0, dim, dim);
-      drawCreature(ctx, spec, dim / 2, dim / 2, minimalSize, 0);
+      drawCreature(ctx, warmSpec, dim / 2, dim / 2, minimalSize, 0);
       warmed += 1;
     }
   } finally {

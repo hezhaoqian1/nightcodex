@@ -555,6 +555,77 @@ describe('R16 [P2] 2.1: creatures.ts bounded LRU gradient cache & targetCtx prew
     expect(activeDom.createdCanvases[0]!.height).toBe(0);
   });
 
+  it('strips hitFlash and undiscovered in targetCtx prewarm so sharedFlashScratch is never spawned and full-pass gradients are warmed', () => {
+    activeDom = installCanvasDom();
+    disposeCreatureCaches();
+
+    const flashedSpecs: readonly CreatureRenderSpec[] = [
+      {
+        speciesId: 'r16_flash_ember',
+        clan: 'ember',
+        element: 'fire',
+        hitFlash: 0.8,
+        undiscovered: true,
+      },
+      {
+        speciesId: 'r16_flash_seal',
+        clan: 'seal',
+        element: 'earth',
+        hitFlash: 0.8,
+      },
+    ];
+
+    const stageSpy = createSpyCanvas2D();
+    const warmedTarget = prewarmCreatureRenderer(flashedSpecs, [64, 128], stageSpy.ctx);
+    expect(warmedTarget).toBe(4);
+    expect(activeDom.createdCanvases).toHaveLength(0);
+    expect(stageSpy.getTotalGradCalls()).toBeGreaterThan(0);
+
+    // Subsequent discovered, non-flashing drawCreature calls must hit prewarmed targetCtx gradients with 0 rebuilds
+    const gradsAfterTargetPrewarm = stageSpy.getTotalGradCalls();
+    for (const spec of flashedSpecs) {
+      const normalSpec: CreatureRenderSpec = {
+        speciesId: spec.speciesId,
+        clan: spec.clan,
+        element: spec.element,
+      };
+      drawCreature(stageSpy.ctx, normalSpec, 100, 100, 64, 0.2);
+      drawCreature(stageSpy.ctx, normalSpec, 100, 100, 128, 0.2);
+    }
+    expect(stageSpy.getTotalGradCalls()).toBe(gradsAfterTargetPrewarm);
+  });
+
+  it('strips hitFlash and undiscovered in fallback no-targetCtx prewarm so sharedFlashScratch is never spawned or leaked', () => {
+    activeDom = installCanvasDom();
+    disposeCreatureCaches();
+
+    const flashedSpecs: readonly CreatureRenderSpec[] = [
+      {
+        speciesId: 'r16_fallback_flash_ember',
+        clan: 'ember',
+        element: 'fire',
+        hitFlash: 0.8,
+        undiscovered: true,
+      },
+      {
+        speciesId: 'r16_fallback_flash_seal',
+        clan: 'seal',
+        element: 'earth',
+        hitFlash: 0.8,
+      },
+    ];
+
+    const warmedFallback = prewarmCreatureRenderer(flashedSpecs, [42, 64, 128]);
+    expect(warmedFallback).toBe(2);
+    // Must allocate ONLY the single temporary scratch canvas (zeroed on exit), NEVER sharedFlashScratch!
+    expect(activeDom.createdCanvases).toHaveLength(1);
+    const scratch = activeDom.createdCanvases[0]!;
+    expect(scratch.width).toBe(0);
+    expect(scratch.height).toBe(0);
+    // Full-pass gradients were exercised on scratch (undiscovered: true would skip ink/jade/rim gradients)
+    expect(scratch.spy.getTotalGradCalls()).toBeGreaterThan(0);
+  });
+
   it('enforces MAX_CACHED_GRADIENTS_PER_CTX >= 512 and single-entry eviction (no cache.clear()) in src/render/creatures.ts', () => {
     const src = fs.readFileSync(path.resolve(__dirname, '../src/render/creatures.ts'), 'utf8');
     const maxMatch = /const\s+MAX_CACHED_GRADIENTS_PER_CTX\s*=\s*(\d+)/.exec(src);
