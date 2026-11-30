@@ -567,7 +567,7 @@
   gap: 2px;
   padding: 0 4px;
   border-radius: 2px;
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   background: var(--nc-ink-deep);
   color: var(--nc-text-secondary);
   font-size: var(--nc-fs-xs);
@@ -1511,9 +1511,11 @@
 
 .nc-relic-panel--empty {
   min-width: auto;
-  padding: 6px 12px;
+  padding: 5px 10px 5px 12px;
   gap: 0;
-  opacity: 0.9;
+  opacity: 0.96;
+  background: rgba(18, 24, 40, 0.88);
+  border-color: rgba(101, 123, 168, 0.82);
 }
 
 .nc-relic-header {
@@ -1535,6 +1537,18 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   white-space: nowrap;
+}
+
+.nc-relic-panel--empty .nc-relic-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--nc-radius);
+  border: 1px dashed rgba(226, 164, 79, 0.72);
+  background: rgba(18, 24, 40, 0.72);
+  color: var(--nc-text-secondary);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
 }
 
 .nc-relic-list {
@@ -2954,7 +2968,7 @@
 
 .nc-codex-section--skipped .nc-codex-section-head {
   background: rgba(44, 24, 30, 0.52);
-  border-color: rgba(230, 141, 128, 0.62);
+  border-color: rgba(230, 141, 128, 0.84);
   border-left-color: var(--nc-danger-coral);
 }
 
@@ -3068,7 +3082,7 @@
 }
 
 .nc-codex-card--seen .nc-codex-card-stage {
-  border-color: var(--nc-amber-muted);
+  border-color: var(--nc-amber-primary);
   background: radial-gradient(circle at 50% 45%, rgba(226, 164, 79, 0.22) 0%, var(--nc-bg-abyss) 78%);
 }
 
@@ -3416,6 +3430,10 @@
   box-shadow:
     inset 0 0 0 1px var(--nc-jade-dark),
     0 20px 52px rgba(11, 15, 26, 0.86);
+}
+
+.nc-shrine-modal.nc-shrine-modal--compact {
+  width: min(700px, calc(100% - 32px));
 }
 
 .nc-shrine-header {
@@ -4424,6 +4442,23 @@
     text-overflow: clip;
   }
 
+  .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-popover-impact {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+
+  .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-impact-effect {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-desc {
+    flex-shrink: 0;
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+
   .nc-skill-popover--has-impact .nc-skill-pop-desc {
     line-height: 1.28;
     -webkit-line-clamp: 2;
@@ -4960,9 +4995,36 @@
     --nc-safe-pad: clamp(20px, 3vw, 48px);
   }
 
+  .nc-topbar {
+    gap: 16px;
+    border-bottom-color: rgba(101, 123, 168, 0.88);
+    box-shadow:
+      inset 0 -1px 0 var(--nc-border-subtle),
+      0 4px 14px rgba(11, 15, 26, 0.42);
+  }
+
+  .nc-topbar-left,
+  .nc-topbar-right {
+    gap: 8px;
+  }
+
+  .nc-topbar-right .nc-btn {
+    min-height: 32px;
+    padding: 4px 12px;
+  }
+
   .nc-minimap-panel {
     width: 236px;
     padding: 10px;
+  }
+
+  .nc-floor-telemetry {
+    width: 100%;
+    justify-content: space-between;
+    padding-top: 6px;
+    margin-top: 2px;
+    border-top: 1px solid rgba(90, 108, 140, 0.38);
+    gap: 4px 6px;
   }
 
   .nc-party-strip {
@@ -4977,6 +5039,18 @@
 
   .nc-relic-panel {
     max-width: 540px;
+  }
+
+  .nc-relic-panel--empty {
+    padding: 7px 12px 7px 14px;
+  }
+
+  .nc-relic-panel--empty .nc-relic-header {
+    gap: 10px;
+  }
+
+  .nc-relic-panel--empty .nc-relic-count {
+    padding: 3px 10px;
   }
 
   .nc-codex-modal {
@@ -5008,6 +5082,10 @@
     width: min(1020px, 100%);
     padding: 24px 28px;
     gap: 16px;
+  }
+
+  .nc-shrine-modal.nc-shrine-modal--compact {
+    width: min(760px, calc(100% - 40px));
   }
 
   .nc-sanctuary-modal,
@@ -5140,11 +5218,16 @@
     color 120ms var(--nc-ease-ink);
 }
 
-.nc-codex-search-clear:hover,
+.nc-codex-search-clear:hover {
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
+}
+
 .nc-codex-search-clear:focus-visible {
   background: var(--nc-bg-elevated);
   color: var(--nc-amber-bright);
-  outline: none;
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 1px;
 }
 
 .nc-codex-weakness-chip {
@@ -5204,14 +5287,59 @@
   }
 }
 
+@media (max-width: 1220px) {
+  .nc-skill-popover {
+    left: 0;
+    right: auto;
+    bottom: calc(100% + 8px);
+    width: min(458px, 100%);
+  }
+}
+
 @media (max-width: 1120px), (max-height: 680px) {
   .nc-codex-search-input {
     width: 148px;
   }
 
+  .nc-codex-guide-bar {
+    padding: 6px 14px;
+  }
+
+  .nc-bottom-region {
+    bottom: 6px;
+    gap: 8px;
+  }
+
+  .nc-binding-bar {
+    padding: 4px 8px;
+    gap: 3px;
+  }
+
   .nc-party-slot {
     min-height: 94px;
-    padding: 6px 8px;
+    padding: 5px 8px 4px;
+  }
+
+  .nc-party-slot--active {
+    transform: none;
+  }
+
+  .nc-active-seal {
+    top: -6px;
+    height: 17px;
+    line-height: 17px;
+  }
+
+  .nc-slot-content {
+    gap: 2px;
+  }
+
+  .nc-slot-status-row {
+    max-height: 40px;
+  }
+
+  .nc-relic-list {
+    max-height: 66px;
   }
 
   .nc-coach-strip--battle {
@@ -5222,6 +5350,13 @@
   .nc-battle-actions--dense {
     flex-wrap: wrap;
     row-gap: 3px;
+    padding-top: 3px;
+  }
+
+  .nc-battle-actions--dense .nc-battle-action-btn {
+    min-height: 22px;
+    padding: 1px 4px;
+    line-height: 18px;
   }
 }
 

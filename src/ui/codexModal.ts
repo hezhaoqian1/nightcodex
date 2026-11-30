@@ -2047,9 +2047,15 @@ export function mountCodexModal(
       return;
     }
     const pruned = pruneBoundFromSkipped(codex);
-    const nextSig = computeCodexSignature(codex);
     currentCodex = codex;
-    if (openState && (pruned || nextSig !== lastCodexSignature)) {
+    if (!openState) {
+      if (pruned) {
+        lastCodexSignature = '';
+      }
+      return;
+    }
+    const nextSig = computeCodexSignature(codex);
+    if (pruned || nextSig !== lastCodexSignature) {
       lastCodexSignature = nextSig;
       renderCodexView();
     }
