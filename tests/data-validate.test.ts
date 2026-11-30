@@ -67,7 +67,7 @@ describe('CodexDataset static validation', () => {
     expect(result.summary.skillCount).toBe(108);
     expect(result.summary.relicCount).toBe(72);
     expect(result.summary.affixCount).toBe(72);
-    expect(result.summary.encounterCount).toBe(80);
+    expect(result.summary.encounterCount).toBe(96);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -1234,9 +1234,9 @@ describe('CodexDataset static validation', () => {
   // Batch 5C-2 Encounters Expansion (65 -> 80) Guardrails
   // =========================================================================
   it('enforces Batch 5C-2 80-encounter monotonic curve, unique global pairings, zero R15 habitat drift, and poetic 4-char names', () => {
-    expect(CODEX_DATASET.encounters).toHaveLength(80);
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(80);
 
-    const batch5c2 = CODEX_DATASET.encounters.slice(65);
+    const batch5c2 = CODEX_DATASET.encounters.slice(65, 80);
     expect(batch5c2).toHaveLength(15);
 
     // 1. ZERO new Floor 1 encounters, ZERO new Floor 3 bosses, ZERO new Floor 5 elites
@@ -1344,6 +1344,129 @@ describe('CodexDataset static validation', () => {
       }
     }
     expect(habitatDrift, 'Batch 5C-2 must cause zero species habitat drift across all 48 species').toEqual([]);
+  });
+
+  // =========================================================================
+  // Batch 5D-2 Encounters Expansion (80 -> 96) Guardrails
+  // =========================================================================
+  it('enforces Batch 5D-2 96-encounter monotonic curve, R14 contracts, unique global pairings, zero habitat drift, and poetic 4-char names', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(96);
+
+    const batch5d2 = CODEX_DATASET.encounters.slice(80);
+    expect(batch5d2).toHaveLength(16);
+
+    // 1. ZERO new Floor 1 encounters, ZERO new Floor 3 bosses, ZERO new Floor 5 elites, at most 1 new F2/F3 elite
+    expect(batch5d2.filter((e) => e.floorMin === 1)).toEqual([]);
+    expect(batch5d2.filter((e) => e.kind === 'boss')).toEqual([]);
+    expect(batch5d2.filter((e) => e.kind === 'elite' && e.floorMax >= 5)).toEqual([]);
+    expect(batch5d2.filter((e) => e.kind === 'elite').length).toBeLessThanOrEqual(1);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 1)).toHaveLength(11);
+    expect(CODEX_DATASET.encounters.filter((e) => e.kind === 'boss')).toHaveLength(3);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 5 && e.kind === 'elite')).toHaveLength(2);
+
+    // 2. Exact R10 monotonic levelScale, extraShield, weight [2..10] for normals, R14 reward/evade contracts, and poetic 4-char names
+    const expectedNormalScaleBySpan: Readonly<Record<string, readonly [number, number]>> = {
+      '2..2': [0.5, 0.43],
+      '2..3': [0.5, 0.43],
+      '3..3': [0.51, 0.44],
+      '3..4': [0.52, 0.45],
+      '4..4': [0.53, 0.46],
+      '4..5': [0.54, 0.46],
+      '5..5': [0.54, 0.46],
+    };
+    const poeticFourCharRe = /^[\u4e00-\u9fff]{4}$/;
+    const bannedSlang = ['N费', '大招', '开大', '收编', '刮痧', '奶起全队', '暴毙', '脆皮', '平砍', '秒杀', '人权卡', '逃课遗物'];
+
+    for (const enc of batch5d2) {
+      expect(enc.name, `${enc.id} (${enc.name}) must be a poetic 4-char Chinese name`).toMatch(poeticFourCharRe);
+      expect(findForbiddenTerm(enc.name), `${enc.id} must have zero forbidden terms`).toBeNull();
+      for (const slang of bannedSlang) {
+        expect(enc.name.includes(slang), `${enc.id} must not use modern slang "${slang}"`).toBe(false);
+      }
+      expect(enc.enemies).toHaveLength(2);
+      const front = enc.enemies[0]!;
+      const back = enc.enemies[1]!;
+      expect(front.row).toBe('front');
+      expect(back.row).toBe('back');
+      expect(front.speciesId).not.toBe(back.speciesId);
+
+      if (enc.kind === 'elite') {
+        expect(enc.floorMin).toBe(3);
+        expect(enc.floorMax).toBe(3);
+        expect(front.levelScale).toBe(0.58);
+        expect(back.levelScale).toBe(0.5);
+        expect(front.extraShield ?? 0).toBeGreaterThanOrEqual(4);
+        expect(front.extraShield ?? 0).toBeLessThanOrEqual(5);
+        expect(back.extraShield ?? 0).toBeLessThanOrEqual(2);
+        expect(enc.allowEvade).toBe(true);
+        expect(enc.rewardRelicChoices).toBe(2);
+      } else {
+        expect(enc.kind).toBe('normal');
+        expect(enc.weight, `${enc.id} normal weight must stay in [2..10]`).toBeGreaterThanOrEqual(2);
+        expect(enc.weight, `${enc.id} normal weight must stay in [2..10]`).toBeLessThanOrEqual(10);
+        const spanKey = `${String(enc.floorMin)}..${String(enc.floorMax)}`;
+        const expected = expectedNormalScaleBySpan[spanKey];
+        expect(expected, `${enc.id} span ${spanKey} must sit on Floors 2..5`).toBeDefined();
+        if (expected !== undefined) {
+          expect(front.levelScale, `${enc.id} front levelScale`).toBe(expected[0]);
+          expect(back.levelScale, `${enc.id} back levelScale`).toBe(expected[1]);
+        }
+        expect(front.extraShield ?? 0, `${enc.id} normal front extraShield <= 4`).toBeLessThanOrEqual(4);
+        expect(back.extraShield ?? 0, `${enc.id} normal back extraShield === 0`).toBe(0);
+        if (enc.floorMin <= 3 && enc.floorMax >= 2) {
+          expect(enc.rewardRelicChoices, `${enc.id} covering F2/F3 must grant rewardRelicChoices >= 1`).toBeGreaterThanOrEqual(1);
+        }
+        if (enc.floorMin <= 4) {
+          expect(enc.allowEvade, `${enc.id} covering F2/F3/F4 (incl. F4..5) must allow evade`).toBe(true);
+        }
+        if (enc.floorMin === 5) {
+          expect(enc.allowEvade, `${enc.id} pure Floor 5 must disallow evade`).toBe(false);
+        }
+        if (enc.floorMax === 5) {
+          expect(enc.rewardRelicChoices, `${enc.id} covering Floor 5 must not drop phantom relics`).toBe(0);
+        }
+      }
+    }
+
+    // 3. Globally unique names & unordered enemy pairs across ALL 96 encounters
+    const seenNames = new Set<string>();
+    const dupNames: string[] = [];
+    const seenPairs = new Map<string, string>();
+    const dupPairs: string[] = [];
+    for (const enc of CODEX_DATASET.encounters) {
+      if (seenNames.has(enc.name)) dupNames.push(`${enc.id}(${enc.name})`);
+      else seenNames.add(enc.name);
+      const pairKey = enc.enemies.map((s) => s.speciesId).slice().sort().join('+');
+      const prev = seenPairs.get(pairKey);
+      if (prev !== undefined) {
+        dupPairs.push(`${prev} == ${enc.id} (${pairKey})`);
+      } else {
+        seenPairs.set(pairKey, enc.id);
+      }
+    }
+    expect(dupNames, 'All 96 encounters must have globally unique names').toEqual([]);
+    expect(dupPairs, 'All 96 encounters must have globally unique unordered enemy pairs').toEqual([]);
+
+    // 4. Zero species habitat drift across ALL 48 species on EVERY floor f in [floorMin, floorMax] vs base 80
+    const baseSpeciesFloors = new Map<string, Set<number>>();
+    for (const enc of CODEX_DATASET.encounters.slice(0, 80)) {
+      for (const slot of enc.enemies) {
+        const set = baseSpeciesFloors.get(slot.speciesId) ?? new Set<number>();
+        for (let f = enc.floorMin; f <= enc.floorMax; f += 1) set.add(f);
+        baseSpeciesFloors.set(slot.speciesId, set);
+      }
+    }
+    const habitatDrift: string[] = [];
+    for (const enc of batch5d2) {
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        for (const slot of enc.enemies) {
+          if (!baseSpeciesFloors.get(slot.speciesId)?.has(f)) {
+            habitatDrift.push(`${enc.id}: ${slot.speciesId} on F${String(f)}`);
+          }
+        }
+      }
+    }
+    expect(habitatDrift, 'Batch 5D-2 must cause zero species habitat drift across all 48 species').toEqual([]);
   });
 
   // =========================================================================

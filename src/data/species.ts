@@ -149,7 +149,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'uncommon',
     role: 'support',
     preferredRow: 'back',
-    stats: { hp: 102, atk: 15, def: 13, spd: 15 },
+    stats: { hp: 106, atk: 15, def: 12, spd: 16 },
     startingShield: 10,
     skillIds: ['echo_ripple', 'echo_lullaby', 'uni_night_tide'],
     weaknessNote: '惧土行封井（1.35倍）；攻击力低迷且缺少独立终结手段，队友折损后陷入残局单挑会彻底失去压制力。',

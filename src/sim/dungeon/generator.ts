@@ -21,6 +21,8 @@ import {
 } from './themes';
 import type { BossHallSpec, FloorStructuralProfile } from './themes';
 import type {
+  AltarKind,
+  AltarNode,
   DungeonConfig,
   DungeonFloor,
   DungeonRng,
@@ -1308,6 +1310,54 @@ function selectTrapKind(
   const pool = TRAP_KIND_POOLS[normalizeCampaignFloor(floorIndex)];
   const idx = ((layoutHash + trapOrdinal) >>> 0) % pool.length;
   return pool[idx] ?? 'spike_plate';
+}
+
+const ALTAR_KIND_POOLS: Readonly<Record<1 | 2 | 3 | 4 | 5, readonly AltarKind[]>> = {
+  1: ['charge_pact', 'charge_pact', 'vitality_pact', 'vitality_pact', 'sight_pact'],
+  2: ['sight_pact', 'sight_pact', 'charge_pact', 'vitality_pact'],
+  3: ['vitality_pact', 'charge_pact', 'vitality_pact', 'sight_pact'],
+  4: ['vitality_pact', 'sight_pact', 'charge_pact', 'vitality_pact', 'sight_pact'],
+  5: ['charge_pact', 'vitality_pact', 'sight_pact', 'charge_pact', 'vitality_pact'],
+};
+
+const ALTAR_HP_COST_PCT: Readonly<Record<AltarKind, number>> = {
+  charge_pact: 15,
+  vitality_pact: 20,
+  sight_pact: 25,
+};
+
+function computeAltarLayoutHash(
+  floorIndex: number,
+  roomCount: number,
+  playerPos: Point,
+  stairsPos: Point,
+  altarPos: Point,
+): number {
+  let h = 2166136261;
+  const mix = (v: number): void => {
+    h ^= v | 0;
+    h = Math.imul(h, 16777619);
+  };
+  mix(floorIndex);
+  mix(roomCount);
+  mix(playerPos.x);
+  mix(playerPos.y);
+  mix(stairsPos.x);
+  mix(stairsPos.y);
+  mix(altarPos.x);
+  mix(altarPos.y);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function selectAltarKind(floorIndex: number, layoutHash: number): AltarKind {
+  const pool = ALTAR_KIND_POOLS[normalizeCampaignFloor(floorIndex)];
+  const idx = (layoutHash >>> 0) % pool.length;
+  return pool[idx] ?? 'vitality_pact';
 }
 
 /**
@@ -3189,6 +3239,165 @@ export function generateDungeonFloor(
     }
   }
 
+  // 9.5. Optional deterministic Blood-Pact Altar placement (zero extra RNG; omitted unless opted in).
+  let altars: readonly AltarNode[] | undefined;
+  if (config?.includeAltar === true) {
+    const isFreeAltarTile = (p: Point): boolean => {
+      if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) {
+        return false;
+      }
+      if (pointInRoom(p, spawnRoom) || pointInRoom(p, stairsRoom)) {
+        return false;
+      }
+      const idx = p.y * width + p.x;
+      if (tiles[idx] !== 'floor') {
+        return false;
+      }
+      return occupied[idx] === 0 && (distFromSpawn[idx] ?? -1) >= 0;
+    };
+
+    let maxWalkDist = 0;
+    for (let i = 0; i < distFromSpawn.length; i++) {
+      const d = distFromSpawn[i] ?? -1;
+      if (d > maxWalkDist) {
+        maxWalkDist = d;
+      }
+    }
+
+    const minEncounterManhattan = (p: Point): number => {
+      let minDist = Number.MAX_SAFE_INTEGER;
+      for (const enc of encounters) {
+        if (enc.resolved) continue;
+        const d = manhattan(p, enc.pos);
+        if (d < minDist) {
+          minDist = d;
+        }
+      }
+      return minDist;
+    };
+
+    interface AltarCandidate {
+      readonly room: Room;
+      readonly pos: Point;
+      readonly tier: number;
+      readonly targetDistDiff: number;
+      readonly spatialHash: number;
+    }
+
+    const altarCandidates: AltarCandidate[] = [];
+    for (const room of outputRooms) {
+      if (
+        room.kind !== 'normal' ||
+        room.id === spawnRoom.id ||
+        room.id === stairsRoom.id
+      ) {
+        continue;
+      }
+      if (
+        (sanctuaries !== undefined &&
+          sanctuaries.some((s) => pointInRoom(s.pos, room))) ||
+        (vaults !== undefined && vaults.some((v) => pointInRoom(v.pos, room))) ||
+        shrines.some((s) => pointInRoom(s.pos, room))
+      ) {
+        continue;
+      }
+
+      const centerFree = isFreeAltarTile(room.center);
+      let candidatePos: Point | undefined;
+      if (centerFree) {
+        candidatePos = { x: room.center.x, y: room.center.y };
+      } else {
+        let bestSafe = false;
+        let bestCenterDist = Number.MAX_SAFE_INTEGER;
+        let bestEncDist = -1;
+        for (let y = room.y; y < room.y + room.height; y++) {
+          for (let x = room.x; x < room.x + room.width; x++) {
+            const p: Point = { x, y };
+            if (!isFreeAltarTile(p)) {
+              continue;
+            }
+            const centerDist = manhattan(p, room.center);
+            const encDist = minEncounterManhattan(p);
+            const safeFromEnc = encDist >= 2;
+            if (
+              candidatePos === undefined ||
+              (safeFromEnc && !bestSafe) ||
+              (safeFromEnc === bestSafe &&
+                (centerDist < bestCenterDist ||
+                  (centerDist === bestCenterDist && encDist > bestEncDist)))
+            ) {
+              bestSafe = safeFromEnc;
+              bestCenterDist = centerDist;
+              bestEncDist = encDist;
+              candidatePos = p;
+            }
+          }
+        }
+      }
+
+      if (candidatePos === undefined) {
+        continue;
+      }
+
+      const flankable = countRoomDoorways(tiles, width, height, room) >= 2;
+      const tier = centerFree ? (flankable ? 0 : 1) : flankable ? 2 : 3;
+      const walkDist = distFromSpawn[candidatePos.y * width + candidatePos.x] ?? 0;
+      // Exact integer form of 5 * |walkDist - 0.60 * maxWalkDist|
+      const targetDistDiff = Math.abs(walkDist * 5 - maxWalkDist * 3);
+      const spatialHash =
+        ((room.center.x * 73856093) ^
+          (room.center.y * 19349663) ^
+          (stairsPos.x * 83492791)) >>>
+        0;
+
+      altarCandidates.push({
+        room,
+        pos: candidatePos,
+        tier,
+        targetDistDiff,
+        spatialHash,
+      });
+    }
+
+    altarCandidates.sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.targetDistDiff !== b.targetDistDiff) {
+        return a.targetDistDiff - b.targetDistDiff;
+      }
+      if (a.spatialHash !== b.spatialHash) {
+        return a.spatialHash - b.spatialHash;
+      }
+      return a.room.id - b.room.id;
+    });
+
+    const chosenAltar = altarCandidates[0];
+    if (chosenAltar !== undefined) {
+      occupied[chosenAltar.pos.y * width + chosenAltar.pos.x] = 1;
+      outputRooms = outputRooms.map((r) =>
+        r.id === chosenAltar.room.id ? { ...r, kind: 'altar' } : r,
+      );
+      const layoutHash = computeAltarLayoutHash(
+        floorIndex,
+        outputRooms.length,
+        playerPos,
+        stairsPos,
+        chosenAltar.pos,
+      );
+      const kind = selectAltarKind(floorIndex, layoutHash);
+      altars = [
+        {
+          id: `altar_f${floorIndex}_0`,
+          pos: chosenAltar.pos,
+          kind,
+          used: false,
+          hpCostPct: ALTAR_HP_COST_PCT[kind],
+        },
+      ];
+    } else {
+      altars = [];
+    }
+  }
+
   // 10. Optional deterministic risk-choice trap corridor placement (zero extra RNG; omitted unless opted in).
   let traps: readonly TrapNode[] | undefined;
   if (config?.includeTraps === true) {
@@ -3216,6 +3425,11 @@ export function generateDungeonFloor(
     if (vaults !== undefined) {
       for (const vault of vaults) {
         requiredTargetSet.add(vault.pos.y * width + vault.pos.x);
+      }
+    }
+    if (altars !== undefined) {
+      for (const altar of altars) {
+        requiredTargetSet.add(altar.pos.y * width + altar.pos.x);
       }
     }
     for (const room of outputRooms) {
@@ -3418,7 +3632,7 @@ export function generateDungeonFloor(
     }
 
     // Protected rooms whose doorways must stay trap-free:
-    // spawnRoom, stairsRoom (incl. 3F/5F Boss Hall), vault rooms, and sanctuary rooms.
+    // spawnRoom, stairsRoom (incl. 3F/5F Boss Hall), vault rooms, sanctuary rooms, and altar rooms.
     const protectedRooms: MutableRoom[] = [];
     for (const room of rooms) {
       const hasVault =
@@ -3426,11 +3640,14 @@ export function generateDungeonFloor(
       const hasSanctuary =
         sanctuaries !== undefined &&
         sanctuaries.some((s) => pointInRoom(s.pos, room));
+      const hasAltar =
+        altars !== undefined && altars.some((a) => pointInRoom(a.pos, room));
       if (
         room.id === spawnRoom.id ||
         room.id === stairsRoom.id ||
         hasVault ||
-        hasSanctuary
+        hasSanctuary ||
+        hasAltar
       ) {
         protectedRooms.push(room);
       }
@@ -3843,6 +4060,7 @@ export function generateDungeonFloor(
     shrines,
     ...(sanctuaries !== undefined ? { sanctuaries } : {}),
     ...(vaults !== undefined ? { vaults } : {}),
+    ...(altars !== undefined ? { altars } : {}),
     ...(traps !== undefined ? { traps } : {}),
     visionRadius,
     visible,

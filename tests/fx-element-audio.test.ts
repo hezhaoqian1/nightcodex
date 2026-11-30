@@ -1,0 +1,2174 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AUDIO_GAIN_DEFAULTS,
+  CombatBurstLimiter,
+  NightcodexAudio,
+  PENTATONIC_D_HZ,
+  type CombatAudioRelation,
+  type CombatAudioTier,
+  type ElementalCombatSfxParams,
+} from '../src/audio/synth';
+import {
+  DEFAULT_COMBAT_BURST_LIMITER_CONFIG,
+  buildElementalCombatVoice,
+  buildLevelUpVoice,
+  isValidElementId,
+  resolveCombatPriority,
+} from '../src/audio/elementSfx';
+import type { ElementId } from '../src/render/palette';
+
+type ParamEventKind =
+  | 'setValueAtTime'
+  | 'linearRampToValueAtTime'
+  | 'exponentialRampToValueAtTime'
+  | 'cancelAndHoldAtTime'
+  | 'cancelScheduledValues';
+
+interface RecordedParamEvent {
+  readonly kind: ParamEventKind;
+  readonly value: number | null;
+  readonly time: number;
+}
+
+interface ScheduledPoint {
+  readonly kind: 'set' | 'linear' | 'exp' | 'hold';
+  readonly value: number;
+  readonly time: number;
+}
+
+class MockAudioParam {
+  public readonly name: string;
+  public readonly events: RecordedParamEvent[] = [];
+  public cancelAndHoldAtTime?: (cancelTime: number) => MockAudioParam;
+
+  private readonly getCurrentTime: () => number;
+  private intrinsicValue: number;
+  private schedule: ScheduledPoint[] = [];
+
+  constructor(
+    name: string,
+    defaultValue: number,
+    getCurrentTime: () => number,
+    omitCancelAndHold = false,
+  ) {
+    this.name = name;
+    this.intrinsicValue = defaultValue;
+    this.getCurrentTime = getCurrentTime;
+
+    if (!omitCancelAndHold) {
+      this.cancelAndHoldAtTime = (cancelTime: number): MockAudioParam => {
+        if (!Number.isFinite(cancelTime) || cancelTime < 0) {
+          throw new RangeError(`Invalid cancelAndHoldAtTime(${cancelTime}) on ${this.name}`);
+        }
+        const held = this.evaluateAt(cancelTime);
+        const firstCancelled = this.schedule.find((pt) => pt.time > cancelTime);
+        const hasPreceding = this.schedule.some((pt) => pt.time < cancelTime);
+        const heldKind: ScheduledPoint['kind'] =
+          hasPreceding &&
+          firstCancelled !== undefined &&
+          (firstCancelled.kind === 'linear' || firstCancelled.kind === 'exp')
+            ? firstCancelled.kind
+            : 'hold';
+        this.schedule = this.schedule.filter((pt) => pt.time <= cancelTime);
+        this.insertPoint({ kind: heldKind, value: held, time: cancelTime });
+        this.events.push({ kind: 'cancelAndHoldAtTime', value: null, time: cancelTime });
+        return this;
+      };
+    }
+  }
+
+  public get value(): number {
+    return this.evaluateAt(this.getCurrentTime());
+  }
+
+  public set value(next: number) {
+    if (!Number.isFinite(next)) {
+      throw new RangeError(`Invalid AudioParam.value (${next}) on ${this.name}`);
+    }
+    this.intrinsicValue = next;
+  }
+
+  public setValueAtTime(value: number, startTime: number): MockAudioParam {
+    if (!Number.isFinite(value) || !Number.isFinite(startTime) || startTime < 0) {
+      throw new RangeError(`Invalid setValueAtTime(${value}, ${startTime}) on ${this.name}`);
+    }
+    this.insertPoint({ kind: 'set', value, time: startTime });
+    this.events.push({ kind: 'setValueAtTime', value, time: startTime });
+    return this;
+  }
+
+  public linearRampToValueAtTime(value: number, endTime: number): MockAudioParam {
+    if (!Number.isFinite(value) || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(
+        `Invalid linearRampToValueAtTime(${value}, ${endTime}) on ${this.name}`,
+      );
+    }
+    this.insertPoint({ kind: 'linear', value, time: endTime });
+    this.events.push({ kind: 'linearRampToValueAtTime', value, time: endTime });
+    return this;
+  }
+
+  public exponentialRampToValueAtTime(value: number, endTime: number): MockAudioParam {
+    if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(
+        `Invalid exponentialRampToValueAtTime(${value}, ${endTime}) on ${this.name}`,
+      );
+    }
+    const prevValue = this.getPrecedingValueBefore(endTime);
+    if (prevValue <= 0) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime(${value}, ${endTime}) on ${this.name} requires positive preceding value, got ${prevValue}`,
+      );
+    }
+    this.insertPoint({ kind: 'exp', value, time: endTime });
+    this.events.push({ kind: 'exponentialRampToValueAtTime', value, time: endTime });
+    return this;
+  }
+
+  public cancelScheduledValues(cancelTime: number): MockAudioParam {
+    if (!Number.isFinite(cancelTime) || cancelTime < 0) {
+      throw new RangeError(`Invalid cancelScheduledValues(${cancelTime}) on ${this.name}`);
+    }
+    this.schedule = this.schedule.filter((pt) => pt.time < cancelTime);
+    this.events.push({ kind: 'cancelScheduledValues', value: null, time: cancelTime });
+    return this;
+  }
+
+  public evaluateAt(timeSec: number): number {
+    const safeTime = Number.isFinite(timeSec) && timeSec >= 0 ? timeSec : 0;
+    let prevValue = this.intrinsicValue;
+    let prevTime = 0;
+
+    for (const point of this.schedule) {
+      if (point.time <= safeTime) {
+        prevValue = point.value;
+        prevTime = point.time;
+        continue;
+      }
+      if (point.kind === 'linear') {
+        if (point.time <= prevTime) {
+          return point.value;
+        }
+        const frac = (safeTime - prevTime) / (point.time - prevTime);
+        return prevValue + (point.value - prevValue) * frac;
+      }
+      if (point.kind === 'exp') {
+        if (point.time <= prevTime || prevValue <= 0 || point.value <= 0) {
+          return point.value;
+        }
+        const frac = (safeTime - prevTime) / (point.time - prevTime);
+        return prevValue * Math.pow(point.value / prevValue, frac);
+      }
+      return prevValue;
+    }
+
+    return prevValue;
+  }
+
+  private getPrecedingValueBefore(endTime: number): number {
+    let prevValue = this.intrinsicValue;
+    for (const point of this.schedule) {
+      if (point.time <= endTime) {
+        prevValue = point.value;
+      } else {
+        break;
+      }
+    }
+    return prevValue;
+  }
+
+  private insertPoint(point: ScheduledPoint): void {
+    this.schedule.push(point);
+    this.schedule.sort((a, b) => a.time - b.time);
+  }
+}
+
+type ConnectionTarget = MockAudioNode | MockAudioParam;
+type MockNodeKind =
+  | 'destination'
+  | 'gain'
+  | 'compressor'
+  | 'biquadFilter'
+  | 'oscillator'
+  | 'bufferSource';
+
+class MockAudioNode {
+  public readonly nodeKind: MockNodeKind;
+  public readonly activeConnections = new Set<ConnectionTarget>();
+  public readonly connectionHistory: ConnectionTarget[] = [];
+  public disconnectCount = 0;
+
+  constructor(nodeKind: MockNodeKind) {
+    this.nodeKind = nodeKind;
+  }
+
+  public connect<T extends ConnectionTarget>(destination: T): T {
+    this.activeConnections.add(destination);
+    this.connectionHistory.push(destination);
+    return destination;
+  }
+
+  public disconnect(): void {
+    this.disconnectCount += 1;
+    this.activeConnections.clear();
+  }
+}
+
+class MockDestinationNode extends MockAudioNode {
+  constructor() {
+    super('destination');
+  }
+}
+
+class MockGainNode extends MockAudioNode {
+  public readonly gain: MockAudioParam;
+
+  constructor(getCurrentTime: () => number, omitCancelAndHold = false) {
+    super('gain');
+    this.gain = new MockAudioParam('gain', 1, getCurrentTime, omitCancelAndHold);
+  }
+}
+
+class MockDynamicsCompressorNode extends MockAudioNode {
+  public readonly threshold: MockAudioParam;
+  public readonly knee: MockAudioParam;
+  public readonly ratio: MockAudioParam;
+  public readonly attack: MockAudioParam;
+  public readonly release: MockAudioParam;
+
+  constructor(getCurrentTime: () => number, omitCancelAndHold = false) {
+    super('compressor');
+    this.threshold = new MockAudioParam('threshold', -24, getCurrentTime, omitCancelAndHold);
+    this.knee = new MockAudioParam('knee', 30, getCurrentTime, omitCancelAndHold);
+    this.ratio = new MockAudioParam('ratio', 12, getCurrentTime, omitCancelAndHold);
+    this.attack = new MockAudioParam('attack', 0.003, getCurrentTime, omitCancelAndHold);
+    this.release = new MockAudioParam('release', 0.25, getCurrentTime, omitCancelAndHold);
+  }
+}
+
+class MockBiquadFilterNode extends MockAudioNode {
+  public type: BiquadFilterType = 'lowpass';
+  public readonly frequency: MockAudioParam;
+  public readonly Q: MockAudioParam;
+
+  constructor(getCurrentTime: () => number, omitCancelAndHold = false) {
+    super('biquadFilter');
+    this.frequency = new MockAudioParam('frequency', 350, getCurrentTime, omitCancelAndHold);
+    this.Q = new MockAudioParam('Q', 1, getCurrentTime, omitCancelAndHold);
+  }
+}
+
+interface MockScheduledSource extends MockAudioNode {
+  onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null;
+  readonly started: boolean;
+  readonly startTime: number | null;
+  readonly stopTime: number | null;
+  readonly stopCallCount: number;
+  readonly ended: boolean;
+  triggerEnded(): void;
+}
+
+class MockOscillatorNode extends MockAudioNode implements MockScheduledSource {
+  public type: OscillatorType = 'sine';
+  public readonly frequency: MockAudioParam;
+  public onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null = null;
+  public started = false;
+  public startTime: number | null = null;
+  public stopTime: number | null = null;
+  public stopCallCount = 0;
+  public ended = false;
+
+  private readonly getCurrentTime: () => number;
+
+  constructor(getCurrentTime: () => number, omitCancelAndHold = false) {
+    super('oscillator');
+    this.getCurrentTime = getCurrentTime;
+    this.frequency = new MockAudioParam('frequency', 440, getCurrentTime, omitCancelAndHold);
+  }
+
+  public start(when = 0): void {
+    if (this.started) {
+      throw new Error('MockOscillatorNode cannot be started twice');
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid oscillator start(${when})`);
+    }
+    this.started = true;
+    this.startTime = when;
+  }
+
+  public stop(when?: number): void {
+    if (!this.started) {
+      throw new Error('MockOscillatorNode cannot be stopped before start');
+    }
+    if (when !== undefined && (!Number.isFinite(when) || when < 0)) {
+      throw new RangeError(`Invalid oscillator stop(${when})`);
+    }
+    this.stopCallCount += 1;
+    if (when !== undefined || this.stopTime === null) {
+      this.stopTime = when ?? this.getCurrentTime();
+    }
+  }
+
+  public triggerEnded(): void {
+    if (this.ended) {
+      return;
+    }
+    this.ended = true;
+    const handler = this.onended;
+    if (handler !== null) {
+      handler.call(this as unknown as AudioScheduledSourceNode, new Event('ended'));
+    }
+  }
+}
+
+class MockAudioBuffer {
+  public readonly numberOfChannels: number;
+  public readonly length: number;
+  public readonly sampleRate: number;
+  public readonly duration: number;
+  private readonly channels: Float32Array[];
+
+  constructor(numberOfChannels: number, length: number, sampleRate: number) {
+    this.numberOfChannels = numberOfChannels;
+    this.length = length;
+    this.sampleRate = sampleRate;
+    this.duration = length / sampleRate;
+    this.channels = Array.from({ length: numberOfChannels }, () => new Float32Array(length));
+  }
+
+  public getChannelData(channel: number): Float32Array {
+    const data = this.channels[channel];
+    if (data === undefined) {
+      throw new RangeError(`Channel ${channel} out of bounds`);
+    }
+    return data;
+  }
+}
+
+class MockAudioBufferSourceNode extends MockAudioNode implements MockScheduledSource {
+  public buffer: MockAudioBuffer | null = null;
+  public loop = false;
+  public onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null = null;
+  public started = false;
+  public startTime: number | null = null;
+  public startOffset: number | null = null;
+  public startDuration: number | undefined = undefined;
+  public stopTime: number | null = null;
+  public stopCallCount = 0;
+  public ended = false;
+
+  private readonly getCurrentTime: () => number;
+
+  constructor(getCurrentTime: () => number) {
+    super('bufferSource');
+    this.getCurrentTime = getCurrentTime;
+  }
+
+  public start(when = 0, offset = 0, duration?: number): void {
+    if (this.started) {
+      throw new Error('MockAudioBufferSourceNode cannot be started twice');
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid bufferSource start when=${when}`);
+    }
+    if (!Number.isFinite(offset) || offset < 0) {
+      throw new RangeError(`Invalid bufferSource start offset=${offset}`);
+    }
+    if (duration !== undefined && (!Number.isFinite(duration) || duration < 0)) {
+      throw new RangeError(`Invalid bufferSource start duration=${duration}`);
+    }
+    this.started = true;
+    this.startTime = when;
+    this.startOffset = offset;
+    this.startDuration = duration;
+  }
+
+  public stop(when?: number): void {
+    if (!this.started) {
+      throw new Error('MockAudioBufferSourceNode cannot be stopped before start');
+    }
+    if (when !== undefined && (!Number.isFinite(when) || when < 0)) {
+      throw new RangeError(`Invalid bufferSource stop(${when})`);
+    }
+    this.stopCallCount += 1;
+    if (when !== undefined || this.stopTime === null) {
+      this.stopTime = when ?? this.getCurrentTime();
+    }
+  }
+
+  public triggerEnded(): void {
+    if (this.ended) {
+      return;
+    }
+    this.ended = true;
+    const handler = this.onended;
+    if (handler !== null) {
+      handler.call(this as unknown as AudioScheduledSourceNode, new Event('ended'));
+    }
+  }
+}
+
+type MockContextState = AudioContextState | 'interrupted';
+
+interface MockAudioContextOptions {
+  readonly initialState?: MockContextState;
+  readonly initialTimeSec?: number;
+  readonly sampleRate?: number;
+  readonly resumeBehavior?: 'resolve' | 'pending';
+  readonly omitCancelAndHold?: boolean;
+}
+
+class MockAudioContext {
+  public state: MockContextState;
+  public currentTime: number;
+  public readonly sampleRate: number;
+  public readonly destination = new MockDestinationNode();
+
+  public readonly gains: MockGainNode[] = [];
+  public readonly compressors: MockDynamicsCompressorNode[] = [];
+  public readonly biquadFilters: MockBiquadFilterNode[] = [];
+  public readonly oscillators: MockOscillatorNode[] = [];
+  public readonly bufferSources: MockAudioBufferSourceNode[] = [];
+  public readonly buffers: MockAudioBuffer[] = [];
+  public readonly allNodes: MockAudioNode[] = [];
+
+  public resumeCallCount = 0;
+  public closeCallCount = 0;
+  public failOscillatorAfter = -1;
+  public failFilterAfter = -1;
+
+  private readonly resumeBehavior: 'resolve' | 'pending';
+  private readonly omitCancelAndHold: boolean;
+
+  constructor(options?: MockAudioContextOptions) {
+    this.state = options?.initialState ?? 'running';
+    this.currentTime = options?.initialTimeSec ?? 2.0;
+    this.sampleRate = options?.sampleRate ?? 44100;
+    this.resumeBehavior = options?.resumeBehavior ?? 'resolve';
+    this.omitCancelAndHold = options?.omitCancelAndHold ?? false;
+  }
+
+  public asAudioContext(): AudioContext {
+    return this as unknown as AudioContext;
+  }
+
+  public advanceTime(deltaSec: number): void {
+    this.currentTime += deltaSec;
+  }
+
+  public resume(): Promise<void> {
+    this.resumeCallCount += 1;
+    if (this.resumeBehavior === 'pending') {
+      return new Promise<void>(() => {
+        // Intentionally never resolves to simulate blocked autoplay.
+      });
+    }
+    if (this.state !== 'closed') {
+      this.state = 'running';
+    }
+    return Promise.resolve();
+  }
+
+  public close(): Promise<void> {
+    this.closeCallCount += 1;
+    this.state = 'closed';
+    return Promise.resolve();
+  }
+
+  public createGain(): MockGainNode {
+    const node = new MockGainNode(() => this.currentTime, this.omitCancelAndHold);
+    this.gains.push(node);
+    this.allNodes.push(node);
+    return node;
+  }
+
+  public createDynamicsCompressor(): MockDynamicsCompressorNode {
+    const node = new MockDynamicsCompressorNode(() => this.currentTime, this.omitCancelAndHold);
+    this.compressors.push(node);
+    this.allNodes.push(node);
+    return node;
+  }
+
+  public createBiquadFilter(): MockBiquadFilterNode {
+    if (this.failFilterAfter === 0) {
+      this.failFilterAfter = -1;
+      throw new Error('Mock createBiquadFilter() injected mid-voice failure');
+    }
+    if (this.failFilterAfter > 0) {
+      this.failFilterAfter -= 1;
+    }
+    const node = new MockBiquadFilterNode(() => this.currentTime, this.omitCancelAndHold);
+    this.biquadFilters.push(node);
+    this.allNodes.push(node);
+    return node;
+  }
+
+  public createOscillator(): MockOscillatorNode {
+    if (this.failOscillatorAfter === 0) {
+      this.failOscillatorAfter = -1;
+      throw new Error('Mock createOscillator() injected mid-voice failure');
+    }
+    if (this.failOscillatorAfter > 0) {
+      this.failOscillatorAfter -= 1;
+    }
+    const node = new MockOscillatorNode(() => this.currentTime, this.omitCancelAndHold);
+    this.oscillators.push(node);
+    this.allNodes.push(node);
+    return node;
+  }
+
+  public createBuffer(
+    numberOfChannels: number,
+    length: number,
+    sampleRate: number,
+  ): MockAudioBuffer {
+    const buffer = new MockAudioBuffer(numberOfChannels, length, sampleRate);
+    this.buffers.push(buffer);
+    return buffer;
+  }
+
+  public createBufferSource(): MockAudioBufferSourceNode {
+    const node = new MockAudioBufferSourceNode(() => this.currentTime);
+    this.bufferSources.push(node);
+    this.allNodes.push(node);
+    return node;
+  }
+
+  public getBusNodes(): {
+    readonly sfxGain: MockGainNode;
+    readonly ambienceGain: MockGainNode;
+    readonly masterGain: MockGainNode;
+    readonly compressor: MockDynamicsCompressorNode;
+  } {
+    const compressor = requireDefined(this.compressors[0], 'compressor');
+    const masterGain = requireDefined(
+      this.gains.find((g) => g.connectionHistory.includes(compressor)),
+      'masterGain',
+    );
+    const busFeeders = this.gains.filter(
+      (g) => g !== masterGain && g.connectionHistory.includes(masterGain),
+    );
+    const sfxGain = requireDefined(
+      busFeeders.find((g) => Math.abs(g.gain.evaluateAt(0) - AUDIO_GAIN_DEFAULTS.sfx) < 1e-6),
+      'sfxGain',
+    );
+    const ambienceGain = requireDefined(
+      busFeeders.find((g) => Math.abs(g.gain.evaluateAt(0) - AUDIO_GAIN_DEFAULTS.ambience) < 1e-6),
+      'ambienceGain',
+    );
+    return { sfxGain, ambienceGain, masterGain, compressor };
+  }
+}
+
+class MockOfflineAudioContext extends MockAudioContext {
+  public startRendering(): Promise<MockAudioBuffer> {
+    return Promise.resolve(new MockAudioBuffer(1, 128, this.sampleRate));
+  }
+}
+
+interface VoiceSnapshot {
+  readonly nodes: readonly MockAudioNode[];
+  readonly oscs: readonly MockOscillatorNode[];
+  readonly bufs: readonly MockAudioBufferSourceNode[];
+  readonly filters: readonly MockBiquadFilterNode[];
+  readonly gains: readonly MockGainNode[];
+  readonly sources: readonly MockScheduledSource[];
+  readonly maxPeakGain: number;
+  readonly maxEndTime: number;
+}
+
+const ALL_ELEMENTS: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+const ALL_TIERS: readonly CombatAudioTier[] = ['light', 'heavy', 'ultimate'];
+const ALL_RELATIONS: readonly CombatAudioRelation[] = ['disadvantage', 'neutral', 'advantage'];
+
+function requireDefined<T>(value: T | undefined | null, label: string): T {
+  if (value === undefined || value === null) {
+    throw new Error(`Expected ${label} to be defined`);
+  }
+  return value;
+}
+
+function captureVoice(
+  mockCtx: MockAudioContext,
+  invoke: () => boolean,
+): { readonly played: boolean; readonly snapshot: VoiceSnapshot } {
+  const baseNodes = mockCtx.allNodes.length;
+  const baseOscs = mockCtx.oscillators.length;
+  const baseBufs = mockCtx.bufferSources.length;
+  const baseFilters = mockCtx.biquadFilters.length;
+  const baseGains = mockCtx.gains.length;
+
+  const played = invoke();
+
+  const nodes = mockCtx.allNodes.slice(baseNodes);
+  const oscs = mockCtx.oscillators.slice(baseOscs);
+  const bufs = mockCtx.bufferSources.slice(baseBufs);
+  const filters = mockCtx.biquadFilters.slice(baseFilters);
+  const gains = mockCtx.gains.slice(baseGains);
+  const sources: MockScheduledSource[] = [...oscs, ...bufs];
+
+  const allGainValues = gains.flatMap((g) => g.gain.events.map((e) => e.value ?? 0));
+  const maxPeakGain = allGainValues.length > 0 ? Math.max(...allGainValues) : 0;
+
+  const oscEndTimes = oscs.map((o) => o.stopTime ?? 0);
+  const bufEndTimes = bufs.map((b) => (b.startTime ?? 0) + (b.startDuration ?? 0));
+  const allEndTimes = [...oscEndTimes, ...bufEndTimes];
+  const maxEndTime = allEndTimes.length > 0 ? Math.max(...allEndTimes) : 0;
+
+  return {
+    played,
+    snapshot: { nodes, oscs, bufs, filters, gains, sources, maxPeakGain, maxEndTime },
+  };
+}
+
+function assertFiniteParamSchedule(
+  param: MockAudioParam,
+  options?: { readonly strictlyPositive?: boolean; readonly nonNegative?: boolean },
+): void {
+  expect(Number.isFinite(param.value)).toBe(true);
+  if (options?.strictlyPositive) {
+    expect(param.value).toBeGreaterThan(0);
+  }
+  if (options?.nonNegative) {
+    expect(param.value).toBeGreaterThanOrEqual(0);
+  }
+  for (const event of param.events) {
+    expect(Number.isFinite(event.time)).toBe(true);
+    expect(event.time).toBeGreaterThanOrEqual(0);
+    if (event.value !== null) {
+      expect(Number.isFinite(event.value)).toBe(true);
+      if (event.kind === 'exponentialRampToValueAtTime' || options?.strictlyPositive) {
+        expect(event.value).toBeGreaterThan(0);
+      }
+      if (options?.nonNegative) {
+        expect(event.value).toBeGreaterThanOrEqual(0);
+      }
+    }
+  }
+}
+
+function assertValidVoiceGraph(
+  mockCtx: MockAudioContext,
+  snapshot: VoiceSnapshot,
+  minStartTimeSec: number,
+  label: string,
+): void {
+  const bus = mockCtx.getBusNodes();
+  const forbiddenTargets: MockAudioNode[] = [
+    bus.ambienceGain,
+    bus.masterGain,
+    bus.compressor,
+    mockCtx.destination,
+  ];
+
+  expect(snapshot.sources.length).toBeGreaterThan(0);
+  expect(snapshot.gains.length).toBeGreaterThan(0);
+
+  // Never bypass sfxGain into ambienceGain / masterGain / compressor / destination
+  for (const node of snapshot.nodes) {
+    for (const forbidden of forbiddenTargets) {
+      expect(node.connectionHistory.includes(forbidden)).toBe(false);
+    }
+  }
+
+  // Every source must have a directed path to sfxGain
+  for (const source of snapshot.sources) {
+    const visited = new Set<MockAudioNode>();
+    const queue: MockAudioNode[] = [source];
+    let reachesSfx = false;
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (current === undefined || visited.has(current)) {
+        continue;
+      }
+      visited.add(current);
+      for (const next of current.connectionHistory) {
+        if (next === bus.sfxGain) {
+          reachesSfx = true;
+          break;
+        }
+        if (next instanceof MockAudioNode && !visited.has(next)) {
+          queue.push(next);
+        }
+      }
+      if (reachesSfx) {
+        break;
+      }
+    }
+    expect(reachesSfx).toBe(true);
+  }
+
+  // Oscillators: no harsh square/sawtooth, finite positive frequencies, valid start/stop
+  for (const osc of snapshot.oscs) {
+    expect(osc.type === 'sine' || osc.type === 'triangle').toBe(true);
+    expect(osc.started).toBe(true);
+    const startTime = requireDefined(osc.startTime, `${label} osc.startTime`);
+    const stopTime = requireDefined(osc.stopTime, `${label} osc.stopTime`);
+    expect(startTime).toBeGreaterThanOrEqual(minStartTimeSec - 1e-9);
+    expect(stopTime).toBeGreaterThan(startTime);
+    assertFiniteParamSchedule(osc.frequency, { strictlyPositive: true });
+  }
+
+  // Buffer sources: valid buffer, non-negative offset, positive duration within buffer length
+  for (const bufSrc of snapshot.bufs) {
+    expect(bufSrc.started).toBe(true);
+    const buffer = requireDefined(bufSrc.buffer, `${label} buffer`);
+    const startTime = requireDefined(bufSrc.startTime, `${label} buf.startTime`);
+    const startOffset = requireDefined(bufSrc.startOffset, `${label} buf.startOffset`);
+    const startDuration = requireDefined(bufSrc.startDuration, `${label} buf.startDuration`);
+    expect(startTime).toBeGreaterThanOrEqual(minStartTimeSec - 1e-9);
+    expect(startOffset).toBeGreaterThanOrEqual(0);
+    expect(startDuration).toBeGreaterThan(0);
+    expect(startOffset + startDuration).toBeLessThanOrEqual(buffer.duration + 1e-9);
+  }
+
+  for (const filter of snapshot.filters) {
+    assertFiniteParamSchedule(filter.frequency, { strictlyPositive: true });
+    assertFiniteParamSchedule(filter.Q, { strictlyPositive: true });
+  }
+  for (const gain of snapshot.gains) {
+    assertFiniteParamSchedule(gain.gain, { nonNegative: true });
+  }
+}
+
+function collectSourceGainChainsToTarget(
+  source: MockScheduledSource,
+  target: MockAudioNode,
+): readonly (readonly MockGainNode[])[] {
+  const chains: MockGainNode[][] = [];
+  const walk = (node: MockAudioNode, gains: MockGainNode[], visited: Set<MockAudioNode>): void => {
+    if (node === target) {
+      chains.push([...gains]);
+      return;
+    }
+    if (visited.has(node)) {
+      return;
+    }
+    visited.add(node);
+    const nextGains = node instanceof MockGainNode ? [...gains, node] : gains;
+    for (const next of node.connectionHistory) {
+      if (next instanceof MockAudioNode) {
+        walk(next, nextGains, visited);
+      }
+    }
+    visited.delete(node);
+  };
+  walk(source, [], new Set<MockAudioNode>());
+  return chains;
+}
+
+/**
+ * Evaluates the exact worst-case instantaneous summed amplitude entering `sfxGain`
+ * across all active parallel branches over the lifetime of one or more captured voices.
+ */
+function measureSummedPeakIntoBus(
+  mockCtx: MockAudioContext,
+  snapshots: VoiceSnapshot | readonly VoiceSnapshot[],
+): number {
+  const bus = mockCtx.getBusNodes();
+  const list = Array.isArray(snapshots) ? snapshots : [snapshots];
+
+  interface ActiveBranch {
+    readonly start: number;
+    readonly end: number;
+    readonly gains: readonly MockGainNode[];
+  }
+
+  const branches: ActiveBranch[] = [];
+  const sampleTimes = new Set<number>();
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxEnd = 0;
+
+  for (const snap of list) {
+    for (const src of snap.sources) {
+      const start = src.startTime ?? 0;
+      const end =
+        src instanceof MockAudioBufferSourceNode
+          ? start + (src.startDuration ?? 0)
+          : (src.stopTime ?? start);
+      if (end <= start) {
+        continue;
+      }
+      minStart = Math.min(minStart, start);
+      maxEnd = Math.max(maxEnd, end);
+      const chains = collectSourceGainChainsToTarget(src, bus.sfxGain);
+      for (const gains of chains) {
+        branches.push({ start, end, gains });
+        sampleTimes.add(start);
+        for (const g of gains) {
+          for (const ev of g.gain.events) {
+            if (ev.time >= start && ev.time <= end) {
+              sampleTimes.add(ev.time);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (branches.length === 0 || !Number.isFinite(minStart)) {
+    return 0;
+  }
+
+  // Dense 0.5ms uniform grid plus every exact automation event timestamp
+  for (let t = minStart; t <= maxEnd + 1e-9; t += 0.0005) {
+    sampleTimes.add(t);
+  }
+
+  let peak = 0;
+  for (const t of sampleTimes) {
+    let sumAtT = 0;
+    for (const br of branches) {
+      if (t < br.start || t > br.end) {
+        continue;
+      }
+      let prod = 1;
+      for (const g of br.gains) {
+        prod *= Math.max(0, g.gain.evaluateAt(t));
+      }
+      sumAtT += prod;
+    }
+    if (sumAtT > peak) {
+      peak = sumAtT;
+    }
+  }
+  return peak;
+}
+
+function triggerAllEndedAndAssertClean(
+  mockCtx: MockAudioContext,
+  snapshot: VoiceSnapshot,
+): void {
+  const bus = mockCtx.getBusNodes();
+  for (const src of snapshot.sources) {
+    expect(src.onended).not.toBeNull();
+    src.triggerEnded();
+  }
+  for (const src of snapshot.sources) {
+    expect(src.onended).toBeNull();
+    expect(src.disconnectCount).toBeGreaterThanOrEqual(1);
+    expect(src.activeConnections.size).toBe(0);
+  }
+  for (const node of snapshot.nodes) {
+    expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+    expect(node.activeConnections.size).toBe(0);
+  }
+  // Persistent bus remains untouched and connected
+  expect(bus.sfxGain.activeConnections.has(bus.masterGain)).toBe(true);
+  expect(bus.ambienceGain.activeConnections.has(bus.masterGain)).toBe(true);
+  expect(bus.masterGain.activeConnections.has(bus.compressor)).toBe(true);
+  expect(bus.compressor.activeConnections.has(mockCtx.destination)).toBe(true);
+}
+
+describe('1. 5-Element synthesis topologies, strict routing, finite AudioParams, and leak-free cleanup', () => {
+  it.each(ALL_ELEMENTS)(
+    'synthesizes element "%s" with valid routing to sfxGain, finite positive params, and zero leaks on onended',
+    (element) => {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const { played, snapshot } = captureVoice(mockCtx, () =>
+        audio.playElementalCombatSfx({ element, tier: 'light', relation: 'neutral' }),
+      );
+      expect(played).toBe(true);
+      assertValidVoiceGraph(mockCtx, snapshot, 3.0, `element:${element}`);
+
+      // Partial onended disconnects only the finished source; final onended tears down every node.
+      const firstSource = requireDefined(snapshot.sources[0], `${element} first source`);
+      firstSource.triggerEnded();
+      expect(firstSource.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(firstSource.activeConnections.size).toBe(0);
+
+      for (let i = 1; i < snapshot.sources.length; i++) {
+        requireDefined(snapshot.sources[i], `${element} source ${i}`).triggerEnded();
+      }
+      for (const node of snapshot.nodes) {
+        expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(node.activeConnections.size).toBe(0);
+      }
+
+      audio.dispose();
+    },
+  );
+
+  it('produces 5 pairwise-distinct acoustic topologies and spectral profiles across metal, wood, water, fire, and earth', () => {
+    const signatures = new Map<
+      ElementId,
+      {
+        readonly oscSignature: string;
+        readonly filterTypes: string;
+        readonly noiseBufferCount: number;
+        readonly usesWhiteNoise: boolean;
+        readonly usesPinkNoise: boolean;
+        readonly minOscHz: number;
+        readonly maxOscHz: number;
+        readonly snapshot: VoiceSnapshot;
+        readonly whiteBuf: MockAudioBuffer;
+        readonly pinkBuf: MockAudioBuffer;
+      }
+    >();
+
+    for (const element of ALL_ELEMENTS) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const whiteBuf = requireDefined(mockCtx.buffers[0], 'whiteNoiseBuffer');
+      const pinkBuf = requireDefined(mockCtx.buffers[1], 'pinkNoiseBuffer');
+
+      const { played, snapshot } = captureVoice(mockCtx, () =>
+        audio.playElementalCombatSfx({ element, tier: 'light', relation: 'neutral' }),
+      );
+      expect(played).toBe(true);
+
+      const oscStartHz = snapshot.oscs.map((o) =>
+        Math.round(o.frequency.evaluateAt(requireDefined(o.startTime, 'osc start'))),
+      );
+      const oscSignature = snapshot.oscs
+        .map(
+          (o) =>
+            `${o.type}:${Math.round(o.frequency.evaluateAt(requireDefined(o.startTime, 'osc start')))}`,
+        )
+        .join('|');
+      const filterTypes = snapshot.filters.map((f) => f.type).join('|');
+      const usesWhiteNoise = snapshot.bufs.some((b) => b.buffer === whiteBuf);
+      const usesPinkNoise = snapshot.bufs.some((b) => b.buffer === pinkBuf);
+
+      signatures.set(element, {
+        oscSignature,
+        filterTypes,
+        noiseBufferCount: snapshot.bufs.length,
+        usesWhiteNoise,
+        usesPinkNoise,
+        minOscHz: Math.min(...oscStartHz),
+        maxOscHz: Math.max(...oscStartHz),
+        snapshot,
+        whiteBuf,
+        pinkBuf,
+      });
+
+      triggerAllEndedAndAssertClean(mockCtx, snapshot);
+      audio.dispose();
+    }
+
+    // Verify all 10 pairwise combinations have distinct composite topology signatures
+    const compositeKeys = ALL_ELEMENTS.map((el) => {
+      const sig = requireDefined(signatures.get(el), el);
+      return `${sig.oscSignature}::${sig.filterTypes}::w=${sig.usesWhiteNoise}:p=${sig.usesPinkNoise}:n=${sig.noiseBufferCount}`;
+    });
+    expect(new Set(compositeKeys).size).toBe(5);
+
+    // Also verify oscillator topology alone AND filter topology alone distinguish the 5 elements
+    const oscSignatures = ALL_ELEMENTS.map((el) => requireDefined(signatures.get(el), el).oscSignature);
+    expect(new Set(oscSignatures).size).toBe(5);
+
+    const filterTopologies = ALL_ELEMENTS.map((el) => requireDefined(signatures.get(el), el).filterTypes);
+    expect(new Set(filterTopologies).size).toBe(5);
+
+    // Element-specific acoustic craft verification:
+    // 1. Metal: white-noise HP + BP (3200→4800Hz, Q=3.5) + twin bright inharmonic sine blade partials + LP <= 5400Hz
+    const metal = requireDefined(signatures.get('metal'), 'metal');
+    expect(metal.usesWhiteNoise).toBe(true);
+    expect(metal.usesPinkNoise).toBe(false);
+    expect(metal.snapshot.oscs).toHaveLength(2);
+    expect(metal.snapshot.oscs.map((o) => o.type)).toEqual(['sine', 'sine']);
+    expect(metal.snapshot.oscs[0]?.frequency.evaluateAt(4.0)).toBeCloseTo(PENTATONIC_D_HZ.D5, 2);
+    expect(metal.snapshot.oscs[1]?.frequency.evaluateAt(4.0)).toBeCloseTo(
+      PENTATONIC_D_HZ.D5 * 2.42,
+      1,
+    );
+    const metalLp = requireDefined(
+      metal.snapshot.filters.find((f) => f.type === 'lowpass'),
+      'metal masterLp',
+    );
+    const metalBp = requireDefined(
+      metal.snapshot.filters.find((f) => f.type === 'bandpass'),
+      'metal scrapeBp',
+    );
+    expect(metalLp.frequency.evaluateAt(4.0)).toBeLessThanOrEqual(5400);
+    expect(metalBp.frequency.evaluateAt(4.0)).toBeCloseTo(3200, 1);
+    expect(metalBp.frequency.evaluateAt(4.045)).toBeCloseTo(4800, 1);
+    expect(metalBp.Q.value).toBeCloseTo(3.5, 2);
+
+    // 2. Wood: pink-noise bamboo whip BP (520→1650Hz, Q=2.6) + triangle G3→D3 + sine D4 + LP 1600Hz
+    const wood = requireDefined(signatures.get('wood'), 'wood');
+    expect(wood.usesPinkNoise).toBe(true);
+    expect(wood.usesWhiteNoise).toBe(false);
+    expect(wood.snapshot.oscs.map((o) => o.type)).toEqual(['triangle', 'sine']);
+    expect(wood.snapshot.oscs[0]?.frequency.evaluateAt(4.0)).toBeCloseTo(PENTATONIC_D_HZ.G3, 2);
+    expect(wood.snapshot.oscs[1]?.frequency.evaluateAt(4.008)).toBeCloseTo(PENTATONIC_D_HZ.D4, 2);
+    const woodLp = requireDefined(
+      wood.snapshot.filters.find((f) => f.type === 'lowpass'),
+      'wood lp',
+    );
+    const woodBp = requireDefined(
+      wood.snapshot.filters.find((f) => f.type === 'bandpass'),
+      'wood whipBp',
+    );
+    expect(woodLp.frequency.evaluateAt(4.0)).toBeCloseTo(1600, 1);
+    expect(woodBp.Q.value).toBeCloseTo(2.6, 2);
+    expect(woodBp.frequency.evaluateAt(4.0)).toBeCloseTo(520, 1);
+    expect(woodBp.frequency.evaluateAt(4.0 + 0.085 * 0.58)).toBeCloseTo(1650, 1);
+
+    // 3. Water: arched liquid sine bubble (290→640→360Hz) + pink-noise BP (400→1350→480Hz, Q=3.2) + trailing white foam (HP 1800 + LP 4800)
+    const water = requireDefined(signatures.get('water'), 'water');
+    expect(water.usesPinkNoise).toBe(true);
+    expect(water.usesWhiteNoise).toBe(true);
+    expect(water.snapshot.oscs).toHaveLength(1);
+    const bubbleOsc = requireDefined(water.snapshot.oscs[0], 'water bubbleOsc');
+    expect(bubbleOsc.type).toBe('sine');
+    expect(bubbleOsc.frequency.evaluateAt(4.0)).toBeCloseTo(290, 1);
+    expect(bubbleOsc.frequency.evaluateAt(4.0 + 0.12 * 0.45)).toBeCloseTo(640, 1);
+    expect(bubbleOsc.frequency.evaluateAt(4.0 + 0.12)).toBeCloseTo(360, 1);
+    const waterBp = requireDefined(
+      water.snapshot.filters.find((f) => f.type === 'bandpass'),
+      'water waveBp',
+    );
+    const waterHp = requireDefined(
+      water.snapshot.filters.find((f) => f.type === 'highpass'),
+      'water foamHp',
+    );
+    const waterLp = requireDefined(
+      water.snapshot.filters.find((f) => f.type === 'lowpass'),
+      'water foamLp',
+    );
+    expect(waterBp.Q.value).toBeCloseTo(3.2, 2);
+    expect(waterBp.frequency.evaluateAt(4.0)).toBeCloseTo(400, 1);
+    expect(waterHp.frequency.evaluateAt(4.024)).toBeCloseTo(1800, 1);
+    expect(waterLp.frequency.evaluateAt(4.024)).toBeCloseTo(4800, 1);
+
+    // 4. Fire: pink-noise surging LP (220→980→260Hz, Q=1.4) + triangle hearth rumble (145→62Hz) + staggered white ember pops (BP ~2600Hz, 22ms apart)
+    const fire = requireDefined(signatures.get('fire'), 'fire');
+    expect(fire.usesPinkNoise).toBe(true);
+    expect(fire.usesWhiteNoise).toBe(true);
+    expect(fire.noiseBufferCount).toBe(3); // 1 pink whoosh + 2 staggered light ember pops
+    expect(fire.snapshot.oscs).toHaveLength(1);
+    expect(fire.snapshot.oscs[0]?.type).toBe('triangle');
+    expect(fire.snapshot.oscs[0]?.frequency.evaluateAt(4.0)).toBeCloseTo(145, 1);
+    const fireEmberBufs = fire.snapshot.bufs.filter((b) => b.buffer === fire.whiteBuf);
+    expect(fireEmberBufs).toHaveLength(2);
+    expect(
+      requireDefined(fireEmberBufs[1]?.startTime, 'ember1') -
+        requireDefined(fireEmberBufs[0]?.startTime, 'ember0'),
+    ).toBeCloseTo(0.022, 4);
+
+    // 5. Earth: dark LP-only sub sine (135→38Hz) + triangle stone (92→44Hz, LP 360Hz) + pink basalt crunch (LP 520Hz)
+    const earth = requireDefined(signatures.get('earth'), 'earth');
+    expect(earth.usesPinkNoise).toBe(true);
+    expect(earth.usesWhiteNoise).toBe(false);
+    expect(earth.snapshot.oscs.map((o) => o.type)).toEqual(['sine', 'triangle']);
+    expect(earth.snapshot.oscs[0]?.frequency.evaluateAt(4.0)).toBeCloseTo(135, 1);
+    expect(earth.snapshot.oscs[1]?.frequency.evaluateAt(4.0)).toBeCloseTo(92, 1);
+    expect(earth.snapshot.filters.every((f) => f.type === 'lowpass')).toBe(true);
+    expect(earth.maxOscHz).toBeLessThan(metal.minOscHz);
+  });
+
+  it('adds element-specific ultimate/crit flourishes (metal 3.71x shimmer, fire 3rd ember pop, earth +65ms rock-fall)', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    // Metal ultimate adds 3.71x (~2179Hz) shimmer
+    const metalUlt = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'ultimate', relation: 'neutral' }),
+    );
+    expect(metalUlt.played).toBe(true);
+    expect(
+      metalUlt.snapshot.oscs.some(
+        (o) =>
+          Math.abs(o.frequency.evaluateAt(requireDefined(o.startTime, 'metal shimmer')) - PENTATONIC_D_HZ.D5 * 3.71) <
+          1.0,
+      ),
+    ).toBe(true);
+
+    // Fire heavy/ultimate adds 3rd ember crackle pop
+    mockCtx.advanceTime(0.5);
+    const whiteBuf = requireDefined(mockCtx.buffers[0], 'whiteBuf');
+    const fireHeavy = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'fire', tier: 'heavy', relation: 'neutral' }),
+    );
+    expect(fireHeavy.played).toBe(true);
+    expect(fireHeavy.snapshot.bufs.filter((b) => b.buffer === whiteBuf)).toHaveLength(3);
+
+    // Earth ultimate adds delayed secondary rock-fall rumble at +65ms
+    mockCtx.advanceTime(0.5);
+    const pinkBuf = requireDefined(mockCtx.buffers[1], 'pinkBuf');
+    const earthUlt = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'earth', tier: 'ultimate', relation: 'neutral' }),
+    );
+    expect(earthUlt.played).toBe(true);
+    const earthPinkBufs = earthUlt.snapshot.bufs.filter((b) => b.buffer === pinkBuf);
+    expect(earthPinkBufs).toHaveLength(2);
+    expect(
+      requireDefined(earthPinkBufs[1]?.startTime, 'rockFall start') -
+        requireDefined(earthPinkBufs[0]?.startTime, 'crunch start'),
+    ).toBeCloseTo(0.065, 4);
+
+    audio.dispose();
+  });
+});
+
+describe('2. Tier, relation, and crit dynamic hierarchy', () => {
+  it('monotonically increases peak gain and enriches harmonic layers across light < heavy < ultimate and disadvantage < neutral < advantage < isCrit for every element', () => {
+    // Verify true summed-bus peak monotonicity across the full 3x3x2 matrix on real synthesized voices
+    for (const element of ALL_ELEMENTS) {
+      const matrixCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+      const matrixAudio = new NightcodexAudio({ createContext: () => matrixCtx.asAudioContext() });
+      expect(matrixAudio.unlock()).toBe(true);
+
+      const measurePeak = (
+        tier: CombatAudioTier,
+        relation: CombatAudioRelation,
+        isCrit: boolean,
+      ): number => {
+        matrixCtx.advanceTime(0.5);
+        const { played, snapshot } = captureVoice(matrixCtx, () =>
+          matrixAudio.playElementalCombatSfx({ element, tier, relation, isCrit }),
+        );
+        expect(played).toBe(true);
+        return measureSummedPeakIntoBus(matrixCtx, snapshot);
+      };
+
+      for (const relation of ALL_RELATIONS) {
+        for (const isCrit of [false, true]) {
+          const light = measurePeak('light', relation, isCrit);
+          const heavy = measurePeak('heavy', relation, isCrit);
+          const ultimate = measurePeak('ultimate', relation, isCrit);
+          expect(light).toBeLessThan(heavy);
+          expect(heavy).toBeLessThan(ultimate);
+          expect(ultimate).toBeLessThan(0.32); // Strictly below hero accents (0.34–0.40)
+        }
+      }
+
+      for (const tier of ALL_TIERS) {
+        const dis = measurePeak(tier, 'disadvantage', false);
+        const neu = measurePeak(tier, 'neutral', false);
+        const adv = measurePeak(tier, 'advantage', false);
+        const crit = measurePeak(tier, 'neutral', true);
+        expect(dis).toBeLessThan(neu);
+        expect(neu).toBeLessThan(adv);
+        expect(adv).toBeLessThan(crit);
+      }
+
+      matrixAudio.dispose();
+    }
+
+    // Verify operationally through NightcodexAudio for all 5 elements
+    for (const element of ALL_ELEMENTS) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const bus = mockCtx.getBusNodes();
+
+      const run = (params: ElementalCombatSfxParams): VoiceSnapshot => {
+        mockCtx.advanceTime(0.5);
+        const startT = mockCtx.currentTime;
+        const { played, snapshot } = captureVoice(mockCtx, () =>
+          audio.playElementalCombatSfx(params),
+        );
+        expect(played).toBe(true);
+        assertValidVoiceGraph(mockCtx, snapshot, startT, `${element}:${JSON.stringify(params)}`);
+        return snapshot;
+      };
+
+      const lightDis = run({ element, tier: 'light', relation: 'disadvantage' });
+      const lightNeu = run({ element, tier: 'light', relation: 'neutral' });
+      const heavyNeu = run({ element, tier: 'heavy', relation: 'neutral' });
+      const lightAdv = run({ element, tier: 'light', relation: 'advantage' });
+
+      // Routine light/heavy neutral hits must NOT duck ambience
+      expect(bus.ambienceGain.gain.events).toHaveLength(0);
+
+      const ultNeu = run({ element, tier: 'ultimate', relation: 'neutral' });
+      const ducksAfterUlt = bus.ambienceGain.gain.events.length;
+      expect(ducksAfterUlt).toBeGreaterThan(0);
+
+      const lightCrit = run({ element, tier: 'light', relation: 'neutral', isCrit: true });
+      expect(bus.ambienceGain.gain.events.length).toBeGreaterThan(ducksAfterUlt);
+
+      // Peak gain monotonicity: light+dis < light+neu < heavy+neu < ult+neu < isCrit
+      expect(lightDis.maxPeakGain).toBeLessThan(lightNeu.maxPeakGain);
+      expect(lightNeu.maxPeakGain).toBeLessThan(heavyNeu.maxPeakGain);
+      expect(heavyNeu.maxPeakGain).toBeLessThan(ultNeu.maxPeakGain);
+      expect(ultNeu.maxPeakGain).toBeLessThan(lightCrit.maxPeakGain);
+
+      // Relation monotonicity: dis < neu < adv < crit
+      expect(lightDis.maxPeakGain).toBeLessThan(lightNeu.maxPeakGain);
+      expect(lightNeu.maxPeakGain).toBeLessThan(lightAdv.maxPeakGain);
+      expect(lightAdv.maxPeakGain).toBeLessThan(lightCrit.maxPeakGain);
+
+      // Disadvantage dampens LP filter cutoff and shortens decay relative to neutral;
+      // heavier tiers lengthen decay tails monotonically.
+      const disLp = lightDis.filters.find((f) => f.type === 'lowpass');
+      const neuLp = lightNeu.filters.find((f) => f.type === 'lowpass');
+      if (disLp !== undefined && neuLp !== undefined) {
+        const disCut = disLp.frequency.events[0]?.value ?? disLp.frequency.value;
+        const neuCut = neuLp.frequency.events[0]?.value ?? neuLp.frequency.value;
+        expect(disCut).toBeCloseTo(neuCut * 0.72, 1);
+      }
+      const durationOf = (snap: VoiceSnapshot): number => {
+        const minStart = Math.min(
+          ...snap.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+        );
+        return snap.maxEndTime - minStart;
+      };
+      expect(durationOf(lightDis)).toBeLessThan(durationOf(lightNeu));
+      expect(durationOf(lightNeu)).toBeLessThan(durationOf(heavyNeu));
+      expect(durationOf(heavyNeu)).toBeLessThan(durationOf(ultNeu));
+
+      // Richer harmonic layers: advantage & ultimate add pentatonic bloom; crit adds bronze A4 + 2.76x + snap
+      expect(lightAdv.oscs.length).toBeGreaterThan(lightNeu.oscs.length);
+      expect(ultNeu.oscs.length).toBeGreaterThan(heavyNeu.oscs.length);
+      expect(lightCrit.oscs.length).toBeGreaterThanOrEqual(lightNeu.oscs.length + 3);
+      expect(
+        lightCrit.oscs.some(
+          (o) =>
+            Math.abs(o.frequency.evaluateAt(requireDefined(o.startTime, 'crit bronze')) - PENTATONIC_D_HZ.A4) <
+            0.5,
+        ),
+      ).toBe(true);
+      expect(
+        lightCrit.oscs.some(
+          (o) =>
+            Math.abs(
+              o.frequency.evaluateAt(requireDefined(o.startTime, 'crit overtone')) -
+                PENTATONIC_D_HZ.A4 * 2.76,
+            ) < 0.5,
+        ),
+      ).toBe(true);
+
+      // Strictly below hero boss-gong peak (0.40) on BOTH single-node peak AND true summed amplitude
+      mockCtx.advanceTime(1.0);
+      const gongCap = captureVoice(mockCtx, () => audio.playCue('boss-gong'));
+      expect(gongCap.played).toBe(true);
+      expect(lightCrit.maxPeakGain).toBeLessThan(gongCap.snapshot.maxPeakGain);
+
+      // Verify true time-domain summed peak entering sfxGain matches spec dynamic landmarks
+      const sumLightDis = measureSummedPeakIntoBus(mockCtx, lightDis);
+      const sumLightNeu = measureSummedPeakIntoBus(mockCtx, lightNeu);
+      const sumHeavyNeu = measureSummedPeakIntoBus(mockCtx, heavyNeu);
+      const sumLightAdv = measureSummedPeakIntoBus(mockCtx, lightAdv);
+      const sumUltNeu = measureSummedPeakIntoBus(mockCtx, ultNeu);
+      const sumLightCrit = measureSummedPeakIntoBus(mockCtx, lightCrit);
+
+      expect(sumLightDis).toBeGreaterThanOrEqual(0.065);
+      expect(sumLightDis).toBeLessThanOrEqual(0.09);
+      expect(sumLightNeu).toBeGreaterThanOrEqual(0.095);
+      expect(sumLightNeu).toBeLessThanOrEqual(0.125);
+      expect(sumHeavyNeu).toBeGreaterThanOrEqual(0.135);
+      expect(sumHeavyNeu).toBeLessThanOrEqual(0.165);
+      expect(sumUltNeu).toBeGreaterThanOrEqual(0.17);
+      expect(sumUltNeu).toBeLessThanOrEqual(0.21);
+      expect(sumLightCrit).toBeGreaterThanOrEqual(0.205);
+      expect(sumLightCrit).toBeLessThanOrEqual(0.245);
+
+      expect(sumLightDis).toBeLessThan(sumLightNeu);
+      expect(sumLightNeu).toBeLessThan(sumHeavyNeu);
+      expect(sumHeavyNeu).toBeLessThan(sumUltNeu);
+      expect(sumUltNeu).toBeLessThan(sumLightCrit);
+      expect(sumLightNeu).toBeLessThan(sumLightAdv);
+      expect(sumLightAdv).toBeLessThan(sumLightCrit);
+
+      audio.dispose();
+    }
+  });
+
+  it('keeps true summed peak entering sfxGain strictly below hero accents (< 0.34) across all 90 element/tier/relation/crit combinations and 5-voice AoE bursts', () => {
+    for (const element of ALL_ELEMENTS) {
+      for (const tier of ALL_TIERS) {
+        for (const relation of ALL_RELATIONS) {
+          for (const isCrit of [false, true]) {
+            const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+            const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+            expect(audio.unlock()).toBe(true);
+
+            const { played, snapshot } = captureVoice(mockCtx, () =>
+              audio.playElementalCombatSfx({ element, tier, relation, isCrit }),
+            );
+            expect(played).toBe(true);
+            const summedPeak = measureSummedPeakIntoBus(mockCtx, snapshot);
+            expect(summedPeak).toBeGreaterThan(0.05);
+            // Strictly below all 3 hero accents (unit-defeat ~0.34, bind-success ~0.36, boss-gong 0.40)
+            expect(summedPeak).toBeLessThan(0.32);
+
+            audio.dispose();
+          }
+        }
+      }
+    }
+
+    // Worst-case 5-voice simultaneous AoE burst (4 heavy hits + 1 ultimate advantage crit) stays clean after sfxGain
+    const burstCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const burstAudio = new NightcodexAudio({ createContext: () => burstCtx.asAudioContext() });
+    expect(burstAudio.unlock()).toBe(true);
+
+    const burstSnaps: VoiceSnapshot[] = [];
+    const burstCalls: readonly ElementalCombatSfxParams[] = [
+      { element: 'metal', tier: 'heavy', relation: 'neutral' },
+      { element: 'wood', tier: 'heavy', relation: 'neutral' },
+      { element: 'water', tier: 'heavy', relation: 'neutral' },
+      { element: 'earth', tier: 'heavy', relation: 'neutral' },
+      { element: 'fire', tier: 'ultimate', relation: 'advantage', isCrit: true },
+    ];
+    for (const params of burstCalls) {
+      const res = captureVoice(burstCtx, () => burstAudio.playElementalCombatSfx(params));
+      expect(res.played).toBe(true);
+      burstSnaps.push(res.snapshot);
+    }
+    const burstSumBeforeSfxBus = measureSummedPeakIntoBus(burstCtx, burstSnaps);
+    // After sfxGain (0.7), worst-case 5-voice constructive peak stays well below 1.0 full-scale clipping
+    expect(burstSumBeforeSfxBus * AUDIO_GAIN_DEFAULTS.sfx).toBeLessThan(0.75);
+    burstAudio.dispose();
+  });
+
+  it('clamps delaySec safely into [0, 0.85] and sanitizes negative/non-finite delays', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    const normalDelay = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'water', delaySec: 0.25 }),
+    );
+    expect(normalDelay.played).toBe(true);
+    expect(normalDelay.snapshot.oscs[0]?.startTime).toBeCloseTo(5.25, 6);
+
+    const clampedHigh = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'wood', delaySec: 9.5 }),
+    );
+    expect(clampedHigh.played).toBe(true);
+    expect(clampedHigh.snapshot.oscs[0]?.startTime).toBeCloseTo(5.85, 6);
+
+    mockCtx.advanceTime(1.5);
+    const negDelay = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'earth', delaySec: -2.0 }),
+    );
+    expect(negDelay.played).toBe(true);
+    expect(negDelay.snapshot.oscs[0]?.startTime).toBeCloseTo(6.5, 6);
+
+    mockCtx.advanceTime(0.5);
+    const nanDelay = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'fire', delaySec: Number.NaN }),
+    );
+    expect(nanDelay.played).toBe(true);
+    expect(nanDelay.snapshot.oscs[0]?.startTime).toBeCloseTo(7.0, 6);
+
+    audio.dispose();
+  });
+});
+
+describe('3. Level-up pentatonic jade-bell fanfare (playLevelUpCue)', () => {
+  it('plays ascending D4 → A4 → D5 chimes spaced 70ms with 2nd harmonic shimmer, smooth 3200→1800Hz LP, ambience ducking, and clean onended teardown', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    const bus = mockCtx.getBusNodes();
+    const { played, snapshot } = captureVoice(mockCtx, () => audio.playLevelUpCue());
+    expect(played).toBe(true);
+
+    assertValidVoiceGraph(mockCtx, snapshot, 2.0, 'level-up');
+
+    // 3 fundamentals + 3 second-harmonic shimmers = 6 sine oscillators, plus 3 breathy strike noise bursts
+    expect(snapshot.oscs).toHaveLength(6);
+    expect(snapshot.bufs).toHaveLength(3);
+
+    const fundamentals = [0, 2, 4].map((idx) =>
+      requireDefined(snapshot.oscs[idx], `level-up fund ${idx}`),
+    );
+    const harmonics = [1, 3, 5].map((idx) =>
+      requireDefined(snapshot.oscs[idx], `level-up harm ${idx}`),
+    );
+
+    expect(
+      fundamentals.map((o) => o.frequency.evaluateAt(requireDefined(o.startTime, 'start'))),
+    ).toEqual([PENTATONIC_D_HZ.D4, PENTATONIC_D_HZ.A4, PENTATONIC_D_HZ.D5]);
+
+    for (let i = 0; i < 3; i++) {
+      const f = requireDefined(fundamentals[i], `f${i}`);
+      const h = requireDefined(harmonics[i], `h${i}`);
+      const tStart = requireDefined(f.startTime, `tStart${i}`);
+      expect(tStart).toBeCloseTo(2.0 + i * 0.07, 6);
+      expect(h.frequency.evaluateAt(tStart)).toBeCloseTo(f.frequency.evaluateAt(tStart) * 2, 4);
+    }
+
+    // Smooth lowpass sweeping 3200Hz → 1800Hz across ~680ms tail
+    const fanfareLp = requireDefined(
+      snapshot.filters.find((f) => f.type === 'lowpass'),
+      'fanfareLp',
+    );
+    expect(fanfareLp.frequency.evaluateAt(2.0)).toBeCloseTo(3200, 1);
+    expect(fanfareLp.frequency.evaluateAt(2.68)).toBeCloseTo(1800, 1);
+    expect(snapshot.maxEndTime - 2.0).toBeGreaterThanOrEqual(0.65);
+    expect(snapshot.maxEndTime - 2.0).toBeLessThanOrEqual(0.75);
+
+    // True summed envelope peak entering sfxGain stays calibrated around ~0.24 (strictly below hero accents 0.34–0.40)
+    const levelUpSummedPeak = measureSummedPeakIntoBus(mockCtx, snapshot);
+    expect(levelUpSummedPeak).toBeGreaterThanOrEqual(0.21);
+    expect(levelUpSummedPeak).toBeLessThanOrEqual(0.27);
+
+    // Triggers ambience ducking cleanly (-6dB ramp down at +0.2s, recovery at +1.0s)
+    expect(bus.ambienceGain.gain.events).toEqual([
+      { kind: 'cancelAndHoldAtTime', value: null, time: 2.0 },
+      { kind: 'setValueAtTime', value: AUDIO_GAIN_DEFAULTS.ambience, time: 2.0 },
+      { kind: 'linearRampToValueAtTime', value: AUDIO_GAIN_DEFAULTS.ambience * 0.5, time: 2.2 },
+      { kind: 'linearRampToValueAtTime', value: AUDIO_GAIN_DEFAULTS.ambience, time: 3.0 },
+    ]);
+
+    triggerAllEndedAndAssertClean(mockCtx, snapshot);
+
+    // Supports clamped delaySec
+    const delayed = captureVoice(mockCtx, () => audio.playLevelUpCue(0.3));
+    expect(delayed.played).toBe(true);
+    expect(delayed.snapshot.oscs[0]?.startTime).toBeCloseTo(2.3, 6);
+    triggerAllEndedAndAssertClean(mockCtx, delayed.snapshot);
+
+    audio.dispose();
+  });
+});
+
+describe('4. CombatBurstLimiter & burst concurrency rate-limiting', () => {
+  it('enforces exact window bounds, smooth sqrt gainScale ducking, clock-reset resilience, high-priority survival, and rollback/reset', () => {
+    const limiter = new CombatBurstLimiter();
+    expect(limiter.windowSec).toBe(DEFAULT_COMBAT_BURST_LIMITER_CONFIG.windowSec);
+    expect(limiter.maxSameElementInWindow).toBe(2);
+    expect(limiter.maxTotalCombatInWindow).toBe(4);
+
+    expect(resolveCombatPriority({ element: 'fire', tier: 'light', relation: 'neutral' })).toBe('normal');
+    expect(resolveCombatPriority({ element: 'fire', tier: 'heavy', relation: 'disadvantage' })).toBe('normal');
+    expect(resolveCombatPriority({ element: 'fire', tier: 'ultimate' })).toBe('high');
+    expect(resolveCombatPriority({ element: 'fire', relation: 'advantage' })).toBe('high');
+    expect(resolveCombatPriority({ element: 'fire', isCrit: true })).toBe('high');
+
+    // Smooth sqrt ducking across 4 mixed hits + 5th high-priority hit
+    const r0 = limiter.tryAcquire('metal', 1.0, 'normal');
+    const r1 = limiter.tryAcquire('wood', 1.0, 'normal');
+    const r2 = limiter.tryAcquire('water', 1.0, 'normal');
+    const r3 = limiter.tryAcquire('fire', 1.0, 'normal');
+    const r4Normal = limiter.tryAcquire('earth', 1.0, 'normal');
+    const r4High = limiter.tryAcquire('earth', 1.0, 'high');
+    const r5High = limiter.tryAcquire('metal', 1.0, 'high');
+
+    expect(r0).toEqual({ allowed: true, gainScale: 1 });
+    expect(r1.allowed).toBe(true);
+    expect(r1.gainScale).toBeCloseTo(1 / Math.sqrt(1 + 0.75), 6);
+    expect(r2.allowed).toBe(true);
+    expect(r2.gainScale).toBeCloseTo(1 / Math.sqrt(1 + 1.5), 6);
+    expect(r3.allowed).toBe(true);
+    expect(r3.gainScale).toBeCloseTo(1 / Math.sqrt(1 + 2.25), 6);
+    expect(r4Normal).toEqual({ allowed: false, gainScale: 0 });
+    expect(r4High.allowed).toBe(true);
+    expect(r4High.gainScale).toBeCloseTo(0.5, 6);
+    expect(r5High).toEqual({ allowed: false, gainScale: 0 });
+
+    // Boundary check: still blocked at +84ms, reopened at exact +85ms
+    expect(limiter.tryAcquire('metal', 1.084, 'normal').allowed).toBe(false);
+    const reopened = limiter.tryAcquire('metal', 1.085, 'normal');
+    expect(reopened).toEqual({ allowed: true, gainScale: 1 });
+
+    // Minor backward delay within 0.5s does NOT reset clock; clock jump < lastSeenSec - 0.5 DOES reset
+    limiter.reset();
+    expect(limiter.tryAcquire('fire', 10.0, 'normal').allowed).toBe(true);
+    expect(limiter.tryAcquire('fire', 10.0, 'normal').allowed).toBe(true);
+    expect(limiter.tryAcquire('fire', 10.0, 'normal').allowed).toBe(false);
+    // Out-of-order minor delay (-0.2s, not a clock reset) works without clearing 10.0 entries
+    expect(limiter.tryAcquire('fire', 9.8, 'normal').allowed).toBe(true);
+    expect(limiter.tryAcquire('fire', 10.0, 'normal').allowed).toBe(false);
+    // Real clock reset (< 10.0 - 0.5 = 9.5) clears history cleanly
+    expect(limiter.tryAcquire('fire', 2.0, 'normal')).toEqual({ allowed: true, gainScale: 1 });
+
+    // Rollback releases failed acquisition cleanly
+    limiter.reset();
+    expect(limiter.tryAcquire('water', 5.0, 'normal')).toEqual({ allowed: true, gainScale: 1 });
+    limiter.rollbackLast('water', 5.0);
+    expect(limiter.tryAcquire('water', 5.0, 'normal')).toEqual({ allowed: true, gainScale: 1 });
+
+    // Large custom maxTotal still clamps gainScale cleanly to >= 0.45
+    const wideLimiter = new CombatBurstLimiter({
+      windowSec: 0.1,
+      maxSameElementInWindow: 10,
+      maxTotalCombatInWindow: 10,
+    });
+    let lastScale = 1;
+    for (let i = 0; i < 10; i++) {
+      const acq = wideLimiter.tryAcquire('metal', 1.0, 'normal');
+      expect(acq.allowed).toBe(true);
+      expect(acq.gainScale).toBeGreaterThanOrEqual(0.45);
+      expect(acq.gainScale).toBeLessThanOrEqual(lastScale);
+      lastScale = acq.gainScale;
+    }
+    expect(lastScale).toBeCloseTo(0.45, 6);
+
+    // Invalid config falls back safely to defaults
+    const badLimiter = new CombatBurstLimiter({
+      windowSec: Number.NaN,
+      maxSameElementInWindow: 0,
+      maxTotalCombatInWindow: -5,
+    });
+    expect(badLimiter.windowSec).toBe(DEFAULT_COMBAT_BURST_LIMITER_CONFIG.windowSec);
+    expect(badLimiter.maxSameElementInWindow).toBe(2);
+    expect(badLimiter.maxTotalCombatInWindow).toBe(4);
+  });
+
+  it('caps 8 simultaneous same-element hits at 2 (0 nodes for dropped), caps 10 mixed hits at 4, reopens after 90ms, and lets high-priority crits/ultimates survive clutter', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    // 1. 8 simultaneous same-element ('fire') normal hits -> at most 2 play, 6 drop with 0 spawned nodes, gain ducks smoothly
+    const firePeaks: number[] = [];
+    let firePlayed = 0;
+    for (let i = 0; i < 8; i++) {
+      const nodesBefore = mockCtx.allNodes.length;
+      const res = captureVoice(mockCtx, () =>
+        audio.playElementalCombatSfx({ element: 'fire', tier: 'light', relation: 'neutral' }),
+      );
+      if (res.played) {
+        firePlayed += 1;
+        firePeaks.push(res.snapshot.maxPeakGain);
+      } else {
+        expect(mockCtx.allNodes.length).toBe(nodesBefore);
+      }
+    }
+    expect(firePlayed).toBe(2);
+    expect(firePeaks).toHaveLength(2);
+    expect(requireDefined(firePeaks[1], '2nd fire peak')).toBeLessThan(
+      requireDefined(firePeaks[0], '1st fire peak'),
+    );
+    expect(
+      requireDefined(firePeaks[1], '2nd fire peak') / requireDefined(firePeaks[0], '1st fire peak'),
+    ).toBeCloseTo(1 / Math.sqrt(1.75), 4);
+
+    // 2. Advance past 90ms -> window reopens cleanly for 10 mixed-element normal hits -> capped at 4
+    mockCtx.advanceTime(0.09);
+    const mixedOrder: readonly ElementId[] = [
+      'metal',
+      'wood',
+      'water',
+      'fire',
+      'earth',
+      'metal',
+      'wood',
+      'water',
+      'fire',
+      'earth',
+    ];
+    let mixedPlayed = 0;
+    const mixedSummedPeaks: number[] = [];
+    for (const el of mixedOrder) {
+      const nodesBefore = mockCtx.allNodes.length;
+      const res = captureVoice(mockCtx, () =>
+        audio.playElementalCombatSfx({ element: el, tier: 'light', relation: 'neutral' }),
+      );
+      if (res.played) {
+        mixedPlayed += 1;
+        mixedSummedPeaks.push(measureSummedPeakIntoBus(mockCtx, res.snapshot));
+      } else {
+        expect(mockCtx.allNodes.length).toBe(nodesBefore);
+      }
+    }
+    expect(mixedPlayed).toBe(4);
+    expect(mixedSummedPeaks).toHaveLength(4);
+    // All 4 played with smooth decreasing burst gainScale (1 / sqrt(1 + i * 0.75)) across calibrated summed-envelope peaks
+    for (let i = 1; i < mixedSummedPeaks.length; i++) {
+      expect(requireDefined(mixedSummedPeaks[i], `mixedSummed[${i}]`)).toBeLessThan(
+        requireDefined(mixedSummedPeaks[i - 1], `mixedSummed[${i - 1}]`),
+      );
+    }
+    expect(
+      requireDefined(mixedSummedPeaks[3], 'mixedSummed[3]') /
+        requireDefined(mixedSummedPeaks[0], 'mixedSummed[0]'),
+    ).toBeLessThan(0.65);
+
+    // 3. High-priority crit survives 4-hit normal clutter in the exact same window!
+    const critNodesBefore = mockCtx.allNodes.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'light', isCrit: true }),
+    ).toBe(true);
+    expect(mockCtx.allNodes.length).toBeGreaterThan(critNodesBefore);
+
+    // 6th hit (even high-priority ultimate) in the same 85ms window is blocked to protect against extreme AoE floods
+    const floodNodesBefore = mockCtx.allNodes.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'earth', tier: 'ultimate', isCrit: true }),
+    ).toBe(false);
+    expect(mockCtx.allNodes.length).toBe(floodNodesBefore);
+
+    // 4. Advance past 90ms -> window reopens cleanly at full gainScale (1.0)
+    mockCtx.advanceTime(0.095);
+    const freshFire = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'fire', tier: 'light', relation: 'neutral' }),
+    );
+    expect(freshFire.played).toBe(true);
+    expect(freshFire.snapshot.maxPeakGain).toBeCloseTo(
+      requireDefined(firePeaks[0], 'baseline fire peak'),
+      6,
+    );
+
+    // High-priority ultimate survives same-element clutter (after 2 normal wood hits)
+    mockCtx.advanceTime(0.15);
+    expect(audio.playElementalCombatSfx({ element: 'wood', tier: 'light' })).toBe(true);
+    expect(audio.playElementalCombatSfx({ element: 'wood', tier: 'light' })).toBe(true);
+    expect(audio.playElementalCombatSfx({ element: 'wood', tier: 'light' })).toBe(false);
+    expect(audio.playElementalCombatSfx({ element: 'wood', tier: 'ultimate' })).toBe(true);
+
+    // Interleaved immediate (delaySec: 0) and far-delayed (delaySec: 0.85) hits on the same frame
+    // must NOT falsely reset the burst limiter or wipe each other's window quotas.
+    mockCtx.advanceTime(1.5);
+    expect(audio.playElementalCombatSfx({ element: 'water', delaySec: 0.85 })).toBe(true);
+    expect(audio.playElementalCombatSfx({ element: 'water', delaySec: 0.0 })).toBe(true);
+    expect(audio.playElementalCombatSfx({ element: 'water', delaySec: 0.85 })).toBe(true);
+    expect(audio.playElementalCombatSfx({ element: 'water', delaySec: 0.0 })).toBe(true);
+    // Both t+0.0 and t+0.85 windows now have 2 water hits -> 3rd in either bucket must be blocked!
+    expect(audio.playElementalCombatSfx({ element: 'water', delaySec: 0.85 })).toBe(false);
+    expect(audio.playElementalCombatSfx({ element: 'water', delaySec: 0.0 })).toBe(false);
+
+    // Multi-wave staggered AoE schedule across the full 0.85s delay span (9 waves × 3 hits = 27 entries)
+    // must NOT prematurely evict the earliest wave's quota at delaySec: 0.0.
+    mockCtx.advanceTime(2.0);
+    for (let wave = 0; wave < 9; wave++) {
+      const delaySec = wave * 0.095;
+      expect(audio.playElementalCombatSfx({ element: 'metal', delaySec })).toBe(true);
+      expect(audio.playElementalCombatSfx({ element: 'metal', delaySec })).toBe(true);
+      expect(audio.playElementalCombatSfx({ element: 'wood', delaySec })).toBe(true);
+    }
+    // Wave 0 (delaySec: 0) still retains its 2 metal hits -> 3rd metal hit at delaySec: 0 MUST be blocked!
+    expect(audio.playElementalCombatSfx({ element: 'metal', delaySec: 0 })).toBe(false);
+
+    audio.dispose();
+  });
+});
+
+describe('5. Fault rollback, lifecycle guards, OfflineAudioContext, and dispose() cleanup', () => {
+  it('rolls back partial nodes cleanly on mid-voice faults without ducking ambience or polluting burst limiter quota', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const bus = mockCtx.getBusNodes();
+
+    // 1. Mid-voice fault on playElementalCombatSfx (2nd oscillator throws after 1st osc & filters created)
+    const nodesBeforeElemFault = mockCtx.allNodes.length;
+    const ducksBeforeElemFault = bus.ambienceGain.gain.events.length;
+    mockCtx.failOscillatorAfter = 1;
+    expect(
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'ultimate', isCrit: true }),
+    ).toBe(false);
+    expect(bus.ambienceGain.gain.events.length).toBe(ducksBeforeElemFault);
+    for (const node of mockCtx.allNodes.slice(nodesBeforeElemFault)) {
+      expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(node.activeConnections.size).toBe(0);
+    }
+
+    // Limiter slot was rolled back: two subsequent normal metal hits at the exact same timestamp BOTH succeed,
+    // and the first gets full un-ducked gainScale = 1.0 (matching a fresh un-contended baseline voice)!
+    const retry1 = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'light' }),
+    );
+    const retry2 = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'light' }),
+    );
+    expect(retry1.played).toBe(true);
+    expect(retry2.played).toBe(true);
+
+    mockCtx.advanceTime(0.2);
+    const baselineMetal = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'light', relation: 'neutral' }),
+    );
+    expect(baselineMetal.played).toBe(true);
+
+    const retry1Summed = measureSummedPeakIntoBus(mockCtx, retry1.snapshot);
+    const retry2Summed = measureSummedPeakIntoBus(mockCtx, retry2.snapshot);
+    const baselineSummed = measureSummedPeakIntoBus(mockCtx, baselineMetal.snapshot);
+
+    expect(retry1.snapshot.maxPeakGain).toBeCloseTo(baselineMetal.snapshot.maxPeakGain, 6);
+    expect(retry1Summed).toBeCloseTo(baselineSummed, 6);
+    expect(retry1Summed).toBeGreaterThanOrEqual(0.095);
+    expect(retry1Summed).toBeLessThanOrEqual(0.125);
+    expect(retry2.snapshot.maxPeakGain / retry1.snapshot.maxPeakGain).toBeCloseTo(
+      1 / Math.sqrt(1.75),
+      6,
+    );
+    expect(retry2Summed / retry1Summed).toBeCloseTo(1 / Math.sqrt(1.75), 2);
+
+    // 2. Mid-voice fault on playLevelUpCue (3rd oscillator throws): all prior sources stopped & disconnected, NO ducking
+    mockCtx.advanceTime(0.5);
+    const nodesBeforeLevelFault = mockCtx.allNodes.length;
+    const ducksBeforeLevelFault = bus.ambienceGain.gain.events.length;
+    mockCtx.failOscillatorAfter = 2;
+    expect(audio.playLevelUpCue()).toBe(false);
+    expect(bus.ambienceGain.gain.events.length).toBe(ducksBeforeLevelFault);
+    for (const node of mockCtx.allNodes.slice(nodesBeforeLevelFault)) {
+      expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(node.activeConnections.size).toBe(0);
+    }
+
+    // Immediate retry succeeds cleanly
+    expect(audio.playLevelUpCue()).toBe(true);
+    expect(bus.ambienceGain.gain.events.length).toBeGreaterThan(ducksBeforeLevelFault);
+
+    audio.dispose();
+  });
+
+  it('safely no-ops with 0 spawned nodes when headless, locked, muted, suspended-pending, interrupted, closed, or disposed, and supports OfflineAudioContext', () => {
+    // Headless (no AudioContext)
+    const headless = new NightcodexAudio({ createContext: () => null });
+    expect(headless.playElementalCombatSfx({ element: 'fire' })).toBe(false);
+    expect(headless.playLevelUpCue()).toBe(false);
+    headless.dispose();
+
+    // Locked (pre-unlock) & muted & externally closed & disposed
+    const liveCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const audio = new NightcodexAudio({ createContext: () => liveCtx.asAudioContext() });
+    expect(audio.playElementalCombatSfx({ element: 'metal' })).toBe(false);
+    expect(audio.playLevelUpCue()).toBe(false);
+    expect(liveCtx.allNodes).toHaveLength(0);
+
+    expect(audio.unlock()).toBe(true);
+    audio.setMuted(true);
+    const nodesWhileMuted = liveCtx.allNodes.length;
+    expect(audio.playElementalCombatSfx({ element: 'water', tier: 'ultimate' })).toBe(false);
+    expect(audio.playLevelUpCue()).toBe(false);
+    expect(liveCtx.allNodes.length).toBe(nodesWhileMuted);
+
+    audio.setMuted(false);
+    expect(audio.playElementalCombatSfx({ element: 'earth', tier: 'heavy' })).toBe(true);
+    expect(audio.playLevelUpCue()).toBe(true);
+
+    // dispose() stops and disconnects all active elemental & level-up voices and permanently disables playback
+    const activeSources: MockScheduledSource[] = [...liveCtx.oscillators, ...liveCtx.bufferSources];
+    const stopCountsBefore = new Map(activeSources.map((s) => [s, s.stopCallCount]));
+    audio.dispose();
+
+    for (const src of activeSources) {
+      expect(src.stopCallCount).toBeGreaterThan(stopCountsBefore.get(src) ?? 0);
+      expect(src.onended).toBeNull();
+      expect(src.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(src.activeConnections.size).toBe(0);
+    }
+    for (const node of liveCtx.allNodes) {
+      expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(node.activeConnections.size).toBe(0);
+    }
+
+    const nodesAfterDispose = liveCtx.allNodes.length;
+    expect(audio.playElementalCombatSfx({ element: 'fire' })).toBe(false);
+    expect(audio.playLevelUpCue()).toBe(false);
+    expect(liveCtx.allNodes.length).toBe(nodesAfterDispose);
+
+    // Pending suspended & interrupted contexts spawn 0 nodes
+    const pendingCtx = new MockAudioContext({
+      initialState: 'suspended',
+      resumeBehavior: 'pending',
+    });
+    const pendingAudio = new NightcodexAudio({ createContext: () => pendingCtx.asAudioContext() });
+    expect(pendingAudio.unlock()).toBe(true);
+    const nodesBeforePending = pendingCtx.allNodes.length;
+    expect(pendingAudio.playElementalCombatSfx({ element: 'wood' })).toBe(false);
+    expect(pendingAudio.playLevelUpCue()).toBe(false);
+    pendingCtx.state = 'interrupted';
+    expect(pendingAudio.playElementalCombatSfx({ element: 'metal', isCrit: true })).toBe(false);
+    expect(pendingAudio.playLevelUpCue()).toBe(false);
+    expect(pendingCtx.allNodes.length).toBe(nodesBeforePending);
+    pendingAudio.dispose();
+
+    // OfflineAudioContext works without calling resume()
+    const offlineCtx = new MockOfflineAudioContext({ initialState: 'suspended', initialTimeSec: 0.5 });
+    const offlineAudio = new NightcodexAudio({ createContext: () => offlineCtx.asAudioContext() });
+    expect(offlineAudio.unlock()).toBe(true);
+    expect(offlineAudio.playElementalCombatSfx({ element: 'fire', tier: 'ultimate' })).toBe(true);
+    expect(offlineAudio.playLevelUpCue(0.2)).toBe(true);
+    expect(offlineCtx.resumeCallCount).toBe(0);
+    offlineAudio.dispose();
+  });
+
+  it('degrades gracefully with null noise buffers when invoking procedural builders directly', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const dest = mockCtx.createGain();
+    dest.connect(mockCtx.destination);
+
+    for (const element of ALL_ELEMENTS) {
+      const sources: AudioScheduledSourceNode[] = [];
+      const nodes: AudioNode[] = [];
+      buildElementalCombatVoice({
+        ctx: mockCtx.asAudioContext(),
+        dest: dest as unknown as GainNode,
+        startTimeSec: 1.0,
+        whiteNoiseBuffer: null,
+        pinkNoiseBuffer: null,
+        rng: () => 0.5,
+        sources,
+        nodes,
+        params: { element, tier: 'ultimate', relation: 'advantage', isCrit: true },
+        gainScale: 0.75,
+      });
+      expect(sources.length).toBeGreaterThan(0);
+      expect(nodes.length).toBeGreaterThan(0);
+    }
+
+    const levelSources: AudioScheduledSourceNode[] = [];
+    const levelNodes: AudioNode[] = [];
+    buildLevelUpVoice({
+      ctx: mockCtx.asAudioContext(),
+      dest: dest as unknown as GainNode,
+      startTimeSec: 2.0,
+      whiteNoiseBuffer: null,
+      pinkNoiseBuffer: null,
+      rng: () => 0.5,
+      sources: levelSources,
+      nodes: levelNodes,
+    });
+    expect(levelSources).toHaveLength(6);
+    expect(levelNodes.length).toBeGreaterThan(0);
+  });
+
+  it('respects MAX_ACTIVE_VOICES polyphony eviction across repeated elemental combat voices', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    for (let i = 0; i < 32; i++) {
+      mockCtx.advanceTime(0.12);
+      const element = ALL_ELEMENTS[i % ALL_ELEMENTS.length] ?? 'metal';
+      expect(audio.playElementalCombatSfx({ element, tier: 'light' })).toBe(true);
+    }
+
+    // At least 32 - 24 = 8 earliest voices must have had their oscillators evicted (stop called >= 2x)
+    const evictedOscs = mockCtx.oscillators.filter((o) => o.stopCallCount >= 2).length;
+    expect(evictedOscs).toBeGreaterThanOrEqual(8);
+    audio.dispose();
+  });
+
+  it('rejects invalid runtime elements without mutating limiter state and safely normalizes invalid runtime tier/relation values', () => {
+    expect(isValidElementId('metal')).toBe(true);
+    expect(isValidElementId('void')).toBe(false);
+    expect(isValidElementId(null)).toBe(false);
+
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    // Invalid element spawns 0 nodes and leaves limiter untouched
+    const nodesBefore = mockCtx.allNodes.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'invalid' as ElementId, tier: 'heavy' }),
+    ).toBe(false);
+    expect(mockCtx.allNodes.length).toBe(nodesBefore);
+
+    // Invalid runtime tier & relation fall back cleanly to 'light' + 'neutral' instead of throwing or producing NaN/silent voices
+    const fallbackCap = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({
+        element: 'wood',
+        tier: 'mega' as CombatAudioTier,
+        relation: 'super' as CombatAudioRelation,
+      }),
+    );
+    expect(fallbackCap.played).toBe(true);
+    assertValidVoiceGraph(mockCtx, fallbackCap.snapshot, 3.0, 'fallback wood');
+    const fallbackSummed = measureSummedPeakIntoBus(mockCtx, fallbackCap.snapshot);
+    expect(fallbackSummed).toBeGreaterThanOrEqual(0.095);
+
+    mockCtx.advanceTime(0.2);
+    const baselineWood = captureVoice(mockCtx, () =>
+      audio.playElementalCombatSfx({ element: 'wood', tier: 'light', relation: 'neutral' }),
+    );
+    expect(baselineWood.played).toBe(true);
+    expect(fallbackCap.snapshot.maxPeakGain).toBeCloseTo(baselineWood.snapshot.maxPeakGain, 6);
+    expect(fallbackSummed).toBeCloseTo(measureSummedPeakIntoBus(mockCtx, baselineWood.snapshot), 6);
+
+    audio.dispose();
+  });
+
+  it('handles overlapping boss-gong and crit ambience ducking smoothly (both immediate and delayed) and isolates ambience duck faults from started voices', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+
+    // 1. Boss-gong ducks ambience to -6dB (0.125 at t=2.2); an immediate crit at t=2.2 must NOT raise ambience to 0.18
+    expect(audio.playCue('boss-gong')).toBe(true);
+    mockCtx.advanceTime(0.2);
+    expect(ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.5, 6);
+
+    expect(audio.playElementalCombatSfx({ element: 'fire', isCrit: true })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(2.4)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(3.2)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience, 6);
+
+    // 2. Delayed crit (delaySec: 0.3 -> t=4.3) overlapping a fresh boss-gong at t=4.0 must NOT jump to stale 0.25 at t=4.3
+    mockCtx.advanceTime(1.8); // t = 4.0
+    expect(audio.playCue('boss-gong')).toBe(true);
+    const expectedAt4_3 = ambienceGain.gain.evaluateAt(4.3);
+    expect(expectedAt4_3).toBeLessThan(AUDIO_GAIN_DEFAULTS.ambience * 0.65);
+
+    expect(
+      audio.playElementalCombatSfx({ element: 'metal', isCrit: true, delaySec: 0.3 }),
+    ).toBe(true);
+    // Curve remains continuous at t = 4.3 (no snap up to 0.25)
+    expect(ambienceGain.gain.evaluateAt(4.3)).toBeCloseTo(expectedAt4_3, 6);
+
+    // 2b. Out-of-order delayed duck (delaySec: 0.8 followed by delaySec: 0.2 on a quiet bed) anchors explicitly at t+0.2
+    mockCtx.advanceTime(4.0); // t = 8.0 (prior duck fully recovered)
+    expect(audio.playElementalCombatSfx({ element: 'water', isCrit: true, delaySec: 0.8 })).toBe(true);
+    const eventsBeforeEarlierDelay = ambienceGain.gain.events.length;
+    expect(audio.playElementalCombatSfx({ element: 'wood', isCrit: true, delaySec: 0.2 })).toBe(true);
+    const earlierDelayEvents = ambienceGain.gain.events.slice(eventsBeforeEarlierDelay);
+    expect(earlierDelayEvents[1]).toEqual({
+      kind: 'setValueAtTime',
+      value: AUDIO_GAIN_DEFAULTS.ambience,
+      time: 8.2,
+    });
+
+    // 3. Fault thrown inside ambienceGain automation after voice creation must NOT falsely return false or rollback limiter
+    mockCtx.advanceTime(3.0); // t = 11.0
+    const origCancelAndHold = requireDefined(
+      ambienceGain.gain.cancelAndHoldAtTime,
+      'cancelAndHoldAtTime',
+    ).bind(ambienceGain.gain);
+    ambienceGain.gain.cancelAndHoldAtTime = () => {
+      throw new Error('Injected ambienceGain ducking fault');
+    };
+    expect(audio.playElementalCombatSfx({ element: 'earth', tier: 'ultimate' })).toBe(true);
+    expect(audio.playLevelUpCue()).toBe(true);
+    ambienceGain.gain.cancelAndHoldAtTime = origCancelAndHold;
+
+    audio.dispose();
+  });
+
+  it('prevents false clock-regression resets on overlapping delayed ducks with delaySec > 0.5 while resetting cleanly on real clock regression', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+    const base = AUDIO_GAIN_DEFAULTS.ambience;
+    const critDuck = base * 0.72; // 0.18
+    const deepDuck = base * 0.5; // 0.125
+
+    // Overlapping delayed ducks on the same frame: delaySec 0.6 (2.6..3.6) followed by delaySec 0.7 (2.7..3.7).
+    // At t = 2.7, the 1st duck is halfway down its 200ms descent: 0.25 -> 0.18 => 0.215.
+    expect(audio.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.6 })).toBe(true);
+    const expectedAt2_7 = ambienceGain.gain.evaluateAt(2.7);
+    expect(expectedAt2_7).toBeCloseTo((base + critDuck) * 0.5, 6);
+
+    expect(audio.playElementalCombatSfx({ element: 'metal', isCrit: true, delaySec: 0.7 })).toBe(true);
+    // Curve must stay continuous across t = 2.7 with zero false reset / jump back to base (0.25)
+    expect(ambienceGain.gain.evaluateAt(2.7 - 1e-4)).toBeCloseTo(expectedAt2_7, 3);
+    expect(ambienceGain.gain.evaluateAt(2.7)).toBeCloseTo(expectedAt2_7, 6);
+    expect(ambienceGain.gain.evaluateAt(2.7 + 1e-4)).toBeCloseTo(expectedAt2_7, 3);
+    expect(ambienceGain.gain.evaluateAt(2.9)).toBeCloseTo(critDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(3.7)).toBeCloseTo(base, 6);
+
+    // Deeper delayed duck (playLevelUpCue at delaySec 0.6 -> -6dB) overlapped by delayed crit at delaySec 0.7
+    // must preserve the -6dB floor AND remain continuous at the splice point.
+    mockCtx.advanceTime(4.0); // t = 6.0
+    expect(audio.playLevelUpCue(0.6)).toBe(true); // 6.6..7.6 -> 0.125 at 6.8
+    expect(audio.playElementalCombatSfx({ element: 'wood', isCrit: true, delaySec: 0.7 })).toBe(true); // 6.7..7.7
+    expect(ambienceGain.gain.evaluateAt(6.7)).toBeCloseTo((base + deepDuck) * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(6.9)).toBeCloseTo(deepDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(7.7)).toBeCloseTo(base, 6);
+
+    // True AudioContext clock regression (> 0.5s backwards) resets tracked envelope cleanly without throwing
+    mockCtx.currentTime = 1.0;
+    expect(audio.playElementalCombatSfx({ element: 'water', isCrit: true, delaySec: 0.2 })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(1.2)).toBeCloseTo(base, 6);
+    expect(ambienceGain.gain.evaluateAt(1.4)).toBeCloseTo(critDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(base, 6);
+
+    audio.dispose();
+  });
+
+  it('never stamps stale param.value (at ctxNow) onto a non-overlapping future duck scheduled mid-duck', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+    const base = AUDIO_GAIN_DEFAULTS.ambience;
+    const deepDuck = base * 0.5; // 0.125
+    const critDuck = base * 0.72; // 0.18
+
+    // Start boss-gong duck at t = 2.0..3.0, advance to peak (ctxNow = 2.2 where param.value === 0.125).
+    expect(audio.playCue('boss-gong')).toBe(true);
+    mockCtx.advanceTime(0.2);
+    expect(ambienceGain.gain.value).toBeCloseTo(deepDuck, 6);
+
+    // Schedule a delayed crit at delaySec: 0.85 -> now = 3.05 (after boss-gong recovers to 0.25 at 3.0).
+    expect(audio.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.85 })).toBe(true);
+
+    // Boss-gong recovery 2.2..3.0 stays 100% intact and reaches 0.25 at 3.0
+    expect(ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(deepDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(2.6)).toBeCloseTo((deepDuck + base) * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(3.0)).toBeCloseTo(base, 6);
+
+    // At 3.05, ambience stays continuous at 0.25 (ZERO -6dB click to stale 0.125!)
+    expect(ambienceGain.gain.evaluateAt(3.025)).toBeCloseTo(base, 6);
+    expect(ambienceGain.gain.evaluateAt(3.05 - 1e-4)).toBeCloseTo(base, 6);
+    expect(ambienceGain.gain.evaluateAt(3.05)).toBeCloseTo(base, 6);
+    expect(ambienceGain.gain.evaluateAt(3.05 + 1e-4)).toBeCloseTo(base, 3);
+
+    // Crit ducks smoothly to 0.18 at 3.25 (NOT forced down to stale 0.125) and recovers to 0.25 at 4.05
+    expect(ambienceGain.gain.evaluateAt(3.25)).toBeCloseTo(critDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(4.05)).toBeCloseTo(base, 6);
+
+    audio.dispose();
+  });
+
+  it('preserves deeper -6dB floor across same-frame, early-descent, mid-descent, and same-future-start overlaps while allowing late-recovery re-ducks', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+    const base = AUDIO_GAIN_DEFAULTS.ambience;
+    const deepDuck = base * 0.5; // 0.125
+    const critDuck = base * 0.72; // 0.18
+
+    // 1. Same-frame overlap (t = 2.0 boss-gong + t = 2.0 crit) preserves -6dB (0.125)
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(audio.playElementalCombatSfx({ element: 'fire', isCrit: true })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(deepDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(3.0)).toBeCloseTo(base, 6);
+
+    // 2. Early-descent immediate overlap (t = 5.0 boss-gong, advance +0.05s to 5.05 where gain = 0.21875, then crit)
+    mockCtx.advanceTime(3.0); // t = 5.0
+    expect(audio.playCue('boss-gong')).toBe(true);
+    mockCtx.advanceTime(0.05); // t = 5.05
+    const earlyDescentGain = ambienceGain.gain.value;
+    expect(earlyDescentGain).toBeCloseTo(base - (base - deepDuck) * 0.25, 6);
+    expect(audio.playElementalCombatSfx({ element: 'metal', isCrit: true })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(5.05)).toBeCloseTo(earlyDescentGain, 6);
+    expect(ambienceGain.gain.evaluateAt(5.25)).toBeCloseTo(deepDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(6.05)).toBeCloseTo(base, 6);
+
+    // 3. Mid-descent delayed overlap (t = 8.0 boss-gong + delayed crit at delaySec: 0.15 -> 8.15)
+    mockCtx.advanceTime(2.95); // t = 8.0
+    expect(audio.playCue('boss-gong')).toBe(true);
+    const expectedAt8_15 = ambienceGain.gain.evaluateAt(8.15);
+    expect(expectedAt8_15).toBeCloseTo(base - (base - deepDuck) * 0.75, 6);
+    expect(audio.playElementalCombatSfx({ element: 'water', isCrit: true, delaySec: 0.15 })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(8.15 - 1e-4)).toBeCloseTo(expectedAt8_15, 3);
+    expect(ambienceGain.gain.evaluateAt(8.15)).toBeCloseTo(expectedAt8_15, 6);
+    expect(ambienceGain.gain.evaluateAt(8.35)).toBeCloseTo(deepDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(9.15)).toBeCloseTo(base, 6);
+
+    // 4. Late-recovery delayed overlap (t = 12.0 boss-gong + delayed crit at delaySec: 0.7 -> 12.7)
+    // At 12.7, recovery has already climbed above 0.18 (to 0.203125), so crit smoothly re-ducks down to 0.18.
+    mockCtx.advanceTime(4.0); // t = 12.0
+    expect(audio.playCue('boss-gong')).toBe(true);
+    const expectedAt12_7 = ambienceGain.gain.evaluateAt(12.7);
+    expect(expectedAt12_7).toBeCloseTo(deepDuck + (base - deepDuck) * (0.5 / 0.8), 6);
+    expect(expectedAt12_7).toBeGreaterThan(critDuck);
+    expect(audio.playElementalCombatSfx({ element: 'earth', isCrit: true, delaySec: 0.7 })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(12.7 - 1e-4)).toBeCloseTo(expectedAt12_7, 3);
+    expect(ambienceGain.gain.evaluateAt(12.7)).toBeCloseTo(expectedAt12_7, 6);
+    expect(ambienceGain.gain.evaluateAt(12.9)).toBeCloseTo(critDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(13.7)).toBeCloseTo(base, 6);
+
+    // 5. Same-timestamp future overlap (level-up -6dB at delaySec: 0.5 + crit at delaySec: 0.5) preserves -6dB
+    mockCtx.advanceTime(4.0); // t = 16.0
+    expect(audio.playLevelUpCue(0.5)).toBe(true); // 16.5..17.5 -> 0.125
+    expect(audio.playElementalCombatSfx({ element: 'wood', isCrit: true, delaySec: 0.5 })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(16.5)).toBeCloseTo(base, 6);
+    expect(ambienceGain.gain.evaluateAt(16.7)).toBeCloseTo(deepDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(17.5)).toBeCloseTo(base, 6);
+
+    // 6. Out-of-order delayed overlaps during an active duck preserve continuity on the live prefix
+    mockCtx.advanceTime(4.0); // t = 20.0
+    expect(audio.playCue('boss-gong')).toBe(true); // 20.0..21.0
+    expect(audio.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.8 })).toBe(true); // splices at 20.8
+    const expectedAt20_4 = ambienceGain.gain.evaluateAt(20.4);
+    expect(expectedAt20_4).toBeCloseTo(deepDuck + (base - deepDuck) * (0.2 / 0.8), 6);
+    expect(audio.playElementalCombatSfx({ element: 'metal', isCrit: true, delaySec: 0.4 })).toBe(true); // splices earlier at 20.4
+    expect(ambienceGain.gain.evaluateAt(20.4 - 1e-4)).toBeCloseTo(expectedAt20_4, 3);
+    expect(ambienceGain.gain.evaluateAt(20.4)).toBeCloseTo(expectedAt20_4, 6);
+    expect(ambienceGain.gain.evaluateAt(20.6)).toBeCloseTo(expectedAt20_4, 6); // < 0.18, so holds floor without rising
+    expect(ambienceGain.gain.evaluateAt(21.4)).toBeCloseTo(base, 6);
+
+    audio.dispose();
+  });
+
+  it('produces a 100% continuous piecewise-linear curve with zero step discontinuity on overlapping delayed ducks when cancelAndHoldAtTime is absent (Safari/WebKit fallback)', () => {
+    const mockCtx = new MockAudioContext({
+      initialState: 'running',
+      initialTimeSec: 2.0,
+      omitCancelAndHold: true,
+    });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+    expect(ambienceGain.gain.cancelAndHoldAtTime).toBeUndefined();
+
+    const base = AUDIO_GAIN_DEFAULTS.ambience;
+    const deepDuck = base * 0.5; // 0.125
+    const critDuck = base * 0.72; // 0.18
+
+    const assertContinuousAcross = (startSec: number, endSec: number, splicePoints: readonly number[]): void => {
+      // Max theoretical duck slope is (0.25 - 0.125) / 0.2 = 0.625 gain/sec
+      const maxSlope = 0.75;
+      const dt = 0.002;
+      let prev = ambienceGain.gain.evaluateAt(startSec);
+      for (let t = startSec + dt; t <= endSec + 1e-9; t += dt) {
+        const cur = ambienceGain.gain.evaluateAt(t);
+        expect(Math.abs(cur - prev)).toBeLessThanOrEqual(maxSlope * dt + 1e-6);
+        prev = cur;
+      }
+      for (const s of splicePoints) {
+        const eps = 1e-5;
+        const left = ambienceGain.gain.evaluateAt(s - eps);
+        const mid = ambienceGain.gain.evaluateAt(s);
+        const right = ambienceGain.gain.evaluateAt(s + eps);
+        expect(Math.abs(mid - left)).toBeLessThan(1e-4);
+        expect(Math.abs(right - mid)).toBeLessThan(1e-4);
+      }
+    };
+
+    // 1. Overlapping delayed ducks (delaySec: 0.6 followed by delaySec: 0.7) without cancelAndHoldAtTime
+    expect(audio.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.6 })).toBe(true);
+    expect(audio.playElementalCombatSfx({ element: 'metal', isCrit: true, delaySec: 0.7 })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(2.7)).toBeCloseTo((base + critDuck) * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(2.9)).toBeCloseTo(critDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(3.7)).toBeCloseTo(base, 6);
+    assertContinuousAcross(2.0, 3.8, [2.6, 2.7, 2.9, 3.7]);
+
+    // 2. Boss-gong (5.0..6.0) overlapped mid-descent by delayed crit at 5.15 (preserving -6dB!)
+    mockCtx.advanceTime(3.0); // t = 5.0
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(audio.playElementalCombatSfx({ element: 'water', isCrit: true, delaySec: 0.15 })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(5.15)).toBeCloseTo(base - (base - deepDuck) * 0.75, 6);
+    expect(ambienceGain.gain.evaluateAt(5.35)).toBeCloseTo(deepDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(6.15)).toBeCloseTo(base, 6);
+    assertContinuousAcross(5.0, 6.2, [5.15, 5.35, 6.15]);
+
+    // 3. Boss-gong (8.0..9.0), advance to ctxNow = 8.2 (live gain = 0.125), schedule delayed crit at exact recovery boundary 9.0 (delaySec: 0.8)
+    // and then another delayed crit at 9.05 on a fresh cycle — zero step click on Safari fallback!
+    mockCtx.advanceTime(3.0); // t = 8.0
+    expect(audio.playCue('boss-gong')).toBe(true);
+    mockCtx.advanceTime(0.2); // t = 8.2
+    expect(ambienceGain.gain.value).toBeCloseTo(deepDuck, 6);
+    expect(audio.playElementalCombatSfx({ element: 'wood', isCrit: true, delaySec: 0.8 })).toBe(true); // now = 9.0
+    expect(ambienceGain.gain.evaluateAt(8.6)).toBeCloseTo((deepDuck + base) * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(9.0)).toBeCloseTo(base, 6);
+    expect(ambienceGain.gain.evaluateAt(9.2)).toBeCloseTo(critDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(10.0)).toBeCloseTo(base, 6);
+    assertContinuousAcross(8.0, 10.1, [8.2, 9.0, 9.2, 10.0]);
+
+    // 4. Boss-gong (12.0..13.0), advance to 12.2, delayed crit at 13.05 (delaySec: 0.85, after recovery)
+    mockCtx.advanceTime(3.8); // t = 12.0
+    expect(audio.playCue('boss-gong')).toBe(true);
+    mockCtx.advanceTime(0.2); // t = 12.2
+    expect(audio.playElementalCombatSfx({ element: 'earth', isCrit: true, delaySec: 0.85 })).toBe(true); // now = 13.05
+    expect(ambienceGain.gain.evaluateAt(13.0)).toBeCloseTo(base, 6);
+    expect(ambienceGain.gain.evaluateAt(13.05)).toBeCloseTo(base, 6);
+    expect(ambienceGain.gain.evaluateAt(13.25)).toBeCloseTo(critDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(14.05)).toBeCloseTo(base, 6);
+    assertContinuousAcross(12.0, 14.1, [12.2, 13.0, 13.05, 13.25, 14.05]);
+
+    // 5. Same-timestamp repeated future splice on Safari fallback: boss-gong (16.0..17.0), level-up at 16.5, then crit at 16.5
+    mockCtx.advanceTime(3.8); // t = 16.0
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(audio.playLevelUpCue(0.5)).toBe(true); // 16.5..17.5 (-6dB)
+    expect(audio.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.5 })).toBe(true); // 16.5..17.5
+    expect(ambienceGain.gain.evaluateAt(16.5)).toBeCloseTo(deepDuck + (base - deepDuck) * (0.3 / 0.8), 6);
+    expect(ambienceGain.gain.evaluateAt(16.7)).toBeCloseTo(deepDuck, 6);
+    expect(ambienceGain.gain.evaluateAt(17.5)).toBeCloseTo(base, 6);
+    assertContinuousAcross(16.0, 17.6, [16.2, 16.5, 16.7, 17.5]);
+
+    audio.dispose();
+  });
+});

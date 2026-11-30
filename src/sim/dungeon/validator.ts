@@ -8,6 +8,8 @@
 
 import { getFloorStructuralProfile } from './themes';
 import type {
+  AltarKind,
+  AltarNode,
   DungeonFloor,
   EncounterAiState,
   EncounterTier,
@@ -43,6 +45,7 @@ export interface DungeonFloorMetrics {
   readonly shrineCount: number;
   readonly sanctuaryCount: number;
   readonly vaultCount: number;
+  readonly altarCount: number;
   readonly trapCount: number;
   readonly hasDetourLoop: boolean;
   readonly stairsRoomWidth: number;
@@ -76,6 +79,7 @@ export interface DungeonBatchReport {
   readonly shrineCount: DungeonMetricRange;
   readonly sanctuaryCount: DungeonMetricRange;
   readonly vaultCount: DungeonMetricRange;
+  readonly altarCount: DungeonMetricRange;
   readonly trapCount: DungeonMetricRange;
   readonly floorsWithDetourLoop: number;
   readonly detourLoopRatePct: number;
@@ -101,6 +105,7 @@ const VALID_ROOM_KINDS: Readonly<Record<RoomKind, true>> = {
   shrine: true,
   stairs: true,
   vault: true,
+  altar: true,
 };
 
 const VALID_ENCOUNTER_TIERS: Readonly<Record<EncounterTier, true>> = {
@@ -112,6 +117,12 @@ const VALID_ENCOUNTER_TIERS: Readonly<Record<EncounterTier, true>> = {
 const VALID_ENCOUNTER_AI_STATES: Readonly<Record<EncounterAiState, true>> = {
   idle: true,
   chasing: true,
+};
+
+const VALID_ALTAR_KINDS: Readonly<Record<AltarKind, true>> = {
+  vitality_pact: true,
+  charge_pact: true,
+  sight_pact: true,
 };
 
 const VALID_TRAP_KINDS: Readonly<Record<TrapKind, true>> = {
@@ -149,6 +160,13 @@ function isValidEncounterAiState(value: unknown): value is EncounterAiState {
   return (
     typeof value === 'string' &&
     Object.prototype.hasOwnProperty.call(VALID_ENCOUNTER_AI_STATES, value)
+  );
+}
+
+function isValidAltarKind(value: unknown): value is AltarKind {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(VALID_ALTAR_KINDS, value)
   );
 }
 
@@ -410,7 +428,7 @@ function detectDetourLoop(
 
 /**
  * Validates every structural, reachability, placement, FOV, boss-contract,
- * shrine-integrity, and vault-integrity invariant on a single `DungeonFloor`.
+ * shrine-integrity, vault-integrity, and altar-integrity invariant on a single `DungeonFloor`.
  */
 export function validateDungeonFloor(
   floor: DungeonFloor,
@@ -532,6 +550,7 @@ export function validateDungeonFloor(
     shrine: 0,
     stairs: 0,
     vault: 0,
+    altar: 0,
   };
 
   if (rooms.length === 0) {
@@ -543,6 +562,7 @@ export function validateDungeonFloor(
   const shrineRooms: Room[] = [];
   const stairsRooms: Room[] = [];
   const vaultRooms: Room[] = [];
+  const altarRooms: Room[] = [];
 
   for (let i = 0; i < rooms.length; i++) {
     const room = rooms[i];
@@ -564,6 +584,7 @@ export function validateDungeonFloor(
       if (room.kind === 'shrine') shrineRooms.push(room);
       if (room.kind === 'stairs') stairsRooms.push(room);
       if (room.kind === 'vault') vaultRooms.push(room);
+      if (room.kind === 'altar') altarRooms.push(room);
     }
 
     const roomGeomValid = isRoomGeometryValid(room);
@@ -769,7 +790,7 @@ export function validateDungeonFloor(
   // Non-player occupancy is tracked independently of `playerPos` so static-POI
   // collisions on `playerPos` are never masked by `'player'`, while mid-run
   // validation (`allowPlayerOutsideSpawn: true`) permits stepping onto stairs,
-  // shrines, sanctuaries, vaults, and traps but still rejects unresolved encounters.
+  // shrines, sanctuaries, vaults, altars, and traps but still rejects unresolved encounters.
   const occupiedBy = gridUsable
     ? new Array<string | undefined>(expectedTiles)
     : null;
@@ -902,6 +923,135 @@ export function validateDungeonFloor(
       true,
       allowPlayerOutsideSpawn,
     );
+  }
+
+  // Altars (optional)
+  const validAltarEntries: Array<{
+    readonly altar: AltarNode;
+    readonly idLabel: string;
+  }> = [];
+  let validAltarCount = 0;
+  if (floor.altars !== undefined) {
+    if (!Array.isArray(floor.altars)) {
+      errors.push('floor.altars must be an array when defined');
+    } else {
+      const seenAltarIds = new Set<string>();
+
+      for (let ai = 0; ai < floor.altars.length; ai++) {
+        const altar = floor.altars[ai];
+        if (
+          altar === undefined ||
+          altar === null ||
+          typeof altar !== 'object' ||
+          Array.isArray(altar)
+        ) {
+          errors.push(`Altar at index ${ai} is not a valid object`);
+          continue;
+        }
+        validAltarCount++;
+        const altarIdLabel =
+          typeof altar.id === 'string' && altar.id.trim().length > 0
+            ? `"${altar.id}"`
+            : `#${ai}`;
+
+        if (
+          typeof altar.id !== 'string' ||
+          altar.id.trim().length === 0 ||
+          altar.id !== altar.id.trim()
+        ) {
+          errors.push(`Altar ${altarIdLabel} has empty or untrimmed id`);
+        } else if (seenAltarIds.has(altar.id)) {
+          errors.push(`Duplicate altar id: "${altar.id}"`);
+        } else {
+          seenAltarIds.add(altar.id);
+        }
+
+        if (!isValidAltarKind(altar.kind)) {
+          errors.push(
+            `Altar ${altarIdLabel} has invalid kind "${String(altar.kind)}"`,
+          );
+        }
+        if (typeof altar.used !== 'boolean') {
+          errors.push(
+            `Altar ${altarIdLabel} has non-boolean used: ${String(altar.used)}`,
+          );
+        }
+        if (
+          !Number.isInteger(altar.hpCostPct) ||
+          altar.hpCostPct < 10 ||
+          altar.hpCostPct > 40
+        ) {
+          errors.push(
+            `Altar ${altarIdLabel} has invalid hpCostPct: ${String(altar.hpCostPct)} (expected integer 10..40)`,
+          );
+        }
+
+        const pos = altar.pos;
+        if (
+          pos === undefined ||
+          pos === null ||
+          typeof pos !== 'object' ||
+          Array.isArray(pos)
+        ) {
+          errors.push(`Altar ${altarIdLabel} has invalid pos`);
+          continue;
+        }
+
+        validAltarEntries.push({ altar, idLabel: altarIdLabel });
+
+        if (gridUsable) {
+          if (!isPointInBounds(pos, width, height)) {
+            errors.push(
+              `altar ${altarIdLabel} position (${pos.x}, ${pos.y}) is out of bounds`,
+            );
+            continue;
+          }
+
+          const idx = pos.y * width + pos.x;
+          const tile = tiles[idx];
+          if (!isWalkableTile(tile)) {
+            errors.push(
+              `altar ${altarIdLabel} at (${pos.x}, ${pos.y}) is not on a walkable tile`,
+            );
+          } else {
+            if (tile === 'stairs_down') {
+              errors.push(
+                `Altar ${altarIdLabel} at (${pos.x}, ${pos.y}) cannot be placed on a stairs_down tile`,
+              );
+            }
+            if ((dist[idx] ?? -1) < 0) {
+              errors.push(
+                `altar ${altarIdLabel} at (${pos.x}, ${pos.y}) is unreachable from playerPos`,
+              );
+            }
+          }
+
+          if (rooms.length >= 2) {
+            for (const spawnRoom of spawnRooms) {
+              if (isPointInRoom(pos, spawnRoom)) {
+                errors.push(
+                  `Altar ${altarIdLabel} at (${pos.x}, ${pos.y}) cannot be placed inside the spawn room`,
+                );
+              }
+            }
+            for (const stairsRoom of stairsRooms) {
+              if (isPointInRoom(pos, stairsRoom)) {
+                errors.push(
+                  `Altar ${altarIdLabel} at (${pos.x}, ${pos.y}) cannot be placed inside the stairs room`,
+                );
+              }
+            }
+          }
+
+          recordEntityOccupancy(
+            `altar ${altarIdLabel}`,
+            pos,
+            idx,
+            allowPlayerOutsideSpawn,
+          );
+        }
+      }
+    }
   }
 
   // Encounters
@@ -1103,7 +1253,7 @@ export function validateDungeonFloor(
   }
 
   // Trap-free bypass path invariant: active traps must never seal off stairs,
-  // shrines, sanctuaries, vaults, unresolved bosses, or any room when bypass is required.
+  // shrines, sanctuaries, vaults, unused altars, unresolved bosses, or any room when bypass is required.
   if (gridUsable && !allowTrapOnCriticalPath && activeTrapIndices.length > 0) {
     const activeTrapMask = new Uint8Array(expectedTiles);
     for (const tIdx of activeTrapIndices) {
@@ -1250,6 +1400,21 @@ export function validateDungeonFloor(
       }
     }
 
+    for (const { altar, idLabel } of validAltarEntries) {
+      if (altar.used !== false) continue;
+      if (!isPointInBounds(altar.pos, width, height)) continue;
+      const idx = altar.pos.y * width + altar.pos.x;
+      if (
+        isWalkableTile(tiles[idx]) &&
+        (dist[idx] ?? -1) >= 0 &&
+        (trapFreeDist[idx] ?? -1) < 0
+      ) {
+        errors.push(
+          `Trap-free bypass violation: unused altar ${idLabel} at (${altar.pos.x}, ${altar.pos.y}) is unreachable without stepping on an active trap`,
+        );
+      }
+    }
+
     for (const enc of floor.encounters) {
       if (enc.tier !== 'boss' || enc.resolved) continue;
       if (!isPointInBounds(enc.pos, width, height)) continue;
@@ -1358,7 +1523,7 @@ export function validateDungeonFloor(
     }
   }
 
-  // 9. Shrine and vault bidirectional integrity.
+  // 9. Shrine, vault, and altar bidirectional integrity.
   if (rooms.length > 0 && (shrineRooms.length > 0 || floor.shrines.length > 0)) {
     for (const shrineRoom of shrineRooms) {
       const hasNodeInside = floor.shrines.some((s) => isPointInRoom(s.pos, shrineRoom));
@@ -1406,6 +1571,26 @@ export function validateDungeonFloor(
     if (!inVaultRoom) {
       errors.push(
         `Vault "${vault.id}" at (${vault.pos.x}, ${vault.pos.y}) is not placed inside any vault room`,
+      );
+    }
+  }
+
+  for (const altarRoom of altarRooms) {
+    const hasNodeInside = validAltarEntries.some(({ altar }) =>
+      isPointInRoom(altar.pos, altarRoom),
+    );
+    if (!hasNodeInside) {
+      errors.push(
+        `Altar room #${altarRoom.id} has no corresponding AltarNode inside its bounds`,
+      );
+    }
+  }
+
+  for (const { altar, idLabel } of validAltarEntries) {
+    const inAltarRoom = altarRooms.some((ar) => isPointInRoom(altar.pos, ar));
+    if (!inAltarRoom) {
+      errors.push(
+        `Altar ${idLabel} at (${altar.pos.x}, ${altar.pos.y}) is not placed inside any altar room`,
       );
     }
   }
@@ -1525,6 +1710,7 @@ export function validateDungeonFloor(
     shrineCount: floor.shrines.length,
     sanctuaryCount: sanctuaries.length,
     vaultCount: vaults.length,
+    altarCount: validAltarCount,
     trapCount: traps.length,
     hasDetourLoop,
     stairsRoomWidth,
@@ -1595,6 +1781,7 @@ export function validateDungeonBatch(
   const shrineCountAcc = createAccumulator();
   const sanctuaryCountAcc = createAccumulator();
   const vaultCountAcc = createAccumulator();
+  const altarCountAcc = createAccumulator();
   const trapCountAcc = createAccumulator();
 
   const roomKindTotals: Record<RoomKind, number> = {
@@ -1603,6 +1790,7 @@ export function validateDungeonBatch(
     shrine: 0,
     stairs: 0,
     vault: 0,
+    altar: 0,
   };
 
   let floorsWithDetourLoop = 0;
@@ -1633,6 +1821,7 @@ export function validateDungeonBatch(
     pushMetric(shrineCountAcc, m.shrineCount);
     pushMetric(sanctuaryCountAcc, m.sanctuaryCount);
     pushMetric(vaultCountAcc, m.vaultCount);
+    pushMetric(altarCountAcc, m.altarCount);
     pushMetric(trapCountAcc, m.trapCount);
 
     roomKindTotals.spawn += m.roomKindCounts.spawn;
@@ -1640,6 +1829,7 @@ export function validateDungeonBatch(
     roomKindTotals.shrine += m.roomKindCounts.shrine;
     roomKindTotals.stairs += m.roomKindCounts.stairs;
     roomKindTotals.vault += m.roomKindCounts.vault;
+    roomKindTotals.altar += m.roomKindCounts.altar;
 
     if (m.hasDetourLoop) {
       floorsWithDetourLoop++;
@@ -1663,6 +1853,7 @@ export function validateDungeonBatch(
     shrineCount: finalizeRange(shrineCountAcc),
     sanctuaryCount: finalizeRange(sanctuaryCountAcc),
     vaultCount: finalizeRange(vaultCountAcc),
+    altarCount: finalizeRange(altarCountAcc),
     trapCount: finalizeRange(trapCountAcc),
     floorsWithDetourLoop,
     detourLoopRatePct,
