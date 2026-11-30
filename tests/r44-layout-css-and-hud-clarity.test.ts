@@ -623,17 +623,49 @@ describe('R44-C: 720p/1080p Layout, Overlap, Compositor Animations, Codex Scroll
     const active780 = extractRuleBlock(block780, /\.nc-party-slot--active\s*\{([^}]*)\}/);
     expect(active780).toMatch(/padding-top:\s*18px/);
     expect(active780).toMatch(/padding-bottom:\s*4px/);
+    const activeContent780 = extractRuleBlock(
+      block780,
+      /\.nc-party-slot--active\s+\.nc-slot-content\s*\{([^}]*)\}/,
+    );
+    expect(activeContent780).toMatch(/gap:\s*2px/);
     const portrait780 = extractRuleBlock(block780, /\.nc-slot-portrait\s*\{([^}]*)\}/);
     expect(portrait780).toMatch(/height:\s*32px/);
+    const slotName780 = extractRuleBlock(block780, /\.nc-slot-name\s*\{([^}]*)\}/);
+    expect(slotName780).toMatch(/line-height:\s*1\.15/);
+    const rowChip780 = extractRuleBlock(block780, /\.nc-row-chip\s*\{([^}]*)\}/);
+    expect(rowChip780).toMatch(/line-height:\s*1\.15/);
+    const emblemTag780 = extractRuleBlock(
+      block780,
+      /\.nc-slot-emblems\s+\.nc-emblem-tag\s*\{([^}]*)\}/,
+    );
+    expect(emblemTag780).toMatch(/line-height:\s*1\.15/);
+    const emblemCanvas780 = extractRuleBlock(
+      block780,
+      /\.nc-slot-emblems\s+canvas\s*\{([^}]*)\}/,
+    );
+    expect(emblemCanvas780).toMatch(/width:\s*14px\s*!important/);
+    expect(emblemCanvas780).toMatch(/height:\s*14px\s*!important/);
+    const affixChip780 = extractRuleBlock(block780, /\.nc-affix-chip\s*\{([^}]*)\}/);
+    expect(affixChip780).toMatch(/line-height:\s*1\.15/);
+    const vitalReadout780 = extractRuleBlock(block780, /\.nc-vital-readout\s*\{([^}]*)\}/);
+    expect(vitalReadout780).toMatch(/line-height:\s*1\.15/);
+    const barTrack780 = extractRuleBlock(block780, /\.nc-bar-track\s*\{([^}]*)\}/);
+    expect(barTrack780).toMatch(/height:\s*6px/);
     const statusRow780 = extractRuleBlock(block780, /\.nc-slot-status-row\s*\{([^}]*)\}/);
     expect(statusRow780).toMatch(/max-height:\s*40px/);
 
-    // Exact 1280x720 vertical clearance math vs back-row enemy mini-plate bottom (334 + 42 + 8 + 60 = 444px):
-    // 2-row active slot height = 2 (border) + 22 (18+4 pad) + 32 (portrait/head) + 23 (vital) + 40 (2 status rows) + 4 (2*2px gaps) = 123px
-    const slot2RowH = 2 + 18 + 4 + 32 + 2 + 23 + 2 + 40;
-    const bindingBarBottomY2Row = 720 - 12 - slot2RowH - 12; // 573px
-    const popoverTopY2Row = bindingBarBottomY2Row - 122; // 451px >= 444px (+7px clearance!)
-    expect(popoverTopY2Row).toBeGreaterThanOrEqual(444);
+    // Exact 1280x720 CSS box-model vertical clearance math vs back-row enemy mini-plate bottom (334 + 42 + 8 + 60 = 444px):
+    // .nc-slot-header = max(32, 14*1.15 [16.1] + 1 [gap] + (12*1.15 + 2 border) [15.8]) = 32.9px
+    // .nc-vital-block = 12*1.15 [13.8] + 2 [gap] + 6 [bar-track] = 21.8px
+    // 2-row active slot height = 2 (border) + 18 + 4 (pad) + 32.9 (header) + 2 (gap) + 21.8 (vital) + 2 (gap) + 40 (2 status rows) = 122.7px
+    const headerH = Math.max(32, 14 * 1.15 + 1 + (12 * 1.15 + 2)); // 32.9px
+    const vitalH = 12 * 1.15 + 2 + 6; // 21.8px
+    const slot2RowH = 2 + 18 + 4 + headerH + 2 + vitalH + 2 + 40; // 122.7px
+    // Include .nc-binding-bar 1px bottom border because .nc-skill-popover has position: absolute; bottom: 0 inside padding-box
+    const popoverBottomY2Row = 720 - 12 - slot2RowH - 12 - 1; // 572.3px
+    const popoverTopY2Row = popoverBottomY2Row - 122; // 450.3px >= 444px (+6.3px real clearance!)
+    expect(popoverTopY2Row).toBeGreaterThanOrEqual(450);
+    expect(popoverTopY2Row - 444).toBeGreaterThanOrEqual(6);
 
     // Default / wrapped impact uses 2-line desc (108.72px <= 110px inner), compact 1-line impact uses 3-line desc (108.08px <= 110px inner)
     const baseDesc780 = extractRuleBlock(

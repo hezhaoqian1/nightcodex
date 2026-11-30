@@ -1079,7 +1079,7 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     hud.destroy();
   });
 
-  it('RedTeam R1 regressions: caps previewed weakness at 5 (P2-2), enforces 720p <=110px clearance (P2-1), inline-block ellipsis on target meta (P2-3), and NaN-safe selectedTargetIndex HP guards', () => {
+  it('RedTeam R1 regressions: caps previewed weakness at 5 (P2-2), enforces 720p <=122px back-row mini-plate clearance (P2-1), inline-block ellipsis on target meta (P2-3), and NaN-safe selectedTargetIndex HP guards', () => {
     // P2-2a: uni_moss_dew (2) + relic_fracture_mirror (+3) + relic_well_chime (+1) -> hard-capped at +5 虚弱
     const dewStackedState = makeBattleState(
       baseBattle,

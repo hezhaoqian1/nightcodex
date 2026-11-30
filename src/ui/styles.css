@@ -4435,8 +4435,37 @@
     gap: 1px;
   }
 
+  .nc-slot-name {
+    line-height: 1.15;
+  }
+
+  .nc-row-chip {
+    line-height: 1.15;
+  }
+
+  .nc-slot-emblems .nc-emblem-tag {
+    line-height: 1.15;
+  }
+
+  .nc-slot-emblems canvas {
+    width: 14px !important;
+    height: 14px !important;
+  }
+
+  .nc-affix-chip {
+    line-height: 1.15;
+  }
+
   .nc-vital-block {
     gap: 2px;
+  }
+
+  .nc-vital-readout {
+    line-height: 1.15;
+  }
+
+  .nc-bar-track {
+    height: 6px;
   }
 
   .nc-slot-content {
