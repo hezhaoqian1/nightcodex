@@ -19,6 +19,11 @@ import type {
   TriggeredEffect,
 } from '../sim/index';
 import { CODEX_DATASET } from './index';
+import {
+  SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+  SANCTUARY_DIFFICULTIES,
+  SANCTUARY_UNLOCK_RULES,
+} from './unlocks';
 import type {
   AffixDef as DataAffixDef,
   BondCondition,
@@ -930,6 +935,43 @@ function mapEncounters(
 }
 
 export function buildContentPack(dataset: CodexDataset): ContentPack {
+  const speciesIdSet = new Set(dataset.species.map((s) => s.id));
+  const relicIdSet = new Set(dataset.relics.map((r) => r.id));
+  const difficultyIdSet = new Set(SANCTUARY_DIFFICULTIES.map((d) => d.id));
+  const clanSpeciesCounts = new Map<string, number>();
+  for (const sp of dataset.species) {
+    clanSpeciesCounts.set(sp.clan, (clanSpeciesCounts.get(sp.clan) ?? 0) + 1);
+  }
+
+  const validDefaults = SANCTUARY_DEFAULT_STARTER_SPECIES_IDS.filter((id) => speciesIdSet.has(id));
+  const validUnlockRules =
+    validDefaults.length === 0
+      ? []
+      : SANCTUARY_UNLOCK_RULES.filter((rule) => {
+          const rewardValid =
+            rule.reward.kind === 'starter_species'
+              ? speciesIdSet.has(rule.reward.speciesId)
+              : rule.reward.kind === 'starting_relic'
+                ? relicIdSet.has(rule.reward.relicId)
+                : difficultyIdSet.has(rule.reward.difficultyId);
+          if (!rewardValid) return false;
+
+          const cond = rule.condition;
+          if (cond.kind === 'bound_species') {
+            return speciesIdSet.has(cond.speciesId);
+          }
+          if (cond.kind === 'codex_bound_count') {
+            return cond.count <= speciesIdSet.size;
+          }
+          if (cond.kind === 'clan_bound_count') {
+            return cond.count <= (clanSpeciesCounts.get(cond.clan) ?? 0);
+          }
+          if (cond.kind === 'clan_complete') {
+            return (clanSpeciesCounts.get(cond.clan) ?? 0) > 0;
+          }
+          return true;
+        });
+
   return {
     version: CONTENT_PACK_VERSION,
     species: dataset.species.map(mapSpecies),
@@ -937,6 +979,13 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
     affixes: dataset.affixes.map(mapAffix),
     relics: dataset.relics.map(mapRelic),
     encounters: mapEncounters(dataset.encounters, dataset.species),
+    ...(validDefaults.length > 0 ? { defaultStarterSpeciesIds: validDefaults } : {}),
+    ...(validUnlockRules.length > 0
+      ? {
+          difficulties: SANCTUARY_DIFFICULTIES,
+          unlockRules: validUnlockRules,
+        }
+      : {}),
   };
 }
 

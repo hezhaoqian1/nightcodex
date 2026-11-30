@@ -29,6 +29,12 @@ import {
 } from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import {
+  buildHubRunLoadout,
+  createDefaultMetaProgress,
+  evaluateMetaProgress,
+  updateHubSelection,
+} from '../src/save/storage';
+import {
   createSeedRange as createLiveBenchSeeds,
   formatLiveBenchMarkdown,
   resolveBenchAttackerModifiers,
@@ -2648,5 +2654,107 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         ).toBe(ref!.totalW * item.authoredW);
       }
     }
+  });
+
+  it('wires Sanctuary unlocks, difficulties, and default starters into CONTENT_PACK and evaluates end-to-end through M3 progression', () => {
+    expect(CONTENT_PACK.defaultStarterSpeciesIds).toEqual([
+      'echo_eave',
+      'corrode_moss',
+      'ember_candle',
+    ]);
+    expect(CONTENT_PACK.difficulties?.map((d) => d.id)).toEqual(['standard', 'ashen', 'abyssal']);
+    expect(CONTENT_PACK.unlockRules).toHaveLength(20);
+
+    // Fresh save starts with exactly 3 default starters, 0 starting relics, and standard difficulty only
+    const fresh = createDefaultMetaProgress(CONTENT_PACK);
+    const freshEval = evaluateMetaProgress(fresh, CONTENT_PACK);
+    expect(freshEval.unlockedStarterIds).toEqual(['echo_eave', 'corrode_moss', 'ember_candle']);
+    expect(freshEval.unlockedStartingRelicIds).toEqual([]);
+    expect(freshEval.unlockedDifficultyIds).toEqual(['standard']);
+
+    // Progressing to 24 bound species (6 per clan) + 1 victory unlocks all 12 starters, all 5 starting relics, and all 3 difficulties
+    const sixPerClan: string[] = [];
+    for (const clan of ['corrode', 'seal', 'echo', 'ember'] as const) {
+      sixPerClan.push(...CONTENT_PACK.species.filter((s) => s.clan === clan).slice(0, 6).map((s) => s.id));
+    }
+    const entries: Record<
+      string,
+      { speciesId: string; seen: boolean; pacted: boolean; seenCount: number; pactedCount: number; discoveredAffixes: string[] }
+    > = {};
+    for (const id of sixPerClan) {
+      entries[id] = {
+        speciesId: id,
+        seen: true,
+        pacted: true,
+        seenCount: 1,
+        pactedCount: 1,
+        discoveredAffixes: [],
+      };
+    }
+    const richMeta = {
+      ...fresh,
+      codex: {
+        entries,
+        pactedSpeciesCount: sixPerClan.length,
+        totalSpeciesCount: CONTENT_PACK.species.length,
+        globalBonusBp: 500,
+      },
+      bestFloor: 5,
+      runsCompleted: 1,
+      runsAttempted: 20,
+    };
+    const fullEval = evaluateMetaProgress(richMeta, CONTENT_PACK);
+    expect(fullEval.unlockedStarterIds).toHaveLength(12);
+    expect(fullEval.unlockedStartingRelicIds).toEqual([
+      'relic_night_lantern',
+      'relic_vermilion_cord',
+      'relic_bronze_ruler',
+      'relic_echo_bell',
+      'relic_obsidian_jade',
+    ]);
+    expect(fullEval.unlockedDifficultyIds).toEqual(['standard', 'ashen', 'abyssal']);
+
+    // Hub selection & createRun with unlocked rare starter + unlocked half-codex relic + abyssal difficulty
+    const picked = updateHubSelection(
+      richMeta,
+      {
+        starterIds: ['seal_script', 'corrode_abyss', 'ember_kiln'],
+        startingRelicId: 'relic_obsidian_jade',
+        difficultyId: 'abyssal',
+      },
+      CONTENT_PACK,
+    );
+    expect(picked.ok).toBe(true);
+    if (picked.ok) {
+      const loadout = buildHubRunLoadout(picked.meta, CONTENT_PACK);
+      const run = createRun(20261130, loadout);
+      expect(run.difficultyId).toBe('abyssal');
+      expect(run.startingRelicIds).toEqual(['relic_obsidian_jade']);
+      expect(run.party.members.map((m) => m.speciesId)).toEqual([
+        'seal_script',
+        'corrode_abyss',
+        'ember_kiln',
+      ]);
+      expect(run.relics.map((r) => r.id)).toContain('relic_obsidian_jade');
+    }
+
+    // Partial custom dataset filters out infeasible unlock conditions (codex_bound_count > species count, clan_bound_count > clan count)
+    const partialSpecies = CODEX_DATASET.species.filter((s) =>
+      ['echo_eave', 'seal_stele', 'corrode_rust'].includes(s.id),
+    );
+    const partialSkillIds = new Set(partialSpecies.flatMap((s) => s.skillIds));
+    const partialPack = buildContentPack({
+      species: partialSpecies,
+      skills: CODEX_DATASET.skills.filter((sk) => partialSkillIds.has(sk.id)),
+      relics: [],
+      affixes: [],
+      encounters: [],
+    });
+    expect(partialPack.defaultStarterSpeciesIds).toEqual(['echo_eave']);
+    expect(partialPack.unlockRules?.map((r) => r.id)).toEqual([
+      'default_starter_echo_eave',
+      'default_difficulty_standard',
+      'difficulty_abyssal',
+    ]);
   });
 });
