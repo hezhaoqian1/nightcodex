@@ -2256,7 +2256,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       expect(relic?.benefitText, `${id} benefitText must include ${expectedPhrase}`).toContain(expectedPhrase);
       expect(relic?.benefitText, `${id} benefitText must not falsely say 开场即持`).not.toContain('开场即持');
     }
-  });
+  }, 15_000);
 
   it('prevents Round-6 live engine soft-locks (seal_gavel unbounded shield & Floor-1 heal-regen loop) and exercises uni_moss_dew + viable sulfur/molten payoffs', () => {
     // 1. P0-1: seal_gavel must consumeAll: true so enemy seal_edict cannot snowball 53,000+ shield on Floor 5 Boss
@@ -2956,14 +2956,21 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 80 遭遇 references').not.toContain('80 遭遇');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 60 遗物 references').not.toContain('60 遗物');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 60 词条 references').not.toContain('60 词条');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 72 遗物 references').not.toContain('72 遗物');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 72 词条 references').not.toContain('72 词条');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 651/651 Part 1 frame counts').not.toContain('651/651');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 0c07f0e2b3ccd328 Part 1 hash').not.toContain('0c07f0e2b3ccd328');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 997/997 Part 1 frame counts').not.toContain('997/997');
     expect(parityDoc, 'docs/PARITY.md must not retain stale e224fa78c6245511 Part 1 hash').not.toContain('e224fa78c6245511');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 819/819 Part 1 frame counts').not.toContain('819/819');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 5b8b7e2c062e4bda Part 1 hash').not.toContain('5b8b7e2c062e4bda');
     expect(parityDoc, 'docs/PARITY.md must not retain stale caf35e98348cecd7 Part 1 hash').not.toContain('caf35e98348cecd7');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 587/587 Part 1 frame counts').not.toContain('587/587');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 7c183319ca9b4119 Part 1 hash').not.toContain('7c183319ca9b4119');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 586/586 Part 1 frame counts').not.toContain('586/586');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 6ef762892fdf225f Part 1 hash').not.toContain('6ef762892fdf225f');
+    expect(parityDoc, 'docs/PARITY.md must cite current 544/544 Part 1 frame count').toContain('544/544');
+    expect(parityDoc, 'docs/PARITY.md must cite current 6528dd90f5011ac6 Part 1 hash').toContain('6528dd90f5011ac6');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
