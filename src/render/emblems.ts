@@ -83,7 +83,7 @@ function resolveLineWidth(size: number, options?: EmblemOptions): number {
   ) {
     return options.lineWidth;
   }
-  return Math.max(1.5, size * 0.095);
+  return size < 12 ? Math.max(1.0, size * 0.115) : Math.max(1.5, size * 0.095);
 }
 
 function setupEmblemContext(
@@ -191,7 +191,8 @@ export function drawClanEmblem(
         // Left & right vertical tablet marks (crisp straight bars at <= 18px to avoid blur)
         const tabX = (isSmall ? 0.96 : 0.94) * r;
         const tabHalfH = 0.52 * r;
-        ctx.lineWidth = Math.max(1.2, lw * 0.85);
+        ctx.lineWidth =
+          size < 12 ? Math.max(0.85, lw * 0.85) : Math.max(1.2, lw * 0.85);
 
         if (isSmall) {
           for (const dir of SIGN_PAIR) {
@@ -287,7 +288,8 @@ export function drawClanEmblem(
 
         // Horizontal ember base bar
         const barY = 0.82 * r;
-        ctx.lineWidth = Math.max(1.5, lw * 1.1);
+        ctx.lineWidth =
+          size < 12 ? Math.max(1.1, lw * 1.1) : Math.max(1.5, lw * 1.1);
         ctx.beginPath();
         ctx.moveTo(-0.88 * r, barY);
         ctx.lineTo(0.88 * r, barY);
@@ -626,7 +628,8 @@ export function drawRoomMarker(
         ctx.stroke();
 
         // Crossed upper blades forming a notched combat silhouette
-        ctx.lineWidth = Math.max(1.3, lw * 0.9);
+        ctx.lineWidth =
+          size < 12 ? Math.max(0.9, lw * 0.9) : Math.max(1.3, lw * 0.9);
         ctx.beginPath();
         ctx.moveTo(-0.58 * r, -0.78 * r);
         ctx.lineTo(0.32 * r, 0.14 * r);
@@ -686,24 +689,36 @@ export function drawRoomMarker(
         ctx.lineCap = 'square';
         ctx.lineJoin = 'miter';
 
+        const isCompact = size < 12;
         const archR = 0.84 * r;
         const springY = -0.06 * r;
+        const legBottomY = (isCompact ? 0.92 : 0.84) * r;
         ctx.beginPath();
-        ctx.moveTo(-archR, 0.84 * r);
+        ctx.moveTo(-archR, legBottomY);
         ctx.lineTo(-archR, springY);
         ctx.arc(0, springY, archR, Math.PI, 0, false);
-        ctx.lineTo(archR, 0.84 * r);
+        ctx.lineTo(archR, legBottomY);
         ctx.stroke();
 
         // 3-step descending staircase inside the arch
-        ctx.lineWidth = Math.max(1.3, lw * 0.86);
+        ctx.lineWidth =
+          isCompact ? Math.max(0.86, lw * 0.86) : Math.max(1.3, lw * 0.86);
         ctx.beginPath();
-        ctx.moveTo(-0.48 * r, -0.10 * r);
-        ctx.lineTo(-0.14 * r, -0.10 * r);
-        ctx.lineTo(-0.14 * r, 0.28 * r);
-        ctx.lineTo(0.20 * r, 0.28 * r);
-        ctx.lineTo(0.20 * r, 0.66 * r);
-        ctx.lineTo(0.50 * r, 0.66 * r);
+        if (isCompact) {
+          ctx.moveTo(-0.48 * r, -0.08 * r);
+          ctx.lineTo(-0.14 * r, -0.08 * r);
+          ctx.lineTo(-0.14 * r, 0.35 * r);
+          ctx.lineTo(0.20 * r, 0.35 * r);
+          ctx.lineTo(0.20 * r, 0.78 * r);
+          ctx.lineTo(0.54 * r, 0.78 * r);
+        } else {
+          ctx.moveTo(-0.48 * r, -0.10 * r);
+          ctx.lineTo(-0.14 * r, -0.10 * r);
+          ctx.lineTo(-0.14 * r, 0.28 * r);
+          ctx.lineTo(0.20 * r, 0.28 * r);
+          ctx.lineTo(0.20 * r, 0.66 * r);
+          ctx.lineTo(0.50 * r, 0.66 * r);
+        }
         ctx.stroke();
         break;
       }
@@ -746,25 +761,33 @@ export function drawRoomMarker(
         // Double-chamber coffer frame with horizontal clasp bar and solid inverted-trapezoid keyhole lock.
         ctx.lineCap = 'square';
         ctx.lineJoin = 'miter';
+        const isCompact = size < 12;
 
-        const outerHalf = 0.78 * r;
+        const outerHalf = (isCompact ? 1.01 : 0.78) * r;
         ctx.strokeRect(-outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
 
-        // Inner horizontal lid clasp bar flush against the outer frame (leaves crisp open upper chamber at 11px)
-        const claspY = -0.14 * r;
+        // Inner horizontal lid clasp bar flush against the outer frame (leaves crisp open upper chamber at 9..11px)
+        const claspY = (isCompact ? -0.22 : -0.14) * r;
         ctx.lineCap = 'butt';
-        ctx.lineWidth = Math.max(1.0, lw * 0.68);
+        ctx.lineWidth = isCompact ? Math.max(0.9, lw * 0.78) : Math.max(1.0, lw * 0.68);
         ctx.beginPath();
         ctx.moveTo(-outerHalf, claspY);
         ctx.lineTo(outerHalf, claspY);
         ctx.stroke();
 
-        // Solid centered inverted-trapezoid keyhole lock plate with clean bottom clearance at 11px
+        // Solid centered inverted-trapezoid keyhole lock plate with clean bottom clearance at 9..11px
         ctx.beginPath();
-        ctx.moveTo(-0.30 * r, -0.16 * r);
-        ctx.lineTo(0.30 * r, -0.16 * r);
-        ctx.lineTo(0.16 * r, 0.34 * r);
-        ctx.lineTo(-0.16 * r, 0.34 * r);
+        if (isCompact) {
+          ctx.moveTo(-0.32 * r, -0.22 * r);
+          ctx.lineTo(0.32 * r, -0.22 * r);
+          ctx.lineTo(0.18 * r, 0.34 * r);
+          ctx.lineTo(-0.18 * r, 0.34 * r);
+        } else {
+          ctx.moveTo(-0.30 * r, -0.16 * r);
+          ctx.lineTo(0.30 * r, -0.16 * r);
+          ctx.lineTo(0.16 * r, 0.34 * r);
+          ctx.lineTo(-0.16 * r, 0.34 * r);
+        }
         ctx.closePath();
         ctx.fill();
         break;
@@ -774,21 +797,30 @@ export function drawRoomMarker(
         // Opposing inward-pointing triangular snare jaws over a crisp horizontal pressure-plate baseline.
         ctx.lineCap = 'square';
         ctx.lineJoin = 'miter';
+        const isCompact = size < 12;
 
         // Left & right inward-pointing triangular snare jaws (vertically balanced with clean gap above plate)
         ctx.beginPath();
         for (const dir of SIGN_PAIR) {
-          ctx.moveTo(dir * 0.86 * r, -0.82 * r);
-          ctx.lineTo(dir * 0.14 * r, -0.22 * r);
-          ctx.lineTo(dir * 0.86 * r, 0.36 * r);
+          if (isCompact) {
+            ctx.moveTo(dir * 0.92 * r, -0.92 * r);
+            ctx.lineTo(dir * 0.14 * r, -0.28 * r);
+            ctx.lineTo(dir * 0.92 * r, 0.30 * r);
+          } else {
+            ctx.moveTo(dir * 0.86 * r, -0.82 * r);
+            ctx.lineTo(dir * 0.14 * r, -0.22 * r);
+            ctx.lineTo(dir * 0.86 * r, 0.36 * r);
+          }
           ctx.closePath();
         }
         ctx.fill();
 
         // Crisp horizontal pressure-plate baseline beneath the snare jaws
+        const plateX = (isCompact ? 0.88 : 0.86) * r;
+        const plateY = (isCompact ? 0.84 : 0.78) * r;
         ctx.beginPath();
-        ctx.moveTo(-0.86 * r, 0.78 * r);
-        ctx.lineTo(0.86 * r, 0.78 * r);
+        ctx.moveTo(-plateX, plateY);
+        ctx.lineTo(plateX, plateY);
         ctx.stroke();
         break;
       }
@@ -797,24 +829,43 @@ export function drawRoomMarker(
         // Flared trapezoid stone plinth supporting an upward-facing crescent chalice and offering diamond.
         ctx.lineCap = 'round';
         ctx.lineJoin = 'miter';
+        const isCompact = size < 12;
 
-        // Bottom flared trapezoid stone plinth (visibly wider than the chalice waist even at 11px)
+        // Bottom flared trapezoid stone plinth (visibly wider than the chalice waist even at 9..11px)
         ctx.beginPath();
-        ctx.moveTo(-0.40 * r, 0.50 * r);
-        ctx.lineTo(0.40 * r, 0.50 * r);
-        ctx.lineTo(0.86 * r, 0.88 * r);
-        ctx.lineTo(-0.86 * r, 0.88 * r);
+        if (isCompact) {
+          ctx.moveTo(-0.50 * r, 0.56 * r);
+          ctx.lineTo(0.50 * r, 0.56 * r);
+          ctx.lineTo(0.98 * r, 0.96 * r);
+          ctx.lineTo(-0.98 * r, 0.96 * r);
+        } else {
+          ctx.moveTo(-0.40 * r, 0.50 * r);
+          ctx.lineTo(0.40 * r, 0.50 * r);
+          ctx.lineTo(0.86 * r, 0.88 * r);
+          ctx.lineTo(-0.86 * r, 0.88 * r);
+        }
         ctx.closePath();
         ctx.fill();
 
         // Upward-facing crescent chalice arc resting on top of the plinth
         ctx.beginPath();
-        ctx.arc(0, -0.24 * r, 0.62 * r, -Math.PI * 0.02, Math.PI * 1.02, false);
+        ctx.arc(
+          0,
+          (isCompact ? -0.34 : -0.24) * r,
+          (isCompact ? 0.72 : 0.62) * r,
+          -Math.PI * 0.02,
+          Math.PI * 1.02,
+          false,
+        );
         ctx.stroke();
 
         // Centered vertical offering droplet/diamond above the crescent
         ctx.beginPath();
-        traceDiamond(ctx, 0, -0.52 * r, 0.23 * r, 0.36 * r);
+        if (isCompact) {
+          traceDiamond(ctx, 0, -0.64 * r, 0.26 * r, 0.38 * r);
+        } else {
+          traceDiamond(ctx, 0, -0.52 * r, 0.23 * r, 0.36 * r);
+        }
         ctx.fill();
         break;
       }
@@ -823,16 +874,27 @@ export function drawRoomMarker(
         // Heavy 3-prong trial crown crest over tall crossed Eastern halberd shafts.
         ctx.lineCap = 'butt';
         ctx.lineJoin = 'miter';
+        const isCompact = size < 12;
 
         // Solid 3-prong trial crown crest in the upper third
         ctx.beginPath();
-        ctx.moveTo(-0.66 * r, -0.34 * r);
-        ctx.lineTo(-0.86 * r, -0.86 * r);
-        ctx.lineTo(-0.34 * r, -0.56 * r);
-        ctx.lineTo(0, -0.96 * r);
-        ctx.lineTo(0.34 * r, -0.56 * r);
-        ctx.lineTo(0.86 * r, -0.86 * r);
-        ctx.lineTo(0.66 * r, -0.34 * r);
+        if (isCompact) {
+          ctx.moveTo(-0.76 * r, -0.46 * r);
+          ctx.lineTo(-1.00 * r, -1.00 * r);
+          ctx.lineTo(-0.36 * r, -0.68 * r);
+          ctx.lineTo(0, -1.08 * r);
+          ctx.lineTo(0.36 * r, -0.68 * r);
+          ctx.lineTo(1.00 * r, -1.00 * r);
+          ctx.lineTo(0.76 * r, -0.46 * r);
+        } else {
+          ctx.moveTo(-0.66 * r, -0.34 * r);
+          ctx.lineTo(-0.86 * r, -0.86 * r);
+          ctx.lineTo(-0.34 * r, -0.56 * r);
+          ctx.lineTo(0, -0.96 * r);
+          ctx.lineTo(0.34 * r, -0.56 * r);
+          ctx.lineTo(0.86 * r, -0.86 * r);
+          ctx.lineTo(0.66 * r, -0.34 * r);
+        }
         ctx.closePath();
         ctx.fill();
 
@@ -840,26 +902,37 @@ export function drawRoomMarker(
         if (!monochrome && options?.color === undefined) {
           ctx.fillStyle = PALETTE.amberBright;
           ctx.beginPath();
-          traceDiamond(ctx, 0, -0.54 * r, 0.13 * r, 0.13 * r);
+          traceDiamond(ctx, 0, (isCompact ? -0.66 : -0.54) * r, 0.13 * r, 0.13 * r);
           ctx.fill();
           ctx.fillStyle = primary;
         }
 
         // Tall steep crossed halberd shafts below with clean open X legs
-        ctx.lineWidth = Math.max(1.25, lw * 0.86);
+        ctx.lineWidth = isCompact ? Math.max(0.85, lw * 0.84) : Math.max(1.25, lw * 0.86);
         ctx.beginPath();
         for (const dir of SIGN_PAIR) {
-          ctx.moveTo(dir * 0.72 * r, -0.06 * r);
-          ctx.lineTo(-dir * 0.72 * r, 0.92 * r);
+          if (isCompact) {
+            ctx.moveTo(dir * 0.80 * r, 0.04 * r);
+            ctx.lineTo(-dir * 0.84 * r, 1.02 * r);
+          } else {
+            ctx.moveTo(dir * 0.72 * r, -0.06 * r);
+            ctx.lineTo(-dir * 0.72 * r, 0.92 * r);
+          }
         }
         ctx.stroke();
 
         // Sharp outward triangular halberd axe-ears flanking the upper shaft tips
         ctx.beginPath();
         for (const dir of SIGN_PAIR) {
-          ctx.moveTo(dir * 0.72 * r, -0.06 * r);
-          ctx.lineTo(dir * 0.92 * r, 0.16 * r);
-          ctx.lineTo(dir * 0.56 * r, 0.10 * r);
+          if (isCompact) {
+            ctx.moveTo(dir * 0.80 * r, 0.04 * r);
+            ctx.lineTo(dir * 1.04 * r, 0.26 * r);
+            ctx.lineTo(dir * 0.64 * r, 0.20 * r);
+          } else {
+            ctx.moveTo(dir * 0.72 * r, -0.06 * r);
+            ctx.lineTo(dir * 0.92 * r, 0.16 * r);
+            ctx.lineTo(dir * 0.56 * r, 0.10 * r);
+          }
           ctx.closePath();
         }
         ctx.fill();
@@ -870,24 +943,43 @@ export function drawRoomMarker(
         // Explicit 3-segment broken/gapped archway doorframe (zero setLineDash reliance) + centered diamond spark.
         ctx.lineCap = 'butt';
         ctx.lineJoin = 'miter';
+        const isCompact = size < 12;
 
         ctx.beginPath();
-        // Segment 1: left broken doorway jamb
-        ctx.moveTo(-0.78 * r, 0.86 * r);
-        ctx.lineTo(-0.78 * r, -0.10 * r);
-        // Segment 2: top gapped chamfered archway crown
-        ctx.moveTo(-0.56 * r, -0.56 * r);
-        ctx.lineTo(-0.22 * r, -0.82 * r);
-        ctx.lineTo(0.22 * r, -0.82 * r);
-        ctx.lineTo(0.56 * r, -0.56 * r);
-        // Segment 3: right broken doorway jamb
-        ctx.moveTo(0.78 * r, -0.10 * r);
-        ctx.lineTo(0.78 * r, 0.86 * r);
+        if (isCompact) {
+          // Segment 1: left broken doorway jamb
+          ctx.moveTo(-0.98 * r, 0.96 * r);
+          ctx.lineTo(-0.98 * r, -0.06 * r);
+          // Segment 2: top gapped chamfered archway crown
+          ctx.moveTo(-0.62 * r, -0.62 * r);
+          ctx.lineTo(-0.24 * r, -0.94 * r);
+          ctx.lineTo(0.24 * r, -0.94 * r);
+          ctx.lineTo(0.62 * r, -0.62 * r);
+          // Segment 3: right broken doorway jamb
+          ctx.moveTo(0.98 * r, -0.06 * r);
+          ctx.lineTo(0.98 * r, 0.96 * r);
+        } else {
+          // Segment 1: left broken doorway jamb
+          ctx.moveTo(-0.78 * r, 0.86 * r);
+          ctx.lineTo(-0.78 * r, -0.10 * r);
+          // Segment 2: top gapped chamfered archway crown
+          ctx.moveTo(-0.56 * r, -0.56 * r);
+          ctx.lineTo(-0.22 * r, -0.82 * r);
+          ctx.lineTo(0.22 * r, -0.82 * r);
+          ctx.lineTo(0.56 * r, -0.56 * r);
+          // Segment 3: right broken doorway jamb
+          ctx.moveTo(0.78 * r, -0.10 * r);
+          ctx.lineTo(0.78 * r, 0.86 * r);
+        }
         ctx.stroke();
 
         // Crisp 4-point diamond spark centered in the doorway gap
         ctx.beginPath();
-        traceDiamond(ctx, 0, 0.16 * r, 0.34 * r, 0.44 * r);
+        if (isCompact) {
+          traceDiamond(ctx, 0, 0.24 * r, 0.36 * r, 0.48 * r);
+        } else {
+          traceDiamond(ctx, 0, 0.16 * r, 0.34 * r, 0.44 * r);
+        }
         ctx.fill();
         break;
       }
@@ -940,7 +1032,8 @@ export function drawStatusGlyph(
         ctx.stroke();
 
         // Central ward ridge
-        ctx.lineWidth = Math.max(1.3, lw * 0.88);
+        ctx.lineWidth =
+          size < 12 ? Math.max(0.88, lw * 0.88) : Math.max(1.3, lw * 0.88);
         ctx.beginPath();
         ctx.moveTo(0, -0.42 * r);
         ctx.lineTo(0, 0.44 * r);
@@ -1113,7 +1206,7 @@ export function drawRelicCategoryEmblem(
         traceDiamond(ctx, 0, 0.04 * r, 0.22 * r, 0.24 * r);
         ctx.fill();
 
-        ctx.lineWidth = Math.max(1.3, lw);
+        ctx.lineWidth = size < 12 ? Math.max(1.0, lw) : Math.max(1.3, lw);
         ctx.beginPath();
         ctx.moveTo(-0.72 * r, 0.80 * r);
         ctx.lineTo(0.72 * r, 0.80 * r);
@@ -1126,7 +1219,8 @@ export function drawRelicCategoryEmblem(
         ctx.arc(0, 0, 0.86 * r, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.lineWidth = Math.max(1.2, lw * 0.82);
+        ctx.lineWidth =
+          size < 12 ? Math.max(0.82, lw * 0.82) : Math.max(1.2, lw * 0.82);
         ctx.beginPath();
         ctx.arc(0, 0, 0.44 * r, -Math.PI * 0.85, Math.PI * 0.65, false);
         ctx.stroke();
