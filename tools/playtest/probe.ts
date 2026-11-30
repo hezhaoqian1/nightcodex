@@ -1,0 +1,1016 @@
+import { sleep, type BrowserErrorEvent, type CdpPage } from './cdp';
+
+export interface FramePacingSummary {
+  readonly totalFrames: number;
+  readonly medianMs: number;
+  readonly effectiveHz: number;
+  readonly maxFrameMs: number;
+  readonly p95Ms: number;
+  readonly p99Ms: number;
+  readonly over20ms: number;
+  readonly over33ms: number;
+  readonly over50ms: number;
+  readonly droppedFramesVsMedian: number;
+  readonly maxExcessOverMedianMs: number;
+  readonly bootFrames: number;
+  readonly bootMaxFrameMs: number;
+}
+
+export interface LongTaskSummary {
+  readonly supported: boolean;
+  readonly bootCount: number;
+  readonly bootMaxMs: number;
+  readonly gameplayCount: number;
+  readonly gameplayMaxMs: number;
+  readonly gameplayTotalMs: number;
+  readonly totalCount: number;
+  readonly maxDurationMs: number;
+}
+
+export interface WalkSampleMetrics {
+  readonly kind: 'single-step' | 'continuous-hold';
+  readonly snapThresholdPx: number;
+  readonly activeFrames: number;
+  readonly totalSessionFrames: number;
+  readonly frameDeltasPx: readonly number[];
+  readonly totalDistancePx: number;
+  readonly meanPxPerFrame: number;
+  readonly maxPxPerFrame: number;
+  readonly zeroMoveFrames: number;
+  readonly snapFrames: number;
+  readonly selfShiftCount: number;
+  readonly cacheFullRebuilds: number;
+  readonly tilesWalked?: number;
+  readonly syncVerified?: boolean;
+}
+
+export interface BlitStatus {
+  readonly hasBlit: boolean;
+  readonly worldX: number | null;
+  readonly worldY: number | null;
+  readonly rafSeq: number;
+  readonly lastMoveRafSeq: number;
+}
+
+export interface BattleEntryMetric {
+  readonly battleIndex: number;
+  readonly floor: number;
+  readonly isBoss: boolean;
+  readonly speciesId: string;
+  readonly expectedTotalMs: number;
+  readonly hudVisibleMs: number;
+  readonly entranceDurationMs: number;
+  readonly frameCount: number;
+  readonly medianMs: number;
+  readonly maxFrameMs: number;
+  readonly p95FrameMs: number;
+  readonly droppedFramesVsMedian: number;
+  readonly maxExcessOverMedianMs: number;
+  readonly framesOver20ms: number;
+  readonly framesOver33ms: number;
+  readonly framesOver50ms: number;
+  readonly longTasksCount: number;
+  readonly longTasksMaxMs: number;
+}
+
+export interface BattleEntryStatus {
+  readonly active: boolean;
+  readonly hudVisible: boolean;
+  readonly hudVisibleMs: number | null;
+  readonly clampedElapsedSinceHudMs: number;
+  readonly wallElapsedMs: number;
+  readonly expectedTotalMs: number;
+  readonly exactHudThresholdMs: number;
+  readonly readyForInput: boolean;
+}
+
+export interface DomPartySlotSnapshot {
+  readonly index: number;
+  readonly empty: boolean;
+  readonly active: boolean;
+  readonly name: string;
+  readonly hpText: string;
+  readonly hp: number | null;
+  readonly maxHp: number | null;
+}
+
+export interface DomSnapshot {
+  readonly ready: boolean;
+  readonly floorBadgeText: string;
+  readonly floor: number | null;
+  readonly maxFloors: number | null;
+  readonly stepCount: number | null;
+  readonly relicCount: number | null;
+  readonly codexPactedCount: number | null;
+  readonly minimapHidden: boolean;
+  readonly playerX: number | null;
+  readonly playerY: number | null;
+  readonly motionBtnText: string;
+  readonly motionAttr: string | null;
+  readonly osReducedMedia: boolean;
+  readonly bindingBarVisible: boolean;
+  readonly bindingChancePct: number | null;
+  readonly shrineOpen: boolean;
+  readonly sanctuaryOpen: boolean;
+  readonly pactReplaceOpen: boolean;
+  readonly settlementOpen: boolean;
+  readonly settlementOutcome: 'victory' | 'gameover' | null;
+  readonly partySlots: readonly DomPartySlotSnapshot[];
+}
+
+export interface ProbeTelemetrySnapshot {
+  readonly errors: readonly BrowserErrorEvent[];
+  readonly warnings: readonly BrowserErrorEvent[];
+  readonly framePacing: FramePacingSummary;
+  readonly longTasks: LongTaskSummary;
+  readonly battleEntries: readonly BattleEntryMetric[];
+}
+
+/**
+ * Passive browser telemetry probe injected via `Page.addScriptToEvaluateOnNewDocument`.
+ * Performs zero game logic mutations and zero changes to `src/**`.
+ */
+export const PASSIVE_PROBE_SCRIPT = `(() => {
+  if (window.__ncPlaytestProbe) return;
+
+  const round2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
+  const percentile = (sorted, q) => {
+    if (sorted.length === 0) return 0;
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1));
+    return sorted[idx];
+  };
+
+  const probeErrors = [];
+  window.addEventListener('error', (ev) => {
+    probeErrors.push({
+      source: 'window-error',
+      message: String(ev.message || (ev.error && ev.error.message) || 'window error'),
+      detail: ev.filename ? (ev.filename + ':' + ev.lineno + ':' + ev.colno) : undefined,
+      timestampMs: Date.now(),
+    });
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const r = ev.reason;
+    const msg = r instanceof Error ? (r.stack || r.message) : String(r);
+    probeErrors.push({
+      source: 'unhandledrejection',
+      message: msg,
+      timestampMs: Date.now(),
+    });
+  });
+
+  // Long Tasks PerformanceObserver
+  const longTasks = [];
+  let longTaskSupported = false;
+  let gameplayReadyTs = null;
+  try {
+    if (typeof PerformanceObserver !== 'undefined') {
+      const obs = new PerformanceObserver((list) => {
+        const entries = list.getEntries();
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i];
+          const phase = gameplayReadyTs !== null && entry.startTime >= gameplayReadyTs ? 'gameplay' : 'boot';
+          longTasks.push({
+            startTime: round2(entry.startTime),
+            duration: round2(entry.duration),
+            name: String(entry.name || 'longtask'),
+            phase,
+          });
+        }
+      });
+      obs.observe({ entryTypes: ['longtask'] });
+      longTaskSupported = true;
+    }
+  } catch {
+    longTaskSupported = false;
+  }
+
+  // Passive Canvas2D drawImage / clearRect / fillRect observer for static dungeon tile cache blits
+  let trackedStaticCanvas = null;
+  let cacheShiftX = 0;
+  let cacheShiftY = 0;
+  let pendingFullRebuild = false;
+  let lastStaticClearRect = null;
+  let totalSelfShiftCount = 0;
+  let totalFullRebuildCount = 0;
+  let latestBlit = null;
+  let blitUpdatedSinceLastRaf = false;
+  let lastBlitMoveRafSeq = 0;
+  let rafSeq = 0;
+
+  const proto = typeof CanvasRenderingContext2D !== 'undefined' ? CanvasRenderingContext2D.prototype : null;
+  if (proto && typeof proto.drawImage === 'function') {
+    const origDrawImage = proto.drawImage;
+    proto.drawImage = function patchedDrawImage() {
+      const img = arguments[0];
+      if (img && typeof img.width === 'number' && typeof img.height === 'number' && img.width > 1280 && img.height > 720) {
+        const targetCanvas = this && this.canvas ? this.canvas : null;
+        if (targetCanvas === img && arguments.length >= 3) {
+          lastStaticClearRect = null;
+          const sx = Number(arguments[1]);
+          const sy = Number(arguments[2]);
+          if (Number.isFinite(sx) && Number.isFinite(sy)) {
+            cacheShiftX += sx;
+            cacheShiftY += sy;
+            totalSelfShiftCount += 1;
+          }
+        } else if (
+          targetCanvas &&
+          targetCanvas !== img &&
+          targetCanvas.width === 1280 &&
+          targetCanvas.height === 720 &&
+          arguments.length === 3
+        ) {
+          const dx = Number(arguments[1]);
+          const dy = Number(arguments[2]);
+          if (Number.isFinite(dx) && Number.isFinite(dy)) {
+            if (trackedStaticCanvas !== img) {
+              trackedStaticCanvas = img;
+              cacheShiftX = 0;
+              cacheShiftY = 0;
+              lastStaticClearRect = null;
+            }
+            const nextWorldX = dx + cacheShiftX;
+            const nextWorldY = dy + cacheShiftY;
+            const moved =
+              latestBlit === null ||
+              Math.hypot(nextWorldX - latestBlit.worldX, nextWorldY - latestBlit.worldY) > 0.05;
+            if (moved) {
+              lastBlitMoveRafSeq = rafSeq;
+            }
+            latestBlit = {
+              worldX: nextWorldX,
+              worldY: nextWorldY,
+              frameSeq: rafSeq,
+              ts: performance.now(),
+              rebuilt: pendingFullRebuild,
+            };
+            pendingFullRebuild = false;
+            blitUpdatedSinceLastRaf = true;
+          }
+        }
+      }
+      return origDrawImage.apply(this, arguments);
+    };
+  }
+
+  if (proto && typeof proto.clearRect === 'function') {
+    const origClearRect = proto.clearRect;
+    proto.clearRect = function patchedClearRect(x, y, w, h) {
+      const targetCanvas = this && this.canvas ? this.canvas : null;
+      if (trackedStaticCanvas !== null && targetCanvas === trackedStaticCanvas) {
+        // Incremental dirty-cell patches in src/render/tiles.ts:1862 always call clearRect before fillRect.
+        lastStaticClearRect = {
+          x: Number(x),
+          y: Number(y),
+          w: Number(w),
+          h: Number(h),
+        };
+      }
+      return origClearRect.apply(this, arguments);
+    };
+  }
+
+  if (proto && typeof proto.fillRect === 'function') {
+    const origFillRect = proto.fillRect;
+    proto.fillRect = function patchedFillRect(x, y, w, h) {
+      const targetCanvas = this && this.canvas ? this.canvas : null;
+      if (trackedStaticCanvas !== null && targetCanvas === trackedStaticCanvas) {
+        const prevClear = lastStaticClearRect;
+        lastStaticClearRect = null;
+        const precededByMatchingClear =
+          prevClear !== null &&
+          prevClear.x <= x &&
+          prevClear.y <= y &&
+          prevClear.x + prevClear.w >= x + w &&
+          prevClear.y + prevClear.h >= y + h;
+        // Full cache rebuild in src/render/tiles.ts:2339 fills (0, 0, bufW, bufH) WITHOUT a preceding clearRect.
+        if (
+          !precededByMatchingClear &&
+          x === 0 &&
+          y === 0 &&
+          w >= targetCanvas.width &&
+          h >= targetCanvas.height
+        ) {
+          pendingFullRebuild = true;
+          totalFullRebuildCount += 1;
+        }
+      }
+      return origFillRect.apply(this, arguments);
+    };
+  }
+
+  // Global rAF frame pacing + walk session + battle entrance tracker
+  const bootFrameDeltas = [];
+  const gameplayFrameDeltas = [];
+  const perfPauseWindows = [];
+  let activePerfPauseStart = null;
+  let skipNextGameplayRaf = false;
+  let prevRafTs = null;
+
+  const isInPerfPauseWindow = (startMs, durationMs) => {
+    const endMs = startMs + durationMs;
+    if (activePerfPauseStart !== null && endMs >= activePerfPauseStart) {
+      return true;
+    }
+    for (let i = 0; i < perfPauseWindows.length; i += 1) {
+      const w = perfPauseWindows[i];
+      if (endMs >= w.startTs && startMs <= w.endTs) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let activeWalkSession = null;
+
+  let activeBattleEntry = null;
+  const completedBattleEntries = [];
+  let battleEntryCounter = 0;
+
+  // hud.ts:2751-2752 sets bindingBar.hidden = false and bindingBar.style.opacity = '' when hudAlpha >= 0.99.
+  // Checking inline style.opacity avoids per-frame getComputedStyle() recalcs.
+  const checkBindingBarFull = () => {
+    const bar = document.querySelector('.nc-binding-bar');
+    return Boolean(bar && !bar.hidden && bar.style.opacity === '');
+  };
+
+  const onRaf = (ts) => {
+    rafSeq += 1;
+    if (prevRafTs !== null) {
+      const dt = Math.max(0, ts - prevRafTs);
+      if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
+        if (activePerfPauseStart === null) {
+          if (skipNextGameplayRaf) {
+            skipNextGameplayRaf = false;
+          } else {
+            gameplayFrameDeltas.push(dt);
+          }
+        }
+      } else {
+        bootFrameDeltas.push(dt);
+      }
+
+      if (activeWalkSession !== null) {
+        if (blitUpdatedSinceLastRaf && latestBlit !== null) {
+          blitUpdatedSinceLastRaf = false;
+          if (!activeWalkSession.hasBaselineBlit) {
+            // Initialize baseline on the first real blit seen during this session (never synthesize 0,0).
+            activeWalkSession.hasBaselineBlit = true;
+            activeWalkSession.lastWorldX = latestBlit.worldX;
+            activeWalkSession.lastWorldY = latestBlit.worldY;
+            activeWalkSession.samples.push({
+              hasBlit: true,
+              worldX: latestBlit.worldX,
+              worldY: latestBlit.worldY,
+              rebuilt: false,
+              dt,
+            });
+          } else {
+            activeWalkSession.lastWorldX = latestBlit.worldX;
+            activeWalkSession.lastWorldY = latestBlit.worldY;
+            activeWalkSession.samples.push({
+              hasBlit: true,
+              worldX: latestBlit.worldX,
+              worldY: latestBlit.worldY,
+              rebuilt: latestBlit.rebuilt,
+              dt,
+            });
+          }
+        } else if (activeWalkSession.hasBaselineBlit) {
+          activeWalkSession.samples.push({
+            hasBlit: false,
+            worldX: activeWalkSession.lastWorldX,
+            worldY: activeWalkSession.lastWorldY,
+            rebuilt: false,
+            dt,
+          });
+        }
+      }
+
+      if (activeBattleEntry !== null) {
+        activeBattleEntry.frameDeltas.push(dt);
+        if (activeBattleEntry.hudVisibleAtMs === null) {
+          if (checkBindingBarFull()) {
+            activeBattleEntry.hudVisibleAtMs = ts - activeBattleEntry.startTs;
+          }
+        } else {
+          activeBattleEntry.clampedElapsedSinceHudMs += Math.min(dt, 50);
+          if (
+            activeBattleEntry.entranceFinishedAtMs === null &&
+            activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.remainingAfterHudMs
+          ) {
+            activeBattleEntry.entranceFinishedAtMs = ts - activeBattleEntry.startTs;
+          }
+        }
+      }
+    }
+    prevRafTs = ts;
+    window.requestAnimationFrame(onRaf);
+  };
+  window.requestAnimationFrame(onRaf);
+
+  const summarizeFrames = () => {
+    const sorted = gameplayFrameDeltas.slice().sort((a, b) => a - b);
+    const medianMs = percentile(sorted, 0.5);
+    const effectiveHz = medianMs > 0.5 ? Math.round(1000 / medianMs) : 0;
+    const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Infinity;
+    let maxFrameMs = 0;
+    let over20ms = 0;
+    let over33ms = 0;
+    let over50ms = 0;
+    let droppedFramesVsMedian = 0;
+    let maxExcessOverMedianMs = 0;
+    for (let i = 0; i < gameplayFrameDeltas.length; i += 1) {
+      const d = gameplayFrameDeltas[i];
+      if (d > maxFrameMs) maxFrameMs = d;
+      if (d > 20) over20ms += 1;
+      if (d > 33.3) over33ms += 1;
+      if (d > 50) over50ms += 1;
+      if (medianMs > 0 && d > dropThresholdMs) droppedFramesVsMedian += 1;
+      const excess = Math.max(0, d - medianMs);
+      if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
+    }
+    let bootMaxFrameMs = 0;
+    for (let i = 0; i < bootFrameDeltas.length; i += 1) {
+      if (bootFrameDeltas[i] > bootMaxFrameMs) bootMaxFrameMs = bootFrameDeltas[i];
+    }
+    return {
+      totalFrames: gameplayFrameDeltas.length,
+      medianMs: round2(medianMs),
+      effectiveHz,
+      maxFrameMs: round2(maxFrameMs),
+      p95Ms: round2(percentile(sorted, 0.95)),
+      p99Ms: round2(percentile(sorted, 0.99)),
+      over20ms,
+      over33ms,
+      over50ms,
+      droppedFramesVsMedian,
+      maxExcessOverMedianMs: round2(maxExcessOverMedianMs),
+      bootFrames: bootFrameDeltas.length,
+      bootMaxFrameMs: round2(bootMaxFrameMs),
+    };
+  };
+
+  const summarizeLongTasks = () => {
+    let bootCount = 0;
+    let bootMaxMs = 0;
+    let gameplayCount = 0;
+    let gameplayMaxMs = 0;
+    let gameplayTotalMs = 0;
+    let maxDurationMs = 0;
+    let totalCount = 0;
+    for (let i = 0; i < longTasks.length; i += 1) {
+      const t = longTasks[i];
+      if (t.phase === 'gameplay' && isInPerfPauseWindow(t.startTime, t.duration)) {
+        continue;
+      }
+      totalCount += 1;
+      if (t.duration > maxDurationMs) maxDurationMs = t.duration;
+      if (t.phase === 'gameplay') {
+        gameplayCount += 1;
+        gameplayTotalMs += t.duration;
+        if (t.duration > gameplayMaxMs) gameplayMaxMs = t.duration;
+      } else {
+        bootCount += 1;
+        if (t.duration > bootMaxMs) bootMaxMs = t.duration;
+      }
+    }
+    return {
+      supported: longTaskSupported,
+      bootCount,
+      bootMaxMs: round2(bootMaxMs),
+      gameplayCount,
+      gameplayMaxMs: round2(gameplayMaxMs),
+      gameplayTotalMs: round2(gameplayTotalMs),
+      totalCount,
+      maxDurationMs: round2(maxDurationMs),
+    };
+  };
+
+  const readDom = () => {
+    const floorEl = document.querySelector('.nc-floor-badge');
+    const floorBadgeText = floorEl ? String(floorEl.textContent || '').trim() : '';
+    const floorMatch = /第\\s*(\\d+)\\s*\\/\\s*(\\d+)\\s*层/.exec(floorBadgeText);
+    const floor = floorMatch ? Number.parseInt(floorMatch[1], 10) : null;
+    const maxFloors = floorMatch ? Number.parseInt(floorMatch[2], 10) : null;
+
+    let stepCount = null;
+    const metaPills = document.querySelectorAll('.nc-topbar-left .nc-meta-pill');
+    for (let i = 0; i < metaPills.length; i += 1) {
+      const pill = metaPills[i];
+      const labelSpan = pill.querySelector('span');
+      if (labelSpan && String(labelSpan.textContent || '').trim() === '步数') {
+        const strongEl = pill.querySelector('strong');
+        const parsed = strongEl ? Number.parseInt(String(strongEl.textContent || '').trim(), 10) : NaN;
+        if (Number.isInteger(parsed) && parsed >= 0) {
+          stepCount = parsed;
+        }
+        break;
+      }
+    }
+
+    const relicCountEl = document.querySelector('.nc-relic-count');
+    const relicCountMatch = relicCountEl
+      ? /^(\\d+)\\s*件/.exec(String(relicCountEl.textContent || '').trim())
+      : null;
+    const relicCount = relicCountMatch ? Number.parseInt(relicCountMatch[1], 10) : null;
+
+    const codexBtnEl = document.querySelector('.nc-codex-btn');
+    const codexMatch = codexBtnEl
+      ? /兽谱\\s*\\(\\s*(\\d+)\\s*\\/\\s*(\\d+)\\s*\\)/.exec(String(codexBtnEl.textContent || ''))
+      : null;
+    const codexPactedCount = codexMatch ? Number.parseInt(codexMatch[1], 10) : null;
+
+    const minimapPanel = document.querySelector('.nc-minimap-panel');
+    const minimapHidden = minimapPanel ? Boolean(minimapPanel.hidden) : true;
+    const coordEl = document.querySelector('.nc-minimap-coord');
+    const minimapCoordText = coordEl ? String(coordEl.textContent || '').trim() : '';
+    const coordMatch = /\\(\\s*(-?\\d+)\\s*,\\s*(-?\\d+)\\s*\\)/.exec(minimapCoordText);
+    const playerX = coordMatch ? Number.parseInt(coordMatch[1], 10) : null;
+    const playerY = coordMatch ? Number.parseInt(coordMatch[2], 10) : null;
+
+    const motionBtn = document.querySelector('.nc-motion-btn');
+    const motionBtnText = motionBtn ? String(motionBtn.textContent || '').trim() : '';
+    const shell = document.querySelector('.nc-stage-shell');
+    const motionAttr = shell && shell.dataset ? (shell.dataset.ncMotion || null) : null;
+    const osReducedMedia =
+      typeof window.matchMedia === 'function'
+        ? Boolean(window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+        : false;
+
+    const bindingBar = document.querySelector('.nc-binding-bar');
+    const bindingBarVisible = Boolean(bindingBar && !bindingBar.hidden);
+    const chanceEl = document.querySelector('.nc-binding-chance-value');
+    const bindingChanceText = chanceEl ? String(chanceEl.textContent || '').trim() : '';
+    const chanceMatch = /(\\d+)\\s*%/.exec(bindingChanceText);
+    const bindingChancePct = chanceMatch ? Number.parseInt(chanceMatch[1], 10) : null;
+
+    const isBackdropOpen = (sel) => {
+      const el = document.querySelector(sel);
+      return Boolean(el && !el.hidden);
+    };
+    const shrineOpen = isBackdropOpen('.nc-shrine-backdrop');
+    const sanctuaryOpen = isBackdropOpen('.nc-sanctuary-backdrop');
+    const pactReplaceOpen = isBackdropOpen('.nc-pact-replace-backdrop');
+    const settlementOpen =
+      isBackdropOpen('.nc-settlement-backdrop') || isBackdropOpen('.nc-settlement-overlay');
+    const settlementCard = document.querySelector('.nc-settlement-card');
+    const settlementOutcome =
+      !settlementOpen || !settlementCard
+        ? null
+        : settlementCard.classList.contains('nc-settlement-card--victory')
+          ? 'victory'
+          : settlementCard.classList.contains('nc-settlement-card--defeat')
+            ? 'gameover'
+            : null;
+
+    const slotNodes = Array.from(document.querySelectorAll('.nc-party-slot'));
+    const partySlots = slotNodes.map((btn, index) => {
+      const empty = btn.classList.contains('nc-party-slot--empty');
+      const active = btn.classList.contains('nc-party-slot--active');
+      const nameEl = btn.querySelector('.nc-slot-name');
+      const hpEl = btn.querySelector('.nc-hp-text');
+      const hpText = hpEl ? String(hpEl.textContent || '').trim() : '';
+      const hpMatch = /(\\d+)\\s*\\/\\s*(\\d+)/.exec(hpText);
+      return {
+        index,
+        empty,
+        active,
+        name: nameEl ? String(nameEl.textContent || '').trim() : '',
+        hpText,
+        hp: hpMatch ? Number.parseInt(hpMatch[1], 10) : null,
+        maxHp: hpMatch ? Number.parseInt(hpMatch[2], 10) : null,
+      };
+    });
+
+    const ready = floor !== null && partySlots.length > 0 && !partySlots[0].empty;
+    return {
+      ready,
+      floorBadgeText,
+      floor,
+      maxFloors,
+      stepCount,
+      relicCount,
+      codexPactedCount,
+      minimapHidden,
+      playerX,
+      playerY,
+      motionBtnText,
+      motionAttr,
+      osReducedMedia,
+      bindingBarVisible,
+      bindingChancePct,
+      shrineOpen,
+      sanctuaryOpen,
+      pactReplaceOpen,
+      settlementOpen,
+      settlementOutcome,
+      partySlots,
+    };
+  };
+
+  window.__ncPlaytestProbe = {
+    markGameplayReady() {
+      if (gameplayReadyTs === null) {
+        gameplayReadyTs = performance.now();
+      }
+      return gameplayReadyTs;
+    },
+
+    pausePerfRecording() {
+      if (activePerfPauseStart === null) {
+        activePerfPauseStart = performance.now();
+      }
+      return activePerfPauseStart;
+    },
+
+    resumePerfRecording() {
+      if (activePerfPauseStart !== null) {
+        const endTs = performance.now();
+        perfPauseWindows.push({ startTs: activePerfPauseStart, endTs });
+        activePerfPauseStart = null;
+        skipNextGameplayRaf = true;
+        return endTs;
+      }
+      return performance.now();
+    },
+
+    getBlitStatus() {
+      return {
+        hasBlit: latestBlit !== null,
+        worldX: latestBlit !== null ? round2(latestBlit.worldX) : null,
+        worldY: latestBlit !== null ? round2(latestBlit.worldY) : null,
+        rafSeq,
+        lastMoveRafSeq: lastBlitMoveRafSeq,
+      };
+    },
+
+    beginWalkSession(kind) {
+      blitUpdatedSinceLastRaf = false;
+      const hasInit = latestBlit !== null;
+      activeWalkSession = {
+        kind: kind === 'continuous-hold' ? 'continuous-hold' : 'single-step',
+        startShiftCount: totalSelfShiftCount,
+        startRebuildCount: totalFullRebuildCount,
+        hasBaselineBlit: hasInit,
+        lastWorldX: hasInit ? latestBlit.worldX : 0,
+        lastWorldY: hasInit ? latestBlit.worldY : 0,
+        samples: hasInit
+          ? [
+              {
+                hasBlit: true,
+                worldX: latestBlit.worldX,
+                worldY: latestBlit.worldY,
+                rebuilt: false,
+                dt: 0,
+              },
+            ]
+          : [],
+      };
+      return true;
+    },
+
+    endWalkSession() {
+      if (activeWalkSession === null) {
+        return null;
+      }
+      const sess = activeWalkSession;
+      activeWalkSession = null;
+
+      // ExploreScene.ts:3690-3692,4149 uses linear glide (~5.71px/frame at 60Hz) for both keyboard
+      // single-step taps and continuous-hold, so >= 24px (half of a 48px tile) catches real snaps in both modes.
+      const snapThresholdPx = 24;
+
+      const allDeltas = [];
+      for (let i = 1; i < sess.samples.length; i += 1) {
+        const cur = sess.samples[i];
+        const prev = sess.samples[i - 1];
+        if (!cur.hasBlit || cur.rebuilt) {
+          allDeltas.push(0);
+        } else {
+          const dist = Math.hypot(cur.worldX - prev.worldX, cur.worldY - prev.worldY);
+          allDeltas.push(dist);
+        }
+      }
+
+      let firstMoved = -1;
+      let lastMoved = -1;
+      for (let i = 0; i < allDeltas.length; i += 1) {
+        if (allDeltas[i] > 0.05) {
+          if (firstMoved === -1) firstMoved = i;
+          lastMoved = i;
+        }
+      }
+
+      const activeSlice =
+        firstMoved >= 0 && lastMoved >= firstMoved ? allDeltas.slice(firstMoved, lastMoved + 1) : [];
+      let sum = 0;
+      let maxPx = 0;
+      let zeroMoveFrames = 0;
+      let snapFrames = 0;
+      const frameDeltasPx = [];
+      for (let i = 0; i < activeSlice.length; i += 1) {
+        const d = activeSlice[i];
+        const r = round2(d);
+        frameDeltasPx.push(r);
+        sum += d;
+        if (d > maxPx) maxPx = d;
+        if (d <= 0.05) zeroMoveFrames += 1;
+        if (d >= snapThresholdPx) snapFrames += 1;
+      }
+
+      return {
+        kind: sess.kind,
+        snapThresholdPx,
+        activeFrames: activeSlice.length,
+        totalSessionFrames: allDeltas.length,
+        frameDeltasPx,
+        totalDistancePx: round2(sum),
+        meanPxPerFrame: activeSlice.length > 0 ? round2(sum / activeSlice.length) : 0,
+        maxPxPerFrame: round2(maxPx),
+        zeroMoveFrames,
+        snapFrames,
+        selfShiftCount: totalSelfShiftCount - sess.startShiftCount,
+        cacheFullRebuilds: totalFullRebuildCount - sess.startRebuildCount,
+      };
+    },
+
+    beginBattleEntry(expectedTotalMs, exactHudThresholdMs, meta) {
+      battleEntryCounter += 1;
+      const rawTotal = Number(expectedTotalMs);
+      const rawHudThreshold = Number(exactHudThresholdMs);
+      const total = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 1020;
+      const hudThreshold =
+        Number.isFinite(rawHudThreshold) && rawHudThreshold >= 0 ? rawHudThreshold : 764;
+      activeBattleEntry = {
+        battleIndex: battleEntryCounter,
+        floor: Number(meta && meta.floor) || 1,
+        isBoss: Boolean(meta && meta.isBoss),
+        speciesId: String((meta && meta.speciesId) || ''),
+        expectedTotalMs: total,
+        exactHudThresholdMs: hudThreshold,
+        remainingAfterHudMs: Math.max(0, total - hudThreshold),
+        startTs: performance.now(),
+        frameDeltas: [],
+        clampedElapsedSinceHudMs: 0,
+        hudVisibleAtMs: null,
+        entranceFinishedAtMs: null,
+      };
+      return battleEntryCounter;
+    },
+
+    getBattleEntryStatus() {
+      if (activeBattleEntry === null) {
+        return {
+          active: false,
+          hudVisible: false,
+          hudVisibleMs: null,
+          clampedElapsedSinceHudMs: 0,
+          wallElapsedMs: 0,
+          expectedTotalMs: 0,
+          exactHudThresholdMs: 0,
+          readyForInput: false,
+        };
+      }
+      const wallElapsedMs = performance.now() - activeBattleEntry.startTs;
+      const hudVisible = activeBattleEntry.hudVisibleAtMs !== null;
+      const readyForInput =
+        hudVisible &&
+        activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.remainingAfterHudMs + 120;
+      return {
+        active: true,
+        hudVisible,
+        hudVisibleMs: activeBattleEntry.hudVisibleAtMs !== null ? round2(activeBattleEntry.hudVisibleAtMs) : null,
+        clampedElapsedSinceHudMs: round2(activeBattleEntry.clampedElapsedSinceHudMs),
+        wallElapsedMs: round2(wallElapsedMs),
+        expectedTotalMs: activeBattleEntry.expectedTotalMs,
+        exactHudThresholdMs: activeBattleEntry.exactHudThresholdMs,
+        readyForInput,
+      };
+    },
+
+    endBattleEntry() {
+      if (activeBattleEntry === null) {
+        return null;
+      }
+      const entry = activeBattleEntry;
+      activeBattleEntry = null;
+      const endTs = performance.now();
+      const deltas = entry.frameDeltas;
+      const sorted = deltas.slice().sort((a, b) => a - b);
+      const medianMs = sorted.length > 0 ? percentile(sorted, 0.5) : 0;
+      const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Number.POSITIVE_INFINITY;
+      let maxFrameMs = 0;
+      let over20 = 0;
+      let over33 = 0;
+      let over50 = 0;
+      let droppedFramesVsMedian = 0;
+      let maxExcessOverMedianMs = 0;
+      for (let i = 0; i < deltas.length; i += 1) {
+        const d = deltas[i];
+        if (d > maxFrameMs) maxFrameMs = d;
+        if (d > 20) over20 += 1;
+        if (d > 33.3) over33 += 1;
+        if (d > 50) over50 += 1;
+        if (medianMs > 0 && d > dropThresholdMs) droppedFramesVsMedian += 1;
+        const excess = Math.max(0, d - medianMs);
+        if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
+      }
+      let ltCount = 0;
+      let ltMax = 0;
+      for (let i = 0; i < longTasks.length; i += 1) {
+        const lt = longTasks[i];
+        if (lt.startTime + lt.duration >= entry.startTs && lt.startTime <= endTs) {
+          ltCount += 1;
+          if (lt.duration > ltMax) ltMax = lt.duration;
+        }
+      }
+      const metric = {
+        battleIndex: entry.battleIndex,
+        floor: entry.floor,
+        isBoss: entry.isBoss,
+        speciesId: entry.speciesId,
+        expectedTotalMs: entry.expectedTotalMs,
+        hudVisibleMs: round2(entry.hudVisibleAtMs !== null ? entry.hudVisibleAtMs : endTs - entry.startTs),
+        entranceDurationMs: round2(
+          entry.entranceFinishedAtMs !== null ? entry.entranceFinishedAtMs : endTs - entry.startTs,
+        ),
+        frameCount: deltas.length,
+        medianMs: round2(medianMs),
+        maxFrameMs: round2(maxFrameMs),
+        p95FrameMs: round2(percentile(sorted, 0.95)),
+        droppedFramesVsMedian,
+        maxExcessOverMedianMs: round2(maxExcessOverMedianMs),
+        framesOver20ms: over20,
+        framesOver33ms: over33,
+        framesOver50ms: over50,
+        longTasksCount: ltCount,
+        longTasksMaxMs: round2(ltMax),
+      };
+      completedBattleEntries.push(metric);
+      return metric;
+    },
+
+    readDom,
+
+    getTelemetry() {
+      return {
+        errors: probeErrors.slice(),
+        framePacing: summarizeFrames(),
+        longTasks: summarizeLongTasks(),
+        battleEntries: completedBattleEntries.slice(),
+      };
+    },
+  };
+})();`;
+
+export async function installPassiveProbe(page: CdpPage): Promise<void> {
+  await page.addScriptOnNewDocument(PASSIVE_PROBE_SCRIPT);
+}
+
+export async function markGameplayReady(page: CdpPage): Promise<void> {
+  await page.evaluate<number>('window.__ncPlaytestProbe.markGameplayReady()');
+}
+
+export async function pausePerfRecording(page: CdpPage): Promise<void> {
+  await page.evaluate<number>('window.__ncPlaytestProbe.pausePerfRecording()');
+}
+
+export async function resumePerfRecording(page: CdpPage): Promise<void> {
+  await page.evaluate<number>('window.__ncPlaytestProbe.resumePerfRecording()');
+}
+
+export async function readDomSnapshot(page: CdpPage): Promise<DomSnapshot> {
+  return page.evaluate<DomSnapshot>('window.__ncPlaytestProbe.readDom()');
+}
+
+export async function getBlitStatus(page: CdpPage): Promise<BlitStatus> {
+  return page.evaluate<BlitStatus>('window.__ncPlaytestProbe.getBlitStatus()');
+}
+
+/**
+ * Polls the passive probe until the static tile-cache blit world position has been
+ * stationary for at least `minConsecutiveFrames` consecutive rAF frames after waiting began.
+ */
+export async function waitForBlitStationary(
+  page: CdpPage,
+  minConsecutiveFrames = 3,
+  timeoutMs = 1500,
+): Promise<boolean> {
+  const initial = await getBlitStatus(page);
+  const startRafSeq = initial.rafSeq;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const status = await getBlitStatus(page);
+    const baselineSeq = Math.max(startRafSeq, status.lastMoveRafSeq);
+    if (status.hasBlit && status.rafSeq - baselineSeq >= minConsecutiveFrames) {
+      return true;
+    }
+    await sleep(20);
+  }
+  return false;
+}
+
+export async function beginWalkSession(
+  page: CdpPage,
+  kind: 'single-step' | 'continuous-hold',
+): Promise<void> {
+  await page.evaluate<boolean>(`window.__ncPlaytestProbe.beginWalkSession(${JSON.stringify(kind)})`);
+}
+
+export async function endWalkSession(page: CdpPage): Promise<WalkSampleMetrics | null> {
+  return page.evaluate<WalkSampleMetrics | null>('window.__ncPlaytestProbe.endWalkSession()');
+}
+
+export async function beginBattleEntry(
+  page: CdpPage,
+  expectedTotalMs: number,
+  exactHudThresholdMs: number,
+  meta: { readonly floor: number; readonly isBoss: boolean; readonly speciesId: string },
+): Promise<number> {
+  return page.evaluate<number>(
+    `window.__ncPlaytestProbe.beginBattleEntry(${JSON.stringify(expectedTotalMs)}, ${JSON.stringify(exactHudThresholdMs)}, ${JSON.stringify(meta)})`,
+  );
+}
+
+export async function getBattleEntryStatus(page: CdpPage): Promise<BattleEntryStatus> {
+  return page.evaluate<BattleEntryStatus>('window.__ncPlaytestProbe.getBattleEntryStatus()');
+}
+
+export async function endBattleEntry(page: CdpPage): Promise<BattleEntryMetric | null> {
+  return page.evaluate<BattleEntryMetric | null>('window.__ncPlaytestProbe.endBattleEntry()');
+}
+
+function normalizeErrorHead(message: string): string {
+  const firstLine = message.split(/\r?\n/, 1)[0] ?? '';
+  return firstLine.replace(/^Uncaught\s*(?:\(in promise\)\s*)?/i, '').trim();
+}
+
+function errorHeadsMatch(cdpHead: string, probeHead: string): boolean {
+  if (cdpHead.length === 0 || probeHead.length === 0) {
+    return false;
+  }
+  if (cdpHead === probeHead) {
+    return true;
+  }
+  // Handle Error-type prefix differences (e.g. "TypeError: bad" vs "bad") without allowing
+  // bare generic heads like "Error" to falsely match unrelated "TypeError: something else".
+  if (cdpHead.endsWith(`: ${probeHead}`) || probeHead.endsWith(`: ${cdpHead}`)) {
+    return true;
+  }
+  return false;
+}
+
+function deduplicateBrowserErrors(
+  cdpErrors: readonly BrowserErrorEvent[],
+  probeErrors: readonly BrowserErrorEvent[],
+): readonly BrowserErrorEvent[] {
+  const merged: BrowserErrorEvent[] = [...cdpErrors];
+  const runtimeExceptionRecords = cdpErrors
+    .filter((e) => e.source === 'runtime-exception')
+    .map((e, index) => ({
+      index,
+      timestampMs: e.timestampMs,
+      head: normalizeErrorHead(e.message),
+      isPromiseFallback: /^Uncaught\s*\(in promise\)\s*$/i.test(e.message.trim()),
+    }));
+  const matchedCdpIndices = new Set<number>();
+
+  for (const probeErr of probeErrors) {
+    if (probeErr.source === 'window-error' || probeErr.source === 'unhandledrejection') {
+      const probeHead = normalizeErrorHead(probeErr.message);
+      const matched = runtimeExceptionRecords.find((rec) => {
+        if (matchedCdpIndices.has(rec.index)) {
+          return false;
+        }
+        if (Math.abs(rec.timestampMs - probeErr.timestampMs) > 500) {
+          return false;
+        }
+        if (errorHeadsMatch(rec.head, probeHead)) {
+          return true;
+        }
+        return probeErr.source === 'unhandledrejection' && rec.isPromiseFallback;
+      });
+      if (matched !== undefined) {
+        matchedCdpIndices.add(matched.index);
+        continue;
+      }
+    }
+    merged.push(probeErr);
+  }
+  return merged;
+}
+
+export async function collectProbeTelemetry(page: CdpPage): Promise<ProbeTelemetrySnapshot> {
+  const probe = await page.evaluate<Omit<ProbeTelemetrySnapshot, 'warnings'>>(
+    'window.__ncPlaytestProbe.getTelemetry()',
+  );
+  const mergedErrors = deduplicateBrowserErrors(page.getCdpErrors(), probe.errors);
+  const warnings: BrowserErrorEvent[] = [...page.getCdpWarnings()];
+  return {
+    ...probe,
+    errors: mergedErrors,
+    warnings,
+  };
+}
