@@ -391,11 +391,11 @@ describe('R27 Top-4 Live 16781 UX Polish', () => {
     expect(block1080).toMatch(/\.nc-minimap-panel\s*\{\s*width:\s*236px;/);
   });
 
-  it('Fix #2 (Adaptive 2-Line Blocked Skill Popover): toggles nc-skill-popover--impact-compact at <= 26 non-whitespace chars, clears on hide/no-impact, and fits 92.72px <= 98px inside 110px cap', () => {
+  it('Fix #2 (Adaptive 3-Line Compact / 2-Line Wrapped Blocked Skill Popover): toggles nc-skill-popover--impact-compact at <= 26 non-whitespace chars, clears on hide/no-impact, and fits 108.08px <= 110px inside 122px cap', () => {
     const css = readStylesCss();
     const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
 
-    // 1. CSS ordering & specificity: 1-line blocked fallback remains intact AND 2-line compact override comes strictly after it
+    // 1. CSS ordering & specificity: 2-line blocked fallback remains intact AND 3-line compact override comes strictly after it
     const blocked1LineRe =
       /\.nc-skill-popover--has-impact\.nc-skill-popover--blocked\s+\.nc-skill-pop-desc\s*\{([^}]*)\}/;
     const blocked2LineRe =
@@ -409,14 +409,14 @@ describe('R27 Top-4 Live 16781 UX Polish', () => {
     const decl2Line = extractRuleBlock(block780, blocked2LineRe);
     expect(decl1Line).toMatch(/flex-shrink:\s*0/);
     expect(decl1Line).toMatch(/-webkit-line-clamp:\s*2/);
-    expect(decl2Line).toMatch(/-webkit-line-clamp:\s*2/);
-    expect(decl2Line).toMatch(/line-clamp:\s*2/);
+    expect(decl2Line).toMatch(/-webkit-line-clamp:\s*3/);
+    expect(decl2Line).toMatch(/line-clamp:\s*3/);
 
-    // 2. Exact pixel math inside 110px popover (98px inner after 5px*2 padding + 1px*2 border):
-    // 21 (head) + 15 (status) + 20 (1-line impact) + 30.72 (2-line desc at 12px * 1.28) + 6 (3 * 2px gaps) = 92.72px <= 98px
-    const compactBlockedInnerH = 21 + 15 + 20 + 12 * 1.28 * 2 + 6;
-    expect(compactBlockedInnerH).toBeCloseTo(92.72, 2);
-    expect(compactBlockedInnerH).toBeLessThanOrEqual(98);
+    // 2. Exact pixel math inside 122px popover (110px inner after 5px*2 padding + 1px*2 border):
+    // 21 (head) + 15 (status) + 20 (1-line impact) + 46.08 (3-line desc at 12px * 1.28) + 6 (3 * 2px gaps) = 108.08px <= 110px
+    const compactBlockedInnerH = 21 + 15 + 20 + 12 * 1.28 * 3 + 6;
+    expect(compactBlockedInnerH).toBeCloseTo(108.08, 2);
+    expect(compactBlockedInnerH).toBeLessThanOrEqual(110);
 
     // 3. Live mountHud runtime test across concise blocked skill, long multi-rider blocked skill, and no-impact / hide states
     activeDom = installFakeDom();

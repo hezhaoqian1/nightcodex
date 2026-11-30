@@ -608,7 +608,7 @@ describe('R44-C: 720p/1080p Layout, Overlap, Compositor Animations, Codex Scroll
     expect(unlockPill720).toMatch(/text-overflow:\s*ellipsis/);
   });
 
-  it('Item 4 (P1): raises 720p .nc-skill-popover--has-impact max-height to 136px (overflow-y: auto) and description clamps to 2 (blocked) / 3 (castable) lines', () => {
+  it('Item 4 (P1): caps 720p .nc-skill-popover--has-impact at 122px without dead overflow-y: auto, clears back-row mini-plate (444px) even on 2-row active slots, and allows 3-line compact-impact / 2-line wrapped descriptions', () => {
     const css = readWorkspaceFile('src/ui/styles.css');
     const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
 
@@ -616,8 +616,32 @@ describe('R44-C: 720p/1080p Layout, Overlap, Compositor Animations, Codex Scroll
       block780,
       /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/,
     );
-    expect(impactPop780).toMatch(/max-height:\s*136px/);
-    expect(impactPop780).toMatch(/overflow-y:\s*auto/);
+    expect(impactPop780).toMatch(/max-height:\s*122px/);
+    expect(impactPop780).not.toMatch(/overflow-y:\s*auto/);
+
+    // 720p active party slot internal compaction keeps bindingBarBottomY low enough to clear back-row enemy mini-plate (y = 444px)
+    const active780 = extractRuleBlock(block780, /\.nc-party-slot--active\s*\{([^}]*)\}/);
+    expect(active780).toMatch(/padding-top:\s*18px/);
+    expect(active780).toMatch(/padding-bottom:\s*4px/);
+    const portrait780 = extractRuleBlock(block780, /\.nc-slot-portrait\s*\{([^}]*)\}/);
+    expect(portrait780).toMatch(/height:\s*32px/);
+    const statusRow780 = extractRuleBlock(block780, /\.nc-slot-status-row\s*\{([^}]*)\}/);
+    expect(statusRow780).toMatch(/max-height:\s*40px/);
+
+    // Exact 1280x720 vertical clearance math vs back-row enemy mini-plate bottom (334 + 42 + 8 + 60 = 444px):
+    // 2-row active slot height = 2 (border) + 22 (18+4 pad) + 32 (portrait/head) + 23 (vital) + 40 (2 status rows) + 4 (2*2px gaps) = 123px
+    const slot2RowH = 2 + 18 + 4 + 32 + 2 + 23 + 2 + 40;
+    const bindingBarBottomY2Row = 720 - 12 - slot2RowH - 12; // 573px
+    const popoverTopY2Row = bindingBarBottomY2Row - 122; // 451px >= 444px (+7px clearance!)
+    expect(popoverTopY2Row).toBeGreaterThanOrEqual(444);
+
+    // Default / wrapped impact uses 2-line desc (108.72px <= 110px inner), compact 1-line impact uses 3-line desc (108.08px <= 110px inner)
+    const baseDesc780 = extractRuleBlock(
+      block780,
+      /\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{([^}]*)\}/,
+    );
+    expect(baseDesc780).toMatch(/-webkit-line-clamp:\s*2/);
+    expect(baseDesc780).toMatch(/line-clamp:\s*2/);
 
     const blockedDesc780 = extractRuleBlock(
       block780,
@@ -626,12 +650,22 @@ describe('R44-C: 720p/1080p Layout, Overlap, Compositor Animations, Codex Scroll
     expect(blockedDesc780).toMatch(/-webkit-line-clamp:\s*2/);
     expect(blockedDesc780).toMatch(/line-clamp:\s*2/);
 
-    const castableDesc780 = extractRuleBlock(
+    const compactCastable780 = extractRuleBlock(
       block780,
-      /\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{([^}]*)\}/,
+      /\.nc-skill-popover--has-impact\.nc-skill-popover--impact-compact\s+\.nc-skill-pop-desc\s*\{([^}]*)\}/,
     );
-    expect(castableDesc780).toMatch(/-webkit-line-clamp:\s*3/);
-    expect(castableDesc780).toMatch(/line-clamp:\s*3/);
+    expect(compactCastable780).toMatch(/-webkit-line-clamp:\s*3/);
+    expect(compactCastable780).toMatch(/line-clamp:\s*3/);
+
+    const compactBlocked780 = extractRuleBlock(
+      block780,
+      /\.nc-skill-popover--has-impact\.nc-skill-popover--blocked\.nc-skill-popover--impact-compact\s+\.nc-skill-pop-desc\s*\{([^}]*)\}/,
+    );
+    expect(compactBlocked780).toMatch(/-webkit-line-clamp:\s*3/);
+    expect(compactBlocked780).toMatch(/line-clamp:\s*3/);
+
+    // Dead .nc-starter-card--squad-full rules removed cleanly from styles.css
+    expect(css).not.toMatch(/\.nc-starter-card--squad-full\b/);
   });
 
   it('Item 5 (P1): replaces overlapping Codex ::after scroll overlay with non-overlapping .nc-codex-scroll-cue sibling footer and guards Escape close against event.repeat', () => {

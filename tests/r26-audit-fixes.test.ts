@@ -472,17 +472,18 @@ describe('R26 Deep Quality Audit Fixes (3 P1 + 3 P2)', () => {
     expect(bindingBarTop - 365.6).toBeGreaterThanOrEqual(8);
   });
 
-  it('R26-02 (P1): prevents Turn-1 blocked-skill impact ellipsis at 1280x720 with 136px 2-line blocked descriptions, and relocates .nc-skill-popover above .nc-binding-bar below 1220px', () => {
+  it('R26-02 (P1): prevents Turn-1 blocked-skill impact ellipsis at 1280x720 without unscrollable overflow-y: auto on pointer-events: none, and relocates .nc-skill-popover above .nc-binding-bar below 1220px', () => {
     const css = readStylesCss();
     const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
     expect(block780.length).toBeGreaterThan(0);
 
-    // R44-C: 720p impact popover raised to 136px with overflow-y: auto safety net
-    expect(block780).toMatch(
-      /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{[^}]*max-height:\s*136px[^}]*overflow-y:\s*auto/s,
-    );
+    // R26-02 + R44-R2: 720p impact popover capped at 122px (zero back-row mini-plate overlap) and MUST NOT use overflow-y: auto on pointer-events: none
+    const impact780Decl =
+      /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(block780)?.[1] ?? '';
+    expect(impact780Decl).toMatch(/max-height:\s*122px/);
+    expect(impact780Decl).not.toMatch(/overflow-y:\s*auto/);
 
-    // Blocked skill popovers wrap impact riders cleanly and show 2 full unsliced description lines (109px <= 124px inner height)
+    // Blocked skill popovers wrap impact riders cleanly and show 2 full unsliced description lines (108.72px <= 110px inner height)
     expect(block780).toMatch(
       /\.nc-skill-popover--has-impact\.nc-skill-popover--blocked\s+\.nc-skill-popover-impact\s*\{[^}]*flex-wrap:\s*wrap/,
     );
@@ -498,8 +499,8 @@ describe('R26 Deep Quality Audit Fixes (3 P1 + 3 P2)', () => {
     expect(block780).toMatch(
       /\.nc-skill-popover--has-impact\.nc-skill-popover--blocked\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*2/,
     );
-    const blockedInnerBudget = 21 + 15 + 36 + 30.72 + 6; // 108.72px <= 124px (136px - 10px pad - 2px border)
-    expect(blockedInnerBudget).toBeLessThanOrEqual(124);
+    const blockedInnerBudget = 21 + 15 + 36 + 30.72 + 6; // 108.72px <= 110px (122px - 10px pad - 2px border)
+    expect(blockedInnerBudget).toBeLessThanOrEqual(110);
 
     // Narrow desktop (1121-1220px) relocates popover above .nc-binding-bar at full min(458px, 100%) width
     const block1220 = extractLastMediaBlock(css, /@media\s*\(\s*max-width:\s*1220px\s*\)/);

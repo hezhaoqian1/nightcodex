@@ -928,7 +928,7 @@ describe('R33 Strict Quality Audit Fixes (3xP1 + 4xP2 + live 16781 Codex scroll-
     }
   });
 
-  it('P2-4: trailing 1120px/680px restores 440px popover width after 1220px rule, and 780px blocked 2-line impact fits comfortably inside max-height: 110px without clipping', () => {
+  it('P2-4: trailing 1120px/680px restores 440px popover width after 1220px rule, and 780px blocked 2-line impact fits comfortably inside max-height: 122px without clipping or back-row overlap', () => {
     const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
 
     // 1. Trailing compact block after @media (max-width: 1220px) restores width: min(440px, 100%)
@@ -940,9 +940,10 @@ describe('R33 Strict Quality Audit Fixes (3xP1 + 4xP2 + live 16781 Codex scroll-
     const trailingCompact = compactBlocks[compactBlocks.length - 1] ?? '';
     expect(trailingCompact).toMatch(/\.nc-skill-popover\s*\{[^}]*width:\s*min\(\s*440px\s*,\s*100%\s*\)/);
 
-    // 2. Inside @media (max-height: 780px), preserve R44-C max-height: 136px while keeping tightened badge/status/matchup line-heights
+    // 2. Inside @media (max-height: 780px), preserve R44-R2 max-height: 122px (zero dead overflow-y: auto) while keeping tightened badge/status/matchup line-heights
     const block780 = extractAllMediaBlocks(css, /@media\s*\(\s*max-height:\s*780px\s*\)/)[0] ?? '';
-    expect(block780).toMatch(/\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{[^}]*max-height:\s*136px/);
+    expect(block780).toMatch(/\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{[^}]*max-height:\s*122px/);
+    expect(block780).not.toMatch(/\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{[^}]*overflow-y:\s*auto/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-badge\s*\{[^}]*line-height:\s*1\.2/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-status\s*\{[^}]*line-height:\s*1\.18/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-impact-matchup\s*\{[^}]*line-height:\s*1\.2/);

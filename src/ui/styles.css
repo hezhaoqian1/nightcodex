@@ -4402,14 +4402,15 @@
   }
 
   .nc-party-slot {
-    min-height: 112px;
-    padding: 9px 8px 5px;
-    gap: 3px;
+    min-height: 108px;
+    padding: 9px 8px 4px;
+    gap: 2px;
   }
 
   .nc-party-slot--active {
     transform: none;
-    padding-top: 19px;
+    padding-top: 18px;
+    padding-bottom: 4px;
   }
 
   .nc-active-seal {
@@ -4420,8 +4421,30 @@
     padding: 0 6px;
   }
 
+  .nc-slot-portrait {
+    width: 32px;
+    height: 32px;
+  }
+
+  .nc-slot-portrait canvas {
+    width: 28px !important;
+    height: 28px !important;
+  }
+
+  .nc-slot-identity {
+    gap: 1px;
+  }
+
+  .nc-vital-block {
+    gap: 2px;
+  }
+
   .nc-slot-content {
-    gap: 4px;
+    gap: 2px;
+  }
+
+  .nc-slot-status-row {
+    max-height: 40px;
   }
 
   .nc-coach-strip--battle {
@@ -4435,8 +4458,7 @@
   }
 
   .nc-skill-popover.nc-skill-popover--has-impact {
-    max-height: 136px;
-    overflow-y: auto;
+    max-height: 122px;
     padding: 5px 9px;
     gap: 2px;
   }
@@ -4512,6 +4534,17 @@
     text-overflow: clip;
   }
 
+  .nc-skill-popover--has-impact .nc-skill-pop-desc {
+    line-height: 1.28;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .nc-skill-popover--has-impact.nc-skill-popover--impact-compact .nc-skill-pop-desc {
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
   .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-desc {
     flex-shrink: 0;
     -webkit-line-clamp: 2;
@@ -4519,8 +4552,8 @@
   }
 
   .nc-skill-popover--has-impact.nc-skill-popover--blocked.nc-skill-popover--impact-compact .nc-skill-pop-desc {
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
   }
 
   .nc-settlement-backdrop {
@@ -4561,12 +4594,6 @@
   .nc-settlement-actions {
     gap: 8px;
     padding-top: 6px;
-  }
-
-  .nc-skill-popover--has-impact .nc-skill-pop-desc {
-    line-height: 1.28;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
   }
 
   .nc-skill-pop-desc {
@@ -6412,15 +6439,9 @@
     0 0 14px rgba(226, 164, 79, 0.18);
 }
 
-.nc-starter-card--squad-full,
 .nc-starter-card:disabled {
   cursor: not-allowed;
   transform: none;
-}
-
-.nc-starter-card--squad-full:not(.nc-starter-card--selected):not(.nc-starter-card--just-unlocked) {
-  border-color: var(--nc-ally-teal);
-  background: rgba(25, 34, 56, 0.90);
 }
 
 .nc-starter-card--locked {
@@ -6569,10 +6590,6 @@
 
 .nc-starter-card--selected .nc-starter-action-hint {
   color: var(--nc-amber-bright);
-}
-
-.nc-starter-card--squad-full .nc-starter-action-hint {
-  color: var(--nc-text-secondary);
 }
 
 .nc-starter-lock-reason {

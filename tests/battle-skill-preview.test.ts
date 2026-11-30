@@ -1182,7 +1182,7 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
       return '';
     };
 
-    // P2-1: Base rule keeps 164px (>780px), while @media (max-height: 780px) caps <= 110px to clear back mini-plate!
+    // P2-1 + R44-R2: Base rule keeps 164px (>780px), while @media (max-height: 780px) caps <= 122px to clear back mini-plate (444px)!
     const baseImpactMatch = /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(css);
     expect(baseImpactMatch?.[1]).toMatch(/max-height:\s*164px/);
 
@@ -1190,12 +1190,14 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     const impact780Match = /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(block780);
     expect(impact780Match).not.toBeNull();
     const maxH780 = /max-height:\s*(\d+)px/.exec(impact780Match![1]!)?.[1];
-    expect(Number.parseInt(maxH780 ?? '999', 10)).toBeLessThanOrEqual(136);
+    expect(Number.parseInt(maxH780 ?? '999', 10)).toBeLessThanOrEqual(122);
+    expect(impact780Match![1]).not.toMatch(/overflow-y:\s*auto/);
     expect(impact780Match![1]).toMatch(/padding:\s*5px\s+9px/);
     expect(impact780Match![1]).toMatch(/gap:\s*2px/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-popover-impact\s*\{[^}]*padding:\s*2px\s+6px/);
-    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*3/);
-    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*line-clamp:\s*3/);
+    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*2/);
+    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*line-clamp:\s*2/);
+    expect(block780).toMatch(/\.nc-skill-popover--has-impact\.nc-skill-popover--impact-compact\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*3/);
 
     // P2-3: .nc-binding-target-meta uses inline-block (never inline-flex) so text-overflow: ellipsis actually works
     const metaBlock = /\.nc-binding-target-meta\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
