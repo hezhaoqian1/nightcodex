@@ -749,9 +749,9 @@ describe('Interactive ◎ 憩息 Rest Sanctuary Tactical Choice Node (Track B)',
       const res = step(emptyPartyPending, { type: 'choose_sanctuary', choice }, CONTENT_PACK);
       expect('pendingSanctuaryId' in res).toBe(false);
       expect(res.party.members).toEqual([]);
-      expect(
-        res.lastEvents.some((ev) => ev.type === 'sanctuary_resolved' && ev.choice === choice),
-      ).toBe(true);
+      expect(res.phase).toBe('gameover');
+      expect(res.stats.deathCause).toBe('party_defeated');
+      expect(res.lastEvents).toEqual([{ type: 'phase_changed', from: 'explore', to: 'gameover' }]);
     }
   });
 

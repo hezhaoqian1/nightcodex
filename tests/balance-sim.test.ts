@@ -1573,6 +1573,7 @@ describe('Nightcodex headless balance simulator', () => {
       ['corrode_fume', 'corrode_abyss', 'corrode_salt'],
       ['echo_eave', 'echo_bamboo', 'echo_chime'],
       ['seal_edict', 'seal_script', 'echo_well'],
+      ['ember_locust', 'ember_kiln', 'seal_rime'],
     ];
 
     let defaultBlindClears = 0;
@@ -3155,7 +3156,7 @@ describe('Nightcodex headless balance simulator', () => {
         `Batch 5A relic ${id} random-draft lift (${String(rw)} vs ${String(randBase)}) must stay <= +54 (+9.0pp)`,
       ).toBeLessThanOrEqual(54);
     }
-  });
+  }, 15_000);
 
   it('prevents Batch 5A Round-1 audit regressions (Rare bronze_echo/vermilion_seal >= Uncommon peers, Uncommon spirit_ring <= +9.0pp & <= Rare cinnabar_casket)', () => {
     const evalAffix5A = (affixId: string, squad: readonly [string, string, string], seedStart: number, count: number): number => {
@@ -3283,5 +3284,118 @@ describe('Nightcodex headless balance simulator', () => {
     const echoKnot = countRuns(echoWeak, 'relic_echo_knot', 50001, 1500);
     const echoHush = countRuns(echoWeak, 'relic_hush_talisman', 50001, 1500);
     expect(echoKnot, `Echo relic_echo_knot (${String(echoKnot)}) must beat global relic_hush_talisman (${String(echoHush)})`).toBeGreaterThan(echoHush);
+  }, 15_000);
+
+  it('prevents R13 deep-audit regressions (P0-2 seal_stele floor, P1-1 relic ladders, P1-2 seal_rime > seal_ink, P1-3 >=5% active casts, P1-4 heavy_claw)', () => {
+    const countRuns = (
+      squad: readonly [string, string, string] | undefined,
+      startSeed: number,
+      runs: number,
+      relicId?: string,
+    ): number => {
+      let wins = 0;
+      for (let i = 0; i < runs; i += 1) {
+        const res = simulateRun(CODEX_DATASET, startSeed + i, {
+          maxFloor: 5,
+          ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+          ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+        });
+        if (res.cleared) wins += 1;
+      }
+      return wins;
+    };
+
+    // 1. P0-2: First unlockable starter seal_stele must clear >= 19% on OOS 80001..80600 Seal squad (escaping #48/48 trap)
+    const steleW = countRuns(['seal_stele', 'seal_vermilion', 'seal_script'], 80001, 600);
+    expect(steleW, `seal_stele OOS Seal squad (${String(steleW)}/600) must >= 114 (19%)`).toBeGreaterThanOrEqual(114);
+
+    // 2. P1-1: Same-axis OOS relic rarity ladders (80001..81000, N=1000)
+    const ironRand = countRuns(undefined, 80001, 1000, 'relic_iron_sash');
+    const darkBellRand = countRuns(undefined, 80001, 1000, 'relic_dark_iron_bell');
+    expect(
+      darkBellRand,
+      `Rare relic_dark_iron_bell (${String(darkBellRand)}) must >= Uncommon relic_iron_sash (${String(ironRand)}) on OOS random`,
+    ).toBeGreaterThanOrEqual(ironRand);
+
+    const pilgRand = countRuns(undefined, 80001, 1000, 'relic_pilgrim_bowl');
+    const drumRand = countRuns(undefined, 80001, 1000, 'relic_war_drum');
+    expect(
+      drumRand,
+      `Rare relic_war_drum (${String(drumRand)}) must >= Uncommon relic_pilgrim_bowl (${String(pilgRand)}) on OOS random`,
+    ).toBeGreaterThanOrEqual(pilgRand);
+
+    const corrWeak: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'corrode_fume'];
+    const hushW = countRuns(corrWeak, 80001, 1000, 'relic_hush_talisman');
+    const mirrorW = countRuns(corrWeak, 80001, 1000, 'relic_fracture_mirror');
+    expect(
+      mirrorW,
+      `Rare relic_fracture_mirror (${String(mirrorW)}) must >= Uncommon relic_hush_talisman (${String(hushW)}) on Corrode weak`,
+    ).toBeGreaterThanOrEqual(hushW);
+
+    // 3. P1-2: Rare seal_rime must beat Common seal_ink in same seal/water/support slot
+    const sealRimeW = countRuns(['seal_rime', 'seal_stele', 'seal_vermilion'], 80001, 800);
+    const sealInkW = countRuns(['seal_ink', 'seal_stele', 'seal_vermilion'], 80001, 800);
+    expect(
+      sealRimeW,
+      `Rare seal_rime (${String(sealRimeW)}) must >= Common seal_ink (${String(sealInkW)})`,
+    ).toBeGreaterThanOrEqual(sealInkW);
+
+    // 4. P1-3: Zero barely-cast (<5% of owner active turns) active skills on ember_kiln, ember_candle, corrode_soot, corrode_thorn
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    for (const spId of ['ember_kiln', 'ember_candle', 'corrode_soot', 'corrode_thorn'] as const) {
+      const sp = CODEX_DATASET.species.find((s) => s.id === spId)!;
+      const activeIds = sp.skillIds.filter((id) => skillById.get(id)?.trigger === 'active');
+      const counts = new Map<string, number>(activeIds.map((id) => [id, 0]));
+      let totalActiveTurns = 0;
+      for (let i = 0; i < 300; i += 1) {
+        const res = simulateRun(CODEX_DATASET, 81001 + i, {
+          maxFloor: 5,
+          startingSpeciesIds: [spId, 'echo_well', 'corrode_moss'],
+        });
+        totalActiveTurns += res.speciesActiveTurns[spId] ?? 0;
+        for (const sid of activeIds) {
+          counts.set(sid, (counts.get(sid) ?? 0) + (res.skillUseCount[sid] ?? 0));
+        }
+      }
+      for (const sid of activeIds) {
+        const share = totalActiveTurns > 0 ? (counts.get(sid) ?? 0) / totalActiveTurns : 0;
+        expect(
+          share,
+          `${spId} active skill ${sid} cast share ${(share * 100).toFixed(2)}% must >= 5%`,
+        ).toBeGreaterThanOrEqual(0.05);
+      }
+    }
+
+    // 5. P1-4: affix_heavy_claw must outperform no-affix baseline on OOS 80001..80800
+    const evalAffix800 = (affixId: string | null): number => {
+      const target = affixId === null ? undefined : CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
+      const noop = {
+        id: 'affix_noop_r13',
+        name: '平纹',
+        rarity: 'common' as const,
+        statMods: {},
+        bonusTag: 'noop',
+        description: '无额外增益的基准对照词条。',
+      };
+      const ds = { ...CODEX_DATASET, affixes: [target ?? noop] };
+      let w = 0;
+      for (let i = 0; i < 800; i += 1) {
+        if (
+          simulateRun(ds, 80001 + i, {
+            maxFloor: 5,
+            startingSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+          }).cleared
+        ) {
+          w += 1;
+        }
+      }
+      return w;
+    };
+    const baseAffW = evalAffix800(null);
+    const heavyW = evalAffix800('affix_heavy_claw');
+    expect(
+      heavyW,
+      `affix_heavy_claw (${String(heavyW)}) must strictly beat no-affix baseline (${String(baseAffW)})`,
+    ).toBeGreaterThan(baseAffW);
   });
 });

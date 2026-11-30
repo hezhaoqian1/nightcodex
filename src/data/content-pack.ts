@@ -904,12 +904,24 @@ function mapEncounters(
     for (const list of encMap.values()) {
       bucketLcm = lcm(bucketLcm, list.length);
     }
+    const rawWeights = new Map<string, number>();
+    let bucketGcd = 0;
+    let maxRawWeight = 0;
     for (const [encId, list] of encMap.entries()) {
       const totalWeight = authoredWeightById.get(encId);
       if (totalWeight === undefined) continue;
       const slotWeight = Math.max(1, (totalWeight * bucketLcm) / list.length);
+      rawWeights.set(encId, slotWeight);
+      if (slotWeight > maxRawWeight) maxRawWeight = slotWeight;
+      bucketGcd = bucketGcd === 0 ? slotWeight : gcd(bucketGcd, slotWeight);
+    }
+    const divisor = maxRawWeight > 200 && bucketGcd > 1 ? bucketGcd : 1;
+    for (const [encId, list] of encMap.entries()) {
+      const raw = rawWeights.get(encId);
+      if (raw === undefined) continue;
+      const reducedWeight = Math.max(1, raw / divisor);
       for (const item of list) {
-        item.weight = slotWeight;
+        item.weight = reducedWeight;
       }
     }
   }

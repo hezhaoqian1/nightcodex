@@ -2117,7 +2117,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Warm species genomes + Canvas2D gradient caches across explore & battle sprite sizes
-    prewarmCreatureRenderer(specs, [42, 64, 84, 128]);
+    prewarmCreatureRenderer(specs, [42, 64, 84, 128], this.stageCtx ?? undefined);
 
     // Pre-populate turn-order rail sprite badges (28x28) so battle entry allocates 0 canvases
     for (const spec of specs) {
@@ -7876,11 +7876,11 @@ export class ExploreScene extends Phaser.Scene {
     if (disposeAudio) {
       this.audio.dispose();
       this.audioDisposed = true;
-      disposeTileCaches();
-      disposeCreatureCaches();
     } else {
       this.audio.stopAmbience();
     }
+    disposeTileCaches();
+    disposeCreatureCaches();
     this.vfx.clear(true);
 
     this.stageImage?.destroy();

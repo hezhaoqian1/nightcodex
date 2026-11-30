@@ -323,6 +323,7 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
 function canonicalizeSafeIdList(
   existing: readonly string[],
   added?: readonly string[],
+  allowedIds?: ReadonlySet<string>,
 ): readonly string[] {
   const merged: string[] = [];
   if (Array.isArray(existing)) {
@@ -331,7 +332,12 @@ function canonicalizeSafeIdList(
         continue;
       }
       const trimmed = raw.trim();
-      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !merged.includes(trimmed)) {
+      if (
+        trimmed.length > 0 &&
+        !isUnsafeKey(trimmed) &&
+        (allowedIds === undefined || allowedIds.has(trimmed)) &&
+        !merged.includes(trimmed)
+      ) {
         merged.push(trimmed);
       }
     }
@@ -342,7 +348,12 @@ function canonicalizeSafeIdList(
         continue;
       }
       const trimmed = raw.trim();
-      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !merged.includes(trimmed)) {
+      if (
+        trimmed.length > 0 &&
+        !isUnsafeKey(trimmed) &&
+        (allowedIds === undefined || allowedIds.has(trimmed)) &&
+        !merged.includes(trimmed)
+      ) {
         merged.push(trimmed);
       }
     }
@@ -355,7 +366,13 @@ export function mergeCodexMonotonic(
   prev: CodexSnapshot | undefined,
   incoming: CodexSnapshot,
   authoritativeTotal: number | null = null,
+  filter?: {
+    readonly knownSpeciesIds?: ReadonlySet<string>;
+    readonly knownAffixIds?: ReadonlySet<string>;
+  },
 ): CodexSnapshot {
+  const knownSpeciesIds = filter?.knownSpeciesIds;
+  const knownAffixIds = filter?.knownAffixIds;
   const incomingObj = isRecordObject(incoming) ? incoming : null;
   const incomingEntries =
     incomingObj !== null && isRecordObject(incomingObj['entries'])
@@ -367,7 +384,7 @@ export function mergeCodexMonotonic(
     let pactedSpeciesCount = 0;
     if (incomingEntries !== null) {
       for (const key of Object.keys(incomingEntries)) {
-        if (!isValidTrimmedId(key)) {
+        if (!isValidTrimmedId(key) || (knownSpeciesIds !== undefined && !knownSpeciesIds.has(key))) {
           continue;
         }
         const entry = Object.prototype.hasOwnProperty.call(incomingEntries, key)
@@ -390,6 +407,8 @@ export function mergeCodexMonotonic(
             pactedCount,
             discoveredAffixes: canonicalizeSafeIdList(
               entry['discoveredAffixes'] as readonly string[],
+              undefined,
+              knownAffixIds,
             ),
           };
         }
@@ -420,7 +439,7 @@ export function mergeCodexMonotonic(
   const mergedEntries: Record<string, CodexEntry> = {};
   if (prevEntries !== null) {
     for (const key of Object.keys(prevEntries)) {
-      if (!isValidTrimmedId(key)) {
+      if (!isValidTrimmedId(key) || (knownSpeciesIds !== undefined && !knownSpeciesIds.has(key))) {
         continue;
       }
       const entry = Object.prototype.hasOwnProperty.call(prevEntries, key)
@@ -439,6 +458,8 @@ export function mergeCodexMonotonic(
           pactedCount,
           discoveredAffixes: canonicalizeSafeIdList(
             entry['discoveredAffixes'] as readonly string[],
+            undefined,
+            knownAffixIds,
           ),
         };
       }
@@ -447,7 +468,7 @@ export function mergeCodexMonotonic(
 
   if (incomingEntries !== null) {
     for (const key of Object.keys(incomingEntries)) {
-      if (!isValidTrimmedId(key)) {
+      if (!isValidTrimmedId(key) || (knownSpeciesIds !== undefined && !knownSpeciesIds.has(key))) {
         continue;
       }
       const entry = Object.prototype.hasOwnProperty.call(incomingEntries, key)
@@ -473,6 +494,8 @@ export function mergeCodexMonotonic(
           pactedCount: incomingPacted,
           discoveredAffixes: canonicalizeSafeIdList(
             entry['discoveredAffixes'] as readonly string[],
+            undefined,
+            knownAffixIds,
           ),
         };
       } else {
@@ -485,6 +508,7 @@ export function mergeCodexMonotonic(
           discoveredAffixes: canonicalizeSafeIdList(
             existing.discoveredAffixes,
             entry['discoveredAffixes'] as readonly string[],
+            knownAffixIds,
           ),
         };
       }
@@ -1067,7 +1091,7 @@ export function buildHubRunLoadout(
     starterParty: validStarterIds.map((speciesId) => ({ speciesId })),
     content: pack,
     ...(meta?.codex !== undefined ? { codex: meta.codex } : {}),
-    ...(meta?.unlockedRelicIds !== undefined
+    ...(Array.isArray(meta?.unlockedRelicIds)
       ? { unlockedRelicIds: [...meta.unlockedRelicIds] }
       : {}),
     ...(validRelicId !== null ? { startingRelicIds: [validRelicId] } : {}),
@@ -1128,15 +1152,18 @@ function normalizePrevMetaForNonTerminal(
     return createDefaultMetaProgress(pack);
   }
   const unlockedRelicIds: string[] = [];
-  for (const raw of prevMeta.unlockedRelicIds) {
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
-      unlockedRelicIds.push(trimmed);
+  if (Array.isArray(prevMeta.unlockedRelicIds)) {
+    for (const raw of prevMeta.unlockedRelicIds) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+        unlockedRelicIds.push(trimmed);
+      }
     }
   }
+  unlockedRelicIds.sort(compareCodeUnits);
   const bestFloor = Math.min(MAX_BEST_FLOOR, safeNonNegInt(prevMeta.bestFloor));
   const runsCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(prevMeta.runsCompleted));
   const runsAttempted = Math.min(
@@ -1176,7 +1203,7 @@ function normalizePrevMetaForNonTerminal(
       unlockedDifficultySet,
     ),
     lastRunSummary: prevMeta.lastRunSummary ?? null,
-    lastRunUnlocks: prevMeta.lastRunUnlocks !== undefined ? [...prevMeta.lastRunUnlocks] : [],
+    lastRunUnlocks: Array.isArray(prevMeta.lastRunUnlocks) ? [...prevMeta.lastRunUnlocks] : [],
   };
 }
 
@@ -1195,21 +1222,26 @@ export function settleRunToMeta(
   const beforeRuleSet = new Set(before.unlockedRuleIds);
 
   const unlockedRelicIds: string[] = [];
-  for (const raw of prevMeta?.unlockedRelicIds ?? []) {
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
-      unlockedRelicIds.push(trimmed);
-    }
-  }
-  for (const relic of terminalState.relics) {
-    const trimmed = typeof relic.id === 'string' ? relic.id.trim() : '';
-    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
-      unlockedRelicIds.push(trimmed);
+  if (Array.isArray(prevMeta?.unlockedRelicIds)) {
+    for (const raw of prevMeta.unlockedRelicIds) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+        unlockedRelicIds.push(trimmed);
+      }
     }
   }
+  if (Array.isArray(terminalState.relics)) {
+    for (const relic of terminalState.relics) {
+      const trimmed = typeof relic?.id === 'string' ? relic.id.trim() : '';
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+        unlockedRelicIds.push(trimmed);
+      }
+    }
+  }
+  unlockedRelicIds.sort(compareCodeUnits);
 
   const authoritativeTotal = pack.species.length > 0 ? pack.species.length : null;
   const mergedCodex = mergeCodexMonotonic(prevMeta?.codex, terminalState.codex, authoritativeTotal);
