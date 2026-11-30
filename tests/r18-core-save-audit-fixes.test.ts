@@ -1077,4 +1077,207 @@ describe('R18 Sim & Save Audit P0/P1 Fixes', () => {
       reason: 'meta_hash_mismatch',
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // RedTeam R1 Regression Tests (Blocker #1, Blocker #2, Minor Nits)
+  // ---------------------------------------------------------------------------
+  it('[RedTeam Blocker #1] blocks mixed-party fallback encounter smuggling, mixed-party fallback codex inflation, fallback encounters with unlocks/relics, and mixed encounter pools', () => {
+    // Build a real Floor 5 abyssal run with CONTENT_PACK
+    let realF5 = createRun(87001, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      difficultyId: 'abyssal',
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    for (let f = 1; f < 5; f += 1) {
+      realF5 = step(
+        {
+          ...realF5,
+          dungeon: {
+            ...realF5.dungeon,
+            playerPos: { ...realF5.dungeon.stairsPos },
+            stairsUnlocked: true,
+            encounters: realF5.dungeon.encounters.map((e) =>
+              e.tier === 'boss' ? { ...e, resolved: true } : e,
+            ),
+          },
+        },
+        { type: 'descend' },
+        CONTENT_PACK,
+      );
+    }
+    expect(realF5.floor).toBe(5);
+    expect(realF5.dungeon.isBossFloor).toBe(true);
+
+    const fallbackSample = createRun(87002, { starterParty: [{ speciesId: 'starter_echo' }] });
+    const faintedFallbackBench = {
+      ...fallbackSample.party.members[0]!,
+      uid: 'beast_smuggled_bench',
+      row: 'back' as const,
+      hp: 0,
+      skillIds: [] as readonly string[],
+    };
+
+    // 1. Mixed party [echo_eave, corrode_moss, fainted starter_echo] + smuggled boss_ruin_warden & wild_corrode_01 -> MUST REJECT!
+    const smuggledEncStorage = new MemoryStorage();
+    writeHashValidRun(smuggledEncStorage, {
+      ...realF5,
+      party: {
+        ...realF5.party,
+        members: [...realF5.party.members, faintedFallbackBench],
+      },
+      dungeon: {
+        ...realF5.dungeon,
+        encounters: realF5.dungeon.encounters.map((e) => ({
+          ...e,
+          speciesId: e.tier === 'boss' ? 'boss_ruin_warden' : 'wild_corrode_01',
+        })),
+      },
+    });
+    expect(loadRunSave(smuggledEncStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 2. Mixed party [echo_eave, starter_corrode] attempting to inflate codex globalBonusBp via fallback starter in codex -> MUST REJECT!
+    const baseStandard = createRun(87003, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const fallbackCorrode = createRun(87004, { starterParty: [{ speciesId: 'starter_corrode' }] });
+    const inflatedCodex = buildCodexFromPacted(['echo_eave', 'starter_corrode']);
+    const mixedCodexStorage = new MemoryStorage();
+    writeHashValidRun(mixedCodexStorage, {
+      ...baseStandard,
+      party: {
+        ...baseStandard.party,
+        members: [
+          baseStandard.party.members[0]!,
+          {
+            ...fallbackCorrode.party.members[0]!,
+            uid: 'beast_mixed_corrode',
+            row: 'back' as const,
+            skillIds: [] as readonly string[],
+          },
+        ],
+      },
+      codex: inflatedCodex,
+    });
+    expect(loadRunSave(mixedCodexStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 3. Pure fallback party WITH difficultyId / startingRelicIds / CONTENT_PACK relic cannot use fallback encounters -> MUST REJECT!
+    const fallbackWithDiffStorage = new MemoryStorage();
+    writeHashValidRun(fallbackWithDiffStorage, {
+      ...fallbackSample,
+      difficultyId: 'ashen',
+    });
+    expect(loadRunSave(fallbackWithDiffStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    const fallbackWithRelicStorage = new MemoryStorage();
+    writeHashValidRun(fallbackWithRelicStorage, {
+      ...fallbackSample,
+      relics: [
+        {
+          id: 'relic_night_lantern',
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+    });
+    expect(loadRunSave(fallbackWithRelicStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 4. Pure fallback party with NO relics/difficulty mixing KNOWN_SPECIES_IDS and FALLBACK_ENCOUNTER_SPECIES_IDS on the same floor -> MUST REJECT!
+    expect(fallbackSample.dungeon.encounters.length).toBeGreaterThanOrEqual(2);
+    const mixedFloorEncStorage = new MemoryStorage();
+    writeHashValidRun(mixedFloorEncStorage, {
+      ...fallbackSample,
+      dungeon: {
+        ...fallbackSample.dungeon,
+        encounters: fallbackSample.dungeon.encounters.map((e, idx) =>
+          idx === 0 ? { ...e, speciesId: 'corrode_moss' } : e,
+        ),
+      },
+    });
+    expect(loadRunSave(mixedFloorEncStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+  });
+
+  it('[RedTeam Blocker #2] preserves RUN_STORAGE_KEY and avoids retry when commitSettledRunToStorage fails with invalid_meta_fields', () => {
+    const storage = new QuotaLimitedStorage(1024 * 1024);
+    const activeRun = createRun(88001, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    expect(saveRunState(activeRun, storage, () => 1796200050000).ok).toBe(true);
+    const runRawBefore = storage.getItem(RUN_STORAGE_KEY)!;
+    storage.setCalls = 0;
+    storage.removeCalls = 0;
+
+    // Construct a terminal state + custom pack whose settled codex yields totalSpeciesCount: 0 (invalid_meta_fields)
+    const emptySpeciesPack = {
+      ...CONTENT_PACK,
+      species: [],
+    };
+    const brokenTerminal: RunState = {
+      ...activeRun,
+      phase: 'gameover',
+      codex: {
+        entries: {},
+        pactedSpeciesCount: 0,
+        totalSpeciesCount: 0,
+        globalBonusBp: 0,
+      },
+    };
+
+    const res = commitSettledRunToStorage(
+      null,
+      brokenTerminal,
+      emptySpeciesPack,
+      storage,
+      () => 1796200051000,
+    );
+    expect(res.metaWrite).toEqual({ ok: false, reason: 'invalid_meta_fields' });
+    expect(storage.setCalls).toBe(0);
+    expect(storage.removeCalls).toBe(0);
+    expect(storage.getItem(RUN_STORAGE_KEY)).toBe(runRawBefore);
+  });
+
+  it('[RedTeam Nits] clamps pathological clock timestamps in safeTimestamp so savedAt stays a safe integer and reloads cleanly', () => {
+    const storage = new MemoryStorage();
+    const meta = createDefaultMetaProgress(CONTENT_PACK);
+    const run = createRun(89001, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+
+    expect(saveMetaProgress(meta, storage, () => 1e20).ok).toBe(true);
+    const loadedMeta = loadMetaSave(storage);
+    expect(loadedMeta.status).toBe('ok');
+    if (loadedMeta.status === 'ok') {
+      expect(loadedMeta.data.savedAt).toBe(Number.MAX_SAFE_INTEGER);
+    }
+
+    expect(saveRunState(run, storage, () => 1e20).ok).toBe(true);
+    const loadedRun = loadRunSave(storage);
+    expect(loadedRun.status).toBe('ok');
+    if (loadedRun.status === 'ok') {
+      expect(loadedRun.data.savedAt).toBe(Number.MAX_SAFE_INTEGER);
+    }
+  });
 });

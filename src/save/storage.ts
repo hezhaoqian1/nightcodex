@@ -1530,19 +1530,37 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
 
   const rawPartyPreview = value['party'];
+  const rawPreviewMembers =
+    isPlainRecord(rawPartyPreview) && Array.isArray(rawPartyPreview['members'])
+      ? rawPartyPreview['members']
+      : null;
   const partyFallbackStarterIds = new Set<string>();
-  if (isPlainRecord(rawPartyPreview) && Array.isArray(rawPartyPreview['members'])) {
-    for (const member of rawPartyPreview['members']) {
+  const isPureFallbackParty =
+    rawPreviewMembers !== null &&
+    rawPreviewMembers.length >= 1 &&
+    rawPreviewMembers.every((member) => {
       if (
-        isPlainRecord(member) &&
-        typeof member['speciesId'] === 'string' &&
-        FALLBACK_STARTER_SPECIES_IDS.has(member['speciesId'])
+        !isPlainRecord(member) ||
+        typeof member['speciesId'] !== 'string' ||
+        !FALLBACK_STARTER_SPECIES_IDS.has(member['speciesId']) ||
+        !Array.isArray(member['skillIds']) ||
+        member['skillIds'].length !== 0
       ) {
-        partyFallbackStarterIds.add(member['speciesId']);
+        return false;
       }
-    }
+      partyFallbackStarterIds.add(member['speciesId']);
+      return true;
+    });
+  if (!isPureFallbackParty) {
+    partyFallbackStarterIds.clear();
   }
-  const allowFallbackEncounters = partyFallbackStarterIds.size > 0;
+  const rawRelicsPreview = value['relics'];
+  const allowFallbackEncounters =
+    isPureFallbackParty &&
+    value['difficultyId'] === undefined &&
+    value['startingRelicIds'] === undefined &&
+    Array.isArray(rawRelicsPreview) &&
+    rawRelicsPreview.length === 0;
 
   const dungeon = value['dungeon'];
   if (!isPlainRecord(dungeon)) {
@@ -1621,13 +1639,21 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
   const encounters = dungeon['encounters'] as readonly {
     readonly id: string;
+    readonly speciesId: string;
     readonly tier: string;
     readonly resolved: boolean;
     readonly pos: { readonly x: number; readonly y: number };
   }[];
   const seenEncounterIds = new Set<string>();
   const seenUnresolvedEncPos = new Set<number>();
+  let hasKnownEncounterSpecies = false;
+  let hasFallbackEncounterSpecies = false;
   for (const encounter of encounters) {
+    if (KNOWN_SPECIES_IDS.has(encounter.speciesId)) {
+      hasKnownEncounterSpecies = true;
+    } else if (FALLBACK_ENCOUNTER_SPECIES_IDS.has(encounter.speciesId)) {
+      hasFallbackEncounterSpecies = true;
+    }
     if (seenEncounterIds.has(encounter.id)) {
       return false;
     }
@@ -1646,6 +1672,9 @@ function isValidRunStateShape(value: unknown): value is RunState {
         return false;
       }
     }
+  }
+  if (hasKnownEncounterSpecies && hasFallbackEncounterSpecies) {
+    return false;
   }
   const shrines = dungeon['shrines'] as readonly {
     readonly id: string;
@@ -1721,7 +1750,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
       value['codex'],
       undefined,
       undefined,
-      partyFallbackStarterIds.size > 0 ? partyFallbackStarterIds : undefined,
+      isPureFallbackParty ? partyFallbackStarterIds : undefined,
     )
   ) {
     return false;
@@ -2338,7 +2367,9 @@ function safeRemoveItem(storage: StorageLike, key: string): void {
 function safeTimestamp(now?: () => number): number {
   try {
     const raw = (now ?? Date.now)();
-    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(raw))
+      : 0;
   } catch {
     return 0;
   }
@@ -2541,7 +2572,8 @@ export function saveMetaProgress(
     !isValidSafeIdArray(evaluated.unlockedRuleIds, true) ||
     !isValidSafeIdArray(selectedStarterIds, true) ||
     selectedStarterIds.length < 1 ||
-    selectedStarterIds.length > 3
+    selectedStarterIds.length > 3 ||
+    !selectedStarterIds.every((id) => unlockedStarterSet.has(id))
   ) {
     return { ok: false, reason: 'invalid_meta_fields' };
   }
@@ -2922,7 +2954,7 @@ export function commitSettledRunToStorage(
   if (!metaWrite.ok && metaWrite.reason === 'quota_or_write_error') {
     clearRunSave(storage);
     metaWrite = saveMetaProgress(settled, storage, now, { content });
-  } else {
+  } else if (metaWrite.ok) {
     clearRunSave(storage);
   }
   return {
