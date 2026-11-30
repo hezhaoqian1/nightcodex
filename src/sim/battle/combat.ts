@@ -539,6 +539,9 @@ function estimateStructuredSkillDamage(
   if (spec.effects === undefined || spec.effects.length === 0) {
     return 0;
   }
+  const hpCost = computeSkillHpCost(attacker, spec.cost);
+  const simAttackerHp =
+    hpCost > 0 && attacker.hp > hpCost ? attacker.hp - hpCost : attacker.hp;
   const rowWeightBp =
     defender !== undefined && (defender.row === 'front' || spec.rowTarget === 'back')
       ? FRONT_ROW_DAMAGE_BP
@@ -564,7 +567,7 @@ function estimateStructuredSkillDamage(
               attackerWeaknessStacks: getStatusStacks(attacker, STATUS_WEAKNESS),
               attackerClan: attacker.clan,
               skillClan: spec.clan,
-              attackerHp: attacker.hp,
+              attackerHp: simAttackerHp,
               attackerMaxHp: attacker.maxHp,
               attackerEmberStacks: getStatusStacks(attacker, STATUS_EMBER),
               defenseBp,
@@ -576,6 +579,17 @@ function estimateStructuredSkillDamage(
       const stacks = holder !== undefined ? getStatusStacks(holder, eff.statusId) : 0;
       if (stacks > 0) {
         const detPower = stacks * Math.max(1, Math.floor(eff.powerPerStack));
+        const remainingAfterDetonate = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
+        const detDefenderCorrodeStacks =
+          eff.from === 'target' && eff.statusId === STATUS_CORRODE
+            ? remainingAfterDetonate
+            : defender !== undefined
+              ? getStatusStacks(defender, STATUS_CORRODE)
+              : 0;
+        const detAttackerEmberStacks =
+          eff.from === 'self' && eff.statusId === STATUS_EMBER
+            ? remainingAfterDetonate
+            : getStatusStacks(attacker, STATUS_EMBER);
         const detDmg =
           defender !== undefined
             ? computeIntegerSkillDamage({
@@ -588,14 +602,14 @@ function estimateStructuredSkillDamage(
                 defenderElement: defender.element,
                 defenderRow: defender.row,
                 ...(rowWeightBp !== undefined ? { rowWeightBp } : {}),
-                defenderCorrodeStacks: getStatusStacks(defender, STATUS_CORRODE),
+                defenderCorrodeStacks: detDefenderCorrodeStacks,
                 defenderVulnerableStacks: getStatusStacks(defender, STATUS_VULNERABLE),
                 attackerWeaknessStacks: getStatusStacks(attacker, STATUS_WEAKNESS),
                 attackerClan: attacker.clan,
                 skillClan: spec.clan,
-                attackerHp: attacker.hp,
+                attackerHp: simAttackerHp,
                 attackerMaxHp: attacker.maxHp,
-                attackerEmberStacks: getStatusStacks(attacker, STATUS_EMBER),
+                attackerEmberStacks: detAttackerEmberStacks,
                 defenseBp,
               }).totalDamage
             : detPower;
