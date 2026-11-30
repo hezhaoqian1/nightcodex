@@ -11,6 +11,7 @@ import {
   type BrowserErrorEvent,
   type CdpBrowserClient,
   type CdpPage,
+  type PlaytestEnvironmentInfo,
 } from './cdp';
 import {
   deduplicateBrowserErrors,
@@ -18,6 +19,7 @@ import {
   markGameplayReady,
   readBaseCampSnapshot,
   readDomSnapshot,
+  resetPerfBuffers,
   type BaseCampSnapshot,
   type DomSnapshot,
 } from './probe';
@@ -25,6 +27,7 @@ import {
   captureTaggedScreenshot,
   configureMotionPreset,
   playRunOnPage,
+  validateBattleEntries,
   verifyMotionPreset,
   waitForAppReady,
   waitForBaseCampOpen,
@@ -115,6 +118,7 @@ export interface CampaignMidRunReloadCheck {
 
 export interface CampaignReport {
   readonly ok: boolean;
+  readonly environment: PlaytestEnvironmentInfo;
   readonly label: string;
   readonly bootUrl: string;
   readonly floors: number;
@@ -137,6 +141,7 @@ export interface CampaignReport {
 
 export interface RunBaseCampCampaignOptions {
   readonly browser: CdpBrowserClient;
+  readonly environment: PlaytestEnvironmentInfo;
   readonly baseUrl: string;
   readonly floors: number;
   readonly preset: MotionPreset;
@@ -384,6 +389,7 @@ export async function runBaseCampCampaign(
     if (!run1.motionVerification.passed) {
       failureReasons.push(`${run1.runLabel}: motion verification failed`);
     }
+    failureReasons.push(...validateBattleEntries([run1], options.preset));
     if (run1.outcome !== 'victory' && run1.outcome !== 'gameover') {
       failureReasons.push(
         `${run1.runLabel}: ended with outcome="${run1.outcome}" instead of victory/gameover`,
@@ -492,13 +498,19 @@ export async function runBaseCampCampaign(
           lockedChipPassed = false;
           bcErrors.push(`[${label}/basecamp] Failed to click locked loadout chip: ${lockedChipSelector}`);
         } else {
+          // Move pointer away and blur focus so mouseleave + blur invoke restoreDefaultDetail(),
+          // genuinely proving click-pinning works independently of hover/focus.
+          await page.moveMouseTo(0, 0);
+          await page.evaluate<void>(
+            '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
+          );
           await sleep(80);
           const afterLocked = await readBaseCampSnapshot(page);
           lockedChipDetailText = afterLocked.loadoutDetailText;
           if (!afterLocked.loadoutDetailText.includes('未解锁')) {
             lockedChipPassed = false;
             bcErrors.push(
-              `[${label}/basecamp] Clicking locked chip did not show "未解锁" in .nc-basecamp-loadout-detail (got "${afterLocked.loadoutDetailText}")`,
+              `[${label}/basecamp] Clicking locked chip did not pin "未解锁" after mouseleave+blur in .nc-basecamp-loadout-detail (got "${afterLocked.loadoutDetailText}")`,
             );
           }
           const recheckedChip =
@@ -736,6 +748,11 @@ export async function runBaseCampCampaign(
     // =========================================================================
     // Step 4: [Enter] Embark Run 2 FROM Base Camp + Mid-Run F5 Resume Check
     // =========================================================================
+    // Drain post-F5 Base Camp errors and reset probe perf buffers right before embark so Base Camp
+    // F5 reload + 4.5s harvest animation frames/LongTasks/errors NEVER pollute Run 2 telemetry.
+    await drainInterPhaseErrors();
+    await resetPerfBuffers(page);
+
     const metaBeforeRun2 = postF5MetaRes.data;
     const expectedRun2Seed = ((DEFAULT_CAMPAIGN_SEED + metaBeforeRun2.runsAttempted) >>> 0) || 1;
     const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2);
@@ -852,7 +869,8 @@ export async function runBaseCampCampaign(
       screenshotsDir: options.screenshotsDir,
       initialCdpErrorOffset: cdpErrorCursor,
       initialCdpWarningOffset: cdpWarningCursor,
-      midRunReloadOnce: async ({ shadow, trigger }) => {
+      initialProbeErrorOffset: probeErrorCursor,
+      midRunReloadOnce: async ({ shadow, trigger, capturePreReloadSegment }) => {
         const reloadErrors: string[] = [];
         const expectedHash = hashShadow(shadow);
         const preReloadSlots = await readBrowserStorageSlots(page);
@@ -876,6 +894,8 @@ export async function runBaseCampCampaign(
           }
         }
 
+        // Capture pre-reload telemetry immediately before page.reload() so zero probe errors/frames are dropped.
+        await capturePreReloadSegment();
         await page.reload();
         let resumedDom: DomSnapshot | null = null;
         let resumedWithoutBaseCamp = false;
@@ -962,6 +982,7 @@ export async function runBaseCampCampaign(
     if (!run2.motionVerification.passed) {
       failureReasons.push(`${run2.runLabel}: motion verification failed after Base Camp F5`);
     }
+    failureReasons.push(...validateBattleEntries([run2], options.preset));
     if (run2.outcome !== 'victory' && run2.outcome !== 'gameover') {
       failureReasons.push(
         `${run2.runLabel}: ended with outcome="${run2.outcome}" instead of victory/gameover`,
@@ -997,6 +1018,7 @@ export async function runBaseCampCampaign(
     }
     return {
       ok: failureReasons.length === 0 && totalBrowserErrors === 0 && totalDesyncErrors === 0,
+      environment: options.environment,
       label,
       bootUrl,
       floors: options.floors,
