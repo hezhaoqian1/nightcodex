@@ -183,6 +183,8 @@ export interface FloorTelemetryView {
   readonly remainingRoamers: number;
   readonly discoveredUnclaimedRelics: number;
   readonly discoveredUnclaimedSanctuaries: number;
+  readonly discoveredUnopenedVaults?: number;
+  readonly discoveredActiveTraps?: number;
   readonly stairsStatus: FloorStairsStatus;
   readonly stairsLabel: string;
 }

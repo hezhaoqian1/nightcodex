@@ -1371,6 +1371,7 @@ interface LegendEntry {
   readonly label: string;
   readonly marker: RoomMarker | 'player' | 'vault';
   readonly conditionalVault?: boolean;
+  readonly conditionalTrap?: boolean;
 }
 
 function encodeMinimapMarkerCode(marker: string): number {
@@ -1448,6 +1449,20 @@ function dungeonHasVault(dungeon: DungeonView): boolean {
   return false;
 }
 
+function dungeonHasTrap(dungeon: DungeonView): boolean {
+  for (let i = 0; i < dungeon.cells.length; i += 1) {
+    const cell = dungeon.cells[i];
+    if (
+      cell !== undefined &&
+      (cell.fog === 'explored' || cell.fog === 'visible') &&
+      (cell.marker as string) === 'trap'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '我方', marker: 'player' },
   { label: '遭遇', marker: 'encounter' },
@@ -1456,6 +1471,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '出口', marker: 'exit' },
   { label: '首领', marker: 'boss' },
   { label: '宝库', marker: 'vault', conditionalVault: true },
+  { label: '机关', marker: 'trap', conditionalTrap: true },
 ];
 
 function releaseCanvas(canvas: HTMLCanvasElement): void {
@@ -1467,6 +1483,7 @@ function buildMinimapLegend(): {
   readonly element: HTMLDivElement;
   readonly canvases: readonly HTMLCanvasElement[];
   readonly vaultItem: HTMLSpanElement | null;
+  readonly trapItem: HTMLSpanElement | null;
   readonly redrawIcons: () => void;
 } {
   const legend = createEl('div', 'nc-minimap-legend');
@@ -1476,6 +1493,7 @@ function buildMinimapLegend(): {
     readonly canvas: HTMLCanvasElement;
   }> = [];
   let vaultItem: HTMLSpanElement | null = null;
+  let trapItem: HTMLSpanElement | null = null;
 
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
@@ -1483,6 +1501,9 @@ function buildMinimapLegend(): {
     if (entry.conditionalVault) {
       item.hidden = true;
       vaultItem = item;
+    } else if (entry.conditionalTrap) {
+      item.hidden = true;
+      trapItem = item;
     }
     const iconCanvas = createEl('canvas', 'nc-legend-canvas');
     canvases.push(iconCanvas);
@@ -1511,7 +1532,7 @@ function buildMinimapLegend(): {
   };
   redrawIcons();
 
-  return { element: legend, canvases, vaultItem, redrawIcons };
+  return { element: legend, canvases, vaultItem, trapItem, redrawIcons };
 }
 
 /**
@@ -1537,6 +1558,7 @@ export function mountHud(
   let lastMinimapDpr = 0;
   let lastRenderedDpr = getHiDpiRatio();
   let lastVaultLegendVisible = false;
+  let lastTrapLegendVisible = false;
   let pendingResizeRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
@@ -1658,15 +1680,16 @@ export function mountHud(
     element: minimapLegend,
     canvases: legendCanvases,
     vaultItem: vaultLegendItem,
+    trapItem: trapLegendItem,
     redrawIcons: redrawMinimapLegendIcons,
   } = buildMinimapLegend();
   const floorTelemetryEl = createEl('div', 'nc-floor-telemetry');
   floorTelemetryEl.hidden = true;
   floorTelemetryEl.setAttribute(
     'aria-label',
-    '本层目标状态（仅统计已探明区域内的未领遗物/憩息与石阶状态）',
+    '本层目标状态（仅统计已探明区域内的未领遗物、憩息与石阶状态）',
   );
-  floorTelemetryEl.title = '仅统计已探明区域内的未领遗物/憩息与石阶状态';
+  floorTelemetryEl.title = '仅统计已探明区域内的未领遗物、憩息与石阶状态';
   const relicCanvases: HTMLCanvasElement[] = [];
   const relicButtonById = new Map<string, HTMLButtonElement>();
 
@@ -1695,6 +1718,14 @@ export function mountHud(
     const safeRoamers = safeInt(telemetry.remainingRoamers, 0);
     const safeRelics = safeInt(telemetry.discoveredUnclaimedRelics, 0);
     const safeSanctuaries = safeInt(telemetry.discoveredUnclaimedSanctuaries, 0);
+    const safeVaults =
+      telemetry.discoveredUnopenedVaults !== undefined
+        ? safeInt(telemetry.discoveredUnopenedVaults, 0)
+        : 0;
+    const safeTraps =
+      telemetry.discoveredActiveTraps !== undefined
+        ? safeInt(telemetry.discoveredActiveTraps, 0)
+        : 0;
     const stairsStatus: FloorStairsStatus =
       telemetry.stairsStatus === 'locked_boss' || telemetry.stairsStatus === 'unlocked'
         ? telemetry.stairsStatus
@@ -1708,7 +1739,7 @@ export function mountHud(
     const rawLabel = telemetry.stairsLabel?.trim() ?? '';
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
-    const nextSig = `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${stairsStatus}|${safeStairsLabel}`;
+    const nextSig = `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${stairsStatus}|${safeStairsLabel}`;
     lastFloorTelemetryRef = telemetry;
     if (nextSig === lastFloorTelemetrySignature) {
       return;
@@ -1716,6 +1747,10 @@ export function mountHud(
     lastFloorTelemetrySignature = nextSig;
     floorTelemetryEl.hidden = false;
 
+    const summaryParts: string[] = [
+      `已探明 ${safeExploredPct}%`,
+      safeRoamers > 0 ? `余异兽 ${safeRoamers} 处` : '异兽已清',
+    ];
     const chips: HTMLSpanElement[] = [];
 
     const exploredChip = createEl(
@@ -1750,6 +1785,7 @@ export function mountHud(
       relicChip.dataset.telemetryKind = 'relic';
       relicChip.title = `已探明区域内尚有 ${safeRelics} 处未领取遗物祭坛`;
       chips.push(relicChip);
+      summaryParts.push(`未领遗物 ${safeRelics} 处`);
     }
 
     if (safeSanctuaries > 0) {
@@ -1761,6 +1797,31 @@ export function mountHud(
       sanctuaryChip.dataset.telemetryKind = 'sanctuary';
       sanctuaryChip.title = `已探明区域内尚有 ${safeSanctuaries} 处未使用憩息火盆`;
       chips.push(sanctuaryChip);
+      summaryParts.push(`未用憩息 ${safeSanctuaries} 处`);
+    }
+
+    if (safeVaults > 0) {
+      const vaultChip = createEl(
+        'span',
+        'nc-floor-chip nc-floor-chip--vault nc-num',
+        `宝库${safeVaults}`,
+      );
+      vaultChip.dataset.telemetryKind = 'vault';
+      vaultChip.title = `已探明区域内尚有 ${safeVaults} 处未启封藏器宝库`;
+      chips.push(vaultChip);
+      summaryParts.push(`未启宝库 ${safeVaults} 处`);
+    }
+
+    if (safeTraps > 0) {
+      const trapChip = createEl(
+        'span',
+        'nc-floor-chip nc-floor-chip--trap nc-num',
+        `机关${safeTraps}`,
+      );
+      trapChip.dataset.telemetryKind = 'trap';
+      trapChip.title = `已探明区域内尚有 ${safeTraps} 处未触发可见机关`;
+      chips.push(trapChip);
+      summaryParts.push(`可见机关 ${safeTraps} 处`);
     }
 
     const stairsClass =
@@ -1779,7 +1840,11 @@ export function mountHud(
           ? '已探明下层石阶，需先击败或结契本层镇守首领解封'
           : '下层石阶尚未探明';
     chips.push(stairsChip);
+    summaryParts.push(safeStairsLabel);
 
+    const summaryText = `本层目标状态（仅统计已探明区域）：${summaryParts.join(' · ')}`;
+    floorTelemetryEl.setAttribute('aria-label', summaryText);
+    floorTelemetryEl.title = summaryText;
     floorTelemetryEl.replaceChildren(...chips);
   }
 
@@ -3362,6 +3427,13 @@ export function mountHud(
             vaultLegendItem.hidden = !hasVault;
           }
         }
+        const hasTrap = dungeonHasTrap(vm.dungeon);
+        if (hasTrap !== lastTrapLegendVisible) {
+          lastTrapLegendVisible = hasTrap;
+          if (trapLegendItem !== null) {
+            trapLegendItem.hidden = !hasTrap;
+          }
+        }
         const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
         lastMinimapW = mmSize.w;
         lastMinimapH = mmSize.h;
@@ -3485,6 +3557,7 @@ export function mountHud(
     hasRenderedParty = false;
     lastPartyUnits = [];
     lastVaultLegendVisible = false;
+    lastTrapLegendVisible = false;
     lastPartySlotSigs.fill('');
     currentRelics = [];
     currentActiveSkills = [];

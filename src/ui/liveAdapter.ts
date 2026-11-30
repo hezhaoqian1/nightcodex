@@ -6484,6 +6484,24 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
+  const traps = rawDungeon !== null && Array.isArray(rawDungeon.traps) ? rawDungeon.traps : [];
+  for (let i = 0; i < traps.length; i += 1) {
+    const trap = traps[i];
+    if (
+      !isRecord(trap) ||
+      trap.triggered === true ||
+      trap.disarmed === true ||
+      trap.visible === false ||
+      !isRecord(trap.pos)
+    ) {
+      continue;
+    }
+    const trapIdx = toCellIdx(trap.pos.x, trap.pos.y);
+    if (trapIdx >= 0) {
+      markerGrid[trapIdx] = 'trap';
+    }
+  }
+
   const tiles = rawDungeon !== null && Array.isArray(rawDungeon.tiles) ? rawDungeon.tiles : [];
   const visible =
     rawDungeon !== null && Array.isArray(rawDungeon.visible) ? rawDungeon.visible : [];
@@ -7558,6 +7576,33 @@ function formatWhisperForEvent(
         : `主战回血 +${safeNonNegInt(ev.healed ?? 0, 0)}`;
       return `${prefix}慎启偏匣 · ${skimGain}（零敌意增幅）`;
     }
+    case 'trap_triggered': {
+      const trapLabel =
+        ev.kind === 'spike_plate'
+          ? '断刃石板'
+          : ev.kind === 'ember_vent'
+            ? '余烬风口'
+            : ev.kind === 'corrode_snare'
+              ? '蚀雾机关'
+              : '走廊机关';
+      const safeMembers =
+        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+      const actor =
+        typeof ev.actorUid === 'string' && ev.actorUid.length > 0
+          ? safeMembers.find((m) => isRecord(m) && m.uid === ev.actorUid)
+          : undefined;
+      const actorName =
+        actor !== undefined && typeof actor.speciesId === 'string' && actor.speciesId.length > 0
+          ? resolveNameWithIndex(actor.speciesId, index)
+          : '主战';
+      const safeDmg = safeNonNegInt(ev.damage, 0);
+      const safeCharge = safeNonNegInt(ev.chargeGained, 0);
+      const safeHost = safeNonNegInt(ev.hostilityDelta, 0);
+      const dmgPart = safeDmg > 0 ? `损血 -${safeDmg}` : ' 1 血保底未损';
+      const chargePart = safeCharge > 0 ? ` · 充能 +${safeCharge}` : '';
+      const hostPart = safeHost > 0 ? ` · 本层敌意 +${safeHost}` : '';
+      return `${prefix}踏中${trapLabel} · ${actorName}${dmgPart}${chargePart}${hostPart}`;
+    }
     case 'floor_descended':
       return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
     case 'fled':
@@ -7633,6 +7678,7 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'sanctuary_resolved',
   'vault_entered',
   'vault_resolved',
+  'trap_triggered',
   'fled',
   'shield_broken',
 ]);

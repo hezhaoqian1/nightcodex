@@ -5,8 +5,9 @@
  * - Imports ONLY simulation contract types from `../sim/index` and view types from `./viewModel`.
  * - Pure integer arithmetic, zero side effects, zero hot-path temporary collections.
  * - `exploredPct` counts strictly walkable tiles (`tile !== 'wall'`) where `explored[idx] === true`.
- * - `discoveredUnclaimedRelics` & `discoveredUnclaimedSanctuaries` ONLY count nodes on tiles
- *   with `explored[idx] === true`, never leaking undiscovered floor contents.
+ * - `discoveredUnclaimedRelics`, `discoveredUnclaimedSanctuaries`, `discoveredUnopenedVaults`,
+ *   & `discoveredActiveTraps` ONLY count nodes on tiles with `explored[idx] === true`
+ *   (and `trap.visible !== false` for traps), never leaking undiscovered floor contents.
  * - `stairsStatus` reports `'undiscovered'` whenever the stairs tile is not yet `explored === true`,
  *   never spoiling whether a Boss locks the stairs before the player discovers them.
  */
@@ -141,6 +142,38 @@ export function computeFloorTelemetry(
     }
   }
 
+  let discoveredUnopenedVaults = 0;
+  if (totalCells > 0 && Array.isArray(dungeon.vaults)) {
+    for (let i = 0; i < dungeon.vaults.length; i += 1) {
+      const vault = dungeon.vaults[i];
+      if (
+        vault !== undefined &&
+        vault !== null &&
+        vault.opened !== true &&
+        isTileExploredAt(vault.pos, width, height, explored)
+      ) {
+        discoveredUnopenedVaults += 1;
+      }
+    }
+  }
+
+  let discoveredActiveTraps = 0;
+  if (totalCells > 0 && Array.isArray(dungeon.traps)) {
+    for (let i = 0; i < dungeon.traps.length; i += 1) {
+      const trap = dungeon.traps[i];
+      if (
+        trap !== undefined &&
+        trap !== null &&
+        trap.triggered !== true &&
+        trap.disarmed !== true &&
+        trap.visible !== false &&
+        isTileExploredAt(trap.pos, width, height, explored)
+      ) {
+        discoveredActiveTraps += 1;
+      }
+    }
+  }
+
   const stairsDiscovered =
     totalCells > 0 &&
     (isInBoundsPoint(dungeon.stairsPos, width, height)
@@ -161,6 +194,8 @@ export function computeFloorTelemetry(
     remainingRoamers,
     discoveredUnclaimedRelics,
     discoveredUnclaimedSanctuaries,
+    ...(discoveredUnopenedVaults > 0 ? { discoveredUnopenedVaults } : {}),
+    ...(discoveredActiveTraps > 0 ? { discoveredActiveTraps } : {}),
     stairsStatus,
     stairsLabel: FLOOR_STAIRS_LABELS[stairsStatus],
   };

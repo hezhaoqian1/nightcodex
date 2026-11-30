@@ -113,6 +113,8 @@ import {
   type Rarity,
   type RunState,
   type StarterCreatureSpec,
+  type TrapKind,
+  type TrapNode,
 } from '../sim/index';
 import {
   mountBaseCampOverlay,
@@ -285,6 +287,8 @@ const PLAYER_STEP_GLIDE_SEC = 0.14;
 const ENCOUNTER_STEP_GLIDE_SEC = 0.14;
 const WALL_BUMP_DURATION_SEC = 0.115;
 const SHRINE_BURST_DURATION_SEC = 0.48;
+const TRAP_BURST_DURATION_SEC = 0.42;
+const TRAP_BURST_REDUCED_DURATION_SEC = 0.24;
 const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy: number }>> = {
   up: { dx: 0, dy: -1 },
   down: { dx: 0, dy: 1 },
@@ -447,6 +451,14 @@ function parseVaultModeQuery(search: string): boolean {
   return rawVault === '1' || rawVault === 'true';
 }
 
+function parseTrapModeQuery(search: string): boolean {
+  const withoutHash = search.split('#', 1)[0] ?? '';
+  const queryIndex = withoutHash.indexOf('?');
+  const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
+  const rawTrap = new URLSearchParams(rawQuery).get('trap')?.trim().toLowerCase();
+  return rawTrap === '1' || rawTrap === 'true';
+}
+
 function detectReducedMotion(): boolean {
   return detectOsReducedMotion();
 }
@@ -504,7 +516,10 @@ function buildStageDungeonView(dungeon: DungeonView): DungeonRenderView {
     walkable: cell.walkable,
     fog: cell.fog,
     marker:
-      cell.marker === 'encounter' || cell.marker === 'boss' || cell.marker === 'vault'
+      cell.marker === 'encounter' ||
+      cell.marker === 'boss' ||
+      cell.marker === 'vault' ||
+      cell.marker === 'trap'
         ? 'none'
         : cell.marker,
     hasLantern: cell.hasLantern,
@@ -1178,6 +1193,13 @@ export class ExploreScene extends Phaser.Scene {
   private playerGlideLinear = false;
   private playerWallBump: { dx: number; dy: number; elapsedSec: number; durationSec: number } | null = null;
   private shrineBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null = null;
+  private trapBurst: {
+    x: number;
+    y: number;
+    kind: TrapKind;
+    elapsedSec: number;
+    durationSec: number;
+  } | null = null;
   private readonly encounterGlides = new Map<
     string,
     {
@@ -1203,6 +1225,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly metaProtected: boolean;
   private readonly runProtected: boolean;
   private readonly vaultModeEnabled: boolean;
+  private readonly trapModeEnabled: boolean;
   private readonly bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
   private preRunBestFloor: number | null = null;
@@ -1572,6 +1595,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.reducedMotion) {
       this.playerWallBump = null;
       this.shrineBurst = null;
+      this.trapBurst = null;
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
@@ -1619,12 +1643,14 @@ export class ExploreScene extends Phaser.Scene {
       this.metaProtected = false;
       this.runProtected = false;
       this.vaultModeEnabled = false;
+      this.trapModeEnabled = false;
       this.bootSeedBase = DEFAULT_SEED;
       this.runState = null;
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
     } else {
       const search = typeof window !== 'undefined' ? window.location.search : '';
       this.vaultModeEnabled = parseVaultModeQuery(search);
+      this.trapModeEnabled = parseTrapModeQuery(search);
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
         !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
@@ -1721,6 +1747,7 @@ export class ExploreScene extends Phaser.Scene {
             shrineChoiceMode: true,
             sanctuaryMode: true,
             ...(this.vaultModeEnabled ? { vaultMode: true } : {}),
+            ...(this.trapModeEnabled ? { trapMode: true } : {}),
           });
           this.preRunUnboundStarterIds = hubLoadout.starterParty
             .map((spec) => spec.speciesId)
@@ -1738,6 +1765,7 @@ export class ExploreScene extends Phaser.Scene {
             shrineChoiceMode: true,
             sanctuaryMode: true,
             ...(this.vaultModeEnabled ? { vaultMode: true } : {}),
+            ...(this.trapModeEnabled ? { trapMode: true } : {}),
             ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
             ...(bootPlan.initialUnlockedRelicIds !== undefined
               ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
@@ -2670,6 +2698,14 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    if (this.trapBurst !== null) {
+      this.trapBurst.elapsedSec += dtSec;
+      if (this.trapBurst.elapsedSec >= this.trapBurst.durationSec) {
+        this.trapBurst = null;
+        this.stageDirty = true;
+      }
+    }
+
     if (this.encounterGlides.size > 0) {
       for (const [encId, glide] of this.encounterGlides.entries()) {
         glide.elapsedSec += dtSec;
@@ -2828,6 +2864,7 @@ export class ExploreScene extends Phaser.Scene {
       (this.playerGlideFrom !== null && this.playerGlideTo !== null) ||
       this.playerWallBump !== null ||
       this.shrineBurst !== null ||
+      (!this.reducedMotion && this.trapBurst !== null) ||
       this.encounterGlides.size > 0;
     const hasActiveVfx =
       isStepGliding ||
@@ -3714,6 +3751,7 @@ export class ExploreScene extends Phaser.Scene {
       shrineChoiceMode: true,
       sanctuaryMode: true,
       ...(this.vaultModeEnabled || prevState?.vaultMode === true ? { vaultMode: true } : {}),
+      ...(this.trapModeEnabled || prevState?.trapMode === true ? { trapMode: true } : {}),
     });
     const loadout =
       meta === null && prevState !== null ? { ...baseLoadout, codex: prevState.codex } : baseLoadout;
@@ -3753,6 +3791,7 @@ export class ExploreScene extends Phaser.Scene {
     this.playerGlideLinear = false;
     this.playerWallBump = null;
     this.shrineBurst = null;
+    this.trapBurst = null;
     this.encounterGlides.clear();
     this.foeTrailHpByUid.clear();
     this.foeTrailToneByUid.clear();
@@ -4817,6 +4856,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideLinear = false;
       this.playerWallBump = null;
       this.shrineBurst = null;
+      this.trapBurst = null;
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
@@ -4887,6 +4927,7 @@ export class ExploreScene extends Phaser.Scene {
         this.encounterGlides.clear();
         this.playerWallBump = null;
         this.shrineBurst = null;
+        this.trapBurst = null;
       }
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
@@ -5464,6 +5505,31 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
           break;
+        case 'trap_triggered': {
+          if (ev.kind === 'spike_plate') {
+            this.audio.playCue('hit-light', { element: 'metal' });
+          } else if (ev.kind === 'ember_vent') {
+            this.audio.playCue('hit-light', { element: 'fire' });
+          } else {
+            this.audio.playCue('weakness-add', { element: 'wood' });
+          }
+          if (
+            state.phase === 'explore' &&
+            Number.isFinite(ev.pos?.x) &&
+            Number.isFinite(ev.pos?.y)
+          ) {
+            this.trapBurst = {
+              x: ev.pos.x,
+              y: ev.pos.y,
+              kind: ev.kind,
+              elapsedSec: 0,
+              durationSec: this.reducedMotion
+                ? TRAP_BURST_REDUCED_DURATION_SEC
+                : TRAP_BURST_DURATION_SEC,
+            };
+          }
+          break;
+        }
         case 'unit_fainted': {
           if (feedbackBattle === null) {
             this.audio.playCue('unit-defeat');
@@ -5700,8 +5766,53 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    let hasPlayerOnFloorLandmark = false;
+    if (this.runState !== null) {
+      const d = this.runState.dungeon;
+      const traps = d.traps;
+      if (Array.isArray(traps)) {
+        for (let i = 0; i < traps.length; i += 1) {
+          const trap = traps[i];
+          if (trap !== undefined && trap.visible !== false && samePoint(trap.pos, playerPos)) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
+      if (!hasPlayerOnFloorLandmark && Array.isArray(d.vaults)) {
+        for (let i = 0; i < d.vaults.length; i += 1) {
+          const vault = d.vaults[i];
+          if (vault !== undefined && samePoint(vault.pos, playerPos)) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
+      if (!hasPlayerOnFloorLandmark && Array.isArray(d.sanctuaries)) {
+        for (let i = 0; i < d.sanctuaries.length; i += 1) {
+          const sanc = d.sanctuaries[i];
+          if (sanc !== undefined && samePoint(sanc.pos, playerPos)) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
+      if (!hasPlayerOnFloorLandmark && Array.isArray(d.encounters)) {
+        for (let i = 0; i < d.encounters.length; i += 1) {
+          const enc = d.encounters[i];
+          if (enc !== undefined && enc.resolved === true && samePoint(enc.pos, playerPos)) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const deferPlayerTokenToPassC =
+      hasAdjacentEncounter || isStepGliding || hasWallBump || hasPlayerOnFloorLandmark;
+
     drawDungeonViewport(ctx, activeDungeonView, width, height, animTime, {
-      skipPlayerToken: hasAdjacentEncounter || isStepGliding || hasWallBump,
+      skipPlayerToken: deferPlayerTokenToPassC,
       cameraX: cameraPos.x,
       cameraY: cameraPos.y,
     });
@@ -5730,11 +5841,12 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass A0: Resolved encounter remnants (ash cross for defeated, jade seal ring for pacted), sanctuary hearths & vaults
+    // Pass A0: Resolved encounter remnants (ash cross for defeated, jade seal ring for pacted), sanctuary hearths, vaults & corridor traps
     if (this.runState !== null) {
       this.drawResolvedRemnants(ctx, this.runState.dungeon, metrics);
       this.drawSanctuaryHearths(ctx, this.runState.dungeon, metrics, animTime);
       this.drawVaultLandmark(ctx, this.runState.dungeon, metrics, animTime);
+      this.drawTrapLandmark(ctx, this.runState.dungeon, metrics, animTime);
     }
 
     // Pass A: Chasing beast movement trails (strictly clipped to currently visible tiles)
@@ -5781,8 +5893,8 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass C: Player token top-pass during smooth step glide, wall bump, or when adjacent to an encounter
-    if (hasAdjacentEncounter || isStepGliding || hasWallBump) {
+    // Pass C: Player token top-pass during smooth step glide, wall bump, adjacent encounter, or resting on floor landmarks
+    if (deferPlayerTokenToPassC) {
       const bump =
         this.playerWallBump !== null
           ? computeWallBumpOffset(
@@ -5838,6 +5950,87 @@ export class ExploreScene extends Phaser.Scene {
         ctx.arc(sx, sy, tileSize * (0.2 + easeOut * 0.52), 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
+      }
+    }
+
+    // Pass C3: Deterministic tactile burst pulse on triggered corridor trap tile (static/subtle under reduced motion)
+    if (this.trapBurst !== null) {
+      const tx = originX + (this.trapBurst.x + 0.5) * tileSize;
+      const ty = originY + (this.trapBurst.y + 0.5) * tileSize;
+      if (Number.isFinite(tx) && Number.isFinite(ty)) {
+        const primary =
+          this.trapBurst.kind === 'spike_plate'
+            ? PALETTE.dangerCoral
+            : this.trapBurst.kind === 'ember_vent'
+              ? PALETTE.amberPrimary
+              : PALETTE.jadeBright;
+        const secondary =
+          this.trapBurst.kind === 'spike_plate'
+            ? PALETTE.textPrimary
+            : this.trapBurst.kind === 'ember_vent'
+              ? PALETTE.amberBright
+              : PALETTE.weaknessViolet;
+        ctx.save();
+        try {
+          ctx.setLineDash(DASH_EMPTY);
+          if (this.reducedMotion) {
+            ctx.strokeStyle = withAlpha(primary, 0.64);
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.arc(tx, ty, tileSize * 0.44, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(secondary, 0.48);
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.arc(tx, ty, tileSize * 0.34, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            const p = clamp(
+              this.trapBurst.elapsedSec / Math.max(0.01, this.trapBurst.durationSec),
+              0,
+              1,
+            );
+            const easeOut = 1 - (1 - p) * (1 - p);
+            const alpha = (1 - p) * 0.88;
+            if (alpha > 0.02) {
+              ctx.strokeStyle = withAlpha(primary, alpha);
+              ctx.lineWidth = 2.2;
+              ctx.beginPath();
+              ctx.arc(tx, ty, tileSize * (0.28 + easeOut * 0.72), 0, Math.PI * 2);
+              ctx.stroke();
+
+              if (this.trapBurst.kind === 'spike_plate') {
+                const rInner = tileSize * (0.16 + easeOut * 0.16);
+                const rOuter = tileSize * (0.36 + easeOut * 0.44);
+                const diag = 0.70710678;
+                ctx.strokeStyle = withAlpha(secondary, alpha * 0.86);
+                ctx.lineWidth = 1.6;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(tx - rInner * diag, ty - rInner * diag);
+                ctx.lineTo(tx - rOuter * diag, ty - rOuter * diag);
+                ctx.moveTo(tx + rInner * diag, ty - rInner * diag);
+                ctx.lineTo(tx + rOuter * diag, ty - rOuter * diag);
+                ctx.moveTo(tx - rInner * diag, ty + rInner * diag);
+                ctx.lineTo(tx - rOuter * diag, ty + rOuter * diag);
+                ctx.moveTo(tx + rInner * diag, ty + rInner * diag);
+                ctx.lineTo(tx + rOuter * diag, ty + rOuter * diag);
+                ctx.stroke();
+              } else {
+                const innerScale = this.trapBurst.kind === 'ember_vent' ? 0.48 : 0.56;
+                const innerBase = this.trapBurst.kind === 'ember_vent' ? 0.18 : 0.22;
+                ctx.strokeStyle = withAlpha(secondary, alpha * 0.84);
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(tx, ty, tileSize * (innerBase + easeOut * innerScale), 0, Math.PI * 2);
+                ctx.stroke();
+              }
+            }
+          }
+        } finally {
+          ctx.setLineDash(DASH_EMPTY);
+          ctx.restore();
+        }
       }
     }
 
@@ -6272,6 +6465,277 @@ export class ExploreScene extends Phaser.Scene {
           ctx.moveTo(cx - baseW * 0.92, cy - baseH * 0.55);
           ctx.lineTo(cx + baseW * 0.78, cy - baseH * 1.25);
           ctx.stroke();
+        }
+      }
+    } finally {
+      ctx.setLineDash(DASH_EMPTY);
+      ctx.restore();
+    }
+  }
+
+  private drawTrapLandmark(
+    ctx: CanvasRenderingContext2D,
+    dungeon: DungeonFloor,
+    metrics: ViewportMetrics,
+    animTime: number,
+  ): void {
+    const traps = dungeon.traps;
+    if (traps === undefined || traps.length === 0) {
+      return;
+    }
+    const { tileSize, originX, originY } = metrics;
+    if (
+      !Number.isFinite(tileSize) ||
+      tileSize <= 0 ||
+      !Number.isFinite(originX) ||
+      !Number.isFinite(originY)
+    ) {
+      return;
+    }
+    const safeTime = Number.isFinite(animTime) ? animTime : 0;
+    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 3.1);
+
+    ctx.save();
+    try {
+      ctx.lineCap = 'square';
+      ctx.lineJoin = 'miter';
+      ctx.setLineDash(DASH_EMPTY);
+
+      for (let i = 0; i < traps.length; i += 1) {
+        const trap: TrapNode | undefined = traps[i];
+        if (trap === undefined || trap.visible === false) {
+          continue;
+        }
+        const tx: number = trap.pos.x;
+        const ty: number = trap.pos.y;
+        if (
+          !Number.isInteger(tx) ||
+          !Number.isInteger(ty) ||
+          tx < 0 ||
+          ty < 0 ||
+          tx >= dungeon.width ||
+          ty >= dungeon.height
+        ) {
+          continue;
+        }
+        const idx = ty * dungeon.width + tx;
+        const vis = dungeon.visible[idx] === true;
+        const exp = dungeon.explored[idx] === true;
+        if (!vis && !exp) {
+          continue;
+        }
+        const cx = originX + (tx + 0.5) * tileSize;
+        const cy = originY + (ty + 0.5) * tileSize;
+        if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+          continue;
+        }
+
+        if (trap.triggered === true || trap.disarmed === true) {
+          // Triggered / disarmed spent plate: flattened darkened plate with muted borderStrong rim & recessed cross slot (>= 3.0:1 across 1F-5F & CVD)
+          const half = tileSize * 0.25;
+          const cham = tileSize * 0.06;
+          const rimColor = vis ? PALETTE.borderStrong : withAlpha(PALETTE.borderStrong, 0.88);
+          const slotColor = vis
+            ? withAlpha(PALETTE.borderStrong, 0.92)
+            : withAlpha(PALETTE.borderStrong, 0.88);
+
+          ctx.fillStyle = PALETTE.inkDeep;
+          ctx.beginPath();
+          ctx.moveTo(cx - half + cham, cy - half);
+          ctx.lineTo(cx + half - cham, cy - half);
+          ctx.lineTo(cx + half, cy - half + cham);
+          ctx.lineTo(cx + half, cy + half - cham);
+          ctx.lineTo(cx + half - cham, cy + half);
+          ctx.lineTo(cx - half + cham, cy + half);
+          ctx.lineTo(cx - half, cy + half - cham);
+          ctx.lineTo(cx - half, cy - half + cham);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.strokeStyle = rimColor;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          // Recessed spent cross slot
+          const arm = half * 0.56;
+          ctx.strokeStyle = slotColor;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(cx - arm, cy);
+          ctx.lineTo(cx + arm, cy);
+          ctx.moveTo(cx, cy - arm);
+          ctx.lineTo(cx, cy + arm);
+          ctx.stroke();
+          continue;
+        }
+
+        if (trap.kind === 'spike_plate') {
+          // 断刃石板: chamfered dark slate iron plate + twin opposing jagged steel-coral blade wedges + textPrimary edge glint
+          const half = tileSize * 0.3;
+          const cham = tileSize * 0.075;
+          const coralColor = vis ? PALETTE.dangerCoral : withAlpha(PALETTE.dangerCoral, 0.86);
+          const glintColor = vis ? PALETTE.textPrimary : withAlpha(PALETTE.textPrimary, 0.86);
+
+          ctx.fillStyle = PALETTE.inkDeep;
+          ctx.beginPath();
+          ctx.moveTo(cx - half + cham, cy - half);
+          ctx.lineTo(cx + half - cham, cy - half);
+          ctx.lineTo(cx + half, cy - half + cham);
+          ctx.lineTo(cx + half, cy + half - cham);
+          ctx.lineTo(cx + half - cham, cy + half);
+          ctx.lineTo(cx - half + cham, cy + half);
+          ctx.lineTo(cx - half, cy + half - cham);
+          ctx.lineTo(cx - half, cy - half + cham);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.strokeStyle = coralColor;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+
+          // Recessed center pressure seam
+          ctx.strokeStyle = vis ? PALETTE.borderStrong : withAlpha(PALETTE.borderStrong, 0.88);
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - half * 0.72);
+          ctx.lineTo(cx, cy + half * 0.72);
+          ctx.stroke();
+
+          // Twin opposing jagged steel-coral blade wedges (left & right inward teeth)
+          const outerX = half * 0.78;
+          const tipX = half * 0.14;
+          const midX = half * 0.44;
+          const topY = half * 0.62;
+          const midToothY = half * 0.24;
+
+          ctx.fillStyle = coralColor;
+          ctx.beginPath();
+          // Left jagged double-tooth blade
+          ctx.moveTo(cx - outerX, cy - topY);
+          ctx.lineTo(cx - tipX, cy - midToothY);
+          ctx.lineTo(cx - midX, cy);
+          ctx.lineTo(cx - tipX, cy + midToothY);
+          ctx.lineTo(cx - outerX, cy + topY);
+          ctx.closePath();
+          // Right jagged double-tooth blade
+          ctx.moveTo(cx + outerX, cy - topY);
+          ctx.lineTo(cx + tipX, cy - midToothY);
+          ctx.lineTo(cx + midX, cy);
+          ctx.lineTo(cx + tipX, cy + midToothY);
+          ctx.lineTo(cx + outerX, cy + topY);
+          ctx.closePath();
+          ctx.fill();
+
+          // Crisp steel edge glint along inward cutting edges
+          ctx.strokeStyle = glintColor;
+          ctx.lineWidth = 1.35;
+          ctx.beginPath();
+          ctx.moveTo(cx - outerX * 0.88, cy - topY * 0.86);
+          ctx.lineTo(cx - tipX, cy - midToothY);
+          ctx.lineTo(cx - midX, cy);
+          ctx.lineTo(cx - tipX, cy + midToothY);
+          ctx.moveTo(cx + outerX * 0.88, cy - topY * 0.86);
+          ctx.lineTo(cx + tipX, cy - midToothY);
+          ctx.lineTo(cx + midX, cy);
+          ctx.lineTo(cx + tipX, cy + midToothY);
+          ctx.stroke();
+        } else if (trap.kind === 'ember_vent') {
+          // 余烬风口: recessed bronze vent grill with 3 glowing warm-amber vent slots (deterministic breathing under full motion, static under reduced motion)
+          const outerR = tileSize * 0.31;
+          const rimColor = vis ? PALETTE.amberPrimary : withAlpha(PALETTE.amberPrimary, 0.86);
+          const slotBaseColor = vis ? PALETTE.amberPrimary : withAlpha(PALETTE.amberPrimary, 0.86);
+          const slotCoreColor = vis
+            ? withAlpha(PALETTE.amberBright, 0.86 + 0.14 * pulse)
+            : withAlpha(PALETTE.amberBright, 0.86);
+
+          if (vis) {
+            ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.11 + 0.08 * pulse);
+            ctx.beginPath();
+            ctx.arc(cx, cy, tileSize * (0.4 + 0.03 * pulse), 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Recessed circular bronze vent housing
+          ctx.fillStyle = PALETTE.inkDeep;
+          ctx.beginPath();
+          ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = rimColor;
+          ctx.lineWidth = 1.9;
+          ctx.stroke();
+
+          // 3 glowing warm-amber horizontal vent slots
+          const slotH = Math.max(2.4, tileSize * 0.072);
+          const coreH = Math.max(1.2, slotH * 0.48);
+          const slotGap = tileSize * 0.145;
+          for (let s = -1; s <= 1; s += 1) {
+            const sy = cy + s * slotGap;
+            const halfLen = s === 0 ? outerR * 0.66 : outerR * 0.5;
+            ctx.fillStyle = slotBaseColor;
+            ctx.fillRect(cx - halfLen, sy - slotH * 0.5, halfLen * 2, slotH);
+            ctx.fillStyle = slotCoreColor;
+            ctx.fillRect(cx - halfLen * 0.82, sy - coreH * 0.5, halfLen * 1.64, coreH);
+          }
+        } else {
+          // 蚀雾机关 (corrode_snare): concentric stone snare ring with jade-violet tension filaments & inner core
+          const outerR = tileSize * 0.31;
+          const innerR = tileSize * 0.155;
+          const jadeColor = vis ? PALETTE.jadeBright : withAlpha(PALETTE.jadeBright, 0.86);
+          const violetColor = vis ? PALETTE.weaknessViolet : withAlpha(PALETTE.weaknessViolet, 0.86);
+
+          if (vis) {
+            ctx.fillStyle = withAlpha(PALETTE.jadeBright, 0.08 + 0.05 * pulse);
+            ctx.beginPath();
+            ctx.arc(cx, cy, tileSize * (0.39 + 0.02 * pulse), 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Recessed stone snare bed
+          ctx.fillStyle = PALETTE.inkDeep;
+          ctx.beginPath();
+          ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Outer jade snare ring
+          ctx.strokeStyle = jadeColor;
+          ctx.lineWidth = 1.85;
+          ctx.stroke();
+
+          // 4 diagonal tension filaments anchoring outer ring to inner snare ring
+          const diag = 0.70710678;
+          const fOut = outerR * 0.94;
+          const fIn = innerR * 1.04;
+          ctx.strokeStyle = jadeColor;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(cx - fOut * diag, cy - fOut * diag);
+          ctx.lineTo(cx - fIn * diag, cy - fIn * diag);
+          ctx.moveTo(cx + fOut * diag, cy - fOut * diag);
+          ctx.lineTo(cx + fIn * diag, cy - fIn * diag);
+          ctx.moveTo(cx - fOut * diag, cy + fOut * diag);
+          ctx.lineTo(cx - fIn * diag, cy + fIn * diag);
+          ctx.moveTo(cx + fOut * diag, cy + fOut * diag);
+          ctx.lineTo(cx + fIn * diag, cy + fIn * diag);
+          ctx.stroke();
+
+          // Inner violet tension ring
+          ctx.strokeStyle = violetColor;
+          ctx.lineWidth = 1.45;
+          ctx.beginPath();
+          ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Central violet snare diamond core
+          const coreR = Math.max(3, tileSize * 0.085);
+          ctx.fillStyle = violetColor;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - coreR);
+          ctx.lineTo(cx + coreR, cy);
+          ctx.lineTo(cx, cy + coreR);
+          ctx.lineTo(cx - coreR, cy);
+          ctx.closePath();
+          ctx.fill();
         }
       }
     } finally {
@@ -8883,6 +9347,7 @@ export class ExploreScene extends Phaser.Scene {
     this.playerGlideLinear = false;
     this.playerWallBump = null;
     this.shrineBurst = null;
+    this.trapBurst = null;
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
