@@ -11,12 +11,16 @@ import {
   validateDungeonBatch,
   validateDungeonFloor,
 } from '../src/sim/dungeon';
+import { countRoomDoorways } from '../src/sim/dungeon/generator';
 import type {
   DungeonFloor,
   DungeonRng,
+  EncounterAiState,
   EncounterNode,
+  EncounterTier,
   Point,
   Room,
+  ShrineNode,
   TileKind,
   VaultNode,
 } from '../src/sim/dungeon';
@@ -66,6 +70,183 @@ function makeEncounter(
   };
 }
 
+function pointInRoom(p: Point, r: Room): boolean {
+  return (
+    p.x >= r.x &&
+    p.x < r.x + r.width &&
+    p.y >= r.y &&
+    p.y < r.y + r.height
+  );
+}
+
+/**
+ * Independent behavioral flankability oracle (does NOT mirror `countRoomDoorways`):
+ * A room is truly flankable iff:
+ * 1. Walkable tiles just outside its 1-tile perimeter (Ring2) form >= 2 distinct
+ *    4-connected exit clusters reachable via Ring1; AND
+ * 2. Blocking ANY single walkable tile on Ring1 never seals all exits from the
+ *    room interior out to Ring2 (zero single-tile chokepoint cut vertices).
+ */
+function isRoomTrulyFlankable(floor: DungeonFloor, r: Room): boolean {
+  const { width, height, tiles } = floor;
+  const isW = (x: number, y: number): boolean =>
+    x >= 0 && x < width && y >= 0 && y < height && tiles[y * width + x] !== 'wall';
+  const x0 = r.x;
+  const y0 = r.y;
+  const x1 = r.x + r.width - 1;
+  const y1 = r.y + r.height - 1;
+  const inRoom = (x: number, y: number): boolean =>
+    x >= x0 && x <= x1 && y >= y0 && y <= y1;
+  const inRoomOrRing1 = (x: number, y: number): boolean =>
+    x >= x0 - 1 && x <= x1 + 1 && y >= y0 - 1 && y <= y1 + 1;
+  const dirs: readonly Point[] = [
+    { x: 0, y: -1 },
+    { x: 1, y: 0 },
+    { x: 0, y: 1 },
+    { x: -1, y: 0 },
+  ];
+
+  // Pick a walkable start tile inside the room first
+  let startIdx = r.center.y * width + r.center.x;
+  if (!isW(r.center.x, r.center.y)) {
+    startIdx = -1;
+    for (let y = y0; y <= y1 && startIdx === -1; y++) {
+      for (let x = x0; x <= x1 && startIdx === -1; x++) {
+        if (isW(x, y)) startIdx = y * width + x;
+      }
+    }
+  }
+  if (startIdx === -1) return false;
+
+  // BFS strictly inside room + Ring1 from startIdx to collect ONLY Ring1 tiles
+  // actually reachable from the room interior (excludes wall-separated outer corners)
+  const reachableRing1: number[] = [];
+  const initVis = new Uint8Array(width * height);
+  const initQ = [startIdx];
+  initVis[startIdx] = 1;
+  let initHead = 0;
+  while (initHead < initQ.length) {
+    const cur = initQ[initHead++]!;
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+    if (!inRoom(cx, cy)) {
+      reachableRing1.push(cur);
+    }
+    for (const d of dirs) {
+      const nx = cx + d.x;
+      const ny = cy + d.y;
+      if (!isW(nx, ny) || !inRoomOrRing1(nx, ny)) continue;
+      const nk = ny * width + nx;
+      if (initVis[nk] === 1) continue;
+      initVis[nk] = 1;
+      initQ.push(nk);
+    }
+  }
+
+  // Collect all Ring2 tiles reachable from the room through reachableRing1
+  const ring2Set = new Set<number>();
+  for (const r1Idx of reachableRing1) {
+    const rx = r1Idx % width;
+    const ry = Math.trunc(r1Idx / width);
+    for (const d of dirs) {
+      const nx = rx + d.x;
+      const ny = ry + d.y;
+      if (isW(nx, ny) && !inRoomOrRing1(nx, ny)) {
+        ring2Set.add(ny * width + nx);
+      }
+    }
+  }
+
+  let clusters = 0;
+  const seen = new Set<number>();
+  for (const startKey of ring2Set) {
+    if (seen.has(startKey)) continue;
+    clusters++;
+    const q = [startKey];
+    seen.add(startKey);
+    let head = 0;
+    while (head < q.length) {
+      const cur = q[head++]!;
+      const cx = cur % width;
+      const cy = Math.trunc(cur / width);
+      for (const d of dirs) {
+        const nx = cx + d.x;
+        const ny = cy + d.y;
+        const nk = ny * width + nx;
+        if (nx >= 0 && nx < width && ny >= 0 && ny < height && ring2Set.has(nk) && !seen.has(nk)) {
+          seen.add(nk);
+          q.push(nk);
+        }
+      }
+    }
+  }
+  if (clusters < 2) return false;
+
+  // Blocking ANY single reachable Ring1 tile must still leave at least one path to Ring2
+  for (const blockedIdx of reachableRing1) {
+    const vis = new Uint8Array(width * height);
+    const q = [startIdx];
+    vis[startIdx] = 1;
+    let head = 0;
+    let reachedRing2 = false;
+    while (head < q.length && !reachedRing2) {
+      const cur = q[head++]!;
+      const cx = cur % width;
+      const cy = Math.trunc(cur / width);
+      for (const d of dirs) {
+        const nx = cx + d.x;
+        const ny = cy + d.y;
+        if (!isW(nx, ny)) continue;
+        const nk = ny * width + nx;
+        if (nk === blockedIdx || vis[nk] === 1) continue;
+        if (ring2Set.has(nk)) {
+          reachedRing2 = true;
+          break;
+        }
+        if (inRoomOrRing1(nx, ny)) {
+          vis[nk] = 1;
+          q.push(nk);
+        }
+      }
+    }
+    if (!reachedRing2) return false;
+  }
+  return true;
+}
+
+function bfsDistancesFrom(floor: DungeonFloor, start: Point): Int32Array {
+  const { width, height, tiles } = floor;
+  const dist = new Int32Array(width * height);
+  dist.fill(-1);
+  const startIdx = start.y * width + start.x;
+  if (tiles[startIdx] === undefined || tiles[startIdx] === 'wall') {
+    return dist;
+  }
+  const q = new Int32Array(width * height);
+  let head = 0;
+  let tail = 0;
+  dist[startIdx] = 0;
+  q[tail++] = startIdx;
+  const dx = [0, 1, 0, -1] as const;
+  const dy = [-1, 0, 1, 0] as const;
+  while (head < tail) {
+    const cur = q[head++]!;
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+    const curDist = dist[cur]!;
+    for (let d = 0; d < 4; d++) {
+      const nx = cx + dx[d]!;
+      const ny = cy + dy[d]!;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const ni = ny * width + nx;
+      if (dist[ni] !== -1 || tiles[ni] === 'wall') continue;
+      dist[ni] = curDist + 1;
+      q[tail++] = ni;
+    }
+  }
+  return dist;
+}
+
 function makeSyntheticFloor(
   rows: readonly string[],
   playerPos: Point,
@@ -73,6 +254,7 @@ function makeSyntheticFloor(
     readonly visionRadius?: number;
     readonly rooms?: readonly Room[];
     readonly encounters?: readonly EncounterNode[];
+    readonly shrines?: readonly ShrineNode[];
     readonly vaults?: readonly VaultNode[];
     readonly isBossFloor?: boolean;
     readonly stairsUnlocked?: boolean;
@@ -127,7 +309,7 @@ function makeSyntheticFloor(
     playerPos,
     stairsPos,
     encounters: options?.encounters ?? [],
-    shrines: [],
+    shrines: options?.shrines ?? [],
     ...(options?.vaults !== undefined ? { vaults: options.vaults } : {}),
     visionRadius,
     visible,
@@ -204,6 +386,270 @@ describe('1000-seed deterministic dungeon validation', () => {
     expect(reportA.sanctuaryCount.avg).toBe(0.8);
   });
 
+  it('passes 1000/1000 vault+sanctuary floors with explicit 3F/5F boss floors and verifies flankable doorway & external guard rates', () => {
+    const generateExplicitBoss = (seed: number, index: number): DungeonFloor => {
+      const floorIndex = (index % 5) + 1;
+      return generateDungeonFloor(createTestRng(seed), {
+        floorIndex,
+        isBossFloor: floorIndex === 3 || floorIndex === 5,
+        includeSanctuary: true,
+        includeVault: true,
+      });
+    };
+
+    const report = validateDungeonBatch(SEEDS_1000, generateExplicitBoss);
+    expect(report.totalSeeds).toBe(1000);
+    expect(report.failedSeeds).toBe(0);
+    expect(report.passedSeeds).toBe(1000);
+    expect(report.firstFailures).toEqual([]);
+    expect(report.roomKindTotals.vault).toBeGreaterThanOrEqual(990);
+    expect(report.detourLoopRatePct).toBeGreaterThanOrEqual(95);
+
+    let bossFloorCount = 0;
+    let totalVaults = 0;
+    let flankableVaults = 0;
+    let vaultsWithExternalGuard = 0;
+    let vaultsWithSanctuaryOverlap = 0;
+    let bossPullsFromVault = 0;
+    let wallPullsFromVault = 0;
+    let corridorSanctuaries = 0;
+
+    for (let i = 0; i < SEEDS_1000.length; i++) {
+      const floor = generateExplicitBoss(SEEDS_1000[i]!, i);
+      const floorIndex = (i % 5) + 1;
+      const expectedBoss = floorIndex === 3 || floorIndex === 5;
+      expect(floor.isBossFloor).toBe(expectedBoss);
+      if (expectedBoss) {
+        bossFloorCount++;
+        expect(floor.stairsUnlocked).toBe(false);
+        expect(floor.encounters.some((e) => e.tier === 'boss')).toBe(true);
+      }
+
+      for (const s of floor.sanctuaries ?? []) {
+        if (floor.tiles[s.pos.y * floor.width + s.pos.x] === 'corridor') {
+          corridorSanctuaries++;
+        }
+      }
+
+      const vault = floor.vaults?.[0];
+      if (vault === undefined) continue;
+      totalVaults++;
+
+      const vaultRoom = floor.rooms.find((r) => r.kind === 'vault')!;
+      if (isRoomTrulyFlankable(floor, vaultRoom)) {
+        flankableVaults++;
+      }
+      if ((floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, vaultRoom))) {
+        vaultsWithSanctuaryOverlap++;
+      }
+
+      const walkDist = bfsDistancesFrom(floor, vault.pos);
+      const hasExternalGuard = floor.encounters.some((e) => {
+        if (e.resolved || e.tier === 'boss' || pointInRoom(e.pos, vaultRoom)) {
+          return false;
+        }
+        const mDist =
+          Math.abs(e.pos.x - vault.pos.x) + Math.abs(e.pos.y - vault.pos.y);
+        const wDist = walkDist[e.pos.y * floor.width + e.pos.x] ?? -1;
+        return (
+          mDist <= vault.alertRadius &&
+          wDist >= 0 &&
+          wDist <= vault.alertRadius + 4
+        );
+      });
+      if (hasExternalGuard) {
+        vaultsWithExternalGuard++;
+      }
+
+      // Opening the vault with default alertEncountersNear must NEVER pull a boss
+      // or pull an encounter through solid walls beyond alertRadius + 4 walk steps.
+      const alertRes = alertEncountersNear(floor, vault.pos, vault.alertRadius);
+      for (const alertedId of alertRes.alertedIds) {
+        const alerted = floor.encounters.find((e) => e.id === alertedId)!;
+        if (alerted.tier === 'boss') {
+          bossPullsFromVault++;
+        }
+        const wDist = walkDist[alerted.pos.y * floor.width + alerted.pos.x] ?? -1;
+        if (wDist < 0 || wDist > vault.alertRadius + 4) {
+          wallPullsFromVault++;
+        }
+      }
+    }
+
+    // Measured on SEEDS_1000 (3F & 5F boss): 400 boss floors, 1000/1000 vaults,
+    // 989/1000 (98.9%) flankable (physical exits >= 2; 522 two-exit side rooms),
+    // 451/1000 (45.1%) external guard (up from 215/1000 = 21.5% before fix),
+    // 446/1000 both external guard & flankable, 0 boss pulls, 0 through-wall pulls.
+    expect(bossFloorCount).toBe(400);
+    expect(totalVaults).toBe(1000);
+    expect(flankableVaults).toBeGreaterThanOrEqual(980);
+    expect(vaultsWithExternalGuard).toBeGreaterThanOrEqual(420);
+    expect(vaultsWithSanctuaryOverlap).toBe(0);
+    expect(bossPullsFromVault).toBe(0);
+    expect(wallPullsFromVault).toBe(0);
+    expect(corridorSanctuaries).toBe(0);
+
+    // Regression: wall-grazing L-corridors with 2+ independent outward exits (e.g.
+    // Seed 190073 F4 Room #2) are recognized as truly flankable side branches (degree 2)
+    // rather than misclassified as dead-ends behind a 3-doorway central hub.
+    const grazedFloor = generateDungeonFloor(createTestRng(190073), {
+      floorIndex: 4,
+      isBossFloor: false,
+      includeSanctuary: true,
+      includeVault: true,
+    });
+    const grazedVaultRoom = grazedFloor.rooms.find((r) => r.kind === 'vault')!;
+    expect(grazedVaultRoom.id).toBe(2);
+    expect(isRoomTrulyFlankable(grazedFloor, grazedVaultRoom)).toBe(true);
+    expect(
+      countRoomDoorways(
+        grazedFloor.tiles,
+        grazedFloor.width,
+        grazedFloor.height,
+        grazedVaultRoom,
+      ),
+    ).toBe(2);
+  });
+
+  it('classifies synthetic single-tile chokepoints vs true multi-exit doorways accurately in countRoomDoorways', () => {
+    const parseGrid = (rows: readonly string[]): { tiles: TileKind[]; width: number; height: number } => {
+      const height = rows.length;
+      const width = rows[0]!.length;
+      const tiles: TileKind[] = [];
+      for (const row of rows) {
+        for (const ch of row) {
+          tiles.push(ch === '#' ? 'wall' : ch === ',' ? 'corridor' : 'floor');
+        }
+      }
+      return { tiles, width, height };
+    };
+    const roomBox = { x: 2, y: 4, width: 4, height: 3 }; // x: 2..5, y: 4..6
+    const asRoom: Room = {
+      id: 0,
+      ...roomBox,
+      center: { x: 3, y: 5 },
+      kind: 'vault',
+    };
+    const wrapFloor = (g: { tiles: TileKind[]; width: number; height: number }): DungeonFloor => ({
+      floorIndex: 1,
+      isBossFloor: false,
+      stairsUnlocked: true,
+      width: g.width,
+      height: g.height,
+      tiles: g.tiles,
+      rooms: [asRoom],
+      playerPos: asRoom.center,
+      stairsPos: asRoom.center,
+      encounters: [],
+      shrines: [],
+      sanctuaries: [],
+      vaults: [],
+      explored: g.tiles.map(() => false),
+      visible: g.tiles.map(() => false),
+      visionRadius: 7,
+    });
+
+    // 1. 1-tile doorway that forks outside in Ring2 -> 1
+    const g1 = parseGrid([
+      '#########',
+      '####,####',
+      '###,,,###',
+      '####,####',
+      '##....###',
+      '##....###',
+      '##....###',
+      '#########',
+    ]);
+    expect(countRoomDoorways(g1.tiles, g1.width, g1.height, roomBox)).toBe(1);
+    expect(isRoomTrulyFlankable(wrapFloor(g1), asRoom)).toBe(false);
+
+    // 2. 2-tile wide doorway entering a single corridor -> 1
+    const g2 = parseGrid([
+      '#########',
+      '###,,####',
+      '###,,####',
+      '###,,####',
+      '##....###',
+      '##....###',
+      '##....###',
+      '#########',
+    ]);
+    expect(countRoomDoorways(g2.tiles, g2.width, g2.height, roomBox)).toBe(1);
+    expect(isRoomTrulyFlankable(wrapFloor(g2), asRoom)).toBe(false);
+
+    // 3. Counterexample A: grazing strip (4,3),(5,3) exiting ONLY via corner (6,3) -> (6,2) & (7,3) -> 1
+    const g3 = parseGrid([
+      '#########',
+      '######,##',
+      '######,##',
+      '####,,,,#',
+      '##....###',
+      '##....###',
+      '##....###',
+      '#########',
+    ]);
+    expect(countRoomDoorways(g3.tiles, g3.width, g3.height, roomBox)).toBe(1);
+    expect(isRoomTrulyFlankable(wrapFloor(g3), asRoom)).toBe(false);
+
+    // 4. Counterexample B: grazing strip where (5,3) is a single cut-vertex for (5,2) and corner (6,3)->(7,3) -> 1
+    const g4 = parseGrid([
+      '#########',
+      '#####,###',
+      '#####,###',
+      '####,,,,#',
+      '##....###',
+      '##....###',
+      '##....###',
+      '#########',
+    ]);
+    expect(countRoomDoorways(g4.tiles, g4.width, g4.height, roomBox)).toBe(1);
+    expect(isRoomTrulyFlankable(wrapFloor(g4), asRoom)).toBe(false);
+
+    // 5. True wall-grazing 2-exit L-corridor: (2,3)->(2,2) AND (5,3)->(5,2) (independent exits) -> 2
+    const g5 = parseGrid([
+      '#########',
+      '##,##,###',
+      '##,##,###',
+      '##,,,,###',
+      '##....###',
+      '##....###',
+      '##....###',
+      '#########',
+    ]);
+    expect(countRoomDoorways(g5.tiles, g5.width, g5.height, roomBox)).toBe(2);
+    expect(isRoomTrulyFlankable(wrapFloor(g5), asRoom)).toBe(true);
+
+    // 6. Two separate independent doorways (north + south) -> 2
+    const g6 = parseGrid([
+      '#########',
+      '###,#####',
+      '###,#####',
+      '###,#####',
+      '##....###',
+      '##....###',
+      '##....###',
+      '###,#####',
+      '###,#####',
+      '#########',
+    ]);
+    expect(countRoomDoorways(g6.tiles, g6.width, g6.height, roomBox)).toBe(2);
+    expect(isRoomTrulyFlankable(wrapFloor(g6), asRoom)).toBe(true);
+
+    // 7. Adversarial single-exit room grazed at an unreachable wall-separated outer corner -> 1 & NOT flankable
+    const g7 = parseGrid([
+      '#########',
+      '###,,#,##',
+      '###,,#,##',
+      '###,,#,,#',
+      '##....###',
+      '##....###',
+      '##....###',
+      '#########',
+    ]);
+    expect(countRoomDoorways(g7.tiles, g7.width, g7.height, roomBox)).toBe(1);
+    expect(isRoomTrulyFlankable(wrapFloor(g7), asRoom)).toBe(false);
+  });
+
   it('keeps compact 18x14 and pathological constant-RNG floors valid with vault+sanctuary enabled', () => {
     const zeroRng: DungeonRng = { nextFloat: () => 0, nextInt: (min) => min };
     const maxRng: DungeonRng = { nextFloat: () => 0.999999, nextInt: (_min, max) => max };
@@ -224,17 +670,39 @@ describe('1000-seed deterministic dungeon validation', () => {
       }
     }
 
-    // Tight 5-room floors with both sanctuary & vault + vault-only mode (sanctuaries omitted)
-    for (let i = 0; i < 40; i++) {
+    // Tight 5-room floors with both sanctuary & vault + vault-only mode (sanctuaries omitted):
+    // verifies 100% sanctuary avoidance whenever any non-sanctuary normal room exists,
+    // and clean zero-overlap degradation when all normal rooms hold sanctuaries.
+    let degradedOverlapCount = 0;
+    let avoidableOverlapCount = 0;
+    for (let i = 0; i < 60; i++) {
       const seed = (i + 1) * 7919 + 17;
+      const floorIndex = (i % 4) + 2; // Floors 2..5 always generate a sanctuary
       const tightFloor = generateDungeonFloor(createTestRng(seed), {
-        floorIndex: (i % 5) + 1,
+        floorIndex,
         targetRooms: 5,
         includeSanctuary: true,
         includeVault: true,
       });
       expect(validateDungeonFloor(tightFloor).ok).toBe(true);
       expect(tightFloor.vaults?.length).toBe(1);
+
+      const vaultRoom = tightFloor.rooms.find((r) => r.kind === 'vault')!;
+      const vaultHasSanctuary = (tightFloor.sanctuaries ?? []).some((s) =>
+        pointInRoom(s.pos, vaultRoom),
+      );
+      const otherNormalWithoutSanctuary = tightFloor.rooms.some(
+        (r) =>
+          r.kind === 'normal' &&
+          !(tightFloor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, r)),
+      );
+      if (vaultHasSanctuary) {
+        if (otherNormalWithoutSanctuary) {
+          avoidableOverlapCount++;
+        } else {
+          degradedOverlapCount++;
+        }
+      }
 
       const vaultOnly = generateDungeonFloor(createTestRng(seed), {
         floorIndex: (i % 5) + 1,
@@ -244,6 +712,8 @@ describe('1000-seed deterministic dungeon validation', () => {
       expect(vaultOnly.vaults?.length).toBe(1);
       expect('sanctuaries' in vaultOnly).toBe(false);
     }
+    expect(avoidableOverlapCount).toBe(0);
+    expect(degradedOverlapCount).toBeGreaterThan(0);
   });
 });
 
@@ -264,18 +734,21 @@ describe('backward-compatibility & zero RNG drift', () => {
     }
   });
 
-  it('consumes zero extra RNG when includeVault: true (preserves tiles, encounters, shrines, sanctuaries)', () => {
+  it('consumes zero extra RNG when includeVault: true (preserves tiles, encounters, shrines, sanctuaries across regular & 3F/5F boss floors)', () => {
     for (let seed = 1; seed <= 25; seed++) {
       const floorIndex = (seed % 5) + 1;
+      const isBossFloor = floorIndex === 3 || floorIndex === 5;
       const rngBase = createTestRng(seed * 313);
       const rngVault = createTestRng(seed * 313);
 
       const withoutVault = generateDungeonFloor(rngBase, {
         floorIndex,
+        isBossFloor,
         includeSanctuary: true,
       });
       const withVault = generateDungeonFloor(rngVault, {
         floorIndex,
+        isBossFloor,
         includeSanctuary: true,
         includeVault: true,
       });
@@ -770,7 +1243,8 @@ describe('validator negative invariant tests & detour loop detection', () => {
     expect(edgePillarRes.ok).toBe(true);
     expect(edgePillarRes.metrics.hasDetourLoop).toBe(false);
 
-    // 7. Player component is a pure tree while an unreachable island has a corridor ring -> false
+    // 7. Player component is a pure tree while an unreachable island has a corridor ring ->
+    // fails validation due to unreachable walkable pocket, AND detour loop metric stays false.
     const disconnectedLoopFloor = makeSyntheticFloor(
       [
         '###############',
@@ -788,6 +1262,10 @@ describe('validator negative invariant tests & detour loop detection', () => {
       },
     );
     const disconnectedRes = validateDungeonFloor(disconnectedLoopFloor);
+    expect(disconnectedRes.ok).toBe(false);
+    expect(
+      disconnectedRes.errors.some((e) => e.includes('Unreachable walkable pocket')),
+    ).toBe(true);
     expect(disconnectedRes.metrics.hasDetourLoop).toBe(false);
 
     // 8. Two touching rooms with partial wall divider (2 doorways) -> true; open shared edge -> false
@@ -830,6 +1308,365 @@ describe('validator negative invariant tests & detour loop detection', () => {
     const openTouchingRes = validateDungeonFloor(openTouchingRooms);
     expect(openTouchingRes.ok).toBe(true);
     expect(openTouchingRes.metrics.hasDetourLoop).toBe(false);
+  });
+
+  it('catches unreachable pockets, duplicate stairs_down tiles, out-of-room player/stairs, spawn encounters, invalid floor/encounter fields, and shrine mismatches', () => {
+    const base = deepFreeze(
+      generateDungeonFloor(createTestRng(9090), {
+        floorIndex: 2,
+        includeSanctuary: true,
+        includeVault: true,
+      }),
+    );
+    expect(validateDungeonFloor(base).ok).toBe(true);
+
+    // 1. Single isolated unreachable walkable pocket inside solid walls
+    const pocketFloor = makeSyntheticFloor(
+      [
+        '###########',
+        '#...#...#.#',
+        '#...,>.##.#',
+        '#...#...###',
+        '###########',
+      ],
+      { x: 2, y: 2 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 5, y: 1, width: 3, height: 3, center: { x: 6, y: 2 }, kind: 'stairs' },
+        ],
+      },
+    );
+    const pocketRes = validateDungeonFloor(deepFreeze(pocketFloor));
+    expect(pocketRes.ok).toBe(false);
+    expect(
+      pocketRes.errors.some(
+        (e) => e.includes('Unreachable walkable pocket') && e.includes('2 walkable tile(s)'),
+      ),
+    ).toBe(true);
+
+    // 2. Duplicate stairs_down tile anywhere else on the floor, 0 stairs_down tiles,
+    // and single stairs_down tile displaced away from stairsPos
+    const dupStairsTiles = base.tiles.slice();
+    const extraStairsIdx = dupStairsTiles.findIndex(
+      (t, idx) => t === 'floor' && idx !== base.playerPos.y * base.width + base.playerPos.x,
+    );
+    expect(extraStairsIdx).toBeGreaterThan(0);
+    dupStairsTiles[extraStairsIdx] = 'stairs_down';
+    const dupStairsRes = validateDungeonFloor(
+      deepFreeze({ ...base, tiles: dupStairsTiles }),
+    );
+    expect(dupStairsRes.ok).toBe(false);
+    expect(
+      dupStairsRes.errors.some(
+        (e) => e.includes('Expected exactly 1 "stairs_down" tile') && e.includes('found 2'),
+      ),
+    ).toBe(true);
+
+    const zeroStairsTiles = base.tiles.slice();
+    zeroStairsTiles[base.stairsPos.y * base.width + base.stairsPos.x] = 'floor';
+    const zeroStairsRes = validateDungeonFloor(
+      deepFreeze({ ...base, tiles: zeroStairsTiles }),
+    );
+    expect(zeroStairsRes.ok).toBe(false);
+    expect(
+      zeroStairsRes.errors.some(
+        (e) => e.includes('Expected exactly 1 "stairs_down" tile') && e.includes('found 0'),
+      ),
+    ).toBe(true);
+
+    const movedStairsTiles = zeroStairsTiles.slice();
+    movedStairsTiles[extraStairsIdx] = 'stairs_down';
+    const movedStairsRes = validateDungeonFloor(
+      deepFreeze({ ...base, tiles: movedStairsTiles }),
+    );
+    expect(movedStairsRes.ok).toBe(false);
+    expect(
+      movedStairsRes.errors.some(
+        (e) => e.includes('stairsPos') && e.includes('expected "stairs_down"'),
+      ),
+    ).toBe(true);
+
+    // 3. playerPos drifted outside spawnRoom (blocked by default, allowed via option)
+    const twoRoomFloor = makeSyntheticFloor(
+      [
+        '###########',
+        '#...#.....#',
+        '#...,...>.#',
+        '#...#.....#',
+        '###########',
+      ],
+      { x: 4, y: 2 }, // corridor tile outside spawn room
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 5, y: 1, width: 5, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+        ],
+      },
+    );
+    const playerOutsideDefault = validateDungeonFloor(deepFreeze(twoRoomFloor));
+    expect(playerOutsideDefault.ok).toBe(false);
+    expect(
+      playerOutsideDefault.errors.some(
+        (e) => e.includes('playerPos') && e.includes('outside spawn room'),
+      ),
+    ).toBe(true);
+    const playerOutsideAllowed = validateDungeonFloor(deepFreeze(twoRoomFloor), {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(playerOutsideAllowed.ok).toBe(true);
+
+    // 3a. Single-room floor (rooms.length === 1) with an attached corridor where playerPos drifted to corridor
+    const singleRoomFloor = makeSyntheticFloor(
+      [
+        '########',
+        '#...####',
+        '#..>,,##',
+        '#...####',
+        '########',
+      ],
+      { x: 4, y: 2 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+        ],
+      },
+    );
+    const singleOutsideDefault = validateDungeonFloor(deepFreeze(singleRoomFloor));
+    expect(singleOutsideDefault.ok).toBe(false);
+    expect(
+      singleOutsideDefault.errors.some(
+        (e) => e.includes('playerPos') && e.includes('outside spawn room'),
+      ),
+    ).toBe(true);
+    const singleOutsideAllowed = validateDungeonFloor(deepFreeze(singleRoomFloor), {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(singleOutsideAllowed.ok).toBe(true);
+
+    // 3b. stairsPos drifted outside stairsRoom (always invalid even with allowPlayerOutsideSpawn)
+    const stairsOutsideFloor = makeSyntheticFloor(
+      [
+        '###########',
+        '#...#.....#',
+        '#...>.....#',
+        '#...#.....#',
+        '###########',
+      ],
+      { x: 2, y: 2 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 5, y: 1, width: 5, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+        ],
+      },
+    );
+    const stairsOutsideRes = validateDungeonFloor(deepFreeze(stairsOutsideFloor), {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(stairsOutsideRes.ok).toBe(false);
+    expect(
+      stairsOutsideRes.errors.some(
+        (e) => e.includes('stairsPos') && e.includes('outside stairs room'),
+      ),
+    ).toBe(true);
+
+    // 4. Unresolved encounter inside spawnRoom (blocked by default, allowed via option or when resolved)
+    const spawnRoom = base.rooms.find((r) => r.kind === 'spawn')!;
+    const freeSpawnTile: Point =
+      spawnRoom.x !== base.playerPos.x || spawnRoom.y !== base.playerPos.y
+        ? { x: spawnRoom.x, y: spawnRoom.y }
+        : { x: spawnRoom.x + 1, y: spawnRoom.y };
+    const encInSpawnFloor: DungeonFloor = deepFreeze({
+      ...base,
+      encounters: [
+        ...base.encounters,
+        makeEncounter({ id: 'enc_spawn_intruder', pos: freeSpawnTile, resolved: false }),
+      ],
+    });
+    const encInSpawnDefault = validateDungeonFloor(encInSpawnFloor);
+    expect(encInSpawnDefault.ok).toBe(false);
+    expect(
+      encInSpawnDefault.errors.some(
+        (e) =>
+          e.includes('Unresolved encounter "enc_spawn_intruder"') &&
+          e.includes('cannot be placed inside the spawn room'),
+      ),
+    ).toBe(true);
+    expect(
+      validateDungeonFloor(encInSpawnFloor, { allowEncountersInSpawn: true }).ok,
+    ).toBe(true);
+
+    const resolvedInSpawnFloor: DungeonFloor = deepFreeze({
+      ...base,
+      encounters: [
+        ...base.encounters,
+        makeEncounter({ id: 'enc_spawn_resolved', pos: freeSpawnTile, resolved: true }),
+      ],
+    });
+    expect(validateDungeonFloor(resolvedInSpawnFloor).ok).toBe(true);
+
+    // 5. Invalid floorIndex, visionRadius, enc.tier (including prototype pollution), enc.aiState, enc.aggroRadius
+    const enc0 = base.encounters[0]!;
+    const badMetaRes = validateDungeonFloor(
+      deepFreeze({
+        ...base,
+        floorIndex: 0,
+        visionRadius: 0,
+        encounters: [
+          {
+            ...enc0,
+            tier: 'toString' as unknown as EncounterTier,
+            aiState: 'constructor' as unknown as EncounterAiState,
+            aggroRadius: -1,
+          },
+          ...base.encounters.slice(1),
+        ],
+      }),
+    );
+    expect(badMetaRes.ok).toBe(false);
+    expect(badMetaRes.errors.some((e) => e.includes('Invalid floorIndex'))).toBe(true);
+    expect(badMetaRes.errors.some((e) => e.includes('Invalid visionRadius'))).toBe(true);
+    expect(badMetaRes.errors.some((e) => e.includes('invalid tier'))).toBe(true);
+    expect(badMetaRes.errors.some((e) => e.includes('invalid aiState'))).toBe(true);
+    expect(badMetaRes.errors.some((e) => e.includes('invalid aggroRadius'))).toBe(true);
+
+    // Fractional floorIndex / visionRadius / aggroRadius rejected; aggroRadius === 0 accepted
+    const fracMetaRes = validateDungeonFloor(
+      deepFreeze({
+        ...base,
+        floorIndex: 1.5,
+        visionRadius: 3.5,
+        encounters: [
+          { ...enc0, aggroRadius: 2.5 },
+          ...base.encounters.slice(1),
+        ],
+      }),
+    );
+    expect(fracMetaRes.ok).toBe(false);
+    expect(fracMetaRes.errors.some((e) => e.includes('Invalid floorIndex'))).toBe(true);
+    expect(fracMetaRes.errors.some((e) => e.includes('Invalid visionRadius'))).toBe(true);
+    expect(fracMetaRes.errors.some((e) => e.includes('invalid aggroRadius'))).toBe(true);
+
+    // Prototype pollution via "__proto__" and non-finite numeric fields (NaN / Infinity)
+    const protoMetaRes = validateDungeonFloor(
+      deepFreeze({
+        ...base,
+        floorIndex: Number.NaN,
+        visionRadius: Number.POSITIVE_INFINITY,
+        encounters: [
+          {
+            ...enc0,
+            tier: '__proto__' as unknown as EncounterTier,
+            aiState: '__proto__' as unknown as EncounterAiState,
+            aggroRadius: Number.POSITIVE_INFINITY,
+          },
+          ...base.encounters.slice(1),
+        ],
+      }),
+    );
+    expect(protoMetaRes.ok).toBe(false);
+    expect(protoMetaRes.errors.some((e) => e.includes('Invalid floorIndex'))).toBe(true);
+    expect(protoMetaRes.errors.some((e) => e.includes('Invalid visionRadius'))).toBe(true);
+    expect(protoMetaRes.errors.some((e) => e.includes('invalid tier'))).toBe(true);
+    expect(protoMetaRes.errors.some((e) => e.includes('invalid aiState'))).toBe(true);
+    expect(protoMetaRes.errors.some((e) => e.includes('invalid aggroRadius'))).toBe(true);
+
+    expect(
+      validateDungeonFloor(
+        deepFreeze({
+          ...base,
+          encounters: [{ ...enc0, aggroRadius: 0 }, ...base.encounters.slice(1)],
+        }),
+      ).ok,
+    ).toBe(true);
+
+    // 6. Shrine room <-> ShrineNode bidirectional consistency
+    const missingShrineNode = validateDungeonFloor(
+      deepFreeze({ ...base, shrines: [] }),
+    );
+    expect(missingShrineNode.ok).toBe(false);
+    expect(
+      missingShrineNode.errors.some((e) => e.includes('no corresponding ShrineNode')),
+    ).toBe(true);
+
+    const orphanShrine = validateDungeonFloor(
+      deepFreeze({
+        ...base,
+        rooms: base.rooms.map((r) =>
+          r.kind === 'shrine' ? { ...r, kind: 'normal' as const } : r,
+        ),
+      }),
+    );
+    expect(orphanShrine.ok).toBe(false);
+    expect(
+      orphanShrine.errors.some((e) => e.includes('not placed inside any shrine room')),
+    ).toBe(true);
+
+    // Two shrine rooms where both ShrineNodes sit in room #1 (leaving room #2 empty)
+    const twoShrineRoomsFloor = makeSyntheticFloor(
+      [
+        '###############',
+        '#...#...#...>.#',
+        '#...,...,...#.#',
+        '#...#...#.....#',
+        '###############',
+      ],
+      { x: 2, y: 2 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 5, y: 1, width: 3, height: 3, center: { x: 6, y: 2 }, kind: 'shrine' },
+          { id: 2, x: 9, y: 1, width: 3, height: 3, center: { x: 10, y: 1 }, kind: 'shrine' },
+          { id: 3, x: 12, y: 1, width: 2, height: 3, center: { x: 12, y: 1 }, kind: 'stairs' },
+        ],
+        shrines: [
+          { id: 'shrine_a', pos: { x: 6, y: 1 }, claimed: false },
+          { id: 'shrine_b', pos: { x: 6, y: 3 }, claimed: false },
+        ],
+      },
+    );
+    const unbalancedShrineRes = validateDungeonFloor(deepFreeze(twoShrineRoomsFloor));
+    expect(unbalancedShrineRes.ok).toBe(false);
+    expect(
+      unbalancedShrineRes.errors.some(
+        (e) => e.includes('Shrine room #2') && e.includes('no corresponding ShrineNode'),
+      ),
+    ).toBe(true);
+
+    // Single-room floor with an orphan ShrineNode inside the spawn room is rejected cleanly
+    const singleRoomOrphanShrine = makeSyntheticFloor(
+      ['#######', '#....>#', '#######'],
+      { x: 1, y: 1 },
+      { shrines: [{ id: 'shrine_orphan', pos: { x: 3, y: 1 }, claimed: false }] },
+    );
+    const singleOrphanRes = validateDungeonFloor(deepFreeze(singleRoomOrphanShrine));
+    expect(singleOrphanRes.ok).toBe(false);
+    expect(
+      singleOrphanRes.errors.some((e) => e.includes('not placed inside any shrine room')),
+    ).toBe(true);
+
+    // Multi-room floor with duplicate spawn rooms / missing stairs room fails cleanly without crash
+    const dupSpawnRoomsFloor = makeSyntheticFloor(
+      [
+        '###########',
+        '#...#.....#',
+        '#...,...>.#',
+        '#...#.....#',
+        '###########',
+      ],
+      { x: 2, y: 2 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 5, y: 1, width: 5, height: 3, center: { x: 8, y: 2 }, kind: 'spawn' },
+        ],
+      },
+    );
+    const dupSpawnRes = validateDungeonFloor(deepFreeze(dupSpawnRoomsFloor));
+    expect(dupSpawnRes.ok).toBe(false);
+    expect(dupSpawnRes.errors.some((e) => e.includes('Expected exactly 1 spawn room'))).toBe(true);
+    expect(dupSpawnRes.errors.some((e) => e.includes('Expected exactly 1 stairs room'))).toBe(true);
   });
 
   it('handles validateDungeonBatch edge cases (empty seed list and failure cap at 10)', () => {
@@ -981,6 +1818,196 @@ describe('vault gameplay interactions & ASCII rendering', () => {
     const afterOriginResolved = markEncounterResolved(res.floor, 'enc_at_origin');
     const advBehindWall = advanceEncounters(deepFreeze(afterOriginResolved));
     expect(advBehindWall.movedEncounters.some((m) => m.encounterId === 'enc_boundary')).toBe(true);
+  });
+
+  it('alertEncountersNear skips boss encounters by default, blocks through-wall pulls exceeding walk distance, and honors AlertEncountersOptions', () => {
+    // Two parallel corridors separated by a long solid wall:
+    // origin = (1, 1); boss at (2, 1) (dist 1);
+    // behind wall at (1, 3): Manhattan dist = 2 <= 4, but walking around x=7 takes
+    // (1,1)->(7,1)[6] -> (7,2)[7] -> (7,3)[8] -> (1,3)[14] steps (> 4 + 4 = 8)!
+    // behind wall at (5, 3): Manhattan dist = 6 (with radius 6, maxWalk = 10):
+    // walk (1,1)->(7,1)[6] -> (7,2)[7] -> (7,3)[8] -> (5,3)[10] steps (=== 6 + 4 = 10, exact boundary)!
+    // sealed alcove at (9, 1): Manhattan dist = 8, completely unreachable behind solid wall.
+    const floor = deepFreeze(
+      makeSyntheticFloor(
+        [
+          '###########',
+          '#.......#.#',
+          '#######.#.#',
+          '#.......#>#',
+          '###########',
+        ],
+        { x: 1, y: 1 },
+        {
+          isBossFloor: true,
+          stairsUnlocked: false,
+          encounters: [
+            makeEncounter({
+              id: 'enc_boss',
+              pos: { x: 2, y: 1 },
+              tier: 'boss',
+              aiState: 'idle',
+              aggroRadius: 7,
+            }),
+            makeEncounter({
+              id: 'enc_nearby_open',
+              pos: { x: 4, y: 1 },
+              tier: 'common',
+              aiState: 'idle',
+            }),
+            makeEncounter({
+              id: 'enc_wall_far_detour',
+              pos: { x: 1, y: 3 },
+              tier: 'common',
+              aiState: 'idle',
+            }),
+            makeEncounter({
+              id: 'enc_wall_boundary',
+              pos: { x: 5, y: 3 },
+              tier: 'elite',
+              aiState: 'idle',
+            }),
+            makeEncounter({
+              id: 'enc_sealed',
+              pos: { x: 9, y: 1 },
+              tier: 'common',
+              aiState: 'idle',
+            }),
+          ],
+        },
+      ),
+    );
+    const origin: Point = { x: 1, y: 1 };
+
+    // 1. Default radius=6 (maxWalkDistance = 10):
+    // - enc_boss (dist 1): skipped because tier === 'boss'
+    // - enc_nearby_open (manhattan 3, walk 3 <= 10): alerted
+    // - enc_wall_far_detour (manhattan 2 <= 6, walk 14 > 10): NOT pulled through wall!
+    // - enc_wall_boundary (manhattan 6 <= 6, walk 10 === 10): alerted at exact boundary!
+    // - enc_sealed (manhattan 8 > 6, unreachable): not alerted
+    const defaultRes = alertEncountersNear(floor, origin, 6);
+    expect(defaultRes.alertedIds).toEqual(['enc_nearby_open', 'enc_wall_boundary']);
+    expect(
+      defaultRes.floor.encounters.find((e) => e.id === 'enc_boss')?.aiState,
+    ).toBe('idle');
+    expect(
+      defaultRes.floor.encounters.find((e) => e.id === 'enc_wall_far_detour')?.aiState,
+    ).toBe('idle');
+
+    // 2. Explicit includeBoss: true pulls boss while still honoring BFS walk gating
+    const withBoss = alertEncountersNear(floor, origin, 6, { includeBoss: true });
+    expect(withBoss.alertedIds).toEqual([
+      'enc_boss',
+      'enc_nearby_open',
+      'enc_wall_boundary',
+    ]);
+
+    // 3. Radius=9 (maxWalkDistance = 13): enc_wall_far_detour has walkDist 14 > 13 -> still blocked!
+    // enc_sealed has manhattan 8 <= 9 but is unreachable (walkDist -1) -> blocked!
+    const radiusNine = alertEncountersNear(floor, origin, 9);
+    expect(radiusNine.alertedIds).toEqual(['enc_nearby_open', 'enc_wall_boundary']);
+
+    // 4. Raising maxWalkDistance to 14 allows enc_wall_far_detour, still excludes unreachable enc_sealed & boss
+    const walkFourteen = alertEncountersNear(floor, origin, 9, { maxWalkDistance: 14 });
+    expect(walkFourteen.alertedIds).toEqual([
+      'enc_nearby_open',
+      'enc_wall_far_detour',
+      'enc_wall_boundary',
+    ]);
+
+    // 5. Disabling BFS gating with maxWalkDistance: Infinity pulls across walls (including sealed), still skips boss unless opted in
+    const noBfsGate = alertEncountersNear(floor, origin, 9, {
+      maxWalkDistance: Number.POSITIVE_INFINITY,
+    });
+    expect(noBfsGate.alertedIds).toEqual([
+      'enc_nearby_open',
+      'enc_wall_far_detour',
+      'enc_wall_boundary',
+      'enc_sealed',
+    ]);
+
+    // 6. Invalid maxWalkDistance (-1, NaN, -Infinity) or wall origin is a safe no-op returning identical floor ref
+    expect(alertEncountersNear(floor, origin, 9, { maxWalkDistance: -1 })).toEqual({
+      floor,
+      alertedIds: [],
+    });
+    expect(
+      alertEncountersNear(floor, origin, 9, { maxWalkDistance: Number.NaN }),
+    ).toEqual({
+      floor,
+      alertedIds: [],
+    });
+    expect(
+      alertEncountersNear(floor, origin, 9, {
+        maxWalkDistance: Number.NEGATIVE_INFINITY,
+      }),
+    ).toEqual({
+      floor,
+      alertedIds: [],
+    });
+    expect(alertEncountersNear(floor, { x: 0, y: 0 }, 9)).toEqual({
+      floor,
+      alertedIds: [],
+    });
+    expect(alertEncountersNear(floor, { x: 1.5, y: 1 }, 9)).toEqual({
+      floor,
+      alertedIds: [],
+    });
+    expect(
+      alertEncountersNear(floor, origin, 9, { maxWalkDistance: 0 }).alertedIds,
+    ).toEqual([]);
+
+    // 7. radius: Infinity paired with finite maxWalkDistance still honors BFS walk cap
+    const infRadiusFiniteWalk = alertEncountersNear(
+      floor,
+      origin,
+      Number.POSITIVE_INFINITY,
+      { maxWalkDistance: 3 },
+    );
+    expect(infRadiusFiniteWalk.alertedIds).toEqual(['enc_nearby_open']);
+
+    // 8. maxWalkDistance: 0 alerts ONLY an idle non-boss encounter standing directly at origin
+    const floorWithOriginEnc = deepFreeze({
+      ...floor,
+      encounters: [
+        makeEncounter({ id: 'enc_at_origin', pos: { x: 1, y: 1 }, tier: 'common', aiState: 'idle' }),
+        ...floor.encounters,
+      ],
+    });
+    expect(
+      alertEncountersNear(floorWithOriginEnc, origin, 9, { maxWalkDistance: 0 }).alertedIds,
+    ).toEqual(['enc_at_origin']);
+
+    // 9. Regression: encounters with NaN / Infinity coordinates are NEVER alerted even when BFS gating is disabled
+    const badPosFloor = deepFreeze({
+      ...floor,
+      encounters: [
+        makeEncounter({
+          id: 'enc_nan',
+          pos: { x: Number.NaN, y: 1 },
+          tier: 'common',
+          aiState: 'idle',
+        }),
+        makeEncounter({
+          id: 'enc_inf',
+          pos: { x: Number.POSITIVE_INFINITY, y: 1 },
+          tier: 'common',
+          aiState: 'idle',
+        }),
+      ],
+    });
+    const badPosNoBfs = alertEncountersNear(badPosFloor, origin, 9, {
+      maxWalkDistance: Number.POSITIVE_INFINITY,
+    });
+    expect(badPosNoBfs.alertedIds).toEqual([]);
+    expect(badPosNoBfs.floor).toBe(badPosFloor);
+    const badPosInfRadius = alertEncountersNear(
+      badPosFloor,
+      origin,
+      Number.POSITIVE_INFINITY,
+    );
+    expect(badPosInfRadius.alertedIds).toEqual([]);
+    expect(badPosInfRadius.floor).toBe(badPosFloor);
   });
 
   it('renders "$" for unopened vault in visible and explored fog, and hides it in hidden fog or once opened', () => {

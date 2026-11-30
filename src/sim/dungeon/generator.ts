@@ -46,6 +46,7 @@ const DEFAULT_BOSS_SPECIES_ID = 'boss_ruin_warden';
 const DEFAULT_AGGRO_RADIUS = 6;
 const BOSS_AGGRO_RADIUS = 7;
 const VAULT_ALERT_RADIUS = 9;
+const VAULT_ALERT_WALK_SLACK = 4;
 
 interface MutableRoom {
   readonly id: number;
@@ -314,6 +315,7 @@ function computeGridDistances(
   width: number,
   height: number,
   start: Point,
+  maxDistance: number = Number.POSITIVE_INFINITY,
 ): Int32Array {
   const total = width * height;
   const dist = new Int32Array(total);
@@ -336,6 +338,9 @@ function computeGridDistances(
       break;
     }
     const curDist = dist[cur] ?? -1;
+    if (curDist >= maxDistance) {
+      continue;
+    }
     const cx = cur % width;
     const cy = Math.trunc(cur / width);
 
@@ -678,6 +683,251 @@ function isCorridorDoorway(
 }
 
 /**
+ * Counts distinct physical doorway / escape exits around the 1-tile exterior
+ * perimeter of `room`.
+ *
+ * - Each contiguous walkable perimeter segment with a single cardinal doorway
+ *   tile counts strictly as 1 (preventing 1-tile chokepoints that fork outside
+ *   from being misclassified as flankable).
+ * - Wide multi-tile segments (e.g. an L-corridor grazing along a room's outer
+ *   wall and branching off in 2+ directions) check for single-tile Ring1 cut
+ *   vertices before counting distinct 4-connected outward exit clusters, capped
+ *   by both cardinal doorway width and exiting Ring1 cell count.
+ */
+export function countRoomDoorways(
+  tiles: readonly TileKind[],
+  width: number,
+  height: number,
+  room: Pick<Room, 'x' | 'y' | 'width' | 'height'>,
+): number {
+  interface RingCell {
+    readonly x: number;
+    readonly y: number;
+    readonly open: boolean;
+    readonly isCorner: boolean;
+  }
+
+  const isTileWalkable = (x: number, y: number): boolean => {
+    if (x < 0 || x >= width || y < 0 || y >= height) {
+      return false;
+    }
+    const tile = tiles[y * width + x];
+    return tile !== undefined && tile !== 'wall';
+  };
+
+  const x0 = room.x;
+  const y0 = room.y;
+  const x1 = room.x + room.width - 1;
+  const y1 = room.y + room.height - 1;
+
+  const isInRoomOrRing1 = (x: number, y: number): boolean =>
+    x >= x0 - 1 && x <= x1 + 1 && y >= y0 - 1 && y <= y1 + 1;
+
+  const ring: RingCell[] = [];
+
+  // Top edge (left to right) + top-right corner
+  for (let x = x0; x <= x1; x++) {
+    ring.push({
+      x,
+      y: y0 - 1,
+      open: isTileWalkable(x, y0 - 1) && isTileWalkable(x, y0),
+      isCorner: false,
+    });
+  }
+  ring.push({
+    x: x1 + 1,
+    y: y0 - 1,
+    open: isTileWalkable(x1 + 1, y0 - 1),
+    isCorner: true,
+  });
+
+  // Right edge (top to bottom) + bottom-right corner
+  for (let y = y0; y <= y1; y++) {
+    ring.push({
+      x: x1 + 1,
+      y,
+      open: isTileWalkable(x1 + 1, y) && isTileWalkable(x1, y),
+      isCorner: false,
+    });
+  }
+  ring.push({
+    x: x1 + 1,
+    y: y1 + 1,
+    open: isTileWalkable(x1 + 1, y1 + 1),
+    isCorner: true,
+  });
+
+  // Bottom edge (right to left) + bottom-left corner
+  for (let x = x1; x >= x0; x--) {
+    ring.push({
+      x,
+      y: y1 + 1,
+      open: isTileWalkable(x, y1 + 1) && isTileWalkable(x, y1),
+      isCorner: false,
+    });
+  }
+  ring.push({
+    x: x0 - 1,
+    y: y1 + 1,
+    open: isTileWalkable(x0 - 1, y1 + 1),
+    isCorner: true,
+  });
+
+  // Left edge (bottom to top) + top-left corner
+  for (let y = y1; y >= y0; y--) {
+    ring.push({
+      x: x0 - 1,
+      y,
+      open: isTileWalkable(x0 - 1, y) && isTileWalkable(x0, y),
+      isCorner: false,
+    });
+  }
+  ring.push({
+    x: x0 - 1,
+    y: y0 - 1,
+    open: isTileWalkable(x0 - 1, y0 - 1),
+    isCorner: true,
+  });
+
+  const scoreSegment = (
+    segment: readonly RingCell[],
+    isFullRing: boolean,
+  ): number => {
+    let cardinalCount = 0;
+    for (const cell of segment) {
+      if (!cell.isCorner) {
+        cardinalCount++;
+      }
+    }
+    if (cardinalCount === 0) {
+      return 0;
+    }
+    if (cardinalCount === 1) {
+      return 1;
+    }
+
+    // Wide multi-tile opening: collect Ring2 outward cells and track which Ring1
+    // cells actually connect out to Ring2 so single-tile articulation bottlenecks
+    // (e.g. a wall-grazing corridor exiting through one corner or one base tile)
+    // are never misclassified as multi-exit flankable rooms.
+    const ring2Set = new Set<number>();
+    const ring2Cells: Point[] = [];
+    const hasRing2 = new Array<boolean>(segment.length).fill(false);
+    let exitingSegmentCells = 0;
+
+    for (let i = 0; i < segment.length; i++) {
+      const cell = segment[i];
+      if (cell === undefined) continue;
+      let cellExits = false;
+      for (const d of CARDINAL_DIRS) {
+        const nx = cell.x + d.x;
+        const ny = cell.y + d.y;
+        if (!isTileWalkable(nx, ny) || isInRoomOrRing1(nx, ny)) {
+          continue;
+        }
+        cellExits = true;
+        const key = ny * width + nx;
+        if (!ring2Set.has(key)) {
+          ring2Set.add(key);
+          ring2Cells.push({ x: nx, y: ny });
+        }
+      }
+      if (cellExits) {
+        hasRing2[i] = true;
+        exitingSegmentCells++;
+      }
+    }
+
+    let exitClusters = 0;
+    const visited = new Set<number>();
+    for (const start of ring2Cells) {
+      const startKey = start.y * width + start.x;
+      if (visited.has(startKey)) {
+        continue;
+      }
+      exitClusters++;
+      const queue: Point[] = [start];
+      visited.add(startKey);
+      let head = 0;
+      while (head < queue.length) {
+        const cur = queue[head++];
+        if (cur === undefined) {
+          break;
+        }
+        for (const d of CARDINAL_DIRS) {
+          const nx = cur.x + d.x;
+          const ny = cur.y + d.y;
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+            continue;
+          }
+          const nKey = ny * width + nx;
+          if (ring2Set.has(nKey) && !visited.has(nKey)) {
+            visited.add(nKey);
+            queue.push({ x: nx, y: ny });
+          }
+        }
+      }
+    }
+
+    if (exitClusters >= 2) {
+      if (isFullRing) {
+        if (exitingSegmentCells <= 1) {
+          return 1;
+        }
+      } else {
+        for (let skipIdx = 0; skipIdx < segment.length; skipIdx++) {
+          let leftHasCardinal = false;
+          let leftHasExit = false;
+          for (let i = 0; i < skipIdx; i++) {
+            const cell = segment[i];
+            if (cell !== undefined && !cell.isCorner) leftHasCardinal = true;
+            if (hasRing2[i]) leftHasExit = true;
+          }
+          let rightHasCardinal = false;
+          let rightHasExit = false;
+          for (let i = skipIdx + 1; i < segment.length; i++) {
+            const cell = segment[i];
+            if (cell !== undefined && !cell.isCorner) rightHasCardinal = true;
+            if (hasRing2[i]) rightHasExit = true;
+          }
+          if (!(leftHasCardinal && leftHasExit) && !(rightHasCardinal && rightHasExit)) {
+            return 1;
+          }
+        }
+      }
+    }
+
+    return Math.min(
+      cardinalCount,
+      Math.max(1, exitingSegmentCells),
+      Math.max(1, exitClusters),
+    );
+  };
+
+  const firstClosed = ring.findIndex((cell) => !cell.open);
+  if (firstClosed === -1) {
+    return scoreSegment(ring, true);
+  }
+
+  let totalExits = 0;
+  let currentSegment: RingCell[] = [];
+  for (let k = 0; k < ring.length; k++) {
+    const cell = ring[(firstClosed + k) % ring.length];
+    if (cell === undefined) continue;
+    if (cell.open) {
+      currentSegment.push(cell);
+    } else if (currentSegment.length > 0) {
+      totalExits += scoreSegment(currentSegment, false);
+      currentSegment = [];
+    }
+  }
+  if (currentSegment.length > 0) {
+    totalExits += scoreSegment(currentSegment, false);
+  }
+  return totalExits;
+}
+
+/**
  * Generates a deterministic procedural nocturnal ruin dungeon floor.
  */
 export function generateDungeonFloor(
@@ -988,17 +1238,17 @@ export function generateDungeonFloor(
   );
   shuffleInPlace(nonSpawnRooms, rng);
   const roomPriority = (kind: RoomKind): number => {
+    // Vault rooms are designated later in Step 9 (zero extra RNG), so only
+    // spawn/shrine/normal/stairs exist during encounter seeding.
     switch (kind) {
       case 'shrine':
         return 0;
-      case 'vault':
-        return 1;
-      case 'normal':
-        return 1;
       case 'stairs':
         return 2;
       case 'spawn':
         return 3;
+      default:
+        return 1;
     }
   };
   nonSpawnRooms.sort((a, b) => roomPriority(a.kind) - roomPriority(b.kind));
@@ -1165,12 +1415,17 @@ export function generateDungeonFloor(
       }
 
       if (chosenPos === undefined) {
-        for (let y = 1; y < height - 1 && chosenPos === undefined; y += 1) {
-          for (let x = 1; x < width - 1 && chosenPos === undefined; x += 1) {
-            const p: Point = { x, y };
-            if (isFreeSanctuaryTile(p)) {
-              chosenPos = p;
+        for (const preferredTile of ['floor', 'corridor'] as const) {
+          for (let y = 1; y < height - 1 && chosenPos === undefined; y += 1) {
+            for (let x = 1; x < width - 1 && chosenPos === undefined; x += 1) {
+              const p: Point = { x, y };
+              if (tiles[y * width + x] === preferredTile && isFreeSanctuaryTile(p)) {
+                chosenPos = p;
+              }
             }
+          }
+          if (chosenPos !== undefined) {
+            break;
           }
         }
       }
@@ -1212,6 +1467,8 @@ export function generateDungeonFloor(
     };
 
     const spawnAdjacentIds = adj[spawnRoom.id] ?? [];
+    const stairsAdjacentIds = adj[stairsRoom.id] ?? [];
+    const maxVaultAlertWalkDist = VAULT_ALERT_RADIUS + VAULT_ALERT_WALK_SLACK;
 
     interface VaultCandidate {
       readonly room: MutableRoom;
@@ -1219,8 +1476,9 @@ export function generateDungeonFloor(
       readonly centerFree: boolean;
       readonly hasSanctuary: boolean;
       readonly isAdjacentToSpawn: boolean;
-      readonly degree: number;
-      readonly hasNearbyGuard: boolean;
+      readonly isBossAdjacent: boolean;
+      readonly realDegree: number;
+      readonly hasExternalNearbyGuard: boolean;
       readonly spawnDist: number;
     }
 
@@ -1261,13 +1519,34 @@ export function generateDungeonFloor(
         sanctuaries !== undefined &&
         sanctuaries.some((s) => pointInRoom(s.pos, room));
       const isAdjacentToSpawn = spawnAdjacentIds.includes(room.id);
-      const degree = adj[room.id]?.length ?? 0;
-      const hasNearbyGuard = encounters.some(
+      const isBossAdjacent = isBossFloor && stairsAdjacentIds.includes(room.id);
+      const realDegree = countRoomDoorways(tiles, width, height, room);
+
+      // Must match `alertEncountersNear` defaults: non-boss unresolved encounter
+      // outside the vault room within Manhattan <= VAULT_ALERT_RADIUS AND actual
+      // BFS walk distance <= VAULT_ALERT_RADIUS + VAULT_ALERT_WALK_SLACK.
+      const manhattanExternalGuards = encounters.filter(
         (enc) =>
           !enc.resolved &&
-          (pointInRoom(enc.pos, room) ||
-            manhattan(enc.pos, candidatePos) <= VAULT_ALERT_RADIUS),
+          enc.tier !== 'boss' &&
+          !pointInRoom(enc.pos, room) &&
+          manhattan(enc.pos, candidatePos) <= VAULT_ALERT_RADIUS,
       );
+      let hasExternalNearbyGuard = false;
+      if (manhattanExternalGuards.length > 0) {
+        const distFromVault = computeGridDistances(
+          tiles,
+          width,
+          height,
+          candidatePos,
+          maxVaultAlertWalkDist,
+        );
+        hasExternalNearbyGuard = manhattanExternalGuards.some((enc) => {
+          const walkDist = distFromVault[enc.pos.y * width + enc.pos.x] ?? -1;
+          return walkDist >= 0 && walkDist <= maxVaultAlertWalkDist;
+        });
+      }
+
       const spawnDist = distFromSpawn[room.center.y * width + room.center.x] ?? 0;
 
       candidates.push({
@@ -1276,8 +1555,9 @@ export function generateDungeonFloor(
         centerFree,
         hasSanctuary,
         isAdjacentToSpawn,
-        degree,
-        hasNearbyGuard,
+        isBossAdjacent,
+        realDegree,
+        hasExternalNearbyGuard,
         spawnDist,
       });
     }
@@ -1287,10 +1567,16 @@ export function generateDungeonFloor(
       if (sancDiff !== 0) return sancDiff;
       const adjDiff = (a.isAdjacentToSpawn ? 1 : 0) - (b.isAdjacentToSpawn ? 1 : 0);
       if (adjDiff !== 0) return adjDiff;
-      const degDiff = a.degree - b.degree;
-      if (degDiff !== 0) return degDiff;
-      const guardDiff = (b.hasNearbyGuard ? 1 : 0) - (a.hasNearbyGuard ? 1 : 0);
+      const guardDiff =
+        (b.hasExternalNearbyGuard ? 1 : 0) - (a.hasExternalNearbyGuard ? 1 : 0);
       if (guardDiff !== 0) return guardDiff;
+      const flankDiff =
+        (b.realDegree >= 2 ? 1 : 0) - (a.realDegree >= 2 ? 1 : 0);
+      if (flankDiff !== 0) return flankDiff;
+      const degDiff = a.realDegree - b.realDegree;
+      if (degDiff !== 0) return degDiff;
+      const bossAdjDiff = (a.isBossAdjacent ? 1 : 0) - (b.isBossAdjacent ? 1 : 0);
+      if (bossAdjDiff !== 0) return bossAdjDiff;
       const centerDiff = (b.centerFree ? 1 : 0) - (a.centerFree ? 1 : 0);
       if (centerDiff !== 0) return centerDiff;
       const distDiff = b.spawnDist - a.spawnDist;

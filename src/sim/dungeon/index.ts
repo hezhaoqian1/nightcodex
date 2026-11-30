@@ -4,6 +4,7 @@
 
 export type {
   AdvanceEncountersResult,
+  AlertEncountersOptions,
   AlertEncountersResult,
   Direction,
   DungeonConfig,
@@ -46,4 +47,5 @@ export type {
   DungeonFloorMetrics,
   DungeonMetricRange,
   DungeonValidationResult,
+  ValidateDungeonOptions,
 } from './validator';
