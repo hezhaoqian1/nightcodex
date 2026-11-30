@@ -2038,18 +2038,20 @@ describe('weakness stacking, deterministic pact attempt, failure enrage, and cap
     const bossRecruit = bossPacted.party.members[2];
     expect(bossRecruit?.speciesId).toBe('boss_pactable');
     expect(bossRecruit?.level).toBe(3);
-    expect(bossRecruit?.maxHp).toBe(126);
-    expect(bossRecruit?.atk).toBe(14);
+    // Live codex resonance at pact time is 2/3 species = 666 bp -> Lv.1 (128/13/6) + Floor 3 growth (+6/+2/+2) = (134/15/8)
+    expect(bossBroken.codex.globalBonusBp).toBe(666);
+    expect(bossRecruit?.maxHp).toBe(134);
+    expect(bossRecruit?.atk).toBe(15);
     expect(bossRecruit?.def).toBe(8);
 
-    // 2-argument restart (without ContentPack) MUST strip Floor 3 growth and restore bossRecruit's exact Lv.1 baseStats!
+    // 2-argument restart (without ContentPack) MUST strip Floor 3 growth and restore bossRecruit's exact Lv.1 recruited baseline!
     const restarted2Arg = step(deepFreeze(bossPacted), { type: 'restart', seed: 5155 });
     const bossAfter2ArgRestart = restarted2Arg.party.members.find(
       (m) => m.speciesId === 'boss_pactable',
     );
     expect(bossAfter2ArgRestart?.level).toBe(1);
-    expect(bossAfter2ArgRestart?.maxHp).toBe(120);
-    expect(bossAfter2ArgRestart?.atk).toBe(12);
+    expect(bossAfter2ArgRestart?.maxHp).toBe(128);
+    expect(bossAfter2ArgRestart?.atk).toBe(13);
     expect(bossAfter2ArgRestart?.def).toBe(6);
   });
 
