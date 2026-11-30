@@ -963,3 +963,278 @@ describe('M3 Deliverable 4 (R15 #3): estimateStructuredSkillDamage deducts hp_pc
     });
   });
 });
+
+describe('RedTeam R1 Regression Tests (P1 + P2 + Nits)', () => {
+  it('[P1] standard/default difficulty short-circuits before content.difficulties so standard runs never drift when content defines a standard entry', () => {
+    const standardOverridePack: ContentPack = {
+      ...withPinnedFloor1Encounter(CONTENT_PACK, 'enc_f1_moss_candle'),
+      difficulties: [
+        {
+          id: 'standard',
+          order: 0,
+          name: 'Authored Standard',
+          description: 'must not mutate canonical zero-drift standard behavior',
+          enemyScaleBp: 10800,
+          enemyExtraShield: 4,
+          floorHostilityStart: 7,
+          maxFloors: 5,
+        },
+        {
+          id: 'ashen',
+          order: 1,
+          name: 'Authored Ashen',
+          description: 'non-standard still customizable via content.difficulties',
+          enemyScaleBp: 11500,
+          enemyExtraShield: 4,
+          floorHostilityStart: 6,
+          maxFloors: 7,
+        },
+      ],
+    };
+
+    const baselinePack = withPinnedFloor1Encounter(CONTENT_PACK, 'enc_f1_moss_candle');
+    const baselineRun = createRun(42, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: baselinePack,
+    });
+
+    for (const rawDiffId of [undefined, '', '   ', 'standard', '  standard  ', 'unknown_diff', '__proto__']) {
+      const stdRun = createRun(42, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: standardOverridePack,
+        ...(rawDiffId !== undefined ? { difficultyId: rawDiffId } : {}),
+      });
+      expect('difficultyId' in stdRun).toBe(false);
+      expect(stdRun.maxFloors).toBe(6); // DEFAULT_MAX_FLOORS, NOT standardOverridePack's maxFloors: 5
+      expect(stdRun.floorHostility).toBe(0);
+      expect(stateHash(stdRun)).toBe(stateHash(baselineRun));
+
+      const stdBattle = walkToFirstEncounter(stdRun, standardOverridePack);
+      const baseBattle = walkToFirstEncounter(baselineRun, baselinePack);
+      expect(stdBattle.battle!.enemies[0]!.powerScaleBp).toBe(
+        baseBattle.battle!.enemies[0]!.powerScaleBp,
+      );
+      expect(stdBattle.battle!.enemies[0]!.shield).toBe(baseBattle.battle!.enemies[0]!.shield);
+    }
+
+    // Non-standard difficulty STILL reads content.difficulties customization
+    const ashenRun = createRun(42, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: standardOverridePack,
+      difficultyId: 'ashen',
+    });
+    expect(ashenRun.difficultyId).toBe('ashen');
+    expect(ashenRun.maxFloors).toBe(7);
+    expect(ashenRun.floorHostility).toBe(6);
+  });
+
+  it('[P2] repeated restarts never compound modify_max_hp_bp starting relics on fallback species or CONTENT_PACK species', () => {
+    const positiveHpRelic = makeCustomRelic({
+      id: 'relic_test_r1_hp_boost',
+      effects: [{ hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: 1500 } }],
+    });
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [...CONTENT_PACK.relics, positiveHpRelic],
+    };
+
+    // Mixed party: CONTENT_PACK species ('echo_eave') + fallback species ('starter_echo', absent from CONTENT_PACK.species)
+    const run0 = createRun(301, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'starter_echo' }],
+      content: customPack,
+      startingRelicIds: ['relic_test_r1_hp_boost'],
+    });
+    const expectedEchoMaxHp = run0.party.members[0]!.maxHp;
+    const expectedFallbackMaxHp = run0.party.members[1]!.maxHp;
+    expect(expectedFallbackMaxHp).toBe(Math.floor((36 * 11500 + 5000) / 10000)); // 41
+
+    // Run 3 consecutive restarts (including descending to Floor 2 before restart #2)
+    const r1 = step(run0, { type: 'restart', seed: 302 }, customPack);
+    const r1Floor2 = descendOnce(r1, customPack);
+    const r2 = step(r1Floor2, { type: 'restart', seed: 303 }, customPack);
+    const r3 = step(r2, { type: 'restart', seed: 304 }, customPack);
+
+    for (const restarted of [r1, r2, r3]) {
+      expect(restarted.party.members[0]!.maxHp).toBe(expectedEchoMaxHp);
+      expect(restarted.party.members[0]!.hp).toBe(expectedEchoMaxHp);
+      expect(restarted.party.members[1]!.maxHp).toBe(expectedFallbackMaxHp);
+      expect(restarted.party.members[1]!.hp).toBe(expectedFallbackMaxHp);
+    }
+
+    // Also verify negative modify_max_hp_bp does not compound downward across 3 restarts on fallback species
+    const negRun0 = createRun(401, {
+      starterParty: [{ speciesId: 'starter_echo' }],
+      content: CONTENT_PACK,
+      startingRelicIds: ['relic_scorched_tallies'], // -800 bp -> 36 -> 33
+    });
+    expect(negRun0.party.members[0]!.maxHp).toBe(33);
+    const nr1 = step(negRun0, { type: 'restart', seed: 402 }, CONTENT_PACK);
+    const nr2 = step(nr1, { type: 'restart', seed: 403 }, CONTENT_PACK);
+    const nr3 = step(nr2, { type: 'restart', seed: 404 }, CONTENT_PACK);
+    expect(nr1.party.members[0]!.maxHp).toBe(33);
+    expect(nr2.party.members[0]!.maxHp).toBe(33);
+    expect(nr3.party.members[0]!.maxHp).toBe(33);
+  });
+
+  it('[P2] applyDifficultyToEncounterSlot upper-clamps huge slot.levelScaleBp and extraShield before multiplying so 1e308 never overflows to Infinity', () => {
+    const hugeSlotPack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [
+        {
+          floorMin: 1,
+          floorMax: 1,
+          speciesId: 'corrode_moss',
+          weight: 10,
+          tier: 'common',
+          enemySlots: [
+            {
+              speciesId: 'corrode_moss',
+              row: 'front',
+              levelScaleBp: 1e308,
+              extraShield: 1e308,
+            },
+          ],
+        },
+      ],
+    };
+
+    const run = createRun(42, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: hugeSlotPack,
+      difficultyId: 'ashen',
+    });
+    const anchor = run.dungeon.encounters[0]?.pos ?? run.dungeon.stairsPos;
+    const battle = stepIntoEncounterNode(
+      run,
+      {
+        id: 'enc_verify_overflow',
+        speciesId: 'corrode_moss',
+        pos: anchor,
+        tier: 'common',
+        aiState: 'idle',
+        aggroRadius: 5,
+        resolved: false,
+      },
+      hugeSlotPack,
+    );
+
+    const foe = battle.battle!.enemies[0]!;
+    expect(Number.isFinite(foe.maxHp)).toBe(true);
+    expect(Number.isFinite(foe.atk)).toBe(true);
+    expect(Number.isFinite(foe.def)).toBe(true);
+    expect(Number.isFinite(foe.shield)).toBe(true);
+    expect(foe.powerScaleBp).toBe(50000);
+    expect(foe.shield).toBe(100000);
+    // stateHash must also succeed (throws on non-finite numbers)
+    expect(() => stateHash(battle)).not.toThrow();
+  });
+
+  it('[Nit] estimateStructuredSkillDamage keeps ember/corrode stacks synced when detonate_status precedes damage in effects[]', () => {
+    const customSkillPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        {
+          id: 'test_detonate_then_damage',
+          name: 'Detonate Then Strike',
+          description: 'test',
+          element: 'fire',
+          clan: 'ember',
+          trigger: 'active',
+          target: 'enemy_active',
+          effect: 'damage',
+          power: 160,
+          cost: { type: 'hp_pct', amount: 1000 },
+          effects: [
+            {
+              kind: 'detonate_status',
+              statusId: 'ember',
+              from: 'self',
+              consumeAll: true,
+              powerPerStack: 8,
+              bonusEffect: 'damage',
+            },
+            {
+              kind: 'damage',
+              power: 24,
+            },
+          ],
+        },
+      ],
+    };
+
+    const pinnedPack = withPinnedFloor1Encounter(customSkillPack, 'enc_f1_moss_candle');
+    const baseRun = createRun(42, {
+      starterParty: [{ speciesId: 'seal_stele' }],
+      content: pinnedPack,
+    });
+    const baseBattle = walkToFirstEncounter(baseRun, pinnedPack);
+    const activePlayer: CreatureInstance = {
+      ...baseBattle.party.members[0]!,
+      element: 'wood',
+      row: 'front',
+      hp: 300,
+      maxHp: 300,
+      shield: 0,
+      def: 8,
+      spd: 5,
+      skillIds: ['seal_bulwark'],
+      statuses: [],
+    };
+    const enemy: CreatureInstance = {
+      ...baseBattle.battle!.enemies[0]!,
+      uid: 'enemy_det_before_dmg',
+      speciesId: 'ember_candle',
+      element: 'fire',
+      clan: 'ember',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 24,
+      def: 10,
+      spd: 25,
+      charge: 1,
+      weakness: 0,
+      skillIds: ['test_detonate_then_damage'],
+      statuses: [{ id: 'ember', stacks: 4, duration: 3 }],
+      powerScaleBp: 10000,
+    };
+
+    const intents = buildEnemyIntents(
+      [enemy],
+      activePlayer,
+      1,
+      customSkillPack,
+      {},
+      1,
+      [activePlayer],
+    );
+    expect(intents[0]!.skillId).toBe('test_detonate_then_damage');
+
+    const battleState: RunState = {
+      ...baseBattle,
+      relics: [],
+      party: { ...baseBattle.party, activeIndex: 0, members: [activePlayer] },
+      battle: {
+        ...baseBattle.battle!,
+        turn: 1,
+        enemies: [enemy],
+        enemyIntents: intents,
+        skillCooldowns: {},
+      },
+    };
+    const afterTurn = step(battleState, { type: 'use_skill', skillIndex: 0 }, customSkillPack);
+    const actualDamage = afterTurn.lastEvents
+      .filter(
+        (ev) =>
+          ev.type === 'attack_resolved' &&
+          ev.actorUid === enemy.uid &&
+          ev.skillId === 'test_detonate_then_damage' &&
+          ev.targetUid === activePlayer.uid,
+      )
+      .reduce((sum, ev) => sum + (ev.type === 'attack_resolved' ? ev.damage + ev.blockedByShield : 0), 0);
+
+    expect(intents[0]!.estimatedDamage).toBe(actualDamage);
+  });
+});

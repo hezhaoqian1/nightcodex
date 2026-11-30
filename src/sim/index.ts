@@ -91,6 +91,8 @@ const MAX_DIFFICULTY_EXTRA_SHIELD = 1000;
 const MAX_DIFFICULTY_HOSTILITY_START = 500;
 const MIN_DIFFICULTY_MAX_FLOORS = 1;
 const MAX_DIFFICULTY_MAX_FLOORS = 12;
+const MAX_ENCOUNTER_SLOT_SCALE_BP = 50000;
+const MAX_ENCOUNTER_SLOT_EXTRA_SHIELD = 100000;
 
 interface ResolvedDifficultyProfile {
   readonly id: string;
@@ -1358,7 +1360,9 @@ function sanitizeStartingRelicIds(
     return [];
   }
   const validIds =
-    content !== undefined ? new Set<string>(content.relics.map((relic) => relic.id)) : undefined;
+    content !== undefined
+      ? new Set<string>(content.relics.map((relic) => relic.id.trim()))
+      : undefined;
   const result: string[] = [];
   for (const raw of rawIds) {
     if (typeof raw !== 'string') {
@@ -1439,7 +1443,7 @@ function resolveDifficultyProfile(
     typeof rawDifficultyId === 'string' && rawDifficultyId.trim().length > 0
       ? rawDifficultyId.trim()
       : DEFAULT_DIFFICULTY_ID;
-  if (isUnsafeCodexKey(normalizedId)) {
+  if (normalizedId === DEFAULT_DIFFICULTY_ID || isUnsafeCodexKey(normalizedId)) {
     return fallbackStandard;
   }
   const contentDiffs = content?.difficulties;
@@ -1466,17 +1470,23 @@ function applyDifficultyToEncounterSlot(
   }
   const baseScaleBp =
     typeof slot.levelScaleBp === 'number' && Number.isFinite(slot.levelScaleBp)
-      ? Math.max(1, Math.floor(slot.levelScaleBp))
+      ? Math.max(1, Math.min(MAX_ENCOUNTER_SLOT_SCALE_BP, Math.floor(slot.levelScaleBp)))
       : 10000;
   const scaledLevelScaleBp = Math.max(
     1,
-    Math.floor((baseScaleBp * difficulty.enemyScaleBp + 5000) / 10000),
+    Math.min(
+      MAX_ENCOUNTER_SLOT_SCALE_BP,
+      Math.floor((baseScaleBp * difficulty.enemyScaleBp + 5000) / 10000),
+    ),
   );
   const baseExtraShield =
     slot.extraShield !== undefined && Number.isFinite(slot.extraShield)
-      ? Math.max(0, Math.floor(slot.extraShield))
+      ? Math.max(0, Math.min(MAX_ENCOUNTER_SLOT_EXTRA_SHIELD, Math.floor(slot.extraShield)))
       : 0;
-  const totalExtraShield = baseExtraShield + difficulty.enemyExtraShield;
+  const totalExtraShield = Math.min(
+    MAX_ENCOUNTER_SLOT_EXTRA_SHIELD,
+    baseExtraShield + difficulty.enemyExtraShield,
+  );
   return {
     speciesId: slot.speciesId,
     row: slot.row,
@@ -1493,33 +1503,47 @@ function applyDifficultyToFallbackEnemy(
     return enemy;
   }
   const scaleBp = difficulty.enemyScaleBp;
+  const safeMaxHp = safeFiniteInt(enemy.maxHp, 1, MAX_SAFE_STAT);
+  const safeAtk = safeFiniteInt(enemy.atk, 1, MAX_SAFE_STAT);
+  const safeDef = safeFiniteInt(enemy.def, 0, MAX_SAFE_STAT);
+  const safeShield = safeFiniteInt(enemy.shield, 0, MAX_SAFE_STAT);
   const scaledMaxHp =
     scaleBp === 10000
-      ? enemy.maxHp
-      : Math.max(1, Math.floor((enemy.maxHp * scaleBp + 5000) / 10000));
+      ? safeMaxHp
+      : Math.max(1, Math.min(MAX_SAFE_STAT, Math.floor((safeMaxHp * scaleBp + 5000) / 10000)));
   const scaledAtk =
     scaleBp === 10000
-      ? enemy.atk
-      : Math.max(1, Math.floor((enemy.atk * scaleBp + 5000) / 10000));
+      ? safeAtk
+      : Math.max(1, Math.min(MAX_SAFE_STAT, Math.floor((safeAtk * scaleBp + 5000) / 10000)));
   const scaledDef =
     scaleBp === 10000
-      ? enemy.def
-      : Math.max(0, Math.floor((enemy.def * scaleBp + 5000) / 10000));
+      ? safeDef
+      : Math.max(0, Math.min(MAX_SAFE_STAT, Math.floor((safeDef * scaleBp + 5000) / 10000)));
   const baseScaledShield =
-    scaleBp === 10000 ? enemy.shield : Math.floor((enemy.shield * scaleBp + 5000) / 10000);
-  const scaledShield = Math.max(0, baseScaledShield + difficulty.enemyExtraShield);
+    scaleBp === 10000
+      ? safeShield
+      : Math.min(MAX_SAFE_STAT, Math.floor((safeShield * scaleBp + 5000) / 10000));
+  const scaledShield = Math.max(
+    0,
+    Math.min(MAX_SAFE_STAT, baseScaledShield + difficulty.enemyExtraShield),
+  );
   const basePowerScaleBp =
     enemy.powerScaleBp !== undefined &&
     Number.isFinite(enemy.powerScaleBp) &&
     enemy.powerScaleBp > 0
-      ? Math.floor(enemy.powerScaleBp)
+      ? Math.max(1, Math.min(MAX_ENCOUNTER_SLOT_SCALE_BP, Math.floor(enemy.powerScaleBp)))
       : 10000;
   const scaledPowerScaleBp = Math.max(
     1,
-    Math.floor((basePowerScaleBp * scaleBp + 5000) / 10000),
+    Math.min(
+      MAX_ENCOUNTER_SLOT_SCALE_BP,
+      Math.floor((basePowerScaleBp * scaleBp + 5000) / 10000),
+    ),
   );
+  const { powerScaleBp: _prevPowerScaleBp, ...enemyBase } = enemy;
+  void _prevPowerScaleBp;
   return {
-    ...enemy,
+    ...enemyBase,
     hp: scaledMaxHp,
     maxHp: scaledMaxHp,
     atk: scaledAtk,
@@ -2642,34 +2666,59 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         content?.species.length,
       );
       const sourceMembers = state.party.members.slice(0, 3);
+      const rebuiltFromBaseFlags: boolean[] = [];
       const members: CreatureInstance[] =
         sourceMembers.length > 0
-          ? sourceMembers.map((member, index) =>
-              resetCreatureForRestart(
+          ? sourceMembers.map((member, index) => {
+              rebuiltFromBaseFlags.push(
+                content?.species.some((s) => s.id === member.speciesId) === true,
+              );
+              return resetCreatureForRestart(
                 member,
                 cursor.nextUint32(),
                 index,
                 content,
                 carriedCodexBonusBp,
-              ),
-            )
-          : [
-              createStarterCreature(
-                { speciesId: content?.species[0]?.id ?? 'starter_echo' },
-                cursor.nextUint32(),
-                0,
-                content,
-                carriedCodexBonusBp,
-              ),
-            ];
+              );
+            })
+          : (() => {
+              rebuiltFromBaseFlags.push(true);
+              return [
+                createStarterCreature(
+                  { speciesId: content?.species[0]?.id ?? 'starter_echo' },
+                  cursor.nextUint32(),
+                  0,
+                  content,
+                  carriedCodexBonusBp,
+                ),
+              ];
+            })();
 
       const difficulty = resolveDifficultyProfile(state.difficultyId, content);
       const startingRelicIds = sanitizeStartingRelicIds(state.startingRelicIds, content);
       const startingRelics = createStartingRelicInstances(startingRelicIds);
-      let party = createInitialParty(members);
-      for (const relicId of startingRelicIds) {
-        party = applyRelicPickupMaxHpMod(party, relicId, content);
-      }
+      const priorActiveRelicIds = new Set<string>(
+        state.relics.filter((r) => r.active).map((r) => r.id.trim()),
+      );
+      const scaledMembers =
+        startingRelicIds.length > 0
+          ? members.map((member, idx) => {
+              const rebuiltFromBase = rebuiltFromBaseFlags[idx] === true;
+              let singleParty: PartyState = {
+                members: [member],
+                activeIndex: 0,
+                maxSize: 3,
+              };
+              for (const relicId of startingRelicIds) {
+                if (!rebuiltFromBase && priorActiveRelicIds.has(relicId)) {
+                  continue;
+                }
+                singleParty = applyRelicPickupMaxHpMod(singleParty, relicId, content);
+              }
+              return singleParty.members[0] ?? member;
+            })
+          : members;
+      const party = createInitialParty(scaledMembers);
       const restartRelicProfile = computeRelicCombatProfile(startingRelics, party, content);
 
       const dungeon = generateDungeonFloor(
