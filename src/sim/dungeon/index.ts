@@ -54,6 +54,7 @@ export type {
   ValidateDungeonOptions,
 } from './validator';
 export {
+  advanceCorrodeTide,
   advancePatrolLanterns,
   applyPatrolLanternVisibility,
   BASE_BOSS_AGGRO_RADIUS,

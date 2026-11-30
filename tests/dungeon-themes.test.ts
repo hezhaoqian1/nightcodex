@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import * as dungeonBarrel from '../src/sim/dungeon';
 import { updateFloorVisibility } from '../src/sim/dungeon/fov';
 import { generateDungeonFloor } from '../src/sim/dungeon/generator';
 import { advanceEncounters, movePlayer } from '../src/sim/dungeon/movement';
@@ -11,6 +12,7 @@ import {
   FLOOR_STRUCTURAL_PROFILES,
   MAX_VISION_RADIUS,
   MIN_VISION_RADIUS,
+  advanceCorrodeTide,
   advancePatrolLanterns,
   applyPatrolLanternVisibility,
   buildCorrodeTideMask,
@@ -35,6 +37,7 @@ import type {
   SanctuaryNode,
   ShrineNode,
   TileKind,
+  TrapNode,
   VaultNode,
 } from '../src/sim/dungeon/types';
 
@@ -88,6 +91,7 @@ interface GridBuilder {
     readonly shrines?: readonly ShrineNode[];
     readonly sanctuaries?: readonly SanctuaryNode[];
     readonly vaults?: readonly VaultNode[];
+    readonly traps?: readonly TrapNode[];
     readonly visionRadius?: number;
     readonly visible?: readonly boolean[];
     readonly explored?: readonly boolean[];
@@ -173,6 +177,7 @@ function createGridBuilder(width: number, height: number): GridBuilder {
         shrines: opts.shrines ?? [],
         sanctuaries: opts.sanctuaries ?? [],
         vaults: opts.vaults ?? [],
+        ...(opts.traps !== undefined ? { traps: opts.traps } : {}),
         visionRadius: opts.visionRadius ?? profile.baseVisionRadius,
         visible: opts.visible ?? new Array<boolean>(total).fill(false),
         explored: opts.explored ?? new Array<boolean>(total).fill(false),
@@ -539,6 +544,135 @@ function countDryCorridorLoops(
   }
 
   return loops;
+}
+
+function buildActiveTrapMask(floor: DungeonFloor): boolean[] {
+  const { width, height } = floor;
+  const trapMask = new Array<boolean>(width * height).fill(false);
+  for (const trap of floor.traps ?? []) {
+    if (trap.triggered || trap.disarmed) continue;
+    const { x, y } = trap.pos;
+    if (
+      Number.isInteger(x) &&
+      Number.isInteger(y) &&
+      x >= 0 &&
+      x < width &&
+      y >= 0 &&
+      y < height
+    ) {
+      trapMask[y * width + x] = true;
+    }
+  }
+  return trapMask;
+}
+
+function combineHazardMasks(
+  a: readonly boolean[],
+  b: readonly boolean[],
+): boolean[] {
+  const len = Math.max(a.length, b.length);
+  const out = new Array<boolean>(len).fill(false);
+  for (let i = 0; i < len; i++) {
+    out[i] = a[i] === true || b[i] === true;
+  }
+  return out;
+}
+
+function computeSafeDryReachable(
+  floor: DungeonFloor,
+  floodedMask: readonly boolean[],
+  activeTrapMask: readonly boolean[],
+): Uint8Array {
+  const { width, height, tiles, playerPos } = floor;
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const startIdx = playerPos.y * width + playerPos.x;
+  if (
+    !Number.isInteger(playerPos.x) ||
+    !Number.isInteger(playerPos.y) ||
+    playerPos.x < 0 ||
+    playerPos.x >= width ||
+    playerPos.y < 0 ||
+    playerPos.y >= height
+  ) {
+    return visited;
+  }
+  const startTile = tiles[startIdx];
+  if (
+    startTile === undefined ||
+    startTile === 'wall' ||
+    floodedMask[startIdx] === true ||
+    activeTrapMask[startIdx] === true
+  ) {
+    return visited;
+  }
+
+  const dirs = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ] as const;
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  visited[startIdx] = 1;
+  queue[tail++] = startIdx;
+
+  while (head < tail) {
+    const cur = queue[head++]!;
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    for (const [dx, dy] of dirs) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const nxt = ny * width + nx;
+      if (visited[nxt] === 1) continue;
+      const nt = tiles[nxt];
+      if (
+        nt !== undefined &&
+        nt !== 'wall' &&
+        floodedMask[nxt] !== true &&
+        activeTrapMask[nxt] !== true
+      ) {
+        visited[nxt] = 1;
+        queue[tail++] = nxt;
+      }
+    }
+  }
+
+  return visited;
+}
+
+function assertSafeDryWalkableConnectivity(
+  floor: DungeonFloor,
+  floodedMask: readonly boolean[],
+): void {
+  const activeTrapMask = buildActiveTrapMask(floor);
+  const { width, height, tiles } = floor;
+  const total = width * height;
+
+  // 1. No active trap tile may ever be flooded.
+  for (let i = 0; i < total; i++) {
+    if (activeTrapMask[i]) {
+      expect(floodedMask[i], `Active trap at idx ${i} must never flood`).toBe(false);
+    }
+  }
+
+  // 2. Every walkable tile in G \ (activeTraps U floodedTiles) must be reachable from playerPos.
+  const reachable = computeSafeDryReachable(floor, floodedMask, activeTrapMask);
+  let safeCount = 0;
+  let reachedCount = 0;
+  for (let i = 0; i < total; i++) {
+    const t = tiles[i];
+    if (t !== undefined && t !== 'wall' && floodedMask[i] !== true && activeTrapMask[i] !== true) {
+      safeCount++;
+      if (reachable[i] === 1) reachedCount++;
+    }
+  }
+  expect(safeCount).toBeGreaterThan(0);
+  expect(reachedCount).toBe(safeCount);
 }
 
 // =============================================================================
@@ -2139,6 +2273,1227 @@ describe('4F Corrode Tide (蚀潮漫阶)', () => {
       expect(getMaxFloodedCorridorRun(multiEncFloor, multiEncMask)).toBeLessThanOrEqual(2);
       assertDryWalkableConnectivity(multiEncFloor, multiEncMask);
     }
+  });
+
+  it('[P1-Finding#3] keeps 4F tide mask stable when playerPos or chasing encounters move onto flooded tiles and steps immutably via advanceCorrodeTide', () => {
+    // 1. Synthetic 4F floor: moving playerPos onto a known flooded tile without passing existingMask
+    //    must preserve the exact Turn-0 mask and report isTileUnderCorrodeTide === true at playerPos.
+    const { floor: synthFloor } = buildMultiRoomFloor(4);
+    deepFreeze(synthFloor);
+    const synthBaseMask = buildCorrodeTideMask(synthFloor);
+    const synthFloodedIdx = synthBaseMask.findIndex((v) => v === true);
+    expect(synthFloodedIdx).toBeGreaterThanOrEqual(0);
+    const sfx = synthFloodedIdx % synthFloor.width;
+    const sfy = (synthFloodedIdx - sfx) / synthFloor.width;
+
+    const movedSynthFloor: DungeonFloor = deepFreeze({
+      ...synthFloor,
+      playerPos: { x: sfx, y: sfy },
+    });
+    const movedSynthTide = evaluateCorrodeTide(movedSynthFloor, 3);
+    expect(movedSynthTide.phase).toBe('surge');
+    expect(movedSynthTide.floodedMask).toEqual(synthBaseMask);
+    expect(
+      isTileUnderCorrodeTide(
+        movedSynthTide,
+        movedSynthFloor.playerPos.x,
+        movedSynthFloor.playerPos.y,
+        movedSynthFloor.width,
+      ),
+    ).toBe(true);
+
+    // 2. Procedural 4F floor: moving playerPos onto a flooded tile without existingMask keeps the
+    //    exact same mask and triggers surge hazard under playerPos.
+    const procFloor = deepFreeze(
+      generateDungeonFloor(createDeterministicTestRng(42), {
+        floorIndex: 4,
+        useFloorProfile: true,
+      }),
+    );
+    const procBaseMask = buildCorrodeTideMask(procFloor);
+    const procFloodedIdx = procBaseMask.findIndex((v) => v === true);
+    expect(procFloodedIdx).toBeGreaterThanOrEqual(0);
+    const pfx = procFloodedIdx % procFloor.width;
+    const pfy = (procFloodedIdx - pfx) / procFloor.width;
+
+    const movedProcFloor: DungeonFloor = deepFreeze({
+      ...procFloor,
+      playerPos: { x: pfx, y: pfy },
+    });
+    const movedProcTide = evaluateCorrodeTide(movedProcFloor, 3);
+    expect(movedProcTide.floodedMask).toEqual(procBaseMask);
+    expect(
+      isTileUnderCorrodeTide(
+        movedProcTide,
+        movedProcFloor.playerPos.x,
+        movedProcFloor.playerPos.y,
+        movedProcFloor.width,
+      ),
+    ).toBe(true);
+
+    // 3. Spawn room with a pillar (wall) or OOB center falls back to the first walkable tile in
+    //    that spawn room instead of re-protecting moved playerPos.
+    const gPillarSpawn = createGridBuilder(16, 9);
+    const pSpawn = gPillarSpawn.carveRoom(0, 1, 1, 5, 5, 'spawn');
+    const pStairs = gPillarSpawn.carveRoom(1, 10, 1, 5, 5, 'stairs');
+    gPillarSpawn.carveCorridorH(6, 9, 2);
+    gPillarSpawn.carveCorridorH(6, 9, 4);
+    gPillarSpawn.setTile(pSpawn.center.x, pSpawn.center.y, 'wall');
+    const pillarSpawnBase = deepFreeze(
+      gPillarSpawn.buildFloor({
+        floorIndex: 4,
+        playerPos: { x: pSpawn.x, y: pSpawn.y },
+        stairsPos: pStairs.center,
+      }),
+    );
+    const pillarSpawnMask = buildCorrodeTideMask(pillarSpawnBase);
+    expect(pillarSpawnMask[pSpawn.y * pillarSpawnBase.width + pSpawn.x]).toBe(false);
+    const pillarFloodIdx = pillarSpawnMask.findIndex((v) => v === true);
+    expect(pillarFloodIdx).toBeGreaterThanOrEqual(0);
+    const pbx = pillarFloodIdx % pillarSpawnBase.width;
+    const pby = (pillarFloodIdx - pbx) / pillarSpawnBase.width;
+    const pillarMovedTide = evaluateCorrodeTide(
+      deepFreeze({ ...pillarSpawnBase, playerPos: { x: pbx, y: pby } }),
+      3,
+    );
+    expect(pillarMovedTide.floodedMask).toEqual(pillarSpawnMask);
+    expect(isTileUnderCorrodeTide(pillarMovedTide, pbx, pby, pillarSpawnBase.width)).toBe(true);
+
+    // 3b. Spawn room with OOB center and valid bounds also falls back to first walkable spawn tile.
+    const oobCenterSpawnFloor: DungeonFloor = deepFreeze({
+      ...pillarSpawnBase,
+      rooms: pillarSpawnBase.rooms.map((r) =>
+        r.kind === 'spawn' ? { ...r, center: { x: -9, y: -9 } } : r,
+      ),
+      playerPos: { x: pbx, y: pby },
+    });
+    const oobCenterTide = evaluateCorrodeTide(oobCenterSpawnFloor, 3);
+    expect(oobCenterTide.floodedMask).toEqual(pillarSpawnMask);
+    expect(isTileUnderCorrodeTide(oobCenterTide, pbx, pby, oobCenterSpawnFloor.width)).toBe(true);
+
+    // 3c. Roomless synthetic 4F floor (or floor with only invalid/all-wall spawn room) still
+    //     falls back to protecting floor.playerPos.
+    const gRoomless = createGridBuilder(7, 7);
+    for (let y = 1; y <= 5; y++) {
+      for (let x = 1; x <= 5; x++) {
+        gRoomless.setTile(x, y, 'floor');
+      }
+    }
+    const roomlessFloor = deepFreeze(
+      gRoomless.buildFloor({
+        floorIndex: 4,
+        playerPos: { x: 3, y: 3 },
+        stairsPos: { x: 5, y: 5 },
+      }),
+    );
+    expect(buildCorrodeTideMask(roomlessFloor)[3 * 7 + 3]).toBe(false);
+
+    const invalidSpawnRoomFloor: DungeonFloor = deepFreeze({
+      ...roomlessFloor,
+      rooms: [
+        {
+          id: 0,
+          x: 0,
+          y: 0,
+          width: 1,
+          height: 1,
+          center: { x: 0, y: 0 }, // solid wall tile
+          kind: 'spawn',
+        },
+      ],
+    });
+    expect(buildCorrodeTideMask(invalidSpawnRoomFloor)[3 * 7 + 3]).toBe(false);
+
+    // 4. Chasing encounters walking onto flooded tiles must NOT dry them out, while Turn-0
+    //    idle encounters stay 100% protected.
+    const floodedIndices: number[] = [];
+    for (let i = 0; i < synthBaseMask.length; i++) {
+      if (synthBaseMask[i]) floodedIndices.push(i);
+    }
+    expect(floodedIndices.length).toBeGreaterThanOrEqual(3);
+    const chaseIdxA = floodedIndices[0]!;
+    const chaseIdxB = floodedIndices[Math.floor(floodedIndices.length / 2)]!;
+    const idleIdx = floodedIndices[floodedIndices.length - 1]!;
+    const toPoint = (idx: number, w: number): Point => ({
+      x: idx % w,
+      y: Math.trunc(idx / w),
+    });
+
+    const chasingOnlyFloor: DungeonFloor = deepFreeze({
+      ...synthFloor,
+      encounters: [
+        {
+          id: 'enc_chasing_a',
+          speciesId: 'tide_stalker',
+          pos: toPoint(chaseIdxA, synthFloor.width),
+          tier: 'common',
+          aiState: 'chasing',
+          aggroRadius: 6,
+          resolved: false,
+        },
+        {
+          id: 'enc_chasing_b',
+          speciesId: 'aqueduct_elite',
+          pos: toPoint(chaseIdxB, synthFloor.width),
+          tier: 'elite',
+          aiState: 'chasing',
+          aggroRadius: 6,
+          resolved: false,
+        },
+      ],
+    });
+    const chasingOnlyMask = buildCorrodeTideMask(chasingOnlyFloor);
+    expect(chasingOnlyMask).toEqual(synthBaseMask);
+    expect(chasingOnlyMask[chaseIdxA]).toBe(true);
+    expect(chasingOnlyMask[chaseIdxB]).toBe(true);
+
+    const mixedAiFloor: DungeonFloor = deepFreeze({
+      ...chasingOnlyFloor,
+      encounters: [
+        ...chasingOnlyFloor.encounters,
+        {
+          id: 'enc_idle_turn0',
+          speciesId: 'tide_stalker',
+          pos: toPoint(idleIdx, synthFloor.width),
+          tier: 'common',
+          aiState: 'idle',
+          aggroRadius: 6,
+          resolved: false,
+        },
+      ],
+    });
+    const mixedAiMask = buildCorrodeTideMask(mixedAiFloor);
+    expect(mixedAiMask[chaseIdxA]).toBe(true);
+    expect(mixedAiMask[chaseIdxB]).toBe(true);
+    expect(mixedAiMask[idleIdx]).toBe(false);
+
+    // 5. advanceCorrodeTide carries Turn-0 floodedMask verbatim across turns 0 -> 1 -> 2 -> 3 -> 4
+    //    with zero unwarned flips even as floor encounters chase or resolve, preserves reference
+    //    identity on no-op turns, and normalizes degenerate turn inputs.
+    const state0 = deepFreeze(evaluateCorrodeTide(procFloor, 0));
+    const observedPhases: string[] = [state0.phase];
+    let curState = state0;
+
+    // No-op turn preserves exact object identity (including -0, fractional 0.9, and NaN)
+    expect(advanceCorrodeTide(state0, 0)).toBe(state0);
+    expect(advanceCorrodeTide(state0, -0)).toBe(state0);
+    expect(advanceCorrodeTide(state0, 0.9)).toBe(state0);
+    expect(advanceCorrodeTide(state0, Number.NaN)).toBe(state0);
+
+    for (const nextTurn of [1, 2, 3, 4]) {
+      const nextState = deepFreeze(advanceCorrodeTide(curState, nextTurn));
+      expect(nextState.turn).toBe(nextTurn);
+      expect(nextState.period).toBe(4);
+      expect(nextState.floodedMask).toBe(state0.floodedMask);
+      expect(nextState.floodedMask).toEqual(procBaseMask);
+      expect(advanceCorrodeTide(nextState, nextTurn)).toBe(nextState);
+      observedPhases.push(nextState.phase);
+      curState = nextState;
+    }
+    expect(observedPhases).toEqual(['calm', 'calm', 'warning', 'surge', 'calm']);
+
+    // Negative turn, stale-phase repair, -0 normalization, & non-4F floor state handling
+    const negSurge = advanceCorrodeTide(state0, -1);
+    expect(negSurge.turn).toBe(-1);
+    expect(negSurge.phase).toBe('surge');
+    expect(negSurge.floodedMask).toBe(state0.floodedMask);
+
+    const negZeroState = deepFreeze({
+      period: 4,
+      turn: -0,
+      phase: 'calm' as const,
+      floodedMask: state0.floodedMask,
+    });
+    const normalizedZero = advanceCorrodeTide(negZeroState, 0);
+    expect(Object.is(normalizedZero.turn, 0)).toBe(true);
+    expect(normalizedZero.floodedMask).toBe(state0.floodedMask);
+
+    const stalePhaseState = deepFreeze({
+      period: 4,
+      turn: 3,
+      phase: 'calm' as const,
+      floodedMask: state0.floodedMask,
+    });
+    const repairedPhase = advanceCorrodeTide(stalePhaseState, 3);
+    expect(repairedPhase.phase).toBe('surge');
+    expect(repairedPhase.floodedMask).toBe(state0.floodedMask);
+
+    // Mid-run encounter state changes (idle -> chasing -> resolved) never alter the mask
+    // carried by advanceCorrodeTide across turns.
+    const floorWithResolvedAndChasing: DungeonFloor = deepFreeze({
+      ...procFloor,
+      playerPos: { x: pfx, y: pfy },
+      encounters: procFloor.encounters.map((enc, idx) =>
+        idx === 0
+          ? { ...enc, pos: { x: pfx, y: pfy }, aiState: 'chasing' as const }
+          : { ...enc, resolved: true },
+      ),
+    });
+    const steppedSurge = advanceCorrodeTide(state0, 3);
+    expect(steppedSurge.floodedMask).toBe(state0.floodedMask);
+    expect(
+      isTileUnderCorrodeTide(
+        steppedSurge,
+        floorWithResolvedAndChasing.playerPos.x,
+        floorWithResolvedAndChasing.playerPos.y,
+        floorWithResolvedAndChasing.width,
+      ),
+    ).toBe(true);
+
+    // Procedural 4F chasing enemy on a flooded tile must NOT dry out that tile even on fresh mask build.
+    const procChasingOnly: DungeonFloor = deepFreeze({
+      ...procFloor,
+      encounters: [
+        ...procFloor.encounters,
+        {
+          id: 'proc_chasing_on_flood',
+          speciesId: 'tide_stalker',
+          pos: { x: pfx, y: pfy },
+          tier: 'common',
+          aiState: 'chasing',
+          aggroRadius: 6,
+          resolved: false,
+        },
+      ],
+    });
+    expect(buildCorrodeTideMask(procChasingOnly)[procFloodedIdx]).toBe(true);
+
+    const floor1State = deepFreeze(evaluateCorrodeTide(buildMultiRoomFloor(1).floor, 0));
+    expect(advanceCorrodeTide(floor1State, 0)).toBe(floor1State);
+    const floor1Turn3 = advanceCorrodeTide(floor1State, 3);
+    expect(floor1Turn3.phase).toBe('calm');
+    expect(floor1Turn3.turn).toBe(3);
+    expect(floor1Turn3.floodedMask).toBe(floor1State.floodedMask);
+  });
+
+  it('[P2-Finding#6] varies 4F room drainage orientations and corridor start offsets while preserving room-permutation invariance and 500-seed procedural invariants', () => {
+    // 1. Across 100 procedural 4F floors (useFloorProfile: true), verify diverse room drainage
+    //    patterns (horizontal center, vertical channel, offset side channel, staggered twin basins)
+    //    AND corridor start-offset variety (not pinned 100% to NW-most seg[0]).
+    let horizontalCenterRooms = 0;
+    let verticalChannelRooms = 0;
+    let offsetSideChannelRooms = 0;
+    let twinBasinRooms = 0;
+    let tallerRoomsObserved = 0;
+    let tallerRoomsHorizontalOnly = 0;
+
+    let corridorStartsAtSeg0 = 0;
+    let corridorStartsAwayFromSeg0 = 0;
+
+    const dirs = [
+      [0, -1],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+    ] as const;
+
+    for (let seed = 1; seed <= 100; seed++) {
+      const floor = deepFreeze(
+        generateDungeonFloor(createDeterministicTestRng(seed), {
+          floorIndex: 4,
+          useFloorProfile: true,
+        }),
+      );
+      const mask = buildCorrodeTideMask(floor);
+
+      // Room-order permutation invariance across first 25 procedural 4F floors
+      if (seed <= 25) {
+        const shuffledRooms = [...floor.rooms].sort(
+          (a, b) => ((b.id * 7 + seed) % 13) - ((a.id * 7 + seed) % 13),
+        );
+        const shuffledFloor = deepFreeze({
+          ...floor,
+          rooms: shuffledRooms,
+        });
+        expect(buildCorrodeTideMask(shuffledFloor)).toEqual(mask);
+      }
+
+      // Classify room interior drainage orientations
+      for (const room of floor.rooms) {
+        const minX = Math.max(0, Math.floor(room.x));
+        const maxX = Math.min(floor.width - 1, Math.floor(room.x + room.width) - 1);
+        const minY = Math.max(0, Math.floor(room.y));
+        const maxY = Math.min(floor.height - 1, Math.floor(room.y + room.height) - 1);
+        const rw = maxX - minX + 1;
+        const rh = maxY - minY + 1;
+        if (rw < 4 || rh < 4) continue;
+
+        const floodedInterior: Point[] = [];
+        for (let y = minY + 1; y <= maxY - 1; y++) {
+          for (let x = minX + 1; x <= maxX - 1; x++) {
+            const idx = y * floor.width + x;
+            if (floor.tiles[idx] === 'floor' && mask[idx] === true) {
+              floodedInterior.push({ x, y });
+            }
+          }
+        }
+        if (floodedInterior.length === 0) continue;
+
+        const xs = new Set(floodedInterior.map((p) => p.x));
+        const ys = new Set(floodedInterior.map((p) => p.y));
+        const centerY = minY + Math.floor(rh / 2);
+
+        if (rh > rw) {
+          tallerRoomsObserved++;
+          if (ys.size === 1 && xs.size >= 2) {
+            tallerRoomsHorizontalOnly++;
+          }
+        }
+
+        if (xs.size === 1 && ys.size >= 2) {
+          verticalChannelRooms++;
+        } else if (ys.size === 1 && xs.size >= 2) {
+          const rowY = floodedInterior[0]!.y;
+          if (rowY === centerY) {
+            horizontalCenterRooms++;
+          } else if (rowY === minY + 1 || rowY === maxY - 1) {
+            offsetSideChannelRooms++;
+          }
+        } else if (floodedInterior.length === 2 && xs.size === 2 && ys.size === 2) {
+          const [a, b] = floodedInterior;
+          const isOppositeQuadrants =
+            (a!.x === minX + 1 && a!.y === minY + 1 && b!.x === maxX - 1 && b!.y === maxY - 1) ||
+            (a!.x === maxX - 1 && a!.y === minY + 1 && b!.x === minX + 1 && b!.y === maxY - 1);
+          if (isOppositeQuadrants) {
+            twinBasinRooms++;
+          }
+        }
+      }
+
+      // Inspect Pass-1 corridor segment flood start positions (segments of length >= 3)
+      const corrVisited = new Uint8Array(floor.width * floor.height);
+      for (let i = 0; i < floor.tiles.length; i++) {
+        if (floor.tiles[i] !== 'corridor' || corrVisited[i] === 1) continue;
+        const seg: number[] = [i];
+        corrVisited[i] = 1;
+        let head = 0;
+        while (head < seg.length) {
+          const cur = seg[head++]!;
+          const cx = cur % floor.width;
+          const cy = (cur - cx) / floor.width;
+          for (const [dx, dy] of dirs) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx < 0 || nx >= floor.width || ny < 0 || ny >= floor.height) continue;
+            const nxt = ny * floor.width + nx;
+            if (floor.tiles[nxt] === 'corridor' && corrVisited[nxt] === 0) {
+              corrVisited[nxt] = 1;
+              seg.push(nxt);
+            }
+          }
+        }
+        if (seg.length >= 3 && seg.some((idx) => mask[idx] === true)) {
+          if (mask[seg[0]!] === true) {
+            corridorStartsAtSeg0++;
+          } else {
+            corridorStartsAwayFromSeg0++;
+          }
+        }
+      }
+    }
+
+    expect(horizontalCenterRooms).toBeGreaterThan(0);
+    expect(verticalChannelRooms).toBeGreaterThan(0);
+    expect(offsetSideChannelRooms).toBeGreaterThan(0);
+    expect(twinBasinRooms).toBeGreaterThan(0);
+    expect(tallerRoomsObserved).toBeGreaterThan(0);
+    expect(tallerRoomsHorizontalOnly).toBe(0);
+    expect(corridorStartsAtSeg0).toBeGreaterThan(0);
+    expect(corridorStartsAwayFromSeg0).toBeGreaterThan(0);
+
+    // 2. Synthetic rh >= 8 even-height chambers never trap dry interior tiles with 0 dry neighbors.
+    const gTall = createGridBuilder(28, 14);
+    const tallA = gTall.carveRoom(0, 1, 1, 10, 8, 'spawn'); // rh = 8 (even)
+    const tallB = gTall.carveRoom(1, 13, 1, 8, 8, 'normal'); // 8x8 (even)
+    const tallC = gTall.carveRoom(2, 22, 1, 5, 10, 'stairs'); // 5x10 (rh = 10 > rw)
+    gTall.carveCorridorH(11, 12, 3);
+    gTall.carveCorridorH(11, 12, 6);
+    gTall.carveCorridorH(21, 21, 4);
+    gTall.carveCorridorH(21, 21, 7);
+    const tallFloor = deepFreeze(
+      gTall.buildFloor({
+        floorIndex: 4,
+        playerPos: tallA.center,
+        stairsPos: tallC.center,
+      }),
+    );
+    expect(tallB.height).toBe(8);
+    const tallMask = buildCorrodeTideMask(tallFloor);
+    assertDryWalkableConnectivity(tallFloor, tallMask);
+    for (const room of tallFloor.rooms) {
+      for (let y = room.y; y < room.y + room.height; y++) {
+        for (let x = room.x; x < room.x + room.width; x++) {
+          const idx = y * tallFloor.width + x;
+          if (tallFloor.tiles[idx] === 'wall' || tallMask[idx] === true) continue;
+          let dryNeighbors = 0;
+          for (const [dx, dy] of dirs) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || nx >= tallFloor.width || ny < 0 || ny >= tallFloor.height) continue;
+            const nIdx = ny * tallFloor.width + nx;
+            if (tallFloor.tiles[nIdx] !== 'wall' && tallMask[nIdx] !== true) {
+              dryNeighbors++;
+            }
+          }
+          expect(
+            dryNeighbors,
+            `Dry room tile (${x},${y}) in tall chamber must retain >= 2 dry cardinal neighbors`,
+          ).toBeGreaterThanOrEqual(2);
+        }
+      }
+    }
+
+    // 3. 500-seed procedural 4F invariant sweep (useFloorProfile: true):
+    //    0 multi-loop collapses, max corridor flood run <= 2, 0 disconnected dry tiles,
+    //    0 flooded Turn-0 idle encounters, >= 60% dry walkable tiles per room.
+    for (let seed = 1; seed <= 500; seed++) {
+      const floor = generateDungeonFloor(createDeterministicTestRng(seed), {
+        floorIndex: 4,
+        useFloorProfile: true,
+      });
+      const allDry = new Array<boolean>(floor.width * floor.height).fill(false);
+      const baseLoops = countDryCorridorLoops(floor, allDry);
+      const mask = buildCorrodeTideMask(floor);
+      const dryLoops = countDryCorridorLoops(floor, mask);
+
+      if (baseLoops >= 2) {
+        expect(
+          dryLoops,
+          `4F seed ${seed} (baseLoops=${baseLoops}) must retain >= 1 dry flanking loop`,
+        ).toBeGreaterThanOrEqual(1);
+      }
+      expect(getMaxFloodedCorridorRun(floor, mask)).toBeLessThanOrEqual(2);
+      expect(getMaxFloodedWalkableCompTouchingCorridor(floor, mask)).toBeLessThanOrEqual(2);
+
+      for (const enc of floor.encounters) {
+        if (!enc.resolved && enc.aiState === 'idle') {
+          expect(
+            mask[enc.pos.y * floor.width + enc.pos.x],
+            `4F seed ${seed} Turn-0 idle encounter ${enc.id} must never flood`,
+          ).toBe(false);
+        }
+      }
+
+      for (const room of floor.rooms) {
+        let walkable = 0;
+        let dry = 0;
+        for (let y = room.y; y < room.y + room.height; y++) {
+          for (let x = room.x; x < room.x + room.width; x++) {
+            const idx = y * floor.width + x;
+            if (floor.tiles[idx] !== 'wall') {
+              walkable++;
+              if (!mask[idx]) dry++;
+            }
+          }
+        }
+        expect(dry).toBeGreaterThanOrEqual(Math.max(1, Math.ceil(walkable * 0.6)));
+      }
+
+      assertDryWalkableConnectivity(floor, mask);
+    }
+  });
+
+  it('[P1-6ff0e6c3] protects active traps, preserves G \\ (activeTraps U floodedTiles) connectivity on minimal 11x5 2-corridor loops, and handles trap edge cases', () => {
+    // Minimal 11x5 synthetic 2-corridor loop:
+    //   Room 0 (spawn, 3x3 at x=1..3, y=1..3) <-> Room 1 (stairs, 3x3 at x=7..9, y=1..3)
+    //   Corridor A (north): (4,1), (5,1), (6,1)
+    //   Corridor B (south): (4,3), (5,3), (6,3)
+    const buildLoop11x5 = (traps?: readonly TrapNode[]): DungeonFloor => {
+      const g = createGridBuilder(11, 5);
+      const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+      const rStairs = g.carveRoom(1, 7, 1, 3, 3, 'stairs');
+      g.carveCorridorH(4, 6, 1); // Corridor A
+      g.carveCorridorH(4, 6, 3); // Corridor B
+      return deepFreeze(
+        g.buildFloor({
+          floorIndex: 4,
+          playerPos: rSpawn.center,
+          stairsPos: rStairs.center,
+          ...(traps !== undefined ? { traps } : {}),
+        }),
+      );
+    };
+
+    const baselineFloor = buildLoop11x5();
+    const baselineMask = buildCorrodeTideMask(baselineFloor);
+    // Baseline sanity: Corridor A floods (including (5,1)), Corridor B remains dry.
+    expect(baselineMask[1 * 11 + 5]).toBe(true);
+    expect([4, 5, 6].some((x) => baselineMask[3 * 11 + x])).toBe(false);
+    // Undefined traps === empty traps array
+    expect(buildCorrodeTideMask(buildLoop11x5([]))).toEqual(baselineMask);
+
+    // Case A: Active trap directly on Corridor A tile (5, 1) -> MUST NOT flood!
+    const caseAFloor = buildLoop11x5([
+      {
+        id: 'trap_corridor_a',
+        pos: { x: 5, y: 1 },
+        kind: 'corrode_snare',
+        triggered: false,
+        disarmed: false,
+        visible: true,
+      },
+    ]);
+    const caseAMask = buildCorrodeTideMask(caseAFloor);
+    expect(
+      caseAMask[1 * 11 + 5],
+      'Case A: active trap on Corridor A must never be flooded',
+    ).toBe(false);
+    expect(getMaxFloodedCorridorRun(caseAFloor, caseAMask)).toBeLessThanOrEqual(2);
+    assertDryWalkableConnectivity(caseAFloor, caseAMask);
+    assertSafeDryWalkableConnectivity(caseAFloor, caseAMask);
+
+    // Case B: Active trap on Corridor B tile (5, 3) -> Corridor A is the SOLE hazard-free
+    // bypass, so Corridor A MUST stay 100% dry & G \ (activeTraps U floodedTiles) connected!
+    const caseBFloor = buildLoop11x5([
+      {
+        id: 'trap_corridor_b',
+        pos: { x: 5, y: 3 },
+        kind: 'spike_plate',
+        triggered: false,
+        disarmed: false,
+        visible: true,
+      },
+    ]);
+    const caseBMask = buildCorrodeTideMask(caseBFloor);
+    expect(caseBMask[3 * 11 + 5]).toBe(false);
+    for (const x of [4, 5, 6]) {
+      expect(
+        caseBMask[1 * 11 + x],
+        `Case B: Corridor A tile (${x},1) must remain dry when Corridor B holds an active trap`,
+      ).toBe(false);
+    }
+    const caseBReachable = computeSafeDryReachable(
+      caseBFloor,
+      caseBMask,
+      buildActiveTrapMask(caseBFloor),
+    );
+    expect(caseBReachable[caseBFloor.stairsPos.y * 11 + caseBFloor.stairsPos.x]).toBe(1);
+    assertSafeDryWalkableConnectivity(caseBFloor, caseBMask);
+    // Also verify the active trap tile (5,3) is NOT marooned between two flooded tiles in G \ flooded.
+    assertDryWalkableConnectivity(caseBFloor, caseBMask);
+
+    // Case B resolved: once Corridor B's trap is triggered OR disarmed, Corridor A CAN flood again!
+    const caseBTriggeredFloor = buildLoop11x5([
+      {
+        id: 'trap_corridor_b',
+        pos: { x: 5, y: 3 },
+        kind: 'spike_plate',
+        triggered: true,
+        disarmed: false,
+        visible: true,
+      },
+    ]);
+    const caseBTriggeredMask = buildCorrodeTideMask(caseBTriggeredFloor);
+    expect(caseBTriggeredMask).toEqual(baselineMask);
+    expect([4, 5, 6].some((x) => caseBTriggeredMask[1 * 11 + x])).toBe(true);
+
+    const caseBDisarmedFloor = buildLoop11x5([
+      {
+        id: 'trap_corridor_b',
+        pos: { x: 5, y: 3 },
+        kind: 'spike_plate',
+        triggered: false,
+        disarmed: true,
+        visible: true,
+      },
+    ]);
+    const caseBDisarmedMask = buildCorrodeTideMask(caseBDisarmedFloor);
+    expect(caseBDisarmedMask).toEqual(baselineMask);
+    expect([4, 5, 6].some((x) => caseBDisarmedMask[1 * 11 + x])).toBe(true);
+
+    // Edge case 1: Malformed / OOB / fractional / NaN / wall trap coordinates are safely ignored.
+    const malformedTrapsFloor = buildLoop11x5([
+      {
+        id: 'trap_oob_neg',
+        pos: { x: -1, y: 1 },
+        kind: 'spike_plate',
+        triggered: false,
+        disarmed: false,
+        visible: true,
+      },
+      {
+        id: 'trap_oob_high',
+        pos: { x: 99, y: 99 },
+        kind: 'ember_vent',
+        triggered: false,
+        disarmed: false,
+        visible: true,
+      },
+      {
+        id: 'trap_frac',
+        pos: { x: 5.5, y: 1 },
+        kind: 'corrode_snare',
+        triggered: false,
+        disarmed: false,
+        visible: true,
+      },
+      {
+        id: 'trap_nan',
+        pos: { x: Number.NaN, y: Number.POSITIVE_INFINITY },
+        kind: 'spike_plate',
+        triggered: false,
+        disarmed: false,
+        visible: true,
+      },
+      {
+        id: 'trap_on_wall',
+        pos: { x: 5, y: 2 },
+        kind: 'spike_plate',
+        triggered: false,
+        disarmed: false,
+        visible: true,
+      },
+    ]);
+    expect(buildCorrodeTideMask(malformedTrapsFloor)).toEqual(baselineMask);
+
+    // Edge case 2: Duplicate active traps inside a room & trap array permutation invariance.
+    const gRoomTrap = createGridBuilder(15, 7);
+    const rtA = gRoomTrap.carveRoom(0, 1, 1, 5, 5, 'spawn');
+    const rtB = gRoomTrap.carveRoom(1, 9, 1, 5, 5, 'stairs');
+    gRoomTrap.carveCorridorH(6, 8, 2);
+    gRoomTrap.carveCorridorH(6, 8, 4);
+    const roomTrapA: TrapNode = {
+      id: 'room_trap_1',
+      pos: { x: 10, y: 3 },
+      kind: 'ember_vent',
+      triggered: false,
+      disarmed: false,
+      visible: true,
+    };
+    const roomTrapDup: TrapNode = {
+      id: 'room_trap_dup',
+      pos: { x: 10, y: 3 },
+      kind: 'spike_plate',
+      triggered: false,
+      disarmed: false,
+      visible: true,
+    };
+    const roomTrapOther: TrapNode = {
+      id: 'corr_trap_2',
+      pos: { x: 7, y: 4 },
+      kind: 'corrode_snare',
+      triggered: false,
+      disarmed: false,
+      visible: true,
+    };
+    const singleTrapFloor = deepFreeze(
+      gRoomTrap.buildFloor({
+        floorIndex: 4,
+        playerPos: rtA.center,
+        stairsPos: rtB.center,
+        traps: [roomTrapA, roomTrapOther],
+      }),
+    );
+    const dupTrapFloor = deepFreeze(
+      gRoomTrap.buildFloor({
+        floorIndex: 4,
+        playerPos: rtA.center,
+        stairsPos: rtB.center,
+        traps: [roomTrapOther, roomTrapA, roomTrapDup],
+      }),
+    );
+    const singleTrapMask = buildCorrodeTideMask(singleTrapFloor);
+    const dupTrapMask = buildCorrodeTideMask(dupTrapFloor);
+    expect(dupTrapMask).toEqual(singleTrapMask);
+    expect(singleTrapMask[3 * 15 + 10]).toBe(false);
+    expect(singleTrapMask[4 * 15 + 7]).toBe(false);
+    assertDryWalkableConnectivity(singleTrapFloor, singleTrapMask);
+    assertSafeDryWalkableConnectivity(singleTrapFloor, singleTrapMask);
+
+    // Edge case 3: Active trap on a single-corridor bridge must NOT let adjacent bridge
+    // corridor tiles flood and disconnect G \ floodedTiles.
+    const gTrapBridge = createGridBuilder(11, 5);
+    const tbSpawn = gTrapBridge.carveRoom(0, 1, 1, 3, 3, 'spawn');
+    const tbStairs = gTrapBridge.carveRoom(1, 7, 1, 3, 3, 'stairs');
+    gTrapBridge.carveCorridorH(4, 6, 2);
+    const trapBridgeFloor = deepFreeze(
+      gTrapBridge.buildFloor({
+        floorIndex: 4,
+        playerPos: tbSpawn.center,
+        stairsPos: tbStairs.center,
+        traps: [
+          {
+            id: 'bridge_trap',
+            pos: { x: 5, y: 2 },
+            kind: 'corrode_snare',
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+        ],
+      }),
+    );
+    const trapBridgeMask = buildCorrodeTideMask(trapBridgeFloor);
+    expect([4, 5, 6].every((x) => trapBridgeMask[2 * 11 + x] === false)).toBe(true);
+    assertDryWalkableConnectivity(trapBridgeFloor, trapBridgeMask);
+
+    // Edge case 4: 2-loop floor where an active trap reduces baseSafeLoops from 2 -> 1 must
+    // still preserve >= 1 dry tactical loop in G \ floodedTiles (no 2 -> 0 dry loop collapse).
+    const gTwoLoop = createGridBuilder(13, 11);
+    const tl0 = gTwoLoop.carveRoom(0, 1, 1, 3, 3, 'spawn');
+    gTwoLoop.carveRoom(1, 9, 1, 3, 3, 'normal');
+    gTwoLoop.carveRoom(2, 9, 7, 3, 3, 'normal');
+    const tl3 = gTwoLoop.carveRoom(3, 1, 7, 3, 3, 'stairs');
+    gTwoLoop.carveCorridorH(4, 8, 1); // Loop A north (even seg 0)
+    gTwoLoop.carveCorridorH(4, 8, 3); // Loop A south (odd seg 1)
+    gTwoLoop.carveCorridorV(10, 4, 6); // Bridge R1 <-> R2 (even seg 2)
+    gTwoLoop.carveCorridorH(4, 8, 7); // Loop B north (odd seg 3)
+    gTwoLoop.carveCorridorH(4, 8, 9); // Loop B south (even seg 4)
+    const twoLoopTrappedFloor = deepFreeze(
+      gTwoLoop.buildFloor({
+        floorIndex: 4,
+        playerPos: tl0.center,
+        stairsPos: tl3.center,
+        traps: [
+          {
+            id: 'loop_a_trap',
+            pos: { x: 6, y: 1 },
+            kind: 'spike_plate',
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+        ],
+      }),
+    );
+    const allFalseTwoLoop = new Array<boolean>(13 * 11).fill(false);
+    const twoLoopTrapMask = buildActiveTrapMask(twoLoopTrappedFloor);
+    expect(countDryCorridorLoops(twoLoopTrappedFloor, allFalseTwoLoop)).toBe(2);
+    expect(countDryCorridorLoops(twoLoopTrappedFloor, twoLoopTrapMask)).toBe(1);
+    const twoLoopMask = buildCorrodeTideMask(twoLoopTrappedFloor);
+    expect(twoLoopMask[1 * 13 + 6]).toBe(false);
+    expect(
+      countDryCorridorLoops(twoLoopTrappedFloor, twoLoopMask),
+      '2-loop floor with 1 active trap must retain >= 1 dry tactical loop in G \\ floodedTiles',
+    ).toBeGreaterThanOrEqual(1);
+    assertDryWalkableConnectivity(twoLoopTrappedFloor, twoLoopMask);
+    assertSafeDryWalkableConnectivity(twoLoopTrappedFloor, twoLoopMask);
+
+    // Edge case 5: Active trap occupying the entire 1x1 spawn room must fall back to
+    // protecting floor.playerPos rather than treating the trapped tile as a valid safe spawn anchor.
+    const gTrappedSpawn = createGridBuilder(7, 7);
+    for (let y = 1; y <= 5; y++) {
+      for (let x = 1; x <= 5; x++) {
+        gTrappedSpawn.setTile(x, y, 'floor');
+      }
+    }
+    const trappedSpawnBase = gTrappedSpawn.buildFloor({
+      floorIndex: 4,
+      playerPos: { x: 3, y: 3 },
+      stairsPos: { x: 5, y: 5 },
+      traps: [
+        {
+          id: 'spawn_trap',
+          pos: { x: 1, y: 1 },
+          kind: 'spike_plate',
+          triggered: false,
+          disarmed: false,
+          visible: true,
+        },
+      ],
+    });
+    const trapped1x1SpawnFloor = deepFreeze({
+      ...trappedSpawnBase,
+      rooms: [
+        {
+          id: 0,
+          x: 1,
+          y: 1,
+          width: 1,
+          height: 1,
+          center: { x: 1, y: 1 },
+          kind: 'spawn' as const,
+        },
+      ],
+    });
+    const trapped1x1SpawnMask = buildCorrodeTideMask(trapped1x1SpawnFloor);
+    expect(trapped1x1SpawnMask[1 * 7 + 1]).toBe(false);
+    expect(
+      trapped1x1SpawnMask[3 * 7 + 3],
+      'Fallback playerPos protection must prevent Pass 3 from flooding playerPos when spawn room is fully trapped',
+    ).toBe(false);
+    assertDryWalkableConnectivity(trapped1x1SpawnFloor, trapped1x1SpawnMask);
+    assertSafeDryWalkableConnectivity(trapped1x1SpawnFloor, trapped1x1SpawnMask);
+
+    // Edge case 6: Heavily trapped 2x2 / 3x3 rooms and T1 - c - T2 corridor trap pairs.
+    const gAdjTraps = createGridBuilder(15, 7);
+    const atSpawn = gAdjTraps.carveRoom(0, 1, 1, 2, 2, 'spawn');
+    const atStairs = gAdjTraps.carveRoom(1, 11, 1, 3, 5, 'stairs');
+    gAdjTraps.carveCorridorH(3, 10, 1);
+    gAdjTraps.carveCorridorH(3, 10, 5);
+    gAdjTraps.carveCorridorV(2, 3, 5);
+    const adjTrapsFloor = deepFreeze(
+      gAdjTraps.buildFloor({
+        floorIndex: 4,
+        playerPos: atSpawn.center,
+        stairsPos: atStairs.center,
+        traps: [
+          {
+            id: 'room_small_trap',
+            pos: { x: 1, y: 1 },
+            kind: 'ember_vent',
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+          {
+            id: 'corr_t1',
+            pos: { x: 5, y: 1 },
+            kind: 'spike_plate',
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+          {
+            id: 'corr_t2',
+            pos: { x: 7, y: 1 },
+            kind: 'corrode_snare',
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+        ],
+      }),
+    );
+    const adjTrapsMask = buildCorrodeTideMask(adjTrapsFloor);
+    expect(adjTrapsMask[1 * 15 + 1]).toBe(false);
+    expect(adjTrapsMask[1 * 15 + 5]).toBe(false);
+    expect(adjTrapsMask[1 * 15 + 7]).toBe(false);
+    expect(getMaxFloodedCorridorRun(adjTrapsFloor, adjTrapsMask)).toBeLessThanOrEqual(2);
+    assertDryWalkableConnectivity(adjTrapsFloor, adjTrapsMask);
+    // All 2x2 room tiles must remain dry because 1 active trap leaves 3 safe tiles == ceil(4*0.6)
+    let smallRoomFlooded = 0;
+    for (let y = 1; y <= 2; y++) {
+      for (let x = 1; x <= 2; x++) {
+        if (adjTrapsMask[y * 15 + x]) smallRoomFlooded++;
+      }
+    }
+    expect(smallRoomFlooded).toBe(0);
+  });
+
+  it('[P1-6ff0e6c3] satisfies 500-seed procedural 4F trap+tide stress invariants with zero active-trap floods, zero safe-graph disconnects, and zero dry+trap-free multi-loop collapses', () => {
+    let totalActiveTraps = 0;
+    let floodedActiveTraps = 0;
+    let disconnectedSafeFloors = 0;
+    let disconnectedDryFloors = 0;
+    let unreachablePoiFloors = 0;
+    let multiLoopSafeFloors = 0;
+    let collapsedSafeMultiLoopFloors = 0;
+    let multiLoopDryFloors = 0;
+    let collapsedDryMultiLoopFloors = 0;
+    let exceededCorridorRunFloors = 0;
+    let roomDryQuotaViolations = 0;
+    let floorsWithFloodedTiles = 0;
+    let floorsWithFloodedCorridors = 0;
+    let maxObservedCorridorRun = 0;
+    let maxObservedCorridorComp = 0;
+
+    for (let seed = 1; seed <= 500; seed++) {
+      const floor = generateDungeonFloor(createDeterministicTestRng(seed), {
+        floorIndex: 4,
+        useFloorProfile: true,
+        includeVault: true,
+        includeSanctuary: true,
+        includeTraps: true,
+      });
+      const mask = buildCorrodeTideMask(floor);
+      const allDryMask = new Array<boolean>(floor.width * floor.height).fill(false);
+      const activeTrapMask = buildActiveTrapMask(floor);
+      const combinedHazardMask = combineHazardMasks(mask, activeTrapMask);
+
+      // 1. Active traps must NEVER be flooded.
+      for (const trap of floor.traps ?? []) {
+        if (!trap.triggered && !trap.disarmed) {
+          totalActiveTraps++;
+          if (mask[trap.pos.y * floor.width + trap.pos.x] === true) {
+            floodedActiveTraps++;
+          }
+        }
+      }
+
+      // 2. G \ (activeTraps U floodedTiles) must stay 100% connected from playerPos
+      //    to stairsPos, all shrines, sanctuaries, vaults, rooms, and idle encounters.
+      const reachable = computeSafeDryReachable(floor, mask, activeTrapMask);
+      let safeTotal = 0;
+      let safeReached = 0;
+      for (let i = 0; i < floor.width * floor.height; i++) {
+        const t = floor.tiles[i];
+        if (t !== undefined && t !== 'wall' && combinedHazardMask[i] !== true) {
+          safeTotal++;
+          if (reachable[i] === 1) safeReached++;
+        }
+      }
+      if (safeTotal === 0 || safeReached !== safeTotal) {
+        disconnectedSafeFloors++;
+      }
+
+      const requiredPoints: Point[] = [
+        floor.playerPos,
+        floor.stairsPos,
+        ...floor.shrines.map((s) => s.pos),
+        ...(floor.sanctuaries ?? []).map((s) => s.pos),
+        ...(floor.vaults ?? []).map((v) => v.pos),
+        ...floor.encounters
+          .filter((e) => !e.resolved && e.aiState === 'idle')
+          .map((e) => e.pos),
+      ];
+      let poiMissing = false;
+      for (const pt of requiredPoints) {
+        if (reachable[pt.y * floor.width + pt.x] !== 1) {
+          poiMissing = true;
+          break;
+        }
+      }
+      if (!poiMissing) {
+        for (const room of floor.rooms) {
+          let roomReached = false;
+          for (let y = room.y; y < room.y + room.height && !roomReached; y++) {
+            for (let x = room.x; x < room.x + room.width && !roomReached; x++) {
+              if (reachable[y * floor.width + x] === 1) {
+                roomReached = true;
+              }
+            }
+          }
+          if (!roomReached) {
+            poiMissing = true;
+            break;
+          }
+        }
+      }
+      if (poiMissing) {
+        unreachablePoiFloors++;
+      }
+
+      // 2b. G \ floodedTiles must also remain 100% connected (no marooned active trap islands).
+      const allDryReachable = computeSafeDryReachable(floor, mask, allDryMask);
+      let dryTotal = 0;
+      let dryReached = 0;
+      for (let i = 0; i < floor.width * floor.height; i++) {
+        const t = floor.tiles[i];
+        if (t !== undefined && t !== 'wall' && mask[i] !== true) {
+          dryTotal++;
+          if (allDryReachable[i] === 1) dryReached++;
+        }
+      }
+      if (dryTotal === 0 || dryReached !== dryTotal) {
+        disconnectedDryFloors++;
+      }
+
+      // 3. Multi-loop floors over BOTH dry+trap-free tiles AND dry walkable tiles must retain >= 1 loop.
+      const baseSafeLoops = countDryCorridorLoops(floor, activeTrapMask);
+      const finalSafeLoops = countDryCorridorLoops(floor, combinedHazardMask);
+      if (baseSafeLoops >= 2) {
+        multiLoopSafeFloors++;
+        if (finalSafeLoops < 1) {
+          collapsedSafeMultiLoopFloors++;
+        }
+      }
+      const baseDryLoops = countDryCorridorLoops(floor, allDryMask);
+      const finalDryLoops = countDryCorridorLoops(floor, mask);
+      if (baseDryLoops >= 2) {
+        multiLoopDryFloors++;
+        if (finalDryLoops < 1) {
+          collapsedDryMultiLoopFloors++;
+        }
+      }
+
+      // 4. Max corridor flood run <= 2 and >= 60% dry walkable tiles per room.
+      if (mask.some((v) => v === true)) {
+        floorsWithFloodedTiles++;
+      }
+      const run = getMaxFloodedCorridorRun(floor, mask);
+      if (run > 0) {
+        floorsWithFloodedCorridors++;
+      }
+      const comp = getMaxFloodedWalkableCompTouchingCorridor(floor, mask);
+      if (run > maxObservedCorridorRun) maxObservedCorridorRun = run;
+      if (comp > maxObservedCorridorComp) maxObservedCorridorComp = comp;
+      if (run > 2 || comp > 2) {
+        exceededCorridorRunFloors++;
+      }
+
+      for (const room of floor.rooms) {
+        let walkable = 0;
+        let dry = 0;
+        for (let y = room.y; y < room.y + room.height; y++) {
+          for (let x = room.x; x < room.x + room.width; x++) {
+            const idx = y * floor.width + x;
+            if (floor.tiles[idx] !== 'wall') {
+              walkable++;
+              if (!mask[idx]) dry++;
+            }
+          }
+        }
+        if (dry < Math.max(1, Math.ceil(walkable * 0.6))) {
+          roomDryQuotaViolations++;
+        }
+      }
+    }
+
+    expect(totalActiveTraps).toBeGreaterThan(0);
+    expect(multiLoopSafeFloors).toBeGreaterThan(0);
+    expect(multiLoopDryFloors).toBeGreaterThan(0);
+    expect(floorsWithFloodedTiles).toBe(500);
+    expect(floorsWithFloodedCorridors).toBe(500);
+    expect(
+      {
+        floodedActiveTraps,
+        disconnectedSafeFloors,
+        disconnectedDryFloors,
+        unreachablePoiFloors,
+        collapsedSafeMultiLoopFloors,
+        collapsedDryMultiLoopFloors,
+        exceededCorridorRunFloors,
+        roomDryQuotaViolations,
+      },
+      `500-seed 4F trap+tide stress metrics (totalActiveTraps=${totalActiveTraps}, multiLoopSafeFloors=${multiLoopSafeFloors}, multiLoopDryFloors=${multiLoopDryFloors}, maxRun=${maxObservedCorridorRun}, maxComp=${maxObservedCorridorComp})`,
+    ).toEqual({
+      floodedActiveTraps: 0,
+      disconnectedSafeFloors: 0,
+      disconnectedDryFloors: 0,
+      unreachablePoiFloors: 0,
+      collapsedSafeMultiLoopFloors: 0,
+      collapsedDryMultiLoopFloors: 0,
+      exceededCorridorRunFloors: 0,
+      roomDryQuotaViolations: 0,
+    });
+
+    // 5. Compact 18x14 4F trap+tide sweep (200 seeds) verifying cramped topologies preserve all invariants.
+    let compactTraps = 0;
+    let compactFloodedTraps = 0;
+    let compactSafeDisc = 0;
+    let compactDryDisc = 0;
+    let compactSafeLoopCollapse = 0;
+    let compactDryLoopCollapse = 0;
+    let compactRunExceed = 0;
+    let compactQuotaFail = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      const floor = generateDungeonFloor(createDeterministicTestRng(seed), {
+        width: 18,
+        height: 14,
+        floorIndex: 4,
+        useFloorProfile: true,
+        includeVault: true,
+        includeSanctuary: true,
+        includeTraps: true,
+      });
+      const mask = buildCorrodeTideMask(floor);
+      const allDryMask = new Array<boolean>(floor.width * floor.height).fill(false);
+      const activeTrapMask = buildActiveTrapMask(floor);
+      const combinedHazardMask = combineHazardMasks(mask, activeTrapMask);
+
+      for (const trap of floor.traps ?? []) {
+        if (!trap.triggered && !trap.disarmed) {
+          compactTraps++;
+          if (mask[trap.pos.y * floor.width + trap.pos.x] === true) {
+            compactFloodedTraps++;
+          }
+        }
+      }
+
+      const safeReach = computeSafeDryReachable(floor, mask, activeTrapMask);
+      let safeTotal = 0;
+      let safeReached = 0;
+      const dryReach = computeSafeDryReachable(floor, mask, allDryMask);
+      let dryTotal = 0;
+      let dryReached = 0;
+      for (let i = 0; i < floor.width * floor.height; i++) {
+        const t = floor.tiles[i];
+        if (t !== undefined && t !== 'wall') {
+          if (combinedHazardMask[i] !== true) {
+            safeTotal++;
+            if (safeReach[i] === 1) safeReached++;
+          }
+          if (mask[i] !== true) {
+            dryTotal++;
+            if (dryReach[i] === 1) dryReached++;
+          }
+        }
+      }
+      if (safeTotal === 0 || safeReached !== safeTotal) compactSafeDisc++;
+      if (dryTotal === 0 || dryReached !== dryTotal) compactDryDisc++;
+
+      if (
+        countDryCorridorLoops(floor, activeTrapMask) >= 2 &&
+        countDryCorridorLoops(floor, combinedHazardMask) < 1
+      ) {
+        compactSafeLoopCollapse++;
+      }
+      if (
+        countDryCorridorLoops(floor, allDryMask) >= 2 &&
+        countDryCorridorLoops(floor, mask) < 1
+      ) {
+        compactDryLoopCollapse++;
+      }
+      if (
+        getMaxFloodedCorridorRun(floor, mask) > 2 ||
+        getMaxFloodedWalkableCompTouchingCorridor(floor, mask) > 2
+      ) {
+        compactRunExceed++;
+      }
+      for (const room of floor.rooms) {
+        let walkable = 0;
+        let dry = 0;
+        for (let y = room.y; y < room.y + room.height; y++) {
+          for (let x = room.x; x < room.x + room.width; x++) {
+            const idx = y * floor.width + x;
+            if (floor.tiles[idx] !== 'wall') {
+              walkable++;
+              if (!mask[idx]) dry++;
+            }
+          }
+        }
+        if (dry < Math.max(1, Math.ceil(walkable * 0.6))) {
+          compactQuotaFail++;
+        }
+      }
+    }
+    expect(compactTraps).toBeGreaterThan(0);
+    expect({
+      compactFloodedTraps,
+      compactSafeDisc,
+      compactDryDisc,
+      compactSafeLoopCollapse,
+      compactDryLoopCollapse,
+      compactRunExceed,
+      compactQuotaFail,
+    }).toEqual({
+      compactFloodedTraps: 0,
+      compactSafeDisc: 0,
+      compactDryDisc: 0,
+      compactSafeLoopCollapse: 0,
+      compactDryLoopCollapse: 0,
+      compactRunExceed: 0,
+      compactQuotaFail: 0,
+    });
+  });
+
+  it('re-exports advanceCorrodeTide from src/sim/dungeon/index.ts alongside evaluateCorrodeTide and buildCorrodeTideMask', () => {
+    expect(dungeonBarrel.advanceCorrodeTide).toBe(advanceCorrodeTide);
+    expect(dungeonBarrel.evaluateCorrodeTide).toBe(evaluateCorrodeTide);
+    expect(dungeonBarrel.buildCorrodeTideMask).toBe(buildCorrodeTideMask);
+
+    const { floor: floor4 } = buildMultiRoomFloor(4);
+    const s0 = deepFreeze(dungeonBarrel.evaluateCorrodeTide(floor4, 0));
+    const s3 = deepFreeze(dungeonBarrel.advanceCorrodeTide(s0, 3));
+    expect(s3.phase).toBe('surge');
+    expect(s3.floodedMask).toBe(s0.floodedMask);
+
+    // Non-finite and negative fractional turn edge cases via barrel export
+    expect(dungeonBarrel.advanceCorrodeTide(s0, Number.POSITIVE_INFINITY)).toBe(s0);
+    expect(dungeonBarrel.advanceCorrodeTide(s0, Number.NEGATIVE_INFINITY)).toBe(s0);
+    const resetFromInf = dungeonBarrel.advanceCorrodeTide(s3, Number.POSITIVE_INFINITY);
+    expect(resetFromInf.turn).toBe(0);
+    expect(resetFromInf.phase).toBe('calm');
+    expect(resetFromInf.floodedMask).toBe(s0.floodedMask);
+    const resetFromNegInf = dungeonBarrel.advanceCorrodeTide(s3, Number.NEGATIVE_INFINITY);
+    expect(resetFromNegInf.turn).toBe(0);
+    expect(resetFromNegInf.phase).toBe('calm');
+    expect(resetFromNegInf.floodedMask).toBe(s0.floodedMask);
+    const negFrac = dungeonBarrel.advanceCorrodeTide(s0, -0.5);
+    expect(negFrac.turn).toBe(-1);
+    expect(negFrac.phase).toBe('surge');
+    expect(negFrac.floodedMask).toBe(s0.floodedMask);
   });
 });
 
