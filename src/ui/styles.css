@@ -623,6 +623,19 @@
   color: var(--nc-jade-bright);
 }
 
+.nc-floor-chip--vault {
+  border-color: var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.16);
+  color: var(--nc-amber-bright);
+}
+
+.nc-floor-chip--trap {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.42);
+  color: var(--nc-text-primary);
+}
+
 .nc-floor-chip--stairs-undiscovered {
   border-style: dotted;
   border-color: var(--nc-border-strong);

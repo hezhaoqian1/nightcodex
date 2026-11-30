@@ -1110,4 +1110,14 @@ describe('R47-A Owned UI Files Hygiene', () => {
       expect(src, `${rel} must not use shadowBlur`).not.toContain('shadowBlur');
     }
   });
+
+  it('defines high-contrast CSS accents for .nc-floor-chip--vault and .nc-floor-chip--trap in styles.css', () => {
+    const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+    expect(css).toContain('.nc-floor-chip--vault');
+    expect(css).toContain('.nc-floor-chip--trap');
+    const trapRuleMatch = /\.nc-floor-chip--trap\s*\{([^}]+)\}/.exec(css);
+    expect(trapRuleMatch).not.toBeNull();
+    expect(trapRuleMatch?.[1] ?? '').toContain('border-style: dashed');
+    expect(trapRuleMatch?.[1] ?? '').toContain('var(--nc-danger-coral)');
+  });
 });
