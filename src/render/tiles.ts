@@ -10,7 +10,6 @@
 import { PALETTE, withAlpha } from './palette';
 import {
   TILE_METRICS,
-  createVisualRng,
   hashVisualSeed,
   type FogState,
   type RoomMarker,
@@ -22,6 +21,7 @@ import {
   getFloorTheme,
   hashGridSeed,
   resolveFloorNumber,
+  type CorridorAxis,
   type FloorNumber,
   type FloorThemeSpec,
 } from './floorThemes';
@@ -65,6 +65,8 @@ export interface TileRenderInput {
   readonly fog: FogState;
   readonly marker: RoomMarker;
   readonly hasLantern: boolean;
+  /** Optional cardinal corridor orientation used by 1F/2F static viewport rendering (defaults to `'none'`). */
+  readonly corridorAxis?: CorridorAxis;
 }
 
 type ActiveRoomMarker = Exclude<RoomMarker, 'none'>;
@@ -93,6 +95,7 @@ interface MutableTileRenderInput {
   fog: FogState;
   marker: RoomMarker;
   hasLantern: boolean;
+  corridorAxis: CorridorAxis;
 }
 
 /** Shared empty dash array to avoid per-frame [] allocations in setLineDash resets. */
@@ -113,6 +116,7 @@ const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
   fog: 'hidden',
   marker: 'none',
   hasLantern: false,
+  corridorAxis: 'none',
 };
 
 interface ResolvedPatrolLantern {
@@ -136,11 +140,29 @@ const PATROL_LANTERN_OCT_X: readonly number[] = Object.freeze(
 const PATROL_LANTERN_OCT_Y: readonly number[] = Object.freeze(
   Array.from({ length: 8 }, (_, k) => Math.sin(k * (Math.PI * 0.25) + Math.PI * 0.125)),
 );
-/** Subtle slab wash alphas blended over `PALETTE.bgIndigo` using `PALETTE.bgPanel`. */
-const FLOOR_WASH_ALPHAS = [0, 0.28, 0.54] as const;
-
 type ThemedWallFloor = 2 | 3 | 4 | 5;
 type LinearGradientStops = readonly (readonly [number, string])[];
+
+const WALL_SEED_PREFIX_FLOOR_1_STR = 'wall:f1:';
+const WALL_SEED_PREFIX_FLOOR_1_HASH = hashVisualSeed(WALL_SEED_PREFIX_FLOOR_1_STR);
+
+const FLOOR1_WALL_FACE_STOPS: LinearGradientStops = Object.freeze([
+  Object.freeze([0, withAlpha(PALETTE.bgAbyss, 0.42)] as const),
+  Object.freeze([0.28, withAlpha(PALETTE.bgPanel, 0)] as const),
+  Object.freeze([0.7, withAlpha(PALETTE.inkDeep, 0.25)] as const),
+  Object.freeze([1, withAlpha(PALETTE.bgAbyss, 0.72)] as const),
+]);
+
+const FLOOR1_WALL_CAP_STOPS: LinearGradientStops = Object.freeze([
+  Object.freeze([0, withAlpha(PALETTE.borderStrong, 0.14)] as const),
+  Object.freeze([0.45, withAlpha(PALETTE.inkWash, 0)] as const),
+  Object.freeze([1, withAlpha(PALETTE.inkDeep, 0.22)] as const),
+]);
+
+const FLOOR1_WALL_DROP_STOPS: LinearGradientStops = Object.freeze([
+  Object.freeze([0, withAlpha(PALETTE.bgAbyss, 0)] as const),
+  Object.freeze([1, withAlpha(PALETTE.bgAbyss, 0.8)] as const),
+]);
 
 const FLOOR_KEY_PREFIXES: Readonly<Record<ThemedWallFloor, string>> = Object.freeze({
   2: 'f2',
@@ -241,11 +263,6 @@ function normalizeTime(timeSec?: number): number {
   return typeof timeSec === 'number' && Number.isFinite(timeSec) ? timeSec : 0;
 }
 
-function pickFloorWashAlpha(rng: () => number): number {
-  const idx = Math.floor(rng() * FLOOR_WASH_ALPHAS.length);
-  return FLOOR_WASH_ALPHAS[idx] ?? 0;
-}
-
 type VisualPhaseTag = 'marker' | 'lantern';
 
 const PHASE_SEED_MARKER = hashVisualSeed('marker:');
@@ -311,193 +328,77 @@ function drawHiddenTile(
   }
 }
 
-function drawFlagstoneSlabBevel(
+function traceChamferedRect(
   ctx: CanvasRenderingContext2D,
-  sx: number,
-  sy: number,
-  sw: number,
-  sh: number,
-  inset: number,
-): void {
-  if (sw <= inset * 2.4 || sh <= inset * 2.4) {
-    return;
-  }
-  ctx.beginPath();
-  ctx.moveTo(sx + inset, sy + sh - inset * 0.65);
-  ctx.lineTo(sx + inset, sy + inset);
-  ctx.lineTo(sx + sw - inset * 0.65, sy + inset);
-  ctx.stroke();
-}
-
-function drawFlagstoneFloor(
-  ctx: CanvasRenderingContext2D,
-  tile: TileRenderInput,
   x: number,
   y: number,
-  size: number,
+  w: number,
+  h: number,
+  c: number,
 ): void {
-  const scale = size / TILE_METRICS.size;
-  const mortarW = Math.max(1, TILE_METRICS.mortarWidth * scale);
-  const rng = createVisualRng(hashVisualSeed(`floor:${tile.gridX}:${tile.gridY}`));
+  ctx.moveTo(x + c, y);
+  ctx.lineTo(x + w - c, y);
+  ctx.lineTo(x + w, y + c);
+  ctx.lineTo(x + w, y + h - c);
+  ctx.lineTo(x + w - c, y + h);
+  ctx.lineTo(x + c, y + h);
+  ctx.lineTo(x, y + h - c);
+  ctx.lineTo(x, y + c);
+  ctx.closePath();
+}
 
-  // Seeded base indigo courtyard stone derived purely from PALETTE tokens.
-  ctx.fillStyle = PALETTE.bgIndigo;
-  ctx.fillRect(x, y, size, size);
-
-  // Staggered running-bond courtyard flagstone joints.
-  const rowSplitRatio = 0.44 + rng() * 0.14;
-  const parity = (tile.gridX + tile.gridY) & 1;
-  const topSplitRatio = parity === 0 ? 0.24 + rng() * 0.22 : 0.54 + rng() * 0.22;
-  const botSplitRatio = parity === 0 ? 0.56 + rng() * 0.22 : 0.22 + rng() * 0.22;
-
-  const splitY = y + size * rowSplitRatio;
-  const topSplitX = x + size * topSplitRatio;
-  const botSplitX = x + size * botSplitRatio;
-
-  const slabs: readonly (readonly [number, number, number, number])[] = [
-    [x, y, topSplitX - x, splitY - y],
-    [topSplitX, y, x + size - topSplitX, splitY - y],
-    [x, splitY, botSplitX - x, y + size - splitY],
-    [botSplitX, splitY, x + size - botSplitX, y + size - splitY],
-  ];
-
-  // Subtle per-slab tonal variation overlaid onto the bgIndigo base using PALETTE.bgPanel.
-  for (const slab of slabs) {
-    const wash = pickFloorWashAlpha(rng);
-    if (wash > 0) {
-      ctx.fillStyle = withAlpha(PALETTE.bgPanel, wash);
-      ctx.fillRect(slab[0], slab[1], slab[2], slab[3]);
-    }
-  }
-
-  // Subtle upper-left moonlit bevel hairline inside each stone slab.
-  const bevelInset = mortarW * 0.9;
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.25);
-  ctx.lineWidth = Math.max(0.75, 0.9 * scale);
-  ctx.lineCap = 'butt';
-  ctx.lineJoin = 'miter';
-  for (const slab of slabs) {
-    drawFlagstoneSlabBevel(ctx, slab[0], slab[1], slab[2], slab[3], bevelInset);
-  }
-
-  // Clean thin mortar grooves between staggered flagstones.
-  const halfMortar = mortarW * 0.5;
-  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.55);
-  ctx.lineWidth = mortarW;
+function traceCourtyardWallCapReliefPath(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  variant: number,
+  offset: number,
+): void {
   ctx.beginPath();
-  ctx.moveTo(x, y + halfMortar);
-  ctx.lineTo(x + size, y + halfMortar);
-  ctx.moveTo(x + halfMortar, y);
-  ctx.lineTo(x + halfMortar, y + size);
-  ctx.moveTo(x, splitY);
-  ctx.lineTo(x + size, splitY);
-  ctx.moveTo(topSplitX, y);
-  ctx.lineTo(topSplitX, splitY);
-  ctx.moveTo(botSplitX, splitY);
-  ctx.lineTo(botSplitX, y + size);
+  if (variant === 0) {
+    // Double-bevel courtyard lantern-niche pilasters framing a central chamfered alcove.
+    const pilW = Math.max(2, rw * 0.17);
+    const gap = Math.max(1.2, rw * 0.08);
+    const nx = rx + pilW + gap;
+    const nw = rw - pilW * 2 - gap * 2;
+    const ny = ry + rh * 0.08;
+    const nh = rh * 0.84;
+
+    // Left & right flanking parapet pilaster piers.
+    ctx.rect(rx + offset, ry + offset, pilW, rh);
+    ctx.rect(rx + rw - pilW + offset, ry + offset, pilW, rh);
+
+    // Central chamfered courtyard lantern-niche cartouche.
+    if (nw > 3 && nh > 3) {
+      const nc = Math.min(nw, nh) * 0.26;
+      traceChamferedRect(ctx, nx + offset, ny + offset, nw, nh, nc);
+    }
+  } else {
+    // Flanking parapet pilaster shoulders + stepped twin horizontal courtyard key-groove brackets.
+    const hook = Math.min(rw, rh) * 0.28;
+    const shoulder = Math.max(2, rw * 0.14);
+    ctx.moveTo(rx + offset, ry + offset);
+    ctx.lineTo(rx + offset, ry + rh + offset);
+    ctx.moveTo(rx + rw + offset, ry + offset);
+    ctx.lineTo(rx + rw + offset, ry + rh + offset);
+
+    const bx0 = rx + shoulder;
+    const bx1 = rx + rw - shoulder;
+    if (bx1 > bx0 + 2) {
+      ctx.moveTo(bx0 + offset, ry + hook + offset);
+      ctx.lineTo(bx0 + offset, ry + offset);
+      ctx.lineTo(bx1 + offset, ry + offset);
+      ctx.lineTo(bx1 + offset, ry + hook + offset);
+
+      ctx.moveTo(bx0 + offset, ry + rh - hook + offset);
+      ctx.lineTo(bx0 + offset, ry + rh + offset);
+      ctx.lineTo(bx1 + offset, ry + rh + offset);
+      ctx.lineTo(bx1 + offset, ry + rh - hook + offset);
+    }
+  }
   ctx.stroke();
-
-  // Independent deterministic rolls for weathered stone cracks (~22%) and moss flecks (~14%).
-  const crackRoll = rng();
-  const mossRoll = rng();
-
-  if (crackRoll < 0.22) {
-    const anchorPick = Math.floor(rng() * 4);
-    let px = topSplitX;
-    let py = splitY;
-    if (anchorPick === 1) {
-      px = botSplitX;
-      py = splitY;
-    } else if (anchorPick === 2) {
-      px = x + size * (0.14 + rng() * 0.16);
-      py = splitY;
-    } else if (anchorPick === 3) {
-      px = topSplitX;
-      py = y + size * (0.14 + rng() * 0.18);
-    }
-
-    const pts: Anchor2D[] = [{ x: px, y: py }];
-    let angle = rng() * Math.PI * 2;
-    const steps = 3 + (rng() < 0.45 ? 1 : 0);
-    for (let i = 0; i < steps; i++) {
-      const segLen = size * (0.065 + rng() * 0.055);
-      angle += (rng() - 0.5) * 1.05;
-      px = Math.max(x + mortarW, Math.min(x + size - mortarW, px + Math.cos(angle) * segLen));
-      py = Math.max(y + mortarW, Math.min(y + size - mortarW, py + Math.sin(angle) * segLen));
-      pts.push({ x: px, y: py });
-    }
-
-    const firstPt = pts[0];
-    if (firstPt !== undefined) {
-      const lipOffset = 0.65 * scale;
-      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.14);
-      ctx.lineWidth = Math.max(0.7, 0.8 * scale);
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(firstPt.x + lipOffset, firstPt.y + lipOffset);
-      for (let i = 1; i < pts.length; i++) {
-        const pt = pts[i];
-        if (pt !== undefined) {
-          ctx.lineTo(pt.x + lipOffset, pt.y + lipOffset);
-        }
-      }
-      ctx.stroke();
-
-      ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.5);
-      ctx.lineWidth = Math.max(0.75, 0.95 * scale);
-      ctx.beginPath();
-      ctx.moveTo(firstPt.x, firstPt.y);
-      for (let i = 1; i < pts.length; i++) {
-        const pt = pts[i];
-        if (pt !== undefined) {
-          ctx.lineTo(pt.x, pt.y);
-        }
-      }
-
-      // Occasional tiny secondary hairline fork.
-      const branchOrigin = pts[1];
-      if (branchOrigin !== undefined && rng() < 0.5) {
-        const forkAngle = angle + (rng() < 0.5 ? 0.78 : -0.78);
-        const forkLen = size * (0.05 + rng() * 0.045);
-        ctx.moveTo(branchOrigin.x, branchOrigin.y);
-        ctx.lineTo(
-          branchOrigin.x + Math.cos(forkAngle) * forkLen,
-          branchOrigin.y + Math.sin(forkAngle) * forkLen,
-        );
-      }
-      ctx.stroke();
-    }
-  }
-
-  if (mossRoll < 0.14) {
-    const cornerPick = Math.floor(rng() * 4);
-    let mx = topSplitX;
-    let my = splitY;
-    if (cornerPick === 1) {
-      mx = botSplitX;
-      my = splitY;
-    } else if (cornerPick === 2) {
-      mx = x + mortarW * 1.4;
-      my = splitY;
-    } else if (cornerPick === 3) {
-      mx = topSplitX;
-      my = y + mortarW * 1.4;
-    }
-
-    const fleckCount = 3 + Math.floor(rng() * 3);
-    for (let i = 0; i < fleckCount; i++) {
-      const fx = mx + (rng() - 0.5) * size * 0.15;
-      const fy = my + (rng() - 0.5) * size * 0.12;
-      const rx = Math.max(0.8, size * (0.02 + rng() * 0.024));
-      const ry = Math.max(0.7, size * (0.015 + rng() * 0.018));
-      ctx.fillStyle =
-        i === fleckCount - 1
-          ? withAlpha(PALETTE.jadeMid, 0.24)
-          : withAlpha(PALETTE.jadeDark, 0.36);
-      fillScaledEllipse(ctx, fx, fy, rx, ry);
-    }
-  }
 }
 
 function drawWallCapRelief(
@@ -509,8 +410,8 @@ function drawWallCapRelief(
   scale: number,
   variant: number,
 ): void {
-  const padX = size * 0.16;
-  const padY = capH * 0.24;
+  const padX = size * 0.14;
+  const padY = capH * 0.2;
   const rx = x + padX;
   const ry = y + padY;
   const rw = size - padX * 2;
@@ -519,49 +420,43 @@ function drawWallCapRelief(
     return;
   }
 
-  const grooveWidth = Math.max(0.9, 1.05 * scale);
-  const drawGroovePath = (offset: number): void => {
-    ctx.beginPath();
-    if (variant === 0) {
-      // Recessed Eastern carved cartouche with notched corner shoulders.
-      const notch = Math.min(rw, rh) * 0.24;
-      ctx.moveTo(rx + notch + offset, ry + offset);
-      ctx.lineTo(rx + rw - notch + offset, ry + offset);
-      ctx.lineTo(rx + rw - notch + offset, ry + notch + offset);
-      ctx.lineTo(rx + rw + offset, ry + notch + offset);
-      ctx.lineTo(rx + rw + offset, ry + rh - notch + offset);
-      ctx.lineTo(rx + rw - notch + offset, ry + rh - notch + offset);
-      ctx.lineTo(rx + rw - notch + offset, ry + rh + offset);
-      ctx.lineTo(rx + notch + offset, ry + rh + offset);
-      ctx.lineTo(rx + notch + offset, ry + rh - notch + offset);
-      ctx.lineTo(rx + offset, ry + rh - notch + offset);
-      ctx.lineTo(rx + offset, ry + notch + offset);
-      ctx.lineTo(rx + notch + offset, ry + notch + offset);
-      ctx.closePath();
-    } else {
-      // Twin horizontal key-groove brackets.
-      const hook = Math.min(rw, rh) * 0.28;
-      ctx.moveTo(rx + offset, ry + hook + offset);
-      ctx.lineTo(rx + offset, ry + offset);
-      ctx.lineTo(rx + rw + offset, ry + offset);
-      ctx.lineTo(rx + rw + offset, ry + hook + offset);
-
-      ctx.moveTo(rx + offset, ry + rh - hook + offset);
-      ctx.lineTo(rx + offset, ry + rh + offset);
-      ctx.lineTo(rx + rw + offset, ry + rh + offset);
-      ctx.lineTo(rx + rw + offset, ry + rh - hook + offset);
+  // Recessed chamfered octagonal alcove fill strictly matching the variant-0 cartouche outline.
+  if (variant === 0) {
+    const pilW = Math.max(2, rw * 0.17);
+    const gap = Math.max(1.2, rw * 0.08);
+    const nx = rx + pilW + gap;
+    const nw = rw - pilW * 2 - gap * 2;
+    const ny = ry + rh * 0.08;
+    const nh = rh * 0.84;
+    if (nw > 3 && nh > 3) {
+      const nc = Math.min(nw, nh) * 0.26;
+      ctx.fillStyle = withAlpha(PALETTE.bgElevated, 0.42);
+      ctx.beginPath();
+      traceChamferedRect(ctx, nx, ny, nw, nh, nc);
+      ctx.fill();
     }
-    ctx.stroke();
-  };
+  }
 
+  const grooveWidth = Math.max(0.9, 1.05 * scale);
+  const prevLineCap = ctx.lineCap;
+  const prevLineJoin = ctx.lineJoin;
   ctx.lineCap = 'square';
   ctx.lineJoin = 'miter';
   ctx.lineWidth = grooveWidth;
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.3);
-  drawGroovePath(0.8 * scale);
 
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.5);
-  drawGroovePath(0);
+  // Double-bevel highlight shoulder (outer moonlit rim + secondary inner chamfer lip).
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, variant === 0 ? 0.36 : 0.32);
+  traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, variant, 0.85 * scale);
+
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.46);
+  traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, variant, 0.4 * scale);
+
+  // Deep incised parapet masonry groove.
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, variant === 0 ? 0.68 : 0.64);
+  traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, variant, 0);
+
+  ctx.lineCap = prevLineCap;
+  ctx.lineJoin = prevLineJoin;
 }
 
 function drawCarvedRuinWall(
@@ -573,7 +468,16 @@ function drawCarvedRuinWall(
 ): void {
   const scale = size / TILE_METRICS.size;
   const bevelH = TILE_METRICS.bevelHeight * scale;
-  const rng = createVisualRng(hashVisualSeed(`wall:${tile.gridX}:${tile.gridY}`));
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  seedWallRng(
+    hashGridSeed(
+      WALL_SEED_PREFIX_FLOOR_1_HASH,
+      WALL_SEED_PREFIX_FLOOR_1_STR,
+      tile.gridX,
+      tile.gridY,
+    ),
+  );
 
   const capH = size * 0.68;
   const faceY = y + capH;
@@ -592,29 +496,24 @@ function drawCarvedRuinWall(
     capH,
     0,
     size,
-    [
-      [0, withAlpha(PALETTE.bgAbyss, 0.42)],
-      [0.28, withAlpha(PALETTE.bgPanel, 0)],
-      [0.7, withAlpha(PALETTE.inkDeep, 0.25)],
-      [1, withAlpha(PALETTE.bgAbyss, 0.72)],
-    ],
+    FLOOR1_WALL_FACE_STOPS,
   );
   fillLocalLinearGradientRect(ctx, x, y, 0, capH, size, faceH, faceShade);
 
   // Seeded carved brick seams across the wall face.
-  const faceMidY = faceY + faceH * (0.46 + rng() * 0.1);
-  const topBrickX = x + size * (0.28 + rng() * 0.44);
-  const botBrickX1 = x + size * (0.18 + rng() * 0.2);
-  const botBrickX2 = x + size * (0.62 + rng() * 0.2);
+  const faceMidY = faceY + faceH * (0.46 + nextWallRng() * 0.1);
+  const topBrickX = x + size * (0.28 + nextWallRng() * 0.44);
+  const botBrickX1 = x + size * (0.18 + nextWallRng() * 0.2);
+  const botBrickX2 = x + size * (0.62 + nextWallRng() * 0.2);
 
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.24);
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.28);
   ctx.lineWidth = Math.max(0.75, 0.85 * scale);
   ctx.beginPath();
   ctx.moveTo(x + scale, faceMidY + scale);
   ctx.lineTo(x + size - scale, faceMidY + scale);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.64);
+  ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.66);
   ctx.lineWidth = Math.max(1, 1.15 * scale);
   ctx.beginPath();
   ctx.moveTo(x, faceMidY);
@@ -627,7 +526,7 @@ function drawCarvedRuinWall(
   ctx.lineTo(botBrickX2, y + size);
   ctx.stroke();
 
-  // 2. Raised top stone coping cap.
+  // 2. Raised top stone coping cap (sharpened courtyard parapet ashlar blocks).
   ctx.fillStyle = PALETTE.inkWash;
   ctx.fillRect(x, y, size, capH);
 
@@ -638,27 +537,36 @@ function drawCarvedRuinWall(
     0,
     0,
     capH,
-    [
-      [0, withAlpha(PALETTE.borderStrong, 0.14)],
-      [0.45, withAlpha(PALETTE.inkWash, 0)],
-      [1, withAlpha(PALETTE.inkDeep, 0.22)],
-    ],
+    FLOOR1_WALL_CAP_STOPS,
   );
   fillLocalLinearGradientRect(ctx, x, y, 0, 0, size, capH, capShade);
 
-  // Seeded ashlar stone seams on the wall coping cap.
-  const capSplitX = x + size * (0.3 + rng() * 0.4);
-  const hasSecondarySeam = rng() < 0.45;
-  const secondarySeamY = y + capH * (0.4 + rng() * 0.22);
+  // Seeded ashlar stone seams & parapet brow course on the wall coping cap.
+  const capSplitX = x + size * (0.3 + nextWallRng() * 0.4);
+  const hasSecondarySeam = nextWallRng() < 0.5;
+  const secondarySeamY = y + capH * (0.4 + nextWallRng() * 0.22);
+  const browY = y + capH * 0.15;
 
-  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.3);
+  ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.38);
+  ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+  ctx.beginPath();
+  ctx.moveTo(x + scale, browY);
+  ctx.lineTo(x + size - scale, browY);
+  ctx.stroke();
+
+  // Double-bevel ashlar block joint highlight + incised seam.
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.3);
   ctx.lineWidth = Math.max(0.75, 0.9 * scale);
   ctx.beginPath();
   ctx.moveTo(capSplitX + scale, y + scale);
   ctx.lineTo(capSplitX + scale, faceY - scale);
+  if (hasSecondarySeam) {
+    ctx.moveTo(x + scale, secondarySeamY + scale);
+    ctx.lineTo(capSplitX - scale, secondarySeamY + scale);
+  }
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.56);
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.66);
   ctx.lineWidth = Math.max(1, 1.15 * scale);
   ctx.beginPath();
   ctx.moveTo(capSplitX, y);
@@ -669,11 +577,38 @@ function drawCarvedRuinWall(
   }
   ctx.stroke();
 
-  // Occasional subtle ancient geometric relief groove on wall caps.
-  const reliefRoll = rng();
-  const reliefVariant = rng() < 0.55 ? 0 : 1;
-  if (reliefRoll < 0.42) {
+  // Deterministic double-bevel courtyard lantern-niche pilasters on wall coping blocks (~62%).
+  const reliefRoll = nextWallRng();
+  const reliefVariant = nextWallRng() < 0.58 ? 0 : 1;
+  const hasPilaster = reliefRoll < 0.62;
+  if (hasPilaster) {
     drawWallCapRelief(ctx, x, y, size, capH, scale, reliefVariant);
+    // Subtle vertical pilaster drop-flutes tying the parapet piers down onto the south wall face.
+    if (size >= 16) {
+      const fluteL = x + size * 0.18;
+      const fluteR = x + size * 0.82;
+      const fluteTop = faceY + scale * 1.4;
+      const fluteBot = y + size - scale * 1.6;
+      if (fluteBot > fluteTop + 2) {
+        ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.2);
+        ctx.lineWidth = Math.max(0.75, 0.85 * scale);
+        ctx.beginPath();
+        ctx.moveTo(fluteL + scale * 0.75, fluteTop);
+        ctx.lineTo(fluteL + scale * 0.75, fluteBot);
+        ctx.moveTo(fluteR + scale * 0.75, fluteTop);
+        ctx.lineTo(fluteR + scale * 0.75, fluteBot);
+        ctx.stroke();
+
+        ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, 0.54);
+        ctx.lineWidth = Math.max(0.85, 1.0 * scale);
+        ctx.beginPath();
+        ctx.moveTo(fluteL, fluteTop);
+        ctx.lineTo(fluteL, fluteBot);
+        ctx.moveTo(fluteR, fluteTop);
+        ctx.lineTo(fluteR, fluteBot);
+        ctx.stroke();
+      }
+    }
   }
 
   // Crisp upper & side moonlit stone highlight edges for unmistakable 2.5D depth.
@@ -718,19 +653,16 @@ function drawCarvedRuinWall(
     size - shadowH,
     0,
     size,
-    [
-      [0, withAlpha(PALETTE.bgAbyss, 0)],
-      [1, withAlpha(PALETTE.bgAbyss, 0.8)],
-    ],
+    FLOOR1_WALL_DROP_STOPS,
   );
   fillLocalLinearGradientRect(ctx, x, y, 0, size - shadowH, size, shadowH, dropShadow);
 
-  // Rare tiny moss fleck tucked into brick mortar (~12%).
-  if (rng() < 0.12) {
-    ctx.fillStyle = withAlpha(PALETTE.jadeDark, 0.34);
+  // Subtle weathered jade moss fleck tucked into brick mortar (~14%).
+  if (nextWallRng() < 0.14) {
+    ctx.fillStyle = withAlpha(PALETTE.jadeDark, 0.36);
     fillScaledEllipse(
       ctx,
-      topBrickX + (rng() - 0.5) * size * 0.08,
+      topBrickX + (nextWallRng() - 0.5) * size * 0.08,
       faceMidY,
       Math.max(0.9, size * 0.03),
       Math.max(0.7, size * 0.018),
@@ -1139,11 +1071,16 @@ export function drawDungeonTile(
   }
 
   if (tile.walkable) {
-    if (floor === 1) {
-      drawFlagstoneFloor(ctx, tile, x, y, size);
-    } else {
-      drawThemedFloorSurface(ctx, theme, tile.gridX, tile.gridY, x, y, size);
-    }
+    drawThemedFloorSurface(
+      ctx,
+      theme,
+      tile.gridX,
+      tile.gridY,
+      x,
+      y,
+      size,
+      tile.corridorAxis ?? 'none',
+    );
   } else if (floor === 1) {
     drawCarvedRuinWall(ctx, tile, x, y, size);
   } else {
@@ -1883,7 +1820,7 @@ const CELL_STATE_LANTERN_MASK = 0x80;
 const CELL_STATE_FOG_MASK = 0x06;
 const CELL_STATE_WALKABLE_MASK = 0x01;
 const CELL_STATE_NEIGHBOR_MASK =
-  CELL_STATE_PRESENT | CELL_STATE_FOG_MASK | CELL_STATE_WALKABLE_MASK; // 0x107: present | fog | walkable (all fields read by Pass 2 cardinal neighbors)
+  CELL_STATE_PRESENT | CELL_STATE_FOG_MASK | CELL_STATE_WALKABLE_MASK; // 0x107: present | fog | walkable (all fields read by Pass 1 resolveTileCorridorAxis & Pass 2 drawCorridorDepthPass cardinal neighbors)
 const MAX_CACHED_GRID_CELLS = 65536;
 const INCREMENTAL_DIRTY_FLOOR_RATIO = 0.4;
 const INCREMENTAL_WALKABLE_DIFF_RATIO = 0.1;
@@ -2071,6 +2008,44 @@ export function disposeTileCaches(): void {
   SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
 }
 
+function isKnownWallCell(neighbor: DungeonRenderCell | undefined): boolean {
+  return neighbor !== undefined && !neighbor.walkable && neighbor.fog !== 'hidden';
+}
+
+function resolveTileCorridorAxis(
+  cell: DungeonRenderCell,
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: ReadonlyMap<string, DungeonRenderCell> | null,
+): CorridorAxis {
+  let north: DungeonRenderCell | undefined;
+  let south: DungeonRenderCell | undefined;
+  let west: DungeonRenderCell | undefined;
+  let east: DungeonRenderCell | undefined;
+  if (gridCells !== null) {
+    const idx = cell.y * gridWidth + cell.x;
+    north = cell.y > 0 ? gridCells[idx - gridWidth] : undefined;
+    south = cell.y + 1 < gridHeight ? gridCells[idx + gridWidth] : undefined;
+    west = cell.x > 0 ? gridCells[idx - 1] : undefined;
+    east = cell.x + 1 < gridWidth ? gridCells[idx + 1] : undefined;
+  } else if (cellLookup !== null) {
+    north = cellLookup.get(cellKey(cell.x, cell.y - 1));
+    south = cellLookup.get(cellKey(cell.x, cell.y + 1));
+    west = cellLookup.get(cellKey(cell.x - 1, cell.y));
+    east = cellLookup.get(cellKey(cell.x + 1, cell.y));
+  }
+  const hasNS = isKnownWallCell(north) && isKnownWallCell(south);
+  const hasWE = isKnownWallCell(west) && isKnownWallCell(east);
+  if (hasNS && !hasWE) {
+    return 'horizontal';
+  }
+  if (hasWE && !hasNS) {
+    return 'vertical';
+  }
+  return 'none';
+}
+
 function renderStaticTilesToContext(
   targetCtx: CanvasRenderingContext2D,
   cellsToDraw: readonly DungeonRenderCell[],
@@ -2083,6 +2058,7 @@ function renderStaticTilesToContext(
   tileSize: number,
   floor: FloorNumber,
 ): void {
+  const trackCorridorAxis = floor === 1 || floor === 2;
   // Pass 1: Render static terrain & explored seals (hidden tiles already backed by floor abyssBg).
   for (let i = 0; i < cellsToDraw.length; i += 1) {
     const cell = cellsToDraw[i]!;
@@ -2101,8 +2077,13 @@ function renderStaticTilesToContext(
         ? 'none'
         : cell.marker;
     SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
+    SCRATCH_TILE_INPUT.corridorAxis =
+      trackCorridorAxis && cell.walkable
+        ? resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup)
+        : 'none';
     drawDungeonTile(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
   }
+  SCRATCH_TILE_INPUT.corridorAxis = 'none';
 
   // Pass 2: Wall-to-floor architectural rims, cast wall shadows, and soft fog edges.
   drawCorridorDepthPass(
@@ -2245,7 +2226,8 @@ function tryIncrementalStaticPatch(
         changedCellCount += 1;
         dirtyFlags[idx] = 1;
         if ((diff & CELL_STATE_NEIGHBOR_MASK) !== 0) {
-          // Exact Pass 2 dependency radius R = 1 (4 cardinal neighbors read by drawCorridorDepthPass).
+          // Exact Pass 1 (resolveTileCorridorAxis on 1F/2F) & Pass 2 (drawCorridorDepthPass)
+          // dependency radius R = 1 (4 cardinal neighbors).
           const cy = Math.trunc(idx / gridWidth);
           const cx = idx - cy * gridWidth;
           if (cy > 0) dirtyFlags[idx - gridWidth] = 1;

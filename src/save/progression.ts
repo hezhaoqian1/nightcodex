@@ -1070,6 +1070,7 @@ export interface HubRunLoadoutOptions {
   readonly vaultMode?: boolean;
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
+  readonly dedupeFloorEncounters?: boolean;
   readonly rollStarterAffixes?: boolean;
 }
 
@@ -1128,6 +1129,7 @@ export function buildHubRunLoadout(
     ...(options?.vaultMode !== undefined ? { vaultMode: options.vaultMode } : {}),
     ...(options?.trapMode === true ? { trapMode: true } : {}),
     ...(options?.floorThemeMode === true ? { floorThemeMode: true } : {}),
+    ...(options?.dedupeFloorEncounters === true ? { dedupeFloorEncounters: true } : {}),
   };
 }
 

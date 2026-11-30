@@ -3016,6 +3016,11 @@ function isValidRunStateShape(value: unknown): value is RunState {
     return false;
   }
 
+  const dedupeFloorEncounters = value['dedupeFloorEncounters'];
+  if (dedupeFloorEncounters !== undefined && dedupeFloorEncounters !== true) {
+    return false;
+  }
+
   const rawFloorTheme = value['floorTheme'];
   let validatedFloorTheme: FloorThemeRuntimeState | undefined;
   if (floorThemeMode === true) {

@@ -488,6 +488,7 @@ export interface Loadout {
   readonly vaultMode?: boolean;
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
+  readonly dedupeFloorEncounters?: boolean;
 }
 
 export type Input =
@@ -673,6 +674,7 @@ export interface RunState {
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly floorTheme?: FloorThemeRuntimeState;
+  readonly dedupeFloorEncounters?: boolean;
   /** Optional non-standard difficulty ID (omitted when 'standard' for zero hash drift). */
   readonly difficultyId?: string;
   /** Optional validated starting relic IDs granted at run start (omitted when empty). */
