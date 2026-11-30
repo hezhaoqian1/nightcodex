@@ -901,22 +901,13 @@ function cloneMetaUnlockNotices(notices: readonly MetaUnlockNotice[]): readonly 
   }));
 }
 
-function isValidStringArray(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
 function isValidSafeIdArray(value: unknown, requireUnique = false): value is readonly string[] {
   if (!Array.isArray(value) || value.length > MAX_ID_ARRAY_LEN) {
     return false;
   }
   const seen = requireUnique ? new Set<string>() : null;
   for (const item of value) {
-    if (
-      typeof item !== 'string' ||
-      item.length === 0 ||
-      item !== item.trim() ||
-      isUnsafeKey(item)
-    ) {
+    if (!isValidNonEmptyId(item)) {
       return false;
     }
     if (seen !== null) {
@@ -3469,7 +3460,12 @@ function isValidSimEvent(value: unknown): boolean {
   }
   switch (value['type']) {
     case 'run_started':
-      return isNonNegSafeInt(value['seed']) && isValidStringArray(value['starterSpeciesIds']);
+      return (
+        isNonNegSafeInt(value['seed']) &&
+        isValidSafeIdArray(value['starterSpeciesIds'], false) &&
+        value['starterSpeciesIds'].length >= 1 &&
+        value['starterSpeciesIds'].length <= 3
+      );
     case 'run_restarted':
       return isNonNegSafeInt(value['seed']);
     case 'phase_changed':

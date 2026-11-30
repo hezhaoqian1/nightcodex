@@ -394,6 +394,34 @@ describe('RedTeam R29 Deep Quality Spot-Check Audit Fixes', () => {
         label: '100KB boss_appeared.speciesId',
         event: { type: 'boss_appeared', encounterId: 'enc-3-0', speciesId: 'Z'.repeat(100_000), floor: 3 },
       },
+      {
+        label: 'empty run_started.starterSpeciesIds entry',
+        event: { type: 'run_started', seed: 1, starterSpeciesIds: [''] },
+      },
+      {
+        label: '0-length run_started.starterSpeciesIds',
+        event: { type: 'run_started', seed: 1, starterSpeciesIds: [] },
+      },
+      {
+        label: '4-length run_started.starterSpeciesIds',
+        event: {
+          type: 'run_started',
+          seed: 1,
+          starterSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'seal_stele'],
+        },
+      },
+      {
+        label: '200KB run_started.starterSpeciesIds string bomb',
+        event: { type: 'run_started', seed: 1, starterSpeciesIds: ['A'.repeat(200_000)] },
+      },
+      {
+        label: '10k-element run_started.starterSpeciesIds array bomb',
+        event: { type: 'run_started', seed: 1, starterSpeciesIds: Array(10_000).fill('a') },
+      },
+      {
+        label: '__proto__ run_started.starterSpeciesIds',
+        event: { type: 'run_started', seed: 1, starterSpeciesIds: ['__proto__'] },
+      },
     ];
     for (const tc of badEvents) {
       expect(
@@ -404,6 +432,38 @@ describe('RedTeam R29 Deep Quality Spot-Check Audit Fixes', () => {
         reason: 'invalid_run_fields',
       });
     }
+
+    // [R29-R2-P2] isValidSafeIdArray MUST enforce MAX_ID_LENGTH=128 on newlyPactedSpeciesIds & creature.skillIds
+    expect(
+      writeTamperedRun({
+        ...baseRun,
+        stats: {
+          ...baseRun.stats,
+          pactsAttempted: 1,
+          pactsSucceeded: 1,
+          newlyPactedSpeciesIds: ['A'.repeat(200_000)],
+        },
+      }),
+      '200KB newlyPactedSpeciesIds string bomb',
+    ).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+    expect(
+      writeTamperedRun({
+        ...baseRun,
+        party: {
+          ...baseRun.party,
+          members: baseRun.party.members.map((m, idx) =>
+            idx === 0 ? { ...m, skillIds: ['A'.repeat(200_000)] } : m,
+          ),
+        },
+      }),
+      '200KB party.members[0].skillIds string bomb',
+    ).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
 
     // 4. Arbitrary extra injected own keys on RunState, dungeon, pactFactors.breakdown, RunSavePayload, and MetaSavePayload
     expect(
@@ -434,6 +494,21 @@ describe('RedTeam R29 Deep Quality Spot-Check Audit Fixes', () => {
     const firstEnc = baseRun.dungeon.encounters[0]!;
     const battleRun = stepIntoEncounter(baseRun, firstEnc, CONTENT_PACK);
     expect(battleRun.phase).toBe('battle');
+    expect(
+      writeTamperedRun({
+        ...battleRun,
+        battle: {
+          ...battleRun.battle!,
+          enemies: battleRun.battle!.enemies.map((e, idx) =>
+            idx === 0 ? { ...e, skillIds: ['A'.repeat(200_000)] } : e,
+          ),
+        },
+      }),
+      '200KB battle.enemies[0].skillIds string bomb',
+    ).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
     expect(
       writeTamperedRun({
         ...battleRun,
