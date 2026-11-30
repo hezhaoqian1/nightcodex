@@ -1574,6 +1574,197 @@ describe('R15 #3 UI side [P1]: switch forecast accounts for enemy hp_pct self-re
     expect(echoFc?.estimatedNetDamage).toBe(71);
     expect(echoFc?.lethalRisk).toBe(true);
   });
+
+  it('RedTeam R2 #1: detonate_status with bonusEffect="shield" decrements ember/corrode before subsequent damage matching 09f4ea2 combat.ts', () => {
+    const foeTemplate = baseBattle.battle!.enemies[0]!;
+    const shieldDetSkillId = 'test_r2_shield_detonate_then_damage';
+    const customPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        {
+          id: shieldDetSkillId,
+          name: '敛薪重击',
+          description: '先清薪化盾再直击测试技',
+          clan: 'ember' as const,
+          element: 'fire' as const,
+          trigger: 'active' as const,
+          target: 'enemy_active' as const,
+          effect: 'damage' as const,
+          power: 20,
+          cost: { type: 'none' as const, amount: 0 },
+          effects: [
+            {
+              kind: 'detonate_status' as const,
+              statusId: 'ember',
+              from: 'self' as const,
+              consumeAll: true,
+              powerPerStack: 5,
+              bonusEffect: 'shield' as const,
+            },
+            {
+              kind: 'detonate_status' as const,
+              statusId: 'corrode',
+              from: 'target' as const,
+              consumeAll: true,
+              powerPerStack: 5,
+              bonusEffect: 'shield' as const,
+            },
+            { kind: 'damage' as const, power: 24 },
+          ],
+        },
+      ],
+    };
+    const activeAlly: CreatureInstance = {
+      ...baseBattle.party.members[0]!,
+      uid: 'r2_sdet_active',
+      element: 'earth',
+      row: 'front',
+      hp: 150,
+      maxHp: 150,
+      shield: 0,
+      def: 12,
+      spd: 22,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [],
+    };
+    const benchProbe: CreatureInstance = {
+      ...baseBattle.party.members[1]!,
+      uid: 'r2_sdet_bench',
+      element: 'metal',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      def: 18,
+      spd: 12,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [{ id: 'corrode', stacks: 6, duration: 3 }], // Cleared by shield detonate BEFORE damage(24)!
+    };
+    const sdetEnemy: CreatureInstance = {
+      ...foeTemplate,
+      uid: 'r2_foe_sdet',
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 10,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      skillIds: [shieldDetSkillId],
+      statuses: [{ id: 'ember', stacks: 4, duration: 3 }], // Consumed by shield detonate BEFORE damage(24)!
+      powerScaleBp: 10000,
+    };
+    const intents = buildEnemyIntents(
+      [sdetEnemy],
+      activeAlly,
+      1,
+      customPack,
+      {},
+      2,
+      [activeAlly, benchProbe],
+    );
+    const state: RunState = {
+      ...baseBattle,
+      relics: [],
+      party: { ...baseBattle.party, activeIndex: 0, members: [activeAlly, benchProbe] },
+      battle: {
+        ...baseBattle.battle!,
+        turn: 1,
+        enemies: [sdetEnemy],
+        enemyIntents: intents,
+        skillCooldowns: {},
+        pactTargetUid: sdetEnemy.uid,
+      },
+    };
+    const afterSwitch = step(state, { type: 'switch_active', memberIndex: 1 }, customPack);
+    const actualLoss = benchProbe.hp - afterSwitch.party.members[1]!.hp;
+    const vm = projectRunStateToViewModel(state, { content: customPack });
+    expect(vm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(actualLoss);
+    expect(vm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualLoss);
+  });
+
+  it('RedTeam R2 #2: zero-damage corrode_salt (corrode_siphon) clears corroded bench ally stacks so switch forecast matches step() survival (no false lethalRisk)', () => {
+    const foeTemplate = baseBattle.battle!.enemies[0]!;
+    const activeAlly: CreatureInstance = {
+      ...baseBattle.party.members[0]!,
+      uid: 'r2_salt_active',
+      element: 'earth',
+      row: 'front',
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      def: 12,
+      spd: 22,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [],
+    };
+    // 5 corrode stacks would deal floor((5*9+2)/4) = 11 EOT dmg >= 10 HP unless corrode_siphon clears them!
+    const corrodedBench: CreatureInstance = {
+      ...baseBattle.party.members[1]!,
+      uid: 'r2_salt_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 10,
+      maxHp: 100,
+      shield: 0,
+      def: 10,
+      spd: 12,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [{ id: 'corrode', stacks: 5, duration: 3 }],
+    };
+    const saltEnemy: CreatureInstance = {
+      ...foeTemplate,
+      uid: 'r2_foe_salt',
+      speciesId: 'corrode_salt',
+      clan: 'corrode',
+      element: 'earth',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      shield: 16,
+      atk: 13,
+      def: 14,
+      spd: 9,
+      charge: 1,
+      maxCharge: 4,
+      weakness: 0,
+      skillIds: ['corrode_siphon'],
+      statuses: [],
+      powerScaleBp: 10000,
+    };
+
+    const saltState = makeLiveIntentBattle(baseBattle, {
+      activeIndex: 0,
+      members: [activeAlly, corrodedBench],
+      enemies: [saltEnemy],
+    });
+    expect(saltState.battle!.enemyIntents[0]?.skillId).toBe('corrode_siphon');
+    expect(saltState.battle!.enemyIntents[0]?.targetSide).toBe('player');
+    expect(saltState.battle!.enemyIntents[0]?.estimatedDamage).toBe(0);
+
+    // Live step(): corrode_siphon consumes all 5 corrode -> 0 EOT damage -> bench ally survives at 10 HP!
+    const afterSalt = step(saltState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterSalt.party.members[1]!.hp).toBe(10);
+
+    const saltVm = projectRunStateToViewModel(saltState, { content: CONTENT_PACK });
+    const saltFc = saltVm.party[1]?.switchForecast;
+    expect(saltFc).toBeDefined();
+    expect(saltFc!.estimatedIncomingDamage).toBe(0);
+    expect(saltFc!.estimatedNetDamage).toBe(0);
+    expect(saltFc!.lethalRisk).toBe(false);
+    expect(saltFc!.tooltip).toContain('敌方无直伤');
+  });
 });
 
 // =============================================================================
