@@ -79,6 +79,9 @@ const BFS_NEIGHBORS: readonly Point[] = [
  * - Unopened treasure vault on target tile -> player steps onto the tile
  *   (`moved: true`, `outcome: 'vault'`, `vaultId`, FOV updated). Opened vaults
  *   are walked over freely as `'moved'`.
+ * - Unused blood-pact altar on target tile -> player steps onto the tile
+ *   (`moved: true`, `outcome: 'altar'`, `altarId`, FOV updated). Used altars
+ *   are walked over freely as `'moved'`.
  * - `'stairs_down'` on target tile -> player steps onto the tile (`moved: true`,
  *   `outcome: 'stairs'`, FOV updated).
  * - Active corridor trap (`!triggered && !disarmed`) on target tile -> player
@@ -164,6 +167,27 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       moved: true,
       outcome: 'vault',
       vaultId: vault.id,
+    };
+  }
+
+  const altar = Array.isArray(movedFloor.altars)
+    ? movedFloor.altars.find(
+        (a) =>
+          a !== undefined &&
+          a !== null &&
+          !a.used &&
+          a.pos !== undefined &&
+          a.pos !== null &&
+          a.pos.x === targetX &&
+          a.pos.y === targetY,
+      )
+    : undefined;
+  if (altar !== undefined) {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'altar',
+      altarId: altar.id,
     };
   }
 
@@ -308,6 +332,37 @@ export function markVaultOpened(
   return {
     ...floor,
     vaults,
+  };
+}
+
+/**
+ * Pure helper to mark a blood-pact altar used.
+ * Idempotent and never mutates the input floor.
+ */
+export function markAltarUsed(
+  floor: DungeonFloor,
+  altarId: string,
+): DungeonFloor {
+  const existingList = floor.altars;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (a) => a !== undefined && a !== null && a.id === altarId,
+  );
+  if (idx === -1) {
+    return floor;
+  }
+  const existing = existingList[idx];
+  if (existing === undefined || existing === null || existing.used) {
+    return floor;
+  }
+  const altars = existingList.map((a, i) =>
+    i === idx ? { ...a, used: true } : a,
+  );
+  return {
+    ...floor,
+    altars,
   };
 }
 
