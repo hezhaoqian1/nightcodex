@@ -2839,3 +2839,384 @@ describe('retrospective audit regression suite ([P2-7], [P1-4], [P2-6], [P0-1])'
     }
   });
 });
+
+describe('post-fix quality audit regression suite (shrine guards, sanctuary/ambush safety, 4-cardinal boss halls)', () => {
+  const SEEDS_1000: readonly number[] = Array.from(
+    { length: 1000 },
+    (_, i) => (i + 1) * 7919 + 17,
+  );
+
+  it('guarantees 0/1000 unguarded Relic Shrine rooms across all 5 floor profiles AND legacy mode (with vault, sanctuary, and traps)', () => {
+    let profileShrineRoomsTotal = 0;
+    let profileUnguardedShrines = 0;
+    let profileExternalVaultGuards = 0;
+    let legacyShrineRoomsTotal = 0;
+    let legacyUnguardedShrines = 0;
+    let legacyExternalVaultGuards = 0;
+
+    const hasExternalVaultGuard = (floor: DungeonFloor): boolean => {
+      const vault = floor.vaults?.[0];
+      const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+      if (vault === undefined || vaultRoom === undefined) return false;
+      return floor.encounters.some(
+        (e) =>
+          !e.resolved &&
+          e.tier !== 'boss' &&
+          !pointInRoom(e.pos, vaultRoom) &&
+          Math.abs(e.pos.x - vault.pos.x) + Math.abs(e.pos.y - vault.pos.y) <=
+            vault.alertRadius,
+      );
+    };
+
+    for (let i = 0; i < SEEDS_1000.length; i++) {
+      const seed = SEEDS_1000[i]!;
+      const floorIndex = (i % 5) + 1;
+
+      const profileFloor = generateDungeonFloor(createTestRng(seed), {
+        floorIndex,
+        useFloorProfile: true,
+        includeVault: true,
+        includeSanctuary: true,
+        includeTraps: true,
+      });
+      expect(validateDungeonFloor(profileFloor, { requireBossHall: true }).ok).toBe(true);
+      if (hasExternalVaultGuard(profileFloor)) {
+        profileExternalVaultGuards++;
+      }
+
+      for (const room of profileFloor.rooms) {
+        if (room.kind !== 'shrine') continue;
+        profileShrineRoomsTotal++;
+        const hasGuard = profileFloor.encounters.some(
+          (e) => !e.resolved && pointInRoom(e.pos, room),
+        );
+        if (!hasGuard) {
+          profileUnguardedShrines++;
+        }
+      }
+
+      const legacyFloor = generateDungeonFloor(createTestRng(seed), {
+        floorIndex,
+        isBossFloor: floorIndex === 3 || floorIndex === 5,
+        includeVault: true,
+        includeSanctuary: true,
+        includeTraps: true,
+      });
+      expect(validateDungeonFloor(legacyFloor).ok).toBe(true);
+      if (hasExternalVaultGuard(legacyFloor)) {
+        legacyExternalVaultGuards++;
+      }
+
+      for (const room of legacyFloor.rooms) {
+        if (room.kind !== 'shrine') continue;
+        legacyShrineRoomsTotal++;
+        const hasGuard = legacyFloor.encounters.some(
+          (e) => !e.resolved && pointInRoom(e.pos, room),
+        );
+        if (!hasGuard) {
+          legacyUnguardedShrines++;
+        }
+      }
+    }
+
+    expect(profileShrineRoomsTotal).toBeGreaterThanOrEqual(1000);
+    expect(profileUnguardedShrines).toBe(0);
+    expect(profileExternalVaultGuards).toBeGreaterThanOrEqual(900);
+    expect(legacyShrineRoomsTotal).toBeGreaterThanOrEqual(1000);
+    expect(legacyUnguardedShrines).toBe(0);
+    expect(legacyExternalVaultGuards).toBeGreaterThanOrEqual(900);
+  });
+
+  it('guarantees 0/1000 vault sentinel sanctuary violations and 0 Turn-1 spawn ambushes across standard and compact 18x14 maps', () => {
+    let relocatedStandard = 0;
+    let sanctuaryRoomViolations = 0;
+    let sanctuaryProximityViolations = 0;
+    let spawnAmbushViolations = 0;
+
+    for (const useFloorProfile of [true, false]) {
+      for (let i = 0; i < SEEDS_1000.length; i++) {
+        const seed = SEEDS_1000[i]!;
+        const floorIndex = (i % 5) + 1;
+        const baseCfg = useFloorProfile
+          ? { floorIndex, useFloorProfile: true, includeSanctuary: true }
+          : {
+              floorIndex,
+              isBossFloor: floorIndex === 3 || floorIndex === 5,
+              includeSanctuary: true,
+            };
+
+        const withoutVault = generateDungeonFloor(createTestRng(seed), {
+          ...baseCfg,
+          includeVault: false,
+        });
+        const withVault = generateDungeonFloor(createTestRng(seed), {
+          ...baseCfg,
+          includeVault: true,
+        });
+
+        const sanctuaries = withVault.sanctuaries ?? [];
+        const sanctuaryRooms = withVault.rooms.filter((r) =>
+          sanctuaries.some((s) => pointInRoom(s.pos, r)),
+        );
+        const spawnDist = bfsDistancesFrom(withVault, withVault.playerPos);
+
+        for (let j = 0; j < withoutVault.encounters.length; j++) {
+          const before = withoutVault.encounters[j]!;
+          const after = withVault.encounters[j]!;
+          if (before.pos.x === after.pos.x && before.pos.y === after.pos.y) {
+            continue;
+          }
+          relocatedStandard++;
+
+          if (sanctuaryRooms.some((r) => pointInRoom(after.pos, r))) {
+            sanctuaryRoomViolations++;
+          }
+          if (
+            sanctuaries.some(
+              (s) =>
+                Math.abs(after.pos.x - s.pos.x) + Math.abs(after.pos.y - s.pos.y) < 3,
+            )
+          ) {
+            sanctuaryProximityViolations++;
+          }
+          const mPlayer =
+            Math.abs(after.pos.x - withVault.playerPos.x) +
+            Math.abs(after.pos.y - withVault.playerPos.y);
+          const idx = after.pos.y * withVault.width + after.pos.x;
+          if (
+            withVault.visible[idx] === true ||
+            mPlayer <= after.aggroRadius ||
+            (spawnDist[idx] ?? -1) < 5
+          ) {
+            spawnAmbushViolations++;
+          }
+        }
+      }
+    }
+
+    expect(relocatedStandard).toBeGreaterThan(0);
+    expect(sanctuaryRoomViolations).toBe(0);
+    expect(sanctuaryProximityViolations).toBe(0);
+    expect(spawnAmbushViolations).toBe(0);
+
+    // Compact 18x14 maps across 100 seeds + constant RNGs (both legacy & profile)
+    const zeroRng: DungeonRng = { nextFloat: () => 0, nextInt: (min) => min };
+    const maxRng: DungeonRng = { nextFloat: () => 0.999999, nextInt: (_min, max) => max };
+    let compactSanctuaryViolations = 0;
+    let compactAmbushViolations = 0;
+
+    const checkCompact = (makeRng: () => DungeonRng, floorIndex: number, useFloorProfile: boolean): void => {
+      const cfg = {
+        width: 18,
+        height: 14,
+        floorIndex,
+        useFloorProfile,
+        includeSanctuary: true,
+      };
+      const baseFloor = generateDungeonFloor(makeRng(), { ...cfg, includeVault: false });
+      const vaultFloor = generateDungeonFloor(makeRng(), { ...cfg, includeVault: true });
+      expect(
+        validateDungeonFloor(
+          vaultFloor,
+          useFloorProfile ? { requireBossHall: true } : undefined,
+        ).ok,
+      ).toBe(true);
+
+      const sanctuaries = vaultFloor.sanctuaries ?? [];
+      const sanctuaryRooms = vaultFloor.rooms.filter((r) =>
+        sanctuaries.some((s) => pointInRoom(s.pos, r)),
+      );
+      const spawnDist = bfsDistancesFrom(vaultFloor, vaultFloor.playerPos);
+
+      for (let j = 0; j < baseFloor.encounters.length; j++) {
+        const before = baseFloor.encounters[j]!;
+        const after = vaultFloor.encounters[j]!;
+        if (before.pos.x === after.pos.x && before.pos.y === after.pos.y) {
+          continue;
+        }
+        if (
+          sanctuaryRooms.some((r) => pointInRoom(after.pos, r)) ||
+          sanctuaries.some(
+            (s) =>
+              Math.abs(after.pos.x - s.pos.x) + Math.abs(after.pos.y - s.pos.y) < 3,
+          )
+        ) {
+          compactSanctuaryViolations++;
+        }
+        const mPlayer =
+          Math.abs(after.pos.x - vaultFloor.playerPos.x) +
+          Math.abs(after.pos.y - vaultFloor.playerPos.y);
+        const idx = after.pos.y * vaultFloor.width + after.pos.x;
+        if (
+          vaultFloor.visible[idx] === true ||
+          mPlayer <= after.aggroRadius ||
+          (spawnDist[idx] ?? -1) < 5
+        ) {
+          compactAmbushViolations++;
+        }
+      }
+    };
+
+    for (const useFloorProfile of [false, true]) {
+      for (let i = 0; i < 100; i++) {
+        const seed = SEEDS_1000[i]!;
+        checkCompact(() => createTestRng(seed), (i % 5) + 1, useFloorProfile);
+      }
+      for (const floorIndex of [1, 2, 3, 4, 5]) {
+        checkCompact(() => zeroRng, floorIndex, useFloorProfile);
+        checkCompact(() => maxRng, floorIndex, useFloorProfile);
+      }
+    }
+
+    expect(compactSanctuaryViolations).toBe(0);
+    expect(compactAmbushViolations).toBe(0);
+  });
+
+  it('spans all 4 cardinal boss hall anchors (north, south, east, west) on 3F and 5F across 200 seeds each while preserving 100% validity and compact/extreme safety', () => {
+    type CardinalAnchor = 'west' | 'east' | 'north' | 'south';
+    const classifyAnchor = (floor: DungeonFloor): CardinalAnchor => {
+      const stairsRoom = floor.rooms.find((r) => r.kind === 'stairs')!;
+      const margins: readonly (readonly [CardinalAnchor, number])[] = [
+        ['west', stairsRoom.x],
+        ['east', floor.width - (stairsRoom.x + stairsRoom.width)],
+        ['north', stairsRoom.y],
+        ['south', floor.height - (stairsRoom.y + stairsRoom.height)],
+      ];
+      let bestSide: CardinalAnchor = 'west';
+      let bestMargin = Number.MAX_SAFE_INTEGER;
+      for (const [side, margin] of margins) {
+        if (margin < bestMargin) {
+          bestMargin = margin;
+          bestSide = side;
+        }
+      }
+      return bestSide;
+    };
+
+    for (const floorIndex of [3, 5] as const) {
+      const counts: Record<CardinalAnchor, number> = {
+        west: 0,
+        east: 0,
+        north: 0,
+        south: 0,
+      };
+      for (let i = 0; i < 200; i++) {
+        const seed = (i + 1) * 9973 + floorIndex * 131;
+        const floor = generateDungeonFloor(createTestRng(seed), {
+          floorIndex,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+          includeTraps: true,
+        });
+        const res = validateDungeonFloor(floor, { requireBossHall: true });
+        expect(res.ok).toBe(true);
+        expect(res.errors).toEqual([]);
+
+        const anchor = classifyAnchor(floor);
+        counts[anchor]++;
+
+        const stairsRoom = floor.rooms.find((r) => r.kind === 'stairs')!;
+        const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn')!;
+        const boss = floor.encounters.find((e) => e.tier === 'boss')!;
+        if (anchor === 'north') {
+          expect(spawnRoom.center.y).toBeGreaterThan(stairsRoom.center.y);
+          expect(boss.pos).toEqual({ x: floor.stairsPos.x, y: floor.stairsPos.y + 2 });
+        } else if (anchor === 'south') {
+          expect(spawnRoom.center.y).toBeLessThan(stairsRoom.center.y);
+          expect(boss.pos).toEqual({ x: floor.stairsPos.x, y: floor.stairsPos.y - 2 });
+        } else if (anchor === 'west') {
+          expect(spawnRoom.center.x).toBeGreaterThan(stairsRoom.center.x);
+          expect(boss.pos).toEqual({ x: floor.stairsPos.x + 2, y: floor.stairsPos.y });
+        } else {
+          expect(spawnRoom.center.x).toBeLessThan(stairsRoom.center.x);
+          expect(boss.pos).toEqual({ x: floor.stairsPos.x - 2, y: floor.stairsPos.y });
+        }
+      }
+
+      expect(counts.west).toBeGreaterThanOrEqual(20);
+      expect(counts.east).toBeGreaterThanOrEqual(20);
+      expect(counts.north).toBeGreaterThanOrEqual(20);
+      expect(counts.south).toBeGreaterThanOrEqual(20);
+    }
+
+    // Boundary north/south-qualifying dimensions (23x19 3F, 24x19 5F) must also
+    // keep spawnRoom strictly on the opposite side of the Boss Hall on 100% of seeds.
+    for (const [w, h, floorIndex] of [
+      [23, 19, 3],
+      [24, 19, 5],
+    ] as const) {
+      for (let i = 0; i < 60; i++) {
+        const floor = generateDungeonFloor(
+          createTestRng((i + 1) * 6151 + w * 31 + h * 17 + floorIndex),
+          {
+            width: w,
+            height: h,
+            floorIndex,
+            useFloorProfile: true,
+            includeSanctuary: true,
+            includeVault: true,
+            includeTraps: true,
+          },
+        );
+        expect(validateDungeonFloor(floor, { requireBossHall: true }).ok).toBe(true);
+        const anchor = classifyAnchor(floor);
+        const stairsRoom = floor.rooms.find((r) => r.kind === 'stairs')!;
+        const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn')!;
+        if (anchor === 'north') {
+          expect(spawnRoom.center.y).toBeGreaterThan(stairsRoom.center.y);
+        } else if (anchor === 'south') {
+          expect(spawnRoom.center.y).toBeLessThan(stairsRoom.center.y);
+        }
+      }
+    }
+
+    // Compact, threshold-boundary, and extreme dimensions + constant RNGs stay 100% valid
+    const zeroRng: DungeonRng = { nextFloat: () => 0, nextInt: (min) => min };
+    const maxRng: DungeonRng = { nextFloat: () => 0.999999, nextInt: (_min, max) => max };
+    const dims: readonly (readonly [number, number])[] = [
+      [18, 14],
+      [18, 80],
+      [120, 14],
+      [24, 17],
+      [24, 19],
+      [23, 19],
+      [120, 80],
+    ];
+    for (const [w, h] of dims) {
+      for (const floorIndex of [3, 5] as const) {
+        for (const seedIdx of [0, 1, 2, 3, 4]) {
+          const floor = generateDungeonFloor(
+            createTestRng(w * 997 + h * 31 + floorIndex * 17 + seedIdx * 7919),
+            {
+              width: w,
+              height: h,
+              floorIndex,
+              useFloorProfile: true,
+              includeSanctuary: true,
+              includeVault: true,
+              includeTraps: true,
+            },
+          );
+          const res = validateDungeonFloor(floor, { requireBossHall: true });
+          expect(res.ok).toBe(true);
+          expect(res.errors).toEqual([]);
+        }
+        for (const rng of [zeroRng, maxRng]) {
+          const floor = generateDungeonFloor(rng, {
+            width: w,
+            height: h,
+            floorIndex,
+            useFloorProfile: true,
+            includeSanctuary: true,
+            includeVault: true,
+            includeTraps: true,
+          });
+          const res = validateDungeonFloor(floor, { requireBossHall: true });
+          expect(res.ok).toBe(true);
+          expect(res.errors).toEqual([]);
+        }
+      }
+    }
+  });
+});

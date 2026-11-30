@@ -63,6 +63,17 @@ export interface VaultNode {
   readonly alertRadius: number;
 }
 
+export type TrapKind = 'spike_plate' | 'ember_vent' | 'corrode_snare';
+
+export interface TrapNode {
+  readonly id: string;
+  readonly pos: Point;
+  readonly kind: TrapKind;
+  readonly triggered: boolean;
+  readonly disarmed: boolean;
+  readonly visible: boolean;
+}
+
 export interface DungeonFloor {
   readonly width: number;
   readonly height: number;
@@ -77,6 +88,7 @@ export interface DungeonFloor {
   readonly shrines: readonly ShrineNode[];
   readonly sanctuaries?: readonly SanctuaryNode[];
   readonly vaults?: readonly VaultNode[];
+  readonly traps?: readonly TrapNode[];
   readonly visionRadius: number;
   readonly visible: readonly boolean[];
   readonly explored: readonly boolean[];
@@ -91,6 +103,7 @@ export interface DungeonConfig {
   readonly isBossFloor?: boolean;
   readonly includeSanctuary?: boolean;
   readonly includeVault?: boolean;
+  readonly includeTraps?: boolean;
   readonly useFloorProfile?: boolean;
   readonly speciesPool?: readonly string[];
   readonly eliteSpeciesPool?: readonly string[];
@@ -104,6 +117,7 @@ export type MoveOutcome =
   | 'shrine'
   | 'sanctuary'
   | 'vault'
+  | 'trap'
   | 'stairs';
 
 export interface MoveResult {
@@ -114,6 +128,7 @@ export interface MoveResult {
   readonly shrineId?: string;
   readonly sanctuaryId?: string;
   readonly vaultId?: string;
+  readonly trapId?: string;
 }
 
 export interface AlertEncountersOptions {
