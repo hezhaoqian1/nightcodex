@@ -2228,6 +2228,21 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         state.relics,
         content,
       );
+      let nextActiveIndex = state.party.activeIndex;
+      let cleanedMembers: readonly CreatureInstance[] = state.party.members.map(clearBattleStatuses);
+      const fleeEvents: SimEvent[] = [
+        { type: 'fled', succeeded: true, hostilityDelta: fleeHostilityDelta },
+      ];
+      if ((cleanedMembers[nextActiveIndex]?.hp ?? 0) <= 0) {
+        const nextLivingIdx = cleanedMembers.findIndex((member) => member.hp > 0);
+        if (nextLivingIdx >= 0 && nextLivingIdx !== nextActiveIndex) {
+          const fromIndex = nextActiveIndex;
+          nextActiveIndex = nextLivingIdx;
+          cleanedMembers = syncPartyRows(cleanedMembers, nextActiveIndex);
+          fleeEvents.push({ type: 'active_switched', fromIndex, toIndex: nextActiveIndex });
+        }
+      }
+      fleeEvents.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
       return {
         ...state,
         tick: nextTick,
@@ -2236,17 +2251,15 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         dungeon: calmFledEncounter(state.dungeon, state.battle.encounterId),
         party: {
           ...state.party,
-          members: state.party.members.map(clearBattleStatuses),
+          activeIndex: nextActiveIndex,
+          members: cleanedMembers,
         },
         battle: null,
         stats: {
           ...state.stats,
           encountersAvoided: state.stats.encountersAvoided + 1,
         },
-        lastEvents: [
-          { type: 'fled', succeeded: true, hostilityDelta: fleeHostilityDelta },
-          { type: 'phase_changed', from: 'battle', to: 'explore' },
-        ],
+        lastEvents: fleeEvents,
       };
     }
 
