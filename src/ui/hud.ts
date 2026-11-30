@@ -1261,6 +1261,7 @@ export function mountHud(
   let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
+  let lastRenderedRelicPopoverId: string | null = null;
 
   const root = createEl('div', 'nc-hud');
   root.setAttribute('aria-label', '夜谱常驻状态栏');
@@ -1919,6 +1920,9 @@ export function mountHud(
 
   function syncRelicPopover(): void {
     const activeId = getActiveRelicId();
+    if (activeId === null && lastRenderedRelicPopoverId === null && relicPopover.hidden) {
+      return;
+    }
     const relic = activeId ? currentRelics.find((r) => r.id === activeId) : undefined;
 
     for (const child of Array.from(relicList.children)) {
@@ -1932,6 +1936,7 @@ export function mountHud(
     if (!relic) {
       relicPopover.hidden = true;
       root.classList.remove('nc-hud--relic-open');
+      lastRenderedRelicPopoverId = null;
       return;
     }
 
@@ -1961,6 +1966,7 @@ export function mountHud(
     }
     relicPopover.hidden = false;
     root.classList.add('nc-hud--relic-open');
+    lastRenderedRelicPopoverId = relic.id;
   }
 
   function computeRelicSignature(relics: readonly RelicView[]): string {
@@ -1978,6 +1984,7 @@ export function mountHud(
     }
     relicCanvases.length = 0;
     relicList.replaceChildren();
+    lastRenderedRelicPopoverId = null;
   }
 
   function renderRelics(relics: readonly RelicView[]): void {
@@ -2026,6 +2033,7 @@ export function mountHud(
       );
       btn.type = 'button';
       btn.dataset.relicId = relic.id;
+      btn.setAttribute('aria-expanded', 'false');
       const stateDesc =
         safeCharges === null
           ? isDepleted
@@ -3066,6 +3074,9 @@ export function mountHud(
       delete container.dataset.ncMotion;
     }
     clearRelicList();
+    pinnedRelicId = null;
+    hoveredRelicId = null;
+    lastRenderedRelicPopoverId = null;
     lastFloorTelemetryRef = undefined;
     lastFloorTelemetrySignature = '';
     lastDungeonView = null;
