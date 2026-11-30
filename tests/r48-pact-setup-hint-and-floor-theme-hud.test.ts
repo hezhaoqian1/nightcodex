@@ -303,6 +303,7 @@ function withSyntheticBattle(
     readonly partyMembers?: readonly CreatureInstance[];
     readonly codexEntries?: RunState['codex']['entries'];
     readonly floorHostility?: number;
+    readonly relics?: RunState['relics'];
   },
 ): RunState {
   const primary = overrides.enemies[0]!;
@@ -316,13 +317,37 @@ function withSyntheticBattle(
     ...m,
     row: idx === activeIndex ? ('front' as const) : ('back' as const),
   }));
+  const relics = overrides.relics ?? base.relics;
   const sameClanCount = syncedMembers.filter((m) => m.hp > 0 && m.clan === primary.clan).length;
   const weaknessBp = primary.weakness * 800;
   const sameClanBp = sameClanCount * 800;
   const hostilityPenaltyBp = effectiveHostility * 50;
+  let pactBonusBp = 0;
+  const activeMember = syncedMembers[activeIndex];
+  if (activeMember !== undefined && activeMember.hp > 0) {
+    for (const affixId of activeMember.affixes) {
+      const affixDef = CONTENT_PACK.affixes.find((a) => a.id === affixId);
+      const val = affixDef?.statMod?.pactBonusBp;
+      if (val !== undefined && Number.isFinite(val)) {
+        pactBonusBp += Math.max(-5000, Math.min(5000, Math.floor(val)));
+      }
+    }
+  }
+  for (const relic of relics) {
+    if (!relic.active) continue;
+    const def = CONTENT_PACK.relics.find((r) => r.id === relic.id);
+    if (!def) continue;
+    const trigs = def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
+    for (const trig of trigs) {
+      if (trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
+        pactBonusBp += Math.max(-5000, Math.min(5000, Math.floor(trig.op.value)));
+      }
+    }
+  }
+  pactBonusBp = Math.max(-5000, Math.min(5000, pactBonusBp));
   const computedChanceBp = Math.max(
     500,
-    Math.min(9500, baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp),
+    Math.min(9500, baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp),
   );
   const chanceBp = overrides.chanceBp ?? computedChanceBp;
 
@@ -368,6 +393,7 @@ function withSyntheticBattle(
     ...base,
     phase: 'battle',
     floorHostility,
+    relics,
     party: {
       ...base.party,
       members: syncedMembers,
@@ -1278,5 +1304,773 @@ describe('R48-A Redlines: CSS blur/pure-hex bans, responsive cascade, WCAG contr
 
     // Dynamic species count check (never hardcoded)
     expect(CONTENT_PACK.species.length).toBeGreaterThan(0);
+  });
+});
+
+// =============================================================================
+// R49-Fix-A Regression Suite: LiveAdapter Pact Setup Parity & Whisper Clarity
+// =============================================================================
+
+function estimateMono12WidthPx(text: string): number {
+  let width = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    width += text.charCodeAt(i) > 0x2e7f ? 12.2 : 7.4;
+  }
+  return width;
+}
+
+describe('R49-Fix-A: Pact Setup Hint Sim Parity (P1-1..P1-3, R49 P1-1) & Concise Whispers (P2-6)', () => {
+  it('[R48 P1-1] rejects bench hp_pct skills when switch-in damage leaves effectiveBenchHp <= hpCost, allows forced/healthy switches, and catches Ember missing-HP lethality', () => {
+    const base = createDefaultFloor1Run();
+    const activeNoSetup: CreatureInstance = {
+      ...base.party.members[0]!, // echo_eave (spd 16)
+      spd: 20,
+      skillIds: ['echo_bell'],
+    };
+    const benchEmberBase: CreatureInstance = {
+      ...base.party.members[2]!, // ember_candle (fire, ember)
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 19,
+      def: 10,
+      spd: 11,
+      skillIds: ['ember_sap'], // 8% maxHp = 8 HP cost, +1 weakness AoE
+    };
+    const sturdyFoe = makeEnemyFromContent('seal_stele', {
+      uid: 'enemy_stele_hp_pct',
+      row: 'front',
+      hp: 140,
+      maxHp: 140,
+      shield: 0,
+      atk: 16,
+      def: 15,
+      spd: 8,
+      hostility: 20,
+      skillIds: ['seal_etch'],
+    });
+    const seedProbe = withSyntheticBattle(base, {
+      enemies: [sturdyFoe],
+      partyMembers: [{ ...activeNoSetup, skillIds: ['ember_kindle'] }, benchEmberBase],
+      activeIndex: 0,
+    });
+    // Advance one real sim turn so sim populates exact enemyIntents[0].estimatedDamage against activeNoSetup
+    const afterSeedTurn = step(seedProbe, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const realIntents = afterSeedTurn.battle!.enemyIntents;
+
+    const probeState = withSyntheticBattle(base, {
+      enemies: [sturdyFoe],
+      partyMembers: [activeNoSetup, benchEmberBase],
+      activeIndex: 0,
+      enemyIntents: realIntents,
+    });
+    const probeVm = projectRunStateToViewModel(probeState, { content: CONTENT_PACK });
+    const netDmg = probeVm.party[1]?.switchForecast?.estimatedNetDamage ?? 0;
+    expect(netDmg).toBeGreaterThan(0);
+
+    // 1. Bench starts at 8 + netDmg -> after switch-in takes netDmg -> post-switch HP === 8 <= hpCost(8) -> UNCASTABLE!
+    const exactBlockedState = withSyntheticBattle(base, {
+      enemies: [sturdyFoe],
+      partyMembers: [activeNoSetup, { ...benchEmberBase, hp: 8 + netDmg }],
+      activeIndex: 0,
+      enemyIntents: probeState.battle!.enemyIntents,
+    });
+    const afterSwitchBlocked = step(
+      exactBlockedState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterSwitchBlocked.party.members[1]!.hp).toBe(8);
+    const afterTryCast = step(
+      afterSwitchBlocked,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      afterTryCast.lastEvents.some(
+        (ev) => ev.type === 'action_ignored' && ev.reason === 'insufficient_hp',
+      ),
+    ).toBe(true);
+    expect(
+      projectRunStateToViewModel(exactBlockedState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 2. Bench starts at 9 + netDmg -> post-switch HP === 9 > hpCost(8) -> CASTABLE!
+    const justCastableState = withSyntheticBattle(base, {
+      enemies: [sturdyFoe],
+      partyMembers: [activeNoSetup, { ...benchEmberBase, hp: 9 + netDmg }],
+      activeIndex: 0,
+      enemyIntents: probeState.battle!.enemyIntents,
+    });
+    const vmCastable = projectRunStateToViewModel(justCastableState, { content: CONTENT_PACK });
+    expect(vmCastable.battle?.binding?.pactSetupHint).toBe('提契：切[2]烛烬兽→[J]灼松饲焰 (+8%)');
+    const afterSwitchOk = step(
+      justCastableState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    const afterCastOk = step(afterSwitchOk, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const vmAfterCastOk = projectRunStateToViewModel(afterCastOk, { content: CONTENT_PACK });
+    expect(
+      (vmAfterCastOk.battle?.binding?.chancePct ?? 0) - (vmCastable.battle?.binding?.chancePct ?? 0),
+    ).toBe(8);
+
+    // 3. Forced switch (active HP === 0) takes 0 switch-in damage -> bench with 9 HP can still cast ember_sap
+    const forcedState = withSyntheticBattle(base, {
+      enemies: [sturdyFoe],
+      partyMembers: [{ ...activeNoSetup, hp: 0 }, { ...benchEmberBase, hp: 9 }],
+      activeIndex: 0,
+      enemyIntents: probeState.battle!.enemyIntents,
+    });
+    expect(
+      projectRunStateToViewModel(forcedState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBe('提契：切[2]烛烬兽→[J]灼松饲焰 (+8%)');
+
+    // 4. Ember missing-HP lethality after heavy switch-in hit:
+    // Measure exact full-HP vs post-switch-hit ember_sap damage via real step(), then pick
+    // target HP === postSwitchDmg (> fullHpDmg) so full-HP cast survives while post-switch cast KOs!
+    const heavyHitterBase = makeEnemyFromContent('seal_stele', {
+      uid: 'enemy_ember_lethal',
+      row: 'front',
+      hp: 140,
+      maxHp: 140,
+      shield: 0,
+      atk: 65,
+      def: 15,
+      spd: 8,
+      hostility: 20,
+      skillIds: ['seal_etch'],
+    });
+    const benchEmberHeavy: CreatureInstance = {
+      ...benchEmberBase,
+      hp: 100,
+      maxHp: 100,
+      atk: 24,
+    };
+    const heavySeed = withSyntheticBattle(base, {
+      enemies: [heavyHitterBase],
+      partyMembers: [
+        { ...activeNoSetup, hp: 200, maxHp: 200, skillIds: ['ember_kindle'] },
+        benchEmberHeavy,
+      ],
+      activeIndex: 0,
+    });
+    const heavyIntents = step(heavySeed, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK).battle!
+      .enemyIntents;
+
+    // Measure full-HP ember_sap damage directly (no switch-in damage)
+    const fullHpCastState = withSyntheticBattle(base, {
+      enemies: [heavyHitterBase],
+      partyMembers: [benchEmberHeavy],
+      activeIndex: 0,
+    });
+    const afterFullHpCast = step(fullHpCastState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const fullHpSapDmg = 140 - afterFullHpCast.battle!.enemies[0]!.hp;
+
+    // Measure post-switch ember_sap damage after taking heavy switch-in hit
+    const probeHeavySwitchState = withSyntheticBattle(base, {
+      enemies: [heavyHitterBase],
+      partyMembers: [activeNoSetup, benchEmberHeavy],
+      activeIndex: 0,
+      enemyIntents: heavyIntents,
+    });
+    const afterProbeHeavySwitch = step(
+      probeHeavySwitchState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterProbeHeavySwitch.party.members[1]!.hp).toBeGreaterThan(8);
+    expect(afterProbeHeavySwitch.party.members[1]!.hp).toBeLessThan(60);
+    const afterProbeHeavyCast = step(
+      afterProbeHeavySwitch,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    const postSwitchSapDmg = 140 - afterProbeHeavyCast.battle!.enemies[0]!.hp;
+    expect(postSwitchSapDmg).toBeGreaterThan(fullHpSapDmg);
+
+    // Target HP === postSwitchSapDmg: forced switch (no switch-in hit -> fullHpSapDmg) survives & is recommended,
+    // while living switch (heavy switch-in hit -> postSwitchSapDmg) KOs target -> MUST be suppressed!
+    const exactBoundaryFoe: CreatureInstance = {
+      ...heavyHitterBase,
+      hp: postSwitchSapDmg,
+    };
+    const forcedSafeEmberState = withSyntheticBattle(base, {
+      enemies: [exactBoundaryFoe],
+      partyMembers: [{ ...activeNoSetup, hp: 0 }, benchEmberHeavy],
+      activeIndex: 0,
+      enemyIntents: heavyIntents,
+    });
+    expect(
+      projectRunStateToViewModel(forcedSafeEmberState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBe('提契：切[2]烛烬兽→[J]灼松饲焰 (+8%)');
+
+    const emberLethalState = withSyntheticBattle(base, {
+      enemies: [exactBoundaryFoe],
+      partyMembers: [activeNoSetup, benchEmberHeavy],
+      activeIndex: 0,
+      enemyIntents: heavyIntents,
+    });
+    const afterHeavySwitch = step(
+      emberLethalState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    const afterHeavyCast = step(
+      afterHeavySwitch,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    // Verify real sim actually KOs the pact target (battle ends!)
+    expect(afterHeavyCast.phase).toBe('explore');
+    // And pactSetupHint MUST NOT recommend this lethal bench move!
+    expect(
+      projectRunStateToViewModel(emberLethalState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+  });
+
+  it('[R49 P1-1] accounts for living-switch turn-advance CD-1 unlock, corrode-1 stack decay, exact +24% bloom delta, and switch-turn corrode DoT KO', () => {
+    const base = createDefaultFloor1Run();
+    const activeNoSetup: CreatureInstance = {
+      ...base.party.members[0]!,
+      spd: 20,
+      skillIds: ['echo_bell'],
+    };
+    const benchMoss = base.party.members[1]!; // corrode_moss
+    const foeBase = makeEnemyFromContent('seal_stele', {
+      uid: 'enemy_stele_turn_adv',
+      row: 'front',
+      hp: 160,
+      maxHp: 160,
+      shield: 0,
+      spd: 8,
+      hostility: 20,
+      skillIds: ['basic_strike'],
+    });
+
+    // 1. Living switch with CD === 1 on [L]冷苔润契 -> ticks down to 0 on switch turn -> eligible!
+    const cd1LivingState = withSyntheticBattle(base, {
+      enemies: [foeBase],
+      partyMembers: [activeNoSetup, benchMoss],
+      activeIndex: 0,
+      skillCooldowns: { [`${benchMoss.uid}:uni_moss_dew`]: 1 },
+    });
+    const vmCd1 = projectRunStateToViewModel(cd1LivingState, { content: CONTENT_PACK });
+    expect(vmCd1.battle?.binding?.pactSetupHint).toBe('提契：切[2]苔蚀兽→[L]冷苔润契 (+21%)');
+    const afterCd1Switch = step(
+      cd1LivingState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterCd1Switch.battle?.skillCooldowns?.[`${benchMoss.uid}:uni_moss_dew`]).toBeUndefined();
+    const afterCd1Cast = step(afterCd1Switch, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    const vmAfterCd1 = projectRunStateToViewModel(afterCd1Cast, { content: CONTENT_PACK });
+    expect(
+      (vmAfterCd1.battle?.binding?.chancePct ?? 0) - (vmCd1.battle?.binding?.chancePct ?? 0),
+    ).toBe(21);
+
+    // 2. Forced switch (active HP === 0) with CD === 1 does NOT advance turn -> still locked!
+    const cd1ForcedState = withSyntheticBattle(base, {
+      enemies: [foeBase],
+      partyMembers: [{ ...activeNoSetup, hp: 0 }, benchMoss],
+      activeIndex: 0,
+      skillCooldowns: { [`${benchMoss.uid}:uni_moss_dew`]: 1 },
+    });
+    expect(
+      projectRunStateToViewModel(cd1ForcedState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 3. Living switch with target corrode === 2 decays to 1 -> bench corrode_bloom (cost >= 2) REJECTED!
+    const benchBloomOnly: CreatureInstance = {
+      ...benchMoss,
+      skillIds: ['corrode_bloom'],
+    };
+    const corrode2State = withSyntheticBattle(base, {
+      enemies: [{ ...foeBase, statuses: [{ id: 'corrode', stacks: 2, duration: 3 }] }],
+      partyMembers: [activeNoSetup, benchBloomOnly],
+      activeIndex: 0,
+    });
+    const afterCorrode2Switch = step(
+      corrode2State,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    const afterCorrode2TryCast = step(
+      afterCorrode2Switch,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      afterCorrode2TryCast.lastEvents.some(
+        (ev) => ev.type === 'action_ignored' && ev.reason === 'insufficient_stacks',
+      ),
+    ).toBe(true);
+    expect(
+      projectRunStateToViewModel(corrode2State, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 4. Living switch with target corrode === 3 decays to 2 -> bench corrode_bloom yields exact +24% (NOT +32%)!
+    const corrode3State = withSyntheticBattle(base, {
+      enemies: [{ ...foeBase, statuses: [{ id: 'corrode', stacks: 3, duration: 3 }] }],
+      partyMembers: [activeNoSetup, benchBloomOnly],
+      activeIndex: 0,
+    });
+    const vmCorrode3 = projectRunStateToViewModel(corrode3State, { content: CONTENT_PACK });
+    expect(vmCorrode3.battle?.binding?.pactSetupHint).toBe('提契：切[2]苔蚀兽→[J]腐渊溃爆 (+24%)');
+    const afterCorrode3Switch = step(
+      corrode3State,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    const afterCorrode3Cast = step(
+      afterCorrode3Switch,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    const vmAfterCorrode3 = projectRunStateToViewModel(afterCorrode3Cast, { content: CONTENT_PACK });
+    expect(
+      (vmAfterCorrode3.battle?.binding?.chancePct ?? 0) -
+        (vmCorrode3.battle?.binding?.chancePct ?? 0),
+    ).toBe(24);
+
+    // 5. Switch-turn EOT corrode DoT ALREADY kills pact target (hp 6, shield 0, corrode 2 -> 6 DoT) -> excluded!
+    const switchDotKoState = withSyntheticBattle(base, {
+      enemies: [{ ...foeBase, hp: 6, shield: 0, statuses: [{ id: 'corrode', stacks: 2, duration: 2 }] }],
+      partyMembers: [activeNoSetup, benchMoss],
+      activeIndex: 0,
+    });
+    const afterDotKoSwitch = step(
+      switchDotKoState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterDotKoSwitch.phase).toBe('explore');
+    expect(
+      projectRunStateToViewModel(switchDotKoState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+  });
+
+  it('[R48 P1-2] excludes same-turn lethal pending_echo EOT discharge (with relic amp), switch-out pending_echo KO, and EOT corrode DoT KO', () => {
+    const base = createDefaultFloor1Run();
+    const echoWellSp = CONTENT_PACK.species.find((s) => s.id === 'echo_well')!;
+    const activeWell: CreatureInstance = {
+      uid: 'ally_well_r49',
+      speciesId: echoWellSp.id,
+      element: echoWellSp.element,
+      clan: echoWellSp.clan,
+      row: 'front',
+      level: 1,
+      hp: 102,
+      maxHp: 102,
+      shield: 10,
+      atk: 15,
+      def: 13,
+      spd: 20,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 0,
+      skillIds: ['echo_ripple'], // power 13, echoRatio 0.45, calm -8 (+4%)
+      affixes: [],
+      statuses: [],
+    };
+    const waterFoe = makeEnemyFromContent('seal_ink', {
+      uid: 'enemy_ink_echo',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      def: 11,
+      spd: 8,
+      hostility: 20,
+      skillIds: ['basic_strike'],
+    });
+    // Measure exact direct + EOT echo damage in real sim on a 100-HP foe
+    const probeEchoState = withSyntheticBattle(base, {
+      enemies: [waterFoe],
+      partyMembers: [activeWell],
+      activeIndex: 0,
+    });
+    const afterProbeEcho = step(probeEchoState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const totalEchoTurnDmg = 100 - afterProbeEcho.battle!.enemies[0]!.hp;
+    const attackEv = afterProbeEcho.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_ripple',
+    );
+    const directDmg = attackEv?.type === 'attack_resolved' ? attackEv.damage : 0;
+    const eotEchoDmg = totalEchoTurnDmg - directDmg;
+    expect(directDmg).toBeGreaterThan(0);
+    expect(eotEchoDmg).toBeGreaterThan(0);
+
+    // 1. Target HP === directDmg + eotEchoDmg -> survives direct hit, dies to EOT pending_echo!
+    const echoKoState = withSyntheticBattle(base, {
+      enemies: [{ ...waterFoe, hp: directDmg + eotEchoDmg }],
+      partyMembers: [activeWell],
+      activeIndex: 0,
+    });
+    const afterEchoKo = step(echoKoState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(afterEchoKo.phase).toBe('explore');
+    expect(
+      projectRunStateToViewModel(echoKoState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 2. Target HP === directDmg + eotEchoDmg + 1 -> survives EOT with 1 HP -> recommended (+4%)!
+    const echoSurviveState = withSyntheticBattle(base, {
+      enemies: [{ ...waterFoe, hp: directDmg + eotEchoDmg + 1 }],
+      partyMembers: [activeWell],
+      activeIndex: 0,
+    });
+    const vmSurvive = projectRunStateToViewModel(echoSurviveState, { content: CONTENT_PACK });
+    expect(vmSurvive.battle?.binding?.pactSetupHint).toBe('提契：[J]枯井余澜 (+4%)');
+    const afterEchoSurvive = step(
+      echoSurviveState,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterEchoSurvive.phase).toBe('battle');
+    expect(afterEchoSurvive.battle!.enemies[0]!.hp).toBe(1);
+
+    // 3. With relic_echo_bell (1.6x echo discharge), that same +1 HP target now dies at EOT -> excluded!
+    const echoRelicKoState = withSyntheticBattle(base, {
+      enemies: [{ ...waterFoe, hp: directDmg + eotEchoDmg + 1 }],
+      partyMembers: [activeWell],
+      activeIndex: 0,
+      relics: [{ id: 'relic_echo_bell', active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+    });
+    const afterRelicKo = step(echoRelicKoState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(afterRelicKo.phase).toBe('explore');
+    expect(
+      projectRunStateToViewModel(echoRelicKoState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 4. Switch-out pending_echo discharge KO (base & relic-amplified)
+    const activeWithPendingEcho: CreatureInstance = {
+      ...base.party.members[0]!, // echo_eave (echo clan)
+      spd: 20,
+      skillIds: ['echo_bell'],
+      statuses: [{ id: 'pending_echo', stacks: 12, duration: 1 }],
+    };
+    const benchMoss = base.party.members[1]!;
+    const lowFoe = makeEnemyFromContent('seal_stele', {
+      uid: 'enemy_switch_echo_ko',
+      row: 'front',
+      hp: 12,
+      maxHp: 46,
+      shield: 0,
+      spd: 8,
+      hostility: 20,
+      skillIds: ['basic_strike'],
+    });
+    const switchEchoKoState = withSyntheticBattle(base, {
+      enemies: [lowFoe],
+      partyMembers: [activeWithPendingEcho, benchMoss],
+      activeIndex: 0,
+    });
+    const afterSwitchEchoKo = step(
+      switchEchoKoState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterSwitchEchoKo.phase).toBe('explore');
+    expect(
+      projectRunStateToViewModel(switchEchoKoState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // Amplified switch-out pending_echo with relic_echo_bell: 10 * 1.6 = 16 >= 16 HP -> KO!
+    const switchEchoRelicKoState = withSyntheticBattle(base, {
+      enemies: [{ ...lowFoe, hp: 16 }],
+      partyMembers: [
+        { ...activeWithPendingEcho, statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }] },
+        benchMoss,
+      ],
+      activeIndex: 0,
+      relics: [{ id: 'relic_echo_bell', active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+    });
+    const afterSwitchRelicKo = step(
+      switchEchoRelicKoState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterSwitchRelicKo.phase).toBe('explore');
+    expect(
+      projectRunStateToViewModel(switchEchoRelicKoState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // 5. Same-turn EOT corrode DoT KO on active zero-damage cast ([L]冷苔润契)
+    const activeCorrodeDotKoState = withSyntheticBattle(base, {
+      enemies: [
+        {
+          ...lowFoe,
+          hp: 6,
+          shield: 0,
+          statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+        },
+      ],
+      partyMembers: [benchMoss],
+      activeIndex: 0,
+    });
+    const afterCorrodeDotKo = step(
+      activeCorrodeDotKoState,
+      { type: 'use_skill', skillIndex: 2 },
+      CONTENT_PACK,
+    );
+    expect(afterCorrodeDotKo.phase).toBe('explore');
+    expect(
+      projectRunStateToViewModel(activeCorrodeDotKoState, { content: CONTENT_PACK }).battle?.binding
+        ?.pactSetupHint,
+    ).toBeNull();
+
+    // With 7 HP, target survives EOT corrode (6 DoT) with 1 HP -> recommended!
+    const activeCorrodeSurviveState = withSyntheticBattle(base, {
+      enemies: [
+        {
+          ...lowFoe,
+          hp: 7,
+          shield: 0,
+          statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+        },
+      ],
+      partyMembers: [benchMoss],
+      activeIndex: 0,
+    });
+    expect(
+      projectRunStateToViewModel(activeCorrodeSurviveState, { content: CONTENT_PACK }).battle
+        ?.binding?.pactSetupHint,
+    ).toBe('提契：[L]冷苔润契 (+21%)');
+  });
+
+  it('[R48 P1-3] reflects active-slot bond affix pactBonusBp shift when switching away from or onto affix_gentle_aura', () => {
+    const base = createDefaultFloor1Run();
+    const sturdyFoe = makeEnemyFromContent('seal_stele', {
+      uid: 'enemy_stele_affix',
+      row: 'front',
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      spd: 8,
+      hostility: 20,
+      skillIds: ['basic_strike'],
+    });
+
+    // 1. Active holds affix_gentle_aura (+5%), bench has NO bond affix and only +5% calm (uni_lantern_mend)
+    // Switching loses +5% and casting gains +5% -> net deltaPct === 0 -> REJECTED!
+    const activeGentle: CreatureInstance = {
+      ...base.party.members[0]!,
+      spd: 20,
+      affixes: ['affix_gentle_aura'],
+      skillIds: ['echo_bell'],
+    };
+    const benchPlainCalm: CreatureInstance = {
+      ...base.party.members[1]!,
+      affixes: [],
+      charge: 1,
+      skillIds: ['uni_lantern_mend'], // calm -10 hostility = +5%
+    };
+    const loseAffixState = withSyntheticBattle(base, {
+      enemies: [sturdyFoe],
+      partyMembers: [activeGentle, benchPlainCalm],
+      activeIndex: 0,
+    });
+    const vmBeforeLose = projectRunStateToViewModel(loseAffixState, { content: CONTENT_PACK });
+    const afterSwitchLose = step(loseAffixState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const afterCastLose = step(afterSwitchLose, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const vmAfterLose = projectRunStateToViewModel(afterCastLose, { content: CONTENT_PACK });
+    expect(
+      (vmAfterLose.battle?.binding?.chancePct ?? 0) -
+        (vmBeforeLose.battle?.binding?.chancePct ?? 0),
+    ).toBe(0);
+    expect(vmBeforeLose.battle?.binding?.pactSetupHint).toBeNull();
+
+    // 2. Active has NO bond affix, bench holds affix_gentle_aura (+5%) + [L]冷苔润契 (+21%) -> exact +26%!
+    const activePlain: CreatureInstance = {
+      ...base.party.members[0]!,
+      spd: 20,
+      affixes: [],
+      skillIds: ['echo_bell'],
+    };
+    const benchGentleMoss: CreatureInstance = {
+      ...base.party.members[1]!,
+      affixes: ['affix_gentle_aura'],
+    };
+    const gainAffixState = withSyntheticBattle(base, {
+      enemies: [sturdyFoe],
+      partyMembers: [activePlain, benchGentleMoss],
+      activeIndex: 0,
+    });
+    const vmBeforeGain = projectRunStateToViewModel(gainAffixState, { content: CONTENT_PACK });
+    expect(vmBeforeGain.battle?.binding?.pactSetupHint).toBe('提契：切[2]苔蚀兽→[L]冷苔润契 (+26%)');
+    const afterSwitchGain = step(gainAffixState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const afterCastGain = step(afterSwitchGain, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    const vmAfterGain = projectRunStateToViewModel(afterCastGain, { content: CONTENT_PACK });
+    expect(
+      (vmAfterGain.battle?.binding?.chancePct ?? 0) -
+        (vmBeforeGain.battle?.binding?.chancePct ?? 0),
+    ).toBe(26);
+  });
+
+  it('[R49 P2-6] keeps Vault and Sanctuary whisper templates concise within 277px (1024x640) and 365px (1280x720) without dropping hotkeys or hostility numbers', () => {
+    const base = createDefaultFloor1Run();
+    const relicId = CONTENT_PACK.relics[0]!.id;
+
+    // Pending sanctuary whisper
+    const pendingSanctuaryState: RunState = {
+      ...base,
+      sanctuaryMode: true,
+      pendingSanctuaryId: 'sanc_1',
+      dungeon: {
+        ...base.dungeon,
+        sanctuaries: [{ id: 'sanc_1', pos: { x: 2, y: 2 }, used: false }],
+      },
+    };
+    const vmPendingSanc = projectRunStateToViewModel(pendingSanctuaryState, { content: CONTENT_PACK });
+    expect(vmPendingSanc.latestEventLine).toContain('憩息');
+    expect(vmPendingSanc.latestEventLine).toContain('[1]');
+    expect(vmPendingSanc.latestEventLine).toContain('[2]');
+    expect(vmPendingSanc.latestEventLine).toContain('[0]');
+    expect(estimateMono12WidthPx(vmPendingSanc.latestEventLine!)).toBeLessThanOrEqual(277);
+
+    // Pending vault whisper (preserves r45 assertions: 藏器宝库 + 慎启偏匣)
+    const pendingVaultState: RunState = {
+      ...base,
+      vaultMode: true,
+      pendingVaultId: 'vault_1',
+      dungeon: {
+        ...base.dungeon,
+        vaults: [{ id: 'vault_1', pos: { x: 3, y: 3 }, opened: false, alertRadius: 9 }],
+      },
+    };
+    const vmPendingVault = projectRunStateToViewModel(pendingVaultState, { content: CONTENT_PACK });
+    expect(vmPendingVault.latestEventLine).toContain('藏器宝库');
+    expect(vmPendingVault.latestEventLine).toContain('慎启偏匣');
+    expect(vmPendingVault.latestEventLine).toContain('[1]');
+    expect(vmPendingVault.latestEventLine).toContain('[2]');
+    expect(vmPendingVault.latestEventLine).toContain('[0]');
+    expect(estimateMono12WidthPx(vmPendingVault.latestEventLine!)).toBeLessThanOrEqual(277);
+
+    // Resolved & entered events with 2-digit tick prefix (#99 )
+    const eventSamples: readonly {
+      readonly event: SimEvent;
+      readonly mustContain: readonly string[];
+    }[] = [
+      {
+        event: {
+          type: 'vault_resolved',
+          vaultId: 'vault_1',
+          choice: 'plunder',
+          relicId,
+          hostilityDelta: 8,
+          alertedEncounterIds: ['e1', 'e2'],
+        },
+        mustContain: ['破印夺珍', '惊2兽·敌意+8'],
+      },
+      {
+        event: {
+          type: 'vault_resolved',
+          vaultId: 'vault_1',
+          choice: 'plunder',
+          healed: 36,
+          hostilityDelta: 8,
+          alertedEncounterIds: ['e1', 'e2'],
+        },
+        mustContain: ['破印夺珍', '+36', '惊2兽·敌意+8'],
+      },
+      {
+        event: {
+          type: 'vault_resolved',
+          vaultId: 'vault_1',
+          choice: 'skim',
+          relicId,
+          hostilityDelta: 0,
+        },
+        mustContain: ['慎启偏匣', '零敌意'],
+      },
+      {
+        event: {
+          type: 'vault_resolved',
+          vaultId: 'vault_1',
+          choice: 'leave',
+          hostilityDelta: 0,
+        },
+        mustContain: ['暂离', '[E]'],
+      },
+      {
+        event: {
+          type: 'sanctuary_resolved',
+          sanctuaryId: 'sanc_1',
+          choice: 'kindle',
+          hostilityDelta: 10,
+        },
+        mustContain: ['燃灯疗伤', '+10'],
+      },
+      {
+        event: {
+          type: 'sanctuary_resolved',
+          sanctuaryId: 'sanc_1',
+          choice: 'meditate',
+          hostilityDelta: -15,
+        },
+        mustContain: ['敛息镇魂', '-15', '+1'],
+      },
+      {
+        event: {
+          type: 'sanctuary_resolved',
+          sanctuaryId: 'sanc_1',
+          choice: 'leave',
+          hostilityDelta: 0,
+        },
+        mustContain: ['暂留', '[E]'],
+      },
+      {
+        event: {
+          type: 'vault_entered',
+          vaultId: 'vault_1',
+          pos: { x: 12, y: 15 },
+          alertRadius: 9,
+        },
+        mustContain: ['慎启偏匣'],
+      },
+      {
+        event: {
+          type: 'action_ignored',
+          inputType: 'wait',
+          reason: 'vault_choice_pending',
+        },
+        mustContain: ['慎启偏匣', '[1]', '[2]', '[0]'],
+      },
+      {
+        event: {
+          type: 'action_ignored',
+          inputType: 'wait',
+          reason: 'sanctuary_choice_pending',
+        },
+        mustContain: ['[1]', '[2]', '[0]'],
+      },
+    ];
+
+    for (const sample of eventSamples) {
+      const vm = projectRunStateToViewModel(
+        { ...base, tick: 99, lastEvents: [sample.event] },
+        { content: CONTENT_PACK },
+      );
+      expect(vm.latestEventLine).toBeTruthy();
+      for (const token of sample.mustContain) {
+        expect(vm.latestEventLine).toContain(token);
+      }
+      expect(findForbiddenTerm(vm.latestEventLine!)).toBeNull();
+      expect(
+        estimateMono12WidthPx(vm.latestEventLine!),
+        `Whisper too wide at 1024x640 (277px): ${vm.latestEventLine}`,
+      ).toBeLessThanOrEqual(277);
+    }
   });
 });

@@ -1495,6 +1495,8 @@ interface SimulatedSkillImpact {
   readonly allyHealAmount: number;
   readonly chargeGainAmount: number;
   readonly calmHostilityAmount: number;
+  readonly generatedPendingEcho: number;
+  readonly consumedOnceKeys: ReadonlySet<string>;
   readonly enemyStatusApplied: ReadonlyMap<string, number>;
   readonly selfStatusApplied: ReadonlyMap<string, number>;
   readonly detonateMissingStatusId: string | null;
@@ -1510,7 +1512,7 @@ function simulateSkillImpact(
   hasExplicitTarget: boolean,
   index: ContentIndex,
   relics: RunState['relics'] | undefined,
-  triggeredOnceKeys: readonly string[] | undefined,
+  triggeredOnceKeys: ReadonlySet<string> | readonly string[] | undefined,
 ): SimulatedSkillImpact | undefined {
   if (livingEnemies.length === 0 || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return undefined;
@@ -1641,6 +1643,7 @@ function simulateSkillImpact(
   let allyHealAmount = 0;
   let chargeGainAmount = 0;
   let calmHostilityAmount = 0;
+  let generatedPendingEcho = 0;
   const enemyStatusApplied = new Map<string, number>();
   const selfStatusApplied = new Map<string, number>();
   let detonateMissingStatusId: string | null = null;
@@ -1852,11 +1855,39 @@ function simulateSkillImpact(
           const hits = clampIntView(eff.hits ?? 1, 1, 10, 1);
           const basePower = clampIntView(eff.power, 1, MAX_SAFE_STAT_VIEW, 1);
           const pierceShield = eff.pierceShield === true;
+          const livingTargets = activeTargets.filter((t) => t.simHp > 0);
+          const targetDivisor = clampIntView(livingTargets.length, 1, 100, 1);
+          const baseEchoRatioBp =
+            eff.echoRatioBp !== undefined ? clampIntView(eff.echoRatioBp, 0, 100000, 0) : 0;
+          const echoRatioBp =
+            baseEchoRatioBp > 0
+              ? clampIntView(baseEchoRatioBp + activeMods.echoRatioDeltaBp, 0, 100000, 0)
+              : 0;
           const waveHasLivingFront = allEnemySims.some((e) => e.simHp > 0 && e.unit.row === 'front');
-          for (const t of activeTargets) {
+          for (const t of livingTargets) {
+            let totalDealt = 0;
             for (let h = 0; h < hits; h += 1) {
               if (t.simHp <= 0) break;
-              applyHitToSimTarget(t, basePower, pierceShield, false, waveHasLivingFront);
+              totalDealt += applyHitToSimTarget(t, basePower, pierceShield, false, waveHasLivingFront);
+            }
+            if (echoRatioBp > 0 && totalDealt > 0) {
+              const safeDealt = clampIntView(totalDealt, 0, MAX_PENDING_ECHO_STACKS_VIEW, 0);
+              const denom = BP_UNIT_VIEW * targetDivisor;
+              const gain = Math.max(
+                1,
+                Math.floor((safeDealt * echoRatioBp + Math.floor(denom / 2)) / denom),
+              );
+              if (gain > 0) {
+                if (baseEchoRatioBp > 0) {
+                  for (const k of activeMods.echoRatioOnceKeys) {
+                    simConsumedOnce.add(k);
+                  }
+                }
+                generatedPendingEcho = Math.min(
+                  MAX_PENDING_ECHO_STACKS_VIEW,
+                  generatedPendingEcho + gain,
+                );
+              }
             }
           }
           break;
@@ -2151,6 +2182,8 @@ function simulateSkillImpact(
     allyHealAmount,
     chargeGainAmount,
     calmHostilityAmount,
+    generatedPendingEcho,
+    consumedOnceKeys: simConsumedOnce,
     enemyStatusApplied,
     selfStatusApplied,
     detonateMissingStatusId,
@@ -7719,39 +7752,39 @@ function formatWhisperForEvent(
     }
     case 'sanctuary_entered':
       return isFinitePoint(ev.pos)
-        ? `${prefix}步入憩息火盆 (${ev.pos.x}, ${ev.pos.y}) · 择一休整或暂留`
+        ? `${prefix}步入憩息火盆(${ev.pos.x},${ev.pos.y}) · 休整或暂留`
         : `${prefix}步入憩息火盆 · 择一休整或暂留`;
     case 'sanctuary_resolved':
       if (ev.choice === 'kindle') {
-        return `${prefix}燃灯疗伤 · 全队大幅回血并复苏倒地（本层敌意 +${ev.hostilityDelta}）`;
+        return `${prefix}燃灯疗伤 · 全队回血复苏（敌意+${ev.hostilityDelta}）`;
       }
       if (ev.choice === 'meditate') {
         return ev.hostilityDelta < 0
-          ? `${prefix}敛息镇魂 · 本层敌意 ${ev.hostilityDelta} · 存活回血并充能 +1`
-          : `${prefix}敛息镇魂 · 存活小幅回血并充能 +1`;
+          ? `${prefix}敛息镇魂 · 敌意${ev.hostilityDelta} · 回血充能+1`
+          : `${prefix}敛息镇魂 · 存活回血 · 充能+1`;
       }
-      return `${prefix}暂留憩息火盆未启封 · 立于火盆旁按 [E] 可随时再启`;
+      return `${prefix}暂留火盆 · 旁按 [E] 可再启`;
     case 'vault_entered':
       return isFinitePoint(ev.pos)
-        ? `${prefix}步入藏器宝库 (${ev.pos.x}, ${ev.pos.y}) · 破印夺珍或慎启偏匣`
-        : `${prefix}步入藏器宝库 · 破印夺珍或慎启偏匣`;
+        ? `${prefix}步入宝库(${ev.pos.x},${ev.pos.y}) · 夺珍或慎启偏匣`
+        : `${prefix}步入宝库 · 破印夺珍或慎启偏匣`;
     case 'vault_resolved': {
       if (ev.choice === 'leave') {
-        return `${prefix}暂离藏器宝库未启封 · 立于宝匣旁按 [E] 可随时重访`;
+        return `${prefix}暂离宝库 · 旁按 [E] 可重访`;
       }
       const relicDef = ev.relicId ? index.relicsById.get(ev.relicId) : undefined;
       if (ev.choice === 'plunder') {
         const gainPart = ev.relicId
           ? `获「${relicDef?.name ?? ev.relicId}」`
-          : `全队回血 +${safeNonNegInt(ev.healed ?? 0, 0)} 并充能 +1`;
+          : `全队+${safeNonNegInt(ev.healed ?? 0, 0)}血充能+1`;
         const alertCount = ev.alertedEncounterIds?.length ?? 0;
         const hostDelta = safeNonNegInt(ev.hostilityDelta ?? 0, 0);
-        return `${prefix}破印夺珍 · ${gainPart}（惊动 ${alertCount} 兽 · 敌意 +${hostDelta}）`;
+        return `${prefix}破印夺珍·${gainPart}·惊${alertCount}兽·敌意+${hostDelta}`;
       }
       const skimGain = ev.relicId
         ? `获「${relicDef?.name ?? ev.relicId}」`
-        : `主战回血 +${safeNonNegInt(ev.healed ?? 0, 0)}`;
-      return `${prefix}慎启偏匣 · ${skimGain}（零敌意增幅）`;
+        : `主战+${safeNonNegInt(ev.healed ?? 0, 0)}血`;
+      return `${prefix}慎启偏匣 · ${skimGain}（零敌意）`;
     }
     case 'trap_triggered': {
       const trapLabel =
@@ -7850,9 +7883,9 @@ function formatWhisperForEvent(
         case 'target_fainted':
           return `${prefix}所选目标已退场，请切换目标`;
         case 'sanctuary_choice_pending':
-          return `${prefix}请先抉择憩息火盆方案（[1] 燃灯 / [2] 敛息 / [0] 暂留）`;
+          return `${prefix}先择火盆 · [1]燃灯/[2]敛息/[0]暂留`;
         case 'vault_choice_pending':
-          return `${prefix}请先抉择藏器宝库方案（[1] 破印夺珍 / [2] 慎启偏匣 / [0] 暂离）`;
+          return `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`;
         default:
           return null;
       }
@@ -7900,7 +7933,7 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
       (s) => isRecord(s) && s.id === state.pendingSanctuaryId && !s.used,
     ) === true
   ) {
-    return '◎ 憩息火盆已启 · [1] 燃灯疗伤 / [2] 敛息镇魂 / [0]/[S]/[Esc] 暂留';
+    return '◎ 憩息火盆 · [1]燃灯 / [2]敛息 / [0]暂留';
   }
   const safeVaults =
     isRecord(state.dungeon) && Array.isArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
@@ -7911,7 +7944,7 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
     state.pendingVaultId.trim().length > 0 &&
     safeVaults.some((v) => isRecord(v) && v.id === state.pendingVaultId && !v.opened) === true
   ) {
-    return '◆ 藏器宝库已启 · [1] 破印夺珍 / [2] 慎启偏匣 / [0]/[S]/[Esc] 暂离';
+    return '◆ 藏器宝库 · [1]夺珍/[2]慎启偏匣/[0]暂离';
   }
   const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
   const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
@@ -8043,13 +8076,14 @@ function projectEnemyIntent(
   };
 }
 
-function computeRelicAndAffixPactBonusBpView(
-  state: RunState,
+const MAX_PACT_BONUS_BP_VIEW = 5000;
+
+function computeRelicOnlyPactBonusBpSumView(
+  relics: RunState['relics'] | undefined,
   index: ContentIndex,
 ): number {
-  const MAX_PACT_BONUS_BP = 5000;
   let bonusBp = 0;
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const safeRelics = Array.isArray(relics) ? relics : [];
   for (const relic of safeRelics) {
     if (!isRecord(relic) || !relic.active) {
       continue;
@@ -8063,10 +8097,44 @@ function computeRelicAndAffixPactBonusBpView(
     for (const trig of trigs) {
       if (trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
         const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
-        bonusBp += Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, val));
+        bonusBp += Math.max(-MAX_PACT_BONUS_BP_VIEW, Math.min(MAX_PACT_BONUS_BP_VIEW, val));
       }
     }
   }
+  return bonusBp;
+}
+
+function computeMemberAffixPactBonusBpSumView(
+  member: CreatureInstance | undefined,
+  index: ContentIndex,
+): number {
+  if (
+    !isRecord(member) ||
+    !Number.isFinite(member.hp) ||
+    member.hp <= 0 ||
+    !Array.isArray(member.affixes)
+  ) {
+    return 0;
+  }
+  let bonusBp = 0;
+  for (const affixId of member.affixes) {
+    if (typeof affixId !== 'string') continue;
+    const affixDef = index.affixesById.get(affixId);
+    const val = affixDef?.statMod?.pactBonusBp;
+    if (val !== undefined && Number.isFinite(val)) {
+      bonusBp += Math.max(
+        -MAX_PACT_BONUS_BP_VIEW,
+        Math.min(MAX_PACT_BONUS_BP_VIEW, Math.floor(val)),
+      );
+    }
+  }
+  return bonusBp;
+}
+
+function computeRelicAndAffixPactBonusBpView(
+  state: RunState,
+  index: ContentIndex,
+): number {
   const safeMembers =
     isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
   const activeIdx =
@@ -8074,17 +8142,51 @@ function computeRelicAndAffixPactBonusBpView(
       ? state.party.activeIndex
       : -1;
   const activeMember = safeMembers[activeIdx];
-  if (isRecord(activeMember) && activeMember.hp > 0 && Array.isArray(activeMember.affixes)) {
-    for (const affixId of activeMember.affixes) {
-      if (typeof affixId !== 'string') continue;
-      const affixDef = index.affixesById.get(affixId);
-      const val = affixDef?.statMod?.pactBonusBp;
-      if (val !== undefined && Number.isFinite(val)) {
-        bonusBp += Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, Math.floor(val)));
+  const bonusBp =
+    computeRelicOnlyPactBonusBpSumView(state.relics, index) +
+    computeMemberAffixPactBonusBpSumView(activeMember, index);
+  return Math.max(-MAX_PACT_BONUS_BP_VIEW, Math.min(MAX_PACT_BONUS_BP_VIEW, bonusBp));
+}
+
+function cloneUnitWithPostSwitchState(
+  unit: CreatureInstance,
+  nextHp: number,
+  nextShield: number,
+  nextCorrodeStacks: number,
+): CreatureInstance {
+  const curStatuses = Array.isArray(unit.statuses) ? unit.statuses : [];
+  let prevCorrodeDuration = 0;
+  let hadCorrode = false;
+  const nextStatuses: CreatureInstance['statuses'][number][] = [];
+  for (const st of curStatuses) {
+    if (!st || typeof st.id !== 'string') continue;
+    if (st.id === 'corrode') {
+      hadCorrode = true;
+      if (Number.isFinite(st.duration) && st.duration > prevCorrodeDuration) {
+        prevCorrodeDuration = Math.floor(st.duration);
       }
+      continue;
     }
+    nextStatuses.push(st);
   }
-  return Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
+  const safeNextCorrode = clampIntView(nextCorrodeStacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
+  if (safeNextCorrode > 0) {
+    nextStatuses.push({ id: 'corrode', stacks: safeNextCorrode, duration: prevCorrodeDuration });
+  }
+  if (
+    nextHp === unit.hp &&
+    nextShield === unit.shield &&
+    !hadCorrode &&
+    safeNextCorrode === 0
+  ) {
+    return unit;
+  }
+  return {
+    ...unit,
+    hp: nextHp,
+    shield: nextShield,
+    statuses: nextStatuses,
+  };
 }
 
 interface PactSetupCandidate {
@@ -8109,6 +8211,7 @@ function isSkillImmediatelyCastable(
   relics: RunState['relics'] | undefined,
   triggeredOnceKeys: readonly string[] | undefined,
   index: ContentIndex,
+  turnAdvance = false,
 ): boolean {
   if (def !== undefined && def.trigger !== 'active') {
     return false;
@@ -8118,7 +8221,9 @@ function isSkillImmediatelyCastable(
     skillCooldowns !== undefined && Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
       ? (skillCooldowns[cdKey] ?? 0)
       : 0;
-  if (Number.isFinite(rawCd) && Math.floor(rawCd) > 0) {
+  const normalizedCd = Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
+  const effectiveCd = turnAdvance ? Math.max(0, normalizedCd - 1) : normalizedCd;
+  if (effectiveCd > 0) {
     return false;
   }
   const cost = def?.cost;
@@ -8156,7 +8261,10 @@ function isSkillImmediatelyCastable(
           ? backRowTarget
           : primaryTarget;
       const holder = cost.from === 'self' ? unit : effectiveTarget;
-      return readUnitStatusStacks(holder, stId) >= costAmount;
+      const rawStacks = readUnitStatusStacks(holder, stId);
+      const effectiveStacks =
+        turnAdvance && stId === 'corrode' ? Math.max(0, rawStacks - 1) : rawStacks;
+      return effectiveStacks >= costAmount;
     }
     return unit.charge >= costAmount;
   }
@@ -8230,13 +8338,14 @@ function computePactSetupHint(
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
       : -1;
+  const activeMember = activeIndex >= 0 ? safePartyMembers[activeIndex] : undefined;
+  const activeAllyLiving =
+    isRecord(activeMember) && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
   const partyViewByUid = new Map<string, UnitView>(
     partyViews.map((unit) => [unit.instanceId, unit]),
   );
 
   const backRowEnemyTarget = livingEnemies.find((e) => e.row === 'back') ?? rawPactTarget;
-  const targetHp = safeNonNegInt(rawPactTarget.hp, 0);
-  const targetShield = safeNonNegInt(rawPactTarget.shield, 0);
   const targetCurWeak = clampIntView(rawPactTarget.weakness, 0, 5, 0);
   const targetCurHostility = safeNonNegInt(rawPactTarget.hostility, 0);
   const floorHostility =
@@ -8245,7 +8354,15 @@ function computePactSetupHint(
       : 0;
   const curEffectiveHostility = Math.max(0, floorHostility + targetCurHostility);
 
-  const pactBonusBp = computeRelicAndAffixPactBonusBpView(state, index);
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const relicPactBonusBpSum = computeRelicOnlyPactBonusBpSumView(safeRelics, index);
+  const currentPactBonusBp = Math.max(
+    -MAX_PACT_BONUS_BP_VIEW,
+    Math.min(
+      MAX_PACT_BONUS_BP_VIEW,
+      relicPactBonusBpSum + computeMemberAffixPactBonusBpSumView(activeMember, index),
+    ),
+  );
   const breakdown = effectivePactFactors.breakdown;
   const rawBreakdownSum =
     breakdown !== undefined
@@ -8253,14 +8370,87 @@ function computePactSetupHint(
         breakdown.weaknessBp +
         breakdown.sameClanBp -
         breakdown.hostilityPenaltyBp +
-        pactBonusBp
+        currentPactBonusBp
       : currentChanceBp;
   const unclampedBaseBp =
     clampIntView(rawBreakdownSum, 500, 9500, currentChanceBp) === currentChanceBp
       ? rawBreakdownSum
       : currentChanceBp;
 
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  // Precompute enemy post-switch state for living-switch bench candidates (turnAdvance === true):
+  // (1) Outgoing active ally discharges stored pending_echo onto livingEnemies[0] (shield-first, with echoDamageBp),
+  // (2) Switch-turn EOT applies enemy corrode DoT (stacks * 3, shield-first) and decays enemy corrode by -1.
+  let postSwitchLivingEnemies: CreatureInstance[] = [];
+  let postSwitchPactTarget: CreatureInstance | undefined;
+  let postSwitchBackRowTarget: CreatureInstance | undefined;
+  const postSwitchTriggeredOnceKeys = new Set<string>(battle.triggeredOnceKeys ?? []);
+  if (activeAllyLiving) {
+    const switchEnemyEntries = livingEnemies.map((enemy) => ({
+      enemy,
+      hp: safeNonNegInt(enemy.hp, 0),
+      shield: safeNonNegInt(enemy.shield, 0),
+    }));
+    const activePendingEcho = readClampedStatusStacks(
+      activeMember,
+      'pending_echo',
+      MAX_PENDING_ECHO_STACKS_VIEW,
+    );
+    if (activePendingEcho > 0 && switchEnemyEntries.length > 0) {
+      const firstEntry = switchEnemyEntries[0]!;
+      const switchEchoMods = resolvePreviewAttackerMods(
+        activeMember,
+        activeMember.element,
+        safeRelics,
+        postSwitchTriggeredOnceKeys,
+        index,
+      );
+      for (const k of switchEchoMods.echoDamageOnceKeys) {
+        postSwitchTriggeredOnceKeys.add(k);
+      }
+      const effectiveSwitchEcho =
+        switchEchoMods.echoDamageBp !== BP_UNIT_VIEW
+          ? Math.max(
+              1,
+              Math.floor((activePendingEcho * switchEchoMods.echoDamageBp + 5000) / BP_UNIT_VIEW),
+            )
+          : activePendingEcho;
+      const echoBlocked = Math.min(firstEntry.shield, effectiveSwitchEcho);
+      firstEntry.shield -= echoBlocked;
+      firstEntry.hp = Math.max(0, firstEntry.hp - (effectiveSwitchEcho - echoBlocked));
+    }
+    const survivedPostSwitch: CreatureInstance[] = [];
+    for (const entry of switchEnemyEntries) {
+      if (entry.hp <= 0) {
+        continue;
+      }
+      const rawCorrode = readClampedStatusStacks(
+        entry.enemy,
+        'corrode',
+        MAX_CORRODE_STACKS_VIEW,
+      );
+      let nextCorrode = rawCorrode;
+      if (rawCorrode > 0) {
+        const dot = rawCorrode * 3;
+        const dotBlocked = Math.min(entry.shield, dot);
+        entry.shield -= dotBlocked;
+        entry.hp = Math.max(0, entry.hp - (dot - dotBlocked));
+        nextCorrode = Math.max(0, rawCorrode - 1);
+      }
+      if (entry.hp > 0) {
+        survivedPostSwitch.push(
+          cloneUnitWithPostSwitchState(entry.enemy, entry.hp, entry.shield, nextCorrode),
+        );
+      }
+    }
+    if (survivedPostSwitch.length > 0 && !survivedPostSwitch.some((e) => e.row === 'front')) {
+      survivedPostSwitch[0] = { ...survivedPostSwitch[0]!, row: 'front' };
+    }
+    postSwitchLivingEnemies = survivedPostSwitch;
+    postSwitchPactTarget = postSwitchLivingEnemies.find((e) => e.uid === rawPactTarget.uid);
+    postSwitchBackRowTarget =
+      postSwitchLivingEnemies.find((e) => e.row === 'back') ?? postSwitchPactTarget;
+  }
+
   const keyHints = ['J', 'K', 'L'] as const;
 
   let activeBest: PactSetupCandidate | null = null;
@@ -8273,7 +8463,14 @@ function computePactSetupHint(
     }
 
     const isBench = memberIdx !== activeIndex;
+    const turnAdvance = isBench && activeAllyLiving;
+    if (turnAdvance && postSwitchPactTarget === undefined) {
+      // Switch-out pending_echo discharge or switch-turn EOT corrode DoT already kills the pact target.
+      continue;
+    }
+
     let isCountered = false;
+    let effectiveMember = member;
     if (isBench) {
       const forecast = partyViewByUid.get(member.uid)?.switchForecast;
       const benchHp = safeNonNegInt(member.hp, 0);
@@ -8284,12 +8481,51 @@ function computePactSetupHint(
       ) {
         continue;
       }
+      if (forecast !== undefined && !forecast.isForcedSwitch) {
+        const effectiveBenchHp = Math.max(0, benchHp - safeNonNegInt(forecast.estimatedNetDamage, 0));
+        if (effectiveBenchHp <= 0) {
+          continue;
+        }
+        if (effectiveBenchHp !== member.hp) {
+          effectiveMember = { ...member, hp: effectiveBenchHp };
+        }
+      }
       isCountered =
         forecast?.matchup === 'disadvantage' ||
         livingEnemies.some(
           (foe) => resolveWuXingRelationView(foe.element, member.element) === 'advantage',
         );
     }
+
+    let candidateUnclampedBaseBp = unclampedBaseBp;
+    if (isBench) {
+      const candidatePactBonusBp = Math.max(
+        -MAX_PACT_BONUS_BP_VIEW,
+        Math.min(
+          MAX_PACT_BONUS_BP_VIEW,
+          relicPactBonusBpSum + computeMemberAffixPactBonusBpSumView(effectiveMember, index),
+        ),
+      );
+      candidateUnclampedBaseBp = unclampedBaseBp + (candidatePactBonusBp - currentPactBonusBp);
+    }
+
+    const simLivingEnemies = turnAdvance ? postSwitchLivingEnemies : livingEnemies;
+    const simPactTarget = turnAdvance ? postSwitchPactTarget! : rawPactTarget;
+    const simBackRowTarget = turnAdvance ? postSwitchBackRowTarget! : backRowEnemyTarget;
+    const simTriggeredOnceKeys = turnAdvance
+      ? postSwitchTriggeredOnceKeys
+      : battle.triggeredOnceKeys;
+    const simCaster = turnAdvance
+      ? cloneUnitWithPostSwitchState(
+          effectiveMember,
+          effectiveMember.hp,
+          safeNonNegInt(effectiveMember.shield, 0),
+          Math.max(
+            0,
+            readClampedStatusStacks(effectiveMember, 'corrode', MAX_CORRODE_STACKS_VIEW) - 1,
+          ),
+        )
+      : effectiveMember;
 
     const rawSkillIds =
       Array.isArray(member.skillIds) && member.skillIds.length > 0
@@ -8316,7 +8552,7 @@ function computePactSetupHint(
 
       if (
         !isSkillImmediatelyCastable(
-          member,
+          effectiveMember,
           skillId,
           def,
           battle.skillCooldowns,
@@ -8326,34 +8562,87 @@ function computePactSetupHint(
           safeRelics,
           battle.triggeredOnceKeys,
           index,
+          turnAdvance,
         )
       ) {
         continue;
       }
 
       const sim = simulateSkillImpact(
-        member,
+        simCaster,
         skillId,
         def,
-        livingEnemies,
-        rawPactTarget,
-        backRowEnemyTarget,
+        simLivingEnemies,
+        simPactTarget,
+        simBackRowTarget,
         hasExplicitTarget,
         index,
         safeRelics,
-        battle.triggeredOnceKeys,
+        simTriggeredOnceKeys,
       );
       if (sim === undefined) {
         continue;
       }
-      const pactTargetSim = sim.enemySimByUid.get(rawPactTarget.uid);
+      const pactTargetSim = sim.enemySimByUid.get(simPactTarget.uid);
       if (pactTargetSim === undefined) {
         continue;
       }
+      const preCastTargetHp = safeNonNegInt(simPactTarget.hp, 0);
+      const preCastTargetShield = safeNonNegInt(simPactTarget.shield, 0);
       if (
         pactTargetSim.simHp <= 0 ||
-        pactTargetSim.totalRawDamage >= targetHp + targetShield
+        pactTargetSim.totalRawDamage >= preCastTargetHp + preCastTargetShield
       ) {
+        continue;
+      }
+
+      // Same-turn EOT lethality check: player pending_echo discharge onto first living enemy
+      // + enemy corrode DoT (projectedCorrode * 3), both shield-first before HP.
+      let postEotShield = pactTargetSim.simShield;
+      let postEotHp = pactTargetSim.simHp;
+      const firstLivingAfterCast = sim.allEnemySims.find((e) => e.simHp > 0);
+      const existingCasterPendingEcho = turnAdvance
+        ? 0
+        : readClampedStatusStacks(effectiveMember, 'pending_echo', MAX_PENDING_ECHO_STACKS_VIEW);
+      const totalCasterPendingEcho = Math.min(
+        MAX_PENDING_ECHO_STACKS_VIEW,
+        existingCasterPendingEcho + sim.generatedPendingEcho,
+      );
+      if (
+        totalCasterPendingEcho > 0 &&
+        firstLivingAfterCast !== undefined &&
+        firstLivingAfterCast.unit.uid === rawPactTarget.uid
+      ) {
+        const eotEchoMods = resolvePreviewAttackerMods(
+          effectiveMember,
+          effectiveMember.element,
+          safeRelics,
+          sim.consumedOnceKeys,
+          index,
+        );
+        const effectiveEotEcho =
+          eotEchoMods.echoDamageBp !== BP_UNIT_VIEW
+            ? Math.max(
+                1,
+                Math.floor(
+                  (totalCasterPendingEcho * eotEchoMods.echoDamageBp + 5000) / BP_UNIT_VIEW,
+                ),
+              )
+            : totalCasterPendingEcho;
+        const echoBlocked = Math.min(postEotShield, effectiveEotEcho);
+        postEotShield -= echoBlocked;
+        postEotHp = Math.max(0, postEotHp - (effectiveEotEcho - echoBlocked));
+      }
+      if (postEotHp > 0) {
+        const projectedCorrode = pactTargetSim.statuses.get('corrode') ?? 0;
+        if (projectedCorrode > 0) {
+          const eotCorrodeDot = projectedCorrode * 3;
+          const dotBlocked = Math.min(postEotShield, eotCorrodeDot);
+          postEotShield -= dotBlocked;
+          postEotHp = Math.max(0, postEotHp - (eotCorrodeDot - dotBlocked));
+        }
+      }
+      if (postEotHp <= 0) {
         continue;
       }
 
@@ -8377,7 +8666,7 @@ function computePactSetupHint(
       }
 
       const projectedChanceBp = clampIntView(
-        unclampedBaseBp + totalGainBp,
+        candidateUnclampedBaseBp + totalGainBp,
         500,
         9500,
         currentChanceBp,
