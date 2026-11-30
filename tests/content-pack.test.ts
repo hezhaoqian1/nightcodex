@@ -488,7 +488,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1100 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -800 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -1740,7 +1740,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
       const sp = CONTENT_PACK.species[i];
       if (sp === undefined) continue;
-      // Distribute all 50 affixes across the 48 species so every affix is projected
+      // Distribute all 60 affixes across the 48 species so every affix is projected
       const assignedAffixes = allAffixIds.filter((_, idx) => idx % CONTENT_PACK.species.length === i);
       codexEntries[sp.id] = {
         speciesId: sp.id,
@@ -1794,7 +1794,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     }
     expect(projectedAffixIds.size).toBe(CONTENT_PACK.affixes.length);
 
-    // 2. All 50 relics project with real Chinese names, upside summaries, and downside summaries (zero fallbacks)
+    // 2. All 60 relics project with real Chinese names, upside summaries, and downside summaries (zero fallbacks)
     expect(vm.relics).toHaveLength(CONTENT_PACK.relics.length);
     for (const rel of vm.relics) {
       expect(rel.name).not.toBe(rel.id);
@@ -2543,5 +2543,81 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 3. P2-1: docs/CODEX.md UI subtitle column must not contain unfinished developer TODO 待重做
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codexDoc, 'CODEX.md UI-facing subtitle must not leave 待重做').not.toContain('燃血群扫·待重做');
+  });
+
+  // =========================================================================
+  // Batch 5B Encounters Expansion (55 -> 65) Live ContentPack Invariants
+  // =========================================================================
+  it('projects all 10 Batch 5B encounters into live CONTENT_PACK with Floor 2 pool >= 11 and intact R15 floor locks', () => {
+    // 1. Dataset expanded 55 -> 65 with Floor 2 normal pool expanded 8 -> 11 (>= 11)
+    expect(CODEX_DATASET.encounters).toHaveLength(65);
+    const f2Normals = CODEX_DATASET.encounters.filter((e) => e.floorMin === 2 && e.kind === 'normal');
+    expect(f2Normals.length).toBeGreaterThanOrEqual(11);
+
+    // 2. Every single one of the 10 Batch 5B encounters is live-reachable in CONTENT_PACK.encounters
+    const liveEncounterIds = new Set(CONTENT_PACK.encounters.map((e) => e.encounterId));
+    const batch5b = CODEX_DATASET.encounters.slice(55);
+    expect(batch5b).toHaveLength(10);
+    const unreachable = batch5b.filter((enc) => !liveEncounterIds.has(enc.id)).map((enc) => enc.id);
+    expect(unreachable, 'All 10 Batch 5B encounters must be reachable in live CONTENT_PACK.encounters').toEqual([]);
+
+    const liveF2CommonEncIds = new Set(
+      CONTENT_PACK.encounters
+        .filter((e) => e.floorMin === 2 && e.tier === 'common')
+        .map((e) => e.encounterId),
+    );
+    expect(liveF2CommonEncIds.size, 'Live Floor 2 common pool must expose >= 11 distinct authored encounters').toBeGreaterThanOrEqual(11);
+
+    // 3. Zero same-floor duplicate unordered enemy pairs across all 65 encounters
+    const sameFloorDupPairs: string[] = [];
+    for (let floor = 1; floor <= 5; floor += 1) {
+      const floorEncs = CODEX_DATASET.encounters.filter((e) => e.floorMin <= floor && floor <= e.floorMax);
+      const seenPairs = new Map<string, string>();
+      for (const enc of floorEncs) {
+        const pairKey = enc.enemies
+          .map((s) => s.speciesId)
+          .slice()
+          .sort()
+          .join('+');
+        const prev = seenPairs.get(pairKey);
+        if (prev !== undefined) {
+          sameFloorDupPairs.push(`F${String(floor)} ${pairKey}: ${prev} & ${enc.id}`);
+        } else {
+          seenPairs.set(pairKey, enc.id);
+        }
+      }
+    }
+    expect(sameFloorDupPairs, 'Zero same-floor duplicate unordered pairings across all 65 encounters').toEqual([]);
+
+    // 4. All 11 R15-pinned species (+ corrode_moss & echo_well) preserve their exact floor sets
+    const pinnedFloors: Readonly<Record<string, readonly number[]>> = {
+      corrode_abyss: [3, 5],
+      echo_chime: [3, 5],
+      ember_kiln: [3, 5],
+      echo_torch: [3, 5],
+      echo_string: [2, 4],
+      ember_phosphor: [2, 4],
+      echo_knell: [1, 2, 4],
+      seal_inscribe: [1, 2, 4],
+      echo_sheng: [2, 3, 5],
+      seal_rime: [2, 3, 5],
+      corrode_fume: [3, 4, 5],
+      corrode_moss: [1],
+      echo_well: [2],
+    };
+    for (const [speciesId, expectedFloors] of Object.entries(pinnedFloors)) {
+      const actualFloors = Array.from(
+        new Set(
+          CODEX_DATASET.encounters
+            .filter((e) => e.enemies.some((slot) => slot.speciesId === speciesId))
+            .flatMap((e) => {
+              const floors: number[] = [];
+              for (let f = e.floorMin; f <= e.floorMax; f += 1) floors.push(f);
+              return floors;
+            }),
+        ),
+      ).sort((a, b) => a - b);
+      expect(actualFloors, `Pinned habitat floor lock violated for ${speciesId}`).toEqual(expectedFloors);
+    }
   });
 });

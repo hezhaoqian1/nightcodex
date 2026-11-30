@@ -62,9 +62,9 @@ describe('CodexDataset static validation', () => {
     expect(result.ok).toBe(true);
     expect(result.summary.speciesCount).toBe(48);
     expect(result.summary.skillCount).toBe(108);
-    expect(result.summary.relicCount).toBe(50);
-    expect(result.summary.affixCount).toBe(50);
-    expect(result.summary.encounterCount).toBe(55);
+    expect(result.summary.relicCount).toBe(60);
+    expect(result.summary.affixCount).toBe(60);
+    expect(result.summary.encounterCount).toBe(65);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -488,7 +488,7 @@ describe('CodexDataset static validation', () => {
     expect(res.errors.some((e) => e.code === 'INVALID_BOND_CONDITION')).toBe(true);
   });
 
-  it('prevents strict numeric dominance across relics (including effective hostility-to-bond equivalence) and across all 40 affixes', () => {
+  it('prevents strict numeric dominance across relics (including effective hostility-to-bond equivalence) and across all 60 affixes', () => {
     const rarityRank: Record<'common' | 'uncommon' | 'rare', number> = {
       common: 0,
       uncommon: 1,
@@ -1153,5 +1153,174 @@ describe('CodexDataset static validation', () => {
       echoBeat.effects.some((e) => e.kind === 'calm_hostility'),
       'echo_beat must differentiate structurally from echo_ripple instead of duplicating damage+echo+calm_hostility',
     ).toBe(false);
+  });
+
+  // =========================================================================
+  // Batch 5B Encounters Expansion (55 -> 65) Guardrails
+  // =========================================================================
+  it('enforces Batch 5B 65-encounter monotonic curve, unique global pairings, and zero R15 habitat drift', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(65);
+
+    // 1. Exact R10 monotonic levelScale alignment for all 10 Batch 5B encounters (indices 55..64)
+    const expectedNormalScale: Readonly<Record<number, readonly [number, number]>> = {
+      2: [0.5, 0.43],
+      3: [0.51, 0.44],
+      4: [0.53, 0.46],
+      5: [0.54, 0.46],
+    };
+    const batch5b = CODEX_DATASET.encounters.slice(55);
+    expect(batch5b).toHaveLength(10);
+    for (const enc of batch5b) {
+      expect(enc.kind, `${enc.id} must be normal tier`).toBe('normal');
+      const expected = expectedNormalScale[enc.floorMin];
+      expect(expected, `${enc.id} must sit on Floors 2..5`).toBeDefined();
+      if (expected !== undefined) {
+        expect(enc.enemies[0]?.levelScale, `${enc.id} front levelScale`).toBe(expected[0]);
+        expect(enc.enemies[1]?.levelScale, `${enc.id} back levelScale`).toBe(expected[1]);
+      }
+    }
+
+    // 2. Keep enc_f1_pine_ink strictly untouched at 0.47 / 0.40
+    const pineInk = CODEX_DATASET.encounters.find((e) => e.id === 'enc_f1_pine_ink');
+    expect(pineInk?.enemies[0]?.levelScale).toBe(0.47);
+    expect(pineInk?.enemies[1]?.levelScale).toBe(0.4);
+
+    // 3. Zero duplicate names across all 65 encounters and zero duplicate unordered pairings for Batch 5B
+    const seenNames = new Set<string>();
+    const dupNames: string[] = [];
+    for (const enc of CODEX_DATASET.encounters) {
+      if (seenNames.has(enc.name)) dupNames.push(enc.name);
+      seenNames.add(enc.name);
+    }
+    expect(dupNames, 'All 65 encounters must have unique Chinese names').toEqual([]);
+
+    const basePairs = new Set(
+      CODEX_DATASET.encounters
+        .slice(0, 55)
+        .map((enc) => enc.enemies.map((s) => s.speciesId).slice().sort().join('+')),
+    );
+    const dupPairs: string[] = [];
+    for (const enc of batch5b) {
+      const pairKey = enc.enemies.map((s) => s.speciesId).slice().sort().join('+');
+      if (basePairs.has(pairKey)) dupPairs.push(`${enc.id}(${pairKey})`);
+      basePairs.add(pairKey);
+    }
+    expect(dupPairs, 'Batch 5B encounters must introduce globally unique unordered species pairs').toEqual([]);
+
+    // 4. Zero species habitat drift: every Batch 5B enemy only appears on a floor where that species ALREADY existed in base 55
+    const baseSpeciesFloors = new Map<string, Set<number>>();
+    for (const enc of CODEX_DATASET.encounters.slice(0, 55)) {
+      for (const slot of enc.enemies) {
+        const set = baseSpeciesFloors.get(slot.speciesId) ?? new Set<number>();
+        for (let f = enc.floorMin; f <= enc.floorMax; f += 1) set.add(f);
+        baseSpeciesFloors.set(slot.speciesId, set);
+      }
+    }
+    const habitatDrift: string[] = [];
+    for (const enc of batch5b) {
+      for (const slot of enc.enemies) {
+        if (!baseSpeciesFloors.get(slot.speciesId)?.has(enc.floorMin)) {
+          habitatDrift.push(`${enc.id}: ${slot.speciesId} on F${String(enc.floorMin)}`);
+        }
+      }
+    }
+    expect(habitatDrift, 'Batch 5B must only place species on floors they already appear on').toEqual([]);
+  });
+
+  // =========================================================================
+  // Batch 5A Relics & Affixes Expansion (50 -> 60) Guardrails
+  // =========================================================================
+  it('enforces Batch 5A 60-relic / 60-affix structural, skill-citation, collision, rounding-parity, and copy-hygiene invariants', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(60);
+    expect(CODEX_DATASET.affixes).toHaveLength(60);
+
+    // 1. Exact 5-affix parity across all 7 statuses (5 x 7 = 35 status affixes + 25 stat/guard/bond = 60)
+    const statusCounts = new Map<string, number>();
+    for (const af of CODEX_DATASET.affixes) {
+      if (af.bonusStatus !== undefined) {
+        statusCounts.set(af.bonusStatus, (statusCounts.get(af.bonusStatus) ?? 0) + 1);
+      }
+    }
+    for (const st of ['corrode', 'seal', 'echo', 'ember', 'weakness', 'vulnerable', 'charge_lock'] as const) {
+      expect(statusCounts.get(st), `Status ${st} must have exact 5-affix parity`).toBe(5);
+    }
+
+    // 2. Zero affix name collisions against all 60 affixes and all 48 species names / 2-char prefixes
+    const speciesNames = new Set(CODEX_DATASET.species.map((s) => s.name));
+    const speciesPrefixes = new Set(CODEX_DATASET.species.map((s) => s.name.slice(0, 2)));
+    for (const af of CODEX_DATASET.affixes.slice(50)) {
+      expect(speciesNames.has(af.name), `Batch 5A affix ${af.id} (${af.name}) must not collide with species name`).toBe(false);
+      expect(speciesPrefixes.has(af.name), `Batch 5A affix ${af.id} (${af.name}) must not collide with species 2-char prefix`).toBe(false);
+    }
+
+    // 3. Cited skill names in relic_moss_tassel & relic_echo_knot must exist in skills.ts and apply weakness
+    const skillByName = new Map(CODEX_DATASET.skills.map((s) => [s.name, s]));
+    for (const [relicId, expectedClan] of [
+      ['relic_moss_tassel', 'corrode'],
+      ['relic_echo_knot', 'echo'],
+    ] as const) {
+      const relic = CODEX_DATASET.relics.find((r) => r.id === relicId)!;
+      const cited = [...relic.benefitText.matchAll(/「([^」]+)」/g)]
+        .map((m) => m[1]!)
+        .filter((name) => name !== '虚弱');
+      expect(cited.length).toBeGreaterThanOrEqual(3);
+      for (const skillName of cited) {
+        const sk = skillByName.get(skillName);
+        expect(sk, `${relicId} cites real skill 「${skillName}」`).toBeDefined();
+        expect(sk?.clan === expectedClan || sk?.clan === 'universal').toBe(true);
+        const learnedByClan =
+          sk !== undefined &&
+          CODEX_DATASET.species.some((sp) => sp.clan === expectedClan && sp.skillIds.includes(sk.id));
+        expect(
+          learnedByClan,
+          `Cited skill 「${skillName}」 on ${relicId} must be learned by at least one ${expectedClan} species`,
+        ).toBe(true);
+        const appliesWeakness =
+          sk?.effects.some(
+            (e) =>
+              (e.kind === 'apply_status' && e.status?.statusId === 'weakness') ||
+              (e.kind === 'detonate_status' && e.detonate?.bonusEffect === 'weakness'),
+          ) ?? false;
+        expect(appliesWeakness, `Cited skill 「${skillName}」 on ${relicId} must apply weakness`).toBe(true);
+      }
+    }
+
+    // 4. Zero 60x48 = 2880 stat-rounding differences between tools/balance/sim.ts and src/sim ContentPack applyBp
+    const packAffixById = new Map(CONTENT_PACK.affixes.map((a) => [a.id, a]));
+    const applyBp = (base: number, bp: number, minVal: number): number =>
+      bp === 0 ? Math.max(minVal, base) : Math.max(minVal, Math.floor((base * (10000 + bp) + 5000) / 10000));
+    const roundDiffs: string[] = [];
+    for (const af of CODEX_DATASET.affixes) {
+      const sm = packAffixById.get(af.id)?.statMod;
+      expect(sm, `CONTENT_PACK.affixes missing statMod for ${af.id}`).toBeDefined();
+      if (sm === undefined) continue;
+      for (const sp of CODEX_DATASET.species) {
+        const simHp = Math.max(24, Math.round((sp.stats.hp + (af.statMods.hp ?? 0)) * (1 + (af.statPctMods?.hp ?? 0))));
+        const simAtk = Math.max(4, Math.round((sp.stats.atk + (af.statMods.atk ?? 0)) * (1 + (af.statPctMods?.atk ?? 0))));
+        const simDef = Math.max(2, Math.round((sp.stats.def + (af.statMods.def ?? 0)) * (1 + (af.statPctMods?.def ?? 0))));
+        const simSpd = Math.max(2, Math.round((sp.stats.spd + (af.statMods.spd ?? 0)) * (1 + (af.statPctMods?.spd ?? 0))));
+        const liveHp = applyBp(Math.max(1, sp.stats.hp + (sm.hpFlat ?? 0)), sm.maxHpBp ?? 0, 1);
+        const liveAtk = applyBp(Math.max(1, sp.stats.atk + (sm.atkFlat ?? 0)), sm.atkBp ?? 0, 1);
+        const liveDef = applyBp(Math.max(1, sp.stats.def + (sm.defFlat ?? 0)), sm.defBp ?? 0, 0);
+        const liveSpd = Math.max(1, sp.stats.spd + (sm.spdFlat ?? 0));
+        if (simHp !== liveHp || simAtk !== liveAtk || simDef !== liveDef || simSpd !== liveSpd) {
+          roundDiffs.push(`${af.id}x${sp.id}`);
+        }
+      }
+    }
+    expect(roundDiffs, 'Zero 60x48 = 2880 affix stat rounding differences between sim.ts and src/sim').toEqual([]);
+
+    // 5. Zero modern gaming slang across all 60 relics & 60 affixes
+    const bannedSlang = ['N费', '大招', '开大', '收编', '刮痧', '奶起全队', '暴毙', '脆皮', '平砍', '秒杀', '人权卡', '逃课遗物'];
+    const slangHits: string[] = [];
+    for (const r of CODEX_DATASET.relics) {
+      const txt = `${r.name}|${r.benefitText}|${r.drawbackText}|${r.lore}`;
+      for (const s of bannedSlang) if (txt.includes(s)) slangHits.push(`${r.id}:${s}`);
+    }
+    for (const a of CODEX_DATASET.affixes) {
+      const txt = `${a.name}|${a.description}`;
+      for (const s of bannedSlang) if (txt.includes(s)) slangHits.push(`${a.id}:${s}`);
+    }
+    expect(slangHits, 'Zero modern gaming slang across all 60 relics & 60 affixes').toEqual([]);
   });
 });
