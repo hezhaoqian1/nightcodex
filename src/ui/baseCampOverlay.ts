@@ -235,7 +235,7 @@ function drawStarterPortrait(
   if (locked && !isUndiscovered) {
     ctx.save();
     try {
-      ctx.globalAlpha = 0.42;
+      ctx.globalAlpha = 0.82;
       drawCreature(ctx, spec, cssSize / 2, cssSize / 2, cssSize, 0);
     } finally {
       ctx.restore();
@@ -971,11 +971,15 @@ export function mountBaseCampOverlay(
           actions.appendChild(promoteBtn);
         }
 
+        const isSoleMember = selectedOptions.length <= 1;
         const removeBtn = createEl('button', 'nc-btn nc-basecamp-remove-btn', '移出');
         removeBtn.type = 'button';
         removeBtn.dataset.action = 'remove';
         removeBtn.dataset.speciesId = member.speciesId;
-        removeBtn.disabled = isPreview || handlers?.onToggleStarter === undefined;
+        removeBtn.disabled = isPreview || isSoleMember || handlers?.onToggleStarter === undefined;
+        if (isSoleMember) {
+          removeBtn.title = '至少保留 1 只夜兽出征';
+        }
         const speciesId = member.speciesId;
         const onRemove = (): void => {
           if (destroyed || removeBtn.disabled) return;
@@ -1001,6 +1005,7 @@ export function mountBaseCampOverlay(
     // Squad coverage summary
     if (selectedOptions.length === 0) {
       synergyEl.textContent = '当前阵容为空 · 至少编入 1 只夜兽方可出征';
+      synergyEl.title = synergyEl.textContent;
     } else {
       const elements: ElementId[] = [];
       const clans: ClanId[] = [];
@@ -1024,7 +1029,9 @@ export function mountBaseCampOverlay(
       }
       const resonanceHint =
         pairedClans.length > 0 ? ` · 同族结契加成（${pairedClans.join('、')}）` : '';
-      synergyEl.textContent = `五行覆盖：${elSummary}（${elements.length}/5） · 族系：${clanSummary}${resonanceHint}`;
+      const synergyText = `五行覆盖：${elSummary}（${elements.length}/5） · 族系：${clanSummary}${resonanceHint}`;
+      synergyEl.textContent = synergyText;
+      synergyEl.title = synergyText;
     }
   }
 
@@ -1051,6 +1058,39 @@ export function mountBaseCampOverlay(
     }
     loadoutSectionEl.hidden = false;
 
+    const selectedDiff = diffs.find((d) => d.selected) ?? diffs[0] ?? null;
+    const selectedRelic = relics.find((r) => r.selected) ?? null;
+    const defaultDetailText = (() => {
+      const parts: string[] = [];
+      if (selectedDiff !== null) {
+        parts.push(`${selectedDiff.name}：${selectedDiff.description}`);
+      }
+      if (selectedRelic !== null) {
+        parts.push(`${selectedRelic.name}（增益：${selectedRelic.upside}｜代价：${selectedRelic.downside}）`);
+      }
+      return parts.join(' · ') || '点击或聚焦难度与开局遗物，可查看效果与解锁条件';
+    })();
+
+    const detailEl = createEl('div', 'nc-basecamp-loadout-detail', defaultDetailText);
+    detailEl.setAttribute('role', 'status');
+    detailEl.setAttribute('aria-live', 'polite');
+    detailEl.title = defaultDetailText;
+    let pinnedDetailText: string | null = null;
+
+    const setDetailText = (text: string, lockedTone = false): void => {
+      detailEl.textContent = text;
+      detailEl.title = text;
+      detailEl.classList.toggle('nc-basecamp-loadout-detail--locked', lockedTone);
+    };
+
+    const restoreDefaultDetail = (): void => {
+      if (pinnedDetailText !== null) {
+        setDetailText(pinnedDetailText, true);
+      } else {
+        setDetailText(defaultDetailText, false);
+      }
+    };
+
     if (diffs.length > 0) {
       const group = createEl('div', 'nc-basecamp-loadout-group');
       group.appendChild(createEl('span', 'nc-basecamp-loadout-label', '夜行难度'));
@@ -1060,7 +1100,7 @@ export function mountBaseCampOverlay(
       for (const diff of diffs) {
         const label = diff.unlocked
           ? diff.name
-          : `🔒 ${diff.name}${diff.progressLabel ? ` (${diff.progressLabel})` : ''}`;
+          : `◇ ${diff.name}${diff.progressLabel ? ` (${diff.progressLabel})` : ''}`;
         const cls = [
           'nc-btn',
           'nc-basecamp-loadout-chip',
@@ -1073,17 +1113,52 @@ export function mountBaseCampOverlay(
         btn.type = 'button';
         btn.dataset.difficultyId = diff.id;
         btn.setAttribute('aria-pressed', String(diff.selected));
-        btn.title = diff.unlocked
+        const infoText = diff.unlocked
           ? `${diff.name}：${diff.description}`
-          : `未解锁 · ${diff.conditionLabel}${diff.progressLabel ? `（${diff.progressLabel}）` : ''}`;
-        btn.disabled = !diff.unlocked || isPreview || handlers?.onSelectDifficulty === undefined;
+          : `未解锁 · ${diff.name}：${diff.conditionLabel}${diff.progressLabel ? `（${diff.progressLabel}）` : ''}`;
+        btn.title = infoText;
+        const canSelect = diff.unlocked && !isPreview && handlers?.onSelectDifficulty !== undefined;
+        if (!diff.unlocked) {
+          btn.disabled = false;
+          btn.setAttribute('aria-disabled', 'true');
+        } else {
+          btn.disabled = !canSelect;
+          if (!canSelect) {
+            btn.setAttribute('aria-disabled', 'true');
+          }
+        }
         const diffId = diff.id;
+        const onInspect = (): void => {
+          if (destroyed) return;
+          setDetailText(infoText, !diff.unlocked);
+        };
+        const onLeave = (): void => {
+          if (destroyed) return;
+          restoreDefaultDetail();
+        };
         const onPickDiff = (): void => {
-          if (destroyed || btn.disabled) return;
+          if (destroyed) return;
+          if (!diff.unlocked) {
+            pinnedDetailText = infoText;
+            setDetailText(infoText, true);
+            return;
+          }
+          if (!canSelect || btn.disabled) return;
+          pinnedDetailText = null;
           handlers?.onSelectDifficulty?.(diffId);
         };
+        btn.addEventListener('mouseenter', onInspect);
+        btn.addEventListener('focus', onInspect);
+        btn.addEventListener('mouseleave', onLeave);
+        btn.addEventListener('blur', onLeave);
         btn.addEventListener('click', onPickDiff);
-        loadoutCleanupFns.push(() => btn.removeEventListener('click', onPickDiff));
+        loadoutCleanupFns.push(() => {
+          btn.removeEventListener('mouseenter', onInspect);
+          btn.removeEventListener('focus', onInspect);
+          btn.removeEventListener('mouseleave', onLeave);
+          btn.removeEventListener('blur', onLeave);
+          btn.removeEventListener('click', onPickDiff);
+        });
         chips.appendChild(btn);
       }
       group.appendChild(chips);
@@ -1106,19 +1181,40 @@ export function mountBaseCampOverlay(
       noneBtn.type = 'button';
       noneBtn.dataset.relicId = '';
       noneBtn.setAttribute('aria-pressed', String(noneSelected));
+      const noneInfo = '轻装无遗物：不携带开局遗物，规避一切遗物代价词条。';
+      noneBtn.title = noneInfo;
       noneBtn.disabled = isPreview || handlers?.onSelectStartingRelic === undefined;
+      const onInspectNone = (): void => {
+        if (destroyed) return;
+        setDetailText(noneInfo, false);
+      };
+      const onLeaveNone = (): void => {
+        if (destroyed) return;
+        restoreDefaultDetail();
+      };
       const onPickNone = (): void => {
         if (destroyed || noneBtn.disabled) return;
+        pinnedDetailText = null;
         handlers?.onSelectStartingRelic?.(null);
       };
+      noneBtn.addEventListener('mouseenter', onInspectNone);
+      noneBtn.addEventListener('focus', onInspectNone);
+      noneBtn.addEventListener('mouseleave', onLeaveNone);
+      noneBtn.addEventListener('blur', onLeaveNone);
       noneBtn.addEventListener('click', onPickNone);
-      loadoutCleanupFns.push(() => noneBtn.removeEventListener('click', onPickNone));
+      loadoutCleanupFns.push(() => {
+        noneBtn.removeEventListener('mouseenter', onInspectNone);
+        noneBtn.removeEventListener('focus', onInspectNone);
+        noneBtn.removeEventListener('mouseleave', onLeaveNone);
+        noneBtn.removeEventListener('blur', onLeaveNone);
+        noneBtn.removeEventListener('click', onPickNone);
+      });
       chips.appendChild(noneBtn);
 
       for (const relic of relics) {
         const label = relic.unlocked
           ? relic.name
-          : `🔒 ${relic.name}${relic.progressLabel ? ` (${relic.progressLabel})` : ''}`;
+          : `◇ ${relic.name}${relic.progressLabel ? ` (${relic.progressLabel})` : ''}`;
         const cls = [
           'nc-btn',
           'nc-basecamp-loadout-chip',
@@ -1131,22 +1227,60 @@ export function mountBaseCampOverlay(
         btn.type = 'button';
         btn.dataset.relicId = relic.id;
         btn.setAttribute('aria-pressed', String(relic.selected));
-        btn.title = relic.unlocked
+        const infoText = relic.unlocked
           ? `${relic.name}｜增益：${relic.upside}｜代价：${relic.downside}`
-          : `未解锁 · ${relic.conditionLabel}${relic.progressLabel ? `（${relic.progressLabel}）` : ''}`;
-        btn.disabled = !relic.unlocked || isPreview || handlers?.onSelectStartingRelic === undefined;
+          : `未解锁 · ${relic.name}：${relic.conditionLabel}${relic.progressLabel ? `（${relic.progressLabel}）` : ''}`;
+        btn.title = infoText;
+        const canSelect =
+          relic.unlocked && !isPreview && handlers?.onSelectStartingRelic !== undefined;
+        if (!relic.unlocked) {
+          btn.disabled = false;
+          btn.setAttribute('aria-disabled', 'true');
+        } else {
+          btn.disabled = !canSelect;
+          if (!canSelect) {
+            btn.setAttribute('aria-disabled', 'true');
+          }
+        }
         const relicId = relic.id;
+        const onInspect = (): void => {
+          if (destroyed) return;
+          setDetailText(infoText, !relic.unlocked);
+        };
+        const onLeave = (): void => {
+          if (destroyed) return;
+          restoreDefaultDetail();
+        };
         const onPickRelic = (): void => {
-          if (destroyed || btn.disabled) return;
+          if (destroyed) return;
+          if (!relic.unlocked) {
+            pinnedDetailText = infoText;
+            setDetailText(infoText, true);
+            return;
+          }
+          if (!canSelect || btn.disabled) return;
+          pinnedDetailText = null;
           handlers?.onSelectStartingRelic?.(relic.selected ? null : relicId);
         };
+        btn.addEventListener('mouseenter', onInspect);
+        btn.addEventListener('focus', onInspect);
+        btn.addEventListener('mouseleave', onLeave);
+        btn.addEventListener('blur', onLeave);
         btn.addEventListener('click', onPickRelic);
-        loadoutCleanupFns.push(() => btn.removeEventListener('click', onPickRelic));
+        loadoutCleanupFns.push(() => {
+          btn.removeEventListener('mouseenter', onInspect);
+          btn.removeEventListener('focus', onInspect);
+          btn.removeEventListener('mouseleave', onLeave);
+          btn.removeEventListener('blur', onLeave);
+          btn.removeEventListener('click', onPickRelic);
+        });
         chips.appendChild(btn);
       }
       group.appendChild(chips);
       loadoutSectionEl.appendChild(group);
     }
+
+    loadoutSectionEl.appendChild(detailEl);
   }
 
   // =========================================================================
@@ -1198,7 +1332,7 @@ export function mountBaseCampOverlay(
         card.title = fullTitle;
 
         const topRow = createEl('div', 'nc-starter-card-top');
-        topRow.appendChild(createEl('span', 'nc-starter-badge nc-starter-badge--locked', '🔒 未解锁'));
+        topRow.appendChild(createEl('span', 'nc-starter-badge nc-starter-badge--locked', '◇ 未解锁'));
         topRow.appendChild(createEl('span', 'nc-starter-habitat', starter.habitatLabel));
         card.appendChild(topRow);
 
@@ -1257,11 +1391,18 @@ export function mountBaseCampOverlay(
       btn.dataset.starterState = starter.state;
       btn.setAttribute('aria-pressed', String(isSelected));
 
+      const isSoleSelected = isSelected && view.selectedStarterIds.length <= 1;
       const cardDisabled =
-        isPreview || handlers?.onToggleStarter === undefined || (!isSelected && isSquadFull);
+        isPreview ||
+        handlers?.onToggleStarter === undefined ||
+        isSoleSelected ||
+        (!isSelected && isSquadFull);
       btn.disabled = cardDisabled;
       if (cardDisabled) {
         btn.setAttribute('aria-disabled', 'true');
+      }
+      if (isSoleSelected) {
+        btn.title = '出征底线（至少保留 1 只夜兽）';
       }
 
       const topRow = createEl('div', 'nc-starter-card-top');
@@ -1309,11 +1450,13 @@ export function mountBaseCampOverlay(
       bodyRow.appendChild(info);
       btn.appendChild(bodyRow);
 
-      const actionHintText = isSelected
-        ? '点击移出'
-        : isSquadFull
-          ? `阵容已满 ${view.selectedStarterIds.length}/${maxParty} · 先点左侧移出`
-          : '点击入队';
+      const actionHintText = isSoleSelected
+        ? '出征底线（至少保留 1 只）'
+        : isSelected
+          ? '点击移出'
+          : isSquadFull
+            ? `阵容已满 ${view.selectedStarterIds.length}/${maxParty} · 先点左侧移出`
+            : '点击入队';
       btn.appendChild(createEl('div', 'nc-starter-action-hint', actionHintText));
 
       const speciesId = starter.speciesId;
@@ -1535,6 +1678,29 @@ export function mountBaseCampOverlay(
     updateAvailabilityCounts(view);
     syncFilterChipStates();
 
+    // Capture focused control identity before DOM reconciliation so keyboard focus never drops to body (R39 P2-10)
+    type FocusKey =
+      | { readonly kind: 'starter'; readonly speciesId: string }
+      | { readonly kind: 'squad'; readonly action: string; readonly speciesId: string }
+      | { readonly kind: 'difficulty'; readonly difficultyId: string }
+      | { readonly kind: 'relic'; readonly relicId: string };
+    let prevFocusKey: FocusKey | null = null;
+    if (wasOpen && typeof document !== 'undefined') {
+      const active = document.activeElement as HTMLElement | null;
+      if (active !== null && shell.contains(active)) {
+        const ds = active.dataset;
+        if (ds?.difficultyId !== undefined) {
+          prevFocusKey = { kind: 'difficulty', difficultyId: ds.difficultyId };
+        } else if (ds?.relicId !== undefined) {
+          prevFocusKey = { kind: 'relic', relicId: ds.relicId };
+        } else if (ds?.action && ds?.speciesId) {
+          prevFocusKey = { kind: 'squad', action: ds.action, speciesId: ds.speciesId };
+        } else if (ds?.speciesId) {
+          prevFocusKey = { kind: 'starter', speciesId: ds.speciesId };
+        }
+      }
+    }
+
     // Render Harvest, Squad, Loadout (Difficulty & Starting Relic), and Roster
     renderHarvest(view.lastRun, instantReveal);
     renderSquad(view, isPreview);
@@ -1546,6 +1712,39 @@ export function mountBaseCampOverlay(
         startBtn.focus?.();
       } else {
         shell.focus?.();
+      }
+    } else if (prevFocusKey !== null && typeof document !== 'undefined') {
+      const curActive = document.activeElement as HTMLElement | null;
+      const focusLost =
+        curActive === null || !curActive.isConnected || !shell.contains(curActive);
+      if (focusLost && typeof shell.querySelectorAll === 'function') {
+        const buttons = Array.from(shell.querySelectorAll('button')) as HTMLButtonElement[];
+        const targetBtn = buttons.find((b) => {
+          if (b.disabled || b.hidden) return false;
+          if (prevFocusKey.kind === 'difficulty') {
+            return b.dataset.difficultyId === prevFocusKey.difficultyId;
+          }
+          if (prevFocusKey.kind === 'relic') {
+            return b.dataset.relicId === prevFocusKey.relicId;
+          }
+          if (prevFocusKey.kind === 'squad') {
+            return (
+              b.dataset.action === prevFocusKey.action &&
+              b.dataset.speciesId === prevFocusKey.speciesId
+            );
+          }
+          return (
+            b.classList.contains('nc-starter-card') &&
+            b.dataset.speciesId === prevFocusKey.speciesId
+          );
+        });
+        if (targetBtn) {
+          targetBtn.focus?.();
+        } else if (!startBtn.disabled) {
+          startBtn.focus?.();
+        } else {
+          shell.focus?.();
+        }
       }
     }
   }
