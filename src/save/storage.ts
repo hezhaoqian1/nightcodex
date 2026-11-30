@@ -160,7 +160,7 @@ const VALID_ELEMENTS: ReadonlySet<string> = new Set(['metal', 'wood', 'water', '
 const VALID_CLANS: ReadonlySet<string> = new Set(['corrode', 'seal', 'echo', 'ember']);
 const VALID_ROWS: ReadonlySet<string> = new Set(['front', 'back']);
 const VALID_TILE_KINDS: ReadonlySet<string> = new Set(['wall', 'floor', 'corridor', 'stairs_down']);
-const VALID_ROOM_KINDS: ReadonlySet<string> = new Set(['spawn', 'normal', 'shrine', 'stairs']);
+const VALID_ROOM_KINDS: ReadonlySet<string> = new Set(['spawn', 'normal', 'shrine', 'stairs', 'vault']);
 const VALID_ENCOUNTER_TIERS: ReadonlySet<string> = new Set(['common', 'elite', 'boss']);
 const VALID_AI_STATES: ReadonlySet<string> = new Set(['idle', 'chasing']);
 const VALID_BOND_CONDITION_KINDS: ReadonlySet<string> = new Set([
@@ -184,10 +184,12 @@ const VALID_INPUT_TYPES: ReadonlySet<string> = new Set([
   'flee',
   'choose_reward',
   'choose_sanctuary',
+  'choose_vault',
   'descend',
   'restart',
 ]);
 const VALID_SANCTUARY_CHOICES: ReadonlySet<string> = new Set(['kindle', 'meditate', 'leave']);
+const VALID_VAULT_CHOICES: ReadonlySet<string> = new Set(['plunder', 'skim', 'leave']);
 
 function safeNonNegInt(value: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -302,6 +304,8 @@ const MAX_ROOMS = 256;
 const MAX_ENCOUNTERS = 256;
 const MAX_SHRINES = 256;
 const MAX_SANCTUARIES = 64;
+const MAX_VAULTS = 4;
+const MAX_VAULT_ALERT_RADIUS = 64;
 const MAX_BATTLE_ENEMIES = 16;
 const MAX_RELICS = 256;
 const MAX_STARTING_RELICS = 4;
@@ -1212,6 +1216,30 @@ function isValidSanctuaryNode(
     !isValidNonEmptyId(value['id']) ||
     !isPointInBounds(value['pos'], width, height) ||
     typeof value['used'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const pos = value['pos'] as { readonly x: number; readonly y: number };
+  return tiles[pos.y * width + pos.x] !== 'wall';
+}
+
+function isValidVaultNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+): value is {
+  readonly id: string;
+  readonly pos: { readonly x: number; readonly y: number };
+  readonly opened: boolean;
+  readonly alertRadius: number;
+} {
+  if (
+    !isPlainRecord(value) ||
+    !isValidNonEmptyId(value['id']) ||
+    !isPointInBounds(value['pos'], width, height) ||
+    typeof value['opened'] !== 'boolean' ||
+    !isBoundedNonNegInt(value['alertRadius'], MAX_VAULT_ALERT_RADIUS)
   ) {
     return false;
   }
@@ -2159,6 +2187,98 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
   }
 
+  const vaultMode = value['vaultMode'];
+  if (vaultMode !== undefined && typeof vaultMode !== 'boolean') {
+    return false;
+  }
+
+  const vaults = dungeon['vaults'];
+  if (vaultMode === true && vaults === undefined) {
+    return false;
+  }
+  let validVaults:
+    | readonly {
+        readonly id: string;
+        readonly opened: boolean;
+        readonly pos: { readonly x: number; readonly y: number };
+        readonly alertRadius: number;
+      }[]
+    | undefined;
+  if (vaults !== undefined) {
+    if (vaultMode !== true || !Array.isArray(vaults) || vaults.length > MAX_VAULTS) {
+      return false;
+    }
+    const seenVaultIds = new Set<string>();
+    const seenVaultPos = new Set<number>();
+    const checked: {
+      readonly id: string;
+      readonly opened: boolean;
+      readonly pos: { readonly x: number; readonly y: number };
+      readonly alertRadius: number;
+    }[] = [];
+    for (const node of vaults) {
+      if (!isValidVaultNode(node, width, height, tiles)) {
+        return false;
+      }
+      if (seenVaultIds.has(node.id)) {
+        return false;
+      }
+      const vIdx = node.pos.y * width + node.pos.x;
+      if (seenVaultPos.has(vIdx) || reachable[vIdx] !== 1) {
+        return false;
+      }
+      if (node.pos.x === stairsPos.x && node.pos.y === stairsPos.y) {
+        return false;
+      }
+      if (shrines.some((sh) => !sh.claimed && sh.pos.x === node.pos.x && sh.pos.y === node.pos.y)) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => !s.used && s.pos.x === node.pos.x && s.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      seenVaultIds.add(node.id);
+      seenVaultPos.add(vIdx);
+      checked.push({
+        id: node.id,
+        opened: node.opened,
+        pos: node.pos,
+        alertRadius: node.alertRadius,
+      });
+    }
+    validVaults = checked;
+  }
+
+  const dungeonRooms = dungeon['rooms'] as readonly { readonly kind: string }[];
+  if (vaultMode !== true && dungeonRooms.some((r) => r.kind === 'vault')) {
+    return false;
+  }
+
+  const pendingVaultId = value['pendingVaultId'];
+  if (pendingVaultId !== undefined) {
+    if (
+      vaultMode !== true ||
+      phase !== 'explore' ||
+      (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
+      pendingSanctuaryId !== undefined ||
+      !isValidNonEmptyId(pendingVaultId) ||
+      validVaults === undefined
+    ) {
+      return false;
+    }
+    const matchedVault = validVaults.find((v) => v.id === pendingVaultId);
+    if (
+      matchedVault === undefined ||
+      matchedVault.opened ||
+      matchedVault.pos.x !== playerPos.x ||
+      matchedVault.pos.y !== playerPos.y
+    ) {
+      return false;
+    }
+  }
+
   const difficultyId = value['difficultyId'];
   if (
     difficultyId !== undefined &&
@@ -2247,6 +2367,66 @@ function isValidSimEvent(value: unknown): boolean {
         value['hostilityDelta'] >= -MAX_BOUNDED_RUN_INT &&
         value['hostilityDelta'] <= MAX_BOUNDED_RUN_INT
       );
+    case 'vault_entered':
+      return (
+        isValidNonEmptyId(value['vaultId']) &&
+        isValidPoint(value['pos']) &&
+        isBoundedNonNegInt(value['alertRadius'], MAX_VAULT_ALERT_RADIUS)
+      );
+    case 'vault_resolved': {
+      const choice = value['choice'];
+      if (
+        !isValidNonEmptyId(value['vaultId']) ||
+        typeof choice !== 'string' ||
+        !VALID_VAULT_CHOICES.has(choice)
+      ) {
+        return false;
+      }
+      const relicId = value['relicId'];
+      if (
+        relicId !== undefined &&
+        (!isValidNonEmptyId(relicId) || !KNOWN_RELICS_BY_ID.has(relicId))
+      ) {
+        return false;
+      }
+      const healed = value['healed'];
+      if (healed !== undefined && !isBoundedNonNegInt(healed, MAX_BOUNDED_UNIT_STAT)) {
+        return false;
+      }
+      const hostilityDelta = value['hostilityDelta'];
+      if (
+        hostilityDelta !== undefined &&
+        (!isSafeInt(hostilityDelta) ||
+          hostilityDelta < -MAX_BOUNDED_RUN_INT ||
+          hostilityDelta > MAX_BOUNDED_RUN_INT)
+      ) {
+        return false;
+      }
+      const alertedEncounterIds = value['alertedEncounterIds'];
+      if (alertedEncounterIds !== undefined && !isValidSafeIdArray(alertedEncounterIds, true)) {
+        return false;
+      }
+      if (choice === 'leave') {
+        if (
+          relicId !== undefined ||
+          healed !== undefined ||
+          (hostilityDelta !== undefined && hostilityDelta !== 0) ||
+          (alertedEncounterIds !== undefined && alertedEncounterIds.length > 0)
+        ) {
+          return false;
+        }
+      } else if (choice === 'skim') {
+        if (
+          (hostilityDelta !== undefined && hostilityDelta !== 0) ||
+          (alertedEncounterIds !== undefined && alertedEncounterIds.length > 0)
+        ) {
+          return false;
+        }
+      } else if (hostilityDelta !== undefined && hostilityDelta < 0) {
+        return false;
+      }
+      return true;
+    }
     case 'waited':
       return isNonNegSafeInt(value['tick']);
     case 'interacted':
