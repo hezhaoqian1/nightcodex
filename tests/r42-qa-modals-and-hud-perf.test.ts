@@ -1173,7 +1173,7 @@ describe('R42-B Task 2: HUD Minimap Perf & Party Slot Memoization', () => {
     expect(spy).not.toBeNull();
 
     const visColor = PALETTE.textMuted;
-    const expColor = withAlpha(PALETTE.borderStrong, 0.92);
+    const expColor = withAlpha(PALETTE.borderStrong, 1);
 
     const visStrokes = spy.strokes.filter((s) => s.strokeStyle === visColor);
     const expStrokes = spy.strokes.filter((s) => s.strokeStyle === expColor);

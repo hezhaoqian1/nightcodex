@@ -818,7 +818,7 @@ describe('R45-B Item 1: Five-Floor Themed Minimap & Vault Marker/Legend', () => 
     expect(f1Fills.has(PALETTE.inkMid)).toBe(true);
     expect(f1Fills.has(withAlpha(PALETTE.amberPrimary, 0.22))).toBe(true);
     expect(spy.strokes.filter((s) => s.strokeStyle === PALETTE.textMuted)).toHaveLength(1);
-    expect(spy.strokes.filter((s) => s.strokeStyle === withAlpha(PALETTE.borderStrong, 0.92))).toHaveLength(1);
+    expect(spy.strokes.filter((s) => s.strokeStyle === withAlpha(PALETTE.borderStrong, 1))).toHaveLength(1);
     expect(spy.saveCount()).toBe(spy.restoreCount());
     expect(spy.maxShadowBlur()).toBe(0);
     expect(spy.whiteOrBlackStyleCount()).toBe(0);

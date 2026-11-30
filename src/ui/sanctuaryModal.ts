@@ -54,6 +54,8 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
 
 let nextSanctuaryModalTitleId = 1;
 
+const SIG_FIELD = '\u001f';
+
 export function mountSanctuaryModal(
   container: HTMLElement,
   callbacks: SanctuaryModalCallbacks,
@@ -363,17 +365,13 @@ export function mountSanctuaryModal(
       return;
     }
 
-    const signature = JSON.stringify([
-      prompt.sanctuaryId,
-      prompt.floor,
-      prompt.floorHostility,
-      prompt.livingCount,
-      prompt.faintedCount,
-      prompt.partyCount,
-      prompt.kindleTotalHeal,
-      prompt.meditateTotalHeal,
-      prompt.meditateActualHostilityDelta,
-    ]);
+    const signature =
+      `${prompt.sanctuaryId}${SIG_FIELD}${prompt.floor}${SIG_FIELD}${prompt.floorHostility}` +
+      `${SIG_FIELD}${prompt.livingCount}${SIG_FIELD}${prompt.faintedCount}${SIG_FIELD}${prompt.partyCount}` +
+      `${SIG_FIELD}${prompt.kindleLivingHealPct}${SIG_FIELD}${prompt.kindleRevivePct}` +
+      `${SIG_FIELD}${prompt.kindleHostilityDelta}${SIG_FIELD}${prompt.kindleTotalHeal}` +
+      `${SIG_FIELD}${prompt.meditateHostilityRelief}${SIG_FIELD}${prompt.meditateActualHostilityDelta}` +
+      `${SIG_FIELD}${prompt.meditateLivingHealPct}${SIG_FIELD}${prompt.meditateTotalHeal}${SIG_FIELD}${prompt.meditateChargeGain}`;
 
     if (!wasOpen && typeof document !== 'undefined') {
       const active: unknown = document.activeElement;

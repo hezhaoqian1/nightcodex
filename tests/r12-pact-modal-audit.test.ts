@@ -359,10 +359,10 @@ describe('R12 Pact Replace Modal A11y & Screenshot Polish Audit', () => {
     expect(lockedBadgeBlock).not.toContain('var(--nc-border-subtle)');
     expect(lockedBadgeBlock).toMatch(/border-style:\s*dashed|border:\s*1px\s+dashed/);
 
-    // 3. Deepened backdrop scrim + blur matching settlement/codex overlays
+    // 3. Deepened opaque indigo backdrop scrim without full-viewport backdrop-filter blur
     const backdropBlock = extractRuleBlock(css, '.nc-pact-replace-backdrop');
     expect(backdropBlock).toMatch(/background:\s*rgba\(\s*5\s*,\s*8\s*,\s*16\s*,\s*0\.88\s*\)/);
-    expect(backdropBlock).toMatch(/backdrop-filter:\s*blur\(\s*4px\s*\)/);
+    expect(backdropBlock).not.toMatch(/backdrop-filter/i);
 
     // 4. Verify WCAG 2.1 AA contrast math on locked card surface (no opacity attenuation)
     const cardBg = resolveCssHexVar(css, '--nc-bg-indigo');

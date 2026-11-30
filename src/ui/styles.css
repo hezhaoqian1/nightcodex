@@ -1926,8 +1926,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(11, 15, 26, 0.9);
-  backdrop-filter: blur(4px);
+  background: rgba(8, 12, 22, 0.90);
   pointer-events: auto;
 }
 
@@ -3475,8 +3474,7 @@
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: rgba(11, 15, 26, 0.78);
-  backdrop-filter: blur(3px);
+  background: rgba(8, 12, 22, 0.90);
   pointer-events: auto;
 }
 
@@ -3749,8 +3747,7 @@
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: rgba(11, 15, 26, 0.8);
-  backdrop-filter: blur(3px);
+  background: rgba(8, 12, 22, 0.90);
   pointer-events: auto;
 }
 
@@ -4577,113 +4574,6 @@
   font-size: var(--nc-fs-base);
 }
 
-@media (max-width: 1240px), (max-height: 680px) {
-  .nc-whisper-bar,
-  .nc-whisper-bar--warn {
-    max-width: min(300px, calc(50% - 208px));
-  }
-
-  .nc-relic-toast {
-    width: min(370px, calc(100% - 420px));
-    padding: 7px 10px;
-  }
-
-  .nc-coach-strip--explore {
-    top: calc(var(--nc-topbar-h) + 8px);
-    bottom: auto;
-    max-width: min(520px, calc(100vw - 380px));
-    padding: 6px 10px;
-  }
-
-  .nc-coach-strip--battle {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    bottom: 130px;
-    width: min(320px, calc(100% - 822px));
-    padding: 6px 8px;
-    gap: 4px 8px;
-  }
-
-  .nc-coach-strip--battle .nc-coach-tag {
-    grid-column: 1;
-    grid-row: 1;
-    justify-self: start;
-  }
-
-  .nc-coach-strip--battle .nc-coach-dismiss {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .nc-coach-strip--battle .nc-coach-text {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
-  .nc-settlement-backdrop {
-    padding: 10px;
-  }
-
-  .nc-shrine-backdrop {
-    padding: 10px;
-  }
-
-  .nc-shrine-modal {
-    padding: 12px 14px;
-    gap: 10px;
-  }
-
-  .nc-shrine-cards {
-    gap: 9px;
-  }
-
-  .nc-shrine-card {
-    padding: 10px 11px;
-    gap: 7px;
-  }
-
-  .nc-sanctuary-backdrop {
-    padding: 10px;
-  }
-
-  .nc-sanctuary-modal {
-    padding: 12px 14px;
-    gap: 10px;
-  }
-
-  .nc-sanctuary-cards {
-    gap: 9px;
-  }
-
-  .nc-sanctuary-card {
-    padding: 10px 11px;
-    gap: 7px;
-  }
-
-  .nc-settlement-card {
-    width: min(680px, 100%);
-    max-height: 100%;
-    padding: 12px 16px;
-    gap: 7px;
-  }
-
-  .nc-settlement-header {
-    gap: 4px;
-    padding-bottom: 6px;
-  }
-
-  .nc-settlement-metrics {
-    gap: 8px;
-  }
-
-  .nc-settlement-metric,
-  .nc-settlement-growth-box,
-  .nc-settlement-bound-box {
-    padding: 7px 10px;
-  }
-}
-
 @media (max-width: 1120px), (max-height: 680px) {
   .nc-codex-guide-bar {
     padding: 6px 14px;
@@ -4868,9 +4758,28 @@
     text-overflow: clip;
   }
 
+  .nc-skill-popover.nc-skill-popover--has-impact.nc-skill-popover--blocked {
+    padding: 4px 8px;
+    gap: 2px;
+  }
+
+  .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-badge {
+    line-height: 1.14;
+  }
+
+  .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-status {
+    line-height: 1.12;
+  }
+
   .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-popover-impact {
     flex-wrap: wrap;
     overflow: visible;
+    padding: 1px 5px;
+    line-height: 1.16;
+  }
+
+  .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-impact-matchup {
+    line-height: 1.16;
   }
 
   .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-impact-effect {
@@ -4892,6 +4801,7 @@
 
   .nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-desc {
     flex-shrink: 0;
+    line-height: 1.2;
     -webkit-line-clamp: 2;
     line-clamp: 2;
   }
@@ -5151,7 +5061,6 @@
   justify-content: center;
   padding: 18px;
   background: rgba(5, 8, 16, 0.88);
-  backdrop-filter: blur(4px);
   pointer-events: auto;
 }
 
@@ -5503,6 +5412,110 @@
 }
 
 @media (max-width: 1240px), (max-height: 680px) {
+  .nc-whisper-bar,
+  .nc-whisper-bar--warn {
+    max-width: min(300px, calc(50% - 208px));
+  }
+
+  .nc-relic-toast {
+    width: min(370px, calc(100% - 420px));
+    padding: 7px 10px;
+  }
+
+  .nc-coach-strip--explore {
+    top: calc(var(--nc-topbar-h) + 8px);
+    bottom: auto;
+    max-width: min(520px, calc(100vw - 380px));
+    padding: 6px 10px;
+  }
+
+  .nc-coach-strip--battle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    width: min(320px, calc(100% - 822px));
+    padding: 6px 8px;
+    gap: 4px 8px;
+  }
+
+  .nc-coach-strip--battle .nc-coach-tag {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+  }
+
+  .nc-coach-strip--battle .nc-coach-dismiss {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .nc-coach-strip--battle .nc-coach-text {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .nc-shrine-backdrop {
+    padding: 10px;
+  }
+
+  .nc-shrine-modal {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .nc-shrine-cards {
+    gap: 9px;
+  }
+
+  .nc-shrine-card {
+    padding: 10px 11px;
+    gap: 7px;
+  }
+
+  .nc-sanctuary-backdrop {
+    padding: 10px;
+  }
+
+  .nc-sanctuary-modal {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .nc-sanctuary-cards {
+    gap: 9px;
+  }
+
+  .nc-sanctuary-card {
+    padding: 10px 11px;
+    gap: 7px;
+  }
+
+  .nc-settlement-backdrop {
+    padding: 10px;
+  }
+
+  .nc-settlement-card {
+    width: min(680px, 100%);
+    max-height: 100%;
+    padding: 12px 16px;
+    gap: 7px;
+  }
+
+  .nc-settlement-header {
+    gap: 4px;
+    padding-bottom: 6px;
+  }
+
+  .nc-settlement-metrics {
+    gap: 8px;
+  }
+
+  .nc-settlement-metric,
+  .nc-settlement-growth-box,
+  .nc-settlement-bound-box {
+    padding: 7px 10px;
+  }
+
   .nc-pact-replace-backdrop {
     padding: 10px;
   }
@@ -7132,7 +7145,7 @@
 /* Base Camp Responsive Proportions: 1024x640 Compact Viewport */
 @media (max-width: 1120px), (max-height: 680px) {
   .nc-basecamp-backdrop {
-    padding: 8px;
+    padding: 6px;
   }
 
   .nc-basecamp-shell {
@@ -7141,7 +7154,7 @@
   }
 
   .nc-basecamp-header {
-    padding: 7px 12px;
+    padding: 5px 12px;
     gap: 8px;
   }
 
@@ -7158,16 +7171,112 @@
     gap: 4px;
   }
 
+  .nc-basecamp-harvest-card {
+    padding: 2px 8px 2px 5px;
+    gap: 6px;
+  }
+
+  .nc-basecamp-harvest-portrait {
+    width: 28px !important;
+    height: 28px !important;
+  }
+
+  .nc-basecamp-unlock-pill {
+    padding: 2px 8px;
+    line-height: 1.2;
+  }
+
   .nc-basecamp-squad-col {
-    flex: 0 0 296px;
-    width: 296px;
+    flex: 0 0 356px;
+    width: 356px;
     padding: 6px 8px 0;
-    gap: 4px;
+    gap: 2px;
+    scroll-padding-bottom: 44px;
+  }
+
+  .nc-basecamp-squad-slots {
+    gap: 2px;
   }
 
   .nc-basecamp-slot {
     padding: 4px 7px;
     gap: 2px 5px;
+  }
+
+  .nc-basecamp-slot--filled {
+    padding: 2px 7px;
+    gap: 1px 5px;
+  }
+
+  .nc-basecamp-slot-portrait {
+    width: 28px !important;
+    height: 28px !important;
+  }
+
+  .nc-basecamp-slot-info {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 1px 6px;
+  }
+
+  .nc-basecamp-stat-row {
+    flex: 1 0 100%;
+  }
+
+  .nc-basecamp-slot-badge {
+    padding: 0 5px;
+    line-height: 1.2;
+  }
+
+  .nc-basecamp-promote-btn,
+  .nc-basecamp-remove-btn {
+    min-height: 20px;
+    padding: 0 6px;
+    line-height: 1.15;
+  }
+
+  .nc-basecamp-synergy {
+    padding: 2px 7px;
+    line-height: 1.22;
+  }
+
+  .nc-basecamp-loadout-section {
+    gap: 2px;
+    padding-top: 3px;
+    padding-bottom: 4px;
+  }
+
+  .nc-basecamp-loadout-group {
+    gap: 1px;
+  }
+
+  .nc-basecamp-loadout-chips {
+    gap: 2px 3px;
+  }
+
+  .nc-basecamp-loadout-chip {
+    min-height: 20px;
+    padding: 0 5px;
+    line-height: 1.2;
+  }
+
+  .nc-basecamp-loadout-detail {
+    padding: 2px 7px;
+    line-height: 1.22;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+  }
+
+  .nc-basecamp-embark-bar {
+    padding: 4px 0 5px;
+    gap: 5px;
+  }
+
+  .nc-basecamp-start-btn,
+  .nc-basecamp-reset-btn {
+    min-height: 30px;
+    padding: 3px 8px;
   }
 
   .nc-basecamp-roster-col > .nc-basecamp-col-head {
