@@ -2671,118 +2671,29 @@ function computeUnitEotWarning(
   };
 }
 
-function computeUnitSwitchForecast(
+interface SwitchIncomingSimResult {
+  readonly isForcedSwitch: boolean;
+  readonly benchShield: number;
+  readonly piercingDamage: number;
+  readonly shieldAbsorbed: number;
+  readonly estimatedIncomingDamage: number;
+  readonly estimatedNetDamage: number;
+  readonly lethalRisk: boolean;
+  readonly heavyDamageRisk: boolean;
+  readonly hasAnyEnemyDirectDamage: boolean;
+  readonly benchEotCorrodeDamage: number;
+  readonly benchEotEchoDamage: number;
+  readonly benchEotPassiveDamage: number;
+}
+
+function simulateUnitSwitchIncoming(
   benchUnit: CreatureInstance,
+  benchHp: number,
   state: RunState,
-  benchSkills: readonly SkillSlotView[],
+  battle: BattleState,
+  rawBattleEnemies: readonly (CreatureInstance | null | undefined)[],
   index: ContentIndex,
-  selectedEnemy?: CreatureInstance | null,
-): UnitSwitchForecastView | undefined {
-  const battle = state.battle;
-  if (state.phase !== 'battle' || battle === null) {
-    return undefined;
-  }
-  const benchHp = safeNonNegInt(benchUnit.hp, 0);
-  if (benchHp <= 0) {
-    return undefined;
-  }
-  const rawBattleEnemies = battle.enemies ?? [];
-  const livingEnemies: CreatureInstance[] = [];
-  const livingByUid = new Map<
-    string,
-    { readonly actor: CreatureInstance; readonly slotIndex: number }
-  >();
-  for (let i = 0; i < rawBattleEnemies.length; i += 1) {
-    const foe = rawBattleEnemies[i];
-    if (foe !== undefined && foe !== null && Number.isFinite(foe.hp) && foe.hp > 0) {
-      livingEnemies.push(foe);
-      livingByUid.set(foe.uid, { actor: foe, slotIndex: i });
-    }
-  }
-  if (livingEnemies.length === 0) {
-    return undefined;
-  }
-
-  const explicitFocusEnemy =
-    selectedEnemy !== undefined &&
-    selectedEnemy !== null &&
-    Number.isFinite(selectedEnemy.hp) &&
-    selectedEnemy.hp > 0
-      ? selectedEnemy
-      : null;
-
-  const frontFoe =
-    (battle.pactTargetUid !== null
-      ? livingEnemies.find((e) => e.uid === battle.pactTargetUid)
-      : undefined) ??
-    livingEnemies.find((e) => e.row === 'front') ??
-    livingEnemies[0];
-
-  const focusEnemy = explicitFocusEnemy ?? frontFoe;
-  const targetName =
-    focusEnemy !== undefined ? resolveNameWithIndex(focusEnemy.speciesId, index) : undefined;
-
-  let counteredByEnemyElement: Element | null = null;
-  let countersEnemyElement: Element | null = null;
-  let counteringFoe: CreatureInstance | undefined;
-  let advantageFoe: CreatureInstance | undefined;
-  let otherCounteringElement: Element | null = null;
-  let matchup: WuXingRelation;
-
-  if (explicitFocusEnemy !== null) {
-    // Explicit [Tab] target mode: compute offensive WuXing matchup strictly against the selected enemy,
-    // while incoming damage simulation below still evaluates ALL living enemy intents.
-    const relVsFocus = resolveWuXingRelationView(benchUnit.element, explicitFocusEnemy.element);
-    matchup = relVsFocus;
-    if (relVsFocus === 'advantage') {
-      countersEnemyElement = explicitFocusEnemy.element;
-      advantageFoe = explicitFocusEnemy;
-    } else if (relVsFocus === 'disadvantage') {
-      counteredByEnemyElement = explicitFocusEnemy.element;
-      counteringFoe = explicitFocusEnemy;
-    }
-    if (matchup !== 'disadvantage') {
-      for (const foe of livingEnemies) {
-        if (foe.uid === explicitFocusEnemy.uid) continue;
-        if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
-          otherCounteringElement = foe.element;
-          break;
-        }
-      }
-    }
-  } else {
-    for (const foe of livingEnemies) {
-      if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
-        counteredByEnemyElement = foe.element;
-        counteringFoe = foe;
-        break;
-      }
-    }
-
-    if (
-      frontFoe !== undefined &&
-      resolveWuXingRelationView(benchUnit.element, frontFoe.element) === 'advantage'
-    ) {
-      countersEnemyElement = frontFoe.element;
-      advantageFoe = frontFoe;
-    } else {
-      for (const foe of livingEnemies) {
-        if (resolveWuXingRelationView(benchUnit.element, foe.element) === 'advantage') {
-          countersEnemyElement = foe.element;
-          advantageFoe = foe;
-          break;
-        }
-      }
-    }
-
-    matchup =
-      counteredByEnemyElement !== null
-        ? 'disadvantage'
-        : countersEnemyElement !== null
-          ? 'advantage'
-          : 'neutral';
-  }
-
+): SwitchIncomingSimResult {
   const activeMember = state.party.members[state.party.activeIndex];
   const isForcedSwitch =
     activeMember === undefined || !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
@@ -2800,6 +2711,16 @@ function computeUnitSwitchForecast(
   const benchShield = safeNonNegInt(benchUnit.shield, 0);
 
   if (!isForcedSwitch) {
+    const livingByUid = new Map<
+      string,
+      { readonly actor: CreatureInstance; readonly slotIndex: number }
+    >();
+    for (let i = 0; i < rawBattleEnemies.length; i += 1) {
+      const foe = rawBattleEnemies[i];
+      if (foe !== undefined && foe !== null && Number.isFinite(foe.hp) && foe.hp > 0) {
+        livingByUid.set(foe.uid, { actor: foe, slotIndex: i });
+      }
+    }
     const partyMembers = state.party.members ?? [];
     const activeIndex = state.party.activeIndex;
     const benchIndex = partyMembers.findIndex((m) => m !== undefined && m !== null && m.uid === benchUnit.uid);
@@ -5995,6 +5916,157 @@ function computeUnitSwitchForecast(
   const heavyDamageRisk =
     !isForcedSwitch && estimatedIncomingDamage > 0 && estimatedNetDamage >= heavyThreshold;
 
+  return {
+    isForcedSwitch,
+    benchShield,
+    piercingDamage,
+    shieldAbsorbed,
+    estimatedIncomingDamage,
+    estimatedNetDamage,
+    lethalRisk,
+    heavyDamageRisk,
+    hasAnyEnemyDirectDamage,
+    benchEotCorrodeDamage,
+    benchEotEchoDamage,
+    benchEotPassiveDamage,
+  };
+}
+
+function computeUnitSwitchForecast(
+  benchUnit: CreatureInstance,
+  state: RunState,
+  benchSkills: readonly SkillSlotView[],
+  index: ContentIndex,
+  selectedEnemy?: CreatureInstance | null,
+  incomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
+): UnitSwitchForecastView | undefined {
+  const battle = state.battle;
+  if (state.phase !== 'battle' || battle === null) {
+    return undefined;
+  }
+  const benchHp = safeNonNegInt(benchUnit.hp, 0);
+  if (benchHp <= 0) {
+    return undefined;
+  }
+  const rawBattleEnemies = battle.enemies ?? [];
+  const livingEnemies: CreatureInstance[] = [];
+  for (let i = 0; i < rawBattleEnemies.length; i += 1) {
+    const foe = rawBattleEnemies[i];
+    if (foe !== undefined && foe !== null && Number.isFinite(foe.hp) && foe.hp > 0) {
+      livingEnemies.push(foe);
+    }
+  }
+  if (livingEnemies.length === 0) {
+    return undefined;
+  }
+
+  const explicitFocusEnemy =
+    selectedEnemy !== undefined &&
+    selectedEnemy !== null &&
+    Number.isFinite(selectedEnemy.hp) &&
+    selectedEnemy.hp > 0
+      ? selectedEnemy
+      : null;
+
+  const frontFoe =
+    (battle.pactTargetUid !== null
+      ? livingEnemies.find((e) => e.uid === battle.pactTargetUid)
+      : undefined) ??
+    livingEnemies.find((e) => e.row === 'front') ??
+    livingEnemies[0];
+
+  const focusEnemy = explicitFocusEnemy ?? frontFoe;
+  const targetName =
+    focusEnemy !== undefined ? resolveNameWithIndex(focusEnemy.speciesId, index) : undefined;
+
+  let counteredByEnemyElement: Element | null = null;
+  let countersEnemyElement: Element | null = null;
+  let counteringFoe: CreatureInstance | undefined;
+  let advantageFoe: CreatureInstance | undefined;
+  let otherCounteringElement: Element | null = null;
+  let matchup: WuXingRelation;
+
+  if (explicitFocusEnemy !== null) {
+    // Explicit [Tab] target mode: compute offensive WuXing matchup strictly against the selected enemy,
+    // while incoming damage simulation below still evaluates ALL living enemy intents.
+    const relVsFocus = resolveWuXingRelationView(benchUnit.element, explicitFocusEnemy.element);
+    matchup = relVsFocus;
+    if (relVsFocus === 'advantage') {
+      countersEnemyElement = explicitFocusEnemy.element;
+      advantageFoe = explicitFocusEnemy;
+    } else if (relVsFocus === 'disadvantage') {
+      counteredByEnemyElement = explicitFocusEnemy.element;
+      counteringFoe = explicitFocusEnemy;
+    }
+    if (matchup !== 'disadvantage') {
+      for (const foe of livingEnemies) {
+        if (foe.uid === explicitFocusEnemy.uid) continue;
+        if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
+          otherCounteringElement = foe.element;
+          break;
+        }
+      }
+    }
+  } else {
+    for (const foe of livingEnemies) {
+      if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
+        counteredByEnemyElement = foe.element;
+        counteringFoe = foe;
+        break;
+      }
+    }
+
+    if (
+      frontFoe !== undefined &&
+      resolveWuXingRelationView(benchUnit.element, frontFoe.element) === 'advantage'
+    ) {
+      countersEnemyElement = frontFoe.element;
+      advantageFoe = frontFoe;
+    } else {
+      for (const foe of livingEnemies) {
+        if (resolveWuXingRelationView(benchUnit.element, foe.element) === 'advantage') {
+          countersEnemyElement = foe.element;
+          advantageFoe = foe;
+          break;
+        }
+      }
+    }
+
+    matchup =
+      counteredByEnemyElement !== null
+        ? 'disadvantage'
+        : countersEnemyElement !== null
+          ? 'advantage'
+          : 'neutral';
+  }
+
+  let simResult = incomingSimCache?.get(benchUnit);
+  if (simResult === undefined) {
+    simResult = simulateUnitSwitchIncoming(
+      benchUnit,
+      benchHp,
+      state,
+      battle,
+      rawBattleEnemies,
+      index,
+    );
+    incomingSimCache?.set(benchUnit, simResult);
+  }
+  const {
+    isForcedSwitch,
+    benchShield,
+    piercingDamage,
+    shieldAbsorbed,
+    estimatedIncomingDamage,
+    estimatedNetDamage,
+    lethalRisk,
+    heavyDamageRisk,
+    hasAnyEnemyDirectDamage,
+    benchEotCorrodeDamage,
+    benchEotEchoDamage,
+    benchEotPassiveDamage,
+  } = simResult;
+
   let highRisk = false;
   let badgeLabel: string | null = null;
   let badgeTone: SwitchBadgeTone | null = null;
@@ -6175,6 +6247,7 @@ function projectUnit(
   battleForecastState?: RunState,
   livingEnemies?: readonly CreatureInstance[],
   selectedEnemyForSwitch?: CreatureInstance | null,
+  switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
 ): UnitView {
   const skills =
     side === 'ally'
@@ -6200,6 +6273,7 @@ function projectUnit(
           skills,
           index,
           selectedEnemyForSwitch,
+          switchIncomingSimCache,
         )
       : undefined;
   const eotWarning =
@@ -6612,7 +6686,8 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     addedIds.add(member.speciesId);
   }
 
-  // Order entries by shallowest floor first (Floor 1 -> Floor 5), then bound -> discovered -> undiscovered
+  // Order entries by shallowest floor first (Floor 1 -> Floor 5), then bound -> discovered -> undiscovered,
+  // with deterministic UTF-16 code-unit tie-breaker on speciesId (never localeCompare).
   entries.sort((a, b) => {
     const floorA = a.minFloor ?? 99;
     const floorB = b.minFloor ?? 99;
@@ -6621,7 +6696,10 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     }
     const rankA = a.boundCount > 0 ? 0 : a.discovered ? 1 : 2;
     const rankB = b.boundCount > 0 ? 0 : b.discovered ? 1 : 2;
-    return rankA - rankB;
+    if (rankA !== rankB) {
+      return rankA - rankB;
+    }
+    return a.speciesId < b.speciesId ? -1 : a.speciesId > b.speciesId ? 1 : 0;
   });
 
   const discoveredCount = entries.filter((e) => e.discovered).length;
@@ -7662,6 +7740,7 @@ function projectWithIndex(
   selectedTargetIndex?: number,
   precomputedDungeon?: DungeonView,
   precomputedCodex?: CodexView,
+  switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
 ): UiViewModel {
   const battleEnemies = state.phase === 'battle' ? (state.battle?.enemies ?? []) : [];
   const livingBattleEnemies = battleEnemies.filter(
@@ -7705,6 +7784,7 @@ function projectWithIndex(
       battleForecastState,
       livingBattleEnemies,
       selectedEnemyForSwitch,
+      switchIncomingSimCache,
     ),
   );
   const codex = precomputedCodex ?? projectCodex(state, index);
@@ -7765,11 +7845,52 @@ export function createLiveViewModelSource(
   let lastUncoveredPartyCodexKey = '';
   let cachedCodexView: CodexView | null = null;
 
+  let lastVmStateRef: RunState | null = null;
+  let lastVmContentRef: ContentPack | undefined = undefined;
+  let lastVmTargetIndex: number | undefined = undefined;
+  let lastVmAudioMuted = false;
+  let cachedViewModel: UiViewModel | null = null;
+
+  let lastSwitchSimBattleRef: BattleState | null = null;
+  let lastSwitchSimPartyRef: RunState['party'] | null = null;
+  let lastSwitchSimPartyMembersRef: RunState['party']['members'] | null = null;
+  let lastSwitchSimActiveIndex = -1;
+  let lastSwitchSimRelicsRef: RunState['relics'] | null = null;
+  let lastSwitchSimContentRef: ContentPack | undefined = undefined;
+  const cachedSwitchSimByBenchUnit = new Map<CreatureInstance, SwitchIncomingSimResult>();
+
   return Object.freeze({
     mode: 'live' as const,
     getSnapshot(): UiViewModel {
       const state = getState();
       const currentContent = options?.content;
+      const audioMuted = Boolean(options?.getAudioMuted?.());
+      const rawSelectedTargetIndex = options?.getSelectedTargetIndex?.();
+      const effectiveTargetIndex =
+        state.phase === 'battle' && state.battle !== null
+          ? rawSelectedTargetIndex === 0
+            ? 0
+            : rawSelectedTargetIndex
+          : undefined;
+
+      if (
+        cachedViewModel !== null &&
+        state === lastVmStateRef &&
+        currentContent === lastVmContentRef &&
+        Object.is(effectiveTargetIndex, lastVmTargetIndex)
+      ) {
+        if (audioMuted === lastVmAudioMuted) {
+          return cachedViewModel;
+        }
+        const nextVm: UiViewModel = {
+          ...cachedViewModel,
+          audioMuted,
+        };
+        cachedViewModel = nextVm;
+        lastVmAudioMuted = audioMuted;
+        return nextVm;
+      }
+
       if (currentContent !== lastContentRef) {
         lastContentRef = currentContent;
         index = buildContentIndex(currentContent);
@@ -7827,14 +7948,40 @@ export function createLiveViewModelSource(
         cachedCodexView = nextCodexView;
       }
 
-      return projectWithIndex(
+      const activeBattle = state.phase === 'battle' ? state.battle : null;
+      if (
+        activeBattle === null ||
+        activeBattle !== lastSwitchSimBattleRef ||
+        state.party !== lastSwitchSimPartyRef ||
+        state.party.members !== lastSwitchSimPartyMembersRef ||
+        !Object.is(state.party.activeIndex, lastSwitchSimActiveIndex) ||
+        state.relics !== lastSwitchSimRelicsRef ||
+        currentContent !== lastSwitchSimContentRef
+      ) {
+        lastSwitchSimBattleRef = activeBattle;
+        lastSwitchSimPartyRef = activeBattle !== null ? state.party : null;
+        lastSwitchSimPartyMembersRef = activeBattle !== null ? state.party.members : null;
+        lastSwitchSimActiveIndex = activeBattle !== null ? state.party.activeIndex : -1;
+        lastSwitchSimRelicsRef = activeBattle !== null ? state.relics : null;
+        lastSwitchSimContentRef = currentContent;
+        cachedSwitchSimByBenchUnit.clear();
+      }
+
+      const nextVm = projectWithIndex(
         state,
         index,
-        options?.getAudioMuted?.() ?? false,
-        options?.getSelectedTargetIndex?.(),
+        audioMuted,
+        effectiveTargetIndex,
         cachedDungeonView,
         cachedCodexView,
+        activeBattle !== null ? cachedSwitchSimByBenchUnit : undefined,
       );
+      lastVmStateRef = state;
+      lastVmContentRef = currentContent;
+      lastVmTargetIndex = effectiveTargetIndex;
+      lastVmAudioMuted = audioMuted;
+      cachedViewModel = nextVm;
+      return nextVm;
     },
   });
 }
