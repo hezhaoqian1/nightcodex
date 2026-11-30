@@ -15,13 +15,30 @@ import type { CodexView, SettlementView } from './viewModel';
 export interface SettlementOverlayHandlers {
   readonly onRestartRun?: () => void;
   readonly onOpenCodex?: () => void;
+  readonly onReturnToBaseCamp?: () => void;
+  readonly onCardReveal?: (index: number, speciesId: string) => void;
+  readonly onUnlockHighlight?: (unlockCount: number) => void;
+}
+
+export interface SettlementOverlayUpdateOptions {
+  readonly reducedMotion?: boolean;
+  readonly unlockNoticeTitles?: readonly string[];
 }
 
 export interface SettlementOverlayController {
-  update(settlement: SettlementView | null, codex: CodexView, isPreview?: boolean): void;
+  update(
+    settlement: SettlementView | null,
+    codex: CodexView,
+    isPreview?: boolean,
+    options?: SettlementOverlayUpdateOptions,
+  ): void;
   isOpen(): boolean;
   destroy(): void;
 }
+
+const CARD_REVEAL_INITIAL_DELAY_MS = 160;
+const CARD_REVEAL_STEP_MS = 260;
+const UNLOCK_BANNER_POST_FLIP_DELAY_MS = 180;
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -36,6 +53,33 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
     el.textContent = text;
   }
   return el;
+}
+
+function addClass(el: HTMLElement, token: string): void {
+  if (el.classList && typeof el.classList.add === 'function') {
+    el.classList.add(token);
+    return;
+  }
+  const tokens = el.className.split(/\s+/).filter(Boolean);
+  if (!tokens.includes(token)) {
+    tokens.push(token);
+    el.className = tokens.join(' ');
+  }
+}
+
+function removeClass(el: HTMLElement, token: string): void {
+  if (el.classList && typeof el.classList.remove === 'function') {
+    el.classList.remove(token);
+    return;
+  }
+  const tokens = el.className.split(/\s+/).filter((t) => t.length > 0 && t !== token);
+  el.className = tokens.join(' ');
+}
+
+function safeSetAttr(el: HTMLElement, name: string, value: string): void {
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
 }
 
 function safeInt(value: number, min = 0, fallback = min): number {
@@ -112,6 +156,11 @@ export function mountSettlementOverlay(
   let destroyed = false;
   let openState = false;
   let lastRenderSignature: string | null = null;
+  let lastBoundSignature: string | null = null;
+  let revealSessionId = 0;
+  let unlockHighlightFiredForOpen = false;
+  const revealTimers: ReturnType<typeof globalThis.setTimeout>[] = [];
+  const hasBaseCamp = handlers?.onReturnToBaseCamp !== undefined;
 
   const backdrop = createEl('div', 'nc-settlement-backdrop');
   backdrop.hidden = true;
@@ -180,8 +229,14 @@ export function mountSettlementOverlay(
   const boundSection = createEl('div', 'nc-settlement-bound-box');
   const boundHead = createEl('div', 'nc-settlement-bound-title', '本局新入谱之兽（已永久保留）');
   const boundList = createEl('div', 'nc-settlement-bound-list');
+  const unlockBanner = createEl('div', 'nc-settlement-unlock-banner');
+  safeSetAttr(unlockBanner, 'role', 'status');
+  safeSetAttr(unlockBanner, 'aria-live', 'polite');
+  safeSetAttr(unlockBanner, 'data-ding', 'false');
+  unlockBanner.hidden = true;
   boundSection.appendChild(boundHead);
   boundSection.appendChild(boundList);
+  boundSection.appendChild(unlockBanner);
   card.appendChild(boundSection);
 
   // Next-run target hook
@@ -191,23 +246,53 @@ export function mountSettlementOverlay(
 
   // Action footer
   const footer = createEl('div', 'nc-settlement-actions');
-  const restartBtn = createEl('button', 'nc-btn nc-btn--active nc-settlement-cta', '[R] 携兽谱再潜一夜');
+  const baseCampBtn = createEl(
+    'button',
+    hasBaseCamp
+      ? 'nc-btn nc-btn--active nc-settlement-cta nc-settlement-basecamp-btn'
+      : 'nc-btn nc-settlement-basecamp-btn',
+    '[B] 返回据点 · 整备选阵',
+  );
+  baseCampBtn.type = 'button';
+  baseCampBtn.hidden = !hasBaseCamp;
+
+  const restartBtn = createEl(
+    'button',
+    hasBaseCamp
+      ? 'nc-btn nc-settlement-restart-btn'
+      : 'nc-btn nc-btn--active nc-settlement-cta',
+    hasBaseCamp ? '[R] 原阵快速再潜' : '[R] 携兽谱再潜一夜',
+  );
   restartBtn.type = 'button';
+
   const codexBtn = createEl('button', 'nc-btn nc-btn--amber', '[C] 翻阅兽谱 · 查尚缺与出没层');
   codexBtn.type = 'button';
-  footer.appendChild(restartBtn);
-  footer.appendChild(codexBtn);
+
+  if (hasBaseCamp) {
+    footer.appendChild(baseCampBtn);
+    footer.appendChild(restartBtn);
+    footer.appendChild(codexBtn);
+  } else {
+    footer.appendChild(restartBtn);
+    footer.appendChild(codexBtn);
+    footer.appendChild(baseCampBtn);
+  }
   card.appendChild(footer);
 
   backdrop.appendChild(card);
 
+  const onBaseCampClick = (): void => {
+    baseCampBtn.blur?.();
+    handlers?.onReturnToBaseCamp?.();
+  };
+
   const onRestartClick = (): void => {
-    restartBtn.blur();
+    restartBtn.blur?.();
     handlers?.onRestartRun?.();
   };
 
   const onCodexClick = (): void => {
-    codexBtn.blur();
+    codexBtn.blur?.();
     handlers?.onOpenCodex?.();
   };
 
@@ -237,6 +322,9 @@ export function mountSettlementOverlay(
       }
     }
     const focusables: HTMLButtonElement[] = [];
+    if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
+      focusables.push(baseCampBtn);
+    }
     if (!restartBtn.hidden && !restartBtn.disabled) {
       focusables.push(restartBtn);
     }
@@ -269,22 +357,53 @@ export function mountSettlementOverlay(
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
 
+  baseCampBtn.addEventListener('click', onBaseCampClick);
   restartBtn.addEventListener('click', onRestartClick);
   codexBtn.addEventListener('click', onCodexClick);
   container.appendChild(backdrop);
 
   const boundCanvases: HTMLCanvasElement[] = [];
 
+  function removeRevealTimer(timerId: ReturnType<typeof globalThis.setTimeout>): void {
+    const idx = revealTimers.indexOf(timerId);
+    if (idx >= 0) {
+      revealTimers.splice(idx, 1);
+    }
+  }
+
+  function clearRevealTimers(): void {
+    revealSessionId += 1;
+    for (const timerId of revealTimers) {
+      globalThis.clearTimeout(timerId);
+    }
+    revealTimers.length = 0;
+  }
+
+  function resetUnlockBanner(): void {
+    unlockBanner.hidden = true;
+    unlockBanner.textContent = '';
+    removeClass(unlockBanner, 'nc-settlement-unlock-banner--ding');
+    removeClass(unlockBanner, 'nc-settlement-unlock-banner--pending');
+    safeSetAttr(unlockBanner, 'data-ding', 'false');
+  }
+
   function clearBoundList(): void {
+    clearRevealTimers();
     for (const canvas of boundCanvases) {
       canvas.width = 0;
       canvas.height = 0;
     }
     boundCanvases.length = 0;
     boundList.replaceChildren();
+    resetUnlockBanner();
   }
 
-  function update(settlement: SettlementView | null, codex: CodexView, isPreview = false): void {
+  function update(
+    settlement: SettlementView | null,
+    codex: CodexView,
+    isPreview = false,
+    options?: SettlementOverlayUpdateOptions,
+  ): void {
     if (destroyed) {
       return;
     }
@@ -293,6 +412,8 @@ export function mountSettlementOverlay(
       openState = false;
       backdrop.hidden = true;
       lastRenderSignature = null;
+      lastBoundSignature = null;
+      unlockHighlightFiredForOpen = false;
       clearBoundList();
       return;
     }
@@ -326,6 +447,9 @@ export function mountSettlementOverlay(
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
     const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';
+    const reducedMotion = Boolean(options?.reducedMotion);
+    const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
+    const baseCampDisabled = isPreview || !hasBaseCamp;
     const restartDisabled = isPreview || handlers?.onRestartRun === undefined;
     const codexHidden = handlers?.onOpenCodex === undefined;
     const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
@@ -339,6 +463,19 @@ export function mountSettlementOverlay(
     const deltaLabel = settlement.runBonusDeltaLabel?.trim() || '';
     const milestoneLabel = settlement.nextMilestoneLabel?.trim() || '';
     const carryoverLines = (settlement.carryoverBullets ?? []).slice(0, 3);
+
+    const unlockTitles = (options?.unlockNoticeTitles ?? [])
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+    const boundSignature = JSON.stringify([
+      immediateReveal,
+      deltaLabel,
+      unlockTitles,
+      richBeasts.length,
+      richBeasts.slice(0, 6).map((b) => [b.speciesId, b.name, b.clan, b.element]),
+      fallbackNames.length,
+      fallbackNames.slice(0, 6),
+    ]);
 
     const signature = JSON.stringify([
       isVictory ? 'V' : 'D',
@@ -359,13 +496,12 @@ export function mountSettlementOverlay(
       carryoverLines,
       deathCause,
       hintText,
+      baseCampDisabled,
       restartDisabled,
       codexHidden,
       isPreview,
-      richBeasts.length,
-      richBeasts.slice(0, 6).map((b) => [b.speciesId, b.name, b.clan, b.element]),
-      fallbackNames.length,
-      fallbackNames.slice(0, 6),
+      reducedMotion,
+      boundSignature,
     ]);
 
     if (signature === lastRenderSignature) {
@@ -430,60 +566,173 @@ export function mountSettlementOverlay(
     }
     growthBox.hidden = growthList.children.length === 0;
 
-    // Newly bound beasts list
-    clearBoundList();
-    if (richBeasts.length > 0) {
-      boundHead.textContent = `本局新入谱之兽（+${richBeasts.length} 种，永久保留）`;
-      for (const beast of richBeasts.slice(0, 6)) {
-        const chip = createEl('div', 'nc-settlement-beast-chip');
-        const sprite = createEl('canvas', 'nc-canvas-icon');
-        drawMiniSprite(sprite, beast.speciesId, beast.clan, beast.element);
-        boundCanvases.push(sprite);
-        const info = createEl('div', 'nc-settlement-beast-info');
-        info.appendChild(createEl('span', 'nc-settlement-beast-name', beast.name.trim()));
-        info.appendChild(
-          createEl(
-            'span',
-            'nc-settlement-beast-meta',
-            `${CLAN_LABELS[beast.clan].short} · ${ELEMENT_LABELS[beast.element]}行`,
-          ),
-        );
-        chip.appendChild(sprite);
-        chip.appendChild(info);
-        boundList.appendChild(chip);
-      }
-      if (richBeasts.length > 6) {
+    // Newly bound beasts list + staggered one-by-one card flip + "叮" unlock highlight
+    if (boundSignature !== lastBoundSignature) {
+      lastBoundSignature = boundSignature;
+      clearBoundList();
+      const sessionId = revealSessionId;
+      let displayedCardCount = 0;
+
+      if (richBeasts.length > 0) {
+        boundHead.textContent = `本局新入谱之兽（+${richBeasts.length} 种，永久保留）`;
+        const shownBeasts = richBeasts.slice(0, 6);
+        displayedCardCount = shownBeasts.length;
+        for (let idx = 0; idx < shownBeasts.length; idx += 1) {
+          const beast = shownBeasts[idx]!;
+          const trimmedName = beast.name.trim();
+          const chip = createEl('div', 'nc-settlement-beast-chip');
+          safeSetAttr(chip, 'data-species-id', beast.speciesId);
+          safeSetAttr(chip, 'data-reveal-index', String(idx));
+          safeSetAttr(
+            chip,
+            'aria-label',
+            `${trimmedName} · ${CLAN_LABELS[beast.clan].short} · ${ELEMENT_LABELS[beast.element]}行`,
+          );
+
+          const sprite = createEl('canvas', 'nc-canvas-icon');
+          drawMiniSprite(sprite, beast.speciesId, beast.clan, beast.element);
+          boundCanvases.push(sprite);
+          const info = createEl('div', 'nc-settlement-beast-info');
+          info.appendChild(createEl('span', 'nc-settlement-beast-name', trimmedName));
+          info.appendChild(
+            createEl(
+              'span',
+              'nc-settlement-beast-meta',
+              `${CLAN_LABELS[beast.clan].short} · ${ELEMENT_LABELS[beast.element]}行`,
+            ),
+          );
+          chip.appendChild(sprite);
+          chip.appendChild(info);
+          boundList.appendChild(chip);
+
+          if (immediateReveal) {
+            addClass(chip, 'nc-settlement-beast-chip--revealed');
+            safeSetAttr(chip, 'data-revealed', 'true');
+            handlers?.onCardReveal?.(idx, beast.speciesId);
+          } else {
+            addClass(chip, 'nc-settlement-beast-chip--sealed');
+            safeSetAttr(chip, 'data-revealed', 'false');
+            const delayMs = CARD_REVEAL_INITIAL_DELAY_MS + idx * CARD_REVEAL_STEP_MS;
+            const timerId = globalThis.setTimeout(() => {
+              removeRevealTimer(timerId);
+              if (destroyed || !openState || sessionId !== revealSessionId) {
+                return;
+              }
+              removeClass(chip, 'nc-settlement-beast-chip--sealed');
+              addClass(chip, 'nc-settlement-beast-chip--revealed');
+              safeSetAttr(chip, 'data-revealed', 'true');
+              handlers?.onCardReveal?.(idx, beast.speciesId);
+            }, delayMs);
+            revealTimers.push(timerId);
+          }
+        }
+        if (richBeasts.length > 6) {
+          boundList.appendChild(
+            createEl(
+              'span',
+              'nc-settlement-beast-pill nc-num',
+              `+ 其余 ${richBeasts.length - 6} 种`,
+            ),
+          );
+        }
+      } else if (fallbackNames.length > 0) {
+        boundHead.textContent = `本局新入谱之兽（+${fallbackNames.length} 种，永久保留）`;
+        const shownNames = fallbackNames.slice(0, 6);
+        displayedCardCount = shownNames.length;
+        for (let idx = 0; idx < shownNames.length; idx += 1) {
+          const name = shownNames[idx]!;
+          const pill = createEl('span', 'nc-settlement-beast-pill', name);
+          safeSetAttr(pill, 'data-reveal-index', String(idx));
+          boundList.appendChild(pill);
+
+          if (immediateReveal) {
+            addClass(pill, 'nc-settlement-beast-pill--revealed');
+            safeSetAttr(pill, 'data-revealed', 'true');
+            handlers?.onCardReveal?.(idx, name);
+          } else {
+            addClass(pill, 'nc-settlement-beast-pill--sealed');
+            safeSetAttr(pill, 'data-revealed', 'false');
+            const delayMs = CARD_REVEAL_INITIAL_DELAY_MS + idx * CARD_REVEAL_STEP_MS;
+            const timerId = globalThis.setTimeout(() => {
+              removeRevealTimer(timerId);
+              if (destroyed || !openState || sessionId !== revealSessionId) {
+                return;
+              }
+              removeClass(pill, 'nc-settlement-beast-pill--sealed');
+              addClass(pill, 'nc-settlement-beast-pill--revealed');
+              safeSetAttr(pill, 'data-revealed', 'true');
+              handlers?.onCardReveal?.(idx, name);
+            }, delayMs);
+            revealTimers.push(timerId);
+          }
+        }
+        if (fallbackNames.length > 6) {
+          boundList.appendChild(
+            createEl(
+              'span',
+              'nc-settlement-beast-pill nc-num',
+              `+ 其余 ${fallbackNames.length - 6} 种`,
+            ),
+          );
+        }
+      } else {
+        boundHead.textContent = '本局尚未新契夜兽';
         boundList.appendChild(
           createEl(
-            'span',
-            'nc-settlement-beast-pill nc-num',
-            `+ 其余 ${richBeasts.length - 6} 种`,
+            'p',
+            'nc-settlement-bound-empty',
+            '战斗中按 [1]/[2]/[3] 切出挂弱夜兽（如苔蚀兽）或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
           ),
         );
       }
-    } else if (fallbackNames.length > 0) {
-      boundHead.textContent = `本局新入谱之兽（+${fallbackNames.length} 种，永久保留）`;
-      for (const name of fallbackNames.slice(0, 6)) {
-        boundList.appendChild(createEl('span', 'nc-settlement-beast-pill', name));
+
+      const hasUnlockBanner =
+        unlockTitles.length > 0 || newlyBoundCount > 0 || deltaLabel.length > 0;
+      if (hasUnlockBanner) {
+        const unlockCount =
+          unlockTitles.length > 0
+            ? unlockTitles.length
+            : newlyBoundCount > 0
+              ? newlyBoundCount
+              : 1;
+        unlockBanner.textContent =
+          unlockTitles.length > 0
+            ? `✦ 解锁据点新内容：${unlockTitles.slice(0, 3).join('、')}${unlockTitles.length > 3 ? ` 等 ${unlockTitles.length} 项` : ''} · 返回据点即可整备出征`
+            : newlyBoundCount > 0
+              ? `✦ 新入谱夜兽 +${newlyBoundCount} 种 · 永久提升兽谱共鸣并推进据点解锁（按 [B] 返回据点整备）`
+              : `✦ 兽谱共鸣提升 ${deltaLabel}`;
+        unlockBanner.hidden = false;
+
+        if (immediateReveal) {
+          addClass(unlockBanner, 'nc-settlement-unlock-banner--ding');
+          safeSetAttr(unlockBanner, 'data-ding', 'true');
+          if (!unlockHighlightFiredForOpen) {
+            unlockHighlightFiredForOpen = true;
+            handlers?.onUnlockHighlight?.(unlockCount);
+          }
+        } else {
+          addClass(unlockBanner, 'nc-settlement-unlock-banner--pending');
+          safeSetAttr(unlockBanner, 'data-ding', 'false');
+          const bannerDelayMs =
+            CARD_REVEAL_INITIAL_DELAY_MS +
+            displayedCardCount * CARD_REVEAL_STEP_MS +
+            UNLOCK_BANNER_POST_FLIP_DELAY_MS;
+          const bannerTimer = globalThis.setTimeout(() => {
+            removeRevealTimer(bannerTimer);
+            if (destroyed || !openState || sessionId !== revealSessionId) {
+              return;
+            }
+            removeClass(unlockBanner, 'nc-settlement-unlock-banner--pending');
+            addClass(unlockBanner, 'nc-settlement-unlock-banner--ding');
+            safeSetAttr(unlockBanner, 'data-ding', 'true');
+            if (!unlockHighlightFiredForOpen) {
+              unlockHighlightFiredForOpen = true;
+              handlers?.onUnlockHighlight?.(unlockCount);
+            }
+          }, bannerDelayMs);
+          revealTimers.push(bannerTimer);
+        }
       }
-      if (fallbackNames.length > 6) {
-        boundList.appendChild(
-          createEl(
-            'span',
-            'nc-settlement-beast-pill nc-num',
-            `+ 其余 ${fallbackNames.length - 6} 种`,
-          ),
-        );
-      }
-    } else {
-      boundHead.textContent = '本局尚未新契夜兽';
-      boundList.appendChild(
-        createEl(
-          'p',
-          'nc-settlement-bound-empty',
-          '战斗中按 [1]/[2]/[3] 切出挂弱夜兽（如苔蚀兽）或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 结契即可永久录进兽谱并提升后续每局全局共鸣。',
-        ),
-      );
     }
 
     if (hintText.trim().length > 0) {
@@ -493,12 +742,21 @@ export function mountSettlementOverlay(
       nextHook.hidden = true;
     }
 
+    baseCampBtn.hidden = !hasBaseCamp;
+    baseCampBtn.disabled = baseCampDisabled;
+    baseCampBtn.textContent = '[B] 返回据点 · 整备选阵';
     restartBtn.disabled = restartDisabled;
-    restartBtn.textContent = isPreview ? '预览模式结算展示' : '[R] 携兽谱再潜一夜';
+    restartBtn.textContent = isPreview
+      ? '预览模式结算展示'
+      : hasBaseCamp
+        ? '[R] 原阵快速再潜'
+        : '[R] 携兽谱再潜一夜';
     codexBtn.hidden = codexHidden;
 
     if (!wasOpen && openState) {
-      if (!restartBtn.disabled) {
+      if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
+        baseCampBtn.focus?.();
+      } else if (!restartBtn.disabled) {
         restartBtn.focus?.();
       } else if (!codexBtn.hidden) {
         codexBtn.focus?.();
@@ -518,6 +776,9 @@ export function mountSettlementOverlay(
     }
     destroyed = true;
     openState = false;
+    lastRenderSignature = null;
+    lastBoundSignature = null;
+    unlockHighlightFiredForOpen = false;
     if (
       hasWindowListeners &&
       typeof window !== 'undefined' &&
@@ -525,6 +786,7 @@ export function mountSettlementOverlay(
     ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
+    baseCampBtn.removeEventListener('click', onBaseCampClick);
     restartBtn.removeEventListener('click', onRestartClick);
     codexBtn.removeEventListener('click', onCodexClick);
     clearBoundList();

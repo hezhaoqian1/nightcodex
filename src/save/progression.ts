@@ -316,21 +316,27 @@ function isPositiveSafeInt(value: unknown): value is number {
   return isNonNegSafeInt(value) && value >= 1;
 }
 
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function canonicalizeSafeIdList(
   existing: readonly string[],
   added?: readonly string[],
 ): readonly string[] {
   const merged: string[] = [];
-  for (const raw of existing) {
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !merged.includes(trimmed)) {
-      merged.push(trimmed);
+  if (Array.isArray(existing)) {
+    for (const raw of existing) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !merged.includes(trimmed)) {
+        merged.push(trimmed);
+      }
     }
   }
-  if (added !== undefined) {
+  if (Array.isArray(added)) {
     for (const raw of added) {
       if (typeof raw !== 'string') {
         continue;
@@ -350,36 +356,50 @@ export function mergeCodexMonotonic(
   incoming: CodexSnapshot,
   authoritativeTotal: number | null = null,
 ): CodexSnapshot {
-  if (prev === undefined) {
+  const incomingObj = isRecordObject(incoming) ? incoming : null;
+  const incomingEntries =
+    incomingObj !== null && isRecordObject(incomingObj['entries'])
+      ? (incomingObj['entries'] as Record<string, unknown>)
+      : null;
+
+  if (prev === undefined || !isRecordObject(prev)) {
     const cloned: Record<string, CodexEntry> = {};
     let pactedSpeciesCount = 0;
-    for (const key of Object.keys(incoming.entries)) {
-      if (isUnsafeKey(key)) {
-        continue;
-      }
-      const entry = Object.prototype.hasOwnProperty.call(incoming.entries, key)
-        ? incoming.entries[key]
-        : undefined;
-      if (entry !== undefined) {
-        const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
-        const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
-        const seenCount = pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount;
-        if (pactedCount > 0) {
-          pactedSpeciesCount += 1;
+    if (incomingEntries !== null) {
+      for (const key of Object.keys(incomingEntries)) {
+        if (!isValidTrimmedId(key)) {
+          continue;
         }
-        cloned[key] = {
-          speciesId: key,
-          seenCount,
-          pactedCount,
-          discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
-        };
+        const entry = Object.prototype.hasOwnProperty.call(incomingEntries, key)
+          ? incomingEntries[key]
+          : undefined;
+        if (isRecordObject(entry)) {
+          const pactedCount = isNonNegSafeInt(entry['pactedCount'])
+            ? Math.min(MAX_BOUNDED_RUN_INT, entry['pactedCount'])
+            : 0;
+          const rawSeenCount = isNonNegSafeInt(entry['seenCount'])
+            ? Math.min(MAX_BOUNDED_RUN_INT, entry['seenCount'])
+            : 0;
+          const seenCount = Math.max(pactedCount, rawSeenCount);
+          if (pactedCount > 0) {
+            pactedSpeciesCount += 1;
+          }
+          cloned[key] = {
+            speciesId: key,
+            seenCount,
+            pactedCount,
+            discoveredAffixes: canonicalizeSafeIdList(
+              entry['discoveredAffixes'] as readonly string[],
+            ),
+          };
+        }
       }
     }
     const rawTotal =
       authoritativeTotal !== null
         ? authoritativeTotal
-        : isNonNegSafeInt(incoming.totalSpeciesCount)
-          ? incoming.totalSpeciesCount
+        : incomingObj !== null && isNonNegSafeInt(incomingObj['totalSpeciesCount'])
+          ? incomingObj['totalSpeciesCount']
           : 0;
     const totalSpeciesCount = Math.max(rawTotal, pactedSpeciesCount);
     const globalBonusBp =
@@ -394,61 +414,80 @@ export function mergeCodexMonotonic(
     };
   }
 
+  const prevEntries = isRecordObject(prev.entries)
+    ? (prev.entries as Record<string, unknown>)
+    : null;
   const mergedEntries: Record<string, CodexEntry> = {};
-  for (const key of Object.keys(prev.entries)) {
-    if (isUnsafeKey(key)) {
-      continue;
-    }
-    const entry = Object.prototype.hasOwnProperty.call(prev.entries, key)
-      ? prev.entries[key]
-      : undefined;
-    if (entry !== undefined) {
-      const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
-      const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
-      mergedEntries[key] = {
-        speciesId: key,
-        seenCount: pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount,
-        pactedCount,
-        discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
-      };
+  if (prevEntries !== null) {
+    for (const key of Object.keys(prevEntries)) {
+      if (!isValidTrimmedId(key)) {
+        continue;
+      }
+      const entry = Object.prototype.hasOwnProperty.call(prevEntries, key)
+        ? prevEntries[key]
+        : undefined;
+      if (isRecordObject(entry)) {
+        const pactedCount = isNonNegSafeInt(entry['pactedCount'])
+          ? Math.min(MAX_BOUNDED_RUN_INT, entry['pactedCount'])
+          : 0;
+        const rawSeenCount = isNonNegSafeInt(entry['seenCount'])
+          ? Math.min(MAX_BOUNDED_RUN_INT, entry['seenCount'])
+          : 0;
+        mergedEntries[key] = {
+          speciesId: key,
+          seenCount: Math.max(pactedCount, rawSeenCount),
+          pactedCount,
+          discoveredAffixes: canonicalizeSafeIdList(
+            entry['discoveredAffixes'] as readonly string[],
+          ),
+        };
+      }
     }
   }
 
-  for (const key of Object.keys(incoming.entries)) {
-    if (isUnsafeKey(key)) {
-      continue;
-    }
-    const entry = Object.prototype.hasOwnProperty.call(incoming.entries, key)
-      ? incoming.entries[key]
-      : undefined;
-    if (entry === undefined) {
-      continue;
-    }
-    const incomingPacted = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
-    const incomingSeenRaw = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
-    const incomingSeen = incomingPacted > 0 ? Math.max(1, incomingSeenRaw) : incomingSeenRaw;
-    const existing = Object.prototype.hasOwnProperty.call(mergedEntries, key)
-      ? mergedEntries[key]
-      : undefined;
-    if (existing === undefined) {
-      mergedEntries[key] = {
-        speciesId: key,
-        seenCount: incomingSeen,
-        pactedCount: incomingPacted,
-        discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
-      };
-    } else {
-      const nextPacted = Math.max(existing.pactedCount, incomingPacted);
-      const nextSeen = Math.max(existing.seenCount, incomingSeen, nextPacted > 0 ? 1 : 0);
-      mergedEntries[key] = {
-        speciesId: key,
-        seenCount: nextSeen,
-        pactedCount: nextPacted,
-        discoveredAffixes: canonicalizeSafeIdList(
-          existing.discoveredAffixes,
-          entry.discoveredAffixes,
-        ),
-      };
+  if (incomingEntries !== null) {
+    for (const key of Object.keys(incomingEntries)) {
+      if (!isValidTrimmedId(key)) {
+        continue;
+      }
+      const entry = Object.prototype.hasOwnProperty.call(incomingEntries, key)
+        ? incomingEntries[key]
+        : undefined;
+      if (!isRecordObject(entry)) {
+        continue;
+      }
+      const incomingPacted = isNonNegSafeInt(entry['pactedCount'])
+        ? Math.min(MAX_BOUNDED_RUN_INT, entry['pactedCount'])
+        : 0;
+      const incomingSeenRaw = isNonNegSafeInt(entry['seenCount'])
+        ? Math.min(MAX_BOUNDED_RUN_INT, entry['seenCount'])
+        : 0;
+      const incomingSeen = Math.max(incomingPacted, incomingSeenRaw);
+      const existing = Object.prototype.hasOwnProperty.call(mergedEntries, key)
+        ? mergedEntries[key]
+        : undefined;
+      if (existing === undefined) {
+        mergedEntries[key] = {
+          speciesId: key,
+          seenCount: incomingSeen,
+          pactedCount: incomingPacted,
+          discoveredAffixes: canonicalizeSafeIdList(
+            entry['discoveredAffixes'] as readonly string[],
+          ),
+        };
+      } else {
+        const nextPacted = Math.max(existing.pactedCount, incomingPacted);
+        const nextSeen = Math.max(existing.seenCount, incomingSeen, nextPacted);
+        mergedEntries[key] = {
+          speciesId: key,
+          seenCount: nextSeen,
+          pactedCount: nextPacted,
+          discoveredAffixes: canonicalizeSafeIdList(
+            existing.discoveredAffixes,
+            entry['discoveredAffixes'] as readonly string[],
+          ),
+        };
+      }
     }
   }
 
@@ -459,9 +498,10 @@ export function mergeCodexMonotonic(
       pactedSpeciesCount += 1;
     }
   }
-  const incomingTotal = isPositiveSafeInt(incoming.totalSpeciesCount)
-    ? incoming.totalSpeciesCount
-    : 0;
+  const incomingTotal =
+    incomingObj !== null && isPositiveSafeInt(incomingObj['totalSpeciesCount'])
+      ? incomingObj['totalSpeciesCount']
+      : 0;
   const prevTotal = isPositiveSafeInt(prev.totalSpeciesCount) ? prev.totalSpeciesCount : 0;
   const baseTotal =
     authoritativeTotal !== null
@@ -524,7 +564,10 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
   }
 
   if (hasSpeciesCatalog) {
-    return pack.species.slice(0, 3).map((s) => s.id);
+    const fromSpecies = pickFrom(pack.species.map((s) => s.id));
+    if (fromSpecies.length > 0) {
+      return fromSpecies;
+    }
   }
   return [...DEFAULT_STARTER_SPECIES_IDS];
 }
@@ -614,7 +657,12 @@ export function evaluateMetaProgress(
   };
 
   const rawEntries = meta?.codex?.entries;
-  if (rawEntries !== undefined && rawEntries !== null && typeof rawEntries === 'object') {
+  if (
+    rawEntries !== undefined &&
+    rawEntries !== null &&
+    typeof rawEntries === 'object' &&
+    !Array.isArray(rawEntries)
+  ) {
     for (const key of Object.keys(rawEntries)) {
       if (isUnsafeKey(key)) {
         continue;
@@ -626,7 +674,12 @@ export function evaluateMetaProgress(
       const entry = Object.prototype.hasOwnProperty.call(rawEntries, key)
         ? rawEntries[key]
         : undefined;
-      if (entry !== undefined && safeNonNegInt(entry.pactedCount) > 0) {
+      if (
+        entry !== undefined &&
+        entry !== null &&
+        typeof entry === 'object' &&
+        safeNonNegInt(entry.pactedCount) > 0
+      ) {
         boundSpeciesIds.add(key);
         clanBoundCount[speciesDef.clan] += 1;
       }

@@ -829,7 +829,7 @@ describe('sim/index (createRun, step, stateHash)', () => {
       { type: 'fled', succeeded: false, hostilityDelta: 0 },
     ]);
 
-    // Encounter weight sanitization: <= 0 / NaN / Infinity / blank skipped; 0.5 -> 1; 999 -> 20.
+    // Encounter weight sanitization: <= 0 / NaN / Infinity / blank skipped; 0.5 -> 1; 999 -> 200.
     const fracOnlyRun = createRun(7001, {
       starterParty: [{ speciesId: 'starter_echo' }],
       content: {
@@ -854,7 +854,7 @@ describe('sim/index (createRun, step, stateHash)', () => {
     }
 
     let sawFracInClampedPool = false;
-    for (let s = 7001; s <= 7015; s += 1) {
+    for (let s = 7001; s <= 7080; s += 1) {
       const sanitizedRun = createRun(s, {
         starterParty: [{ speciesId: 'starter_echo' }],
         content: {
@@ -884,7 +884,7 @@ describe('sim/index (createRun, step, stateHash)', () => {
           relics: [],
           encounters: [
             { floorMin: 1, floorMax: 1, speciesId: 'frac_weight', weight: 1, tier: 'common' },
-            { floorMin: 1, floorMax: 1, speciesId: 'huge_weight', weight: 50, tier: 'common' },
+            { floorMin: 1, floorMax: 1, speciesId: 'huge_weight', weight: 200, tier: 'common' },
           ],
         },
       });

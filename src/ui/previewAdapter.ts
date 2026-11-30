@@ -26,7 +26,7 @@ import type {
   UnitView,
 } from './viewModel';
 
-export type PreviewScenario = 'dungeon' | 'battle' | 'settlement';
+export type PreviewScenario = 'dungeon' | 'battle' | 'settlement' | 'base_camp';
 
 /**
  * Parses URL query string (e.g. `window.location.search`) for the isolated preview toggle.
@@ -34,6 +34,7 @@ export type PreviewScenario = 'dungeon' | 'battle' | 'settlement';
  * - `?preview=ui` or `?preview=dungeon` -> `'dungeon'`
  * - `?preview=battle` -> `'battle'`
  * - `?preview=settlement` -> `'settlement'`
+ * - `?preview=base_camp` / `?preview=basecamp` / `?preview=hub` -> `'base_camp'`
  * Anything else returns `null` so live simulation mode remains untouched.
  */
 export function parsePreviewScenario(search: string): PreviewScenario | null {
@@ -54,6 +55,10 @@ export function parsePreviewScenario(search: string): PreviewScenario | null {
       return 'battle';
     case 'settlement':
       return 'settlement';
+    case 'base_camp':
+    case 'basecamp':
+    case 'hub':
+      return 'base_camp';
     default:
       return null;
   }
@@ -753,6 +758,17 @@ const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFr
     codex: PREVIEW_CODEX,
     battle: null,
     settlement: PREVIEW_SETTLEMENT,
+    audioMuted: false,
+  },
+  base_camp: {
+    phase: 'explore',
+    seedLabel: '预览 · 归灯据点',
+    dungeon: PREVIEW_DUNGEON_FLOOR_2,
+    party: PREVIEW_PARTY,
+    relics: PREVIEW_RELICS,
+    codex: PREVIEW_CODEX,
+    battle: null,
+    settlement: null,
     audioMuted: false,
   },
 });

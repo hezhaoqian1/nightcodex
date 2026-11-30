@@ -696,6 +696,8 @@ const SFX_CUE_REGISTRY: Readonly<Record<SfxCueId, true>> = {
   'bind-success': true,
   'bind-fail': true,
   'boss-gong': true,
+  'card-flip': true,
+  'unlock-chime': true,
 };
 
 const ALL_SFX_CUES: readonly SfxCueId[] = Object.keys(SFX_CUE_REGISTRY) as SfxCueId[];

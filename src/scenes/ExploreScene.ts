@@ -36,6 +36,7 @@ import { BattleVfxDirector } from '../render/vfx';
 import {
   buildBackFoeMiniTokens,
   canDispatchExploreLeadSwap,
+  computeBackAllyKeyBadgeBottomY,
   computeBackFoeMiniPlateRect,
   computeBattleAudioDelaySec,
   computeEncounterStatusPillY,
@@ -45,6 +46,7 @@ import {
   FAINTED_RESTING_POSE,
   fitBackFoeMiniTokens,
   formatExploreLeadSwapWhisper,
+  hitTestBattleBackAllySlot,
   interpolateStepGlide,
   isBattleOutroBlockedKey,
   loadStoredMotionMode,
@@ -71,7 +73,10 @@ import {
   type NearbyRoamerScoutView,
 } from './sceneHelpers';
 import {
+  buildHubRunLoadout,
   clearRunSave,
+  commitSettledRunToStorage,
+  createDefaultMetaProgress,
   hasCodexChanged,
   hasNewRelics,
   loadMetaSave,
@@ -79,14 +84,18 @@ import {
   mergeMetaFromRun,
   parseBootQuery,
   resolveBootPlan,
+  resolveDefaultStarterSpeciesIds,
   saveMetaProgress,
   saveRunState,
+  settleRunToMeta,
+  updateHubSelection,
   type BootSaveNotice,
   type MetaProgress,
 } from '../save/storage';
 import {
   createRun,
   step,
+  type CodexSnapshot,
   type Direction,
   type DungeonFloor,
   type EncounterTier,
@@ -96,6 +105,15 @@ import {
   type RunState,
   type StarterCreatureSpec,
 } from '../sim/index';
+import {
+  mountBaseCampOverlay,
+  type BaseCampOverlayController,
+} from '../ui/baseCampOverlay';
+import {
+  buildLiveBaseCampView,
+  createPreviewBaseCampView,
+  type BaseCampView,
+} from '../ui/baseCampView';
 import { mountCodexModal, type CodexModalController } from '../ui/codexModal';
 import { mountHud, type HudController } from '../ui/hud';
 import {
@@ -845,6 +863,99 @@ function drawCuePill(
   );
 }
 
+/**
+ * Reconstructs the pre-run meta baseline prior to calling `settleRunToMeta` /
+ * `commitSettledRunToStorage`.
+ *
+ * Mid-run crash-safe persistence (`mergeMetaFromRun`) eagerly writes newly bound
+ * codex species, best floor, and collected relics into `this.metaProgress`. Passing
+ * that mutated snapshot directly into `settleRunToMeta` collapses `after - before`
+ * and hides real M3 unlocks (`lastRunUnlocks`). Rewinding ONLY this run's
+ * `newlyPactedSpeciesIds` (guaranteed `pactedCount === 0` before the run, persisted
+ * across mid-run browser reloads inside `RunState`) plus pre-run floor/relic snapshots
+ * lets `settleRunToMeta` monotonically re-merge `terminalState` and emit the exact
+ * unlocks crossed during this run.
+ */
+const UNSAFE_CODEX_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function buildPreRunSettlementBaseline(
+  currentMeta: MetaProgress | null,
+  terminalState: RunState,
+  preRunBestFloor: number | null = null,
+  preRunUnlockedRelicIds: readonly string[] | null = null,
+  extraRewindSpeciesIds: readonly string[] = [],
+): MetaProgress | null {
+  if (currentMeta === null) {
+    return null;
+  }
+
+  const rewindIds = new Set<string>();
+  for (const rawId of terminalState.stats.newlyPactedSpeciesIds) {
+    if (
+      typeof rawId === 'string' &&
+      rawId.length > 0 &&
+      !UNSAFE_CODEX_KEYS.has(rawId) &&
+      (terminalState.codex.entries[rawId]?.pactedCount ?? 0) > 0
+    ) {
+      rewindIds.add(rawId);
+    }
+  }
+  for (const rawId of extraRewindSpeciesIds) {
+    if (
+      typeof rawId === 'string' &&
+      rawId.length > 0 &&
+      !UNSAFE_CODEX_KEYS.has(rawId) &&
+      (terminalState.codex.entries[rawId]?.pactedCount ?? 0) > 0
+    ) {
+      rewindIds.add(rawId);
+    }
+  }
+
+  let baselineCodex: CodexSnapshot = currentMeta.codex;
+  if (rewindIds.size > 0) {
+    const nextEntries: Record<string, CodexSnapshot['entries'][string]> = {};
+    let pactedCount = 0;
+    for (const [speciesId, entry] of Object.entries(currentMeta.codex.entries)) {
+      if (UNSAFE_CODEX_KEYS.has(speciesId)) {
+        continue;
+      }
+      if (rewindIds.has(speciesId) && entry.pactedCount > 0) {
+        nextEntries[speciesId] = {
+          ...entry,
+          pactedCount: 0,
+        };
+      } else {
+        nextEntries[speciesId] = entry;
+        if (entry.pactedCount > 0) {
+          pactedCount += 1;
+        }
+      }
+    }
+    baselineCodex = {
+      ...currentMeta.codex,
+      entries: nextEntries,
+      pactedSpeciesCount: pactedCount,
+    };
+  }
+
+  const bestFloor =
+    preRunBestFloor !== null && Number.isFinite(preRunBestFloor) && preRunBestFloor >= 0
+      ? Math.min(currentMeta.bestFloor, Math.floor(preRunBestFloor))
+      : currentMeta.bestFloor;
+
+  const unlockedRelicIds =
+    preRunUnlockedRelicIds !== null
+      ? currentMeta.unlockedRelicIds.filter((id) => preRunUnlockedRelicIds.includes(id))
+      : currentMeta.unlockedRelicIds;
+
+  return {
+    ...currentMeta,
+    codex: baselineCodex,
+    bestFloor,
+    unlockedRelicIds,
+  };
+}
+
 export class ExploreScene extends Phaser.Scene {
   private readonly uiContainerOption: HTMLElement | undefined;
   private readonly previewScenario: PreviewScenario | null;
@@ -899,6 +1010,16 @@ export class ExploreScene extends Phaser.Scene {
   private lastEncounterInitiatedBy: 'player' | 'enemy' | null = null;
   private selectedTargetIndex = 0;
   private hasManualTargetSelection = false;
+  private hoveredBackAllyPartyIndex: number | null = null;
+  private hoveredClickableFoeSlotIndex: number | null = null;
+  private stagePointerCursor: '' | 'pointer' = '';
+  private readonly backAllyHitTargetsScratch: Array<{
+    partyIndex: number;
+    pos: Point2D;
+    size: number;
+    alive: boolean;
+    badgeBottomY: number;
+  }> = [];
   private heldMoveDirs: Array<{ readonly code: string; readonly dir: Direction }> = [];
   private heldMoveCooldownSec = 0;
   private playerGlideFrom: Point2D | null = null;
@@ -932,6 +1053,9 @@ export class ExploreScene extends Phaser.Scene {
   private readonly persistMeta: boolean;
   private readonly metaProtected: boolean;
   private metaProgress: MetaProgress | null = null;
+  private preRunBestFloor: number | null = null;
+  private preRunUnlockedRelicIds: readonly string[] | null = null;
+  private preRunUnboundStarterIds: readonly string[] = [];
   private saveNotice: SaveNoticeView | null = null;
   private hasSavedProgress = false;
   private saveWriteFailed = false;
@@ -943,8 +1067,12 @@ export class ExploreScene extends Phaser.Scene {
   private shrineOfferModal: ShrineOfferModalController | null = null;
   private sanctuaryModal: SanctuaryModalController | null = null;
   private settlementOverlay: SettlementOverlayController | null = null;
+  private baseCampOverlay: BaseCampOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
   private pactReplaceModal: PactReplaceModalController | null = null;
+  private baseCampOpen = false;
+  private lastRunPrevCodexCount: number | null = null;
+  private lastRunRelicsCollected = 0;
   private onboardingDismissed = false;
   private bossCoachDismissed = false;
   private relicToast: RelicToastView | null = null;
@@ -981,52 +1109,254 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly handleWindowBlur = (): void => {
     this.clearHeldMovement();
+    this.clearBattleStageHover();
   };
 
   private readonly handlePointerDown = (): void => {
     this.unlockAudioIfNeeded();
   };
 
-  private readonly handleStagePointerDown = (pointer: Phaser.Input.Pointer): void => {
-    this.unlockAudioIfNeeded();
-    if (this.battleEntrance.isActive()) {
-      this.skipBattleEntrance();
-      return;
+  private canInteractWithBattleStage(): boolean {
+    return (
+      !this.isPreview &&
+      !this.battleEntrance.isActive() &&
+      this.battleOutroRemainingSec <= 0 &&
+      this.battleOutroView === null &&
+      !this.isAnyModalOrPendingChoiceOpen() &&
+      this.currentVm.phase === 'battle' &&
+      this.currentVm.battle !== null
+    );
+  }
+
+  private setStageCanvasCursor(cursor: '' | 'pointer'): void {
+    this.stagePointerCursor = cursor;
+    const canvasStyle = this.game?.canvas?.style;
+    if (canvasStyle !== undefined && canvasStyle !== null && canvasStyle.cursor !== cursor) {
+      canvasStyle.cursor = cursor;
     }
+  }
+
+  private clearBattleStageHover(markDirty = true): void {
+    const hadHover = this.hoveredBackAllyPartyIndex !== null;
+    this.hoveredBackAllyPartyIndex = null;
+    this.hoveredClickableFoeSlotIndex = null;
+    this.setStageCanvasCursor('');
+    if (hadHover && markDirty) {
+      this.stageDirty = true;
+    }
+  }
+
+  private syncBattleStageHoverValidity(): void {
     if (
-      this.isPreview ||
-      this.codexModal?.isOpen() ||
-      this.shrineOfferModal?.isOpen() ||
-      this.sanctuaryModal?.isOpen() ||
-      this.pactReplaceModal?.isOpen() ||
-      this.currentVm.phase !== 'battle' ||
-      this.currentVm.battle === null
+      this.hoveredBackAllyPartyIndex === null &&
+      this.hoveredClickableFoeSlotIndex === null &&
+      this.stagePointerCursor === ''
     ) {
       return;
     }
-    const { foes } = resolveBattleUnits(this.currentVm.battle);
-    if (foes.filter((f) => f.unit.hp > 0).length < 2) {
+    if (!this.canInteractWithBattleStage() || this.currentVm.battle === null) {
+      this.clearBattleStageHover(false);
       return;
     }
-    for (const entry of foes) {
-      if (entry.unit.hp <= 0) {
+    if (this.hoveredBackAllyPartyIndex !== null) {
+      const { allies } = resolveBattleUnits(this.currentVm.battle);
+      let stillValid = false;
+      for (let i = 0; i < allies.length; i += 1) {
+        const entry = allies[i];
+        if (!entry || entry.isFront) {
+          continue;
+        }
+        if (
+          this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex &&
+          !entry.unit.isActive &&
+          safeInt(entry.unit.hp, 0) > 0
+        ) {
+          stillValid = true;
+          break;
+        }
+      }
+      if (!stillValid) {
+        this.clearBattleStageHover(false);
+      }
+      return;
+    }
+    if (this.hoveredClickableFoeSlotIndex !== null) {
+      const { foes } = resolveBattleUnits(this.currentVm.battle);
+      let livingFoeCount = 0;
+      let hoveredAlive = false;
+      for (let i = 0; i < foes.length; i += 1) {
+        const entry = foes[i];
+        if (!entry || safeInt(entry.unit.hp, 0) <= 0) {
+          continue;
+        }
+        livingFoeCount += 1;
+        if (entry.slotIndex === this.hoveredClickableFoeSlotIndex) {
+          hoveredAlive = true;
+        }
+      }
+      if (livingFoeCount < 2 || !hoveredAlive) {
+        this.clearBattleStageHover(false);
+      }
+      return;
+    }
+    if (this.stagePointerCursor !== '') {
+      this.clearBattleStageHover(false);
+    }
+  }
+
+  private hitTestStageBackAllyPartyIndex(
+    stageX: number,
+    stageY: number,
+    battle: BattleView,
+  ): number | null {
+    const { allies } = resolveBattleUnits(battle);
+    let count = 0;
+    for (let i = 0; i < allies.length; i += 1) {
+      const entry = allies[i];
+      if (!entry || entry.isFront) {
+        continue;
+      }
+      const partyIndex = this.resolveBackAllyPartySlotIndex(entry);
+      const alive = !entry.unit.isActive && safeInt(entry.unit.hp, 0) > 0;
+      const badgeBottomY = computeBackAllyKeyBadgeBottomY(entry.pos.y, entry.size);
+      let slot = this.backAllyHitTargetsScratch[count];
+      if (slot === undefined) {
+        slot = {
+          partyIndex,
+          pos: entry.pos,
+          size: entry.size,
+          alive,
+          badgeBottomY,
+        };
+        this.backAllyHitTargetsScratch.push(slot);
+      } else {
+        slot.partyIndex = partyIndex;
+        slot.pos = entry.pos;
+        slot.size = entry.size;
+        slot.alive = alive;
+        slot.badgeBottomY = badgeBottomY;
+      }
+      count += 1;
+    }
+    this.backAllyHitTargetsScratch.length = count;
+    if (count === 0) {
+      return null;
+    }
+    return hitTestBattleBackAllySlot(stageX, stageY, this.backAllyHitTargetsScratch);
+  }
+
+  private hitTestStageClickableFoeSlotIndex(
+    stageX: number,
+    stageY: number,
+    battle: BattleView,
+  ): number | null {
+    if (!Number.isFinite(stageX) || !Number.isFinite(stageY)) {
+      return null;
+    }
+    const { foes } = resolveBattleUnits(battle);
+    let livingFoeCount = 0;
+    for (let i = 0; i < foes.length; i += 1) {
+      if ((foes[i]?.unit.hp ?? 0) > 0) {
+        livingFoeCount += 1;
+      }
+    }
+    if (livingFoeCount < 2) {
+      return null;
+    }
+    for (let i = 0; i < foes.length; i += 1) {
+      const entry = foes[i];
+      if (!entry || entry.unit.hp <= 0) {
         continue;
       }
       const halfHit = entry.size * 0.56;
       const inSprite =
-        Math.abs(pointer.x - entry.pos.x) <= halfHit &&
-        Math.abs(pointer.y - entry.pos.y) <= halfHit;
-      const plateRect = computeBackFoeMiniPlateRect(entry.pos, 178, 60, entry.size);
-      const inBackMiniPlate =
-        !entry.isFront &&
-        pointer.x >= plateRect.x &&
-        pointer.x <= plateRect.x + plateRect.width &&
-        pointer.y >= plateRect.y - 8 &&
-        pointer.y <= plateRect.y + plateRect.height + 4;
-      if (inSprite || inBackMiniPlate) {
-        this.selectBattleTarget(entry.slotIndex);
-        return;
+        Math.abs(stageX - entry.pos.x) <= halfHit &&
+        Math.abs(stageY - entry.pos.y) <= halfHit;
+      let inBackMiniPlate = false;
+      if (!entry.isFront) {
+        const plateRect = computeBackFoeMiniPlateRect(entry.pos, 178, 60, entry.size);
+        inBackMiniPlate =
+          stageX >= plateRect.x &&
+          stageX <= plateRect.x + plateRect.width &&
+          stageY >= plateRect.y - 8 &&
+          stageY <= plateRect.y + plateRect.height + 4;
       }
+      if (inSprite || inBackMiniPlate) {
+        return entry.slotIndex;
+      }
+    }
+    return null;
+  }
+
+  private readonly handleStagePointerMove = (pointer: Phaser.Input.Pointer): void => {
+    if (!pointer || !this.canInteractWithBattleStage() || this.currentVm.battle === null) {
+      this.clearBattleStageHover();
+      return;
+    }
+    const nextHoveredBackAlly = this.hitTestStageBackAllyPartyIndex(
+      pointer.x,
+      pointer.y,
+      this.currentVm.battle,
+    );
+    const nextHoveredFoeSlot =
+      nextHoveredBackAlly === null
+        ? this.hitTestStageClickableFoeSlotIndex(pointer.x, pointer.y, this.currentVm.battle)
+        : null;
+    this.hoveredClickableFoeSlotIndex = nextHoveredFoeSlot;
+    this.setStageCanvasCursor(
+      nextHoveredBackAlly !== null || nextHoveredFoeSlot !== null ? 'pointer' : '',
+    );
+    if (nextHoveredBackAlly !== this.hoveredBackAllyPartyIndex) {
+      this.hoveredBackAllyPartyIndex = nextHoveredBackAlly;
+      this.stageDirty = true;
+    }
+  };
+
+  private readonly handleStagePointerOut = (): void => {
+    this.clearBattleStageHover();
+  };
+
+  private readonly handleStagePointerDown = (pointer: Phaser.Input.Pointer): void => {
+    this.unlockAudioIfNeeded();
+    if (!pointer) {
+      return;
+    }
+    if (
+      (pointer.button !== undefined && pointer.button !== 0) ||
+      (typeof pointer.rightButtonDown === 'function' && pointer.rightButtonDown())
+    ) {
+      return;
+    }
+    const rawTarget = (pointer.event as { target?: unknown } | undefined)?.target;
+    const canvas = this.game?.canvas;
+    if (rawTarget !== undefined && rawTarget !== null && canvas && rawTarget !== canvas) {
+      return;
+    }
+    if (this.battleEntrance.isActive()) {
+      this.clearBattleStageHover(false);
+      this.skipBattleEntrance();
+      return;
+    }
+    if (!this.canInteractWithBattleStage() || this.currentVm.battle === null) {
+      return;
+    }
+    const clickedBackAllyIdx = this.hitTestStageBackAllyPartyIndex(
+      pointer.x,
+      pointer.y,
+      this.currentVm.battle,
+    );
+    if (clickedBackAllyIdx !== null) {
+      this.clearBattleStageHover(false);
+      this.dispatch({ type: 'switch_active', memberIndex: clickedBackAllyIdx });
+      return;
+    }
+    const clickedFoeSlotIdx = this.hitTestStageClickableFoeSlotIndex(
+      pointer.x,
+      pointer.y,
+      this.currentVm.battle,
+    );
+    if (clickedFoeSlotIdx !== null) {
+      this.selectBattleTarget(clickedFoeSlotIdx);
     }
   };
 
@@ -1037,6 +1367,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.clearHeldMovement();
+      this.clearBattleStageHover();
       this.flushSaveSilently();
     }
   };
@@ -1140,6 +1471,14 @@ export class ExploreScene extends Phaser.Scene {
       this.persistMeta = bootPlan.persistMeta && !metaDegraded;
       this.metaProtected = metaDegraded;
       this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
+      this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;
+      this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
+      this.preRunUnboundStarterIds =
+        bootPlan.mode === 'resume' || this.metaProgress === null
+          ? []
+          : DEFAULT_STARTER_PARTY.map((spec) => spec.speciesId).filter(
+              (id) => (this.metaProgress?.codex.entries[id]?.pactedCount ?? 0) === 0,
+            );
 
       if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
         this.runState = bootPlan.resumedState;
@@ -1492,11 +1831,70 @@ export class ExploreScene extends Phaser.Scene {
             this.dispatch({ type: 'restart' });
           }
         },
+        onReturnToBaseCamp: () => {
+          this.unlockAudioIfNeeded();
+          if (!this.isPreview && !this.codexModal?.isOpen()) {
+            this.openBaseCampFromSettlement();
+          }
+        },
         onOpenCodex: () => {
           this.unlockAudioIfNeeded();
           this.toggleCodex();
         },
+        onCardReveal: (index) => {
+          if ((this.reducedMotion || this.reducedStimulus) && index > 0) {
+            return;
+          }
+          this.audio.playCue('card-flip');
+        },
+        onUnlockHighlight: () => {
+          this.audio.playCue('unlock-chime');
+        },
       });
+
+      this.baseCampOverlay = mountBaseCampOverlay(this.uiContainer, {
+        onToggleStarter: (speciesId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampToggleStarter(speciesId);
+        },
+        onPromoteLead: (speciesId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampPromoteLead(speciesId);
+        },
+        onResetDefaultSquad: () => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampResetDefaultSquad();
+        },
+        onSelectStartingRelic: (relicId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampSelectRelic(relicId);
+        },
+        onSelectDifficulty: (difficultyId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampSelectDifficulty(difficultyId);
+        },
+        onStartRun: () => {
+          this.unlockAudioIfNeeded();
+          this.embarkFromBaseCamp();
+        },
+        onOpenCodex: () => {
+          this.unlockAudioIfNeeded();
+          this.toggleCodex();
+        },
+        onCardReveal: (index) => {
+          if ((this.reducedMotion || this.reducedStimulus) && index > 0) {
+            return;
+          }
+          this.audio.playCue('card-flip');
+        },
+        onUnlockHighlight: () => {
+          this.audio.playCue('unlock-chime');
+        },
+      });
+
+      if (this.previewScenario === 'base_camp') {
+        this.baseCampOpen = true;
+      }
 
       this.pactReplaceModal = mountPactReplaceModal(this.uiContainer, {
         onSelectSlot: (targetIndex: number, replaceSlotIndex: number) => {
@@ -1571,6 +1969,9 @@ export class ExploreScene extends Phaser.Scene {
     this.syncContainerMotionClasses();
 
     this.input.on('pointerdown', this.handleStagePointerDown);
+    this.input.on('pointermove', this.handleStagePointerMove);
+    this.input.on('pointerout', this.handleStagePointerOut);
+    this.input.on('gameout', this.handleStagePointerOut);
     this.input.keyboard?.on('keydown', this.handleKeyDown);
     this.input.keyboard?.on('keyup', this.handleKeyUp);
 
@@ -2123,7 +2524,10 @@ export class ExploreScene extends Phaser.Scene {
         stageDirty: this.stageDirty,
         hasActiveVfx,
         codexOpen: this.codexModal?.isOpen() === true,
-        settlementOpen: isStaticPhase || this.settlementOverlay?.isOpen() === true,
+        settlementOpen:
+          isStaticPhase ||
+          this.settlementOverlay?.isOpen() === true ||
+          this.baseCampOverlay?.isOpen() === true,
         shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
         pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
         sanctuaryOpen: this.sanctuaryModal?.isOpen() === true,
@@ -2365,7 +2769,7 @@ export class ExploreScene extends Phaser.Scene {
       this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
         authoritativeTotalSpecies: CONTENT_PACK.species.length,
       });
-      if (saveMetaProgress(this.metaProgress).ok) {
+      if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
         this.hasSavedProgress = true;
       } else {
         anyFailed = true;
@@ -2409,7 +2813,9 @@ export class ExploreScene extends Phaser.Scene {
       this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
         authoritativeTotalSpecies: CONTENT_PACK.species.length,
       });
-      metaOk = saveMetaProgress(this.metaProgress).ok;
+      metaOk = saveMetaProgress(this.metaProgress, undefined, undefined, {
+        content: CONTENT_PACK,
+      }).ok;
     }
 
     const anyWriteAttempted = runAttempted || metaAttempted;
@@ -2518,14 +2924,33 @@ export class ExploreScene extends Phaser.Scene {
       this.clearHeldMovement();
     }
     this.sanctuaryModal?.update(nextSanctuaryPrompt);
-    this.settlementOverlay?.update(
-      this.currentVm.settlement,
-      this.currentVm.codex,
-      this.isPreview,
-    );
+    if (this.baseCampOpen) {
+      this.settlementOverlay?.update(null, this.currentVm.codex, this.isPreview, {
+        reducedMotion: this.reducedMotion,
+      });
+      this.baseCampOverlay?.update(this.buildCurrentBaseCampView(), {
+        isPreview: this.isPreview,
+        reducedMotion: this.reducedMotion,
+      });
+    } else {
+      this.baseCampOverlay?.update(null);
+      const unlockNoticeTitles = this.isPreview
+        ? undefined
+        : (this.metaProgress?.lastRunUnlocks ?? []).map((u) => u.title);
+      this.settlementOverlay?.update(
+        this.currentVm.settlement,
+        this.currentVm.codex,
+        this.isPreview,
+        {
+          reducedMotion: this.reducedMotion,
+          ...(unlockNoticeTitles !== undefined ? { unlockNoticeTitles } : {}),
+        },
+      );
+    }
     if (this.codexModal?.isOpen()) {
       this.codexModal.update(this.currentVm.codex);
     }
+    this.syncBattleStageHoverValidity();
     this.stageDirty = true;
   }
 
@@ -2551,6 +2976,250 @@ export class ExploreScene extends Phaser.Scene {
     this.audio.startAmbience(isBossContext ? 'boss' : 'normal');
   }
 
+  private ensureBaseCampMeta(): MetaProgress {
+    if (this.metaProgress !== null) {
+      return this.metaProgress;
+    }
+    const base = createDefaultMetaProgress(CONTENT_PACK);
+    if (this.runState !== null) {
+      this.metaProgress = mergeMetaFromRun(base, this.runState, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      });
+      return this.metaProgress;
+    }
+    this.metaProgress = base;
+    return base;
+  }
+
+  private persistHubMetaIfAllowed(nextMeta: MetaProgress): void {
+    this.metaProgress = nextMeta;
+    if (this.persistMeta && !this.isPreview) {
+      const write = saveMetaProgress(nextMeta, undefined, undefined, { content: CONTENT_PACK });
+      if (write.ok) {
+        this.hasSavedProgress = true;
+        this.saveWriteFailed = false;
+      } else {
+        this.saveWriteFailed = true;
+      }
+    }
+  }
+
+  private buildCurrentBaseCampView(): BaseCampView {
+    if (this.isPreview) {
+      return createPreviewBaseCampView();
+    }
+    const meta = this.ensureBaseCampMeta();
+    return buildLiveBaseCampView({
+      content: CONTENT_PACK,
+      meta,
+      ...(this.lastRunPrevCodexCount !== null
+        ? { previousCodexBoundCount: this.lastRunPrevCodexCount }
+        : {}),
+      relicsCollected: this.lastRunRelicsCollected,
+    });
+  }
+
+  private openBaseCampFromSettlement(): void {
+    if (this.isPreview) {
+      return;
+    }
+    this.clearHeldMovement();
+    this.clearBattleStageHover();
+    this.hud?.clearSkillInspect?.();
+    this.ensureBaseCampMeta();
+    this.baseCampOpen = true;
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampToggleStarter(speciesId: string): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const current = [...(meta.selectedStarterIds ?? resolveDefaultStarterSpeciesIds(CONTENT_PACK))];
+    const existingIdx = current.indexOf(speciesId);
+    let nextIds: string[];
+    if (existingIdx >= 0) {
+      if (current.length <= 1) {
+        this.audio.playCue('ui-click', { variant: 'focus' });
+        return;
+      }
+      nextIds = current.filter((id) => id !== speciesId);
+    } else {
+      if (current.length >= 3) {
+        this.audio.playCue('ui-click', { variant: 'focus' });
+        return;
+      }
+      nextIds = [...current, speciesId];
+    }
+    const updated = updateHubSelection(meta, { starterIds: nextIds }, CONTENT_PACK);
+    if (!updated.ok) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampPromoteLead(speciesId: string): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const current = [...(meta.selectedStarterIds ?? resolveDefaultStarterSpeciesIds(CONTENT_PACK))];
+    const idx = current.indexOf(speciesId);
+    if (idx <= 0) {
+      return;
+    }
+    const nextIds = [speciesId, ...current.filter((id) => id !== speciesId)];
+    const updated = updateHubSelection(meta, { starterIds: nextIds }, CONTENT_PACK);
+    if (!updated.ok) {
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampResetDefaultSquad(): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const defaults = [...resolveDefaultStarterSpeciesIds(CONTENT_PACK)];
+    const updated = updateHubSelection(meta, { starterIds: defaults }, CONTENT_PACK);
+    if (!updated.ok) {
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'focus' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampSelectRelic(relicId: string | null): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const updated = updateHubSelection(meta, { startingRelicId: relicId }, CONTENT_PACK);
+    if (!updated.ok) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampSelectDifficulty(difficultyId: string): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const updated = updateHubSelection(meta, { difficultyId }, CONTENT_PACK);
+    if (!updated.ok) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private embarkFromBaseCamp(): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    this.preRunBestFloor = meta.bestFloor;
+    this.preRunUnlockedRelicIds = [...meta.unlockedRelicIds];
+    const maxFloors = this.runState?.maxFloors ?? DEFAULT_MAX_FLOORS;
+    const prevSeed = this.runState?.seed ?? DEFAULT_SEED;
+    const nextSeed = ((prevSeed + 1) >>> 0) || 1;
+    const loadout = buildHubRunLoadout(meta, CONTENT_PACK, {
+      maxFloors,
+      rollStarterAffixes: true,
+      shrineChoiceMode: true,
+      sanctuaryMode: true,
+    });
+    this.preRunUnboundStarterIds = loadout.starterParty
+      .map((spec) => spec.speciesId)
+      .filter((id) => (meta.codex.entries[id]?.pactedCount ?? 0) === 0);
+    const freshRun = createRun(nextSeed, loadout);
+
+    this.cancelPendingRunSave();
+    this.runSaveDirty = false;
+    this.baseCampOpen = false;
+    this.lastRunPrevCodexCount = null;
+    this.lastRunRelicsCollected = 0;
+    this.runState = freshRun;
+    this.bossCoachDismissed = false;
+    this.pactReplaceModal?.close();
+    this.pactReplacedMemberName = null;
+    this.exploreLeadSwapWhisper = null;
+    this.activeBattleEncounterId = null;
+    this.lastEncounterInitiatedBy = null;
+    this.chasingTrails.clear();
+    this.pactedEncounterIds.clear();
+    this.selectedTargetIndex = 0;
+    this.hasManualTargetSelection = false;
+    this.battleOutroView = null;
+    this.battleOutroRemainingSec = 0;
+    this.battleOutroHideFoePlate = false;
+    this.boundOutroUnitIds.clear();
+    this.playerGlideFrom = null;
+    this.playerGlideTo = null;
+    this.playerGlideElapsedSec = 0;
+    this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
+    this.playerGlideLinear = false;
+    this.playerWallBump = null;
+    this.shrineBurst = null;
+    this.encounterGlides.clear();
+    this.foeTrailHpByUid.clear();
+    this.foeTrailToneByUid.clear();
+    this.hasActiveFoeTrail = false;
+    this.relicToast = null;
+    this.relicToastRemainingSec = 0;
+    this.battleBackdropKey = '';
+    this.settlementBackdropKey = '';
+    for (const badgeCanvas of this.railSpriteCache.values()) {
+      badgeCanvas.width = 0;
+      badgeCanvas.height = 0;
+    }
+    this.railSpriteCache.clear();
+    this.vfx.clear();
+    this.battleEntrance.reset();
+    this.battleEntranceExploreVm = null;
+    this.battleEntranceExploreDungeonView = null;
+    this.battleEntranceExploreSprites = [];
+    this.lastSyncedBattleHudAlpha = 1;
+    this.pendingBattleStartFeedback = null;
+    this.clearHeldMovement();
+    this.clearBattleStageHover();
+    this.hud?.clearSkillInspect?.();
+    this.prewarmFloorAssets();
+
+    if (this.persistRun) {
+      const runWrite = saveRunState(freshRun);
+      if (runWrite.ok) {
+        this.hasSavedProgress = true;
+        this.saveWriteFailed = false;
+        this.saveNotice = null;
+      } else {
+        this.saveWriteFailed = true;
+      }
+    }
+
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+    this.syncAmbience();
+    this.stageDirty = false;
+    this.frameAccumSec = 0;
+    this.redrawStage();
+  }
+
   private toggleCodex(): void {
     if (this.codexModal === null) {
       return;
@@ -2559,9 +3228,16 @@ export class ExploreScene extends Phaser.Scene {
       this.codexModal.close();
       return;
     }
+    if (
+      this.shrineOfferModal?.isOpen() ||
+      this.sanctuaryModal?.isOpen() ||
+      this.pactReplaceModal?.isOpen()
+    ) {
+      return;
+    }
     this.hud?.clearSkillInspect?.();
-    this.pactReplaceModal?.close();
     this.clearHeldMovement();
+    this.clearBattleStageHover();
     this.codexModal.open(this.currentVm.codex);
     this.audio.playCue('ui-click', { variant: 'confirm' });
   }
@@ -2652,6 +3328,7 @@ export class ExploreScene extends Phaser.Scene {
 
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
+    this.clearBattleStageHover();
     this.pactReplaceModal.open({
       targetIndex: livingTargetIdx,
       targetName,
@@ -2806,8 +3483,14 @@ export class ExploreScene extends Phaser.Scene {
           event.target.getAttribute('role') === 'button' ||
           event.target.tabIndex >= 0));
 
+    const isKeyC = event.code === 'KeyC' || (typeof event.key === 'string' && event.key.toLowerCase() === 'c');
+
     if (sanctuaryOpen) {
       this.clearHeldMovement();
+      if (isKeyC) {
+        event.preventDefault();
+        return;
+      }
       if (!event.repeat && !this.isPreview) {
         if (event.code === 'Digit1' || event.code === 'Numpad1') {
           event.preventDefault();
@@ -2850,6 +3533,10 @@ export class ExploreScene extends Phaser.Scene {
 
     if (shrineOfferOpen) {
       this.clearHeldMovement();
+      if (isKeyC) {
+        event.preventDefault();
+        return;
+      }
       const optionCount = this.currentVm.shrineOffer?.options.length ?? 0;
       if (!event.repeat && !this.isPreview) {
         if ((event.code === 'Digit1' || event.code === 'Numpad1') && optionCount >= 1) {
@@ -2898,6 +3585,10 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (pactReplaceOpen) {
+      if (isKeyC) {
+        event.preventDefault();
+        return;
+      }
       if (
         shouldPreventStageKeyDefault(event.code, {
           codexOpen,
@@ -2910,6 +3601,23 @@ export class ExploreScene extends Phaser.Scene {
       ) {
         event.preventDefault();
       }
+      return;
+    }
+
+    if (this.baseCampOverlay?.isOpen() === true && !codexOpen) {
+      this.clearHeldMovement();
+      return;
+    }
+
+    if (
+      settlementOpen &&
+      !codexOpen &&
+      !event.repeat &&
+      !this.isPreview &&
+      event.code === 'KeyB'
+    ) {
+      event.preventDefault();
+      this.openBaseCampFromSettlement();
       return;
     }
 
@@ -3034,6 +3742,7 @@ export class ExploreScene extends Phaser.Scene {
       this.shrineOfferModal?.isOpen() === true ||
       this.sanctuaryModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen() === true ||
+      this.baseCampOverlay?.isOpen() === true ||
       this.pactReplaceModal?.isOpen() === true ||
       this.runState?.pendingShrineOffer != null ||
       this.runState?.pendingSanctuaryId != null
@@ -3267,29 +3976,71 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    const justTerminated = !wasTerminal && isTerminal;
+    const settlementBaseline = justTerminated
+      ? buildPreRunSettlementBaseline(
+          this.metaProgress,
+          nextState,
+          this.preRunBestFloor,
+          this.preRunUnlockedRelicIds,
+          this.preRunUnboundStarterIds,
+        )
+      : null;
+    if (justTerminated) {
+      this.lastRunPrevCodexCount =
+        settlementBaseline !== null
+          ? settlementBaseline.codex.pactedSpeciesCount
+          : Math.max(
+              0,
+              nextState.codex.pactedSpeciesCount - nextState.stats.newlyPactedSpeciesIds.length,
+            );
+      this.lastRunRelicsCollected = nextState.relics.length;
+    }
+
     if (this.persistMeta) {
-      const justTerminated = !wasTerminal && isTerminal;
-      const justWon = !wasTerminal && nextState.phase === 'victory';
-      const shouldPersistMeta =
-        justTerminated ||
-        input.type === 'restart' ||
-        hasCodexChanged(prevState.codex, nextState.codex) ||
-        hasNewRelics(this.metaProgress, nextState) ||
-        nextState.floor > (this.metaProgress?.bestFloor ?? 0);
-      if (shouldPersistMeta) {
-        this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
-          incrementCompleted: justWon,
-          incrementAttempted: justTerminated,
-          authoritativeTotalSpecies: CONTENT_PACK.species.length,
-        });
-        const metaWrite = saveMetaProgress(this.metaProgress);
-        if (metaWrite.ok) {
+      if (justTerminated) {
+        const committed = commitSettledRunToStorage(settlementBaseline, nextState, CONTENT_PACK);
+        this.metaProgress = committed.meta;
+        this.preRunUnboundStarterIds = [];
+        if (committed.metaWrite.ok) {
           this.hasSavedProgress = true;
           anyWriteSucceeded = true;
         } else {
           anyWriteFailed = true;
         }
+      } else {
+        const shouldPersistMeta =
+          input.type === 'restart' ||
+          hasCodexChanged(prevState.codex, nextState.codex) ||
+          hasNewRelics(this.metaProgress, nextState) ||
+          nextState.floor > (this.metaProgress?.bestFloor ?? 0);
+        if (shouldPersistMeta) {
+          this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
+            authoritativeTotalSpecies: CONTENT_PACK.species.length,
+          });
+          const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+            content: CONTENT_PACK,
+          });
+          if (metaWrite.ok) {
+            this.hasSavedProgress = true;
+            anyWriteSucceeded = true;
+          } else {
+            anyWriteFailed = true;
+          }
+        }
+        if (input.type === 'restart') {
+          this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;
+          this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
+          this.preRunUnboundStarterIds = [];
+        }
       }
+    } else if (justTerminated) {
+      this.metaProgress = settleRunToMeta(settlementBaseline, nextState, CONTENT_PACK);
+      this.preRunUnboundStarterIds = [];
+    } else if (input.type === 'restart') {
+      this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;
+      this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
+      this.preRunUnboundStarterIds = [];
     }
 
     if (anyWriteFailed) {
@@ -3343,6 +4094,7 @@ export class ExploreScene extends Phaser.Scene {
       this.lastEncounterInitiatedBy = null;
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
+      this.clearBattleStageHover(false);
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
       this.playerGlideElapsedSec = 0;
@@ -3617,6 +4369,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleEntranceExploreDungeonView = this.stageDungeonView;
       this.battleEntranceExploreSprites = exploreSprites;
       this.pendingBattleStartFeedback = null;
+      this.clearBattleStageHover(false);
       this.battleEntrance.start({
         isBoss: nextState.battle.isBoss,
         reducedMotion: this.reducedMotion,
@@ -3687,6 +4440,7 @@ export class ExploreScene extends Phaser.Scene {
           };
           this.battleOutroRemainingSec = pactSucceeded ? 0.82 : 0.74;
           this.battleOutroHideFoePlate = pactSucceeded;
+          this.clearBattleStageHover(false);
           this.boundOutroUnitIds.clear();
           if (pactSucceeded) {
             for (const cEv of closingEvents) {
@@ -5021,11 +5775,30 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
     ctx.restore();
 
+    const allowBackAllyHover =
+      !this.isPreview &&
+      this.currentVm.phase === 'battle' &&
+      !hidePrimaryFoePlate &&
+      entrance === null &&
+      !this.battleEntrance.isActive() &&
+      this.battleOutroRemainingSec <= 0 &&
+      this.battleOutroView === null &&
+      !this.isAnyModalOrPendingChoiceOpen();
+
     // Draw back-row pedestals + units first, then front-row pedestals + units (zero per-frame filter allocations)
     for (let i = 0; i < allies.length; i += 1) {
       const entry = allies[i];
       if (entry && !entry.isFront) {
         this.drawBattleUnitWithPedestal(ctx, entry, entrance);
+        if (
+          allowBackAllyHover &&
+          this.hoveredBackAllyPartyIndex !== null &&
+          !entry.unit.isActive &&
+          entry.unit.hp > 0 &&
+          this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex
+        ) {
+          this.drawBackAllyHoverReticle(ctx, entry);
+        }
       }
     }
     let backSnipeEntry: PositionedBattleUnit | null = null;
@@ -5110,7 +5883,13 @@ export class ExploreScene extends Phaser.Scene {
       for (let i = 0; i < allies.length; i += 1) {
         const entry = allies[i];
         if (entry && !entry.isFront) {
-          this.drawBackAllyKeyBadge(ctx, entry, allyBadgeSlideX, allyBadgeAlpha);
+          const isHovered =
+            allowBackAllyHover &&
+            this.hoveredBackAllyPartyIndex !== null &&
+            !entry.unit.isActive &&
+            entry.unit.hp > 0 &&
+            this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex;
+          this.drawBackAllyKeyBadge(ctx, entry, allyBadgeSlideX, allyBadgeAlpha, isHovered);
         }
       }
 
@@ -5296,6 +6075,41 @@ export class ExploreScene extends Phaser.Scene {
       PALETTE.amberBright,
       2.2,
     );
+    ctx.restore();
+  }
+
+  private drawBackAllyHoverReticle(
+    ctx: CanvasRenderingContext2D,
+    entry: PositionedBattleUnit,
+  ): void {
+    const { pos, size } = entry;
+    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.6);
+    const pad = Math.round(size * 0.46 + pulse * 1.5);
+    const boxW = pad * 2;
+    const boxH = pad * 2;
+    const boxX = Math.round(pos.x - pad);
+    const boxY = Math.round(pos.y - pad);
+    const armLen = Math.max(9, Math.round(size * 0.13));
+
+    ctx.save();
+    // Crisp amber corner brackets around hovered living back-row ally sprite
+    drawCornerBrackets(ctx, boxX, boxY, boxW, boxH, armLen, PALETTE.amberBright);
+
+    // Subtle dashed amber diamond accent around plinth (reusing module-level DASH constants)
+    const plinthY = pos.y + size * 0.37;
+    const rx = size * 0.66;
+    const ry = size * 0.22;
+    ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.72 + 0.22 * pulse);
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash(DASH_RETICLE_WIDE);
+    ctx.beginPath();
+    ctx.moveTo(pos.x, plinthY - ry);
+    ctx.lineTo(pos.x + rx, plinthY);
+    ctx.lineTo(pos.x, plinthY + ry);
+    ctx.lineTo(pos.x - rx, plinthY);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.setLineDash(DASH_EMPTY);
     ctx.restore();
   }
 
@@ -5538,6 +6352,7 @@ export class ExploreScene extends Phaser.Scene {
     entry: PositionedBattleUnit,
     slideX = 0,
     alpha = 1,
+    isHovered = false,
   ): void {
     const safeAlpha = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
     if (entry.isFront || safeAlpha <= 0.01) {
@@ -5557,6 +6372,7 @@ export class ExploreScene extends Phaser.Scene {
     const plinthY = pos.y + size * 0.37;
     const pedestalRy = size * 0.19;
     const safeSlideX = Number.isFinite(slideX) ? slideX : 0;
+    const hoveredLiving = isHovered && !isFainted;
 
     ctx.save();
     ctx.globalAlpha *= safeAlpha;
@@ -5580,8 +6396,12 @@ export class ExploreScene extends Phaser.Scene {
     traceRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
     ctx.fillStyle = ALLY_KEY_BADGE_FILL;
     ctx.fill();
-    ctx.strokeStyle = isFainted ? PALETTE.borderStrong : PALETTE.amberPrimary;
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = isFainted
+      ? PALETTE.borderStrong
+      : hoveredLiving
+        ? PALETTE.amberBright
+        : PALETTE.amberPrimary;
+    ctx.lineWidth = hoveredLiving ? 1.8 : 1;
     ctx.stroke();
 
     ctx.textAlign = 'center';
@@ -6902,6 +7722,9 @@ export class ExploreScene extends Phaser.Scene {
     this.cleanedUp = true;
 
     this.input?.off('pointerdown', this.handleStagePointerDown);
+    this.input?.off('pointermove', this.handleStagePointerMove);
+    this.input?.off('pointerout', this.handleStagePointerOut);
+    this.input?.off('gameout', this.handleStagePointerOut);
     this.input?.keyboard?.off('keydown', this.handleKeyDown);
     this.input?.keyboard?.off('keyup', this.handleKeyUp);
 
@@ -6947,6 +7770,10 @@ export class ExploreScene extends Phaser.Scene {
 
     this.settlementOverlay?.destroy();
     this.settlementOverlay = null;
+
+    this.baseCampOverlay?.destroy();
+    this.baseCampOverlay = null;
+    this.baseCampOpen = false;
 
     this.pactReplaceModal?.destroy();
     this.pactReplaceModal = null;
@@ -7008,6 +7835,8 @@ export class ExploreScene extends Phaser.Scene {
     this.playerWallBump = null;
     this.shrineBurst = null;
     this.hasManualTargetSelection = false;
+    this.clearBattleStageHover(false);
+    this.backAllyHitTargetsScratch.length = 0;
     if (this.battleBackdropCanvas !== null) {
       this.battleBackdropCanvas.width = 0;
       this.battleBackdropCanvas.height = 0;

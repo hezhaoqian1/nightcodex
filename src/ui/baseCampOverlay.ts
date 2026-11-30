@@ -1,0 +1,1588 @@
+/**
+ * Accessible Nocturnal Ink-Ash Base Camp Overlay (夜谱 · 归灯据点) for Nightcodex (夜谱).
+ *
+ * Strictly presentation-only:
+ * - Consumes immutable `BaseCampView` snapshots; zero game logic, zero RNG, zero sim mutation.
+ * - Maintains purely visual roster filter state (availability tab & clan filter) and
+ *   post-run harvest reveal / `"叮"` golden lacquer highlight animation state.
+ * - Renders live hi-DPI procedural Canvas2D creatures (`drawCreature`) and 1-bit-legible
+ *   clan/element emblems (`drawClanEmblem`, `drawElementEmblem`), explicitly releasing all
+ *   backing stores on re-render, hide, and `destroy()`.
+ */
+
+import { drawCreature } from '../render/creatures';
+import { drawClanEmblem, drawElementEmblem } from '../render/emblems';
+import {
+  CLAN_LABELS,
+  ELEMENT_LABELS,
+  type ClanId,
+  type ElementId,
+} from '../render/palette';
+import type {
+  BaseCampLastRunView,
+  BaseCampStarterOptionView,
+  BaseCampView,
+} from './baseCampView';
+import type { NewlyBoundBeastView } from './viewModel';
+
+export interface BaseCampOverlayHandlers {
+  readonly onToggleStarter?: (speciesId: string) => void;
+  readonly onPromoteLead?: (speciesId: string) => void;
+  readonly onResetDefaultSquad?: () => void;
+  readonly onSelectStartingRelic?: (relicId: string | null) => void;
+  readonly onSelectDifficulty?: (difficultyId: string) => void;
+  readonly onStartRun?: (selectedStarterIds: readonly string[]) => void;
+  readonly onOpenCodex?: () => void;
+  readonly onCardReveal?: (index: number, speciesId: string) => void;
+  readonly onUnlockHighlight?: (unlockCount: number) => void;
+}
+
+export interface BaseCampUpdateOptions {
+  readonly isPreview?: boolean;
+  readonly reducedMotion?: boolean;
+}
+
+export interface BaseCampOverlayController {
+  update(view: BaseCampView | null, options?: BaseCampUpdateOptions): void;
+  isOpen(): boolean;
+  destroy(): void;
+}
+
+type AvailabilityFilter = 'all' | 'unlocked' | 'locked';
+type ClanFilter = 'all' | ClanId;
+
+const HARVEST_CARD_STAGGER_MS = 260;
+const UNLOCK_DING_POST_FLIP_MS = 220;
+
+const SQUAD_PORTRAIT_CSS_SIZE = 44;
+const ROSTER_PORTRAIT_CSS_SIZE = 48;
+const HARVEST_PORTRAIT_CSS_SIZE = 36;
+const MINI_EMBLEM_CSS_SIZE = 14;
+
+const CLAN_FILTER_OPTIONS: readonly { readonly value: ClanFilter; readonly label: string }[] = [
+  { value: 'all', label: '全部族系' },
+  { value: 'corrode', label: '蚀渊' },
+  { value: 'seal', label: '刻印' },
+  { value: 'echo', label: '幽鸣' },
+  { value: 'ember', label: '残薪' },
+];
+
+const AVAILABILITY_FILTER_VALUES: readonly AvailabilityFilter[] = ['all', 'unlocked', 'locked'];
+
+const SLOT_ROLE_LABELS: readonly string[] = [
+  '[1] 主战领队',
+  '[2] 后排替补',
+  '[3] 后排替补',
+];
+
+const CARD_SLOT_BADGES: Readonly<Record<1 | 2 | 3, string>> = {
+  1: '[1] 主战',
+  2: '[2] 后排',
+  3: '[3] 后排',
+};
+
+let nextBaseCampTitleId = 1;
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) {
+    el.className = className;
+  }
+  if (text !== undefined) {
+    el.textContent = text;
+  }
+  return el;
+}
+
+function addClass(el: HTMLElement, token: string): void {
+  if (!token) return;
+  if (el.classList && typeof el.classList.add === 'function') {
+    el.classList.add(token);
+    return;
+  }
+  const tokens = el.className.split(/\s+/).filter(Boolean);
+  if (!tokens.includes(token)) {
+    tokens.push(token);
+    el.className = tokens.join(' ');
+  }
+}
+
+function removeClass(el: HTMLElement, token: string): void {
+  if (!token) return;
+  if (el.classList && typeof el.classList.remove === 'function') {
+    el.classList.remove(token);
+    return;
+  }
+  const tokens = el.className.split(/\s+/).filter((t) => t.length > 0 && t !== token);
+  el.className = tokens.join(' ');
+}
+
+function toggleClass(el: HTMLElement, token: string, force: boolean): void {
+  if (force) {
+    addClass(el, token);
+  } else {
+    removeClass(el, token);
+  }
+}
+
+function clearElementChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  while (el.children.length > 0) {
+    const child = el.children[el.children.length - 1];
+    if (!child) break;
+    if (typeof child.remove === 'function') {
+      child.remove();
+    } else if (typeof el.removeChild === 'function') {
+      el.removeChild(child);
+    } else {
+      break;
+    }
+  }
+}
+
+function safeInt(value: number, min = 0, fallback = min): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.round(value));
+}
+
+function clampPct(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, value));
+}
+
+function formatBonusPct(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) {
+    return '0';
+  }
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded)
+    ? String(rounded)
+    : rounded.toFixed(1).replace(/\.0$/, '');
+}
+
+function getHiDpiRatio(): number {
+  const raw = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return 1;
+  }
+  return Math.min(raw, 2);
+}
+
+function prepareCanvas(
+  canvas: HTMLCanvasElement,
+  cssSize: number,
+): CanvasRenderingContext2D | null {
+  const dpr = getHiDpiRatio();
+  const target = Math.max(1, Math.round(cssSize * dpr));
+  canvas.width = target;
+  canvas.height = target;
+  if (canvas.style) {
+    canvas.style.width = `${cssSize}px`;
+    canvas.style.height = `${cssSize}px`;
+  }
+
+  const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+  if (!ctx) {
+    return null;
+  }
+  if (typeof ctx.setTransform === 'function') {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  if (typeof ctx.clearRect === 'function') {
+    ctx.clearRect(0, 0, cssSize, cssSize);
+  }
+  return ctx;
+}
+
+function releaseCanvases(canvases: HTMLCanvasElement[]): void {
+  for (const canvas of canvases) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  canvases.length = 0;
+}
+
+function drawStarterPortrait(
+  canvas: HTMLCanvasElement,
+  starter: BaseCampStarterOptionView,
+  cssSize: number,
+  locked: boolean,
+): void {
+  const ctx = prepareCanvas(canvas, cssSize);
+  if (!ctx) {
+    return;
+  }
+  const isUndiscovered = locked && !starter.discovered;
+  const spec = {
+    speciesId: starter.speciesId,
+    clan: starter.clan,
+    element: starter.element,
+    isBoss: starter.rarity === 'boss',
+    undiscovered: isUndiscovered,
+    facing: 'right' as const,
+  };
+  if (locked && !isUndiscovered) {
+    ctx.save();
+    try {
+      ctx.globalAlpha = 0.42;
+      drawCreature(ctx, spec, cssSize / 2, cssSize / 2, cssSize, 0);
+    } finally {
+      ctx.restore();
+    }
+    return;
+  }
+  drawCreature(ctx, spec, cssSize / 2, cssSize / 2, cssSize, 0);
+}
+
+function drawHarvestBeastPortrait(
+  canvas: HTMLCanvasElement,
+  beast: NewlyBoundBeastView,
+  cssSize: number,
+): void {
+  const ctx = prepareCanvas(canvas, cssSize);
+  if (!ctx) {
+    return;
+  }
+  drawCreature(
+    ctx,
+    {
+      speciesId: beast.speciesId,
+      clan: beast.clan,
+      element: beast.element,
+      facing: 'right',
+    },
+    cssSize / 2,
+    cssSize / 2,
+    cssSize,
+    0,
+  );
+}
+
+function drawMiniClan(canvas: HTMLCanvasElement, clan: ClanId): void {
+  const ctx = prepareCanvas(canvas, MINI_EMBLEM_CSS_SIZE);
+  if (!ctx) {
+    return;
+  }
+  drawClanEmblem(
+    ctx,
+    clan,
+    MINI_EMBLEM_CSS_SIZE / 2,
+    MINI_EMBLEM_CSS_SIZE / 2,
+    MINI_EMBLEM_CSS_SIZE,
+  );
+}
+
+function drawMiniElement(canvas: HTMLCanvasElement, element: ElementId): void {
+  const ctx = prepareCanvas(canvas, MINI_EMBLEM_CSS_SIZE);
+  if (!ctx) {
+    return;
+  }
+  drawElementEmblem(
+    ctx,
+    element,
+    MINI_EMBLEM_CSS_SIZE / 2,
+    MINI_EMBLEM_CSS_SIZE / 2,
+    MINI_EMBLEM_CSS_SIZE,
+  );
+}
+
+function isEditableTarget(target: unknown): boolean {
+  if (!target || typeof target !== 'object') {
+    return false;
+  }
+  const el = target as { readonly tagName?: string; readonly isContentEditable?: boolean };
+  if (el.isContentEditable === true) {
+    return true;
+  }
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function isButtonOrLinkElement(target: unknown): boolean {
+  if (!target || typeof target !== 'object') {
+    return false;
+  }
+  const tag = typeof (target as { readonly tagName?: string }).tagName === 'string'
+    ? (target as { readonly tagName: string }).tagName.toUpperCase()
+    : '';
+  return tag === 'BUTTON' || tag === 'A';
+}
+
+function computeHarvestSignature(lastRun: BaseCampLastRunView | null): string | null {
+  if (lastRun === null) {
+    return null;
+  }
+  return JSON.stringify([
+    lastRun.outcome,
+    safeInt(lastRun.floorReached, 1),
+    safeInt(lastRun.maxFloor, 1),
+    safeInt(lastRun.battlesWon, 0),
+    safeInt(lastRun.relicsCollected, 0),
+    safeInt(lastRun.codexBoundBefore, 0),
+    safeInt(lastRun.codexBoundAfter, 0),
+    safeInt(lastRun.codexTotal, 1),
+    lastRun.bonusPctAfter,
+    lastRun.bonusDeltaLabel ?? '',
+    lastRun.newlyBoundBeasts.map((b) => [b.speciesId, b.name, b.clan, b.element]),
+    lastRun.unlockNotices.map((n) => [n.id, n.kind, n.title, n.detail, n.speciesId ?? '']),
+  ]);
+}
+
+function computeSquadSignature(view: BaseCampView, isPreview: boolean): string {
+  const starterMap = new Map<string, BaseCampStarterOptionView>();
+  for (const s of view.starters) {
+    starterMap.set(s.speciesId, s);
+  }
+  return JSON.stringify([
+    view.maxPartySize,
+    isPreview,
+    view.selectedStarterIds.map((id) => {
+      const s = starterMap.get(id);
+      return s
+        ? [s.speciesId, s.name, s.clan, s.element, s.maxHp, s.atk, s.def, s.spd, s.rarity]
+        : [id];
+    }),
+  ]);
+}
+
+function computeRosterSignature(
+  view: BaseCampView,
+  availability: AvailabilityFilter,
+  clan: ClanFilter,
+  isPreview: boolean,
+): string {
+  return JSON.stringify([
+    availability,
+    clan,
+    isPreview,
+    view.maxPartySize,
+    view.selectedStarterIds,
+    view.unlockedCount,
+    view.lockedCount,
+    view.starters.map((s) => [
+      s.speciesId,
+      s.state,
+      s.selectedSlotNumber,
+      s.unlockedJustNow,
+      s.discovered,
+      s.unlockConditionLabel,
+      s.unlockProgressLabel ?? '',
+    ]),
+  ]);
+}
+
+interface HarvestCardHandle {
+  readonly cardEl: HTMLDivElement;
+  readonly tagEl: HTMLSpanElement;
+  readonly speciesId: string;
+  revealed: boolean;
+}
+
+/**
+ * Mounts the accessible Base Camp (归灯据点) overlay into `container` (initially hidden).
+ */
+export function mountBaseCampOverlay(
+  container: HTMLElement,
+  handlers?: BaseCampOverlayHandlers,
+): BaseCampOverlayController {
+  let destroyed = false;
+  let openState = false;
+  let currentView: BaseCampView | null = null;
+  let currentIsPreview = false;
+  let availabilityFilter: AvailabilityFilter = 'all';
+  let clanFilter: ClanFilter = 'all';
+
+  let lastHarvestSignature: string | null = null;
+  let lastSquadSignature: string | null = null;
+  let lastLoadoutSignature: string | null = null;
+  let lastRosterSignature: string | null = null;
+
+  const harvestCanvases: HTMLCanvasElement[] = [];
+  const squadCanvases: HTMLCanvasElement[] = [];
+  const rosterCanvases: HTMLCanvasElement[] = [];
+
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+  let harvestCards: HarvestCardHandle[] = [];
+  let unlockPills: HTMLDivElement[] = [];
+  let unlockHighlighted = false;
+
+  const dynamicCleanupFns: Array<() => void> = [];
+  const squadCleanupFns: Array<() => void> = [];
+  const loadoutCleanupFns: Array<() => void> = [];
+  const rosterCleanupFns: Array<() => void> = [];
+
+  function runCleanup(list: Array<() => void>): void {
+    for (const fn of list) {
+      fn();
+    }
+    list.length = 0;
+  }
+
+  function clearHarvestTimers(): void {
+    for (const timerId of pendingTimers) {
+      clearTimeout(timerId);
+    }
+    pendingTimers.clear();
+  }
+
+  function scheduleHarvestTimer(delayMs: number, callback: () => void): void {
+    const id = setTimeout(() => {
+      pendingTimers.delete(id);
+      if (destroyed || !openState) {
+        return;
+      }
+      callback();
+    }, delayMs);
+    pendingTimers.add(id);
+  }
+
+  // =========================================================================
+  // Static Skeleton DOM
+  // =========================================================================
+  const backdrop = createEl('div', 'nc-basecamp-backdrop');
+  backdrop.hidden = true;
+
+  const titleId = `nc-basecamp-title-${nextBaseCampTitleId++}`;
+  const shell = createEl('section', 'nc-basecamp-shell nc-panel-frame');
+  shell.setAttribute('role', 'dialog');
+  shell.setAttribute('aria-modal', 'true');
+  shell.setAttribute('aria-labelledby', titleId);
+  shell.tabIndex = -1;
+
+  // Header
+  const header = createEl('header', 'nc-basecamp-header');
+  const titleGroup = createEl('div', 'nc-basecamp-title-group');
+  const titleEl = createEl('h2', 'nc-basecamp-title', '夜谱 · 归灯据点');
+  titleEl.id = titleId;
+  const careerPillEl = createEl('span', 'nc-basecamp-career-pill nc-num', '已潜 0 局 · 通关 0 局 · 最高第 0 层');
+  titleGroup.appendChild(titleEl);
+  titleGroup.appendChild(careerPillEl);
+
+  const headerRight = createEl('div', 'nc-basecamp-header-right');
+  const resonanceWrap = createEl('div', 'nc-basecamp-resonance');
+  const resonanceTextEl = createEl('span', 'nc-basecamp-resonance-text nc-num', '兽谱 0/48 · 下局全员 +0%');
+  const resonanceTrack = createEl('div', 'nc-basecamp-resonance-track');
+  resonanceTrack.setAttribute('role', 'progressbar');
+  resonanceTrack.setAttribute('aria-label', '兽谱收录进度');
+  resonanceTrack.setAttribute('aria-valuemin', '0');
+  resonanceTrack.setAttribute('aria-valuemax', '100');
+  resonanceTrack.setAttribute('aria-valuenow', '0');
+  const resonanceFill = createEl('div', 'nc-basecamp-resonance-fill');
+  resonanceTrack.appendChild(resonanceFill);
+  resonanceWrap.appendChild(resonanceTextEl);
+  resonanceWrap.appendChild(resonanceTrack);
+
+  const codexBtn = createEl('button', 'nc-btn nc-btn--amber nc-basecamp-codex-btn', '[C] 翻阅兽谱');
+  codexBtn.type = 'button';
+
+  headerRight.appendChild(resonanceWrap);
+  headerRight.appendChild(codexBtn);
+  header.appendChild(titleGroup);
+  header.appendChild(headerRight);
+  shell.appendChild(header);
+
+  // Post-Run Harvest & "叮" Unlock Showcase
+  const harvestSection = createEl('section', 'nc-basecamp-harvest');
+  harvestSection.setAttribute('aria-label', '上局归来收获与解锁');
+  harvestSection.hidden = true;
+
+  const harvestSummaryEl = createEl('div', 'nc-basecamp-harvest-summary nc-num', '');
+  const harvestCardsRow = createEl('div', 'nc-basecamp-harvest-cards');
+  const unlockStripEl = createEl('div', 'nc-basecamp-unlock-strip');
+  unlockStripEl.setAttribute('role', 'status');
+  unlockStripEl.setAttribute('aria-live', 'polite');
+  unlockStripEl.hidden = true;
+
+  harvestSection.appendChild(harvestSummaryEl);
+  harvestSection.appendChild(harvestCardsRow);
+  harvestSection.appendChild(unlockStripEl);
+  shell.appendChild(harvestSection);
+
+  // Main Split Body
+  const body = createEl('div', 'nc-basecamp-body');
+
+  // Left Column: Outgoing Squad (出征阵容)
+  const squadCol = createEl('aside', 'nc-basecamp-squad-col');
+  squadCol.setAttribute('aria-label', '出征阵容');
+
+  const squadHead = createEl('div', 'nc-basecamp-col-head');
+  const squadTitle = createEl('h3', 'nc-basecamp-col-title', '出征阵容');
+  const squadCountEl = createEl('span', 'nc-basecamp-squad-count nc-num', '0/3');
+  squadHead.appendChild(squadTitle);
+  squadHead.appendChild(squadCountEl);
+
+  const squadSlotsEl = createEl('div', 'nc-basecamp-squad-slots');
+  const synergyEl = createEl('div', 'nc-basecamp-synergy', '');
+  const loadoutSectionEl = createEl('div', 'nc-basecamp-loadout-section');
+  loadoutSectionEl.hidden = true;
+
+  const embarkBar = createEl('div', 'nc-basecamp-embark-bar');
+  const startBtn = createEl(
+    'button',
+    'nc-btn nc-btn--active nc-basecamp-start-btn',
+    '[Enter] 提灯出征 · 第 1 层',
+  );
+  startBtn.type = 'button';
+  const resetBtn = createEl('button', 'nc-btn nc-basecamp-reset-btn', '恢复默认阵容');
+  resetBtn.type = 'button';
+  embarkBar.appendChild(startBtn);
+  embarkBar.appendChild(resetBtn);
+
+  squadCol.appendChild(squadHead);
+  squadCol.appendChild(squadSlotsEl);
+  squadCol.appendChild(synergyEl);
+  squadCol.appendChild(loadoutSectionEl);
+  squadCol.appendChild(embarkBar);
+
+  // Right Column: Starter Roster & Unlock Conditions
+  const rosterCol = createEl('section', 'nc-basecamp-roster-col');
+  rosterCol.setAttribute('aria-label', '夜兽名录与解锁条件');
+
+  const rosterHead = createEl('div', 'nc-basecamp-col-head');
+  const rosterTitle = createEl('h3', 'nc-basecamp-col-title', '夜兽名录与解锁条件');
+  const rosterSummaryEl = createEl('span', 'nc-basecamp-roster-summary nc-num', '');
+  rosterHead.appendChild(rosterTitle);
+  rosterHead.appendChild(rosterSummaryEl);
+
+  // Quick Filter Bar
+  const filterBar = createEl('nav', 'nc-basecamp-filters');
+  filterBar.setAttribute('aria-label', '名录筛选');
+
+  const availabilityGroup = createEl('div', 'nc-filter-group nc-basecamp-filter-group');
+  availabilityGroup.setAttribute('role', 'group');
+  availabilityGroup.setAttribute('aria-label', '解锁状态筛选');
+
+  const availabilityButtons = new Map<AvailabilityFilter, HTMLButtonElement>();
+  for (const val of AVAILABILITY_FILTER_VALUES) {
+    const initialText = val === 'all' ? '全部 (0)' : val === 'unlocked' ? '可选 (0)' : '未解锁 (0)';
+    const btn = createEl('button', 'nc-filter-chip', initialText);
+    btn.type = 'button';
+    btn.dataset.filterKind = 'availability';
+    btn.dataset.filterValue = val;
+    btn.setAttribute('aria-pressed', String(val === availabilityFilter));
+    if (val === availabilityFilter) {
+      addClass(btn, 'nc-filter-chip--active');
+    }
+    const onClick = (): void => {
+      if (destroyed || availabilityFilter === val) {
+        return;
+      }
+      availabilityFilter = val;
+      syncFilterChipStates();
+      if (currentView !== null) {
+        renderRoster(currentView, currentIsPreview);
+      }
+    };
+    btn.addEventListener('click', onClick);
+    dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
+    availabilityButtons.set(val, btn);
+    availabilityGroup.appendChild(btn);
+  }
+
+  const clanGroup = createEl('div', 'nc-filter-group nc-basecamp-filter-group');
+  clanGroup.setAttribute('role', 'group');
+  clanGroup.setAttribute('aria-label', '族系筛选');
+
+  const clanButtons = new Map<ClanFilter, HTMLButtonElement>();
+  for (const opt of CLAN_FILTER_OPTIONS) {
+    const btn = createEl('button', 'nc-filter-chip', opt.label);
+    btn.type = 'button';
+    btn.dataset.filterKind = 'clan';
+    btn.dataset.filterValue = opt.value;
+    btn.setAttribute('aria-pressed', String(opt.value === clanFilter));
+    if (opt.value === clanFilter) {
+      addClass(btn, 'nc-filter-chip--active');
+    }
+    const onClick = (): void => {
+      if (destroyed || clanFilter === opt.value) {
+        return;
+      }
+      clanFilter = opt.value;
+      syncFilterChipStates();
+      if (currentView !== null) {
+        renderRoster(currentView, currentIsPreview);
+      }
+    };
+    btn.addEventListener('click', onClick);
+    dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
+    clanButtons.set(opt.value, btn);
+    clanGroup.appendChild(btn);
+  }
+
+  filterBar.appendChild(availabilityGroup);
+  filterBar.appendChild(clanGroup);
+
+  const rosterGridEl = createEl('div', 'nc-basecamp-roster-grid');
+  rosterGridEl.setAttribute('role', 'region');
+  rosterGridEl.setAttribute('aria-label', '夜兽列表');
+
+  rosterCol.appendChild(rosterHead);
+  rosterCol.appendChild(filterBar);
+  rosterCol.appendChild(rosterGridEl);
+
+  body.appendChild(squadCol);
+  body.appendChild(rosterCol);
+  shell.appendChild(body);
+  backdrop.appendChild(shell);
+
+  // =========================================================================
+  // Static Button Handlers
+  // =========================================================================
+  const onCodexClick = (): void => {
+    if (destroyed) return;
+    codexBtn.blur?.();
+    handlers?.onOpenCodex?.();
+  };
+
+  const onStartClick = (): void => {
+    if (destroyed || startBtn.disabled || currentView === null) return;
+    if (currentView.selectedStarterIds.length === 0) return;
+    startBtn.blur?.();
+    handlers?.onStartRun?.([...currentView.selectedStarterIds]);
+  };
+
+  const onResetClick = (): void => {
+    if (destroyed || resetBtn.disabled) return;
+    resetBtn.blur?.();
+    handlers?.onResetDefaultSquad?.();
+  };
+
+  codexBtn.addEventListener('click', onCodexClick);
+  startBtn.addEventListener('click', onStartClick);
+  resetBtn.addEventListener('click', onResetClick);
+
+  // =========================================================================
+  // Filter Helpers
+  // =========================================================================
+  function syncFilterChipStates(): void {
+    for (const [val, btn] of availabilityButtons) {
+      const active = val === availabilityFilter;
+      toggleClass(btn, 'nc-filter-chip--active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    for (const [val, btn] of clanButtons) {
+      const active = val === clanFilter;
+      toggleClass(btn, 'nc-filter-chip--active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+  }
+
+  function updateAvailabilityCounts(view: BaseCampView): void {
+    const allBtn = availabilityButtons.get('all');
+    const unlockedBtn = availabilityButtons.get('unlocked');
+    const lockedBtn = availabilityButtons.get('locked');
+    if (allBtn) {
+      allBtn.textContent = `全部 (${view.starters.length})`;
+    }
+    if (unlockedBtn) {
+      unlockedBtn.textContent = `可选 (${safeInt(view.unlockedCount, 0)})`;
+    }
+    if (lockedBtn) {
+      lockedBtn.textContent = `未解锁 (${safeInt(view.lockedCount, 0)})`;
+    }
+  }
+
+  // =========================================================================
+  // Harvest Reveal & "叮" Unlock Strip Rendering
+  // =========================================================================
+  function revealHarvestCardAt(index: number): void {
+    const handle = harvestCards[index];
+    if (!handle || handle.revealed) {
+      return;
+    }
+    handle.revealed = true;
+    removeClass(handle.cardEl, 'nc-basecamp-harvest-card--sealed');
+    addClass(handle.cardEl, 'nc-basecamp-harvest-card--revealed');
+    handle.tagEl.textContent = '✦ 新入谱';
+    handlers?.onCardReveal?.(index, handle.speciesId);
+  }
+
+  function triggerUnlockDing(): void {
+    if (unlockHighlighted || unlockPills.length === 0) {
+      return;
+    }
+    unlockHighlighted = true;
+    addClass(unlockStripEl, 'nc-basecamp-unlock-strip--ding');
+    for (const pill of unlockPills) {
+      addClass(pill, 'nc-basecamp-unlock-pill--ding');
+    }
+    handlers?.onUnlockHighlight?.(unlockPills.length);
+  }
+
+  function clearHarvestDom(): void {
+    clearHarvestTimers();
+    releaseCanvases(harvestCanvases);
+    clearElementChildren(harvestCardsRow);
+    clearElementChildren(unlockStripEl);
+    removeClass(unlockStripEl, 'nc-basecamp-unlock-strip--ding');
+    unlockStripEl.hidden = true;
+    harvestCards = [];
+    unlockPills = [];
+    unlockHighlighted = false;
+  }
+
+  function renderHarvest(lastRun: BaseCampLastRunView | null, instantReveal: boolean): void {
+    const nextSig = computeHarvestSignature(lastRun);
+    if (nextSig === null || lastRun === null) {
+      harvestSection.hidden = true;
+      lastHarvestSignature = null;
+      clearHarvestDom();
+      return;
+    }
+
+    harvestSection.hidden = false;
+
+    if (nextSig === lastHarvestSignature) {
+      if (instantReveal) {
+        clearHarvestTimers();
+        for (let i = 0; i < harvestCards.length; i += 1) {
+          revealHarvestCardAt(i);
+        }
+        triggerUnlockDing();
+      }
+      return;
+    }
+
+    lastHarvestSignature = nextSig;
+    clearHarvestDom();
+
+    const floorReached = safeInt(lastRun.floorReached, 1);
+    const maxFloor = Math.max(floorReached, safeInt(lastRun.maxFloor, floorReached));
+    const battlesWon = safeInt(lastRun.battlesWon, 0);
+    const relicsCollected = safeInt(lastRun.relicsCollected, 0);
+    const codexBefore = safeInt(lastRun.codexBoundBefore, 0);
+    const codexAfter = safeInt(lastRun.codexBoundAfter, codexBefore);
+    const codexTotal = Math.max(1, safeInt(lastRun.codexTotal, 1));
+    const outcomeTag = lastRun.outcome === 'victory' ? '凯旋归夜' : '夜行止步';
+    const deltaPart =
+      lastRun.bonusDeltaLabel && lastRun.bonusDeltaLabel.trim().length > 0
+        ? ` · 共鸣 ${lastRun.bonusDeltaLabel.trim()}`
+        : '';
+
+    harvestSummaryEl.textContent = `上局归来（${outcomeTag}）：第 ${floorReached}/${maxFloor} 层 · 胜 ${battlesWon} 战 · 遗物 ${relicsCollected} 件 · 兽谱 ${codexBefore} → ${codexAfter}/${codexTotal}${deltaPart}`;
+
+    // Render newly-bound beast cards (staggered flip in live mode, instant in reducedMotion/preview)
+    const beasts = lastRun.newlyBoundBeasts;
+    harvestCardsRow.hidden = beasts.length === 0;
+    for (let i = 0; i < beasts.length; i += 1) {
+      const beast = beasts[i]!;
+      const cardEl = createEl(
+        'div',
+        instantReveal
+          ? 'nc-basecamp-harvest-card nc-basecamp-harvest-card--revealed'
+          : 'nc-basecamp-harvest-card nc-basecamp-harvest-card--sealed',
+      );
+      cardEl.dataset.speciesId = beast.speciesId;
+      cardEl.dataset.revealIndex = String(i);
+
+      const tagEl = createEl(
+        'span',
+        'nc-basecamp-harvest-tag',
+        instantReveal ? '✦ 新入谱' : '未启封',
+      );
+      const portrait = createEl('canvas', 'nc-canvas-icon nc-basecamp-harvest-portrait');
+      drawHarvestBeastPortrait(portrait, beast, HARVEST_PORTRAIT_CSS_SIZE);
+      harvestCanvases.push(portrait);
+
+      const info = createEl('div', 'nc-basecamp-harvest-info');
+      info.appendChild(createEl('strong', 'nc-basecamp-harvest-name', beast.name));
+      info.appendChild(
+        createEl(
+          'span',
+          'nc-basecamp-harvest-meta',
+          `${CLAN_LABELS[beast.clan].short} · ${ELEMENT_LABELS[beast.element]}行`,
+        ),
+      );
+
+      cardEl.appendChild(tagEl);
+      cardEl.appendChild(portrait);
+      cardEl.appendChild(info);
+      harvestCardsRow.appendChild(cardEl);
+
+      harvestCards.push({
+        cardEl,
+        tagEl,
+        speciesId: beast.speciesId,
+        revealed: instantReveal,
+      });
+    }
+
+    // Render "叮" golden lacquer unlock notice strip
+    const notices = lastRun.unlockNotices;
+    unlockStripEl.hidden = notices.length === 0;
+    for (const notice of notices) {
+      const pill = createEl(
+        'div',
+        `nc-basecamp-unlock-pill nc-basecamp-unlock-pill--${notice.kind}`,
+      );
+      pill.dataset.unlockId = notice.id;
+      if (notice.speciesId) {
+        pill.dataset.speciesId = notice.speciesId;
+      }
+      pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', notice.title));
+      if (notice.detail.trim().length > 0) {
+        pill.appendChild(createEl('span', 'nc-basecamp-unlock-detail', notice.detail));
+      }
+      unlockPills.push(pill);
+      unlockStripEl.appendChild(pill);
+    }
+
+    // Trigger immediate or staggered reveals
+    if (instantReveal) {
+      for (let i = 0; i < harvestCards.length; i += 1) {
+        const handle = harvestCards[i];
+        if (handle) {
+          handlers?.onCardReveal?.(i, handle.speciesId);
+        }
+      }
+      if (unlockPills.length > 0) {
+        triggerUnlockDing();
+      }
+    } else {
+      for (let i = 0; i < harvestCards.length; i += 1) {
+        const cardIndex = i;
+        scheduleHarvestTimer((cardIndex + 1) * HARVEST_CARD_STAGGER_MS, () => {
+          revealHarvestCardAt(cardIndex);
+        });
+      }
+      if (unlockPills.length > 0) {
+        const dingDelay =
+          harvestCards.length * HARVEST_CARD_STAGGER_MS + UNLOCK_DING_POST_FLIP_MS;
+        scheduleHarvestTimer(dingDelay, () => {
+          triggerUnlockDing();
+        });
+      }
+    }
+  }
+
+  // =========================================================================
+  // Left Column: 3-Slot Squad Tray & Synergy Coverage
+  // =========================================================================
+  function renderSquad(view: BaseCampView, isPreview: boolean): void {
+    const nextSig = computeSquadSignature(view, isPreview);
+    if (nextSig === lastSquadSignature) {
+      return;
+    }
+    lastSquadSignature = nextSig;
+
+    runCleanup(squadCleanupFns);
+    releaseCanvases(squadCanvases);
+    clearElementChildren(squadSlotsEl);
+
+    const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
+    const starterById = new Map<string, BaseCampStarterOptionView>();
+    for (const s of view.starters) {
+      starterById.set(s.speciesId, s);
+    }
+
+    const selectedOptions: BaseCampStarterOptionView[] = [];
+    for (const id of view.selectedStarterIds.slice(0, maxParty)) {
+      const found = starterById.get(id);
+      if (found) {
+        selectedOptions.push(found);
+      }
+    }
+
+    squadCountEl.textContent = `${selectedOptions.length}/${maxParty}`;
+
+    for (let slotIdx = 0; slotIdx < maxParty; slotIdx += 1) {
+      const slotNumber = slotIdx + 1;
+      const roleLabel = SLOT_ROLE_LABELS[slotIdx] ?? `[${slotNumber}] 后排替补`;
+      const member = selectedOptions[slotIdx];
+
+      if (member) {
+        const slotEl = createEl(
+          'div',
+          slotIdx === 0
+            ? 'nc-basecamp-slot nc-basecamp-slot--filled nc-basecamp-slot--lead'
+            : 'nc-basecamp-slot nc-basecamp-slot--filled',
+        );
+        slotEl.dataset.slotNumber = String(slotNumber);
+        slotEl.dataset.speciesId = member.speciesId;
+
+        const slotHeader = createEl('div', 'nc-basecamp-slot-head');
+        slotHeader.appendChild(createEl('span', 'nc-basecamp-slot-badge', roleLabel));
+        slotHeader.appendChild(createEl('span', 'nc-basecamp-slot-role', member.roleLabel));
+        slotEl.appendChild(slotHeader);
+
+        const slotMain = createEl('div', 'nc-basecamp-slot-main');
+        const portrait = createEl('canvas', 'nc-canvas-icon nc-basecamp-slot-portrait');
+        drawStarterPortrait(portrait, member, SQUAD_PORTRAIT_CSS_SIZE, false);
+        squadCanvases.push(portrait);
+        slotMain.appendChild(portrait);
+
+        const info = createEl('div', 'nc-basecamp-slot-info');
+        info.appendChild(createEl('strong', 'nc-basecamp-slot-name', member.name));
+
+        const pills = createEl('div', 'nc-basecamp-slot-pills');
+        const clanPill = createEl('span', 'nc-basecamp-pill-clan');
+        const clanCanvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
+        drawMiniClan(clanCanvas, member.clan);
+        squadCanvases.push(clanCanvas);
+        clanPill.appendChild(clanCanvas);
+        clanPill.appendChild(createEl('span', undefined, CLAN_LABELS[member.clan].name));
+
+        const elPill = createEl('span', 'nc-basecamp-pill-el');
+        const elCanvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
+        drawMiniElement(elCanvas, member.element);
+        squadCanvases.push(elCanvas);
+        elPill.appendChild(elCanvas);
+        elPill.appendChild(createEl('span', undefined, `${ELEMENT_LABELS[member.element]}行`));
+
+        pills.appendChild(clanPill);
+        pills.appendChild(elPill);
+        info.appendChild(pills);
+
+        info.appendChild(
+          createEl(
+            'div',
+            'nc-basecamp-stat-row nc-num',
+            `血 ${member.maxHp} · 攻 ${member.atk} · 防 ${member.def} · 速 ${member.spd}`,
+          ),
+        );
+        slotMain.appendChild(info);
+        slotEl.appendChild(slotMain);
+
+        const actions = createEl('div', 'nc-basecamp-slot-actions');
+        if (slotIdx > 0) {
+          const promoteBtn = createEl('button', 'nc-btn nc-basecamp-promote-btn', '设为主战');
+          promoteBtn.type = 'button';
+          promoteBtn.dataset.action = 'promote';
+          promoteBtn.dataset.speciesId = member.speciesId;
+          promoteBtn.disabled = isPreview || handlers?.onPromoteLead === undefined;
+          const speciesId = member.speciesId;
+          const onPromote = (): void => {
+            if (destroyed || promoteBtn.disabled) return;
+            handlers?.onPromoteLead?.(speciesId);
+          };
+          promoteBtn.addEventListener('click', onPromote);
+          squadCleanupFns.push(() => promoteBtn.removeEventListener('click', onPromote));
+          actions.appendChild(promoteBtn);
+        }
+
+        const removeBtn = createEl('button', 'nc-btn nc-basecamp-remove-btn', '移出');
+        removeBtn.type = 'button';
+        removeBtn.dataset.action = 'remove';
+        removeBtn.dataset.speciesId = member.speciesId;
+        removeBtn.disabled = isPreview || handlers?.onToggleStarter === undefined;
+        const speciesId = member.speciesId;
+        const onRemove = (): void => {
+          if (destroyed || removeBtn.disabled) return;
+          handlers?.onToggleStarter?.(speciesId);
+        };
+        removeBtn.addEventListener('click', onRemove);
+        squadCleanupFns.push(() => removeBtn.removeEventListener('click', onRemove));
+        actions.appendChild(removeBtn);
+
+        slotEl.appendChild(actions);
+        squadSlotsEl.appendChild(slotEl);
+      } else {
+        const emptySlot = createEl('div', 'nc-basecamp-slot nc-basecamp-slot--empty');
+        emptySlot.dataset.slotNumber = String(slotNumber);
+        emptySlot.appendChild(createEl('span', 'nc-basecamp-slot-badge', roleLabel));
+        emptySlot.appendChild(
+          createEl('span', 'nc-basecamp-slot-empty-text', '空位 · 从右侧可选夜兽点选入队'),
+        );
+        squadSlotsEl.appendChild(emptySlot);
+      }
+    }
+
+    // Squad coverage summary
+    if (selectedOptions.length === 0) {
+      synergyEl.textContent = '当前阵容为空 · 至少编入 1 只夜兽方可出征';
+    } else {
+      const elements: ElementId[] = [];
+      const clans: ClanId[] = [];
+      const clanCounts = new Map<ClanId, number>();
+      for (const m of selectedOptions) {
+        if (!elements.includes(m.element)) {
+          elements.push(m.element);
+        }
+        if (!clans.includes(m.clan)) {
+          clans.push(m.clan);
+        }
+        clanCounts.set(m.clan, (clanCounts.get(m.clan) ?? 0) + 1);
+      }
+      const elSummary = elements.map((e) => ELEMENT_LABELS[e]).join(' / ');
+      const clanSummary = clans.map((c) => CLAN_LABELS[c].name.replace('族', '')).join(' / ');
+      const pairedClans: string[] = [];
+      for (const [clan, count] of clanCounts) {
+        if (count >= 2) {
+          pairedClans.push(`${CLAN_LABELS[clan].name}×${count}`);
+        }
+      }
+      const resonanceHint =
+        pairedClans.length > 0 ? ` · 同族结契加成（${pairedClans.join('、')}）` : '';
+      synergyEl.textContent = `五行覆盖：${elSummary}（${elements.length}/5） · 族系：${clanSummary}${resonanceHint}`;
+    }
+  }
+
+  function renderLoadout(view: BaseCampView, isPreview: boolean): void {
+    const relics = view.startingRelicOptions ?? [];
+    const diffs = view.difficultyOptions ?? [];
+    const sig = JSON.stringify([
+      isPreview,
+      view.selectedStartingRelicId ?? null,
+      view.selectedDifficultyId ?? 'standard',
+      relics.map((r) => [r.id, r.unlocked, r.selected, r.progressLabel ?? '']),
+      diffs.map((d) => [d.id, d.unlocked, d.selected, d.progressLabel ?? '']),
+    ]);
+    if (sig === lastLoadoutSignature) {
+      return;
+    }
+    lastLoadoutSignature = sig;
+    runCleanup(loadoutCleanupFns);
+    clearElementChildren(loadoutSectionEl);
+
+    if (relics.length === 0 && diffs.length === 0) {
+      loadoutSectionEl.hidden = true;
+      return;
+    }
+    loadoutSectionEl.hidden = false;
+
+    if (diffs.length > 0) {
+      const group = createEl('div', 'nc-basecamp-loadout-group');
+      group.appendChild(createEl('span', 'nc-basecamp-loadout-label', '夜行难度'));
+      const chips = createEl('div', 'nc-basecamp-loadout-chips');
+      chips.setAttribute('role', 'group');
+      chips.setAttribute('aria-label', '夜行难度选择');
+      for (const diff of diffs) {
+        const label = diff.unlocked
+          ? diff.name
+          : `🔒 ${diff.name}${diff.progressLabel ? ` (${diff.progressLabel})` : ''}`;
+        const cls = [
+          'nc-btn',
+          'nc-basecamp-loadout-chip',
+          diff.selected ? 'nc-basecamp-loadout-chip--selected' : '',
+          !diff.unlocked ? 'nc-basecamp-loadout-chip--locked' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const btn = createEl('button', cls, label);
+        btn.type = 'button';
+        btn.dataset.difficultyId = diff.id;
+        btn.setAttribute('aria-pressed', String(diff.selected));
+        btn.title = diff.unlocked
+          ? `${diff.name}：${diff.description}`
+          : `未解锁 · ${diff.conditionLabel}${diff.progressLabel ? `（${diff.progressLabel}）` : ''}`;
+        btn.disabled = !diff.unlocked || isPreview || handlers?.onSelectDifficulty === undefined;
+        const diffId = diff.id;
+        const onPickDiff = (): void => {
+          if (destroyed || btn.disabled) return;
+          handlers?.onSelectDifficulty?.(diffId);
+        };
+        btn.addEventListener('click', onPickDiff);
+        loadoutCleanupFns.push(() => btn.removeEventListener('click', onPickDiff));
+        chips.appendChild(btn);
+      }
+      group.appendChild(chips);
+      loadoutSectionEl.appendChild(group);
+    }
+
+    if (relics.length > 0) {
+      const group = createEl('div', 'nc-basecamp-loadout-group');
+      group.appendChild(createEl('span', 'nc-basecamp-loadout-label', '开局遗物（可选 1 件）'));
+      const chips = createEl('div', 'nc-basecamp-loadout-chips');
+      chips.setAttribute('role', 'group');
+      chips.setAttribute('aria-label', '开局遗物选择');
+
+      const noneSelected = (view.selectedStartingRelicId ?? null) === null;
+      const noneBtn = createEl(
+        'button',
+        `nc-btn nc-basecamp-loadout-chip${noneSelected ? ' nc-basecamp-loadout-chip--selected' : ''}`,
+        '轻装无遗物',
+      );
+      noneBtn.type = 'button';
+      noneBtn.dataset.relicId = '';
+      noneBtn.setAttribute('aria-pressed', String(noneSelected));
+      noneBtn.disabled = isPreview || handlers?.onSelectStartingRelic === undefined;
+      const onPickNone = (): void => {
+        if (destroyed || noneBtn.disabled) return;
+        handlers?.onSelectStartingRelic?.(null);
+      };
+      noneBtn.addEventListener('click', onPickNone);
+      loadoutCleanupFns.push(() => noneBtn.removeEventListener('click', onPickNone));
+      chips.appendChild(noneBtn);
+
+      for (const relic of relics) {
+        const label = relic.unlocked
+          ? relic.name
+          : `🔒 ${relic.name}${relic.progressLabel ? ` (${relic.progressLabel})` : ''}`;
+        const cls = [
+          'nc-btn',
+          'nc-basecamp-loadout-chip',
+          relic.selected ? 'nc-basecamp-loadout-chip--selected' : '',
+          !relic.unlocked ? 'nc-basecamp-loadout-chip--locked' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const btn = createEl('button', cls, label);
+        btn.type = 'button';
+        btn.dataset.relicId = relic.id;
+        btn.setAttribute('aria-pressed', String(relic.selected));
+        btn.title = relic.unlocked
+          ? `${relic.name}｜增益：${relic.upside}｜代价：${relic.downside}`
+          : `未解锁 · ${relic.conditionLabel}${relic.progressLabel ? `（${relic.progressLabel}）` : ''}`;
+        btn.disabled = !relic.unlocked || isPreview || handlers?.onSelectStartingRelic === undefined;
+        const relicId = relic.id;
+        const onPickRelic = (): void => {
+          if (destroyed || btn.disabled) return;
+          handlers?.onSelectStartingRelic?.(relic.selected ? null : relicId);
+        };
+        btn.addEventListener('click', onPickRelic);
+        loadoutCleanupFns.push(() => btn.removeEventListener('click', onPickRelic));
+        chips.appendChild(btn);
+      }
+      group.appendChild(chips);
+      loadoutSectionEl.appendChild(group);
+    }
+  }
+
+  // =========================================================================
+  // Right Column: Filterable Roster Grid & Unlock Conditions
+  // =========================================================================
+  function renderRoster(view: BaseCampView, isPreview: boolean): void {
+    const nextSig = computeRosterSignature(view, availabilityFilter, clanFilter, isPreview);
+    if (nextSig === lastRosterSignature) {
+      return;
+    }
+    lastRosterSignature = nextSig;
+
+    runCleanup(rosterCleanupFns);
+    releaseCanvases(rosterCanvases);
+    clearElementChildren(rosterGridEl);
+
+    const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
+    const isSquadFull = view.selectedStarterIds.length >= maxParty;
+
+    const filtered = view.starters.filter((starter) => {
+      if (availabilityFilter === 'unlocked' && starter.state === 'locked') {
+        return false;
+      }
+      if (availabilityFilter === 'locked' && starter.state !== 'locked') {
+        return false;
+      }
+      if (clanFilter !== 'all' && starter.clan !== clanFilter) {
+        return false;
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      rosterGridEl.appendChild(
+        createEl('div', 'nc-basecamp-empty', '当前筛选条件下暂无夜兽，请切换状态或族系标签。'),
+      );
+      return;
+    }
+
+    for (const starter of filtered) {
+      if (starter.state === 'locked') {
+        const card = createEl('div', 'nc-starter-card nc-starter-card--locked');
+        card.setAttribute('aria-disabled', 'true');
+        card.dataset.speciesId = starter.speciesId;
+        card.dataset.starterState = 'locked';
+        const fullTitle = starter.unlockProgressLabel
+          ? `${starter.unlockConditionLabel}（${starter.unlockProgressLabel}）`
+          : starter.unlockConditionLabel;
+        card.title = fullTitle;
+
+        const topRow = createEl('div', 'nc-starter-card-top');
+        topRow.appendChild(createEl('span', 'nc-starter-badge nc-starter-badge--locked', '🔒 未解锁'));
+        topRow.appendChild(createEl('span', 'nc-starter-habitat', starter.habitatLabel));
+        card.appendChild(topRow);
+
+        const bodyRow = createEl('div', 'nc-starter-card-main');
+        const portrait = createEl('canvas', 'nc-canvas-icon nc-starter-portrait');
+        drawStarterPortrait(portrait, starter, ROSTER_PORTRAIT_CSS_SIZE, true);
+        rosterCanvases.push(portrait);
+        bodyRow.appendChild(portrait);
+
+        const info = createEl('div', 'nc-starter-info');
+        const displayName = starter.discovered ? starter.name : '未知之兽';
+        info.appendChild(createEl('strong', 'nc-starter-name', displayName));
+        info.appendChild(
+          createEl(
+            'span',
+            'nc-starter-meta',
+            starter.discovered
+              ? `${CLAN_LABELS[starter.clan].short} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.roleLabel}`
+              : `${CLAN_LABELS[starter.clan].name} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.habitatLabel}`,
+          ),
+        );
+        bodyRow.appendChild(info);
+        card.appendChild(bodyRow);
+
+        const lockBox = createEl('div', 'nc-starter-lock-reason');
+        lockBox.appendChild(createEl('span', 'nc-starter-lock-text', starter.unlockConditionLabel));
+        if (starter.unlockProgressLabel) {
+          lockBox.appendChild(
+            createEl('span', 'nc-starter-lock-progress nc-num', starter.unlockProgressLabel),
+          );
+        }
+        card.appendChild(lockBox);
+
+        rosterGridEl.appendChild(card);
+        continue;
+      }
+
+      // Selected or Unlocked interactive starter button
+      const isSelected = starter.state === 'selected';
+      const classes = ['nc-starter-card'];
+      if (isSelected) {
+        classes.push('nc-starter-card--selected');
+      } else {
+        classes.push('nc-starter-card--unlocked');
+        if (starter.unlockedJustNow) {
+          classes.push('nc-starter-card--just-unlocked');
+        }
+        if (isSquadFull) {
+          classes.push('nc-starter-card--squad-full');
+        }
+      }
+
+      const btn = createEl('button', classes.join(' '));
+      btn.type = 'button';
+      btn.dataset.speciesId = starter.speciesId;
+      btn.dataset.starterState = starter.state;
+      btn.setAttribute('aria-pressed', String(isSelected));
+
+      const cardDisabled =
+        isPreview || handlers?.onToggleStarter === undefined || (!isSelected && isSquadFull);
+      btn.disabled = cardDisabled;
+      if (cardDisabled) {
+        btn.setAttribute('aria-disabled', 'true');
+      }
+
+      const topRow = createEl('div', 'nc-starter-card-top');
+      let badgeText: string;
+      let badgeClass: string;
+      if (isSelected) {
+        badgeText =
+          starter.selectedSlotNumber !== null
+            ? CARD_SLOT_BADGES[starter.selectedSlotNumber]
+            : '已编入';
+        badgeClass = 'nc-starter-badge nc-starter-badge--selected';
+      } else if (starter.unlockedJustNow) {
+        badgeText = '✦ 新解锁 · 可选';
+        badgeClass = 'nc-starter-badge nc-starter-badge--just-unlocked';
+      } else {
+        badgeText = '✓ 可选';
+        badgeClass = 'nc-starter-badge nc-starter-badge--unlocked';
+      }
+      topRow.appendChild(createEl('span', badgeClass, badgeText));
+      topRow.appendChild(createEl('span', 'nc-starter-habitat', starter.habitatLabel));
+      btn.appendChild(topRow);
+
+      const bodyRow = createEl('div', 'nc-starter-card-main');
+      const portrait = createEl('canvas', 'nc-canvas-icon nc-starter-portrait');
+      drawStarterPortrait(portrait, starter, ROSTER_PORTRAIT_CSS_SIZE, false);
+      rosterCanvases.push(portrait);
+      bodyRow.appendChild(portrait);
+
+      const info = createEl('div', 'nc-starter-info');
+      info.appendChild(createEl('strong', 'nc-starter-name', starter.name));
+      info.appendChild(
+        createEl(
+          'span',
+          'nc-starter-meta',
+          `${CLAN_LABELS[starter.clan].short} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.roleLabel}`,
+        ),
+      );
+      info.appendChild(
+        createEl(
+          'span',
+          'nc-starter-stats nc-num',
+          `血${starter.maxHp} 攻${starter.atk} 防${starter.def} 速${starter.spd}`,
+        ),
+      );
+      bodyRow.appendChild(info);
+      btn.appendChild(bodyRow);
+
+      const actionHintText = isSelected
+        ? '点击移出'
+        : isSquadFull
+          ? `阵容已满 ${view.selectedStarterIds.length}/${maxParty} · 先点左侧移出`
+          : '点击入队';
+      btn.appendChild(createEl('div', 'nc-starter-action-hint', actionHintText));
+
+      const speciesId = starter.speciesId;
+      const onCardClick = (): void => {
+        if (destroyed || btn.disabled) {
+          return;
+        }
+        handlers?.onToggleStarter?.(speciesId);
+      };
+      btn.addEventListener('click', onCardClick);
+      rosterCleanupFns.push(() => btn.removeEventListener('click', onCardClick));
+
+      rosterGridEl.appendChild(btn);
+    }
+  }
+
+  // =========================================================================
+  // Keyboard & Focus Trap
+  // =========================================================================
+  function hasHigherVisibleDialog(): boolean {
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && typeof (active as Element).closest === 'function') {
+      const activeDialog = (active as Element).closest('[role="dialog"]');
+      if (activeDialog !== null && activeDialog !== shell) {
+        return true;
+      }
+    }
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg || dlg === shell) {
+          continue;
+        }
+        const hiddenAncestor = typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+        if (!dlg.hidden && hiddenAncestor === null) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function collectFocusableButtons(): HTMLElement[] {
+    if (typeof shell.querySelectorAll === 'function') {
+      const nodes = shell.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      const out: HTMLElement[] = [];
+      for (let i = 0; i < nodes.length; i += 1) {
+        const node = nodes[i];
+        if (!node || node === shell || node.hidden) {
+          continue;
+        }
+        const hiddenAncestor =
+          typeof node.closest === 'function' ? node.closest('[hidden]') : null;
+        if (hiddenAncestor !== null) {
+          continue;
+        }
+        out.push(node);
+      }
+      return out;
+    }
+    // Fallback for minimal DOM stubs without querySelectorAll
+    const fallback: HTMLElement[] = [];
+    if (!codexBtn.hidden && !codexBtn.disabled) fallback.push(codexBtn);
+    if (!startBtn.hidden && !startBtn.disabled) fallback.push(startBtn);
+    if (!resetBtn.hidden && !resetBtn.disabled) fallback.push(resetBtn);
+    return fallback;
+  }
+
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (!openState || destroyed || backdrop.hidden) {
+      return;
+    }
+    if (hasHigherVisibleDialog()) {
+      return;
+    }
+
+    if (event.key === 'Tab') {
+      const focusables = collectFocusableButtons();
+      if (focusables.length === 0) {
+        event.preventDefault?.();
+        shell.focus?.();
+        return;
+      }
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      const activeIdx = focusables.indexOf(active as HTMLElement);
+      const insideModal = activeIdx >= 0 || active === shell;
+      if (event.shiftKey) {
+        if (!insideModal || active === first || active === shell) {
+          event.preventDefault?.();
+          last.focus?.();
+        }
+      } else if (!insideModal || active === last) {
+        event.preventDefault?.();
+        first.focus?.();
+      }
+      return;
+    }
+
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    if (event.repeat || event.isComposing === true || event.key === 'Process') {
+      return;
+    }
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (isEditableTarget(active) || isEditableTarget(event.target)) {
+      return;
+    }
+
+    if (event.code === 'KeyC' || event.key === 'c' || event.key === 'C') {
+      if (handlers?.onOpenCodex !== undefined) {
+        event.preventDefault?.();
+        handlers.onOpenCodex();
+      }
+      return;
+    }
+
+    if (event.key === 'Enter') {
+      if (isButtonOrLinkElement(active) || isButtonOrLinkElement(event.target)) {
+        return;
+      }
+      if (
+        !startBtn.disabled &&
+        currentView !== null &&
+        currentView.selectedStarterIds.length > 0 &&
+        handlers?.onStartRun !== undefined
+      ) {
+        event.preventDefault?.();
+        handlers.onStartRun([...currentView.selectedStarterIds]);
+      }
+    }
+  };
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
+
+  container.appendChild(backdrop);
+
+  // =========================================================================
+  // Controller API
+  // =========================================================================
+  function update(view: BaseCampView | null, options?: BaseCampUpdateOptions): void {
+    if (destroyed) {
+      return;
+    }
+    const wasOpen = openState;
+    if (view === null) {
+      openState = false;
+      currentView = null;
+      backdrop.hidden = true;
+      availabilityFilter = 'all';
+      clanFilter = 'all';
+      syncFilterChipStates();
+      lastHarvestSignature = null;
+      lastSquadSignature = null;
+      lastLoadoutSignature = null;
+      lastRosterSignature = null;
+      clearHarvestDom();
+      runCleanup(squadCleanupFns);
+      runCleanup(loadoutCleanupFns);
+      releaseCanvases(squadCanvases);
+      clearElementChildren(squadSlotsEl);
+      clearElementChildren(loadoutSectionEl);
+      loadoutSectionEl.hidden = true;
+      runCleanup(rosterCleanupFns);
+      releaseCanvases(rosterCanvases);
+      clearElementChildren(rosterGridEl);
+      return;
+    }
+
+    const isPreview = Boolean(options?.isPreview);
+    const reducedMotion = Boolean(options?.reducedMotion);
+    const instantReveal = isPreview || reducedMotion;
+
+    openState = true;
+    currentView = view;
+    currentIsPreview = isPreview;
+    backdrop.hidden = false;
+
+    // Header stats & resonance meter
+    const runsAttempted = safeInt(view.runsAttempted, 0);
+    const runsCompleted = safeInt(view.runsCompleted, 0);
+    const bestFloor = safeInt(view.bestFloor, 0);
+    careerPillEl.textContent = `已潜 ${runsAttempted} 局 · 通关 ${runsCompleted} 局 · 最高第 ${bestFloor} 层`;
+
+    const boundCount = safeInt(view.codexBoundCount, 0);
+    const totalSpecies = Math.max(1, safeInt(view.codexTotalSpecies, 1));
+    const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
+    const bonusStr = formatBonusPct(view.globalBonusPct);
+    resonanceTextEl.textContent = `兽谱 ${boundCount}/${totalSpecies} · 下局全员 +${bonusStr}%`;
+    resonanceTextEl.title = view.globalBonusSummary;
+    resonanceTrack.setAttribute('aria-valuenow', String(completionPct));
+    if (resonanceFill.style) {
+      resonanceFill.style.width = `${completionPct}%`;
+    }
+
+    codexBtn.hidden = handlers?.onOpenCodex === undefined;
+
+    // Embark & reset CTA states
+    const hasSquad = view.selectedStarterIds.length > 0;
+    startBtn.disabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
+    startBtn.textContent = isPreview
+      ? '预览模式 · 出征阵容展示'
+      : hasSquad
+        ? '[Enter] 提灯出征 · 第 1 层'
+        : '请先编入至少 1 只夜兽';
+    resetBtn.disabled = isPreview || handlers?.onResetDefaultSquad === undefined;
+
+    // Roster summary & availability tab counts
+    rosterSummaryEl.textContent = `已解锁 ${safeInt(view.unlockedCount, 0)}/${view.starters.length} · 未解锁 ${safeInt(view.lockedCount, 0)}`;
+    updateAvailabilityCounts(view);
+    syncFilterChipStates();
+
+    // Render Harvest, Squad, Loadout (Difficulty & Starting Relic), and Roster
+    renderHarvest(view.lastRun, instantReveal);
+    renderSquad(view, isPreview);
+    renderLoadout(view, isPreview);
+    renderRoster(view, isPreview);
+
+    if (!wasOpen && openState) {
+      if (!startBtn.disabled) {
+        startBtn.focus?.();
+      } else {
+        shell.focus?.();
+      }
+    }
+  }
+
+  function isOpen(): boolean {
+    return openState && !destroyed;
+  }
+
+  function destroy(): void {
+    if (destroyed) {
+      return;
+    }
+    destroyed = true;
+    openState = false;
+    currentView = null;
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    }
+    codexBtn.removeEventListener('click', onCodexClick);
+    startBtn.removeEventListener('click', onStartClick);
+    resetBtn.removeEventListener('click', onResetClick);
+    runCleanup(dynamicCleanupFns);
+    runCleanup(squadCleanupFns);
+    runCleanup(loadoutCleanupFns);
+    runCleanup(rosterCleanupFns);
+    clearHarvestDom();
+    releaseCanvases(squadCanvases);
+    releaseCanvases(rosterCanvases);
+    clearElementChildren(squadSlotsEl);
+    clearElementChildren(loadoutSectionEl);
+    clearElementChildren(rosterGridEl);
+    backdrop.remove();
+  }
+
+  return { update, isOpen, destroy };
+}

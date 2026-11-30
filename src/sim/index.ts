@@ -93,6 +93,7 @@ const MIN_DIFFICULTY_MAX_FLOORS = 1;
 const MAX_DIFFICULTY_MAX_FLOORS = 12;
 const MAX_ENCOUNTER_SLOT_SCALE_BP = 50000;
 const MAX_ENCOUNTER_SLOT_EXTRA_SHIELD = 100000;
+const MAX_ENCOUNTER_ENTRY_WEIGHT = 200;
 
 interface ResolvedDifficultyProfile {
   readonly id: string;
@@ -1052,7 +1053,7 @@ function cloneCodexWithStarters(
           const rawSeenCount = safeNonNegCodexInt(typed.seenCount);
           clonedEntries[key] = {
             speciesId: typeof typed.speciesId === 'string' && typed.speciesId.length > 0 ? typed.speciesId : key,
-            seenCount: pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount,
+            seenCount: Math.max(pactedCount, rawSeenCount),
             pactedCount,
             discoveredAffixes: Array.isArray(typed.discoveredAffixes)
               ? mergeAffixList([], typed.discoveredAffixes)
@@ -1078,10 +1079,11 @@ function cloneCodexWithStarters(
         discoveredAffixes: mergeAffixList([], starter.affixes),
       };
     } else {
+      const nextPacted = Math.max(1, existing.pactedCount);
       clonedEntries[starter.speciesId] = {
         speciesId: existing.speciesId,
-        seenCount: Math.max(1, existing.seenCount),
-        pactedCount: Math.max(1, existing.pactedCount),
+        seenCount: Math.max(nextPacted, existing.seenCount),
+        pactedCount: nextPacted,
         discoveredAffixes: mergeAffixList(existing.discoveredAffixes, starter.affixes),
       };
     }
@@ -1156,7 +1158,7 @@ function pickWeightedSpeciesId(
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
-    const weight = Math.max(1, Math.min(50, Math.floor(entry.weight)));
+    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
     for (let w = 0; w < weight; w += 1) {
       weighted.push(speciesId);
     }
@@ -1207,7 +1209,7 @@ function buildDungeonConfig(
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
-    const weight = Math.max(1, Math.min(50, Math.floor(entry.weight)));
+    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
     if (entry.tier === 'boss') {
       bossEntries.push(entry);
     } else if (entry.tier === 'elite') {
@@ -1636,6 +1638,33 @@ function resolveEncounterEnemySlots(
   return undefined;
 }
 
+function hasLivingPartyMember(party: PartyState): boolean {
+  return party.members.some((member) => member.hp > 0);
+}
+
+function transitionExploreToPartyDefeated(
+  state: RunState,
+  nextTick: number,
+  priorEvents: readonly SimEvent[] = [],
+  dungeon: DungeonFloor = state.dungeon,
+  nextStepsTaken: number = state.stats.stepsTaken,
+): RunState {
+  return {
+    ...omitPendingSanctuaryId(omitPendingShrineOffer(state)),
+    tick: nextTick,
+    phase: 'gameover',
+    dungeon,
+    battle: null,
+    stats: {
+      ...state.stats,
+      stepsTaken: nextStepsTaken,
+      deathFloor: state.floor,
+      deathCause: 'party_defeated',
+    },
+    lastEvents: [...priorEvents, { type: 'phase_changed', from: 'explore', to: 'gameover' }],
+  };
+}
+
 function enterBattle(
   state: RunState,
   dungeon: DungeonFloor,
@@ -1647,6 +1676,15 @@ function enterBattle(
   priorEvents: readonly SimEvent[],
   content?: ContentPack,
 ): RunState {
+  if (!hasLivingPartyMember(state.party)) {
+    return transitionExploreToPartyDefeated(
+      { ...state, rngState },
+      nextTick,
+      priorEvents,
+      dungeon,
+      nextStepsTaken,
+    );
+  }
   const cursor = createRngCursor(rngState);
   const isBoss = encounter.tier === 'boss';
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
@@ -2061,6 +2099,9 @@ function handleDescend(
   input: Input,
   content?: ContentPack,
 ): RunState {
+  if (!hasLivingPartyMember(state.party)) {
+    return transitionExploreToPartyDefeated(state, nextTick);
+  }
   if (!isStandingOnStairs(state.dungeon)) {
     return withIgnored(state, nextTick, input, 'not_on_stairs');
   }

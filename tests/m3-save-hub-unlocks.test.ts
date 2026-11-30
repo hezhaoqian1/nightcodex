@@ -567,8 +567,8 @@ describe('M3 v1 -> v2 lossless migration, v2 anti-tamper & commitSettledRunToSto
     const storage = new MemoryStorage();
     const twelveSpecies = CONTENT_PACK.species.slice(0, 12).map((s) => s.id);
     const v1Codex = buildCodexFromPacted(twelveSpecies, {
-      echo_eave: ['affix_keen_edge', 'affix_stone_shell'],
-      corrode_moss: ['affix_mire_step'],
+      echo_eave: ['affix_sharp_fang', 'affix_stone_shell'],
+      corrode_moss: ['affix_wither_dew'],
     });
     const legacyV1Payload = {
       schemaVersion: 1,
@@ -589,7 +589,7 @@ describe('M3 v1 -> v2 lossless migration, v2 anti-tamper & commitSettledRunToSto
       expect(loaded.data.savedAt).toBe(1795910400000);
       expect(loaded.data.codex).toEqual(v1Codex);
       expect(loaded.data.codex.entries['echo_eave']?.discoveredAffixes).toEqual([
-        'affix_keen_edge',
+        'affix_sharp_fang',
         'affix_stone_shell',
       ]);
       expect(loaded.data.unlockedRelicIds).toEqual(['relic_night_lantern', 'relic_vermilion_cord']);
@@ -949,12 +949,18 @@ describe('M3 v1 -> v2 lossless migration, v2 anti-tamper & commitSettledRunToSto
       content: CONTENT_PACK,
     });
 
-    // Valid non-standard difficultyId + valid startingRelicIds
-    const validEnhanced: RunState = {
-      ...base,
+    // Valid non-standard difficultyId + valid owned startingRelicIds
+    const validEnhanced = createRun(20261130, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
       difficultyId: 'ashen',
       startingRelicIds: ['relic_night_lantern'],
-    };
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
     expect(saveRunState(validEnhanced, storage, () => 1000).ok).toBe(true);
     const loadedValid = loadRunSave(storage);
     expect(loadedValid.status).toBe('ok');
@@ -1603,7 +1609,7 @@ describe('M3 RedTeam R1 hardening regressions (P1 semantic anti-tamper, non-term
     const legacy24Codex = buildCodexFromPacted(
       legacy12Pacted,
       {
-        echo_eave: ['affix_keen_edge'],
+        echo_eave: ['affix_sharp_fang'],
         seal_stele: ['affix_stone_shell'],
       },
       24,
