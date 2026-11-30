@@ -11,12 +11,18 @@
  *   quota exhaustion, schema mismatch, JSON corruption, or tampered `stateHash`.
  */
 
+import { CONTENT_PACK } from '../data/content-pack';
 import {
   stateHash,
+  type AffixDef,
   type CodexEntry,
   type CodexSnapshot,
+  type PactConditionDef,
+  type PactFactors,
+  type RelicDef,
   type RunPhase,
   type RunState,
+  type SpeciesDef,
 } from '../sim/index';
 
 export const SAVE_SCHEMA_VERSION = 1 as const;
@@ -245,8 +251,29 @@ const MAX_LAST_EVENTS = 512;
 const MAX_CODEX_ENTRIES = 512;
 const MAX_ID_ARRAY_LEN = 256;
 const MAX_UNIT_STATUSES = 32;
+const MAX_STATUS_STACKS_SAVE = 99;
+const MAX_PENDING_ECHO_STACKS_SAVE = 1_000_000;
 const MAX_SKILL_COOLDOWNS = 64;
 const MAX_ONCE_KEYS = 256;
+const MIN_VALID_CODEX_TOTAL_SPECIES = 19;
+const DEFAULT_BASE_PACT_BP_SAVE = 2500;
+const WEAKNESS_PACT_BP_SAVE = 800;
+const SAME_CLAN_PACT_BP_SAVE = 800;
+const HOSTILITY_PENALTY_BP_SAVE = 50;
+const MIN_PACT_BP_SAVE = 500;
+const MAX_PACT_BP_SAVE = 9500;
+const MAX_PACT_BONUS_BP_SAVE = 5000;
+
+const KNOWN_SPECIES_BY_ID: ReadonlyMap<string, SpeciesDef> = new Map(
+  CONTENT_PACK.species.map((sp) => [sp.id, sp]),
+);
+const KNOWN_SPECIES_IDS: ReadonlySet<string> = new Set(KNOWN_SPECIES_BY_ID.keys());
+const KNOWN_RELICS_BY_ID: ReadonlyMap<string, RelicDef> = new Map(
+  CONTENT_PACK.relics.map((r) => [r.id, r]),
+);
+const KNOWN_AFFIXES_BY_ID: ReadonlyMap<string, AffixDef> = new Map(
+  CONTENT_PACK.affixes.map((a) => [a.id, a]),
+);
 
 function compareCodeUnits(a: string, b: string): number {
   if (a === b) return 0;
@@ -311,17 +338,30 @@ function isValidSafeIdArray(value: unknown, requireUnique = false): value is rea
 }
 
 function isValidStatusEffect(value: unknown): boolean {
+  if (!isPlainRecord(value) || !isValidNonEmptyId(value['id'])) {
+    return false;
+  }
+  const maxStacks =
+    value['id'] === 'pending_echo' ? MAX_PENDING_ECHO_STACKS_SAVE : MAX_STATUS_STACKS_SAVE;
   return (
-    isPlainRecord(value) &&
-    isValidNonEmptyId(value['id']) &&
-    isBoundedNonNegInt(value['stacks']) &&
-    isBoundedNonNegInt(value['duration'])
+    isBoundedPositiveInt(value['stacks'], maxStacks) &&
+    isBoundedNonNegInt(value['duration'], MAX_STATUS_STACKS_SAVE)
   );
 }
 
-function isValidCreatureInstance(
-  value: unknown,
-): value is { readonly uid: string; readonly hp: number; readonly row: string } {
+interface ValidatedCreatureShape {
+  readonly uid: string;
+  readonly speciesId: string;
+  readonly clan: string;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly row: string;
+  readonly weakness: number;
+  readonly hostility: number;
+  readonly affixes: readonly string[];
+}
+
+function isValidCreatureInstance(value: unknown): value is ValidatedCreatureShape {
   if (!isPlainRecord(value)) {
     return false;
   }
@@ -383,7 +423,7 @@ function isValidEnemyIntent(value: unknown): boolean {
   );
 }
 
-function isValidPactFactors(value: unknown): boolean {
+function isValidPactFactors(value: unknown): value is PactFactors {
   if (!isPlainRecord(value)) {
     return false;
   }
@@ -421,6 +461,116 @@ function isValidPactFactors(value: unknown): boolean {
   return true;
 }
 
+function clampSaveInt(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  const floored = Math.floor(value);
+  const clamped = floored < min ? min : floored > max ? max : floored;
+  return clamped === 0 ? 0 : clamped;
+}
+
+function computeExpectedPactBonusBp(
+  relics: readonly { readonly id: string; readonly active: boolean }[],
+  activeMember: ValidatedCreatureShape | undefined,
+): number {
+  let pactBonusBp = 0;
+  if (activeMember !== undefined && activeMember.hp > 0) {
+    for (const affixId of activeMember.affixes) {
+      const bonus = KNOWN_AFFIXES_BY_ID.get(affixId)?.statMod?.pactBonusBp;
+      if (bonus !== undefined && Number.isFinite(bonus)) {
+        pactBonusBp += clampSaveInt(bonus, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
+      }
+    }
+  }
+  for (const relic of relics) {
+    if (!relic.active) {
+      continue;
+    }
+    const def = KNOWN_RELICS_BY_ID.get(relic.id);
+    if (def === undefined) {
+      continue;
+    }
+    const triggers = def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
+    for (const trig of triggers) {
+      if (trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
+        pactBonusBp += clampSaveInt(trig.op.value, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
+      }
+    }
+  }
+  return clampSaveInt(pactBonusBp, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
+}
+
+function bondConditionsEqual(
+  actual: PactConditionDef | null,
+  expected: PactConditionDef | null,
+): boolean {
+  if (actual === null || expected === null) {
+    return actual === expected;
+  }
+  if (actual.kind !== expected.kind) {
+    return false;
+  }
+  const expectedVal =
+    expected.value !== undefined && Number.isFinite(expected.value)
+      ? Math.floor(expected.value)
+      : undefined;
+  return actual.value === expectedVal;
+}
+
+function evaluateExpectedBondCondition(
+  condition: PactConditionDef | null,
+  targetEnemy: ValidatedCreatureShape,
+  enemyShieldBroken: boolean,
+  livingEnemyCount: number,
+  enemyAdvantageHits: number,
+  brokenEnemyUids: readonly string[] | undefined,
+  enemyAdvantageHitsByUid: Readonly<Record<string, number>> | undefined,
+): boolean {
+  if (condition === null || condition.kind === 'none') {
+    return true;
+  }
+  if (condition.kind === 'shield_broken') {
+    if (brokenEnemyUids !== undefined) {
+      return brokenEnemyUids.includes(targetEnemy.uid);
+    }
+    return enemyShieldBroken;
+  }
+  if (condition.kind === 'min_weakness') {
+    return targetEnemy.weakness >= Math.max(1, Math.floor(condition.value ?? 1));
+  }
+  if (condition.kind === 'clear_adds') {
+    return livingEnemyCount <= 1;
+  }
+  if (condition.kind === 'advantage_hits') {
+    const required =
+      condition.value !== undefined && Number.isFinite(condition.value)
+        ? Math.max(1, Math.floor(condition.value))
+        : 1;
+    if (enemyAdvantageHitsByUid !== undefined) {
+      const rawPerEnemy = Object.prototype.hasOwnProperty.call(
+        enemyAdvantageHitsByUid,
+        targetEnemy.uid,
+      )
+        ? enemyAdvantageHitsByUid[targetEnemy.uid]
+        : 0;
+      const safePerEnemy =
+        typeof rawPerEnemy === 'number' && Number.isFinite(rawPerEnemy)
+          ? Math.max(0, Math.floor(rawPerEnemy))
+          : 0;
+      return safePerEnemy >= required;
+    }
+    return Math.max(0, Math.floor(enemyAdvantageHits)) >= required;
+  }
+  if (condition.kind === 'hp_below_pct') {
+    if (targetEnemy.maxHp <= 0) {
+      return false;
+    }
+    return targetEnemy.hp * 100 < targetEnemy.maxHp * (condition.value ?? 50);
+  }
+  return false;
+}
+
 function isValidRelicInstance(value: unknown): boolean {
   if (!isPlainRecord(value)) {
     return false;
@@ -436,14 +586,28 @@ function isValidRelicInstance(value: unknown): boolean {
 }
 
 function isValidRoom(value: unknown, width: number, height: number): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const rx = value['x'];
+  const ry = value['y'];
+  const rw = value['width'];
+  const rh = value['height'];
+  const center = value['center'];
   return (
-    isPlainRecord(value) &&
     isBoundedNonNegInt(value['id']) &&
-    isBoundedNonNegInt(value['x']) &&
-    isBoundedNonNegInt(value['y']) &&
-    isBoundedPositiveInt(value['width']) &&
-    isBoundedPositiveInt(value['height']) &&
-    isPointInBounds(value['center'], width, height) &&
+    isBoundedNonNegInt(rx) &&
+    isBoundedNonNegInt(ry) &&
+    isBoundedPositiveInt(rw) &&
+    isBoundedPositiveInt(rh) &&
+    rx + rw <= width &&
+    ry + rh <= height &&
+    isPointInBounds(center, width, height) &&
+    isValidPoint(center) &&
+    center.x >= rx &&
+    center.x < rx + rw &&
+    center.y >= ry &&
+    center.y < ry + rh &&
     typeof value['kind'] === 'string' &&
     VALID_ROOM_KINDS.has(value['kind'])
   );
@@ -509,7 +673,10 @@ function isValidSanctuaryNode(
   return tiles[pos.y * width + pos.x] !== 'wall';
 }
 
-function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
+function isValidCodexSnapshot(
+  value: unknown,
+  knownSpeciesIds?: ReadonlySet<string>,
+): value is CodexSnapshot {
   if (!isPlainRecord(value)) {
     return false;
   }
@@ -520,9 +687,14 @@ function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
   const pactedSpeciesCount = value['pactedSpeciesCount'];
   const totalSpeciesCount = value['totalSpeciesCount'];
   const globalBonusBp = value['globalBonusBp'];
+  const minAllowedTotal =
+    knownSpeciesIds !== undefined
+      ? Math.max(1, Math.min(MIN_VALID_CODEX_TOTAL_SPECIES, knownSpeciesIds.size))
+      : MIN_VALID_CODEX_TOTAL_SPECIES;
   if (
     !isNonNegSafeInt(pactedSpeciesCount) ||
     !isPositiveSafeInt(totalSpeciesCount) ||
+    totalSpeciesCount < minAllowedTotal ||
     pactedSpeciesCount > totalSpeciesCount ||
     !isNonNegSafeInt(globalBonusBp) ||
     globalBonusBp > 1000
@@ -535,7 +707,10 @@ function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
     return false;
   }
 
+  const effectiveKnown = knownSpeciesIds ?? KNOWN_SPECIES_IDS;
   let countedPacted = 0;
+  let knownPactedCount = 0;
+  let unknownEntryCount = 0;
   for (const key of entryKeys) {
     if (!isValidNonEmptyId(key)) {
       return false;
@@ -553,8 +728,29 @@ function isValidCodexSnapshot(value: unknown): value is CodexSnapshot {
     ) {
       return false;
     }
+    const isKnown = effectiveKnown.has(key);
+    if (!isKnown) {
+      unknownEntryCount += 1;
+    }
     if (entry['pactedCount'] > 0) {
       countedPacted += 1;
+      if (isKnown) {
+        knownPactedCount += 1;
+      }
+    }
+  }
+  if (unknownEntryCount > 0) {
+    if (knownSpeciesIds !== undefined) {
+      return false;
+    }
+    // Only permit forward-compatible expanded-roster entries when the full base roster is already
+    // pacted (so unknown species can never inject unearned globalBonusBp stat bonuses).
+    if (
+      totalSpeciesCount <= KNOWN_SPECIES_IDS.size ||
+      unknownEntryCount > totalSpeciesCount - KNOWN_SPECIES_IDS.size ||
+      knownPactedCount < KNOWN_SPECIES_IDS.size
+    ) {
+      return false;
     }
   }
   if (pactedSpeciesCount !== countedPacted) {
@@ -830,9 +1026,20 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
   const playerPos = dungeon['playerPos'] as { readonly x: number; readonly y: number };
   const stairsPos = dungeon['stairsPos'] as { readonly x: number; readonly y: number };
+  const playerTileIdx = playerPos.y * width + playerPos.x;
   if (
-    tiles[playerPos.y * width + playerPos.x] === 'wall' ||
+    tiles[playerTileIdx] === 'wall' ||
     tiles[stairsPos.y * width + stairsPos.x] !== 'stairs_down'
+  ) {
+    return false;
+  }
+  if (!(visible as readonly boolean[]).some((v) => v)) {
+    return false;
+  }
+  if (
+    phase === 'explore' &&
+    value['pendingSanctuaryId'] === undefined &&
+    (visible[playerTileIdx] !== true || explored[playerTileIdx] !== true)
   ) {
     return false;
   }
@@ -978,10 +1185,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
     ) {
       return false;
     }
+    const validatedEnemies = battle['enemies'] as readonly ValidatedCreatureShape[];
     const enemyUidSet = new Set<string>();
     const livingEnemyUidSet = new Set<string>();
-    let hasLivingFrontEnemy = false;
-    for (const enemy of battle['enemies']) {
+    let livingFrontEnemyCount = 0;
+    let pactTargetEnemy: ValidatedCreatureShape | undefined;
+    for (const enemy of validatedEnemies) {
       if (enemyUidSet.has(enemy.uid) || seenPartyUids.has(enemy.uid)) {
         return false;
       }
@@ -989,11 +1198,14 @@ function isValidRunStateShape(value: unknown): value is RunState {
       if (enemy.hp > 0) {
         livingEnemyUidSet.add(enemy.uid);
         if (enemy.row === 'front') {
-          hasLivingFrontEnemy = true;
+          livingFrontEnemyCount += 1;
+        }
+        if (enemy.uid === battle['pactTargetUid']) {
+          pactTargetEnemy = enemy;
         }
       }
     }
-    if (!hasLivingFrontEnemy) {
+    if (livingFrontEnemyCount !== 1) {
       return false;
     }
     const seenIntentActors = new Set<string>();
@@ -1005,6 +1217,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
     if (
       battle['pactTargetUid'] === null ||
+      pactTargetEnemy === undefined ||
       !livingEnemyUidSet.has(battle['pactTargetUid'] as string)
     ) {
       return false;
@@ -1012,7 +1225,8 @@ function isValidRunStateShape(value: unknown): value is RunState {
     if (seenIntentActors.size !== livingEnemyUidSet.size) {
       return false;
     }
-    const activeBattleMember = members[activeIndex] as { readonly row?: string } | undefined;
+    const validatedPartyMembers = members as readonly ValidatedCreatureShape[];
+    const activeBattleMember = validatedPartyMembers[activeIndex];
     if (activeBattleMember?.row !== 'front') {
       return false;
     }
@@ -1031,6 +1245,70 @@ function isValidRunStateShape(value: unknown): value is RunState {
         enemyUidSet,
       )
     ) {
+      return false;
+    }
+
+    // Verify battle.pactFactors consistency against target enemy, party, hostility, relics, and bondCondition
+    const pactFactors = battle['pactFactors'] as PactFactors;
+    const livingSameClanCount = validatedPartyMembers.reduce(
+      (acc, member) => (member.hp > 0 && member.clan === pactTargetEnemy!.clan ? acc + 1 : acc),
+      0,
+    );
+    const expectedHostility = (value['floorHostility'] as number) + pactTargetEnemy.hostility;
+    if (
+      pactFactors.weakness !== pactTargetEnemy.weakness ||
+      pactFactors.sameClanCount !== livingSameClanCount ||
+      pactFactors.hostility !== expectedHostility ||
+      pactFactors.breakdown.weaknessBp !== pactFactors.weakness * WEAKNESS_PACT_BP_SAVE ||
+      pactFactors.breakdown.sameClanBp !== pactFactors.sameClanCount * SAME_CLAN_PACT_BP_SAVE ||
+      pactFactors.breakdown.hostilityPenaltyBp !== pactFactors.hostility * HOSTILITY_PENALTY_BP_SAVE
+    ) {
+      return false;
+    }
+    const knownTargetSpecies = KNOWN_SPECIES_BY_ID.get(pactTargetEnemy.speciesId);
+    if (knownTargetSpecies !== undefined) {
+      const expectedBaseBp =
+        knownTargetSpecies.basePactBp !== undefined &&
+        Number.isFinite(knownTargetSpecies.basePactBp)
+          ? Math.max(0, Math.floor(knownTargetSpecies.basePactBp))
+          : DEFAULT_BASE_PACT_BP_SAVE;
+      if (pactFactors.breakdown.baseBp !== expectedBaseBp) {
+        return false;
+      }
+      const isBossTarget =
+        battle['isBoss'] === true && validatedEnemies[0]?.uid === pactTargetEnemy.uid;
+      const expectedBondCondition: PactConditionDef | null =
+        knownTargetSpecies.bondCondition !== undefined
+          ? knownTargetSpecies.bondCondition
+          : isBossTarget
+            ? { kind: 'shield_broken' }
+            : null;
+      if (!bondConditionsEqual(pactFactors.bondCondition, expectedBondCondition)) {
+        return false;
+      }
+    }
+    const validatedRelics = relics as readonly { readonly id: string; readonly active: boolean }[];
+    const expectedPactBonusBp = computeExpectedPactBonusBp(validatedRelics, activeBattleMember);
+    const rawExpectedChanceBp =
+      pactFactors.breakdown.baseBp +
+      pactFactors.breakdown.weaknessBp +
+      pactFactors.breakdown.sameClanBp -
+      pactFactors.breakdown.hostilityPenaltyBp +
+      expectedPactBonusBp;
+    const expectedChanceBp = clampSaveInt(rawExpectedChanceBp, MIN_PACT_BP_SAVE, MAX_PACT_BP_SAVE);
+    if (pactFactors.chanceBp !== expectedChanceBp) {
+      return false;
+    }
+    const expectedConditionMet = evaluateExpectedBondCondition(
+      pactFactors.bondCondition,
+      pactTargetEnemy,
+      battle['enemyShieldBroken'] as boolean,
+      livingEnemyUidSet.size,
+      battle['enemyAdvantageHits'] as number,
+      battle['brokenEnemyUids'] as readonly string[] | undefined,
+      battle['enemyAdvantageHitsByUid'] as Readonly<Record<string, number>> | undefined,
+    );
+    if (pactFactors.conditionMet !== expectedConditionMet) {
       return false;
     }
     const cooldowns = battle['skillCooldowns'];
@@ -1067,7 +1345,9 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !isBoundedNonNegInt(stats['battlesWon']) ||
     !isBoundedNonNegInt(stats['pactsAttempted']) ||
     !isBoundedNonNegInt(stats['pactsSucceeded']) ||
+    stats['pactsSucceeded'] > stats['pactsAttempted'] ||
     !isValidSafeIdArray(stats['newlyPactedSpeciesIds'], true) ||
+    stats['newlyPactedSpeciesIds'].length > stats['pactsSucceeded'] ||
     !isBoundedNonNegInt(stats['encountersAvoided']) ||
     !isBoundedNonNegInt(stats['creaturesLost']) ||
     !isBoundedNonNegInt(stats['damageDealt']) ||
@@ -1436,7 +1716,10 @@ export function saveMetaProgress(
   }
 }
 
-export function loadMetaSave(storage?: StorageLike | null): LoadResult<MetaSavePayload> {
+export function loadMetaSave(
+  storage?: StorageLike | null,
+  options?: { readonly knownSpeciesIds?: ReadonlySet<string> },
+): LoadResult<MetaSavePayload> {
   const target = getStorage(storage);
   if (target === null) {
     return { status: 'empty', reason: 'storage_unavailable' };
@@ -1487,7 +1770,7 @@ export function loadMetaSave(storage?: StorageLike | null): LoadResult<MetaSaveP
 
   if (
     !isNonNegSafeInt(savedAt) ||
-    !isValidCodexSnapshot(codex) ||
+    !isValidCodexSnapshot(codex, options?.knownSpeciesIds) ||
     !isValidSafeIdArray(unlockedRelicIds, true) ||
     !isBoundedNonNegInt(bestFloor) ||
     bestFloor > 1000 ||
