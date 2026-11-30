@@ -67,7 +67,7 @@ describe('CodexDataset static validation', () => {
     expect(result.summary.skillCount).toBe(108);
     expect(result.summary.relicCount).toBe(60);
     expect(result.summary.affixCount).toBe(60);
-    expect(result.summary.encounterCount).toBe(65);
+    expect(result.summary.encounterCount).toBe(80);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -1162,7 +1162,7 @@ describe('CodexDataset static validation', () => {
   // Batch 5B Encounters Expansion (55 -> 65) Guardrails
   // =========================================================================
   it('enforces Batch 5B 65-encounter monotonic curve, unique global pairings, and zero R15 habitat drift', () => {
-    expect(CODEX_DATASET.encounters).toHaveLength(65);
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(65);
 
     // 1. Exact R10 monotonic levelScale alignment for all 10 Batch 5B encounters (indices 55..64)
     const expectedNormalScale: Readonly<Record<number, readonly [number, number]>> = {
@@ -1171,7 +1171,7 @@ describe('CodexDataset static validation', () => {
       4: [0.53, 0.46],
       5: [0.54, 0.46],
     };
-    const batch5b = CODEX_DATASET.encounters.slice(55);
+    const batch5b = CODEX_DATASET.encounters.slice(55, 65);
     expect(batch5b).toHaveLength(10);
     for (const enc of batch5b) {
       expect(enc.kind, `${enc.id} must be normal tier`).toBe('normal');
@@ -1188,14 +1188,14 @@ describe('CodexDataset static validation', () => {
     expect(pineInk?.enemies[0]?.levelScale).toBe(0.47);
     expect(pineInk?.enemies[1]?.levelScale).toBe(0.4);
 
-    // 3. Zero duplicate names across all 65 encounters and zero duplicate unordered pairings for Batch 5B
+    // 3. Zero duplicate names across all encounters and zero duplicate unordered pairings for Batch 5B
     const seenNames = new Set<string>();
     const dupNames: string[] = [];
     for (const enc of CODEX_DATASET.encounters) {
       if (seenNames.has(enc.name)) dupNames.push(enc.name);
       seenNames.add(enc.name);
     }
-    expect(dupNames, 'All 65 encounters must have unique Chinese names').toEqual([]);
+    expect(dupNames, 'All encounters must have unique Chinese names').toEqual([]);
 
     const basePairs = new Set(
       CODEX_DATASET.encounters
@@ -1228,6 +1228,116 @@ describe('CodexDataset static validation', () => {
       }
     }
     expect(habitatDrift, 'Batch 5B must only place species on floors they already appear on').toEqual([]);
+  });
+
+  // =========================================================================
+  // Batch 5C-2 Encounters Expansion (65 -> 80) Guardrails
+  // =========================================================================
+  it('enforces Batch 5C-2 80-encounter monotonic curve, unique global pairings, zero R15 habitat drift, and poetic 4-char names', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(80);
+
+    const batch5c2 = CODEX_DATASET.encounters.slice(65);
+    expect(batch5c2).toHaveLength(15);
+
+    // 1. ZERO new Floor 1 encounters, ZERO new Floor 3 bosses, ZERO new Floor 5 elites
+    expect(batch5c2.filter((e) => e.floorMin === 1)).toEqual([]);
+    expect(batch5c2.filter((e) => e.kind === 'boss')).toEqual([]);
+    expect(batch5c2.filter((e) => e.kind === 'elite' && e.floorMax >= 5)).toEqual([]);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 1)).toHaveLength(11);
+    expect(CODEX_DATASET.encounters.filter((e) => e.kind === 'boss')).toHaveLength(3);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 5 && e.kind === 'elite')).toHaveLength(2);
+
+    // 2. Exact R10 monotonic levelScale, extraShield, and Floor 5 non-evadable bounds for all 15 Batch 5C-2 encounters
+    const expectedNormalScaleBySpan: Readonly<Record<string, readonly [number, number]>> = {
+      '2..2': [0.5, 0.43],
+      '2..3': [0.5, 0.43],
+      '3..3': [0.51, 0.44],
+      '3..4': [0.52, 0.45],
+      '4..4': [0.53, 0.46],
+      '4..5': [0.54, 0.46],
+      '5..5': [0.54, 0.46],
+    };
+    const poeticFourCharRe = /^[\u4e00-\u9fff]{4}$/;
+    const bannedSlang = ['N费', '大招', '开大', '收编', '刮痧', '奶起全队', '暴毙', '脆皮', '平砍', '秒杀', '人权卡', '逃课遗物'];
+
+    for (const enc of batch5c2) {
+      expect(enc.name, `${enc.id} (${enc.name}) must be a poetic 4-char Chinese name`).toMatch(poeticFourCharRe);
+      expect(findForbiddenTerm(enc.name), `${enc.id} must have zero forbidden terms`).toBeNull();
+      for (const slang of bannedSlang) {
+        expect(enc.name.includes(slang), `${enc.id} must not use modern slang "${slang}"`).toBe(false);
+      }
+      expect(enc.enemies).toHaveLength(2);
+      const front = enc.enemies[0]!;
+      const back = enc.enemies[1]!;
+      expect(front.row).toBe('front');
+      expect(back.row).toBe('back');
+      expect(front.speciesId).not.toBe(back.speciesId);
+
+      if (enc.kind === 'elite') {
+        expect(enc.floorMin).toBe(4);
+        expect(enc.floorMax).toBe(4);
+        expect(front.levelScale).toBe(0.59);
+        expect(back.levelScale).toBe(0.51);
+        expect(front.extraShield ?? 0).toBeGreaterThanOrEqual(5);
+        expect(front.extraShield ?? 0).toBeLessThanOrEqual(6);
+        expect(back.extraShield ?? 0).toBeGreaterThanOrEqual(2);
+        expect(back.extraShield ?? 0).toBeLessThanOrEqual(3);
+        expect(enc.allowEvade).toBe(true);
+        expect(enc.rewardRelicChoices).toBe(2);
+      } else {
+        expect(enc.kind).toBe('normal');
+        const spanKey = `${String(enc.floorMin)}..${String(enc.floorMax)}`;
+        const expected = expectedNormalScaleBySpan[spanKey];
+        expect(expected, `${enc.id} span ${spanKey} must sit on Floors 2..5`).toBeDefined();
+        if (expected !== undefined) {
+          expect(front.levelScale, `${enc.id} front levelScale`).toBe(expected[0]);
+          expect(back.levelScale, `${enc.id} back levelScale`).toBe(expected[1]);
+        }
+        expect(front.extraShield ?? 0, `${enc.id} normal front extraShield`).toBeLessThanOrEqual(5);
+        expect(back.extraShield ?? 0, `${enc.id} normal back extraShield`).toBeLessThanOrEqual(2);
+        if (enc.floorMin === 5) {
+          expect(enc.allowEvade, `${enc.id} pure Floor 5 must disallow evade`).toBe(false);
+        }
+        if (enc.floorMax === 5) {
+          expect(enc.rewardRelicChoices, `${enc.id} covering Floor 5 must not drop phantom relics`).toBe(0);
+        }
+      }
+    }
+
+    // 3. Globally unique unordered enemy pairs across ALL 80 encounters
+    const seenPairs = new Map<string, string>();
+    const dupPairs: string[] = [];
+    for (const enc of CODEX_DATASET.encounters) {
+      const pairKey = enc.enemies.map((s) => s.speciesId).slice().sort().join('+');
+      const prev = seenPairs.get(pairKey);
+      if (prev !== undefined) {
+        dupPairs.push(`${prev} == ${enc.id} (${pairKey})`);
+      } else {
+        seenPairs.set(pairKey, enc.id);
+      }
+    }
+    expect(dupPairs, 'All 80 encounters must have globally unique unordered enemy pairs').toEqual([]);
+
+    // 4. Zero species habitat drift across ALL 48 species on EVERY floor f in [floorMin, floorMax]
+    const baseSpeciesFloors = new Map<string, Set<number>>();
+    for (const enc of CODEX_DATASET.encounters.slice(0, 65)) {
+      for (const slot of enc.enemies) {
+        const set = baseSpeciesFloors.get(slot.speciesId) ?? new Set<number>();
+        for (let f = enc.floorMin; f <= enc.floorMax; f += 1) set.add(f);
+        baseSpeciesFloors.set(slot.speciesId, set);
+      }
+    }
+    const habitatDrift: string[] = [];
+    for (const enc of batch5c2) {
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        for (const slot of enc.enemies) {
+          if (!baseSpeciesFloors.get(slot.speciesId)?.has(f)) {
+            habitatDrift.push(`${enc.id}: ${slot.speciesId} on F${String(f)}`);
+          }
+        }
+      }
+    }
+    expect(habitatDrift, 'Batch 5C-2 must cause zero species habitat drift across all 48 species').toEqual([]);
   });
 
   // =========================================================================
@@ -1328,7 +1438,7 @@ describe('CodexDataset static validation', () => {
   });
 
   it('prevents R12 P0-7/P2-5 global duplicate encounter duos and P1-10 misleading charge-gain playstyleTips on zero-charge-spender species', () => {
-    // 1. P0-7 & P2-5: Zero identical (front+back) species duos duplicated across ALL 65 encounters
+    // 1. P0-7 & P2-5: Zero identical (front+back) species duos duplicated across ALL 80 encounters
     const seenPairs = new Map<string, string>();
     const dupPairs: string[] = [];
     for (const enc of CODEX_DATASET.encounters) {
@@ -1344,7 +1454,7 @@ describe('CodexDataset static validation', () => {
         seenPairs.set(key, enc.id);
       }
     }
-    expect(dupPairs, 'Zero duplicate unordered enemy pairs across all 65 encounters').toEqual([]);
+    expect(dupPairs, 'Zero duplicate unordered enemy pairs across all 80 encounters').toEqual([]);
 
     // 2. P1-10: Species with ZERO charge-spending skills must not tell players to 攒能 / 攒 1 充能 in playstyleTip
     const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
@@ -1546,5 +1656,47 @@ describe('CodexDataset static validation', () => {
       echoPluck.effects.some((e) => e.kind === 'apply_status' && e.status?.statusId === 'weakness'),
       'echo_pluck must apply weakness to differentiate from echo_bell',
     ).toBe(true);
+  });
+
+  it('prevents R14 5-category audit regressions (P0-2 zero lower-rarity 5-dim stat dominance, P0-4 F3 reward & F4 evade parity, P1-1 uni_frost_quill != seal_frost_mark)', () => {
+    // 1. P0-2: Zero lower-rarity species strictly 5-dim dominating (hp, atk, def, spd, startingShield) any higher-rarity species
+    const rarityRank: Readonly<Record<string, number>> = { common: 0, uncommon: 1, rare: 2 };
+    const crossRarityDom: string[] = [];
+    for (const lo of CODEX_DATASET.species) {
+      for (const hi of CODEX_DATASET.species) {
+        if ((rarityRank[lo.rarity] ?? 0) >= (rarityRank[hi.rarity] ?? 0)) continue;
+        const loVec = [lo.stats.hp, lo.stats.atk, lo.stats.def, lo.stats.spd, lo.startingShield ?? 0];
+        const hiVec = [hi.stats.hp, hi.stats.atk, hi.stats.def, hi.stats.spd, hi.startingShield ?? 0];
+        const geAll = loVec.every((v, idx) => v >= hiVec[idx]!);
+        const gtOne = loVec.some((v, idx) => v > hiVec[idx]!);
+        if (geAll && gtOne) {
+          crossRarityDom.push(`${lo.id}(${lo.rarity}) > ${hi.id}(${hi.rarity})`);
+        }
+      }
+    }
+    expect(crossRarityDom, 'No lower-rarity species may strictly 5-dim dominate a higher-rarity species').toEqual([]);
+
+    // 2. P0-4: Every normal encounter covering Floor 3 must grant rewardRelicChoices >= 1, and every normal encounter covering Floor 4 must allow evade
+    const f3ZeroReward = CODEX_DATASET.encounters
+      .filter((e) => e.kind === 'normal' && e.floorMin <= 3 && e.floorMax >= 3 && e.rewardRelicChoices < 1)
+      .map((e) => e.id);
+    expect(f3ZeroReward, 'Floor 3 normal encounters must not offer zero relic choices').toEqual([]);
+
+    const f4NoEvade = CODEX_DATASET.encounters
+      .filter((e) => e.kind === 'normal' && e.floorMin <= 4 && e.floorMax >= 4 && !e.allowEvade)
+      .map((e) => e.id);
+    expect(f4NoEvade, 'Floor 4 normal encounters must remain evadable to match live src/sim').toEqual([]);
+
+    // 3. P1-1: uni_frost_quill must differentiate structurally from seal_frost_mark (e.g. pierceShield)
+    const frostQuill = CODEX_DATASET.skills.find((s) => s.id === 'uni_frost_quill')!;
+    const frostMark = CODEX_DATASET.skills.find((s) => s.id === 'seal_frost_mark')!;
+    const sigOf = (sk: SkillDef): string =>
+      sk.effects
+        .map((e) => `${e.kind}:${e.pierceShield ? 'pierce' : 'std'}:${e.status?.statusId ?? ''}`)
+        .join('|');
+    expect(
+      sigOf(frostQuill),
+      'uni_frost_quill must not share identical effect signature with seal_frost_mark',
+    ).not.toBe(sigOf(frostMark));
   });
 });

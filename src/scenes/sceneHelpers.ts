@@ -191,13 +191,14 @@ export interface StageKeyDefaultContext {
   readonly shrineOfferOpen?: boolean;
   readonly pactReplaceOpen?: boolean;
   readonly sanctuaryOpen?: boolean;
+  readonly baseCampOpen?: boolean;
   readonly isInteractiveTarget: boolean;
 }
 
 /**
  * Decides whether ExploreScene should call `preventDefault()` on a stage keydown event.
- * Preserves native Spacebar activation for focused `<button>` / dialog controls when Codex,
- * Shrine Offer, Sanctuary, Settlement, or Pact Replacement overlays are open while still preventing unintended page scroll elsewhere.
+ * Preserves native Spacebar activation for any focused `<button>` / interactive control
+ * while still preventing unintended page scroll on non-interactive canvas/backdrop targets.
  */
 export function shouldPreventStageKeyDefault(
   code: string,
@@ -206,15 +207,7 @@ export function shouldPreventStageKeyDefault(
   if (!STAGE_PREVENT_DEFAULT_CODES.has(code)) {
     return false;
   }
-  if (
-    code === 'Space' &&
-    (ctx.codexOpen ||
-      ctx.settlementOpen ||
-      ctx.shrineOfferOpen === true ||
-      ctx.pactReplaceOpen === true ||
-      ctx.sanctuaryOpen === true) &&
-    ctx.isInteractiveTarget
-  ) {
+  if (code === 'Space' && ctx.isInteractiveTarget) {
     return false;
   }
   if (

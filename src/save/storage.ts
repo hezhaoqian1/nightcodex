@@ -785,6 +785,7 @@ interface ValidatedCreatureShape {
 function isValidCreatureInstance(
   value: unknown,
   allowFallbackStarters = false,
+  allowFallbackEncounters = false,
 ): value is ValidatedCreatureShape {
   if (!isPlainRecord(value)) {
     return false;
@@ -800,10 +801,14 @@ function isValidCreatureInstance(
     allowFallbackStarters &&
     typeof speciesId === 'string' &&
     FALLBACK_STARTER_SPECIES_IDS.has(speciesId);
+  const isFallbackEncounter =
+    allowFallbackEncounters &&
+    typeof speciesId === 'string' &&
+    FALLBACK_ENCOUNTER_SPECIES_IDS.has(speciesId);
   if (
     !isValidNonEmptyId(value['uid']) ||
     !isValidNonEmptyId(speciesId) ||
-    (!KNOWN_SPECIES_IDS.has(speciesId) && !isFallbackStarter) ||
+    (!KNOWN_SPECIES_IDS.has(speciesId) && !isFallbackStarter && !isFallbackEncounter) ||
     typeof value['element'] !== 'string' ||
     !VALID_ELEMENTS.has(value['element']) ||
     typeof value['clan'] !== 'string' ||
@@ -825,8 +830,14 @@ function isValidCreatureInstance(
     weakness > 5 ||
     !isBoundedNonNegInt(value['hostility'], MAX_BOUNDED_UNIT_STAT) ||
     !isValidSafeIdArray(value['skillIds'], false) ||
-    (!isFallbackStarter && value['skillIds'].length < 1) ||
+    (isFallbackStarter
+      ? value['skillIds'].length !== 0
+      : isFallbackEncounter
+        ? value['skillIds'].length > 1 ||
+          !value['skillIds'].every((id) => id === 'basic_strike')
+        : value['skillIds'].length < 1) ||
     !isValidSafeIdArray(value['affixes'], true) ||
+    (isFallbackEncounter && value['affixes'].length !== 0) ||
     !value['affixes'].every((id) => KNOWN_AFFIX_IDS.has(id)) ||
     !Array.isArray(value['statuses']) ||
     value['statuses'].length > MAX_UNIT_STATUSES
@@ -1213,6 +1224,7 @@ function isValidCodexSnapshot(
   knownSpeciesIds?: ReadonlySet<string>,
   knownAffixIds?: ReadonlySet<string>,
   extraAllowedSpeciesIds?: ReadonlySet<string>,
+  extraSeenOnlySpeciesIds?: ReadonlySet<string>,
 ): value is CodexSnapshot {
   if (!isPlainRecord(value)) {
     return false;
@@ -1270,7 +1282,11 @@ function isValidCodexSnapshot(
     const isBaseKnown = effectiveKnown.has(key);
     const isExtraAllowed =
       extraAllowedSpeciesIds !== undefined && extraAllowedSpeciesIds.has(key);
-    if (!isBaseKnown && !isExtraAllowed) {
+    const isExtraSeenOnly =
+      extraSeenOnlySpeciesIds !== undefined &&
+      extraSeenOnlySpeciesIds.has(key) &&
+      entry['pactedCount'] === 0;
+    if (!isBaseKnown && !isExtraAllowed && !isExtraSeenOnly) {
       unknownEntryCount += 1;
     }
     if (entry['pactedCount'] > 0) {
@@ -1717,7 +1733,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
   const seenPartyUids = new Set<string>();
   for (const member of members) {
-    if (!isValidCreatureInstance(member, true)) {
+    if (!isValidCreatureInstance(member, isPureFallbackParty)) {
       return false;
     }
     if (seenPartyUids.has(member.uid)) {
@@ -1751,6 +1767,9 @@ function isValidRunStateShape(value: unknown): value is RunState {
       undefined,
       undefined,
       isPureFallbackParty ? partyFallbackStarterIds : undefined,
+      allowFallbackEncounters && !hasKnownEncounterSpecies
+        ? FALLBACK_ENCOUNTER_SPECIES_IDS
+        : undefined,
     )
   ) {
     return false;
@@ -1765,6 +1784,8 @@ function isValidRunStateShape(value: unknown): value is RunState {
 
   const battle = value['battle'];
   if (phase === 'battle') {
+    const allowFallbackBattleEnemies =
+      allowFallbackEncounters && hasFallbackEncounterSpecies && !hasKnownEncounterSpecies;
     if (
       !isPlainRecord(battle) ||
       !isBoundedPositiveInt(battle['turn']) ||
@@ -1772,7 +1793,9 @@ function isValidRunStateShape(value: unknown): value is RunState {
       !Array.isArray(battle['enemies']) ||
       battle['enemies'].length < 1 ||
       battle['enemies'].length > MAX_BATTLE_ENEMIES ||
-      !battle['enemies'].every((enemy) => isValidCreatureInstance(enemy, false)) ||
+      !battle['enemies'].every((enemy) =>
+        isValidCreatureInstance(enemy, false, allowFallbackBattleEnemies),
+      ) ||
       !(battle['enemies'] as readonly { readonly hp: number }[]).some((e) => e.hp > 0) ||
       !Array.isArray(battle['enemyIntents']) ||
       battle['enemyIntents'].length > MAX_BATTLE_ENEMIES ||
@@ -1799,6 +1822,9 @@ function isValidRunStateShape(value: unknown): value is RunState {
     let livingFrontEnemyCount = 0;
     let pactTargetEnemy: ValidatedCreatureShape | undefined;
     for (const enemy of validatedEnemies) {
+      if (allowFallbackBattleEnemies && !FALLBACK_ENCOUNTER_SPECIES_IDS.has(enemy.speciesId)) {
+        return false;
+      }
       if (enemyUidSet.has(enemy.uid) || seenPartyUids.has(enemy.uid)) {
         return false;
       }
@@ -1935,11 +1961,15 @@ function isValidRunStateShape(value: unknown): value is RunState {
       return false;
     }
     const knownTargetSpecies = KNOWN_SPECIES_BY_ID.get(pactTargetEnemy.speciesId);
-    if (knownTargetSpecies === undefined) {
+    const isAllowedFallbackTarget =
+      knownTargetSpecies === undefined &&
+      allowFallbackBattleEnemies &&
+      FALLBACK_ENCOUNTER_SPECIES_IDS.has(pactTargetEnemy.speciesId);
+    if (knownTargetSpecies === undefined && !isAllowedFallbackTarget) {
       return false;
     }
     const expectedBaseBp =
-      knownTargetSpecies.basePactBp !== undefined &&
+      knownTargetSpecies?.basePactBp !== undefined &&
       Number.isFinite(knownTargetSpecies.basePactBp)
         ? Math.max(0, Math.floor(knownTargetSpecies.basePactBp))
         : DEFAULT_BASE_PACT_BP_SAVE;
@@ -1949,7 +1979,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
     const isBossTarget =
       battle['isBoss'] === true && validatedEnemies[0]?.uid === pactTargetEnemy.uid;
     const expectedBondCondition: PactConditionDef | null =
-      knownTargetSpecies.bondCondition !== undefined
+      knownTargetSpecies?.bondCondition !== undefined
         ? knownTargetSpecies.bondCondition
         : isBossTarget
           ? { kind: 'shield_broken' }
@@ -2735,9 +2765,10 @@ export function loadMetaSave(
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
 
+  const canonicalUnlockedRelicIds = [...unlockedRelicIds].sort(compareCodeUnits);
   const baseMeta: MetaProgress = {
     codex,
-    unlockedRelicIds,
+    unlockedRelicIds: canonicalUnlockedRelicIds,
     bestFloor,
     runsCompleted,
     runsAttempted,
@@ -2750,7 +2781,7 @@ export function loadMetaSave(
     const migratedBody: MetaHashInput = {
       schemaVersion: META_SCHEMA_VERSION,
       codex,
-      unlockedRelicIds,
+      unlockedRelicIds: canonicalUnlockedRelicIds,
       bestFloor,
       runsCompleted,
       runsAttempted,
@@ -2772,7 +2803,7 @@ export function loadMetaSave(
         metaHash: computeMetaHash(migratedBody),
         migratedFromVersion: 1,
         codex,
-        unlockedRelicIds,
+        unlockedRelicIds: canonicalUnlockedRelicIds,
         bestFloor,
         runsCompleted,
         runsAttempted,
@@ -2895,7 +2926,7 @@ export function loadMetaSave(
   const resultBody: MetaHashInput = {
     schemaVersion: META_SCHEMA_VERSION,
     codex,
-    unlockedRelicIds,
+    unlockedRelicIds: canonicalUnlockedRelicIds,
     bestFloor,
     runsCompleted,
     runsAttempted,
@@ -2917,7 +2948,7 @@ export function loadMetaSave(
       savedAt,
       metaHash: computeMetaHash(resultBody),
       codex,
-      unlockedRelicIds,
+      unlockedRelicIds: canonicalUnlockedRelicIds,
       bestFloor,
       runsCompleted,
       runsAttempted,
@@ -3337,19 +3368,29 @@ export function resolveBootPlan(
   const isSeedIsolated = query.explicitSeed !== null && !query.forceResume;
   const isFreshIsolated = query.freshMeta && !query.forceResume;
   const persistRun = !isSeedIsolated && !isFreshIsolated;
-  const persistMeta =
-    !isSeedIsolated &&
-    !query.freshMeta &&
-    metaResult.status !== 'version_mismatch' &&
-    metaResult.status !== 'corrupted';
+  const metaAuthoritativelyVerified =
+    metaResult.status === 'ok' ||
+    (metaResult.status === 'empty' && metaResult.reason === 'not_found');
+  const metaUnreadable =
+    metaResult.status === 'version_mismatch' ||
+    metaResult.status === 'corrupted' ||
+    (metaResult.status === 'empty' && metaResult.reason === 'storage_unavailable');
+  const persistMeta = !isSeedIsolated && !query.freshMeta && !metaUnreadable;
 
   let crossSlotRunDegraded = false;
+  let protectUnverifiedRun = false;
   const tryResumeRun = (): BootPlan | null => {
     if (runResult.status !== 'ok') {
       return null;
     }
     if (!isRunStateUnlockedByMeta(runResult.data.state, metaResult, defaults.content)) {
-      clearRunSave(effectiveStorage);
+      if (metaAuthoritativelyVerified) {
+        if (effectiveStorage !== undefined && effectiveStorage !== null) {
+          clearRunSave(effectiveStorage);
+        }
+      } else {
+        protectUnverifiedRun = true;
+      }
       crossSlotRunDegraded = true;
       return null;
     }
@@ -3422,7 +3463,7 @@ export function resolveBootPlan(
     initialCodex: healedInitialCodex,
     initialUnlockedRelicIds: metaData?.unlockedRelicIds,
     metaLoaded: metaData !== null,
-    persistRun,
+    persistRun: persistRun && !protectUnverifiedRun,
     persistMeta,
     notice,
   };
