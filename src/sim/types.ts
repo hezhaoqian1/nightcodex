@@ -380,6 +380,8 @@ export interface PactBreakdown {
   readonly weaknessBp: number;
   readonly sameClanBp: number;
   readonly hostilityPenaltyBp: number;
+  /** Net integer basis-point pact modifier from active relics (`on_pact_calc` `modify_pact_bp`) and active ally affixes (`pactBonusBp`), clamped to `-5000..5000`; omitted when `0` to keep zero-bonus `stateHash` identical. */
+  readonly bonusBp?: number;
 }
 
 export interface PactFactors {
@@ -497,6 +499,12 @@ export type Input =
   | { readonly type: 'interact' }
   | { readonly type: 'use_skill'; readonly skillIndex: number; readonly targetIndex?: number }
   | { readonly type: 'switch_active'; readonly memberIndex: number }
+  /**
+   * Attempts a pact with a living enemy in battle.
+   * When the party is full (3/3), `replaceSlotIndex` selects bench/fainted slot `0..2` to replace,
+   * `-1` explicitly performs a Codex-only bind keeping all 3 squad members untouched, and `undefined`
+   * uses the default auto-replace priority rule.
+   */
   | { readonly type: 'attempt_pact'; readonly targetIndex?: number; readonly replaceSlotIndex?: number }
   | { readonly type: 'flee' }
   | { readonly type: 'choose_reward'; readonly optionIndex: number }
