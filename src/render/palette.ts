@@ -138,6 +138,10 @@ export function withAlpha(hex: string, alpha: number): string {
   const cacheKey = `${hex}|${clampedFixed}`;
   const cached = WITH_ALPHA_CACHE.get(cacheKey);
   if (cached !== undefined) {
+    if (WITH_ALPHA_CACHE.size > 1) {
+      WITH_ALPHA_CACHE.delete(cacheKey);
+      WITH_ALPHA_CACHE.set(cacheKey, cached);
+    }
     return cached;
   }
   const { r, g, b } = hexToRgb(hex);
