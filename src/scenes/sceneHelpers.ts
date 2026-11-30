@@ -2515,7 +2515,7 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
   let y = Math.max(minY, Math.min(maxY, desiredY));
 
   const minX = VIEWPORT.safePadding;
-  let rightSafeLimit = y < 328 ? vw - 236 : vw - VIEWPORT.safePadding;
+  let rightSafeLimit = y < 356 ? vw - 236 : vw - VIEWPORT.safePadding;
   let maxX = Math.max(minX, rightSafeLimit - pillW);
   let x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
 
@@ -2536,7 +2536,7 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
           ? belowRoamerY
           : 210;
       y = Math.min(maxY, Math.max(210, candidateY));
-      rightSafeLimit = y < 328 ? vw - 236 : vw - VIEWPORT.safePadding;
+      rightSafeLimit = y < 356 ? vw - 236 : vw - VIEWPORT.safePadding;
       maxX = Math.max(minX, rightSafeLimit - pillW);
       x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
     }

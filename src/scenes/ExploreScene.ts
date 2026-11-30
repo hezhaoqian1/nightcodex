@@ -877,6 +877,8 @@ export class ExploreScene extends Phaser.Scene {
   private cachedRoamerScoutTileKey = '';
   private cachedRoamerScoutModalOpen = false;
   private cachedRoamerScout: NearbyRoamerScoutView | null = null;
+  private cachedFallbackTurnOrderBattle: BattleView | null = null;
+  private cachedFallbackTurnOrder: readonly TurnOrderSlotView[] = [];
   private pendingBattleStartFeedback: {
     readonly state: RunState;
     readonly vm: UiViewModel;
@@ -4144,9 +4146,14 @@ export class ExploreScene extends Phaser.Scene {
     const hasWallBump = entranceOpts === undefined && this.playerWallBump !== null;
     const renderPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
     const cameraPos: Point2D = entranceOpts?.cameraOverride ?? renderPos;
-    const hasAdjacentEncounter = visibleSprites.some(
-      (enc) => manhattan(enc.pos, playerPos) <= 1,
-    );
+    let hasAdjacentEncounter = false;
+    for (let i = 0; i < visibleSprites.length; i += 1) {
+      const enc = visibleSprites[i];
+      if (enc !== undefined && manhattan(enc.pos, playerPos) <= 1) {
+        hasAdjacentEncounter = true;
+        break;
+      }
+    }
 
     drawDungeonViewport(ctx, activeDungeonView, width, height, animTime, {
       skipPlayerToken: hasAdjacentEncounter || isStepGliding || hasWallBump,
@@ -5019,20 +5026,14 @@ export class ExploreScene extends Phaser.Scene {
     }
     let backSnipeEntry: PositionedBattleUnit | null = null;
     let frontTargetEntry: PositionedBattleUnit | null = null;
-    const canShowReticle = (entry: PositionedBattleUnit): boolean => {
-      if (entrance === null) {
-        return true;
-      }
-      if (entrance.plateAlpha <= 0.01) {
-        return false;
-      }
-      const slideX = entry.isFront ? entrance.foeSlideX : entrance.foeBackSlideX;
-      return Math.abs(slideX) <= 4;
-    };
+    const foeBackReticleReady =
+      entrance === null || (entrance.plateAlpha > 0.01 && Math.abs(entrance.foeBackSlideX) <= 4);
+    const foeFrontReticleReady =
+      entrance === null || (entrance.plateAlpha > 0.01 && Math.abs(entrance.foeSlideX) <= 4);
     for (let i = 0; i < foes.length; i += 1) {
       const entry = foes[i];
       if (!entry || entry.isFront) continue;
-      const reticleReady = canShowReticle(entry);
+      const reticleReady = foeBackReticleReady;
       const isTargeted =
         reticleReady &&
         selectedTargetIdx >= 0 &&
@@ -5075,7 +5076,7 @@ export class ExploreScene extends Phaser.Scene {
     for (let i = 0; i < foes.length; i += 1) {
       const entry = foes[i];
       if (!entry || !entry.isFront) continue;
-      const reticleReady = canShowReticle(entry);
+      const reticleReady = foeFrontReticleReady;
       const isTargeted =
         reticleReady &&
         selectedTargetIdx >= 0 &&
@@ -5136,16 +5137,23 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
 
+      const intents = battle.enemyIntents;
       for (let i = 0; i < foes.length; i += 1) {
         const entry = foes[i];
         if (!entry || entry.isFront) continue;
         if (this.boundOutroUnitIds.has(entry.unit.instanceId)) continue;
         const isTargeted =
           selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
-        const backIntent =
-          entry.unit.hp > 0
-            ? (battle.enemyIntents?.find((it) => it.actorUid === entry.unit.instanceId) ?? null)
-            : null;
+        let backIntent: EnemyIntentView | null = null;
+        if (entry.unit.hp > 0 && intents !== undefined) {
+          for (let j = 0; j < intents.length; j += 1) {
+            const it = intents[j];
+            if (it !== undefined && it.actorUid === entry.unit.instanceId) {
+              backIntent = it;
+              break;
+            }
+          }
+        }
         this.drawBackFoeMiniPlate(ctx, entry.unit, entry.pos, backIntent, isTargeted);
       }
 
@@ -5162,12 +5170,19 @@ export class ExploreScene extends Phaser.Scene {
         }
         const isPrimaryTargeted =
           selectedTargetIdx >= 0 && primaryFoeSlotIdx === selectedTargetIdx && primaryFoe.hp > 0;
-        const leadIntent =
-          primaryFoe.hp > 0
-            ? (battle.enemyIntents?.find((it) => it.actorUid === primaryFoe.instanceId) ??
-              battle.enemyIntents?.[0] ??
-              null)
-            : null;
+        let leadIntent: EnemyIntentView | null = null;
+        if (primaryFoe.hp > 0 && intents !== undefined) {
+          for (let j = 0; j < intents.length; j += 1) {
+            const it = intents[j];
+            if (it !== undefined && it.actorUid === primaryFoe.instanceId) {
+              leadIntent = it;
+              break;
+            }
+          }
+          if (leadIntent === null) {
+            leadIntent = intents[0] ?? null;
+          }
+        }
         const effectiveHostility =
           battle.binding?.targetInstanceId === primaryFoe.instanceId &&
           battle.binding.effectiveHostility !== undefined
@@ -6113,37 +6128,55 @@ export class ExploreScene extends Phaser.Scene {
     const anchor = BATTLE_FIXED_ANCHORS.turnOrderRail;
     const isBoss = battle.isBoss === true || primaryFoe?.isBoss === true;
     const enrageStacks = safeInt(battle.enemyEnrageStacks ?? 0, 0);
-    const turnOrder: readonly TurnOrderSlotView[] =
-      battle.turnOrder && battle.turnOrder.length > 0
-        ? battle.turnOrder
-        : [
-            ...battle.allies
-              .filter((u) => u.isActive && u.hp > 0)
-              .map((u) => ({
-                instanceId: u.instanceId,
-                speciesId: u.speciesId,
-                name: u.name,
-                side: 'ally' as const,
-                clan: u.clan,
-                element: u.element,
-                isCurrent: true,
-                ...(u.spd !== undefined ? { spd: u.spd } : {}),
-              })),
-            ...battle.foes
-              .filter((u) => u.hp > 0)
-              .map((u) => ({
-                instanceId: u.instanceId,
-                speciesId: u.speciesId,
-                name: u.name,
-                side: 'foe' as const,
-                clan: u.clan,
-                element: u.element,
-                isCurrent: false,
-                ...(u.spd !== undefined ? { spd: u.spd } : {}),
-              })),
-          ];
+    let turnOrder: readonly TurnOrderSlotView[];
+    if (battle.turnOrder && battle.turnOrder.length > 0) {
+      turnOrder = battle.turnOrder;
+    } else if (this.cachedFallbackTurnOrderBattle === battle) {
+      turnOrder = this.cachedFallbackTurnOrder;
+    } else {
+      const built: TurnOrderSlotView[] = [];
+      for (let i = 0; i < battle.allies.length; i += 1) {
+        const u = battle.allies[i];
+        if (u !== undefined && u.isActive && u.hp > 0) {
+          built.push({
+            instanceId: u.instanceId,
+            speciesId: u.speciesId,
+            name: u.name,
+            side: 'ally',
+            clan: u.clan,
+            element: u.element,
+            isCurrent: true,
+            ...(u.spd !== undefined ? { spd: u.spd } : {}),
+          });
+        }
+      }
+      for (let i = 0; i < battle.foes.length; i += 1) {
+        const u = battle.foes[i];
+        if (u !== undefined && u.hp > 0) {
+          built.push({
+            instanceId: u.instanceId,
+            speciesId: u.speciesId,
+            name: u.name,
+            side: 'foe',
+            clan: u.clan,
+            element: u.element,
+            isCurrent: false,
+            ...(u.spd !== undefined ? { spd: u.spd } : {}),
+          });
+        }
+      }
+      this.cachedFallbackTurnOrderBattle = battle;
+      this.cachedFallbackTurnOrder = built;
+      turnOrder = built;
+    }
 
-    const showSpd = turnOrder.some((slot) => slot.spd !== undefined);
+    let showSpd = false;
+    for (let i = 0; i < turnOrder.length; i += 1) {
+      if (turnOrder[i]?.spd !== undefined) {
+        showSpd = true;
+        break;
+      }
+    }
     const slotStride = showSpd ? 84 : 40;
     const slotsWidth = Math.max(1, turnOrder.length) * slotStride - (showSpd ? 14 : 0);
     const turnLabel = `第 ${safeInt(battle.turn, 1)} 回合`;
@@ -6919,6 +6952,8 @@ export class ExploreScene extends Phaser.Scene {
     this.cachedRoamerScoutTileKey = '';
     this.cachedRoamerScoutModalOpen = false;
     this.cachedRoamerScout = null;
+    this.cachedFallbackTurnOrderBattle = null;
+    this.cachedFallbackTurnOrder = [];
     if (this.stageCtx !== null) {
       fontTextWidthCacheByCtx.delete(this.stageCtx);
     }

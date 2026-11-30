@@ -85,17 +85,33 @@ function resolveLineWidth(size: number, options?: EmblemOptions): number {
   return Math.max(1.5, size * 0.095);
 }
 
-function withEmblemContext(
+const EMPTY_LINE_DASH: number[] = [];
+const SIGN_PAIR = [-1, 1] as const;
+
+interface MutableDrawMetrics {
+  r: number;
+  lw: number;
+  primary: string;
+  monochrome: boolean;
+}
+
+const SCRATCH_EMBLEM_METRICS: MutableDrawMetrics = {
+  r: 0,
+  lw: 0,
+  primary: PALETTE.textPrimary,
+  monochrome: false,
+};
+
+function beginEmblemContext(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   size: number,
   defaultColor: string,
   options: EmblemOptions | undefined,
-  draw: (metrics: DrawMetrics) => void,
-): void {
+): boolean {
   if (!isDrawable(cx, cy, size)) {
-    return;
+    return false;
   }
 
   const monochrome = options?.monochrome === true;
@@ -103,22 +119,23 @@ function withEmblemContext(
   const lw = resolveLineWidth(size, options);
   const r = size * 0.42;
 
+  SCRATCH_EMBLEM_METRICS.r = r;
+  SCRATCH_EMBLEM_METRICS.lw = lw;
+  SCRATCH_EMBLEM_METRICS.primary = primary;
+  SCRATCH_EMBLEM_METRICS.monochrome = monochrome;
+
   ctx.save();
-  try {
-    ctx.translate(cx, cy);
-    ctx.strokeStyle = primary;
-    ctx.fillStyle = primary;
-    ctx.lineWidth = lw;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'miter';
-    ctx.miterLimit = 2.6;
-    if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash([]);
-    }
-    draw({ r, lw, primary, monochrome });
-  } finally {
-    ctx.restore();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = primary;
+  ctx.fillStyle = primary;
+  ctx.lineWidth = lw;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'miter';
+  ctx.miterLimit = 2.6;
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash(EMPTY_LINE_DASH);
   }
+  return true;
 }
 
 function traceDiamond(
@@ -148,7 +165,12 @@ export function drawClanEmblem(
 ): void {
   const defaultColor = CLAN_COLORS[clan] ?? PALETTE.textPrimary;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+  if (!beginEmblemContext(ctx, cx, cy, size, defaultColor, options)) {
+    return;
+  }
+  const r = SCRATCH_EMBLEM_METRICS.r;
+  const lw = SCRATCH_EMBLEM_METRICS.lw;
+  try {
     switch (clan) {
       case 'corrode': {
         // Split opposing crescent arcs with a wide erosion cleft on the right
@@ -202,7 +224,8 @@ export function drawClanEmblem(
         ctx.lineWidth = Math.max(1.2, lw * 0.85);
 
         if (isSmall) {
-          for (const dir of [-1, 1] as const) {
+          for (let i = 0; i < SIGN_PAIR.length; i += 1) {
+            const dir = SIGN_PAIR[i]!;
             ctx.beginPath();
             ctx.moveTo(dir * tabX, -tabHalfH);
             ctx.lineTo(dir * tabX, tabHalfH);
@@ -211,7 +234,8 @@ export function drawClanEmblem(
         } else {
           const notchOut = 1.04 * r;
           const notchY = 0.18 * r;
-          for (const dir of [-1, 1] as const) {
+          for (let i = 0; i < SIGN_PAIR.length; i += 1) {
+            const dir = SIGN_PAIR[i]!;
             ctx.beginPath();
             ctx.moveTo(dir * tabX, -tabHalfH);
             ctx.lineTo(dir * tabX, -notchY);
@@ -306,7 +330,9 @@ export function drawClanEmblem(
       default:
         assertNever(clan);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }
 
 /**
@@ -322,7 +348,12 @@ export function drawElementEmblem(
 ): void {
   const defaultColor = ELEMENT_COLORS[element] ?? PALETTE.textPrimary;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+  if (!beginEmblemContext(ctx, cx, cy, size, defaultColor, options)) {
+    return;
+  }
+  const r = SCRATCH_EMBLEM_METRICS.r;
+  const lw = SCRATCH_EMBLEM_METRICS.lw;
+  try {
     switch (element) {
       case 'metal': {
         // Sharp faceted vertical blade-diamond with crisp cross-guard notch.
@@ -555,7 +586,9 @@ export function drawElementEmblem(
       default:
         assertNever(element);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }
 
 /**
@@ -576,7 +609,14 @@ export function drawRoomMarker(
 
   const defaultColor = ROOM_MARKER_COLORS[marker] ?? PALETTE.textPrimary;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw, primary, monochrome }) => {
+  if (!beginEmblemContext(ctx, cx, cy, size, defaultColor, options)) {
+    return;
+  }
+  const r = SCRATCH_EMBLEM_METRICS.r;
+  const lw = SCRATCH_EMBLEM_METRICS.lw;
+  const primary = SCRATCH_EMBLEM_METRICS.primary;
+  const monochrome = SCRATCH_EMBLEM_METRICS.monochrome;
+  try {
     switch (marker) {
       case 'entrance': {
         // Square-lintel Eastern stone gate (distinct from curved exit stair arch even at 12px).
@@ -735,7 +775,9 @@ export function drawRoomMarker(
       default:
         assertNever(marker);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }
 
 /**
@@ -752,7 +794,12 @@ export function drawStatusGlyph(
 ): void {
   const defaultColor = STATUS_GLYPH_COLORS[kind] ?? PALETTE.textPrimary;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+  if (!beginEmblemContext(ctx, cx, cy, size, defaultColor, options)) {
+    return;
+  }
+  const r = SCRATCH_EMBLEM_METRICS.r;
+  const lw = SCRATCH_EMBLEM_METRICS.lw;
+  try {
     switch (kind) {
       case 'shield': {
         // Hexagonal jade ward buckler with vertical central rib.
@@ -869,7 +916,9 @@ export function drawStatusGlyph(
       default:
         assertNever(kind);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }
 
 const RELIC_CATEGORY_COLORS: Readonly<Record<RelicCategory, string>> = {
@@ -892,7 +941,12 @@ export function drawRelicCategoryEmblem(
 ): void {
   const defaultColor = RELIC_CATEGORY_COLORS[category] ?? PALETTE.textPrimary;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+  if (!beginEmblemContext(ctx, cx, cy, size, defaultColor, options)) {
+    return;
+  }
+  const r = SCRATCH_EMBLEM_METRICS.r;
+  const lw = SCRATCH_EMBLEM_METRICS.lw;
+  try {
     switch (category) {
       case 'combat': {
         // Upright carved ritual blade with crossguard (1-bit clear weapon silhouette, never mistaken for "×")
@@ -960,5 +1014,7 @@ export function drawRelicCategoryEmblem(
       default:
         assertNever(category);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }

@@ -147,31 +147,79 @@ export function mountShrineOfferModal(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (!openState || destroyed || event.key !== 'Tab') {
+    if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    const focusables = getModalFocusables();
-    if (focusables.length === 0) {
-      event.preventDefault();
-      dialog.focus?.();
+    if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    if (!first || !last) {
-      return;
-    }
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    const activeIndex = focusables.indexOf(active as HTMLButtonElement);
-    const insideModal = activeIndex >= 0 || active === dialog;
-    if (event.shiftKey) {
-      if (!insideModal || active === first || active === dialog) {
+
+    const code = event.code ?? '';
+    const key = event.key ?? '';
+
+    if (key === 'Tab' || code === 'Tab') {
+      const focusables = getModalFocusables();
+      if (focusables.length === 0) {
         event.preventDefault();
-        last.focus?.();
+        dialog.focus?.();
+        return;
       }
-    } else if (!insideModal || active === last) {
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        return;
+      }
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const activeIndex = focusables.indexOf(active as HTMLButtonElement);
+      const insideModal = activeIndex >= 0 || active === dialog;
+      if (event.shiftKey) {
+        if (!insideModal || active === first || active === dialog) {
+          event.preventDefault();
+          last.focus?.();
+        }
+      } else if (!insideModal || active === last) {
+        event.preventDefault();
+        first.focus?.();
+      }
+      return;
+    }
+
+    if (event.repeat) {
+      return;
+    }
+
+    const optionCount = currentCardButtons.length;
+    if ((code === 'Digit1' || code === 'Numpad1' || key === '1') && optionCount >= 1) {
       event.preventDefault();
-      first.focus?.();
+      event.stopPropagation?.();
+      callbacks.onPick(0);
+      return;
+    }
+    if ((code === 'Digit2' || code === 'Numpad2' || key === '2') && optionCount >= 2) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      callbacks.onPick(1);
+      return;
+    }
+    if ((code === 'Digit3' || code === 'Numpad3' || key === '3') && optionCount >= 3) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      callbacks.onPick(2);
+      return;
+    }
+    if (
+      code === 'Digit0' ||
+      code === 'Numpad0' ||
+      key === '0' ||
+      code === 'KeyS' ||
+      key === 's' ||
+      key === 'S' ||
+      code === 'Escape' ||
+      key === 'Escape'
+    ) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      callbacks.onSkip();
     }
   };
 
