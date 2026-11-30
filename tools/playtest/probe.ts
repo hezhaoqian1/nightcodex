@@ -54,6 +54,7 @@ export interface BlitStatus {
 
 export interface BattleEntryMetric {
   readonly battleIndex: number;
+  readonly segmentBattleIndex?: number;
   readonly floor: number;
   readonly isBoss: boolean;
   readonly speciesId: string;
@@ -151,6 +152,8 @@ export interface BaseCampRosterCardSnapshot {
   readonly speciesId: string;
   readonly disabled: boolean;
   readonly justUnlocked: boolean;
+  readonly quickSwap: boolean;
+  readonly actionHintText: string;
 }
 
 export interface BaseCampSnapshot {
@@ -1407,11 +1410,18 @@ export async function readBaseCampSnapshot(page: CdpPage): Promise<BaseCampSnaps
     const rosterUnlockedCards = Array.from(
       document.querySelectorAll('button.nc-starter-card--unlocked[data-species-id]'),
     )
-      .map((btn) => ({
-        speciesId: String((btn.dataset && btn.dataset.speciesId) || ''),
-        disabled: Boolean(btn.disabled),
-        justUnlocked: btn.classList.contains('nc-starter-card--just-unlocked'),
-      }))
+      .map((btn) => {
+        const hintEl = btn.querySelector('.nc-starter-action-hint');
+        return {
+          speciesId: String((btn.dataset && btn.dataset.speciesId) || ''),
+          disabled: Boolean(btn.disabled),
+          justUnlocked: btn.classList.contains('nc-starter-card--just-unlocked'),
+          quickSwap:
+            btn.getAttribute('data-quick-swap') === 'true' ||
+            btn.classList.contains('nc-starter-card--quick-swap'),
+          actionHintText: hintEl ? String(hintEl.textContent || '').trim() : '',
+        };
+      })
       .filter((c) => c.speciesId.length > 0);
     const unlockedNonSelectedStarterIds = rosterUnlockedCards.map((c) => c.speciesId);
 
@@ -1654,6 +1664,7 @@ export function aggregateProbeTelemetry(
     for (const entry of seg.battleEntries) {
       battleEntries.push({
         ...entry,
+        segmentBattleIndex: entry.segmentBattleIndex ?? entry.battleIndex,
         battleIndex: battleEntries.length + 1,
       });
     }

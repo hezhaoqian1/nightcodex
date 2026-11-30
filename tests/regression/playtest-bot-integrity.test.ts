@@ -1,24 +1,67 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../../src/data/content-pack';
+import { BATTLE_ENTRANCE_MS, BattleEntranceDirector } from '../../src/render/battleEntrance';
+import {
+  META_SCHEMA_VERSION,
+  computeMetaHash,
+  createDefaultMetaProgress,
+  evaluateMetaProgress,
+  loadRunSave,
+  saveRunState,
+  type MetaProgress,
+  type MetaSavePayload,
+  type MetaUnlockNotice,
+  type StorageLike,
+} from '../../src/save/storage';
 import type {
   BattleState,
   CreatureInstance,
   DungeonFloor,
   PactConditionDef,
+  RelicDef,
   RunState,
   TileKind,
 } from '../../src/sim/index';
-import { CdpBrowserClient, CdpPage } from '../../tools/playtest/cdp';
+import {
+  buildExpectedPreRunBaseline,
+  chooseBaseCampSquadEditPlan,
+  deriveExpectedEmbarkSeed,
+  validateBaseCampHarvestPersistence,
+  validatePostReloadRunSave,
+  validateRunPreRunBaseline,
+  validateSettlementUnlockContracts,
+} from '../../tools/playtest/campaign';
+import {
+  CdpBrowserClient,
+  CdpPage,
+  LOW_HZ_NON_COMPARABLE_TAG,
+  attachMeasuredHzToEnvironment,
+  type PlaytestEnvironmentInfo,
+} from '../../tools/playtest/cdp';
 import {
   evaluateMotionPresetVerification,
+  resolveBattleEntranceTimings,
+  toReloadSegmentMetrics,
   validateBattleEntries,
 } from '../../tools/playtest/playthrough';
 import {
   PASSIVE_PROBE_SCRIPT,
+  aggregateProbeTelemetry,
   type BattleEntryMetric,
   type BattleEntryStatus,
   type DomSnapshot,
+  type FramePacingSummary,
+  type ProbeTelemetrySegment,
+  type SettlementSnapshot,
 } from '../../tools/playtest/probe';
+import {
+  formatEnvironmentLine,
+  formatFramePacingLine,
+  formatPlaythroughIntegrityLine,
+  formatReloadSegmentsLine,
+  formatWalkBurstHeaderLine,
+  validateCampaignCrossMotionBattleEntries,
+} from '../../tools/playtest/run';
 import {
   BattleUiMirror,
   chooseBestShrineOptionIndex,
@@ -26,6 +69,7 @@ import {
   decideBattleAction,
   decideExploreAction,
   findFloor1WalkCorridor,
+  resolveBackRowDamageMultiplier,
   verifyDomMatchesShadow,
 } from '../../tools/playtest/strategy';
 
@@ -473,35 +517,131 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
     });
   });
 
-  describe('[P1] 1.4 Shrine downside scoring & Floor 5 post-boss encounter avoidance', () => {
-    it('penalizes severe downsides across all downside ops and zero-synergy clan/element filters', () => {
+  describe('[P1] 1.4 Shrine downside scoring (#10 synthetic fixtures) & Floor 5 post-boss encounter avoidance', () => {
+    function makeSyntheticRelic(id: string, overrides?: Partial<RelicDef>): RelicDef {
+      return {
+        id,
+        name: id,
+        description: `Synthetic fixture ${id}`,
+        category: 'combat',
+        rarity: 'common',
+        synergyTags: [],
+        upsideSummary: 'upside',
+        downsideSummary: 'downside',
+        effects: [],
+        ...overrides,
+      };
+    }
+
+    function makeRelicMap(relics: readonly RelicDef[]): ReadonlyMap<string, RelicDef> {
+      return new Map(relics.map((r) => [r.id, r]));
+    }
+
+    it('#10 penalizes severe downsides across all downside ops and zero-synergy clan/element filters using synthetic RelicDef fixtures', () => {
       const party = createShadowRun(42, 5).party.members; // echo/metal, corrode/wood, ember/fire
 
       // 1. Severe negative bond rate (-24%) vs mild (-1%)
-      expect(chooseBestShrineOptionIndex(['relic_ember_wick', 'relic_echo_bell'], party)).toBe(1);
-
-      // 2. Severe incoming damage penalty (+10% incoming) vs mild floor heal (-4%)
-      expect(chooseBestShrineOptionIndex(['relic_cinder_flint', 'relic_jade_peg'], party)).toBe(1);
-
-      // 3. Zero-synergy clanFilter (seal) + -10% max HP vs universal dungeon relic
-      expect(chooseBestShrineOptionIndex(['relic_bronze_clepsydra', 'relic_mist_clasp'], party)).toBe(
+      const pactMap = makeRelicMap([
+        makeSyntheticRelic('syn_pact_severe', {
+          effects: [{ hook: 'on_hit', op: { op: 'add_damage_bp', value: 1200 } }],
+          downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -2400 } },
+        }),
+        makeSyntheticRelic('syn_pact_mild', {
+          effects: [{ hook: 'on_hit', op: { op: 'add_damage_bp', value: 1200 } }],
+          downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -100 } },
+        }),
+      ]);
+      expect(chooseBestShrineOptionIndex(['syn_pact_severe', 'syn_pact_mild'], party, pactMap)).toBe(
         1,
       );
 
+      // 2. Severe incoming damage penalty (+10% incoming) vs mild floor heal
+      const incomingMap = makeRelicMap([
+        makeSyntheticRelic('syn_fragile', {
+          effects: [{ hook: 'on_hit', op: { op: 'add_damage_bp', value: 1500 } }],
+          downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1000 } },
+        }),
+        makeSyntheticRelic('syn_steady_heal', {
+          effects: [{ hook: 'on_floor_enter', op: { op: 'heal_hp_bp', target: 'party', value: 800 } }],
+          downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', target: 'self', value: 400 } },
+        }),
+      ]);
+      expect(
+        chooseBestShrineOptionIndex(['syn_fragile', 'syn_steady_heal'], party, incomingMap),
+      ).toBe(1);
+
+      // 3. Zero-synergy clanFilter (seal) + -10% max HP vs universal dungeon relic
+      const clanMap = makeRelicMap([
+        makeSyntheticRelic('syn_seal_only', {
+          effects: [
+            {
+              hook: 'on_battle_start',
+              clanFilter: 'seal',
+              op: { op: 'add_shield', target: 'self', amount: 14 },
+            },
+          ],
+          downside: { hook: 'on_battle_start', op: { op: 'modify_max_hp_bp', value: -1000 } },
+        }),
+        makeSyntheticRelic('syn_univ_dungeon', {
+          category: 'dungeon',
+          effects: [{ hook: 'on_battle_start', op: { op: 'gain_charge', target: 'self', amount: 1 } }],
+        }),
+      ]);
+      expect(
+        chooseBestShrineOptionIndex(['syn_seal_only', 'syn_univ_dungeon'], party, clanMap),
+      ).toBe(1);
+
       // 4. Zero-synergy elementFilter (water) vs matching elementFilter (wood)
-      expect(chooseBestShrineOptionIndex(['relic_abyss_inkstone', 'relic_wither_staff'], party)).toBe(
+      const elemMap = makeRelicMap([
+        makeSyntheticRelic('syn_water_only', {
+          effects: [
+            {
+              hook: 'on_hit',
+              elementFilter: 'water',
+              op: { op: 'add_damage_bp', value: 2000 },
+            },
+          ],
+        }),
+        makeSyntheticRelic('syn_wood_match', {
+          effects: [
+            {
+              hook: 'on_hit',
+              elementFilter: 'wood',
+              op: { op: 'add_damage_bp', value: 2000 },
+            },
+          ],
+        }),
+      ]);
+      expect(chooseBestShrineOptionIndex(['syn_water_only', 'syn_wood_match'], party, elemMap)).toBe(
         1,
       );
 
       // 5. Severe negative damage penalty (-17% direct damage) vs mild hostility calm relic
-      expect(chooseBestShrineOptionIndex(['relic_vermilion_cord', 'relic_blunt_chisel'], party)).toBe(
-        1,
-      );
+      const dmgDownMap = makeRelicMap([
+        makeSyntheticRelic('syn_dmg_down', {
+          category: 'pact',
+          effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
+          downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1700 } },
+        }),
+        makeSyntheticRelic('syn_calm', {
+          category: 'pact',
+          effects: [{ hook: 'on_battle_start', op: { op: 'modify_hostility', delta: -12 } }],
+        }),
+      ]);
+      expect(chooseBestShrineOptionIndex(['syn_dmg_down', 'syn_calm'], party, dmgDownMap)).toBe(1);
 
-      // 6. Severe positive hostility (+18 hostility) vs mild start-charge dungeon relic
-      expect(chooseBestShrineOptionIndex(['relic_cold_iron_awl', 'relic_night_oil_lamp'], party)).toBe(
-        1,
-      );
+      // 6. Severe positive hostility (+18 hostility) vs start-charge dungeon relic
+      const hostMap = makeRelicMap([
+        makeSyntheticRelic('syn_enrage', {
+          effects: [{ hook: 'on_hit', op: { op: 'add_damage_bp', value: 1400 } }],
+          downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 18 } },
+        }),
+        makeSyntheticRelic('syn_charge', {
+          category: 'dungeon',
+          effects: [{ hook: 'on_battle_start', op: { op: 'gain_charge', target: 'self', amount: 1 } }],
+        }),
+      ]);
+      expect(chooseBestShrineOptionIndex(['syn_enrage', 'syn_charge'], party, hostMap)).toBe(1);
     });
 
     it('detours around a non-boss encounter on the shortest path to unlocked Floor 5 stairs', () => {
@@ -531,53 +671,166 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
     });
   });
 
-  describe('[P1] #5 Shrine upside ops & shrine_skip (Digit0)', () => {
-    it('prefers relic_hush_talisman (universal +2 weakness) over relic_dew_cup', () => {
-      const party = createShadowRun(42, 5).party.members;
-      expect(chooseBestShrineOptionIndex(['relic_hush_talisman', 'relic_dew_cup'], party)).toBe(0);
-    });
-
-    it('returns -1 and emits Digit0 (shrine_skip) when all 3 relics are zero-synergy net-harmful (< 45)', () => {
-      const base = createShadowRun(42, 5);
-      const harmfulOffer = [
-        'relic_bronze_clepsydra',
-        'relic_abyss_inkstone',
-        'relic_ruin_pestle',
-      ] as const;
-
-      expect(chooseBestShrineOptionIndex(harmfulOffer, base.party.members)).toBe(-1);
-
-      const shrineState: RunState = {
-        ...base,
-        phase: 'explore',
-        pendingShrineOffer: {
-          shrineId: 'shrine_harmful_test',
-          relicIds: [...harmfulOffer],
-        },
+  describe('[P1] #5/#10 Shrine upside ops, skip threshold & live CONTENT_PACK smoke check', () => {
+    function makeSynRelic(id: string, overrides?: Partial<RelicDef>): RelicDef {
+      return {
+        id,
+        name: id,
+        description: `Synthetic fixture ${id}`,
+        category: 'pact',
+        rarity: 'common',
+        synergyTags: [],
+        upsideSummary: 'upside',
+        downsideSummary: 'downside',
+        effects: [],
+        ...overrides,
       };
-      const plan = decideExploreAction(shrineState, {
-        stepsOnFloor: 5,
-        battlesOnFloor: 0,
-      });
-      expect(plan.keys).toEqual(['Digit0']);
-      expect(plan.simInput).toEqual({ type: 'choose_reward', optionIndex: -1 });
-      expect(plan.reason).toBe('shrine_skip');
-    });
+    }
 
-    it('[P2-7] does not skip universal pact relic_vermilion_cord and penalizes negative visionRadiusDelta', () => {
+    it('#10 scores universal weakness upside, net-harmful skip (<45), pact floor (>=45), and negative visionRadiusDelta using synthetic RelicDef fixtures', () => {
       const party = createShadowRun(42, 5).party.members;
 
-      // Universal +18% bond rate / -17% direct damage must score >= 45 (not skipped as net-harmful!).
-      expect(chooseBestShrineOptionIndex(['relic_vermilion_cord'], party)).toBe(0);
+      // 1. Universal +2 weakness upside beats modest heal upside
+      const upsideMap = new Map<string, RelicDef>([
+        [
+          'syn_weak2',
+          makeSynRelic('syn_weak2', {
+            effects: [
+              { hook: 'on_battle_start', op: { op: 'apply_weakness', target: 'enemy', stacks: 2 } },
+            ],
+          }),
+        ],
+        [
+          'syn_small_heal',
+          makeSynRelic('syn_small_heal', {
+            effects: [
+              { hook: 'on_floor_enter', op: { op: 'heal_hp_bp', target: 'party', value: 600 } },
+            ],
+          }),
+        ],
+      ]);
+      expect(chooseBestShrineOptionIndex(['syn_weak2', 'syn_small_heal'], party, upsideMap)).toBe(0);
+
+      // 2. All 3 zero-synergy net-harmful relics (< 45) -> returns -1 (skip)
+      const harmfulMap = new Map<string, RelicDef>([
+        [
+          'syn_harm_1',
+          makeSynRelic('syn_harm_1', {
+            effects: [
+              {
+                hook: 'on_battle_start',
+                clanFilter: 'seal',
+                op: { op: 'add_shield', target: 'self', amount: 10 },
+              },
+            ],
+            downside: { hook: 'on_battle_start', op: { op: 'modify_max_hp_bp', value: -1200 } },
+          }),
+        ],
+        [
+          'syn_harm_2',
+          makeSynRelic('syn_harm_2', {
+            effects: [
+              {
+                hook: 'on_hit',
+                elementFilter: 'water',
+                op: { op: 'add_damage_bp', value: 1500 },
+              },
+            ],
+            downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1000 } },
+          }),
+        ],
+        [
+          'syn_harm_3',
+          makeSynRelic('syn_harm_3', {
+            effects: [
+              {
+                hook: 'on_hit',
+                elementFilter: 'earth',
+                op: { op: 'add_damage_bp', value: 1200 },
+              },
+            ],
+            downside: { hook: 'on_battle_start', op: { op: 'modify_hostility', delta: 15 } },
+          }),
+        ],
+      ]);
       expect(
-        chooseBestShrineOptionIndex(
-          ['relic_vermilion_cord', 'relic_bronze_clepsydra', 'relic_abyss_inkstone'],
-          party,
-        ),
+        chooseBestShrineOptionIndex(['syn_harm_1', 'syn_harm_2', 'syn_harm_3'], party, harmfulMap),
+      ).toBe(-1);
+
+      // 3. Universal +18% bond rate / -17% direct damage stays >= 45 (not skipped) and beats net-harmful options
+      const pactCordMap = new Map<string, RelicDef>([
+        [
+          'syn_pact_cord',
+          makeSynRelic('syn_pact_cord', {
+            category: 'pact',
+            effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1800 } }],
+            downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -1700 } },
+          }),
+        ],
+        ...harmfulMap,
+      ]);
+      expect(chooseBestShrineOptionIndex(['syn_pact_cord'], party, pactCordMap)).toBe(0);
+      expect(
+        chooseBestShrineOptionIndex(['syn_pact_cord', 'syn_harm_1', 'syn_harm_2'], party, pactCordMap),
       ).toBe(0);
 
-      // relic_oath_snare has visionRadiusDelta=-1 (-12 penalty), lowering its score below relic_well_chime!
-      expect(chooseBestShrineOptionIndex(['relic_oath_snare', 'relic_well_chime'], party)).toBe(1);
+      // 4. Negative dungeonMod.visionRadiusDelta (-1 -> -12 penalty) lowers score below otherwise equivalent relic
+      const visionMap = new Map<string, RelicDef>([
+        [
+          'syn_vision_minus1',
+          makeSynRelic('syn_vision_minus1', {
+            effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1000 } }],
+            dungeonMod: { visionRadiusDelta: -1 },
+          }),
+        ],
+        [
+          'syn_vision_neutral',
+          makeSynRelic('syn_vision_neutral', {
+            effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1000 } }],
+          }),
+        ],
+      ]);
+      expect(
+        chooseBestShrineOptionIndex(['syn_vision_minus1', 'syn_vision_neutral'], party, visionMap),
+      ).toBe(1);
+    });
+
+    it('#10 live CONTENT_PACK smoke check: chooses valid index and emits Digit0 (shrine_skip) when all offered live relics score < 45', () => {
+      const base = createShadowRun(42, 5);
+      const party = base.party.members;
+
+      const beneficialIds = CONTENT_PACK.relics
+        .filter((r) => chooseBestShrineOptionIndex([r.id], party) === 0)
+        .map((r) => r.id);
+      const netHarmfulIds = CONTENT_PACK.relics
+        .filter((r) => chooseBestShrineOptionIndex([r.id], party) === -1)
+        .map((r) => r.id);
+
+      expect(beneficialIds.length).toBeGreaterThanOrEqual(3);
+      const pickIdx = chooseBestShrineOptionIndex(beneficialIds.slice(0, 3), party);
+      expect(pickIdx).toBeGreaterThanOrEqual(0);
+      expect(pickIdx).toBeLessThan(3);
+
+      // Verify live decideExploreAction shrine_skip integration using dynamically detected <45 relics (immune to re-tuning)
+      if (netHarmfulIds.length >= 1) {
+        const skipOffer = [
+          netHarmfulIds[0]!,
+          netHarmfulIds[Math.min(1, netHarmfulIds.length - 1)]!,
+          netHarmfulIds[Math.min(2, netHarmfulIds.length - 1)]!,
+        ];
+        const shrineState: RunState = {
+          ...base,
+          phase: 'explore',
+          pendingShrineOffer: {
+            shrineId: 'shrine_smoke_skip',
+            relicIds: skipOffer,
+          },
+        };
+        const plan = decideExploreAction(shrineState, { stepsOnFloor: 5, battlesOnFloor: 0 });
+        expect(plan.keys).toEqual(['Digit0']);
+        expect(plan.simInput).toEqual({ type: 'choose_reward', optionIndex: -1 });
+        expect(plan.reason).toBe('shrine_skip');
+      }
     });
   });
 
@@ -1204,7 +1457,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
                 expectedTotalMs: 1020,
                 entranceDurationMs: 3300, // > 1020 * (42.3/16.67) + 600 = 3188.3ms
                 framesOver50ms: 1,
-                maxFrameMs: 62,
+                maxFrameMs: 125, // > 42.3 * 1.5 = 63.45ms low-Hz stall threshold
                 longTasksCount: 1,
                 longTasksMaxMs: 60,
                 frameCount: 0,
@@ -1217,7 +1470,9 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(gpu24HzViolations.some((e) => e.includes('battle #1') && e.includes('lower bound'))).toBe(true);
       expect(gpu24HzViolations.some((e) => e.includes('battle #2') && e.includes('exceeded budget'))).toBe(true);
       expect(gpu24HzViolations.some((e) => e.includes('battle #2') && e.includes('0 frames'))).toBe(true);
-      expect(gpu24HzViolations.some((e) => e.includes('battle #2') && e.includes('> 50ms'))).toBe(true);
+      expect(
+        gpu24HzViolations.some((e) => e.includes('battle #2') && e.includes('low-Hz stall threshold')),
+      ).toBe(true);
       expect(gpu24HzViolations.some((e) => e.includes('battle #2') && e.includes('LongTask'))).toBe(true);
     });
   });
@@ -1640,8 +1895,9 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         }
       }
 
-      vi.stubGlobal('WebSocket', FakeWebSocket);
       try {
+        vi.useFakeTimers();
+        vi.stubGlobal('WebSocket', FakeWebSocket);
         // 1. Navigate rejects immediately on WS close (not waiting 2000ms timeout) + clears listeners
         const client1 = await CdpBrowserClient.connect('ws://127.0.0.1:1/mock1');
         const ws1 = instances[instances.length - 1]!;
@@ -1653,9 +1909,11 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
 
         const navStart = Date.now();
         const navPromise = page1.navigate('http://127.0.0.1:16788/', 2000);
+        const navRejection = expect(navPromise).rejects.toThrow(/closed/i);
         setTimeout(() => ws1.close(), 15);
-        await expect(navPromise).rejects.toThrow(/closed/i);
-        expect(Date.now() - navStart).toBeLessThan(1500);
+        await vi.advanceTimersByTimeAsync(15);
+        await navRejection;
+        expect(Date.now() - navStart).toBe(15);
 
         // Even if a stray message event were delivered after close, listeners must have been cleared.
         ws1.emit('message', {
@@ -1674,12 +1932,1178 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
 
         const reloadStart = Date.now();
         const reloadPromise = page2.reload(2000);
+        const reloadRejection = expect(reloadPromise).rejects.toThrow(/closed/i);
         setTimeout(() => ws2.close(), 15);
-        await expect(reloadPromise).rejects.toThrow(/closed/i);
-        expect(Date.now() - reloadStart).toBeLessThan(1500);
+        await vi.advanceTimersByTimeAsync(15);
+        await reloadRejection;
+        expect(Date.now() - reloadStart).toBe(15);
       } finally {
+        vi.useRealTimers();
         vi.unstubAllGlobals();
       }
+    });
+  });
+
+  describe('[Strict Audit] Bot-Drift (#2-#6), Flake (#7/#10), & Perf Comparability (#12-#16)', () => {
+    function buildSignedMetaPayload(options: {
+      readonly pactedSpeciesIds: readonly string[];
+      readonly runsAttempted: number;
+      readonly runsCompleted: number;
+      readonly bestFloor: number;
+      readonly unlockedRelicIds?: readonly string[];
+      readonly lastRunUnlocks?: readonly MetaUnlockNotice[];
+      readonly relicsCollected?: number;
+      readonly codexBoundBefore?: number;
+      readonly outcome?: 'victory' | 'gameover';
+    }): MetaSavePayload {
+      const def = createDefaultMetaProgress(CONTENT_PACK);
+      const entries = { ...def.codex.entries };
+      for (const spId of options.pactedSpeciesIds) {
+        entries[spId] = {
+          speciesId: spId,
+          seenCount: 1,
+          pactedCount: 1,
+          discoveredAffixes: [],
+        };
+      }
+      const pactedSpeciesCount = Object.values(entries).filter((e) => e.pactedCount > 0).length;
+      const baseMeta: MetaProgress = {
+        codex: {
+          entries,
+          pactedSpeciesCount,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: Math.floor((pactedSpeciesCount * 1000) / CONTENT_PACK.species.length),
+        },
+        unlockedRelicIds: [...(options.unlockedRelicIds ?? [])].sort(),
+        bestFloor: options.bestFloor,
+        runsCompleted: options.runsCompleted,
+        runsAttempted: options.runsAttempted,
+      };
+      const evalRes = evaluateMetaProgress(baseMeta, CONTENT_PACK);
+      const lastRunSummary =
+        options.runsAttempted > 0
+          ? {
+              outcome: options.outcome ?? (options.runsCompleted > 0 ? 'victory' : 'gameover'),
+              floorReached: options.bestFloor,
+              maxFloors: 5,
+              newlyPactedSpeciesIds: [],
+              battlesWon: 4,
+              difficultyId: 'standard',
+              deathCause: (options.outcome ?? (options.runsCompleted > 0 ? 'victory' : 'gameover')) === 'victory' ? null : 'fainted',
+              ...(options.relicsCollected !== undefined ? { relicsCollected: options.relicsCollected } : {}),
+              ...(options.codexBoundBefore !== undefined ? { codexBoundBefore: options.codexBoundBefore } : {}),
+            }
+          : null;
+      const lastRunUnlocks = options.lastRunUnlocks ?? [];
+      const hashInput = {
+        codex: baseMeta.codex,
+        unlockedRelicIds: baseMeta.unlockedRelicIds,
+        bestFloor: baseMeta.bestFloor,
+        runsCompleted: baseMeta.runsCompleted,
+        runsAttempted: baseMeta.runsAttempted,
+        unlockedStarterIds: evalRes.unlockedStarterIds,
+        unlockedStartingRelicIds: evalRes.unlockedStartingRelicIds,
+        unlockedDifficultyIds: evalRes.unlockedDifficultyIds,
+        unlockedRuleIds: evalRes.unlockedRuleIds,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        selectedStartingRelicId: null,
+        selectedDifficultyId: 'standard',
+        lastRunSummary,
+        lastRunUnlocks,
+      };
+      return {
+        schemaVersion: META_SCHEMA_VERSION,
+        savedAt: 1700000000000,
+        metaHash: computeMetaHash(hashInput),
+        ...hashInput,
+      };
+    }
+
+    it('#2 verifies preRunBaseline preserves unboundStarterIds across mid-run F5 and catches missing/mutated baseline', () => {
+      const metaBeforeRun2 = buildSignedMetaPayload({
+        pactedSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'corrode_fume', 'echo_string'],
+        runsAttempted: 1,
+        runsCompleted: 0,
+        bestFloor: 4,
+        unlockedRelicIds: ['relic_echo_bell'],
+      });
+      // Equipped newly unlocked unbound starter `seal_stele` for Run 2!
+      const expected = buildExpectedPreRunBaseline(metaBeforeRun2, [
+        'echo_eave',
+        'corrode_moss',
+        'seal_stele',
+      ]);
+      expect(expected).toEqual({
+        bestFloor: 4,
+        unlockedRelicIds: ['relic_echo_bell'],
+        unboundStarterIds: ['seal_stele'],
+      });
+
+      // Exact survival across F5 passes cleanly
+      expect(validateRunPreRunBaseline(expected, expected, 'midRunF5')).toEqual([]);
+
+      // Missing baseline (pre-1035af1 regression) fails loudly
+      expect(validateRunPreRunBaseline(undefined, expected, 'midRunF5').length).toBeGreaterThan(0);
+
+      // Dropped unboundStarterIds across F5 fails loudly
+      const droppedErrors = validateRunPreRunBaseline(
+        { ...expected, unboundStarterIds: [] },
+        expected,
+        'midRunF5',
+      );
+      expect(droppedErrors.some((e) => e.includes('unboundStarterIds'))).toBe(true);
+
+      // Non-tautological post-F5 rewrite verification: savedAt MUST advance after .nc-save-pill click!
+      const runState = createShadowRun(20261129, 5);
+      const makeMemStorage = (): StorageLike => {
+        const map = new Map<string, string>();
+        return {
+          getItem: (k) => map.get(k) ?? null,
+          setItem: (k, v) => {
+            map.set(k, v);
+          },
+          removeItem: (k) => {
+            map.delete(k);
+          },
+        };
+      };
+      const store = makeMemStorage();
+      saveRunState(runState, store, () => 1700000001000, { preRunBaseline: expected });
+      const stalePostSave = loadRunSave(store);
+      expect(stalePostSave.status).toBe('ok');
+
+      // Stale savedAt === preReloadSavedAt MUST fail (not tautologically validate pre-F5 bytes!)
+      const staleCheck = validatePostReloadRunSave({
+        preReloadSavedAt: 1700000001000,
+        clickedSavePill: true,
+        postReloadSave: stalePostSave,
+        expectedBaseline: expected,
+        context: 'midRunF5/battle_exit',
+      });
+      expect(staleCheck.postReloadSaveRewritten).toBe(false);
+      expect(staleCheck.postReloadBaselinePresent).toBe(false);
+      expect(staleCheck.errors.some((e) => e.includes('did not rewrite'))).toBe(true);
+
+      // Failed .nc-save-pill click MUST fail
+      const unclickedCheck = validatePostReloadRunSave({
+        preReloadSavedAt: 1700000001000,
+        clickedSavePill: false,
+        postReloadSave: stalePostSave,
+        expectedBaseline: expected,
+        context: 'midRunF5/battle_exit',
+      });
+      expect(unclickedCheck.postReloadSaveRewritten).toBe(false);
+      expect(unclickedCheck.errors.some((e) => e.includes('.nc-save-pill'))).toBe(true);
+
+      // Real post-F5 rewrite (savedAt > preReloadSavedAt) WITH dropped preRunBaseline MUST fail loudly
+      saveRunState(runState, store, () => 1700000001025);
+      const droppedAfterRewrite = loadRunSave(store);
+      const droppedRewriteCheck = validatePostReloadRunSave({
+        preReloadSavedAt: 1700000001000,
+        clickedSavePill: true,
+        postReloadSave: droppedAfterRewrite,
+        expectedBaseline: expected,
+        context: 'midRunF5/battle_exit',
+      });
+      expect(droppedRewriteCheck.postReloadSaveRewritten).toBe(true);
+      expect(droppedRewriteCheck.postReloadBaselinePresent).toBe(false);
+      expect(droppedRewriteCheck.errors.some((e) => e.includes('preRunBaseline is missing'))).toBe(
+        true,
+      );
+
+      // Real post-F5 rewrite (savedAt > preReloadSavedAt) WITH preserved preRunBaseline PASSES cleanly
+      saveRunState(runState, store, () => 1700000001050, { preRunBaseline: expected });
+      const freshPostSave = loadRunSave(store);
+      const freshRewriteCheck = validatePostReloadRunSave({
+        preReloadSavedAt: 1700000001000,
+        clickedSavePill: true,
+        postReloadSave: freshPostSave,
+        expectedBaseline: expected,
+        context: 'midRunF5/battle_exit',
+      });
+      expect(freshRewriteCheck).toEqual({
+        postReloadSaveRewritten: true,
+        postReloadBaselinePresent: true,
+        preRunUnboundStarterIds: ['seal_stele'],
+        errors: [],
+      });
+    });
+
+    it('#2 enforces settlement unlock banner visibility+ding+text whenever lastRunUnlocks>0, deduplicates crossed milestones, and rejects spurious unlocks or wrong runsCompleted', () => {
+      const metaBeforeRun2 = buildSignedMetaPayload({
+        pactedSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'corrode_fume', 'echo_string'],
+        runsAttempted: 1,
+        runsCompleted: 0,
+        bestFloor: 4,
+      });
+      const lanternNotice: MetaUnlockNotice = {
+        id: 'relic_start_night_lantern',
+        kind: 'starting_relic',
+        title: '夜巡竹灯',
+        detail: 'unlock',
+        relicId: 'relic_night_lantern',
+      };
+      const abyssalNotice: MetaUnlockNotice = {
+        id: 'difficulty_abyssal',
+        kind: 'difficulty',
+        title: '渊夜试炼',
+        detail: 'unlock',
+        difficultyId: 'abyssal',
+      };
+      const metaAfterRun2Clean = buildSignedMetaPayload({
+        pactedSpeciesIds: [
+          'echo_eave',
+          'corrode_moss',
+          'ember_candle',
+          'corrode_fume',
+          'echo_string',
+          'seal_stele',
+        ],
+        runsAttempted: 2,
+        runsCompleted: 1,
+        bestFloor: 5,
+        outcome: 'victory',
+        lastRunUnlocks: [lanternNotice, abyssalNotice],
+      });
+      const visibleDingedSettlement: SettlementSnapshot = {
+        open: true,
+        outcome: 'victory',
+        title: '凯旋归夜',
+        unrevealedCardCount: 0,
+        revealedCardCount: 2,
+        unlockBannerVisible: true,
+        unlockBannerDing: true,
+        unlockBannerText: '✦ 解锁据点新内容：夜巡竹灯、渊夜试炼 · 返回据点即可整备出征',
+        baseCampBtnVisible: true,
+      };
+
+      const cleanRes = validateSettlementUnlockContracts({
+        settlement: visibleDingedSettlement,
+        metaBefore: metaBeforeRun2,
+        metaAfter: metaAfterRun2Clean,
+        outcome: 'victory',
+        context: 'run2-settlement',
+      });
+      expect(cleanRes.errors).toEqual([]);
+      expect(cleanRes.lastRunUnlockIds).toEqual(['relic_start_night_lantern', 'difficulty_abyssal']);
+
+      // Hidden banner when lastRunUnlocks > 0 MUST fail (previously missed!)
+      const hiddenBannerRes = validateSettlementUnlockContracts({
+        settlement: { ...visibleDingedSettlement, unlockBannerVisible: false, unlockBannerDing: false },
+        metaBefore: metaBeforeRun2,
+        metaAfter: metaAfterRun2Clean,
+        outcome: 'victory',
+        context: 'run2-settlement',
+      });
+      expect(hiddenBannerRes.errors.some((e) => e.includes('NOT visible'))).toBe(true);
+
+      // Visible+dinged banner showing generic non-unlock copy (missing "解锁据点新内容" & titles) MUST fail!
+      const genericBannerRes = validateSettlementUnlockContracts({
+        settlement: {
+          ...visibleDingedSettlement,
+          unlockBannerText: '✦ 新入谱夜兽 +1 种 · 永久提升兽谱共鸣并推进据点解锁',
+        },
+        metaBefore: metaBeforeRun2,
+        metaAfter: metaAfterRun2Clean,
+        outcome: 'victory',
+        context: 'run2-settlement',
+      });
+      expect(genericBannerRes.errors.some((e) => e.includes('解锁据点新内容'))).toBe(true);
+      expect(genericBannerRes.errors.some((e) => e.includes('夜巡竹灯'))).toBe(true);
+      expect(genericBannerRes.errors.some((e) => e.includes('渊夜试炼'))).toBe(true);
+
+      // Missing even one of the first 3 unlock titles in banner text MUST fail!
+      const missingTitleRes = validateSettlementUnlockContracts({
+        settlement: {
+          ...visibleDingedSettlement,
+          unlockBannerText: '✦ 解锁据点新内容：夜巡竹灯 · 返回据点即可整备出征',
+        },
+        metaBefore: metaBeforeRun2,
+        metaAfter: metaAfterRun2Clean,
+        outcome: 'victory',
+        context: 'run2-settlement',
+      });
+      expect(missingTitleRes.errors).toHaveLength(1);
+      expect(missingTitleRes.errors[0]).toContain('渊夜试炼');
+
+      // 4+ unlocks only require the first 3 titles (matching settlementOverlay.ts:768 slice(0, 3))
+      const notice3: MetaUnlockNotice = {
+        id: 'fake_unlock_3',
+        kind: 'starter_species',
+        title: '第三解锁',
+        detail: 'unlock',
+        speciesId: 'seal_stele',
+      };
+      const notice4: MetaUnlockNotice = {
+        id: 'fake_unlock_4',
+        kind: 'starter_species',
+        title: '第四溢出解锁',
+        detail: 'unlock',
+        speciesId: 'seal_stele',
+      };
+      const fourUnlocksMeta = buildSignedMetaPayload({
+        pactedSpeciesIds: [
+          'echo_eave',
+          'corrode_moss',
+          'ember_candle',
+          'corrode_fume',
+          'echo_string',
+          'seal_stele',
+        ],
+        runsAttempted: 2,
+        runsCompleted: 1,
+        bestFloor: 5,
+        outcome: 'victory',
+        lastRunUnlocks: [lanternNotice, abyssalNotice, notice3, notice4],
+      });
+      const fourUnlocksRes = validateSettlementUnlockContracts({
+        settlement: {
+          ...visibleDingedSettlement,
+          unlockBannerText: '✦ 解锁据点新内容：夜巡竹灯、渊夜试炼、第三解锁 等 4 项 · 返回据点即可整备出征',
+        },
+        metaBefore: metaBeforeRun2,
+        metaAfter: fourUnlocksMeta,
+        outcome: 'victory',
+        context: 'run2-settlement',
+      });
+      expect(fourUnlocksRes.errors).toEqual([]);
+
+      // Swallowed relic_start_night_lantern + difficulty_abyssal MUST fail with DEDUPLICATED errors (1 each, not 2!)
+      const swallowedMeta = buildSignedMetaPayload({
+        pactedSpeciesIds: [
+          'echo_eave',
+          'corrode_moss',
+          'ember_candle',
+          'corrode_fume',
+          'echo_string',
+          'seal_stele',
+        ],
+        runsAttempted: 2,
+        runsCompleted: 1,
+        bestFloor: 5,
+        outcome: 'victory',
+        lastRunUnlocks: [],
+      });
+      const swallowedRes = validateSettlementUnlockContracts({
+        settlement: visibleDingedSettlement,
+        metaBefore: metaBeforeRun2,
+        metaAfter: swallowedMeta,
+        outcome: 'victory',
+        context: 'run2-settlement',
+      });
+      expect(
+        swallowedRes.errors.filter((e) => e.includes('relic_start_night_lantern')),
+      ).toHaveLength(1);
+      expect(swallowedRes.errors.filter((e) => e.includes('difficulty_abyssal'))).toHaveLength(1);
+
+      // Spurious re-emitted unlock already unlocked in metaBefore MUST fail!
+      const alreadyUnlockedRuleId = evaluateMetaProgress(metaBeforeRun2, CONTENT_PACK)
+        .unlockedRuleIds[0]!;
+      expect(alreadyUnlockedRuleId).toBeTruthy();
+      const spuriousNotice: MetaUnlockNotice = {
+        id: alreadyUnlockedRuleId,
+        kind: 'starter_species',
+        title: '重复解锁',
+        detail: 'spurious',
+      };
+      const spuriousMeta = buildSignedMetaPayload({
+        pactedSpeciesIds: [
+          'echo_eave',
+          'corrode_moss',
+          'ember_candle',
+          'corrode_fume',
+          'echo_string',
+          'seal_stele',
+        ],
+        runsAttempted: 2,
+        runsCompleted: 1,
+        bestFloor: 5,
+        outcome: 'victory',
+        lastRunUnlocks: [lanternNotice, abyssalNotice, spuriousNotice],
+      });
+      const spuriousRes = validateSettlementUnlockContracts({
+        settlement: {
+          ...visibleDingedSettlement,
+          unlockBannerText: '✦ 解锁据点新内容：夜巡竹灯、渊夜试炼、重复解锁 · 返回据点即可整备出征',
+        },
+        metaBefore: metaBeforeRun2,
+        metaAfter: spuriousMeta,
+        outcome: 'victory',
+        context: 'run2-settlement',
+      });
+      expect(
+        spuriousRes.errors.some(
+          (e) => e.includes('spuriously re-emitted') && e.includes(alreadyUnlockedRuleId),
+        ),
+      ).toBe(true);
+
+      // Wrong runsCompleted delta (victory with runsCompleted=0 or gameover with runsCompleted=1) MUST fail!
+      const wrongVictoryRunsCompleted = buildSignedMetaPayload({
+        pactedSpeciesIds: [
+          'echo_eave',
+          'corrode_moss',
+          'ember_candle',
+          'corrode_fume',
+          'echo_string',
+          'seal_stele',
+        ],
+        runsAttempted: 2,
+        runsCompleted: 0,
+        bestFloor: 5,
+        outcome: 'victory',
+        lastRunUnlocks: [lanternNotice],
+      });
+      const wrongVictoryRes = validateSettlementUnlockContracts({
+        settlement: {
+          ...visibleDingedSettlement,
+          unlockBannerText: '✦ 解锁据点新内容：夜巡竹灯 · 返回据点即可整备出征',
+        },
+        metaBefore: metaBeforeRun2,
+        metaAfter: wrongVictoryRunsCompleted,
+        outcome: 'victory',
+        context: 'run2-settlement',
+      });
+      expect(wrongVictoryRes.errors.some((e) => e.includes('meta.runsCompleted=0 !== expected 1'))).toBe(
+        true,
+      );
+
+      const wrongGameoverRes = validateSettlementUnlockContracts({
+        settlement: { ...visibleDingedSettlement, outcome: 'gameover' },
+        metaBefore: metaBeforeRun2,
+        metaAfter: metaAfterRun2Clean,
+        outcome: 'gameover',
+        context: 'run2-settlement',
+      });
+      expect(
+        wrongGameoverRes.errors.some((e) => e.includes('meta.runsCompleted=1 !== expected 0')),
+      ).toBe(true);
+    });
+
+    it('#3 enforces Base Camp harvestSummaryText & lastRunSummary relicsCollected/codexBoundBefore survival across F5', () => {
+      const summaryText = '上局归来（夜行止步）：第 4/5 层 · 胜 5 战 · 遗物 3 件 · 兽谱 0 → 5/24';
+      const metaBeforeF5 = buildSignedMetaPayload({
+        pactedSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'corrode_fume', 'echo_string'],
+        runsAttempted: 1,
+        runsCompleted: 0,
+        bestFloor: 4,
+        relicsCollected: 3,
+        codexBoundBefore: 0,
+      });
+      const metaAfterF5 = buildSignedMetaPayload({
+        pactedSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'corrode_fume', 'echo_string'],
+        runsAttempted: 1,
+        runsCompleted: 0,
+        bestFloor: 4,
+        relicsCollected: 3,
+        codexBoundBefore: 0,
+      });
+
+      expect(
+        validateBaseCampHarvestPersistence({
+          initialHarvestSummaryText: summaryText,
+          afterF5HarvestSummaryText: summaryText,
+          expectedRelicsCollected: 3,
+          expectedCodexBoundBefore: 0,
+          metaBeforeF5,
+          metaAfterF5,
+          context: 'basecamp-f5',
+        }),
+      ).toEqual([]);
+
+      // Mutated harvestSummaryText across F5 + drifted relicsCollected/codexBoundBefore MUST fail!
+      const driftedMetaAfter = buildSignedMetaPayload({
+        pactedSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'corrode_fume', 'echo_string'],
+        runsAttempted: 1,
+        runsCompleted: 0,
+        bestFloor: 4,
+        relicsCollected: 0,
+        codexBoundBefore: 5,
+      });
+      const driftErrors = validateBaseCampHarvestPersistence({
+        initialHarvestSummaryText: summaryText,
+        afterF5HarvestSummaryText: '上局归来（夜行止步）：第 4/5 层 · 胜 5 战 · 遗物 0 件 · 兽谱 5 → 5/24',
+        expectedRelicsCollected: 3,
+        expectedCodexBoundBefore: 0,
+        metaBeforeF5,
+        metaAfterF5: driftedMetaAfter,
+        context: 'basecamp-f5',
+      });
+      expect(driftErrors.some((e) => e.includes('mutated across F5'))).toBe(true);
+      expect(driftErrors.some((e) => e.includes('relicsCollected'))).toBe(true);
+      expect(driftErrors.some((e) => e.includes('codexBoundBefore'))).toBe(true);
+
+      // Even if before & after F5 BOTH report wrong codexBoundBefore=5 on clean Run 1, expectedCodexBoundBefore=0 catches it!
+      const bothWrongMeta = buildSignedMetaPayload({
+        pactedSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'corrode_fume', 'echo_string'],
+        runsAttempted: 1,
+        runsCompleted: 0,
+        bestFloor: 4,
+        relicsCollected: 3,
+        codexBoundBefore: 5,
+      });
+      const wrongBaselineErrors = validateBaseCampHarvestPersistence({
+        initialHarvestSummaryText: '   ',
+        afterF5HarvestSummaryText: '   ',
+        expectedRelicsCollected: 3,
+        expectedCodexBoundBefore: 0,
+        metaBeforeF5: bothWrongMeta,
+        metaAfterF5: bothWrongMeta,
+        context: 'basecamp-f5',
+      });
+      expect(wrongBaselineErrors.some((e) => e.includes('is empty'))).toBe(true);
+      expect(wrongBaselineErrors.some((e) => e.includes('metaBeforeF5.lastRunSummary.codexBoundBefore=5 !== expected 0'))).toBe(true);
+      expect(wrongBaselineErrors.some((e) => e.includes('metaAfterF5.lastRunSummary.codexBoundBefore=5 !== expected 0'))).toBe(true);
+    });
+
+    it('#4 chooses direct one-click 3/3 quick-swap when quickSwap=true (preferring any quickSwap card) and falls back to remove-then-add only when none has quickSwap=true', () => {
+      const quickPlan = chooseBaseCampSquadEditPlan({
+        squadSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        rosterUnlockedCards: [
+          {
+            speciesId: 'seal_stele',
+            disabled: false,
+            justUnlocked: true,
+            quickSwap: true,
+            actionHintText: '点击替换 [3] 烛烬兽',
+          },
+        ],
+      });
+      expect(quickPlan).toEqual({
+        kind: 'quick_swap',
+        newStarterId: 'seal_stele',
+        oldSlot3Id: 'ember_candle',
+        disabled: false,
+        actionHintText: '点击替换 [3] 烛烬兽',
+      });
+
+      // Prefer a quickSwap=true card even when it is NOT at index 0
+      const preferredQuickPlan = chooseBaseCampSquadEditPlan({
+        squadSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        rosterUnlockedCards: [
+          {
+            speciesId: 'corrode_fume',
+            disabled: false,
+            justUnlocked: false,
+            quickSwap: false,
+            actionHintText: '点击入队',
+          },
+          {
+            speciesId: 'seal_stele',
+            disabled: false,
+            justUnlocked: true,
+            quickSwap: true,
+            actionHintText: '点击替换 [3] 烛烬兽',
+          },
+        ],
+      });
+      expect(preferredQuickPlan).toEqual({
+        kind: 'quick_swap',
+        newStarterId: 'seal_stele',
+        oldSlot3Id: 'ember_candle',
+        disabled: false,
+        actionHintText: '点击替换 [3] 烛烬兽',
+      });
+
+      const fallbackPlan = chooseBaseCampSquadEditPlan({
+        squadSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        rosterUnlockedCards: [
+          {
+            speciesId: 'seal_stele',
+            disabled: false,
+            justUnlocked: true,
+            quickSwap: false,
+            actionHintText: '点击入队',
+          },
+        ],
+      });
+      expect(fallbackPlan).toEqual({
+        kind: 'replace_via_remove',
+        newStarterId: 'seal_stele',
+        oldSlot3Id: 'ember_candle',
+      });
+    });
+
+    it('#5 applies 60% back-row damage penalty to ordinary single-target attacks vs 100% rowTarget=back & 85% enemy_all when front foe is alive', () => {
+      const frontFoe = makeEnemy('echo_eave', 'foe_front_alive', 'front');
+      const backFoe = makeEnemy('seal_stele', 'foe_back_earth', 'back');
+
+      // Exact multiplier contract aligned with src/sim/battle/effects.ts
+      expect(
+        resolveBackRowDamageMultiplier({ effTarget: backFoe, frontLiving: frontFoe, skillTarget: 'enemy_active' }),
+      ).toBe(0.6);
+      expect(
+        resolveBackRowDamageMultiplier({
+          effTarget: backFoe,
+          frontLiving: frontFoe,
+          rowTarget: 'back',
+          skillTarget: 'enemy_active',
+        }),
+      ).toBe(1);
+      expect(
+        resolveBackRowDamageMultiplier({ effTarget: backFoe, frontLiving: frontFoe, skillTarget: 'enemy_all' }),
+      ).toBe(0.85);
+      expect(
+        resolveBackRowDamageMultiplier({ effTarget: backFoe, frontLiving: undefined, skillTarget: 'enemy_active' }),
+      ).toBe(1);
+      expect(
+        resolveBackRowDamageMultiplier({ effTarget: frontFoe, frontLiving: frontFoe, skillTarget: 'enemy_active' }),
+      ).toBe(1);
+
+      const attacker = makeEnemy('ember_candle', 'ally_sniper', 'front', {
+        skillIds: ['uni_cinder_thrust', 'echo_bell'],
+      });
+      const base = makeBattleRunState({
+        enemies: [frontFoe, backFoe],
+        activeIndex: 0,
+        turn: 1,
+        pactedSpeciesIds: ['echo_eave', 'seal_stele'],
+      });
+      const stateWithFront: RunState = {
+        ...base,
+        party: { ...base.party, activeIndex: 0, members: [attacker] },
+      };
+
+      const mirror1 = new BattleUiMirror();
+      mirror1.selectedTargetIndex = 1;
+      mirror1.hasManualTargetSelection = true;
+      const planWithFront = decideBattleAction(stateWithFront, mirror1);
+      // With living front foe: uni_cinder_thrust (power 24 * 0.6 = 14.4) loses to echo_bell (rowTarget='back', power 16 * 1.0 = 16).
+      expect(planWithFront.reason).toContain('echo_bell');
+
+      // When front foe is defeated, back foe is exposed (100% damage) -> uni_cinder_thrust (24) beats echo_bell (16).
+      const stateFrontDead: RunState = {
+        ...stateWithFront,
+        battle: {
+          ...stateWithFront.battle!,
+          enemies: [{ ...frontFoe, hp: 0 }, backFoe],
+        },
+      };
+      const mirror2 = new BattleUiMirror();
+      mirror2.selectedTargetIndex = 1;
+      mirror2.hasManualTargetSelection = true;
+      const planFrontDead = decideBattleAction(stateFrontDead, mirror2);
+      expect(planFrontDead.reason).toContain('uni_cinder_thrust');
+    });
+
+    it('#6 aligns deriveExpectedEmbarkSeed bijectively on [1, 0xffffffff] and derives battleEntrance timings directly from src/render/battleEntrance.ts', () => {
+      // Bijective [1, 0xffffffff] wraparound (no collision at 0xffffffff + 1 vs + 2!)
+      expect(deriveExpectedEmbarkSeed(20261128, 0)).toBe(20261128);
+      expect(deriveExpectedEmbarkSeed(20261128, 1)).toBe(20261129);
+      expect(deriveExpectedEmbarkSeed(0xffffffff, 1)).toBe(1);
+      expect(deriveExpectedEmbarkSeed(0xffffffff, 2)).toBe(2);
+      expect(deriveExpectedEmbarkSeed(0xffffffff, 0xffffffff)).toBe(0xffffffff);
+      expect(deriveExpectedEmbarkSeed(0, 0)).toBe(1);
+
+      // Battle entrance timings match BATTLE_ENTRANCE_MS and exact BattleEntranceDirector hudAlpha >= 0.99 threshold!
+      const cases: ReadonlyArray<{
+        readonly preset: 'normal' | 'os-reduced' | 'ui-reduced';
+        readonly isBoss: boolean;
+        readonly expectedTotal: number;
+      }> = [
+        { preset: 'normal', isBoss: false, expectedTotal: BATTLE_ENTRANCE_MS.normalTotal },
+        { preset: 'normal', isBoss: true, expectedTotal: BATTLE_ENTRANCE_MS.bossTotal },
+        { preset: 'os-reduced', isBoss: false, expectedTotal: BATTLE_ENTRANCE_MS.normalTotal },
+        { preset: 'os-reduced', isBoss: true, expectedTotal: BATTLE_ENTRANCE_MS.bossTotal },
+        { preset: 'ui-reduced', isBoss: false, expectedTotal: BATTLE_ENTRANCE_MS.reducedTotal },
+        { preset: 'ui-reduced', isBoss: true, expectedTotal: BATTLE_ENTRANCE_MS.reducedTotal },
+      ];
+      const director = new BattleEntranceDirector();
+      for (const c of cases) {
+        const timings = resolveBattleEntranceTimings(c.preset, c.isBoss);
+        expect(timings.expectedTotalMs).toBe(c.expectedTotal);
+
+        const sample = (ms: number): number => {
+          director.start({
+            isBoss: c.isBoss,
+            reducedMotion: c.preset === 'ui-reduced',
+            enemyWorldPos: { x: 1, y: 0 },
+            playerWorldPos: { x: 0, y: 0 },
+            seed: 1,
+          });
+          if (ms > 0) director.update(ms / 1000);
+          const snap = director.getSnapshot();
+          return snap.active ? snap.hudAlpha : 1;
+        };
+        expect(sample(timings.exactHudThresholdMs)).toBeGreaterThanOrEqual(0.99);
+        expect(sample(timings.exactHudThresholdMs - 1)).toBeLessThan(0.99);
+      }
+    });
+
+    it('#12 uses stallThresholdMs = max(50, runMedianMs * 1.5) at low-Hz, keeps strict >50ms at 60Hz, and tags low-Hz summaries & gpuDisabled warnings', () => {
+      const makeEntry = (overrides: Partial<BattleEntryMetric>): BattleEntryMetric => ({
+        battleIndex: 1,
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_stele',
+        expectedTotalMs: 1020,
+        hudVisibleMs: 764,
+        entranceDurationMs: 1080,
+        frameCount: 25,
+        medianMs: 41.7,
+        maxFrameMs: 44,
+        p95FrameMs: 43,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 2.3,
+        framesOver20ms: 25,
+        framesOver33ms: 25,
+        framesOver50ms: 0,
+        longTasksCount: 0,
+        longTasksMaxMs: 0,
+        ...overrides,
+      });
+
+      // At 60Hz (median 16.67ms): strict >50ms fails even at 50.1ms
+      const strict60Hz = validateBattleEntries(
+        [
+          {
+            runLabel: 'sw-60hz-jitter',
+            motion: 'normal',
+            framePacing: { medianMs: 16.67 },
+            battleEntries: [makeEntry({ medianMs: 16.67, framesOver50ms: 1, maxFrameMs: 50.1 })],
+          },
+        ],
+        'normal',
+      );
+      expect(strict60Hz.some((e) => e.includes('> 50ms'))).toBe(true);
+
+      // At 24Hz (median 41.7ms): stallThresholdMs = 62.55ms -> 50.1ms jitter passes, 125ms & 167ms real GPU stalls fail!
+      const jitterErrors = validateBattleEntries(
+        [
+          {
+            runLabel: 'gpu-24hz-jitter',
+            motion: 'normal',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [makeEntry({ framesOver50ms: 1, maxFrameMs: 50.1 })],
+          },
+        ],
+        'normal',
+      );
+      expect(jitterErrors).toEqual([]);
+
+      const realStallErrors = validateBattleEntries(
+        [
+          {
+            runLabel: 'gpu-24hz-stall',
+            motion: 'normal',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [makeEntry({ framesOver50ms: 1, maxFrameMs: 125 })],
+          },
+        ],
+        'normal',
+      );
+      expect(realStallErrors.some((e) => e.includes('125ms') && e.includes('62.55ms'))).toBe(true);
+
+      // Environment measuredHz & lowHzWarning preservation + human summary tags
+      const swEnv: PlaytestEnvironmentInfo = {
+        gitSha: '5340120',
+        chromeVersion: 'HeadlessChrome/134',
+        gpuDisabled: true,
+        rendererMode: 'software-60hz',
+        viewport: '1280x720',
+        devicePixelRatio: 1,
+      };
+      const swLowHzEnv = attachMeasuredHzToEnvironment(swEnv, 24);
+      expect(swLowHzEnv.gpuDisabled).toBe(true);
+      expect(swLowHzEnv.rendererMode).toBe('software-60hz');
+      expect(swLowHzEnv.measuredHz).toBe(24);
+      expect(swLowHzEnv.lowHzWarning).toContain(LOW_HZ_NON_COMPARABLE_TAG);
+
+      const hwEnv: PlaytestEnvironmentInfo = { ...swEnv, gpuDisabled: false, rendererMode: 'hardware-gpu' };
+      const hwLowHzEnv = attachMeasuredHzToEnvironment(hwEnv, 24);
+      expect(hwLowHzEnv.gpuDisabled).toBe(false);
+      expect(hwLowHzEnv.rendererMode).toBe('hardware-gpu');
+      expect(hwLowHzEnv.measuredHz).toBe(24);
+      expect(hwLowHzEnv.lowHzWarning).toBeUndefined();
+
+      expect(formatEnvironmentLine(hwLowHzEnv)).toContain(
+        `renderer=hardware-gpu ${LOW_HZ_NON_COMPARABLE_TAG}`,
+      );
+      expect(formatEnvironmentLine(attachMeasuredHzToEnvironment(swEnv, 60))).not.toContain(
+        LOW_HZ_NON_COMPARABLE_TAG,
+      );
+
+      const lowHzFp: FramePacingSummary = {
+        totalFrames: 120,
+        medianMs: 41.7,
+        effectiveHz: 24,
+        maxFrameMs: 48,
+        p95Ms: 44,
+        p99Ms: 46,
+        over20ms: 120,
+        over33ms: 120,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 6.3,
+        bootFrames: 10,
+        bootMaxFrameMs: 55,
+      };
+      expect(formatFramePacingLine(lowHzFp)).toContain(`>50ms=0 ${LOW_HZ_NON_COMPARABLE_TAG}`);
+      expect(formatFramePacingLine({ ...lowHzFp, medianMs: 16.67, effectiveHz: 60 })).not.toContain(
+        LOW_HZ_NON_COMPARABLE_TAG,
+      );
+    });
+
+    it('#13 excludes Battle #1 cooldown at low-Hz in --motion=both and separates campaign run1 vs run2 cross-motion checks', () => {
+      const makeEntry = (overrides: Partial<BattleEntryMetric>): BattleEntryMetric => ({
+        battleIndex: 1,
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_stele',
+        expectedTotalMs: 1020,
+        hudVisibleMs: 764,
+        entranceDurationMs: 1080,
+        frameCount: 25,
+        medianMs: 41.7,
+        maxFrameMs: 45,
+        p95FrameMs: 43,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 3.3,
+        framesOver20ms: 25,
+        framesOver33ms: 25,
+        framesOver50ms: 0,
+        longTasksCount: 0,
+        longTasksMaxMs: 0,
+        ...overrides,
+      });
+
+      // 1. At 24Hz with >= 2 entries, Battle #1 cooldown drift (2600ms vs 2100ms) is excluded; Battle #2 aligns -> PASS
+      const lowHzBothErrors = validateBattleEntries(
+        [
+          {
+            runLabel: 'gpu-24hz-normal',
+            motion: 'normal',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [
+              makeEntry({ battleIndex: 1, expectedTotalMs: 1020, entranceDurationMs: 2600 }),
+              makeEntry({ battleIndex: 2, expectedTotalMs: 1020, entranceDurationMs: 1080 }),
+            ],
+          },
+          {
+            runLabel: 'gpu-24hz-os-reduced',
+            motion: 'os-reduced',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [
+              makeEntry({ battleIndex: 1, expectedTotalMs: 1020, entranceDurationMs: 2100 }),
+              makeEntry({ battleIndex: 2, expectedTotalMs: 1020, entranceDurationMs: 1090 }),
+            ],
+          },
+          {
+            runLabel: 'gpu-24hz-ui-reduced',
+            motion: 'ui-reduced',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [
+              makeEntry({ battleIndex: 1, expectedTotalMs: 840, entranceDurationMs: 2050 }),
+              makeEntry({ battleIndex: 2, expectedTotalMs: 840, entranceDurationMs: 880 }),
+            ],
+          },
+        ],
+        'both',
+      );
+      expect(lowHzBothErrors).toEqual([]);
+
+      // 1b. Across mid-run F5 reload segments, aggregateProbeTelemetry preserves segmentBattleIndex: 1
+      // for post-reload Battle #2, so filterLowHzCooldown excludes BOTH pre-reload & post-reload cooldown
+      // battles while STILL catching >150ms drift on genuinely post-cooldown Battle #3!
+      const makeSegment = (entries: readonly BattleEntryMetric[]): ProbeTelemetrySegment => ({
+        errors: [],
+        warnings: [],
+        framePacing: {
+          totalFrames: 40,
+          medianMs: 41.7,
+          effectiveHz: 24,
+          maxFrameMs: 45,
+          p95Ms: 44,
+          p99Ms: 45,
+          over20ms: 40,
+          over33ms: 40,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 3.3,
+          bootFrames: 5,
+          bootMaxFrameMs: 50,
+        },
+        longTasks: {
+          supported: true,
+          bootCount: 0,
+          bootMaxMs: 0,
+          gameplayCount: 0,
+          gameplayMaxMs: 0,
+          gameplayTotalMs: 0,
+          totalCount: 0,
+          maxDurationMs: 0,
+        },
+        battleEntries: entries,
+        rawFrames: {
+          gameplayFrameDeltas: [41.7, 41.7, 41.7],
+          bootFrameDeltas: [45],
+        },
+      });
+
+      const aggregatedNormal = aggregateProbeTelemetry([
+        makeSegment([makeEntry({ battleIndex: 1, expectedTotalMs: 1020, entranceDurationMs: 2600 })]),
+        makeSegment([
+          makeEntry({ battleIndex: 1, expectedTotalMs: 1020, entranceDurationMs: 2550 }),
+          makeEntry({ battleIndex: 2, expectedTotalMs: 1020, entranceDurationMs: 1080 }),
+        ]),
+      ]);
+      expect(
+        aggregatedNormal.battleEntries.map((e) => ({
+          battleIndex: e.battleIndex,
+          segmentBattleIndex: e.segmentBattleIndex,
+        })),
+      ).toEqual([
+        { battleIndex: 1, segmentBattleIndex: 1 },
+        { battleIndex: 2, segmentBattleIndex: 1 },
+        { battleIndex: 3, segmentBattleIndex: 2 },
+      ]);
+
+      const aggregatedOsClean = aggregateProbeTelemetry([
+        makeSegment([makeEntry({ battleIndex: 1, expectedTotalMs: 1020, entranceDurationMs: 2050 })]),
+        makeSegment([
+          makeEntry({ battleIndex: 1, expectedTotalMs: 1020, entranceDurationMs: 2000 }),
+          makeEntry({ battleIndex: 2, expectedTotalMs: 1020, entranceDurationMs: 1090 }),
+        ]),
+      ]);
+      const aggregatedUiClean = aggregateProbeTelemetry([
+        makeSegment([makeEntry({ battleIndex: 1, expectedTotalMs: 840, entranceDurationMs: 1950 })]),
+        makeSegment([
+          makeEntry({ battleIndex: 1, expectedTotalMs: 840, entranceDurationMs: 1900 }),
+          makeEntry({ battleIndex: 2, expectedTotalMs: 840, entranceDurationMs: 880 }),
+        ]),
+      ]);
+
+      expect(
+        validateBattleEntries(
+          [
+            {
+              runLabel: 'reload-24hz-normal',
+              motion: 'normal',
+              framePacing: { medianMs: 41.7 },
+              battleEntries: aggregatedNormal.battleEntries,
+            },
+            {
+              runLabel: 'reload-24hz-os-reduced',
+              motion: 'os-reduced',
+              framePacing: { medianMs: 41.7 },
+              battleEntries: aggregatedOsClean.battleEntries,
+            },
+            {
+              runLabel: 'reload-24hz-ui-reduced',
+              motion: 'ui-reduced',
+              framePacing: { medianMs: 41.7 },
+              battleEntries: aggregatedUiClean.battleEntries,
+            },
+          ],
+          'both',
+        ),
+      ).toEqual([]);
+
+      // Genuinely post-cooldown Battle #3 (segmentBattleIndex: 2) drifting >150ms MUST still fail!
+      const aggregatedOsDrifted = aggregateProbeTelemetry([
+        makeSegment([makeEntry({ battleIndex: 1, expectedTotalMs: 1020, entranceDurationMs: 2050 })]),
+        makeSegment([
+          makeEntry({ battleIndex: 1, expectedTotalMs: 1020, entranceDurationMs: 2000 }),
+          makeEntry({ battleIndex: 2, expectedTotalMs: 1020, entranceDurationMs: 1290 }),
+        ]),
+      ]);
+      const postCooldownDriftErrors = validateBattleEntries(
+        [
+          {
+            runLabel: 'reload-24hz-normal',
+            motion: 'normal',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: aggregatedNormal.battleEntries,
+          },
+          {
+            runLabel: 'reload-24hz-os-reduced-drifted',
+            motion: 'os-reduced',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: aggregatedOsDrifted.battleEntries,
+          },
+        ],
+        'both',
+      );
+      expect(postCooldownDriftErrors.some((e) => e.includes('drifted >150ms'))).toBe(true);
+
+      // 2. Campaign --motion=both separates run1 presets from run2 presets (does NOT pool them!)
+      // Here run1 has huge ui-reduced margin (1100 vs 850), while run2 has a real ui-reduced regression (1040 vs 1050).
+      // Pooling run1+run2 would mask run2's regression (mean 1070 vs 950); separate validation catches run2!
+      const separateCampaignErrors = validateCampaignCrossMotionBattleEntries(
+        [
+          {
+            run1: {
+              runLabel: 'campaign-normal-run1',
+              motion: 'normal',
+              battleEntries: [makeEntry({ medianMs: 16.67, expectedTotalMs: 1020, entranceDurationMs: 1100 })],
+            },
+            run2: {
+              runLabel: 'campaign-normal-run2',
+              motion: 'normal',
+              battleEntries: [makeEntry({ medianMs: 16.67, expectedTotalMs: 1020, entranceDurationMs: 1040 })],
+            },
+          },
+          {
+            run1: {
+              runLabel: 'campaign-ui-reduced-run1',
+              motion: 'ui-reduced',
+              battleEntries: [makeEntry({ medianMs: 16.67, expectedTotalMs: 840, entranceDurationMs: 850 })],
+            },
+            run2: {
+              runLabel: 'campaign-ui-reduced-run2',
+              motion: 'ui-reduced',
+              battleEntries: [makeEntry({ medianMs: 16.67, expectedTotalMs: 840, entranceDurationMs: 1050 })],
+            },
+          },
+        ],
+        'both',
+      );
+      expect(separateCampaignErrors).toHaveLength(1);
+      expect(separateCampaignErrors[0]).toContain('motion=both (run2):');
+    });
+
+    it('#14/#15/#16 enriches ReloadSegmentMetrics, records screenshotsEnabled on PlaythroughSummary, and carries framePacing on WalkBurstReport', () => {
+      const segMetrics = toReloadSegmentMetrics({
+        framePacing: {
+          totalFrames: 320,
+          medianMs: 16.67,
+          effectiveHz: 60,
+          maxFrameMs: 28.4,
+          p95Ms: 18.2,
+          p99Ms: 22.1,
+          over20ms: 4,
+          over33ms: 0,
+          over50ms: 0,
+          droppedFramesVsMedian: 1,
+          maxExcessOverMedianMs: 11.73,
+          bootFrames: 14,
+          bootMaxFrameMs: 42.5,
+        },
+        longTasks: {
+          supported: true,
+          bootCount: 1,
+          bootMaxMs: 65,
+          gameplayCount: 0,
+          gameplayMaxMs: 0,
+          gameplayTotalMs: 0,
+          totalCount: 1,
+          maxDurationMs: 65,
+        },
+      });
+      expect(segMetrics).toEqual({
+        frames: 320,
+        medianMs: 16.67,
+        effectiveHz: 60,
+        maxFrameMs: 28.4,
+        p95Ms: 18.2,
+        p99Ms: 22.1,
+        over50ms: 0,
+        droppedFramesVsMedian: 1,
+        bootMaxFrameMs: 42.5,
+        gameplayLongTasks: 0,
+        bootLongTasks: 1,
+      });
+
+      // Behavioral formatter checks for #14 (integrity line), #15 (reloadSegments low-Hz tag), & #16 (walkBurst header)
+      const integrityWithShots = formatPlaythroughIntegrityLine({
+        errors: [{ source: 'console-error', message: 'boom', timestampMs: 1 }],
+        warnings: [{ source: 'log-error', message: '404 favicon', timestampMs: 2 }],
+        desyncErrors: ['floor mismatch'],
+        battleChasePillLeaks: 2,
+        battleCheckpointsChecked: 5,
+        screenshotsEnabled: true,
+        screenshots: ['a.png', 'b.png'],
+      });
+      expect(integrityWithShots).toContain('browserErrors=1');
+      expect(integrityWithShots).toContain('desyncErrors=1');
+      expect(integrityWithShots).toContain('chasePillLeaks=2/5');
+      expect(integrityWithShots).toContain('screenshotsEnabled=true');
+      expect(integrityWithShots).toContain('favicon404Warnings=1');
+      expect(integrityWithShots).toContain('screenshots=2');
+
+      const integrityNoShots = formatPlaythroughIntegrityLine({
+        errors: [],
+        warnings: [],
+        desyncErrors: [],
+        battleChasePillLeaks: 0,
+        battleCheckpointsChecked: 4,
+        screenshotsEnabled: false,
+        screenshots: [],
+      });
+      expect(integrityNoShots).toContain('browserErrors=0');
+      expect(integrityNoShots).toContain('desyncErrors=0');
+      expect(integrityNoShots).toContain('chasePillLeaks=0/4');
+      expect(integrityNoShots).toContain('screenshotsEnabled=false');
+      expect(integrityNoShots).not.toContain('favicon404Warnings=');
+      expect(integrityNoShots).not.toContain('screenshots=');
+
+      const walkBurst60HzLine = formatWalkBurstHeaderLine({
+        seed: 42,
+        motion: 'normal',
+        passed: true,
+        corridorDir: 'right',
+        corridorMaxTiles: 5,
+        framePacing: {
+          totalFrames: 60,
+          medianMs: 16.67,
+          effectiveHz: 60,
+          maxFrameMs: 21.4,
+          p95Ms: 18.2,
+          p99Ms: 20.1,
+          over20ms: 1,
+          over33ms: 0,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 4.73,
+          bootFrames: 5,
+          bootMaxFrameMs: 32,
+        },
+        errors: [],
+        desyncErrors: [],
+      });
+      expect(walkBurst60HzLine).toContain('rAF=60Hz (median=16.67ms, max=21.4ms)');
+      expect(walkBurst60HzLine).not.toContain(LOW_HZ_NON_COMPARABLE_TAG);
+
+      const walkBurst24HzLine = formatWalkBurstHeaderLine({
+        seed: 42,
+        motion: 'ui-reduced',
+        passed: true,
+        corridorDir: 'down',
+        corridorMaxTiles: 4,
+        framePacing: {
+          totalFrames: 60,
+          medianMs: 41.7,
+          effectiveHz: 24,
+          maxFrameMs: 46,
+          p95Ms: 44,
+          p99Ms: 45,
+          over20ms: 60,
+          over33ms: 60,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 4.3,
+          bootFrames: 5,
+          bootMaxFrameMs: 50,
+        },
+        errors: [],
+        desyncErrors: [],
+      });
+      expect(walkBurst24HzLine).toContain(
+        `rAF=24Hz (median=41.7ms, max=46ms) ${LOW_HZ_NON_COMPARABLE_TAG}`,
+      );
+
+      const seg24Hz = { ...segMetrics, medianMs: 41.7, effectiveHz: 24 };
+      expect(formatReloadSegmentsLine({ preReload: segMetrics, postReload: segMetrics })).not.toContain(
+        LOW_HZ_NON_COMPARABLE_TAG,
+      );
+      expect(formatReloadSegmentsLine({ preReload: seg24Hz, postReload: segMetrics })).toContain(
+        LOW_HZ_NON_COMPARABLE_TAG,
+      );
+      expect(formatReloadSegmentsLine({ preReload: segMetrics, postReload: seg24Hz })).toContain(
+        LOW_HZ_NON_COMPARABLE_TAG,
+      );
+      expect(formatReloadSegmentsLine({ preReload: seg24Hz, postReload: seg24Hz })).toContain(
+        LOW_HZ_NON_COMPARABLE_TAG,
+      );
     });
   });
 });

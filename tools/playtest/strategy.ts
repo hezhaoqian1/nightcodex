@@ -696,6 +696,28 @@ function chooseBestBenchMember(
   return bestIdx;
 }
 
+export function resolveBackRowDamageMultiplier(input: {
+  readonly effTarget: CreatureInstance | undefined;
+  readonly frontLiving: CreatureInstance | undefined;
+  readonly rowTarget?: 'front' | 'back';
+  readonly skillTarget?: SkillDef['target'];
+}): number {
+  if (
+    input.effTarget === undefined ||
+    input.effTarget.row !== 'back' ||
+    input.frontLiving === undefined
+  ) {
+    return 1;
+  }
+  if (input.rowTarget === 'back') {
+    return 1;
+  }
+  if (input.skillTarget === 'enemy_all') {
+    return 0.85;
+  }
+  return 0.6;
+}
+
 export function decideBattleAction(state: RunState, mirror: BattleUiMirror): BotActionPlan {
   const battle = state.battle;
   if (battle === null) {
@@ -935,6 +957,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
 
   // 6. Pick best legal active skill (KeyJ / KeyK / KeyL).
   const livingCount = livingIndices.length;
+  const frontLiving = battle.enemies.find((e) => e.hp > 0 && e.row === 'front');
 
   let bestSlot: ActiveSkillSlot | null = null;
   let bestScore = -Infinity;
@@ -946,7 +969,22 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     const effTargetIdx = usesBackAuto ? backLivingIdx : selectedTargetIndex;
     const effTarget = usesBackAuto ? backLiving : target;
 
-    let score = def?.basePower ?? def?.power ?? 100;
+    const backRowDamageMultiplier = resolveBackRowDamageMultiplier({
+      effTarget,
+      frontLiving,
+      ...(slot.rowTarget !== undefined ? { rowTarget: slot.rowTarget } : {}),
+      ...(def?.target !== undefined ? { skillTarget: def.target } : {}),
+    });
+    const rawBasePower = def?.basePower ?? def?.power ?? 100;
+    const isDirectDamageSkill =
+      def === undefined ||
+      def.effect === 'damage' ||
+      def.effects?.some(
+        (e) => e.kind === 'damage' || (e.kind === 'detonate_status' && e.bonusEffect !== 'shield'),
+      ) === true;
+    let score = isDirectDamageSkill
+      ? Math.round(rawBasePower * backRowDamageMultiplier)
+      : rawBasePower;
     const skillElement = def?.element ?? active.element;
 
     if (effTarget !== undefined) {
@@ -1027,11 +1065,14 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       if (def?.effects !== undefined) {
         for (const eff of def.effects) {
           if (eff.kind === 'damage') {
-            score += Math.floor(eff.power * Math.max(1, eff.hits ?? 1) * 0.45);
+            score += Math.floor(
+              eff.power * Math.max(1, eff.hits ?? 1) * 0.45 * backRowDamageMultiplier,
+            );
           } else if (eff.kind === 'detonate_status') {
             const holder = eff.from === 'self' ? active : effTarget;
             const stacks = getStatusStacks(holder, eff.statusId);
-            score += stacks > 0 ? stacks * 40 : -35;
+            const detonateMult = eff.bonusEffect === 'shield' ? 1 : backRowDamageMultiplier;
+            score += stacks > 0 ? Math.round(stacks * 40 * detonateMult) : -35;
           } else if (eff.kind === 'heal' || eff.kind === 'shield') {
             score += activeHpRatio < 0.55 ? 55 : 10;
           } else if (eff.kind === 'apply_status' && eff.target === 'target') {
@@ -1183,16 +1224,18 @@ export function bfsPath(
 export function chooseBestShrineOptionIndex(
   relicIds: readonly string[],
   partyMembers?: readonly CreatureInstance[],
+  relicLookup?: ReadonlyMap<string, RelicDef>,
 ): number {
   if (relicIds.length === 0) {
     return -1;
   }
+  const lookup = relicLookup ?? RELIC_BY_ID;
   const hasParty = partyMembers !== undefined && partyMembers.length > 0;
   let bestIdx = 0;
   let bestScore = -Infinity;
   for (let i = 0; i < relicIds.length; i += 1) {
     const id = relicIds[i];
-    const def = id !== undefined ? RELIC_BY_ID.get(id) : undefined;
+    const def = id !== undefined ? lookup.get(id) : undefined;
     let score = 50;
     if (def !== undefined) {
       if (def.category === 'combat') score += 20;
