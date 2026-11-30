@@ -78,8 +78,12 @@ export interface FloorMinimapPalette {
   readonly floorVisible: string;
   /** Explored-fog memory walkable floor cells on the minimap. */
   readonly floorExplored: string;
-  /** High-contrast wall-to-floor perimeter outline color. */
+  /** High-contrast visible wall-to-floor perimeter outline color. */
   readonly wallRim: string;
+  /** Precomputed explored-fog wall-to-floor perimeter outline color (`0.88` on 1F, `0.56` on 2F–5F). */
+  readonly wallRimExplored: string;
+  /** Precomputed warm lantern tint for lit walkable minimap cells. */
+  readonly floorLantern: string;
 }
 
 export interface FloorThemeSpec {
@@ -128,20 +132,20 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: 'Broken Stele Cloister',
     motif: 'stele_slab',
     palette: Object.freeze({
-      abyssBg: '#091117',
-      abyssGlint: '#19313B',
-      floorBase: '#0D191F',
-      floorWash: '#13222A',
-      wallFace: '#14242C',
-      wallCap: '#233E4A',
-      wallShadowInk: '#0C161C',
-      wallTrimSubtle: '#2F505E',
-      wallTrimStrong: '#5F8E9E',
-      wallRimColor: '#8FB7C4',
-      accentDark: '#1E4E4A',
-      accentMid: '#48988E',
-      accentBright: '#68C3B7',
-      crackInk: '#091217',
+      abyssBg: '#0B0C0E',
+      abyssGlint: '#2A2C30',
+      floorBase: '#131314',
+      floorWash: '#1E2023',
+      wallFace: '#202225',
+      wallCap: '#383A3E',
+      wallShadowInk: '#101113',
+      wallTrimSubtle: '#4A4F56',
+      wallTrimStrong: '#7E8791',
+      wallRimColor: '#BCC3CA',
+      accentDark: '#2C423B',
+      accentMid: '#587A6D',
+      accentBright: '#8CB5A4',
+      crackInk: '#0A0B0C',
       lanternCorePrimary: PALETTE.amberPrimary,
       lanternCoreBright: PALETTE.amberBright,
       lanternCoreMuted: PALETTE.amberMuted,
@@ -154,20 +158,20 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: "Warden's Seal Court",
     motif: 'seal_grid',
     palette: Object.freeze({
-      abyssBg: '#0D0C16',
-      abyssGlint: '#2E2945',
-      floorBase: '#171524',
-      floorWash: '#221F33',
-      wallFace: '#232035',
-      wallCap: '#3D3658',
-      wallShadowInk: '#12101D',
-      wallTrimSubtle: '#4A4161',
-      wallTrimStrong: '#B57E3A',
-      wallRimColor: '#B6ACC4',
+      abyssBg: '#120C08',
+      abyssGlint: '#37291E',
+      floorBase: '#1F150E',
+      floorWash: '#291E15',
+      wallFace: '#2B2017',
+      wallCap: '#48372A',
+      wallShadowInk: '#16100B',
+      wallTrimSubtle: '#5B4635',
+      wallTrimStrong: '#C28842',
+      wallRimColor: '#C8B59B',
       accentDark: '#4D3722',
-      accentMid: '#8A7660',
+      accentMid: '#94785A',
       accentBright: PALETTE.amberPrimary,
-      crackInk: '#0B0A13',
+      crackInk: '#0F0A07',
       lanternCorePrimary: PALETTE.amberPrimary,
       lanternCoreBright: PALETTE.amberBright,
       lanternCoreMuted: PALETTE.amberMuted,
@@ -227,7 +231,7 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
   }),
 });
 
-function buildMinimapPalette(p: FloorThemePalette): FloorMinimapPalette {
+function buildMinimapPalette(floor: FloorNumber, p: FloorThemePalette): FloorMinimapPalette {
   return Object.freeze({
     bg: p.abyssBg,
     wallVisible: p.wallCap,
@@ -235,15 +239,17 @@ function buildMinimapPalette(p: FloorThemePalette): FloorMinimapPalette {
     floorVisible: p.floorWash,
     floorExplored: p.floorBase,
     wallRim: p.wallRimColor,
+    wallRimExplored: withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.56),
+    floorLantern: withAlpha(p.lanternCorePrimary, 0.24),
   });
 }
 
 const FLOOR_MINIMAP_PALETTES: Readonly<Record<FloorNumber, FloorMinimapPalette>> = Object.freeze({
-  1: buildMinimapPalette(FLOOR_THEMES[1].palette),
-  2: buildMinimapPalette(FLOOR_THEMES[2].palette),
-  3: buildMinimapPalette(FLOOR_THEMES[3].palette),
-  4: buildMinimapPalette(FLOOR_THEMES[4].palette),
-  5: buildMinimapPalette(FLOOR_THEMES[5].palette),
+  1: buildMinimapPalette(1, FLOOR_THEMES[1].palette),
+  2: buildMinimapPalette(2, FLOOR_THEMES[2].palette),
+  3: buildMinimapPalette(3, FLOOR_THEMES[3].palette),
+  4: buildMinimapPalette(4, FLOOR_THEMES[4].palette),
+  5: buildMinimapPalette(5, FLOOR_THEMES[5].palette),
 });
 
 /**
@@ -332,7 +338,7 @@ function hashFnvInt(hash: number, value: number): number {
  * Computes the bit-exact FNV-1a 32-bit hash of `${prefixStr}${a}:${b}` with zero
  * string allocations for safe integer grid coordinates.
  */
-function hashGridSeed(prefixSeed: number, prefixStr: string, a: number, b: number): number {
+export function hashGridSeed(prefixSeed: number, prefixStr: string, a: number, b: number): number {
   if (Number.isSafeInteger(a) && Number.isSafeInteger(b)) {
     let h = hashFnvInt(prefixSeed, a);
     h ^= 58; // ':'
@@ -452,9 +458,9 @@ function drawSteleCloisterFloor(
     ctx.fillRect(botJointX, row2Y, x + size - botJointX, row3H);
   }
 
-  // Crisp cool limestone bevel hairlines along the long horizontal plinth courses.
+  // Crisp weathered ash-limestone bevel hairlines along the long horizontal plinth courses.
   const bevelInset = mortarW * 0.85;
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.36);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.44);
   ctx.lineWidth = Math.max(0.75, 0.9 * scale);
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
@@ -465,22 +471,36 @@ function drawSteleCloisterFloor(
   drawSlabBevel(ctx, x, row2Y, botJointX - x, row3H, bevelInset);
   drawSlabBevel(ctx, botJointX, row2Y, x + size - botJointX, row3H, bevelInset);
 
-  // Subtle weathered highlight lips just beneath the two long broken-stele horizontal joints.
-  if (size > mortarW * 2.4) {
+  // Crisp weathered limestone highlight lips beneath horizontal courses & beside vertical slab splits
+  // (keeps 3-course stele slab topology immediately legible even under 50% explored-fog dimming;
+  // gated at size >= 8 so offset + half-stroke strictly stays inside [x, x + size] x [y, y + size]).
+  if (size >= 8) {
     const seamLipOffset = Math.max(0.8, 0.95 * scale);
     ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.16);
-    ctx.lineWidth = Math.max(0.7, 0.85 * scale);
+    ctx.lineWidth = Math.max(0.75, 0.9 * scale);
     ctx.beginPath();
     ctx.moveTo(x + mortarW, row1Y + seamLipOffset);
     ctx.lineTo(x + size - mortarW, row1Y + seamLipOffset);
     ctx.moveTo(x + mortarW, row2Y + seamLipOffset);
     ctx.lineTo(x + size - mortarW, row2Y + seamLipOffset);
+    if (row1H > mortarW * 2) {
+      ctx.moveTo(topJointX + seamLipOffset, y + mortarW);
+      ctx.lineTo(topJointX + seamLipOffset, row1Y - mortarW * 0.5);
+    }
+    if (row2H > mortarW * 2) {
+      ctx.moveTo(midJointX + seamLipOffset, row1Y + mortarW * 0.5);
+      ctx.lineTo(midJointX + seamLipOffset, row2Y - mortarW * 0.5);
+    }
+    if (row3H > mortarW * 2) {
+      ctx.moveTo(botJointX + seamLipOffset, row2Y + mortarW * 0.5);
+      ctx.lineTo(botJointX + seamLipOffset, y + size - mortarW);
+    }
     ctx.stroke();
   }
 
-  // Clean incised horizontal & transverse mortar grooves.
+  // Clean deeply incised horizontal & transverse mortar grooves.
   const halfMortar = mortarW * 0.5;
-  ctx.strokeStyle = withAlpha(p.crackInk, 0.68);
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.74);
   ctx.lineWidth = mortarW;
   ctx.beginPath();
   ctx.moveTo(x, y + halfMortar);
@@ -499,25 +519,29 @@ function drawSteleCloisterFloor(
   ctx.lineTo(botJointX, y + size);
   ctx.stroke();
 
-  // Deterministic cloister details: incised epitaph ticks (~42%), cleavage crack (~28%), layered lichen (~32%).
+  // Deterministic cloister details: incised epitaph ticks (~52%), cleavage crack (~28%), pale moss-lichen (~38%).
   const epitaphRoll = nextTileRng();
   const crackRoll = nextTileRng();
   const lichenRoll = nextTileRng();
 
-  if (epitaphRoll < 0.42) {
-    // Carve 2-3 vertical broken-stele inscription ticks into the widest central plinth slab.
+  if (epitaphRoll < 0.52) {
+    // Carve a stele header bar + 2-3 vertical broken-stele inscription ticks into the widest central plinth slab.
     const wideLeft = parity === 0 ? midJointX + size * 0.08 : x + size * 0.08;
     const wideSpan = parity === 0 ? x + size - midJointX - size * 0.16 : midJointX - x - size * 0.16;
     if (wideSpan > size * 0.24) {
       const tickCount = nextTileRng() < 0.5 ? 2 : 3;
-      const tickTop = row1Y + row2H * 0.24;
-      const tickBot = row1Y + row2H * 0.76;
+      const tickTop = row1Y + row2H * 0.22;
+      const tickBot = row1Y + row2H * 0.78;
       const stepX = wideSpan / (tickCount + 1);
+      const firstTickX = wideLeft + stepX;
+      const lastTickX = wideLeft + stepX * tickCount;
 
-      // Crisp pale limestone highlight lip beside carved vertical epitaph strokes.
+      // Crisp pale limestone highlight lip beside carved stele header & vertical epitaph strokes.
       ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
-      ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+      ctx.lineWidth = Math.max(0.85, 1.0 * scale);
       ctx.beginPath();
+      ctx.moveTo(firstTickX - stepX * 0.25 + 0.85 * scale, tickTop + 0.85 * scale);
+      ctx.lineTo(lastTickX + stepX * 0.25 + 0.85 * scale, tickTop + 0.85 * scale);
       for (let i = 1; i <= tickCount; i += 1) {
         const tx = wideLeft + stepX * i + 0.85 * scale;
         ctx.moveTo(tx, tickTop);
@@ -526,8 +550,10 @@ function drawSteleCloisterFloor(
       ctx.stroke();
 
       ctx.strokeStyle = withAlpha(p.abyssBg, 0.76);
-      ctx.lineWidth = Math.max(0.9, 1.1 * scale);
+      ctx.lineWidth = Math.max(0.95, 1.15 * scale);
       ctx.beginPath();
+      ctx.moveTo(firstTickX - stepX * 0.25, tickTop);
+      ctx.lineTo(lastTickX + stepX * 0.25, tickTop);
       for (let i = 1; i <= tickCount; i += 1) {
         const tx = wideLeft + stepX * i;
         ctx.moveTo(tx, tickTop);
@@ -538,7 +564,7 @@ function drawSteleCloisterFloor(
   }
 
   if (crackRoll < 0.28) {
-    // Crisp angular limestone cleavage line + subtle pale verdigris mineral vein sheen.
+    // Crisp angular limestone cleavage line + subtle pale mineral vein sheen.
     const startX = nextTileRng() < 0.5 ? topJointX : botJointX;
     const startY = nextTileRng() < 0.5 ? row1Y : row2Y;
     const dirX = startX > x + size * 0.5 ? -1 : 1;
@@ -568,8 +594,8 @@ function drawSteleCloisterFloor(
     ctx.lineCap = 'butt';
   }
 
-  if (lichenRoll < 0.32) {
-    // Layered creeping verdigris-jade moss & lichen clusters tucked into horizontal slab seams.
+  if (lichenRoll < 0.38) {
+    // Layered pale moss-lichen clusters tucked into horizontal limestone slab seams.
     const anchorPick = Math.floor(nextTileRng() * 3);
     const lx = anchorPick === 0 ? topJointX : anchorPick === 1 ? midJointX : botJointX;
     const ly = anchorPick === 0 ? row1Y : anchorPick === 1 ? row1Y : row2Y;
@@ -577,14 +603,14 @@ function drawSteleCloisterFloor(
     for (let i = 0; i < fleckCount; i += 1) {
       const fx = lx + (nextTileRng() - 0.5) * size * 0.22;
       const fy = ly + (nextTileRng() - 0.5) * size * 0.11;
-      const rx = Math.max(0.9, size * (0.024 + nextTileRng() * 0.028));
-      const ry = Math.max(0.7, size * (0.015 + nextTileRng() * 0.02));
+      const rx = Math.max(0.95, size * (0.026 + nextTileRng() * 0.028));
+      const ry = Math.max(0.75, size * (0.017 + nextTileRng() * 0.02));
       if (i === fleckCount - 1) {
         ctx.fillStyle = withAlpha(p.accentBright, 0.22);
-        fillLocalEllipse(ctx, fx, fy, rx * 0.65, ry * 0.65);
+        fillLocalEllipse(ctx, fx, fy, rx * 0.78, ry * 0.78);
       } else if (i >= fleckCount - 3) {
         ctx.fillStyle = withAlpha(p.accentMid, 0.36);
-        fillLocalEllipse(ctx, fx, fy, rx * 0.85, ry * 0.85);
+        fillLocalEllipse(ctx, fx, fy, rx * 0.88, ry * 0.88);
       } else {
         ctx.fillStyle = withAlpha(p.accentDark, 0.5);
         fillLocalEllipse(ctx, fx, fy, rx, ry);
@@ -631,7 +657,7 @@ function drawSealCourtFloor(
   ctx.fillStyle = withAlpha(p.floorWash, innerWash);
   ctx.fillRect(innerX, innerY, innerS, innerS);
 
-  // Subtle cool obsidian inner bevel inside the concentric seal frame.
+  // Subtle charred basalt-umber inner bevel inside the concentric seal frame.
   ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
   ctx.lineWidth = Math.max(0.75, 0.85 * scale);
   ctx.lineCap = 'butt';

@@ -468,6 +468,12 @@ function cvdContrastRatio(hexA: string, hexB: string, m: Matrix3x3): number {
   return lumContrastRatio(la, lb);
 }
 
+function rgbDist(hexA: string, hexB: string): number {
+  const a = hexToRgb(hexA);
+  const b = hexToRgb(hexB);
+  return Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+}
+
 // =============================================================================
 // 1. WCAG 2.1 AA Contrast, 2.5D Elevation & Colorblind Safety Guards Across All 5 Floors
 // =============================================================================
@@ -742,13 +748,19 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       floorVisible: PALETTE.bgPanel,
       floorExplored: PALETTE.bgIndigo,
       wallRim: PALETTE.textMuted,
+      wallRimExplored: withAlpha(PALETTE.textMuted, 0.88),
+      floorLantern: withAlpha(PALETTE.amberPrimary, 0.24),
     });
 
     const uniqueSigs = new Set<string>();
     for (const floor of allFloors) {
       const m = getFloorMinimapPalette(floor);
+      const p = FLOOR_THEMES[floor].palette;
       expect(getFloorMinimapPalette(floor)).toBe(m);
       expect(Object.isFrozen(m)).toBe(true);
+
+      expect(m.wallRimExplored).toBe(withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.56));
+      expect(m.floorLantern).toBe(withAlpha(p.lanternCorePrimary, 0.24));
 
       expect(relativeLuminance(m.bg), `${floor}F bg < floorExplored`).toBeLessThan(relativeLuminance(m.floorExplored));
       expect(relativeLuminance(m.floorExplored), `${floor}F floorExplored < floorVisible`).toBeLessThan(
@@ -760,6 +772,10 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       expect(relativeLuminance(m.wallExplored), `${floor}F wallExplored < wallVisible`).toBeLessThan(
         relativeLuminance(m.wallVisible),
       );
+      expect(
+        contrastRatio(m.wallVisible, m.floorVisible),
+        `${floor}F minimap wallVisible vs floorVisible (>= 1.30)`,
+      ).toBeGreaterThanOrEqual(1.3);
       expect(
         contrastRatio(m.wallExplored, m.floorVisible),
         `${floor}F minimap wallExplored must separate cleanly from floorVisible (>= 1.12)`,
@@ -782,6 +798,67 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       uniqueSigs.add(JSON.stringify(m));
     }
     expect(uniqueSigs.size).toBe(5);
+  });
+
+  it('enforces minimum inter-floor Euclidean RGB chromatic separation across all 10 floor pairs (1..5) and 5-floor nocturnal color-wheel identity', () => {
+    const violations: string[] = [];
+    for (let i = 0; i < allFloors.length; i += 1) {
+      for (let j = i + 1; j < allFloors.length; j += 1) {
+        const fi = allFloors[i]!;
+        const fj = allFloors[j]!;
+        const pi = FLOOR_THEMES[fi].palette;
+        const pj = FLOOR_THEMES[fj].palette;
+
+        const capDist = rgbDist(pi.wallCap, pj.wallCap);
+        const floorDist = rgbDist(pi.floorBase, pj.floorBase);
+        const rimDist = rgbDist(pi.wallRimColor, pj.wallRimColor);
+        const faceDist = rgbDist(pi.wallFace, pj.wallFace);
+
+        if (capDist < 22) {
+          violations.push(`${fi}F vs ${fj}F wallCap dist=${capDist.toFixed(2)} (< 22)`);
+        }
+        if (floorDist < 12) {
+          violations.push(`${fi}F vs ${fj}F floorBase dist=${floorDist.toFixed(2)} (< 12)`);
+        }
+        if (rimDist < 20) {
+          violations.push(`${fi}F vs ${fj}F wallRimColor dist=${rimDist.toFixed(2)} (< 20)`);
+        }
+        if (faceDist < 14) {
+          violations.push(`${fi}F vs ${fj}F wallFace dist=${faceDist.toFixed(2)} (< 14)`);
+        }
+      }
+    }
+    expect(violations, violations.join('\n')).toEqual([]);
+
+    // 5-floor nocturnal color wheel anchors:
+    // 2F weathered cold limestone is desaturated cool neutral-mineral (distinct from 1F indigo & 4F emerald)
+    const p2 = FLOOR_THEMES[2].palette;
+    for (const [name, hex] of [
+      ['floorBase', p2.floorBase],
+      ['wallFace', p2.wallFace],
+      ['wallCap', p2.wallCap],
+    ] as const) {
+      const c = hexToRgb(hex);
+      expect(Math.abs(c.b - c.r), `2F ${name} (${hex}) must remain desaturated cold ash-limestone`).toBeLessThanOrEqual(
+        16,
+      );
+      expect(Math.abs(c.g - c.r), `2F ${name} (${hex}) must not skew green/cyan`).toBeLessThanOrEqual(10);
+    }
+
+    // 3F warm charred basalt-umber / antique temple stone has strict warm ordering R > G > B
+    const p3 = FLOOR_THEMES[3].palette;
+    for (const [name, hex] of [
+      ['abyssBg', p3.abyssBg],
+      ['floorBase', p3.floorBase],
+      ['floorWash', p3.floorWash],
+      ['wallFace', p3.wallFace],
+      ['wallCap', p3.wallCap],
+      ['wallRimColor', p3.wallRimColor],
+    ] as const) {
+      const c = hexToRgb(hex);
+      expect(c.r, `3F ${name} (${hex}) R > G`).toBeGreaterThan(c.g);
+      expect(c.g, `3F ${name} (${hex}) G > B`).toBeGreaterThan(c.b);
+    }
   });
 });
 
@@ -1016,10 +1093,11 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
     expect(f2Rec.styles.includes(withAlpha(p2.accentMid, 0.36))).toBe(true);
     expect(f2Rec.styles.includes(withAlpha(p2.accentBright, 0.22))).toBe(true);
 
-    // 5. 3F seal court removes diagonal X clutter, uses cool silver-lavender rim, and restricts bronze brackets to even parity
+    // 5. 3F seal court removes diagonal X clutter, uses warm parchment-pewter rim (R > G > B, separated from 5F violet), and restricts bronze brackets to even parity
     const p3 = FLOOR_THEMES[3].palette;
     const rim3Rgb = hexToRgb(p3.wallRimColor);
-    expect(rim3Rgb.b, '3F wallRimColor must be cool silver-lavender (B > R)').toBeGreaterThan(rim3Rgb.r);
+    expect(rim3Rgb.r, '3F wallRimColor must be warm parchment-pewter (R > G)').toBeGreaterThan(rim3Rgb.g);
+    expect(rim3Rgb.g, '3F wallRimColor must be warm parchment-pewter (G > B)').toBeGreaterThan(rim3Rgb.b);
     const f3Even = createRecordingCtx();
     const f3Odd = createRecordingCtx();
     drawThemedFloorSurface(f3Even.ctx, FLOOR_THEMES[3], 2, 2, 0, 0, 48);
@@ -1224,10 +1302,12 @@ describe('Static dungeon cache & gradient cache floor-transition safety', () => 
 
     // Must render Floor 2 palette & gradient stops with ZERO Floor 1-only color leakage!
     const f2Styles = staticCanvas!.ctxHandle.styles;
+    const f2AbyssRgb = hexToRgb(f2Palette.abyssBg);
+    const f2AbyssRgbStr = `${f2AbyssRgb.r}, ${f2AbyssRgb.g}, ${f2AbyssRgb.b}`;
     expect(f2Styles.some((s) => s === f2Palette.abyssBg)).toBe(true);
     expect(f2Styles.some((s) => s === f2Palette.floorBase)).toBe(true);
     expect(f2Styles.some((s) => s === f2Palette.wallCap)).toBe(true);
-    expect(f2Styles.some((s) => s.includes('rgba(9, 17, 23'))).toBe(true);
+    expect(f2Styles.some((s) => s.includes(`rgba(${f2AbyssRgbStr}`))).toBe(true);
 
     // Floor 1 exclusive hexes and Floor 1 abyss/wall gradient RGBs must NOT appear in Floor 2 static buffer
     expect(f2Styles.some((s) => s === f1Palette.abyssBg)).toBe(false);
@@ -1236,12 +1316,12 @@ describe('Static dungeon cache & gradient cache floor-transition safety', () => 
     expect(f2Styles.some((s) => s === f1Palette.wallCap)).toBe(false);
     expect(f2Styles.some((s) => s.includes('rgba(11, 15, 26'))).toBe(false);
 
-    // Vignette offscreen canvas must also update to Floor 2 abyssBg (rgb 9, 17, 23)
+    // Vignette offscreen canvas must also update to Floor 2 abyssBg (cold limestone mist)
     // WITHOUT reallocating its backing store (width/height setters stay at initial 1 call).
     expect(vignetteCanvas!.getWidthSetCount()).toBe(1);
     expect(vignetteCanvas!.getHeightSetCount()).toBe(1);
     expect(vignetteCanvas!.ctxHandle.counts.clearRect).toBe(1);
-    expect(vignetteCanvas!.ctxHandle.styles.some((s) => s.includes('9, 17, 23'))).toBe(true);
+    expect(vignetteCanvas!.ctxHandle.styles.some((s) => s.includes(f2AbyssRgbStr))).toBe(true);
     expect(vignetteCanvas!.ctxHandle.styles.some((s) => s.includes('11, 15, 26'))).toBe(false);
 
     // Frame 2: Steady frame on Floor 2 (same ref) -> 0 offscreen draws!
@@ -1434,6 +1514,139 @@ describe('Static dungeon cache & gradient cache floor-transition safety', () => 
     expect(staticCanvas!.ctxHandle.styles.some((s) => s === f1Palette.wallFace)).toBe(false);
     expect(staticCanvas!.ctxHandle.styles.some((s) => s === f1Palette.wallCap)).toBe(false);
     expect(staticCanvas!.ctxHandle.styles.some((s) => s.includes('rgba(11, 15, 26'))).toBe(false);
+  });
+
+  it('renders tighter Floor 2 cold-limestone mist vignette identically on cached offscreen and direct fallback paths while keeping Floor 1 vignette bit-identical', () => {
+    const p1 = FLOOR_THEMES[1].palette;
+    const p2 = FLOOR_THEMES[2].palette;
+
+    // 1. Direct fallback path (no DOM document): compare Floor 1 vs Floor 2 radial gradients
+    const directF1 = createRecordingCtx();
+    const directF2 = createRecordingCtx();
+    interface RadialCapture {
+      readonly x0: number;
+      readonly y0: number;
+      readonly r0: number;
+      readonly r1: number;
+    }
+    const radialCaptured: { f1: RadialCapture[]; f2: RadialCapture[] } = { f1: [], f2: [] };
+    const origF1Rad = directF1.ctx.createRadialGradient.bind(directF1.ctx);
+    const origF2Rad = directF2.ctx.createRadialGradient.bind(directF2.ctx);
+    (directF1.ctx as unknown as { createRadialGradient: typeof origF1Rad }).createRadialGradient = (
+      x0,
+      y0,
+      r0,
+      x1,
+      y1,
+      r1,
+    ) => {
+      radialCaptured.f1.push({ x0, y0, r0, r1 });
+      return origF1Rad(x0, y0, r0, x1, y1, r1);
+    };
+    (directF2.ctx as unknown as { createRadialGradient: typeof origF2Rad }).createRadialGradient = (
+      x0,
+      y0,
+      r0,
+      x1,
+      y1,
+      r1,
+    ) => {
+      radialCaptured.f2.push({ x0, y0, r0, r1 });
+      return origF2Rad(x0, y0, r0, x1, y1, r1);
+    };
+
+    drawDungeonViewport(directF1.ctx, buildDungeonView(1), VIEWPORT.width, VIEWPORT.height, 0);
+    drawDungeonViewport(directF2.ctx, buildDungeonView(2), VIEWPORT.width, VIEWPORT.height, 0);
+
+    const expectedF1Vignette = `R(0:${withAlpha(p1.abyssBg, 0)},0.62:${withAlpha(p1.abyssBg, 0.08)},0.86:${withAlpha(p1.abyssBg, 0.34)},1:${withAlpha(p1.abyssBg, 0.62)})`;
+    const expectedF2Vignette = `R(0:${withAlpha(p2.abyssBg, 0)},0.58:${withAlpha(p2.wallFace, 0.14)},0.82:${withAlpha(p2.abyssBg, 0.44)},1:${withAlpha(p2.abyssBg, 0.7)})`;
+    const expectedOuterR = Math.hypot(VIEWPORT.width * 0.5, VIEWPORT.height * 0.5) * 1.04;
+
+    expect(directF1.styles.includes(expectedF1Vignette), '1F direct vignette must stay bit-identical').toBe(true);
+    expect(directF2.styles.includes(expectedF2Vignette), '2F direct mist vignette stops mismatch').toBe(true);
+    // Viewport vignette is the sole radial gradient with innerR > 0 centered on (width/2, height/2)
+    const vig1Direct = radialCaptured.f1.find(
+      (g) => g.r0 > 0 && g.x0 === VIEWPORT.width * 0.5 && g.y0 === VIEWPORT.height * 0.5,
+    );
+    const vig2Direct = radialCaptured.f2.find(
+      (g) => g.r0 > 0 && g.x0 === VIEWPORT.width * 0.5 && g.y0 === VIEWPORT.height * 0.5,
+    );
+    expect(vig1Direct).toBeDefined();
+    expect(vig2Direct).toBeDefined();
+    expect(vig1Direct!.r0).toBeCloseTo(VIEWPORT.height * 0.36, 4);
+    expect(vig2Direct!.r0).toBeCloseTo(VIEWPORT.height * 0.3, 4);
+    expect(vig1Direct!.r1).toBeCloseTo(expectedOuterR, 4);
+    expect(vig2Direct!.r1).toBeCloseTo(expectedOuterR, 4);
+
+    // 2. Cached offscreen path (DOM installed): must emit identical vignette stops & radii for 1F and 2F
+    activeDom = installSpyDom();
+    const mainSpy = createRecordingCtx();
+    drawDungeonViewport(mainSpy.ctx, buildDungeonView(1), VIEWPORT.width, VIEWPORT.height, 0);
+    const vigCanvas = activeDom.findVignetteCanvas();
+    expect(vigCanvas).toBeDefined();
+    expect(vigCanvas!.ctxHandle.styles.includes(expectedF1Vignette), '1F cached vignette stops mismatch').toBe(true);
+
+    const cachedRadii: RadialCapture[] = [];
+    const origCachedRad = vigCanvas!.ctxHandle.ctx.createRadialGradient.bind(vigCanvas!.ctxHandle.ctx);
+    (vigCanvas!.ctxHandle.ctx as unknown as { createRadialGradient: typeof origCachedRad }).createRadialGradient = (
+      x0,
+      y0,
+      r0,
+      x1,
+      y1,
+      r1,
+    ) => {
+      cachedRadii.push({ x0, y0, r0, r1 });
+      return origCachedRad(x0, y0, r0, x1, y1, r1);
+    };
+
+    vigCanvas!.ctxHandle.reset();
+    drawDungeonViewport(mainSpy.ctx, buildDungeonView(2), VIEWPORT.width, VIEWPORT.height, 0);
+    expect(vigCanvas!.ctxHandle.styles.includes(expectedF2Vignette), '2F cached mist vignette stops mismatch').toBe(true);
+    expect(cachedRadii).toHaveLength(1);
+    expect(cachedRadii[0]!.r0).toBeCloseTo(VIEWPORT.height * 0.3, 4);
+    expect(cachedRadii[0]!.r1).toBeCloseTo(expectedOuterR, 4);
+  });
+
+  it('keeps drawThemedRuinWall zero-allocation (no per-tile createVisualRng, template hash, or inline gradient stop arrays) and deterministic', () => {
+    const tilesSrc = fs.readFileSync(path.resolve('src/render/tiles.ts'), 'utf8');
+    const fnStart = tilesSrc.indexOf('function drawThemedRuinWall(');
+    expect(fnStart).toBeGreaterThan(-1);
+    const fnEnd = tilesSrc.indexOf('\nfunction ', fnStart + 1);
+    const fnBody = tilesSrc.slice(fnStart, fnEnd > fnStart ? fnEnd : fnStart + 6000);
+
+    expect(fnBody).not.toContain('createVisualRng(');
+    expect(fnBody).not.toContain('hashVisualSeed(`');
+    expect(fnBody).not.toMatch(/\[\s*\[0,\s*withAlpha\(/);
+    expect(tilesSrc).toContain('THEMED_WALL_FACE_STOPS');
+    expect(tilesSrc).toContain('THEMED_WALL_CAP_STOPS');
+    expect(tilesSrc).toContain('THEMED_WALL_DROP_STOPS');
+
+    // Functional determinism across Floors 2-5 including negative grid coords & repeated tile draws
+    for (const floor of [2, 3, 4, 5] as const) {
+      for (const [gx, gy] of [
+        [0, 0],
+        [7, 11],
+        [-3, -5],
+      ] as const) {
+        const recA = createRecordingCtx();
+        const recB = createRecordingCtx();
+        const tile: TileRenderInput = {
+          floor,
+          gridX: gx,
+          gridY: gy,
+          walkable: false,
+          fog: 'visible',
+          marker: 'none',
+          hasLantern: false,
+        };
+        drawDungeonTile(recA.ctx, tile, 0, 0, 48, 0);
+        drawDungeonTile(recB.ctx, tile, 0, 0, 48, 0);
+        expect(recA.getSaveDepth()).toBe(0);
+        expect(recA.ops).toEqual(recB.ops);
+        expect(recA.styles.includes(FLOOR_THEMES[floor].palette.wallCap)).toBe(true);
+      }
+    }
   });
 });
 
