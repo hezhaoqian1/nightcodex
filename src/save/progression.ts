@@ -199,7 +199,7 @@ export const DEFAULT_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 12 },
     title: '灰烬深夜',
     conditionLabel: '兽谱累计入谱 12 种夜兽',
-    detail: '解锁进阶难度「灰烬深夜」：敌强 +12%、初始敌盾 +3、每层起始敌意 +5。',
+    detail: '解锁深夜试炼「灰烬深夜」：敌强 +12%、初始敌盾 +3、每层起始敌意 +5。',
   },
   {
     id: 'difficulty_abyssal',
@@ -1054,6 +1054,7 @@ export function buildHubRunLoadout(
     readonly maxFloors?: number;
     readonly shrineChoiceMode?: boolean;
     readonly sanctuaryMode?: boolean;
+    readonly vaultMode?: boolean;
     readonly rollStarterAffixes?: boolean;
   },
 ): Loadout {
@@ -1104,6 +1105,7 @@ export function buildHubRunLoadout(
       ? { shrineChoiceMode: options.shrineChoiceMode }
       : {}),
     ...(options?.sanctuaryMode !== undefined ? { sanctuaryMode: options.sanctuaryMode } : {}),
+    ...(options?.vaultMode !== undefined ? { vaultMode: options.vaultMode } : {}),
   };
 }
 
