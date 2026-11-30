@@ -55,6 +55,7 @@ function computeExpectedStatsFromAffixes(
   floor: number,
   content: ContentPack,
   maxHpRelicDeltaBps: readonly number[] = [],
+  codexBonusBp = 0,
 ): { readonly maxHp: number; readonly atk: number; readonly def: number; readonly spd: number } {
   const sp = content.species.find((s) => s.id === speciesId);
   if (sp === undefined) {
@@ -79,11 +80,20 @@ function computeExpectedStatsFromAffixes(
       spdFlat += mod.spdFlat ?? 0;
     }
   }
+  const safeCodexBp =
+    Number.isFinite(codexBonusBp) && codexBonusBp > 0
+      ? Math.min(1000, Math.floor(codexBonusBp))
+      : 0;
   const gainedLevels = Math.max(0, Math.floor(floor) - 1);
   let maxHp =
-    applyBpHalfUp(Math.max(1, sp.baseStats.maxHp + hpFlat), maxHpBp, 1) + gainedLevels * 3;
-  const atk = applyBpHalfUp(Math.max(1, sp.baseStats.atk + atkFlat), atkBp, 1) + gainedLevels * 1;
-  const def = applyBpHalfUp(Math.max(0, sp.baseStats.def + defFlat), defBp, 0) + gainedLevels * 1;
+    applyBpHalfUp(Math.max(1, sp.baseStats.maxHp + hpFlat), maxHpBp + safeCodexBp, 1) +
+    gainedLevels * 3;
+  const atk =
+    applyBpHalfUp(Math.max(1, sp.baseStats.atk + atkFlat), atkBp + safeCodexBp, 1) +
+    gainedLevels * 1;
+  const def =
+    applyBpHalfUp(Math.max(0, sp.baseStats.def + defFlat), defBp + safeCodexBp, 0) +
+    gainedLevels * 1;
   const spd = Math.max(1, sp.baseStats.spd + spdFlat);
 
   for (const deltaBp of maxHpRelicDeltaBps) {
@@ -546,7 +556,7 @@ describe('Playability Batch B — X-P0-2 full-party 3/3 pact replacement, floor/
 
   it('(d) sets level === floor, adds floor growth, rolls real affixes, applies active modify_max_hp_bp relic, records sorted codex discoveredAffixes, and round-trips through loadRunSave', () => {
     const validAffixIds = new Set(CONTENT_PACK.affixes.map((a) => a.id));
-    const { after } = findSucceededPactRun(
+    const { before, after } = findSucceededPactRun(
       (seed) => {
         const base = createRun(seed, {
           starterParty: [
@@ -592,6 +602,7 @@ describe('Playability Batch B — X-P0-2 full-party 3/3 pact replacement, floor/
       3,
       CONTENT_PACK,
       [1800],
+      before.codex.globalBonusBp,
     );
     expect(recruited?.maxHp).toBe(expected.maxHp);
     expect(recruited?.atk).toBe(expected.atk);
