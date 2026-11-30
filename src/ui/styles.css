@@ -658,6 +658,60 @@
   color: var(--nc-jade-bright);
 }
 
+.nc-floor-chip--theme {
+  font-weight: 600;
+}
+
+.nc-floor-chip--theme-neutral {
+  border-style: solid;
+  border-color: var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-primary);
+}
+
+.nc-floor-chip--theme-mist {
+  border-style: dotted;
+  border-color: var(--nc-el-water);
+  background: rgba(109, 186, 224, 0.14);
+  color: var(--nc-text-primary);
+}
+
+.nc-floor-chip--theme-lantern {
+  border-style: solid;
+  border-color: var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.16);
+  color: var(--nc-amber-bright);
+}
+
+.nc-floor-chip--theme-tide-calm {
+  border-style: solid;
+  border-color: var(--nc-ally-teal);
+  background: rgba(35, 78, 82, 0.42);
+  color: var(--nc-jade-bright);
+}
+
+.nc-floor-chip--theme-tide-warning {
+  border-style: dashed;
+  border-color: var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.18);
+  color: var(--nc-amber-bright);
+}
+
+.nc-floor-chip--theme-tide-surge {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.56);
+  color: var(--nc-text-primary);
+}
+
+.nc-floor-chip--theme-echo {
+  border-style: solid;
+  border-color: var(--nc-weakness-violet);
+  background: rgba(183, 154, 232, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(183, 154, 232, 0.36);
+  color: var(--nc-text-primary);
+}
+
 /* ---------- Bottom Region: Contextual Binding Bar + Permanent Dock ---------- */
 
 .nc-bottom-region {
@@ -1046,6 +1100,30 @@
   background: rgba(230, 141, 128, 0.14);
   border: 1px dashed var(--nc-danger-coral);
   color: var(--nc-danger-coral);
+}
+
+.nc-pact-hint-strip {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.14);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-pact-hint-strip--caution {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.72);
+  color: var(--nc-text-primary);
 }
 
 /* ---------- Bottom Dock: Party Strip + Relic Bar ---------- */
@@ -4612,6 +4690,11 @@
     letter-spacing: -0.02em;
   }
 
+  .nc-pact-hint-strip {
+    padding: 1px 7px;
+    line-height: 1.22;
+  }
+
   .nc-bottom-region {
     gap: 12px;
   }
@@ -5419,6 +5502,11 @@
 }
 
 @media (max-height: 660px) {
+  .nc-pact-hint-strip {
+    padding: 1px 6px;
+    line-height: 1.18;
+  }
+
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 176px;
   }

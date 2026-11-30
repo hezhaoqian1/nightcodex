@@ -22,6 +22,7 @@ import type {
   Element,
   EnemyIntent,
   PactConditionDef,
+  PactFactors,
   RelicDef,
   RunState,
   SimEvent,
@@ -45,6 +46,7 @@ import type {
   CodexView,
   DungeonView,
   EnemyIntentView,
+  FloorThemeView,
   FogState,
   MinimapCellView,
   NewlyBoundBeastView,
@@ -1469,7 +1471,36 @@ const PREVIEW_STATUS_ORDER: readonly string[] = [
   'echo',
 ];
 
-function computeSkillImpactPreview(
+interface TargetPreviewSim {
+  readonly unit: CreatureInstance;
+  readonly initialShield: number;
+  simShield: number;
+  simHp: number;
+  simCalmAmount: number;
+  totalRawDamage: number;
+  piercingDamage: number;
+  strippedShield: number;
+  shieldBroken: boolean;
+  readonly relation: WuXingRelation;
+  readonly statuses: Map<string, number>;
+  readonly appliedStatuses: Map<string, number>;
+}
+
+interface SimulatedSkillImpact {
+  readonly skillTarget: SkillTarget;
+  readonly allEnemySims: readonly TargetPreviewSim[];
+  readonly enemySimByUid: ReadonlyMap<string, TargetPreviewSim>;
+  readonly targetSims: readonly TargetPreviewSim[];
+  readonly selfShieldGain: number;
+  readonly allyHealAmount: number;
+  readonly chargeGainAmount: number;
+  readonly calmHostilityAmount: number;
+  readonly enemyStatusApplied: ReadonlyMap<string, number>;
+  readonly selfStatusApplied: ReadonlyMap<string, number>;
+  readonly detonateMissingStatusId: string | null;
+}
+
+function simulateSkillImpact(
   unit: CreatureInstance,
   skillId: string,
   def: SkillDef | undefined,
@@ -1480,7 +1511,7 @@ function computeSkillImpactPreview(
   index: ContentIndex,
   relics: RunState['relics'] | undefined,
   triggeredOnceKeys: readonly string[] | undefined,
-): SkillImpactPreviewView | undefined {
+): SimulatedSkillImpact | undefined {
   if (livingEnemies.length === 0 || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return undefined;
   }
@@ -1572,25 +1603,12 @@ function computeSkillImpactPreview(
   const casterStatuses = buildPreviewStatusMap(unit);
   const simConsumedOnce = new Set<string>(triggeredOnceKeys ?? []);
 
-  interface TargetPreviewSim {
-    readonly unit: CreatureInstance;
-    readonly initialShield: number;
-    simShield: number;
-    simHp: number;
-    totalRawDamage: number;
-    piercingDamage: number;
-    strippedShield: number;
-    shieldBroken: boolean;
-    readonly relation: WuXingRelation;
-    readonly statuses: Map<string, number>;
-    readonly appliedStatuses: Map<string, number>;
-  }
-
   const allEnemySims: TargetPreviewSim[] = livingEnemies.map((enemy) => ({
     unit: enemy,
     initialShield: safeNonNegInt(enemy.shield, 0),
     simShield: safeNonNegInt(enemy.shield, 0),
     simHp: safeNonNegInt(enemy.hp, 0),
+    simCalmAmount: 0,
     totalRawDamage: 0,
     piercingDamage: 0,
     strippedShield: 0,
@@ -1954,7 +1972,19 @@ function computeSkillImpactPreview(
         }
         case 'calm_hostility': {
           if (Number.isFinite(eff.delta)) {
-            calmHostilityAmount += clampIntView(Math.abs(eff.delta), 0, 1000, 0);
+            const reduction = clampIntView(Math.abs(eff.delta), 0, 1000, 0);
+            if (reduction > 0) {
+              calmHostilityAmount += reduction;
+              const calmRecipients =
+                activeSkillTarget === 'self' || activeSkillTarget === 'ally_all'
+                  ? allEnemySims
+                  : activeTargets;
+              for (const r of calmRecipients) {
+                if (r.simHp > 0) {
+                  r.simCalmAmount += reduction;
+                }
+              }
+            }
           }
           break;
         }
@@ -2111,6 +2141,60 @@ function computeSkillImpactPreview(
       }
     }
   }
+
+  return {
+    skillTarget,
+    allEnemySims,
+    enemySimByUid,
+    targetSims,
+    selfShieldGain,
+    allyHealAmount,
+    chargeGainAmount,
+    calmHostilityAmount,
+    enemyStatusApplied,
+    selfStatusApplied,
+    detonateMissingStatusId,
+  };
+}
+
+function computeSkillImpactPreview(
+  unit: CreatureInstance,
+  skillId: string,
+  def: SkillDef | undefined,
+  livingEnemies: readonly CreatureInstance[],
+  primaryTarget: CreatureInstance | undefined,
+  backRowTarget: CreatureInstance | undefined,
+  hasExplicitTarget: boolean,
+  index: ContentIndex,
+  relics: RunState['relics'] | undefined,
+  triggeredOnceKeys: readonly string[] | undefined,
+): SkillImpactPreviewView | undefined {
+  const sim = simulateSkillImpact(
+    unit,
+    skillId,
+    def,
+    livingEnemies,
+    primaryTarget,
+    backRowTarget,
+    hasExplicitTarget,
+    index,
+    relics,
+    triggeredOnceKeys,
+  );
+  if (sim === undefined) {
+    return undefined;
+  }
+  const {
+    skillTarget,
+    targetSims,
+    selfShieldGain,
+    allyHealAmount,
+    chargeGainAmount,
+    calmHostilityAmount,
+    enemyStatusApplied,
+    selfStatusApplied,
+    detonateMissingStatusId,
+  } = sim;
 
   const anyDamage = targetSims.some((t) => t.totalRawDamage > 0);
   const anyStrip = targetSims.some((t) => t.strippedShield > 0);
@@ -6385,6 +6469,96 @@ function projectUnit(
   };
 }
 
+function projectFloorTheme(state: RunState): FloorThemeView | undefined {
+  if (state.floorThemeMode === false || !isRecord(state.floorTheme)) {
+    return undefined;
+  }
+  const rawTheme = state.floorTheme;
+  const ruleId = rawTheme.ruleId;
+  const turn = safeNonNegInt(rawTheme.turn, 0);
+
+  switch (ruleId) {
+    case 'standard_lantern':
+      return {
+        ruleId: 'standard_lantern',
+        turn,
+        chipLabel: '夜灯',
+        title: '残庭夜灯',
+        detail: '残灯外庭：常规提灯视野，稳定探明四邻',
+        tone: 'neutral',
+      };
+    case 'stele_mist':
+      return {
+        ruleId: 'stele_mist',
+        turn,
+        chipLabel: '碑雾·视野5',
+        title: '碑廊薄雾',
+        detail: '碑廊薄雾：基础视野缩至 5 格，善用视野遗物与停步侦察',
+        tone: 'mist',
+      };
+    case 'patrol_lantern': {
+      const rawLanterns = Array.isArray(rawTheme.patrolLanterns) ? rawTheme.patrolLanterns : [];
+      let validCount = 0;
+      for (let i = 0; i < rawLanterns.length; i += 1) {
+        const node = rawLanterns[i];
+        if (
+          isRecord(node) &&
+          typeof node.id === 'string' &&
+          node.id.trim().length > 0 &&
+          Array.isArray(node.route) &&
+          node.route.length > 0
+        ) {
+          validCount += 1;
+        }
+      }
+      return {
+        ruleId: 'patrol_lantern',
+        turn,
+        chipLabel: validCount > 0 ? `巡灯×${validCount}` : '巡灯',
+        title: '镇印巡灯',
+        detail: '镇印巡灯：每步沿闭环巡行照亮周边 3 格，借灯影窥探敌踪',
+        tone: 'lantern',
+      };
+    }
+    case 'corrode_tide': {
+      const rawTide = isRecord(rawTheme.corrodeTide) ? rawTheme.corrodeTide : null;
+      const rawPhase = rawTide?.phase;
+      const tidePhase: 'calm' | 'warning' | 'surge' =
+        rawPhase === 'warning' || rawPhase === 'surge' ? rawPhase : 'calm';
+      const chipLabel =
+        tidePhase === 'surge' ? '蚀潮·涌' : tidePhase === 'warning' ? '蚀潮·警' : '蚀潮·平';
+      const tone =
+        tidePhase === 'surge'
+          ? 'tide_surge'
+          : tidePhase === 'warning'
+            ? 'tide_warning'
+            : 'tide_calm';
+      const phaseLabel =
+        tidePhase === 'surge' ? '蚀潮涌漫' : tidePhase === 'warning' ? '涨潮预警' : '平潮';
+      return {
+        ruleId: 'corrode_tide',
+        turn,
+        chipLabel,
+        title: '蚀潮漫阶',
+        detail: `蚀潮漫阶：平潮→平潮→涨潮预警→蚀潮涌漫，涉水非致死扣血，干道可绕行（当前：${phaseLabel}）`,
+        tone,
+        tidePhase,
+      };
+    }
+    case 'bell_echo':
+      return {
+        ruleId: 'bell_echo',
+        turn,
+        chipLabel: '钟响·警+1',
+        title: '钟廊回响',
+        detail: '钟廊回响：声波放大行迹，敌兽警戒范围 +1',
+        tone: 'echo',
+      };
+    default:
+      return undefined;
+  }
+}
+
 function projectDungeon(state: RunState): DungeonView {
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
   const width =
@@ -6589,6 +6763,8 @@ function projectDungeon(state: RunState): DungeonView {
       : 0;
   const stairsUnlocked = rawDungeon !== null ? Boolean(rawDungeon.stairsUnlocked) : false;
 
+  const floorTheme = projectFloorTheme(state);
+
   return {
     floor: safeFloor,
     maxFloor: safeMaxFloors,
@@ -6603,6 +6779,7 @@ function projectDungeon(state: RunState): DungeonView {
     floorHostility,
     stairsUnlocked,
     floorTelemetry,
+    ...(floorTheme !== undefined ? { floorTheme } : {}),
     cells,
   };
 }
@@ -7603,6 +7780,23 @@ function formatWhisperForEvent(
       const hostPart = safeHost > 0 ? ` · 本层敌意 +${safeHost}` : '';
       return `${prefix}踏中${trapLabel} · ${actorName}${dmgPart}${chargePart}${hostPart}`;
     }
+    case 'corrode_tide_surge': {
+      const safeMembers =
+        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+      const actor =
+        typeof ev.actorUid === 'string' && ev.actorUid.length > 0
+          ? safeMembers.find((m) => isRecord(m) && m.uid === ev.actorUid)
+          : undefined;
+      const actorName =
+        actor !== undefined && typeof actor.speciesId === 'string' && actor.speciesId.length > 0
+          ? resolveNameWithIndex(actor.speciesId, index)
+          : '主战';
+      const safeDmg = safeNonNegInt(ev.damage, 0);
+      if (safeDmg > 0) {
+        return `${prefix}蚀潮涌漫 · ${actorName}受蚀 -${safeDmg} 气血`;
+      }
+      return `${prefix}蚀潮涌漫 · ${actorName} 1 血保底未损`;
+    }
     case 'floor_descended':
       return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
     case 'fled':
@@ -7679,6 +7873,7 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'vault_entered',
   'vault_resolved',
   'trap_triggered',
+  'corrode_tide_surge',
   'fled',
   'shield_broken',
 ]);
@@ -7892,6 +8087,339 @@ function computeRelicAndAffixPactBonusBpView(
   return Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
 }
 
+interface PactSetupCandidate {
+  readonly memberIndex: number;
+  readonly skillSlotIndex: number;
+  readonly keyHint: string;
+  readonly memberName: string;
+  readonly skillName: string;
+  readonly deltaPct: number;
+  readonly isBench: boolean;
+  readonly isCountered: boolean;
+}
+
+function isSkillImmediatelyCastable(
+  unit: CreatureInstance,
+  skillId: string,
+  def: SkillDef | undefined,
+  skillCooldowns: Readonly<Record<string, number>> | undefined,
+  primaryTarget: CreatureInstance | undefined,
+  backRowTarget: CreatureInstance | undefined,
+  hasExplicitTarget: boolean,
+  relics: RunState['relics'] | undefined,
+  triggeredOnceKeys: readonly string[] | undefined,
+  index: ContentIndex,
+): boolean {
+  if (def !== undefined && def.trigger !== 'active') {
+    return false;
+  }
+  const cdKey = `${unit.uid}:${skillId}`;
+  const rawCd =
+    skillCooldowns !== undefined && Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
+      ? (skillCooldowns[cdKey] ?? 0)
+      : 0;
+  if (Number.isFinite(rawCd) && Math.floor(rawCd) > 0) {
+    return false;
+  }
+  const cost = def?.cost;
+  const costAmount =
+    cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+      ? Math.floor(cost.amount)
+      : 0;
+  if (cost === undefined || costAmount <= 0) {
+    return true;
+  }
+  if (cost.type === 'charge') {
+    return unit.charge >= costAmount;
+  }
+  if (cost.type === 'hp_pct') {
+    const clampedBp = Math.min(10000, costAmount);
+    const baseHpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
+    const selfHpCostDeltaBp = computeSelfHpCostDeltaBp(
+      unit,
+      def?.element ?? unit.element,
+      triggeredOnceKeys,
+      relics,
+      index,
+    );
+    const hpCost =
+      selfHpCostDeltaBp === 0
+        ? baseHpCost
+        : Math.max(1, Math.floor((baseHpCost * (10000 + selfHpCostDeltaBp) + 5000) / 10000));
+    return unit.hp > hpCost;
+  }
+  if (cost.type === 'stacks') {
+    const stId = cost.statusId?.trim() ?? '';
+    if (stId.length > 0 && cost.from !== undefined) {
+      const effectiveTarget =
+        !hasExplicitTarget && def?.rowTarget === 'back' && backRowTarget !== undefined
+          ? backRowTarget
+          : primaryTarget;
+      const holder = cost.from === 'self' ? unit : effectiveTarget;
+      return readUnitStatusStacks(holder, stId) >= costAmount;
+    }
+    return unit.charge >= costAmount;
+  }
+  return true;
+}
+
+function isBetterPactSetupCandidate(
+  next: PactSetupCandidate,
+  current: PactSetupCandidate | null,
+): boolean {
+  if (current === null) {
+    return true;
+  }
+  if (next.deltaPct !== current.deltaPct) {
+    return next.deltaPct > current.deltaPct;
+  }
+  if (next.memberIndex !== current.memberIndex) {
+    return next.memberIndex < current.memberIndex;
+  }
+  return next.skillSlotIndex < current.skillSlotIndex;
+}
+
+function computePactSetupHint(
+  state: RunState,
+  battle: BattleState,
+  rawEnemies: readonly CreatureInstance[],
+  rawPactTarget: CreatureInstance | null,
+  effectivePactFactors: PactFactors | undefined,
+  attemptsRemaining: number,
+  partyViews: readonly UnitView[],
+  hasExplicitTarget: boolean,
+  index: ContentIndex,
+): string | null {
+  if (
+    rawPactTarget === null ||
+    !Number.isFinite(rawPactTarget.hp) ||
+    rawPactTarget.hp <= 0 ||
+    effectivePactFactors === undefined ||
+    effectivePactFactors.conditionMet !== true ||
+    attemptsRemaining <= 0
+  ) {
+    return null;
+  }
+
+  const currentChanceBp = effectivePactFactors.chanceBp;
+  const currentChancePct = bpToDisplayPct(currentChanceBp);
+  if (currentChancePct >= 55) {
+    return null;
+  }
+
+  const rawCodex = isRecord(state.codex) ? state.codex : null;
+  const codexEntries =
+    rawCodex !== null && isRecord(rawCodex.entries) ? rawCodex.entries : null;
+  const codexRec =
+    codexEntries !== null &&
+    Object.prototype.hasOwnProperty.call(codexEntries, rawPactTarget.speciesId)
+      ? codexEntries[rawPactTarget.speciesId]
+      : undefined;
+  if (isRecord(codexRec) && safeNonNegInt(codexRec.pactedCount, 0) > 0) {
+    return null;
+  }
+
+  const livingEnemies = rawEnemies.filter((e) => Number.isFinite(e.hp) && e.hp > 0);
+  if (livingEnemies.length === 0) {
+    return null;
+  }
+
+  const safePartyMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const activeIndex =
+    isRecord(state.party) && typeof state.party.activeIndex === 'number'
+      ? state.party.activeIndex
+      : -1;
+  const partyViewByUid = new Map<string, UnitView>(
+    partyViews.map((unit) => [unit.instanceId, unit]),
+  );
+
+  const backRowEnemyTarget = livingEnemies.find((e) => e.row === 'back') ?? rawPactTarget;
+  const targetHp = safeNonNegInt(rawPactTarget.hp, 0);
+  const targetShield = safeNonNegInt(rawPactTarget.shield, 0);
+  const targetCurWeak = clampIntView(rawPactTarget.weakness, 0, 5, 0);
+  const targetCurHostility = safeNonNegInt(rawPactTarget.hostility, 0);
+  const floorHostility =
+    typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
+      ? Math.floor(state.floorHostility)
+      : 0;
+  const curEffectiveHostility = Math.max(0, floorHostility + targetCurHostility);
+
+  const pactBonusBp = computeRelicAndAffixPactBonusBpView(state, index);
+  const breakdown = effectivePactFactors.breakdown;
+  const rawBreakdownSum =
+    breakdown !== undefined
+      ? breakdown.baseBp +
+        breakdown.weaknessBp +
+        breakdown.sameClanBp -
+        breakdown.hostilityPenaltyBp +
+        pactBonusBp
+      : currentChanceBp;
+  const unclampedBaseBp =
+    clampIntView(rawBreakdownSum, 500, 9500, currentChanceBp) === currentChanceBp
+      ? rawBreakdownSum
+      : currentChanceBp;
+
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const keyHints = ['J', 'K', 'L'] as const;
+
+  let activeBest: PactSetupCandidate | null = null;
+  let benchBest: PactSetupCandidate | null = null;
+
+  for (let memberIdx = 0; memberIdx < safePartyMembers.length; memberIdx += 1) {
+    const member = safePartyMembers[memberIdx];
+    if (!isRecord(member) || !Number.isFinite(member.hp) || member.hp <= 0) {
+      continue;
+    }
+
+    const isBench = memberIdx !== activeIndex;
+    let isCountered = false;
+    if (isBench) {
+      const forecast = partyViewByUid.get(member.uid)?.switchForecast;
+      const benchHp = safeNonNegInt(member.hp, 0);
+      const benchShield = safeNonNegInt(member.shield, 0);
+      if (
+        forecast !== undefined &&
+        (forecast.lethalRisk || forecast.estimatedIncomingDamage >= benchHp + benchShield)
+      ) {
+        continue;
+      }
+      isCountered =
+        forecast?.matchup === 'disadvantage' ||
+        livingEnemies.some(
+          (foe) => resolveWuXingRelationView(foe.element, member.element) === 'advantage',
+        );
+    }
+
+    const rawSkillIds =
+      Array.isArray(member.skillIds) && member.skillIds.length > 0
+        ? member.skillIds
+        : (['basic_strike', 'probe_weakness'] as const);
+    const memberName = resolveNameWithIndex(member.speciesId, index);
+
+    let activeSlotIdx = 0;
+    for (let rawIdx = 0; rawIdx < rawSkillIds.length; rawIdx += 1) {
+      const skillId = rawSkillIds[rawIdx];
+      if (typeof skillId !== 'string') {
+        continue;
+      }
+      const def = index.skillsById.get(skillId);
+      if (def !== undefined && def.trigger !== 'active') {
+        continue;
+      }
+      if (activeSlotIdx >= keyHints.length) {
+        break;
+      }
+      const skillSlotIndex = activeSlotIdx;
+      const keyHint = keyHints[skillSlotIndex] ?? String(skillSlotIndex + 1);
+      activeSlotIdx += 1;
+
+      if (
+        !isSkillImmediatelyCastable(
+          member,
+          skillId,
+          def,
+          battle.skillCooldowns,
+          rawPactTarget,
+          backRowEnemyTarget,
+          hasExplicitTarget,
+          safeRelics,
+          battle.triggeredOnceKeys,
+          index,
+        )
+      ) {
+        continue;
+      }
+
+      const sim = simulateSkillImpact(
+        member,
+        skillId,
+        def,
+        livingEnemies,
+        rawPactTarget,
+        backRowEnemyTarget,
+        hasExplicitTarget,
+        index,
+        safeRelics,
+        battle.triggeredOnceKeys,
+      );
+      if (sim === undefined) {
+        continue;
+      }
+      const pactTargetSim = sim.enemySimByUid.get(rawPactTarget.uid);
+      if (pactTargetSim === undefined) {
+        continue;
+      }
+      if (
+        pactTargetSim.simHp <= 0 ||
+        pactTargetSim.totalRawDamage >= targetHp + targetShield
+      ) {
+        continue;
+      }
+
+      const projectedWeak = clampIntView(
+        pactTargetSim.statuses.get('weakness') ?? targetCurWeak,
+        0,
+        5,
+        targetCurWeak,
+      );
+      const weakGainBp = Math.max(0, projectedWeak - targetCurWeak) * 800;
+
+      const calmAmount = safeNonNegInt(pactTargetSim.simCalmAmount, 0);
+      const nextTargetHostility = Math.max(0, targetCurHostility - calmAmount);
+      const nextEffectiveHostility = Math.max(0, floorHostility + nextTargetHostility);
+      const hostilityDrop = Math.max(0, curEffectiveHostility - nextEffectiveHostility);
+      const calmGainBp = hostilityDrop * 50;
+
+      const totalGainBp = weakGainBp + calmGainBp;
+      if (totalGainBp <= 0) {
+        continue;
+      }
+
+      const projectedChanceBp = clampIntView(
+        unclampedBaseBp + totalGainBp,
+        500,
+        9500,
+        currentChanceBp,
+      );
+      const deltaPct = bpToDisplayPct(projectedChanceBp) - currentChancePct;
+      if (deltaPct <= 0) {
+        continue;
+      }
+
+      const candidate: PactSetupCandidate = {
+        memberIndex: memberIdx,
+        skillSlotIndex,
+        keyHint,
+        memberName,
+        skillName: resolveSkillDisplayName(skillId, index),
+        deltaPct,
+        isBench,
+        isCountered,
+      };
+      if (isBench) {
+        if (isBetterPactSetupCandidate(candidate, benchBest)) {
+          benchBest = candidate;
+        }
+      } else if (isBetterPactSetupCandidate(candidate, activeBest)) {
+        activeBest = candidate;
+      }
+    }
+  }
+
+  const chosen =
+    activeBest !== null && (benchBest === null || benchBest.deltaPct < activeBest.deltaPct + 8)
+      ? activeBest
+      : benchBest;
+  if (chosen === null) {
+    return null;
+  }
+  if (!chosen.isBench) {
+    return `提契：[${chosen.keyHint}]${chosen.skillName} (+${chosen.deltaPct}%)`;
+  }
+  return `提契：切[${chosen.memberIndex + 1}]${chosen.memberName}→[${chosen.keyHint}]${chosen.skillName} (+${chosen.deltaPct}%)${chosen.isCountered ? ' · 遭克慎入' : ''}`;
+}
+
 function projectBattle(
   state: RunState,
   partyViews: readonly UnitView[],
@@ -8055,6 +8583,20 @@ function projectBattle(
 
   const breakdown = effectivePactFactors?.breakdown;
   const attemptsRemaining = Math.max(0, (battle.maxPactAttempts ?? 0) - (battle.pactAttempts ?? 0));
+  const pactSetupHint =
+    pactTarget && effectivePactFactors
+      ? computePactSetupHint(
+          state,
+          battle,
+          rawEnemies,
+          rawPactTarget,
+          effectivePactFactors,
+          attemptsRemaining,
+          partyViews,
+          selectedLivingEnemy !== null,
+          index,
+        )
+      : null;
   const binding: BindingTelemetryView | null =
     pactTarget && effectivePactFactors
       ? {
@@ -8081,6 +8623,7 @@ function projectBattle(
           maxAttempts: battle.maxPactAttempts,
           enrageStacks: battle.enemyEnrageStacks,
           effectiveHostility: effectivePactFactors.hostility,
+          pactSetupHint,
         }
       : null;
 
@@ -8646,6 +9189,8 @@ export function createLiveViewModelSource(
   let lastMaxFloors = -1;
   let lastHostility = -1;
   let lastSteps = -1;
+  let lastFloorThemeMode: boolean | undefined;
+  let lastFloorThemeRef: RunState['floorTheme'];
   let cachedDungeonView: DungeonView | null = null;
 
   let lastCodexRef: RunState['codex'] | null = null;
@@ -8740,13 +9285,17 @@ export function createLiveViewModelSource(
         state.floor !== lastFloor ||
         state.maxFloors !== lastMaxFloors ||
         state.floorHostility !== lastHostility ||
-        stepsTaken !== lastSteps
+        stepsTaken !== lastSteps ||
+        state.floorThemeMode !== lastFloorThemeMode ||
+        state.floorTheme !== lastFloorThemeRef
       ) {
         lastDungeonRef = state.dungeon;
         lastFloor = state.floor;
         lastMaxFloors = state.maxFloors;
         lastHostility = state.floorHostility;
         lastSteps = stepsTaken;
+        lastFloorThemeMode = state.floorThemeMode;
+        lastFloorThemeRef = state.floorTheme;
         cachedDungeonView = projectDungeon(state);
       }
 

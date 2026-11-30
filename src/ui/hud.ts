@@ -30,6 +30,8 @@ import type {
   DungeonView,
   FloorStairsStatus,
   FloorTelemetryView,
+  FloorThemeTone,
+  FloorThemeView,
   RelicView,
   RoomMarker,
   SkillSlotView,
@@ -95,6 +97,16 @@ const AFFIX_POLARITY_LABELS: Readonly<Record<UnitView['affixes'][number]['polari
   positive: '增益',
   tradeoff: '权衡',
   cursed: '异变',
+};
+
+const FLOOR_THEME_TONE_CLASSES: Readonly<Record<FloorThemeTone, string>> = {
+  neutral: 'nc-floor-chip--theme-neutral',
+  mist: 'nc-floor-chip--theme-mist',
+  lantern: 'nc-floor-chip--theme-lantern',
+  tide_calm: 'nc-floor-chip--theme-tide-calm',
+  tide_warning: 'nc-floor-chip--theme-tide-warning',
+  tide_surge: 'nc-floor-chip--theme-tide-surge',
+  echo: 'nc-floor-chip--theme-echo',
 };
 
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
@@ -1552,6 +1564,7 @@ export function mountHud(
   let lastMinimapSignature = '';
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
+  let lastFloorThemeRef: FloorThemeView | undefined;
   let lastMinimapDungeonRef: DungeonView | null = null;
   let lastMinimapW = 0;
   let lastMinimapH = 0;
@@ -1690,6 +1703,9 @@ export function mountHud(
     '本层目标状态（仅统计已探明区域内的未领遗物、憩息与石阶状态）',
   );
   floorTelemetryEl.title = '仅统计已探明区域内的未领遗物、憩息与石阶状态';
+  const floorThemeChip = createEl('span', 'nc-floor-chip nc-floor-chip--theme');
+  floorThemeChip.hidden = true;
+  floorThemeChip.dataset.telemetryKind = 'theme';
   const relicCanvases: HTMLCanvasElement[] = [];
   const relicButtonById = new Map<string, HTMLButtonElement>();
 
@@ -1699,35 +1715,80 @@ export function mountHud(
   minimapPanel.appendChild(floorTelemetryEl);
   root.appendChild(minimapPanel);
 
-  function renderFloorTelemetry(telemetry: FloorTelemetryView | undefined): void {
-    if (!telemetry) {
-      if (lastFloorTelemetrySignature !== 'none' || lastFloorTelemetryRef !== undefined) {
+  function resetFloorThemeChip(): void {
+    floorThemeChip.hidden = true;
+    floorThemeChip.className = 'nc-floor-chip nc-floor-chip--theme';
+    floorThemeChip.textContent = '';
+    floorThemeChip.title = '';
+    floorThemeChip.removeAttribute('aria-label');
+    delete floorThemeChip.dataset.ruleId;
+    delete floorThemeChip.dataset.tidePhase;
+  }
+
+  function renderFloorTelemetry(
+    telemetry: FloorTelemetryView | undefined,
+    floorTheme: FloorThemeView | undefined,
+  ): void {
+    const validTheme =
+      floorTheme !== undefined &&
+      typeof floorTheme.chipLabel === 'string' &&
+      floorTheme.chipLabel.trim().length > 0
+        ? floorTheme
+        : undefined;
+
+    if (!telemetry && !validTheme) {
+      if (
+        lastFloorTelemetrySignature !== 'none' ||
+        lastFloorTelemetryRef !== undefined ||
+        lastFloorThemeRef !== undefined
+      ) {
         lastFloorTelemetrySignature = 'none';
         lastFloorTelemetryRef = undefined;
+        lastFloorThemeRef = undefined;
+        resetFloorThemeChip();
         floorTelemetryEl.hidden = true;
         floorTelemetryEl.replaceChildren();
       }
       return;
     }
 
-    if (telemetry === lastFloorTelemetryRef && lastFloorTelemetrySignature !== '') {
+    if (
+      telemetry === lastFloorTelemetryRef &&
+      validTheme === lastFloorThemeRef &&
+      lastFloorTelemetrySignature !== ''
+    ) {
       return;
     }
 
-    const safeExploredPct = clampPct(safeInt(telemetry.exploredPct, 0));
-    const safeRoamers = safeInt(telemetry.remainingRoamers, 0);
-    const safeRelics = safeInt(telemetry.discoveredUnclaimedRelics, 0);
-    const safeSanctuaries = safeInt(telemetry.discoveredUnclaimedSanctuaries, 0);
+    const themeChipLabel = validTheme?.chipLabel.trim() ?? '';
+    const themeTitle = validTheme?.title.trim() ?? '';
+    const themeDetail = validTheme?.detail.trim() ?? '';
+    const themeTone: FloorThemeTone =
+      validTheme !== undefined &&
+      Object.prototype.hasOwnProperty.call(FLOOR_THEME_TONE_CLASSES, validTheme.tone)
+        ? validTheme.tone
+        : 'neutral';
+    const themeRuleId = validTheme?.ruleId ?? '';
+    const themeTidePhase = validTheme?.tidePhase ?? '';
+    const themeSig =
+      validTheme !== undefined
+        ? `${themeRuleId}|${safeInt(validTheme.turn, 0)}|${themeChipLabel}|${themeTone}|${themeTitle}|${themeDetail}|${themeTidePhase}`
+        : 'none';
+
+    const safeExploredPct = telemetry ? clampPct(safeInt(telemetry.exploredPct, 0)) : 0;
+    const safeRoamers = telemetry ? safeInt(telemetry.remainingRoamers, 0) : 0;
+    const safeRelics = telemetry ? safeInt(telemetry.discoveredUnclaimedRelics, 0) : 0;
+    const safeSanctuaries = telemetry ? safeInt(telemetry.discoveredUnclaimedSanctuaries, 0) : 0;
     const safeVaults =
-      telemetry.discoveredUnopenedVaults !== undefined
+      telemetry?.discoveredUnopenedVaults !== undefined
         ? safeInt(telemetry.discoveredUnopenedVaults, 0)
         : 0;
     const safeTraps =
-      telemetry.discoveredActiveTraps !== undefined
+      telemetry?.discoveredActiveTraps !== undefined
         ? safeInt(telemetry.discoveredActiveTraps, 0)
         : 0;
     const stairsStatus: FloorStairsStatus =
-      telemetry.stairsStatus === 'locked_boss' || telemetry.stairsStatus === 'unlocked'
+      telemetry?.stairsStatus === 'locked_boss' || telemetry?.stairsStatus === 'unlocked'
         ? telemetry.stairsStatus
         : 'undiscovered';
     const fallbackStairsLabel =
@@ -1736,111 +1797,143 @@ export function mountHud(
         : stairsStatus === 'locked_boss'
           ? '石阶·镇守锁'
           : '石阶·未寻';
-    const rawLabel = telemetry.stairsLabel?.trim() ?? '';
+    const rawLabel = telemetry?.stairsLabel?.trim() ?? '';
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
-    const nextSig = `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${stairsStatus}|${safeStairsLabel}`;
+    const telemetrySig = telemetry
+      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${stairsStatus}|${safeStairsLabel}`
+      : 'no_telemetry';
+    const nextSig = `${telemetrySig}||${themeSig}`;
     lastFloorTelemetryRef = telemetry;
+    lastFloorThemeRef = validTheme;
     if (nextSig === lastFloorTelemetrySignature) {
       return;
     }
     lastFloorTelemetrySignature = nextSig;
     floorTelemetryEl.hidden = false;
 
-    const summaryParts: string[] = [
-      `已探明 ${safeExploredPct}%`,
-      safeRoamers > 0 ? `余异兽 ${safeRoamers} 处` : '异兽已清',
-    ];
+    const summaryParts: string[] = [];
     const chips: HTMLSpanElement[] = [];
 
-    const exploredChip = createEl(
-      'span',
-      'nc-floor-chip nc-floor-chip--explored nc-num',
-      `探索${safeExploredPct}%`,
-    );
-    exploredChip.dataset.telemetryKind = 'explored';
-    exploredChip.title = `当前已探明本层可行走区域 ${safeExploredPct}%`;
-    chips.push(exploredChip);
-
-    const roamerChip = createEl(
-      'span',
-      safeRoamers > 0
-        ? 'nc-floor-chip nc-floor-chip--roamers nc-num'
-        : 'nc-floor-chip nc-floor-chip--roamers nc-floor-chip--clear nc-num',
-      safeRoamers > 0 ? `异兽${safeRoamers}` : '异兽已清',
-    );
-    roamerChip.dataset.telemetryKind = 'roamers';
-    roamerChip.title =
-      safeRoamers > 0
-        ? `本层尚余 ${safeRoamers} 处未解决游荡异兽`
-        : '本层游荡异兽已全部清剿';
-    chips.push(roamerChip);
-
-    if (safeRelics > 0) {
-      const relicChip = createEl(
-        'span',
-        'nc-floor-chip nc-floor-chip--relic nc-num',
-        `遗物${safeRelics}`,
+    if (telemetry) {
+      summaryParts.push(
+        `已探明 ${safeExploredPct}%`,
+        safeRoamers > 0 ? `余异兽 ${safeRoamers} 处` : '异兽已清',
       );
-      relicChip.dataset.telemetryKind = 'relic';
-      relicChip.title = `已探明区域内尚有 ${safeRelics} 处未领取遗物祭坛`;
-      chips.push(relicChip);
-      summaryParts.push(`未领遗物 ${safeRelics} 处`);
+
+      const exploredChip = createEl(
+        'span',
+        'nc-floor-chip nc-floor-chip--explored nc-num',
+        `探索${safeExploredPct}%`,
+      );
+      exploredChip.dataset.telemetryKind = 'explored';
+      exploredChip.title = `当前已探明本层可行走区域 ${safeExploredPct}%`;
+      chips.push(exploredChip);
+
+      const roamerChip = createEl(
+        'span',
+        safeRoamers > 0
+          ? 'nc-floor-chip nc-floor-chip--roamers nc-num'
+          : 'nc-floor-chip nc-floor-chip--roamers nc-floor-chip--clear nc-num',
+        safeRoamers > 0 ? `异兽${safeRoamers}` : '异兽已清',
+      );
+      roamerChip.dataset.telemetryKind = 'roamers';
+      roamerChip.title =
+        safeRoamers > 0
+          ? `本层尚余 ${safeRoamers} 处未解决游荡异兽`
+          : '本层游荡异兽已全部清剿';
+      chips.push(roamerChip);
+
+      if (safeRelics > 0) {
+        const relicChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--relic nc-num',
+          `遗物${safeRelics}`,
+        );
+        relicChip.dataset.telemetryKind = 'relic';
+        relicChip.title = `已探明区域内尚有 ${safeRelics} 处未领取遗物祭坛`;
+        chips.push(relicChip);
+        summaryParts.push(`未领遗物 ${safeRelics} 处`);
+      }
+
+      if (safeSanctuaries > 0) {
+        const sanctuaryChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--sanctuary nc-num',
+          `憩息${safeSanctuaries}`,
+        );
+        sanctuaryChip.dataset.telemetryKind = 'sanctuary';
+        sanctuaryChip.title = `已探明区域内尚有 ${safeSanctuaries} 处未使用憩息火盆`;
+        chips.push(sanctuaryChip);
+        summaryParts.push(`未用憩息 ${safeSanctuaries} 处`);
+      }
+
+      if (safeVaults > 0) {
+        const vaultChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--vault nc-num',
+          `宝库${safeVaults}`,
+        );
+        vaultChip.dataset.telemetryKind = 'vault';
+        vaultChip.title = `已探明区域内尚有 ${safeVaults} 处未启封藏器宝库`;
+        chips.push(vaultChip);
+        summaryParts.push(`未启宝库 ${safeVaults} 处`);
+      }
+
+      if (safeTraps > 0) {
+        const trapChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--trap nc-num',
+          `机关${safeTraps}`,
+        );
+        trapChip.dataset.telemetryKind = 'trap';
+        trapChip.title = `已探明区域内尚有 ${safeTraps} 处未触发可见机关`;
+        chips.push(trapChip);
+        summaryParts.push(`可见机关 ${safeTraps} 处`);
+      }
+
+      const stairsClass =
+        stairsStatus === 'unlocked'
+          ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-unlocked'
+          : stairsStatus === 'locked_boss'
+            ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-locked'
+            : 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-undiscovered';
+      const stairsChip = createEl('span', stairsClass, safeStairsLabel);
+      stairsChip.dataset.telemetryKind = 'stairs';
+      stairsChip.dataset.stairsStatus = stairsStatus;
+      stairsChip.title =
+        stairsStatus === 'unlocked'
+          ? '下层石阶已探明并启封，可前往下探'
+          : stairsStatus === 'locked_boss'
+            ? '已探明下层石阶，需先击败或结契本层镇守首领解封'
+            : '下层石阶尚未探明';
+      chips.push(stairsChip);
+      summaryParts.push(safeStairsLabel);
     }
 
-    if (safeSanctuaries > 0) {
-      const sanctuaryChip = createEl(
-        'span',
-        'nc-floor-chip nc-floor-chip--sanctuary nc-num',
-        `憩息${safeSanctuaries}`,
-      );
-      sanctuaryChip.dataset.telemetryKind = 'sanctuary';
-      sanctuaryChip.title = `已探明区域内尚有 ${safeSanctuaries} 处未使用憩息火盆`;
-      chips.push(sanctuaryChip);
-      summaryParts.push(`未用憩息 ${safeSanctuaries} 处`);
+    if (validTheme !== undefined) {
+      const toneClass = FLOOR_THEME_TONE_CLASSES[themeTone];
+      floorThemeChip.hidden = false;
+      floorThemeChip.className = `nc-floor-chip nc-floor-chip--theme ${toneClass} nc-num`;
+      floorThemeChip.textContent = themeChipLabel;
+      floorThemeChip.dataset.telemetryKind = 'theme';
+      floorThemeChip.dataset.ruleId = themeRuleId;
+      if (themeTidePhase.length > 0) {
+        floorThemeChip.dataset.tidePhase = themeTidePhase;
+      } else {
+        delete floorThemeChip.dataset.tidePhase;
+      }
+      const themeTooltip =
+        themeTitle.length > 0 && themeDetail.length > 0
+          ? `${themeTitle} · ${themeDetail}`
+          : themeDetail || themeTitle || themeChipLabel;
+      floorThemeChip.title = themeTooltip;
+      floorThemeChip.setAttribute('aria-label', themeTooltip);
+      chips.push(floorThemeChip);
+      summaryParts.push(themeTitle.length > 0 ? `${themeTitle}（${themeChipLabel}）` : themeChipLabel);
+    } else {
+      resetFloorThemeChip();
     }
-
-    if (safeVaults > 0) {
-      const vaultChip = createEl(
-        'span',
-        'nc-floor-chip nc-floor-chip--vault nc-num',
-        `宝库${safeVaults}`,
-      );
-      vaultChip.dataset.telemetryKind = 'vault';
-      vaultChip.title = `已探明区域内尚有 ${safeVaults} 处未启封藏器宝库`;
-      chips.push(vaultChip);
-      summaryParts.push(`未启宝库 ${safeVaults} 处`);
-    }
-
-    if (safeTraps > 0) {
-      const trapChip = createEl(
-        'span',
-        'nc-floor-chip nc-floor-chip--trap nc-num',
-        `机关${safeTraps}`,
-      );
-      trapChip.dataset.telemetryKind = 'trap';
-      trapChip.title = `已探明区域内尚有 ${safeTraps} 处未触发可见机关`;
-      chips.push(trapChip);
-      summaryParts.push(`可见机关 ${safeTraps} 处`);
-    }
-
-    const stairsClass =
-      stairsStatus === 'unlocked'
-        ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-unlocked'
-        : stairsStatus === 'locked_boss'
-          ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-locked'
-          : 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-undiscovered';
-    const stairsChip = createEl('span', stairsClass, safeStairsLabel);
-    stairsChip.dataset.telemetryKind = 'stairs';
-    stairsChip.dataset.stairsStatus = stairsStatus;
-    stairsChip.title =
-      stairsStatus === 'unlocked'
-        ? '下层石阶已探明并启封，可前往下探'
-        : stairsStatus === 'locked_boss'
-          ? '已探明下层石阶，需先击败或结契本层镇守首领解封'
-          : '下层石阶尚未探明';
-    chips.push(stairsChip);
-    summaryParts.push(safeStairsLabel);
 
     const summaryText = `本层目标状态（仅统计已探明区域）：${summaryParts.join(' · ')}`;
     floorTelemetryEl.setAttribute('aria-label', summaryText);
@@ -1974,6 +2067,9 @@ export function mountHud(
   bindingBottom.appendChild(conditionPill);
   bindingBottom.appendChild(battleActionHint);
 
+  const pactHintStrip = createEl('div', 'nc-pact-hint-strip nc-num');
+  pactHintStrip.hidden = true;
+
   const battleActions = createEl('div', 'nc-battle-actions');
   const buildSkillSlot = (
     slotIdx: number,
@@ -2055,6 +2151,7 @@ export function mountHud(
   let lastHighlightedSkillSlot: number | null = null;
   let lastSkillPopoverKey = '';
   let lastBindingTargetMetaKey = '';
+  let lastPactSetupHintKey = '';
 
   function syncInspectedSkillHighlight(activeSlot: number | null): void {
     if (lastHighlightedSkillSlot === activeSlot) {
@@ -2197,6 +2294,7 @@ export function mountHud(
   bindingBar.appendChild(bindingTop);
   bindingBar.appendChild(bindingTrack);
   bindingBar.appendChild(bindingBottom);
+  bindingBar.appendChild(pactHintStrip);
   bindingBar.appendChild(battleActions);
 
   // =========================================================================
@@ -2536,6 +2634,14 @@ export function mountHud(
         bindingTargetMeta.removeAttribute('aria-label');
         bindingTargetMeta.className = 'nc-binding-target-meta nc-num';
       }
+      if (lastPactSetupHintKey !== '') {
+        lastPactSetupHintKey = '';
+        pactHintStrip.hidden = true;
+        pactHintStrip.textContent = '';
+        pactHintStrip.title = '';
+        pactHintStrip.removeAttribute('aria-label');
+        pactHintStrip.className = 'nc-pact-hint-strip nc-num';
+      }
       closeSkillPopover();
       return;
     }
@@ -2715,6 +2821,27 @@ export function mountHud(
       conditionPill.hidden = true;
       conditionPill.textContent = '';
       conditionPill.title = '';
+    }
+
+    const rawPactHint = binding.pactSetupHint?.trim() ?? '';
+    if (rawPactHint !== lastPactSetupHintKey) {
+      lastPactSetupHintKey = rawPactHint;
+      if (rawPactHint.length > 0) {
+        const hasCaution = rawPactHint.includes('遭克慎入');
+        pactHintStrip.hidden = false;
+        pactHintStrip.className = hasCaution
+          ? 'nc-pact-hint-strip nc-pact-hint-strip--caution nc-num'
+          : 'nc-pact-hint-strip nc-num';
+        pactHintStrip.textContent = `◇ ${rawPactHint}`;
+        pactHintStrip.title = rawPactHint;
+        pactHintStrip.setAttribute('aria-label', rawPactHint);
+      } else {
+        pactHintStrip.hidden = true;
+        pactHintStrip.className = 'nc-pact-hint-strip nc-num';
+        pactHintStrip.textContent = '';
+        pactHintStrip.title = '';
+        pactHintStrip.removeAttribute('aria-label');
+      }
     }
 
     const hasInteractiveActions =
@@ -3404,6 +3531,7 @@ export function mountHud(
     lastDungeonView = vm.dungeon;
     if (hideMinimapInBattle) {
       lastFloorTelemetryRef = undefined;
+      lastFloorThemeRef = undefined;
     } else {
       minimapCoord.textContent =
         vm.dungeon.floorTelemetry !== undefined
@@ -3411,7 +3539,7 @@ export function mountHud(
           : vm.dungeon.exploredPct !== undefined
             ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
             : `(${safePlayerX}, ${safePlayerY})`;
-      renderFloorTelemetry(vm.dungeon.floorTelemetry);
+      renderFloorTelemetry(vm.dungeon.floorTelemetry, vm.dungeon.floorTheme);
       const mmSize = getMinimapCssSize();
       const sameRefAndViewport =
         vm.dungeon === lastMinimapDungeonRef &&
@@ -3551,7 +3679,9 @@ export function mountHud(
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
     lastFloorTelemetryRef = undefined;
+    lastFloorThemeRef = undefined;
     lastFloorTelemetrySignature = '';
+    lastPactSetupHintKey = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;
     hasRenderedParty = false;
