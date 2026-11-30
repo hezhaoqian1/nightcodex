@@ -528,17 +528,20 @@ describe('R19 Strict Read-Only Audit Fixes (3 P1 + 2 P2)', () => {
     detailPane.scrollTop = 0;
     flushRaf();
     detailPane.dispatch('scroll');
+    flushRaf();
     expect(detailPane.classList.contains('nc-codex-detail-pane--has-more-below')).toBe(false);
 
     // Tall overflowing pane at scrollTop = 0: cue activates
     detailPane.scrollHeight = 860;
     detailPane.scrollTop = 0;
     detailPane.dispatch('scroll');
+    flushRaf();
     expect(detailPane.classList.contains('nc-codex-detail-pane--has-more-below')).toBe(true);
 
     // Scrolled to bottom: cue hides cleanly
     detailPane.scrollTop = 340;
     detailPane.dispatch('scroll');
+    flushRaf();
     expect(detailPane.classList.contains('nc-codex-detail-pane--has-more-below')).toBe(false);
 
     modal.destroy();

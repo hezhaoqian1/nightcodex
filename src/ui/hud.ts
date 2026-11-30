@@ -2252,6 +2252,7 @@ export function mountHud(
     const activeAllyUnit = battle.allies.find((a) => a.isActive);
     const activeAllyAlive =
       battle.allies.length === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
+    const attemptsExhausted = attemptsRem !== undefined && attemptsRem <= 0;
 
     if (binding.bondConditionLabel) {
       conditionPill.hidden = false;
@@ -2259,9 +2260,10 @@ export function mountHud(
       const progressSuffix = progressText.length > 0 ? `（${progressText}）` : '';
       if (binding.conditionMet) {
         conditionPill.className = 'nc-condition-pill nc-condition-pill--met';
-        conditionPill.textContent = activeAllyAlive
-          ? `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`
-          : `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}（需先换存活主战）`;
+        conditionPill.textContent =
+          activeAllyAlive || attemptsExhausted
+            ? `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`
+            : `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}（需先换存活主战）`;
       } else {
         conditionPill.className = 'nc-condition-pill nc-condition-pill--unmet';
         conditionPill.textContent = `✕ 未满足：${binding.bondConditionLabel}${progressSuffix}`;
@@ -2343,8 +2345,7 @@ export function mountHud(
         targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
       }
 
-      const canPact =
-        activeAllyAlive && binding.conditionMet && (attemptsRem === undefined || attemptsRem > 0);
+      const canPact = activeAllyAlive && binding.conditionMet && !attemptsExhausted;
       pactBtn.disabled = !canPact;
       pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
       const visibleSkillCount = skillSlots.filter((s) => !s.wrap.hidden).length;
@@ -2354,25 +2355,24 @@ export function mountHud(
         battle.selectedTargetName !== undefined &&
         battle.selectedTargetName !== null &&
         battle.selectedTargetName !== binding.targetName;
-      pactBtn.textContent =
-        attemptsRem !== undefined && attemptsRem <= 0
-          ? '[P] 结契次数耗尽'
-          : !activeAllyAlive
-            ? '[P] 需先换阵'
-            : targetDiffersFromPact
-              ? visibleSkillCount >= 3
-                ? `[P] 契·${binding.targetName} ${chance}%`
-                : `[P] 结契·${binding.targetName} ${chance}%`
-              : `[P] 结契 ${chance}%`;
+      pactBtn.textContent = attemptsExhausted
+        ? '[P] 结契次数耗尽'
+        : !activeAllyAlive
+          ? '[P] 需先换阵'
+          : targetDiffersFromPact
+            ? visibleSkillCount >= 3
+              ? `[P] 契·${binding.targetName} ${chance}%`
+              : `[P] 结契·${binding.targetName} ${chance}%`
+            : `[P] 结契 ${chance}%`;
       const isPartyFull = battle.allies.length >= 3;
       const pactTooltip = canPact
         ? isPartyFull
           ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将打开替换槽位选择，可自主指定替换后排成员）`
           : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`
-        : !activeAllyAlive
-          ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
-          : attemptsRem !== undefined && attemptsRem <= 0
-            ? '本战结契次数已耗尽，无法再次尝试结契'
+        : attemptsExhausted
+          ? '本战结契次数已耗尽，无法再次尝试结契'
+          : !activeAllyAlive
+            ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
             : `尚未满足结契条件：${binding.bondConditionLabel ?? '请先达成目标结契条件'}`;
       pactBtn.title = pactTooltip;
       pactSlot.title = canPact ? '' : pactTooltip;

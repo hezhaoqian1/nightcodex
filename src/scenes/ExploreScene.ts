@@ -18,6 +18,7 @@ import {
   drawClanEmblem,
   drawElementEmblem,
   drawStatusGlyph,
+  type EmblemOptions,
 } from '../render/emblems';
 import { PALETTE, withAlpha, type ClanId, type ElementId } from '../render/palette';
 import {
@@ -200,6 +201,8 @@ const DASH_STAIRS_LOCKED: number[] = [5, 3];
 const DASH_SANCTUARY_SPENT: number[] = [4, 3];
 const DASH_WARMUP: number[] = [5, 4];
 const DASH_EMPTY: number[] = [];
+const STATUS_GLYPH_WEAKNESS_OPTS: EmblemOptions = { color: PALETTE.weaknessViolet };
+const STATUS_GLYPH_HOSTILITY_OPTS: EmblemOptions = { color: PALETTE.foeOchre };
 
 const FONT_SERIF =
   '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "Microsoft YaHei", serif';
@@ -507,7 +510,6 @@ interface PrimaryFoeStatusChip {
 }
 
 const MAX_BACK_FOE_MINI_LAYOUT_CACHE = 8;
-const MAX_MONO12_WIDTH_CACHE = 256;
 const MAX_STAGE_TEXT_WIDTH_CACHE = 256;
 const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
 const AFFIX_IDS_CACHE = new WeakMap<readonly AffixView[], readonly string[]>();
@@ -1741,130 +1743,134 @@ export class ExploreScene extends Phaser.Scene {
       const wCtx = warmCanvas.getContext('2d');
       if (wCtx !== null) {
         wCtx.save();
-        wCtx.scale(warmW / VIEWPORT.width, warmH / VIEWPORT.height);
+        try {
+          wCtx.scale(warmW / VIEWPORT.width, warmH / VIEWPORT.height);
 
-        // 4a. Warm battle stage GPU shaders (backdrop, plinths, 4 clans, clipped hatch plates, rail, reticle)
-        const warmupBattle = createPreviewViewModelSource('battle').getSnapshot().battle;
-        if (warmupBattle !== null) {
-          this.renderBattleStage(wCtx, warmupBattle, VIEWPORT.width, VIEWPORT.height, false);
-        }
+          // 4a. Warm battle stage GPU shaders (backdrop, plinths, 4 clans, clipped hatch plates, rail, reticle)
+          const warmupBattle = createPreviewViewModelSource('battle').getSnapshot().battle;
+          if (warmupBattle !== null) {
+            this.renderBattleStage(wCtx, warmupBattle, VIEWPORT.width, VIEWPORT.height, false);
+          }
 
-        // 4b. Warm explore roamer ring, chasing dashed trail, encounter status & threat scout pill shaders
-        this.drawEncounterFloorRing(wCtx, 220, 220, 48, 'common', true);
-        this.drawEncounterFloorRing(wCtx, 320, 220, 48, 'boss', false);
-        this.drawEncounterStatusPill(wCtx, 220, 180, '追击 · 距2', true, VIEWPORT.width);
-        this.drawEncounterStatusPill(wCtx, 320, 180, '镇守 · 距3', false, VIEWPORT.width);
-        this.drawRoamerScoutPill(
-          wCtx,
-          {
-            encounterId: 'warm_scout',
-            speciesId: 'echo_knell',
-            pos: { x: 4, y: 4 },
-            distance: 2,
-            tier: 'common',
-            isBoss: false,
-            isChasing: true,
-            discovered: false,
-            displayName: '未知异兽',
-            element: 'metal',
-            elementLabel: '金行',
-            matchup: 'disadvantage',
-            tone: 'danger',
-            counterSlotNumber: 3,
-            matchupTag: '遭克 · 按[3]换克制',
-            label: '未知异兽 · 金行 · 遭克 · 按[3]换克制',
-          },
-          { x: 4, y: 6 },
-          220,
-          180,
-          48,
-          VIEWPORT.width,
-          VIEWPORT.height,
-          false,
-          false,
-        );
-        wCtx.save();
-        wCtx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.72);
-        wCtx.lineWidth = 2;
-        wCtx.setLineDash(DASH_WARMUP);
-        wCtx.beginPath();
-        wCtx.moveTo(160, 220);
-        wCtx.lineTo(220, 220);
-        wCtx.stroke();
-        wCtx.restore();
-
-        // 4c. Warm all 4 clans + boss + 5 elements & CJK font glyph atlases
-        const allClanSpecs: readonly CreatureRenderSpec[] = [
-          { speciesId: 'corrode_moss', clan: 'corrode', element: 'wood', facing: 'left' },
-          { speciesId: 'seal_stele', clan: 'seal', element: 'earth', facing: 'left', isBoss: true },
-          { speciesId: 'echo_eave', clan: 'echo', element: 'metal', facing: 'right' },
-          { speciesId: 'ember_candle', clan: 'ember', element: 'fire', facing: 'right' },
-        ];
-        for (let i = 0; i < allClanSpecs.length; i += 1) {
-          drawCreature(wCtx, allClanSpecs[i]!, 140 + i * 110, 310, 42, 0.25);
-        }
-
-        const sampleText = '追击镇守气血虚弱敌意预计攻击目标主选未知异兽金木水火土行领队敌遭按换切首发平势后第回合速护盾结契已退场破盾克制0123456789%';
-        const fonts = [
-          `600 12px ${FONT_MONO}`,
-          `700 12px ${FONT_SANS}`,
-          `600 13px ${FONT_SANS}`,
-          `700 14px ${FONT_SANS}`,
-          `700 16px ${FONT_SANS}`,
-          `700 18px ${FONT_MONO}`,
-          `700 22px ${FONT_SERIF}`,
-        ];
-        wCtx.fillStyle = PALETTE.textPrimary;
-        wCtx.strokeStyle = PALETTE.inkDeep;
-        wCtx.lineWidth = 2;
-        for (let i = 0; i < fonts.length; i += 1) {
-          wCtx.font = fonts[i]!;
-          wCtx.measureText(sampleText);
-          wCtx.strokeText(sampleText.slice(0, 12), 20, 30 + i * 22);
-          wCtx.fillText(sampleText.slice(0, 12), 20, 30 + i * 22);
-        }
-        const elements: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
-        for (let i = 0; i < elements.length; i += 1) {
-          drawElementEmblem(wCtx, elements[i]!, 40 + i * 24, 260, 14);
-        }
-        drawStatusGlyph(wCtx, 'weakness', 40, 290, 13, { color: PALETTE.weaknessViolet });
-        drawStatusGlyph(wCtx, 'hostility', 64, 290, 13, { color: PALETTE.foeOchre });
-
-        // 4d. Warm BattleVfxDirector (all 5 elements + crit + shield_break + defeat) & BattleEntranceDirector GPU shaders on Frame 0
-        const warmVfx = new BattleVfxDirector({ reducedMotion: false });
-        warmVfx.prewarm(VIEWPORT.width, VIEWPORT.height);
-        for (let i = 0; i < elements.length; i += 1) {
-          warmVfx.trigger(
+          // 4b. Warm explore roamer ring, chasing dashed trail, encounter status & threat scout pill shaders
+          this.drawEncounterFloorRing(wCtx, 220, 220, 48, 'common', true);
+          this.drawEncounterFloorRing(wCtx, 320, 220, 48, 'boss', false);
+          this.drawEncounterStatusPill(wCtx, 220, 180, '追击 · 距2', true, VIEWPORT.width);
+          this.drawEncounterStatusPill(wCtx, 320, 180, '镇守 · 距3', false, VIEWPORT.width);
+          this.drawRoamerScoutPill(
+            wCtx,
             {
-              id: `warm-el-${elements[i]}`,
-              kind: i === 0 ? 'crit' : 'hit',
-              sourceId: 'a0',
-              targetId: 'f0',
-              value: 24,
-              effectiveness: i === 0 ? 'advantage' : 'neutral',
-              label: '24',
+              encounterId: 'warm_scout',
+              speciesId: 'echo_knell',
+              pos: { x: 4, y: 4 },
+              distance: 2,
+              tier: 'common',
+              isBoss: false,
+              isChasing: true,
+              discovered: false,
+              displayName: '未知异兽',
+              element: 'metal',
+              elementLabel: '金行',
+              matchup: 'disadvantage',
+              tone: 'danger',
+              counterSlotNumber: 3,
+              matchupTag: '遭克 · 按[3]换克制',
+              label: '未知异兽 · 金行 · 遭克 · 按[3]换克制',
             },
-            {
-              sourcePos: BATTLE_STAGE_SLOTS.allyFront,
-              targetPos: BATTLE_STAGE_SLOTS.foeFront,
-              element: elements[i]!,
-            },
+            { x: 4, y: 6 },
+            220,
+            180,
+            48,
+            VIEWPORT.width,
+            VIEWPORT.height,
+            false,
+            false,
           );
+          wCtx.save();
+          wCtx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.72);
+          wCtx.lineWidth = 2;
+          wCtx.setLineDash(DASH_WARMUP);
+          wCtx.beginPath();
+          wCtx.moveTo(160, 220);
+          wCtx.lineTo(220, 220);
+          wCtx.stroke();
+          wCtx.restore();
+
+          // 4c. Warm all 4 clans + boss + 5 elements & CJK font glyph atlases
+          const allClanSpecs: readonly CreatureRenderSpec[] = [
+            { speciesId: 'corrode_moss', clan: 'corrode', element: 'wood', facing: 'left' },
+            { speciesId: 'seal_stele', clan: 'seal', element: 'earth', facing: 'left', isBoss: true },
+            { speciesId: 'echo_eave', clan: 'echo', element: 'metal', facing: 'right' },
+            { speciesId: 'ember_candle', clan: 'ember', element: 'fire', facing: 'right' },
+          ];
+          for (let i = 0; i < allClanSpecs.length; i += 1) {
+            drawCreature(wCtx, allClanSpecs[i]!, 140 + i * 110, 310, 42, 0.25);
+          }
+
+          const sampleText = '追击镇守气血虚弱敌意预计攻击目标主选未知异兽金木水火土行领队敌遭按换切首发平势后第回合速护盾结契已退场破盾克制0123456789%';
+          const fonts = [
+            `600 12px ${FONT_MONO}`,
+            `700 12px ${FONT_SANS}`,
+            `600 13px ${FONT_SANS}`,
+            `700 14px ${FONT_SANS}`,
+            `700 16px ${FONT_SANS}`,
+            `700 18px ${FONT_MONO}`,
+            `700 22px ${FONT_SERIF}`,
+          ];
+          wCtx.fillStyle = PALETTE.textPrimary;
+          wCtx.strokeStyle = PALETTE.inkDeep;
+          wCtx.lineWidth = 2;
+          for (let i = 0; i < fonts.length; i += 1) {
+            wCtx.font = fonts[i]!;
+            wCtx.measureText(sampleText);
+            wCtx.strokeText(sampleText.slice(0, 12), 20, 30 + i * 22);
+            wCtx.fillText(sampleText.slice(0, 12), 20, 30 + i * 22);
+          }
+          const elements: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+          for (let i = 0; i < elements.length; i += 1) {
+            drawElementEmblem(wCtx, elements[i]!, 40 + i * 24, 260, 14);
+          }
+          drawStatusGlyph(wCtx, 'weakness', 40, 290, 13, STATUS_GLYPH_WEAKNESS_OPTS);
+          drawStatusGlyph(wCtx, 'hostility', 64, 290, 13, STATUS_GLYPH_HOSTILITY_OPTS);
+
+          // 4d. Warm BattleVfxDirector (all 5 elements + crit + shield_break + defeat) & BattleEntranceDirector GPU shaders on Frame 0
+          const warmVfx = new BattleVfxDirector({ reducedMotion: false });
+          warmVfx.prewarm(VIEWPORT.width, VIEWPORT.height);
+          for (let i = 0; i < elements.length; i += 1) {
+            warmVfx.trigger(
+              {
+                id: `warm-el-${elements[i]}`,
+                kind: i === 0 ? 'crit' : 'hit',
+                sourceId: 'a0',
+                targetId: 'f0',
+                value: 24,
+                effectiveness: i === 0 ? 'advantage' : 'neutral',
+                label: '24',
+              },
+              {
+                sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+                targetPos: BATTLE_STAGE_SLOTS.foeFront,
+                element: elements[i]!,
+              },
+            );
+          }
+          warmVfx.trigger(
+            { id: 'warm-brk', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: 0, effectiveness: 'neutral', label: '破盾' },
+            { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+          );
+          warmVfx.triggerUnitDefeat('f1', BATTLE_STAGE_SLOTS.foeBack, 0);
+          warmVfx.update(0.06);
+          warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'world');
+          warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+          warmVfx.clear(true);
+
+          const warmEntrance = new BattleEntranceDirector();
+          warmEntrance.prewarm(wCtx, VIEWPORT.width, VIEWPORT.height);
+        } finally {
+          wCtx.restore();
+          // Release any text/layout cache references to detached warmup wCtx so warmCanvas can be GC'd cleanly
+          this.releaseCachedTextMetricsForCtx(wCtx);
         }
-        warmVfx.trigger(
-          { id: 'warm-brk', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: 0, effectiveness: 'neutral', label: '破盾' },
-          { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
-        );
-        warmVfx.triggerUnitDefeat('f1', BATTLE_STAGE_SLOTS.foeBack, 0);
-        warmVfx.update(0.06);
-        warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'world');
-        warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'overlay');
-        warmVfx.clear(true);
-
-        const warmEntrance = new BattleEntranceDirector();
-        warmEntrance.prewarm(wCtx, VIEWPORT.width, VIEWPORT.height);
-
-        wCtx.restore();
         // Reset backdrop key so the real floor dungeon populates battleBackdropCanvas cleanly
         this.battleBackdropKey = '';
         this.gpuWarmupCanvas = warmCanvas;
@@ -1891,9 +1897,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.gpuWarmupCanvas !== null && this.gpuWarmupReleaseFrames > 0) {
       this.gpuWarmupReleaseFrames -= 1;
       if (this.gpuWarmupReleaseFrames <= 0) {
-        this.gpuWarmupCanvas.width = 0;
-        this.gpuWarmupCanvas.height = 0;
-        this.gpuWarmupCanvas = null;
+        this.releaseGpuWarmupCanvas();
       }
     }
     if (this.relicToastRemainingSec > 0) {
@@ -5845,21 +5849,43 @@ export class ExploreScene extends Phaser.Scene {
     ctx.restore();
   }
 
+  private releaseCachedTextMetricsForCtx(ctx: CanvasRenderingContext2D): void {
+    if (this.backFoeMiniLayoutCtx === ctx) {
+      this.backFoeMiniLayoutCache.clear();
+      this.backFoeMiniLayoutCtx = null;
+    }
+    if (this.mono12WidthCtx === ctx) {
+      this.mono12WidthCache.clear();
+      this.mono12WidthCtx = null;
+    }
+    if (this.stageTextWidthCtx === ctx) {
+      this.stageTextWidthCache.clear();
+      this.stageTextWidthCount = 0;
+      this.stageTextWidthCtx = null;
+    }
+    fontTextWidthCacheByCtx.delete(ctx);
+  }
+
+  private releaseGpuWarmupCanvas(): void {
+    if (this.gpuWarmupCanvas === null) {
+      this.gpuWarmupReleaseFrames = 0;
+      return;
+    }
+    const warmCtx =
+      typeof this.gpuWarmupCanvas.getContext === 'function'
+        ? this.gpuWarmupCanvas.getContext('2d')
+        : null;
+    if (warmCtx !== null) {
+      this.releaseCachedTextMetricsForCtx(warmCtx);
+    }
+    this.gpuWarmupCanvas.width = 0;
+    this.gpuWarmupCanvas.height = 0;
+    this.gpuWarmupCanvas = null;
+    this.gpuWarmupReleaseFrames = 0;
+  }
+
   private measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number {
-    if (this.mono12WidthCtx !== ctx) {
-      this.mono12WidthCache.clear();
-      this.mono12WidthCtx = ctx;
-    }
-    const cached = this.mono12WidthCache.get(text);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const width = Math.ceil(ctx.measureText(text).width);
-    if (this.mono12WidthCache.size >= MAX_MONO12_WIDTH_CACHE) {
-      this.mono12WidthCache.clear();
-    }
-    this.mono12WidthCache.set(text, width);
-    return width;
+    return this.measureFontCeilWidth(ctx, FONT_MONO_12, text);
   }
 
   private measureFontCeilWidth(
@@ -5882,7 +5908,9 @@ export class ExploreScene extends Phaser.Scene {
     if (ctx.font !== font) {
       ctx.font = font;
     }
-    const width = Math.ceil(ctx.measureText(text).width);
+    const rawWidth =
+      typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 10;
+    const width = Math.ceil(Number.isFinite(rawWidth) ? rawWidth : text.length * 10);
     if (this.stageTextWidthCount >= MAX_STAGE_TEXT_WIDTH_CACHE) {
       this.stageTextWidthCache.clear();
       this.stageTextWidthCount = 0;
@@ -5968,10 +5996,10 @@ export class ExploreScene extends Phaser.Scene {
       const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
       const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
       let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-      let headerW = measureFontTextCached(ctx, FONT_MONO_12, headerText);
+      let headerW = this.measureMono12CeilWidth(ctx, headerText);
       if (headerW > 160 && foe.row === 'back') {
         headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-        headerW = measureFontTextCached(ctx, FONT_MONO_12, headerText);
+        headerW = this.measureMono12CeilWidth(ctx, headerText);
       }
       const rawTokens = buildBackFoeMiniTokens(foe);
       const rawWidths: number[] = [];
@@ -5988,9 +6016,9 @@ export class ExploreScene extends Phaser.Scene {
 
       const intentW =
         intentVisual !== null
-          ? measureFontTextCached(ctx, FONT_MONO_12, intentVisual.miniText)
+          ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
           : 0;
-      const pillW = clamp(Math.ceil(Math.max(headerW, intentW, rawTotalW)) + 18, 148, 178);
+      const pillW = clamp(Math.max(headerW, intentW, rawTotalW) + 18, 148, 178);
       const plusBadgeW = this.measureMono12CeilWidth(ctx, '+2');
       const displayTokens = fitBackFoeMiniTokens(
         rawTokens,
@@ -6605,9 +6633,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
-    drawStatusGlyph(ctx, 'weakness', barX + 7, row3Y, 13, {
-      color: PALETTE.weaknessViolet,
-    });
+    drawStatusGlyph(ctx, 'weakness', barX + 7, row3Y, 13, STATUS_GLYPH_WEAKNESS_OPTS);
     drawHaloText(
       ctx,
       `虚弱 ${safeWeak}/5`,
@@ -6618,9 +6644,7 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     const hostilityX = plateX + 142;
-    drawStatusGlyph(ctx, 'hostility', hostilityX + 7, row3Y, 13, {
-      color: PALETTE.foeOchre,
-    });
+    drawStatusGlyph(ctx, 'hostility', hostilityX + 7, row3Y, 13, STATUS_GLYPH_HOSTILITY_OPTS);
     drawHaloText(
       ctx,
       `敌意 ${safeHostility}`,
@@ -6995,12 +7019,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleSpotlightCanvas.height = 0;
       this.battleSpotlightCanvas = null;
     }
-    if (this.gpuWarmupCanvas !== null) {
-      this.gpuWarmupCanvas.width = 0;
-      this.gpuWarmupCanvas.height = 0;
-      this.gpuWarmupCanvas = null;
-    }
-    this.gpuWarmupReleaseFrames = 0;
+    this.releaseGpuWarmupCanvas();
     this.prewarmedFloorTag = '';
     this.fontAtlasPrewarmed = false;
     if (this.settlementBackdropCanvas !== null) {

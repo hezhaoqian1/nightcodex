@@ -723,24 +723,7 @@ export function mountCodexModal(
     }
   }
 
-  function scheduleDetailScrollCue(): void {
-    if (destroyed || !openState) {
-      return;
-    }
-    syncDetailScrollCue();
-    if (
-      typeof window !== 'undefined' &&
-      typeof window.requestAnimationFrame === 'function'
-    ) {
-      cancelDetailScrollRaf();
-      detailScrollRafId = window.requestAnimationFrame(() => {
-        detailScrollRafId = null;
-        syncDetailScrollCue();
-      });
-    }
-  }
-
-  const onWindowResize = (): void => {
+  function queueDetailScrollCue(): void {
     if (destroyed || !openState) {
       return;
     }
@@ -758,6 +741,14 @@ export function mountCodexModal(
     } else {
       syncDetailScrollCue();
     }
+  }
+
+  function scheduleDetailScrollCue(): void {
+    queueDetailScrollCue();
+  }
+
+  const onWindowResize = (): void => {
+    queueDetailScrollCue();
   };
 
   function renderDetailPanel(entry: CodexEntryView | null): void {
@@ -1985,7 +1976,7 @@ export function mountCodexModal(
   closeBtn.addEventListener('click', onCloseBtnClick);
   guideLocateBtn.addEventListener('click', onGuideLocateClick);
   guideMissingBtn.addEventListener('click', onGuideMissingClick);
-  detailPane.addEventListener('scroll', syncDetailScrollCue, { passive: true });
+  detailPane.addEventListener('scroll', queueDetailScrollCue, { passive: true });
   window.addEventListener('resize', onWindowResize);
   window.addEventListener('keydown', onWindowKeyDown, true);
 
@@ -2105,7 +2096,7 @@ export function mountCodexModal(
     closeBtn.removeEventListener('click', onCloseBtnClick);
     guideLocateBtn.removeEventListener('click', onGuideLocateClick);
     guideMissingBtn.removeEventListener('click', onGuideMissingClick);
-    detailPane.removeEventListener('scroll', syncDetailScrollCue);
+    detailPane.removeEventListener('scroll', queueDetailScrollCue);
     window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('keydown', onWindowKeyDown, true);
     cancelDetailScrollRaf();

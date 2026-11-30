@@ -23,7 +23,7 @@ import {
   hashVisualSeed,
   type Point2D,
 } from './coords';
-import { drawElementEmblem } from './emblems';
+import { drawElementEmblem, type EmblemOptions } from './emblems';
 import { ELEMENT_COLORS, PALETTE, withAlpha, type ElementId } from './palette';
 import type { BattleEventKind, BattleEventView } from '../ui/viewModel';
 
@@ -471,6 +471,13 @@ const DASH_MISS_GHOST: number[] = [5, 4];
 const DASH_DEFEAT_SEAL: number[] = [7, 5];
 const DASH_BIND_SEAL: number[] = [8, 5];
 const RAGE_FANG_OFFSETS = [-22, 0, 22] as const;
+const CALLOUT_ELEMENT_EMBLEM_OPTS: Readonly<Record<ElementId, EmblemOptions>> = {
+  metal: { color: ELEMENT_COLORS.metal },
+  wood: { color: ELEMENT_COLORS.wood },
+  water: { color: ELEMENT_COLORS.water },
+  fire: { color: ELEMENT_COLORS.fire },
+  earth: { color: ELEMENT_COLORS.earth },
+};
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
   if (typeof ctx.setLineDash === 'function') {
@@ -5864,9 +5871,14 @@ export class BattleVfxDirector {
       ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
       ctx.fill();
 
-      drawElementEmblem(ctx, callout.element, emblemX, 0, emblemSize, {
-        color: ELEMENT_COLORS[callout.element],
-      });
+      drawElementEmblem(
+        ctx,
+        callout.element,
+        emblemX,
+        0,
+        emblemSize,
+        CALLOUT_ELEMENT_EMBLEM_OPTS[callout.element],
+      );
 
       drawOutlinedText(ctx, callout.text, textCenterX, 0, callout.color, strokeWidth, maxTextW);
     } else {
