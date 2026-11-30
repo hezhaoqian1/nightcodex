@@ -1714,6 +1714,7 @@ export function mountHud(
       skillPopover.hidden = true;
       skillPopover.classList.remove('nc-skill-popover--has-impact');
       skillPopover.classList.remove('nc-skill-popover--blocked');
+      skillPopover.classList.remove('nc-skill-popover--impact-compact');
       skillPopImpact.hidden = true;
       root.classList.remove('nc-hud--skill-open');
     }
@@ -1778,6 +1779,10 @@ export function mountHud(
         skillPopImpact.hidden = false;
         skillPopImpactTarget.textContent = impact.targetSummary;
         const rawMatchup = impact.matchupTag?.trim() ?? '';
+        const impactTextLen =
+          `${impact.targetSummary}${rawMatchup}${impact.effectSummary}`.replace(/\s+/g, '').length;
+        const impactCompact = impactTextLen <= 26;
+        skillPopover.classList.toggle('nc-skill-popover--impact-compact', impactCompact);
         if (rawMatchup.length > 0) {
           const matchupGlyph =
             impact.matchupTone === 'advantage'
@@ -1797,6 +1802,7 @@ export function mountHud(
         skillPopImpactEffect.title = impact.effectSummary;
       } else {
         skillPopover.classList.remove('nc-skill-popover--has-impact');
+        skillPopover.classList.remove('nc-skill-popover--impact-compact');
         skillPopImpact.hidden = true;
         skillPopImpactTarget.textContent = '';
         skillPopImpactMatchup.hidden = true;

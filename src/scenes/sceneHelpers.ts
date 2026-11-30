@@ -301,6 +301,111 @@ export function computeBackFoeMiniPlateRect(
   return { x, y, width: safeW, height: safeH };
 }
 
+export interface BattleBackAllyHitTarget {
+  readonly partyIndex: number;
+  readonly pos: Point2D;
+  readonly size: number;
+  readonly alive: boolean;
+  readonly badgeBottomY?: number;
+}
+
+const BATTLE_BACK_ALLY_BADGE_HEIGHT = 18;
+const BATTLE_BACK_ALLY_BADGE_MAX_BOTTOM_Y = 410;
+
+/**
+ * Single source of truth for the bottom Y coordinate of a back-row ally's `[1]/[2]/[3]`
+ * pedestal key-cap badge, shared between Canvas rendering and pointer hit-testing.
+ */
+export function computeBackAllyKeyBadgeBottomY(posY: number, size: number): number {
+  const plinthY = posY + size * 0.37;
+  const pedestalRy = size * 0.19;
+  const badgeY = Math.max(
+    VIEWPORT.safePadding,
+    Math.min(
+      BATTLE_BACK_ALLY_BADGE_MAX_BOTTOM_Y - BATTLE_BACK_ALLY_BADGE_HEIGHT,
+      Math.round(plinthY + pedestalRy + 5),
+    ),
+  );
+  return badgeY + BATTLE_BACK_ALLY_BADGE_HEIGHT;
+}
+
+/**
+ * Pure, zero-allocation hit test for living battle back-row ally pedestals.
+ * Covers both the creature sprite body (`pos.x ± size * 0.56`, `pos.y - size * 0.52` to
+ * `pos.y + size * 0.42`) and the pedestal + `[1]/[2]/[3]` key-cap badge directly underneath
+ * (`pos.y` down to `Math.min(410, badgeBottomY + 6)`). Returns the `partyIndex` of the
+ * closest matching living back-row ally, or `null` if none match / fainted / non-finite.
+ */
+export function hitTestBattleBackAllySlot(
+  stageX: number,
+  stageY: number,
+  targets: readonly BattleBackAllyHitTarget[],
+): number | null {
+  if (!Number.isFinite(stageX) || !Number.isFinite(stageY)) {
+    return null;
+  }
+  if (!Array.isArray(targets) || targets.length === 0) {
+    return null;
+  }
+
+  let bestPartyIndex: number | null = null;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < targets.length; i += 1) {
+    const target = targets[i];
+    if (!target || target.alive !== true) {
+      continue;
+    }
+    if (!Number.isFinite(target.partyIndex) || target.partyIndex < 0) {
+      continue;
+    }
+    const pos = target.pos;
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+      continue;
+    }
+    const size = target.size;
+    if (!Number.isFinite(size) || size <= 0) {
+      continue;
+    }
+
+    const dx = stageX - pos.x;
+    const absDx = Math.abs(dx);
+    const bodyHalfW = size * 0.56;
+    const bodyTop = pos.y - size * 0.52;
+    const bodyBottom = pos.y + size * 0.42;
+    const inBody = absDx <= bodyHalfW && stageY >= bodyTop && stageY <= bodyBottom;
+
+    const resolvedBadgeBottomY =
+      target.badgeBottomY !== undefined && Number.isFinite(target.badgeBottomY)
+        ? target.badgeBottomY
+        : computeBackAllyKeyBadgeBottomY(pos.y, size);
+    const badgeHitBottom = Math.min(BATTLE_BACK_ALLY_BADGE_MAX_BOTTOM_Y, resolvedBadgeBottomY + 6);
+    const plinthBottom = pos.y + size * 0.56;
+    const inPlinth =
+      absDx <= bodyHalfW && stageY >= pos.y && stageY <= Math.min(badgeHitBottom, plinthBottom);
+    const badgeHalfW = Math.max(28, size * 0.42);
+    const inBadge = absDx <= badgeHalfW && stageY >= pos.y && stageY <= badgeHitBottom;
+
+    if (!inBody && !inPlinth && !inBadge) {
+      continue;
+    }
+
+    const anchorY = inBody
+      ? pos.y
+      : inPlinth
+        ? pos.y + size * 0.37
+        : (Math.min(badgeHitBottom, plinthBottom) + badgeHitBottom) * 0.5;
+    const dy = stageY - anchorY;
+    const distSq = dx * dx + dy * dy;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestPartyIndex = Math.floor(target.partyIndex);
+    }
+  }
+
+  return bestPartyIndex;
+}
+
 export interface WeaknessBenchAllyHint {
   readonly slotNumber: number;
   readonly name: string;
