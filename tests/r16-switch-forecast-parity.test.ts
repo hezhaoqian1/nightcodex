@@ -69,16 +69,20 @@ function makeLiveBattle(
     readonly members: readonly CreatureInstance[];
     readonly enemies: readonly CreatureInstance[];
     readonly relics?: readonly RelicInstance[];
+    readonly turn?: number;
+    readonly skillCooldowns?: Readonly<Record<string, number>>;
   },
 ): RunState {
+  const turn = opts.turn ?? 1;
+  const skillCooldowns = opts.skillCooldowns ?? {};
   const activePlayer = opts.members[opts.activeIndex];
   const livingPartyCount = opts.members.filter((m) => m.hp > 0).length;
   const enemyIntents = buildEnemyIntents(
     opts.enemies,
     activePlayer,
-    1,
+    turn,
     CONTENT_PACK,
-    {},
+    skillCooldowns,
     livingPartyCount,
     opts.members,
   );
@@ -92,10 +96,10 @@ function makeLiveBattle(
     },
     battle: {
       ...base.battle!,
-      turn: 1,
+      turn,
       enemies: opts.enemies,
       enemyIntents,
-      skillCooldowns: {},
+      skillCooldowns: { ...skillCooldowns },
       triggeredOnceKeys: [],
       pactTargetUid: opts.enemies.find((e) => e.hp > 0)?.uid ?? null,
     },
@@ -2050,5 +2054,382 @@ describe('R16 RedTeam R1: switchForecast parity edge cases (P1-1..P1-3, P2-4..P2
         }
       }
     }
+  });
+});
+
+// =============================================================================
+// R16 RedTeam R2 Regressions (P1-1, P1-2a/b, P2-3): Strict RED -> GREEN
+// =============================================================================
+
+describe('R16 RedTeam R2 parity regressions', () => {
+  it('R2 P1-1: calm_hostility from faster echo_lullaby updates simMemberHostility so slower corrode_moss fallback shifts from uni_moss_dew to lethal corrode_spore', () => {
+    const eaveSp = CONTENT_PACK.species.find((s) => s.id === 'echo_eave')!;
+    const bronzeSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_bronze')!;
+    const wellSp = CONTENT_PACK.species.find((s) => s.id === 'echo_well')!;
+    const mossSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_moss')!;
+
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_r2_1_eave',
+      speciesId: eaveSp.id,
+      element: eaveSp.element,
+      clan: eaveSp.clan,
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+      def: 12,
+      spd: 16,
+      statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+      skillIds: [...eaveSp.skillIds],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_r2_1_bronze',
+      speciesId: bronzeSp.id,
+      element: bronzeSp.element, // Metal resists Wood 0.75x -> corrode_spore deals 11 (lethal score 520, between uni_moss_dew 448 and 538!)
+      clan: bronzeSp.clan,
+      row: 'back',
+      hp: 10,
+      maxHp: 80,
+      shield: 0,
+      def: 12,
+      spd: 10,
+      hostility: 28, // > 20 initially; echo_lullaby reduces 28 -> 14 <= 20!
+      statuses: [],
+      skillIds: [...bronzeSp.skillIds],
+    });
+    const foe0 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_r2_1_well',
+      speciesId: wellSp.id,
+      element: wellSp.element,
+      clan: wellSp.clan,
+      row: 'front',
+      hp: 30,
+      maxHp: 80,
+      shield: 0,
+      atk: wellSp.baseStats.atk,
+      def: wellSp.baseStats.def,
+      spd: 12,
+      charge: 1,
+      skillIds: [...wellSp.skillIds],
+    });
+    const foe1 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_r2_1_moss',
+      speciesId: mossSp.id,
+      element: mossSp.element,
+      clan: mossSp.clan,
+      row: 'back',
+      hp: 40, // After echo_lullaby (+16) -> 56/80 (70% < 72% needsHeal!), so uni_moss_dew scores 538 (> 530) if hostility>20 vs 448 (< 530) once hostility drops 28->14!
+      maxHp: 80,
+      shield: 0,
+      atk: mossSp.baseStats.atk,
+      def: mossSp.baseStats.def,
+      spd: 8,
+      charge: 0,
+      skillIds: [...mossSp.skillIds],
+    });
+
+    const skillCooldowns = { [`${foe0.uid}:uni_night_tide`]: 1 };
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      turn: 2,
+      members: [m0, m1],
+      enemies: [foe0, foe1],
+      skillCooldowns,
+    });
+
+    expect(state.battle!.enemyIntents[0]?.skillId).toBe('echo_lullaby');
+    expect(state.battle!.enemyIntents[1]?.skillId).toBe('corrode_bloom');
+
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === foe1.uid && ev.skillId === 'corrode_spore',
+      ),
+    ).toBe(true);
+    expect(after.party.members[1]!.hp).toBe(0);
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.lethalRisk).toBe(true);
+    expect(fc!.estimatedNetDamage).toBeGreaterThanOrEqual(m1.hp);
+  });
+
+  it('R2 P1-2a: surviving ally on_hit (uni_rubble_ward) still fires when promoted ally on_enter KOs AoE caster while another enemy remains alive', () => {
+    const bambooSp = CONTENT_PACK.species.find((s) => s.id === 'echo_bamboo')!;
+    const steleSp = CONTENT_PACK.species.find((s) => s.id === 'seal_stele')!;
+    const saltSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_salt')!;
+    const fumeSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_fume')!;
+
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_r2_2a_bamboo',
+      speciesId: bambooSp.id,
+      element: bambooSp.element,
+      clan: bambooSp.clan,
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      shield: 50,
+      atk: 20,
+      def: 10,
+      spd: 12,
+      skillIds: [...bambooSp.skillIds],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_r2_2a_stele',
+      speciesId: steleSp.id,
+      element: steleSp.element,
+      clan: steleSp.clan,
+      row: 'front',
+      hp: 5,
+      maxHp: 100,
+      shield: 0,
+      atk: 10,
+      def: 10,
+      spd: 8,
+      skillIds: [...steleSp.skillIds],
+    });
+    const m2 = makeAlly(baseBattle.party.members[2]!, {
+      uid: 'ally_r2_2a_salt',
+      speciesId: saltSp.id,
+      element: saltSp.element,
+      clan: saltSp.clan,
+      row: 'back',
+      hp: 11,
+      maxHp: 100,
+      shield: 0,
+      atk: 10,
+      def: 10,
+      spd: 10,
+      skillIds: [...saltSp.skillIds],
+    });
+    const foe0 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_r2_2a_fume0',
+      speciesId: fumeSp.id,
+      element: fumeSp.element,
+      clan: fumeSp.clan,
+      row: 'front',
+      hp: 5,
+      maxHp: 80,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 20,
+      charge: 0,
+      skillIds: [...fumeSp.skillIds],
+    });
+    const foe1 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_r2_2a_fume1',
+      speciesId: fumeSp.id,
+      element: fumeSp.element,
+      clan: fumeSp.clan,
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+      atk: 24,
+      def: 10,
+      spd: 6,
+      charge: 0,
+      skillIds: [...fumeSp.skillIds],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 1,
+      turn: 1,
+      members: [m0, m1, m2],
+      enemies: [foe0, foe1],
+    });
+
+    const after = step(state, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
+    expect(after.party.members[2]!.hp).toBeGreaterThan(0);
+    const actualHpLoss = m2.hp - after.party.members[2]!.hp;
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[2]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.lethalRisk).toBe(false);
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+  });
+
+  it('R2 P1-2b: surviving ally on_hit (uni_rubble_ward) still fires after even-turn basic_strike sweep when promoted ally on_enter KOs caster while another enemy lives', () => {
+    const bambooSp = CONTENT_PACK.species.find((s) => s.id === 'echo_bamboo')!;
+    const steleSp = CONTENT_PACK.species.find((s) => s.id === 'seal_stele')!;
+    const saltSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_salt')!;
+    const fumeSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_fume')!;
+
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_r2_2b_bamboo',
+      speciesId: bambooSp.id,
+      element: bambooSp.element,
+      clan: bambooSp.clan,
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      shield: 50,
+      atk: 20,
+      def: 10,
+      spd: 12,
+      skillIds: [...bambooSp.skillIds],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_r2_2b_stele',
+      speciesId: steleSp.id,
+      element: steleSp.element,
+      clan: steleSp.clan,
+      row: 'front',
+      hp: 5,
+      maxHp: 100,
+      shield: 0,
+      atk: 10,
+      def: 10,
+      spd: 8,
+      skillIds: [...steleSp.skillIds],
+    });
+    const m2 = makeAlly(baseBattle.party.members[2]!, {
+      uid: 'ally_r2_2b_salt',
+      speciesId: saltSp.id,
+      element: saltSp.element,
+      clan: saltSp.clan,
+      row: 'back',
+      hp: 18,
+      maxHp: 100,
+      shield: 0,
+      atk: 10,
+      def: 10,
+      spd: 10,
+      skillIds: [...saltSp.skillIds],
+    });
+    const foe0 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_r2_2b_sweep_caster',
+      speciesId: fumeSp.id,
+      element: 'earth',
+      clan: 'corrode',
+      row: 'front',
+      hp: 5,
+      maxHp: 80,
+      shield: 0,
+      atk: 18,
+      def: 10,
+      spd: 20,
+      charge: 0,
+      skillIds: ['corrode_gall'], // 0 charge -> basic_strike even-turn sweep!
+    });
+    const foe1 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_r2_2b_survivor',
+      speciesId: fumeSp.id,
+      element: fumeSp.element,
+      clan: fumeSp.clan,
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+      atk: 24,
+      def: 10,
+      spd: 6,
+      charge: 0,
+      skillIds: [...fumeSp.skillIds],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 1,
+      turn: 2, // Even turn -> front foe0 basic_strike sweeps all living party members!
+      members: [m0, m1, m2],
+      enemies: [foe0, foe1],
+    });
+
+    expect(state.battle!.enemyIntents[0]?.skillId).toBe('basic_strike');
+    expect(state.battle!.enemyIntents[0]?.targetRow).toBe('all');
+
+    const after = step(state, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
+    expect(after.party.members[2]!.hp).toBeGreaterThan(0);
+    const actualHpLoss = m2.hp - after.party.members[2]!.hp;
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[2]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.lethalRisk).toBe(false);
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+  });
+
+  it('R2 P2-3: legacy non-structured strip_shield skill uses 15000 bp (STRIP_SHIELD_MULT_BP_VIEW), not 16000', () => {
+    const legacyStripSkill = {
+      id: 'test_legacy_strip_shield',
+      name: '破盾试招',
+      description: '遗留破盾测试技能',
+      element: 'earth' as const,
+      trigger: 'active' as const,
+      target: 'enemy_active' as const,
+      effect: 'strip_shield' as const,
+      power: 100,
+      cost: { type: 'none' as const, amount: 0 },
+    };
+    const customPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, legacyStripSkill],
+    };
+
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_r2_3_active',
+      element: 'earth',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      def: 10,
+      spd: 16,
+      skillIds: [],
+    });
+    // With atk=38, def=10, neutral: totalDamage = 30.
+    // At 15000 bp: shieldBreakPower = floor(30 * 15000 / 10000) = 45 -> against shield=30, rem=15, overflow=floor(150000/15000)=10.
+    // At 16000 bp (buggy): shieldBreakPower = 48 -> rem=18, overflow=floor(180000/16000)=11!
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_r2_3_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      shield: 30,
+      def: 10,
+      spd: 10,
+      skillIds: [],
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_r2_3_strip',
+      element: 'earth',
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      atk: 38,
+      def: 10,
+      spd: 8,
+      skillIds: [legacyStripSkill.id],
+    });
+
+    const members = [m0, m1];
+    const enemies = [foe];
+    const intents = buildEnemyIntents(enemies, m0, 1, customPack, {}, members.length, members, 10000);
+    const state: RunState = {
+      ...baseBattle,
+      relics: [],
+      party: { ...baseBattle.party, activeIndex: 0, members },
+      battle: {
+        ...baseBattle.battle!,
+        turn: 1,
+        enemies,
+        enemyIntents: intents,
+        skillCooldowns: {},
+        triggeredOnceKeys: [],
+      },
+    };
+
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, customPack);
+    const actualHpLoss = m1.hp - after.party.members[1]!.hp;
+    expect(actualHpLoss).toBe(10);
+
+    const vm = projectRunStateToViewModel(state, { content: customPack });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
   });
 });

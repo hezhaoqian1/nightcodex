@@ -3018,6 +3018,9 @@ function computeUnitSwitchForecast(
     const simMemberCharge: number[] = partyMembers.map((m) =>
       m !== undefined && m !== null ? safeNonNegInt(m.charge, 0) : 0,
     );
+    const simMemberHostility: number[] = partyMembers.map((m) =>
+      m !== undefined && m !== null ? safeNonNegInt(m.hostility, 0) : 0,
+    );
     const simMemberOnHitTriggered: boolean[] = partyMembers.map(() => false);
     const simConsumedOnce = new Set<string>(battle.triggeredOnceKeys ?? []);
 
@@ -3237,24 +3240,21 @@ function computeUnitSwitchForecast(
                 : targetIdx;
             if (effectiveBrokenIdx >= 0) {
               triggerEnemySimPassives(sourceEnemy, 'on_break', effectiveBrokenIdx, depth + 1);
-              if (
-                allowImmediatePromote &&
-                simFrontIdx >= 0 &&
-                (simMemberHp[simFrontIdx] ?? 0) <= 0
-              ) {
-                promoteFrontIfFainted();
-              }
             }
           }
-          if (survivedWithHpDmg && (simMemberHp[targetIdx] ?? 0) > 0 && sourceEnemy.hp > 0) {
+          if (
+            survivedWithHpDmg &&
+            (simMemberHp[targetIdx] ?? 0) > 0 &&
+            simEnemies.some((e) => e.hp > 0)
+          ) {
             triggerPlayerSimPassives(targetIdx, 'on_hit', sourceEnemy.slotIndex, depth + 1);
-            if (
-              allowImmediatePromote &&
-              simFrontIdx >= 0 &&
-              (simMemberHp[simFrontIdx] ?? 0) <= 0
-            ) {
-              promoteFrontIfFainted();
-            }
+          }
+          if (
+            allowImmediatePromote &&
+            simFrontIdx >= 0 &&
+            (simMemberHp[simFrontIdx] ?? 0) <= 0
+          ) {
+            promoteFrontIfFainted();
           }
         }
       }
@@ -3625,6 +3625,33 @@ function computeUnitSwitchForecast(
             for (const recipient of recipients) {
               if ((recipient.statuses.get('charge_lock') ?? 0) === 0) {
                 recipient.charge = Math.min(recipient.unit.maxCharge, recipient.charge + gain);
+              }
+            }
+            break;
+          }
+          case 'calm_hostility': {
+            if (!Number.isFinite(eff.delta)) {
+              break;
+            }
+            const reduction = clampIntView(Math.abs(eff.delta), 0, 1000, 0);
+            if (reduction <= 0) {
+              break;
+            }
+            const calmIndices =
+              skillDef.target === 'self' || skillDef.target === 'ally_all'
+                ? partyMembers.reduce<number[]>((acc, m, idx) => {
+                    if (m !== undefined && m !== null && (simMemberHp[idx] ?? 0) > 0) {
+                      acc.push(idx);
+                    }
+                    return acc;
+                  }, [])
+                : [...targetIndices];
+            for (const oppIdx of calmIndices) {
+              if ((simMemberHp[oppIdx] ?? 0) > 0) {
+                simMemberHostility[oppIdx] = Math.max(
+                  0,
+                  (simMemberHostility[oppIdx] ?? 0) - reduction,
+                );
               }
             }
             break;
@@ -5015,7 +5042,7 @@ function computeUnitSwitchForecast(
                 : 10;
           } else if (eff.kind === 'calm_hostility') {
             score +=
-              targetMember !== undefined && safeNonNegInt(targetMember.hostility, 0) > 20
+              targetMember !== undefined && (simMemberHostility[targetIdx] ?? 0) > 20
                 ? 100
                 : 10;
           }
@@ -5313,7 +5340,10 @@ function computeUnitSwitchForecast(
         let hpDmg = 0;
         let shieldBroken = false;
         if (isStripShield && prevShield > 0) {
-          const shieldBreakPower = Math.max(1, Math.floor((totalDamage * 16000) / BP_UNIT_VIEW));
+          const shieldBreakPower = Math.max(
+            1,
+            Math.floor((totalDamage * STRIP_SHIELD_MULT_BP_VIEW) / BP_UNIT_VIEW),
+          );
           if (prevShield > shieldBreakPower) {
             blocked = shieldBreakPower;
             simMemberShield[tIdx] = prevShield - shieldBreakPower;
@@ -5322,7 +5352,7 @@ function computeUnitSwitchForecast(
             simMemberShield[tIdx] = 0;
             shieldBroken = true;
             const rem = shieldBreakPower - prevShield;
-            hpDmg = Math.max(0, Math.floor((rem * BP_UNIT_VIEW) / 16000));
+            hpDmg = Math.max(0, Math.floor((rem * BP_UNIT_VIEW) / STRIP_SHIELD_MULT_BP_VIEW));
           }
         } else {
           blocked = Math.min(prevShield, totalDamage);
@@ -5366,7 +5396,12 @@ function computeUnitSwitchForecast(
           triggerEnemySimPassives(simEnemy, 'on_break', brokenIdx, 1);
         }
         for (const damagedIdx of legacyDamaged) {
-          if (simEnemy.hp <= 0 || !partyMembers.some((_, i) => (simMemberHp[i] ?? 0) > 0)) break;
+          if (
+            !simEnemies.some((e) => e.hp > 0) ||
+            !partyMembers.some((_, i) => (simMemberHp[i] ?? 0) > 0)
+          ) {
+            break;
+          }
           if ((simMemberHp[damagedIdx] ?? 0) > 0) {
             triggerPlayerSimPassives(damagedIdx, 'on_hit', simEnemy.slotIndex, 1);
           }
