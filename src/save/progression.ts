@@ -1069,6 +1069,7 @@ export interface HubRunLoadoutOptions {
   readonly sanctuaryMode?: boolean;
   readonly vaultMode?: boolean;
   readonly trapMode?: boolean;
+  readonly floorThemeMode?: boolean;
   readonly rollStarterAffixes?: boolean;
 }
 
@@ -1126,6 +1127,7 @@ export function buildHubRunLoadout(
     ...(options?.sanctuaryMode !== undefined ? { sanctuaryMode: options.sanctuaryMode } : {}),
     ...(options?.vaultMode !== undefined ? { vaultMode: options.vaultMode } : {}),
     ...(options?.trapMode === true ? { trapMode: true } : {}),
+    ...(options?.floorThemeMode === true ? { floorThemeMode: true } : {}),
   };
 }
 

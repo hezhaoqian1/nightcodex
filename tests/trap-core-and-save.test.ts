@@ -836,30 +836,34 @@ describe('Trap Corridor (机关走廊) Core Sim Contract, Determinism, Hub Passt
     // 4. Legitimate control: real chasing encounter steps onto trap tile -> battle -> flee -> calmed idle on trap tile
     const trap0 = floor2.dungeon.traps![0]!;
     const { width, height, tiles } = floor2.dungeon;
+    const neighbors: Point[] = [
+      { x: trap0.pos.x + 1, y: trap0.pos.y },
+      { x: trap0.pos.x - 1, y: trap0.pos.y },
+      { x: trap0.pos.x, y: trap0.pos.y + 1 },
+      { x: trap0.pos.x, y: trap0.pos.y - 1 },
+    ].filter(
+      (p) =>
+        p.x >= 0 &&
+        p.x < width &&
+        p.y >= 0 &&
+        p.y < height &&
+        tiles[p.y * width + p.x] !== 'wall' &&
+        !floor2.dungeon.traps!.some((t) => t.pos.x === p.x && t.pos.y === p.y),
+    );
     let pA: Point | null = null;
     let pB: Point | null = null;
-    for (const axis of [
-      { dx: 1, dy: 0 },
-      { dx: 0, dy: 1 },
-    ]) {
-      const a = { x: trap0.pos.x + axis.dx, y: trap0.pos.y + axis.dy };
-      const b = { x: trap0.pos.x - axis.dx, y: trap0.pos.y - axis.dy };
-      if (
-        a.x >= 0 &&
-        a.x < width &&
-        a.y >= 0 &&
-        a.y < height &&
-        b.x >= 0 &&
-        b.x < width &&
-        b.y >= 0 &&
-        b.y < height &&
-        tiles[a.y * width + a.x] !== 'wall' &&
-        tiles[b.y * width + b.x] !== 'wall' &&
-        !floor2.dungeon.traps!.some((t) => t.pos.x === a.x && t.pos.y === a.y)
-      ) {
-        pA = a;
-        pB = b;
-        break;
+    // Prefer straight opposite axis, else any L-bend pair separated by trap0 (dist === 2)
+    for (let i = 0; i < neighbors.length && pA === null; i += 1) {
+      for (let j = i + 1; j < neighbors.length; j += 1) {
+        const a = neighbors[i]!;
+        const b = neighbors[j]!;
+        if (Math.abs(a.x - b.x) + Math.abs(a.y - b.y) === 2) {
+          pA = a;
+          pB = b;
+          if (a.x === b.x || a.y === b.y) {
+            break;
+          }
+        }
       }
     }
     expect(pA).not.toBeNull();

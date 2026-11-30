@@ -358,8 +358,48 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
       createRun(42, { starterParty: ROSTERS[0]!, content: CONTENT_PACK, maxFloors: 5 }),
     )!;
 
+    // Synthetic SkillDefs decouple locked-intent guard from live CONTENT_PACK skill power tuning:
+    // synthLightHit (power 12 + shield 8) outscores synthHeavyBreak (power 13 + strip_shield 25) against
+    // unshielded activeAlly, so AI locks synthLightHit; against shieldedBench (shield 20, hp 10), locked
+    // synthLightHit deals 0 net HP whereas pivoting to synthHeavyBreak would break shield and KO!
+    const synthLightHit: SkillDef = {
+      id: 'reg_lock_light_hit',
+      name: '试探稳击',
+      description: '盾攻锁意图回归技能',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 12,
+      effects: [
+        { kind: 'damage', power: 12 },
+        { kind: 'shield', power: 8 },
+      ],
+      cost: { type: 'none', amount: 0 },
+    };
+    const synthHeavyBreak: SkillDef = {
+      id: 'reg_lock_heavy_break',
+      name: '破盾重裂',
+      description: '破盾回归技能',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'strip_shield',
+      power: 13,
+      effects: [
+        { kind: 'strip_shield', power: 25 },
+        { kind: 'damage', power: 13 },
+      ],
+      cost: { type: 'none', amount: 0 },
+    };
+    const lockPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, synthLightHit, synthHeavyBreak],
+    };
+
     const activeAlly = makeUnit(baseBattle.party.members[0]!, {
       uid: 'reg_lock_active',
+      element: 'earth',
       row: 'front',
       hp: 80,
       maxHp: 80,
@@ -368,14 +408,16 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
     });
     const shieldedBench = makeUnit(baseBattle.party.members[1]!, {
       uid: 'reg_lock_bench',
+      element: 'earth',
       row: 'back',
       hp: 10,
       maxHp: 80,
-      shield: 20, // Absorbs locked uni_stone_step completely; would be broken & KO'd if enemy pivoted to corrode_rend!
+      shield: 20, // Absorbs locked synthLightHit completely; would be broken & KO'd if enemy pivoted to synthHeavyBreak!
       spd: 10,
     });
     const slowerFoe = makeUnit(baseBattle.battle!.enemies[0]!, {
       uid: 'reg_lock_foe',
+      element: 'earth',
       row: 'front',
       hp: 80,
       maxHp: 80,
@@ -383,47 +425,107 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
       def: 10,
       spd: 8,
       powerScaleBp: 10000,
-      skillIds: ['uni_stone_step', 'corrode_rend'],
+      skillIds: [synthLightHit.id, synthHeavyBreak.id],
     });
 
     const state = buildControlledBattle(baseBattle, {
       activeIndex: 0,
+      content: lockPack,
       members: [activeAlly, shieldedBench],
       enemies: [slowerFoe],
     });
 
-    expect(state.battle?.enemyIntents[0]?.skillId).toBe('uni_stone_step');
-    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    expect(state.battle?.enemyIntents[0]?.skillId).toBe(synthLightHit.id);
+    const vm = projectRunStateToViewModel(state, { content: lockPack });
     const fc = vm.party[1]?.switchForecast;
     expect(fc).toBeDefined();
     expect(fc?.estimatedNetDamage).toBe(0);
     expect(fc?.lethalRisk).toBe(false);
 
-    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, lockPack);
     expect(
       after.lastEvents.some(
-        (ev) => ev.type === 'attack_resolved' && ev.actorUid === slowerFoe.uid && ev.skillId === 'uni_stone_step',
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === slowerFoe.uid && ev.skillId === synthLightHit.id,
       ),
     ).toBe(true);
     expect(
       after.lastEvents.some(
-        (ev) => ev.type === 'attack_resolved' && ev.actorUid === slowerFoe.uid && ev.skillId === 'corrode_rend',
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === slowerFoe.uid && ev.skillId === synthHeavyBreak.id,
       ),
     ).toBe(false);
     expect(after.party.members[1]?.hp).toBe(10);
   });
 
-  it('matches step(switch_active) on strip_shield (structured & legacy 1.5x 15000bp break), back-row echo_bell snipe, and lethal corrode + pending_echo EOT', () => {
+  it('matches step(switch_active) on strip_shield (structured & legacy 1.5x 15000bp break), back-row echo snipe, and lethal corrode + pending_echo EOT', () => {
     const baseBattle = walkIntoNearestEncounter(
       createRun(101, { starterParty: ROSTERS[0]!, content: CONTENT_PACK, maxFloors: 5 }),
     )!;
 
-    // Scenario A1: structured `corrode_rend` strips shield and deals exact forecasted net HP damage.
+    // Synthetic SkillDefs keep all three parity scenarios immune to live CONTENT_PACK skill rebalances.
+    const synthStructuredStrip: SkillDef = {
+      id: 'reg_structured_strip',
+      name: '构式破盾',
+      description: '结构化破盾回归技能',
+      element: 'metal',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'strip_shield',
+      power: 20,
+      effects: [
+        { kind: 'strip_shield', power: 14 },
+        { kind: 'damage', power: 20 },
+      ],
+      cost: { type: 'none', amount: 0 },
+    };
+    const synthBackEchoSnipe: SkillDef = {
+      id: 'reg_back_echo_snipe',
+      name: '后排余响',
+      description: '越排触发余响回归技能',
+      element: 'metal',
+      trigger: 'active',
+      target: 'enemy_active',
+      rowTarget: 'back',
+      effect: 'damage',
+      power: 16,
+      effects: [
+        { kind: 'damage', power: 8, hits: 2, echoRatioBp: 4000 },
+        { kind: 'apply_status', statusId: 'echo', stacks: 1, target: 'target' },
+      ],
+      cost: { type: 'none', amount: 0 },
+    };
+    const synthCorrodeApply: SkillDef = {
+      id: 'reg_corrode_apply',
+      name: '叠蚀重触',
+      description: '叠蚀回归技能',
+      element: 'wood',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 14,
+      effects: [
+        { kind: 'damage', power: 14 },
+        { kind: 'apply_status', statusId: 'corrode', stacks: 2, target: 'target' },
+      ],
+      cost: { type: 'none', amount: 0 },
+    };
+    const synthPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        synthStructuredStrip,
+        synthBackEchoSnipe,
+        synthCorrodeApply,
+      ],
+    };
+
+    // Scenario A1: structured strip_shield strips shield and deals exact forecasted net HP damage.
     const structuredStripState = buildControlledBattle(baseBattle, {
       activeIndex: 0,
+      content: synthPack,
       members: [
         makeUnit(baseBattle.party.members[0]!, {
           uid: 'reg_strip_active',
+          element: 'earth',
           row: 'front',
           hp: 80,
           maxHp: 80,
@@ -432,6 +534,7 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
         }),
         makeUnit(baseBattle.party.members[1]!, {
           uid: 'reg_strip_bench',
+          element: 'earth',
           row: 'back',
           hp: 40,
           maxHp: 80,
@@ -450,14 +553,15 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
           def: 10,
           spd: 8,
           powerScaleBp: 10000,
-          skillIds: ['corrode_rend'],
+          skillIds: [synthStructuredStrip.id],
         }),
       ],
     });
-    expect(structuredStripState.battle?.enemyIntents[0]?.skillId).toBe('corrode_rend');
+    expect(structuredStripState.battle?.enemyIntents[0]?.skillId).toBe(synthStructuredStrip.id);
     const structuredStripRes = assertSwitchForecastParity(
       structuredStripState,
-      'structured corrode_rend strip_shield',
+      'structured strip_shield',
+      synthPack,
     );
     expect(structuredStripRes.checkedCount).toBe(1);
     expect(structuredStripRes.sawShieldAbsorbed).toBe(true);
@@ -541,7 +645,7 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
     expect(legacyRes.checkedCount).toBe(1);
     expect(legacyRes.sawShieldAbsorbed).toBe(true);
 
-    // Scenario B: Multi-enemy back-row snipe (echo_bell -> pending_echo) + corrode_spore EOT
+    // Scenario B: Multi-enemy back-row snipe (synthBackEchoSnipe -> pending_echo) + synthCorrodeApply EOT
     // kills a bench ally that survives the direct hits -> forecast MUST flag lethalRisk: true!
     const foeEcho = makeUnit(baseBattle.battle!.enemies[0]!, {
       uid: 'reg_eot_echo',
@@ -552,7 +656,7 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
       def: 10,
       spd: 20, // Faster than active -> snipes back-row bench BEFORE switch AND stores pending_echo!
       powerScaleBp: 10000,
-      skillIds: ['echo_bell'],
+      skillIds: [synthBackEchoSnipe.id],
     });
     const foeCorrode = makeUnit(baseBattle.battle!.enemies[0]!, {
       uid: 'reg_eot_corrode',
@@ -563,15 +667,17 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
       def: 10,
       spd: 8, // Slower -> hits switched-in front bench and applies corrode:2!
       powerScaleBp: 10000,
-      skillIds: ['corrode_spore'],
+      skillIds: [synthCorrodeApply.id],
     });
 
     // First run with high HP to verify exact direct + pending_echo + corrode EOT breakdown.
     const probeState = buildControlledBattle(baseBattle, {
       activeIndex: 0,
+      content: synthPack,
       members: [
         makeUnit(baseBattle.party.members[0]!, {
           uid: 'reg_eot_active',
+          element: 'earth',
           row: 'front',
           hp: 100,
           maxHp: 100,
@@ -579,6 +685,7 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
         }),
         makeUnit(baseBattle.party.members[1]!, {
           uid: 'reg_eot_bench',
+          element: 'earth',
           row: 'back',
           hp: 100,
           maxHp: 100,
@@ -589,6 +696,7 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
         }),
         makeUnit(baseBattle.party.members[2]!, {
           uid: 'reg_eot_bench2',
+          element: 'earth',
           row: 'back',
           hp: 100,
           maxHp: 100,
@@ -597,11 +705,15 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
       ],
       enemies: [foeEcho, foeCorrode],
     });
-    const probeRes = assertSwitchForecastParity(probeState, 'back-snipe + corrode + pending_echo non-lethal');
+    const probeRes = assertSwitchForecastParity(
+      probeState,
+      'back-snipe + corrode + pending_echo non-lethal',
+      synthPack,
+    );
     expect(probeRes.checkedCount).toBe(2);
     expect(probeRes.sawStatusDamage).toBe(true);
 
-    const probeAfter = step(probeState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const probeAfter = step(probeState, { type: 'switch_active', memberIndex: 1 }, synthPack);
     const directAttackDmg = probeAfter.lastEvents
       .filter(
         (ev) =>
@@ -632,7 +744,7 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
     expect(pendingEchoDmg).toBeGreaterThan(0);
     expect(corrodeEotDmg).toBeGreaterThan(0);
 
-    const probeVm = projectRunStateToViewModel(probeState, { content: CONTENT_PACK });
+    const probeVm = projectRunStateToViewModel(probeState, { content: synthPack });
     const exactTotalDmg = probeVm.party[1]?.switchForecast?.estimatedNetDamage ?? 0;
     expect(exactTotalDmg).toBe(directAttackDmg + pendingEchoDmg + corrodeEotDmg);
     expect(directAttackDmg).toBeLessThan(exactTotalDmg);
@@ -641,14 +753,15 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
     // and at exactTotalDmg + 1 (survives with 1 HP).
     const lethalBoundaryState = buildControlledBattle(baseBattle, {
       activeIndex: 0,
+      content: synthPack,
       members: probeState.party.members.map((m, idx) =>
         idx === 1 ? { ...m, hp: exactTotalDmg } : m,
       ),
       enemies: [foeEcho, foeCorrode],
     });
-    const lethalVm = projectRunStateToViewModel(lethalBoundaryState, { content: CONTENT_PACK });
+    const lethalVm = projectRunStateToViewModel(lethalBoundaryState, { content: synthPack });
     expect(lethalVm.party[1]?.switchForecast?.lethalRisk).toBe(true);
-    const lethalAfter = step(lethalBoundaryState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const lethalAfter = step(lethalBoundaryState, { type: 'switch_active', memberIndex: 1 }, synthPack);
     expect(lethalAfter.party.members[1]?.hp).toBe(0);
     expect(
       lethalAfter.lastEvents.some(
@@ -664,17 +777,18 @@ describe('Regression Guard #4: Switch-turn intent lock & switchForecast parity v
 
     const surviveBoundaryState = buildControlledBattle(baseBattle, {
       activeIndex: 0,
+      content: synthPack,
       members: probeState.party.members.map((m, idx) =>
         idx === 1 ? { ...m, hp: exactTotalDmg + 1 } : m,
       ),
       enemies: [foeEcho, foeCorrode],
     });
-    const surviveVm = projectRunStateToViewModel(surviveBoundaryState, { content: CONTENT_PACK });
+    const surviveVm = projectRunStateToViewModel(surviveBoundaryState, { content: synthPack });
     expect(surviveVm.party[1]?.switchForecast?.lethalRisk).toBe(false);
     const surviveAfter = step(
       surviveBoundaryState,
       { type: 'switch_active', memberIndex: 1 },
-      CONTENT_PACK,
+      synthPack,
     );
     expect(surviveAfter.party.members[1]?.hp).toBe(1);
   });

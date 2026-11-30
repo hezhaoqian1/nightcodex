@@ -343,7 +343,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(byId.get('seal_chisel')).toMatchObject({
       effect: 'damage',
-      basePower: 26,
+      basePower: 30,
       weaknessStacks: 2,
       statusId: 'charge_lock',
       statusStacks: 2,
@@ -473,7 +473,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2100 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1800, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -500,7 +500,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1200 } },
+      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1400 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -2942,5 +2942,52 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(unlocksDoc, 'docs/UNLOCKS.md must document detonate exemption on starting direct-damage drawback relics').toContain(
       '引爆结算不受此减成',
     );
+  });
+
+  it('prevents R17 P1-7 & P2-8 docs/CODEX.md §6 budget/stat/copy drift and docs/BALANCE.md relic name typos', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexDoc, 'CODEX.md §5.2 must reflect min startingShield 4 (echo_chime)').toContain('startingShield: 4~26');
+    expect(codexDoc, 'CODEX.md §5.2 must include echo_rustle 5 × 2 on_enter shock').toContain('5 × 2');
+    expect(codexDoc, 'CODEX.md §10.1 relic_bronze_plectrum must cite current +7% relic_jade_peg').toContain('`残弦玉轸`（`+7%`）');
+
+    // Automated scan of ALL 48 species rows in CODEX.md §6: hp/atk/def/spd/budget/shield & zero English HP/ATK/DEF/SPD abbreviations
+    const sec6Start = codexDoc.indexOf('## 六、');
+    const sec7Start = codexDoc.indexOf('## 七、');
+    expect(sec6Start).toBeGreaterThan(0);
+    expect(sec7Start).toBeGreaterThan(sec6Start);
+    const sec6 = codexDoc.slice(sec6Start, sec7Start);
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const sec6Issues: string[] = [];
+    let matchedRows = 0;
+    for (const line of sec6.split(/\r?\n/)) {
+      const m = line.match(/^\|\s*`([a-z_]+)`\s*\|/);
+      if (m === null) continue;
+      const sp = speciesById.get(m[1]!);
+      if (sp === undefined) continue;
+      matchedRows += 1;
+      const cols = line.split('|').map((c) => c.trim());
+      // cols[8]=HP, [9]=ATK, [10]=DEF, [11]=SPD, [12]=budget, [13]=shield, [17]=weaknessNote
+      const expectedBudget = Math.round(sp.stats.hp / 4 + sp.stats.atk * 2 + sp.stats.def * 2 + sp.stats.spd * 1.5);
+      if (Number(cols[8]) !== sp.stats.hp) sec6Issues.push(`${sp.id}: HP ${cols[8]} != ${String(sp.stats.hp)}`);
+      if (Number(cols[9]) !== sp.stats.atk) sec6Issues.push(`${sp.id}: ATK ${cols[9]} != ${String(sp.stats.atk)}`);
+      if (Number(cols[10]) !== sp.stats.def) sec6Issues.push(`${sp.id}: DEF ${cols[10]} != ${String(sp.stats.def)}`);
+      if (Number(cols[11]) !== sp.stats.spd) sec6Issues.push(`${sp.id}: SPD ${cols[11]} != ${String(sp.stats.spd)}`);
+      if (Number(cols[12]) !== expectedBudget) {
+        sec6Issues.push(`${sp.id}: budget ${cols[12]} != ${String(expectedBudget)}`);
+      }
+      const expectedShieldStr = sp.startingShield !== undefined && sp.startingShield > 0 ? String(sp.startingShield) : '—';
+      if (cols[13] !== expectedShieldStr) {
+        sec6Issues.push(`${sp.id}: shield ${cols[13]} != ${expectedShieldStr}`);
+      }
+      if (/\b(HP|ATK|DEF|SPD)\b/.test(cols[17] ?? '')) {
+        sec6Issues.push(`${sp.id}: English stat abbreviation in §6 weakness column`);
+      }
+    }
+    expect(matchedRows).toBe(CODEX_DATASET.species.length);
+    expect(sec6Issues, 'docs/CODEX.md §6 must stay 100% synced with src/data/species.ts').toEqual([]);
+
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    expect(balanceDoc, 'docs/BALANCE.md must not misspell 夜渡油灯 as 夜油铜灯').not.toContain('夜油铜灯');
+    expect(balanceDoc, 'docs/BALANCE.md must not misspell 启更梆子 as 更鼓木柝').not.toContain('更鼓木柝');
   });
 });

@@ -59,6 +59,7 @@ export interface BattleEntryMetric {
   readonly isBoss: boolean;
   readonly speciesId: string;
   readonly expectedTotalMs: number;
+  readonly expectedInputUnlockMs?: number;
   readonly hudVisibleMs: number;
   readonly entranceDurationMs: number;
   readonly frameCount: number;
@@ -81,6 +82,7 @@ export interface BattleEntryStatus {
   readonly clampedElapsedSinceHudMs: number;
   readonly wallElapsedMs: number;
   readonly expectedTotalMs: number;
+  readonly expectedInputUnlockMs?: number;
   readonly exactHudThresholdMs: number;
   readonly readyForInput: boolean;
 }
@@ -119,6 +121,8 @@ export interface DomSnapshot {
   readonly baseCampOpen: boolean;
   readonly shrineOpen: boolean;
   readonly sanctuaryOpen: boolean;
+  readonly vaultOpen?: boolean;
+  readonly vaultOptionCount?: number;
   readonly pactReplaceOpen: boolean;
   readonly settlementOpen: boolean;
   readonly settlementOutcome: 'victory' | 'gameover' | null;
@@ -203,6 +207,8 @@ export interface ProbeTelemetrySnapshot {
   readonly framePacing: FramePacingSummary;
   readonly longTasks: LongTaskSummary;
   readonly battleEntries: readonly BattleEntryMetric[];
+  readonly segmentHzDriftPct?: number;
+  readonly segmentHzDriftWarning?: string;
 }
 
 export interface ProbeTelemetrySegment extends ProbeTelemetrySnapshot {
@@ -470,7 +476,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const preHudFrames = activeBattleEntry.preHudFrames;
     const preHudAvgDt =
       preHudFrames > 0 ? activeBattleEntry.preHudWallSum / preHudFrames : 16.67;
-    const isLowHz = preHudFrames >= 6 && preHudAvgDt > 25;
+    const isLowHz = preHudFrames >= 4 && preHudAvgDt > 25;
     activeBattleEntry.postHudPerFrameCap = isLowHz
       ? Math.min(50, Math.max(12, activeBattleEntry.exactHudThresholdMs / preHudFrames))
       : 50;
@@ -790,6 +796,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const baseCampOpen = isBackdropOpen('.nc-basecamp-backdrop');
     const shrineOpen = isBackdropOpen('.nc-shrine-backdrop');
     const sanctuaryOpen = isBackdropOpen('.nc-sanctuary-backdrop');
+    const vaultOpen = isBackdropOpen('.nc-vault-backdrop');
+    const vaultOptionCount = vaultOpen
+      ? document.querySelectorAll('.nc-vault-options button').length
+      : 0;
     const pactReplaceOpen = isBackdropOpen('.nc-pact-replace-backdrop');
     const settlementOpen = isBackdropOpen('.nc-settlement-backdrop');
     const settlementCard = document.querySelector('.nc-settlement-card');
@@ -846,6 +856,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       baseCampOpen,
       shrineOpen,
       sanctuaryOpen,
+      vaultOpen,
+      vaultOptionCount,
       pactReplaceOpen,
       settlementOpen,
       settlementOutcome,
@@ -986,16 +998,23 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const total = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 1020;
       const hudThreshold =
         Number.isFinite(rawHudThreshold) && rawHudThreshold >= 0 ? rawHudThreshold : 764;
-      const remainingAfterHudMs = Math.max(0, total - hudThreshold);
+      const rawUnlock =
+        meta && meta.expectedInputUnlockMs !== undefined ? Number(meta.expectedInputUnlockMs) : total;
+      const expectedInputUnlockMs =
+        Number.isFinite(rawUnlock) && rawUnlock > 0 ? Math.min(total, rawUnlock) : total;
+      const remainingAfterHudMs = Math.max(0, expectedInputUnlockMs - hudThreshold);
+      const readySafetyBufferMs = expectedInputUnlockMs < total ? 36 : 120;
       activeBattleEntry = {
         battleIndex: battleEntryCounter,
         floor: Number(meta && meta.floor) || 1,
         isBoss: Boolean(meta && meta.isBoss),
         speciesId: String((meta && meta.speciesId) || ''),
         expectedTotalMs: total,
+        expectedInputUnlockMs,
         exactHudThresholdMs: hudThreshold,
         remainingAfterHudMs,
         effectiveRemainingAfterHudMs: remainingAfterHudMs,
+        readySafetyBufferMs,
         postHudPerFrameCap: 50,
         startTs: performance.now(),
         entranceActualStartTs: null,
@@ -1021,6 +1040,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           clampedElapsedSinceHudMs: 0,
           wallElapsedMs: 0,
           expectedTotalMs: 0,
+          expectedInputUnlockMs: 0,
           exactHudThresholdMs: 0,
           readyForInput: false,
         };
@@ -1029,7 +1049,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const hudVisible = activeBattleEntry.hudVisibleAtMs !== null;
       const readyForInput =
         hudVisible &&
-        activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.effectiveRemainingAfterHudMs + 120;
+        activeBattleEntry.clampedElapsedSinceHudMs >=
+          activeBattleEntry.effectiveRemainingAfterHudMs + activeBattleEntry.readySafetyBufferMs;
       return {
         active: true,
         hudVisible,
@@ -1037,6 +1058,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         clampedElapsedSinceHudMs: round2(activeBattleEntry.clampedElapsedSinceHudMs),
         wallElapsedMs: round2(wallElapsedMs),
         expectedTotalMs: activeBattleEntry.expectedTotalMs,
+        expectedInputUnlockMs: activeBattleEntry.expectedInputUnlockMs,
         exactHudThresholdMs: activeBattleEntry.exactHudThresholdMs,
         readyForInput,
       };
@@ -1092,6 +1114,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         isBoss: entry.isBoss,
         speciesId: entry.speciesId,
         expectedTotalMs: entry.expectedTotalMs,
+        expectedInputUnlockMs: entry.expectedInputUnlockMs,
         hudVisibleMs: round2(entry.hudVisibleAtMs !== null ? entry.hudVisibleAtMs : endTs - windowStartTs),
         entranceDurationMs: round2(
           entry.entranceFinishedAtMs !== null ? entry.entranceFinishedAtMs : endTs - windowStartTs,
@@ -1271,7 +1294,12 @@ export async function beginBattleEntry(
   page: CdpPage,
   expectedTotalMs: number,
   exactHudThresholdMs: number,
-  meta: { readonly floor: number; readonly isBoss: boolean; readonly speciesId: string },
+  meta: {
+    readonly floor: number;
+    readonly isBoss: boolean;
+    readonly speciesId: string;
+    readonly expectedInputUnlockMs?: number;
+  },
 ): Promise<number> {
   return page.evaluate<number>(
     `window.__ncPlaytestProbe.beginBattleEntry(${JSON.stringify(expectedTotalMs)}, ${JSON.stringify(exactHudThresholdMs)}, ${JSON.stringify(meta)})`,
@@ -1646,11 +1674,19 @@ export function aggregateProbeTelemetry(
   let totalCount = 0;
   let maxDurationMs = 0;
 
+  const positiveSegmentHz: number[] = [];
   for (const seg of segments) {
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
     gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
     bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
+    if (
+      seg.framePacing.totalFrames > 0 &&
+      Number.isFinite(seg.framePacing.effectiveHz) &&
+      seg.framePacing.effectiveHz > 0
+    ) {
+      positiveSegmentHz.push(seg.framePacing.effectiveHz);
+    }
 
     if (seg.longTasks.supported) supported = true;
     bootCount += seg.longTasks.bootCount;
@@ -1670,6 +1706,19 @@ export function aggregateProbeTelemetry(
     }
   }
 
+  let segmentHzDriftPct: number | undefined;
+  let segmentHzDriftWarning: string | undefined;
+  if (positiveSegmentHz.length >= 2) {
+    const maxHz = Math.max(...positiveSegmentHz);
+    const minHz = Math.min(...positiveSegmentHz);
+    if (maxHz > 0) {
+      segmentHzDriftPct = round2(((maxHz - minHz) / maxHz) * 100);
+      if (segmentHzDriftPct > 20) {
+        segmentHzDriftWarning = `Cross-reload effectiveHz drifted ${segmentHzDriftPct}% across segments (${positiveSegmentHz.map((h) => `${h}Hz`).join(' vs ')})`;
+      }
+    }
+  }
+
   return {
     errors,
     warnings,
@@ -1685,5 +1734,7 @@ export function aggregateProbeTelemetry(
       maxDurationMs: round2(maxDurationMs),
     },
     battleEntries,
+    ...(segmentHzDriftPct !== undefined ? { segmentHzDriftPct } : {}),
+    ...(segmentHzDriftWarning !== undefined ? { segmentHzDriftWarning } : {}),
   };
 }

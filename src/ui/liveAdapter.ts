@@ -8334,7 +8334,9 @@ function resolveDeathCauseLabel(
   lastBattleEnemies?: readonly CreatureInstance[],
 ): string | null {
   const rawDeathCause =
-    typeof state.stats?.deathCause === 'string' ? state.stats.deathCause.trim() : '';
+    isRecord(state.stats) && typeof state.stats.deathCause === 'string'
+      ? state.stats.deathCause.trim()
+      : '';
   if (rawDeathCause.length === 0) {
     return null;
   }
@@ -8427,7 +8429,7 @@ function projectSettlement(
       : `再结契 1 种新夜兽 → 共鸣跃升至 +${formatTenthsPct(nextStepTenths)}（满谱上限 +10%）`;
   const careerBestFloor = Math.max(
     safeNonNegInt(state.floor, 0),
-    safeNonNegInt(state.stats?.maxFloorReached ?? 0, 0),
+    safeNonNegInt(rawStats !== null ? rawStats.maxFloorReached : 0, 0),
     safeNonNegInt(meta?.bestFloor ?? 0, 0),
   );
   const careerRunsCompleted = Math.max(

@@ -235,7 +235,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'ember', count: 6 },
     title: '窑烬兽',
     conditionLabel: '残薪族入谱 6 种夜兽',
-    detail: '残薪族·土·稀有：开场 10 点护盾，擅借穿盾焚阵打出高额爆发。',
+    detail: '残薪族·土·稀有：开场 12 点护盾，擅借穿盾焚阵打出高额爆发。',
   },
   {
     id: 'relic_start_obsidian_jade',

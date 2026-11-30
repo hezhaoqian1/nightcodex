@@ -3943,4 +3943,94 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `Rare ember_beacon Ember-squad (${String(beaconClan)}/1000) must recover to >= 280 (28.0%)`,
     ).toBeGreaterThanOrEqual(280);
   }, 30000);
+
+  it('prevents R17 5-category audit regressions (P0 breach_lock <= +9pp, P1 encounters/ladders/species/skill-clones/affixes)', () => {
+    const countWins = (seedStart: number, runs: number, opts: Parameters<typeof simulateRun>[2]): number => {
+      let w = 0;
+      for (let i = 0; i < runs; i += 1) {
+        if (simulateRun(CODEX_DATASET, seedStart + i, { maxFloor: 5, ...opts }).cleared) w += 1;
+      }
+      return w;
+    };
+
+    // 1. P0 + secondary: tri-window (190001/200001/210001, N=2000 each) <= +9.0pp (+180/2000) cap
+    for (const seedStart of [190001, 200001, 210001]) {
+      const baseW = countWins(seedStart, 2000, {});
+      for (const rid of ['relic_breach_lock', 'relic_dark_iron_bell', 'relic_gauze_cloak', 'relic_bronze_cauldron', 'relic_blunt_chisel'] as const) {
+        const w = countWins(seedStart, 2000, { startingRelicIds: [rid] });
+        expect(
+          w - baseW,
+          `${rid} on unseen ${String(seedStart)} (N=2000) lift +${String(w - baseW)} must stay <= +180 (+9.0pp)`,
+        ).toBeLessThanOrEqual(180);
+      }
+    }
+
+    // 2. P1-3: Unseen 190001..191500 (N=1500) charge, DR, and HP-cost relic ladders
+    const chargeBurst: readonly [string, string, string] = ['corrode_abyss', 'seal_brand', 'ember_brazier'];
+    const lampW = countWins(190001, 1500, { startingSpeciesIds: chargeBurst, startingRelicIds: ['relic_night_oil_lamp'] });
+    const gongW = countWins(190001, 1500, { startingSpeciesIds: chargeBurst, startingRelicIds: ['relic_copper_gong'] });
+    expect(lampW, `Uncommon night_oil_lamp (${String(lampW)}) must beat Common copper_gong (${String(gongW)}) on burst charge squad`).toBeGreaterThan(gongW);
+
+    const drTank: readonly [string, string, string] = ['seal_stele', 'corrode_salt', 'seal_rime'];
+    const caulTank = countWins(190001, 1500, { startingSpeciesIds: drTank, startingRelicIds: ['relic_bronze_cauldron'] });
+    const gauzeTank = countWins(190001, 1500, { startingSpeciesIds: drTank, startingRelicIds: ['relic_gauze_cloak'] });
+    expect(caulTank, `Rare bronze_cauldron (${String(caulTank)}) must >= Uncommon gauze_cloak (${String(gauzeTank)}) on tank squad`).toBeGreaterThanOrEqual(gauzeTank);
+
+    const emberShrine: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_shrine'];
+    const shrineBase = countWins(190001, 1500, { startingSpeciesIds: emberShrine });
+    const shrineLadle = countWins(190001, 1500, { startingSpeciesIds: emberShrine, startingRelicIds: ['relic_ash_ladle'] });
+    const shrineBowl = countWins(190001, 1500, { startingSpeciesIds: emberShrine, startingRelicIds: ['relic_blood_wick_bowl'] });
+    expect(shrineLadle, `Common ash_ladle (${String(shrineLadle)}) > base (${String(shrineBase)})`).toBeGreaterThan(shrineBase);
+    expect(shrineBowl, `Uncommon blood_wick_bowl (${String(shrineBowl)}) >= Common ash_ladle (${String(shrineLadle)})`).toBeGreaterThanOrEqual(shrineLadle);
+
+    // 3. P1-5: Skill differentiation (echo_surge AoE, corrode_scree AoE, seal_rime_ward pure barrier without heal clone)
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    expect(skillById.get('echo_surge')!.target).toBe('enemy_all');
+    expect(skillById.get('corrode_scree')!.target).toBe('enemy_all');
+    expect(skillById.get('seal_rime_ward')!.effects.some((e) => e.kind === 'heal')).toBe(false);
+
+    // 4. P1-2: Unseen 190001..196000 (N=6000) encounter parity
+    const encStats = new Map<string, { f: number; l: number }>();
+    for (let i = 0; i < 6000; i += 1) {
+      const r = simulateRun(CODEX_DATASET, 190001 + i, { maxFloor: 5 });
+      for (const b of r.battles) {
+        if (b.outcome === 'evade') continue;
+        const k = `F${String(b.floor)}:${b.encounterId}`;
+        const cur = encStats.get(k) ?? { f: 0, l: 0 };
+        cur.f += 1;
+        if (b.outcome === 'loss') cur.l += 1;
+        encStats.set(k, cur);
+      }
+    }
+    const rate = (k: string): number => {
+      const s = encStats.get(k) ?? { f: 1, l: 0 };
+      return s.l / s.f;
+    };
+    expect(rate('F1:enc_f1_elite_knell'), 'F1 elite knell must have >= 1.0% real loss rate').toBeGreaterThanOrEqual(0.01);
+    expect(Math.abs(rate('F3:enc_f3_boss_abyss') - rate('F3:enc_f3_boss_fume')), 'F3 boss fume within 7pp of abyss').toBeLessThanOrEqual(0.07);
+    expect(
+      rate('F4:enc_f4_knell_soot'),
+      'F4 normal enc_f4_knell_soot must stay <= F4 elite enc_f4_elite_edict_jade',
+    ).toBeLessThanOrEqual(rate('F4:enc_f4_elite_edict_jade'));
+
+    // 5. P1-4: Species rarity recovery on unseen 190001..191500 (N=1500)
+    const fumeW = countWins(190001, 1500, { startingSpeciesIds: ['corrode_fume', 'corrode_moss', 'corrode_salt'] });
+    const bronzeW = countWins(190001, 1500, { startingSpeciesIds: ['corrode_bronze', 'corrode_moss', 'corrode_salt'] });
+    expect(fumeW, `Rare corrode_fume (${String(fumeW)}) must beat Common corrode_bronze (${String(bronzeW)})`).toBeGreaterThan(bronzeW);
+    const tideW = countWins(190001, 1500, { startingSpeciesIds: ['echo_tide', 'echo_eave', 'echo_bamboo'] });
+    const ocarinaW = countWins(190001, 1500, { startingSpeciesIds: ['echo_ocarina', 'echo_eave', 'echo_bamboo'] });
+    expect(tideW, `Rare echo_tide (${String(tideW)}) must beat Common echo_ocarina (${String(ocarinaW)})`).toBeGreaterThan(ocarinaW);
+    const mirrorW = countWins(190001, 1500, { startingSpeciesIds: ['seal_mirror', 'seal_stele', 'seal_ink'] });
+    const lacquerW = countWins(190001, 1500, { startingSpeciesIds: ['seal_lacquer', 'seal_stele', 'seal_ink'] });
+    expect(mirrorW, `Uncommon seal_mirror (${String(mirrorW)}) must beat Common seal_lacquer (${String(lacquerW)})`).toBeGreaterThan(lacquerW);
+
+    // 6. P1-6: Batch 5C-1 affix_jade_edict isolated cap <= 32% (was 45.4%) on 190001..191000
+    const jadeAf = CODEX_DATASET.affixes.find((a) => a.id === 'affix_jade_edict')!;
+    const jadeDs = { ...CODEX_DATASET, affixes: [jadeAf] };
+    let jadeWins = 0;
+    for (let i = 0; i < 1000; i += 1) {
+      if (simulateRun(jadeDs, 190001 + i, { maxFloor: 5 }).cleared) jadeWins += 1;
+    }
+    expect(jadeWins, `Rare affix_jade_edict isolated (${String(jadeWins)}/1000) must stay <= 320 (32.0%)`).toBeLessThanOrEqual(320);
+  }, 45000);
 });
