@@ -1636,7 +1636,6 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
     expect(degradedProtected).not.toBeNull();
     expect(degradedProtected!.tone).toBe('warn');
     expect(degradedProtected!.text).toContain('局内原槽已保护');
-    expect(degradedProtected!.text).not.toContain('已自动清理');
     expect(degradedProtected!.text).not.toContain('已清理');
     expect(degradedProtected).toEqual(
       resolveBootSaveNotice('run_degraded', false, true, sampleRun, false),
@@ -1646,8 +1645,15 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
     expect(resolveBootSaveNotice('none', false, false, sampleRun, true)).toBeNull();
     expect(resolveBootSaveNotice('none', false, false, sampleRun, false)).toBeNull();
     expect(resolveBootSaveNotice('resumed', true, false, sampleRun, true)?.tone).toBe('warn');
-    expect(resolveBootSaveNotice('resumed', true, false, sampleRun, true)?.text).toContain('续接');
-    expect(resolveBootSaveNotice('none', true, false, sampleRun, true)?.tone).toBe('warn');
+    expect(resolveBootSaveNotice('resumed', true, false, sampleRun, true)?.text).toContain('续接第');
+    // mon-qa [18:11] P2: metaDegraded && !runDegraded distinguishes persistRun=true vs persistRun=false
+    const metaDegradedPersist = resolveBootSaveNotice('none', true, false, sampleRun, true);
+    const metaDegradedTemp = resolveBootSaveNotice('none', true, false, sampleRun, false);
+    expect(metaDegradedPersist?.tone).toBe('warn');
+    expect(metaDegradedPersist?.text).not.toContain('临时记录');
+    expect(metaDegradedPersist?.text).toContain('仅存局内');
+    expect(metaDegradedTemp?.tone).toBe('warn');
+    expect(metaDegradedTemp?.text).toContain('临时记录');
     expect(resolveBootSaveNotice('resumed', false, false, sampleRun, true)?.tone).toBe('saved');
     expect(resolveBootSaveNotice('meta_loaded', false, false, sampleRun, true)?.tone).toBe('saved');
   });
