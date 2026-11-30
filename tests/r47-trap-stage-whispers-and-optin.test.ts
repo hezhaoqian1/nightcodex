@@ -1375,6 +1375,125 @@ describe('R47-B Item 3: drawTrapLandmark Differentiated Rendering, Fog Gating & 
       }
     }
   });
+
+  it('[R47-R2 P1] draws player token strictly AFTER drawTrapLandmark/drawVaultLandmark when resting (no glide/adjacent foe) on a triggered trap or vault tile', () => {
+    activeEnv = installFakeEnv({ search: '?trap=1&vault=1&new=1&seed=3' });
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      currentVm: UiViewModel;
+      playerGlideFrom: { x: number; y: number } | null;
+      playerGlideTo: { x: number; y: number } | null;
+      playerWallBump: unknown;
+      shrineBurst: unknown;
+      trapBurst: unknown;
+      refreshViewModel(): void;
+      drawTrapLandmark(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { tileSize: number; originX: number; originY: number },
+        animTime: number,
+      ): void;
+      renderExploreStage(
+        ctx: CanvasRenderingContext2D,
+        vm: UiViewModel,
+        width: number,
+        height: number,
+      ): void;
+    };
+    scene.create();
+    try {
+      const baseState = scene.runState!;
+      const pPos = baseState.dungeon.playerPos;
+      const pIdx = pPos.y * baseState.dungeon.width + pPos.x;
+      const vis = [...baseState.dungeon.visible];
+      const exp = [...baseState.dungeon.explored];
+      vis[pIdx] = true;
+      exp[pIdx] = true;
+
+      // Case 1: Resting on a triggered trap tile with zero encounters and zero glide/burst
+      scene.runState = {
+        ...baseState,
+        dungeon: {
+          ...baseState.dungeon,
+          visible: vis,
+          explored: exp,
+          encounters: [],
+          shrines: [],
+          sanctuaries: [],
+          vaults: [],
+          traps: [
+            {
+              id: 't_under_player',
+              pos: { x: pPos.x, y: pPos.y },
+              kind: 'spike_plate',
+              triggered: true,
+              disarmed: false,
+              visible: true,
+            },
+          ],
+        },
+      };
+      scene.playerGlideFrom = null;
+      scene.playerGlideTo = null;
+      scene.playerWallBump = null;
+      scene.shrineBurst = null;
+      scene.trapBurst = null;
+      scene.refreshViewModel();
+
+      const rec = createRecordingCanvas();
+      let drawsAtTrapEnd = -1;
+      const origDrawTrap = scene.drawTrapLandmark.bind(scene);
+      scene.drawTrapLandmark = (ctx, dungeon, metrics, animTime) => {
+        origDrawTrap(ctx, dungeon, metrics, animTime);
+        drawsAtTrapEnd = rec.drawCalls();
+      };
+
+      scene.renderExploreStage(rec.ctx, scene.currentVm, 1280, 720);
+      expect(drawsAtTrapEnd).toBeGreaterThan(0);
+      // Player token MUST be drawn in Pass C AFTER drawTrapLandmark (not buried underneath!)
+      expect(rec.drawCalls()).toBeGreaterThan(drawsAtTrapEnd);
+      expect(rec.saveDepth()).toBe(0);
+
+      // Case 2: Resting on a vault tile also draws player token strictly AFTER Pass A0 landmarks
+      scene.runState = {
+        ...baseState,
+        dungeon: {
+          ...baseState.dungeon,
+          visible: vis,
+          explored: exp,
+          encounters: [],
+          shrines: [],
+          sanctuaries: [],
+          traps: [],
+          vaults: [
+            {
+              id: 'v_under_player',
+              pos: { x: pPos.x, y: pPos.y },
+              opened: true,
+              alertRadius: 9,
+            },
+          ],
+        },
+      };
+      scene.refreshViewModel();
+      const recVault = createRecordingCanvas();
+      let drawsAtVaultEnd = -1;
+      scene.drawTrapLandmark = (ctx, dungeon, metrics, animTime) => {
+        origDrawTrap(ctx, dungeon, metrics, animTime);
+        drawsAtVaultEnd = recVault.drawCalls();
+      };
+      scene.renderExploreStage(recVault.ctx, scene.currentVm, 1280, 720);
+      expect(drawsAtVaultEnd).toBeGreaterThan(0);
+      expect(recVault.drawCalls()).toBeGreaterThan(drawsAtVaultEnd);
+      expect(recVault.saveDepth()).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================

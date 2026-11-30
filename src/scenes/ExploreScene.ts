@@ -5766,8 +5766,53 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    let hasPlayerOnFloorLandmark = false;
+    if (this.runState !== null) {
+      const d = this.runState.dungeon;
+      const traps = d.traps;
+      if (Array.isArray(traps)) {
+        for (let i = 0; i < traps.length; i += 1) {
+          const trap = traps[i];
+          if (trap !== undefined && trap.visible !== false && samePoint(trap.pos, playerPos)) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
+      if (!hasPlayerOnFloorLandmark && Array.isArray(d.vaults)) {
+        for (let i = 0; i < d.vaults.length; i += 1) {
+          const vault = d.vaults[i];
+          if (vault !== undefined && samePoint(vault.pos, playerPos)) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
+      if (!hasPlayerOnFloorLandmark && Array.isArray(d.sanctuaries)) {
+        for (let i = 0; i < d.sanctuaries.length; i += 1) {
+          const sanc = d.sanctuaries[i];
+          if (sanc !== undefined && samePoint(sanc.pos, playerPos)) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
+      if (!hasPlayerOnFloorLandmark && Array.isArray(d.encounters)) {
+        for (let i = 0; i < d.encounters.length; i += 1) {
+          const enc = d.encounters[i];
+          if (enc !== undefined && enc.resolved === true && samePoint(enc.pos, playerPos)) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const deferPlayerTokenToPassC =
+      hasAdjacentEncounter || isStepGliding || hasWallBump || hasPlayerOnFloorLandmark;
+
     drawDungeonViewport(ctx, activeDungeonView, width, height, animTime, {
-      skipPlayerToken: hasAdjacentEncounter || isStepGliding || hasWallBump,
+      skipPlayerToken: deferPlayerTokenToPassC,
       cameraX: cameraPos.x,
       cameraY: cameraPos.y,
     });
@@ -5848,8 +5893,8 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass C: Player token top-pass during smooth step glide, wall bump, or when adjacent to an encounter
-    if (hasAdjacentEncounter || isStepGliding || hasWallBump) {
+    // Pass C: Player token top-pass during smooth step glide, wall bump, adjacent encounter, or resting on floor landmarks
+    if (deferPlayerTokenToPassC) {
       const bump =
         this.playerWallBump !== null
           ? computeWallBumpOffset(
