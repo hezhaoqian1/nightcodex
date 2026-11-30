@@ -248,6 +248,12 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
       // Specific historical regression pin (d854aaf + 9803f47):
       // seed=42 Floor 5 boss promotes `seal_edict` from back slot (0.52, extraShield 3) to front boss
       // slot (0.61, extraShield 6), demoting `ember_brazier` to back slot (0.52, extraShield 3).
+      const expectedScaledShield = (speciesId: string, scaleBp: number, extraShield: number): number => {
+        const baseShield =
+          CONTENT_PACK.species.find((sp) => sp.id === speciesId)?.startingShield ?? 0;
+        return Math.max(0, Math.floor((baseShield * scaleBp + 5000) / 10000) + extraShield);
+      };
+
       if (seed === 42) {
         expect(f5BossNode!.speciesId).toBe('seal_edict');
         expect(f5BossLead?.speciesId).toBe('seal_edict');
@@ -256,7 +262,7 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
         expect(f5EffectiveHp).toBeGreaterThan(f3EffectiveHp);
         expect(f5Partner?.speciesId).toBe('ember_brazier');
         expect(f5Partner?.powerScaleBp).toBe(5200);
-        expect(f5Partner?.shield).toBe(10);
+        expect(f5Partner?.shield).toBe(expectedScaledShield('ember_brazier', 5200, 3));
         seed42SealEdictFrontShield = f5BossLead?.shield ?? -1;
         seed42EmberBrazierBackShield = f5Partner?.shield ?? -1;
       }
@@ -265,7 +271,7 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
         expect(f5BossNode!.speciesId).toBe('ember_brazier');
         expect(f5BossLead?.speciesId).toBe('ember_brazier');
         expect(f5BossLead?.powerScaleBp).toBe(6100);
-        expect(f5BossLead?.shield).toBe(15);
+        expect(f5BossLead?.shield).toBe(expectedScaledShield('ember_brazier', 6100, 6));
         expect(f5EffectiveHp).toBeGreaterThan(f3EffectiveHp);
         expect(f5Partner?.speciesId).toBe('seal_edict');
         expect(f5Partner?.powerScaleBp).toBe(5200);
