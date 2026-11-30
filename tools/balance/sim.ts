@@ -2072,7 +2072,7 @@ export function simulateRun(
     const guardianPool = bosses.length > 0 ? bosses : floor === effectiveMaxFloor ? elites : [];
     const roomEncounters: EncounterDef[] = [];
     const isBossFloor = (floor % 3 === 0 || floor === effectiveMaxFloor) && guardianPool.length > 0;
-    const scoutHpCutoff = floorVisionDelta >= 2 ? 0.95 : 0.86;
+    const scoutHpCutoff = floorVisionDelta >= 2 ? 0.92 : 0.86;
     if (isBossFloor) {
       const preBossPool =
         bosses.length > 0
@@ -2089,8 +2089,11 @@ export function simulateRun(
     } else if (nonBosses.length > 0) {
       const f1SafeCutoff = floorVisionDelta < 0 ? 0.5 : 0.7;
       const scoutAvoidsElite = floorVisionDelta > 0 && floorStartHpRatio < scoutHpCutoff && normals.length > 0;
-      const pool =
-        scoutAvoidsElite || (floor === 1 && normals.length > 0 && rng.next() < f1SafeCutoff)
+      const scoutHuntsElite =
+        floorVisionDelta >= 2 && floor >= 2 && floorStartHpRatio >= scoutHpCutoff && elites.length > 0;
+      const pool = scoutHuntsElite
+        ? elites
+        : scoutAvoidsElite || (floor === 1 && normals.length > 0 && rng.next() < f1SafeCutoff)
           ? normals
           : nonBosses;
       roomEncounters.push(rng.pickWeighted(pool, (e) => e.weight));

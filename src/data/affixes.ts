@@ -191,9 +191,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_heavy_claw',
     name: '重爪',
     rarity: 'common',
-    statMods: { atk: 4, hp: 4, spd: -2 },
+    statMods: { atk: 4, hp: 8, spd: -1 },
     bonusTag: 'heavy',
-    description: '利爪沉厚势大力沉，攻击 +4、最大气血 +4，速度 -2，舍弃先手换取正面重击。',
+    description: '利爪沉厚势大力沉，攻击 +4、最大气血 +8，速度 -1，小幅放缓先手换取正面重击。',
   },
   {
     id: 'affix_moss_armor',
@@ -394,9 +394,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_basalt_plate',
     name: '玄甲',
     rarity: 'common',
-    statMods: { def: 5, hp: 6, spd: -3 },
+    statMods: { def: 5, hp: 8, spd: -3 },
     bonusTag: 'armor',
-    description: '玄石凝甲重逾千钧，防御 +5、最大气血 +6，速度 -3，保留完整攻击却舍弃先手。',
+    description: '玄石凝甲重逾千钧，防御 +5、最大气血 +8，速度 -3，保留完整攻击却舍弃先手。',
   },
   {
     id: 'affix_drifting_haze',
