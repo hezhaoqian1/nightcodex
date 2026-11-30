@@ -560,7 +560,9 @@ describe('mon-qa [19:08] P1: Mid-run F5 reload preserves preRunBaseline (unbound
       expect(privB.metaProgress?.lastRunSummary?.codexBoundBefore).toBe(5);
       expect(privB.currentVm.settlement?.previousCodexBoundCount).toBe(5);
       expect(privB.currentVm.settlement?.codexBoundCount).toBe(9);
-      expect(privB.currentVm.settlement?.carryoverBullets?.[0]).toContain('5/48 → 9/48');
+      expect(privB.currentVm.settlement?.carryoverBullets?.[0]).toContain(
+        `5/${CONTENT_PACK.species.length} → 9/${CONTENT_PACK.species.length}`,
+      );
     } finally {
       sceneB.dispose();
     }
@@ -670,7 +672,9 @@ describe('mon-qa [19:08] P2: Base Camp F5 preserves relicsCollected & keeps code
       expect(settlement.relicsCollected).toBe(4);
       expect(settlement.previousCodexBoundCount).toBe(0);
       expect(settlement.codexBoundCount).toBe(5);
-      expect(settlement.carryoverBullets?.[0]).toContain('0/48 → 5/48');
+      expect(settlement.carryoverBullets?.[0]).toContain(
+        `0/${CONTENT_PACK.species.length} → 5/${CONTENT_PACK.species.length}`,
+      );
       expect(settlement.carryoverBullets?.[0]).toContain('含首发首次入谱 3 种');
 
       // 2. Base Camp initial entry (same session)
