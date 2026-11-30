@@ -766,29 +766,53 @@ export function validateDungeonFloor(
   }
 
   // 6. Zero entity overlap, unique IDs, walkability, and reachability.
+  // Non-player occupancy is tracked independently of `playerPos` so static-POI
+  // collisions on `playerPos` are never masked by `'player'`, while mid-run
+  // validation (`allowPlayerOutsideSpawn: true`) permits stepping onto stairs,
+  // shrines, sanctuaries, vaults, and traps but still rejects unresolved encounters.
   const occupiedBy = gridUsable
     ? new Array<string | undefined>(expectedTiles)
     : null;
+  const playerIdx = playerInBounds
+    ? floor.playerPos.y * width + floor.playerPos.x
+    : -1;
 
-  if (occupiedBy !== null && playerInBounds) {
-    occupiedBy[floor.playerPos.y * width + floor.playerPos.x] = 'player';
-  }
-  if (occupiedBy !== null && stairsInBounds) {
-    const sIdx = floor.stairsPos.y * width + floor.stairsPos.x;
-    const prev = occupiedBy[sIdx];
+  const recordEntityOccupancy = (
+    label: string,
+    pos: Point,
+    idx: number,
+    allowPlayerOverlap: boolean,
+  ): void => {
+    if (occupiedBy === null) return;
+    const prev = occupiedBy[idx];
     if (prev !== undefined) {
       errors.push(
-        `Entity overlap at (${floor.stairsPos.x}, ${floor.stairsPos.y}): stairs collides with ${prev}`,
+        `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with ${prev}`,
       );
     } else {
-      occupiedBy[sIdx] = 'stairs';
+      occupiedBy[idx] = label;
     }
+    if (!allowPlayerOverlap && idx === playerIdx) {
+      errors.push(
+        `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with player`,
+      );
+    }
+  };
+
+  if (gridUsable && stairsInBounds) {
+    recordEntityOccupancy(
+      'stairs',
+      floor.stairsPos,
+      floor.stairsPos.y * width + floor.stairsPos.x,
+      allowPlayerOutsideSpawn,
+    );
   }
 
   const checkEntityPosition = (
     label: string,
     pos: Point,
     enforceOverlap: boolean,
+    allowPlayerOverlap: boolean,
   ): void => {
     if (!gridUsable) return;
     if (!isPointInBounds(pos, width, height)) {
@@ -801,15 +825,8 @@ export function validateDungeonFloor(
     } else if ((dist[idx] ?? -1) < 0) {
       errors.push(`${label} at (${pos.x}, ${pos.y}) is unreachable from playerPos`);
     }
-    if (enforceOverlap && occupiedBy !== null) {
-      const prev = occupiedBy[idx];
-      if (prev !== undefined) {
-        errors.push(
-          `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with ${prev}`,
-        );
-      } else {
-        occupiedBy[idx] = label;
-      }
+    if (enforceOverlap) {
+      recordEntityOccupancy(label, pos, idx, allowPlayerOverlap);
     }
   };
 
@@ -823,7 +840,12 @@ export function validateDungeonFloor(
     } else {
       seenShrineIds.add(shrine.id);
     }
-    checkEntityPosition(`shrine "${shrine.id}"`, shrine.pos, true);
+    checkEntityPosition(
+      `shrine "${shrine.id}"`,
+      shrine.pos,
+      true,
+      allowPlayerOutsideSpawn,
+    );
   }
 
   // Sanctuaries (optional)
@@ -850,7 +872,12 @@ export function validateDungeonFloor(
         `Sanctuary "${sanctuary.id}" at (${sanctuary.pos.x}, ${sanctuary.pos.y}) cannot be placed inside the spawn room`,
       );
     }
-    checkEntityPosition(`sanctuary "${sanctuary.id}"`, sanctuary.pos, true);
+    checkEntityPosition(
+      `sanctuary "${sanctuary.id}"`,
+      sanctuary.pos,
+      true,
+      allowPlayerOutsideSpawn,
+    );
   }
 
   // Vaults (optional)
@@ -869,7 +896,12 @@ export function validateDungeonFloor(
         `Vault "${vault.id}" has invalid alertRadius: ${String(vault.alertRadius)}`,
       );
     }
-    checkEntityPosition(`vault "${vault.id}"`, vault.pos, true);
+    checkEntityPosition(
+      `vault "${vault.id}"`,
+      vault.pos,
+      true,
+      allowPlayerOutsideSpawn,
+    );
   }
 
   // Encounters
@@ -940,7 +972,7 @@ export function validateDungeonFloor(
       enc.tier === 'boss' && !enc.resolved
         ? `unresolved boss encounter "${enc.id}"`
         : `encounter "${enc.id}"`;
-    checkEntityPosition(label, enc.pos, !enc.resolved);
+    checkEntityPosition(label, enc.pos, !enc.resolved, false);
   }
 
   // Traps (optional)
@@ -952,38 +984,6 @@ export function validateDungeonFloor(
     } else {
       traps = floor.traps;
       const seenTrapIds = new Set<string>();
-      const seenTrapPositions = new Map<number, string>();
-
-      const findNonPlayerEntityAt = (targetIdx: number): string | undefined => {
-        if (stairsInBounds && floor.stairsPos.y * width + floor.stairsPos.x === targetIdx) {
-          return 'stairs';
-        }
-        for (const s of floor.shrines) {
-          if (isPointInBounds(s.pos, width, height) && s.pos.y * width + s.pos.x === targetIdx) {
-            return `shrine "${s.id}"`;
-          }
-        }
-        for (const s of sanctuaries) {
-          if (isPointInBounds(s.pos, width, height) && s.pos.y * width + s.pos.x === targetIdx) {
-            return `sanctuary "${s.id}"`;
-          }
-        }
-        for (const v of vaults) {
-          if (isPointInBounds(v.pos, width, height) && v.pos.y * width + v.pos.x === targetIdx) {
-            return `vault "${v.id}"`;
-          }
-        }
-        for (const e of floor.encounters) {
-          if (
-            !e.resolved &&
-            isPointInBounds(e.pos, width, height) &&
-            e.pos.y * width + e.pos.x === targetIdx
-          ) {
-            return `encounter "${e.id}"`;
-          }
-        }
-        return undefined;
-      };
 
       for (let ti = 0; ti < traps.length; ti++) {
         const trap = traps[ti];
@@ -1088,38 +1088,7 @@ export function validateDungeonFloor(
           }
 
           const trapLabel = `trap ${trapIdLabel}`;
-          if (occupiedBy !== null) {
-            const prev = occupiedBy[idx];
-            if (prev === 'player') {
-              if (!allowPlayerOutsideSpawn) {
-                errors.push(
-                  `Entity overlap at (${pos.x}, ${pos.y}): ${trapLabel} collides with player`,
-                );
-              } else {
-                const nonPlayerCollision = findNonPlayerEntityAt(idx);
-                if (nonPlayerCollision !== undefined) {
-                  errors.push(
-                    `Entity overlap at (${pos.x}, ${pos.y}): ${trapLabel} collides with ${nonPlayerCollision}`,
-                  );
-                }
-                const prevTrap = seenTrapPositions.get(idx);
-                if (prevTrap !== undefined) {
-                  errors.push(
-                    `Entity overlap at (${pos.x}, ${pos.y}): ${trapLabel} collides with ${prevTrap}`,
-                  );
-                } else {
-                  seenTrapPositions.set(idx, trapLabel);
-                }
-              }
-            } else if (prev !== undefined) {
-              errors.push(
-                `Entity overlap at (${pos.x}, ${pos.y}): ${trapLabel} collides with ${prev}`,
-              );
-            } else {
-              occupiedBy[idx] = trapLabel;
-              seenTrapPositions.set(idx, trapLabel);
-            }
-          }
+          recordEntityOccupancy(trapLabel, pos, idx, allowPlayerOutsideSpawn);
 
           if (
             trap.triggered === false &&
@@ -1143,9 +1112,6 @@ export function validateDungeonFloor(
 
     let bypassOrigin: Point = floor.playerPos;
     let switchedBypassOrigin = false;
-    const playerIdx = playerInBounds
-      ? floor.playerPos.y * width + floor.playerPos.x
-      : -1;
     if (
       allowPlayerOutsideSpawn &&
       playerInBounds &&
