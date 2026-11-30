@@ -405,7 +405,20 @@ export function mountCodexModal(
   let previouslyFocused: HTMLElement | null = null;
   let undiscoveredCollapsed = false;
   let renderedCardButtons: HTMLButtonElement[] = [];
+  interface CachedCardGeometry {
+    readonly card: HTMLButtonElement;
+    readonly cx: number;
+    readonly cy: number;
+    readonly height: number;
+  }
+  let cachedCardGeometry: CachedCardGeometry[] | null = null;
+  let cachedCardGeometrySource: readonly HTMLButtonElement[] | null = null;
   let detailCanvases: HTMLCanvasElement[] = [];
+
+  function invalidateCardGeometryCache(): void {
+    cachedCardGeometry = null;
+    cachedCardGeometrySource = null;
+  }
   const cardCacheBySpecies = new Map<
     string,
     {
@@ -748,6 +761,7 @@ export function mountCodexModal(
   }
 
   const onWindowResize = (): void => {
+    invalidateCardGeometryCache();
     queueDetailScrollCue();
   };
 
@@ -1400,6 +1414,7 @@ export function mountCodexModal(
 
     const filtered = getFilteredEntries(currentCodex.entries);
     renderedCardButtons = [];
+    invalidateCardGeometryCache();
     gridContainer.replaceChildren();
 
     if (filtered.length === 0) {
@@ -1800,41 +1815,69 @@ export function mountCodexModal(
       return cards[Math.min(cards.length - 1, safeIdx + 1)] ?? null;
     }
 
-    // Geometric row navigation handles multi-section Codex grids (已结契 / 曾遭遇 / 尚未遭遇) seamlessly
-    const curBtn = cards[safeIdx];
-    const curRect = curBtn?.getBoundingClientRect?.();
-    if (curRect && curRect.width > 0 && curRect.height > 0) {
-      const curCx = curRect.left + curRect.width * 0.5;
-      const curCy = curRect.top + curRect.height * 0.5;
+    // Geometric row navigation handles multi-section Codex grids (已结契 / 曾遭遇 / 尚未遭遇) seamlessly.
+    // Cache card centers lazily on first arrow press so repeated ArrowUp/ArrowDown never triggers O(N) reflows.
+    if (cachedCardGeometry === null || cachedCardGeometrySource !== cards) {
+      const curBtn = cards[safeIdx];
+      const curRect = curBtn?.getBoundingClientRect?.();
+      if (!curBtn || !curRect || curRect.width <= 0 || curRect.height <= 0) {
+        // Fallback for headless mock DOM without layout geometry
+        const stepStride = 5;
+        const nextIdx =
+          key === 'ArrowDown'
+            ? Math.min(cards.length - 1, safeIdx + stepStride)
+            : Math.max(0, safeIdx - stepStride);
+        return cards[nextIdx] ?? null;
+      }
+      const measured: CachedCardGeometry[] = new Array<CachedCardGeometry>(cards.length);
+      for (let i = 0; i < cards.length; i += 1) {
+        const cand = cards[i]!;
+        const r = i === safeIdx ? curRect : cand.getBoundingClientRect?.();
+        if (r && r.width > 0 && r.height > 0) {
+          measured[i] = {
+            card: cand,
+            cx: r.left + r.width * 0.5,
+            cy: r.top + r.height * 0.5,
+            height: r.height,
+          };
+        } else {
+          measured[i] = { card: cand, cx: 0, cy: 0, height: 0 };
+        }
+      }
+      cachedCardGeometry = measured;
+      cachedCardGeometrySource = cards;
+    }
+
+    const curGeom = cachedCardGeometry[safeIdx];
+    if (curGeom && curGeom.height > 0) {
       const goingDown = key === 'ArrowDown';
       let bestRowDist = Number.POSITIVE_INFINITY;
       let bestColDist = Number.POSITIVE_INFINITY;
       let bestCard: HTMLButtonElement | null = null;
-      for (let i = 0; i < cards.length; i += 1) {
+      for (let i = 0; i < cachedCardGeometry.length; i += 1) {
         if (i === safeIdx) {
           continue;
         }
-        const cand = cards[i];
-        const r = cand?.getBoundingClientRect?.();
-        if (!cand || !r || r.width <= 0 || r.height <= 0) {
+        const candGeom = cachedCardGeometry[i];
+        if (!candGeom || candGeom.height <= 0) {
           continue;
         }
-        const dy = r.top + r.height * 0.5 - curCy;
-        if (goingDown ? dy <= curRect.height * 0.45 : dy >= -curRect.height * 0.45) {
+        const dy = candGeom.cy - curGeom.cy;
+        if (goingDown ? dy <= curGeom.height * 0.45 : dy >= -curGeom.height * 0.45) {
           continue;
         }
         const absDy = Math.abs(dy);
-        const absDx = Math.abs(r.left + r.width * 0.5 - curCx);
+        const absDx = Math.abs(candGeom.cx - curGeom.cx);
         if (absDy < bestRowDist - 12 || (Math.abs(absDy - bestRowDist) <= 12 && absDx < bestColDist)) {
           bestRowDist = absDy;
           bestColDist = absDx;
-          bestCard = cand;
+          bestCard = candGeom.card;
         }
       }
       if (bestCard !== null) {
         return bestCard;
       }
-      return curBtn ?? null;
+      return curGeom.card;
     }
 
     // Fallback for headless mock DOM without layout geometry
@@ -2035,6 +2078,7 @@ export function mountCodexModal(
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       openState = true;
       backdrop.hidden = false;
+      invalidateCardGeometryCache();
     }
     if (lastCodexSignature === '' || codexChanged) {
       lastCodexSignature = nextSig;
@@ -2073,6 +2117,7 @@ export function mountCodexModal(
       return;
     }
     openState = false;
+    invalidateCardGeometryCache();
     cancelDetailScrollRaf();
     backdrop.hidden = true;
     if (previouslyFocused && previouslyFocused.isConnected) {
@@ -2114,6 +2159,7 @@ export function mountCodexModal(
     }
     cardCacheBySpecies.clear();
     renderedCardButtons = [];
+    invalidateCardGeometryCache();
     detailPane.replaceChildren();
     gridContainer.replaceChildren();
     backdrop.remove();

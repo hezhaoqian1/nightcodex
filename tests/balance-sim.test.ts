@@ -3208,4 +3208,80 @@ describe('Nightcodex headless balance simulator', () => {
       `Rare relic_cinnabar_casket (${String(randCask2k)}) must >= Uncommon relic_spirit_ring (${String(randRing2k)}) on OOS N=2000 random`,
     ).toBeGreaterThanOrEqual(randRing2k);
   });
+
+  it('prevents R12 deep-audit regressions (P0-2 Rare inversions, P0-4 must-pick <= +9.0pp OOS, P0-5 censer/halberd non-trap, P1-1 clan weakness > global, P1-2 seal_script > seal_inscribe)', () => {
+    const countRuns = (
+      squad: readonly [string, string, string] | undefined,
+      relicId: string | undefined,
+      seedStart: number,
+      count: number,
+    ): number => {
+      let w = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seedStart + i, {
+            maxFloor: 5,
+            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          w += 1;
+        }
+      }
+      return w;
+    };
+
+    // 1. P0-2 & P1-2: Rare clan species must beat Common/Uncommon clan peers in clean clan squads (OOS N=1000)
+    const shengW = countRuns(['echo_sheng', 'echo_eave', 'echo_ocarina'], undefined, 80001, 1000);
+    const bambooW = countRuns(['echo_bamboo', 'echo_eave', 'echo_ocarina'], undefined, 80001, 1000);
+    expect(shengW, `Rare echo_sheng (${String(shengW)}) must beat Common echo_bamboo (${String(bambooW)})`).toBeGreaterThan(bambooW);
+
+    const brazierW = countRuns(['ember_brazier', 'ember_candle', 'ember_pine'], undefined, 80001, 1000);
+    const kilnW = countRuns(['ember_kiln', 'ember_candle', 'ember_pine'], undefined, 80001, 1000);
+    const forgeW = countRuns(['ember_forge', 'ember_candle', 'ember_pine'], undefined, 80001, 1000);
+    expect(brazierW, `Rare ember_brazier (${String(brazierW)}) must beat Uncommon ember_forge (${String(forgeW)})`).toBeGreaterThan(forgeW);
+    expect(kilnW, `Rare ember_kiln (${String(kilnW)}) must beat Uncommon ember_forge (${String(forgeW)})`).toBeGreaterThan(forgeW);
+
+    const scriptW = countRuns(['seal_script', 'seal_ink', 'seal_lacquer'], undefined, 80001, 1000);
+    const inscribeW = countRuns(['seal_inscribe', 'seal_ink', 'seal_lacquer'], undefined, 80001, 1000);
+    expect(scriptW, `Rare seal_script (${String(scriptW)}) must >= Uncommon seal_inscribe (${String(inscribeW)})`).toBeGreaterThanOrEqual(inscribeW);
+
+    // 2. P0-4: Must-pick relics stay <= +9.0pp (+180/2000) on OOS random draft (50001..52000)
+    const randBase = countRuns(undefined, undefined, 50001, 2000);
+    for (const id of ['relic_cinnabar_casket', 'relic_jade_bi', 'relic_fracture_mirror', 'relic_bronze_cauldron'] as const) {
+      const rw = countRuns(undefined, id, 50001, 2000);
+      expect(
+        rw - randBase,
+        `R12 P0-4 relic ${id} OOS N=2000 random lift (${String(rw)} vs ${String(randBase)}) must stay <= +180 (+9.0pp)`,
+      ).toBeLessThanOrEqual(180);
+    }
+
+    // 3. P0-5: relic_corrode_censer (at core-test floor 1.09) & Rare relic_splinter_halberd must be strongly net-positive in detonation/vulnerable squads (N=1500 OOS)
+    const corDet: readonly [string, string, string] = ['corrode_moss', 'corrode_fume', 'corrode_rust'];
+    const corDetBase = countRuns(corDet, undefined, 50001, 1500);
+    const corDetCenser = countRuns(corDet, 'relic_corrode_censer', 50001, 1500);
+    expect(
+      corDetCenser,
+      `relic_corrode_censer (${String(corDetCenser)}) must strongly beat baseline (${String(corDetBase)}) on Corrode detonation squad`,
+    ).toBeGreaterThan(corDetBase + 100);
+
+    const vulnSq: readonly [string, string, string] = ['corrode_rust', 'ember_kiln', 'seal_lacquer'];
+    const vulnBase = countRuns(vulnSq, undefined, 50001, 1500);
+    const vulnHalb = countRuns(vulnSq, 'relic_splinter_halberd', 50001, 1500);
+    expect(
+      vulnHalb,
+      `Rare relic_splinter_halberd (${String(vulnHalb)}) must beat baseline (${String(vulnBase)}) on Vulnerable squad`,
+    ).toBeGreaterThan(vulnBase);
+
+    // 4. P1-1: Clan-locked Uncommon weakness relics must beat global Uncommon relic_hush_talisman inside their own clans
+    const corWeak: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'corrode_fume'];
+    const corTassel = countRuns(corWeak, 'relic_moss_tassel', 50001, 1500);
+    const corHush = countRuns(corWeak, 'relic_hush_talisman', 50001, 1500);
+    expect(corTassel, `Corrode relic_moss_tassel (${String(corTassel)}) must beat global relic_hush_talisman (${String(corHush)})`).toBeGreaterThan(corHush);
+
+    const echoWeak: readonly [string, string, string] = ['echo_eave', 'echo_tide', 'echo_sheng'];
+    const echoKnot = countRuns(echoWeak, 'relic_echo_knot', 50001, 1500);
+    const echoHush = countRuns(echoWeak, 'relic_hush_talisman', 50001, 1500);
+    expect(echoKnot, `Echo relic_echo_knot (${String(echoKnot)}) must beat global relic_hush_talisman (${String(echoHush)})`).toBeGreaterThan(echoHush);
+  });
 });

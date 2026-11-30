@@ -262,6 +262,49 @@ export interface FloorEncounterEntry {
   readonly enemySlots?: readonly FloorEncounterEnemySlot[];
 }
 
+export type DifficultyId = 'standard' | 'ashen' | 'abyssal' | (string & {});
+
+export interface DifficultyDef {
+  readonly id: string;
+  readonly order: number;
+  readonly name: string;
+  readonly description: string;
+  /** Integer basis points multiplying enemy levelScaleBp (10000 = 1.00x standard). */
+  readonly enemyScaleBp: number;
+  /** Extra flat starting shield added to every enemy in battle (0 for standard). */
+  readonly enemyExtraShield?: number;
+  /** Initial floorHostility applied on floor entry (0 for standard). */
+  readonly floorHostilityStart?: number;
+  /** Optional default floor depth override for this difficulty. */
+  readonly maxFloors?: number;
+  /** Optional concise badge text for hub UI (metadata only, never inside RunState). */
+  readonly badgeLabel?: string;
+}
+
+export type UnlockCondition =
+  | { readonly kind: 'default' }
+  | { readonly kind: 'bound_species'; readonly speciesId: string }
+  | { readonly kind: 'codex_bound_count'; readonly count: number }
+  | { readonly kind: 'clan_bound_count'; readonly clan: Clan; readonly count: number }
+  | { readonly kind: 'clan_complete'; readonly clan: Clan }
+  | { readonly kind: 'reach_floor'; readonly floor: number }
+  | { readonly kind: 'runs_completed'; readonly count: number };
+
+export type UnlockReward =
+  | { readonly kind: 'starter_species'; readonly speciesId: string }
+  | { readonly kind: 'starting_relic'; readonly relicId: string }
+  | { readonly kind: 'difficulty'; readonly difficultyId: string };
+
+export interface UnlockRuleDef {
+  readonly id: string;
+  readonly order: number;
+  readonly reward: UnlockReward;
+  readonly condition: UnlockCondition;
+  readonly title: string;
+  readonly conditionLabel: string;
+  readonly detail?: string;
+}
+
 export interface ContentPack {
   readonly version: number;
   readonly species: readonly SpeciesDef[];
@@ -269,6 +312,9 @@ export interface ContentPack {
   readonly affixes: readonly AffixDef[];
   readonly relics: readonly RelicDef[];
   readonly encounters: readonly FloorEncounterEntry[];
+  readonly unlockRules?: readonly UnlockRuleDef[];
+  readonly difficulties?: readonly DifficultyDef[];
+  readonly defaultStarterSpeciesIds?: readonly string[];
 }
 
 export interface StatusEffectState {
@@ -408,6 +454,8 @@ export interface Loadout {
   readonly content?: ContentPack;
   readonly codex?: CodexSnapshot;
   readonly unlockedRelicIds?: readonly string[];
+  readonly startingRelicIds?: readonly string[];
+  readonly difficultyId?: string;
   readonly maxFloors?: number;
   readonly rollStarterAffixes?: boolean;
   readonly shrineChoiceMode?: boolean;
@@ -559,4 +607,8 @@ export interface RunState {
   readonly pendingShrineOffer?: ShrineOffer | null;
   readonly sanctuaryMode?: boolean;
   readonly pendingSanctuaryId?: string;
+  /** Optional non-standard difficulty ID (omitted when 'standard' for zero hash drift). */
+  readonly difficultyId?: string;
+  /** Optional validated starting relic IDs granted at run start (omitted when empty). */
+  readonly startingRelicIds?: readonly string[];
 }

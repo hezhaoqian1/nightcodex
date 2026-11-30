@@ -44,6 +44,7 @@ import type {
   CodexSnapshot,
   ContentPack,
   CreatureInstance,
+  DifficultyDef,
   FloorEncounterEnemySlot,
   FloorEncounterEntry,
   Input,
@@ -82,6 +83,45 @@ const FLOOR_GROWTH_DEF = 1;
 const BASE_VISION_RADIUS = 7;
 const MIN_VISION_RADIUS = 3;
 const MAX_VISION_RADIUS = 10;
+const MAX_STARTING_RELICS = 4;
+const DEFAULT_DIFFICULTY_ID = 'standard';
+const MIN_DIFFICULTY_SCALE_BP = 5000;
+const MAX_DIFFICULTY_SCALE_BP = 30000;
+const MAX_DIFFICULTY_EXTRA_SHIELD = 1000;
+const MAX_DIFFICULTY_HOSTILITY_START = 500;
+const MIN_DIFFICULTY_MAX_FLOORS = 1;
+const MAX_DIFFICULTY_MAX_FLOORS = 12;
+const MAX_ENCOUNTER_SLOT_SCALE_BP = 50000;
+const MAX_ENCOUNTER_SLOT_EXTRA_SHIELD = 100000;
+
+interface ResolvedDifficultyProfile {
+  readonly id: string;
+  readonly enemyScaleBp: number;
+  readonly enemyExtraShield: number;
+  readonly floorHostilityStart: number;
+  readonly maxFloors?: number;
+}
+
+const BUILTIN_DIFFICULTY_PROFILES: Readonly<Record<string, ResolvedDifficultyProfile>> = {
+  standard: {
+    id: 'standard',
+    enemyScaleBp: 10000,
+    enemyExtraShield: 0,
+    floorHostilityStart: 0,
+  },
+  ashen: {
+    id: 'ashen',
+    enemyScaleBp: 11200,
+    enemyExtraShield: 3,
+    floorHostilityStart: 5,
+  },
+  abyssal: {
+    id: 'abyssal',
+    enemyScaleBp: 12500,
+    enemyExtraShield: 6,
+    floorHostilityStart: 10,
+  },
+};
 
 const FALLBACK_SHRINE_RELIC_IDS: readonly string[] = [
   'relic_moon_lantern',
@@ -104,6 +144,8 @@ export type {
   ContentPack,
   CreatureBaseStats,
   CreatureInstance,
+  DifficultyDef,
+  DifficultyId,
   Direction,
   DungeonFloor,
   DungeonRelicMod,
@@ -149,6 +191,9 @@ export type {
   StatusEffectState,
   TileKind,
   TriggeredEffect,
+  UnlockCondition,
+  UnlockReward,
+  UnlockRuleDef,
   WuXingRelation,
 } from './types';
 
@@ -1307,6 +1352,207 @@ function resolvePartnerSpeciesId(
   return undefined;
 }
 
+function sanitizeStartingRelicIds(
+  rawIds: readonly string[] | undefined,
+  content?: ContentPack,
+): readonly string[] {
+  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+    return [];
+  }
+  const validIds =
+    content !== undefined
+      ? new Set<string>(content.relics.map((relic) => relic.id.trim()))
+      : undefined;
+  const result: string[] = [];
+  for (const raw of rawIds) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || isUnsafeCodexKey(trimmed)) {
+      continue;
+    }
+    if (validIds !== undefined && !validIds.has(trimmed)) {
+      continue;
+    }
+    if (result.includes(trimmed)) {
+      continue;
+    }
+    result.push(trimmed);
+    if (result.length >= MAX_STARTING_RELICS) {
+      break;
+    }
+  }
+  return result;
+}
+
+function createStartingRelicInstances(relicIds: readonly string[]): readonly RelicInstance[] {
+  return relicIds.map((id) => ({
+    id,
+    active: true,
+    charges: 0,
+    maxCharges: null,
+    triggeredCount: 0,
+  }));
+}
+
+function sanitizeDifficultyDef(
+  def: DifficultyDef,
+  normalizedId: string,
+): ResolvedDifficultyProfile {
+  const enemyScaleBp =
+    typeof def.enemyScaleBp === 'number' && Number.isFinite(def.enemyScaleBp)
+      ? Math.max(
+          MIN_DIFFICULTY_SCALE_BP,
+          Math.min(MAX_DIFFICULTY_SCALE_BP, Math.floor(def.enemyScaleBp)),
+        )
+      : 10000;
+  const enemyExtraShield =
+    typeof def.enemyExtraShield === 'number' && Number.isFinite(def.enemyExtraShield)
+      ? Math.max(0, Math.min(MAX_DIFFICULTY_EXTRA_SHIELD, Math.floor(def.enemyExtraShield)))
+      : 0;
+  const floorHostilityStart =
+    typeof def.floorHostilityStart === 'number' && Number.isFinite(def.floorHostilityStart)
+      ? Math.max(
+          0,
+          Math.min(MAX_DIFFICULTY_HOSTILITY_START, Math.floor(def.floorHostilityStart)),
+        )
+      : 0;
+  const maxFloors =
+    typeof def.maxFloors === 'number' && Number.isFinite(def.maxFloors)
+      ? Math.max(
+          MIN_DIFFICULTY_MAX_FLOORS,
+          Math.min(MAX_DIFFICULTY_MAX_FLOORS, Math.floor(def.maxFloors)),
+        )
+      : undefined;
+  return {
+    id: normalizedId,
+    enemyScaleBp,
+    enemyExtraShield,
+    floorHostilityStart,
+    ...(maxFloors !== undefined ? { maxFloors } : {}),
+  };
+}
+
+function resolveDifficultyProfile(
+  rawDifficultyId: string | undefined,
+  content?: ContentPack,
+): ResolvedDifficultyProfile {
+  const fallbackStandard = BUILTIN_DIFFICULTY_PROFILES[DEFAULT_DIFFICULTY_ID]!;
+  const normalizedId =
+    typeof rawDifficultyId === 'string' && rawDifficultyId.trim().length > 0
+      ? rawDifficultyId.trim()
+      : DEFAULT_DIFFICULTY_ID;
+  if (normalizedId === DEFAULT_DIFFICULTY_ID || isUnsafeCodexKey(normalizedId)) {
+    return fallbackStandard;
+  }
+  const contentDiffs = content?.difficulties;
+  if (Array.isArray(contentDiffs) && contentDiffs.length > 0) {
+    const matched = contentDiffs.find(
+      (diff) => typeof diff.id === 'string' && diff.id.trim() === normalizedId,
+    );
+    if (matched !== undefined) {
+      return sanitizeDifficultyDef(matched, normalizedId);
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(BUILTIN_DIFFICULTY_PROFILES, normalizedId)) {
+    return BUILTIN_DIFFICULTY_PROFILES[normalizedId]!;
+  }
+  return fallbackStandard;
+}
+
+function applyDifficultyToEncounterSlot(
+  slot: FloorEncounterEnemySlot,
+  difficulty: ResolvedDifficultyProfile,
+): FloorEncounterEnemySlot {
+  if (difficulty.enemyScaleBp === 10000 && difficulty.enemyExtraShield === 0) {
+    return slot;
+  }
+  const baseScaleBp =
+    typeof slot.levelScaleBp === 'number' && Number.isFinite(slot.levelScaleBp)
+      ? Math.max(1, Math.min(MAX_ENCOUNTER_SLOT_SCALE_BP, Math.floor(slot.levelScaleBp)))
+      : 10000;
+  const scaledLevelScaleBp = Math.max(
+    1,
+    Math.min(
+      MAX_ENCOUNTER_SLOT_SCALE_BP,
+      Math.floor((baseScaleBp * difficulty.enemyScaleBp + 5000) / 10000),
+    ),
+  );
+  const baseExtraShield =
+    slot.extraShield !== undefined && Number.isFinite(slot.extraShield)
+      ? Math.max(0, Math.min(MAX_ENCOUNTER_SLOT_EXTRA_SHIELD, Math.floor(slot.extraShield)))
+      : 0;
+  const totalExtraShield = Math.min(
+    MAX_ENCOUNTER_SLOT_EXTRA_SHIELD,
+    baseExtraShield + difficulty.enemyExtraShield,
+  );
+  return {
+    speciesId: slot.speciesId,
+    row: slot.row,
+    levelScaleBp: scaledLevelScaleBp,
+    ...(totalExtraShield > 0 ? { extraShield: totalExtraShield } : {}),
+  };
+}
+
+function applyDifficultyToFallbackEnemy(
+  enemy: CreatureInstance,
+  difficulty: ResolvedDifficultyProfile,
+): CreatureInstance {
+  if (difficulty.enemyScaleBp === 10000 && difficulty.enemyExtraShield === 0) {
+    return enemy;
+  }
+  const scaleBp = difficulty.enemyScaleBp;
+  const safeMaxHp = safeFiniteInt(enemy.maxHp, 1, MAX_SAFE_STAT);
+  const safeAtk = safeFiniteInt(enemy.atk, 1, MAX_SAFE_STAT);
+  const safeDef = safeFiniteInt(enemy.def, 0, MAX_SAFE_STAT);
+  const safeShield = safeFiniteInt(enemy.shield, 0, MAX_SAFE_STAT);
+  const scaledMaxHp =
+    scaleBp === 10000
+      ? safeMaxHp
+      : Math.max(1, Math.min(MAX_SAFE_STAT, Math.floor((safeMaxHp * scaleBp + 5000) / 10000)));
+  const scaledAtk =
+    scaleBp === 10000
+      ? safeAtk
+      : Math.max(1, Math.min(MAX_SAFE_STAT, Math.floor((safeAtk * scaleBp + 5000) / 10000)));
+  const scaledDef =
+    scaleBp === 10000
+      ? safeDef
+      : Math.max(0, Math.min(MAX_SAFE_STAT, Math.floor((safeDef * scaleBp + 5000) / 10000)));
+  const baseScaledShield =
+    scaleBp === 10000
+      ? safeShield
+      : Math.min(MAX_SAFE_STAT, Math.floor((safeShield * scaleBp + 5000) / 10000));
+  const scaledShield = Math.max(
+    0,
+    Math.min(MAX_SAFE_STAT, baseScaledShield + difficulty.enemyExtraShield),
+  );
+  const basePowerScaleBp =
+    enemy.powerScaleBp !== undefined &&
+    Number.isFinite(enemy.powerScaleBp) &&
+    enemy.powerScaleBp > 0
+      ? Math.max(1, Math.min(MAX_ENCOUNTER_SLOT_SCALE_BP, Math.floor(enemy.powerScaleBp)))
+      : 10000;
+  const scaledPowerScaleBp = Math.max(
+    1,
+    Math.min(
+      MAX_ENCOUNTER_SLOT_SCALE_BP,
+      Math.floor((basePowerScaleBp * scaleBp + 5000) / 10000),
+    ),
+  );
+  const { powerScaleBp: _prevPowerScaleBp, ...enemyBase } = enemy;
+  void _prevPowerScaleBp;
+  return {
+    ...enemyBase,
+    hp: scaledMaxHp,
+    maxHp: scaledMaxHp,
+    atk: scaledAtk,
+    def: scaledDef,
+    shield: scaledShield,
+    ...(scaledPowerScaleBp !== 10000 ? { powerScaleBp: scaledPowerScaleBp } : {}),
+  };
+}
+
 function alignEncounterSlotsToLead(
   slots: readonly FloorEncounterEnemySlot[],
   leadSpeciesId: string,
@@ -1315,15 +1561,34 @@ function alignEncounterSlotsToLead(
   if (leadIdx <= 0) {
     return slots;
   }
+  const origFrontSlot = slots[0]!;
   const leadSlot = slots[leadIdx]!;
-  const aligned: FloorEncounterEnemySlot[] = [{ ...leadSlot, row: 'front' }];
+  const promotedLead: FloorEncounterEnemySlot = {
+    speciesId: leadSlot.speciesId,
+    row: 'front',
+    levelScaleBp: origFrontSlot.levelScaleBp,
+    ...(origFrontSlot.extraShield !== undefined
+      ? { extraShield: origFrontSlot.extraShield }
+      : {}),
+  };
+  const demotedFront: FloorEncounterEnemySlot = {
+    speciesId: origFrontSlot.speciesId,
+    row: 'back',
+    levelScaleBp: leadSlot.levelScaleBp,
+    ...(leadSlot.extraShield !== undefined ? { extraShield: leadSlot.extraShield } : {}),
+  };
+  const aligned: FloorEncounterEnemySlot[] = [promotedLead];
   for (let idx = 0; idx < slots.length; idx += 1) {
     if (idx === leadIdx) {
       continue;
     }
     const other = slots[idx];
     if (other !== undefined) {
-      aligned.push({ ...other, row: 'back' });
+      if (idx === 0) {
+        aligned.push(demotedFront);
+      } else {
+        aligned.push({ ...other, row: 'back' });
+      }
     }
   }
   return aligned;
@@ -1384,23 +1649,30 @@ function enterBattle(
 ): RunState {
   const cursor = createRngCursor(rngState);
   const isBoss = encounter.tier === 'boss';
+  const difficulty = resolveDifficultyProfile(state.difficultyId, content);
   const explicitSlots = resolveEncounterEnemySlots(encounter, state.floor, content);
   let enemies: CreatureInstance[] = [];
 
   if (explicitSlots !== undefined && explicitSlots.length > 0) {
     for (const slot of explicitSlots) {
-      enemies.push(createEnemyCreatureFromSlot(slot, state.floor, cursor.nextUint32(), content));
+      const scaledSlot = applyDifficultyToEncounterSlot(slot, difficulty);
+      enemies.push(
+        createEnemyCreatureFromSlot(scaledSlot, state.floor, cursor.nextUint32(), content),
+      );
     }
   } else {
     const leadUidSeed = cursor.nextUint32();
     const partnerSpeciesId = resolvePartnerSpeciesId(encounter, state.floor, cursor, content);
     const hasPartner = partnerSpeciesId !== undefined;
-    const leadEnemy = createEnemyCreature(
-      encounter,
-      state.floor,
-      leadUidSeed,
-      content,
-      hasPartner ? 'duo_front' : 'solo',
+    const leadEnemy = applyDifficultyToFallbackEnemy(
+      createEnemyCreature(
+        encounter,
+        state.floor,
+        leadUidSeed,
+        content,
+        hasPartner ? 'duo_front' : 'solo',
+      ),
+      difficulty,
     );
     enemies.push(leadEnemy);
 
@@ -1411,12 +1683,15 @@ function enterBattle(
         speciesId: partnerSpeciesId,
         tier: 'common',
       };
-      const backEnemy = createEnemyCreature(
-        partnerEncounter,
-        state.floor,
-        cursor.nextUint32(),
-        content,
-        'duo_back',
+      const backEnemy = applyDifficultyToFallbackEnemy(
+        createEnemyCreature(
+          partnerEncounter,
+          state.floor,
+          cursor.nextUint32(),
+          content,
+          'duo_back',
+        ),
+        difficulty,
       );
       enemies.push(backEnemy);
     }
@@ -1803,6 +2078,7 @@ function handleDescend(
 
   const nextFloor = state.floor + 1;
   const cursor = createRngCursor(state.rngState);
+  const difficulty = resolveDifficultyProfile(state.difficultyId, content);
   const descendRelicProfile = computeRelicCombatProfile(state.relics, state.party, content);
   const nextDungeon = generateDungeonFloor(
     cursor,
@@ -1833,7 +2109,10 @@ function handleDescend(
     tick: nextTick,
     rngState: cursor.getState(),
     floor: nextFloor,
-    floorHostility: Math.max(0, descendRelicProfile.floorHostilityDelta),
+    floorHostility: Math.max(
+      0,
+      difficulty.floorHostilityStart + descendRelicProfile.floorHostilityDelta,
+    ),
     dungeon: nextDungeon,
     party: grownParty,
     stats: {
@@ -1859,12 +2138,15 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     }
   }
 
+  const difficulty = resolveDifficultyProfile(loadout.difficultyId, loadout.content);
   const maxFloors =
     loadout.maxFloors !== undefined &&
     Number.isInteger(loadout.maxFloors) &&
     loadout.maxFloors >= 1
       ? loadout.maxFloors
-      : DEFAULT_MAX_FLOORS;
+      : loadout.maxFloors === undefined && difficulty.maxFloors !== undefined
+        ? difficulty.maxFloors
+        : DEFAULT_MAX_FLOORS;
 
   const carriedCodexBonusBp = resolveCarriedCodexBonusBp(
     loadout.codex,
@@ -1889,9 +2171,28 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     }
   }
 
+  const startingRelicIds = sanitizeStartingRelicIds(loadout.startingRelicIds, loadout.content);
+  const startingRelics = createStartingRelicInstances(startingRelicIds);
+  let party = createInitialParty(members);
+  for (const relicId of startingRelicIds) {
+    party = applyRelicPickupMaxHpMod(party, relicId, loadout.content);
+  }
+  const startRelicProfile = computeRelicCombatProfile(startingRelics, party, loadout.content);
+
   const dungeon = generateDungeonFloor(
     cursor,
-    buildDungeonConfig(1, maxFloors, loadout.content, cursor, 0, loadout.sanctuaryMode === true),
+    buildDungeonConfig(
+      1,
+      maxFloors,
+      loadout.content,
+      cursor,
+      startRelicProfile.visionRadiusDelta,
+      loadout.sanctuaryMode === true,
+    ),
+  );
+  const initialFloorHostility = Math.max(
+    0,
+    difficulty.floorHostilityStart + startRelicProfile.floorHostilityDelta,
   );
   const starterSpeciesIds = members.map((m) => m.speciesId);
 
@@ -1904,10 +2205,10 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     phase: 'explore',
     floor: 1,
     maxFloors,
-    floorHostility: 0,
+    floorHostility: initialFloorHostility,
     dungeon,
-    party: createInitialParty(members),
-    relics: [],
+    party,
+    relics: startingRelics,
     codex: cloneCodexWithStarters(loadout.codex, members, loadout.content?.species.length),
     battle: null,
     stats: createInitialStats(),
@@ -1920,6 +2221,8 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     ],
     ...(loadout.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
     ...(loadout.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
+    ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
+    ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
   };
 }
 
@@ -2228,6 +2531,21 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         state.relics,
         content,
       );
+      let nextActiveIndex = state.party.activeIndex;
+      let cleanedMembers: readonly CreatureInstance[] = state.party.members.map(clearBattleStatuses);
+      const fleeEvents: SimEvent[] = [
+        { type: 'fled', succeeded: true, hostilityDelta: fleeHostilityDelta },
+      ];
+      if ((cleanedMembers[nextActiveIndex]?.hp ?? 0) <= 0) {
+        const nextLivingIdx = cleanedMembers.findIndex((member) => member.hp > 0);
+        if (nextLivingIdx >= 0 && nextLivingIdx !== nextActiveIndex) {
+          const fromIndex = nextActiveIndex;
+          nextActiveIndex = nextLivingIdx;
+          cleanedMembers = syncPartyRows(cleanedMembers, nextActiveIndex);
+          fleeEvents.push({ type: 'active_switched', fromIndex, toIndex: nextActiveIndex });
+        }
+      }
+      fleeEvents.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
       return {
         ...state,
         tick: nextTick,
@@ -2236,17 +2554,15 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         dungeon: calmFledEncounter(state.dungeon, state.battle.encounterId),
         party: {
           ...state.party,
-          members: state.party.members.map(clearBattleStatuses),
+          activeIndex: nextActiveIndex,
+          members: cleanedMembers,
         },
         battle: null,
         stats: {
           ...state.stats,
           encountersAvoided: state.stats.encountersAvoided + 1,
         },
-        lastEvents: [
-          { type: 'fled', succeeded: true, hostilityDelta: fleeHostilityDelta },
-          { type: 'phase_changed', from: 'battle', to: 'explore' },
-        ],
+        lastEvents: fleeEvents,
       };
     }
 
@@ -2350,30 +2666,75 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         content?.species.length,
       );
       const sourceMembers = state.party.members.slice(0, 3);
+      const rebuiltFromBaseFlags: boolean[] = [];
       const members: CreatureInstance[] =
         sourceMembers.length > 0
-          ? sourceMembers.map((member, index) =>
-              resetCreatureForRestart(
+          ? sourceMembers.map((member, index) => {
+              rebuiltFromBaseFlags.push(
+                content?.species.some((s) => s.id === member.speciesId) === true,
+              );
+              return resetCreatureForRestart(
                 member,
                 cursor.nextUint32(),
                 index,
                 content,
                 carriedCodexBonusBp,
-              ),
-            )
-          : [
-              createStarterCreature(
-                { speciesId: content?.species[0]?.id ?? 'starter_echo' },
-                cursor.nextUint32(),
-                0,
-                content,
-                carriedCodexBonusBp,
-              ),
-            ];
+              );
+            })
+          : (() => {
+              rebuiltFromBaseFlags.push(true);
+              return [
+                createStarterCreature(
+                  { speciesId: content?.species[0]?.id ?? 'starter_echo' },
+                  cursor.nextUint32(),
+                  0,
+                  content,
+                  carriedCodexBonusBp,
+                ),
+              ];
+            })();
+
+      const difficulty = resolveDifficultyProfile(state.difficultyId, content);
+      const startingRelicIds = sanitizeStartingRelicIds(state.startingRelicIds, content);
+      const startingRelics = createStartingRelicInstances(startingRelicIds);
+      const priorActiveRelicIds = new Set<string>(
+        state.relics.filter((r) => r.active).map((r) => r.id.trim()),
+      );
+      const scaledMembers =
+        startingRelicIds.length > 0
+          ? members.map((member, idx) => {
+              const rebuiltFromBase = rebuiltFromBaseFlags[idx] === true;
+              let singleParty: PartyState = {
+                members: [member],
+                activeIndex: 0,
+                maxSize: 3,
+              };
+              for (const relicId of startingRelicIds) {
+                if (!rebuiltFromBase && priorActiveRelicIds.has(relicId)) {
+                  continue;
+                }
+                singleParty = applyRelicPickupMaxHpMod(singleParty, relicId, content);
+              }
+              return singleParty.members[0] ?? member;
+            })
+          : members;
+      const party = createInitialParty(scaledMembers);
+      const restartRelicProfile = computeRelicCombatProfile(startingRelics, party, content);
 
       const dungeon = generateDungeonFloor(
         cursor,
-        buildDungeonConfig(1, state.maxFloors, content, cursor, 0, state.sanctuaryMode === true),
+        buildDungeonConfig(
+          1,
+          state.maxFloors,
+          content,
+          cursor,
+          restartRelicProfile.visionRadiusDelta,
+          state.sanctuaryMode === true,
+        ),
+      );
+      const initialFloorHostility = Math.max(
+        0,
+        difficulty.floorHostilityStart + restartRelicProfile.floorHostilityDelta,
       );
 
       return {
@@ -2385,16 +2746,18 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         phase: 'explore',
         floor: 1,
         maxFloors: state.maxFloors,
-        floorHostility: 0,
+        floorHostility: initialFloorHostility,
         dungeon,
-        party: createInitialParty(members),
-        relics: [],
+        party,
+        relics: startingRelics,
         codex: cloneCodexWithStarters(restartSourceCodex, members, content?.species.length),
         battle: null,
         stats: createInitialStats(),
         lastEvents: [{ type: 'run_restarted', seed: nextSeed }],
         ...(state.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
         ...(state.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
+        ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
+        ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
       };
     }
 

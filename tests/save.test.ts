@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
+  META_SCHEMA_VERSION,
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
   SAVE_SCHEMA_VERSION,
@@ -93,7 +94,7 @@ describe('M0-D dual-slot local save (nightcodex.meta.v1 + nightcodex.run.v1)', (
     const loaded = loadMetaSave(storage);
     expect(loaded.status).toBe('ok');
     if (loaded.status === 'ok') {
-      expect(loaded.data.schemaVersion).toBe(SAVE_SCHEMA_VERSION);
+      expect(loaded.data.schemaVersion).toBe(META_SCHEMA_VERSION);
       expect(loaded.data.savedAt).toBe(1795910400000);
       expect(loaded.data.codex.pactedSpeciesCount).toBe(2);
       expect(loaded.data.bestFloor).toBe(1);
