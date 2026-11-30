@@ -14,6 +14,25 @@
 
 import type { ElementId } from '../render/palette';
 import type { BattleEventKind, BattleEventView } from '../ui/viewModel';
+import {
+  CombatBurstLimiter,
+  buildElementalCombatVoice,
+  buildLevelUpVoice,
+  isValidElementId,
+  resolveCombatPriority,
+  type CombatAudioRelation,
+  type CombatAudioTier,
+  type CombatBurstLimiterConfig,
+  type ElementalCombatSfxParams,
+} from './elementSfx';
+
+export {
+  CombatBurstLimiter,
+  type CombatAudioRelation,
+  type CombatAudioTier,
+  type CombatBurstLimiterConfig,
+  type ElementalCombatSfxParams,
+};
 
 export type SfxCueId =
   | 'footstep'
@@ -201,6 +220,12 @@ interface AmbienceBedNodes {
   readonly lfo: OscillatorNode;
   readonly lfoGain: GainNode;
   readonly bedGain: GainNode;
+}
+
+interface AmbienceDuckKnot {
+  readonly time: number;
+  readonly value: number;
+  readonly kind: 'set' | 'linear';
 }
 
 function clampUnit(value: number): number {
@@ -514,6 +539,9 @@ export class NightcodexAudio {
 
   private readonly lastCueTime = new Map<SfxCueId, ThrottleStamp>();
   private readonly activeVoices = new Set<TrackedVoice>();
+  private readonly combatLimiter = new CombatBurstLimiter();
+  private readonly ambienceDuckKnots: AmbienceDuckKnot[] = [];
+  private lastDuckCtxSec = 0;
 
   private ambienceRunning = false;
   private ambienceMode: AmbienceMode = 'normal';
@@ -757,6 +785,118 @@ export class NightcodexAudio {
   }
 
   /**
+   * Plays a procedural 5-element combat audio voice (`metal`, `wood`, `water`, `fire`, `earth`)
+   * with burst concurrency rate-limiting and smooth overlapping gain scaling.
+   * Returns `false` cleanly (spawning 0 nodes) when locked, muted, suspended, disposed,
+   * rate-limited, or on synthesis error.
+   */
+  public playElementalCombatSfx(params: ElementalCombatSfxParams): boolean {
+    if (
+      params === null ||
+      params === undefined ||
+      !isValidElementId(params.element) ||
+      !this.canScheduleSfxNow() ||
+      this.ctx === null ||
+      this.sfxGain === null
+    ) {
+      return false;
+    }
+
+    const ctx = this.ctx;
+    const sfxGain = this.sfxGain;
+    const nowCtx = this.getSafeCurrentTime(ctx);
+    const rawDelay = params.delaySec;
+    const delaySec =
+      typeof rawDelay === 'number' && Number.isFinite(rawDelay)
+        ? Math.max(0, Math.min(0.85, rawDelay))
+        : 0;
+    const scheduledSec = nowCtx + delaySec;
+
+    const priority = resolveCombatPriority(params);
+    const acquisition = this.combatLimiter.tryAcquire(
+      params.element,
+      scheduledSec,
+      priority,
+      nowCtx,
+    );
+    if (!acquisition.allowed) {
+      return false;
+    }
+
+    try {
+      this.runTrackedVoice((sources, nodes) => {
+        buildElementalCombatVoice({
+          ctx,
+          dest: sfxGain,
+          startTimeSec: scheduledSec,
+          whiteNoiseBuffer: this.whiteNoiseBuffer,
+          pinkNoiseBuffer: this.pinkNoiseBuffer,
+          rng: this.rng,
+          sources,
+          nodes,
+          params,
+          gainScale: acquisition.gainScale,
+        });
+      });
+    } catch {
+      this.combatLimiter.rollbackLast(params.element, scheduledSec);
+      return false;
+    }
+
+    if (params.tier === 'ultimate' || params.isCrit === true) {
+      try {
+        this.duckAmbience(scheduledSec, 0.72);
+      } catch {
+        // Non-fatal: the combat voice itself has already started cleanly.
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Plays the celebratory 3-note ascending D-minor pentatonic level-up fanfare
+   * (`D4 → A4 → D5`) and gently ducks the ambience bed.
+   */
+  public playLevelUpCue(delaySec?: number): boolean {
+    if (!this.canScheduleSfxNow() || this.ctx === null || this.sfxGain === null) {
+      return false;
+    }
+
+    const ctx = this.ctx;
+    const sfxGain = this.sfxGain;
+    const nowCtx = this.getSafeCurrentTime(ctx);
+    const safeDelay =
+      typeof delaySec === 'number' && Number.isFinite(delaySec)
+        ? Math.max(0, Math.min(0.85, delaySec))
+        : 0;
+    const scheduledSec = nowCtx + safeDelay;
+
+    try {
+      this.runTrackedVoice((sources, nodes) => {
+        buildLevelUpVoice({
+          ctx,
+          dest: sfxGain,
+          startTimeSec: scheduledSec,
+          whiteNoiseBuffer: this.whiteNoiseBuffer,
+          pinkNoiseBuffer: this.pinkNoiseBuffer,
+          rng: this.rng,
+          sources,
+          nodes,
+        });
+      });
+    } catch {
+      return false;
+    }
+
+    try {
+      this.duckAmbience(scheduledSec);
+    } catch {
+      // Non-fatal: the level-up fanfare has already started cleanly.
+    }
+    return true;
+  }
+
+  /**
    * Starts (or smoothly switches scale mode of) the nocturnal courtyard ambience:
    * pink-noise LFO breeze (180–420Hz, 14s cycle) + sparse guqin pentatonic harmonics (6–14s).
    */
@@ -905,6 +1045,9 @@ export class NightcodexAudio {
     }
     this.activeVoices.clear();
     this.lastCueTime.clear();
+    this.combatLimiter.reset();
+    this.ambienceDuckKnots.length = 0;
+    this.lastDuckCtxSec = 0;
 
     this.teardownGraph();
 
@@ -1044,17 +1187,205 @@ export class NightcodexAudio {
     linearRampParam(param, target, now + 0.015);
   }
 
-  private duckAmbience(now: number): void {
+  private canScheduleSfxNow(): boolean {
+    if (!this.isUnlocked() || this.muted || this.ctx === null || this.sfxGain === null) {
+      return false;
+    }
+
+    const isOfflineContext = 'startRendering' in this.ctx;
+    if (this.ctx.state !== 'running') {
+      this.attemptResume(this.ctx, false);
+      if ((this.ctx.state as string) !== 'running' && !isOfflineContext) {
+        return false;
+      }
+    } else {
+      this.hasObservedRunning = true;
+    }
+
+    return true;
+  }
+
+  private pruneAmbienceDuckKnots(pruneBeforeSec: number, base: number): void {
+    const knots = this.ambienceDuckKnots;
+    if (knots.length === 0) {
+      return;
+    }
+    let lastAtOrBefore = -1;
+    for (let i = 0; i < knots.length; i++) {
+      const knot = knots[i];
+      if (knot !== undefined && knot.time <= pruneBeforeSec) {
+        lastAtOrBefore = i;
+      } else {
+        break;
+      }
+    }
+    if (lastAtOrBefore < 0) {
+      return;
+    }
+    const anchor = knots[lastAtOrBefore];
+    if (
+      lastAtOrBefore === knots.length - 1 &&
+      anchor !== undefined &&
+      Math.abs(anchor.value - base) <= 1e-6
+    ) {
+      knots.length = 0;
+      return;
+    }
+    if (lastAtOrBefore > 0) {
+      knots.splice(0, lastAtOrBefore);
+    }
+  }
+
+  private evaluateTrackedDuckState(
+    atSec: number,
+    base: number,
+  ): {
+    readonly gain: number;
+    readonly activeFloor: number;
+    readonly needsLinearBridge: boolean;
+  } {
+    const knots = this.ambienceDuckKnots;
+    const eps = 1e-6;
+
+    let prevIdx = -1;
+    let nextIdx = -1;
+    for (let i = 0; i < knots.length; i++) {
+      const knot = knots[i];
+      if (knot === undefined) {
+        continue;
+      }
+      if (knot.time <= atSec + eps) {
+        prevIdx = i;
+      } else {
+        nextIdx = i;
+        break;
+      }
+    }
+
+    const prev = prevIdx >= 0 ? knots[prevIdx] : undefined;
+    const next = nextIdx >= 0 ? knots[nextIdx] : undefined;
+
+    let gain = base;
+    let needsLinearBridge = false;
+
+    if (prev !== undefined) {
+      const atPrevBoundary = Math.abs(atSec - prev.time) <= eps;
+      if (atPrevBoundary) {
+        gain = prev.value;
+        // If a linear ramp ended right at `atSec`, `cancelScheduledValues(atSec)` removes that
+        // ramp-end event; the Safari/WebKit fallback must re-bridge it linearly to avoid a step click.
+        needsLinearBridge = prev.kind === 'linear' && prevIdx > 0;
+      } else if (next !== undefined && next.kind === 'linear' && next.time > prev.time + eps) {
+        const frac = (atSec - prev.time) / (next.time - prev.time);
+        gain = prev.value + (next.value - prev.value) * frac;
+        needsLinearBridge = true;
+      } else {
+        gain = prev.value;
+      }
+    }
+
+    // Preserve the deepest active descent floor before recovery starts so a lighter duck (e.g. 0.72)
+    // never clobbers a deeper duck (e.g. -6dB) on same-frame, early-descent, or delayed overlaps.
+    let activeFloor = gain;
+    if (prev !== undefined && nextIdx >= 0) {
+      for (let i = nextIdx; i < knots.length; i++) {
+        const knot = knots[i];
+        if (knot === undefined || knot.kind !== 'linear' || knot.value > activeFloor + 1e-9) {
+          break;
+        }
+        activeFloor = knot.value;
+      }
+    }
+
+    return {
+      gain: Number.isFinite(gain) ? Math.max(0, gain) : base,
+      activeFloor: Number.isFinite(activeFloor) ? Math.max(0, activeFloor) : base,
+      needsLinearBridge,
+    };
+  }
+
+  private duckAmbience(now: number, duckRatio = 0.5): void {
     if (this.ctx === null || this.ambienceGain === null || this.ctx.state === 'closed') {
       return;
     }
     const base = AUDIO_GAIN_DEFAULTS.ambience;
-    const ducked = base * 0.5; // -6 dB
+    const safeRatio = Number.isFinite(duckRatio) ? clampUnit(duckRatio) : 0.5;
+    const ducked = base * safeRatio;
     const param = this.ambienceGain.gain;
+    const ctxNow = this.getSafeCurrentTime(this.ctx);
+    const safeNow = Number.isFinite(now) && now >= 0 ? now : ctxNow;
 
-    anchorAndCancelParam(param, now, base);
-    linearRampParam(param, ducked, now + 0.2);
-    linearRampParam(param, base, now + 1.0);
+    // Reset tracked envelope only on true AudioContext clock regression (never on delayed ducks).
+    if (ctxNow < this.lastDuckCtxSec - 0.5) {
+      this.ambienceDuckKnots.length = 0;
+    }
+    this.lastDuckCtxSec = ctxNow;
+
+    this.pruneAmbienceDuckKnots(Math.min(ctxNow, safeNow), base);
+
+    const tracked = this.evaluateTrackedDuckState(safeNow, base);
+    const isFuture = safeNow > ctxNow + 1e-6;
+
+    let anchorGain: number;
+    let targetDuck: number;
+    let anchorKind: 'set' | 'linear';
+
+    if (isFuture) {
+      // Never read stale `param.value` (evaluated at `ctxNow`) when scheduling at future `safeNow`.
+      anchorGain = tracked.gain;
+      const activeFloor = tracked.activeFloor;
+      targetDuck = activeFloor > 0 && activeFloor < ducked ? activeFloor : ducked;
+
+      if (tracked.needsLinearBridge) {
+        anchorKind = 'linear';
+        if (typeof param.cancelAndHoldAtTime === 'function') {
+          param.cancelAndHoldAtTime(safeNow);
+        } else {
+          if (typeof param.cancelScheduledValues === 'function') {
+            param.cancelScheduledValues(safeNow);
+          }
+          linearRampParam(param, anchorGain, safeNow);
+        }
+      } else {
+        anchorKind = 'set';
+        if (typeof param.cancelAndHoldAtTime === 'function') {
+          param.cancelAndHoldAtTime(safeNow);
+        } else if (typeof param.cancelScheduledValues === 'function') {
+          param.cancelScheduledValues(safeNow);
+        }
+        setParamValue(param, anchorGain, safeNow);
+      }
+
+      linearRampParam(param, targetDuck, safeNow + 0.2);
+      linearRampParam(param, base, safeNow + 1.0);
+    } else {
+      anchorKind = 'set';
+      anchorAndCancelParam(param, safeNow, base);
+      anchorGain = Number.isFinite(param.value) ? Math.max(0, param.value) : base;
+      const activeFloor = Math.min(anchorGain, tracked.activeFloor);
+      targetDuck = activeFloor > 0 && activeFloor < ducked ? activeFloor : ducked;
+      linearRampParam(param, targetDuck, safeNow + 0.2);
+      linearRampParam(param, base, safeNow + 1.0);
+    }
+
+    // Commit tracked knots only after all AudioParam mutations succeed.
+    let keepCount = 0;
+    for (let i = 0; i < this.ambienceDuckKnots.length; i++) {
+      const knot = this.ambienceDuckKnots[i];
+      if (knot !== undefined && knot.time < safeNow - 1e-6) {
+        this.ambienceDuckKnots[keepCount] = knot;
+        keepCount += 1;
+      }
+    }
+    this.ambienceDuckKnots.length = keepCount;
+    this.ambienceDuckKnots.push(
+      { time: safeNow, value: anchorGain, kind: anchorKind },
+      { time: safeNow + 0.2, value: targetDuck, kind: 'linear' },
+      { time: safeNow + 1.0, value: base, kind: 'linear' },
+    );
+    if (this.ambienceDuckKnots.length > 128) {
+      this.ambienceDuckKnots.splice(0, this.ambienceDuckKnots.length - 128);
+    }
   }
 
   // =========================================================================
