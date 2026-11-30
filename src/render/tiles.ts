@@ -1766,9 +1766,9 @@ function tryIncrementalStaticPatch(
   dirtyDrawCells.length = 0;
 
   const minGx = Math.max(0, Math.floor(-effDrawOriginX / tileSize));
-  const maxGx = Math.min(gridWidth - 1, Math.floor((bufW - 1 - effDrawOriginX) / tileSize));
+  const maxGx = Math.min(gridWidth - 1, Math.ceil((bufW - effDrawOriginX) / tileSize) - 1);
   const minGy = Math.max(0, Math.floor(-effDrawOriginY / tileSize));
-  const maxGy = Math.min(gridHeight - 1, Math.floor((bufH - 1 - effDrawOriginY) / tileSize));
+  const maxGy = Math.min(gridHeight - 1, Math.ceil((bufH - effDrawOriginY) / tileSize) - 1);
 
   let dirtyClipCount = 0;
   let dirtyMinX = bufW;

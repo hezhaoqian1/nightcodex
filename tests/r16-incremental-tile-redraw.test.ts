@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
+import { PALETTE } from '../src/render/palette';
 import {
   disposeTileCaches,
   drawDungeonViewport,
@@ -24,9 +25,18 @@ interface DrawOpRecord {
   readonly lineWidth?: number;
 }
 
+interface DrawImageRecord {
+  readonly img: unknown;
+  readonly dx: number;
+  readonly dy: number;
+  readonly dw?: number;
+  readonly dh?: number;
+}
+
 interface SpyCtxHandle {
   readonly ctx: CanvasRenderingContext2D;
   readonly ops: DrawOpRecord[];
+  readonly drawImages: DrawImageRecord[];
   readonly counts: {
     stroke: number;
     fill: number;
@@ -55,6 +65,7 @@ function createSpyCtx(recordOps = false): SpyCtxHandle {
     drawImage: 0,
   };
   const ops: DrawOpRecord[] = [];
+  const drawImages: DrawImageRecord[] = [];
   let saveDepth = 0;
 
   interface StateSnap {
@@ -198,8 +209,15 @@ function createSpyCtx(recordOps = false): SpyCtxHandle {
     },
     fillText() {},
     strokeText() {},
-    drawImage(_img: unknown, dx: number, dy: number, dw?: number, dh?: number) {
+    drawImage(img: unknown, dx: number, dy: number, dw?: number, dh?: number) {
       counts.drawImage += 1;
+      drawImages.push({
+        img,
+        dx,
+        dy,
+        ...(dw !== undefined ? { dw } : {}),
+        ...(dh !== undefined ? { dh } : {}),
+      });
       pushOp('drawImage', [dx, dy, dw, dh]);
     },
     setLineDash() {},
@@ -233,6 +251,7 @@ function createSpyCtx(recordOps = false): SpyCtxHandle {
   return {
     ctx,
     ops,
+    drawImages,
     counts,
     getSaveDepth: () => saveDepth,
     reset: () => {
@@ -246,6 +265,7 @@ function createSpyCtx(recordOps = false): SpyCtxHandle {
       counts.restore = 0;
       counts.drawImage = 0;
       ops.length = 0;
+      drawImages.length = 0;
     },
   };
 }
@@ -259,7 +279,7 @@ interface FakeCanvasElement {
 
 interface InstalledSpyDom {
   readonly createdCanvases: FakeCanvasElement[];
-  readonly findStaticDungeonCanvas: () => FakeCanvasElement | undefined;
+  readonly findStaticDungeonCanvas: (vpW?: number, vpH?: number) => FakeCanvasElement | undefined;
   readonly restore: () => void;
 }
 
@@ -296,8 +316,8 @@ function installSpyDom(recordOps = false): InstalledSpyDom {
     createdCanvases,
     // The static dungeon offscreen canvas is strictly larger than the viewport (width + 2*pad, height + 2*pad),
     // distinguishing it cleanly from the 128x128 lantern glow sprite and viewport-sized vignette canvas.
-    findStaticDungeonCanvas: () =>
-      createdCanvases.find((c) => c.width > VIEWPORT.width && c.height > VIEWPORT.height),
+    findStaticDungeonCanvas: (vpW = VIEWPORT.width, vpH = VIEWPORT.height) =>
+      createdCanvases.find((c) => c.width > vpW && c.height > vpH),
     restore: () => {
       if (prevDocDesc === undefined) {
         Reflect.deleteProperty(globalThis, 'document');
@@ -440,9 +460,24 @@ function findFogRevealingStep(seed = 20261128): {
  * Pass 1 (`save -> clip(rect(tx,ty,size,size)) ... restore`) and Pass 2 operations
  * into canonical per-tile buckets for pixel-level equivalence verification.
  */
+interface ShiftMarginFillRecord {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly style: string;
+}
+
 interface TileOpBuckets {
   readonly byTile: Map<string, string[]>;
   readonly clipRects: readonly string[];
+  readonly clippedTiles: ReadonlySet<string>;
+  readonly shiftMarginFills: readonly ShiftMarginFillRecord[];
+}
+
+interface RawPathSegment {
+  readonly op: string;
+  readonly nums: readonly number[];
 }
 
 function bucketOpsByTile(
@@ -450,9 +485,12 @@ function bucketOpsByTile(
   drawOriginX: number,
   drawOriginY: number,
   tileSize: number,
+  tileLocalCoords = false,
 ): TileOpBuckets {
   const byTile = new Map<string, string[]>();
   const clipRects: string[] = [];
+  const clippedTiles = new Set<string>();
+  const shiftMarginFills: ShiftMarginFillRecord[] = [];
   const scale100 = 100;
 
   const tileKeyFromPx = (px100: number, py100: number): string => {
@@ -461,6 +499,37 @@ function bucketOpsByTile(
     const gx = Math.floor((px - drawOriginX + 1e-4) / tileSize);
     const gy = Math.floor((py - drawOriginY + 1e-4) / tileSize);
     return `${gx},${gy}`;
+  };
+
+  const tileOrigin100 = (key: string): readonly [number, number] => {
+    if (!tileLocalCoords) return [0, 0];
+    const comma = key.indexOf(',');
+    const gx = Number(key.slice(0, comma));
+    const gy = Number(key.slice(comma + 1));
+    return [
+      Math.round((drawOriginX + gx * tileSize) * scale100),
+      Math.round((drawOriginY + gy * tileSize) * scale100),
+    ];
+  };
+
+  const formatSegment = (seg: RawPathSegment, ox: number, oy: number): string => {
+    if (!tileLocalCoords) {
+      return `${seg.op}(${seg.nums.join(',')})`;
+    }
+    const n = seg.nums;
+    if (seg.op === 'moveTo' || seg.op === 'lineTo') {
+      return `${seg.op}(${(n[0] ?? 0) - ox},${(n[1] ?? 0) - oy})`;
+    }
+    if (seg.op === 'arc') {
+      return `${seg.op}(${(n[0] ?? 0) - ox},${(n[1] ?? 0) - oy},${n[2] ?? 0},${n[3] ?? 0},${n[4] ?? 0})`;
+    }
+    if (seg.op === 'qCurve') {
+      return `${seg.op}(${(n[0] ?? 0) - ox},${(n[1] ?? 0) - oy},${(n[2] ?? 0) - ox},${(n[3] ?? 0) - oy})`;
+    }
+    if (seg.op === 'rect') {
+      return `${seg.op}(${(n[0] ?? 0) - ox},${(n[1] ?? 0) - oy},${n[2] ?? 0},${n[3] ?? 0})`;
+    }
+    return `${seg.op}(${n.join(',')})`;
   };
 
   const pushToTile = (key: string, sig: string): void => {
@@ -475,9 +544,11 @@ function bucketOpsByTile(
   let curPathStartTile: string | null = null;
   let lastRects: Array<readonly number[]> = [];
   let inPath = false;
-  let pathOps: string[] = [];
+  let pathSegs: RawPathSegment[] = [];
   let activeTileClip: string | null = null;
   const clipStack: Array<string | null> = [];
+  let inShiftBlock = false;
+  let shiftBlockDepth = -1;
 
   for (let i = 0; i < ops.length; i += 1) {
     const rec = ops[i]!;
@@ -486,27 +557,43 @@ function bucketOpsByTile(
       continue;
     }
     if (rec.op === 'restore') {
+      if (inShiftBlock && clipStack.length === shiftBlockDepth) {
+        inShiftBlock = false;
+        shiftBlockDepth = -1;
+      }
       activeTileClip = clipStack.pop() ?? null;
+      continue;
+    }
+    if (rec.op === 'drawImage') {
+      inShiftBlock = true;
+      shiftBlockDepth = clipStack.length;
       continue;
     }
     if (rec.op === 'beginPath') {
       inPath = true;
       curPathStartTile = null;
       lastRects = [];
-      pathOps = [];
+      pathSegs = [];
       continue;
     }
     if (rec.op === 'rect') {
       const nums = rec.args as readonly number[];
       lastRects.push(nums);
       if (inPath) {
-        pathOps.push(`rect(${nums.join(',')})`);
+        pathSegs.push({ op: 'rect', nums });
       }
       continue;
     }
     if (rec.op === 'clip') {
       for (const r of lastRects) {
         clipRects.push(r.join(','));
+        const rw = (r[2] ?? 0) / scale100;
+        const rh = (r[3] ?? 0) / scale100;
+        if (Math.abs(rw - tileSize) < 0.5 && Math.abs(rh - tileSize) < 0.5) {
+          clippedTiles.add(
+            tileKeyFromPx((r[0] ?? 0) + (r[2] ?? 0) * 0.5, (r[1] ?? 0) + (r[3] ?? 0) * 0.5),
+          );
+        }
       }
       // Track exact single-tile clip from drawDungeonTile (so clipped sub-tile paths like edge moss stay in their own tile).
       if (lastRects.length === 1) {
@@ -529,11 +616,21 @@ function bucketOpsByTile(
         const gy = Math.floor((py - drawOriginY + 1e-4) / tileSize);
         curPathStartTile = `${gx},${gy}`;
       }
-      pathOps.push(`${rec.op}(${nums.join(',')})`);
+      pathSegs.push({ op: rec.op, nums });
       continue;
     }
     if (rec.op === 'fillRect' || rec.op === 'strokeRect') {
       const nums = rec.args as readonly number[];
+      if (inShiftBlock && rec.op === 'fillRect') {
+        shiftMarginFills.push({
+          x: (nums[0] ?? 0) / scale100,
+          y: (nums[1] ?? 0) / scale100,
+          w: (nums[2] ?? 0) / scale100,
+          h: (nums[3] ?? 0) / scale100,
+          style: rec.style ?? '',
+        });
+        continue;
+      }
       const w = (nums[2] ?? 0) / scale100;
       const h = (nums[3] ?? 0) / scale100;
       const prevOp = i > 0 ? ops[i - 1]!.op : '';
@@ -548,26 +645,29 @@ function bucketOpsByTile(
         const cx100 = (nums[0] ?? 0) + (nums[2] ?? 0) * 0.5;
         const cy100 = (nums[1] ?? 0) + (nums[3] ?? 0) * 0.5;
         const key = activeTileClip ?? tileKeyFromPx(cx100, cy100);
+        const [ox, oy] = tileOrigin100(key);
+        const rectStr = tileLocalCoords
+          ? `${(nums[0] ?? 0) - ox},${(nums[1] ?? 0) - oy},${nums[2] ?? 0},${nums[3] ?? 0}`
+          : nums.join(',');
         const lwSuffix = rec.op === 'strokeRect' ? `:${rec.lineWidth ?? 0}` : '';
-        pushToTile(key, `${rec.op}:${nums.join(',')}:${rec.style ?? ''}${lwSuffix}`);
+        pushToTile(key, `${rec.op}:${rectStr}:${rec.style ?? ''}${lwSuffix}`);
       }
       continue;
     }
     if (rec.op === 'fill' || rec.op === 'stroke') {
       const targetTile = activeTileClip ?? curPathStartTile;
-      if (targetTile !== null && pathOps.length > 0) {
+      if (targetTile !== null && pathSegs.length > 0) {
+        const [ox, oy] = tileOrigin100(targetTile);
         const lwSuffix = rec.op === 'stroke' ? `:${rec.lineWidth ?? 0}` : '';
-        pushToTile(
-          targetTile,
-          `${rec.op}:${rec.style ?? ''}${lwSuffix}:${pathOps.join(';')}`,
-        );
+        const serialized = pathSegs.map((seg) => formatSegment(seg, ox, oy)).join(';');
+        pushToTile(targetTile, `${rec.op}:${rec.style ?? ''}${lwSuffix}:${serialized}`);
       }
       inPath = false;
       continue;
     }
   }
 
-  return { byTile, clipRects };
+  return { byTile, clipRects, clippedTiles, shiftMarginFills };
 }
 
 function buildSyntheticDungeon(
@@ -852,15 +952,22 @@ describe('R16 [P2] 2.3: incremental dirty-tile offscreen redraw in tiles.ts', ()
     expect(staticCanvas.ctxHandle.counts.stroke).toBeGreaterThan(0);
     expect(staticCanvas.ctxHandle.counts.stroke).toBeLessThan(fullStroke * 0.25);
 
-    // 5) Floor 1 -> Floor 2 transition (real CONTENT_PACK floors with distinct layouts): clean full redraw!
+    // 5) Real Floor 1 -> Floor 2 descent via sim step({ type: 'descend' }): clean full redraw!
     const runF1 = createRun(20261128, {
       starterParty: [{ speciesId: 'echo_eave' }],
       content: CONTENT_PACK,
     });
-    const runF2 = createRun(20261129, {
-      starterParty: [{ speciesId: 'echo_eave' }],
-      content: CONTENT_PACK,
-    });
+    const runF1OnUnlockedStairs: RunState = {
+      ...runF1,
+      dungeon: {
+        ...runF1.dungeon,
+        playerPos: runF1.dungeon.stairsPos,
+        stairsUnlocked: true,
+      },
+    };
+    const runF2 = step(runF1OnUnlockedStairs, { type: 'descend' }, CONTENT_PACK);
+    expect(runF1.floor).toBe(1);
+    expect(runF2.floor).toBe(2);
     const f1View = projectStageDungeonView(runF1);
     const f2View = projectStageDungeonView(runF2);
 
@@ -868,6 +975,7 @@ describe('R16 [P2] 2.3: incremental dirty-tile offscreen redraw in tiles.ts', ()
     staticCanvas.ctxHandle.reset();
     drawDungeonViewport(mainSpy.ctx, f2View, VIEWPORT.width, VIEWPORT.height, 0.7);
     expect(staticCanvas.ctxHandle.getSaveDepth()).toBe(0);
+    expect(staticCanvas.ctxHandle.counts.clearRect).toBe(0);
     expect(staticCanvas.ctxHandle.counts.stroke).toBeGreaterThan(150);
 
     // 6) Big vision jump (> 40% of floor changing at once): falls back cleanly to full redraw!
@@ -1069,6 +1177,384 @@ describe('R16 [P2] 2.3: incremental dirty-tile offscreen redraw in tiles.ts', ()
     };
     drawDungeonViewport(mainSpy.ctx, irregularView, VIEWPORT.width, VIEWPORT.height, 0.3);
     expect(mainSpy.getSaveDepth()).toBe(0);
+    expect(staticCanvas.ctxHandle.getSaveDepth()).toBe(0);
+  });
+
+  it('verifies self-blit target/offsets, exact L-shaped bgAbyss margin strips, partially-clipped edge invalidation, and bit-for-bit command parity across all 4 cardinal + diagonal scroll shifts', () => {
+    // Use 1280x700 viewport on a 44x28 grid (tileSize=48, pad=96, bufW=1472, bufH=892):
+    // drawOriginX % 48 !== 0 AND drawOriginY % 48 !== 0, guaranteeing partially-clipped non-hidden
+    // tiles exist along ALL FOUR buffer edges (left, right, top, bottom)!
+    const vpW = 1280;
+    const vpH = 700;
+    const gridW = 44;
+    const gridH = 28;
+    const tileSize = 48;
+    const pad = tileSize * 2;
+    const bufW = vpW + pad * 2;
+    const bufH = vpH + pad * 2;
+    const startX = 20;
+    const startY = 14;
+
+    const buildRichScrollFloor = (
+      px: number,
+      py: number,
+      extraFlip?: { readonly x: number; readonly y: number; readonly fog: FogState },
+    ): DungeonRenderView =>
+      buildSyntheticDungeon(gridW, gridH, px, py, (x, y) => {
+        // Keep a wide non-hidden interior spanning past all 4 edges of the buffer while leaving outer border hidden
+        const inLitBand = x >= 2 && x <= gridW - 3 && y >= 2 && y <= gridH - 3;
+        const isWallPillar = (x % 5 === 0 && y % 4 === 0) || x === 2 || x === gridW - 3 || y === 2 || y === gridH - 3;
+        let fog: FogState = !inLitBand
+          ? 'hidden'
+          : (x + y) % 3 === 0
+            ? 'explored'
+            : 'visible';
+        if (extraFlip !== undefined && x === extraFlip.x && y === extraFlip.y) {
+          fog = extraFlip.fog;
+        }
+        return {
+          walkable: !isWallPillar,
+          fog,
+          marker:
+            !isWallPillar && x === 21 && y === 14
+              ? 'relic'
+              : !isWallPillar && x === 19 && y === 13
+                ? 'sanctuary'
+                : ('none' as RoomMarker),
+          hasLantern: isWallPillar && x % 5 === 0 && y % 4 === 0,
+        };
+      });
+
+    const cases: readonly {
+      readonly label: string;
+      readonly dpx: number;
+      readonly dpy: number;
+    }[] = [
+      { label: 'east (+x camera, shiftX < 0)', dpx: 3, dpy: 0 },
+      { label: 'west (-x camera, shiftX > 0)', dpx: -3, dpy: 0 },
+      { label: 'south (+y camera, shiftY < 0)', dpx: 0, dpy: 3 },
+      { label: 'north (-y camera, shiftY > 0)', dpx: 0, dpy: -3 },
+      { label: 'diagonal southeast (+x/+y camera, shiftX < 0 & shiftY < 0)', dpx: 3, dpy: 3 },
+      { label: 'diagonal northwest (-x/-y camera, shiftX > 0 & shiftY > 0)', dpx: -3, dpy: -3 },
+    ];
+
+    for (const tc of cases) {
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+        activeDom = null;
+      }
+
+      const origin0X = Math.round(vpW * 0.5 - (startX + 0.5) * tileSize);
+      const origin0Y = Math.round(vpH * 0.5 - (startY + 0.5) * tileSize);
+      const drawOrigin0X = origin0X + pad;
+      const drawOrigin0Y = origin0Y + pad;
+
+      const endX = startX + tc.dpx;
+      const endY = startY + tc.dpy;
+      const origin1X = Math.round(vpW * 0.5 - (endX + 0.5) * tileSize);
+      const origin1Y = Math.round(vpH * 0.5 - (endY + 0.5) * tileSize);
+      const drawOrigin1X = origin1X + pad;
+      const drawOrigin1Y = origin1Y + pad;
+
+      const shiftX = origin1X - origin0X;
+      const shiftY = origin1Y - origin0Y;
+      expect(Math.abs(shiftX) > pad || Math.abs(shiftY) > pad, `${tc.label}: must exceed pad`).toBe(true);
+
+      const validX0 = shiftX > 0 ? shiftX : 0;
+      const validX1 = shiftX < 0 ? bufW + shiftX : bufW;
+      const validY0 = shiftY > 0 ? shiftY : 0;
+      const validY1 = shiftY < 0 ? bufH + shiftY : bufH;
+
+      const view0 = buildRichScrollFloor(startX, startY);
+      // Combine scroll-shift with an interior fog flip so both paths execute together
+      const view1 = buildRichScrollFloor(endX, endY, { x: startX + 1, y: startY, fog: 'hidden' });
+
+      // Identify partially-clipped non-hidden edge tiles on Frame 0 that shift INWARD on Frame 1
+      const partiallyClippedInward: string[] = [];
+      for (const cell of view1.cells) {
+        if (cell.fog === 'hidden') continue;
+        const oldTx = drawOrigin0X + cell.x * tileSize;
+        const oldTy = drawOrigin0Y + cell.y * tileSize;
+        const newTx = drawOrigin1X + cell.x * tileSize;
+        const newTy = drawOrigin1Y + cell.y * tileSize;
+        const inNewBuf = newTx + tileSize > 0 && newTx < bufW && newTy + tileSize > 0 && newTy < bufH;
+        if (!inNewBuf) continue;
+        const wasPartiallyClippedX =
+          (shiftX > 0 && oldTx < 0 && oldTx + tileSize > 0) ||
+          (shiftX < 0 && oldTx < bufW && oldTx + tileSize > bufW);
+        const wasPartiallyClippedY =
+          (shiftY > 0 && oldTy < 0 && oldTy + tileSize > 0) ||
+          (shiftY < 0 && oldTy < bufH && oldTy + tileSize > bufH);
+        if (wasPartiallyClippedX || wasPartiallyClippedY) {
+          partiallyClippedInward.push(`${cell.x},${cell.y}`);
+        }
+      }
+      expect(
+        partiallyClippedInward.length,
+        `${tc.label}: test geometry must exercise >= 1 partially-clipped edge tile shifting inward`,
+      ).toBeGreaterThan(0);
+
+      // 1) Incremental scroll-shift run
+      activeDom = installSpyDom(true);
+      const incMain = createSpyCtx(false);
+      drawDungeonViewport(incMain.ctx, view0, vpW, vpH, 0.1);
+      const staticCanvas = activeDom.findStaticDungeonCanvas(vpW, vpH)!;
+      expect(staticCanvas).toBeDefined();
+      expect(staticCanvas.width).toBe(bufW);
+      expect(staticCanvas.height).toBe(bufH);
+
+      const frame0Buckets = bucketOpsByTile(
+        staticCanvas.ctxHandle.ops,
+        drawOrigin0X,
+        drawOrigin0Y,
+        tileSize,
+        true,
+      );
+
+      staticCanvas.ctxHandle.reset();
+      drawDungeonViewport(incMain.ctx, view1, vpW, vpH, 0.25);
+      expect(incMain.getSaveDepth()).toBe(0);
+      expect(staticCanvas.ctxHandle.getSaveDepth()).toBe(0);
+
+      // (a) Self-blit target identity & exact integer shift offsets
+      expect(staticCanvas.ctxHandle.drawImages, `${tc.label}: expected 1 self-blit drawImage`).toHaveLength(1);
+      expect(staticCanvas.ctxHandle.drawImages[0]!.img).toBe(staticCanvas);
+      expect(staticCanvas.ctxHandle.drawImages[0]!.dx).toBe(shiftX);
+      expect(staticCanvas.ctxHandle.drawImages[0]!.dy).toBe(shiftY);
+
+      const patchBuckets = bucketOpsByTile(
+        staticCanvas.ctxHandle.ops,
+        drawOrigin1X,
+        drawOrigin1Y,
+        tileSize,
+        true,
+      );
+
+      // (b) Exact L-shaped bgAbyss margin strips covering the exact complement of [validX0, validX1) x [validY0, validY1)
+      const expectedMarginStrips: Array<{ x: number; y: number; w: number; h: number; style: string }> = [];
+      if (shiftX > 0) {
+        expectedMarginStrips.push({ x: 0, y: 0, w: shiftX, h: bufH, style: PALETTE.bgAbyss });
+      } else if (shiftX < 0) {
+        expectedMarginStrips.push({ x: bufW + shiftX, y: 0, w: -shiftX, h: bufH, style: PALETTE.bgAbyss });
+      }
+      if (shiftY > 0) {
+        expectedMarginStrips.push({ x: validX0, y: 0, w: validX1 - validX0, h: shiftY, style: PALETTE.bgAbyss });
+      } else if (shiftY < 0) {
+        expectedMarginStrips.push({
+          x: validX0,
+          y: bufH + shiftY,
+          w: validX1 - validX0,
+          h: -shiftY,
+          style: PALETTE.bgAbyss,
+        });
+      }
+      expect(patchBuckets.shiftMarginFills, `${tc.label}: margin strips mismatch`).toEqual(expectedMarginStrips);
+      const totalStripArea = patchBuckets.shiftMarginFills.reduce((sum, r) => sum + r.w * r.h, 0);
+      const expectedComplementArea = bufW * bufH - (validX1 - validX0) * (validY1 - validY0);
+      expect(totalStripArea, `${tc.label}: strip area must equal exact complement`).toBe(expectedComplementArea);
+
+      // (c) Every partially-clipped edge tile shifting inward MUST be clipped, cleared, and repainted in full
+      for (const edgeKey of partiallyClippedInward) {
+        expect(
+          patchBuckets.clippedTiles.has(edgeKey),
+          `${tc.label}: partially-clipped edge tile (${edgeKey}) was not clipped & repainted`,
+        ).toBe(true);
+        expect(
+          patchBuckets.byTile.has(edgeKey),
+          `${tc.label}: partially-clipped edge tile (${edgeKey}) had no draw ops on shift`,
+        ).toBe(true);
+      }
+
+      // (d) Bit-for-bit per-tile draw-command parity: surviving shifted Frame-0 tiles + Frame-1 patched tiles === cold full redraw
+      const compositeByTile = new Map<string, string[]>();
+      for (const [key, tileOps] of frame0Buckets.byTile.entries()) {
+        const comma = key.indexOf(',');
+        const gx = Number(key.slice(0, comma));
+        const gy = Number(key.slice(comma + 1));
+        const newTx = drawOrigin1X + gx * tileSize;
+        const newTy = drawOrigin1Y + gy * tileSize;
+        const visX0 = Math.max(0, newTx);
+        const visX1 = Math.min(bufW, newTx + tileSize);
+        const visY0 = Math.max(0, newTy);
+        const visY1 = Math.min(bufH, newTy + tileSize);
+        if (visX1 <= visX0 || visY1 <= visY0) continue;
+        // Retain ONLY tiles whose entire visible slice on Frame 1 lies inside the shifted valid overlap
+        if (visX0 >= validX0 && visX1 <= validX1 && visY0 >= validY0 && visY1 <= validY1) {
+          compositeByTile.set(key, tileOps);
+        }
+      }
+      for (const [key, tileOps] of patchBuckets.byTile.entries()) {
+        compositeByTile.set(key, tileOps);
+      }
+      for (const cell of view1.cells) {
+        if (cell.fog === 'hidden') {
+          compositeByTile.delete(`${cell.x},${cell.y}`);
+        }
+      }
+
+      // 2) Fresh cold full redraw of view1 at the exact new drawOrigin1
+      disposeTileCaches();
+      activeDom.restore();
+      activeDom = installSpyDom(true);
+      const refMain = createSpyCtx(false);
+      drawDungeonViewport(refMain.ctx, view1, vpW, vpH, 0.25);
+      const refCanvas = activeDom.findStaticDungeonCanvas(vpW, vpH)!;
+      const refBuckets = bucketOpsByTile(
+        refCanvas.ctxHandle.ops,
+        drawOrigin1X,
+        drawOrigin1Y,
+        tileSize,
+        true,
+      );
+
+      expect(compositeByTile.size, `${tc.label}: composite tile count diverged`).toBe(refBuckets.byTile.size);
+      for (const [key, expectedOps] of refBuckets.byTile.entries()) {
+        expect(
+          compositeByTile.get(key),
+          `${tc.label}: tile (${key}) draw commands diverged from cold full redraw`,
+        ).toEqual(expectedOps);
+      }
+    }
+  });
+
+  it('matches cold full redraw bit-for-bit across sparse present <-> absent neighbor mist transitions', () => {
+    const w = 10;
+    const h = 8;
+    const rawTileSize = Math.floor(
+      Math.min((VIEWPORT.width * 0.72) / w, (VIEWPORT.height * 0.76) / h),
+    );
+    const tileSize = Math.max(48, Math.min(64, rawTileSize));
+    const pad = tileSize * 2;
+    const baseOriginX = Math.round(VIEWPORT.width * 0.5 - (4 + 0.5) * tileSize);
+    const baseOriginY = Math.round(VIEWPORT.height * 0.5 - (4 + 0.5) * tileSize);
+    const drawOriginX = baseOriginX + pad;
+    const drawOriginY = baseOriginY + pad;
+
+    const makeSparse = (includeHiddenEast: boolean): DungeonRenderView => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          if (x === 5 && y === 4) {
+            if (includeHiddenEast) {
+              cells.push({ x, y, walkable: true, fog: 'hidden', marker: 'none', hasLantern: false });
+            }
+            continue;
+          }
+          const border = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+          cells.push({ x, y, walkable: !border, fog: 'visible', marker: 'none', hasLantern: false });
+        }
+      }
+      return { width: w, height: h, playerX: 4, playerY: 4, cells };
+    };
+
+    const absentView = makeSparse(false);
+    const presentHiddenView = makeSparse(true);
+
+    // Frame 0: (5,4) absent -> Frame 1: (5,4) present+hidden (neighbors gain mist!) -> Frame 2: (5,4) absent again (neighbors lose mist!)
+    activeDom = installSpyDom(true);
+    const main = createSpyCtx(false);
+    drawDungeonViewport(main.ctx, absentView, VIEWPORT.width, VIEWPORT.height, 0.1);
+    const sc = activeDom.findStaticDungeonCanvas()!;
+    const b0 = bucketOpsByTile(sc.ctxHandle.ops, drawOriginX, drawOriginY, tileSize);
+
+    // Transition A: absent -> present+hidden
+    sc.ctxHandle.reset();
+    drawDungeonViewport(main.ctx, presentHiddenView, VIEWPORT.width, VIEWPORT.height, 0.2);
+    expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+    const b1Patch = bucketOpsByTile(sc.ctxHandle.ops, drawOriginX, drawOriginY, tileSize);
+    expect(b1Patch.clippedTiles.has('4,4')).toBe(true);
+    const comp1 = new Map<string, string[]>(b0.byTile);
+    for (const [k, v] of b1Patch.byTile.entries()) comp1.set(k, v);
+
+    // Transition B: present+hidden -> absent
+    sc.ctxHandle.reset();
+    drawDungeonViewport(main.ctx, absentView, VIEWPORT.width, VIEWPORT.height, 0.3);
+    expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+    const b2Patch = bucketOpsByTile(sc.ctxHandle.ops, drawOriginX, drawOriginY, tileSize);
+    expect(b2Patch.clippedTiles.has('4,4')).toBe(true);
+    const comp2 = new Map<string, string[]>(comp1);
+    for (const [k, v] of b2Patch.byTile.entries()) comp2.set(k, v);
+
+    // Verify comp1 === cold full redraw of presentHiddenView
+    disposeTileCaches();
+    activeDom.restore();
+    activeDom = installSpyDom(true);
+    drawDungeonViewport(main.ctx, presentHiddenView, VIEWPORT.width, VIEWPORT.height, 0.2);
+    const refPresent = bucketOpsByTile(
+      activeDom.findStaticDungeonCanvas()!.ctxHandle.ops,
+      drawOriginX,
+      drawOriginY,
+      tileSize,
+    );
+    expect(comp1.size).toBe(refPresent.byTile.size);
+    for (const [k, expected] of refPresent.byTile.entries()) {
+      expect(comp1.get(k), `absent->present+hidden diverged at (${k})`).toEqual(expected);
+    }
+
+    // Verify comp2 === cold full redraw of absentView
+    disposeTileCaches();
+    activeDom.restore();
+    activeDom = installSpyDom(true);
+    drawDungeonViewport(main.ctx, absentView, VIEWPORT.width, VIEWPORT.height, 0.3);
+    const refAbsent = bucketOpsByTile(
+      activeDom.findStaticDungeonCanvas()!.ctxHandle.ops,
+      drawOriginX,
+      drawOriginY,
+      tileSize,
+    );
+    expect(comp2.size).toBe(refAbsent.byTile.size);
+    for (const [k, expected] of refAbsent.byTile.entries()) {
+      expect(comp2.get(k), `present+hidden->absent diverged at (${k})`).toEqual(expected);
+    }
+  });
+
+  it('preserves R12-P2-2 O(1) zero-cell-read invariant immediately after an incremental patch on the same dungeon reference', () => {
+    activeDom = installSpyDom(false);
+    const mainSpy = createSpyCtx(false);
+    const { beforeView, afterView } = findFogRevealingStep(20261128);
+
+    // Cold build on beforeView
+    drawDungeonViewport(mainSpy.ctx, beforeView, VIEWPORT.width, VIEWPORT.height, 0.1);
+    const staticCanvas = activeDom.findStaticDungeonCanvas()!;
+    expect(staticCanvas).toBeDefined();
+
+    // Wrap afterView.cells in a read-counting Proxy
+    let cellReads = 0;
+    const proxiedCells = new Proxy(afterView.cells, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          cellReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const proxiedAfterView: DungeonRenderView = {
+      width: afterView.width,
+      height: afterView.height,
+      playerX: afterView.playerX,
+      playerY: afterView.playerY,
+      cells: proxiedCells,
+    };
+
+    // Frame 1: Incremental patch updates cachedStaticDungeon.dungeon = proxiedAfterView
+    staticCanvas.ctxHandle.reset();
+    drawDungeonViewport(mainSpy.ctx, proxiedAfterView, VIEWPORT.width, VIEWPORT.height, 0.2);
+    expect(staticCanvas.ctxHandle.counts.clearRect).toBeGreaterThan(0);
+    expect(staticCanvas.ctxHandle.counts.stroke).toBeGreaterThan(0);
+    expect(cellReads).toBeGreaterThan(0);
+
+    // Frame 2 & 3: Re-render the exact same proxiedAfterView ref -> MUST do 0 cell reads & 0 offscreen draws!
+    cellReads = 0;
+    staticCanvas.ctxHandle.reset();
+    drawDungeonViewport(mainSpy.ctx, proxiedAfterView, VIEWPORT.width, VIEWPORT.height, 0.35);
+    drawDungeonViewport(mainSpy.ctx, proxiedAfterView, VIEWPORT.width, VIEWPORT.height, 0.5);
+    expect(cellReads).toBe(0);
+    expect(staticCanvas.ctxHandle.counts.stroke).toBe(0);
+    expect(staticCanvas.ctxHandle.counts.fill).toBe(0);
+    expect(staticCanvas.ctxHandle.counts.fillRect).toBe(0);
+    expect(staticCanvas.ctxHandle.counts.clearRect).toBe(0);
+    expect(staticCanvas.ctxHandle.counts.clip).toBe(0);
     expect(staticCanvas.ctxHandle.getSaveDepth()).toBe(0);
   });
 });
