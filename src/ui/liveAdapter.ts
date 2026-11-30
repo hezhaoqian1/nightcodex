@@ -696,7 +696,6 @@ function projectUnitSkills(
         }
       } else if (cost.type === 'hp_pct') {
         const clampedBp = Math.min(10000, costAmount);
-        const pct = Math.max(1, Math.round(clampedBp / 100));
         const baseHpCost = Math.max(1, Math.floor((unit.maxHp * clampedBp) / 10000));
         const selfHpCostDeltaBp = computeSelfHpCostDeltaBp(
           unit,
@@ -705,6 +704,16 @@ function projectUnitSkills(
           relics,
           index,
         );
+        const scaledBp =
+          selfHpCostDeltaBp === 0
+            ? clampedBp
+            : Math.max(
+                100,
+                Math.floor(
+                  (clampedBp * Math.max(1000, 10000 + selfHpCostDeltaBp) + 5000) / 10000,
+                ),
+              );
+        const pct = Math.max(1, Math.round(scaledBp / 100));
         const hpCost =
           selfHpCostDeltaBp === 0
             ? baseHpCost
@@ -1140,9 +1149,14 @@ interface PreviewStatusBonusEntry {
 
 interface PreviewAttackerMods {
   readonly offenseBp: number;
+  readonly permanentOffenseBp: number;
   readonly detonateOffenseBp: number;
+  readonly permanentDetonateOffenseBp: number;
+  readonly directDamageOnceKeys: readonly string[];
+  readonly detonateDamageOnceKeys: readonly string[];
   readonly selfHpCostDeltaBp: number;
   readonly breakWeaknessEnemyStacks: number;
+  readonly breakWeaknessSelfStacks: number;
   readonly statusBonusEntries: ReadonlyMap<string, readonly PreviewStatusBonusEntry[]>;
 }
 
@@ -1179,18 +1193,27 @@ function resolvePreviewAttackerMods(
   attacker: CreatureInstance,
   skillElement: Element,
   relics: RunState['relics'] | undefined,
-  triggeredOnceKeys: readonly string[] | undefined,
+  triggeredOnceKeys: ReadonlySet<string> | readonly string[] | undefined,
   index: ContentIndex,
 ): PreviewAttackerMods {
   let offenseDeltaBp = 0;
+  let permOffenseDeltaBp = 0;
   let detonateOffenseDeltaBp = 0;
+  let permDetonateOffenseDeltaBp = 0;
+  const directDamageOnceKeys: string[] = [];
+  const detonateDamageOnceKeys: string[] = [];
   let selfHpCostDeltaBp = 0;
   let breakWeaknessEnemyStacks = 0;
+  let breakWeaknessSelfStacks = 0;
   const statusBonusEntries = new Map<string, PreviewStatusBonusEntry[]>();
-  const consumedSet =
-    triggeredOnceKeys !== undefined && triggeredOnceKeys.length > 0
-      ? new Set<string>(triggeredOnceKeys)
-      : undefined;
+  const consumedSet: ReadonlySet<string> | undefined =
+    triggeredOnceKeys === undefined
+      ? undefined
+      : Array.isArray(triggeredOnceKeys)
+        ? triggeredOnceKeys.length > 0
+          ? new Set<string>(triggeredOnceKeys)
+          : undefined
+        : (triggeredOnceKeys as ReadonlySet<string>);
 
   if (relics && relics.length > 0) {
     for (const relic of relics) {
@@ -1202,8 +1225,13 @@ function resolvePreviewAttackerMods(
       for (let trigIdx = 0; trigIdx < trigs.length; trigIdx += 1) {
         const trig = trigs[trigIdx];
         if (!trig) continue;
-        if (trig.hook === 'on_break' && trig.op.op === 'apply_weakness' && trig.op.target === 'enemy') {
-          breakWeaknessEnemyStacks += clampIntView(trig.op.stacks, 0, MAX_STATUS_BONUS_VIEW, 0);
+        if (trig.hook === 'on_break' && trig.op.op === 'apply_weakness') {
+          const stacks = clampIntView(trig.op.stacks, 0, MAX_STATUS_BONUS_VIEW, 0);
+          if (trig.op.target === 'enemy') {
+            breakWeaknessEnemyStacks += stacks;
+          } else if (trig.op.target === 'self') {
+            breakWeaknessSelfStacks += stacks;
+          }
           continue;
         }
         if (trig.hook !== 'on_hit') continue;
@@ -1220,6 +1248,17 @@ function resolvePreviewAttackerMods(
             trig.clanFilter === undefined && trig.elementFilter === undefined && val < 0;
           if (!isGlobalPenalty) {
             detonateOffenseDeltaBp += val;
+          }
+          if (trig.oncePerBattle === true) {
+            directDamageOnceKeys.push(onceKey);
+            if (!isGlobalPenalty) {
+              detonateDamageOnceKeys.push(onceKey);
+            }
+          } else {
+            permOffenseDeltaBp += val;
+            if (!isGlobalPenalty) {
+              permDetonateOffenseDeltaBp += val;
+            }
           }
         } else if (op.op === 'modify_self_hp_cost_bp') {
           selfHpCostDeltaBp += clampIntView(op.value, -7500, 10000, 0);
@@ -1253,14 +1292,29 @@ function resolvePreviewAttackerMods(
       MAX_RELIC_MULT_BP_VIEW,
       BP_UNIT_VIEW,
     ),
+    permanentOffenseBp: clampIntView(
+      BP_UNIT_VIEW + permOffenseDeltaBp,
+      MIN_RELIC_MULT_BP_VIEW,
+      MAX_RELIC_MULT_BP_VIEW,
+      BP_UNIT_VIEW,
+    ),
     detonateOffenseBp: clampIntView(
       BP_UNIT_VIEW + detonateOffenseDeltaBp,
       MIN_RELIC_MULT_BP_VIEW,
       MAX_RELIC_MULT_BP_VIEW,
       BP_UNIT_VIEW,
     ),
+    permanentDetonateOffenseBp: clampIntView(
+      BP_UNIT_VIEW + permDetonateOffenseDeltaBp,
+      MIN_RELIC_MULT_BP_VIEW,
+      MAX_RELIC_MULT_BP_VIEW,
+      BP_UNIT_VIEW,
+    ),
+    directDamageOnceKeys,
+    detonateDamageOnceKeys,
     selfHpCostDeltaBp: clampIntView(selfHpCostDeltaBp, -7500, 10000, 0),
     breakWeaknessEnemyStacks: clampIntView(breakWeaknessEnemyStacks, 0, 5, 0),
+    breakWeaknessSelfStacks: clampIntView(breakWeaknessSelfStacks, 0, 5, 0),
     statusBonusEntries,
   };
 }
@@ -1414,7 +1468,6 @@ function computeSkillImpactPreview(
 
   const casterStatuses = buildPreviewStatusMap(unit);
   const simConsumedOnce = new Set<string>(triggeredOnceKeys ?? []);
-  const hasLivingFront = livingEnemies.some((e) => e.row === 'front');
 
   interface TargetPreviewSim {
     readonly unit: CreatureInstance;
@@ -1427,20 +1480,41 @@ function computeSkillImpactPreview(
     shieldBroken: boolean;
     readonly relation: WuXingRelation;
     readonly statuses: Map<string, number>;
+    readonly appliedStatuses: Map<string, number>;
   }
 
-  const targetSims: TargetPreviewSim[] = resolvedTargets.map((target) => ({
-    unit: target,
-    initialShield: safeNonNegInt(target.shield, 0),
-    simShield: safeNonNegInt(target.shield, 0),
-    simHp: safeNonNegInt(target.hp, 0),
+  const allEnemySims: TargetPreviewSim[] = livingEnemies.map((enemy) => ({
+    unit: enemy,
+    initialShield: safeNonNegInt(enemy.shield, 0),
+    simShield: safeNonNegInt(enemy.shield, 0),
+    simHp: safeNonNegInt(enemy.hp, 0),
     totalRawDamage: 0,
     piercingDamage: 0,
     strippedShield: 0,
     shieldBroken: false,
-    relation: resolveWuXingRelationView(skillElement, target.element),
-    statuses: buildPreviewStatusMap(target),
+    relation: resolveWuXingRelationView(skillElement, enemy.element),
+    statuses: buildPreviewStatusMap(enemy),
+    appliedStatuses: new Map<string, number>(),
   }));
+  const enemySimByUid = new Map<string, TargetPreviewSim>(
+    allEnemySims.map((sim) => [sim.unit.uid, sim]),
+  );
+  const targetSims: TargetPreviewSim[] = resolvedTargets
+    .map((target) => enemySimByUid.get(target.uid))
+    .filter((sim): sim is TargetPreviewSim => sim !== undefined);
+
+  const onBreakPassives: SkillDef[] = [];
+  for (const passiveId of unit.skillIds ?? []) {
+    const pDef = index.skillsById.get(passiveId);
+    if (
+      pDef !== undefined &&
+      pDef.trigger === 'on_break' &&
+      pDef.effects !== undefined &&
+      pDef.effects.length > 0
+    ) {
+      onBreakPassives.push(pDef);
+    }
+  }
 
   let selfShieldGain = 0;
   let allyHealAmount = 0;
@@ -1449,79 +1523,227 @@ function computeSkillImpactPreview(
   const enemyStatusApplied = new Map<string, number>();
   const selfStatusApplied = new Map<string, number>();
   let detonateMissingStatusId: string | null = null;
-  let maxBreakWeaknessGain = 0;
 
-  const recordEnemyStatus = (statusId: string, stacks: number): void => {
-    if (stacks <= 0) return;
-    const cur = enemyStatusApplied.get(statusId) ?? 0;
-    const next = statusId === 'weakness' ? Math.min(5, cur + stacks) : Math.min(99, cur + stacks);
-    enemyStatusApplied.set(statusId, next);
+  const applyEnemyStatusToSim = (
+    t: TargetPreviewSim,
+    statusId: string,
+    stacks: number,
+  ): void => {
+    if (stacks <= 0 || t.simHp <= 0) return;
+    const cap = statusId === 'weakness' ? 5 : 99;
+    t.statuses.set(statusId, Math.min(cap, (t.statuses.get(statusId) ?? 0) + stacks));
+    t.appliedStatuses.set(
+      statusId,
+      Math.min(cap, (t.appliedStatuses.get(statusId) ?? 0) + stacks),
+    );
   };
 
-  const applyHitToSimTarget = (
-    t: TargetPreviewSim,
-    basePower: number,
-    pierceShield: boolean,
-    isDetonate: boolean,
-  ): number => {
-    const rowBp = resolvePreviewRowWeightBp(t.unit.row, skillTarget, rowTarget, hasLivingFront);
-    const calc = computePreviewSkillDamage({
-      attackerAtk: unit.atk,
-      skillPower: 100,
-      basePower,
-      ...(unit.powerScaleBp !== undefined ? { powerScaleBp: unit.powerScaleBp } : {}),
-      attackElement: skillElement,
-      defenderDef: t.unit.def,
-      defenderElement: t.unit.element,
-      defenderRow: t.unit.row,
-      rowWeightBp: rowBp,
-      defenderCorrodeStacks: t.statuses.get('corrode') ?? 0,
-      defenderVulnerableStacks: t.statuses.get('vulnerable') ?? 0,
-      attackerWeaknessStacks: casterStatuses.get('weakness') ?? 0,
-      attackerClan: unit.clan,
-      ...(skillClan !== undefined ? { skillClan } : {}),
-      attackerHp: simCasterHp,
-      attackerMaxHp: unit.maxHp,
-      attackerEmberStacks: casterStatuses.get('ember') ?? 0,
-      offenseBp: isDetonate ? attackerMods.detonateOffenseBp : attackerMods.offenseBp,
-    });
-    t.totalRawDamage += calc.totalDamage;
-    if (pierceShield) {
-      t.piercingDamage += calc.totalDamage;
-      t.simHp = Math.max(0, t.simHp - calc.totalDamage);
-    } else {
-      const prevShield = t.simShield;
-      const blocked = Math.min(prevShield, calc.totalDamage);
-      t.simShield = prevShield - blocked;
-      const hpDmg = Math.min(t.simHp, calc.totalDamage - blocked);
-      t.simHp -= hpDmg;
-      if (prevShield > 0 && t.simShield === 0) {
-        t.shieldBroken = true;
-        if (attackerMods.breakWeaknessEnemyStacks > 0 && t.simHp > 0) {
-          maxBreakWeaknessGain = Math.max(maxBreakWeaknessGain, attackerMods.breakWeaknessEnemyStacks);
+  const resolvePassiveOnBreakTargets = (
+    passiveDef: SkillDef,
+    brokenTarget: TargetPreviewSim,
+  ): readonly TargetPreviewSim[] => {
+    if (passiveDef.target === 'enemy_all') {
+      return allEnemySims.filter((e) => e.simHp > 0);
+    }
+    if (passiveDef.target === 'enemy_active') {
+      if (brokenTarget.simHp > 0) {
+        return [brokenTarget];
+      }
+      const fallback =
+        (passiveDef.rowTarget === 'back'
+          ? allEnemySims.find((e) => e.simHp > 0 && e.unit.row === 'back')
+          : passiveDef.rowTarget === 'front'
+            ? allEnemySims.find((e) => e.simHp > 0 && e.unit.row === 'front')
+            : undefined) ?? allEnemySims.find((e) => e.simHp > 0);
+      return fallback !== undefined ? [fallback] : [];
+    }
+    return [];
+  };
+
+  const onSimShieldBreak = (
+    brokenTarget: TargetPreviewSim,
+    triggerMods: PreviewAttackerMods,
+    depth: number,
+  ): void => {
+    if (triggerMods.breakWeaknessEnemyStacks > 0 && brokenTarget.simHp > 0) {
+      applyEnemyStatusToSim(brokenTarget, 'weakness', triggerMods.breakWeaknessEnemyStacks);
+    }
+    if (triggerMods.breakWeaknessSelfStacks > 0) {
+      casterStatuses.set(
+        'weakness',
+        Math.min(5, (casterStatuses.get('weakness') ?? 0) + triggerMods.breakWeaknessSelfStacks),
+      );
+    }
+    const nextDepth = depth + 1;
+    if (
+      nextDepth > 2 ||
+      onBreakPassives.length === 0 ||
+      !allEnemySims.some((e) => e.simHp > 0)
+    ) {
+      return;
+    }
+    for (const passiveDef of onBreakPassives) {
+      if (!allEnemySims.some((e) => e.simHp > 0)) {
+        break;
+      }
+      const passiveTargets = resolvePassiveOnBreakTargets(passiveDef, brokenTarget);
+      if (passiveDef.cost.type === 'charge' && unit.charge < passiveDef.cost.amount) {
+        continue;
+      }
+      if (passiveDef.cost.type === 'stacks' && passiveDef.cost.amount > 0) {
+        if (passiveDef.cost.statusId !== undefined && passiveDef.cost.from !== undefined) {
+          const holderStacks =
+            passiveDef.cost.from === 'self'
+              ? (casterStatuses.get(passiveDef.cost.statusId) ?? 0)
+              : (passiveTargets[0]?.statuses.get(passiveDef.cost.statusId) ?? 0);
+          if (holderStacks < passiveDef.cost.amount) {
+            continue;
+          }
+        } else if (unit.charge < passiveDef.cost.amount) {
+          continue;
         }
       }
+      const passiveElement: Element = passiveDef.element ?? unit.element;
+      const passiveMods = resolvePreviewAttackerMods(
+        unit,
+        passiveElement,
+        relics,
+        simConsumedOnce,
+        index,
+      );
+      executeSimStructuredEffects(
+        passiveElement,
+        passiveDef.clan,
+        passiveDef.target,
+        passiveDef.rowTarget,
+        passiveTargets,
+        passiveDef.effects!,
+        passiveMods,
+        nextDepth,
+        false,
+      );
+      if (
+        passiveDef.chargeGain !== undefined &&
+        Number.isFinite(passiveDef.chargeGain) &&
+        passiveDef.chargeGain > 0 &&
+        (casterStatuses.get('charge_lock') ?? 0) === 0
+      ) {
+        chargeGainAmount += clampIntView(passiveDef.chargeGain, 1, 10, 1);
+      }
     }
-    return calc.totalDamage;
   };
 
-  if (effects !== undefined) {
-    for (const eff of effects) {
+  const executeSimStructuredEffects = (
+    activeElement: Element,
+    activeClan: Clan | undefined,
+    activeSkillTarget: SkillTarget,
+    activeRowTarget: 'front' | 'back' | undefined,
+    activeTargets: readonly TargetPreviewSim[],
+    activeEffects: readonly SimSkillEffect[],
+    activeMods: PreviewAttackerMods,
+    depth: number,
+    trackDetonateMissing: boolean,
+  ): void => {
+    let ownDirectDamageClaimed = false;
+    let ownDetonateDamageClaimed = false;
+
+    const applyHitToSimTarget = (
+      t: TargetPreviewSim,
+      basePower: number,
+      pierceShield: boolean,
+      isDetonate: boolean,
+      waveHasLivingFront: boolean,
+    ): number => {
+      if (t.simHp <= 0) {
+        return 0;
+      }
+      const rowBp = resolvePreviewRowWeightBp(
+        t.unit.row,
+        activeSkillTarget,
+        activeRowTarget,
+        waveHasLivingFront,
+      );
+      const hitOnceKeys = isDetonate
+        ? activeMods.detonateDamageOnceKeys
+        : activeMods.directDamageOnceKeys;
+      const alreadyClaimed = isDetonate ? ownDetonateDamageClaimed : ownDirectDamageClaimed;
+      const consumedByPriorCascade =
+        !alreadyClaimed &&
+        hitOnceKeys.length > 0 &&
+        hitOnceKeys.some((k) => simConsumedOnce.has(k));
+      const activeOffenseBp = isDetonate
+        ? consumedByPriorCascade
+          ? activeMods.permanentDetonateOffenseBp
+          : activeMods.detonateOffenseBp
+        : consumedByPriorCascade
+          ? activeMods.permanentOffenseBp
+          : activeMods.offenseBp;
+      if (!consumedByPriorCascade && hitOnceKeys.length > 0) {
+        for (const k of hitOnceKeys) {
+          simConsumedOnce.add(k);
+        }
+        if (isDetonate) {
+          ownDetonateDamageClaimed = true;
+        } else {
+          ownDirectDamageClaimed = true;
+        }
+      }
+      const calc = computePreviewSkillDamage({
+        attackerAtk: unit.atk,
+        skillPower: 100,
+        basePower,
+        ...(unit.powerScaleBp !== undefined ? { powerScaleBp: unit.powerScaleBp } : {}),
+        attackElement: activeElement,
+        defenderDef: t.unit.def,
+        defenderElement: t.unit.element,
+        defenderRow: t.unit.row,
+        rowWeightBp: rowBp,
+        defenderCorrodeStacks: t.statuses.get('corrode') ?? 0,
+        defenderVulnerableStacks: t.statuses.get('vulnerable') ?? 0,
+        attackerWeaknessStacks: casterStatuses.get('weakness') ?? 0,
+        attackerClan: unit.clan,
+        ...(activeClan !== undefined ? { skillClan: activeClan } : {}),
+        attackerHp: simCasterHp,
+        attackerMaxHp: unit.maxHp,
+        attackerEmberStacks: casterStatuses.get('ember') ?? 0,
+        offenseBp: activeOffenseBp,
+      });
+      t.totalRawDamage += calc.totalDamage;
+      if (pierceShield) {
+        t.piercingDamage += calc.totalDamage;
+        t.simHp = Math.max(0, t.simHp - calc.totalDamage);
+      } else {
+        const prevShield = t.simShield;
+        const blocked = Math.min(prevShield, calc.totalDamage);
+        t.simShield = prevShield - blocked;
+        const hpDmg = Math.min(t.simHp, calc.totalDamage - blocked);
+        t.simHp -= hpDmg;
+        if (prevShield > 0 && t.simShield === 0) {
+          t.shieldBroken = true;
+          onSimShieldBreak(t, activeMods, depth);
+        }
+      }
+      return calc.totalDamage;
+    };
+
+    for (const eff of activeEffects) {
       switch (eff.kind) {
         case 'damage': {
           const hits = clampIntView(eff.hits ?? 1, 1, 10, 1);
           const basePower = clampIntView(eff.power, 1, MAX_SAFE_STAT_VIEW, 1);
           const pierceShield = eff.pierceShield === true;
-          for (const t of targetSims) {
+          const waveHasLivingFront = allEnemySims.some((e) => e.simHp > 0 && e.unit.row === 'front');
+          for (const t of activeTargets) {
             for (let h = 0; h < hits; h += 1) {
-              applyHitToSimTarget(t, basePower, pierceShield, false);
+              if (t.simHp <= 0) break;
+              applyHitToSimTarget(t, basePower, pierceShield, false, waveHasLivingFront);
             }
           }
           break;
         }
         case 'strip_shield': {
-          for (const t of targetSims) {
-            if (t.simShield <= 0) continue;
+          for (const t of activeTargets) {
+            if (t.simHp <= 0 || t.simShield <= 0) continue;
             const stripAmt =
               eff.power !== undefined ? scaleSupportAmountView(unit, eff.power) : t.simShield;
             const actual = Math.min(t.simShield, stripAmt);
@@ -1529,12 +1751,7 @@ function computeSkillImpactPreview(
             t.simShield -= actual;
             if (t.simShield === 0) {
               t.shieldBroken = true;
-              if (attackerMods.breakWeaknessEnemyStacks > 0 && t.simHp > 0) {
-                maxBreakWeaknessGain = Math.max(
-                  maxBreakWeaknessGain,
-                  attackerMods.breakWeaknessEnemyStacks,
-                );
-              }
+              onSimShieldBreak(t, activeMods, depth);
             }
           }
           break;
@@ -1542,10 +1759,16 @@ function computeSkillImpactPreview(
         case 'detonate_status': {
           const powerPerStack = clampIntView(eff.powerPerStack, 1, 10000, 1);
           const bonus = eff.bonusEffect ?? 'damage';
+          const waveHasLivingFront = allEnemySims.some((e) => e.simHp > 0 && e.unit.row === 'front');
           if (eff.from === 'self') {
             const stacks = casterStatuses.get(eff.statusId) ?? 0;
             if (stacks <= 0) {
-              detonateMissingStatusId ??= eff.statusId;
+              if (trackDetonateMissing) {
+                detonateMissingStatusId ??= eff.statusId;
+              }
+              break;
+            }
+            if (bonus !== 'shield' && !activeTargets.some((t) => t.simHp > 0)) {
               break;
             }
             const remaining = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
@@ -1555,33 +1778,31 @@ function computeSkillImpactPreview(
               selfShieldGain += scaleSupportAmountView(unit, totalPower);
             } else {
               let detWeakBonus: number | undefined;
-              let maxDetWeak = 0;
-              for (const t of targetSims) {
-                const dealt = applyHitToSimTarget(t, totalPower, false, true);
-                if (dealt > 0 && bonus === 'weakness') {
+              for (const t of activeTargets) {
+                if (t.simHp <= 0) continue;
+                const dealt = applyHitToSimTarget(t, totalPower, false, true, waveHasLivingFront);
+                if (dealt > 0 && bonus === 'weakness' && t.simHp > 0) {
                   if (detWeakBonus === undefined) {
                     detWeakBonus = consumePreviewStatusBonus(
-                      attackerMods.statusBonusEntries,
+                      activeMods.statusBonusEntries,
                       'enemy',
                       'weakness',
                       simConsumedOnce,
                     );
                   }
-                  maxDetWeak = Math.max(
-                    maxDetWeak,
+                  applyEnemyStatusToSim(
+                    t,
+                    'weakness',
                     clampIntView(clampIntView(stacks, 1, 3, 1) + detWeakBonus, 1, 5, 1),
                   );
                 }
-              }
-              if (maxDetWeak > 0) {
-                recordEnemyStatus('weakness', maxDetWeak);
               }
             }
           } else {
             let anyDetonated = false;
             let detWeakBonus: number | undefined;
-            let maxDetWeak = 0;
-            for (const t of targetSims) {
+            for (const t of activeTargets) {
+              if (t.simHp <= 0 && bonus !== 'shield') continue;
               const stacks = t.statuses.get(eff.statusId) ?? 0;
               if (stacks <= 0) continue;
               anyDetonated = true;
@@ -1591,27 +1812,25 @@ function computeSkillImpactPreview(
               if (bonus === 'shield') {
                 selfShieldGain += scaleSupportAmountView(unit, totalPower);
               } else {
-                const dealt = applyHitToSimTarget(t, totalPower, false, true);
-                if (dealt > 0 && bonus === 'weakness') {
+                const dealt = applyHitToSimTarget(t, totalPower, false, true, waveHasLivingFront);
+                if (dealt > 0 && bonus === 'weakness' && t.simHp > 0) {
                   if (detWeakBonus === undefined) {
                     detWeakBonus = consumePreviewStatusBonus(
-                      attackerMods.statusBonusEntries,
+                      activeMods.statusBonusEntries,
                       'enemy',
                       'weakness',
                       simConsumedOnce,
                     );
                   }
-                  maxDetWeak = Math.max(
-                    maxDetWeak,
+                  applyEnemyStatusToSim(
+                    t,
+                    'weakness',
                     clampIntView(clampIntView(stacks, 1, 3, 1) + detWeakBonus, 1, 5, 1),
                   );
                 }
               }
             }
-            if (maxDetWeak > 0) {
-              recordEnemyStatus('weakness', maxDetWeak);
-            }
-            if (!anyDetonated) {
+            if (!anyDetonated && trackDetonateMissing) {
               detonateMissingStatusId ??= eff.statusId;
             }
           }
@@ -1626,7 +1845,9 @@ function computeSkillImpactPreview(
           break;
         }
         case 'gain_charge': {
-          chargeGainAmount += clampIntView(eff.amount, 1, 10, 1);
+          if ((casterStatuses.get('charge_lock') ?? 0) === 0) {
+            chargeGainAmount += clampIntView(eff.amount, 1, 10, 1);
+          }
           break;
         }
         case 'calm_hostility': {
@@ -1638,15 +1859,14 @@ function computeSkillImpactPreview(
         case 'apply_status': {
           const statusSideKey: 'self' | 'enemy' =
             eff.target === 'self' || eff.target === 'ally_all' ? 'self' : 'enemy';
-          const hasRecipient =
-            statusSideKey === 'self'
-              ? true
-              : eff.target === 'enemy_all'
-                ? livingEnemies.length > 0
-                : targetSims.length > 0;
+          const enemyRecipients =
+            statusSideKey === 'enemy'
+              ? (eff.target === 'enemy_all' ? allEnemySims : activeTargets).filter((e) => e.simHp > 0)
+              : [];
+          const hasRecipient = statusSideKey === 'self' ? true : enemyRecipients.length > 0;
           if (!hasRecipient) break;
           const relicBonus = consumePreviewStatusBonus(
-            attackerMods.statusBonusEntries,
+            activeMods.statusBonusEntries,
             statusSideKey,
             eff.statusId,
             simConsumedOnce,
@@ -1662,16 +1882,28 @@ function computeSkillImpactPreview(
               (selfStatusApplied.get(eff.statusId) ?? 0) + stacks,
             );
           } else {
-            const cap = eff.statusId === 'weakness' ? 5 : 99;
-            for (const t of targetSims) {
-              t.statuses.set(eff.statusId, Math.min(cap, (t.statuses.get(eff.statusId) ?? 0) + stacks));
+            for (const r of enemyRecipients) {
+              applyEnemyStatusToSim(r, eff.statusId, stacks);
             }
-            recordEnemyStatus(eff.statusId, stacks);
           }
           break;
         }
       }
     }
+  };
+
+  if (effects !== undefined) {
+    executeSimStructuredEffects(
+      skillElement,
+      skillClan,
+      skillTarget,
+      rowTarget,
+      targetSims,
+      effects,
+      attackerMods,
+      0,
+      true,
+    );
   } else if (legacyEffect === 'shield') {
     selfShieldGain += Math.max(1, legacyPower);
     if (legacyWeakness > 0 && targetSims.length > 0) {
@@ -1681,7 +1913,9 @@ function computeSkillImpactPreview(
         'weakness',
         simConsumedOnce,
       );
-      recordEnemyStatus('weakness', legacyWeakness + weakBonus);
+      for (const t of targetSims) {
+        applyEnemyStatusToSim(t, 'weakness', legacyWeakness + weakBonus);
+      }
     }
   } else if (legacyEffect === 'heal') {
     allyHealAmount += Math.max(1, legacyPower);
@@ -1693,7 +1927,9 @@ function computeSkillImpactPreview(
         'weakness',
         simConsumedOnce,
       );
-      recordEnemyStatus('weakness', Math.max(1, legacyWeakness) + weakBonus);
+      for (const t of targetSims) {
+        applyEnemyStatusToSim(t, 'weakness', Math.max(1, legacyWeakness) + weakBonus);
+      }
     }
   } else if (legacyEffect === 'apply_status' && legacyPower <= 0) {
     if (legacyWeakness > 0 && targetSims.length > 0) {
@@ -1703,10 +1939,13 @@ function computeSkillImpactPreview(
         'weakness',
         simConsumedOnce,
       );
-      recordEnemyStatus('weakness', legacyWeakness + weakBonus);
+      for (const t of targetSims) {
+        applyEnemyStatusToSim(t, 'weakness', legacyWeakness + weakBonus);
+      }
     }
   } else {
     const isStripShield = legacyEffect === 'strip_shield';
+    const legacyBrokenTargets: TargetPreviewSim[] = [];
     for (const t of targetSims) {
       const calc = computePreviewSkillDamage({
         attackerAtk: unit.atk,
@@ -1742,8 +1981,8 @@ function computeSkillImpactPreview(
           t.shieldBroken = true;
         }
       }
-      if (t.shieldBroken && attackerMods.breakWeaknessEnemyStacks > 0 && t.simHp > 0) {
-        maxBreakWeaknessGain = Math.max(maxBreakWeaknessGain, attackerMods.breakWeaknessEnemyStacks);
+      if (t.shieldBroken) {
+        legacyBrokenTargets.push(t);
       }
     }
     if (legacyWeakness > 0 && targetSims.length > 0) {
@@ -1753,12 +1992,22 @@ function computeSkillImpactPreview(
         'weakness',
         simConsumedOnce,
       );
-      recordEnemyStatus('weakness', legacyWeakness + weakBonus);
+      for (const t of targetSims) {
+        applyEnemyStatusToSim(t, 'weakness', legacyWeakness + weakBonus);
+      }
+    }
+    for (const broken of legacyBrokenTargets) {
+      onSimShieldBreak(broken, attackerMods, 0);
     }
   }
 
-  if (maxBreakWeaknessGain > 0) {
-    recordEnemyStatus('weakness', maxBreakWeaknessGain);
+  for (const enemySim of allEnemySims) {
+    for (const [statusId, stacks] of enemySim.appliedStatuses) {
+      const prev = enemyStatusApplied.get(statusId) ?? 0;
+      if (stacks > prev) {
+        enemyStatusApplied.set(statusId, stacks);
+      }
+    }
   }
 
   const anyDamage = targetSims.some((t) => t.totalRawDamage > 0);
@@ -2035,6 +2284,27 @@ function computePlayerDefenseBpView(
   );
 }
 
+function resolveEnemySimActorHpView(
+  actor: CreatureInstance,
+  skillDef: SkillDef,
+): number {
+  const safeHp = safeNonNegInt(actor.hp, 0);
+  if (
+    skillDef.cost?.type !== 'hp_pct' ||
+    !Number.isFinite(actor.maxHp) ||
+    actor.maxHp <= 0
+  ) {
+    return safeHp;
+  }
+  const clampedBp = clampIntView(skillDef.cost.amount, 0, BP_UNIT_VIEW, 0);
+  if (clampedBp <= 0) {
+    return safeHp;
+  }
+  const safeMaxHp = clampIntView(actor.maxHp, 1, MAX_SAFE_STAT_VIEW, 1);
+  const hpCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / BP_UNIT_VIEW));
+  return safeHp > hpCost ? safeHp - hpCost : safeHp;
+}
+
 function estimateEnemyStructuredDamageView(
   actor: CreatureInstance,
   skillDef: SkillDef,
@@ -2047,6 +2317,7 @@ function estimateEnemyStructuredDamageView(
     readonly extraDefenderVulnerable?: number;
     readonly detonateTargetOverride?: CreatureInstance;
     readonly applyPreDamageStatuses?: boolean;
+    readonly skipHpPctRecoil?: boolean;
   },
 ): number {
   const effects = skillDef.effects;
@@ -2056,7 +2327,11 @@ function estimateEnemyStructuredDamageView(
   const skillElement: Element = skillDef.element ?? actor.element;
   const skillClan: Clan | undefined = skillDef.clan;
   const attackerWeakness = clampIntView(actor.weakness, 0, 5, 0);
-  const attackerEmber = readClampedStatusStacks(actor, 'ember', MAX_EMBER_DAMAGE_STACKS_VIEW);
+  const simActorHp =
+    options?.skipHpPctRecoil === true
+      ? safeNonNegInt(actor.hp, 0)
+      : resolveEnemySimActorHpView(actor, skillDef);
+  let attackerEmber = readClampedStatusStacks(actor, 'ember', MAX_EMBER_DAMAGE_STACKS_VIEW);
   let defCorrode = Math.min(
     MAX_CORRODE_STACKS_VIEW,
     readClampedStatusStacks(defender, 'corrode', MAX_CORRODE_STACKS_VIEW) +
@@ -2104,7 +2379,7 @@ function estimateEnemyStructuredDamageView(
         attackerWeaknessStacks: attackerWeakness,
         attackerClan: actor.clan,
         ...(skillClan !== undefined ? { skillClan } : {}),
-        attackerHp: actor.hp,
+        attackerHp: simActorHp,
         attackerMaxHp: actor.maxHp,
         attackerEmberStacks: attackerEmber,
         defenseBp,
@@ -2114,6 +2389,13 @@ function estimateEnemyStructuredDamageView(
       const holder = eff.from === 'self' ? actor : (options?.detonateTargetOverride ?? defender);
       const stacks = readClampedStatusStacks(holder, eff.statusId, MAX_CORRODE_STACKS_VIEW);
       if (stacks > 0) {
+        if (options?.applyPreDamageStatuses === true) {
+          if (eff.from === 'self' && eff.statusId === 'ember') {
+            attackerEmber = eff.consumeAll ? 0 : Math.max(0, attackerEmber - 1);
+          } else if (eff.from === 'target' && eff.statusId === 'corrode') {
+            defCorrode = eff.consumeAll ? 0 : Math.max(0, defCorrode - 1);
+          }
+        }
         const detPower = stacks * Math.max(1, Math.floor(eff.powerPerStack));
         const detDmg = computePreviewSkillDamage({
           attackerAtk: actor.atk,
@@ -2130,7 +2412,7 @@ function estimateEnemyStructuredDamageView(
           attackerWeaknessStacks: attackerWeakness,
           attackerClan: actor.clan,
           ...(skillClan !== undefined ? { skillClan } : {}),
-          attackerHp: actor.hp,
+          attackerHp: simActorHp,
           attackerMaxHp: actor.maxHp,
           attackerEmberStacks: attackerEmber,
           defenseBp,
@@ -2528,7 +2810,20 @@ function computeUnitSwitchForecast(
           fromDefender.row,
           FRONT_ROW_DAMAGE_BP_VIEW,
         );
-        if (estFrom > 0 && rawDamage === estFrom) {
+        const matchesLiveExact =
+          estFrom > 0 &&
+          (rawDamage === estFrom ||
+            rawDamage ===
+              estimateEnemyStructuredDamageView(
+                actor,
+                skillDef,
+                fromDefender,
+                defenseBp,
+                fromDefender.row,
+                FRONT_ROW_DAMAGE_BP_VIEW,
+                { applyPreDamageStatuses: true },
+              ));
+        if (matchesLiveExact) {
           const estExact = estimateEnemyStructuredDamageView(
             actor,
             skillDef,
@@ -2544,6 +2839,36 @@ function computeUnitSwitchForecast(
           );
           if (estExact > 0) {
             return estExact;
+          }
+        }
+        if (skillDef.cost?.type === 'hp_pct') {
+          const estFromPreRecoil = estimateEnemyStructuredDamageView(
+            actor,
+            skillDef,
+            fromDefender,
+            defenseBp,
+            fromDefender.row,
+            FRONT_ROW_DAMAGE_BP_VIEW,
+            { skipHpPctRecoil: true },
+          );
+          if (estFromPreRecoil > 0 && rawDamage === estFromPreRecoil) {
+            const estPreRecoilTo = estimateEnemyStructuredDamageView(
+              actor,
+              skillDef,
+              toDefender,
+              defenseBp,
+              toRow,
+              targetRowWeightBp,
+              {
+                extraDefenderCorrode: extraToCorrode,
+                extraDefenderVulnerable: extraToVuln,
+                applyPreDamageStatuses: true,
+                skipHpPctRecoil: true,
+              },
+            );
+            if (estPreRecoilTo > 0) {
+              return estPreRecoilTo;
+            }
           }
         }
         if (estFrom > 0) {
@@ -2761,6 +3086,7 @@ function computeUnitSwitchForecast(
             )
           : 0;
       const isLiveExact = estFrom > 0 && rawDamage === estFrom;
+      const simEchoActorHp = resolveEnemySimActorHpView(actor, skillDef);
 
       const simTargets = targets.map((t) => ({
         unit: t.unit,
@@ -2853,7 +3179,7 @@ function computeUnitSwitchForecast(
               attackerWeaknessStacks: attackerWeakness,
               attackerClan: actor.clan,
               ...(skillClan !== undefined ? { skillClan } : {}),
-              attackerHp: actor.hp,
+              attackerHp: simEchoActorHp,
               attackerMaxHp: actor.maxHp,
               attackerEmberStacks: attackerEmber,
               defenseBp,
