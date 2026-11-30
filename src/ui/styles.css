@@ -484,7 +484,7 @@
   position: absolute;
   top: calc(var(--nc-topbar-h) + 10px);
   right: var(--nc-safe-pad);
-  width: 188px;
+  width: 204px;
   padding: 8px 9px;
   display: flex;
   flex-direction: column;
@@ -4344,12 +4344,13 @@
   }
 
   .nc-floor-telemetry {
-    gap: 2px 3px;
+    gap: 2px;
     padding-top: 3px;
   }
 
   .nc-floor-chip {
-    padding: 0 4px;
+    padding: 0 3px;
+    letter-spacing: -0.02em;
   }
 
   .nc-bottom-region {
@@ -4459,6 +4460,11 @@
     line-clamp: 1;
   }
 
+  .nc-skill-popover--has-impact.nc-skill-popover--blocked.nc-skill-popover--impact-compact .nc-skill-pop-desc {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
   .nc-skill-popover--has-impact .nc-skill-pop-desc {
     line-height: 1.28;
     -webkit-line-clamp: 2;
@@ -4511,6 +4517,7 @@
 
   .nc-codex-detail-pane::after {
     margin: auto -12px -10px;
+    height: 14px;
   }
 
   .nc-detail-hero {
@@ -4549,7 +4556,11 @@
   }
 
   .nc-detail-section {
-    gap: 3px;
+    gap: 2px;
+  }
+
+  .nc-detail-section-title {
+    line-height: 1.25;
   }
 
   .nc-codex-acq-box {
@@ -4571,9 +4582,18 @@
     gap: 1px;
   }
 
+  .nc-codex-stat-label,
+  .nc-codex-stat-val {
+    line-height: 1.2;
+  }
+
   .nc-codex-playstyle-card {
     padding: 5px 8px;
     gap: 2px;
+  }
+
+  .nc-codex-playstyle-title {
+    line-height: 1.2;
   }
 
   .nc-codex-playstyle-text {
@@ -4581,8 +4601,8 @@
   }
 
   .nc-codex-weakness-note {
-    padding-top: 2px;
-    line-height: 1.3;
+    padding-top: 1px;
+    line-height: 1.24;
   }
 
   .nc-codex-skill-list {
@@ -4590,12 +4610,16 @@
   }
 
   .nc-codex-skill-card {
-    padding: 5px 8px;
-    gap: 2px;
+    padding: 4px 8px;
+    gap: 1px;
+  }
+
+  .nc-codex-skill-head {
+    line-height: 1.22;
   }
 
   .nc-codex-skill-desc {
-    line-height: 1.32;
+    line-height: 1.26;
   }
 }
 
@@ -5073,9 +5097,19 @@
   }
 
   .nc-settlement-card {
-    width: min(840px, 90%);
-    padding: 26px 32px;
-    gap: 18px;
+    width: min(860px, 100%);
+    padding: 24px 28px;
+    gap: 16px;
+  }
+
+  .nc-settlement-bound-list {
+    gap: 10px;
+  }
+
+  .nc-settlement-beast-chip {
+    min-width: 196px;
+    padding: 8px 12px;
+    gap: 10px;
   }
 
   .nc-shrine-modal {
