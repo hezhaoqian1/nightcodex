@@ -2907,16 +2907,46 @@ function resolveSpeedOrderedBattleTurn(
 
     const livingPartyCount = partyMembers.filter((member) => member.hp > 0).length;
     const effectiveCooldowns = mergeActiveCooldowns(battle.skillCooldowns, newlyAppliedCooldowns);
-    const spec = selectEnemySkill(
-      enemy,
-      enemies,
-      activeMember,
-      livingPartyCount,
-      effectiveCooldowns,
-      content,
-      partyMembers,
-      relicProfile.defenseBp,
-    );
+    // R16 1.1: During `switch_active`, honor each enemy's turn-start telegraphed intent whenever
+    // that skill is still owned and legal for the enemy against the current target; fall back to
+    // `selectEnemySkill` only when the telegraphed intent is absent, unowned, or no longer legal.
+    let spec: SkillSpec | undefined;
+    if (playerAction.kind === 'switch_active' && Array.isArray(battle.enemyIntents)) {
+      const telegraphedIntent = battle.enemyIntents.find(
+        (intent) => intent !== undefined && intent !== null && intent.actorUid === enemy.uid,
+      );
+      if (telegraphedIntent !== undefined) {
+        const ownsTelegraphedSkill =
+          enemy.skillIds.length > 0
+            ? enemy.skillIds.includes(telegraphedIntent.skillId)
+            : telegraphedIntent.skillId === DEFAULT_SKILL_ID;
+        if (ownsTelegraphedSkill) {
+          const telegraphedSpec = resolveSkillSpecById(enemy, telegraphedIntent.skillId, content);
+          const telegraphedTarget = resolveEnemyPrimaryTargetForSpec(
+            partyMembers,
+            activeMember,
+            telegraphedSpec,
+          ).target;
+          if (
+            isSkillLegalForUnit(enemy, telegraphedSpec, effectiveCooldowns, telegraphedTarget)
+          ) {
+            spec = telegraphedSpec;
+          }
+        }
+      }
+    }
+    if (spec === undefined) {
+      spec = selectEnemySkill(
+        enemy,
+        enemies,
+        activeMember,
+        livingPartyCount,
+        effectiveCooldowns,
+        content,
+        partyMembers,
+        relicProfile.defenseBp,
+      );
+    }
     const resolvedEnemyTarget = resolveEnemyPrimaryTargetForSpec(partyMembers, activeMember, spec);
     const enemyPrimaryTargetIdx =
       resolvedEnemyTarget.targetIdx >= 0 ? resolvedEnemyTarget.targetIdx : activeIndex;

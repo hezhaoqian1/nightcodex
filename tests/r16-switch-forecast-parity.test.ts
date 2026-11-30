@@ -1,0 +1,1493 @@
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import { buildEnemyIntents } from '../src/sim/battle/combat';
+import {
+  createRun,
+  step,
+  type CreatureInstance,
+  type Direction,
+  type RelicInstance,
+  type RunState,
+} from '../src/sim/index';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+
+const DIRS: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+  { dir: 'up', dx: 0, dy: -1 },
+  { dir: 'down', dx: 0, dy: 1 },
+  { dir: 'left', dx: -1, dy: 0 },
+  { dir: 'right', dx: 1, dy: 0 },
+];
+
+function startRealBattle(
+  seed: number,
+  starterParty: readonly { readonly speciesId: string }[],
+): RunState {
+  let state = createRun(seed, { starterParty, content: CONTENT_PACK, maxFloors: 5 });
+  for (let steps = 0; steps < 100 && state.phase !== 'battle'; steps += 1) {
+    const { width, height, tiles, playerPos, encounters } = state.dungeon;
+    const targets = new Set(
+      encounters.filter((e) => !e.resolved).map((e) => `${e.pos.x},${e.pos.y}`),
+    );
+    const visited = new Set<string>([`${playerPos.x},${playerPos.y}`]);
+    const queue: Array<{ x: number; y: number; firstDir: Direction | null }> = [
+      { x: playerPos.x, y: playerPos.y, firstDir: null },
+    ];
+    let chosenDir: Direction | null = null;
+    while (queue.length > 0 && chosenDir === null) {
+      const cur = queue.shift()!;
+      for (const d of DIRS) {
+        const nx = cur.x + d.dx;
+        const ny = cur.y + d.dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const key = `${nx},${ny}`;
+        if (visited.has(key) || tiles[ny * width + nx] === 'wall') continue;
+        visited.add(key);
+        const firstDir = cur.firstDir ?? d.dir;
+        if (targets.has(key)) {
+          chosenDir = firstDir;
+          break;
+        }
+        queue.push({ x: nx, y: ny, firstDir });
+      }
+    }
+    if (chosenDir === null) break;
+    state = step(state, { type: 'move', dir: chosenDir }, CONTENT_PACK);
+  }
+  if (state.phase !== 'battle' || state.battle === null) {
+    throw new Error('Failed to enter battle');
+  }
+  return state;
+}
+
+function makeLiveBattle(
+  base: RunState,
+  opts: {
+    readonly activeIndex: number;
+    readonly members: readonly CreatureInstance[];
+    readonly enemies: readonly CreatureInstance[];
+    readonly relics?: readonly RelicInstance[];
+  },
+): RunState {
+  const activePlayer = opts.members[opts.activeIndex];
+  const livingPartyCount = opts.members.filter((m) => m.hp > 0).length;
+  const enemyIntents = buildEnemyIntents(
+    opts.enemies,
+    activePlayer,
+    1,
+    CONTENT_PACK,
+    {},
+    livingPartyCount,
+    opts.members,
+  );
+  return {
+    ...base,
+    relics: opts.relics ?? [],
+    party: {
+      ...base.party,
+      activeIndex: opts.activeIndex,
+      members: opts.members,
+    },
+    battle: {
+      ...base.battle!,
+      turn: 1,
+      enemies: opts.enemies,
+      enemyIntents,
+      skillCooldowns: {},
+      triggeredOnceKeys: [],
+      pactTargetUid: opts.enemies.find((e) => e.hp > 0)?.uid ?? null,
+    },
+  };
+}
+
+function makeAlly(
+  template: CreatureInstance,
+  overrides: Partial<CreatureInstance>,
+): CreatureInstance {
+  return {
+    ...template,
+    element: 'earth',
+    clan: 'seal',
+    row: 'front',
+    hp: 100,
+    maxHp: 100,
+    shield: 0,
+    atk: 14,
+    def: 10,
+    spd: 16,
+    charge: 1,
+    maxCharge: 4,
+    weakness: 0,
+    skillIds: ['uni_stone_step'],
+    affixes: [],
+    statuses: [],
+    ...overrides,
+  };
+}
+
+function makeEnemy(
+  template: CreatureInstance,
+  overrides: Partial<CreatureInstance>,
+): CreatureInstance {
+  return {
+    ...template,
+    element: 'earth',
+    clan: 'seal',
+    row: 'front',
+    hp: 80,
+    maxHp: 80,
+    shield: 0,
+    atk: 16,
+    def: 10,
+    spd: 8,
+    charge: 1,
+    maxCharge: 4,
+    weakness: 0,
+    skillIds: ['uni_stone_step'],
+    affixes: [],
+    statuses: [],
+    powerScaleBp: 10000,
+    ...overrides,
+  };
+}
+
+const baseBattle = startRealBattle(42, [
+  { speciesId: 'echo_eave' },
+  { speciesId: 'corrode_moss' },
+  { speciesId: 'ember_candle' },
+]);
+
+// =============================================================================
+// R16 Bug 1.1 [P1]: Slower enemy honors turn-start telegraphed intent after switch_active
+// =============================================================================
+
+describe('R16 1.1 [P1]: slower enemy honors turn-start telegraphed intent after switch_active', () => {
+  it('1.1a: slower enemy keeps telegraphed uni_stone_step instead of switching to corrode_rend strip_shield against shielded bench ally', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_11_active',
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+      def: 10,
+      spd: 16,
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_11_bench',
+      row: 'back',
+      hp: 10,
+      maxHp: 80,
+      shield: 20, // Fully blocks uni_stone_step (~16 dmg), would be stripped & KO'd if enemy pivoted to corrode_rend!
+      def: 10,
+      spd: 10,
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_11_lock',
+      element: 'earth',
+      atk: 14,
+      def: 10,
+      spd: 8,
+      skillIds: ['uni_stone_step', 'corrode_rend'],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foe],
+    });
+
+    // At turn start against unshielded m0, enemy telegraphs uni_stone_step (not corrode_rend).
+    expect(state.battle!.enemyIntents[0]?.skillId).toBe('uni_stone_step');
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedNetDamage).toBe(0);
+    expect(fc!.lethalRisk).toBe(false);
+
+    // Live step() MUST honor telegraphed uni_stone_step (NOT pivot to corrode_rend strip_shield + KO)!
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === foe.uid && ev.skillId === 'uni_stone_step',
+      ),
+    ).toBe(true);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === foe.uid && ev.skillId === 'corrode_rend',
+      ),
+    ).toBe(false);
+    expect(after.party.members[1]!.hp).toBe(10);
+  });
+
+  it('1.1b: slower enemy cleanly falls back to selectEnemySkill when telegraphed stacks-cost skill becomes illegal on switched-in ally', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_11b_active',
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      spd: 16,
+      statuses: [{ id: 'corrode', stacks: 2, duration: 3 }],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_11b_bench',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      spd: 10,
+      statuses: [], // 0 corrode -> corrode_bloom (cost: 2 target corrode) is ILLEGAL!
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_11b_fallback',
+      element: 'wood',
+      clan: 'corrode',
+      spd: 8,
+      skillIds: ['corrode_bloom', 'uni_stone_step'],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foe],
+    });
+    expect(state.battle!.enemyIntents[0]?.skillId).toBe('corrode_bloom');
+
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === foe.uid && ev.skillId === 'uni_stone_step',
+      ),
+    ).toBe(true);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === foe.uid && ev.skillId === 'corrode_bloom',
+      ),
+    ).toBe(false);
+  });
+
+  it('1.1c: slower enemy falls back from hp_pct telegraphed intent when outgoing pending_echo drops enemy HP <= hpCost', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_11c_active',
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      spd: 16,
+      statuses: [{ id: 'pending_echo', stacks: 12, duration: 1 }],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_11c_bench',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      spd: 10,
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_11c_hp_pct',
+      element: 'fire',
+      clan: 'ember',
+      hp: 20,
+      maxHp: 100, // ember_sear costs 10 HP; after 12 pending_echo -> 8 HP <= 10 -> illegal!
+      spd: 8,
+      skillIds: ['ember_sear', 'uni_stone_step'],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foe],
+    });
+    expect(state.battle!.enemyIntents[0]?.skillId).toBe('ember_sear');
+
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === foe.uid && ev.skillId === 'uni_stone_step',
+      ),
+    ).toBe(true);
+    expect(after.battle!.enemies[0]!.hp).toBe(8);
+  });
+});
+
+// =============================================================================
+// R16 Bug 1.2 [P1]: Piercing vs shieldable split uses benchUnit's own statuses, not activeMember's
+// =============================================================================
+
+describe('R16 1.2 [P1]: mixed pierceShield + detonate_status split uses incoming bench unit stacks', () => {
+  it('1.2a: active corrode:4 vs bench corrode:0 shield:20 hp:20 under corrode_gall predicts exact piercing KO matching step()', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_12a_active',
+      element: 'earth',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      def: 10,
+      spd: 16,
+      statuses: [{ id: 'corrode', stacks: 4, duration: 3 }],
+    });
+    const m1Probe = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_12a_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      shield: 20,
+      def: 10,
+      spd: 10,
+      statuses: [],
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_12a_gall',
+      speciesId: 'corrode_thorn',
+      element: 'wood', // Wood counters Earth 1.35x -> piercing hit = exact 20!
+      clan: 'corrode',
+      atk: 17,
+      def: 10,
+      spd: 8,
+      charge: 1,
+      skillIds: ['corrode_gall'],
+    });
+
+    const probeState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1Probe],
+      enemies: [foe],
+    });
+    const afterProbe = step(probeState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualHpLoss = m1Probe.hp - afterProbe.party.members[1]!.hp;
+    expect(actualHpLoss).toBe(20);
+    expect(afterProbe.party.members[1]!.shield).toBe(20); // 100% pierced!
+
+    const lethalState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, { ...m1Probe, hp: actualHpLoss }],
+      enemies: [foe],
+    });
+    const vm = projectRunStateToViewModel(lethalState, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedIncomingDamage).toBe(20);
+    expect(fc!.estimatedNetDamage).toBe(20);
+    expect(fc!.lethalRisk).toBe(true);
+    expect(findForbiddenTerm(fc!.tooltip)).toBeNull();
+
+    const afterLethal = step(lethalState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterLethal.party.members[1]!.hp).toBe(0);
+  });
+
+  it('1.2b: active corrode:0 vs bench corrode:4 shield:20 hp:80 under corrode_gall predicts exact net damage (including 3-stack EOT corrode) matching step()', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_12b_active',
+      element: 'earth',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      def: 10,
+      spd: 16,
+      statuses: [],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_12b_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      shield: 20,
+      def: 10,
+      spd: 10,
+      statuses: [{ id: 'corrode', stacks: 4, duration: 3 }],
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_12b_gall',
+      speciesId: 'corrode_thorn',
+      element: 'wood',
+      clan: 'corrode',
+      atk: 17,
+      def: 10,
+      spd: 8,
+      charge: 1,
+      skillIds: ['corrode_gall'],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foe],
+    });
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualHpLoss = m1.hp - after.party.members[1]!.hp;
+    const actualShieldBlocked = m1.shield - after.party.members[1]!.shield;
+    expect(actualShieldBlocked).toBe(20);
+    expect(actualHpLoss).toBeGreaterThan(20); // exact piercing + (detonate - 20 shield) + 7 EOT corrode (3 stacks)
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+    expect(fc!.estimatedIncomingDamage).toBe(actualHpLoss + actualShieldBlocked);
+    expect(fc!.lethalRisk).toBe(false);
+
+    // Exact lethal HP threshold matches live step() KO!
+    const lethalState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, { ...m1, hp: actualHpLoss }],
+      enemies: [foe],
+    });
+    const lethalVm = projectRunStateToViewModel(lethalState, { content: CONTENT_PACK });
+    expect(lethalVm.party[1]?.switchForecast?.lethalRisk).toBe(true);
+    const afterLethal = step(lethalState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterLethal.party.members[1]!.hp).toBe(0);
+  });
+
+  it('1.2c: corrode_gall with bench shield exceeding detonate damage (shield: 45) computes exact piercing damage & remaining shield for EOT corrode without proportional rounding drift', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_12c_active',
+      element: 'fire',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      def: 10,
+      spd: 16,
+      statuses: [],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_12c_bench',
+      element: 'fire', // neutral vs wood
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      shield: 45, // larger than detonate (~29) + EOT corrode (7) -> only piercing hits HP!
+      def: 10,
+      spd: 10,
+      statuses: [{ id: 'corrode', stacks: 4, duration: 3 }],
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_12c_gall',
+      element: 'wood',
+      clan: 'corrode',
+      atk: 20,
+      def: 10,
+      spd: 8,
+      charge: 1,
+      skillIds: ['corrode_gall'],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foe],
+    });
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualHpLoss = m1.hp - after.party.members[1]!.hp;
+    const actualShieldBlocked = m1.shield - after.party.members[1]!.shield;
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+    expect(fc!.estimatedIncomingDamage).toBe(actualHpLoss + actualShieldBlocked);
+  });
+});
+
+// =============================================================================
+// R16 Bug 1.3 [P1]: Multi-enemy mid-turn status application feeds slower enemy's detonate_status
+// =============================================================================
+
+describe('R16 1.3 [P1]: multi-enemy mid-turn status application feeds slower enemy detonate_status', () => {
+  it('1.3a: Enemy 1 (spd 12, corrode_rend) applies corrode:1 before Enemy 2 (spd 8, corrode_gall) detonates it (both unshielded & shielded bench)', () => {
+    for (const benchShield of [0, 35] as const) {
+      const m0 = makeAlly(baseBattle.party.members[0]!, {
+        uid: `ally_13a_active_${benchShield}`,
+        element: 'fire',
+        row: 'front',
+        hp: 100,
+        maxHp: 100,
+        def: 10,
+        spd: 16,
+        statuses: [],
+      });
+      const m1 = makeAlly(baseBattle.party.members[1]!, {
+        uid: `ally_13a_bench_${benchShield}`,
+        element: 'fire',
+        row: 'back',
+        hp: 100,
+        maxHp: 100,
+        shield: benchShield,
+        def: 10,
+        spd: 10,
+        statuses: [],
+      });
+      const foe1 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+        uid: `foe_13a_rend_${benchShield}`,
+        element: 'metal',
+        clan: 'corrode',
+        row: 'front',
+        atk: 16,
+        def: 10,
+        spd: 12,
+        charge: 1,
+        skillIds: ['corrode_rend'], // strip 14 + 13 metal dmg + corrode:1
+      });
+      const foe2 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+        uid: `foe_13a_gall_${benchShield}`,
+        element: 'wood',
+        clan: 'corrode',
+        row: 'back',
+        atk: 16,
+        def: 10,
+        spd: 8,
+        charge: 1,
+        skillIds: ['corrode_gall'], // 11 pierce + detonate corrode:1 (shieldable!)
+      });
+
+      const state = makeLiveBattle(baseBattle, {
+        activeIndex: 0,
+        members: [m0, m1],
+        enemies: [foe1, foe2],
+      });
+      const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      const actualHpLoss = m1.hp - after.party.members[1]!.hp;
+      const actualAttackDamage = after.lastEvents.reduce(
+        (sum, ev) =>
+          ev.type === 'attack_resolved' && ev.targetUid === m1.uid
+            ? sum + ev.damage + ev.blockedByShield
+            : sum,
+        0,
+      );
+      expect(actualHpLoss).toBeGreaterThan(0);
+
+      const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+      const fc = vm.party[1]?.switchForecast;
+      expect(fc).toBeDefined();
+      expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+      expect(fc!.estimatedIncomingDamage).toBe(actualAttackDamage);
+
+      // Exact lethal threshold parity!
+      const lethalState = makeLiveBattle(baseBattle, {
+        activeIndex: 0,
+        members: [m0, { ...m1, hp: actualHpLoss }],
+        enemies: [foe1, foe2],
+      });
+      const lethalVm = projectRunStateToViewModel(lethalState, { content: CONTENT_PACK });
+      expect(lethalVm.party[1]?.switchForecast?.lethalRisk).toBe(true);
+      expect(step(lethalState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK).party.members[1]!.hp).toBe(0);
+    }
+  });
+
+  it('1.3b: Enemy 1 (spd 12, echo_drip) applies echo:2 before Enemy 2 (spd 8, echo_shatter with 0 turn-start estimatedDamage) detonates echo:2 on switched-in bench', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_13b_active',
+      element: 'earth',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      def: 10,
+      spd: 16,
+      statuses: [],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_13b_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      def: 10,
+      spd: 10,
+      statuses: [],
+    });
+    const foe1 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_13b_drip',
+      element: 'water',
+      clan: 'echo',
+      row: 'front',
+      atk: 14,
+      def: 10,
+      spd: 12,
+      charge: 1,
+      skillIds: ['echo_drip'], // 2x6 dmg + 40% echo + apply echo:2
+    });
+    const foe2 = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_13b_shatter',
+      element: 'metal',
+      clan: 'echo',
+      row: 'back',
+      atk: 16,
+      def: 10,
+      spd: 8,
+      charge: 2,
+      skillIds: ['echo_shatter'], // cost 2 charge, detonate echo (0 estimatedDamage on m0!)
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foe1, foe2],
+    });
+    expect(state.battle!.enemyIntents[1]?.skillId).toBe('echo_shatter');
+    expect(state.battle!.enemyIntents[1]?.estimatedDamage).toBe(0);
+
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualHpLoss = m1.hp - after.party.members[1]!.hp;
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+    expect(fc!.estimatedIncomingDamage).toBe(actualHpLoss);
+  });
+});
+
+// =============================================================================
+// R16 Bug 1.4 [P1]: Outgoing active's pending_echo discharge on switch_active
+// =============================================================================
+
+describe('R16 1.4 [P1]: outgoing active pending_echo discharge on switch_active KOs slower front enemy', () => {
+  it('1.4a: outgoing active pending_echo KOs slower front enemy before its attack and EOT pending_echo discharge', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_14a_active',
+      clan: 'echo',
+      element: 'metal',
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      spd: 16,
+      statuses: [{ id: 'pending_echo', stacks: 30, duration: 1 }],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_14a_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 15,
+      maxHp: 80,
+      shield: 0,
+      spd: 10,
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_14a_doomed',
+      element: 'earth',
+      hp: 20,
+      maxHp: 80,
+      shield: 5, // 30 pending_echo breaks 5 shield + deals 25 >= 20 HP -> KO!
+      atk: 20,
+      spd: 8,
+      skillIds: ['uni_stone_step'],
+      statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foe],
+    });
+
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.phase).toBe('explore'); // Battle won from switch-out echo KO!
+    const actualHpLoss = m1.hp - after.party.members[1]!.hp;
+    // Note: post-battle recovery heals +10% if wounded, so verify zero attack_resolved targeting m1!
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.targetUid === m1.uid,
+      ),
+    ).toBe(false);
+    expect(actualHpLoss).toBeLessThanOrEqual(0);
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedIncomingDamage).toBe(0);
+    expect(fc!.estimatedNetDamage).toBe(0);
+    expect(fc!.lethalRisk).toBe(false);
+  });
+
+  it('1.4b: echo_ratio_bonus relic amplifies outgoing pending_echo to KO slower front enemy while second enemy still acts', () => {
+    const echoRelic = CONTENT_PACK.relics.find((r) =>
+      r.effects?.some((tr) => tr.hook === 'on_turn_end' && tr.op.op === 'add_damage_bp'),
+    );
+    expect(echoRelic).toBeDefined();
+
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_14b_active',
+      clan: 'echo',
+      element: 'metal',
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      spd: 16,
+      statuses: [{ id: 'pending_echo', stacks: 20, duration: 1 }],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_14b_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+      spd: 10,
+    });
+    const foeFront = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_14b_front',
+      element: 'earth',
+      row: 'front',
+      hp: 25, // Survives raw 20, dies to relic-amplified echo (>= 26)!
+      maxHp: 80,
+      shield: 0,
+      atk: 20,
+      spd: 8,
+      skillIds: ['uni_stone_step'],
+    });
+    const foeBack = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_14b_back',
+      element: 'earth',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+      atk: 12,
+      spd: 6,
+      skillIds: ['uni_stone_step'],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foeFront, foeBack],
+      relics: [{ id: echoRelic!.id, active: true, charges: 0, maxCharges: 0, triggeredCount: 0 }],
+    });
+
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.battle!.enemies[0]!.hp).toBe(0);
+    const actualHpLoss = m1.hp - after.party.members[1]!.hp;
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+    expect(fc!.estimatedIncomingDamage).toBe(actualHpLoss);
+  });
+
+  it('1.4c: outgoing pending_echo breaking enemy shield triggers outgoing on_break uni_root_crack and KOs slower front enemy', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_14c_active',
+      element: 'wood',
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      atk: 16,
+      spd: 16,
+      skillIds: ['uni_stone_step', 'uni_root_crack'],
+      statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_14c_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      spd: 10,
+    });
+    const foeFront = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_14c_front',
+      element: 'earth',
+      row: 'front',
+      hp: 8,
+      maxHp: 80,
+      shield: 10, // pending_echo:10 breaks shield -> uni_root_crack (10 wood dmg vs earth) KOs 8 HP foe!
+      atk: 20,
+      spd: 8,
+      skillIds: ['uni_stone_step'],
+    });
+    const foeBack = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_14c_back',
+      element: 'earth',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      shield: 0,
+      atk: 12,
+      spd: 6,
+      skillIds: ['uni_stone_step'],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foeFront, foeBack],
+    });
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.battle!.enemies[0]!.hp).toBe(0);
+    const actualHpLoss = m1.hp - after.party.members[1]!.hp;
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    expect(vm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualHpLoss);
+  });
+});
+
+// =============================================================================
+// R16 Bug 1.5 [P1]: Enemy mid-turn shield/heal/recoil before EOT corrode survival check
+// =============================================================================
+
+describe('R16 1.5 [P1]: enemy mid-turn shield, heal, and hp_pct recoil update EOT corrode survival check', () => {
+  it('1.5a: enemy (hp:5, shield:0, corrode:4, pending_echo:20) casting uni_stone_step (+8 shield) survives EOT corrode (12 <= 5+8) and discharges pending_echo:20', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_15a_active',
+      element: 'earth',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      def: 10,
+      spd: 16,
+    });
+    const m1Probe = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_15a_bench',
+      element: 'water', // Earth counters Water 1.35x
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      def: 8,
+      spd: 10,
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_15a_shield_save',
+      element: 'earth',
+      hp: 5,
+      maxHp: 80,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 8,
+      skillIds: ['uni_stone_step'], // +8 shield -> survives 4*3=12 corrode with 1 HP -> discharges pending_echo:20!
+      statuses: [
+        { id: 'corrode', stacks: 4, duration: 3 },
+        { id: 'pending_echo', stacks: 20, duration: 1 },
+      ],
+    });
+
+    const probeState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1Probe],
+      enemies: [foe],
+    });
+    const afterProbe = step(probeState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterProbe.battle!.enemies[0]!.hp).toBe(1);
+    const actualHpLoss = m1Probe.hp - afterProbe.party.members[1]!.hp;
+    expect(
+      afterProbe.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_discharge' && ev.damage === 20,
+      ),
+    ).toBe(true);
+
+    const lethalState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, { ...m1Probe, hp: actualHpLoss }],
+      enemies: [foe],
+    });
+    const vm = projectRunStateToViewModel(lethalState, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedIncomingDamage).toBe(actualHpLoss);
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+    expect(fc!.lethalRisk).toBe(true);
+
+    const afterLethal = step(lethalState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterLethal.party.members[1]!.hp).toBe(0);
+  });
+
+  it('1.5b: enemy (hp:5, shield:0, corrode:4, pending_echo:20) casting targetSide:enemy heal (echo_lullaby +16 HP) survives EOT corrode and discharges pending_echo:20', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_15b_active',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      spd: 16,
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_15b_bench',
+      row: 'back',
+      hp: 20,
+      maxHp: 100,
+      shield: 0,
+      spd: 10,
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_15b_heal_save',
+      element: 'water',
+      clan: 'echo',
+      hp: 5,
+      maxHp: 80,
+      shield: 0,
+      spd: 8,
+      skillIds: ['echo_lullaby'], // targetSide: 'enemy', heal 16 -> 21 HP -> survives 12 corrode -> discharges 20 echo!
+      statuses: [
+        { id: 'corrode', stacks: 4, duration: 3 },
+        { id: 'pending_echo', stacks: 20, duration: 1 },
+      ],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foe],
+    });
+    expect(state.battle!.enemyIntents[0]?.skillId).toBe('echo_lullaby');
+    expect(state.battle!.enemyIntents[0]?.estimatedDamage).toBe(0);
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedIncomingDamage).toBe(20);
+    expect(fc!.estimatedNetDamage).toBe(20);
+    expect(fc!.lethalRisk).toBe(true);
+
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.party.members[1]!.hp).toBe(0);
+  });
+
+  it('1.5c: enemy hp_pct self-recoil (ember_furnace 11%) drops enemy HP below EOT corrode threshold so pending_echo does NOT discharge', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_15c_active',
+      element: 'earth',
+      row: 'front',
+      hp: 120,
+      maxHp: 120,
+      spd: 16,
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_15c_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      def: 10,
+      spd: 10,
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_15c_recoil_die',
+      element: 'fire',
+      clan: 'ember',
+      hp: 20,
+      maxHp: 100, // 11% recoil = 11 HP -> 9 HP left <= 12 EOT corrode -> dies before pending_echo:20!
+      shield: 0,
+      atk: 16,
+      spd: 8,
+      skillIds: ['ember_furnace'],
+      statuses: [
+        { id: 'corrode', stacks: 4, duration: 3 },
+        { id: 'pending_echo', stacks: 20, duration: 1 },
+      ],
+    });
+    const survivor = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_15c_survivor',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      spd: 5,
+      skillIds: ['echo_lullaby'],
+    });
+
+    // Give survivor a non-healing skill so it doesn't heal foe_15c_recoil_die!
+    const passiveSurvivor: CreatureInstance = {
+      ...survivor,
+      skillIds: ['seal_bulwark'],
+    };
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foe, passiveSurvivor],
+    });
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.battle!.enemies[0]!.hp).toBe(0);
+    expect(
+      after.lastEvents.some((ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_discharge'),
+    ).toBe(false);
+    const actualHpLoss = m1.hp - after.party.members[1]!.hp;
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+    expect(fc!.estimatedIncomingDamage).toBe(actualHpLoss);
+  });
+});
+
+// =============================================================================
+// R16 Bug 1.6 [P1]: Passives triggered during a switch turn (on_enter, enemy on_break, enemy on_turn_end)
+// =============================================================================
+
+describe('R16 1.6 [P1]: passives triggered during switch turn match live step() bit-for-bit', () => {
+  it('1.6a: incoming bench ally on_enter passive seal_decree (+8 shield) absorbs slower enemy attack', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_16a_active',
+      element: 'earth',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      def: 10,
+      spd: 16,
+    });
+    const m1Probe = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_16a_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      shield: 0, // Gains +8 shield from seal_decree on_enter!
+      def: 10,
+      spd: 10,
+      skillIds: ['uni_stone_step', 'seal_decree'],
+    });
+    const foe = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16a_attacker',
+      element: 'earth',
+      atk: 16,
+      def: 10,
+      spd: 8,
+      skillIds: ['uni_stone_step'],
+    });
+
+    const probeState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1Probe],
+      enemies: [foe],
+    });
+    const afterProbe = step(probeState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualHpLoss = m1Probe.hp - afterProbe.party.members[1]!.hp;
+    expect(actualHpLoss).toBeGreaterThan(0);
+
+    // At HP = actualHpLoss + 1, seal_decree +8 shield keeps bench alive (without it, bench would die!)
+    const safeState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, { ...m1Probe, hp: actualHpLoss + 1 }],
+      enemies: [foe],
+    });
+    const vm = projectRunStateToViewModel(safeState, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedNetDamage).toBe(actualHpLoss);
+    expect(fc!.estimatedIncomingDamage).toBe(actualHpLoss + 8);
+    expect(fc!.lethalRisk).toBe(false);
+    expect(fc!.tooltip).toContain('护盾抵消 8');
+    expect(findForbiddenTerm(fc!.tooltip)).toBeNull();
+
+    const afterSafe = step(safeState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterSafe.party.members[1]!.hp).toBe(1);
+  });
+
+  it('1.6b: incoming bench ally on_enter damage passive echo_rustle KOs low-HP slower front enemy before it can attack', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_16b_active',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      spd: 16,
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_16b_bench',
+      element: 'wood',
+      clan: 'echo',
+      row: 'back',
+      hp: 15,
+      maxHp: 100,
+      atk: 16,
+      spd: 10,
+      skillIds: ['uni_stone_step', 'echo_rustle'], // 2x6 wood dmg on_enter to front enemy!
+    });
+    const foeFront = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16b_front',
+      element: 'earth',
+      row: 'front',
+      hp: 10, // KO'd by echo_rustle on switch-in!
+      maxHp: 80,
+      atk: 24,
+      def: 10,
+      spd: 8,
+      skillIds: ['uni_stone_step'],
+    });
+    const foeBack = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16b_back',
+      element: 'earth',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      spd: 6,
+      skillIds: ['seal_bulwark'],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foeFront, foeBack],
+    });
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.battle!.enemies[0]!.hp).toBe(0);
+    expect(after.party.members[1]!.hp).toBe(15);
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc).toBeDefined();
+    expect(fc!.estimatedIncomingDamage).toBe(0);
+    expect(fc!.estimatedNetDamage).toBe(0);
+    expect(fc!.lethalRisk).toBe(false);
+  });
+
+  it('1.6c: enemy on_break passives (uni_root_crack, echo_knell_ring, seal_shatter_mark) trigger accurately on shield break during switch turn', () => {
+    // Subcase 1: corrode_briar strips 12 shield -> uni_root_crack fires (10 wood dmg + 2 vuln) -> 2x5 hits see +24% vuln!
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_16c_active',
+      element: 'earth',
+      row: 'front',
+      hp: 120,
+      maxHp: 120,
+      def: 10,
+      spd: 16,
+    });
+    const m1Root = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_16c_bench_root',
+      element: 'earth',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      shield: 12,
+      def: 10,
+      spd: 10,
+    });
+    const foeRoot = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16c_root',
+      speciesId: 'corrode_thorn',
+      element: 'wood',
+      clan: 'corrode',
+      atk: 20,
+      def: 10,
+      spd: 8,
+      skillIds: ['corrode_briar', 'uni_root_crack'],
+    });
+    const rootState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1Root],
+      enemies: [foeRoot],
+    });
+    const afterRoot = step(rootState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualRootLoss = m1Root.hp - afterRoot.party.members[1]!.hp;
+    const rootVm = projectRunStateToViewModel(rootState, { content: CONTENT_PACK });
+    expect(rootVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualRootLoss);
+
+    // Exact lethal threshold under uni_root_crack cascade!
+    const rootLethalState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, { ...m1Root, hp: actualRootLoss }],
+      enemies: [foeRoot],
+    });
+    const rootLethalVm = projectRunStateToViewModel(rootLethalState, { content: CONTENT_PACK });
+    expect(rootLethalVm.party[1]?.switchForecast?.lethalRisk).toBe(true);
+    expect(step(rootLethalState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK).party.members[1]!.hp).toBe(0);
+
+    // Subcase 2: corrode_rend strips 14 shield -> echo_knell_ring fires (8 metal AoE + 45% EOT pending_echo)!
+    const m1Knell = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_16c_bench_knell',
+      element: 'wood',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      shield: 14,
+      def: 10,
+      spd: 10,
+    });
+    const foeKnell = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16c_knell',
+      element: 'metal',
+      clan: 'echo',
+      atk: 16,
+      def: 10,
+      spd: 8,
+      skillIds: ['corrode_rend', 'echo_knell_ring'],
+    });
+    const knellState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1Knell],
+      enemies: [foeKnell],
+    });
+    const afterKnell = step(knellState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualKnellLoss = m1Knell.hp - afterKnell.party.members[1]!.hp;
+    const knellVm = projectRunStateToViewModel(knellState, { content: CONTENT_PACK });
+    expect(knellVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualKnellLoss);
+
+    // Subcase 3: corrode_rend strips 14 shield -> seal_shatter_mark gives enemy +4 shield -> enemy survives 4-stack EOT corrode (12 <= 10+4) and discharges pending_echo:15!
+    const foeShatter = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16c_shatter',
+      element: 'metal',
+      clan: 'seal',
+      hp: 10,
+      maxHp: 80,
+      shield: 0,
+      atk: 16,
+      def: 10,
+      spd: 8,
+      skillIds: ['corrode_rend', 'seal_shatter_mark'],
+      statuses: [
+        { id: 'corrode', stacks: 4, duration: 3 },
+        { id: 'pending_echo', stacks: 15, duration: 1 },
+      ],
+    });
+    const shatterState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1Knell],
+      enemies: [foeShatter],
+    });
+    const afterShatter = step(shatterState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterShatter.battle!.enemies[0]!.hp).toBe(2); // 10 - (12 - 4) = 2 HP!
+    const actualShatterLoss = m1Knell.hp - afterShatter.party.members[1]!.hp;
+    const shatterVm = projectRunStateToViewModel(shatterState, { content: CONTENT_PACK });
+    expect(shatterVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualShatterLoss);
+  });
+
+  it('1.6d: surviving enemy on_turn_end damage passives (echo_wind, corrode_seep, seal_flutter) match live step() bit-for-bit', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_16d_active',
+      element: 'earth',
+      row: 'front',
+      hp: 120,
+      maxHp: 120,
+      def: 10,
+      spd: 16,
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_16d_bench',
+      element: 'wood',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      def: 10,
+      spd: 10,
+    });
+
+    // 1. echo_wind with living back ally (m0): echo_wind hits m0 in back + stores 35% pending_echo -> discharges onto front m1 at EOT!
+    const foeEchoWind = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16d_echowind',
+      speciesId: 'echo_eave',
+      element: 'metal',
+      clan: 'echo',
+      atk: 15,
+      def: 9,
+      spd: 8,
+      skillIds: ['uni_stone_step', 'echo_wind'],
+    });
+    const ewState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foeEchoWind],
+    });
+    const afterEw = step(ewState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualEwLoss = m1.hp - afterEw.party.members[1]!.hp;
+    expect(
+      afterEw.lastEvents.some((ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_wind'),
+    ).toBe(true);
+    expect(
+      afterEw.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_discharge' && ev.targetUid === m1.uid,
+      ),
+    ).toBe(true);
+    const ewVm = projectRunStateToViewModel(ewState, { content: CONTENT_PACK });
+    expect(ewVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualEwLoss);
+
+    // 2. echo_wind when outgoing m0 is KO'd by faster enemy -> m1 is sole living ally -> echo_wind hits m1 directly AND discharges 35% echo onto m1!
+    const foeFastKiller = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16d_killer',
+      element: 'earth',
+      row: 'front',
+      atk: 24,
+      spd: 22,
+      skillIds: ['uni_stone_step'],
+    });
+    const foeEchoWindBack = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16d_ew_solo',
+      speciesId: 'echo_eave',
+      element: 'metal',
+      clan: 'echo',
+      row: 'back',
+      atk: 15,
+      spd: 8,
+      skillIds: ['seal_bulwark', 'echo_wind'],
+    });
+    const ewSoloState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [{ ...m0, hp: 5 }, m1],
+      enemies: [foeFastKiller, foeEchoWindBack],
+    });
+    const afterEwSolo = step(ewSoloState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterEwSolo.party.members[0]!.hp).toBe(0);
+    const actualEwSoloLoss = m1.hp - afterEwSolo.party.members[1]!.hp;
+    const ewSoloVm = projectRunStateToViewModel(ewSoloState, { content: CONTENT_PACK });
+    expect(ewSoloVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualEwSoloLoss);
+
+    // 3. corrode_seep (on_turn_end AoE: apply corrode:1 + 4 water dmg) hits switched-in m1!
+    const foeSeep = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16d_seep',
+      element: 'water',
+      clan: 'corrode',
+      atk: 16,
+      def: 10,
+      spd: 8,
+      skillIds: ['uni_stone_step', 'corrode_seep'],
+    });
+    const seepState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foeSeep],
+    });
+    const afterSeep = step(seepState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualSeepLoss = m1.hp - afterSeep.party.members[1]!.hp;
+    const seepVm = projectRunStateToViewModel(seepState, { content: CONTENT_PACK });
+    expect(seepVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualSeepLoss);
+
+    // 4. seal_flutter (on_turn_end back-snipe 7 wood dmg) when m1 is sole living survivor hits m1!
+    const foeFlutter = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16d_flutter',
+      element: 'wood',
+      clan: 'seal',
+      row: 'back',
+      atk: 16,
+      spd: 8,
+      skillIds: ['seal_bulwark', 'seal_flutter'],
+    });
+    const flutterState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [{ ...m0, hp: 5 }, m1],
+      enemies: [foeFastKiller, foeFlutter],
+    });
+    const afterFlutter = step(flutterState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualFlutterLoss = m1.hp - afterFlutter.party.members[1]!.hp;
+    const flutterVm = projectRunStateToViewModel(flutterState, { content: CONTENT_PACK });
+    expect(flutterVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualFlutterLoss);
+  });
+
+  it('1.6e: switched-in bench on_turn_end seal_rebound (+10 shield) blocks enemy EOT pending_echo, and on_enter echo_rustle triggering enemy on_hit corrode_lime matches step()', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_16e_active',
+      element: 'earth',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      spd: 16,
+    });
+    // Subcase 1: bench with seal_rebound (+10 EOT shield) absorbs enemy pending_echo:10!
+    const m1Rebound = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_16e_rebound',
+      element: 'earth',
+      clan: 'seal',
+      row: 'back',
+      hp: 10,
+      maxHp: 100,
+      shield: 0,
+      spd: 10,
+      skillIds: ['uni_stone_step', 'seal_rebound'],
+    });
+    const foeEchoOnly = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16e_echo_only',
+      element: 'earth',
+      spd: 8,
+      skillIds: ['seal_bulwark'],
+      statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+    });
+    const reboundState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1Rebound],
+      enemies: [foeEchoOnly],
+    });
+    const afterRebound = step(reboundState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(afterRebound.party.members[1]!.hp).toBe(10); // Fully blocked by seal_rebound +10 EOT shield!
+    const reboundVm = projectRunStateToViewModel(reboundState, { content: CONTENT_PACK });
+    expect(reboundVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(0);
+    expect(reboundVm.party[1]?.switchForecast?.lethalRisk).toBe(false);
+
+    // Subcase 2: bench on_enter echo_rustle damages enemy with on_hit corrode_lime -> applies corrode:1 + vuln:2 to bench before slower enemy attacks!
+    const m1Rustle = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_16e_rustle',
+      element: 'wood',
+      clan: 'echo',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      atk: 16,
+      def: 10,
+      spd: 10,
+      skillIds: ['uni_stone_step', 'echo_rustle'],
+    });
+    const foeLime = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_16e_lime',
+      element: 'earth',
+      clan: 'corrode',
+      hp: 100,
+      maxHp: 100,
+      atk: 16,
+      def: 10,
+      spd: 8,
+      skillIds: ['uni_stone_step', 'corrode_lime'],
+    });
+    const limeState = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1Rustle],
+      enemies: [foeLime],
+    });
+    const afterLime = step(limeState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualLimeLoss = m1Rustle.hp - afterLime.party.members[1]!.hp;
+    const limeVm = projectRunStateToViewModel(limeState, { content: CONTENT_PACK });
+    expect(limeVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualLimeLoss);
+  });
+
+  it('1.4d (control): outgoing active KOed by faster enemy before switch slot does NOT discharge pending_echo', () => {
+    const m0 = makeAlly(baseBattle.party.members[0]!, {
+      uid: 'ally_14d_doomed_active',
+      element: 'earth',
+      row: 'front',
+      hp: 5, // Dies to fast enemy before switch slot!
+      maxHp: 100,
+      spd: 8,
+      statuses: [{ id: 'pending_echo', stacks: 50, duration: 1 }],
+    });
+    const m1 = makeAlly(baseBattle.party.members[1]!, {
+      uid: 'ally_14d_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      spd: 10,
+    });
+    const foeFast = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_14d_fast',
+      element: 'earth',
+      row: 'front',
+      hp: 20, // Would die if m0 discharged pending_echo:50, but m0 dies first!
+      maxHp: 80,
+      atk: 16,
+      spd: 20,
+      skillIds: ['uni_stone_step'],
+    });
+    const foeSlow = makeEnemy(baseBattle.battle!.enemies[0]!, {
+      uid: 'foe_14d_slow',
+      element: 'earth',
+      row: 'back',
+      hp: 80,
+      maxHp: 80,
+      atk: 16,
+      spd: 4,
+      skillIds: ['uni_stone_step'],
+    });
+
+    const state = makeLiveBattle(baseBattle, {
+      activeIndex: 0,
+      members: [m0, m1],
+      enemies: [foeFast, foeSlow],
+    });
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.battle!.enemies[0]!.hp).toBe(20); // m0 never discharged pending_echo!
+    const actualLoss = m1.hp - after.party.members[1]!.hp;
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    expect(vm.party[1]?.switchForecast?.estimatedNetDamage).toBe(actualLoss);
+  });
+});
