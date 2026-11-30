@@ -1,6 +1,6 @@
 # 夜谱（Nightcodex）—— 兽谱内容设定集（CODEX）
 
-> 本文档为《夜谱》内容与机制设定总纲，与 [src/data/species.ts](../src/data/species.ts)、[src/data/skills.ts](../src/data/skills.ts)、[src/data/relics.ts](../src/data/relics.ts)、[src/data/affixes.ts](../src/data/affixes.ts) 及 [src/data/encounters.ts](../src/data/encounters.ts) 的 **Batch 5A+5B+5C 48 兽 / 108 技能（每族 12 兽 / 24 技 + 12 通用技）/ 72 遗物 / 72 词条 / 80 遭遇**保持 100% 数值与 ID 同步。
+> 本文档为《夜谱》内容与机制设定总纲，与 [src/data/species.ts](../src/data/species.ts)、[src/data/skills.ts](../src/data/skills.ts)、[src/data/relics.ts](../src/data/relics.ts)、[src/data/affixes.ts](../src/data/affixes.ts) 及 [src/data/encounters.ts](../src/data/encounters.ts) 的 **Batch 5A+5B+5C+5D 48 兽 / 108 技能（每族 12 兽 / 24 技 + 12 通用技）/ 72 遗物 / 72 词条 / 96 遭遇**保持 100% 数值与 ID 同步。
 
 ---
 
@@ -188,7 +188,7 @@ finalChance = clamp(rawChance, 5%, 95%)
 
 ## 六、全谱 48 兽名录总表（基础 24 兽 + Batch 4A 12 兽 + Batch 4B 12 兽，每族 12 兽）
 
-> 以下字段与 [src/data/species.ts](../src/data/species.ts) 逐项一致，共收录 48 兽（每族 12 兽；全部 48/48 均可于第 1~5 层 80 组遭遇中实遇结契）。
+> 以下字段与 [src/data/species.ts](../src/data/species.ts) 逐项一致，共收录 48 兽（每族 12 兽；全部 48/48 均可于第 1~5 层 96 组遭遇中实遇结契）。
 
 | ID | 名称 | 族系 | 五行（弱点） | 稀有度 | 定位 | 站位 | HP | ATK | DEF | SPD | 预算 | 初始盾 | 基础结契 | 初始敌意 | 技能组（ID） | 固有弱点与稀有结契条件 |
 |---|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
