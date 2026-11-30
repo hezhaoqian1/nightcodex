@@ -887,6 +887,8 @@ describe('R45-A Item 1: Battle Entrance Instant Unlock on hudAlpha >= 1', () => 
       const tickBefore = sceneNormal.runState!.tick;
       sceneNormal.onKeyDown(makeKey('KeyJ'));
       expect(sceneNormal.runState!.tick).toBeGreaterThan(tickBefore);
+      // R45-4a: executing an unlocked battle action clears the Round-1 entrance banner immediately
+      expect(sceneNormal.battleEntrance.isActive()).toBe(false);
     } finally {
       sceneNormal.dispose();
     }
@@ -921,6 +923,8 @@ describe('R45-A Item 1: Battle Entrance Instant Unlock on hudAlpha >= 1', () => 
       const tickBefore = sceneReduced.runState!.tick;
       sceneReduced.onKeyDown(makeKey('Digit2'));
       expect(sceneReduced.runState!.tick).toBeGreaterThan(tickBefore);
+      // R45-4a: executing an unlocked switch in reduced mode also dismisses the Round-1 banner immediately
+      expect(sceneReduced.battleEntrance.isActive()).toBe(false);
     } finally {
       sceneReduced.dispose();
     }
@@ -1100,6 +1104,7 @@ describe('R45-A Item 2: Vault Offer Modal (藏器宝库) DOM, Copy & Keyboard De
     expect(activeEnv.host.findByClass('nc-vault-title')!.id).toBe(titleId);
 
     const subtitleEl = activeEnv.host.findByClass('nc-vault-subtitle')!;
+    const metaEl = activeEnv.host.findByClass('nc-vault-meta')!;
     const plunderBtn = activeEnv.host.findByClass('nc-vault-option--plunder')!;
     const skimBtn = activeEnv.host.findByClass('nc-vault-option--skim')!;
     const leaveBtn = activeEnv.host.findByClass('nc-vault-leave-btn')!;
@@ -1108,7 +1113,10 @@ describe('R45-A Item 2: Vault Offer Modal (藏器宝库) DOM, Copy & Keyboard De
     expect(subtitleEl.textContent).toBe(
       '青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则稳取常品而无敌意之虞。',
     );
+    expect(metaEl.textContent).toContain('直距 9');
+    expect(metaEl.textContent).toContain('步距上限 13');
     expect(plunderBtn.textContent).toContain('破印夺珍');
+    expect(plunderBtn.textContent).toContain('直距 9');
     expect(plunderBtn.textContent).toContain('13'); // alertRadius + 4 = 13
     expect(plunderBtn.textContent).toContain('3'); // nearbyAlertableCount
     expect(plunderBtn.textContent).toContain('12 → 20');

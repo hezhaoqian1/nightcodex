@@ -378,7 +378,7 @@ export function mountVaultOfferModal(
     const actualHostilityDelta = Math.max(0, prompt.plunderHostilityAfter - prompt.floorHostility);
 
     titleEl.textContent = `第 ${prompt.floor} 层 · 藏器宝库`;
-    metaEl.textContent = `本层敌意 ${prompt.floorHostility} · 惊动步距上限 ${walkLimit} · 附近可惊动非首领异兽 ${prompt.nearbyAlertableCount} 只`;
+    metaEl.textContent = `本层敌意 ${prompt.floorHostility} · 惊动直距 ${prompt.alertRadius}（步距上限 ${walkLimit}） · 附近可惊动非首领异兽 ${prompt.nearbyAlertableCount} 只`;
 
     clearOptionListeners();
     optionsWrap.replaceChildren();
@@ -397,7 +397,7 @@ export function mountVaultOfferModal(
       actualHostilityDelta > 0
         ? `且本层敌意 +${actualHostilityDelta}（${prompt.floorHostility} → ${prompt.plunderHostilityAfter}）`
         : `且本层敌意维持 ${prompt.plunderHostilityAfter}（已达宝库上限）`;
-    const plunderDownside = `▼ 风险：惊动步距 ${walkLimit} 内 ${prompt.nearbyAlertableCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`;
+    const plunderDownside = `▼ 风险：惊动直距 ${prompt.alertRadius} 内（步距 ≤ ${walkLimit}）${prompt.nearbyAlertableCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`;
 
     const plunderBtn = buildOptionButton({
       choice: 'plunder',

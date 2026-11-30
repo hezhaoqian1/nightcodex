@@ -2683,7 +2683,8 @@ export class ExploreScene extends Phaser.Scene {
           !needsFullHudSync &&
           (Math.abs(nextAlpha - this.lastSyncedBattleHudAlpha) >= 0.01 ||
             (nextAlpha > 0.01 && this.lastSyncedBattleHudAlpha <= 0.01) ||
-            (nextAlpha >= 0.99 && this.lastSyncedBattleHudAlpha < 0.99))
+            (nextAlpha >= 0.99 && this.lastSyncedBattleHudAlpha < 0.99) ||
+            (nextAlpha >= 1 && this.lastSyncedBattleHudAlpha < 1))
         ) {
           needsAlphaOnlySync = true;
         }
@@ -4369,6 +4370,16 @@ export class ExploreScene extends Phaser.Scene {
 
     const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
+    if (
+      prevState.phase === 'battle' &&
+      nextState.tick > prevState.tick &&
+      this.battleEntrance.isActive()
+    ) {
+      this.battleEntrance.reset();
+      this.battleEntranceExploreSprites = [];
+      this.lastSyncedBattleHudAlpha = 1;
+      this.hud?.setBattleHudAlpha?.(1);
+    }
     if (!this.saveWriteFailed) {
       this.saveNotice = null;
     }
