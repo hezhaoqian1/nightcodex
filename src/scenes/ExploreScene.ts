@@ -283,11 +283,12 @@ const KEY_TO_DIR: Readonly<Record<string, Direction>> = {
   KeyD: 'right',
 };
 
-function resolveBootSaveNotice(
+export function resolveBootSaveNotice(
   notice: BootSaveNotice,
   metaDegraded: boolean,
   runDegraded: boolean,
   state: RunState,
+  persistRun = true,
 ): SaveNoticeView | null {
   const boundCount = state.codex.pactedSpeciesCount;
   const totalCount = state.codex.totalSpeciesCount;
@@ -299,6 +300,12 @@ function resolveBootSaveNotice(
     };
   }
   if (metaDegraded && runDegraded) {
+    if (!persistRun) {
+      return {
+        tone: 'warn',
+        text: '⚠ 兽谱存档校验异常，无法验证局内解锁配置（原兽谱与局内存档槽位均已保护未覆盖），已安全以临时记录启程',
+      };
+    }
     return {
       tone: 'warn',
       text: '⚠ 本地局内存档已清理，兽谱存档校验异常（原槽位已保护未覆盖），已安全开启新夜潜',
@@ -311,6 +318,12 @@ function resolveBootSaveNotice(
     };
   }
   if (runDegraded || notice === 'run_degraded') {
+    if (!persistRun) {
+      return {
+        tone: 'warn',
+        text: '⚠ 无法读取兽谱存档校验局内解锁配置（原局内存档槽位已保护未覆盖），已安全以临时记录启程',
+      };
+    }
     return {
       tone: 'warn',
       text: `⚠ 本地局内存档校验失败并已自动清理，已保留兽谱（${boundCount}/${totalCount}）重开`,
@@ -1064,6 +1077,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly persistRun: boolean;
   private readonly persistMeta: boolean;
   private readonly metaProtected: boolean;
+  private readonly runProtected: boolean;
   private readonly bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
   private preRunBestFloor: number | null = null;
@@ -1465,6 +1479,7 @@ export class ExploreScene extends Phaser.Scene {
       this.persistRun = false;
       this.persistMeta = false;
       this.metaProtected = false;
+      this.runProtected = false;
       this.bootSeedBase = DEFAULT_SEED;
       this.runState = null;
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
@@ -1488,11 +1503,14 @@ export class ExploreScene extends Phaser.Scene {
       const metaDegraded =
         metaRes.status === 'corrupted' || metaRes.status === 'version_mismatch';
       const runDegraded =
-        runRes.status === 'corrupted' || runRes.status === 'version_mismatch';
+        runRes.status === 'corrupted' ||
+        runRes.status === 'version_mismatch' ||
+        bootPlan.notice === 'run_degraded';
 
       this.persistRun = bootPlan.persistRun;
       this.persistMeta = bootPlan.persistMeta && !metaDegraded;
       this.metaProtected = metaDegraded;
+      this.runProtected = !isIsolatedBoot && !bootPlan.persistRun;
       this.bootSeedBase = bootPlan.seed;
       this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
       this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;
@@ -1539,8 +1557,7 @@ export class ExploreScene extends Phaser.Scene {
           useHubLoadout &&
           this.persistRun &&
           preRunMeta.lastRunSummary != null &&
-          !runDegraded &&
-          bootPlan.notice !== 'run_degraded';
+          !runDegraded;
 
         if (useHubLoadout && hubMetaForBoot !== null) {
           const hubLoadout = buildHubRunLoadout(hubMetaForBoot, CONTENT_PACK, {
@@ -1614,6 +1631,7 @@ export class ExploreScene extends Phaser.Scene {
             metaDegraded,
             runDegraded,
             this.runState,
+            this.persistRun,
           );
 
       this.vmSource = createLiveViewModelSource(
@@ -2747,7 +2765,7 @@ export class ExploreScene extends Phaser.Scene {
     const saveStatusLabel =
       this.saveWriteFailed
         ? '⚠ 存储异常'
-        : this.metaProtected || this.saveNotice?.tone === 'warn'
+        : this.metaProtected || this.runProtected || this.saveNotice?.tone === 'warn'
           ? '⚠ 存档异常'
           : this.hasSavedProgress && (this.persistRun || this.persistMeta)
             ? '✓ 进度已保存'
@@ -2884,10 +2902,19 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (!this.persistRun && !this.persistMeta) {
-      this.saveNotice = {
-        tone: 'saved',
-        text: '当前为隔离试玩会话（带 ?seed= 或 ?fresh=1 参数，不覆写本地存档）',
-      };
+      if (this.metaProtected || this.runProtected) {
+        this.saveNotice = {
+          tone: 'warn',
+          text: this.metaProtected
+            ? '⚠ 原兽谱与局内存档槽位均已保护未覆盖，当前临时记录无法覆写本地存档'
+            : '⚠ 无法读取兽谱存档（原局内存档槽位已保护未覆盖），当前临时记录无法覆写本地存档',
+        };
+      } else {
+        this.saveNotice = {
+          tone: 'saved',
+          text: '当前为隔离试玩会话（带 ?seed= 或 ?fresh=1 参数，不覆写本地存档）',
+        };
+      }
       this.refreshViewModel();
       return;
     }

@@ -1,0 +1,1361 @@
+/**
+ * Five-floor structural archetypes and floor-exclusive deterministic rule engines
+ * for Nightcodex (夜谱), aligned with `docs/WORLD.md`.
+ *
+ * Strictly pure simulation module:
+ * - Zero rendering/runtime/IO dependencies and zero module-level mutable state.
+ * - Fully deterministic (no non-deterministic sampling or clock reads).
+ * - Never mutates input floor/lantern/mask structures.
+ */
+
+import { computeVisible } from './fov';
+import type { DungeonFloor, Point, Room } from './types';
+
+// =============================================================================
+// 1. Five-Floor Structural Archetypes & Rule Specifications
+// =============================================================================
+
+export type CampaignFloorNumber = 1 | 2 | 3 | 4 | 5;
+
+export type FloorArchetypeId =
+  | 'courtyard'
+  | 'cloister'
+  | 'seal_court'
+  | 'aqueduct'
+  | 'bell_gallery';
+
+export type FloorRuleId =
+  | 'standard_lantern'
+  | 'stele_mist'
+  | 'patrol_lantern'
+  | 'corrode_tide'
+  | 'bell_echo';
+
+export interface BossHallSpec {
+  readonly layout: 'ceremonial_axis' | 'twin_wing_gallery';
+  readonly minWidth: number;
+  readonly minHeight: number;
+  readonly symmetricPillars: boolean;
+  readonly prepRoomCount: number;
+}
+
+export interface FloorStructuralProfile {
+  readonly floor: CampaignFloorNumber;
+  readonly archetype: FloorArchetypeId;
+  readonly ruleId: FloorRuleId;
+  readonly baseVisionRadius: number;
+  readonly aggroRadiusDelta: number;
+  readonly roomCountRange: readonly [number, number];
+  readonly roomWidthRange: readonly [number, number];
+  readonly roomHeightRange: readonly [number, number];
+  readonly preferElongatedRooms: boolean;
+  readonly extraLoopRange: readonly [number, number];
+  readonly corridorChokepointChancePct: number;
+  readonly bossHall: BossHallSpec | null;
+  readonly patrolLanternLightRadius: number;
+  readonly corrodeTidePeriod: number;
+}
+
+export const MIN_VISION_RADIUS = 3;
+export const MAX_VISION_RADIUS = 10;
+export const BASE_NORMAL_AGGRO_RADIUS = 6;
+export const BASE_BOSS_AGGRO_RADIUS = 7;
+
+function freezeRange(min: number, max: number): readonly [number, number] {
+  return Object.freeze([min, max] as const);
+}
+
+export const FLOOR_STRUCTURAL_PROFILES: Readonly<
+  Record<CampaignFloorNumber, FloorStructuralProfile>
+> = Object.freeze({
+  1: Object.freeze({
+    floor: 1,
+    archetype: 'courtyard',
+    ruleId: 'standard_lantern',
+    baseVisionRadius: 7,
+    aggroRadiusDelta: 0,
+    roomCountRange: freezeRange(7, 9),
+    roomWidthRange: freezeRange(5, 8),
+    roomHeightRange: freezeRange(4, 6),
+    preferElongatedRooms: false,
+    extraLoopRange: freezeRange(1, 2),
+    corridorChokepointChancePct: 10,
+    bossHall: null,
+    patrolLanternLightRadius: 0,
+    corrodeTidePeriod: 0,
+  }),
+  2: Object.freeze({
+    floor: 2,
+    archetype: 'cloister',
+    ruleId: 'stele_mist',
+    baseVisionRadius: 5,
+    aggroRadiusDelta: 0,
+    roomCountRange: freezeRange(8, 10),
+    roomWidthRange: freezeRange(6, 10),
+    roomHeightRange: freezeRange(4, 5),
+    preferElongatedRooms: true,
+    extraLoopRange: freezeRange(2, 4),
+    corridorChokepointChancePct: 15,
+    bossHall: null,
+    patrolLanternLightRadius: 0,
+    corrodeTidePeriod: 0,
+  }),
+  3: Object.freeze({
+    floor: 3,
+    archetype: 'seal_court',
+    ruleId: 'patrol_lantern',
+    baseVisionRadius: 7,
+    aggroRadiusDelta: 0,
+    roomCountRange: freezeRange(7, 9),
+    roomWidthRange: freezeRange(5, 8),
+    roomHeightRange: freezeRange(5, 7),
+    preferElongatedRooms: false,
+    extraLoopRange: freezeRange(1, 3),
+    corridorChokepointChancePct: 10,
+    bossHall: Object.freeze({
+      layout: 'ceremonial_axis',
+      minWidth: 9,
+      minHeight: 7,
+      symmetricPillars: true,
+      prepRoomCount: 2,
+    }),
+    patrolLanternLightRadius: 3,
+    corrodeTidePeriod: 0,
+  }),
+  4: Object.freeze({
+    floor: 4,
+    archetype: 'aqueduct',
+    ruleId: 'corrode_tide',
+    baseVisionRadius: 7,
+    aggroRadiusDelta: 0,
+    roomCountRange: freezeRange(8, 10),
+    roomWidthRange: freezeRange(5, 9),
+    roomHeightRange: freezeRange(4, 6),
+    preferElongatedRooms: false,
+    extraLoopRange: freezeRange(2, 4),
+    corridorChokepointChancePct: 40,
+    bossHall: null,
+    patrolLanternLightRadius: 0,
+    corrodeTidePeriod: 4,
+  }),
+  5: Object.freeze({
+    floor: 5,
+    archetype: 'bell_gallery',
+    ruleId: 'bell_echo',
+    baseVisionRadius: 7,
+    aggroRadiusDelta: 1,
+    roomCountRange: freezeRange(7, 9),
+    roomWidthRange: freezeRange(6, 9),
+    roomHeightRange: freezeRange(4, 6),
+    preferElongatedRooms: false,
+    extraLoopRange: freezeRange(2, 3),
+    corridorChokepointChancePct: 20,
+    bossHall: Object.freeze({
+      layout: 'twin_wing_gallery',
+      minWidth: 10,
+      minHeight: 7,
+      symmetricPillars: true,
+      prepRoomCount: 2,
+    }),
+    patrolLanternLightRadius: 0,
+    corrodeTidePeriod: 0,
+  }),
+});
+
+/**
+ * Clamps any numeric floor index into the canonical five-floor campaign range `1..5`.
+ * Non-finite inputs safely fall back to Floor 1.
+ */
+export function normalizeCampaignFloor(floorIndex: number): CampaignFloorNumber {
+  if (!Number.isFinite(floorIndex)) {
+    return 1;
+  }
+  const floored = Math.floor(floorIndex);
+  if (floored <= 1) return 1;
+  if (floored === 2) return 2;
+  if (floored === 3) return 3;
+  if (floored === 4) return 4;
+  return 5;
+}
+
+/**
+ * Returns the frozen structural profile for `floorIndex` (clamped to `1..5`).
+ */
+export function getFloorStructuralProfile(floorIndex: number): FloorStructuralProfile {
+  return FLOOR_STRUCTURAL_PROFILES[normalizeCampaignFloor(floorIndex)];
+}
+
+/**
+ * Computes effective floor vision radius (`baseVisionRadius + delta`),
+ * clamped to `[3, 10]`, with non-finite deltas falling back safely to `0`.
+ */
+export function computeFloorVisionRadius(
+  floorIndex: number,
+  visionRadiusDelta = 0,
+): number {
+  const profile = getFloorStructuralProfile(floorIndex);
+  const safeDelta = Number.isFinite(visionRadiusDelta)
+    ? Math.trunc(visionRadiusDelta)
+    : 0;
+  const raw = profile.baseVisionRadius + safeDelta;
+  return Math.max(MIN_VISION_RADIUS, Math.min(MAX_VISION_RADIUS, raw));
+}
+
+/**
+ * Computes effective encounter alert radius for a floor (`6` normal / `7` boss,
+ * plus the floor's `aggroRadiusDelta` — yielding `7` / `8` on 5F).
+ */
+export function computeFloorAggroRadius(floorIndex: number, isBoss: boolean): number {
+  const profile = getFloorStructuralProfile(floorIndex);
+  const base = isBoss ? BASE_BOSS_AGGRO_RADIUS : BASE_NORMAL_AGGRO_RADIUS;
+  return base + profile.aggroRadiusDelta;
+}
+
+// =============================================================================
+// Internal Grid & Deterministic BFS Helpers
+// =============================================================================
+
+const CARDINAL_DIRS: readonly (readonly [number, number])[] = Object.freeze([
+  Object.freeze([0, -1] as const),
+  Object.freeze([1, 0] as const),
+  Object.freeze([0, 1] as const),
+  Object.freeze([-1, 0] as const),
+]);
+
+function hasValidGridDimensions(floor: DungeonFloor): boolean {
+  return (
+    Number.isInteger(floor.width) &&
+    Number.isInteger(floor.height) &&
+    floor.width > 0 &&
+    floor.height > 0
+  );
+}
+
+function isInBounds(width: number, height: number, x: number, y: number): boolean {
+  return (
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    x >= 0 &&
+    x < width &&
+    y >= 0 &&
+    y < height
+  );
+}
+
+function isWalkableAt(floor: DungeonFloor, x: number, y: number): boolean {
+  if (!hasValidGridDimensions(floor) || !isInBounds(floor.width, floor.height, x, y)) {
+    return false;
+  }
+  const tile = floor.tiles[y * floor.width + x];
+  return tile !== undefined && tile !== 'wall';
+}
+
+function positiveMod(value: number, modulus: number): number {
+  const rem = value % modulus;
+  if (rem < 0) {
+    return rem + modulus;
+  }
+  return rem === 0 ? 0 : rem;
+}
+
+function compareFiniteNum(a: number, b: number): number {
+  const aFin = Number.isFinite(a);
+  const bFin = Number.isFinite(b);
+  if (aFin && bFin) {
+    return a - b;
+  }
+  if (aFin !== bFin) {
+    return aFin ? -1 : 1;
+  }
+  return 0;
+}
+
+function compareRoomsDeterministic(a: Room, b: Room): number {
+  return (
+    compareFiniteNum(a.id, b.id) ||
+    compareFiniteNum(a.y, b.y) ||
+    compareFiniteNum(a.x, b.x) ||
+    compareFiniteNum(a.height, b.height) ||
+    compareFiniteNum(a.width, b.width) ||
+    compareFiniteNum(a.center.y, b.center.y) ||
+    compareFiniteNum(a.center.x, b.center.x) ||
+    (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)
+  );
+}
+
+interface BfsTree {
+  readonly dist: Int32Array;
+  readonly parent: Int32Array;
+}
+
+function runWalkableBfs(floor: DungeonFloor, startIdx: number): BfsTree {
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  const dist = new Int32Array(total).fill(-1);
+  const parent = new Int32Array(total).fill(-1);
+
+  if (startIdx < 0 || startIdx >= total) {
+    return { dist, parent };
+  }
+  const startTile = floor.tiles[startIdx];
+  if (startTile === undefined || startTile === 'wall') {
+    return { dist, parent };
+  }
+
+  dist[startIdx] = 0;
+  const queue: number[] = [startIdx];
+  let head = 0;
+
+  while (head < queue.length) {
+    const cur = queue[head++]!;
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    const nextDist = dist[cur]! + 1;
+
+    for (const [dx, dy] of CARDINAL_DIRS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nextIdx = ny * width + nx;
+      if (dist[nextIdx] !== -1) {
+        continue;
+      }
+      const tile = floor.tiles[nextIdx];
+      if (tile === undefined || tile === 'wall') {
+        continue;
+      }
+      dist[nextIdx] = nextDist;
+      parent[nextIdx] = cur;
+      queue.push(nextIdx);
+    }
+  }
+
+  return { dist, parent };
+}
+
+function reconstructPathFromBfs(
+  width: number,
+  parent: Int32Array,
+  startIdx: number,
+  goalIdx: number,
+): Point[] {
+  const reversed: Point[] = [];
+  let cur = goalIdx;
+  while (cur !== -1) {
+    const x = cur % width;
+    const y = (cur - x) / width;
+    reversed.push({ x, y });
+    if (cur === startIdx) {
+      reversed.reverse();
+      return reversed;
+    }
+    cur = parent[cur] ?? -1;
+  }
+  return [];
+}
+
+function buildClosedBackAndForthRoute(path: readonly Point[]): readonly Point[] {
+  if (path.length < 2) {
+    return [];
+  }
+  const route: Point[] = [];
+  for (let i = 0; i < path.length; i++) {
+    const pt = path[i]!;
+    route.push({ x: pt.x, y: pt.y });
+  }
+  for (let i = path.length - 2; i >= 1; i--) {
+    const pt = path[i]!;
+    route.push({ x: pt.x, y: pt.y });
+  }
+  return route;
+}
+
+// =============================================================================
+// 2. 3F "镇印巡灯" Deterministic Patrol Lanterns
+// =============================================================================
+
+export interface PatrolLanternNode {
+  readonly id: string;
+  readonly route: readonly Point[];
+  readonly routeIndex: number;
+  readonly lightRadius: number;
+}
+
+function findRoomWalkableAnchor(floor: DungeonFloor, room: Room): Point | null {
+  if (isWalkableAt(floor, room.center.x, room.center.y)) {
+    return { x: room.center.x, y: room.center.y };
+  }
+
+  const minX = Math.max(0, Math.floor(room.x));
+  const maxX = Math.min(floor.width - 1, Math.floor(room.x + room.width) - 1);
+  const minY = Math.max(0, Math.floor(room.y));
+  const maxY = Math.min(floor.height - 1, Math.floor(room.y + room.height) - 1);
+  if (!(minX <= maxX && minY <= maxY)) {
+    return null;
+  }
+
+  const targetX = Number.isFinite(room.center.x)
+    ? room.center.x
+    : minX + Math.floor((maxX - minX) / 2);
+  const targetY = Number.isFinite(room.center.y)
+    ? room.center.y
+    : minY + Math.floor((maxY - minY) / 2);
+
+  let best: Point | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      if (!isWalkableAt(floor, x, y)) {
+        continue;
+      }
+      const d = Math.abs(x - targetX) + Math.abs(y - targetY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { x, y };
+      }
+    }
+  }
+
+  return best;
+}
+
+interface AnchorPairSelection {
+  readonly startIdx: number;
+  readonly goalIdx: number;
+  readonly route: readonly Point[];
+}
+
+function selectLongestConnectedAnchorPair(
+  floor: DungeonFloor,
+  anchorIndices: readonly number[],
+  excludedIndices: ReadonlySet<number>,
+): AnchorPairSelection | null {
+  const candidates = anchorIndices
+    .filter((idx) => !excludedIndices.has(idx))
+    .sort((a, b) => a - b);
+  if (candidates.length < 2) {
+    return null;
+  }
+
+  const width = floor.width;
+  let bestDist = 0;
+  let bestStart = -1;
+  let bestGoal = -1;
+  let bestBfs: BfsTree | null = null;
+
+  for (let i = 0; i < candidates.length - 1; i++) {
+    const startIdx = candidates[i]!;
+    const bfs = runWalkableBfs(floor, startIdx);
+    for (let j = i + 1; j < candidates.length; j++) {
+      const goalIdx = candidates[j]!;
+      const d = bfs.dist[goalIdx] ?? -1;
+      if (d <= 0) {
+        continue;
+      }
+      const isBetter =
+        d > bestDist ||
+        (d === bestDist &&
+          (startIdx < bestStart || (startIdx === bestStart && goalIdx < bestGoal)));
+      if (isBetter) {
+        bestDist = d;
+        bestStart = startIdx;
+        bestGoal = goalIdx;
+        bestBfs = bfs;
+      }
+    }
+  }
+
+  if (bestBfs === null || bestStart === -1 || bestGoal === -1) {
+    return null;
+  }
+
+  const path = reconstructPathFromBfs(width, bestBfs.parent, bestStart, bestGoal);
+  const route = buildClosedBackAndForthRoute(path);
+  if (route.length < 2) {
+    return null;
+  }
+
+  return {
+    startIdx: bestStart,
+    goalIdx: bestGoal,
+    route,
+  };
+}
+
+function hasWalkableCardinalNeighbor(
+  floor: DungeonFloor,
+  x: number,
+  y: number,
+): boolean {
+  for (const [dx, dy] of CARDINAL_DIRS) {
+    if (isWalkableAt(floor, x + dx, y + dy)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findFallbackWalkableRoute(floor: DungeonFloor): readonly Point[] {
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+
+  // Prefer the connected walkable component containing `playerPos` (when valid and non-isolated).
+  let seedIdx = -1;
+  if (
+    isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y) &&
+    hasWalkableCardinalNeighbor(floor, floor.playerPos.x, floor.playerPos.y)
+  ) {
+    seedIdx = floor.playerPos.y * width + floor.playerPos.x;
+  }
+
+  // Otherwise pick the largest walkable connected component of size >= 2 (deterministic scanline tie-break).
+  if (seedIdx === -1) {
+    const visited = new Uint8Array(total);
+    let bestComponentSize = 1;
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const startIdx = y * width + x;
+        if (visited[startIdx] === 1) {
+          continue;
+        }
+        const tile = floor.tiles[startIdx];
+        if (tile === undefined || tile === 'wall') {
+          continue;
+        }
+
+        visited[startIdx] = 1;
+        const queue: number[] = [startIdx];
+        let head = 0;
+        while (head < queue.length) {
+          const cur = queue[head++]!;
+          const cx = cur % width;
+          const cy = (cur - cx) / width;
+          for (const [dx, dy] of CARDINAL_DIRS) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+              continue;
+            }
+            const nxt = ny * width + nx;
+            if (visited[nxt] === 1) {
+              continue;
+            }
+            const nextTile = floor.tiles[nxt];
+            if (nextTile === undefined || nextTile === 'wall') {
+              continue;
+            }
+            visited[nxt] = 1;
+            queue.push(nxt);
+          }
+        }
+
+        if (queue.length > bestComponentSize) {
+          bestComponentSize = queue.length;
+          seedIdx = startIdx;
+        }
+      }
+    }
+  }
+
+  if (seedIdx === -1) {
+    return [];
+  }
+
+  const bfs1 = runWalkableBfs(floor, seedIdx);
+  let endA = seedIdx;
+  let maxDist1 = -1;
+  for (let idx = 0; idx < total; idx++) {
+    const d = bfs1.dist[idx] ?? -1;
+    if (d > maxDist1) {
+      maxDist1 = d;
+      endA = idx;
+    }
+  }
+
+  const bfs2 = runWalkableBfs(floor, endA);
+  let endB = endA;
+  let maxDist2 = 0;
+  for (let idx = 0; idx < total; idx++) {
+    const d = bfs2.dist[idx] ?? -1;
+    if (d > maxDist2) {
+      maxDist2 = d;
+      endB = idx;
+    }
+  }
+
+  if (maxDist2 <= 0 || endA === endB) {
+    return [];
+  }
+
+  const path = reconstructPathFromBfs(width, bfs2.parent, endA, endB);
+  return buildClosedBackAndForthRoute(path);
+}
+
+/**
+ * Deterministically creates 1 to 2 patrol lantern nodes on Floor 3 (`seal_court`),
+ * or an empty array on all other floors.
+ *
+ * Every generated route is guaranteed to:
+ * - Contain at least 2 walkable tiles (`tiles[idx] !== 'wall'`).
+ * - Form a closed step-1 loop where consecutive points (including wrap-around)
+ *   always have Manhattan distance === 1.
+ */
+export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanternNode[] {
+  const profile = getFloorStructuralProfile(floor.floorIndex);
+  if (profile.patrolLanternLightRadius <= 0 || !hasValidGridDimensions(floor)) {
+    return [];
+  }
+
+  const width = floor.width;
+  const lightRadius = profile.patrolLanternLightRadius;
+
+  // Deterministic room ordering independent of input array permutation.
+  const sortedRooms = [...floor.rooms].sort(compareRoomsDeterministic);
+
+  const nonSpawnAnchors: number[] = [];
+  const spawnAnchors: number[] = [];
+  const seenAnchors = new Set<number>();
+
+  for (const room of sortedRooms) {
+    const anchor = findRoomWalkableAnchor(floor, room);
+    if (anchor === null) {
+      continue;
+    }
+    const idx = anchor.y * width + anchor.x;
+    if (seenAnchors.has(idx)) {
+      continue;
+    }
+    seenAnchors.add(idx);
+    if (room.kind === 'spawn') {
+      spawnAnchors.push(idx);
+    } else {
+      nonSpawnAnchors.push(idx);
+    }
+  }
+
+  const allAnchors = [...nonSpawnAnchors, ...spawnAnchors];
+
+  // Prefer room anchors reachable from `playerPos` so disconnected secret alcoves
+  // cannot hijack patrol lantern placement away from the playable dungeon component.
+  const hasPlayablePlayerComponent =
+    isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y) &&
+    hasWalkableCardinalNeighbor(floor, floor.playerPos.x, floor.playerPos.y);
+
+  let reachableNonSpawnAnchors = nonSpawnAnchors;
+  let reachableAllAnchors = allAnchors;
+  if (hasPlayablePlayerComponent) {
+    const playerIdx = floor.playerPos.y * width + floor.playerPos.x;
+    const playerDist = runWalkableBfs(floor, playerIdx).dist;
+    reachableNonSpawnAnchors = nonSpawnAnchors.filter(
+      (idx) => (playerDist[idx] ?? -1) >= 0,
+    );
+    reachableAllAnchors = allAnchors.filter(
+      (idx) => (playerDist[idx] ?? -1) >= 0,
+    );
+  }
+
+  const usedEndpoints = new Set<number>();
+  const lanterns: PatrolLanternNode[] = [];
+
+  // Lantern 1: when `playerPos` sits in a playable component (>= 2 connected walkable
+  // tiles), strictly stay within that component (falling through to `findFallbackWalkableRoute`
+  // if fewer than 2 playable rooms exist, rather than jumping to an unreachable secret wing).
+  const reachableFirst = hasPlayablePlayerComponent
+    ? selectLongestConnectedAnchorPair(floor, reachableNonSpawnAnchors, usedEndpoints) ??
+      selectLongestConnectedAnchorPair(floor, reachableAllAnchors, usedEndpoints)
+    : null;
+  const firstSelection = hasPlayablePlayerComponent
+    ? reachableFirst
+    : selectLongestConnectedAnchorPair(floor, nonSpawnAnchors, usedEndpoints) ??
+      selectLongestConnectedAnchorPair(floor, allAnchors, usedEndpoints);
+
+  if (firstSelection !== null) {
+    usedEndpoints.add(firstSelection.startIdx);
+    usedEndpoints.add(firstSelection.goalIdx);
+    lanterns.push({
+      id: 'patrol_lantern_1',
+      route: firstSelection.route,
+      routeIndex: 0,
+      lightRadius,
+    });
+
+    // Lantern 2: spawn a second distinct patrol lantern when at least 2 unused non-spawn rooms exist.
+    const secondPool =
+      reachableFirst !== null ? reachableNonSpawnAnchors : nonSpawnAnchors;
+    const secondSelection = selectLongestConnectedAnchorPair(
+      floor,
+      secondPool,
+      usedEndpoints,
+    );
+    if (secondSelection !== null) {
+      const firstStart = firstSelection.route[0];
+      const secondStart = secondSelection.route[0];
+      const halfIndex = Math.floor(secondSelection.route.length / 2);
+      const secondOpposite = secondSelection.route[halfIndex];
+      let routeIndex = 0;
+      if (
+        firstStart !== undefined &&
+        secondStart !== undefined &&
+        secondOpposite !== undefined
+      ) {
+        const distStart =
+          Math.abs(secondStart.x - firstStart.x) +
+          Math.abs(secondStart.y - firstStart.y);
+        const distOpposite =
+          Math.abs(secondOpposite.x - firstStart.x) +
+          Math.abs(secondOpposite.y - firstStart.y);
+        if (distOpposite > distStart) {
+          routeIndex = halfIndex;
+        }
+      }
+      lanterns.push({
+        id: 'patrol_lantern_2',
+        route: secondSelection.route,
+        routeIndex,
+        lightRadius,
+      });
+    }
+
+    return lanterns;
+  }
+
+  const fallbackRoute = findFallbackWalkableRoute(floor);
+  if (fallbackRoute.length >= 2) {
+    lanterns.push({
+      id: 'patrol_lantern_1',
+      route: fallbackRoute,
+      routeIndex: 0,
+      lightRadius,
+    });
+  }
+
+  return lanterns;
+}
+
+function normalizeRouteIndex(routeIndex: number, routeLength: number): number {
+  if (routeLength <= 0 || !Number.isFinite(routeIndex)) {
+    return 0;
+  }
+  const floored = Math.floor(routeIndex);
+  return positiveMod(floored, routeLength);
+}
+
+/**
+ * Purely advances each patrol lantern along its closed route by `steps` turns
+ * (non-negative integer; wraps modulo `route.length`; empty routes preserved as-is).
+ */
+export function advancePatrolLanterns(
+  lanterns: readonly PatrolLanternNode[],
+  steps = 1,
+): readonly PatrolLanternNode[] {
+  const safeSteps =
+    Number.isFinite(steps) && steps > 0 ? Math.floor(steps) : 0;
+
+  return lanterns.map((lantern) => {
+    const len = lantern.route.length;
+    if (len === 0) {
+      return lantern;
+    }
+    const baseIndex = normalizeRouteIndex(lantern.routeIndex, len);
+    const nextIndex = (baseIndex + (safeSteps % len)) % len;
+    return {
+      id: lantern.id,
+      route: lantern.route,
+      routeIndex: nextIndex,
+      lightRadius: lantern.lightRadius,
+    };
+  });
+}
+
+/**
+ * Returns the current tile coordinates of a patrol lantern, or `null` if its
+ * route is empty or its route index is non-finite.
+ */
+export function getPatrolLanternPosition(lantern: PatrolLanternNode): Point | null {
+  const len = lantern.route.length;
+  if (len === 0 || !Number.isFinite(lantern.routeIndex)) {
+    return null;
+  }
+  const idx = normalizeRouteIndex(lantern.routeIndex, len);
+  const pt = lantern.route[idx];
+  return pt === undefined ? null : { x: pt.x, y: pt.y };
+}
+
+/**
+ * Purely computes real shadowcast FOV (`computeVisible`) from every active patrol
+ * lantern and merges illuminated tiles into `floor.visible` and `floor.explored`,
+ * strictly preserving `visible ⊆ explored` without mutating `floor`.
+ *
+ * Returns `floor` unchanged (by reference) when there are no lanterns or no new
+ * visible/explored tiles are added.
+ */
+export function applyPatrolLanternVisibility(
+  floor: DungeonFloor,
+  lanterns: readonly PatrolLanternNode[],
+): DungeonFloor {
+  if (lanterns.length === 0 || !hasValidGridDimensions(floor)) {
+    return floor;
+  }
+
+  const total = floor.width * floor.height;
+  let mergedLanternLit: Uint8Array | null = null;
+
+  for (const lantern of lanterns) {
+    if (
+      !Number.isFinite(lantern.lightRadius) ||
+      Math.floor(lantern.lightRadius) <= 0
+    ) {
+      continue;
+    }
+    const pos = getPatrolLanternPosition(lantern);
+    if (pos === null || !isWalkableAt(floor, pos.x, pos.y)) {
+      continue;
+    }
+    const lit = computeVisible(
+      floor.width,
+      floor.height,
+      floor.tiles,
+      pos,
+      lantern.lightRadius,
+    );
+    if (mergedLanternLit === null) {
+      mergedLanternLit = new Uint8Array(total);
+    }
+    for (let i = 0; i < total; i++) {
+      if (lit[i] === true) {
+        mergedLanternLit[i] = 1;
+      }
+    }
+  }
+
+  if (mergedLanternLit === null) {
+    return floor;
+  }
+
+  let changed = false;
+  for (let i = 0; i < total; i++) {
+    const prevVis = floor.visible[i] === true;
+    const prevExp = floor.explored[i] === true;
+    const nextVis = prevVis || mergedLanternLit[i] === 1;
+    const nextExp = prevExp || nextVis;
+    if (nextVis !== prevVis || nextExp !== prevExp) {
+      changed = true;
+      break;
+    }
+  }
+
+  if (!changed) {
+    return floor;
+  }
+
+  const nextVisible = new Array<boolean>(total);
+  const nextExplored = new Array<boolean>(total);
+  for (let i = 0; i < total; i++) {
+    const vis = floor.visible[i] === true || mergedLanternLit[i] === 1;
+    nextVisible[i] = vis;
+    nextExplored[i] = floor.explored[i] === true || vis;
+  }
+
+  return {
+    ...floor,
+    visible: nextVisible,
+    explored: nextExplored,
+  };
+}
+
+// =============================================================================
+// 3. 4F "蚀潮漫阶" Deterministic 4-Turn Corrode Tide
+// =============================================================================
+
+export type CorrodeTidePhase = 'calm' | 'warning' | 'surge';
+
+export interface CorrodeTideTileState {
+  readonly period: number;
+  readonly turn: number;
+  readonly phase: CorrodeTidePhase;
+  readonly floodedMask: readonly boolean[];
+}
+
+/**
+ * Computes the deterministic tide phase for a given turn and cycle period
+ * (default `period = 4`: `0,1 -> calm`, `2 -> warning`, `3 -> surge`).
+ * Non-finite inputs or invalid `period <= 1` safely return `'calm'`.
+ */
+export function computeCorrodeTidePhase(
+  turn: number,
+  period = 4,
+): CorrodeTidePhase {
+  if (!Number.isFinite(turn) || !Number.isFinite(period)) {
+    return 'calm';
+  }
+  const normalizedPeriod = Math.floor(period);
+  if (normalizedPeriod <= 1 || !Number.isSafeInteger(normalizedPeriod)) {
+    return 'calm';
+  }
+  const normalizedTurn = Math.floor(turn);
+  const mod = positiveMod(normalizedTurn, normalizedPeriod);
+
+  if (mod === normalizedPeriod - 1) {
+    return 'surge';
+  }
+  if (mod === normalizedPeriod - 2) {
+    return 'warning';
+  }
+  return 'calm';
+}
+
+function canRemoveWithoutDisconnectingDry(
+  width: number,
+  height: number,
+  dry: Uint8Array,
+  visitedStamp: Int32Array,
+  stamp: number,
+  x: number,
+  y: number,
+): boolean {
+  const idx = y * width + x;
+  const n = y > 0 && dry[idx - width] === 1;
+  const e = x + 1 < width && dry[idx + 1] === 1;
+  const s = y + 1 < height && dry[idx + width] === 1;
+  const w = x > 0 && dry[idx - 1] === 1;
+
+  const degree = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
+  if (degree === 0) {
+    return false;
+  }
+  if (degree === 1) {
+    return true;
+  }
+
+  // O(1) local 8-ring connectivity certificate.
+  const ne = n && e && dry[idx - width + 1] === 1;
+  const se = s && e && dry[idx + width + 1] === 1;
+  const sw = s && w && dry[idx + width - 1] === 1;
+  const nw = n && w && dry[idx - width - 1] === 1;
+
+  if (degree === 2) {
+    if ((n && e && ne) || (e && s && se) || (s && w && sw) || (w && n && nw)) {
+      return true;
+    }
+  } else if (degree === 3) {
+    if (
+      (n && e && s && ne && se) ||
+      (e && s && w && se && sw) ||
+      (s && w && n && sw && nw) ||
+      (w && n && e && nw && ne)
+    ) {
+      return true;
+    }
+  } else {
+    const diagCount = (ne ? 1 : 0) + (se ? 1 : 0) + (sw ? 1 : 0) + (nw ? 1 : 0);
+    if (diagCount >= 3) {
+      return true;
+    }
+  }
+
+  // Exact early-exit BFS in `dry \ {idx}` checking mutual reachability of all dry 4-neighbors.
+  const neighbors: number[] = [];
+  if (n) neighbors.push(idx - width);
+  if (e) neighbors.push(idx + 1);
+  if (s) neighbors.push(idx + width);
+  if (w) neighbors.push(idx - 1);
+
+  const start = neighbors[0]!;
+  const t1 = neighbors[1] ?? -1;
+  const t2 = neighbors[2] ?? -1;
+  const t3 = neighbors[3] ?? -1;
+  let remainingTargets = neighbors.length - 1;
+
+  visitedStamp[idx] = stamp;
+  visitedStamp[start] = stamp;
+  const queue: number[] = [start];
+  let head = 0;
+
+  while (head < queue.length && remainingTargets > 0) {
+    const cur = queue[head++]!;
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+
+    if (cy > 0) {
+      const nxt = cur - width;
+      if (dry[nxt] === 1 && visitedStamp[nxt] !== stamp) {
+        visitedStamp[nxt] = stamp;
+        if (nxt === t1 || nxt === t2 || nxt === t3) remainingTargets--;
+        queue.push(nxt);
+      }
+    }
+    if (cx + 1 < width) {
+      const nxt = cur + 1;
+      if (dry[nxt] === 1 && visitedStamp[nxt] !== stamp) {
+        visitedStamp[nxt] = stamp;
+        if (nxt === t1 || nxt === t2 || nxt === t3) remainingTargets--;
+        queue.push(nxt);
+      }
+    }
+    if (cy + 1 < height) {
+      const nxt = cur + width;
+      if (dry[nxt] === 1 && visitedStamp[nxt] !== stamp) {
+        visitedStamp[nxt] = stamp;
+        if (nxt === t1 || nxt === t2 || nxt === t3) remainingTargets--;
+        queue.push(nxt);
+      }
+    }
+    if (cx > 0) {
+      const nxt = cur - 1;
+      if (dry[nxt] === 1 && visitedStamp[nxt] !== stamp) {
+        visitedStamp[nxt] = stamp;
+        if (nxt === t1 || nxt === t2 || nxt === t3) remainingTargets--;
+        queue.push(nxt);
+      }
+    }
+  }
+
+  return remainingTargets === 0;
+}
+
+function markProtectedPoint(
+  protectedMask: Uint8Array,
+  width: number,
+  height: number,
+  point: Point,
+): void {
+  if (isInBounds(width, height, point.x, point.y)) {
+    protectedMask[point.y * width + point.x] = 1;
+  }
+}
+
+/**
+ * Deterministically builds the `width * height` low-lying tide mask for a floor.
+ *
+ * - Non-4F floors return an all-`false` array of length `width * height`.
+ * - On 4F (`aqueduct`), marks redundant aqueduct corridors and local room drainage
+ *   trenches while strictly protecting:
+ *   1. Walls and stairs tiles, `playerPos`, `stairsPos`, and every `shrine`,
+ *      `sanctuary`, and `vault` tile.
+ *   2. Dry-tile graph connectivity (unique bottlenecks are never flooded, and
+ *      every pair of non-flooded tiles in the same component stays mutually reachable
+ *      via dry paths).
+ *   3. Raised safe walkways inside every room (>= 60% of each room's walkable tiles
+ *      remain dry).
+ */
+export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
+  if (!hasValidGridDimensions(floor)) {
+    return [];
+  }
+
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  const mask = new Array<boolean>(total).fill(false);
+
+  const profile = getFloorStructuralProfile(floor.floorIndex);
+  if (profile.corrodeTidePeriod <= 0) {
+    return mask;
+  }
+
+  // 1. Mark all walkable tiles as initially dry and record strictly protected tiles.
+  const dry = new Uint8Array(total);
+  const protectedMask = new Uint8Array(total);
+  let totalWalkable = 0;
+
+  for (let i = 0; i < total; i++) {
+    const tile = floor.tiles[i];
+    if (tile !== undefined && tile !== 'wall') {
+      dry[i] = 1;
+      totalWalkable++;
+      if (tile === 'stairs_down') {
+        protectedMask[i] = 1;
+      }
+    } else {
+      protectedMask[i] = 1;
+    }
+  }
+
+  if (totalWalkable <= 1) {
+    return mask;
+  }
+
+  markProtectedPoint(protectedMask, width, height, floor.playerPos);
+  markProtectedPoint(protectedMask, width, height, floor.stairsPos);
+  for (const shrine of floor.shrines) {
+    markProtectedPoint(protectedMask, width, height, shrine.pos);
+  }
+  for (const sanctuary of floor.sanctuaries ?? []) {
+    markProtectedPoint(protectedMask, width, height, sanctuary.pos);
+  }
+  for (const vault of floor.vaults ?? []) {
+    markProtectedPoint(protectedMask, width, height, vault.pos);
+  }
+
+  // 2. Map tiles to their enclosing room (if any) and establish per-room dry high-ground quotas.
+  //    Sort rooms deterministically so the tide mask is invariant to `floor.rooms` array order.
+  const sortedRooms = [...floor.rooms].sort(compareRoomsDeterministic);
+  const roomIndexByTile = new Int32Array(total).fill(-1);
+  const roomDryCount = new Int32Array(sortedRooms.length);
+  const roomMinDry = new Int32Array(sortedRooms.length);
+
+  for (let r = 0; r < sortedRooms.length; r++) {
+    const room = sortedRooms[r]!;
+    const minX = Math.max(0, Math.floor(room.x));
+    const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
+    const minY = Math.max(0, Math.floor(room.y));
+    const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
+    if (!(minX <= maxX && minY <= maxY)) {
+      continue;
+    }
+    let walkableInRoom = 0;
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const idx = y * width + x;
+        if (dry[idx] === 1 && roomIndexByTile[idx] === -1) {
+          roomIndexByTile[idx] = r;
+          walkableInRoom++;
+        }
+      }
+    }
+    roomDryCount[r] = walkableInRoom;
+    roomMinDry[r] =
+      walkableInRoom > 0 ? Math.max(1, Math.ceil(walkableInRoom * 0.6)) : 0;
+  }
+
+  const visitedStamp = new Int32Array(total);
+  let stamp = 0;
+
+  const tryFloodTile = (x: number, y: number): boolean => {
+    const idx = y * width + x;
+    if (dry[idx] !== 1 || protectedMask[idx] === 1) {
+      return false;
+    }
+    const r = roomIndexByTile[idx]!;
+    if (r !== -1 && roomDryCount[r]! <= roomMinDry[r]!) {
+      return false;
+    }
+    stamp++;
+    if (
+      !canRemoveWithoutDisconnectingDry(width, height, dry, visitedStamp, stamp, x, y)
+    ) {
+      return false;
+    }
+    dry[idx] = 0;
+    mask[idx] = true;
+    if (r !== -1) {
+      roomDryCount[r] = roomDryCount[r]! - 1;
+    }
+    return true;
+  };
+
+  // Pass 1: Prioritize aqueduct corridor segments, alternating segments so flooded
+  // shortcuts and dry high-ground bypasses stay distributed across multi-loop floors
+  // while unique connectivity bottlenecks are strictly preserved dry.
+  const corridorVisited = new Uint8Array(total);
+  const corridorSegments: number[][] = [];
+
+  for (let i = 0; i < total; i++) {
+    if (floor.tiles[i] !== 'corridor' || corridorVisited[i] === 1) {
+      continue;
+    }
+    const seg: number[] = [i];
+    corridorVisited[i] = 1;
+    let head = 0;
+    while (head < seg.length) {
+      const cur = seg[head++]!;
+      const cx = cur % width;
+      const cy = (cur - cx) / width;
+      for (const [dx, dy] of CARDINAL_DIRS) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+          continue;
+        }
+        const nxt = ny * width + nx;
+        if (floor.tiles[nxt] === 'corridor' && corridorVisited[nxt] === 0) {
+          corridorVisited[nxt] = 1;
+          seg.push(nxt);
+        }
+      }
+    }
+    corridorSegments.push(seg);
+  }
+
+  const floodSegment = (seg: readonly number[]): number => {
+    let floodedInSeg = 0;
+    for (const idx of seg) {
+      const x = idx % width;
+      const y = (idx - x) / width;
+      if (tryFloodTile(x, y)) {
+        floodedInSeg++;
+      }
+    }
+    return floodedInSeg;
+  };
+
+  let floodedCorridorTiles = 0;
+  for (let s = 0; s < corridorSegments.length; s += 2) {
+    floodedCorridorTiles += floodSegment(corridorSegments[s]!);
+  }
+  if (floodedCorridorTiles === 0) {
+    const maxOddSegments = Math.max(1, Math.floor(corridorSegments.length / 2));
+    let floodedOddSegments = 0;
+    for (let s = 1; s < corridorSegments.length && floodedOddSegments < maxOddSegments; s += 2) {
+      if (floodSegment(corridorSegments[s]!) > 0) {
+        floodedOddSegments++;
+      }
+    }
+  }
+
+  // Pass 2: Local drainage trenches / grate bands inside rooms (preserving raised dry walkways).
+  for (let r = 0; r < sortedRooms.length; r++) {
+    const room = sortedRooms[r]!;
+    const minX = Math.max(0, Math.floor(room.x));
+    const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
+    const minY = Math.max(0, Math.floor(room.y));
+    const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
+    const rw = maxX - minX + 1;
+    const rh = maxY - minY + 1;
+    if (!(rw > 0 && rh > 0)) {
+      continue;
+    }
+
+    if (rw >= 4 && rh >= 4) {
+      // Central horizontal drainage trench flanked by upper/lower raised stone curbs.
+      const trenchY = minY + Math.floor(rh / 2);
+      for (let x = minX + 1; x <= maxX - 1; x++) {
+        tryFloodTile(x, trenchY);
+      }
+      // For taller chambers, add staggered inner grate pockets on alternating rows.
+      if (rh >= 6) {
+        for (let y = minY + 1; y <= maxY - 1; y++) {
+          if (y === trenchY) continue;
+          if ((y - minY) % 2 === 1) {
+            for (let x = minX + 1; x <= maxX - 1; x++) {
+              if ((x - minX) % 2 === 1) {
+                tryFloodTile(x, y);
+              }
+            }
+          }
+        }
+      }
+    } else if (rw >= 4 && rh === 3) {
+      // Elongated 3-high horizontal chamber: inner horizontal trench preserving full perimeter.
+      const trenchY = minY + 1;
+      for (let x = minX + 1; x <= maxX - 1; x++) {
+        tryFloodTile(x, trenchY);
+      }
+    } else if (rw === 3 && rh >= 4) {
+      // Elongated 3-wide vertical chamber: inner vertical trench preserving full perimeter.
+      const trenchX = minX + 1;
+      for (let y = minY + 1; y <= maxY - 1; y++) {
+        tryFloodTile(trenchX, y);
+      }
+    } else if (rw >= 3 && rh >= 3) {
+      // Compact 3x3 room: flood central basin while preserving the full perimeter walkway.
+      const cx = minX + Math.floor(rw / 2);
+      const cy = minY + Math.floor(rh / 2);
+      tryFloodTile(cx, cy);
+    } else {
+      // Minimal 2x2 room fallback: checkerboard selection gated by dry quota & connectivity.
+      for (let y = minY; y <= maxY; y++) {
+        for (let x = minX; x <= maxX; x++) {
+          if (((x - minX) + (y - minY)) % 2 === 1) {
+            tryFloodTile(x, y);
+          }
+        }
+      }
+    }
+  }
+
+  // Pass 3: Unassigned walkable `'floor'` tiles (e.g. room-less fixtures) get spaced grate pockets.
+  const unassignedQuotaDry = Math.max(1, Math.ceil(totalWalkable * 0.6));
+  let currentDry = 0;
+  for (let i = 0; i < total; i++) {
+    if (dry[i] === 1) currentDry++;
+  }
+
+  for (let y = 0; y < height && currentDry > unassignedQuotaDry; y++) {
+    for (let x = 0; x < width && currentDry > unassignedQuotaDry; x++) {
+      const idx = y * width + x;
+      if (
+        roomIndexByTile[idx] !== -1 ||
+        floor.tiles[idx] !== 'floor' ||
+        dry[idx] !== 1
+      ) {
+        continue;
+      }
+      if (x % 2 === 1 && y % 2 === 1) {
+        if (tryFloodTile(x, y)) {
+          currentDry--;
+        }
+      }
+    }
+  }
+
+  return mask;
+}
+
+/**
+ * Evaluates the deterministic 4F corrode tide state at `turn`.
+ * Reuses `existingMask` when provided with matching grid size on a tide-active floor;
+ * non-tide floors always return `'calm'` with an all-`false` mask.
+ */
+export function evaluateCorrodeTide(
+  floor: DungeonFloor,
+  turn: number,
+  existingMask?: readonly boolean[],
+): CorrodeTideTileState {
+  const profile = getFloorStructuralProfile(floor.floorIndex);
+  const period = profile.corrodeTidePeriod;
+  const normalizedTurn = Number.isFinite(turn) ? Math.floor(turn) || 0 : 0;
+  const phase = computeCorrodeTidePhase(normalizedTurn, period);
+
+  const total = hasValidGridDimensions(floor) ? floor.width * floor.height : 0;
+  const canReuseExisting =
+    period > 0 &&
+    existingMask !== undefined &&
+    existingMask.length === total;
+
+  const floodedMask = canReuseExisting
+    ? existingMask
+    : buildCorrodeTideMask(floor);
+
+  return {
+    period,
+    turn: normalizedTurn,
+    phase,
+    floodedMask,
+  };
+}
+
+/**
+ * Returns `true` strictly when the tide is in `'surge'` phase, `(x, y)` is an
+ * in-bounds integer coordinate for `width`, and `floodedMask[y * width + x] === true`.
+ */
+export function isTileUnderCorrodeTide(
+  state: CorrodeTideTileState,
+  x: number,
+  y: number,
+  width: number,
+): boolean {
+  if (state.phase !== 'surge') {
+    return false;
+  }
+  if (!Number.isInteger(width) || width <= 0) {
+    return false;
+  }
+  if (!Number.isInteger(x) || !Number.isInteger(y)) {
+    return false;
+  }
+  if (x < 0 || x >= width || y < 0) {
+    return false;
+  }
+  const idx = y * width + x;
+  if (idx < 0 || idx >= state.floodedMask.length) {
+    return false;
+  }
+  return state.floodedMask[idx] === true;
+}

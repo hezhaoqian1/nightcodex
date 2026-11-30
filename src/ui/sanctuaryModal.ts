@@ -206,6 +206,8 @@ export function mountSanctuaryModal(
       const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         dialog.focus?.();
         return;
       }
@@ -220,29 +222,35 @@ export function mountSanctuaryModal(
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
           last.focus?.();
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         first.focus?.();
       }
-      return;
-    }
-
-    if (event.repeat) {
       return;
     }
 
     if (code === 'Digit1' || code === 'Numpad1' || key === '1') {
       event.preventDefault();
       event.stopPropagation?.();
-      invokeChoice('kindle');
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('kindle');
+      }
       return;
     }
     if (code === 'Digit2' || code === 'Numpad2' || key === '2') {
       event.preventDefault();
       event.stopPropagation?.();
-      invokeChoice('meditate');
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('meditate');
+      }
       return;
     }
     if (
@@ -257,7 +265,10 @@ export function mountSanctuaryModal(
     ) {
       event.preventDefault();
       event.stopPropagation?.();
-      invokeChoice('leave');
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('leave');
+      }
     }
   };
 

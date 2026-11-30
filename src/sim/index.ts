@@ -25,10 +25,12 @@ import {
 } from './battle';
 import {
   advanceEncounters,
+  alertEncountersNear,
   generateDungeonFloor,
   markEncounterResolved,
   markSanctuaryUsed,
   markShrineClaimed,
+  markVaultOpened,
   movePlayer,
   updateFloorVisibility,
   type DungeonConfig,
@@ -60,6 +62,7 @@ import type {
   SimEvent,
   SpeciesDef,
   StarterCreatureSpec,
+  VaultChoice,
 } from './types';
 
 const FIXED_STEP_MS = 50;
@@ -75,6 +78,11 @@ const SANCTUARY_KINDLE_HOSTILITY_DELTA = 10;
 const SANCTUARY_MEDITATE_HEAL_PCT = 15;
 const SANCTUARY_MEDITATE_HOSTILITY_RELIEF = 15;
 const SANCTUARY_MEDITATE_CHARGE_GAIN = 1;
+const VAULT_SKIM_FALLBACK_HEAL_BP = 1500;
+const VAULT_PLUNDER_FALLBACK_HEAL_BP = 2500;
+const VAULT_PLUNDER_FALLBACK_CHARGE_GAIN = 1;
+const VAULT_PLUNDER_HOSTILITY_DELTA = 8;
+const MAX_VAULT_FLOOR_HOSTILITY = 100;
 const DESCEND_HEAL_LIVING_BP = 2000;
 const DESCEND_REVIVE_BP = 2500;
 const FLOOR_GROWTH_MAX_HP = 3;
@@ -136,6 +144,7 @@ const FALLBACK_SHRINE_RELIC_IDS: readonly string[] = [
 export type {
   AffixDef,
   AffixStatMod,
+  AlertEncountersResult,
   AtomicOp,
   BattleRow,
   BattleState,
@@ -195,6 +204,8 @@ export type {
   UnlockCondition,
   UnlockReward,
   UnlockRuleDef,
+  VaultChoice,
+  VaultNode,
   WuXingRelation,
 } from './types';
 
@@ -549,6 +560,276 @@ function omitPendingSanctuaryId(state: RunState): RunState {
   }
   const { pendingSanctuaryId: _cleared, ...rest } = state;
   return rest;
+}
+
+function hasPendingVault(state: RunState): state is RunState & {
+  readonly pendingVaultId: string;
+} {
+  return (
+    state.vaultMode === true &&
+    typeof state.pendingVaultId === 'string' &&
+    state.pendingVaultId.trim().length > 0
+  );
+}
+
+function omitPendingVaultId(state: RunState): RunState {
+  if (!('pendingVaultId' in state)) {
+    return state;
+  }
+  const { pendingVaultId: _cleared, ...rest } = state;
+  return rest;
+}
+
+function collectVaultRelicCandidates(
+  relics: readonly RelicInstance[],
+  choice: 'skim' | 'plunder',
+  content?: ContentPack,
+): readonly string[] {
+  if (content === undefined || content.relics.length === 0) {
+    return [];
+  }
+  const heldIds = new Set(relics.map((r) => r.id));
+  const seen = new Set<string>();
+  const allUnowned: { readonly id: string; readonly rarity: Rarity }[] = [];
+  for (const relic of content.relics) {
+    const trimmed = relic.id.trim();
+    if (
+      trimmed.length === 0 ||
+      isUnsafeCodexKey(trimmed) ||
+      heldIds.has(trimmed) ||
+      seen.has(trimmed)
+    ) {
+      continue;
+    }
+    seen.add(trimmed);
+    allUnowned.push({ id: trimmed, rarity: relic.rarity });
+  }
+  if (allUnowned.length === 0) {
+    return [];
+  }
+  if (choice === 'skim') {
+    const common = allUnowned.filter((r) => r.rarity === 'common').map((r) => r.id);
+    return common.length > 0 ? common : allUnowned.map((r) => r.id);
+  }
+  const rare = allUnowned.filter((r) => r.rarity === 'rare').map((r) => r.id);
+  if (rare.length > 0) {
+    return rare;
+  }
+  const uncommon = allUnowned.filter((r) => r.rarity === 'uncommon').map((r) => r.id);
+  if (uncommon.length > 0) {
+    return uncommon;
+  }
+  return allUnowned.map((r) => r.id);
+}
+
+function handleChooseVault(
+  state: RunState,
+  input: Extract<Input, { readonly type: 'choose_vault' }>,
+  nextTick: number,
+  content?: ContentPack,
+): RunState {
+  if (state.phase !== 'explore') {
+    return withIgnored(state, nextTick, input, 'not_in_explore_phase');
+  }
+  if (!hasLivingPartyMember(state.party)) {
+    return transitionExploreToPartyDefeated(state, nextTick);
+  }
+  if (!hasPendingVault(state)) {
+    return withIgnored(state, nextTick, input, 'no_pending_vault');
+  }
+  const vaultId = state.pendingVaultId;
+  const vault = state.dungeon.vaults?.find((v) => v.id === vaultId);
+  if (
+    vault === undefined ||
+    vault.opened ||
+    vault.pos.x !== state.dungeon.playerPos.x ||
+    vault.pos.y !== state.dungeon.playerPos.y
+  ) {
+    return withIgnored(state, nextTick, input, 'vault_not_found');
+  }
+
+  const choice: VaultChoice = input.choice;
+  if (choice !== 'plunder' && choice !== 'skim' && choice !== 'leave') {
+    return withIgnored(state, nextTick, input, 'invalid_vault_choice');
+  }
+
+  if (choice === 'leave') {
+    return {
+      ...omitPendingVaultId(state),
+      tick: nextTick,
+      lastEvents: [
+        {
+          type: 'vault_resolved',
+          vaultId,
+          choice: 'leave',
+          hostilityDelta: 0,
+          alertedEncounterIds: [],
+        },
+      ],
+    };
+  }
+
+  const events: SimEvent[] = [];
+  const openedDungeon = markVaultOpened(state.dungeon, vaultId);
+  const candidates = collectVaultRelicCandidates(state.relics, choice, content);
+
+  let nextRngState = state.rngState;
+  let nextParty = state.party;
+  let nextRelics = state.relics;
+  let awardedRelicId: string | undefined;
+  let fallbackHealed: number | undefined;
+
+  if (candidates.length > 0) {
+    const draw = nextUint32(state.rngState);
+    nextRngState = draw.state;
+    const chosenId = candidates[draw.value % candidates.length];
+    if (chosenId !== undefined) {
+      awardedRelicId = chosenId;
+      nextRelics = [
+        ...state.relics,
+        {
+          id: chosenId,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ];
+      nextParty = applyRelicPickupMaxHpMod(nextParty, chosenId, content);
+    }
+  } else if (choice === 'skim') {
+    const targetIdx =
+      (state.party.members[state.party.activeIndex]?.hp ?? 0) > 0
+        ? state.party.activeIndex
+        : state.party.members.findIndex((m) => m.hp > 0);
+    let healedAmount = 0;
+    if (targetIdx >= 0) {
+      const target = state.party.members[targetIdx];
+      if (target !== undefined && target.hp > 0 && target.hp < target.maxHp) {
+        const rawHeal = Math.max(
+          1,
+          Math.floor((target.maxHp * VAULT_SKIM_FALLBACK_HEAL_BP) / 10000),
+        );
+        const actualHeal = Math.min(target.maxHp - target.hp, rawHeal);
+        if (actualHeal > 0) {
+          const resultingHp = target.hp + actualHeal;
+          healedAmount = actualHeal;
+          events.push({
+            type: 'heal_resolved',
+            actorUid: target.uid,
+            targetUid: target.uid,
+            amount: actualHeal,
+            resultingHp,
+          });
+          nextParty = {
+            ...state.party,
+            members: state.party.members.map((m, idx) =>
+              idx === targetIdx ? { ...m, hp: resultingHp } : m,
+            ),
+          };
+        }
+      }
+    }
+    fallbackHealed = healedAmount;
+  } else {
+    let totalHealed = 0;
+    let partyChanged = false;
+    const updatedMembers = state.party.members.map((member) => {
+      if (member.hp <= 0) {
+        return member;
+      }
+      let resultingHp = member.hp;
+      if (member.hp < member.maxHp) {
+        const healAmount = Math.min(
+          member.maxHp - member.hp,
+          Math.max(1, Math.floor((member.maxHp * VAULT_PLUNDER_FALLBACK_HEAL_BP) / 10000)),
+        );
+        if (healAmount > 0) {
+          resultingHp = member.hp + healAmount;
+          totalHealed += healAmount;
+          events.push({
+            type: 'heal_resolved',
+            actorUid: member.uid,
+            targetUid: member.uid,
+            amount: healAmount,
+            resultingHp,
+          });
+        }
+      }
+      const resultingCharge = Math.min(
+        member.maxCharge,
+        member.charge + VAULT_PLUNDER_FALLBACK_CHARGE_GAIN,
+      );
+      if (resultingHp !== member.hp || resultingCharge !== member.charge) {
+        partyChanged = true;
+        return { ...member, hp: resultingHp, charge: resultingCharge };
+      }
+      return member;
+    });
+    if (partyChanged) {
+      nextParty = { ...state.party, members: updatedMembers };
+    }
+    fallbackHealed = totalHealed;
+  }
+
+  if (choice === 'skim') {
+    const effectiveDungeon = applyRelicVisionRadius(openedDungeon, nextRelics, nextParty, content);
+    events.push({
+      type: 'vault_resolved',
+      vaultId,
+      choice: 'skim',
+      ...(awardedRelicId !== undefined ? { relicId: awardedRelicId } : {}),
+      ...(fallbackHealed !== undefined ? { healed: fallbackHealed } : {}),
+      hostilityDelta: 0,
+      alertedEncounterIds: [],
+    });
+    return {
+      ...omitPendingVaultId(state),
+      tick: nextTick,
+      rngState: nextRngState,
+      dungeon: effectiveDungeon,
+      party: nextParty,
+      relics: nextRelics,
+      lastEvents: events,
+    };
+  }
+
+  // choice === 'plunder'
+  const alertResult = alertEncountersNear(openedDungeon, vault.pos, vault.alertRadius);
+  const effectiveDungeon = applyRelicVisionRadius(
+    alertResult.floor,
+    nextRelics,
+    nextParty,
+    content,
+  );
+  const baseHostility = Math.max(0, state.floorHostility);
+  const nextHostility =
+    baseHostility >= MAX_VAULT_FLOOR_HOSTILITY
+      ? baseHostility
+      : Math.min(MAX_VAULT_FLOOR_HOSTILITY, baseHostility + VAULT_PLUNDER_HOSTILITY_DELTA);
+  const rawHostilityDelta = nextHostility - state.floorHostility;
+  const hostilityDelta = rawHostilityDelta === 0 ? 0 : rawHostilityDelta;
+
+  events.push({
+    type: 'vault_resolved',
+    vaultId,
+    choice: 'plunder',
+    ...(awardedRelicId !== undefined ? { relicId: awardedRelicId } : {}),
+    ...(fallbackHealed !== undefined ? { healed: fallbackHealed } : {}),
+    hostilityDelta,
+    alertedEncounterIds: alertResult.alertedIds,
+  });
+
+  return {
+    ...omitPendingVaultId(state),
+    tick: nextTick,
+    rngState: nextRngState,
+    floorHostility: nextHostility,
+    dungeon: effectiveDungeon,
+    party: nextParty,
+    relics: nextRelics,
+    lastEvents: events,
+  };
 }
 
 function handleChooseSanctuary(
@@ -1245,6 +1526,7 @@ function buildDungeonConfig(
   cursor?: RngCursor,
   visionRadiusDelta = 0,
   includeSanctuary = false,
+  includeVault = false,
 ): DungeonConfig {
   const isBossFloor = floorIndex % 3 === 0 || (maxFloors >= 5 && floorIndex === maxFloors);
   const visionRadius =
@@ -1257,6 +1539,7 @@ function buildDungeonConfig(
       isBossFloor,
       ...(visionRadius !== undefined ? { visionRadius } : {}),
       ...(includeSanctuary ? { includeSanctuary: true } : {}),
+      ...(includeVault ? { includeVault: true } : {}),
     };
   }
 
@@ -1319,6 +1602,7 @@ function buildDungeonConfig(
     isBossFloor,
     ...(visionRadius !== undefined ? { visionRadius } : {}),
     ...(includeSanctuary ? { includeSanctuary: true } : {}),
+    ...(includeVault ? { includeVault: true } : {}),
     ...(speciesPool.length > 0 ? { speciesPool } : {}),
     ...(eliteSpeciesPool.length > 0 ? { eliteSpeciesPool } : {}),
     ...(bossSpeciesId !== undefined ? { bossSpeciesId } : {}),
@@ -1715,7 +1999,7 @@ function transitionExploreToPartyDefeated(
   nextStepsTaken: number = state.stats.stepsTaken,
 ): RunState {
   return {
-    ...omitPendingSanctuaryId(omitPendingShrineOffer(state)),
+    ...omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
     tick: nextTick,
     phase: 'gameover',
     dungeon,
@@ -1980,7 +2264,7 @@ function enterBattle(
   if (!nextParty.members.some((m) => m.hp > 0)) {
     events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
     return {
-      ...state,
+      ...omitPendingVaultId(state),
       tick: nextTick,
       rngState: cursor.getState(),
       phase: 'gameover',
@@ -2009,7 +2293,7 @@ function enterBattle(
     };
     events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
     return {
-      ...state,
+      ...omitPendingVaultId(state),
       tick: nextTick,
       rngState: cursor.getState(),
       phase: 'explore',
@@ -2084,7 +2368,7 @@ function enterBattle(
       : baseBattle;
 
   return {
-    ...state,
+    ...omitPendingVaultId(state),
     tick: nextTick,
     rngState: cursor.getState(),
     phase: 'battle',
@@ -2188,7 +2472,7 @@ function handleDescend(
   }
   if (state.floor >= state.maxFloors) {
     return {
-      ...state,
+      ...omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
       tick: nextTick,
       phase: 'victory',
       lastEvents: [{ type: 'phase_changed', from: 'explore', to: 'victory' }],
@@ -2208,6 +2492,7 @@ function handleDescend(
       cursor,
       descendRelicProfile.visionRadiusDelta,
       state.sanctuaryMode === true,
+      state.vaultMode === true,
     ),
   );
   const descendEvents: SimEvent[] = [];
@@ -2224,7 +2509,7 @@ function handleDescend(
   });
 
   return {
-    ...omitPendingSanctuaryId(state),
+    ...omitPendingVaultId(omitPendingSanctuaryId(state)),
     tick: nextTick,
     rngState: cursor.getState(),
     floor: nextFloor,
@@ -2307,6 +2592,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       cursor,
       startRelicProfile.visionRadiusDelta,
       loadout.sanctuaryMode === true,
+      loadout.vaultMode === true,
     ),
   );
   const initialFloorHostility = Math.max(
@@ -2340,6 +2626,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     ],
     ...(loadout.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
     ...(loadout.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
+    ...(loadout.vaultMode === true ? { vaultMode: true } : {}),
     ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
     ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
   };
@@ -2361,6 +2648,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (hasPendingSanctuary(state)) {
         return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
+      }
+      if (hasPendingVault(state)) {
+        return withIgnored(state, nextTick, input, 'vault_choice_pending');
       }
 
       const fromPos = state.dungeon.playerPos;
@@ -2456,6 +2746,44 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         };
       }
 
+      if (
+        moveResult.outcome === 'vault' &&
+        state.vaultMode === true &&
+        moveResult.vaultId !== undefined
+      ) {
+        const matchedVault = moveResult.floor.vaults?.find(
+          (v) => v.id === moveResult.vaultId && !v.opened,
+        );
+        if (matchedVault !== undefined) {
+          const movedEvent: SimEvent = {
+            type: 'moved',
+            dir: input.dir,
+            from: fromPos,
+            to: moveResult.floor.playerPos,
+            floor: state.floor,
+          };
+          return {
+            ...omitPendingVaultId(state),
+            tick: nextTick,
+            dungeon: moveResult.floor,
+            pendingVaultId: matchedVault.id,
+            stats: {
+              ...state.stats,
+              stepsTaken: state.stats.stepsTaken + 1,
+            },
+            lastEvents: [
+              movedEvent,
+              {
+                type: 'vault_entered',
+                vaultId: matchedVault.id,
+                pos: moveResult.floor.playerPos,
+                alertRadius: matchedVault.alertRadius,
+              },
+            ],
+          };
+        }
+      }
+
       const movedEvent: SimEvent = {
         type: 'moved',
         dir: input.dir,
@@ -2487,6 +2815,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (hasPendingSanctuary(state)) {
         return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
       }
+      if (hasPendingVault(state)) {
+        return withIgnored(state, nextTick, input, 'vault_choice_pending');
+      }
       const rngAdvance = nextUint32(state.rngState);
       return advanceEncountersAndMaybeEngage(
         state,
@@ -2511,6 +2842,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (hasPendingSanctuary(state)) {
         return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
+      }
+      if (hasPendingVault(state)) {
+        return withIgnored(state, nextTick, input, 'vault_choice_pending');
       }
       if (isStandingOnStairs(state.dungeon)) {
         return handleDescend(state, nextTick, input, content);
@@ -2555,6 +2889,30 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           ],
         };
       }
+      const unopenedVaultHere =
+        state.vaultMode === true
+          ? state.dungeon.vaults?.find(
+              (v) =>
+                !v.opened &&
+                v.pos.x === state.dungeon.playerPos.x &&
+                v.pos.y === state.dungeon.playerPos.y,
+            )
+          : undefined;
+      if (unopenedVaultHere !== undefined) {
+        return {
+          ...omitPendingVaultId(state),
+          tick: nextTick,
+          pendingVaultId: unopenedVaultHere.id,
+          lastEvents: [
+            {
+              type: 'vault_entered',
+              vaultId: unopenedVaultHere.id,
+              pos: state.dungeon.playerPos,
+              alertRadius: unopenedVaultHere.alertRadius,
+            },
+          ],
+        };
+      }
       return {
         ...state,
         tick: nextTick,
@@ -2581,6 +2939,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (hasPendingSanctuary(state)) {
         return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
       }
+      if (hasPendingVault(state)) {
+        return withIgnored(state, nextTick, input, 'vault_choice_pending');
+      }
       return handleDescend(state, nextTick, input, content);
     }
 
@@ -2596,6 +2957,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (state.phase === 'explore' && hasPendingSanctuary(state)) {
         return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
+      }
+      if (state.phase === 'explore' && hasPendingVault(state)) {
+        return withIgnored(state, nextTick, input, 'vault_choice_pending');
       }
       if (
         state.phase === 'battle' &&
@@ -2783,6 +3147,10 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       return handleChooseSanctuary(state, input, nextTick);
     }
 
+    case 'choose_vault': {
+      return handleChooseVault(state, input, nextTick, content);
+    }
+
     case 'restart': {
       const nextSeed =
         input.seed !== undefined
@@ -2872,6 +3240,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           cursor,
           restartRelicProfile.visionRadiusDelta,
           state.sanctuaryMode === true,
+          state.vaultMode === true,
         ),
       );
       const initialFloorHostility = Math.max(
@@ -2898,6 +3267,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         lastEvents: [{ type: 'run_restarted', seed: nextSeed }],
         ...(state.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
         ...(state.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
+        ...(state.vaultMode === true ? { vaultMode: true } : {}),
         ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
         ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
       };

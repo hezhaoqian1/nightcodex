@@ -1904,7 +1904,7 @@ export function mountCodexModal(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (!openState || destroyed) {
+    if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
     if (event.isComposing === true || event.key === 'Process') {
@@ -1912,7 +1912,8 @@ export function mountCodexModal(
     }
     if (event.key === 'Escape') {
       event.preventDefault();
-      event.stopPropagation();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       const rawVal = typeof searchInput.value === 'string' ? searchInput.value : '';
       if (searchQuery.length > 0 || rawVal.length > 0) {
         const prevActive = document.activeElement;
@@ -1942,7 +1943,8 @@ export function mountCodexModal(
         return;
       }
       event.preventDefault();
-      event.stopPropagation();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       searchInput.focus();
       searchInput.select?.();
       return;
@@ -1980,7 +1982,8 @@ export function mountCodexModal(
       const nextId = nextCard?.dataset.speciesId ?? null;
       if (nextCard && nextId) {
         event.preventDefault();
-        event.stopPropagation();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         if (nextId !== selectedSpeciesId) {
           selectedSpeciesId = nextId;
           syncSelectedCardInPlace();
@@ -1995,6 +1998,8 @@ export function mountCodexModal(
       const focusables = getFocusableElements(modal);
       if (focusables.length === 0) {
         event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         modal.focus();
         return;
       }
@@ -2008,10 +2013,14 @@ export function mountCodexModal(
       if (event.shiftKey) {
         if (!insideModal || active === first || active === modal) {
           event.preventDefault();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
           last.focus();
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         first.focus();
       }
     }
