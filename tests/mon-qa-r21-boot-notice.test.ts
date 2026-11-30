@@ -42,7 +42,7 @@ import {
   saveRunState,
   type MetaProgress,
 } from '../src/save/storage';
-import { ExploreScene } from '../src/scenes/ExploreScene';
+import { ExploreScene, resolveBootSaveNotice } from '../src/scenes/ExploreScene';
 import { createRun, stateHash, type RunState } from '../src/sim/index';
 import type { SaveNoticeView, UiViewModel } from '../src/ui/viewModel';
 
@@ -229,6 +229,7 @@ const GLOBAL_KEYS = [
 interface TestEnv {
   readonly host: FakeEl;
   readonly storage: Map<string, string>;
+  readonly throwOnGetKeys: Set<string>;
   readonly setSearch: (search: string) => void;
   readonly restore: () => void;
 }
@@ -243,11 +244,17 @@ function installTestEnv(initialSearch = ''): TestEnv {
 
   const host = new FakeEl('div');
   const storage = new Map<string, string>();
+  const throwOnGetKeys = new Set<string>();
   const windowListeners = new Map<string, Set<(ev: unknown) => void>>();
   let search = initialSearch;
 
   const localStorageMock = {
-    getItem: (k: string) => storage.get(k) ?? null,
+    getItem: (k: string) => {
+      if (throwOnGetKeys.has(k)) {
+        throw new Error(`Simulated storage_unavailable on ${k}`);
+      }
+      return storage.get(k) ?? null;
+    },
     setItem: (k: string, v: string) => {
       storage.set(k, String(v));
     },
@@ -330,6 +337,7 @@ function installTestEnv(initialSearch = ''): TestEnv {
   const env: TestEnv = {
     host,
     storage,
+    throwOnGetKeys,
     setSearch: (next: string) => {
       search = next;
     },
@@ -360,9 +368,11 @@ interface ScenePriv {
   persistRun: boolean;
   persistMeta: boolean;
   metaProtected: boolean;
+  runProtected: boolean;
   baseCampOpen: boolean;
   saveNotice: SaveNoticeView | null;
   currentVm: UiViewModel;
+  flushSaveManually: () => void;
 }
 
 function bootExploreScene(): { scene: ExploreScene; priv: ScenePriv; uiContainer: FakeEl } {
@@ -374,8 +384,8 @@ function bootExploreScene(): { scene: ExploreScene; priv: ScenePriv; uiContainer
   return { scene, priv, uiContainer };
 }
 
-describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.notice === run_degraded', () => {
-  it('surfaces dual-degraded warning notice when meta is corrupted/version_mismatch and valid non-standard run triggers bootPlan.notice === run_degraded (default & ?resume=1)', () => {
+describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.notice === run_degraded with truthful R20 slot-protection notices', () => {
+  it('surfaces truthful dual-slot-protected warning (without claiming 已清理) when meta is corrupted/version_mismatch and valid non-standard run triggers bootPlan.notice === run_degraded (default & ?resume=1), including manual save', () => {
     const degradedMetaPayloads: readonly { readonly label: string; readonly raw: string }[] = [
       { label: 'corrupted_json', raw: '{not-valid-json' },
       { label: 'future_version_mismatch', raw: JSON.stringify({ schemaVersion: 99, savedAt: 1 }) },
@@ -401,6 +411,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
           expect(priv.persistMeta, `${metaCase.label} (${search}): persistMeta`).toBe(false);
           expect(priv.metaProtected, `${metaCase.label} (${search}): metaProtected`).toBe(true);
           expect(priv.persistRun, `${metaCase.label} (${search}): persistRun`).toBe(false);
+          expect(priv.runProtected, `${metaCase.label} (${search}): runProtected`).toBe(true);
           expect(env.storage.get(META_STORAGE_KEY), `${metaCase.label} (${search}): meta preserved`).toBe(
             metaCase.raw,
           );
@@ -412,22 +423,117 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
           expect(priv.runState).not.toBeNull();
           expect(priv.runState!.difficultyId).toBeUndefined();
 
-          // CRITICAL REGRESSION: must show dual-degraded notice (NOT meta-only notice!)
+          // CRITICAL R20 + R21: truthful dual-slot-protected warning; must NOT falsely claim '已清理'!
           expect(priv.saveNotice, `${metaCase.label} (${search}): saveNotice`).toEqual({
             tone: 'warn',
-            text: '⚠ 本地局内存档已清理，兽谱存档校验异常（原槽位已保护未覆盖），已安全开启新夜潜',
+            text: '⚠ 兽谱存档校验异常，无法验证局内解锁配置（原兽谱与局内存档槽位均已保护未覆盖），已安全以临时记录启程',
           });
+          expect(priv.saveNotice!.text).not.toContain('已清理');
 
           scene.create();
           expect(priv.currentVm.saveNotice).toEqual(priv.saveNotice);
           expect(priv.currentVm.saveStatusLabel).toBe('⚠ 存档异常');
-          expect(uiContainer.textContent).toContain('本地局内存档已清理');
-          expect(uiContainer.textContent).toContain('兽谱存档校验异常');
+          expect(uiContainer.textContent).toContain('原兽谱与局内存档槽位均已保护未覆盖');
+          expect(uiContainer.textContent).not.toContain('已清理');
+
+          // Manual save in dual-protected session MUST warn truthfully and NOT claim ?seed=/?fresh=1 isolated mode!
+          priv.flushSaveManually();
+          expect(priv.saveNotice?.tone).toBe('warn');
+          expect(priv.saveNotice?.text).toContain('原兽谱与局内存档槽位均已保护未覆盖');
+          expect(priv.saveNotice?.text).not.toContain('隔离试玩');
+          expect(priv.saveNotice?.text).not.toContain('?seed=');
+          expect(priv.saveNotice?.text).not.toContain('已清理');
+          expect(priv.currentVm.saveStatusLabel).toBe('⚠ 存档异常');
+          expect(env.storage.get(META_STORAGE_KEY)).toBe(metaCase.raw);
+          expect(env.storage.get(RUN_STORAGE_KEY)).toBe(rawRunBefore);
         } finally {
           scene.dispose();
           env.restore();
           activeEnv = null;
         }
+      }
+    }
+  });
+
+  it('surfaces truthful run-slot-protected warning (without 已自动清理) when meta is storage_unavailable and valid non-standard run is protected (both ExploreScene boot and resolveBootSaveNotice unit check)', () => {
+    // 1. Direct unit verification of resolveBootSaveNotice(!metaDegraded, runDegraded, !persistRun)
+    const sampleState = createRun(93109, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const protectedRunOnly = resolveBootSaveNotice('run_degraded', false, true, sampleState, false);
+    expect(protectedRunOnly).toEqual({
+      tone: 'warn',
+      text: '⚠ 无法读取兽谱存档校验局内解锁配置（原局内存档槽位已保护未覆盖），已安全以临时记录启程',
+    });
+    expect(protectedRunOnly!.text).not.toContain('已自动清理');
+    expect(protectedRunOnly!.text).not.toContain('已清理');
+
+    // 2. End-to-end ExploreScene boot when META_STORAGE_KEY read throws (storage_unavailable) while valid abyssal run exists
+    const env = installTestEnv('');
+    const nonStandardRun = createRun(93110, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      difficultyId: 'abyssal',
+      startingRelicIds: ['relic_night_lantern'],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    expect(saveRunState(nonStandardRun).ok).toBe(true);
+    const rawRunBefore = env.storage.get(RUN_STORAGE_KEY)!;
+    env.throwOnGetKeys.add(META_STORAGE_KEY);
+
+    const { scene, priv } = bootExploreScene();
+    try {
+      expect(priv.metaProtected).toBe(false);
+      expect(priv.runProtected).toBe(true);
+      expect(priv.persistRun).toBe(false);
+      expect(priv.persistMeta).toBe(false);
+      expect(env.storage.get(RUN_STORAGE_KEY)).toBe(rawRunBefore);
+      expect(priv.runState!.difficultyId).toBeUndefined();
+      expect(priv.saveNotice).toEqual({
+        tone: 'warn',
+        text: '⚠ 无法读取兽谱存档校验局内解锁配置（原局内存档槽位已保护未覆盖），已安全以临时记录启程',
+      });
+      expect(priv.saveNotice!.text).not.toContain('已自动清理');
+      expect(priv.saveNotice!.text).not.toContain('已清理');
+
+      scene.create();
+      expect(priv.currentVm.saveStatusLabel).toBe('⚠ 存档异常');
+
+      // Manual save must NOT claim ?seed=/?fresh=1 isolated trial session
+      priv.flushSaveManually();
+      expect(priv.saveNotice?.tone).toBe('warn');
+      expect(priv.saveNotice?.text).toContain('原局内存档槽位已保护未覆盖');
+      expect(priv.saveNotice?.text).not.toContain('隔离试玩');
+      expect(priv.saveNotice?.text).not.toContain('?seed=');
+      expect(env.storage.get(RUN_STORAGE_KEY)).toBe(rawRunBefore);
+    } finally {
+      scene.dispose();
+      env.restore();
+      activeEnv = null;
+    }
+
+    // 3. True ?seed= and ?fresh=1 isolated sessions STILL report isolated-trial notice on manual save
+    for (const isolatedSearch of ['?seed=424242', '?fresh=1']) {
+      const isoEnv = installTestEnv(isolatedSearch);
+      const { scene: isoScene, priv: isoPriv } = bootExploreScene();
+      try {
+        expect(isoPriv.persistRun).toBe(false);
+        expect(isoPriv.persistMeta).toBe(false);
+        expect(isoPriv.metaProtected).toBe(false);
+        expect(isoPriv.runProtected).toBe(false);
+        expect(isoPriv.saveNotice).toBeNull();
+
+        isoPriv.flushSaveManually();
+        expect(isoPriv.saveNotice).toEqual({
+          tone: 'saved',
+          text: '当前为隔离试玩会话（带 ?seed= 或 ?fresh=1 参数，不覆写本地存档）',
+        });
+      } finally {
+        isoScene.dispose();
+        isoEnv.restore();
+        activeEnv = null;
       }
     }
   });
