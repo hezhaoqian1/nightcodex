@@ -427,12 +427,18 @@ export function mountPactReplaceModal(
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           last.focus();
+        } else {
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
         }
       } else if (activeIdx === -1 || activeIdx >= focusables.length - 1) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         first.focus();
+      } else {
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
       }
       return;
     }

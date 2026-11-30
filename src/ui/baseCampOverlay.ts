@@ -27,6 +27,7 @@ import type { NewlyBoundBeastView } from './viewModel';
 
 export interface BaseCampOverlayHandlers {
   readonly onToggleStarter?: (speciesId: string) => void;
+  readonly onSwapStarter?: (removeSpeciesId: string, addSpeciesId: string) => void;
   readonly onPromoteLead?: (speciesId: string) => void;
   readonly onResetDefaultSquad?: () => void;
   readonly onSelectStartingRelic?: (relicId: string | null) => void;
@@ -410,7 +411,7 @@ function formatConciseUnlockDetail(
   return `${trimmed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
-function computeHarvestSignature(lastRun: BaseCampLastRunView | null): string | null {
+function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null): string | null {
   if (lastRun === null) {
     return null;
   }
@@ -432,13 +433,18 @@ function computeHarvestSignature(lastRun: BaseCampLastRunView | null): string | 
   return out;
 }
 
-function computeSquadSignature(view: BaseCampView, isPreview: boolean): string {
+function computeHarvestSignature(lastRun: BaseCampLastRunView | null, dpr: number): string | null {
+  const base = computeHarvestBaseSignature(lastRun);
+  return base === null ? null : `${base}${SIG_FIELD}${dpr}`;
+}
+
+function computeSquadSignature(view: BaseCampView, isPreview: boolean, dpr: number): string {
   const starterMap = new Map<string, BaseCampStarterOptionView>();
   for (let i = 0; i < view.starters.length; i += 1) {
     const s = view.starters[i]!;
     starterMap.set(s.speciesId, s);
   }
-  let out = `${view.maxPartySize}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${view.selectedStarterIds.length}`;
+  let out = `${dpr}${SIG_FIELD}${view.maxPartySize}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${view.selectedStarterIds.length}`;
   for (let i = 0; i < view.selectedStarterIds.length; i += 1) {
     const id = view.selectedStarterIds[i]!;
     const s = starterMap.get(id);
@@ -458,9 +464,10 @@ function computeRosterSignature(
   availability: AvailabilityFilter,
   clan: ClanFilter,
   isPreview: boolean,
+  dpr: number,
 ): string {
   let out =
-    `${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${view.maxPartySize}` +
+    `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${view.maxPartySize}` +
     `${SIG_FIELD}${view.unlockedCount}${SIG_FIELD}${view.lockedCount}` +
     `${SIG_GROUP}${view.selectedStarterIds.length}`;
   for (let i = 0; i < view.selectedStarterIds.length; i += 1) {
@@ -481,8 +488,15 @@ function computeRosterSignature(
 interface HarvestCardHandle {
   readonly cardEl: HTMLDivElement;
   readonly tagEl: HTMLSpanElement;
+  readonly portraitCanvas: HTMLCanvasElement;
+  readonly beast: NewlyBoundBeastView;
   readonly speciesId: string;
   revealed: boolean;
+}
+
+interface SquadCanvasCacheEntry {
+  readonly canvas: HTMLCanvasElement;
+  readonly dpr: number;
 }
 
 interface LockedRosterCardEntry {
@@ -491,6 +505,7 @@ interface LockedRosterCardEntry {
   readonly el: HTMLDivElement;
   readonly habitatEl: HTMLSpanElement;
   readonly portraitCanvas: HTMLCanvasElement;
+  dpr: number;
   portraitKey: string;
   readonly nameEl: HTMLElement;
   readonly metaEl: HTMLSpanElement;
@@ -506,6 +521,7 @@ interface InteractiveRosterCardEntry {
   readonly badgeEl: HTMLSpanElement;
   readonly habitatEl: HTMLSpanElement;
   readonly portraitCanvas: HTMLCanvasElement;
+  dpr: number;
   portraitKey: string;
   readonly nameEl: HTMLElement;
   readonly metaEl: HTMLSpanElement;
@@ -531,13 +547,14 @@ export function mountBaseCampOverlay(
   let clanFilter: ClanFilter = 'all';
 
   let lastHarvestSignature: string | null = null;
+  let lastHarvestBaseSignature: string | null = null;
   let lastSquadSignature: string | null = null;
   let lastLoadoutSignature: string | null = null;
   let lastRosterSignature: string | null = null;
 
   const harvestCanvases: HTMLCanvasElement[] = [];
-  const squadPortraitCache = new Map<string, HTMLCanvasElement>();
-  const squadEmblemCache = new Map<string, HTMLCanvasElement>();
+  const squadPortraitCache = new Map<string, SquadCanvasCacheEntry>();
+  const squadEmblemCache = new Map<string, SquadCanvasCacheEntry>();
   const rosterCardCache = new Map<string, CachedRosterCardEntry>();
   let emptyRosterEl: HTMLDivElement | null = null;
 
@@ -557,15 +574,19 @@ export function mountBaseCampOverlay(
     list.length = 0;
   }
 
+  function disposeCachedCanvas(canvas: HTMLCanvasElement): void {
+    detachNode(canvas);
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+
   function clearSquadCaches(): void {
-    for (const canvas of squadPortraitCache.values()) {
-      canvas.width = 0;
-      canvas.height = 0;
+    for (const entry of squadPortraitCache.values()) {
+      disposeCachedCanvas(entry.canvas);
     }
     squadPortraitCache.clear();
-    for (const canvas of squadEmblemCache.values()) {
-      canvas.width = 0;
-      canvas.height = 0;
+    for (const entry of squadEmblemCache.values()) {
+      disposeCachedCanvas(entry.canvas);
     }
     squadEmblemCache.clear();
   }
@@ -574,6 +595,7 @@ export function mountBaseCampOverlay(
     if (entry.kind === 'interactive') {
       entry.dispose();
     }
+    detachNode(entry.el);
     entry.portraitCanvas.width = 0;
     entry.portraitCanvas.height = 0;
   }
@@ -586,46 +608,72 @@ export function mountBaseCampOverlay(
     emptyRosterEl = null;
   }
 
-  function getCachedSquadPortrait(member: BaseCampStarterOptionView): HTMLCanvasElement {
-    const dpr = getHiDpiRatio();
-    const stateKey = `${member.clan}:${member.element}:${member.rarity}:unlocked:${dpr}`;
-    const cacheKey = `${SQUAD_PORTRAIT_CSS_SIZE}:${member.speciesId}:${stateKey}`;
+  function getSquadPortraitCacheKey(member: BaseCampStarterOptionView, dpr: number): string {
+    return `${SQUAD_PORTRAIT_CSS_SIZE}:${member.speciesId}:${member.clan}:${member.element}:${member.rarity}:unlocked:${dpr}`;
+  }
+
+  function getCachedSquadPortrait(
+    member: BaseCampStarterOptionView,
+    dpr: number,
+    activeKeys: Set<string>,
+  ): HTMLCanvasElement {
+    const cacheKey = getSquadPortraitCacheKey(member, dpr);
+    activeKeys.add(cacheKey);
     const existing = squadPortraitCache.get(cacheKey);
+    if (existing && existing.dpr === dpr) {
+      return existing.canvas;
+    }
     if (existing) {
-      return existing;
+      disposeCachedCanvas(existing.canvas);
+      squadPortraitCache.delete(cacheKey);
     }
     const canvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-slot-portrait');
     drawStarterPortrait(canvas, member, SQUAD_PORTRAIT_CSS_SIZE, false);
-    squadPortraitCache.set(cacheKey, canvas);
+    squadPortraitCache.set(cacheKey, { canvas, dpr });
     return canvas;
   }
 
-  function getCachedSquadClanEmblem(clan: ClanId, occurrenceIndex: number): HTMLCanvasElement {
-    const dpr = getHiDpiRatio();
+  function getCachedSquadClanEmblem(
+    clan: ClanId,
+    occurrenceIndex: number,
+    dpr: number,
+    activeKeys: Set<string>,
+  ): HTMLCanvasElement {
     const cacheKey = `clan:${clan}:${occurrenceIndex}:${dpr}`;
+    activeKeys.add(cacheKey);
     const existing = squadEmblemCache.get(cacheKey);
+    if (existing && existing.dpr === dpr) {
+      return existing.canvas;
+    }
     if (existing) {
-      return existing;
+      disposeCachedCanvas(existing.canvas);
+      squadEmblemCache.delete(cacheKey);
     }
     const canvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
     drawMiniClan(canvas, clan);
-    squadEmblemCache.set(cacheKey, canvas);
+    squadEmblemCache.set(cacheKey, { canvas, dpr });
     return canvas;
   }
 
   function getCachedSquadElementEmblem(
     element: ElementId,
     occurrenceIndex: number,
+    dpr: number,
+    activeKeys: Set<string>,
   ): HTMLCanvasElement {
-    const dpr = getHiDpiRatio();
     const cacheKey = `el:${element}:${occurrenceIndex}:${dpr}`;
+    activeKeys.add(cacheKey);
     const existing = squadEmblemCache.get(cacheKey);
+    if (existing && existing.dpr === dpr) {
+      return existing.canvas;
+    }
     if (existing) {
-      return existing;
+      disposeCachedCanvas(existing.canvas);
+      squadEmblemCache.delete(cacheKey);
     }
     const canvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
     drawMiniElement(canvas, element);
-    squadEmblemCache.set(cacheKey, canvas);
+    squadEmblemCache.set(cacheKey, { canvas, dpr });
     return canvas;
   }
 
@@ -933,10 +981,13 @@ export function mountBaseCampOverlay(
   }
 
   function renderHarvest(lastRun: BaseCampLastRunView | null, instantReveal: boolean): void {
-    const nextSig = computeHarvestSignature(lastRun);
-    if (nextSig === null || lastRun === null) {
+    const dpr = getHiDpiRatio();
+    const nextBaseSig = computeHarvestBaseSignature(lastRun);
+    const nextSig = computeHarvestSignature(lastRun, dpr);
+    if (nextSig === null || nextBaseSig === null || lastRun === null) {
       harvestSection.hidden = true;
       lastHarvestSignature = null;
+      lastHarvestBaseSignature = null;
       clearHarvestDom();
       return;
     }
@@ -954,7 +1005,25 @@ export function mountBaseCampOverlay(
       return;
     }
 
+    // DPR-only change for the same harvest snapshot: redraw canvases in place without re-firing callbacks
+    if (nextBaseSig === lastHarvestBaseSignature) {
+      lastHarvestSignature = nextSig;
+      for (let i = 0; i < harvestCards.length; i += 1) {
+        const handle = harvestCards[i]!;
+        drawHarvestBeastPortrait(handle.portraitCanvas, handle.beast, HARVEST_PORTRAIT_CSS_SIZE);
+      }
+      if (instantReveal) {
+        clearHarvestTimers();
+        for (let i = 0; i < harvestCards.length; i += 1) {
+          revealHarvestCardAt(i);
+        }
+        triggerUnlockDing();
+      }
+      return;
+    }
+
     lastHarvestSignature = nextSig;
+    lastHarvestBaseSignature = nextBaseSig;
     clearHarvestDom();
 
     const floorReached = safeInt(lastRun.floorReached, 1);
@@ -1013,6 +1082,8 @@ export function mountBaseCampOverlay(
       harvestCards.push({
         cardEl,
         tagEl,
+        portraitCanvas: portrait,
+        beast,
         speciesId: beast.speciesId,
         revealed: instantReveal,
       });
@@ -1073,19 +1144,30 @@ export function mountBaseCampOverlay(
   // Left Column: 3-Slot Squad Tray & Synergy Coverage
   // =========================================================================
   function renderSquad(view: BaseCampView, isPreview: boolean): void {
-    const nextSig = computeSquadSignature(view, isPreview);
+    const dpr = getHiDpiRatio();
+    const nextSig = computeSquadSignature(view, isPreview, dpr);
     if (nextSig === lastSquadSignature) {
       return;
     }
     lastSquadSignature = nextSig;
+
+    // Detach all cached squad canvases from old slotEl DOM subtrees before clearing
+    for (const entry of squadPortraitCache.values()) {
+      detachNode(entry.canvas);
+    }
+    for (const entry of squadEmblemCache.values()) {
+      detachNode(entry.canvas);
+    }
 
     runCleanup(squadCleanupFns);
     clearElementChildren(squadSlotsEl);
 
     const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
     const starterById = new Map<string, BaseCampStarterOptionView>();
+    const livePortraitKeys = new Set<string>();
     for (const s of view.starters) {
       starterById.set(s.speciesId, s);
+      livePortraitKeys.add(getSquadPortraitCacheKey(s, dpr));
     }
 
     const selectedOptions: BaseCampStarterOptionView[] = [];
@@ -1099,6 +1181,8 @@ export function mountBaseCampOverlay(
     squadCountEl.textContent = `${selectedOptions.length}/${maxParty}`;
     const usedClanCounts = new Map<ClanId, number>();
     const usedElementCounts = new Map<ElementId, number>();
+    const activePortraitKeys = new Set<string>();
+    const activeEmblemKeys = new Set<string>();
 
     for (let slotIdx = 0; slotIdx < maxParty; slotIdx += 1) {
       const slotNumber = slotIdx + 1;
@@ -1121,7 +1205,7 @@ export function mountBaseCampOverlay(
         slotEl.appendChild(slotHeader);
 
         const slotMain = createEl('div', 'nc-basecamp-slot-main');
-        const portrait = getCachedSquadPortrait(member);
+        const portrait = getCachedSquadPortrait(member, dpr, activePortraitKeys);
         moveNodeToParent(slotMain, portrait);
 
         const info = createEl('div', 'nc-basecamp-slot-info');
@@ -1131,14 +1215,19 @@ export function mountBaseCampOverlay(
         const clanPill = createEl('span', 'nc-basecamp-pill-clan');
         const clanOcc = usedClanCounts.get(member.clan) ?? 0;
         usedClanCounts.set(member.clan, clanOcc + 1);
-        const clanCanvas = getCachedSquadClanEmblem(member.clan, clanOcc);
+        const clanCanvas = getCachedSquadClanEmblem(member.clan, clanOcc, dpr, activeEmblemKeys);
         moveNodeToParent(clanPill, clanCanvas);
         clanPill.appendChild(createEl('span', undefined, CLAN_LABELS[member.clan].name));
 
         const elPill = createEl('span', 'nc-basecamp-pill-el');
         const elOcc = usedElementCounts.get(member.element) ?? 0;
         usedElementCounts.set(member.element, elOcc + 1);
-        const elCanvas = getCachedSquadElementEmblem(member.element, elOcc);
+        const elCanvas = getCachedSquadElementEmblem(
+          member.element,
+          elOcc,
+          dpr,
+          activeEmblemKeys,
+        );
         moveNodeToParent(elPill, elCanvas);
         elPill.appendChild(createEl('span', undefined, `${ELEMENT_LABELS[member.element]}行`));
 
@@ -1204,7 +1293,25 @@ export function mountBaseCampOverlay(
       }
     }
 
-    // Squad coverage summary
+    // Prune stale-DPR / orphaned portrait canvases (and keep detached valid-DPR portraits parentless)
+    for (const [key, entry] of squadPortraitCache) {
+      if (!activePortraitKeys.has(key)) {
+        detachNode(entry.canvas);
+        if (entry.dpr !== dpr || !livePortraitKeys.has(key)) {
+          disposeCachedCanvas(entry.canvas);
+          squadPortraitCache.delete(key);
+        }
+      }
+    }
+    // Prune all unused or stale-DPR emblem canvases immediately
+    for (const [key, entry] of squadEmblemCache) {
+      if (!activeEmblemKeys.has(key)) {
+        disposeCachedCanvas(entry.canvas);
+        squadEmblemCache.delete(key);
+      }
+    }
+
+    // Squad coverage summary (non-breaking clan/element tokens prevent mid-word CJK splits)
     if (selectedOptions.length === 0) {
       synergyEl.textContent = '当前阵容为空 · 至少编入 1 只夜兽方可出征';
       synergyEl.title = synergyEl.textContent;
@@ -1232,8 +1339,27 @@ export function mountBaseCampOverlay(
       const resonanceHint =
         pairedClans.length > 0 ? ` · 同族结契加成（${pairedClans.join('、')}）` : '';
       const synergyText = `五行覆盖：${elSummary}（${elements.length}/5） · 族系：${clanSummary}${resonanceHint}`;
-      synergyEl.textContent = synergyText;
+      synergyEl.textContent = '';
       synergyEl.title = synergyText;
+      synergyEl.appendChild(
+        createEl('span', 'nc-nowrap-token', `五行覆盖：${elSummary}（${elements.length}/5）`),
+      );
+      synergyEl.appendChild(createEl('span', undefined, ' · '));
+      for (let i = 0; i < clans.length; i += 1) {
+        if (i > 0) {
+          synergyEl.appendChild(createEl('span', undefined, ' / '));
+        }
+        const clanShort = CLAN_LABELS[clans[i]!].name.replace('族', '');
+        synergyEl.appendChild(
+          createEl('span', 'nc-nowrap-token', i === 0 ? `族系：${clanShort}` : clanShort),
+        );
+      }
+      if (pairedClans.length > 0) {
+        synergyEl.appendChild(createEl('span', undefined, ' · '));
+        synergyEl.appendChild(
+          createEl('span', 'nc-nowrap-token', `同族结契加成（${pairedClans.join('、')}）`),
+        );
+      }
     }
   }
 
@@ -1506,8 +1632,9 @@ export function mountBaseCampOverlay(
     const portraitKey = `${starter.clan}:${starter.element}:${starter.rarity}:${starter.discovered ? 'seen' : 'unseen'}:${dpr}`;
     const existing = rosterCardCache.get(cacheKey);
     if (existing && existing.kind === 'locked') {
-      if (existing.portraitKey !== portraitKey) {
+      if (existing.dpr !== dpr || existing.portraitKey !== portraitKey) {
         drawStarterPortrait(existing.portraitCanvas, starter, ROSTER_PORTRAIT_CSS_SIZE, true);
+        existing.dpr = dpr;
         existing.portraitKey = portraitKey;
       }
       return existing;
@@ -1548,6 +1675,7 @@ export function mountBaseCampOverlay(
       el: card,
       habitatEl,
       portraitCanvas,
+      dpr,
       portraitKey,
       nameEl,
       metaEl,
@@ -1574,8 +1702,9 @@ export function mountBaseCampOverlay(
     const portraitKey = `${starter.clan}:${starter.element}:${starter.rarity}:${dpr}`;
     const existing = rosterCardCache.get(cacheKey);
     if (existing && existing.kind === 'interactive') {
-      if (existing.portraitKey !== portraitKey) {
+      if (existing.dpr !== dpr || existing.portraitKey !== portraitKey) {
         drawStarterPortrait(existing.portraitCanvas, starter, ROSTER_PORTRAIT_CSS_SIZE, false);
+        existing.dpr = dpr;
         existing.portraitKey = portraitKey;
       }
       return existing;
@@ -1616,9 +1745,7 @@ export function mountBaseCampOverlay(
         return;
       }
       const toggle = handlers?.onToggleStarter;
-      if (toggle === undefined) {
-        return;
-      }
+      const swap = handlers?.onSwapStarter;
       if (currentView !== null) {
         const maxParty = Math.max(1, safeInt(currentView.maxPartySize, 3));
         const selectedIds = currentView.selectedStarterIds;
@@ -1626,15 +1753,21 @@ export function mountBaseCampOverlay(
         if (!alreadySelected && selectedIds.length >= maxParty) {
           const removeId = selectedIds[selectedIds.length - 1];
           if (removeId !== undefined && removeId !== speciesId) {
-            toggle(removeId);
-            if (!destroyed && openState && !currentIsPreview) {
-              toggle(speciesId);
+            if (swap !== undefined) {
+              swap(removeId, speciesId);
+              return;
+            }
+            if (toggle !== undefined) {
+              toggle(removeId);
+              if (!destroyed && openState && !currentIsPreview) {
+                toggle(speciesId);
+              }
             }
             return;
           }
         }
       }
-      toggle(speciesId);
+      toggle?.(speciesId);
     };
     btn.addEventListener('click', onCardClick);
 
@@ -1645,6 +1778,7 @@ export function mountBaseCampOverlay(
       badgeEl,
       habitatEl,
       portraitCanvas,
+      dpr,
       portraitKey,
       nameEl,
       metaEl,
@@ -1657,7 +1791,8 @@ export function mountBaseCampOverlay(
   }
 
   function renderRoster(view: BaseCampView, isPreview: boolean): void {
-    const nextSig = computeRosterSignature(view, availabilityFilter, clanFilter, isPreview);
+    const dpr = getHiDpiRatio();
+    const nextSig = computeRosterSignature(view, availabilityFilter, clanFilter, isPreview, dpr);
     if (nextSig === lastRosterSignature) {
       return;
     }
@@ -1708,6 +1843,14 @@ export function mountBaseCampOverlay(
     });
 
     if (filtered.length === 0) {
+      for (const entry of rosterCardCache.values()) {
+        if (entry.dpr !== dpr) {
+          entry.portraitCanvas.width = 0;
+          entry.portraitCanvas.height = 0;
+          entry.dpr = 0;
+          entry.portraitKey = '';
+        }
+      }
       if (emptyRosterEl === null) {
         emptyRosterEl = createEl(
           'div',
@@ -1719,12 +1862,13 @@ export function mountBaseCampOverlay(
       return;
     }
 
-    const dpr = getHiDpiRatio();
     const desiredNodes: HTMLElement[] = [];
+    const activeRosterEntries = new Set<CachedRosterCardEntry>();
 
     for (const starter of filtered) {
       if (starter.state === 'locked') {
         const entry = getOrCreateLockedRosterCard(starter, dpr);
+        activeRosterEntries.add(entry);
         const fullTitle = starter.unlockProgressLabel
           ? `${starter.unlockConditionLabel}（${starter.unlockProgressLabel}）`
           : starter.unlockConditionLabel;
@@ -1759,6 +1903,7 @@ export function mountBaseCampOverlay(
 
       // Selected or Unlocked interactive starter button (patched in place)
       const entry = getOrCreateInteractiveRosterCard(starter, dpr);
+      activeRosterEntries.add(entry);
       const isSelected = starter.state === 'selected';
       const isQuickSwap = !isSelected && isSquadFull;
       const classes = ['nc-starter-card'];
@@ -1783,9 +1928,12 @@ export function mountBaseCampOverlay(
       entry.el.setAttribute('aria-pressed', String(isSelected));
 
       const isSoleSelected = isSelected && view.selectedStarterIds.length <= 1;
+      const canActivateCard = isQuickSwap
+        ? handlers?.onSwapStarter !== undefined || handlers?.onToggleStarter !== undefined
+        : handlers?.onToggleStarter !== undefined;
       const cardDisabled =
         isPreview ||
-        handlers?.onToggleStarter === undefined ||
+        !canActivateCard ||
         isSoleSelected;
       entry.el.disabled = cardDisabled;
       if (cardDisabled) {
@@ -1843,6 +1991,16 @@ export function mountBaseCampOverlay(
       );
 
       desiredNodes.push(entry.el);
+    }
+
+    // Zero stale-DPR backing stores on filtered-out cached cards (re-drawn in place when later revealed)
+    for (const entry of rosterCardCache.values()) {
+      if (!activeRosterEntries.has(entry) && entry.dpr !== dpr) {
+        entry.portraitCanvas.width = 0;
+        entry.portraitCanvas.height = 0;
+        entry.dpr = 0;
+        entry.portraitKey = '';
+      }
     }
 
     reconcileChildren(rosterGridEl, desiredNodes);
@@ -2017,6 +2175,7 @@ export function mountBaseCampOverlay(
       clanFilter = 'all';
       syncFilterChipStates();
       lastHarvestSignature = null;
+      lastHarvestBaseSignature = null;
       lastSquadSignature = null;
       lastLoadoutSignature = null;
       lastRosterSignature = null;
