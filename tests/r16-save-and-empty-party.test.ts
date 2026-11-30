@@ -327,19 +327,28 @@ describe('R16 Save Anti-Tamper & Empty-Party Audit Fixes', () => {
       'unknown party member speciesId',
     );
 
-    // 1d. Fallback starter IDs (starter_echo/corrode/ember/seal) in party.members remain valid when skills exist
-    const fallbackPartyOk: RunState = {
-      ...floor3,
-      party: {
-        ...floor3.party,
-        members: floor3.party.members.map((m, i) =>
-          i === 0 ? { ...m, speciesId: 'starter_echo' } : m,
-        ),
-      },
-    };
+    // 1d. Genuine pure fallback starter party (starter_echo with empty skillIds) remains valid,
+    //     while mixed real+fallback parties carrying non-empty skillIds are rejected (R20 Finding 4a).
+    const fallbackPartyOk = createRun(20261130, {
+      starterParty: [{ speciesId: 'starter_echo' }],
+      maxFloors: 5,
+    });
     const sFallback = new MemoryStorage();
     writeHashValidRun(sFallback, fallbackPartyOk);
     expect(loadRunSave(sFallback).status).toBe('ok');
+
+    expectCorrupted(
+      {
+        ...floor3,
+        party: {
+          ...floor3.party,
+          members: floor3.party.members.map((m, i) =>
+            i === 0 ? { ...m, speciesId: 'starter_echo' } : m,
+          ),
+        },
+      },
+      'mixed party with starter_echo carrying non-empty skillIds',
+    );
 
     // 2a. Turn-1 shield_broken forgery with omitted brokenEnemyUids (legacy fallback bypass) -> MUST reject!
     expectCorrupted(
