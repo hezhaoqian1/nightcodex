@@ -2803,7 +2803,7 @@ function resolveSpeedOrderedBattleTurn(
         });
 
         const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
-        const allowAffixRoll = partyMembers.some((member) => member.affixes.length > 0);
+        const allowAffixRoll = partyMembers.some((member) => Array.isArray(member.affixes) && member.affixes.length > 0);
         let recruited: CreatureInstance | null = null;
 
         if (partyMembers.length < state.party.maxSize) {

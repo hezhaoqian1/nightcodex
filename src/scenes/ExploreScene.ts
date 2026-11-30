@@ -968,21 +968,43 @@ export function buildPreRunSettlementBaseline(
         }
       }
     }
+    const totalSpecies = Math.max(1, currentMeta.codex.totalSpeciesCount);
     baselineCodex = {
       ...currentMeta.codex,
       entries: nextEntries,
       pactedSpeciesCount: pactedCount,
+      globalBonusBp: Math.min(1000, Math.floor((pactedCount * 1000) / totalSpecies)),
     };
   }
 
+  const rawFloor =
+    typeof terminalState.floor === 'number' && Number.isFinite(terminalState.floor)
+      ? Math.floor(terminalState.floor)
+      : 1;
+  const rawMaxFloor =
+    typeof terminalState.stats?.maxFloorReached === 'number' &&
+    Number.isFinite(terminalState.stats.maxFloorReached)
+      ? Math.floor(terminalState.stats.maxFloorReached)
+      : rawFloor;
+  const terminalFloor = Math.min(1000, Math.max(1, rawFloor, rawMaxFloor));
   const bestFloor =
-    preRunBestFloor !== null && Number.isFinite(preRunBestFloor) && preRunBestFloor >= 0
+    preRunBestFloor !== null &&
+    Number.isFinite(preRunBestFloor) &&
+    preRunBestFloor >= 0 &&
+    currentMeta.bestFloor <= terminalFloor
       ? Math.min(currentMeta.bestFloor, Math.floor(preRunBestFloor))
       : currentMeta.bestFloor;
 
+  const terminalRelicIds = new Set<string>(
+    Array.isArray(terminalState.relics) ? terminalState.relics.map((r) => r.id) : [],
+  );
+  const preRunRelicSet =
+    preRunUnlockedRelicIds !== null ? new Set<string>(preRunUnlockedRelicIds) : null;
   const unlockedRelicIds =
-    preRunUnlockedRelicIds !== null
-      ? currentMeta.unlockedRelicIds.filter((id) => preRunUnlockedRelicIds.includes(id))
+    preRunRelicSet !== null
+      ? currentMeta.unlockedRelicIds.filter(
+          (id) => preRunRelicSet.has(id) || !terminalRelicIds.has(id),
+        )
       : currentMeta.unlockedRelicIds;
 
   return {
@@ -3477,8 +3499,6 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const meta = options?.ensureMeta === true ? this.ensureBaseCampMeta() : this.metaProgress;
-    this.preRunBestFloor = meta?.bestFloor ?? 0;
-    this.preRunUnlockedRelicIds = [...(meta?.unlockedRelicIds ?? [])];
 
     const maxFloors = prevState?.maxFloors ?? DEFAULT_MAX_FLOORS;
     const baseSeed = this.bootSeedBase ?? DEFAULT_SEED;
@@ -4414,9 +4434,15 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const justTerminated = !wasTerminal && isTerminal;
+    const settlementSourceMeta = justTerminated
+      ? (this.metaProgress ?? {
+          ...createDefaultMetaProgress(CONTENT_PACK),
+          codex: nextState.codex,
+        })
+      : null;
     const settlementBaseline = justTerminated
       ? buildPreRunSettlementBaseline(
-          this.metaProgress,
+          settlementSourceMeta,
           nextState,
           this.preRunBestFloor,
           this.preRunUnlockedRelicIds,

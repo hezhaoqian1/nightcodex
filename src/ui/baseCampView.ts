@@ -899,15 +899,15 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
     }
     const totalSpecies = Math.max(1, content.species.length, meta.codex.totalSpeciesCount);
     const boundAfter = Math.min(totalSpecies, safeNonNegInt(meta.codex.pactedSpeciesCount, 0));
-    const boundBefore = Math.min(
-      boundAfter,
-      Math.max(
-        0,
-        input.previousCodexBoundCount ??
-          summary.codexBoundBefore ??
-          boundAfter - newlyBoundBeasts.length,
-      ),
-    );
+    const rawBefore =
+      typeof input.previousCodexBoundCount === 'number' &&
+      Number.isFinite(input.previousCodexBoundCount)
+        ? safeNonNegInt(input.previousCodexBoundCount, 0)
+        : typeof summary.codexBoundBefore === 'number' &&
+            Number.isFinite(summary.codexBoundBefore)
+          ? safeNonNegInt(summary.codexBoundBefore, 0)
+          : Math.max(0, boundAfter - newlyBoundBeasts.length);
+    const boundBefore = Math.min(boundAfter, rawBefore);
     const rawBpAfter = meta.codex.globalBonusBp;
     const bpAfter =
       typeof rawBpAfter === 'number' && Number.isFinite(rawBpAfter)

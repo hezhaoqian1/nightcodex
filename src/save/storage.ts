@@ -113,6 +113,7 @@ export interface RunSavePayload {
   readonly stateHash: string;
   readonly state: RunState;
   readonly preRunBaseline?: RunPreRunBaseline;
+  readonly baselineHash?: string;
 }
 
 export type LoadResult<T> =
@@ -3392,13 +3393,32 @@ export function commitSettledRunToStorage(
   };
 }
 
+export function computePreRunBaselineHash(
+  runStateHash: string,
+  preRunBaseline: RunPreRunBaseline,
+): string {
+  const hasher = new Fnv1a64Hasher();
+  feedCanonicalMetaValue(
+    {
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      stateHash: runStateHash,
+      bestFloor: preRunBaseline.bestFloor,
+      unlockedRelicIds: preRunBaseline.unlockedRelicIds,
+      unboundStarterIds: preRunBaseline.unboundStarterIds,
+    },
+    hasher,
+    new Set<object>(),
+  );
+  return hasher.digestHex();
+}
+
 const VALID_PRE_RUN_BASELINE_KEYS = new Set([
   'bestFloor',
   'unlockedRelicIds',
   'unboundStarterIds',
 ]);
 
-function isValidRunPreRunBaseline(value: unknown): value is RunPreRunBaseline {
+function isValidRunPreRunBaseline(value: unknown, state: RunState): value is RunPreRunBaseline {
   if (!isPlainRecord(value)) {
     return false;
   }
@@ -3419,13 +3439,24 @@ function isValidRunPreRunBaseline(value: unknown): value is RunPreRunBaseline {
   ) {
     return false;
   }
-  return unboundStarterIds.every(
-    (sid) => KNOWN_SPECIES_BY_ID.has(sid) || FALLBACK_STARTER_SPECIES_IDS.has(sid),
-  );
+  if (!unlockedRelicIds.every((id) => KNOWN_RELIC_IDS.has(id))) {
+    return false;
+  }
+  const codexEntries = state.codex.entries;
+  return unboundStarterIds.every((sid) => {
+    if (!KNOWN_SPECIES_BY_ID.has(sid) && !FALLBACK_STARTER_SPECIES_IDS.has(sid)) {
+      return false;
+    }
+    const entry = Object.prototype.hasOwnProperty.call(codexEntries, sid)
+      ? codexEntries[sid]
+      : undefined;
+    return entry !== undefined && entry.pactedCount >= 1;
+  });
 }
 
 function sanitizeRunPreRunBaseline(
   baseline: RunPreRunBaseline | undefined,
+  state: RunState,
 ): RunPreRunBaseline | undefined {
   if (baseline === undefined || !isPlainRecord(baseline)) {
     return undefined;
@@ -3439,6 +3470,7 @@ function sanitizeRunPreRunBaseline(
       if (
         trimmed.length > 0 &&
         !isUnsafeKey(trimmed) &&
+        KNOWN_RELIC_IDS.has(trimmed) &&
         !unlockedRelicIds.includes(trimmed) &&
         unlockedRelicIds.length < MAX_RELICS
       ) {
@@ -3446,6 +3478,7 @@ function sanitizeRunPreRunBaseline(
       }
     }
   }
+  const codexEntries = state.codex?.entries;
   const unboundStarterIds: string[] = [];
   if (Array.isArray(baseline.unboundStarterIds)) {
     for (const raw of baseline.unboundStarterIds) {
@@ -3455,6 +3488,9 @@ function sanitizeRunPreRunBaseline(
         trimmed.length > 0 &&
         !isUnsafeKey(trimmed) &&
         (KNOWN_SPECIES_BY_ID.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
+        codexEntries !== undefined &&
+        Object.prototype.hasOwnProperty.call(codexEntries, trimmed) &&
+        (codexEntries[trimmed]?.pactedCount ?? 0) >= 1 &&
         !unboundStarterIds.includes(trimmed) &&
         unboundStarterIds.length < 3
       ) {
@@ -3491,13 +3527,18 @@ export function saveRunState(
   }
   try {
     const hash = stateHash(state);
-    const cleanBaseline = sanitizeRunPreRunBaseline(options?.preRunBaseline);
+    const cleanBaseline = sanitizeRunPreRunBaseline(options?.preRunBaseline, state);
     const payload: RunSavePayload = {
       schemaVersion: SAVE_SCHEMA_VERSION,
       savedAt: safeTimestamp(now),
       stateHash: hash,
       state,
-      ...(cleanBaseline !== undefined ? { preRunBaseline: cleanBaseline } : {}),
+      ...(cleanBaseline !== undefined
+        ? {
+            preRunBaseline: cleanBaseline,
+            baselineHash: computePreRunBaselineHash(hash, cleanBaseline),
+          }
+        : {}),
     };
     target.setItem(RUN_STORAGE_KEY, JSON.stringify(payload));
     return { ok: true };
@@ -3557,12 +3598,17 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
   const expectedHash = parsed['stateHash'];
   const rawState = parsed['state'];
   const rawBaseline = parsed['preRunBaseline'];
+  const rawBaselineHash = parsed['baselineHash'];
   if (
     !isNonNegSafeInt(savedAt) ||
     typeof expectedHash !== 'string' ||
     expectedHash.length === 0 ||
     !isValidRunStateShape(rawState) ||
-    (rawBaseline !== undefined && !isValidRunPreRunBaseline(rawBaseline))
+    (rawBaseline === undefined && rawBaselineHash !== undefined) ||
+    (rawBaseline !== undefined &&
+      (!isValidRunPreRunBaseline(rawBaseline, rawState) ||
+        typeof rawBaselineHash !== 'string' ||
+        rawBaselineHash.length === 0))
   ) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'corrupted', reason: 'invalid_run_fields' };
@@ -3579,6 +3625,14 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
   if (computedHash !== expectedHash) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'corrupted', reason: 'state_hash_mismatch' };
+  }
+
+  if (rawBaseline !== undefined) {
+    const expectedBaselineHash = computePreRunBaselineHash(computedHash, rawBaseline);
+    if (rawBaselineHash !== expectedBaselineHash) {
+      safeRemoveItem(target, RUN_STORAGE_KEY);
+      return { status: 'corrupted', reason: 'baseline_hash_mismatch' };
+    }
   }
 
   if (!isResumablePhase(rawState.phase)) {
@@ -3600,6 +3654,7 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
               unlockedRelicIds: [...rawBaseline.unlockedRelicIds],
               unboundStarterIds: [...rawBaseline.unboundStarterIds],
             },
+            baselineHash: rawBaselineHash as string,
           }
         : {}),
     },

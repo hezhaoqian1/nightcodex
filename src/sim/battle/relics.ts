@@ -163,19 +163,23 @@ export function resolveLiveOffenseBpForOnceEntries(
   entries: readonly RelicDamageOnceEntry[],
   triggeredOnceKeys?: ReadonlySet<string>,
 ): { readonly offenseBp: number; readonly unconsumedKeys: readonly string[] } {
+  const safePermDelta = Number.isFinite(permanentDeltaBp) ? Math.floor(permanentDeltaBp) : 0;
   let remainingDelta = 0;
   const unconsumedKeys: string[] = [];
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    if (entry === undefined) continue;
-    if (triggeredOnceKeys !== undefined && triggeredOnceKeys.has(entry.key)) {
-      continue;
+  if (Array.isArray(entries)) {
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry === undefined) continue;
+      if (triggeredOnceKeys !== undefined && triggeredOnceKeys.has(entry.key)) {
+        continue;
+      }
+      if (!Number.isFinite(entry.deltaBp)) continue;
+      remainingDelta += clampInt(entry.deltaBp, -7500, 20000, 0);
+      unconsumedKeys.push(entry.key);
     }
-    remainingDelta += entry.deltaBp;
-    unconsumedKeys.push(entry.key);
   }
   return {
-    offenseBp: clampInt(BP_UNIT + permanentDeltaBp + remainingDelta, MIN_MULT_BP, MAX_MULT_BP),
+    offenseBp: clampInt(BP_UNIT + safePermDelta + remainingDelta, MIN_MULT_BP, MAX_MULT_BP, BP_UNIT),
     unconsumedKeys,
   };
 }
