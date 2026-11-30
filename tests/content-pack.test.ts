@@ -2863,14 +2863,30 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   it('prevents R14 P1-5 docs/PARITY.md internal hash/encounter-count contradictions and docs/UNLOCKS.md stale encounter count', () => {
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const encCount = CODEX_DATASET.encounters.length;
+    const relicCount = CODEX_DATASET.relics.length;
+    const affixCount = CODEX_DATASET.affixes.length;
     expect(
       parityDoc.includes(`${String(encCount)} 遭遇`),
       `docs/PARITY.md must cite current ${String(encCount)} 遭遇 count`,
     ).toBe(true);
-    // §3 and §5 must not contradict §1 with stale pre-5C-2 65 遭遇 or 651/651 hashes
+    expect(
+      parityDoc.includes(`${String(relicCount)} 遗物`),
+      `docs/PARITY.md must cite current ${String(relicCount)} 遗物 count`,
+    ).toBe(true);
+    expect(
+      parityDoc.includes(`${String(affixCount)} 词条`),
+      `docs/PARITY.md must cite current ${String(affixCount)} 词条 count`,
+    ).toBe(true);
+    // §3 and §5 must not contradict §1 with stale pre-5C counts or hashes
     expect(parityDoc, 'docs/PARITY.md must not retain stale 65 遭遇 references').not.toContain('65 遭遇');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 60 遗物 references').not.toContain('60 遗物');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 60 词条 references').not.toContain('60 词条');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 651/651 Part 1 frame counts').not.toContain('651/651');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 0c07f0e2b3ccd328 Part 1 hash').not.toContain('0c07f0e2b3ccd328');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 997/997 Part 1 frame counts').not.toContain('997/997');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale e224fa78c6245511 Part 1 hash').not.toContain('e224fa78c6245511');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 819/819 Part 1 frame counts').not.toContain('819/819');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale caf35e98348cecd7 Part 1 hash').not.toContain('caf35e98348cecd7');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
