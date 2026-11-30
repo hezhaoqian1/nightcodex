@@ -223,51 +223,56 @@ function traceHexagon(
   ctx.closePath();
 }
 
-const MAX_CACHED_GRADIENTS_PER_CTX = 96;
+const MAX_CACHED_GRADIENTS_PER_CTX = 256;
 let gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
 
-function getCachedGradient(
-  ctx: CanvasRenderingContext2D,
-  key: string,
-  create: () => CanvasGradient,
-): CanvasGradient {
+function getOrCreateGradientCache(ctx: CanvasRenderingContext2D): Map<string, CanvasGradient> {
   let cache = gradientCacheByCtx.get(ctx);
   if (cache === undefined) {
     cache = new Map<string, CanvasGradient>();
     gradientCacheByCtx.set(ctx, cache);
   }
+  return cache;
+}
+
+function storeCachedGradient(
+  cache: Map<string, CanvasGradient>,
+  key: string,
+  grad: CanvasGradient,
+): CanvasGradient {
+  if (cache.size >= MAX_CACHED_GRADIENTS_PER_CTX) {
+    cache.clear();
+  }
+  cache.set(key, grad);
+  return grad;
+}
+
+function makeInkGradient(ctx: CanvasRenderingContext2D, topY: number, botY: number): CanvasGradient {
+  const cache = getOrCreateGradientCache(ctx);
+  const key = `ink:${Math.round(topY * 2)}:${Math.round(botY * 2)}`;
   const existing = cache.get(key);
   if (existing !== undefined) {
     return existing;
   }
-  const created = create();
-  if (cache.size >= MAX_CACHED_GRADIENTS_PER_CTX) {
-    cache.clear();
-  }
-  cache.set(key, created);
-  return created;
-}
-
-function makeInkGradient(ctx: CanvasRenderingContext2D, topY: number, botY: number): CanvasGradient {
-  const key = `ink:${Math.round(topY * 2)}:${Math.round(botY * 2)}`;
-  return getCachedGradient(ctx, key, () => {
-    const grad = ctx.createLinearGradient(0, topY, 0, botY);
-    grad.addColorStop(0, PALETTE.inkMid);
-    grad.addColorStop(0.42, PALETTE.inkDeep);
-    grad.addColorStop(1, PALETTE.bgAbyss);
-    return grad;
-  });
+  const grad = ctx.createLinearGradient(0, topY, 0, botY);
+  grad.addColorStop(0, PALETTE.inkMid);
+  grad.addColorStop(0.42, PALETTE.inkDeep);
+  grad.addColorStop(1, PALETTE.bgAbyss);
+  return storeCachedGradient(cache, key, grad);
 }
 
 function makeJadeGradient(ctx: CanvasRenderingContext2D, topY: number, botY: number): CanvasGradient {
+  const cache = getOrCreateGradientCache(ctx);
   const key = `jade:${Math.round(topY * 2)}:${Math.round(botY * 2)}`;
-  return getCachedGradient(ctx, key, () => {
-    const grad = ctx.createLinearGradient(0, topY, 0, botY);
-    grad.addColorStop(0, PALETTE.jadeBright);
-    grad.addColorStop(0.32, PALETTE.jadeMid);
-    grad.addColorStop(1, PALETTE.jadeDark);
-    return grad;
-  });
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const grad = ctx.createLinearGradient(0, topY, 0, botY);
+  grad.addColorStop(0, PALETTE.jadeBright);
+  grad.addColorStop(0.32, PALETTE.jadeMid);
+  grad.addColorStop(1, PALETTE.jadeDark);
+  return storeCachedGradient(cache, key, grad);
 }
 
 const WARM_IVORY_FLASH = '#FFF6DF';
@@ -279,14 +284,17 @@ const SCRATCH_ELEMENT_EMBLEM_OPTS: { color: string; lineWidth: number } = {
 };
 
 function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number): CanvasGradient {
+  const cache = getOrCreateGradientCache(ctx);
   const key = `flash:${Math.round(r * 2)}`;
-  return getCachedGradient(ctx, key, () => {
-    const grad = ctx.createRadialGradient(0, -r * 0.1, r * 0.05, 0, 0, r * 1.08);
-    grad.addColorStop(0, withAlpha(PALETTE.textPrimary, 0.94));
-    grad.addColorStop(0.52, withAlpha(WARM_IVORY_FLASH, 0.88));
-    grad.addColorStop(1, withAlpha(PALETTE.amberBright, 0.76));
-    return grad;
-  });
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const grad = ctx.createRadialGradient(0, -r * 0.1, r * 0.05, 0, 0, r * 1.08);
+  grad.addColorStop(0, withAlpha(PALETTE.textPrimary, 0.94));
+  grad.addColorStop(0.52, withAlpha(WARM_IVORY_FLASH, 0.88));
+  grad.addColorStop(1, withAlpha(PALETTE.amberBright, 0.76));
+  return storeCachedGradient(cache, key, grad);
 }
 
 function strokeUndiscoveredHull(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
@@ -492,16 +500,15 @@ function drawFloatingRune(
   // Soft outer luminous glow halo on medium/large
   if (!m.isTiny) {
     const glowR = effectiveRad * 1.52;
-    const glow = getCachedGradient(
-      ctx,
-      `rune:${primaryColor}:${Math.round(effectiveRad * 2)}`,
-      () => {
-        const g = ctx.createRadialGradient(0, 0, effectiveRad * 0.15, 0, 0, glowR);
-        g.addColorStop(0, withAlpha(primaryColor, 0.3));
-        g.addColorStop(1, withAlpha(primaryColor, 0));
-        return g;
-      },
-    );
+    const cache = getOrCreateGradientCache(ctx);
+    const key = `rune:${primaryColor}:${Math.round(effectiveRad * 2)}`;
+    let glow = cache.get(key);
+    if (glow === undefined) {
+      const g = ctx.createRadialGradient(0, 0, effectiveRad * 0.15, 0, 0, glowR);
+      g.addColorStop(0, withAlpha(primaryColor, 0.3));
+      g.addColorStop(1, withAlpha(primaryColor, 0));
+      glow = storeCachedGradient(cache, key, g);
+    }
     ctx.beginPath();
     ctx.arc(0, 0, glowR, 0, Math.PI * 2);
     ctx.fillStyle = glow;
@@ -773,13 +780,16 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
 
   if (!m.isTiny) {
     const glowR = s * 1.85;
-    const glow = getCachedGradient(ctx, `boss:${Math.round(s * 2)}`, () => {
+    const cache = getOrCreateGradientCache(ctx);
+    const key = `boss:${Math.round(s * 2)}`;
+    let glow = cache.get(key);
+    if (glow === undefined) {
       const g = ctx.createRadialGradient(0, 0, s * 0.2, 0, 0, glowR);
       g.addColorStop(0, withAlpha(PALETTE.amberBright, 0.34));
       g.addColorStop(0.55, withAlpha(PALETTE.amberPrimary, 0.14));
       g.addColorStop(1, withAlpha(PALETTE.amberPrimary, 0));
-      return g;
-    });
+      glow = storeCachedGradient(cache, key, g);
+    }
     ctx.beginPath();
     ctx.arc(0, 0, glowR, 0, Math.PI * 2);
     ctx.fillStyle = glow;
@@ -2780,17 +2790,16 @@ function drawEmberClan(
     // Crisp ember-amber rim outlining the sharp three-pointed spire silhouette
     traceSpireCrown();
     const rimBotY = 0.25 * ay * r;
-    const rimGrad = getCachedGradient(
-      ctx,
-      `erim:${m.clanColor}:${Math.round(peakY * 2)}:${Math.round(rimBotY * 2)}`,
-      () => {
-        const gr = ctx.createLinearGradient(0, peakY, 0, rimBotY);
-        gr.addColorStop(0, PALETTE.amberBright);
-        gr.addColorStop(0.52, m.clanColor);
-        gr.addColorStop(1, PALETTE.jadeBright);
-        return gr;
-      },
-    );
+    const rimCache = getOrCreateGradientCache(ctx);
+    const rimKey = `erim:${m.clanColor}:${Math.round(peakY * 2)}:${Math.round(rimBotY * 2)}`;
+    let rimGrad = rimCache.get(rimKey);
+    if (rimGrad === undefined) {
+      const gr = ctx.createLinearGradient(0, peakY, 0, rimBotY);
+      gr.addColorStop(0, PALETTE.amberBright);
+      gr.addColorStop(0.52, m.clanColor);
+      gr.addColorStop(1, PALETTE.jadeBright);
+      rimGrad = storeCachedGradient(rimCache, rimKey, gr);
+    }
     ctx.strokeStyle = rimGrad;
     ctx.lineWidth = m.rimWidth;
     ctx.lineJoin = 'miter';
