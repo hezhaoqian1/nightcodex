@@ -818,6 +818,45 @@ export class CdpPage {
     }
   }
 
+  public async reload(timeoutMs = 15000): Promise<void> {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let onLoadResolve: (() => void) | null = null;
+    let onTimeoutReject: ((err: Error) => void) | null = null;
+    const loadPromise = new Promise<void>((resolve, reject) => {
+      onLoadResolve = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      onTimeoutReject = (err: Error) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+    });
+    const unsub = this.on('Page.loadEventFired', () => {
+      onLoadResolve?.();
+    });
+    try {
+      await this.send('Page.reload', { ignoreCache: false }, timeoutMs);
+      if (!settled) {
+        timer = setTimeout(() => {
+          onTimeoutReject?.(new Error(`Timed out waiting for loadEventFired after Page.reload`));
+        }, timeoutMs);
+      }
+      await loadPromise;
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      unsub();
+    }
+  }
+
   public async evaluate<T>(expression: string, awaitPromise = false): Promise<T> {
     const res = await this.send('Runtime.evaluate', {
       expression,
@@ -914,7 +953,19 @@ export class CdpPage {
       `(() => {
         const el = document.querySelector(${JSON.stringify(selector)});
         if (!el) return null;
-        const r = el.getBoundingClientRect();
+        if (typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        let r = el.getBoundingClientRect();
+        if (
+          r.width > 0 &&
+          r.height > 0 &&
+          (r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth) &&
+          typeof el.scrollIntoView === 'function'
+        ) {
+          el.scrollIntoView({ block: 'center', inline: 'center' });
+          r = el.getBoundingClientRect();
+        }
         if (r.width <= 0 || r.height <= 0) return null;
         return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
       })()`,

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runBaseCampCampaign, type CampaignReport } from './campaign';
 import {
   DEFAULT_VITE_PORT,
   launchManagedChrome,
@@ -12,39 +13,39 @@ import {
   type ViteServerHandle,
 } from './cdp';
 import {
-  beginBattleEntry,
+  configureMotionPreset,
+  playRunOnPage,
+  waitForAppReady,
+  waitForDomSync,
+  type MotionCliOption,
+  type MotionPreset,
+  type MotionVerification,
+  type PlaythroughSummary,
+} from './playthrough';
+import {
   beginWalkSession,
   collectProbeTelemetry,
-  endBattleEntry,
   endWalkSession,
-  getBattleEntryStatus,
   installPassiveProbe,
   markGameplayReady,
-  pausePerfRecording,
   readDomSnapshot,
-  resumePerfRecording,
   waitForBlitStationary,
-  type BattleEntryMetric,
-  type BattleEntryStatus,
-  type DomSnapshot,
-  type FramePacingSummary,
-  type LongTaskSummary,
   type WalkSampleMetrics,
 } from './probe';
 import {
-  BattleUiMirror,
   DIR_TO_KEY,
   createShadowRun,
-  decideBattleAction,
-  decideExploreAction,
   findFloor1WalkCorridor,
-  hashShadow,
   stepShadow,
-  verifyDomMatchesShadow,
 } from './strategy';
 
-export type MotionPreset = 'normal' | 'os-reduced' | 'ui-reduced';
-export type MotionCliOption = MotionPreset | 'both';
+export {
+  playRunOnPage,
+  type MotionCliOption,
+  type MotionPreset,
+  type MotionVerification,
+  type PlaythroughSummary,
+};
 
 interface CliOptions {
   readonly seeds: readonly number[];
@@ -53,20 +54,12 @@ interface CliOptions {
   readonly targetFloor: number | null;
   readonly motion: MotionCliOption;
   readonly verifyDeterminism: boolean;
+  readonly campaign: boolean;
   readonly screenshotsDir: string | null;
   readonly port: number;
   readonly maxSteps: number;
   readonly json: boolean;
   readonly help: boolean;
-}
-
-interface MotionVerification {
-  readonly preset: MotionPreset;
-  readonly passed: boolean;
-  readonly motionBtnText: string;
-  readonly motionAttr: string | null;
-  readonly osReducedMedia: boolean;
-  readonly notes: readonly string[];
 }
 
 interface WalkBurstReport {
@@ -80,38 +73,6 @@ interface WalkBurstReport {
   readonly warnings: readonly BrowserErrorEvent[];
   readonly desyncErrors: readonly string[];
   readonly passed: boolean;
-}
-
-interface PlaythroughSummary {
-  readonly seed: number;
-  readonly runLabel: string;
-  readonly motion: MotionPreset;
-  readonly floors: number;
-  readonly outcome: 'victory' | 'gameover' | 'stopped_at_floor' | 'max_steps' | 'desync_aborted';
-  readonly finalPhase: string;
-  readonly finalStateHash: string;
-  readonly browserDomDigest: string;
-  readonly floorReached: number;
-  readonly finalFloor: number;
-  readonly battlesEntered: number;
-  readonly battlesWon: number;
-  readonly stepsTaken: number;
-  readonly ticksTaken: number;
-  readonly pactsAttempted: number;
-  readonly pactsSucceeded: number;
-  readonly relicsCollected: number;
-  readonly wallDurationMs: number;
-  readonly motionVerification: MotionVerification;
-  readonly framePacing: FramePacingSummary;
-  readonly longTasks: LongTaskSummary;
-  readonly battleEntries: readonly BattleEntryMetric[];
-  readonly battleEntryMaxFrameMs: number;
-  readonly battleEntryFramesOver33ms: number;
-  readonly battleEntryFramesOver50ms: number;
-  readonly errors: readonly BrowserErrorEvent[];
-  readonly warnings: readonly BrowserErrorEvent[];
-  readonly desyncErrors: readonly string[];
-  readonly screenshots: readonly string[];
 }
 
 interface DeterminismCheckReport {
@@ -158,6 +119,7 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
   let targetFloor: number | null = null;
   let motion: MotionCliOption = 'normal';
   let verifyDeterminism = false;
+  let campaign = false;
   let screenshotsDir: string | null = null;
   let port = DEFAULT_VITE_PORT;
   let maxSteps = 900;
@@ -169,6 +131,8 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
       help = true;
     } else if (arg === '--verify-determinism') {
       verifyDeterminism = true;
+    } else if (arg === '--campaign') {
+      campaign = true;
     } else if (arg === '--json') {
       json = true;
     } else if (arg.startsWith('--seed=')) {
@@ -226,6 +190,7 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
     targetFloor,
     motion,
     verifyDeterminism,
+    campaign,
     screenshotsDir,
     port,
     maxSteps,
@@ -248,100 +213,13 @@ Options:
   --target-floor=<int>         Stop cleanly upon reaching floor N
   --motion=<mode>              normal | os-reduced | ui-reduced | both (default: normal)
   --verify-determinism         Run each seed twice in fresh pages & verify identical finalStateHash
+  --campaign                   Run full-night persistent 2-run Base Camp + F5 reload campaign
   --screenshots=<dir>          Capture PNG screenshots at key moments
   --port=<int>                 Fixed Vite dev port (default: 16788)
   --max-steps=<int>            Safety action limit per run (default: 900)
   --json                       Output full structured JSON report
   --help, -h                   Show this help
 `);
-}
-
-async function waitForAppReady(page: CdpPage, timeoutMs = 15000): Promise<DomSnapshot> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const dom = await readDomSnapshot(page);
-      if (dom.ready) {
-        return dom;
-      }
-    } catch {
-      // Probe or DOM may still be initializing.
-    }
-    await sleep(60);
-  }
-  throw new Error(`Timed out waiting for Nightcodex HUD/stage ready after ${timeoutMs}ms`);
-}
-
-async function configureMotionPreset(
-  page: CdpPage,
-  preset: MotionPreset,
-): Promise<MotionVerification> {
-  const notes: string[] = [];
-
-  if (preset === 'ui-reduced') {
-    const clicked = await page.clickSelector('.nc-motion-btn');
-    if (!clicked) {
-      notes.push('Failed to click .nc-motion-btn');
-    } else {
-      await sleep(80);
-      // Blur button focus back to stage so Enter/Space never re-triggers the motion toggle.
-      await page.evaluate<void>(
-        '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
-      );
-      await sleep(40);
-    }
-  }
-
-  const dom = await readDomSnapshot(page);
-  let passed = true;
-
-  if (preset === 'normal') {
-    if (dom.motionBtnText !== '动画：完整') {
-      passed = false;
-      notes.push(`Expected HUD motion button "动画：完整", got "${dom.motionBtnText}"`);
-    }
-    if (dom.osReducedMedia) {
-      passed = false;
-      notes.push('Expected prefers-reduced-motion=no-preference, got reduce');
-    }
-    if (dom.motionAttr !== 'full') {
-      passed = false;
-      notes.push(`Expected data-nc-motion="full" in normal mode, got "${String(dom.motionAttr)}"`);
-    }
-  } else if (preset === 'os-reduced') {
-    if (!dom.osReducedMedia) {
-      passed = false;
-      notes.push('Expected matchMedia(prefers-reduced-motion: reduce) === true');
-    }
-    if (dom.motionBtnText !== '动画：完整') {
-      passed = false;
-      notes.push(
-        `OS reduced motion must keep HUD "动画：完整" (reducedStimulus only), got "${dom.motionBtnText}"`,
-      );
-    }
-    if (dom.motionAttr !== 'full') {
-      passed = false;
-      notes.push(`Expected data-nc-motion="full" in os-reduced mode, got "${String(dom.motionAttr)}"`);
-    }
-  } else {
-    if (dom.motionBtnText !== '动画：精简') {
-      passed = false;
-      notes.push(`Expected HUD motion button "动画：精简", got "${dom.motionBtnText}"`);
-    }
-    if (dom.motionAttr !== 'reduced') {
-      passed = false;
-      notes.push(`Expected data-nc-motion="reduced", got "${String(dom.motionAttr)}"`);
-    }
-  }
-
-  return {
-    preset,
-    passed,
-    motionBtnText: dom.motionBtnText,
-    motionAttr: dom.motionAttr,
-    osReducedMedia: dom.osReducedMedia,
-    notes,
-  };
 }
 
 async function openFreshGamePage(
@@ -366,56 +244,6 @@ async function openFreshGamePage(
     await page.close();
     throw err;
   }
-}
-
-async function waitForDomSync(
-  page: CdpPage,
-  shadow: ReturnType<typeof createShadowRun>,
-  options: { readonly checkCoords?: boolean; readonly checkBindingChance?: boolean; readonly context: string },
-  timeoutMs = 500,
-): Promise<{ readonly dom: DomSnapshot; readonly errors: readonly string[] }> {
-  const deadline = Date.now() + timeoutMs;
-  let lastDom = await readDomSnapshot(page);
-  let lastErrors = verifyDomMatchesShadow(lastDom, shadow, options);
-  while (lastErrors.length > 0 && Date.now() < deadline) {
-    await sleep(25);
-    lastDom = await readDomSnapshot(page);
-    lastErrors = verifyDomMatchesShadow(lastDom, shadow, options);
-  }
-  return { dom: lastDom, errors: lastErrors };
-}
-
-function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
-  const slots = dom.partySlots
-    .map(
-      (s) =>
-        `${s.index}:${s.empty ? 'E' : `${s.active ? '*' : ''}${s.name}:${String(s.hp)}/${String(s.maxHp)}`}`,
-    )
-    .join(',');
-  return [
-    tag,
-    `f=${String(dom.floor)}/${String(dom.maxFloors)}`,
-    `st=${String(dom.stepCount)}`,
-    `rel=${String(dom.relicCount)}`,
-    `cdx=${String(dom.codexPactedCount)}`,
-    `mm=${dom.minimapHidden ? 'H' : `${String(dom.playerX)},${String(dom.playerY)}`}`,
-    `bb=${dom.bindingBarVisible ? String(dom.bindingChancePct) : 'H'}`,
-    `sh=${dom.shrineOpen ? 1 : 0}`,
-    `sa=${dom.sanctuaryOpen ? 1 : 0}`,
-    `pr=${dom.pactReplaceOpen ? 1 : 0}`,
-    `set=${dom.settlementOpen ? String(dom.settlementOutcome) : '0'}`,
-    `p=[${slots}]`,
-  ].join('|');
-}
-
-function computeBrowserDomDigest(checkpoints: readonly string[]): string {
-  let hash = 0x811c9dc5;
-  const payload = checkpoints.join('\n');
-  for (let i = 0; i < payload.length; i += 1) {
-    hash ^= payload.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 /**
@@ -659,7 +487,6 @@ async function runPlaythrough(options: {
   readonly maxSteps: number;
   readonly screenshotsDir: string | null;
 }): Promise<PlaythroughSummary> {
-  const wallStart = Date.now();
   const { page, motionVerification } = await openFreshGamePage(
     options.browser,
     options.baseUrl,
@@ -667,325 +494,21 @@ async function runPlaythrough(options: {
     options.floors,
     options.preset,
   );
-
-  const desyncErrors: string[] = [];
-  const screenshots: string[] = [];
-
-  if (!motionVerification.passed) {
-    desyncErrors.push(...motionVerification.notes.map((n) => `[${options.runLabel}] ${n}`));
-  }
-
-  const maybeShot = async (tag: string): Promise<void> => {
-    if (options.screenshotsDir === null) {
-      return;
-    }
-    const safeLabel = options.runLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const outPath = path.join(options.screenshotsDir, `${safeLabel}-${tag}.png`);
-    await pausePerfRecording(page);
-    try {
-      await page.captureScreenshot(outPath);
-    } finally {
-      await resumePerfRecording(page);
-    }
-    screenshots.push(outPath);
-  };
-
   try {
-    let shadow = createShadowRun(options.seed, options.floors);
-    const mirror = new BattleUiMirror();
-
-    const bootSync = await waitForDomSync(page, shadow, {
-      checkCoords: true,
-      context: `${options.runLabel}/boot`,
-    });
-    desyncErrors.push(...bootSync.errors);
-    const domCheckpoints: string[] = [serializeDomCheckpoint('initial-explore', bootSync.dom)];
-    await maybeShot('explore-start');
-
-    let actionsTaken = 0;
-    let stepsOnFloor = 0;
-    let battlesOnFloor = 0;
-    let battlesEntered = 0;
-    let capturedBattleShot = false;
-    let capturedFloor2Shot = false;
-    let outcome: PlaythroughSummary['outcome'] = 'max_steps';
-    const recentExplorePos: string[] = [];
-
-    while (actionsTaken < options.maxSteps && desyncErrors.length === 0) {
-      if (shadow.phase === 'victory') {
-        outcome = 'victory';
-        break;
-      }
-      if (shadow.phase === 'gameover') {
-        outcome = 'gameover';
-        break;
-      }
-      if (options.stopAfterFloor !== null && shadow.floor > options.stopAfterFloor) {
-        outcome = 'stopped_at_floor';
-        break;
-      }
-      if (options.targetFloor !== null && shadow.floor >= options.targetFloor) {
-        outcome = 'stopped_at_floor';
-        break;
-      }
-
-      const curPosKey = `${shadow.floor}:${shadow.dungeon.playerPos.x},${shadow.dungeon.playerPos.y}`;
-      const isOscillating =
-        recentExplorePos.filter((k) => k === curPosKey).length >= 2;
-      const plan =
-        shadow.phase === 'battle'
-          ? decideBattleAction(shadow, mirror)
-          : decideExploreAction(shadow, {
-              stepsOnFloor,
-              battlesOnFloor,
-              avoidEncounters: !isOscillating,
-            });
-
-      const nextShadow = stepShadow(shadow, plan.simInput);
-      const enteringBattle = shadow.phase !== 'battle' && nextShadow.phase === 'battle';
-      const leavingBattle = shadow.phase === 'battle' && nextShadow.phase === 'explore';
-      const descendingFloor = nextShadow.floor > shadow.floor;
-
-      if (enteringBattle) {
-        const isBoss = nextShadow.battle?.isBoss === true;
-        // Exact hudAlpha >= 0.99 thresholds from src/render/battleEntrance.ts (easeOutCubic(t) >= 0.99 at t ~= 0.7846)
-        const expectedTotalMs =
-          options.preset === 'ui-reduced' ? 840 : isBoss ? 1560 : 1020;
-        const exactHudThresholdMs =
-          options.preset === 'ui-reduced' ? 316 : isBoss ? 1131 : 764;
-        await beginBattleEntry(page, expectedTotalMs, exactHudThresholdMs, {
-          floor: nextShadow.floor,
-          isBoss,
-          speciesId: nextShadow.battle?.enemies[0]?.speciesId ?? '',
-        });
-      }
-
-      if (plan.expectsPactReplaceModal === true) {
-        await page.pressKey('KeyP');
-        await page.waitAnimationFrame();
-        const modalDeadline = Date.now() + 600;
-        let modalOpened = false;
-        while (Date.now() < modalDeadline) {
-          const domMid = await readDomSnapshot(page);
-          if (domMid.pactReplaceOpen) {
-            modalOpened = true;
-            break;
-          }
-          await sleep(20);
-        }
-        if (!modalOpened) {
-          desyncErrors.push(
-            `[${options.runLabel}/act#${actionsTaken}] Expected pactReplaceModal after KeyP (${plan.reason})`,
-          );
-          outcome = 'desync_aborted';
-          break;
-        }
-        await page.pressKey('Enter');
-        await page.waitAnimationFrame();
-        const closeDeadline = Date.now() + 600;
-        let modalClosed = false;
-        while (Date.now() < closeDeadline) {
-          const domClosed = await readDomSnapshot(page);
-          if (!domClosed.pactReplaceOpen) {
-            modalClosed = true;
-            break;
-          }
-          await sleep(20);
-        }
-        if (!modalClosed) {
-          desyncErrors.push(
-            `[${options.runLabel}/act#${actionsTaken}] pactReplaceModal failed to close within 600ms after Enter (${plan.reason})`,
-          );
-          outcome = 'desync_aborted';
-          break;
-        }
-      } else {
-        for (const key of plan.keys) {
-          await page.pressKey(key);
-          if (!enteringBattle) {
-            await page.waitAnimationFrame();
-          }
-        }
-      }
-
-      actionsTaken += 1;
-      shadow = nextShadow;
-
-      if (enteringBattle) {
-        battlesEntered += 1;
-        battlesOnFloor += 1;
-        mirror.reset();
-
-        // Wait out the full real battle entrance animation without pressing any key!
-        const entryDeadline = Date.now() + 6500;
-        let entryReady = false;
-        let lastEntryStatus: BattleEntryStatus | null = null;
-        while (Date.now() < entryDeadline) {
-          lastEntryStatus = await getBattleEntryStatus(page);
-          if (lastEntryStatus.readyForInput) {
-            entryReady = true;
-            break;
-          }
-          await sleep(25);
-        }
-        await endBattleEntry(page);
-
-        if (!entryReady) {
-          const statusSummary =
-            lastEntryStatus !== null
-              ? `hudVisible=${String(lastEntryStatus.hudVisible)}, clampedElapsedSinceHudMs=${lastEntryStatus.clampedElapsedSinceHudMs}, wallElapsedMs=${lastEntryStatus.wallElapsedMs}`
-              : 'no status captured';
-          desyncErrors.push(
-            `[${options.runLabel}/act#${actionsTaken}] Timed out waiting for battle entrance to complete (${statusSummary})`,
-          );
-          outcome = 'desync_aborted';
-          break;
-        }
-
-        if (!capturedBattleShot) {
-          capturedBattleShot = true;
-          await maybeShot('battle-ready');
-        }
-
-        const checkBindingChance =
-          shadow.battle !== null &&
-          shadow.battle.enemies[mirror.resolveSelectedTargetIndex(shadow.battle)]?.uid ===
-            shadow.battle.pactTargetUid;
-        const battleSync = await waitForDomSync(page, shadow, {
-          checkCoords: false,
-          checkBindingChance,
-          context: `${options.runLabel}/act#${actionsTaken}/battleEnter`,
-        });
-        desyncErrors.push(...battleSync.errors);
-        domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
-      } else if (leavingBattle) {
-        mirror.reset();
-        // Wait out post-battle victory/pact outro (~0.74s-0.90s) until minimap returns.
-        const outroDeadline = Date.now() + 2400;
-        let outroFinished = false;
-        let lastOutroDom: DomSnapshot | null = null;
-        while (Date.now() < outroDeadline) {
-          lastOutroDom = await readDomSnapshot(page);
-          if (!lastOutroDom.minimapHidden && !lastOutroDom.bindingBarVisible) {
-            outroFinished = true;
-            break;
-          }
-          await sleep(30);
-        }
-        if (!outroFinished) {
-          desyncErrors.push(
-            `[${options.runLabel}/act#${actionsTaken}] Battle outro failed to end within 2400ms (minimapHidden=${String(lastOutroDom?.minimapHidden)}, bindingBarVisible=${String(lastOutroDom?.bindingBarVisible)})`,
-          );
-          outcome = 'desync_aborted';
-          break;
-        }
-        const postBattleSync = await waitForDomSync(page, shadow, {
-          checkCoords: true,
-          context: `${options.runLabel}/act#${actionsTaken}/battleExit`,
-        });
-        desyncErrors.push(...postBattleSync.errors);
-        domCheckpoints.push(serializeDomCheckpoint(`battle-exit#${battlesEntered}`, postBattleSync.dom));
-      } else {
-        if (shadow.phase === 'explore' && plan.simInput.type === 'move') {
-          stepsOnFloor += 1;
-          recentExplorePos.push(
-            `${shadow.floor}:${shadow.dungeon.playerPos.x},${shadow.dungeon.playerPos.y}`,
-          );
-          if (recentExplorePos.length > 8) {
-            recentExplorePos.shift();
-          }
-        }
-        if (descendingFloor) {
-          stepsOnFloor = 0;
-          battlesOnFloor = 0;
-          recentExplorePos.length = 0;
-          if (!capturedFloor2Shot && shadow.floor >= 2) {
-            capturedFloor2Shot = true;
-            await sleep(80);
-            await maybeShot(`floor-${shadow.floor}`);
-          }
-        }
-        const checkBindingChance =
-          shadow.phase === 'battle' &&
-          shadow.battle !== null &&
-          shadow.battle.enemies[mirror.resolveSelectedTargetIndex(shadow.battle)]?.uid ===
-            shadow.battle.pactTargetUid;
-        const stepSync = await waitForDomSync(page, shadow, {
-          checkCoords: shadow.phase === 'explore',
-          checkBindingChance,
-          context: `${options.runLabel}/act#${actionsTaken}/${plan.reason}`,
-        });
-        desyncErrors.push(...stepSync.errors);
-        if (descendingFloor) {
-          domCheckpoints.push(serializeDomCheckpoint(`floor-transition#${shadow.floor}`, stepSync.dom));
-        }
-      }
-
-      if (desyncErrors.length > 0) {
-        outcome = 'desync_aborted';
-        break;
-      }
-    }
-
-    if (outcome === 'max_steps') {
-      if (shadow.phase === 'victory') outcome = 'victory';
-      else if (shadow.phase === 'gameover') outcome = 'gameover';
-      else if (options.stopAfterFloor !== null && shadow.floor > options.stopAfterFloor) {
-        outcome = 'stopped_at_floor';
-      } else if (options.targetFloor !== null && shadow.floor >= options.targetFloor) {
-        outcome = 'stopped_at_floor';
-      }
-    }
-
-    await sleep(60);
-    const finalDom = await readDomSnapshot(page);
-    domCheckpoints.push(serializeDomCheckpoint('final-dom', finalDom));
-    const browserDomDigest = computeBrowserDomDigest(domCheckpoints);
-    await maybeShot('final');
-
-    const telemetry = await collectProbeTelemetry(page);
-    let battleEntryMaxFrameMs = 0;
-    let battleEntryFramesOver33ms = 0;
-    let battleEntryFramesOver50ms = 0;
-    for (const entry of telemetry.battleEntries) {
-      if (entry.maxFrameMs > battleEntryMaxFrameMs) {
-        battleEntryMaxFrameMs = entry.maxFrameMs;
-      }
-      battleEntryFramesOver33ms += entry.framesOver33ms;
-      battleEntryFramesOver50ms += entry.framesOver50ms;
-    }
-
-    return {
+    const initialShadow = createShadowRun(options.seed, options.floors);
+    return await playRunOnPage({
+      page,
+      initialShadow,
       seed: options.seed,
-      runLabel: options.runLabel,
-      motion: options.preset,
       floors: options.floors,
-      outcome,
-      finalPhase: shadow.phase,
-      finalStateHash: hashShadow(shadow),
-      browserDomDigest,
-      floorReached: shadow.stats.maxFloorReached,
-      finalFloor: shadow.floor,
-      battlesEntered,
-      battlesWon: shadow.stats.battlesWon,
-      stepsTaken: shadow.stats.stepsTaken,
-      ticksTaken: shadow.tick,
-      pactsAttempted: shadow.stats.pactsAttempted,
-      pactsSucceeded: shadow.stats.pactsSucceeded,
-      relicsCollected: shadow.relics.length,
-      wallDurationMs: Date.now() - wallStart,
+      preset: options.preset,
+      runLabel: options.runLabel,
       motionVerification,
-      framePacing: telemetry.framePacing,
-      longTasks: telemetry.longTasks,
-      battleEntries: telemetry.battleEntries,
-      battleEntryMaxFrameMs: Math.round(battleEntryMaxFrameMs * 100) / 100,
-      battleEntryFramesOver33ms,
-      battleEntryFramesOver50ms,
-      errors: telemetry.errors,
-      warnings: telemetry.warnings,
-      desyncErrors,
-      screenshots,
-    };
+      stopAfterFloor: options.stopAfterFloor,
+      targetFloor: options.targetFloor,
+      maxSteps: options.maxSteps,
+      screenshotsDir: options.screenshotsDir,
+    });
   } finally {
     await page.close();
   }
@@ -1011,6 +534,135 @@ function compareDeterminism(
   check('pactsSucceeded', baseline.pactsSucceeded, candidate.pactsSucceeded);
   check('relicsCollected', baseline.relicsCollected, candidate.relicsCollected);
   return diffs;
+}
+
+function printPlaythroughSummary(r: PlaythroughSummary): void {
+  const entryDurations = r.battleEntries
+    .map((e) => `${e.entranceDurationMs}ms(max=${e.maxFrameMs}ms)`)
+    .join(', ');
+  console.log(
+    `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
+  );
+  console.log(
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached}) steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms`,
+  );
+  console.log(
+    `  rAF: frames=${r.framePacing.totalFrames} medianMs=${r.framePacing.medianMs}ms effectiveHz=${r.framePacing.effectiveHz}Hz max=${r.framePacing.maxFrameMs}ms p95=${r.framePacing.p95Ms}ms p99=${r.framePacing.p99Ms}ms >20ms=${r.framePacing.over20ms} >33.3ms=${r.framePacing.over33ms} >50ms=${r.framePacing.over50ms} | relJank: dropped(>1.5xMedian)=${r.framePacing.droppedFramesVsMedian} maxExcessOverMedian=${r.framePacing.maxExcessOverMedianMs}ms (bootMax=${r.framePacing.bootMaxFrameMs}ms)`,
+  );
+  console.log(
+    `  battleEntry: count=${r.battleEntries.length} maxFrameMs=${r.battleEntryMaxFrameMs}ms >33.3ms=${r.battleEntryFramesOver33ms} >50ms=${r.battleEntryFramesOver50ms}${entryDurations ? ` | perBattle=[${entryDurations}]` : ''}`,
+  );
+  console.log(
+    `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
+  );
+  console.log(
+    `  integrity: browserErrors=${r.errors.length} desyncErrors=${r.desyncErrors.length} chasePillLeaks=${r.battleChasePillLeaks}/${r.battleCheckpointsChecked}${r.warnings.length > 0 ? ` favicon404Warnings=${r.warnings.length}` : ''}${r.screenshots.length > 0 ? ` screenshots=${r.screenshots.length}` : ''}`,
+  );
+  for (const err of r.errors) {
+    console.log(`  ! [${err.source}] ${err.message}${err.detail ? ` (${err.detail})` : ''}`);
+  }
+  for (const d of r.desyncErrors) {
+    console.log(`  ! [desync] ${d}`);
+  }
+}
+
+function printCampaignHumanReport(report: CampaignReport): void {
+  console.log('\n=========== NIGHTCODEX BASE CAMP PERSISTENT CAMPAIGN ===========');
+  console.log(
+    `Status: ${report.ok ? 'PASS' : 'FAIL'} | Label: ${report.label} | Boot: ${report.bootUrl} | Floors: ${report.floors} | Motion: ${report.motion} | Wall: ${report.wallDurationMs}ms`,
+  );
+  console.log(
+    `Totals: browserErrors=${report.totalBrowserErrors} | desyncErrors=${report.totalDesyncErrors} | warnings=${report.totalBrowserWarnings} | screenshots=${report.screenshots.length}`,
+  );
+
+  if (report.run1 !== null) {
+    console.log('\n--- Step 1: Run 1 (Clean localStorage) ---');
+    printPlaythroughSummary(report.run1);
+  }
+
+  if (report.run1Settlement !== null) {
+    const s = report.run1Settlement;
+    console.log('\n--- Step 2: Run 1 Settlement & Storage ---');
+    console.log(
+      `  ${s.passed ? 'PASS' : 'FAIL'} | outcome=${String(s.settlementOutcome)} | title="${s.settlementTitle}" | cardsRevealed=${s.revealedCardCount} unrevealed=${s.unrevealedCardCount} | unlockDing=${String(s.unlockBannerDing)} (visible=${String(s.unlockBannerVisible)}) | run.v1=null:${String(s.runSlotCleared)} | meta=${s.metaStatus} runsAttempted=${String(s.runsAttempted)} codex=${String(s.codexPactedCount)} lastRunSummary=${String(s.lastRunSummaryPresent)}`,
+    );
+    for (const err of s.errors) {
+      console.log(`  ! ${err}`);
+    }
+  }
+
+  if (report.baseCamp !== null) {
+    const bc = report.baseCamp;
+    console.log('\n--- Step 3: [B] Base Camp, Customization & F5 Reload ---');
+    console.log(
+      `  ${bc.passed ? 'PASS' : 'FAIL'} | enteredViaKeyB=${String(bc.enteredViaKeyB)} | harvestRevealed=${bc.initialRevealedHarvestCount} sealed=${bc.initialSealedHarvestCount} unlockPills=${bc.unlockPillCount} | emojiLock=${String(bc.hasEmojiLockInitial)}/${String(bc.hasEmojiLockAfterF5)}`,
+    );
+    console.log(
+      `  lockedChip: tested=${String(bc.lockedChipTested)} passed=${String(bc.lockedChipPassed)}${bc.lockedChipDetailText !== null ? ` detail="${bc.lockedChipDetailText}"` : ''}`,
+    );
+    console.log(
+      `  loadout: squad [${bc.squadBefore.join(',')}] -> [${bc.squadCustomized.join(',')}] (${bc.squadAction}) | relic ${String(bc.relicBefore)} -> ${String(bc.relicCustomized)} (${bc.relicAction}) | metaPersisted=${String(bc.metaPersistedBeforeF5)}`,
+    );
+    console.log(
+      `  baseCampF5: reopened=${String(bc.f5ReopenedBaseCamp)} | run.v1=null:${String(bc.f5RunSlotRemainedNull)} | preservedLoadout=${String(bc.f5PreservedLoadout)} | postF5Squad=[${bc.squadAfterF5.join(',')}] postF5Relic=${String(bc.relicAfterF5)}`,
+    );
+    for (const err of bc.errors) {
+      console.log(`  ! ${err}`);
+    }
+  }
+
+  if (report.run2Embark !== null) {
+    const e = report.run2Embark;
+    console.log('\n--- Step 4a: [Enter] Run 2 Embark From Base Camp ---');
+    console.log(
+      `  ${e.passed ? 'PASS' : 'FAIL'} | viaEnter=${String(e.embarkedViaEnter)} | seed=${String(e.savedSeed)} (expected=${e.expectedSeed}) | runSave=${e.runSaveStatus} | stateHash=${String(e.savedStateHash)} (expected=${e.expectedStateHash})`,
+    );
+    for (const err of e.errors) {
+      console.log(`  ! ${err}`);
+    }
+  }
+
+  if (report.run2MidRunReload !== null) {
+    const mr = report.run2MidRunReload;
+    console.log('\n--- Step 4b: Run 2 Mid-Run F5 Reload & Resume ---');
+    console.log(
+      `  ${mr.passed ? 'PASS' : 'FAIL'} | triggered=${String(mr.triggered)} trigger=${String(mr.trigger)} | floor=${String(mr.floor)} steps=${String(mr.stepCount)} relics=${String(mr.relicCount)} | runSave=${String(mr.savedRunStatus)} hash=${String(mr.savedHash)} (expected=${String(mr.expectedHash)}) | resumedWithoutBaseCamp=${String(mr.resumedWithoutBaseCamp)} domSynced=${String(mr.domSyncedAfterReload)}`,
+    );
+    for (const err of mr.errors) {
+      console.log(`  ! ${err}`);
+    }
+  }
+
+  if (report.run2 !== null) {
+    console.log('\n--- Step 4c: Run 2 Full Playthrough (Aggregated Pre+Post F5 Telemetry) ---');
+    printPlaythroughSummary(report.run2);
+  }
+
+  if (report.run2Settlement !== null) {
+    const s = report.run2Settlement;
+    console.log('\n--- Step 4d: Run 2 Settlement & Storage ---');
+    console.log(
+      `  ${s.passed ? 'PASS' : 'FAIL'} | outcome=${String(s.settlementOutcome)} | title="${s.settlementTitle}" | cardsRevealed=${s.revealedCardCount} unrevealed=${s.unrevealedCardCount} | run.v1=null:${String(s.runSlotCleared)} | meta=${s.metaStatus} runsAttempted=${String(s.runsAttempted)} runsCompleted=${String(s.runsCompleted)} codex=${String(s.codexPactedCount)}`,
+    );
+    for (const err of s.errors) {
+      console.log(`  ! ${err}`);
+    }
+  }
+
+  if (report.extraErrors.length > 0) {
+    console.log('\n--- Settlement / Base Camp Browser Errors ---');
+    for (const err of report.extraErrors) {
+      console.log(`  ! [${err.source}] ${err.message}${err.detail ? ` (${err.detail})` : ''}`);
+    }
+  }
+
+  if (report.failureReasons.length > 0) {
+    console.log('\n--- Campaign Failure Reasons ---');
+    for (const reason of report.failureReasons) {
+      console.log(`  - ${reason}`);
+    }
+  }
+  console.log('================================================================\n');
 }
 
 function printHumanReport(report: FullPlaytestReport): void {
@@ -1046,31 +698,7 @@ function printHumanReport(report: FullPlaytestReport): void {
 
   console.log('\n--- Playthrough Runs ---');
   for (const r of report.runs) {
-    const entryDurations = r.battleEntries.map((e) => `${e.entranceDurationMs}ms(max=${e.maxFrameMs}ms)`).join(', ');
-    console.log(
-      `[${r.runLabel}] motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
-    );
-    console.log(
-      `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached}) steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms`,
-    );
-    console.log(
-      `  rAF: frames=${r.framePacing.totalFrames} medianMs=${r.framePacing.medianMs}ms effectiveHz=${r.framePacing.effectiveHz}Hz max=${r.framePacing.maxFrameMs}ms p95=${r.framePacing.p95Ms}ms p99=${r.framePacing.p99Ms}ms >20ms=${r.framePacing.over20ms} >33.3ms=${r.framePacing.over33ms} >50ms=${r.framePacing.over50ms} | relJank: dropped(>1.5xMedian)=${r.framePacing.droppedFramesVsMedian} maxExcessOverMedian=${r.framePacing.maxExcessOverMedianMs}ms (bootMax=${r.framePacing.bootMaxFrameMs}ms)`,
-    );
-    console.log(
-      `  battleEntry: count=${r.battleEntries.length} maxFrameMs=${r.battleEntryMaxFrameMs}ms >33.3ms=${r.battleEntryFramesOver33ms} >50ms=${r.battleEntryFramesOver50ms}${entryDurations ? ` | perBattle=[${entryDurations}]` : ''}`,
-    );
-    console.log(
-      `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
-    );
-    console.log(
-      `  integrity: browserErrors=${r.errors.length} desyncErrors=${r.desyncErrors.length}${r.warnings.length > 0 ? ` favicon404Warnings=${r.warnings.length}` : ''}${r.screenshots.length > 0 ? ` screenshots=${r.screenshots.length}` : ''}`,
-    );
-    for (const err of r.errors) {
-      console.log(`  ! [${err.source}] ${err.message}${err.detail ? ` (${err.detail})` : ''}`);
-    }
-    for (const d of r.desyncErrors) {
-      console.log(`  ! [desync] ${d}`);
-    }
+    printPlaythroughSummary(r);
   }
 
   if (report.determinismChecks.length > 0) {
@@ -1201,6 +829,56 @@ async function main(): Promise<void> {
       await chrome.close();
       chrome = null;
       throw new Error('Aborted by signal during Chrome launch');
+    }
+
+    if (opts.campaign) {
+      const campaigns: CampaignReport[] = [];
+      for (const preset of presets) {
+        if (aborted) {
+          break;
+        }
+        const label = presets.length === 1 ? 'campaign' : `campaign-${preset}`;
+        const campReport = await runBaseCampCampaign({
+          browser: chrome.browser,
+          baseUrl: vite.url,
+          floors: opts.floors,
+          preset,
+          maxSteps: opts.maxSteps,
+          screenshotsDir: opts.screenshotsDir,
+          label,
+        });
+        campaigns.push(campReport);
+      }
+
+      if (aborted) {
+        process.exitCode = 130;
+        return;
+      }
+
+      const allOk = campaigns.length > 0 && campaigns.every((c) => c.ok);
+      if (opts.json) {
+        const jsonPayload =
+          campaigns.length === 1
+            ? campaigns[0]!
+            : {
+                ok: allOk,
+                port: opts.port,
+                floors: opts.floors,
+                motionOption: opts.motion,
+                campaigns,
+                failureReasons: campaigns.flatMap((c) => c.failureReasons),
+              };
+        console.log(JSON.stringify(jsonPayload, null, 2));
+      } else {
+        for (const campReport of campaigns) {
+          printCampaignHumanReport(campReport);
+        }
+      }
+
+      if (!allOk) {
+        process.exitCode = 1;
+      }
+      return;
     }
 
     const walkBursts: WalkBurstReport[] = [];
@@ -1350,4 +1028,13 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+const normalizeEntryPath = (p: string): string => {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+};
+const isDirectEntry =
+  process.argv[1] !== undefined &&
+  normalizeEntryPath(process.argv[1]) === normalizeEntryPath(fileURLToPath(import.meta.url));
+if (isDirectEntry) {
+  await main();
+}
