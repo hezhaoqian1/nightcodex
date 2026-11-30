@@ -1208,6 +1208,372 @@ describe('R15 #3 UI side [P1]: switch forecast accounts for enemy hp_pct self-re
       benchShield: 0,
     });
   });
+  it('RedTeam R1 #1: pre-R15 pre-recoil hp_pct intent (ember_candle 46) still predicts post-recoil 47 and lethalRisk: true against bench echo_eave (hp 47)', () => {
+    const foeTemplate = baseBattle.battle!.enemies[0]!;
+    const activeAlly: CreatureInstance = {
+      ...baseBattle.party.members[0]!,
+      uid: 'r1_active_eave',
+      speciesId: 'echo_eave',
+      element: 'metal',
+      row: 'front',
+      hp: 82,
+      maxHp: 82,
+      shield: 0,
+      def: 9,
+      spd: 22,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [],
+    };
+    const benchEave: CreatureInstance = {
+      ...baseBattle.party.members[1]!,
+      uid: 'r1_bench_eave',
+      speciesId: 'echo_eave',
+      element: 'metal',
+      row: 'back',
+      hp: 47,
+      maxHp: 82,
+      shield: 0,
+      def: 9,
+      spd: 14,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [],
+    };
+    const candleEnemy: CreatureInstance = {
+      ...foeTemplate,
+      uid: 'r1_foe_candle',
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      row: 'front',
+      hp: 84,
+      maxHp: 84,
+      shield: 0,
+      atk: 24,
+      def: 9,
+      spd: 10,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      skillIds: ['ember_sear'],
+      statuses: [],
+      powerScaleBp: 10000,
+    };
+
+    // Simulate pre-R15 save / pre-Sim-merge intent where estimatedDamage is pre-recoil 46
+    const preRecoilState = makeLiveIntentBattle(baseBattle, {
+      activeIndex: 0,
+      members: [activeAlly, benchEave],
+      enemies: [candleEnemy],
+    });
+    const stateWithPreRecoil46: RunState = {
+      ...preRecoilState,
+      battle: {
+        ...preRecoilState.battle!,
+        enemyIntents: preRecoilState.battle!.enemyIntents.map((intent) =>
+          intent.actorUid === candleEnemy.uid ? { ...intent, estimatedDamage: 46 } : intent,
+        ),
+      },
+    };
+
+    const vm = projectRunStateToViewModel(stateWithPreRecoil46, { content: CONTENT_PACK });
+    const forecast = vm.party[1]?.switchForecast;
+    expect(forecast).toBeDefined();
+    expect(forecast!.estimatedIncomingDamage).toBe(47);
+    expect(forecast!.estimatedNetDamage).toBe(47);
+    expect(forecast!.lethalRisk).toBe(true);
+
+    // Live step() confirms exact 47 damage KO!
+    const afterSwitch = step(
+      stateWithPreRecoil46,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterSwitch.party.members[1]!.hp).toBe(0);
+  });
+
+  it('RedTeam R1 #2: ember_slag with 6 ember stacks decrements 6->5 (52 detonate / 79 total) and pre-damage self-ember & target-corrode feed subsequent detonate_status', () => {
+    const foeTemplate = baseBattle.battle!.enemies[0]!;
+
+    // 2A: ember_slag (hp_pct 10%, damage 14 + detonate self ember consumeAll:false powerPerStack:6) with 6 ember stacks
+    const activeAlly: CreatureInstance = {
+      ...baseBattle.party.members[0]!,
+      uid: 'r1_slag_active',
+      element: 'earth',
+      row: 'front',
+      hp: 150,
+      maxHp: 150,
+      shield: 0,
+      def: 12,
+      spd: 22,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [],
+    };
+    const benchProbe: CreatureInstance = {
+      ...baseBattle.party.members[1]!,
+      uid: 'r1_slag_bench',
+      element: 'earth',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      def: 10,
+      spd: 12,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [],
+    };
+    const slagEnemy: CreatureInstance = {
+      ...foeTemplate,
+      uid: 'r1_foe_slag',
+      speciesId: 'ember_kiln',
+      clan: 'ember',
+      element: 'metal',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 10,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      skillIds: ['ember_slag'],
+      statuses: [{ id: 'ember', stacks: 6, duration: 3 }],
+      powerScaleBp: 10000,
+    };
+
+    const probeSlag = makeLiveIntentBattle(baseBattle, {
+      activeIndex: 0,
+      members: [activeAlly, benchProbe],
+      enemies: [slagEnemy],
+    });
+    const afterSlagProbe = step(probeSlag, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const actualSlagDmg = benchProbe.hp - afterSlagProbe.party.members[1]!.hp;
+    expect(actualSlagDmg).toBe(79); // 27 direct (5 ember cap) + 52 detonate (6->5 ember cap) = 79!
+
+    const lethalSlag = makeLiveIntentBattle(baseBattle, {
+      activeIndex: 0,
+      members: [activeAlly, { ...benchProbe, hp: actualSlagDmg }],
+      enemies: [slagEnemy],
+    });
+    const slagVm = projectRunStateToViewModel(lethalSlag, { content: CONTENT_PACK });
+    const slagFc = slagVm.party[1]?.switchForecast;
+    expect(slagFc?.estimatedIncomingDamage).toBe(79);
+    expect(slagFc?.estimatedNetDamage).toBe(79);
+    expect(slagFc?.lethalRisk).toBe(true);
+
+    // 2B: Pre-damage apply_status(self ember +2) + detonate_status(self ember) AND
+    //     pre-damage apply_status(target corrode +2) + detonate_status(target corrode)
+    const customComboSkillId = 'test_r1_predmg_ember_corrode_detonate';
+    const customPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        {
+          id: customComboSkillId,
+          name: '赤蚀连爆',
+          description: '自叠薪火并挂腐蚀后立刻引爆测试技',
+          clan: 'ember' as const,
+          element: 'fire' as const,
+          trigger: 'active' as const,
+          target: 'enemy_active' as const,
+          effect: 'damage' as const,
+          power: 10,
+          cost: { type: 'none' as const, amount: 0 },
+          effects: [
+            { kind: 'apply_status' as const, statusId: 'ember', stacks: 2, target: 'self' as const },
+            { kind: 'apply_status' as const, statusId: 'corrode', stacks: 2, target: 'target' as const },
+            {
+              kind: 'detonate_status' as const,
+              statusId: 'ember',
+              from: 'self' as const,
+              consumeAll: true,
+              powerPerStack: 8,
+              bonusEffect: 'damage' as const,
+            },
+            {
+              kind: 'detonate_status' as const,
+              statusId: 'corrode',
+              from: 'target' as const,
+              consumeAll: false,
+              powerPerStack: 7,
+              bonusEffect: 'damage' as const,
+            },
+          ],
+        },
+      ],
+    };
+    const comboEnemy: CreatureInstance = {
+      ...slagEnemy,
+      uid: 'r1_foe_combo',
+      element: 'fire',
+      skillIds: [customComboSkillId],
+      statuses: [{ id: 'ember', stacks: 1, duration: 3 }], // +2 pre-damage = 3 ember detonated!
+    };
+    const comboBench: CreatureInstance = {
+      ...benchProbe,
+      uid: 'r1_combo_bench',
+      statuses: [{ id: 'corrode', stacks: 1, duration: 3 }], // +2 pre-damage = 3 corrode detonated!
+    };
+    const comboBaseIntents = buildEnemyIntents(
+      [comboEnemy],
+      activeAlly,
+      1,
+      customPack,
+      {},
+      2,
+      [activeAlly, comboBench],
+    );
+    const comboState: RunState = {
+      ...probeSlag,
+      party: {
+        ...probeSlag.party,
+        activeIndex: 0,
+        members: [activeAlly, comboBench],
+      },
+      battle: {
+        ...probeSlag.battle!,
+        enemies: [comboEnemy],
+        enemyIntents: comboBaseIntents,
+      },
+    };
+    const afterCombo = step(comboState, { type: 'switch_active', memberIndex: 1 }, customPack);
+    const actualComboDirectDmg = afterCombo.lastEvents.reduce(
+      (sum, ev) =>
+        ev.type === 'attack_resolved' &&
+        ev.actorUid === comboEnemy.uid &&
+        ev.targetUid === comboBench.uid
+          ? sum + ev.damage + ev.blockedByShield
+          : sum,
+      0,
+    );
+    const actualComboNetLoss = comboBench.hp - afterCombo.party.members[1]!.hp;
+    expect(actualComboDirectDmg).toBeGreaterThan(0);
+
+    const comboVm = projectRunStateToViewModel(comboState, { content: customPack });
+    const comboFc = comboVm.party[1]?.switchForecast;
+    expect(comboFc?.estimatedIncomingDamage).toBe(actualComboNetLoss);
+  });
+
+  it('RedTeam R1 #3: recordEnemyPendingEchoForCast uses exact post-recoil simulation on pre-R15 hp_pct + echoRatioBp skills', () => {
+    const foeTemplate = baseBattle.battle!.enemies[0]!;
+    const customEchoSkillId = 'test_r1_hp_pct_echo';
+    const customPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        {
+          id: customEchoSkillId,
+          name: '燃血鸣钟',
+          description: '燃血并蓄积余响测试技',
+          clan: 'ember' as const,
+          element: 'fire' as const,
+          trigger: 'active' as const,
+          target: 'enemy_active' as const,
+          effect: 'damage' as const,
+          power: 26,
+          cost: { type: 'hp_pct' as const, amount: 1000 },
+          effects: [{ kind: 'damage' as const, power: 26, echoRatioBp: 5000 }],
+        },
+      ],
+    };
+    const activeAlly: CreatureInstance = {
+      ...baseBattle.party.members[0]!,
+      uid: 'r1_echo_active',
+      element: 'metal',
+      row: 'front',
+      hp: 150,
+      maxHp: 150,
+      shield: 0,
+      def: 9,
+      spd: 22,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [],
+    };
+    const benchProbe: CreatureInstance = {
+      ...baseBattle.party.members[1]!,
+      uid: 'r1_echo_bench',
+      element: 'metal',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      def: 9,
+      spd: 14,
+      weakness: 0,
+      skillIds: ['uni_stone_step'],
+      statuses: [],
+    };
+    const echoEnemy: CreatureInstance = {
+      ...foeTemplate,
+      uid: 'r1_foe_hp_echo',
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      row: 'front',
+      hp: 84,
+      maxHp: 84,
+      shield: 0,
+      atk: 24,
+      def: 9,
+      spd: 10,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      skillIds: [customEchoSkillId],
+      statuses: [],
+      powerScaleBp: 10000,
+    };
+
+    const echoState: RunState = {
+      ...baseBattle,
+      relics: [],
+      party: {
+        ...baseBattle.party,
+        activeIndex: 0,
+        members: [activeAlly, benchProbe],
+      },
+      battle: {
+        ...baseBattle.battle!,
+        turn: 1,
+        enemies: [echoEnemy],
+        // Pre-R15 pre-recoil intent damage = 46 (whereas actual post-recoil direct hit is 47 -> 50% echo = 24, total = 71!)
+        enemyIntents: [
+          {
+            actorUid: echoEnemy.uid,
+            skillId: customEchoSkillId,
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: 46,
+          },
+        ],
+        skillCooldowns: {},
+        pactTargetUid: echoEnemy.uid,
+      },
+    };
+
+    const afterEcho = step(echoState, { type: 'switch_active', memberIndex: 1 }, customPack);
+    const actualTotalLoss = benchProbe.hp - afterEcho.party.members[1]!.hp;
+    expect(actualTotalLoss).toBe(71); // 47 post-recoil direct + Math.floor((47*5000+5000)/10000)=24 EOT echo!
+
+    const lethalEchoState: RunState = {
+      ...echoState,
+      party: {
+        ...echoState.party,
+        members: [activeAlly, { ...benchProbe, hp: actualTotalLoss }],
+      },
+    };
+    const echoVm = projectRunStateToViewModel(lethalEchoState, { content: customPack });
+    const echoFc = echoVm.party[1]?.switchForecast;
+    expect(echoFc?.estimatedIncomingDamage).toBe(71);
+    expect(echoFc?.estimatedNetDamage).toBe(71);
+    expect(echoFc?.lethalRisk).toBe(true);
+  });
 });
 
 // =============================================================================

@@ -710,7 +710,8 @@ function projectUnitSkills(
             : Math.max(
                 100,
                 Math.floor(
-                  (clampedBp * Math.max(1000, 10000 + selfHpCostDeltaBp) + 5000) / 10000,
+                  (clampedBp * Math.max(MIN_RELIC_MULT_BP_VIEW, 10000 + selfHpCostDeltaBp) + 5000) /
+                    10000,
                 ),
               );
         const pct = Math.max(1, Math.round(scaledBp / 100));
@@ -2331,11 +2332,14 @@ function estimateEnemyStructuredDamageView(
     options?.skipHpPctRecoil === true
       ? safeNonNegInt(actor.hp, 0)
       : resolveEnemySimActorHpView(actor, skillDef);
-  let attackerEmber = readClampedStatusStacks(actor, 'ember', MAX_EMBER_DAMAGE_STACKS_VIEW);
-  let defCorrode = Math.min(
-    MAX_CORRODE_STACKS_VIEW,
-    readClampedStatusStacks(defender, 'corrode', MAX_CORRODE_STACKS_VIEW) +
-      (options?.extraDefenderCorrode ?? 0),
+  let attackerEmber = readClampedStatusStacks(actor, 'ember', MAX_CORRODE_STACKS_VIEW);
+  let defCorrode = Math.max(
+    0,
+    Math.min(
+      MAX_CORRODE_STACKS_VIEW,
+      readClampedStatusStacks(defender, 'corrode', MAX_CORRODE_STACKS_VIEW) +
+        (options?.extraDefenderCorrode ?? 0),
+    ),
   );
   let defVuln = Math.min(
     MAX_CORRODE_STACKS_VIEW,
@@ -2346,15 +2350,20 @@ function estimateEnemyStructuredDamageView(
   let total = 0;
   for (const eff of effects) {
     if (eff.kind === 'apply_status' && options?.applyPreDamageStatuses === true) {
+      const stacks = clampIntView(eff.stacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
       const targetsOpponent =
         eff.target === undefined || eff.target === 'target' || eff.target === 'enemy_all';
       if (targetsOpponent) {
-        const stacks = clampIntView(eff.stacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
         if (eff.statusId === 'corrode') {
           defCorrode = Math.min(MAX_CORRODE_STACKS_VIEW, defCorrode + stacks);
         } else if (eff.statusId === 'vulnerable') {
           defVuln = Math.min(MAX_CORRODE_STACKS_VIEW, defVuln + stacks);
         }
+      } else if (
+        (eff.target === 'self' || eff.target === 'ally_all') &&
+        eff.statusId === 'ember'
+      ) {
+        attackerEmber = Math.min(MAX_CORRODE_STACKS_VIEW, attackerEmber + stacks);
       }
       continue;
     }
@@ -2386,8 +2395,17 @@ function estimateEnemyStructuredDamageView(
       }).totalDamage;
       total += single * hits;
     } else if (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield') {
-      const holder = eff.from === 'self' ? actor : (options?.detonateTargetOverride ?? defender);
-      const stacks = readClampedStatusStacks(holder, eff.statusId, MAX_CORRODE_STACKS_VIEW);
+      const useTrackedStacks =
+        options?.applyPreDamageStatuses === true && options?.detonateTargetOverride === undefined;
+      let stacks: number;
+      if (useTrackedStacks && eff.from === 'self' && eff.statusId === 'ember') {
+        stacks = attackerEmber;
+      } else if (useTrackedStacks && eff.from === 'target' && eff.statusId === 'corrode') {
+        stacks = defCorrode;
+      } else {
+        const holder = eff.from === 'self' ? actor : (options?.detonateTargetOverride ?? defender);
+        stacks = readClampedStatusStacks(holder, eff.statusId, MAX_CORRODE_STACKS_VIEW);
+      }
       if (stacks > 0) {
         if (options?.applyPreDamageStatuses === true) {
           if (eff.from === 'self' && eff.statusId === 'ember') {
@@ -2783,6 +2801,70 @@ function computeUnitSwitchForecast(
       );
     };
 
+    const matchLiveStructuredIntent = (
+      rawDamage: number,
+      skillDef: SkillDef,
+      actor: CreatureInstance,
+      fromDefender: CreatureInstance | undefined,
+    ): {
+      readonly estFrom: number;
+      readonly estFromPreRecoil: number;
+      readonly actorOwnsSkill: boolean;
+      readonly isLiveExact: boolean;
+    } => {
+      if (fromDefender === undefined) {
+        return { estFrom: 0, estFromPreRecoil: 0, actorOwnsSkill: false, isLiveExact: false };
+      }
+      const actorOwnsSkill = actor.skillIds.includes(skillDef.id);
+      const estFrom = estimateEnemyStructuredDamageView(
+        actor,
+        skillDef,
+        fromDefender,
+        defenseBp,
+        fromDefender.row,
+        FRONT_ROW_DAMAGE_BP_VIEW,
+      );
+      const estFromPreRecoil =
+        skillDef.cost?.type === 'hp_pct'
+          ? estimateEnemyStructuredDamageView(
+              actor,
+              skillDef,
+              fromDefender,
+              defenseBp,
+              fromDefender.row,
+              FRONT_ROW_DAMAGE_BP_VIEW,
+              { skipHpPctRecoil: true },
+            )
+          : 0;
+      const isLiveExact =
+        (estFrom > 0 &&
+          (rawDamage === estFrom ||
+            rawDamage ===
+              estimateEnemyStructuredDamageView(
+                actor,
+                skillDef,
+                fromDefender,
+                defenseBp,
+                fromDefender.row,
+                FRONT_ROW_DAMAGE_BP_VIEW,
+                { applyPreDamageStatuses: true },
+              ))) ||
+        (actorOwnsSkill &&
+          estFromPreRecoil > 0 &&
+          (rawDamage === estFromPreRecoil ||
+            rawDamage ===
+              estimateEnemyStructuredDamageView(
+                actor,
+                skillDef,
+                fromDefender,
+                defenseBp,
+                fromDefender.row,
+                FRONT_ROW_DAMAGE_BP_VIEW,
+                { applyPreDamageStatuses: true, skipHpPctRecoil: true },
+              )));
+      return { estFrom, estFromPreRecoil, actorOwnsSkill, isLiveExact };
+    };
+
     const estimateRescaledDamageForTarget = (
       rawDamage: number,
       skillDef: SkillDef | undefined,
@@ -2802,28 +2884,9 @@ function computeUnitSwitchForecast(
       const targetRowWeightBp = isAoEBackRow ? BACK_ROW_DAMAGE_BP_VIEW : FRONT_ROW_DAMAGE_BP_VIEW;
 
       if (hasStructuredEffects && fromDefender !== undefined) {
-        const estFrom = estimateEnemyStructuredDamageView(
-          actor,
-          skillDef,
-          fromDefender,
-          defenseBp,
-          fromDefender.row,
-          FRONT_ROW_DAMAGE_BP_VIEW,
-        );
-        const matchesLiveExact =
-          estFrom > 0 &&
-          (rawDamage === estFrom ||
-            rawDamage ===
-              estimateEnemyStructuredDamageView(
-                actor,
-                skillDef,
-                fromDefender,
-                defenseBp,
-                fromDefender.row,
-                FRONT_ROW_DAMAGE_BP_VIEW,
-                { applyPreDamageStatuses: true },
-              ));
-        if (matchesLiveExact) {
+        const { estFrom, estFromPreRecoil, actorOwnsSkill, isLiveExact } =
+          matchLiveStructuredIntent(rawDamage, skillDef, actor, fromDefender);
+        if (isLiveExact) {
           const estExact = estimateEnemyStructuredDamageView(
             actor,
             skillDef,
@@ -2841,34 +2904,23 @@ function computeUnitSwitchForecast(
             return estExact;
           }
         }
-        if (skillDef.cost?.type === 'hp_pct') {
-          const estFromPreRecoil = estimateEnemyStructuredDamageView(
+        if (!actorOwnsSkill && estFromPreRecoil > 0 && rawDamage === estFromPreRecoil) {
+          const estSyntheticPreRecoilTo = estimateEnemyStructuredDamageView(
             actor,
             skillDef,
-            fromDefender,
+            toDefender,
             defenseBp,
-            fromDefender.row,
-            FRONT_ROW_DAMAGE_BP_VIEW,
-            { skipHpPctRecoil: true },
+            toRow,
+            targetRowWeightBp,
+            {
+              extraDefenderCorrode: extraToCorrode,
+              extraDefenderVulnerable: extraToVuln,
+              applyPreDamageStatuses: true,
+              skipHpPctRecoil: true,
+            },
           );
-          if (estFromPreRecoil > 0 && rawDamage === estFromPreRecoil) {
-            const estPreRecoilTo = estimateEnemyStructuredDamageView(
-              actor,
-              skillDef,
-              toDefender,
-              defenseBp,
-              toRow,
-              targetRowWeightBp,
-              {
-                extraDefenderCorrode: extraToCorrode,
-                extraDefenderVulnerable: extraToVuln,
-                applyPreDamageStatuses: true,
-                skipHpPctRecoil: true,
-              },
-            );
-            if (estPreRecoilTo > 0) {
-              return estPreRecoilTo;
-            }
+          if (estSyntheticPreRecoilTo > 0) {
+            return estSyntheticPreRecoilTo;
           }
         }
         if (estFrom > 0) {
@@ -2877,9 +2929,12 @@ function computeUnitSwitchForecast(
             'corrode',
             MAX_CORRODE_STACKS_VIEW,
           );
-          const toCorrode = Math.min(
-            MAX_CORRODE_STACKS_VIEW,
-            readClampedStatusStacks(toDefender, 'corrode', MAX_CORRODE_STACKS_VIEW) + extraToCorrode,
+          const toCorrode = Math.max(
+            0,
+            Math.min(
+              MAX_CORRODE_STACKS_VIEW,
+              readClampedStatusStacks(toDefender, 'corrode', MAX_CORRODE_STACKS_VIEW) + extraToCorrode,
+            ),
           );
           const fromVuln = readClampedStatusStacks(
             fromDefender,
@@ -2991,6 +3046,24 @@ function computeUnitSwitchForecast(
       const effects = skillDef.effects;
       if (Array.isArray(effects) && effects.length > 0) {
         for (const eff of effects) {
+          if (eff.kind === 'detonate_status' && eff.from === 'target' && eff.statusId === 'corrode') {
+            for (const idx of hitIndices) {
+              const m = partyMembers[idx];
+              if (m === undefined || m === null || (simMemberHp[idx] ?? 0) <= 0) {
+                continue;
+              }
+              const baseCorrode = readClampedStatusStacks(m, 'corrode', MAX_CORRODE_STACKS_VIEW);
+              const curTotal = Math.max(
+                0,
+                Math.min(MAX_CORRODE_STACKS_VIEW, baseCorrode + (addedMemberCorrode[idx] ?? 0)),
+              );
+              if (curTotal > 0) {
+                const nextTotal = eff.consumeAll ? 0 : Math.max(0, curTotal - 1);
+                addedMemberCorrode[idx] = nextTotal - baseCorrode;
+              }
+            }
+            continue;
+          }
           if (eff.kind !== 'apply_status') {
             continue;
           }
@@ -3073,19 +3146,8 @@ function computeUnitSwitchForecast(
       const skillElement: Element = skillDef.element ?? actor.element;
       const skillClan: Clan | undefined = skillDef.clan;
       const attackerWeakness = clampIntView(actor.weakness, 0, 5, 0);
-      const attackerEmber = readClampedStatusStacks(actor, 'ember', MAX_EMBER_DAMAGE_STACKS_VIEW);
-      const estFrom =
-        fromDefender !== undefined
-          ? estimateEnemyStructuredDamageView(
-              actor,
-              skillDef,
-              fromDefender,
-              defenseBp,
-              fromDefender.row,
-              FRONT_ROW_DAMAGE_BP_VIEW,
-            )
-          : 0;
-      const isLiveExact = estFrom > 0 && rawDamage === estFrom;
+      let attackerEmber = readClampedStatusStacks(actor, 'ember', MAX_CORRODE_STACKS_VIEW);
+      const { isLiveExact } = matchLiveStructuredIntent(rawDamage, skillDef, actor, fromDefender);
       const simEchoActorHp = resolveEnemySimActorHpView(actor, skillDef);
 
       const simTargets = targets.map((t) => ({
@@ -3094,9 +3156,12 @@ function computeUnitSwitchForecast(
         isAoEBackRow: t.isAoEBackRow,
         hp: t.simHp,
         shield: t.simShield,
-        corrode: Math.min(
-          MAX_CORRODE_STACKS_VIEW,
-          readClampedStatusStacks(t.unit, 'corrode', MAX_CORRODE_STACKS_VIEW) + t.extraCorrode,
+        corrode: Math.max(
+          0,
+          Math.min(
+            MAX_CORRODE_STACKS_VIEW,
+            readClampedStatusStacks(t.unit, 'corrode', MAX_CORRODE_STACKS_VIEW) + t.extraCorrode,
+          ),
         ),
         vuln: Math.min(
           MAX_CORRODE_STACKS_VIEW,
@@ -3128,10 +3193,10 @@ function computeUnitSwitchForecast(
           continue;
         }
         if (eff.kind === 'apply_status') {
+          const stacks = clampIntView(eff.stacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
           const targetsOpponent =
             eff.target === undefined || eff.target === 'target' || eff.target === 'enemy_all';
           if (targetsOpponent) {
-            const stacks = clampIntView(eff.stacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
             for (const st of simTargets) {
               if (st.hp <= 0) continue;
               if (eff.statusId === 'corrode') {
@@ -3140,6 +3205,11 @@ function computeUnitSwitchForecast(
                 st.vuln = Math.min(MAX_CORRODE_STACKS_VIEW, st.vuln + stacks);
               }
             }
+          } else if (
+            (eff.target === 'self' || eff.target === 'ally_all') &&
+            eff.statusId === 'ember'
+          ) {
+            attackerEmber = Math.min(MAX_CORRODE_STACKS_VIEW, attackerEmber + stacks);
           }
           continue;
         }
@@ -3463,10 +3533,13 @@ function computeUnitSwitchForecast(
       if (unit === undefined || unit === null) {
         return;
       }
-      const corrodeStacks = Math.min(
-        MAX_CORRODE_STACKS_VIEW,
-        readClampedStatusStacks(unit, 'corrode', MAX_CORRODE_STACKS_VIEW) +
-          (addedMemberCorrode[memberIdx] ?? 0),
+      const corrodeStacks = Math.max(
+        0,
+        Math.min(
+          MAX_CORRODE_STACKS_VIEW,
+          readClampedStatusStacks(unit, 'corrode', MAX_CORRODE_STACKS_VIEW) +
+            (addedMemberCorrode[memberIdx] ?? 0),
+        ),
       );
       if (corrodeStacks <= 0) {
         return;
