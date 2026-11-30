@@ -18,6 +18,7 @@ import {
   drawRoomMarker,
   drawStatusGlyph,
 } from '../render/emblems';
+import { getFloorMinimapPalette, resolveFloorNumber } from '../render/floorThemes';
 import {
   CLAN_LABELS,
   ELEMENT_LABELS,
@@ -80,7 +81,7 @@ const EMPTY_RELIC_ARIA_LABEL = '遗物栏，当前 0 件，探索夜墟古坛可
 
 const RELIC_CATEGORY_LABELS: Readonly<Record<RelicView['category'], string>> = {
   combat: '战斗遗物',
-  dungeon: '地牢遗物',
+  dungeon: '行夜遗物',
   pact: '结契遗物',
 };
 
@@ -252,6 +253,81 @@ function drawPlayerDiamond(
   }
 }
 
+function drawVaultMarker(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(size) || size <= 0) {
+    return;
+  }
+  const r = size * 0.44;
+  ctx.save();
+  try {
+    ctx.translate(cx, cy);
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+
+    // Bronze-amber chamfered coffer / diamond-chest silhouette (>= 4.5:1 on all 5 floors & 4 vision modes)
+    const halfW = 0.94 * r;
+    const lidTopW = 0.62 * r;
+    const baseW = 0.84 * r;
+    const topY = -0.74 * r;
+    const shoulderY = -0.18 * r;
+    const bottomY = 0.74 * r;
+
+    ctx.beginPath();
+    ctx.moveTo(-lidTopW, topY);
+    ctx.lineTo(lidTopW, topY);
+    ctx.lineTo(halfW, shoulderY);
+    ctx.lineTo(baseW, bottomY);
+    ctx.lineTo(-baseW, bottomY);
+    ctx.lineTo(-halfW, shoulderY);
+    ctx.closePath();
+    ctx.fillStyle = PALETTE.amberBright;
+    ctx.fill();
+    ctx.lineWidth = 1.15;
+    ctx.strokeStyle = PALETTE.inkDeep;
+    ctx.stroke();
+
+    // Recessed dark lid seam & diamond lock housing framing the jade core
+    const seamY = -0.12 * r;
+    ctx.strokeStyle = PALETTE.inkDeep;
+    ctx.lineWidth = Math.max(1.1, size * 0.11);
+    ctx.beginPath();
+    ctx.moveTo(-halfW * 0.88, seamY);
+    ctx.lineTo(halfW * 0.88, seamY);
+    ctx.stroke();
+
+    const lockR = Math.max(1.6, 0.42 * r);
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.beginPath();
+    ctx.moveTo(0, seamY - lockR);
+    ctx.lineTo(lockR * 1.05, seamY);
+    ctx.lineTo(0, seamY + lockR * 1.15);
+    ctx.lineTo(-lockR * 1.05, seamY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp jade-bright inner core crossbar & jewel dot
+    const coreR = Math.max(1.0, 0.23 * r);
+    ctx.strokeStyle = PALETTE.jadeBright;
+    ctx.lineWidth = Math.max(1, size * 0.09);
+    ctx.beginPath();
+    ctx.moveTo(-coreR * 1.45, seamY);
+    ctx.lineTo(coreR * 1.45, seamY);
+    ctx.stroke();
+
+    ctx.fillStyle = PALETTE.jadeBright;
+    ctx.beginPath();
+    ctx.arc(0, seamY, coreR, 0, Math.PI * 2);
+    ctx.fill();
+  } finally {
+    ctx.restore();
+  }
+}
+
 function drawMinimapSurveyFrame(
   ctx: CanvasRenderingContext2D,
   minimapW: number,
@@ -367,7 +443,19 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     return;
   }
 
-  ctx.fillStyle = PALETTE.bgAbyss;
+  const resolvedFloor = resolveFloorNumber(dungeon.floor);
+  const mm = getFloorMinimapPalette(resolvedFloor);
+  const isFloorOne = resolvedFloor === 1;
+  const bgFill = mm.bg;
+  const wallVisibleFill = mm.wallVisible;
+  const wallExploredFill = mm.wallExplored;
+  const floorVisibleFill = isFloorOne ? PALETTE.bgElevated : mm.floorVisible;
+  const floorExploredFill = isFloorOne ? PALETTE.bgPanel : mm.floorExplored;
+  const wallVisibleStroke = isFloorOne ? MINIMAP_WALL_VISIBLE_STROKE : mm.wallRim;
+  const wallExploredStroke = isFloorOne ? MINIMAP_WALL_EXPLORED_STROKE : mm.wallRimExplored;
+  const lanternTintFill = isFloorOne ? MINIMAP_LANTERN_TINT_FILL : mm.floorLantern;
+
+  ctx.fillStyle = bgFill;
   ctx.fillRect(0, 0, minimapW, minimapH);
 
   const cols = safeInt(dungeon.width, 1);
@@ -423,27 +511,27 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     const py = offsetY + cell.y * cellSize;
 
     if (cell.fog === 'hidden') {
-      ctx.fillStyle = PALETTE.bgAbyss;
+      ctx.fillStyle = bgFill;
       ctx.fillRect(px, py, cellSize, cellSize);
       continue;
     }
 
     if (!cell.walkable) {
-      ctx.fillStyle = cell.fog === 'visible' ? PALETTE.inkWash : PALETTE.inkMid;
+      ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
       ctx.fillRect(px, py, cellSize, cellSize);
       continue;
     }
 
-    // Walkable chamber / corridor cell with clear contrast over abyss
+    // Walkable chamber / corridor cell with clear contrast over floor abyss
     if (cell.fog === 'visible') {
-      ctx.fillStyle = PALETTE.bgElevated;
+      ctx.fillStyle = floorVisibleFill;
     } else {
-      ctx.fillStyle = PALETTE.bgPanel;
+      ctx.fillStyle = floorExploredFill;
     }
     ctx.fillRect(px, py, cellSize, cellSize);
 
     if (cell.fog === 'visible' && cell.hasLantern) {
-      ctx.fillStyle = MINIMAP_LANTERN_TINT_FILL;
+      ctx.fillStyle = lanternTintFill;
       ctx.fillRect(px, py, cellSize, cellSize);
     }
 
@@ -499,8 +587,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       ctx.stroke();
     }
   };
-  strokeWallFogLayer(1, MINIMAP_WALL_EXPLORED_STROKE);
-  strokeWallFogLayer(2, MINIMAP_WALL_VISIBLE_STROKE);
+  strokeWallFogLayer(1, wallExploredStroke);
+  strokeWallFogLayer(2, wallVisibleStroke);
 
   if (hasMarkers) {
     for (const cell of dungeon.cells) {
@@ -548,7 +636,11 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
           ctx.arc(cx, cy, Math.max(4.2, markerSize * 0.62), 0, Math.PI * 2);
           ctx.stroke();
         }
-        drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
+        if ((cell.marker as string) === 'vault') {
+          drawVaultMarker(ctx, cx, cy, markerSize);
+        } else {
+          drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
+        }
       } finally {
         ctx.restore();
       }
@@ -603,7 +695,7 @@ interface PartySlotRefs {
   elementKey: string;
   clanKey: string;
   affixKey: string;
-  shieldDrawn: boolean;
+  shieldDpr: number;
   weakDrawn: boolean;
   chargeKey: string;
   switchForecastKey: string;
@@ -764,7 +856,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     elementKey: '',
     clanKey: '',
     affixKey: '',
-    shieldDrawn: false,
+    shieldDpr: 0,
     weakDrawn: false,
     chargeKey: '',
     switchForecastKey: '',
@@ -795,7 +887,11 @@ function clearPartySlotEotBadge(slot: PartySlotRefs): void {
   slot.eotBadge.className = 'nc-eot-badge nc-num';
 }
 
-function computePartySlotSignature(unit: UnitView | undefined, index: number): string {
+function computePartySlotSignature(
+  unit: UnitView | undefined,
+  index: number,
+  dpr = getHiDpiRatio(),
+): string {
   if (!unit) {
     return `empty\u001f${index}`;
   }
@@ -838,14 +934,19 @@ function computePartySlotSignature(unit: UnitView | undefined, index: number): s
     : '';
 
   return (
-    `${index}\u001f${unit.instanceId}\u001f${unit.speciesId}\u001f${unit.name}\u001f${unit.clan}\u001f${unit.element}\u001f${unit.row}` +
+    `${index}\u001f${dpr}\u001f${unit.instanceId}\u001f${unit.speciesId}\u001f${unit.name}\u001f${unit.clan}\u001f${unit.element}\u001f${unit.row}` +
     `\u001f${unit.isActive ? 1 : 0}\u001f${unit.isBoss ? 1 : 0}` +
     `\u001f${safeHp}/${safeMaxHp}+${safeShield}\u001f${safeCharge}/${safeMaxCharge}` +
     `\u001f${affixSig}\u001f${fcSig}\u001f${eotSig}\u001f${statusSig}\u001f${telSig}`
   );
 }
 
-function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index: number): void {
+function updatePartySlot(
+  slot: PartySlotRefs,
+  unit: UnitView | undefined,
+  index: number,
+  dpr = getHiDpiRatio(),
+): void {
   if (!unit) {
     slot.button.className = 'nc-party-slot nc-party-slot--empty';
     slot.button.disabled = true;
@@ -874,6 +975,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
     slot.portraitKey = '';
     slot.elementKey = '';
     slot.clanKey = '';
+    slot.shieldDpr = 0;
     slot.chargeKey = '';
     return;
   }
@@ -930,7 +1032,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
 
   // 32x32 live procedural creature portrait (memoized to avoid redundant per-step canvas redraws)
   const affixKey = unit.affixes.map((a) => a.id).join(',');
-  const nextPortraitKey = `${unit.speciesId}|${unit.clan}|${unit.element}|${affixKey}|${unit.isBoss ? 1 : 0}`;
+  const nextPortraitKey = `${unit.speciesId}|${unit.clan}|${unit.element}|${affixKey}|${unit.isBoss ? 1 : 0}@${dpr}`;
   if (slot.portraitKey !== nextPortraitKey) {
     slot.portraitKey = nextPortraitKey;
     const iconSize = SPRITE_SIZES.icon;
@@ -959,10 +1061,11 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   slot.rowChip.className =
     unit.row === 'front' ? 'nc-row-chip nc-row-chip--front' : 'nc-row-chip';
 
-  // 16px WuXing & Clan emblems (memoized)
+  // 16px WuXing & Clan emblems (memoized with DPR invalidation)
   const embSize = SPRITE_SIZES.emblemSmall;
-  if (slot.elementKey !== unit.element) {
-    slot.elementKey = unit.element;
+  const nextElementKey = `${unit.element}@${dpr}`;
+  if (slot.elementKey !== nextElementKey) {
+    slot.elementKey = nextElementKey;
     const elCtx = prepareCanvas(slot.elementCanvas, embSize, embSize);
     if (elCtx) {
       drawElementEmblem(elCtx, unit.element, embSize / 2, embSize / 2, embSize);
@@ -970,8 +1073,9 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   }
   slot.elementLabel.textContent = ELEMENT_LABELS[unit.element];
 
-  if (slot.clanKey !== unit.clan) {
-    slot.clanKey = unit.clan;
+  const nextClanKey = `${unit.clan}@${dpr}`;
+  if (slot.clanKey !== nextClanKey) {
+    slot.clanKey = nextClanKey;
     const clanCtx = prepareCanvas(slot.clanCanvas, embSize, embSize);
     if (clanCtx) {
       drawClanEmblem(clanCtx, unit.clan, embSize / 2, embSize / 2, embSize);
@@ -1023,8 +1127,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   if (!isFainted && safeShield > 0) {
     slot.shieldWrap.hidden = false;
     slot.shieldText.textContent = `+${safeShield}`;
-    if (!slot.shieldDrawn) {
-      slot.shieldDrawn = true;
+    if (slot.shieldDpr !== dpr) {
+      slot.shieldDpr = dpr;
       const shCtx = prepareCanvas(slot.shieldCanvas, 12, 12);
       if (shCtx) {
         drawStatusGlyph(shCtx, 'shield', 6, 6, 12, { color: PALETTE.jadeBright });
@@ -1071,7 +1175,7 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
   slot.chargeBadge.className = isChargeFull
     ? 'nc-status-badge nc-status-badge--charge-full nc-num'
     : 'nc-status-badge nc-num';
-  const nextChargeKey = isChargeFull ? 'full' : 'normal';
+  const nextChargeKey = `${isChargeFull ? 'full' : 'normal'}@${dpr}`;
   if (slot.chargeKey !== nextChargeKey) {
     slot.chargeKey = nextChargeKey;
     const chCtx = prepareCanvas(slot.chargeCanvas, 13, 13);
@@ -1265,7 +1369,8 @@ function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index:
 
 interface LegendEntry {
   readonly label: string;
-  readonly marker: RoomMarker | 'player';
+  readonly marker: RoomMarker | 'player' | 'vault';
+  readonly conditionalVault?: boolean;
 }
 
 function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
@@ -1287,7 +1392,9 @@ function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): numbe
                 ? 5
                 : c.marker === 'entrance'
                   ? 6
-                  : 0;
+                  : (c.marker as string) === 'vault'
+                    ? 7
+                    : 0;
     const packed =
       ((c.x & 255) << 16) ^
       ((c.y & 255) << 8) ^
@@ -1302,6 +1409,15 @@ function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): numbe
   return h >>> 0;
 }
 
+function dungeonHasVault(dungeon: DungeonView): boolean {
+  for (let i = 0; i < dungeon.cells.length; i += 1) {
+    if ((dungeon.cells[i]!.marker as string) === 'vault') {
+      return true;
+    }
+  }
+  return false;
+}
+
 const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '我方', marker: 'player' },
   { label: '遭遇', marker: 'encounter' },
@@ -1309,6 +1425,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '憩息', marker: 'sanctuary' },
   { label: '出口', marker: 'exit' },
   { label: '首领', marker: 'boss' },
+  { label: '宝库', marker: 'vault', conditionalVault: true },
 ];
 
 function releaseCanvas(canvas: HTMLCanvasElement): void {
@@ -1319,27 +1436,52 @@ function releaseCanvas(canvas: HTMLCanvasElement): void {
 function buildMinimapLegend(): {
   readonly element: HTMLDivElement;
   readonly canvases: readonly HTMLCanvasElement[];
+  readonly vaultItem: HTMLSpanElement | null;
+  readonly redrawIcons: () => void;
 } {
   const legend = createEl('div', 'nc-minimap-legend');
   const canvases: HTMLCanvasElement[] = [];
+  const entriesWithCanvas: Array<{
+    readonly marker: LegendEntry['marker'];
+    readonly canvas: HTMLCanvasElement;
+  }> = [];
+  let vaultItem: HTMLSpanElement | null = null;
+
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
-    const iconCanvas = createEl('canvas', 'nc-legend-canvas');
-    const ctx = prepareCanvas(iconCanvas, 12, 12);
-    if (ctx) {
-      if (entry.marker === 'player') {
-        drawPlayerDiamond(ctx, 6, 6, 4.5, false);
-      } else {
-        drawRoomMarker(ctx, entry.marker, 6, 6, 11);
-      }
+    item.dataset.legendMarker = entry.marker;
+    if (entry.conditionalVault) {
+      item.hidden = true;
+      vaultItem = item;
     }
+    const iconCanvas = createEl('canvas', 'nc-legend-canvas');
     canvases.push(iconCanvas);
+    entriesWithCanvas.push({ marker: entry.marker, canvas: iconCanvas });
     const label = createEl('span', undefined, entry.label);
     item.appendChild(iconCanvas);
     item.appendChild(label);
     legend.appendChild(item);
   }
-  return { element: legend, canvases };
+
+  const redrawIcons = (): void => {
+    for (let i = 0; i < entriesWithCanvas.length; i += 1) {
+      const pair = entriesWithCanvas[i]!;
+      const ctx = prepareCanvas(pair.canvas, 12, 12);
+      if (!ctx) {
+        continue;
+      }
+      if (pair.marker === 'player') {
+        drawPlayerDiamond(ctx, 6, 6, 4.5, false);
+      } else if (pair.marker === 'vault') {
+        drawVaultMarker(ctx, 6, 6, 11);
+      } else {
+        drawRoomMarker(ctx, pair.marker, 6, 6, 11);
+      }
+    }
+  };
+  redrawIcons();
+
+  return { element: legend, canvases, vaultItem, redrawIcons };
 }
 
 /**
@@ -1354,6 +1496,8 @@ export function mountHud(
   let currentRelics: readonly RelicView[] = [];
   let lastRelicSignature = '';
   let hasRenderedRelics = false;
+  let hasRenderedParty = false;
+  let lastPartyUnits: readonly UnitView[] = [];
   let lastMinimapSignature = '';
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
@@ -1361,6 +1505,8 @@ export function mountHud(
   let lastMinimapW = 0;
   let lastMinimapH = 0;
   let lastMinimapDpr = 0;
+  let lastRenderedDpr = getHiDpiRatio();
+  let lastVaultLegendVisible = false;
   let pendingResizeRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
@@ -1478,7 +1624,12 @@ export function mountHud(
   const minimapCanvas = createEl('canvas', 'nc-minimap-canvas');
   minimapFrame.appendChild(minimapCanvas);
 
-  const { element: minimapLegend, canvases: legendCanvases } = buildMinimapLegend();
+  const {
+    element: minimapLegend,
+    canvases: legendCanvases,
+    vaultItem: vaultLegendItem,
+    redrawIcons: redrawMinimapLegendIcons,
+  } = buildMinimapLegend();
   const floorTelemetryEl = createEl('div', 'nc-floor-telemetry');
   floorTelemetryEl.hidden = true;
   floorTelemetryEl.setAttribute(
@@ -1682,10 +1833,6 @@ export function mountHud(
 
   const factorWeakChip = createEl('span', 'nc-factor-chip nc-factor-chip--pos nc-num');
   const factorWeakCanvas = createEl('canvas', 'nc-canvas-icon');
-  const fwInitCtx = prepareCanvas(factorWeakCanvas, 13, 13);
-  if (fwInitCtx) {
-    drawStatusGlyph(fwInitCtx, 'weakness', 6.5, 6.5, 13, { color: PALETTE.allyTeal });
-  }
   const factorWeakText = createEl('span');
   factorWeakChip.appendChild(factorWeakCanvas);
   factorWeakChip.appendChild(factorWeakText);
@@ -1696,13 +1843,26 @@ export function mountHud(
 
   const factorHostChip = createEl('span', 'nc-factor-chip nc-factor-chip--neg nc-num');
   const factorHostCanvas = createEl('canvas', 'nc-canvas-icon');
-  const fhInitCtx = prepareCanvas(factorHostCanvas, 13, 13);
-  if (fhInitCtx) {
-    drawStatusGlyph(fhInitCtx, 'hostility', 6.5, 6.5, 13, { color: PALETTE.dangerCoral });
-  }
   const factorHostText = createEl('span');
   factorHostChip.appendChild(factorHostCanvas);
   factorHostChip.appendChild(factorHostText);
+
+  function renderBindingFactorIcons(): void {
+    const fwCtx = prepareCanvas(factorWeakCanvas, 13, 13);
+    if (fwCtx) {
+      drawStatusGlyph(fwCtx, 'weakness', 6.5, 6.5, 13, { color: PALETTE.allyTeal });
+    }
+    const fhCtx = prepareCanvas(factorHostCanvas, 13, 13);
+    if (fhCtx) {
+      drawStatusGlyph(fhCtx, 'hostility', 6.5, 6.5, 13, { color: PALETTE.dangerCoral });
+    }
+  }
+  renderBindingFactorIcons();
+
+  function syncStaticDprIcons(): void {
+    redrawMinimapLegendIcons();
+    renderBindingFactorIcons();
+  }
 
   bindingFactors.appendChild(factorBaseChip);
   bindingFactors.appendChild(factorWeakChip);
@@ -2086,9 +2246,9 @@ export function mountHud(
     lastRenderedRelicPopoverId = relic.id;
   }
 
-  function computeRelicSignature(relics: readonly RelicView[]): string {
+  function computeRelicSignature(relics: readonly RelicView[], dpr = getHiDpiRatio()): string {
     if (relics.length === 0) return 'empty';
-    let sig = `${relics.length}`;
+    let sig = `${relics.length}@${dpr}`;
     for (const r of relics) {
       sig += `|${r.id}:${r.category}:${r.charges ?? 'p'}:${r.active ? '1' : '0'}:${r.name}:${r.upside}:${r.downside}`;
     }
@@ -2105,7 +2265,7 @@ export function mountHud(
     lastRenderedRelicPopoverId = null;
   }
 
-  function renderRelics(relics: readonly RelicView[]): void {
+  function renderRelics(relics: readonly RelicView[], dpr = getHiDpiRatio()): void {
     currentRelics = relics;
 
     if (pinnedRelicId && !relics.some((r) => r.id === pinnedRelicId)) {
@@ -2115,7 +2275,7 @@ export function mountHud(
       hoveredRelicId = null;
     }
 
-    const nextSig = computeRelicSignature(relics);
+    const nextSig = computeRelicSignature(relics, dpr);
     if (hasRenderedRelics && nextSig === lastRelicSignature) {
       syncRelicPopover();
       return;
@@ -2762,6 +2922,22 @@ export function mountHud(
     return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
   };
 
+  const syncPartySlots = (party: readonly UnitView[], dpr: number): void => {
+    for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
+      const slot = partySlots[i];
+      if (!slot) {
+        continue;
+      }
+      const unit = party[i];
+      const nextSlotSig = computePartySlotSignature(unit, i, dpr);
+      if (lastPartySlotSigs[i] === nextSlotSig) {
+        continue;
+      }
+      lastPartySlotSigs[i] = nextSlotSig;
+      updatePartySlot(slot, unit, i, dpr);
+    }
+  };
+
   const applyMinimapResize = (): void => {
     pendingResizeRafId = null;
     if (destroyed) {
@@ -2769,6 +2945,16 @@ export function mountHud(
     }
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
+    if (dpr !== lastRenderedDpr) {
+      lastRenderedDpr = dpr;
+      syncStaticDprIcons();
+      if (hasRenderedRelics && currentRelics.length > 0) {
+        renderRelics(currentRelics, dpr);
+      }
+      if (hasRenderedParty) {
+        syncPartySlots(lastPartyUnits, dpr);
+      }
+    }
     if (
       mmSize.w === lastMinimapW &&
       mmSize.h === lastMinimapH &&
@@ -2796,15 +2982,16 @@ export function mountHud(
     }
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
-    if (
-      mmSize.w === lastMinimapW &&
-      mmSize.h === lastMinimapH &&
-      dpr === lastMinimapDpr &&
-      lastMinimapSignature !== ''
-    ) {
+    const dprChanged = dpr !== lastRenderedDpr;
+    const minimapNeedsResize =
+      mmSize.w !== lastMinimapW ||
+      mmSize.h !== lastMinimapH ||
+      dpr !== lastMinimapDpr ||
+      lastMinimapSignature === '';
+    if (!dprChanged && !minimapNeedsResize) {
       return;
     }
-    if (lastDungeonView === null || minimapPanel.hidden) {
+    if (!dprChanged && (lastDungeonView === null || minimapPanel.hidden)) {
       lastMinimapSignature = '';
       lastMinimapDungeonRef = null;
       return;
@@ -3083,6 +3270,12 @@ export function mountHud(
     muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
     muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
 
+    const dpr = getHiDpiRatio();
+    if (dpr !== lastRenderedDpr) {
+      lastRenderedDpr = dpr;
+      syncStaticDprIcons();
+    }
+
     // Auto-collapse top-right Minimap during combat & active battle outro so the stage breathes cleanly
     const hideMinimapInBattle = vm.phase === 'battle' || options?.inBattleOutro === true;
     minimapPanel.hidden = hideMinimapInBattle;
@@ -3098,7 +3291,6 @@ export function mountHud(
             : `(${safePlayerX}, ${safePlayerY})`;
       renderFloorTelemetry(vm.dungeon.floorTelemetry);
       const mmSize = getMinimapCssSize();
-      const dpr = getHiDpiRatio();
       const sameRefAndViewport =
         vm.dungeon === lastMinimapDungeonRef &&
         mmSize.w === lastMinimapW &&
@@ -3106,6 +3298,13 @@ export function mountHud(
         dpr === lastMinimapDpr &&
         lastMinimapSignature !== '';
       if (!sameRefAndViewport) {
+        const hasVault = dungeonHasVault(vm.dungeon);
+        if (hasVault !== lastVaultLegendVisible) {
+          lastVaultLegendVisible = hasVault;
+          if (vaultLegendItem !== null) {
+            vaultLegendItem.hidden = !hasVault;
+          }
+        }
         const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
         lastMinimapW = mmSize.w;
         lastMinimapH = mmSize.h;
@@ -3119,22 +3318,12 @@ export function mountHud(
     }
 
     // Party 3 fixed slots (per-slot signature memoization skips redundant DOM writes when unchanged)
-    for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
-      const slot = partySlots[i];
-      if (!slot) {
-        continue;
-      }
-      const unit = vm.party[i];
-      const nextSlotSig = computePartySlotSignature(unit, i);
-      if (lastPartySlotSigs[i] === nextSlotSig) {
-        continue;
-      }
-      lastPartySlotSigs[i] = nextSlotSig;
-      updatePartySlot(slot, unit, i);
-    }
+    hasRenderedParty = true;
+    lastPartyUnits = vm.party;
+    syncPartySlots(vm.party, dpr);
 
     // Relics
-    renderRelics(vm.relics);
+    renderRelics(vm.relics, dpr);
 
     // Contextual Battle Binding Telemetry & Actions
     renderBinding(vm.battle);
@@ -3236,6 +3425,9 @@ export function mountHud(
     lastFloorTelemetrySignature = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;
+    hasRenderedParty = false;
+    lastPartyUnits = [];
+    lastVaultLegendVisible = false;
     lastPartySlotSigs.fill('');
     currentRelics = [];
     currentActiveSkills = [];
