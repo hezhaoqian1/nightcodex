@@ -6672,7 +6672,7 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     ) {
       continue;
     }
-    if (relic.rarity === 'rare' || relic.rarity === 'uncommon') {
+    if (relic.rarity === 'boss' || relic.rarity === 'rare' || relic.rarity === 'uncommon') {
       hasUnownedHighTierRelic = true;
     } else if (relic.rarity === 'common') {
       hasUnownedCommonRelic = true;
@@ -7286,8 +7286,8 @@ function formatWhisperForEvent(
       return `${prefix}暂留憩息火盆未启封 · 立于火盆旁按 [E] 可随时再启`;
     case 'vault_entered':
       return isFinitePoint(ev.pos)
-        ? `${prefix}步入藏器宝库 (${ev.pos.x}, ${ev.pos.y}) · 破印夺珍或轻探取稳`
-        : `${prefix}步入藏器宝库 · 破印夺珍或轻探取稳`;
+        ? `${prefix}步入藏器宝库 (${ev.pos.x}, ${ev.pos.y}) · 破印夺珍或慎启偏匣`
+        : `${prefix}步入藏器宝库 · 破印夺珍或慎启偏匣`;
     case 'vault_resolved': {
       if (ev.choice === 'leave') {
         return `${prefix}暂离藏器宝库未启封 · 立于宝匣旁按 [E] 可随时重访`;
@@ -7304,7 +7304,7 @@ function formatWhisperForEvent(
       const skimGain = ev.relicId
         ? `获「${relicDef?.name ?? ev.relicId}」`
         : `主战回血 +${safeNonNegInt(ev.healed ?? 0, 0)}`;
-      return `${prefix}轻探取稳 · ${skimGain}（零敌意增幅）`;
+      return `${prefix}慎启偏匣 · ${skimGain}（零敌意增幅）`;
     }
     case 'floor_descended':
       return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
@@ -7361,7 +7361,7 @@ function formatWhisperForEvent(
         case 'sanctuary_choice_pending':
           return `${prefix}请先抉择憩息火盆方案（[1] 燃灯 / [2] 敛息 / [0] 暂留）`;
         case 'vault_choice_pending':
-          return `${prefix}请先抉择藏器宝库方案（[1] 破印夺珍 / [2] 轻探取稳 / [0] 暂离）`;
+          return `${prefix}请先抉择藏器宝库方案（[1] 破印夺珍 / [2] 慎启偏匣 / [0] 暂离）`;
         default:
           return null;
       }
@@ -7412,7 +7412,7 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
     state.pendingVaultId.trim().length > 0 &&
     state.dungeon.vaults?.some((v) => v.id === state.pendingVaultId && !v.opened) === true
   ) {
-    return '◆ 藏器宝库已启 · [1] 破印夺珍 / [2] 轻探取稳 / [0]/[S]/[Esc] 暂离';
+    return '◆ 藏器宝库已启 · [1] 破印夺珍 / [2] 慎启偏匣 / [0]/[S]/[Esc] 暂离';
   }
   const { lastEvents, tick } = state;
   const prefix = tick > 0 ? `#${tick} ` : '';

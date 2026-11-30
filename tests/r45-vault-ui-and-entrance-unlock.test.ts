@@ -957,6 +957,82 @@ describe('R45-A Item 1: Battle Entrance Instant Unlock on hudAlpha >= 1', () => 
       sceneEarly.dispose();
     }
   });
+
+  it('[P2-4] draws back-row ally hover reticle once hudAlpha reaches 1 in arrive (matching canInteractWithBattleStage) while suppressing it during locked early-arrive', () => {
+    activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
+    const { preState, triggerDir } = findEncounterApproach(3);
+
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      currentVm: UiViewModel;
+      battleEntrance: BattleEntranceDirector;
+      hoveredBackAllyPartyIndex: number | null;
+      onKeyDown(ev: KeyboardEvent): void;
+      onKeyUp(ev: KeyboardEvent): void;
+      update(time: number, delta: number): void;
+      renderBattleStage(
+        ctx: CanvasRenderingContext2D,
+        battle: NonNullable<UiViewModel['battle']>,
+        width: number,
+        height: number,
+        hidePrimaryFoePlate?: boolean,
+        entrance?: ReturnType<BattleEntranceDirector['getSnapshot']> | null,
+      ): void;
+      drawBackAllyHoverReticle(ctx: CanvasRenderingContext2D, entry: unknown): void;
+    };
+    scene.create();
+    try {
+      scene.runState = preState;
+      scene.onKeyDown(makeKey(DIR_TO_KEY[triggerDir]));
+      scene.onKeyUp(makeKey(DIR_TO_KEY[triggerDir]));
+      expect(scene.runState?.phase).toBe('battle');
+
+      const reticleSpy = vi.spyOn(scene, 'drawBackAllyHoverReticle');
+
+      // Advance to 640ms (early arrive: hudAlpha < 1, inputLocked === true) -> reticle suppressed
+      for (let t = 0; t < 32; t += 1) {
+        scene.update(1000 + t * 20, 20);
+      }
+      expect(scene.battleEntrance.isActive()).toBe(true);
+      expect(scene.battleEntrance.isInputLocked()).toBe(true);
+      scene.hoveredBackAllyPartyIndex = 1;
+      const recLocked = createRecordingCanvas();
+      scene.renderBattleStage(
+        recLocked.ctx,
+        scene.currentVm.battle!,
+        1280,
+        720,
+        false,
+        scene.battleEntrance.getSnapshot(),
+      );
+      expect(reticleSpy).not.toHaveBeenCalled();
+
+      // Advance to 820ms (hudAlpha === 1, active === true, inputLocked === false) -> reticle renders!
+      for (let t = 32; t < 41; t += 1) {
+        scene.update(1000 + t * 20, 20);
+      }
+      expect(scene.battleEntrance.isActive()).toBe(true);
+      expect(scene.battleEntrance.getSnapshot().hudAlpha).toBe(1);
+      expect(scene.battleEntrance.isInputLocked()).toBe(false);
+      scene.hoveredBackAllyPartyIndex = 1;
+      const recUnlocked = createRecordingCanvas();
+      scene.renderBattleStage(
+        recUnlocked.ctx,
+        scene.currentVm.battle!,
+        1280,
+        720,
+        false,
+        scene.battleEntrance.getSnapshot(),
+      );
+      expect(reticleSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
@@ -1023,17 +1099,23 @@ describe('R45-A Item 2: Vault Offer Modal (藏器宝库) DOM, Copy & Keyboard De
     expect(titleId).toBeTruthy();
     expect(activeEnv.host.findByClass('nc-vault-title')!.id).toBe(titleId);
 
+    const subtitleEl = activeEnv.host.findByClass('nc-vault-subtitle')!;
     const plunderBtn = activeEnv.host.findByClass('nc-vault-option--plunder')!;
     const skimBtn = activeEnv.host.findByClass('nc-vault-option--skim')!;
     const leaveBtn = activeEnv.host.findByClass('nc-vault-leave-btn')!;
 
     expect(activeEnv.doc.activeElement).toBe(plunderBtn);
+    expect(subtitleEl.textContent).toBe(
+      '青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则稳取常品而无敌意之虞。',
+    );
     expect(plunderBtn.textContent).toContain('破印夺珍');
     expect(plunderBtn.textContent).toContain('13'); // alertRadius + 4 = 13
     expect(plunderBtn.textContent).toContain('3'); // nearbyAlertableCount
     expect(plunderBtn.textContent).toContain('12 → 20');
-    expect(skimBtn.textContent).toContain('轻探取稳');
+    expect(skimBtn.textContent).toContain('慎启偏匣');
+    expect(skimBtn.textContent).toContain('按 [2] 或点击慎启偏匣');
     expect(skimBtn.textContent).toContain('零敌意');
+    expect(dialog.textContent).not.toContain('轻探取稳');
     expect(leaveBtn.textContent).toContain('暂离保留');
 
     // Click callbacks
@@ -1042,7 +1124,7 @@ describe('R45-A Item 2: Vault Offer Modal (藏器宝库) DOM, Copy & Keyboard De
     leaveBtn.click();
     expect(chosen).toEqual(['plunder', 'skim', 'leave']);
 
-    // Exhausted-relic fallback copy displays exact projected heal numbers
+    // Exhausted-relic fallback copy displays exact projected heal numbers & living-member charge copy
     modal.update({
       ...samplePrompt,
       hasUnownedHighTierRelic: false,
@@ -1050,7 +1132,11 @@ describe('R45-A Item 2: Vault Offer Modal (藏器宝库) DOM, Copy & Keyboard De
       plunderFallbackTotalHeal: 42,
       skimFallbackHeal: 11,
     });
-    expect(activeEnv.host.findByClass('nc-vault-option--plunder')!.textContent).toContain('+42');
+    const exhaustedPlunderText = activeEnv.host.findByClass('nc-vault-option--plunder')!.textContent;
+    expect(exhaustedPlunderText).toContain('+42');
+    expect(exhaustedPlunderText).toContain('存活成员回血 +25%');
+    expect(exhaustedPlunderText).toContain('存活成员充能 +1');
+    expect(exhaustedPlunderText).not.toContain('全员充能 +1');
     expect(activeEnv.host.findByClass('nc-vault-option--skim')!.textContent).toContain('+11');
 
     // Closing restores focus to opener
@@ -1328,13 +1414,63 @@ describe('R45-A Item 3: LiveAdapter Vault Projection & Whisper Formatting', () =
       expect(skEv.healed).toBe(vmEx.pendingVault!.skimFallbackHeal);
     }
 
-    // Whisper formatting checks for vault_entered, vault_resolved, and vault_choice_pending
+    // Whisper formatting checks for vault_entered, vault_resolved (plunder/skim/leave), pending headline & vault_choice_pending
     expect(vm.latestEventLine).toContain('藏器宝库');
+    expect(vm.latestEventLine).toContain('慎启偏匣');
+    expect(vm.latestEventLine).not.toContain('轻探取稳');
     const vmAfterPlunder = projectRunStateToViewModel(afterPlunder, { content: CONTENT_PACK });
     expect(vmAfterPlunder.latestEventLine).toContain('破印夺珍');
+    const vmAfterSkim = projectRunStateToViewModel(afterExSkim, { content: CONTENT_PACK });
+    expect(vmAfterSkim.latestEventLine).toContain('慎启偏匣');
+    expect(vmAfterSkim.latestEventLine).not.toContain('轻探取稳');
     const afterLeave = step(pendingState, { type: 'choose_vault', choice: 'leave' }, CONTENT_PACK);
     const vmAfterLeave = projectRunStateToViewModel(afterLeave, { content: CONTENT_PACK });
     expect(vmAfterLeave.latestEventLine).toContain('暂离');
+
+    // Direct event-formatter checks for vault_entered (with & without finite pos) and vault_choice_pending
+    const { pendingVaultId: _omitPending, ...stateWithoutPending } = pendingState;
+    const vmEnteredWithPos = projectRunStateToViewModel(
+      {
+        ...stateWithoutPending,
+        lastEvents: [{ type: 'vault_entered', vaultId: 'vault_f1_0', pos: vaultPos, alertRadius: 9 }],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmEnteredWithPos.latestEventLine).toContain('慎启偏匣');
+    expect(vmEnteredWithPos.latestEventLine).not.toContain('轻探取稳');
+
+    const vmEnteredNoPos = projectRunStateToViewModel(
+      {
+        ...stateWithoutPending,
+        lastEvents: [
+          {
+            type: 'vault_entered',
+            vaultId: 'vault_f1_0',
+            pos: { x: Number.NaN, y: Number.NaN },
+            alertRadius: 9,
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmEnteredNoPos.latestEventLine).toContain('慎启偏匣');
+    expect(vmEnteredNoPos.latestEventLine).not.toContain('轻探取稳');
+
+    const vmChoicePending = projectRunStateToViewModel(
+      {
+        ...stateWithoutPending,
+        lastEvents: [
+          {
+            type: 'action_ignored',
+            inputType: 'wait',
+            reason: 'vault_choice_pending',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmChoicePending.latestEventLine).toContain('慎启偏匣');
+    expect(vmChoicePending.latestEventLine).not.toContain('轻探取稳');
 
     // Minimap cell marks unopened vault with RoomMarker 'vault' and clears it once opened
     const vaultMarkerCheck: RoomMarker = 'vault';
@@ -1366,6 +1502,63 @@ describe('R45-A Item 3: LiveAdapter Vault Projection & Whisper Formatting', () =
         simulateCvdHex(PALETTE.bgElevated, 'deuteranopia'),
       ),
     ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("[P2-2] treats unowned 'boss'-rarity relics as high-tier under hasUnownedHighTierRelic in projectVaultPrompt (matching collectVaultRelicCandidates)", () => {
+    const run = createRun(20261130, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      vaultMode: true,
+    });
+    const vault = run.dungeon.vaults![0]!;
+    const allBaseRelicsHeld = CONTENT_PACK.relics.map((r) => ({
+      id: r.id,
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    }));
+    const pendingOnVault: RunState = {
+      ...run,
+      relics: allBaseRelicsHeld,
+      pendingVaultId: vault.id,
+      dungeon: {
+        ...run.dungeon,
+        playerPos: { ...vault.pos },
+      },
+    };
+    const bossRelicTemplate = CONTENT_PACK.relics[0]!;
+    const customBossPack = {
+      ...CONTENT_PACK,
+      relics: [
+        ...CONTENT_PACK.relics,
+        {
+          ...bossRelicTemplate,
+          id: 'custom_boss_vault_relic',
+          name: '镇渊玄印',
+          rarity: 'boss' as const,
+        },
+      ],
+    };
+
+    const vmBoss = projectRunStateToViewModel(pendingOnVault, { content: customBossPack });
+    expect(vmBoss.pendingVault?.hasUnownedHighTierRelic).toBe(true);
+    expect(vmBoss.pendingVault?.hasUnownedCommonRelic).toBe(false);
+
+    const afterBossPlunder = step(
+      pendingOnVault,
+      { type: 'choose_vault', choice: 'plunder' },
+      customBossPack,
+    );
+    const bossPlunderEv = afterBossPlunder.lastEvents.find((e) => e.type === 'vault_resolved');
+    expect(bossPlunderEv?.type === 'vault_resolved' ? bossPlunderEv.relicId : undefined).toBe(
+      'custom_boss_vault_relic',
+    );
   });
 });
 
@@ -1401,6 +1594,12 @@ describe('R45-A Item 4: ExploreScene Vault Wiring, ?vault=1, Landmark & Atomic S
       dispose(): void;
       runState: RunState | null;
       currentVm: UiViewModel;
+      heldMoveDirs: Direction[];
+      playerGlideFrom: { x: number; y: number } | null;
+      playerGlideTo: { x: number; y: number } | null;
+      playerWallBump: unknown;
+      shrineBurst: unknown;
+      encounterGlides: Map<string, unknown>;
       onKeyDown(ev: KeyboardEvent): void;
       onKeyUp(ev: KeyboardEvent): void;
     };
@@ -1411,10 +1610,27 @@ describe('R45-A Item 4: ExploreScene Vault Wiring, ?vault=1, Landmark & Atomic S
 
       const { positioned, dir } = positionAdjacentToVault(vaultScene.runState!);
       vaultScene.runState = positioned;
+      vaultScene.heldMoveDirs = [dir];
+      vaultScene.playerWallBump = { dir, elapsedSec: 0.01 };
+      vaultScene.shrineBurst = { x: 1, y: 1, elapsedSec: 0.01 };
+      vaultScene.encounterGlides.set('enc_stale', {
+        from: { x: 1, y: 1 },
+        to: { x: 2, y: 1 },
+        elapsedSec: 0,
+      });
       vaultScene.onKeyDown(makeKey(DIR_TO_KEY[dir]));
-      vaultScene.onKeyUp(makeKey(DIR_TO_KEY[dir]));
 
       expect(vaultScene.runState?.pendingVaultId).toBeDefined();
+      // [P2-3] Stepping onto a vault suppresses player glide and cleans held movement / encounter glides / transient FX
+      expect(vaultScene.playerGlideFrom).toBeNull();
+      expect(vaultScene.playerGlideTo).toBeNull();
+      expect(vaultScene.heldMoveDirs).toEqual([]);
+      expect(vaultScene.encounterGlides.size).toBe(0);
+      expect(vaultScene.playerWallBump).toBeNull();
+      expect(vaultScene.shrineBurst).toBeNull();
+
+      vaultScene.onKeyUp(makeKey(DIR_TO_KEY[dir]));
+
       expect(vaultScene.currentVm.pendingVault).not.toBeNull();
       const backdrop = activeEnv.host.findByClass('nc-vault-backdrop')!;
       expect(backdrop).not.toBeNull();
@@ -1615,5 +1831,11 @@ describe('R45-A Redlines Audit', () => {
       'utf8',
     );
     expect(vaultModalSrc).not.toContain('JSON.stringify');
+    expect(vaultModalSrc).not.toContain('轻探取稳');
+    const liveAdapterSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/liveAdapter.ts'),
+      'utf8',
+    );
+    expect(liveAdapterSrc).not.toContain('轻探取稳');
   });
 });

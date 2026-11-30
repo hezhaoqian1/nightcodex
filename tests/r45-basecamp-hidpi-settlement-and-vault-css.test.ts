@@ -1135,11 +1135,67 @@ describe('R45-C Item 5: .nc-vault-* CSS styling, focus contrast & stylesheet red
     expect(leaveTransition.length).toBeGreaterThan(0);
     expect(leaveTransition).not.toMatch(/\b(all|border-color|background-color|box-shadow|color|padding|height|width)\b/i);
 
+    // [P1-2] Browser UA <p> margins MUST be reset inside Vault flex containers
+    for (const pCls of ['.nc-vault-meta', '.nc-vault-upside', '.nc-vault-downside']) {
+      const pRule = new RegExp(`\\${pCls}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+      expect(pRule, `${pCls} must reset default <p> margin to 0`).toMatch(/\bmargin:\s*0\b/);
+    }
+
     // CRITICAL media query order invariant (explore-floor-telemetry.test.ts:1053)
     const lastH780 = css.lastIndexOf('@media (max-height: 780px)');
     const firstH660 = css.indexOf('@media (max-height: 660px)');
     expect(lastH780).toBeGreaterThan(-1);
     expect(firstH660).toBeGreaterThan(lastH780);
+  });
+
+  it('[P2-1][P2-5] cascades compact 1024x640 .nc-vault-* overrides AFTER @media (max-height: 780px) and uses canonical Vault header comment', () => {
+    const rawCss = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+    const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+
+    // [P2-5] Vault CSS section header comment matches canonical copy (◆ 藏器宝库 · 破印夺珍 / 慎启偏匣)
+    expect(rawCss).toContain('◆ 藏器宝库 · 破印夺珍 / 慎启偏匣');
+    expect(rawCss).not.toContain('秘藏库抉择');
+    expect(rawCss).not.toContain('轻手浅取');
+
+    // CRITICAL guardrail: lastIndexOf('@media (max-height: 780px)') < indexOf('@media (max-height: 660px)')
+    const lastH780 = css.lastIndexOf('@media (max-height: 780px)');
+    const firstH660 = css.indexOf('@media (max-height: 660px)');
+    expect(lastH780).toBeGreaterThan(-1);
+    expect(firstH660).toBeGreaterThan(lastH780);
+
+    // [P2-1] Compact 1024x640 .nc-vault-* overrides MUST cascade AFTER @media (max-height: 780px)
+    //        (inside the post-780px @media (max-width: 1240px), (max-height: 680px) block)
+    const media1240Regex =
+      /@media\s*\(\s*max-width:\s*1240px\s*\)\s*,\s*\(\s*max-height:\s*680px\s*\)\s*\{([\s\S]*?)\n\}/g;
+    const pre780Blocks: string[] = [];
+    const post780Blocks: string[] = [];
+    for (const match of css.matchAll(media1240Regex)) {
+      const idx = match.index ?? -1;
+      const body = match[1] ?? '';
+      if (idx < lastH780) {
+        pre780Blocks.push(body);
+      } else {
+        post780Blocks.push(body);
+      }
+    }
+    for (const preBody of pre780Blocks) {
+      expect(preBody, 'Pre-780px 1240/680 media block must NOT contain .nc-vault-* overrides').not.toContain(
+        '.nc-vault-',
+      );
+    }
+    const post780Combined = post780Blocks.join('\n');
+    for (const compactSel of [
+      '.nc-vault-backdrop',
+      '.nc-vault-card',
+      '.nc-vault-options',
+      '.nc-vault-option',
+      '.nc-vault-leave-btn',
+    ]) {
+      expect(
+        post780Combined,
+        `Post-780px 1240/680 media block must define compact ${compactSel}`,
+      ).toContain(compactSel);
+    }
   });
 
   it('enforces >= 12px font floor, defined --nc-* vars, zero pure white/black hex, zero Math-random, zero shadow-blur, zero forbidden terms, and zero raw emojis across all owned files', () => {

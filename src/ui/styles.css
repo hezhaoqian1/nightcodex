@@ -4002,7 +4002,7 @@
 }
 
 /* ==========================================================================
-   Relic Vault Risk-Reward Modal (❖ 秘藏库抉择 · 破禁强取 / 轻手浅取)
+   Relic Vault Risk-Reward Modal (◆ 藏器宝库 · 破印夺珍 / 慎启偏匣)
    ========================================================================== */
 
 .nc-vault-backdrop {
@@ -4070,6 +4070,7 @@
 }
 
 .nc-vault-meta {
+  margin: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4207,6 +4208,7 @@
 }
 
 .nc-vault-upside {
+  margin: 0;
   padding: 7px 9px;
   border-radius: var(--nc-radius);
   background: rgba(35, 78, 82, 0.34);
@@ -4217,6 +4219,7 @@
 }
 
 .nc-vault-downside {
+  margin: 0;
   padding: 7px 9px;
   border-radius: var(--nc-radius);
   background: rgba(42, 20, 28, 0.42);
@@ -4656,29 +4659,6 @@
   .nc-sanctuary-card {
     padding: 10px 11px;
     gap: 7px;
-  }
-
-  .nc-vault-backdrop {
-    padding: 10px;
-  }
-
-  .nc-vault-card {
-    padding: 12px 14px;
-    gap: 9px;
-  }
-
-  .nc-vault-options {
-    gap: 9px;
-  }
-
-  .nc-vault-option {
-    padding: 10px 11px;
-    gap: 7px;
-  }
-
-  .nc-vault-leave-btn {
-    min-height: 32px;
-    padding: 4px 14px;
   }
 
   .nc-settlement-card {
@@ -5535,6 +5515,29 @@
   .nc-pact-replace-slot {
     padding: 8px 9px;
     gap: 6px;
+  }
+
+  .nc-vault-backdrop {
+    padding: 10px;
+  }
+
+  .nc-vault-card {
+    padding: 12px 14px;
+    gap: 9px;
+  }
+
+  .nc-vault-options {
+    gap: 9px;
+  }
+
+  .nc-vault-option {
+    padding: 10px 11px;
+    gap: 7px;
+  }
+
+  .nc-vault-leave-btn {
+    min-height: 32px;
+    padding: 4px 14px;
   }
 }
 

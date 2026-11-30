@@ -4607,6 +4607,7 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase === 'explore' &&
       nextState.pendingShrineOffer == null &&
       nextState.pendingSanctuaryId == null &&
+      nextState.pendingVaultId == null &&
       manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
     ) {
       // Chain smoothly from the currently drawn visual position and lock velocity <= 1 / PLAYER_STEP_GLIDE_SEC
@@ -4630,12 +4631,14 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase !== 'explore' ||
       nextState.pendingShrineOffer != null ||
       nextState.pendingSanctuaryId != null ||
+      nextState.pendingVaultId != null ||
       !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
     ) {
       if (
         nextState.phase !== 'explore' ||
         nextState.pendingShrineOffer != null ||
-        nextState.pendingSanctuaryId != null
+        nextState.pendingSanctuaryId != null ||
+        nextState.pendingVaultId != null
       ) {
         this.clearHeldMovement();
         this.encounterGlides.clear();
@@ -6489,8 +6492,7 @@ export class ExploreScene extends Phaser.Scene {
       !this.isPreview &&
       this.currentVm.phase === 'battle' &&
       !hidePrimaryFoePlate &&
-      entrance === null &&
-      !this.battleEntrance.isActive() &&
+      !this.isBattleEntranceInputLocked() &&
       this.battleOutroRemainingSec <= 0 &&
       this.battleOutroView === null &&
       !this.isAnyModalOrPendingChoiceOpen();

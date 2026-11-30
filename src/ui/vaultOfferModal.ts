@@ -3,7 +3,7 @@
  *
  * Strictly presentation-only:
  * - Consumes immutable `VaultPromptView | null` snapshots; zero game logic or state mutation.
- * - Renders two risk/reward actions (`[1] 破印夺珍` vs `[2] 轻探取稳`) plus `[0]/[S]/[Esc]`
+ * - Renders two risk/reward actions (`[1] 破印夺珍` vs `[2] 慎启偏匣`) plus `[0]/[S]/[Esc]`
  *   leave control with explicit upside/downside tradeoffs and live integer previews.
  * - Works headlessly even when `globalThis.HTMLElement` is undefined; traps `Tab`/`Shift+Tab`
  *   in capture phase (stopping immediate propagation on both wrapping and non-wrapping Tab),
@@ -125,7 +125,7 @@ export function mountVaultOfferModal(
   const subtitleEl = createEl(
     'p',
     'nc-vault-subtitle',
-    '青铜宝匣封印犹存，强破可夺稀珍却惊动周边异兽，轻探则稳取常品而无敌意之虞。',
+    '青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则稳取常品而无敌意之虞。',
   );
   const metaEl = createEl('p', 'nc-vault-meta nc-num', '');
 
@@ -391,7 +391,7 @@ export function mountVaultOfferModal(
       ? '▲ 增益：优先启封稀珍遗物（全拥则全队回血 +25% 并 +1 充能）。'
       : prompt.hasUnownedCommonRelic
         ? '▲ 增益：稀珍遗物已全拥，改启未持常品遗物（全拥则全队回血 +25% 并 +1 充能）。'
-        : `▲ 增益：遗物已尽收，全队存活回血 +25%（${plunderHealNote}）并全员充能 +1。`;
+        : `▲ 增益：遗物已尽收，存活成员回血 +25%（${plunderHealNote}）并存活成员充能 +1。`;
 
     const hostilityNote =
       actualHostilityDelta > 0
@@ -425,10 +425,10 @@ export function mountVaultOfferModal(
       modifierClass: 'nc-vault-option--skim',
       shortcut: '[2]',
       tag: '稳健取用',
-      name: '轻探取稳',
+      name: '慎启偏匣',
       upsideText: skimUpside,
       downsideText: '▼ 权衡：零敌意增幅、不惊动周边异兽；启封后宝匣即空。',
-      cta: '按 [2] 或点击轻探取稳',
+      cta: '按 [2] 或点击慎启偏匣',
     });
 
     currentOptionButtons = [plunderBtn, skimBtn];
