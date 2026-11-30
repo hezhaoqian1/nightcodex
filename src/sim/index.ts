@@ -2348,6 +2348,31 @@ function hashEncounterSelectionUint32(
   return h >>> 0;
 }
 
+function encounterEntryCanonicalKey(entry: FloorEncounterEntry): string {
+  const slotsKey =
+    entry.enemySlots !== undefined && entry.enemySlots.length > 0
+      ? entry.enemySlots
+          .map(
+            (slot) =>
+              `${slot.speciesId.trim()}:${slot.row}:${String(Math.floor(slot.levelScaleBp ?? 0))}:${String(Math.floor(slot.extraShield ?? 0))}`,
+          )
+          .join(',')
+      : '';
+  const floorMinKey = String(Math.max(0, Math.floor(entry.floorMin))).padStart(6, '0');
+  const floorMaxKey = String(Math.max(0, Math.floor(entry.floorMax))).padStart(6, '0');
+  const weightKey = String(clampEncounterEntryWeight(entry.weight)).padStart(6, '0');
+  return [
+    floorMinKey,
+    floorMaxKey,
+    entry.speciesId.trim(),
+    entry.tier,
+    entry.encounterId?.trim() ?? '',
+    slotsKey,
+    entry.partnerSpeciesId?.trim() ?? '',
+    weightKey,
+  ].join('\u0000');
+}
+
 function pickWeightedEncounterEntry<T extends FloorEncounterEntry>(
   entries: readonly T[],
   seed: number,
@@ -2358,14 +2383,14 @@ function pickWeightedEncounterEntry<T extends FloorEncounterEntry>(
   if (entries.length === 0) {
     return undefined;
   }
-  const weighted: Array<{ readonly entry: T; readonly weight: number }> = [];
+  const weighted: Array<{ readonly entry: T; readonly weight: number; readonly key: string }> = [];
   let totalWeight = 0;
   for (const entry of entries) {
     const weight = clampEncounterEntryWeight(entry.weight);
     if (weight <= 0) {
       continue;
     }
-    weighted.push({ entry, weight });
+    weighted.push({ entry, weight, key: encounterEntryCanonicalKey(entry) });
     totalWeight += weight;
   }
   if (weighted.length === 0 || totalWeight <= 0) {
@@ -2374,6 +2399,7 @@ function pickWeightedEncounterEntry<T extends FloorEncounterEntry>(
   if (weighted.length === 1) {
     return weighted[0]!.entry;
   }
+  weighted.sort((a, b) => compareCodeUnits(a.key, b.key));
   const roll = hashEncounterSelectionUint32(seed, floor, encounterId, tier) % totalWeight;
   let cumulative = 0;
   for (const item of weighted) {
