@@ -2039,6 +2039,10 @@ export class ExploreScene extends Phaser.Scene {
           this.unlockAudioIfNeeded();
           this.handleBaseCampToggleStarter(speciesId);
         },
+        onSwapStarter: (removeSpeciesId, addSpeciesId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampSwapStarter(removeSpeciesId, addSpeciesId);
+        },
         onPromoteLead: (speciesId) => {
           this.unlockAudioIfNeeded();
           this.handleBaseCampPromoteLead(speciesId);
