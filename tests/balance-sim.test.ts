@@ -3398,4 +3398,100 @@ describe('Nightcodex headless balance simulator', () => {
       `affix_heavy_claw (${String(heavyW)}) must strictly beat no-affix baseline (${String(baseAffW)})`,
     ).toBeGreaterThan(baseAffW);
   });
+
+  it(
+    'prevents R14 5-category audit regressions (P0-1 encounter cliffs, P0-3 corrode_soot dominance, P1-2 breach_lock >= shatter_net, P2-1 ash_ladle)',
+    () => {
+      const countWins = (
+        squad: readonly [string, string, string] | undefined,
+        relicId: string | undefined,
+        seedStart: number,
+        runs: number,
+      ): number => {
+        let w = 0;
+        for (let i = 0; i < runs; i += 1) {
+          if (
+            simulateRun(CODEX_DATASET, seedStart + i, {
+              maxFloor: 5,
+              ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+              ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+            }).cleared
+          ) {
+            w += 1;
+          }
+        }
+        return w;
+      };
+
+      // 1. P0-1: Zero Batch 5C-2 normal room deadlier than floor elites & zero F4 elite >= 26% loss cliff
+      // Inspect encounter-level loss rates directly across 3000 deterministic runs (seeds 10001..13000)
+      const encHits = new Map<string, { fights: number; losses: number }>();
+      for (let i = 0; i < 3000; i += 1) {
+        const res = simulateRun(CODEX_DATASET, 10001 + i, { maxFloor: 5 });
+        for (const b of res.battles) {
+          const rec = encHits.get(b.encounterId) ?? { fights: 0, losses: 0 };
+          rec.fights += 1;
+          if (b.outcome === 'loss') rec.losses += 1;
+          encHits.set(b.encounterId, rec);
+        }
+      }
+      const lossRateOf = (id: string): number => {
+        const rec = encHits.get(id);
+        return rec && rec.fights > 0 ? rec.losses / rec.fights : 0;
+      };
+      for (const enc of CODEX_DATASET.encounters.slice(65)) {
+        const lr = lossRateOf(enc.id);
+        if (enc.kind === 'normal' && enc.floorMax <= 3) {
+          expect(
+            lr,
+            `Batch 5C-2 F2/F3 normal ${enc.id} loss rate ${(lr * 100).toFixed(2)}% must stay < 9.0% (no deadlier-than-elite cliff)`,
+          ).toBeLessThan(0.09);
+        } else if (enc.kind === 'elite' && enc.floorMin === 4) {
+          expect(
+            lr,
+            `Batch 5C-2 F4 elite ${enc.id} loss rate ${(lr * 100).toFixed(2)}% must stay < 26.0% (in line with F4 elite peers)`,
+          ).toBeLessThan(0.26);
+        }
+      }
+
+      // 2. P0-3: Uncommon corrode_soot must NOT crush Corrode Rares on OOS 60001..61000
+      const sootW = countWins(['corrode_soot', 'corrode_moss', 'corrode_salt'], undefined, 60001, 1000);
+      const bestRareW = Math.max(
+        countWins(['corrode_abyss', 'corrode_moss', 'corrode_salt'], undefined, 60001, 1000),
+        countWins(['corrode_fume', 'corrode_moss', 'corrode_salt'], undefined, 60001, 1000),
+        countWins(['corrode_mercury', 'corrode_moss', 'corrode_salt'], undefined, 60001, 1000),
+        countWins(['corrode_ruin', 'corrode_moss', 'corrode_salt'], undefined, 60001, 1000),
+      );
+      expect(
+        sootW,
+        `Uncommon corrode_soot (${String(sootW)}) must not crush best Corrode Rare (${String(bestRareW)}) by > 40 wins (+4.0pp)`,
+      ).toBeLessThanOrEqual(bestRareW + 40);
+
+      // 3. P1-2: Rare relic_breach_lock must >= Uncommon relic_shatter_net on OOS random 90001..91000 & break squad 82001..83000
+      const netRand = countWins(undefined, 'relic_shatter_net', 90001, 1000);
+      const lockRand = countWins(undefined, 'relic_breach_lock', 90001, 1000);
+      expect(
+        lockRand,
+        `Rare relic_breach_lock (${String(lockRand)}) must >= Uncommon relic_shatter_net (${String(netRand)}) on OOS random`,
+      ).toBeGreaterThanOrEqual(netRand);
+
+      const breakSq: readonly [string, string, string] = ['corrode_rust', 'corrode_thorn', 'seal_inscribe'];
+      const netBreak = countWins(breakSq, 'relic_shatter_net', 82001, 1000);
+      const lockBreak = countWins(breakSq, 'relic_breach_lock', 82001, 1000);
+      expect(
+        lockBreak,
+        `Rare relic_breach_lock (${String(lockBreak)}) must >= Uncommon relic_shatter_net (${String(netBreak)}) on break squad`,
+      ).toBeGreaterThanOrEqual(netBreak);
+
+      // 4. P2-1: Common relic_ash_ladle must clearly beat baseline on Ember HP-cost squad (OOS 90001..91000)
+      const emberHpSq: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_shrine'];
+      const ashBase = countWins(emberHpSq, undefined, 90001, 1000);
+      const ashW = countWins(emberHpSq, 'relic_ash_ladle', 90001, 1000);
+      expect(
+        ashW,
+        `Common relic_ash_ladle (${String(ashW)}) must beat baseline (${String(ashBase)}) by >= +10 wins (+1.0pp) on Ember HP-cost squad`,
+      ).toBeGreaterThanOrEqual(ashBase + 10);
+    },
+    15_000,
+  );
 });

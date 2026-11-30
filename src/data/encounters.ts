@@ -978,4 +978,230 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     allowEvade: false,
     rewardRelicChoices: 0,
   },
+
+  // =========================================================================
+  // Batch 5C-2 扩编遭遇（+15 组 → 80 遭遇总计：F2 +5 / F3 +5 / F4 +3普+1精锐 / F5 +1）
+  // 按所在层分布覆盖：F2新增5组（1×F2单层 + 4×F2..3衔接）、F3新增5组（1×F3单层 + 4×F3..4衔接）、
+  // F4新增4组（1×F4单层 + 2×F4..5衔接 + 1×F4精锐）、F5新增1组单层（连同2×F4..5衔接共+3 F5普通遭遇）
+  // 严格遵循 R10 单调曲线（F2 0.50/0.43 · F3单层 0.51/0.44 · F3..4衔接 0.52/0.45 · F4单层 0.53/0.46 · F4..5与F5 0.54/0.46 · F4精 0.59/0.51）
+  // 零新增 F1 遭遇 / 零新增 F3 首领 / 零新增 F5 精锐 / 全 48 异灵零跨层栖息漂移
+  // 15/15 实机 CONTENT_PACK.encounters 可达（单层余槽 + 相邻跨层衔接桶，零权重虹吸） / 全 80 组全局唯一配对
+  // =========================================================================
+  // Floor 2 (5C-2): +1 single-floor normal + 4 F2..3 bridging normals
+  {
+    id: 'enc_f2_silt_script',
+    name: '暗淤古篆',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 10,
+    enemies: [
+      { speciesId: 'corrode_silt', row: 'front', levelScale: 0.5 },
+      { speciesId: 'seal_script', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_vermilion_rust',
+    name: '朱印锈锋',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'seal_vermilion', row: 'front', levelScale: 0.5, extraShield: 4 },
+      { speciesId: 'corrode_rust', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_forge_thorn',
+    name: '淬铁棘蔓',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'ember_forge', row: 'front', levelScale: 0.5, extraShield: 4 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_drum_mirror',
+    name: '古鼓寒鉴',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'echo_drum', row: 'front', levelScale: 0.5, extraShield: 4 },
+      { speciesId: 'seal_mirror', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_loam_soot',
+    name: '灰冢烟道',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_loam', row: 'front', levelScale: 0.5, extraShield: 4 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+
+  // Floor 3 (5C-2): +1 single-floor normal + 4 F3..4 bridging normals (ZERO new F3 bosses)
+  {
+    id: 'enc_f3_loam_script',
+    name: '灰冢古符',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 10,
+    enemies: [
+      { speciesId: 'corrode_loam', row: 'front', levelScale: 0.51 },
+      { speciesId: 'seal_script', row: 'back', levelScale: 0.44 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f34_thorn_mirror',
+    name: '棘影水鉴',
+    floorMin: 3,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_thorn', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'seal_mirror', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f34_jade_soot',
+    name: '青玉黑烟',
+    floorMin: 3,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'seal_jade', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f34_tide_shrine',
+    name: '暗汐古龛',
+    floorMin: 3,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'echo_tide', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'ember_shrine', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f34_brand_drum',
+    name: '炽烙幽鼓',
+    floorMin: 3,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'seal_brand', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'echo_drum', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+
+  // Floor 4 (5C-2): +1 single-floor normal + 2 F4..5 bridging normals + 1 F4 elite
+  {
+    id: 'enc_f4_brand_knell',
+    name: '熔烙裂钟',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 10,
+    enemies: [
+      { speciesId: 'seal_brand', row: 'front', levelScale: 0.53, extraShield: 5 },
+      { speciesId: 'echo_knell', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f45_ruin_tide',
+    name: '残垣暗潮',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_ruin', row: 'front', levelScale: 0.54, extraShield: 5 },
+      { speciesId: 'echo_tide', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f45_mercury_thorn',
+    name: '银汞荒棘',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_mercury', row: 'front', levelScale: 0.54, extraShield: 5 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f4_elite_locust_knell',
+    name: '枯槐古钟',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'elite',
+    weight: 26,
+    enemies: [
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.59, extraShield: 5 },
+      { speciesId: 'echo_knell', row: 'back', levelScale: 0.51, extraShield: 2 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 5 (5C-2): +1 single-floor normal (plus 2 F4..5 bridging normals = +3 Floor 5 normals; ZERO new F5 elites)
+  {
+    id: 'enc_f5_chime_fume',
+    name: '沉磬幽瘴',
+    floorMin: 5,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 10,
+    enemies: [
+      { speciesId: 'echo_chime', row: 'front', levelScale: 0.54, extraShield: 5 },
+      { speciesId: 'corrode_fume', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: false,
+    rewardRelicChoices: 0,
+  },
 ];
