@@ -638,8 +638,8 @@ describe('R13 Entrance HUD Sync, Deferred Battle-Start VFX & Polish', () => {
         expect(coachStrip.style.opacity).toBe('0.450');
         expect(coachStrip.style.pointerEvents).toBe('none');
 
-        // 3. Settled alpha >= 0.99: inline opacity & pointerEvents cleared cleanly
-        hud.update(battleVmWithCoach, { battleHudAlpha: 0.995 });
+        // 3. Settled alpha >= 1 (matches BattleEntranceDirector inputLocked = hudAlpha < 1): inline opacity & pointerEvents cleared cleanly
+        hud.update(battleVmWithCoach, { battleHudAlpha: 1 });
         expect(bindingBar.hidden).toBe(false);
         expect(bindingBar.style.opacity).toBe('');
         expect(bindingBar.style.pointerEvents).toBe('');

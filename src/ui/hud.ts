@@ -609,7 +609,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       const py = offsetY + cell.y * cellSize;
       const cx = px + cellSize / 2;
       const cy = py + cellSize / 2;
-      const markerSize = Math.min(Math.max(7, cellSize * 1.6), 14);
+      const markerSize = Math.min(Math.max(9, cellSize * 1.6), 14);
       ctx.save();
       try {
         if (cell.fog === 'explored' && cell.marker === 'encounter') {
