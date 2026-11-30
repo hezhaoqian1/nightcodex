@@ -1101,7 +1101,9 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
           ...f3,
           floorTheme: {
             ...f3.floorTheme!,
-            patrolLanterns: [{ ...lantern0, route: [{ x: 999, y: 1 }], routeIndex: 0 }],
+            patrolLanterns: [
+              { ...lantern0, route: [lantern0.route[0]!, { x: 999, y: 1 }], routeIndex: 0 },
+            ],
           },
         },
       },
@@ -1114,7 +1116,10 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
             patrolLanterns: [
               {
                 ...lantern0,
-                route: [{ x: lantern0.route[0]!.x, y: lantern0.route[0]!.y, z: 0 }],
+                route: [
+                  lantern0.route[0]!,
+                  { x: lantern0.route[1]!.x, y: lantern0.route[1]!.y, z: 0 },
+                ],
                 routeIndex: 0,
               },
             ],
@@ -1127,7 +1132,9 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
           ...f3,
           floorTheme: {
             ...f3.floorTheme!,
-            patrolLanterns: [{ ...lantern0, route: [wallPos3], routeIndex: 0 }],
+            patrolLanterns: [
+              { ...lantern0, route: [lantern0.route[0]!, wallPos3], routeIndex: 0 },
+            ],
           },
         },
       },
@@ -1487,7 +1494,39 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
       'shrine flooded on 4F',
     ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
 
-    // P1-1d: disabling 4F corrode tide with all-false floodedMask on multi-room floor
+    // P1-1d: flooding a sanctuary & vault tile on 4F
+    const sanctuary4 = f4.dungeon.sanctuaries?.[0];
+    if (sanctuary4) {
+      const sancMask = [...baseMask];
+      sancMask[sanctuary4.pos.y * f4Width + sanctuary4.pos.x] = true;
+      expect(
+        writeTampered({
+          ...f4,
+          floorTheme: {
+            ...f4.floorTheme!,
+            corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: sancMask },
+          },
+        }),
+        'sanctuary flooded on 4F',
+      ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+    }
+    const vault4 = f4.dungeon.vaults?.[0];
+    if (vault4) {
+      const vaultMask = [...baseMask];
+      vaultMask[vault4.pos.y * f4Width + vault4.pos.x] = true;
+      expect(
+        writeTampered({
+          ...f4,
+          floorTheme: {
+            ...f4.floorTheme!,
+            corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: vaultMask },
+          },
+        }),
+        'vault flooded on 4F',
+      ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+    }
+
+    // P1-1e: disabling 4F corrode tide with all-false floodedMask on multi-room floor
     expect(
       writeTampered({
         ...f4,
@@ -1501,6 +1540,206 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
       }),
       'all-false floodedMask on multi-room 4F',
     ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-1f: genuinely reach verifyDryConnectivity (single-graph G \ floodedTiles AND dual-graph G \ (activeTraps U floodedTiles))
+    const f4Height = f4.dungeon.height;
+    const f4Tiles = f4.dungeon.tiles;
+    const isPoiOrTrapTile = (x: number, y: number): boolean => {
+      if (f4.dungeon.stairsPos.x === x && f4.dungeon.stairsPos.y === y) return true;
+      if (f4.dungeon.playerPos.x === x && f4.dungeon.playerPos.y === y) return true;
+      if (f4.dungeon.shrines.some((s) => s.pos.x === x && s.pos.y === y)) return true;
+      if ((f4.dungeon.sanctuaries ?? []).some((s) => s.pos.x === x && s.pos.y === y)) return true;
+      if ((f4.dungeon.vaults ?? []).some((v) => v.pos.x === x && v.pos.y === y)) return true;
+      if ((f4.dungeon.traps ?? []).some((t) => t.pos.x === x && t.pos.y === y)) return true;
+      if (f4.dungeon.encounters.some((e) => !e.resolved && e.pos.x === x && e.pos.y === y)) return true;
+      return false;
+    };
+    const isInSpawnOrStairsRoom = (x: number, y: number): boolean =>
+      f4.dungeon.rooms.some(
+        (r) =>
+          (r.kind === 'spawn' || r.kind === 'stairs') &&
+          x >= r.x &&
+          x < r.x + r.width &&
+          y >= r.y &&
+          y < r.y + r.height,
+      );
+    // Find a normal room with >= 2 clean non-POI doorway tiles where trap-only AND flood-only
+    // both pass independently, while their union disconnects the room in G \ (activeTraps U floodedTiles)
+    let dualCutRoomDoorways: Point[] | null = null;
+    let verifiedTrapOnly: RunState | null = null;
+    let verifiedFloodOnlyMask: boolean[] | null = null;
+    for (const room of f4.dungeon.rooms) {
+      if (room.kind !== 'normal') continue;
+      const doors: Point[] = [];
+      for (let ry = room.y - 1; ry <= room.y + room.height; ry += 1) {
+        for (let rx = room.x - 1; rx <= room.x + room.width; rx += 1) {
+          const inside =
+            rx >= room.x && rx < room.x + room.width && ry >= room.y && ry < room.y + room.height;
+          if (inside || rx < 0 || ry < 0 || rx >= f4Width || ry >= f4Height) continue;
+          if (f4Tiles[ry * f4Width + rx] === 'wall') continue;
+          const adjInterior = [
+            [rx - 1, ry],
+            [rx + 1, ry],
+            [rx, ry - 1],
+            [rx, ry + 1],
+          ].some(
+            ([ax, ay]) =>
+              ax! >= room.x &&
+              ax! < room.x + room.width &&
+              ay! >= room.y &&
+              ay! < room.y + room.height &&
+              f4Tiles[ay! * f4Width + ax!] !== 'wall',
+          );
+          if (adjInterior) doors.push({ x: rx, y: ry });
+        }
+      }
+      if (
+        doors.length < 2 ||
+        !doors.every((d) => !isPoiOrTrapTile(d.x, d.y) && !isInSpawnOrStairsRoom(d.x, d.y))
+      ) {
+        continue;
+      }
+      const candTrap = {
+        id: 'trap_dual_cut_probe',
+        pos: doors[0]!,
+        kind: 'spike_plate' as const,
+        triggered: false,
+        disarmed: false,
+        visible: true,
+      };
+      // Minimal 1-tile base flood outside this room's doorways so only this room's exits are tested
+      const anchorFloodIdx = baseMask.findIndex(
+        (v, i) => v && !doors.some((d) => d.y * f4Width + d.x === i),
+      );
+      if (anchorFloodIdx < 0) continue;
+      const cleanMask = baseMask.map((_, i) => i === anchorFloodIdx);
+      const candTrapOnly: RunState = {
+        ...f4,
+        dungeon: {
+          ...f4.dungeon,
+          traps: [candTrap],
+        },
+        floorTheme: {
+          ...f4.floorTheme!,
+          corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: cleanMask },
+        },
+      };
+      const candFloodMask = [...cleanMask];
+      for (const d of doors.slice(1)) {
+        candFloodMask[d.y * f4Width + d.x] = true;
+      }
+      const candFloodOnly: RunState = {
+        ...f4,
+        dungeon: {
+          ...f4.dungeon,
+          traps: [],
+        },
+        floorTheme: {
+          ...f4.floorTheme!,
+          corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: candFloodMask },
+        },
+      };
+      if (writeTampered(candTrapOnly).status === 'ok' && writeTampered(candFloodOnly).status === 'ok') {
+        dualCutRoomDoorways = doors;
+        verifiedTrapOnly = candTrapOnly;
+        verifiedFloodOnlyMask = candFloodMask;
+        break;
+      }
+    }
+    expect(dualCutRoomDoorways).not.toBeNull();
+    // Single-graph break: flooding ALL doorways (none are POIs/traps) seals the room in G \ floodedTiles
+    const singleGraphMask = [...verifiedFloodOnlyMask!];
+    singleGraphMask[dualCutRoomDoorways![0]!.y * f4Width + dualCutRoomDoorways![0]!.x] = true;
+    expect(
+      writeTampered({
+        ...f4,
+        dungeon: { ...f4.dungeon, traps: [] },
+        floorTheme: {
+          ...f4.floorTheme!,
+          corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: singleGraphMask },
+        },
+      }),
+      'verifyDryConnectivity single-graph room seal in G \\ floodedTiles',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // Dual-graph cut: trapOnly & floodOnly both load OK, while their union breaks G \ (activeTraps U floodedTiles)!
+    expect(writeTampered(verifiedTrapOnly!).status, 'dual-cut trap-only positive control').toBe('ok');
+    expect(
+      writeTampered({
+        ...f4,
+        dungeon: { ...f4.dungeon, traps: [] },
+        floorTheme: {
+          ...f4.floorTheme!,
+          corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: verifiedFloodOnlyMask! },
+        },
+      }).status,
+      'dual-cut flood-only positive control',
+    ).toBe('ok');
+    const dualCutUnionState: RunState = {
+      ...verifiedTrapOnly!,
+      floorTheme: {
+        ...f4.floorTheme!,
+        corrodeTide: { ...f4.floorTheme!.corrodeTide!, floodedMask: verifiedFloodOnlyMask! },
+      },
+    };
+    expect(
+      writeTampered(dualCutUnionState),
+      'verifyDryConnectivity dual-graph union break in G \\ (activeTraps U floodedTiles)',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // P1-1g: chasing boss on flooded tile with dry neighbor -> OK, vs idle boss on flooded tile -> corrupted!
+    const floodedBossTileIdx = baseMask.findIndex((b, idx) => {
+      if (!b) return false;
+      const x = idx % f4Width;
+      const y = Math.floor(idx / f4Width);
+      if (isPoiOrTrapTile(x, y)) return false;
+      return [
+        [x - 1, y],
+        [x + 1, y],
+        [x, y - 1],
+        [x, y + 1],
+      ].some(
+        ([nx, ny]) =>
+          nx! >= 0 &&
+          ny! >= 0 &&
+          nx! < f4Width &&
+          ny! < f4Height &&
+          f4Tiles[ny! * f4Width + nx!] !== 'wall' &&
+          baseMask[ny! * f4Width + nx!] === false,
+      );
+    });
+    expect(floodedBossTileIdx).toBeGreaterThanOrEqual(0);
+    const floodedBossPos = {
+      x: floodedBossTileIdx % f4Width,
+      y: Math.floor(floodedBossTileIdx / f4Width),
+    };
+    const chasingBossOnFlood: RunState = {
+      ...f4,
+      dungeon: {
+        ...f4.dungeon,
+        isBossFloor: true,
+        stairsUnlocked: false,
+        encounters: f4.dungeon.encounters.map((e, idx) =>
+          idx === 0
+            ? { ...e, tier: 'boss' as const, aiState: 'chasing' as const, pos: floodedBossPos, resolved: false }
+            : e,
+        ),
+      },
+    };
+    expect(writeTampered(chasingBossOnFlood).status, 'chasing boss on flooded tile with dry neighbor').toBe('ok');
+    const idleBossOnFlood: RunState = {
+      ...chasingBossOnFlood,
+      dungeon: {
+        ...chasingBossOnFlood.dungeon,
+        encounters: chasingBossOnFlood.dungeon.encounters.map((e, idx) =>
+          idx === 0 ? { ...e, aiState: 'idle' as const } : e,
+        ),
+      },
+    };
+    expect(writeTampered(idleBossOnFlood), 'idle boss on flooded tile rejected').toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
 
     // P1-2a: 3F patrolLanterns > 2 (vision cheat)
     expect(
@@ -1542,7 +1781,7 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
       '3F patrol lantern route.length === 1',
     ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
 
-    // P1-2d: 3F patrolLantern with non-step-1 teleporting route
+    // P1-2d: 3F patrolLantern with non-step-1 teleporting route, open non-closed 3-point route, stationary 2-point route, and unreachable tile
     const farPt = lantern0.route.find(
       (p) => Math.abs(p.x - lantern0.route[0]!.x) + Math.abs(p.y - lantern0.route[0]!.y) > 2,
     )!;
@@ -1556,6 +1795,61 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
       }),
       '3F patrol lantern teleport route',
     ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // Open 3-point route [p0, p1, p2] where |p0-p1|=1, |p1-p2|=1, |p2-p0|=2 (fails wrap-around closure)
+    const p0 = lantern0.route[0]!;
+    const p1 = lantern0.route[1]!;
+    const p2 = lantern0.route[2]!;
+    expect(Math.abs(p2.x - p0.x) + Math.abs(p2.y - p0.y)).toBe(2);
+    expect(
+      writeTampered({
+        ...f3,
+        floorTheme: {
+          ...f3.floorTheme!,
+          patrolLanterns: [{ ...lantern0, route: [p0, p1, p2], routeIndex: 0 }],
+        },
+      }),
+      '3F patrol lantern non-closed open wrap-around route',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // Stationary 2-point route [p0, p0] (|p0-p0|=0 !== 1)
+    expect(
+      writeTampered({
+        ...f3,
+        floorTheme: {
+          ...f3.floorTheme!,
+          patrolLanterns: [{ ...lantern0, route: [p0, p0], routeIndex: 0 }],
+        },
+      }),
+      '3F patrol lantern stationary 2-point route',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // Unreachable walkable pocket carved at (0,0)-(1,0) surrounded by walls -> rejected by reachable[ptIdx] !== 1
+    const f3TilesCarved = [...f3.dungeon.tiles];
+    const f3W = f3.dungeon.width;
+    if (
+      f3TilesCarved[0] === 'wall' &&
+      f3TilesCarved[1] === 'wall' &&
+      f3TilesCarved[2] === 'wall' &&
+      f3TilesCarved[f3W] === 'wall' &&
+      f3TilesCarved[f3W + 1] === 'wall'
+    ) {
+      f3TilesCarved[0] = 'floor';
+      f3TilesCarved[1] = 'floor';
+      expect(
+        writeTampered({
+          ...f3,
+          dungeon: { ...f3.dungeon, tiles: f3TilesCarved },
+          floorTheme: {
+            ...f3.floorTheme!,
+            patrolLanterns: [
+              { ...lantern0, route: [{ x: 0, y: 0 }, { x: 1, y: 0 }], routeIndex: 0 },
+            ],
+          },
+        }),
+        '3F patrol lantern on unreachable walkable pocket',
+      ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+    }
 
     // P1-2e: 3F patrolLanterns: [] on multi-room floor
     expect(
@@ -1575,19 +1869,31 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
       'floorTheme.turn > stats.stepsTaken',
     ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
 
-    // P2-2: combined trap_triggered (6) + corrode_tide_surge (6) > stats.damageTaken (6)
-    const floodedIdx = baseMask.findIndex((b) => b === true);
-    const floodedPos = { x: floodedIdx % f4Width, y: Math.floor(floodedIdx / f4Width) };
-    // Triggered trap (disarmed=false, triggered=true) on floodedPos is allowed on past-triggered trap,
-    // so the combined damage overflow MUST be caught by turnHazardDamage <= stats.damageTaken!
-    const combinedState: RunState = {
+    // P2-2: combined trap_triggered (6) + corrode_tide_surge (6) with genuine positive control (damageTaken=12 -> ok) vs overflow (11, 6 -> corrupted)
+    const cleanFloodIdx = baseMask.findIndex((b, idx) => {
+      if (!b) return false;
+      const x = idx % f4Width;
+      const y = Math.floor(idx / f4Width);
+      return !isPoiOrTrapTile(x, y) && !isInSpawnOrStairsRoom(x, y);
+    });
+    expect(cleanFloodIdx).toBeGreaterThanOrEqual(0);
+    const floodedPos = { x: cleanFloodIdx % f4Width, y: Math.floor(cleanFloodIdx / f4Width) };
+    const cleanVisible = [...f4.dungeon.visible];
+    const cleanExplored = [...f4.dungeon.explored];
+    cleanVisible[cleanFloodIdx] = true;
+    cleanExplored[cleanFloodIdx] = true;
+    const combinedBase: RunState = {
       ...f4,
-      stats: { ...f4.stats, stepsTaken: 10, damageTaken: 6 },
+      stats: { ...f4.stats, stepsTaken: 10, damageTaken: 12 },
       dungeon: {
         ...f4.dungeon,
         playerPos: floodedPos,
+        visible: cleanVisible,
+        explored: cleanExplored,
         traps: f4.dungeon.traps!.map((t, idx) =>
-          idx === 0 ? { ...t, pos: floodedPos, kind: 'corrode_snare' as const, triggered: true, disarmed: false } : t,
+          idx === 0
+            ? { ...t, pos: floodedPos, kind: 'corrode_snare' as const, triggered: true, disarmed: false }
+            : t,
         ),
       },
       floorHostility: 10,
@@ -1620,10 +1926,15 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
         },
       ],
     };
-    expect(writeTampered(combinedState), 'combined trap+surge damage > damageTaken').toEqual({
-      status: 'corrupted',
-      reason: 'invalid_run_fields',
-    });
+    expect(writeTampered(combinedBase).status, 'P2-2 positive control: damageTaken=12 matches 6+6').toBe('ok');
+    expect(
+      writeTampered({ ...combinedBase, stats: { ...combinedBase.stats, damageTaken: 11 } }),
+      'P2-2 overflow: damageTaken=11 < 6+6',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+    expect(
+      writeTampered({ ...combinedBase, stats: { ...combinedBase.stats, damageTaken: 6 } }),
+      'P2-2 overflow: damageTaken=6 < 6+6',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
   });
 
   it('contains zero forbidden originality terms across all touched files', () => {
