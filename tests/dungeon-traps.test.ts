@@ -14,6 +14,7 @@ import {
   validateDungeonFloor,
 } from '../src/sim/dungeon';
 import type {
+  DungeonConfig,
   DungeonFloor,
   DungeonRng,
   EncounterNode,
@@ -231,21 +232,132 @@ function makeTrap(
   };
 }
 
-function expectedTrapKind(floorIndex: number, ordinal: number): TrapKind {
-  const isOdd = ordinal % 2 === 1;
-  const f = floorIndex <= 1 ? 1 : floorIndex >= 5 ? 5 : Math.floor(floorIndex);
-  switch (f) {
-    case 1:
-      return 'spike_plate';
-    case 2:
-      return isOdd ? 'corrode_snare' : 'spike_plate';
-    case 3:
-      return isOdd ? 'spike_plate' : 'ember_vent';
-    case 4:
-      return isOdd ? 'spike_plate' : 'corrode_snare';
-    default:
-      return isOdd ? 'corrode_snare' : 'ember_vent';
+const VALID_TRAP_KINDS: ReadonlySet<TrapKind> = new Set<TrapKind>([
+  'spike_plate',
+  'ember_vent',
+  'corrode_snare',
+]);
+
+function isCardinallyAdjacentToRoom(p: Point, r: Room): boolean {
+  const dirs: readonly Point[] = [
+    { x: 0, y: -1 },
+    { x: 1, y: 0 },
+    { x: 0, y: 1 },
+    { x: -1, y: 0 },
+  ];
+  for (const d of dirs) {
+    const nx = p.x + d.x;
+    const ny = p.y + d.y;
+    if (nx >= r.x && nx < r.x + r.width && ny >= r.y && ny < r.y + r.height) {
+      return true;
+    }
   }
+  return false;
+}
+
+function isDoorwayCorridorTile(floor: DungeonFloor, p: Point): boolean {
+  const dirs: readonly Point[] = [
+    { x: 0, y: -1 },
+    { x: 1, y: 0 },
+    { x: 0, y: 1 },
+    { x: -1, y: 0 },
+  ];
+  for (const d of dirs) {
+    const nx = p.x + d.x;
+    const ny = p.y + d.y;
+    if (nx >= 0 && nx < floor.width && ny >= 0 && ny < floor.height) {
+      if (floor.tiles[ny * floor.width + nx] === 'floor') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Independent pure-BFS oracle (no short-circuits) computing both max and min
+ * pairwise distances among `trapPos`'s walkable non-blocked cardinal neighbors
+ * in `G \ T` (all active traps blocked).
+ * Returns `{ maxDist: -1, minDist: -1 }` if `< 2` neighbors or any pair is disconnected.
+ */
+function computeIndependentTrapDetourSpan(
+  floor: DungeonFloor,
+  trapPos: Point,
+): { readonly maxDist: number; readonly minDist: number } {
+  const { width, height, tiles } = floor;
+  const total = width * height;
+  const blocked = new Uint8Array(total);
+  for (const trap of floor.traps ?? []) {
+    if (!trap.triggered && !trap.disarmed) {
+      blocked[trap.pos.y * width + trap.pos.x] = 1;
+    }
+  }
+  blocked[trapPos.y * width + trapPos.x] = 1;
+
+  const dx = [0, 1, 0, -1] as const;
+  const dy = [-1, 0, 1, 0] as const;
+  const neighbors: number[] = [];
+  for (let dir = 0; dir < 4; dir++) {
+    const nx = trapPos.x + (dx[dir] ?? 0);
+    const ny = trapPos.y + (dy[dir] ?? 0);
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+    const nIdx = ny * width + nx;
+    const nt = tiles[nIdx];
+    if (nt !== undefined && nt !== 'wall' && blocked[nIdx] === 0) {
+      neighbors.push(nIdx);
+    }
+  }
+  if (neighbors.length < 2) {
+    return { maxDist: -1, minDist: -1 };
+  }
+
+  let maxPairwise = 0;
+  let minPairwise = Number.MAX_SAFE_INTEGER;
+  const dist = new Int32Array(total);
+  const queue = new Int32Array(total);
+
+  for (let i = 0; i < neighbors.length - 1; i++) {
+    const startIdx = neighbors[i]!;
+    dist.fill(-1);
+    let head = 0;
+    let tail = 0;
+    dist[startIdx] = 0;
+    queue[tail++] = startIdx;
+
+    while (head < tail) {
+      const cur = queue[head++];
+      if (cur === undefined) break;
+      const curDist = dist[cur]!;
+      const cx = cur % width;
+      const cy = Math.trunc(cur / width);
+      for (let dir = 0; dir < 4; dir++) {
+        const nx = cx + (dx[dir] ?? 0);
+        const ny = cy + (dy[dir] ?? 0);
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const nIdx = ny * width + nx;
+        if (dist[nIdx] !== -1 || blocked[nIdx] === 1) continue;
+        const nt = tiles[nIdx];
+        if (nt === undefined || nt === 'wall') continue;
+        dist[nIdx] = curDist + 1;
+        queue[tail++] = nIdx;
+      }
+    }
+
+    for (let j = i + 1; j < neighbors.length; j++) {
+      const targetDist = dist[neighbors[j]!]!;
+      if (targetDist < 0) {
+        return { maxDist: -1, minDist: -1 };
+      }
+      if (targetDist > maxPairwise) {
+        maxPairwise = targetDist;
+      }
+      if (targetDist < minPairwise) {
+        minPairwise = targetDist;
+      }
+    }
+  }
+
+  return { maxDist: maxPairwise, minDist: minPairwise };
 }
 
 describe('default-mode backward compatibility & zero RNG drift', () => {
@@ -402,7 +514,7 @@ describe('1000-seed risk-choice trap corridor validation (500 legacy + 500 five-
         for (let tIdx = 0; tIdx < traps.length; tIdx++) {
           const trap = traps[tIdx]!;
           expect(trap.id).toBe(`trap_f${floorIndex}_${tIdx}`);
-          expect(trap.kind).toBe(expectedTrapKind(floorIndex, tIdx));
+          expect(VALID_TRAP_KINDS.has(trap.kind)).toBe(true);
           expect(trap.visible).toBe(true);
           expect(trap.triggered).toBe(false);
           expect(trap.disarmed).toBe(false);
@@ -2092,5 +2204,385 @@ describe('findPath avoidTraps & advanceEncounters trap avoidance', () => {
     expect(aggroRes.floor.encounters[0]!.pos).toEqual({ x: 7, y: 1 });
     expect(aggroRes.floor.encounters[0]!.pos).not.toEqual({ x: 5, y: 1 });
     expect(validateDungeonFloor(aggroRes.floor, MID_RUN_VALIDATE_OPTS).ok).toBe(true);
+  });
+});
+
+describe('audit #4 & #5 regressions: real shortcut step-savings, key-doorway & encounter avoidance, and per-seed TrapKind variety', () => {
+  it('places 0 protected-room doorway traps, 0 grazing-corner (detourDist <= 2) traps, 0 encounter-adjacent traps, and predominantly genuine mid-corridor shortcuts (detourDist >= 4) across 1000 procedural floors (500 legacy + 500 profiles)', () => {
+    const legacySeeds = Array.from({ length: 500 }, (_, i) => (i + 1) * 7919 + 17);
+    const profileSeeds = Array.from({ length: 500 }, (_, i) => (i + 501) * 7919 + 31);
+
+    let floorsWithTraps = 0;
+    let totalTraps = 0;
+    let protectedDoorwayTraps = 0;
+    let grazingCornerTraps = 0;
+    let sideLaneGrazerTraps = 0;
+    let disconnectedTraps = 0;
+    let encounterAdjacentTraps = 0;
+    let genuineShortcutTraps = 0;
+    let nonDoorwayTraps = 0;
+    let doorwayTraps = 0;
+    let midCorridorShortcutTraps = 0;
+
+    const inspectBatch = (seeds: readonly number[], useFloorProfile: boolean): void => {
+      for (let i = 0; i < seeds.length; i++) {
+        const seed = seeds[i]!;
+        const floorIndex = (i % 5) + 1;
+        const floor = generateDungeonFloor(createTestRng(seed), {
+          floorIndex,
+          useFloorProfile,
+          includeSanctuary: true,
+          includeVault: true,
+          includeTraps: true,
+        });
+
+        const traps = floor.traps ?? [];
+        if (traps.length > 0) {
+          floorsWithTraps++;
+        }
+
+        const protectedRooms: Room[] = [];
+        for (const room of floor.rooms) {
+          const hasVault = (floor.vaults ?? []).some((v) => pointInRoom(v.pos, room));
+          const hasSanctuary = (floor.sanctuaries ?? []).some((s) =>
+            pointInRoom(s.pos, room),
+          );
+          if (
+            room.kind === 'spawn' ||
+            room.kind === 'stairs' ||
+            room.kind === 'vault' ||
+            hasVault ||
+            hasSanctuary
+          ) {
+            protectedRooms.push(room);
+          }
+        }
+
+        for (const trap of traps) {
+          totalTraps++;
+
+          if (protectedRooms.some((r) => isCardinallyAdjacentToRoom(trap.pos, r))) {
+            protectedDoorwayTraps++;
+          }
+
+          if (
+            floor.encounters.some(
+              (enc) => !enc.resolved && manhattan(trap.pos, enc.pos) === 1,
+            )
+          ) {
+            encounterAdjacentTraps++;
+          }
+
+          const detourSpan = computeIndependentTrapDetourSpan(floor, trap.pos);
+          if (detourSpan.maxDist < 0) {
+            disconnectedTraps++;
+          } else if (detourSpan.maxDist <= 2) {
+            grazingCornerTraps++;
+          } else if (detourSpan.maxDist <= 4 && detourSpan.minDist <= 2) {
+            sideLaneGrazerTraps++;
+          } else if (detourSpan.maxDist >= 4) {
+            genuineShortcutTraps++;
+          }
+
+          const isDoorway = isDoorwayCorridorTile(floor, trap.pos);
+          if (isDoorway) {
+            doorwayTraps++;
+          } else {
+            nonDoorwayTraps++;
+            if (
+              detourSpan.maxDist >= 4 &&
+              !(detourSpan.maxDist <= 4 && detourSpan.minDist <= 2)
+            ) {
+              midCorridorShortcutTraps++;
+            }
+          }
+        }
+      }
+    };
+
+    inspectBatch(legacySeeds, false);
+    inspectBatch(profileSeeds, true);
+
+    expect(floorsWithTraps).toBeGreaterThanOrEqual(980);
+    expect(totalTraps).toBeGreaterThanOrEqual(1800);
+    expect(protectedDoorwayTraps).toBe(0);
+    expect(disconnectedTraps).toBe(0);
+    expect(grazingCornerTraps).toBe(0);
+    expect(sideLaneGrazerTraps).toBe(0);
+    expect(encounterAdjacentTraps).toBe(0);
+    expect(genuineShortcutTraps).toBe(totalTraps);
+    expect(nonDoorwayTraps).toBeGreaterThan(doorwayTraps);
+    expect(midCorridorShortcutTraps / totalTraps).toBeGreaterThan(0.85);
+  });
+
+  it('never places traps on protected-room doorways, detourDist <= 2 grazing corners, sanctuary-adjacent tiles, or encounter-adjacent (manhattan === 1) tiles even on compact 18x14 maps', () => {
+    const zeroRng: DungeonRng = { nextFloat: () => 0, nextInt: (min) => min };
+    const maxRng: DungeonRng = { nextFloat: () => 0.999999, nextInt: (_min, max) => max };
+    const rngFactories: readonly (() => DungeonRng)[] = [
+      () => zeroRng,
+      () => maxRng,
+      // Include specific seeds previously triggering compact Pass 3 ambush stacking
+      () => createTestRng(46726),
+      () => createTestRng(453719),
+      () => createTestRng(1135881),
+      ...Array.from({ length: 40 }, (_, i) => () => createTestRng((i + 1) * 5381 + 19)),
+    ];
+
+    let protectedDoorwayTraps = 0;
+    let sanctuaryAdjacentTraps = 0;
+    let encounterAdjacentTraps = 0;
+    let grazingCornerTraps = 0;
+    let sideLaneGrazerTraps = 0;
+    let disconnectedTraps = 0;
+    let proceduralFloors = 0;
+    let proceduralFloorsWithTraps = 0;
+
+    for (const useFloorProfile of [false, true]) {
+      for (let fIdx = 0; fIdx < rngFactories.length; fIdx++) {
+        const makeRng = rngFactories[fIdx]!;
+        const isProcedural = fIdx >= 2;
+        for (const floorIndex of [1, 2, 3, 4, 5]) {
+          const floor = generateDungeonFloor(makeRng(), {
+            width: 18,
+            height: 14,
+            floorIndex,
+            useFloorProfile,
+            includeSanctuary: true,
+            includeVault: true,
+            includeTraps: true,
+          });
+          const res = validateDungeonFloor(
+            floor,
+            useFloorProfile ? { requireBossHall: true } : undefined,
+          );
+          expect(res.ok).toBe(true);
+
+          if (isProcedural) {
+            proceduralFloors++;
+            if ((floor.traps?.length ?? 0) > 0) {
+              proceduralFloorsWithTraps++;
+            }
+          }
+
+          const protectedRooms = floor.rooms.filter(
+            (room) =>
+              room.kind === 'spawn' ||
+              room.kind === 'stairs' ||
+              room.kind === 'vault' ||
+              (floor.vaults ?? []).some((v) => pointInRoom(v.pos, room)) ||
+              (floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, room)),
+          );
+
+          for (const trap of floor.traps ?? []) {
+            if (protectedRooms.some((r) => isCardinallyAdjacentToRoom(trap.pos, r))) {
+              protectedDoorwayTraps++;
+            }
+            if ((floor.sanctuaries ?? []).some((s) => manhattan(trap.pos, s.pos) < 2)) {
+              sanctuaryAdjacentTraps++;
+            }
+            if (
+              floor.encounters.some(
+                (enc) => !enc.resolved && manhattan(trap.pos, enc.pos) === 1,
+              )
+            ) {
+              encounterAdjacentTraps++;
+            }
+            const detourSpan = computeIndependentTrapDetourSpan(floor, trap.pos);
+            if (detourSpan.maxDist < 0) {
+              disconnectedTraps++;
+            } else if (detourSpan.maxDist <= 2) {
+              grazingCornerTraps++;
+            } else if (detourSpan.maxDist <= 4 && detourSpan.minDist <= 2) {
+              sideLaneGrazerTraps++;
+            }
+          }
+        }
+      }
+    }
+
+    expect(protectedDoorwayTraps).toBe(0);
+    expect(sanctuaryAdjacentTraps).toBe(0);
+    expect(encounterAdjacentTraps).toBe(0);
+    expect(disconnectedTraps).toBe(0);
+    expect(grazingCornerTraps).toBe(0);
+    expect(sideLaneGrazerTraps).toBe(0);
+    expect(proceduralFloorsWithTraps / proceduralFloors).toBeGreaterThan(0.75);
+  });
+
+  it('delivers genuine per-seed TrapKind variety & thematic floor dominance on EVERY floor 1..5 while remaining 100% deterministic and zero-RNG-drift', () => {
+    for (const useFloorProfile of [false, true]) {
+      for (const floorIndex of [1, 2, 3, 4, 5] as const) {
+        const firstTrapKinds = new Set<TrapKind>();
+        const secondTrapKinds = new Set<TrapKind>();
+        const trapTuples = new Set<string>();
+        let multiTrapFloors = 0;
+        let multiKindFloors = 0;
+        const counts: Record<TrapKind, number> = {
+          spike_plate: 0,
+          ember_vent: 0,
+          corrode_snare: 0,
+        };
+
+        for (let i = 0; i < 100; i++) {
+          const seed = (i + 1) * 4817 + floorIndex * 997 + (useFloorProfile ? 50000 : 0);
+          const rngWith = createTestRng(seed);
+          const rngWithout = createTestRng(seed);
+
+          const floor = generateDungeonFloor(rngWith, {
+            floorIndex,
+            useFloorProfile,
+            includeSanctuary: true,
+            includeVault: true,
+            includeTraps: true,
+          });
+          const withoutTraps = generateDungeonFloor(rngWithout, {
+            floorIndex,
+            useFloorProfile,
+            includeSanctuary: true,
+            includeVault: true,
+          });
+
+          // Zero RNG drift and bit-identical non-trap floor state
+          expect(rngWith.nextInt(0, 1_000_000)).toBe(rngWithout.nextInt(0, 1_000_000));
+          const { traps, ...rest } = floor;
+          expect(JSON.stringify(rest)).toBe(JSON.stringify(withoutTraps));
+
+          // 100% determinism on spot-checked seeds
+          if (i < 10) {
+            const rerun = generateDungeonFloor(createTestRng(seed), {
+              floorIndex,
+              useFloorProfile,
+              includeSanctuary: true,
+              includeVault: true,
+              includeTraps: true,
+            });
+            expect(rerun.traps).toEqual(traps);
+          }
+
+          if (traps !== undefined && traps.length > 0) {
+            firstTrapKinds.add(traps[0]!.kind);
+            if (traps.length >= 2) {
+              secondTrapKinds.add(traps[1]!.kind);
+              multiTrapFloors++;
+              if (new Set(traps.map((t) => t.kind)).size >= 2) {
+                multiKindFloors++;
+              }
+            }
+            trapTuples.add(traps.map((t) => t.kind).join(','));
+            for (const trap of traps) {
+              expect(VALID_TRAP_KINDS.has(trap.kind)).toBe(true);
+              counts[trap.kind]++;
+            }
+          }
+        }
+
+        // Genuine per-seed variety on EVERY floor (including 1F!)
+        expect(firstTrapKinds.size).toBeGreaterThanOrEqual(2);
+        expect(secondTrapKinds.size).toBeGreaterThanOrEqual(2);
+        expect(trapTuples.size).toBeGreaterThanOrEqual(3);
+        expect(multiTrapFloors).toBeGreaterThanOrEqual(50);
+        expect(multiKindFloors / multiTrapFloors).toBeGreaterThanOrEqual(0.35);
+
+        // Floor thematic identity
+        if (floorIndex === 1) {
+          expect(counts.spike_plate).toBeGreaterThan(counts.ember_vent);
+          expect(counts.spike_plate).toBeGreaterThan(counts.corrode_snare);
+        } else if (floorIndex === 2) {
+          expect(counts.spike_plate).toBeGreaterThan(counts.ember_vent);
+          expect(counts.corrode_snare).toBeGreaterThan(counts.ember_vent);
+        } else if (floorIndex === 3) {
+          expect(counts.ember_vent).toBeGreaterThan(counts.spike_plate);
+          expect(counts.ember_vent).toBeGreaterThan(counts.corrode_snare);
+        } else if (floorIndex === 4) {
+          expect(counts.corrode_snare).toBeGreaterThan(counts.spike_plate);
+          expect(counts.corrode_snare).toBeGreaterThan(counts.ember_vent);
+        } else {
+          expect(counts.ember_vent).toBeGreaterThan(counts.spike_plate);
+          expect(counts.corrode_snare).toBeGreaterThan(counts.spike_plate);
+        }
+      }
+    }
+  });
+
+  it('enforces all shortcut, doorway, and encounter-spacing invariants with includeTraps alone, on asymmetric wide/tall maps (44x18, 24x28, 60x18), and on max-size 120x80 floors', () => {
+    const cases: readonly (readonly [string, DungeonConfig | undefined])[] = [
+      ['default_solo', undefined],
+      ['wide_44x18', { width: 44, height: 18 }],
+      ['tall_24x28', { width: 24, height: 28 }],
+      ['wide_60x18', { width: 60, height: 18 }],
+      ['max_120x80', { width: 120, height: 80 }],
+    ];
+    for (const [label, dims] of cases) {
+      const count = label === 'max_120x80' ? 10 : 40;
+      const isAsymmetricLarge =
+        label.startsWith('wide_') || label.startsWith('tall_');
+      let floorsWithTraps = 0;
+      let multiTrapFloors = 0;
+
+      for (let i = 0; i < count; i++) {
+        const useFloorProfile = isAsymmetricLarge ? false : i % 2 === 1;
+        const floorIndex = (i % 5) + 1;
+        const floor = generateDungeonFloor(createTestRng((i + 1) * 9973 + 7), {
+          ...(dims ?? {}),
+          floorIndex,
+          useFloorProfile,
+          includeSanctuary: label !== 'default_solo',
+          includeVault: label !== 'default_solo',
+          includeTraps: true,
+        });
+        const res = validateDungeonFloor(
+          floor,
+          useFloorProfile ? { requireBossHall: true } : undefined,
+        );
+        expect(res.ok).toBe(true);
+        const protectedRooms = floor.rooms.filter(
+          (room) =>
+            room.kind === 'spawn' ||
+            room.kind === 'stairs' ||
+            room.kind === 'vault' ||
+            (floor.vaults ?? []).some((v) => pointInRoom(v.pos, room)) ||
+            (floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, room)),
+        );
+        const traps = floor.traps ?? [];
+        if (traps.length > 0) {
+          floorsWithTraps++;
+        }
+        if (traps.length >= 2) {
+          multiTrapFloors++;
+        }
+        for (const trap of traps) {
+          expect(
+            protectedRooms.some((r) => isCardinallyAdjacentToRoom(trap.pos, r)),
+          ).toBe(false);
+          expect(
+            (floor.sanctuaries ?? []).some((s) => manhattan(trap.pos, s.pos) < 2),
+          ).toBe(false);
+          expect(
+            floor.encounters.some(
+              (enc) => !enc.resolved && manhattan(trap.pos, enc.pos) === 1,
+            ),
+          ).toBe(false);
+          const detourSpan = computeIndependentTrapDetourSpan(floor, trap.pos);
+          expect(detourSpan.maxDist).toBeGreaterThanOrEqual(4);
+          expect(detourSpan.maxDist <= 4 && detourSpan.minDist <= 2).toBe(false);
+          // Asymmetric large maps must NOT be misclassified as compact (|| vs &&):
+          // when Pass 1 places >= 1 trap, Pass 2 must not run to stuff extra traps at BFS spawnDist <= 4;
+          // and even if Pass 1 places 0 traps, Pass 2 caps emergency fallback at 1 trap.
+          if (isAsymmetricLarge && traps.length >= 2) {
+            const walkPath = findPath(floor, floor.playerPos, trap.pos);
+            expect(walkPath).not.toBeNull();
+            expect((walkPath?.length ?? 0) - 1).toBeGreaterThanOrEqual(5);
+          }
+        }
+      }
+
+      // Non-vacuous coverage guarantees so empty-trap regressions cannot pass silently.
+      expect(floorsWithTraps, `${label} floorsWithTraps`).toBeGreaterThanOrEqual(
+        Math.ceil(count * 0.8),
+      );
+      if (isAsymmetricLarge) {
+        expect(multiTrapFloors, `${label} multiTrapFloors`).toBeGreaterThan(0);
+      }
+    }
   });
 });
