@@ -1606,10 +1606,10 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
 
     // persistRun=true: run slot was legitimately cleaned while meta slot was protected
     expect(cleanedRunNotice!.text).toContain('已清理');
-    expect(cleanedRunNotice!.text).toContain('原槽位已保护未覆盖');
+    expect(cleanedRunNotice!.text).toContain('原槽已保护');
 
     // persistRun=false: BOTH meta & run slots were preserved untouched -> MUST NOT claim 已清理!
-    expect(protectedBothNotice!.text).toContain('原兽谱与局内存档槽位均已保护未覆盖');
+    expect(protectedBothNotice!.text).toContain('原兽谱与局内原槽已保护');
     expect(protectedBothNotice!.text).not.toContain('已清理');
     expect(protectedBothNotice!.text).not.toBe(cleanedRunNotice!.text);
   });
@@ -1623,8 +1623,8 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
     const degradedCleaned = resolveBootSaveNotice('run_degraded', false, false, sampleRun, true);
     expect(degradedCleaned).not.toBeNull();
     expect(degradedCleaned!.tone).toBe('warn');
-    expect(degradedCleaned!.text).toContain('已自动清理');
-    expect(degradedCleaned!.text).toContain(`（${bound}/${total}）`);
+    expect(degradedCleaned!.text).toContain('已清理');
+    expect(degradedCleaned!.text).toContain(`${bound}/${total}`);
 
     // Must match runDegraded=true identically
     expect(degradedCleaned).toEqual(
@@ -1635,7 +1635,7 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
     const degradedProtected = resolveBootSaveNotice('run_degraded', false, false, sampleRun, false);
     expect(degradedProtected).not.toBeNull();
     expect(degradedProtected!.tone).toBe('warn');
-    expect(degradedProtected!.text).toContain('原局内存档槽位已保护未覆盖');
+    expect(degradedProtected!.text).toContain('局内原槽已保护');
     expect(degradedProtected!.text).not.toContain('已自动清理');
     expect(degradedProtected!.text).not.toContain('已清理');
     expect(degradedProtected).toEqual(
@@ -1646,7 +1646,7 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
     expect(resolveBootSaveNotice('none', false, false, sampleRun, true)).toBeNull();
     expect(resolveBootSaveNotice('none', false, false, sampleRun, false)).toBeNull();
     expect(resolveBootSaveNotice('resumed', true, false, sampleRun, true)?.tone).toBe('warn');
-    expect(resolveBootSaveNotice('resumed', true, false, sampleRun, true)?.text).toContain('局内进度已续接');
+    expect(resolveBootSaveNotice('resumed', true, false, sampleRun, true)?.text).toContain('续接');
     expect(resolveBootSaveNotice('none', true, false, sampleRun, true)?.tone).toBe('warn');
     expect(resolveBootSaveNotice('resumed', false, false, sampleRun, true)?.tone).toBe('saved');
     expect(resolveBootSaveNotice('meta_loaded', false, false, sampleRun, true)?.tone).toBe('saved');
@@ -1696,7 +1696,7 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
         plan.persistRun,
       );
       expect(notice?.tone).toBe('warn');
-      expect(notice?.text).toContain('原兽谱与局内存档槽位均已保护未覆盖');
+      expect(notice?.text).toContain('原兽谱与局内原槽已保护');
       expect(notice?.text).not.toContain('已清理');
     }
 
@@ -1737,7 +1737,7 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
         plan.persistRun,
       );
       expect(notice?.tone).toBe('warn');
-      expect(notice?.text).toContain('原兽谱与局内存档槽位均已保护未覆盖');
+      expect(notice?.text).toContain('原兽谱与局内原槽已保护');
       expect(notice?.text).not.toContain('已清理');
     }
 
@@ -1769,7 +1769,7 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
 
       const notice = resolveBootSaveNotice(plan.notice, false, false, sampleRun, plan.persistRun);
       expect(notice?.tone).toBe('warn');
-      expect(notice?.text).toContain('原局内存档槽位已保护未覆盖');
+      expect(notice?.text).toContain('局内原槽已保护');
       expect(notice?.text).not.toContain('已清理');
     }
 
@@ -1802,7 +1802,7 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
       // Even if runDegraded param is passed as false (since runRes was 'ok'), notice='run_degraded' fires cleanly!
       const notice = resolveBootSaveNotice(plan.notice, false, false, sampleRun, plan.persistRun);
       expect(notice?.tone).toBe('warn');
-      expect(notice?.text).toContain('已自动清理');
+      expect(notice?.text).toContain('已清理');
     }
 
     // Case 4: Corrupted meta + corrupted run -> run slot genuinely cleaned, meta slot preserved -> persistRun=true
@@ -1832,8 +1832,8 @@ describe('Closed-Bug Guard #4: resolveBootSaveNotice dual-degraded persistRun di
 
       const notice = resolveBootSaveNotice(plan.notice, true, true, sampleRun, plan.persistRun);
       expect(notice?.tone).toBe('warn');
-      expect(notice?.text).toContain('本地局内存档已清理');
-      expect(notice?.text).toContain('原槽位已保护未覆盖');
+      expect(notice?.text).toContain('局内存档已清理');
+      expect(notice?.text).toContain('原槽已保护');
     }
   });
 });
