@@ -2608,7 +2608,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(deriveExpectedEmbarkSeed(0xffffffff, 0xffffffff)).toBe(0xffffffff);
       expect(deriveExpectedEmbarkSeed(0, 0)).toBe(1);
 
-      // Battle entrance timings match BATTLE_ENTRANCE_MS, exact hudAlpha >= 0.99 threshold (hud.ts:3062),
+      // Battle entrance timings match BATTLE_ENTRANCE_MS, exact hudAlpha >= 1 threshold (hud.ts:3184),
       // AND exact BattleEntranceDirector inputLocked === false unlock instant (battleEntrance.ts:1123)!
       const cases: ReadonlyArray<{
         readonly preset: 'normal' | 'os-reduced' | 'ui-reduced';
@@ -2642,24 +2642,24 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
             inputLocked: snap.active ? snap.inputLocked : false,
           };
         };
-        expect(sample(timings.exactHudThresholdMs).hudAlpha).toBeGreaterThanOrEqual(0.99);
-        expect(sample(timings.exactHudThresholdMs - 1).hudAlpha).toBeLessThan(0.99);
-        // Non-tautological R45 inputLocked contract check: locked 1ms prior, unlocked at exact expectedInputUnlockMs!
+        expect(sample(timings.exactHudThresholdMs).hudAlpha).toBeGreaterThanOrEqual(1);
+        expect(sample(timings.exactHudThresholdMs - 1).hudAlpha).toBeLessThan(1);
+        // Non-tautological R45/R46-B inputLocked + hudAlpha < 1 alignment check:
         expect(sample(timings.expectedInputUnlockMs).inputLocked).toBe(false);
         expect(sample(timings.expectedInputUnlockMs - 1).inputLocked).toBe(true);
-        expect(timings.expectedInputUnlockMs).toBeGreaterThanOrEqual(timings.exactHudThresholdMs);
+        expect(timings.exactHudThresholdMs).toBe(timings.expectedInputUnlockMs);
         expect(timings.expectedInputUnlockMs).toBeLessThan(timings.expectedTotalMs);
       }
     });
 
-    it('#12 uses stallThresholdMs = max(50, runMedianMs * 1.5) at low-Hz, keeps strict >50ms at 60Hz, and tags low-Hz summaries & gpuDisabled warnings', () => {
+    it('#12 uses symmetrical low-Hz stallThresholdMs = max(50, runMedianMs * 2.5), keeps strict >50ms at 60Hz, and tags low-Hz summaries & gpuDisabled warnings', () => {
       const makeEntry = (overrides: Partial<BattleEntryMetric>): BattleEntryMetric => ({
         battleIndex: 1,
         floor: 1,
         isBoss: false,
         speciesId: 'seal_stele',
         expectedTotalMs: 1020,
-        hudVisibleMs: 764,
+        hudVisibleMs: 820,
         entranceDurationMs: 1080,
         frameCount: 25,
         medianMs: 41.7,
@@ -2689,19 +2689,35 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       );
       expect(strict60Hz.some((e) => e.includes('> 50ms'))).toBe(true);
 
-      // At 24Hz (median 41.7ms): stallThresholdMs = 62.55ms -> 50.1ms jitter passes, 125ms & 167ms real GPU stalls fail!
+      // At 24Hz (median 41.7ms): stallThresholdMs = 104.25ms -> single 1-vsync compositor tick (83.6ms, lt=0)
+      // passes symmetrically with 60Hz 33.4ms, while 3-vsync (125ms) / 4-vsync (167ms) GPU stalls OR any LongTask fail!
       const jitterErrors = validateBattleEntries(
         [
           {
             runLabel: 'gpu-24hz-jitter',
             motion: 'normal',
             framePacing: { medianMs: 41.7 },
-            battleEntries: [makeEntry({ framesOver50ms: 1, maxFrameMs: 50.1 })],
+            battleEntries: [makeEntry({ framesOver50ms: 1, maxFrameMs: 83.6 })],
           },
         ],
         'normal',
       );
       expect(jitterErrors).toEqual([]);
+
+      const longTaskAtLowHzErrors = validateBattleEntries(
+        [
+          {
+            runLabel: 'gpu-24hz-longtask',
+            motion: 'normal',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [
+              makeEntry({ framesOver50ms: 1, maxFrameMs: 83.6, longTasksCount: 1, longTasksMaxMs: 65 }),
+            ],
+          },
+        ],
+        'normal',
+      );
+      expect(longTaskAtLowHzErrors.some((e) => e.includes('LongTask'))).toBe(true);
 
       const realStallErrors = validateBattleEntries(
         [
@@ -2714,7 +2730,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         ],
         'normal',
       );
-      expect(realStallErrors.some((e) => e.includes('125ms') && e.includes('62.55ms'))).toBe(true);
+      expect(realStallErrors.some((e) => e.includes('125ms') && e.includes('104.25ms'))).toBe(true);
 
       // Environment measuredHz & lowHzWarning preservation + human summary tags
       const swEnv: PlaytestEnvironmentInfo = {
@@ -3285,7 +3301,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       };
       tick(100);
       probe.markGameplayReady!();
-      // 3a. Real R45 ui-reduced instant-unlock (840 / exactHudThresholdMs=317 / expectedInputUnlockMs=340)
+      // 3a. Real R45/R46-B ui-reduced instant-unlock (840 / exactHudThresholdMs=340 / expectedInputUnlockMs=340)
       const uiTimings = resolveBattleEntranceTimings('ui-reduced', false);
       probe.beginBattleEntry!(uiTimings.expectedTotalMs, uiTimings.exactHudThresholdMs, {
         floor: 1,
@@ -3295,17 +3311,24 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       });
       nowMs = 200;
       for (const fn of keydowns) fn();
-      // 19 clean 60Hz frames (~316.7ms) -> HUD clears -> 4 more frames (~66.7ms >= remaining+36) unlocks << 840ms!
-      for (let i = 1; i <= 19; i += 1) {
+      // 20 clean 60Hz frames (~333.4ms) -> clearing opacity while pointerEvents='none' MUST stay locked (R46-B)!
+      for (let i = 1; i <= 20; i += 1) {
         tick(200 + i * 16.67);
       }
       bindingBarEl.hidden = false;
       bindingBarEl.style.opacity = '';
+      (bindingBarEl.style as Record<string, string>).pointerEvents = 'none';
+      mutHook.cb?.();
+      expect((probe.getBattleEntryStatus!() as BattleEntryStatus).hudVisible).toBe(false);
+      // Clearing BOTH opacity and pointerEvents at ~350ms marks hudVisible=true; 3 frames (~50ms >= 36ms buffer) unlocks << 840ms!
+      tick(200 + 21 * 16.67);
+      (bindingBarEl.style as Record<string, string>).pointerEvents = '';
       mutHook.cb?.();
       const uiStatusAtHud = probe.getBattleEntryStatus!() as BattleEntryStatus;
+      expect(uiStatusAtHud.hudVisible).toBe(true);
       expect(uiStatusAtHud.expectedInputUnlockMs).toBe(uiTimings.expectedInputUnlockMs);
       expect(uiStatusAtHud.readyForInput).toBe(false);
-      for (let i = 20; i <= 23; i += 1) {
+      for (let i = 22; i <= 24; i += 1) {
         tick(200 + i * 16.67);
       }
       expect((probe.getBattleEntryStatus!() as BattleEntryStatus).readyForInput).toBe(true);
@@ -3613,6 +3636,322 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       );
       expect(driftedLine).toContain('hzDrift=60%');
       expect(driftedLine).toContain('WARNING: Cross-reload effectiveHz drifted 60%');
+    });
+
+    it('#19 supports --trap (?trap=1) pathing, corridor trap-hazard exclusion, and live anti-spoiler floor telemetry checks', () => {
+      // 1. createShadowRun({ trapMode: true }) enables trapMode & spawns corridor traps
+      const trapRun = createShadowRun(42, 5, { trapMode: true, vaultMode: true });
+      expect(trapRun.trapMode).toBe(true);
+      expect(trapRun.vaultMode).toBe(true);
+      expect((trapRun.dungeon.traps ?? []).length).toBeGreaterThan(0);
+
+      // 2. Injured party detours around visible active shortcut trap; healthy party takes the shortcut
+      const tw = 9;
+      const th = 5;
+      const tTiles: TileKind[] = new Array<TileKind>(tw * th).fill('wall');
+      // Shortcut row y=2: x=1..5 (4 steps from (1,2) to (5,2)) with active visible trap at (3,2)
+      for (let x = 1; x <= 5; x += 1) tTiles[2 * tw + x] = 'floor';
+      // Safe bypass loop: (1,2)->(1,1)->(2,1)->(3,1)->(4,1)->(5,1)->(5,2) (6 steps, +2 detour)
+      for (let x = 1; x <= 5; x += 1) tTiles[1 * tw + x] = 'floor';
+      const trapChoiceFloor: DungeonFloor = {
+        ...trapRun.dungeon,
+        width: tw,
+        height: th,
+        tiles: tTiles,
+        explored: new Array<boolean>(tw * th).fill(true),
+        visible: new Array<boolean>(tw * th).fill(true),
+        playerPos: { x: 1, y: 2 },
+        stairsPos: { x: 5, y: 2 },
+        stairsUnlocked: true,
+        encounters: [],
+        shrines: [],
+        sanctuaries: [],
+        vaults: [],
+        traps: [
+          {
+            id: 'trap_shortcut_mid',
+            pos: { x: 3, y: 2 },
+            kind: 'corrode_snare',
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+        ],
+      };
+      const healthyTrapState: RunState = {
+        ...trapRun,
+        floor: 2,
+        trapMode: true,
+        dungeon: trapChoiceFloor,
+      };
+      // Healthy party takes shortest path east toward (3,2) shortcut trap
+      const healthyPlan = decideExploreAction(healthyTrapState, { stepsOnFloor: 1, battlesOnFloor: 1 });
+      expect(healthyPlan.simInput).toEqual({ type: 'move', dir: 'right' });
+
+      // Injured party (1 fainted member) detours north around the visible trap!
+      const injuredTrapState: RunState = {
+        ...healthyTrapState,
+        party: {
+          ...healthyTrapState.party,
+          members: healthyTrapState.party.members.map((m, idx) =>
+            idx === 1 ? { ...m, hp: 0 } : m,
+          ),
+        },
+      };
+      const injuredPlan = decideExploreAction(injuredTrapState, { stepsOnFloor: 1, battlesOnFloor: 1 });
+      expect(injuredPlan.simInput).toEqual({ type: 'move', dir: 'up' });
+
+      // 3. Non-tautological findFloor1WalkCorridor trap exclusion (discriminating Map 1 + Map 2):
+      // Vertical branch 'up' (5 tiles: (5,5)->(5,0)) has an active trap at (5,0) (5 steps north):
+      // without trap_triggered hazard guard, 'up' scores 305 > clean horizontal 'right' (301).
+      const vw = 12;
+      const vh = 10;
+      const trapCorrTiles: TileKind[] = new Array<TileKind>(vw * vh).fill('wall');
+      for (let y = 0; y <= 5; y += 1) trapCorrTiles[y * vw + 5] = 'floor';
+      for (let x = 4; x <= 8; x += 1) trapCorrTiles[5 * vw + x] = 'floor';
+      const trapCorrFloor: DungeonFloor = {
+        ...trapRun.dungeon,
+        width: vw,
+        height: vh,
+        tiles: trapCorrTiles,
+        explored: new Array<boolean>(vw * vh).fill(true),
+        visible: new Array<boolean>(vw * vh).fill(true),
+        playerPos: { x: 5, y: 5 },
+        stairsPos: { x: 8, y: 5 },
+        stairsUnlocked: false,
+        encounters: [],
+        shrines: [],
+        sanctuaries: [],
+        vaults: [],
+        traps: [
+          {
+            id: 'trap_north_tip',
+            pos: { x: 5, y: 0 },
+            kind: 'ember_vent',
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+        ],
+      };
+      const trapCorrState: RunState = { ...trapRun, trapMode: true, dungeon: trapCorrFloor };
+      const pickedCorridor = findFloor1WalkCorridor(trapCorrState);
+      expect(pickedCorridor).not.toBeNull();
+      expect(['left', 'right']).toContain(pickedCorridor!.holdDir);
+
+      // Single-branch map with active trap at (5,2) (3 steps north): must return null (max safe = 2 < 3)
+      const singleTrapTiles: TileKind[] = new Array<TileKind>(vw * vh).fill('wall');
+      for (let y = 0; y <= 5; y += 1) singleTrapTiles[y * vw + 5] = 'floor';
+      expect(
+        findFloor1WalkCorridor({
+          ...trapCorrState,
+          dungeon: {
+            ...trapCorrFloor,
+            tiles: singleTrapTiles,
+            stairsPos: { x: 5, y: 0 },
+            traps: [
+              {
+                id: 'trap_north_mid',
+                pos: { x: 5, y: 2 },
+                kind: 'ember_vent',
+                triggered: false,
+                disarmed: false,
+                visible: true,
+              },
+            ],
+          },
+        }),
+      ).toBeNull();
+
+      // 4. verifyDomMatchesShadow anti-spoiler floor telemetry checks (vault & trap counts)
+      const exploredPartial = new Array<boolean>(tw * th).fill(false);
+      exploredPartial[2 * tw + 1] = true; // player tile explored
+      exploredPartial[2 * tw + 2] = true; // vault #1 explored (unopened -> counted)
+      exploredPartial[2 * tw + 3] = true; // trap #1 explored (visible, active -> counted)
+      // trap #2 at (4,2) is UNEXPLORED -> MUST NOT be counted!
+      // vault #1 at (2,2) is explored & unopened -> counted; vault #2 at (5,2) is UNEXPLORED -> NOT counted!
+      const telemetryState: RunState = {
+        ...healthyTrapState,
+        vaultMode: true,
+        dungeon: {
+          ...trapChoiceFloor,
+          explored: exploredPartial,
+          vaults: [
+            { id: 'v_explored', pos: { x: 2, y: 2 }, opened: false, alertRadius: 6 },
+            { id: 'v_fog', pos: { x: 5, y: 2 }, opened: false, alertRadius: 6 },
+          ],
+          traps: [
+            {
+              id: 't_explored',
+              pos: { x: 3, y: 2 },
+              kind: 'spike_plate',
+              triggered: false,
+              disarmed: false,
+              visible: true,
+            },
+            {
+              id: 't_fog',
+              pos: { x: 4, y: 2 },
+              kind: 'corrode_snare',
+              triggered: false,
+              disarmed: false,
+              visible: true,
+            },
+            {
+              id: 't_hidden_explored',
+              pos: { x: 1, y: 2 },
+              kind: 'ember_vent',
+              triggered: false,
+              disarmed: false,
+              visible: false,
+            },
+          ],
+        },
+      };
+      const baseTelDom: DomSnapshot = {
+        ready: true,
+        floorBadgeText: `第 ${telemetryState.floor}/${telemetryState.maxFloors} 层`,
+        floor: telemetryState.floor,
+        maxFloors: telemetryState.maxFloors,
+        stepCount: telemetryState.stats.stepsTaken,
+        relicCount: telemetryState.relics.length,
+        relicIds: telemetryState.relics.map((r) => r.id),
+        codexPactedCount: telemetryState.codex.pactedSpeciesCount,
+        minimapHidden: false,
+        floorTelemetryVisible: true,
+        floorTelemetryVaultCount: 1,
+        floorTelemetryTrapCount: 1,
+        playerX: 1,
+        playerY: 2,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '当前：完整动画',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: false,
+        bindingTargetName: '',
+        bindingChancePct: null,
+        conditionPillState: 'hidden',
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        vaultOptionCount: 0,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: telemetryState.party.members.map((m, index) => ({
+          index,
+          empty: false,
+          active: index === telemetryState.party.activeIndex,
+          name: SPECIES_BY_ID.get(m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+      };
+      expect(verifyDomMatchesShadow(baseTelDom, telemetryState)).toEqual([]);
+      // Spoiling fog-hidden trap (DOM reports 2 instead of 1) must be caught!
+      expect(
+        verifyDomMatchesShadow({ ...baseTelDom, floorTelemetryTrapCount: 2 }, telemetryState).some(
+          (e) => e.includes('floor telemetry trap count mismatch'),
+        ),
+      ).toBe(true);
+      // Spoiling fog-hidden vault (DOM reports 2 instead of 1) must be caught!
+      expect(
+        verifyDomMatchesShadow({ ...baseTelDom, floorTelemetryVaultCount: 2 }, telemetryState).some(
+          (e) => e.includes('floor telemetry vault count mismatch'),
+        ),
+      ).toBe(true);
+      // Hidden telemetry bar in explore must be caught!
+      expect(
+        verifyDomMatchesShadow({ ...baseTelDom, floorTelemetryVisible: false }, telemetryState).some(
+          (e) => e.includes('.nc-floor-telemetry visible during explore'),
+        ),
+      ).toBe(true);
+      // Visible telemetry bar during battle (e.g. if reparented outside hidden minimap) must be caught!
+      const battleRunForTel = makeBattleRunState({
+        enemies: [makeEnemy('seal_stele', 'tel_e0', 'front')],
+      });
+      const battleDomForTel = makeMatchingBattleDom(battleRunForTel);
+      expect(
+        verifyDomMatchesShadow({ ...battleDomForTel, floorTelemetryVisible: true }, battleRunForTel).some(
+          (e) => e.includes('unexpected .nc-floor-telemetry visible during battle'),
+        ),
+      ).toBe(true);
+
+      // 5. PASSIVE_PROBE_SCRIPT readDom() parses .nc-floor-telemetry vault/trap chips & ancestor [hidden]
+      const makeChip = (text: string) => ({ textContent: text });
+      let minimapIsHidden = false;
+      let telemetryIsHidden = false;
+      let telemetryParentHidden = false;
+      const telemetryEl = {
+        get hidden() {
+          return telemetryIsHidden;
+        },
+        closest(sel: string) {
+          return sel === '[hidden]' && telemetryParentHidden ? { hidden: true } : null;
+        },
+        querySelector(sel: string) {
+          if (sel === '.nc-floor-chip--vault') return makeChip('宝库2');
+          if (sel === '.nc-floor-chip--trap') return makeChip('机关3');
+          return null;
+        },
+      };
+      const fakeProbeDoc = {
+        querySelector(sel: string) {
+          if (sel === '.nc-floor-badge') return { textContent: '第 1/5 层' };
+          if (sel === '.nc-minimap-panel') return { hidden: minimapIsHidden };
+          if (sel === '.nc-floor-telemetry') return telemetryEl;
+          return null;
+        },
+        querySelectorAll() {
+          return [];
+        },
+      };
+      const fakeProbeWin: Record<string, unknown> = {
+        addEventListener() {},
+        requestAnimationFrame() {
+          return 1;
+        },
+        matchMedia: () => ({ matches: false }),
+      };
+      const initProbeReadDom = new Function(
+        'window',
+        'document',
+        'performance',
+        'PerformanceObserver',
+        'MutationObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      ) as (
+        w: Record<string, unknown>,
+        d: typeof fakeProbeDoc,
+        p: { now(): number },
+        po: undefined,
+        mo: undefined,
+        ctx2d: undefined,
+      ) => void;
+      initProbeReadDom(fakeProbeWin, fakeProbeDoc, { now: () => 0 }, undefined, undefined, undefined);
+      const readDomFn = (
+        fakeProbeWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }
+      ).readDom;
+      const parsedExplore = readDomFn();
+      expect(parsedExplore.floorTelemetryVisible).toBe(true);
+      expect(parsedExplore.floorTelemetryVaultCount).toBe(2);
+      expect(parsedExplore.floorTelemetryTrapCount).toBe(3);
+
+      // Even if minimap is hidden, if telemetry was reparented outside hidden ancestors it still reports visible=true!
+      minimapIsHidden = true;
+      telemetryParentHidden = false;
+      expect(readDomFn().floorTelemetryVisible).toBe(true);
+
+      // Once an ancestor carries [hidden], floorTelemetryVisible drops to false and chip counts drop to 0
+      telemetryParentHidden = true;
+      const parsedHiddenAncestor = readDomFn();
+      expect(parsedHiddenAncestor.floorTelemetryVisible).toBe(false);
+      expect(parsedHiddenAncestor.floorTelemetryVaultCount).toBe(0);
+      expect(parsedHiddenAncestor.floorTelemetryTrapCount).toBe(0);
     });
   });
 });

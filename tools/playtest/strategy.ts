@@ -75,7 +75,7 @@ const SPECIES_NAME_BY_ID: ReadonlyMap<string, string> = new Map(
 export function createShadowRun(
   seed: number,
   maxFloors: number,
-  options?: { readonly vaultMode?: boolean },
+  options?: { readonly vaultMode?: boolean; readonly trapMode?: boolean },
 ): RunState {
   return createRun(seed, {
     starterParty: DEFAULT_STARTER_PARTY,
@@ -85,6 +85,7 @@ export function createShadowRun(
     shrineChoiceMode: true,
     sanctuaryMode: true,
     ...(options?.vaultMode === true ? { vaultMode: true } : {}),
+    ...(options?.trapMode === true ? { trapMode: true } : {}),
   });
 }
 
@@ -92,7 +93,7 @@ export function createShadowRunFromMeta(
   seed: number,
   maxFloors: number,
   meta: MetaProgress | null,
-  options?: { readonly vaultMode?: boolean },
+  options?: { readonly vaultMode?: boolean; readonly trapMode?: boolean },
 ): RunState {
   if (meta === null) {
     return createShadowRun(seed, maxFloors, options);
@@ -103,6 +104,7 @@ export function createShadowRunFromMeta(
     shrineChoiceMode: true,
     sanctuaryMode: true,
     ...(options?.vaultMode === true ? { vaultMode: true } : {}),
+    ...(options?.trapMode === true ? { trapMode: true } : {}),
   });
   return createRun(seed, loadout);
 }
@@ -1210,6 +1212,7 @@ export function bfsPath(
   from: Point,
   targets: ReadonlySet<string>,
   avoidEncounters: boolean,
+  avoidTraps = false,
 ): readonly Direction[] | null {
   if (targets.size === 0) {
     return null;
@@ -1224,6 +1227,16 @@ export function bfsPath(
     for (const enc of floor.encounters) {
       if (!enc.resolved) {
         const key = pointKey(enc.pos);
+        if (!targets.has(key)) {
+          blocked.add(key);
+        }
+      }
+    }
+  }
+  if (avoidTraps && Array.isArray(floor.traps)) {
+    for (const trap of floor.traps) {
+      if (!trap.triggered && !trap.disarmed && trap.visible !== false) {
+        const key = pointKey(trap.pos);
         if (!targets.has(key)) {
           blocked.add(key);
         }
@@ -1589,6 +1602,14 @@ export function decideExploreAction(
           ((state.floorHostility ?? 0) >= 5 || state.stats.encountersAvoided > 0)))
         ? 16
         : 3;
+    const shouldAvoidTraps =
+      state.trapMode === true && (health.faintedCount > 0 || health.avgHpRatio < 0.72);
+    if (shouldAvoidTraps) {
+      const trapSafe = bfsPath(dungeon, pos, targets, true, true);
+      if (trapSafe !== null && trapSafe.length <= direct.length + Math.max(detourBudget, 6)) {
+        return trapSafe;
+      }
+    }
     const cautious = bfsPath(dungeon, pos, targets, true);
     if (cautious !== null && cautious.length <= direct.length + detourBudget) {
       return cautious;
@@ -1805,7 +1826,8 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
         next.phase !== 'explore' ||
         next.pendingShrineOffer != null ||
         next.pendingSanctuaryId != null ||
-        next.pendingVaultId != null
+        next.pendingVaultId != null ||
+        next.lastEvents.some((ev) => ev.type === 'trap_triggered')
       ) {
         return { ok: false, state: cur, movedCount };
       }
@@ -1841,7 +1863,8 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
           next.phase !== 'explore' ||
           next.pendingShrineOffer != null ||
           next.pendingSanctuaryId != null ||
-          next.pendingVaultId != null;
+          next.pendingVaultId != null ||
+          next.lastEvents.some((ev) => ev.type === 'trap_triggered');
         if (triggeredHazard) {
           overshootHazard = true;
           break;
@@ -2020,6 +2043,9 @@ export function verifyDomMatchesShadow(
     if (!dom.minimapHidden) {
       errors.push(`${prefix}expected .nc-minimap-panel hidden during battle`);
     }
+    if (dom.floorTelemetryVisible === true) {
+      errors.push(`${prefix}unexpected .nc-floor-telemetry visible during battle`);
+    }
     const hasLivingEnemy =
       shadow.battle !== null && shadow.battle.enemies.some((e) => e.hp > 0);
     if (dom.bindingBarVisible && hasLivingEnemy && shadow.battle !== null) {
@@ -2116,14 +2142,59 @@ export function verifyDomMatchesShadow(
     }
     if (dom.minimapHidden) {
       errors.push(`${prefix}expected .nc-minimap-panel visible during explore`);
-    } else if (options?.checkCoords !== false) {
-      if (
-        dom.playerX !== shadow.dungeon.playerPos.x ||
-        dom.playerY !== shadow.dungeon.playerPos.y
-      ) {
-        errors.push(
-          `${prefix}player coord mismatch: DOM=(${String(dom.playerX)},${String(dom.playerY)}) vs shadow=(${shadow.dungeon.playerPos.x},${shadow.dungeon.playerPos.y})`,
-        );
+    } else {
+      if (options?.checkCoords !== false) {
+        if (
+          dom.playerX !== shadow.dungeon.playerPos.x ||
+          dom.playerY !== shadow.dungeon.playerPos.y
+        ) {
+          errors.push(
+            `${prefix}player coord mismatch: DOM=(${String(dom.playerX)},${String(dom.playerY)}) vs shadow=(${shadow.dungeon.playerPos.x},${shadow.dungeon.playerPos.y})`,
+          );
+        }
+      }
+      if (dom.floorTelemetryVisible !== undefined) {
+        if (!dom.floorTelemetryVisible) {
+          errors.push(`${prefix}expected .nc-floor-telemetry visible during explore`);
+        } else {
+          const width = shadow.dungeon.width;
+          const height = shadow.dungeon.height;
+          const explored = shadow.dungeon.explored;
+          const isTileExplored = (p: Point): boolean =>
+            Number.isInteger(p.x) &&
+            Number.isInteger(p.y) &&
+            p.x >= 0 &&
+            p.y >= 0 &&
+            p.x < width &&
+            p.y < height &&
+            explored[p.y * width + p.x] === true;
+          if (dom.floorTelemetryVaultCount !== undefined) {
+            let expectedVaults = 0;
+            for (const v of shadow.dungeon.vaults ?? []) {
+              if (!v.opened && isTileExplored(v.pos)) {
+                expectedVaults += 1;
+              }
+            }
+            if (dom.floorTelemetryVaultCount !== expectedVaults) {
+              errors.push(
+                `${prefix}floor telemetry vault count mismatch: DOM=${String(dom.floorTelemetryVaultCount)} vs shadow=${expectedVaults}`,
+              );
+            }
+          }
+          if (dom.floorTelemetryTrapCount !== undefined) {
+            let expectedTraps = 0;
+            for (const t of shadow.dungeon.traps ?? []) {
+              if (!t.triggered && !t.disarmed && t.visible !== false && isTileExplored(t.pos)) {
+                expectedTraps += 1;
+              }
+            }
+            if (dom.floorTelemetryTrapCount !== expectedTraps) {
+              errors.push(
+                `${prefix}floor telemetry trap count mismatch: DOM=${String(dom.floorTelemetryTrapCount)} vs shadow=${expectedTraps}`,
+              );
+            }
+          }
+        }
       }
     }
   }
