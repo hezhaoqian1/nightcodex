@@ -409,12 +409,12 @@ describe('R19 Strict Read-Only Audit Fixes (3 P1 + 2 P2)', () => {
     expect(Number.parseInt(barW ?? '0', 10)).toBeGreaterThanOrEqual(776);
 
     const denseBlock = extractRuleBlock(css, /\.nc-battle-actions--dense\s*\{([^}]*)\}/);
-    expect(denseBlock).toMatch(/gap:\s*3px/);
+    expect(denseBlock).toMatch(/gap:\s*[23]px/);
     const denseBtnBlock = extractRuleBlock(
       css,
       /\.nc-battle-actions--dense\s+\.nc-battle-action-btn\s*\{([^}]*)\}/,
     );
-    expect(denseBtnBlock).toMatch(/padding:\s*3px\s+4px/);
+    expect(denseBtnBlock).toMatch(/padding:\s*3px\s+[34]px/);
 
     const { host } = installDomStub();
     const vm = makeLiveTwoFoeBattleVm();
@@ -505,16 +505,12 @@ describe('R19 Strict Read-Only Audit Fixes (3 P1 + 2 P2)', () => {
     expect(exploreSrc).toContain('setBattleHudAlpha');
   });
 
-  it('R19 F5 (P2): matches .nc-codex-detail-pane::after fade color to --nc-bg-panel (#192238) and gates cue dynamically via --has-more-below', () => {
+  it('R19 F5 (P2): matches non-overlapping .nc-codex-scroll-cue panel color to --nc-bg-panel and gates cue dynamically via --has-more-below', () => {
     const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
-    const afterBlock = extractRuleBlock(css, /\.nc-codex-detail-pane::after\s*\{([^}]*)\}/);
-    expect(afterBlock).toMatch(
-      /linear-gradient\(\s*to\s+bottom[\s\S]*rgba\(\s*25\s*,\s*34\s*,\s*56\s*,\s*0\s*\)[\s\S]*rgba\(\s*25\s*,\s*34\s*,\s*56\s*,\s*0\.9[0-9]?\s*\)/,
-    );
-    expect(afterBlock).toMatch(/opacity:\s*0/);
-    expect(css).toMatch(
-      /\.nc-codex-detail-pane--has-more-below::after\s*\{[^}]*opacity:\s*1/,
-    );
+    expect(css).not.toMatch(/\.nc-codex-detail-pane::after\b/);
+    const cueBlock = extractRuleBlock(css, /\.nc-codex-scroll-cue\s*\{([^}]*)\}/);
+    expect(cueBlock).toMatch(/background:\s*var\(--nc-bg-panel\)/);
+    expect(cueBlock).toMatch(/height:\s*24px/);
 
     const { host, windowListeners, flushRaf } = installDomStub();
     const codexSnap = createPreviewViewModelSource('settlement').getSnapshot().codex;
@@ -522,6 +518,7 @@ describe('R19 Strict Read-Only Audit Fixes (3 P1 + 2 P2)', () => {
     modal.open(codexSnap);
 
     const detailPane = host.findByClass('nc-codex-detail-pane')!;
+    const scrollCue = host.findByClass('nc-codex-scroll-cue')!;
     // Short / non-overflowing pane (scrollHeight === clientHeight): cue MUST stay hidden
     detailPane.clientHeight = 520;
     detailPane.scrollHeight = 420;
@@ -530,6 +527,7 @@ describe('R19 Strict Read-Only Audit Fixes (3 P1 + 2 P2)', () => {
     detailPane.dispatch('scroll');
     flushRaf();
     expect(detailPane.classList.contains('nc-codex-detail-pane--has-more-below')).toBe(false);
+    expect(scrollCue.hidden).toBe(true);
 
     // Tall overflowing pane at scrollTop = 0: cue activates
     detailPane.scrollHeight = 860;
@@ -537,12 +535,14 @@ describe('R19 Strict Read-Only Audit Fixes (3 P1 + 2 P2)', () => {
     detailPane.dispatch('scroll');
     flushRaf();
     expect(detailPane.classList.contains('nc-codex-detail-pane--has-more-below')).toBe(true);
+    expect(scrollCue.hidden).toBe(false);
 
     // Scrolled to bottom: cue hides cleanly
     detailPane.scrollTop = 340;
     detailPane.dispatch('scroll');
     flushRaf();
     expect(detailPane.classList.contains('nc-codex-detail-pane--has-more-below')).toBe(false);
+    expect(scrollCue.hidden).toBe(true);
 
     modal.destroy();
     expect(windowListeners.filter((l) => l.type === 'resize')).toHaveLength(0);

@@ -940,9 +940,9 @@ describe('R33 Strict Quality Audit Fixes (3xP1 + 4xP2 + live 16781 Codex scroll-
     const trailingCompact = compactBlocks[compactBlocks.length - 1] ?? '';
     expect(trailingCompact).toMatch(/\.nc-skill-popover\s*\{[^}]*width:\s*min\(\s*440px\s*,\s*100%\s*\)/);
 
-    // 2. Inside @media (max-height: 780px), preserve locked max-height: 110px while tightening badge/status/matchup line-heights so 2-line blocked impact <= 94px (< 98px inner budget)
+    // 2. Inside @media (max-height: 780px), preserve R44-C max-height: 136px while keeping tightened badge/status/matchup line-heights
     const block780 = extractAllMediaBlocks(css, /@media\s*\(\s*max-height:\s*780px\s*\)/)[0] ?? '';
-    expect(block780).toMatch(/\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{[^}]*max-height:\s*110px/);
+    expect(block780).toMatch(/\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{[^}]*max-height:\s*136px/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-badge\s*\{[^}]*line-height:\s*1\.2/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-status\s*\{[^}]*line-height:\s*1\.18/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-impact-matchup\s*\{[^}]*line-height:\s*1\.2/);

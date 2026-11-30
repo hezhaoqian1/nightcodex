@@ -1034,9 +1034,9 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     });
     hud.update(vmBack, { isPreview: false });
 
-    // Binding bar target meta immediately updates to back enemy (wood · 后60% · 盾13 + dashed back class)
+    // Binding bar target meta immediately updates to back enemy (wood · 后60%·越排满 · 盾13 since [J] echo_bell snipes back row + dashed back class)
     expect(targetMeta.hidden).toBe(false);
-    expect(targetMeta.textContent).toBe(`${ELEMENT_LABELS.wood}行 · 后60% · 盾13`);
+    expect(targetMeta.textContent).toBe(`${ELEMENT_LABELS.wood}行 · 后60%·越排满 · 盾13`);
     expect(targetMeta.classList.contains('nc-binding-target-meta--back')).toBe(true);
     expect(targetMeta.title).toContain('后排');
     expect(targetMeta.title).toContain('气血 90/110');
@@ -1190,12 +1190,12 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     const impact780Match = /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(block780);
     expect(impact780Match).not.toBeNull();
     const maxH780 = /max-height:\s*(\d+)px/.exec(impact780Match![1]!)?.[1];
-    expect(Number.parseInt(maxH780 ?? '999', 10)).toBeLessThanOrEqual(110);
+    expect(Number.parseInt(maxH780 ?? '999', 10)).toBeLessThanOrEqual(136);
     expect(impact780Match![1]).toMatch(/padding:\s*5px\s+9px/);
     expect(impact780Match![1]).toMatch(/gap:\s*2px/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-popover-impact\s*\{[^}]*padding:\s*2px\s+6px/);
-    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*2/);
-    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*line-clamp:\s*2/);
+    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*3/);
+    expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*line-clamp:\s*3/);
 
     // P2-3: .nc-binding-target-meta uses inline-block (never inline-flex) so text-overflow: ellipsis actually works
     const metaBlock = /\.nc-binding-target-meta\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
