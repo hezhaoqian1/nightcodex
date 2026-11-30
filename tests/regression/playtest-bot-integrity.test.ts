@@ -13,14 +13,15 @@ import {
   type MetaUnlockNotice,
   type StorageLike,
 } from '../../src/save/storage';
-import type {
-  BattleState,
-  CreatureInstance,
-  DungeonFloor,
-  PactConditionDef,
-  RelicDef,
-  RunState,
-  TileKind,
+import {
+  createRun,
+  type BattleState,
+  type CreatureInstance,
+  type DungeonFloor,
+  type PactConditionDef,
+  type RelicDef,
+  type RunState,
+  type TileKind,
 } from '../../src/sim/index';
 import {
   buildExpectedPreRunBaseline,
@@ -2054,7 +2055,17 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(droppedErrors.some((e) => e.includes('unboundStarterIds'))).toBe(true);
 
       // Non-tautological post-F5 rewrite verification: savedAt MUST advance after .nc-save-pill click!
-      const runState = createShadowRun(20261129, 5);
+      // Include `seal_stele` in Run 2's starter party so it is actually bound in `runState.codex`
+      // (aligning with c626181's preRunBaseline anti-tamper sanitizer in saveRunState).
+      const runState = createRun(20261129, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'seal_stele' },
+        ],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
       const makeMemStorage = (): StorageLike => {
         const map = new Map<string, string>();
         return {
