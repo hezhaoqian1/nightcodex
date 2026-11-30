@@ -771,6 +771,13 @@ export function mountCodexModal(
     detailPane.replaceChildren();
     detailPane.scrollTop = 0;
 
+    if (!entry || (!entry.discovered && safeInt(entry.boundCount, 0) <= 0)) {
+      if (lastDetailHasMoreBelow) {
+        lastDetailHasMoreBelow = false;
+        detailPane.classList.toggle('nc-codex-detail-pane--has-more-below', false);
+      }
+    }
+
     if (!entry) {
       const empty = createEl('div', 'nc-codex-empty', '未选中兽影，请调整筛选条件。');
       detailPane.appendChild(empty);

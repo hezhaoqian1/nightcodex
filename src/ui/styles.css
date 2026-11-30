@@ -314,7 +314,7 @@
   align-items: center;
   padding: 1px 7px;
   border-radius: var(--nc-radius);
-  background: rgba(230, 141, 128, 0.18);
+  background: rgba(230, 141, 128, 0.10);
   border: 1px solid var(--nc-danger-coral);
   color: var(--nc-danger-coral);
   font-size: var(--nc-fs-xs);
@@ -1513,9 +1513,8 @@
   min-width: auto;
   padding: 5px 10px 5px 12px;
   gap: 0;
-  opacity: 0.96;
   background: rgba(18, 24, 40, 0.88);
-  border-color: rgba(101, 123, 168, 0.82);
+  border-color: var(--nc-border-strong);
 }
 
 .nc-relic-header {
@@ -3998,7 +3997,7 @@
 }
 
 .nc-settlement-badge--defeat {
-  background: rgba(230, 141, 128, 0.18);
+  background: rgba(230, 141, 128, 0.10);
   border: 1px solid var(--nc-danger-coral);
   color: var(--nc-danger-coral);
 }
@@ -4397,6 +4396,7 @@
   }
 
   .nc-skill-popover--has-impact .nc-skill-pop-title {
+    line-height: 1.15;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -4407,8 +4407,13 @@
     flex-shrink: 0;
   }
 
+  .nc-skill-popover--has-impact .nc-skill-pop-badge {
+    padding: 0 5px;
+    line-height: 1.2;
+  }
+
   .nc-skill-popover--has-impact .nc-skill-pop-status {
-    line-height: 1.25;
+    line-height: 1.18;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -4416,14 +4421,16 @@
 
   .nc-skill-popover--has-impact .nc-skill-popover-impact {
     padding: 2px 6px;
-    gap: 2px 6px;
+    gap: 1px 6px;
     flex-wrap: nowrap;
     overflow: hidden;
-    line-height: 1.25;
+    line-height: 1.2;
   }
 
   .nc-skill-popover--has-impact .nc-skill-impact-matchup {
     flex-shrink: 0;
+    padding: 0 5px;
+    line-height: 1.2;
   }
 
   .nc-skill-popover--has-impact .nc-skill-impact-effect {
@@ -5330,9 +5337,23 @@
   }
 }
 
+@media (max-width: 1200px) {
+  .nc-minimap-panel {
+    width: 188px;
+  }
+}
+
 @media (max-width: 1120px), (max-height: 680px) {
   .nc-codex-search-input {
     width: 148px;
+  }
+
+  .nc-minimap-panel {
+    width: 170px;
+  }
+
+  .nc-skill-popover {
+    width: min(440px, 100%);
   }
 
   .nc-codex-guide-bar {

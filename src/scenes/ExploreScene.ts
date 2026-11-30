@@ -902,6 +902,7 @@ export class ExploreScene extends Phaser.Scene {
   private selectedTargetIndex = 0;
   private hasManualTargetSelection = false;
   private hoveredBackAllyPartyIndex: number | null = null;
+  private hoveredClickableFoeSlotIndex: number | null = null;
   private stagePointerCursor: '' | 'pointer' = '';
   private readonly backAllyHitTargetsScratch: Array<{
     partyIndex: number;
@@ -1022,6 +1023,7 @@ export class ExploreScene extends Phaser.Scene {
   private clearBattleStageHover(markDirty = true): void {
     const hadHover = this.hoveredBackAllyPartyIndex !== null;
     this.hoveredBackAllyPartyIndex = null;
+    this.hoveredClickableFoeSlotIndex = null;
     this.setStageCanvasCursor('');
     if (hadHover && markDirty) {
       this.stageDirty = true;
@@ -1029,7 +1031,11 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private syncBattleStageHoverValidity(): void {
-    if (this.hoveredBackAllyPartyIndex === null && this.stagePointerCursor === '') {
+    if (
+      this.hoveredBackAllyPartyIndex === null &&
+      this.hoveredClickableFoeSlotIndex === null &&
+      this.stagePointerCursor === ''
+    ) {
       return;
     }
     if (!this.canInteractWithBattleStage() || this.currentVm.battle === null) {
@@ -1056,6 +1062,29 @@ export class ExploreScene extends Phaser.Scene {
       if (!stillValid) {
         this.clearBattleStageHover(false);
       }
+      return;
+    }
+    if (this.hoveredClickableFoeSlotIndex !== null) {
+      const { foes } = resolveBattleUnits(this.currentVm.battle);
+      let livingFoeCount = 0;
+      let hoveredAlive = false;
+      for (let i = 0; i < foes.length; i += 1) {
+        const entry = foes[i];
+        if (!entry || safeInt(entry.unit.hp, 0) <= 0) {
+          continue;
+        }
+        livingFoeCount += 1;
+        if (entry.slotIndex === this.hoveredClickableFoeSlotIndex) {
+          hoveredAlive = true;
+        }
+      }
+      if (livingFoeCount < 2 || !hoveredAlive) {
+        this.clearBattleStageHover(false);
+      }
+      return;
+    }
+    if (this.stagePointerCursor !== '') {
+      this.clearBattleStageHover(false);
     }
   }
 
@@ -1153,10 +1182,14 @@ export class ExploreScene extends Phaser.Scene {
       pointer.y,
       this.currentVm.battle,
     );
-    const hoveringClickableFoe =
-      nextHoveredBackAlly === null &&
-      this.hitTestStageClickableFoeSlotIndex(pointer.x, pointer.y, this.currentVm.battle) !== null;
-    this.setStageCanvasCursor(nextHoveredBackAlly !== null || hoveringClickableFoe ? 'pointer' : '');
+    const nextHoveredFoeSlot =
+      nextHoveredBackAlly === null
+        ? this.hitTestStageClickableFoeSlotIndex(pointer.x, pointer.y, this.currentVm.battle)
+        : null;
+    this.hoveredClickableFoeSlotIndex = nextHoveredFoeSlot;
+    this.setStageCanvasCursor(
+      nextHoveredBackAlly !== null || nextHoveredFoeSlot !== null ? 'pointer' : '',
+    );
     if (nextHoveredBackAlly !== this.hoveredBackAllyPartyIndex) {
       this.hoveredBackAllyPartyIndex = nextHoveredBackAlly;
       this.stageDirty = true;
@@ -1169,12 +1202,26 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly handleStagePointerDown = (pointer: Phaser.Input.Pointer): void => {
     this.unlockAudioIfNeeded();
+    if (!pointer) {
+      return;
+    }
+    if (
+      (pointer.button !== undefined && pointer.button !== 0) ||
+      (typeof pointer.rightButtonDown === 'function' && pointer.rightButtonDown())
+    ) {
+      return;
+    }
+    const rawTarget = (pointer.event as { target?: unknown } | undefined)?.target;
+    const canvas = this.game?.canvas;
+    if (rawTarget !== undefined && rawTarget !== null && canvas && rawTarget !== canvas) {
+      return;
+    }
     if (this.battleEntrance.isActive()) {
       this.clearBattleStageHover(false);
       this.skipBattleEntrance();
       return;
     }
-    if (!pointer || !this.canInteractWithBattleStage() || this.currentVm.battle === null) {
+    if (!this.canInteractWithBattleStage() || this.currentVm.battle === null) {
       return;
     }
     const clickedBackAllyIdx = this.hitTestStageBackAllyPartyIndex(
@@ -2731,8 +2778,14 @@ export class ExploreScene extends Phaser.Scene {
       this.codexModal.close();
       return;
     }
+    if (
+      this.shrineOfferModal?.isOpen() ||
+      this.sanctuaryModal?.isOpen() ||
+      this.pactReplaceModal?.isOpen()
+    ) {
+      return;
+    }
     this.hud?.clearSkillInspect?.();
-    this.pactReplaceModal?.close();
     this.clearHeldMovement();
     this.clearBattleStageHover();
     this.codexModal.open(this.currentVm.codex);
@@ -2980,8 +3033,14 @@ export class ExploreScene extends Phaser.Scene {
           event.target.getAttribute('role') === 'button' ||
           event.target.tabIndex >= 0));
 
+    const isKeyC = event.code === 'KeyC' || (typeof event.key === 'string' && event.key.toLowerCase() === 'c');
+
     if (sanctuaryOpen) {
       this.clearHeldMovement();
+      if (isKeyC) {
+        event.preventDefault();
+        return;
+      }
       if (!event.repeat && !this.isPreview) {
         if (event.code === 'Digit1' || event.code === 'Numpad1') {
           event.preventDefault();
@@ -3024,6 +3083,10 @@ export class ExploreScene extends Phaser.Scene {
 
     if (shrineOfferOpen) {
       this.clearHeldMovement();
+      if (isKeyC) {
+        event.preventDefault();
+        return;
+      }
       const optionCount = this.currentVm.shrineOffer?.options.length ?? 0;
       if (!event.repeat && !this.isPreview) {
         if ((event.code === 'Digit1' || event.code === 'Numpad1') && optionCount >= 1) {
@@ -3072,6 +3135,10 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (pactReplaceOpen) {
+      if (isKeyC) {
+        event.preventDefault();
+        return;
+      }
       if (
         shouldPreventStageKeyDefault(event.code, {
           codexOpen,
