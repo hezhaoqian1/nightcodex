@@ -65,8 +65,8 @@ describe('CodexDataset static validation', () => {
     expect(result.ok).toBe(true);
     expect(result.summary.speciesCount).toBe(48);
     expect(result.summary.skillCount).toBe(108);
-    expect(result.summary.relicCount).toBe(72);
-    expect(result.summary.affixCount).toBe(72);
+    expect(result.summary.relicCount).toBe(84);
+    expect(result.summary.affixCount).toBe(84);
     expect(result.summary.encounterCount).toBe(96);
     expect(result.summary.maxFloor).toBe(5);
   });
@@ -1470,13 +1470,13 @@ describe('CodexDataset static validation', () => {
   });
 
   // =========================================================================
-  // Batch 5A + 5C-1 Relics & Affixes Expansion (50 -> 60 -> 72) Guardrails
+  // Batch 5A + 5C-1 + 5D-1 Relics & Affixes Expansion (50 -> 60 -> 72 -> 84) Guardrails
   // =========================================================================
-  it('enforces Batch 5A & 5C-1 72-relic / 72-affix structural, skill-citation, collision, rounding-parity, and copy-hygiene invariants', () => {
-    expect(CODEX_DATASET.relics).toHaveLength(72);
-    expect(CODEX_DATASET.affixes).toHaveLength(72);
+  it('enforces Batch 5A, 5C-1 & 5D-1 84-relic / 84-affix structural, skill-citation, collision, rounding-parity, and copy-hygiene invariants', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(84);
+    expect(CODEX_DATASET.affixes).toHaveLength(84);
 
-    // 1. Exact 6-affix parity across all 7 statuses (6 x 7 = 42 status affixes + 30 stat/guard/bond = 72)
+    // 1. Exact 7-affix parity across all 7 statuses (7 x 7 = 49 status affixes + 35 stat/guard/bond = 84)
     const statusCounts = new Map<string, number>();
     for (const af of CODEX_DATASET.affixes) {
       if (af.bonusStatus !== undefined) {
@@ -1484,7 +1484,7 @@ describe('CodexDataset static validation', () => {
       }
     }
     for (const st of ['corrode', 'seal', 'echo', 'ember', 'weakness', 'vulnerable', 'charge_lock'] as const) {
-      expect(statusCounts.get(st), `Status ${st} must have exact 6-affix parity`).toBe(6);
+      expect(statusCounts.get(st), `Status ${st} must have exact 7-affix parity`).toBe(7);
     }
 
     // 2. Zero affix name collisions against all 72 affixes and all 48 species names / 2-char prefixes
@@ -1900,13 +1900,13 @@ describe('CodexDataset static validation', () => {
   });
 
   // =========================================================================
-  // Batch 5C-1 Relics & Affixes Expansion (60 -> 72) Guardrails
+  // Batch 5C-1 & 5D-1 Relics & Affixes Expansion (60 -> 72 -> 84) Guardrails
   // =========================================================================
-  it('enforces Batch 5C-1 72-relic / 72-affix uniqueness, exact integer bp, drawback floors, copy-math, 72x72 affix non-dominance, and 3456/3456 rounding parity', () => {
-    expect(CODEX_DATASET.relics).toHaveLength(72);
-    expect(CODEX_DATASET.affixes).toHaveLength(72);
+  it('enforces Batch 5C-1 & 5D-1 84-relic / 84-affix uniqueness, exact integer bp, drawback floors, copy-math, 84x84 affix non-dominance, and 4032/4032 rounding parity', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(84);
+    expect(CODEX_DATASET.affixes).toHaveLength(84);
 
-    // 1. Category & rarity totals (relics: 40 combat / 17 dungeon / 15 bond; 27C / 25U / 20R; affixes: 27C / 25U / 20R)
+    // 1. Category & rarity totals (relics: 46 combat / 20 dungeon / 18 bond; 31C / 29U / 24R; affixes: 31C / 29U / 24R)
     const countBy = <T>(items: readonly T[], fn: (x: T) => string): Record<string, number> => {
       const out: Record<string, number> = {};
       for (const item of items) {
@@ -1915,11 +1915,11 @@ describe('CodexDataset static validation', () => {
       }
       return out;
     };
-    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 40, dungeon: 17, bond: 15 });
-    expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 27, uncommon: 25, rare: 20 });
-    expect(countBy(CODEX_DATASET.affixes, (a) => a.rarity)).toEqual({ common: 27, uncommon: 25, rare: 20 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 46, dungeon: 20, bond: 18 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 31, uncommon: 29, rare: 24 });
+    expect(countBy(CODEX_DATASET.affixes, (a) => a.rarity)).toEqual({ common: 31, uncommon: 29, rare: 24 });
 
-    // 2. 72/72 globally unique relic mechanic signatures
+    // 2. 84/84 globally unique relic mechanic signatures
     const relicSigs = new Set<string>();
     for (const r of CODEX_DATASET.relics) {
       const sig = [
@@ -1935,12 +1935,12 @@ describe('CodexDataset static validation', () => {
       expect(relicSigs.has(sig), `Duplicate relic signature on ${r.id}: ${sig}`).toBe(false);
       relicSigs.add(sig);
     }
-    expect(relicSigs.size).toBe(72);
+    expect(relicSigs.size).toBe(84);
 
-    // 3. Batch 5C-1 (+12 relics, indices 60..71): exact integer basis points, drawback floors, and copy-math verbatim check
-    const batch5c1Relics = CODEX_DATASET.relics.slice(60);
-    expect(batch5c1Relics).toHaveLength(12);
-    for (const r of batch5c1Relics) {
+    // 3. Batch 5C-1 & 5D-1 (+24 relics, indices 60..83): exact integer basis points, drawback floors, and copy-math verbatim check
+    const expandedRelics = CODEX_DATASET.relics.slice(60);
+    expect(expandedRelics).toHaveLength(24);
+    for (const r of expandedRelics) {
       for (const [role, mod] of [
         ['benefit', r.benefit],
         ['drawback', r.drawback],
@@ -1966,7 +1966,9 @@ describe('CodexDataset static validation', () => {
             ? fmtPct(1 - r.benefit.value)
             : r.benefit.type === 'bond_rate_bonus' || r.benefit.type === 'heal_between_floors'
               ? fmtPct(r.benefit.value)
-              : `+${String(r.benefit.value)}`;
+              : r.benefit.type === 'start_shield'
+                ? `${String(r.benefit.value)} 点`
+                : `+${String(r.benefit.value)}`;
       expect(r.benefitText, `${r.id}.benefitText must cite ${expectedBenefitToken}`).toContain(expectedBenefitToken);
       const expectedDrawbackToken =
         r.drawback.type === 'max_hp_mult' || r.drawback.type === 'damage_mult'
@@ -1979,11 +1981,14 @@ describe('CodexDataset static validation', () => {
       expect(r.drawbackText, `${r.id}.drawbackText must cite ${expectedDrawbackToken}`).toContain(expectedDrawbackToken);
     }
 
-    // 4. Cited skill accuracy for Batch 5C-1 bond relics (relic_seal_signet, relic_ember_tassel, relic_incense_censer)
+    // 4. Cited skill accuracy for Batch 5C-1 & 5D-1 bond relics
     const skillByName = new Map(CODEX_DATASET.skills.map((s) => [s.name, s]));
     for (const [relicId, expectedClan] of [
       ['relic_seal_signet', 'seal'],
       ['relic_ember_tassel', 'ember'],
+      ['relic_silk_clasp', 'echo'],
+      ['relic_blight_sash', 'corrode'],
+      ['relic_chime_cord', 'echo'],
     ] as const) {
       const relic = CODEX_DATASET.relics.find((r) => r.id === relicId)!;
       const cited = [...relic.benefitText.matchAll(/「([^」]+)」/g)]
@@ -2049,7 +2054,7 @@ describe('CodexDataset static validation', () => {
         if (allGe && someGt) dominatedAffixes.push(`${a.id} > ${b.id}`);
       }
     }
-    expect(dominatedAffixes, 'Zero strict dominance across all 72x72 affixes').toEqual([]);
+    expect(dominatedAffixes, 'Zero strict dominance across all 84x84 affixes').toEqual([]);
 
     const packAffixById = new Map(CONTENT_PACK.affixes.map((a) => [a.id, a]));
     const applyBp = (base: number, bp: number, minVal: number): number =>
@@ -2075,9 +2080,9 @@ describe('CodexDataset static validation', () => {
         }
       }
     }
-    expect(roundDiffs, 'Zero 72x48 = 3456 affix stat rounding differences between sim.ts and src/sim').toEqual([]);
+    expect(roundDiffs, 'Zero 84x48 = 4032 affix stat rounding differences between sim.ts and src/sim').toEqual([]);
 
-    // 6. Zero sign-cancellation conflicts and 72/72 unique affix names across all 72 affixes
+    // 6. Zero sign-cancellation conflicts and 84/84 unique affix names across all 84 affixes
     const seenAffixNames = new Set<string>();
     const signConflicts: string[] = [];
     for (const af of CODEX_DATASET.affixes) {
@@ -2089,7 +2094,33 @@ describe('CodexDataset static validation', () => {
         if (flat * pct < 0) signConflicts.push(`${af.id}.${stat}:flat=${String(flat)},pct=${String(pct)}`);
       }
     }
-    expect(signConflicts, 'Zero opposite-sign flat/pct stat conflicts across all 72 affixes').toEqual([]);
+    expect(signConflicts, 'Zero opposite-sign flat/pct stat conflicts across all 84 affixes').toEqual([]);
+  });
+
+  it('prevents Batch 5D-1 relic/affix copy regressions (zero English stat abbrs, detonate exemption on damage_mult drawback, and element synergyTags completeness)', () => {
+    const batch5d1Relics = CODEX_DATASET.relics.slice(72);
+    const batch5d1Affixes = CODEX_DATASET.affixes.slice(72);
+    expect(batch5d1Relics).toHaveLength(12);
+    expect(batch5d1Affixes).toHaveLength(12);
+
+    const abbrHits: string[] = [];
+    for (const r of batch5d1Relics) {
+      const txt = `${r.name}|${r.benefitText}|${r.drawbackText}|${r.lore}`;
+      if (/\b(?:HP|ATK|DEF|SPD)\b/.test(txt)) abbrHits.push(`relic:${r.id}`);
+      if (r.drawback.type === 'damage_mult') {
+        expect(r.drawbackText, `${r.id} direct-damage drawback must note 引爆结算不受此减成`).toContain('引爆结算不受此减成');
+      }
+      if (r.benefit.element !== undefined) {
+        expect(r.synergyTags, `${r.id} element relic must tag all 4 clans`).toEqual(
+          expect.arrayContaining(['corrode', 'seal', 'echo', 'ember', r.benefit.element]),
+        );
+      }
+    }
+    for (const af of batch5d1Affixes) {
+      const txt = `${af.name}|${af.description}`;
+      if (/\b(?:HP|ATK|DEF|SPD)\b/.test(txt)) abbrHits.push(`affix:${af.id}`);
+    }
+    expect(abbrHits, 'Batch 5D-1 player-facing copy must not contain English HP/ATK/DEF/SPD').toEqual([]);
   });
 
   it('prevents R16 5-category audit copy regressions (P2-1 zero 破防 slang and zero HP/ATK/DEF/SPD abbreviations in species player copy)', () => {
