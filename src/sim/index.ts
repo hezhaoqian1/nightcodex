@@ -104,6 +104,8 @@ export type {
   ContentPack,
   CreatureBaseStats,
   CreatureInstance,
+  DifficultyDef,
+  DifficultyId,
   Direction,
   DungeonFloor,
   DungeonRelicMod,
@@ -149,6 +151,9 @@ export type {
   StatusEffectState,
   TileKind,
   TriggeredEffect,
+  UnlockCondition,
+  UnlockReward,
+  UnlockRuleDef,
   WuXingRelation,
 } from './types';
 

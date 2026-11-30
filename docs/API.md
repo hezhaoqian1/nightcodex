@@ -288,4 +288,27 @@ All relic, creature affix, and carried codex bonuses execute inside pure integer
   - Shrine pickup & `dungeonMod`: `modify_max_hp_bp` applies once on shrine claim (clamping living `hp >= 1` and preserving fainted `0`); `visionRadiusDelta` recomputes FOV immediately (`3..10` tiles, base `7`) and persists across `descend`; `floorHostilityDelta` applies on `descend` without double-counting relics that also declare `on_battle_start modify_hostility`.
 - **Creature Affix Hooks**: `AffixStatMod` (`maxHpBp`, `atkBp`, `defBp`, `hpFlat`, `atkFlat`, `defFlat`, `spdFlat`) applies on starter creation; `pactBonusBp` applies while the beast is active; `on_battle_start add_shield` and `on_hit apply_status`/`apply_weakness` (honoring true per-unit per-battle `oncePerBattle` across turns, bench switch-ins, and active+passive casts via `BattleState.triggeredOnceKeys`) fire automatically during battle.
 
+---
+
+## 9. Hub & Meta Progression Contract v1.4 (M3)
+
+### Architectural Separation
+- **`RunState`** stays a pure, deterministic single-expedition state machine (`RunPhase = 'explore' | 'battle' | 'reward' | 'gameover' | 'victory'`). No `'base_camp'` phase or display prose enters `RunState`.
+- **Hub state & unlocks** live in `src/save/storage.ts` (and `src/save/progression.ts`), persisted in `nightcodex.meta.v1` at **`META_SCHEMA_VERSION = 2`** with **lossless automatic v1 → v2 migration** and anti-tamper hash + unlock derivation checks.
+- **Presentation (`mon-ui`)** hosts `ScreenPhase = 'base_camp' | RunPhase`, reads `MetaProgress` + `evaluateMetaProgress(meta, CONTENT_PACK)`, mutates selection strictly through `updateHubSelection()`, launches runs via `createRun(seed, buildHubRunLoadout(...))`, and settles terminal runs via `settleRunToMeta()` / `commitSettledRunToStorage()`.
+
+### Content Authoring Contract (`ContentPack` optional additive fields)
+Import types strictly from `../sim/index`:
+- `ContentPack.defaultStarterSpeciesIds?: readonly string[]` (defaults to `['echo_eave', 'corrode_moss', 'ember_candle']`).
+- `ContentPack.difficulties?: readonly DifficultyDef[]`: `{ id, order, name, description, enemyScaleBp, enemyExtraShield?, floorHostilityStart?, maxFloors?, badgeLabel? }` (`'standard'` MUST have `enemyScaleBp: 10000`, `enemyExtraShield: 0`, `floorHostilityStart: 0`).
+- `ContentPack.unlockRules?: readonly UnlockRuleDef[]`: `{ id, order, reward: UnlockReward, condition: UnlockCondition, title, conditionLabel, detail? }`.
+  - `UnlockCondition`: `'default' | 'bound_species' | 'codex_bound_count' | 'clan_bound_count' | 'clan_complete' | 'reach_floor' | 'runs_completed'`.
+  - `UnlockReward`: `'starter_species' | 'starting_relic' | 'difficulty'`.
+
+### Sim Loadout & RunState Additive Fields (`src/sim/types.ts`)
+- `Loadout.startingRelicIds?: readonly string[]`: Optional unlocked starting relics granted on Floor 1 (activates `modify_max_hp_bp` and `visionRadiusDelta` immediately and persists across `'restart'`).
+- `Loadout.difficultyId?: string`: Optional difficulty ID (defaults to `'standard'`). Non-standard difficulties scale battle enemies via pure integer `enemyScaleBp`, add `enemyExtraShield`, and initialize `floorHostility` with `floorHostilityStart` across Floor 1, `'descend'`, and `'restart'`.
+- `RunState.difficultyId?: string` & `RunState.startingRelicIds?: readonly string[]`: Omitted when `'standard'` / empty so standard runs maintain 100% identical `stateHash`.
+
+
 
