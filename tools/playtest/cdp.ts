@@ -1,11 +1,65 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 
 export const DEFAULT_CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-export const DEFAULT_TMP_ROOT = 'D:\\learn-data\\.tmp';
 export const DEFAULT_VITE_PORT = 16788;
+
+export function resolveTmpRoot(): string {
+  const envRoot = process.env.PLAYTEST_TMP_ROOT?.trim();
+  if (envRoot !== undefined && envRoot.length > 0) {
+    return path.resolve(envRoot);
+  }
+  const preferredRoot = 'D:\\learn-data';
+  if (fs.existsSync(preferredRoot)) {
+    return path.join(preferredRoot, '.tmp');
+  }
+  return os.tmpdir();
+}
+
+export const DEFAULT_TMP_ROOT = resolveTmpRoot();
+
+export interface PlaytestEnvironmentInfo {
+  readonly gitSha: string;
+  readonly chromeVersion: string;
+  readonly gpuDisabled: boolean;
+  readonly rendererMode: 'software-60hz' | 'hardware-gpu';
+  readonly viewport: string;
+  readonly devicePixelRatio: number;
+}
+
+export function resolvePlaytestEnvironment(options: {
+  readonly repoRoot: string;
+  readonly chromeVersion: string;
+  readonly gpuDisabled: boolean;
+  readonly viewport?: string;
+  readonly devicePixelRatio?: number;
+}): PlaytestEnvironmentInfo {
+  let gitSha = 'unknown';
+  try {
+    const out = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+      cwd: options.repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    }).trim();
+    if (out.length > 0) {
+      gitSha = out;
+    }
+  } catch {
+    gitSha = 'unknown';
+  }
+  return {
+    gitSha,
+    chromeVersion: options.chromeVersion.trim().length > 0 ? options.chromeVersion.trim() : 'unknown',
+    gpuDisabled: options.gpuDisabled,
+    rendererMode: options.gpuDisabled ? 'software-60hz' : 'hardware-gpu',
+    viewport: options.viewport ?? '1280x720',
+    devicePixelRatio: options.devicePixelRatio ?? 1,
+  };
+}
 
 export interface ViteServerHandle {
   readonly url: string;
@@ -17,6 +71,8 @@ export interface ViteServerHandle {
 export interface ManagedChromeHandle {
   readonly wsUrl: string;
   readonly debugPort: number;
+  readonly chromeVersion: string;
+  readonly gpuDisabled: boolean;
   readonly profileDir: string;
   readonly pid: number | undefined;
   readonly browser: CdpBrowserClient;
@@ -374,6 +430,7 @@ export class CdpBrowserClient {
   private closed = false;
   private readonly pending = new Map<number, PendingCommand>();
   private readonly listeners = new Map<string, Set<CdpEventListener>>();
+  private readonly closeListeners = new Set<() => void>();
 
   private constructor(ws: WebSocket) {
     this.ws = ws;
@@ -416,13 +473,36 @@ export class CdpBrowserClient {
     });
 
     this.ws.addEventListener('close', () => {
-      this.closed = true;
-      for (const [id, entry] of this.pending.entries()) {
-        clearTimeout(entry.timer);
-        entry.reject(new Error(`CDP socket closed while awaiting ${entry.method}`));
-        this.pending.delete(id);
-      }
+      this.handleSocketClosed();
     });
+  }
+
+  private handleSocketClosed(): void {
+    this.closed = true;
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(`CDP socket closed while awaiting ${entry.method}`));
+      this.pending.delete(id);
+    }
+    this.listeners.clear();
+    if (this.closeListeners.size > 0) {
+      const callbacks = [...this.closeListeners];
+      this.closeListeners.clear();
+      for (const cb of callbacks) {
+        cb();
+      }
+    }
+  }
+
+  public onClose(listener: () => void): () => void {
+    if (this.closed) {
+      queueMicrotask(listener);
+      return () => {};
+    }
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
   }
 
   public static async connect(
@@ -591,12 +671,7 @@ export class CdpBrowserClient {
   }
 
   public closeSocket(): void {
-    this.closed = true;
-    for (const [id, entry] of this.pending.entries()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error(`CDP socket closed while awaiting ${entry.method}`));
-      this.pending.delete(id);
-    }
+    this.handleSocketClosed();
     try {
       this.ws.close();
     } catch {
@@ -802,8 +877,13 @@ export class CdpPage {
         }
       };
     });
+    // Prevent unhandled rejection if Page.navigate fails before awaiting loadPromise.
+    loadPromise.catch(() => {});
     const unsub = this.on('Page.loadEventFired', () => {
       onLoadResolve?.();
+    });
+    const unsubClose = this.browser.onClose(() => {
+      onTimeoutReject?.(new Error(`CDP socket closed while awaiting loadEventFired on ${url}`));
     });
     try {
       const navRes = await this.send('Page.navigate', { url }, timeoutMs);
@@ -821,6 +901,7 @@ export class CdpPage {
         clearTimeout(timer);
         timer = null;
       }
+      unsubClose();
       unsub();
     }
   }
@@ -844,8 +925,12 @@ export class CdpPage {
         }
       };
     });
+    loadPromise.catch(() => {});
     const unsub = this.on('Page.loadEventFired', () => {
       onLoadResolve?.();
+    });
+    const unsubClose = this.browser.onClose(() => {
+      onTimeoutReject?.(new Error('CDP socket closed while awaiting loadEventFired after Page.reload'));
     });
     try {
       await this.send('Page.reload', { ignoreCache: false }, timeoutMs);
@@ -860,6 +945,7 @@ export class CdpPage {
         clearTimeout(timer);
         timer = null;
       }
+      unsubClose();
       unsub();
     }
   }
@@ -930,15 +1016,19 @@ export class CdpPage {
     );
   }
 
+  public async moveMouseTo(x: number, y: number): Promise<void> {
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: Math.round(x),
+      y: Math.round(y),
+      button: 'none',
+    });
+  }
+
   public async clickAt(x: number, y: number): Promise<void> {
     const cx = Math.round(x);
     const cy = Math.round(y);
-    await this.send('Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      x: cx,
-      y: cy,
-      button: 'none',
-    });
+    await this.moveMouseTo(cx, cy);
     await this.send('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x: cx,
@@ -1021,6 +1111,7 @@ export class CdpPage {
 export async function launchManagedChrome(options?: {
   readonly chromePath?: string;
   readonly tmpRoot?: string;
+  readonly disableGpu?: boolean;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<ManagedChromeHandle> {
@@ -1031,7 +1122,8 @@ export async function launchManagedChrome(options?: {
   if (options?.signal?.aborted) {
     throw new Error('Chrome launch aborted before spawn');
   }
-  const tmpRoot = options?.tmpRoot ?? DEFAULT_TMP_ROOT;
+  const tmpRoot = options?.tmpRoot ?? resolveTmpRoot();
+  const disableGpu = options?.disableGpu ?? true;
   const timeoutMs = options?.timeoutMs ?? 20000;
 
   fs.mkdirSync(tmpRoot, { recursive: true });
@@ -1042,8 +1134,8 @@ export async function launchManagedChrome(options?: {
   const args = [
     '--headless=new',
     // Decouple headless BeginFrame from non-60Hz Windows host displays (e.g. 24Hz RTX/virtual monitors)
-    // so software compositor runs at canonical 60Hz (~16.7ms). Nightcodex uses Phaser.CANVAS (2D).
-    '--disable-gpu',
+    // so software compositor runs at canonical 60Hz (~16.7ms) unless --gpu is explicitly requested.
+    ...(disableGpu ? ['--disable-gpu'] : []),
     '--remote-debugging-port=0',
     `--user-data-dir=${profileDir}`,
     '--window-size=1280,720',
@@ -1179,6 +1271,26 @@ export async function launchManagedChrome(options?: {
 
     const parsedUrl = new URL(discoveredWsUrl);
     const debugPort = Number.parseInt(parsedUrl.port, 10);
+    let chromeVersion = 'unknown';
+    if (Number.isInteger(debugPort) && debugPort > 0) {
+      try {
+        const versionSignal =
+          options?.signal !== undefined
+            ? AbortSignal.any([AbortSignal.timeout(2000), options.signal])
+            : AbortSignal.timeout(2000);
+        const versionRes = await fetch(`http://127.0.0.1:${debugPort}/json/version`, {
+          signal: versionSignal,
+        });
+        if (versionRes.ok) {
+          const versionJson = (await versionRes.json()) as { readonly Browser?: unknown };
+          if (typeof versionJson.Browser === 'string' && versionJson.Browser.trim().length > 0) {
+            chromeVersion = versionJson.Browser.trim();
+          }
+        }
+      } catch {
+        // Fallback to 'unknown' if /json/version is unavailable.
+      }
+    }
     browserClient = await CdpBrowserClient.connect(discoveredWsUrl, 10000, options?.signal);
 
     if (options?.signal?.aborted) {
@@ -1188,6 +1300,8 @@ export async function launchManagedChrome(options?: {
     return {
       wsUrl: discoveredWsUrl,
       debugPort,
+      chromeVersion,
+      gpuDisabled: disableGpu,
       profileDir,
       pid: child.pid,
       browser: browserClient,

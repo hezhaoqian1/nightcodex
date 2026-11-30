@@ -464,33 +464,44 @@ interface SkillPactSetupInfo {
   readonly isZeroResourceCost: boolean;
 }
 
-function getSkillPactSetupInfo(def: SkillDef | undefined): SkillPactSetupInfo {
+function getSkillPactSetupInfo(
+  def: SkillDef | undefined,
+  actor?: CreatureInstance,
+  target?: CreatureInstance,
+): SkillPactSetupInfo {
   if (def === undefined) {
     return { weaknessStacks: 0, calmDelta: 0, isZeroDamage: false, isZeroResourceCost: false };
   }
-  let weaknessStacks = def.weaknessStacks ?? 0;
+  let weaknessStacks = 0;
   let calmDelta = 0;
   let hasDamage = def.effect === 'damage' || (def.basePower ?? 0) > 0;
-  if (def.effects !== undefined) {
-    let effWeak = 0;
+  if (def.effects !== undefined && def.effects.length > 0) {
     for (const eff of def.effects) {
       if (
         eff.kind === 'apply_status' &&
         eff.statusId === 'weakness' &&
         (eff.target === 'target' || eff.target === 'enemy_all')
       ) {
-        effWeak += eff.stacks;
+        weaknessStacks += eff.stacks;
+      } else if (eff.kind === 'detonate_status') {
+        if (eff.bonusEffect !== 'shield') {
+          hasDamage = true;
+        }
+        if (eff.bonusEffect === 'weakness') {
+          const holder = eff.from === 'self' ? actor : target;
+          const stacks = getStatusStacks(holder, eff.statusId);
+          if (stacks > 0) {
+            weaknessStacks += Math.min(3, stacks);
+          }
+        }
       } else if (eff.kind === 'calm_hostility' && eff.delta < 0) {
         calmDelta += Math.abs(eff.delta);
       } else if (eff.kind === 'damage') {
         hasDamage = true;
-      } else if (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield') {
-        hasDamage = true;
       }
     }
-    if (effWeak > weaknessStacks) {
-      weaknessStacks = effWeak;
-    }
+  } else {
+    weaknessStacks = def.weaknessStacks ?? 0;
   }
   const isZeroResourceCost = def.cost.type === 'none' || def.cost.type === 'cooldown';
   return {
@@ -499,6 +510,76 @@ function getSkillPactSetupInfo(def: SkillDef | undefined): SkillPactSetupInfo {
     isZeroDamage: !hasDamage,
     isZeroResourceCost,
   };
+}
+
+function skillDealsDirectHit(def: SkillDef | undefined): boolean {
+  if (def === undefined) {
+    return true;
+  }
+  if (
+    def.trigger === 'on_break' ||
+    def.trigger === 'on_hit' ||
+    def.target === 'self' ||
+    def.target === 'ally_all' ||
+    def.target === 'ally_active'
+  ) {
+    return false;
+  }
+  // In src/sim/battle/effects.ts, ONLY `damage` and non-shield `detonate_status` call
+  // `applyHitToOpponent` -> increment `enemyAdvantageHitsByUid`; `strip_shield` does NOT.
+  return def.effects !== undefined && def.effects.length > 0
+    ? def.effects.some(
+        (e) =>
+          e.kind === 'damage' ||
+          (e.kind === 'detonate_status' && e.bonusEffect !== 'shield'),
+      )
+    : def.effect === 'damage';
+}
+
+function canPartySatisfyAdvantageHits(
+  partyMembers: readonly CreatureInstance[],
+  enemyElement: Element,
+): boolean {
+  for (const member of partyMembers) {
+    if (member.hp <= 0) {
+      continue;
+    }
+    if (member.skillIds.length === 0) {
+      if (getWuXingMatchup(member.element, enemyElement) === 'advantage') {
+        return true;
+      }
+      continue;
+    }
+    for (const skillId of member.skillIds) {
+      const def = SKILL_BY_ID.get(skillId);
+      const el = def?.element ?? member.element;
+      if (getWuXingMatchup(el, enemyElement) !== 'advantage') {
+        continue;
+      }
+      if (skillDealsDirectHit(def)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isEnemyPactConditionAchievable(
+  state: RunState,
+  enemy: CreatureInstance,
+  factors: PactFactors,
+): boolean {
+  if (factors.conditionMet) {
+    return true;
+  }
+  const cond = factors.bondCondition;
+  if (cond === null || cond.kind === 'none') {
+    return true;
+  }
+  if (cond.kind === 'advantage_hits') {
+    return canPartySatisfyAdvantageHits(state.party.members, enemy.element);
+  }
+  return true;
 }
 
 function isSkillOffCooldown(
@@ -514,7 +595,12 @@ function findBenchPactSetupMember(
   state: RunState,
   battle: BattleState,
   target: CreatureInstance,
+  targetPactFactors: PactFactors,
+  selectedTargetIndex: number,
+  hasManualTargetSelection: boolean,
 ): number {
+  const backLivingIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'back');
+  const backLiving = backLivingIdx >= 0 ? battle.enemies[backLivingIdx] : undefined;
   let bestIdx = -1;
   let bestScore = -Infinity;
   for (let i = 0; i < state.party.members.length; i += 1) {
@@ -535,17 +621,28 @@ function findBenchPactSetupMember(
     }
     let bestSkillBoost = 0;
     for (const slot of getActiveSkillSlots(member)) {
-      const info = getSkillPactSetupInfo(slot.def);
+      const usesBackAuto =
+        !hasManualTargetSelection && slot.rowTarget === 'back' && backLiving !== undefined;
+      const hitsSelectedTarget =
+        !usesBackAuto || backLivingIdx === selectedTargetIndex || slot.def?.target === 'enemy_all';
+      if (!hitsSelectedTarget) {
+        continue;
+      }
+      const info = getSkillPactSetupInfo(slot.def, member, target);
       if (!info.isZeroResourceCost) {
         continue;
       }
-      if (info.weaknessStacks <= 0 && info.calmDelta <= 0) {
+      const effectiveWeakness =
+        target.weakness < 4 ? Math.min(info.weaknessStacks, 4 - target.weakness) : 0;
+      const effectiveCalm =
+        targetPactFactors.hostility > 0 ? Math.min(info.calmDelta, targetPactFactors.hostility) : 0;
+      if (effectiveWeakness <= 0 && effectiveCalm <= 0) {
         continue;
       }
       if (!isSkillOffCooldown(battle, member, slot.skillId)) {
         continue;
       }
-      const boost = info.weaknessStacks * 800 + info.calmDelta * 50 + (info.isZeroDamage ? 300 : 0);
+      const boost = effectiveWeakness * 800 + effectiveCalm * 50 + (info.isZeroDamage ? 300 : 0);
       if (boost > bestSkillBoost) {
         bestSkillBoost = boost;
       }
@@ -625,7 +722,8 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   }
 
   // 2. [Tab] target switching (mirrors ExploreScene.cycleBattleTarget 1:1):
-  // If current target is already bound in Codex and another living enemy is unbound, cycle to it.
+  // Switch to an unbound capturable living enemy when current target is already bound in Codex
+  // OR has an unachievable `advantage_hits` bond condition (no living party member has the counter element).
   const prefixKeys: string[] = [];
   const livingIndices: number[] = [];
   for (let i = 0; i < battle.enemies.length; i += 1) {
@@ -637,13 +735,29 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     const curTarget = battle.enemies[selectedTargetIndex];
     const curAlreadyPacted =
       curTarget !== undefined && (state.codex.entries[curTarget.speciesId]?.pactedCount ?? 0) > 0;
-    if (curAlreadyPacted) {
+    const curFactors =
+      curTarget !== undefined && curTarget.hp > 0
+        ? computeEffectivePactFactorsForTarget(state, selectedTargetIndex)
+        : null;
+    const curUnachievableAdvantage =
+      curTarget !== undefined &&
+      curFactors !== null &&
+      !curAlreadyPacted &&
+      !curFactors.conditionMet &&
+      curFactors.bondCondition?.kind === 'advantage_hits' &&
+      !canPartySatisfyAdvantageHits(state.party.members, curTarget.element);
+
+    if (curAlreadyPacted || curUnachievableAdvantage) {
       const unboundIdx = livingIndices.find((idx) => {
         if (idx === selectedTargetIndex) {
           return false;
         }
         const foe = battle.enemies[idx];
-        return foe !== undefined && (state.codex.entries[foe.speciesId]?.pactedCount ?? 0) === 0;
+        if (foe === undefined || (state.codex.entries[foe.speciesId]?.pactedCount ?? 0) > 0) {
+          return false;
+        }
+        const foeFactors = computeEffectivePactFactorsForTarget(state, idx);
+        return isEnemyPactConditionAchievable(state, foe, foeFactors);
       });
       if (unboundIdx !== undefined) {
         const curPos = livingIndices.indexOf(selectedTargetIndex);
@@ -669,6 +783,8 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       ? computeEffectivePactFactorsForTarget(state, selectedTargetIndex)
       : battle.pactFactors;
   const activeHpRatio = active.hp / Math.max(1, active.maxHp);
+  const backLivingIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'back');
+  const backLiving = backLivingIdx >= 0 ? battle.enemies[backLivingIdx] : undefined;
 
   // Pre-evaluate active skills once so pact evaluation, bench setup switch, and skill selection stay aligned.
   const activeSlots = getActiveSkillSlots(active);
@@ -682,13 +798,19 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       continue;
     }
     castableSlots.push({ slot, preview });
-    const info = getSkillPactSetupInfo(slot.def);
-    const boostsWeakness = info.weaknessStacks > 0 && (target?.weakness ?? 0) < 4;
-    const boostsCalm = info.calmDelta > 0 && targetPactFactors.hostility > 0;
-    if (boostsWeakness || boostsCalm) {
-      activeHasCastablePactSetup = true;
-      if (info.isZeroResourceCost) {
-        activeHasZeroCostSetup = true;
+    const usesBackAuto =
+      !mirror.hasManualTargetSelection && slot.rowTarget === 'back' && backLiving !== undefined;
+    const hitsSelectedTarget =
+      !usesBackAuto || backLivingIdx === selectedTargetIndex || slot.def?.target === 'enemy_all';
+    if (hitsSelectedTarget) {
+      const info = getSkillPactSetupInfo(slot.def, active, target);
+      const boostsWeakness = info.weaknessStacks > 0 && (target?.weakness ?? 0) < 4;
+      const boostsCalm = info.calmDelta > 0 && targetPactFactors.hostility > 0;
+      if (boostsWeakness || boostsCalm) {
+        activeHasCastablePactSetup = true;
+        if (info.isZeroResourceCost) {
+          activeHasZeroCostSetup = true;
+        }
       }
     }
   }
@@ -709,7 +831,14 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     !activeHasZeroCostSetup &&
     (target.weakness < 2 || targetPactFactors.hostility > 10)
   ) {
-    setupBenchIdx = findBenchPactSetupMember(state, battle, target);
+    setupBenchIdx = findBenchPactSetupMember(
+      state,
+      battle,
+      target,
+      targetPactFactors,
+      selectedTargetIndex,
+      mirror.hasManualTargetSelection,
+    );
   }
 
   // 3. Pact evaluation (aligned 1:1 with ExploreScene.requestAttemptPact targeting selectedTargetIndex).
@@ -805,8 +934,6 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   }
 
   // 6. Pick best legal active skill (KeyJ / KeyK / KeyL).
-  const backLivingIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'back');
-  const backLiving = backLivingIdx >= 0 ? battle.enemies[backLivingIdx] : undefined;
   const livingCount = livingIndices.length;
 
   let bestSlot: ActiveSkillSlot | null = null;
@@ -843,7 +970,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
           effTargetIdx === selectedTargetIndex
             ? targetPactFactors
             : computeEffectivePactFactorsForTarget(state, effTargetIdx);
-        const setup = getSkillPactSetupInfo(def);
+        const setup = getSkillPactSetupInfo(def, active, effTarget);
 
         // Score weakness/calm pact setup whenever unbound foe has chanceBp < 6500 (not gated on !conditionMet).
         if (effFactors.chanceBp < 6500) {
@@ -869,7 +996,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
             score += 70;
           } else if (cond.kind === 'shield_broken' && effTarget.shield > 0 && hasStrip) {
             score += 75;
-          } else if (cond.kind === 'advantage_hits' && rel === 'advantage') {
+          } else if (cond.kind === 'advantage_hits' && rel === 'advantage' && skillDealsDirectHit(def)) {
             score += 80;
           } else if (cond.kind === 'hp_below_pct') {
             const reqPct = Math.max(1, Math.min(99, Math.floor(cond.value ?? 50)));
@@ -1114,7 +1241,7 @@ export function chooseBestShrineOptionIndex(
               if (eff.op.value > 0) score += Math.round((eff.op.value / 100) * 1.0);
               break;
             case 'modify_pact_bp':
-              if (eff.op.value > 0) score += Math.round((eff.op.value / 100) * 0.7);
+              if (eff.op.value > 0) score += Math.round((eff.op.value / 100) * 1.15);
               break;
             case 'modify_hostility':
               if (eff.op.delta < 0) score += Math.round(Math.abs(eff.op.delta) * 0.5);
@@ -1122,10 +1249,36 @@ export function chooseBestShrineOptionIndex(
             case 'add_damage_bp':
               if (eff.op.value > 0) score += Math.min(14, Math.round((eff.op.value / 100) * 0.35));
               break;
+            case 'apply_weakness':
+              if (eff.op.target === 'enemy') {
+                const perStack = eff.hook === 'on_break' ? 11 : 14;
+                score += Math.max(1, eff.op.stacks) * perStack;
+              }
+              break;
+            case 'apply_status':
+              if (!(eff.op.target === 'self' && eff.op.statusId === 'charge_lock')) {
+                score += Math.max(1, eff.op.stacks) * 10;
+              }
+              break;
+            case 'modify_self_hp_cost_bp':
+              if (eff.op.value < 0) {
+                score += Math.round(Math.abs(eff.op.value) / 250);
+              }
+              break;
+            case 'modify_evade_cost_bp':
+              if (eff.op.value < 0) {
+                score += 12;
+              }
+              break;
             default:
               break;
           }
         }
+      }
+
+      const visionDelta = def.dungeonMod?.visionRadiusDelta ?? 0;
+      if (visionDelta !== 0) {
+        score += visionDelta * 12;
       }
 
       // Score ALL downside ops proportionally by severity.
@@ -1189,7 +1342,7 @@ export function chooseBestShrineOptionIndex(
       bestIdx = i;
     }
   }
-  return bestIdx;
+  return bestScore < 45 ? -1 : bestIdx;
 }
 
 function getPartyHealthSummary(state: RunState): {
@@ -1541,12 +1694,25 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
     for (const dir of DIRECTIONS) {
       let cur = approachSim.state;
       let straightCount = 0;
+      let overshootHazard = false;
       for (let k = 0; k < 6; k += 1) {
-        const res = simulateCleanMoves(cur, [dir]);
-        if (!res.ok) {
+        const prevPos = cur.dungeon.playerPos;
+        const next = stepShadow(cur, { type: 'move', dir });
+        const triggeredHazard =
+          next.phase !== 'explore' ||
+          next.pendingShrineOffer != null ||
+          next.pendingSanctuaryId != null;
+        if (triggeredHazard) {
+          overshootHazard = true;
           break;
         }
-        cur = res.state;
+        const movedDist =
+          Math.abs(next.dungeon.playerPos.x - prevPos.x) +
+          Math.abs(next.dungeon.playerPos.y - prevPos.y);
+        if (movedDist !== 1) {
+          break;
+        }
+        cur = next;
         straightCount += 1;
       }
       if (straightCount < 3) {
@@ -1576,8 +1742,9 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
 
       const score =
         Math.min(holdMaxTiles, 5) * 40 +
-        (holdMaxTiles >= 4 ? 35 : 0) +
+        (holdMaxTiles >= 4 ? 85 : 0) +
         (singleStepMoves.length === 1 ? 60 : 0) -
+        (overshootHazard ? 120 : 0) -
         cand.path.length * 4;
       if (score > bestScore) {
         bestScore = score;

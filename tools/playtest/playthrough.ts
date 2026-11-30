@@ -57,6 +57,21 @@ export interface BattleLogEntry {
   readonly pactedSpeciesId: string | null;
 }
 
+export interface ReloadSegmentMetrics {
+  readonly frames: number;
+  readonly maxFrameMs: number;
+  readonly bootMaxFrameMs: number;
+  readonly gameplayLongTasks: number;
+  readonly bootLongTasks: number;
+}
+
+export interface BattleEntryValidationTarget {
+  readonly runLabel: string;
+  readonly motion: MotionPreset;
+  readonly battleEntries: readonly BattleEntryMetric[];
+  readonly framePacing?: Pick<FramePacingSummary, 'medianMs'>;
+}
+
 export interface PlaythroughSummary {
   readonly seed: number;
   readonly runLabel: string;
@@ -90,6 +105,10 @@ export interface PlaythroughSummary {
   readonly battleEntryMaxFrameMs: number;
   readonly battleEntryFramesOver33ms: number;
   readonly battleEntryFramesOver50ms: number;
+  readonly reloadSegments?: {
+    readonly preReload: ReloadSegmentMetrics;
+    readonly postReload: ReloadSegmentMetrics;
+  };
   readonly errors: readonly BrowserErrorEvent[];
   readonly warnings: readonly BrowserErrorEvent[];
   readonly desyncErrors: readonly string[];
@@ -101,6 +120,7 @@ export interface MidRunReloadContext {
   readonly shadow: RunState;
   readonly trigger: 'battle_exit' | 'floor_descend';
   readonly actionsTaken: number;
+  readonly capturePreReloadSegment: () => Promise<void>;
 }
 
 export interface MidRunReloadHookResult {
@@ -123,6 +143,7 @@ export interface PlayRunOnPageOptions {
   readonly screenshotsDir: string | null;
   readonly initialCdpErrorOffset?: number;
   readonly initialCdpWarningOffset?: number;
+  readonly initialProbeErrorOffset?: number;
   readonly midRunReloadOnce?: (ctx: MidRunReloadContext) => Promise<MidRunReloadHookResult>;
 }
 
@@ -291,6 +312,124 @@ export function evaluateMotionPresetVerification(
   };
 }
 
+export function validateBattleEntries(
+  runs: readonly BattleEntryValidationTarget[],
+  motionOption: MotionCliOption,
+): readonly string[] {
+  const errors: string[] = [];
+  const round2 = (v: number): number => Math.round(v * 100) / 100;
+  const presentModes = new Set<MotionPreset>();
+  const nonBossDurations: Record<MotionPreset, number[]> = {
+    normal: [],
+    'os-reduced': [],
+    'ui-reduced': [],
+  };
+  const bossDurations: Record<MotionPreset, number[]> = {
+    normal: [],
+    'os-reduced': [],
+    'ui-reduced': [],
+  };
+
+  for (const run of runs) {
+    presentModes.add(run.motion);
+    const runMedianMs = run.framePacing?.medianMs ?? 0;
+    // Phaser TimeStep clamps delta to 16.67ms during its initial 120-frame startup cooldown,
+    // then passes real delta clamped to ExploreScene.MAX_DELTA_SEC (50ms). Therefore:
+    // - Upper bound scales by medianMs/16.67 at low Hz to allow legitimate startup-cooldown battles.
+    // - Lower bound scales only below 20Hz (>50ms/frame), catching skipped entrances even after
+    //   cooldown converges to real-time 1x speed (~1080ms at 24Hz --gpu).
+    const minWallScale = runMedianMs > 50 ? runMedianMs / 50 : 1;
+    const maxWallScale = runMedianMs > 25 ? runMedianMs / 16.67 : 1;
+
+    for (const entry of run.battleEntries) {
+      if (entry.frameCount === 0) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) captured 0 frames during battle entrance`,
+        );
+      }
+      if (entry.framesOver50ms > 0) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had ${entry.framesOver50ms} battle-entry frame(s) > 50ms (max=${entry.maxFrameMs}ms)`,
+        );
+      }
+      if (entry.longTasksCount > 0) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had ${entry.longTasksCount} LongTask(s) during battle entrance (max=${entry.longTasksMaxMs}ms)`,
+        );
+      }
+      const upperBudgetMs = entry.expectedTotalMs * maxWallScale + 600;
+      const lowerBudgetMs = entry.expectedTotalMs * minWallScale * 0.7;
+      if (entry.entranceDurationMs > upperBudgetMs) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms exceeded budget ${round2(upperBudgetMs)}ms (expected=${entry.expectedTotalMs}ms, maxWallScale=${round2(maxWallScale)})`,
+        );
+      }
+      if (entry.entranceDurationMs < lowerBudgetMs) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) entranceDurationMs=${entry.entranceDurationMs}ms fell below lower bound ${round2(lowerBudgetMs)}ms (expected=${entry.expectedTotalMs}ms, minWallScale=${round2(minWallScale)})`,
+        );
+      }
+      if (entry.isBoss) {
+        bossDurations[run.motion].push(entry.entranceDurationMs);
+      } else {
+        nonBossDurations[run.motion].push(entry.entranceDurationMs);
+      }
+    }
+  }
+
+  if (motionOption === 'both') {
+    const useBossPool = nonBossDurations.normal.length === 0 && bossDurations.normal.length > 0;
+    const pool = useBossPool ? bossDurations : nonBossDurations;
+    const poolLabel = useBossPool ? 'boss' : 'normal';
+
+    if (pool.normal.length > 0) {
+      const mean = (vals: readonly number[]): number =>
+        vals.reduce((acc, v) => acc + v, 0) / vals.length;
+      const normalMean = mean(pool.normal);
+
+      if (presentModes.has('ui-reduced')) {
+        if (pool['ui-reduced'].length === 0) {
+          errors.push(
+            `motion=both: ui-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
+          );
+        } else {
+          const uiMean = mean(pool['ui-reduced']);
+          if (!(uiMean < normalMean)) {
+            errors.push(
+              `motion=both: ui-reduced mean ${poolLabel} battle entrance (${round2(uiMean)}ms) is not strictly shorter than normal (${round2(normalMean)}ms)`,
+            );
+          }
+        }
+      }
+
+      if (presentModes.has('os-reduced')) {
+        if (pool['os-reduced'].length === 0) {
+          errors.push(
+            `motion=both: os-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
+          );
+        } else {
+          const osMean = mean(pool['os-reduced']);
+          if (Math.abs(osMean - normalMean) > 150) {
+            errors.push(
+              `motion=both: os-reduced mean ${poolLabel} battle entrance (${round2(osMean)}ms) drifted >150ms from normal (${round2(normalMean)}ms)`,
+            );
+          }
+        }
+      }
+    } else if (
+      presentModes.has('normal') &&
+      (nonBossDurations['ui-reduced'].length > 0 ||
+        bossDurations['ui-reduced'].length > 0 ||
+        nonBossDurations['os-reduced'].length > 0 ||
+        bossDurations['os-reduced'].length > 0)
+    ) {
+      errors.push('motion=both: normal had 0 battle entries to compare against other motion presets');
+    }
+  }
+
+  return errors;
+}
+
 export async function verifyMotionPreset(
   page: CdpPage,
   preset: MotionPreset,
@@ -434,8 +573,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   const desyncErrors: string[] = [];
   const screenshots: string[] = [];
   const telemetrySegments: ProbeTelemetrySegment[] = [];
+  let preReloadSegment: ProbeTelemetrySegment | null = null;
   let cdpErrorOffset = options.initialCdpErrorOffset ?? 0;
   let cdpWarningOffset = options.initialCdpWarningOffset ?? 0;
+  let probeErrorOffset = options.initialProbeErrorOffset ?? 0;
 
   if (!options.motionVerification.passed) {
     desyncErrors.push(...options.motionVerification.notes.map((n) => `[${options.runLabel}] ${n}`));
@@ -506,20 +647,36 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       return;
     }
     midRunReloadTriggered = true;
-    const preSeg = await collectProbeTelemetrySegment(page, {
-      cdpErrorStartIndex: cdpErrorOffset,
-      cdpWarningStartIndex: cdpWarningOffset,
-    });
-    cdpErrorOffset = page.getCdpErrors().length;
-    cdpWarningOffset = page.getCdpWarnings().length;
-    telemetrySegments.push(preSeg);
+    let capturedPreReload = false;
+    const capturePreReloadSegment = async (): Promise<void> => {
+      if (capturedPreReload) {
+        return;
+      }
+      capturedPreReload = true;
+      const preSeg = await collectProbeTelemetrySegment(page, {
+        cdpErrorStartIndex: cdpErrorOffset,
+        cdpWarningStartIndex: cdpWarningOffset,
+        probeErrorStartIndex: probeErrorOffset,
+      });
+      cdpErrorOffset = page.getCdpErrors().length;
+      cdpWarningOffset = page.getCdpWarnings().length;
+      probeErrorOffset = 0;
+      preReloadSegment = preSeg;
+      telemetrySegments.push(preSeg);
+    };
 
     const hookResult = await options.midRunReloadOnce({
       page,
       shadow,
       trigger,
       actionsTaken,
+      capturePreReloadSegment,
     });
+    if (!capturedPreReload) {
+      desyncErrors.push(
+        `[${options.runLabel}/mid-run-f5-${trigger}] midRunReloadOnce returned without invoking capturePreReloadSegment() before reload (refusing to capture post-reload telemetry as a duplicate preReloadSegment)`,
+      );
+    }
     desyncErrors.push(...hookResult.errors);
     if (hookResult.resumedDom !== null) {
       domCheckpoints.push(serializeDomCheckpoint(`mid-run-f5-resume-${trigger}`, hookResult.resumedDom));
@@ -865,9 +1022,24 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   const finalSeg = await collectProbeTelemetrySegment(page, {
     cdpErrorStartIndex: cdpErrorOffset,
     cdpWarningStartIndex: cdpWarningOffset,
+    probeErrorStartIndex: probeErrorOffset,
   });
   telemetrySegments.push(finalSeg);
   const telemetry = aggregateProbeTelemetry(telemetrySegments);
+  const toReloadSegmentMetrics = (seg: ProbeTelemetrySegment): ReloadSegmentMetrics => ({
+    frames: seg.framePacing.totalFrames,
+    maxFrameMs: seg.framePacing.maxFrameMs,
+    bootMaxFrameMs: seg.framePacing.bootMaxFrameMs,
+    gameplayLongTasks: seg.longTasks.gameplayCount,
+    bootLongTasks: seg.longTasks.bootCount,
+  });
+  const reloadSegments =
+    preReloadSegment !== null
+      ? {
+          preReload: toReloadSegmentMetrics(preReloadSegment),
+          postReload: toReloadSegmentMetrics(finalSeg),
+        }
+      : undefined;
 
   let battleEntryMaxFrameMs = 0;
   let battleEntryFramesOver33ms = 0;
@@ -929,6 +1101,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     battleEntryMaxFrameMs: Math.round(battleEntryMaxFrameMs * 100) / 100,
     battleEntryFramesOver33ms,
     battleEntryFramesOver50ms,
+    ...(reloadSegments !== undefined ? { reloadSegments } : {}),
     errors: telemetry.errors,
     warnings: telemetry.warnings,
     desyncErrors,
