@@ -119,7 +119,11 @@ export type LoadResult<T> =
 
 export interface SaveWriteResult {
   readonly ok: boolean;
-  readonly reason?: 'unavailable' | 'quota_or_write_error' | 'invalid_phase';
+  readonly reason?:
+    | 'unavailable'
+    | 'quota_or_write_error'
+    | 'invalid_phase'
+    | 'invalid_meta_fields';
 }
 
 export interface BootQueryOptions {
@@ -338,11 +342,30 @@ const KNOWN_NON_STANDARD_DIFFICULTY_IDS: ReadonlySet<string> = new Set(
     .map((d) => d.id)
     .filter((id) => id !== 'standard'),
 );
+const KNOWN_STARTING_RELIC_IDS: ReadonlySet<string> = new Set(
+  [...resolvePackUnlockRules(CONTENT_PACK), ...DEFAULT_UNLOCK_RULES]
+    .filter(
+      (
+        rule,
+      ): rule is UnlockRuleDef & {
+        readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string };
+      } => rule.reward.kind === 'starting_relic',
+    )
+    .map((rule) => rule.reward.relicId)
+    .filter((id) => KNOWN_RELICS_BY_ID.has(id)),
+);
 const FALLBACK_STARTER_SPECIES_IDS: ReadonlySet<string> = new Set([
   'starter_echo',
   'starter_corrode',
   'starter_ember',
   'starter_seal',
+]);
+const FALLBACK_ENCOUNTER_SPECIES_IDS: ReadonlySet<string> = new Set([
+  'wild_corrode_01',
+  'wild_seal_01',
+  'wild_echo_01',
+  'wild_ember_01',
+  'boss_ruin_warden',
 ]);
 const VALID_STATUS_IDS: ReadonlySet<string> = new Set([
   'corrode',
@@ -485,11 +508,24 @@ export interface MetaHashInput {
   readonly lastRunUnlocks: readonly MetaUnlockNotice[];
 }
 
-export function computeMetaHash(meta: MetaHashInput): string {
+function isSortedCodeUnits(list: readonly string[]): boolean {
+  for (let i = 1; i < list.length; i += 1) {
+    if (compareCodeUnits(list[i - 1]!, list[i]!) > 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function computeMetaHashInternal(meta: MetaHashInput, canonicalizeUnlockedRelics: boolean): string {
+  const unlockedRelicIds =
+    canonicalizeUnlockedRelics && Array.isArray(meta.unlockedRelicIds)
+      ? [...meta.unlockedRelicIds].sort(compareCodeUnits)
+      : meta.unlockedRelicIds;
   const canonicalBody = {
     schemaVersion: META_SCHEMA_VERSION,
     codex: meta.codex,
-    unlockedRelicIds: meta.unlockedRelicIds,
+    unlockedRelicIds,
     bestFloor: meta.bestFloor,
     runsCompleted: meta.runsCompleted,
     runsAttempted: meta.runsAttempted,
@@ -506,6 +542,10 @@ export function computeMetaHash(meta: MetaHashInput): string {
   const hasher = new Fnv1a64Hasher();
   feedCanonicalMetaValue(canonicalBody, hasher, new Set<object>());
   return hasher.digestHex();
+}
+
+export function computeMetaHash(meta: MetaHashInput): string {
+  return computeMetaHashInternal(meta, true);
 }
 
 function isValidHubLastRunSummary(value: unknown): value is HubLastRunSummary {
@@ -756,11 +796,14 @@ function isValidCreatureInstance(
   const maxCharge = value['maxCharge'];
   const weakness = value['weakness'];
   const powerScaleBp = value['powerScaleBp'];
+  const isFallbackStarter =
+    allowFallbackStarters &&
+    typeof speciesId === 'string' &&
+    FALLBACK_STARTER_SPECIES_IDS.has(speciesId);
   if (
     !isValidNonEmptyId(value['uid']) ||
     !isValidNonEmptyId(speciesId) ||
-    (!KNOWN_SPECIES_IDS.has(speciesId) &&
-      (!allowFallbackStarters || !FALLBACK_STARTER_SPECIES_IDS.has(speciesId))) ||
+    (!KNOWN_SPECIES_IDS.has(speciesId) && !isFallbackStarter) ||
     typeof value['element'] !== 'string' ||
     !VALID_ELEMENTS.has(value['element']) ||
     typeof value['clan'] !== 'string' ||
@@ -782,7 +825,7 @@ function isValidCreatureInstance(
     weakness > 5 ||
     !isBoundedNonNegInt(value['hostility'], MAX_BOUNDED_UNIT_STAT) ||
     !isValidSafeIdArray(value['skillIds'], false) ||
-    value['skillIds'].length < 1 ||
+    (!isFallbackStarter && value['skillIds'].length < 1) ||
     !isValidSafeIdArray(value['affixes'], true) ||
     !value['affixes'].every((id) => KNOWN_AFFIX_IDS.has(id)) ||
     !Array.isArray(value['statuses']) ||
@@ -1107,12 +1150,14 @@ function isValidEncounterNode(
   width: number,
   height: number,
   tiles: readonly string[],
+  allowFallbackEncounters = false,
 ): boolean {
   if (
     !isPlainRecord(value) ||
     !isValidNonEmptyId(value['id']) ||
     !isValidNonEmptyId(value['speciesId']) ||
-    !KNOWN_SPECIES_IDS.has(value['speciesId']) ||
+    (!KNOWN_SPECIES_IDS.has(value['speciesId']) &&
+      (!allowFallbackEncounters || !FALLBACK_ENCOUNTER_SPECIES_IDS.has(value['speciesId']))) ||
     !isPointInBounds(value['pos'], width, height) ||
     typeof value['tier'] !== 'string' ||
     !VALID_ENCOUNTER_TIERS.has(value['tier']) ||
@@ -1167,6 +1212,7 @@ function isValidCodexSnapshot(
   value: unknown,
   knownSpeciesIds?: ReadonlySet<string>,
   knownAffixIds?: ReadonlySet<string>,
+  extraAllowedSpeciesIds?: ReadonlySet<string>,
 ): value is CodexSnapshot {
   if (!isPlainRecord(value)) {
     return false;
@@ -1221,13 +1267,15 @@ function isValidCodexSnapshot(
     ) {
       return false;
     }
-    const isKnown = effectiveKnown.has(key);
-    if (!isKnown) {
+    const isBaseKnown = effectiveKnown.has(key);
+    const isExtraAllowed =
+      extraAllowedSpeciesIds !== undefined && extraAllowedSpeciesIds.has(key);
+    if (!isBaseKnown && !isExtraAllowed) {
       unknownEntryCount += 1;
     }
     if (entry['pactedCount'] > 0) {
       countedPacted += 1;
-      if (isKnown) {
+      if (isBaseKnown) {
         knownPactedCount += 1;
       }
     }
@@ -1481,6 +1529,21 @@ function isValidRunStateShape(value: unknown): value is RunState {
     return false;
   }
 
+  const rawPartyPreview = value['party'];
+  const partyFallbackStarterIds = new Set<string>();
+  if (isPlainRecord(rawPartyPreview) && Array.isArray(rawPartyPreview['members'])) {
+    for (const member of rawPartyPreview['members']) {
+      if (
+        isPlainRecord(member) &&
+        typeof member['speciesId'] === 'string' &&
+        FALLBACK_STARTER_SPECIES_IDS.has(member['speciesId'])
+      ) {
+        partyFallbackStarterIds.add(member['speciesId']);
+      }
+    }
+  }
+  const allowFallbackEncounters = partyFallbackStarterIds.size > 0;
+
   const dungeon = value['dungeon'];
   if (!isPlainRecord(dungeon)) {
     return false;
@@ -1516,7 +1579,13 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !Array.isArray(dungeon['encounters']) ||
     dungeon['encounters'].length > MAX_ENCOUNTERS ||
     !dungeon['encounters'].every((e) =>
-      isValidEncounterNode(e, width, height, tiles as readonly string[]),
+      isValidEncounterNode(
+        e,
+        width,
+        height,
+        tiles as readonly string[],
+        allowFallbackEncounters,
+      ),
     ) ||
     !Array.isArray(dungeon['shrines']) ||
     dungeon['shrines'].length > MAX_SHRINES ||
@@ -1648,7 +1717,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
     !Array.isArray(relics) ||
     relics.length > MAX_RELICS ||
     !relics.every(isValidRelicInstance) ||
-    !isValidCodexSnapshot(value['codex'])
+    !isValidCodexSnapshot(
+      value['codex'],
+      undefined,
+      undefined,
+      partyFallbackStarterIds.size > 0 ? partyFallbackStarterIds : undefined,
+    )
   ) {
     return false;
   }
@@ -2040,7 +2114,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
       !isValidSafeIdArray(startingRelicIds, true) ||
       startingRelicIds.length < 1 ||
       startingRelicIds.length > MAX_STARTING_RELICS ||
-      !startingRelicIds.every((id) => KNOWN_RELICS_BY_ID.has(id) && seenRelicIds.has(id))
+      !startingRelicIds.every(
+        (id) =>
+          KNOWN_RELICS_BY_ID.has(id) &&
+          KNOWN_STARTING_RELIC_IDS.has(id) &&
+          seenRelicIds.has(id),
+      )
     ) {
       return false;
     }
@@ -2303,17 +2382,43 @@ export function saveMetaProgress(
   if (target === null) {
     return { ok: false, reason: 'unavailable' };
   }
+  if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) {
+    return { ok: false, reason: 'invalid_meta_fields' };
+  }
   const pack = options?.content ?? CONTENT_PACK;
+  const hasCustomContent = options?.content !== undefined && options.content !== CONTENT_PACK;
+  const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined = hasCustomContent
+    ? new Set(pack.species.map((s) => s.id))
+    : undefined;
+  const effectiveKnownAffixIds: ReadonlySet<string> = hasCustomContent
+    ? new Set(pack.affixes.map((a) => a.id))
+    : KNOWN_AFFIX_IDS;
+  const effectiveKnownRelicIds: ReadonlySet<string> = hasCustomContent
+    ? new Set(pack.relics.map((r) => r.id))
+    : KNOWN_RELIC_IDS;
+
   const unlockedRelicIds: string[] = [];
-  for (const raw of meta.unlockedRelicIds) {
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
-      unlockedRelicIds.push(trimmed);
+  if (Array.isArray(meta.unlockedRelicIds)) {
+    for (const raw of meta.unlockedRelicIds) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (
+        trimmed.length > 0 &&
+        !isUnsafeKey(trimmed) &&
+        effectiveKnownRelicIds.has(trimmed) &&
+        !unlockedRelicIds.includes(trimmed)
+      ) {
+        unlockedRelicIds.push(trimmed);
+        if (unlockedRelicIds.length >= MAX_ID_ARRAY_LEN) {
+          break;
+        }
+      }
     }
   }
+  unlockedRelicIds.sort(compareCodeUnits);
+
   const bestFloor = Math.min(1000, safeNonNegInt(meta.bestFloor));
   const runsCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(meta.runsCompleted));
   const runsAttempted = Math.min(
@@ -2327,18 +2432,34 @@ export function saveMetaProgress(
     !Array.isArray(meta.codex) &&
     meta.codex.entries !== null &&
     typeof meta.codex.entries === 'object' &&
-    !Array.isArray(meta.codex.entries);
-  const sanitizedCodex: CodexSnapshot =
-    hasSanitizableCodex &&
+    !Array.isArray(meta.codex.entries) &&
     typeof meta.codex.totalSpeciesCount === 'number' &&
     Number.isFinite(meta.codex.totalSpeciesCount) &&
-    meta.codex.totalSpeciesCount >= 1
-      ? mergeCodexMonotonic(
-          undefined,
-          meta.codex,
-          Math.min(MAX_BOUNDED_RUN_INT, Math.floor(meta.codex.totalSpeciesCount)),
-        )
-      : meta.codex;
+    meta.codex.totalSpeciesCount >= 1;
+  if (!hasSanitizableCodex) {
+    return { ok: false, reason: 'invalid_meta_fields' };
+  }
+  const normalizedTotalSpecies = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    Math.floor(meta.codex.totalSpeciesCount),
+  );
+  let sanitizedCodex: CodexSnapshot = mergeCodexMonotonic(
+    undefined,
+    meta.codex,
+    normalizedTotalSpecies,
+    {
+      knownAffixIds: effectiveKnownAffixIds,
+    },
+  );
+  if (!isValidCodexSnapshot(sanitizedCodex, effectiveKnownSpeciesIds, effectiveKnownAffixIds)) {
+    sanitizedCodex = mergeCodexMonotonic(undefined, meta.codex, normalizedTotalSpecies, {
+      knownSpeciesIds: effectiveKnownSpeciesIds ?? KNOWN_SPECIES_IDS,
+      knownAffixIds: effectiveKnownAffixIds,
+    });
+  }
+  if (!isValidCodexSnapshot(sanitizedCodex, effectiveKnownSpeciesIds, effectiveKnownAffixIds)) {
+    return { ok: false, reason: 'invalid_meta_fields' };
+  }
 
   const sanitizedForEval: MetaProgress = {
     codex: sanitizedCodex,
@@ -2411,6 +2532,21 @@ export function saveMetaProgress(
   }
   const lastRunUnlocks = cloneMetaUnlockNotices(filteredUnlocks);
 
+  if (
+    !isValidSafeIdArray(unlockedRelicIds, true) ||
+    !unlockedRelicIds.every((id) => effectiveKnownRelicIds.has(id)) ||
+    !isValidSafeIdArray(evaluated.unlockedStarterIds, true) ||
+    !isValidSafeIdArray(evaluated.unlockedStartingRelicIds, true) ||
+    !isValidSafeIdArray(evaluated.unlockedDifficultyIds, true) ||
+    !isValidSafeIdArray(evaluated.unlockedRuleIds, true) ||
+    !isValidSafeIdArray(selectedStarterIds, true) ||
+    selectedStarterIds.length < 1 ||
+    selectedStarterIds.length > 3
+  ) {
+    return { ok: false, reason: 'invalid_meta_fields' };
+  }
+
+  let serialized: string;
   try {
     const hashBody: MetaHashInput = {
       schemaVersion: META_SCHEMA_VERSION,
@@ -2449,7 +2585,19 @@ export function saveMetaProgress(
       lastRunSummary,
       lastRunUnlocks,
     };
-    target.setItem(META_STORAGE_KEY, JSON.stringify(payload));
+    if (containsUnsafeOwnKey(payload)) {
+      return { ok: false, reason: 'invalid_meta_fields' };
+    }
+    serialized = JSON.stringify(payload);
+    if (serialized.length > MAX_META_SAVE_CHARS) {
+      return { ok: false, reason: 'invalid_meta_fields' };
+    }
+  } catch {
+    return { ok: false, reason: 'invalid_meta_fields' };
+  }
+
+  try {
+    target.setItem(META_STORAGE_KEY, serialized);
     return { ok: true };
   } catch {
     return { ok: false, reason: 'quota_or_write_error' };
@@ -2657,12 +2805,16 @@ export function loadMetaSave(
     lastRunUnlocks,
   };
   let expectedHash: string;
+  let legacyRawHash: string | null = null;
   try {
     expectedHash = computeMetaHash(parsedHashBody);
+    if (expectedHash !== savedMetaHash && !isSortedCodeUnits(unlockedRelicIds)) {
+      legacyRawHash = computeMetaHashInternal(parsedHashBody, false);
+    }
   } catch {
     return { status: 'corrupted', reason: 'meta_hash_mismatch' };
   }
-  if (expectedHash !== savedMetaHash) {
+  if (expectedHash !== savedMetaHash && legacyRawHash !== savedMetaHash) {
     return { status: 'corrupted', reason: 'meta_hash_mismatch' };
   }
 
@@ -2766,8 +2918,13 @@ export function commitSettledRunToStorage(
     };
   }
   const settled = settleRunToMeta(prevMeta, terminalState, content, options);
-  const metaWrite = saveMetaProgress(settled, storage, now, { content });
-  clearRunSave(storage);
+  let metaWrite = saveMetaProgress(settled, storage, now, { content });
+  if (!metaWrite.ok && metaWrite.reason === 'quota_or_write_error') {
+    clearRunSave(storage);
+    metaWrite = saveMetaProgress(settled, storage, now, { content });
+  } else {
+    clearRunSave(storage);
+  }
   return {
     meta: settled,
     metaWrite,
@@ -2935,10 +3092,10 @@ export function hasCodexChanged(prev: CodexSnapshot, next: CodexSnapshot): boole
 }
 
 export function hasNewRelics(meta: MetaProgress | null, state: RunState): boolean {
-  if (state.relics.length === 0) {
+  if (!Array.isArray(state.relics) || state.relics.length === 0) {
     return false;
   }
-  const held = new Set(meta?.unlockedRelicIds ?? []);
+  const held = new Set(Array.isArray(meta?.unlockedRelicIds) ? meta.unlockedRelicIds : []);
   return state.relics.some((relic) => !held.has(relic.id));
 }
 
@@ -2971,21 +3128,26 @@ export function mergeMetaFromRun(
   },
 ): MetaProgress {
   const unlockedRelicIds: string[] = [];
-  for (const raw of prev?.unlockedRelicIds ?? []) {
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
-      unlockedRelicIds.push(trimmed);
-    }
-  }
-  for (const relic of state.relics) {
-    const trimmed = typeof relic.id === 'string' ? relic.id.trim() : '';
-    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
-      unlockedRelicIds.push(trimmed);
+  if (Array.isArray(prev?.unlockedRelicIds)) {
+    for (const raw of prev.unlockedRelicIds) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+        unlockedRelicIds.push(trimmed);
+      }
     }
   }
+  if (Array.isArray(state.relics)) {
+    for (const relic of state.relics) {
+      const trimmed = typeof relic?.id === 'string' ? relic.id.trim() : '';
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+        unlockedRelicIds.push(trimmed);
+      }
+    }
+  }
+  unlockedRelicIds.sort(compareCodeUnits);
 
   const authoritativeTotal =
     options?.authoritativeTotalSpecies !== undefined &&
@@ -3031,7 +3193,7 @@ export function mergeMetaFromRun(
           unlockedRuleIds: evaluated.unlockedRuleIds,
         }
       : {}),
-    ...(prev?.selectedStarterIds !== undefined
+    ...(Array.isArray(prev?.selectedStarterIds)
       ? { selectedStarterIds: [...prev.selectedStarterIds] }
       : {}),
     ...(prev?.selectedStartingRelicId !== undefined
@@ -3041,7 +3203,7 @@ export function mergeMetaFromRun(
       ? { selectedDifficultyId: prev.selectedDifficultyId }
       : {}),
     ...(prev?.lastRunSummary !== undefined ? { lastRunSummary: prev.lastRunSummary } : {}),
-    ...(prev?.lastRunUnlocks !== undefined ? { lastRunUnlocks: [...prev.lastRunUnlocks] } : {}),
+    ...(Array.isArray(prev?.lastRunUnlocks) ? { lastRunUnlocks: [...prev.lastRunUnlocks] } : {}),
   };
 }
 
@@ -3082,6 +3244,37 @@ export function parseBootQuery(search: string): BootQueryOptions {
   };
 }
 
+function isRunStateUnlockedByMeta(
+  state: RunState,
+  metaResult: LoadResult<MetaProgress>,
+  content?: ContentPack,
+): boolean {
+  const hasNonStandardDifficulty = state.difficultyId !== undefined;
+  const startingRelics = state.startingRelicIds;
+  const hasStartingRelics = Array.isArray(startingRelics) && startingRelics.length > 0;
+  if (!hasNonStandardDifficulty && !hasStartingRelics) {
+    return true;
+  }
+  const baselineMeta =
+    metaResult.status === 'ok' ? metaResult.data : createDefaultMetaProgress(content);
+  const evaluated = evaluateMetaProgress(baselineMeta, content);
+  if (
+    hasNonStandardDifficulty &&
+    !evaluated.unlockedDifficultyIds.includes(state.difficultyId!)
+  ) {
+    return false;
+  }
+  if (hasStartingRelics) {
+    const unlockedStartingRelicSet = new Set(evaluated.unlockedStartingRelicIds);
+    for (const relicId of startingRelics) {
+      if (!unlockedStartingRelicSet.has(relicId)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function resolveBootPlan(
   query: BootQueryOptions,
   metaResult: LoadResult<MetaProgress>,
@@ -3090,8 +3283,12 @@ export function resolveBootPlan(
     readonly defaultSeed: number;
     readonly defaultFloors: number;
     readonly authoritativeTotalSpecies?: number;
+    readonly content?: ContentPack;
+    readonly storage?: StorageLike | null;
   },
+  storage?: StorageLike | null,
 ): BootPlan {
+  const effectiveStorage = storage !== undefined ? storage : defaults.storage;
   const rawMetaData = !query.freshMeta && metaResult.status === 'ok' ? metaResult.data : null;
   const authoritativeTotal =
     defaults.authoritativeTotalSpecies !== undefined &&
@@ -3114,8 +3311,16 @@ export function resolveBootPlan(
     metaResult.status !== 'version_mismatch' &&
     metaResult.status !== 'corrupted';
 
-  // Explicit `?resume=1` resumes any valid saved run (healing stale codex totals when authoritativeTotalSpecies is provided).
-  if (query.forceResume && runResult.status === 'ok') {
+  let crossSlotRunDegraded = false;
+  const tryResumeRun = (): BootPlan | null => {
+    if (runResult.status !== 'ok') {
+      return null;
+    }
+    if (!isRunStateUnlockedByMeta(runResult.data.state, metaResult, defaults.content)) {
+      clearRunSave(effectiveStorage);
+      crossSlotRunDegraded = true;
+      return null;
+    }
     const resumedState = healResumedRun(runResult.data.state);
     return {
       mode: 'resume',
@@ -3129,6 +3334,14 @@ export function resolveBootPlan(
       persistMeta,
       notice: 'resumed',
     };
+  };
+
+  // Explicit `?resume=1` resumes any valid saved run (healing stale codex totals when authoritativeTotalSpecies is provided).
+  if (query.forceResume && runResult.status === 'ok') {
+    const resumedPlan = tryResumeRun();
+    if (resumedPlan !== null) {
+      return resumedPlan;
+    }
   }
 
   // Explicit `?seed=` or `?fresh=1` (without `?resume=1`) launches an isolated fresh run without modifying saved slots.
@@ -3149,26 +3362,20 @@ export function resolveBootPlan(
 
   // Default URL (or matching `?floors=`): resume saved active run (healing stale codex totals when authoritativeTotalSpecies is provided).
   if (
+    !crossSlotRunDegraded &&
     runResult.status === 'ok' &&
     (query.explicitFloors === null || runResult.data.state.maxFloors === query.explicitFloors)
   ) {
-    const resumedState = healResumedRun(runResult.data.state);
-    return {
-      mode: 'resume',
-      resumedState,
-      seed: resumedState.seed,
-      maxFloors: resumedState.maxFloors,
-      initialCodex: undefined,
-      initialUnlockedRelicIds: undefined,
-      metaLoaded: metaData !== null,
-      persistRun,
-      persistMeta,
-      notice: 'resumed',
-    };
+    const resumedPlan = tryResumeRun();
+    if (resumedPlan !== null) {
+      return resumedPlan;
+    }
   }
 
   const runDegraded =
-    runResult.status === 'corrupted' || runResult.status === 'version_mismatch';
+    crossSlotRunDegraded ||
+    runResult.status === 'corrupted' ||
+    runResult.status === 'version_mismatch';
   const notice: BootSaveNotice = runDegraded
     ? 'run_degraded'
     : metaData !== null
