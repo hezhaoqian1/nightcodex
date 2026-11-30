@@ -1,0 +1,1176 @@
+/**
+ * Pure deterministic M3 Hub & Meta Progression rules for Nightcodex (夜谱).
+ *
+ * Architectural boundaries:
+ * - Lives strictly outside `src/sim/**`; imports types strictly from `../sim/index`
+ *   and default `CONTENT_PACK` from `../data/content-pack`.
+ * - Pure integer evaluation: zero floating-point math, zero `Date.now()` / `Math.random()`.
+ * - Authoritatively derives unlocked starters, starting relics, and difficulties from
+ *   persistent codex & career counters so tampered hub selections can never leak into `Loadout`.
+ */
+
+import { CONTENT_PACK } from '../data/content-pack';
+import type {
+  Clan,
+  CodexEntry,
+  CodexSnapshot,
+  ContentPack,
+  DifficultyDef,
+  Loadout,
+  RunState,
+  SpeciesDef,
+  UnlockRuleDef,
+} from '../sim/index';
+
+export const DEFAULT_STARTER_SPECIES_IDS = ['echo_eave', 'corrode_moss', 'ember_candle'] as const;
+
+export const DEFAULT_DIFFICULTIES: readonly DifficultyDef[] = [
+  {
+    id: 'standard',
+    order: 1,
+    name: '常规夜行',
+    description: '标准遗迹巡行强度，适合稳步结契与熟悉各族配合。',
+    enemyScaleBp: 10000,
+    enemyExtraShield: 0,
+    floorHostilityStart: 0,
+  },
+  {
+    id: 'ashen',
+    order: 2,
+    name: '灰烬深夜',
+    description: '敌阵战力提升 12%，每战敌方额外获得 3 点初始护盾且每层起始敌意 +5。',
+    enemyScaleBp: 11200,
+    enemyExtraShield: 3,
+    floorHostilityStart: 5,
+    badgeLabel: '敌强 +12%',
+  },
+  {
+    id: 'abyssal',
+    order: 3,
+    name: '渊夜试炼',
+    description: '敌阵战力提升 25%，每战敌方额外获得 6 点初始护盾且每层起始敌意 +10。',
+    enemyScaleBp: 12500,
+    enemyExtraShield: 6,
+    floorHostilityStart: 10,
+    badgeLabel: '敌强 +25%',
+  },
+];
+
+export const DEFAULT_UNLOCK_RULES: readonly UnlockRuleDef[] = [
+  {
+    id: 'default_starter_echo_eave',
+    order: 1,
+    reward: { kind: 'starter_species', speciesId: 'echo_eave' },
+    condition: { kind: 'default' },
+    title: '檐鸣兽',
+    conditionLabel: '初始解锁',
+    detail: '初始首发夜兽：越排游击与回声清场。',
+  },
+  {
+    id: 'default_starter_corrode_moss',
+    order: 2,
+    reward: { kind: 'starter_species', speciesId: 'corrode_moss' },
+    condition: { kind: 'default' },
+    title: '苔蚀兽',
+    conditionLabel: '初始解锁',
+    detail: '初始首发夜兽：叠蚀压弱与稳健结契。',
+  },
+  {
+    id: 'default_starter_ember_candle',
+    order: 3,
+    reward: { kind: 'starter_species', speciesId: 'ember_candle' },
+    condition: { kind: 'default' },
+    title: '烛烬兽',
+    conditionLabel: '初始解锁',
+    detail: '初始首发夜兽：燃血蓄薪与爆燃速攻。',
+  },
+  {
+    id: 'default_difficulty_standard',
+    order: 4,
+    reward: { kind: 'difficulty', difficultyId: 'standard' },
+    condition: { kind: 'default' },
+    title: '常规夜行',
+    conditionLabel: '初始解锁',
+    detail: '标准夜行难度，适合稳步推进与结契入谱。',
+  },
+  {
+    id: 'starter_corrode_rust',
+    order: 10,
+    reward: { kind: 'starter_species', speciesId: 'corrode_rust' },
+    condition: { kind: 'clan_bound_count', clan: 'corrode', count: 3 },
+    title: '锈蚀兽',
+    conditionLabel: '蚀渊族入谱 3 种夜兽',
+    detail: '解锁蚀渊族破壁首发夜兽「锈蚀兽」，专克重盾前排。',
+  },
+  {
+    id: 'starter_seal_vermilion',
+    order: 11,
+    reward: { kind: 'starter_species', speciesId: 'seal_vermilion' },
+    condition: { kind: 'clan_bound_count', clan: 'seal', count: 3 },
+    title: '朱印兽',
+    conditionLabel: '刻印族入谱 3 种夜兽',
+    detail: '解锁刻印族火行首发夜兽「朱印兽」，擅借印记穿盾收割。',
+  },
+  {
+    id: 'starter_echo_well',
+    order: 12,
+    reward: { kind: 'starter_species', speciesId: 'echo_well' },
+    condition: { kind: 'clan_bound_count', clan: 'echo', count: 3 },
+    title: '井鸣兽',
+    conditionLabel: '幽鸣族入谱 3 种夜兽',
+    detail: '解锁幽鸣族辅助首发夜兽「井鸣兽」，群愈渡能并安抚敌意。',
+  },
+  {
+    id: 'starter_ember_shrine',
+    order: 13,
+    reward: { kind: 'starter_species', speciesId: 'ember_shrine' },
+    condition: { kind: 'clan_bound_count', clan: 'ember', count: 3 },
+    title: '龛烬兽',
+    conditionLabel: '残薪族入谱 3 种夜兽',
+    detail: '解锁残薪族木行首发夜兽「龛烬兽」，受创蓄薪并炼薪为盾。',
+  },
+  {
+    id: 'relic_start_night_lantern',
+    order: 20,
+    reward: { kind: 'starting_relic', relicId: 'relic_night_lantern' },
+    condition: { kind: 'codex_bound_count', count: 6 },
+    title: '夜巡竹灯',
+    conditionLabel: '兽谱累计入谱 6 种夜兽',
+    detail: '解锁起始遗物「夜巡竹灯」：探索视野 +1，撤退敌意增幅减半。',
+  },
+  {
+    id: 'relic_start_vermilion_cord',
+    order: 21,
+    reward: { kind: 'starting_relic', relicId: 'relic_vermilion_cord' },
+    condition: { kind: 'codex_bound_count', count: 10 },
+    title: '朱砂契绳',
+    conditionLabel: '兽谱累计入谱 10 种夜兽',
+    detail: '解锁起始遗物「朱砂契绳」：结契成功率 +18%，直伤略降。',
+  },
+  {
+    id: 'relic_start_bronze_ruler',
+    order: 22,
+    reward: { kind: 'starting_relic', relicId: 'relic_bronze_ruler' },
+    condition: { kind: 'codex_bound_count', count: 16 },
+    title: '青铜镇尺',
+    conditionLabel: '兽谱累计入谱 16 种夜兽',
+    detail: '解锁起始遗物「青铜镇尺」：每战开场首发获得 14 点护盾。',
+  },
+  {
+    id: 'starter_corrode_abyss',
+    order: 30,
+    reward: { kind: 'starter_species', speciesId: 'corrode_abyss' },
+    condition: { kind: 'clan_complete', clan: 'corrode' },
+    title: '渊蚀兽',
+    conditionLabel: '蚀渊族全谱入谱',
+    detail: '解锁蚀渊族稀有首发夜兽「渊蚀兽」，回合末自动续蚀控场。',
+  },
+  {
+    id: 'starter_seal_script',
+    order: 31,
+    reward: { kind: 'starter_species', speciesId: 'seal_script' },
+    condition: { kind: 'clan_complete', clan: 'seal' },
+    title: '篆印兽',
+    conditionLabel: '刻印族全谱入谱',
+    detail: '解锁刻印族稀有首发夜兽「篆印兽」，极速封能与厚盾控场。',
+  },
+  {
+    id: 'starter_echo_chime',
+    order: 32,
+    reward: { kind: 'starter_species', speciesId: 'echo_chime' },
+    condition: { kind: 'clan_complete', clan: 'echo' },
+    title: '磬鸣兽',
+    conditionLabel: '幽鸣族全谱入谱',
+    detail: '解锁幽鸣族稀有首发夜兽「磬鸣兽」，换阵震全阵并叠回声。',
+  },
+  {
+    id: 'starter_ember_kiln',
+    order: 33,
+    reward: { kind: 'starter_species', speciesId: 'ember_kiln' },
+    condition: { kind: 'clan_complete', clan: 'ember' },
+    title: '窑烬兽',
+    conditionLabel: '残薪族全谱入谱',
+    detail: '解锁残薪族稀有首发夜兽「窑烬兽」，穿盾焚阵重焰核心。',
+  },
+  {
+    id: 'difficulty_ashen',
+    order: 40,
+    reward: { kind: 'difficulty', difficultyId: 'ashen' },
+    condition: { kind: 'codex_bound_count', count: 12 },
+    title: '灰烬深夜',
+    conditionLabel: '兽谱累计入谱 12 种夜兽',
+    detail: '解锁进阶难度「灰烬深夜」：敌强 +12%、初始敌盾 +3、每层起始敌意 +5。',
+  },
+  {
+    id: 'difficulty_abyssal',
+    order: 41,
+    reward: { kind: 'difficulty', difficultyId: 'abyssal' },
+    condition: { kind: 'runs_completed', count: 1 },
+    title: '渊夜试炼',
+    conditionLabel: '完成 1 次夜行通关',
+    detail: '解锁高阶难度「渊夜试炼」：敌强 +25%、初始敌盾 +6、每层起始敌意 +10。',
+  },
+];
+
+export interface HubLastRunSummary {
+  readonly outcome: 'victory' | 'gameover';
+  readonly floorReached: number;
+  readonly maxFloors: number;
+  readonly newlyPactedSpeciesIds: readonly string[];
+  readonly battlesWon: number;
+  readonly difficultyId: string;
+  readonly deathCause: string | null;
+}
+
+export interface MetaUnlockNotice {
+  readonly id: string;
+  readonly kind: 'starter_species' | 'starting_relic' | 'difficulty';
+  readonly title: string;
+  readonly detail: string;
+  readonly speciesId?: string;
+  readonly relicId?: string;
+  readonly difficultyId?: string;
+}
+
+export interface MetaProgress {
+  readonly codex: CodexSnapshot;
+  readonly unlockedRelicIds: readonly string[];
+  readonly bestFloor: number;
+  readonly runsCompleted: number;
+  readonly runsAttempted: number;
+  readonly unlockedStarterIds?: readonly string[];
+  readonly unlockedStartingRelicIds?: readonly string[];
+  readonly unlockedDifficultyIds?: readonly string[];
+  readonly unlockedRuleIds?: readonly string[];
+  readonly selectedStarterIds?: readonly string[];
+  readonly selectedStartingRelicId?: string | null;
+  readonly selectedDifficultyId?: string;
+  readonly lastRunSummary?: HubLastRunSummary | null;
+  readonly lastRunUnlocks?: readonly MetaUnlockNotice[];
+}
+
+export interface EvaluatedUnlockRule {
+  readonly rule: UnlockRuleDef;
+  readonly unlocked: boolean;
+  readonly current: number;
+  readonly target: number;
+  readonly remaining: number;
+  readonly progressLabel: string;
+}
+
+export interface MetaEvaluationResult {
+  readonly unlockedStarterIds: readonly string[];
+  readonly unlockedStartingRelicIds: readonly string[];
+  readonly unlockedDifficultyIds: readonly string[];
+  readonly unlockedRuleIds: readonly string[];
+  readonly rules: readonly EvaluatedUnlockRule[];
+}
+
+export interface HubSelectionInput {
+  readonly starterIds?: readonly string[];
+  readonly startingRelicId?: string | null;
+  readonly difficultyId?: string;
+}
+
+export type HubSelectionResult =
+  | { readonly ok: true; readonly meta: MetaProgress }
+  | { readonly ok: false; readonly reason: string };
+
+const MAX_BEST_FLOOR = 1000;
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+function isUnsafeKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+function isValidTrimmedId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value === value.trim() &&
+    !isUnsafeKey(value)
+  );
+}
+
+function safeNonNegInt(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value))
+    : 0;
+}
+
+function isNonNegSafeInt(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    !Object.is(value, -0) &&
+    value >= 0
+  );
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return isNonNegSafeInt(value) && value >= 1;
+}
+
+function canonicalizeSafeIdList(
+  existing: readonly string[],
+  added?: readonly string[],
+): readonly string[] {
+  const merged: string[] = [];
+  for (const raw of existing) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !merged.includes(trimmed)) {
+      merged.push(trimmed);
+    }
+  }
+  if (added !== undefined) {
+    for (const raw of added) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !merged.includes(trimmed)) {
+        merged.push(trimmed);
+      }
+    }
+  }
+  merged.sort(compareCodeUnits);
+  return merged;
+}
+
+export function mergeCodexMonotonic(
+  prev: CodexSnapshot | undefined,
+  incoming: CodexSnapshot,
+  authoritativeTotal: number | null = null,
+): CodexSnapshot {
+  if (prev === undefined) {
+    const cloned: Record<string, CodexEntry> = {};
+    let pactedSpeciesCount = 0;
+    for (const key of Object.keys(incoming.entries)) {
+      if (isUnsafeKey(key)) {
+        continue;
+      }
+      const entry = Object.prototype.hasOwnProperty.call(incoming.entries, key)
+        ? incoming.entries[key]
+        : undefined;
+      if (entry !== undefined) {
+        const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
+        const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
+        const seenCount = pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount;
+        if (pactedCount > 0) {
+          pactedSpeciesCount += 1;
+        }
+        cloned[key] = {
+          speciesId: key,
+          seenCount,
+          pactedCount,
+          discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
+        };
+      }
+    }
+    const rawTotal =
+      authoritativeTotal !== null
+        ? authoritativeTotal
+        : isNonNegSafeInt(incoming.totalSpeciesCount)
+          ? incoming.totalSpeciesCount
+          : 0;
+    const totalSpeciesCount = Math.max(rawTotal, pactedSpeciesCount);
+    const globalBonusBp =
+      totalSpeciesCount > 0
+        ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount))
+        : 0;
+    return {
+      entries: cloned,
+      pactedSpeciesCount,
+      totalSpeciesCount,
+      globalBonusBp,
+    };
+  }
+
+  const mergedEntries: Record<string, CodexEntry> = {};
+  for (const key of Object.keys(prev.entries)) {
+    if (isUnsafeKey(key)) {
+      continue;
+    }
+    const entry = Object.prototype.hasOwnProperty.call(prev.entries, key)
+      ? prev.entries[key]
+      : undefined;
+    if (entry !== undefined) {
+      const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
+      const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
+      mergedEntries[key] = {
+        speciesId: key,
+        seenCount: pactedCount > 0 ? Math.max(1, rawSeenCount) : rawSeenCount,
+        pactedCount,
+        discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
+      };
+    }
+  }
+
+  for (const key of Object.keys(incoming.entries)) {
+    if (isUnsafeKey(key)) {
+      continue;
+    }
+    const entry = Object.prototype.hasOwnProperty.call(incoming.entries, key)
+      ? incoming.entries[key]
+      : undefined;
+    if (entry === undefined) {
+      continue;
+    }
+    const incomingPacted = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
+    const incomingSeenRaw = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
+    const incomingSeen = incomingPacted > 0 ? Math.max(1, incomingSeenRaw) : incomingSeenRaw;
+    const existing = Object.prototype.hasOwnProperty.call(mergedEntries, key)
+      ? mergedEntries[key]
+      : undefined;
+    if (existing === undefined) {
+      mergedEntries[key] = {
+        speciesId: key,
+        seenCount: incomingSeen,
+        pactedCount: incomingPacted,
+        discoveredAffixes: canonicalizeSafeIdList(entry.discoveredAffixes),
+      };
+    } else {
+      const nextPacted = Math.max(existing.pactedCount, incomingPacted);
+      const nextSeen = Math.max(existing.seenCount, incomingSeen, nextPacted > 0 ? 1 : 0);
+      mergedEntries[key] = {
+        speciesId: key,
+        seenCount: nextSeen,
+        pactedCount: nextPacted,
+        discoveredAffixes: canonicalizeSafeIdList(
+          existing.discoveredAffixes,
+          entry.discoveredAffixes,
+        ),
+      };
+    }
+  }
+
+  let pactedSpeciesCount = 0;
+  for (const key of Object.keys(mergedEntries)) {
+    const entry = mergedEntries[key];
+    if (entry !== undefined && entry.pactedCount > 0) {
+      pactedSpeciesCount += 1;
+    }
+  }
+  const incomingTotal = isPositiveSafeInt(incoming.totalSpeciesCount)
+    ? incoming.totalSpeciesCount
+    : 0;
+  const prevTotal = isPositiveSafeInt(prev.totalSpeciesCount) ? prev.totalSpeciesCount : 0;
+  const baseTotal =
+    authoritativeTotal !== null
+      ? authoritativeTotal
+      : incomingTotal > 0
+        ? incomingTotal
+        : prevTotal;
+  const totalSpeciesCount = Math.max(baseTotal, pactedSpeciesCount);
+  const globalBonusBp =
+    totalSpeciesCount > 0
+      ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount))
+      : 0;
+
+  return {
+    entries: mergedEntries,
+    pactedSpeciesCount,
+    totalSpeciesCount,
+    globalBonusBp,
+  };
+}
+
+export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly string[] {
+  const pack = content ?? CONTENT_PACK;
+  const knownSpeciesIds = new Set(pack.species.map((s) => s.id));
+  const hasSpeciesCatalog = knownSpeciesIds.size > 0;
+
+  const pickFrom = (candidates: readonly string[]): string[] => {
+    const picked: string[] = [];
+    for (const raw of candidates) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (
+        trimmed.length === 0 ||
+        isUnsafeKey(trimmed) ||
+        picked.includes(trimmed) ||
+        (hasSpeciesCatalog && !knownSpeciesIds.has(trimmed))
+      ) {
+        continue;
+      }
+      picked.push(trimmed);
+      if (picked.length >= 3) {
+        break;
+      }
+    }
+    return picked;
+  };
+
+  if (pack.defaultStarterSpeciesIds !== undefined && pack.defaultStarterSpeciesIds.length > 0) {
+    const fromPack = pickFrom(pack.defaultStarterSpeciesIds);
+    if (fromPack.length > 0) {
+      return fromPack;
+    }
+  }
+
+  const fromDefault = pickFrom(DEFAULT_STARTER_SPECIES_IDS);
+  if (fromDefault.length > 0) {
+    return fromDefault;
+  }
+
+  if (hasSpeciesCatalog) {
+    return pack.species.slice(0, 3).map((s) => s.id);
+  }
+  return [...DEFAULT_STARTER_SPECIES_IDS];
+}
+
+export function resolvePackDifficulties(content?: ContentPack): readonly DifficultyDef[] {
+  const pack = content ?? CONTENT_PACK;
+  const rawList =
+    pack.difficulties !== undefined && pack.difficulties.length > 0
+      ? pack.difficulties
+      : DEFAULT_DIFFICULTIES;
+
+  const seen = new Set<string>();
+  const deduped: DifficultyDef[] = [];
+  for (const diff of rawList) {
+    if (!isValidTrimmedId(diff.id) || seen.has(diff.id)) {
+      continue;
+    }
+    seen.add(diff.id);
+    deduped.push(diff);
+  }
+
+  if (!seen.has('standard')) {
+    const fallbackStandard = DEFAULT_DIFFICULTIES[0];
+    if (fallbackStandard !== undefined) {
+      deduped.unshift(fallbackStandard);
+    }
+  }
+
+  deduped.sort((a, b) => {
+    const orderDiff = Math.floor(a.order) - Math.floor(b.order);
+    return orderDiff !== 0 ? orderDiff : compareCodeUnits(a.id, b.id);
+  });
+  return deduped;
+}
+
+export function resolvePackUnlockRules(content?: ContentPack): readonly UnlockRuleDef[] {
+  const pack = content ?? CONTENT_PACK;
+  const rawRules = pack.unlockRules !== undefined ? pack.unlockRules : DEFAULT_UNLOCK_RULES;
+
+  const seen = new Set<string>();
+  const deduped: UnlockRuleDef[] = [];
+  for (const rule of rawRules) {
+    if (!isValidTrimmedId(rule.id) || seen.has(rule.id)) {
+      continue;
+    }
+    seen.add(rule.id);
+    deduped.push(rule);
+  }
+
+  deduped.sort((a, b) => {
+    const orderDiff = Math.floor(a.order) - Math.floor(b.order);
+    return orderDiff !== 0 ? orderDiff : compareCodeUnits(a.id, b.id);
+  });
+  return deduped;
+}
+
+export function evaluateMetaProgress(
+  meta: MetaProgress | null,
+  content?: ContentPack,
+): MetaEvaluationResult {
+  const pack = content ?? CONTENT_PACK;
+  const knownSpeciesById = new Map<string, SpeciesDef>();
+  const clanTotalCount: Record<Clan, number> = {
+    corrode: 0,
+    seal: 0,
+    echo: 0,
+    ember: 0,
+  };
+  for (const sp of pack.species) {
+    if (!isValidTrimmedId(sp.id) || knownSpeciesById.has(sp.id)) {
+      continue;
+    }
+    knownSpeciesById.set(sp.id, sp);
+    clanTotalCount[sp.clan] += 1;
+  }
+
+  const knownRelicIds = new Set(pack.relics.map((r) => r.id));
+  const difficulties = resolvePackDifficulties(pack);
+  const knownDifficultyIds = new Set(difficulties.map((d) => d.id));
+
+  const boundSpeciesIds = new Set<string>();
+  const clanBoundCount: Record<Clan, number> = {
+    corrode: 0,
+    seal: 0,
+    echo: 0,
+    ember: 0,
+  };
+
+  const rawEntries = meta?.codex?.entries;
+  if (rawEntries !== undefined && rawEntries !== null && typeof rawEntries === 'object') {
+    for (const key of Object.keys(rawEntries)) {
+      if (isUnsafeKey(key)) {
+        continue;
+      }
+      const speciesDef = knownSpeciesById.get(key);
+      if (speciesDef === undefined) {
+        continue;
+      }
+      const entry = Object.prototype.hasOwnProperty.call(rawEntries, key)
+        ? rawEntries[key]
+        : undefined;
+      if (entry !== undefined && safeNonNegInt(entry.pactedCount) > 0) {
+        boundSpeciesIds.add(key);
+        clanBoundCount[speciesDef.clan] += 1;
+      }
+    }
+  }
+
+  const totalBoundKnown = boundSpeciesIds.size;
+  const bestFloor = safeNonNegInt(meta?.bestFloor);
+  const runsCompleted = safeNonNegInt(meta?.runsCompleted);
+
+  const rules = resolvePackUnlockRules(pack);
+  const evaluatedRules: EvaluatedUnlockRule[] = [];
+
+  const unlockedStarterIds: string[] = [...resolveDefaultStarterSpeciesIds(pack)];
+  const unlockedStarterSet = new Set<string>(unlockedStarterIds);
+  const unlockedStartingRelicIds: string[] = [];
+  const unlockedStartingRelicSet = new Set<string>();
+  const unlockedDifficultyIds: string[] = ['standard'];
+  const unlockedDifficultySet = new Set<string>(unlockedDifficultyIds);
+  const unlockedRuleIds: string[] = [];
+
+  for (const rule of rules) {
+    let unlocked = false;
+    let current = 0;
+    let target = 1;
+    let progressLabel = '0/1';
+
+    switch (rule.condition.kind) {
+      case 'default': {
+        unlocked = true;
+        current = 1;
+        target = 1;
+        progressLabel = '已解锁';
+        break;
+      }
+      case 'bound_species': {
+        const isBound = boundSpeciesIds.has(rule.condition.speciesId);
+        current = isBound ? 1 : 0;
+        target = 1;
+        unlocked = isBound;
+        progressLabel = `${current}/1`;
+        break;
+      }
+      case 'codex_bound_count': {
+        target = Math.max(1, safeNonNegInt(rule.condition.count));
+        current = totalBoundKnown;
+        unlocked = current >= target;
+        progressLabel = `${Math.min(current, target)}/${target}`;
+        break;
+      }
+      case 'clan_bound_count': {
+        target = Math.max(1, safeNonNegInt(rule.condition.count));
+        current = clanBoundCount[rule.condition.clan] ?? 0;
+        unlocked = current >= target;
+        progressLabel = `${Math.min(current, target)}/${target}`;
+        break;
+      }
+      case 'clan_complete': {
+        const clanTotal = clanTotalCount[rule.condition.clan] ?? 0;
+        target = clanTotal;
+        current = clanBoundCount[rule.condition.clan] ?? 0;
+        unlocked = clanTotal > 0 && current >= clanTotal;
+        progressLabel = clanTotal > 0 ? `${Math.min(current, clanTotal)}/${clanTotal}` : '0/0';
+        break;
+      }
+      case 'reach_floor': {
+        target = Math.max(1, safeNonNegInt(rule.condition.floor));
+        current = bestFloor;
+        unlocked = current >= target;
+        progressLabel = `${Math.min(current, target)}/${target}`;
+        break;
+      }
+      case 'runs_completed': {
+        target = Math.max(1, safeNonNegInt(rule.condition.count));
+        current = runsCompleted;
+        unlocked = current >= target;
+        progressLabel = `${Math.min(current, target)}/${target}`;
+        break;
+      }
+      default: {
+        const _exhaustive: never = rule.condition;
+        void _exhaustive;
+        break;
+      }
+    }
+
+    const remaining =
+      rule.condition.kind === 'clan_complete' && target === 0
+        ? 1
+        : Math.max(0, target - current);
+
+    evaluatedRules.push({
+      rule,
+      unlocked,
+      current,
+      target,
+      remaining,
+      progressLabel,
+    });
+
+    if (!unlocked) {
+      continue;
+    }
+
+    unlockedRuleIds.push(rule.id);
+
+    switch (rule.reward.kind) {
+      case 'starter_species': {
+        const id = rule.reward.speciesId;
+        if (
+          isValidTrimmedId(id) &&
+          (knownSpeciesById.size === 0 || knownSpeciesById.has(id)) &&
+          !unlockedStarterSet.has(id)
+        ) {
+          unlockedStarterSet.add(id);
+          unlockedStarterIds.push(id);
+        }
+        break;
+      }
+      case 'starting_relic': {
+        const id = rule.reward.relicId;
+        if (
+          isValidTrimmedId(id) &&
+          (knownRelicIds.size === 0 || knownRelicIds.has(id)) &&
+          !unlockedStartingRelicSet.has(id)
+        ) {
+          unlockedStartingRelicSet.add(id);
+          unlockedStartingRelicIds.push(id);
+        }
+        break;
+      }
+      case 'difficulty': {
+        const id = rule.reward.difficultyId;
+        if (
+          isValidTrimmedId(id) &&
+          knownDifficultyIds.has(id) &&
+          !unlockedDifficultySet.has(id)
+        ) {
+          unlockedDifficultySet.add(id);
+          unlockedDifficultyIds.push(id);
+        }
+        break;
+      }
+      default: {
+        const _exhaustive: never = rule.reward;
+        void _exhaustive;
+        break;
+      }
+    }
+  }
+
+  return {
+    unlockedStarterIds,
+    unlockedStartingRelicIds,
+    unlockedDifficultyIds,
+    unlockedRuleIds,
+    rules: evaluatedRules,
+  };
+}
+
+export function createDefaultMetaProgress(content?: ContentPack): MetaProgress {
+  const pack = content ?? CONTENT_PACK;
+  const defaultStarters = resolveDefaultStarterSpeciesIds(pack);
+  const base: MetaProgress = {
+    codex: {
+      entries: {},
+      pactedSpeciesCount: 0,
+      totalSpeciesCount: Math.max(1, pack.species.length),
+      globalBonusBp: 0,
+    },
+    unlockedRelicIds: [],
+    bestFloor: 0,
+    runsCompleted: 0,
+    runsAttempted: 0,
+  };
+  const evaluated = evaluateMetaProgress(base, pack);
+  return {
+    ...base,
+    unlockedStarterIds: evaluated.unlockedStarterIds,
+    unlockedStartingRelicIds: evaluated.unlockedStartingRelicIds,
+    unlockedDifficultyIds: evaluated.unlockedDifficultyIds,
+    unlockedRuleIds: evaluated.unlockedRuleIds,
+    selectedStarterIds: [...defaultStarters],
+    selectedStartingRelicId: null,
+    selectedDifficultyId: 'standard',
+    lastRunSummary: null,
+    lastRunUnlocks: [],
+  };
+}
+
+function resolveValidSelectedStarterIds(
+  candidate: readonly string[] | undefined,
+  unlockedStarterSet: ReadonlySet<string>,
+  fallbackStarters: readonly string[],
+): readonly string[] {
+  if (!Array.isArray(candidate) || candidate.length < 1 || candidate.length > 3) {
+    return [...fallbackStarters];
+  }
+  const seen = new Set<string>();
+  const picked: string[] = [];
+  for (const id of candidate) {
+    if (!isValidTrimmedId(id) || seen.has(id) || !unlockedStarterSet.has(id)) {
+      return [...fallbackStarters];
+    }
+    seen.add(id);
+    picked.push(id);
+  }
+  return picked.length > 0 ? picked : [...fallbackStarters];
+}
+
+function resolveValidSelectedStartingRelicId(
+  candidate: string | null | undefined,
+  unlockedRelicSet: ReadonlySet<string>,
+): string | null {
+  if (candidate === null || candidate === undefined) {
+    return null;
+  }
+  if (!isValidTrimmedId(candidate) || !unlockedRelicSet.has(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+function resolveValidSelectedDifficultyId(
+  candidate: string | undefined,
+  unlockedDifficultySet: ReadonlySet<string>,
+): string {
+  if (candidate === undefined || !isValidTrimmedId(candidate) || !unlockedDifficultySet.has(candidate)) {
+    return 'standard';
+  }
+  return candidate;
+}
+
+export function updateHubSelection(
+  meta: MetaProgress,
+  selection: HubSelectionInput,
+  content?: ContentPack,
+): HubSelectionResult {
+  const pack = content ?? CONTENT_PACK;
+  const evaluated = evaluateMetaProgress(meta, pack);
+  const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
+  const unlockedRelicSet = new Set(evaluated.unlockedStartingRelicIds);
+  const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
+  const fallbackStarters = resolveDefaultStarterSpeciesIds(pack);
+
+  let nextStarterIds: readonly string[];
+  if (selection.starterIds !== undefined) {
+    if (
+      !Array.isArray(selection.starterIds) ||
+      selection.starterIds.length < 1 ||
+      selection.starterIds.length > 3
+    ) {
+      return { ok: false, reason: 'invalid_starter_count' };
+    }
+    const seen = new Set<string>();
+    const validated: string[] = [];
+    for (const id of selection.starterIds) {
+      if (!isValidTrimmedId(id) || seen.has(id)) {
+        return { ok: false, reason: 'duplicate_or_invalid_starter' };
+      }
+      if (!unlockedStarterSet.has(id)) {
+        return { ok: false, reason: 'locked_or_unknown_starter' };
+      }
+      seen.add(id);
+      validated.push(id);
+    }
+    nextStarterIds = validated;
+  } else {
+    nextStarterIds = resolveValidSelectedStarterIds(
+      meta.selectedStarterIds,
+      unlockedStarterSet,
+      fallbackStarters,
+    );
+  }
+
+  let nextStartingRelicId: string | null;
+  if (selection.startingRelicId !== undefined) {
+    if (selection.startingRelicId === null) {
+      nextStartingRelicId = null;
+    } else if (
+      !isValidTrimmedId(selection.startingRelicId) ||
+      !unlockedRelicSet.has(selection.startingRelicId)
+    ) {
+      return { ok: false, reason: 'locked_or_unknown_relic' };
+    } else {
+      nextStartingRelicId = selection.startingRelicId;
+    }
+  } else {
+    nextStartingRelicId = resolveValidSelectedStartingRelicId(
+      meta.selectedStartingRelicId,
+      unlockedRelicSet,
+    );
+  }
+
+  let nextDifficultyId: string;
+  if (selection.difficultyId !== undefined) {
+    if (
+      !isValidTrimmedId(selection.difficultyId) ||
+      !unlockedDifficultySet.has(selection.difficultyId)
+    ) {
+      return { ok: false, reason: 'locked_or_unknown_difficulty' };
+    }
+    nextDifficultyId = selection.difficultyId;
+  } else {
+    nextDifficultyId = resolveValidSelectedDifficultyId(
+      meta.selectedDifficultyId,
+      unlockedDifficultySet,
+    );
+  }
+
+  return {
+    ok: true,
+    meta: {
+      ...meta,
+      unlockedStarterIds: evaluated.unlockedStarterIds,
+      unlockedStartingRelicIds: evaluated.unlockedStartingRelicIds,
+      unlockedDifficultyIds: evaluated.unlockedDifficultyIds,
+      unlockedRuleIds: evaluated.unlockedRuleIds,
+      selectedStarterIds: nextStarterIds,
+      selectedStartingRelicId: nextStartingRelicId,
+      selectedDifficultyId: nextDifficultyId,
+      lastRunSummary: meta.lastRunSummary ?? null,
+      lastRunUnlocks: meta.lastRunUnlocks ?? [],
+    },
+  };
+}
+
+export function buildHubRunLoadout(
+  meta: MetaProgress | null,
+  content?: ContentPack,
+  options?: {
+    readonly maxFloors?: number;
+    readonly shrineChoiceMode?: boolean;
+    readonly sanctuaryMode?: boolean;
+    readonly rollStarterAffixes?: boolean;
+  },
+): Loadout {
+  const pack = content ?? CONTENT_PACK;
+  const evaluated = evaluateMetaProgress(meta, pack);
+  const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
+  const unlockedRelicSet = new Set(evaluated.unlockedStartingRelicIds);
+  const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
+  const fallbackStarters = resolveDefaultStarterSpeciesIds(pack);
+
+  const validStarterIds = resolveValidSelectedStarterIds(
+    meta?.selectedStarterIds,
+    unlockedStarterSet,
+    fallbackStarters,
+  );
+  const validRelicId = resolveValidSelectedStartingRelicId(
+    meta?.selectedStartingRelicId,
+    unlockedRelicSet,
+  );
+  const validDifficultyId = resolveValidSelectedDifficultyId(
+    meta?.selectedDifficultyId,
+    unlockedDifficultySet,
+  );
+
+  const difficulties = resolvePackDifficulties(pack);
+  const selectedDifficultyDef = difficulties.find((d) => d.id === validDifficultyId);
+  const resolvedMaxFloors =
+    options?.maxFloors !== undefined
+      ? options.maxFloors
+      : selectedDifficultyDef?.maxFloors !== undefined
+        ? selectedDifficultyDef.maxFloors
+        : undefined;
+
+  return {
+    starterParty: validStarterIds.map((speciesId) => ({ speciesId })),
+    content: pack,
+    ...(meta?.codex !== undefined ? { codex: meta.codex } : {}),
+    ...(meta?.unlockedRelicIds !== undefined
+      ? { unlockedRelicIds: [...meta.unlockedRelicIds] }
+      : {}),
+    ...(validRelicId !== null ? { startingRelicIds: [validRelicId] } : {}),
+    ...(validDifficultyId !== 'standard' ? { difficultyId: validDifficultyId } : {}),
+    ...(resolvedMaxFloors !== undefined ? { maxFloors: resolvedMaxFloors } : {}),
+    ...(options?.rollStarterAffixes !== undefined
+      ? { rollStarterAffixes: options.rollStarterAffixes }
+      : {}),
+    ...(options?.shrineChoiceMode !== undefined
+      ? { shrineChoiceMode: options.shrineChoiceMode }
+      : {}),
+    ...(options?.sanctuaryMode !== undefined ? { sanctuaryMode: options.sanctuaryMode } : {}),
+  };
+}
+
+function buildUnlockNoticeFromRule(rule: UnlockRuleDef): MetaUnlockNotice {
+  const detail =
+    typeof rule.detail === 'string' && rule.detail.trim().length > 0
+      ? rule.detail.trim()
+      : rule.conditionLabel;
+  switch (rule.reward.kind) {
+    case 'starter_species':
+      return {
+        id: rule.id,
+        kind: 'starter_species',
+        title: rule.title,
+        detail,
+        speciesId: rule.reward.speciesId,
+      };
+    case 'starting_relic':
+      return {
+        id: rule.id,
+        kind: 'starting_relic',
+        title: rule.title,
+        detail,
+        relicId: rule.reward.relicId,
+      };
+    case 'difficulty':
+      return {
+        id: rule.id,
+        kind: 'difficulty',
+        title: rule.title,
+        detail,
+        difficultyId: rule.reward.difficultyId,
+      };
+    default: {
+      const _exhaustive: never = rule.reward;
+      return _exhaustive;
+    }
+  }
+}
+
+export function settleRunToMeta(
+  prevMeta: MetaProgress | null,
+  terminalState: RunState,
+  content?: ContentPack,
+  options?: { readonly alreadyCountedAttempt?: boolean },
+): MetaProgress {
+  const pack = content ?? CONTENT_PACK;
+  const before = evaluateMetaProgress(prevMeta, pack);
+  const beforeRuleSet = new Set(before.unlockedRuleIds);
+
+  const unlockedRelicIds: string[] = [];
+  for (const raw of prevMeta?.unlockedRelicIds ?? []) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+      unlockedRelicIds.push(trimmed);
+    }
+  }
+  for (const relic of terminalState.relics) {
+    const trimmed = typeof relic.id === 'string' ? relic.id.trim() : '';
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+      unlockedRelicIds.push(trimmed);
+    }
+  }
+
+  const authoritativeTotal = pack.species.length > 0 ? pack.species.length : null;
+  const mergedCodex = mergeCodexMonotonic(prevMeta?.codex, terminalState.codex, authoritativeTotal);
+
+  const isVictory = terminalState.phase === 'victory';
+  const rawFloorReached = Math.max(
+    1,
+    safeNonNegInt(terminalState.floor),
+    safeNonNegInt(terminalState.stats.maxFloorReached),
+  );
+  const floorReached = Math.min(MAX_BEST_FLOOR, rawFloorReached);
+  const maxFloors = Math.min(
+    MAX_BEST_FLOOR,
+    Math.max(1, safeNonNegInt(terminalState.maxFloors), floorReached),
+  );
+  const bestFloor = Math.min(MAX_BEST_FLOOR, Math.max(safeNonNegInt(prevMeta?.bestFloor), floorReached));
+
+  const prevCompleted = safeNonNegInt(prevMeta?.runsCompleted);
+  const prevAttempted = safeNonNegInt(prevMeta?.runsAttempted);
+  const runsCompleted = prevCompleted + (isVictory ? 1 : 0);
+  const runsAttempted =
+    options?.alreadyCountedAttempt === true
+      ? Math.max(runsCompleted, prevAttempted)
+      : Math.max(runsCompleted, prevAttempted + 1);
+
+  const mergedBase: MetaProgress = {
+    codex: mergedCodex,
+    unlockedRelicIds,
+    bestFloor,
+    runsCompleted,
+    runsAttempted,
+  };
+
+  const after = evaluateMetaProgress(mergedBase, pack);
+  const lastRunUnlocks: MetaUnlockNotice[] = [];
+  for (const evaluatedRule of after.rules) {
+    if (evaluatedRule.unlocked && !beforeRuleSet.has(evaluatedRule.rule.id)) {
+      lastRunUnlocks.push(buildUnlockNoticeFromRule(evaluatedRule.rule));
+    }
+  }
+
+  const newlyPactedSpeciesIds: string[] = [];
+  for (const rawId of terminalState.stats.newlyPactedSpeciesIds) {
+    if (typeof rawId !== 'string') {
+      continue;
+    }
+    const trimmed = rawId.trim();
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !newlyPactedSpeciesIds.includes(trimmed)) {
+      newlyPactedSpeciesIds.push(trimmed);
+    }
+  }
+
+  const difficultyId =
+    typeof terminalState.difficultyId === 'string' && isValidTrimmedId(terminalState.difficultyId)
+      ? terminalState.difficultyId
+      : 'standard';
+
+  const lastRunSummary: HubLastRunSummary = {
+    outcome: isVictory ? 'victory' : 'gameover',
+    floorReached,
+    maxFloors,
+    newlyPactedSpeciesIds,
+    battlesWon: safeNonNegInt(terminalState.stats.battlesWon),
+    difficultyId,
+    deathCause:
+      typeof terminalState.stats.deathCause === 'string'
+        ? terminalState.stats.deathCause.slice(0, 256)
+        : null,
+  };
+
+  const unlockedStarterSet = new Set(after.unlockedStarterIds);
+  const unlockedRelicSet = new Set(after.unlockedStartingRelicIds);
+  const unlockedDifficultySet = new Set(after.unlockedDifficultyIds);
+  const fallbackStarters = resolveDefaultStarterSpeciesIds(pack);
+
+  return {
+    ...mergedBase,
+    unlockedStarterIds: after.unlockedStarterIds,
+    unlockedStartingRelicIds: after.unlockedStartingRelicIds,
+    unlockedDifficultyIds: after.unlockedDifficultyIds,
+    unlockedRuleIds: after.unlockedRuleIds,
+    selectedStarterIds: resolveValidSelectedStarterIds(
+      prevMeta?.selectedStarterIds,
+      unlockedStarterSet,
+      fallbackStarters,
+    ),
+    selectedStartingRelicId: resolveValidSelectedStartingRelicId(
+      prevMeta?.selectedStartingRelicId,
+      unlockedRelicSet,
+    ),
+    selectedDifficultyId: resolveValidSelectedDifficultyId(
+      prevMeta?.selectedDifficultyId,
+      unlockedDifficultySet,
+    ),
+    lastRunSummary,
+    lastRunUnlocks,
+  };
+}
