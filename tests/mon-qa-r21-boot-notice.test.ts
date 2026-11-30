@@ -231,6 +231,9 @@ interface TestEnv {
   readonly storage: Map<string, string>;
   readonly throwOnGetKeys: Set<string>;
   readonly throwOnSetKeys: Set<string>;
+  readonly throwOnRemoveKeys: Set<string>;
+  readonly getCalls: string[];
+  readonly setCalls: string[];
   readonly removeCalls: string[];
   readonly setSearch: (search: string) => void;
   readonly restore: () => void;
@@ -248,18 +251,23 @@ function installTestEnv(initialSearch = ''): TestEnv {
   const storage = new Map<string, string>();
   const throwOnGetKeys = new Set<string>();
   const throwOnSetKeys = new Set<string>();
+  const throwOnRemoveKeys = new Set<string>();
+  const getCalls: string[] = [];
+  const setCalls: string[] = [];
   const removeCalls: string[] = [];
   const windowListeners = new Map<string, Set<(ev: unknown) => void>>();
   let search = initialSearch;
 
   const localStorageMock = {
     getItem: (k: string) => {
+      getCalls.push(k);
       if (throwOnGetKeys.has(k)) {
         throw new Error(`Simulated storage_unavailable on ${k}`);
       }
       return storage.get(k) ?? null;
     },
     setItem: (k: string, v: string) => {
+      setCalls.push(k);
       if (throwOnSetKeys.has(k)) {
         throw new Error(`Simulated QuotaExceededError on ${k}`);
       }
@@ -267,6 +275,9 @@ function installTestEnv(initialSearch = ''): TestEnv {
     },
     removeItem: (k: string) => {
       removeCalls.push(k);
+      if (throwOnRemoveKeys.has(k)) {
+        throw new Error(`Simulated SecurityError on removeItem(${k})`);
+      }
       storage.delete(k);
     },
     clear: () => {
@@ -347,6 +358,9 @@ function installTestEnv(initialSearch = ''): TestEnv {
     storage,
     throwOnGetKeys,
     throwOnSetKeys,
+    throwOnRemoveKeys,
+    getCalls,
+    setCalls,
     removeCalls,
     setSearch: (next: string) => {
       search = next;
@@ -913,11 +927,21 @@ describe('mon-qa [18:11] P2: ExploreScene boot storage clearRunSave wiring & tru
       });
       expect(saveRunState(tamperedRun).ok).toBe(true);
       const rawRunBefore = env.storage.get(RUN_STORAGE_KEY)!;
+      env.getCalls.length = 0;
+      env.setCalls.length = 0;
       env.removeCalls.length = 0;
 
       const { scene, priv } = bootExploreScene();
       try {
         expect(priv.persistRun).toBe(false);
+        expect(
+          env.getCalls.filter((k) => k === META_STORAGE_KEY || k === RUN_STORAGE_KEY).length,
+          `${isolatedSearch}: zero save-slot getItem calls`,
+        ).toBe(0);
+        expect(
+          env.setCalls.filter((k) => k === META_STORAGE_KEY || k === RUN_STORAGE_KEY).length,
+          `${isolatedSearch}: zero save-slot setItem calls`,
+        ).toBe(0);
         expect(env.removeCalls.length).toBe(0);
         expect(env.storage.get(RUN_STORAGE_KEY)).toBe(rawRunBefore);
       } finally {
@@ -1198,6 +1222,146 @@ describe('R23 [P2-1]: ExploreScene.flushSaveManually truthful notice & clean set
           tone: 'warn',
           text: '本局已结算（原异常兽谱槽位保持未覆盖）',
         });
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+  });
+
+  it('reports storage failure (saveWriteFailed=true, ⚠ 存储异常) on terminal flushSaveManually when removeItem(RUN_STORAGE_KEY) throws across !persistMeta and normal modes', () => {
+    const scenarios: readonly {
+      readonly label: string;
+      readonly search: string;
+      readonly setup: (env: TestEnv) => void;
+      readonly expectedPersistMeta: boolean;
+      readonly expectedMetaProtected: boolean;
+    }[] = [
+      {
+        label: 'fresh_resume',
+        search: '?fresh=1&resume=1',
+        setup: (e) => {
+          const meta = createDefaultMetaProgress(CONTENT_PACK);
+          expect(saveMetaProgress(meta, undefined, undefined, { content: CONTENT_PACK }).ok).toBe(
+            true,
+          );
+          const run = createRun(94301, {
+            starterParty: [{ speciesId: 'echo_eave' }],
+            maxFloors: 5,
+            content: CONTENT_PACK,
+          });
+          expect(saveRunState(run).ok).toBe(true);
+        },
+        expectedPersistMeta: false,
+        expectedMetaProtected: false,
+      },
+      {
+        label: 'meta_storage_unavailable',
+        search: '',
+        setup: (e) => {
+          const run = createRun(94302, {
+            starterParty: [{ speciesId: 'echo_eave' }],
+            maxFloors: 5,
+            content: CONTENT_PACK,
+          });
+          expect(saveRunState(run).ok).toBe(true);
+          e.throwOnGetKeys.add(META_STORAGE_KEY);
+        },
+        expectedPersistMeta: false,
+        expectedMetaProtected: false,
+      },
+      {
+        label: 'meta_protected_corrupted',
+        search: '',
+        setup: (e) => {
+          e.storage.set(META_STORAGE_KEY, '{corrupt-meta');
+        },
+        expectedPersistMeta: false,
+        expectedMetaProtected: true,
+      },
+      {
+        label: 'normal_persist_both',
+        search: '',
+        setup: () => {
+          const meta = createDefaultMetaProgress(CONTENT_PACK);
+          expect(saveMetaProgress(meta, undefined, undefined, { content: CONTENT_PACK }).ok).toBe(
+            true,
+          );
+        },
+        expectedPersistMeta: true,
+        expectedMetaProtected: false,
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const env = installTestEnv(sc.search);
+      sc.setup(env);
+      const { scene, priv } = bootExploreScene();
+      try {
+        expect(priv.persistRun, `${sc.label}: persistRun`).toBe(true);
+        expect(priv.persistMeta, `${sc.label}: persistMeta`).toBe(sc.expectedPersistMeta);
+        expect(priv.metaProtected, `${sc.label}: metaProtected`).toBe(sc.expectedMetaProtected);
+        const rawRunBefore = env.storage.get(RUN_STORAGE_KEY)!;
+        expect(rawRunBefore, `${sc.label}: run exists before terminal flush`).toBeTruthy();
+
+        env.throwOnRemoveKeys.add(RUN_STORAGE_KEY);
+        priv.runState = { ...priv.runState!, phase: 'gameover' };
+        priv.flushSaveManually();
+
+        expect(priv.saveWriteFailed, `${sc.label}: saveWriteFailed must be true`).toBe(true);
+        expect(priv.saveNotice, `${sc.label}: warn storage failure notice`).toEqual({
+          tone: 'warn',
+          text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+        });
+        expect(priv.saveNotice!.text).not.toContain('局内存档已清理');
+        expect(priv.currentVm.saveStatusLabel, `${sc.label}: saveStatusLabel`).toBe('⚠ 存储异常');
+        expect(env.storage.get(RUN_STORAGE_KEY), `${sc.label}: run remains intact`).toBe(
+          rawRunBefore,
+        );
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+  });
+
+  it('keeps saveWriteFailed=true and ⚠ 存储异常 on terminal flushSaveManually when localStorage is completely unavailable (both_throw)', () => {
+    for (const terminalPhase of ['victory', 'gameover'] as const) {
+      const env = installTestEnv('');
+      Object.defineProperty(globalThis.window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new Error('SecurityError: sandboxed window.localStorage');
+        },
+      });
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new Error('SecurityError: sandboxed globalThis.localStorage');
+        },
+      });
+
+      const { scene, priv } = bootExploreScene();
+      try {
+        expect(priv.persistRun).toBe(true);
+        expect(priv.persistMeta).toBe(false);
+        expect(priv.saveWriteFailed).toBe(true);
+
+        priv.runState = { ...priv.runState!, phase: terminalPhase };
+        priv.flushSaveManually();
+
+        expect(priv.saveWriteFailed, `${terminalPhase}: saveWriteFailed stays true`).toBe(true);
+        expect(priv.currentVm.saveStatusLabel, `${terminalPhase}: saveStatusLabel`).toBe(
+          '⚠ 存储异常',
+        );
+        expect(priv.saveNotice, `${terminalPhase}: truthful storage-unavailable notice`).toEqual({
+          tone: 'warn',
+          text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+        });
+        expect(priv.saveNotice!.tone).not.toBe('saved');
+        expect(priv.saveNotice!.text).not.toContain('局内存档已清理');
       } finally {
         scene.dispose();
         env.restore();

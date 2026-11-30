@@ -73,6 +73,7 @@ import {
   type NearbyRoamerScoutView,
 } from './sceneHelpers';
 import {
+  RUN_STORAGE_KEY,
   buildHubRunLoadout,
   clearRunSave,
   commitSettledRunToStorage,
@@ -2909,6 +2910,19 @@ export class ExploreScene extends Phaser.Scene {
     this.saveWriteFailed = anyFailed;
   }
 
+  private tryClearRunSave(): boolean {
+    const storage = resolveDefaultStorage();
+    if (storage === null) {
+      return false;
+    }
+    try {
+      storage.removeItem(RUN_STORAGE_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private flushSaveManually(): void {
     this.cancelPendingRunSave();
     this.runSaveDirty = false;
@@ -2957,7 +2971,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (this.persistRun) {
       if (isTerminal) {
-        clearRunSave();
+        runOk = this.tryClearRunSave();
       } else {
         runAttempted = true;
         runOk = saveRunState(state).ok;
@@ -2996,7 +3010,7 @@ export class ExploreScene extends Phaser.Scene {
               text: `✓ 进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
             };
       this.audio.playCue('ui-click', { variant: 'confirm' });
-    } else if (!anyWriteAttempted && isTerminal && (this.metaProtected || !this.persistMeta)) {
+    } else if (!anyWriteAttempted && isTerminal && runOk && (this.metaProtected || !this.persistMeta)) {
       this.saveWriteFailed = false;
       this.saveNotice = this.metaProtected
         ? {
