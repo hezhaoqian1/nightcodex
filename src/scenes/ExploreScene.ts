@@ -1955,11 +1955,10 @@ export class ExploreScene extends Phaser.Scene {
 
     this.currentVm = this.readSnapshot();
     this.lastDungeonSource = this.currentVm.dungeon;
-    this.lastFloorThemeSource = this.runState?.floorTheme;
-    this.stageDungeonView = buildStageDungeonView(
-      this.currentVm.dungeon,
-      this.runState?.floorTheme,
-    );
+    const initialFloorTheme =
+      this.runState?.floorThemeMode === false ? undefined : this.runState?.floorTheme;
+    this.lastFloorThemeSource = initialFloorTheme;
+    this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon, initialFloorTheme);
   }
 
   public create(): void {
@@ -3544,7 +3543,8 @@ export class ExploreScene extends Phaser.Scene {
 
   private refreshViewModel(): void {
     this.currentVm = this.readSnapshot();
-    const nextFloorTheme = this.runState?.floorTheme;
+    const nextFloorTheme =
+      this.runState?.floorThemeMode === false ? undefined : this.runState?.floorTheme;
     if (
       this.currentVm.dungeon !== this.lastDungeonSource ||
       nextFloorTheme !== this.lastFloorThemeSource
@@ -6131,15 +6131,28 @@ export class ExploreScene extends Phaser.Scene {
         try {
           ctx.setLineDash(DASH_EMPTY);
           if (this.reducedMotion) {
-            ctx.strokeStyle = withAlpha(primary, 0.64);
+            const outerR = tileSize * 0.44;
+            const innerR = tileSize * 0.34;
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.lineWidth = 4.0;
+            ctx.beginPath();
+            ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(primary, 0.88);
             ctx.lineWidth = 2.0;
             ctx.beginPath();
-            ctx.arc(tx, ty, tileSize * 0.44, 0, Math.PI * 2);
+            ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
             ctx.stroke();
-            ctx.strokeStyle = withAlpha(secondary, 0.48);
+
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.lineWidth = 3.3;
+            ctx.beginPath();
+            ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(secondary, 0.88);
             ctx.lineWidth = 1.3;
             ctx.beginPath();
-            ctx.arc(tx, ty, tileSize * 0.34, 0, Math.PI * 2);
+            ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
             ctx.stroke();
           } else {
             const p = clamp(
@@ -6150,18 +6163,23 @@ export class ExploreScene extends Phaser.Scene {
             const easeOut = 1 - (1 - p) * (1 - p);
             const alpha = (1 - p) * 0.88;
             if (alpha > 0.02) {
+              const outerR = tileSize * (0.28 + easeOut * 0.72);
+              const backingAlpha = Math.min(0.92, alpha * 1.05);
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
+              ctx.lineWidth = 4.2;
+              ctx.beginPath();
+              ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
+              ctx.stroke();
               ctx.strokeStyle = withAlpha(primary, alpha);
               ctx.lineWidth = 2.2;
               ctx.beginPath();
-              ctx.arc(tx, ty, tileSize * (0.28 + easeOut * 0.72), 0, Math.PI * 2);
+              ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
               ctx.stroke();
 
               if (this.trapBurst.kind === 'spike_plate') {
                 const rInner = tileSize * (0.16 + easeOut * 0.16);
                 const rOuter = tileSize * (0.36 + easeOut * 0.44);
                 const diag = 0.70710678;
-                ctx.strokeStyle = withAlpha(secondary, alpha * 0.86);
-                ctx.lineWidth = 1.6;
                 ctx.lineCap = 'round';
                 ctx.beginPath();
                 ctx.moveTo(tx - rInner * diag, ty - rInner * diag);
@@ -6172,14 +6190,25 @@ export class ExploreScene extends Phaser.Scene {
                 ctx.lineTo(tx - rOuter * diag, ty + rOuter * diag);
                 ctx.moveTo(tx + rInner * diag, ty + rInner * diag);
                 ctx.lineTo(tx + rOuter * diag, ty + rOuter * diag);
+                ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
+                ctx.lineWidth = 3.6;
+                ctx.stroke();
+                ctx.strokeStyle = withAlpha(secondary, alpha * 0.86);
+                ctx.lineWidth = 1.6;
                 ctx.stroke();
               } else {
                 const innerScale = this.trapBurst.kind === 'ember_vent' ? 0.48 : 0.56;
                 const innerBase = this.trapBurst.kind === 'ember_vent' ? 0.18 : 0.22;
+                const innerR = tileSize * (innerBase + easeOut * innerScale);
+                ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
+                ctx.lineWidth = 3.5;
+                ctx.beginPath();
+                ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
+                ctx.stroke();
                 ctx.strokeStyle = withAlpha(secondary, alpha * 0.84);
                 ctx.lineWidth = 1.5;
                 ctx.beginPath();
-                ctx.arc(tx, ty, tileSize * (innerBase + easeOut * innerScale), 0, Math.PI * 2);
+                ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
                 ctx.stroke();
               }
             }
@@ -6200,17 +6229,30 @@ export class ExploreScene extends Phaser.Scene {
         try {
           ctx.setLineDash(DASH_EMPTY);
           if (this.reducedMotion) {
-            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.62);
+            const outerR = tileSize * 0.44;
+            const innerR = tileSize * 0.32;
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.lineWidth = 4.0;
+            ctx.beginPath();
+            ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.88);
             ctx.lineWidth = 2.0;
             ctx.beginPath();
-            ctx.arc(sx, sy, tileSize * 0.44, 0, Math.PI * 2);
+            ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
             ctx.stroke();
 
+            ctx.setLineDash(DASH_EMPTY);
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.lineWidth = 3.4;
+            ctx.beginPath();
+            ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
+            ctx.stroke();
             ctx.setLineDash(DASH_CORRODE_RING);
-            ctx.strokeStyle = withAlpha(PALETTE.elWater, 0.52);
+            ctx.strokeStyle = withAlpha(PALETTE.elWater, 0.88);
             ctx.lineWidth = 1.4;
             ctx.beginPath();
-            ctx.arc(sx, sy, tileSize * 0.32, 0, Math.PI * 2);
+            ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
             ctx.stroke();
           } else {
             const p = clamp(
@@ -6221,17 +6263,30 @@ export class ExploreScene extends Phaser.Scene {
             const easeOut = 1 - (1 - p) * (1 - p);
             const alpha = (1 - p) * 0.86;
             if (alpha > 0.02) {
+              const outerR = tileSize * (0.26 + easeOut * 0.78);
+              const innerR = tileSize * (0.16 + easeOut * 0.56);
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 1.07));
+              ctx.lineWidth = 4.2;
+              ctx.beginPath();
+              ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
+              ctx.stroke();
               ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
               ctx.lineWidth = 2.2;
               ctx.beginPath();
-              ctx.arc(sx, sy, tileSize * (0.26 + easeOut * 0.78), 0, Math.PI * 2);
+              ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
               ctx.stroke();
 
+              ctx.setLineDash(DASH_EMPTY);
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
+              ctx.lineWidth = 3.6;
+              ctx.beginPath();
+              ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
+              ctx.stroke();
               ctx.setLineDash(DASH_CORRODE_RING);
               ctx.strokeStyle = withAlpha(PALETTE.elWater, alpha * 0.84);
               ctx.lineWidth = 1.6;
               ctx.beginPath();
-              ctx.arc(sx, sy, tileSize * (0.16 + easeOut * 0.56), 0, Math.PI * 2);
+              ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
               ctx.stroke();
             }
           }
@@ -7639,7 +7694,9 @@ export class ExploreScene extends Phaser.Scene {
           Number.isFinite(this.currentVm.dungeon.floorHostility)
             ? this.currentVm.dungeon.floorHostility
             : (this.runState?.floorHostility ?? 0);
-        const baseFloorHostility = safeInt(rawFloorHostility, 0);
+        const baseFloorHostility = Number.isFinite(rawFloorHostility)
+          ? Math.floor(rawFloorHostility)
+          : 0;
         const effectiveHostility =
           battle.binding?.targetInstanceId === primaryFoe.instanceId &&
           battle.binding.effectiveHostility !== undefined &&
