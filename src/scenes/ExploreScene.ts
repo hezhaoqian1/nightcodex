@@ -3298,12 +3298,20 @@ export class ExploreScene extends Phaser.Scene {
     let nextSeed: number;
     if (options?.seedOverride !== undefined && Number.isFinite(options.seedOverride)) {
       nextSeed = (Math.floor(options.seedOverride) >>> 0) || 1;
+    } else if (wasAwaitingBaseCampEmbark) {
+      nextSeed =
+        meta !== null && meta.runsAttempted > 0
+          ? deriveEmbarkSeed(baseSeed, meta.runsAttempted)
+          : baseSeed;
+    } else if (!wasTerminal) {
+      nextSeed = ((prevSeed + 1) >>> 0) || 1;
     } else if (meta !== null && meta.runsAttempted > 0) {
       const derived = deriveEmbarkSeed(baseSeed, meta.runsAttempted);
+      const prevOffset = (prevSeed - baseSeed) >>> 0;
       nextSeed =
-        !wasAwaitingBaseCampEmbark && derived === prevSeed
-          ? ((prevSeed + 1) >>> 0) || 1
-          : derived;
+        prevOffset < (meta.runsAttempted >>> 0)
+          ? derived
+          : ((prevSeed + 1) >>> 0) || 1;
     } else {
       nextSeed = ((prevSeed + 1) >>> 0) || 1;
     }
@@ -4087,10 +4095,7 @@ export class ExploreScene extends Phaser.Scene {
       this.vfx.clear();
     }
 
-    if (
-      input.type === 'restart' &&
-      (prevState.phase === 'gameover' || prevState.phase === 'victory')
-    ) {
+    if (input.type === 'restart') {
       this.launchHubRun({
         ensureMeta: false,
         ...(input.seed !== undefined ? { seedOverride: input.seed } : {}),

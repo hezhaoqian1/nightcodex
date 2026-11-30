@@ -1176,4 +1176,99 @@ describe('R19 Finding 2 [P1]: Settlement [R] enforces M3 starter unlock rules & 
       scene.dispose();
     }
   });
+
+  it('RedTeam R1 #1: 3 consecutive mid-run [R] presses with runsAttempted=1 produce strictly monotonic distinct seeds (20261129 -> 20261130 -> 20261131 -> 20261132) with zero ping-pong and never rewind after terminal settlement', () => {
+    const env = installTestEnv();
+    const { settledMeta } = makeSettledMetaInStorage(env);
+    expect(settledMeta.runsAttempted).toBe(1);
+
+    const uiContainer = new FakeEl('div');
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    });
+    const priv = scene as unknown as {
+      runState: RunState | null;
+      metaProgress: MetaProgress | null;
+      embarkFromBaseCamp: () => void;
+      onKeyDown: (ev: KeyboardEvent) => void;
+    };
+
+    try {
+      scene.create();
+      // Embark Run 2 from Base Camp -> deterministic seed 20261129
+      priv.embarkFromBaseCamp();
+      expect(priv.runState!.seed).toBe(20261129);
+
+      // 3 consecutive mid-run [R] presses MUST monotonically advance 20261130 -> 20261131 -> 20261132
+      const observedSeeds: number[] = [priv.runState!.seed];
+      for (let i = 0; i < 3; i += 1) {
+        priv.onKeyDown(makeKeyEvent('KeyR'));
+        observedSeeds.push(priv.runState!.seed);
+      }
+      expect(observedSeeds).toEqual([20261129, 20261130, 20261131, 20261132]);
+      expect(new Set(observedSeeds).size).toBe(4);
+
+      // Settling after those mid-run restarts (runsAttempted=2, prevSeed=20261132) MUST NOT rewind to 20261130!
+      priv.metaProgress = { ...settledMeta, runsAttempted: 2 };
+      priv.runState = { ...priv.runState!, phase: 'gameover' };
+      priv.onKeyDown(makeKeyEvent('KeyR'));
+      expect(priv.runState!.seed).toBe(20261133);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('RedTeam R1 #2: direct mid-run dispatch({ type: restart }) with caught locked Boss in party launches validated Hub loadout (zero smuggling)', () => {
+    const env = installTestEnv();
+    const { settledMeta, chosenStarters, chosenRelicId, chosenDifficultyId } =
+      makeSettledMetaInStorage(env);
+    const bossEnc = CONTENT_PACK.encounters.find((e) => e.tier === 'boss')!;
+    const lockedBoss = CONTENT_PACK.species.find((s) => s.id === bossEnc.speciesId)!;
+
+    const uiContainer = new FakeEl('div');
+    const scene = new ExploreScene({
+      uiContainer: uiContainer as unknown as HTMLElement,
+    });
+    const priv = scene as unknown as {
+      runState: RunState | null;
+      metaProgress: MetaProgress | null;
+      baseCampOpen: boolean;
+      openBaseCampOnCreate: boolean;
+      dispatch: (input: { type: 'restart'; seed?: number }) => void;
+    };
+
+    try {
+      scene.create();
+      priv.baseCampOpen = false;
+      priv.openBaseCampOnCreate = false;
+      priv.metaProgress = settledMeta;
+
+      const midRun = priv.runState!;
+      priv.runState = {
+        ...midRun,
+        phase: 'explore',
+        floor: 3,
+        party: {
+          ...midRun.party,
+          members: [
+            makeLockedSpeciesMember(lockedBoss.id),
+            midRun.party.members[1]!,
+            midRun.party.members[2]!,
+          ],
+        },
+      };
+
+      // Direct mid-run dispatch({ type: 'restart' }) MUST NOT smuggle lockedBoss into Floor 1!
+      priv.dispatch({ type: 'restart' });
+      const restarted = priv.runState!;
+      expect(restarted.phase).toBe('explore');
+      expect(restarted.floor).toBe(1);
+      expect(restarted.party.members.map((m) => m.speciesId)).toEqual([...chosenStarters]);
+      expect(restarted.party.members.some((m) => m.speciesId === lockedBoss.id)).toBe(false);
+      expect(restarted.startingRelicIds).toEqual([chosenRelicId]);
+      expect(restarted.difficultyId).toBe(chosenDifficultyId);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
