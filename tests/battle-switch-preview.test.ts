@@ -1059,7 +1059,8 @@ describe('Track C: Battle Switch-In WuXing Matchup & Incoming-Risk Forecast', ()
     ];
 
     // Case A: Player active SPD === enemy SPD (12 === 12) -> player wins speed tie, switches BEFORE echo_bell!
-    // Slot 2 moves to front, active moves to back -> echo_bell hits active in back -> 0 damage to BOTH slot 2 and slot 3!
+    // Slot 2 moves to front, active moves to back -> echo_bell hits active in back (0 direct dmg to bench),
+    // R13 P1-2A parity: echo_bell (echoRatioBp: 4000) stores same-turn pending_echo = 4 that discharges onto switched-in front at EOT!
     const tieSpeedState = makeCustomBattleState(base, {
       activeIndex: 0,
       partyOverrides: [
@@ -1071,20 +1072,24 @@ describe('Track C: Battle Switch-In WuXing Matchup & Incoming-Risk Forecast', ()
       enemyIntents: backSnipeIntents,
     });
     const tieVm = projectRunStateToViewModel(tieSpeedState, { content: CONTENT_PACK });
-    expect(tieVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
-    expect(tieVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    // R13 P1-2A real step() parity: 0 direct + 4 EOT echo_discharge from echo_bell hitting outgoing slot 1
+    expect(tieVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(4);
+    expect(tieVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(4);
 
     // Case B: Enemy actor is FASTER than active (actor effSpd 14 > active effSpd 12) -> echo_bell fires BEFORE switch!
-    // Slot 2 (first living back-row ally === backPreviewTarget) takes exact rawDamage (12), NOT double-scaled (16)!
-    // Slot 3 (NOT backPreviewTarget) STILL takes 0!
+    // Slot 2 (first living back-row ally === backPreviewTarget) takes exact rawDamage (12), NOT double-scaled (16),
+    // plus R13 P1-2A same-turn EOT echo_discharge = round(12 * 4000 / 10000) = 5 -> total 17;
+    // Slot 3 (NOT backPreviewTarget) takes 0 direct + 5 EOT echo_discharge once switched to front!
     const fastEnemyState = makeCustomBattleState(tieSpeedState, {
       enemies: [steleFoe, { ...eaveFoe, spd: 14 }],
       enemyIntents: backSnipeIntents,
     });
     const fastVm = projectRunStateToViewModel(fastEnemyState, { content: CONTENT_PACK });
-    expect(fastVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(12);
-    expect(fastVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(12);
-    expect(fastVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    // R13 P1-2A real step() parity: 12 direct (not double-scaled) + 5 EOT echo_discharge
+    expect(fastVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(17);
+    expect(fastVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(17);
+    // R13 P1-2A real step() parity: 0 direct + 5 EOT echo_discharge onto switched-in front slot 3
+    expect(fastVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(5);
 
     // Case C: Seal slow (4 stacks -> -2 SPD) slows active from 13 to 11 (< enemy 12) -> enemy now acts BEFORE switch!
     const sealedActiveState = makeCustomBattleState(tieSpeedState, {
@@ -1105,10 +1110,11 @@ describe('Track C: Battle Switch-In WuXing Matchup & Incoming-Risk Forecast', ()
       enemyIntents: backSnipeIntents,
     });
     const sealedActiveVm = projectRunStateToViewModel(sealedActiveState, { content: CONTENT_PACK });
-    expect(sealedActiveVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(12);
-    expect(sealedActiveVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    // R13 P1-2A real step() parity: 12 direct + 5 EOT echo_discharge (slot 2), 0 direct + 5 EOT echo_discharge (slot 3)
+    expect(sealedActiveVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(17);
+    expect(sealedActiveVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(5);
 
-    // Case D: Seal slow (5 stacks -> -3 SPD) slows enemy from 14 to 11 (< active 12) -> player now switches FIRST -> 0 dmg!
+    // Case D: Seal slow (5 stacks -> -3 SPD) slows enemy from 14 to 11 (< active 12) -> player now switches FIRST -> 0 direct + 4 EOT echo!
     const sealedEnemyState = makeCustomBattleState(fastEnemyState, {
       enemies: [
         steleFoe,
@@ -1117,8 +1123,9 @@ describe('Track C: Battle Switch-In WuXing Matchup & Incoming-Risk Forecast', ()
       enemyIntents: backSnipeIntents,
     });
     const sealedEnemyVm = projectRunStateToViewModel(sealedEnemyState, { content: CONTENT_PACK });
-    expect(sealedEnemyVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
-    expect(sealedEnemyVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    // R13 P1-2A real step() parity: 0 direct + 4 EOT echo_discharge from post-switch echo_bell on outgoing slot 1
+    expect(sealedEnemyVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(4);
+    expect(sealedEnemyVm.party[2]?.switchForecast?.estimatedIncomingDamage).toBe(4);
   });
 
   it('RedTeam #2: unknown/missing Element never triggers undefined === undefined false positive or emits "undefined" in copy', () => {

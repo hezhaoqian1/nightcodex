@@ -1012,6 +1012,7 @@ interface PreviewIntegerDamageParams {
   readonly attackerMaxHp?: number;
   readonly attackerEmberStacks?: number;
   readonly offenseBp?: number;
+  readonly defenseBp?: number;
 }
 
 function computePreviewSkillDamage(
@@ -1088,6 +1089,10 @@ function computePreviewSkillDamage(
   const offenseBp = clampNonNegIntView(params.offenseBp, MAX_SAFE_BP_VIEW);
   if (offenseBp > 0 && offenseBp !== BP_UNIT_VIEW) {
     scaled = scaleByBpView(scaled, offenseBp);
+  }
+  const defenseBp = clampNonNegIntView(params.defenseBp, MAX_SAFE_BP_VIEW);
+  if (defenseBp > 0 && defenseBp !== BP_UNIT_VIEW) {
+    scaled = scaleByBpView(scaled, defenseBp);
   }
 
   const totalDamage = Math.max(1, Math.floor((scaled + 5000) / BP_UNIT_VIEW));
@@ -2030,6 +2035,128 @@ function computePlayerDefenseBpView(
   );
 }
 
+function estimateEnemyStructuredDamageView(
+  actor: CreatureInstance,
+  skillDef: SkillDef,
+  defender: CreatureInstance,
+  defenseBp: number,
+  defenderRow: BattleRow,
+  rowWeightBp: number,
+  options?: {
+    readonly extraDefenderCorrode?: number;
+    readonly extraDefenderVulnerable?: number;
+    readonly detonateTargetOverride?: CreatureInstance;
+    readonly applyPreDamageStatuses?: boolean;
+  },
+): number {
+  const effects = skillDef.effects;
+  if (!Array.isArray(effects) || effects.length === 0) {
+    return 0;
+  }
+  const skillElement: Element = skillDef.element ?? actor.element;
+  const skillClan: Clan | undefined = skillDef.clan;
+  const attackerWeakness = clampIntView(actor.weakness, 0, 5, 0);
+  const attackerEmber = readClampedStatusStacks(actor, 'ember', MAX_EMBER_DAMAGE_STACKS_VIEW);
+  let defCorrode = Math.min(
+    MAX_CORRODE_STACKS_VIEW,
+    readClampedStatusStacks(defender, 'corrode', MAX_CORRODE_STACKS_VIEW) +
+      (options?.extraDefenderCorrode ?? 0),
+  );
+  let defVuln = Math.min(
+    MAX_CORRODE_STACKS_VIEW,
+    readClampedStatusStacks(defender, 'vulnerable', MAX_CORRODE_STACKS_VIEW) +
+      (options?.extraDefenderVulnerable ?? 0),
+  );
+
+  let total = 0;
+  for (const eff of effects) {
+    if (eff.kind === 'apply_status' && options?.applyPreDamageStatuses === true) {
+      const targetsOpponent =
+        eff.target === undefined || eff.target === 'target' || eff.target === 'enemy_all';
+      if (targetsOpponent) {
+        const stacks = clampIntView(eff.stacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
+        if (eff.statusId === 'corrode') {
+          defCorrode = Math.min(MAX_CORRODE_STACKS_VIEW, defCorrode + stacks);
+        } else if (eff.statusId === 'vulnerable') {
+          defVuln = Math.min(MAX_CORRODE_STACKS_VIEW, defVuln + stacks);
+        }
+      }
+      continue;
+    }
+    if (eff.kind === 'damage') {
+      const hits =
+        eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
+          ? clampIntView(eff.hits, 1, 10, 1)
+          : 1;
+      const basePower = clampIntView(eff.power, 1, MAX_SAFE_STAT_VIEW, 1);
+      const single = computePreviewSkillDamage({
+        attackerAtk: actor.atk,
+        skillPower: 100,
+        basePower,
+        ...(actor.powerScaleBp !== undefined ? { powerScaleBp: actor.powerScaleBp } : {}),
+        attackElement: skillElement,
+        defenderDef: defender.def,
+        defenderElement: defender.element,
+        defenderRow,
+        rowWeightBp,
+        defenderCorrodeStacks: defCorrode,
+        defenderVulnerableStacks: defVuln,
+        attackerWeaknessStacks: attackerWeakness,
+        attackerClan: actor.clan,
+        ...(skillClan !== undefined ? { skillClan } : {}),
+        attackerHp: actor.hp,
+        attackerMaxHp: actor.maxHp,
+        attackerEmberStacks: attackerEmber,
+        defenseBp,
+      }).totalDamage;
+      total += single * hits;
+    } else if (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield') {
+      const holder = eff.from === 'self' ? actor : (options?.detonateTargetOverride ?? defender);
+      const stacks = readClampedStatusStacks(holder, eff.statusId, MAX_CORRODE_STACKS_VIEW);
+      if (stacks > 0) {
+        const detPower = stacks * Math.max(1, Math.floor(eff.powerPerStack));
+        const detDmg = computePreviewSkillDamage({
+          attackerAtk: actor.atk,
+          skillPower: 100,
+          basePower: detPower,
+          ...(actor.powerScaleBp !== undefined ? { powerScaleBp: actor.powerScaleBp } : {}),
+          attackElement: skillElement,
+          defenderDef: defender.def,
+          defenderElement: defender.element,
+          defenderRow,
+          rowWeightBp,
+          defenderCorrodeStacks: defCorrode,
+          defenderVulnerableStacks: defVuln,
+          attackerWeaknessStacks: attackerWeakness,
+          attackerClan: actor.clan,
+          ...(skillClan !== undefined ? { skillClan } : {}),
+          attackerHp: actor.hp,
+          attackerMaxHp: actor.maxHp,
+          attackerEmberStacks: attackerEmber,
+          defenseBp,
+        }).totalDamage;
+        total += detDmg;
+      }
+    }
+  }
+  return total;
+}
+
+function skillDefHasHostileCorrodeOrVuln(skillDef: SkillDef | undefined): boolean {
+  if (skillDef === undefined) {
+    return false;
+  }
+  if (Array.isArray(skillDef.effects) && skillDef.effects.length > 0) {
+    return skillDef.effects.some(
+      (eff) =>
+        eff.kind === 'apply_status' &&
+        (eff.statusId === 'corrode' || eff.statusId === 'vulnerable') &&
+        (eff.target === undefined || eff.target === 'target' || eff.target === 'enemy_all'),
+    );
+  }
+  return skillDef.statusId === 'corrode';
+}
+
 /**
  * Pure read-only integer projection of End-of-Turn `corrode` DoT + enemy `pending_echo` discharge
  * targeting a living battle ally. Mirrors `applyCorrodeEndOfTurn` (`src/sim/battle/statuses.ts`)
@@ -2039,6 +2166,7 @@ function computeEnemyPendingEchoDamageView(
   livingEnemies: readonly CreatureInstance[],
   relics: RunState['relics'],
   index: ContentIndex,
+  addedPendingByUid?: ReadonlyMap<string, number>,
 ): number {
   let echoDamage = 0;
   const defenseBp = computePlayerDefenseBpView(relics, index);
@@ -2053,11 +2181,13 @@ function computeEnemyPendingEchoDamageView(
         continue;
       }
     }
-    const rawPending = readClampedStatusStacks(
+    const existingPending = readClampedStatusStacks(
       enemy,
       'pending_echo',
       MAX_PENDING_ECHO_STACKS_VIEW,
     );
+    const addedPending = addedPendingByUid?.get(enemy.uid) ?? 0;
+    const rawPending = Math.min(MAX_PENDING_ECHO_STACKS_VIEW, existingPending + addedPending);
     if (rawPending > 0) {
       const effectivePending =
         defenseBp !== BP_UNIT_VIEW
@@ -2266,31 +2396,26 @@ function computeUnitSwitchForecast(
   let benchEotCorrodeDamage = 0;
   let benchEotEchoDamage = 0;
 
+  const benchShield = safeNonNegInt(benchUnit.shield, 0);
+
   if (!isForcedSwitch) {
     const partyMembers = state.party.members ?? [];
+    const activeIndex = state.party.activeIndex;
+    const benchIndex = partyMembers.findIndex((m) => m !== undefined && m !== null && m.uid === benchUnit.uid);
     const backPreviewTarget = partyMembers.find(
       (m) => m !== undefined && m !== null && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'back',
     );
     const firstLivingBench = partyMembers.find(
       (m, idx) =>
-        idx !== state.party.activeIndex &&
+        idx !== activeIndex &&
         m !== undefined &&
         m !== null &&
         Number.isFinite(m.hp) &&
         m.hp > 0,
     );
-    const hasOtherLivingBenchBesidesSelf = partyMembers.some(
-      (m, idx) =>
-        idx !== state.party.activeIndex &&
-        m !== undefined &&
-        m !== null &&
-        Number.isFinite(m.hp) &&
-        m.hp > 0 &&
-        m.uid !== benchUnit.uid,
-    );
     const postOtherPromoBackTarget = partyMembers.find(
       (m, idx) =>
-        idx !== state.party.activeIndex &&
+        idx !== activeIndex &&
         m !== undefined &&
         m !== null &&
         Number.isFinite(m.hp) &&
@@ -2299,6 +2424,7 @@ function computeUnitSwitchForecast(
     );
 
     const activeEffSpd = Math.max(1, resolveEffectiveSpd(activeMember));
+    const defenseBp = computePlayerDefenseBpView(state.relics, index);
 
     interface QualifiedEnemyIntent {
       readonly intent: EnemyIntent;
@@ -2309,25 +2435,38 @@ function computeUnitSwitchForecast(
       readonly skillDef: SkillDef | undefined;
     }
 
+    interface EchoCastTarget {
+      readonly unit: CreatureInstance;
+      readonly memberIndex: number;
+      readonly row: BattleRow;
+      readonly isAoEBackRow: boolean;
+      readonly simHp: number;
+      readonly simShield: number;
+      readonly extraCorrode: number;
+      readonly extraVuln: number;
+    }
+
     const fasterIntents: QualifiedEnemyIntent[] = [];
     const afterSwitchIntents: QualifiedEnemyIntent[] = [];
 
     for (const intent of battle.enemyIntents ?? []) {
-      if (
-        !intent ||
-        intent.targetSide !== 'player' ||
-        !Number.isFinite(intent.estimatedDamage) ||
-        intent.estimatedDamage <= 0
-      ) {
+      if (!intent || intent.targetSide !== 'player') {
         continue;
       }
       const actorEntry = livingByUid.get(intent.actorUid);
       if (actorEntry === undefined) {
         continue;
       }
-      hasAnyEnemyDirectDamage = true;
-      const rawDamage = Math.max(1, Math.round(intent.estimatedDamage));
+      const hasDirectDamage =
+        Number.isFinite(intent.estimatedDamage) && intent.estimatedDamage > 0;
       const skillDef = index.skillsById.get(intent.skillId);
+      if (!hasDirectDamage && !skillDefHasHostileCorrodeOrVuln(skillDef)) {
+        continue;
+      }
+      if (hasDirectDamage) {
+        hasAnyEnemyDirectDamage = true;
+      }
+      const rawDamage = hasDirectDamage ? Math.max(1, Math.round(intent.estimatedDamage)) : 0;
       const actorEffSpd = Math.max(1, resolveEffectiveSpd(actorEntry.actor));
       const qualified: QualifiedEnemyIntent = {
         intent,
@@ -2350,38 +2489,136 @@ function computeUnitSwitchForecast(
     fasterIntents.sort(bySpeedOrder);
     afterSwitchIntents.sort(bySpeedOrder);
 
-    const rescaleDamageFromDefender = (
+    const simMemberHp: number[] = partyMembers.map((m) =>
+      m !== undefined && m !== null ? safeNonNegInt(m.hp, 0) : 0,
+    );
+    const simMemberShield: number[] = partyMembers.map((m) =>
+      m !== undefined && m !== null ? safeNonNegInt(m.shield, 0) : 0,
+    );
+    let addedBenchCorrodeStacks = 0;
+    let addedBenchVulnerableStacks = 0;
+    const addedPendingEchoByEnemyUid = new Map<string, number>();
+
+    const estimateRescaledDamageForTarget = (
       rawDamage: number,
       skillDef: SkillDef | undefined,
       actor: CreatureInstance,
       fromDefender: CreatureInstance | undefined,
+      toDefender: CreatureInstance,
+      toRow: BattleRow,
+      isAoEBackRow: boolean,
+      extraToCorrode = 0,
+      extraToVuln = 0,
     ): number => {
-      if (fromDefender === undefined || fromDefender.uid === benchUnit.uid) {
-        return rawDamage;
+      if (rawDamage <= 0) {
+        return 0;
       }
-      const attackElement = skillDef?.element ?? actor.element;
-      const fromMultBp = wuxingMultiplierBpView(
-        resolveWuXingRelationView(attackElement, fromDefender.element),
-      );
-      const benchMultBp = wuxingMultiplierBpView(
-        resolveWuXingRelationView(attackElement, benchUnit.element),
-      );
-      return Math.max(
-        1,
-        Math.floor((rawDamage * benchMultBp + Math.floor(fromMultBp / 2)) / fromMultBp),
-      );
+      const hasStructuredEffects =
+        skillDef !== undefined && Array.isArray(skillDef.effects) && skillDef.effects.length > 0;
+      const targetRowWeightBp = isAoEBackRow ? BACK_ROW_DAMAGE_BP_VIEW : FRONT_ROW_DAMAGE_BP_VIEW;
+
+      if (hasStructuredEffects && fromDefender !== undefined) {
+        const estFrom = estimateEnemyStructuredDamageView(
+          actor,
+          skillDef,
+          fromDefender,
+          defenseBp,
+          fromDefender.row,
+          FRONT_ROW_DAMAGE_BP_VIEW,
+        );
+        if (estFrom > 0 && rawDamage === estFrom) {
+          const estExact = estimateEnemyStructuredDamageView(
+            actor,
+            skillDef,
+            toDefender,
+            defenseBp,
+            toRow,
+            targetRowWeightBp,
+            {
+              extraDefenderCorrode: extraToCorrode,
+              extraDefenderVulnerable: extraToVuln,
+              applyPreDamageStatuses: true,
+            },
+          );
+          if (estExact > 0) {
+            return estExact;
+          }
+        }
+        if (estFrom > 0) {
+          const fromCorrode = readClampedStatusStacks(
+            fromDefender,
+            'corrode',
+            MAX_CORRODE_STACKS_VIEW,
+          );
+          const toCorrode = Math.min(
+            MAX_CORRODE_STACKS_VIEW,
+            readClampedStatusStacks(toDefender, 'corrode', MAX_CORRODE_STACKS_VIEW) + extraToCorrode,
+          );
+          const fromVuln = readClampedStatusStacks(
+            fromDefender,
+            'vulnerable',
+            MAX_CORRODE_STACKS_VIEW,
+          );
+          const toVuln = Math.min(
+            MAX_CORRODE_STACKS_VIEW,
+            readClampedStatusStacks(toDefender, 'vulnerable', MAX_CORRODE_STACKS_VIEW) + extraToVuln,
+          );
+          const sameDefAndVuln =
+            computeEffectiveDef10(fromDefender.def, fromCorrode) ===
+              computeEffectiveDef10(toDefender.def, toCorrode) &&
+            Math.min(MAX_VULNERABLE_BP_VIEW, fromVuln * VULNERABLE_BP_PER_STACK_VIEW) ===
+              Math.min(MAX_VULNERABLE_BP_VIEW, toVuln * VULNERABLE_BP_PER_STACK_VIEW);
+          if (!sameDefAndVuln) {
+            const estTo = estimateEnemyStructuredDamageView(
+              actor,
+              skillDef,
+              toDefender,
+              defenseBp,
+              toRow,
+              targetRowWeightBp,
+              {
+                extraDefenderCorrode: extraToCorrode,
+                extraDefenderVulnerable: extraToVuln,
+                detonateTargetOverride: fromDefender,
+              },
+            );
+            if (estTo > 0) {
+              return Math.max(
+                1,
+                Math.floor((rawDamage * estTo + Math.floor(estFrom / 2)) / estFrom),
+              );
+            }
+          }
+        }
+      }
+
+      let adjusted = rawDamage;
+      if (fromDefender !== undefined && fromDefender.uid !== toDefender.uid) {
+        const attackElement = skillDef?.element ?? actor.element;
+        const fromMultBp = wuxingMultiplierBpView(
+          resolveWuXingRelationView(attackElement, fromDefender.element),
+        );
+        const toMultBp = wuxingMultiplierBpView(
+          resolveWuXingRelationView(attackElement, toDefender.element),
+        );
+        adjusted = Math.max(
+          1,
+          Math.floor((rawDamage * toMultBp + Math.floor(fromMultBp / 2)) / fromMultBp),
+        );
+      }
+      if (isAoEBackRow) {
+        adjusted = Math.max(
+          1,
+          Math.floor((adjusted * BACK_ROW_DAMAGE_BP_VIEW + 5000) / 10000),
+        );
+      }
+      return adjusted;
     };
 
-    const rescaleFrontDamageForBench = (
-      rawDamage: number,
-      skillDef: SkillDef | undefined,
-      actor: CreatureInstance,
-    ): number => rescaleDamageFromDefender(rawDamage, skillDef, actor, activeMember);
-
-    const addBenchDamage = (
-      adjusted: number,
-      entry: QualifiedEnemyIntent,
-    ): void => {
+    const addBenchDamage = (adjusted: number, entry: QualifiedEnemyIntent): void => {
+      if (adjusted <= 0) {
+        return;
+      }
       const previewTarget = entry.intent.targetRow === 'back' ? backPreviewTarget : activeMember;
       const split = splitPiercingAndShieldableDamage(
         adjusted,
@@ -2393,42 +2630,521 @@ function computeUnitSwitchForecast(
       shieldableDamage += split.shieldable;
     };
 
-    let simulatedActiveHp = safeNonNegInt(activeMember.hp, 0);
-    let simulatedActiveShield = safeNonNegInt(activeMember.shield, 0);
+    const recordEnemyStatusesForBench = (
+      entry: QualifiedEnemyIntent,
+      benchHitDirectly: boolean,
+    ): void => {
+      const { skillDef } = entry;
+      if (skillDef === undefined) {
+        return;
+      }
+      const effects = skillDef.effects;
+      if (Array.isArray(effects) && effects.length > 0) {
+        for (const eff of effects) {
+          if (eff.kind !== 'apply_status') {
+            continue;
+          }
+          const hitsBench =
+            eff.target === 'enemy_all' ||
+            ((eff.target === undefined || eff.target === 'target') && benchHitDirectly);
+          if (!hitsBench) {
+            continue;
+          }
+          const stacks = clampIntView(eff.stacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
+          if (stacks <= 0) {
+            continue;
+          }
+          if (eff.statusId === 'corrode') {
+            addedBenchCorrodeStacks = Math.min(
+              MAX_CORRODE_STACKS_VIEW,
+              addedBenchCorrodeStacks + stacks,
+            );
+          } else if (eff.statusId === 'vulnerable') {
+            addedBenchVulnerableStacks = Math.min(
+              MAX_CORRODE_STACKS_VIEW,
+              addedBenchVulnerableStacks + stacks,
+            );
+          }
+        }
+        return;
+      }
+      if (benchHitDirectly && skillDef.statusId === 'corrode') {
+        const legacyStacks =
+          skillDef.statusStacks !== undefined &&
+          Number.isFinite(skillDef.statusStacks) &&
+          skillDef.statusStacks > 0
+            ? clampIntView(skillDef.statusStacks, 1, MAX_CORRODE_STACKS_VIEW, 1)
+            : 1;
+        addedBenchCorrodeStacks = Math.min(
+          MAX_CORRODE_STACKS_VIEW,
+          addedBenchCorrodeStacks + legacyStacks,
+        );
+      }
+    };
+
+    const recordEnemyPendingEchoForCast = (
+      entry: QualifiedEnemyIntent,
+      fromDefender: CreatureInstance | undefined,
+      targets: readonly EchoCastTarget[],
+    ): void => {
+      const { actor, rawDamage, skillDef } = entry;
+      if (
+        rawDamage <= 0 ||
+        skillDef === undefined ||
+        !Array.isArray(skillDef.effects) ||
+        skillDef.effects.length === 0 ||
+        targets.length === 0
+      ) {
+        return;
+      }
+      const hasAnyEcho = skillDef.effects.some(
+        (eff) => eff.kind === 'damage' && eff.echoRatioBp !== undefined && eff.echoRatioBp > 0,
+      );
+      if (!hasAnyEcho) {
+        return;
+      }
+
+      const skillElement: Element = skillDef.element ?? actor.element;
+      const skillClan: Clan | undefined = skillDef.clan;
+      const attackerWeakness = clampIntView(actor.weakness, 0, 5, 0);
+      const attackerEmber = readClampedStatusStacks(actor, 'ember', MAX_EMBER_DAMAGE_STACKS_VIEW);
+      const estFrom =
+        fromDefender !== undefined
+          ? estimateEnemyStructuredDamageView(
+              actor,
+              skillDef,
+              fromDefender,
+              defenseBp,
+              fromDefender.row,
+              FRONT_ROW_DAMAGE_BP_VIEW,
+            )
+          : 0;
+      const isLiveExact = estFrom > 0 && rawDamage === estFrom;
+
+      const simTargets = targets.map((t) => ({
+        unit: t.unit,
+        row: t.row,
+        isAoEBackRow: t.isAoEBackRow,
+        hp: t.simHp,
+        shield: t.simShield,
+        corrode: Math.min(
+          MAX_CORRODE_STACKS_VIEW,
+          readClampedStatusStacks(t.unit, 'corrode', MAX_CORRODE_STACKS_VIEW) + t.extraCorrode,
+        ),
+        vuln: Math.min(
+          MAX_CORRODE_STACKS_VIEW,
+          readClampedStatusStacks(t.unit, 'vulnerable', MAX_CORRODE_STACKS_VIEW) + t.extraVuln,
+        ),
+      }));
+
+      let totalDamageEffectPower = 0;
+      for (const eff of skillDef.effects) {
+        if (eff.kind === 'damage') {
+          const hits =
+            eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
+              ? clampIntView(eff.hits, 1, 10, 1)
+              : 1;
+          totalDamageEffectPower += clampIntView(eff.power, 1, MAX_SAFE_STAT_VIEW, 1) * hits;
+        }
+      }
+
+      let totalAddedEcho = 0;
+
+      for (const eff of skillDef.effects) {
+        if (eff.kind === 'strip_shield') {
+          for (const st of simTargets) {
+            if (st.hp <= 0 || st.shield <= 0) continue;
+            const stripAmt =
+              eff.power !== undefined ? scaleSupportAmountView(actor, eff.power) : st.shield;
+            st.shield = Math.max(0, st.shield - stripAmt);
+          }
+          continue;
+        }
+        if (eff.kind === 'apply_status') {
+          const targetsOpponent =
+            eff.target === undefined || eff.target === 'target' || eff.target === 'enemy_all';
+          if (targetsOpponent) {
+            const stacks = clampIntView(eff.stacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
+            for (const st of simTargets) {
+              if (st.hp <= 0) continue;
+              if (eff.statusId === 'corrode') {
+                st.corrode = Math.min(MAX_CORRODE_STACKS_VIEW, st.corrode + stacks);
+              } else if (eff.statusId === 'vulnerable') {
+                st.vuln = Math.min(MAX_CORRODE_STACKS_VIEW, st.vuln + stacks);
+              }
+            }
+          }
+          continue;
+        }
+        if (eff.kind !== 'damage') {
+          continue;
+        }
+
+        const hits =
+          eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
+            ? clampIntView(eff.hits, 1, 10, 1)
+            : 1;
+        const basePower = clampIntView(eff.power, 1, MAX_SAFE_STAT_VIEW, 1);
+        const pierceShield = eff.pierceShield === true;
+        const echoRatioBp =
+          eff.echoRatioBp !== undefined ? clampIntView(eff.echoRatioBp, 0, 100000, 0) : 0;
+        const livingSimTargets = simTargets.filter((st) => st.hp > 0);
+        const targetDivisor = Math.max(1, livingSimTargets.length);
+
+        for (const st of livingSimTargets) {
+          let totalDealt = 0;
+          if (isLiveExact) {
+            const rowWeightBp = st.isAoEBackRow
+              ? BACK_ROW_DAMAGE_BP_VIEW
+              : FRONT_ROW_DAMAGE_BP_VIEW;
+            const singleHitDamage = computePreviewSkillDamage({
+              attackerAtk: actor.atk,
+              skillPower: 100,
+              basePower,
+              ...(actor.powerScaleBp !== undefined ? { powerScaleBp: actor.powerScaleBp } : {}),
+              attackElement: skillElement,
+              defenderDef: st.unit.def,
+              defenderElement: st.unit.element,
+              defenderRow: st.row,
+              rowWeightBp,
+              defenderCorrodeStacks: st.corrode,
+              defenderVulnerableStacks: st.vuln,
+              attackerWeaknessStacks: attackerWeakness,
+              attackerClan: actor.clan,
+              ...(skillClan !== undefined ? { skillClan } : {}),
+              attackerHp: actor.hp,
+              attackerMaxHp: actor.maxHp,
+              attackerEmberStacks: attackerEmber,
+              defenseBp,
+            }).totalDamage;
+            for (let h = 0; h < hits; h += 1) {
+              if (st.hp <= 0) {
+                break;
+              }
+              totalDealt += singleHitDamage;
+              const blocked = pierceShield ? 0 : Math.min(st.shield, singleHitDamage);
+              st.shield -= blocked;
+              st.hp = Math.max(0, st.hp - (singleHitDamage - blocked));
+            }
+          } else {
+            const targetFullDmg = estimateRescaledDamageForTarget(
+              rawDamage,
+              skillDef,
+              actor,
+              fromDefender,
+              st.unit,
+              st.row,
+              st.isAoEBackRow,
+            );
+            const effFullDmg =
+              totalDamageEffectPower > 0
+                ? Math.max(
+                    1,
+                    Math.floor(
+                      (targetFullDmg * basePower * hits + Math.floor(totalDamageEffectPower / 2)) /
+                        totalDamageEffectPower,
+                    ),
+                  )
+                : targetFullDmg;
+            const basePerHit = Math.floor(effFullDmg / hits);
+            const remainder = effFullDmg % hits;
+            for (let h = 0; h < hits; h += 1) {
+              if (st.hp <= 0) {
+                break;
+              }
+              const hitDmg = basePerHit + (h < remainder ? 1 : 0);
+              totalDealt += hitDmg;
+              const blocked = pierceShield ? 0 : Math.min(st.shield, hitDmg);
+              st.shield -= blocked;
+              st.hp = Math.max(0, st.hp - (hitDmg - blocked));
+            }
+          }
+
+          if (echoRatioBp > 0 && totalDealt > 0) {
+            const denom = BP_UNIT_VIEW * targetDivisor;
+            const gain = Math.max(
+              1,
+              Math.floor((totalDealt * echoRatioBp + Math.floor(denom / 2)) / denom),
+            );
+            totalAddedEcho = Math.min(MAX_PENDING_ECHO_STACKS_VIEW, totalAddedEcho + gain);
+          }
+        }
+      }
+
+      if (totalAddedEcho > 0) {
+        const prev = addedPendingEchoByEnemyUid.get(actor.uid) ?? 0;
+        addedPendingEchoByEnemyUid.set(
+          actor.uid,
+          Math.min(MAX_PENDING_ECHO_STACKS_VIEW, prev + totalAddedEcho),
+        );
+      }
+    };
+
+    const buildLivingAoETargets = (frontIdx: number): EchoCastTarget[] => {
+      const out: EchoCastTarget[] = [];
+      for (let i = 0; i < partyMembers.length; i += 1) {
+        const m = partyMembers[i];
+        const hp = simMemberHp[i] ?? 0;
+        if (m === undefined || m === null || hp <= 0) continue;
+        const isFront = i === frontIdx;
+        const isBench = i === benchIndex;
+        out.push({
+          unit: m,
+          memberIndex: i,
+          row: isFront ? 'front' : 'back',
+          isAoEBackRow: !isFront,
+          simHp: isBench ? benchHp : hp,
+          simShield: isBench ? benchShield : (simMemberShield[i] ?? 0),
+          extraCorrode: isBench ? addedBenchCorrodeStacks : 0,
+          extraVuln: isBench ? addedBenchVulnerableStacks : 0,
+        });
+      }
+      return out;
+    };
+
+    const makeBenchEchoTarget = (row: BattleRow): EchoCastTarget => ({
+      unit: benchUnit,
+      memberIndex: benchIndex,
+      row,
+      isAoEBackRow: false,
+      simHp: benchHp,
+      simShield: benchShield,
+      extraCorrode: addedBenchCorrodeStacks,
+      extraVuln: addedBenchVulnerableStacks,
+    });
+
+    const applyNonBenchSimDamage = (
+      memberIdx: number,
+      adjustedDmg: number,
+      entry: QualifiedEnemyIntent,
+    ): void => {
+      if (memberIdx < 0 || memberIdx >= partyMembers.length || adjustedDmg <= 0) {
+        return;
+      }
+      const member = partyMembers[memberIdx];
+      if (member === undefined || member === null || (simMemberHp[memberIdx] ?? 0) <= 0) {
+        return;
+      }
+      const split = splitPiercingAndShieldableDamage(
+        adjustedDmg,
+        entry.skillDef,
+        entry.actor,
+        member,
+      );
+      const curShield = simMemberShield[memberIdx] ?? 0;
+      const blocked = Math.min(split.shieldable, curShield);
+      simMemberShield[memberIdx] = curShield - blocked;
+      simMemberHp[memberIdx] = Math.max(
+        0,
+        (simMemberHp[memberIdx] ?? 0) - (split.piercing + (split.shieldable - blocked)),
+      );
+    };
+
+    const applyIntentWhileBenchFront = (entry: QualifiedEnemyIntent): void => {
+      const { intent, actor, rawDamage, skillDef } = entry;
+      if (intent.targetRow === 'back') {
+        const backIdx = partyMembers.findIndex(
+          (m, idx) =>
+            idx !== benchIndex && m !== undefined && m !== null && (simMemberHp[idx] ?? 0) > 0,
+        );
+        const fromDef = backPreviewTarget ?? activeMember;
+        if (backIdx < 0) {
+          const adjusted = estimateRescaledDamageForTarget(
+            rawDamage,
+            skillDef,
+            actor,
+            fromDef,
+            benchUnit,
+            'front',
+            false,
+            addedBenchCorrodeStacks,
+            addedBenchVulnerableStacks,
+          );
+          addBenchDamage(adjusted, entry);
+          recordEnemyPendingEchoForCast(entry, fromDef, [makeBenchEchoTarget('front')]);
+          recordEnemyStatusesForBench(entry, true);
+        } else {
+          const backTarget = partyMembers[backIdx]!;
+          const backTargetDmg = estimateRescaledDamageForTarget(
+            rawDamage,
+            skillDef,
+            actor,
+            fromDef,
+            backTarget,
+            'back',
+            false,
+          );
+          recordEnemyPendingEchoForCast(entry, fromDef, [
+            {
+              unit: backTarget,
+              memberIndex: backIdx,
+              row: 'back',
+              isAoEBackRow: false,
+              simHp: simMemberHp[backIdx] ?? 0,
+              simShield: simMemberShield[backIdx] ?? 0,
+              extraCorrode: 0,
+              extraVuln: 0,
+            },
+          ]);
+          applyNonBenchSimDamage(backIdx, backTargetDmg, entry);
+          recordEnemyStatusesForBench(entry, false);
+        }
+        return;
+      }
+
+      const frontAdjusted = estimateRescaledDamageForTarget(
+        rawDamage,
+        skillDef,
+        actor,
+        activeMember,
+        benchUnit,
+        'front',
+        false,
+        addedBenchCorrodeStacks,
+        addedBenchVulnerableStacks,
+      );
+      addBenchDamage(frontAdjusted, entry);
+      recordEnemyPendingEchoForCast(
+        entry,
+        activeMember,
+        intent.targetRow === 'all'
+          ? buildLivingAoETargets(benchIndex)
+          : [makeBenchEchoTarget('front')],
+      );
+      recordEnemyStatusesForBench(entry, true);
+    };
+
+    const applyIntentWhileOtherBenchFront = (entry: QualifiedEnemyIntent): void => {
+      const { intent, actor, rawDamage, skillDef } = entry;
+      if (intent.targetRow === 'all') {
+        const backAoEDamage = estimateRescaledDamageForTarget(
+          rawDamage,
+          skillDef,
+          actor,
+          activeMember,
+          benchUnit,
+          'back',
+          true,
+          addedBenchCorrodeStacks,
+          addedBenchVulnerableStacks,
+        );
+        addBenchDamage(backAoEDamage, entry);
+        recordEnemyStatusesForBench(entry, true);
+      } else if (
+        intent.targetRow === 'back' &&
+        postOtherPromoBackTarget?.uid === benchUnit.uid
+      ) {
+        addBenchDamage(
+          estimateRescaledDamageForTarget(
+            rawDamage,
+            skillDef,
+            actor,
+            backPreviewTarget,
+            benchUnit,
+            'back',
+            false,
+            addedBenchCorrodeStacks,
+            addedBenchVulnerableStacks,
+          ),
+          entry,
+        );
+        recordEnemyStatusesForBench(entry, true);
+      } else {
+        recordEnemyStatusesForBench(entry, false);
+      }
+    };
+
     let benchAutoPromoted = false;
 
     // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
     for (const entry of fasterIntents) {
       const { intent, actor, rawDamage, skillDef } = entry;
-      if (simulatedActiveHp > 0) {
+      if ((simMemberHp[activeIndex] ?? 0) > 0) {
         if (intent.targetRow === 'back') {
-          if (backPreviewTarget !== undefined && benchUnit.uid === backPreviewTarget.uid) {
-            addBenchDamage(rawDamage, entry);
+          const preBackIdx = partyMembers.findIndex(
+            (m, idx) =>
+              idx !== activeIndex && m !== undefined && m !== null && (simMemberHp[idx] ?? 0) > 0,
+          );
+          const resolvedBackIdx = preBackIdx >= 0 ? preBackIdx : activeIndex;
+          const resolvedBack = partyMembers[resolvedBackIdx];
+          const fromDef = backPreviewTarget ?? activeMember;
+          if (resolvedBack !== undefined && resolvedBack !== null) {
+            if (resolvedBack.uid === benchUnit.uid) {
+              const adjusted = estimateRescaledDamageForTarget(
+                rawDamage,
+                skillDef,
+                actor,
+                fromDef,
+                benchUnit,
+                'back',
+                false,
+                addedBenchCorrodeStacks,
+                addedBenchVulnerableStacks,
+              );
+              addBenchDamage(adjusted, entry);
+              recordEnemyPendingEchoForCast(entry, fromDef, [makeBenchEchoTarget('back')]);
+              recordEnemyStatusesForBench(entry, true);
+            } else {
+              const backTargetDmg = estimateRescaledDamageForTarget(
+                rawDamage,
+                skillDef,
+                actor,
+                fromDef,
+                resolvedBack,
+                resolvedBackIdx === activeIndex ? 'front' : 'back',
+                false,
+              );
+              recordEnemyPendingEchoForCast(entry, fromDef, [
+                {
+                  unit: resolvedBack,
+                  memberIndex: resolvedBackIdx,
+                  row: resolvedBackIdx === activeIndex ? 'front' : 'back',
+                  isAoEBackRow: false,
+                  simHp: simMemberHp[resolvedBackIdx] ?? 0,
+                  simShield: simMemberShield[resolvedBackIdx] ?? 0,
+                  extraCorrode: 0,
+                  extraVuln: 0,
+                },
+              ]);
+              applyNonBenchSimDamage(resolvedBackIdx, backTargetDmg, entry);
+              recordEnemyStatusesForBench(entry, false);
+            }
           }
           continue;
         }
         if (intent.targetRow === 'all') {
-          const frontAdjusted = rescaleFrontDamageForBench(rawDamage, skillDef, actor);
-          const backAoEDamage = Math.max(
-            1,
-            Math.floor((frontAdjusted * BACK_ROW_DAMAGE_BP_VIEW + 5000) / 10000),
+          const backAoEDamage = estimateRescaledDamageForTarget(
+            rawDamage,
+            skillDef,
+            actor,
+            activeMember,
+            benchUnit,
+            'back',
+            true,
+            addedBenchCorrodeStacks,
+            addedBenchVulnerableStacks,
           );
           addBenchDamage(backAoEDamage, entry);
+          recordEnemyPendingEchoForCast(entry, activeMember, buildLivingAoETargets(activeIndex));
+          recordEnemyStatusesForBench(entry, true);
+        } else {
+          recordEnemyPendingEchoForCast(entry, activeMember, [
+            {
+              unit: activeMember,
+              memberIndex: activeIndex,
+              row: 'front',
+              isAoEBackRow: false,
+              simHp: simMemberHp[activeIndex] ?? 0,
+              simShield: simMemberShield[activeIndex] ?? 0,
+              extraCorrode: 0,
+              extraVuln: 0,
+            },
+          ]);
+          recordEnemyStatusesForBench(entry, false);
         }
         // Apply front/AoE hit to activeMember to detect mid-turn KO + auto-promotion.
-        const activeSplit = splitPiercingAndShieldableDamage(
-          rawDamage,
-          skillDef,
-          actor,
-          activeMember,
-        );
-        const activeBlocked = Math.min(activeSplit.shieldable, simulatedActiveShield);
-        simulatedActiveShield -= activeBlocked;
-        simulatedActiveHp = Math.max(
-          0,
-          simulatedActiveHp - (activeSplit.piercing + (activeSplit.shieldable - activeBlocked)),
-        );
-        if (simulatedActiveHp <= 0) {
+        applyNonBenchSimDamage(activeIndex, rawDamage, entry);
+        if ((simMemberHp[activeIndex] ?? 0) <= 0) {
           if (firstLivingBench?.uid === benchUnit.uid) {
             benchAutoPromoted = true;
           } else {
@@ -2439,90 +3155,47 @@ function computeUnitSwitchForecast(
       }
 
       if (benchAutoPromoted) {
-        if (intent.targetRow === 'back') {
-          if (!hasOtherLivingBenchBesidesSelf && backPreviewTarget?.uid === benchUnit.uid) {
-            addBenchDamage(rawDamage, entry);
-          }
-          continue;
-        }
-        addBenchDamage(rescaleFrontDamageForBench(rawDamage, skillDef, actor), entry);
+        applyIntentWhileBenchFront(entry);
       } else if (otherBenchAutoPromoted) {
-        if (intent.targetRow === 'all') {
-          const frontAdjusted = rescaleFrontDamageForBench(rawDamage, skillDef, actor);
-          const backAoEDamage = Math.max(
-            1,
-            Math.floor((frontAdjusted * BACK_ROW_DAMAGE_BP_VIEW + 5000) / 10000),
-          );
-          addBenchDamage(backAoEDamage, entry);
-        } else if (
-          intent.targetRow === 'back' &&
-          postOtherPromoBackTarget?.uid === benchUnit.uid
-        ) {
-          addBenchDamage(
-            rescaleDamageFromDefender(rawDamage, skillDef, actor, backPreviewTarget),
-            entry,
-          );
-        }
+        applyIntentWhileOtherBenchFront(entry);
       }
     }
 
     // 2. Post-switch phase: enemies slower than or tied with activeMember act after switch_active
     // (or after auto-promotion if activeMember was KO'd before its speed slot).
     for (const entry of afterSwitchIntents) {
-      const { intent, actor, rawDamage, skillDef } = entry;
       if (otherBenchAutoPromoted) {
         // Active was KO'd and a different bench ally took front; switch_active to benchUnit is skipped.
-        if (intent.targetRow === 'all') {
-          const frontAdjusted = rescaleFrontDamageForBench(rawDamage, skillDef, actor);
-          const backAoEDamage = Math.max(
-            1,
-            Math.floor((frontAdjusted * BACK_ROW_DAMAGE_BP_VIEW + 5000) / 10000),
-          );
-          addBenchDamage(backAoEDamage, entry);
-        } else if (
-          intent.targetRow === 'back' &&
-          postOtherPromoBackTarget?.uid === benchUnit.uid
-        ) {
-          addBenchDamage(
-            rescaleDamageFromDefender(rawDamage, skillDef, actor, backPreviewTarget),
-            entry,
-          );
-        }
+        applyIntentWhileOtherBenchFront(entry);
         continue;
       }
-
       // benchUnit is now in the front row (either via switch_active or via auto-promotion).
-      if (intent.targetRow === 'back') {
-        if (
-          benchAutoPromoted &&
-          !hasOtherLivingBenchBesidesSelf &&
-          backPreviewTarget?.uid === benchUnit.uid
-        ) {
-          addBenchDamage(rawDamage, entry);
-        }
-        continue;
-      }
-      addBenchDamage(rescaleFrontDamageForBench(rawDamage, skillDef, actor), entry);
+      applyIntentWhileBenchFront(entry);
     }
 
-    // 3. End-of-Turn phase: switching consumes a turn, so benchUnit's own pre-existing
-    // `corrode` DoT ticks at EOT, and when benchUnit holds the front active slot at EOT
-    // (`!otherBenchAutoPromoted`), surviving enemies' stored `pending_echo` discharges onto it.
-    const benchCorrodeStacks = readClampedStatusStacks(
-      benchUnit,
-      'corrode',
+    // 3. End-of-Turn phase: switching consumes a turn, so benchUnit's pre-existing + same-turn
+    // applied `corrode` DoT ticks at EOT, and when benchUnit holds the front active slot at EOT
+    // (`!otherBenchAutoPromoted`), surviving enemies' pre-existing + same-turn stored `pending_echo`
+    // discharges onto it.
+    const benchCorrodeStacks = Math.min(
       MAX_CORRODE_STACKS_VIEW,
+      readClampedStatusStacks(benchUnit, 'corrode', MAX_CORRODE_STACKS_VIEW) +
+        addedBenchCorrodeStacks,
     );
     benchEotCorrodeDamage =
       benchCorrodeStacks > 0 ? Math.max(1, Math.floor((benchCorrodeStacks * 9 + 2) / 4)) : 0;
     if (!otherBenchAutoPromoted) {
-      benchEotEchoDamage = computeEnemyPendingEchoDamageView(livingEnemies, state.relics, index);
+      benchEotEchoDamage = computeEnemyPendingEchoDamageView(
+        livingEnemies,
+        state.relics,
+        index,
+        addedPendingEchoByEnemyUid,
+      );
     }
     shieldableDamage += benchEotCorrodeDamage + benchEotEchoDamage;
   }
 
   const estimatedIncomingDamage = shieldableDamage + piercingDamage;
-  const benchShield = safeNonNegInt(benchUnit.shield, 0);
   const shieldAbsorbed = isForcedSwitch ? 0 : Math.min(shieldableDamage, benchShield);
   const estimatedNetDamage = isForcedSwitch
     ? 0

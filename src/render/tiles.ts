@@ -56,18 +56,28 @@ interface Anchor2D {
   readonly y: number;
 }
 
-/** Shared empty dash array to avoid per-frame [] allocations in setLineDash resets. */
-const EMPTY_LINE_DASH: number[] = [];
+interface MutableAnchor2D {
+  x: number;
+  y: number;
+}
 
-/** Reusable mutable TileRenderInput scratch record for synchronous single-tile draw passes. */
-const SCRATCH_TILE_INPUT: {
+interface MutableTileRenderInput {
   gridX: number;
   gridY: number;
   walkable: boolean;
   fog: FogState;
   marker: RoomMarker;
   hasLantern: boolean;
-} = {
+}
+
+/** Shared empty dash array to avoid per-frame [] allocations in setLineDash resets. */
+const EMPTY_LINE_DASH: number[] = [];
+
+/** Reusable mutable lantern anchor scratch record (consumed synchronously by callers). */
+const SCRATCH_LANTERN_ANCHOR: MutableAnchor2D = { x: 0, y: 0 };
+
+/** Reusable mutable TileRenderInput scratch record for synchronous single-tile draw passes. */
+const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
   gridX: 0,
   gridY: 0,
   walkable: false,
@@ -75,9 +85,6 @@ const SCRATCH_TILE_INPUT: {
   marker: 'none',
   hasLantern: false,
 };
-
-/** Reusable mutable lantern anchor scratch record (consumed synchronously by callers). */
-const SCRATCH_LANTERN_ANCHOR: { x: number; y: number } = { x: 0, y: 0 };
 /** Subtle slab wash alphas blended over `PALETTE.bgIndigo` using `PALETTE.bgPanel`. */
 const FLOOR_WASH_ALPHAS = [0, 0.28, 0.54] as const;
 
@@ -107,10 +114,10 @@ function getLanternAnchor(walkable: boolean, x: number, y: number, size: number)
   if (walkable) {
     SCRATCH_LANTERN_ANCHOR.x = x + size * 0.84;
     SCRATCH_LANTERN_ANCHOR.y = y + size * 0.17;
-  } else {
-    SCRATCH_LANTERN_ANCHOR.x = x + size * 0.5;
-    SCRATCH_LANTERN_ANCHOR.y = y + size * 0.66;
+    return SCRATCH_LANTERN_ANCHOR;
   }
+  SCRATCH_LANTERN_ANCHOR.x = x + size * 0.5;
+  SCRATCH_LANTERN_ANCHOR.y = y + size * 0.66;
   return SCRATCH_LANTERN_ANCHOR;
 }
 

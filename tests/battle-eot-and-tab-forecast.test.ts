@@ -822,12 +822,14 @@ describe('Track G Part 2: [Tab] Target-Synced Switch Forecast Matchup Clarity', 
     expect(defaultMoss?.counteredByEnemyElement).toBe('metal');
     expect(defaultMoss?.targetName).toBe('钟鸣兽');
     expect(defaultMoss?.badgeLabel).toBe('遭克 ▼');
-    expect(defaultMoss?.estimatedIncomingDamage).toBe(38); // 22 + 16
+    // R13 P1-2B real step() parity: 22 + 16 direct + 2 same-turn EOT corrode from corrode_rend (+1 corrode)
+    expect(defaultMoss?.estimatedIncomingDamage).toBe(40);
     expect(defaultCandle?.matchup).toBe('advantage');
     expect(defaultCandle?.countersEnemyElement).toBe('metal');
     expect(defaultCandle?.targetName).toBe('钟鸣兽');
     expect(defaultCandle?.badgeLabel).toBe('克敌 ▲');
-    expect(defaultCandle?.estimatedIncomingDamage).toBe(28); // 12 + 16
+    // R13 P1-2B real step() parity: 12 + 16 direct + 2 same-turn EOT corrode from corrode_rend (+1 corrode)
+    expect(defaultCandle?.estimatedIncomingDamage).toBe(30);
 
     // 2. [Tab] selects back-row Enemy 1 (`selectedTargetIndex: 1` -> 简印兽 Wood)!
     const tabBackVm = projectRunStateToViewModel(duoState, {
@@ -838,13 +840,14 @@ describe('Track G Part 2: [Tab] Target-Synced Switch Forecast Matchup Clarity', 
     const tabCandle = tabBackVm.party[2]?.switchForecast;
 
     // Bench [2] 苔蚀兽 (Wood) vs selected target 简印兽 (Wood) -> neutral offensive matchup,
-    // BUT living front Metal 钟鸣兽 still counters Wood (and incoming damage totals 38 >= 36) -> 侧克 ▼ (disadvantage, highRisk: true)!
+    // BUT living front Metal 钟鸣兽 still counters Wood (and incoming damage totals 40 >= 36) -> 侧克 ▼ (disadvantage, highRisk: true)!
     expect(tabMoss?.matchup).toBe('neutral');
     expect(tabMoss?.counteredByEnemyElement).toBeNull();
     expect(tabMoss?.countersEnemyElement).toBeNull();
     expect(tabMoss?.targetName).toBe('简印兽');
-    expect(tabMoss?.estimatedIncomingDamage).toBe(38);
-    expect(tabMoss?.estimatedNetDamage).toBe(38);
+    // R13 P1-2B real step() parity: 22 + 16 direct + 2 EOT corrode
+    expect(tabMoss?.estimatedIncomingDamage).toBe(40);
+    expect(tabMoss?.estimatedNetDamage).toBe(40);
     expect(tabMoss?.highRisk).toBe(true);
     expect(tabMoss?.lethalRisk).toBe(false);
     expect(tabMoss?.badgeLabel).toBe('侧克 ▼');
@@ -857,7 +860,8 @@ describe('Track G Part 2: [Tab] Target-Synced Switch Forecast Matchup Clarity', 
     expect(tabCandle?.matchup).toBe('neutral');
     expect(tabCandle?.countersEnemyElement).toBeNull();
     expect(tabCandle?.targetName).toBe('简印兽');
-    expect(tabCandle?.estimatedIncomingDamage).toBe(28);
+    // R13 P1-2B real step() parity: 12 + 16 direct + 2 EOT corrode
+    expect(tabCandle?.estimatedIncomingDamage).toBe(30);
     expect(tabCandle?.highRisk).toBe(false);
     expect(tabCandle?.badgeLabel).toBeNull();
     expect(tabCandle?.tooltip).toContain('目标「简印兽」(木行)');
@@ -878,7 +882,7 @@ describe('Track G Part 2: [Tab] Target-Synced Switch Forecast Matchup Clarity', 
       enemyIntents: [
         {
           actorUid: frontMetalFoe.uid,
-          skillId: 'corrode_rend', // Metal vs fire active (0.75x = 12) -> 16 vs metal/earth bench (1.0x)
+          skillId: 'corrode_rend', // Metal vs fire active (0.75x = 12) -> 15 vs def-10 metal bench / 16 vs def-9 earth bench (+2 EOT corrode)
           targetSide: 'player',
           targetRow: 'front',
           estimatedDamage: 12,
@@ -898,12 +902,13 @@ describe('Track G Part 2: [Tab] Target-Synced Switch Forecast Matchup Clarity', 
       selectedTargetIndex: 1,
     });
 
-    // Metal bench vs Wood 简印兽: advantage matchup, BUT combined 16 + 11 = 27 >= 25 HP -> 危·致死!
+    // Metal bench vs Wood 简印兽: advantage matchup, BUT combined 15 + 11 + 2 corrode = 28 >= 25 HP -> 危·致死!
     const metalFc = advLethalVm.party[1]?.switchForecast;
     expect(metalFc?.matchup).toBe('advantage');
     expect(metalFc?.countersEnemyElement).toBe('wood');
     expect(metalFc?.targetName).toBe('简印兽');
-    expect(metalFc?.estimatedIncomingDamage).toBe(27);
+    // R13 P1-2B/2C real step() parity: 15 (DEF-adjusted corrode_rend) + 11 + 2 EOT corrode
+    expect(metalFc?.estimatedIncomingDamage).toBe(28);
     expect(metalFc?.lethalRisk).toBe(true);
     expect(metalFc?.highRisk).toBe(true);
     expect(metalFc?.badgeLabel).toBe('危·致死');
@@ -915,7 +920,8 @@ describe('Track G Part 2: [Tab] Target-Synced Switch Forecast Matchup Clarity', 
     expect(earthFc?.matchup).toBe('disadvantage');
     expect(earthFc?.counteredByEnemyElement).toBe('wood');
     expect(earthFc?.targetName).toBe('简印兽');
-    expect(earthFc?.estimatedIncomingDamage).toBe(35); // 16 + 19
+    // R13 P1-2B real step() parity: 16 + 19 direct + 2 EOT corrode
+    expect(earthFc?.estimatedIncomingDamage).toBe(37);
     expect(earthFc?.badgeLabel).toBe('遭克 ▼');
     expect(earthFc?.badgeTone).toBe('disadvantage');
     expect(earthFc?.tooltip).toContain('遭目标「简印兽」(木行)克制');

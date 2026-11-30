@@ -1,6 +1,6 @@
 # 夜谱（Nightcodex）—— 兽谱内容设定集（CODEX）
 
-> 本文档为《夜谱》内容与机制设定总纲，与 [src/data/species.ts](../src/data/species.ts)、[src/data/skills.ts](../src/data/skills.ts) 及 [src/data/encounters.ts](../src/data/encounters.ts) 的 **Batch 4B 48 兽 / 108 技能（每族 12 兽 / 24 技 + 12 通用技）/ 55 遭遇**保持 100% 数值与 ID 同步。
+> 本文档为《夜谱》内容与机制设定总纲，与 [src/data/species.ts](../src/data/species.ts)、[src/data/skills.ts](../src/data/skills.ts)、[src/data/relics.ts](../src/data/relics.ts)、[src/data/affixes.ts](../src/data/affixes.ts) 及 [src/data/encounters.ts](../src/data/encounters.ts) 的 **Batch 5A+5B 48 兽 / 108 技能（每族 12 兽 / 24 技 + 12 通用技）/ 60 遗物 / 60 词条 / 65 遭遇**保持 100% 数值与 ID 同步。
 
 ---
 
@@ -188,7 +188,7 @@ finalChance = clamp(rawChance, 5%, 95%)
 
 ## 六、全谱 48 兽名录总表（基础 24 兽 + Batch 4A 12 兽 + Batch 4B 12 兽，每族 12 兽）
 
-> 以下字段与 [src/data/species.ts](../src/data/species.ts) 逐项一致，共收录 48 兽（每族 12 兽；全部 48/48 均可于第 1~5 层 55 组遭遇中实遇结契）。
+> 以下字段与 [src/data/species.ts](../src/data/species.ts) 逐项一致，共收录 48 兽（每族 12 兽；全部 48/48 均可于第 1~5 层 65 组遭遇中实遇结契）。
 
 | ID | 名称 | 族系 | 五行（弱点） | 稀有度 | 定位 | 站位 | HP | ATK | DEF | SPD | 预算 | 初始盾 | 基础结契 | 初始敌意 | 技能组（ID） | 固有弱点与稀有结契条件 |
 |---|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
@@ -229,7 +229,7 @@ finalChance = clamp(rawChance, 5%, 95%)
 | `ember_forge` | 铸烬兽 | 残薪 | 金（惧火） | 罕见 | 破盾 | 前排 | 92 | 19 | 11 | 13 | 103 | 8 | 32% | 36 | `ember_kindle` / `ember_slag` / `ember_quench` | 前排开场仅 8 盾且护甲偏薄（DEF 11），破壁技又须自损气血，惧火行炙铁（1.35倍）；控血失衡时难承火攻反打。 |
 | `ember_beacon` | 烽烬兽 | 残薪 | 火（惧水） | 稀有 | 控场 | 后排 | 90 | 22 | 10 | 16 | 111 | 8 | 20% | 48 | `ember_signal` / `ember_smoke` / `uni_cinder_thrust` | 血甲双薄（HP 90/DEF 10）且缺自愈，开场 8 盾难抗久耗，极倚 2 充能锁场，惧水行熄烽（1.35倍）与先手封能；**结契**：须以水行克制技命中、压灭其烽笼烈焰，待烟势暂敛后方可结契。 |
 | `corrode_bronze` | 铜蚀兽 | 蚀渊 | 金（惧火） | 普通 | 支援 | 后排 | 90 | 12 | 12 | 15 | 93 | — | 47% | 17 | `corrode_verdigris` / `corrode_distill` / `uni_moss_dew` | 受火克（1.35×），铜壳防 12、攻 12 俱薄弱，乏收官之技，同伴退场后难独破重防。 |
-| `corrode_soot` | 烟蚀兽 | 蚀渊 | 火（惧水） | 罕见 | 游击 | 后排 | 92 | 19 | 9 | 17 | 105 | 10 | 32% | 35 | `corrode_smudge` / `corrode_flue` / `uni_cinder_thrust` | 遭水涤烟 1.35×；烟躯防仅 9 且 10 点护盾破后极脆，全赖 SPD 17 极速抢攻与爆蚀续盾，极怕水克强袭。 |
+| `corrode_soot` | 烟蚀兽 | 蚀渊 | 火（惧水） | 罕见 | 游击 | 后排 | 92 | 19 | 9 | 17 | 105 | 12 | 32% | 35 | `corrode_smudge` / `corrode_flue` / `uni_cinder_thrust` | 遭水涤烟 1.35×；烟躯防仅 9 且 12 点护盾破后极脆，全赖 SPD 17 极速抢攻与爆蚀续盾，极怕水克强袭。 |
 | `corrode_ruin` | 墟蚀兽 | 蚀渊 | 土（惧木） | 稀有 | 承伤 | 前排 | 104 | 15 | 15 | 9 | 100 | 8 | 21% | 44 | `corrode_scree` / `corrode_collapse` / `corrode_seep` | 受木行 1.35× 掘垣；行速仅 9、攻 15 偏浅，倚开场 8 盾与借蚀筑壁，最怕木克拆壁或穿盾强攻；**结契**：先使其叠满 3 层及以上「虚弱」，待颓垣浊雾渐散即可结契。 |
 | `seal_lacquer` | 漆印兽 | 刻印 | 火（惧水） | 普通 | 减益 | 后排 | 84 | 16 | 9 | 15 | 94 | — | 45% | 23 | `seal_varnish` / `seal_scorch` / `uni_lantern_mend` | 怕水行冷泼（1.35 倍）；血 84 防 9 且无护盾，又乏引印收割技，遭水攻或越排切后易迅速失守。 |
 | `seal_inscribe` | 铭印兽 | 刻印 | 金（惧火） | 罕见 | 破盾 | 前排 | 94 | 19 | 13 | 11 | 104 | 10 | 33% | 34 | `seal_engrave` / `seal_aegis` / `seal_shatter_mark` | 火行熔铭受 1.35× 克伤；速度仅 11 且倚赖碎盾触发「破壁铭印」，遇无盾强火阵控场威势骤减。 |

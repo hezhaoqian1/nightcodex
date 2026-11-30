@@ -214,6 +214,36 @@ const FONT_SANS_12_MED = `500 12px ${FONT_SANS}`;
 const FONT_SANS_12_BOLD = `700 12px ${FONT_SANS}`;
 const FONT_SERIF_14_BOLD = `700 14px ${FONT_SERIF}`;
 const FONT_SERIF_22_BOLD = `700 22px ${FONT_SERIF}`;
+const MAX_FONT_TEXT_WIDTH_CACHE = 512;
+const fontTextWidthCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+function measureFontTextCached(
+  ctx: CanvasRenderingContext2D,
+  font: string,
+  text: string,
+): number {
+  let ctxCache = fontTextWidthCacheByCtx.get(ctx);
+  if (ctxCache === undefined) {
+    ctxCache = new Map<string, number>();
+    fontTextWidthCacheByCtx.set(ctx, ctxCache);
+  }
+  const cacheKey = `${font}\0${text}`;
+  const cached = ctxCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  if (ctx.font !== font) {
+    ctx.font = font;
+  }
+  const rawWidth =
+    typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 10;
+  const width = Number.isFinite(rawWidth) ? rawWidth : text.length * 10;
+  if (ctxCache.size >= MAX_FONT_TEXT_WIDTH_CACHE) {
+    ctxCache.clear();
+  }
+  ctxCache.set(cacheKey, width);
+  return width;
+}
 const ALLY_KEY_LABELS = ['[1]', '[2]', '[3]'] as const;
 const ALLY_FAINT_KEY_LABELS = ['[1] ✕', '[2] ✕', '[3] ✕'] as const;
 const ALLY_KEY_BADGE_FILL = 'rgba(14, 20, 34, 0.92)';
@@ -835,6 +865,9 @@ export class ExploreScene extends Phaser.Scene {
   private readonly backFoeMiniLayoutCache = new Map<string, BackFoeMiniLayout>();
   private mono12WidthCtx: CanvasRenderingContext2D | null = null;
   private readonly mono12WidthCache = new Map<string, number>();
+  private stageTextWidthCtx: CanvasRenderingContext2D | null = null;
+  private readonly stageTextWidthCache = new Map<string, Map<string, number>>();
+  private stageTextWidthCount = 0;
   private cachedEncounterSpritesVm: UiViewModel | null = null;
   private cachedEncounterSpritesRunState: RunState | null = null;
   private cachedEncounterSpritesTileKey = '';
@@ -844,9 +877,6 @@ export class ExploreScene extends Phaser.Scene {
   private cachedRoamerScoutTileKey = '';
   private cachedRoamerScoutModalOpen = false;
   private cachedRoamerScout: NearbyRoamerScoutView | null = null;
-  private stageTextWidthCtx: CanvasRenderingContext2D | null = null;
-  private readonly stageTextWidthCache = new Map<string, Map<string, number>>();
-  private stageTextWidthCount = 0;
   private pendingBattleStartFeedback: {
     readonly state: RunState;
     readonly vm: UiViewModel;
@@ -5923,10 +5953,10 @@ export class ExploreScene extends Phaser.Scene {
       const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
       const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
       let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-      let headerW = this.measureMono12CeilWidth(ctx, headerText);
+      let headerW = measureFontTextCached(ctx, FONT_MONO_12, headerText);
       if (headerW > 160 && foe.row === 'back') {
         headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-        headerW = this.measureMono12CeilWidth(ctx, headerText);
+        headerW = measureFontTextCached(ctx, FONT_MONO_12, headerText);
       }
       const rawTokens = buildBackFoeMiniTokens(foe);
       const rawWidths: number[] = [];
@@ -5943,7 +5973,7 @@ export class ExploreScene extends Phaser.Scene {
 
       const intentW =
         intentVisual !== null
-          ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
+          ? measureFontTextCached(ctx, FONT_MONO_12, intentVisual.miniText)
           : 0;
       const pillW = clamp(Math.ceil(Math.max(headerW, intentW, rawTotalW)) + 18, 148, 178);
       const plusBadgeW = this.measureMono12CeilWidth(ctx, '+2');
@@ -6877,6 +6907,9 @@ export class ExploreScene extends Phaser.Scene {
     this.backFoeMiniLayoutCtx = null;
     this.mono12WidthCache.clear();
     this.mono12WidthCtx = null;
+    this.stageTextWidthCache.clear();
+    this.stageTextWidthCount = 0;
+    this.stageTextWidthCtx = null;
     this.cachedEncounterSpritesVm = null;
     this.cachedEncounterSpritesRunState = null;
     this.cachedEncounterSpritesTileKey = '';
@@ -6886,9 +6919,9 @@ export class ExploreScene extends Phaser.Scene {
     this.cachedRoamerScoutTileKey = '';
     this.cachedRoamerScoutModalOpen = false;
     this.cachedRoamerScout = null;
-    this.stageTextWidthCache.clear();
-    this.stageTextWidthCount = 0;
-    this.stageTextWidthCtx = null;
+    if (this.stageCtx !== null) {
+      fontTextWidthCacheByCtx.delete(this.stageCtx);
+    }
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
     this.pendingBattleStartFeedback = null;
