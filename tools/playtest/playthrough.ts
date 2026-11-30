@@ -12,6 +12,7 @@ import {
   readDomSnapshot,
   readSettlementSnapshot,
   resumePerfRecording,
+  verifyCanvasNonBlank,
   type BaseCampSnapshot,
   type BattleEntryMetric,
   type BattleEntryStatus,
@@ -37,9 +38,23 @@ export interface MotionVerification {
   readonly preset: MotionPreset;
   readonly passed: boolean;
   readonly motionBtnText: string;
+  readonly motionBtnTitle: string;
   readonly motionAttr: string | null;
   readonly osReducedMedia: boolean;
   readonly notes: readonly string[];
+}
+
+export interface BattleLogEntry {
+  readonly index: number;
+  readonly floor: number;
+  readonly encounterId: string;
+  readonly tier: 'common' | 'elite' | 'boss';
+  readonly enemySpeciesIds: readonly string[];
+  readonly turns: number;
+  readonly partyHpBefore: readonly number[];
+  readonly partyHpAfter: readonly number[];
+  readonly outcome: 'won' | 'pacted' | 'fled' | 'lost' | 'aborted';
+  readonly pactedSpeciesId: string | null;
 }
 
 export interface PlaythroughSummary {
@@ -53,6 +68,8 @@ export interface PlaythroughSummary {
   readonly browserDomDigest: string;
   readonly floorReached: number;
   readonly finalFloor: number;
+  readonly deathCause: string | null;
+  readonly deathFloor: number | null;
   readonly battlesEntered: number;
   readonly battlesWon: number;
   readonly battleCheckpointsChecked: number;
@@ -61,7 +78,10 @@ export interface PlaythroughSummary {
   readonly ticksTaken: number;
   readonly pactsAttempted: number;
   readonly pactsSucceeded: number;
+  readonly pactedSpeciesIds: readonly string[];
   readonly relicsCollected: number;
+  readonly relicIds: readonly string[];
+  readonly battleLog: readonly BattleLogEntry[];
   readonly wallDurationMs: number;
   readonly motionVerification: MotionVerification;
   readonly framePacing: FramePacingSummary;
@@ -202,12 +222,11 @@ export async function waitForSettlementSettled(
   throw new Error(`Timed out waiting for settlement overlay after ${timeoutMs}ms`);
 }
 
-export async function verifyMotionPreset(
-  page: CdpPage,
+export function evaluateMotionPresetVerification(
   preset: MotionPreset,
-): Promise<MotionVerification> {
+  dom: Pick<DomSnapshot, 'motionBtnText' | 'motionBtnTitle' | 'motionAttr' | 'osReducedMedia'>,
+): MotionVerification {
   const notes: string[] = [];
-  const dom = await readDomSnapshot(page);
   let passed = true;
 
   if (preset === 'normal') {
@@ -222,6 +241,12 @@ export async function verifyMotionPreset(
     if (dom.motionAttr !== 'full') {
       passed = false;
       notes.push(`Expected data-nc-motion="full" in normal mode, got "${String(dom.motionAttr)}"`);
+    }
+    if (dom.motionBtnTitle.includes('减少动画')) {
+      passed = false;
+      notes.push(
+        `Normal mode motion button title unexpectedly mentions "减少动画": "${dom.motionBtnTitle}"`,
+      );
     }
   } else if (preset === 'os-reduced') {
     if (!dom.osReducedMedia) {
@@ -238,6 +263,12 @@ export async function verifyMotionPreset(
       passed = false;
       notes.push(`Expected data-nc-motion="full" in os-reduced mode, got "${String(dom.motionAttr)}"`);
     }
+    if (!dom.motionBtnTitle.includes('减少动画')) {
+      passed = false;
+      notes.push(
+        `Expected os-reduced HUD motion button title to confirm reducedStimulus ("减少动画"), got "${dom.motionBtnTitle}"`,
+      );
+    }
   } else {
     if (dom.motionBtnText !== '动画：精简') {
       passed = false;
@@ -253,10 +284,19 @@ export async function verifyMotionPreset(
     preset,
     passed,
     motionBtnText: dom.motionBtnText,
+    motionBtnTitle: dom.motionBtnTitle,
     motionAttr: dom.motionAttr,
     osReducedMedia: dom.osReducedMedia,
     notes,
   };
+}
+
+export async function verifyMotionPreset(
+  page: CdpPage,
+  preset: MotionPreset,
+): Promise<MotionVerification> {
+  const dom = await readDomSnapshot(page);
+  return evaluateMotionPresetVerification(preset, dom);
 }
 
 export async function configureMotionPreset(
@@ -267,17 +307,24 @@ export async function configureMotionPreset(
 
   if (preset === 'ui-reduced') {
     const before = await readDomSnapshot(page);
-    if (before.motionAttr !== 'reduced') {
+    if (before.motionAttr !== 'reduced' || before.motionBtnText !== '动画：精简') {
       const clicked = await page.clickSelector('.nc-motion-btn');
       if (!clicked) {
         preNotes.push('Failed to click .nc-motion-btn');
       } else {
-        await sleep(80);
+        const deadline = Date.now() + 1000;
+        while (Date.now() < deadline) {
+          const cur = await readDomSnapshot(page);
+          if (cur.motionBtnText === '动画：精简' && cur.motionAttr === 'reduced') {
+            break;
+          }
+          await sleep(25);
+        }
         // Blur button focus back to stage so Enter/Space never re-triggers the motion toggle.
         await page.evaluate<void>(
           '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
         );
-        await sleep(40);
+        await page.waitAnimationFrame();
       }
     }
   }
@@ -299,9 +346,10 @@ export async function waitForDomSync(
   options: {
     readonly checkCoords?: boolean;
     readonly checkBindingChance?: boolean;
+    readonly selectedTargetIndex?: number;
     readonly context: string;
   },
-  timeoutMs = 500,
+  timeoutMs = 1500,
 ): Promise<{ readonly dom: DomSnapshot; readonly errors: readonly string[] }> {
   const deadline = Date.now() + timeoutMs;
   let lastDom = await readDomSnapshot(page);
@@ -325,10 +373,10 @@ export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
     tag,
     `f=${String(dom.floor)}/${String(dom.maxFloors)}`,
     `st=${String(dom.stepCount)}`,
-    `rel=${String(dom.relicCount)}`,
+    `rel=${String(dom.relicCount)}[${dom.relicIds.join(',')}]`,
     `cdx=${String(dom.codexPactedCount)}`,
     `mm=${dom.minimapHidden ? 'H' : `${String(dom.playerX)},${String(dom.playerY)}`}`,
-    `bb=${dom.bindingBarVisible ? String(dom.bindingChancePct) : 'H'}`,
+    `bb=${dom.bindingBarVisible ? `${dom.bindingTargetName}:${String(dom.bindingChancePct)}:${dom.conditionPillState}` : 'H'}`,
     `cp=${dom.battleChasePillVisible ? 1 : 0}`,
     `bc=${dom.baseCampOpen ? 1 : 0}`,
     `sh=${dom.shrineOpen ? 1 : 0}`,
@@ -413,6 +461,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     context: `${options.runLabel}/boot`,
   });
   desyncErrors.push(...bootSync.errors);
+  const bootCanvasOk = await verifyCanvasNonBlank(page);
+  if (!bootCanvasOk) {
+    desyncErrors.push(`[${options.runLabel}/boot] Main game canvas appears blank at explore-start`);
+  }
   const domCheckpoints: string[] = [serializeDomCheckpoint('initial-explore', bootSync.dom)];
   await maybeShot('explore-start');
 
@@ -425,10 +477,22 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedBattleShot = false;
   let capturedBossShot = false;
   let capturedShrineShot = false;
+  let verifiedBattleCanvas = false;
   const capturedFloors = new Set<number>([shadow.floor]);
   let midRunReloadTriggered = false;
   let outcome: PlaythroughSummary['outcome'] = 'max_steps';
   const recentExplorePos: string[] = [];
+  const battleLog: BattleLogEntry[] = [];
+  let activeBattleTracker: {
+    readonly index: number;
+    readonly floor: number;
+    readonly encounterId: string;
+    readonly tier: 'common' | 'elite' | 'boss';
+    readonly enemySpeciesIds: readonly string[];
+    readonly partyHpBefore: readonly number[];
+    turns: number;
+    pactedSpeciesId: string | null;
+  } | null = null;
 
   const runMidRunReloadHookIfDue = async (
     trigger: 'battle_exit' | 'floor_descend',
@@ -491,9 +555,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
             avoidEncounters: !isOscillating,
           });
 
+    const prevShadow = shadow;
     const nextShadow = stepShadow(shadow, plan.simInput);
     const enteringBattle = shadow.phase !== 'battle' && nextShadow.phase === 'battle';
     const leavingBattle = shadow.phase === 'battle' && nextShadow.phase === 'explore';
+    const endedBattleToTerminal =
+      shadow.phase === 'battle' &&
+      (nextShadow.phase === 'gameover' || nextShadow.phase === 'victory');
     const descendingFloor = nextShadow.floor > shadow.floor;
 
     if (enteringBattle) {
@@ -509,9 +577,15 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     }
 
     if (plan.expectsPactReplaceModal === true) {
+      for (const key of plan.keys) {
+        if (key === 'Tab') {
+          await page.pressKey('Tab');
+          await page.waitAnimationFrame();
+        }
+      }
       await page.pressKey('KeyP');
       await page.waitAnimationFrame();
-      const modalDeadline = Date.now() + 600;
+      const modalDeadline = Date.now() + 1500;
       let modalOpened = false;
       while (Date.now() < modalDeadline) {
         const domMid = await readDomSnapshot(page);
@@ -523,14 +597,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
       if (!modalOpened) {
         desyncErrors.push(
-          `[${options.runLabel}/act#${actionsTaken}] Expected pactReplaceModal after KeyP (${plan.reason})`,
+          `[${options.runLabel}/act#${actionsTaken}] Expected pactReplaceModal after KeyP within 1500ms (${plan.reason})`,
         );
         outcome = 'desync_aborted';
         break;
       }
       await page.pressKey('Enter');
       await page.waitAnimationFrame();
-      const closeDeadline = Date.now() + 600;
+      const closeDeadline = Date.now() + 1500;
       let modalClosed = false;
       while (Date.now() < closeDeadline) {
         const domClosed = await readDomSnapshot(page);
@@ -542,7 +616,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
       if (!modalClosed) {
         desyncErrors.push(
-          `[${options.runLabel}/act#${actionsTaken}] pactReplaceModal failed to close within 600ms after Enter (${plan.reason})`,
+          `[${options.runLabel}/act#${actionsTaken}] pactReplaceModal failed to close within 1500ms after Enter (${plan.reason})`,
         );
         outcome = 'desync_aborted';
         break;
@@ -563,6 +637,20 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       battlesEntered += 1;
       battlesOnFloor += 1;
       mirror.reset();
+      const encounterId = nextShadow.battle?.encounterId ?? '';
+      const encNode = prevShadow.dungeon.encounters.find((e) => e.id === encounterId);
+      const tier: 'common' | 'elite' | 'boss' =
+        encNode?.tier ?? (nextShadow.battle?.isBoss ? 'boss' : 'common');
+      activeBattleTracker = {
+        index: battlesEntered,
+        floor: nextShadow.floor,
+        encounterId,
+        tier,
+        enemySpeciesIds: (nextShadow.battle?.enemies ?? []).map((e) => e.speciesId),
+        partyHpBefore: prevShadow.party.members.map((m) => m.hp),
+        turns: nextShadow.battle?.turn ?? 1,
+        pactedSpeciesId: null,
+      };
 
       // Wait out the full real battle entrance animation without pressing any key!
       const entryDeadline = Date.now() + 6500;
@@ -590,6 +678,16 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         break;
       }
 
+      if (!verifiedBattleCanvas) {
+        verifiedBattleCanvas = true;
+        const battleCanvasOk = await verifyCanvasNonBlank(page);
+        if (!battleCanvasOk) {
+          desyncErrors.push(
+            `[${options.runLabel}/act#${actionsTaken}] Main game canvas appears blank at battle-ready`,
+          );
+        }
+      }
+
       const isBossBattle = shadow.battle?.isBoss === true;
       if (isBossBattle && !capturedBossShot) {
         capturedBossShot = true;
@@ -599,13 +697,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         await maybeShot('battle-ready');
       }
 
-      const checkBindingChance =
-        shadow.battle !== null &&
-        shadow.battle.enemies[mirror.resolveSelectedTargetIndex(shadow.battle)]?.uid ===
-          shadow.battle.pactTargetUid;
       const battleSync = await waitForDomSync(page, shadow, {
         checkCoords: false,
-        checkBindingChance,
+        checkBindingChance: true,
         context: `${options.runLabel}/act#${actionsTaken}/battleEnter`,
       });
       battleCheckpointsChecked += 1;
@@ -616,8 +710,32 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
     } else if (leavingBattle) {
       mirror.reset();
+      if (activeBattleTracker !== null) {
+        let pactedSpeciesId = activeBattleTracker.pactedSpeciesId;
+        let fled = false;
+        for (const ev of shadow.lastEvents) {
+          if (ev.type === 'pact_resolved' && ev.succeeded) {
+            pactedSpeciesId = ev.speciesId;
+          } else if (ev.type === 'fled') {
+            fled = true;
+          }
+        }
+        battleLog.push({
+          index: activeBattleTracker.index,
+          floor: activeBattleTracker.floor,
+          encounterId: activeBattleTracker.encounterId,
+          tier: activeBattleTracker.tier,
+          enemySpeciesIds: activeBattleTracker.enemySpeciesIds,
+          turns: activeBattleTracker.turns,
+          partyHpBefore: activeBattleTracker.partyHpBefore,
+          partyHpAfter: shadow.party.members.map((m) => m.hp),
+          outcome: fled ? 'fled' : pactedSpeciesId !== null ? 'pacted' : 'won',
+          pactedSpeciesId,
+        });
+        activeBattleTracker = null;
+      }
       // Wait out post-battle victory/pact outro (~0.74s-0.90s) until minimap returns.
-      const outroDeadline = Date.now() + 2400;
+      const outroDeadline = Date.now() + 5000;
       let outroFinished = false;
       let lastOutroDom: DomSnapshot | null = null;
       while (Date.now() < outroDeadline) {
@@ -630,7 +748,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
       if (!outroFinished) {
         desyncErrors.push(
-          `[${options.runLabel}/act#${actionsTaken}] Battle outro failed to end within 2400ms (minimapHidden=${String(lastOutroDom?.minimapHidden)}, bindingBarVisible=${String(lastOutroDom?.bindingBarVisible)})`,
+          `[${options.runLabel}/act#${actionsTaken}] Battle outro failed to end within 5000ms (minimapHidden=${String(lastOutroDom?.minimapHidden)}, bindingBarVisible=${String(lastOutroDom?.bindingBarVisible)})`,
         );
         outcome = 'desync_aborted';
         break;
@@ -643,6 +761,38 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       domCheckpoints.push(serializeDomCheckpoint(`battle-exit#${battlesEntered}`, postBattleSync.dom));
       await runMidRunReloadHookIfDue('battle_exit');
     } else {
+      if (endedBattleToTerminal && activeBattleTracker !== null) {
+        let pactedSpeciesId = activeBattleTracker.pactedSpeciesId;
+        for (const ev of shadow.lastEvents) {
+          if (ev.type === 'pact_resolved' && ev.succeeded) {
+            pactedSpeciesId = ev.speciesId;
+          }
+        }
+        battleLog.push({
+          index: activeBattleTracker.index,
+          floor: activeBattleTracker.floor,
+          encounterId: activeBattleTracker.encounterId,
+          tier: activeBattleTracker.tier,
+          enemySpeciesIds: activeBattleTracker.enemySpeciesIds,
+          turns: activeBattleTracker.turns,
+          partyHpBefore: activeBattleTracker.partyHpBefore,
+          partyHpAfter: shadow.party.members.map((m) => m.hp),
+          outcome:
+            shadow.phase === 'gameover' ? 'lost' : pactedSpeciesId !== null ? 'pacted' : 'won',
+          pactedSpeciesId,
+        });
+        activeBattleTracker = null;
+      } else if (shadow.phase === 'battle' && activeBattleTracker !== null) {
+        activeBattleTracker.turns = Math.max(
+          activeBattleTracker.turns,
+          shadow.battle?.turn ?? activeBattleTracker.turns,
+        );
+        for (const ev of shadow.lastEvents) {
+          if (ev.type === 'pact_resolved' && ev.succeeded) {
+            activeBattleTracker.pactedSpeciesId = ev.speciesId;
+          }
+        }
+      }
       if (shadow.phase === 'explore' && plan.simInput.type === 'move') {
         stepsOnFloor += 1;
         recentExplorePos.push(
@@ -657,14 +807,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         battlesOnFloor = 0;
         recentExplorePos.length = 0;
       }
-      const checkBindingChance =
-        shadow.phase === 'battle' &&
-        shadow.battle !== null &&
-        shadow.battle.enemies[mirror.resolveSelectedTargetIndex(shadow.battle)]?.uid ===
-          shadow.battle.pactTargetUid;
+      const selectedTargetIdx =
+        shadow.phase === 'battle' && shadow.battle !== null && mirror.hasManualTargetSelection
+          ? mirror.resolveSelectedTargetIndex(shadow.battle)
+          : undefined;
       const stepSync = await waitForDomSync(page, shadow, {
         checkCoords: shadow.phase === 'explore',
-        checkBindingChance,
+        checkBindingChance: shadow.phase === 'battle',
+        ...(selectedTargetIdx !== undefined ? { selectedTargetIndex: selectedTargetIdx } : {}),
         context: `${options.runLabel}/act#${actionsTaken}/${plan.reason}`,
       });
       if (shadow.phase === 'battle') {
@@ -730,6 +880,22 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     battleEntryFramesOver50ms += entry.framesOver50ms;
   }
 
+  if (activeBattleTracker !== null) {
+    battleLog.push({
+      index: activeBattleTracker.index,
+      floor: activeBattleTracker.floor,
+      encounterId: activeBattleTracker.encounterId,
+      tier: activeBattleTracker.tier,
+      enemySpeciesIds: activeBattleTracker.enemySpeciesIds,
+      turns: activeBattleTracker.turns,
+      partyHpBefore: activeBattleTracker.partyHpBefore,
+      partyHpAfter: shadow.party.members.map((m) => m.hp),
+      outcome: 'aborted',
+      pactedSpeciesId: activeBattleTracker.pactedSpeciesId,
+    });
+    activeBattleTracker = null;
+  }
+
   return {
     seed: options.seed,
     runLabel: options.runLabel,
@@ -741,6 +907,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     browserDomDigest,
     floorReached: shadow.stats.maxFloorReached,
     finalFloor: shadow.floor,
+    deathCause: shadow.stats.deathCause,
+    deathFloor: shadow.stats.deathFloor,
     battlesEntered,
     battlesWon: shadow.stats.battlesWon,
     battleCheckpointsChecked,
@@ -749,7 +917,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     ticksTaken: shadow.tick,
     pactsAttempted: shadow.stats.pactsAttempted,
     pactsSucceeded: shadow.stats.pactsSucceeded,
+    pactedSpeciesIds: [...shadow.stats.newlyPactedSpeciesIds],
     relicsCollected: shadow.relics.length,
+    relicIds: shadow.relics.map((r) => r.id),
+    battleLog,
     wallDurationMs: Date.now() - wallStart,
     motionVerification: options.motionVerification,
     framePacing: telemetry.framePacing,

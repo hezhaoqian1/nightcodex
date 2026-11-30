@@ -101,15 +101,19 @@ export interface DomSnapshot {
   readonly maxFloors: number | null;
   readonly stepCount: number | null;
   readonly relicCount: number | null;
+  readonly relicIds: readonly string[];
   readonly codexPactedCount: number | null;
   readonly minimapHidden: boolean;
   readonly playerX: number | null;
   readonly playerY: number | null;
   readonly motionBtnText: string;
+  readonly motionBtnTitle: string;
   readonly motionAttr: string | null;
   readonly osReducedMedia: boolean;
   readonly bindingBarVisible: boolean;
+  readonly bindingTargetName: string;
   readonly bindingChancePct: number | null;
+  readonly conditionPillState: 'hidden' | 'met' | 'unmet';
   readonly battleChasePillVisible: boolean;
   readonly baseCampOpen: boolean;
   readonly shrineOpen: boolean;
@@ -404,8 +408,26 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   const completedBattleEntries = [];
   let battleEntryCounter = 0;
 
-  // hud.ts:2751-2752 sets bindingBar.hidden = false and bindingBar.style.opacity = '' when hudAlpha >= 0.99.
-  // Checking inline style.opacity avoids per-frame getComputedStyle() recalcs.
+  // Anchor battle-entry start strictly inside the browser on the triggering keydown event (t = 0ms,
+  // zero Node<->Chrome CDP IPC skew, covering the full zoom + ink-wash + HUD fade-in + arrive phases),
+  // with fallback to minimap hide / binding-bar unhide if triggered programmatically.
+  window.addEventListener(
+    'keydown',
+    () => {
+      if (activeBattleEntry !== null && activeBattleEntry.entranceActualStartTs === null) {
+        activeBattleEntry.entranceActualStartTs = performance.now();
+      }
+    },
+    true,
+  );
+
+  const checkBattleEntered = () => {
+    const mm = document.querySelector('.nc-minimap-panel');
+    if (mm && mm.hidden) return true;
+    const bar = document.querySelector('.nc-binding-bar');
+    return Boolean(bar && !bar.hidden);
+  };
+
   const checkBindingBarFull = () => {
     const bar = document.querySelector('.nc-binding-bar');
     return Boolean(bar && !bar.hidden && bar.style.opacity === '');
@@ -463,18 +485,29 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       }
 
       if (activeBattleEntry !== null) {
-        activeBattleEntry.frameDeltas.push(dt);
-        if (activeBattleEntry.hudVisibleAtMs === null) {
-          if (checkBindingBarFull()) {
-            activeBattleEntry.hudVisibleAtMs = ts - activeBattleEntry.startTs;
-          }
-        } else {
-          activeBattleEntry.clampedElapsedSinceHudMs += Math.min(dt, 50);
-          if (
-            activeBattleEntry.entranceFinishedAtMs === null &&
-            activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.remainingAfterHudMs
-          ) {
-            activeBattleEntry.entranceFinishedAtMs = ts - activeBattleEntry.startTs;
+        if (activeBattleEntry.entranceActualStartTs === null && checkBattleEntered()) {
+          activeBattleEntry.entranceActualStartTs = ts;
+        }
+        if (
+          activeBattleEntry.entranceActualStartTs !== null &&
+          activeBattleEntry.entranceFinishedAtMs === null
+        ) {
+          activeBattleEntry.frameDeltas.push(dt);
+        }
+        if (activeBattleEntry.entranceActualStartTs !== null) {
+          if (activeBattleEntry.hudVisibleAtMs === null) {
+            if (checkBindingBarFull()) {
+              activeBattleEntry.hudVisibleAtMs = ts - activeBattleEntry.entranceActualStartTs;
+            }
+          } else {
+            activeBattleEntry.clampedElapsedSinceHudMs += Math.min(dt, 50);
+            if (
+              activeBattleEntry.entranceFinishedAtMs === null &&
+              activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.remainingAfterHudMs
+            ) {
+              activeBattleEntry.entranceFinishedAtMs = ts - activeBattleEntry.entranceActualStartTs;
+              activeBattleEntry.entranceFinishedTs = ts;
+            }
           }
         }
       }
@@ -589,6 +622,13 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       ? /^(\\d+)\\s*件/.exec(String(relicCountEl.textContent || '').trim())
       : null;
     const relicCount = relicCountMatch ? Number.parseInt(relicCountMatch[1], 10) : null;
+    const relicListEl = document.querySelector('.nc-relic-list');
+    const relicIds =
+      relicListEl && !relicListEl.hidden
+        ? Array.from(relicListEl.querySelectorAll('.nc-relic-slot[data-relic-id]'))
+            .map((el) => String((el.dataset && el.dataset.relicId) || '').trim())
+            .filter((id) => id.length > 0)
+        : [];
 
     const codexBtnEl = document.querySelector('.nc-codex-btn');
     const codexMatch = codexBtnEl
@@ -606,6 +646,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
     const motionBtn = document.querySelector('.nc-motion-btn');
     const motionBtnText = motionBtn ? String(motionBtn.textContent || '').trim() : '';
+    const motionBtnTitle = motionBtn ? String(motionBtn.title || '').trim() : '';
     const shell = document.querySelector('.nc-stage-shell');
     const motionAttr = shell && shell.dataset ? (shell.dataset.ncMotion || null) : null;
     const osReducedMedia =
@@ -615,10 +656,22 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
     const bindingBar = document.querySelector('.nc-binding-bar');
     const bindingBarVisible = Boolean(bindingBar && !bindingBar.hidden);
+    const targetNameEl = document.querySelector('.nc-binding-target-name');
+    const bindingTargetName =
+      bindingBarVisible && targetNameEl ? String(targetNameEl.textContent || '').trim() : '';
     const chanceEl = document.querySelector('.nc-binding-chance-value');
     const bindingChanceText = chanceEl ? String(chanceEl.textContent || '').trim() : '';
     const chanceMatch = /(\\d+)\\s*%/.exec(bindingChanceText);
     const bindingChancePct = chanceMatch ? Number.parseInt(chanceMatch[1], 10) : null;
+    const conditionPillEl = document.querySelector('.nc-condition-pill');
+    const conditionPillState =
+      !bindingBarVisible || !conditionPillEl || conditionPillEl.hidden
+        ? 'hidden'
+        : conditionPillEl.classList.contains('nc-condition-pill--met')
+          ? 'met'
+          : conditionPillEl.classList.contains('nc-condition-pill--unmet')
+            ? 'unmet'
+            : 'hidden';
 
     const chasingPill = document.querySelector('.nc-chasing-pill');
     const battleChasePillVisible = Boolean(chasingPill && !chasingPill.hidden);
@@ -631,8 +684,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const shrineOpen = isBackdropOpen('.nc-shrine-backdrop');
     const sanctuaryOpen = isBackdropOpen('.nc-sanctuary-backdrop');
     const pactReplaceOpen = isBackdropOpen('.nc-pact-replace-backdrop');
-    const settlementOpen =
-      isBackdropOpen('.nc-settlement-backdrop') || isBackdropOpen('.nc-settlement-overlay');
+    const settlementOpen = isBackdropOpen('.nc-settlement-backdrop');
     const settlementCard = document.querySelector('.nc-settlement-card');
     const settlementOutcome =
       !settlementOpen || !settlementCard
@@ -670,15 +722,19 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       maxFloors,
       stepCount,
       relicCount,
+      relicIds,
       codexPactedCount,
       minimapHidden,
       playerX,
       playerY,
       motionBtnText,
+      motionBtnTitle,
       motionAttr,
       osReducedMedia,
       bindingBarVisible,
+      bindingTargetName,
       bindingChancePct,
+      conditionPillState,
       battleChasePillVisible,
       baseCampOpen,
       shrineOpen,
@@ -832,6 +888,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         exactHudThresholdMs: hudThreshold,
         remainingAfterHudMs: Math.max(0, total - hudThreshold),
         startTs: performance.now(),
+        entranceActualStartTs: null,
+        entranceFinishedTs: null,
         frameDeltas: [],
         clampedElapsedSinceHudMs: 0,
         hudVisibleAtMs: null,
@@ -897,11 +955,18 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const excess = Math.max(0, d - medianMs);
         if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
       }
+      const windowStartTs =
+        entry.entranceActualStartTs !== null ? entry.entranceActualStartTs : entry.startTs;
+      const windowEndTs =
+        entry.entranceFinishedTs !== null ? entry.entranceFinishedTs : endTs;
       let ltCount = 0;
       let ltMax = 0;
       for (let i = 0; i < longTasks.length; i += 1) {
         const lt = longTasks[i];
-        if (lt.startTime + lt.duration >= entry.startTs && lt.startTime <= endTs) {
+        if (isInPerfPauseWindow(lt.startTime, lt.duration)) {
+          continue;
+        }
+        if (lt.startTime + lt.duration >= windowStartTs && lt.startTime <= windowEndTs) {
           ltCount += 1;
           if (lt.duration > ltMax) ltMax = lt.duration;
         }
@@ -912,9 +977,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         isBoss: entry.isBoss,
         speciesId: entry.speciesId,
         expectedTotalMs: entry.expectedTotalMs,
-        hudVisibleMs: round2(entry.hudVisibleAtMs !== null ? entry.hudVisibleAtMs : endTs - entry.startTs),
+        hudVisibleMs: round2(entry.hudVisibleAtMs !== null ? entry.hudVisibleAtMs : endTs - windowStartTs),
         entranceDurationMs: round2(
-          entry.entranceFinishedAtMs !== null ? entry.entranceFinishedAtMs : endTs - entry.startTs,
+          entry.entranceFinishedAtMs !== null ? entry.entranceFinishedAtMs : endTs - windowStartTs,
         ),
         frameCount: deltas.length,
         medianMs: round2(medianMs),
@@ -970,6 +1035,63 @@ export async function resumePerfRecording(page: CdpPage): Promise<void> {
 
 export async function readDomSnapshot(page: CdpPage): Promise<DomSnapshot> {
   return page.evaluate<DomSnapshot>('window.__ncPlaytestProbe.readDom()');
+}
+
+/**
+ * Samples a lightweight 12x8 grid from the main Phaser `<canvas>` into an offscreen 2D canvas
+ * to verify non-blank, non-uniform rendering. Call only at key checkpoints (boot & first battle).
+ */
+export async function verifyCanvasNonBlank(page: CdpPage): Promise<boolean> {
+  return page.evaluate<boolean>(`(() => {
+    const canvas =
+      document.querySelector('.nc-stage-canvas-host canvas') ||
+      Array.from(document.querySelectorAll('canvas')).find((c) => c.width >= 320 && c.height >= 180) ||
+      null;
+    if (!(canvas instanceof HTMLCanvasElement) || canvas.width <= 0 || canvas.height <= 0) {
+      return false;
+    }
+    try {
+      const cols = 12;
+      const rows = 8;
+      const sampleCanvas = document.createElement('canvas');
+      sampleCanvas.width = cols;
+      sampleCanvas.height = rows;
+      const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+      if (!sctx) {
+        return false;
+      }
+      sctx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, cols, rows);
+      const data = sctx.getImageData(0, 0, cols, rows).data;
+      if (!data || data.length < 4) {
+        return false;
+      }
+      const r0 = data[0];
+      const g0 = data[1];
+      const b0 = data[2];
+      const a0 = data[3];
+      let hasNonZeroAlpha = a0 > 0;
+      let hasNonUniformPixels = false;
+      for (let i = 4; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const a = data[i + 3];
+        if (a > 0) hasNonZeroAlpha = true;
+        if (
+          Math.abs(r - r0) > 4 ||
+          Math.abs(g - g0) > 4 ||
+          Math.abs(b - b0) > 4 ||
+          Math.abs(a - a0) > 4
+        ) {
+          hasNonUniformPixels = true;
+          break;
+        }
+      }
+      return hasNonZeroAlpha && hasNonUniformPixels;
+    } catch {
+      return false;
+    }
+  })()`);
 }
 
 export async function getBlitStatus(page: CdpPage): Promise<BlitStatus> {

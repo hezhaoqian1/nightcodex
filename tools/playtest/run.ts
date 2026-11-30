@@ -17,6 +17,7 @@ import {
   playRunOnPage,
   waitForAppReady,
   waitForDomSync,
+  type BattleLogEntry,
   type MotionCliOption,
   type MotionPreset,
   type MotionVerification,
@@ -41,6 +42,7 @@ import {
 
 export {
   playRunOnPage,
+  type BattleLogEntry,
   type MotionCliOption,
   type MotionPreset,
   type MotionVerification,
@@ -411,9 +413,16 @@ async function runWalkBurst(
       tilesWalked =
         Math.abs(domAfterHold.playerX - startPos.x) + Math.abs(domAfterHold.playerY - startPos.y);
     }
-    const clampedSteps = Math.max(0, Math.min(plan.holdMaxTiles, tilesWalked));
-    for (let i = 0; i < clampedSteps; i += 1) {
-      shadow = stepShadow(shadow, { type: 'move', dir: plan.holdDir });
+    for (let i = 0; i < tilesWalked; i += 1) {
+      const prevPos = shadow.dungeon.playerPos;
+      const next = stepShadow(shadow, { type: 'move', dir: plan.holdDir });
+      const movedDist =
+        Math.abs(next.dungeon.playerPos.x - prevPos.x) +
+        Math.abs(next.dungeon.playerPos.y - prevPos.y);
+      if (next.phase !== 'explore' || movedDist !== 1) {
+        break;
+      }
+      shadow = next;
     }
     const afterHoldSync = await waitForDomSync(page, shadow, {
       checkCoords: true,
@@ -544,7 +553,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
   );
   console.log(
-    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached}) steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms`,
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms`,
   );
   console.log(
     `  rAF: frames=${r.framePacing.totalFrames} medianMs=${r.framePacing.medianMs}ms effectiveHz=${r.framePacing.effectiveHz}Hz max=${r.framePacing.maxFrameMs}ms p95=${r.framePacing.p95Ms}ms p99=${r.framePacing.p99Ms}ms >20ms=${r.framePacing.over20ms} >33.3ms=${r.framePacing.over33ms} >50ms=${r.framePacing.over50ms} | relJank: dropped(>1.5xMedian)=${r.framePacing.droppedFramesVsMedian} maxExcessOverMedian=${r.framePacing.maxExcessOverMedianMs}ms (bootMax=${r.framePacing.bootMaxFrameMs}ms)`,
