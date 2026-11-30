@@ -25,9 +25,17 @@ import {
 } from './battle';
 import { applyPostBattleRecovery } from './battle/combat';
 import {
+  advanceCorrodeTide,
   advanceEncounters,
+  advancePatrolLanterns,
   alertEncountersNear,
+  applyPatrolLanternVisibility,
+  computeFloorVisionRadius,
+  createPatrolLanterns,
+  evaluateCorrodeTide,
   generateDungeonFloor,
+  getFloorStructuralProfile,
+  isTileUnderCorrodeTide,
   markEncounterResolved,
   markSanctuaryUsed,
   markShrineClaimed,
@@ -52,6 +60,7 @@ import type {
   DifficultyDef,
   FloorEncounterEnemySlot,
   FloorEncounterEntry,
+  FloorThemeRuntimeState,
   Input,
   Loadout,
   PartyState,
@@ -97,6 +106,8 @@ const TRAP_CORRODE_BASE_DAMAGE = 2;
 const TRAP_CORRODE_MAX_DAMAGE = 10;
 const TRAP_CORRODE_BASE_HOSTILITY = 3;
 const TRAP_CORRODE_MAX_HOSTILITY = 10;
+const CORRODE_TIDE_BASE_DAMAGE = 2;
+const CORRODE_TIDE_MAX_DAMAGE = 10;
 const DESCEND_HEAL_LIVING_BP = 2000;
 const DESCEND_REVIVE_BP = 2500;
 const FLOOR_GROWTH_MAX_HP = 3;
@@ -166,6 +177,8 @@ export type {
   CodexEntry,
   CodexSnapshot,
   ContentPack,
+  CorrodeTidePhase,
+  CorrodeTideTileState,
   CreatureBaseStats,
   CreatureInstance,
   DifficultyDef,
@@ -181,12 +194,15 @@ export type {
   EnemyIntent,
   FloorEncounterEnemySlot,
   FloorEncounterEntry,
+  FloorRuleId,
+  FloorThemeRuntimeState,
   Input,
   Loadout,
   PactBreakdown,
   PactConditionDef,
   PactFactors,
   PartyState,
+  PatrolLanternNode,
   Point,
   Rarity,
   RelicCategory,
@@ -605,6 +621,170 @@ function clampTrapInt(value: number, min: number, max: number): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+function initializeFloorTheme(
+  dungeon: DungeonFloor,
+): {
+  readonly dungeon: DungeonFloor;
+  readonly floorTheme: FloorThemeRuntimeState;
+} {
+  const profile = getFloorStructuralProfile(dungeon.floorIndex);
+  if (profile.ruleId === 'patrol_lantern') {
+    const patrolLanterns = createPatrolLanterns(dungeon);
+    const litDungeon = applyPatrolLanternVisibility(dungeon, patrolLanterns);
+    return {
+      dungeon: litDungeon,
+      floorTheme: {
+        ruleId: profile.ruleId,
+        turn: 0,
+        patrolLanterns,
+      },
+    };
+  }
+  if (profile.ruleId === 'corrode_tide') {
+    const corrodeTide = evaluateCorrodeTide(dungeon, 0);
+    return {
+      dungeon,
+      floorTheme: {
+        ruleId: profile.ruleId,
+        turn: 0,
+        corrodeTide,
+      },
+    };
+  }
+  return {
+    dungeon,
+    floorTheme: {
+      ruleId: profile.ruleId,
+      turn: 0,
+    },
+  };
+}
+
+function advanceFloorThemeStep(
+  state: RunState,
+  nextFloor: DungeonFloor,
+): {
+  readonly state: RunState;
+  readonly dungeon: DungeonFloor;
+  readonly events: readonly SimEvent[];
+} {
+  if (state.floorThemeMode !== true || state.floorTheme === undefined) {
+    return { state, dungeon: nextFloor, events: [] };
+  }
+
+  const currentTheme = state.floorTheme;
+  const nextTurn = safeFiniteInt(currentTheme.turn, 0, MAX_SAFE_STAT) + 1;
+
+  if (currentTheme.ruleId === 'patrol_lantern') {
+    const nextLanterns = advancePatrolLanterns(currentTheme.patrolLanterns ?? [], 1);
+    const litFloor = applyPatrolLanternVisibility(nextFloor, nextLanterns);
+    return {
+      state: {
+        ...state,
+        floorTheme: {
+          ruleId: 'patrol_lantern',
+          turn: nextTurn,
+          patrolLanterns: nextLanterns,
+        },
+      },
+      dungeon: litFloor,
+      events: [],
+    };
+  }
+
+  if (currentTheme.ruleId === 'corrode_tide') {
+    const expectedTiles = nextFloor.width * nextFloor.height;
+    const prevTide = currentTheme.corrodeTide;
+    const nextTide =
+      prevTide !== undefined && prevTide.period > 1 && prevTide.floodedMask.length === expectedTiles
+        ? advanceCorrodeTide(prevTide, nextTurn)
+        : evaluateCorrodeTide(nextFloor, nextTurn);
+    const nextFloorTheme: FloorThemeRuntimeState = {
+      ruleId: 'corrode_tide',
+      turn: nextTurn,
+      corrodeTide: nextTide,
+    };
+
+    if (
+      nextTide.phase === 'surge' &&
+      isTileUnderCorrodeTide(nextTide, nextFloor.playerPos.x, nextFloor.playerPos.y, nextFloor.width)
+    ) {
+      const safeFloor = safeFiniteInt(state.floor, 1, 1000);
+      const activeMember = state.party.members[state.party.activeIndex];
+      const targetIdx =
+        activeMember !== undefined && activeMember.hp > 0
+          ? state.party.activeIndex
+          : state.party.members.findIndex((m) => m.hp > 0);
+      const targetMember = targetIdx >= 0 ? state.party.members[targetIdx] : undefined;
+      const actorUid: string | null = targetMember !== undefined ? targetMember.uid : null;
+      const hp = targetMember !== undefined ? targetMember.hp : 0;
+      const rawDamage = clampTrapInt(
+        CORRODE_TIDE_BASE_DAMAGE + safeFloor,
+        1,
+        CORRODE_TIDE_MAX_DAMAGE,
+      );
+      const damage = hp > 1 ? Math.min(hp - 1, rawDamage) : 0;
+
+      let nextParty = state.party;
+      if (targetMember !== undefined && damage > 0) {
+        const resultingHp = Math.max(1, targetMember.hp - damage);
+        nextParty = {
+          ...state.party,
+          members: state.party.members.map((m, idx) =>
+            idx === targetIdx ? { ...m, hp: resultingHp } : m,
+          ),
+        };
+      }
+      const nextStats =
+        damage > 0
+          ? {
+              ...state.stats,
+              damageTaken: state.stats.damageTaken + damage,
+            }
+          : state.stats;
+
+      const surgeEvent: SimEvent = {
+        type: 'corrode_tide_surge',
+        pos: { x: nextFloor.playerPos.x, y: nextFloor.playerPos.y },
+        actorUid,
+        damage,
+        floorTurn: nextTurn,
+      };
+      return {
+        state: {
+          ...state,
+          party: nextParty,
+          stats: nextStats,
+          floorTheme: nextFloorTheme,
+        },
+        dungeon: nextFloor,
+        events: [surgeEvent],
+      };
+    }
+
+    return {
+      state: {
+        ...state,
+        floorTheme: nextFloorTheme,
+      },
+      dungeon: nextFloor,
+      events: [],
+    };
+  }
+
+  return {
+    state: {
+      ...state,
+      floorTheme: {
+        ruleId: currentTheme.ruleId,
+        turn: nextTurn,
+      },
+    },
+    dungeon: nextFloor,
+    events: [],
+  };
+}
+
 function resolveTrapTrigger(
   state: RunState,
   floor: DungeonFloor,
@@ -896,7 +1076,14 @@ function handleChooseVault(
   }
 
   if (choice === 'skim') {
-    const effectiveDungeon = applyRelicVisionRadius(openedDungeon, nextRelics, nextParty, content);
+    const effectiveDungeon = applyRelicVisionRadius(
+      openedDungeon,
+      nextRelics,
+      nextParty,
+      content,
+      state.floorThemeMode === true,
+      state.floorTheme,
+    );
     events.push({
       type: 'vault_resolved',
       vaultId,
@@ -924,6 +1111,8 @@ function handleChooseVault(
     nextRelics,
     nextParty,
     content,
+    state.floorThemeMode === true,
+    state.floorTheme,
   );
   const baseHostility = Math.max(0, state.floorHostility);
   const nextHostility =
@@ -1197,17 +1386,29 @@ function applyRelicVisionRadius(
   relics: readonly RelicInstance[],
   party: PartyState,
   content?: ContentPack,
+  floorThemeMode = false,
+  floorTheme?: FloorThemeRuntimeState,
 ): DungeonFloor {
   const shrineRelicProfile = computeRelicCombatProfile(relics, party, content);
-  const desiredVisionRadius = Math.max(
-    MIN_VISION_RADIUS,
-    Math.min(MAX_VISION_RADIUS, BASE_VISION_RADIUS + shrineRelicProfile.visionRadiusDelta),
-  );
+  const desiredVisionRadius = floorThemeMode
+    ? computeFloorVisionRadius(floor.floorIndex, shrineRelicProfile.visionRadiusDelta)
+    : Math.max(
+        MIN_VISION_RADIUS,
+        Math.min(MAX_VISION_RADIUS, BASE_VISION_RADIUS + shrineRelicProfile.visionRadiusDelta),
+      );
   if (desiredVisionRadius !== floor.visionRadius) {
-    return updateFloorVisibility({
+    const resizedFloor = {
       ...floor,
       visionRadius: desiredVisionRadius,
-    });
+    };
+    if (
+      floorThemeMode &&
+      floorTheme?.ruleId === 'patrol_lantern' &&
+      floorTheme.patrolLanterns !== undefined
+    ) {
+      return applyPatrolLanternVisibility(resizedFloor, floorTheme.patrolLanterns);
+    }
+    return updateFloorVisibility(resizedFloor);
   }
   return floor;
 }
@@ -1332,6 +1533,8 @@ function claimShrine(
     blessing.relics,
     blessing.party,
     content,
+    state.floorThemeMode === true,
+    state.floorTheme,
   );
   return advanceEncountersAndMaybeEngage(
     shrineState,
@@ -1651,10 +1854,14 @@ function buildDungeonConfig(
   includeSanctuary = false,
   includeVault = false,
   includeTraps = false,
+  useFloorProfile = false,
 ): DungeonConfig {
   const isBossFloor = floorIndex % 3 === 0 || (maxFloors >= 5 && floorIndex === maxFloors);
-  const visionRadius =
-    visionRadiusDelta !== 0
+  const visionRadius = useFloorProfile
+    ? visionRadiusDelta !== 0
+      ? computeFloorVisionRadius(floorIndex, visionRadiusDelta)
+      : undefined
+    : visionRadiusDelta !== 0
       ? Math.max(MIN_VISION_RADIUS, Math.min(MAX_VISION_RADIUS, BASE_VISION_RADIUS + visionRadiusDelta))
       : undefined;
   if (content === undefined || content.encounters.length === 0) {
@@ -1665,6 +1872,7 @@ function buildDungeonConfig(
       ...(includeSanctuary ? { includeSanctuary: true } : {}),
       ...(includeVault ? { includeVault: true } : {}),
       ...(includeTraps ? { includeTraps: true } : {}),
+      ...(useFloorProfile ? { useFloorProfile: true } : {}),
     };
   }
 
@@ -1729,6 +1937,7 @@ function buildDungeonConfig(
     ...(includeSanctuary ? { includeSanctuary: true } : {}),
     ...(includeVault ? { includeVault: true } : {}),
     ...(includeTraps ? { includeTraps: true } : {}),
+    ...(useFloorProfile ? { useFloorProfile: true } : {}),
     ...(speciesPool.length > 0 ? { speciesPool } : {}),
     ...(eliteSpeciesPool.length > 0 ? { eliteSpeciesPool } : {}),
     ...(bossSpeciesId !== undefined ? { bossSpeciesId } : {}),
@@ -2710,7 +2919,8 @@ function handleDescend(
   const cursor = createRngCursor(state.rngState);
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
   const descendRelicProfile = computeRelicCombatProfile(state.relics, state.party, content);
-  const nextDungeon = generateDungeonFloor(
+  const useFloorTheme = state.floorThemeMode === true;
+  const rawNextDungeon = generateDungeonFloor(
     cursor,
     buildDungeonConfig(
       nextFloor,
@@ -2721,8 +2931,11 @@ function handleDescend(
       state.sanctuaryMode === true,
       state.vaultMode === true,
       state.trapMode === true,
+      useFloorTheme,
     ),
   );
+  const nextThemed = useFloorTheme ? initializeFloorTheme(rawNextDungeon) : null;
+  const nextDungeon = nextThemed !== null ? nextThemed.dungeon : rawNextDungeon;
   const descendEvents: SimEvent[] = [];
   const grownParty = advancePartyOnDescend(
     state.party,
@@ -2752,6 +2965,7 @@ function handleDescend(
       maxFloorReached: Math.max(state.stats.maxFloorReached, nextFloor),
     },
     lastEvents: descendEvents,
+    ...(nextThemed !== null ? { floorTheme: nextThemed.floorTheme } : {}),
   };
 }
 
@@ -2811,7 +3025,8 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   }
   const startRelicProfile = computeRelicCombatProfile(startingRelics, party, loadout.content);
 
-  const dungeon = generateDungeonFloor(
+  const useFloorTheme = loadout.floorThemeMode === true;
+  const rawDungeon = generateDungeonFloor(
     cursor,
     buildDungeonConfig(
       1,
@@ -2822,8 +3037,11 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       loadout.sanctuaryMode === true,
       loadout.vaultMode === true,
       loadout.trapMode === true,
+      useFloorTheme,
     ),
   );
+  const initialThemed = useFloorTheme ? initializeFloorTheme(rawDungeon) : null;
+  const dungeon = initialThemed !== null ? initialThemed.dungeon : rawDungeon;
   const initialFloorHostility = Math.max(
     0,
     difficulty.floorHostilityStart + startRelicProfile.floorHostilityDelta,
@@ -2857,6 +3075,9 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     ...(loadout.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
     ...(loadout.vaultMode === true ? { vaultMode: true } : {}),
     ...(loadout.trapMode === true ? { trapMode: true } : {}),
+    ...(initialThemed !== null
+      ? { floorThemeMode: true, floorTheme: initialThemed.floorTheme }
+      : {}),
     ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
     ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
   };
@@ -2922,24 +3143,26 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           to: moveResult.floor.playerPos,
           floor: state.floor,
         };
+        const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+        const priorEvents: SimEvent[] = [movedEvent, ...themeStep.events];
         if (moveResult.shrineId !== undefined) {
           return claimShrine(
-            state,
-            moveResult.floor,
+            themeStep.state,
+            themeStep.dungeon,
             moveResult.shrineId,
             nextTick,
             state.stats.stepsTaken + 1,
-            [movedEvent],
+            priorEvents,
             content,
           );
         }
         return advanceEncountersAndMaybeEngage(
-          state,
-          moveResult.floor,
+          themeStep.state,
+          themeStep.dungeon,
           state.rngState,
           nextTick,
           state.stats.stepsTaken + 1,
-          [movedEvent],
+          priorEvents,
           content,
         );
       }
@@ -2956,21 +3179,23 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           to: moveResult.floor.playerPos,
           floor: state.floor,
         };
+        const themeStep = advanceFloorThemeStep(state, moveResult.floor);
         return {
-          ...omitPendingSanctuaryId(state),
+          ...omitPendingSanctuaryId(themeStep.state),
           tick: nextTick,
-          dungeon: moveResult.floor,
+          dungeon: themeStep.dungeon,
           pendingSanctuaryId: moveResult.sanctuaryId,
           stats: {
-            ...state.stats,
+            ...themeStep.state.stats,
             stepsTaken: state.stats.stepsTaken + 1,
           },
           lastEvents: [
             movedEvent,
+            ...themeStep.events,
             {
               type: 'sanctuary_entered',
               sanctuaryId: moveResult.sanctuaryId,
-              pos: moveResult.floor.playerPos,
+              pos: themeStep.dungeon.playerPos,
             },
           ],
         };
@@ -2992,21 +3217,23 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             to: moveResult.floor.playerPos,
             floor: state.floor,
           };
+          const themeStep = advanceFloorThemeStep(state, moveResult.floor);
           return {
-            ...omitPendingVaultId(state),
+            ...omitPendingVaultId(themeStep.state),
             tick: nextTick,
-            dungeon: moveResult.floor,
+            dungeon: themeStep.dungeon,
             pendingVaultId: matchedVault.id,
             stats: {
-              ...state.stats,
+              ...themeStep.state.stats,
               stepsTaken: state.stats.stepsTaken + 1,
             },
             lastEvents: [
               movedEvent,
+              ...themeStep.events,
               {
                 type: 'vault_entered',
                 vaultId: matchedVault.id,
-                pos: moveResult.floor.playerPos,
+                pos: themeStep.dungeon.playerPos,
                 alertRadius: matchedVault.alertRadius,
               },
             ],
@@ -3043,13 +3270,14 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
                   }
                 : state.stats,
           };
+          const themeStep = advanceFloorThemeStep(trapState, resolvedTrap.dungeon);
           return advanceEncountersAndMaybeEngage(
-            trapState,
-            resolvedTrap.dungeon,
+            themeStep.state,
+            themeStep.dungeon,
             state.rngState,
             nextTick,
             state.stats.stepsTaken + 1,
-            [movedEvent, resolvedTrap.event],
+            [movedEvent, resolvedTrap.event, ...themeStep.events],
             content,
           );
         }
@@ -3062,13 +3290,14 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         to: moveResult.floor.playerPos,
         floor: state.floor,
       };
+      const themeStep = advanceFloorThemeStep(state, moveResult.floor);
       return advanceEncountersAndMaybeEngage(
-        state,
-        moveResult.floor,
+        themeStep.state,
+        themeStep.dungeon,
         state.rngState,
         nextTick,
         state.stats.stepsTaken + 1,
-        [movedEvent],
+        [movedEvent, ...themeStep.events],
         content,
       );
     }
@@ -3090,13 +3319,14 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         return withIgnored(state, nextTick, input, 'vault_choice_pending');
       }
       const rngAdvance = nextUint32(state.rngState);
+      const themeStep = advanceFloorThemeStep(state, state.dungeon);
       return advanceEncountersAndMaybeEngage(
-        state,
-        state.dungeon,
+        themeStep.state,
+        themeStep.dungeon,
         rngAdvance.state,
         nextTick,
         state.stats.stepsTaken + 1,
-        [{ type: 'waited', tick: nextTick }],
+        [{ type: 'waited', tick: nextTick }, ...themeStep.events],
         content,
       );
     }
@@ -3391,7 +3621,14 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           : applyRelicPickupMaxHpMod(state.party, chosenId, content);
         const nextDungeon = alreadyHeld
           ? state.dungeon
-          : applyRelicVisionRadius(state.dungeon, nextRelics, nextParty, content);
+          : applyRelicVisionRadius(
+              state.dungeon,
+              nextRelics,
+              nextParty,
+              content,
+              state.floorThemeMode === true,
+              state.floorTheme,
+            );
         return {
           ...omitPendingShrineOffer(state),
           tick: nextTick,
@@ -3508,7 +3745,8 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       const party = createInitialParty(scaledMembers);
       const restartRelicProfile = computeRelicCombatProfile(startingRelics, party, content);
 
-      const dungeon = generateDungeonFloor(
+      const useFloorTheme = state.floorThemeMode === true;
+      const rawDungeon = generateDungeonFloor(
         cursor,
         buildDungeonConfig(
           1,
@@ -3519,8 +3757,11 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           state.sanctuaryMode === true,
           state.vaultMode === true,
           state.trapMode === true,
+          useFloorTheme,
         ),
       );
+      const restartThemed = useFloorTheme ? initializeFloorTheme(rawDungeon) : null;
+      const dungeon = restartThemed !== null ? restartThemed.dungeon : rawDungeon;
       const initialFloorHostility = Math.max(
         0,
         difficulty.floorHostilityStart + restartRelicProfile.floorHostilityDelta,
@@ -3547,6 +3788,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         ...(state.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
         ...(state.vaultMode === true ? { vaultMode: true } : {}),
         ...(state.trapMode === true ? { trapMode: true } : {}),
+        ...(restartThemed !== null
+          ? { floorThemeMode: true, floorTheme: restartThemed.floorTheme }
+          : {}),
         ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
         ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
       };

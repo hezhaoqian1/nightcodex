@@ -1,10 +1,14 @@
 import type {
   AlertEncountersResult,
+  CorrodeTidePhase,
+  CorrodeTideTileState,
   Direction,
   DungeonFloor,
   EncounterAiState,
   EncounterNode,
   EncounterTier,
+  FloorRuleId,
+  PatrolLanternNode,
   Point,
   Room,
   RoomKind,
@@ -19,11 +23,15 @@ import type { RngState } from './rng';
 
 export type {
   AlertEncountersResult,
+  CorrodeTidePhase,
+  CorrodeTideTileState,
   Direction,
   DungeonFloor,
   EncounterAiState,
   EncounterNode,
   EncounterTier,
+  FloorRuleId,
+  PatrolLanternNode,
   Point,
   RngState,
   Room,
@@ -35,6 +43,13 @@ export type {
   TrapNode,
   VaultNode,
 };
+
+export interface FloorThemeRuntimeState {
+  readonly ruleId: FloorRuleId;
+  readonly turn: number;
+  readonly patrolLanterns?: readonly PatrolLanternNode[];
+  readonly corrodeTide?: CorrodeTideTileState;
+}
 
 export type Element = 'metal' | 'wood' | 'water' | 'fire' | 'earth';
 
@@ -472,6 +487,7 @@ export interface Loadout {
   readonly sanctuaryMode?: boolean;
   readonly vaultMode?: boolean;
   readonly trapMode?: boolean;
+  readonly floorThemeMode?: boolean;
 }
 
 export type Input =
@@ -550,6 +566,13 @@ export type SimEvent =
       readonly damage: number;
       readonly chargeGained: number;
       readonly hostilityDelta: number;
+    }
+  | {
+      readonly type: 'corrode_tide_surge';
+      readonly pos: Point;
+      readonly actorUid: string | null;
+      readonly damage: number;
+      readonly floorTurn: number;
     }
   | { readonly type: 'waited'; readonly tick: number }
   | { readonly type: 'interacted'; readonly floor: number; readonly pos: Point }
@@ -648,6 +671,8 @@ export interface RunState {
   readonly vaultMode?: boolean;
   readonly pendingVaultId?: string;
   readonly trapMode?: boolean;
+  readonly floorThemeMode?: boolean;
+  readonly floorTheme?: FloorThemeRuntimeState;
   /** Optional non-standard difficulty ID (omitted when 'standard' for zero hash drift). */
   readonly difficultyId?: string;
   /** Optional validated starting relic IDs granted at run start (omitted when empty). */
