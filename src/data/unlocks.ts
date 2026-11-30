@@ -114,7 +114,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 6 },
     title: '夜巡竹灯',
     conditionLabel: '兽谱累计入谱 6 种夜兽',
-    detail: '开局遗物（普通·地牢）：探索视野 +1、撤退敌意增幅减半，入战初始敌意 +5。',
+    detail: '开局遗物（普通·地牢探路）：探索视野 +1、撤退敌意增幅减半，专精探图避强；入战初始敌意 +5。',
   },
   {
     id: 'starter_corrode_rust',
@@ -199,7 +199,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 20 },
     title: '裂檐铜铎',
     conditionLabel: '兽谱累计入谱 20 种夜兽',
-    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%，结契成功率降低 1%。',
+    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%，结契成功率降低 4%。',
   },
   {
     id: 'starter_corrode_abyss',
@@ -235,7 +235,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'ember', count: 6 },
     title: '窑烬兽',
     conditionLabel: '残薪族入谱 6 种夜兽',
-    detail: '残薪族·土·稀有：开场 10 点护盾，擅借穿盾焚阵打出高额爆发。',
+    detail: '残薪族·土·稀有：开场 14 点护盾，擅借穿盾焚阵打出高额爆发。',
   },
   {
     id: 'relic_start_obsidian_jade',
@@ -244,6 +244,6 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 24 },
     title: '墨玉剑珌',
     conditionLabel: '兽谱累计入谱 24 种夜兽（半谱里程碑）',
-    detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 24%，最大气血上限降低 12%。',
+    detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 24%，最大气血上限降低 11%。',
   },
 ];

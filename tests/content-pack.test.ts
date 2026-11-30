@@ -298,7 +298,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       effect: 'shield',
       power: 22,
       statusId: 'seal',
-      statusStacks: 1,
+      statusStacks: 2,
     });
     expect(byId.get('echo_lullaby')).toMatchObject({
       effect: 'heal',
@@ -394,7 +394,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       chargeGain: 1,
       effects: [
         { kind: 'shield', power: 22 },
-        { kind: 'apply_status', statusId: 'seal', stacks: 1, target: 'enemy_all' },
+        { kind: 'apply_status', statusId: 'seal', stacks: 2, target: 'enemy_all' },
+        { kind: 'calm_hostility', delta: -10 },
       ],
     });
     expect(byId.get('corrode_rend')?.effects?.[0]).toEqual({ kind: 'strip_shield', power: 14 });
@@ -494,7 +495,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1100 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1000 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -504,7 +505,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
       effects: [{ hook: 'on_turn_end', clanFilter: 'echo', op: { op: 'add_damage_bp', value: 6000 } }],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -100 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -400 } },
     });
 
     // Affixes v1.3 lossless mapping: flat stats vs percentage bp + oncePerBattle triggerStatusId
@@ -642,7 +643,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(bloodBowl?.downside).toEqual({
       hook: 'on_floor_enter',
-      op: { op: 'modify_max_hp_bp', value: -800 },
+      op: { op: 'modify_max_hp_bp', value: -500 },
     });
 
     // v1.3 lossless: relic_cold_iron_awl preserves elementFilter: 'metal' + hostility downside
@@ -741,7 +742,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         .sort();
     expect(elitesOnFloor(1)).toEqual(['corrode_rust', 'echo_knell', 'seal_inscribe']);
     expect(elitesOnFloor(2)).toEqual(['echo_sheng', 'seal_rime', 'seal_script']);
-    expect(elitesOnFloor(3)).toEqual(['echo_chime', 'echo_sheng', 'echo_torch', 'seal_brand', 'seal_rime', 'seal_script']);
+    expect(elitesOnFloor(3)).toEqual(['corrode_fume', 'echo_chime', 'echo_torch', 'seal_brand', 'seal_rime', 'seal_script']);
     expect(elitesOnFloor(4)).toEqual(['corrode_ruin', 'seal_brand', 'seal_edict']);
     expect(elitesOnFloor(5)).toEqual(['corrode_abyss', 'corrode_fume', 'ember_brazier', 'seal_edict']);
 
@@ -2485,7 +2486,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // 2. P2-1: docs/PARITY.md §6 must track current combat.ts/sim.ts lines and docs/BALANCE.md must not cite stale echoRatio 0.60
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
-    expect(parityDoc, 'PARITY.md §6 must sync updated createInitialBattleState line').toContain('combat.ts:1831');
+    expect(parityDoc, 'PARITY.md §6 must sync updated createInitialBattleState line').toContain('combat.ts:1853');
     expect(parityDoc, 'PARITY.md §6 must sync updated runStandaloneBattleTrace line').toContain('L2847');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
     expect(balanceDoc, 'BALANCE.md must not cite stale echoRatio 0.30~0.60 after R8').not.toContain('0.30~0.60');
@@ -2494,12 +2495,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   it('prevents Round-10 doc drift regressions (P1-3 PARITY.md §6 combat.ts lines, CODEX.md §9 R15 habitatLabels, BALANCE.md affix name)', () => {
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     for (const ref of [
-      'combat.ts:1701',
-      'combat.ts:1831',
-      'combat.ts:1886',
-      'combat.ts:1966',
-      'combat.ts:3797',
-      'combat.ts:3897',
+      'combat.ts:1723',
+      'combat.ts:1853',
+      'combat.ts:1908',
+      'combat.ts:1988',
+      'combat.ts:3819',
+      'combat.ts:3919',
     ]) {
       expect(parityDoc, `PARITY.md §6 must track shifted ${ref}`).toContain(ref);
     }
@@ -2525,21 +2526,21 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'visionRadiusDelta >= 2 ? 2 : 1',
     );
 
-    // 2. P1-5: docs/PARITY.md must track all 12 post-7362f8d combat.ts lines + relics.ts:1081 + API.md:210
+    // 2. P1-5: docs/PARITY.md must track all 12 post-M3 combat.ts lines + relics.ts:1081 + API.md:210
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     for (const ref of [
       'combat.ts:145',
       'combat.ts:198',
       'combat.ts:206',
       'combat.ts:253',
-      'combat.ts:1223',
-      'combat.ts:1368',
-      'combat.ts:1701',
-      'combat.ts:1831',
-      'combat.ts:1886',
-      'combat.ts:1966',
-      'combat.ts:3797',
-      'combat.ts:3897',
+      'combat.ts:1245',
+      'combat.ts:1390',
+      'combat.ts:1723',
+      'combat.ts:1853',
+      'combat.ts:1908',
+      'combat.ts:1988',
+      'combat.ts:3819',
+      'combat.ts:3919',
       'relics.ts:1081',
       'API.md:210',
     ]) {
@@ -2756,5 +2757,49 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'default_difficulty_standard',
       'difficulty_abyssal',
     ]);
+  });
+
+  it('prevents R13 P1-5 CONTENT_PACK.encounters > 50 sim-clamp drift and P1-8 PARITY.md combat.ts line drift', () => {
+    // 1. P1-5: Every encounter entry weight in CONTENT_PACK.encounters must stay <= 50 so src/sim Math.min(50, weight) never silently distorts ratios
+    const clampedEntries = CONTENT_PACK.encounters
+      .filter((e) => e.weight > 50)
+      .map((e) => `${e.encounterId ?? e.speciesId} (F${String(e.floorMin)}-${String(e.floorMax)} ${e.tier}): weight=${String(e.weight)}`);
+    expect(clampedEntries, 'All CONTENT_PACK.encounters weights must be <= 50 after per-bucket GCD reduction').toEqual([]);
+
+    // 2. P1-8: Every combat.ts line citation in docs/PARITY.md §6 must match actual function definition line
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    const combatSrc = readFileSync(resolve(process.cwd(), 'src/sim/battle/combat.ts'), 'utf8').split(/\r?\n/);
+    const expectedSymbols = [
+      'scaleEnemyStat',
+      'createEnemyCreatureFromSlot',
+      'computePactFactors',
+      'createInitialBattleState',
+      'applyWeaknessToUnit',
+      'resolveSpeedOrderedBattleTurn',
+      'handleUseSkill',
+      'handleAttemptPact',
+    ];
+    for (const sym of expectedSymbols) {
+      const actualLine = combatSrc.findIndex((line) => new RegExp(`function\\s+${sym}\\b`).test(line)) + 1;
+      expect(actualLine, `Could not locate function ${sym} in src/sim/battle/combat.ts`).toBeGreaterThan(0);
+      expect(
+        parityDoc.includes(`combat.ts:${String(actualLine)}`),
+        `docs/PARITY.md must cite exact live line combat.ts:${String(actualLine)} for ${sym}`,
+      ).toBe(true);
+    }
+
+    // 3. P1-7 habitat guard: Every Rare species (all 16) must appear in >= 2 encounters, and seal_script must retain F2-F3 habitat
+    for (const sp of CODEX_DATASET.species.filter((s) => s.rarity === 'rare')) {
+      const encCount = CODEX_DATASET.encounters.filter((e) =>
+        e.enemies.some((slot) => slot.speciesId === sp.id),
+      ).length;
+      expect(encCount, `Rare species ${sp.id} must appear in >= 2 encounters`).toBeGreaterThanOrEqual(2);
+    }
+    const scriptFloors = new Set(
+      CODEX_DATASET.encounters
+        .filter((e) => e.enemies.some((slot) => slot.speciesId === 'seal_script'))
+        .map((e) => e.floorMin),
+    );
+    expect([...scriptFloors].sort((a, b) => a - b), 'seal_script must retain F2-F3 habitat').toEqual([2, 3]);
   });
 });

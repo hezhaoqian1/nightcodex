@@ -118,11 +118,11 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 13 },
+      { kind: 'damage', power: 18 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'seal', 'earth'],
-    description: '主动无耗、获 1 点充能：沉重敲击目标造成 13 点土行伤害，并在其身落刻 2 层「印记」，为后续引印铺路。',
+    description: '主动无耗、获 1 点充能：沉重敲击目标造成 18 点土行伤害，并在其身落刻 2 层「印记」，为后续引印铺路。',
   },
   {
     id: 'seal_bulwark',
@@ -135,10 +135,11 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'shield', power: 22 },
-      { kind: 'apply_status', status: { statusId: 'seal', stacks: 1, target: 'enemy_all' } },
+      { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'enemy_all' } },
+      { kind: 'calm_hostility', hostilityDelta: -10 },
     ],
-    tags: ['defense', 'shield', 'seal', 'earth'],
-    description: '冷却 2 回合、获 1 点充能：立起残碑固守，为自身提供 22 点护盾并对敌方全阵落 1 层「印记」；本回合无直接伤害。',
+    tags: ['defense', 'shield', 'seal', 'calm', 'earth'],
+    description: '冷却 2 回合、获 1 点充能：立起残碑固守，为自身提供 22 点护盾并对敌方全阵落 2 层「印记」与平息 10 点敌意；本回合无直接伤害。',
   },
   {
     id: 'seal_rebound',
@@ -339,10 +340,11 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 15 },
+      { kind: 'heal', power: 8 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
-    tags: ['generator', 'ember', 'fire'],
-    description: '无耗、+1 充能：直击单体 15 点火行伤害并自蓄 2 层「薪火」（每层 +6% 增伤、上限 5 层，余层可留引爆）。',
+    tags: ['generator', 'heal', 'ember', 'fire'],
+    description: '无耗、+1 充能：直击单体 15 点火行伤害、自愈 8 点气血，并自蓄 2 层「薪火」（每层 +6% 增伤、上限 5 层，余层可留引爆）。',
   },
   {
     id: 'ember_sear',
@@ -499,11 +501,12 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 12 },
+      { kind: 'shield', power: 6 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 1, target: 'target' } },
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
-    tags: ['universal', 'generator', 'seal', 'calm', 'metal'],
-    description: '【无耗·+1充能·极速落印】先手铁笔点脉造成 12 点金行轻击，落刻 1 层「印记」并压低 6 点敌意；攻势克制，在控怒的同时为「古篆封能」与「金箓引盾」铺纹。',
+    tags: ['universal', 'generator', 'shield', 'seal', 'calm', 'metal'],
+    description: '【无耗·+1充能·盾笔落印】先手铁笔点脉造成 12 点金行轻击，自凝 6 点护盾、落刻 1 层「印记」并压低 6 点敌意，为「古篆封能」与「金箓引盾」铺纹。',
   },
   {
     id: 'uni_night_tide',
@@ -590,12 +593,12 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 12 },
+      { kind: 'strip_shield', power: 8 },
       { kind: 'damage', power: 5, hits: 2 },
-      { kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } },
+      { kind: 'apply_status', status: { statusId: 'corrode', stacks: 3, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'multi_hit', 'corrode', 'wood'],
-    description: '无耗、+1 充能：优先攻敌前排（空顺延后排），剥 12 盾再 2 段每段 5 木伤挂 2 层「腐蚀」；碎盾即触「裂石断根」。',
+    description: '无耗、+1 充能：优先攻敌前排（空顺延后排），剥 8 盾再 2 段每段 5 木伤，直挂 3 层「腐蚀」速蓄「毒棘穿石」；碎盾即触「裂石断根」。',
   },
   {
     id: 'corrode_gall',
@@ -825,9 +828,10 @@ export const SKILLS: readonly SkillDef[] = [
     effects: [
       { kind: 'damage', power: 12, echoRatio: 0.45 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 2, target: 'target' } },
+      { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
-    tags: ['generator', 'backline', 'echo', 'fire'],
-    description: '无耗、+1 充能：越排满伤击敌后排（空顺延前排），造成 12 点火伤（蓄 45% 余响）并挂 2 层「回声」，单发凑齐断弦门槛。',
+    tags: ['generator', 'backline', 'echo', 'weakness', 'fire'],
+    description: '无耗、+1 充能：越排满伤击敌后排（空顺延前排），造成 12 点火伤（蓄 45% 余响），挂 2 层「回声」与 1 层「虚弱」，单发凑齐断弦门槛。',
   },
   {
     id: 'echo_snap',
@@ -983,10 +987,10 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     effects: [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 1, target: 'self' } },
-      { kind: 'shield', power: 13 },
+      { kind: 'shield', power: 8 },
     ],
     tags: ['passive', 'on_turn_end', 'shield', 'ember', 'metal'],
-    description: '回合末自动触发（须主战在场）：炭炉暗风自鼓，自蓄 1 层「薪火」并修补 13 点护盾，稳攒薪火直连爆发技；待命不触发。',
+    description: '回合末自动触发（须主战在场）：炭炉暗风自鼓，自蓄 1 层「薪火」并修补 8 点护盾，稳攒薪火直连爆发技；待命不触发。',
   },
   {
     id: 'ember_molten',
@@ -1009,11 +1013,11 @@ export const SKILLS: readonly SkillDef[] = [
           bonusEffect: 'damage',
         },
       },
-      { kind: 'shield', power: 14 },
+      { kind: 'shield', power: 9 },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'shield_break', 'shield', 'vulnerable', 'ember', 'metal'],
-    description: '耗 2 充能：优先敌前排剥 16 盾、24 点金伤，燃尽「薪火」（每层追 14 金伤；0 薪无追伤），自凝 14 盾并挂 2 易伤（回合末 -1）。',
+    description: '耗 2 充能：优先敌前排剥 16 盾、24 点金伤，燃尽「薪火」（每层追 14 金伤；0 薪无追伤），自凝 9 盾并挂 2 易伤（回合末 -1）。',
   },
 
   // ==================== 通用战术技扩充 (universal) — 新增 6 技 ====================
@@ -1777,14 +1781,14 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 11 },
+      { kind: 'damage', power: 12 },
       { kind: 'shield', power: 7 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['generator', 'shield', 'seal', 'calm', 'bond_setup', 'water'],
     description:
-      '无耗、+1 充能：寒霜符片轻击单体造成 11 点水行伤害，自凝 7 点护盾、落刻 2 层「印记」并平息目标 6 点敌意，攻守兼备地为「霜箓护阵」蓄能。',
+      '无耗、+1 充能：寒霜符片轻击单体造成 12 点水行伤害，自凝 7 点护盾、落刻 2 层「印记」并平息目标 6 点敌意，攻守兼备地为「霜箓护阵」蓄能。',
   },
   {
     id: 'seal_rime_ward',
@@ -1795,14 +1799,14 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'ally_all',
     cost: { type: 'charge', value: 1 },
     effects: [
-      { kind: 'shield', power: 16 },
-      { kind: 'heal', power: 5 },
+      { kind: 'shield', power: 22 },
+      { kind: 'heal', power: 8 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'enemy_all' } },
       { kind: 'calm_hostility', hostilityDelta: -12 },
     ],
     tags: ['support', 'shield', 'heal', 'seal', 'calm', 'bond_setup', 'water'],
     description:
-      '耗 1 充能、零伤防误杀：展开霜箓为己方全体存活兽（含待命位）凝 16 点护盾并各回 5 点气血，同时向敌全阵落 2 层「印记」并平息全阵 12 点敌意。',
+      '耗 1 充能、零伤防误杀：展开霜箓为己方全体存活兽（含待命位）凝 22 点护盾并各回 8 点气血，同时向敌全阵落 2 层「印记」并平息全阵 12 点敌意。',
   },
 
   // --- 幽鸣族 Batch 4B (echo) — 新增 6 技 ---
