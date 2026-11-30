@@ -14,6 +14,7 @@ import {
   type Direction,
   type EncounterNode,
   type RunState,
+  type TileKind,
 } from '../../src/sim/index';
 
 class MemoryStorage implements StorageLike {
@@ -45,6 +46,80 @@ const DEFAULT_STARTERS = [
   { speciesId: 'ember_candle' },
 ] as const;
 
+function isWalkableTile(tile: TileKind | undefined): boolean {
+  return tile === 'floor' || tile === 'corridor' || tile === 'stairs_down';
+}
+
+function findFirstStepToTargets(
+  state: RunState,
+  targets: ReadonlySet<string>,
+  avoidHazards: boolean,
+): Direction | null {
+  const { width, height, tiles, playerPos, encounters, shrines, sanctuaries, vaults } =
+    state.dungeon;
+  const hazards = avoidHazards
+    ? new Set<string>([
+        ...encounters
+          .filter((e) => !e.resolved && !targets.has(`${e.pos.x},${e.pos.y}`))
+          .map((e) => `${e.pos.x},${e.pos.y}`),
+        ...shrines.filter((s) => !s.claimed).map((s) => `${s.pos.x},${s.pos.y}`),
+        ...(sanctuaries ?? []).filter((s) => !s.used).map((s) => `${s.pos.x},${s.pos.y}`),
+        ...(vaults ?? []).filter((v) => !v.opened).map((v) => `${v.pos.x},${v.pos.y}`),
+      ])
+    : null;
+
+  const visited = new Set<string>([`${playerPos.x},${playerPos.y}`]);
+  const queue: Array<{ x: number; y: number; firstDir: Direction | null }> = [
+    { x: playerPos.x, y: playerPos.y, firstDir: null },
+  ];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur === undefined) break;
+    for (const d of DIRS) {
+      const nx = cur.x + d.dx;
+      const ny = cur.y + d.dy;
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+      const key = `${nx},${ny}`;
+      if (visited.has(key) || !isWalkableTile(tiles[ny * width + nx])) continue;
+      const firstDir = cur.firstDir ?? d.dir;
+      if (targets.has(key)) {
+        return firstDir;
+      }
+      if (hazards !== null && hazards.has(key)) continue;
+      visited.add(key);
+      queue.push({ x: nx, y: ny, firstDir });
+    }
+  }
+  return null;
+}
+
+function hasPendingExploreInterrupt(state: RunState): boolean {
+  return (
+    state.phase === 'explore' &&
+    (state.pendingShrineOffer != null ||
+      state.pendingSanctuaryId !== undefined ||
+      state.pendingVaultId !== undefined)
+  );
+}
+
+function dismissNavigationInterrupt(state: RunState): RunState {
+  if (state.phase === 'explore') {
+    if (state.pendingSanctuaryId !== undefined) {
+      return step(state, { type: 'choose_sanctuary', choice: 'leave' }, CONTENT_PACK);
+    }
+    if (state.pendingVaultId !== undefined) {
+      return step(state, { type: 'choose_vault', choice: 'leave' }, CONTENT_PACK);
+    }
+    if (state.pendingShrineOffer != null) {
+      return step(state, { type: 'choose_reward', optionIndex: -1 }, CONTENT_PACK);
+    }
+  }
+  if (state.phase === 'battle' && state.battle !== null && !state.battle.isBoss) {
+    return step(state, { type: 'flee' }, CONTENT_PACK);
+  }
+  return state;
+}
+
 function enterFirstNonBossBattle(seed: number): RunState {
   let state = createRun(seed, {
     starterParty: DEFAULT_STARTERS,
@@ -52,56 +127,52 @@ function enterFirstNonBossBattle(seed: number): RunState {
     maxFloors: 5,
   });
 
-  for (let i = 0; i < 100 && state.phase !== 'battle'; i += 1) {
-    const { width, height, tiles, playerPos, encounters } = state.dungeon;
-    const targets = new Set(
-      encounters.filter((e) => !e.resolved && e.tier !== 'boss').map((e) => `${e.pos.x},${e.pos.y}`),
-    );
-    const visited = new Set<string>([`${playerPos.x},${playerPos.y}`]);
-    const queue: Array<{ x: number; y: number; firstDir: Direction | null }> = [
-      { x: playerPos.x, y: playerPos.y, firstDir: null },
-    ];
-    let chosenDir: Direction | null = null;
-    while (queue.length > 0 && chosenDir === null) {
-      const cur = queue.shift();
-      if (cur === undefined) break;
-      for (const d of DIRS) {
-        const nx = cur.x + d.dx;
-        const ny = cur.y + d.dy;
-        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-        const key = `${nx},${ny}`;
-        if (visited.has(key) || tiles[ny * width + nx] === 'wall') continue;
-        visited.add(key);
-        const firstDir = cur.firstDir ?? d.dir;
-        if (targets.has(key)) {
-          chosenDir = firstDir;
-          break;
-        }
-        queue.push({ x: nx, y: ny, firstDir });
+  for (let i = 0; i < 120 && state.phase !== 'battle'; i += 1) {
+    if (hasPendingExploreInterrupt(state)) {
+      const recovered = dismissNavigationInterrupt(state);
+      if (recovered === state) {
+        break;
       }
+      state = recovered;
+      continue;
     }
+    if (state.phase !== 'explore') {
+      break;
+    }
+    const targets = new Set(
+      state.dungeon.encounters
+        .filter((e) => !e.resolved && e.tier !== 'boss')
+        .map((e) => `${e.pos.x},${e.pos.y}`),
+    );
+    if (targets.size === 0) break;
+    const chosenDir =
+      findFirstStepToTargets(state, targets, true) ??
+      findFirstStepToTargets(state, targets, false);
     if (chosenDir === null) break;
     state = step(state, { type: 'move', dir: chosenDir }, CONTENT_PACK);
   }
 
-  if (state.phase !== 'battle' || state.battle === null) {
+  if (state.phase !== 'battle' || state.battle === null || state.battle.isBoss) {
     throw new Error(`Failed to enter non-boss battle for seed=${seed}`);
   }
   return state;
 }
 
 function stepIntoEncounter(state: RunState, encounter: EncounterNode): RunState {
-  const { width, height, tiles, encounters } = state.dungeon;
-  const otherOccupied = new Set(
-    encounters
+  const { width, height, tiles, encounters, shrines, sanctuaries, vaults } = state.dungeon;
+  const blockedApproach = new Set<string>([
+    ...encounters
       .filter((e) => !e.resolved && e.id !== encounter.id)
       .map((e) => `${e.pos.x},${e.pos.y}`),
-  );
+    ...shrines.filter((s) => !s.claimed).map((s) => `${s.pos.x},${s.pos.y}`),
+    ...(sanctuaries ?? []).filter((s) => !s.used).map((s) => `${s.pos.x},${s.pos.y}`),
+    ...(vaults ?? []).filter((v) => !v.opened).map((v) => `${v.pos.x},${v.pos.y}`),
+  ]);
   for (const d of DIRS) {
     const px = encounter.pos.x - d.dx;
     const py = encounter.pos.y - d.dy;
     if (px < 0 || py < 0 || px >= width || py >= height) continue;
-    if (tiles[py * width + px] === 'wall' || otherOccupied.has(`${px},${py}`)) continue;
+    if (!isWalkableTile(tiles[py * width + px]) || blockedApproach.has(`${px},${py}`)) continue;
     const pre: RunState = {
       ...state,
       dungeon: {
@@ -110,11 +181,119 @@ function stepIntoEncounter(state: RunState, encounter: EncounterNode): RunState 
       },
     };
     const next = step(pre, { type: 'move', dir: d.dir }, CONTENT_PACK);
-    if (next.phase === 'battle' && next.battle !== null) {
+    if (
+      next.phase === 'battle' &&
+      next.battle !== null &&
+      next.battle.encounterId === encounter.id
+    ) {
       return next;
     }
   }
   throw new Error(`Could not step into encounter ${encounter.id}`);
+}
+
+function walkToStairsAndDescend(state: RunState): RunState {
+  let current = state;
+  const { width, height, tiles, stairsPos } = current.dungeon;
+  if (
+    stairsPos.x < 0 ||
+    stairsPos.y < 0 ||
+    stairsPos.x >= width ||
+    stairsPos.y >= height
+  ) {
+    throw new Error(`Floor ${current.floor} stairsPos (${stairsPos.x},${stairsPos.y}) out of bounds`);
+  }
+  const stairsTile = tiles[stairsPos.y * width + stairsPos.x];
+  if (!isWalkableTile(stairsTile) || stairsTile !== 'stairs_down') {
+    throw new Error(
+      `Floor ${current.floor} stairsPos (${stairsPos.x},${stairsPos.y}) is not a walkable stairs_down tile (${String(stairsTile)})`,
+    );
+  }
+
+  // If a future layout ever locks stairs on an intermediate floor before targetFloor, unlock cleanly.
+  if (!current.dungeon.stairsUnlocked) {
+    current = {
+      ...current,
+      dungeon: {
+        ...current.dungeon,
+        stairsUnlocked: true,
+        encounters: current.dungeon.encounters.map((e) =>
+          e.tier === 'boss' ? { ...e, resolved: true } : e,
+        ),
+      },
+    };
+  }
+
+  const stairsTargets = new Set<string>([`${stairsPos.x},${stairsPos.y}`]);
+  const expectedNextFloor = current.floor + 1;
+
+  for (let steps = 0; steps < 160 && current.floor < expectedNextFloor; steps += 1) {
+    if (hasPendingExploreInterrupt(current) || current.phase === 'battle') {
+      const recovered = dismissNavigationInterrupt(current);
+      if (recovered === current) {
+        break;
+      }
+      current = recovered;
+      continue;
+    }
+    if (current.phase !== 'explore') {
+      break;
+    }
+    if (
+      current.dungeon.playerPos.x === stairsPos.x &&
+      current.dungeon.playerPos.y === stairsPos.y
+    ) {
+      if (!current.dungeon.stairsUnlocked) {
+        break;
+      }
+      current = step(current, { type: 'interact' }, CONTENT_PACK);
+      break;
+    }
+    const chosenDir =
+      findFirstStepToTargets(current, stairsTargets, true) ??
+      findFirstStepToTargets(current, stairsTargets, false);
+    if (chosenDir === null) {
+      break;
+    }
+    current = step(current, { type: 'move', dir: chosenDir }, CONTENT_PACK);
+  }
+
+  // Ensure any trailing non-boss battle or explore interrupt is dismissed before the bounded fallback
+  // so odd/even step parity cannot leave `current.phase === 'battle'` when an encounter blocks stairsPos.
+  for (let clearAttempt = 0; clearAttempt < 4; clearAttempt += 1) {
+    if (!hasPendingExploreInterrupt(current) && current.phase !== 'battle') {
+      break;
+    }
+    const recovered = dismissNavigationInterrupt(current);
+    if (recovered === current) {
+      break;
+    }
+    current = recovered;
+  }
+
+  // Bounded fallback if an unavoidable hazard/patrol sat directly on stairsPos during walk.
+  if (
+    current.floor < expectedNextFloor &&
+    current.phase === 'explore' &&
+    !hasPendingExploreInterrupt(current) &&
+    current.dungeon.stairsUnlocked
+  ) {
+    const atVerifiedStairs: RunState = {
+      ...current,
+      dungeon: {
+        ...current.dungeon,
+        playerPos: stairsPos,
+      },
+    };
+    current = step(atVerifiedStairs, { type: 'interact' }, CONTENT_PACK);
+  }
+
+  if (current.floor !== expectedNextFloor || current.phase !== 'explore') {
+    throw new Error(
+      `Failed to descend from Floor ${state.floor} to Floor ${expectedNextFloor} (landed floor=${current.floor}, phase=${current.phase}, stairsUnlocked=${String(current.dungeon.stairsUnlocked)})`,
+    );
+  }
+  return current;
 }
 
 function enterFloor3BossBattle(seed: number): RunState {
@@ -124,14 +303,7 @@ function enterFloor3BossBattle(seed: number): RunState {
     maxFloors: 5,
   });
   for (let floor = 1; floor < 3; floor += 1) {
-    const atStairs: RunState = {
-      ...state,
-      dungeon: {
-        ...state.dungeon,
-        playerPos: state.dungeon.stairsPos,
-      },
-    };
-    state = step(atStairs, { type: 'interact' }, CONTENT_PACK);
+    state = walkToStairsAndDescend(state);
   }
   const bossNode = state.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved);
   if (bossNode === undefined) {
