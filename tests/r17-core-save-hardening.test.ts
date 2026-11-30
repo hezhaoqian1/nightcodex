@@ -644,4 +644,248 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
     expect(rawZero.codex.totalSpeciesCount).toBe(0);
     expect(loadMetaSave(zeroStorage).status).toBe('corrupted');
   });
+
+  // ---------------------------------------------------------------------------
+  // [P2] Bug 5 RedTeam R1 regression: malformed codex/entries/affixes must never throw TypeError
+  // ---------------------------------------------------------------------------
+  it('[Bug 5 R2] handles malformed codex, entries, entry objects, and discoveredAffixes without TypeError while preserving __proto__ sanitization and totalSpeciesCount: 0 behavior', () => {
+    const baseMeta = createDefaultMetaProgress();
+    const baseSummary = {
+      outcome: 'gameover' as const,
+      floorReached: 1,
+      maxFloors: 5,
+      newlyPactedSpeciesIds: ['echo_eave'],
+      battlesWon: 0,
+      difficultyId: 'standard',
+      deathCause: 'battle_defeat',
+    };
+
+    // 1. saveMetaProgress with malformed codex / entries / entry / discoveredAffixes: ZERO uncaught TypeErrors
+    const malformedMetaCases: readonly { readonly label: string; readonly meta: MetaProgress }[] = [
+      {
+        label: 'codex: null',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: baseSummary,
+          codex: null as unknown as CodexSnapshot,
+        },
+      },
+      {
+        label: 'codex: undefined',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: baseSummary,
+          codex: undefined as unknown as CodexSnapshot,
+        },
+      },
+      {
+        label: 'entries: null',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: baseSummary,
+          codex: {
+            entries: null as unknown as Record<string, CodexEntry>,
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: CONTENT_PACK.species.length,
+            globalBonusBp: 0,
+          },
+        },
+      },
+      {
+        label: "entries: 'oops'",
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: baseSummary,
+          codex: {
+            entries: 'oops' as unknown as Record<string, CodexEntry>,
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: CONTENT_PACK.species.length,
+            globalBonusBp: 0,
+          },
+        },
+      },
+      {
+        label: 'entries: { echo_eave: null }',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: baseSummary,
+          codex: {
+            entries: {
+              echo_eave: null as unknown as CodexEntry,
+            },
+            pactedSpeciesCount: 1,
+            totalSpeciesCount: CONTENT_PACK.species.length,
+            globalBonusBp: 20,
+          },
+        },
+      },
+      {
+        label: 'discoveredAffixes: null',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: baseSummary,
+          codex: {
+            entries: {
+              echo_eave: {
+                speciesId: 'echo_eave',
+                seenCount: 2,
+                pactedCount: 1,
+                discoveredAffixes: null as unknown as readonly string[],
+              },
+            },
+            pactedSpeciesCount: 1,
+            totalSpeciesCount: CONTENT_PACK.species.length,
+            globalBonusBp: 20,
+          },
+        },
+      },
+    ];
+
+    for (const tc of malformedMetaCases) {
+      const storage = new MemoryStorage();
+      expect(() => saveMetaProgress(tc.meta, storage, () => 1796100030000), tc.label).not.toThrow();
+    }
+
+    // 1b. entries: { echo_eave: null } & discoveredAffixes: null still sanitize cleanly to reloadable v2 saves
+    const nullEntryStorage = new MemoryStorage();
+    expect(
+      saveMetaProgress(
+        {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          codex: {
+            entries: {
+              echo_eave: null as unknown as CodexEntry,
+              corrode_moss: {
+                speciesId: 'corrode_moss',
+                seenCount: 2,
+                pactedCount: 1,
+                discoveredAffixes: null as unknown as readonly string[],
+              },
+            },
+            pactedSpeciesCount: 2,
+            totalSpeciesCount: CONTENT_PACK.species.length,
+            globalBonusBp: 40,
+          },
+        },
+        nullEntryStorage,
+        () => 1796100031000,
+      ).ok,
+    ).toBe(true);
+    const reloadedNullEntry = loadMetaSave(nullEntryStorage);
+    expect(reloadedNullEntry.status).toBe('ok');
+    if (reloadedNullEntry.status === 'ok') {
+      expect(Object.keys(reloadedNullEntry.data.codex.entries)).toEqual(['corrode_moss']);
+      expect(reloadedNullEntry.data.codex.entries['corrode_moss']?.discoveredAffixes).toEqual([]);
+      expect(reloadedNullEntry.data.codex.pactedSpeciesCount).toBe(1);
+    }
+
+    // 2. mergeCodexMonotonic with malformed prev/incoming entries, null entry, and null discoveredAffixes
+    const nullEntriesCodex = {
+      entries: null as unknown as Record<string, CodexEntry>,
+      pactedSpeciesCount: 0,
+      totalSpeciesCount: CONTENT_PACK.species.length,
+      globalBonusBp: 0,
+    };
+    const stringEntriesCodex = {
+      entries: 'oops' as unknown as Record<string, CodexEntry>,
+      pactedSpeciesCount: 0,
+      totalSpeciesCount: CONTENT_PACK.species.length,
+      globalBonusBp: 0,
+    };
+    const nullEntryValueCodex: CodexSnapshot = {
+      entries: {
+        echo_eave: null as unknown as CodexEntry,
+        corrode_moss: {
+          speciesId: 'corrode_moss',
+          seenCount: 2,
+          pactedCount: 1,
+          discoveredAffixes: null as unknown as readonly string[],
+        },
+      },
+      pactedSpeciesCount: 2,
+      totalSpeciesCount: CONTENT_PACK.species.length,
+      globalBonusBp: 40,
+    };
+
+    expect(() => mergeCodexMonotonic(undefined, nullEntriesCodex)).not.toThrow();
+    expect(() => mergeCodexMonotonic(undefined, stringEntriesCodex)).not.toThrow();
+    expect(() => mergeCodexMonotonic(nullEntriesCodex, stringEntriesCodex)).not.toThrow();
+    expect(() => mergeCodexMonotonic(nullEntryValueCodex, nullEntryValueCodex)).not.toThrow();
+
+    const sanitizedMerged = mergeCodexMonotonic(undefined, nullEntryValueCodex);
+    expect(Object.keys(sanitizedMerged.entries)).toEqual(['corrode_moss']);
+    expect(sanitizedMerged.entries['corrode_moss']?.discoveredAffixes).toEqual([]);
+    expect(sanitizedMerged.pactedSpeciesCount).toBe(1);
+
+    const mergedWithNullPrev = mergeCodexMonotonic(nullEntriesCodex, nullEntryValueCodex);
+    expect(Object.keys(mergedWithNullPrev.entries)).toEqual(['corrode_moss']);
+    expect(mergedWithNullPrev.entries['corrode_moss']?.discoveredAffixes).toEqual([]);
+
+    // 3. __proto__ own-key sanitization MUST still run in saveMetaProgress (never bypassed by isPlainRecord!)
+    const protoEntries = JSON.parse(
+      '{"__proto__":{"speciesId":"__proto__","seenCount":1,"pactedCount":1,"discoveredAffixes":[]},"echo_eave":{"speciesId":"echo_eave","seenCount":2,"pactedCount":1,"discoveredAffixes":["affix_sharp_fang"]}}',
+    ) as Record<string, CodexEntry>;
+    const protoStorage = new MemoryStorage();
+    expect(
+      saveMetaProgress(
+        {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          codex: {
+            entries: protoEntries,
+            pactedSpeciesCount: 2,
+            totalSpeciesCount: CONTENT_PACK.species.length,
+            globalBonusBp: 40,
+          },
+        },
+        protoStorage,
+        () => 1796100032000,
+      ).ok,
+    ).toBe(true);
+    const reloadedProto = loadMetaSave(protoStorage);
+    expect(reloadedProto.status).toBe('ok');
+    if (reloadedProto.status === 'ok') {
+      expect(Object.keys(reloadedProto.data.codex.entries)).toEqual(['echo_eave']);
+      expect(reloadedProto.data.codex.pactedSpeciesCount).toBe(1);
+    }
+
+    // 4. totalSpeciesCount: 0 with null entry still preserves totalSpeciesCount: 0 without throwing
+    const zeroNullStorage = new MemoryStorage();
+    expect(() =>
+      saveMetaProgress(
+        {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: baseSummary,
+          codex: {
+            entries: { echo_eave: null as unknown as CodexEntry },
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: 0,
+            globalBonusBp: 0,
+          },
+        },
+        zeroNullStorage,
+        () => 1796100033000,
+      ),
+    ).not.toThrow();
+    const rawZeroNull = JSON.parse(zeroNullStorage.getItem(META_STORAGE_KEY)!) as MetaSavePayload;
+    expect(rawZeroNull.codex.totalSpeciesCount).toBe(0);
+    expect(loadMetaSave(zeroNullStorage).status).toBe('corrupted');
+  });
 });

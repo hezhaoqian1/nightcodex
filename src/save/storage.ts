@@ -586,14 +586,24 @@ function isConsistentHubLastRunSummary(
     return false;
   }
   const entries = codex?.entries;
-  if (entries === null || entries === undefined || typeof entries !== 'object') {
+  if (
+    entries === null ||
+    entries === undefined ||
+    typeof entries !== 'object' ||
+    Array.isArray(entries)
+  ) {
     return false;
   }
   for (const speciesId of summary.newlyPactedSpeciesIds) {
     const entry = Object.prototype.hasOwnProperty.call(entries, speciesId)
       ? entries[speciesId]
       : undefined;
-    if (entry === undefined || safeNonNegInt(entry.pactedCount) < 1) {
+    if (
+      entry === undefined ||
+      entry === null ||
+      typeof entry !== 'object' ||
+      safeNonNegInt(entry.pactedCount) < 1
+    ) {
       return false;
     }
   }
@@ -2311,7 +2321,15 @@ export function saveMetaProgress(
     Math.max(runsCompleted, safeNonNegInt(meta.runsAttempted)),
   );
 
+  const hasSanitizableCodex =
+    meta.codex !== null &&
+    typeof meta.codex === 'object' &&
+    !Array.isArray(meta.codex) &&
+    meta.codex.entries !== null &&
+    typeof meta.codex.entries === 'object' &&
+    !Array.isArray(meta.codex.entries);
   const sanitizedCodex: CodexSnapshot =
+    hasSanitizableCodex &&
     typeof meta.codex.totalSpeciesCount === 'number' &&
     Number.isFinite(meta.codex.totalSpeciesCount) &&
     meta.codex.totalSpeciesCount >= 1
