@@ -11,12 +11,12 @@
 
 | 验证目标 | 一键命令 | 耗时 | 预期输出 / 作用 |
 |---|---|---|---|
-| **全仓回归门禁** | `npm run typecheck && npm test` | ~22s | TS 0 错 + 60 文件 638/638 全绿（含 `sim-parity`、`content-pack`、`relics`、`balance-sim`、`battle-switch-preview`、`battle-skill-preview`、`battle-eot-and-tab-forecast`、`boss-tactical-coach-and-tab-skip`、`explore-lead-scout`、`creature-silhouette-distinction`、`r6`–`r22` 全部回归） |
+| **全仓回归门禁** | `npm run typecheck && npm test` | ~24s | TS 0 错 + 65 文件 670/670 全绿（含 `sim-parity`、`content-pack`、`relics`、`balance-sim`、`battle-switch-preview`、`battle-skill-preview`、`battle-eot-and-tab-forecast`、`boss-tactical-coach-and-tab-skip`、`explore-lead-scout`、`creature-silhouette-distinction`、`r6`–`r24` 全部回归） |
 | **内容库静态校验** | `node --import ./tools/balance/ts-loader.mjs tools/balance/validate.ts` | <0.2s | 校验 48 兽 / 108 技 / 60 遗物 / 60 词条 / 65 遭遇（0 错 0 警） |
-| **逐帧锁步对齐检查** | `npm run parity`（或 `--strict`） | ~0.9s | 单模拟器逐帧锁步（`878/878` `0a5d1e355b44d05c`）+ **口径 B 真 `7/7 ZERO-DIFF` (`dccee2b479823dc9`，全部 6/6 支柱 `ALIGNED`，`--strict` 退出码 `0`)** |
-| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~1.3s | 真实 `src/sim` 口径 B + Batch 5A+5B 48 兽 / 60 遗物 / 65 遭遇（`2e1a466e`：默认首发队通关 `4.5% [9/200]`、F1 `2.5%` / F2 `15.4%` / F3 `77.6%` / F4 `43.2%` / F5 `57.1%`、均层 `3.09`、**`0` 超时**、48/48 兽 & 60/60 遗物） |
-| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~7.5s | 真无损 M2-E 大样本实机压测（详见 `docs/BALANCE.md` §11.4–§11.19） |
-| **独立模拟器口径 B 基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=2000 --seed=10001` | ~0.3s | Batch 5A+5B 48 兽 / 60 遗物 / 60 词条 / 65 遭遇规范口径 B 含 5 层真守关首领（`0862c345ed1acaaf`：F1–3 `34.4%` / 通关 `16.1%` / **`0` 强势物种告警**、`5` 弱势物种 + `1` 弱势遗物；样本外 `50001` `34a94843c811987b`：F1–3 `32.4%` / 通关 `15.7%` / **`0` 遗物告警**、`5` 弱势物种 + `1` 强势物种；`N=4000` `1c0b4c567d03ec98`：F1–3 `33.2%` / 通关 `16.3%` / **`0` 遗物告警与 `0` 强势物种告警**、`5` 弱势物种） |
+| **逐帧锁步对齐检查** | `npm run parity`（或 `--strict`） | ~0.9s | 单模拟器逐帧锁步（`955/955` `6c5c7692da503d2b`）+ **口径 B 真 `7/7 ZERO-DIFF` (`1d38cd6255761db7`，全部 6/6 支柱 `ALIGNED`，`--strict` 退出码 `0`)** |
+| **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~1.3s | 真实 `src/sim` 口径 B + R12 48 兽 / 60 遗物 / 65 遭遇（`7f881863`：默认首发队通关 `1.0% [2/200]`、F1 `2.0%` / F2 `13.8%` / F3 `68.6%` / F4 `50.9%` / F5 `92.3%`、均层 `3.22`、**`0` 超时**、48/48 兽 & 60/60 遗物） |
+| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~7.5s | 真无损 M2-E 大样本实机压测（详见 `docs/BALANCE.md` §11.4–§11.20） |
+| **独立模拟器口径 B 基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=2000 --seed=10001` | ~0.3s | R12 48 兽 / 60 遗物 / 60 词条 / 65 遭遇规范口径 B 含 5 层真守关首领（`ac529356f77a9b06`：F1–3 `31.3%` / 通关 `16.5%` / `3` 弱势物种 + `1` 强势物种 + `1` 弱势遗物；样本外 `50001` `206fcf3a70fef1dc`：F1–3 `31.2%` / 通关 `14.3%` / **`0` 遗物告警与 `0` 强势物种告警**、`3` 弱势物种；`N=4000` `4542cf1f0f852e29`：F1–3 `31.6%` / 通关 `16.3%` / **`0` 遗物告警与 `0` 强势物种告警**、`2` 弱势物种） |
 
 ### 1.1 `parity-check.ts` 常用开发者参数
 
@@ -92,9 +92,9 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 
 | 对齐支柱 | 对应场景 ID | 验证目标 | 当前基线状态（导演 21:18 拍板口径 B 正式收口，**真 `7/7 ZERO-DIFF --strict` 退出码 `0`**） |
 |---|---|---|---|
-| **单模拟器锁步** | Part 1 (`10001..10003`) | 5 层整局 `Input[]` 回放 + 中段 JSON 存档逐帧 `stateHash` 一致 | **`ALIGNED`**（`878/878` 帧一致，`0a5d1e355b44d05c`） |
+| **单模拟器锁步** | Part 1 (`10001..10003`) | 5 层整局 `Input[]` 回放 + 中段 JSON 存档逐帧 `stateHash` 一致 | **`ALIGNED`**（`955/955` 帧一致，`6c5c7692da503d2b`） |
 | **主动技费用门禁（M2-B）** | `normalized_charge_gated_skill` | `charge: 2` 在 `charge=1` 时双方同以 `insufficient_charge` 拒放且不耗回合 | **`ALIGNED`**（Frame 0 + Frame 1 全帧 0 分叉） |
-| **支柱 1：双敌前后排同场** | `raw_encounter_entry` | 第 0 帧入战与第 1 帧双敌结算：`hp_pct` 纯整数 `floor` 与口径 B 显式叠弱（上限 5、无免费克制/破盾虚弱）全局对齐实机 | **`ALIGNED`！（Frame 0 + Frame 1 全帧 0 分叉，`suite=dccee2b479823dc9`）** |
+| **支柱 1：双敌前后排同场** | `raw_encounter_entry` | 第 0 帧入战与第 1 帧双敌结算：`hp_pct` 纯整数 `floor` 与口径 B 显式叠弱（上限 5、无免费克制/破盾虚弱）全局对齐实机 | **`ALIGNED`！（Frame 0 + Frame 1 全帧 0 分叉，`suite=1d38cd6255761db7`）** |
 | **支柱 2：族系状态 DoT 与复合效果** | `normalized_basic_attack`、`normalized_hp_pct_finisher`、`normalized_pact_and_enrage` | 整数双曲线 `defFactor`、`corrode` 回合末侵蚀/削甲、`ember_sear` 次级 `+14` 自盾、`uni_moss_dew` `calm_hostility -10`、结契入队与战后恢复 | **`ALIGNED`！（全部 3/3 场景含 Frame 2 战后结契入队、清状态与 10% 回复 100% 全帧 0 分叉！）** |
 | **支柱 3：敌方全技能 AI 与被动** | `normalized_hp_pct_finisher`、`normalized_switch_and_sweep` | 敌方全技能 AI、`on_enter`/`on_hit`/`on_turn_end`/`on_break` 4 类被动、`rowTarget` 路由 | **`ALIGNED`！（`hp_pct_finisher` + `switch_and_sweep` 全帧 0 分叉）** |
 | **支柱 4：速度先手（SPD）** | `normalized_spd_initiative` | 慢速我方（`seal_stele` `SPD=8`，施放 `seal_bulwark`）vs 快速敌方（`corrode_thorn` `SPD=14`），非交换性验证高速方先破盾伤血 | **`ALIGNED`！（全帧 0 分叉）** |
@@ -123,9 +123,9 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 1. **`hp_pct` 纯整数 `floor` 口径（`computeIntegerHpPctCost`）**：`isSkillAffordable` 与 `executeSkill` 统一使用纯整数 `Math.max(1, Math.floor((maxHp * baseHpCostBp) / 10000))` 及 `[-7500, 10000]` 遗物血耗钳制，完全镜像 `docs/API.md:210` 与 `src/sim/battle/relics.ts:1081`（`enemies[1].hp` `21 === 21`）。
 2. **规范口径 B 显式叠弱与 5 层上限（`MAX_WEAKNESS_STACKS = 5`）**：`applyDamageHit` 不再附赠通用克制 `+1` / 破盾 `+2` 免费虚弱，仅结算显式技能/被动/词条与玩家破盾遗物 `weaknessOnBreak`（与 `src/sim/battle/effects.ts:501-506` 及 `docs/API.md:118-121` 逐位一致，`enemies[1].weakness` `0 === 0`）；`live-sim-bench.ts` 同步剔除旧免费虚弱误判，仅计入技能显式叠弱与已持有 `on_break` 破盾遗物。
 
-- **最终锁步验收（Batch 5A+5B 48 兽 / 108 技 / 60 遗物 / 60 词条 / 65 遭遇）**：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts --strict` 以**退出码 `0`** 通过——**Part 1 `878/878` PASS（`0a5d1e355b44d05c`）+ Part 2 `7/7 ZERO-DIFF`（`dccee2b479823dc9`），全部 6/6 支柱 `ALIGNED`**！
-- **规范口径 B 基准（Batch 5A+5B 48 兽 / 108 技 / 60 遗物 / 60 词条 / 65 遭遇，含 1–5 层严格单调遭遇曲线与 5 层真守关首领）**：`sim.ts --runs=2000 --seed=10001`（`0862c345ed1acaaf`）F1–3 **`34.4%`** / 5 层通关 **`16.1%`** / **`0` 强势物种告警**（`5` 弱势物种 + `1` 弱势遗物；样本外 `50001` `34a94843c811987b`：F1–3 **`32.4%`** / 通关 **`15.7%`** / **`0` 遗物告警**、`5` 弱势物种 + `1` 强势物种；联合 `N=4000` `1c0b4c567d03ec98` F1–3 **`33.2%`** / 通关 **`16.3%`** / **`0` 强势物种与 `0` 遗物告警**、`5` 弱势物种）。
-- **实机 `live-sim-bench.ts` 验收（Batch 5A+5B 48 兽 / 60 遗物 / 65 遭遇口径 B，如实披露）**：`N=200`（`2e1a466e`）默认首发队（`檐鸣+苔蚀+烛烬`）通关 **`4.5%`（9/200，F1 `2.5%` / F2 `15.4%` / F3 `77.6%` / F4 `43.2%` / F5 `57.1%` / 均层 `3.09`，`0` 超时，`48/48` 兽与 `60/60` 遗物全实遇实拾）**。
+- **最终锁步验收（R12 48 兽 / 108 技 / 60 遗物 / 60 词条 / 65 遭遇）**：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts --strict` 以**退出码 `0`** 通过——**Part 1 `955/955` PASS（`6c5c7692da503d2b`）+ Part 2 `7/7 ZERO-DIFF`（`1d38cd6255761db7`），全部 6/6 支柱 `ALIGNED`**！
+- **规范口径 B 基准（R12 48 兽 / 108 技 / 60 遗物 / 60 词条 / 65 遭遇，含 1–5 层严格单调遭遇曲线、零跨遭遇权重虹吸与 5 层真守关首领）**：`sim.ts --runs=2000 --seed=10001`（`ac529356f77a9b06`）F1–3 **`31.3%`** / 5 层通关 **`16.5%`**（`3` 弱势物种 + `1` 强势物种 + `1` 弱势遗物；样本外 `50001` `206fcf3a70fef1dc`：F1–3 **`31.2%`** / 通关 **`14.3%`** / **`0` 遗物告警与 `0` 强势物种告警**、`3` 弱势物种；联合 `N=4000` `4542cf1f0f852e29` F1–3 **`31.6%`** / 通关 **`16.3%`** / **`0` 强势物种与 `0` 遗物告警**、仅 `2` 弱势物种）。
+- **实机 `live-sim-bench.ts` 验收（R12 48 兽 / 60 遗物 / 65 遭遇口径 B，如实披露）**：`N=200`（`7f881863`）默认首发队（`檐鸣+苔蚀+烛烬`）通关 **`1.0%`（2/200，F1 `2.0%` / F2 `13.8%` / F3 `68.6%` / F4 `50.9%` / F5 `92.3%` / 均层 `3.22`，`0` 超时，`48/48` 兽与 `60/60` 遗物全实遇实拾）**。
 
 ---
 

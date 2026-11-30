@@ -15,10 +15,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.16,
+      value: 1.09,
     },
     benefitText: '蚀渊族每次施加「腐蚀」额外 +1 层，加速叠蚀破甲与引爆',
-    drawbackText: '炉瘴侵身，全队承受的敌方攻击与回声伤害提高 16%，迫使速战或靠护盾周转',
+    drawbackText: '炉瘴侵身，全队承受的敌方攻击与回声伤害提高 9%，迫使速战或靠护盾周转',
     lore: '残殿祭坛边拾得的绿锈香炉，炉灰仍带着蚀骨余温。',
   },
   {
@@ -35,10 +35,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'damage_mult',
-      value: 0.93,
+      value: 0.95,
     },
     benefitText: '刻印族每次落印额外 +2 层「印记」，单发即可触发 3 层印记减速并极速拉满引印爆发与吸盾',
-    drawbackText: '石笏沉重滞手，全队直接伤害降低 7%（引爆印记结算不受此减成），必须靠叠印结算而非硬拼直击',
+    drawbackText: '石笏沉重滞手，全队直接伤害降低 5%（引爆印记结算不受此减成），必须靠叠印结算而非硬拼直击',
     lore: '刻满旧朝禁咒的青灰朝笏，擅借印诀制敌而不擅莽攻。',
   },
   {
@@ -54,17 +54,17 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.04,
+      value: -0.01,
     },
     benefitText: '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 60%（×1.60）',
-    drawbackText: '断铎凄鸣微扰夜兽灵息，结契成功率降低 4%，更偏重高频换人回声清场推进',
+    drawbackText: '断铎凄鸣微扰夜兽灵息，结契成功率降低 1%，更偏重高频换人回声清场推进',
     lore: '断檐下悬了百年的缺口铜铃，风停后余响仍绕梁三息。',
   },
   {
     id: 'relic_ember_wick',
     name: '余烬灯芯',
     category: 'combat',
-    rarity: 'rare',
+    rarity: 'uncommon',
     synergyTags: ['ember', 'detonate', 'burst', 'sustain'],
     benefit: {
       type: 'clan_status_bonus',
@@ -147,10 +147,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.08,
+      value: -0.11,
     },
     benefitText: '全队任意夜兽施加「虚弱」时额外 +3 层，单发挂弱技即可直逼 4~5 层封顶减攻压制敌阵火力',
-    drawbackText: '裂镜寒煞令夜兽惊惧抗拒，全队结契成功率降低 8%，须凭高频叠弱大幅压攻、转向纯战稳推进击',
+    drawbackText: '裂镜寒煞令夜兽惊惧抗拒，全队结契成功率降低 11%，须凭高频叠弱大幅压攻、转向纯战稳推进击',
     lore: '半面龟裂的青铜古镜，能照见敌势虚实放大其破绽，镜中碎影却令夜兽心生戒惧难近。',
   },
   // ==================== 扩充遗物池 (全池 60 件：combat 34 / dungeon 14 / bond 12) ====================
@@ -240,10 +240,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.14,
+      value: -0.05,
     },
     benefitText: '所有「木行」技能及木行引爆伤害提高 26%，专克土行重坦并大幅强化腐蚀与焦木反打',
-    drawbackText: '枯藤暗汲沿途生机，每层推进时的休整回血削减 14%，迫使依赖战内回血或速战保血',
+    drawbackText: '枯藤暗汲沿途生机，每层推进时的休整回血削减 5%，迫使依赖战内回血或速战保血',
     lore: '盘绕古碑根须纠结而成的枯木祭杖，杖头残叶在月蚀之夜仍会渗出微光。',
   },
   {
@@ -255,14 +255,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'clan_status_bonus',
       statusId: 'vulnerable',
-      value: 2,
+      value: 3,
     },
     drawback: {
-      type: 'bond_rate_bonus',
-      value: -0.18,
+      type: 'hostility_delta',
+      value: 6,
     },
-    benefitText: '任意族夜兽施加「易伤」时额外 +2 层，瞬间叠满破防增伤窗口，围绕易伤组建跨族集火速斩流',
-    drawbackText: '断戈凶煞只杀不契，结契成功率降低 18%，舍弃沿途结契入谱、专走易伤强攻斩杀推进',
+    benefitText: '任意族夜兽施加「易伤」时额外 +3 层，单发即可直逼 4 层封顶破防增伤，围绕易伤组建跨族集火速斩流',
+    drawbackText: '断戈凶煞惊动暗廊兽群，敌方开场初始敌意提高 6 点，须配合安抚技或凭易伤爆发速斩推进',
     lore: '半截斜插在残垣砖缝里的青铜古戈，戈刃崩口处仍留着劈开重甲的寒芒。',
   },
   // ==================== 新增地牢/战斗遗物 ====================
@@ -368,14 +368,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['bond', 'recruit_sustain', 'weakness', 'elite_hunt'],
     benefit: {
       type: 'bond_rate_bonus',
-      value: 0.23,
+      value: 0.21,
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.14,
+      value: -0.15,
     },
-    benefitText: '结契成功率提高 23% 且保留满额火力，可借高频结契迅速收束战局并稳步点亮兽谱共鸣',
-    drawbackText: '印匣朱煞涸脉，过层休整回血骤减 14%，迫使凭高频结契速结战局与战内护盾回护打穿地牢',
+    benefitText: '结契成功率提高 21% 且保留满额火力，可借高频结契迅速收束战局并稳步点亮兽谱共鸣',
+    drawbackText: '印匣朱煞涸脉，过层休整回血骤减 15%，迫使凭高频结契速结战局与战内护盾回护打穿地牢',
     lore: '漆面剥落的紫檀印匣，内藏陈年朱砂印泥，启盖时红雾萦指，既引契约亦招反噬。',
   },
   // ==================== 批次3A新增战斗遗物 ====================
@@ -486,14 +486,14 @@ export const RELICS: readonly RelicDef[] = [
       type: 'clan_status_bonus',
       clan: 'echo',
       statusId: 'echo',
-      value: 1,
+      value: 2,
     },
     drawback: {
       type: 'hostility_delta',
-      value: 16,
+      value: 10,
     },
-    benefitText: '幽鸣族每次施加「回声」额外 +1 层，急速叠高「余音震律」与「断弦绝响」的引爆伤害',
-    drawbackText: '凄厉骨啸惊扰暗廊兽群，敌方开场初始敌意提高 16 点，迫使搭配安抚技或放弃结契纯战速杀',
+    benefitText: '幽鸣族每次施加「回声」额外 +2 层，急速叠高「余音震律」与「断弦绝响」的引爆伤害',
+    drawbackText: '凄厉骨啸惊扰暗廊兽群，敌方开场初始敌意提高 10 点，迫使搭配安抚技或放弃结契纯战速杀',
     lore: '残楼风口拾得的七孔兽骨短笛，微风穿窍便啸起绕梁不绝的凄清回音。',
   },
   {
@@ -527,10 +527,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.94,
+      value: 0.91,
     },
     benefitText: '每场战斗开场为首发夜兽赋予 16 点寒玉护盾，凭借每战再生的厚障无伤换取先手爆发窗口',
-    drawbackText: '寒玉汲精微损根本，全队最大气血上限降低 6%，护盾一破或遇穿盾重击仍须稳控血线',
+    drawbackText: '寒玉汲精微损根本，全队最大气血上限降低 9%，护盾一破或遇穿盾重击仍须稳控血线',
     lore: '祭坛瓦砾中掘出的半阙青白玉璧，触之生寒，能在交锋刹那凝起清冷玉障。',
   },
   {
@@ -563,10 +563,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.08,
+      value: -0.09,
     },
     benefitText: '玄铁钟气护持筋骨，全队最大气血上限提高 18%，单战血池大增，从容承接首领爆发或燃血重击',
-    drawbackText: '钟煞深隔沿途生机，过层休整回血削减 8%，须靠厚盾与战内回血维持深层续航',
+    drawbackText: '钟煞深隔沿途生机，过层休整回血削减 9%，须靠厚盾与战内回血维持深层续航',
     lore: '残寺塌梁下悬存的玄铁覆钟，浑厚余韵强骨壮脉，却令草木清露近身即涸。',
   },
   // ==================== 批次3A新增地牢/战斗遗物 ====================
@@ -618,10 +618,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'damage_mult',
-      value: 0.89,
+      value: 0.95,
     },
     benefitText: '每推进一层全队额外回复 12% 最大气血，大幅增强长线清图与多战磨血的容错',
-    drawbackText: '持钵苦行须敛锐锋，全队直接伤害降低 11%（引爆结算不受此减成），迫使改打稳守续航与状态引爆',
+    drawbackText: '持钵苦行须敛锐锋，全队直接伤害降低 5%（引爆结算不受此减成），迫使改打稳守续航与状态引爆',
     lore: '枯泉旁旧僧遗落的粗胎陶钵，每过一阶皆聚冷露润脉，却容不得半点躁急杀意。',
   },
   {
@@ -673,10 +673,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.09,
+      value: 1.06,
     },
     benefitText: '冷灰残香先声示诚，全队结契成功率稳定提高 14%（不受敌意归零封顶限制）且保留满额火力，适配控弱结契流',
-    drawbackText: '敞怀献供疏于守御，全队承受的敌方攻击与回声伤害提高 9%，拖延战局将承受额外血线代价',
+    drawbackText: '敞怀献供疏于守御，全队承受的敌方攻击与回声伤害提高 6%，拖延战局将承受额外血线代价',
     lore: '荒庙石龛前的裂纹青瓷供碗，盛以旧香冷灰便可平息兽戾、引灵入契，却也令持碗者无暇举盾。',
   },
   {
@@ -709,10 +709,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.91,
+      value: 0.89,
     },
     benefitText: '结契成功率提高 19% 且保留满额火力，可凭高额直伤快速压低状态并高频结契强敌',
-    drawbackText: '以血通契耗损根基，全队最大气血上限降低 9%，须借高频结契速结战局与护盾控场对冲脆身风险',
+    drawbackText: '以血通契耗损根基，全队最大气血上限降低 11%，须借高频结契速结战局与护盾控场对冲脆身风险',
     lore: '缠绕旧红线的青铜双耳契环，轻摇即与夜兽神息相通，却须分出持环者一缕精气。',
   },
   {
@@ -781,14 +781,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.09,
+      value: 1.07,
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.95,
+      value: 0.99,
     },
-    benefitText: '幽鸣族所有技能及回声引爆伤害提高 9%，稳步放大越排连斩与「余音震律」输出',
-    drawbackText: '急弦脆震暗耗气血，全队最大气血上限降低 5%，幽鸣薄身更须谨慎换阵规避重击',
+    benefitText: '幽鸣族所有技能及回声引爆伤害提高 7%，稳步放大越排连斩与「余音震律」输出',
+    drawbackText: '急弦脆震微耗气血，全队最大气血上限降低 1%，幽鸣薄身更须谨慎换阵规避重击',
     lore: '古琴残轸上剥落的青灰玉栓，轻旋半寸便生急弦杀音，既催锋芒亦损周身护持。',
   },
   {
@@ -800,14 +800,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'ember',
-      value: 1.24,
+      value: 1.18,
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.05,
+      value: -0.07,
     },
-    benefitText: '残薪族所有技能及薪火引爆伤害提高 24%，全面抬高燃血重击与「薪尽爆燃」爆发上限',
-    drawbackText: '炭火炙脉微阻清露，每推进一层时的休整回血削减 5%，须靠战内自愈与速斩控制血线',
+    benefitText: '残薪族所有技能及薪火引爆伤害提高 18%，全面抬高燃血重击与「薪尽爆燃」爆发上限',
+    drawbackText: '炭火炙脉微阻清露，每推进一层时的休整回血削减 7%，须靠战内自愈与速斩控制血线',
     lore: '废窑墙角拾得的乌铁长柄火斗，斗腹尚存暗红余炭，一经挥动便催起烈焰骤燃。',
   },
   {
@@ -879,10 +879,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.08,
+      value: 1.07,
     },
     benefitText: '每场战斗开场为首发夜兽赋予 15 点石甲护盾且不折损气血上限与输出，稳吃暗廊遭遇的首轮冲击',
-    drawbackText: '重甲缝隙笨拙难避，全队承受的敌方攻击与回声伤害提高 8%，护盾健在时占尽先机、拖入持久战破盾后便须速切防线止损',
+    drawbackText: '重甲缝隙笨拙难避，全队承受的敌方攻击与回声伤害提高 7%，护盾健在时占尽先机、拖入持久战破盾后便须速切防线止损',
     lore: '荒关石门旁卸下的厚重片甲，虽已斑驳生苔，披挂入廊仍能替首发夜兽硬挡开局杀锋，唯盾碎后极难闪避重击。',
   },
   {
@@ -918,10 +918,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.07,
+      value: -0.075,
     },
     benefitText: '全队任意夜兽施加「虚弱」时额外 +2 层且保留满额火力与敌意基准，加速压攻与叠弱创造稳健结契窗口',
-    drawbackText: '寒符定息暗耗余力，每推进一层时的休整回血削减 7%，须凭高频叠弱降攻减少单战损耗',
+    drawbackText: '寒符定息暗耗余力，每推进一层时的休整回血削减 7.5%，须凭高频叠弱降攻减少单战损耗',
     lore: '青灰残玉雕成的止息窄符，悬于阵前可令敌方锐势渐颓，换来从容结契之隙。',
   },
   {
@@ -977,12 +977,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.05,
+      value: -0.04,
     },
     benefitText:
       '所有消耗自身气血比例的技能血耗降低 35%（×0.65），让前期燃血起手与控血续航更从容可控',
     drawbackText:
-      '冷灰余寒阻滞休养，每推进一层时的休整回血削减 5%，须凭省血重击与战内护盾稳住跨层血线',
+      '冷灰余寒阻滞休养，每推进一层时的休整回血削减 4%，须凭省血重击与战内护盾稳住跨层血线',
     lore: '古窑炉膛边遗落的短柄铜灰勺，勺腹久经炭火炙烤，可替持器者分去逾三成燃血反噬。',
   },
   {
@@ -993,16 +993,16 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['burst', 'breaker', 'corrode', 'seal', 'echo', 'ember'],
     benefit: {
       type: 'damage_mult',
-      value: 1.22,
+      value: 1.23,
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.91,
+      value: 0.88,
     },
     benefitText:
-      '墨玉催动全阵锐势，全队所有技能及状态引爆伤害提高 22%，全面拔高跨族强攻与爆发上限',
+      '墨玉催动全阵锐势，全队所有技能及状态引爆伤害提高 23%，全面拔高跨族强攻与爆发上限',
     drawbackText:
-      '古玉阴寒暗耗气血，全队最大气血上限降低 9%，须凭高额输出抢先破敌或借护盾兜底',
+      '古玉阴寒暗耗气血，全队最大气血上限降低 12%，须凭高额输出抢先破敌或借护盾兜底',
     lore: '旧鞘尽毁后仅存的漆黑玉珌，握之寒意透腕，却能将全队攻势凝成一线直穿重甲。',
   },
   {
@@ -1058,16 +1058,16 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'sustain', 'ember', 'low_hp'],
     benefit: {
       type: 'heal_between_floors',
-      value: 0.07,
+      value: 0.09,
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.94,
+      value: 0.97,
     },
     benefitText:
-      '每推进一层全队额外回复 7% 最大气血，稳步抚平暗廊连战累积的血线磨损',
+      '每推进一层全队额外回复 9% 最大气血，稳步抚平暗廊连战累积的血线磨损',
     drawbackText:
-      '浅胎粗杯难纳盈气，全队最大气血上限降低 6%，单战爆发容错略降、更宜打长线稳推',
+      '浅胎粗杯难纳盈气，全队最大气血上限降低 3%，单战爆发容错略降、更宜打长线稳推',
     lore: '枯井石栏上遗留的粗陶小杯，每逢晨雾沉降便聚起一汪甘露，虽浅却足以润脉续行。',
   },
   {
@@ -1082,12 +1082,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.06,
+      value: 1.05,
     },
     benefitText:
       '全队最大气血上限提高 15% 且保留完整火力与休整，大幅撑开血池并放大按比例回血与燃血容错',
     drawbackText:
-      '铁带沉重稍滞闪避，全队承受的敌方攻击与回声伤害提高 6%，面对高频集火须靠厚血与回复周转',
+      '铁带沉重稍滞闪避，全队承受的敌方攻击与回声伤害提高 5%，面对高频集火须靠厚血与回复周转',
     lore: '古驿护卫卸下的锻铁宽带，束于腰际筋骨倍健，唯铁叶沉坠难避轻捷袭锋。',
   },
   {
@@ -1122,16 +1122,16 @@ export const RELICS: readonly RelicDef[] = [
       type: 'clan_status_bonus',
       clan: 'corrode',
       statusId: 'weakness',
-      value: 2,
+      value: 3,
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.95,
+      value: 0.96,
     },
     benefitText:
-      '蚀渊族每次施加「虚弱」时额外 +2 层，配合「腐渊溃爆」「渊潮漫蚀」或「冷苔润契」单发即可叠出高额减攻与结契窗口',
+      '蚀渊族每次施加「虚弱」时额外 +3 层，配合「腐渊溃爆」「渊潮漫蚀」或「冷苔润契」单发即可叠出高额减攻与结契窗口',
     drawbackText:
-      '藤穗引瘴暗耗气血，全队最大气血上限降低 5%，未及时压低敌攻时前排将承压加重',
+      '藤穗引瘴暗耗气血，全队最大气血上限降低 4%，未及时压低敌攻时前排将承压加重',
     lore: '青藤缠结蚀玉编成的旧契穗，悬于蚀渊夜兽身侧可借微瘴令强敌气力骤泄、甘愿受契。',
   },
   {
@@ -1144,16 +1144,16 @@ export const RELICS: readonly RelicDef[] = [
       type: 'clan_status_bonus',
       clan: 'echo',
       statusId: 'weakness',
-      value: 2,
+      value: 3,
     },
     drawback: {
       type: 'damage_mult',
-      value: 0.93,
+      value: 0.96,
     },
     benefitText:
-      '幽鸣族每次施加「虚弱」时额外 +2 层，配合「余音震律」「潮音镇息」或「夜泉敛气」疾速压攻并打开结契窗口',
+      '幽鸣族每次施加「虚弱」时额外 +3 层，配合「余音震律」「潮音镇息」或「夜泉敛气」疾速压攻并打开结契窗口',
     drawbackText:
-      '留韵示诚微敛杀锋，全队直接伤害降低 7%（引爆结算不受此减成），更宜凭叠弱控场与高频结契推进',
+      '留韵示诚微敛杀锋，全队直接伤害降低 4%（引爆结算不受此减成），更宜凭叠弱控场与高频结契推进',
     lore: '旧琴丝编成的同心丝结，随幽鸣余韵轻震即可令暗廊夜兽卸去戒心、顺势入契。',
   },
 ];

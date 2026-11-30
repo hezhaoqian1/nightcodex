@@ -326,7 +326,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(byId.get('ember_molten')).toMatchObject({
       effect: 'strip_shield',
-      power: 272,
+      power: 416,
     });
     // detonate_status(weakness) scales weaknessStacks by baselineStacks (capped at 3)
     expect(byId.get('corrode_bloom')).toMatchObject({
@@ -465,8 +465,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
-      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2300 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1400, target: 'self' } },
+      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2100 } }],
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -488,7 +488,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -800 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1100 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -498,7 +498,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
       effects: [{ hook: 'on_turn_end', clanFilter: 'echo', op: { op: 'add_damage_bp', value: 6000 } }],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -400 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -100 } },
     });
 
     // Affixes v1.3 lossless mapping: flat stats vs percentage bp + oncePerBattle triggerStatusId
@@ -812,7 +812,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         floorMin: 1,
         floorMax: 2,
         speciesId: 'corrode_moss',
-        weight: 35,
+        weight: 20,
         tier: 'common',
         partnerSpeciesId: 'echo_eave',
         encounterId: 'enc_a',
@@ -2618,6 +2618,35 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         ),
       ).sort((a, b) => a - b);
       expect(actualFloors, `Pinned habitat floor lock violated for ${speciesId}`).toEqual(expectedFloors);
+    }
+  });
+
+  it('prevents R12 P0-1 live CONTENT_PACK.encounters spawn-weight siphoning across Floors 1-5', () => {
+    const authoredById = new Map(CODEX_DATASET.encounters.map((e) => [e.id, e]));
+    for (const floor of [1, 2, 3, 4, 5]) {
+      const liveNormals = CONTENT_PACK.encounters.filter(
+        (e) => e.floorMin === floor && e.floorMax === floor && e.tier === 'common',
+      );
+      const sumByEnc = new Map<string, number>();
+      for (const entry of liveNormals) {
+        const id = entry.encounterId ?? entry.speciesId;
+        sumByEnc.set(id, (sumByEnc.get(id) ?? 0) + entry.weight);
+      }
+      const pairs = [...sumByEnc.entries()].map(([encId, totalW]) => {
+        const authored = authoredById.get(encId);
+        expect(authored, `Live encounter ${encId} must exist in CODEX_DATASET`).toBeDefined();
+        return { encId, totalW, authoredW: authored!.weight };
+      });
+      // Every live-reachable encounter on the same (floor, tier) must keep exact proportionality to authored weight
+      // (zero cross-encounter weight siphoning and zero odd-weight integer truncation drift).
+      const ref = pairs[0];
+      expect(ref).toBeDefined();
+      for (const item of pairs) {
+        expect(
+          item.totalW * ref!.authoredW,
+          `F${String(floor)} live summed weight ratio of ${item.encId} (${String(item.totalW)}/${String(item.authoredW)}) must exactly match ${ref!.encId} (${String(ref!.totalW)}/${String(ref!.authoredW)}) without siphoning`,
+        ).toBe(ref!.totalW * item.authoredW);
+      }
     }
   });
 });
