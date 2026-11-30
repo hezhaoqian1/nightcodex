@@ -1488,7 +1488,9 @@ export class ExploreScene extends Phaser.Scene {
       const metaDegraded =
         metaRes.status === 'corrupted' || metaRes.status === 'version_mismatch';
       const runDegraded =
-        runRes.status === 'corrupted' || runRes.status === 'version_mismatch';
+        runRes.status === 'corrupted' ||
+        runRes.status === 'version_mismatch' ||
+        bootPlan.notice === 'run_degraded';
 
       this.persistRun = bootPlan.persistRun;
       this.persistMeta = bootPlan.persistMeta && !metaDegraded;
@@ -1539,8 +1541,7 @@ export class ExploreScene extends Phaser.Scene {
           useHubLoadout &&
           this.persistRun &&
           preRunMeta.lastRunSummary != null &&
-          !runDegraded &&
-          bootPlan.notice !== 'run_degraded';
+          !runDegraded;
 
         if (useHubLoadout && hubMetaForBoot !== null) {
           const hubLoadout = buildHubRunLoadout(hubMetaForBoot, CONTENT_PACK, {
