@@ -1,4 +1,5 @@
 import type {
+  AlertEncountersResult,
   Direction,
   DungeonFloor,
   EncounterAiState,
@@ -10,10 +11,12 @@ import type {
   SanctuaryNode,
   ShrineNode,
   TileKind,
+  VaultNode,
 } from './dungeon';
 import type { RngState } from './rng';
 
 export type {
+  AlertEncountersResult,
   Direction,
   DungeonFloor,
   EncounterAiState,
@@ -26,6 +29,7 @@ export type {
   SanctuaryNode,
   ShrineNode,
   TileKind,
+  VaultNode,
 };
 
 export type Element = 'metal' | 'wood' | 'water' | 'fire' | 'earth';
@@ -449,6 +453,8 @@ export interface StarterCreatureSpec {
 
 export type SanctuaryChoice = 'kindle' | 'meditate' | 'leave';
 
+export type VaultChoice = 'plunder' | 'skim' | 'leave';
+
 export interface Loadout {
   readonly starterParty: readonly StarterCreatureSpec[];
   readonly content?: ContentPack;
@@ -460,6 +466,7 @@ export interface Loadout {
   readonly rollStarterAffixes?: boolean;
   readonly shrineChoiceMode?: boolean;
   readonly sanctuaryMode?: boolean;
+  readonly vaultMode?: boolean;
 }
 
 export type Input =
@@ -472,6 +479,7 @@ export type Input =
   | { readonly type: 'flee' }
   | { readonly type: 'choose_reward'; readonly optionIndex: number }
   | { readonly type: 'choose_sanctuary'; readonly choice: SanctuaryChoice }
+  | { readonly type: 'choose_vault'; readonly choice: VaultChoice }
   | { readonly type: 'descend' }
   | { readonly type: 'restart'; readonly seed?: number };
 
@@ -512,6 +520,21 @@ export type SimEvent =
       readonly sanctuaryId: string;
       readonly choice: SanctuaryChoice;
       readonly hostilityDelta: number;
+    }
+  | {
+      readonly type: 'vault_entered';
+      readonly vaultId: string;
+      readonly pos: Point;
+      readonly alertRadius: number;
+    }
+  | {
+      readonly type: 'vault_resolved';
+      readonly vaultId: string;
+      readonly choice: VaultChoice;
+      readonly relicId?: string;
+      readonly healed?: number;
+      readonly hostilityDelta?: number;
+      readonly alertedEncounterIds?: readonly string[];
     }
   | { readonly type: 'waited'; readonly tick: number }
   | { readonly type: 'interacted'; readonly floor: number; readonly pos: Point }
@@ -607,6 +630,8 @@ export interface RunState {
   readonly pendingShrineOffer?: ShrineOffer | null;
   readonly sanctuaryMode?: boolean;
   readonly pendingSanctuaryId?: string;
+  readonly vaultMode?: boolean;
+  readonly pendingVaultId?: string;
   /** Optional non-standard difficulty ID (omitted when 'standard' for zero hash drift). */
   readonly difficultyId?: string;
   /** Optional validated starting relic IDs granted at run start (omitted when empty). */
