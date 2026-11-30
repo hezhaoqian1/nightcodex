@@ -529,7 +529,7 @@ export function mountSettlementOverlay(
       settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
       0,
     );
-    const totalCodexDelta = Math.max(newlyBoundCount, boundCount - prevBoundCount);
+    const totalCodexDelta = Math.max(0, boundCount - prevBoundCount);
     const bonusLabel =
       settlement.nextRunBonusLabel?.trim() ||
       (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
