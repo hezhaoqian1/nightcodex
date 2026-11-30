@@ -526,12 +526,14 @@ describe('Procedural creature within-clan silhouette & geometric distinction', (
     }
   });
 
-  it('produces 12/12 pairwise-unique structural Canvas2D signatures within EVERY clan in both full and pure-silhouette (undiscovered) modes even with fixed element', () => {
-    expect(CONTENT_PACK.species.length).toBe(48);
+  it('produces pairwise-unique structural Canvas2D signatures within EVERY clan in both full and pure-silhouette (undiscovered) modes even with fixed element', () => {
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(48);
 
+    let totalClanSpecies = 0;
     for (const clan of CLANS) {
       const speciesList = CONTENT_PACK.species.filter((sp) => sp.clan === clan);
-      expect(speciesList.length).toBe(12);
+      expect(speciesList.length).toBeGreaterThanOrEqual(12);
+      totalClanSpecies += speciesList.length;
 
       for (const size of [64, 96, 120]) {
         const fullSigs = new Map<string, string[]>();
@@ -570,10 +572,11 @@ describe('Procedural creature within-clan silhouette & geometric distinction', (
           silCollisions,
           `${clan} at ${size}px has undiscovered silhouette signature collisions`,
         ).toEqual([]);
-        expect(fullSigs.size).toBe(12);
-        expect(silSigs.size).toBe(12);
+        expect(fullSigs.size).toBe(speciesList.length);
+        expect(silSigs.size).toBe(speciesList.length);
       }
     }
+    expect(totalClanSpecies).toBe(CONTENT_PACK.species.length);
   });
 
   it('widens macro sub-silhouette variety (outer primitive families, aspect-ratio spread, and radial envelope divergence) across all 4 clans', () => {

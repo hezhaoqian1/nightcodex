@@ -650,8 +650,8 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
       { id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 3, tone: 'corrode' },
       { id: 'vulnerable', shortLabel: '易伤', stacks: 1, duration: 2, tone: 'debuff' },
     ]);
-    expect(vm.battle?.enemyIntents?.[0]?.kind).toBe('attack');
-    expect(vm.battle?.enemyIntents?.[0]?.label).toContain('切后排');
+    expect(vm.battle?.enemyIntents?.[0]?.kind).toBe('snipe');
+    expect(vm.battle?.enemyIntents?.[0]?.label).toContain('袭后排');
     expect(vm.battle?.enemyIntents?.[1]?.kind).toBe('attack');
     expect(vm.battle?.enemyIntents?.[1]?.label).not.toContain('无直伤');
     expect(vm.battle?.activeSkills?.[0]?.costTag).toBe(`烬×${requiredSelfAmount}`);

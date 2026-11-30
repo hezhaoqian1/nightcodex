@@ -91,14 +91,15 @@ describe('R22 1920x1080 Widescreen Polish', () => {
     // >= +22px clearance above max relic panel top (~130px from bottom)
     expect(coachBottom - 130).toBeGreaterThanOrEqual(22);
 
-    // 3. Active seal protrusion invariant at 1080p: 4px lift + (11 - 1)px seal overhang = 14px <= 16px gap (+2px clearance)
+    // 3. Active seal protrusion invariant at 1080p (R44-C): top: 0 (0px overhang) + <= 2px lift -> >= 14px clearance below .nc-binding-bar
     const activeSlotBase = extractRuleBlock(css, /\.nc-party-slot--active\s*\{([^}]*)\}/);
     const activeSealBase = extractRuleBlock(css, /\.nc-active-seal\s*\{([^}]*)\}/);
     const liftPx = Math.abs(Number.parseInt(/translateY\(\s*(-?\d+)px\s*\)/.exec(activeSlotBase)?.[1] ?? '-99', 10));
-    const sealTopPx = Math.abs(Number.parseInt(/top:\s*(-?\d+)px/.exec(activeSealBase)?.[1] ?? '-99', 10));
-    const protrusionPx = liftPx + Math.max(0, sealTopPx - 1);
-    expect(protrusionPx).toBe(14);
-    expect(regionGap - protrusionPx).toBeGreaterThanOrEqual(2);
+    const sealTopPx = Number.parseInt(/top:\s*(-?\d+)(?:px)?\s*;/.exec(activeSealBase)?.[1] ?? '-99', 10);
+    expect(sealTopPx).toBe(0);
+    const protrusionPx = liftPx + Math.max(0, -sealTopPx - 1);
+    expect(protrusionPx).toBeLessThanOrEqual(2);
+    expect(regionGap - protrusionPx).toBeGreaterThanOrEqual(14);
 
     // 4. Multi-viewport horizontal geometry invariant across 1680x940, 1920x1080, 2560x1440
     const relicPanel1080 = extractRuleBlock(block1080, /\.nc-relic-panel\s*\{([^}]*)\}/);

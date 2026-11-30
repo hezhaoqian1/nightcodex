@@ -632,7 +632,7 @@ describe('Track F #1 — Dual-Reticle Disambiguation', () => {
       access.renderBattleStage(recAuto.ctx, echoVm.battle!, VIEWPORT.width, VIEWPORT.height, false);
       expect(recAuto.saveDepth()).toBe(0);
       expect(recAuto.texts.some((t) => t.text === '◎ 结契 / 主选')).toBe(true);
-      expect(recAuto.texts.some((t) => t.text === '[J] 越排目标')).toBe(true);
+      expect(recAuto.texts.some((t) => t.text === '[J] 越排满伤')).toBe(true);
       expect(recAuto.texts.some((t) => t.text === '◎ 攻击目标')).toBe(false);
 
       // Case B: player manually selects front target -> back snipe off -> reverts to `◎ 攻击目标`
@@ -642,7 +642,7 @@ describe('Track F #1 — Dual-Reticle Disambiguation', () => {
       expect(recManual.saveDepth()).toBe(0);
       expect(recManual.texts.some((t) => t.text === '◎ 攻击目标')).toBe(true);
       expect(recManual.texts.some((t) => t.text === '◎ 结契 / 主选')).toBe(false);
-      expect(recManual.texts.some((t) => t.text === '[J] 越排目标')).toBe(false);
+      expect(recManual.texts.some((t) => t.text === '[J] 越排满伤')).toBe(false);
 
       // Case C: front-row `[J]` creature (`corrode_moss`) -> no auto-back-snipe -> `◎ 攻击目标`
       const mossBattle = enterFirstBattle(20261128, [{ speciesId: 'corrode_moss' }]);

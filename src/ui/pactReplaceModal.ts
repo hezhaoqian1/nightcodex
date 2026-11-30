@@ -548,7 +548,7 @@ export function mountPactReplaceModal(
       const badgeText = isLivingActive
         ? '当前主战（不可替换）'
         : isRecommended
-          ? '★ 推荐替换'
+          ? '◆ 推荐替换'
           : isFainted
             ? '力竭可换'
             : '后备可换';

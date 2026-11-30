@@ -453,8 +453,8 @@ describe('R15 Read-Only Audit Fixes (P1-1, P1-2, P1-3, P2-2, P2-6, P2-7)', () =>
     const liveCodex = buildLiveCodex48();
     const previewCodex = createPreviewViewModelSource('dungeon').getSnapshot().codex;
 
-    expect(liveCodex.entries.length).toBe(48);
-    expect(previewCodex.entries.length).toBe(48);
+    expect(liveCodex.entries.length).toBe(CONTENT_PACK.species.length);
+    expect(previewCodex.entries.length).toBe(CONTENT_PACK.species.length);
 
     const expectedHabitats: Readonly<
       Record<string, { readonly floors: readonly number[]; readonly label: string }>
@@ -591,7 +591,7 @@ describe('R15 Read-Only Audit Fixes (P1-1, P1-2, P1-3, P2-2, P2-6, P2-7)', () =>
     modal.open(liveCodex);
 
     const cards = activeDom.host.findAll((el) => el.classList.contains('nc-codex-card'));
-    expect(cards.length).toBe(48);
+    expect(cards.length).toBe(CONTENT_PACK.species.length);
 
     const byId = new Map(cards.map((c) => [c.dataset.speciesId ?? '', c]));
 

@@ -316,7 +316,7 @@ export interface BattleEventView {
   readonly label: string;
 }
 
-export type EnemyIntentKind = 'attack' | 'sweep' | 'shield' | 'heal' | 'debuff';
+export type EnemyIntentKind = 'attack' | 'snipe' | 'sweep' | 'shield' | 'heal' | 'debuff';
 
 export interface EnemyIntentView {
   readonly actorUid: string;

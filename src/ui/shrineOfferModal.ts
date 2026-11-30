@@ -1,5 +1,5 @@
 /**
- * Standalone Accessible Shrine 3-Choose-1 Relic Modal (祭坛遗物三选一 + 跳过权) for Nightcodex (夜谱).
+ * Standalone Accessible Shrine Relic Selection Modal (古坛择遗 + 跳过权) for Nightcodex (夜谱).
  *
  * Strictly presentation-only:
  * - Consumes immutable `ShrineOfferView | null` snapshots; zero game logic or state mutation.
@@ -137,7 +137,7 @@ export function mountShrineOfferModal(
 
   const header = createEl('header', 'nc-shrine-header');
   const badge = createEl('span', 'nc-shrine-badge', '祭坛启封 · 择一留用');
-  const titleEl = createEl('h2', 'nc-shrine-title', '古坛遗物三选一');
+  const titleEl = createEl('h2', 'nc-shrine-title', '古坛择遗');
   titleEl.id = titleId;
   const subtitleEl = createEl(
     'p',
@@ -366,7 +366,7 @@ export function mountShrineOfferModal(
     );
     const hadFocusOnSkip = activeBeforeRender === skipBtn;
 
-    titleEl.textContent = options.length >= 3 ? '古坛遗物三选一' : '古坛遗物择取';
+    titleEl.textContent = options.length >= 3 ? '古坛择遗' : '古坛遗物择取';
     cardsRow.dataset.count = String(options.length);
 
     clearCardListeners();

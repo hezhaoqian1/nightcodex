@@ -858,8 +858,10 @@ describe('R42 Base Camp Overlay: R19 Finding 3 [P1] portrait & roster caching + 
     expect(drawCreatureSpy).toHaveBeenCalledTimes(0);
     expect(emberCard.classList.contains('nc-starter-card--selected')).toBe(true);
     expect(emberCard.getAttribute('aria-pressed')).toBe('true');
-    expect(rustCard.disabled).toBe(true);
-    expect(rustCard.getAttribute('aria-disabled')).toBe('true');
+    // R44 quick-swap: full 3/3 squad keeps unselected unlocked cards enabled with slot-3 swap hint
+    expect(rustCard.disabled).toBe(false);
+    expect(rustCard.getAttribute('aria-disabled')).toBeNull();
+    expect(rustCard.textContent).toContain('点击替换 [3] 烛烬兽');
 
     // 4. Swap `ember_candle` out and add `corrode_rust` (same clan as `corrode_moss`!)
     emberCard.click();

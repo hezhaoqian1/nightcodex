@@ -604,12 +604,20 @@ export function mountCodexModal(
   gridContainer.setAttribute('aria-label', '兽谱名录');
   gridPane.appendChild(gridContainer);
 
+  const detailWrap = createEl('div', 'nc-codex-detail-wrap');
   const detailPane = createEl('aside', 'nc-codex-detail-pane');
   detailPane.setAttribute('aria-label', '兽影详情');
   detailPane.tabIndex = 0;
 
+  const detailScrollCue = createEl('div', 'nc-codex-scroll-cue', '↓ 下滑查看更多技能');
+  detailScrollCue.setAttribute('aria-hidden', 'true');
+  detailScrollCue.hidden = true;
+
+  detailWrap.appendChild(detailPane);
+  detailWrap.appendChild(detailScrollCue);
+
   body.appendChild(gridPane);
-  body.appendChild(detailPane);
+  body.appendChild(detailWrap);
   modal.appendChild(body);
   backdrop.appendChild(modal);
 
@@ -720,6 +728,13 @@ export function mountCodexModal(
     }
   }
 
+  function setDetailHasMoreBelow(hasMoreBelow: boolean): void {
+    lastDetailHasMoreBelow = hasMoreBelow;
+    detailPane.classList.toggle('nc-codex-detail-pane--has-more-below', hasMoreBelow);
+    detailWrap.classList.toggle('nc-codex-detail-wrap--has-more-below', hasMoreBelow);
+    detailScrollCue.hidden = !hasMoreBelow;
+  }
+
   function syncDetailScrollCue(): void {
     if (destroyed || !openState) {
       return;
@@ -731,8 +746,7 @@ export function mountCodexModal(
       Number.isFinite(detailPane.scrollTop) &&
       detailPane.scrollTop < maxScroll - 4;
     if (hasMoreBelow !== lastDetailHasMoreBelow) {
-      lastDetailHasMoreBelow = hasMoreBelow;
-      detailPane.classList.toggle('nc-codex-detail-pane--has-more-below', hasMoreBelow);
+      setDetailHasMoreBelow(hasMoreBelow);
     }
   }
 
@@ -771,11 +785,8 @@ export function mountCodexModal(
     detailPane.replaceChildren();
     detailPane.scrollTop = 0;
 
-    if (!entry || (!entry.discovered && safeInt(entry.boundCount, 0) <= 0)) {
-      if (lastDetailHasMoreBelow) {
-        lastDetailHasMoreBelow = false;
-        detailPane.classList.toggle('nc-codex-detail-pane--has-more-below', false);
-      }
+    if (lastDetailHasMoreBelow) {
+      setDetailHasMoreBelow(false);
     }
 
     if (!entry) {
@@ -1930,7 +1941,9 @@ export function mountCodexModal(
         options?.onUiSound?.('focus');
         return;
       }
-      close();
+      if (!event.repeat) {
+        close();
+      }
       return;
     }
     if (

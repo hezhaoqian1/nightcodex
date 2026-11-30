@@ -451,20 +451,20 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
           // CRITICAL R20 + R21: truthful dual-slot-protected warning; must NOT falsely claim '已清理'!
           expect(priv.saveNotice, `${metaCase.label} (${search}): saveNotice`).toEqual({
             tone: 'warn',
-            text: '⚠ 兽谱存档校验异常，无法验证局内解锁配置（原兽谱与局内存档槽位均已保护未覆盖），已安全以临时记录启程',
+            text: '▲ 兽谱异常（原兽谱与局内原槽已保护）· 临时记录启程',
           });
           expect(priv.saveNotice!.text).not.toContain('已清理');
 
           scene.create();
           expect(priv.currentVm.saveNotice).toEqual(priv.saveNotice);
           expect(priv.currentVm.saveStatusLabel).toBe('⚠ 存档异常');
-          expect(uiContainer.textContent).toContain('原兽谱与局内存档槽位均已保护未覆盖');
+          expect(uiContainer.textContent).toContain('原兽谱与局内原槽已保护');
           expect(uiContainer.textContent).not.toContain('已清理');
 
           // Manual save in dual-protected session MUST warn truthfully and NOT claim ?seed=/?fresh=1 isolated mode!
           priv.flushSaveManually();
           expect(priv.saveNotice?.tone).toBe('warn');
-          expect(priv.saveNotice?.text).toContain('原兽谱与局内存档槽位均已保护未覆盖');
+          expect(priv.saveNotice?.text).toContain('原兽谱与局内原槽已保护');
           expect(priv.saveNotice?.text).not.toContain('隔离试玩');
           expect(priv.saveNotice?.text).not.toContain('?seed=');
           expect(priv.saveNotice?.text).not.toContain('已清理');
@@ -490,7 +490,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
     const protectedRunOnly = resolveBootSaveNotice('run_degraded', false, true, sampleState, false);
     expect(protectedRunOnly).toEqual({
       tone: 'warn',
-      text: '⚠ 无法读取兽谱存档校验局内解锁配置（原局内存档槽位已保护未覆盖），已安全以临时记录启程',
+      text: '▲ 无法校验兽谱（局内原槽已保护）· 以临时记录启程',
     });
     expect(protectedRunOnly!.text).not.toContain('已自动清理');
     expect(protectedRunOnly!.text).not.toContain('已清理');
@@ -518,7 +518,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
       expect(priv.runState!.difficultyId).toBeUndefined();
       expect(priv.saveNotice).toEqual({
         tone: 'warn',
-        text: '⚠ 无法读取兽谱存档校验局内解锁配置（原局内存档槽位已保护未覆盖），已安全以临时记录启程',
+        text: '▲ 无法校验兽谱（局内原槽已保护）· 以临时记录启程',
       });
       expect(priv.saveNotice!.text).not.toContain('已自动清理');
       expect(priv.saveNotice!.text).not.toContain('已清理');
@@ -529,7 +529,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
       // Manual save must NOT claim ?seed=/?fresh=1 isolated trial session
       priv.flushSaveManually();
       expect(priv.saveNotice?.tone).toBe('warn');
-      expect(priv.saveNotice?.text).toContain('原局内存档槽位已保护未覆盖');
+      expect(priv.saveNotice?.text).toContain('局内原槽已保护');
       expect(priv.saveNotice?.text).not.toContain('隔离试玩');
       expect(priv.saveNotice?.text).not.toContain('?seed=');
       expect(env.storage.get(RUN_STORAGE_KEY)).toBe(rawRunBefore);
@@ -553,7 +553,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
         isoPriv.flushSaveManually();
         expect(isoPriv.saveNotice).toEqual({
           tone: 'saved',
-          text: '当前为隔离试玩会话（带 ?seed= 或 ?fresh=1 参数，不覆写本地存档）',
+          text: '隔离试玩模式（?seed=/?fresh=1，不写本地存档）',
         });
       } finally {
         isoScene.dispose();
@@ -579,7 +579,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
         expect(loadRunSave().status).toBe('ok');
         expect(priv.saveNotice).toEqual({
           tone: 'warn',
-          text: '⚠ 本地局内存档已清理，兽谱存档校验异常（原槽位已保护未覆盖），已安全开启新夜潜',
+          text: '▲ 局内存档已清理，兽谱异常（原槽已保护）· 已开新夜潜',
         });
       } finally {
         scene.dispose();
@@ -608,7 +608,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
         expect(stateHash(priv.runState!)).toBe(stateHash(standardRun));
         expect(priv.saveNotice).toEqual({
           tone: 'warn',
-          text: `⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），局内进度已续接（第 ${standardRun.floor}/${standardRun.maxFloors} 层 步数 ${standardRun.stats.stepsTaken}）`,
+          text: `▲ 兽谱异常（原槽已保护）· 续接第${standardRun.floor}/${standardRun.maxFloors}层 ${standardRun.stats.stepsTaken}步`,
         });
       } finally {
         scene.dispose();
@@ -631,7 +631,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
         expect(loadRunSave().status).toBe('ok');
         expect(priv.saveNotice).toEqual({
           tone: 'warn',
-          text: '⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），已安全开启新夜潜并仅保存局内进度',
+          text: '▲ 兽谱存档异常（原槽已保护）· 已开新夜潜并仅存局内',
         });
         expect(priv.saveNotice!.text).not.toContain('临时记录');
       } finally {
@@ -681,7 +681,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
         expect(totalCount).toBe(CONTENT_PACK.species.length);
         expect(priv.saveNotice).toEqual({
           tone: 'warn',
-          text: `⚠ 本地局内存档校验失败并已自动清理，已保留兽谱（${boundCount}/${totalCount}）重开`,
+          text: `▲ 局内存档异常已清理 · 保留兽谱 ${boundCount}/${totalCount} 重开`,
         });
 
         scene.create();
@@ -712,7 +712,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
         const totalCount = priv.runState!.codex.totalSpeciesCount;
         expect(priv.saveNotice).toEqual({
           tone: 'saved',
-          text: `✓ 已从本地恢复兽谱（${boundCount}/${totalCount}）· 提灯启程`,
+          text: `✓ 已恢复兽谱 ${boundCount}/${totalCount} · 提灯启程`,
         });
       } finally {
         scene.dispose();
@@ -740,7 +740,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
         const totalCount = priv.runState!.codex.totalSpeciesCount;
         expect(priv.saveNotice).toEqual({
           tone: 'warn',
-          text: `⚠ 本地局内存档校验失败并已自动清理，已保留兽谱（${boundCount}/${totalCount}）重开`,
+          text: `▲ 局内存档异常已清理 · 保留兽谱 ${boundCount}/${totalCount} 重开`,
         });
       } finally {
         scene.dispose();
@@ -767,7 +767,7 @@ describe('R21 mon-qa [15:54] P2: ExploreScene runDegraded derives from bootPlan.
         const totalCount = priv.runState!.codex.totalSpeciesCount;
         expect(priv.saveNotice).toEqual({
           tone: 'saved',
-          text: `✓ 已从本地存档续接 · 第 ${validRun.floor}/${validRun.maxFloors} 层 步数 ${validRun.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
+          text: `✓ 已续接存档 · 第${validRun.floor}/${validRun.maxFloors}层 ${validRun.stats.stepsTaken}步 · 兽谱 ${boundCount}/${totalCount}`,
         });
       } finally {
         scene.dispose();
@@ -852,7 +852,7 @@ describe('mon-qa [18:11] P2: ExploreScene boot storage clearRunSave wiring & tru
         expect(env.storage.has(RUN_STORAGE_KEY)).toBe(false);
         expect(priv.saveNotice).toEqual({
           tone: 'warn',
-          text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+          text: '▲ 本地存储不可用 · 进度仅暂存内存',
         });
       } finally {
         scene.dispose();
@@ -979,7 +979,7 @@ describe('mon-qa [18:11] P2: ExploreScene boot storage clearRunSave wiring & tru
           if (mode === 'both_throw') {
             expect(booted.priv.saveNotice).toEqual({
               tone: 'warn',
-              text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+              text: '▲ 本地存储不可用 · 进度仅暂存内存',
             });
           }
         }).not.toThrow();
@@ -1003,17 +1003,17 @@ describe('mon-qa [18:11] P2: ExploreScene boot storage clearRunSave wiring & tru
     const persistedNoticeExplicit = resolveBootSaveNotice('none', true, false, sampleState, true);
     const expectedPersistedNotice: SaveNoticeView = {
       tone: 'warn',
-      text: '⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），已安全开启新夜潜并仅保存局内进度',
+      text: '▲ 兽谱存档异常（原槽已保护）· 已开新夜潜并仅存局内',
     };
     expect(persistedNoticeDefault).toEqual(expectedPersistedNotice);
     expect(persistedNoticeExplicit).toEqual(expectedPersistedNotice);
-    expect(persistedNoticeExplicit!.text).toContain('原槽位已保护未覆盖');
+    expect(persistedNoticeExplicit!.text).toContain('原槽已保护');
     expect(persistedNoticeExplicit!.text).not.toContain('临时记录');
 
     const tempNotice = resolveBootSaveNotice('none', true, false, sampleState, false);
     expect(tempNotice).toEqual({
       tone: 'warn',
-      text: '⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），已安全以临时记录启程',
+      text: '▲ 兽谱存档异常（原槽已保护）· 以临时记录启程',
     });
     expect(tempNotice!.text).toContain('临时记录');
 
@@ -1050,14 +1050,14 @@ describe('mon-qa [18:11] P2: ExploreScene boot storage clearRunSave wiring & tru
           scene.create();
           expect(priv.currentVm.saveNotice).toEqual(expectedPersistedNotice);
           expect(priv.currentVm.saveStatusLabel).toBe('⚠ 存档异常');
-          expect(uiContainer.textContent).toContain('仅保存局内进度');
+          expect(uiContainer.textContent).toContain('仅存局内');
           expect(uiContainer.textContent).not.toContain('临时记录');
 
           // Manual save persists run while keeping degraded meta slot untouched
           priv.flushSaveManually();
           expect(priv.saveNotice?.tone).toBe('warn');
-          expect(priv.saveNotice?.text).toContain('局内进度已保存');
-          expect(priv.saveNotice?.text).toContain('原异常兽谱槽位保持未覆盖');
+          expect(priv.saveNotice?.text).toContain('局内已保存');
+          expect(priv.saveNotice?.text).toContain('原兽谱槽已保护');
           expect(env.storage.get(META_STORAGE_KEY)).toBe(metaCase.raw);
         } finally {
           scene.dispose();
@@ -1141,9 +1141,9 @@ describe('R23 [P2-1]: ExploreScene.flushSaveManually truthful notice & clean set
       expect(priv.saveWriteFailed).toBe(false);
       expect(priv.saveNotice).toEqual({
         tone: 'saved',
-        text: `✓ 仅保存局内进度 · 第 ${resumedRun.floor}/${resumedRun.maxFloors} 层 步数 ${resumedRun.stats.stepsTaken}（兽谱未覆写）`,
+        text: `✓ 仅存局内 · 第${resumedRun.floor}/${resumedRun.maxFloors}层 ${resumedRun.stats.stepsTaken}步（兽谱未覆写）`,
       });
-      expect(priv.saveNotice!.text).not.toMatch(/（兽谱 \d+\/\d+）/);
+      expect(priv.saveNotice!.text).not.toMatch(/兽谱 \d+\/\d+/);
       expect(env.storage.get(META_STORAGE_KEY)).toBe(rawMetaBefore);
       expect(loadRunSave().status).toBe('ok');
     } finally {
@@ -1181,9 +1181,9 @@ describe('R23 [P2-1]: ExploreScene.flushSaveManually truthful notice & clean set
         expect(priv.saveWriteFailed).toBe(false);
         expect(priv.saveNotice).toEqual({
           tone: 'saved',
-          text: `✓ 仅保存局内进度 · 第 ${priv.runState!.floor}/${priv.runState!.maxFloors} 层 步数 ${priv.runState!.stats.stepsTaken}（兽谱未覆写）`,
+          text: `✓ 仅存局内 · 第${priv.runState!.floor}/${priv.runState!.maxFloors}层 ${priv.runState!.stats.stepsTaken}步（兽谱未覆写）`,
         });
-        expect(priv.saveNotice!.text).not.toMatch(/（兽谱 \d+\/\d+）/);
+        expect(priv.saveNotice!.text).not.toMatch(/兽谱 \d+\/\d+/);
 
         // Settled manual save
         priv.runState = { ...priv.runState!, phase: 'gameover' };
@@ -1220,7 +1220,7 @@ describe('R23 [P2-1]: ExploreScene.flushSaveManually truthful notice & clean set
         expect(env.storage.get(META_STORAGE_KEY)).toBe(badMeta);
         expect(priv.saveNotice).toEqual({
           tone: 'warn',
-          text: '本局已结算（原异常兽谱槽位保持未覆盖）',
+          text: '本局已结算（原兽谱槽已保护）',
         });
       } finally {
         scene.dispose();
@@ -1312,7 +1312,7 @@ describe('R23 [P2-1]: ExploreScene.flushSaveManually truthful notice & clean set
         expect(priv.saveWriteFailed, `${sc.label}: saveWriteFailed must be true`).toBe(true);
         expect(priv.saveNotice, `${sc.label}: warn storage failure notice`).toEqual({
           tone: 'warn',
-          text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+          text: '▲ 本地存储不可用 · 进度仅暂存内存',
         });
         expect(priv.saveNotice!.text).not.toContain('局内存档已清理');
         expect(priv.currentVm.saveStatusLabel, `${sc.label}: saveStatusLabel`).toBe('⚠ 存储异常');
@@ -1358,7 +1358,7 @@ describe('R23 [P2-1]: ExploreScene.flushSaveManually truthful notice & clean set
         );
         expect(priv.saveNotice, `${terminalPhase}: truthful storage-unavailable notice`).toEqual({
           tone: 'warn',
-          text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+          text: '▲ 本地存储不可用 · 进度仅暂存内存',
         });
         expect(priv.saveNotice!.tone).not.toBe('saved');
         expect(priv.saveNotice!.text).not.toContain('局内存档已清理');

@@ -710,14 +710,16 @@ describe('R39 Strict 5-Pillar Quality Audit Fixes', () => {
     const baseCamp780Idx = css.indexOf('/* Base Camp Responsive Proportions: 1280x720');
     expect(baseCamp780Idx).toBeGreaterThan(baseLoadoutDetailIdx);
     const baseCamp780Block = css.slice(baseCamp780Idx, css.indexOf('/* Base Camp Responsive Proportions: 1024x640'));
-    expect(baseCamp780Block).toContain('width: 34px !important;');
-    expect(baseCamp780Block).toContain('height: 34px !important;');
+    expect(baseCamp780Block).toContain('width: 376px;');
+    expect(baseCamp780Block).toContain('width: 32px !important;');
+    expect(baseCamp780Block).toContain('height: 32px !important;');
     expect(baseCamp780Block).toContain('flex-flow: row wrap;');
-    expect(baseCamp780Block).toContain('line-clamp: 1;');
+    expect(baseCamp780Block).toContain('line-clamp: 2;');
 
-    // R40 Blocker 2: Codex detail pane ::after under @media (max-height: 780px) keeps >= 24px height for 12px cue text
-    const codex780Block = /@media\s*\(max-height:\s*780px\)[\s\S]*?\.nc-codex-detail-pane::after\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
-    expect(codex780Block).not.toMatch(/height:\s*1[0-9]px/);
-    expect(codex780Block).toMatch(/height:\s*2[4-8]px/);
+    // R40 Blocker 2 + R44-C: Dedicated non-overlapping .nc-codex-scroll-cue footer keeps >= 24px height for 12px cue text
+    expect(css).not.toMatch(/\.nc-codex-detail-pane::after\b/);
+    const codexScrollCueBlock = /\.nc-codex-scroll-cue\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(codexScrollCueBlock).not.toMatch(/height:\s*1[0-9]px/);
+    expect(codexScrollCueBlock).toMatch(/height:\s*2[4-8]px/);
   });
 });
