@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as dungeonModule from '../src/sim/dungeon';
 import {
+  advanceEncounters,
   computeVisible,
+  findPath,
   generateDungeonFloor,
   markEncounterResolved,
   markTrapDisarmed,
@@ -1523,5 +1525,572 @@ describe('validator negative tests for traps', () => {
     expect(pocketRes.ok).toBe(false);
     expect(pocketRes.errors.some((e) => e.includes('Unreachable walkable pocket'))).toBe(true);
     expect(pocketRes.errors.some((e) => e.includes('Trap-free bypass violation'))).toBe(false);
+  });
+});
+
+describe('findPath avoidTraps & advanceEncounters trap avoidance', () => {
+  const MID_RUN_VALIDATE_OPTS = {
+    allowPlayerOutsideSpawn: true,
+    allowEncountersInSpawn: true,
+    allowBossOutsideStairs: true,
+  } as const;
+
+  it('routes findPath({ avoidTraps: true }) and advanceEncounters around active traps via the y=3 bypass, and walks straight across once triggered or disarmed', () => {
+    const loopFloor = makeSyntheticFloor(
+      [
+        '###########',
+        '#...,,,...#',
+        '#...###.>.#',
+        '#...,,,...#',
+        '###########',
+      ],
+      { x: 3, y: 1 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 7, y: 1, width: 3, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+        ],
+        encounters: [
+          {
+            id: 'enc_loop',
+            speciesId: 'wild_corrode_01',
+            pos: { x: 6, y: 1 },
+            tier: 'common',
+            aiState: 'chasing',
+            aggroRadius: 6,
+            resolved: false,
+          },
+        ],
+        traps: [makeTrap({ id: 'trap_top', pos: { x: 5, y: 1 }, kind: 'spike_plate' })],
+      },
+    );
+
+    expect(validateDungeonFloor(loopFloor, MID_RUN_VALIDATE_OPTS).ok).toBe(true);
+
+    // Default findPath takes the direct y=1 corridor across (5,1)
+    const directPath = findPath(loopFloor, { x: 6, y: 1 }, { x: 3, y: 1 });
+    expect(directPath).toEqual([
+      { x: 6, y: 1 },
+      { x: 5, y: 1 },
+      { x: 4, y: 1 },
+      { x: 3, y: 1 },
+    ]);
+
+    // findPath(..., { avoidTraps: true }) strictly avoids (5,1) and routes via the y=3 bypass
+    const bypassPath = findPath(loopFloor, { x: 6, y: 1 }, { x: 3, y: 1 }, {
+      avoidTraps: true,
+    });
+    expect(bypassPath).not.toBeNull();
+    expect(bypassPath!.some((p) => p.x === 5 && p.y === 1)).toBe(false);
+    expect(bypassPath!.some((p) => p.y === 3)).toBe(true);
+    expect(bypassPath![0]).toEqual({ x: 6, y: 1 });
+    expect(bypassPath![bypassPath!.length - 1]).toEqual({ x: 3, y: 1 });
+
+    // Out-of-bounds and non-integer trap coordinates must never wrap onto valid tiles in avoidTraps mode
+    for (const badTrapPos of [
+      { x: -6, y: 2 }, // (-6) + 2*11 = 16 -> (5, 1) if unchecked
+      { x: 16, y: 0 }, // 16 -> (5, 1) if unchecked
+      { x: 5.5, y: 1 },
+      { x: Number.NaN, y: 1 },
+    ]) {
+      const oobTrapFloor: DungeonFloor = {
+        ...loopFloor,
+        traps: [makeTrap({ id: 'trap_bad', pos: badTrapPos })],
+      };
+      const unaffected = findPath(oobTrapFloor, { x: 6, y: 1 }, { x: 3, y: 1 }, {
+        avoidTraps: true,
+      });
+      expect(unaffected).toEqual(directPath);
+    }
+
+    // advanceEncounters on deeply frozen floor routes E around (5,1) onto y=3 bypass
+    // and passes validateDungeonFloor on every single tick.
+    let current: DungeonFloor = deepFreeze(loopFloor);
+    let visitedBypassRow = false;
+    let engaged = false;
+
+    for (let tick = 0; tick < 12; tick++) {
+      const res = advanceEncounters(deepFreeze(current));
+      const enc = res.floor.encounters[0]!;
+      expect(enc.pos).not.toEqual({ x: 5, y: 1 });
+      if (enc.pos.y === 3) {
+        visitedBypassRow = true;
+      }
+
+      const val = validateDungeonFloor(res.floor, MID_RUN_VALIDATE_OPTS);
+      expect(val.errors).toEqual([]);
+      expect(val.ok).toBe(true);
+
+      current = res.floor;
+      if (res.triggeredEncounterId !== undefined) {
+        expect(res.triggeredEncounterId).toBe('enc_loop');
+        expect(res.movedEncounters).toEqual([]);
+        engaged = true;
+        break;
+      }
+    }
+
+    expect(visitedBypassRow).toBe(true);
+    expect(engaged).toBe(true);
+    // Original frozen input remains completely unchanged
+    expect(loopFloor.encounters[0]!.pos).toEqual({ x: 6, y: 1 });
+
+    // Once the trap at (5,1) is triggered, both findPath({ avoidTraps: true }) and
+    // advanceEncounters freely walk straight across (5,1).
+    const triggeredFloor = deepFreeze(markTrapTriggered(loopFloor, 'trap_top'));
+    expect(
+      findPath(triggeredFloor, { x: 6, y: 1 }, { x: 3, y: 1 }, { avoidTraps: true }),
+    ).toEqual(directPath);
+    const afterTriggeredStep = advanceEncounters(triggeredFloor);
+    expect(afterTriggeredStep.floor.encounters[0]!.pos).toEqual({ x: 5, y: 1 });
+    expect(afterTriggeredStep.movedEncounters).toEqual([
+      {
+        encounterId: 'enc_loop',
+        from: { x: 6, y: 1 },
+        to: { x: 5, y: 1 },
+        aiState: 'chasing',
+      },
+    ]);
+
+    // Same when disarmed via markTrapDisarmed.
+    const disarmedFloor = deepFreeze(markTrapDisarmed(loopFloor, 'trap_top'));
+    expect(
+      findPath(disarmedFloor, { x: 6, y: 1 }, { x: 3, y: 1 }, { avoidTraps: true }),
+    ).toEqual(directPath);
+    const afterDisarmedStep = advanceEncounters(disarmedFloor);
+    expect(afterDisarmedStep.floor.encounters[0]!.pos).toEqual({ x: 5, y: 1 });
+    expect(afterDisarmedStep.movedEncounters).toEqual([
+      {
+        encounterId: 'enc_loop',
+        from: { x: 6, y: 1 },
+        to: { x: 5, y: 1 },
+        aiState: 'chasing',
+      },
+    ]);
+  });
+
+  it('allows chasing encounters to approach and engage a player standing directly on an active trap without ever overlapping the trap', () => {
+    const playerOnTrapFloor = makeSyntheticFloor(
+      [
+        '###########',
+        '#...,,,...#',
+        '#...###.>.#',
+        '#...,,,...#',
+        '###########',
+      ],
+      { x: 5, y: 1 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 7, y: 1, width: 3, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+        ],
+        encounters: [
+          {
+            id: 'enc_approach',
+            speciesId: 'wild_corrode_01',
+            pos: { x: 7, y: 1 },
+            tier: 'common',
+            aiState: 'chasing',
+            aggroRadius: 6,
+            resolved: false,
+          },
+        ],
+        traps: [makeTrap({ id: 'trap_under_player', pos: { x: 5, y: 1 } })],
+      },
+    );
+
+    expect(validateDungeonFloor(playerOnTrapFloor, MID_RUN_VALIDATE_OPTS).ok).toBe(true);
+
+    // Goal tile on active trap remains reachable so enemy can step to adjacent (6,1)
+    expect(
+      findPath(playerOnTrapFloor, { x: 7, y: 1 }, { x: 5, y: 1 }, { avoidTraps: true }),
+    ).toEqual([
+      { x: 7, y: 1 },
+      { x: 6, y: 1 },
+      { x: 5, y: 1 },
+    ]);
+
+    // Tick 1: E steps from (7,1) to (6,1) (adjacent dist === 1)
+    const tick1 = advanceEncounters(deepFreeze(playerOnTrapFloor));
+    expect(tick1.triggeredEncounterId).toBeUndefined();
+    expect(tick1.floor.encounters[0]!.pos).toEqual({ x: 6, y: 1 });
+    expect(tick1.movedEncounters).toEqual([
+      {
+        encounterId: 'enc_approach',
+        from: { x: 7, y: 1 },
+        to: { x: 6, y: 1 },
+        aiState: 'chasing',
+      },
+    ]);
+    expect(validateDungeonFloor(tick1.floor, MID_RUN_VALIDATE_OPTS).ok).toBe(true);
+
+    // Tick 2: E triggers combat from (6,1) without overlapping (5,1) and preserves ref identity on no-op
+    const tick1Frozen = deepFreeze(tick1.floor);
+    const tick2 = advanceEncounters(tick1Frozen);
+    expect(tick2.triggeredEncounterId).toBe('enc_approach');
+    expect(tick2.movedEncounters).toEqual([]);
+    expect(tick2.floor.encounters[0]!.pos).toEqual({ x: 6, y: 1 });
+    expect(tick2.floor).toBe(tick1Frozen);
+    expect(validateDungeonFloor(tick2.floor, MID_RUN_VALIDATE_OPTS).ok).toBe(true);
+
+    // Sub-case: a second active trap at (6,1) guards the direct approach while player stands on (5,1) ->
+    // E routes around via y=3 to (4,1) and engages without ever touching (6,1) or (5,1).
+    const doubleTrapApproach: DungeonFloor = {
+      ...playerOnTrapFloor,
+      traps: [
+        makeTrap({ id: 'trap_under_player', pos: { x: 5, y: 1 } }),
+        makeTrap({ id: 'trap_guard', pos: { x: 6, y: 1 } }),
+      ],
+    };
+    let cur = deepFreeze(doubleTrapApproach);
+    let engagedFromWest = false;
+    for (let tick = 0; tick < 12; tick++) {
+      const res = advanceEncounters(deepFreeze(cur));
+      const pos = res.floor.encounters[0]!.pos;
+      expect(pos).not.toEqual({ x: 6, y: 1 });
+      expect(pos).not.toEqual({ x: 5, y: 1 });
+      expect(validateDungeonFloor(res.floor, MID_RUN_VALIDATE_OPTS).ok).toBe(true);
+      cur = res.floor;
+      if (res.triggeredEncounterId === 'enc_approach') {
+        expect(pos).toEqual({ x: 4, y: 1 });
+        engagedFromWest = true;
+        break;
+      }
+    }
+    expect(engagedFromWest).toBe(true);
+  });
+
+  it('holds position cleanly when boxed behind an active trap with no bypass (and never uses fallback to walk onto a trap when bypass is blocked by another encounter)', () => {
+    const boxedBridge = makeSyntheticFloor(
+      [
+        '###########',
+        '#...#.....#',
+        '#...,...>.#',
+        '#...#.....#',
+        '###########',
+      ],
+      { x: 2, y: 2 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 5, y: 1, width: 5, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+        ],
+        encounters: [
+          {
+            id: 'enc_boxed',
+            speciesId: 'wild_corrode_01',
+            pos: { x: 5, y: 2 },
+            tier: 'common',
+            aiState: 'chasing',
+            aggroRadius: 6,
+            resolved: false,
+          },
+        ],
+        traps: [makeTrap({ id: 'trap_sole_bridge', pos: { x: 4, y: 2 } })],
+      },
+    );
+
+    expect(validateDungeonFloor(boxedBridge, { allowTrapOnCriticalPath: true }).ok).toBe(true);
+
+    // Default findPath sees the bridge, avoidTraps returns null
+    expect(findPath(boxedBridge, { x: 5, y: 2 }, { x: 2, y: 2 })).not.toBeNull();
+    expect(
+      findPath(boxedBridge, { x: 5, y: 2 }, { x: 2, y: 2 }, { avoidTraps: true }),
+    ).toBeNull();
+
+    // advanceEncounters holds position cleanly with zero mutation and exact reference identity
+    const frozenBoxed = deepFreeze(boxedBridge);
+    const held = advanceEncounters(frozenBoxed);
+    expect(held.movedEncounters).toEqual([]);
+    expect(held.triggeredEncounterId).toBeUndefined();
+    expect(held.floor.encounters[0]!.pos).toEqual({ x: 5, y: 2 });
+    expect(held.floor).toBe(frozenBoxed);
+    expect(validateDungeonFloor(held.floor, { allowTrapOnCriticalPath: true }).ok).toBe(true);
+
+    // Fallback check: two chasing encounters on a loop where enc_blocker occupies the narrow
+    // bypass while trap_top guards y=1 -> enc_waiter must NOT fall back onto trap_top!
+    const congestedLoop = makeSyntheticFloor(
+      [
+        '#########',
+        '#..,.,..#',
+        '#..###..#',
+        '#..,,,..#',
+        '#########',
+      ],
+      { x: 1, y: 1 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 2, height: 3, center: { x: 1, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 6, y: 1, width: 2, height: 3, center: { x: 7, y: 2 }, kind: 'stairs' },
+        ],
+        encounters: [
+          {
+            id: 'enc_waiter',
+            speciesId: 'wild_corrode_01',
+            pos: { x: 5, y: 1 },
+            tier: 'common',
+            aiState: 'chasing',
+            aggroRadius: 6,
+            resolved: false,
+          },
+          {
+            id: 'enc_blocker',
+            speciesId: 'wild_seal_01',
+            pos: { x: 5, y: 3 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 0,
+            resolved: false,
+          },
+        ],
+        traps: [makeTrap({ id: 'trap_top_narrow', pos: { x: 4, y: 1 } })],
+      },
+    );
+    const resCongested = advanceEncounters(deepFreeze(congestedLoop));
+    expect(resCongested.floor.encounters[0]!.pos).not.toEqual({ x: 4, y: 1 });
+    // It should step right toward the y=3 bypass (to (6,1)), never left onto the active trap (4,1)
+    expect(resCongested.floor.encounters[0]!.pos).toEqual({ x: 6, y: 1 });
+  });
+
+  it('maintains 0 encounter-on-active-trap overlaps and zero trap/collision validator errors across 25 procedural 4F/3F/2F floors over 15 advanceEncounters ticks each', () => {
+    const floorCycle = [4, 3, 2] as const;
+    // advanceEncounters intentionally permits encounters to cross floor POIs (stairs/shrines/
+    // sanctuaries/vaults) to remain bit-identical on legacy non-trap floors, whereas
+    // validateDungeonFloor checks static-POI non-overlap as an initial-placement invariant.
+    const staticPoiOverlapPattern =
+      /^Entity overlap at \(\d+, \d+\): (?:unresolved boss )?encounter "[^"]+" collides with (?:stairs|shrine "[^"]+"|sanctuary "[^"]+"|vault "[^"]+")$/;
+
+    let totalTicksChecked = 0;
+    let strictOkTicks = 0;
+    let totalEncounterMoves = 0;
+    let floorsWithActiveTraps = 0;
+    let rawDefaultPathsCrossingTraps = 0;
+
+    for (let i = 0; i < 25; i++) {
+      const floorIndex = floorCycle[i % floorCycle.length]!;
+      const seed = (i + 1) * 9137 + floorIndex * 101;
+      const generated = generateDungeonFloor(createTestRng(seed), {
+        floorIndex,
+        useFloorProfile: true,
+        includeSanctuary: true,
+        includeVault: true,
+        includeTraps: true,
+      });
+
+      expect(validateDungeonFloor(generated, { requireBossHall: true }).ok).toBe(true);
+      if ((generated.traps?.length ?? 0) > 0) {
+        floorsWithActiveTraps++;
+      }
+
+      const activeTrapKeys = new Set<string>(
+        (generated.traps ?? [])
+          .filter((t) => !t.triggered && !t.disarmed)
+          .map((t) => `${t.pos.x},${t.pos.y}`),
+      );
+      const staticPoiKeys = new Set<string>([
+        `${generated.stairsPos.x},${generated.stairsPos.y}`,
+        ...generated.shrines.map((s) => `${s.pos.x},${s.pos.y}`),
+        ...(generated.sanctuaries ?? []).map((s) => `${s.pos.x},${s.pos.y}`),
+        ...(generated.vaults ?? []).map((v) => `${v.pos.x},${v.pos.y}`),
+      ]);
+
+      // Confirm non-vacuous coverage: default shortest paths without avoidTraps would hit traps
+      for (const enc of generated.encounters) {
+        const rawPath = findPath(generated, enc.pos, generated.playerPos);
+        if (rawPath !== null && rawPath.some((p) => activeTrapKeys.has(`${p.x},${p.y}`))) {
+          rawDefaultPathsCrossingTraps++;
+        }
+        const safePath = findPath(generated, enc.pos, generated.playerPos, {
+          avoidTraps: true,
+        });
+        expect(safePath).not.toBeNull();
+        expect(safePath!.some((p) => activeTrapKeys.has(`${p.x},${p.y}`))).toBe(false);
+      }
+
+      // Wake all encounters on the floor so they actively chase toward the player
+      let current: DungeonFloor = {
+        ...generated,
+        encounters: generated.encounters.map((enc) => ({
+          ...enc,
+          aiState: 'chasing' as const,
+        })),
+      };
+
+      for (let tick = 0; tick < 15; tick++) {
+        const res = advanceEncounters(deepFreeze(current));
+        totalTicksChecked++;
+        totalEncounterMoves += res.movedEncounters.length;
+        current = res.floor;
+
+        // Zero unresolved encounters may ever occupy an active trap tile, player tile,
+        // or stack on another unresolved encounter.
+        const seenEncounterKeys = new Set<string>();
+        let anyEncounterOnStaticPoi = false;
+        for (const enc of current.encounters) {
+          if (enc.resolved) continue;
+          const key = `${enc.pos.x},${enc.pos.y}`;
+          expect(activeTrapKeys.has(key)).toBe(false);
+          expect(enc.pos).not.toEqual(current.playerPos);
+          expect(seenEncounterKeys.has(key)).toBe(false);
+          seenEncounterKeys.add(key);
+          if (staticPoiKeys.has(key)) {
+            anyEncounterOnStaticPoi = true;
+          }
+        }
+
+        const val = validateDungeonFloor(current, MID_RUN_VALIDATE_OPTS);
+        // Zero trap-related or unexpected validator errors on ANY tick
+        expect(val.errors.some((e) => e.toLowerCase().includes('trap'))).toBe(false);
+        const unexpectedErrors = val.errors.filter(
+          (e) => !staticPoiOverlapPattern.test(e),
+        );
+        expect(unexpectedErrors).toEqual([]);
+        if (!anyEncounterOnStaticPoi) {
+          expect(val.errors).toEqual([]);
+          expect(val.ok).toBe(true);
+          strictOkTicks++;
+        }
+
+        if (res.triggeredEncounterId !== undefined) {
+          current = markEncounterResolved(current, res.triggeredEncounterId);
+        }
+      }
+    }
+
+    expect(totalTicksChecked).toBe(25 * 15);
+    expect(floorsWithActiveTraps).toBeGreaterThanOrEqual(24);
+    expect(rawDefaultPathsCrossingTraps).toBeGreaterThanOrEqual(20);
+    expect(totalEncounterMoves).toBeGreaterThan(500);
+    expect(strictOkTicks).toBeGreaterThan(300);
+  });
+
+  it('preserves identical behavior on no-trap/empty-trap floors, handles start-on-trap escapes, goal-encounter precedence, and idle->chasing same-tick trap avoidance', () => {
+    // 1. Legacy no-trap (traps: undefined) vs empty-trap (traps: []) produce bit-identical results
+    for (const seed of [101, 202, 303, 404, 505]) {
+      const noTraps = generateDungeonFloor(createTestRng(seed), { floorIndex: 2 });
+      expect(noTraps.traps).toBeUndefined();
+      const emptyTraps: DungeonFloor = { ...noTraps, traps: [] };
+
+      expect(
+        findPath(noTraps, noTraps.playerPos, noTraps.stairsPos, { avoidTraps: true }),
+      ).toEqual(findPath(noTraps, noTraps.playerPos, noTraps.stairsPos));
+      expect(
+        findPath(emptyTraps, emptyTraps.playerPos, emptyTraps.stairsPos, {
+          avoidTraps: true,
+        }),
+      ).toEqual(findPath(noTraps, noTraps.playerPos, noTraps.stairsPos));
+
+      // No-op advanceEncounters preserves exact object reference identity
+      const frozenNoTraps = deepFreeze(noTraps);
+      const frozenEmptyTraps = deepFreeze(emptyTraps);
+      expect(advanceEncounters(frozenNoTraps).floor).toBe(frozenNoTraps);
+      expect(advanceEncounters(frozenEmptyTraps).floor).toBe(frozenEmptyTraps);
+
+      // Active chase produces bit-identical encounter positions & step events
+      const wakeNoTraps: DungeonFloor = {
+        ...noTraps,
+        encounters: noTraps.encounters.map((e) => ({ ...e, aiState: 'chasing' as const })),
+      };
+      const wakeEmptyTraps: DungeonFloor = { ...wakeNoTraps, traps: [] };
+      const advA = advanceEncounters(deepFreeze(wakeNoTraps));
+      const advB = advanceEncounters(deepFreeze(wakeEmptyTraps));
+      expect(advB.movedEncounters).toEqual(advA.movedEncounters);
+      expect(advB.triggeredEncounterId).toBe(advA.triggeredEncounterId);
+      expect(advB.floor.encounters).toEqual(advA.floor.encounters);
+    }
+
+    // 2. findPath({ avoidTraps: true }) when start === goal on an active trap or escaping from an active trap
+    const escapeFloor = makeSyntheticFloor(
+      [
+        '###########',
+        '#...,,,...#',
+        '#...###.>.#',
+        '#...,,,...#',
+        '###########',
+      ],
+      { x: 2, y: 1 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 7, y: 1, width: 3, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+        ],
+        encounters: [
+          {
+            id: 'enc_goal_blocker',
+            speciesId: 'wild_corrode_01',
+            pos: { x: 3, y: 1 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 0,
+            resolved: false,
+          },
+        ],
+        traps: [
+          makeTrap({ id: 'trap_start', pos: { x: 6, y: 1 } }),
+          makeTrap({ id: 'trap_mid', pos: { x: 5, y: 1 } }),
+          makeTrap({ id: 'trap_goal', pos: { x: 3, y: 1 } }),
+        ],
+      },
+    );
+
+    // start === goal on active trap returns single-point path
+    expect(
+      findPath(escapeFloor, { x: 6, y: 1 }, { x: 6, y: 1 }, { avoidTraps: true }),
+    ).toEqual([{ x: 6, y: 1 }]);
+
+    // Starting on trap_start (6,1) still escapes via y=3 while avoiding trap_mid (5,1)
+    const escapePath = findPath(
+      escapeFloor,
+      { x: 6, y: 1 },
+      { x: 2, y: 1 },
+      { avoidTraps: true },
+    );
+    expect(escapePath).not.toBeNull();
+    expect(escapePath![0]).toEqual({ x: 6, y: 1 });
+    expect(escapePath!.some((p) => p.x === 5 && p.y === 1)).toBe(false);
+    expect(escapePath!.some((p) => p.y === 3)).toBe(true);
+
+    // avoidEncounters + avoidTraps together still returns null when another encounter occupies goalIdx
+    expect(
+      findPath(escapeFloor, { x: 6, y: 1 }, { x: 3, y: 1 }, {
+        avoidEncounters: true,
+        avoidTraps: true,
+      }),
+    ).toBeNull();
+
+    // 3. Idle encounter spotting player on the same tick transitions to 'chasing' AND routes around trap
+    const idleAggroFloor = makeSyntheticFloor(
+      [
+        '###########',
+        '#...,,,...#',
+        '#...###.>.#',
+        '#...,,,...#',
+        '###########',
+      ],
+      { x: 3, y: 1 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 7, y: 1, width: 3, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+        ],
+        encounters: [
+          {
+            id: 'enc_idle_spot',
+            speciesId: 'wild_corrode_01',
+            pos: { x: 6, y: 1 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 6,
+            resolved: false,
+          },
+        ],
+        traps: [makeTrap({ id: 'trap_corridor', pos: { x: 5, y: 1 } })],
+      },
+    );
+    const aggroRes = advanceEncounters(deepFreeze(idleAggroFloor));
+    expect(aggroRes.floor.encounters[0]!.aiState).toBe('chasing');
+    expect(aggroRes.floor.encounters[0]!.pos).toEqual({ x: 7, y: 1 });
+    expect(aggroRes.floor.encounters[0]!.pos).not.toEqual({ x: 5, y: 1 });
+    expect(validateDungeonFloor(aggroRes.floor, MID_RUN_VALIDATE_OPTS).ok).toBe(true);
   });
 });

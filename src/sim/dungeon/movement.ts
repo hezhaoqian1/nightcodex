@@ -504,6 +504,10 @@ export function alertEncountersNear(
  * Deterministic 4-directional shortest-path BFS with fixed neighbor order
  * (`up`, `right`, `down`, `left`).
  *
+ * When `options?.avoidTraps === true`, active traps (`!triggered && !disarmed`)
+ * on intermediate tiles are treated as impassable while leaving `from` and `to`
+ * passable so chasing encounters can still approach a player standing on a trap.
+ *
  * Returns the inclusive path `[from, ..., to]` or `null` if either endpoint is
  * unwalkable/out-of-bounds or no path exists.
  */
@@ -523,30 +527,56 @@ export function findPath(
   const startIdx = from.y * width + from.x;
   const goalIdx = to.y * width + to.x;
 
-  let blockedEncounters: Uint8Array | null = null;
+  let blocked: Uint8Array | null = null;
   if (options?.avoidEncounters === true) {
     const ignoreId = options.ignoreEncounterId;
-    blockedEncounters = new Uint8Array(total);
+    blocked = new Uint8Array(total);
     for (const enc of floor.encounters) {
       if (
         !enc.resolved &&
         enc.id !== ignoreId &&
+        Number.isInteger(enc.pos.x) &&
+        Number.isInteger(enc.pos.y) &&
         enc.pos.x >= 0 &&
         enc.pos.x < width &&
         enc.pos.y >= 0 &&
         enc.pos.y < height
       ) {
         const eIdx = enc.pos.y * width + enc.pos.x;
-        blockedEncounters[eIdx] = 1;
+        blocked[eIdx] = 1;
       }
     }
-    if (goalIdx !== startIdx && blockedEncounters[goalIdx] === 1) {
+    if (goalIdx !== startIdx && blocked[goalIdx] === 1) {
       return null;
     }
   }
 
   if (startIdx === goalIdx) {
     return [{ x: from.x, y: from.y }];
+  }
+
+  const traps = floor.traps;
+  if (options?.avoidTraps === true && traps !== undefined && traps.length > 0) {
+    for (const trap of traps) {
+      if (
+        !trap.triggered &&
+        !trap.disarmed &&
+        Number.isInteger(trap.pos.x) &&
+        Number.isInteger(trap.pos.y) &&
+        trap.pos.x >= 0 &&
+        trap.pos.x < width &&
+        trap.pos.y >= 0 &&
+        trap.pos.y < height
+      ) {
+        const tIdx = trap.pos.y * width + trap.pos.x;
+        if (tIdx !== startIdx && tIdx !== goalIdx) {
+          if (blocked === null) {
+            blocked = new Uint8Array(total);
+          }
+          blocked[tIdx] = 1;
+        }
+      }
+    }
   }
 
   const parent = new Int32Array(total);
@@ -587,7 +617,7 @@ export function findPath(
       if (tile === undefined || tile === 'wall') {
         continue;
       }
-      if (blockedEncounters !== null && blockedEncounters[nIdx] === 1) {
+      if (blocked !== null && blocked[nIdx] === 1) {
         continue;
       }
       visited[nIdx] = 1;
@@ -630,7 +660,9 @@ export function findPath(
  *   Manhattan distance to `floor.playerPos` is 1, stopping further encounter
  *   advancement for this turn. Otherwise they step 1 tile along the shortest
  *   4-directional BFS path toward `floor.playerPos`, treating other unresolved
- *   encounters as impassable so two beasts never occupy the same tile.
+ *   encounters and active traps (`!triggered && !disarmed`) as impassable so
+ *   two beasts never occupy the same tile and chasing beasts never step onto
+ *   armed corridor traps.
  *
  * Pure function: never mutates the input floor.
  */
@@ -654,6 +686,11 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     floor.playerPos.x < floor.width &&
     floor.playerPos.y >= 0 &&
     floor.playerPos.y < floor.height;
+
+  const floorTraps = floor.traps;
+  let activeTrapMask: Uint8Array | null = null;
+  let activeTrapsChecked =
+    !validGrid || floorTraps === undefined || floorTraps.length === 0;
 
   for (let i = 0; i < nextEncounters.length; i++) {
     const enc = nextEncounters[i];
@@ -699,15 +736,45 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         break;
       }
 
+      if (!activeTrapsChecked && floorTraps !== undefined) {
+        activeTrapsChecked = true;
+        for (const trap of floorTraps) {
+          if (
+            !trap.triggered &&
+            !trap.disarmed &&
+            Number.isInteger(trap.pos.x) &&
+            Number.isInteger(trap.pos.y) &&
+            trap.pos.x >= 0 &&
+            trap.pos.x < floor.width &&
+            trap.pos.y >= 0 &&
+            trap.pos.y < floor.height
+          ) {
+            if (activeTrapMask === null) {
+              activeTrapMask = new Uint8Array(floor.width * floor.height);
+            }
+            activeTrapMask[trap.pos.y * floor.width + trap.pos.x] = 1;
+          }
+        }
+      }
+
       const workingFloor: DungeonFloor = {
         ...floor,
         encounters: nextEncounters,
       };
       const path =
-        findPath(workingFloor, enc.pos, floor.playerPos, {
-          avoidEncounters: true,
-          ignoreEncounterId: enc.id,
-        }) ?? findPath(workingFloor, enc.pos, floor.playerPos);
+        activeTrapMask !== null
+          ? (findPath(workingFloor, enc.pos, floor.playerPos, {
+              avoidEncounters: true,
+              avoidTraps: true,
+              ignoreEncounterId: enc.id,
+            }) ??
+            findPath(workingFloor, enc.pos, floor.playerPos, {
+              avoidTraps: true,
+            }))
+          : (findPath(workingFloor, enc.pos, floor.playerPos, {
+              avoidEncounters: true,
+              ignoreEncounterId: enc.id,
+            }) ?? findPath(workingFloor, enc.pos, floor.playerPos));
 
       const nextStep = path !== null && path.length >= 2 ? path[1] : undefined;
       if (
@@ -721,7 +788,17 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
             other.pos.x === nextStep.x &&
             other.pos.y === nextStep.y,
         );
-        if (!occupiedByOther) {
+        const occupiedByActiveTrap =
+          activeTrapMask !== null &&
+          validGrid &&
+          Number.isInteger(nextStep.x) &&
+          Number.isInteger(nextStep.y) &&
+          nextStep.x >= 0 &&
+          nextStep.x < floor.width &&
+          nextStep.y >= 0 &&
+          nextStep.y < floor.height &&
+          activeTrapMask[nextStep.y * floor.width + nextStep.x] === 1;
+        if (!occupiedByOther && !occupiedByActiveTrap) {
           const from: Point = { x: enc.pos.x, y: enc.pos.y };
           const to: Point = { x: nextStep.x, y: nextStep.y };
           nextEncounters[i] = {
