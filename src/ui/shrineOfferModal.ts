@@ -58,6 +58,23 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+function setElementClassFlag(el: HTMLElement, token: string, enabled: boolean): void {
+  const list = (el as { readonly classList?: DOMTokenList }).classList;
+  if (list && typeof list.toggle === 'function') {
+    list.toggle(token, enabled);
+    return;
+  }
+  const tokens = el.className.split(/\s+/).filter(Boolean);
+  const idx = tokens.indexOf(token);
+  if (enabled && idx < 0) {
+    tokens.push(token);
+    el.className = tokens.join(' ');
+  } else if (!enabled && idx >= 0) {
+    tokens.splice(idx, 1);
+    el.className = tokens.join(' ');
+  }
+}
+
 let nextShrineModalTitleId = 1;
 
 export function mountShrineOfferModal(
@@ -66,10 +83,19 @@ export function mountShrineOfferModal(
 ): ShrineOfferModalController {
   let destroyed = false;
   let openState = false;
+  let compactState = false;
   let lastRenderSignature: string | null = null;
   let cardListenerCleanups: (() => void)[] = [];
   let currentCardButtons: HTMLButtonElement[] = [];
   let previouslyFocused: FocusableLike | null = null;
+
+  const syncCompactClass = (compact: boolean): void => {
+    if (compact === compactState) {
+      return;
+    }
+    compactState = compact;
+    setElementClassFlag(dialog, 'nc-shrine-modal--compact', compact);
+  };
 
   const restoreFocus = (): void => {
     const target = previouslyFocused;
@@ -244,6 +270,7 @@ export function mountShrineOfferModal(
       }
       openState = false;
       backdrop.hidden = true;
+      syncCompactClass(false);
       lastRenderSignature = null;
       if (wasOpen) {
         restoreFocus();
@@ -264,6 +291,7 @@ export function mountShrineOfferModal(
 
     openState = true;
     backdrop.hidden = false;
+    syncCompactClass(options.length <= 2);
 
     if (signature === lastRenderSignature) {
       return;
@@ -367,6 +395,7 @@ export function mountShrineOfferModal(
     const wasOpen = openState;
     destroyed = true;
     openState = false;
+    syncCompactClass(false);
     lastRenderSignature = null;
     clearCardListeners();
     skipBtn.removeEventListener('click', onSkipClick);
