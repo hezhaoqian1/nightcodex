@@ -612,6 +612,17 @@ function omitPendingVaultId(state: RunState): RunState {
   return rest;
 }
 
+function omitFalseDedupeFloorEncounters(state: RunState): RunState {
+  if (
+    !Object.prototype.hasOwnProperty.call(state, 'dedupeFloorEncounters') ||
+    state.dedupeFloorEncounters === true
+  ) {
+    return state;
+  }
+  const { dedupeFloorEncounters: _omitted, ...rest } = state;
+  return rest;
+}
+
 function clampTrapInt(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
     return min;
@@ -2420,6 +2431,236 @@ function resolveEncounterEnemySlots(
   return undefined;
 }
 
+function resolveEncounterPairKey(
+  encounter: EncounterNode,
+  floor: number,
+  seed: number,
+  content: ContentPack,
+): string {
+  const explicitSlots = resolveEncounterEnemySlots(encounter, floor, seed, content);
+  if (explicitSlots !== undefined && explicitSlots.length > 0) {
+    const ids: string[] = [];
+    for (const slot of explicitSlots) {
+      const trimmed = slot.speciesId.trim();
+      if (trimmed.length > 0) {
+        ids.push(trimmed);
+      }
+    }
+    if (ids.length > 0) {
+      ids.sort(compareCodeUnits);
+      return ids.join('|');
+    }
+  }
+
+  const leadSpeciesId = encounter.speciesId.trim();
+  const exactPartnerEntries: FloorEncounterEntry[] = [];
+  const fallbackPartnerEntries: FloorEncounterEntry[] = [];
+  for (const entry of content.encounters) {
+    if (floor < entry.floorMin || floor > entry.floorMax) {
+      continue;
+    }
+    const entrySpeciesId = entry.speciesId.trim();
+    if (entrySpeciesId !== leadSpeciesId || clampEncounterEntryWeight(entry.weight) <= 0) {
+      continue;
+    }
+    const partner = entry.partnerSpeciesId?.trim();
+    if (partner !== undefined && partner.length > 0) {
+      if (entry.tier === encounter.tier) {
+        exactPartnerEntries.push(entry);
+      } else {
+        fallbackPartnerEntries.push(entry);
+      }
+    }
+  }
+
+  const chosenPartnerEntry =
+    exactPartnerEntries.length > 0
+      ? pickWeightedEncounterEntry(exactPartnerEntries, seed, floor, encounter.id, encounter.tier)
+      : fallbackPartnerEntries.length > 0
+        ? pickWeightedEncounterEntry(
+            fallbackPartnerEntries,
+            seed,
+            floor,
+            encounter.id,
+            encounter.tier,
+          )
+        : undefined;
+  const partnerSpeciesId = chosenPartnerEntry?.partnerSpeciesId?.trim();
+  if (partnerSpeciesId !== undefined && partnerSpeciesId.length > 0) {
+    const pair = [leadSpeciesId, partnerSpeciesId];
+    pair.sort(compareCodeUnits);
+    return pair.join('|');
+  }
+  return leadSpeciesId;
+}
+
+function collectFloorEncounterPairKeys(
+  dungeon: DungeonFloor,
+  floor: number,
+  seed: number,
+  content: ContentPack,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const enc of dungeon.encounters) {
+    const key = resolveEncounterPairKey(enc, floor, seed, content);
+    if (key.length > 0) {
+      keys.add(key);
+    }
+  }
+  return keys;
+}
+
+interface DedupEncounterCandidate {
+  readonly speciesId: string;
+  readonly pairKey: string;
+  readonly weight: number;
+}
+
+function pickWeightedDedupCandidate(
+  candidates: readonly DedupEncounterCandidate[],
+  seed: number,
+  floor: number,
+  encounterId: string,
+): DedupEncounterCandidate | undefined {
+  if (candidates.length === 0) {
+    return undefined;
+  }
+  if (candidates.length === 1) {
+    return candidates[0];
+  }
+  let totalWeight = 0;
+  for (const candidate of candidates) {
+    totalWeight += candidate.weight;
+  }
+  if (totalWeight <= 0) {
+    return candidates[0];
+  }
+  const roll =
+    hashEncounterSelectionUint32(seed, floor, `${encounterId}:dedup`, 'common') % totalWeight;
+  let cumulative = 0;
+  for (const candidate of candidates) {
+    cumulative += candidate.weight;
+    if (roll < cumulative) {
+      return candidate;
+    }
+  }
+  return candidates[candidates.length - 1];
+}
+
+function dedupeFloorEncountersOnFloor(
+  dungeon: DungeonFloor,
+  seed: number,
+  content?: ContentPack,
+  prevFloorPairKeys?: ReadonlySet<string>,
+): DungeonFloor {
+  if (content === undefined || content.encounters.length === 0 || dungeon.encounters.length === 0) {
+    return dungeon;
+  }
+
+  const floor = dungeon.floorIndex;
+  const commonWeightBySpecies = new Map<string, number>();
+  for (const entry of content.encounters) {
+    if (floor < entry.floorMin || floor > entry.floorMax || entry.tier !== 'common') {
+      continue;
+    }
+    const speciesId = entry.speciesId.trim();
+    const weight = clampEncounterEntryWeight(entry.weight);
+    if (speciesId.length === 0 || weight <= 0) {
+      continue;
+    }
+    commonWeightBySpecies.set(speciesId, (commonWeightBySpecies.get(speciesId) ?? 0) + weight);
+  }
+  if (commonWeightBySpecies.size === 0) {
+    return dungeon;
+  }
+
+  // Canonical UTF-16 code-unit sort ensures 100% entry-order invariance across candidate selection.
+  const sortedCommonSpeciesIds = [...commonWeightBySpecies.keys()].sort(compareCodeUnits);
+
+  // Seed usedPairKeys with all boss and elite encounters (never altered so boss/elite guarantees stay intact).
+  const usedPairKeys = new Set<string>();
+  for (const enc of dungeon.encounters) {
+    if (enc.tier === 'boss' || enc.tier === 'elite') {
+      const key = resolveEncounterPairKey(enc, floor, seed, content);
+      if (key.length > 0) {
+        usedPairKeys.add(key);
+      }
+    }
+  }
+
+  let changed = false;
+  const nextEncounters: EncounterNode[] = [];
+  for (const enc of dungeon.encounters) {
+    if (enc.tier !== 'common') {
+      nextEncounters.push(enc);
+      continue;
+    }
+
+    const currentPairKey = resolveEncounterPairKey(enc, floor, seed, content);
+    const collidesOnFloor = currentPairKey.length > 0 && usedPairKeys.has(currentPairKey);
+    const repeatsPrevFloor =
+      prevFloorPairKeys !== undefined &&
+      currentPairKey.length > 0 &&
+      prevFloorPairKeys.has(currentPairKey);
+
+    if (!collidesOnFloor && !repeatsPrevFloor) {
+      if (currentPairKey.length > 0) {
+        usedPairKeys.add(currentPairKey);
+      }
+      nextEncounters.push(enc);
+      continue;
+    }
+
+    const freshCandidates: DedupEncounterCandidate[] = [];
+    const floorOnlyCandidates: DedupEncounterCandidate[] = [];
+    for (const candidateSpeciesId of sortedCommonSpeciesIds) {
+      const candidateWeight = commonWeightBySpecies.get(candidateSpeciesId) ?? 0;
+      if (candidateWeight <= 0) {
+        continue;
+      }
+      const candidateNode: EncounterNode = { ...enc, speciesId: candidateSpeciesId };
+      const candidatePairKey = resolveEncounterPairKey(candidateNode, floor, seed, content);
+      if (candidatePairKey.length === 0 || usedPairKeys.has(candidatePairKey)) {
+        continue;
+      }
+      const candidate: DedupEncounterCandidate = {
+        speciesId: candidateSpeciesId,
+        pairKey: candidatePairKey,
+        weight: candidateWeight,
+      };
+      if (prevFloorPairKeys === undefined || !prevFloorPairKeys.has(candidatePairKey)) {
+        freshCandidates.push(candidate);
+      } else {
+        floorOnlyCandidates.push(candidate);
+      }
+    }
+
+    const chosen =
+      freshCandidates.length > 0
+        ? pickWeightedDedupCandidate(freshCandidates, seed, floor, enc.id)
+        : collidesOnFloor && floorOnlyCandidates.length > 0
+          ? pickWeightedDedupCandidate(floorOnlyCandidates, seed, floor, enc.id)
+          : undefined;
+
+    if (chosen !== undefined) {
+      if (chosen.speciesId !== enc.speciesId) {
+        changed = true;
+        nextEncounters.push({ ...enc, speciesId: chosen.speciesId });
+      } else {
+        nextEncounters.push(enc);
+      }
+      usedPairKeys.add(chosen.pairKey);
+    } else {
+      if (currentPairKey.length > 0) {
+        usedPairKeys.add(currentPairKey);
+      }
+      nextEncounters.push(enc);
+    }
+  }
+
+  return changed ? { ...dungeon, encounters: nextEncounters } : dungeon;
+}
+
 function hasLivingPartyMember(party: PartyState): boolean {
   return party.members.some((member) => member.hp > 0);
 }
@@ -2920,6 +3161,11 @@ function handleDescend(
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
   const descendRelicProfile = computeRelicCombatProfile(state.relics, state.party, content);
   const useFloorTheme = state.floorThemeMode === true;
+  const dedupeEncounters = state.dedupeFloorEncounters === true;
+  const prevFloorPairKeys =
+    dedupeEncounters && content !== undefined && content.encounters.length > 0
+      ? collectFloorEncounterPairKeys(state.dungeon, state.floor, state.seed, content)
+      : undefined;
   const rawNextDungeon = generateDungeonFloor(
     cursor,
     buildDungeonConfig(
@@ -2934,8 +3180,11 @@ function handleDescend(
       useFloorTheme,
     ),
   );
-  const nextThemed = useFloorTheme ? initializeFloorTheme(rawNextDungeon) : null;
-  const nextDungeon = nextThemed !== null ? nextThemed.dungeon : rawNextDungeon;
+  const dedupedNextDungeon = dedupeEncounters
+    ? dedupeFloorEncountersOnFloor(rawNextDungeon, state.seed, content, prevFloorPairKeys)
+    : rawNextDungeon;
+  const nextThemed = useFloorTheme ? initializeFloorTheme(dedupedNextDungeon) : null;
+  const nextDungeon = nextThemed !== null ? nextThemed.dungeon : dedupedNextDungeon;
   const descendEvents: SimEvent[] = [];
   const grownParty = advancePartyOnDescend(
     state.party,
@@ -2950,7 +3199,7 @@ function handleDescend(
   });
 
   return {
-    ...omitPendingVaultId(omitPendingSanctuaryId(state)),
+    ...omitFalseDedupeFloorEncounters(omitPendingVaultId(omitPendingSanctuaryId(state))),
     tick: nextTick,
     rngState: cursor.getState(),
     floor: nextFloor,
@@ -3026,6 +3275,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   const startRelicProfile = computeRelicCombatProfile(startingRelics, party, loadout.content);
 
   const useFloorTheme = loadout.floorThemeMode === true;
+  const dedupeEncounters = loadout.dedupeFloorEncounters === true;
   const rawDungeon = generateDungeonFloor(
     cursor,
     buildDungeonConfig(
@@ -3040,8 +3290,11 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       useFloorTheme,
     ),
   );
-  const initialThemed = useFloorTheme ? initializeFloorTheme(rawDungeon) : null;
-  const dungeon = initialThemed !== null ? initialThemed.dungeon : rawDungeon;
+  const dedupedDungeon = dedupeEncounters
+    ? dedupeFloorEncountersOnFloor(rawDungeon, normalizedSeed, loadout.content)
+    : rawDungeon;
+  const initialThemed = useFloorTheme ? initializeFloorTheme(dedupedDungeon) : null;
+  const dungeon = initialThemed !== null ? initialThemed.dungeon : dedupedDungeon;
   const initialFloorHostility = Math.max(
     0,
     difficulty.floorHostilityStart + startRelicProfile.floorHostilityDelta,
@@ -3078,6 +3331,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     ...(initialThemed !== null
       ? { floorThemeMode: true, floorTheme: initialThemed.floorTheme }
       : {}),
+    ...(dedupeEncounters ? { dedupeFloorEncounters: true } : {}),
     ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
     ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
   };
@@ -3746,6 +4000,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       const restartRelicProfile = computeRelicCombatProfile(startingRelics, party, content);
 
       const useFloorTheme = state.floorThemeMode === true;
+      const dedupeEncounters = state.dedupeFloorEncounters === true;
       const rawDungeon = generateDungeonFloor(
         cursor,
         buildDungeonConfig(
@@ -3760,8 +4015,11 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           useFloorTheme,
         ),
       );
-      const restartThemed = useFloorTheme ? initializeFloorTheme(rawDungeon) : null;
-      const dungeon = restartThemed !== null ? restartThemed.dungeon : rawDungeon;
+      const dedupedDungeon = dedupeEncounters
+        ? dedupeFloorEncountersOnFloor(rawDungeon, nextSeed, content)
+        : rawDungeon;
+      const restartThemed = useFloorTheme ? initializeFloorTheme(dedupedDungeon) : null;
+      const dungeon = restartThemed !== null ? restartThemed.dungeon : dedupedDungeon;
       const initialFloorHostility = Math.max(
         0,
         difficulty.floorHostilityStart + restartRelicProfile.floorHostilityDelta,
@@ -3791,6 +4049,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         ...(restartThemed !== null
           ? { floorThemeMode: true, floorTheme: restartThemed.floorTheme }
           : {}),
+        ...(dedupeEncounters ? { dedupeFloorEncounters: true } : {}),
         ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
         ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
       };
@@ -3804,5 +4063,16 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
 }
 
 export function stateHash(state: RunState): string {
+  if (
+    state !== null &&
+    typeof state === 'object' &&
+    !Array.isArray(state) &&
+    (Object.getPrototypeOf(state) === Object.prototype || Object.getPrototypeOf(state) === null) &&
+    Object.prototype.hasOwnProperty.call(state, 'dedupeFloorEncounters') &&
+    state.dedupeFloorEncounters === false
+  ) {
+    const { dedupeFloorEncounters: _omitted, ...normalized } = state;
+    return computeStateHash(normalized);
+  }
   return computeStateHash(state);
 }
