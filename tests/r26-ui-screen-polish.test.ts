@@ -423,7 +423,7 @@ describe('R26 3-Screen Visual Polish (Compact 2-Option Shrine, 1080p Telemetry R
     expect(telemetry1080).toMatch(/justify-content:\s*space-between/);
     expect(telemetry1080).toMatch(/padding-top:\s*6px/);
     expect(telemetry1080).toMatch(/margin-top:\s*2px/);
-    expect(telemetry1080).toMatch(/border-top:\s*1px\s+solid\s+rgba\(\s*90\s*,\s*108\s*,\s*140\s*,\s*0\.38\s*\)/);
+    expect(telemetry1080).toMatch(/border-top:\s*1px\s+solid\s+var\(--nc-border-subtle\)/);
     expect(telemetry1080).toMatch(/gap:\s*4px\s+6px/);
 
     // Preserve 236px widescreen minimap panel rule

@@ -857,6 +857,8 @@ describe('M3 v1 -> v2 lossless migration, v2 anti-tamper & commitSettledRunToSto
       battlesWon: 7,
       difficultyId: 'standard',
       deathCause: null,
+      relicsCollected: 1,
+      codexBoundBefore: 3,
     });
 
     // Exact diff: corrode_rust (corrode 3), relic_night_lantern (codex 6), abyssal (runs_completed 1)
@@ -929,6 +931,8 @@ describe('M3 v1 -> v2 lossless migration, v2 anti-tamper & commitSettledRunToSto
           battlesWon: 2,
           difficultyId: 'abyssal',
           deathCause: 'corrode',
+          relicsCollected: 0,
+          codexBoundBefore: 6,
         });
         expect(afterLoss.selectedStarterIds).toEqual(['corrode_rust', 'echo_eave']);
         expect(afterLoss.selectedStartingRelicId).toBe('relic_night_lantern');

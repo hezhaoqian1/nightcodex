@@ -5,8 +5,8 @@
  * - Consumes immutable `ContentPack`, `MetaProgress`, and optional starter unlock rules / post-run summary.
  * - Imports simulation contract types strictly from `../sim/index` (never deep sim internals).
  * - Zero game logic, zero RNG, zero state mutation, zero forbidden terms.
- * - Forward-compatible with upcoming `mon-core` (`MetaProgress.unlockedStarterIds`) and
- *   `mon-content` (`starterUnlockRules`) schemas.
+ * - Forward-compatible with `MetaProgress.unlockedStarterIds` and `starterUnlockRules`
+ *   progression schemas.
  */
 
 import { CONTENT_PACK } from '../data/content-pack';
@@ -899,9 +899,14 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
     }
     const totalSpecies = Math.max(1, content.species.length, meta.codex.totalSpeciesCount);
     const boundAfter = Math.min(totalSpecies, safeNonNegInt(meta.codex.pactedSpeciesCount, 0));
-    const boundBefore = Math.max(
-      0,
-      input.previousCodexBoundCount ?? boundAfter - newlyBoundBeasts.length,
+    const boundBefore = Math.min(
+      boundAfter,
+      Math.max(
+        0,
+        input.previousCodexBoundCount ??
+          summary.codexBoundBefore ??
+          boundAfter - newlyBoundBeasts.length,
+      ),
     );
     const rawBpAfter = meta.codex.globalBonusBp;
     const bpAfter =
@@ -931,7 +936,7 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
       floorReached: safeNonNegInt(summary.floorReached, 1),
       maxFloor: Math.max(1, safeNonNegInt(summary.maxFloors, 5)),
       battlesWon: safeNonNegInt(summary.battlesWon, 0),
-      relicsCollected: safeNonNegInt(input.relicsCollected, 0),
+      relicsCollected: safeNonNegInt(input.relicsCollected ?? summary.relicsCollected, 0),
       newlyBoundBeasts,
       codexBoundBefore: boundBefore,
       codexBoundAfter: boundAfter,
@@ -1051,7 +1056,7 @@ export function createPreviewBaseCampView(): BaseCampView {
         id: 'relic_start_night_lantern',
         kind: 'starting_relic',
         title: '夜巡竹灯',
-        detail: '开局遗物（普通·地牢）：探索视野 +1、撤退敌意增幅减半，入战初始敌意 +5。',
+        detail: '开局遗物（普通·行夜）：探索视野 +1、撤退敌意增幅减半，入战初始敌意 +5。',
         relicId: 'relic_night_lantern',
       },
     ],

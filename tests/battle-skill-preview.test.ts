@@ -1034,9 +1034,9 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     });
     hud.update(vmBack, { isPreview: false });
 
-    // Binding bar target meta immediately updates to back enemy (wood · 后60% · 盾13 + dashed back class)
+    // Binding bar target meta immediately updates to back enemy (wood · 后60%·越排满 · 盾13 since [J] echo_bell snipes back row + dashed back class)
     expect(targetMeta.hidden).toBe(false);
-    expect(targetMeta.textContent).toBe(`${ELEMENT_LABELS.wood}行 · 后60% · 盾13`);
+    expect(targetMeta.textContent).toBe(`${ELEMENT_LABELS.wood}行 · 后60%·越排满 · 盾13`);
     expect(targetMeta.classList.contains('nc-binding-target-meta--back')).toBe(true);
     expect(targetMeta.title).toContain('后排');
     expect(targetMeta.title).toContain('气血 90/110');
@@ -1079,7 +1079,7 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     hud.destroy();
   });
 
-  it('RedTeam R1 regressions: caps previewed weakness at 5 (P2-2), enforces 720p <=110px clearance (P2-1), inline-block ellipsis on target meta (P2-3), and NaN-safe selectedTargetIndex HP guards', () => {
+  it('RedTeam R1 regressions: caps previewed weakness at 5 (P2-2), enforces 720p <=122px back-row mini-plate clearance (P2-1), inline-block ellipsis on target meta (P2-3), and NaN-safe selectedTargetIndex HP guards', () => {
     // P2-2a: uni_moss_dew (2) + relic_fracture_mirror (+3) + relic_well_chime (+1) -> hard-capped at +5 虚弱
     const dewStackedState = makeBattleState(
       baseBattle,
@@ -1182,7 +1182,7 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
       return '';
     };
 
-    // P2-1: Base rule keeps 164px (>780px), while @media (max-height: 780px) caps <= 110px to clear back mini-plate!
+    // P2-1 + R44-R2: Base rule keeps 164px (>780px), while @media (max-height: 780px) caps <= 122px to clear back mini-plate (444px)!
     const baseImpactMatch = /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(css);
     expect(baseImpactMatch?.[1]).toMatch(/max-height:\s*164px/);
 
@@ -1190,12 +1190,14 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     const impact780Match = /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(block780);
     expect(impact780Match).not.toBeNull();
     const maxH780 = /max-height:\s*(\d+)px/.exec(impact780Match![1]!)?.[1];
-    expect(Number.parseInt(maxH780 ?? '999', 10)).toBeLessThanOrEqual(110);
+    expect(Number.parseInt(maxH780 ?? '999', 10)).toBeLessThanOrEqual(122);
+    expect(impact780Match![1]).not.toMatch(/overflow-y:\s*auto/);
     expect(impact780Match![1]).toMatch(/padding:\s*5px\s+9px/);
     expect(impact780Match![1]).toMatch(/gap:\s*2px/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-popover-impact\s*\{[^}]*padding:\s*2px\s+6px/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*2/);
     expect(block780).toMatch(/\.nc-skill-popover--has-impact\s+\.nc-skill-pop-desc\s*\{[^}]*line-clamp:\s*2/);
+    expect(block780).toMatch(/\.nc-skill-popover--has-impact\.nc-skill-popover--impact-compact\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*3/);
 
     // P2-3: .nc-binding-target-meta uses inline-block (never inline-flex) so text-overflow: ellipsis actually works
     const metaBlock = /\.nc-binding-target-meta\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';

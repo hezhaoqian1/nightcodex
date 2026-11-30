@@ -583,7 +583,7 @@ describe('R15 Stage UX Polish: Auto-Snipe Target Disambiguation, AoE Callout Ant
       const snipeRec = createStageRecorder();
       access.renderBattleStage(snipeRec.ctx, vm.battle!, VIEWPORT.width, VIEWPORT.height, false);
 
-      expect(snipeRec.texts.some((t) => t.text === '[J] 越排目标')).toBe(true);
+      expect(snipeRec.texts.some((t) => t.text === '[J] 越排满伤')).toBe(true);
       const disambiguatedFront = snipeRec.texts.find((t) => t.text === '◎ 结契 / 主选');
       expect(disambiguatedFront, 'Front pill should distinguish pact/primary from [J] back-row snipe').toBeDefined();
       expect(snipeRec.texts.some((t) => t.text === '◎ 攻击目标')).toBe(false);
@@ -596,7 +596,7 @@ describe('R15 Stage UX Polish: Auto-Snipe Target Disambiguation, AoE Callout Ant
       const manualRec = createStageRecorder();
       access.renderBattleStage(manualRec.ctx, vm.battle!, VIEWPORT.width, VIEWPORT.height, false);
 
-      expect(manualRec.texts.some((t) => t.text === '[J] 越排目标')).toBe(false);
+      expect(manualRec.texts.some((t) => t.text === '[J] 越排满伤')).toBe(false);
       expect(manualRec.texts.some((t) => t.text === '◎ 攻击目标')).toBe(true);
       expect(manualRec.texts.some((t) => t.text === '◎ 结契 / 主选')).toBe(false);
     } finally {
@@ -699,8 +699,9 @@ describe('R15 Stage UX Polish: Auto-Snipe Target Disambiguation, AoE Callout Ant
     expect(css).toMatch(/\.nc-skill-pop-desc\s*\{[^}]*overflow:\s*hidden/);
   });
 
-  it('renders all 48 Batch 4B species deterministically with balanced Canvas2D state and zero NaN coordinates', () => {
-    expect(CONTENT_PACK.species.length).toBe(48);
+  it('renders all CONTENT_PACK species deterministically with balanced Canvas2D state and zero NaN coordinates', () => {
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(48);
+    let renderedCount = 0;
     for (const sp of CONTENT_PACK.species) {
       const rec = createStageRecorder();
       drawCreature(
@@ -720,7 +721,9 @@ describe('R15 Stage UX Polish: Auto-Snipe Target Disambiguation, AoE Callout Ant
       expect(rec.saveDepth(), `Unbalanced save/restore for species ${sp.id}`).toBe(0);
       expect(rec.nanDetected(), `NaN detected when drawing species ${sp.id}`).toBe(false);
       expect(rec.ops.length, `No draw ops emitted for species ${sp.id}`).toBeGreaterThan(8);
+      renderedCount += 1;
     }
+    expect(renderedCount).toBe(CONTENT_PACK.species.length);
   });
 
   it('P2-1: keeps 16-event 2-foe elemental (fire/water/wood) AoE callouts pairwise non-overlapping (including element emblem width) and clear of .nc-binding-bar, foePrimaryPlate, and turnOrderRail', () => {

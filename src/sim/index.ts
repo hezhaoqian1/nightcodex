@@ -23,6 +23,7 @@ import {
   triggerUnitPassives,
   type PassiveExecutionState,
 } from './battle';
+import { applyPostBattleRecovery } from './battle/combat';
 import {
   advanceEncounters,
   alertEncountersNear,
@@ -2071,11 +2072,15 @@ function resolveEncounterEnemySlots(
   if (exact !== undefined) {
     return exact;
   }
-  // Promoted Floor-5 Guardian Bosses draw from eliteEntries when no boss entry exists on that floor
+  // Promoted Guardian/Boss encounters fall back to elite, then common entries when no boss entry exists on that floor
   if (encounter.tier === 'boss') {
     const eliteFallback = pickAlignedForTier('elite');
     if (eliteFallback !== undefined) {
       return eliteFallback;
+    }
+    const commonFallback = pickAlignedForTier('common');
+    if (commonFallback !== undefined) {
+      return commonFallback;
     }
   }
   return undefined;
@@ -2387,10 +2392,7 @@ function enterBattle(
 
   if (!enemies.some((e) => e.hp > 0)) {
     const resolvedDungeon = markEncounterResolved(dungeon, encounter.id);
-    const cleanedParty: PartyState = {
-      ...nextParty,
-      members: nextParty.members.map(clearBattleStatuses),
-    };
+    const recoveredParty = applyPostBattleRecovery(nextParty, events);
     events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
     return {
       ...omitPendingVaultId(state),
@@ -2398,7 +2400,7 @@ function enterBattle(
       rngState: cursor.getState(),
       phase: 'explore',
       dungeon: resolvedDungeon,
-      party: cleanedParty,
+      party: recoveredParty,
       codex: nextCodex,
       battle: null,
       stats: {
@@ -3252,6 +3254,12 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
     }
 
     case 'restart': {
+      if (
+        input.seed !== undefined &&
+        (typeof input.seed !== 'number' || !Number.isFinite(input.seed))
+      ) {
+        return withIgnored(state, nextTick, input, 'invalid_seed');
+      }
       const nextSeed =
         input.seed !== undefined
           ? normalizeSeed(input.seed)

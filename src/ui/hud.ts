@@ -64,9 +64,9 @@ const PARTY_SLOT_COUNT = 3;
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
-const MINIMAP_SURVEY_AMBER_STROKE = withAlpha(PALETTE.amberPrimary, 0.45);
+const MINIMAP_SURVEY_AMBER_STROKE = withAlpha(PALETTE.amberPrimary, 0.62);
 const MINIMAP_PLAYER_HALO_FILL = withAlpha(PALETTE.amberPrimary, 0.28);
-const MINIMAP_PLAYER_BEACON_STROKE = withAlpha(PALETTE.amberBright, 0.32);
+const MINIMAP_PLAYER_BEACON_STROKE = withAlpha(PALETTE.amberBright, 0.50);
 const MINIMAP_WALL_VISIBLE_STROKE = PALETTE.textMuted;
 const MINIMAP_WALL_EXPLORED_STROKE = withAlpha(PALETTE.borderStrong, 0.92);
 const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.22);
@@ -436,9 +436,9 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
 
     // Walkable chamber / corridor cell with clear contrast over abyss
     if (cell.fog === 'visible') {
-      ctx.fillStyle = cell.hasLantern ? PALETTE.bgElevated : PALETTE.bgPanel;
+      ctx.fillStyle = PALETTE.bgElevated;
     } else {
-      ctx.fillStyle = PALETTE.bgIndigo;
+      ctx.fillStyle = PALETTE.bgPanel;
     }
     ctx.fillRect(px, py, cellSize, cellSize);
 
@@ -1487,6 +1487,7 @@ export function mountHud(
   );
   floorTelemetryEl.title = '仅统计已探明区域内的未领遗物/憩息与石阶状态';
   const relicCanvases: HTMLCanvasElement[] = [];
+  const relicButtonById = new Map<string, HTMLButtonElement>();
 
   minimapPanel.appendChild(minimapHeader);
   minimapPanel.appendChild(minimapFrame);
@@ -2031,12 +2032,21 @@ export function mountHud(
       return;
     }
     const relic = activeId ? currentRelics.find((r) => r.id === activeId) : undefined;
+    const prevSelectedId = lastRenderedRelicPopoverId;
+    const nextSelectedId = relic?.id ?? null;
 
-    for (const child of Array.from(relicList.children)) {
-      if (child instanceof HTMLButtonElement) {
-        const isSelected = relic !== undefined && child.dataset.relicId === relic.id;
-        child.classList.toggle('nc-relic-slot--selected', isSelected);
-        child.setAttribute('aria-expanded', String(isSelected));
+    if (prevSelectedId !== null && prevSelectedId !== nextSelectedId) {
+      const prevBtn = relicButtonById.get(prevSelectedId);
+      if (prevBtn) {
+        prevBtn.classList.remove('nc-relic-slot--selected');
+        prevBtn.setAttribute('aria-expanded', 'false');
+      }
+    }
+    if (nextSelectedId !== null) {
+      const nextBtn = relicButtonById.get(nextSelectedId);
+      if (nextBtn) {
+        nextBtn.classList.add('nc-relic-slot--selected');
+        nextBtn.setAttribute('aria-expanded', 'true');
       }
     }
 
@@ -2090,6 +2100,7 @@ export function mountHud(
       releaseCanvas(canvas);
     }
     relicCanvases.length = 0;
+    relicButtonById.clear();
     relicList.replaceChildren();
     lastRenderedRelicPopoverId = null;
   }
@@ -2177,6 +2188,7 @@ export function mountHud(
         btn.appendChild(createEl('span', 'nc-relic-charge nc-relic-charge--empty', '未生效'));
       }
 
+      relicButtonById.set(relic.id, btn);
       relicList.appendChild(btn);
     }
 
@@ -2287,7 +2299,22 @@ export function mountHud(
     const metaHp = binding.targetHp !== undefined ? safeInt(binding.targetHp, 0) : undefined;
     const metaMaxHp =
       binding.targetMaxHp !== undefined ? safeInt(binding.targetMaxHp, 1) : undefined;
-    const nextTargetMetaKey = `${binding.targetName}|${metaEl ?? ''}|${metaRow ?? ''}|${metaShield ?? ''}|${metaHp ?? ''}|${metaMaxHp ?? ''}`;
+    const hasLivingFoe = battle.foes.some((f) => f.hp > 0);
+    const frontCleared =
+      hasLivingFoe && !battle.foes.some((f) => f.hp > 0 && f.row === 'front');
+    const primarySkill = battle.activeSkills?.[0];
+    const primaryTargetsBack =
+      primarySkill !== undefined &&
+      (primarySkill.rowTarget === 'back' || primarySkill.name.endsWith('·后'));
+    const backMetaMode =
+      metaRow !== 'back'
+        ? 'front'
+        : frontCleared
+          ? 'back_exposed'
+          : primaryTargetsBack
+            ? 'back_snipe'
+            : 'back_guarded';
+    const nextTargetMetaKey = `${binding.targetName}|${metaEl ?? ''}|${metaRow ?? ''}|${backMetaMode}|${metaShield ?? ''}|${metaHp ?? ''}|${metaMaxHp ?? ''}`;
     if (lastBindingTargetMetaKey !== nextTargetMetaKey) {
       lastBindingTargetMetaKey = nextTargetMetaKey;
       const metaParts: string[] = [];
@@ -2295,7 +2322,13 @@ export function mountHud(
         metaParts.push(`${ELEMENT_LABELS[metaEl]}行`);
       }
       if (metaRow !== undefined) {
-        metaParts.push(metaRow === 'back' ? '后60%' : '前排');
+        if (metaRow === 'back') {
+          metaParts.push(
+            frontCleared ? '后100%' : primaryTargetsBack ? '后60%·越排满' : '后60%',
+          );
+        } else {
+          metaParts.push('前排');
+        }
       }
       if (metaShield !== undefined && metaShield > 0) {
         metaParts.push(`盾${metaShield}`);
@@ -2310,7 +2343,13 @@ export function mountHud(
         const tipParts: string[] = [binding.targetName];
         if (metaEl !== undefined) tipParts.push(`${ELEMENT_LABELS[metaEl]}行`);
         if (metaRow !== undefined) {
-          tipParts.push(metaRow === 'back' ? '后排（单攻60% / 群攻85%）' : '前排');
+          tipParts.push(
+            metaRow === 'back'
+              ? frontCleared
+                ? '后排（单攻60% / 群攻85% / 越排100% · 前排已清当前满伤100%）'
+                : '后排（单攻60% / 群攻85% / 越排100%）'
+              : '前排',
+          );
         }
         if (metaHp !== undefined && metaMaxHp !== undefined) {
           tipParts.push(`气血 ${metaHp}/${metaMaxHp}`);

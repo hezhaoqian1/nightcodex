@@ -199,7 +199,7 @@ export const DEFAULT_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 12 },
     title: '灰烬深夜',
     conditionLabel: '兽谱累计入谱 12 种夜兽',
-    detail: '解锁进阶难度「灰烬深夜」：敌强 +12%、初始敌盾 +3、每层起始敌意 +5。',
+    detail: '解锁深夜试炼「灰烬深夜」：敌强 +12%、初始敌盾 +3、每层起始敌意 +5。',
   },
   {
     id: 'difficulty_abyssal',
@@ -220,6 +220,8 @@ export interface HubLastRunSummary {
   readonly battlesWon: number;
   readonly difficultyId: string;
   readonly deathCause: string | null;
+  readonly relicsCollected?: number;
+  readonly codexBoundBefore?: number;
 }
 
 export interface MetaUnlockNotice {
@@ -620,9 +622,15 @@ export function resolvePackDifficulties(content?: ContentPack): readonly Difficu
     }
   }
 
+  const safeOrder = (v: number): number =>
+    Number.isFinite(v) ? Math.floor(v) : Number.MAX_SAFE_INTEGER;
   deduped.sort((a, b) => {
-    const orderDiff = Math.floor(a.order) - Math.floor(b.order);
-    return orderDiff !== 0 ? orderDiff : compareCodeUnits(a.id, b.id);
+    const ao = safeOrder(a.order);
+    const bo = safeOrder(b.order);
+    if (ao !== bo) {
+      return ao < bo ? -1 : 1;
+    }
+    return compareCodeUnits(a.id, b.id);
   });
   return deduped;
 }
@@ -641,9 +649,15 @@ export function resolvePackUnlockRules(content?: ContentPack): readonly UnlockRu
     deduped.push(rule);
   }
 
+  const safeOrder = (v: number): number =>
+    Number.isFinite(v) ? Math.floor(v) : Number.MAX_SAFE_INTEGER;
   deduped.sort((a, b) => {
-    const orderDiff = Math.floor(a.order) - Math.floor(b.order);
-    return orderDiff !== 0 ? orderDiff : compareCodeUnits(a.id, b.id);
+    const ao = safeOrder(a.order);
+    const bo = safeOrder(b.order);
+    if (ao !== bo) {
+      return ao < bo ? -1 : 1;
+    }
+    return compareCodeUnits(a.id, b.id);
   });
   return deduped;
 }
@@ -959,24 +973,26 @@ export function updateHubSelection(
   content?: ContentPack,
 ): HubSelectionResult {
   const pack = content ?? CONTENT_PACK;
-  const evaluated = evaluateMetaProgress(meta, pack);
+  const safeMeta: MetaProgress = isRecordObject(meta) ? meta : createDefaultMetaProgress(pack);
+  const safeSelection: HubSelectionInput = isRecordObject(selection) ? selection : {};
+  const evaluated = evaluateMetaProgress(safeMeta, pack);
   const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
   const unlockedRelicSet = new Set(evaluated.unlockedStartingRelicIds);
   const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
   const fallbackStarters = resolveDefaultStarterSpeciesIds(pack);
 
   let nextStarterIds: readonly string[];
-  if (selection.starterIds !== undefined) {
+  if (safeSelection.starterIds !== undefined) {
     if (
-      !Array.isArray(selection.starterIds) ||
-      selection.starterIds.length < 1 ||
-      selection.starterIds.length > 3
+      !Array.isArray(safeSelection.starterIds) ||
+      safeSelection.starterIds.length < 1 ||
+      safeSelection.starterIds.length > 3
     ) {
       return { ok: false, reason: 'invalid_starter_count' };
     }
     const seen = new Set<string>();
     const validated: string[] = [];
-    for (const id of selection.starterIds) {
+    for (const id of safeSelection.starterIds) {
       if (!isValidTrimmedId(id) || seen.has(id)) {
         return { ok: false, reason: 'duplicate_or_invalid_starter' };
       }
@@ -989,43 +1005,43 @@ export function updateHubSelection(
     nextStarterIds = validated;
   } else {
     nextStarterIds = resolveValidSelectedStarterIds(
-      meta.selectedStarterIds,
+      safeMeta.selectedStarterIds,
       unlockedStarterSet,
       fallbackStarters,
     );
   }
 
   let nextStartingRelicId: string | null;
-  if (selection.startingRelicId !== undefined) {
-    if (selection.startingRelicId === null) {
+  if (safeSelection.startingRelicId !== undefined) {
+    if (safeSelection.startingRelicId === null) {
       nextStartingRelicId = null;
     } else if (
-      !isValidTrimmedId(selection.startingRelicId) ||
-      !unlockedRelicSet.has(selection.startingRelicId)
+      !isValidTrimmedId(safeSelection.startingRelicId) ||
+      !unlockedRelicSet.has(safeSelection.startingRelicId)
     ) {
       return { ok: false, reason: 'locked_or_unknown_relic' };
     } else {
-      nextStartingRelicId = selection.startingRelicId;
+      nextStartingRelicId = safeSelection.startingRelicId;
     }
   } else {
     nextStartingRelicId = resolveValidSelectedStartingRelicId(
-      meta.selectedStartingRelicId,
+      safeMeta.selectedStartingRelicId,
       unlockedRelicSet,
     );
   }
 
   let nextDifficultyId: string;
-  if (selection.difficultyId !== undefined) {
+  if (safeSelection.difficultyId !== undefined) {
     if (
-      !isValidTrimmedId(selection.difficultyId) ||
-      !unlockedDifficultySet.has(selection.difficultyId)
+      !isValidTrimmedId(safeSelection.difficultyId) ||
+      !unlockedDifficultySet.has(safeSelection.difficultyId)
     ) {
       return { ok: false, reason: 'locked_or_unknown_difficulty' };
     }
-    nextDifficultyId = selection.difficultyId;
+    nextDifficultyId = safeSelection.difficultyId;
   } else {
     nextDifficultyId = resolveValidSelectedDifficultyId(
-      meta.selectedDifficultyId,
+      safeMeta.selectedDifficultyId,
       unlockedDifficultySet,
     );
   }
@@ -1033,7 +1049,7 @@ export function updateHubSelection(
   return {
     ok: true,
     meta: {
-      ...meta,
+      ...safeMeta,
       unlockedStarterIds: evaluated.unlockedStarterIds,
       unlockedStartingRelicIds: evaluated.unlockedStartingRelicIds,
       unlockedDifficultyIds: evaluated.unlockedDifficultyIds,
@@ -1041,8 +1057,8 @@ export function updateHubSelection(
       selectedStarterIds: nextStarterIds,
       selectedStartingRelicId: nextStartingRelicId,
       selectedDifficultyId: nextDifficultyId,
-      lastRunSummary: meta.lastRunSummary ?? null,
-      lastRunUnlocks: meta.lastRunUnlocks ?? [],
+      lastRunSummary: safeMeta.lastRunSummary ?? null,
+      lastRunUnlocks: Array.isArray(safeMeta.lastRunUnlocks) ? safeMeta.lastRunUnlocks : [],
     },
   };
 }
@@ -1054,6 +1070,7 @@ export function buildHubRunLoadout(
     readonly maxFloors?: number;
     readonly shrineChoiceMode?: boolean;
     readonly sanctuaryMode?: boolean;
+    readonly vaultMode?: boolean;
     readonly rollStarterAffixes?: boolean;
   },
 ): Loadout {
@@ -1104,6 +1121,7 @@ export function buildHubRunLoadout(
       ? { shrineChoiceMode: options.shrineChoiceMode }
       : {}),
     ...(options?.sanctuaryMode !== undefined ? { sanctuaryMode: options.sanctuaryMode } : {}),
+    ...(options?.vaultMode !== undefined ? { vaultMode: options.vaultMode } : {}),
   };
 }
 
@@ -1170,8 +1188,16 @@ function normalizePrevMetaForNonTerminal(
     MAX_BOUNDED_RUN_INT,
     Math.max(runsCompleted, safeNonNegInt(prevMeta.runsAttempted)),
   );
+  const authoritativeTotal = pack.species.length > 0 ? pack.species.length : null;
+  const emptyCodex: CodexSnapshot = {
+    entries: {},
+    pactedSpeciesCount: 0,
+    totalSpeciesCount: Math.max(1, pack.species.length),
+    globalBonusBp: 0,
+  };
+  const sanitizedCodex = mergeCodexMonotonic(prevMeta.codex, emptyCodex, authoritativeTotal);
   const base: MetaProgress = {
-    codex: prevMeta.codex,
+    codex: sanitizedCodex,
     unlockedRelicIds,
     bestFloor,
     runsCompleted,
@@ -1247,10 +1273,11 @@ export function settleRunToMeta(
   const mergedCodex = mergeCodexMonotonic(prevMeta?.codex, terminalState.codex, authoritativeTotal);
 
   const isVictory = terminalState.phase === 'victory';
+  const rawStats = isRecordObject(terminalState.stats) ? terminalState.stats : null;
   const rawFloorReached = Math.max(
     1,
     safeNonNegInt(terminalState.floor),
-    safeNonNegInt(terminalState.stats.maxFloorReached),
+    safeNonNegInt(rawStats?.maxFloorReached),
   );
   const floorReached = Math.min(MAX_BEST_FLOOR, rawFloorReached);
   const maxFloors = Math.min(
@@ -1291,7 +1318,10 @@ export function settleRunToMeta(
   }
 
   const newlyPactedSpeciesIds: string[] = [];
-  for (const rawId of terminalState.stats.newlyPactedSpeciesIds) {
+  const rawNewlyPacted = Array.isArray(rawStats?.newlyPactedSpeciesIds)
+    ? rawStats.newlyPactedSpeciesIds
+    : [];
+  for (const rawId of rawNewlyPacted) {
     if (typeof rawId !== 'string') {
       continue;
     }
@@ -1323,17 +1353,32 @@ export function settleRunToMeta(
       ? terminalState.difficultyId
       : 'standard';
 
+  const relicsCollected = Array.isArray(terminalState.relics)
+    ? Math.min(256, terminalState.relics.length)
+    : 0;
+  const maxPossibleBefore = Math.max(
+    0,
+    mergedCodex.pactedSpeciesCount - newlyPactedSpeciesIds.length,
+  );
+  const rawPrevCodexBound =
+    prevMeta === null
+      ? 0
+      : safeNonNegInt(isRecordObject(prevMeta.codex) ? prevMeta.codex.pactedSpeciesCount : 0);
+  const codexBoundBefore = Math.min(maxPossibleBefore, rawPrevCodexBound);
+
   const lastRunSummary: HubLastRunSummary = {
     outcome: isVictory ? 'victory' : 'gameover',
     floorReached,
     maxFloors,
     newlyPactedSpeciesIds,
-    battlesWon: Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(terminalState.stats.battlesWon)),
+    battlesWon: Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(rawStats?.battlesWon)),
     difficultyId,
     deathCause:
-      !isVictory && typeof terminalState.stats.deathCause === 'string'
-        ? terminalState.stats.deathCause.slice(0, 256)
+      !isVictory && typeof rawStats?.deathCause === 'string'
+        ? rawStats.deathCause.slice(0, 256)
         : null,
+    relicsCollected,
+    codexBoundBefore,
   };
 
   return {

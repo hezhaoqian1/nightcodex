@@ -276,30 +276,30 @@ describe('R19 UI Visual Polish (720p/1080p dual-res screenshot audit)', () => {
     expect(idx1120Search).toBeGreaterThan(idx1440);
   });
 
-  it('Item 2: adds pure-CSS sticky bottom scroll-fade cue on .nc-codex-detail-pane::after without blocking clicks or overlapping short panes', () => {
+  it('Item 2: provides dedicated non-overlapping .nc-codex-scroll-cue footer below .nc-codex-detail-pane without blocking clicks or overlapping skill text', () => {
     const css = readStylesCss();
 
     const basePane = extractRuleBlock(css, /\.nc-codex-detail-pane\s*\{([^}]*)\}/);
     expect(basePane).toMatch(/overflow-y:\s*auto/);
     expect(basePane).toMatch(/overflow-x:\s*hidden/);
 
-    const afterRule = extractRuleBlock(css, /\.nc-codex-detail-pane::after\s*\{([^}]*)\}/);
-    expect(afterRule.length).toBeGreaterThan(0);
-    expect(afterRule).toMatch(/content:\s*['"]['"]/);
-    expect(afterRule).toMatch(/flex-shrink:\s*0/);
-    expect(afterRule).toMatch(/position:\s*sticky/);
-    expect(afterRule).toMatch(/bottom:\s*0/);
-    expect(afterRule).toMatch(/pointer-events:\s*none/);
-    // Auto top margin keeps ::after cleanly below the last card on short/scrolled-to-bottom panes (zero overlap)
-    expect(afterRule).toMatch(/margin(?:-top)?:\s*auto/);
-    expect(afterRule).toMatch(/height:\s*(?:2[0-6])px/);
-    expect(afterRule).toMatch(/linear-gradient\(\s*to\s+bottom[\s\S]*rgba\(\s*25\s*,\s*34\s*,\s*56\s*,\s*0\s*\)[\s\S]*rgba\(\s*25\s*,\s*34\s*,\s*56\s*,\s*0\.9[0-9]?\s*\)/);
+    // R44-C: Replaced overlapping ::after veil with non-overlapping flex sibling .nc-codex-scroll-cue
+    expect(css).not.toMatch(/\.nc-codex-detail-pane::after\b/);
+    const wrapRule = extractRuleBlock(css, /\.nc-codex-detail-wrap\s*\{([^}]*)\}/);
+    expect(wrapRule).toMatch(/display:\s*flex/);
+    expect(wrapRule).toMatch(/flex-direction:\s*column/);
 
-    // Responsive bottom/inline negative margins stay aligned with tightened padding at 720p & 1080p
-    const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
-    expect(block780).toMatch(/\.nc-codex-detail-pane::after\s*\{[^}]*margin:\s*auto\s+-12px\s+-10px/);
+    const cueRule = extractRuleBlock(css, /\.nc-codex-scroll-cue\s*\{([^}]*)\}/);
+    expect(cueRule.length).toBeGreaterThan(0);
+    expect(cueRule).toMatch(/flex-shrink:\s*0/);
+    expect(cueRule).toMatch(/pointer-events:\s*none/);
+    expect(cueRule).toMatch(/height:\s*24px/);
+    expect(cueRule).toMatch(/background:\s*var\(--nc-bg-panel\)/);
+    expect(cueRule).toMatch(/border-top:\s*1px\s+solid\s+var\(--nc-border-subtle\)/);
+
+    // Responsive right-column width stays aligned at 1080p
     const block1080 = extractMediaBlock(css, /@media\s*\(\s*min-width:\s*1680px\s*\)\s*and\s*\(\s*min-height:\s*940px\s*\)/);
-    expect(block1080).toMatch(/\.nc-codex-detail-pane::after\s*\{[^}]*margin:\s*auto\s+-18px\s+-18px/);
+    expect(block1080).toMatch(/\.nc-codex-detail-wrap\s*\{[^}]*width:\s*416px/);
   });
 
   it('Item 3: renders settlement Card #3 resonance delta as a dedicated inline nowrap gilded chip while preserving exact accessible text', () => {

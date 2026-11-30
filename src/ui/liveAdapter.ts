@@ -7203,7 +7203,11 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
   return null;
 }
 
-function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyIntentView {
+function projectEnemyIntent(
+  intent: EnemyIntent,
+  index: ContentIndex,
+  partyMembers?: readonly CreatureInstance[],
+): EnemyIntentView {
   const def = index.skillsById.get(intent.skillId);
   const skillName = resolveSkillDisplayName(intent.skillId, index);
   const estDmg = Number.isFinite(intent.estimatedDamage)
@@ -7256,14 +7260,47 @@ function projectEnemyIntent(intent: EnemyIntent, index: ContentIndex): EnemyInte
     };
   }
   if (intent.targetRow === 'back') {
+    let targetBackIdx = -1;
+    if (partyMembers !== undefined) {
+      for (let i = 0; i < partyMembers.length; i += 1) {
+        const m = partyMembers[i];
+        if (m !== undefined && m !== null && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'back') {
+          targetBackIdx = i;
+          break;
+        }
+      }
+    }
+    if (targetBackIdx >= 0) {
+      const slotNum = targetBackIdx + 1;
+      return {
+        actorUid: intent.actorUid,
+        targetRow: intent.targetRow,
+        estimatedDamage: estDmg,
+        kind: 'snipe',
+        skillName,
+        label: `袭后排[${slotNum}] · 预计 ${estDmg} 伤`,
+        shortLabel: `▲ 袭后[${slotNum}] ${estDmg}伤`,
+      };
+    }
+    if (partyMembers !== undefined) {
+      return {
+        actorUid: intent.actorUid,
+        targetRow: intent.targetRow,
+        estimatedDamage: estDmg,
+        kind: 'snipe',
+        skillName,
+        label: `袭后排(转前锋) · 预计 ${estDmg} 伤`,
+        shortLabel: `▲ 袭后→前锋 ${estDmg}伤`,
+      };
+    }
     return {
       actorUid: intent.actorUid,
       targetRow: intent.targetRow,
       estimatedDamage: estDmg,
-      kind: 'attack',
+      kind: 'snipe',
       skillName,
-      label: `切后排 · 预计 ${estDmg} 伤`,
-      shortLabel: `▶ 切后 ${estDmg}伤`,
+      label: `袭后排 · 预计 ${estDmg} 伤`,
+      shortLabel: `▲ 袭后 ${estDmg}伤`,
     };
   }
   const strikeTag = def?.effect === 'strip_shield' ? '破盾' : '前锋';
@@ -7504,7 +7541,7 @@ function projectBattle(
       : null;
 
   const enemyIntents: EnemyIntentView[] = (battle.enemyIntents ?? []).map((intent) =>
-    projectEnemyIntent(intent, index),
+    projectEnemyIntent(intent, index, state.party.members),
   );
 
   // Speed-ordered turn queue mirroring sim execution order:

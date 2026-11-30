@@ -399,14 +399,18 @@ describe('R20 Screen Polish (16781 dual-resolution 720p & 1080p visual audit)', 
   it('R21 Audit Fixes (1 P1 + 3 P2): keeps .nc-active-seal clear of .nc-binding-bar at 720p/640p, aligns .nc-skill-popover to right safe-pad, and prevents 1121-1130px coach overlap', () => {
     const css = readStylesCss();
 
-    // R21 P1: Under @media (max-height: 780px), gap=12px requires active lift + (|sealTop| - 1) <= 10px (>= +2px clearance)
+    // R21 P1 + R44-C: Under @media (max-height: 780px), .nc-active-seal anchors flush inside top: 0 with transform: none (0px protrusion, full 12px clearance below .nc-binding-bar)
     const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
     const activeSlot780 = extractRuleBlock(block780, /\.nc-party-slot--active\s*\{([^}]*)\}/);
     const activeSeal780 = extractRuleBlock(block780, /\.nc-active-seal\s*\{([^}]*)\}/);
-    const liftPx = Math.abs(Number.parseInt(/translateY\(\s*(-?\d+)px\s*\)/.exec(activeSlot780)?.[1] ?? '-99', 10));
-    const sealTopPx = Math.abs(Number.parseInt(/top:\s*(-?\d+)px/.exec(activeSeal780)?.[1] ?? '-99', 10));
-    const protrusionPx = liftPx + Math.max(0, sealTopPx - 1);
-    expect(protrusionPx, 'Active seal protrusion must leave >= +2px clearance below .nc-binding-bar (gap=12px)').toBeLessThanOrEqual(10);
+    const liftPx = /transform:\s*none/.test(activeSlot780)
+      ? 0
+      : Math.abs(Number.parseInt(/translateY\(\s*(-?\d+)px\s*\)/.exec(activeSlot780)?.[1] ?? '-99', 10));
+    const sealTopMatch = /top:\s*(-?\d+)(?:px)?\s*;/.exec(activeSeal780);
+    const sealTopPx = Number.parseInt(sealTopMatch?.[1] ?? '-99', 10);
+    expect(sealTopPx, 'Active seal must be anchored flush inside card (top >= 0)').toBeGreaterThanOrEqual(0);
+    const protrusionPx = liftPx + Math.max(0, -sealTopPx - 1);
+    expect(protrusionPx, 'Active seal protrusion must leave >= 12px clearance below .nc-binding-bar (gap=12px)').toBe(0);
 
     // R21 P2-1: .nc-skill-popover aligns flush with right 16px safe-pad (16 + 778 + 12 + 16 = 822px)
     const baseSkillPop = extractRuleBlock(css, /\.nc-skill-popover\s*\{([^}]*)\}/);

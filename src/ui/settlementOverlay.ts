@@ -40,6 +40,10 @@ const CARD_REVEAL_INITIAL_DELAY_MS = 160;
 const CARD_REVEAL_STEP_MS = 260;
 const UNLOCK_BANNER_POST_FLIP_DELAY_MS = 180;
 
+const SIG_FIELD = '\u001f';
+const SIG_RECORD = '\u001e';
+const SIG_GROUP = '\u001d';
+
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -348,6 +352,7 @@ export function mountSettlementOverlay(
     }
     if (focusables.length === 0) {
       event.preventDefault?.();
+      event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       card.focus?.();
       return;
@@ -359,16 +364,20 @@ export function mountSettlementOverlay(
     if (event.shiftKey) {
       if (!insideModal || active === first || active === card) {
         event.preventDefault?.();
+        event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         last.focus?.();
       } else {
+        event.stopPropagation?.();
         event.stopImmediatePropagation?.();
       }
     } else if (!insideModal || active === last) {
       event.preventDefault?.();
+      event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       first.focus?.();
     } else {
+      event.stopPropagation?.();
       event.stopImmediatePropagation?.();
     }
   };
@@ -519,44 +528,37 @@ export function mountSettlementOverlay(
     const unlockTitles = (options?.unlockNoticeTitles ?? [])
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
-    const boundSignature = JSON.stringify([
-      isVictory ? 'V' : 'D',
-      floorReached,
-      turns,
-      deltaLabel,
-      unlockTitles,
-      richBeasts.length,
-      richBeasts.slice(0, 6).map((b) => [b.speciesId, b.name, b.clan, b.element]),
-      fallbackNames.length,
-      fallbackNames.slice(0, 6),
-    ]);
+    let boundSignature =
+      `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}` +
+      `${SIG_GROUP}${unlockTitles.length}`;
+    for (let i = 0; i < unlockTitles.length; i += 1) {
+      boundSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
+    }
+    const shownRichCount = Math.min(6, richBeasts.length);
+    boundSignature += `${SIG_GROUP}${richBeasts.length}`;
+    for (let i = 0; i < shownRichCount; i += 1) {
+      const b = richBeasts[i]!;
+      boundSignature += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${b.name}${SIG_FIELD}${b.clan}${SIG_FIELD}${b.element}`;
+    }
+    const shownFallbackCount = Math.min(6, fallbackNames.length);
+    boundSignature += `${SIG_GROUP}${fallbackNames.length}`;
+    for (let i = 0; i < shownFallbackCount; i += 1) {
+      boundSignature += `${SIG_FIELD}${fallbackNames[i]!}`;
+    }
 
-    const signature = JSON.stringify([
-      isVictory ? 'V' : 'D',
-      floorReached,
-      maxFloor,
-      turns,
-      battlesWon,
-      pactsSucc,
-      pactsAtt,
-      relics,
-      boundCount,
-      prevBoundCount,
-      totalSpecies,
-      safeBonusPct,
-      bonusLabel,
-      deltaLabel,
-      milestoneLabel,
-      carryoverLines,
-      deathCause,
-      hintText,
-      baseCampDisabled,
-      restartDisabled,
-      codexHidden,
-      isPreview,
-      reducedMotion,
-      boundSignature,
-    ]);
+    let signature =
+      `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${maxFloor}${SIG_FIELD}${turns}` +
+      `${SIG_FIELD}${battlesWon}${SIG_FIELD}${pactsSucc}${SIG_FIELD}${pactsAtt}${SIG_FIELD}${relics}` +
+      `${SIG_FIELD}${boundCount}${SIG_FIELD}${prevBoundCount}${SIG_FIELD}${totalSpecies}` +
+      `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
+      `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}` +
+      `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
+      `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
+      `${SIG_GROUP}${carryoverLines.length}`;
+    for (let i = 0; i < carryoverLines.length; i += 1) {
+      signature += `${SIG_FIELD}${carryoverLines[i]!}`;
+    }
+    signature += `${SIG_GROUP}${boundSignature}`;
 
     if (signature === lastRenderSignature) {
       return;
@@ -570,7 +572,7 @@ export function mountSettlementOverlay(
     badge.className = isVictory
       ? 'nc-settlement-badge nc-settlement-badge--victory'
       : 'nc-settlement-badge nc-settlement-badge--defeat';
-    badge.textContent = isVictory ? '★ 凯旋归夜' : '夜行止步';
+    badge.textContent = isVictory ? '◆ 凯旋归夜' : '夜行止步';
 
     titleEl.textContent = isVictory
       ? `夜墟深坛已净 · 踏破第 ${floorReached} 层`

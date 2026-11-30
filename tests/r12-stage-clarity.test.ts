@@ -592,10 +592,10 @@ describe('R12 Issue #1 — Battle stage target & snipe pill layering + halo clea
       expect(overlayVfxStart).toBeGreaterThan(worldVfxEnd);
 
       const frontTargetPill = rec.texts.find((t) => t.text === '◎ 结契 / 主选');
-      const backSnipePill = rec.texts.find((t) => t.text === '[J] 越排目标');
+      const backSnipePill = rec.texts.find((t) => t.text === '[J] 越排满伤');
 
       expect(frontTargetPill, 'Expected front target pill `◎ 结契 / 主选` to render during auto-snipe').toBeDefined();
-      expect(backSnipePill, 'Expected back snipe pill `[J] 越排目标` to render').toBeDefined();
+      expect(backSnipePill, 'Expected back snipe pill `[J] 越排满伤` to render').toBeDefined();
 
       // Both pills MUST render >= 12px font size
       expect(frontTargetPill!.fontSize).toBeGreaterThanOrEqual(VIEWPORT.minFontPx);
@@ -614,11 +614,11 @@ describe('R12 Issue #1 — Battle stage target & snipe pill layering + halo clea
 
       expect(
         backSnipePill!.opIndex,
-        '`[J] 越排目标` pill must draw AFTER world VFX finishes',
+        '`[J] 越排满伤` pill must draw AFTER world VFX finishes',
       ).toBeGreaterThan(worldVfxEnd);
       expect(
         backSnipePill!.opIndex,
-        '`[J] 越排目标` pill must draw BEFORE overlay VFX starts',
+        '`[J] 越排满伤` pill must draw BEFORE overlay VFX starts',
       ).toBeLessThan(overlayVfxStart);
 
       // Ground plinth dashed diamonds (setLineDash([6,4]) / setLineDash([4,4])) stay BEFORE world VFX
@@ -671,7 +671,7 @@ describe('R12 Issue #1 — Battle stage target & snipe pill layering + halo clea
       const rec = createStageRecorder();
       access.renderBattleStage(rec.ctx, vm.battle!, VIEWPORT.width, VIEWPORT.height, false);
 
-      const backSnipePill = rec.texts.find((t) => t.text === '[J] 越排目标');
+      const backSnipePill = rec.texts.find((t) => t.text === '[J] 越排满伤');
       expect(backSnipePill).toBeDefined();
       expect(backSnipePill!.rect).not.toBeNull();
 
@@ -734,7 +734,7 @@ describe('R12 Issue #1 — Battle stage target & snipe pill layering + halo clea
         size: backSpriteSize,
         isFront: false,
       });
-      const slot1Pill = slot1Rec.texts.find((t) => t.text === '[J] 越排目标')?.rect;
+      const slot1Pill = slot1Rec.texts.find((t) => t.text === '[J] 越排满伤')?.rect;
       expect(slot1Pill).toBeDefined();
       expect(slot1Pill!.x + slot1Pill!.w).toBeLessThanOrEqual(VIEWPORT.width - VIEWPORT.safePadding);
       expect(slot1Pill!.y + slot1Pill!.h).toBeLessThanOrEqual(
@@ -749,7 +749,7 @@ describe('R12 Issue #1 — Battle stage target & snipe pill layering + halo clea
         size: backSpriteSize,
         isFront: false,
       });
-      const highYPill = highYRec.texts.find((t) => t.text === '[J] 越排目标')?.rect;
+      const highYPill = highYRec.texts.find((t) => t.text === '[J] 越排满伤')?.rect;
       expect(highYPill).toBeDefined();
       expect(highYPill!.y).toBeGreaterThanOrEqual(railBottom + 4);
       expect(highYPill!.y).toBeGreaterThanOrEqual(VIEWPORT.safePadding);

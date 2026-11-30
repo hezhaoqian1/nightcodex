@@ -861,7 +861,7 @@ export function selectEnemySkill(
   return createFallbackEnemyStrike(enemy);
 }
 
-function applyPostBattleRecovery(party: PartyState, events: SimEvent[]): PartyState {
+export function applyPostBattleRecovery(party: PartyState, events: SimEvent[]): PartyState {
   let changed = false;
   const members = party.members.map((member) => {
     const cleaned = clearBattleStatuses(member);
@@ -2814,7 +2814,7 @@ function resolveSpeedOrderedBattleTurn(
             cursor.nextUint32(),
             () => cursor.nextUint32(),
             state.relics,
-            0,
+            codex.globalBonusBp,
             content,
             allowAffixRoll,
           );
@@ -2835,7 +2835,7 @@ function resolveSpeedOrderedBattleTurn(
               cursor.nextUint32(),
               () => cursor.nextUint32(),
               state.relics,
-              0,
+              codex.globalBonusBp,
               content,
               allowAffixRoll,
             );

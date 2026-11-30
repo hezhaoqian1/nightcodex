@@ -672,8 +672,8 @@ describe('R22 Codex Acquired Banner Single-Line + Explore Minimap Framing & Empt
     ];
 
     const expectedCornerOuter = PALETTE.borderStrong;
-    const expectedCornerAmber = withAlpha(PALETTE.amberPrimary, 0.45);
-    const expectedBeaconRing = withAlpha(PALETTE.amberBright, 0.32);
+    const expectedCornerAmber = withAlpha(PALETTE.amberPrimary, 0.62);
+    const expectedBeaconRing = withAlpha(PALETTE.amberBright, 0.50);
 
     const mmCanvas = activeDom.host.findByClass('nc-minimap-canvas');
     expect(mmCanvas).not.toBeNull();

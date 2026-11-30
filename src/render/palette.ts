@@ -102,8 +102,28 @@ export interface RgbTuple {
 const MAX_HEX_TO_RGB_CACHE = 256;
 const HEX_TO_RGB_CACHE = new Map<string, Readonly<RgbTuple>>();
 
+const ALPHA_QUANT_STEPS = 1000;
+const ALPHA_FIXED_STRINGS: (string | undefined)[] = new Array(ALPHA_QUANT_STEPS + 1);
+
+interface PaletteAlphaTable {
+  readonly rgbPrefix: string;
+  readonly slots: (string | undefined)[];
+}
+
+const PALETTE_ALPHA_TABLES = new Map<string, PaletteAlphaTable>();
+
 const MAX_WITH_ALPHA_CACHE = 1024;
 const WITH_ALPHA_CACHE = new Map<string, string>();
+
+function formatQuantizedAlpha(q: number): string {
+  const cached = ALPHA_FIXED_STRINGS[q];
+  if (cached !== undefined) {
+    return cached;
+  }
+  const formatted = (q / ALPHA_QUANT_STEPS).toFixed(3);
+  ALPHA_FIXED_STRINGS[q] = formatted;
+  return formatted;
+}
 
 export function hexToRgb(hex: string): RgbTuple {
   const cached = HEX_TO_RGB_CACHE.get(hex);
@@ -127,14 +147,46 @@ export function hexToRgb(hex: string): RgbTuple {
   return rgb;
 }
 
+for (const paletteHex of Object.values(PALETTE)) {
+  if (!PALETTE_ALPHA_TABLES.has(paletteHex)) {
+    const { r, g, b } = hexToRgb(paletteHex);
+    PALETTE_ALPHA_TABLES.set(paletteHex, {
+      rgbPrefix: `rgba(${r}, ${g}, ${b}, `,
+      slots: new Array<string | undefined>(ALPHA_QUANT_STEPS + 1),
+    });
+  }
+}
+
 export function hexToNumber(hex: string): number {
   const clean = hex.startsWith('#') ? hex.slice(1) : hex;
   return Number.parseInt(clean, 16);
 }
 
 export function withAlpha(hex: string, alpha: number): string {
-  const clamped = Math.max(0, Math.min(1, alpha));
-  const clampedFixed = clamped.toFixed(3);
+  const clamped = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0;
+  const scaled = clamped * ALPHA_QUANT_STEPS;
+  const rounded = Math.round(scaled);
+  // Preserve 100% IEEE-754 parity with clamped.toFixed(3) on exact half-millesimal ties (e.g. 0.1455 -> 0.145)
+  const q =
+    rounded - scaled === 0.5
+      ? Math.round(Number(clamped.toFixed(3)) * ALPHA_QUANT_STEPS)
+      : rounded;
+
+  // Tier 1: Zero-churn per-hex quantized lookup table for all locked PALETTE tokens
+  // (0 Map.delete, 0 Map.set, 0 toFixed() after warm-up, 0 evictions under VFX alpha floods)
+  const paletteTable = PALETTE_ALPHA_TABLES.get(hex);
+  if (paletteTable !== undefined) {
+    const cached = paletteTable.slots[q];
+    if (cached !== undefined) {
+      return cached;
+    }
+    const rgba = `${paletteTable.rgbPrefix}${formatQuantizedAlpha(q)})`;
+    paletteTable.slots[q] = rgba;
+    return rgba;
+  }
+
+  // Tier 2: Bounded 1024-entry LRU cache for arbitrary non-PALETTE hex colors
+  const clampedFixed = formatQuantizedAlpha(q);
   const cacheKey = `${hex}|${clampedFixed}`;
   const cached = WITH_ALPHA_CACHE.get(cacheKey);
   if (cached !== undefined) {

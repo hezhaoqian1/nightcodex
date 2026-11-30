@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { updateFloorVisibility } from '../src/sim/dungeon/fov';
+import { generateDungeonFloor } from '../src/sim/dungeon/generator';
+import { advanceEncounters, movePlayer } from '../src/sim/dungeon/movement';
 import {
   BASE_BOSS_AGGRO_RADIUS,
   BASE_NORMAL_AGGRO_RADIUS,
@@ -25,6 +28,8 @@ import {
 } from '../src/sim/dungeon/themes';
 import type {
   DungeonFloor,
+  DungeonRng,
+  EncounterNode,
   Point,
   Room,
   SanctuaryNode,
@@ -79,6 +84,7 @@ interface GridBuilder {
     readonly floorIndex: number;
     readonly playerPos: Point;
     readonly stairsPos: Point;
+    readonly encounters?: readonly EncounterNode[];
     readonly shrines?: readonly ShrineNode[];
     readonly sanctuaries?: readonly SanctuaryNode[];
     readonly vaults?: readonly VaultNode[];
@@ -163,7 +169,7 @@ function createGridBuilder(width: number, height: number): GridBuilder {
         rooms: [...rooms],
         playerPos: opts.playerPos,
         stairsPos: opts.stairsPos,
-        encounters: [],
+        encounters: opts.encounters ?? [],
         shrines: opts.shrines ?? [],
         sanctuaries: opts.sanctuaries ?? [],
         vaults: opts.vaults ?? [],
@@ -283,6 +289,256 @@ function assertDryWalkableConnectivity(
   }
 
   expect(visited.size).toBe(dryIndices.length);
+}
+
+function getMaxFloodedCorridorRun(
+  floor: DungeonFloor,
+  floodedMask: readonly boolean[],
+): number {
+  const { width, height, tiles } = floor;
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const dirs = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ] as const;
+
+  let maxRun = 0;
+  for (let i = 0; i < total; i++) {
+    if (visited[i] === 1 || tiles[i] !== 'corridor' || floodedMask[i] !== true) {
+      continue;
+    }
+    visited[i] = 1;
+    const queue: number[] = [i];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      const cx = cur % width;
+      const cy = (cur - cx) / width;
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const nxt = ny * width + nx;
+        if (visited[nxt] === 1) continue;
+        if (tiles[nxt] === 'corridor' && floodedMask[nxt] === true) {
+          visited[nxt] = 1;
+          queue.push(nxt);
+        }
+      }
+    }
+    if (queue.length > maxRun) {
+      maxRun = queue.length;
+    }
+  }
+  return maxRun;
+}
+
+function createDeterministicTestRng(seed: number): DungeonRng {
+  let state = seed >>> 0;
+  const nextUint32 = (): number => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (t ^ (t >>> 14)) >>> 0;
+  };
+  return {
+    nextFloat(): number {
+      return nextUint32() / 0x1_0000_0000;
+    },
+    nextInt(min: number, maxInclusive: number): number {
+      if (maxInclusive <= min) return min;
+      return min + (nextUint32() % (maxInclusive - min + 1));
+    },
+  };
+}
+
+function getMaxFloodedWalkableCompTouchingCorridor(
+  floor: DungeonFloor,
+  floodedMask: readonly boolean[],
+): number {
+  const { width, height, tiles } = floor;
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const dirs = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ] as const;
+
+  let maxComp = 0;
+  for (let i = 0; i < total; i++) {
+    if (visited[i] === 1 || floodedMask[i] !== true || tiles[i] === 'wall' || tiles[i] === undefined) {
+      continue;
+    }
+    visited[i] = 1;
+    const queue: number[] = [i];
+    let touchesCorridor = tiles[i] === 'corridor';
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      const cx = cur % width;
+      const cy = (cur - cx) / width;
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const nxt = ny * width + nx;
+        if (visited[nxt] === 1) continue;
+        if (floodedMask[nxt] === true && tiles[nxt] !== 'wall' && tiles[nxt] !== undefined) {
+          visited[nxt] = 1;
+          if (tiles[nxt] === 'corridor') {
+            touchesCorridor = true;
+          }
+          queue.push(nxt);
+        }
+      }
+    }
+    if (touchesCorridor && queue.length > maxComp) {
+      maxComp = queue.length;
+    }
+  }
+  return maxComp;
+}
+
+function countDryCorridorLoops(
+  floor: DungeonFloor,
+  floodedMask: readonly boolean[],
+): number {
+  const { width, height, tiles } = floor;
+  if (width < 3 || height < 3) return 0;
+  const total = width * height;
+  const cardDirs = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ] as const;
+  const octDirs = [
+    [0, -1],
+    [1, -1],
+    [1, 0],
+    [1, 1],
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+    [-1, -1],
+  ] as const;
+
+  const isDry = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    const t = tiles[i];
+    if (t !== undefined && t !== 'wall' && floodedMask[i] !== true) {
+      isDry[i] = 1;
+    }
+  }
+
+  const roomComp = new Int32Array(total).fill(-1);
+  let roomCount = 0;
+  for (let i = 0; i < total; i++) {
+    if (roomComp[i] !== -1 || isDry[i] !== 1 || tiles[i] === 'corridor') continue;
+    const id = roomCount++;
+    roomComp[i] = id;
+    const queue: number[] = [i];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      const cx = cur % width;
+      const cy = (cur - cx) / width;
+      for (const [dx, dy] of cardDirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const nxt = ny * width + nx;
+        if (roomComp[nxt] === -1 && isDry[nxt] === 1 && tiles[nxt] !== 'corridor') {
+          roomComp[nxt] = id;
+          queue.push(nxt);
+        }
+      }
+    }
+  }
+
+  const outside = new Uint8Array(total);
+  const outQueue: number[] = [];
+  let outHead = 0;
+  const seedOutside = (x: number, y: number): void => {
+    const idx = y * width + x;
+    if (isDry[idx] === 0 && outside[idx] === 0) {
+      outside[idx] = 1;
+      outQueue.push(idx);
+    }
+  };
+  for (let x = 0; x < width; x++) {
+    seedOutside(x, 0);
+    seedOutside(x, height - 1);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    seedOutside(0, y);
+    seedOutside(width - 1, y);
+  }
+  while (outHead < outQueue.length) {
+    const cur = outQueue[outHead++]!;
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    for (const [dx, dy] of octDirs) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const nxt = ny * width + nx;
+      if (isDry[nxt] === 0 && outside[nxt] === 0) {
+        outside[nxt] = 1;
+        outQueue.push(nxt);
+      }
+    }
+  }
+
+  const holeVisited = new Uint8Array(total);
+  let loops = 0;
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const start = y * width + x;
+      if (isDry[start] === 1 || outside[start] === 1 || holeVisited[start] === 1) continue;
+      holeVisited[start] = 1;
+      const q: number[] = [start];
+      let head = 0;
+      let containsWall = tiles[start] === 'wall';
+      let touchesCorridor = false;
+      let firstRC = -1;
+      let spansMultipleRooms = false;
+      while (head < q.length) {
+        const cur = q[head++]!;
+        if (tiles[cur] === 'wall') containsWall = true;
+        const cx = cur % width;
+        const cy = (cur - cx) / width;
+        for (const [dx, dy] of octDirs) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+          const nxt = ny * width + nx;
+          if (isDry[nxt] === 0) {
+            if (outside[nxt] === 0 && holeVisited[nxt] === 0) {
+              holeVisited[nxt] = 1;
+              q.push(nxt);
+            }
+          } else if (tiles[nxt] === 'corridor') {
+            touchesCorridor = true;
+          } else {
+            const rc = roomComp[nxt]!;
+            if (firstRC === -1) firstRC = rc;
+            else if (rc !== firstRC) spansMultipleRooms = true;
+          }
+        }
+      }
+      if (containsWall && (touchesCorridor || spansMultipleRooms)) {
+        loops++;
+      }
+    }
+  }
+
+  return loops;
 }
 
 // =============================================================================
@@ -699,6 +955,7 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
         floorIndex: 3,
         playerPos: { x: 1, y: 1 },
         stairsPos: { x: 9, y: 5 },
+        visionRadius: 0,
         visible: initVisible,
         explored: initExplored,
       }),
@@ -900,6 +1157,271 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
     expect(sepLanterns[1]!.routeIndex).toBe(Math.floor(sepLanterns[1]!.route.length / 2));
     expect(sepLanterns[1]!.routeIndex).toBeGreaterThan(0);
     expect(manhattan(p1, p2)).toBeGreaterThan(15);
+  });
+
+  it('[P0-2a] does not telepathically aggro idle enemies or bosses illuminated by a patrol lantern across a solid wall or outside player visionRadius', () => {
+    // 1. Solid wall separating player (3, 2) from common enemy (5, 2) & boss (5, 3),
+    //    with a doorway at (4, 5) so enemies are BFS-reachable around the wall if aggroed.
+    const gWall = createGridBuilder(10, 7);
+    gWall.carveRoom(0, 1, 1, 8, 5, 'normal');
+    for (let y = 1; y <= 4; y++) {
+      gWall.setTile(4, y, 'wall');
+    }
+    const baseWalledFloor = deepFreeze(
+      updateFloorVisibility(
+        gWall.buildFloor({
+          floorIndex: 3,
+          playerPos: { x: 3, y: 2 },
+          stairsPos: { x: 8, y: 5 },
+          encounters: [
+            {
+              id: 'enc_common_behind_wall',
+              speciesId: 'seal_warden',
+              pos: { x: 5, y: 2 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 6,
+              resolved: false,
+            },
+            {
+              id: 'enc_boss_behind_wall',
+              speciesId: 'abyss_boss',
+              pos: { x: 5, y: 3 },
+              tier: 'boss',
+              aiState: 'idle',
+              aggroRadius: 7,
+              resolved: false,
+            },
+          ],
+        }),
+      ),
+    );
+
+    // Before patrol lantern: player cannot see behind the solid wall
+    expect(baseWalledFloor.visible[2 * 10 + 5]).toBe(false);
+    expect(baseWalledFloor.visible[3 * 10 + 5]).toBe(false);
+
+    // Patrol lantern at (6, 2) illuminates both enemies behind the wall for scouting
+    const scoutingLantern: readonly PatrolLanternNode[] = deepFreeze([
+      {
+        id: 'patrol_lantern_1',
+        route: [
+          { x: 6, y: 2 },
+          { x: 7, y: 2 },
+        ],
+        routeIndex: 0,
+        lightRadius: 3,
+      },
+    ]);
+    const litWalledFloor = deepFreeze(
+      applyPatrolLanternVisibility(baseWalledFloor, scoutingLantern),
+    );
+    expect(litWalledFloor.visible[2 * 10 + 5]).toBe(true);
+    expect(litWalledFloor.visible[3 * 10 + 5]).toBe(true);
+
+    // advanceEncounters MUST NOT telepathically aggro either enemy or boss through the solid wall!
+    const walledStep = advanceEncounters(litWalledFloor);
+    expect(walledStep.triggeredEncounterId).toBeUndefined();
+    expect(walledStep.movedEncounters).toEqual([]);
+    expect(walledStep.floor.encounters[0]!.aiState).toBe('idle');
+    expect(walledStep.floor.encounters[0]!.pos).toEqual({ x: 5, y: 2 });
+    expect(walledStep.floor.encounters[1]!.aiState).toBe('idle');
+    expect(walledStep.floor.encounters[1]!.pos).toEqual({ x: 5, y: 3 });
+
+    // Once player walks around the wall to (5, 5) with direct unobstructed LOS within aggroRadius,
+    // both enemies aggro normally.
+    const walkedAroundFloor = deepFreeze(
+      applyPatrolLanternVisibility(
+        updateFloorVisibility({
+          ...baseWalledFloor,
+          playerPos: { x: 5, y: 5 },
+        }),
+        scoutingLantern,
+      ),
+    );
+    const directLosStep = advanceEncounters(walkedAroundFloor);
+    expect(directLosStep.floor.encounters[0]!.aiState).toBe('chasing');
+    expect(directLosStep.floor.encounters[1]!.aiState).toBe('chasing');
+
+    // 2. Open hallway: enemy at dist 4 is within aggroRadius (6) but OUTSIDE player visionRadius (3),
+    //    illuminated only by a distant patrol lantern -> MUST remain idle until player enters direct LOS.
+    const gHall = createGridBuilder(12, 5);
+    gHall.carveRoom(0, 1, 1, 10, 3, 'normal');
+    const baseHall = deepFreeze(
+      updateFloorVisibility(
+        gHall.buildFloor({
+          floorIndex: 3,
+          playerPos: { x: 1, y: 2 },
+          stairsPos: { x: 10, y: 2 },
+          visionRadius: 3,
+          encounters: [
+            {
+              id: 'enc_beyond_vision',
+              speciesId: 'seal_warden',
+              pos: { x: 5, y: 2 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 6,
+              resolved: false,
+            },
+          ],
+        }),
+      ),
+    );
+    expect(baseHall.visible[2 * 12 + 5]).toBe(false);
+    const hallLantern: readonly PatrolLanternNode[] = deepFreeze([
+      {
+        id: 'hall_lantern',
+        route: [
+          { x: 6, y: 2 },
+          { x: 7, y: 2 },
+        ],
+        routeIndex: 0,
+        lightRadius: 3,
+      },
+    ]);
+    const litHall = deepFreeze(applyPatrolLanternVisibility(baseHall, hallLantern));
+    expect(litHall.visible[2 * 12 + 5]).toBe(true);
+
+    const hallBlockedAggro = advanceEncounters(litHall);
+    expect(hallBlockedAggro.floor.encounters[0]!.aiState).toBe('idle');
+    expect(hallBlockedAggro.movedEncounters).toEqual([]);
+
+    // Player steps 1 tile closer to (2, 2): dist 3 <= visionRadius 3 -> direct LOS aggro triggers!
+    const movedCloser = movePlayer(litHall, 'right');
+    expect(movedCloser.moved).toBe(true);
+    const hallAggroed = advanceEncounters(
+      deepFreeze(applyPatrolLanternVisibility(movedCloser.floor, hallLantern)),
+    );
+    expect(hallAggroed.floor.encounters[0]!.aiState).toBe('chasing');
+
+    // 3. Mixed turn: on the same walled floor, an idle enemy in direct player LOS aggros
+    //    while the lantern-lit enemy behind the solid wall stays idle.
+    const mixedFloor = deepFreeze(
+      applyPatrolLanternVisibility(
+        updateFloorVisibility({
+          ...baseWalledFloor,
+          encounters: [
+            ...baseWalledFloor.encounters,
+            {
+              id: 'enc_direct_los',
+              speciesId: 'courtyard_scout',
+              pos: { x: 1, y: 2 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 6,
+              resolved: false,
+            },
+          ],
+        }),
+        scoutingLantern,
+      ),
+    );
+    const mixedStep = advanceEncounters(mixedFloor);
+    expect(mixedStep.floor.encounters[0]!.aiState).toBe('idle');
+    expect(mixedStep.floor.encounters[1]!.aiState).toBe('idle');
+    expect(mixedStep.floor.encounters[2]!.aiState).toBe('chasing');
+
+    // 4. Degenerate non-integer / NaN playerPos must never trigger telepathic aggro
+    //    or corrupt visibility arrays in applyPatrolLanternVisibility / advanceEncounters.
+    for (const badPos of [
+      { x: 3.5, y: 2 },
+      { x: Number.NaN, y: 2 },
+    ]) {
+      const corruptFloor = deepFreeze({
+        ...litWalledFloor,
+        playerPos: badPos,
+      });
+      const sanitized = applyPatrolLanternVisibility(corruptFloor, []);
+      expect(sanitized.visible.every((v) => v === false)).toBe(true);
+      expect(Object.keys(sanitized.visible).every((k) => /^\d+$/.test(k))).toBe(true);
+      const corruptStep = advanceEncounters(corruptFloor);
+      expect(corruptStep.movedEncounters).toEqual([]);
+      expect(corruptStep.floor.encounters[0]!.aiState).toBe('idle');
+      expect(corruptStep.floor.encounters[1]!.aiState).toBe('idle');
+    }
+  });
+
+  it('[P0-2b] decays vacated patrol lantern tiles back to visible=false and explored=true on stationary wait turns and when lanterns become empty/inert', () => {
+    const g = createGridBuilder(22, 7);
+    g.carveRoom(0, 1, 1, 20, 5, 'normal');
+
+    const cleanBase = deepFreeze(
+      updateFloorVisibility(
+        g.buildFloor({
+          floorIndex: 3,
+          playerPos: { x: 2, y: 3 },
+          stairsPos: { x: 20, y: 3 },
+          visionRadius: 4,
+        }),
+      ),
+    );
+
+    // Clean floor with no lanterns returns exact reference identity
+    expect(applyPatrolLanternVisibility(cleanBase, [])).toBe(cleanBase);
+
+    // Patrol lantern moves east across (10,3) -> (18,3) while player executes stationary 'wait' turns
+    const route: Point[] = [];
+    for (let x = 10; x <= 18; x++) route.push({ x, y: 3 });
+    for (let x = 17; x >= 11; x--) route.push({ x, y: 3 });
+
+    let lanterns: readonly PatrolLanternNode[] = deepFreeze([
+      {
+        id: 'patrol_lantern_wait',
+        route,
+        routeIndex: 0,
+        lightRadius: 3,
+      },
+    ]);
+
+    let floor = applyPatrolLanternVisibility(cleanBase, lanterns);
+    // Turn 0: lantern at (10, 3) illuminates (8, 3)..(13, 3)
+    expect(floor.visible[3 * 22 + 8]).toBe(true);
+    expect(floor.visible[3 * 22 + 10]).toBe(true);
+    expect(floor.explored[3 * 22 + 8]).toBe(true);
+    expect(floor.explored[3 * 22 + 10]).toBe(true);
+
+    // Simulate 5 consecutive 'wait' turns (no movePlayer call, only advancePatrolLanterns + applyPatrolLanternVisibility)
+    for (let t = 0; t < 5; t++) {
+      lanterns = advancePatrolLanterns(lanterns, 1);
+      floor = applyPatrolLanternVisibility(deepFreeze(floor), lanterns);
+      for (let i = 0; i < 22 * 7; i++) {
+        if (floor.visible[i]) {
+          expect(floor.explored[i]).toBe(true);
+        }
+      }
+    }
+
+    // Lantern is now at (15, 3) with radius 3 -> reaches x = 12..18, NOT x = 8..11.
+    expect(getPatrolLanternPosition(lanterns[0]!)).toEqual({ x: 15, y: 3 });
+    for (const vacatedX of [8, 9, 10, 11]) {
+      expect(
+        floor.visible[3 * 22 + vacatedX],
+        `Vacated lantern tile (${vacatedX}, 3) must decay to visible=false`,
+      ).toBe(false);
+      expect(
+        floor.explored[3 * 22 + vacatedX],
+        `Vacated lantern tile (${vacatedX}, 3) must remain explored=true`,
+      ).toBe(true);
+    }
+
+    // Newly illuminated tiles & player's own FOV remain visible
+    expect(floor.visible[3 * 22 + 15]).toBe(true);
+    expect(floor.visible[3 * 22 + 18]).toBe(true);
+    expect(floor.visible[3 * 22 + 2]).toBe(true);
+    expect(floor.visible[3 * 22 + 6]).toBe(true);
+
+    // Clearing all lanterns (empty list or inert radius=0) also decays remaining lantern tiles cleanly
+    const extinguished = applyPatrolLanternVisibility(deepFreeze(floor), []);
+    expect(extinguished.visible[3 * 22 + 15]).toBe(false);
+    expect(extinguished.explored[3 * 22 + 15]).toBe(true);
+    expect(extinguished.visible[3 * 22 + 2]).toBe(true);
+
+    const dimmed = applyPatrolLanternVisibility(deepFreeze(floor), [
+      { id: 'dim', route: [{ x: 15, y: 3 }], routeIndex: 0, lightRadius: 0 },
+    ]);
+    expect(dimmed.visible[3 * 22 + 15]).toBe(false);
+    expect(dimmed.explored[3 * 22 + 15]).toBe(true);
   });
 });
 
@@ -1267,6 +1789,356 @@ describe('4F Corrode Tide (蚀潮漫阶)', () => {
     const nanTurnState = evaluateCorrodeTide(floor4, Number.NaN, cachedMask);
     expect(nanTurnState.turn).toBe(0);
     expect(nanTurnState.phase).toBe('calm');
+  });
+
+  it('[P1-3a] caps consecutive flooded corridor runs to <= 2 tiles across L=6, L=12, and L-shaped corridors so every shortcut is crossable within period=4', () => {
+    // 1. Standard multi-room 4F fixture (L=6 dual corridors)
+    const { floor: floor4 } = buildMultiRoomFloor(4);
+    const mask4 = buildCorrodeTideMask(deepFreeze(floor4));
+    const maxRun4 = getMaxFloodedCorridorRun(floor4, mask4);
+    expect(maxRun4).toBeGreaterThanOrEqual(1);
+    expect(maxRun4).toBeLessThanOrEqual(2);
+    assertDryWalkableConnectivity(floor4, mask4);
+
+    // 2. Long L=12 dual parallel aqueduct corridors
+    const gLong = createGridBuilder(24, 11);
+    const lRoomA = gLong.carveRoom(0, 1, 2, 4, 7, 'spawn');
+    const lRoomB = gLong.carveRoom(1, 17, 2, 4, 7, 'stairs');
+    gLong.carveCorridorH(5, 16, 3); // L=12 north corridor
+    gLong.carveCorridorH(5, 16, 7); // L=12 south corridor
+    const longFloor = deepFreeze(
+      gLong.buildFloor({
+        floorIndex: 4,
+        playerPos: lRoomA.center,
+        stairsPos: lRoomB.center,
+      }),
+    );
+    const longMask = buildCorrodeTideMask(longFloor);
+    const longMaxRun = getMaxFloodedCorridorRun(longFloor, longMask);
+    expect(longMaxRun).toBeGreaterThanOrEqual(1);
+    expect(longMaxRun).toBeLessThanOrEqual(2);
+    assertDryWalkableConnectivity(longFloor, longMask);
+
+    // 3. L-shaped bent corridor loop (bent 90-degree corner must not form a 3-tile flooded corner run)
+    const gBent = createGridBuilder(18, 14);
+    const bRoomA = gBent.carveRoom(0, 1, 1, 4, 4, 'spawn');
+    const bRoomB = gBent.carveRoom(1, 12, 8, 4, 4, 'stairs');
+    // Upper-right L-corridor: (5..14, 2) + (14, 3..7) -> 15 tiles with 90-deg corner at (14, 2)
+    gBent.carveCorridorH(5, 14, 2);
+    gBent.carveCorridorV(14, 3, 7);
+    // Lower-left L-corridor: (2, 5..10) + (3..11, 10)
+    gBent.carveCorridorV(2, 5, 10);
+    gBent.carveCorridorH(3, 11, 10);
+    const bentFloor = deepFreeze(
+      gBent.buildFloor({
+        floorIndex: 4,
+        playerPos: bRoomA.center,
+        stairsPos: bRoomB.center,
+      }),
+    );
+    const bentMask = buildCorrodeTideMask(bentFloor);
+    const bentMaxRun = getMaxFloodedCorridorRun(bentFloor, bentMask);
+    expect(bentMaxRun).toBeGreaterThanOrEqual(1);
+    expect(bentMaxRun).toBeLessThanOrEqual(2);
+    assertDryWalkableConnectivity(bentFloor, bentMask);
+
+    // 4. Compact 2x2 rooms connected by a dual corridor loop: room doorway tiles abutting
+    //    a flooded corridor tile must stay dry so crossing never exceeds 2 flooded steps.
+    const gCompact = createGridBuilder(11, 8);
+    gCompact.carveRoom(0, 1, 2, 2, 2, 'spawn'); // x:1..2, y:2..3
+    gCompact.carveRoom(1, 8, 2, 2, 2, 'stairs'); // x:8..9, y:2..3
+    gCompact.carveCorridorH(3, 7, 2); // north corridor (y=2)
+    gCompact.carveCorridorV(1, 4, 6);
+    gCompact.carveCorridorH(2, 8, 6);
+    gCompact.carveCorridorV(8, 4, 5); // south bypass
+    const compactFloor = deepFreeze(
+      gCompact.buildFloor({
+        floorIndex: 4,
+        playerPos: { x: 1, y: 2 },
+        stairsPos: { x: 9, y: 3 },
+      }),
+    );
+    const compactMask = buildCorrodeTideMask(compactFloor);
+    expect(getMaxFloodedCorridorRun(compactFloor, compactMask)).toBeGreaterThanOrEqual(1);
+    expect(getMaxFloodedCorridorRun(compactFloor, compactMask)).toBeLessThanOrEqual(2);
+    expect(getMaxFloodedWalkableCompTouchingCorridor(compactFloor, compactMask)).toBeLessThanOrEqual(2);
+    // Doorway tile (2, 2) immediately west of flooded corridor (3, 2) must remain dry
+    expect(compactMask[2 * 11 + 3]).toBe(true);
+    expect(compactMask[2 * 11 + 2]).toBe(false);
+    assertDryWalkableConnectivity(compactFloor, compactMask);
+
+    // 5. Corridor tile embedded inside a room bounding box must NOT be flooded in Pass 2
+    //    adjacent to a flooded room trench (no merged corridor+room flooded run >= 3).
+    const gEmbedded = createGridBuilder(13, 9);
+    const eRoom = gEmbedded.carveRoom(0, 1, 1, 7, 5, 'spawn'); // x:1..7, y:1..5; trench y=3
+    gEmbedded.setTile(4, 3, 'corridor'); // embedded corridor right in the room trench row
+    gEmbedded.carveRoom(1, 9, 1, 3, 5, 'stairs');
+    gEmbedded.carveCorridorH(8, 8, 2);
+    gEmbedded.carveCorridorH(8, 8, 4);
+    const embeddedFloor = deepFreeze(
+      gEmbedded.buildFloor({
+        floorIndex: 4,
+        playerPos: { x: eRoom.x, y: eRoom.y },
+        stairsPos: { x: 10, y: 3 },
+      }),
+    );
+    const embeddedMask = buildCorrodeTideMask(embeddedFloor);
+    expect(getMaxFloodedWalkableCompTouchingCorridor(embeddedFloor, embeddedMask)).toBeLessThanOrEqual(2);
+    assertDryWalkableConnectivity(embeddedFloor, embeddedMask);
+  });
+
+  it('[P1-3b] preserves at least one completely dry flanking loop during surge on multi-loop 4F floors instead of collapsing into a 0-loop tree', () => {
+    // 1. buildMultiRoomFloor(4) has 2 independent base loops -> must retain >= 1 dry loop during surge
+    const { floor: floor4 } = buildMultiRoomFloor(4);
+    const baseAllDry = new Array<boolean>(floor4.width * floor4.height).fill(false);
+    expect(countDryCorridorLoops(floor4, baseAllDry)).toBeGreaterThanOrEqual(2);
+
+    const mask4 = buildCorrodeTideMask(deepFreeze(floor4));
+    expect(countDryCorridorLoops(floor4, mask4)).toBeGreaterThanOrEqual(1);
+    assertDryWalkableConnectivity(floor4, mask4);
+
+    // 2. 2x3 room aqueduct grid with 3 independent loops -> floods >= 1 corridor shortcut AND retains >= 1 dry loop
+    const gGrid = createGridBuilder(29, 17);
+    const r0 = gGrid.carveRoom(0, 1, 1, 5, 5, 'spawn');
+    gGrid.carveRoom(1, 12, 1, 5, 5, 'shrine');
+    gGrid.carveRoom(2, 23, 1, 5, 5, 'normal');
+    gGrid.carveRoom(3, 1, 11, 5, 5, 'normal');
+    gGrid.carveRoom(4, 12, 11, 5, 5, 'vault');
+    const r5 = gGrid.carveRoom(5, 23, 11, 5, 5, 'stairs');
+    // Horizontal links (top & bottom rows)
+    gGrid.carveCorridorH(6, 11, 3);
+    gGrid.carveCorridorH(17, 22, 3);
+    gGrid.carveCorridorH(6, 11, 13);
+    gGrid.carveCorridorH(17, 22, 13);
+    // Vertical links (all 3 columns) -> 6 rooms, 7 corridors, 2 cycles + extra parallel top corridor = 3 cycles
+    gGrid.carveCorridorV(3, 6, 10);
+    gGrid.carveCorridorV(14, 6, 10);
+    gGrid.carveCorridorV(25, 6, 10);
+    gGrid.carveCorridorH(6, 11, 5);
+    const gridFloor = deepFreeze(
+      gGrid.buildFloor({
+        floorIndex: 4,
+        playerPos: r0.center,
+        stairsPos: r5.center,
+      }),
+    );
+    const gridBaseDry = new Array<boolean>(gridFloor.width * gridFloor.height).fill(false);
+    expect(countDryCorridorLoops(gridFloor, gridBaseDry)).toBe(3);
+
+    const gridMask = buildCorrodeTideMask(gridFloor);
+    expect(getMaxFloodedCorridorRun(gridFloor, gridMask)).toBeGreaterThanOrEqual(1);
+    expect(getMaxFloodedCorridorRun(gridFloor, gridMask)).toBeLessThanOrEqual(2);
+    expect(countDryCorridorLoops(gridFloor, gridMask)).toBeGreaterThanOrEqual(1);
+    assertDryWalkableConnectivity(gridFloor, gridMask);
+
+    // 3. Merged cross-linked T-junction corridor mega-component (2 independent loops inside
+    //    ONE 4-connected corridor component!) must still retain >= 1 dry flanking loop.
+    const gMega = createGridBuilder(19, 11);
+    const mA = gMega.carveRoom(0, 1, 2, 4, 6, 'spawn');
+    const mB = gMega.carveRoom(1, 14, 2, 4, 6, 'stairs');
+    gMega.carveCorridorH(5, 13, 3);
+    gMega.carveCorridorH(5, 13, 6);
+    gMega.carveCorridorV(9, 4, 5);
+    const megaFloor = deepFreeze(
+      gMega.buildFloor({
+        floorIndex: 4,
+        playerPos: mA.center,
+        stairsPos: mB.center,
+        shrines: [{ id: 'mega_shrine', pos: { x: 9, y: 3 }, claimed: false }],
+      }),
+    );
+    const megaDry = new Array<boolean>(megaFloor.width * megaFloor.height).fill(false);
+    expect(countDryCorridorLoops(megaFloor, megaDry)).toBe(2);
+    const megaMask = buildCorrodeTideMask(megaFloor);
+    expect(getMaxFloodedWalkableCompTouchingCorridor(megaFloor, megaMask)).toBeGreaterThanOrEqual(1);
+    expect(getMaxFloodedWalkableCompTouchingCorridor(megaFloor, megaMask)).toBeLessThanOrEqual(2);
+    expect(countDryCorridorLoops(megaFloor, megaMask)).toBeGreaterThanOrEqual(1);
+    assertDryWalkableConnectivity(megaFloor, megaMask);
+
+    // 4. 2x2 junction room sitting on the last remaining dry loop: Pass 2 room drainage
+    //    must NEVER sever the final dry flanking loop!
+    const gTwoByTwo = createGridBuilder(16, 12);
+    const t0 = gTwoByTwo.carveRoom(0, 1, 1, 4, 4, 'spawn');
+    gTwoByTwo.carveRoom(1, 11, 1, 4, 4, 'normal');
+    gTwoByTwo.carveRoom(2, 11, 8, 2, 2, 'normal'); // 2x2 room on outer loop!
+    const t3 = gTwoByTwo.carveRoom(3, 1, 7, 4, 4, 'stairs');
+    gTwoByTwo.carveCorridorH(5, 10, 1);
+    gTwoByTwo.carveCorridorH(5, 10, 3);
+    gTwoByTwo.carveCorridorV(2, 5, 6);
+    gTwoByTwo.carveCorridorH(5, 10, 9);
+    gTwoByTwo.carveCorridorV(12, 5, 7);
+    const twoByTwoFloor = deepFreeze(
+      gTwoByTwo.buildFloor({
+        floorIndex: 4,
+        playerPos: t0.center,
+        stairsPos: t3.center,
+      }),
+    );
+    const twoByTwoDry = new Array<boolean>(twoByTwoFloor.width * twoByTwoFloor.height).fill(false);
+    expect(countDryCorridorLoops(twoByTwoFloor, twoByTwoDry)).toBe(2);
+    const twoByTwoMask = buildCorrodeTideMask(twoByTwoFloor);
+    expect(countDryCorridorLoops(twoByTwoFloor, twoByTwoMask)).toBeGreaterThanOrEqual(1);
+    expect(getMaxFloodedWalkableCompTouchingCorridor(twoByTwoFloor, twoByTwoMask)).toBeLessThanOrEqual(2);
+    assertDryWalkableConnectivity(twoByTwoFloor, twoByTwoMask);
+
+    // 5. Room-less pure-corridor figure-8 maze (2 independent loops, 0 rooms) must also
+    //    flood a <=2 shortcut while keeping >= 1 completely dry loop.
+    const gFig8 = createGridBuilder(13, 7);
+    gFig8.carveCorridorH(1, 11, 1);
+    gFig8.carveCorridorH(1, 11, 5);
+    gFig8.carveCorridorV(1, 1, 5);
+    gFig8.carveCorridorV(6, 1, 5);
+    gFig8.carveCorridorV(11, 1, 5);
+    const fig8Floor = deepFreeze(
+      gFig8.buildFloor({
+        floorIndex: 4,
+        playerPos: { x: 1, y: 3 },
+        stairsPos: { x: 11, y: 3 },
+      }),
+    );
+    const fig8Dry = new Array<boolean>(fig8Floor.width * fig8Floor.height).fill(false);
+    expect(countDryCorridorLoops(fig8Floor, fig8Dry)).toBe(2);
+    const fig8Mask = buildCorrodeTideMask(fig8Floor);
+    expect(getMaxFloodedCorridorRun(fig8Floor, fig8Mask)).toBeGreaterThanOrEqual(1);
+    expect(getMaxFloodedCorridorRun(fig8Floor, fig8Mask)).toBeLessThanOrEqual(2);
+    expect(countDryCorridorLoops(fig8Floor, fig8Mask)).toBeGreaterThanOrEqual(1);
+    assertDryWalkableConnectivity(fig8Floor, fig8Mask);
+
+    // 6. Real procedural 4F seeds (including mega-corridor seeds 145 and 1868 with 3 and 5
+    //    base loops) must preserve >= 1 dry loop, cap corridor runs <= 2, protect encounters,
+    //    and maintain full dry connectivity.
+    for (const seed of [1, 7, 42, 145, 1868]) {
+      const procFloor = deepFreeze(
+        generateDungeonFloor(createDeterministicTestRng(seed), { floorIndex: 4 }),
+      );
+      const procAllDry = new Array<boolean>(procFloor.width * procFloor.height).fill(false);
+      const baseLoops = countDryCorridorLoops(procFloor, procAllDry);
+      const procMask = buildCorrodeTideMask(procFloor);
+      const dryLoops = countDryCorridorLoops(procFloor, procMask);
+      if (baseLoops >= 2) {
+        expect(dryLoops, `Procedural 4F seed ${seed} (baseLoops=${baseLoops}) collapsed to 0 dry loops`).toBeGreaterThanOrEqual(1);
+      }
+      expect(getMaxFloodedWalkableCompTouchingCorridor(procFloor, procMask)).toBeGreaterThanOrEqual(1);
+      expect(getMaxFloodedWalkableCompTouchingCorridor(procFloor, procMask)).toBeLessThanOrEqual(2);
+      for (const enc of procFloor.encounters) {
+        if (!enc.resolved) {
+          expect(procMask[enc.pos.y * procFloor.width + enc.pos.x]).toBe(false);
+        }
+      }
+      assertDryWalkableConnectivity(procFloor, procMask);
+    }
+  });
+
+  it('[P1-3c] strictly protects initial unresolved encounter tiles from flooding on corridors and room drainage trenches', () => {
+    const { floor: baseFloor4 } = buildMultiRoomFloor(4);
+    const baselineMask = buildCorrodeTideMask(deepFreeze(baseFloor4));
+
+    // Confirm our target corridor & room trench tiles DO flood when unoccupied
+    const corridorTarget: Point = { x: 7, y: 2 };
+    const roomTrenchTarget: Point = { x: 3, y: 13 }; // central trench of Room 2 (x:1..6, y:11..15)
+    expect(baselineMask[corridorTarget.y * baseFloor4.width + corridorTarget.x]).toBe(true);
+    expect(baselineMask[roomTrenchTarget.y * baseFloor4.width + roomTrenchTarget.x]).toBe(true);
+
+    const floorWithEncounters: DungeonFloor = deepFreeze({
+      ...baseFloor4,
+      encounters: [
+        {
+          id: 'enc_corridor_guard',
+          speciesId: 'tide_stalker',
+          pos: corridorTarget,
+          tier: 'common',
+          aiState: 'idle',
+          aggroRadius: 6,
+          resolved: false,
+        },
+        {
+          id: 'enc_room_trench_elite',
+          speciesId: 'aqueduct_elite',
+          pos: roomTrenchTarget,
+          tier: 'elite',
+          aiState: 'idle',
+          aggroRadius: 6,
+          resolved: false,
+        },
+        {
+          id: 'enc_oob_guard',
+          speciesId: 'ghost',
+          pos: { x: -5, y: 999 },
+          tier: 'common',
+          aiState: 'idle',
+          aggroRadius: 6,
+          resolved: false,
+        },
+        {
+          id: 'enc_already_resolved',
+          speciesId: 'cleared_foe',
+          pos: { x: 4, y: 13 }, // resolved encounter on Room 2 trench need not block flooding
+          tier: 'common',
+          aiState: 'idle',
+          aggroRadius: 6,
+          resolved: true,
+        },
+      ],
+    });
+
+    const maskWithEncounters = buildCorrodeTideMask(floorWithEncounters);
+    expect(
+      maskWithEncounters[corridorTarget.y * baseFloor4.width + corridorTarget.x],
+      'Unresolved corridor encounter tile must never flood',
+    ).toBe(false);
+    expect(
+      maskWithEncounters[roomTrenchTarget.y * baseFloor4.width + roomTrenchTarget.x],
+      'Unresolved room trench encounter tile must never flood',
+    ).toBe(false);
+    expect(maskWithEncounters.filter(Boolean).length).toBeGreaterThan(0);
+    assertDryWalkableConnectivity(floorWithEncounters, maskWithEncounters);
+
+    // Multiple adjacent unresolved encounters on a 4-tile redundant corridor (c0,c1; c1,c2; c0,c3)
+    // must keep all encounter tiles dry, stay connected, cap runs <= 2, and still flood >= 1 corridor tile.
+    for (const [e1x, e2x] of [
+      [5, 6],
+      [6, 7],
+      [5, 8],
+    ] as const) {
+      const gMultiEnc = createGridBuilder(14, 9);
+      const rA = gMultiEnc.carveRoom(0, 1, 2, 4, 5, 'spawn');
+      const rB = gMultiEnc.carveRoom(1, 9, 2, 4, 5, 'stairs');
+      gMultiEnc.carveCorridorH(5, 8, 2); // 4-tile north corridor
+      gMultiEnc.carveCorridorH(5, 8, 6); // 4-tile south bypass
+      const multiEncFloor = deepFreeze(
+        gMultiEnc.buildFloor({
+          floorIndex: 4,
+          playerPos: rA.center,
+          stairsPos: rB.center,
+          encounters: [
+            {
+              id: `e1_${e1x}`,
+              speciesId: 'tide_stalker',
+              pos: { x: e1x, y: 2 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 6,
+              resolved: false,
+            },
+            {
+              id: `e2_${e2x}`,
+              speciesId: 'tide_stalker',
+              pos: { x: e2x, y: 2 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 6,
+              resolved: false,
+            },
+          ],
+        }),
+      );
+      const multiEncMask = buildCorrodeTideMask(multiEncFloor);
+      expect(multiEncMask[2 * 14 + e1x]).toBe(false);
+      expect(multiEncMask[2 * 14 + e2x]).toBe(false);
+      expect(getMaxFloodedCorridorRun(multiEncFloor, multiEncMask)).toBeGreaterThanOrEqual(1);
+      expect(getMaxFloodedCorridorRun(multiEncFloor, multiEncMask)).toBeLessThanOrEqual(2);
+      assertDryWalkableConnectivity(multiEncFloor, multiEncMask);
+    }
   });
 });
 

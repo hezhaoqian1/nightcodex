@@ -440,10 +440,10 @@ describe('R26 Deep Quality Audit Fixes (3 P1 + 3 P2)', () => {
     expect(trailingCompact).toMatch(/\.nc-relic-list\s*\{[^}]*max-height:\s*66px/);
     expect(trailingCompact).toMatch(/\.nc-codex-guide-bar\s*\{[^}]*padding:\s*6px\s+14px/);
 
-    // Must preserve >= 2px .nc-active-seal clearance below .nc-binding-bar across BOTH 1024x640 & <=1120px tall viewports
+    // Must anchor .nc-active-seal flush inside card (top: 0, 0px protrusion) for full 8px clearance at 1024x640
     expect(trailingCompact).toMatch(/\.nc-party-slot--active\s*\{[^}]*transform:\s*none/);
-    expect(trailingCompact).toMatch(/\.nc-active-seal\s*\{[^}]*top:\s*-6px/);
-    expect(trailingCompact).toMatch(/\.nc-active-seal\s*\{[^}]*height:\s*17px/);
+    expect(trailingCompact).toMatch(/\.nc-active-seal\s*\{[^}]*top:\s*0/);
+    expect(trailingCompact).toMatch(/\.nc-active-seal\s*\{[^}]*height:\s*15px/);
     expect(trailingCompact).toMatch(/\.nc-slot-content\s*\{[^}]*gap:\s*2px/);
 
     // Must tighten wrapped 2-row dense binding bar & party slot at 1024x640 while preserving >= 12px font and flex-wrap: wrap
@@ -456,33 +456,34 @@ describe('R26 Deep Quality Audit Fixes (3 P1 + 3 P2)', () => {
     expect(trailingCompact).toMatch(/\.nc-slot-status-row\s*\{[^}]*max-height:\s*40px/);
     expect(trailingCompact).toMatch(/\.nc-party-slot\s*\{[^}]*min-height:\s*94px/);
 
-    // Exact 1024x640 vertical geometry verification (including actual 39px portrait top row, 10px meter track & 6px actions separator):
+    // Exact 1024x640 vertical geometry verification (with R44-C flush inside top:0 badge + 30px compact portrait/2px vital gap):
     // scale = 0.8, offsetY = 32 -> allyFront ribbon bottom = 32 + 0.8 * 416 = 364.8px,
     // foeFront target-lock pill bottom = 32 + 0.8 * 417 = 365.6px.
     const bottomInset = 6;
     const dockGap = 8;
-    const sealProtrusion = 0 + (6 - 1); // translateY(0) + top(-6px) minus 1px slot border = 5px
-    expect(dockGap - sealProtrusion).toBeGreaterThanOrEqual(2);
-    const partySlotMaxH = 2 + 9 + 39 + 26 + 40 + 4; // 120px (2 status rows, .nc-slot-content gap: 2px)
+    const sealProtrusion = 0; // translateY(0) + top(0) = 0px protrusion -> full 8px clearance
+    expect(dockGap - sealProtrusion).toBeGreaterThanOrEqual(8);
+    const partySlotMaxH = 2 + 20 + 33 + 23 + 40 + 4; // 122px (2 status rows, 17+3px pad, 33px header, 23px vital, 4px gaps)
     const denseBtnH = 22;
     const denseRowGap = 3;
     const bindingBarH = 2 + 8 + 9 + 26 + 10 + 22 + 6 + (denseBtnH * 2 + denseRowGap); // 130px
-    const bindingBarTop = 640 - bottomInset - partySlotMaxH - dockGap - bindingBarH; // 376px
+    const bindingBarTop = 640 - bottomInset - partySlotMaxH - dockGap - bindingBarH; // 374px
     expect(bindingBarTop).toBeGreaterThanOrEqual(374);
-    expect(bindingBarTop - 365.6).toBeGreaterThanOrEqual(9);
+    expect(bindingBarTop - 365.6).toBeGreaterThanOrEqual(8);
   });
 
-  it('R26-02 (P1): prevents Turn-1 blocked-skill impact ellipsis at 1280x720 without dead overflow-y scrollbars or sliced descriptions, and relocates .nc-skill-popover above .nc-binding-bar below 1220px', () => {
+  it('R26-02 (P1): prevents Turn-1 blocked-skill impact ellipsis at 1280x720 without unscrollable overflow-y: auto on pointer-events: none, and relocates .nc-skill-popover above .nc-binding-bar below 1220px', () => {
     const css = readStylesCss();
     const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
     expect(block780.length).toBeGreaterThan(0);
 
-    // Must NEVER re-introduce dead unscrollable overflow-y: auto on pointer-events: none skill popover
-    expect(block780).not.toMatch(
-      /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{[^}]*overflow-y:\s*auto/,
-    );
+    // R26-02 + R44-R2: 720p impact popover capped at 122px (zero back-row mini-plate overlap) and MUST NOT use overflow-y: auto on pointer-events: none
+    const impact780Decl =
+      /\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(block780)?.[1] ?? '';
+    expect(impact780Decl).toMatch(/max-height:\s*122px/);
+    expect(impact780Decl).not.toMatch(/overflow-y:\s*auto/);
 
-    // Blocked skill popovers wrap impact riders cleanly and lock description to 1 full unsliced line (96.36px <= 98px inner height)
+    // Blocked skill popovers wrap impact riders cleanly and show 2 full unsliced description lines (108.72px <= 110px inner height)
     expect(block780).toMatch(
       /\.nc-skill-popover--has-impact\.nc-skill-popover--blocked\s+\.nc-skill-popover-impact\s*\{[^}]*flex-wrap:\s*wrap/,
     );
@@ -496,10 +497,10 @@ describe('R26 Deep Quality Audit Fixes (3 P1 + 3 P2)', () => {
       /\.nc-skill-popover--has-impact\.nc-skill-popover--blocked\s+\.nc-skill-pop-desc\s*\{[^}]*flex-shrink:\s*0/,
     );
     expect(block780).toMatch(
-      /\.nc-skill-popover--has-impact\.nc-skill-popover--blocked\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*1/,
+      /\.nc-skill-popover--has-impact\.nc-skill-popover--blocked\s+\.nc-skill-pop-desc\s*\{[^}]*-webkit-line-clamp:\s*2/,
     );
-    const blockedInnerBudget = 22 + 15 + 38 + 15.36 + 6; // 96.36px <= 98px (110px - 10px pad - 2px border)
-    expect(blockedInnerBudget).toBeLessThanOrEqual(98);
+    const blockedInnerBudget = 21 + 15 + 36 + 30.72 + 6; // 108.72px <= 110px (122px - 10px pad - 2px border)
+    expect(blockedInnerBudget).toBeLessThanOrEqual(110);
 
     // Narrow desktop (1121-1220px) relocates popover above .nc-binding-bar at full min(458px, 100%) width
     const block1220 = extractLastMediaBlock(css, /@media\s*\(\s*max-width:\s*1220px\s*\)/);
