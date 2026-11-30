@@ -1,0 +1,473 @@
+/**
+ * Standalone Accessible Treasure Vault Choice Modal (藏器宝库) for Nightcodex (夜谱).
+ *
+ * Strictly presentation-only:
+ * - Consumes immutable `VaultPromptView | null` snapshots; zero game logic or state mutation.
+ * - Renders two risk/reward actions (`[1] 破印夺珍` vs `[2] 轻探取稳`) plus `[0]/[S]/[Esc]`
+ *   leave control with explicit upside/downside tradeoffs and live integer previews.
+ * - Works headlessly even when `globalThis.HTMLElement` is undefined; traps `Tab`/`Shift+Tab`
+ *   in capture phase (stopping immediate propagation on both wrapping and non-wrapping Tab),
+ *   swallows repeat shortcut events cleanly, and cleans up every DOM node & listener in `destroy()`.
+ */
+
+import type { VaultChoice } from '../sim/index';
+import type { VaultPromptView } from './viewModel';
+
+export interface VaultOfferModalCallbacks {
+  readonly onChoose: (choice: VaultChoice) => void;
+}
+
+export interface VaultOfferModalController {
+  update(prompt: VaultPromptView | null): void;
+  isOpen(): boolean;
+  destroy(): void;
+}
+
+interface FocusableLike {
+  focus?: () => void;
+  readonly isConnected?: boolean;
+}
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLElement !== 'undefined') {
+    return value instanceof HTMLElement;
+  }
+  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) {
+    el.className = className;
+  }
+  if (text !== undefined) {
+    el.textContent = text;
+  }
+  return el;
+}
+
+function buildPromptSignature(prompt: VaultPromptView): string {
+  return [
+    prompt.vaultId,
+    String(prompt.floor),
+    String(prompt.floorHostility),
+    String(prompt.plunderHostilityAfter),
+    String(prompt.alertRadius),
+    String(prompt.nearbyAlertableCount),
+    prompt.hasUnownedHighTierRelic ? '1' : '0',
+    prompt.hasUnownedCommonRelic ? '1' : '0',
+    String(prompt.plunderFallbackTotalHeal),
+    String(prompt.skimFallbackHeal),
+  ].join('\u001f');
+}
+
+let nextVaultModalTitleId = 1;
+
+export function mountVaultOfferModal(
+  container: HTMLElement,
+  callbacks: VaultOfferModalCallbacks,
+): VaultOfferModalController {
+  let destroyed = false;
+  let openState = false;
+  let lastRenderSignature: string | null = null;
+  let optionListenerCleanups: (() => void)[] = [];
+  let currentOptionButtons: HTMLButtonElement[] = [];
+  let previouslyFocused: FocusableLike | null = null;
+
+  const restoreFocus = (): void => {
+    const target = previouslyFocused;
+    previouslyFocused = null;
+    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
+      target.focus?.();
+    }
+  };
+
+  const clearOptionListeners = (): void => {
+    for (const cleanup of optionListenerCleanups) {
+      cleanup();
+    }
+    optionListenerCleanups = [];
+    currentOptionButtons = [];
+  };
+
+  const getModalFocusables = (): readonly HTMLButtonElement[] => {
+    const out: HTMLButtonElement[] = [];
+    for (const btn of currentOptionButtons) {
+      if (!btn.disabled && !btn.hidden) {
+        out.push(btn);
+      }
+    }
+    if (!leaveBtn.disabled && !leaveBtn.hidden) {
+      out.push(leaveBtn);
+    }
+    return out;
+  };
+
+  const backdrop = createEl('div', 'nc-vault-backdrop');
+  backdrop.hidden = true;
+
+  const titleId = `nc-vault-title-${nextVaultModalTitleId++}`;
+  const dialog = createEl('section', 'nc-vault-card nc-panel-frame');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', titleId);
+
+  const eyebrowEl = createEl('span', 'nc-vault-eyebrow', '◆ 藏器宝库 · 破印抉择');
+  const titleEl = createEl('h2', 'nc-vault-title', '藏器宝库');
+  titleEl.id = titleId;
+  const subtitleEl = createEl(
+    'p',
+    'nc-vault-subtitle',
+    '青铜宝匣封印犹存，强破可夺稀珍却惊动周边异兽，轻探则稳取常品而无敌意之虞。',
+  );
+  const metaEl = createEl('p', 'nc-vault-meta nc-num', '');
+
+  dialog.appendChild(eyebrowEl);
+  dialog.appendChild(titleEl);
+  dialog.appendChild(subtitleEl);
+  dialog.appendChild(metaEl);
+
+  const optionsWrap = createEl('div', 'nc-vault-options');
+  dialog.appendChild(optionsWrap);
+
+  const leaveBtn = createEl(
+    'button',
+    'nc-btn nc-vault-leave-btn',
+    '[0] / [S] / [Esc] 暂离保留（保持未启封，稍后可重访）',
+  );
+  leaveBtn.type = 'button';
+  dialog.appendChild(leaveBtn);
+
+  backdrop.appendChild(dialog);
+
+  const invokeChoice = (choice: VaultChoice): void => {
+    if (destroyed || !openState) {
+      return;
+    }
+    callbacks.onChoose(choice);
+  };
+
+  const onLeaveClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
+    leaveBtn.blur();
+    invokeChoice('leave');
+  };
+
+  function isEditableEventTarget(target: EventTarget | null): boolean {
+    if (target === null || typeof target !== 'object') {
+      return false;
+    }
+    const el = target as { tagName?: string; isContentEditable?: boolean };
+    if (el.isContentEditable === true) {
+      return true;
+    }
+    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  function hasHigherOpenDialog(): boolean {
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && typeof (active as Element).closest === 'function') {
+      const activeDialog = (active as Element).closest('[role="dialog"]');
+      if (activeDialog !== null && activeDialog !== dialog) {
+        return true;
+      }
+    }
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      let seenSelf = false;
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg) {
+          continue;
+        }
+        if (dlg === dialog) {
+          seenSelf = true;
+          continue;
+        }
+        if (!seenSelf) {
+          continue;
+        }
+        const hiddenAncestor =
+          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+        if (!dlg.hidden && hiddenAncestor === null) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (!openState || destroyed || event.defaultPrevented) {
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing === true) {
+      return;
+    }
+    if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
+      return;
+    }
+
+    const code = event.code ?? '';
+    const key = event.key ?? '';
+
+    if (key === 'Tab' || code === 'Tab') {
+      // Stop propagation on BOTH wrapping and non-wrapping Tab so battle/stage listeners never intercept it.
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const focusables = getModalFocusables();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus?.();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        return;
+      }
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const activeIndex = focusables.indexOf(active as HTMLButtonElement);
+      const insideModal = activeIndex >= 0 || active === dialog;
+      if (event.shiftKey) {
+        if (!insideModal || active === first || active === dialog) {
+          event.preventDefault();
+          last.focus?.();
+        }
+      } else if (!insideModal || active === last) {
+        event.preventDefault();
+        first.focus?.();
+      }
+      return;
+    }
+
+    if (code === 'Digit1' || code === 'Numpad1' || key === '1') {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('plunder');
+      }
+      return;
+    }
+    if (code === 'Digit2' || code === 'Numpad2' || key === '2') {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('skim');
+      }
+      return;
+    }
+    if (
+      code === 'Digit0' ||
+      code === 'Numpad0' ||
+      key === '0' ||
+      code === 'KeyS' ||
+      key === 's' ||
+      key === 'S' ||
+      code === 'Escape' ||
+      key === 'Escape'
+    ) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('leave');
+      }
+    }
+  };
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
+
+  leaveBtn.addEventListener('click', onLeaveClick);
+  container.appendChild(backdrop);
+
+  function buildOptionButton(config: {
+    readonly choice: 'plunder' | 'skim';
+    readonly modifierClass: string;
+    readonly shortcut: string;
+    readonly tag: string;
+    readonly name: string;
+    readonly upsideText: string;
+    readonly downsideText: string;
+    readonly cta: string;
+  }): HTMLButtonElement {
+    const btn = createEl('button', `nc-vault-option ${config.modifierClass}`);
+    btn.type = 'button';
+    btn.dataset.choice = config.choice;
+
+    const head = createEl('div', 'nc-vault-option-head');
+    head.appendChild(createEl('span', 'nc-vault-option-key nc-num', config.shortcut));
+    head.appendChild(createEl('span', 'nc-vault-option-tag', config.tag));
+    btn.appendChild(head);
+
+    btn.appendChild(createEl('div', 'nc-vault-option-name', config.name));
+    btn.appendChild(createEl('p', 'nc-vault-upside', config.upsideText));
+    btn.appendChild(createEl('p', 'nc-vault-downside', config.downsideText));
+    btn.appendChild(createEl('div', 'nc-vault-cta nc-num', config.cta));
+
+    const handleClick = (): void => {
+      if (destroyed || !openState) {
+        return;
+      }
+      btn.blur();
+      invokeChoice(config.choice);
+    };
+    btn.addEventListener('click', handleClick);
+    optionListenerCleanups.push(() => {
+      btn.removeEventListener('click', handleClick);
+    });
+
+    return btn;
+  }
+
+  function update(prompt: VaultPromptView | null): void {
+    if (destroyed) {
+      return;
+    }
+    const wasOpen = openState;
+    if (prompt === null) {
+      if (openState || lastRenderSignature !== null) {
+        clearOptionListeners();
+        optionsWrap.replaceChildren();
+      }
+      openState = false;
+      backdrop.hidden = true;
+      lastRenderSignature = null;
+      if (wasOpen) {
+        restoreFocus();
+      }
+      return;
+    }
+
+    const signature = buildPromptSignature(prompt);
+
+    if (!wasOpen && typeof document !== 'undefined') {
+      const active: unknown = document.activeElement;
+      previouslyFocused = isFocusableLike(active) ? active : null;
+    }
+
+    openState = true;
+    backdrop.hidden = false;
+
+    if (signature === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = signature;
+
+    const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
+    const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
+    const hadFocusOnLeave = activeBeforeRender === leaveBtn;
+
+    const walkLimit = prompt.alertRadius + 4;
+    const actualHostilityDelta = Math.max(0, prompt.plunderHostilityAfter - prompt.floorHostility);
+
+    titleEl.textContent = `第 ${prompt.floor} 层 · 藏器宝库`;
+    metaEl.textContent = `本层敌意 ${prompt.floorHostility} · 惊动步距上限 ${walkLimit} · 附近可惊动非首领异兽 ${prompt.nearbyAlertableCount} 只`;
+
+    clearOptionListeners();
+    optionsWrap.replaceChildren();
+
+    const plunderHealNote =
+      prompt.plunderFallbackTotalHeal > 0
+        ? `预计回复 +${prompt.plunderFallbackTotalHeal} 气血`
+        : '当前存活成员已满血';
+    const plunderUpside = prompt.hasUnownedHighTierRelic
+      ? '▲ 增益：优先启封稀珍遗物（全拥则全队回血 +25% 并 +1 充能）。'
+      : prompt.hasUnownedCommonRelic
+        ? '▲ 增益：稀珍遗物已全拥，改启未持常品遗物（全拥则全队回血 +25% 并 +1 充能）。'
+        : `▲ 增益：遗物已尽收，全队存活回血 +25%（${plunderHealNote}）并全员充能 +1。`;
+
+    const hostilityNote =
+      actualHostilityDelta > 0
+        ? `且本层敌意 +${actualHostilityDelta}（${prompt.floorHostility} → ${prompt.plunderHostilityAfter}）`
+        : `且本层敌意维持 ${prompt.plunderHostilityAfter}（已达宝库上限）`;
+    const plunderDownside = `▼ 风险：惊动步距 ${walkLimit} 内 ${prompt.nearbyAlertableCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`;
+
+    const plunderBtn = buildOptionButton({
+      choice: 'plunder',
+      modifierClass: 'nc-vault-option--plunder',
+      shortcut: '[1]',
+      tag: '高险稀珍',
+      name: '破印夺珍',
+      upsideText: plunderUpside,
+      downsideText: plunderDownside,
+      cta: '按 [1] 或点击破印夺珍',
+    });
+
+    const skimHealNote =
+      prompt.skimFallbackHeal > 0
+        ? `预计回复 +${prompt.skimFallbackHeal} 气血`
+        : '当前主战已满血';
+    const skimUpside = prompt.hasUnownedCommonRelic
+      ? '▲ 增益：优先取用常品遗物（全拥则主战回血 +15%）。'
+      : prompt.hasUnownedHighTierRelic
+        ? '▲ 增益：常品遗物已全拥，改取未持遗物（全拥则主战回血 +15%）。'
+        : `▲ 增益：遗物已尽收，主战回血 +15%（${skimHealNote}）。`;
+
+    const skimBtn = buildOptionButton({
+      choice: 'skim',
+      modifierClass: 'nc-vault-option--skim',
+      shortcut: '[2]',
+      tag: '稳健取用',
+      name: '轻探取稳',
+      upsideText: skimUpside,
+      downsideText: '▼ 权衡：零敌意增幅、不惊动周边异兽；启封后宝匣即空。',
+      cta: '按 [2] 或点击轻探取稳',
+    });
+
+    currentOptionButtons = [plunderBtn, skimBtn];
+    optionsWrap.appendChild(plunderBtn);
+    optionsWrap.appendChild(skimBtn);
+
+    if (!wasOpen) {
+      (currentOptionButtons[0] ?? leaveBtn).focus?.();
+    } else if (!hadFocusOnLeave) {
+      const clampedIdx =
+        prevFocusedIdx >= 0
+          ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
+          : 0;
+      (currentOptionButtons[clampedIdx] ?? leaveBtn).focus?.();
+    }
+  }
+
+  function isOpen(): boolean {
+    return openState && !destroyed;
+  }
+
+  function destroy(): void {
+    if (destroyed) {
+      return;
+    }
+    const wasOpen = openState;
+    destroyed = true;
+    openState = false;
+    lastRenderSignature = null;
+    clearOptionListeners();
+    leaveBtn.removeEventListener('click', onLeaveClick);
+    if (hasWindowListeners && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    }
+    backdrop.remove();
+    if (wasOpen) {
+      restoreFocus();
+    }
+  }
+
+  return { update, isOpen, destroy };
+}

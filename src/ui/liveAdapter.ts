@@ -67,6 +67,7 @@ import type {
   UnitEotWarningView,
   UnitSwitchForecastView,
   UnitView,
+  VaultPromptView,
 } from './viewModel';
 import { computeFloorTelemetry } from './floorTelemetry';
 
@@ -6339,6 +6340,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
+  for (const vault of dungeon.vaults ?? []) {
+    if (!vault.opened) {
+      markerMap.set(`${vault.pos.x},${vault.pos.y}`, 'vault');
+    }
+  }
+
   let chasingCount = 0;
   for (const enc of dungeon.encounters) {
     if (enc.resolved) continue;
@@ -6524,6 +6531,192 @@ function projectSanctuaryPrompt(state: RunState): SanctuaryPromptView | null {
     meditateLivingHealPct: 15,
     meditateTotalHeal,
     meditateChargeGain: 1,
+  };
+}
+
+const VAULT_BFS_OFFSETS: readonly (readonly [number, number])[] = [
+  [0, -1],
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+];
+
+function countAlertableEncountersNearVault(
+  dungeon: RunState['dungeon'],
+  origin: { readonly x: number; readonly y: number },
+  alertRadius: number,
+): number {
+  const { width, height, tiles, encounters } = dungeon;
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    tiles.length < width * height ||
+    !Number.isInteger(origin.x) ||
+    !Number.isInteger(origin.y) ||
+    origin.x < 0 ||
+    origin.x >= width ||
+    origin.y < 0 ||
+    origin.y >= height
+  ) {
+    return 0;
+  }
+  const startIdx = origin.y * width + origin.x;
+  if (tiles[startIdx] === undefined || tiles[startIdx] === 'wall') {
+    return 0;
+  }
+
+  const maxWalkDistance = alertRadius + 4;
+  let walkDistMap: Int32Array | null = null;
+  let count = 0;
+
+  for (let i = 0; i < encounters.length; i += 1) {
+    const enc = encounters[i];
+    if (
+      enc === undefined ||
+      enc.resolved ||
+      enc.aiState !== 'idle' ||
+      enc.tier === 'boss' ||
+      !Number.isInteger(enc.pos.x) ||
+      !Number.isInteger(enc.pos.y)
+    ) {
+      continue;
+    }
+    const ex = enc.pos.x;
+    const ey = enc.pos.y;
+    if (ex < 0 || ex >= width || ey < 0 || ey >= height) {
+      continue;
+    }
+    if (Math.abs(ex - origin.x) + Math.abs(ey - origin.y) > alertRadius) {
+      continue;
+    }
+
+    if (walkDistMap === null) {
+      const total = width * height;
+      walkDistMap = new Int32Array(total);
+      walkDistMap.fill(-1);
+      const queue = new Int32Array(total);
+      let head = 0;
+      let tail = 0;
+      walkDistMap[startIdx] = 0;
+      queue[tail++] = startIdx;
+      while (head < tail) {
+        const cur = queue[head++];
+        if (cur === undefined) break;
+        const curDist = walkDistMap[cur] ?? -1;
+        if (curDist >= maxWalkDistance) continue;
+        const cx = cur % width;
+        const cy = Math.trunc(cur / width);
+        for (const [dx, dy] of VAULT_BFS_OFFSETS) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+          const nIdx = ny * width + nx;
+          if (walkDistMap[nIdx] !== -1) continue;
+          const tile = tiles[nIdx];
+          if (tile === undefined || tile === 'wall') continue;
+          walkDistMap[nIdx] = curDist + 1;
+          queue[tail++] = nIdx;
+        }
+      }
+    }
+
+    const walkDist = walkDistMap[ey * width + ex] ?? -1;
+    if (walkDist >= 0 && walkDist <= maxWalkDistance) {
+      count += 1;
+    }
+  }
+
+  return count;
+}
+
+function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptView | null {
+  if (
+    state.phase !== 'explore' ||
+    state.vaultMode !== true ||
+    typeof state.pendingVaultId !== 'string'
+  ) {
+    return null;
+  }
+  const vaultId = state.pendingVaultId.trim();
+  if (vaultId.length === 0) {
+    return null;
+  }
+  const vault = state.dungeon.vaults?.find((v) => v.id === vaultId && !v.opened);
+  if (vault === undefined) {
+    return null;
+  }
+
+  const floorHostility = safeNonNegInt(state.floorHostility, 0);
+  const plunderHostilityAfter =
+    floorHostility >= 100 ? floorHostility : Math.min(100, floorHostility + 8);
+  const alertRadius = safeNonNegInt(vault.alertRadius, 0);
+  const nearbyAlertableCount = countAlertableEncountersNearVault(
+    state.dungeon,
+    vault.pos,
+    alertRadius,
+  );
+
+  const heldRelicIds = new Set<string>(state.relics.map((r) => r.id));
+  let hasUnownedHighTierRelic = false;
+  let hasUnownedCommonRelic = false;
+  for (const relic of index.relicsById.values()) {
+    const trimmed = relic.id.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed === '__proto__' ||
+      trimmed === 'constructor' ||
+      trimmed === 'prototype' ||
+      heldRelicIds.has(trimmed)
+    ) {
+      continue;
+    }
+    if (relic.rarity === 'rare' || relic.rarity === 'uncommon') {
+      hasUnownedHighTierRelic = true;
+    } else if (relic.rarity === 'common') {
+      hasUnownedCommonRelic = true;
+    }
+  }
+
+  const members = state.party.members ?? [];
+  let plunderFallbackTotalHeal = 0;
+  for (const member of members) {
+    const maxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
+    const hp = Math.min(maxHp, safeNonNegInt(member.hp, 0));
+    if (hp > 0 && hp < maxHp) {
+      plunderFallbackTotalHeal += Math.min(
+        maxHp - hp,
+        Math.max(1, Math.floor((maxHp * 2500) / 10000)),
+      );
+    }
+  }
+
+  const activeMember = members[state.party.activeIndex];
+  const skimTarget =
+    activeMember !== undefined && safeNonNegInt(activeMember.hp, 0) > 0
+      ? activeMember
+      : members.find((m) => safeNonNegInt(m.hp, 0) > 0);
+  let skimFallbackHeal = 0;
+  if (skimTarget !== undefined) {
+    const maxHp = Math.max(1, safeNonNegInt(skimTarget.maxHp, 1));
+    const hp = Math.min(maxHp, safeNonNegInt(skimTarget.hp, 0));
+    if (hp > 0 && hp < maxHp) {
+      skimFallbackHeal = Math.min(maxHp - hp, Math.max(1, Math.floor((maxHp * 1500) / 10000)));
+    }
+  }
+
+  return {
+    vaultId,
+    floor: safeNonNegInt(state.floor, 1),
+    floorHostility,
+    plunderHostilityAfter,
+    alertRadius,
+    nearbyAlertableCount,
+    hasUnownedHighTierRelic,
+    hasUnownedCommonRelic,
+    plunderFallbackTotalHeal,
+    skimFallbackHeal,
   };
 }
 
@@ -7091,6 +7284,28 @@ function formatWhisperForEvent(
           : `${prefix}敛息镇魂 · 存活小幅回血并充能 +1`;
       }
       return `${prefix}暂留憩息火盆未启封 · 立于火盆旁按 [E] 可随时再启`;
+    case 'vault_entered':
+      return isFinitePoint(ev.pos)
+        ? `${prefix}步入藏器宝库 (${ev.pos.x}, ${ev.pos.y}) · 破印夺珍或轻探取稳`
+        : `${prefix}步入藏器宝库 · 破印夺珍或轻探取稳`;
+    case 'vault_resolved': {
+      if (ev.choice === 'leave') {
+        return `${prefix}暂离藏器宝库未启封 · 立于宝匣旁按 [E] 可随时重访`;
+      }
+      const relicDef = ev.relicId ? index.relicsById.get(ev.relicId) : undefined;
+      if (ev.choice === 'plunder') {
+        const gainPart = ev.relicId
+          ? `获「${relicDef?.name ?? ev.relicId}」`
+          : `全队回血 +${safeNonNegInt(ev.healed ?? 0, 0)} 并充能 +1`;
+        const alertCount = ev.alertedEncounterIds?.length ?? 0;
+        const hostDelta = safeNonNegInt(ev.hostilityDelta ?? 0, 0);
+        return `${prefix}破印夺珍 · ${gainPart}（惊动 ${alertCount} 兽 · 敌意 +${hostDelta}）`;
+      }
+      const skimGain = ev.relicId
+        ? `获「${relicDef?.name ?? ev.relicId}」`
+        : `主战回血 +${safeNonNegInt(ev.healed ?? 0, 0)}`;
+      return `${prefix}轻探取稳 · ${skimGain}（零敌意增幅）`;
+    }
     case 'floor_descended':
       return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
     case 'fled':
@@ -7145,6 +7360,8 @@ function formatWhisperForEvent(
           return `${prefix}所选目标已退场，请切换目标`;
         case 'sanctuary_choice_pending':
           return `${prefix}请先抉择憩息火盆方案（[1] 燃灯 / [2] 敛息 / [0] 暂留）`;
+        case 'vault_choice_pending':
+          return `${prefix}请先抉择藏器宝库方案（[1] 破印夺珍 / [2] 轻探取稳 / [0] 暂离）`;
         default:
           return null;
       }
@@ -7162,6 +7379,8 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'shrine_claimed',
   'sanctuary_entered',
   'sanctuary_resolved',
+  'vault_entered',
+  'vault_resolved',
   'fled',
   'shield_broken',
 ]);
@@ -7185,6 +7404,15 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
     ) === true
   ) {
     return '◎ 憩息火盆已启 · [1] 燃灯疗伤 / [2] 敛息镇魂 / [0]/[S]/[Esc] 暂留';
+  }
+  if (
+    state.phase === 'explore' &&
+    state.vaultMode === true &&
+    typeof state.pendingVaultId === 'string' &&
+    state.pendingVaultId.trim().length > 0 &&
+    state.dungeon.vaults?.some((v) => v.id === state.pendingVaultId && !v.opened) === true
+  ) {
+    return '◆ 藏器宝库已启 · [1] 破印夺珍 / [2] 轻探取稳 / [0]/[S]/[Esc] 暂离';
   }
   const { lastEvents, tick } = state;
   const prefix = tick > 0 ? `#${tick} ` : '';
@@ -7827,6 +8055,7 @@ function projectWithIndex(
   const codex = precomputedCodex ?? projectCodex(state, index);
   const shrineOffer = projectShrineOffer(state, index);
   const sanctuaryPrompt = projectSanctuaryPrompt(state);
+  const pendingVault = projectVaultPrompt(state, index);
 
   return {
     phase: state.phase,
@@ -7841,6 +8070,7 @@ function projectWithIndex(
     latestEventLine: formatLatestWhisper(state, index),
     ...(shrineOffer !== null ? { shrineOffer } : {}),
     ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
+    ...(pendingVault !== null ? { pendingVault } : {}),
   };
 }
 

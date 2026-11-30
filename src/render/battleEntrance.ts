@@ -1118,6 +1118,10 @@ export class BattleEntranceDirector {
       snap.hudAlpha = easeOutCubic(clamp(arriveElapsed / timings.hudFadeMs, 0, 1));
     }
 
+    // Unlock battle controls the exact millisecond the dock reaches full opacity (hudAlpha === 1)
+    // while keeping `snap.active = true` so the Round-1 banner fades out smoothly without visual pop.
+    snap.inputLocked = snap.hudAlpha < 1;
+
     if (arriveElapsed < timings.bannerInMs) {
       snap.bannerAlpha = easeOutCubic(clamp(arriveElapsed / timings.bannerInMs, 0, 1));
     } else if (arriveElapsed < timings.bannerFadeOutStartMs) {

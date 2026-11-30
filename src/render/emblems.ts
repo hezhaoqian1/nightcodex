@@ -37,6 +37,7 @@ const ROOM_MARKER_COLORS: Readonly<Record<Exclude<RoomMarker, 'none'>, string>> 
   encounter: PALETTE.foeOchre,
   relic: PALETTE.jadeBright,
   sanctuary: PALETTE.allyTeal,
+  vault: PALETTE.amberPrimary,
   exit: PALETTE.amberBright,
   boss: PALETTE.dangerCoral,
 };
@@ -672,6 +673,36 @@ export function drawRoomMarker(
         ctx.lineTo(-outerStar, 0);
         ctx.lineTo(-innerStar, -innerStar);
         ctx.closePath();
+        ctx.fill();
+        break;
+      }
+
+      case 'vault': {
+        // Sealed bronze treasure coffer: chamfered lid box, horizontal lid seam, and central jade seal diamond.
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+
+        ctx.beginPath();
+        ctx.moveTo(-0.86 * r, -0.44 * r);
+        ctx.lineTo(-0.62 * r, -0.78 * r);
+        ctx.lineTo(0.62 * r, -0.78 * r);
+        ctx.lineTo(0.86 * r, -0.44 * r);
+        ctx.lineTo(0.86 * r, 0.74 * r);
+        ctx.lineTo(-0.86 * r, 0.74 * r);
+        ctx.closePath();
+        ctx.stroke();
+
+        ctx.lineWidth = Math.max(1.2, lw * 0.85);
+        ctx.beginPath();
+        ctx.moveTo(-0.86 * r, -0.10 * r);
+        ctx.lineTo(0.86 * r, -0.10 * r);
+        ctx.stroke();
+
+        const claspColor =
+          monochrome || options?.color !== undefined ? primary : PALETTE.jadeBright;
+        ctx.fillStyle = claspColor;
+        ctx.beginPath();
+        traceDiamond(ctx, 0, -0.10 * r, 0.30 * r, 0.34 * r);
         ctx.fill();
         break;
       }

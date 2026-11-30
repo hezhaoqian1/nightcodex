@@ -193,6 +193,7 @@ const MARKER_SEAL_STYLES: Readonly<Record<ActiveRoomMarker, MarkerSealStyle>> = 
   encounter: { ringAccent: PALETTE.foeOchre },
   relic: { ringAccent: PALETTE.jadeBright },
   sanctuary: { ringAccent: PALETTE.jadeBright },
+  vault: { ringAccent: PALETTE.jadeBright, glowColor: PALETTE.amberPrimary },
   exit: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
   boss: { ringAccent: PALETTE.amberBright, glowColor: PALETTE.amberPrimary },
 };
@@ -1755,6 +1756,8 @@ function encodeMarkerCode(marker: RoomMarker): number {
       return 5;
     case 'boss':
       return 6;
+    case 'vault':
+      return 7;
     default:
       return 7;
   }
