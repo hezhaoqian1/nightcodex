@@ -91,6 +91,7 @@ export interface DungeonConfig {
   readonly isBossFloor?: boolean;
   readonly includeSanctuary?: boolean;
   readonly includeVault?: boolean;
+  readonly useFloorProfile?: boolean;
   readonly speciesPool?: readonly string[];
   readonly eliteSpeciesPool?: readonly string[];
   readonly bossSpeciesId?: string;
