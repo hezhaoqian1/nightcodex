@@ -1031,15 +1031,19 @@ function isWuXingAdvantageSave(attackerEl: string, defenderEl: string): boolean 
   return WUXING_ADVANTAGE_TARGET_SAVE[attackerEl] === defenderEl;
 }
 
+function skillCanBreakShield(skill: SkillDef): boolean {
+  const effects = skill.effects ?? [];
+  return effects.some(
+    (eff) => eff.kind === 'strip_shield' || (eff.kind === 'damage' && eff.pierceShield !== true),
+  );
+}
+
 function skillCanBreakShieldOnEnter(skillId: string): boolean {
   const skill = KNOWN_SKILLS_BY_ID.get(skillId);
   if (skill === undefined || skill.trigger !== 'on_enter') {
     return false;
   }
-  const effects = skill.effects ?? [];
-  return effects.some(
-    (eff) => eff.kind === 'strip_shield' || (eff.kind === 'damage' && eff.pierceShield !== true),
-  );
+  return skillCanBreakShield(skill);
 }
 
 function partyCanBreakShieldOnEnter(members: readonly ValidatedCreatureShape[]): boolean {
@@ -1063,23 +1067,39 @@ function skillGrantsShield(skill: SkillDef): boolean {
   );
 }
 
+function enemyHasTurn1ShieldBreakPassive(enemy: ValidatedCreatureShape): boolean {
+  for (const skillId of enemy.skillIds) {
+    const skill = KNOWN_SKILLS_BY_ID.get(skillId);
+    if (
+      skill !== undefined &&
+      (skill.trigger === 'on_enter' || skill.trigger === 'on_hit') &&
+      skillCanBreakShield(skill)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function enemyCanRegainShieldOnTurn1(
   enemy: ValidatedCreatureShape,
   allEnemies: readonly ValidatedCreatureShape[],
 ): boolean {
+  let hasOnBreakShield = false;
   for (const skillId of enemy.skillIds) {
     const skill = KNOWN_SKILLS_BY_ID.get(skillId);
     if (skill === undefined) {
       continue;
     }
-    if (
-      (skill.trigger === 'on_enter' ||
-        skill.trigger === 'on_hit' ||
-        skill.trigger === 'on_break') &&
-      skillGrantsShield(skill)
-    ) {
+    if ((skill.trigger === 'on_enter' || skill.trigger === 'on_hit') && skillGrantsShield(skill)) {
       return true;
     }
+    if (skill.trigger === 'on_break' && skillGrantsShield(skill)) {
+      hasOnBreakShield = true;
+    }
+  }
+  if (hasOnBreakShield && enemyHasTurn1ShieldBreakPassive(enemy)) {
+    return true;
   }
   for (const ally of allEnemies) {
     if (ally.uid === enemy.uid) {
@@ -1880,6 +1900,16 @@ function isValidRunStateShape(value: unknown): value is RunState {
               allowed.add(sid);
             }
           }
+          if (partyFallbackEncounterIds.size > 0 || previewPactsSucceeded > 0) {
+            for (const sid of FALLBACK_STARTER_SPECIES_IDS) {
+              allowed.add(sid);
+            }
+          }
+          if (members.length === 3 && partyFallbackEncounterIds.size > 0) {
+            for (const sid of FALLBACK_ENCOUNTER_SPECIES_IDS) {
+              allowed.add(sid);
+            }
+          }
         }
         return allowed;
       })()
@@ -2348,6 +2378,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
           (enc) =>
             !enc.resolved &&
             enc.aiState === 'idle' &&
+            ((stats['encountersAvoided'] as number) === 0 || enc.tier === 'boss') &&
             enc.pos.x === node.pos.x &&
             enc.pos.y === node.pos.y,
         )

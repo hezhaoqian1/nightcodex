@@ -194,21 +194,55 @@ function stepOntoVault(
   throw new Error('Expected walkable tile adjacent to vault');
 }
 
-function pactFallbackEncounter(seed: number): RunState {
-  const run = createRun(seed, { starterParty: [{ speciesId: 'starter_echo' }], maxFloors: 3 });
+function pactFallbackEncounter(
+  seed: number,
+  starterIds: readonly string[] = ['starter_echo'],
+  replaceSlotIndex?: number,
+): RunState {
+  const run = createRun(seed, {
+    starterParty: starterIds.map((speciesId) => ({ speciesId })),
+    maxFloors: 3,
+  });
   let cur = walkIntoEncounter(run, (e) => e.tier !== 'boss');
   // Use probe_weakness (skillIndex 1) to build weakness & pact chance, then attempt_pact.
   for (let i = 0; i < 3 && cur.phase === 'battle'; i += 1) {
     cur = step(cur, { type: 'use_skill', skillIndex: 1 });
   }
   for (let attempt = 0; attempt < 3 && cur.phase === 'battle'; attempt += 1) {
-    const next = step(cur, { type: 'attempt_pact', targetIndex: 0 });
+    const next = step(cur, {
+      type: 'attempt_pact',
+      targetIndex: 0,
+      ...(replaceSlotIndex !== undefined ? { replaceSlotIndex } : {}),
+    });
     cur = next;
     if (cur.stats.pactsSucceeded >= 1) {
       return cur;
     }
   }
   throw new Error(`Fallback pact did not succeed on seed ${String(seed)}`);
+}
+
+function pactNextFallbackEncounterInRun(
+  startState: RunState,
+  predicate: (enc: RunState['dungeon']['encounters'][number]) => boolean,
+  replaceSlotIndex?: number,
+): RunState {
+  const basePacts = startState.stats.pactsSucceeded;
+  let cur = stepIntoEncounter(startState, predicate);
+  for (let i = 0; i < 3 && cur.phase === 'battle'; i += 1) {
+    cur = step(cur, { type: 'use_skill', skillIndex: 1 });
+  }
+  for (let attempt = 0; attempt < 3 && cur.phase === 'battle'; attempt += 1) {
+    cur = step(cur, {
+      type: 'attempt_pact',
+      targetIndex: 0,
+      ...(replaceSlotIndex !== undefined ? { replaceSlotIndex } : {}),
+    });
+    if (cur.stats.pactsSucceeded > basePacts) {
+      return cur;
+    }
+  }
+  throw new Error('Second fallback pact did not succeed');
 }
 
 describe('R22 Findings 1 & 4 + mon-qa [18:11] & R23 [P1-1] Vault Hardening + mon-ui [17:14] Progression', () => {
@@ -310,6 +344,113 @@ describe('R22 Findings 1 & 4 + mon-qa [18:11] & R23 [P1-1] Vault Hardening + mon
       const storageReplaced = new MemoryStorage();
       writeHashValidRun(storageReplaced, replacedRun);
       expect(loadRunSave(storageReplaced).status).toBe('ok');
+
+      // 1e. Real step(): 3-starter fallback run -> pact wild_* replacing bench starter_ember -> save/load + restart save/load
+      let threeStarterPacted: RunState | null = null;
+      for (let seed = 2; seed <= 60; seed += 1) {
+        try {
+          const candidate = pactFallbackEncounter(
+            seed,
+            ['starter_echo', 'starter_corrode', 'starter_ember'],
+            2,
+          );
+          if (
+            candidate.phase === 'explore' &&
+            candidate.party.members.length === 3 &&
+            !candidate.party.members.some((m) => m.speciesId === 'starter_ember')
+          ) {
+            threeStarterPacted = candidate;
+            break;
+          }
+        } catch {
+          // Try next seed
+        }
+      }
+      expect(threeStarterPacted).not.toBeNull();
+      const post3Starter = threeStarterPacted!;
+      const firstWildId = post3Starter.party.members[2]!.speciesId;
+      expect(firstWildId).toMatch(/^wild_/);
+      expect(post3Starter.codex.entries['starter_ember']?.pactedCount).toBeGreaterThanOrEqual(1);
+      expect(post3Starter.party.members.some((m) => m.speciesId === 'starter_ember')).toBe(false);
+
+      const storage3Starter = new MemoryStorage();
+      expect(saveRunState(post3Starter, storage3Starter, () => 1796500004000).ok).toBe(true);
+      const loaded3Starter = loadRunSave(storage3Starter);
+      expect(loaded3Starter.status, '3-starter replaced bench starter save/load').toBe('ok');
+      if (loaded3Starter.status === 'ok') {
+        expect(stateHash(loaded3Starter.data.state)).toBe(stateHash(post3Starter));
+      }
+
+      const restarted3Starter = step(post3Starter, { type: 'restart', seed: 303 });
+      expect(restarted3Starter.stats.pactsSucceeded).toBe(0);
+      expect(restarted3Starter.codex.entries['starter_ember']?.pactedCount).toBeGreaterThanOrEqual(1);
+      const storage3StarterRestart = new MemoryStorage();
+      expect(saveRunState(restarted3Starter, storage3StarterRestart, () => 1796500005000).ok).toBe(true);
+      const loaded3StarterRestart = loadRunSave(storage3StarterRestart);
+      expect(loaded3StarterRestart.status, '3-starter replaced starter post-restart save/load').toBe('ok');
+      if (loaded3StarterRestart.status === 'ok') {
+        expect(stateHash(loaded3StarterRestart.data.state)).toBe(stateHash(restarted3Starter));
+      }
+
+      // 1f. Real step(): full-party wild_* replacement (replace firstWildId with a different wild_*) + restart save/load
+      let afterWildReplacement: RunState | null = null;
+      let searchFloor = post3Starter;
+      for (let floorTry = 0; floorTry < 2 && afterWildReplacement === null; floorTry += 1) {
+        const diffEncs = searchFloor.dungeon.encounters.filter(
+          (e) => !e.resolved && e.tier !== 'boss' && e.speciesId !== firstWildId,
+        );
+        for (const enc of diffEncs) {
+          try {
+            const nextState = pactNextFallbackEncounterInRun(
+              searchFloor,
+              (e) => e.id === enc.id,
+              2,
+            );
+            if (
+              nextState.phase === 'explore' &&
+              nextState.party.members.length === 3 &&
+              !nextState.party.members.some((m) => m.speciesId === firstWildId)
+            ) {
+              afterWildReplacement = nextState;
+              break;
+            }
+          } catch {
+            // Try next encounter
+          }
+        }
+        if (afterWildReplacement === null && searchFloor.floor < searchFloor.maxFloors) {
+          searchFloor = descendToFloor(searchFloor, searchFloor.floor + 1);
+        }
+      }
+      expect(afterWildReplacement).not.toBeNull();
+      const postWildReplace = afterWildReplacement!;
+      const secondWildId = postWildReplace.party.members[2]!.speciesId;
+      expect(secondWildId).toMatch(/^wild_/);
+      expect(secondWildId).not.toBe(firstWildId);
+      expect(postWildReplace.codex.entries[firstWildId]?.pactedCount).toBeGreaterThanOrEqual(1);
+      expect(postWildReplace.codex.entries['starter_ember']?.pactedCount).toBeGreaterThanOrEqual(1);
+
+      const restartedWildReplace = step(postWildReplace, { type: 'restart', seed: 404 });
+      expect(restartedWildReplace.stats.pactsSucceeded).toBe(0);
+      expect(restartedWildReplace.stats.newlyPactedSpeciesIds).toEqual([]);
+      expect(restartedWildReplace.party.members).toHaveLength(3);
+      expect(restartedWildReplace.party.members.some((m) => m.speciesId === firstWildId)).toBe(false);
+      expect(restartedWildReplace.codex.entries[firstWildId]?.pactedCount).toBeGreaterThanOrEqual(1);
+
+      const storageWildReplaceRestart = new MemoryStorage();
+      expect(
+        saveRunState(restartedWildReplace, storageWildReplaceRestart, () => 1796500006000).ok,
+      ).toBe(true);
+      const loadedWildReplaceRestart = loadRunSave(storageWildReplaceRestart);
+      expect(
+        loadedWildReplaceRestart.status,
+        'full-party replaced wild_* post-restart save/load',
+      ).toBe('ok');
+      if (loadedWildReplaceRestart.status === 'ok') {
+        expect(stateHash(loadedWildReplaceRestart.data.state)).toBe(
+          stateHash(restartedWildReplace),
+        );
+      }
     });
 
     it('still rejects mixed [real, wild_*] / [real, starter_*] smuggling, non-empty fallback skills/affixes, forged wild_* in content-pack runs, and unpacted codex inflation', () => {
@@ -547,7 +688,54 @@ describe('R22 Findings 1 & 4 + mon-qa [18:11] & R23 [P1-1] Vault Hardening + mon
         expect(stateHash(loaded.data.state)).toBe(stateHash(bossBattle));
       }
 
-      // Also verify Turn-1 on_break shield regain (`seal_shatter_mark` on `seal_inscribe` boss) is accepted
+      // Real step()-generated Turn-1 on_enter shield regain (`seal_edict` with `seal_decree`):
+      // `ember_forge` (`ember_quench` on_enter strip_shield 10) breaks `seal_edict`'s starting shield, then
+      // `seal_edict`'s own `on_enter` `seal_decree` restores shield > 0 on Turn 1!
+      const edictPack: ContentPack = {
+        ...CONTENT_PACK,
+        encounters: [
+          {
+            floorMin: 1,
+            floorMax: 5,
+            speciesId: 'seal_edict',
+            weight: 100,
+            tier: 'common',
+            enemySlots: [
+              {
+                speciesId: 'seal_edict',
+                row: 'front',
+                levelScaleBp: 2500,
+              },
+            ],
+          },
+          ...CONTENT_PACK.encounters.filter((e) => e.tier === 'boss'),
+        ],
+      };
+      const edictStart = createRun(77442, {
+        starterParty: [{ speciesId: 'ember_forge' }],
+        maxFloors: 3,
+        content: edictPack,
+      });
+      const edictBattle = stepIntoEncounter(edictStart, (e) => e.tier !== 'boss', edictPack);
+      expect(edictBattle.phase).toBe('battle');
+      const eb = edictBattle.battle!;
+      const edictEnemy = eb.enemies.find((e) => e.speciesId === 'seal_edict')!;
+      expect(eb.turn).toBe(1);
+      expect(eb.enemyShieldBroken).toBe(true);
+      expect(eb.brokenEnemyUids).toContain(edictEnemy.uid);
+      expect(edictEnemy.shield).toBeGreaterThan(0);
+
+      const storageEdict = new MemoryStorage();
+      expect(saveRunState(edictBattle, storageEdict, () => 1796500011000).ok).toBe(true);
+      const loadedEdict = loadRunSave(storageEdict);
+      expect(loadedEdict.status, 'real Turn-1 seal_edict on_enter shield regain save/load').toBe('ok');
+      if (loadedEdict.status === 'ok') {
+        expect(stateHash(loadedEdict.data.state)).toBe(stateHash(edictBattle));
+      }
+
+      // Anti-tamper control 0 (RedTeam Blocker 3): `seal_inscribe` has `seal_shatter_mark` (`on_break`),
+      // which triggers ONLY on the ATTACKER — `seal_inscribe` has NO `on_enter`/`on_hit` shield-breaking
+      // passive, so it can NEVER trigger `on_break` to regain shield on Turn 1 -> MUST BE REJECTED!
       const inscribeSpec = CONTENT_PACK.species.find((s) => s.id === 'seal_inscribe')!;
       expect(inscribeSpec.skillIds).toContain('seal_shatter_mark');
       const inscribeBossState: RunState = {
@@ -589,7 +777,13 @@ describe('R22 Findings 1 & 4 + mon-qa [18:11] & R23 [P1-1] Vault Hardening + mon
       };
       const storageInscribe = new MemoryStorage();
       writeHashValidRun(storageInscribe, inscribeBossState);
-      expect(loadRunSave(storageInscribe).status).toBe('ok');
+      expect(
+        loadRunSave(storageInscribe),
+        'seal_inscribe on_break without Turn-1 shield-break passive MUST be rejected',
+      ).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
 
       // Anti-tamper control 1: Enemy with NO Turn-1 shield-regain path (`seal_script` — no on_enter/on_hit/on_break shield)
       // forging Turn-1 brokenEnemyUids with shield > 0 MUST STILL BE REJECTED!
@@ -776,6 +970,86 @@ describe('R22 Findings 1 & 4 + mon-qa [18:11] & R23 [P1-1] Vault Hardening + mon
         'chasing encounter on vault tile when player elsewhere',
       ).toBe('ok');
 
+      // --- Legitimate Control B2 (RedTeam Blocker 2): real step() chasing non-boss encounter steps onto vault.pos -> battle -> flee -> calmed to idle on vault.pos! ---
+      const { width: f2W, height: f2H, tiles: f2Tiles } = floor2.dungeon;
+      let fleePlayerPos: { readonly x: number; readonly y: number } | null = null;
+      let fleeEncStartPos: { readonly x: number; readonly y: number } | null = null;
+      for (const axis of [
+        { dx: 1, dy: 0 },
+        { dx: 0, dy: 1 },
+      ]) {
+        const pA = { x: vault0.pos.x + axis.dx, y: vault0.pos.y + axis.dy };
+        const pB = { x: vault0.pos.x - axis.dx, y: vault0.pos.y - axis.dy };
+        if (
+          pA.x >= 0 &&
+          pA.x < f2W &&
+          pA.y >= 0 &&
+          pA.y < f2H &&
+          pB.x >= 0 &&
+          pB.x < f2W &&
+          pB.y >= 0 &&
+          pB.y < f2H &&
+          f2Tiles[pA.y * f2W + pA.x] !== 'wall' &&
+          f2Tiles[pB.y * f2W + pB.x] !== 'wall'
+        ) {
+          fleePlayerPos = pA;
+          fleeEncStartPos = pB;
+          break;
+        }
+      }
+      expect(fleePlayerPos).not.toBeNull();
+      expect(fleeEncStartPos).not.toBeNull();
+
+      const fleeVisible = [...floor2.dungeon.visible];
+      const fleeExplored = [...floor2.dungeon.explored];
+      fleeVisible[fleePlayerPos!.y * f2W + fleePlayerPos!.x] = true;
+      fleeExplored[fleePlayerPos!.y * f2W + fleePlayerPos!.x] = true;
+      const stagedChaser: RunState = {
+        ...floor2,
+        dungeon: {
+          ...floor2.dungeon,
+          playerPos: fleePlayerPos!,
+          visible: fleeVisible,
+          explored: fleeExplored,
+          encounters: floor2.dungeon.encounters.map((e, idx) =>
+            idx === 0
+              ? {
+                  ...e,
+                  pos: fleeEncStartPos!,
+                  tier: 'common' as const,
+                  aiState: 'chasing' as const,
+                  resolved: false,
+                }
+              : { ...e, resolved: true },
+          ),
+        },
+      };
+      // Wait 1: chasing encounter steps 1 tile from fleeEncStartPos onto vault0.pos
+      const chaserOnVault = step(stagedChaser, { type: 'wait' }, CONTENT_PACK);
+      expect(chaserOnVault.phase).toBe('explore');
+      expect(chaserOnVault.dungeon.encounters[0]!.pos).toEqual(vault0.pos);
+      expect(chaserOnVault.dungeon.encounters[0]!.aiState).toBe('chasing');
+      // Wait 2: chasing encounter on vault0.pos (distance 1) engages battle
+      const battleFromVault = step(chaserOnVault, { type: 'wait' }, CONTENT_PACK);
+      expect(battleFromVault.phase).toBe('battle');
+      // Flee: encounter on vault0.pos is calmed back to aiState: 'idle' and stats.encountersAvoided increments!
+      const fledFromVault = step(battleFromVault, { type: 'flee' }, CONTENT_PACK);
+      expect(fledFromVault.phase).toBe('explore');
+      expect(fledFromVault.stats.encountersAvoided).toBeGreaterThanOrEqual(1);
+      expect(fledFromVault.dungeon.encounters[0]!.pos).toEqual(vault0.pos);
+      expect(fledFromVault.dungeon.encounters[0]!.aiState).toBe('idle');
+      expect(fledFromVault.dungeon.encounters[0]!.resolved).toBe(false);
+
+      const storagePostFleeOnVault = new MemoryStorage();
+      expect(saveRunState(fledFromVault, storagePostFleeOnVault, () => 1796500019000).ok).toBe(true);
+      const loadedPostFlee = loadRunSave(storagePostFleeOnVault);
+      expect(loadedPostFlee.status, 'post-flee idle non-boss encounter on vault.pos save/load').toBe(
+        'ok',
+      );
+      if (loadedPostFlee.status === 'ok') {
+        expect(stateHash(loadedPostFlee.data.state)).toBe(stateHash(fledFromVault));
+      }
+
       // --- Legitimate Control C: real fallback-heal skim & plunder (healed set, relicId undefined) ---
       const allRelicsHeld = CONTENT_PACK.relics.map((r) => ({
         id: r.id,
@@ -855,7 +1129,7 @@ describe('R22 Findings 1 & 4 + mon-qa [18:11] & R23 [P1-1] Vault Hardening + mon
             },
           },
         },
-        // Gap 2: VaultNode overlapping an unresolved 'idle' encounter
+        // Gap 2: VaultNode overlapping an unresolved 'idle' encounter (encountersAvoided === 0)
         {
           label: 'Gap 2: VaultNode overlapping unresolved idle encounter',
           state: {
@@ -865,6 +1139,29 @@ describe('R22 Findings 1 & 4 + mon-qa [18:11] & R23 [P1-1] Vault Hardening + mon
               encounters: floor2.dungeon.encounters.map((e, idx) =>
                 idx === 0
                   ? { ...e, pos: { ...vault0.pos }, aiState: 'idle' as const, resolved: false }
+                  : e,
+              ),
+            },
+          },
+        },
+        // Gap 2b (RedTeam Blocker 2): unresolved 'idle' BOSS overlapping vault.pos MUST STILL BE REJECTED even when encountersAvoided > 0!
+        {
+          label: 'Gap 2b: VaultNode overlapping unresolved idle boss even with encountersAvoided > 0',
+          state: {
+            ...fledFromVault,
+            dungeon: {
+              ...fledFromVault.dungeon,
+              isBossFloor: true,
+              stairsUnlocked: false,
+              encounters: fledFromVault.dungeon.encounters.map((e, idx) =>
+                idx === 0
+                  ? {
+                      ...e,
+                      pos: { ...vault0.pos },
+                      tier: 'boss' as const,
+                      aiState: 'idle' as const,
+                      resolved: false,
+                    }
                   : e,
               ),
             },
