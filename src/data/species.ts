@@ -149,7 +149,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'uncommon',
     role: 'support',
     preferredRow: 'back',
-    stats: { hp: 96, atk: 14, def: 13, spd: 15 },
+    stats: { hp: 102, atk: 15, def: 13, spd: 15 },
     startingShield: 10,
     skillIds: ['echo_ripple', 'echo_lullaby', 'uni_night_tide'],
     weaknessNote: '惧土行封井（1.35倍）；攻击力低迷且缺少独立终结手段，队友折损后陷入残局单挑会彻底失去压制力。',
@@ -228,8 +228,8 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'rare',
     role: 'striker',
     preferredRow: 'front',
-    stats: { hp: 114, atk: 23, def: 12, spd: 8 },
-    startingShield: 10,
+    stats: { hp: 120, atk: 24, def: 12, spd: 8 },
+    startingShield: 12,
     skillIds: ['ember_kindle', 'ember_furnace', 'ember_pyre'],
     weaknessNote: '惧木行破窑（1.35倍）；全谱垫底速度（速度 8）、陶壳护甲平平且自损极重，既怕先手控杀，也极易在结契战中因火力过猛一击误杀。',
     weaknessTags: ['wood_weak', 'low_spd', 'low_def', 'self_damage', 'overkill_risk'],
@@ -242,7 +242,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '盘卧荒山古龙窑深处的陶壳炽兽，腹内封存千年窑火；寻常慢步蓄势，一旦掀盖开窑便穿盾焚尽前排，连自身陶壳亦随热浪震裂。',
     playstyleTip:
-      '两回合掀阵的穿盾重焰核心：开场自带 10 盾缓冲，血线充裕时直按 [K]「开窑焚夜」自损 11% 气血轰出 30 点无视护盾土伤、挂 2 层「易伤」并一口蓄满 3 层「薪火」，下回合无缝按 [L]「薪尽爆燃」焚尽敌全阵；血线偏低或需无损蓄薪时，改按无耗 [J]「挑灯引薪」火伤自愈 8 血并蓄 2 层薪火。速度 8 极慢且火力凶猛，想结契目标时切记提前收手防误杀。',
+      '两回合掀阵的穿盾重焰核心：开场自带 12 盾缓冲，血线充裕时直按 [K]「开窑焚夜」自损 11% 气血轰出 30 点无视护盾土伤、挂 2 层「易伤」并一口蓄满 3 层「薪火」，下回合无缝按 [L]「薪尽爆燃」焚尽敌全阵；血线偏低或需无损蓄薪时，改按无耗 [J]「挑灯引薪」火伤自愈 8 血并蓄 2 层薪火。速度 8 极慢且火力凶猛，想结契目标时切记提前收手防误杀。',
   },
   // ==================== 扩充 12 种夜兽 ====================
   {
@@ -290,10 +290,10 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'rare',
     role: 'debuff',
     preferredRow: 'back',
-    stats: { hp: 90, atk: 21, def: 9, spd: 17 },
+    stats: { hp: 96, atk: 21, def: 10, spd: 17 },
     skillIds: ['corrode_haze', 'corrode_sulfur', 'corrode_seep'],
-    weaknessNote: '惧水行涤瘴（1.35倍）；本体无初始护盾且甲脆（气血 90 / 防御 9），虽能凭 速度 17 抢先布瘴并借「夜露暗侵」保层引爆，一旦遭水行克制或越排狙击便极难撑过两合。',
-    weaknessTags: ['water_weak', 'low_hp', 'low_def', 'backline_fragile'],
+    weaknessNote: '惧水行涤瘴（1.35倍）；本体无初始护盾且甲脆（气血 96 / 防御 10），虽能凭 速度 17 抢先布瘴并借「夜露暗侵」保层引爆，一旦遭水行克制或越排狙击便极难撑过两合。',
+    weaknessTags: ['water_weak', 'low_def', 'backline_fragile'],
     baseBondRate: 0.22,
     baseHostility: 45,
     bondCondition: {
@@ -303,7 +303,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '栖息于废丹炉烟道深处的赤灰瘴兽，吐息挟带灼喉硫烟，先以冷雾焦瘴漫蚀全阵，再一举引燃腐毒。',
     playstyleTip:
-      '高速全阵铺瘴与火蚀转弱爆发手：凭 速度 17 先手按 [J]「焦瘴侵阵」给敌全阵叠蚀攒能，主战回合末「夜露暗侵」再自动补全阵 1 层腐蚀对冲衰减；蓄满 1 充能且全阵蚀层叠起后按 [K]「硫烟燃蚀」一口引爆全阵腐蚀转化为至多 3 层「虚弱」并附「易伤」。血甲偏薄（气血 90 / 防御 9），严防敌方水行或越排狙杀。',
+      '高速全阵铺瘴与火蚀转弱爆发手：凭 速度 17 先手按 [J]「焦瘴侵阵」给敌全阵叠蚀攒能，主战回合末「夜露暗侵」再自动补全阵 1 层腐蚀对冲衰减；蓄满 1 充能且全阵蚀层叠起后按 [K]「硫烟燃蚀」一口引爆全阵腐蚀转化为至多 3 层「虚弱」并附「易伤」。血甲偏薄（气血 96 / 防御 10），严防敌方水行或越排狙杀。',
   },
   {
     id: 'seal_ink',
@@ -332,15 +332,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'controller',
     preferredRow: 'back',
     stats: { hp: 96, atk: 18, def: 11, spd: 16 },
-    startingShield: 8,
+    startingShield: 12,
     skillIds: ['seal_vine', 'seal_chisel', 'uni_jade_bolt'],
-    weaknessNote: '护甲偏薄（防御 11）且开场 8 盾破后难续，惧金行琢玉（1.35倍）；虽擅以木行藤印克制土行重盾并锁能控场，但极怕金行爆发直切后排。',
+    weaknessNote: '护甲偏薄（防御 11）且开场 12 盾破后难续，惧金行琢玉（1.35倍）；虽擅以木行藤印克制土行重盾并锁能控场，但极怕金行爆发直切后排。',
     weaknessTags: ['metal_weak', 'low_def', 'backline_fragile'],
     baseBondRate: 0.34,
     baseHostility: 30,
     lore: '由古墓青玉圭与缠碑老藤共生所化的清冷灵兽，玉片相击如冷磬，擅以藤篆拆盾锁能。',
     playstyleTip:
-      '木行拆盾兼越排控场的刻印多面手：开场自带 8 点护盾，面对土行厚盾前排先按 [J]「藤篆缠石」剥 12 盾并落 2 层「印记」，下回合直接按 [K]「玉圭裂篆」清印爆发、转化至多 3 层「虚弱」并锁能；遇棘手敌方后排时改按 [L]「青竹截脉」越排挂「封能」与 2 层「易伤」配合队友集火。盾薄惧金行，勿久留前线吃重击。',
+      '木行拆盾兼越排控场的刻印多面手：开场自带 12 点护盾，面对土行厚盾前排先按 [J]「藤篆缠石」剥 12 盾并落 2 层「印记」，下回合直接按 [K]「玉圭裂篆」清印爆发、转化至多 3 层「虚弱」并锁能；遇棘手敌方后排时改按 [L]「青竹截脉」越排挂「封能」与 2 层「易伤」配合队友集火。盾薄惧金行，勿久留前线吃重击。',
   },
   {
     id: 'seal_edict',
@@ -411,8 +411,9 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'controller',
     preferredRow: 'front',
     stats: { hp: 104, atk: 15, def: 15, spd: 10 },
+    startingShield: 4,
     skillIds: ['echo_surge', 'echo_undertow', 'uni_tide_calm'],
-    weaknessNote: '惧土行筑堤（1.35倍）；攻低速缓，擅长凭厚躯与潮鸣控场拖入余响节奏，但面对土行重击与高爆发速杀时难抢先机。',
+    weaknessNote: '惧土行筑堤（1.35倍）；攻低速缓，开场 4 盾破后擅长凭厚躯与潮鸣控场拖入余响节奏，但面对土行重击与高爆发速杀时难抢先机。',
     weaknessTags: ['earth_weak', 'low_atk', 'low_spd', 'low_burst'],
     baseBondRate: 0.22,
     baseHostility: 40,
@@ -423,7 +424,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '蛰伏古渡沉钟与暗潮石洞中的螺壳水兽，潮汐起落间涌动低频共鸣，以韧躯镇守前排并借潮音控场安抚。',
     playstyleTip:
-      '幽鸣阵的韧躯前排与全阵锁能手：顶在前排按 [J]「暗汐低鸣」叠 7 盾与 2 层「回声」兼攒充能，真身受击扣血还会自动触发「潮息返韵」自愈 6 血、降 8 怒并反挂回声；蓄满 2 充能按 [K]「潮音镇息」全阵留层转「虚弱」、挂 2 层「封能」并降 12 怒，顺势打开 [P] 结契口。忌对土行重击硬扛。',
+      '幽鸣阵的韧躯前排与全阵锁能手：开场 4 盾顶在前排，按 [J]「暗汐低鸣」群扫全阵各叠 2 层「回声」并自凝 9 盾兼攒充能，真身受击扣血还会自动触发「潮息返韵」自愈 6 血、降 8 怒并反挂回声；蓄满 2 充能按 [K]「潮音镇息」全阵留层转「虚弱」、挂 2 层「封能」并降 12 怒，顺势打开 [P] 结契口。忌对土行重击硬扛。',
   },
   {
     id: 'ember_pine',
@@ -470,7 +471,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'rare',
     role: 'bruiser',
     preferredRow: 'front',
-    stats: { hp: 116, atk: 19, def: 11, spd: 8 },
+    stats: { hp: 122, atk: 19, def: 11, spd: 8 },
     startingShield: 12,
     skillIds: ['ember_kindle', 'ember_molten', 'ember_stoke'],
     weaknessNote: '惧火行熔铜（1.35倍）；行动迟缓（速度 8）且褪盾后铜躯护甲平平，依赖慢热蓄薪与熔铜崩炉，最怕火行高伤融甲与先手封能打断。',
@@ -586,7 +587,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 30,
     lore: '栖于断栏水榭深潭的菱花古鉴夜兽，寒面微澜照见敌踪，受击反拓冷印并以倒映波光敛伤。',
     playstyleTip:
-      '以伤换印的前排缠斗手：真身受击触「鉴影反印」反落 2 印回 1 充能，随即按 [K]「镜渊倒印」按印打伤、仅耗 1 层留印减速并自愈 8 血；缺能时按 [J]「泼墨落印」叠 2 印降 10 怒。惧土行爆发与封能断循环。',
+      '以伤换印的前排缠斗手：真身受击触「鉴影反印」反落 2 印回 1 充能，随即按 [K]「镜渊倒印」按印打伤、仅耗 1 层留印减速并自愈 10 血；缺能时按 [J]「泼墨落印」叠 2 印降 10 怒。惧土行爆发与封能断循环。',
   },
   {
     id: 'seal_brand',
@@ -699,16 +700,16 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'uncommon',
     role: 'breaker',
     preferredRow: 'front',
-    stats: { hp: 92, atk: 17, def: 12, spd: 13 },
-    startingShield: 6,
+    stats: { hp: 94, atk: 17, def: 12, spd: 13 },
+    startingShield: 7,
     skillIds: ['ember_kindle', 'ember_slag', 'ember_quench'],
-    weaknessNote: '前排开场仅 6 盾且身板偏薄（气血 92），破壁技又须自损气血，惧火行炙铁（1.35倍）；控血失衡时难承火攻反打。',
+    weaknessNote: '前排开场仅 7 盾且身板偏薄（气血 94），破壁技又须自损气血，惧火行炙铁（1.35倍）；控血失衡时难承火攻反打。',
     weaknessTags: ['fire_weak', 'low_def', 'self_damage', 'frontline_fragile'],
     baseBondRate: 0.32,
     baseHostility: 36,
     lore: '凝生于荒废铸坊淬水槽与冷铁范模间的锋脊金兽，落地铁浪淬裂敌盾，肋间余铁常留微焰续燃不熄。',
     playstyleTip:
-      '无惧封能的破盾留薪前锋：开场 6 盾，首发或换入触「淬火入阵」免费剥 10 盾、蓄 1 薪挂 2 易伤；按 [J]「挑灯引薪」无损回 8 血叠 2 薪后，按 [K]「余铁续焰」自损 10% 血剥 12 盾、自凝 5 盾并借全薪转至多 3 层「虚弱」（仅耗 1 薪）。薄盾惧火。',
+      '无惧封能的破盾留薪前锋：开场 7 盾，首发或换入触「淬火入阵」免费剥 10 盾、蓄 1 薪挂 2 易伤；按 [J]「挑灯引薪」无损回 8 血叠 2 薪后，按 [K]「余铁续焰」自损 10% 血剥 12 盾、自凝 5 盾并借全薪转至多 3 层「虚弱」（仅耗 1 薪）。薄盾惧火。',
   },
   {
     id: 'ember_beacon',
@@ -718,10 +719,10 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'rare',
     role: 'controller',
     preferredRow: 'back',
-    stats: { hp: 90, atk: 22, def: 10, spd: 16 },
-    startingShield: 16,
+    stats: { hp: 90, atk: 23, def: 10, spd: 16 },
+    startingShield: 20,
     skillIds: ['ember_signal', 'ember_smoke', 'uni_cinder_thrust'],
-    weaknessNote: '血甲偏薄（气血 90 / 防御 10）且缺自愈，开场 16 盾难抗久耗，极倚 2 充能锁场，惧水行熄烽（1.35倍）与先手封能。',
+    weaknessNote: '血甲偏薄（气血 90 / 防御 10）且缺自愈，开场 20 盾难抗久耗，极倚 2 充能锁场，惧水行熄烽（1.35倍）与先手封能。',
     weaknessTags: ['water_weak', 'low_hp', 'low_def', 'backline_fragile', 'control_weak'],
     baseBondRate: 0.2,
     baseHostility: 48,
@@ -732,7 +733,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '悬翼守望荒关断烽台的赤羽古兽，冠顶烽笼长燃不息；疾掠后排举烽蓄焰，倾薪纵烟间便锁断全阵蓄势。',
     playstyleTip:
-      '高速后排锁能核：开场 16 盾，起手按 [J]「举烽传烟」群灼攒能叠 2 薪，满 2 充能按 [K]「狼烟锁关」燃薪扫阵，附 2 层「封能」（回合末 -1 层，后手亦稳锁次轮充能）与虚弱；遇厚盾按 [L]「残火穿锋」穿盾挂易伤。血薄惧水。',
+      '高速后排锁能核：开场 20 盾，起手按 [J]「举烽传烟」群灼攒能叠 2 薪，满 2 充能按 [K]「狼烟锁关」燃薪扫阵，附 2 层「封能」（回合末 -1 层，后手亦稳锁次轮充能）与虚弱；遇厚盾按 [L]「残火穿锋」穿盾挂易伤。血薄惧水。',
   },
 
   // =========================================================================
@@ -797,7 +798,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '废城颓垣与荒井冷泥聚生之厚甲石兽，碎砖暗渗黑露，站定前阵便令敌群渐失气力。',
     playstyleTip:
-      '蚀渊前排保蚀壁：开场 14 盾，主战回合末触发「夜露暗侵」全阵补 1 蚀抵衰减；先按 [J]「墟砾压蚀」补 7 盾叠 2 蚀降 6 怒攒能，满 1 充能按 [K]「颓墟倾蚀」群震借蚀化盾（每层 +6 盾、留蚀不清空），全阵压 1 弱开结契口。忌吃木行拆盾穿盾。',
+      '蚀渊前排保蚀壁：开场 14 盾，主战回合末触发「夜露暗侵」全阵补 1 蚀抵衰减；先按 [J]「墟砾压蚀」群扫补 9 盾、全阵叠 1 蚀降 6 怒攒能，满 1 充能按 [K]「颓墟倾蚀」群震借蚀化盾（每层 +6 盾、留蚀不清空），全阵压 1 弱开结契口。忌吃木行拆盾穿盾。',
   },
 
   // --- 刻印族 Batch 4B (+3: fire C, metal U, water R) ---
@@ -860,7 +861,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '冰封于荒祠寒泉碑阴的霜纹水兽，袖拂清冽冰篆凝壁护持同阵，令沸腾杀意随霜气渐熄。',
     playstyleTip:
-      '团盾保契核：开场 20 盾，[J]「凝霜落篆」补 7 盾落 2 印降 6 怒攒能；1 充能按 [K]「霜箓护阵」零伤为全队含待命凝 22 盾回 8 血，敌全阵 2 印降 12 怒；[L]「夜泉敛气」2 封能 1 弱。忌土破盾。',
+      '团盾保契核：开场 20 盾，[J]「凝霜落篆」补 7 盾落 2 印降 6 怒攒能；1 充能按 [K]「霜箓护阵」零伤为全队含待命凝 24 盾，向敌全阵落 2 印压 1 虚弱并降 12 怒；[L]「夜泉敛气」2 封能 1 弱。忌土破盾。',
   },
 
   // --- 幽鸣族 Batch 4B (+3: water C, wood U, fire R) ---
