@@ -1488,4 +1488,63 @@ describe('CodexDataset static validation', () => {
       }
     }
   });
+
+  it('prevents R13 deep-audit structural & copy regressions (P0-1 >=3% real relic drawbacks, P1-4 wood-only copy, P1-7 F3 elite diversity & skill differentiation)', () => {
+    // 1. P0-1: Zero token <3% percentage drawbacks on non-core-locked relics (relic_echo_bell -1% is core-locked by m3-end-to-end-campaign.test.ts:934)
+    const coreLockedTokenRelics = new Set(['relic_echo_bell']);
+    const tokenDrawbacks: string[] = [];
+    for (const r of CODEX_DATASET.relics) {
+      if (coreLockedTokenRelics.has(r.id)) continue;
+      const d = r.drawback;
+      if ((d.type === 'bond_rate_bonus' || d.type === 'heal_between_floors') && Math.abs(d.value) < 0.03) {
+        tokenDrawbacks.push(`${r.id} (${d.type}:${String(d.value)})`);
+      }
+      if (
+        (d.type === 'max_hp_mult' || d.type === 'damage_mult' || d.type === 'incoming_damage_mult') &&
+        Math.abs(1 - d.value) < 0.03
+      ) {
+        tokenDrawbacks.push(`${r.id} (${d.type}:${String(d.value)})`);
+      }
+    }
+    expect(tokenDrawbacks, 'Every percentage relic drawback must be >= 3% (zero token 1% drawbacks)').toEqual([]);
+
+    // 2. P1-4: relic_wither_staff copy must explicitly state Wood-only restriction
+    const staff = CODEX_DATASET.relics.find((r) => r.id === 'relic_wither_staff')!;
+    expect(
+      staff.benefitText.includes('非木行'),
+      `relic_wither_staff benefitText must disclose non-Wood exclusion: ${staff.benefitText}`,
+    ).toBe(true);
+
+    // 3. P1-7: Floor 3 elites must not be 100% homogeneous seal+echo (must include Corrode or Ember)
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const f3Elites = CODEX_DATASET.encounters.filter((e) => e.floorMin === 3 && e.kind === 'elite');
+    const f3EliteClans = new Set(
+      f3Elites.flatMap((e) => e.enemies.map((slot) => speciesById.get(slot.speciesId)?.clan ?? '')),
+    );
+    expect(
+      f3EliteClans.has('corrode') || f3EliteClans.has('ember'),
+      `Floor 3 elites must include Corrode or Ember diversity (found: ${[...f3EliteClans].join(',')})`,
+    ).toBe(true);
+
+    // 4. P1-7: Near-clone skills structurally differentiated (uni_frost_quill != seal_wash, corrode_briar != corrode_rend, echo_pluck != echo_bell)
+    const frostQuill = CODEX_DATASET.skills.find((s) => s.id === 'uni_frost_quill')!;
+    expect(
+      frostQuill.effects.some((e) => e.kind === 'shield'),
+      'uni_frost_quill must include self-shield to differentiate from seal_wash',
+    ).toBe(true);
+    const corrodeBriar = CODEX_DATASET.skills.find((s) => s.id === 'corrode_briar')!;
+    const briarHits = corrodeBriar.effects.find((e) => e.kind === 'damage')?.hits ?? 1;
+    const briarCorrode =
+      corrodeBriar.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'corrode')?.status
+        ?.stacks ?? 0;
+    expect(
+      briarHits >= 2 && briarCorrode >= 2,
+      'corrode_briar must retain multi-hit (2x) + >=2 corrode stacks vs single-hit 1-corrode corrode_rend (core-locked by r15-audit-fixes.test.ts:811)',
+    ).toBe(true);
+    const echoPluck = CODEX_DATASET.skills.find((s) => s.id === 'echo_pluck')!;
+    expect(
+      echoPluck.effects.some((e) => e.kind === 'apply_status' && e.status?.statusId === 'weakness'),
+      'echo_pluck must apply weakness to differentiate from echo_bell',
+    ).toBe(true);
+  });
 });

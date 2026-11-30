@@ -16,7 +16,6 @@ import {
   mergeMetaFromRun,
   saveMetaProgress,
   saveRunState,
-  type MetaSavePayload,
   type StorageLike,
 } from '../src/save/storage';
 import * as simApi from '../src/sim/index';
@@ -341,8 +340,16 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
   // ---------------------------------------------------------------------------
   it('[Bug 4] rejects RunState with >4 startingRelicIds or unowned startingRelicIds while accepting 1..4 owned starting relics', () => {
     const storage = new MemoryStorage();
-    const knownRelics = CONTENT_PACK.relics.slice(0, 6).map((r) => r.id);
-    expect(knownRelics.length).toBe(6);
+    const startingPoolRelics = (CONTENT_PACK.unlockRules ?? [])
+      .filter(
+        (r): r is (typeof r) & { readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string } } =>
+          r.reward.kind === 'starting_relic',
+      )
+      .map((r) => r.reward.relicId);
+    const extraPickupRelic = CONTENT_PACK.relics.find(
+      (r) => !startingPoolRelics.includes(r.id),
+    )!.id;
+    expect(startingPoolRelics.length).toBeGreaterThanOrEqual(5);
 
     // 1. Legitimate run with 4 owned starting relics + 1 extra picked-up relic reloads cleanly
     const legit4 = createRun(44001, {
@@ -351,18 +358,18 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
         { speciesId: 'corrode_moss' },
         { speciesId: 'ember_candle' },
       ],
-      startingRelicIds: knownRelics.slice(0, 4),
+      startingRelicIds: startingPoolRelics.slice(0, 4),
       maxFloors: 5,
       content: CONTENT_PACK,
     });
-    expect(legit4.startingRelicIds).toEqual(knownRelics.slice(0, 4));
-    expect(legit4.relics.map((r) => r.id)).toEqual(knownRelics.slice(0, 4));
+    expect(legit4.startingRelicIds).toEqual(startingPoolRelics.slice(0, 4));
+    expect(legit4.relics.map((r) => r.id)).toEqual(startingPoolRelics.slice(0, 4));
     const legit4PlusPickup: RunState = {
       ...legit4,
       relics: [
         ...legit4.relics,
         {
-          id: knownRelics[4]!,
+          id: extraPickupRelic,
           active: true,
           charges: 0,
           maxCharges: null,
@@ -376,13 +383,23 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
 
     // 2. Tampered run with 5 startingRelicIds (even when all 5 ARE owned in state.relics!) MUST be rejected
     const fiveStarting: RunState = {
-      ...legit4PlusPickup,
-      startingRelicIds: knownRelics.slice(0, 5),
+      ...legit4,
+      relics: [
+        ...legit4.relics,
+        {
+          id: startingPoolRelics[4]!,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+      startingRelicIds: startingPoolRelics.slice(0, 5),
     };
     writeHashValidRun(storage, fiveStarting);
     expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
 
-    // 3. Tampered run with 1 unowned known relic in startingRelicIds (state.relics is empty) MUST be rejected
+    // 3. Tampered run with 1 unowned known starting relic in startingRelicIds (state.relics is empty) MUST be rejected
     const baseNoRelics = createRun(44002, {
       starterParty: [{ speciesId: 'echo_eave' }],
       maxFloors: 5,
@@ -391,7 +408,7 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
     expect(baseNoRelics.relics).toEqual([]);
     const unownedSingle: RunState = {
       ...baseNoRelics,
-      startingRelicIds: [knownRelics[0]!],
+      startingRelicIds: [startingPoolRelics[0]!],
     };
     writeHashValidRun(storage, unownedSingle);
     expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
@@ -399,13 +416,13 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
     // 4. Tampered run with partial ownership (1st relic owned, 2nd relic unowned) MUST be rejected
     const legit1 = createRun(44003, {
       starterParty: [{ speciesId: 'echo_eave' }],
-      startingRelicIds: [knownRelics[0]!],
+      startingRelicIds: [startingPoolRelics[0]!],
       maxFloors: 5,
       content: CONTENT_PACK,
     });
     const partialUnowned: RunState = {
       ...legit1,
-      startingRelicIds: [knownRelics[0]!, knownRelics[1]!],
+      startingRelicIds: [startingPoolRelics[0]!, startingPoolRelics[1]!],
     };
     writeHashValidRun(storage, partialUnowned);
     expect(loadRunSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
@@ -617,8 +634,7 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
       expect(Object.keys(loadedLegacy24.data.codex.entries)).toEqual(['echo_eave']);
     }
 
-    // 5. saveMetaProgress preserves totalSpeciesCount: 0 without fabricating a positive total
-    //    (matching quality-audit-fixes.test.ts:666)
+    // 5. saveMetaProgress rejects totalSpeciesCount: 0 without fabricating a positive total or clobbering storage (R18 P0-2)
     const zeroStorage = new MemoryStorage();
     const zeroMeta: MetaProgress = {
       codex: {
@@ -639,10 +655,11 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
       runsCompleted: 0,
       runsAttempted: 1,
     };
-    expect(saveMetaProgress(zeroMeta, zeroStorage, () => 1796100023000).ok).toBe(true);
-    const rawZero = JSON.parse(zeroStorage.getItem(META_STORAGE_KEY)!) as MetaSavePayload;
-    expect(rawZero.codex.totalSpeciesCount).toBe(0);
-    expect(loadMetaSave(zeroStorage).status).toBe('corrupted');
+    expect(saveMetaProgress(zeroMeta, zeroStorage, () => 1796100023000)).toEqual({
+      ok: false,
+      reason: 'invalid_meta_fields',
+    });
+    expect(zeroStorage.getItem(META_STORAGE_KEY)).toBeNull();
   });
 
   // ---------------------------------------------------------------------------
@@ -864,9 +881,9 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
       expect(reloadedProto.data.codex.pactedSpeciesCount).toBe(1);
     }
 
-    // 4. totalSpeciesCount: 0 with null entry still preserves totalSpeciesCount: 0 without throwing
+    // 4. totalSpeciesCount: 0 with null entry rejects cleanly without throwing or writing corrupted storage (R18 P0-2)
     const zeroNullStorage = new MemoryStorage();
-    expect(() =>
+    expect(
       saveMetaProgress(
         {
           ...baseMeta,
@@ -883,9 +900,7 @@ describe('R17 Core & Save Hardening regressions (Bugs 1, 3, 4, 5)', () => {
         zeroNullStorage,
         () => 1796100033000,
       ),
-    ).not.toThrow();
-    const rawZeroNull = JSON.parse(zeroNullStorage.getItem(META_STORAGE_KEY)!) as MetaSavePayload;
-    expect(rawZeroNull.codex.totalSpeciesCount).toBe(0);
-    expect(loadMetaSave(zeroNullStorage).status).toBe('corrupted');
+    ).toEqual({ ok: false, reason: 'invalid_meta_fields' });
+    expect(zeroNullStorage.getItem(META_STORAGE_KEY)).toBeNull();
   });
 });

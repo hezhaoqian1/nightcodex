@@ -529,14 +529,14 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
   },
   {
     id: 'enc_f3_elite_brand_sheng',
-    name: '赤烙笙律',
+    name: '赤烙瘴影',
     floorMin: 3,
     floorMax: 3,
     kind: 'elite',
     weight: 20,
     enemies: [
       { speciesId: 'seal_brand', row: 'front', levelScale: 0.58, extraShield: 5 },
-      { speciesId: 'echo_sheng', row: 'back', levelScale: 0.5, extraShield: 2 },
+      { speciesId: 'corrode_fume', row: 'back', levelScale: 0.5, extraShield: 2 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
