@@ -1057,7 +1057,7 @@ function recordSpeciesPacted(
         }
       : {
           speciesId: existing.speciesId,
-          seenCount: Math.max(1, existing.seenCount),
+          seenCount: Math.max(existing.seenCount, existing.pactedCount + 1),
           pactedCount: existing.pactedCount + 1,
           discoveredAffixes: hasAddedAffixes
             ? mergeCodexAffixList(existing.discoveredAffixes, discoveredAffixes)
