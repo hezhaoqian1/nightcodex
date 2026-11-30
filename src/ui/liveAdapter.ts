@@ -7621,12 +7621,47 @@ function projectSettlement(
   };
 }
 
+function computeUncoveredPartyCodexKey(
+  members: readonly CreatureInstance[],
+  codexEntries: RunState['codex']['entries'],
+  index: ContentIndex,
+): string {
+  let key = '';
+  let seen: Set<string> | null = null;
+  for (let i = 0; i < members.length; i += 1) {
+    const member = members[i];
+    if (member === undefined) continue;
+    const speciesId = member.speciesId;
+    if (
+      index.speciesById.has(speciesId) ||
+      Object.prototype.hasOwnProperty.call(codexEntries, speciesId)
+    ) {
+      continue;
+    }
+    if (seen === null) {
+      seen = new Set<string>();
+    } else if (seen.has(speciesId)) {
+      continue;
+    }
+    seen.add(speciesId);
+    const affixes = member.affixes;
+    let affixPart = `${affixes.length}:`;
+    for (let j = 0; j < affixes.length; j += 1) {
+      const affixId = affixes[j] ?? '';
+      affixPart += `${affixId.length}:${affixId},`;
+    }
+    key += `${speciesId.length}:${speciesId}|${member.clan}|${member.element}|${affixPart};`;
+  }
+  return key;
+}
+
 function projectWithIndex(
   state: RunState,
   index: ContentIndex,
   audioMuted: boolean,
   selectedTargetIndex?: number,
   precomputedDungeon?: DungeonView,
+  precomputedCodex?: CodexView,
 ): UiViewModel {
   const battleEnemies = state.phase === 'battle' ? (state.battle?.enemies ?? []) : [];
   const livingBattleEnemies = battleEnemies.filter(
@@ -7672,7 +7707,7 @@ function projectWithIndex(
       selectedEnemyForSwitch,
     ),
   );
-  const codex = projectCodex(state, index);
+  const codex = precomputedCodex ?? projectCodex(state, index);
   const shrineOffer = projectShrineOffer(state, index);
   const sanctuaryPrompt = projectSanctuaryPrompt(state);
 
@@ -7712,7 +7747,8 @@ export function createLiveViewModelSource(
   getState: () => RunState,
   options?: LiveAdapterOptions,
 ): UiViewModelSource {
-  const index = buildContentIndex(options?.content);
+  let lastContentRef: ContentPack | undefined = options?.content;
+  let index = buildContentIndex(lastContentRef);
   let lastDungeonRef: RunState['dungeon'] | null = null;
   let lastFloor = -1;
   let lastMaxFloors = -1;
@@ -7720,10 +7756,25 @@ export function createLiveViewModelSource(
   let lastSteps = -1;
   let cachedDungeonView: DungeonView | null = null;
 
+  let lastCodexRef: RunState['codex'] | null = null;
+  let lastCodexEntriesRef: RunState['codex']['entries'] | null = null;
+  let lastCodexPactedCount = -1;
+  let lastCodexTotalCount = -1;
+  let lastCodexGlobalBonusBp = -1;
+  let lastCodexPartyMembersRef: RunState['party']['members'] | null = null;
+  let lastUncoveredPartyCodexKey = '';
+  let cachedCodexView: CodexView | null = null;
+
   return Object.freeze({
     mode: 'live' as const,
     getSnapshot(): UiViewModel {
       const state = getState();
+      const currentContent = options?.content;
+      if (currentContent !== lastContentRef) {
+        lastContentRef = currentContent;
+        index = buildContentIndex(currentContent);
+        cachedCodexView = null;
+      }
       if (
         cachedDungeonView === null ||
         state.dungeon !== lastDungeonRef ||
@@ -7739,12 +7790,50 @@ export function createLiveViewModelSource(
         lastSteps = state.stats.stepsTaken;
         cachedDungeonView = projectDungeon(state);
       }
+
+      const codex = state.codex;
+      const partyMembers = state.party.members;
+      let codexDirty =
+        cachedCodexView === null ||
+        codex !== lastCodexRef ||
+        codex.entries !== lastCodexEntriesRef ||
+        !Object.is(codex.pactedSpeciesCount, lastCodexPactedCount) ||
+        !Object.is(codex.totalSpeciesCount, lastCodexTotalCount) ||
+        !Object.is(codex.globalBonusBp, lastCodexGlobalBonusBp);
+
+      let nextUncoveredPartyKey = lastUncoveredPartyCodexKey;
+      if (codexDirty || partyMembers !== lastCodexPartyMembersRef) {
+        nextUncoveredPartyKey = computeUncoveredPartyCodexKey(
+          partyMembers,
+          codex.entries,
+          index,
+        );
+        if (!codexDirty && nextUncoveredPartyKey !== lastUncoveredPartyCodexKey) {
+          codexDirty = true;
+        } else if (!codexDirty) {
+          lastCodexPartyMembersRef = partyMembers;
+        }
+      }
+
+      if (cachedCodexView === null || codexDirty) {
+        const nextCodexView = projectCodex(state, index);
+        lastCodexRef = codex;
+        lastCodexEntriesRef = codex.entries;
+        lastCodexPactedCount = codex.pactedSpeciesCount;
+        lastCodexTotalCount = codex.totalSpeciesCount;
+        lastCodexGlobalBonusBp = codex.globalBonusBp;
+        lastCodexPartyMembersRef = partyMembers;
+        lastUncoveredPartyCodexKey = nextUncoveredPartyKey;
+        cachedCodexView = nextCodexView;
+      }
+
       return projectWithIndex(
         state,
         index,
         options?.getAudioMuted?.() ?? false,
         options?.getSelectedTargetIndex?.(),
         cachedDungeonView,
+        cachedCodexView,
       );
     },
   });
