@@ -67,6 +67,12 @@ const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
 const MINIMAP_SURVEY_AMBER_STROKE = withAlpha(PALETTE.amberPrimary, 0.45);
 const MINIMAP_PLAYER_HALO_FILL = withAlpha(PALETTE.amberPrimary, 0.28);
 const MINIMAP_PLAYER_BEACON_STROKE = withAlpha(PALETTE.amberBright, 0.32);
+const MINIMAP_WALL_VISIBLE_STROKE = PALETTE.textMuted;
+const MINIMAP_WALL_EXPLORED_STROKE = withAlpha(PALETTE.borderStrong, 0.92);
+const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.22);
+const MINIMAP_CHASING_HALO_FILL = withAlpha(PALETTE.foeOchre, 0.28);
+
+let minimapWalkableGridScratch = new Uint8Array(0);
 
 const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
 const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可三选一启封';
@@ -377,8 +383,14 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   // Sumi-ink architectural viewport corner brackets, cardinal survey ticks & grid border
   drawMinimapSurveyFrame(ctx, minimapW, minimapH, offsetX, offsetY, gridW, gridH);
 
-  // Pre-index walkable state so wall-to-floor boundary strokes render cleanly even at cellSize = 4
-  const walkableGrid = new Uint8Array(cols * rows);
+  // Pre-index walkable state into a reusable scratch grid (zero per-redraw Uint8Array churn)
+  const totalCells = cols * rows;
+  if (minimapWalkableGridScratch.length < totalCells) {
+    minimapWalkableGridScratch = new Uint8Array(totalCells);
+  } else {
+    minimapWalkableGridScratch.fill(0, 0, totalCells);
+  }
+  const walkableGrid = minimapWalkableGridScratch;
   for (const cell of dungeon.cells) {
     if (
       !Number.isFinite(cell.x) ||
@@ -395,6 +407,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     }
   }
 
+  let hasMarkers = false;
   for (const cell of dungeon.cells) {
     if (
       !Number.isFinite(cell.x) ||
@@ -430,74 +443,115 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     ctx.fillRect(px, py, cellSize, cellSize);
 
     if (cell.fog === 'visible' && cell.hasLantern) {
-      ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.22);
+      ctx.fillStyle = MINIMAP_LANTERN_TINT_FILL;
       ctx.fillRect(px, py, cellSize, cellSize);
     }
 
-    // Crisp wall-to-floor perimeter boundary lines (>= 3.0:1) even on dense 28x28 live floors
-    const isVis = cell.fog === 'visible';
-    const x = cell.x;
-    const y = cell.y;
-    const nWalk = y > 0 && walkableGrid[(y - 1) * cols + x] !== 0;
-    const sWalk = y + 1 < rows && walkableGrid[(y + 1) * cols + x] !== 0;
-    const wWalk = x > 0 && walkableGrid[y * cols + (x - 1)] !== 0;
-    const eWalk = x + 1 < cols && walkableGrid[y * cols + (x + 1)] !== 0;
-    if (!nWalk || !sWalk || !wWalk || !eWalk) {
-      ctx.strokeStyle = isVis
-        ? PALETTE.textMuted
-        : withAlpha(PALETTE.borderStrong, 0.92);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      if (!nWalk) {
-        ctx.moveTo(px, py + 0.5);
-        ctx.lineTo(px + cellSize, py + 0.5);
+    if (cell.marker !== 'none') {
+      hasMarkers = true;
+    }
+  }
+
+  // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
+  // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
+  const strokeWallFogLayer = (targetFog: 1 | 2, strokeStyle: string): void => {
+    let started = false;
+    for (let y = 0; y < rows; y += 1) {
+      const rowOffset = y * cols;
+      const py = offsetY + y * cellSize;
+      for (let x = 0; x < cols; x += 1) {
+        if (walkableGrid[rowOffset + x] !== targetFog) {
+          continue;
+        }
+        const nWalk = y > 0 && walkableGrid[rowOffset - cols + x] !== 0;
+        const sWalk = y + 1 < rows && walkableGrid[rowOffset + cols + x] !== 0;
+        const wWalk = x > 0 && walkableGrid[rowOffset + x - 1] !== 0;
+        const eWalk = x + 1 < cols && walkableGrid[rowOffset + x + 1] !== 0;
+        if (nWalk && sWalk && wWalk && eWalk) {
+          continue;
+        }
+        if (!started) {
+          started = true;
+          ctx.strokeStyle = strokeStyle;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+        }
+        const px = offsetX + x * cellSize;
+        if (!nWalk) {
+          ctx.moveTo(px, py + 0.5);
+          ctx.lineTo(px + cellSize, py + 0.5);
+        }
+        if (!sWalk) {
+          ctx.moveTo(px, py + cellSize - 0.5);
+          ctx.lineTo(px + cellSize, py + cellSize - 0.5);
+        }
+        if (!wWalk) {
+          ctx.moveTo(px + 0.5, py);
+          ctx.lineTo(px + 0.5, py + cellSize);
+        }
+        if (!eWalk) {
+          ctx.moveTo(px + cellSize - 0.5, py);
+          ctx.lineTo(px + cellSize - 0.5, py + cellSize);
+        }
       }
-      if (!sWalk) {
-        ctx.moveTo(px, py + cellSize - 0.5);
-        ctx.lineTo(px + cellSize, py + cellSize - 0.5);
-      }
-      if (!wWalk) {
-        ctx.moveTo(px + 0.5, py);
-        ctx.lineTo(px + 0.5, py + cellSize);
-      }
-      if (!eWalk) {
-        ctx.moveTo(px + cellSize - 0.5, py);
-        ctx.lineTo(px + cellSize - 0.5, py + cellSize);
-      }
+    }
+    if (started) {
       ctx.stroke();
     }
+  };
+  strokeWallFogLayer(1, MINIMAP_WALL_EXPLORED_STROKE);
+  strokeWallFogLayer(2, MINIMAP_WALL_VISIBLE_STROKE);
 
-    if (cell.marker !== 'none') {
+  if (hasMarkers) {
+    for (const cell of dungeon.cells) {
+      if (
+        cell.marker === 'none' ||
+        cell.fog === 'hidden' ||
+        !cell.walkable ||
+        !Number.isFinite(cell.x) ||
+        !Number.isFinite(cell.y) ||
+        cell.x < 0 ||
+        cell.x >= cols ||
+        cell.y < 0 ||
+        cell.y >= rows
+      ) {
+        continue;
+      }
+      const px = offsetX + cell.x * cellSize;
+      const py = offsetY + cell.y * cellSize;
       const cx = px + cellSize / 2;
       const cy = py + cellSize / 2;
       const markerSize = Math.min(Math.max(7, cellSize * 1.6), 14);
       ctx.save();
-      if (cell.fog === 'explored' && cell.marker === 'encounter') {
-        ctx.globalAlpha = 0.86;
-        const rimR = markerSize * 0.48;
-        ctx.strokeStyle = PALETTE.inkDeep;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy - rimR);
-        ctx.lineTo(cx + rimR, cy);
-        ctx.lineTo(cx, cy + rimR);
-        ctx.lineTo(cx - rimR, cy);
-        ctx.closePath();
-        ctx.stroke();
+      try {
+        if (cell.fog === 'explored' && cell.marker === 'encounter') {
+          ctx.globalAlpha = 0.86;
+          const rimR = markerSize * 0.48;
+          ctx.strokeStyle = PALETTE.inkDeep;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - rimR);
+          ctx.lineTo(cx + rimR, cy);
+          ctx.lineTo(cx, cy + rimR);
+          ctx.lineTo(cx - rimR, cy);
+          ctx.closePath();
+          ctx.stroke();
+        }
+        if (cell.chasing === true && cell.fog === 'visible') {
+          ctx.fillStyle = MINIMAP_CHASING_HALO_FILL;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(4.5, markerSize * 0.68), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = PALETTE.amberBright;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(4.2, markerSize * 0.62), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
+      } finally {
+        ctx.restore();
       }
-      if (cell.chasing === true && cell.fog === 'visible') {
-        ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.28);
-        ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(4.5, markerSize * 0.68), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = PALETTE.amberBright;
-        ctx.lineWidth = 1.25;
-        ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(4.2, markerSize * 0.62), 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
-      ctx.restore();
     }
   }
 
@@ -739,6 +793,56 @@ function clearPartySlotEotBadge(slot: PartySlotRefs): void {
   slot.eotBadge.textContent = '';
   slot.eotBadge.title = '';
   slot.eotBadge.className = 'nc-eot-badge nc-num';
+}
+
+function computePartySlotSignature(unit: UnitView | undefined, index: number): string {
+  if (!unit) {
+    return `empty\u001f${index}`;
+  }
+  const safeHp = safeInt(unit.hp, 0);
+  const safeMaxHp = safeInt(unit.maxHp, 1);
+  const safeShield = safeInt(unit.shield, 0);
+  const safeCharge = safeInt(unit.charge, 0);
+  const safeMaxCharge = unit.maxCharge !== null ? safeInt(unit.maxCharge, 1) : -1;
+
+  let affixSig = '';
+  for (let i = 0; i < unit.affixes.length; i += 1) {
+    const a = unit.affixes[i]!;
+    affixSig += `\u001e${a.id}\u001d${a.polarity}\u001d${a.name}\u001d${a.summary}`;
+  }
+
+  const fc = unit.switchForecast;
+  const fcSig = fc
+    ? `${fc.matchup}\u001d${fc.badgeTone ?? ''}\u001d${fc.lethalRisk ? 1 : 0}\u001d${fc.highRisk ? 1 : 0}\u001d${fc.badgeLabel ?? ''}\u001d${fc.tooltip}`
+    : '';
+
+  const eot = unit.eotWarning;
+  const eotSig = eot
+    ? `${eot.totalDamage}\u001d${eot.lethalRisk ? 1 : 0}\u001d${eot.badgeLabel}\u001d${eot.tooltip}`
+    : '';
+
+  let statusSig = '';
+  const statuses = unit.statuses;
+  if (statuses !== undefined) {
+    for (let i = 0; i < statuses.length; i += 1) {
+      const st = statuses[i]!;
+      const stacks = Number.isFinite(st.stacks) ? Math.floor(st.stacks) : 0;
+      const duration = Number.isFinite(st.duration) ? Math.floor(st.duration) : 0;
+      statusSig += `\u001e${st.id}\u001d${st.tone}\u001d${st.shortLabel}\u001d${stacks}\u001d${duration}`;
+    }
+  }
+
+  const tel = unit.clanTelemetry;
+  const telSig = tel
+    ? `${tel.corrodeDefShred}\u001d${tel.corrodeEotDamage}\u001d${tel.sealSlow}\u001d${Number.isFinite(tel.emberBonusPct) ? Math.floor(tel.emberBonusPct) : 0}`
+    : '';
+
+  return (
+    `${index}\u001f${unit.instanceId}\u001f${unit.speciesId}\u001f${unit.name}\u001f${unit.clan}\u001f${unit.element}\u001f${unit.row}` +
+    `\u001f${unit.isActive ? 1 : 0}\u001f${unit.isBoss ? 1 : 0}` +
+    `\u001f${safeHp}/${safeMaxHp}+${safeShield}\u001f${safeCharge}/${safeMaxCharge}` +
+    `\u001f${affixSig}\u001f${fcSig}\u001f${eotSig}\u001f${statusSig}\u001f${telSig}`
+  );
 }
 
 function updatePartySlot(slot: PartySlotRefs, unit: UnitView | undefined, index: number): void {
@@ -1262,6 +1366,7 @@ export function mountHud(
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
   let lastRenderedRelicPopoverId: string | null = null;
+  const lastPartySlotSigs: string[] = Array.from({ length: PARTY_SLOT_COUNT }, () => '');
 
   const root = createEl('div', 'nc-hud');
   root.setAttribute('aria-label', '夜谱常驻状态栏');
@@ -2974,12 +3079,19 @@ export function mountHud(
       }
     }
 
-    // Party 3 fixed slots
+    // Party 3 fixed slots (per-slot signature memoization skips redundant DOM writes when unchanged)
     for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
       const slot = partySlots[i];
-      if (slot) {
-        updatePartySlot(slot, vm.party[i], i);
+      if (!slot) {
+        continue;
       }
+      const unit = vm.party[i];
+      const nextSlotSig = computePartySlotSignature(unit, i);
+      if (lastPartySlotSigs[i] === nextSlotSig) {
+        continue;
+      }
+      lastPartySlotSigs[i] = nextSlotSig;
+      updatePartySlot(slot, unit, i);
     }
 
     // Relics
@@ -3085,6 +3197,7 @@ export function mountHud(
     lastFloorTelemetrySignature = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;
+    lastPartySlotSigs.fill('');
     currentRelics = [];
     currentActiveSkills = [];
     releaseCanvas(minimapCanvas);

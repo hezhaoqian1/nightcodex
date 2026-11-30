@@ -869,8 +869,13 @@ describe('R28 Settlement Overlay: Staggered Card Flip, "叮" Banner & Return-to-
     ]);
     expect(reducedUnlocks).toEqual([3]);
 
-    // Unrelated update while open must NOT re-trigger onCardReveal or onUnlockHighlight
-    overlay.update(makeRichSettlement({ turnsElapsed: 99 }), codex, false, { reducedMotion: true });
+    // Unrelated presentation update on the same run while open must NOT re-trigger onCardReveal or onUnlockHighlight
+    overlay.update(
+      makeRichSettlement({ nextTargetHint: '第 2 层追寻未录夜兽' }),
+      codex,
+      false,
+      { reducedMotion: true },
+    );
     expect(reducedReveals).toHaveLength(3);
     expect(reducedUnlocks).toEqual([3]);
     expect(vi.getTimerCount()).toBe(0);

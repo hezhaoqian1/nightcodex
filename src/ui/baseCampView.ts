@@ -182,6 +182,13 @@ function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
+function bpToTenths(bp: number): number {
+  if (!Number.isFinite(bp) || bp <= 0) {
+    return 0;
+  }
+  return Math.round(Math.min(1000, bp) / 10);
+}
+
 function formatBonusPctNumber(pct: number): string {
   if (!Number.isFinite(pct) || pct <= 0) {
     return '0';
@@ -553,7 +560,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
   ) {
     effectiveBp = Math.min(1000, Math.floor((codexBoundCount * 1000) / codexTotalSpecies));
   }
-  const globalBonusPct = Math.floor(effectiveBp / 10) / 10;
+  const globalBonusPct = bpToTenths(effectiveBp) / 10;
   const formattedBonusPct = formatBonusPctNumber(globalBonusPct);
   const globalBonusSummary =
     globalBonusPct > 0
@@ -896,9 +903,18 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
       0,
       input.previousCodexBoundCount ?? boundAfter - newlyBoundBeasts.length,
     );
-    const bpAfter = Math.min(1000, Math.floor(meta.codex.globalBonusBp ?? 0));
-    const bpBefore = Math.min(1000, Math.floor((boundBefore * 1000) / totalSpecies));
-    const deltaTenths = Math.max(0, Math.floor(bpAfter / 10) - Math.floor(bpBefore / 10));
+    const rawBpAfter = meta.codex.globalBonusBp;
+    const bpAfter =
+      typeof rawBpAfter === 'number' && Number.isFinite(rawBpAfter)
+        ? Math.max(0, Math.min(1000, Math.floor(rawBpAfter)))
+        : Math.min(1000, Math.floor((boundAfter * 1000) / totalSpecies));
+    const bpBefore =
+      boundBefore >= boundAfter
+        ? bpAfter
+        : Math.min(bpAfter, Math.min(1000, Math.floor((boundBefore * 1000) / totalSpecies)));
+    const afterTenths = bpToTenths(bpAfter);
+    const beforeTenths = bpToTenths(bpBefore);
+    const deltaTenths = Math.max(0, afterTenths - beforeTenths);
     const bonusDeltaLabel =
       deltaTenths > 0 ? `+${formatBonusPctNumber(deltaTenths / 10)}%` : null;
 
@@ -920,7 +936,7 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
       codexBoundBefore: boundBefore,
       codexBoundAfter: boundAfter,
       codexTotal: totalSpecies,
-      bonusPctAfter: Math.floor(bpAfter / 10) / 10,
+      bonusPctAfter: afterTenths / 10,
       bonusDeltaLabel,
       unlockNotices,
     };

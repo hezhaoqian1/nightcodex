@@ -312,7 +312,7 @@ export function mountPactReplaceModal(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (!openState || destroyed || currentRequest === null) {
+    if (!openState || destroyed || currentRequest === null || event.defaultPrevented) {
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -324,7 +324,8 @@ export function mountPactReplaceModal(
 
     if (code === 'Escape' || key === 'Escape') {
       event.preventDefault();
-      event.stopPropagation();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       if (!event.repeat) {
         cancelModal();
       }
@@ -341,7 +342,8 @@ export function mountPactReplaceModal(
     }
     if (digitSlot >= 0) {
       event.preventDefault();
-      event.stopPropagation();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       if (!event.repeat) {
         confirmSlot(digitSlot);
       }
@@ -350,7 +352,8 @@ export function mountPactReplaceModal(
 
     if (code === 'KeyP' || key === 'p' || key === 'P') {
       event.preventDefault();
-      event.stopPropagation();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       if (!event.repeat && effectiveRecommendedSlot >= 0) {
         confirmSlot(effectiveRecommendedSlot);
       }
@@ -367,7 +370,8 @@ export function mountPactReplaceModal(
 
     if (code === 'Enter' || code === 'NumpadEnter' || key === 'Enter') {
       event.preventDefault();
-      event.stopPropagation();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       if (event.repeat) {
         return;
       }
@@ -397,7 +401,8 @@ export function mountPactReplaceModal(
         return;
       }
       event.preventDefault();
-      event.stopPropagation();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       return;
     }
 
@@ -405,6 +410,8 @@ export function mountPactReplaceModal(
       const focusables = getFocusableButtons();
       if (focusables.length === 0) {
         event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         card.focus();
         return;
       }
@@ -417,10 +424,14 @@ export function mountPactReplaceModal(
       if (event.shiftKey) {
         if (activeIdx <= 0) {
           event.preventDefault();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
           last.focus();
         }
       } else if (activeIdx === -1 || activeIdx >= focusables.length - 1) {
         event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         first.focus();
       }
       return;
@@ -437,7 +448,8 @@ export function mountPactReplaceModal(
       key === 'ArrowDown'
     ) {
       event.preventDefault();
-      event.stopPropagation();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       const focusables = getFocusableButtons();
       if (focusables.length === 0) {
         return;

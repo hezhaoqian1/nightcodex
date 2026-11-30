@@ -235,6 +235,8 @@ export function mountShrineOfferModal(
       const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         dialog.focus?.();
         return;
       }
@@ -249,16 +251,16 @@ export function mountShrineOfferModal(
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
           last.focus?.();
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         first.focus?.();
       }
-      return;
-    }
-
-    if (event.repeat) {
       return;
     }
 
@@ -266,19 +268,28 @@ export function mountShrineOfferModal(
     if ((code === 'Digit1' || code === 'Numpad1' || key === '1') && optionCount >= 1) {
       event.preventDefault();
       event.stopPropagation?.();
-      callbacks.onPick(0);
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        callbacks.onPick(0);
+      }
       return;
     }
     if ((code === 'Digit2' || code === 'Numpad2' || key === '2') && optionCount >= 2) {
       event.preventDefault();
       event.stopPropagation?.();
-      callbacks.onPick(1);
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        callbacks.onPick(1);
+      }
       return;
     }
     if ((code === 'Digit3' || code === 'Numpad3' || key === '3') && optionCount >= 3) {
       event.preventDefault();
       event.stopPropagation?.();
-      callbacks.onPick(2);
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        callbacks.onPick(2);
+      }
       return;
     }
     if (
@@ -293,7 +304,10 @@ export function mountShrineOfferModal(
     ) {
       event.preventDefault();
       event.stopPropagation?.();
-      callbacks.onSkip();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        callbacks.onSkip();
+      }
     }
   };
 

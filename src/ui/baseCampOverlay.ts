@@ -147,6 +147,67 @@ function clearElementChildren(el: HTMLElement): void {
   }
 }
 
+function detachNode(node: Element): void {
+  if (typeof node.remove === 'function') {
+    node.remove();
+  } else if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
+    node.parentNode.removeChild(node);
+  }
+}
+
+function moveNodeToParent(parent: HTMLElement, child: HTMLElement): void {
+  if (child.parentNode !== null && child.parentNode !== parent) {
+    detachNode(child);
+  } else if (child.parentNode === parent) {
+    detachNode(child);
+  }
+  parent.appendChild(child);
+}
+
+function reconcileChildren(parent: HTMLElement, desired: readonly HTMLElement[]): void {
+  const current = parent.children;
+  if (current.length === desired.length) {
+    let exactMatch = true;
+    for (let i = 0; i < desired.length; i += 1) {
+      if (current[i] !== desired[i]) {
+        exactMatch = false;
+        break;
+      }
+    }
+    if (exactMatch) {
+      return;
+    }
+  }
+
+  const desiredSet = new Set<Element>(desired);
+  for (let i = parent.children.length - 1; i >= 0; i -= 1) {
+    const child = parent.children[i];
+    if (child && !desiredSet.has(child)) {
+      detachNode(child);
+    }
+  }
+
+  let prefixLen = 0;
+  while (
+    prefixLen < desired.length &&
+    prefixLen < parent.children.length &&
+    parent.children[prefixLen] === desired[prefixLen]
+  ) {
+    prefixLen += 1;
+  }
+  if (prefixLen === desired.length && parent.children.length === desired.length) {
+    return;
+  }
+
+  for (let i = prefixLen; i < desired.length; i += 1) {
+    const node = desired[i]!;
+    if (node.parentNode === parent) {
+      detachNode(node);
+    }
+    parent.appendChild(node);
+  }
+}
+
 function safeInt(value: number, min = 0, fallback = min): number {
   if (!Number.isFinite(value)) {
     return fallback;
@@ -389,6 +450,37 @@ interface HarvestCardHandle {
   revealed: boolean;
 }
 
+interface LockedRosterCardEntry {
+  readonly kind: 'locked';
+  readonly speciesId: string;
+  readonly el: HTMLDivElement;
+  readonly habitatEl: HTMLSpanElement;
+  readonly portraitCanvas: HTMLCanvasElement;
+  portraitKey: string;
+  readonly nameEl: HTMLElement;
+  readonly metaEl: HTMLSpanElement;
+  readonly lockBox: HTMLDivElement;
+  readonly lockTextEl: HTMLSpanElement;
+  lockProgressEl: HTMLSpanElement | null;
+}
+
+interface InteractiveRosterCardEntry {
+  readonly kind: 'interactive';
+  readonly speciesId: string;
+  readonly el: HTMLButtonElement;
+  readonly badgeEl: HTMLSpanElement;
+  readonly habitatEl: HTMLSpanElement;
+  readonly portraitCanvas: HTMLCanvasElement;
+  portraitKey: string;
+  readonly nameEl: HTMLElement;
+  readonly metaEl: HTMLSpanElement;
+  readonly statsEl: HTMLSpanElement;
+  readonly actionHintEl: HTMLDivElement;
+  readonly dispose: () => void;
+}
+
+type CachedRosterCardEntry = LockedRosterCardEntry | InteractiveRosterCardEntry;
+
 /**
  * Mounts the accessible Base Camp (归灯据点) overlay into `container` (initially hidden).
  */
@@ -409,8 +501,10 @@ export function mountBaseCampOverlay(
   let lastRosterSignature: string | null = null;
 
   const harvestCanvases: HTMLCanvasElement[] = [];
-  const squadCanvases: HTMLCanvasElement[] = [];
-  const rosterCanvases: HTMLCanvasElement[] = [];
+  const squadPortraitCache = new Map<string, HTMLCanvasElement>();
+  const squadEmblemCache = new Map<string, HTMLCanvasElement>();
+  const rosterCardCache = new Map<string, CachedRosterCardEntry>();
+  let emptyRosterEl: HTMLDivElement | null = null;
 
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   let harvestCards: HarvestCardHandle[] = [];
@@ -420,13 +514,84 @@ export function mountBaseCampOverlay(
   const dynamicCleanupFns: Array<() => void> = [];
   const squadCleanupFns: Array<() => void> = [];
   const loadoutCleanupFns: Array<() => void> = [];
-  const rosterCleanupFns: Array<() => void> = [];
 
   function runCleanup(list: Array<() => void>): void {
     for (const fn of list) {
       fn();
     }
     list.length = 0;
+  }
+
+  function clearSquadCaches(): void {
+    for (const canvas of squadPortraitCache.values()) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    squadPortraitCache.clear();
+    for (const canvas of squadEmblemCache.values()) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    squadEmblemCache.clear();
+  }
+
+  function disposeRosterCardEntry(entry: CachedRosterCardEntry): void {
+    if (entry.kind === 'interactive') {
+      entry.dispose();
+    }
+    entry.portraitCanvas.width = 0;
+    entry.portraitCanvas.height = 0;
+  }
+
+  function clearRosterCardCache(): void {
+    for (const entry of rosterCardCache.values()) {
+      disposeRosterCardEntry(entry);
+    }
+    rosterCardCache.clear();
+    emptyRosterEl = null;
+  }
+
+  function getCachedSquadPortrait(member: BaseCampStarterOptionView): HTMLCanvasElement {
+    const dpr = getHiDpiRatio();
+    const stateKey = `${member.clan}:${member.element}:${member.rarity}:unlocked:${dpr}`;
+    const cacheKey = `${SQUAD_PORTRAIT_CSS_SIZE}:${member.speciesId}:${stateKey}`;
+    const existing = squadPortraitCache.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+    const canvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-slot-portrait');
+    drawStarterPortrait(canvas, member, SQUAD_PORTRAIT_CSS_SIZE, false);
+    squadPortraitCache.set(cacheKey, canvas);
+    return canvas;
+  }
+
+  function getCachedSquadClanEmblem(clan: ClanId, occurrenceIndex: number): HTMLCanvasElement {
+    const dpr = getHiDpiRatio();
+    const cacheKey = `clan:${clan}:${occurrenceIndex}:${dpr}`;
+    const existing = squadEmblemCache.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+    const canvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
+    drawMiniClan(canvas, clan);
+    squadEmblemCache.set(cacheKey, canvas);
+    return canvas;
+  }
+
+  function getCachedSquadElementEmblem(
+    element: ElementId,
+    occurrenceIndex: number,
+  ): HTMLCanvasElement {
+    const dpr = getHiDpiRatio();
+    const cacheKey = `el:${element}:${occurrenceIndex}:${dpr}`;
+    const existing = squadEmblemCache.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+    const canvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
+    drawMiniElement(canvas, element);
+    squadEmblemCache.set(cacheKey, canvas);
+    return canvas;
   }
 
   function clearHarvestTimers(): void {
@@ -877,7 +1042,6 @@ export function mountBaseCampOverlay(
     lastSquadSignature = nextSig;
 
     runCleanup(squadCleanupFns);
-    releaseCanvases(squadCanvases);
     clearElementChildren(squadSlotsEl);
 
     const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
@@ -895,6 +1059,8 @@ export function mountBaseCampOverlay(
     }
 
     squadCountEl.textContent = `${selectedOptions.length}/${maxParty}`;
+    const usedClanCounts = new Map<ClanId, number>();
+    const usedElementCounts = new Map<ElementId, number>();
 
     for (let slotIdx = 0; slotIdx < maxParty; slotIdx += 1) {
       const slotNumber = slotIdx + 1;
@@ -917,27 +1083,25 @@ export function mountBaseCampOverlay(
         slotEl.appendChild(slotHeader);
 
         const slotMain = createEl('div', 'nc-basecamp-slot-main');
-        const portrait = createEl('canvas', 'nc-canvas-icon nc-basecamp-slot-portrait');
-        drawStarterPortrait(portrait, member, SQUAD_PORTRAIT_CSS_SIZE, false);
-        squadCanvases.push(portrait);
-        slotMain.appendChild(portrait);
+        const portrait = getCachedSquadPortrait(member);
+        moveNodeToParent(slotMain, portrait);
 
         const info = createEl('div', 'nc-basecamp-slot-info');
         info.appendChild(createEl('strong', 'nc-basecamp-slot-name', member.name));
 
         const pills = createEl('div', 'nc-basecamp-slot-pills');
         const clanPill = createEl('span', 'nc-basecamp-pill-clan');
-        const clanCanvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
-        drawMiniClan(clanCanvas, member.clan);
-        squadCanvases.push(clanCanvas);
-        clanPill.appendChild(clanCanvas);
+        const clanOcc = usedClanCounts.get(member.clan) ?? 0;
+        usedClanCounts.set(member.clan, clanOcc + 1);
+        const clanCanvas = getCachedSquadClanEmblem(member.clan, clanOcc);
+        moveNodeToParent(clanPill, clanCanvas);
         clanPill.appendChild(createEl('span', undefined, CLAN_LABELS[member.clan].name));
 
         const elPill = createEl('span', 'nc-basecamp-pill-el');
-        const elCanvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
-        drawMiniElement(elCanvas, member.element);
-        squadCanvases.push(elCanvas);
-        elPill.appendChild(elCanvas);
+        const elOcc = usedElementCounts.get(member.element) ?? 0;
+        usedElementCounts.set(member.element, elOcc + 1);
+        const elCanvas = getCachedSquadElementEmblem(member.element, elOcc);
+        moveNodeToParent(elPill, elCanvas);
         elPill.appendChild(createEl('span', undefined, `${ELEMENT_LABELS[member.element]}行`));
 
         pills.appendChild(clanPill);
@@ -1286,6 +1450,152 @@ export function mountBaseCampOverlay(
   // =========================================================================
   // Right Column: Filterable Roster Grid & Unlock Conditions
   // =========================================================================
+  function getOrCreateLockedRosterCard(
+    starter: BaseCampStarterOptionView,
+    dpr: number,
+  ): LockedRosterCardEntry {
+    const cacheKey = `${starter.speciesId}:locked`;
+    const oppositeKey = `${starter.speciesId}:interactive`;
+    const staleOpposite = rosterCardCache.get(oppositeKey);
+    if (staleOpposite) {
+      disposeRosterCardEntry(staleOpposite);
+      rosterCardCache.delete(oppositeKey);
+    }
+
+    const portraitKey = `${starter.clan}:${starter.element}:${starter.rarity}:${starter.discovered ? 'seen' : 'unseen'}:${dpr}`;
+    const existing = rosterCardCache.get(cacheKey);
+    if (existing && existing.kind === 'locked') {
+      if (existing.portraitKey !== portraitKey) {
+        drawStarterPortrait(existing.portraitCanvas, starter, ROSTER_PORTRAIT_CSS_SIZE, true);
+        existing.portraitKey = portraitKey;
+      }
+      return existing;
+    }
+
+    const card = createEl('div', 'nc-starter-card nc-starter-card--locked');
+    card.setAttribute('aria-disabled', 'true');
+    card.dataset.speciesId = starter.speciesId;
+    card.dataset.starterState = 'locked';
+
+    const topRow = createEl('div', 'nc-starter-card-top');
+    topRow.appendChild(createEl('span', 'nc-starter-badge nc-starter-badge--locked', '◇ 未解锁'));
+    const habitatEl = createEl('span', 'nc-starter-habitat', starter.habitatLabel);
+    topRow.appendChild(habitatEl);
+    card.appendChild(topRow);
+
+    const bodyRow = createEl('div', 'nc-starter-card-main');
+    const portraitCanvas = createEl('canvas', 'nc-canvas-icon nc-starter-portrait');
+    drawStarterPortrait(portraitCanvas, starter, ROSTER_PORTRAIT_CSS_SIZE, true);
+    bodyRow.appendChild(portraitCanvas);
+
+    const info = createEl('div', 'nc-starter-info');
+    const nameEl = createEl('strong', 'nc-starter-name', '');
+    const metaEl = createEl('span', 'nc-starter-meta', '');
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+    bodyRow.appendChild(info);
+    card.appendChild(bodyRow);
+
+    const lockBox = createEl('div', 'nc-starter-lock-reason');
+    const lockTextEl = createEl('span', 'nc-starter-lock-text', '');
+    lockBox.appendChild(lockTextEl);
+    card.appendChild(lockBox);
+
+    const entry: LockedRosterCardEntry = {
+      kind: 'locked',
+      speciesId: starter.speciesId,
+      el: card,
+      habitatEl,
+      portraitCanvas,
+      portraitKey,
+      nameEl,
+      metaEl,
+      lockBox,
+      lockTextEl,
+      lockProgressEl: null,
+    };
+    rosterCardCache.set(cacheKey, entry);
+    return entry;
+  }
+
+  function getOrCreateInteractiveRosterCard(
+    starter: BaseCampStarterOptionView,
+    dpr: number,
+  ): InteractiveRosterCardEntry {
+    const cacheKey = `${starter.speciesId}:interactive`;
+    const oppositeKey = `${starter.speciesId}:locked`;
+    const staleOpposite = rosterCardCache.get(oppositeKey);
+    if (staleOpposite) {
+      disposeRosterCardEntry(staleOpposite);
+      rosterCardCache.delete(oppositeKey);
+    }
+
+    const portraitKey = `${starter.clan}:${starter.element}:${starter.rarity}:${dpr}`;
+    const existing = rosterCardCache.get(cacheKey);
+    if (existing && existing.kind === 'interactive') {
+      if (existing.portraitKey !== portraitKey) {
+        drawStarterPortrait(existing.portraitCanvas, starter, ROSTER_PORTRAIT_CSS_SIZE, false);
+        existing.portraitKey = portraitKey;
+      }
+      return existing;
+    }
+
+    const btn = createEl('button', 'nc-starter-card');
+    btn.type = 'button';
+    btn.dataset.speciesId = starter.speciesId;
+
+    const topRow = createEl('div', 'nc-starter-card-top');
+    const badgeEl = createEl('span', 'nc-starter-badge', '');
+    const habitatEl = createEl('span', 'nc-starter-habitat', starter.habitatLabel);
+    topRow.appendChild(badgeEl);
+    topRow.appendChild(habitatEl);
+    btn.appendChild(topRow);
+
+    const bodyRow = createEl('div', 'nc-starter-card-main');
+    const portraitCanvas = createEl('canvas', 'nc-canvas-icon nc-starter-portrait');
+    drawStarterPortrait(portraitCanvas, starter, ROSTER_PORTRAIT_CSS_SIZE, false);
+    bodyRow.appendChild(portraitCanvas);
+
+    const info = createEl('div', 'nc-starter-info');
+    const nameEl = createEl('strong', 'nc-starter-name', starter.name);
+    const metaEl = createEl('span', 'nc-starter-meta', '');
+    const statsEl = createEl('span', 'nc-starter-stats nc-num', '');
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+    info.appendChild(statsEl);
+    bodyRow.appendChild(info);
+    btn.appendChild(bodyRow);
+
+    const actionHintEl = createEl('div', 'nc-starter-action-hint', '');
+    btn.appendChild(actionHintEl);
+
+    const speciesId = starter.speciesId;
+    const onCardClick = (): void => {
+      if (destroyed || btn.disabled) {
+        return;
+      }
+      handlers?.onToggleStarter?.(speciesId);
+    };
+    btn.addEventListener('click', onCardClick);
+
+    const entry: InteractiveRosterCardEntry = {
+      kind: 'interactive',
+      speciesId,
+      el: btn,
+      badgeEl,
+      habitatEl,
+      portraitCanvas,
+      portraitKey,
+      nameEl,
+      metaEl,
+      statsEl,
+      actionHintEl,
+      dispose: () => btn.removeEventListener('click', onCardClick),
+    };
+    rosterCardCache.set(cacheKey, entry);
+    return entry;
+  }
+
   function renderRoster(view: BaseCampView, isPreview: boolean): void {
     const nextSig = computeRosterSignature(view, availabilityFilter, clanFilter, isPreview);
     if (nextSig === lastRosterSignature) {
@@ -1293,9 +1603,19 @@ export function mountBaseCampOverlay(
     }
     lastRosterSignature = nextSig;
 
-    runCleanup(rosterCleanupFns);
-    releaseCanvases(rosterCanvases);
-    clearElementChildren(rosterGridEl);
+    // Prune cached roster cards for species no longer present in the active snapshot
+    if (rosterCardCache.size > 0) {
+      const liveSpeciesIds = new Set<string>();
+      for (const s of view.starters) {
+        liveSpeciesIds.add(s.speciesId);
+      }
+      for (const [key, entry] of rosterCardCache) {
+        if (!liveSpeciesIds.has(entry.speciesId)) {
+          disposeRosterCardEntry(entry);
+          rosterCardCache.delete(key);
+        }
+      }
+    }
 
     const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
     const isSquadFull = view.selectedStarterIds.length >= maxParty;
@@ -1314,63 +1634,57 @@ export function mountBaseCampOverlay(
     });
 
     if (filtered.length === 0) {
-      rosterGridEl.appendChild(
-        createEl('div', 'nc-basecamp-empty', '当前筛选条件下暂无夜兽，请切换状态或族系标签。'),
-      );
+      if (emptyRosterEl === null) {
+        emptyRosterEl = createEl(
+          'div',
+          'nc-basecamp-empty',
+          '当前筛选条件下暂无夜兽，请切换状态或族系标签。',
+        );
+      }
+      reconcileChildren(rosterGridEl, [emptyRosterEl]);
       return;
     }
 
+    const dpr = getHiDpiRatio();
+    const desiredNodes: HTMLElement[] = [];
+
     for (const starter of filtered) {
       if (starter.state === 'locked') {
-        const card = createEl('div', 'nc-starter-card nc-starter-card--locked');
-        card.setAttribute('aria-disabled', 'true');
-        card.dataset.speciesId = starter.speciesId;
-        card.dataset.starterState = 'locked';
+        const entry = getOrCreateLockedRosterCard(starter, dpr);
         const fullTitle = starter.unlockProgressLabel
           ? `${starter.unlockConditionLabel}（${starter.unlockProgressLabel}）`
           : starter.unlockConditionLabel;
-        card.title = fullTitle;
-
-        const topRow = createEl('div', 'nc-starter-card-top');
-        topRow.appendChild(createEl('span', 'nc-starter-badge nc-starter-badge--locked', '◇ 未解锁'));
-        topRow.appendChild(createEl('span', 'nc-starter-habitat', starter.habitatLabel));
-        card.appendChild(topRow);
-
-        const bodyRow = createEl('div', 'nc-starter-card-main');
-        const portrait = createEl('canvas', 'nc-canvas-icon nc-starter-portrait');
-        drawStarterPortrait(portrait, starter, ROSTER_PORTRAIT_CSS_SIZE, true);
-        rosterCanvases.push(portrait);
-        bodyRow.appendChild(portrait);
-
-        const info = createEl('div', 'nc-starter-info');
-        const displayName = starter.discovered ? starter.name : '未知之兽';
-        info.appendChild(createEl('strong', 'nc-starter-name', displayName));
-        info.appendChild(
-          createEl(
-            'span',
-            'nc-starter-meta',
-            starter.discovered
-              ? `${CLAN_LABELS[starter.clan].short} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.roleLabel}`
-              : `${CLAN_LABELS[starter.clan].name} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.habitatLabel}`,
-          ),
-        );
-        bodyRow.appendChild(info);
-        card.appendChild(bodyRow);
-
-        const lockBox = createEl('div', 'nc-starter-lock-reason');
-        lockBox.appendChild(createEl('span', 'nc-starter-lock-text', starter.unlockConditionLabel));
+        entry.el.title = fullTitle;
+        entry.el.dataset.starterState = 'locked';
+        entry.habitatEl.textContent = starter.habitatLabel;
+        entry.nameEl.textContent = starter.discovered ? starter.name : '未知之兽';
+        entry.metaEl.textContent = starter.discovered
+          ? `${CLAN_LABELS[starter.clan].short} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.roleLabel}`
+          : `${CLAN_LABELS[starter.clan].name} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.habitatLabel}`;
+        entry.lockTextEl.textContent = starter.unlockConditionLabel;
         if (starter.unlockProgressLabel) {
-          lockBox.appendChild(
-            createEl('span', 'nc-starter-lock-progress nc-num', starter.unlockProgressLabel),
-          );
+          if (entry.lockProgressEl === null) {
+            entry.lockProgressEl = createEl(
+              'span',
+              'nc-starter-lock-progress nc-num',
+              starter.unlockProgressLabel,
+            );
+            entry.lockBox.appendChild(entry.lockProgressEl);
+          } else {
+            entry.lockProgressEl.textContent = starter.unlockProgressLabel;
+            if (entry.lockProgressEl.parentNode !== entry.lockBox) {
+              entry.lockBox.appendChild(entry.lockProgressEl);
+            }
+          }
+        } else if (entry.lockProgressEl !== null && entry.lockProgressEl.parentNode === entry.lockBox) {
+          detachNode(entry.lockProgressEl);
         }
-        card.appendChild(lockBox);
-
-        rosterGridEl.appendChild(card);
+        desiredNodes.push(entry.el);
         continue;
       }
 
-      // Selected or Unlocked interactive starter button
+      // Selected or Unlocked interactive starter button (patched in place)
+      const entry = getOrCreateInteractiveRosterCard(starter, dpr);
       const isSelected = starter.state === 'selected';
       const classes = ['nc-starter-card'];
       if (isSelected) {
@@ -1384,12 +1698,9 @@ export function mountBaseCampOverlay(
           classes.push('nc-starter-card--squad-full');
         }
       }
-
-      const btn = createEl('button', classes.join(' '));
-      btn.type = 'button';
-      btn.dataset.speciesId = starter.speciesId;
-      btn.dataset.starterState = starter.state;
-      btn.setAttribute('aria-pressed', String(isSelected));
+      entry.el.className = classes.join(' ');
+      entry.el.dataset.starterState = starter.state;
+      entry.el.setAttribute('aria-pressed', String(isSelected));
 
       const isSoleSelected = isSelected && view.selectedStarterIds.length <= 1;
       const cardDisabled =
@@ -1397,15 +1708,14 @@ export function mountBaseCampOverlay(
         handlers?.onToggleStarter === undefined ||
         isSoleSelected ||
         (!isSelected && isSquadFull);
-      btn.disabled = cardDisabled;
+      entry.el.disabled = cardDisabled;
       if (cardDisabled) {
-        btn.setAttribute('aria-disabled', 'true');
+        entry.el.setAttribute('aria-disabled', 'true');
+      } else if (typeof entry.el.removeAttribute === 'function') {
+        entry.el.removeAttribute('aria-disabled');
       }
-      if (isSoleSelected) {
-        btn.title = '出征底线（至少保留 1 只夜兽）';
-      }
+      entry.el.title = isSoleSelected ? '出征底线（至少保留 1 只夜兽）' : '';
 
-      const topRow = createEl('div', 'nc-starter-card-top');
       let badgeText: string;
       let badgeClass: string;
       if (isSelected) {
@@ -1421,34 +1731,12 @@ export function mountBaseCampOverlay(
         badgeText = '✓ 可选';
         badgeClass = 'nc-starter-badge nc-starter-badge--unlocked';
       }
-      topRow.appendChild(createEl('span', badgeClass, badgeText));
-      topRow.appendChild(createEl('span', 'nc-starter-habitat', starter.habitatLabel));
-      btn.appendChild(topRow);
-
-      const bodyRow = createEl('div', 'nc-starter-card-main');
-      const portrait = createEl('canvas', 'nc-canvas-icon nc-starter-portrait');
-      drawStarterPortrait(portrait, starter, ROSTER_PORTRAIT_CSS_SIZE, false);
-      rosterCanvases.push(portrait);
-      bodyRow.appendChild(portrait);
-
-      const info = createEl('div', 'nc-starter-info');
-      info.appendChild(createEl('strong', 'nc-starter-name', starter.name));
-      info.appendChild(
-        createEl(
-          'span',
-          'nc-starter-meta',
-          `${CLAN_LABELS[starter.clan].short} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.roleLabel}`,
-        ),
-      );
-      info.appendChild(
-        createEl(
-          'span',
-          'nc-starter-stats nc-num',
-          `血${starter.maxHp} 攻${starter.atk} 防${starter.def} 速${starter.spd}`,
-        ),
-      );
-      bodyRow.appendChild(info);
-      btn.appendChild(bodyRow);
+      entry.badgeEl.className = badgeClass;
+      entry.badgeEl.textContent = badgeText;
+      entry.habitatEl.textContent = starter.habitatLabel;
+      entry.nameEl.textContent = starter.name;
+      entry.metaEl.textContent = `${CLAN_LABELS[starter.clan].short} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.roleLabel}`;
+      entry.statsEl.textContent = `血${starter.maxHp} 攻${starter.atk} 防${starter.def} 速${starter.spd}`;
 
       const actionHintText = isSoleSelected
         ? '出征底线（至少保留 1 只）'
@@ -1457,20 +1745,12 @@ export function mountBaseCampOverlay(
           : isSquadFull
             ? `阵容已满 ${view.selectedStarterIds.length}/${maxParty} · 先点左侧移出`
             : '点击入队';
-      btn.appendChild(createEl('div', 'nc-starter-action-hint', actionHintText));
+      entry.actionHintEl.textContent = actionHintText;
 
-      const speciesId = starter.speciesId;
-      const onCardClick = (): void => {
-        if (destroyed || btn.disabled) {
-          return;
-        }
-        handlers?.onToggleStarter?.(speciesId);
-      };
-      btn.addEventListener('click', onCardClick);
-      rosterCleanupFns.push(() => btn.removeEventListener('click', onCardClick));
-
-      rosterGridEl.appendChild(btn);
+      desiredNodes.push(entry.el);
     }
+
+    reconcileChildren(rosterGridEl, desiredNodes);
   }
 
   // =========================================================================
@@ -1529,6 +1809,9 @@ export function mountBaseCampOverlay(
   }
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented) {
+      return;
+    }
     if (!openState || destroyed || backdrop.hidden) {
       return;
     }
@@ -1540,6 +1823,7 @@ export function mountBaseCampOverlay(
       const focusables = collectFocusableButtons();
       if (focusables.length === 0) {
         event.preventDefault?.();
+        event.stopImmediatePropagation?.();
         shell.focus?.();
         return;
       }
@@ -1551,16 +1835,22 @@ export function mountBaseCampOverlay(
       if (event.shiftKey) {
         if (!insideModal || active === first || active === shell) {
           event.preventDefault?.();
+          event.stopImmediatePropagation?.();
           last.focus?.();
+        } else {
+          event.stopImmediatePropagation?.();
         }
       } else if (!insideModal || active === last) {
         event.preventDefault?.();
+        event.stopImmediatePropagation?.();
         first.focus?.();
+      } else {
+        event.stopImmediatePropagation?.();
       }
       return;
     }
 
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
     if (event.repeat || event.isComposing === true || event.key === 'Process') {
@@ -1574,6 +1864,7 @@ export function mountBaseCampOverlay(
     if (event.code === 'KeyC' || event.key === 'c' || event.key === 'C') {
       if (handlers?.onOpenCodex !== undefined) {
         event.preventDefault?.();
+        event.stopImmediatePropagation?.();
         handlers.onOpenCodex();
       }
       return;
@@ -1590,6 +1881,7 @@ export function mountBaseCampOverlay(
         handlers?.onStartRun !== undefined
       ) {
         event.preventDefault?.();
+        event.stopImmediatePropagation?.();
         handlers.onStartRun([...currentView.selectedStarterIds]);
       }
     }
@@ -1625,12 +1917,11 @@ export function mountBaseCampOverlay(
       clearHarvestDom();
       runCleanup(squadCleanupFns);
       runCleanup(loadoutCleanupFns);
-      releaseCanvases(squadCanvases);
+      clearSquadCaches();
       clearElementChildren(squadSlotsEl);
       clearElementChildren(loadoutSectionEl);
       loadoutSectionEl.hidden = true;
-      runCleanup(rosterCleanupFns);
-      releaseCanvases(rosterCanvases);
+      clearRosterCardCache();
       clearElementChildren(rosterGridEl);
       return;
     }
@@ -1773,10 +2064,9 @@ export function mountBaseCampOverlay(
     runCleanup(dynamicCleanupFns);
     runCleanup(squadCleanupFns);
     runCleanup(loadoutCleanupFns);
-    runCleanup(rosterCleanupFns);
     clearHarvestDom();
-    releaseCanvases(squadCanvases);
-    releaseCanvases(rosterCanvases);
+    clearSquadCaches();
+    clearRosterCardCache();
     clearElementChildren(squadSlotsEl);
     clearElementChildren(loadoutSectionEl);
     clearElementChildren(rosterGridEl);

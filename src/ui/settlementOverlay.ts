@@ -147,6 +147,15 @@ function drawMiniSprite(
   );
 }
 
+interface RevealItemHandle {
+  readonly el: HTMLElement;
+  readonly sealedClass: string;
+  readonly revealedClass: string;
+  readonly index: number;
+  readonly speciesId: string;
+  revealed: boolean;
+}
+
 let nextSettlementTitleId = 1;
 
 export function mountSettlementOverlay(
@@ -159,7 +168,10 @@ export function mountSettlementOverlay(
   let lastBoundSignature: string | null = null;
   let revealSessionId = 0;
   let unlockHighlightFiredForOpen = false;
+  let unlockBannerPending = false;
+  let pendingUnlockCount = 0;
   const revealTimers: ReturnType<typeof globalThis.setTimeout>[] = [];
+  const revealItems: RevealItemHandle[] = [];
   const hasBaseCamp = handlers?.onReturnToBaseCamp !== undefined;
 
   const backdrop = createEl('div', 'nc-settlement-backdrop');
@@ -297,6 +309,9 @@ export function mountSettlementOverlay(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented) {
+      return;
+    }
     if (!openState || destroyed || backdrop.hidden || event.key !== 'Tab') {
       return;
     }
@@ -333,6 +348,7 @@ export function mountSettlementOverlay(
     }
     if (focusables.length === 0) {
       event.preventDefault?.();
+      event.stopImmediatePropagation?.();
       card.focus?.();
       return;
     }
@@ -343,11 +359,17 @@ export function mountSettlementOverlay(
     if (event.shiftKey) {
       if (!insideModal || active === first || active === card) {
         event.preventDefault?.();
+        event.stopImmediatePropagation?.();
         last.focus?.();
+      } else {
+        event.stopImmediatePropagation?.();
       }
     } else if (!insideModal || active === last) {
       event.preventDefault?.();
+      event.stopImmediatePropagation?.();
       first.focus?.();
+    } else {
+      event.stopImmediatePropagation?.();
     }
   };
 
@@ -379,7 +401,36 @@ export function mountSettlementOverlay(
     revealTimers.length = 0;
   }
 
+  function revealItem(item: RevealItemHandle): void {
+    if (item.revealed) {
+      return;
+    }
+    item.revealed = true;
+    removeClass(item.el, item.sealedClass);
+    addClass(item.el, item.revealedClass);
+    safeSetAttr(item.el, 'data-revealed', 'true');
+    handlers?.onCardReveal?.(item.index, item.speciesId);
+  }
+
+  function promoteUnlockBanner(): void {
+    if (!unlockBannerPending) {
+      return;
+    }
+    unlockBannerPending = false;
+    const count = pendingUnlockCount;
+    pendingUnlockCount = 0;
+    removeClass(unlockBanner, 'nc-settlement-unlock-banner--pending');
+    addClass(unlockBanner, 'nc-settlement-unlock-banner--ding');
+    safeSetAttr(unlockBanner, 'data-ding', 'true');
+    if (!unlockHighlightFiredForOpen) {
+      unlockHighlightFiredForOpen = true;
+      handlers?.onUnlockHighlight?.(count);
+    }
+  }
+
   function resetUnlockBanner(): void {
+    unlockBannerPending = false;
+    pendingUnlockCount = 0;
     unlockBanner.hidden = true;
     unlockBanner.textContent = '';
     removeClass(unlockBanner, 'nc-settlement-unlock-banner--ding');
@@ -389,6 +440,7 @@ export function mountSettlementOverlay(
 
   function clearBoundList(): void {
     clearRevealTimers();
+    revealItems.length = 0;
     for (const canvas of boundCanvases) {
       canvas.width = 0;
       canvas.height = 0;
@@ -468,7 +520,9 @@ export function mountSettlementOverlay(
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
     const boundSignature = JSON.stringify([
-      immediateReveal,
+      isVictory ? 'V' : 'D',
+      floorReached,
+      turns,
       deltaLabel,
       unlockTitles,
       richBeasts.length,
@@ -569,6 +623,7 @@ export function mountSettlementOverlay(
     // Newly bound beasts list + staggered one-by-one card flip + "叮" unlock highlight
     if (boundSignature !== lastBoundSignature) {
       lastBoundSignature = boundSignature;
+      unlockHighlightFiredForOpen = false;
       clearBoundList();
       const sessionId = revealSessionId;
       let displayedCardCount = 0;
@@ -605,10 +660,18 @@ export function mountSettlementOverlay(
           chip.appendChild(info);
           boundList.appendChild(chip);
 
+          const itemHandle: RevealItemHandle = {
+            el: chip,
+            sealedClass: 'nc-settlement-beast-chip--sealed',
+            revealedClass: 'nc-settlement-beast-chip--revealed',
+            index: idx,
+            speciesId: beast.speciesId,
+            revealed: false,
+          };
+          revealItems.push(itemHandle);
+
           if (immediateReveal) {
-            addClass(chip, 'nc-settlement-beast-chip--revealed');
-            safeSetAttr(chip, 'data-revealed', 'true');
-            handlers?.onCardReveal?.(idx, beast.speciesId);
+            revealItem(itemHandle);
           } else {
             addClass(chip, 'nc-settlement-beast-chip--sealed');
             safeSetAttr(chip, 'data-revealed', 'false');
@@ -618,10 +681,7 @@ export function mountSettlementOverlay(
               if (destroyed || !openState || sessionId !== revealSessionId) {
                 return;
               }
-              removeClass(chip, 'nc-settlement-beast-chip--sealed');
-              addClass(chip, 'nc-settlement-beast-chip--revealed');
-              safeSetAttr(chip, 'data-revealed', 'true');
-              handlers?.onCardReveal?.(idx, beast.speciesId);
+              revealItem(itemHandle);
             }, delayMs);
             revealTimers.push(timerId);
           }
@@ -645,10 +705,18 @@ export function mountSettlementOverlay(
           safeSetAttr(pill, 'data-reveal-index', String(idx));
           boundList.appendChild(pill);
 
+          const itemHandle: RevealItemHandle = {
+            el: pill,
+            sealedClass: 'nc-settlement-beast-pill--sealed',
+            revealedClass: 'nc-settlement-beast-pill--revealed',
+            index: idx,
+            speciesId: name,
+            revealed: false,
+          };
+          revealItems.push(itemHandle);
+
           if (immediateReveal) {
-            addClass(pill, 'nc-settlement-beast-pill--revealed');
-            safeSetAttr(pill, 'data-revealed', 'true');
-            handlers?.onCardReveal?.(idx, name);
+            revealItem(itemHandle);
           } else {
             addClass(pill, 'nc-settlement-beast-pill--sealed');
             safeSetAttr(pill, 'data-revealed', 'false');
@@ -658,10 +726,7 @@ export function mountSettlementOverlay(
               if (destroyed || !openState || sessionId !== revealSessionId) {
                 return;
               }
-              removeClass(pill, 'nc-settlement-beast-pill--sealed');
-              addClass(pill, 'nc-settlement-beast-pill--revealed');
-              safeSetAttr(pill, 'data-revealed', 'true');
-              handlers?.onCardReveal?.(idx, name);
+              revealItem(itemHandle);
             }, delayMs);
             revealTimers.push(timerId);
           }
@@ -705,13 +770,12 @@ export function mountSettlementOverlay(
         unlockBanner.hidden = false;
 
         if (immediateReveal) {
-          addClass(unlockBanner, 'nc-settlement-unlock-banner--ding');
-          safeSetAttr(unlockBanner, 'data-ding', 'true');
-          if (!unlockHighlightFiredForOpen) {
-            unlockHighlightFiredForOpen = true;
-            handlers?.onUnlockHighlight?.(unlockCount);
-          }
+          unlockBannerPending = true;
+          pendingUnlockCount = unlockCount;
+          promoteUnlockBanner();
         } else {
+          unlockBannerPending = true;
+          pendingUnlockCount = unlockCount;
           addClass(unlockBanner, 'nc-settlement-unlock-banner--pending');
           safeSetAttr(unlockBanner, 'data-ding', 'false');
           const bannerDelayMs =
@@ -723,17 +787,18 @@ export function mountSettlementOverlay(
             if (destroyed || !openState || sessionId !== revealSessionId) {
               return;
             }
-            removeClass(unlockBanner, 'nc-settlement-unlock-banner--pending');
-            addClass(unlockBanner, 'nc-settlement-unlock-banner--ding');
-            safeSetAttr(unlockBanner, 'data-ding', 'true');
-            if (!unlockHighlightFiredForOpen) {
-              unlockHighlightFiredForOpen = true;
-              handlers?.onUnlockHighlight?.(unlockCount);
-            }
+            promoteUnlockBanner();
           }, bannerDelayMs);
           revealTimers.push(bannerTimer);
         }
       }
+    } else if (immediateReveal && revealTimers.length > 0) {
+      // User switched to reduced motion mid-flip: cancel pending timers and finish ONLY remaining sealed items + pending banner
+      clearRevealTimers();
+      for (const item of revealItems) {
+        revealItem(item);
+      }
+      promoteUnlockBanner();
     }
 
     if (hintText.trim().length > 0) {
