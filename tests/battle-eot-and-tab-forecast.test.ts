@@ -902,13 +902,13 @@ describe('Track G Part 2: [Tab] Target-Synced Switch Forecast Matchup Clarity', 
       selectedTargetIndex: 1,
     });
 
-    // Metal bench vs Wood 简印兽: advantage matchup, BUT combined 15 + 11 + 2 corrode = 28 >= 25 HP -> 危·致死!
+    // Metal bench vs Wood 简印兽: advantage matchup, BUT combined 11 + 15 = 26 >= 25 HP -> faints before EOT corrode -> 危·致死!
     const metalFc = advLethalVm.party[1]?.switchForecast;
     expect(metalFc?.matchup).toBe('advantage');
     expect(metalFc?.countersEnemyElement).toBe('wood');
     expect(metalFc?.targetName).toBe('简印兽');
-    // R13 P1-2B/2C real step() parity: 15 (DEF-adjusted corrode_rend) + 11 + 2 EOT corrode
-    expect(metalFc?.estimatedIncomingDamage).toBe(28);
+    // R14 real step() parity: 11 (basic_strike) + 15 (DEF-adjusted corrode_rend) = 26 KOs 25-HP bench before EOT (0 phantom EOT corrode)
+    expect(metalFc?.estimatedIncomingDamage).toBe(26);
     expect(metalFc?.lethalRisk).toBe(true);
     expect(metalFc?.highRisk).toBe(true);
     expect(metalFc?.badgeLabel).toBe('危·致死');

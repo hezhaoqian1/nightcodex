@@ -567,6 +567,382 @@ describe('R14 Bug #1 (P1): computeUnitSwitchForecast dynamic KO & chain auto-pro
     const afterLethal = step(lethalState, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
     expect(afterLethal.party.members[2]!.hp).toBe(0);
   });
+
+  it('Repro D (RedTeam P1): pre-switch back-snipe KOs bench [1] -> switch_active skipped, zero phantom Enemy 2 / EOT corrode / EOT echo damage', () => {
+    const base = startRealBattle(42, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'corrode_moss' },
+      { speciesId: 'ember_candle' },
+    ]);
+    const foeTemplate = base.battle!.enemies[0]!;
+
+    // Active [0] (SPD 8, HP 80), Bench [1] (HP 12, corrode 4 -> 9 EOT if alive), Bench [2] (HP 80).
+    // Enemy 1 (SPD 22, echo_bell back-snipe) KOs [1] BEFORE [0]'s switch_active slot and stores pending_echo.
+    // Enemy 2 (SPD 4, uni_stone_step front) hits [0] because switch_active to dead [1] is skipped!
+    const members: readonly CreatureInstance[] = [
+      {
+        ...base.party.members[0]!,
+        element: 'earth',
+        row: 'front',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        def: 8,
+        spd: 8,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [],
+      },
+      {
+        ...base.party.members[1]!,
+        element: 'wood',
+        row: 'back',
+        hp: 12,
+        maxHp: 80,
+        shield: 0,
+        def: 8,
+        spd: 12,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [{ id: 'corrode', stacks: 4, duration: 2 }],
+      },
+      {
+        ...base.party.members[2]!,
+        element: 'earth',
+        row: 'back',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        def: 8,
+        spd: 12,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [],
+      },
+    ];
+    const enemies: readonly CreatureInstance[] = [
+      {
+        ...foeTemplate,
+        uid: 'foe_fast_snipe_ko',
+        speciesId: 'echo_eave',
+        element: 'metal',
+        clan: 'echo',
+        row: 'front',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        atk: 16,
+        def: 8,
+        spd: 22,
+        charge: 1,
+        weakness: 0,
+        skillIds: ['echo_bell'],
+        statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+        powerScaleBp: 10000,
+      },
+      {
+        ...foeTemplate,
+        uid: 'foe_slow_front',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        clan: 'seal',
+        row: 'back',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        atk: 16,
+        def: 8,
+        spd: 4,
+        charge: 1,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [],
+        powerScaleBp: 10000,
+      },
+    ];
+
+    const state = makeLiveIntentBattle(base, { activeIndex: 0, members, enemies });
+    const snipeExpectedDmg = state.battle!.enemyIntents[0]!.estimatedDamage;
+    expect(snipeExpectedDmg).toBeGreaterThanOrEqual(12);
+
+    // Live step(): [1] dies strictly to Enemy 1's back-snipe; [0] stays active and takes Enemy 2 + EOT echo!
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.party.activeIndex).toBe(0);
+    expect(after.party.members[1]!.hp).toBe(0);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === 'foe_slow_front' && ev.targetUid === members[1]!.uid,
+      ),
+    ).toBe(false);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'status_damage' && ev.statusId === 'corrode' && ev.targetUid === members[1]!.uid,
+      ),
+    ).toBe(false);
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc?.estimatedIncomingDamage).toBe(snipeExpectedDmg);
+    expect(fc?.estimatedNetDamage).toBe(snipeExpectedDmg);
+    expect(fc?.lethalRisk).toBe(true);
+    expect(fc?.badgeLabel).toBe('危·致死');
+    expect(fc?.tooltip).not.toContain('侵蚀');
+    expect(fc?.tooltip).not.toContain('余响');
+  });
+
+  it('Repro E (RedTeam P1): post-switch front KO of bench [1] by Enemy 1 -> auto-promotes [0], zero phantom Enemy 2 / EOT corrode / EOT echo damage', () => {
+    const base = startRealBattle(42, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'corrode_moss' },
+      { speciesId: 'ember_candle' },
+    ]);
+    const foeTemplate = base.battle!.enemies[0]!;
+
+    // Active [0] (SPD 16, HP 80) switches to Bench [1] (HP 10, corrode 4) BEFORE both enemies act.
+    // Enemy 1 (SPD 12, uni_stone_step front) KOs switched-in [1] -> [0] auto-promotes back to front!
+    // Enemy 2 (SPD 6, uni_stone_step front) + Enemy 1 pending_echo hit [0], NOT dead [1]!
+    const members: readonly CreatureInstance[] = [
+      {
+        ...base.party.members[0]!,
+        element: 'earth',
+        row: 'front',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        def: 8,
+        spd: 16,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [],
+      },
+      {
+        ...base.party.members[1]!,
+        element: 'earth',
+        row: 'back',
+        hp: 10,
+        maxHp: 80,
+        shield: 0,
+        def: 8,
+        spd: 12,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [{ id: 'corrode', stacks: 4, duration: 2 }],
+      },
+      {
+        ...base.party.members[2]!,
+        element: 'earth',
+        row: 'back',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        def: 8,
+        spd: 12,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [],
+      },
+    ];
+    const enemies: readonly CreatureInstance[] = [
+      {
+        ...foeTemplate,
+        uid: 'foe_post_ko_1',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        clan: 'seal',
+        row: 'front',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        atk: 16,
+        def: 8,
+        spd: 12,
+        charge: 1,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+        powerScaleBp: 10000,
+      },
+      {
+        ...foeTemplate,
+        uid: 'foe_post_ko_2',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        clan: 'seal',
+        row: 'back',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        atk: 16,
+        def: 8,
+        spd: 6,
+        charge: 1,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [],
+        powerScaleBp: 10000,
+      },
+    ];
+
+    const state = makeLiveIntentBattle(base, { activeIndex: 0, members, enemies });
+    // Compute exact single-hit Enemy 1 damage against corroded [1] (earth, def 8 with 4 corrode!)
+    const singleEnemyProbe = makeLiveIntentBattle(base, {
+      activeIndex: 0,
+      members: [members[0]!, { ...members[1]!, hp: 80 }, members[2]!],
+      enemies: [{ ...enemies[0]!, statuses: [] }],
+    });
+    const afterProbe = step(singleEnemyProbe, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const foe1DirectEv = afterProbe.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === 'foe_post_ko_1' && ev.targetUid === members[1]!.uid,
+    );
+    const expectedFoe1Dmg = foe1DirectEv?.type === 'attack_resolved' ? foe1DirectEv.damage : 0;
+    expect(expectedFoe1Dmg).toBeGreaterThanOrEqual(10);
+
+    // Live step() on lethal state: [1] faints on Enemy 1 -> [0] auto-promotes and eats Enemy 2 + EOT echo!
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.party.members[1]!.hp).toBe(0);
+    expect(after.party.activeIndex).toBe(0);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === 'foe_post_ko_2' && ev.targetUid === members[1]!.uid,
+      ),
+    ).toBe(false);
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc?.estimatedIncomingDamage).toBe(expectedFoe1Dmg);
+    expect(fc?.estimatedNetDamage).toBe(expectedFoe1Dmg);
+    expect(fc?.lethalRisk).toBe(true);
+    expect(fc?.badgeLabel).toBe('危·致死');
+    expect(fc?.tooltip).not.toContain('侵蚀');
+    expect(fc?.tooltip).not.toContain('余响');
+  });
+
+  it('Repro F (RedTeam P1): faster AoE dual-KOs active [0] + bench [1] while [2] survives -> [2] promotes, dead [1] gets zero phantom Enemy 2 / EOT damage', () => {
+    const base = startRealBattle(42, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'corrode_moss' },
+      { speciesId: 'ember_candle' },
+    ]);
+    const foeTemplate = base.battle!.enemies[0]!;
+
+    // Active [0] (SPD 6, HP 10) + Bench [1] (HP 6, corrode 4) BOTH die to Enemy 1 AoE!
+    // Surviving Bench [2] (HP 80) auto-promotes and eats Enemy 2 front strike + Enemy 1 pending_echo!
+    const members: readonly CreatureInstance[] = [
+      {
+        ...base.party.members[0]!,
+        element: 'earth',
+        row: 'front',
+        hp: 10,
+        maxHp: 80,
+        shield: 0,
+        def: 8,
+        spd: 6,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [],
+      },
+      {
+        ...base.party.members[1]!,
+        element: 'earth',
+        row: 'back',
+        hp: 6,
+        maxHp: 80,
+        shield: 0,
+        def: 8,
+        spd: 12,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [{ id: 'corrode', stacks: 4, duration: 2 }],
+      },
+      {
+        ...base.party.members[2]!,
+        element: 'earth',
+        row: 'back',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        def: 8,
+        spd: 12,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [],
+      },
+    ];
+    const enemies: readonly CreatureInstance[] = [
+      {
+        ...foeTemplate,
+        uid: 'foe_aoe_dual_ko',
+        speciesId: 'ember_candle',
+        element: 'fire',
+        clan: 'ember',
+        row: 'front',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        atk: 16,
+        def: 8,
+        spd: 22,
+        charge: 1,
+        weakness: 0,
+        skillIds: ['ember_signal'],
+        statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+        powerScaleBp: 10000,
+      },
+      {
+        ...foeTemplate,
+        uid: 'foe_followup_front',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        clan: 'seal',
+        row: 'back',
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        atk: 16,
+        def: 8,
+        spd: 14,
+        charge: 1,
+        weakness: 0,
+        skillIds: ['uni_stone_step'],
+        statuses: [],
+        powerScaleBp: 10000,
+      },
+    ];
+
+    const state = makeLiveIntentBattle(base, { activeIndex: 0, members, enemies });
+    // Probe exact single-hit back-row AoE damage on corroded [1]
+    const probeSurvive = makeLiveIntentBattle(base, {
+      activeIndex: 0,
+      members: [members[0]!, { ...members[1]!, hp: 80 }, members[2]!],
+      enemies: [{ ...enemies[0]!, statuses: [] }],
+    });
+    const afterProbe = step(probeSurvive, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const aoeHitOn1 = afterProbe.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === 'foe_aoe_dual_ko' && ev.targetUid === members[1]!.uid,
+    );
+    const expectedAoeDmgOn1 = aoeHitOn1?.type === 'attack_resolved' ? aoeHitOn1.damage : 0;
+    expect(expectedAoeDmgOn1).toBeGreaterThanOrEqual(6);
+
+    // Live step() on lethal state: [0] & [1] die to AoE, [2] auto-promotes and takes Enemy 2 + EOT echo!
+    const after = step(state, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.party.members[0]!.hp).toBe(0);
+    expect(after.party.members[1]!.hp).toBe(0);
+    expect(after.party.activeIndex).toBe(2);
+    expect(
+      after.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.actorUid === 'foe_followup_front' && ev.targetUid === members[1]!.uid,
+      ),
+    ).toBe(false);
+
+    const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+    const fc = vm.party[1]?.switchForecast;
+    expect(fc?.estimatedIncomingDamage).toBe(expectedAoeDmgOn1);
+    expect(fc?.estimatedNetDamage).toBe(expectedAoeDmgOn1);
+    expect(fc?.lethalRisk).toBe(true);
+    expect(fc?.badgeLabel).toBe('危·致死');
+    expect(fc?.tooltip).not.toContain('侵蚀');
+    expect(fc?.tooltip).not.toContain('余响');
+  });
 });
 
 // =============================================================================

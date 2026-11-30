@@ -2391,6 +2391,8 @@ function computeUnitSwitchForecast(
 
   let shieldableDamage = 0;
   let piercingDamage = 0;
+  let benchShieldAbsorbed = 0;
+  let benchFoundInParty = false;
   let hasAnyEnemyDirectDamage = false;
   let benchEotCorrodeDamage = 0;
   let benchEotEchoDamage = 0;
@@ -2401,6 +2403,7 @@ function computeUnitSwitchForecast(
     const partyMembers = state.party.members ?? [];
     const activeIndex = state.party.activeIndex;
     const benchIndex = partyMembers.findIndex((m) => m !== undefined && m !== null && m.uid === benchUnit.uid);
+    benchFoundInParty = benchIndex >= 0;
     const backPreviewTarget = partyMembers.find(
       (m) => m !== undefined && m !== null && Number.isFinite(m.hp) && m.hp > 0 && m.row === 'back',
     );
@@ -2492,13 +2495,10 @@ function computeUnitSwitchForecast(
       if (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) > 0) {
         return;
       }
-      const nextIdx = partyMembers.findIndex(
+      simFrontIdx = partyMembers.findIndex(
         (m, idx) =>
           idx !== simFrontIdx && m !== undefined && m !== null && (simMemberHp[idx] ?? 0) > 0,
       );
-      if (nextIdx >= 0) {
-        simFrontIdx = nextIdx;
-      }
     };
 
     const estimateRescaledDamageForTarget = (
@@ -2621,6 +2621,9 @@ function computeUnitSwitchForecast(
       if (adjusted <= 0) {
         return;
       }
+      if (benchIndex >= 0 && (simMemberHp[benchIndex] ?? 0) <= 0) {
+        return;
+      }
       const previewTarget =
         entry.intent.targetRow === 'back' ? (backPreviewTarget ?? activeMember) : activeMember;
       const split = splitPiercingAndShieldableDamage(
@@ -2631,6 +2634,25 @@ function computeUnitSwitchForecast(
       );
       piercingDamage += split.piercing;
       shieldableDamage += split.shieldable;
+      if (benchIndex >= 0) {
+        let curShield = simMemberShield[benchIndex] ?? 0;
+        if (Array.isArray(entry.skillDef?.effects)) {
+          for (const eff of entry.skillDef.effects) {
+            if (eff.kind === 'strip_shield' && curShield > 0) {
+              const stripAmt =
+                eff.power !== undefined ? scaleSupportAmountView(entry.actor, eff.power) : curShield;
+              curShield = Math.max(0, curShield - stripAmt);
+            }
+          }
+        }
+        const blocked = Math.min(split.shieldable, curShield);
+        simMemberShield[benchIndex] = curShield - blocked;
+        benchShieldAbsorbed += blocked;
+        simMemberHp[benchIndex] = Math.max(
+          0,
+          (simMemberHp[benchIndex] ?? 0) - (split.piercing + (split.shieldable - blocked)),
+        );
+      }
     };
 
     const recordEnemyStatusesForMembers = (
@@ -2908,8 +2930,7 @@ function computeUnitSwitchForecast(
       if (m === undefined || m === null) {
         return null;
       }
-      const isBench = memberIdx === benchIndex;
-      const hp = isBench ? benchHp : (simMemberHp[memberIdx] ?? 0);
+      const hp = simMemberHp[memberIdx] ?? 0;
       if (hp <= 0) {
         return null;
       }
@@ -2919,7 +2940,7 @@ function computeUnitSwitchForecast(
         row,
         isAoEBackRow,
         simHp: hp,
-        simShield: isBench ? benchShield : (simMemberShield[memberIdx] ?? 0),
+        simShield: simMemberShield[memberIdx] ?? 0,
         extraCorrode: addedMemberCorrode[memberIdx] ?? 0,
         extraVuln: addedMemberVuln[memberIdx] ?? 0,
       };
@@ -3087,10 +3108,15 @@ function computeUnitSwitchForecast(
       applyEnemyIntent(entry);
     }
 
-    // Player's speed slot: if original activeMember is still alive in the front slot,
-    // `switch_active` moves benchUnit into the front slot; otherwise activeMember was KO'd
-    // before its speed slot and another ally (or benchUnit) already auto-promoted.
-    if (simFrontIdx === activeIndex && (simMemberHp[activeIndex] ?? 0) > 0 && benchIndex >= 0) {
+    // Player's speed slot: if original activeMember is still alive in the front slot AND benchUnit
+    // is still alive, `switch_active` moves benchUnit into the front slot (matching combat.ts:2107);
+    // otherwise switch_active is skipped.
+    if (
+      simFrontIdx === activeIndex &&
+      (simMemberHp[activeIndex] ?? 0) > 0 &&
+      benchIndex >= 0 &&
+      (simMemberHp[benchIndex] ?? 0) > 0
+    ) {
       simFrontIdx = benchIndex;
     }
 
@@ -3100,48 +3126,97 @@ function computeUnitSwitchForecast(
       applyEnemyIntent(entry);
     }
 
-    // 3. End-of-Turn phase: mirror combat.ts EOT order — player corrode ticks BEFORE enemy
-    // pending_echo discharges. If a non-bench front ally faints to EOT corrode, promote the next
-    // living ally before resolving whether benchUnit holds the front slot for enemy pending_echo.
-    if (simFrontIdx >= 0 && simFrontIdx !== benchIndex) {
-      const frontUnit = partyMembers[simFrontIdx];
-      if (frontUnit !== undefined && frontUnit !== null && (simMemberHp[simFrontIdx] ?? 0) > 0) {
-        const frontCorrode = Math.min(
-          MAX_CORRODE_STACKS_VIEW,
-          readClampedStatusStacks(frontUnit, 'corrode', MAX_CORRODE_STACKS_VIEW) +
-            (addedMemberCorrode[simFrontIdx] ?? 0),
-        );
-        if (frontCorrode > 0) {
-          const dot = Math.max(1, Math.floor((frontCorrode * 9 + 2) / 4));
-          const curShield = simMemberShield[simFrontIdx] ?? 0;
-          const blocked = Math.min(dot, curShield);
-          simMemberShield[simFrontIdx] = curShield - blocked;
-          simMemberHp[simFrontIdx] = Math.max(0, (simMemberHp[simFrontIdx] ?? 0) - (dot - blocked));
-          promoteFrontIfFainted();
+    // 3. End-of-Turn phase: mirror combat.ts EOT order — front active corrode ticks first, then
+    // remaining living bench corrode ticks, then surviving enemies' pending_echo discharges onto
+    // the living front ally (`simFrontIdx === benchIndex && simMemberHp[benchIndex] > 0`).
+    const applyEotCorrodeToMember = (memberIdx: number): void => {
+      if (memberIdx < 0 || memberIdx >= partyMembers.length || (simMemberHp[memberIdx] ?? 0) <= 0) {
+        return;
+      }
+      const unit = partyMembers[memberIdx];
+      if (unit === undefined || unit === null) {
+        return;
+      }
+      const corrodeStacks = Math.min(
+        MAX_CORRODE_STACKS_VIEW,
+        readClampedStatusStacks(unit, 'corrode', MAX_CORRODE_STACKS_VIEW) +
+          (addedMemberCorrode[memberIdx] ?? 0),
+      );
+      if (corrodeStacks <= 0) {
+        return;
+      }
+      const dot = Math.max(1, Math.floor((corrodeStacks * 9 + 2) / 4));
+      const curShield = simMemberShield[memberIdx] ?? 0;
+      const blocked = Math.min(dot, curShield);
+      simMemberShield[memberIdx] = curShield - blocked;
+      simMemberHp[memberIdx] = Math.max(0, (simMemberHp[memberIdx] ?? 0) - (dot - blocked));
+      if (memberIdx === benchIndex) {
+        benchEotCorrodeDamage = dot;
+        benchShieldAbsorbed += blocked;
+      }
+      if (memberIdx === simFrontIdx) {
+        promoteFrontIfFainted();
+      }
+    };
+
+    const initialEotFrontIdx = simFrontIdx;
+    if (initialEotFrontIdx >= 0) {
+      applyEotCorrodeToMember(initialEotFrontIdx);
+    }
+    if (benchIndex >= 0) {
+      for (let idx = 0; idx < partyMembers.length; idx += 1) {
+        if (idx !== initialEotFrontIdx) {
+          applyEotCorrodeToMember(idx);
         }
       }
+    } else {
+      const fallbackBenchCorrode = readClampedStatusStacks(
+        benchUnit,
+        'corrode',
+        MAX_CORRODE_STACKS_VIEW,
+      );
+      benchEotCorrodeDamage =
+        fallbackBenchCorrode > 0 ? Math.max(1, Math.floor((fallbackBenchCorrode * 9 + 2) / 4)) : 0;
     }
 
-    const benchCorrodeStacks = Math.min(
-      MAX_CORRODE_STACKS_VIEW,
-      readClampedStatusStacks(benchUnit, 'corrode', MAX_CORRODE_STACKS_VIEW) +
-        (benchIndex >= 0 ? (addedMemberCorrode[benchIndex] ?? 0) : 0),
-    );
-    benchEotCorrodeDamage =
-      benchCorrodeStacks > 0 ? Math.max(1, Math.floor((benchCorrodeStacks * 9 + 2) / 4)) : 0;
-    if (benchIndex >= 0 && simFrontIdx === benchIndex) {
-      benchEotEchoDamage = computeEnemyPendingEchoDamageView(
-        livingEnemies,
-        state.relics,
-        index,
-        addedPendingEchoByEnemyUid,
-      );
+    if (benchIndex >= 0 && simFrontIdx >= 0) {
+      for (const enemy of livingEnemies) {
+        if (simFrontIdx < 0 || (simMemberHp[simFrontIdx] ?? 0) <= 0) {
+          break;
+        }
+        const singleEcho = computeEnemyPendingEchoDamageView(
+          [enemy],
+          state.relics,
+          index,
+          addedPendingEchoByEnemyUid,
+        );
+        if (singleEcho <= 0) {
+          continue;
+        }
+        const targetIdx = simFrontIdx;
+        const curShield = simMemberShield[targetIdx] ?? 0;
+        const blocked = Math.min(singleEcho, curShield);
+        simMemberShield[targetIdx] = curShield - blocked;
+        simMemberHp[targetIdx] = Math.max(
+          0,
+          (simMemberHp[targetIdx] ?? 0) - (singleEcho - blocked),
+        );
+        if (targetIdx === benchIndex) {
+          benchEotEchoDamage += singleEcho;
+          benchShieldAbsorbed += blocked;
+        }
+        promoteFrontIfFainted();
+      }
     }
     shieldableDamage += benchEotCorrodeDamage + benchEotEchoDamage;
   }
 
   const estimatedIncomingDamage = shieldableDamage + piercingDamage;
-  const shieldAbsorbed = isForcedSwitch ? 0 : Math.min(shieldableDamage, benchShield);
+  const shieldAbsorbed = isForcedSwitch
+    ? 0
+    : benchFoundInParty
+      ? benchShieldAbsorbed
+      : Math.min(shieldableDamage, benchShield);
   const estimatedNetDamage = isForcedSwitch
     ? 0
     : piercingDamage + (shieldableDamage - shieldAbsorbed);
