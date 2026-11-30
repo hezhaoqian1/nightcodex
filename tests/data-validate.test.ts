@@ -1323,4 +1323,38 @@ describe('CodexDataset static validation', () => {
     }
     expect(slangHits, 'Zero modern gaming slang across all 60 relics & 60 affixes').toEqual([]);
   });
+
+  it('prevents R12 P0-7/P2-5 global duplicate encounter duos and P1-10 misleading charge-gain playstyleTips on zero-charge-spender species', () => {
+    // 1. P0-7 & P2-5: Zero identical (front+back) species duos duplicated across ALL 65 encounters
+    const seenPairs = new Map<string, string>();
+    const dupPairs: string[] = [];
+    for (const enc of CODEX_DATASET.encounters) {
+      const key = enc.enemies
+        .map((s) => s.speciesId)
+        .slice()
+        .sort()
+        .join('+');
+      const prev = seenPairs.get(key);
+      if (prev !== undefined) {
+        dupPairs.push(`${prev} == ${enc.id} (${key})`);
+      } else {
+        seenPairs.set(key, enc.id);
+      }
+    }
+    expect(dupPairs, 'Zero duplicate unordered enemy pairs across all 65 encounters').toEqual([]);
+
+    // 2. P1-10: Species with ZERO charge-spending skills must not tell players to 攒能 / 攒 1 充能 in playstyleTip
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const misleadingChargeTips: string[] = [];
+    for (const sp of CODEX_DATASET.species) {
+      const hasChargeSpender = sp.skillIds.some((id) => skillById.get(id)?.cost.type === 'charge');
+      if (!hasChargeSpender && sp.playstyleTip !== undefined && /(攒能|攒\s*\d*\s*充能)/.test(sp.playstyleTip)) {
+        misleadingChargeTips.push(`${sp.id} (${sp.name})`);
+      }
+    }
+    expect(
+      misleadingChargeTips,
+      'Species with zero charge-spending skills must not promise charge-building in playstyleTip',
+    ).toEqual([]);
+  });
 });

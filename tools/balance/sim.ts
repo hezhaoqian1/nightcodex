@@ -2072,7 +2072,7 @@ export function simulateRun(
     const guardianPool = bosses.length > 0 ? bosses : floor === effectiveMaxFloor ? elites : [];
     const roomEncounters: EncounterDef[] = [];
     const isBossFloor = (floor % 3 === 0 || floor === effectiveMaxFloor) && guardianPool.length > 0;
-    const scoutHpCutoff = 0.88;
+    const scoutHpCutoff = floorVisionDelta >= 2 ? 0.95 : 0.86;
     if (isBossFloor) {
       const preBossPool =
         bosses.length > 0

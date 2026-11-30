@@ -816,6 +816,7 @@ function mapEncounters(
     rarityById.set(sp.id, sp.rarity);
   }
   const deduped = new Map<string, MutableEncounterEntry>();
+  const authoredWeightById = new Map<string, number>();
 
   for (const enc of encounters) {
     if (!Number.isFinite(enc.weight) || enc.weight <= 0) {
@@ -827,6 +828,9 @@ function mapEncounters(
     const weight = Math.max(1, toInt(enc.weight));
     const authoredSlots = mapEncounterEnemySlots(enc.enemies);
     const encounterId = enc.id.trim();
+    if (encounterId.length > 0 && !authoredWeightById.has(encounterId)) {
+      authoredWeightById.set(encounterId, weight);
+    }
 
     for (const slot of selectEncounterSlotsForTier(enc, rarityById)) {
       const speciesId = slot.speciesId.trim();
@@ -839,7 +843,10 @@ function mapEncounters(
       const key = `${String(floorMin)}|${String(floorMax)}|${speciesId}|${tier}`;
       const existing = deduped.get(key);
       if (existing !== undefined) {
-        existing.weight += weight;
+        // R12 P0-1: Never siphon spawn weight from a different encounterId onto an unrelated earlier encounter.
+        if (existing.encounterId === encounterId) {
+          existing.weight += weight;
+        }
         if (existing.partnerSpeciesId === undefined && companion !== undefined) {
           existing.partnerSpeciesId = companion;
         }
@@ -860,6 +867,44 @@ function mapEncounters(
           ...(authoredSlots.length > 0 ? { enemySlots: authoredSlots } : {}),
           weight,
         });
+      }
+    }
+  }
+
+  // R12 P0-1: Preserve exact authored spawn-weight proportionality across every (floorMin, floorMax, tier)
+  // bucket using per-bucket LCM scaling across claimed slot counts (1 or 2), preventing both cross-encounter
+  // weight siphoning and odd-weight integer truncation drift.
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const lcm = (a: number, b: number): number => (a / gcd(a, b)) * b;
+  const entriesByBucket = new Map<string, Map<string, MutableEncounterEntry[]>>();
+  for (const entry of deduped.values()) {
+    if (entry.encounterId === undefined || !authoredWeightById.has(entry.encounterId)) {
+      continue;
+    }
+    const bucketKey = `${String(entry.floorMin)}|${String(entry.floorMax)}|${entry.tier}`;
+    let encMap = entriesByBucket.get(bucketKey);
+    if (encMap === undefined) {
+      encMap = new Map<string, MutableEncounterEntry[]>();
+      entriesByBucket.set(bucketKey, encMap);
+    }
+    const list = encMap.get(entry.encounterId);
+    if (list !== undefined) {
+      list.push(entry);
+    } else {
+      encMap.set(entry.encounterId, [entry]);
+    }
+  }
+  for (const encMap of entriesByBucket.values()) {
+    let bucketLcm = 1;
+    for (const list of encMap.values()) {
+      bucketLcm = lcm(bucketLcm, list.length);
+    }
+    for (const [encId, list] of encMap.entries()) {
+      const totalWeight = authoredWeightById.get(encId);
+      if (totalWeight === undefined) continue;
+      const slotWeight = Math.max(1, (totalWeight * bucketLcm) / list.length);
+      for (const item of list) {
+        item.weight = slotWeight;
       }
     }
   }
