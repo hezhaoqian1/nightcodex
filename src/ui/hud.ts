@@ -1572,6 +1572,7 @@ export function mountHud(
   let lastRenderedDpr = getHiDpiRatio();
   let lastVaultLegendVisible = false;
   let lastTrapLegendVisible = false;
+  let lastLegendDense = false;
   let pendingResizeRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
@@ -2148,9 +2149,11 @@ export function mountHud(
   let currentActiveSkills: readonly SkillSlotView[] = [];
   let currentBattleLivingFoeCount = 0;
   let inspectedSkillSlot: number | null = null;
+  let inspectedSkillPinned = false;
   let lastHighlightedSkillSlot: number | null = null;
   let lastSkillPopoverKey = '';
   let lastBindingTargetMetaKey = '';
+  let lastBattleTargetKey = '';
   let lastPactSetupHintKey = '';
 
   function syncInspectedSkillHighlight(activeSlot: number | null): void {
@@ -2168,6 +2171,7 @@ export function mountHud(
 
   function closeSkillPopover(): void {
     inspectedSkillSlot = null;
+    inspectedSkillPinned = false;
     syncInspectedSkillHighlight(null);
     if (!skillPopover.hidden || lastSkillPopoverKey !== '') {
       lastSkillPopoverKey = '';
@@ -2620,12 +2624,13 @@ export function mountHud(
   // =========================================================================
   // Battle Binding Telemetry & Action Strip Renderer
   // =========================================================================
-  function renderBinding(battle: BattleView | null): void {
+  function renderBinding(battle: BattleView | null, suppressPactHint = false): void {
     const binding = battle?.binding ?? null;
     if (!battle || !binding) {
       bindingBar.hidden = true;
       currentActiveSkills = [];
       currentBattleLivingFoeCount = 0;
+      lastBattleTargetKey = '';
       if (lastBindingTargetMetaKey !== '') {
         lastBindingTargetMetaKey = '';
         bindingTargetMeta.hidden = true;
@@ -2645,6 +2650,11 @@ export function mountHud(
       closeSkillPopover();
       return;
     }
+
+    const nextBattleTargetKey = `${battle.selectedTargetName ?? ''}|${battle.selectedTargetRow ?? ''}|${binding.targetInstanceId}|${binding.targetName}`;
+    const targetChanged =
+      lastBattleTargetKey !== '' && lastBattleTargetKey !== nextBattleTargetKey;
+    lastBattleTargetKey = nextBattleTargetKey;
 
     bindingBar.hidden = false;
     currentActiveSkills = battle.activeSkills ?? [];
@@ -2823,7 +2833,7 @@ export function mountHud(
       conditionPill.title = '';
     }
 
-    const rawPactHint = binding.pactSetupHint?.trim() ?? '';
+    const rawPactHint = suppressPactHint ? '' : (binding.pactSetupHint?.trim() ?? '');
     if (rawPactHint !== lastPactSetupHintKey) {
       lastPactSetupHintKey = rawPactHint;
       if (rawPactHint.length > 0) {
@@ -2970,6 +2980,9 @@ export function mountHud(
       battleActionHint.hidden = true;
     }
     syncSkillPopover();
+    if (targetChanged && inspectedSkillSlot !== null && !inspectedSkillPinned) {
+      closeSkillPopover();
+    }
   }
 
   // =========================================================================
@@ -3025,6 +3038,7 @@ export function mountHud(
       return;
     }
     inspectedSkillSlot = slot;
+    inspectedSkillPinned = false;
     syncSkillPopover();
   };
 
@@ -3036,6 +3050,7 @@ export function mountHud(
       return;
     }
     inspectedSkillSlot = null;
+    inspectedSkillPinned = false;
     syncSkillPopover();
   };
 
@@ -3045,6 +3060,7 @@ export function mountHud(
       return;
     }
     inspectedSkillSlot = slot;
+    inspectedSkillPinned = false;
     syncSkillPopover();
   };
 
@@ -3056,6 +3072,7 @@ export function mountHud(
       return;
     }
     inspectedSkillSlot = null;
+    inspectedSkillPinned = false;
     syncSkillPopover();
   };
 
@@ -3404,6 +3421,7 @@ export function mountHud(
       closeSkillPopover();
       return null;
     }
+    inspectedSkillPinned = true;
     syncSkillPopover();
     return inspectedSkillSlot;
   }
@@ -3443,7 +3461,13 @@ export function mountHud(
     seedPill.textContent = vm.seedLabel;
     seedPill.hidden = vm.seedLabel.trim().length === 0;
 
-    if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
+    const hasExploreBlockingModal =
+      vm.shrineOffer != null || vm.sanctuaryPrompt != null || vm.pendingVault != null;
+    if (hasExploreBlockingModal) {
+      whisperBar.hidden = true;
+      whisperBar.title = '';
+      whisperBar.className = 'nc-whisper-bar';
+    } else if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
       whisperBar.hidden = false;
       whisperBar.textContent = vm.saveNotice.text;
       whisperBar.title = vm.saveNotice.text;
@@ -3464,10 +3488,13 @@ export function mountHud(
 
     previewBadge.hidden = options?.isPreview !== true;
     if (options?.isPreview !== true && vm.saveStatusLabel && vm.saveStatusLabel.trim().length > 0) {
+      const normalizedSaveLabel = vm.saveStatusLabel.replace(/^⚠[\uFE0E\uFE0F]?\s*/, '▲ ');
       saveBtn.hidden = false;
-      saveBtn.textContent = vm.saveStatusLabel;
+      saveBtn.textContent = normalizedSaveLabel;
       saveBtn.className =
-        vm.saveNotice?.tone === 'warn' || vm.saveStatusLabel.startsWith('⚠')
+        vm.saveNotice?.tone === 'warn' ||
+        vm.saveStatusLabel.startsWith('⚠') ||
+        normalizedSaveLabel.startsWith('▲')
           ? 'nc-btn nc-save-pill nc-save-pill--warn'
           : 'nc-btn nc-save-pill';
     } else {
@@ -3562,6 +3589,12 @@ export function mountHud(
             trapLegendItem.hidden = !hasTrap;
           }
         }
+        const visibleLegendCount = 6 + (hasVault ? 1 : 0) + (hasTrap ? 1 : 0);
+        const isDenseLegend = visibleLegendCount > 6;
+        if (isDenseLegend !== lastLegendDense) {
+          lastLegendDense = isDenseLegend;
+          minimapLegend.classList.toggle('nc-minimap-legend--dense', isDenseLegend);
+        }
         const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
         lastMinimapW = mmSize.w;
         lastMinimapH = mmSize.h;
@@ -3582,8 +3615,14 @@ export function mountHud(
     // Relics
     renderRelics(vm.relics, dpr);
 
-    // Contextual Battle Binding Telemetry & Actions
-    renderBinding(vm.battle);
+    // First-minute onboarding coach strip & action button pulse highlight
+    const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
+    const activeOnboarding =
+      rawOnboarding !== null && rawOnboarding.text.trim().length > 0 ? rawOnboarding : null;
+    const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
+
+    // Contextual Battle Binding Telemetry & Actions (suppress pact hint while Battle-1 coach is visible)
+    renderBinding(vm.battle, isBattleCoach);
 
     // Shrine relic acquisition toast (non-blocking top-center banner)
     const activeRelicToast = vm.relicToast ?? null;
@@ -3601,10 +3640,6 @@ export function mountHud(
     }
     root.classList.toggle('nc-hud--relic-toast-open', hasRelicToast);
 
-    // First-minute onboarding coach strip & action button pulse highlight
-    const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
-    const activeOnboarding =
-      rawOnboarding !== null && rawOnboarding.text.trim().length > 0 ? rawOnboarding : null;
     if (activeOnboarding !== null) {
       coachStrip.hidden = false;
       coachStrip.className =
@@ -3626,7 +3661,6 @@ export function mountHud(
     lastIsLiveBattlePhase =
       vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
     lastBindingBaseVisible = !bindingBar.hidden;
-    const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
     lastBattleCoachBaseVisible = isBattleCoach && !coachStrip.hidden;
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
@@ -3682,12 +3716,14 @@ export function mountHud(
     lastFloorThemeRef = undefined;
     lastFloorTelemetrySignature = '';
     lastPactSetupHintKey = '';
+    lastBattleTargetKey = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;
     hasRenderedParty = false;
     lastPartyUnits = [];
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
+    lastLegendDense = false;
     lastPartySlotSigs.fill('');
     currentRelics = [];
     currentActiveSkills = [];
