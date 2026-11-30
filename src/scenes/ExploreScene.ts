@@ -399,6 +399,7 @@ function buildStageDungeonView(dungeon: DungeonView): DungeonRenderView {
   }));
 
   return {
+    floor: dungeon.floor,
     width: dungeon.width,
     height: dungeon.height,
     playerX: dungeon.playerX,
