@@ -73,6 +73,7 @@ import {
   type NearbyRoamerScoutView,
 } from './sceneHelpers';
 import {
+  RUN_STORAGE_KEY,
   buildHubRunLoadout,
   clearRunSave,
   commitSettledRunToStorage,
@@ -85,6 +86,7 @@ import {
   parseBootQuery,
   resolveBootPlan,
   resolveDefaultStarterSpeciesIds,
+  resolveDefaultStorage,
   saveMetaProgress,
   saveRunState,
   settleRunToMeta,
@@ -312,9 +314,15 @@ export function resolveBootSaveNotice(
     };
   }
   if (metaDegraded) {
+    if (!persistRun) {
+      return {
+        tone: 'warn',
+        text: '⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），已安全以临时记录启程',
+      };
+    }
     return {
       tone: 'warn',
-      text: '⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），已安全以临时记录启程',
+      text: '⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），已安全开启新夜潜并仅保存局内进度',
     };
   }
   if (runDegraded || notice === 'run_degraded') {
@@ -1488,17 +1496,24 @@ export class ExploreScene extends Phaser.Scene {
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
         !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
+      const bootStorage = isIsolatedBoot ? undefined : resolveDefaultStorage();
       const metaRes = isIsolatedBoot
         ? ({ status: 'empty', reason: 'not_found' } as const)
-        : loadMetaSave();
+        : loadMetaSave(bootStorage);
       const runRes = isIsolatedBoot
         ? ({ status: 'empty', reason: 'not_found' } as const)
-        : loadRunSave();
-      const bootPlan = resolveBootPlan(bootQuery, metaRes, runRes, {
-        defaultSeed: DEFAULT_SEED,
-        defaultFloors: DEFAULT_MAX_FLOORS,
-        authoritativeTotalSpecies: CONTENT_PACK.species.length,
-      });
+        : loadRunSave(bootStorage);
+      const bootPlan = resolveBootPlan(
+        bootQuery,
+        metaRes,
+        runRes,
+        {
+          defaultSeed: DEFAULT_SEED,
+          defaultFloors: DEFAULT_MAX_FLOORS,
+          authoritativeTotalSpecies: CONTENT_PACK.species.length,
+        },
+        bootStorage,
+      );
 
       const metaDegraded =
         metaRes.status === 'corrupted' || metaRes.status === 'version_mismatch';
@@ -2895,6 +2910,19 @@ export class ExploreScene extends Phaser.Scene {
     this.saveWriteFailed = anyFailed;
   }
 
+  private tryClearRunSave(): boolean {
+    const storage = resolveDefaultStorage();
+    if (storage === null) {
+      return false;
+    }
+    try {
+      storage.removeItem(RUN_STORAGE_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private flushSaveManually(): void {
     this.cancelPendingRunSave();
     this.runSaveDirty = false;
@@ -2943,7 +2971,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (this.persistRun) {
       if (isTerminal) {
-        clearRunSave();
+        runOk = this.tryClearRunSave();
       } else {
         runAttempted = true;
         runOk = saveRunState(state).ok;
@@ -2972,16 +3000,27 @@ export class ExploreScene extends Phaser.Scene {
             tone: 'warn',
             text: `✓ 局内进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（原异常兽谱槽位保持未覆盖）`,
           }
+        : !this.persistMeta
+          ? {
+              tone: 'saved',
+              text: `✓ 仅保存局内进度 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱未覆写）`,
+            }
+          : {
+              tone: 'saved',
+              text: `✓ 进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
+            };
+      this.audio.playCue('ui-click', { variant: 'confirm' });
+    } else if (!anyWriteAttempted && isTerminal && runOk && (this.metaProtected || !this.persistMeta)) {
+      this.saveWriteFailed = false;
+      this.saveNotice = this.metaProtected
+        ? {
+            tone: 'warn',
+            text: '本局已结算（原异常兽谱槽位保持未覆盖）',
+          }
         : {
             tone: 'saved',
-            text: `✓ 进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
+            text: '本局已结算（局内存档已清理，兽谱未覆写）',
           };
-      this.audio.playCue('ui-click', { variant: 'confirm' });
-    } else if (!anyWriteAttempted && isTerminal && this.metaProtected) {
-      this.saveNotice = {
-        tone: 'warn',
-        text: '本局已结算（原异常兽谱槽位保持未覆盖）',
-      };
     } else {
       this.saveWriteFailed = true;
       this.saveNotice = {
