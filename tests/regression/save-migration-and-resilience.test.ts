@@ -14,8 +14,11 @@ import {
   loadRunSave,
   saveMetaProgress,
   saveRunState,
+  type HubLastRunSummary,
   type MetaHashInput,
   type MetaProgress,
+  type MetaSavePayload,
+  type SaveWriteResult,
   type StorageLike,
 } from '../../src/save/storage';
 import {
@@ -29,16 +32,20 @@ import {
 
 class MemoryStorage implements StorageLike {
   private readonly store = new Map<string, string>();
+  public setCalls = 0;
+  public removeCalls = 0;
 
   public getItem(key: string): string | null {
     return this.store.get(key) ?? null;
   }
 
   public setItem(key: string, value: string): void {
+    this.setCalls += 1;
     this.store.set(key, value);
   }
 
   public removeItem(key: string): void {
+    this.removeCalls += 1;
     this.store.delete(key);
   }
 }
@@ -88,7 +95,7 @@ function writeHashValidRunSave(storage: StorageLike, tamperedState: RunState): v
   storage.setItem(RUN_STORAGE_KEY, JSON.stringify(payload));
 }
 
-describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & malformed payload resilience (40d71b3, 52f5214, 874cdba, b6953fa)', () => {
+describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & malformed payload resilience (40d71b3, 52f5214, 874cdba, b6953fa, 5bd90f6)', () => {
   it('upgrades legacy schemaVersion: 1 meta saves losslessly to v2, initializes Hub defaults, and auto-computes earned unlocks', () => {
     const storage = new MemoryStorage();
     const bound6 = [
@@ -210,7 +217,7 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
     });
   });
 
-  it('rejects hash-valid tampered RunState and MetaSave payloads (unowned/>4/dup startingRelicIds, pactedCount>seenCount, unsafe keys, forged unlocks) without throwing', () => {
+  it('rejects hash-valid tampered RunState and MetaSave payloads (unowned/>4/dup/non-starting-pool startingRelicIds, pactedCount>seenCount, unsafe keys, forged unlocks) without throwing', () => {
     const cleanRun = createRun(42, {
       starterParty: DEFAULT_STARTERS,
       content: CONTENT_PACK,
@@ -237,39 +244,77 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
     expect(loadedA).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
     expect(storageA.getItem(RUN_STORAGE_KEY)).toBeNull();
 
-    // (b) startingRelicIds exceeding cap (> 4), even when all 5 relics are owned in state.relics.
-    const fiveRelicIds = [
-      'relic_corrode_censer',
-      'relic_seal_tablet',
-      'relic_echo_bell',
-      'relic_ember_wick',
+    // (b) startingRelicIds exceeding cap (> 4), even when all 5 genuine starting-pool relics are
+    //     owned in state.relics (4 owned starting-pool relics pass as a positive control so ONLY
+    //     the `> 4` cap guard can reject the 5-relic variant, unmasked by 5bd90f6's pool check).
+    const fiveStartingRelicIds = [
       'relic_night_lantern',
+      'relic_vermilion_cord',
+      'relic_bronze_ruler',
+      'relic_echo_bell',
+      'relic_obsidian_jade',
     ] as const;
-    const fiveRelicInstances: RelicInstance[] = fiveRelicIds.map((id) => ({
+    const fiveRelicInstances: RelicInstance[] = fiveStartingRelicIds.map((id) => ({
       id,
       active: true,
       charges: 0,
       maxCharges: 0,
       triggeredCount: 0,
     }));
+    const validFourStartingRunA: RunState = {
+      ...cleanRun,
+      relics: fiveRelicInstances.slice(0, 4),
+      startingRelicIds: fiveStartingRelicIds.slice(0, 4),
+    };
+    const storageBControlA = new MemoryStorage();
+    writeHashValidRunSave(storageBControlA, validFourStartingRunA);
+    expect(loadRunSave(storageBControlA).status).toBe('ok');
+
+    const validFourStartingRunB: RunState = {
+      ...cleanRun,
+      relics: fiveRelicInstances.slice(1, 5),
+      startingRelicIds: fiveStartingRelicIds.slice(1, 5),
+    };
+    const storageBControlB = new MemoryStorage();
+    writeHashValidRunSave(storageBControlB, validFourStartingRunB);
+    expect(loadRunSave(storageBControlB).status).toBe('ok');
+
     const overCapRelicRun: RunState = {
       ...cleanRun,
       relics: fiveRelicInstances,
-      startingRelicIds: [...fiveRelicIds],
+      startingRelicIds: [...fiveStartingRelicIds],
     };
     const storageB = new MemoryStorage();
     writeHashValidRunSave(storageB, overCapRelicRun);
     expect(loadRunSave(storageB)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
 
-    // (b2) Duplicate startingRelicIds even when owned and <= 4.
+    // (b2) Duplicate startingRelicIds even when owned, in starting pool, and <= 4.
     const dupRelicRun: RunState = {
       ...cleanRun,
-      relics: [fiveRelicInstances[4]!],
+      relics: [fiveRelicInstances[0]!],
       startingRelicIds: ['relic_night_lantern', 'relic_night_lantern'],
     };
     const storageB2 = new MemoryStorage();
     writeHashValidRunSave(storageB2, dupRelicRun);
     expect(loadRunSave(storageB2)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // (b3) Owned non-starting-pool shrine relic in startingRelicIds (5bd90f6 R18 P0-1).
+    const shrineOnlyStartingRun: RunState = {
+      ...cleanRun,
+      relics: [
+        {
+          id: 'relic_corrode_censer',
+          active: true,
+          charges: 0,
+          maxCharges: 0,
+          triggeredCount: 0,
+        },
+      ],
+      startingRelicIds: ['relic_corrode_censer'],
+    };
+    const storageB3 = new MemoryStorage();
+    writeHashValidRunSave(storageB3, shrineOnlyStartingRun);
+    expect(loadRunSave(storageB3)).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
 
     // (c) pactedCount > seenCount in RunState.codex.
     const invalidCodexRun: RunState = {
@@ -518,10 +563,12 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
     };
 
     // Controls:
-    // 1. Valid codex with pacted `echo_eave` preserves `sampleSummary`.
-    // 2. Valid empty codex preserves `emptyPactSummary` (so clearing `emptyPactSummary` on
-    //    `codex.entries: []` or `'corrupted'` proves `Array.isArray(entries)` / `typeof entries !== 'object'`
-    //    in `isConsistentHubLastRunSummary` is the SOLE rejecting guard, unmasked by the speciesId loop).
+    // 1. Valid codex with pacted `echo_eave` writes cleanly (`{ ok: true }`) and preserves `sampleSummary`.
+    //    Its serialized payload also serves as the pre-seeded valid save baseline for non-destructive
+    //    rejection checks under 5bd90f6 (R18 P0-2).
+    // 2. Valid empty codex (`entries: {}`) writes cleanly (`{ ok: true }`) and preserves `emptyPactSummary`
+    //    (proving rejections on malformed `codex.entries` with `emptyPactSummary` are caused solely by
+    //    malformed `entries`, not by `emptyPactSummary`).
     const controlValidStorage = new MemoryStorage();
     const controlValidMeta: MetaProgress = {
       ...baseMeta,
@@ -535,7 +582,10 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
         content: CONTENT_PACK,
       }),
     ).toEqual({ ok: true });
-    const controlWritten = JSON.parse(controlValidStorage.getItem(META_STORAGE_KEY)!) as {
+    const baselineValidRaw = controlValidStorage.getItem(META_STORAGE_KEY);
+    expect(baselineValidRaw).not.toBeNull();
+    expect(loadMetaSave(controlValidStorage, { content: CONTENT_PACK }).status).toBe('ok');
+    const controlWritten = JSON.parse(baselineValidRaw!) as {
       readonly lastRunSummary?: unknown;
     };
     expect(controlWritten.lastRunSummary).toEqual(sampleSummary);
@@ -558,9 +608,43 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
     ) as { readonly lastRunSummary?: unknown };
     expect(controlEmptyWritten.lastRunSummary).toEqual(emptyPactSummary);
 
-    const malformedCases: ReadonlyArray<{ readonly label: string; readonly meta: MetaProgress }> = [
+    type MalformedMetaCase =
+      | {
+          readonly label: string;
+          readonly meta: MetaProgress;
+          readonly expectedWrite: 'reject_invalid';
+        }
+      | {
+          readonly label: string;
+          readonly meta: MetaProgress;
+          readonly expectedWrite: 'sanitize_ok';
+          readonly expectedLastRunSummary: HubLastRunSummary | null;
+          readonly assertReloaded: (data: MetaSavePayload) => void;
+        };
+
+    const malformedCases: ReadonlyArray<MalformedMetaCase> = [
       {
-        label: 'codex is null with non-null lastRunSummary (b6953fa isConsistentHubLastRunSummary)',
+        label: 'meta itself is null (5bd90f6 invalid_meta_fields)',
+        meta: null as unknown as MetaProgress,
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label: 'meta itself is undefined (5bd90f6 invalid_meta_fields)',
+        meta: undefined as unknown as MetaProgress,
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label: 'meta itself is an array (5bd90f6 invalid_meta_fields)',
+        meta: [] as unknown as MetaProgress,
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label: 'meta itself is a primitive string (5bd90f6 invalid_meta_fields)',
+        meta: 'corrupted' as unknown as MetaProgress,
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label: 'codex is null with non-null lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -568,10 +652,10 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
           lastRunSummary: sampleSummary,
           codex: null as unknown as CodexSnapshot,
         },
+        expectedWrite: 'reject_invalid',
       },
       {
-        label:
-          'codex is undefined with non-null lastRunSummary (b6953fa isConsistentHubLastRunSummary)',
+        label: 'codex is undefined with non-null lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -579,10 +663,10 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
           lastRunSummary: sampleSummary,
           codex: undefined as unknown as CodexSnapshot,
         },
+        expectedWrite: 'reject_invalid',
       },
       {
-        label:
-          'codex is an array with non-null lastRunSummary (b6953fa hasSanitizableCodex & isConsistentHubLastRunSummary)',
+        label: 'codex is an array with non-null lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -590,10 +674,21 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
           lastRunSummary: sampleSummary,
           codex: [] as unknown as CodexSnapshot,
         },
+        expectedWrite: 'reject_invalid',
       },
       {
-        label:
-          'codex.entries is null with non-null lastRunSummary (b6953fa isConsistentHubLastRunSummary)',
+        label: 'codex is non-object string with non-null lastRunSummary (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: sampleSummary,
+          codex: 'corrupted' as unknown as CodexSnapshot,
+        },
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label: 'codex.entries is null with non-null lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -606,10 +701,10 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 0,
           },
         },
+        expectedWrite: 'reject_invalid',
       },
       {
-        label:
-          'codex.entries is undefined with empty-pact lastRunSummary (b6953fa isConsistentHubLastRunSummary)',
+        label: 'codex.entries is undefined with empty-pact lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -622,10 +717,10 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 0,
           },
         },
+        expectedWrite: 'reject_invalid',
       },
       {
-        label:
-          'codex.entries is an array with non-null lastRunSummary (b6953fa isConsistentHubLastRunSummary)',
+        label: 'codex.entries is an array with non-null lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -638,10 +733,10 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 20,
           },
         },
+        expectedWrite: 'reject_invalid',
       },
       {
-        label:
-          'codex.entries is an array with empty-pact lastRunSummary (unmasked Array.isArray guard in b6953fa)',
+        label: 'codex.entries is an array with empty-pact lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -654,10 +749,10 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 0,
           },
         },
+        expectedWrite: 'reject_invalid',
       },
       {
-        label:
-          'codex.entries is non-object string with non-null lastRunSummary (b6953fa isConsistentHubLastRunSummary)',
+        label: 'codex.entries is non-object string with non-null lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -670,10 +765,11 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 0,
           },
         },
+        expectedWrite: 'reject_invalid',
       },
       {
         label:
-          'codex.entries is non-object string with empty-pact lastRunSummary (unmasked typeof guard in b6953fa)',
+          'codex.entries is non-object string with empty-pact lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -686,10 +782,11 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 0,
           },
         },
+        expectedWrite: 'reject_invalid',
       },
       {
         label:
-          'unsanitizable codex (totalSpeciesCount: 0) with null entry and non-null lastRunSummary (b6953fa isConsistentHubLastRunSummary)',
+          'unsanitizable codex (totalSpeciesCount: 0) with null entry and non-null lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -704,10 +801,11 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 0,
           },
         },
+        expectedWrite: 'reject_invalid',
       },
       {
         label:
-          'unsanitizable codex (totalSpeciesCount: 0) with non-object entry and non-null lastRunSummary (b6953fa isConsistentHubLastRunSummary)',
+          'unsanitizable codex (totalSpeciesCount: 0) with non-object entry and non-null lastRunSummary (b6953fa, 5bd90f6)',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -722,9 +820,146 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 0,
           },
         },
+        expectedWrite: 'reject_invalid',
       },
       {
-        label: 'non-object entry + null discoveredAffixes + non-null lastRunSummary',
+        label:
+          'unsanitizable codex (totalSpeciesCount: NaN) with non-null lastRunSummary (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: sampleSummary,
+          codex: {
+            entries: {},
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: Number.NaN,
+            globalBonusBp: 0,
+          },
+        },
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label:
+          'unsanitizable codex (totalSpeciesCount: Infinity) with non-null lastRunSummary (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: sampleSummary,
+          codex: {
+            entries: {},
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: Number.POSITIVE_INFINITY,
+            globalBonusBp: 0,
+          },
+        },
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label:
+          'unsanitizable codex (totalSpeciesCount: -1) with non-null lastRunSummary (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: sampleSummary,
+          codex: {
+            entries: {},
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: -1,
+            globalBonusBp: 0,
+          },
+        },
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label:
+          'unsanitizable codex (totalSpeciesCount: 0.5 fractional < 1) with non-null lastRunSummary (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: sampleSummary,
+          codex: {
+            entries: {},
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: 0.5,
+            globalBonusBp: 0,
+          },
+        },
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label:
+          'unsanitizable codex (totalSpeciesCount: numeric string "19") with non-null lastRunSummary (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: sampleSummary,
+          codex: {
+            entries: {},
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: '19' as unknown as number,
+            globalBonusBp: 0,
+          },
+        },
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label:
+          'unsanitizable codex (totalSpeciesCount: undefined) with non-null lastRunSummary (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: sampleSummary,
+          codex: {
+            entries: {},
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: undefined as unknown as number,
+            globalBonusBp: 0,
+          },
+        },
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label:
+          'post-sanitization codex floor rejection (totalSpeciesCount: 1 < MIN_VALID_CODEX_TOTAL_SPECIES) (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: sampleSummary,
+          codex: {
+            entries: {},
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: 1,
+            globalBonusBp: 0,
+          },
+        },
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label:
+          'post-sanitization codex floor rejection (totalSpeciesCount: 18 < MIN_VALID_CODEX_TOTAL_SPECIES 19) (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          lastRunSummary: sampleSummary,
+          codex: {
+            entries: {},
+            pactedSpeciesCount: 0,
+            totalSpeciesCount: 18,
+            globalBonusBp: 0,
+          },
+        },
+        expectedWrite: 'reject_invalid',
+      },
+      {
+        label: 'non-object entry + null discoveredAffixes + inconsistent lastRunSummary',
         meta: {
           ...baseMeta,
           bestFloor: 1,
@@ -746,6 +981,19 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 40,
           },
         },
+        expectedWrite: 'sanitize_ok',
+        expectedLastRunSummary: null,
+        assertReloaded: (data) => {
+          expect(data.codex.pactedSpeciesCount).toBe(1);
+          expect(data.codex.entries['echo_eave']).toBeUndefined();
+          expect(data.codex.entries['corrode_moss']).toBeUndefined();
+          expect(data.codex.entries['ember_candle']).toEqual({
+            speciesId: 'ember_candle',
+            seenCount: 2,
+            pactedCount: 1,
+            discoveredAffixes: [],
+          });
+        },
       },
       {
         label: 'non-array discoveredAffixes object',
@@ -765,29 +1013,200 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
             globalBonusBp: 20,
           },
         },
+        expectedWrite: 'sanitize_ok',
+        expectedLastRunSummary: null,
+        assertReloaded: (data) => {
+          expect(data.codex.pactedSpeciesCount).toBe(1);
+          expect(data.codex.entries['echo_eave']).toEqual({
+            speciesId: 'echo_eave',
+            seenCount: 1,
+            pactedCount: 1,
+            discoveredAffixes: [],
+          });
+        },
+      },
+      {
+        label:
+          'consistent lastRunSummary preserved at totalSpeciesCount: 19 floor with non-array unlockedRelicIds & discoveredAffixes + pactedCount > seenCount (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          unlockedRelicIds: 'relic_night_lantern' as unknown as readonly string[],
+          lastRunSummary: sampleSummary,
+          codex: {
+            entries: {
+              echo_eave: {
+                speciesId: 'echo_eave',
+                seenCount: 1,
+                pactedCount: 2,
+                discoveredAffixes: { bad: true } as unknown as readonly string[],
+              },
+            },
+            pactedSpeciesCount: 1,
+            totalSpeciesCount: 19,
+            globalBonusBp: 0,
+          },
+        },
+        expectedWrite: 'sanitize_ok',
+        expectedLastRunSummary: sampleSummary,
+        assertReloaded: (data) => {
+          expect(data.unlockedRelicIds).toEqual([]);
+          expect(data.codex.totalSpeciesCount).toBe(19);
+          expect(data.codex.pactedSpeciesCount).toBe(1);
+          expect(data.codex.entries['echo_eave']).toEqual({
+            speciesId: 'echo_eave',
+            seenCount: 2,
+            pactedCount: 2,
+            discoveredAffixes: [],
+          });
+        },
+      },
+      {
+        label:
+          'unknown species & affix retry filter + dirty unlockedRelicIds + inconsistent lastRunSummary referencing dropped species (5bd90f6)',
+        meta: {
+          ...baseMeta,
+          bestFloor: 1,
+          runsAttempted: 1,
+          unlockedRelicIds: [
+            'relic_unknown_ghost',
+            'relic_night_lantern',
+            'relic_corrode_censer',
+          ],
+          lastRunSummary: {
+            ...sampleSummary,
+            newlyPactedSpeciesIds: ['unknown_ghost_species'],
+          },
+          codex: {
+            entries: {
+              echo_eave: {
+                speciesId: 'echo_eave',
+                seenCount: 2,
+                pactedCount: 1,
+                discoveredAffixes: ['affix_sharp_fang', 'affix_unknown_ghost'],
+              },
+              unknown_ghost_species: {
+                speciesId: 'unknown_ghost_species',
+                seenCount: 2,
+                pactedCount: 1,
+                discoveredAffixes: [],
+              },
+            },
+            pactedSpeciesCount: 2,
+            totalSpeciesCount: CONTENT_PACK.species.length,
+            globalBonusBp: 40,
+          },
+        },
+        expectedWrite: 'sanitize_ok',
+        expectedLastRunSummary: null,
+        assertReloaded: (data) => {
+          expect(data.unlockedRelicIds).toEqual(['relic_corrode_censer', 'relic_night_lantern']);
+          expect(data.codex.pactedSpeciesCount).toBe(1);
+          expect(data.codex.entries['unknown_ghost_species']).toBeUndefined();
+          expect(data.codex.entries['echo_eave']).toEqual({
+            speciesId: 'echo_eave',
+            seenCount: 2,
+            pactedCount: 1,
+            discoveredAffixes: ['affix_sharp_fang'],
+          });
+        },
       },
     ];
 
     for (const tc of malformedCases) {
-      expect(() => evaluateMetaProgress(tc.meta, CONTENT_PACK), `evaluate: ${tc.label}`).not.toThrow();
-
-      const storage = new MemoryStorage();
-      let writeResult: { readonly ok: boolean } | undefined;
+      let evaluated: ReturnType<typeof evaluateMetaProgress> | undefined;
       expect(() => {
-        writeResult = saveMetaProgress(tc.meta, storage, () => 1796100600000, {
-          content: CONTENT_PACK,
-        });
-      }, `save: ${tc.label}`).not.toThrow();
-      expect(writeResult, `save result: ${tc.label}`).toEqual({ ok: true });
+        evaluated = evaluateMetaProgress(tc.meta, CONTENT_PACK);
+      }, `evaluate: ${tc.label}`).not.toThrow();
+      expect(evaluated?.unlockedStarterIds, `evaluate default starters: ${tc.label}`).toEqual(
+        expect.arrayContaining([...DEFAULT_STARTER_SPECIES_IDS]),
+      );
+      expect(evaluated?.unlockedDifficultyIds, `evaluate default difficulty: ${tc.label}`).toContain(
+        'standard',
+      );
 
-      const rawWritten = storage.getItem(META_STORAGE_KEY);
-      expect(rawWritten, `written meta json: ${tc.label}`).not.toBeNull();
-      const parsedWritten = JSON.parse(rawWritten!) as { readonly lastRunSummary?: unknown };
-      if (tc.meta.lastRunSummary !== undefined && tc.meta.lastRunSummary !== null) {
+      if (tc.expectedWrite === 'reject_invalid') {
+        // 1. Pre-seeded valid storage must be rejected non-destructively (0 writes/removals, byte-identical, still loadable).
+        const seededStorage = new MemoryStorage();
+        seededStorage.setItem(META_STORAGE_KEY, baselineValidRaw!);
+        const setCallsBefore = seededStorage.setCalls;
+        const removeCallsBefore = seededStorage.removeCalls;
+
+        let writeResult: SaveWriteResult | undefined;
+        expect(() => {
+          writeResult = saveMetaProgress(tc.meta, seededStorage, () => 1796100700000, {
+            content: CONTENT_PACK,
+          });
+        }, `save (seeded): ${tc.label}`).not.toThrow();
+
+        expect(writeResult, `save result (seeded): ${tc.label}`).toEqual({
+          ok: false,
+          reason: 'invalid_meta_fields',
+        });
+        expect(seededStorage.setCalls, `no setItem on reject (seeded): ${tc.label}`).toBe(
+          setCallsBefore,
+        );
+        expect(seededStorage.removeCalls, `no removeItem on reject (seeded): ${tc.label}`).toBe(
+          removeCallsBefore,
+        );
         expect(
-          parsedWritten.lastRunSummary,
-          `cleared inconsistent lastRunSummary: ${tc.label}`,
+          seededStorage.getItem(META_STORAGE_KEY),
+          `pre-existing valid meta save untouched: ${tc.label}`,
+        ).toBe(baselineValidRaw);
+        expect(
+          loadMetaSave(seededStorage, { content: CONTENT_PACK }).status,
+          `preserved valid meta still loadable: ${tc.label}`,
+        ).toBe('ok');
+
+        // 2. Empty storage must also reject cleanly with 0 writes and stay null.
+        const emptyStorage = new MemoryStorage();
+        let emptyWriteResult: SaveWriteResult | undefined;
+        expect(() => {
+          emptyWriteResult = saveMetaProgress(tc.meta, emptyStorage, () => 1796100700000, {
+            content: CONTENT_PACK,
+          });
+        }, `save (empty): ${tc.label}`).not.toThrow();
+
+        expect(emptyWriteResult, `save result (empty): ${tc.label}`).toEqual({
+          ok: false,
+          reason: 'invalid_meta_fields',
+        });
+        expect(emptyStorage.setCalls, `no setItem on reject (empty): ${tc.label}`).toBe(0);
+        expect(emptyStorage.removeCalls, `no removeItem on reject (empty): ${tc.label}`).toBe(0);
+        expect(
+          emptyStorage.getItem(META_STORAGE_KEY),
+          `empty storage remains null: ${tc.label}`,
         ).toBeNull();
+      } else {
+        const storage = new MemoryStorage();
+        let writeResult: SaveWriteResult | undefined;
+        expect(() => {
+          writeResult = saveMetaProgress(tc.meta, storage, () => 1796100700000, {
+            content: CONTENT_PACK,
+          });
+        }, `save: ${tc.label}`).not.toThrow();
+
+        expect(writeResult, `save result: ${tc.label}`).toEqual({ ok: true });
+
+        const rawWritten = storage.getItem(META_STORAGE_KEY);
+        expect(rawWritten, `written meta json: ${tc.label}`).not.toBeNull();
+        const parsedWritten = JSON.parse(rawWritten!) as { readonly lastRunSummary?: unknown };
+        expect(parsedWritten.lastRunSummary, `written lastRunSummary: ${tc.label}`).toEqual(
+          tc.expectedLastRunSummary,
+        );
+
+        const reloadedCase = loadMetaSave(storage, { content: CONTENT_PACK });
+        expect(reloadedCase.status, `reloaded meta status: ${tc.label}`).toBe('ok');
+        if (reloadedCase.status === 'ok') {
+          expect(reloadedCase.data.schemaVersion, `reloaded schemaVersion: ${tc.label}`).toBe(
+            META_SCHEMA_VERSION,
+          );
+          expect(reloadedCase.data.lastRunSummary, `reloaded lastRunSummary: ${tc.label}`).toEqual(
+            tc.expectedLastRunSummary,
+          );
+          tc.assertReloaded(reloadedCase.data);
+        }
       }
     }
 
@@ -818,49 +1237,5 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
       pactedCount: 2,
       discoveredAffixes: [],
     });
-
-    // Sanitizable malformed entry case WITH inconsistent lastRunSummary MUST save cleanly,
-    // drop invalid entry & inconsistent summary, and reload as a valid v2 meta save.
-    const sanitizableStorage = new MemoryStorage();
-    const sanitizableMeta: MetaProgress = {
-      ...baseMeta,
-      bestFloor: 1,
-      runsAttempted: 1,
-      lastRunSummary: sampleSummary,
-      codex: {
-        entries: {
-          echo_eave: null as unknown as CodexEntry,
-          corrode_moss: {
-            speciesId: 'corrode_moss',
-            seenCount: 2,
-            pactedCount: 1,
-            discoveredAffixes: null as unknown as readonly string[],
-          },
-        },
-        pactedSpeciesCount: 2,
-        totalSpeciesCount: CONTENT_PACK.species.length,
-        globalBonusBp: 40,
-      },
-    };
-    expect(
-      saveMetaProgress(sanitizableMeta, sanitizableStorage, () => 1796100600000, {
-        content: CONTENT_PACK,
-      }),
-    ).toEqual({ ok: true });
-
-    const reloaded = loadMetaSave(sanitizableStorage, { content: CONTENT_PACK });
-    expect(reloaded.status).toBe('ok');
-    if (reloaded.status === 'ok') {
-      expect(reloaded.data.schemaVersion).toBe(META_SCHEMA_VERSION);
-      expect(reloaded.data.codex.pactedSpeciesCount).toBe(1);
-      expect(reloaded.data.codex.entries['echo_eave']).toBeUndefined();
-      expect(reloaded.data.codex.entries['corrode_moss']).toEqual({
-        speciesId: 'corrode_moss',
-        seenCount: 2,
-        pactedCount: 1,
-        discoveredAffixes: [],
-      });
-      expect(reloaded.data.lastRunSummary).toBeNull();
-    }
   });
 });
