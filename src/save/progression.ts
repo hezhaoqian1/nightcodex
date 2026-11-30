@@ -354,15 +354,19 @@ export function mergeCodexMonotonic(
     const cloned: Record<string, CodexEntry> = {};
     let pactedSpeciesCount = 0;
     for (const key of Object.keys(incoming.entries)) {
-      if (isUnsafeKey(key)) {
+      if (!isValidTrimmedId(key)) {
         continue;
       }
       const entry = Object.prototype.hasOwnProperty.call(incoming.entries, key)
         ? incoming.entries[key]
         : undefined;
       if (entry !== undefined) {
-        const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
-        const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
+        const pactedCount = isNonNegSafeInt(entry.pactedCount)
+          ? Math.min(MAX_BOUNDED_RUN_INT, entry.pactedCount)
+          : 0;
+        const rawSeenCount = isNonNegSafeInt(entry.seenCount)
+          ? Math.min(MAX_BOUNDED_RUN_INT, entry.seenCount)
+          : 0;
         const seenCount = Math.max(pactedCount, rawSeenCount);
         if (pactedCount > 0) {
           pactedSpeciesCount += 1;
@@ -396,15 +400,19 @@ export function mergeCodexMonotonic(
 
   const mergedEntries: Record<string, CodexEntry> = {};
   for (const key of Object.keys(prev.entries)) {
-    if (isUnsafeKey(key)) {
+    if (!isValidTrimmedId(key)) {
       continue;
     }
     const entry = Object.prototype.hasOwnProperty.call(prev.entries, key)
       ? prev.entries[key]
       : undefined;
     if (entry !== undefined) {
-      const pactedCount = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
-      const rawSeenCount = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
+      const pactedCount = isNonNegSafeInt(entry.pactedCount)
+        ? Math.min(MAX_BOUNDED_RUN_INT, entry.pactedCount)
+        : 0;
+      const rawSeenCount = isNonNegSafeInt(entry.seenCount)
+        ? Math.min(MAX_BOUNDED_RUN_INT, entry.seenCount)
+        : 0;
       mergedEntries[key] = {
         speciesId: key,
         seenCount: Math.max(pactedCount, rawSeenCount),
@@ -415,7 +423,7 @@ export function mergeCodexMonotonic(
   }
 
   for (const key of Object.keys(incoming.entries)) {
-    if (isUnsafeKey(key)) {
+    if (!isValidTrimmedId(key)) {
       continue;
     }
     const entry = Object.prototype.hasOwnProperty.call(incoming.entries, key)
@@ -424,8 +432,12 @@ export function mergeCodexMonotonic(
     if (entry === undefined) {
       continue;
     }
-    const incomingPacted = isNonNegSafeInt(entry.pactedCount) ? entry.pactedCount : 0;
-    const incomingSeenRaw = isNonNegSafeInt(entry.seenCount) ? entry.seenCount : 0;
+    const incomingPacted = isNonNegSafeInt(entry.pactedCount)
+      ? Math.min(MAX_BOUNDED_RUN_INT, entry.pactedCount)
+      : 0;
+    const incomingSeenRaw = isNonNegSafeInt(entry.seenCount)
+      ? Math.min(MAX_BOUNDED_RUN_INT, entry.seenCount)
+      : 0;
     const incomingSeen = Math.max(incomingPacted, incomingSeenRaw);
     const existing = Object.prototype.hasOwnProperty.call(mergedEntries, key)
       ? mergedEntries[key]
@@ -524,7 +536,10 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
   }
 
   if (hasSpeciesCatalog) {
-    return pack.species.slice(0, 3).map((s) => s.id);
+    const fromSpecies = pickFrom(pack.species.map((s) => s.id));
+    if (fromSpecies.length > 0) {
+      return fromSpecies;
+    }
   }
   return [...DEFAULT_STARTER_SPECIES_IDS];
 }
