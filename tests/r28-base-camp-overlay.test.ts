@@ -717,7 +717,7 @@ describe('createPreviewBaseCampView', () => {
     expect(preview.starters.length).toBe(12);
     expect(preview.unlockedCount).toBe(5);
     expect(preview.lockedCount).toBe(7);
-    expect(preview.globalBonusPct).toBe(1.2);
+    expect(preview.globalBonusPct).toBe(1.3);
 
     expect(preview.lastRun).not.toBeNull();
     expect(preview.lastRun?.floorReached).toBe(3);
@@ -767,7 +767,7 @@ describe('mountBaseCampOverlay', () => {
       el.classList.contains('nc-basecamp-resonance-text'),
     )[0];
     expect(resonance?.textContent).toContain('兽谱 6/48');
-    expect(resonance?.textContent).toContain('+1.2%');
+    expect(resonance?.textContent).toContain('+1.3%');
 
     // 3 squad slots with [1] 主战领队 + [2]/[3] 后排替补
     const slots = walkElements(env.container, (el) => el.classList.contains('nc-basecamp-slot'));
