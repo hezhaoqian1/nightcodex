@@ -36,6 +36,7 @@ import { BattleVfxDirector } from '../render/vfx';
 import {
   buildBackFoeMiniTokens,
   canDispatchExploreLeadSwap,
+  computeBackAllyKeyBadgeBottomY,
   computeBackFoeMiniPlateRect,
   computeBattleAudioDelaySec,
   computeEncounterStatusPillY,
@@ -45,6 +46,7 @@ import {
   FAINTED_RESTING_POSE,
   fitBackFoeMiniTokens,
   formatExploreLeadSwapWhisper,
+  hitTestBattleBackAllySlot,
   interpolateStepGlide,
   isBattleOutroBlockedKey,
   loadStoredMotionMode,
@@ -899,6 +901,15 @@ export class ExploreScene extends Phaser.Scene {
   private lastEncounterInitiatedBy: 'player' | 'enemy' | null = null;
   private selectedTargetIndex = 0;
   private hasManualTargetSelection = false;
+  private hoveredBackAllyPartyIndex: number | null = null;
+  private stagePointerCursor: '' | 'pointer' = '';
+  private readonly backAllyHitTargetsScratch: Array<{
+    partyIndex: number;
+    pos: Point2D;
+    size: number;
+    alive: boolean;
+    badgeBottomY: number;
+  }> = [];
   private heldMoveDirs: Array<{ readonly code: string; readonly dir: Direction }> = [];
   private heldMoveCooldownSec = 0;
   private playerGlideFrom: Point2D | null = null;
@@ -981,52 +992,208 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly handleWindowBlur = (): void => {
     this.clearHeldMovement();
+    this.clearBattleStageHover();
   };
 
   private readonly handlePointerDown = (): void => {
     this.unlockAudioIfNeeded();
   };
 
-  private readonly handleStagePointerDown = (pointer: Phaser.Input.Pointer): void => {
-    this.unlockAudioIfNeeded();
-    if (this.battleEntrance.isActive()) {
-      this.skipBattleEntrance();
+  private canInteractWithBattleStage(): boolean {
+    return (
+      !this.isPreview &&
+      !this.battleEntrance.isActive() &&
+      this.battleOutroRemainingSec <= 0 &&
+      this.battleOutroView === null &&
+      !this.isAnyModalOrPendingChoiceOpen() &&
+      this.currentVm.phase === 'battle' &&
+      this.currentVm.battle !== null
+    );
+  }
+
+  private setStageCanvasCursor(cursor: '' | 'pointer'): void {
+    this.stagePointerCursor = cursor;
+    const canvasStyle = this.game?.canvas?.style;
+    if (canvasStyle !== undefined && canvasStyle !== null && canvasStyle.cursor !== cursor) {
+      canvasStyle.cursor = cursor;
+    }
+  }
+
+  private clearBattleStageHover(markDirty = true): void {
+    const hadHover = this.hoveredBackAllyPartyIndex !== null;
+    this.hoveredBackAllyPartyIndex = null;
+    this.setStageCanvasCursor('');
+    if (hadHover && markDirty) {
+      this.stageDirty = true;
+    }
+  }
+
+  private syncBattleStageHoverValidity(): void {
+    if (this.hoveredBackAllyPartyIndex === null && this.stagePointerCursor === '') {
       return;
     }
-    if (
-      this.isPreview ||
-      this.codexModal?.isOpen() ||
-      this.shrineOfferModal?.isOpen() ||
-      this.sanctuaryModal?.isOpen() ||
-      this.pactReplaceModal?.isOpen() ||
-      this.currentVm.phase !== 'battle' ||
-      this.currentVm.battle === null
-    ) {
+    if (!this.canInteractWithBattleStage() || this.currentVm.battle === null) {
+      this.clearBattleStageHover(false);
       return;
     }
-    const { foes } = resolveBattleUnits(this.currentVm.battle);
-    if (foes.filter((f) => f.unit.hp > 0).length < 2) {
-      return;
+    if (this.hoveredBackAllyPartyIndex !== null) {
+      const { allies } = resolveBattleUnits(this.currentVm.battle);
+      let stillValid = false;
+      for (let i = 0; i < allies.length; i += 1) {
+        const entry = allies[i];
+        if (!entry || entry.isFront) {
+          continue;
+        }
+        if (
+          this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex &&
+          !entry.unit.isActive &&
+          safeInt(entry.unit.hp, 0) > 0
+        ) {
+          stillValid = true;
+          break;
+        }
+      }
+      if (!stillValid) {
+        this.clearBattleStageHover(false);
+      }
     }
-    for (const entry of foes) {
-      if (entry.unit.hp <= 0) {
+  }
+
+  private hitTestStageBackAllyPartyIndex(
+    stageX: number,
+    stageY: number,
+    battle: BattleView,
+  ): number | null {
+    const { allies } = resolveBattleUnits(battle);
+    let count = 0;
+    for (let i = 0; i < allies.length; i += 1) {
+      const entry = allies[i];
+      if (!entry || entry.isFront) {
+        continue;
+      }
+      const partyIndex = this.resolveBackAllyPartySlotIndex(entry);
+      const alive = !entry.unit.isActive && safeInt(entry.unit.hp, 0) > 0;
+      const badgeBottomY = computeBackAllyKeyBadgeBottomY(entry.pos.y, entry.size);
+      let slot = this.backAllyHitTargetsScratch[count];
+      if (slot === undefined) {
+        slot = {
+          partyIndex,
+          pos: entry.pos,
+          size: entry.size,
+          alive,
+          badgeBottomY,
+        };
+        this.backAllyHitTargetsScratch.push(slot);
+      } else {
+        slot.partyIndex = partyIndex;
+        slot.pos = entry.pos;
+        slot.size = entry.size;
+        slot.alive = alive;
+        slot.badgeBottomY = badgeBottomY;
+      }
+      count += 1;
+    }
+    this.backAllyHitTargetsScratch.length = count;
+    if (count === 0) {
+      return null;
+    }
+    return hitTestBattleBackAllySlot(stageX, stageY, this.backAllyHitTargetsScratch);
+  }
+
+  private hitTestStageClickableFoeSlotIndex(
+    stageX: number,
+    stageY: number,
+    battle: BattleView,
+  ): number | null {
+    if (!Number.isFinite(stageX) || !Number.isFinite(stageY)) {
+      return null;
+    }
+    const { foes } = resolveBattleUnits(battle);
+    let livingFoeCount = 0;
+    for (let i = 0; i < foes.length; i += 1) {
+      if ((foes[i]?.unit.hp ?? 0) > 0) {
+        livingFoeCount += 1;
+      }
+    }
+    if (livingFoeCount < 2) {
+      return null;
+    }
+    for (let i = 0; i < foes.length; i += 1) {
+      const entry = foes[i];
+      if (!entry || entry.unit.hp <= 0) {
         continue;
       }
       const halfHit = entry.size * 0.56;
       const inSprite =
-        Math.abs(pointer.x - entry.pos.x) <= halfHit &&
-        Math.abs(pointer.y - entry.pos.y) <= halfHit;
-      const plateRect = computeBackFoeMiniPlateRect(entry.pos, 178, 60, entry.size);
-      const inBackMiniPlate =
-        !entry.isFront &&
-        pointer.x >= plateRect.x &&
-        pointer.x <= plateRect.x + plateRect.width &&
-        pointer.y >= plateRect.y - 8 &&
-        pointer.y <= plateRect.y + plateRect.height + 4;
-      if (inSprite || inBackMiniPlate) {
-        this.selectBattleTarget(entry.slotIndex);
-        return;
+        Math.abs(stageX - entry.pos.x) <= halfHit &&
+        Math.abs(stageY - entry.pos.y) <= halfHit;
+      let inBackMiniPlate = false;
+      if (!entry.isFront) {
+        const plateRect = computeBackFoeMiniPlateRect(entry.pos, 178, 60, entry.size);
+        inBackMiniPlate =
+          stageX >= plateRect.x &&
+          stageX <= plateRect.x + plateRect.width &&
+          stageY >= plateRect.y - 8 &&
+          stageY <= plateRect.y + plateRect.height + 4;
       }
+      if (inSprite || inBackMiniPlate) {
+        return entry.slotIndex;
+      }
+    }
+    return null;
+  }
+
+  private readonly handleStagePointerMove = (pointer: Phaser.Input.Pointer): void => {
+    if (!pointer || !this.canInteractWithBattleStage() || this.currentVm.battle === null) {
+      this.clearBattleStageHover();
+      return;
+    }
+    const nextHoveredBackAlly = this.hitTestStageBackAllyPartyIndex(
+      pointer.x,
+      pointer.y,
+      this.currentVm.battle,
+    );
+    const hoveringClickableFoe =
+      nextHoveredBackAlly === null &&
+      this.hitTestStageClickableFoeSlotIndex(pointer.x, pointer.y, this.currentVm.battle) !== null;
+    this.setStageCanvasCursor(nextHoveredBackAlly !== null || hoveringClickableFoe ? 'pointer' : '');
+    if (nextHoveredBackAlly !== this.hoveredBackAllyPartyIndex) {
+      this.hoveredBackAllyPartyIndex = nextHoveredBackAlly;
+      this.stageDirty = true;
+    }
+  };
+
+  private readonly handleStagePointerOut = (): void => {
+    this.clearBattleStageHover();
+  };
+
+  private readonly handleStagePointerDown = (pointer: Phaser.Input.Pointer): void => {
+    this.unlockAudioIfNeeded();
+    if (this.battleEntrance.isActive()) {
+      this.clearBattleStageHover(false);
+      this.skipBattleEntrance();
+      return;
+    }
+    if (!pointer || !this.canInteractWithBattleStage() || this.currentVm.battle === null) {
+      return;
+    }
+    const clickedBackAllyIdx = this.hitTestStageBackAllyPartyIndex(
+      pointer.x,
+      pointer.y,
+      this.currentVm.battle,
+    );
+    if (clickedBackAllyIdx !== null) {
+      this.clearBattleStageHover(false);
+      this.dispatch({ type: 'switch_active', memberIndex: clickedBackAllyIdx });
+      return;
+    }
+    const clickedFoeSlotIdx = this.hitTestStageClickableFoeSlotIndex(
+      pointer.x,
+      pointer.y,
+      this.currentVm.battle,
+    );
+    if (clickedFoeSlotIdx !== null) {
+      this.selectBattleTarget(clickedFoeSlotIdx);
     }
   };
 
@@ -1037,6 +1204,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.clearHeldMovement();
+      this.clearBattleStageHover();
       this.flushSaveSilently();
     }
   };
@@ -1571,6 +1739,9 @@ export class ExploreScene extends Phaser.Scene {
     this.syncContainerMotionClasses();
 
     this.input.on('pointerdown', this.handleStagePointerDown);
+    this.input.on('pointermove', this.handleStagePointerMove);
+    this.input.on('pointerout', this.handleStagePointerOut);
+    this.input.on('gameout', this.handleStagePointerOut);
     this.input.keyboard?.on('keydown', this.handleKeyDown);
     this.input.keyboard?.on('keyup', this.handleKeyUp);
 
@@ -2526,6 +2697,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.codexModal?.isOpen()) {
       this.codexModal.update(this.currentVm.codex);
     }
+    this.syncBattleStageHoverValidity();
     this.stageDirty = true;
   }
 
@@ -2562,6 +2734,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.pactReplaceModal?.close();
     this.clearHeldMovement();
+    this.clearBattleStageHover();
     this.codexModal.open(this.currentVm.codex);
     this.audio.playCue('ui-click', { variant: 'confirm' });
   }
@@ -2652,6 +2825,7 @@ export class ExploreScene extends Phaser.Scene {
 
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
+    this.clearBattleStageHover();
     this.pactReplaceModal.open({
       targetIndex: livingTargetIdx,
       targetName,
@@ -3343,6 +3517,7 @@ export class ExploreScene extends Phaser.Scene {
       this.lastEncounterInitiatedBy = null;
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
+      this.clearBattleStageHover(false);
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
       this.playerGlideElapsedSec = 0;
@@ -3617,6 +3792,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleEntranceExploreDungeonView = this.stageDungeonView;
       this.battleEntranceExploreSprites = exploreSprites;
       this.pendingBattleStartFeedback = null;
+      this.clearBattleStageHover(false);
       this.battleEntrance.start({
         isBoss: nextState.battle.isBoss,
         reducedMotion: this.reducedMotion,
@@ -3687,6 +3863,7 @@ export class ExploreScene extends Phaser.Scene {
           };
           this.battleOutroRemainingSec = pactSucceeded ? 0.82 : 0.74;
           this.battleOutroHideFoePlate = pactSucceeded;
+          this.clearBattleStageHover(false);
           this.boundOutroUnitIds.clear();
           if (pactSucceeded) {
             for (const cEv of closingEvents) {
@@ -5021,11 +5198,30 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
     ctx.restore();
 
+    const allowBackAllyHover =
+      !this.isPreview &&
+      this.currentVm.phase === 'battle' &&
+      !hidePrimaryFoePlate &&
+      entrance === null &&
+      !this.battleEntrance.isActive() &&
+      this.battleOutroRemainingSec <= 0 &&
+      this.battleOutroView === null &&
+      !this.isAnyModalOrPendingChoiceOpen();
+
     // Draw back-row pedestals + units first, then front-row pedestals + units (zero per-frame filter allocations)
     for (let i = 0; i < allies.length; i += 1) {
       const entry = allies[i];
       if (entry && !entry.isFront) {
         this.drawBattleUnitWithPedestal(ctx, entry, entrance);
+        if (
+          allowBackAllyHover &&
+          this.hoveredBackAllyPartyIndex !== null &&
+          !entry.unit.isActive &&
+          entry.unit.hp > 0 &&
+          this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex
+        ) {
+          this.drawBackAllyHoverReticle(ctx, entry);
+        }
       }
     }
     let backSnipeEntry: PositionedBattleUnit | null = null;
@@ -5110,7 +5306,13 @@ export class ExploreScene extends Phaser.Scene {
       for (let i = 0; i < allies.length; i += 1) {
         const entry = allies[i];
         if (entry && !entry.isFront) {
-          this.drawBackAllyKeyBadge(ctx, entry, allyBadgeSlideX, allyBadgeAlpha);
+          const isHovered =
+            allowBackAllyHover &&
+            this.hoveredBackAllyPartyIndex !== null &&
+            !entry.unit.isActive &&
+            entry.unit.hp > 0 &&
+            this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex;
+          this.drawBackAllyKeyBadge(ctx, entry, allyBadgeSlideX, allyBadgeAlpha, isHovered);
         }
       }
 
@@ -5296,6 +5498,41 @@ export class ExploreScene extends Phaser.Scene {
       PALETTE.amberBright,
       2.2,
     );
+    ctx.restore();
+  }
+
+  private drawBackAllyHoverReticle(
+    ctx: CanvasRenderingContext2D,
+    entry: PositionedBattleUnit,
+  ): void {
+    const { pos, size } = entry;
+    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.6);
+    const pad = Math.round(size * 0.46 + pulse * 1.5);
+    const boxW = pad * 2;
+    const boxH = pad * 2;
+    const boxX = Math.round(pos.x - pad);
+    const boxY = Math.round(pos.y - pad);
+    const armLen = Math.max(9, Math.round(size * 0.13));
+
+    ctx.save();
+    // Crisp amber corner brackets around hovered living back-row ally sprite
+    drawCornerBrackets(ctx, boxX, boxY, boxW, boxH, armLen, PALETTE.amberBright);
+
+    // Subtle dashed amber diamond accent around plinth (reusing module-level DASH constants)
+    const plinthY = pos.y + size * 0.37;
+    const rx = size * 0.66;
+    const ry = size * 0.22;
+    ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.72 + 0.22 * pulse);
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash(DASH_RETICLE_WIDE);
+    ctx.beginPath();
+    ctx.moveTo(pos.x, plinthY - ry);
+    ctx.lineTo(pos.x + rx, plinthY);
+    ctx.lineTo(pos.x, plinthY + ry);
+    ctx.lineTo(pos.x - rx, plinthY);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.setLineDash(DASH_EMPTY);
     ctx.restore();
   }
 
@@ -5538,6 +5775,7 @@ export class ExploreScene extends Phaser.Scene {
     entry: PositionedBattleUnit,
     slideX = 0,
     alpha = 1,
+    isHovered = false,
   ): void {
     const safeAlpha = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
     if (entry.isFront || safeAlpha <= 0.01) {
@@ -5557,6 +5795,7 @@ export class ExploreScene extends Phaser.Scene {
     const plinthY = pos.y + size * 0.37;
     const pedestalRy = size * 0.19;
     const safeSlideX = Number.isFinite(slideX) ? slideX : 0;
+    const hoveredLiving = isHovered && !isFainted;
 
     ctx.save();
     ctx.globalAlpha *= safeAlpha;
@@ -5580,8 +5819,12 @@ export class ExploreScene extends Phaser.Scene {
     traceRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
     ctx.fillStyle = ALLY_KEY_BADGE_FILL;
     ctx.fill();
-    ctx.strokeStyle = isFainted ? PALETTE.borderStrong : PALETTE.amberPrimary;
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = isFainted
+      ? PALETTE.borderStrong
+      : hoveredLiving
+        ? PALETTE.amberBright
+        : PALETTE.amberPrimary;
+    ctx.lineWidth = hoveredLiving ? 1.8 : 1;
     ctx.stroke();
 
     ctx.textAlign = 'center';
@@ -6902,6 +7145,9 @@ export class ExploreScene extends Phaser.Scene {
     this.cleanedUp = true;
 
     this.input?.off('pointerdown', this.handleStagePointerDown);
+    this.input?.off('pointermove', this.handleStagePointerMove);
+    this.input?.off('pointerout', this.handleStagePointerOut);
+    this.input?.off('gameout', this.handleStagePointerOut);
     this.input?.keyboard?.off('keydown', this.handleKeyDown);
     this.input?.keyboard?.off('keyup', this.handleKeyUp);
 
@@ -7008,6 +7254,8 @@ export class ExploreScene extends Phaser.Scene {
     this.playerWallBump = null;
     this.shrineBurst = null;
     this.hasManualTargetSelection = false;
+    this.clearBattleStageHover(false);
+    this.backAllyHitTargetsScratch.length = 0;
     if (this.battleBackdropCanvas !== null) {
       this.battleBackdropCanvas.width = 0;
       this.battleBackdropCanvas.height = 0;
