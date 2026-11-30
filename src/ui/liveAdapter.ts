@@ -5242,9 +5242,10 @@ function projectSettlement(
       ? `已达全谱满阶共鸣 +10%（${totalSpecies}/${totalSpecies} 夜兽全录）`
       : `再结契 1 种新夜兽 → 共鸣跃升至 +${formatTenthsPct(nextStepTenths)}（满谱上限 +10%）`;
 
+  const isVictoryOutcome = state.phase === 'victory';
   const carryoverBullets: string[] = [
     effectiveNewlyBound > 0
-      ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种，战败不重置）`
+      ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种，${isVictoryOutcome ? '跨局永久留存' : '战败不重置'}）`
       : `兽谱进度永久保留：当前 ${boundCount}/${totalSpecies} 种，重开直接继承全部已录档案`,
     runBonusDeltaLabel !== null
       ? `兽谱全局共鸣提升：+${formatTenthsPct(prevTenths)} → ${nextRunBonusLabel}（本局 ${runBonusDeltaLabel}；下局开局全队气血/攻击/防御同步生效，上限 +10%）`

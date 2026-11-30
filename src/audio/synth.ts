@@ -29,7 +29,9 @@ export type SfxCueId =
   | 'bind-cast'
   | 'bind-success'
   | 'bind-fail'
-  | 'boss-gong';
+  | 'boss-gong'
+  | 'card-flip'
+  | 'unlock-chime';
 
 export type AmbienceMode = 'normal' | 'boss';
 
@@ -110,6 +112,11 @@ export interface AudioEngineOptions {
 
 /** Deliberate tritone partner for `bind-fail` (A2 110.00Hz + Eb3 155.56Hz), strictly lowpassed. */
 const TRITONE_EB3_HZ = 155.56;
+
+/** Upper D-minor pentatonic harmonics for the crystalline bronze-jade `unlock-chime` ("叮"). */
+const UNLOCK_CHIME_D5_HZ = PENTATONIC_D_HZ.D5; // 587.33Hz fundamental
+const UNLOCK_CHIME_A5_HZ = 880.0; // A5 fifth (A4 * 2)
+const UNLOCK_CHIME_D6_HZ = 1174.66; // D6 crystalline bell overtone (D5 * 2)
 
 /** Safe positive gain floor for exponential WebAudio ramps (-80 dB). */
 const MIN_EXP_GAIN = 0.0001;
@@ -707,6 +714,12 @@ export class NightcodexAudio {
           break;
         case 'boss-gong':
           this.playBossGong(this.ctx, this.sfxGain, scheduledSec);
+          break;
+        case 'card-flip':
+          this.playCardFlip(this.ctx, this.sfxGain, scheduledSec);
+          break;
+        case 'unlock-chime':
+          this.playUnlockChime(this.ctx, this.sfxGain, scheduledSec);
           break;
         default: {
           const exhaustiveCheck: never = cue;
@@ -1978,6 +1991,131 @@ export class NightcodexAudio {
         partialGain.connect(gongLp);
         osc.start(t);
         osc.stop(t + 1.89);
+      }
+    });
+    this.duckAmbience(t);
+  }
+
+  /** 13b. `card-flip`: crisp nocturnal parchment/ink-tablet unseal click + gentle D4/A4 subtle resonance (~110ms, filtered, low fatigue), peak ~0.09 */
+  private playCardFlip(ctx: AudioContext, dest: GainNode, t: number): void {
+    this.runTrackedVoice((sources, nodes) => {
+      if (this.whiteNoiseBuffer !== null) {
+        const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.036);
+        sources.push(source);
+
+        const clickBp = ctx.createBiquadFilter();
+        nodes.push(clickBp);
+        clickBp.type = 'bandpass';
+        clickBp.Q.value = 2.4;
+        setParamValue(clickBp.frequency, 1500, t);
+        expRampParam(clickBp.frequency, 2400, t + 0.028);
+
+        const noiseGain = ctx.createGain();
+        nodes.push(noiseGain);
+        setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(noiseGain.gain, 0.036, t + 0.003);
+        expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.032);
+
+        source.connect(clickBp);
+        clickBp.connect(noiseGain);
+        noiseGain.connect(dest);
+        source.start(t, offset, 0.036);
+      }
+
+      const bodyLp = ctx.createBiquadFilter();
+      nodes.push(bodyLp);
+      bodyLp.type = 'lowpass';
+      setParamValue(bodyLp.frequency, 1650, t);
+      bodyLp.Q.value = 0.8;
+      bodyLp.connect(dest);
+
+      const tones: readonly { readonly freq: number; readonly offset: number; readonly peak: number; readonly decay: number }[] = [
+        { freq: PENTATONIC_D_HZ.D4, offset: 0, peak: 0.048, decay: 0.092 },
+        { freq: PENTATONIC_D_HZ.A4, offset: 0.018, peak: 0.042, decay: 0.092 },
+      ];
+
+      for (const tone of tones) {
+        const ti = t + tone.offset;
+        const osc = ctx.createOscillator();
+        sources.push(osc);
+        osc.type = 'sine';
+        setParamValue(osc.frequency, tone.freq, t);
+
+        const gain = ctx.createGain();
+        nodes.push(gain);
+        setParamValue(gain.gain, MIN_EXP_GAIN, ti);
+        linearRampParam(gain.gain, tone.peak, ti + 0.005);
+        expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.005 + tone.decay);
+
+        osc.connect(gain);
+        gain.connect(bodyLp);
+        osc.start(ti);
+        osc.stop(ti + 0.01 + tone.decay);
+      }
+    });
+  }
+
+  /** 13c. `unlock-chime`: crystalline bronze-jade "叮" highlight in D-minor pentatonic (D5 587.33Hz + A5 880.00Hz + D6 1174.66Hz, ~720ms clean exponential decay), peak ~0.32 */
+  private playUnlockChime(ctx: AudioContext, dest: GainNode, t: number): void {
+    this.runTrackedVoice((sources, nodes) => {
+      const chimeLp = ctx.createBiquadFilter();
+      nodes.push(chimeLp);
+      chimeLp.type = 'lowpass';
+      chimeLp.Q.value = 0.9;
+      setParamValue(chimeLp.frequency, 3400, t);
+      expRampParam(chimeLp.frequency, 2100, t + 0.72);
+      chimeLp.connect(dest);
+
+      if (this.whiteNoiseBuffer !== null) {
+        const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.018);
+        sources.push(source);
+
+        const strikeBp = ctx.createBiquadFilter();
+        nodes.push(strikeBp);
+        strikeBp.type = 'bandpass';
+        setParamValue(strikeBp.frequency, 2350, t);
+        strikeBp.Q.value = 3.2;
+
+        const strikeGain = ctx.createGain();
+        nodes.push(strikeGain);
+        setParamValue(strikeGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(strikeGain.gain, 0.026, t + 0.002);
+        expRampParam(strikeGain.gain, MIN_EXP_GAIN, t + 0.015);
+
+        source.connect(strikeBp);
+        strikeBp.connect(strikeGain);
+        strikeGain.connect(chimeLp);
+        source.start(t, offset, 0.018);
+      }
+
+      const partials: readonly {
+        readonly freq: number;
+        readonly offset: number;
+        readonly peak: number;
+        readonly decaySec: number;
+      }[] = [
+        { freq: UNLOCK_CHIME_D5_HZ, offset: 0, peak: 0.145, decaySec: 0.72 },
+        { freq: UNLOCK_CHIME_A5_HZ, offset: 0.008, peak: 0.095, decaySec: 0.65 },
+        { freq: UNLOCK_CHIME_D6_HZ, offset: 0.004, peak: 0.068, decaySec: 0.56 },
+      ];
+
+      for (const partial of partials) {
+        const ti = t + partial.offset;
+        const osc = ctx.createOscillator();
+        sources.push(osc);
+        osc.type = 'sine';
+        setParamValue(osc.frequency, partial.freq, t);
+
+        const gain = ctx.createGain();
+        nodes.push(gain);
+        setParamValue(gain.gain, MIN_EXP_GAIN, ti);
+        linearRampParam(gain.gain, partial.peak, ti + 0.004);
+        expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.004 + partial.decaySec);
+
+        osc.connect(gain);
+        gain.connect(chimeLp);
+        osc.start(ti);
+        osc.stop(ti + 0.012 + partial.decaySec);
       }
     });
     this.duckAmbience(t);

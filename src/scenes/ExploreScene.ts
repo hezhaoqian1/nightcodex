@@ -73,7 +73,10 @@ import {
   type NearbyRoamerScoutView,
 } from './sceneHelpers';
 import {
+  buildHubRunLoadout,
   clearRunSave,
+  commitSettledRunToStorage,
+  createDefaultMetaProgress,
   hasCodexChanged,
   hasNewRelics,
   loadMetaSave,
@@ -81,14 +84,18 @@ import {
   mergeMetaFromRun,
   parseBootQuery,
   resolveBootPlan,
+  resolveDefaultStarterSpeciesIds,
   saveMetaProgress,
   saveRunState,
+  settleRunToMeta,
+  updateHubSelection,
   type BootSaveNotice,
   type MetaProgress,
 } from '../save/storage';
 import {
   createRun,
   step,
+  type CodexSnapshot,
   type Direction,
   type DungeonFloor,
   type EncounterTier,
@@ -98,6 +105,15 @@ import {
   type RunState,
   type StarterCreatureSpec,
 } from '../sim/index';
+import {
+  mountBaseCampOverlay,
+  type BaseCampOverlayController,
+} from '../ui/baseCampOverlay';
+import {
+  buildLiveBaseCampView,
+  createPreviewBaseCampView,
+  type BaseCampView,
+} from '../ui/baseCampView';
 import { mountCodexModal, type CodexModalController } from '../ui/codexModal';
 import { mountHud, type HudController } from '../ui/hud';
 import {
@@ -847,6 +863,99 @@ function drawCuePill(
   );
 }
 
+/**
+ * Reconstructs the pre-run meta baseline prior to calling `settleRunToMeta` /
+ * `commitSettledRunToStorage`.
+ *
+ * Mid-run crash-safe persistence (`mergeMetaFromRun`) eagerly writes newly bound
+ * codex species, best floor, and collected relics into `this.metaProgress`. Passing
+ * that mutated snapshot directly into `settleRunToMeta` collapses `after - before`
+ * and hides real M3 unlocks (`lastRunUnlocks`). Rewinding ONLY this run's
+ * `newlyPactedSpeciesIds` (guaranteed `pactedCount === 0` before the run, persisted
+ * across mid-run browser reloads inside `RunState`) plus pre-run floor/relic snapshots
+ * lets `settleRunToMeta` monotonically re-merge `terminalState` and emit the exact
+ * unlocks crossed during this run.
+ */
+const UNSAFE_CODEX_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function buildPreRunSettlementBaseline(
+  currentMeta: MetaProgress | null,
+  terminalState: RunState,
+  preRunBestFloor: number | null = null,
+  preRunUnlockedRelicIds: readonly string[] | null = null,
+  extraRewindSpeciesIds: readonly string[] = [],
+): MetaProgress | null {
+  if (currentMeta === null) {
+    return null;
+  }
+
+  const rewindIds = new Set<string>();
+  for (const rawId of terminalState.stats.newlyPactedSpeciesIds) {
+    if (
+      typeof rawId === 'string' &&
+      rawId.length > 0 &&
+      !UNSAFE_CODEX_KEYS.has(rawId) &&
+      (terminalState.codex.entries[rawId]?.pactedCount ?? 0) > 0
+    ) {
+      rewindIds.add(rawId);
+    }
+  }
+  for (const rawId of extraRewindSpeciesIds) {
+    if (
+      typeof rawId === 'string' &&
+      rawId.length > 0 &&
+      !UNSAFE_CODEX_KEYS.has(rawId) &&
+      (terminalState.codex.entries[rawId]?.pactedCount ?? 0) > 0
+    ) {
+      rewindIds.add(rawId);
+    }
+  }
+
+  let baselineCodex: CodexSnapshot = currentMeta.codex;
+  if (rewindIds.size > 0) {
+    const nextEntries: Record<string, CodexSnapshot['entries'][string]> = {};
+    let pactedCount = 0;
+    for (const [speciesId, entry] of Object.entries(currentMeta.codex.entries)) {
+      if (UNSAFE_CODEX_KEYS.has(speciesId)) {
+        continue;
+      }
+      if (rewindIds.has(speciesId) && entry.pactedCount > 0) {
+        nextEntries[speciesId] = {
+          ...entry,
+          pactedCount: 0,
+        };
+      } else {
+        nextEntries[speciesId] = entry;
+        if (entry.pactedCount > 0) {
+          pactedCount += 1;
+        }
+      }
+    }
+    baselineCodex = {
+      ...currentMeta.codex,
+      entries: nextEntries,
+      pactedSpeciesCount: pactedCount,
+    };
+  }
+
+  const bestFloor =
+    preRunBestFloor !== null && Number.isFinite(preRunBestFloor) && preRunBestFloor >= 0
+      ? Math.min(currentMeta.bestFloor, Math.floor(preRunBestFloor))
+      : currentMeta.bestFloor;
+
+  const unlockedRelicIds =
+    preRunUnlockedRelicIds !== null
+      ? currentMeta.unlockedRelicIds.filter((id) => preRunUnlockedRelicIds.includes(id))
+      : currentMeta.unlockedRelicIds;
+
+  return {
+    ...currentMeta,
+    codex: baselineCodex,
+    bestFloor,
+    unlockedRelicIds,
+  };
+}
+
 export class ExploreScene extends Phaser.Scene {
   private readonly uiContainerOption: HTMLElement | undefined;
   private readonly previewScenario: PreviewScenario | null;
@@ -944,6 +1053,9 @@ export class ExploreScene extends Phaser.Scene {
   private readonly persistMeta: boolean;
   private readonly metaProtected: boolean;
   private metaProgress: MetaProgress | null = null;
+  private preRunBestFloor: number | null = null;
+  private preRunUnlockedRelicIds: readonly string[] | null = null;
+  private preRunUnboundStarterIds: readonly string[] = [];
   private saveNotice: SaveNoticeView | null = null;
   private hasSavedProgress = false;
   private saveWriteFailed = false;
@@ -955,8 +1067,12 @@ export class ExploreScene extends Phaser.Scene {
   private shrineOfferModal: ShrineOfferModalController | null = null;
   private sanctuaryModal: SanctuaryModalController | null = null;
   private settlementOverlay: SettlementOverlayController | null = null;
+  private baseCampOverlay: BaseCampOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
   private pactReplaceModal: PactReplaceModalController | null = null;
+  private baseCampOpen = false;
+  private lastRunPrevCodexCount: number | null = null;
+  private lastRunRelicsCollected = 0;
   private onboardingDismissed = false;
   private bossCoachDismissed = false;
   private relicToast: RelicToastView | null = null;
@@ -1355,6 +1471,14 @@ export class ExploreScene extends Phaser.Scene {
       this.persistMeta = bootPlan.persistMeta && !metaDegraded;
       this.metaProtected = metaDegraded;
       this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
+      this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;
+      this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
+      this.preRunUnboundStarterIds =
+        bootPlan.mode === 'resume' || this.metaProgress === null
+          ? []
+          : DEFAULT_STARTER_PARTY.map((spec) => spec.speciesId).filter(
+              (id) => (this.metaProgress?.codex.entries[id]?.pactedCount ?? 0) === 0,
+            );
 
       if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
         this.runState = bootPlan.resumedState;
@@ -1707,11 +1831,70 @@ export class ExploreScene extends Phaser.Scene {
             this.dispatch({ type: 'restart' });
           }
         },
+        onReturnToBaseCamp: () => {
+          this.unlockAudioIfNeeded();
+          if (!this.isPreview && !this.codexModal?.isOpen()) {
+            this.openBaseCampFromSettlement();
+          }
+        },
         onOpenCodex: () => {
           this.unlockAudioIfNeeded();
           this.toggleCodex();
         },
+        onCardReveal: (index) => {
+          if ((this.reducedMotion || this.reducedStimulus) && index > 0) {
+            return;
+          }
+          this.audio.playCue('card-flip');
+        },
+        onUnlockHighlight: () => {
+          this.audio.playCue('unlock-chime');
+        },
       });
+
+      this.baseCampOverlay = mountBaseCampOverlay(this.uiContainer, {
+        onToggleStarter: (speciesId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampToggleStarter(speciesId);
+        },
+        onPromoteLead: (speciesId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampPromoteLead(speciesId);
+        },
+        onResetDefaultSquad: () => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampResetDefaultSquad();
+        },
+        onSelectStartingRelic: (relicId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampSelectRelic(relicId);
+        },
+        onSelectDifficulty: (difficultyId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampSelectDifficulty(difficultyId);
+        },
+        onStartRun: () => {
+          this.unlockAudioIfNeeded();
+          this.embarkFromBaseCamp();
+        },
+        onOpenCodex: () => {
+          this.unlockAudioIfNeeded();
+          this.toggleCodex();
+        },
+        onCardReveal: (index) => {
+          if ((this.reducedMotion || this.reducedStimulus) && index > 0) {
+            return;
+          }
+          this.audio.playCue('card-flip');
+        },
+        onUnlockHighlight: () => {
+          this.audio.playCue('unlock-chime');
+        },
+      });
+
+      if (this.previewScenario === 'base_camp') {
+        this.baseCampOpen = true;
+      }
 
       this.pactReplaceModal = mountPactReplaceModal(this.uiContainer, {
         onSelectSlot: (targetIndex: number, replaceSlotIndex: number) => {
@@ -2341,7 +2524,10 @@ export class ExploreScene extends Phaser.Scene {
         stageDirty: this.stageDirty,
         hasActiveVfx,
         codexOpen: this.codexModal?.isOpen() === true,
-        settlementOpen: isStaticPhase || this.settlementOverlay?.isOpen() === true,
+        settlementOpen:
+          isStaticPhase ||
+          this.settlementOverlay?.isOpen() === true ||
+          this.baseCampOverlay?.isOpen() === true,
         shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
         pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
         sanctuaryOpen: this.sanctuaryModal?.isOpen() === true,
@@ -2583,7 +2769,7 @@ export class ExploreScene extends Phaser.Scene {
       this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
         authoritativeTotalSpecies: CONTENT_PACK.species.length,
       });
-      if (saveMetaProgress(this.metaProgress).ok) {
+      if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
         this.hasSavedProgress = true;
       } else {
         anyFailed = true;
@@ -2627,7 +2813,9 @@ export class ExploreScene extends Phaser.Scene {
       this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
         authoritativeTotalSpecies: CONTENT_PACK.species.length,
       });
-      metaOk = saveMetaProgress(this.metaProgress).ok;
+      metaOk = saveMetaProgress(this.metaProgress, undefined, undefined, {
+        content: CONTENT_PACK,
+      }).ok;
     }
 
     const anyWriteAttempted = runAttempted || metaAttempted;
@@ -2736,11 +2924,29 @@ export class ExploreScene extends Phaser.Scene {
       this.clearHeldMovement();
     }
     this.sanctuaryModal?.update(nextSanctuaryPrompt);
-    this.settlementOverlay?.update(
-      this.currentVm.settlement,
-      this.currentVm.codex,
-      this.isPreview,
-    );
+    if (this.baseCampOpen) {
+      this.settlementOverlay?.update(null, this.currentVm.codex, this.isPreview, {
+        reducedMotion: this.reducedMotion,
+      });
+      this.baseCampOverlay?.update(this.buildCurrentBaseCampView(), {
+        isPreview: this.isPreview,
+        reducedMotion: this.reducedMotion,
+      });
+    } else {
+      this.baseCampOverlay?.update(null);
+      const unlockNoticeTitles = this.isPreview
+        ? undefined
+        : (this.metaProgress?.lastRunUnlocks ?? []).map((u) => u.title);
+      this.settlementOverlay?.update(
+        this.currentVm.settlement,
+        this.currentVm.codex,
+        this.isPreview,
+        {
+          reducedMotion: this.reducedMotion,
+          ...(unlockNoticeTitles !== undefined ? { unlockNoticeTitles } : {}),
+        },
+      );
+    }
     if (this.codexModal?.isOpen()) {
       this.codexModal.update(this.currentVm.codex);
     }
@@ -2768,6 +2974,250 @@ export class ExploreScene extends Phaser.Scene {
     const isBossContext =
       this.runState?.dungeon.isBossFloor === true || this.currentVm.battle?.isBoss === true;
     this.audio.startAmbience(isBossContext ? 'boss' : 'normal');
+  }
+
+  private ensureBaseCampMeta(): MetaProgress {
+    if (this.metaProgress !== null) {
+      return this.metaProgress;
+    }
+    const base = createDefaultMetaProgress(CONTENT_PACK);
+    if (this.runState !== null) {
+      this.metaProgress = mergeMetaFromRun(base, this.runState, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      });
+      return this.metaProgress;
+    }
+    this.metaProgress = base;
+    return base;
+  }
+
+  private persistHubMetaIfAllowed(nextMeta: MetaProgress): void {
+    this.metaProgress = nextMeta;
+    if (this.persistMeta && !this.isPreview) {
+      const write = saveMetaProgress(nextMeta, undefined, undefined, { content: CONTENT_PACK });
+      if (write.ok) {
+        this.hasSavedProgress = true;
+        this.saveWriteFailed = false;
+      } else {
+        this.saveWriteFailed = true;
+      }
+    }
+  }
+
+  private buildCurrentBaseCampView(): BaseCampView {
+    if (this.isPreview) {
+      return createPreviewBaseCampView();
+    }
+    const meta = this.ensureBaseCampMeta();
+    return buildLiveBaseCampView({
+      content: CONTENT_PACK,
+      meta,
+      ...(this.lastRunPrevCodexCount !== null
+        ? { previousCodexBoundCount: this.lastRunPrevCodexCount }
+        : {}),
+      relicsCollected: this.lastRunRelicsCollected,
+    });
+  }
+
+  private openBaseCampFromSettlement(): void {
+    if (this.isPreview) {
+      return;
+    }
+    this.clearHeldMovement();
+    this.clearBattleStageHover();
+    this.hud?.clearSkillInspect?.();
+    this.ensureBaseCampMeta();
+    this.baseCampOpen = true;
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampToggleStarter(speciesId: string): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const current = [...(meta.selectedStarterIds ?? resolveDefaultStarterSpeciesIds(CONTENT_PACK))];
+    const existingIdx = current.indexOf(speciesId);
+    let nextIds: string[];
+    if (existingIdx >= 0) {
+      if (current.length <= 1) {
+        this.audio.playCue('ui-click', { variant: 'focus' });
+        return;
+      }
+      nextIds = current.filter((id) => id !== speciesId);
+    } else {
+      if (current.length >= 3) {
+        this.audio.playCue('ui-click', { variant: 'focus' });
+        return;
+      }
+      nextIds = [...current, speciesId];
+    }
+    const updated = updateHubSelection(meta, { starterIds: nextIds }, CONTENT_PACK);
+    if (!updated.ok) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampPromoteLead(speciesId: string): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const current = [...(meta.selectedStarterIds ?? resolveDefaultStarterSpeciesIds(CONTENT_PACK))];
+    const idx = current.indexOf(speciesId);
+    if (idx <= 0) {
+      return;
+    }
+    const nextIds = [speciesId, ...current.filter((id) => id !== speciesId)];
+    const updated = updateHubSelection(meta, { starterIds: nextIds }, CONTENT_PACK);
+    if (!updated.ok) {
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampResetDefaultSquad(): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const defaults = [...resolveDefaultStarterSpeciesIds(CONTENT_PACK)];
+    const updated = updateHubSelection(meta, { starterIds: defaults }, CONTENT_PACK);
+    if (!updated.ok) {
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'focus' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampSelectRelic(relicId: string | null): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const updated = updateHubSelection(meta, { startingRelicId: relicId }, CONTENT_PACK);
+    if (!updated.ok) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private handleBaseCampSelectDifficulty(difficultyId: string): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    const updated = updateHubSelection(meta, { difficultyId }, CONTENT_PACK);
+    if (!updated.ok) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return;
+    }
+    this.persistHubMetaIfAllowed(updated.meta);
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+  }
+
+  private embarkFromBaseCamp(): void {
+    if (this.isPreview || !this.baseCampOpen) {
+      return;
+    }
+    const meta = this.ensureBaseCampMeta();
+    this.preRunBestFloor = meta.bestFloor;
+    this.preRunUnlockedRelicIds = [...meta.unlockedRelicIds];
+    const maxFloors = this.runState?.maxFloors ?? DEFAULT_MAX_FLOORS;
+    const prevSeed = this.runState?.seed ?? DEFAULT_SEED;
+    const nextSeed = ((prevSeed + 1) >>> 0) || 1;
+    const loadout = buildHubRunLoadout(meta, CONTENT_PACK, {
+      maxFloors,
+      rollStarterAffixes: true,
+      shrineChoiceMode: true,
+      sanctuaryMode: true,
+    });
+    this.preRunUnboundStarterIds = loadout.starterParty
+      .map((spec) => spec.speciesId)
+      .filter((id) => (meta.codex.entries[id]?.pactedCount ?? 0) === 0);
+    const freshRun = createRun(nextSeed, loadout);
+
+    this.cancelPendingRunSave();
+    this.runSaveDirty = false;
+    this.baseCampOpen = false;
+    this.lastRunPrevCodexCount = null;
+    this.lastRunRelicsCollected = 0;
+    this.runState = freshRun;
+    this.bossCoachDismissed = false;
+    this.pactReplaceModal?.close();
+    this.pactReplacedMemberName = null;
+    this.exploreLeadSwapWhisper = null;
+    this.activeBattleEncounterId = null;
+    this.lastEncounterInitiatedBy = null;
+    this.chasingTrails.clear();
+    this.pactedEncounterIds.clear();
+    this.selectedTargetIndex = 0;
+    this.hasManualTargetSelection = false;
+    this.battleOutroView = null;
+    this.battleOutroRemainingSec = 0;
+    this.battleOutroHideFoePlate = false;
+    this.boundOutroUnitIds.clear();
+    this.playerGlideFrom = null;
+    this.playerGlideTo = null;
+    this.playerGlideElapsedSec = 0;
+    this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
+    this.playerGlideLinear = false;
+    this.playerWallBump = null;
+    this.shrineBurst = null;
+    this.encounterGlides.clear();
+    this.foeTrailHpByUid.clear();
+    this.foeTrailToneByUid.clear();
+    this.hasActiveFoeTrail = false;
+    this.relicToast = null;
+    this.relicToastRemainingSec = 0;
+    this.battleBackdropKey = '';
+    this.settlementBackdropKey = '';
+    for (const badgeCanvas of this.railSpriteCache.values()) {
+      badgeCanvas.width = 0;
+      badgeCanvas.height = 0;
+    }
+    this.railSpriteCache.clear();
+    this.vfx.clear();
+    this.battleEntrance.reset();
+    this.battleEntranceExploreVm = null;
+    this.battleEntranceExploreDungeonView = null;
+    this.battleEntranceExploreSprites = [];
+    this.lastSyncedBattleHudAlpha = 1;
+    this.pendingBattleStartFeedback = null;
+    this.clearHeldMovement();
+    this.clearBattleStageHover();
+    this.hud?.clearSkillInspect?.();
+    this.prewarmFloorAssets();
+
+    if (this.persistRun) {
+      const runWrite = saveRunState(freshRun);
+      if (runWrite.ok) {
+        this.hasSavedProgress = true;
+        this.saveWriteFailed = false;
+        this.saveNotice = null;
+      } else {
+        this.saveWriteFailed = true;
+      }
+    }
+
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.refreshViewModel();
+    this.syncAmbience();
+    this.stageDirty = false;
+    this.frameAccumSec = 0;
+    this.redrawStage();
   }
 
   private toggleCodex(): void {
@@ -3154,6 +3604,23 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
+    if (this.baseCampOverlay?.isOpen() === true && !codexOpen) {
+      this.clearHeldMovement();
+      return;
+    }
+
+    if (
+      settlementOpen &&
+      !codexOpen &&
+      !event.repeat &&
+      !this.isPreview &&
+      event.code === 'KeyB'
+    ) {
+      event.preventDefault();
+      this.openBaseCampFromSettlement();
+      return;
+    }
+
     if (event.code === 'KeyC' && !event.repeat) {
       event.preventDefault();
       this.toggleCodex();
@@ -3275,6 +3742,7 @@ export class ExploreScene extends Phaser.Scene {
       this.shrineOfferModal?.isOpen() === true ||
       this.sanctuaryModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen() === true ||
+      this.baseCampOverlay?.isOpen() === true ||
       this.pactReplaceModal?.isOpen() === true ||
       this.runState?.pendingShrineOffer != null ||
       this.runState?.pendingSanctuaryId != null
@@ -3508,29 +3976,71 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    const justTerminated = !wasTerminal && isTerminal;
+    const settlementBaseline = justTerminated
+      ? buildPreRunSettlementBaseline(
+          this.metaProgress,
+          nextState,
+          this.preRunBestFloor,
+          this.preRunUnlockedRelicIds,
+          this.preRunUnboundStarterIds,
+        )
+      : null;
+    if (justTerminated) {
+      this.lastRunPrevCodexCount =
+        settlementBaseline !== null
+          ? settlementBaseline.codex.pactedSpeciesCount
+          : Math.max(
+              0,
+              nextState.codex.pactedSpeciesCount - nextState.stats.newlyPactedSpeciesIds.length,
+            );
+      this.lastRunRelicsCollected = nextState.relics.length;
+    }
+
     if (this.persistMeta) {
-      const justTerminated = !wasTerminal && isTerminal;
-      const justWon = !wasTerminal && nextState.phase === 'victory';
-      const shouldPersistMeta =
-        justTerminated ||
-        input.type === 'restart' ||
-        hasCodexChanged(prevState.codex, nextState.codex) ||
-        hasNewRelics(this.metaProgress, nextState) ||
-        nextState.floor > (this.metaProgress?.bestFloor ?? 0);
-      if (shouldPersistMeta) {
-        this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
-          incrementCompleted: justWon,
-          incrementAttempted: justTerminated,
-          authoritativeTotalSpecies: CONTENT_PACK.species.length,
-        });
-        const metaWrite = saveMetaProgress(this.metaProgress);
-        if (metaWrite.ok) {
+      if (justTerminated) {
+        const committed = commitSettledRunToStorage(settlementBaseline, nextState, CONTENT_PACK);
+        this.metaProgress = committed.meta;
+        this.preRunUnboundStarterIds = [];
+        if (committed.metaWrite.ok) {
           this.hasSavedProgress = true;
           anyWriteSucceeded = true;
         } else {
           anyWriteFailed = true;
         }
+      } else {
+        const shouldPersistMeta =
+          input.type === 'restart' ||
+          hasCodexChanged(prevState.codex, nextState.codex) ||
+          hasNewRelics(this.metaProgress, nextState) ||
+          nextState.floor > (this.metaProgress?.bestFloor ?? 0);
+        if (shouldPersistMeta) {
+          this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
+            authoritativeTotalSpecies: CONTENT_PACK.species.length,
+          });
+          const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+            content: CONTENT_PACK,
+          });
+          if (metaWrite.ok) {
+            this.hasSavedProgress = true;
+            anyWriteSucceeded = true;
+          } else {
+            anyWriteFailed = true;
+          }
+        }
+        if (input.type === 'restart') {
+          this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;
+          this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
+          this.preRunUnboundStarterIds = [];
+        }
       }
+    } else if (justTerminated) {
+      this.metaProgress = settleRunToMeta(settlementBaseline, nextState, CONTENT_PACK);
+      this.preRunUnboundStarterIds = [];
+    } else if (input.type === 'restart') {
+      this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;
+      this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
+      this.preRunUnboundStarterIds = [];
     }
 
     if (anyWriteFailed) {
@@ -7260,6 +7770,10 @@ export class ExploreScene extends Phaser.Scene {
 
     this.settlementOverlay?.destroy();
     this.settlementOverlay = null;
+
+    this.baseCampOverlay?.destroy();
+    this.baseCampOverlay = null;
+    this.baseCampOpen = false;
 
     this.pactReplaceModal?.destroy();
     this.pactReplaceModal = null;

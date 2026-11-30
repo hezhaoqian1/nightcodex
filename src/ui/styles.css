@@ -91,6 +91,8 @@
 .nc-sanctuary-backdrop *,
 .nc-settlement-backdrop,
 .nc-settlement-backdrop *,
+.nc-basecamp-backdrop,
+.nc-basecamp-backdrop *,
 .nc-pact-replace-backdrop,
 .nc-pact-replace-backdrop * {
   box-sizing: border-box;
@@ -101,6 +103,7 @@
 .nc-shrine-backdrop [hidden],
 .nc-sanctuary-backdrop [hidden],
 .nc-settlement-backdrop [hidden],
+.nc-basecamp-backdrop [hidden],
 .nc-pact-replace-backdrop [hidden] {
   display: none !important;
 }
@@ -110,6 +113,7 @@
 .nc-shrine-backdrop,
 .nc-sanctuary-backdrop,
 .nc-settlement-backdrop,
+.nc-basecamp-backdrop,
 .nc-pact-replace-backdrop {
   font-family: var(--nc-font-sans);
   font-size: var(--nc-fs-base);
@@ -171,6 +175,8 @@
 .nc-codex-card:focus-visible,
 .nc-shrine-card:focus-visible,
 .nc-sanctuary-card:focus-visible,
+.nc-starter-card:focus-visible,
+.nc-basecamp-loadout-chip:focus-visible,
 .nc-pact-replace-slot:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: 2px;
@@ -5316,6 +5322,1409 @@
   min-height: 28px;
   padding: 3px 12px;
   font-size: var(--nc-fs-xs);
+}
+
+/* ==========================================================================
+   Settlement One-by-One Card Flip & Golden Lacquer Unlock Highlight
+   ========================================================================== */
+
+@keyframes nc-settlement-card-flip {
+  0% {
+    opacity: 0.36;
+    transform: perspective(640px) rotateY(-84deg) scale(0.92);
+    border-color: var(--nc-amber-muted);
+    box-shadow: 0 0 0 0 rgba(226, 164, 79, 0);
+  }
+  56% {
+    opacity: 1;
+    transform: perspective(640px) rotateY(8deg) scale(1.03);
+    border-color: var(--nc-amber-bright);
+    box-shadow:
+      inset 0 0 0 1px rgba(242, 197, 124, 0.48),
+      0 0 16px rgba(122, 212, 200, 0.30);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(640px) rotateY(0deg) scale(1);
+    border-color: var(--nc-jade-bright);
+    box-shadow:
+      inset 0 0 0 1px rgba(226, 164, 79, 0.34),
+      0 4px 12px rgba(11, 15, 26, 0.44);
+  }
+}
+
+@keyframes nc-unlock-ding {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.97);
+    box-shadow: 0 0 0 0 rgba(226, 164, 79, 0);
+  }
+  44% {
+    opacity: 1;
+    transform: scale(1.018);
+    box-shadow:
+      inset 0 0 0 1px rgba(242, 197, 124, 0.56),
+      0 0 22px rgba(226, 164, 79, 0.42);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow:
+      inset 0 0 0 1px rgba(226, 164, 79, 0.30),
+      0 0 12px rgba(226, 164, 79, 0.20);
+  }
+}
+
+.nc-settlement-bound-list {
+  perspective: 800px;
+}
+
+.nc-settlement-beast-chip--sealed,
+.nc-settlement-beast-pill--sealed {
+  background: var(--nc-ink-deep);
+  border-style: dashed;
+  border-color: var(--nc-amber-muted);
+  opacity: 1;
+  transform: perspective(640px) rotateY(-14deg) scale(0.96);
+  box-shadow: inset 0 0 0 1px rgba(50, 66, 100, 0.55);
+  transition:
+    transform 220ms var(--nc-ease-ink),
+    opacity 220ms var(--nc-ease-ink),
+    border-color 220ms var(--nc-ease-ink),
+    background-color 220ms var(--nc-ease-ink);
+}
+
+.nc-settlement-beast-chip--revealed,
+.nc-settlement-beast-pill--revealed {
+  border-style: solid;
+  border-color: var(--nc-jade-bright);
+  opacity: 1;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 164, 79, 0.34),
+    0 4px 12px rgba(11, 15, 26, 0.44);
+  animation: nc-settlement-card-flip 360ms var(--nc-ease-ink) both;
+}
+
+.nc-settlement-unlock-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: var(--nc-radius);
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  transition:
+    border-color 180ms var(--nc-ease-ink),
+    background-color 180ms var(--nc-ease-ink),
+    box-shadow 180ms var(--nc-ease-ink),
+    color 180ms var(--nc-ease-ink);
+}
+
+.nc-settlement-unlock-banner--pending {
+  background: var(--nc-ink-deep);
+  border: 1px dashed var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
+.nc-settlement-unlock-banner--ding {
+  background:
+    linear-gradient(
+      90deg,
+      rgba(226, 164, 79, 0.22) 0%,
+      rgba(169, 116, 52, 0.14) 55%,
+      rgba(18, 25, 43, 0.94) 100%
+    ),
+    var(--nc-ink-deep);
+  border: 1px solid var(--nc-amber-bright);
+  border-left: 3px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 164, 79, 0.30),
+    0 0 12px rgba(226, 164, 79, 0.20);
+  animation: nc-unlock-ding 420ms var(--nc-ease-ink) both;
+}
+
+.nc-settlement-basecamp-btn {
+  min-height: 38px;
+  padding: 6px 20px;
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  box-shadow:
+    inset 0 0 0 1px rgba(242, 197, 124, 0.45),
+    0 4px 14px rgba(11, 15, 26, 0.48);
+}
+
+.nc-settlement-restart-btn {
+  min-height: 36px;
+  padding: 5px 16px;
+  font-size: var(--nc-fs-sm);
+}
+
+/* ==========================================================================
+   Nocturnal Ink-Ash Base Camp Overlay (夜谱 · 归灯据点)
+   ========================================================================== */
+
+.nc-basecamp-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(8, 12, 22, 0.90);
+  backdrop-filter: blur(4px);
+  pointer-events: auto;
+}
+
+.nc-basecamp-backdrop[hidden] {
+  display: none;
+}
+
+.nc-basecamp-shell {
+  width: min(1240px, 100%);
+  height: min(692px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--nc-bg-indigo);
+  border: 1px solid var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-strong),
+    0 20px 54px rgba(11, 15, 26, 0.86);
+  animation: nc-panel-enter 200ms var(--nc-ease-ink);
+}
+
+/* Base Camp Header */
+
+.nc-basecamp-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 16px;
+  background:
+    linear-gradient(180deg, rgba(34, 46, 74, 0.90) 0%, rgba(25, 34, 56, 0.96) 100%);
+  border-bottom: 1px solid var(--nc-border-strong);
+}
+
+.nc-basecamp-title-group {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.nc-basecamp-title {
+  margin: 0;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-lg);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  letter-spacing: 0.06em;
+  line-height: 1.25;
+}
+
+.nc-basecamp-career-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-basecamp-header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.nc-basecamp-resonance {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 208px;
+  max-width: 290px;
+}
+
+.nc-basecamp-resonance-text {
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-jade-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-basecamp-resonance-track {
+  height: 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+  overflow: hidden;
+}
+
+.nc-basecamp-resonance-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--nc-amber-muted), var(--nc-amber-primary), var(--nc-amber-bright));
+  transition: width 260ms var(--nc-ease-ink);
+}
+
+.nc-basecamp-codex-btn {
+  min-height: 32px;
+  padding: 4px 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Post-Run Harvest Showcase Strip */
+
+.nc-basecamp-harvest {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 14px;
+  background:
+    linear-gradient(180deg, rgba(14, 20, 34, 0.94) 0%, rgba(18, 25, 43, 0.96) 100%);
+  border-bottom: 1px solid var(--nc-amber-muted);
+}
+
+.nc-basecamp-harvest-summary {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  line-height: 1.35;
+}
+
+.nc-basecamp-harvest-cards {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+  perspective: 800px;
+}
+
+.nc-basecamp-harvest-card {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 6px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-bg-panel);
+  border: 1px solid var(--nc-ally-teal);
+  transition:
+    transform 220ms var(--nc-ease-ink),
+    opacity 220ms var(--nc-ease-ink),
+    border-color 220ms var(--nc-ease-ink),
+    box-shadow 220ms var(--nc-ease-ink);
+}
+
+.nc-basecamp-harvest-card--sealed {
+  background: var(--nc-ink-deep);
+  border-style: dashed;
+  border-color: var(--nc-amber-muted);
+  opacity: 1;
+  transform: perspective(640px) rotateY(-14deg) scale(0.96);
+}
+
+.nc-basecamp-harvest-card--revealed {
+  border-style: solid;
+  border-color: var(--nc-jade-bright);
+  opacity: 1;
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 164, 79, 0.34),
+    0 4px 12px rgba(11, 15, 26, 0.44);
+  animation: nc-settlement-card-flip 360ms var(--nc-ease-ink) both;
+}
+
+.nc-basecamp-harvest-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-amber-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  white-space: nowrap;
+}
+
+.nc-basecamp-harvest-card--sealed .nc-basecamp-harvest-tag {
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
+.nc-basecamp-harvest-portrait {
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-subtle);
+}
+
+.nc-basecamp-harvest-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.nc-basecamp-harvest-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  line-height: 1.25;
+}
+
+.nc-basecamp-harvest-meta {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-jade-bright);
+  line-height: 1.25;
+}
+
+.nc-basecamp-unlock-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+}
+
+.nc-basecamp-unlock-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 3px 8px;
+  padding: 3px 9px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-amber-muted);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+}
+
+.nc-basecamp-unlock-pill--starter {
+  border-color: var(--nc-amber-primary);
+  border-left: 3px solid var(--nc-amber-bright);
+}
+
+.nc-basecamp-unlock-pill--resonance {
+  border-color: var(--nc-ally-teal);
+  border-left: 3px solid var(--nc-jade-bright);
+}
+
+.nc-basecamp-unlock-pill--milestone {
+  border-color: var(--nc-weakness-violet);
+  border-left: 3px solid var(--nc-weakness-violet);
+}
+
+.nc-basecamp-unlock-strip--ding .nc-basecamp-unlock-pill,
+.nc-basecamp-unlock-pill--ding {
+  background:
+    linear-gradient(
+      90deg,
+      rgba(226, 164, 79, 0.22) 0%,
+      rgba(169, 116, 52, 0.12) 52%,
+      rgba(18, 25, 43, 0.94) 100%
+    ),
+    var(--nc-ink-deep);
+  border-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 164, 79, 0.30),
+    0 0 12px rgba(226, 164, 79, 0.20);
+  animation: nc-unlock-ding 420ms var(--nc-ease-ink) both;
+}
+
+.nc-basecamp-unlock-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-basecamp-unlock-pill--resonance .nc-basecamp-unlock-title {
+  color: var(--nc-jade-bright);
+}
+
+.nc-basecamp-unlock-pill--milestone .nc-basecamp-unlock-title {
+  color: var(--nc-weakness-violet);
+}
+
+.nc-basecamp-unlock-detail {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+/* Main 2-Column Split Body */
+
+.nc-basecamp-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.nc-basecamp-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.nc-basecamp-col-title {
+  margin: 0;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  letter-spacing: 0.04em;
+}
+
+/* Left Column: Outgoing Squad, Synergy, Compact Loadout & Embark CTA */
+
+.nc-basecamp-squad-col {
+  flex: 0 0 344px;
+  width: 344px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px 0;
+  background: rgba(14, 20, 34, 0.80);
+  border-right: 1px solid var(--nc-border-subtle);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+}
+
+.nc-basecamp-squad-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-bg-panel);
+  border: 1px solid var(--nc-amber-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-basecamp-squad-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nc-basecamp-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-bg-panel);
+  border: 1px solid var(--nc-border-strong);
+}
+
+.nc-basecamp-slot--filled {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 2px 6px;
+  border-color: var(--nc-ally-teal);
+}
+
+.nc-basecamp-slot--lead {
+  border-color: var(--nc-amber-primary);
+  background:
+    linear-gradient(135deg, rgba(226, 164, 79, 0.14) 0%, rgba(25, 34, 56, 0.96) 62%),
+    var(--nc-bg-panel);
+  box-shadow: inset 0 0 0 1px rgba(226, 164, 79, 0.34);
+}
+
+.nc-basecamp-slot--empty {
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: rgba(18, 25, 43, 0.74);
+  min-height: 54px;
+  justify-content: center;
+}
+
+.nc-basecamp-slot-head {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nc-basecamp-slot-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-ally-teal);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-jade-bright);
+  line-height: 1.25;
+}
+
+.nc-basecamp-slot--lead .nc-basecamp-slot-badge {
+  background: var(--nc-amber-primary);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+}
+
+.nc-basecamp-slot--empty .nc-basecamp-slot-badge {
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
+.nc-basecamp-slot-role {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-basecamp-slot-main {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.nc-basecamp-slot-portrait {
+  border-radius: var(--nc-radius);
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+}
+
+.nc-basecamp-slot--lead .nc-basecamp-slot-portrait {
+  border-color: var(--nc-amber-primary);
+}
+
+.nc-basecamp-slot-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nc-basecamp-slot-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-basecamp-slot-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.nc-basecamp-pill-clan,
+.nc-basecamp-pill-el {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-subtle);
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  line-height: 1.25;
+}
+
+.nc-basecamp-mini-emblem {
+  flex-shrink: 0;
+}
+
+.nc-basecamp-stat-row {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  line-height: 1.2;
+}
+
+.nc-basecamp-slot-actions {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding-top: 0;
+}
+
+.nc-basecamp-promote-btn,
+.nc-basecamp-remove-btn {
+  min-height: 22px;
+  padding: 1px 7px;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.25;
+}
+
+.nc-basecamp-promote-btn {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-basecamp-remove-btn {
+  border-color: var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
+.nc-basecamp-remove-btn:hover:not(:disabled) {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
+  background: rgba(230, 141, 128, 0.10);
+}
+
+.nc-basecamp-slot-empty-text {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  line-height: 1.35;
+}
+
+.nc-basecamp-synergy {
+  padding: 3px 8px;
+  border-radius: var(--nc-radius);
+  background: rgba(25, 34, 56, 0.88);
+  border: 1px solid var(--nc-border-strong);
+  border-left: 3px solid var(--nc-ally-teal);
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+/* Compact Loadout Selector (inside .nc-basecamp-squad-col) */
+
+.nc-basecamp-loadout-section {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-top: 1px solid var(--nc-border-subtle);
+  padding-top: 4px;
+  flex-shrink: 0;
+}
+
+.nc-basecamp-loadout-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nc-basecamp-loadout-label {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.nc-basecamp-loadout-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 4px;
+}
+
+.nc-basecamp-loadout-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 1px 6px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-primary);
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-xs);
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  transition:
+    transform 120ms var(--nc-ease-ink),
+    border-color 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink),
+    color 140ms var(--nc-ease-ink),
+    box-shadow 140ms var(--nc-ease-ink);
+}
+
+.nc-btn.nc-basecamp-loadout-chip:hover:not(:disabled):not(.nc-basecamp-loadout-chip--locked):not(.nc-basecamp-loadout-chip--selected) {
+  border-color: var(--nc-amber-primary);
+  background: var(--nc-bg-elevated);
+}
+
+.nc-btn.nc-basecamp-loadout-chip:active:not(:disabled):not(.nc-basecamp-loadout-chip--locked) {
+  transform: translateY(1px);
+}
+
+.nc-btn.nc-basecamp-loadout-chip.nc-basecamp-loadout-chip--selected,
+.nc-btn.nc-basecamp-loadout-chip.nc-basecamp-loadout-chip--selected:disabled,
+.nc-btn.nc-basecamp-loadout-chip.nc-basecamp-loadout-chip--selected:disabled:hover {
+  border-style: solid;
+  border-color: var(--nc-amber-bright);
+  background:
+    linear-gradient(90deg, rgba(226, 164, 79, 0.20) 0%, rgba(104, 195, 183, 0.14) 100%),
+    var(--nc-ink-deep);
+  color: var(--nc-amber-bright);
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+}
+
+.nc-btn.nc-basecamp-loadout-chip.nc-basecamp-loadout-chip--selected:hover:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  background:
+    linear-gradient(90deg, rgba(226, 164, 79, 0.26) 0%, rgba(104, 195, 183, 0.18) 100%),
+    var(--nc-ink-deep);
+  color: var(--nc-amber-bright);
+}
+
+.nc-btn.nc-basecamp-loadout-chip:disabled {
+  cursor: not-allowed;
+  transform: none;
+}
+
+.nc-btn.nc-basecamp-loadout-chip--locked,
+.nc-btn.nc-basecamp-loadout-chip:disabled:not(.nc-basecamp-loadout-chip--selected) {
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.nc-basecamp-embark-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  margin-top: auto;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0 8px;
+  background: var(--nc-ink-deep);
+  border-top: 1px solid var(--nc-border-subtle);
+  box-shadow: 0 -6px 12px rgba(11, 15, 26, 0.92);
+  flex-shrink: 0;
+}
+
+.nc-basecamp-start-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow:
+    inset 0 0 0 1px rgba(242, 197, 124, 0.45),
+    0 4px 12px rgba(11, 15, 26, 0.42);
+}
+
+.nc-basecamp-reset-btn {
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 34px;
+  padding: 4px 9px;
+  font-size: var(--nc-fs-xs);
+  white-space: nowrap;
+}
+
+/* Right Column: Filterable Starter Roster & Unlock Conditions */
+
+.nc-basecamp-roster-col {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nc-basecamp-roster-col > .nc-basecamp-col-head {
+  padding: 9px 14px 6px;
+  background: var(--nc-bg-indigo);
+}
+
+.nc-basecamp-roster-summary {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-basecamp-filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 14px 8px;
+  background: var(--nc-ink-deep);
+  border-top: 1px solid var(--nc-border-subtle);
+  border-bottom: 1px solid var(--nc-border-subtle);
+  flex-shrink: 0;
+}
+
+.nc-basecamp-filter-group {
+  gap: 4px;
+}
+
+.nc-basecamp-roster-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px 14px 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  align-content: start;
+  gap: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+}
+
+.nc-basecamp-empty {
+  grid-column: 1 / -1;
+  padding: 28px 16px;
+  text-align: center;
+  font-size: var(--nc-fs-sm);
+  color: var(--nc-text-secondary);
+  background: rgba(14, 20, 34, 0.72);
+  border: 1px dashed var(--nc-border-strong);
+  border-radius: var(--nc-radius);
+}
+
+/* Starter Cards: Selected / Unlocked / Just-Unlocked / Squad-Full / Locked */
+
+.nc-starter-card {
+  appearance: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-primary);
+  text-align: left;
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-sm);
+  line-height: 1.35;
+  transition:
+    transform 130ms var(--nc-ease-ink),
+    border-color 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink),
+    box-shadow 140ms var(--nc-ease-ink);
+}
+
+.nc-starter-card--unlocked {
+  cursor: pointer;
+  border-color: var(--nc-ally-teal);
+  background: var(--nc-bg-panel);
+}
+
+.nc-starter-card--unlocked:hover:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: var(--nc-jade-bright);
+  background: var(--nc-bg-elevated);
+  box-shadow: 0 6px 16px rgba(11, 15, 26, 0.50);
+}
+
+.nc-starter-card--unlocked:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.nc-starter-card--selected {
+  cursor: pointer;
+  border-color: var(--nc-amber-bright);
+  background:
+    linear-gradient(155deg, rgba(226, 164, 79, 0.14) 0%, rgba(25, 34, 56, 0.96) 62%),
+    var(--nc-bg-panel);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-primary),
+    0 4px 14px rgba(226, 164, 79, 0.14);
+}
+
+.nc-starter-card--selected:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-bright),
+    0 6px 16px rgba(11, 15, 26, 0.54);
+}
+
+.nc-starter-card--just-unlocked {
+  border-color: var(--nc-amber-primary);
+  background:
+    linear-gradient(155deg, rgba(226, 164, 79, 0.14) 0%, rgba(25, 34, 56, 0.96) 64%),
+    var(--nc-bg-panel);
+  box-shadow:
+    inset 0 0 0 1px rgba(242, 197, 124, 0.45),
+    0 0 14px rgba(226, 164, 79, 0.18);
+}
+
+.nc-starter-card--squad-full,
+.nc-starter-card:disabled {
+  cursor: not-allowed;
+  transform: none;
+}
+
+.nc-starter-card--squad-full:not(.nc-starter-card--selected):not(.nc-starter-card--just-unlocked) {
+  border-color: var(--nc-ally-teal);
+  background: rgba(25, 34, 56, 0.90);
+}
+
+.nc-starter-card--locked {
+  cursor: default;
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.92);
+  color: var(--nc-text-secondary);
+}
+
+.nc-starter-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nc-starter-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nc-starter-badge--selected {
+  background: var(--nc-amber-primary);
+  border: 1px solid var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+}
+
+.nc-starter-badge--unlocked {
+  background:
+    linear-gradient(90deg, rgba(104, 195, 183, 0.16), rgba(104, 195, 183, 0.10)),
+    var(--nc-ink-deep);
+  border: 1px solid var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-starter-badge--just-unlocked {
+  background:
+    linear-gradient(90deg, rgba(226, 164, 79, 0.22), rgba(226, 164, 79, 0.12)),
+    var(--nc-ink-deep);
+  border: 1px solid var(--nc-amber-bright);
+  color: var(--nc-amber-bright);
+}
+
+.nc-starter-badge--locked {
+  background: var(--nc-bg-indigo);
+  border: 1px dashed var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
+.nc-starter-habitat {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-starter-card--locked .nc-starter-habitat {
+  color: var(--nc-text-secondary);
+}
+
+.nc-starter-card-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.nc-starter-portrait {
+  border-radius: var(--nc-radius);
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+}
+
+.nc-starter-card--selected .nc-starter-portrait {
+  border-color: var(--nc-amber-primary);
+}
+
+.nc-starter-card--unlocked .nc-starter-portrait {
+  border-color: var(--nc-ally-teal);
+}
+
+.nc-starter-card--locked .nc-starter-portrait {
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+}
+
+.nc-starter-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nc-starter-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-starter-card--locked .nc-starter-name {
+  color: var(--nc-text-secondary);
+}
+
+.nc-starter-meta {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-jade-bright);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-starter-card--locked .nc-starter-meta {
+  color: var(--nc-text-muted);
+}
+
+.nc-starter-stats {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  line-height: 1.3;
+}
+
+.nc-starter-action-hint {
+  margin-top: auto;
+  padding-top: 4px;
+  border-top: 1px solid var(--nc-border-subtle);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-jade-bright);
+  line-height: 1.3;
+}
+
+.nc-starter-card--selected .nc-starter-action-hint {
+  color: var(--nc-amber-bright);
+}
+
+.nc-starter-card--squad-full .nc-starter-action-hint {
+  color: var(--nc-text-secondary);
+}
+
+.nc-starter-lock-reason {
+  margin-top: auto;
+  padding: 5px 8px;
+  border-radius: 2px;
+  background: var(--nc-bg-indigo);
+  border: 1px solid var(--nc-border-strong);
+  border-left: 2px solid var(--nc-amber-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nc-starter-lock-text {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+  line-height: 1.35;
+}
+
+.nc-starter-lock-progress {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  line-height: 1.3;
+}
+
+/* Base Camp Responsive Proportions: 1920x1080 Widescreen */
+@media (min-width: 1680px) and (min-height: 940px) {
+  .nc-basecamp-backdrop {
+    padding: 24px;
+  }
+
+  .nc-basecamp-shell {
+    width: min(1480px, 90%);
+    height: min(920px, 90%);
+  }
+
+  .nc-basecamp-header {
+    padding: 12px 20px;
+  }
+
+  .nc-basecamp-harvest {
+    padding: 10px 20px;
+    gap: 8px;
+  }
+
+  .nc-basecamp-squad-col {
+    flex: 0 0 396px;
+    width: 396px;
+    padding: 14px 16px;
+    gap: 10px;
+  }
+
+  .nc-basecamp-squad-slots {
+    gap: 8px;
+  }
+
+  .nc-basecamp-slot {
+    padding: 9px 11px;
+    gap: 6px;
+  }
+
+  .nc-basecamp-roster-col > .nc-basecamp-col-head {
+    padding: 12px 18px 8px;
+  }
+
+  .nc-basecamp-filters {
+    padding: 8px 18px;
+  }
+
+  .nc-basecamp-roster-grid {
+    padding: 12px 18px 18px;
+    grid-template-columns: repeat(auto-fill, minmax(286px, 1fr));
+    gap: 10px;
+  }
+
+  .nc-starter-card {
+    padding: 10px 12px;
+    gap: 7px;
+  }
+}
+
+/* Base Camp Responsive Proportions: 1024x640 Compact Viewport */
+@media (max-width: 1120px), (max-height: 680px) {
+  .nc-basecamp-backdrop {
+    padding: 8px;
+  }
+
+  .nc-basecamp-shell {
+    width: 100%;
+    height: 100%;
+  }
+
+  .nc-basecamp-header {
+    padding: 7px 12px;
+    gap: 8px;
+  }
+
+  .nc-basecamp-title {
+    font-size: var(--nc-fs-md);
+  }
+
+  .nc-basecamp-resonance {
+    min-width: 176px;
+  }
+
+  .nc-basecamp-harvest {
+    padding: 4px 12px;
+    gap: 4px;
+  }
+
+  .nc-basecamp-squad-col {
+    flex: 0 0 296px;
+    width: 296px;
+    padding: 6px 8px 0;
+    gap: 4px;
+  }
+
+  .nc-basecamp-slot {
+    padding: 4px 7px;
+    gap: 2px 5px;
+  }
+
+  .nc-basecamp-roster-col > .nc-basecamp-col-head {
+    padding: 7px 10px 5px;
+  }
+
+  .nc-basecamp-filters {
+    padding: 5px 10px 6px;
+  }
+
+  .nc-basecamp-roster-grid {
+    padding: 8px 10px 10px;
+    grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+    gap: 7px;
+  }
+
+  .nc-starter-card {
+    padding: 7px 8px;
+    gap: 5px;
+  }
+}
+
+/* Narrow Half-Screen Stack Fallback (< 840px) */
+@media (max-width: 840px) {
+  .nc-basecamp-body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .nc-basecamp-squad-col {
+    flex: 0 0 auto;
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--nc-border-subtle);
+    overflow-y: visible;
+  }
+
+  .nc-basecamp-roster-col {
+    flex: 1 0 auto;
+    overflow: visible;
+  }
+
+  .nc-basecamp-roster-grid {
+    overflow-y: visible;
+  }
+}
+
+/* Reduced Motion Overrides for Settlement Flip/Ding & Base Camp */
+
+[data-nc-motion="reduced"] .nc-basecamp-shell,
+[data-nc-motion="reduced"] .nc-settlement-beast-chip--revealed,
+[data-nc-motion="reduced"] .nc-settlement-beast-pill--revealed,
+[data-nc-motion="reduced"] .nc-settlement-unlock-banner--ding,
+[data-nc-motion="reduced"] .nc-basecamp-harvest-card--revealed,
+[data-nc-motion="reduced"] .nc-basecamp-unlock-strip--ding .nc-basecamp-unlock-pill,
+[data-nc-motion="reduced"] .nc-basecamp-unlock-pill--ding,
+.nc-motion--reduced .nc-basecamp-shell,
+.nc-motion--reduced .nc-settlement-beast-chip--revealed,
+.nc-motion--reduced .nc-settlement-beast-pill--revealed,
+.nc-motion--reduced .nc-settlement-unlock-banner--ding,
+.nc-motion--reduced .nc-basecamp-harvest-card--revealed,
+.nc-motion--reduced .nc-basecamp-unlock-strip--ding .nc-basecamp-unlock-pill,
+.nc-motion--reduced .nc-basecamp-unlock-pill--ding {
+  animation: none !important;
+}
+
+[data-nc-motion="reduced"] .nc-settlement-beast-chip--sealed,
+[data-nc-motion="reduced"] .nc-settlement-beast-pill--sealed,
+[data-nc-motion="reduced"] .nc-basecamp-harvest-card--sealed,
+[data-nc-motion="reduced"] .nc-starter-card:hover:not(:disabled),
+[data-nc-motion="reduced"] .nc-starter-card:active:not(:disabled),
+[data-nc-motion="reduced"] .nc-basecamp-loadout-chip:active:not(:disabled),
+.nc-motion--reduced .nc-settlement-beast-chip--sealed,
+.nc-motion--reduced .nc-settlement-beast-pill--sealed,
+.nc-motion--reduced .nc-basecamp-harvest-card--sealed,
+.nc-motion--reduced .nc-starter-card:hover:not(:disabled),
+.nc-motion--reduced .nc-starter-card:active:not(:disabled),
+.nc-motion--reduced .nc-basecamp-loadout-chip:active:not(:disabled) {
+  transform: none !important;
+}
+
+[data-nc-motion="reduced"] .nc-settlement-beast-chip--sealed,
+[data-nc-motion="reduced"] .nc-settlement-beast-pill--sealed,
+[data-nc-motion="reduced"] .nc-settlement-unlock-banner,
+[data-nc-motion="reduced"] .nc-basecamp-resonance-fill,
+[data-nc-motion="reduced"] .nc-basecamp-harvest-card,
+[data-nc-motion="reduced"] .nc-basecamp-loadout-chip,
+[data-nc-motion="reduced"] .nc-starter-card,
+.nc-motion--reduced .nc-settlement-beast-chip--sealed,
+.nc-motion--reduced .nc-settlement-beast-pill--sealed,
+.nc-motion--reduced .nc-settlement-unlock-banner,
+.nc-motion--reduced .nc-basecamp-resonance-fill,
+.nc-motion--reduced .nc-basecamp-harvest-card,
+.nc-motion--reduced .nc-basecamp-loadout-chip,
+.nc-motion--reduced .nc-starter-card {
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-basecamp-shell,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-beast-chip--revealed,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-beast-pill--revealed,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-unlock-banner--ding,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-basecamp-harvest-card--revealed,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-basecamp-unlock-strip--ding .nc-basecamp-unlock-pill,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-basecamp-unlock-pill--ding {
+    animation: none !important;
+  }
+
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-beast-chip--sealed,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-beast-pill--sealed,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-basecamp-harvest-card--sealed,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-starter-card:hover:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-starter-card:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-basecamp-loadout-chip:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-filter-chip:active {
+    transform: none !important;
+  }
+
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-beast-chip--sealed,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-beast-pill--sealed,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-unlock-banner,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-btn,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-filter-chip,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-basecamp-resonance-fill,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-basecamp-harvest-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-basecamp-loadout-chip,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-basecamp-backdrop .nc-starter-card {
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @media (max-width: 1440px), (max-height: 780px) {
