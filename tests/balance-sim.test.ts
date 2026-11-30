@@ -4089,7 +4089,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     for (const enc of batch5d2) {
       for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
         const st = stats.get(`F${String(f)}:${enc.id}`);
-        expect(st, `Batch 5D-2 ${enc.id} must be fought on F${String(f)} across N=8000`).toBeDefined();
+        expect(st, `Batch 5D-2 ${enc.id} must be fought on F${String(f)} across N=16000`).toBeDefined();
         const rate = st!.losses / st!.fights;
         if (enc.kind === 'elite') {
           expect(rate, `F3 elite ${enc.id} (${String(st!.losses)}/${String(st!.fights)}) must not be a freebie (>= 2.0%)`).toBeGreaterThanOrEqual(0.02);

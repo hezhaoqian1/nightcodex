@@ -2967,8 +2967,13 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
-      unlocksDoc.includes('65 遭遇（初始校准基线') || unlocksDoc.includes(`${String(encCount)} 遭遇`),
-      'docs/UNLOCKS.md must either sync to current encounter count or explicitly mark 65-encounter calibration as historical baseline',
+      unlocksDoc.includes(`${String(encCount)} 遭遇`),
+      `docs/UNLOCKS.md must sync current ${String(encCount)} 遭遇 count`,
+    ).toBe(true);
+    const codexDocSync = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(
+      codexDocSync.includes(`${String(encCount)} 遭遇`) && codexDocSync.includes(`${String(encCount)} 组遭遇`),
+      `docs/CODEX.md header and §6 must sync current ${String(encCount)} 遭遇 count`,
     ).toBe(true);
   });
 
