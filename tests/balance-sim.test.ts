@@ -3046,7 +3046,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     }
     expect(sigs.size).toBe(84);
 
-    // 2. 60x60 zero strict affix dominance across all 48 species
+    // 2. 84x84 zero strict affix dominance across all 48 species
     const dominatedAffixes: string[] = [];
     for (const a of CODEX_DATASET.affixes) {
       for (const b of CODEX_DATASET.affixes) {
@@ -4311,25 +4311,32 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       }
     }
 
-    // 2. All 4 new Rare affixes beat their Uncommon peers on matching squads (N=800 OOS)
+    // 2. All 4 new Rare affixes beat ALL same-status/same-tag Uncommon peers on matching squads (N=800 OOS)
     const clSq: readonly [string, string, string] = ['seal_script', 'seal_jade', 'echo_tide'];
     const brokenRhythmW = evalAffix5D('affix_broken_rhythm', clSq);
     expect(brokenRhythmW).toBeGreaterThan(evalAffix5D('affix_mute_seal', clSq));
     expect(brokenRhythmW).toBeGreaterThan(evalAffix5D('affix_hush_tone', clSq));
+    expect(brokenRhythmW).toBeGreaterThan(evalAffix5D('affix_still_jade', clSq));
+    expect(brokenRhythmW).toBeGreaterThan(evalAffix5D('affix_quiet_bell', clSq));
 
     const wkSq: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'echo_well'];
     const witherFrostW = evalAffix5D('affix_wither_frost', wkSq);
     expect(witherFrostW).toBeGreaterThan(evalAffix5D('affix_wither_dew', wkSq));
     expect(witherFrostW).toBeGreaterThan(evalAffix5D('affix_pale_mist', wkSq));
+    expect(witherFrostW).toBeGreaterThan(evalAffix5D('affix_frost_mist', wkSq));
 
     const vnSq: readonly [string, string, string] = ['corrode_rust', 'ember_kiln', 'seal_lacquer'];
     const rivenScaleW = evalAffix5D('affix_riven_scale', vnSq);
     expect(rivenScaleW).toBeGreaterThan(evalAffix5D('affix_pierce_seam', vnSq));
     expect(rivenScaleW).toBeGreaterThan(evalAffix5D('affix_rust_barb', vnSq));
+    expect(rivenScaleW).toBeGreaterThan(evalAffix5D('affix_jagged_fang', vnSq));
 
     const bdSq: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'seal_ink'];
     const clearResW = evalAffix5D('affix_clear_resonance', bdSq);
     expect(clearResW).toBeGreaterThan(evalAffix5D('affix_gentle_aura', bdSq));
     expect(clearResW).toBeGreaterThan(evalAffix5D('affix_calm_incense', bdSq));
+    expect(clearResW).toBeGreaterThan(evalAffix5D('affix_wither_dew', bdSq));
+    expect(clearResW).toBeGreaterThan(evalAffix5D('affix_seal_talisman', bdSq));
+    expect(clearResW).toBeGreaterThan(evalAffix5D('affix_quiet_bell', bdSq));
   }, 20000);
 });

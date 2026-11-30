@@ -2250,6 +2250,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const [id, expectedPhrase] of [
       ['relic_scorched_tallies', '+2'],
       ['relic_night_oil_lamp', '+1'],
+      ['relic_post_lantern', '+1'],
     ] as const) {
       const relic = CODEX_DATASET.relics.find((r) => r.id === id);
       expect(relic?.benefitText, `${id} benefitText must clarify additive charge gain`).toContain('额外获得');
