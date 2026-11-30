@@ -412,15 +412,61 @@ function createStarterCreature(
   };
 }
 
+function resolveRelicMaxHpDeltaBp(relicId: string, content?: ContentPack): number {
+  if (content === undefined || content.relics.length === 0) {
+    return 0;
+  }
+  const def = content.relics.find((r) => r.id === relicId);
+  if (def === undefined) {
+    return 0;
+  }
+  const triggers = def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
+  let rawDeltaBp = 0;
+  for (const trig of triggers) {
+    if (trig.op.op === 'modify_max_hp_bp') {
+      rawDeltaBp += safeFiniteInt(trig.op.value, -5000, 10000);
+    }
+  }
+  return safeFiniteInt(rawDeltaBp, -5000, 10000);
+}
+
+function undoRelicMaxHpDeltaBp(currentMaxHp: number, maxHpDeltaBp: number): number {
+  const safeCurrent = Math.max(1, Math.min(MAX_SAFE_STAT, Math.floor(currentMaxHp)));
+  if (maxHpDeltaBp === 0) {
+    return safeCurrent;
+  }
+  const factor = 10000 + maxHpDeltaBp;
+  if (factor <= 0) {
+    return safeCurrent;
+  }
+  const halfFactor = Math.floor(factor / 2);
+  return Math.max(
+    1,
+    Math.min(MAX_SAFE_STAT, Math.floor((safeCurrent * 10000 + halfFactor) / factor)),
+  );
+}
+
+function isRebuiltFromBaseOnRestart(member: CreatureInstance, content?: ContentPack): boolean {
+  if (content === undefined) {
+    return false;
+  }
+  if (content.species.some((s) => s.id === member.speciesId)) {
+    return true;
+  }
+  return (
+    resolveFallbackSpeciesProfile(member.speciesId) !== undefined && member.skillIds.length === 0
+  );
+}
+
 function resetCreatureForRestart(
   member: CreatureInstance,
   uidSeed: number,
   partyIndex: number,
   content?: ContentPack,
   codexBonusBp = 0,
+  nonStartingActiveRelicIds?: readonly string[],
 ): CreatureInstance {
-  const speciesDef = content?.species.find((s) => s.id === member.speciesId);
-  if (speciesDef !== undefined) {
+  if (isRebuiltFromBaseOnRestart(member, content)) {
     return createStarterCreature(
       { speciesId: member.speciesId, affixes: member.affixes },
       uidSeed,
@@ -431,7 +477,23 @@ function resetCreatureForRestart(
   }
   const suffix = (uidSeed >>> 0).toString(16).padStart(8, '0');
   const gainedLevels = Math.max(0, Math.floor(member.level) - 1);
-  const baseMaxHp = Math.max(1, member.maxHp - gainedLevels * FLOOR_GROWTH_MAX_HP);
+  let baseMaxHp = Math.max(1, member.maxHp - gainedLevels * FLOOR_GROWTH_MAX_HP);
+  if (
+    content !== undefined &&
+    nonStartingActiveRelicIds !== undefined &&
+    nonStartingActiveRelicIds.length > 0
+  ) {
+    for (let i = nonStartingActiveRelicIds.length - 1; i >= 0; i -= 1) {
+      const relicId = nonStartingActiveRelicIds[i];
+      if (relicId === undefined) {
+        continue;
+      }
+      const deltaBp = resolveRelicMaxHpDeltaBp(relicId, content);
+      if (deltaBp !== 0) {
+        baseMaxHp = undoRelicMaxHpDeltaBp(baseMaxHp, deltaBp);
+      }
+    }
+  }
   const baseAtk = Math.max(1, member.atk - gainedLevels * FLOOR_GROWTH_ATK);
   const baseDef = Math.max(0, member.def - gainedLevels * FLOOR_GROWTH_DEF);
   return {
@@ -496,6 +558,9 @@ function handleChooseSanctuary(
 ): RunState {
   if (state.phase !== 'explore') {
     return withIgnored(state, nextTick, input, 'not_in_explore_phase');
+  }
+  if (!hasLivingPartyMember(state.party)) {
+    return transitionExploreToPartyDefeated(state, nextTick);
   }
   if (!hasPendingSanctuary(state)) {
     return withIgnored(state, nextTick, input, 'no_pending_sanctuary');
@@ -1899,6 +1964,19 @@ function enterBattle(
     enterCreaturesLost = passiveState.creaturesLost;
   }
 
+  if ((nextParty.members[nextParty.activeIndex]?.hp ?? 0) <= 0) {
+    const replacementIdx = nextParty.members.findIndex((m) => m.hp > 0);
+    if (replacementIdx !== -1 && replacementIdx !== nextParty.activeIndex) {
+      const fromIdx = nextParty.activeIndex;
+      nextParty = {
+        ...nextParty,
+        activeIndex: replacementIdx,
+        members: syncPartyRows(nextParty.members, replacementIdx),
+      };
+      events.push({ type: 'active_switched', fromIndex: fromIdx, toIndex: replacementIdx });
+    }
+  }
+
   if (!nextParty.members.some((m) => m.hp > 0)) {
     events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
     return {
@@ -2275,6 +2353,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'explore') {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
       }
+      if (!hasLivingPartyMember(state.party)) {
+        return transitionExploreToPartyDefeated(state, nextTick);
+      }
       if (hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
       }
@@ -2397,6 +2478,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'explore') {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
       }
+      if (!hasLivingPartyMember(state.party)) {
+        return transitionExploreToPartyDefeated(state, nextTick);
+      }
       if (hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
       }
@@ -2418,6 +2502,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
     case 'interact': {
       if (state.phase !== 'explore') {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
+      }
+      if (!hasLivingPartyMember(state.party)) {
+        return transitionExploreToPartyDefeated(state, nextTick);
       }
       if (hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
@@ -2485,6 +2572,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'explore') {
         return withIgnored(state, nextTick, input, 'not_in_explore_phase');
       }
+      if (!hasLivingPartyMember(state.party)) {
+        return transitionExploreToPartyDefeated(state, nextTick);
+      }
       if (hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
       }
@@ -2497,6 +2587,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
     case 'switch_active': {
       if (state.phase !== 'explore' && state.phase !== 'battle') {
         return withIgnored(state, nextTick, input, 'invalid_phase_for_switch');
+      }
+      if (state.phase === 'explore' && !hasLivingPartyMember(state.party)) {
+        return transitionExploreToPartyDefeated(state, nextTick);
       }
       if (state.phase === 'explore' && hasPendingShrineOffer(state)) {
         return withIgnored(state, nextTick, input, 'shrine_offer_pending');
@@ -2616,6 +2709,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
     }
 
     case 'choose_reward': {
+      if (state.phase === 'explore' && !hasLivingPartyMember(state.party)) {
+        return transitionExploreToPartyDefeated(state, nextTick);
+      }
       if (hasPendingShrineOffer(state)) {
         if (state.phase !== 'explore') {
           return withIgnored(state, nextTick, input, 'not_in_explore_phase');
@@ -2706,20 +2802,28 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         restartSourceCodex,
         content?.species.length,
       );
+      const difficulty = resolveDifficultyProfile(state.difficultyId, content);
+      const startingRelicIds = sanitizeStartingRelicIds(state.startingRelicIds, content);
+      const startingRelics = createStartingRelicInstances(startingRelicIds);
+      const startingRelicIdSet = new Set<string>(startingRelicIds);
+      const nonStartingActiveRelicIds = state.relics
+        .filter((r) => r.active)
+        .map((r) => r.id.trim())
+        .filter((id) => id.length > 0 && !startingRelicIdSet.has(id));
+
       const sourceMembers = state.party.members.slice(0, 3);
       const rebuiltFromBaseFlags: boolean[] = [];
       const members: CreatureInstance[] =
         sourceMembers.length > 0
           ? sourceMembers.map((member, index) => {
-              rebuiltFromBaseFlags.push(
-                content?.species.some((s) => s.id === member.speciesId) === true,
-              );
+              rebuiltFromBaseFlags.push(isRebuiltFromBaseOnRestart(member, content));
               return resetCreatureForRestart(
                 member,
                 cursor.nextUint32(),
                 index,
                 content,
                 carriedCodexBonusBp,
+                nonStartingActiveRelicIds,
               );
             })
           : (() => {
@@ -2735,9 +2839,6 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
               ];
             })();
 
-      const difficulty = resolveDifficultyProfile(state.difficultyId, content);
-      const startingRelicIds = sanitizeStartingRelicIds(state.startingRelicIds, content);
-      const startingRelics = createStartingRelicInstances(startingRelicIds);
       const priorActiveRelicIds = new Set<string>(
         state.relics.filter((r) => r.active).map((r) => r.id.trim()),
       );
