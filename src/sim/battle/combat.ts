@@ -539,6 +539,12 @@ function estimateStructuredSkillDamage(
   if (spec.effects === undefined || spec.effects.length === 0) {
     return 0;
   }
+  const hpCost = computeSkillHpCost(attacker, spec.cost);
+  const simAttackerHp =
+    hpCost > 0 && attacker.hp > hpCost ? attacker.hp - hpCost : attacker.hp;
+  let simDefenderCorrodeStacks =
+    defender !== undefined ? getStatusStacks(defender, STATUS_CORRODE) : 0;
+  let simAttackerEmberStacks = getStatusStacks(attacker, STATUS_EMBER);
   const rowWeightBp =
     defender !== undefined && (defender.row === 'front' || spec.rowTarget === 'back')
       ? FRONT_ROW_DAMAGE_BP
@@ -559,47 +565,63 @@ function estimateStructuredSkillDamage(
               defenderElement: defender.element,
               defenderRow: defender.row,
               ...(rowWeightBp !== undefined ? { rowWeightBp } : {}),
-              defenderCorrodeStacks: getStatusStacks(defender, STATUS_CORRODE),
+              defenderCorrodeStacks: simDefenderCorrodeStacks,
               defenderVulnerableStacks: getStatusStacks(defender, STATUS_VULNERABLE),
               attackerWeaknessStacks: getStatusStacks(attacker, STATUS_WEAKNESS),
               attackerClan: attacker.clan,
               skillClan: spec.clan,
-              attackerHp: attacker.hp,
+              attackerHp: simAttackerHp,
               attackerMaxHp: attacker.maxHp,
-              attackerEmberStacks: getStatusStacks(attacker, STATUS_EMBER),
+              attackerEmberStacks: simAttackerEmberStacks,
               defenseBp,
             }).totalDamage
           : Math.max(1, eff.power);
       total += single * hits;
-    } else if (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield') {
+    } else if (eff.kind === 'detonate_status') {
       const holder = eff.from === 'self' ? attacker : defender;
-      const stacks = holder !== undefined ? getStatusStacks(holder, eff.statusId) : 0;
+      const stacks =
+        eff.from === 'self' && eff.statusId === STATUS_EMBER
+          ? simAttackerEmberStacks
+          : eff.from === 'target' && eff.statusId === STATUS_CORRODE
+            ? simDefenderCorrodeStacks
+            : holder !== undefined
+              ? getStatusStacks(holder, eff.statusId)
+              : 0;
       if (stacks > 0) {
-        const detPower = stacks * Math.max(1, Math.floor(eff.powerPerStack));
-        const detDmg =
-          defender !== undefined
-            ? computeIntegerSkillDamage({
-                attackerAtk: attacker.atk,
-                skillPower: 100,
-                basePower: detPower,
-                ...(attacker.powerScaleBp !== undefined ? { powerScaleBp: attacker.powerScaleBp } : {}),
-                attackElement: spec.element,
-                defenderDef: defender.def,
-                defenderElement: defender.element,
-                defenderRow: defender.row,
-                ...(rowWeightBp !== undefined ? { rowWeightBp } : {}),
-                defenderCorrodeStacks: getStatusStacks(defender, STATUS_CORRODE),
-                defenderVulnerableStacks: getStatusStacks(defender, STATUS_VULNERABLE),
-                attackerWeaknessStacks: getStatusStacks(attacker, STATUS_WEAKNESS),
-                attackerClan: attacker.clan,
-                skillClan: spec.clan,
-                attackerHp: attacker.hp,
-                attackerMaxHp: attacker.maxHp,
-                attackerEmberStacks: getStatusStacks(attacker, STATUS_EMBER),
-                defenseBp,
-              }).totalDamage
-            : detPower;
-        total += detDmg;
+        const remainingAfterDetonate = eff.consumeAll ? 0 : Math.max(0, stacks - 1);
+        if (eff.from === 'target' && eff.statusId === STATUS_CORRODE) {
+          simDefenderCorrodeStacks = remainingAfterDetonate;
+        }
+        if (eff.from === 'self' && eff.statusId === STATUS_EMBER) {
+          simAttackerEmberStacks = remainingAfterDetonate;
+        }
+        if (eff.bonusEffect !== 'shield') {
+          const detPower = stacks * Math.max(1, Math.floor(eff.powerPerStack));
+          const detDmg =
+            defender !== undefined
+              ? computeIntegerSkillDamage({
+                  attackerAtk: attacker.atk,
+                  skillPower: 100,
+                  basePower: detPower,
+                  ...(attacker.powerScaleBp !== undefined ? { powerScaleBp: attacker.powerScaleBp } : {}),
+                  attackElement: spec.element,
+                  defenderDef: defender.def,
+                  defenderElement: defender.element,
+                  defenderRow: defender.row,
+                  ...(rowWeightBp !== undefined ? { rowWeightBp } : {}),
+                  defenderCorrodeStacks: simDefenderCorrodeStacks,
+                  defenderVulnerableStacks: getStatusStacks(defender, STATUS_VULNERABLE),
+                  attackerWeaknessStacks: getStatusStacks(attacker, STATUS_WEAKNESS),
+                  attackerClan: attacker.clan,
+                  skillClan: spec.clan,
+                  attackerHp: simAttackerHp,
+                  attackerMaxHp: attacker.maxHp,
+                  attackerEmberStacks: simAttackerEmberStacks,
+                  defenseBp,
+                }).totalDamage
+              : detPower;
+          total += detDmg;
+        }
       }
     }
   }
