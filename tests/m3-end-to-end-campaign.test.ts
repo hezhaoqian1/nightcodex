@@ -1391,16 +1391,19 @@ describe('M3 E2E Pillar 3 — Legacy v1 Save (24-species & 48-species) to M3 20-
     expect(migrated.data.unlockedStartingRelicIds).not.toContain('relic_bronze_ruler');
     expect(migrated.data.unlockedStarterIds).not.toContain('corrode_abyss');
 
-    // Boot plan heals legacy totalSpeciesCount (24 -> 48) cleanly
+    // Boot plan heals legacy totalSpeciesCount (24 -> authoritative species count) cleanly
     const bootPlan = resolveBootPlan(parseBootQuery(''), migrated, loadRunSave(storage), {
       defaultSeed: 4001,
       defaultFloors: 5,
       authoritativeTotalSpecies: CONTENT_PACK.species.length,
     });
     expect(bootPlan.metaLoaded).toBe(true);
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(48);
     expect(bootPlan.initialCodex?.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
     expect(bootPlan.initialCodex?.pactedSpeciesCount).toBe(12);
-    expect(bootPlan.initialCodex?.globalBonusBp).toBe(250);
+    expect(bootPlan.initialCodex?.globalBonusBp).toBe(
+      Math.floor((12 * 1000) / CONTENT_PACK.species.length),
+    );
 
     // Select auto-unlocked hub loadout -> save v2 -> reload v2 -> buildHubRunLoadout -> createRun!
     const selected = updateHubSelection(
@@ -1454,7 +1457,7 @@ describe('M3 E2E Pillar 3 — Legacy v1 Save (24-species & 48-species) to M3 20-
       );
     }
 
-    // Settling the upgraded run persists authoritative 48-species totalSpeciesCount into native v2 meta!
+    // Settling the upgraded run persists authoritative totalSpeciesCount into native v2 meta!
     const settledAfterUpgrade = commitSettledRunToStorage(
       reloadedV2.data,
       buildTerminalRunFromLiveState(run, 'gameover', {
