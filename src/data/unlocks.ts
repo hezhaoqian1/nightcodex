@@ -3,7 +3,7 @@
  *
  * Authoritative content definition consumed by `CONTENT_PACK` (`src/data/content-pack.ts`),
  * evaluated purely in integers by `src/save/progression.ts` (`evaluateMetaProgress`), and
- * presented read-only by the Sanctuary Hub UI (`mon-ui`).
+ * presented read-only by the Sanctuary Hub UI.
  *
  * Design & Pacing Targets (calibrated via N=200 multi-run campaigns; see `docs/UNLOCKS.md`):
  * - 3 Run-1 default starters (echo_eave / corrode_moss / ember_candle) + 9 unlockable starters
@@ -114,7 +114,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 6 },
     title: '夜巡竹灯',
     conditionLabel: '兽谱累计入谱 6 种夜兽',
-    detail: '开局遗物（普通·地牢探路）：探索视野 +1、撤退敌意增幅减半，专精探图避强；入战初始敌意 +5。',
+    detail: '开局遗物（普通·行夜探路）：探索视野 +1、撤退敌意增幅减半，专精探图避强；入战初始敌意 +5。',
   },
   {
     id: 'starter_corrode_rust',
@@ -132,7 +132,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'echo', count: 3 },
     title: '井鸣兽',
     conditionLabel: '幽鸣族入谱 3 种夜兽',
-    detail: '幽鸣族·水·罕见：群愈渡能并安抚敌意，支撑长线续航与稳步结契。',
+    detail: '幽鸣族·水·罕见：开场 10 点护盾，群愈渡能并安抚敌意，支撑长线续航与稳步结契。',
   },
   {
     id: 'starter_seal_vermilion',
@@ -141,7 +141,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'seal', count: 3 },
     title: '朱印兽',
     conditionLabel: '刻印族入谱 3 种夜兽',
-    detail: '刻印族·火·罕见：开场 8 点护盾，擅借印记穿盾与收割残血目标。',
+    detail: '刻印族·火·罕见：开场 12 点护盾，擅借印记穿盾与收割残血目标。',
   },
   {
     id: 'starter_ember_shrine',
@@ -159,7 +159,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 10 },
     title: '朱砂契绳',
     conditionLabel: '兽谱累计入谱 10 种夜兽',
-    detail: '开局遗物（普通·结契）：结契成功率 +18%，全队直接伤害降低 17%。',
+    detail: '开局遗物（普通·结契）：结契成功率 +18%，全队直接伤害降低 17%（引爆结算不受此减成）。',
   },
   {
     id: 'difficulty_ashen',
@@ -168,7 +168,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 12 },
     title: '灰烬深夜',
     conditionLabel: '兽谱累计入谱 12 种夜兽',
-    detail: '进阶难度档：敌强 +12%、敌方初始护盾 +3、每层起始敌意 +5。',
+    detail: '深夜试炼档：敌强 +12%、敌方初始护盾 +3、每层起始敌意 +5。',
   },
 
   // =========================================================================
@@ -190,7 +190,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 16 },
     title: '青铜镇尺',
     conditionLabel: '兽谱累计入谱 16 种夜兽',
-    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 14%。',
+    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 14%（引爆结算不受此减成）。',
   },
   {
     id: 'relic_start_echo_bell',
@@ -217,7 +217,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'seal', count: 6 },
     title: '篆印兽',
     conditionLabel: '刻印族入谱 6 种夜兽',
-    detail: '刻印族·金·稀有：全谱极速（SPD 19）与开场 22 点厚盾，先手封能压制首领。',
+    detail: '刻印族·金·稀有：全谱第一速（19 速）与开场 22 点厚盾，先手封能压制首领。',
   },
   {
     id: 'starter_echo_chime',
@@ -235,7 +235,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'ember', count: 6 },
     title: '窑烬兽',
     conditionLabel: '残薪族入谱 6 种夜兽',
-    detail: '残薪族·土·稀有：开场 14 点护盾，擅借穿盾焚阵打出高额爆发。',
+    detail: '残薪族·土·稀有：开场 10 点护盾，擅借穿盾焚阵打出高额爆发。',
   },
   {
     id: 'relic_start_obsidian_jade',

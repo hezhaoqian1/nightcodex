@@ -2072,7 +2072,7 @@ export function simulateRun(
     const guardianPool = bosses.length > 0 ? bosses : floor === effectiveMaxFloor ? elites : [];
     const roomEncounters: EncounterDef[] = [];
     const isBossFloor = (floor % 3 === 0 || floor === effectiveMaxFloor) && guardianPool.length > 0;
-    const scoutHpCutoff = floorVisionDelta >= 2 ? 0.92 : 0.86;
+    const scoutHpCutoff = floorVisionDelta >= 2 ? 0.96 : 0.9;
     if (isBossFloor) {
       const preBossPool =
         bosses.length > 0
@@ -2090,7 +2090,7 @@ export function simulateRun(
       const f1SafeCutoff = floorVisionDelta < 0 ? 0.5 : 0.7;
       const scoutAvoidsElite = floorVisionDelta > 0 && floorStartHpRatio < scoutHpCutoff && normals.length > 0;
       const scoutHuntsElite =
-        floorVisionDelta >= 2 && floor >= 2 && floorStartHpRatio >= scoutHpCutoff && elites.length > 0;
+        floorVisionDelta >= 2 && floor === 2 && floorStartHpRatio >= 0.9 && elites.length > 0;
       const pool = scoutHuntsElite
         ? elites
         : scoutAvoidsElite || (floor === 1 && normals.length > 0 && rng.next() < f1SafeCutoff)
@@ -2117,6 +2117,7 @@ export function simulateRun(
 
       if (
         enc.kind !== 'boss' &&
+        floor < effectiveMaxFloor &&
         enc.allowEvade &&
         evadesUsedOnFloor < 1 &&
         avgHpRatio < evadeThreshold &&
@@ -2141,7 +2142,12 @@ export function simulateRun(
           );
         }
         // +vision lets the party scout around an encounter and still reach the floor's independent shrine relic (1 choice, mirroring real src/sim).
-        if (visionRadiusDelta > 0 && enc.rewardRelicChoices > 0 && floor < effectiveMaxFloor) {
+        if (
+          visionRadiusDelta > 0 &&
+          enc.rewardRelicChoices > 0 &&
+          floor < effectiveMaxFloor &&
+          (floor < 4 || enc.kind !== 'normal')
+        ) {
           awardRelicChoices(1);
         }
         continue;
@@ -2239,9 +2245,9 @@ export function simulateRun(
         break;
       }
 
-      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss; visionRadius does not multiply shrine choices in src/sim)
+      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss; Floor 4+ normal rooms yield no free relics)
       const isFinalBoss = floor === effectiveMaxFloor && enc.kind === 'boss';
-      if (!isFinalBoss && enc.rewardRelicChoices > 0) {
+      if (!isFinalBoss && enc.rewardRelicChoices > 0 && (floor < 4 || enc.kind !== 'normal')) {
         awardRelicChoices(enc.rewardRelicChoices);
       }
     }
