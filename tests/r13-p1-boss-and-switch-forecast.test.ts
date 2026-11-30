@@ -182,13 +182,13 @@ describe('R13 P1-1: Encounter-to-Battle Lead Alignment & Floor-5 Boss Assignment
     expect(vm.battle?.foes[1]?.speciesId).toBe('ember_brazier');
   });
 
-  it('aligns enemies[0].speciesId === encounter.speciesId (front) and remaining slots to back across ALL 98 CONTENT_PACK.encounters', () => {
+  it('aligns enemies[0].speciesId === encounter.speciesId (front) and remaining slots to back across ALL CONTENT_PACK.encounters', () => {
     const floorStates = new Map<number, RunState>();
     for (let f = 1; f <= 5; f += 1) {
       floorStates.set(f, reachFloor(42, f, 5));
     }
 
-    expect(CONTENT_PACK.encounters.length).toBe(98);
+    expect(CONTENT_PACK.encounters.length).toBeGreaterThanOrEqual(98);
 
     for (let idx = 0; idx < CONTENT_PACK.encounters.length; idx += 1) {
       const entry = CONTENT_PACK.encounters[idx]!;

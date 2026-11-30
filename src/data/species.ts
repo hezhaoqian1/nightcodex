@@ -758,15 +758,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'skirmisher',
     preferredRow: 'back',
     stats: { hp: 92, atk: 19, def: 9, spd: 17 },
-    startingShield: 10,
+    startingShield: 12,
     skillIds: ['corrode_smudge', 'corrode_flue', 'uni_cinder_thrust'],
-    weaknessNote: '遭水涤烟 1.35×；烟躯防仅 9 且 10 点护盾破后极脆，全赖 SPD 17 极速抢攻与爆蚀续盾，极怕水克强袭。',
+    weaknessNote: '遭水涤烟 1.35×；烟躯防仅 9 且 12 点护盾破后极脆，全赖 SPD 17 极速抢攻与爆蚀续盾，极怕水克强袭。',
     weaknessTags: ['water_weak', 'low_def', 'glass_cannon', 'backline_fragile'],
     baseBondRate: 0.32,
     baseHostility: 35,
     lore: '窜行坍窑烟道与焦梁间的黑焰夜兽，尾扫灼目墨烟，常绕越厚盾前阵直熏敌后要害。',
     playstyleTip:
-      'SPD 17 极速越排火蚀手：开场 10 盾，按 [J]「墨烟熏目」越排穿盾双击叠 3 蚀 2 易伤攒能，次轮按 [K]「烟垢爆蚀」穿盾清蚀爆发、自凝 8 盾兼挂 1 弱 2 易伤；抢能按 [L]「残火穿锋」穿盾火击挂易伤。甲薄惧水。',
+      'SPD 17 极速越排火蚀手：开场 12 盾，按 [J]「墨烟熏目」越排穿盾双击叠 3 蚀 2 易伤攒能，次轮按 [K]「烟垢爆蚀」穿盾清蚀爆发、自凝 8 盾兼挂 1 弱 2 易伤；抢能按 [L]「残火穿锋」穿盾火击挂易伤。甲薄惧水。',
   },
   {
     id: 'corrode_ruin',

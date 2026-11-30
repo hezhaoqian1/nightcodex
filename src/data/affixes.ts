@@ -470,4 +470,112 @@ export const AFFIXES: readonly AffixDef[] = [
     bonusTag: 'controller',
     description: '截脉断势疾袭封能，攻击 +3 且 +10%、速度 +5、最大气血 +4，防御 -2 且 -6%；每战首次施加「封能」额外 +1 层。',
   },
+
+  // ==================== Batch 5A 新增普通词条 (common +3 -> 23) ====================
+  {
+    id: 'affix_ash_shell',
+    name: '灰壳',
+    rarity: 'common',
+    statMods: { hp: 8, def: -3 },
+    bonusTag: 'guard',
+    description: '残灰凝壳护持血脉，开场附带 6 点护盾，最大气血 +8，防御 -3。',
+  },
+  {
+    id: 'affix_hearth_pulse',
+    name: '暖脉',
+    rarity: 'common',
+    statMods: { hp: 4, atk: 2, def: -2, spd: -1 },
+    bonusTag: 'bond',
+    description:
+      '血脉温润不失锋芒，最大气血 +4、攻击 +2，防御 -2、速度 -1；在场尝试结契时成功率额外 +5%。',
+  },
+  {
+    id: 'affix_stone_knuckle',
+    name: '石节',
+    rarity: 'common',
+    statMods: { atk: 2, def: 1, spd: 1, hp: -4 },
+    bonusTag: 'skirmisher',
+    description: '骨节如石刚劲轻捷，攻击 +2、防御 +1、速度 +1，最大气血 -4。',
+  },
+
+  // ==================== Batch 5A 新增精良词条 (uncommon +4 -> 21) ====================
+  {
+    id: 'affix_jagged_fang',
+    name: '锯牙',
+    rarity: 'uncommon',
+    statMods: { atk: 1, def: 1, spd: 4, hp: -6 },
+    statPctMods: { atk: 0.04, hp: -0.04 },
+    bonusStatus: 'vulnerable',
+    bonusTag: 'breaker',
+    description:
+      '锯齿利牙疾掠破甲，攻击 +1 且 +4%、防御 +1、速度 +4，最大气血 -6 且 -4%；每战首次施加「易伤」额外 +1 层。',
+  },
+  {
+    id: 'affix_pale_mist',
+    name: '素岚',
+    rarity: 'uncommon',
+    statMods: { hp: 4, def: 4, atk: -2, spd: -2 },
+    statPctMods: { def: 0.06 },
+    bonusStatus: 'weakness',
+    bonusTag: 'warden',
+    description:
+      '清冷素岚沉稳挫锋，最大气血 +4、防御 +4 且 +6%，攻击 -2、速度 -2；每战首次施加「虚弱」额外 +1 层。',
+  },
+  {
+    id: 'affix_hearth_coal',
+    name: '炉炭',
+    rarity: 'uncommon',
+    statMods: { hp: 10, atk: 2, def: -2, spd: -2 },
+    statPctMods: { hp: 0.06 },
+    bonusStatus: 'ember',
+    bonusTag: 'ember',
+    description:
+      '炭壳覆身耐燃抗压，最大气血 +10 且 +6%、攻击 +2，防御 -2、速度 -2；每战首次叠加「薪火」额外 +1 层。',
+  },
+  {
+    id: 'affix_quiet_bell',
+    name: '静铃',
+    rarity: 'uncommon',
+    statMods: { def: 2, spd: 2, hp: -6, atk: -2 },
+    statPctMods: { def: 0.06 },
+    bonusStatus: 'charge_lock',
+    bonusTag: 'bond',
+    description:
+      '铃音低沉先手断势，防御 +2 且 +6%、速度 +2，最大气血 -6、攻击 -2；在场尝试结契时成功率额外 +5%，每战首次施加「封能」额外 +1 层。',
+  },
+
+  // ==================== Batch 5A 新增稀有词条 (rare +3 -> 16) ====================
+  {
+    id: 'affix_salt_crust',
+    name: '盐壳',
+    rarity: 'rare',
+    statMods: { hp: 2, def: 3, spd: 1, atk: -2 },
+    statPctMods: { def: 0.06, atk: -0.08 },
+    bonusStatus: 'corrode',
+    bonusTag: 'guard',
+    description:
+      '厚盐凝壳疾行布蚀，开场附带 6 点护盾，最大气血 +2、防御 +3 且 +6%、速度 +1，攻击 -2 且 -8%；每战首次施加「腐蚀」额外 +1 层。',
+  },
+  {
+    id: 'affix_vermilion_seal',
+    name: '丹印',
+    rarity: 'rare',
+    statMods: { hp: 4, atk: 4, spd: 3, def: -2 },
+    statPctMods: { atk: 0.1, def: -0.06 },
+    bonusStatus: 'seal',
+    bonusTag: 'bond',
+    description:
+      '丹砂古印疾落威赫，最大气血 +4、攻击 +4 且 +10%、速度 +3，防御 -2 且 -6%；在场尝试结契时成功率额外 +5%，每战首次施加「印记」额外 +1 层。',
+  },
+  {
+    id: 'affix_bronze_echo',
+    name: '铜鸣',
+    rarity: 'rare',
+    statMods: { hp: 10, atk: 4, def: 2, spd: -3 },
+    statPctMods: { hp: 0.08, atk: 0.1 },
+    bonusStatus: 'echo',
+    bonusTag: 'echo',
+    description:
+      '古铜沉鸣厚积蓄震，最大气血 +10 且 +8%、攻击 +4 且 +10%、防御 +2，速度 -3；每战首次施加「回声」额外 +1 层。',
+  },
 ];
