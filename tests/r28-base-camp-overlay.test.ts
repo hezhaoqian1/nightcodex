@@ -708,14 +708,15 @@ describe('buildBaseCampView', () => {
 // =============================================================================
 
 describe('createPreviewBaseCampView', () => {
-  it('returns a frozen realistic showcase snapshot with harvest, unlock notices, 6 unlocked, 42 locked, and zero forbidden terms', () => {
+  it('returns a frozen realistic M3 12-starter showcase snapshot with harvest, unlock notices, 5 unlocked, 7 locked, and zero forbidden terms', () => {
     const preview = createPreviewBaseCampView();
     expect(Object.isFrozen(preview)).toBe(true);
     expect(createPreviewBaseCampView()).toBe(preview);
 
     expect(preview.selectedStarterIds).toEqual(['echo_eave', 'corrode_moss', 'ember_candle']);
-    expect(preview.unlockedCount).toBe(6);
-    expect(preview.lockedCount).toBe(CONTENT_PACK.species.length - 6);
+    expect(preview.starters.length).toBe(12);
+    expect(preview.unlockedCount).toBe(5);
+    expect(preview.lockedCount).toBe(7);
     expect(preview.globalBonusPct).toBe(1.2);
 
     expect(preview.lastRun).not.toBeNull();
@@ -724,12 +725,12 @@ describe('createPreviewBaseCampView', () => {
     expect(preview.lastRun?.battlesWon).toBe(7);
     expect(preview.lastRun?.relicsCollected).toBe(3);
     expect(preview.lastRun?.newlyBoundBeasts.map((b) => b.speciesId)).toEqual([
-      'echo_knell',
+      'corrode_rust',
       'seal_stele',
     ]);
     expect(preview.lastRun?.unlockNotices.length).toBe(2);
-    expect(preview.lastRun?.unlockNotices[0]?.title).toContain('钟鸣兽');
-    expect(preview.lastRun?.unlockNotices[1]?.title).toContain('+1.2%');
+    expect(preview.lastRun?.unlockNotices[0]?.title).toContain('碑印兽');
+    expect(preview.lastRun?.unlockNotices[1]?.title).toContain('夜巡竹灯');
 
     // Every single string in preview passes originality/forbidden-term check
     for (const text of collectAllStrings(preview)) {
@@ -795,13 +796,13 @@ describe('mountBaseCampOverlay', () => {
       el.classList.contains('nc-starter-card--locked'),
     );
     expect(selectedCards.length).toBe(3);
-    expect(unlockedCards.length).toBe(3);
-    expect(lockedCards.length).toBe(CONTENT_PACK.species.length - 6);
+    expect(unlockedCards.length).toBe(2);
+    expect(lockedCards.length).toBe(7);
 
-    // Every locked card displays 🔒 未解锁 and explicit .nc-starter-lock-reason on card face
+    // Every locked card displays ◇ 未解锁 (monochrome Eastern ink-seal) and explicit .nc-starter-lock-reason on card face
     for (const card of lockedCards) {
       expect(card.getAttribute('aria-disabled')).toBe('true');
-      expect(card.textContent).toContain('🔒 未解锁');
+      expect(card.textContent).toContain('◇ 未解锁');
       const reason = walkElements(card, (el) => el.classList.contains('nc-starter-lock-reason'))[0];
       expect(reason).toBeDefined();
       expect(reason!.textContent.length).toBeGreaterThan(4);
@@ -840,14 +841,14 @@ describe('mountBaseCampOverlay', () => {
         (el) => el.dataset.filterKind === kind && el.dataset.filterValue === value,
       )[0]!;
 
-    // Initially all 48
-    expect(getRosterCards().length).toBe(CONTENT_PACK.species.length);
+    // Initially all 12 M3 starters
+    expect(getRosterCards().length).toBe(12);
 
-    // Switch to 可选 (6)
+    // Switch to 可选 (5)
     const unlockedTab = findFilterBtn('availability', 'unlocked');
-    expect(unlockedTab.textContent).toBe('可选 (6)');
+    expect(unlockedTab.textContent).toBe('可选 (5)');
     unlockedTab.click();
-    expect(getRosterCards().length).toBe(6);
+    expect(getRosterCards().length).toBe(5);
     expect(unlockedTab.getAttribute('aria-pressed')).toBe('true');
 
     // Combine with clan filter 蚀渊 (`corrode_moss` + `corrode_rust` = 2)
@@ -862,7 +863,7 @@ describe('mountBaseCampOverlay', () => {
 
     // Switch availability to 未解锁 while keeping 蚀渊
     const lockedTab = findFilterBtn('availability', 'locked');
-    expect(lockedTab.textContent).toBe(`未解锁 (${CONTENT_PACK.species.length - 6})`);
+    expect(lockedTab.textContent).toBe('未解锁 (7)');
     lockedTab.click();
     const corrodeLocked = getRosterCards();
     const expectedCorrodeLocked = view.starters.filter(
@@ -871,9 +872,9 @@ describe('mountBaseCampOverlay', () => {
     expect(corrodeLocked.length).toBe(expectedCorrodeLocked);
     expect(corrodeLocked.every((c) => c.dataset.starterState === 'locked')).toBe(true);
 
-    // Reset clan to 全部族系 -> all 42 locked
+    // Reset clan to 全部族系 -> all 7 locked
     findFilterBtn('clan', 'all').click();
-    expect(getRosterCards().length).toBe(CONTENT_PACK.species.length - 6);
+    expect(getRosterCards().length).toBe(7);
 
     controller.destroy();
   });
@@ -1071,7 +1072,7 @@ describe('mountBaseCampOverlay', () => {
     expect(harvestCards[0]!.classList.contains('nc-basecamp-harvest-card--sealed')).toBe(false);
     expect(harvestCards[1]!.classList.contains('nc-basecamp-harvest-card--sealed')).toBe(true);
     expect(onCardReveal).toHaveBeenCalledTimes(1);
-    expect(onCardReveal).toHaveBeenLastCalledWith(0, 'echo_knell');
+    expect(onCardReveal).toHaveBeenLastCalledWith(0, 'corrode_rust');
 
     // Re-updating with same lastRun (e.g. squad change) must NOT restart harvest reveal!
     controller.update({ ...preview, selectedStarterIds: ['echo_eave', 'corrode_moss'] }, {

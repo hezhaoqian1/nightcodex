@@ -1013,6 +1013,7 @@ export class ExploreScene extends Phaser.Scene {
   private hoveredBackAllyPartyIndex: number | null = null;
   private hoveredClickableFoeSlotIndex: number | null = null;
   private stagePointerCursor: '' | 'pointer' = '';
+  private stageSwitchLockUntilMs = 0;
   private readonly backAllyHitTargetsScratch: Array<{
     partyIndex: number;
     pos: Point2D;
@@ -1110,6 +1111,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly handleWindowBlur = (): void => {
     this.clearHeldMovement();
     this.clearBattleStageHover();
+    this.stageSwitchLockUntilMs = 0;
   };
 
   private readonly handlePointerDown = (): void => {
@@ -1346,6 +1348,11 @@ export class ExploreScene extends Phaser.Scene {
       this.currentVm.battle,
     );
     if (clickedBackAllyIdx !== null) {
+      const nowMs = Date.now();
+      if (nowMs < this.stageSwitchLockUntilMs) {
+        return;
+      }
+      this.stageSwitchLockUntilMs = nowMs + 300;
       this.clearBattleStageHover(false);
       this.dispatch({ type: 'switch_active', memberIndex: clickedBackAllyIdx });
       return;
@@ -3025,6 +3032,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.clearHeldMovement();
     this.clearBattleStageHover();
+    this.stageSwitchLockUntilMs = 0;
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
     this.baseCampOpen = true;
@@ -3198,6 +3206,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingBattleStartFeedback = null;
     this.clearHeldMovement();
     this.clearBattleStageHover();
+    this.stageSwitchLockUntilMs = 0;
     this.hud?.clearSkillInspect?.();
     this.prewarmFloorAssets();
 
@@ -3238,6 +3247,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.clearBattleStageHover();
+    this.stageSwitchLockUntilMs = 0;
     this.codexModal.open(this.currentVm.codex);
     this.audio.playCue('ui-click', { variant: 'confirm' });
   }
@@ -3329,6 +3339,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.clearBattleStageHover();
+    this.stageSwitchLockUntilMs = 0;
     this.pactReplaceModal.open({
       targetIndex: livingTargetIdx,
       targetName,
@@ -4094,6 +4105,7 @@ export class ExploreScene extends Phaser.Scene {
       this.lastEncounterInitiatedBy = null;
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
+      this.stageSwitchLockUntilMs = 0;
       this.clearBattleStageHover(false);
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
@@ -4370,6 +4382,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleEntranceExploreSprites = exploreSprites;
       this.pendingBattleStartFeedback = null;
       this.clearBattleStageHover(false);
+      this.stageSwitchLockUntilMs = 0;
       this.battleEntrance.start({
         isBoss: nextState.battle.isBoss,
         reducedMotion: this.reducedMotion,
@@ -4393,6 +4406,7 @@ export class ExploreScene extends Phaser.Scene {
       this.activeBattleEncounterId = null;
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
+      this.stageSwitchLockUntilMs = 0;
       const keepOutro =
         prevBattleView !== null &&
         nextState.phase === 'explore' &&
@@ -4441,6 +4455,7 @@ export class ExploreScene extends Phaser.Scene {
           this.battleOutroRemainingSec = pactSucceeded ? 0.82 : 0.74;
           this.battleOutroHideFoePlate = pactSucceeded;
           this.clearBattleStageHover(false);
+          this.stageSwitchLockUntilMs = 0;
           this.boundOutroUnitIds.clear();
           if (pactSucceeded) {
             for (const cEv of closingEvents) {

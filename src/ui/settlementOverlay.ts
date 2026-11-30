@@ -695,11 +695,12 @@ export function mountSettlementOverlay(
             : newlyBoundCount > 0
               ? newlyBoundCount
               : 1;
+        const canReturnToBaseCamp = handlers?.onReturnToBaseCamp !== undefined;
         unlockBanner.textContent =
           unlockTitles.length > 0
-            ? `✦ 解锁据点新内容：${unlockTitles.slice(0, 3).join('、')}${unlockTitles.length > 3 ? ` 等 ${unlockTitles.length} 项` : ''} · 返回据点即可整备出征`
+            ? `✦ 解锁据点新内容：${unlockTitles.slice(0, 3).join('、')}${unlockTitles.length > 3 ? ` 等 ${unlockTitles.length} 项` : ''}${canReturnToBaseCamp ? ' · 返回据点即可整备出征' : ''}`
             : newlyBoundCount > 0
-              ? `✦ 新入谱夜兽 +${newlyBoundCount} 种 · 永久提升兽谱共鸣并推进据点解锁（按 [B] 返回据点整备）`
+              ? `✦ 新入谱夜兽 +${newlyBoundCount} 种 · 永久提升兽谱共鸣并推进据点解锁${canReturnToBaseCamp ? '（按 [B] 返回据点整备）' : ''}`
               : `✦ 兽谱共鸣提升 ${deltaLabel}`;
         unlockBanner.hidden = false;
 
