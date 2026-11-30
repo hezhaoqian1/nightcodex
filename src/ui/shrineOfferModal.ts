@@ -28,6 +28,9 @@ const RELIC_CATEGORY_LABELS: Readonly<Record<RelicCategory, string>> = {
   pact: '结契遗物',
 };
 
+const SIG_FIELD = '\u001f';
+const SIG_RECORD = '\u001e';
+
 interface FocusableLike {
   focus?: () => void;
   readonly isConnected?: boolean;
@@ -346,11 +349,15 @@ export function mountShrineOfferModal(
       return;
     }
 
-    const options = offer.options.slice(0, 3);
-    const signature = JSON.stringify([
-      offer.shrineId,
-      options.map((opt) => [opt.id, opt.name, opt.category, opt.upside, opt.downside]),
-    ]);
+    const optionCount = Math.min(3, offer.options.length);
+    let signature = `${offer.shrineId}${SIG_RECORD}${optionCount}`;
+    for (let i = 0; i < optionCount; i += 1) {
+      const opt = offer.options[i];
+      if (opt === undefined) {
+        continue;
+      }
+      signature += `${SIG_RECORD}${opt.id}${SIG_FIELD}${opt.name}${SIG_FIELD}${opt.category}${SIG_FIELD}${opt.upside}${SIG_FIELD}${opt.downside}`;
+    }
 
     if (!wasOpen && typeof document !== 'undefined') {
       const active: unknown = document.activeElement;
@@ -359,7 +366,7 @@ export function mountShrineOfferModal(
 
     openState = true;
     backdrop.hidden = false;
-    syncCompactClass(options.length <= 2);
+    syncCompactClass(optionCount <= 2);
 
     if (signature === lastRenderSignature) {
       return;
@@ -373,14 +380,14 @@ export function mountShrineOfferModal(
     const hadFocusOnSkip = activeBeforeRender === skipBtn;
 
     titleEl.textContent = '古坛择遗';
-    cardsRow.dataset.count = String(options.length);
+    cardsRow.dataset.count = String(optionCount);
 
     clearCardListeners();
     cardsRow.replaceChildren();
 
     const nextCardButtons: HTMLButtonElement[] = [];
-    for (let i = 0; i < options.length; i += 1) {
-      const relic = options[i];
+    for (let i = 0; i < optionCount; i += 1) {
+      const relic = offer.options[i];
       if (relic === undefined) {
         continue;
       }

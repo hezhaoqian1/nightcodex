@@ -529,6 +529,7 @@ export function mountSettlementOverlay(
       settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
       0,
     );
+    const totalCodexDelta = Math.max(newlyBoundCount, boundCount - prevBoundCount);
     const bonusLabel =
       settlement.nextRunBonusLabel?.trim() ||
       (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
@@ -611,11 +612,10 @@ export function mountSettlementOverlay(
     }
     powerVal.title = fullPowerLabel;
     safeSetAttr(powerVal, 'aria-label', fullPowerLabel);
-    const codexDelta = Math.max(0, boundCount - prevBoundCount);
     powerBarFill.style.width = `${completionPct}%`;
     powerSub.textContent =
-      codexDelta > 0
-        ? `兽谱 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${codexDelta}）`
+      totalCodexDelta > 0
+        ? `兽谱 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}）`
         : missingCount > 0
           ? `兽谱 ${boundCount}/${totalSpecies}（${completionPct}%）· 尚缺 ${missingCount} 种`
           : `全谱 ${boundCount}/${totalSpecies} 已圆满收录！`;
@@ -625,8 +625,8 @@ export function mountSettlementOverlay(
       settlement.carryoverBullets && settlement.carryoverBullets.length > 0
         ? settlement.carryoverBullets
         : [
-            codexDelta > 0
-              ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${codexDelta} 种）`
+            totalCodexDelta > 0
+              ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${totalCodexDelta} 种）`
               : `兽谱进度永久保留：${boundCount}/${totalSpecies} 种，重开直接继承`,
             `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}）` : ''}${settlement.nextMilestoneLabel ? ` · ${settlement.nextMilestoneLabel}` : ''}`,
           ];

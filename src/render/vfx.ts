@@ -24,7 +24,7 @@ import {
   type Point2D,
 } from './coords';
 import { drawElementEmblem, type EmblemOptions } from './emblems';
-import { ELEMENT_COLORS, PALETTE, withAlpha, type ElementId } from './palette';
+import { ELEMENT_COLORS, PALETTE, registerAlphaTableHex, withAlpha, type ElementId } from './palette';
 import type { BattleEventKind, BattleEventView } from '../ui/viewModel';
 
 export interface UnitVfxTransform {
@@ -73,6 +73,7 @@ const OS_REDUCED_STIMULUS_SHAKE_FACTOR = 0.25;
 const OS_REDUCED_STIMULUS_FLASH_FACTOR = 0.35;
 const MAX_CAMERA_OFFSET_PX = 6;
 const WARM_IVORY_GLOW = '#FFF6DF';
+registerAlphaTableHex(WARM_IVORY_GLOW);
 const DEFAULT_CODEX_BUTTON_POS: Point2D = Object.freeze({ x: 1060, y: 24 });
 const ZERO_POINT: Point2D = Object.freeze({ x: 0, y: 0 });
 const IDENTITY_TRANSFORM: UnitVfxTransform = Object.freeze({

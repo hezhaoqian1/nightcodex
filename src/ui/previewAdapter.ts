@@ -128,9 +128,9 @@ const LANTERN_COORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Static fog visibility layer for Floor 3 settlement preview around the boss chamber (9, 1).
+ * Static fog visibility layer for Floor 5 settlement preview around the boss chamber (9, 1).
  */
-const FLOOR_3_FOG_ROWS: readonly string[] = [
+const FLOOR_5_FOG_ROWS: readonly string[] = [
   '11111111222',
   '11111111222',
   '11111111222',
@@ -141,7 +141,7 @@ const FLOOR_3_FOG_ROWS: readonly string[] = [
   '00001111000',
 ];
 
-const FLOOR_3_LANTERN_COORDS: ReadonlySet<string> = new Set([
+const FLOOR_5_LANTERN_COORDS: ReadonlySet<string> = new Set([
   '9,1',
   '9,2',
   '8,3',
@@ -207,9 +207,9 @@ const PREVIEW_MINIMAP_CELLS: readonly MinimapCellView[] = buildStaticMinimapCell
   LANTERN_COORDS,
 );
 
-const PREVIEW_MINIMAP_CELLS_FLOOR_3: readonly MinimapCellView[] = buildStaticMinimapCells(
-  FLOOR_3_FOG_ROWS,
-  FLOOR_3_LANTERN_COORDS,
+const PREVIEW_MINIMAP_CELLS_FLOOR_5: readonly MinimapCellView[] = buildStaticMinimapCells(
+  FLOOR_5_FOG_ROWS,
+  FLOOR_5_LANTERN_COORDS,
 );
 
 const PREVIEW_DUNGEON_FLOOR_2: DungeonView = {
@@ -224,16 +224,16 @@ const PREVIEW_DUNGEON_FLOOR_2: DungeonView = {
   cells: PREVIEW_MINIMAP_CELLS,
 };
 
-const PREVIEW_DUNGEON_FLOOR_3: DungeonView = {
-  floor: 3,
+const PREVIEW_DUNGEON_FLOOR_5: DungeonView = {
+  floor: 5,
   maxFloor: 5,
-  floorTitle: '镇碑古庭',
+  floorTitle: '幽鸣钟廊',
   width: 11,
   height: 8,
   playerX: 9,
   playerY: 1,
   turn: 42,
-  cells: PREVIEW_MINIMAP_CELLS_FLOOR_3,
+  cells: PREVIEW_MINIMAP_CELLS_FLOOR_5,
 };
 
 const PREVIEW_PARTY: readonly UnitView[] = [
@@ -693,9 +693,10 @@ const PREVIEW_BATTLE: BattleView = {
     targetName: '檐鸣兽',
     chancePct: 62,
     breakdown: {
+      basePct: 50,
       weaknessBonusPct: 24,
-      sameClanCount: 1,
-      sameClanBonusPct: 10,
+      sameClanCount: 0,
+      sameClanBonusPct: 0,
       hostilityPenaltyPct: 12,
     },
     bondConditionLabel: '需先击破其护盾',
@@ -706,7 +707,7 @@ const PREVIEW_BATTLE: BattleView = {
 
 const PREVIEW_SETTLEMENT: SettlementView = {
   outcome: 'victory',
-  floorReached: 3,
+  floorReached: 5,
   maxFloor: 5,
   turnsElapsed: 42,
   newlyBoundSpecies: ['苔蚀兽', '磬鸣兽'],
@@ -752,7 +753,7 @@ const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFr
   settlement: {
     phase: 'victory',
     seedLabel: '预览 · NYX-0218',
-    dungeon: PREVIEW_DUNGEON_FLOOR_3,
+    dungeon: PREVIEW_DUNGEON_FLOOR_5,
     party: PREVIEW_PARTY,
     relics: PREVIEW_RELICS,
     codex: PREVIEW_CODEX,

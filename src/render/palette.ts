@@ -147,15 +147,54 @@ export function hexToRgb(hex: string): RgbTuple {
   return rgb;
 }
 
-for (const paletteHex of Object.values(PALETTE)) {
-  if (!PALETTE_ALPHA_TABLES.has(paletteHex)) {
-    const { r, g, b } = hexToRgb(paletteHex);
-    PALETTE_ALPHA_TABLES.set(paletteHex, {
+const VALID_HEX6_RE = /^#[0-9A-Fa-f]{6}$/;
+
+/**
+ * Registers any valid `#RRGGBB` color into Tier-1 `PALETTE_ALPHA_TABLES` for
+ * zero-churn `withAlpha()` lookups across uppercase, lowercase, and exact input casing.
+ * Safe and idempotent; ignores invalid strings without throwing.
+ */
+export function registerAlphaTableHex(hex: string): void {
+  if (typeof hex !== 'string' || !VALID_HEX6_RE.test(hex)) {
+    return;
+  }
+  const upper = hex.toUpperCase();
+  const lower = hex.toLowerCase();
+  let table =
+    PALETTE_ALPHA_TABLES.get(hex) ??
+    PALETTE_ALPHA_TABLES.get(upper) ??
+    PALETTE_ALPHA_TABLES.get(lower);
+  if (table === undefined) {
+    const { r, g, b } = hexToRgb(upper);
+    table = {
       rgbPrefix: `rgba(${r}, ${g}, ${b}, `,
       slots: new Array<string | undefined>(ALPHA_QUANT_STEPS + 1),
-    });
+    };
+  }
+  if (!PALETTE_ALPHA_TABLES.has(upper)) {
+    PALETTE_ALPHA_TABLES.set(upper, table);
+  }
+  if (!PALETTE_ALPHA_TABLES.has(lower)) {
+    PALETTE_ALPHA_TABLES.set(lower, table);
+  }
+  if (!PALETTE_ALPHA_TABLES.has(hex)) {
+    PALETTE_ALPHA_TABLES.set(hex, table);
   }
 }
+
+/**
+ * Batch-registers valid `#RRGGBB` colors into Tier-1 `PALETTE_ALPHA_TABLES`.
+ */
+export function registerAlphaTableHexes(hexes: readonly string[]): void {
+  for (let i = 0; i < hexes.length; i += 1) {
+    const hex = hexes[i];
+    if (hex !== undefined) {
+      registerAlphaTableHex(hex);
+    }
+  }
+}
+
+registerAlphaTableHexes(Object.values(PALETTE));
 
 export function hexToNumber(hex: string): number {
   const clean = hex.startsWith('#') ? hex.slice(1) : hex;
