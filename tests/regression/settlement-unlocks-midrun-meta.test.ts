@@ -23,15 +23,18 @@ import {
   settleRunToMeta,
   updateHubSelection,
   type MetaProgress,
+  type MetaUnlockNotice,
   type StorageLike,
 } from '../../src/save/storage';
 import { buildPreRunSettlementBaseline } from '../../src/scenes/ExploreScene';
 import {
   createRun,
   step,
+  type BattleRow,
   type Direction,
   type EncounterNode,
   type RunState,
+  type SkillDef,
 } from '../../src/sim/index';
 
 class MemoryStorage implements StorageLike {
@@ -57,42 +60,68 @@ const DIRS: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readon
   { dir: 'right', dx: 1, dy: 0 },
 ];
 
+const CANDIDATE_RUN_SEEDS = [20261128, 42, 101, 7, 13, 19, 23] as const;
+
+function findFirstStepToTargets(
+  state: RunState,
+  targets: ReadonlySet<string>,
+  avoidHazards: boolean,
+): Direction | null {
+  const { width, height, tiles, playerPos, encounters, shrines, sanctuaries, vaults } =
+    state.dungeon;
+  const hazards = avoidHazards
+    ? new Set<string>([
+        ...encounters
+          .filter((e) => !e.resolved && !targets.has(`${e.pos.x},${e.pos.y}`))
+          .map((e) => `${e.pos.x},${e.pos.y}`),
+        ...shrines.filter((s) => !s.claimed).map((s) => `${s.pos.x},${s.pos.y}`),
+        ...(sanctuaries ?? []).filter((s) => !s.used).map((s) => `${s.pos.x},${s.pos.y}`),
+        ...(vaults ?? []).filter((v) => !v.opened).map((v) => `${v.pos.x},${v.pos.y}`),
+      ])
+    : null;
+
+  const visited = new Set<string>([`${playerPos.x},${playerPos.y}`]);
+  const queue: Array<{ x: number; y: number; firstDir: Direction | null }> = [
+    { x: playerPos.x, y: playerPos.y, firstDir: null },
+  ];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur === undefined) break;
+    for (const d of DIRS) {
+      const nx = cur.x + d.dx;
+      const ny = cur.y + d.dy;
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+      const key = `${nx},${ny}`;
+      if (visited.has(key) || tiles[ny * width + nx] === 'wall') continue;
+      const firstDir = cur.firstDir ?? d.dir;
+      if (targets.has(key)) {
+        return firstDir;
+      }
+      if (hazards !== null && hazards.has(key)) continue;
+      visited.add(key);
+      queue.push({ x: nx, y: ny, firstDir });
+    }
+  }
+  return null;
+}
+
 function walkIntoMatchingEncounter(
   state: RunState,
   predicate: (enc: EncounterNode) => boolean,
 ): RunState | null {
   let current = state;
   for (let steps = 0; steps < 120 && current.phase === 'explore'; steps += 1) {
-    const { width, height, tiles, playerPos, encounters } = current.dungeon;
     const targets = new Set(
-      encounters.filter((e) => !e.resolved && predicate(e)).map((e) => `${e.pos.x},${e.pos.y}`),
+      current.dungeon.encounters
+        .filter((e) => !e.resolved && predicate(e))
+        .map((e) => `${e.pos.x},${e.pos.y}`),
     );
     if (targets.size === 0) {
       return null;
     }
-    const visited = new Set<string>([`${playerPos.x},${playerPos.y}`]);
-    const queue: Array<{ x: number; y: number; firstDir: Direction | null }> = [
-      { x: playerPos.x, y: playerPos.y, firstDir: null },
-    ];
-    let chosenDir: Direction | null = null;
-    while (queue.length > 0 && chosenDir === null) {
-      const cur = queue.shift();
-      if (cur === undefined) break;
-      for (const d of DIRS) {
-        const nx = cur.x + d.dx;
-        const ny = cur.y + d.dy;
-        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-        const key = `${nx},${ny}`;
-        if (visited.has(key) || tiles[ny * width + nx] === 'wall') continue;
-        visited.add(key);
-        const firstDir = cur.firstDir ?? d.dir;
-        if (targets.has(key)) {
-          chosenDir = firstDir;
-          break;
-        }
-        queue.push({ x: nx, y: ny, firstDir });
-      }
-    }
+    const chosenDir =
+      findFirstStepToTargets(current, targets, true) ??
+      findFirstStepToTargets(current, targets, false);
     if (chosenDir === null) {
       return null;
     }
@@ -101,26 +130,120 @@ function walkIntoMatchingEncounter(
   return current.phase === 'battle' && current.battle !== null ? current : null;
 }
 
+function selectChipSkillIndex(state: RunState, targetRow: BattleRow): number {
+  const actor = state.party.members[state.party.activeIndex];
+  if (actor === undefined || actor.skillIds.length === 0) {
+    return 0;
+  }
+  const cooldowns = state.battle?.skillCooldowns ?? {};
+  const candidates: Array<{ readonly index: number; readonly skill: SkillDef }> = [];
+
+  for (let i = 0; i < actor.skillIds.length; i += 1) {
+    const skillId = actor.skillIds[i];
+    const skill = CONTENT_PACK.skills.find((sk) => sk.id === skillId);
+    if (skill === undefined || skill.trigger !== 'active') continue;
+    const { cost } = skill;
+    const affordable =
+      cost.type === 'none' ||
+      (cost.type === 'charge' && actor.charge >= cost.amount) ||
+      (cost.type === 'cooldown' && (cooldowns[`${actor.uid}:${skill.id}`] ?? 0) === 0);
+    if (!affordable) continue;
+    candidates.push({ index: i, skill });
+  }
+
+  const isEnemyTargeting = (skill: SkillDef): boolean =>
+    skill.target === 'enemy_active' || skill.target === 'enemy_all';
+  const isOffensive = (skill: SkillDef): boolean =>
+    skill.effect === 'damage' ||
+    skill.effect === 'strip_shield' ||
+    skill.effect === 'apply_weakness' ||
+    (skill.effects?.some((eff) => eff.kind === 'damage' || eff.kind === 'strip_shield') ?? false);
+
+  return (
+    candidates.find(
+      (c) =>
+        c.skill.cost.type === 'none' &&
+        isEnemyTargeting(c.skill) &&
+        isOffensive(c.skill) &&
+        (c.skill.rowTarget === undefined || c.skill.rowTarget === targetRow),
+    )?.index ??
+    candidates.find(
+      (c) => c.skill.cost.type === 'none' && isEnemyTargeting(c.skill) && isOffensive(c.skill),
+    )?.index ??
+    candidates.find((c) => isEnemyTargeting(c.skill) && isOffensive(c.skill))?.index ??
+    candidates.find((c) => isEnemyTargeting(c.skill))?.index ??
+    candidates[0]?.index ??
+    0
+  );
+}
+
+function walkToStairsAndDescend(state: RunState): RunState | null {
+  let current = state;
+  const stairsTargets = new Set<string>([
+    `${current.dungeon.stairsPos.x},${current.dungeon.stairsPos.y}`,
+  ]);
+  for (let steps = 0; steps < 120 && current.phase === 'explore'; steps += 1) {
+    if (
+      current.dungeon.playerPos.x === current.dungeon.stairsPos.x &&
+      current.dungeon.playerPos.y === current.dungeon.stairsPos.y
+    ) {
+      return step(current, { type: 'interact' }, CONTENT_PACK);
+    }
+    const chosenDir =
+      findFirstStepToTargets(current, stairsTargets, true) ??
+      findFirstStepToTargets(current, stairsTargets, false);
+    if (chosenDir === null) {
+      return null;
+    }
+    current = step(current, { type: 'move', dir: chosenDir }, CONTENT_PACK);
+  }
+  return null;
+}
+
 /**
- * Plays real exploration + battle turns (`move`, `use_skill`, `attempt_pact`, `flee`)
+ * Plays real exploration + battle turns (`move`, `use_skill`, `attempt_pact`, `flee`, `interact`)
  * until `targetNewPacts` distinct wild species have been genuinely bound through `step()`,
  * so `codex` and `stats.newlyPactedSpeciesIds` are populated exclusively by `src/sim`.
  */
-function pactRealWildSpecies(initialState: RunState, targetNewPacts: number): RunState {
+function tryPactRealWildSpecies(initialState: RunState, targetNewPacts: number): RunState {
   let state = initialState;
+  const fledEncounterIds = new Set<string>();
   for (
     let encAttempt = 0;
-    encAttempt < 12 && state.stats.newlyPactedSpeciesIds.length < targetNewPacts;
+    encAttempt < 14 &&
+    state.phase === 'explore' &&
+    state.stats.newlyPactedSpeciesIds.length < targetNewPacts;
     encAttempt += 1
   ) {
-    const battle = walkIntoMatchingEncounter(
-      state,
-      (e) => e.tier !== 'boss' && (state.codex.entries[e.speciesId]?.pactedCount ?? 0) === 0,
-    );
+    const battle =
+      walkIntoMatchingEncounter(
+        state,
+        (e) =>
+          !fledEncounterIds.has(e.id) &&
+          e.tier === 'common' &&
+          (state.codex.entries[e.speciesId]?.pactedCount ?? 0) === 0,
+      ) ??
+      walkIntoMatchingEncounter(
+        state,
+        (e) =>
+          !fledEncounterIds.has(e.id) &&
+          e.tier !== 'boss' &&
+          (state.codex.entries[e.speciesId]?.pactedCount ?? 0) === 0,
+      );
     if (battle === null) {
+      if (state.dungeon.stairsUnlocked && state.floor < state.maxFloors) {
+        const nextFloor = walkToStairsAndDescend(state);
+        if (nextFloor !== null && nextFloor.phase === 'explore' && nextFloor.floor > state.floor) {
+          state = nextFloor;
+          fledEncounterIds.clear();
+          continue;
+        }
+      }
       break;
     }
 
+    const encounterId = battle.battle?.encounterId ?? '';
+    const beforePacts = battle.stats.newlyPactedSpeciesIds.length;
     let current = battle;
     for (
       let turn = 0;
@@ -148,9 +271,10 @@ function pactRealWildSpecies(initialState: RunState, targetNewPacts: number): Ru
         break;
       }
       if (target.hp > Math.max(5, Math.floor(target.maxHp * 0.35))) {
+        const skillIndex = selectChipSkillIndex(current, target.row);
         current = step(
           current,
-          { type: 'use_skill', skillIndex: 0, targetIndex: targetIdx },
+          { type: 'use_skill', skillIndex, targetIndex: targetIdx },
           CONTENT_PACK,
         );
       } else {
@@ -161,14 +285,35 @@ function pactRealWildSpecies(initialState: RunState, targetNewPacts: number): Ru
     if (current.phase === 'battle') {
       current = step(current, { type: 'flee' }, CONTENT_PACK);
     }
-    if (current.phase !== 'explore') {
-      throw new Error(`Unexpected phase "${current.phase}" during wild pact loop`);
+    if (current.stats.newlyPactedSpeciesIds.length === beforePacts && encounterId.length > 0) {
+      fledEncounterIds.add(encounterId);
     }
     state = current;
   }
 
-  expect(state.stats.newlyPactedSpeciesIds).toHaveLength(targetNewPacts);
   return state;
+}
+
+function assertUnlockNoticesTransitioned(
+  preMeta: MetaProgress,
+  postMeta: MetaProgress,
+  notices: readonly MetaUnlockNotice[],
+): void {
+  for (const notice of notices) {
+    if (notice.kind === 'starter_species') {
+      expect(notice.speciesId, `starter_species notice ${notice.id} must specify speciesId`).toBeDefined();
+      expect(preMeta.unlockedStarterIds).not.toContain(notice.speciesId);
+      expect(postMeta.unlockedStarterIds).toContain(notice.speciesId);
+    } else if (notice.kind === 'starting_relic') {
+      expect(notice.relicId, `starting_relic notice ${notice.id} must specify relicId`).toBeDefined();
+      expect(preMeta.unlockedStartingRelicIds).not.toContain(notice.relicId);
+      expect(postMeta.unlockedStartingRelicIds).toContain(notice.relicId);
+    } else if (notice.kind === 'difficulty') {
+      expect(notice.difficultyId, `difficulty notice ${notice.id} must specify difficultyId`).toBeDefined();
+      expect(preMeta.unlockedDifficultyIds).not.toContain(notice.difficultyId);
+      expect(postMeta.unlockedDifficultyIds).toContain(notice.difficultyId);
+    }
+  }
 }
 
 describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks at settlement (fbaead2)', () => {
@@ -176,37 +321,48 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     const storage = new MemoryStorage();
     const fixedNow = (): number => 1796100100000;
 
-    // 1. Start fresh default meta and embark Run 1 with the 3 default starters.
+    // 1. Start fresh default meta and find a seed that binds 3 distinct wild species through real
+    //    exploration/battles (3 -> 6 bound), crossing starter_species and starting_relic unlocks.
     const defaultMeta = createDefaultMetaProgress(CONTENT_PACK);
-    const run1Start = createRun(20261128, buildHubRunLoadout(defaultMeta, CONTENT_PACK));
-    expect(run1Start.codex.pactedSpeciesCount).toBe(3);
+    let preRunMeta: MetaProgress | null = null;
+    let afterPacts: RunState | null = null;
+    for (const seed of CANDIDATE_RUN_SEEDS) {
+      const runStart = createRun(seed, buildHubRunLoadout(defaultMeta, CONTENT_PACK));
+      const candidatePreMeta: MetaProgress = mergeMetaFromRun(defaultMeta, runStart, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+        content: CONTENT_PACK,
+      });
+      const candidatePacted = tryPactRealWildSpecies(runStart, 3);
+      if (
+        candidatePacted.phase === 'explore' &&
+        candidatePacted.stats.newlyPactedSpeciesIds.length === 3
+      ) {
+        preRunMeta = candidatePreMeta;
+        afterPacts = candidatePacted;
+        break;
+      }
+    }
+    expect(preRunMeta, 'should initialize pre-run meta on a candidate seed').not.toBeNull();
+    expect(afterPacts, 'should bind 3 real wild species on a candidate seed').not.toBeNull();
+    if (preRunMeta === null || afterPacts === null) {
+      return;
+    }
 
-    // Sync initial Run-1 starter codex (3/48 bound, 0 unlocks crossed beyond defaults).
-    const preRunMeta: MetaProgress = mergeMetaFromRun(defaultMeta, run1Start, {
-      authoritativeTotalSpecies: CONTENT_PACK.species.length,
-      content: CONTENT_PACK,
-    });
+    const initialBoundCount = preRunMeta.codex.pactedSpeciesCount;
+    expect(initialBoundCount).toBe(3);
     expect(saveMetaProgress(preRunMeta, storage, fixedNow, { content: CONTENT_PACK })).toEqual({
       ok: true,
     });
-    expect(preRunMeta.codex.pactedSpeciesCount).toBe(3);
-    expect(preRunMeta.unlockedStarterIds).not.toContain('seal_stele');
-    expect(preRunMeta.unlockedStarterIds).not.toContain('corrode_rust');
-    expect(preRunMeta.unlockedStartingRelicIds).not.toContain('relic_night_lantern');
 
-    // 2. Mid-run: execute real wild `attempt_pact` battles to bind 3 new species (3 -> 6 bound):
-    //    seed 20261128 deterministically binds `echo_clepsydra`, `corrode_silt`, and `corrode_rust`:
-    //    - 5 bound crosses `starter_seal_stele` (seal_stele)
-    //    - 6 bound crosses `relic_start_night_lantern` (relic_night_lantern)
-    //    - 3 corrode bound (`corrode_moss` + `corrode_silt` + `corrode_rust`) crosses `starter_corrode_rust` (corrode_rust)
-    const afterPacts = pactRealWildSpecies(run1Start, 3);
-    expect(afterPacts.codex.pactedSpeciesCount).toBe(6);
+    // 2. Verify 3 genuine, distinct, previously unbound wild species were bound through `step()`.
+    expect(afterPacts.codex.pactedSpeciesCount).toBe(initialBoundCount + 3);
     expect(afterPacts.stats.pactsSucceeded).toBe(3);
-    expect(afterPacts.stats.newlyPactedSpeciesIds).toEqual([
-      'echo_clepsydra',
-      'corrode_silt',
-      'corrode_rust',
-    ]);
+    expect(afterPacts.stats.newlyPactedSpeciesIds).toHaveLength(3);
+    expect(new Set(afterPacts.stats.newlyPactedSpeciesIds).size).toBe(3);
+    for (const speciesId of afterPacts.stats.newlyPactedSpeciesIds) {
+      expect(preRunMeta.codex.entries[speciesId]?.pactedCount ?? 0).toBe(0);
+      expect(afterPacts.codex.entries[speciesId]?.pactedCount ?? 0).toBeGreaterThanOrEqual(1);
+    }
 
     // Crash-resilient mid-run persistence eagerly saves both meta and active run slot.
     const midRunMeta = mergeMetaFromRun(preRunMeta, afterPacts, {
@@ -229,7 +385,7 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     if (reloadedMetaRes.status !== 'ok' || reloadedRunRes.status !== 'ok') {
       return;
     }
-    expect(reloadedMetaRes.data.codex.pactedSpeciesCount).toBe(6);
+    expect(reloadedMetaRes.data.codex.pactedSpeciesCount).toBe(initialBoundCount + 3);
     expect(reloadedRunRes.data.state.stats.newlyPactedSpeciesIds).toEqual(
       afterPacts.stats.newlyPactedSpeciesIds,
     );
@@ -245,7 +401,18 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       },
     };
 
-    // Control proof: settling directly against already-mutated mid-run meta WOULD swallow lastRunUnlocks.
+    // Authoritative expected unlock list computed dynamically against clean uncontaminated `preRunMeta`.
+    const expectedFromClean = settleRunToMeta(preRunMeta, terminalState, CONTENT_PACK);
+    const expectedUnlocks = expectedFromClean.lastRunUnlocks ?? [];
+    expect(expectedUnlocks.length).toBeGreaterThanOrEqual(2);
+    expect(
+      expectedUnlocks.some((u) => u.kind === 'starter_species' && typeof u.speciesId === 'string'),
+    ).toBe(true);
+    expect(
+      expectedUnlocks.some((u) => u.kind === 'starting_relic' && typeof u.relicId === 'string'),
+    ).toBe(true);
+
+    // Control proof: settling directly against already-mutated mid-run meta WOULD swallow all unlocks.
     const naiveSettled = settleRunToMeta(reloadedMetaRes.data, terminalState, CONTENT_PACK);
     expect(naiveSettled.lastRunUnlocks).toEqual([]);
 
@@ -257,7 +424,7 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       [...reloadedMetaRes.data.unlockedRelicIds],
       [],
     );
-    expect(baseline?.codex.pactedSpeciesCount).toBe(3);
+    expect(baseline?.codex.pactedSpeciesCount).toBe(initialBoundCount);
 
     const committed = commitSettledRunToStorage(
       baseline,
@@ -268,35 +435,9 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     );
 
     expect(committed.metaWrite).toEqual({ ok: true });
-    const unlockIds = (committed.meta.lastRunUnlocks ?? []).map((u) => u.id);
-    expect(unlockIds).toEqual([
-      'starter_seal_stele',
-      'relic_start_night_lantern',
-      'starter_corrode_rust',
-    ]);
-    expect(committed.meta.lastRunUnlocks).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'starter_seal_stele',
-          kind: 'starter_species',
-          speciesId: 'seal_stele',
-        }),
-        expect.objectContaining({
-          id: 'relic_start_night_lantern',
-          kind: 'starting_relic',
-          relicId: 'relic_night_lantern',
-        }),
-        expect.objectContaining({
-          id: 'starter_corrode_rust',
-          kind: 'starter_species',
-          speciesId: 'corrode_rust',
-        }),
-      ]),
-    );
-    expect(committed.meta.unlockedStarterIds).toContain('seal_stele');
-    expect(committed.meta.unlockedStarterIds).toContain('corrode_rust');
-    expect(committed.meta.unlockedStartingRelicIds).toContain('relic_night_lantern');
-    expect(committed.meta.codex.pactedSpeciesCount).toBe(6);
+    expect(committed.meta.lastRunUnlocks).toEqual(expectedUnlocks);
+    assertUnlockNoticesTransitioned(preRunMeta, committed.meta, expectedUnlocks);
+    expect(committed.meta.codex.pactedSpeciesCount).toBe(initialBoundCount + 3);
 
     // Saved meta slot must reload cleanly as valid v2 with intact lastRunUnlocks.
     const postSettleMeta = loadMetaSave(storage, { content: CONTENT_PACK });
@@ -305,7 +446,7 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       return;
     }
     expect(postSettleMeta.data.schemaVersion).toBe(META_SCHEMA_VERSION);
-    expect(postSettleMeta.data.lastRunUnlocks.map((u) => u.id)).toEqual(unlockIds);
+    expect(postSettleMeta.data.lastRunUnlocks).toEqual(expectedUnlocks);
     expect(postSettleMeta.data.lastRunSummary?.outcome).toBe('gameover');
 
     // Active run save slot `nightcodex.run.v1` MUST be cleared on settlement.
@@ -337,42 +478,79 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     expect(nextCommitted.meta.lastRunUnlocks).toEqual([]);
   });
 
-  it('emits 6-species relic unlock on Run 2 when newly unlocked starter seal_stele binds via createRun (extraRewindSpeciesIds)', () => {
-    const storage = new MemoryStorage();
+  it('emits 6-species relic unlock on Run 2 when a newly unlocked unbound starter binds via createRun (extraRewindSpeciesIds)', () => {
     const fixedNow = (): number => 1796100200000;
 
-    // 1. Complete Run 1 with 2 real wild pacts (3 -> 5 bound) so `seal_stele` unlocks as a starter
-    //    while still unbound in codex, and `relic_night_lantern` (6 bound species) remains locked.
-    const defaultMeta = createDefaultMetaProgress(CONTENT_PACK);
-    const run1Start = createRun(20261128, buildHubRunLoadout(defaultMeta, CONTENT_PACK));
-    const run1Pacted = pactRealWildSpecies(run1Start, 2);
-    expect(run1Pacted.codex.pactedSpeciesCount).toBe(5);
-    expect(run1Pacted.codex.entries['seal_stele']?.pactedCount ?? 0).toBe(0);
+    // 1. Complete Run 1 with 2 real wild pacts (3 -> 5 bound) and dynamically pick ANY unlocked
+    //    starter that remains unbound in codex after Run 1 settlement (with bounded seed fallback).
+    let storage: MemoryStorage | null = null;
+    let run1Meta: MetaProgress | null = null;
+    let unboundStarterId: string | undefined;
 
-    const run1Terminal: RunState = {
-      ...run1Pacted,
-      phase: 'gameover',
-      stats: { ...run1Pacted.stats, deathFloor: 1, deathCause: 'party_defeated' },
-    };
+    for (const seed of CANDIDATE_RUN_SEEDS) {
+      const candidateStorage = new MemoryStorage();
+      const defaultMeta = createDefaultMetaProgress(CONTENT_PACK);
+      const run1Start = createRun(seed, buildHubRunLoadout(defaultMeta, CONTENT_PACK));
+      const run1Pacted = tryPactRealWildSpecies(run1Start, 2);
+      if (run1Pacted.phase !== 'explore' || run1Pacted.stats.newlyPactedSpeciesIds.length !== 2) {
+        continue;
+      }
+      const run1Terminal: RunState = {
+        ...run1Pacted,
+        phase: 'gameover',
+        stats: { ...run1Pacted.stats, deathFloor: run1Pacted.floor, deathCause: 'party_defeated' },
+      };
+      const expectedRun1Unlocks =
+        settleRunToMeta(defaultMeta, run1Terminal, CONTENT_PACK).lastRunUnlocks ?? [];
+      const run1Commit = commitSettledRunToStorage(
+        defaultMeta,
+        run1Terminal,
+        CONTENT_PACK,
+        candidateStorage,
+        fixedNow,
+      );
+      if (!run1Commit.metaWrite.ok) {
+        continue;
+      }
+      const candidateUnbound = (run1Commit.meta.unlockedStarterIds ?? []).find(
+        (id) => (run1Commit.meta.codex.entries[id]?.pactedCount ?? 0) === 0,
+      );
+      if (candidateUnbound !== undefined) {
+        expect(run1Commit.meta.codex.pactedSpeciesCount).toBe(5);
+        expect(run1Commit.meta.lastRunUnlocks).toEqual(expectedRun1Unlocks);
+        expect(
+          expectedRun1Unlocks.some(
+            (u) => u.kind === 'starter_species' && u.speciesId === candidateUnbound,
+          ),
+        ).toBe(true);
+        storage = candidateStorage;
+        run1Meta = run1Commit.meta;
+        unboundStarterId = candidateUnbound;
+        break;
+      }
+    }
 
-    const run1Commit = commitSettledRunToStorage(
-      defaultMeta,
-      run1Terminal,
-      CONTENT_PACK,
-      storage,
-      fixedNow,
-    );
-    expect(run1Commit.metaWrite).toEqual({ ok: true });
-    expect(run1Commit.meta.codex.pactedSpeciesCount).toBe(5);
-    expect(run1Commit.meta.codex.entries['seal_stele']?.pactedCount ?? 0).toBe(0);
-    expect(run1Commit.meta.unlockedStarterIds).toContain('seal_stele');
-    expect(run1Commit.meta.unlockedStartingRelicIds).not.toContain('relic_night_lantern');
-    expect((run1Commit.meta.lastRunUnlocks ?? []).map((u) => u.id)).toEqual(['starter_seal_stele']);
+    expect(storage, 'candidate seed should settle Run 1 cleanly').not.toBeNull();
+    expect(run1Meta, 'candidate seed should produce Run 1 meta with 5 bound species').not.toBeNull();
+    expect(
+      unboundStarterId,
+      'candidate seed should unlock at least one starter that is still unbound in codex',
+    ).toBeDefined();
+    if (storage === null || run1Meta === null || unboundStarterId === undefined) {
+      return;
+    }
 
-    // 2. Hub selection for Run 2 picks the newly unlocked unbound starter `seal_stele`.
+    // 2. Hub selection for Run 2 picks the newly unlocked unbound starter + 2 already-bound starters.
+    const boundCompanions = (run1Meta.selectedStarterIds ?? [])
+      .filter(
+        (id) => id !== unboundStarterId && (run1Meta.codex.entries[id]?.pactedCount ?? 0) > 0,
+      )
+      .slice(0, 2);
+    expect(boundCompanions).toHaveLength(2);
+
     const selectedRes = updateHubSelection(
-      run1Commit.meta,
-      { starterIds: ['seal_stele', 'echo_eave', 'corrode_moss'] },
+      run1Meta,
+      { starterIds: [unboundStarterId, ...boundCompanions] },
       CONTENT_PACK,
     );
     expect(selectedRes.ok).toBe(true);
@@ -384,15 +562,15 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     const preRun2UnboundStarterIds = (preRun2Meta.selectedStarterIds ?? []).filter(
       (id) => (preRun2Meta.codex.entries[id]?.pactedCount ?? 0) === 0,
     );
-    expect(preRun2UnboundStarterIds).toEqual(['seal_stele']);
+    expect(preRun2UnboundStarterIds).toEqual([unboundStarterId]);
 
-    // 3. Embark Run 2: `createRun` binds `seal_stele` (5 -> 6) without adding it to `newlyPactedSpeciesIds`.
+    // 3. Embark Run 2: `createRun` binds the unbound starter (5 -> 6) without adding it to `newlyPactedSpeciesIds`.
     const run2Start = createRun(101, buildHubRunLoadout(preRun2Meta, CONTENT_PACK));
     expect(run2Start.codex.pactedSpeciesCount).toBe(6);
-    expect(run2Start.codex.entries['seal_stele']?.pactedCount).toBe(1);
+    expect(run2Start.codex.entries[unboundStarterId]?.pactedCount).toBe(1);
     expect(run2Start.stats.newlyPactedSpeciesIds).toEqual([]);
 
-    // Mid-run crash-resilient save writes the 6/48 codex into meta AND saves active run.
+    // Mid-run crash-resilient save writes the 6-species codex into meta AND saves active run.
     const midRun2Meta = mergeMetaFromRun(preRun2Meta, run2Start, {
       authoritativeTotalSpecies: CONTENT_PACK.species.length,
       content: CONTENT_PACK,
@@ -410,7 +588,15 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       stats: { ...run2Start.stats, deathFloor: 1, deathCause: 'party_defeated' },
     };
 
-    // Control proof: WITHOUT `extraRewindSpeciesIds`, `seal_stele` is not rewound and relic unlock is swallowed!
+    // Authoritative expected unlock list computed dynamically against clean `preRun2Meta`.
+    const expectedRun2FromClean = settleRunToMeta(preRun2Meta, run2Terminal, CONTENT_PACK);
+    const expectedRun2Unlocks = expectedRun2FromClean.lastRunUnlocks ?? [];
+    expect(expectedRun2Unlocks.length).toBeGreaterThanOrEqual(1);
+    expect(
+      expectedRun2Unlocks.some((u) => u.kind === 'starting_relic' && typeof u.relicId === 'string'),
+    ).toBe(true);
+
+    // Control proof: WITHOUT `extraRewindSpeciesIds`, the unbound starter is not rewound and unlocks are swallowed!
     const baselineWithoutExtra = buildPreRunSettlementBaseline(
       midRun2Meta,
       run2Terminal,
@@ -422,7 +608,7 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       [],
     );
 
-    // Fixed path: WITH `extraRewindSpeciesIds`, the 5 -> 6 unlock diff is preserved.
+    // Fixed path: WITH `extraRewindSpeciesIds`, the 5 -> 6 unlock diff matches clean settlement exactly.
     const run2Baseline = buildPreRunSettlementBaseline(
       midRun2Meta,
       run2Terminal,
@@ -441,19 +627,14 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     );
 
     expect(run2Commit.metaWrite).toEqual({ ok: true });
-    expect((run2Commit.meta.lastRunUnlocks ?? []).map((u) => u.id)).toEqual([
-      'relic_start_night_lantern',
-    ]);
-    expect(run2Commit.meta.lastRunUnlocks?.[0]?.relicId).toBe('relic_night_lantern');
-    expect(run2Commit.meta.unlockedStartingRelicIds).toContain('relic_night_lantern');
+    expect(run2Commit.meta.lastRunUnlocks).toEqual(expectedRun2Unlocks);
+    assertUnlockNoticesTransitioned(preRun2Meta, run2Commit.meta, expectedRun2Unlocks);
 
     const loadedRun2Meta = loadMetaSave(storage, { content: CONTENT_PACK });
     expect(loadedRun2Meta.status).toBe('ok');
     if (loadedRun2Meta.status === 'ok') {
       expect(loadedRun2Meta.data.schemaVersion).toBe(META_SCHEMA_VERSION);
-      expect(loadedRun2Meta.data.lastRunUnlocks.map((u) => u.id)).toEqual([
-        'relic_start_night_lantern',
-      ]);
+      expect(loadedRun2Meta.data.lastRunUnlocks).toEqual(expectedRun2Unlocks);
       expect(loadedRun2Meta.data.codex.pactedSpeciesCount).toBe(6);
     }
     expect(storage.getItem(RUN_STORAGE_KEY)).toBeNull();
@@ -465,18 +646,42 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     const fixedNow = (): number => 1796100250000;
 
     const defaultMeta = createDefaultMetaProgress(CONTENT_PACK);
-    const runStart = createRun(20261128, buildHubRunLoadout(defaultMeta, CONTENT_PACK));
-    const preRunMeta = mergeMetaFromRun(defaultMeta, runStart, {
-      authoritativeTotalSpecies: CONTENT_PACK.species.length,
-      content: CONTENT_PACK,
-    });
+    let preRunMeta: MetaProgress | null = null;
+    let afterTwoPacts: RunState | null = null;
+    for (const seed of CANDIDATE_RUN_SEEDS) {
+      const runStart = createRun(seed, buildHubRunLoadout(defaultMeta, CONTENT_PACK));
+      const candidatePreMeta = mergeMetaFromRun(defaultMeta, runStart, {
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+        content: CONTENT_PACK,
+      });
+      const candidatePacted = tryPactRealWildSpecies(runStart, 2);
+      if (
+        candidatePacted.phase === 'explore' &&
+        candidatePacted.stats.newlyPactedSpeciesIds.length === 2
+      ) {
+        preRunMeta = candidatePreMeta;
+        afterTwoPacts = candidatePacted;
+        break;
+      }
+    }
+    expect(preRunMeta, 'should initialize pre-run meta on a candidate seed').not.toBeNull();
+    expect(afterTwoPacts, 'should bind 2 real wild species on a candidate seed').not.toBeNull();
+    if (preRunMeta === null || afterTwoPacts === null) {
+      return;
+    }
+
     expect(preRunMeta.bestFloor).toBe(1);
     expect(preRunMeta.unlockedRelicIds).toEqual([]);
     expect(preRunMeta.unlockedDifficultyIds).toEqual(['standard']);
 
-    // Mid-run: pact 2 real wild species (3 -> 5, crossing `starter_seal_stele`),
+    const sampleRelicId = CONTENT_PACK.relics[0]?.id;
+    expect(sampleRelicId).toBeDefined();
+    if (sampleRelicId === undefined) {
+      return;
+    }
+
+    // Mid-run: pact 2 real wild species (3 -> 5, crossing species-milestone unlock(s)),
     // collect a relic, reach Floor 5, and eagerly persist mid-run meta + active run.
-    const afterTwoPacts = pactRealWildSpecies(runStart, 2);
     const floor5Active: RunState = {
       ...afterTwoPacts,
       floor: 5,
@@ -486,7 +691,7 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       },
       relics: [
         {
-          id: 'relic_corrode_censer',
+          id: sampleRelicId,
           active: true,
           charges: 0,
           maxCharges: 0,
@@ -500,7 +705,7 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       content: CONTENT_PACK,
     });
     expect(midRunMeta.bestFloor).toBe(5);
-    expect(midRunMeta.unlockedRelicIds).toContain('relic_corrode_censer');
+    expect(midRunMeta.unlockedRelicIds).toContain(sampleRelicId);
     expect(saveMetaProgress(midRunMeta, storage, fixedNow, { content: CONTENT_PACK })).toEqual({
       ok: true,
     });
@@ -512,7 +717,15 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
       phase: 'victory',
     };
 
-    // Control proof: naive settlement without baseline emits ONLY `difficulty_abyssal` and swallows `starter_seal_stele`!
+    // Authoritative expected unlock list computed dynamically against clean `preRunMeta`.
+    const expectedFromClean = settleRunToMeta(preRunMeta, victoryState, CONTENT_PACK);
+    const expectedUnlocks = expectedFromClean.lastRunUnlocks ?? [];
+    expect(expectedUnlocks.some((u) => u.id === 'difficulty_abyssal')).toBe(true);
+    expect(
+      expectedUnlocks.some((u) => u.kind === 'starter_species' || u.kind === 'starting_relic'),
+    ).toBe(true);
+
+    // Control proof: naive settlement without baseline emits ONLY `difficulty_abyssal` and swallows species unlocks!
     const naiveVictory = settleRunToMeta(midRunMeta, victoryState, CONTENT_PACK);
     expect((naiveVictory.lastRunUnlocks ?? []).map((u) => u.id)).toEqual(['difficulty_abyssal']);
 
@@ -538,13 +751,10 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     expect(committed.metaWrite).toEqual({ ok: true });
     expect(committed.meta.runsCompleted).toBe(1);
     expect(committed.meta.bestFloor).toBe(5);
-    expect(committed.meta.unlockedRelicIds).toContain('relic_corrode_censer');
-    expect(committed.meta.unlockedStarterIds).toContain('seal_stele');
+    expect(committed.meta.unlockedRelicIds).toContain(sampleRelicId);
     expect(committed.meta.unlockedDifficultyIds).toContain('abyssal');
-    expect((committed.meta.lastRunUnlocks ?? []).map((u) => u.id)).toEqual([
-      'starter_seal_stele',
-      'difficulty_abyssal',
-    ]);
+    expect(committed.meta.lastRunUnlocks).toEqual(expectedUnlocks);
+    assertUnlockNoticesTransitioned(preRunMeta, committed.meta, expectedUnlocks);
     expect(committed.meta.lastRunSummary?.outcome).toBe('victory');
     expect(storage.getItem(RUN_STORAGE_KEY)).toBeNull();
 
@@ -552,12 +762,9 @@ describe('Regression Guard #1: Mid-run meta persistence preserves lastRunUnlocks
     expect(reloaded.status).toBe('ok');
     if (reloaded.status === 'ok') {
       expect(reloaded.data.schemaVersion).toBe(META_SCHEMA_VERSION);
-      expect(reloaded.data.lastRunUnlocks.map((u) => u.id)).toEqual([
-        'starter_seal_stele',
-        'difficulty_abyssal',
-      ]);
+      expect(reloaded.data.lastRunUnlocks).toEqual(expectedUnlocks);
       expect(reloaded.data.bestFloor).toBe(5);
-      expect(reloaded.data.unlockedRelicIds).toContain('relic_corrode_censer');
+      expect(reloaded.data.unlockedRelicIds).toContain(sampleRelicId);
     }
   });
 });

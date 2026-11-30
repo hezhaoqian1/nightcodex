@@ -110,6 +110,8 @@ export interface DomSnapshot {
   readonly osReducedMedia: boolean;
   readonly bindingBarVisible: boolean;
   readonly bindingChancePct: number | null;
+  readonly battleChasePillVisible: boolean;
+  readonly baseCampOpen: boolean;
   readonly shrineOpen: boolean;
   readonly sanctuaryOpen: boolean;
   readonly pactReplaceOpen: boolean;
@@ -118,12 +120,86 @@ export interface DomSnapshot {
   readonly partySlots: readonly DomPartySlotSnapshot[];
 }
 
+export interface BaseCampChipSnapshot {
+  readonly id: string;
+  readonly label: string;
+  readonly locked: boolean;
+  readonly selected: boolean;
+  readonly ariaPressed: string | null;
+  readonly ariaDisabled: string | null;
+  readonly disabled: boolean;
+}
+
+export interface BaseCampSquadSlotSnapshot {
+  readonly slotNumber: number;
+  readonly speciesId: string;
+  readonly canPromote: boolean;
+  readonly canRemove: boolean;
+}
+
+export interface BaseCampUnlockPillSnapshot {
+  readonly id: string;
+  readonly title: string;
+  readonly ding: boolean;
+}
+
+export interface BaseCampRosterCardSnapshot {
+  readonly speciesId: string;
+  readonly disabled: boolean;
+  readonly justUnlocked: boolean;
+}
+
+export interface BaseCampSnapshot {
+  readonly open: boolean;
+  readonly careerPillText: string;
+  readonly resonanceText: string;
+  readonly harvestSummaryText: string;
+  readonly sealedHarvestCount: number;
+  readonly revealedHarvestCount: number;
+  readonly unlockPills: readonly BaseCampUnlockPillSnapshot[];
+  readonly squadSlots: readonly BaseCampSquadSlotSnapshot[];
+  readonly squadSpeciesIds: readonly string[];
+  readonly difficultyChips: readonly BaseCampChipSnapshot[];
+  readonly selectedDifficultyId: string | null;
+  readonly relicChips: readonly BaseCampChipSnapshot[];
+  readonly selectedRelicId: string | null;
+  readonly loadoutDetailText: string;
+  readonly unlockedNonSelectedStarterIds: readonly string[];
+  readonly rosterUnlockedCards: readonly BaseCampRosterCardSnapshot[];
+  readonly lockedStarterIds: readonly string[];
+  readonly lockedStarterCount: number;
+  readonly startBtnText: string;
+  readonly startBtnDisabled: boolean;
+  readonly hasEmojiLock: boolean;
+}
+
+export interface SettlementSnapshot {
+  readonly open: boolean;
+  readonly outcome: 'victory' | 'gameover' | null;
+  readonly title: string;
+  readonly unrevealedCardCount: number;
+  readonly revealedCardCount: number;
+  readonly unlockBannerVisible: boolean;
+  readonly unlockBannerDing: boolean;
+  readonly unlockBannerText: string;
+  readonly baseCampBtnVisible: boolean;
+}
+
+export interface RawFrameDeltas {
+  readonly gameplayFrameDeltas: readonly number[];
+  readonly bootFrameDeltas: readonly number[];
+}
+
 export interface ProbeTelemetrySnapshot {
   readonly errors: readonly BrowserErrorEvent[];
   readonly warnings: readonly BrowserErrorEvent[];
   readonly framePacing: FramePacingSummary;
   readonly longTasks: LongTaskSummary;
   readonly battleEntries: readonly BattleEntryMetric[];
+}
+
+export interface ProbeTelemetrySegment extends ProbeTelemetrySnapshot {
+  readonly rawFrames: RawFrameDeltas;
 }
 
 /**
@@ -339,16 +415,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     rafSeq += 1;
     if (prevRafTs !== null) {
       const dt = Math.max(0, ts - prevRafTs);
-      if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
-        if (activePerfPauseStart === null) {
-          if (skipNextGameplayRaf) {
-            skipNextGameplayRaf = false;
-          } else {
-            gameplayFrameDeltas.push(dt);
-          }
+      if (activePerfPauseStart === null) {
+        if (skipNextGameplayRaf) {
+          skipNextGameplayRaf = false;
+        } else if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
+          gameplayFrameDeltas.push(dt);
+        } else {
+          bootFrameDeltas.push(dt);
         }
-      } else {
-        bootFrameDeltas.push(dt);
       }
 
       if (activeWalkSession !== null) {
@@ -462,7 +536,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     let totalCount = 0;
     for (let i = 0; i < longTasks.length; i += 1) {
       const t = longTasks[i];
-      if (t.phase === 'gameplay' && isInPerfPauseWindow(t.startTime, t.duration)) {
+      if (isInPerfPauseWindow(t.startTime, t.duration)) {
         continue;
       }
       totalCount += 1;
@@ -546,10 +620,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const chanceMatch = /(\\d+)\\s*%/.exec(bindingChanceText);
     const bindingChancePct = chanceMatch ? Number.parseInt(chanceMatch[1], 10) : null;
 
+    const chasingPill = document.querySelector('.nc-chasing-pill');
+    const battleChasePillVisible = Boolean(chasingPill && !chasingPill.hidden);
+
     const isBackdropOpen = (sel) => {
       const el = document.querySelector(sel);
       return Boolean(el && !el.hidden);
     };
+    const baseCampOpen = isBackdropOpen('.nc-basecamp-backdrop');
     const shrineOpen = isBackdropOpen('.nc-shrine-backdrop');
     const sanctuaryOpen = isBackdropOpen('.nc-sanctuary-backdrop');
     const pactReplaceOpen = isBackdropOpen('.nc-pact-replace-backdrop');
@@ -601,6 +679,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       osReducedMedia,
       bindingBarVisible,
       bindingChancePct,
+      battleChasePillVisible,
+      baseCampOpen,
       shrineOpen,
       sanctuaryOpen,
       pactReplaceOpen,
@@ -854,6 +934,13 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
     readDom,
 
+    getRawFrameDeltas() {
+      return {
+        gameplayFrameDeltas: gameplayFrameDeltas.slice(),
+        bootFrameDeltas: bootFrameDeltas.slice(),
+      };
+    },
+
     getTelemetry() {
       return {
         errors: probeErrors.slice(),
@@ -962,7 +1049,7 @@ function errorHeadsMatch(cdpHead: string, probeHead: string): boolean {
   return false;
 }
 
-function deduplicateBrowserErrors(
+export function deduplicateBrowserErrors(
   cdpErrors: readonly BrowserErrorEvent[],
   probeErrors: readonly BrowserErrorEvent[],
 ): readonly BrowserErrorEvent[] {
@@ -1002,15 +1089,333 @@ function deduplicateBrowserErrors(
   return merged;
 }
 
-export async function collectProbeTelemetry(page: CdpPage): Promise<ProbeTelemetrySnapshot> {
+export async function readBaseCampSnapshot(page: CdpPage): Promise<BaseCampSnapshot> {
+  return page.evaluate<BaseCampSnapshot>(`(() => {
+    const backdrop = document.querySelector('.nc-basecamp-backdrop');
+    const open = Boolean(backdrop && !backdrop.hidden);
+    const textOf = (sel) => {
+      const el = document.querySelector(sel);
+      return el ? String(el.textContent || '').trim() : '';
+    };
+
+    const sealedHarvestCount = document.querySelectorAll('.nc-basecamp-harvest-card--sealed').length;
+    const revealedHarvestCount = document.querySelectorAll('.nc-basecamp-harvest-card--revealed').length;
+
+    const unlockPills = Array.from(document.querySelectorAll('.nc-basecamp-unlock-pill')).map((el) => {
+      const titleEl = el.querySelector('.nc-basecamp-unlock-title');
+      return {
+        id: String((el.dataset && el.dataset.unlockId) || ''),
+        title: titleEl ? String(titleEl.textContent || '').trim() : String(el.textContent || '').trim(),
+        ding: el.classList.contains('nc-basecamp-unlock-pill--ding'),
+      };
+    });
+
+    const squadSlots = Array.from(document.querySelectorAll('.nc-basecamp-slot--filled'))
+      .map((el) => {
+        const slotNumber = Number.parseInt(String((el.dataset && el.dataset.slotNumber) || '0'), 10) || 0;
+        const speciesId = String((el.dataset && el.dataset.speciesId) || '');
+        const promoteBtn = el.querySelector('button.nc-basecamp-promote-btn[data-action="promote"][data-species-id]');
+        const removeBtn = el.querySelector('button.nc-basecamp-remove-btn[data-action="remove"][data-species-id]');
+        return {
+          slotNumber,
+          speciesId,
+          canPromote: Boolean(promoteBtn && !promoteBtn.disabled),
+          canRemove: Boolean(removeBtn && !removeBtn.disabled),
+        };
+      })
+      .filter((s) => s.speciesId.length > 0)
+      .sort((a, b) => a.slotNumber - b.slotNumber);
+
+    const squadSpeciesIds = squadSlots.map((s) => s.speciesId);
+
+    const readChip = (btn, attrKey) => ({
+      id: String((btn.dataset && btn.dataset[attrKey]) || ''),
+      label: String(btn.textContent || '').trim(),
+      locked: btn.classList.contains('nc-basecamp-loadout-chip--locked'),
+      selected: btn.classList.contains('nc-basecamp-loadout-chip--selected'),
+      ariaPressed: btn.getAttribute('aria-pressed'),
+      ariaDisabled: btn.getAttribute('aria-disabled'),
+      disabled: Boolean(btn.disabled),
+    });
+
+    const difficultyChips = Array.from(
+      document.querySelectorAll('button.nc-basecamp-loadout-chip[data-difficulty-id]'),
+    ).map((btn) => readChip(btn, 'difficultyId'));
+    const selectedDiffChip = difficultyChips.find((c) => c.selected);
+    const selectedDifficultyId = selectedDiffChip && selectedDiffChip.id.length > 0 ? selectedDiffChip.id : null;
+
+    const relicChips = Array.from(
+      document.querySelectorAll('button.nc-basecamp-loadout-chip[data-relic-id]'),
+    ).map((btn) => readChip(btn, 'relicId'));
+    const selectedRelicChip = relicChips.find((c) => c.selected && c.id.length > 0);
+    const selectedRelicId = selectedRelicChip ? selectedRelicChip.id : null;
+
+    const rosterUnlockedCards = Array.from(
+      document.querySelectorAll('button.nc-starter-card--unlocked[data-species-id]'),
+    )
+      .map((btn) => ({
+        speciesId: String((btn.dataset && btn.dataset.speciesId) || ''),
+        disabled: Boolean(btn.disabled),
+        justUnlocked: btn.classList.contains('nc-starter-card--just-unlocked'),
+      }))
+      .filter((c) => c.speciesId.length > 0);
+    const unlockedNonSelectedStarterIds = rosterUnlockedCards.map((c) => c.speciesId);
+
+    const lockedNodes = Array.from(document.querySelectorAll('.nc-starter-card--locked'));
+    const lockedStarterIds = lockedNodes
+      .map((el) => String((el.dataset && el.dataset.speciesId) || ''))
+      .filter((id) => id.length > 0);
+
+    const startBtn = document.querySelector('.nc-basecamp-start-btn');
+    const startBtnText = startBtn ? String(startBtn.textContent || '').trim() : '';
+    const startBtnDisabled = Boolean(!startBtn || startBtn.disabled);
+    const hasEmojiLock = Boolean(
+      backdrop && String(backdrop.textContent || '').includes(String.fromCodePoint(0x1f512)),
+    );
+
+    return {
+      open,
+      careerPillText: textOf('.nc-basecamp-career-pill'),
+      resonanceText: textOf('.nc-basecamp-resonance-text'),
+      harvestSummaryText: textOf('.nc-basecamp-harvest-summary'),
+      sealedHarvestCount,
+      revealedHarvestCount,
+      unlockPills,
+      squadSlots,
+      squadSpeciesIds,
+      difficultyChips,
+      selectedDifficultyId,
+      relicChips,
+      selectedRelicId,
+      loadoutDetailText: textOf('.nc-basecamp-loadout-detail'),
+      unlockedNonSelectedStarterIds,
+      rosterUnlockedCards,
+      lockedStarterIds,
+      lockedStarterCount: lockedNodes.length,
+      startBtnText,
+      startBtnDisabled,
+      hasEmojiLock,
+    };
+  })()`);
+}
+
+export async function readSettlementSnapshot(page: CdpPage): Promise<SettlementSnapshot> {
+  return page.evaluate<SettlementSnapshot>(`(() => {
+    const backdrop = document.querySelector('.nc-settlement-backdrop');
+    const open = Boolean(backdrop && !backdrop.hidden);
+    const card = document.querySelector('.nc-settlement-card');
+    const outcome =
+      !open || !card
+        ? null
+        : card.classList.contains('nc-settlement-card--victory')
+          ? 'victory'
+          : card.classList.contains('nc-settlement-card--defeat')
+            ? 'gameover'
+            : null;
+    const titleEl = document.querySelector('.nc-settlement-title');
+    const title = titleEl ? String(titleEl.textContent || '').trim() : '';
+    const unrevealedCardCount = document.querySelectorAll('.nc-settlement-backdrop [data-revealed="false"]').length;
+    const revealedCardCount = document.querySelectorAll('.nc-settlement-backdrop [data-revealed="true"]').length;
+    const bannerEl = document.querySelector('.nc-settlement-unlock-banner');
+    const unlockBannerVisible = Boolean(bannerEl && !bannerEl.hidden);
+    const unlockBannerDing = Boolean(bannerEl && bannerEl.getAttribute('data-ding') === 'true');
+    const unlockBannerText = bannerEl ? String(bannerEl.textContent || '').trim() : '';
+    const baseCampBtn = document.querySelector('.nc-settlement-basecamp-btn');
+    const baseCampBtnVisible = Boolean(baseCampBtn && !baseCampBtn.hidden && !baseCampBtn.disabled);
+    return {
+      open,
+      outcome,
+      title,
+      unrevealedCardCount,
+      revealedCardCount,
+      unlockBannerVisible,
+      unlockBannerDing,
+      unlockBannerText,
+      baseCampBtnVisible,
+    };
+  })()`);
+}
+
+function round2(v: number): number {
+  return Number.isFinite(v) ? Math.round(v * 100) / 100 : 0;
+}
+
+function percentileSorted(sorted: readonly number[], q: number): number {
+  if (sorted.length === 0) {
+    return 0;
+  }
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1));
+  return sorted[idx] ?? 0;
+}
+
+function summarizeRawFrames(
+  gameplayFrameDeltas: readonly number[],
+  bootFrameDeltas: readonly number[],
+): FramePacingSummary {
+  const sorted = [...gameplayFrameDeltas].sort((a, b) => a - b);
+  const medianMs = percentileSorted(sorted, 0.5);
+  const effectiveHz = medianMs > 0.5 ? Math.round(1000 / medianMs) : 0;
+  const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Number.POSITIVE_INFINITY;
+  let maxFrameMs = 0;
+  let over20ms = 0;
+  let over33ms = 0;
+  let over50ms = 0;
+  let droppedFramesVsMedian = 0;
+  let maxExcessOverMedianMs = 0;
+  for (let i = 0; i < gameplayFrameDeltas.length; i += 1) {
+    const d = gameplayFrameDeltas[i]!;
+    if (d > maxFrameMs) maxFrameMs = d;
+    if (d > 20) over20ms += 1;
+    if (d > 33.3) over33ms += 1;
+    if (d > 50) over50ms += 1;
+    if (medianMs > 0 && d > dropThresholdMs) droppedFramesVsMedian += 1;
+    const excess = Math.max(0, d - medianMs);
+    if (excess > maxExcessOverMedianMs) maxExcessOverMedianMs = excess;
+  }
+  let bootMaxFrameMs = 0;
+  for (let i = 0; i < bootFrameDeltas.length; i += 1) {
+    const d = bootFrameDeltas[i]!;
+    if (d > bootMaxFrameMs) bootMaxFrameMs = d;
+  }
+  return {
+    totalFrames: gameplayFrameDeltas.length,
+    medianMs: round2(medianMs),
+    effectiveHz,
+    maxFrameMs: round2(maxFrameMs),
+    p95Ms: round2(percentileSorted(sorted, 0.95)),
+    p99Ms: round2(percentileSorted(sorted, 0.99)),
+    over20ms,
+    over33ms,
+    over50ms,
+    droppedFramesVsMedian,
+    maxExcessOverMedianMs: round2(maxExcessOverMedianMs),
+    bootFrames: bootFrameDeltas.length,
+    bootMaxFrameMs: round2(bootMaxFrameMs),
+  };
+}
+
+export async function collectProbeTelemetry(
+  page: CdpPage,
+  options?: {
+    readonly cdpErrorStartIndex?: number;
+    readonly cdpWarningStartIndex?: number;
+  },
+): Promise<ProbeTelemetrySnapshot> {
   const probe = await page.evaluate<Omit<ProbeTelemetrySnapshot, 'warnings'>>(
     'window.__ncPlaytestProbe.getTelemetry()',
   );
-  const mergedErrors = deduplicateBrowserErrors(page.getCdpErrors(), probe.errors);
-  const warnings: BrowserErrorEvent[] = [...page.getCdpWarnings()];
+  const cdpErrors = page.getCdpErrors().slice(options?.cdpErrorStartIndex ?? 0);
+  const mergedErrors = deduplicateBrowserErrors(cdpErrors, probe.errors);
+  const warnings: BrowserErrorEvent[] = page
+    .getCdpWarnings()
+    .slice(options?.cdpWarningStartIndex ?? 0);
   return {
     ...probe,
     errors: mergedErrors,
     warnings,
+  };
+}
+
+export async function collectProbeTelemetrySegment(
+  page: CdpPage,
+  options?: {
+    readonly cdpErrorStartIndex?: number;
+    readonly cdpWarningStartIndex?: number;
+  },
+): Promise<ProbeTelemetrySegment> {
+  const telemetry = await collectProbeTelemetry(page, options);
+  const rawFrames = await page.evaluate<RawFrameDeltas>(
+    'window.__ncPlaytestProbe.getRawFrameDeltas()',
+  );
+  return {
+    ...telemetry,
+    rawFrames,
+  };
+}
+
+export function aggregateProbeTelemetry(
+  segments: readonly ProbeTelemetrySegment[],
+): ProbeTelemetrySnapshot {
+  if (segments.length === 0) {
+    return {
+      errors: [],
+      warnings: [],
+      framePacing: summarizeRawFrames([], []),
+      longTasks: {
+        supported: false,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
+      battleEntries: [],
+    };
+  }
+  if (segments.length === 1) {
+    const sole = segments[0]!;
+    return {
+      errors: sole.errors,
+      warnings: sole.warnings,
+      framePacing: sole.framePacing,
+      longTasks: sole.longTasks,
+      battleEntries: sole.battleEntries,
+    };
+  }
+
+  const errors: BrowserErrorEvent[] = [];
+  const warnings: BrowserErrorEvent[] = [];
+  const gameplayFrameDeltas: number[] = [];
+  const bootFrameDeltas: number[] = [];
+  const battleEntries: BattleEntryMetric[] = [];
+  let supported = false;
+  let bootCount = 0;
+  let bootMaxMs = 0;
+  let gameplayCount = 0;
+  let gameplayMaxMs = 0;
+  let gameplayTotalMs = 0;
+  let totalCount = 0;
+  let maxDurationMs = 0;
+
+  for (const seg of segments) {
+    errors.push(...seg.errors);
+    warnings.push(...seg.warnings);
+    gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
+    bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
+
+    if (seg.longTasks.supported) supported = true;
+    bootCount += seg.longTasks.bootCount;
+    if (seg.longTasks.bootMaxMs > bootMaxMs) bootMaxMs = seg.longTasks.bootMaxMs;
+    gameplayCount += seg.longTasks.gameplayCount;
+    if (seg.longTasks.gameplayMaxMs > gameplayMaxMs) gameplayMaxMs = seg.longTasks.gameplayMaxMs;
+    gameplayTotalMs += seg.longTasks.gameplayTotalMs;
+    totalCount += seg.longTasks.totalCount;
+    if (seg.longTasks.maxDurationMs > maxDurationMs) maxDurationMs = seg.longTasks.maxDurationMs;
+
+    for (const entry of seg.battleEntries) {
+      battleEntries.push({
+        ...entry,
+        battleIndex: battleEntries.length + 1,
+      });
+    }
+  }
+
+  return {
+    errors,
+    warnings,
+    framePacing: summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas),
+    longTasks: {
+      supported,
+      bootCount,
+      bootMaxMs: round2(bootMaxMs),
+      gameplayCount,
+      gameplayMaxMs: round2(gameplayMaxMs),
+      gameplayTotalMs: round2(gameplayTotalMs),
+      totalCount,
+      maxDurationMs: round2(maxDurationMs),
+    },
+    battleEntries,
   };
 }

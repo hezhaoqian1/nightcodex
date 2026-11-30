@@ -1,4 +1,5 @@
 import { CONTENT_PACK } from '../../src/data/content-pack';
+import { buildHubRunLoadout, type MetaProgress } from '../../src/save/progression';
 import {
   createRun,
   stateHash,
@@ -70,6 +71,23 @@ export function createShadowRun(seed: number, maxFloors: number): RunState {
     shrineChoiceMode: true,
     sanctuaryMode: true,
   });
+}
+
+export function createShadowRunFromMeta(
+  seed: number,
+  maxFloors: number,
+  meta: MetaProgress | null,
+): RunState {
+  if (meta === null) {
+    return createShadowRun(seed, maxFloors);
+  }
+  const loadout = buildHubRunLoadout(meta, CONTENT_PACK, {
+    maxFloors,
+    rollStarterAffixes: true,
+    shrineChoiceMode: true,
+    sanctuaryMode: true,
+  });
+  return createRun(seed, loadout);
 }
 
 export function stepShadow(state: RunState, input: SimInput): RunState {
@@ -1147,6 +1165,9 @@ export function verifyDomMatchesShadow(
       );
     }
   } else if (shadow.phase === 'battle') {
+    if (dom.baseCampOpen) {
+      errors.push(`${prefix}unexpected baseCampOverlay open during battle`);
+    }
     if (dom.settlementOpen) {
       errors.push(`${prefix}unexpected settlement overlay open during battle`);
     }
@@ -1155,6 +1176,9 @@ export function verifyDomMatchesShadow(
     }
     if (dom.pactReplaceOpen) {
       errors.push(`${prefix}unexpected pactReplaceModal open during battle`);
+    }
+    if (dom.battleChasePillVisible) {
+      errors.push(`${prefix}expected .nc-chasing-pill hidden during battle`);
     }
     if (!dom.bindingBarVisible) {
       errors.push(`${prefix}expected .nc-binding-bar visible during battle`);
@@ -1178,6 +1202,9 @@ export function verifyDomMatchesShadow(
     }
   } else {
     // Explore phase
+    if (dom.baseCampOpen) {
+      errors.push(`${prefix}unexpected baseCampOverlay open during explore`);
+    }
     if (dom.settlementOpen) {
       errors.push(`${prefix}unexpected settlement overlay open during explore`);
     }
