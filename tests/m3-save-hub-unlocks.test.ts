@@ -1139,3 +1139,528 @@ describe('M3 v1 -> v2 lossless migration, v2 anti-tamper & commitSettledRunToSto
     expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_meta_fields' });
   });
 });
+
+describe('M3 RedTeam R1 hardening regressions (P1 semantic anti-tamper, non-terminal guard & P2 edge cases)', () => {
+  it('[R1-P1-1] enforces strict MetaUnlockNotice target IDs, rejects forged lastRunSummary & lastRunUnlocks even with valid metaHash, and keeps saveMetaProgress write-side loadable', () => {
+    const storage = new MemoryStorage();
+    const baseMeta: MetaProgress = {
+      ...createDefaultMetaProgress(),
+      codex: buildCodexFromPacted(['echo_eave', 'corrode_moss', 'ember_candle']),
+      bestFloor: 2,
+      runsCompleted: 0,
+      runsAttempted: 1,
+    };
+    expect(saveMetaProgress(baseMeta, storage, () => 1795920000000).ok).toBe(true);
+    const saved = JSON.parse(storage.getItem(META_STORAGE_KEY)!) as MetaSavePayload;
+
+    const writeSignedV2 = (overrides: Partial<MetaSavePayload>): void => {
+      const next: MetaSavePayload = {
+        ...saved,
+        ...overrides,
+      };
+      const signed: MetaSavePayload = {
+        ...next,
+        metaHash: computeMetaHash(next),
+      };
+      storage.setItem(META_STORAGE_KEY, JSON.stringify(signed));
+    };
+
+    // 1. Structural notice validation: missing required target ID per kind OR unrelated target ID -> invalid_meta_fields
+    writeSignedV2({
+      lastRunUnlocks: [
+        {
+          id: 'default_starter_echo_eave',
+          kind: 'starter_species',
+          title: '檐鸣兽',
+          detail: '缺少 speciesId',
+        },
+      ],
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_meta_fields' });
+
+    writeSignedV2({
+      lastRunUnlocks: [
+        {
+          id: 'relic_start_night_lantern',
+          kind: 'starting_relic',
+          title: '夜巡竹灯',
+          detail: '缺少 relicId',
+        },
+      ],
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_meta_fields' });
+
+    writeSignedV2({
+      lastRunUnlocks: [
+        {
+          id: 'default_difficulty_standard',
+          kind: 'difficulty',
+          title: '常规夜行',
+          detail: '缺少 difficultyId',
+        },
+      ],
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_meta_fields' });
+
+    writeSignedV2({
+      lastRunUnlocks: [
+        {
+          id: 'default_starter_echo_eave',
+          kind: 'starter_species',
+          title: '檐鸣兽',
+          detail: '混入无关 relicId',
+          speciesId: 'echo_eave',
+          relicId: 'relic_night_lantern',
+        },
+      ],
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'invalid_meta_fields' });
+
+    // 2. Semantic anti-tamper on lastRunSummary (all with valid recomputed metaHash -> tampered_meta_unlocks!)
+    // 2a. lastRunSummary !== null while runsAttempted === 0
+    writeSignedV2({
+      runsAttempted: 0,
+      runsCompleted: 0,
+      lastRunSummary: {
+        outcome: 'gameover',
+        floorReached: 1,
+        maxFloors: 5,
+        newlyPactedSpeciesIds: [],
+        battlesWon: 0,
+        difficultyId: 'standard',
+        deathCause: 'battle_defeat',
+      },
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
+
+    // 2b. outcome === 'victory' while runsCompleted === 0
+    writeSignedV2({
+      runsAttempted: 1,
+      runsCompleted: 0,
+      lastRunSummary: {
+        outcome: 'victory',
+        floorReached: 2,
+        maxFloors: 5,
+        newlyPactedSpeciesIds: [],
+        battlesWon: 3,
+        difficultyId: 'standard',
+        deathCause: null,
+      },
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
+
+    // 2c. outcome === 'victory' with non-null deathCause
+    const victoryCapable: MetaProgress = {
+      ...baseMeta,
+      bestFloor: 5,
+      runsCompleted: 1,
+      runsAttempted: 1,
+    };
+    expect(saveMetaProgress(victoryCapable, storage, () => 1795920001000).ok).toBe(true);
+    const savedVictoryBase = JSON.parse(storage.getItem(META_STORAGE_KEY)!) as MetaSavePayload;
+    const victoryWithDeath = {
+      ...savedVictoryBase,
+      lastRunSummary: {
+        outcome: 'victory' as const,
+        floorReached: 5,
+        maxFloors: 5,
+        newlyPactedSpeciesIds: [],
+        battlesWon: 5,
+        difficultyId: 'standard',
+        deathCause: 'corrode',
+      },
+    };
+    storage.setItem(
+      META_STORAGE_KEY,
+      JSON.stringify({ ...victoryWithDeath, metaHash: computeMetaHash(victoryWithDeath) }),
+    );
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
+
+    // 2d. floorReached > bestFloor
+    writeSignedV2({
+      bestFloor: 2,
+      runsAttempted: 1,
+      lastRunSummary: {
+        outcome: 'gameover',
+        floorReached: 4,
+        maxFloors: 5,
+        newlyPactedSpeciesIds: [],
+        battlesWon: 2,
+        difficultyId: 'standard',
+        deathCause: 'battle_defeat',
+      },
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
+
+    // 2e. newlyPactedSpeciesIds contains species not pacted in codex.entries
+    writeSignedV2({
+      bestFloor: 2,
+      runsAttempted: 1,
+      lastRunSummary: {
+        outcome: 'gameover',
+        floorReached: 2,
+        maxFloors: 5,
+        newlyPactedSpeciesIds: ['corrode_abyss'],
+        battlesWon: 1,
+        difficultyId: 'standard',
+        deathCause: 'battle_defeat',
+      },
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
+
+    // 2f. difficultyId in lastRunSummary is locked (not in authDifficultySet)
+    writeSignedV2({
+      bestFloor: 2,
+      runsAttempted: 1,
+      lastRunSummary: {
+        outcome: 'gameover',
+        floorReached: 2,
+        maxFloors: 5,
+        newlyPactedSpeciesIds: [],
+        battlesWon: 1,
+        difficultyId: 'abyssal',
+        deathCause: 'battle_defeat',
+      },
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
+
+    // 3. Semantic anti-tamper on lastRunUnlocks (forged rule id OR forged target id with valid metaHash -> tampered_meta_unlocks!)
+    writeSignedV2({
+      lastRunUnlocks: [
+        {
+          id: 'difficulty_abyssal',
+          kind: 'difficulty',
+          title: '渊夜试炼',
+          detail: '伪造未解锁难度通知',
+          difficultyId: 'abyssal',
+        },
+      ],
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
+
+    // Known unlocked rule ID paired with forged locked target ID -> tampered_meta_unlocks!
+    writeSignedV2({
+      lastRunUnlocks: [
+        {
+          id: 'default_starter_echo_eave',
+          kind: 'starter_species',
+          title: '渊蚀兽',
+          detail: '合法规则 ID 偷换未解锁目标',
+          speciesId: 'corrode_abyss',
+        },
+      ],
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
+
+    // Cross-rule reward spoofing (valid unlocked rule ID swapped to a different unlocked target) -> tampered_meta_unlocks!
+    writeSignedV2({
+      lastRunUnlocks: [
+        {
+          id: 'default_starter_echo_eave',
+          kind: 'starter_species',
+          title: '苔蚀兽',
+          detail: '跨规则篡改奖励目标',
+          speciesId: 'corrode_moss',
+        },
+      ],
+    });
+    expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
+
+    // 4. Write-side hygiene in saveMetaProgress:
+    // 4a. Unbounded counters (> 1_000_000_000) are clamped to MAX_BOUNDED_RUN_INT so payload always reloads ok
+    expect(
+      saveMetaProgress(
+        {
+          ...baseMeta,
+          runsCompleted: 5_000_000_000,
+          runsAttempted: 9_000_000_000,
+        },
+        storage,
+        () => 1795920002000,
+      ).ok,
+    ).toBe(true);
+    const loadedClamped = loadMetaSave(storage);
+    expect(loadedClamped.status).toBe('ok');
+    if (loadedClamped.status === 'ok') {
+      expect(loadedClamped.data.runsCompleted).toBe(1_000_000_000);
+      expect(loadedClamped.data.runsAttempted).toBe(1_000_000_000);
+    }
+
+    // 4b. Sanitizing NaN/Infinity/negative counters drops inconsistent lastRunSummary & filters unearned lastRunUnlocks
+    //     so saveMetaProgress NEVER writes an unloadable v2 save!
+    expect(
+      saveMetaProgress(
+        {
+          ...baseMeta,
+          bestFloor: Number.NaN,
+          runsCompleted: Number.POSITIVE_INFINITY,
+          runsAttempted: -5,
+          lastRunSummary: {
+            outcome: 'victory',
+            floorReached: 5,
+            maxFloors: 5,
+            newlyPactedSpeciesIds: ['corrode_abyss'],
+            battlesWon: 7,
+            difficultyId: 'abyssal',
+            deathCause: null,
+          },
+          lastRunUnlocks: [
+            {
+              id: 'default_starter_echo_eave',
+              kind: 'starter_species',
+              title: '檐鸣兽',
+              detail: '合法已解锁',
+              speciesId: 'echo_eave',
+            },
+            {
+              id: 'difficulty_abyssal',
+              kind: 'difficulty',
+              title: '渊夜试炼',
+              detail: '未解锁应被过滤',
+              difficultyId: 'abyssal',
+            },
+          ],
+        },
+        storage,
+        () => 1795920003000,
+      ).ok,
+    ).toBe(true);
+    const loadedSanitized = loadMetaSave(storage);
+    expect(loadedSanitized.status).toBe('ok');
+    if (loadedSanitized.status === 'ok') {
+      expect(loadedSanitized.data.bestFloor).toBe(0);
+      expect(loadedSanitized.data.runsCompleted).toBe(0);
+      expect(loadedSanitized.data.runsAttempted).toBe(0);
+      expect(loadedSanitized.data.lastRunSummary).toBeNull();
+      expect(loadedSanitized.data.lastRunUnlocks.map((u) => u.id)).toEqual([
+        'default_starter_echo_eave',
+      ]);
+    }
+  });
+
+  it('[R1-P1-2] guards non-terminal phases (explore/battle/reward) in settleRunToMeta and commitSettledRunToStorage without clobbering meta or clearing run save', () => {
+    const storage = new MemoryStorage();
+    const priorVictory = buildTerminalState(3100, 'victory', {
+      pactedExtraSpeciesIds: ['corrode_rust'],
+      floor: 5,
+      maxFloors: 5,
+      battlesWon: 6,
+    });
+    const priorCommitted = commitSettledRunToStorage(
+      null,
+      priorVictory,
+      CONTENT_PACK,
+      storage,
+      () => 1795921000000,
+    );
+    expect(priorCommitted.metaWrite).toEqual({ ok: true });
+    const metaRawBefore = storage.getItem(META_STORAGE_KEY)!;
+
+    // Active explore run persisted in nightcodex.run.v1
+    const exploreRun = createRun(3101, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    expect(exploreRun.phase).toBe('explore');
+    expect(saveRunState(exploreRun, storage, () => 1795921100000).ok).toBe(true);
+    const runRawBefore = storage.getItem(RUN_STORAGE_KEY)!;
+
+    const nonTerminalStates: readonly RunState[] = [
+      exploreRun,
+      { ...exploreRun, phase: 'battle' },
+      { ...exploreRun, phase: 'reward' },
+    ];
+
+    for (const activeState of nonTerminalStates) {
+      // settleRunToMeta with existing prevMeta MUST NOT fabricate gameover, increment attempts, or clobber summary/unlocks
+      const settled = settleRunToMeta(priorCommitted.meta, activeState, CONTENT_PACK);
+      expect(settled.runsAttempted).toBe(priorCommitted.meta.runsAttempted);
+      expect(settled.runsCompleted).toBe(priorCommitted.meta.runsCompleted);
+      expect(settled.lastRunSummary).toEqual(priorCommitted.meta.lastRunSummary);
+      expect(settled.lastRunUnlocks).toEqual(priorCommitted.meta.lastRunUnlocks);
+
+      // settleRunToMeta with null prevMeta MUST return default meta (not fabricated gameover with runsAttempted: 1)
+      const settledFromNull = settleRunToMeta(null, activeState, CONTENT_PACK);
+      expect(settledFromNull.runsAttempted).toBe(0);
+      expect(settledFromNull.runsCompleted).toBe(0);
+      expect(settledFromNull.lastRunSummary).toBeNull();
+      expect(settledFromNull.lastRunUnlocks).toEqual([]);
+
+      // commitSettledRunToStorage MUST NOT touch meta slot, MUST NOT clear run slot, and MUST return invalid_phase
+      const commitRes = commitSettledRunToStorage(
+        priorCommitted.meta,
+        activeState,
+        CONTENT_PACK,
+        storage,
+        () => 1795921200000,
+      );
+      expect(commitRes.metaWrite).toEqual({ ok: false, reason: 'invalid_phase' });
+      expect(commitRes.meta.runsAttempted).toBe(priorCommitted.meta.runsAttempted);
+      expect(commitRes.meta.lastRunSummary).toEqual(priorCommitted.meta.lastRunSummary);
+      expect(storage.getItem(META_STORAGE_KEY)).toBe(metaRawBefore);
+      expect(storage.getItem(RUN_STORAGE_KEY)).toBe(runRawBefore);
+    }
+  });
+
+  it('[R1-P2] fixes alreadyCountedAttempt=0 floor, filters unpacted newlyPactedSpeciesIds, clears deathCause on victory, ignores invalid-target rules, and losslessly migrates legacy 24-species v1 saves', () => {
+    const storage = new MemoryStorage();
+
+    // 1. alreadyCountedAttempt: true with prevAttempted === 0 or prevMeta === null still yields runsAttempted >= 1 (loadable!)
+    const lossState = buildTerminalState(4100, 'gameover', {
+      floor: 2,
+      maxFloors: 5,
+      deathCause: 'corrode',
+    });
+    const settledZeroAttempt = settleRunToMeta(
+      { ...createDefaultMetaProgress(), runsCompleted: 0, runsAttempted: 0 },
+      lossState,
+      CONTENT_PACK,
+      { alreadyCountedAttempt: true },
+    );
+    expect(settledZeroAttempt.runsAttempted).toBe(1);
+    expect(saveMetaProgress(settledZeroAttempt, storage, () => 1795922000000).ok).toBe(true);
+    expect(loadMetaSave(storage).status).toBe('ok');
+
+    const settledNullAttempt = settleRunToMeta(null, lossState, CONTENT_PACK, {
+      alreadyCountedAttempt: true,
+    });
+    expect(settledNullAttempt.runsAttempted).toBe(1);
+    expect(saveMetaProgress(settledNullAttempt, storage, () => 1795922001000).ok).toBe(true);
+    expect(loadMetaSave(storage).status).toBe('ok');
+
+    // 2. Unpacted IDs in terminalState.stats.newlyPactedSpeciesIds are filtered out & victory forces deathCause: null
+    const dirtyVictoryBase = buildTerminalState(4101, 'victory', {
+      pactedExtraSpeciesIds: ['corrode_rust'],
+      floor: 5,
+      maxFloors: 5,
+    });
+    const dirtyVictory: RunState = {
+      ...dirtyVictoryBase,
+      stats: {
+        ...dirtyVictoryBase.stats,
+        newlyPactedSpeciesIds: ['corrode_rust', 'seal_edict', 'unpacted_ghost'],
+        deathCause: 'stray_cause',
+      },
+    };
+    const cleanSettled = settleRunToMeta(null, dirtyVictory, CONTENT_PACK);
+    expect(cleanSettled.lastRunSummary?.newlyPactedSpeciesIds).toEqual(['corrode_rust']);
+    expect(cleanSettled.lastRunSummary?.deathCause).toBeNull();
+    expect(saveMetaProgress(cleanSettled, storage, () => 1795922002000).ok).toBe(true);
+    expect(loadMetaSave(storage).status).toBe('ok');
+
+    // 3. Rules with invalid/unknown reward targets are NOT added to unlockedRuleIds and do NOT emit MetaUnlockNotice
+    const invalidTargetRules: readonly UnlockRuleDef[] = [
+      ...DEFAULT_UNLOCK_RULES,
+      {
+        id: 'broken_species_rule',
+        order: 90,
+        reward: { kind: 'starter_species', speciesId: 'nonexistent_species_999' },
+        condition: { kind: 'default' },
+        title: '无效夜兽规则',
+        conditionLabel: '初始解锁',
+      },
+      {
+        id: 'broken_relic_rule',
+        order: 91,
+        reward: { kind: 'starting_relic', relicId: 'nonexistent_relic_999' },
+        condition: { kind: 'reach_floor', floor: 1 },
+        title: '无效遗物规则',
+        conditionLabel: '抵达第 1 层',
+      },
+      {
+        id: 'broken_difficulty_rule',
+        order: 92,
+        reward: { kind: 'difficulty', difficultyId: 'nonexistent_diff_999' },
+        condition: { kind: 'runs_completed', count: 1 },
+        title: '无效难度规则',
+        conditionLabel: '通关 1 次',
+      },
+    ];
+    const packWithBrokenRules: ContentPack = {
+      ...CONTENT_PACK,
+      unlockRules: invalidTargetRules,
+    };
+    const evalBroken = evaluateMetaProgress(
+      { ...createDefaultMetaProgress(packWithBrokenRules), bestFloor: 5, runsCompleted: 1, runsAttempted: 1 },
+      packWithBrokenRules,
+    );
+    expect(evalBroken.unlockedRuleIds).not.toContain('broken_species_rule');
+    expect(evalBroken.unlockedRuleIds).not.toContain('broken_relic_rule');
+    expect(evalBroken.unlockedRuleIds).not.toContain('broken_difficulty_rule');
+
+    const settledBrokenPack = settleRunToMeta(null, dirtyVictoryBase, packWithBrokenRules);
+    const brokenNoticeIds = (settledBrokenPack.lastRunUnlocks ?? []).map((n) => n.id);
+    expect(brokenNoticeIds).not.toContain('broken_species_rule');
+    expect(brokenNoticeIds).not.toContain('broken_relic_rule');
+    expect(brokenNoticeIds).not.toContain('broken_difficulty_rule');
+    expect(saveMetaProgress(settledBrokenPack, storage, () => 1795922003000, { content: packWithBrokenRules }).ok).toBe(true);
+    expect(loadMetaSave(storage, { content: packWithBrokenRules }).status).toBe('ok');
+
+    // 4. Legacy 24-species v1 save lossless v1 -> v2 migration
+    const legacy24Roster = CONTENT_PACK.species.slice(0, 24).map((s) => s.id);
+    const legacy12Pacted = legacy24Roster.slice(0, 12); // 3 corrode, 3 seal, 3 echo, 3 ember!
+    const legacy24Codex = buildCodexFromPacted(
+      legacy12Pacted,
+      {
+        echo_eave: ['affix_keen_edge'],
+        seal_stele: ['affix_stone_shell'],
+      },
+      24,
+    );
+    expect(legacy24Codex.totalSpeciesCount).toBe(24);
+    expect(legacy24Codex.pactedSpeciesCount).toBe(12);
+    expect(legacy24Codex.globalBonusBp).toBe(500);
+
+    storage.setItem(
+      META_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        savedAt: 1795800000000,
+        codex: legacy24Codex,
+        unlockedRelicIds: ['relic_night_lantern', 'relic_moss_gourd'],
+        bestFloor: 5,
+        runsCompleted: 1,
+        runsAttempted: 4,
+      }),
+    );
+
+    const migrated24 = loadMetaSave(storage);
+    expect(migrated24.status).toBe('ok');
+    if (migrated24.status === 'ok') {
+      expect(migrated24.data.schemaVersion).toBe(META_SCHEMA_VERSION);
+      expect(migrated24.data.migratedFromVersion).toBe(1);
+      expect(migrated24.data.codex.totalSpeciesCount).toBe(24);
+      expect(migrated24.data.codex.pactedSpeciesCount).toBe(12);
+      expect(migrated24.data.codex.globalBonusBp).toBe(500);
+      expect(migrated24.data.codex.entries['seal_stele']?.discoveredAffixes).toEqual([
+        'affix_stone_shell',
+      ]);
+      expect(migrated24.data.unlockedRelicIds).toEqual(['relic_night_lantern', 'relic_moss_gourd']);
+      expect(migrated24.data.bestFloor).toBe(5);
+      expect(migrated24.data.runsCompleted).toBe(1);
+      expect(migrated24.data.runsAttempted).toBe(4);
+      // All 4 clan-3 specialists + 2 starting relics (6 & 10) + both difficulties (12 & 1 win) unlocked!
+      expect(migrated24.data.unlockedStarterIds).toContain('corrode_rust');
+      expect(migrated24.data.unlockedStarterIds).toContain('seal_vermilion');
+      expect(migrated24.data.unlockedStarterIds).toContain('echo_well');
+      expect(migrated24.data.unlockedStarterIds).toContain('ember_shrine');
+      expect(migrated24.data.unlockedStartingRelicIds).toEqual([
+        'relic_night_lantern',
+        'relic_vermilion_cord',
+      ]);
+      expect(migrated24.data.unlockedDifficultyIds).toEqual(['standard', 'ashen', 'abyssal']);
+
+      // Re-persisting the migrated 24-species save writes valid v2 that reloads cleanly
+      expect(saveMetaProgress(migrated24.data, storage, () => 1795922004000).ok).toBe(true);
+      const reloaded24 = loadMetaSave(storage);
+      expect(reloaded24.status).toBe('ok');
+      if (reloaded24.status === 'ok') {
+        expect(reloaded24.data.schemaVersion).toBe(META_SCHEMA_VERSION);
+        expect(reloaded24.data.migratedFromVersion).toBeUndefined();
+        expect(reloaded24.data.codex.totalSpeciesCount).toBe(24);
+        expect(reloaded24.data.codex.pactedSpeciesCount).toBe(12);
+      }
+    }
+  });
+});

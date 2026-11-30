@@ -23,6 +23,7 @@ import {
   type RunPhase,
   type RunState,
   type SpeciesDef,
+  type UnlockRuleDef,
 } from '../sim/index';
 import {
   DEFAULT_DIFFICULTIES,
@@ -520,16 +521,87 @@ function isValidMetaUnlockNotice(value: unknown): value is MetaUnlockNotice {
   ) {
     return false;
   }
-  if (speciesId !== undefined && (kind !== 'starter_species' || !isValidNonEmptyId(speciesId))) {
+  if (kind === 'starter_species') {
+    return isValidNonEmptyId(speciesId) && relicId === undefined && difficultyId === undefined;
+  }
+  if (kind === 'starting_relic') {
+    return isValidNonEmptyId(relicId) && speciesId === undefined && difficultyId === undefined;
+  }
+  return isValidNonEmptyId(difficultyId) && speciesId === undefined && relicId === undefined;
+}
+
+function isConsistentHubLastRunSummary(
+  summary: HubLastRunSummary,
+  codex: CodexSnapshot,
+  bestFloor: number,
+  runsCompleted: number,
+  runsAttempted: number,
+  authDifficultySet: ReadonlySet<string>,
+): boolean {
+  if (runsAttempted < 1) {
     return false;
   }
-  if (relicId !== undefined && (kind !== 'starting_relic' || !isValidNonEmptyId(relicId))) {
+  if (summary.outcome === 'victory' && (runsCompleted < 1 || summary.deathCause !== null)) {
     return false;
   }
-  if (difficultyId !== undefined && (kind !== 'difficulty' || !isValidNonEmptyId(difficultyId))) {
+  if (summary.floorReached > bestFloor) {
     return false;
+  }
+  if (!authDifficultySet.has(summary.difficultyId)) {
+    return false;
+  }
+  const entries = codex?.entries;
+  if (entries === null || entries === undefined || typeof entries !== 'object') {
+    return false;
+  }
+  for (const speciesId of summary.newlyPactedSpeciesIds) {
+    const entry = Object.prototype.hasOwnProperty.call(entries, speciesId)
+      ? entries[speciesId]
+      : undefined;
+    if (entry === undefined || safeNonNegInt(entry.pactedCount) < 1) {
+      return false;
+    }
   }
   return true;
+}
+
+function buildUnlockedRuleMap(evaluated: MetaEvaluationResult): ReadonlyMap<string, UnlockRuleDef> {
+  const unlockedIds = new Set(evaluated.unlockedRuleIds);
+  const map = new Map<string, UnlockRuleDef>();
+  for (const item of evaluated.rules) {
+    if (item.unlocked && unlockedIds.has(item.rule.id)) {
+      map.set(item.rule.id, item.rule);
+    }
+  }
+  return map;
+}
+
+function isConsistentMetaUnlockNotice(
+  notice: MetaUnlockNotice,
+  authRuleById: ReadonlyMap<string, UnlockRuleDef>,
+  authStarterSet: ReadonlySet<string>,
+  authRelicSet: ReadonlySet<string>,
+  authDifficultySet: ReadonlySet<string>,
+): boolean {
+  const matchedRule = authRuleById.get(notice.id);
+  if (matchedRule === undefined || matchedRule.reward.kind !== notice.kind) {
+    return false;
+  }
+  if (notice.kind === 'starter_species' && matchedRule.reward.kind === 'starter_species') {
+    return (
+      notice.speciesId === matchedRule.reward.speciesId && authStarterSet.has(notice.speciesId)
+    );
+  }
+  if (notice.kind === 'starting_relic' && matchedRule.reward.kind === 'starting_relic') {
+    return notice.relicId === matchedRule.reward.relicId && authRelicSet.has(notice.relicId);
+  }
+  if (notice.kind === 'difficulty' && matchedRule.reward.kind === 'difficulty') {
+    return (
+      notice.difficultyId === matchedRule.reward.difficultyId &&
+      authDifficultySet.has(notice.difficultyId)
+    );
+  }
+  return false;
 }
 
 function isValidMetaUnlockNotices(value: unknown): value is readonly MetaUnlockNotice[] {
@@ -2012,8 +2084,11 @@ export function saveMetaProgress(
     }
   }
   const bestFloor = Math.min(1000, safeNonNegInt(meta.bestFloor));
-  const runsCompleted = safeNonNegInt(meta.runsCompleted);
-  const runsAttempted = Math.max(runsCompleted, safeNonNegInt(meta.runsAttempted));
+  const runsCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(meta.runsCompleted));
+  const runsAttempted = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    Math.max(runsCompleted, safeNonNegInt(meta.runsAttempted)),
+  );
 
   const sanitizedForEval: MetaProgress = {
     codex: meta.codex,
@@ -2026,6 +2101,7 @@ export function saveMetaProgress(
   const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
   const unlockedStartingRelicSet = new Set(evaluated.unlockedStartingRelicIds);
   const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
+  const unlockedRuleById = buildUnlockedRuleMap(evaluated);
   const defaultStarters = resolveDefaultStarterSpeciesIds(pack);
 
   const selectedStarterIds = normalizeSelectedStartersForSave(
@@ -2049,13 +2125,41 @@ export function saveMetaProgress(
   const lastRunSummary =
     meta.lastRunSummary !== undefined &&
     meta.lastRunSummary !== null &&
-    isValidHubLastRunSummary(meta.lastRunSummary)
+    isValidHubLastRunSummary(meta.lastRunSummary) &&
+    isConsistentHubLastRunSummary(
+      meta.lastRunSummary,
+      meta.codex,
+      bestFloor,
+      runsCompleted,
+      runsAttempted,
+      unlockedDifficultySet,
+    )
       ? cloneHubLastRunSummary(meta.lastRunSummary)
       : null;
-  const lastRunUnlocks =
-    meta.lastRunUnlocks !== undefined && isValidMetaUnlockNotices(meta.lastRunUnlocks)
-      ? cloneMetaUnlockNotices(meta.lastRunUnlocks)
-      : [];
+
+  const filteredUnlocks: MetaUnlockNotice[] = [];
+  if (Array.isArray(meta.lastRunUnlocks)) {
+    const seenNoticeIds = new Set<string>();
+    for (const notice of meta.lastRunUnlocks) {
+      if (
+        filteredUnlocks.length >= MAX_META_UNLOCK_NOTICES ||
+        !isValidMetaUnlockNotice(notice) ||
+        seenNoticeIds.has(notice.id) ||
+        !isConsistentMetaUnlockNotice(
+          notice,
+          unlockedRuleById,
+          unlockedStarterSet,
+          unlockedStartingRelicSet,
+          unlockedDifficultySet,
+        )
+      ) {
+        continue;
+      }
+      seenNoticeIds.add(notice.id);
+      filteredUnlocks.push(notice);
+    }
+  }
+  const lastRunUnlocks = cloneMetaUnlockNotices(filteredUnlocks);
 
   try {
     const hashBody: MetaHashInput = {
@@ -2299,6 +2403,7 @@ export function loadMetaSave(
   const authRelicSet = new Set(authoritative.unlockedStartingRelicIds);
   const authDifficultySet = new Set(authoritative.unlockedDifficultyIds);
   const authRuleSet = new Set(authoritative.unlockedRuleIds);
+  const authRuleById = buildUnlockedRuleMap(authoritative);
 
   const hasForgedUnlock =
     unlockedStarterIds.some((id) => !authStarterSet.has(id)) ||
@@ -2307,7 +2412,26 @@ export function loadMetaSave(
     unlockedRuleIds.some((id) => !authRuleSet.has(id)) ||
     selectedStarterIds.some((id) => !authStarterSet.has(id)) ||
     (selectedStartingRelicId !== null && !authRelicSet.has(selectedStartingRelicId)) ||
-    !authDifficultySet.has(selectedDifficultyId);
+    !authDifficultySet.has(selectedDifficultyId) ||
+    (lastRunSummary !== null &&
+      !isConsistentHubLastRunSummary(
+        lastRunSummary,
+        codex,
+        bestFloor,
+        runsCompleted,
+        runsAttempted,
+        authDifficultySet,
+      )) ||
+    lastRunUnlocks.some(
+      (notice) =>
+        !isConsistentMetaUnlockNotice(
+          notice,
+          authRuleById,
+          authStarterSet,
+          authRelicSet,
+          authDifficultySet,
+        ),
+    );
 
   if (hasForgedUnlock) {
     return { status: 'corrupted', reason: 'tampered_meta_unlocks' };
@@ -2366,6 +2490,13 @@ export function commitSettledRunToStorage(
   now?: () => number,
   options?: { readonly alreadyCountedAttempt?: boolean },
 ): CommitSettledRunResult {
+  if (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover') {
+    const normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, content, options);
+    return {
+      meta: normalizedPrevMeta,
+      metaWrite: { ok: false, reason: 'invalid_phase' },
+    };
+  }
   const settled = settleRunToMeta(prevMeta, terminalState, content, options);
   const metaWrite = saveMetaProgress(settled, storage, now, { content });
   clearRunSave(storage);
