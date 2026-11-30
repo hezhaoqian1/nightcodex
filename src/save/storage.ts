@@ -994,6 +994,18 @@ function isValidPactFactors(value: unknown): value is PactFactors {
   ) {
     return false;
   }
+  if (breakdown['bonusBp'] !== undefined) {
+    const bonusBp = breakdown['bonusBp'];
+    if (
+      typeof bonusBp !== 'number' ||
+      !Number.isInteger(bonusBp) ||
+      bonusBp === 0 ||
+      bonusBp < -MAX_PACT_BONUS_BP_SAVE ||
+      bonusBp > MAX_PACT_BONUS_BP_SAVE
+    ) {
+      return false;
+    }
+  }
   const bondCondition = value['bondCondition'];
   if (bondCondition !== null) {
     if (
@@ -2483,6 +2495,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
     const validatedRelics = relics as readonly { readonly id: string; readonly active: boolean }[];
     const expectedPactBonusBp = computeExpectedPactBonusBp(validatedRelics, activeBattleMember);
+    if (
+      pactFactors.breakdown.bonusBp !== undefined &&
+      pactFactors.breakdown.bonusBp !== expectedPactBonusBp
+    ) {
+      return false;
+    }
     const rawExpectedChanceBp =
       pactFactors.breakdown.baseBp +
       pactFactors.breakdown.weaknessBp +
