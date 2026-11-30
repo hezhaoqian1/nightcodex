@@ -273,6 +273,10 @@ function makeJadeGradient(ctx: CanvasRenderingContext2D, topY: number, botY: num
 const WARM_IVORY_FLASH = '#FFF6DF';
 const DASH_EMPTY: number[] = [];
 const SCRATCH_DASH_PAIR: [number, number] = [3, 2];
+const SCRATCH_ELEMENT_EMBLEM_OPTS: { color: string; lineWidth: number } = {
+  color: PALETTE.textPrimary,
+  lineWidth: 1.5,
+};
 
 function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number): CanvasGradient {
   const key = `flash:${Math.round(r * 2)}`;
@@ -402,10 +406,9 @@ function drawElementMineralMark(
   }
 
   // Single source of truth: reuse canonical 1-bit WuXing emblems from ./emblems.
-  drawElementEmblem(ctx, element, cx, cy, Math.max(6, scale * 2.15), {
-    color,
-    lineWidth: Math.max(1.15, m.fineStroke * 1.05),
-  });
+  SCRATCH_ELEMENT_EMBLEM_OPTS.color = color;
+  SCRATCH_ELEMENT_EMBLEM_OPTS.lineWidth = Math.max(1.15, m.fineStroke * 1.05);
+  drawElementEmblem(ctx, element, cx, cy, Math.max(6, scale * 2.15), SCRATCH_ELEMENT_EMBLEM_OPTS);
 }
 
 function drawFloatingRune(

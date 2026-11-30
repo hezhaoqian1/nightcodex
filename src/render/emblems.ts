@@ -29,12 +29,8 @@ export interface EmblemOptions {
 
 export type StatusGlyphKind = 'shield' | 'weakness' | 'hostility' | 'charge' | 'ally' | 'foe';
 
-interface DrawMetrics {
-  readonly r: number;
-  readonly lw: number;
-  readonly primary: string;
-  readonly monochrome: boolean;
-}
+const EMPTY_LINE_DASH: number[] = [];
+const SIGN_PAIR = [-1, 1] as const;
 
 const ROOM_MARKER_COLORS: Readonly<Record<Exclude<RoomMarker, 'none'>, string>> = {
   entrance: PALETTE.textPrimary,
@@ -85,39 +81,22 @@ function resolveLineWidth(size: number, options?: EmblemOptions): number {
   return Math.max(1.5, size * 0.095);
 }
 
-function withEmblemContext(
+function setupEmblemContext(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
-  size: number,
-  defaultColor: string,
-  options: EmblemOptions | undefined,
-  draw: (metrics: DrawMetrics) => void,
+  primary: string,
+  lw: number,
 ): void {
-  if (!isDrawable(cx, cy, size)) {
-    return;
-  }
-
-  const monochrome = options?.monochrome === true;
-  const primary = resolvePrimaryColor(defaultColor, options);
-  const lw = resolveLineWidth(size, options);
-  const r = size * 0.42;
-
-  ctx.save();
-  try {
-    ctx.translate(cx, cy);
-    ctx.strokeStyle = primary;
-    ctx.fillStyle = primary;
-    ctx.lineWidth = lw;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'miter';
-    ctx.miterLimit = 2.6;
-    if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash([]);
-    }
-    draw({ r, lw, primary, monochrome });
-  } finally {
-    ctx.restore();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = primary;
+  ctx.fillStyle = primary;
+  ctx.lineWidth = lw;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'miter';
+  ctx.miterLimit = 2.6;
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash(EMPTY_LINE_DASH);
   }
 }
 
@@ -146,9 +125,17 @@ export function drawClanEmblem(
   size: number,
   options?: EmblemOptions,
 ): void {
+  if (!isDrawable(cx, cy, size)) {
+    return;
+  }
   const defaultColor = CLAN_COLORS[clan] ?? PALETTE.textPrimary;
+  const primary = resolvePrimaryColor(defaultColor, options);
+  const lw = resolveLineWidth(size, options);
+  const r = size * 0.42;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+  ctx.save();
+  try {
+    setupEmblemContext(ctx, cx, cy, primary, lw);
     switch (clan) {
       case 'corrode': {
         // Split opposing crescent arcs with a wide erosion cleft on the right
@@ -202,7 +189,7 @@ export function drawClanEmblem(
         ctx.lineWidth = Math.max(1.2, lw * 0.85);
 
         if (isSmall) {
-          for (const dir of [-1, 1] as const) {
+          for (const dir of SIGN_PAIR) {
             ctx.beginPath();
             ctx.moveTo(dir * tabX, -tabHalfH);
             ctx.lineTo(dir * tabX, tabHalfH);
@@ -211,7 +198,7 @@ export function drawClanEmblem(
         } else {
           const notchOut = 1.04 * r;
           const notchY = 0.18 * r;
-          for (const dir of [-1, 1] as const) {
+          for (const dir of SIGN_PAIR) {
             ctx.beginPath();
             ctx.moveTo(dir * tabX, -tabHalfH);
             ctx.lineTo(dir * tabX, -notchY);
@@ -306,7 +293,9 @@ export function drawClanEmblem(
       default:
         assertNever(clan);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }
 
 /**
@@ -320,9 +309,17 @@ export function drawElementEmblem(
   size: number,
   options?: EmblemOptions,
 ): void {
+  if (!isDrawable(cx, cy, size)) {
+    return;
+  }
   const defaultColor = ELEMENT_COLORS[element] ?? PALETTE.textPrimary;
+  const primary = resolvePrimaryColor(defaultColor, options);
+  const lw = resolveLineWidth(size, options);
+  const r = size * 0.42;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+  ctx.save();
+  try {
+    setupEmblemContext(ctx, cx, cy, primary, lw);
     switch (element) {
       case 'metal': {
         // Sharp faceted vertical blade-diamond with crisp cross-guard notch.
@@ -555,7 +552,9 @@ export function drawElementEmblem(
       default:
         assertNever(element);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }
 
 /**
@@ -570,13 +569,19 @@ export function drawRoomMarker(
   size: number,
   options?: EmblemOptions,
 ): void {
-  if (marker === 'none') {
+  if (marker === 'none' || !isDrawable(cx, cy, size)) {
     return;
   }
 
   const defaultColor = ROOM_MARKER_COLORS[marker] ?? PALETTE.textPrimary;
+  const monochrome = options?.monochrome === true;
+  const primary = resolvePrimaryColor(defaultColor, options);
+  const lw = resolveLineWidth(size, options);
+  const r = size * 0.42;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw, primary, monochrome }) => {
+  ctx.save();
+  try {
+    setupEmblemContext(ctx, cx, cy, primary, lw);
     switch (marker) {
       case 'entrance': {
         // Square-lintel Eastern stone gate (distinct from curved exit stair arch even at 12px).
@@ -735,7 +740,9 @@ export function drawRoomMarker(
       default:
         assertNever(marker);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }
 
 /**
@@ -750,9 +757,17 @@ export function drawStatusGlyph(
   size: number,
   options?: EmblemOptions,
 ): void {
+  if (!isDrawable(cx, cy, size)) {
+    return;
+  }
   const defaultColor = STATUS_GLYPH_COLORS[kind] ?? PALETTE.textPrimary;
+  const primary = resolvePrimaryColor(defaultColor, options);
+  const lw = resolveLineWidth(size, options);
+  const r = size * 0.42;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+  ctx.save();
+  try {
+    setupEmblemContext(ctx, cx, cy, primary, lw);
     switch (kind) {
       case 'shield': {
         // Hexagonal jade ward buckler with vertical central rib.
@@ -869,7 +884,9 @@ export function drawStatusGlyph(
       default:
         assertNever(kind);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }
 
 const RELIC_CATEGORY_COLORS: Readonly<Record<RelicCategory, string>> = {
@@ -890,9 +907,17 @@ export function drawRelicCategoryEmblem(
   size: number,
   options?: EmblemOptions,
 ): void {
+  if (!isDrawable(cx, cy, size)) {
+    return;
+  }
   const defaultColor = RELIC_CATEGORY_COLORS[category] ?? PALETTE.textPrimary;
+  const primary = resolvePrimaryColor(defaultColor, options);
+  const lw = resolveLineWidth(size, options);
+  const r = size * 0.42;
 
-  withEmblemContext(ctx, cx, cy, size, defaultColor, options, ({ r, lw }) => {
+  ctx.save();
+  try {
+    setupEmblemContext(ctx, cx, cy, primary, lw);
     switch (category) {
       case 'combat': {
         // Upright carved ritual blade with crossguard (1-bit clear weapon silhouette, never mistaken for "×")
@@ -960,5 +985,7 @@ export function drawRelicCategoryEmblem(
       default:
         assertNever(category);
     }
-  });
+  } finally {
+    ctx.restore();
+  }
 }

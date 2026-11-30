@@ -76,6 +76,9 @@ const EMPTY_LINE_DASH: number[] = [];
 /** Reusable mutable lantern anchor scratch record (consumed synchronously by callers). */
 const SCRATCH_LANTERN_ANCHOR: MutableAnchor2D = { x: 0, y: 0 };
 
+/** Reusable mutable room marker emblem options (consumed synchronously by drawRoomMarker). */
+const SCRATCH_ROOM_MARKER_OPTS: { lineWidth: number } = { lineWidth: 1.7 };
+
 /** Reusable mutable TileRenderInput scratch record for synchronous single-tile draw passes. */
 const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
   gridX: 0,
@@ -691,9 +694,8 @@ function drawFloorRoomSeal(
 
   // Centered shared room emblem (omit color override so multi-tone emblems like boss keep their amber core).
   ctx.save();
-  drawRoomMarker(ctx, tile.marker, cx, cy, size * 0.48, {
-    lineWidth: Math.max(1.35, 1.7 * scale),
-  });
+  SCRATCH_ROOM_MARKER_OPTS.lineWidth = Math.max(1.35, 1.7 * scale);
+  drawRoomMarker(ctx, tile.marker, cx, cy, size * 0.48, SCRATCH_ROOM_MARKER_OPTS);
   ctx.restore();
 }
 
