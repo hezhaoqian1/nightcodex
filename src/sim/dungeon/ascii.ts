@@ -9,6 +9,7 @@
  * - `!` unclaimed relic shrine
  * - `$` unopened treasure vault
  * - `>` stairs descending to the next floor
+ * - `&` unused blood-pact altar
  * - `^` active visible corridor trap
  * - `#` visible wall
  * - `.` visible room floor
@@ -19,6 +20,7 @@
  */
 
 import type {
+  AltarNode,
   DungeonFloor,
   EncounterNode,
   ShrineNode,
@@ -82,6 +84,28 @@ export function renderDungeonAscii(
     }
   }
 
+  let altarAt: Array<AltarNode | undefined> | null = null;
+  if (Array.isArray(floor.altars) && floor.altars.length > 0) {
+    altarAt = new Array<AltarNode | undefined>(width * height);
+    for (const altar of floor.altars) {
+      if (
+        altar !== undefined &&
+        altar !== null &&
+        !altar.used &&
+        altar.pos !== undefined &&
+        altar.pos !== null &&
+        Number.isInteger(altar.pos.x) &&
+        Number.isInteger(altar.pos.y) &&
+        altar.pos.x >= 0 &&
+        altar.pos.x < width &&
+        altar.pos.y >= 0 &&
+        altar.pos.y < height
+      ) {
+        altarAt[altar.pos.y * width + altar.pos.x] = altar;
+      }
+    }
+  }
+
   let trapAt: Array<TrapNode | undefined> | null = null;
   if (floor.traps !== undefined && floor.traps.length > 0) {
     trapAt = new Array<TrapNode | undefined>(width * height);
@@ -141,6 +165,10 @@ export function renderDungeonAscii(
           row += '>';
           continue;
         }
+        if (altarAt !== null && altarAt[idx] !== undefined) {
+          row += '&';
+          continue;
+        }
         if (trapAt !== null && trapAt[idx] !== undefined) {
           row += '^';
           continue;
@@ -161,6 +189,8 @@ export function renderDungeonAscii(
           row += '$';
         } else if (tile === 'stairs_down') {
           row += '>';
+        } else if (altarAt !== null && altarAt[idx] !== undefined) {
+          row += '&';
         } else if (trapAt !== null && trapAt[idx] !== undefined) {
           row += '^';
         } else if (tile === 'wall') {

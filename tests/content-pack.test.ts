@@ -742,7 +742,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         .sort();
     expect(elitesOnFloor(1)).toEqual(['corrode_rust', 'echo_knell', 'seal_inscribe']);
     expect(elitesOnFloor(2)).toEqual(['echo_sheng', 'seal_rime', 'seal_script']);
-    expect(elitesOnFloor(3)).toEqual(['corrode_fume', 'echo_chime', 'echo_torch', 'seal_brand', 'seal_rime', 'seal_script']);
+    expect(elitesOnFloor(3)).toEqual(['corrode_fume', 'echo_chime', 'echo_tide', 'echo_torch', 'ember_kiln', 'seal_brand', 'seal_rime', 'seal_script']);
     expect(elitesOnFloor(4)).toEqual(['corrode_ruin', 'ember_locust', 'seal_brand', 'seal_edict']);
     expect(elitesOnFloor(5)).toEqual(['corrode_abyss', 'corrode_fume', 'ember_brazier', 'seal_edict']);
 
@@ -2637,15 +2637,15 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   // Batch 5C-2 Encounters Expansion (65 -> 80) Live ContentPack Invariants
   // =========================================================================
   it('projects all 15 Batch 5C-2 encounters into live CONTENT_PACK with 100% reachability, exact weight parity, and <= 50 slot weights', () => {
-    expect(CODEX_DATASET.encounters).toHaveLength(80);
-    const batch5c2 = CODEX_DATASET.encounters.slice(65);
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(80);
+    const batch5c2 = CODEX_DATASET.encounters.slice(65, 80);
     expect(batch5c2).toHaveLength(15);
 
     // 1. 100% live reachability: every single one of the 15 new encounter IDs appears in CONTENT_PACK.encounters
     const liveEncounterIds = new Set(CONTENT_PACK.encounters.map((e) => e.encounterId));
     const unreachable5c2 = batch5c2.filter((enc) => !liveEncounterIds.has(enc.id)).map((enc) => enc.id);
     expect(unreachable5c2, 'All 15 Batch 5C-2 encounters must be live-reachable in CONTENT_PACK.encounters').toEqual([]);
-    expect(liveEncounterIds.size, 'All 80 authored encounters must be live-reachable in CONTENT_PACK.encounters').toBe(80);
+    expect(liveEncounterIds.size, 'All authored encounters must be live-reachable in CONTENT_PACK.encounters').toBe(CODEX_DATASET.encounters.length);
 
     // 2. Exact authored-weight proportionality across ALL (floorMin, floorMax, tier) buckets + <= 50 slot weights for all 15 new Batch 5C-2 encounters
     const batch5c2Ids = new Set(batch5c2.map((e) => e.id));
@@ -2683,6 +2683,80 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         .map((e) => e.encounterId),
     );
     expect(liveF2CommonEncIds.size).toBeGreaterThanOrEqual(16);
+  });
+
+  // =========================================================================
+  // Batch 5D-2 Encounters Expansion (80 -> 96) Live ContentPack Invariants
+  // =========================================================================
+  it('projects all 16 Batch 5D-2 encounters into live CONTENT_PACK with independent lead slots, 96/96 reachability, exact weight parity, and <= 50 slot weights', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(96);
+    const batch5d2 = CODEX_DATASET.encounters.slice(80);
+    expect(batch5d2).toHaveLength(16);
+
+    // 1. 100% live reachability & independent lead-species primary slot ownership (zero collision with base 80)
+    const liveEncounterIds = new Set(CONTENT_PACK.encounters.map((e) => e.encounterId));
+    const unreachable5d2 = batch5d2.filter((enc) => !liveEncounterIds.has(enc.id)).map((enc) => enc.id);
+    expect(unreachable5d2, 'All 16 Batch 5D-2 encounters must be live-reachable in CONTENT_PACK.encounters').toEqual([]);
+    expect(liveEncounterIds.size, 'All 96 authored encounters must be live-reachable in CONTENT_PACK.encounters').toBe(96);
+
+    const missingLeadSlots: string[] = [];
+    for (const enc of batch5d2) {
+      const expectedTier = enc.kind === 'normal' ? 'common' : enc.kind;
+      const leadSlot = CONTENT_PACK.encounters.find(
+        (entry) =>
+          entry.floorMin === enc.floorMin &&
+          entry.floorMax === enc.floorMax &&
+          entry.tier === expectedTier &&
+          entry.speciesId === enc.enemies[0]!.speciesId &&
+          entry.encounterId === enc.id,
+      );
+      if (leadSlot === undefined) {
+        missingLeadSlots.push(`${enc.id}(F${String(enc.floorMin)}..${String(enc.floorMax)} ${expectedTier} ${enc.enemies[0]!.speciesId})`);
+      }
+    }
+    expect(missingLeadSlots, 'All 16 Batch 5D-2 encounters must own an independent leadSpeciesId slot in CONTENT_PACK.encounters').toEqual([]);
+
+    // 2. All 16 new encounter slots <= 50, full pack <= 200, and exact bucket authored-weight proportionality
+    const batch5d2Ids = new Set(batch5d2.map((e) => e.id));
+    const authoredById = new Map(CODEX_DATASET.encounters.map((e) => [e.id, e]));
+    const bucketSums = new Map<string, Map<string, number>>();
+    for (const entry of CONTENT_PACK.encounters) {
+      expect(entry.weight, `${entry.encounterId ?? entry.speciesId} slot weight must stay <= 200`).toBeLessThanOrEqual(200);
+      if (entry.encounterId !== undefined && batch5d2Ids.has(entry.encounterId)) {
+        expect(entry.weight, `Batch 5D-2 ${entry.encounterId} slot weight must stay <= 50`).toBeLessThanOrEqual(50);
+      }
+      const bucketKey = `${String(entry.floorMin)}|${String(entry.floorMax)}|${entry.tier}`;
+      const encId = entry.encounterId ?? entry.speciesId;
+      const encMap = bucketSums.get(bucketKey) ?? new Map<string, number>();
+      encMap.set(encId, (encMap.get(encId) ?? 0) + entry.weight);
+      bucketSums.set(bucketKey, encMap);
+    }
+    for (const [bucketKey, encMap] of bucketSums.entries()) {
+      const rows = [...encMap.entries()].map(([encId, totalW]) => ({
+        encId,
+        totalW,
+        authoredW: authoredById.get(encId)!.weight,
+      }));
+      const ref = rows[0]!;
+      for (const row of rows) {
+        expect(
+          row.totalW * ref.authoredW,
+          `Bucket ${bucketKey}: ${row.encId} (${String(row.totalW)}/${String(row.authoredW)}) must match ${ref.encId} (${String(ref.totalW)}/${String(ref.authoredW)})`,
+        ).toBe(ref.totalW * row.authoredW);
+      }
+    }
+
+    // 3. Expanded per-floor common pools (F2>=21, F3>=24, F4>=25, F5>=18) & 4-clan Floor 3 elite pool
+    const liveCommonCount = (floor: number): number =>
+      new Set(
+        CONTENT_PACK.encounters
+          .filter((e) => e.floorMin <= floor && floor <= e.floorMax && e.tier === 'common')
+          .map((e) => e.encounterId),
+      ).size;
+    expect(liveCommonCount(2)).toBeGreaterThanOrEqual(21);
+    expect(liveCommonCount(3)).toBeGreaterThanOrEqual(24);
+    expect(liveCommonCount(4)).toBeGreaterThanOrEqual(25);
+    expect(liveCommonCount(5)).toBeGreaterThanOrEqual(18);
   });
 
   it('prevents R12 P0-1 live CONTENT_PACK.encounters spawn-weight siphoning across Floors 1-5', () => {
@@ -2877,8 +2951,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       parityDoc.includes(`${String(affixCount)} 词条`),
       `docs/PARITY.md must cite current ${String(affixCount)} 词条 count`,
     ).toBe(true);
-    // §3 and §5 must not contradict §1 with stale pre-5C counts or hashes
+    // §3 and §5 must not contradict §1 with stale pre-5D counts or hashes
     expect(parityDoc, 'docs/PARITY.md must not retain stale 65 遭遇 references').not.toContain('65 遭遇');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 80 遭遇 references').not.toContain('80 遭遇');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 60 遗物 references').not.toContain('60 遗物');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 60 词条 references').not.toContain('60 词条');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 651/651 Part 1 frame counts').not.toContain('651/651');
@@ -2887,11 +2962,18 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale e224fa78c6245511 Part 1 hash').not.toContain('e224fa78c6245511');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 819/819 Part 1 frame counts').not.toContain('819/819');
     expect(parityDoc, 'docs/PARITY.md must not retain stale caf35e98348cecd7 Part 1 hash').not.toContain('caf35e98348cecd7');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 587/587 Part 1 frame counts').not.toContain('587/587');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 7c183319ca9b4119 Part 1 hash').not.toContain('7c183319ca9b4119');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
-      unlocksDoc.includes('65 遭遇（初始校准基线') || unlocksDoc.includes(`${String(encCount)} 遭遇`),
-      'docs/UNLOCKS.md must either sync to current encounter count or explicitly mark 65-encounter calibration as historical baseline',
+      unlocksDoc.includes(`${String(encCount)} 遭遇`),
+      `docs/UNLOCKS.md must sync current ${String(encCount)} 遭遇 count`,
+    ).toBe(true);
+    const codexDocSync = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(
+      codexDocSync.includes(`${String(encCount)} 遭遇`) && codexDocSync.includes(`${String(encCount)} 组遭遇`),
+      `docs/CODEX.md header and §6 must sync current ${String(encCount)} 遭遇 count`,
     ).toBe(true);
   });
 
@@ -2947,8 +3029,15 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   it('prevents R17 P1-7 & P2-8 docs/CODEX.md §6 budget/stat/copy drift and docs/BALANCE.md relic name typos', () => {
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codexDoc, 'CODEX.md §5.2 must reflect min startingShield 4 (echo_chime)').toContain('startingShield: 4~26');
+    expect(codexDoc, 'CODEX.md §5.2 must reflect min zero-cost active damage 6 (echo_surge/corrode_scree)').toContain('常规无耗技伤害：`6 ~ 18`');
     expect(codexDoc, 'CODEX.md §5.2 must include echo_rustle 5 × 2 on_enter shock').toContain('5 × 2');
     expect(codexDoc, 'CODEX.md §10.1 relic_bronze_plectrum must cite current +7% relic_jade_peg').toContain('`残弦玉轸`（`+7%`）');
+    expect(codexDoc, 'CODEX.md §7 seal_rime_ward must use canonical 友全体 target label').toContain('| `seal_rime_ward` | 霜箓护阵 | 水 | `active` | 友全体 |');
+    const stoneMirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_stone_mirror')!;
+    const stoneMirrorPct = Math.round(Math.abs(1 - stoneMirror.drawback.value) * 100);
+    expect(codexDoc, 'CODEX.md §10.1 relic_stone_mirror must match live max_hp_mult drawback').toContain(
+      `| \`relic_stone_mirror\` | 青石护镜 | 地牢 | 普通 | 承受伤害 \`-6%\` | 最大气血 \`-${String(stoneMirrorPct)}%\` |`,
+    );
 
     // Automated scan of ALL 48 species rows in CODEX.md §6: hp/atk/def/spd/budget/shield & zero English HP/ATK/DEF/SPD abbreviations
     const sec6Start = codexDoc.indexOf('## 六、');

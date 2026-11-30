@@ -1459,7 +1459,7 @@ function findSpawnRoomProtectedTile(
  *   1. Walls and stairs tiles, valid `spawn` room centers (falling back to
  *      `playerPos` only when no valid `spawn` room exists), `stairsPos`, every
  *      unresolved `'idle'` `encounter`, and every `shrine`, `sanctuary`, `vault`,
- *      and active (untriggered, undisarmed) `trap` tile.
+ *      `altar`, and active (untriggered, undisarmed) `trap` tile.
  *   2. Both dry-tile graph connectivity (`G \ floodedTiles`) and simultaneously
  *      dry+trap-free connectivity (`G \ (activeTraps ∪ floodedTiles)`), so unique
  *      hazard-free bottlenecks are never flooded and active traps are never marooned.
@@ -1527,6 +1527,18 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   }
   for (const vault of floor.vaults ?? []) {
     markProtectedPoint(protectedMask, width, height, vault.pos);
+  }
+  if (Array.isArray(floor.altars)) {
+    for (const altar of floor.altars) {
+      if (
+        altar !== undefined &&
+        altar !== null &&
+        altar.pos !== undefined &&
+        altar.pos !== null
+      ) {
+        markProtectedPoint(protectedMask, width, height, altar.pos);
+      }
+    }
   }
   for (const trap of floor.traps ?? []) {
     if (!trap.triggered && !trap.disarmed) {
