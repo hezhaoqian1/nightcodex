@@ -945,10 +945,11 @@ let cachedPreviewBaseCampView: BaseCampView | null = null;
 
 /**
  * Frozen static showcase for `?preview=base_camp`:
+ * - Projects through authoritative M3 `buildLiveBaseCampView` (12-starter / 5-relic / 3-difficulty table)
  * - Post-run harvest from floor 3/5 (7 battles won, 3 relics)
- * - 2 newly-bound beasts (`echo_knell` 钟鸣兽 + `seal_stele` 碑印兽) for card reveal
- * - 2 golden lacquer `"叮"` unlock notices
- * - 6 unlocked starters (3 selected in squad) and 42 locked species with exact missing conditions
+ * - 2 newly-bound beasts (`corrode_rust` 锈蚀兽 + `seal_stele` 碑印兽) for card reveal
+ * - 2 real M3 golden lacquer `"叮"` unlock notices (`碑印兽` starter + `夜巡竹灯` starting relic)
+ * - 5 unlocked starters (3 selected in squad) and 7 locked starters with exact missing conditions
  */
 export function createPreviewBaseCampView(): BaseCampView {
   if (cachedPreviewBaseCampView !== null) {
@@ -960,8 +961,8 @@ export function createPreviewBaseCampView(): BaseCampView {
     'echo_eave',
     'corrode_moss',
     'ember_candle',
+    'corrode_salt',
     'corrode_rust',
-    'echo_knell',
     'seal_stele',
   ] as const;
   const seenOnlyIds = ['seal_vermilion', 'corrode_abyss'] as const;
@@ -994,7 +995,10 @@ export function createPreviewBaseCampView(): BaseCampView {
   }
 
   const codexBoundAfter = boundIds.length;
-  const globalBonusBp = Math.min(1000, Math.floor((codexBoundAfter * 1000) / Math.max(1, totalSpecies)));
+  const globalBonusBp = Math.min(
+    1000,
+    Math.floor((codexBoundAfter * 1000) / Math.max(1, totalSpecies)),
+  );
 
   const previewMeta: MetaProgress = {
     codex: {
@@ -1003,72 +1007,44 @@ export function createPreviewBaseCampView(): BaseCampView {
       totalSpeciesCount: totalSpecies,
       globalBonusBp,
     },
-    unlockedRelicIds: ['relic_moon_lantern', 'relic_jade_bell', 'relic_ruin_seal'],
+    unlockedRelicIds: ['relic_night_lantern', 'relic_moon_lantern', 'relic_jade_bell'],
     bestFloor: 3,
     runsCompleted: 1,
     runsAttempted: 4,
-  };
-
-  const previewLastRun: BaseCampLastRunView = {
-    outcome: 'defeat',
-    floorReached: 3,
-    maxFloor: 5,
-    battlesWon: 7,
-    relicsCollected: 3,
-    newlyBoundBeasts: [
+    selectedStarterIds: [...DEFAULT_BASE_CAMP_STARTERS],
+    selectedStartingRelicId: null,
+    selectedDifficultyId: 'standard',
+    lastRunSummary: {
+      outcome: 'gameover',
+      floorReached: 3,
+      maxFloors: 5,
+      battlesWon: 7,
+      newlyPactedSpeciesIds: ['corrode_rust', 'seal_stele'],
+      difficultyId: 'standard',
+      deathCause: null,
+    },
+    lastRunUnlocks: [
       {
-        speciesId: 'echo_knell',
-        name: '钟鸣兽',
-        clan: 'echo',
-        element: 'metal',
-      },
-      {
+        id: 'starter_seal_stele',
+        kind: 'starter_species',
+        title: '碑印兽',
+        detail: '刻印族·土·普通：开场 22 点厚盾与回合末续盾，补齐四族开局防线选择。',
         speciesId: 'seal_stele',
-        name: '碑印兽',
-        clan: 'seal',
-        element: 'earth',
-      },
-    ],
-    codexBoundBefore: 4,
-    codexBoundAfter,
-    codexTotal: totalSpecies,
-    bonusPctAfter: Math.floor(globalBonusBp / 10) / 10,
-    bonusDeltaLabel: '+0.4%',
-    unlockNotices: [
-      {
-        id: 'preview_unlock_starter_echo_knell',
-        kind: 'starter',
-        title: '✦ 解锁可出战夜兽「钟鸣兽」',
-        detail: '已纳入据点可选名录，本局即可编入出征阵容',
-        speciesId: 'echo_knell',
       },
       {
-        id: 'preview_unlock_resonance_1_2',
-        kind: 'resonance',
-        title: '✦ 兽谱共鸣突破 +1.2%',
-        detail: `兽谱 4/${totalSpecies} → ${codexBoundAfter}/${totalSpecies}（+0.4%），下局全员开局属性永久增强`,
+        id: 'relic_start_night_lantern',
+        kind: 'starting_relic',
+        title: '夜巡竹灯',
+        detail: '开局遗物（普通·地牢）：探索视野 +1、撤退敌意增幅减半，入战初始敌意 +5。',
+        relicId: 'relic_night_lantern',
       },
     ],
   };
 
-  const previewEval = evaluateMetaProgress(previewMeta, CONTENT_PACK);
-  const previewLoadoutOpts = buildRelicAndDifficultyOptions(
-    previewMeta,
-    CONTENT_PACK,
-    previewEval.rules,
-    previewEval.unlockedStartingRelicIds,
-    previewEval.unlockedDifficultyIds,
-  );
-
-  const built = buildBaseCampView({
+  const built = buildLiveBaseCampView({
     content: CONTENT_PACK,
     meta: previewMeta,
-    selectedStarterIds: [...DEFAULT_BASE_CAMP_STARTERS],
-    startingRelicOptions: previewLoadoutOpts.startingRelicOptions,
-    selectedStartingRelicId: previewLoadoutOpts.selectedStartingRelicId,
-    difficultyOptions: previewLoadoutOpts.difficultyOptions,
-    selectedDifficultyId: previewLoadoutOpts.selectedDifficultyId,
-    lastRun: previewLastRun,
+    relicsCollected: 3,
   });
 
   cachedPreviewBaseCampView = deepFreeze(built);

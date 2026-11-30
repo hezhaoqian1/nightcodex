@@ -7,6 +7,7 @@ import { updateFloorVisibility } from './fov';
 import { isWalkable, tileAt } from './generator';
 import type {
   AdvanceEncountersResult,
+  AlertEncountersResult,
   Direction,
   DungeonFloor,
   EncounterNode,
@@ -47,6 +48,11 @@ const BFS_NEIGHBORS: readonly Point[] = [
  * - Unclaimed shrine on target tile -> player steps onto the tile (`moved: true`,
  *   `outcome: 'shrine'`, FOV updated). Shrine remains unclaimed until the outer
  *   run state commits the player's choice via `markShrineClaimed`.
+ * - Unused sanctuary on target tile -> player steps onto the tile (`moved: true`,
+ *   `outcome: 'sanctuary'`, FOV updated).
+ * - Unopened treasure vault on target tile -> player steps onto the tile
+ *   (`moved: true`, `outcome: 'vault'`, `vaultId`, FOV updated). Opened vaults
+ *   are walked over freely as `'moved'`.
  * - `'stairs_down'` on target tile -> player steps onto the tile (`moved: true`,
  *   `outcome: 'stairs'`, FOV updated).
  * - Open floor/corridor -> player steps onto the tile (`moved: true`,
@@ -103,6 +109,18 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       moved: true,
       outcome: 'sanctuary',
       sanctuaryId: sanctuary.id,
+    };
+  }
+
+  const vault = movedFloor.vaults?.find(
+    (v) => !v.opened && v.pos.x === targetX && v.pos.y === targetY,
+  );
+  if (vault !== undefined) {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'vault',
+      vaultId: vault.id,
     };
   }
 
@@ -202,6 +220,91 @@ export function markSanctuaryUsed(
   return {
     ...floor,
     sanctuaries,
+  };
+}
+
+/**
+ * Pure helper to mark a treasure vault opened.
+ * Idempotent and never mutates the input floor.
+ */
+export function markVaultOpened(
+  floor: DungeonFloor,
+  vaultId: string,
+): DungeonFloor {
+  const existingList = floor.vaults;
+  if (existingList === undefined) {
+    return floor;
+  }
+  const idx = existingList.findIndex((v) => v.id === vaultId);
+  if (idx === -1) {
+    return floor;
+  }
+  const existing = existingList[idx];
+  if (existing === undefined || existing.opened) {
+    return floor;
+  }
+  const vaults = existingList.map((v, i) =>
+    i === idx ? { ...v, opened: true } : v,
+  );
+  return {
+    ...floor,
+    vaults,
+  };
+}
+
+/**
+ * Purely wakes all unresolved `'idle'` encounters within Manhattan distance
+ * `<= radius` of `origin` into `'chasing'` state (e.g. loud vault plundering).
+ * Resolved, already-chasing, or out-of-range encounters are left untouched.
+ * Never mutates the input floor.
+ */
+export function alertEncountersNear(
+  floor: DungeonFloor,
+  origin: Point,
+  radius: number,
+): AlertEncountersResult {
+  if (
+    !Number.isFinite(origin.x) ||
+    !Number.isFinite(origin.y) ||
+    Number.isNaN(radius) ||
+    radius < 0
+  ) {
+    return {
+      floor,
+      alertedIds: [],
+    };
+  }
+
+  const alertedIds: string[] = [];
+  let nextEncounters: EncounterNode[] | null = null;
+
+  for (let i = 0; i < floor.encounters.length; i++) {
+    const enc = floor.encounters[i];
+    if (enc === undefined || enc.resolved || enc.aiState !== 'idle') {
+      continue;
+    }
+    if (manhattan(enc.pos, origin) <= radius) {
+      if (nextEncounters === null) {
+        nextEncounters = floor.encounters.slice();
+      }
+      nextEncounters[i] = { ...enc, aiState: 'chasing' };
+      alertedIds.push(enc.id);
+    }
+  }
+
+  if (nextEncounters === null) {
+    return {
+      floor,
+      alertedIds,
+    };
+  }
+
+  return {
+    floor: {
+      ...floor,
+      encounters: nextEncounters,
+    },
+    alertedIds,
   };
 }
 

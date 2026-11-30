@@ -163,8 +163,11 @@ export function mountPactReplaceModal(
   targetSpriteCanvas.hidden = true;
   const titleEl = createEl('h2', 'nc-pact-replace-title', '');
   titleEl.id = titleId;
+  const targetMetaBadge = createEl('span', 'nc-pact-replace-target-meta', '');
+  targetMetaBadge.hidden = true;
   titleRow.appendChild(targetSpriteCanvas);
   titleRow.appendChild(titleEl);
+  titleRow.appendChild(targetMetaBadge);
 
   const subtitleEl = createEl(
     'p',
@@ -464,6 +467,14 @@ export function mountPactReplaceModal(
   function renderSlots(request: PactReplaceRequest): void {
     const safeChance = clampPct(request.chancePct);
     titleEl.textContent = `满编结契 · 选择替换位（目标：「${request.targetName}」 ${safeChance}%）`;
+
+    if (request.targetClan !== undefined && request.targetElement !== undefined) {
+      targetMetaBadge.hidden = false;
+      targetMetaBadge.textContent = `${CLAN_LABELS[request.targetClan].name} · ${ELEMENT_LABELS[request.targetElement]}行`;
+    } else {
+      targetMetaBadge.hidden = true;
+      targetMetaBadge.textContent = '';
+    }
 
     if (
       request.targetSpeciesId !== undefined &&

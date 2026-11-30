@@ -1280,9 +1280,11 @@ export function mountHud(
   turnPill.appendChild(turnLabel);
   turnPill.appendChild(turnValue);
 
-  const hostilityPill = createEl('span', 'nc-meta-pill');
-  const hostilityLabel = createEl('span', undefined, '敌意');
+  const hostilityPill = createEl('span', 'nc-meta-pill nc-hostility-pill');
+  const hostilityLabel = createEl('span', undefined, '本层敌意');
   const hostilityValue = createEl('strong', 'nc-num', '0');
+  hostilityPill.title = '本层敌意：影响本层潜行警戒与单战初始敌意，可在憩息火盆敛息降低';
+  hostilityPill.setAttribute('aria-label', '本层敌意 0');
   hostilityPill.appendChild(hostilityLabel);
   hostilityPill.appendChild(hostilityValue);
   hostilityPill.hidden = true;
@@ -1290,7 +1292,7 @@ export function mountHud(
   const chasingPill = createEl('span', 'nc-chasing-pill nc-num', '▲ 追击 0 只');
   chasingPill.hidden = true;
 
-  const seedPill = createEl('span', 'nc-meta-pill nc-num', '');
+  const seedPill = createEl('span', 'nc-meta-pill nc-seed-pill nc-num', '');
   topLeft.appendChild(floorBadge);
   topLeft.appendChild(floorTitle);
   topLeft.appendChild(turnPill);
@@ -2845,14 +2847,16 @@ export function mountHud(
     floorTitle.textContent = vm.dungeon.floorTitle;
     turnValue.textContent = String(safeTurn);
     if (vm.dungeon.floorHostility !== undefined) {
+      const safeHostility = safeInt(vm.dungeon.floorHostility, 0);
       hostilityPill.hidden = false;
-      hostilityValue.textContent = String(safeInt(vm.dungeon.floorHostility, 0));
+      hostilityValue.textContent = String(safeHostility);
+      hostilityPill.setAttribute('aria-label', `本层敌意 ${safeHostility}`);
     } else {
       hostilityPill.hidden = true;
     }
     const safeChasing = vm.dungeon.chasingCount !== undefined ? safeInt(vm.dungeon.chasingCount, 0) : 0;
-    chasingPill.hidden = safeChasing <= 0;
-    if (safeChasing > 0) {
+    chasingPill.hidden = vm.phase !== 'explore' || safeChasing <= 0;
+    if (vm.phase === 'explore' && safeChasing > 0) {
       chasingPill.textContent = `▲ 追击 ${safeChasing} 只`;
     }
 

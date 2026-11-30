@@ -384,10 +384,10 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
     abyssalBtn!.click();
     expect(onSelectDiff).toHaveBeenCalledWith('abyssal');
 
-    // Locked difficulty ('ashen' requires 12 bound) is disabled with missing condition tooltip
+    // Locked difficulty ('ashen' requires 12 bound) uses aria-disabled so users can inspect its unlock rule while blocking selection
     const ashenBtn = chips.find((c) => c.dataset.difficultyId === 'ashen');
     expect(ashenBtn).toBeDefined();
-    expect(ashenBtn!.disabled).toBe(true);
+    expect(ashenBtn!.getAttribute('aria-disabled')).toBe('true');
     expect(ashenBtn!.title).toContain('未解锁');
     ashenBtn!.click();
     expect(onSelectDiff).not.toHaveBeenCalledWith('ashen');

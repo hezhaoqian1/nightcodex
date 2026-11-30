@@ -4,6 +4,7 @@
 
 export type {
   AdvanceEncountersResult,
+  AlertEncountersResult,
   Direction,
   DungeonConfig,
   DungeonFloor,
@@ -21,17 +22,28 @@ export type {
   SanctuaryNode,
   ShrineNode,
   TileKind,
+  VaultNode,
 } from './types';
 
 export { computeVisible, updateFloorVisibility } from './fov';
 export { generateDungeonFloor, isWalkable, tileAt } from './generator';
 export {
   advanceEncounters,
+  alertEncountersNear,
   findPath,
   markEncounterResolved,
   markSanctuaryUsed,
   markShrineClaimed,
+  markVaultOpened,
   movePlayer,
 } from './movement';
 export { renderDungeonAscii } from './ascii';
 export type { AsciiRenderMode } from './ascii';
+export { validateDungeonBatch, validateDungeonFloor } from './validator';
+export type {
+  DungeonBatchFailure,
+  DungeonBatchReport,
+  DungeonFloorMetrics,
+  DungeonMetricRange,
+  DungeonValidationResult,
+} from './validator';
