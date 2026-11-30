@@ -862,7 +862,7 @@ describe('Shrine 3-Choose-1 Relic Choice + Skip (祭坛遗物三选一 + 跳过�
     expect(cards[0]!.textContent).toContain(combatRelic.downsideSummary);
 
     expect(cards[1]!.textContent).toContain('[2]');
-    expect(cards[1]!.textContent).toContain('地牢遗物');
+    expect(cards[1]!.textContent).toContain('行夜遗物');
     expect(cards[1]!.textContent).toContain(dungeonRelic.name);
 
     expect(cards[2]!.textContent).toContain('[3]');

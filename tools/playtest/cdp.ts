@@ -21,6 +21,8 @@ export function resolveTmpRoot(): string {
 
 export const DEFAULT_TMP_ROOT = resolveTmpRoot();
 
+export const LOW_HZ_NON_COMPARABLE_TAG = '[LOW-HZ / NON-COMPARABLE WITH 60Hz]';
+
 export interface PlaytestEnvironmentInfo {
   readonly gitSha: string;
   readonly chromeVersion: string;
@@ -28,6 +30,39 @@ export interface PlaytestEnvironmentInfo {
   readonly rendererMode: 'software-60hz' | 'hardware-gpu';
   readonly viewport: string;
   readonly devicePixelRatio: number;
+  readonly measuredHz?: number;
+  readonly lowHzWarning?: string;
+}
+
+export function attachMeasuredHzToEnvironment(
+  env: PlaytestEnvironmentInfo,
+  measuredHz: number | null | undefined,
+): PlaytestEnvironmentInfo {
+  if (
+    measuredHz === null ||
+    measuredHz === undefined ||
+    !Number.isFinite(measuredHz) ||
+    measuredHz <= 0
+  ) {
+    return env;
+  }
+  const roundedHz = Math.round(measuredHz);
+  const base: PlaytestEnvironmentInfo = {
+    gitSha: env.gitSha,
+    chromeVersion: env.chromeVersion,
+    gpuDisabled: env.gpuDisabled,
+    rendererMode: env.rendererMode,
+    viewport: env.viewport,
+    devicePixelRatio: env.devicePixelRatio,
+    measuredHz: roundedHz,
+  };
+  if (env.gpuDisabled && roundedHz < 50) {
+    return {
+      ...base,
+      lowHzWarning: `gpuDisabled=true (${env.rendererMode}) measured ${roundedHz}Hz < 50Hz ${LOW_HZ_NON_COMPARABLE_TAG}`,
+    };
+  }
+  return base;
 }
 
 export function resolvePlaytestEnvironment(options: {

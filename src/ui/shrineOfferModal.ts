@@ -24,7 +24,7 @@ export interface ShrineOfferModalController {
 
 const RELIC_CATEGORY_LABELS: Readonly<Record<RelicCategory, string>> = {
   combat: '战斗遗物',
-  dungeon: '地牢遗物',
+  dungeon: '行夜遗物',
   pact: '结契遗物',
 };
 
@@ -254,12 +254,18 @@ export function mountShrineOfferModal(
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           last.focus?.();
+        } else {
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         first.focus?.();
+      } else {
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
       }
       return;
     }
@@ -366,7 +372,7 @@ export function mountShrineOfferModal(
     );
     const hadFocusOnSkip = activeBeforeRender === skipBtn;
 
-    titleEl.textContent = options.length >= 3 ? '古坛择遗' : '古坛遗物择取';
+    titleEl.textContent = '古坛择遗';
     cardsRow.dataset.count = String(options.length);
 
     clearCardListeners();

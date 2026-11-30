@@ -1209,6 +1209,22 @@ function pointInRoom(p: Point, room: MutableRoom): boolean {
   );
 }
 
+function isOrthogonallyAdjacentToRoom(p: Point, room: MutableRoom): boolean {
+  for (const d of CARDINAL_DIRS) {
+    const nx = p.x + d.x;
+    const ny = p.y + d.y;
+    if (
+      nx >= room.x &&
+      nx < room.x + room.width &&
+      ny >= room.y &&
+      ny < room.y + room.height
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isCorridorDoorway(
   tiles: readonly TileKind[],
   width: number,
@@ -2255,7 +2271,12 @@ export function generateDungeonFloor(
   };
   nonSpawnRooms.sort((a, b) => roomPriority(a.kind) - roomPriority(b.kind));
 
+  // Compute initial FOV once geometry (rooms, corridors, pillars) is finalized.
+  // Zero RNG calls; reused both for chokepoint Turn-1 LOS safety and Step 7 output.
+  const initialVisible = computeVisible(width, height, tiles, playerPos, visionRadius);
+
   // Optional corridor chokepoint encounters (away from spawn room) for tactical variety.
+  // Populated and shuffled before post-shuffle safety filtering so legacy RNG streams stay 100% intact.
   const chokepointCandidates: Point[] = [];
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
@@ -2267,6 +2288,80 @@ export function generateDungeonFloor(
     }
   }
   shuffleInPlace(chokepointCandidates, rng);
+
+  // Two-tier corridor safety predicates:
+  // - Strict: never orthogonally adjacent to spawnRoom, never in Turn-0 LOS, never within aggroRadius.
+  // - Compact fallback: still strictly forbids spawnRoom doorways AND simultaneous Turn-0 LOS + aggroRadius.
+  const isStrictSafeChokepoint = (p: Point, targetAggroRadius: number): boolean => {
+    const idx = p.y * width + p.x;
+    return (
+      !isOrthogonallyAdjacentToRoom(p, spawnRoom) &&
+      initialVisible[idx] !== true &&
+      manhattan(p, playerPos) > targetAggroRadius
+    );
+  };
+  const isCompactSafeChokepoint = (p: Point, targetAggroRadius: number): boolean => {
+    const idx = p.y * width + p.x;
+    if (isOrthogonallyAdjacentToRoom(p, spawnRoom)) {
+      return false;
+    }
+    return !(
+      initialVisible[idx] === true && manhattan(p, playerPos) <= targetAggroRadius
+    );
+  };
+  const pickChokepoint = (
+    targetAggroRadius: number,
+    allowCompactFallback: boolean,
+    allowRelaxedSpacing = false,
+  ): Point | undefined => {
+    const strictSpacedPick = chokepointCandidates.find(
+      (p) =>
+        isAvailableTile(p) &&
+        isStrictSafeChokepoint(p, targetAggroRadius) &&
+        encounters.every((e) => manhattan(p, e.pos) >= 3),
+    );
+    if (strictSpacedPick !== undefined) {
+      return strictSpacedPick;
+    }
+    if (allowRelaxedSpacing) {
+      const strictUnspacedPick = chokepointCandidates.find(
+        (p) => isAvailableTile(p) && isStrictSafeChokepoint(p, targetAggroRadius),
+      );
+      if (strictUnspacedPick !== undefined) {
+        return strictUnspacedPick;
+      }
+    }
+    if (!allowCompactFallback) {
+      return undefined;
+    }
+    const isUnseenCompactSafe = (p: Point): boolean =>
+      isCompactSafeChokepoint(p, targetAggroRadius) &&
+      initialVisible[p.y * width + p.x] !== true;
+    const compactSpacedPick =
+      chokepointCandidates.find(
+        (p) =>
+          isAvailableTile(p) &&
+          isUnseenCompactSafe(p) &&
+          encounters.every((e) => manhattan(p, e.pos) >= 3),
+      ) ??
+      chokepointCandidates.find(
+        (p) =>
+          isAvailableTile(p) &&
+          isCompactSafeChokepoint(p, targetAggroRadius) &&
+          encounters.every((e) => manhattan(p, e.pos) >= 3),
+      );
+    if (compactSpacedPick !== undefined || !allowRelaxedSpacing) {
+      return compactSpacedPick;
+    }
+    return (
+      chokepointCandidates.find(
+        (p) => isAvailableTile(p) && isUnseenCompactSafe(p),
+      ) ??
+      chokepointCandidates.find(
+        (p) => isAvailableTile(p) && isCompactSafeChokepoint(p, targetAggroRadius),
+      )
+    );
+  };
 
   // Under floor-profile mode, roll/guarantee corridor chokepoint ambushers BEFORE
   // exhausting non-spawn rooms so 4F aqueduct delivers real corridor chokepoints,
@@ -2281,17 +2376,24 @@ export function generateDungeonFloor(
     remainingTiers.length >= 2 &&
     remainingTiers.length > unseededShrineCount
   ) {
-    const placeProfileChokepoint = (): boolean => {
-      const choke = chokepointCandidates.find(
-        (p) =>
-          isAvailableTile(p) &&
-          encounters.every((e) => manhattan(p, e.pos) >= 3),
+    const placeProfileChokepoint = (
+      allowCompactFallback: boolean,
+      allowRelaxedSpacing = false,
+    ): boolean => {
+      const commonIdx = remainingTiers.findIndex((t) => t === 'common');
+      const tierIdx = commonIdx >= 0 ? commonIdx : 0;
+      const candidateTier = remainingTiers[tierIdx];
+      if (candidateTier === undefined) {
+        return false;
+      }
+      const choke = pickChokepoint(
+        aggroRadiusForTier(candidateTier),
+        allowCompactFallback,
+        allowRelaxedSpacing,
       );
       if (choke === undefined) {
         return false;
       }
-      const commonIdx = remainingTiers.findIndex((t) => t === 'common');
-      const tierIdx = commonIdx >= 0 ? commonIdx : 0;
       const [tier] = remainingTiers.splice(tierIdx, 1);
       if (tier === undefined) {
         return false;
@@ -2302,16 +2404,16 @@ export function generateDungeonFloor(
 
     if (profile.corridorChokepointChancePct >= 35) {
       // 4F aqueduct: guarantee 1 corridor chokepoint common + roll for a 2nd spaced chokepoint.
-      placeProfileChokepoint();
+      placeProfileChokepoint(true, true);
       if (
         remainingTiers.length >= 3 &&
         remainingTiers.length > unseededShrineCount + 1 &&
         randInt(rng, 1, 100) <= profile.corridorChokepointChancePct
       ) {
-        placeProfileChokepoint();
+        placeProfileChokepoint(false);
       }
     } else if (randInt(rng, 1, 100) <= profile.corridorChokepointChancePct) {
-      placeProfileChokepoint();
+      placeProfileChokepoint(false);
     }
   }
 
@@ -2339,16 +2441,17 @@ export function generateDungeonFloor(
   }
 
   // Place one encounter in a corridor doorway chokepoint if we still have tiers left.
+  // Compact fallback is strictly reserved for 4F's required corridor encounter above;
+  // leftover slots here require strict safety and otherwise fall through to safe room tiles.
   if (remainingTiers.length > 0 && chokepointCandidates.length > 0) {
-    const choke = chokepointCandidates.find(
-      (p) =>
-        isAvailableTile(p) &&
-        encounters.every((e) => manhattan(p, e.pos) >= 3),
-    );
-    if (choke !== undefined) {
-      const tier = remainingTiers.shift();
-      if (tier !== undefined) {
-        addEncounter(choke, tier);
+    const nextTier = remainingTiers[0];
+    if (nextTier !== undefined) {
+      const choke = pickChokepoint(aggroRadiusForTier(nextTier), false);
+      if (choke !== undefined) {
+        const tier = remainingTiers.shift();
+        if (tier !== undefined) {
+          addEncounter(choke, tier);
+        }
       }
     }
   }
@@ -2368,6 +2471,14 @@ export function generateDungeonFloor(
 
     for (const p of extraCandidates) {
       if (remainingTiers.length === 0) break;
+      const nextTier = remainingTiers[0];
+      if (nextTier === undefined) break;
+      if (
+        tiles[p.y * width + p.x] === 'corridor' &&
+        !isStrictSafeChokepoint(p, aggroRadiusForTier(nextTier))
+      ) {
+        continue;
+      }
       if (encounters.every((e) => manhattan(p, e.pos) >= 3)) {
         const tier = remainingTiers.shift();
         if (tier !== undefined) {
@@ -2376,9 +2487,37 @@ export function generateDungeonFloor(
       }
     }
 
-    // Relax spacing constraint if map is compact.
+    // Relax spacing constraint if map is compact, while preserving strict corridor safety
+    // so non-spawn room floor tiles and strict-safe corridors are exhausted first.
     for (const p of extraCandidates) {
       if (remainingTiers.length === 0) break;
+      const nextTier = remainingTiers[0];
+      if (nextTier === undefined) break;
+      if (
+        tiles[p.y * width + p.x] === 'corridor' &&
+        !isStrictSafeChokepoint(p, aggroRadiusForTier(nextTier))
+      ) {
+        continue;
+      }
+      if (isAvailableTile(p)) {
+        const tier = remainingTiers.shift();
+        if (tier !== undefined) {
+          addEncounter(p, tier);
+        }
+      }
+    }
+
+    // Last-resort compact fallback only if every room floor tile & strict-safe corridor is full.
+    for (const p of extraCandidates) {
+      if (remainingTiers.length === 0) break;
+      const nextTier = remainingTiers[0];
+      if (nextTier === undefined) break;
+      if (
+        tiles[p.y * width + p.x] === 'corridor' &&
+        !isCompactSafeChokepoint(p, aggroRadiusForTier(nextTier))
+      ) {
+        continue;
+      }
       if (isAvailableTile(p)) {
         const tier = remainingTiers.shift();
         if (tier !== undefined) {
@@ -2388,8 +2527,8 @@ export function generateDungeonFloor(
     }
   }
 
-  // 7. Compute initial FOV & explored state.
-  const visible = computeVisible(width, height, tiles, playerPos, visionRadius);
+  // 7. Reuse initial FOV & compute explored state (geometry finalized at Step 5).
+  const visible = initialVisible;
   const explored = visible.slice();
 
   const finalizedRooms: readonly Room[] = rooms.map((r) => ({
@@ -2808,7 +2947,8 @@ export function generateDungeonFloor(
                   if (
                     visible[tIdx] === true ||
                     manhattan(p, playerPos) <= movingEnc.aggroRadius ||
-                    spawnDist < 5
+                    spawnDist < 5 ||
+                    (tile === 'corridor' && isOrthogonallyAdjacentToRoom(p, spawnRoom))
                   ) {
                     continue;
                   }

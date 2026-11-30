@@ -225,12 +225,18 @@ export function mountSanctuaryModal(
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           last.focus?.();
+        } else {
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         first.focus?.();
+      } else {
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
       }
       return;
     }

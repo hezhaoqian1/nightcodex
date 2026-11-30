@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { runBaseCampCampaign, type CampaignReport } from './campaign';
 import {
   DEFAULT_VITE_PORT,
+  LOW_HZ_NON_COMPARABLE_TAG,
+  attachMeasuredHzToEnvironment,
   launchManagedChrome,
   resolvePlaytestEnvironment,
   sleep,
@@ -20,6 +22,7 @@ import {
   validateBattleEntries,
   waitForAppReady,
   waitForDomSync,
+  type BattleEntryValidationTarget,
   type BattleLogEntry,
   type MotionCliOption,
   type MotionPreset,
@@ -34,6 +37,7 @@ import {
   markGameplayReady,
   readDomSnapshot,
   waitForBlitStationary,
+  type FramePacingSummary,
   type WalkSampleMetrics,
 } from './probe';
 import {
@@ -69,18 +73,35 @@ interface CliOptions {
   readonly help: boolean;
 }
 
-interface WalkBurstReport {
+export interface WalkBurstReport {
   readonly seed: number;
   readonly motion: MotionPreset;
   readonly corridorDir: string | null;
   readonly corridorMaxTiles: number;
   readonly singleStep: WalkSampleMetrics | null;
   readonly continuousHold: WalkSampleMetrics | null;
+  readonly framePacing: FramePacingSummary;
   readonly errors: readonly BrowserErrorEvent[];
   readonly warnings: readonly BrowserErrorEvent[];
   readonly desyncErrors: readonly string[];
   readonly passed: boolean;
 }
+
+const EMPTY_FRAME_PACING_SUMMARY: FramePacingSummary = {
+  totalFrames: 0,
+  medianMs: 0,
+  effectiveHz: 0,
+  maxFrameMs: 0,
+  p95Ms: 0,
+  p99Ms: 0,
+  over20ms: 0,
+  over33ms: 0,
+  over50ms: 0,
+  droppedFramesVsMedian: 0,
+  maxExcessOverMedianMs: 0,
+  bootFrames: 0,
+  bootMaxFrameMs: 0,
+};
 
 interface DeterminismCheckReport {
   readonly seed: number;
@@ -280,6 +301,7 @@ async function runWalkBurst(
       corridorMaxTiles: 0,
       singleStep: null,
       continuousHold: null,
+      framePacing: EMPTY_FRAME_PACING_SUMMARY,
       errors: [],
       warnings: [],
       desyncErrors: [`No safe >=3-tile straight corridor found on Floor 1 for seed=${seed}`],
@@ -498,6 +520,7 @@ async function runWalkBurst(
       corridorMaxTiles: plan.holdMaxTiles,
       singleStep: singleStepMetrics,
       continuousHold: continuousHoldMetrics,
+      framePacing: telemetry.framePacing,
       errors: telemetry.errors,
       warnings: telemetry.warnings,
       desyncErrors,
@@ -573,6 +596,93 @@ function compareDeterminism(
   return diffs;
 }
 
+export function validateCampaignCrossMotionBattleEntries(
+  campaigns: ReadonlyArray<{
+    readonly run1: BattleEntryValidationTarget | null;
+    readonly run2: BattleEntryValidationTarget | null;
+  }>,
+  motionOption: MotionCliOption,
+): readonly string[] {
+  if (motionOption !== 'both') {
+    return [];
+  }
+  const run1Group = campaigns
+    .map((c) => c.run1)
+    .filter((r): r is BattleEntryValidationTarget => r !== null);
+  const run2Group = campaigns
+    .map((c) => c.run2)
+    .filter((r): r is BattleEntryValidationTarget => r !== null);
+
+  const errors: string[] = [];
+  if (run1Group.length > 0) {
+    errors.push(
+      ...validateBattleEntries(run1Group, 'both')
+        .filter((e) => e.startsWith('motion=both:'))
+        .map((e) => e.replace(/^motion=both:/, 'motion=both (run1):')),
+    );
+  }
+  if (run2Group.length > 0) {
+    errors.push(
+      ...validateBattleEntries(run2Group, 'both')
+        .filter((e) => e.startsWith('motion=both:'))
+        .map((e) => e.replace(/^motion=both:/, 'motion=both (run2):')),
+    );
+  }
+  return errors;
+}
+
+export function formatFramePacingLine(fp: FramePacingSummary): string {
+  const lowHzSuffix =
+    fp.effectiveHz > 0 && fp.effectiveHz < 50 ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
+  return `  rAF: frames=${fp.totalFrames} medianMs=${fp.medianMs}ms effectiveHz=${fp.effectiveHz}Hz max=${fp.maxFrameMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms >20ms=${fp.over20ms} >33.3ms=${fp.over33ms} >50ms=${fp.over50ms}${lowHzSuffix} | relJank: dropped(>1.5xMedian)=${fp.droppedFramesVsMedian} maxExcessOverMedian=${fp.maxExcessOverMedianMs}ms (bootMax=${fp.bootMaxFrameMs}ms)`;
+}
+
+export function formatReloadSegmentsLine(
+  segs: NonNullable<PlaythroughSummary['reloadSegments']>,
+): string {
+  const pre = segs.preReload;
+  const post = segs.postReload;
+  const preLowHz = pre.effectiveHz > 0 && pre.effectiveHz < 50;
+  const postLowHz = post.effectiveHz > 0 && post.effectiveHz < 50;
+  const lowHzSuffix = preLowHz || postLowHz ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
+  return `  reloadSegments: preReload(frames=${pre.frames}, median=${pre.medianMs}ms/${pre.effectiveHz}Hz, p95=${pre.p95Ms}ms, p99=${pre.p99Ms}ms, >50ms=${pre.over50ms}, dropped=${pre.droppedFramesVsMedian}, max=${pre.maxFrameMs}ms, bootMax=${pre.bootMaxFrameMs}ms, lt=${pre.gameplayLongTasks}/${pre.bootLongTasks}) | postReload(frames=${post.frames}, median=${post.medianMs}ms/${post.effectiveHz}Hz, p95=${post.p95Ms}ms, p99=${post.p99Ms}ms, >50ms=${post.over50ms}, dropped=${post.droppedFramesVsMedian}, max=${post.maxFrameMs}ms, bootMax=${post.bootMaxFrameMs}ms, lt=${post.gameplayLongTasks}/${post.bootLongTasks})${lowHzSuffix}`;
+}
+
+export function formatPlaythroughIntegrityLine(
+  run: Pick<
+    PlaythroughSummary,
+    | 'errors'
+    | 'warnings'
+    | 'desyncErrors'
+    | 'battleChasePillLeaks'
+    | 'battleCheckpointsChecked'
+    | 'screenshotsEnabled'
+    | 'screenshots'
+  >,
+): string {
+  return `  integrity: browserErrors=${run.errors.length} desyncErrors=${run.desyncErrors.length} chasePillLeaks=${run.battleChasePillLeaks}/${run.battleCheckpointsChecked} screenshotsEnabled=${String(run.screenshotsEnabled)}${run.warnings.length > 0 ? ` favicon404Warnings=${run.warnings.length}` : ''}${run.screenshots.length > 0 ? ` screenshots=${run.screenshots.length}` : ''}`;
+}
+
+export function formatWalkBurstHeaderLine(
+  burst: Pick<
+    WalkBurstReport,
+    | 'seed'
+    | 'motion'
+    | 'passed'
+    | 'corridorDir'
+    | 'corridorMaxTiles'
+    | 'framePacing'
+    | 'errors'
+    | 'desyncErrors'
+  >,
+): string {
+  const lowHzTag =
+    burst.framePacing.effectiveHz > 0 && burst.framePacing.effectiveHz < 50
+      ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
+      : '';
+  return `[seed=${burst.seed} | motion=${burst.motion}] ${burst.passed ? 'PASS' : 'FAIL'} | dir=${String(burst.corridorDir)} (maxSafe=${burst.corridorMaxTiles}) | rAF=${burst.framePacing.effectiveHz}Hz (median=${burst.framePacing.medianMs}ms, max=${burst.framePacing.maxFrameMs}ms)${lowHzTag} | errors=${burst.errors.length} | desync=${burst.desyncErrors.length}`;
+}
+
 function printPlaythroughSummary(r: PlaythroughSummary): void {
   const entryDurations = r.battleEntries
     .map((e) => `${e.entranceDurationMs}ms(max=${e.maxFrameMs}ms)`)
@@ -583,9 +693,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
   console.log(
     `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms`,
   );
-  console.log(
-    `  rAF: frames=${r.framePacing.totalFrames} medianMs=${r.framePacing.medianMs}ms effectiveHz=${r.framePacing.effectiveHz}Hz max=${r.framePacing.maxFrameMs}ms p95=${r.framePacing.p95Ms}ms p99=${r.framePacing.p99Ms}ms >20ms=${r.framePacing.over20ms} >33.3ms=${r.framePacing.over33ms} >50ms=${r.framePacing.over50ms} | relJank: dropped(>1.5xMedian)=${r.framePacing.droppedFramesVsMedian} maxExcessOverMedian=${r.framePacing.maxExcessOverMedianMs}ms (bootMax=${r.framePacing.bootMaxFrameMs}ms)`,
-  );
+  console.log(formatFramePacingLine(r.framePacing));
   console.log(
     `  battleEntry: count=${r.battleEntries.length} maxFrameMs=${r.battleEntryMaxFrameMs}ms >33.3ms=${r.battleEntryFramesOver33ms} >50ms=${r.battleEntryFramesOver50ms}${entryDurations ? ` | perBattle=[${entryDurations}]` : ''}`,
   );
@@ -593,15 +701,9 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
   );
   if (r.reloadSegments !== undefined) {
-    const pre = r.reloadSegments.preReload;
-    const post = r.reloadSegments.postReload;
-    console.log(
-      `  reloadSegments: preReload(frames=${pre.frames}, max=${pre.maxFrameMs}ms, bootMax=${pre.bootMaxFrameMs}ms, lt=${pre.gameplayLongTasks}/${pre.bootLongTasks}) | postReload(frames=${post.frames}, max=${post.maxFrameMs}ms, bootMax=${post.bootMaxFrameMs}ms, lt=${post.gameplayLongTasks}/${post.bootLongTasks})`,
-    );
+    console.log(formatReloadSegmentsLine(r.reloadSegments));
   }
-  console.log(
-    `  integrity: browserErrors=${r.errors.length} desyncErrors=${r.desyncErrors.length} chasePillLeaks=${r.battleChasePillLeaks}/${r.battleCheckpointsChecked}${r.warnings.length > 0 ? ` favicon404Warnings=${r.warnings.length}` : ''}${r.screenshots.length > 0 ? ` screenshots=${r.screenshots.length}` : ''}`,
-  );
+  console.log(formatPlaythroughIntegrityLine(r));
   for (const err of r.errors) {
     console.log(`  ! [${err.source}] ${err.message}${err.detail ? ` (${err.detail})` : ''}`);
   }
@@ -610,8 +712,12 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
   }
 }
 
-function formatEnvironmentLine(env: PlaytestEnvironmentInfo): string {
-  return `Environment: git=${env.gitSha} | chrome=${env.chromeVersion} | renderer=${env.rendererMode} (gpuDisabled=${String(env.gpuDisabled)}) | viewport=${env.viewport}@${env.devicePixelRatio}x`;
+export function formatEnvironmentLine(env: PlaytestEnvironmentInfo): string {
+  const isLowHz = env.measuredHz !== undefined && env.measuredHz > 0 && env.measuredHz < 50;
+  const lowHzTag = isLowHz ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
+  const measuredPart = env.measuredHz !== undefined ? ` measuredHz=${env.measuredHz}Hz` : '';
+  const warningPart = env.lowHzWarning !== undefined ? ` | WARNING: ${env.lowHzWarning}` : '';
+  return `Environment: git=${env.gitSha} | chrome=${env.chromeVersion} | renderer=${env.rendererMode}${lowHzTag} (gpuDisabled=${String(env.gpuDisabled)}${measuredPart}) | viewport=${env.viewport}@${env.devicePixelRatio}x${warningPart}`;
 }
 
 function printCampaignHumanReport(report: CampaignReport): void {
@@ -633,7 +739,7 @@ function printCampaignHumanReport(report: CampaignReport): void {
     const s = report.run1Settlement;
     console.log('\n--- Step 2: Run 1 Settlement & Storage ---');
     console.log(
-      `  ${s.passed ? 'PASS' : 'FAIL'} | outcome=${String(s.settlementOutcome)} | title="${s.settlementTitle}" | cardsRevealed=${s.revealedCardCount} unrevealed=${s.unrevealedCardCount} | unlockDing=${String(s.unlockBannerDing)} (visible=${String(s.unlockBannerVisible)}) | run.v1=null:${String(s.runSlotCleared)} | meta=${s.metaStatus} runsAttempted=${String(s.runsAttempted)} codex=${String(s.codexPactedCount)} lastRunSummary=${String(s.lastRunSummaryPresent)}`,
+      `  ${s.passed ? 'PASS' : 'FAIL'} | outcome=${String(s.settlementOutcome)} | title="${s.settlementTitle}" | cardsRevealed=${s.revealedCardCount} unrevealed=${s.unrevealedCardCount} | unlockDing=${String(s.unlockBannerDing)} (visible=${String(s.unlockBannerVisible)}) unlocks=[${s.lastRunUnlockIds.join(',')}] | run.v1=null:${String(s.runSlotCleared)} | meta=${s.metaStatus} runsAttempted=${String(s.runsAttempted)} codex=${String(s.codexPactedCount)} lastRunSummary=${String(s.lastRunSummaryPresent)}`,
     );
     for (const err of s.errors) {
       console.log(`  ! ${err}`);
@@ -644,7 +750,7 @@ function printCampaignHumanReport(report: CampaignReport): void {
     const bc = report.baseCamp;
     console.log('\n--- Step 3: [B] Base Camp, Customization & F5 Reload ---');
     console.log(
-      `  ${bc.passed ? 'PASS' : 'FAIL'} | enteredViaKeyB=${String(bc.enteredViaKeyB)} | harvestRevealed=${bc.initialRevealedHarvestCount} sealed=${bc.initialSealedHarvestCount} unlockPills=${bc.unlockPillCount} | emojiLock=${String(bc.hasEmojiLockInitial)}/${String(bc.hasEmojiLockAfterF5)}`,
+      `  ${bc.passed ? 'PASS' : 'FAIL'} | enteredViaKeyB=${String(bc.enteredViaKeyB)} | harvestRevealed=${bc.initialRevealedHarvestCount} sealed=${bc.initialSealedHarvestCount} unlockPills=${bc.unlockPillCount} harvestPreservedAcrossF5=${String(bc.harvestSummaryPreservedAcrossF5)} | emojiLock=${String(bc.hasEmojiLockInitial)}/${String(bc.hasEmojiLockAfterF5)}`,
     );
     console.log(
       `  lockedChip: tested=${String(bc.lockedChipTested)} passed=${String(bc.lockedChipPassed)}${bc.lockedChipDetailText !== null ? ` detail="${bc.lockedChipDetailText}"` : ''}`,
@@ -664,7 +770,7 @@ function printCampaignHumanReport(report: CampaignReport): void {
     const e = report.run2Embark;
     console.log('\n--- Step 4a: [Enter] Run 2 Embark From Base Camp ---');
     console.log(
-      `  ${e.passed ? 'PASS' : 'FAIL'} | viaEnter=${String(e.embarkedViaEnter)} | seed=${String(e.savedSeed)} (expected=${e.expectedSeed}) | runSave=${e.runSaveStatus} | stateHash=${String(e.savedStateHash)} (expected=${e.expectedStateHash})`,
+      `  ${e.passed ? 'PASS' : 'FAIL'} | viaEnter=${String(e.embarkedViaEnter)} | seed=${String(e.savedSeed)} (expected=${e.expectedSeed}) | runSave=${e.runSaveStatus} | preRunBaseline=${String(e.preRunBaselinePresent)} unbound=[${e.preRunUnboundStarterIds.join(',')}] | stateHash=${String(e.savedStateHash)} (expected=${e.expectedStateHash})`,
     );
     for (const err of e.errors) {
       console.log(`  ! ${err}`);
@@ -675,7 +781,7 @@ function printCampaignHumanReport(report: CampaignReport): void {
     const mr = report.run2MidRunReload;
     console.log('\n--- Step 4b: Run 2 Mid-Run F5 Reload & Resume ---');
     console.log(
-      `  ${mr.passed ? 'PASS' : 'FAIL'} | triggered=${String(mr.triggered)} trigger=${String(mr.trigger)} | floor=${String(mr.floor)} steps=${String(mr.stepCount)} relics=${String(mr.relicCount)} | runSave=${String(mr.savedRunStatus)} hash=${String(mr.savedHash)} (expected=${String(mr.expectedHash)}) | resumedWithoutBaseCamp=${String(mr.resumedWithoutBaseCamp)} domSynced=${String(mr.domSyncedAfterReload)}`,
+      `  ${mr.passed ? 'PASS' : 'FAIL'} | triggered=${String(mr.triggered)} trigger=${String(mr.trigger)} | floor=${String(mr.floor)} steps=${String(mr.stepCount)} relics=${String(mr.relicCount)} | runSave=${String(mr.savedRunStatus)} rewritten=${String(mr.postReloadSaveRewritten)} baseline(pre/post)=${String(mr.preReloadBaselinePresent)}/${String(mr.postReloadBaselinePresent)} unbound=[${mr.preRunUnboundStarterIds.join(',')}] hash=${String(mr.savedHash)} (expected=${String(mr.expectedHash)}) | resumedWithoutBaseCamp=${String(mr.resumedWithoutBaseCamp)} domSynced=${String(mr.domSyncedAfterReload)}`,
     );
     for (const err of mr.errors) {
       console.log(`  ! ${err}`);
@@ -691,7 +797,7 @@ function printCampaignHumanReport(report: CampaignReport): void {
     const s = report.run2Settlement;
     console.log('\n--- Step 4d: Run 2 Settlement & Storage ---');
     console.log(
-      `  ${s.passed ? 'PASS' : 'FAIL'} | outcome=${String(s.settlementOutcome)} | title="${s.settlementTitle}" | cardsRevealed=${s.revealedCardCount} unrevealed=${s.unrevealedCardCount} | run.v1=null:${String(s.runSlotCleared)} | meta=${s.metaStatus} runsAttempted=${String(s.runsAttempted)} runsCompleted=${String(s.runsCompleted)} codex=${String(s.codexPactedCount)}`,
+      `  ${s.passed ? 'PASS' : 'FAIL'} | outcome=${String(s.settlementOutcome)} | title="${s.settlementTitle}" | cardsRevealed=${s.revealedCardCount} unrevealed=${s.unrevealedCardCount} | unlockDing=${String(s.unlockBannerDing)} (visible=${String(s.unlockBannerVisible)}) unlocks=[${s.lastRunUnlockIds.join(',')}] | run.v1=null:${String(s.runSlotCleared)} | meta=${s.metaStatus} runsAttempted=${String(s.runsAttempted)} runsCompleted=${String(s.runsCompleted)} codex=${String(s.codexPactedCount)}`,
     );
     for (const err of s.errors) {
       console.log(`  ! ${err}`);
@@ -723,9 +829,7 @@ function printHumanReport(report: FullPlaytestReport): void {
 
   console.log('\n--- Walk Sample Bursts (Floor 1 Canvas2D Tile-Cache Blits) ---');
   for (const wb of report.walkBursts) {
-    console.log(
-      `[seed=${wb.seed} | motion=${wb.motion}] ${wb.passed ? 'PASS' : 'FAIL'} | dir=${String(wb.corridorDir)} (maxSafe=${wb.corridorMaxTiles}) | errors=${wb.errors.length} | desync=${wb.desyncErrors.length}`,
-    );
+    console.log(formatWalkBurstHeaderLine(wb));
     if (wb.singleStep !== null) {
       const s = wb.singleStep;
       console.log(
@@ -915,15 +1019,14 @@ async function main(): Promise<void> {
         return;
       }
 
-      const campaignRuns: PlaythroughSummary[] = campaigns.flatMap((c) =>
-        [c.run1, c.run2].filter((r): r is PlaythroughSummary => r !== null),
+      const crossMotionErrors = validateCampaignCrossMotionBattleEntries(campaigns, opts.motion);
+      const campaignHzValues = campaigns
+        .flatMap((c) => [c.run1?.framePacing.effectiveHz, c.run2?.framePacing.effectiveHz])
+        .filter((hz): hz is number => typeof hz === 'number' && Number.isFinite(hz) && hz > 0);
+      const campaignEnv = attachMeasuredHzToEnvironment(
+        environment,
+        campaignHzValues.length > 0 ? Math.min(...campaignHzValues) : null,
       );
-      const crossMotionErrors =
-        opts.motion === 'both'
-          ? validateBattleEntries(campaignRuns, opts.motion).filter((e) =>
-              e.startsWith('motion=both:'),
-            )
-          : [];
       const combinedFailures = [
         ...campaigns.flatMap((c) => c.failureReasons),
         ...crossMotionErrors,
@@ -936,7 +1039,7 @@ async function main(): Promise<void> {
             ? campaigns[0]!
             : {
                 ok: allOk,
-                environment,
+                environment: campaignEnv,
                 port: opts.port,
                 floors: opts.floors,
                 motionOption: opts.motion,
@@ -1078,9 +1181,21 @@ async function main(): Promise<void> {
 
     failureReasons.push(...validateBattleEntries(runs, opts.motion));
 
+    const runHzValues = runs
+      .map((r) => r.framePacing.effectiveHz)
+      .filter((hz) => Number.isFinite(hz) && hz > 0);
+    const walkHzValues = walkBursts
+      .map((wb) => wb.framePacing.effectiveHz)
+      .filter((hz) => Number.isFinite(hz) && hz > 0);
+    const hzSource = runHzValues.length > 0 ? runHzValues : walkHzValues;
+    const finalEnvironment = attachMeasuredHzToEnvironment(
+      environment,
+      hzSource.length > 0 ? Math.min(...hzSource) : null,
+    );
+
     const report: FullPlaytestReport = {
       ok: failureReasons.length === 0,
-      environment,
+      environment: finalEnvironment,
       port: opts.port,
       floors: opts.floors,
       motionOption: opts.motion,

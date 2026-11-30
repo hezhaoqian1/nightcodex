@@ -1026,8 +1026,18 @@ describe('R42 Unified Resonance Rounding: baseCampView matches liveAdapter (Math
       lastRunUnlocks: [],
     });
 
-    // Sanity check raw bp: floor(8*1000/48) = 166 bp; floor(3*1000/48) = 62 bp
-    expect(meta.codex.globalBonusBp).toBe(166);
+    // Dynamic bp & unified half-up rounding for 8 / totalSpecies vs 3 / totalSpecies
+    const totalSp = CONTENT_PACK.species.length;
+    const expectedBp8 = Math.floor((8 * 1000) / totalSp);
+    const expectedBp3 = Math.floor((3 * 1000) / totalSp);
+    const tenths8 = Math.round(Math.min(1000, expectedBp8) / 10);
+    const tenths3 = Math.round(Math.min(1000, expectedBp3) / 10);
+    const fmtTenths = (t: number): string => (t % 10 === 0 ? `+${t / 10}%` : `+${(t / 10).toFixed(1)}%`);
+    const expectedPct8 = tenths8 / 10;
+    const expectedLabel8 = fmtTenths(tenths8);
+    const expectedDelta8 = fmtTenths(Math.max(0, tenths8 - tenths3));
+
+    expect(meta.codex.globalBonusBp).toBe(expectedBp8);
 
     // 1. Live Base Camp projection
     const liveCamp = buildLiveBaseCampView({
@@ -1036,10 +1046,10 @@ describe('R42 Unified Resonance Rounding: baseCampView matches liveAdapter (Math
       previousCodexBoundCount: 3,
       relicsCollected: 2,
     });
-    expect(liveCamp.globalBonusPct).toBe(1.7);
-    expect(liveCamp.globalBonusSummary).toContain('+1.7%');
-    expect(liveCamp.lastRun?.bonusPctAfter).toBe(1.7);
-    expect(liveCamp.lastRun?.bonusDeltaLabel).toBe('+1.1%');
+    expect(liveCamp.globalBonusPct).toBe(expectedPct8);
+    expect(liveCamp.globalBonusSummary).toContain(expectedLabel8);
+    expect(liveCamp.lastRun?.bonusPctAfter).toBe(expectedPct8);
+    expect(liveCamp.lastRun?.bonusDeltaLabel).toBe(expectedDelta8);
 
     // 2. Compare directly with liveAdapter Settlement projection for the exact same run
     const baseRun = createRun(42, {
@@ -1063,18 +1073,47 @@ describe('R42 Unified Resonance Rounding: baseCampView matches liveAdapter (Math
       },
     };
     const settlementVm = projectRunStateToViewModel(terminalRun, { content: CONTENT_PACK });
-    expect(settlementVm.settlement?.nextRunBonusLabel).toBe('+1.7%');
-    expect(settlementVm.settlement?.runBonusDeltaLabel).toBe('+1.1%');
-    expect(`+${liveCamp.globalBonusPct}%`).toBe(settlementVm.settlement?.nextRunBonusLabel);
+    expect(settlementVm.settlement?.nextRunBonusLabel).toBe(expectedLabel8);
+    expect(settlementVm.settlement?.runBonusDeltaLabel).toBe(expectedDelta8);
+    expect(expectedLabel8).toBe(settlementVm.settlement?.nextRunBonusLabel);
     expect(liveCamp.lastRun?.bonusDeltaLabel).toBe(settlementVm.settlement?.runBonusDeltaLabel);
+
+    // 3. Explicit fixed 166bp (8/48) rounding lock independent of CONTENT_PACK expansion
+    const fixed166Meta = makeMetaWithBound(['echo_eave'], {
+      codex: {
+        entries: {},
+        pactedSpeciesCount: 8,
+        totalSpeciesCount: 48,
+        globalBonusBp: 166,
+      },
+    });
+    expect(buildBaseCampView({ content: CONTENT_PACK, meta: fixed166Meta }).globalBonusPct).toBe(1.7);
   });
 
-  it('rounds 6/48 (125 bp) in preview & buildBaseCampView to +1.3% and 4/48 -> 6/48 delta to +0.5%', () => {
+  it('rounds preview & buildBaseCampView resonance consistently (including fixed 125 bp -> +1.3%)', () => {
+    const totalSp = CONTENT_PACK.species.length;
+    const bp6 = Math.floor((6 * 1000) / totalSp);
+    const bp4 = Math.floor((4 * 1000) / totalSp);
+    const tenths6 = Math.round(Math.min(1000, bp6) / 10);
+    const tenths4 = Math.round(Math.min(1000, bp4) / 10);
+    const fmtTenths = (t: number): string => (t % 10 === 0 ? `+${t / 10}%` : `+${(t / 10).toFixed(1)}%`);
+
     const preview = createPreviewBaseCampView();
-    expect(preview.globalBonusPct).toBe(1.3);
-    expect(preview.globalBonusSummary).toContain('+1.3%');
-    expect(preview.lastRun?.bonusPctAfter).toBe(1.3);
-    expect(preview.lastRun?.bonusDeltaLabel).toBe('+0.5%');
+    expect(preview.globalBonusPct).toBe(tenths6 / 10);
+    expect(preview.globalBonusSummary).toContain(fmtTenths(tenths6));
+    expect(preview.lastRun?.bonusPctAfter).toBe(tenths6 / 10);
+    expect(preview.lastRun?.bonusDeltaLabel).toBe(fmtTenths(Math.max(0, tenths6 - tenths4)));
+
+    // Explicit fixed 125bp (6/48) -> +1.3% rounding check independent of CONTENT_PACK expansion
+    const bp125Meta = makeMetaWithBound(['echo_eave'], {
+      codex: {
+        entries: {},
+        pactedSpeciesCount: 6,
+        totalSpeciesCount: 48,
+        globalBonusBp: 125,
+      },
+    });
+    expect(buildBaseCampView({ content: CONTENT_PACK, meta: bp125Meta }).globalBonusPct).toBe(1.3);
 
     // Boundary checks on buildBaseCampView
     const bp5Meta = makeMetaWithBound(['echo_eave'], {

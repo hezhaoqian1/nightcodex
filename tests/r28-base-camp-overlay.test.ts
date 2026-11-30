@@ -713,11 +713,13 @@ describe('createPreviewBaseCampView', () => {
     expect(Object.isFrozen(preview)).toBe(true);
     expect(createPreviewBaseCampView()).toBe(preview);
 
+    const expectedPreviewBp = Math.floor((6 * 1000) / Math.max(1, CONTENT_PACK.species.length));
+    const expectedPreviewPct = Math.round(Math.min(1000, expectedPreviewBp) / 10) / 10;
     expect(preview.selectedStarterIds).toEqual(['echo_eave', 'corrode_moss', 'ember_candle']);
     expect(preview.starters.length).toBe(12);
     expect(preview.unlockedCount).toBe(5);
     expect(preview.lockedCount).toBe(7);
-    expect(preview.globalBonusPct).toBe(1.3);
+    expect(preview.globalBonusPct).toBe(expectedPreviewPct);
 
     expect(preview.lastRun).not.toBeNull();
     expect(preview.lastRun?.floorReached).toBe(3);
@@ -766,8 +768,14 @@ describe('mountBaseCampOverlay', () => {
     const resonance = walkElements(env.container, (el) =>
       el.classList.contains('nc-basecamp-resonance-text'),
     )[0];
-    expect(resonance?.textContent).toContain('兽谱 6/48');
-    expect(resonance?.textContent).toContain('+1.3%');
+    const expectedPreviewBp = Math.floor((6 * 1000) / Math.max(1, CONTENT_PACK.species.length));
+    const expectedPreviewTenths = Math.round(Math.min(1000, expectedPreviewBp) / 10);
+    const expectedPreviewPctText =
+      expectedPreviewTenths % 10 === 0
+        ? `+${expectedPreviewTenths / 10}%`
+        : `+${(expectedPreviewTenths / 10).toFixed(1)}%`;
+    expect(resonance?.textContent).toContain(`兽谱 6/${CONTENT_PACK.species.length}`);
+    expect(resonance?.textContent).toContain(expectedPreviewPctText);
 
     // 3 squad slots with [1] 主战领队 + [2]/[3] 后排替补
     const slots = walkElements(env.container, (el) => el.classList.contains('nc-basecamp-slot'));

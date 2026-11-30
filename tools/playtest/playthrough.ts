@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { BATTLE_ENTRANCE_MS, BattleEntranceDirector } from '../../src/render/battleEntrance';
 import type { RunState } from '../../src/sim/index';
 import { sleep, type BrowserErrorEvent, type CdpPage } from './cdp';
 import {
@@ -59,10 +60,98 @@ export interface BattleLogEntry {
 
 export interface ReloadSegmentMetrics {
   readonly frames: number;
+  readonly medianMs: number;
+  readonly effectiveHz: number;
   readonly maxFrameMs: number;
+  readonly p95Ms: number;
+  readonly p99Ms: number;
+  readonly over50ms: number;
+  readonly droppedFramesVsMedian: number;
   readonly bootMaxFrameMs: number;
   readonly gameplayLongTasks: number;
   readonly bootLongTasks: number;
+}
+
+export function toReloadSegmentMetrics(
+  seg: Pick<ProbeTelemetrySegment, 'framePacing' | 'longTasks'>,
+): ReloadSegmentMetrics {
+  return {
+    frames: seg.framePacing.totalFrames,
+    medianMs: seg.framePacing.medianMs,
+    effectiveHz: seg.framePacing.effectiveHz,
+    maxFrameMs: seg.framePacing.maxFrameMs,
+    p95Ms: seg.framePacing.p95Ms,
+    p99Ms: seg.framePacing.p99Ms,
+    over50ms: seg.framePacing.over50ms,
+    droppedFramesVsMedian: seg.framePacing.droppedFramesVsMedian,
+    bootMaxFrameMs: seg.framePacing.bootMaxFrameMs,
+    gameplayLongTasks: seg.longTasks.gameplayCount,
+    bootLongTasks: seg.longTasks.bootCount,
+  };
+}
+
+export interface BattleEntranceExpectedTimings {
+  readonly expectedTotalMs: number;
+  readonly exactHudThresholdMs: number;
+}
+
+const BATTLE_ENTRANCE_TIMINGS_CACHE = new Map<string, BattleEntranceExpectedTimings>();
+
+/**
+ * Derives `expectedTotalMs` and exact `hudAlpha >= 0.99` threshold directly from
+ * `src/render/battleEntrance.ts` (`BATTLE_ENTRANCE_MS` + `BattleEntranceDirector`)
+ * so playtest timing budgets never drift from the live renderer.
+ */
+export function resolveBattleEntranceTimings(
+  preset: MotionPreset,
+  isBoss: boolean,
+): BattleEntranceExpectedTimings {
+  const reducedMotion = preset === 'ui-reduced';
+  const cacheKey = reducedMotion ? 'reduced' : isBoss ? 'boss' : 'normal';
+  const cached = BATTLE_ENTRANCE_TIMINGS_CACHE.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const expectedTotalMs: number = reducedMotion
+    ? BATTLE_ENTRANCE_MS.reducedTotal
+    : isBoss
+      ? BATTLE_ENTRANCE_MS.bossTotal
+      : BATTLE_ENTRANCE_MS.normalTotal;
+
+  const director = new BattleEntranceDirector();
+  const sampleHudAlpha = (ms: number): number => {
+    director.start({
+      isBoss,
+      reducedMotion,
+      enemyWorldPos: { x: 1, y: 0 },
+      playerWorldPos: { x: 0, y: 0 },
+      seed: 1,
+    });
+    if (ms > 0) {
+      director.update(ms / 1000);
+    }
+    const snap = director.getSnapshot();
+    return snap.active ? snap.hudAlpha : 1;
+  };
+
+  let lo = 0;
+  let hi = expectedTotalMs;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sampleHudAlpha(mid) >= 0.99) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+
+  const resolved: BattleEntranceExpectedTimings = {
+    expectedTotalMs,
+    exactHudThresholdMs: lo,
+  };
+  BATTLE_ENTRANCE_TIMINGS_CACHE.set(cacheKey, resolved);
+  return resolved;
 }
 
 export interface BattleEntryValidationTarget {
@@ -112,6 +201,7 @@ export interface PlaythroughSummary {
   readonly errors: readonly BrowserErrorEvent[];
   readonly warnings: readonly BrowserErrorEvent[];
   readonly desyncErrors: readonly string[];
+  readonly screenshotsEnabled: boolean;
   readonly screenshots: readonly string[];
 }
 
@@ -333,13 +423,18 @@ export function validateBattleEntries(
   for (const run of runs) {
     presentModes.add(run.motion);
     const runMedianMs = run.framePacing?.medianMs ?? 0;
+    const isLowHz = runMedianMs > 25;
     // Phaser TimeStep clamps delta to 16.67ms during its initial 120-frame startup cooldown,
     // then passes real delta clamped to ExploreScene.MAX_DELTA_SEC (50ms). Therefore:
     // - Upper bound scales by medianMs/16.67 at low Hz to allow legitimate startup-cooldown battles.
     // - Lower bound scales only below 20Hz (>50ms/frame), catching skipped entrances even after
     //   cooldown converges to real-time 1x speed (~1080ms at 24Hz --gpu).
     const minWallScale = runMedianMs > 50 ? runMedianMs / 50 : 1;
-    const maxWallScale = runMedianMs > 25 ? runMedianMs / 16.67 : 1;
+    const maxWallScale = isLowHz ? runMedianMs / 16.67 : 1;
+    const stallThresholdMs = isLowHz ? Math.max(50, runMedianMs * 1.5) : 50;
+
+    const runNonBossEntries: BattleEntryMetric[] = [];
+    const runBossEntries: BattleEntryMetric[] = [];
 
     for (const entry of run.battleEntries) {
       if (entry.frameCount === 0) {
@@ -347,7 +442,13 @@ export function validateBattleEntries(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) captured 0 frames during battle entrance`,
         );
       }
-      if (entry.framesOver50ms > 0) {
+      if (isLowHz) {
+        if (entry.maxFrameMs > stallThresholdMs) {
+          errors.push(
+            `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) exceeded low-Hz stall threshold ${round2(stallThresholdMs)}ms (max=${entry.maxFrameMs}ms, runMedian=${round2(runMedianMs)}ms)`,
+          );
+        }
+      } else if (entry.framesOver50ms > 0) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had ${entry.framesOver50ms} battle-entry frame(s) > 50ms (max=${entry.maxFrameMs}ms)`,
         );
@@ -370,10 +471,30 @@ export function validateBattleEntries(
         );
       }
       if (entry.isBoss) {
-        bossDurations[run.motion].push(entry.entranceDurationMs);
+        runBossEntries.push(entry);
       } else {
-        nonBossDurations[run.motion].push(entry.entranceDurationMs);
+        runNonBossEntries.push(entry);
       }
+    }
+
+    // At low-Hz (e.g. --gpu 24Hz), Battle #1 of each browser load segment overlaps Phaser's
+    // 120-frame startup cooldown; exclude `(segmentBattleIndex ?? battleIndex) === 1` whenever
+    // remaining post-cooldown entries exist for apples-to-apples cross-mode comparison.
+    const filterLowHzCooldown = (
+      entries: readonly BattleEntryMetric[],
+    ): readonly BattleEntryMetric[] => {
+      if (!isLowHz || entries.length < 2) {
+        return entries;
+      }
+      const filtered = entries.filter((e) => (e.segmentBattleIndex ?? e.battleIndex) !== 1);
+      return filtered.length > 0 ? filtered : entries;
+    };
+
+    for (const entry of filterLowHzCooldown(runNonBossEntries)) {
+      nonBossDurations[run.motion].push(entry.entranceDurationMs);
+    }
+    for (const entry of filterLowHzCooldown(runBossEntries)) {
+      bossDurations[run.motion].push(entry.entranceDurationMs);
     }
   }
 
@@ -723,9 +844,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
     if (enteringBattle) {
       const isBoss = nextShadow.battle?.isBoss === true;
-      // Exact hudAlpha >= 0.99 thresholds from src/render/battleEntrance.ts (easeOutCubic(t) >= 0.99 at t ~= 0.7846)
-      const expectedTotalMs = options.preset === 'ui-reduced' ? 840 : isBoss ? 1560 : 1020;
-      const exactHudThresholdMs = options.preset === 'ui-reduced' ? 316 : isBoss ? 1131 : 764;
+      const { expectedTotalMs, exactHudThresholdMs } = resolveBattleEntranceTimings(
+        options.preset,
+        isBoss,
+      );
       await beginBattleEntry(page, expectedTotalMs, exactHudThresholdMs, {
         floor: nextShadow.floor,
         isBoss,
@@ -1026,13 +1148,6 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   });
   telemetrySegments.push(finalSeg);
   const telemetry = aggregateProbeTelemetry(telemetrySegments);
-  const toReloadSegmentMetrics = (seg: ProbeTelemetrySegment): ReloadSegmentMetrics => ({
-    frames: seg.framePacing.totalFrames,
-    maxFrameMs: seg.framePacing.maxFrameMs,
-    bootMaxFrameMs: seg.framePacing.bootMaxFrameMs,
-    gameplayLongTasks: seg.longTasks.gameplayCount,
-    bootLongTasks: seg.longTasks.bootCount,
-  });
   const reloadSegments =
     preReloadSegment !== null
       ? {
@@ -1105,6 +1220,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     errors: telemetry.errors,
     warnings: telemetry.warnings,
     desyncErrors,
+    screenshotsEnabled: options.screenshotsDir !== null,
     screenshots,
   };
 }
