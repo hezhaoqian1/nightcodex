@@ -80,7 +80,7 @@ export interface FloorMinimapPalette {
   readonly floorExplored: string;
   /** High-contrast visible wall-to-floor perimeter outline color. */
   readonly wallRim: string;
-  /** Precomputed explored-fog wall-to-floor perimeter outline color (`0.88` on 1F, `0.56` on 2F–5F). */
+  /** Precomputed explored-fog wall-to-floor perimeter outline color (`0.88` on 1F, `0.72` on 2F–5F). */
   readonly wallRimExplored: string;
   /** Precomputed warm lantern tint for lit walkable minimap cells. */
   readonly floorLantern: string;
@@ -132,9 +132,9 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: 'Broken Stele Cloister',
     motif: 'stele_slab',
     palette: Object.freeze({
-      abyssBg: '#0B0C0E',
+      abyssBg: '#08090B',
       abyssGlint: '#2A2C30',
-      floorBase: '#131314',
+      floorBase: '#141414',
       floorWash: '#1E2023',
       wallFace: '#202225',
       wallCap: '#383A3E',
@@ -166,7 +166,7 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
       wallCap: '#48372A',
       wallShadowInk: '#16100B',
       wallTrimSubtle: '#5B4635',
-      wallTrimStrong: '#C28842',
+      wallTrimStrong: '#A89072',
       wallRimColor: '#C8B59B',
       accentDark: '#4D3722',
       accentMid: '#94785A',
@@ -239,7 +239,7 @@ function buildMinimapPalette(floor: FloorNumber, p: FloorThemePalette): FloorMin
     floorVisible: p.floorWash,
     floorExplored: p.floorBase,
     wallRim: p.wallRimColor,
-    wallRimExplored: withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.56),
+    wallRimExplored: withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.72),
     floorLantern: withAlpha(p.lanternCorePrimary, 0.24),
   });
 }
