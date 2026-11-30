@@ -979,7 +979,28 @@ describe('R15 #2 [P1]: computeSkillImpactPreview executes all 4 on_break passive
     expect(brandNext.battle!.enemies[0]!.weakness).toBe(2);
     expect(brandNext.battle!.enemies[1]!.weakness).toBe(2);
 
-    // seal_inscribe (seal_engrave + seal_shatter_mark): breaking 10 shield grants +5 self shield + 2 seal + 2 charge_lock
+    // seal_inscribe (seal_engrave + seal_shatter_mark): derive expected shield/seal/charge_lock dynamically from CONTENT_PACK
+    const engraveEffects = CONTENT_PACK.skills.find((s) => s.id === 'seal_engrave')?.effects ?? [];
+    const shatterMarkEffects = CONTENT_PACK.skills.find((s) => s.id === 'seal_shatter_mark')?.effects ?? [];
+    const expectedShatterShield = shatterMarkEffects.reduce(
+      (sum, eff) => (eff.kind === 'shield' ? sum + eff.power : sum),
+      0,
+    );
+    const expectedShatterChargeLock = shatterMarkEffects.reduce(
+      (sum, eff) => (eff.kind === 'apply_status' && eff.statusId === 'charge_lock' ? sum + eff.stacks : sum),
+      0,
+    );
+    const expectedTotalSeal = [...engraveEffects, ...shatterMarkEffects].reduce(
+      (sum, eff) => (eff.kind === 'apply_status' && eff.statusId === 'seal' ? sum + eff.stacks : sum),
+      0,
+    );
+    const expectedCalm = engraveEffects.reduce(
+      (sum, eff) => (eff.kind === 'calm_hostility' ? sum + Math.abs(eff.delta) : sum),
+      0,
+    );
+    expect(expectedShatterShield).toBeGreaterThan(0);
+    expect(expectedShatterChargeLock).toBeGreaterThan(0);
+
     const inscribeState = makePlayerSkillBattle(
       baseBattle,
       'seal_inscribe',
@@ -995,11 +1016,15 @@ describe('R15 #2 [P1]: computeSkillImpactPreview executes all 4 on_break passive
       inscribeState.battle!.enemies[0]!.uid,
     );
     expect(parseSinglePreviewDamage(inscribePreview.effectSummary)).toBe(inscribeDmg);
-    expect(inscribePreview.effectSummary).toContain('护盾 +5');
-    expect(inscribePreview.effectSummary).toContain('敌意 -6');
-    expect(inscribeNext.party.members[0]!.shield).toBe(5);
-    expect(sumAppliedStatusStacks(inscribeNext, inscribeState.battle!.enemies[0]!.uid, 'seal')).toBe(4);
-    expect(sumAppliedStatusStacks(inscribeNext, inscribeState.battle!.enemies[0]!.uid, 'charge_lock')).toBe(2);
+    expect(inscribePreview.effectSummary).toContain(`护盾 +${expectedShatterShield}`);
+    expect(inscribePreview.effectSummary).toContain(`敌意 -${expectedCalm}`);
+    expect(inscribeNext.party.members[0]!.shield).toBe(expectedShatterShield);
+    expect(sumAppliedStatusStacks(inscribeNext, inscribeState.battle!.enemies[0]!.uid, 'seal')).toBe(
+      expectedTotalSeal,
+    );
+    expect(
+      sumAppliedStatusStacks(inscribeNext, inscribeState.battle!.enemies[0]!.uid, 'charge_lock'),
+    ).toBe(expectedShatterChargeLock);
   });
 });
 
