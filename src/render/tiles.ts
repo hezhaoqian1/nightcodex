@@ -940,8 +940,8 @@ function drawLanternSconce(
   ctx.lineWidth = Math.max(0.8, 0.95 * scale);
   ctx.strokeRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
 
-  // Carved stone lantern housing box.
-  ctx.fillStyle = floor === 1 ? PALETTE.bgElevated : p.wallFace;
+  // Carved stone lantern housing box (uses raised wallCap on Floors 2-5 for crisp relief against south wallFace).
+  ctx.fillStyle = floor === 1 ? PALETTE.bgElevated : p.wallCap;
   ctx.fillRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
   ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.75);
   ctx.lineWidth = Math.max(0.8, 0.95 * scale);
@@ -1281,11 +1281,13 @@ function drawCorridorDepthPass(
     }
 
     if (!cell.walkable) {
-      // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.3:1 WCAG AA vs both wallFace & wallCap).
+      // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.0:1 in both visible & explored states).
+      // Floor 1 retains its locked 0.88 explored rim baseline; Floors 2-5 step explored rims down to 0.56
+      // to keep visible-vs-explored FOV hierarchy unmistakable while still clearing >= 3.1:1 on 50% abyss-dimmed stone.
       ctx.strokeStyle =
         floor === 1
           ? withAlpha(PALETTE.textMuted, isVisible ? 0.96 : 0.88)
-          : withAlpha(rimColor, isVisible ? 0.96 : 0.88);
+          : withAlpha(rimColor, isVisible ? 0.96 : 0.56);
       ctx.lineWidth = rimWidth;
       ctx.beginPath();
       if (north !== undefined && north.walkable && north.fog !== 'hidden') {

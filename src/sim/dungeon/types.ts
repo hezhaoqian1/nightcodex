@@ -115,6 +115,17 @@ export interface MoveResult {
   readonly vaultId?: string;
 }
 
+export interface AlertEncountersOptions {
+  /** When false (default), boss encounters are never pulled by non-boss alerts. */
+  readonly includeBoss?: boolean;
+  /**
+   * Maximum walkable BFS path distance from `origin` to an encounter tile.
+   * Defaults to `radius + 4` so alerts cannot pull enemies across solid walls
+   * that are 20-30 steps away by corridor. Pass `Infinity` to disable BFS gating.
+   */
+  readonly maxWalkDistance?: number;
+}
+
 export interface AlertEncountersResult {
   readonly floor: DungeonFloor;
   readonly alertedIds: readonly string[];

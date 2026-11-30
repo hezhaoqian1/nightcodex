@@ -7,6 +7,7 @@ import { updateFloorVisibility } from './fov';
 import { isWalkable, tileAt } from './generator';
 import type {
   AdvanceEncountersResult,
+  AlertEncountersOptions,
   AlertEncountersResult,
   Direction,
   DungeonFloor,
@@ -252,9 +253,83 @@ export function markVaultOpened(
   };
 }
 
+function computeWalkDistances(
+  floor: DungeonFloor,
+  origin: Point,
+  maxDistance: number,
+): Int32Array {
+  const width = floor.width;
+  const height = floor.height;
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    floor.tiles.length < width * height ||
+    !Number.isInteger(origin.x) ||
+    !Number.isInteger(origin.y) ||
+    !isWalkable(floor, origin.x, origin.y)
+  ) {
+    return new Int32Array(0);
+  }
+
+  const total = width * height;
+  const dist = new Int32Array(total);
+  dist.fill(-1);
+
+  const queue = new Int32Array(total);
+  const startIdx = origin.y * width + origin.x;
+  const limit = Math.floor(maxDistance);
+  let head = 0;
+  let tail = 0;
+  dist[startIdx] = 0;
+  queue[tail++] = startIdx;
+
+  while (head < tail) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    const curDist = dist[cur] ?? -1;
+    if (curDist >= limit) {
+      continue;
+    }
+
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+
+    for (const d of BFS_NEIGHBORS) {
+      const nx = cx + d.x;
+      const ny = cy + d.y;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (dist[nIdx] !== -1) {
+        continue;
+      }
+      const tile = floor.tiles[nIdx];
+      if (tile === undefined || tile === 'wall') {
+        continue;
+      }
+      dist[nIdx] = curDist + 1;
+      queue[tail++] = nIdx;
+    }
+  }
+
+  return dist;
+}
+
 /**
  * Purely wakes all unresolved `'idle'` encounters within Manhattan distance
  * `<= radius` of `origin` into `'chasing'` state (e.g. loud vault plundering).
+ *
+ * By default:
+ * - Boss encounters (`tier === 'boss'`) are skipped unless `options?.includeBoss === true`.
+ * - Encounters must also be reachable within `maxWalkDistance` walkable BFS steps
+ *   (default `radius + 4`) so alerts do not pull beasts across solid walls that are
+ *   20-30 steps away by corridor. Pass `maxWalkDistance: Infinity` to disable BFS gating.
+ *
  * Resolved, already-chasing, or out-of-range encounters are left untouched.
  * Never mutates the input floor.
  */
@@ -262,12 +337,15 @@ export function alertEncountersNear(
   floor: DungeonFloor,
   origin: Point,
   radius: number,
+  options?: AlertEncountersOptions,
 ): AlertEncountersResult {
+  const rawMaxWalk = options?.maxWalkDistance;
   if (
     !Number.isFinite(origin.x) ||
     !Number.isFinite(origin.y) ||
     Number.isNaN(radius) ||
-    radius < 0
+    radius < 0 ||
+    (rawMaxWalk !== undefined && (Number.isNaN(rawMaxWalk) || rawMaxWalk < 0))
   ) {
     return {
       floor,
@@ -275,21 +353,58 @@ export function alertEncountersNear(
     };
   }
 
+  const includeBoss = options?.includeBoss === true;
+  const maxWalkDistance = rawMaxWalk !== undefined ? rawMaxWalk : radius + 4;
+  const useBfsGate = Number.isFinite(maxWalkDistance);
+
   const alertedIds: string[] = [];
   let nextEncounters: EncounterNode[] | null = null;
+  let walkDistMap: Int32Array | null = null;
 
   for (let i = 0; i < floor.encounters.length; i++) {
     const enc = floor.encounters[i];
     if (enc === undefined || enc.resolved || enc.aiState !== 'idle') {
       continue;
     }
-    if (manhattan(enc.pos, origin) <= radius) {
-      if (nextEncounters === null) {
-        nextEncounters = floor.encounters.slice();
-      }
-      nextEncounters[i] = { ...enc, aiState: 'chasing' };
-      alertedIds.push(enc.id);
+    if (!includeBoss && enc.tier === 'boss') {
+      continue;
     }
+    if (
+      !Number.isFinite(enc.pos.x) ||
+      !Number.isFinite(enc.pos.y) ||
+      !(manhattan(enc.pos, origin) <= radius)
+    ) {
+      continue;
+    }
+    if (useBfsGate) {
+      const ex = enc.pos.x;
+      const ey = enc.pos.y;
+      if (
+        !Number.isInteger(ex) ||
+        !Number.isInteger(ey) ||
+        ex < 0 ||
+        ex >= floor.width ||
+        ey < 0 ||
+        ey >= floor.height
+      ) {
+        continue;
+      }
+      if (walkDistMap === null) {
+        walkDistMap = computeWalkDistances(floor, origin, maxWalkDistance);
+      }
+      if (walkDistMap.length === 0) {
+        break;
+      }
+      const walkDist = walkDistMap[ey * floor.width + ex] ?? -1;
+      if (walkDist < 0 || walkDist > maxWalkDistance) {
+        continue;
+      }
+    }
+    if (nextEncounters === null) {
+      nextEncounters = floor.encounters.slice();
+    }
+    nextEncounters[i] = { ...enc, aiState: 'chasing' };
+    alertedIds.push(enc.id);
   }
 
   if (nextEncounters === null) {
