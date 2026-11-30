@@ -99,14 +99,32 @@ export interface RgbTuple {
   readonly b: number;
 }
 
+const MAX_HEX_TO_RGB_CACHE = 256;
+const HEX_TO_RGB_CACHE = new Map<string, Readonly<RgbTuple>>();
+
+const MAX_WITH_ALPHA_CACHE = 1024;
+const WITH_ALPHA_CACHE = new Map<string, string>();
+
 export function hexToRgb(hex: string): RgbTuple {
+  const cached = HEX_TO_RGB_CACHE.get(hex);
+  if (cached !== undefined) {
+    return cached;
+  }
   const clean = hex.startsWith('#') ? hex.slice(1) : hex;
   const num = Number.parseInt(clean, 16);
-  return {
+  const rgb: Readonly<RgbTuple> = Object.freeze({
     r: (num >> 16) & 0xff,
     g: (num >> 8) & 0xff,
     b: num & 0xff,
-  };
+  });
+  if (HEX_TO_RGB_CACHE.size >= MAX_HEX_TO_RGB_CACHE) {
+    const oldestKey = HEX_TO_RGB_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      HEX_TO_RGB_CACHE.delete(oldestKey);
+    }
+  }
+  HEX_TO_RGB_CACHE.set(hex, rgb);
+  return rgb;
 }
 
 export function hexToNumber(hex: string): number {
@@ -115,9 +133,23 @@ export function hexToNumber(hex: string): number {
 }
 
 export function withAlpha(hex: string, alpha: number): string {
-  const { r, g, b } = hexToRgb(hex);
   const clamped = Math.max(0, Math.min(1, alpha));
-  return `rgba(${r}, ${g}, ${b}, ${clamped.toFixed(3)})`;
+  const clampedFixed = clamped.toFixed(3);
+  const cacheKey = `${hex}|${clampedFixed}`;
+  const cached = WITH_ALPHA_CACHE.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const { r, g, b } = hexToRgb(hex);
+  const rgba = `rgba(${r}, ${g}, ${b}, ${clampedFixed})`;
+  if (WITH_ALPHA_CACHE.size >= MAX_WITH_ALPHA_CACHE) {
+    const oldestKey = WITH_ALPHA_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      WITH_ALPHA_CACHE.delete(oldestKey);
+    }
+  }
+  WITH_ALPHA_CACHE.set(cacheKey, rgba);
+  return rgba;
 }
 
 function channelToLinear(channel: number): number {

@@ -109,7 +109,10 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
     poiseTilt,
   };
   if (SPECIES_GENOME_CACHE.size >= MAX_SPECIES_GENOME_CACHE) {
-    SPECIES_GENOME_CACHE.clear();
+    const oldestKey = SPECIES_GENOME_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      SPECIES_GENOME_CACHE.delete(oldestKey);
+    }
   }
   SPECIES_GENOME_CACHE.set(speciesId, genome);
   return genome;
@@ -223,7 +226,7 @@ function traceHexagon(
   ctx.closePath();
 }
 
-const MAX_CACHED_GRADIENTS_PER_CTX = 96;
+const MAX_CACHED_GRADIENTS_PER_CTX = 512;
 let gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
 
 function getCachedGradient(
@@ -238,11 +241,17 @@ function getCachedGradient(
   }
   const existing = cache.get(key);
   if (existing !== undefined) {
+    // Refresh recency (LRU) so active battle gradients stay pinned during long runs.
+    cache.delete(key);
+    cache.set(key, existing);
     return existing;
   }
   const created = create();
   if (cache.size >= MAX_CACHED_GRADIENTS_PER_CTX) {
-    cache.clear();
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
   }
   cache.set(key, created);
   return created;
@@ -3112,27 +3121,91 @@ export function renderCreatureToCanvas(
 }
 
 /**
- * Pre-warms deterministic species genomes, cached Canvas2D gradients, and browser
- * path/gradient pipelines for an upcoming floor's creatures on a single tiny scratch
- * canvas so first-sight roamers and battle entry never stall mid-frame.
+ * Pre-warms deterministic species genomes (once per unique speciesId) and cached
+ * Canvas2D gradients for an upcoming floor's creatures so first-sight roamers and
+ * battle entry never stall mid-frame.
+ *
+ * When `targetCtx` is provided, gradients are warmed directly into `targetCtx`'s
+ * cache under a zero-area clip (leaving its visible bitmap untouched) with zero
+ * throwaway canvas allocations. Without `targetCtx` (legacy 1-arg / 2-arg callers),
+ * genomes are warmed once and only a single minimal-size offscreen pass is executed
+ * before releasing the temporary scratch buffer and its transient gradient entries.
  */
 export function prewarmCreatureRenderer(
   specs: readonly CreatureRenderSpec[],
-  sizes: readonly number[],
+  sizes: readonly number[] = [64],
+  targetCtx?: CanvasRenderingContext2D | null,
 ): number {
-  if (
-    specs.length === 0 ||
-    sizes.length === 0 ||
-    typeof document === 'undefined' ||
-    typeof document.createElement !== 'function'
-  ) {
+  if (specs.length === 0 || sizes.length === 0) {
     return 0;
   }
-  const maxSize = sizes.reduce((m, s) => (Number.isFinite(s) && s > m ? s : m), 0);
-  if (maxSize <= 0) {
+
+  const validSizes: number[] = [];
+  for (const s of sizes) {
+    if (Number.isFinite(s) && s > 0) {
+      validSizes.push(s);
+    }
+  }
+  if (validSizes.length === 0) {
     return 0;
   }
-  const dim = Math.max(32, Math.ceil(maxSize * 1.15));
+
+  // Warm deterministic species genomes ONCE per unique speciesId (independent of size).
+  const seenSpecies = new Set<string>();
+  for (const spec of specs) {
+    if (!seenSpecies.has(spec.speciesId)) {
+      seenSpecies.add(spec.speciesId);
+      deriveSpeciesGenome(spec.speciesId);
+    }
+  }
+
+  // Direct targetCtx prewarm: populate gradientCacheByCtx on the live context without
+  // mutating visible pixels (0x0 clip inside save/restore) and without throwaway canvases.
+  if (targetCtx != null) {
+    let warmed = 0;
+    const seen = new Set<string>();
+    targetCtx.save();
+    try {
+      if (
+        typeof targetCtx.beginPath === 'function' &&
+        typeof targetCtx.rect === 'function' &&
+        typeof targetCtx.clip === 'function'
+      ) {
+        targetCtx.beginPath();
+        targetCtx.rect(0, 0, 0, 0);
+        targetCtx.clip();
+      }
+      for (const spec of specs) {
+        const warmSpec = spec.hitFlash ? { ...spec, hitFlash: 0 } : spec;
+        for (const size of validSizes) {
+          const key = `${spec.speciesId}|${spec.clan}|${spec.element}|${spec.isBoss ? 1 : 0}|${Math.round(size)}`;
+          if (seen.has(key)) {
+            continue;
+          }
+          seen.add(key);
+          drawCreature(targetCtx, warmSpec, 0, 0, size, 0);
+          warmed += 1;
+        }
+      }
+    } finally {
+      targetCtx.restore();
+    }
+    return warmed;
+  }
+
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return 0;
+  }
+
+  // Fallback without targetCtx: run ONLY a single minimal-size offscreen pass per unique
+  // spec (avoiding redundant multi-size draws onto a throwaway canvas), then release.
+  let minimalSize = validSizes[0]!;
+  for (let i = 1; i < validSizes.length; i += 1) {
+    if (validSizes[i]! < minimalSize) {
+      minimalSize = validSizes[i]!;
+    }
+  }
+  const dim = Math.max(32, Math.ceil(minimalSize * 1.15));
   const scratch = document.createElement('canvas');
   scratch.width = dim;
   scratch.height = dim;
@@ -3147,21 +3220,17 @@ export function prewarmCreatureRenderer(
   const seen = new Set<string>();
   try {
     for (const spec of specs) {
-      for (const size of sizes) {
-        if (!Number.isFinite(size) || size <= 0) {
-          continue;
-        }
-        const key = `${spec.speciesId}|${spec.clan}|${spec.element}|${spec.isBoss ? 1 : 0}|${Math.round(size)}`;
-        if (seen.has(key)) {
-          continue;
-        }
-        seen.add(key);
-        ctx.clearRect(0, 0, dim, dim);
-        drawCreature(ctx, spec, dim / 2, dim / 2, size, 0);
-        warmed += 1;
+      const key = `${spec.speciesId}|${spec.clan}|${spec.element}|${spec.isBoss ? 1 : 0}`;
+      if (seen.has(key)) {
+        continue;
       }
+      seen.add(key);
+      ctx.clearRect(0, 0, dim, dim);
+      drawCreature(ctx, spec, dim / 2, dim / 2, minimalSize, 0);
+      warmed += 1;
     }
   } finally {
+    gradientCacheByCtx.delete(ctx);
     scratch.width = 0;
     scratch.height = 0;
   }
