@@ -2958,7 +2958,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThanOrEqual(pierceWins);
 
     // 7. R11 re-audit P1 (R15 updated for rescued echo_well bond niche):
-    //    Strict weakness-bonus relic causal ladder on 3-clan combat-weakness squad: Rare fracture_mirror (combat, -12% bond) >= Uncommon hush_talisman (bond, -6% floor heal) >= Common well_chime;
+    //    Strict weakness-bonus relic causal ladder on 3-clan combat-weakness squad: Rare fracture_mirror (combat, -15% bond) >= Uncommon hush_talisman (bond, -9% floor heal) >= Common well_chime;
     //    on echo_well bond-weakness squad, both Uncommon hush_talisman and Rare fracture_mirror strongly beat Common well_chime while bond-category hush_talisman retains its bonding niche.
     const combatWeakLadderSquad: readonly [string, string, string] = ['corrode_moss', 'echo_string', 'ember_pine'];
     const cwlChime = countRuns(combatWeakLadderSquad, 82001, 6000, 'relic_well_chime');
@@ -3855,4 +3855,92 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(aw, `Batch 5C-1 affix ${afId} (${String(aw)}) must beat noop (${String(bw)})`).toBeGreaterThan(bw);
     }
   }, 15000);
+
+  it('prevents R16 5-category audit balance regressions (P1-1 night_oil_lamp > watch_clapper, P1-2 unseen 150001/160001 <= +9.0pp & bond ladder, P1-3 encounter parity, P1-4 species outliers)', () => {
+    const countWins = (seedStart: number, runs: number, opts: Parameters<typeof simulateRun>[2]): number => {
+      let w = 0;
+      for (let i = 0; i < runs; i += 1) {
+        if (simulateRun(CODEX_DATASET, seedStart + i, { maxFloor: 5, ...opts }).cleared) w += 1;
+      }
+      return w;
+    };
+
+    // 1. P1-1: Uncommon relic_night_oil_lamp must beat Common relic_watch_clapper on heavy-charge & direct-charge squads (unseen 150001..151000)
+    const heavyChargeSq: readonly [string, string, string] = ['corrode_abyss', 'seal_brand', 'ember_brazier'];
+    const lampHeavy = countWins(150001, 1000, { startingSpeciesIds: heavyChargeSq, startingRelicIds: ['relic_night_oil_lamp'] });
+    const clapperHeavy = countWins(150001, 1000, { startingSpeciesIds: heavyChargeSq, startingRelicIds: ['relic_watch_clapper'] });
+    expect(
+      lampHeavy,
+      `Uncommon night_oil_lamp (${String(lampHeavy)}) must beat Common watch_clapper (${String(clapperHeavy)}) on heavy-charge squad`,
+    ).toBeGreaterThan(clapperHeavy);
+
+    // 2. P1-2: Unseen tri-window (150001, 160001 & 170001, N=2000 each) <= +9.0pp (+180/2000) cap for casket/spirit_ring/obsidian_jade/war_drum, plus Rare casket > Uncommon spirit_ring on bond squad
+    for (const seedStart of [150001, 160001, 170001]) {
+      const baseW = countWins(seedStart, 2000, {});
+      for (const rid of ['relic_cinnabar_casket', 'relic_spirit_ring', 'relic_obsidian_jade', 'relic_war_drum'] as const) {
+        const w = countWins(seedStart, 2000, { startingRelicIds: [rid] });
+        expect(
+          w - baseW,
+          `${rid} on unseen ${String(seedStart)} (N=2000) lift +${String(w - baseW)} must stay <= +180 (+9.0pp)`,
+        ).toBeLessThanOrEqual(180);
+      }
+    }
+    const bondSq: readonly [string, string, string] = ['seal_ink', 'echo_well', 'seal_rime'];
+    const casketBond = countWins(150001, 1000, { startingSpeciesIds: bondSq, startingRelicIds: ['relic_cinnabar_casket'] });
+    const ringBond = countWins(150001, 1000, { startingSpeciesIds: bondSq, startingRelicIds: ['relic_spirit_ring'] });
+    expect(
+      casketBond,
+      `Rare cinnabar_casket (${String(casketBond)}) must beat Uncommon spirit_ring (${String(ringBond)}) on bond squad`,
+    ).toBeGreaterThan(ringBond);
+
+    // 3. P1-3: Unseen encounter curve — F1 elite knell > 0 losses, F3 elite brand_sheng >= 2.0%, F3 normal loam_soot <= 9.0%
+    const encStats = new Map<string, { fights: number; losses: number }>();
+    for (let i = 0; i < 4000; i += 1) {
+      const res = simulateRun(CODEX_DATASET, 150001 + i, { maxFloor: 5 });
+      for (const b of res.battles) {
+        if (b.outcome === 'evade') continue;
+        const key = `F${String(b.floor)}:${b.encounterId}`;
+        const cur = encStats.get(key) ?? { fights: 0, losses: 0 };
+        cur.fights += 1;
+        if (b.outcome === 'loss') cur.losses += 1;
+        encStats.set(key, cur);
+      }
+    }
+    const f1Knell = encStats.get('F1:enc_f1_elite_knell') ?? { fights: 0, losses: 0 };
+    expect(f1Knell.losses, 'F1 elite enc_f1_elite_knell must not be a 0-loss freebie across N=4000').toBeGreaterThan(0);
+    const f3Brand = encStats.get('F3:enc_f3_elite_brand_sheng') ?? { fights: 1, losses: 0 };
+    expect(
+      f3Brand.losses / f3Brand.fights,
+      `F3 elite enc_f3_elite_brand_sheng loss rate (${String(f3Brand.losses)}/${String(f3Brand.fights)}) must be >= 2.0%`,
+    ).toBeGreaterThanOrEqual(0.02);
+    const f3Loam = encStats.get('F3:enc_f23_loam_soot') ?? { fights: 1, losses: 0 };
+    expect(
+      f3Loam.losses / f3Loam.fights,
+      `F3 normal enc_f23_loam_soot loss rate (${String(f3Loam.losses)}/${String(f3Loam.fights)}) must be <= 9.0%`,
+    ).toBeLessThanOrEqual(0.09);
+
+    // 4. P1-4: Rare corrode_ruin neutral recovery (>= 23.0% on 120001..121000) and Uncommon seal_inscribe / echo_string rescue
+    const ruinNeutral = countWins(120001, 1000, { startingSpeciesIds: ['corrode_ruin', 'seal_ink', 'ember_pine'] });
+    expect(
+      ruinNeutral,
+      `Rare corrode_ruin neutral wins (${String(ruinNeutral)}/1000) must be >= 230 (23.0%)`,
+    ).toBeGreaterThanOrEqual(230);
+    const chimeClan = countWins(150001, 1000, { startingSpeciesIds: ['echo_chime', 'echo_string', 'echo_eave'] });
+    const ocarinaClan = countWins(150001, 1000, { startingSpeciesIds: ['echo_ocarina', 'echo_string', 'echo_eave'] });
+    expect(
+      chimeClan,
+      `Rare echo_chime (${String(chimeClan)}) must beat Common echo_ocarina (${String(ocarinaClan)}) in Echo squad`,
+    ).toBeGreaterThan(ocarinaClan);
+    const beaconNeutral = countWins(150001, 1000, { startingSpeciesIds: ['ember_beacon', 'corrode_moss', 'echo_eave'] });
+    const shrineNeutral = countWins(150001, 1000, { startingSpeciesIds: ['ember_shrine', 'corrode_moss', 'echo_eave'] });
+    expect(
+      beaconNeutral,
+      `Rare ember_beacon neutral (${String(beaconNeutral)}) must beat Uncommon ember_shrine (${String(shrineNeutral)})`,
+    ).toBeGreaterThan(shrineNeutral);
+    const beaconClan = countWins(150001, 1000, { startingSpeciesIds: ['ember_beacon', 'ember_candle', 'ember_spring'] });
+    expect(
+      beaconClan,
+      `Rare ember_beacon Ember-squad (${String(beaconClan)}/1000) must recover to >= 280 (28.0%)`,
+    ).toBeGreaterThanOrEqual(280);
+  }, 30000);
 });

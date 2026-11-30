@@ -45,11 +45,11 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'charge', value: 1 },
     effects: [
       { kind: 'strip_shield', power: 26 },
-      { kind: 'damage', power: 26 },
+      { kind: 'damage', power: 28 },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['breaker', 'shield_break', 'vulnerable', 'metal'],
-    description: '耗 1 充能：优先攻敌前排（空顺延后排），剥 26 盾、打 26 金伤挂 2 层「易伤」；碎盾即触「折锋破壁」返 1 充能叠 2 弱。',
+    description: '耗 1 充能：优先攻敌前排（空顺延后排），剥 26 盾、打 28 金伤挂 2 层「易伤」；碎盾即触「折锋破壁」返 1 充能叠 2 弱。',
   },
   {
     id: 'corrode_bloom',
@@ -989,10 +989,10 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     effects: [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 1, target: 'self' } },
-      { kind: 'shield', power: 8 },
+      { kind: 'shield', power: 7 },
     ],
     tags: ['passive', 'on_turn_end', 'shield', 'ember', 'metal'],
-    description: '回合末自动触发（须主战在场）：炭炉暗风自鼓，自蓄 1 层「薪火」并修补 8 点护盾，稳攒薪火直连爆发技；待命不触发。',
+    description: '回合末自动触发（须主战在场）：炭炉暗风自鼓，自蓄 1 层「薪火」并修补 7 点护盾，稳攒薪火直连爆发技；待命不触发。',
   },
   {
     id: 'ember_molten',
@@ -1666,13 +1666,13 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 8 },
-      { kind: 'shield', power: 5 },
+      { kind: 'shield', power: 7 },
       { kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } },
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['generator', 'shield', 'calm', 'bond_setup', 'corrode', 'earth'],
     description:
-      '获 1 充能：优先撞压敌前排（空顺延后排）造成 8 点土伤，自凝 5 点护盾、挂 2 层「腐蚀」（回合末 -1 层）并平息目标 6 点敌意，稳阵保契。',
+      '获 1 充能：优先撞压敌前排（空顺延后排）造成 8 点土伤，自凝 7 点护盾、挂 2 层「腐蚀」（回合末 -1 层）并平息目标 6 点敌意，稳阵保契。',
   },
   {
     id: 'corrode_collapse',
@@ -1683,14 +1683,14 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_all',
     cost: { type: 'charge', value: 1 },
     effects: [
-      { kind: 'damage', power: 8 },
+      { kind: 'damage', power: 11 },
       {
         kind: 'detonate_status',
         detonate: {
           statusId: 'corrode',
           from: 'target',
           consumeAll: false,
-          powerPerStack: 4,
+          powerPerStack: 6,
           bonusEffect: 'shield',
         },
       },
@@ -1698,7 +1698,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'aoe', 'shield', 'weakness', 'bond_setup', 'corrode', 'earth'],
     description:
-      '耗 1 充能：震落残垣打敌全阵 8 点土伤，按各敌当前「腐蚀」化为自身护盾（每层 +4 盾，各仅耗 1 层留蚀不断毒；0 蚀无吸盾），全阵附 1 层「虚弱」。',
+      '耗 1 充能：震落残垣打敌全阵 11 点土伤，按各敌当前「腐蚀」化为自身护盾（每层 +6 盾，各仅耗 1 层留蚀不断毒；0 蚀无吸盾），全阵附 1 层「虚弱」。',
   },
 
   // --- 刻印族 Batch 4B (seal) — 新增 6 技 ---
@@ -1747,14 +1747,14 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 8 },
+      { kind: 'strip_shield', power: 10 },
       { kind: 'damage', power: 5, hits: 2 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['generator', 'shield_break', 'multi_hit', 'calm', 'bond_setup', 'seal', 'metal'],
     description:
-      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 8 盾再连斩 2 段各 5 点金伤，落 2 层「印记」并降 6 点敌意；破盾触「破壁铭印」。',
+      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 10 盾再连斩 2 段各 5 点金伤，落 2 层「印记」并降 6 点敌意；破盾触「破壁铭印」。',
   },
   {
     id: 'seal_shatter_mark',

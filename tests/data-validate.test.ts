@@ -1962,4 +1962,25 @@ describe('CodexDataset static validation', () => {
     }
     expect(signConflicts, 'Zero opposite-sign flat/pct stat conflicts across all 72 affixes').toEqual([]);
   });
+
+  it('prevents R16 5-category audit copy regressions (P2-1 zero 破防 slang and zero HP/ATK/DEF/SPD abbreviations in species player copy)', () => {
+    const relicSlangHits: string[] = [];
+    for (const r of CODEX_DATASET.relics) {
+      if (/破防/.test(`${r.benefitText} ${r.drawbackText} ${r.lore}`)) {
+        relicSlangHits.push(r.id);
+      }
+    }
+    expect(relicSlangHits, 'Relic player copy must not contain internet slang 破防').toEqual([]);
+
+    const speciesAbbrHits: string[] = [];
+    for (const sp of CODEX_DATASET.species) {
+      for (const field of ['weaknessNote', 'playstyleTip'] as const) {
+        const text = sp[field] ?? '';
+        if (/\b(?:HP|ATK|DEF|SPD)\b/.test(text)) {
+          speciesAbbrHits.push(`${sp.id}.${field}`);
+        }
+      }
+    }
+    expect(speciesAbbrHits, 'Species player-facing weaknessNote/playstyleTip must use Chinese stat names instead of HP/ATK/DEF/SPD').toEqual([]);
+  });
 });

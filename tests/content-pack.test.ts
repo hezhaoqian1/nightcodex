@@ -472,7 +472,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
-      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2200 } }],
+      effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2100 } }],
       downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
@@ -484,7 +484,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_night_oil_lamp')).toMatchObject({
       category: 'dungeon',
       effects: [{ hook: 'on_battle_start', op: { op: 'gain_charge', amount: 1, target: 'self' } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1100, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 700, target: 'self' } },
     });
     expect(relicById.get('relic_fracture_mirror')).toMatchObject({
       category: 'combat',
@@ -495,7 +495,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1200 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1500 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
