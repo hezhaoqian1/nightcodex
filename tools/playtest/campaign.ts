@@ -2,11 +2,18 @@ import { CONTENT_PACK } from '../../src/data/content-pack';
 import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
+  evaluateMetaProgress,
   loadMetaSave,
   loadRunSave,
+  type LoadResult,
+  type MetaProgress,
+  type MetaSavePayload,
+  type RunPreRunBaseline,
+  type RunSavePayload,
   type StorageLike,
 } from '../../src/save/storage';
 import {
+  attachMeasuredHzToEnvironment,
   sleep,
   type BrowserErrorEvent,
   type CdpBrowserClient,
@@ -22,6 +29,7 @@ import {
   resetPerfBuffers,
   type BaseCampSnapshot,
   type DomSnapshot,
+  type SettlementSnapshot,
 } from './probe';
 import {
   captureTaggedScreenshot,
@@ -54,6 +62,7 @@ export interface CampaignSettlementStorageCheck {
   readonly revealedCardCount: number;
   readonly unlockBannerVisible: boolean;
   readonly unlockBannerDing: boolean;
+  readonly lastRunUnlockIds: readonly string[];
   readonly runSlotCleared: boolean;
   readonly metaStatus: string;
   readonly runsAttempted: number | null;
@@ -68,6 +77,9 @@ export interface CampaignBaseCampCheck {
   readonly enteredViaKeyB: boolean;
   readonly initialSealedHarvestCount: number;
   readonly initialRevealedHarvestCount: number;
+  readonly harvestSummaryInitial: string;
+  readonly harvestSummaryAfterF5: string | null;
+  readonly harvestSummaryPreservedAcrossF5: boolean;
   readonly unlockPillCount: number;
   readonly hasEmojiLockInitial: boolean;
   readonly hasEmojiLockAfterF5: boolean;
@@ -98,6 +110,8 @@ export interface CampaignRun2EmbarkCheck {
   readonly savedStateHash: string | null;
   readonly runSaveStatus: string;
   readonly embarkedViaEnter: boolean;
+  readonly preRunBaselinePresent: boolean;
+  readonly preRunUnboundStarterIds: readonly string[];
   readonly errors: readonly string[];
 }
 
@@ -111,6 +125,10 @@ export interface CampaignMidRunReloadCheck {
   readonly savedRunStatus: string | null;
   readonly expectedHash: string | null;
   readonly savedHash: string | null;
+  readonly preReloadBaselinePresent: boolean;
+  readonly postReloadSaveRewritten: boolean;
+  readonly postReloadBaselinePresent: boolean;
+  readonly preRunUnboundStarterIds: readonly string[];
   readonly resumedWithoutBaseCamp: boolean;
   readonly domSyncedAfterReload: boolean;
   readonly errors: readonly string[];
@@ -180,6 +198,21 @@ async function readBrowserStorageSlots(page: CdpPage): Promise<RawStorageSlots> 
   );
 }
 
+async function pollUntil<T>(
+  read: () => Promise<T>,
+  predicate: (value: T) => boolean,
+  timeoutMs = 1500,
+  intervalMs = 20,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last = await read();
+  while (!predicate(last) && Date.now() < deadline) {
+    await sleep(intervalMs);
+    last = await read();
+  }
+  return last;
+}
+
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) {
     return false;
@@ -192,10 +225,404 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+function stringSetsEqual(a: readonly string[], b: readonly string[]): boolean {
+  const sortedA = [...new Set(a)].sort();
+  const sortedB = [...new Set(b)].sort();
+  return arraysEqual(sortedA, sortedB);
+}
+
+/**
+ * Mirrors `src/scenes/ExploreScene.ts:deriveEmbarkSeed` exact bijective `[1, 0xffffffff]` formula
+ * so campaign seed verification never drifts on edge-case seeds or wraparound counts.
+ */
+export function deriveExpectedEmbarkSeed(baseSeed: number, runsAttempted: number): number {
+  const safeBase = Number.isFinite(baseSeed)
+    ? (Math.floor(baseSeed) >>> 0) || 1
+    : DEFAULT_CAMPAIGN_SEED;
+  const safeRuns =
+    Number.isFinite(runsAttempted) && runsAttempted > 0 ? Math.floor(runsAttempted) : 0;
+  if (safeRuns === 0) {
+    return safeBase;
+  }
+  const span = 0xffffffff;
+  const baseOffset = (safeBase - 1) % span;
+  const runOffset = safeRuns % span;
+  return 1 + ((baseOffset + runOffset) % span);
+}
+
+export function buildExpectedPreRunBaseline(
+  metaBefore: MetaProgress | null,
+  starterSpeciesIds: readonly string[],
+): RunPreRunBaseline {
+  const unboundStarterIds: string[] = [];
+  for (const id of starterSpeciesIds) {
+    if ((metaBefore?.codex.entries[id]?.pactedCount ?? 0) === 0 && !unboundStarterIds.includes(id)) {
+      unboundStarterIds.push(id);
+    }
+  }
+  return {
+    bestFloor: metaBefore?.bestFloor ?? 0,
+    unlockedRelicIds: [...(metaBefore?.unlockedRelicIds ?? [])],
+    unboundStarterIds,
+  };
+}
+
+export function validateRunPreRunBaseline(
+  savedBaseline: RunPreRunBaseline | undefined,
+  expected: RunPreRunBaseline,
+  context: string,
+): readonly string[] {
+  const errors: string[] = [];
+  if (savedBaseline === undefined) {
+    errors.push(
+      `[${context}] savedRun.preRunBaseline is missing (expected bestFloor=${expected.bestFloor}, unboundStarterIds=[${expected.unboundStarterIds.join(',')}])`,
+    );
+    return errors;
+  }
+  if (savedBaseline.bestFloor !== expected.bestFloor) {
+    errors.push(
+      `[${context}] savedRun.preRunBaseline.bestFloor=${savedBaseline.bestFloor} !== expected ${expected.bestFloor}`,
+    );
+  }
+  if (!stringSetsEqual(savedBaseline.unlockedRelicIds, expected.unlockedRelicIds)) {
+    errors.push(
+      `[${context}] savedRun.preRunBaseline.unlockedRelicIds=[${savedBaseline.unlockedRelicIds.join(',')}] !== expected [${expected.unlockedRelicIds.join(',')}]`,
+    );
+  }
+  if (!stringSetsEqual(savedBaseline.unboundStarterIds, expected.unboundStarterIds)) {
+    errors.push(
+      `[${context}] savedRun.preRunBaseline.unboundStarterIds=[${savedBaseline.unboundStarterIds.join(',')}] !== expected [${expected.unboundStarterIds.join(',')}]`,
+    );
+  }
+  return errors;
+}
+
+export function validatePostReloadRunSave(params: {
+  readonly preReloadSavedAt: number | null;
+  readonly clickedSavePill: boolean;
+  readonly postReloadSave: LoadResult<RunSavePayload>;
+  readonly expectedBaseline: RunPreRunBaseline;
+  readonly context: string;
+}): {
+  readonly postReloadSaveRewritten: boolean;
+  readonly postReloadBaselinePresent: boolean;
+  readonly preRunUnboundStarterIds: readonly string[];
+  readonly errors: readonly string[];
+} {
+  const { preReloadSavedAt, clickedSavePill, postReloadSave, expectedBaseline, context } = params;
+  const errors: string[] = [];
+
+  if (!clickedSavePill) {
+    errors.push(`[${context}] Failed to click .nc-save-pill after F5 reload to rewrite ${RUN_STORAGE_KEY}`);
+  }
+  if (postReloadSave.status !== 'ok') {
+    errors.push(
+      `[${context}] loadRunSave after F5 failed: status=${postReloadSave.status}${postReloadSave.status === 'corrupted' ? ` (${postReloadSave.reason})` : ''}`,
+    );
+    return {
+      postReloadSaveRewritten: false,
+      postReloadBaselinePresent: false,
+      preRunUnboundStarterIds: [],
+      errors,
+    };
+  }
+
+  if (preReloadSavedAt === null) {
+    errors.push(
+      `[${context}] Cannot verify post-F5 ${RUN_STORAGE_KEY} rewrite without a valid pre-F5 savedAt timestamp`,
+    );
+    return {
+      postReloadSaveRewritten: false,
+      postReloadBaselinePresent: false,
+      preRunUnboundStarterIds: [],
+      errors,
+    };
+  }
+
+  const postReloadSaveRewritten =
+    clickedSavePill && postReloadSave.data.savedAt > preReloadSavedAt;
+  if (!postReloadSaveRewritten) {
+    if (clickedSavePill) {
+      errors.push(
+        `[${context}] Post-F5 .nc-save-pill click did not rewrite ${RUN_STORAGE_KEY} (postReload savedAt=${postReloadSave.data.savedAt} <= preReload savedAt=${preReloadSavedAt})`,
+      );
+    }
+    return {
+      postReloadSaveRewritten: false,
+      postReloadBaselinePresent: false,
+      preRunUnboundStarterIds: [],
+      errors,
+    };
+  }
+
+  const postReloadBaselinePresent = postReloadSave.data.preRunBaseline !== undefined;
+  const preRunUnboundStarterIds = [
+    ...(postReloadSave.data.preRunBaseline?.unboundStarterIds ?? []),
+  ];
+  errors.push(
+    ...validateRunPreRunBaseline(
+      postReloadSave.data.preRunBaseline,
+      expectedBaseline,
+      `${context}/postF5`,
+    ),
+  );
+  return {
+    postReloadSaveRewritten: true,
+    postReloadBaselinePresent,
+    preRunUnboundStarterIds,
+    errors,
+  };
+}
+
+export function validateSettlementUnlockContracts(params: {
+  readonly settlement: SettlementSnapshot;
+  readonly metaBefore: MetaProgress | null;
+  readonly metaAfter: MetaSavePayload;
+  readonly outcome: 'victory' | 'gameover';
+  readonly context: string;
+}): { readonly lastRunUnlockIds: readonly string[]; readonly errors: readonly string[] } {
+  const { settlement, metaBefore, metaAfter, outcome, context } = params;
+  const errors: string[] = [];
+  const lastRunUnlockIds = metaAfter.lastRunUnlocks.map((u) => u.id);
+
+  if (metaAfter.lastRunUnlocks.length > 0) {
+    if (!settlement.unlockBannerVisible) {
+      errors.push(
+        `[${context}] meta.lastRunUnlocks=[${lastRunUnlockIds.join(',')}] is non-empty, but .nc-settlement-unlock-banner is NOT visible`,
+      );
+    } else {
+      if (!settlement.unlockBannerDing) {
+        errors.push(
+          `[${context}] meta.lastRunUnlocks=[${lastRunUnlockIds.join(',')}] is non-empty, but .nc-settlement-unlock-banner data-ding !== "true"`,
+        );
+      }
+      if (!settlement.unlockBannerText.includes('解锁据点新内容')) {
+        errors.push(
+          `[${context}] .nc-settlement-unlock-banner text "${settlement.unlockBannerText}" missing expected "解锁据点新内容" for lastRunUnlocks=[${lastRunUnlockIds.join(',')}]`,
+        );
+      }
+      for (const title of metaAfter.lastRunUnlocks.slice(0, 3).map((u) => u.title)) {
+        if (!settlement.unlockBannerText.includes(title)) {
+          errors.push(
+            `[${context}] .nc-settlement-unlock-banner text "${settlement.unlockBannerText}" missing expected unlock title "${title}"`,
+          );
+        }
+      }
+    }
+  } else if (settlement.unlockBannerVisible && !settlement.unlockBannerDing) {
+    errors.push(`[${context}] .nc-settlement-unlock-banner visible but data-ding !== "true"`);
+  }
+
+  const beforeEval = evaluateMetaProgress(metaBefore, CONTENT_PACK);
+  const afterEval = evaluateMetaProgress(metaAfter, CONTENT_PACK);
+  const beforeRuleSet = new Set(beforeEval.unlockedRuleIds);
+  const expectedCrossedRuleIds = afterEval.unlockedRuleIds.filter((id) => !beforeRuleSet.has(id));
+  const reportedMissingRuleIds = new Set<string>();
+  for (const ruleId of expectedCrossedRuleIds) {
+    if (!lastRunUnlockIds.includes(ruleId)) {
+      reportedMissingRuleIds.add(ruleId);
+      errors.push(
+        `[${context}] newly crossed unlock milestone "${ruleId}" is missing from meta.lastRunUnlocks=[${lastRunUnlockIds.join(',')}]`,
+      );
+    }
+  }
+
+  for (const unlockId of lastRunUnlockIds) {
+    if (beforeRuleSet.has(unlockId)) {
+      errors.push(
+        `[${context}] meta.lastRunUnlocks spuriously re-emitted already-unlocked milestone "${unlockId}"`,
+      );
+    }
+  }
+
+  const prevRunsCompleted = metaBefore?.runsCompleted ?? 0;
+  const expectedRunsCompleted = prevRunsCompleted + (outcome === 'victory' ? 1 : 0);
+  if (metaAfter.runsCompleted !== expectedRunsCompleted) {
+    errors.push(
+      `[${context}] meta.runsCompleted=${metaAfter.runsCompleted} !== expected ${expectedRunsCompleted} (before=${prevRunsCompleted}, outcome=${outcome})`,
+    );
+  }
+
+  // Explicit flagship milestone guards (deduplicated against expectedCrossedRuleIds)
+  const prevCodexCount = metaBefore?.codex.pactedSpeciesCount ?? 0;
+  if (
+    prevCodexCount < 6 &&
+    metaAfter.codex.pactedSpeciesCount >= 6 &&
+    !lastRunUnlockIds.includes('relic_start_night_lantern') &&
+    !reportedMissingRuleIds.has('relic_start_night_lantern')
+  ) {
+    errors.push(
+      `[${context}] codex crossed 6 (${prevCodexCount} -> ${metaAfter.codex.pactedSpeciesCount}) but "relic_start_night_lantern" is missing from meta.lastRunUnlocks=[${lastRunUnlockIds.join(',')}]`,
+    );
+  }
+  if (
+    prevRunsCompleted === 0 &&
+    outcome === 'victory' &&
+    metaAfter.runsCompleted >= 1 &&
+    !lastRunUnlockIds.includes('difficulty_abyssal') &&
+    !reportedMissingRuleIds.has('difficulty_abyssal')
+  ) {
+    errors.push(
+      `[${context}] runsCompleted crossed 0 -> ${metaAfter.runsCompleted} on victory but "difficulty_abyssal" is missing from meta.lastRunUnlocks=[${lastRunUnlockIds.join(',')}]`,
+    );
+  }
+
+  return { lastRunUnlockIds, errors };
+}
+
+export function validateBaseCampHarvestPersistence(params: {
+  readonly initialHarvestSummaryText: string;
+  readonly afterF5HarvestSummaryText: string | null;
+  readonly expectedRelicsCollected: number;
+  readonly expectedCodexBoundBefore?: number;
+  readonly metaBeforeF5: MetaSavePayload | null;
+  readonly metaAfterF5: MetaSavePayload | null;
+  readonly context: string;
+}): readonly string[] {
+  const {
+    initialHarvestSummaryText,
+    afterF5HarvestSummaryText,
+    expectedRelicsCollected,
+    expectedCodexBoundBefore,
+    metaBeforeF5,
+    metaAfterF5,
+    context,
+  } = params;
+  const errors: string[] = [];
+  const trimmedInitial = initialHarvestSummaryText.trim();
+  const trimmedAfterF5 = afterF5HarvestSummaryText?.trim() ?? null;
+  const expectedRelicsFragment = `遗物 ${expectedRelicsCollected} 件`;
+
+  if (trimmedInitial.length === 0) {
+    errors.push(`[${context}] initial Base Camp harvestSummaryText is empty`);
+  } else if (!trimmedInitial.includes(expectedRelicsFragment)) {
+    errors.push(
+      `[${context}] initial Base Camp harvestSummaryText "${initialHarvestSummaryText}" missing expected "${expectedRelicsFragment}"`,
+    );
+  }
+  if (
+    trimmedAfterF5 !== null &&
+    (trimmedInitial.length === 0 || trimmedInitial !== trimmedAfterF5)
+  ) {
+    errors.push(
+      `[${context}] Base Camp harvestSummaryText mutated across F5: before="${initialHarvestSummaryText}" vs after="${String(afterF5HarvestSummaryText)}"`,
+    );
+  }
+  if (metaBeforeF5 !== null) {
+    if (metaBeforeF5.lastRunSummary?.relicsCollected !== expectedRelicsCollected) {
+      errors.push(
+        `[${context}] metaBeforeF5.lastRunSummary.relicsCollected=${String(metaBeforeF5.lastRunSummary?.relicsCollected)} !== expected ${expectedRelicsCollected}`,
+      );
+    }
+    if (typeof metaBeforeF5.lastRunSummary?.codexBoundBefore !== 'number') {
+      errors.push(`[${context}] metaBeforeF5.lastRunSummary.codexBoundBefore is missing`);
+    } else if (
+      expectedCodexBoundBefore !== undefined &&
+      metaBeforeF5.lastRunSummary.codexBoundBefore !== expectedCodexBoundBefore
+    ) {
+      errors.push(
+        `[${context}] metaBeforeF5.lastRunSummary.codexBoundBefore=${metaBeforeF5.lastRunSummary.codexBoundBefore} !== expected ${expectedCodexBoundBefore}`,
+      );
+    }
+  }
+  if (metaAfterF5 !== null) {
+    if (metaAfterF5.lastRunSummary?.relicsCollected !== expectedRelicsCollected) {
+      errors.push(
+        `[${context}] metaAfterF5.lastRunSummary.relicsCollected=${String(metaAfterF5.lastRunSummary?.relicsCollected)} !== expected ${expectedRelicsCollected}`,
+      );
+    }
+    if (typeof metaAfterF5.lastRunSummary?.codexBoundBefore !== 'number') {
+      errors.push(`[${context}] metaAfterF5.lastRunSummary.codexBoundBefore is missing`);
+    } else if (
+      expectedCodexBoundBefore !== undefined &&
+      metaAfterF5.lastRunSummary.codexBoundBefore !== expectedCodexBoundBefore
+    ) {
+      errors.push(
+        `[${context}] metaAfterF5.lastRunSummary.codexBoundBefore=${metaAfterF5.lastRunSummary.codexBoundBefore} !== expected ${expectedCodexBoundBefore}`,
+      );
+    }
+  }
+  if (
+    metaBeforeF5 !== null &&
+    metaAfterF5 !== null &&
+    metaBeforeF5.lastRunSummary?.codexBoundBefore !== metaAfterF5.lastRunSummary?.codexBoundBefore
+  ) {
+    errors.push(
+      `[${context}] meta.lastRunSummary.codexBoundBefore mutated across F5: before=${String(metaBeforeF5.lastRunSummary?.codexBoundBefore)} vs after=${String(metaAfterF5.lastRunSummary?.codexBoundBefore)}`,
+    );
+  }
+  return errors;
+}
+
+export type BaseCampSquadEditPlan =
+  | {
+      readonly kind: 'quick_swap';
+      readonly newStarterId: string;
+      readonly oldSlot3Id: string;
+      readonly disabled: boolean;
+      readonly actionHintText: string;
+    }
+  | {
+      readonly kind: 'replace_via_remove';
+      readonly newStarterId: string;
+      readonly oldSlot3Id: string;
+    }
+  | {
+      readonly kind: 'add';
+      readonly newStarterId: string;
+    }
+  | {
+      readonly kind: 'promote_slot2';
+      readonly slot2Id: string;
+    }
+  | {
+      readonly kind: 'none';
+    };
+
+export function chooseBaseCampSquadEditPlan(
+  snap: Pick<BaseCampSnapshot, 'squadSpeciesIds' | 'rosterUnlockedCards'>,
+): BaseCampSquadEditPlan {
+  const candidate =
+    snap.squadSpeciesIds.length >= 3
+      ? (snap.rosterUnlockedCards.find((c) => c.quickSwap) ?? snap.rosterUnlockedCards[0])
+      : snap.rosterUnlockedCards[0];
+  if (candidate !== undefined) {
+    if (snap.squadSpeciesIds.length >= 3) {
+      const oldSlot3Id = snap.squadSpeciesIds[2]!;
+      if (candidate.quickSwap) {
+        return {
+          kind: 'quick_swap',
+          newStarterId: candidate.speciesId,
+          oldSlot3Id,
+          disabled: candidate.disabled,
+          actionHintText: candidate.actionHintText,
+        };
+      }
+      return {
+        kind: 'replace_via_remove',
+        newStarterId: candidate.speciesId,
+        oldSlot3Id,
+      };
+    }
+    return {
+      kind: 'add',
+      newStarterId: candidate.speciesId,
+    };
+  }
+  if (snap.squadSpeciesIds.length >= 2) {
+    return {
+      kind: 'promote_slot2',
+      slot2Id: snap.squadSpeciesIds[1]!,
+    };
+  }
+  return { kind: 'none' };
+}
+
 async function verifySettlementAndStorage(
   page: CdpPage,
   expectedOutcome: 'victory' | 'gameover',
   expectedRunsAttempted: number,
+  metaBefore: MetaProgress | null,
   context: string,
 ): Promise<CampaignSettlementStorageCheck> {
   const errors: string[] = [];
@@ -213,9 +640,6 @@ async function verifySettlementAndStorage(
       `[${context}] ${settlement.unrevealedCardCount} settlement card(s) remained [data-revealed="false"] after 4000ms`,
     );
   }
-  if (settlement.unlockBannerVisible && !settlement.unlockBannerDing) {
-    errors.push(`[${context}] .nc-settlement-unlock-banner visible but data-ding !== "true"`);
-  }
 
   const slots = await readBrowserStorageSlots(page);
   const runSlotCleared = slots.runRaw === null;
@@ -229,11 +653,15 @@ async function verifySettlementAndStorage(
   let runsCompleted: number | null = null;
   let codexPactedCount: number | null = null;
   let lastRunSummaryPresent = false;
+  let lastRunUnlockIds: readonly string[] = [];
 
   if (metaRes.status !== 'ok') {
     errors.push(
       `[${context}] loadMetaSave failed: status=${metaRes.status}${metaRes.status === 'corrupted' ? ` (${metaRes.reason})` : ''}`,
     );
+    if (settlement.unlockBannerVisible && !settlement.unlockBannerDing) {
+      errors.push(`[${context}] .nc-settlement-unlock-banner visible but data-ding !== "true"`);
+    }
   } else {
     runsAttempted = metaRes.data.runsAttempted;
     runsCompleted = metaRes.data.runsCompleted;
@@ -252,6 +680,16 @@ async function verifySettlementAndStorage(
         `[${context}] meta.lastRunSummary.outcome="${metaRes.data.lastRunSummary.outcome}" !== expected "${expectedOutcome}"`,
       );
     }
+
+    const unlockCheck = validateSettlementUnlockContracts({
+      settlement,
+      metaBefore,
+      metaAfter: metaRes.data,
+      outcome: expectedOutcome,
+      context,
+    });
+    lastRunUnlockIds = unlockCheck.lastRunUnlockIds;
+    errors.push(...unlockCheck.errors);
   }
 
   return {
@@ -263,6 +701,7 @@ async function verifySettlementAndStorage(
     revealedCardCount: settlement.revealedCardCount,
     unlockBannerVisible: settlement.unlockBannerVisible,
     unlockBannerDing: settlement.unlockBannerDing,
+    lastRunUnlockIds,
     runSlotCleared,
     metaStatus: metaRes.status,
     runsAttempted,
@@ -400,7 +839,13 @@ export async function runBaseCampCampaign(
     // =========================================================================
     // Step 2: Run 1 Settlement & Persistent Storage Check
     // =========================================================================
-    run1Settlement = await verifySettlementAndStorage(page, run1.outcome, 1, `${label}/run1-settlement`);
+    run1Settlement = await verifySettlementAndStorage(
+      page,
+      run1.outcome,
+      1,
+      null,
+      `${label}/run1-settlement`,
+    );
     await sleep(60);
     await captureShot('run1-settlement');
     if (!run1Settlement.passed) {
@@ -429,6 +874,9 @@ export async function runBaseCampCampaign(
         enteredViaKeyB: false,
         initialSealedHarvestCount: -1,
         initialRevealedHarvestCount: 0,
+        harvestSummaryInitial: '',
+        harvestSummaryAfterF5: null,
+        harvestSummaryPreservedAcrossF5: false,
         unlockPillCount: 0,
         hasEmojiLockInitial: false,
         hasEmojiLockAfterF5: false,
@@ -555,53 +1003,84 @@ export async function runBaseCampCampaign(
 
     const squadBefore = [...curSnap.squadSpeciesIds];
     let squadAction = 'none';
-    if (curSnap.unlockedNonSelectedStarterIds.length > 0) {
-      const newStarterId = curSnap.unlockedNonSelectedStarterIds[0]!;
+    const squadPlan = chooseBaseCampSquadEditPlan(curSnap);
+    if (squadPlan.kind === 'quick_swap') {
+      if (squadPlan.disabled) {
+        bcErrors.push(
+          `[${label}/basecamp] Quick-swap candidate "${squadPlan.newStarterId}" unexpectedly has disabled=true`,
+        );
+      }
+      if (!squadPlan.actionHintText.includes('替换')) {
+        bcErrors.push(
+          `[${label}/basecamp] Quick-swap candidate "${squadPlan.newStarterId}" .nc-starter-action-hint missing "替换" (got "${squadPlan.actionHintText}")`,
+        );
+      }
+      // Exercise R44 (33c170f) one-click 3/3 Quick-Swap DIRECTLY without clicking remove first!
+      const starterSel = `button.nc-starter-card--unlocked[data-species-id=${JSON.stringify(squadPlan.newStarterId)}]`;
+      const clickedStarter = await page.clickSelector(starterSel);
+      if (!clickedStarter) {
+        bcErrors.push(`[${label}/basecamp] Failed to click quick-swap starter card ${starterSel}`);
+      } else {
+        await sleep(80);
+        curSnap = await readBaseCampSnapshot(page);
+        const swappedCleanly =
+          curSnap.squadSpeciesIds.length === squadBefore.length &&
+          curSnap.squadSpeciesIds[0] === squadBefore[0] &&
+          curSnap.squadSpeciesIds[1] === squadBefore[1] &&
+          curSnap.squadSpeciesIds[2] === squadPlan.newStarterId &&
+          !curSnap.squadSpeciesIds.includes(squadPlan.oldSlot3Id);
+        if (!swappedCleanly) {
+          bcErrors.push(
+            `[${label}/basecamp] One-click 3/3 quick-swap "${squadPlan.oldSlot3Id}->${squadPlan.newStarterId}" did not cleanly swap slot 3 (before=[${squadBefore.join(', ')}], after=[${curSnap.squadSpeciesIds.join(', ')}])`,
+          );
+        } else {
+          squadAction = `quick_swap:${squadPlan.oldSlot3Id}->${squadPlan.newStarterId}`;
+        }
+      }
+    } else if (squadPlan.kind === 'replace_via_remove' || squadPlan.kind === 'add') {
       let removedSlot3: string | null = null;
-      if (curSnap.squadSpeciesIds.length >= 3) {
-        const slot3Id = curSnap.squadSpeciesIds[2]!;
-        const removeSel = `button.nc-basecamp-remove-btn[data-species-id=${JSON.stringify(slot3Id)}]`;
+      if (squadPlan.kind === 'replace_via_remove') {
+        const removeSel = `button.nc-basecamp-remove-btn[data-species-id=${JSON.stringify(squadPlan.oldSlot3Id)}]`;
         const clickedRemove = await page.clickSelector(removeSel);
         if (!clickedRemove) {
           bcErrors.push(`[${label}/basecamp] Failed to click slot 3 remove button ${removeSel}`);
         } else {
-          removedSlot3 = slot3Id;
+          removedSlot3 = squadPlan.oldSlot3Id;
           await sleep(80);
         }
       }
-      const starterSel = `button.nc-starter-card--unlocked[data-species-id=${JSON.stringify(newStarterId)}]`;
+      const starterSel = `button.nc-starter-card--unlocked[data-species-id=${JSON.stringify(squadPlan.newStarterId)}]`;
       const clickedStarter = await page.clickSelector(starterSel);
       if (!clickedStarter) {
         bcErrors.push(`[${label}/basecamp] Failed to click unlocked starter card ${starterSel}`);
       } else {
         await sleep(80);
         curSnap = await readBaseCampSnapshot(page);
-        if (!curSnap.squadSpeciesIds.includes(newStarterId)) {
+        if (!curSnap.squadSpeciesIds.includes(squadPlan.newStarterId)) {
           bcErrors.push(
-            `[${label}/basecamp] Starter "${newStarterId}" did not enter squad (squad=[${curSnap.squadSpeciesIds.join(', ')}])`,
+            `[${label}/basecamp] Starter "${squadPlan.newStarterId}" did not enter squad (squad=[${curSnap.squadSpeciesIds.join(', ')}])`,
           );
         } else {
           squadAction =
             removedSlot3 !== null
-              ? `replaced:${removedSlot3}->${newStarterId}`
-              : `added:${newStarterId}`;
+              ? `replaced:${removedSlot3}->${squadPlan.newStarterId}`
+              : `added:${squadPlan.newStarterId}`;
         }
       }
-    } else if (curSnap.squadSpeciesIds.length >= 2) {
-      const slot2Id = curSnap.squadSpeciesIds[1]!;
-      const promoteSel = `button.nc-basecamp-promote-btn[data-species-id=${JSON.stringify(slot2Id)}]`;
+    } else if (squadPlan.kind === 'promote_slot2') {
+      const promoteSel = `button.nc-basecamp-promote-btn[data-species-id=${JSON.stringify(squadPlan.slot2Id)}]`;
       const clickedPromote = await page.clickSelector(promoteSel);
       if (!clickedPromote) {
         bcErrors.push(`[${label}/basecamp] Failed to click slot 2 promote button ${promoteSel}`);
       } else {
         await sleep(80);
         curSnap = await readBaseCampSnapshot(page);
-        if (curSnap.squadSpeciesIds[0] !== slot2Id) {
+        if (curSnap.squadSpeciesIds[0] !== squadPlan.slot2Id) {
           bcErrors.push(
-            `[${label}/basecamp] Promoting "${slot2Id}" did not move it to slot 1 (squad=[${curSnap.squadSpeciesIds.join(', ')}])`,
+            `[${label}/basecamp] Promoting "${squadPlan.slot2Id}" did not move it to slot 1 (squad=[${curSnap.squadSpeciesIds.join(', ')}])`,
           );
         } else {
-          squadAction = `promoted_slot2:${slot2Id}`;
+          squadAction = `promoted_slot2:${squadPlan.slot2Id}`;
         }
       }
     } else {
@@ -702,6 +1181,24 @@ export async function runBaseCampCampaign(
     if (hasEmojiLockAfterF5) {
       bcErrors.push(`[${label}/basecamp-f5] Found forbidden lock emoji in Base Camp DOM after F5`);
     }
+    const initialHarvestTrimmed = initialSnap.harvestSummaryText.trim();
+    const harvestSummaryAfterF5 = afterF5Snap !== null ? afterF5Snap.harvestSummaryText : null;
+    const harvestSummaryPreservedAcrossF5 =
+      initialHarvestTrimmed.length > 0 &&
+      harvestSummaryAfterF5 !== null &&
+      initialHarvestTrimmed === harvestSummaryAfterF5.trim();
+    bcErrors.push(
+      ...validateBaseCampHarvestPersistence({
+        initialHarvestSummaryText: initialSnap.harvestSummaryText,
+        afterF5HarvestSummaryText: harvestSummaryAfterF5,
+        expectedRelicsCollected: run1.relicsCollected,
+        expectedCodexBoundBefore: 0,
+        metaBeforeF5: preF5MetaRes.status === 'ok' ? preF5MetaRes.data : null,
+        metaAfterF5: postF5MetaRes.status === 'ok' ? postF5MetaRes.data : null,
+        context: `${label}/basecamp-f5`,
+      }),
+    );
+
     const f5PreservedLoadout =
       f5ReopenedBaseCamp &&
       arraysEqual(squadAfterF5, squadCustomized) &&
@@ -717,6 +1214,9 @@ export async function runBaseCampCampaign(
       enteredViaKeyB: true,
       initialSealedHarvestCount: initialSnap.sealedHarvestCount,
       initialRevealedHarvestCount: initialSnap.revealedHarvestCount,
+      harvestSummaryInitial: initialSnap.harvestSummaryText,
+      harvestSummaryAfterF5,
+      harvestSummaryPreservedAcrossF5,
       unlockPillCount: initialSnap.unlockPills.length,
       hasEmojiLockInitial: initialSnap.hasEmojiLock,
       hasEmojiLockAfterF5,
@@ -754,9 +1254,16 @@ export async function runBaseCampCampaign(
     await resetPerfBuffers(page);
 
     const metaBeforeRun2 = postF5MetaRes.data;
-    const expectedRun2Seed = ((DEFAULT_CAMPAIGN_SEED + metaBeforeRun2.runsAttempted) >>> 0) || 1;
+    const expectedRun2Seed = deriveExpectedEmbarkSeed(
+      DEFAULT_CAMPAIGN_SEED,
+      metaBeforeRun2.runsAttempted,
+    );
     const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2);
     const expectedRun2Hash = hashShadow(shadowRun2);
+    const expectedPreRunBaseline = buildExpectedPreRunBaseline(
+      metaBeforeRun2,
+      shadowRun2.party.members.map((m) => m.speciesId),
+    );
 
     const embarkErrors: string[] = [];
     const focusedStart = await page.evaluate<boolean>(
@@ -799,6 +1306,8 @@ export async function runBaseCampCampaign(
     const embarkRunSave = loadRunSave(createMemoryStorage(embarkSlots));
     let savedSeed: number | null = null;
     let savedStateHash: string | null = null;
+    let embarkBaselinePresent = false;
+    let embarkUnboundStarterIds: readonly string[] = [];
     if (embarkRunSave.status !== 'ok') {
       embarkErrors.push(
         `[${label}/run2-embark] loadRunSave failed right after embark: status=${embarkRunSave.status}${embarkRunSave.status === 'corrupted' ? ` (${embarkRunSave.reason})` : ''}`,
@@ -806,6 +1315,8 @@ export async function runBaseCampCampaign(
     } else {
       savedSeed = embarkRunSave.data.state.seed;
       savedStateHash = hashShadow(embarkRunSave.data.state);
+      embarkBaselinePresent = embarkRunSave.data.preRunBaseline !== undefined;
+      embarkUnboundStarterIds = [...(embarkRunSave.data.preRunBaseline?.unboundStarterIds ?? [])];
       if (savedSeed !== expectedRun2Seed) {
         embarkErrors.push(
           `[${label}/run2-embark] saved Run 2 seed=${savedSeed} !== expected ${expectedRun2Seed}`,
@@ -816,6 +1327,13 @@ export async function runBaseCampCampaign(
           `[${label}/run2-embark] saved Run 2 stateHash=${savedStateHash} !== shadow ${expectedRun2Hash}`,
         );
       }
+      embarkErrors.push(
+        ...validateRunPreRunBaseline(
+          embarkRunSave.data.preRunBaseline,
+          expectedPreRunBaseline,
+          `${label}/run2-embark`,
+        ),
+      );
     }
 
     run2Embark = {
@@ -826,6 +1344,8 @@ export async function runBaseCampCampaign(
       savedStateHash,
       runSaveStatus: embarkRunSave.status,
       embarkedViaEnter,
+      preRunBaselinePresent: embarkBaselinePresent,
+      preRunUnboundStarterIds: embarkUnboundStarterIds,
       errors: embarkErrors,
     };
 
@@ -850,6 +1370,10 @@ export async function runBaseCampCampaign(
       savedRunStatus: null,
       expectedHash: null,
       savedHash: null,
+      preReloadBaselinePresent: false,
+      postReloadSaveRewritten: false,
+      postReloadBaselinePresent: false,
+      preRunUnboundStarterIds: [],
       resumedWithoutBaseCamp: false,
       domSyncedAfterReload: false,
       errors: [],
@@ -876,12 +1400,22 @@ export async function runBaseCampCampaign(
         const preReloadSlots = await readBrowserStorageSlots(page);
         const preReloadSave = loadRunSave(createMemoryStorage(preReloadSlots));
         let savedHash: string | null = null;
+        let preReloadSavedAt: number | null = null;
+        let preReloadBaselinePresent = false;
+        let postReloadSaveRewritten = false;
+        let postReloadBaselinePresent = false;
+        let preRunUnboundStarterIds: readonly string[] = [];
         if (preReloadSave.status !== 'ok') {
           reloadErrors.push(
             `[${label}-run2/midRunF5/${trigger}] loadRunSave before F5 failed: status=${preReloadSave.status}${preReloadSave.status === 'corrupted' ? ` (${preReloadSave.reason})` : ''}`,
           );
         } else {
           savedHash = hashShadow(preReloadSave.data.state);
+          preReloadSavedAt = preReloadSave.data.savedAt;
+          preReloadBaselinePresent = preReloadSave.data.preRunBaseline !== undefined;
+          preRunUnboundStarterIds = [
+            ...(preReloadSave.data.preRunBaseline?.unboundStarterIds ?? []),
+          ];
           if (preReloadSave.data.state.seed !== expectedRun2Seed) {
             reloadErrors.push(
               `[${label}-run2/midRunF5/${trigger}] pre-F5 saved seed=${preReloadSave.data.state.seed} !== expected ${expectedRun2Seed}`,
@@ -892,6 +1426,13 @@ export async function runBaseCampCampaign(
               `[${label}-run2/midRunF5/${trigger}] pre-F5 saved stateHash=${savedHash} !== shadow ${expectedHash}`,
             );
           }
+          reloadErrors.push(
+            ...validateRunPreRunBaseline(
+              preReloadSave.data.preRunBaseline,
+              expectedPreRunBaseline,
+              `${label}-run2/midRunF5/${trigger}/preF5`,
+            ),
+          );
         }
 
         // Capture pre-reload telemetry immediately before page.reload() so zero probe errors/frames are dropped.
@@ -921,6 +1462,35 @@ export async function runBaseCampCampaign(
           resumedDom = syncRes.dom;
           domSyncedAfterReload = syncRes.errors.length === 0;
           reloadErrors.push(...syncRes.errors);
+
+          // Trigger a real post-F5 manual save via .nc-save-pill so ExploreScene re-serializes
+          // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
+          await sleep(10);
+          const clickedSavePill = await page.clickSelector('.nc-save-pill');
+          const postReloadSave = clickedSavePill
+            ? await pollUntil(
+                async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),
+                (res) =>
+                  res.status === 'ok' &&
+                  preReloadSavedAt !== null &&
+                  res.data.savedAt > preReloadSavedAt,
+                1500,
+                20,
+              )
+            : loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page)));
+          const postReloadCheck = validatePostReloadRunSave({
+            preReloadSavedAt,
+            clickedSavePill,
+            postReloadSave,
+            expectedBaseline: expectedPreRunBaseline,
+            context: `${label}-run2/midRunF5/${trigger}`,
+          });
+          postReloadSaveRewritten = postReloadCheck.postReloadSaveRewritten;
+          postReloadBaselinePresent = postReloadCheck.postReloadBaselinePresent;
+          if (postReloadCheck.postReloadSaveRewritten) {
+            preRunUnboundStarterIds = postReloadCheck.preRunUnboundStarterIds;
+          }
+          reloadErrors.push(...postReloadCheck.errors);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           reloadErrors.push(`[${label}-run2/midRunF5/${trigger}] Reload readiness failed: ${msg}`);
@@ -943,6 +1513,10 @@ export async function runBaseCampCampaign(
           savedRunStatus: preReloadSave.status,
           expectedHash,
           savedHash,
+          preReloadBaselinePresent,
+          postReloadSaveRewritten,
+          postReloadBaselinePresent,
+          preRunUnboundStarterIds,
           resumedWithoutBaseCamp,
           domSyncedAfterReload,
           errors: reloadErrors,
@@ -992,7 +1566,13 @@ export async function runBaseCampCampaign(
     }
 
     // Run 2 Settlement & Storage Check (runsAttempted === 2, run.v1 === null)
-    run2Settlement = await verifySettlementAndStorage(page, run2.outcome, 2, `${label}/run2-settlement`);
+    run2Settlement = await verifySettlementAndStorage(
+      page,
+      run2.outcome,
+      2,
+      metaBeforeRun2,
+      `${label}/run2-settlement`,
+    );
     await sleep(60);
     await captureShot('run2-settlement');
     if (!run2Settlement.passed) {
@@ -1016,9 +1596,14 @@ export async function runBaseCampCampaign(
         `${label}: ${extraErrors.length} browser error(s) during settlement/Base Camp phases`,
       );
     }
+    const positiveHz = [run1?.framePacing.effectiveHz, run2?.framePacing.effectiveHz].filter(
+      (hz): hz is number => typeof hz === 'number' && Number.isFinite(hz) && hz > 0,
+    );
+    const measuredHz = positiveHz.length > 0 ? Math.min(...positiveHz) : null;
+    const environment = attachMeasuredHzToEnvironment(options.environment, measuredHz);
     return {
       ok: failureReasons.length === 0 && totalBrowserErrors === 0 && totalDesyncErrors === 0,
-      environment: options.environment,
+      environment,
       label,
       bootUrl,
       floors: options.floors,
