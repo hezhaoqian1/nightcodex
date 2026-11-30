@@ -212,7 +212,14 @@ export async function removeDirWithRetry(dirPath: string, retries = 15, delayMs 
     }
   }
   if (fs.existsSync(dirPath)) {
-    fs.rmSync(dirPath, { recursive: true, force: true });
+    try {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'ENOTEMPTY') {
+        throw err;
+      }
+    }
   }
 }
 
@@ -1105,6 +1112,7 @@ export async function launchManagedChrome(options?: {
     });
 
     const stderrLines: string[] = [];
+    let stderrBuffer = '';
     let discoveredWsUrl: string | null = null;
     let exitedEarly = false;
     let exitCode: number | null = null;
@@ -1115,9 +1123,15 @@ export async function launchManagedChrome(options?: {
       if (stderrLines.length > 60) {
         stderrLines.shift();
       }
-      const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(text);
-      if (match?.[1] !== undefined) {
-        discoveredWsUrl = match[1];
+      if (discoveredWsUrl === null) {
+        stderrBuffer += text;
+        if (stderrBuffer.length > 8192) {
+          stderrBuffer = stderrBuffer.slice(-4096);
+        }
+        const match = /DevTools listening on (ws:\/\/[^\s]+)\s/.exec(stderrBuffer);
+        if (match?.[1] !== undefined) {
+          discoveredWsUrl = match[1];
+        }
       }
     });
 
