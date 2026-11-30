@@ -283,6 +283,8 @@ const KEY_TO_DIR: Readonly<Record<string, Direction>> = {
   KeyD: 'right',
 };
 
+const SAVE_WRITE_FAILED_NOTICE_TEXT = '▲ 本地存储不可用 · 进度仅暂存内存';
+
 function resolveBootSaveNotice(
   notice: BootSaveNotice,
   metaDegraded: boolean,
@@ -295,37 +297,37 @@ function resolveBootSaveNotice(
   if (metaDegraded && notice === 'resumed') {
     return {
       tone: 'warn',
-      text: `⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），局内进度已续接（第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}）`,
+      text: `▲ 兽谱异常（原槽已保护）· 续接第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步`,
     };
   }
   if (metaDegraded && runDegraded) {
     return {
       tone: 'warn',
-      text: '⚠ 本地局内存档已清理，兽谱存档校验异常（原槽位已保护未覆盖），已安全开启新夜潜',
+      text: '▲ 局内存档已清理，兽谱异常（原槽已保护）· 已开新夜潜',
     };
   }
   if (metaDegraded) {
     return {
       tone: 'warn',
-      text: '⚠ 本地兽谱存档校验异常（原槽位已保护未覆盖），已安全以临时记录启程',
+      text: '▲ 兽谱存档异常（原槽已保护）· 以临时记录启程',
     };
   }
   if (runDegraded || notice === 'run_degraded') {
     return {
       tone: 'warn',
-      text: `⚠ 本地局内存档校验失败并已自动清理，已保留兽谱（${boundCount}/${totalCount}）重开`,
+      text: `▲ 局内存档异常已清理 · 保留兽谱 ${boundCount}/${totalCount} 重开`,
     };
   }
   if (notice === 'resumed') {
     return {
       tone: 'saved',
-      text: `✓ 已从本地存档续接 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
+      text: `✓ 已续接存档 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步 · 兽谱 ${boundCount}/${totalCount}`,
     };
   }
   if (notice === 'meta_loaded') {
     return {
       tone: 'saved',
-      text: `✓ 已从本地恢复兽谱（${boundCount}/${totalCount}）· 提灯启程`,
+      text: `✓ 已恢复兽谱 ${boundCount}/${totalCount} · 提灯启程`,
     };
   }
   return null;
@@ -1076,6 +1078,7 @@ export class ExploreScene extends Phaser.Scene {
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   private uiContainer: HTMLElement | null = null;
+  private cachedCodexButtonPos: Point2D | null = null;
   private hud: HudController | null = null;
   private shrineOfferModal: ShrineOfferModalController | null = null;
   private sanctuaryModal: SanctuaryModalController | null = null;
@@ -1127,6 +1130,10 @@ export class ExploreScene extends Phaser.Scene {
     this.clearHeldMovement();
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
+  };
+
+  private readonly handleWindowResize = (): void => {
+    this.cachedCodexButtonPos = null;
   };
 
   private readonly handlePointerDown = (): void => {
@@ -1607,7 +1614,7 @@ export class ExploreScene extends Phaser.Scene {
       this.saveNotice = this.saveWriteFailed
         ? {
             tone: 'warn',
-            text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+            text: SAVE_WRITE_FAILED_NOTICE_TEXT,
           }
         : resolveBootSaveNotice(
             bootPlan.notice,
@@ -2029,6 +2036,8 @@ export class ExploreScene extends Phaser.Scene {
     if (typeof window !== 'undefined') {
       window.addEventListener('blur', this.handleWindowBlur);
       window.addEventListener('contextmenu', this.handleWindowBlur);
+      window.removeEventListener('resize', this.handleWindowResize);
+      window.addEventListener('resize', this.handleWindowResize);
       window.removeEventListener('keydown', this.handleKeyDown, false);
       window.removeEventListener('keyup', this.handleKeyUp, false);
       window.addEventListener('keydown', this.handleKeyDown, false);
@@ -2072,6 +2081,8 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.refreshViewModel();
+    this.cachedCodexButtonPos = null;
+    this.resolveCodexButtonCanvasPos();
     this.prewarmFloorAssets();
     this.redrawStage();
   }
@@ -2836,7 +2847,7 @@ export class ExploreScene extends Phaser.Scene {
         this.saveWriteFailed = true;
         this.saveNotice = {
           tone: 'warn',
-          text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+          text: SAVE_WRITE_FAILED_NOTICE_TEXT,
         };
         this.refreshViewModel();
       }
@@ -2886,7 +2897,7 @@ export class ExploreScene extends Phaser.Scene {
     if (!this.persistRun && !this.persistMeta) {
       this.saveNotice = {
         tone: 'saved',
-        text: '当前为隔离试玩会话（带 ?seed= 或 ?fresh=1 参数，不覆写本地存档）',
+        text: '隔离试玩模式（?seed=/?fresh=1，不写本地存档）',
       };
       this.refreshViewModel();
       return;
@@ -2943,23 +2954,23 @@ export class ExploreScene extends Phaser.Scene {
       this.saveNotice = this.metaProtected
         ? {
             tone: 'warn',
-            text: `✓ 局内进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（原异常兽谱槽位保持未覆盖）`,
+            text: `✓ 局内已保存 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步（原兽谱槽已保护）`,
           }
         : {
             tone: 'saved',
-            text: `✓ 进度已保存 · 第 ${state.floor}/${state.maxFloors} 层 步数 ${state.stats.stepsTaken}（兽谱 ${boundCount}/${totalCount}）`,
+            text: `✓ 进度已保存 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步 · 兽谱 ${boundCount}/${totalCount}`,
           };
       this.audio.playCue('ui-click', { variant: 'confirm' });
     } else if (!anyWriteAttempted && isTerminal && this.metaProtected) {
       this.saveNotice = {
         tone: 'warn',
-        text: '本局已结算（原异常兽谱槽位保持未覆盖）',
+        text: '本局已结算（原兽谱槽已保护）',
       };
     } else {
       this.saveWriteFailed = true;
       this.saveNotice = {
         tone: 'warn',
-        text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+        text: SAVE_WRITE_FAILED_NOTICE_TEXT,
       };
     }
     this.refreshViewModel();
@@ -4290,7 +4301,7 @@ export class ExploreScene extends Phaser.Scene {
       this.saveWriteFailed = true;
       this.saveNotice = {
         tone: 'warn',
-        text: '⚠ 本地存储不可用或配额已满，当前进度仅保留于内存',
+        text: SAVE_WRITE_FAILED_NOTICE_TEXT,
       };
     } else if (anyWriteSucceeded) {
       this.saveWriteFailed = false;
@@ -5036,14 +5047,7 @@ export class ExploreScene extends Phaser.Scene {
       (battleEv.targetId !== null ? elemById.get(battleEv.targetId) : undefined);
 
     const codexButtonPos =
-      battleEv.kind === 'bind_success'
-        ? projectDomRectToCanvas(
-            this.uiContainer?.querySelector('.nc-codex-btn')?.getBoundingClientRect(),
-            this.game.canvas?.getBoundingClientRect(),
-            VIEWPORT,
-            { x: 1096, y: 24 },
-          )
-        : undefined;
+      battleEv.kind === 'bind_success' ? this.resolveCodexButtonCanvasPos() : undefined;
 
     this.vfx.trigger(battleEv, {
       ...(sourcePos !== undefined ? { sourcePos } : {}),
@@ -5056,6 +5060,36 @@ export class ExploreScene extends Phaser.Scene {
     if (!skipAudio) {
       this.audio.playBattleEvent(battleEv, element, audioDelaySec);
     }
+  }
+
+  private resolveCodexButtonCanvasPos(): Point2D {
+    if (this.cachedCodexButtonPos !== null) {
+      return this.cachedCodexButtonPos;
+    }
+    const codexBtn =
+      typeof this.uiContainer?.querySelector === 'function'
+        ? this.uiContainer.querySelector('.nc-codex-btn')
+        : null;
+    const btnRect =
+      codexBtn !== null && typeof codexBtn.getBoundingClientRect === 'function'
+        ? codexBtn.getBoundingClientRect()
+        : undefined;
+    const canvasRect =
+      typeof this.game?.canvas?.getBoundingClientRect === 'function'
+        ? this.game.canvas.getBoundingClientRect()
+        : undefined;
+    const projected = projectDomRectToCanvas(btnRect, canvasRect, VIEWPORT, { x: 1096, y: 24 });
+    if (
+      btnRect !== undefined &&
+      canvasRect !== undefined &&
+      btnRect.width > 0 &&
+      btnRect.height > 0 &&
+      canvasRect.width > 0 &&
+      canvasRect.height > 0
+    ) {
+      this.cachedCodexButtonPos = projected;
+    }
+    return projected;
   }
 
   private redrawStage(): void {
@@ -5522,7 +5556,7 @@ export class ExploreScene extends Phaser.Scene {
           ctx.arc(cx, cy, tileSize * 0.31, 0, Math.PI * 2);
           ctx.stroke();
         } else {
-          ctx.strokeStyle = withAlpha(PALETTE.allyTeal, 0.45);
+          ctx.strokeStyle = withAlpha(PALETTE.allyTeal, 0.58);
           ctx.lineWidth = 1.3;
           ctx.beginPath();
           ctx.arc(cx, cy, tileSize * 0.36, 0, Math.PI * 2);
@@ -5530,7 +5564,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       } else {
         // Spent hearth: dimmed ash ring so explored/visible floor shows sanctuary was already used
-        const ashAlpha = vis ? 0.62 : 0.42;
+        const ashAlpha = vis ? 0.72 : 0.62;
         ctx.fillStyle = withAlpha(PALETTE.inkDeep, ashAlpha * 0.6);
         ctx.beginPath();
         ctx.arc(cx, cy, tileSize * 0.28, 0, Math.PI * 2);
@@ -6172,6 +6206,16 @@ export class ExploreScene extends Phaser.Scene {
       }
 
       const intents = battle.enemyIntents;
+      let hasLivingFrontFoe = false;
+      for (let i = 0; i < battle.foes.length; i += 1) {
+        const foe = battle.foes[i];
+        if (foe && foe.row === 'front' && foe.hp > 0) {
+          hasLivingFrontFoe = true;
+          break;
+        }
+      }
+      const isFrontCleared = !hasLivingFrontFoe;
+      const isBackSnipeActive = battle.activeSkills?.[0]?.rowTarget === 'back';
       for (let i = 0; i < foes.length; i += 1) {
         const entry = foes[i];
         if (!entry || entry.isFront) continue;
@@ -6188,7 +6232,15 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
         }
-        this.drawBackFoeMiniPlate(ctx, entry.unit, entry.pos, backIntent, isTargeted);
+        this.drawBackFoeMiniPlate(
+          ctx,
+          entry.unit,
+          entry.pos,
+          backIntent,
+          isTargeted,
+          isFrontCleared,
+          isBackSnipeActive,
+        );
       }
 
       // Fixed Anchor #2: Enemy status plate + telegraphed intent at BATTLE_FIXED_ANCHORS.foePrimaryPlate
@@ -6404,8 +6456,8 @@ export class ExploreScene extends Phaser.Scene {
     entry: PositionedBattleUnit,
   ): void {
     const { pos, size } = entry;
-    // Compact `[J] 越排目标` pill raised cleanly above back-row sprite crown/halo & rendered post-world-VFX (font >= 12px)
-    const label = '[J] 越排目标';
+    // Compact `[J] 越排满伤` pill raised cleanly above back-row sprite crown/halo & rendered post-world-VFX (font >= 12px)
+    const label = '[J] 越排满伤';
 
     ctx.save();
     ctx.font = FONT_MONO_12_BOLD;
@@ -6458,7 +6510,13 @@ export class ExploreScene extends Phaser.Scene {
   } {
     const kind =
       intent.kind ??
-      (intent.estimatedDamage <= 0 ? 'debuff' : intent.targetRow === 'all' ? 'sweep' : 'attack');
+      (intent.estimatedDamage <= 0
+        ? 'debuff'
+        : intent.targetRow === 'all'
+          ? 'sweep'
+          : intent.targetRow === 'back'
+            ? 'snipe'
+            : 'attack');
     const estDmg = safeInt(intent.estimatedDamage, 0);
 
     switch (kind) {
@@ -6492,6 +6550,14 @@ export class ExploreScene extends Phaser.Scene {
           miniText: intent.shortLabel ?? `◆ 削弱`,
         };
       }
+      case 'snipe':
+        return {
+          fill: isEnraged ? withAlpha(PALETTE.dangerCoral, 0.22) : withAlpha(PALETTE.foeOchre, 0.2),
+          border: isEnraged ? PALETTE.dangerCoral : PALETTE.foeOchre,
+          textColor: PALETTE.amberBright,
+          plateText: `▲ ${intent.label || `袭后排 · 预计 ${estDmg} 伤`}`,
+          miniText: intent.shortLabel ?? `▲ 袭后 ${estDmg}伤`,
+        };
       case 'sweep':
         return {
           fill: withAlpha(PALETTE.dangerCoral, 0.18),
@@ -7002,6 +7068,8 @@ export class ExploreScene extends Phaser.Scene {
     pos: Point2D,
     intent: EnemyIntentView | null,
     isSelectedTarget: boolean,
+    isFrontCleared = false,
+    isBackSnipeActive = false,
   ): void {
     const safeHp = safeInt(foe.hp, 0);
     const safeMaxHp = safeInt(foe.maxHp, 1);
@@ -7060,16 +7128,24 @@ export class ExploreScene extends Phaser.Scene {
     const bondBadge = foe.bondStatusBadge;
     const bondSig = bondBadge ? `${bondBadge.label}:${bondBadge.met ? 1 : 0}` : '';
     const intentMiniText = intentVisual !== null ? intentVisual.miniText : '';
-    const layoutKey = `${isSelectedTarget ? 1 : 0}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${foe.weakness}|${bondSig}|${statusSig}`;
+    const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${isBackSnipeActive ? 1 : 0}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${foe.weakness}|${bondSig}|${statusSig}`;
 
     let layout = this.backFoeMiniLayoutCache.get(layoutKey);
     if (layout === undefined) {
       const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
-      const fullRowTag = foe.row === 'back' ? '后60%' : '前锋';
+      const fullRowTag =
+        foe.row === 'back'
+          ? isFrontCleared
+            ? '后100%'
+            : isBackSnipeActive
+              ? '后60%·越排满'
+              : '后60%'
+          : '前锋';
       let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
       let headerW = this.measureMono12CeilWidth(ctx, headerText);
       if (headerW > 160 && foe.row === 'back') {
-        headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+        const compactRowTag = isFrontCleared ? '后100%' : isBackSnipeActive ? '越排满伤' : '后';
+        headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${compactRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
         headerW = this.measureMono12CeilWidth(ctx, headerText);
       }
       const rawTokens = buildBackFoeMiniTokens(foe);
@@ -7725,7 +7801,7 @@ export class ExploreScene extends Phaser.Scene {
       2.2,
     );
 
-    // Row 4: Telegraphed enemy intent strip supporting attack / sweep / shield / heal / debuff
+    // Row 4: Telegraphed enemy intent strip supporting attack / snipe / sweep / shield / heal / debuff
     if (intent !== null && safeHp > 0) {
       const intentY = plateY + 78;
       const visual = this.resolveIntentVisual(intent, isEnraged);
@@ -7751,7 +7827,7 @@ export class ExploreScene extends Phaser.Scene {
       const intentY = plateY + 78;
       ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.85);
       ctx.fillRect(barX, plateY + 70, barW, 18);
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.72);
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.86);
       ctx.lineWidth = 1;
       ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
 
@@ -7981,9 +8057,11 @@ export class ExploreScene extends Phaser.Scene {
       window.removeEventListener('pagehide', this.handlePageHide);
       window.removeEventListener('blur', this.handleWindowBlur);
       window.removeEventListener('contextmenu', this.handleWindowBlur);
+      window.removeEventListener('resize', this.handleWindowResize);
       window.removeEventListener('keydown', this.handleKeyDown, false);
       window.removeEventListener('keyup', this.handleKeyUp, false);
     }
+    this.cachedCodexButtonPos = null;
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }

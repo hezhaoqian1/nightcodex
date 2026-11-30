@@ -1050,7 +1050,7 @@ describe('Feature 2: Back-Row Snipe Target Clarity Indicator', () => {
     expect(sceneSrc).toContain('shouldOpenPactReplaceModal');
     expect(sceneSrc).toContain('resolveBackRowSnipeTargetIndex');
     expect(sceneSrc).toContain('drawBackSnipeIndicator');
-    expect(sceneSrc).toContain('[J] 越排目标');
+    expect(sceneSrc).toContain('[J] 越排满伤');
     expect(sceneSrc).toContain('pactReplaceOpen:');
     expect(sceneSrc).toContain('this.pactReplaceModal?.close()');
     expect(sceneSrc).toContain('this.pactReplaceModal?.destroy()');

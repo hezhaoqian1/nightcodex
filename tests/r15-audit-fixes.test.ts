@@ -1852,8 +1852,8 @@ describe('R15 #5 [P2]: projectUnitSkills displays scaled hp_pct costTag under se
 // =============================================================================
 
 describe('R15 #4 [P2]: codexModal caches card geometry across ArrowDown/ArrowUp key repeats', () => {
-  function build48SpeciesCodex(): CodexView {
-    const entries: CodexEntryView[] = CONTENT_PACK.species.slice(0, 48).map((sp, i) => ({
+  function buildAllSpeciesCodex(): CodexView {
+    const entries: CodexEntryView[] = CONTENT_PACK.species.map((sp, i) => ({
       speciesId: sp.id,
       name: sp.name,
       clan: sp.clan,
@@ -1890,17 +1890,18 @@ describe('R15 #4 [P2]: codexModal caches card geometry across ArrowDown/ArrowUp 
     }
   }
 
-  it('invokes getBoundingClientRect() once (48 cards) across 5 ArrowDown/ArrowUp repeats and invalidates on resize/close/re-render', () => {
+  it('invokes getBoundingClientRect() once (all species cards) across 5 ArrowDown/ArrowUp repeats and invalidates on resize/close/re-render', () => {
     activeDom = installFakeDom();
     const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
       persistSkipState: false,
     });
-    const codex = build48SpeciesCodex();
-    expect(codex.entries.length).toBe(48);
+    const totalSpecies = CONTENT_PACK.species.length;
+    const codex = buildAllSpeciesCodex();
+    expect(codex.entries.length).toBe(totalSpecies);
     modal.open(codex);
 
     const cards = activeDom.host.querySelectorAll('button[data-species-id]');
-    expect(cards.length).toBe(48);
+    expect(cards.length).toBe(totalSpecies);
     assignGridRects(cards, 6);
 
     activeDom.counters.rectCalls = 0;
@@ -1910,24 +1911,24 @@ describe('R15 #4 [P2]: codexModal caches card geometry across ArrowDown/ArrowUp 
       activeDom.dispatchWindow('keydown', { key, altKey: false, ctrlKey: false, metaKey: false });
     }
 
-    // Must measure all 48 cards strictly ONCE on first press, 0 on remaining 4 repeats!
-    expect(activeDom.counters.rectCalls).toBe(48);
+    // Must measure all species cards strictly ONCE on first press, 0 on remaining 4 repeats!
+    expect(activeDom.counters.rectCalls).toBe(totalSpecies);
 
-    // Verify navigation actually landed on row 2 (index 12 in 6-col grid: 0->6->12->18->12->18? Wait: 0->6->12->18->12->18 = index 18!)
+    // Verify navigation actually landed on row 3 (index 18 in 6-col grid: 0->6->12->18->12->18 = index 18!)
     const selectedAfter5 = cards.find((c) => c.classList.contains('nc-codex-card--selected'));
     expect(selectedAfter5).toBe(cards[18]);
 
-    // Window resize invalidates geometry cache -> next ArrowUp re-measures once (+48), following ArrowDown adds 0!
+    // Window resize invalidates geometry cache -> next ArrowUp re-measures once (+totalSpecies), following ArrowDown adds 0!
     assignGridRects(cards, 4); // Simulate layout reflow to 4 columns
     activeDom.dispatchWindow('resize');
     activeDom.counters.rectCalls = 0;
 
     activeDom.dispatchWindow('keydown', { key: 'ArrowUp', altKey: false, ctrlKey: false, metaKey: false });
-    expect(activeDom.counters.rectCalls).toBe(48);
+    expect(activeDom.counters.rectCalls).toBe(totalSpecies);
     expect(cards.find((c) => c.classList.contains('nc-codex-card--selected'))).toBe(cards[14]); // 18 - 4 = 14!
 
     activeDom.dispatchWindow('keydown', { key: 'ArrowDown', altKey: false, ctrlKey: false, metaKey: false });
-    expect(activeDom.counters.rectCalls).toBe(48); // Still 48 -> 0 extra reflows!
+    expect(activeDom.counters.rectCalls).toBe(totalSpecies); // Still totalSpecies -> 0 extra reflows!
     expect(cards.find((c) => c.classList.contains('nc-codex-card--selected'))).toBe(cards[18]);
 
     // Close + reopen invalidates cache -> next arrow re-measures once
@@ -1935,7 +1936,7 @@ describe('R15 #4 [P2]: codexModal caches card geometry across ArrowDown/ArrowUp 
     modal.open(codex);
     activeDom.counters.rectCalls = 0;
     activeDom.dispatchWindow('keydown', { key: 'ArrowUp', altKey: false, ctrlKey: false, metaKey: false });
-    expect(activeDom.counters.rectCalls).toBe(48);
+    expect(activeDom.counters.rectCalls).toBe(totalSpecies);
 
     modal.destroy();
   });
