@@ -18,7 +18,7 @@ export interface Point {
   readonly y: number;
 }
 
-export type RoomKind = 'spawn' | 'normal' | 'shrine' | 'stairs';
+export type RoomKind = 'spawn' | 'normal' | 'shrine' | 'stairs' | 'vault';
 
 export interface Room {
   readonly id: number;
@@ -56,6 +56,13 @@ export interface SanctuaryNode {
   readonly used: boolean;
 }
 
+export interface VaultNode {
+  readonly id: string;
+  readonly pos: Point;
+  readonly opened: boolean;
+  readonly alertRadius: number;
+}
+
 export interface DungeonFloor {
   readonly width: number;
   readonly height: number;
@@ -69,6 +76,7 @@ export interface DungeonFloor {
   readonly encounters: readonly EncounterNode[];
   readonly shrines: readonly ShrineNode[];
   readonly sanctuaries?: readonly SanctuaryNode[];
+  readonly vaults?: readonly VaultNode[];
   readonly visionRadius: number;
   readonly visible: readonly boolean[];
   readonly explored: readonly boolean[];
@@ -82,12 +90,20 @@ export interface DungeonConfig {
   readonly targetRooms?: number;
   readonly isBossFloor?: boolean;
   readonly includeSanctuary?: boolean;
+  readonly includeVault?: boolean;
   readonly speciesPool?: readonly string[];
   readonly eliteSpeciesPool?: readonly string[];
   readonly bossSpeciesId?: string;
 }
 
-export type MoveOutcome = 'moved' | 'blocked' | 'encounter' | 'shrine' | 'sanctuary' | 'stairs';
+export type MoveOutcome =
+  | 'moved'
+  | 'blocked'
+  | 'encounter'
+  | 'shrine'
+  | 'sanctuary'
+  | 'vault'
+  | 'stairs';
 
 export interface MoveResult {
   readonly floor: DungeonFloor;
@@ -96,6 +112,12 @@ export interface MoveResult {
   readonly encounterId?: string;
   readonly shrineId?: string;
   readonly sanctuaryId?: string;
+  readonly vaultId?: string;
+}
+
+export interface AlertEncountersResult {
+  readonly floor: DungeonFloor;
+  readonly alertedIds: readonly string[];
 }
 
 export interface EncounterStepEvent {

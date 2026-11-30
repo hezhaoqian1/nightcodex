@@ -1,0 +1,952 @@
+/**
+ * Pure deterministic dungeon floor structural, reachability, placement, and
+ * playability validator plus batch diagnostic runner.
+ *
+ * Strictly pure logic: zero external runtime dependencies, zero side effects,
+ * and zero mutable module state.
+ */
+
+import type { DungeonFloor, Point, Room, RoomKind, TileKind } from './types';
+
+export interface DungeonMetricRange {
+  readonly min: number;
+  readonly max: number;
+  readonly avg: number;
+}
+
+export interface DungeonFloorMetrics {
+  readonly roomCount: number;
+  readonly roomKindCounts: Readonly<Record<RoomKind, number>>;
+  readonly walkableTiles: number;
+  readonly stairsDistance: number;
+  readonly encounterCount: number;
+  readonly shrineCount: number;
+  readonly sanctuaryCount: number;
+  readonly vaultCount: number;
+  readonly hasDetourLoop: boolean;
+}
+
+export interface DungeonValidationResult {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly metrics: DungeonFloorMetrics;
+}
+
+export interface DungeonBatchFailure {
+  readonly seed: number;
+  readonly floorIndex: number;
+  readonly errors: readonly string[];
+}
+
+export interface DungeonBatchReport {
+  readonly totalSeeds: number;
+  readonly passedSeeds: number;
+  readonly failedSeeds: number;
+  readonly firstFailures: readonly DungeonBatchFailure[];
+  readonly roomCount: DungeonMetricRange;
+  readonly roomKindTotals: Readonly<Record<RoomKind, number>>;
+  readonly stairsDistance: DungeonMetricRange;
+  readonly encounterCount: DungeonMetricRange;
+  readonly shrineCount: DungeonMetricRange;
+  readonly sanctuaryCount: DungeonMetricRange;
+  readonly vaultCount: DungeonMetricRange;
+  readonly floorsWithDetourLoop: number;
+  readonly detourLoopRatePct: number;
+}
+
+const MAX_RECORDED_FAILURES = 10;
+
+const CARDINAL_DX: readonly number[] = [0, 1, 0, -1];
+const CARDINAL_DY: readonly number[] = [-1, 0, 1, 0];
+const OCTILE_DX: readonly number[] = [0, 1, 1, 1, 0, -1, -1, -1];
+const OCTILE_DY: readonly number[] = [-1, -1, 0, 1, 1, 1, 0, -1];
+
+const VALID_TILE_KINDS: Readonly<Record<TileKind, true>> = {
+  wall: true,
+  floor: true,
+  corridor: true,
+  stairs_down: true,
+};
+
+const VALID_ROOM_KINDS: Readonly<Record<RoomKind, true>> = {
+  spawn: true,
+  normal: true,
+  shrine: true,
+  stairs: true,
+  vault: true,
+};
+
+function isValidTileKind(value: unknown): value is TileKind {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(VALID_TILE_KINDS, value)
+  );
+}
+
+function isWalkableTile(value: unknown): boolean {
+  return value === 'floor' || value === 'corridor' || value === 'stairs_down';
+}
+
+function isValidRoomKind(value: unknown): value is RoomKind {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(VALID_ROOM_KINDS, value)
+  );
+}
+
+function isPointInBounds(p: Point, width: number, height: number): boolean {
+  return (
+    Number.isInteger(p.x) &&
+    Number.isInteger(p.y) &&
+    p.x >= 0 &&
+    p.x < width &&
+    p.y >= 0 &&
+    p.y < height
+  );
+}
+
+function isRoomGeometryValid(room: Room): boolean {
+  return (
+    Number.isInteger(room.x) &&
+    Number.isInteger(room.y) &&
+    Number.isInteger(room.width) &&
+    Number.isInteger(room.height) &&
+    room.width >= 1 &&
+    room.height >= 1
+  );
+}
+
+function isPointInRoom(p: Point, room: Room): boolean {
+  return (
+    Number.isInteger(p.x) &&
+    Number.isInteger(p.y) &&
+    isRoomGeometryValid(room) &&
+    p.x >= room.x &&
+    p.x < room.x + room.width &&
+    p.y >= room.y &&
+    p.y < room.y + room.height
+  );
+}
+
+function roomsOverlap(a: Room, b: Room): boolean {
+  return !(
+    a.x + a.width <= b.x ||
+    b.x + b.width <= a.x ||
+    a.y + a.height <= b.y ||
+    b.y + b.height <= a.y
+  );
+}
+
+function computeBfsDistances(
+  width: number,
+  height: number,
+  tiles: readonly TileKind[],
+  start: Point,
+): Int32Array {
+  const total = width * height;
+  const dist = new Int32Array(total);
+  dist.fill(-1);
+
+  if (!isPointInBounds(start, width, height)) {
+    return dist;
+  }
+  const startIdx = start.y * width + start.x;
+  const startTile = tiles[startIdx];
+  if (!isWalkableTile(startTile)) {
+    return dist;
+  }
+
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  dist[startIdx] = 0;
+  queue[tail++] = startIdx;
+
+  while (head < tail) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    const curDist = dist[cur] ?? -1;
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+
+    for (let dir = 0; dir < 4; dir++) {
+      const nx = cx + (CARDINAL_DX[dir] ?? 0);
+      const ny = cy + (CARDINAL_DY[dir] ?? 0);
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (dist[nIdx] !== -1) {
+        continue;
+      }
+      const nTile = tiles[nIdx];
+      if (!isWalkableTile(nTile)) {
+        continue;
+      }
+      dist[nIdx] = curDist + 1;
+      queue[tail++] = nIdx;
+    }
+  }
+
+  return dist;
+}
+
+/**
+ * Exact O(W * H) topological detour-loop detector based on the Discrete Jordan
+ * Curve Theorem on Z^2 (4-connected reachable walkable paths are dual to
+ * 8-connected non-reachable barrier regions).
+ *
+ * Flood-fills the exterior non-reachable region (`dist[idx] < 0`) via 8-way
+ * connectivity from the outer perimeter. Any remaining interior 8-connected
+ * hole component is enclosed by a 4-connected cycle of `playerPos`-reachable
+ * walkable tiles. A hole counts as a genuine tactical detour loop iff its
+ * 8-adjacent reachable boundary includes an outside-room corridor tile or
+ * spans at least two distinct rooms (excluding interior single-room pillars).
+ */
+function detectDetourLoop(
+  width: number,
+  height: number,
+  rooms: readonly Room[],
+  dist: Int32Array,
+): boolean {
+  const total = width * height;
+  if (total <= 0 || rooms.length === 0 || dist.length !== total) {
+    return false;
+  }
+
+  const tileRoom = new Int32Array(total);
+  tileRoom.fill(-1);
+
+  for (let rIdx = 0; rIdx < rooms.length; rIdx++) {
+    const room = rooms[rIdx];
+    if (room === undefined || !isRoomGeometryValid(room)) {
+      continue;
+    }
+    const x0 = Math.max(0, room.x);
+    const y0 = Math.max(0, room.y);
+    const x1 = Math.min(width, room.x + room.width);
+    const y1 = Math.min(height, room.y + room.height);
+    for (let y = y0; y < y1; y++) {
+      const rowOffset = y * width;
+      for (let x = x0; x < x1; x++) {
+        const idx = rowOffset + x;
+        if ((dist[idx] ?? -1) >= 0 && tileRoom[idx] === -1) {
+          tileRoom[idx] = rIdx;
+        }
+      }
+    }
+  }
+
+  // 8-connected exterior flood fill over all non-reachable tiles (walls + unreachable pockets).
+  const outside = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  const seedOutside = (x: number, y: number): void => {
+    const idx = y * width + x;
+    if ((dist[idx] ?? -1) < 0 && outside[idx] === 0) {
+      outside[idx] = 1;
+      queue[tail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < width; x++) {
+    seedOutside(x, 0);
+    if (height > 1) {
+      seedOutside(x, height - 1);
+    }
+  }
+  for (let y = 1; y < height - 1; y++) {
+    seedOutside(0, y);
+    if (width > 1) {
+      seedOutside(width - 1, y);
+    }
+  }
+
+  while (head < tail) {
+    const cur = queue[head++];
+    if (cur === undefined) break;
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+    for (let dir = 0; dir < 8; dir++) {
+      const nx = cx + (OCTILE_DX[dir] ?? 0);
+      const ny = cy + (OCTILE_DY[dir] ?? 0);
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const nIdx = ny * width + nx;
+      if ((dist[nIdx] ?? -1) < 0 && outside[nIdx] === 0) {
+        outside[nIdx] = 1;
+        queue[tail++] = nIdx;
+      }
+    }
+  }
+
+  // Inspect each enclosed interior hole component (`dist < 0 && outside === 0`).
+  const holeVisited = new Uint8Array(total);
+  for (let y = 1; y < height - 1; y++) {
+    const rowOffset = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const startIdx = rowOffset + x;
+      if (
+        (dist[startIdx] ?? -1) >= 0 ||
+        outside[startIdx] === 1 ||
+        holeVisited[startIdx] === 1
+      ) {
+        continue;
+      }
+
+      let hHead = 0;
+      let hTail = 0;
+      holeVisited[startIdx] = 1;
+      queue[hTail++] = startIdx;
+
+      let firstRoom = -1;
+
+      while (hHead < hTail) {
+        const cur = queue[hHead++];
+        if (cur === undefined) break;
+        const cx = cur % width;
+        const cy = Math.trunc(cur / width);
+
+        for (let dir = 0; dir < 8; dir++) {
+          const nx = cx + (OCTILE_DX[dir] ?? 0);
+          const ny = cy + (OCTILE_DY[dir] ?? 0);
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+          const nIdx = ny * width + nx;
+
+          if ((dist[nIdx] ?? -1) < 0) {
+            if (outside[nIdx] === 0 && holeVisited[nIdx] === 0) {
+              holeVisited[nIdx] = 1;
+              queue[hTail++] = nIdx;
+            }
+          } else {
+            const tr = tileRoom[nIdx] ?? -1;
+            if (tr === -1) {
+              // Enclosed hole borders an outside-room corridor tile -> genuine detour loop.
+              return true;
+            }
+            if (firstRoom === -1) {
+              firstRoom = tr;
+            } else if (tr !== firstRoom) {
+              // Enclosed hole separates at least two distinct rooms -> genuine multi-room loop.
+              return true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Validates every structural, reachability, placement, FOV, boss-contract, and
+ * vault-integrity invariant on a single `DungeonFloor`.
+ */
+export function validateDungeonFloor(floor: DungeonFloor): DungeonValidationResult {
+  const errors: string[] = [];
+  const { width, height, tiles, visible, explored, rooms } = floor;
+
+  // 1. Dimensions and flat array length checks.
+  const widthValid = Number.isInteger(width) && width >= 1;
+  const heightValid = Number.isInteger(height) && height >= 1;
+  if (!widthValid) {
+    errors.push(`Invalid floor width: ${String(width)} (expected integer >= 1)`);
+  }
+  if (!heightValid) {
+    errors.push(`Invalid floor height: ${String(height)} (expected integer >= 1)`);
+  }
+
+  const dimsValid = widthValid && heightValid;
+  const expectedTiles = dimsValid ? width * height : 0;
+
+  if (dimsValid && tiles.length !== expectedTiles) {
+    errors.push(
+      `tiles.length (${tiles.length}) does not match width * height (${expectedTiles})`,
+    );
+  }
+  if (visible.length !== tiles.length) {
+    errors.push(
+      `visible.length (${visible.length}) does not match tiles.length (${tiles.length})`,
+    );
+  }
+  if (explored.length !== tiles.length) {
+    errors.push(
+      `explored.length (${explored.length}) does not match tiles.length (${tiles.length})`,
+    );
+  }
+
+  const gridUsable = dimsValid && tiles.length === expectedTiles;
+
+  let walkableTiles = 0;
+  let invalidTileCount = 0;
+  let firstInvalidTileIdx = -1;
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i];
+    if (!isValidTileKind(t)) {
+      invalidTileCount++;
+      if (firstInvalidTileIdx === -1) {
+        firstInvalidTileIdx = i;
+      }
+    } else if (t !== 'wall') {
+      walkableTiles++;
+    }
+  }
+  if (invalidTileCount > 0) {
+    errors.push(
+      `Found ${invalidTileCount} invalid tile kind(s) (first at index ${firstInvalidTileIdx})`,
+    );
+  }
+
+  // 2. Solid outer wall border.
+  if (gridUsable) {
+    let borderBreaches = 0;
+    let firstBreachX = -1;
+    let firstBreachY = -1;
+    let firstBreachTile = '';
+
+    const checkBorder = (x: number, y: number): void => {
+      const t = tiles[y * width + x];
+      if (t !== 'wall') {
+        borderBreaches++;
+        if (firstBreachX === -1) {
+          firstBreachX = x;
+          firstBreachY = y;
+          firstBreachTile = String(t);
+        }
+      }
+    };
+
+    for (let x = 0; x < width; x++) {
+      checkBorder(x, 0);
+      if (height > 1) {
+        checkBorder(x, height - 1);
+      }
+    }
+    for (let y = 1; y < height - 1; y++) {
+      checkBorder(0, y);
+      if (width > 1) {
+        checkBorder(width - 1, y);
+      }
+    }
+
+    if (borderBreaches > 0) {
+      errors.push(
+        `Outer wall border breached at ${borderBreaches} tile(s) (first at (${firstBreachX}, ${firstBreachY}) = "${firstBreachTile}")`,
+      );
+    }
+  }
+
+  // 3. Rooms structural and role checks.
+  const roomKindCounts: Record<RoomKind, number> = {
+    spawn: 0,
+    normal: 0,
+    shrine: 0,
+    stairs: 0,
+    vault: 0,
+  };
+
+  if (rooms.length === 0) {
+    errors.push('Floor has zero rooms');
+  }
+
+  const seenRoomIds = new Set<number>();
+  const spawnRooms: Room[] = [];
+  const stairsRooms: Room[] = [];
+  const vaultRooms: Room[] = [];
+
+  for (let i = 0; i < rooms.length; i++) {
+    const room = rooms[i];
+    if (room === undefined) continue;
+
+    if (!Number.isInteger(room.id)) {
+      errors.push(`Room at index ${i} has non-integer id: ${String(room.id)}`);
+    } else if (seenRoomIds.has(room.id)) {
+      errors.push(`Duplicate room id: ${room.id}`);
+    } else {
+      seenRoomIds.add(room.id);
+    }
+
+    if (!isValidRoomKind(room.kind)) {
+      errors.push(`Room #${room.id} has invalid kind "${String(room.kind)}"`);
+    } else {
+      roomKindCounts[room.kind]++;
+      if (room.kind === 'spawn') spawnRooms.push(room);
+      if (room.kind === 'stairs') stairsRooms.push(room);
+      if (room.kind === 'vault') vaultRooms.push(room);
+    }
+
+    const roomGeomValid = isRoomGeometryValid(room);
+
+    if (!roomGeomValid) {
+      errors.push(
+        `Room #${room.id} has invalid dimensions (${room.x}, ${room.y}, ${room.width}x${room.height})`,
+      );
+    } else if (dimsValid) {
+      if (
+        room.x < 1 ||
+        room.y < 1 ||
+        room.x + room.width > width - 1 ||
+        room.y + room.height > height - 1
+      ) {
+        errors.push(
+          `Room #${room.id} bounds [${room.x}..${room.x + room.width - 1}, ${room.y}..${room.y + room.height - 1}] violate outer wall border`,
+        );
+      }
+    }
+
+    if (!isPointInRoom(room.center, room)) {
+      errors.push(
+        `Room #${room.id} center (${room.center.x}, ${room.center.y}) lies outside room bounds`,
+      );
+    } else if (gridUsable) {
+      if (!isPointInBounds(room.center, width, height)) {
+        errors.push(
+          `Room #${room.id} center (${room.center.x}, ${room.center.y}) is out of floor bounds`,
+        );
+      } else if (!isWalkableTile(tiles[room.center.y * width + room.center.x])) {
+        errors.push(
+          `Room #${room.id} center (${room.center.x}, ${room.center.y}) is not walkable`,
+        );
+      }
+    }
+  }
+
+  for (let i = 0; i < rooms.length; i++) {
+    const a = rooms[i];
+    if (a === undefined || !isRoomGeometryValid(a)) continue;
+    for (let j = i + 1; j < rooms.length; j++) {
+      const b = rooms[j];
+      if (b === undefined || !isRoomGeometryValid(b)) continue;
+      if (roomsOverlap(a, b)) {
+        errors.push(`Room #${a.id} overlaps room #${b.id}`);
+      }
+    }
+  }
+
+  if (rooms.length > 0) {
+    if (spawnRooms.length !== 1) {
+      errors.push(`Expected exactly 1 spawn room, found ${spawnRooms.length}`);
+    }
+    if (rooms.length >= 2) {
+      if (stairsRooms.length !== 1) {
+        errors.push(`Expected exactly 1 stairs room, found ${stairsRooms.length}`);
+      } else if (
+        spawnRooms.length === 1 &&
+        spawnRooms[0] !== undefined &&
+        stairsRooms[0] !== undefined &&
+        spawnRooms[0].id === stairsRooms[0].id
+      ) {
+        errors.push('Spawn room and stairs room must be distinct');
+      }
+    }
+  }
+
+  // 4. Player and stairs tile checks.
+  const playerInBounds = gridUsable && isPointInBounds(floor.playerPos, width, height);
+  const stairsInBounds = gridUsable && isPointInBounds(floor.stairsPos, width, height);
+
+  if (gridUsable) {
+    if (!playerInBounds) {
+      errors.push(
+        `playerPos (${floor.playerPos.x}, ${floor.playerPos.y}) is out of bounds`,
+      );
+    } else if (!isWalkableTile(tiles[floor.playerPos.y * width + floor.playerPos.x])) {
+      errors.push(
+        `playerPos (${floor.playerPos.x}, ${floor.playerPos.y}) is not on a walkable tile`,
+      );
+    }
+
+    if (!stairsInBounds) {
+      errors.push(
+        `stairsPos (${floor.stairsPos.x}, ${floor.stairsPos.y}) is out of bounds`,
+      );
+    } else {
+      const stairsTile = tiles[floor.stairsPos.y * width + floor.stairsPos.x];
+      if (stairsTile !== 'stairs_down') {
+        errors.push(
+          `stairsPos (${floor.stairsPos.x}, ${floor.stairsPos.y}) tile is "${String(stairsTile)}", expected "stairs_down"`,
+        );
+      }
+    }
+  }
+
+  // 5. Single-pass BFS reachability from playerPos.
+  const dist = gridUsable
+    ? computeBfsDistances(width, height, tiles, floor.playerPos)
+    : new Int32Array(0);
+  const stairsDistance =
+    gridUsable && stairsInBounds
+      ? (dist[floor.stairsPos.y * width + floor.stairsPos.x] ?? -1)
+      : -1;
+
+  if (gridUsable && stairsInBounds && stairsDistance < 0) {
+    errors.push(
+      `stairsPos (${floor.stairsPos.x}, ${floor.stairsPos.y}) is unreachable from playerPos`,
+    );
+  }
+
+  if (gridUsable) {
+    for (const room of rooms) {
+      if (
+        isPointInBounds(room.center, width, height) &&
+        isWalkableTile(tiles[room.center.y * width + room.center.x]) &&
+        (dist[room.center.y * width + room.center.x] ?? -1) < 0
+      ) {
+        errors.push(
+          `Room #${room.id} (${room.kind}) center (${room.center.x}, ${room.center.y}) is unreachable from playerPos`,
+        );
+      }
+    }
+  }
+
+  // 6. Zero entity overlap, unique IDs, walkability, and reachability.
+  const occupiedBy = gridUsable
+    ? new Array<string | undefined>(expectedTiles)
+    : null;
+
+  if (occupiedBy !== null && playerInBounds) {
+    occupiedBy[floor.playerPos.y * width + floor.playerPos.x] = 'player';
+  }
+  if (occupiedBy !== null && stairsInBounds) {
+    const sIdx = floor.stairsPos.y * width + floor.stairsPos.x;
+    const prev = occupiedBy[sIdx];
+    if (prev !== undefined) {
+      errors.push(
+        `Entity overlap at (${floor.stairsPos.x}, ${floor.stairsPos.y}): stairs collides with ${prev}`,
+      );
+    } else {
+      occupiedBy[sIdx] = 'stairs';
+    }
+  }
+
+  const checkEntityPosition = (
+    label: string,
+    pos: Point,
+    enforceOverlap: boolean,
+  ): void => {
+    if (!gridUsable) return;
+    if (!isPointInBounds(pos, width, height)) {
+      errors.push(`${label} position (${pos.x}, ${pos.y}) is out of bounds`);
+      return;
+    }
+    const idx = pos.y * width + pos.x;
+    if (!isWalkableTile(tiles[idx])) {
+      errors.push(`${label} at (${pos.x}, ${pos.y}) is not on a walkable tile`);
+    } else if ((dist[idx] ?? -1) < 0) {
+      errors.push(`${label} at (${pos.x}, ${pos.y}) is unreachable from playerPos`);
+    }
+    if (enforceOverlap && occupiedBy !== null) {
+      const prev = occupiedBy[idx];
+      if (prev !== undefined) {
+        errors.push(
+          `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with ${prev}`,
+        );
+      } else {
+        occupiedBy[idx] = label;
+      }
+    }
+  };
+
+  // Shrines
+  const seenShrineIds = new Set<string>();
+  for (const shrine of floor.shrines) {
+    if (shrine.id.length === 0) {
+      errors.push('Shrine has empty id');
+    } else if (seenShrineIds.has(shrine.id)) {
+      errors.push(`Duplicate shrine id: "${shrine.id}"`);
+    } else {
+      seenShrineIds.add(shrine.id);
+    }
+    checkEntityPosition(`shrine "${shrine.id}"`, shrine.pos, true);
+  }
+
+  // Sanctuaries (optional)
+  const sanctuaries = floor.sanctuaries ?? [];
+  const seenSanctuaryIds = new Set<string>();
+  for (const sanctuary of sanctuaries) {
+    if (sanctuary.id.length === 0) {
+      errors.push('Sanctuary has empty id');
+    } else if (seenSanctuaryIds.has(sanctuary.id)) {
+      errors.push(`Duplicate sanctuary id: "${sanctuary.id}"`);
+    } else {
+      seenSanctuaryIds.add(sanctuary.id);
+    }
+    checkEntityPosition(`sanctuary "${sanctuary.id}"`, sanctuary.pos, true);
+  }
+
+  // Vaults (optional)
+  const vaults = floor.vaults ?? [];
+  const seenVaultIds = new Set<string>();
+  for (const vault of vaults) {
+    if (vault.id.length === 0) {
+      errors.push('Vault has empty id');
+    } else if (seenVaultIds.has(vault.id)) {
+      errors.push(`Duplicate vault id: "${vault.id}"`);
+    } else {
+      seenVaultIds.add(vault.id);
+    }
+    if (!Number.isInteger(vault.alertRadius) || vault.alertRadius < 0) {
+      errors.push(
+        `Vault "${vault.id}" has invalid alertRadius: ${String(vault.alertRadius)}`,
+      );
+    }
+    checkEntityPosition(`vault "${vault.id}"`, vault.pos, true);
+  }
+
+  // Encounters
+  const seenEncounterIds = new Set<string>();
+  let bossCount = 0;
+  let unresolvedBossCount = 0;
+
+  for (const enc of floor.encounters) {
+    if (enc.id.length === 0) {
+      errors.push('Encounter has empty id');
+    } else if (seenEncounterIds.has(enc.id)) {
+      errors.push(`Duplicate encounter id: "${enc.id}"`);
+    } else {
+      seenEncounterIds.add(enc.id);
+    }
+    if (enc.tier === 'boss') {
+      bossCount++;
+      if (!enc.resolved) {
+        unresolvedBossCount++;
+      }
+    }
+    const label =
+      enc.tier === 'boss' && !enc.resolved
+        ? `unresolved boss encounter "${enc.id}"`
+        : `encounter "${enc.id}"`;
+    checkEntityPosition(label, enc.pos, !enc.resolved);
+  }
+
+  // 7. Boss floor contract.
+  if (floor.isBossFloor) {
+    if (bossCount === 0) {
+      errors.push('Boss floor is missing a tier="boss" encounter');
+    }
+    const expectedUnlocked = unresolvedBossCount === 0;
+    if (floor.stairsUnlocked !== expectedUnlocked) {
+      errors.push(
+        `Boss floor stairsUnlocked is ${String(floor.stairsUnlocked)}, expected ${String(expectedUnlocked)}`,
+      );
+    }
+  } else {
+    if (bossCount > 0) {
+      errors.push(`Non-boss floor contains ${bossCount} tier="boss" encounter(s)`);
+    }
+    if (floor.stairsUnlocked !== true) {
+      errors.push('Non-boss floor must have stairsUnlocked === true');
+    }
+  }
+
+  // 8. FOV mask consistency.
+  if (
+    gridUsable &&
+    visible.length === expectedTiles &&
+    explored.length === expectedTiles
+  ) {
+    if (playerInBounds && visible[floor.playerPos.y * width + floor.playerPos.x] !== true) {
+      errors.push(
+        `FOV inconsistency: playerPos (${floor.playerPos.x}, ${floor.playerPos.y}) is not marked visible`,
+      );
+    }
+    let fovMismatchCount = 0;
+    let firstMismatchIdx = -1;
+    for (let i = 0; i < expectedTiles; i++) {
+      if (visible[i] === true && explored[i] !== true) {
+        fovMismatchCount++;
+        if (firstMismatchIdx === -1) {
+          firstMismatchIdx = i;
+        }
+      }
+    }
+    if (fovMismatchCount > 0) {
+      errors.push(
+        `FOV inconsistency: ${fovMismatchCount} visible tile(s) are not marked explored (first at (${firstMismatchIdx % width}, ${Math.trunc(firstMismatchIdx / width)}))`,
+      );
+    }
+  }
+
+  // 9. Vault integrity.
+  for (const vaultRoom of vaultRooms) {
+    const hasNodeInside = vaults.some((v) => isPointInRoom(v.pos, vaultRoom));
+    if (!hasNodeInside) {
+      errors.push(
+        `Vault room #${vaultRoom.id} has no corresponding VaultNode inside its bounds`,
+      );
+    }
+  }
+
+  for (const vault of vaults) {
+    if (gridUsable && isPointInBounds(vault.pos, width, height)) {
+      if (tiles[vault.pos.y * width + vault.pos.x] === 'stairs_down') {
+        errors.push(
+          `Vault "${vault.id}" at (${vault.pos.x}, ${vault.pos.y}) cannot be placed on a stairs_down tile`,
+        );
+      }
+    }
+    for (const spawnRoom of spawnRooms) {
+      if (isPointInRoom(vault.pos, spawnRoom)) {
+        errors.push(
+          `Vault "${vault.id}" at (${vault.pos.x}, ${vault.pos.y}) cannot be placed inside the spawn room`,
+        );
+      }
+    }
+    const inVaultRoom = vaultRooms.some((vr) => isPointInRoom(vault.pos, vr));
+    if (!inVaultRoom) {
+      errors.push(
+        `Vault "${vault.id}" at (${vault.pos.x}, ${vault.pos.y}) is not placed inside any vault room`,
+      );
+    }
+  }
+
+  const hasDetourLoop = gridUsable
+    ? detectDetourLoop(width, height, rooms, dist)
+    : false;
+
+  const metrics: DungeonFloorMetrics = {
+    roomCount: rooms.length,
+    roomKindCounts,
+    walkableTiles,
+    stairsDistance,
+    encounterCount: floor.encounters.length,
+    shrineCount: floor.shrines.length,
+    sanctuaryCount: sanctuaries.length,
+    vaultCount: vaults.length,
+    hasDetourLoop,
+  };
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    metrics,
+  };
+}
+
+interface MetricAccumulator {
+  min: number;
+  max: number;
+  sum: number;
+  count: number;
+}
+
+function createAccumulator(): MetricAccumulator {
+  return {
+    min: Number.MAX_SAFE_INTEGER,
+    max: Number.MIN_SAFE_INTEGER,
+    sum: 0,
+    count: 0,
+  };
+}
+
+function pushMetric(acc: MetricAccumulator, value: number): void {
+  if (value < acc.min) acc.min = value;
+  if (value > acc.max) acc.max = value;
+  acc.sum += value;
+  acc.count++;
+}
+
+function finalizeRange(acc: MetricAccumulator): DungeonMetricRange {
+  if (acc.count === 0) {
+    return { min: 0, max: 0, avg: 0 };
+  }
+  return {
+    min: acc.min,
+    max: acc.max,
+    avg: Math.round((acc.sum * 100) / acc.count) / 100,
+  };
+}
+
+/**
+ * Runs `validateDungeonFloor` deterministically across a batch of seeds and
+ * aggregates summary statistics and up to 10 failure records.
+ */
+export function validateDungeonBatch(
+  seeds: readonly number[],
+  generateForSeed: (seed: number, index: number) => DungeonFloor,
+): DungeonBatchReport {
+  const totalSeeds = seeds.length;
+  let passedSeeds = 0;
+  let failedSeeds = 0;
+  const firstFailures: DungeonBatchFailure[] = [];
+
+  const roomCountAcc = createAccumulator();
+  const stairsDistAcc = createAccumulator();
+  const encounterCountAcc = createAccumulator();
+  const shrineCountAcc = createAccumulator();
+  const sanctuaryCountAcc = createAccumulator();
+  const vaultCountAcc = createAccumulator();
+
+  const roomKindTotals: Record<RoomKind, number> = {
+    spawn: 0,
+    normal: 0,
+    shrine: 0,
+    stairs: 0,
+    vault: 0,
+  };
+
+  let floorsWithDetourLoop = 0;
+
+  for (let i = 0; i < totalSeeds; i++) {
+    const seed = seeds[i];
+    if (seed === undefined) continue;
+    const floor = generateForSeed(seed, i);
+    const result = validateDungeonFloor(floor);
+
+    if (result.ok) {
+      passedSeeds++;
+    } else {
+      failedSeeds++;
+      if (firstFailures.length < MAX_RECORDED_FAILURES) {
+        firstFailures.push({
+          seed,
+          floorIndex: floor.floorIndex,
+          errors: result.errors,
+        });
+      }
+    }
+
+    const m = result.metrics;
+    pushMetric(roomCountAcc, m.roomCount);
+    pushMetric(stairsDistAcc, m.stairsDistance);
+    pushMetric(encounterCountAcc, m.encounterCount);
+    pushMetric(shrineCountAcc, m.shrineCount);
+    pushMetric(sanctuaryCountAcc, m.sanctuaryCount);
+    pushMetric(vaultCountAcc, m.vaultCount);
+
+    roomKindTotals.spawn += m.roomKindCounts.spawn;
+    roomKindTotals.normal += m.roomKindCounts.normal;
+    roomKindTotals.shrine += m.roomKindCounts.shrine;
+    roomKindTotals.stairs += m.roomKindCounts.stairs;
+    roomKindTotals.vault += m.roomKindCounts.vault;
+
+    if (m.hasDetourLoop) {
+      floorsWithDetourLoop++;
+    }
+  }
+
+  const detourLoopRatePct =
+    totalSeeds === 0
+      ? 0
+      : Math.round((floorsWithDetourLoop * 10000) / totalSeeds) / 100;
+
+  return {
+    totalSeeds,
+    passedSeeds,
+    failedSeeds,
+    firstFailures,
+    roomCount: finalizeRange(roomCountAcc),
+    roomKindTotals,
+    stairsDistance: finalizeRange(stairsDistAcc),
+    encounterCount: finalizeRange(encounterCountAcc),
+    shrineCount: finalizeRange(shrineCountAcc),
+    sanctuaryCount: finalizeRange(sanctuaryCountAcc),
+    vaultCount: finalizeRange(vaultCountAcc),
+    floorsWithDetourLoop,
+    detourLoopRatePct,
+  };
+}
