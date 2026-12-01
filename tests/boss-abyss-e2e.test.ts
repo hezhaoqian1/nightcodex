@@ -1,0 +1,1305 @@
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import {
+  RUN_STORAGE_KEY,
+  SAVE_SCHEMA_VERSION,
+  loadRunSave,
+  saveRunState,
+  type StorageLike,
+} from '../src/save/storage';
+import {
+  createRun,
+  stateHash,
+  step,
+  type CreatureInstance,
+  type Direction,
+  type EncounterNode,
+  type Input,
+  type RunState,
+} from '../src/sim/index';
+
+class MemoryStorage implements StorageLike {
+  private readonly store = new Map<string, string>();
+
+  public getItem(key: string): string | null {
+    return this.store.get(key) ?? null;
+  }
+
+  public setItem(key: string, value: string): void {
+    this.store.set(key, value);
+  }
+
+  public removeItem(key: string): void {
+    this.store.delete(key);
+  }
+}
+
+const DIRS: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+  { dir: 'up', dx: 0, dy: -1 },
+  { dir: 'down', dx: 0, dy: 1 },
+  { dir: 'left', dx: -1, dy: 0 },
+  { dir: 'right', dx: 1, dy: 0 },
+];
+
+const TEST_PARTY = [
+  { speciesId: 'seal_stele' },
+  { speciesId: 'corrode_thorn' },
+  { speciesId: 'ember_candle' },
+] as const;
+
+function getStatusStacks(unit: CreatureInstance, statusId: string): number {
+  if (statusId === 'weakness') {
+    return unit.weakness;
+  }
+  return unit.statuses.find((s) => s.id === statusId)?.stacks ?? 0;
+}
+
+function descendToFloor(seed: number, targetFloor: number, maxFloors = 5): RunState {
+  let state = createRun(seed, {
+    starterParty: TEST_PARTY,
+    content: CONTENT_PACK,
+    maxFloors,
+  });
+  for (let floor = 1; floor < targetFloor; floor += 1) {
+    const onStairs: RunState = {
+      ...state,
+      dungeon: {
+        ...state.dungeon,
+        playerPos: state.dungeon.stairsPos,
+        stairsUnlocked: true,
+        encounters: state.dungeon.encounters.map((enc) =>
+          enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+        ),
+      },
+    };
+    state = step(onStairs, { type: 'interact' }, CONTENT_PACK);
+    expect(state.floor).toBe(floor + 1);
+  }
+  return state;
+}
+
+function stepIntoEncounter(state: RunState, encounter: EncounterNode): RunState {
+  const { width, height, tiles, encounters, shrines, sanctuaries, vaults } = state.dungeon;
+  const blocked = new Set<string>([
+    ...encounters
+      .filter((e) => !e.resolved && e.id !== encounter.id)
+      .map((e) => `${e.pos.x},${e.pos.y}`),
+    ...shrines.filter((s) => !s.claimed).map((s) => `${s.pos.x},${s.pos.y}`),
+    ...(sanctuaries ?? []).filter((s) => !s.used).map((s) => `${s.pos.x},${s.pos.y}`),
+    ...(vaults ?? []).filter((v) => !v.opened).map((v) => `${v.pos.x},${v.pos.y}`),
+  ]);
+  for (const d of DIRS) {
+    const px = encounter.pos.x - d.dx;
+    const py = encounter.pos.y - d.dy;
+    if (px < 0 || py < 0 || px >= width || py >= height) continue;
+    if (tiles[py * width + px] === 'wall' || blocked.has(`${px},${py}`)) continue;
+    const preIdx = py * width + px;
+    const nextVisible = [...state.dungeon.visible];
+    const nextExplored = [...state.dungeon.explored];
+    nextVisible[preIdx] = true;
+    nextExplored[preIdx] = true;
+    const pre: RunState = {
+      ...state,
+      dungeon: {
+        ...state.dungeon,
+        playerPos: { x: px, y: py },
+        visible: nextVisible,
+        explored: nextExplored,
+      },
+    };
+    const next = step(pre, { type: 'move', dir: d.dir }, CONTENT_PACK);
+    if (next.phase === 'battle' && next.battle?.encounterId === encounter.id) {
+      return next;
+    }
+  }
+  throw new Error(`Could not enter encounter ${encounter.id} (${encounter.speciesId})`);
+}
+
+function findFloor3BossBattle(
+  speciesPredicate: (speciesId: string) => boolean,
+): { readonly seed: number; readonly state: RunState } {
+  for (let seed = 1; seed <= 300; seed += 1) {
+    const f3 = descendToFloor(seed, 3, 5);
+    const bossNode = f3.dungeon.encounters.find(
+      (e) => e.tier === 'boss' && !e.resolved && speciesPredicate(e.speciesId),
+    );
+    if (bossNode !== undefined) {
+      return { seed, state: stepIntoEncounter(f3, bossNode) };
+    }
+  }
+  throw new Error('Could not find matching Floor 3 boss seed within scan bound');
+}
+
+function writeHashValidSave(storage: StorageLike, tampered: RunState): void {
+  storage.setItem(
+    RUN_STORAGE_KEY,
+    JSON.stringify({
+      schemaVersion: SAVE_SCHEMA_VERSION,
+      savedAt: 1796100400000,
+      stateHash: stateHash(tampered),
+      state: tampered,
+    }),
+  );
+}
+
+describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
+  const abyssSeedBundle = findFloor3BossBattle((sp) => sp === 'corrode_abyss');
+  const otherF3BossBundle = findFloor3BossBattle((sp) => sp !== 'corrode_abyss');
+
+  it('1. initializes f3_abyss bossState without mutating entry stats and omits bossState on non-boss / unregistered / synthetic battles', () => {
+    const bossBattle = abyssSeedBundle.state.battle!;
+    expect(bossBattle.isBoss).toBe(true);
+    expect(bossBattle.bossState).toEqual({
+      archetypeId: 'f3_abyss',
+      bossUid: bossBattle.enemies[0]!.uid,
+      phase: 1,
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      turnsSinceCharge: 0,
+      summonCount: 0,
+      charge: null,
+    });
+
+    // Exact baseline Floor 3 corrode_abyss stats must stay untouched on entry.
+    const lead = bossBattle.enemies[0]!;
+    expect(lead.speciesId).toBe('corrode_abyss');
+    expect(lead.maxHp).toBe(59);
+    expect(lead.hp).toBe(59);
+    expect(lead.atk).toBe(11);
+    expect(lead.def).toBe(6);
+    expect(lead.spd).toBe(15);
+    expect(lead.shield).toBe(11);
+    expect(lead.powerScaleBp).toBe(5900);
+
+    // Unregistered Floor 3 boss (ember_kiln / corrode_fume) omits bossState completely.
+    expect('bossState' in otherF3BossBundle.state.battle!).toBe(false);
+
+    // Floor 1 normal battle omits bossState completely.
+    const f1 = createRun(abyssSeedBundle.seed, {
+      starterParty: TEST_PARTY,
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const f1Common = f1.dungeon.encounters.find((e) => e.tier === 'common')!;
+    const f1Battle = stepIntoEncounter(f1, f1Common);
+    expect('bossState' in f1Battle.battle!).toBe(false);
+
+    // Synthetic no-pack battle omits bossState completely.
+    const synthRun = createRun(42, { starterParty: [{ speciesId: 'starter_echo' }] });
+    const synthEnc = synthRun.dungeon.encounters[0]!;
+    const synthBattle = stepIntoEncounter(synthRun, synthEnc);
+    expect('bossState' in synthBattle.battle!).toBe(false);
+  });
+
+  it('2. telegraphs abyss_deluge at Turn 1 end with boss_charge_started (refresh to 24 shield, remainingTurns: 1)', () => {
+    // Active seal_stele casts seal_bulwark (index 1, self-shield, zero boss damage -> boss stays at 11 shield).
+    const turn2 = step(
+      abyssSeedBundle.state,
+      { type: 'use_skill', skillIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(turn2.phase).toBe('battle');
+    expect(turn2.battle?.turn).toBe(2);
+
+    const boss = turn2.battle!.enemies[0]!;
+    expect(boss.shield).toBe(24); // refresh-capped from 11 -> 24 (shieldGained: 13)
+    expect(turn2.battle?.bossState?.charge).toEqual({
+      ultimateId: 'abyss_deluge',
+      element: 'water',
+      targetRow: 'all',
+      basePower: 44,
+      pierceShield: false,
+      remainingTurns: 1,
+      totalTurns: 1,
+      interruptKinds: ['shield_break'],
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+      applyCorrode: 2,
+      applyWeakness: 1,
+    });
+    expect(turn2.lastEvents).toContainEqual({
+      type: 'boss_charge_started',
+      bossUid: boss.uid,
+      ultimateId: 'abyss_deluge',
+      element: 'water',
+      remainingTurns: 1,
+      shieldGained: 13,
+      interruptKinds: ['shield_break'],
+    });
+  });
+
+  it('3. interrupts abyss_deluge on Turn 2 shield_break with 800 bp backlash, +2 weakness, +1 vulnerable and prevents ultimate', () => {
+    // Turn 1: seal_stele uses seal_etch on partner (targetIndex: 1) so boss keeps 11 shield -> refreshes to 24 at Turn 1 end.
+    const turn2 = step(
+      abyssSeedBundle.state,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      CONTENT_PACK,
+    );
+    const bossBefore = turn2.battle!.enemies[0]!;
+    expect(bossBefore.shield).toBe(24);
+
+    // Unmodified Floor 3 seal_stele (Earth advantage vs Water) breaks the 24 charge shield cleanly in 1 turn!
+    const turn3 = step(
+      turn2,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(turn3.phase).toBe('battle');
+    expect(turn3.battle?.bossState?.charge).toBeNull();
+    expect(turn3.battle?.bossState?.phase).toBe(1);
+
+    const bossAfter = turn3.battle!.enemies[0]!;
+    expect(bossAfter.shield).toBe(0);
+    expect(bossAfter.weakness).toBe(2);
+    expect(getStatusStacks(bossAfter, 'vulnerable')).toBe(1);
+
+    expect(turn3.lastEvents).toContainEqual({
+      type: 'boss_charge_interrupted',
+      bossUid: bossBefore.uid,
+      ultimateId: 'abyss_deluge',
+      reason: 'shield_break',
+      selfDamage: 4, // floor(59 * 800 / 10000)
+      weaknessApplied: 2,
+      vulnerableApplied: 1,
+    });
+    expect(turn3.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
+    // Boss must not execute an active skill or ultimate on its interrupted release turn (only on_turn_end passive corrode_seep may tick).
+    expect(
+      turn3.lastEvents.some(
+        (ev) =>
+          ev.type === 'attack_resolved' &&
+          ev.actorUid === bossBefore.uid &&
+          ev.skillId !== 'corrode_seep',
+      ),
+    ).toBe(false);
+  });
+
+  it('4. unleashes abyss_deluge AFTER slow player action when shield is not broken, hitting full party with corrode + weakness', () => {
+    const turn2 = step(
+      abyssSeedBundle.state,
+      { type: 'use_skill', skillIndex: 1 },
+      CONTENT_PACK,
+    );
+    const active = turn2.party.members[turn2.party.activeIndex]!;
+    const boss = turn2.battle!.enemies[0]!;
+    expect(active.spd).toBeLessThan(boss.spd); // seal_stele spd 8 < boss spd 15
+
+    // Cast seal_etch on back-row partner (targetIndex: 1) so boss's 37 shield remains unbroken!
+    const turn3 = step(
+      turn2,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(turn3.phase).toBe('battle');
+    expect(turn3.battle?.bossState?.charge).toBeNull();
+
+    const playerActIdx = turn3.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === active.uid,
+    );
+    const ultIdx = turn3.lastEvents.findIndex((ev) => ev.type === 'boss_ultimate_unleashed');
+    expect(playerActIdx).toBeGreaterThanOrEqual(0);
+    expect(ultIdx).toBeGreaterThan(playerActIdx);
+
+    const ultEv = turn3.lastEvents[ultIdx];
+    expect(ultEv).toMatchObject({
+      type: 'boss_ultimate_unleashed',
+      bossUid: boss.uid,
+      ultimateId: 'abyss_deluge',
+      element: 'water',
+      targetsHit: 3,
+    });
+
+    const delugeHits = turn3.lastEvents.filter(
+      (ev) =>
+        ev.type === 'attack_resolved' &&
+        ev.actorUid === boss.uid &&
+        ev.skillId === 'abyss_deluge',
+    );
+    expect(delugeHits).toHaveLength(3);
+
+    // Surviving party members received corrode (2 -> decayed to 1 at EOT) and weakness (>= 1).
+    for (const member of turn3.party.members) {
+      if (member.hp > 0) {
+        expect(member.weakness).toBeGreaterThanOrEqual(1);
+        expect(getStatusStacks(member, 'corrode')).toBeGreaterThanOrEqual(1);
+      }
+    }
+  });
+
+  it('5. clamps overkill multi-hit damage at 50% threshold (29 HP), triggers Phase 2 + summon, preserves weakness and same-action interrupt vulnerable', () => {
+    const turn2 = step(
+      abyssSeedBundle.state,
+      { type: 'use_skill', skillIndex: 1 },
+      CONTENT_PACK,
+    );
+    const bossBefore = turn2.battle!.enemies[0]!;
+
+    // Switch active to corrode_thorn (index 1, corrode_briar = strip_shield 12 + 2-hit 5 wood dmg)
+    // with high ATK so multi-hit would overkill past 0 HP, while boss is charging with 8 shield,
+    // 34 HP, 1 weakness, and 2 corrode (debuff that Phase 2 must cleanse).
+    const setupState: RunState = {
+      ...turn2,
+      party: {
+        ...turn2.party,
+        activeIndex: 1,
+        members: turn2.party.members.map((m, idx) =>
+          idx === 1
+            ? { ...m, row: 'front' as const, atk: 140, hp: m.maxHp }
+            : { ...m, row: 'back' as const, hp: m.maxHp },
+        ),
+      },
+      battle: {
+        ...turn2.battle!,
+        enemies: turn2.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? {
+                ...e,
+                hp: 34,
+                shield: 8,
+                weakness: 1,
+                statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+              }
+            : e,
+        ),
+      },
+    };
+
+    const phase2State = step(
+      setupState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(phase2State.phase).toBe('battle');
+    expect(phase2State.battle?.bossState).toMatchObject({
+      archetypeId: 'f3_abyss',
+      bossUid: bossBefore.uid,
+      phase: 2,
+      maxPhases: 2,
+      summonCount: 1,
+      charge: null,
+    });
+
+    // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 18 shield, spd 15 -> 16.
+    const bossP2 = phase2State.battle!.enemies[0]!;
+    expect(bossP2.hp).toBe(29);
+    expect(bossP2.shield).toBe(18);
+    expect(bossP2.spd).toBe(16);
+    expect(
+      phase2State.lastEvents.some(
+        (ev) => ev.type === 'unit_fainted' && ev.uid === bossBefore.uid,
+      ),
+    ).toBe(false);
+
+    // Interrupt + Phase 2 + Summon events emitted cleanly.
+    expect(phase2State.lastEvents).toContainEqual({
+      type: 'boss_charge_interrupted',
+      bossUid: bossBefore.uid,
+      ultimateId: 'abyss_deluge',
+      reason: 'shield_break',
+      selfDamage: 0,
+      weaknessApplied: 2,
+      vulnerableApplied: 1,
+    });
+    expect(phase2State.lastEvents).toContainEqual({
+      type: 'boss_phase_changed',
+      bossUid: bossBefore.uid,
+      archetypeId: 'f3_abyss',
+      fromPhase: 1,
+      toPhase: 2,
+      shieldGained: 18,
+      spdDelta: 1,
+    });
+
+    const summonEv = phase2State.lastEvents.find((ev) => ev.type === 'boss_summoned');
+    expect(summonEv).toMatchObject({
+      type: 'boss_summoned',
+      bossUid: bossBefore.uid,
+      speciesId: 'corrode_silt',
+      row: 'back',
+    });
+    expect(phase2State.battle!.enemies).toHaveLength(3);
+    const summoned = phase2State.battle!.enemies[2]!;
+    expect(summoned.speciesId).toBe('corrode_silt');
+    expect(summoned.row).toBe('back');
+    expect(phase2State.codex.entries['corrode_silt']?.seenCount).toBeGreaterThanOrEqual(1);
+
+    // Pre-existing corrode cleansed; weakness (1 + 2 = 3) preserved; same-action interrupt vulnerable (1) preserved!
+    expect(getStatusStacks(bossP2, 'corrode')).toBe(0);
+    expect(bossP2.weakness).toBe(3);
+    expect(getStatusStacks(bossP2, 'vulnerable')).toBe(1);
+  });
+
+  it('6. grants Floor 3 boss victory rewards, passes save/load across all boss phases, rejects tampered bossState, and replays with bit-identical stateHash', () => {
+    // Run two independent replays from the same seed and verify bit-identical stateHash every step.
+    const driveFight = (): {
+      readonly hashes: readonly string[];
+      readonly phase1Charging: RunState;
+      readonly phase2Summoned: RunState;
+      readonly postVictory: RunState;
+      readonly preVictoryHostility: number;
+      readonly preVictoryRelicIds: readonly string[];
+    } => {
+      const start = findFloor3BossBattle((sp) => sp === 'corrode_abyss').state;
+      // Set Floor 3 hostility = 18 and strong party (with missing HP) so Phase 2 + trophy heal + hostility relief are verified cleanly.
+      let s: RunState = {
+        ...start,
+        floorHostility: 18,
+        party: {
+          ...start.party,
+          members: start.party.members.map((m) => ({
+            ...m,
+            atk: 140,
+            hp: Math.max(1, m.maxHp - 35),
+          })),
+        },
+      };
+      const hashes: string[] = [stateHash(s)];
+
+      // Turn 1: seal_bulwark -> Turn 1 end starts abyss_deluge charge.
+      s = step(s, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+      hashes.push(stateHash(s));
+      const phase1Charging = s;
+
+      // Turn 2: seal_etch breaks shield & clamps HP to 29 -> Phase 2 + corrode_silt summon!
+      s = step(s, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+      hashes.push(stateHash(s));
+      const phase2Summoned = s;
+
+      // Clear all remaining enemies in Phase 2 cleanly.
+      let preVictoryHostility = s.floorHostility;
+      let preVictoryRelicIds = s.relics.map((r) => r.id);
+      let guard = 0;
+      while (s.phase === 'battle' && guard < 12) {
+        guard += 1;
+        preVictoryHostility = s.floorHostility;
+        preVictoryRelicIds = s.relics.map((r) => r.id);
+        const livingIdx = s.battle!.enemies.findIndex((e) => e.hp > 0);
+        const action: Input = { type: 'use_skill', skillIndex: 0, targetIndex: livingIdx };
+        s = step(s, action, CONTENT_PACK);
+        hashes.push(stateHash(s));
+      }
+      return {
+        hashes,
+        phase1Charging,
+        phase2Summoned,
+        postVictory: s,
+        preVictoryHostility,
+        preVictoryRelicIds,
+      };
+    };
+
+    const replayA = driveFight();
+    const replayB = driveFight();
+    expect(replayA.hashes).toEqual(replayB.hashes);
+
+    const { phase1Charging, phase2Summoned, postVictory, preVictoryHostility, preVictoryRelicIds } =
+      replayA;
+    expect(phase1Charging.battle?.bossState?.charge?.ultimateId).toBe('abyss_deluge');
+    expect(phase2Summoned.battle?.bossState?.phase).toBe(2);
+    expect(phase2Summoned.battle?.bossState?.summonCount).toBe(1);
+
+    // Victory assertions: boss_defeated, trophy heal, hostility -10, deterministic unowned rare/uncommon relic.
+    expect(postVictory.phase).toBe('explore');
+    expect(postVictory.battle).toBeNull();
+    expect(postVictory.dungeon.stairsUnlocked).toBe(true);
+    expect(postVictory.floorHostility).toBe(Math.max(0, preVictoryHostility - 10));
+    expect(postVictory.relics.length).toBe(preVictoryRelicIds.length + 1);
+    const grantedRelicId = postVictory.relics[postVictory.relics.length - 1]!.id;
+    expect(preVictoryRelicIds).not.toContain(grantedRelicId);
+    const grantedDef = CONTENT_PACK.relics.find((r) => r.id === grantedRelicId);
+    expect(grantedDef?.rarity === 'rare' || grantedDef?.rarity === 'uncommon').toBe(true);
+
+    const defeatedEv = postVictory.lastEvents.find((ev) => ev.type === 'boss_defeated');
+    expect(defeatedEv).toMatchObject({
+      type: 'boss_defeated',
+      archetypeId: 'f3_abyss',
+      floor: 3,
+      finalPhase: 2,
+      outcome: 'slain',
+      relicRewardGranted: true,
+    });
+    if (defeatedEv?.type === 'boss_defeated') {
+      expect(defeatedEv.partyHealAmount).toBeGreaterThan(0);
+    }
+
+    // Save/load round-trips pass cleanly in Phase 1 charging, Phase 2 with summon, and post-victory.
+    for (const [label, snapshot] of [
+      ['phase1_charging', phase1Charging],
+      ['phase2_summoned', phase2Summoned],
+      ['post_victory', postVictory],
+    ] as const) {
+      const storage = new MemoryStorage();
+      expect(saveRunState(snapshot, storage, () => 1796100400000), label).toEqual({ ok: true });
+      const loaded = loadRunSave(storage);
+      expect(loaded.status, `${label} load status`).toBe('ok');
+      if (loaded.status === 'ok') {
+        expect(stateHash(loaded.data.state)).toBe(stateHash(snapshot));
+      }
+    }
+
+    // Reject tampered bossState: forged basePower in charge with freshly recomputed valid stateHash.
+    const forgedChargeState: RunState = {
+      ...phase1Charging,
+      battle: {
+        ...phase1Charging.battle!,
+        bossState: {
+          ...phase1Charging.battle!.bossState!,
+          charge: {
+            ...phase1Charging.battle!.bossState!.charge!,
+            basePower: 999,
+          },
+        },
+      },
+    };
+    const forgedChargeStorage = new MemoryStorage();
+    writeHashValidSave(forgedChargeStorage, forgedChargeState);
+    expect(loadRunSave(forgedChargeStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // Reject tampered bossState injected onto a non-boss battle.
+    const f1Run = createRun(abyssSeedBundle.seed, {
+      starterParty: TEST_PARTY,
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const f1Common = f1Run.dungeon.encounters.find((e) => e.tier === 'common')!;
+    const f1Battle = stepIntoEncounter(f1Run, f1Common);
+    const injectedBossState: RunState = {
+      ...f1Battle,
+      battle: {
+        ...f1Battle.battle!,
+        bossState: {
+          archetypeId: 'f3_abyss',
+          bossUid: f1Battle.battle!.enemies[0]!.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: null,
+        },
+      },
+    };
+    const injectedStorage = new MemoryStorage();
+    writeHashValidSave(injectedStorage, injectedBossState);
+    expect(loadRunSave(injectedStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+  });
+
+  it('[Repro P0-1] multi-turn boss pact victory preserves outcome: pacted across turns and validates bossPacted in saves', () => {
+    const start = abyssSeedBundle.state;
+    const boss0 = start.battle!.enemies[0]!;
+    const add0 = start.battle!.enemies[1]!;
+    expect(add0.hp).toBeGreaterThan(0);
+
+    // Prepare Turn 1 state where corrode_abyss meets min_weakness (3) with 95% pact chance and living corrode_rust add.
+    let afterPact: RunState | null = null;
+    for (let lane = 1; lane <= 32; lane += 1) {
+      const pactReady: RunState = {
+        ...start,
+        rngState: [lane, lane * 3 + 1, lane * 7 + 2, lane * 11 + 3],
+        floorHostility: 0,
+        party: {
+          ...start.party,
+          members: start.party.members.map((m) => ({ ...m, clan: 'corrode' as const })),
+        },
+        battle: {
+          ...start.battle!,
+          enemies: [
+            { ...boss0, weakness: 5, hostility: 0, shield: 0 },
+            { ...add0, hp: 10, shield: 0 },
+          ],
+        },
+      };
+      const candidate = step(pactReady, { type: 'attempt_pact', targetIndex: 0 }, CONTENT_PACK);
+      if (
+        candidate.lastEvents.some(
+          (ev) => ev.type === 'pact_resolved' && ev.speciesId === 'corrode_abyss' && ev.succeeded,
+        )
+      ) {
+        afterPact = candidate;
+        break;
+      }
+    }
+    expect(afterPact).not.toBeNull();
+    const pactedMidBattle = afterPact!;
+    expect(pactedMidBattle.phase).toBe('battle');
+    expect(pactedMidBattle.battle!.enemies[0]!.hp).toBe(0);
+    expect(pactedMidBattle.battle!.enemies[1]!.hp).toBeGreaterThan(0);
+
+    // Defeat the remaining add on Turn 2 -> boss_defeated must report outcome: 'pacted'!
+    const victoryState = step(
+      pactedMidBattle,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(victoryState.phase).toBe('explore');
+    const defeatedEv = victoryState.lastEvents.find((ev) => ev.type === 'boss_defeated');
+    expect(defeatedEv).toMatchObject({
+      type: 'boss_defeated',
+      bossUid: boss0.uid,
+      archetypeId: 'f3_abyss',
+      outcome: 'pacted',
+    });
+
+    // Mid-battle state carries bossPacted: true and round-trips through save/load cleanly.
+    expect((pactedMidBattle.battle!.bossState as { readonly bossPacted?: true } | undefined)?.bossPacted).toBe(true);
+    const validMidStorage = new MemoryStorage();
+    expect(saveRunState(pactedMidBattle, validMidStorage, () => 1796100400000)).toEqual({ ok: true });
+    expect(loadRunSave(validMidStorage).status).toBe('ok');
+
+    // Forged bossPacted: true on a LIVING boss must be rejected.
+    const forgedLivingPacted: RunState = {
+      ...start,
+      battle: {
+        ...start.battle!,
+        bossState: {
+          ...start.battle!.bossState!,
+          ...({ bossPacted: true } as Record<string, unknown>),
+        } as NonNullable<NonNullable<RunState['battle']>['bossState']>,
+      },
+    };
+    const forgedLivingStorage = new MemoryStorage();
+    writeHashValidSave(forgedLivingStorage, forgedLivingPacted);
+    expect(loadRunSave(forgedLivingStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // Forged bossPacted: false on a dead boss must be rejected.
+    const forgedFalsePacted: RunState = {
+      ...pactedMidBattle,
+      battle: {
+        ...pactedMidBattle.battle!,
+        bossState: {
+          ...pactedMidBattle.battle!.bossState!,
+          ...({ bossPacted: false } as Record<string, unknown>),
+        } as NonNullable<NonNullable<RunState['battle']>['bossState']>,
+      },
+    };
+    const forgedFalseStorage = new MemoryStorage();
+    writeHashValidSave(forgedFalseStorage, forgedFalsePacted);
+    expect(loadRunSave(forgedFalseStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+  });
+
+  it('[Repro P0-2] pre-damage bossHpFloor keeps boss alive mid-skill so relic_shatter_net, uni_iron_break, and same-skill debuffs fire cleanly without 0-damage rewrites', () => {
+    const start = abyssSeedBundle.state;
+    const boss0 = start.battle!.enemies[0]!;
+    const shatterSetup: RunState = {
+      ...start,
+      relics: [
+        ...start.relics,
+        { id: 'relic_shatter_net', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      party: {
+        ...start.party,
+        members: start.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, atk: 80, hp: m.maxHp } : m,
+        ),
+      },
+      battle: {
+        ...start.battle!,
+        enemies: start.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 34, shield: 8, weakness: 0 } : e,
+        ),
+      },
+    };
+    const afterHit = step(
+      shatterSetup,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterHit.phase).toBe('battle');
+    expect(afterHit.battle!.bossState?.phase).toBe(2);
+    const phase2Boss = afterHit.battle!.enemies[0]!;
+    expect(phase2Boss.hp).toBe(29);
+    // relic_shatter_net MUST apply +2 weakness on break (not dropped by false mid-skill faint!).
+    expect(phase2Boss.weakness).toBe(2);
+    expect(
+      afterHit.lastEvents.some((ev) => ev.type === 'unit_fainted' && ev.uid === boss0.uid),
+    ).toBe(false);
+    expect(
+      afterHit.lastEvents.some(
+        (ev) =>
+          ev.type === 'attack_resolved' &&
+          ev.targetUid === boss0.uid &&
+          ev.damage === 0 &&
+          ev.blockedByShield === 0,
+      ),
+    ).toBe(false);
+  });
+
+  it('[Repro P0-3] enemyIntents accurately telegraphs abyss_deluge on boss ultimate release turn and storage validates it strictly', () => {
+    const turn2 = step(
+      abyssSeedBundle.state,
+      { type: 'use_skill', skillIndex: 1 },
+      CONTENT_PACK,
+    );
+    const boss = turn2.battle!.enemies[0]!;
+    const add = turn2.battle!.enemies[1]!;
+    const bossIntent = turn2.battle!.enemyIntents.find((i) => i.actorUid === boss.uid);
+    expect(bossIntent).toBeDefined();
+    expect(bossIntent?.skillId).toBe('abyss_deluge');
+    expect(bossIntent?.targetSide).toBe('player');
+    expect(bossIntent?.targetRow).toBe('all');
+    expect(bossIntent?.estimatedDamage).toBeGreaterThanOrEqual(20);
+
+    // Legitimate charging-turn save/load passes.
+    const validStorage = new MemoryStorage();
+    expect(saveRunState(turn2, validStorage, () => 1796100400000)).toEqual({ ok: true });
+    expect(loadRunSave(validStorage).status).toBe('ok');
+
+    // Forged abyss_deluge intent on a non-charging turn (Turn 1) is rejected.
+    const forgedTurn1Intent: RunState = {
+      ...abyssSeedBundle.state,
+      battle: {
+        ...abyssSeedBundle.state.battle!,
+        enemyIntents: abyssSeedBundle.state.battle!.enemyIntents.map((intent) =>
+          intent.actorUid === boss.uid ? { ...intent, skillId: 'abyss_deluge' } : intent,
+        ),
+      },
+    };
+    const forgedTurn1Storage = new MemoryStorage();
+    writeHashValidSave(forgedTurn1Storage, forgedTurn1Intent);
+    expect(loadRunSave(forgedTurn1Storage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // Forged abyss_deluge intent on a non-boss add during boss ultimate turn is rejected.
+    const forgedAddIntent: RunState = {
+      ...turn2,
+      battle: {
+        ...turn2.battle!,
+        enemyIntents: turn2.battle!.enemyIntents.map((intent) =>
+          intent.actorUid === add.uid ? { ...intent, skillId: 'abyss_deluge' } : intent,
+        ),
+      },
+    };
+    const forgedAddStorage = new MemoryStorage();
+    writeHashValidSave(forgedAddStorage, forgedAddIntent);
+    expect(loadRunSave(forgedAddStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+  });
+
+  it('[Repro P0-4] storage closes bossState strip, phase/summon/HP/uid mismatches, and forged boss events on Floor 1', () => {
+    const start = abyssSeedBundle.state;
+    const { bossState: _stripped, ...battleWithoutBossState } = start.battle!;
+    void _stripped;
+
+    // 1. Stripped bossState on Floor 3 f3_abyss must be rejected.
+    const strippedStorage = new MemoryStorage();
+    writeHashValidSave(strippedStorage, { ...start, battle: battleWithoutBossState });
+    expect(loadRunSave(strippedStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 2. Phase 1 with summonCount: 16 must be rejected.
+    const forgedSummonStorage = new MemoryStorage();
+    writeHashValidSave(forgedSummonStorage, {
+      ...start,
+      battle: {
+        ...start.battle!,
+        bossState: { ...start.battle!.bossState!, phase: 1, summonCount: 16 },
+      },
+    });
+    expect(loadRunSave(forgedSummonStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 3. Phase 2 at 59 HP (above 29 HP threshold) must be rejected.
+    const forgedPhase2HpStorage = new MemoryStorage();
+    writeHashValidSave(forgedPhase2HpStorage, {
+      ...start,
+      battle: {
+        ...start.battle!,
+        bossState: { ...start.battle!.bossState!, phase: 2, summonCount: 0 },
+      },
+    });
+    expect(loadRunSave(forgedPhase2HpStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 4. bossUid pointing to enemies[1] instead of enemies[0] must be rejected.
+    const forgedUidStorage = new MemoryStorage();
+    const swappedBossAdd: RunState = {
+      ...start,
+      battle: {
+        ...start.battle!,
+        enemies: [
+          start.battle!.enemies[0]!,
+          { ...start.battle!.enemies[1]!, speciesId: 'corrode_abyss' },
+        ],
+        bossState: { ...start.battle!.bossState!, bossUid: start.battle!.enemies[1]!.uid },
+      },
+    };
+    writeHashValidSave(forgedUidStorage, swappedBossAdd);
+    expect(loadRunSave(forgedUidStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 5. Forged boss_defeated on Floor 1 must be rejected.
+    const f1Run = createRun(abyssSeedBundle.seed, {
+      starterParty: TEST_PARTY,
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const forgedF1Defeated: RunState = {
+      ...f1Run,
+      lastEvents: [
+        {
+          type: 'boss_defeated',
+          bossUid: 'enemy_fake',
+          archetypeId: 'f3_abyss',
+          floor: 1,
+          finalPhase: 2,
+          outcome: 'slain',
+          partyHealAmount: 0,
+          relicRewardGranted: false,
+        },
+      ],
+    };
+    const forgedF1DefeatedStorage = new MemoryStorage();
+    writeHashValidSave(forgedF1DefeatedStorage, forgedF1Defeated);
+    expect(loadRunSave(forgedF1DefeatedStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 6. Forged unregistered f5_warden_brazier boss_phase_changed on Floor 1 must be rejected.
+    const forgedF5EventStorage = new MemoryStorage();
+    writeHashValidSave(forgedF5EventStorage, {
+      ...f1Run,
+      lastEvents: [
+        {
+          type: 'boss_phase_changed',
+          bossUid: 'enemy_fake',
+          archetypeId: 'f5_warden_brazier',
+          fromPhase: 1,
+          toPhase: 2,
+          shieldGained: 20,
+          spdDelta: 1,
+        },
+      ],
+    });
+    expect(loadRunSave(forgedF5EventStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 7. Phase-1 dead boss (hp = 0) WITHOUT bossPacted: true must be rejected (cannot skip Phase 2!).
+    const forgedPhase1DeadStorage = new MemoryStorage();
+    writeHashValidSave(forgedPhase1DeadStorage, {
+      ...start,
+      battle: {
+        ...start.battle!,
+        enemies: start.battle!.enemies.map((e, idx) => (idx === 0 ? { ...e, hp: 0, shield: 0 } : e)),
+        bossState: { ...start.battle!.bossState!, phase: 1, summonCount: 0, charge: null },
+      },
+    });
+    expect(loadRunSave(forgedPhase1DeadStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // 8. Forged boss_defeated on Floor 3 BEFORE stairsUnlocked / boss encounter resolved must be rejected.
+    const forgedF3UnresolvedDefeatStorage = new MemoryStorage();
+    writeHashValidSave(forgedF3UnresolvedDefeatStorage, {
+      ...abyssSeedBundle.state,
+      phase: 'explore',
+      battle: null,
+      dungeon: {
+        ...abyssSeedBundle.state.dungeon,
+        stairsUnlocked: false,
+      },
+      lastEvents: [
+        {
+          type: 'boss_defeated',
+          bossUid: 'enemy_fake',
+          archetypeId: 'f3_abyss',
+          floor: 3,
+          finalPhase: 2,
+          outcome: 'slain',
+          partyHealAmount: 0,
+          relicRewardGranted: false,
+        },
+      ],
+    });
+    expect(loadRunSave(forgedF3UnresolvedDefeatStorage)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+  });
+
+  it('[Repro P1-1] refresh-capped charge shields never snowball and real unmodified Floor 3 party cleanly interrupts Phase 1 & Phase 2', () => {
+    // Build a real unmodified Floor 3 party: seal_stele, corrode_rust, echo_eave (ZERO atk hacks!).
+    let realF3 = createRun(abyssSeedBundle.seed, {
+      starterParty: [
+        { speciesId: 'seal_stele' },
+        { speciesId: 'corrode_rust' },
+        { speciesId: 'echo_eave' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    for (let floor = 1; floor < 3; floor += 1) {
+      realF3 = step(
+        {
+          ...realF3,
+          dungeon: {
+            ...realF3.dungeon,
+            playerPos: realF3.dungeon.stairsPos,
+            stairsUnlocked: true,
+            encounters: realF3.dungeon.encounters.map((enc) =>
+              enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+            ),
+          },
+        },
+        { type: 'interact' },
+        CONTENT_PACK,
+      );
+    }
+    const bossNode = realF3.dungeon.encounters.find(
+      (e) => e.tier === 'boss' && !e.resolved && e.speciesId === 'corrode_abyss',
+    )!;
+    expect(bossNode).toBeDefined();
+    const battleStart = stepIntoEncounter(realF3, bossNode);
+
+    // Turn 1: seal_etch on partner -> boss keeps 11 shield, then refreshes to 24 at Turn 1 end (NOT additive 37!).
+    const t2 = step(battleStart, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    expect(t2.battle!.enemies[0]!.shield).toBe(24);
+    expect(t2.lastEvents).toContainEqual(
+      expect.objectContaining({ type: 'boss_charge_started', shieldGained: 13 }),
+    );
+
+    // Branch A: Unmodified seal_stele (seal_etch = Earth advantage) breaks Phase 1's 24 shield cleanly in 1 turn!
+    const t3Interrupt = step(t2, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    expect(t3Interrupt.lastEvents).toContainEqual(
+      expect.objectContaining({ type: 'boss_charge_interrupted', reason: 'shield_break' }),
+    );
+    expect(t3Interrupt.battle!.enemies[0]!.shield).toBe(0);
+
+    // Branch C: Even when Phase 2 charges with 26 shield, unmodified corrode_rust (strip_shield 26 + damage) breaks it in 1 turn!
+    const t2SwitchRust = step(t2, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const p2ChargeState: RunState = {
+      ...t2SwitchRust,
+      battle: {
+        ...t2SwitchRust.battle!,
+        enemies: t2SwitchRust.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 29, shield: 26 } : e,
+        ),
+        bossState: {
+          ...t2SwitchRust.battle!.bossState!,
+          phase: 2,
+          summonCount: 1,
+          charge: {
+            ultimateId: 'abyss_deluge',
+            element: 'water',
+            targetRow: 'all',
+            basePower: 48,
+            pierceShield: false,
+            remainingTurns: 1,
+            totalTurns: 1,
+            interruptKinds: ['shield_break'],
+            backlashDamageBp: 800,
+            backlashWeakness: 2,
+            backlashVulnerable: 1,
+            applyCorrode: 2,
+            applyWeakness: 1,
+          },
+        },
+      },
+    };
+    const p2Interrupt = step(
+      p2ChargeState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(p2Interrupt.lastEvents).toContainEqual(
+      expect.objectContaining({ type: 'boss_charge_interrupted', reason: 'shield_break' }),
+    );
+    expect(p2Interrupt.battle!.enemies[0]!.shield).toBe(0);
+
+    // Branch B: Skip Turn 2 break (hit back add instead) -> shield must NEVER snowball past 25 on next Phase 1 charge!
+    let skipState = step(t2, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    expect(skipState.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(true);
+    let maxObservedP1Shield = skipState.battle!.enemies[0]!.shield;
+    for (let i = 0; i < 4 && skipState.phase === 'battle' && skipState.battle!.bossState?.phase === 1; i += 1) {
+      skipState = step(skipState, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+      if (skipState.phase === 'battle') {
+        maxObservedP1Shield = Math.max(maxObservedP1Shield, skipState.battle!.enemies[0]!.shield);
+      }
+    }
+    expect(maxObservedP1Shield).toBeLessThanOrEqual(24);
+  });
+
+  it('[Repro P1-2] boss trophy relic emits boss_defeated.relicId and updates floor visionRadius immediately', () => {
+    const start = abyssSeedBundle.state;
+    // Own every rare & uncommon relic EXCEPT relic_shadow_compass (uncommon, visionRadiusDelta = +2).
+    const preOwnedRelics = CONTENT_PACK.relics
+      .filter(
+        (r) =>
+          (r.rarity === 'rare' || r.rarity === 'uncommon') &&
+          r.id !== 'relic_shadow_compass',
+      )
+      .map((r) => ({
+        id: r.id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      }));
+    const finishSetup: RunState = {
+      ...start,
+      relics: preOwnedRelics,
+      dungeon: { ...start.dungeon, visionRadius: 7 },
+      battle: {
+        ...start.battle!,
+        bossState: { ...start.battle!.bossState!, phase: 2, summonCount: 1 },
+        enemies: start.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 5, shield: 0 } : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    const postWin = step(
+      finishSetup,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(postWin.phase).toBe('explore');
+    const addedRelic = postWin.relics[postWin.relics.length - 1];
+    expect(addedRelic?.id).toBe('relic_shadow_compass');
+    const defeatedEv = postWin.lastEvents.find((ev) => ev.type === 'boss_defeated');
+    expect(defeatedEv).toMatchObject({
+      type: 'boss_defeated',
+      relicRewardGranted: true,
+      relicId: 'relic_shadow_compass',
+    });
+    expect(postWin.dungeon.visionRadius).toBeGreaterThan(7);
+  });
+
+  it('[Repro P1-3] abyss_deluge triggers player on_hit counter-tank passives (ember_shrine & corrode_salt)', () => {
+    let counterF3 = createRun(abyssSeedBundle.seed, {
+      starterParty: [
+        { speciesId: 'seal_stele' },
+        { speciesId: 'ember_shrine' },
+        { speciesId: 'corrode_salt' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    for (let floor = 1; floor < 3; floor += 1) {
+      counterF3 = step(
+        {
+          ...counterF3,
+          dungeon: {
+            ...counterF3.dungeon,
+            playerPos: counterF3.dungeon.stairsPos,
+            stairsUnlocked: true,
+            encounters: counterF3.dungeon.encounters.map((enc) =>
+              enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+            ),
+          },
+        },
+        { type: 'interact' },
+        CONTENT_PACK,
+      );
+    }
+    const bossNode = counterF3.dungeon.encounters.find(
+      (e) => e.tier === 'boss' && !e.resolved && e.speciesId === 'corrode_abyss',
+    )!;
+    const t1 = stepIntoEncounter(counterF3, bossNode);
+    // Turn 1: seal_bulwark so boss starts charging at Turn 1 end.
+    const t2 = step(t1, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    expect(t2.battle!.bossState?.charge?.ultimateId).toBe('abyss_deluge');
+
+    // Clear bench shields/statuses so only abyss_deluge (AoE) deals HP damage to bench ember_shrine & corrode_salt.
+    const t2NoShield: RunState = {
+      ...t2,
+      party: {
+        ...t2.party,
+        members: t2.party.members.map((m, idx) => ({
+          ...m,
+          hp: m.maxHp,
+          shield: idx === 0 ? 22 : 0,
+          statuses: [],
+        })),
+      },
+      battle: {
+        ...t2.battle!,
+        enemies: t2.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, weakness: 0 } : e,
+        ),
+      },
+    };
+    // Turn 2: seal_etch on back add so abyss_deluge unleashes onto full party!
+    const t3 = step(t2NoShield, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    const ultIdx = t3.lastEvents.findIndex((ev) => ev.type === 'boss_ultimate_unleashed');
+    expect(ultIdx).toBeGreaterThanOrEqual(0);
+    const shrine = t3.party.members[1]!;
+    const salt = t3.party.members[2]!;
+    const bossAfter = t3.battle!.enemies[0]!;
+    // ember_flare (+1 ember on_hit) and uni_rubble_ward (+1 weakness on boss) MUST trigger IMMEDIATELY
+    // after abyss_deluge (strictly BEFORE EOT corrode_seep!).
+    const bossSeepIdx = t3.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === bossAfter.uid && ev.skillId === 'corrode_seep',
+    );
+    const shrineEmberIdx = t3.lastEvents.findIndex(
+      (ev) => ev.type === 'status_applied' && ev.targetUid === shrine.uid && ev.statusId === 'ember',
+    );
+    const bossWeakIdx = t3.lastEvents.findIndex(
+      (ev) => ev.type === 'weakness_applied' && ev.targetUid === bossAfter.uid,
+    );
+    expect(shrineEmberIdx).toBeGreaterThan(ultIdx);
+    expect(bossWeakIdx).toBeGreaterThan(ultIdx);
+    expect(bossSeepIdx).toBeGreaterThan(shrineEmberIdx);
+    expect(bossSeepIdx).toBeGreaterThan(bossWeakIdx);
+    expect(getStatusStacks(shrine, 'ember')).toBeGreaterThanOrEqual(1);
+    expect(salt.shield).toBeGreaterThan(0);
+    expect(bossAfter.weakness).toBeGreaterThanOrEqual(1);
+  });
+
+  it('[Repro P1-4] active EOT corrode KO -> bench echo_chime on_enter and enemy corrode DoT both trigger Phase 2 before enemy corrode_seep', () => {
+    // Part A: Active dies to EOT corrode -> bench echo_chime enters and pushes boss 31 -> 29 HP -> Phase 2 before enemy corrode / corrode_seep!
+    let eotF3 = createRun(abyssSeedBundle.seed, {
+      starterParty: [
+        { speciesId: 'seal_stele' },
+        { speciesId: 'echo_chime' },
+        { speciesId: 'corrode_moss' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    for (let floor = 1; floor < 3; floor += 1) {
+      eotF3 = step(
+        {
+          ...eotF3,
+          dungeon: {
+            ...eotF3.dungeon,
+            playerPos: eotF3.dungeon.stairsPos,
+            stairsUnlocked: true,
+            encounters: eotF3.dungeon.encounters.map((enc) =>
+              enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+            ),
+          },
+        },
+        { type: 'interact' },
+        CONTENT_PACK,
+      );
+    }
+    const bossNode = eotF3.dungeon.encounters.find(
+      (e) => e.tier === 'boss' && !e.resolved && e.speciesId === 'corrode_abyss',
+    )!;
+    const bStart = stepIntoEncounter(eotF3, bossNode);
+    const boss0 = bStart.battle!.enemies[0]!;
+    const setupA: RunState = {
+      ...bStart,
+      party: {
+        ...bStart.party,
+        members: bStart.party.members.map((m, idx) =>
+          idx === 0
+            ? { ...m, hp: 3, shield: 0, spd: 25, statuses: [{ id: 'corrode', stacks: 3, duration: 3 }] }
+            : { ...m, hp: m.maxHp, shield: 0 },
+        ),
+      },
+      battle: {
+        ...bStart.battle!,
+        enemies: bStart.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? { ...e, hp: 31, shield: 0, atk: 1, statuses: [{ id: 'corrode', stacks: 2, duration: 2 }] }
+            : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    // seal_stele hits boss? No — use non-boss target or let's keep add alive with atk: 0 so seal_stele survives enemy turn and dies specifically to EOT corrode!
+    const setupAWithHarmlessAdd: RunState = {
+      ...setupA,
+      battle: {
+        ...setupA.battle!,
+        enemies: [
+          { ...boss0, hp: 31, shield: 0, spd: 5, atk: 1, statuses: [{ id: 'corrode', stacks: 2, duration: 2 }] },
+          { ...bStart.battle!.enemies[1]!, hp: 50, shield: 0, spd: 5, atk: 1 },
+        ],
+      },
+    };
+    // Give seal_stele 1 shield vs enemy turn? Better: seal_stele hp: 18, boss/add deal ~12 total -> survives with <= 6 HP, corrode: 4 (9 dmg) kills seal_stele at EOT!
+    // Even cleaner: seal_stele has hp: 4, shield: 20? No, seal_bulwark gives 22 shield; let's have enemies spend turn on shield/low dmg by setting boss atk: 0, add atk: 0 and seal_stele hp: 2, shield: 0, corrode: 3 (7 dmg) — wait, min skill damage is 1, so boss (1) + add (1) = 2 dmg; set seal_stele hp: 5 so after 1+1=2 dmg it has 3 HP, then corrode 3 (7 dmg) kills it at player EOT!
+    const exactEotKoSetup: RunState = {
+      ...setupAWithHarmlessAdd,
+      party: {
+        ...setupAWithHarmlessAdd.party,
+        members: setupAWithHarmlessAdd.party.members.map((m, idx) =>
+          idx === 0
+            ? { ...m, hp: 5, shield: 0, spd: 25, def: 100, statuses: [{ id: 'corrode', stacks: 3, duration: 3 }] }
+            : { ...m, hp: m.maxHp, shield: 0 },
+        ),
+      },
+      battle: {
+        ...setupAWithHarmlessAdd.battle!,
+        enemies: [
+          { ...boss0, hp: 31, shield: 0, spd: 5, atk: 1, skillIds: ['basic_strike', 'corrode_seep'], statuses: [{ id: 'corrode', stacks: 2, duration: 2 }] },
+          { ...bStart.battle!.enemies[1]!, hp: 50, shield: 0, spd: 5, atk: 1, skillIds: ['basic_strike'] },
+        ],
+      },
+    };
+    const afterEotKo = step(
+      exactEotKoSetup,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterEotKo.battle!.bossState?.phase).toBe(2);
+    const phaseIdxA = afterEotKo.lastEvents.findIndex((ev) => ev.type === 'boss_phase_changed');
+    const bossSeepIdxA = afterEotKo.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === boss0.uid && ev.skillId === 'corrode_seep',
+    );
+    expect(phaseIdxA).toBeGreaterThanOrEqual(0);
+    if (bossSeepIdxA >= 0) {
+      expect(phaseIdxA).toBeLessThan(bossSeepIdxA);
+    }
+    // Boss's pre-existing corrode was cleansed by Phase 2 BEFORE enemy EOT corrode could tick!
+    expect(
+      afterEotKo.lastEvents.some(
+        (ev) => ev.type === 'status_damage' && ev.targetUid === boss0.uid && ev.statusId === 'corrode',
+      ),
+    ).toBe(false);
+
+    // Part B: Enemy EOT corrode DoT pushing boss 31 -> 29 HP transitions Phase 2 BEFORE boss corrode_seep!
+    const enemyCorrodeSetup: RunState = {
+      ...bStart,
+      battle: {
+        ...bStart.battle!,
+        enemies: bStart.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? { ...e, hp: 31, shield: 0, statuses: [{ id: 'corrode', stacks: 2, duration: 2 }] }
+            : e,
+        ),
+      },
+    };
+    const afterEnemyCorrode = step(
+      enemyCorrodeSetup,
+      { type: 'use_skill', skillIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterEnemyCorrode.battle!.bossState?.phase).toBe(2);
+    const phaseIdxB = afterEnemyCorrode.lastEvents.findIndex((ev) => ev.type === 'boss_phase_changed');
+    const bossSeepIdxB = afterEnemyCorrode.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === boss0.uid && ev.skillId === 'corrode_seep',
+    );
+    expect(phaseIdxB).toBeGreaterThanOrEqual(0);
+    expect(bossSeepIdxB).toBeGreaterThan(phaseIdxB);
+  });
+});

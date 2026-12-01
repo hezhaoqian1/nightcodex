@@ -15,6 +15,10 @@ import { CONTENT_PACK } from '../data/content-pack';
 import {
   stateHash,
   type AffixDef,
+  type BossArchetypeId,
+  type BossBattleState,
+  type BossChargeState,
+  type BossInterruptKind,
   type CodexSnapshot,
   type ContentPack,
   type CorrodeTidePhase,
@@ -262,6 +266,188 @@ const VALID_CORRODE_TIDE_SURGE_EVENT_KEYS: ReadonlySet<string> = new Set([
   'damage',
   'floorTurn',
 ]);
+const VALID_BOSS_ARCHETYPE_IDS: ReadonlySet<string> = new Set<BossArchetypeId>([
+  'f3_abyss',
+  'f3_kiln',
+  'f3_fume',
+  'f5_warden_brazier',
+  'f5_abyss_fume',
+]);
+const VALID_BOSS_INTERRUPT_KINDS: ReadonlySet<string> = new Set<BossInterruptKind>([
+  'shield_break',
+  'counter_element',
+  'min_weakness',
+  'charge_lock',
+  'clear_adds',
+]);
+const VALID_BOSS_STATE_KEYS: ReadonlySet<string> = new Set([
+  'archetypeId',
+  'bossUid',
+  'phase',
+  'maxPhases',
+  'phaseThresholdsBp',
+  'turnsSinceCharge',
+  'summonCount',
+  'charge',
+  'bossPacted',
+]);
+const VALID_BOSS_CHARGE_KEYS: ReadonlySet<string> = new Set([
+  'ultimateId',
+  'element',
+  'targetRow',
+  'basePower',
+  'pierceShield',
+  'remainingTurns',
+  'totalTurns',
+  'interruptKinds',
+  'interruptMinWeakness',
+  'backlashDamageBp',
+  'backlashWeakness',
+  'backlashVulnerable',
+  'applyCorrode',
+  'applySeal',
+  'applyWeakness',
+  'applyVulnerable',
+  'applySelfEmber',
+]);
+const VALID_BOSS_PHASE_CHANGED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'bossUid',
+  'archetypeId',
+  'fromPhase',
+  'toPhase',
+  'shieldGained',
+  'spdDelta',
+]);
+const VALID_BOSS_CHARGE_STARTED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'bossUid',
+  'ultimateId',
+  'element',
+  'remainingTurns',
+  'shieldGained',
+  'interruptKinds',
+]);
+const VALID_BOSS_CHARGE_INTERRUPTED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'bossUid',
+  'ultimateId',
+  'reason',
+  'selfDamage',
+  'weaknessApplied',
+  'vulnerableApplied',
+]);
+const VALID_BOSS_ULTIMATE_UNLEASHED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'bossUid',
+  'ultimateId',
+  'element',
+  'totalDamage',
+  'targetsHit',
+]);
+const VALID_BOSS_SUMMONED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'bossUid',
+  'summonedUid',
+  'speciesId',
+  'row',
+  'scaleBp',
+]);
+const VALID_BOSS_ELEMENT_SHIFTED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'bossUid',
+  'fromElement',
+  'toElement',
+  'phase',
+]);
+const VALID_BOSS_DEFEATED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'bossUid',
+  'archetypeId',
+  'floor',
+  'finalPhase',
+  'outcome',
+  'partyHealAmount',
+  'relicRewardGranted',
+  'relicId',
+]);
+const BOSS_COMPACT_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
+const MAX_BOSS_CHARGE_TURNS_SAVE = 20;
+const MAX_BOSS_BASE_POWER_SAVE = 10_000;
+const MAX_BOSS_COUNTER_SAVE = 100_000;
+const MAX_BOSS_SUMMON_COUNT_SAVE = 16;
+const MAX_BOSS_POWER_SCALE_BP_SAVE = 100_000;
+const MAX_BOSS_ID_LEN_SAVE = 64;
+
+interface RegisteredBossPhaseChargeSaveSpec {
+  readonly ultimateId: string;
+  readonly element: string;
+  readonly targetRow: 'front' | 'back' | 'all';
+  readonly basePower: number;
+  readonly pierceShield: boolean;
+  readonly chargeTurns: number;
+  readonly interruptKinds: readonly BossInterruptKind[];
+  readonly interruptMinWeakness?: number;
+  readonly backlashDamageBp: number;
+  readonly backlashWeakness: number;
+  readonly backlashVulnerable: number;
+  readonly applyCorrode?: number;
+  readonly applySeal?: number;
+  readonly applyWeakness?: number;
+  readonly applyVulnerable?: number;
+  readonly applySelfEmber?: number;
+}
+
+interface RegisteredBossSaveSpec {
+  readonly floor: number;
+  readonly minFloor?: number;
+  readonly leadSpeciesIds: readonly string[];
+  readonly maxPhases: 2 | 3;
+  readonly phaseThresholdsBp: readonly number[];
+  readonly maxSummonsByPhase: Readonly<Partial<Record<1 | 2 | 3, number>>>;
+  readonly phaseCharges: Readonly<Partial<Record<1 | 2 | 3, RegisteredBossPhaseChargeSaveSpec>>>;
+}
+
+const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, RegisteredBossSaveSpec>>> =
+  {
+    f3_abyss: {
+      floor: 3,
+      leadSpeciesIds: ['corrode_abyss'],
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      maxSummonsByPhase: { 1: 0, 2: 1 },
+      phaseCharges: {
+        1: {
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          targetRow: 'all',
+          basePower: 44,
+          pierceShield: false,
+          chargeTurns: 1,
+          interruptKinds: ['shield_break'],
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyCorrode: 2,
+          applyWeakness: 1,
+        },
+        2: {
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          targetRow: 'all',
+          basePower: 48,
+          pierceShield: false,
+          chargeTurns: 1,
+          interruptKinds: ['shield_break'],
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyCorrode: 2,
+          applyWeakness: 1,
+        },
+      },
+    },
+  };
 
 function safeNonNegInt(value: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -958,21 +1144,311 @@ function isValidCreatureInstance(
   return true;
 }
 
-function isValidEnemyIntent(value: unknown): boolean {
+function isValidEnemyIntent(
+  value: unknown,
+  allowedBossUltimate?: { readonly bossUid: string; readonly ultimateId: string },
+): boolean {
   if (!isPlainRecord(value)) {
     return false;
   }
+  const actorUid = value['actorUid'];
   const skillId = value['skillId'];
   const targetSide = value['targetSide'];
   const targetRow = value['targetRow'];
+  const isAllowedBossUlt =
+    allowedBossUltimate !== undefined &&
+    actorUid === allowedBossUltimate.bossUid &&
+    skillId === allowedBossUltimate.ultimateId;
   return (
-    isValidNonEmptyId(value['actorUid']) &&
+    isValidNonEmptyId(actorUid) &&
     isValidNonEmptyId(skillId) &&
-    (skillId === 'basic_strike' || KNOWN_SKILLS_BY_ID.has(skillId)) &&
+    (skillId === 'basic_strike' || KNOWN_SKILLS_BY_ID.has(skillId) || isAllowedBossUlt) &&
     (targetSide === 'player' || targetSide === 'enemy') &&
     (targetRow === 'front' || targetRow === 'back' || targetRow === 'all') &&
     isBoundedNonNegInt(value['estimatedDamage'])
   );
+}
+
+function hasOnlyAllowedRecordKeys(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  for (const key of Object.keys(record)) {
+    if (isUnsafeKey(key) || !allowed.has(key) || record[key] === undefined) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasExactRecordKeys(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): boolean {
+  const keys = Object.keys(record);
+  return keys.length === allowed.size && hasOnlyAllowedRecordKeys(record, allowed);
+}
+
+function isValidCompactBossId(value: unknown): value is string {
+  return (
+    isValidNonEmptyId(value) &&
+    value.length <= MAX_BOSS_ID_LEN_SAVE &&
+    BOSS_COMPACT_ID_REGEX.test(value)
+  );
+}
+
+function isValidBossInterruptKindList(value: unknown): value is readonly BossInterruptKind[] {
+  if (
+    !Array.isArray(value) ||
+    value.length < 1 ||
+    value.length > VALID_BOSS_INTERRUPT_KINDS.size
+  ) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const kind of value) {
+    if (typeof kind !== 'string' || !VALID_BOSS_INTERRUPT_KINDS.has(kind) || seen.has(kind)) {
+      return false;
+    }
+    seen.add(kind);
+  }
+  return true;
+}
+
+function isValidBossChargeStateForSave(
+  value: unknown,
+  expectedSpec: RegisteredBossPhaseChargeSaveSpec,
+): value is BossChargeState {
+  if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_CHARGE_KEYS)) {
+    return false;
+  }
+  const ultimateId = value['ultimateId'];
+  const element = value['element'];
+  const targetRow = value['targetRow'];
+  const basePower = value['basePower'];
+  const pierceShield = value['pierceShield'];
+  const remainingTurns = value['remainingTurns'];
+  const totalTurns = value['totalTurns'];
+  const interruptKinds = value['interruptKinds'];
+  const interruptMinWeakness = value['interruptMinWeakness'];
+  const backlashDamageBp = value['backlashDamageBp'];
+  const backlashWeakness = value['backlashWeakness'];
+  const backlashVulnerable = value['backlashVulnerable'];
+  const applyCorrode = value['applyCorrode'];
+  const applySeal = value['applySeal'];
+  const applyWeakness = value['applyWeakness'];
+  const applyVulnerable = value['applyVulnerable'];
+  const applySelfEmber = value['applySelfEmber'];
+
+  if (
+    !isValidCompactBossId(ultimateId) ||
+    typeof element !== 'string' ||
+    !VALID_ELEMENTS.has(element) ||
+    (targetRow !== 'front' && targetRow !== 'back' && targetRow !== 'all') ||
+    !isBoundedPositiveInt(basePower, MAX_BOSS_BASE_POWER_SAVE) ||
+    typeof pierceShield !== 'boolean' ||
+    !isBoundedPositiveInt(remainingTurns, MAX_BOSS_CHARGE_TURNS_SAVE) ||
+    !isBoundedPositiveInt(totalTurns, MAX_BOSS_CHARGE_TURNS_SAVE) ||
+    remainingTurns > totalTurns ||
+    !isValidBossInterruptKindList(interruptKinds) ||
+    !isBoundedNonNegInt(backlashDamageBp, 10000) ||
+    !isBoundedNonNegInt(backlashWeakness, 5) ||
+    !isBoundedNonNegInt(backlashVulnerable, MAX_STATUS_STACKS_SAVE)
+  ) {
+    return false;
+  }
+
+  const hasMinWeaknessKind = interruptKinds.includes('min_weakness');
+  if (hasMinWeaknessKind) {
+    if (!isBoundedPositiveInt(interruptMinWeakness, 5)) {
+      return false;
+    }
+  } else if (interruptMinWeakness !== undefined) {
+    return false;
+  }
+  if (applyCorrode !== undefined && !isBoundedPositiveInt(applyCorrode, MAX_STATUS_STACKS_SAVE)) {
+    return false;
+  }
+  if (applySeal !== undefined && !isBoundedPositiveInt(applySeal, MAX_STATUS_STACKS_SAVE)) {
+    return false;
+  }
+  if (applyWeakness !== undefined && !isBoundedPositiveInt(applyWeakness, 5)) {
+    return false;
+  }
+  if (
+    applyVulnerable !== undefined &&
+    !isBoundedPositiveInt(applyVulnerable, MAX_STATUS_STACKS_SAVE)
+  ) {
+    return false;
+  }
+  if (
+    applySelfEmber !== undefined &&
+    !isBoundedPositiveInt(applySelfEmber, MAX_STATUS_STACKS_SAVE)
+  ) {
+    return false;
+  }
+
+  return (
+    ultimateId === expectedSpec.ultimateId &&
+    element === expectedSpec.element &&
+    targetRow === expectedSpec.targetRow &&
+    basePower === expectedSpec.basePower &&
+    pierceShield === expectedSpec.pierceShield &&
+    totalTurns === expectedSpec.chargeTurns &&
+    interruptKinds.length === expectedSpec.interruptKinds.length &&
+    expectedSpec.interruptKinds.every((expectedKind, idx) => interruptKinds[idx] === expectedKind) &&
+    interruptMinWeakness === expectedSpec.interruptMinWeakness &&
+    backlashDamageBp === expectedSpec.backlashDamageBp &&
+    backlashWeakness === expectedSpec.backlashWeakness &&
+    backlashVulnerable === expectedSpec.backlashVulnerable &&
+    applyCorrode === expectedSpec.applyCorrode &&
+    applySeal === expectedSpec.applySeal &&
+    applyWeakness === expectedSpec.applyWeakness &&
+    applyVulnerable === expectedSpec.applyVulnerable &&
+    applySelfEmber === expectedSpec.applySelfEmber
+  );
+}
+
+function getRegisteredBossSaveSpec(archetypeId: unknown): RegisteredBossSaveSpec | undefined {
+  if (typeof archetypeId !== 'string' || !VALID_BOSS_ARCHETYPE_IDS.has(archetypeId)) {
+    return undefined;
+  }
+  return Object.prototype.hasOwnProperty.call(REGISTERED_BOSS_SAVE_SPECS, archetypeId)
+    ? REGISTERED_BOSS_SAVE_SPECS[archetypeId as BossArchetypeId]
+    : undefined;
+}
+
+function bossSaveSpecMatchesFloor(spec: RegisteredBossSaveSpec, floor: number): boolean {
+  return spec.minFloor !== undefined ? floor >= spec.minFloor : floor === spec.floor;
+}
+
+function findRequiredBossSpecForBattle(
+  floor: number,
+  leadSpeciesId: string | undefined,
+): RegisteredBossSaveSpec | undefined {
+  if (leadSpeciesId === undefined) {
+    return undefined;
+  }
+  for (const key of Object.keys(REGISTERED_BOSS_SAVE_SPECS)) {
+    const spec = REGISTERED_BOSS_SAVE_SPECS[key as BossArchetypeId];
+    if (spec !== undefined && bossSaveSpecMatchesFloor(spec, floor) && spec.leadSpeciesIds.includes(leadSpeciesId)) {
+      return spec;
+    }
+  }
+  return undefined;
+}
+
+function getRegisteredBossSpecsForFloor(floor: number): readonly RegisteredBossSaveSpec[] {
+  const matched: RegisteredBossSaveSpec[] = [];
+  for (const key of Object.keys(REGISTERED_BOSS_SAVE_SPECS)) {
+    const spec = REGISTERED_BOSS_SAVE_SPECS[key as BossArchetypeId];
+    if (spec !== undefined && bossSaveSpecMatchesFloor(spec, floor)) {
+      matched.push(spec);
+    }
+  }
+  return matched;
+}
+
+function isValidBossBattleStateForSave(
+  value: unknown,
+  enemyUidSet: ReadonlySet<string>,
+  enemies: readonly ValidatedCreatureShape[],
+  floor: number,
+): value is BossBattleState {
+  if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_STATE_KEYS)) {
+    return false;
+  }
+  const archetypeId = value['archetypeId'];
+  const bossUid = value['bossUid'];
+  const phase = value['phase'];
+  const maxPhases = value['maxPhases'];
+  const phaseThresholdsBp = value['phaseThresholdsBp'];
+  const turnsSinceCharge = value['turnsSinceCharge'];
+  const summonCount = value['summonCount'];
+  const charge = value['charge'];
+  const bossPacted = value['bossPacted'];
+
+  if (
+    typeof archetypeId !== 'string' ||
+    !VALID_BOSS_ARCHETYPE_IDS.has(archetypeId) ||
+    !isValidNonEmptyId(bossUid) ||
+    bossUid.length > MAX_BOSS_ID_LEN_SAVE ||
+    !enemyUidSet.has(bossUid) ||
+    enemies[0]?.uid !== bossUid ||
+    (maxPhases !== 2 && maxPhases !== 3) ||
+    !isBoundedPositiveInt(phase, maxPhases) ||
+    !Array.isArray(phaseThresholdsBp) ||
+    phaseThresholdsBp.length !== maxPhases - 1 ||
+    !isBoundedNonNegInt(turnsSinceCharge, MAX_BOSS_COUNTER_SAVE) ||
+    !isBoundedNonNegInt(summonCount, MAX_BOSS_SUMMON_COUNT_SAVE)
+  ) {
+    return false;
+  }
+
+  let prevThreshold = 10000;
+  for (const bp of phaseThresholdsBp) {
+    if (!isBoundedPositiveInt(bp, 9999) || bp >= prevThreshold) {
+      return false;
+    }
+    prevThreshold = bp;
+  }
+
+  const spec = getRegisteredBossSaveSpec(archetypeId);
+  if (spec === undefined) {
+    return false;
+  }
+  const bossEnemy = enemies[0];
+  if (
+    !bossSaveSpecMatchesFloor(spec, floor) ||
+    bossEnemy === undefined ||
+    !spec.leadSpeciesIds.includes(bossEnemy.speciesId) ||
+    maxPhases !== spec.maxPhases ||
+    phaseThresholdsBp.length !== spec.phaseThresholdsBp.length ||
+    !spec.phaseThresholdsBp.every((expectedBp, idx) => phaseThresholdsBp[idx] === expectedBp)
+  ) {
+    return false;
+  }
+
+  if (bossPacted !== undefined && (bossPacted !== true || bossEnemy.hp !== 0)) {
+    return false;
+  }
+
+  const maxAllowedSummons = spec.maxSummonsByPhase[phase as 1 | 2 | 3] ?? 0;
+  if (summonCount > maxAllowedSummons) {
+    return false;
+  }
+
+  const safeMaxHp = Math.min(1_000_000, bossEnemy.maxHp);
+  const firstThresholdBp = spec.phaseThresholdsBp[0];
+  const thresholdHp =
+    firstThresholdBp !== undefined && safeMaxHp > 1
+      ? Math.max(1, Math.floor((safeMaxHp * firstThresholdBp) / 10000))
+      : null;
+  if (thresholdHp !== null) {
+    if (phase === 1 && bossEnemy.hp === 0 && bossPacted !== true) {
+      return false;
+    }
+    if (phase === 1 && bossEnemy.hp !== 0 && bossEnemy.hp <= thresholdHp) {
+      return false;
+    }
+    if (archetypeId === 'f3_abyss' && phase === 2 && bossEnemy.hp > thresholdHp) {
+      return false;
+    }
+  }
+
+  if (charge !== null) {
+    if (bossEnemy.hp <= 0) {
+      return false;
+    }
+    const expectedChargeSpec = spec.phaseCharges[phase as 1 | 2 | 3];
+    if (
+      expectedChargeSpec === undefined ||
+      !isValidBossChargeStateForSave(charge, expectedChargeSpec)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isValidPactFactors(value: unknown): value is PactFactors {
@@ -1180,7 +1656,11 @@ function enemyHasTurn1ShieldBreakPassive(enemy: ValidatedCreatureShape): boolean
 function enemyCanRegainShieldOnTurn1(
   enemy: ValidatedCreatureShape,
   allEnemies: readonly ValidatedCreatureShape[],
+  bossState?: BossBattleState,
 ): boolean {
+  if (bossState !== undefined && bossState.phase >= 2) {
+    return true;
+  }
   let hasOnBreakShield = false;
   for (const skillId of enemy.skillIds) {
     const skill = KNOWN_SKILLS_BY_ID.get(skillId);
@@ -2274,6 +2754,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
   }
 
   const battle = value['battle'];
+  let validatedBossState: BossBattleState | undefined;
   if (phase === 'battle') {
     const allowFallbackBattleEnemies =
       allowFallbackEncounters && hasFallbackEncounterSpecies && !hasKnownEncounterSpecies;
@@ -2290,7 +2771,6 @@ function isValidRunStateShape(value: unknown): value is RunState {
       !(battle['enemies'] as readonly { readonly hp: number }[]).some((e) => e.hp > 0) ||
       !Array.isArray(battle['enemyIntents']) ||
       battle['enemyIntents'].length > MAX_BATTLE_ENEMIES ||
-      !battle['enemyIntents'].every(isValidEnemyIntent) ||
       !isBoundedNonNegInt(battle['enemyEnrageStacks']) ||
       typeof battle['enemyShieldBroken'] !== 'boolean' ||
       !isBoundedNonNegInt(battle['enemyAdvantageHits']) ||
@@ -2331,6 +2811,51 @@ function isValidRunStateShape(value: unknown): value is RunState {
       }
     }
     if (livingFrontEnemyCount !== 1) {
+      return false;
+    }
+    const encList = dungeon['encounters'] as readonly {
+      readonly id: string;
+      readonly resolved: boolean;
+      readonly tier: string;
+    }[];
+    const matchedEnc = encList.find((e) => e.id === battle['encounterId']);
+    if (
+      matchedEnc === undefined ||
+      matchedEnc.resolved ||
+      battle['isBoss'] !== (matchedEnc.tier === 'boss')
+    ) {
+      return false;
+    }
+    const rawBossState = battle['bossState'];
+    const battleFloor = value['floor'] as number;
+    if (battle['isBoss'] === false) {
+      if (rawBossState !== undefined) {
+        return false;
+      }
+    } else if (rawBossState === undefined) {
+      if (findRequiredBossSpecForBattle(battleFloor, validatedEnemies[0]?.speciesId) !== undefined) {
+        return false;
+      }
+    } else {
+      if (
+        !isValidBossBattleStateForSave(rawBossState, enemyUidSet, validatedEnemies, battleFloor)
+      ) {
+        return false;
+      }
+      validatedBossState = rawBossState;
+    }
+    const allowedBossUltimate =
+      validatedBossState !== undefined &&
+      validatedBossState.charge !== null &&
+      validatedBossState.charge.remainingTurns === 1
+        ? {
+            bossUid: validatedBossState.bossUid,
+            ultimateId: validatedBossState.charge.ultimateId,
+          }
+        : undefined;
+    if (
+      !battle['enemyIntents'].every((intent) => isValidEnemyIntent(intent, allowedBossUltimate))
+    ) {
       return false;
     }
     const seenIntentActors = new Set<string>();
@@ -2416,7 +2941,8 @@ function isValidRunStateShape(value: unknown): value is RunState {
         ) {
           if (
             !canBreakOnEnter ||
-            (enemy.shield > 0 && !enemyCanRegainShieldOnTurn1(enemy, validatedEnemies))
+            (enemy.shield > 0 &&
+              !enemyCanRegainShieldOnTurn1(enemy, validatedEnemies, validatedBossState))
           ) {
             return false;
           }
@@ -2514,19 +3040,6 @@ function isValidRunStateShape(value: unknown): value is RunState {
       if (!isValidNonEmptyId(key) || !isBoundedNonNegInt(cooldowns[key])) {
         return false;
       }
-    }
-    const encList = dungeon['encounters'] as readonly {
-      readonly id: string;
-      readonly resolved: boolean;
-      readonly tier: string;
-    }[];
-    const matchedEnc = encList.find((e) => e.id === battle['encounterId']);
-    if (
-      matchedEnc === undefined ||
-      matchedEnc.resolved ||
-      battle['isBoss'] !== (matchedEnc.tier === 'boss')
-    ) {
-      return false;
     }
   } else if (battle !== null) {
     return false;
@@ -3217,8 +3730,97 @@ function isValidRunStateShape(value: unknown): value is RunState {
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
   let turnHazardDamage = 0;
+  const runFloor = value['floor'] as number;
+  const floorBossSpecs = getRegisteredBossSpecsForFloor(runFloor);
+  const floorBossUltimateIds = new Set<string>();
+  for (const floorSpec of floorBossSpecs) {
+    for (const phaseCharge of Object.values(floorSpec.phaseCharges)) {
+      if (phaseCharge !== undefined) {
+        floorBossUltimateIds.add(phaseCharge.ultimateId);
+      }
+    }
+  }
+  const defeatedBossUidsInEvents = new Set<string>();
+  for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
+    if (ev['type'] === 'boss_defeated' && typeof ev['bossUid'] === 'string') {
+      defeatedBossUidsInEvents.add(ev['bossUid']);
+    }
+  }
   for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
     const evType = ev['type'];
+    if (evType === 'boss_defeated') {
+      if (phase !== 'explore' && phase !== 'victory') {
+        return false;
+      }
+      const evSpec = getRegisteredBossSaveSpec(ev['archetypeId']);
+      if (
+        evSpec === undefined ||
+        ev['floor'] !== runFloor ||
+        !bossSaveSpecMatchesFloor(evSpec, runFloor) ||
+        (ev['finalPhase'] as number) > evSpec.maxPhases ||
+        dungeon['stairsUnlocked'] !== true ||
+        !encounters.some(
+          (enc) =>
+            enc.tier === 'boss' &&
+            enc.resolved === true &&
+            evSpec.leadSpeciesIds.includes(enc.speciesId),
+        )
+      ) {
+        return false;
+      }
+      const evRelicGranted = ev['relicRewardGranted'];
+      const evRelicId = ev['relicId'];
+      if (evRelicGranted === true) {
+        if (
+          typeof evRelicId !== 'string' ||
+          !KNOWN_RELIC_IDS.has(evRelicId) ||
+          !seenRelicIds.has(evRelicId)
+        ) {
+          return false;
+        }
+      } else if (evRelicId !== undefined) {
+        return false;
+      }
+    }
+    if (
+      evType === 'boss_phase_changed' ||
+      evType === 'boss_charge_started' ||
+      evType === 'boss_charge_interrupted' ||
+      evType === 'boss_ultimate_unleashed' ||
+      evType === 'boss_summoned' ||
+      evType === 'boss_element_shifted'
+    ) {
+      if (floorBossSpecs.length === 0 || evType === 'boss_element_shifted') {
+        return false;
+      }
+      const evBossUid = ev['bossUid'];
+      if (phase === 'battle') {
+        if (validatedBossState === undefined || evBossUid !== validatedBossState.bossUid) {
+          return false;
+        }
+        if (evType === 'boss_phase_changed' && ev['archetypeId'] !== validatedBossState.archetypeId) {
+          return false;
+        }
+      } else if (phase === 'explore' || phase === 'victory') {
+        if (typeof evBossUid !== 'string' || !defeatedBossUidsInEvents.has(evBossUid)) {
+          return false;
+        }
+      }
+      if (evType === 'boss_phase_changed') {
+        const evSpec = getRegisteredBossSaveSpec(ev['archetypeId']);
+        if (evSpec === undefined || !bossSaveSpecMatchesFloor(evSpec, runFloor)) {
+          return false;
+        }
+      }
+      if (
+        (evType === 'boss_charge_started' ||
+          evType === 'boss_charge_interrupted' ||
+          evType === 'boss_ultimate_unleashed') &&
+        (typeof ev['ultimateId'] !== 'string' || !floorBossUltimateIds.has(ev['ultimateId']))
+      ) {
+        return false;
+      }
+    }
     if (evType === 'vault_entered' || evType === 'vault_resolved') {
       if (vaultMode !== true) {
         return false;
@@ -3640,6 +4242,91 @@ function isValidSimEvent(value: unknown): boolean {
         VALID_INPUT_TYPES.has(value['inputType']) &&
         typeof value['reason'] === 'string'
       );
+    case 'boss_phase_changed': {
+      const fromPhase = value['fromPhase'];
+      const toPhase = value['toPhase'];
+      return (
+        hasExactRecordKeys(value, VALID_BOSS_PHASE_CHANGED_EVENT_KEYS) &&
+        isValidNonEmptyId(value['bossUid']) &&
+        getRegisteredBossSaveSpec(value['archetypeId']) !== undefined &&
+        ((fromPhase === 1 && toPhase === 2) || (fromPhase === 2 && toPhase === 3)) &&
+        isBoundedNonNegInt(value['shieldGained'], MAX_BOUNDED_UNIT_STAT) &&
+        isBoundedNonNegInt(value['spdDelta'], MAX_BOUNDED_UNIT_STAT)
+      );
+    }
+    case 'boss_charge_started':
+      return (
+        hasExactRecordKeys(value, VALID_BOSS_CHARGE_STARTED_EVENT_KEYS) &&
+        isValidNonEmptyId(value['bossUid']) &&
+        isValidCompactBossId(value['ultimateId']) &&
+        typeof value['element'] === 'string' &&
+        VALID_ELEMENTS.has(value['element']) &&
+        isBoundedPositiveInt(value['remainingTurns'], MAX_BOSS_CHARGE_TURNS_SAVE) &&
+        isBoundedNonNegInt(value['shieldGained'], MAX_BOUNDED_UNIT_STAT) &&
+        isValidBossInterruptKindList(value['interruptKinds'])
+      );
+    case 'boss_charge_interrupted':
+      return (
+        hasExactRecordKeys(value, VALID_BOSS_CHARGE_INTERRUPTED_EVENT_KEYS) &&
+        isValidNonEmptyId(value['bossUid']) &&
+        isValidCompactBossId(value['ultimateId']) &&
+        typeof value['reason'] === 'string' &&
+        VALID_BOSS_INTERRUPT_KINDS.has(value['reason']) &&
+        isBoundedNonNegInt(value['selfDamage'], MAX_BOUNDED_UNIT_STAT) &&
+        isBoundedNonNegInt(value['weaknessApplied'], 5) &&
+        isBoundedNonNegInt(value['vulnerableApplied'], MAX_STATUS_STACKS_SAVE)
+      );
+    case 'boss_ultimate_unleashed':
+      return (
+        hasExactRecordKeys(value, VALID_BOSS_ULTIMATE_UNLEASHED_EVENT_KEYS) &&
+        isValidNonEmptyId(value['bossUid']) &&
+        isValidCompactBossId(value['ultimateId']) &&
+        typeof value['element'] === 'string' &&
+        VALID_ELEMENTS.has(value['element']) &&
+        isBoundedNonNegInt(value['totalDamage'], MAX_BOUNDED_UNIT_STAT) &&
+        isBoundedNonNegInt(value['targetsHit'], MAX_BATTLE_ENEMIES)
+      );
+    case 'boss_summoned':
+      return (
+        hasExactRecordKeys(value, VALID_BOSS_SUMMONED_EVENT_KEYS) &&
+        isValidNonEmptyId(value['bossUid']) &&
+        isValidNonEmptyId(value['summonedUid']) &&
+        isValidNonEmptyId(value['speciesId']) &&
+        KNOWN_SPECIES_IDS.has(value['speciesId']) &&
+        value['row'] === 'back' &&
+        isBoundedPositiveInt(value['scaleBp'], MAX_BOSS_POWER_SCALE_BP_SAVE)
+      );
+    case 'boss_element_shifted':
+      return (
+        hasExactRecordKeys(value, VALID_BOSS_ELEMENT_SHIFTED_EVENT_KEYS) &&
+        isValidNonEmptyId(value['bossUid']) &&
+        typeof value['fromElement'] === 'string' &&
+        VALID_ELEMENTS.has(value['fromElement']) &&
+        typeof value['toElement'] === 'string' &&
+        VALID_ELEMENTS.has(value['toElement']) &&
+        value['fromElement'] !== value['toElement'] &&
+        (value['phase'] === 2 || value['phase'] === 3)
+      );
+    case 'boss_defeated': {
+      const relicRewardGranted = value['relicRewardGranted'];
+      const relicId = value['relicId'];
+      if (
+        !hasOnlyAllowedRecordKeys(value, VALID_BOSS_DEFEATED_EVENT_KEYS) ||
+        !isValidNonEmptyId(value['bossUid']) ||
+        getRegisteredBossSaveSpec(value['archetypeId']) === undefined ||
+        !isBoundedPositiveInt(value['floor'], 1000) ||
+        (value['finalPhase'] !== 1 && value['finalPhase'] !== 2 && value['finalPhase'] !== 3) ||
+        (value['outcome'] !== 'slain' && value['outcome'] !== 'pacted') ||
+        !isBoundedNonNegInt(value['partyHealAmount'], MAX_BOUNDED_UNIT_STAT) ||
+        typeof relicRewardGranted !== 'boolean'
+      ) {
+        return false;
+      }
+      if (relicRewardGranted) {
+        return isValidNonEmptyId(relicId) && KNOWN_RELIC_IDS.has(relicId);
+      }
+      return relicId === undefined;
+    }
     default:
       return false;
   }

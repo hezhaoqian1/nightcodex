@@ -20,6 +20,21 @@ import type {
   VaultNode,
 } from './dungeon';
 import type { RngState } from './rng';
+import type {
+  BossArchetypeId,
+  BossBattleState,
+  BossChargeState,
+  BossInterruptKind,
+  BossSimEvent,
+} from './boss/types';
+
+export type {
+  BossArchetypeId,
+  BossBattleState,
+  BossChargeState,
+  BossInterruptKind,
+  BossSimEvent,
+};
 
 export type {
   AlertEncountersResult,
@@ -421,6 +436,8 @@ export interface BattleState {
   readonly brokenEnemyUids?: readonly string[];
   /** Canonical UTF-16 code-unit key-sorted positive WuXing-advantage hit counts per enemy UID (omitted when empty). */
   readonly enemyAdvantageHitsByUid?: Readonly<Record<string, number>>;
+  /** Optional deterministic boss encounter state (omitted on non-boss or unregistered encounters). */
+  readonly bossState?: BossBattleState;
 }
 
 export interface RelicInstance {
@@ -646,7 +663,8 @@ export type SimEvent =
   | { readonly type: 'unit_fainted'; readonly uid: string; readonly side: 'player' | 'enemy' }
   | { readonly type: 'fled'; readonly succeeded: boolean; readonly hostilityDelta: number }
   | { readonly type: 'reward_chosen'; readonly optionIndex: number }
-  | { readonly type: 'action_ignored'; readonly inputType: Input['type']; readonly reason: string };
+  | { readonly type: 'action_ignored'; readonly inputType: Input['type']; readonly reason: string }
+  | BossSimEvent;
 
 export interface RunState {
   readonly version: 1;

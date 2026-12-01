@@ -25,6 +25,11 @@ import {
 } from './battle';
 import { applyPostBattleRecovery } from './battle/combat';
 import {
+  applyBossPhaseTransitionIfNeeded,
+  createInitialBossBattleState,
+  getBossHpFloor,
+} from './boss';
+import {
   advanceCorrodeTide,
   advanceEncounters,
   advancePatrolLanterns,
@@ -173,6 +178,11 @@ export type {
   AtomicOp,
   BattleRow,
   BattleState,
+  BossArchetypeId,
+  BossBattleState,
+  BossChargeState,
+  BossInterruptKind,
+  BossSimEvent,
   Clan,
   CodexEntry,
   CodexSnapshot,
@@ -2764,6 +2774,10 @@ function enterBattle(
     }
   }
 
+  let bossState = isBoss
+    ? createInitialBossBattleState(state.floor, encounter.id, enemies[0])
+    : undefined;
+
   let nextCodex = state.codex;
   for (const spawned of enemies) {
     nextCodex = recordSpeciesSeen(nextCodex, spawned.speciesId);
@@ -2827,6 +2841,7 @@ function enterBattle(
   const enterTriggeredOnceKeys = new Set<string>();
   const enterBrokenEnemyUids = new Set<string>();
   const enterAdvantageHitsByUid = new Map<string, number>();
+  const enterBossHpFloor = getBossHpFloor(bossState, enemies);
 
   if (content !== undefined) {
     let passiveState: PassiveExecutionState = {
@@ -2846,6 +2861,7 @@ function enterBattle(
       triggeredOnceKeys: enterTriggeredOnceKeys,
       brokenEnemyUids: enterBrokenEnemyUids,
       enemyAdvantageHitsByUid: enterAdvantageHitsByUid,
+      ...(enterBossHpFloor !== undefined ? { bossHpFloor: enterBossHpFloor } : {}),
     };
 
     const promoteEnterReplacement = (): void => {
@@ -2926,6 +2942,24 @@ function enterBattle(
     enterDamageDealt = passiveState.damageDealt;
     enterDamageTaken = passiveState.damageTaken;
     enterCreaturesLost = passiveState.creaturesLost;
+  }
+
+  if (bossState !== undefined) {
+    const enterTransition = applyBossPhaseTransitionIfNeeded({
+      bossState,
+      enemies,
+      floor: state.floor,
+      content,
+      nextUidSeed: () => cursor.nextUint32(),
+    });
+    if (enterTransition.transitioned) {
+      bossState = enterTransition.bossState;
+      enemies = [...syncEnemyRows(enterTransition.enemies)];
+      events.push(...enterTransition.events);
+      if (enterTransition.summonedSpeciesId !== null) {
+        nextCodex = recordSpeciesSeen(nextCodex, enterTransition.summonedSpeciesId);
+      }
+    }
   }
 
   if ((nextParty.members[nextParty.activeIndex]?.hp ?? 0) <= 0) {
@@ -3013,7 +3047,8 @@ function enterBattle(
     livingEnemies.length !== enemies.length ||
     serializedEnterOnceKeys !== undefined ||
     serializedEnterBrokenUids !== undefined ||
-    serializedEnterAdvantageHits !== undefined
+    serializedEnterAdvantageHits !== undefined ||
+    bossState !== undefined
       ? {
           ...baseBattle,
           enemyShieldBroken: enterShieldBroken,
@@ -3041,6 +3076,7 @@ function enterBattle(
           ...(serializedEnterAdvantageHits !== undefined
             ? { enemyAdvantageHitsByUid: serializedEnterAdvantageHits }
             : {}),
+          ...(bossState !== undefined ? { bossState } : {}),
         }
       : baseBattle;
 
