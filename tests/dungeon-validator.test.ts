@@ -5513,7 +5513,7 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
     ).toBe(true);
   });
 
-  it('(c2) aligns corrupted truthy/missing non-boolean POI & trap flags conservatively as active across findPath, advanceEncounters, and validateDungeonFloor', () => {
+  it('(c2) fails closed on corrupted non-boolean POI & trap flags in findPath/advanceEncounters (matching movePlayer) while validateDungeonFloor strictly rejects both non-boolean flags and conservative overlap', () => {
     const poiPos: Point = { x: 6, y: 2 };
     const start: Point = { x: 7, y: 2 };
     const goal: Point = { x: 3, y: 2 };
@@ -5696,23 +5696,28 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         avoidTraps: true,
         avoidStaticPois: true,
       });
-      expect(path, `${tc.name}: findPath must find detour`).not.toBeNull();
+      expect(path, `${tc.name}: findPath must traverse corrupted-flag POI/trap`).not.toBeNull();
       expect(
-        path!.some((p) => p.x === poiPos.x && p.y === poiPos.y),
-        `${tc.name}: findPath must detour around corrupted-flag POI/trap`,
-      ).toBe(false);
+        path !== null && path.some((p) => p.x === poiPos.x && p.y === poiPos.y),
+        `${tc.name}: findPath must fail closed (no ghost-wall detour) on corrupted-flag POI/trap`,
+      ).toBe(true);
 
       const adv = advanceEncounters(deepFreeze(tc.detourFloor));
+      const chaserAfter = adv.floor.encounters[0];
+      expect(chaserAfter, `${tc.name}: chaser encounter present`).toBeDefined();
       expect(
-        adv.floor.encounters[0]!.pos,
-        `${tc.name}: advanceEncounters must NOT step onto corrupted-flag POI/trap`,
-      ).not.toEqual(poiPos);
-      expect(adv.floor.encounters[0]!.pos).toEqual({ x: 7, y: 1 });
+        chaserAfter?.pos,
+        `${tc.name}: advanceEncounters must step straight through corrupted-flag POI/trap (matching movePlayer)`,
+      ).toEqual(poiPos);
 
       const val = validateDungeonFloor(deepFreeze(tc.overlapFloor), {
         allowPlayerOutsideSpawn: true,
       });
-      expect(val.ok, `${tc.name}: validator must reject overlap`).toBe(false);
+      expect(val.ok, `${tc.name}: validator must reject corrupted-flag overlap`).toBe(false);
+      expect(
+        val.errors.some((e) => e.includes('non-boolean')),
+        `${tc.name}: validator must explicitly reject non-boolean flag: ${val.errors.join(' | ')}`,
+      ).toBe(true);
       expect(
         val.errors.some(
           (e) => e.includes('Entity overlap') && e.includes(tc.expectedOverlapSubstr),
@@ -5722,8 +5727,9 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
     }
 
     // Converse parity: trap with triggered === true and corrupted disarmed === 'bogus'
-    // has (triggered !== true && disarmed !== true) === false, so both advanceEncounters
-    // and validator occupancy treat it as spent (no encounter-vs-trap overlap error).
+    // is inactive in movement.ts (triggered === false && disarmed === false is false)
+    // and treated as spent in validator occupancy (no encounter-vs-trap overlap error),
+    // while validator still rejects the non-boolean disarmed flag itself.
     const triggeredCorruptDisarm = deepFreeze(
       buildPoiDetourFloor('normal', {
         traps: [
@@ -5736,10 +5742,12 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
       }),
     );
     const advSpentTrap = advanceEncounters(triggeredCorruptDisarm);
-    expect(advSpentTrap.floor.encounters[0]!.pos).toEqual(poiPos);
+    expect(advSpentTrap.floor.encounters[0]?.pos).toEqual(poiPos);
     const valSpentTrap = validateDungeonFloor(advSpentTrap.floor, {
       allowPlayerOutsideSpawn: true,
     });
+    expect(valSpentTrap.ok).toBe(false);
+    expect(valSpentTrap.errors.some((e) => e.includes('non-boolean disarmed'))).toBe(true);
     expect(valSpentTrap.errors.some((e) => e.includes('Entity overlap'))).toBe(false);
   });
 
@@ -6648,5 +6656,1158 @@ describe('movePlayer invalid & prototype-chain direction guards', () => {
         expect(res.floor).toBe(badFloor);
       }
     }
+  });
+});
+
+describe('validateDungeonFloor hardening for shrines, sanctuaries, vaults, and encounters', () => {
+  interface RichFloorFixture {
+    readonly floor: DungeonFloor;
+    readonly sanctuaries: readonly SanctuaryNode[];
+    readonly vaults: readonly VaultNode[];
+    readonly shrine0: ShrineNode;
+    readonly sanctuary0: SanctuaryNode;
+    readonly vault0: VaultNode;
+    readonly boss: EncounterNode;
+    readonly regularEnc: EncounterNode;
+  }
+
+  function generateFullFeatureFloor(seed: number, floorIndex: number): DungeonFloor {
+    const floor = generateDungeonFloor(createTestRng(seed), {
+      floorIndex,
+      includeSanctuary: true,
+      includeVault: true,
+      includeAltar: true,
+      includeEliteTrial: true,
+      includeTraps: true,
+    });
+    expect(validateDungeonFloor(deepFreeze(floor)).errors).toEqual([]);
+    return floor;
+  }
+
+  function extractRichFloorFixture(floor: DungeonFloor): RichFloorFixture {
+    const shrine0 = floor.shrines[0];
+    if (shrine0 === undefined) {
+      throw new Error('Expected floor to contain at least one shrine');
+    }
+    const sanctuaries = floor.sanctuaries;
+    const sanctuary0 = sanctuaries?.[0];
+    if (sanctuaries === undefined || sanctuary0 === undefined) {
+      throw new Error('Expected floor to contain at least one sanctuary');
+    }
+    const vaults = floor.vaults;
+    const vault0 = vaults?.[0];
+    if (vaults === undefined || vault0 === undefined) {
+      throw new Error('Expected floor to contain at least one vault');
+    }
+    const boss = floor.encounters.find((e) => e.tier === 'boss');
+    if (boss === undefined) {
+      throw new Error('Expected floor to contain a boss encounter');
+    }
+    const regularEnc = floor.encounters.find((e) => e.tier !== 'boss');
+    if (regularEnc === undefined) {
+      throw new Error('Expected floor to contain a non-boss encounter');
+    }
+    return {
+      floor,
+      sanctuaries,
+      vaults,
+      shrine0,
+      sanctuary0,
+      vault0,
+      boss,
+      regularEnc,
+    };
+  }
+
+  function findRichBossFloorFixture(): RichFloorFixture {
+    let richFloor: DungeonFloor | undefined;
+    for (let seed = 3030; seed < 3100; seed++) {
+      const candidate = generateDungeonFloor(createTestRng(seed), {
+        floorIndex: 3,
+        includeSanctuary: true,
+        includeVault: true,
+        includeAltar: true,
+        includeEliteTrial: true,
+        includeTraps: true,
+      });
+      if (
+        candidate.shrines.length > 0 &&
+        (candidate.sanctuaries?.length ?? 0) > 0 &&
+        (candidate.vaults?.length ?? 0) > 0 &&
+        (candidate.traps?.length ?? 0) > 0 &&
+        candidate.rooms.some((r) => r.kind === 'elite') &&
+        candidate.encounters.some((e) => e.tier === 'boss') &&
+        candidate.encounters.some((e) => e.tier !== 'boss') &&
+        validateDungeonFloor(candidate).ok
+      ) {
+        richFloor = candidate;
+        break;
+      }
+    }
+    if (richFloor === undefined) {
+      throw new Error('Expected to find a valid rich boss floor in seeds 3030..3099');
+    }
+    return extractRichFloorFixture(richFloor);
+  }
+
+  it('rejects corrupted boss with non-boolean resolved (e.g. undefined) and non-boolean flags on shrine/sanctuary/vault/encounter without throwing', () => {
+    const {
+      floor: bossFloor,
+      sanctuaries,
+      vaults,
+      shrine0,
+      sanctuary0,
+      vault0,
+      boss,
+      regularEnc,
+    } = extractRichFloorFixture(generateFullFeatureFloor(3030, 3));
+
+    // 1. Critical regression: corrupted boss with resolved: undefined previously passed ok: true
+    const badValues: readonly unknown[] = [undefined, null, 'yes', 'false', 1, 0, {}];
+    for (const badResolved of badValues) {
+      const corruptedBossFloor: DungeonFloor = {
+        ...bossFloor,
+        encounters: bossFloor.encounters.map((e) =>
+          e.id === boss.id
+            ? { ...e, resolved: badResolved as unknown as boolean }
+            : e,
+        ),
+      };
+      const res = validateDungeonFloor(deepFreeze(corruptedBossFloor));
+      expect(res.ok, `boss resolved=${String(badResolved)} must fail`).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.includes(`Encounter "${boss.id}"`) && e.includes('non-boolean resolved'),
+        ),
+        `missing non-boolean resolved error for ${String(badResolved)}: ${res.errors.join(' | ')}`,
+      ).toBe(true);
+    }
+
+    // Also verify non-boolean resolved on a regular non-boss encounter
+    for (const badResolved of [undefined, 'yes', 0] as const) {
+      const res = validateDungeonFloor(
+        deepFreeze({
+          ...bossFloor,
+          encounters: bossFloor.encounters.map((e) =>
+            e.id === regularEnc.id
+              ? { ...e, resolved: badResolved as unknown as boolean }
+              : e,
+          ),
+        }),
+      );
+      expect(res.ok).toBe(false);
+      expect(
+        res.errors.some(
+          (e) =>
+            e.includes(`Encounter "${regularEnc.id}"`) &&
+            e.includes('non-boolean resolved'),
+        ),
+      ).toBe(true);
+    }
+
+    // 2. Non-boolean flags on shrine.claimed, sanctuary.used, vault.opened
+    for (const badClaimed of badValues) {
+      const res = validateDungeonFloor(
+        deepFreeze({
+          ...bossFloor,
+          shrines: [{ ...shrine0, claimed: badClaimed as unknown as boolean }, ...bossFloor.shrines.slice(1)],
+        }),
+      );
+      expect(res.ok, `shrine claimed=${String(badClaimed)} must fail`).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.includes(`Shrine "${shrine0.id}"`) && e.includes('non-boolean claimed'),
+        ),
+      ).toBe(true);
+    }
+
+    for (const badUsed of badValues) {
+      const res = validateDungeonFloor(
+        deepFreeze({
+          ...bossFloor,
+          sanctuaries: [{ ...sanctuary0, used: badUsed as unknown as boolean }, ...sanctuaries.slice(1)],
+        }),
+      );
+      expect(res.ok, `sanctuary used=${String(badUsed)} must fail`).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.includes(`Sanctuary "${sanctuary0.id}"`) && e.includes('non-boolean used'),
+        ),
+      ).toBe(true);
+    }
+
+    for (const badOpened of badValues) {
+      const res = validateDungeonFloor(
+        deepFreeze({
+          ...bossFloor,
+          vaults: [{ ...vault0, opened: badOpened as unknown as boolean }, ...vaults.slice(1)],
+        }),
+      );
+      expect(res.ok, `vault opened=${String(badOpened)} must fail`).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.includes(`Vault "${vault0.id}"`) && e.includes('non-boolean opened'),
+        ),
+      ).toBe(true);
+    }
+
+    // 3. Non-boolean isBossFloor must be rejected cleanly with zero spurious boss/non-boss/boss-hall fallthrough errors
+    for (const badBossFlag of badValues) {
+      const resBoss = validateDungeonFloor(
+        deepFreeze({
+          ...bossFloor,
+          isBossFloor: badBossFlag as unknown as boolean,
+        }),
+      );
+      expect(resBoss.ok, `bossFloor isBossFloor=${String(badBossFlag)} must fail`).toBe(false);
+      expect(resBoss.errors).toEqual([
+        `Invalid isBossFloor: ${String(badBossFlag)} (expected boolean)`,
+      ]);
+    }
+    const nonBossFloor = generateDungeonFloor(createTestRng(3031), { floorIndex: 1 });
+    expect(validateDungeonFloor(deepFreeze(nonBossFloor)).errors).toEqual([]);
+    for (const badBossFlag of [
+      ...badValues,
+      'false',
+      new Boolean(false),
+      {},
+    ] as const) {
+      const resNonBoss = validateDungeonFloor(
+        deepFreeze({
+          ...nonBossFloor,
+          isBossFloor: badBossFlag as unknown as boolean,
+        }),
+        { requireBossHall: true },
+      );
+      expect(resNonBoss.ok, `nonBossFloor isBossFloor=${String(badBossFlag)} must fail`).toBe(
+        false,
+      );
+      expect(resNonBoss.errors).toEqual([
+        `Invalid isBossFloor: ${String(badBossFlag)} (expected boolean)`,
+      ]);
+    }
+    // Boxed / string non-boolean stairsUnlocked must emit explicit non-boolean error (never paradoxical "is false, expected false")
+    for (const badUnlocked of ['false', new Boolean(false), 'true', new Boolean(true)] as const) {
+      const resUnlocked = validateDungeonFloor(
+        deepFreeze({
+          ...bossFloor,
+          stairsUnlocked: badUnlocked as unknown as boolean,
+        }),
+      );
+      expect(resUnlocked.ok).toBe(false);
+      expect(resUnlocked.errors).toEqual([
+        `Invalid stairsUnlocked: ${String(badUnlocked)} (expected boolean)`,
+      ]);
+    }
+  });
+
+  it('rejects non-array shrines/sanctuaries/vaults/encounters, non-object/sparse entries, non-string/empty/untrimmed ids, and non-object pos without throwing across all downstream loops', () => {
+    // Use a floor that has active traps, an elite room, shrines, sanctuaries, vaults, and a boss
+    // so Step 6, trap-free bypass, Step 9 bidirectional integrity, elite bypass, and metrics all execute.
+    const {
+      floor: base,
+      sanctuaries,
+      vaults,
+      shrine0,
+      sanctuary0,
+      vault0,
+      boss,
+    } = findRichBossFloorFixture();
+
+    // 1. Non-array required containers (shrines, encounters) — including undefined
+    for (const badArr of [undefined, null, {}, 'bad', 123] as const) {
+      const resShrines = validateDungeonFloor({
+        ...base,
+        shrines: badArr as unknown as readonly ShrineNode[],
+      });
+      expect(resShrines.ok).toBe(false);
+      expect(resShrines.errors.some((e) => e.includes('floor.shrines must be an array'))).toBe(true);
+      expect(resShrines.metrics.shrineCount).toBe(0);
+
+      const resEnc = validateDungeonFloor({
+        ...base,
+        encounters: badArr as unknown as readonly EncounterNode[],
+      });
+      expect(resEnc.ok).toBe(false);
+      expect(resEnc.errors.some((e) => e.includes('floor.encounters must be an array'))).toBe(true);
+      expect(resEnc.metrics.encounterCount).toBe(0);
+    }
+
+    // 2. Non-array optional containers (sanctuaries, vaults) — excluding undefined
+    for (const badArr of [null, {}, 'bad', 123] as const) {
+      const resSanc = validateDungeonFloor({
+        ...base,
+        sanctuaries: badArr as unknown as readonly SanctuaryNode[],
+      });
+      expect(resSanc.ok).toBe(false);
+      expect(
+        resSanc.errors.some((e) => e.includes('floor.sanctuaries must be an array')),
+      ).toBe(true);
+      expect(resSanc.metrics.sanctuaryCount).toBe(0);
+
+      const resVault = validateDungeonFloor({
+        ...base,
+        vaults: badArr as unknown as readonly VaultNode[],
+      });
+      expect(resVault.ok).toBe(false);
+      expect(resVault.errors.some((e) => e.includes('floor.vaults must be an array'))).toBe(true);
+      expect(resVault.metrics.vaultCount).toBe(0);
+    }
+
+    // 3. Per-entry null / undefined / sparse / primitive / array elements
+    const sparseOne = new Array<unknown>(1);
+    const badEntries: readonly unknown[] = [null, undefined, 42, 'oops', true, []];
+    for (const badEntry of badEntries) {
+      const r1 = validateDungeonFloor({
+        ...base,
+        shrines: [badEntry as unknown as ShrineNode, ...base.shrines],
+      });
+      expect(r1.ok).toBe(false);
+      expect(r1.errors.some((e) => e.includes('Shrine at index 0 is not a valid object'))).toBe(true);
+
+      const r2 = validateDungeonFloor({
+        ...base,
+        sanctuaries: [badEntry as unknown as SanctuaryNode, ...sanctuaries],
+      });
+      expect(r2.ok).toBe(false);
+      expect(
+        r2.errors.some((e) => e.includes('Sanctuary at index 0 is not a valid object')),
+      ).toBe(true);
+
+      const r3 = validateDungeonFloor({
+        ...base,
+        vaults: [badEntry as unknown as VaultNode, ...vaults],
+      });
+      expect(r3.ok).toBe(false);
+      expect(r3.errors.some((e) => e.includes('Vault at index 0 is not a valid object'))).toBe(true);
+
+      const r4 = validateDungeonFloor({
+        ...base,
+        encounters: [badEntry as unknown as EncounterNode, ...base.encounters],
+      });
+      expect(r4.ok).toBe(false);
+      expect(
+        r4.errors.some((e) => e.includes('Encounter at index 0 is not a valid object')),
+      ).toBe(true);
+    }
+
+    // Sparse array holes also fail cleanly without throwing
+    const sparseRes = validateDungeonFloor({
+      ...base,
+      shrines: sparseOne as unknown as readonly ShrineNode[],
+      sanctuaries: sparseOne as unknown as readonly SanctuaryNode[],
+      vaults: sparseOne as unknown as readonly VaultNode[],
+      encounters: sparseOne as unknown as readonly EncounterNode[],
+    });
+    expect(sparseRes.ok).toBe(false);
+    expect(sparseRes.errors.some((e) => e.includes('Shrine at index 0 is not a valid object'))).toBe(true);
+    expect(sparseRes.errors.some((e) => e.includes('Sanctuary at index 0 is not a valid object'))).toBe(true);
+    expect(sparseRes.errors.some((e) => e.includes('Vault at index 0 is not a valid object'))).toBe(true);
+    expect(sparseRes.errors.some((e) => e.includes('Encounter at index 0 is not a valid object'))).toBe(true);
+
+    // 4. Non-string (including 123 and Symbol), empty, whitespace, and untrimmed (leading/trailing/both) IDs
+    const badIds: readonly unknown[] = [
+      123,
+      null,
+      undefined,
+      {},
+      Symbol('id'),
+      '',
+      '   ',
+      ' pad',
+      'pad ',
+      ' pad ',
+    ];
+    const bossIndex = base.encounters.findIndex((e) => e.id === boss.id);
+    expect(bossIndex).toBeGreaterThanOrEqual(0);
+    for (const badId of badIds) {
+      const expectedLabel = (index: number): string =>
+        typeof badId === 'string' && badId.trim().length > 0 ? `"${badId}"` : `#${index}`;
+      const expectedZeroLabel = expectedLabel(0);
+      const expectedBossLabel = expectedLabel(bossIndex);
+
+      const rShrine = validateDungeonFloor({
+        ...base,
+        shrines: [{ ...shrine0, id: badId as unknown as string }, ...base.shrines.slice(1)],
+      });
+      expect(rShrine.ok).toBe(false);
+      expect(
+        rShrine.errors.includes(`Shrine ${expectedZeroLabel} has empty or untrimmed id`),
+      ).toBe(true);
+
+      const rSanc = validateDungeonFloor({
+        ...base,
+        sanctuaries: [{ ...sanctuary0, id: badId as unknown as string }, ...sanctuaries.slice(1)],
+      });
+      expect(rSanc.ok).toBe(false);
+      expect(
+        rSanc.errors.includes(`Sanctuary ${expectedZeroLabel} has empty or untrimmed id`),
+      ).toBe(true);
+
+      const rVault = validateDungeonFloor({
+        ...base,
+        vaults: [{ ...vault0, id: badId as unknown as string }, ...vaults.slice(1)],
+      });
+      expect(rVault.ok).toBe(false);
+      expect(
+        rVault.errors.includes(`Vault ${expectedZeroLabel} has empty or untrimmed id`),
+      ).toBe(true);
+
+      const rEnc = validateDungeonFloor({
+        ...base,
+        encounters: base.encounters.map((e) =>
+          e.id === boss.id ? { ...e, id: badId as unknown as string } : e,
+        ),
+      });
+      expect(rEnc.ok).toBe(false);
+      expect(
+        rEnc.errors.includes(`Encounter ${expectedBossLabel} has empty or untrimmed id`),
+      ).toBe(true);
+    }
+
+    // 5. Invalid non-object pos (null, undefined, array, primitive) across all 4 entities (including boss)
+    for (const badPos of [null, undefined, [1, 2], '1,2', 42] as const) {
+      const rShrine = validateDungeonFloor({
+        ...base,
+        shrines: [{ ...shrine0, pos: badPos as unknown as Point }, ...base.shrines.slice(1)],
+      });
+      expect(rShrine.ok).toBe(false);
+      expect(
+        rShrine.errors.some(
+          (e) => e.includes(`Shrine "${shrine0.id}"`) && e.includes('has invalid pos'),
+        ),
+      ).toBe(true);
+
+      const rSanc = validateDungeonFloor({
+        ...base,
+        sanctuaries: [{ ...sanctuary0, pos: badPos as unknown as Point }, ...sanctuaries.slice(1)],
+      });
+      expect(rSanc.ok).toBe(false);
+      expect(
+        rSanc.errors.some(
+          (e) => e.includes(`Sanctuary "${sanctuary0.id}"`) && e.includes('has invalid pos'),
+        ),
+      ).toBe(true);
+
+      const rVault = validateDungeonFloor({
+        ...base,
+        vaults: [{ ...vault0, pos: badPos as unknown as Point }, ...vaults.slice(1)],
+      });
+      expect(rVault.ok).toBe(false);
+      expect(
+        rVault.errors.some(
+          (e) => e.includes(`Vault "${vault0.id}"`) && e.includes('has invalid pos'),
+        ),
+      ).toBe(true);
+
+      const rBoss = validateDungeonFloor({
+        ...base,
+        encounters: base.encounters.map((e) =>
+          e.id === boss.id ? { ...e, pos: badPos as unknown as Point } : e,
+        ),
+      });
+      expect(rBoss.ok).toBe(false);
+      expect(
+        rBoss.errors.some(
+          (e) => e.includes(`Encounter "${boss.id}"`) && e.includes('has invalid pos'),
+        ),
+      ).toBe(true);
+      // Boss with invalid pos is still counted as a boss (not misreported as missing boss)
+      expect(
+        rBoss.errors.some((e) => e.includes('missing a tier="boss"')),
+      ).toBe(false);
+    }
+
+    // 6. Rogue boss with pos: null on a non-boss floor still trips boss-floor contract cleanly
+    const nonBossBase = generateDungeonFloor(createTestRng(3031), { floorIndex: 1 });
+    expect(validateDungeonFloor(nonBossBase).ok).toBe(true);
+    const enc0 = nonBossBase.encounters[0];
+    if (enc0 === undefined) {
+      throw new Error('Expected non-boss floor to contain at least one encounter');
+    }
+    const rogueNullPosBoss = validateDungeonFloor({
+      ...nonBossBase,
+      encounters: [
+        { ...enc0, tier: 'boss', pos: null as unknown as Point },
+        ...nonBossBase.encounters.slice(1),
+      ],
+    });
+    expect(rogueNullPosBoss.ok).toBe(false);
+    expect(
+      rogueNullPosBoss.errors.some((e) => e.includes('has invalid pos')),
+    ).toBe(true);
+    expect(
+      rogueNullPosBoss.errors.some((e) => e.includes('Non-boss floor contains 1 tier="boss"')),
+    ).toBe(true);
+
+    // 7. Truthy non-boolean resolved ('yes') on a boss cannot unlock stairs silently
+    const truthyResolvedBoss = validateDungeonFloor({
+      ...base,
+      stairsUnlocked: true,
+      encounters: base.encounters.map((e) =>
+        e.id === boss.id ? { ...e, resolved: 'yes' as unknown as boolean } : e,
+      ),
+    });
+    expect(truthyResolvedBoss.ok).toBe(false);
+    expect(
+      truthyResolvedBoss.errors.some((e) => e.includes('non-boolean resolved')),
+    ).toBe(true);
+    expect(
+      truthyResolvedBoss.errors.some((e) => e.includes('stairsUnlocked is true, expected false')),
+    ).toBe(true);
+
+    // 8. Omitting optional sanctuaries & vaults (when no vault room exists) remains valid
+    expect(nonBossBase.sanctuaries).toBeUndefined();
+    expect(nonBossBase.vaults).toBeUndefined();
+    expect(validateDungeonFloor(deepFreeze(nonBossBase)).errors).toEqual([]);
+  });
+
+  it('handles null-prototype/throwing-toString values, TOCTOU getters, mixed duplicate-ID arrays, untrimmed speciesId, corrupted-resolved overlaps, and bypass-error formatting without throwing', () => {
+    const {
+      floor: base,
+      sanctuaries,
+      vaults,
+      shrine0,
+      sanctuary0,
+      vault0,
+      boss,
+      regularEnc,
+    } = findRichBossFloorFixture();
+
+    // 1. Null-prototype, throwing-toString, Symbol, and boxed Boolean values never throw in formatValue
+    const nullProto: unknown = Object.create(null);
+    const throwingObj: unknown = {
+      toString(): string {
+        throw new Error('hostile toString');
+      },
+      valueOf(): number {
+        throw new Error('hostile valueOf');
+      },
+    };
+    const hostileEntries: ReadonlyArray<{
+      readonly value: unknown;
+      readonly expectedFormatted: string;
+    }> = [
+      { value: nullProto, expectedFormatted: '[object]' },
+      { value: throwingObj, expectedFormatted: '[object]' },
+      { value: Symbol('hostile'), expectedFormatted: 'Symbol(hostile)' },
+      { value: new Boolean(false), expectedFormatted: 'false' },
+    ];
+
+    for (const { value: hostile, expectedFormatted } of hostileEntries) {
+      const rShrineFlag = validateDungeonFloor({
+        ...base,
+        shrines: [{ ...shrine0, claimed: hostile as unknown as boolean }, ...base.shrines.slice(1)],
+      });
+      expect(rShrineFlag.ok).toBe(false);
+      expect(rShrineFlag.errors.some((e) => e.includes('non-boolean claimed'))).toBe(true);
+
+      const rSancFlag = validateDungeonFloor({
+        ...base,
+        sanctuaries: [{ ...sanctuary0, used: hostile as unknown as boolean }, ...sanctuaries.slice(1)],
+      });
+      expect(rSancFlag.ok).toBe(false);
+      expect(rSancFlag.errors.some((e) => e.includes('non-boolean used'))).toBe(true);
+
+      const rVaultFlag = validateDungeonFloor({
+        ...base,
+        vaults: [
+          {
+            ...vault0,
+            opened: hostile as unknown as boolean,
+            alertRadius: hostile as unknown as number,
+          },
+          ...vaults.slice(1),
+        ],
+      });
+      expect(rVaultFlag.ok).toBe(false);
+      expect(rVaultFlag.errors.some((e) => e.includes('non-boolean opened'))).toBe(true);
+      expect(rVaultFlag.errors.some((e) => e.includes('invalid alertRadius'))).toBe(true);
+
+      const rEncMeta = validateDungeonFloor({
+        ...base,
+        isBossFloor: hostile as unknown as boolean,
+        stairsUnlocked: hostile as unknown as boolean,
+        encounters: base.encounters.map((e) =>
+          e.id === regularEnc.id
+            ? {
+                ...e,
+                resolved: hostile as unknown as boolean,
+                tier: hostile as unknown as EncounterNode['tier'],
+                aiState: hostile as unknown as EncounterNode['aiState'],
+                aggroRadius: hostile as unknown as number,
+              }
+            : e,
+        ),
+      });
+      expect(rEncMeta.ok).toBe(false);
+      expect(rEncMeta.errors.some((e) => e.includes('non-boolean resolved'))).toBe(true);
+      expect(rEncMeta.errors.some((e) => e.includes('invalid tier'))).toBe(true);
+      expect(rEncMeta.errors.some((e) => e.includes('invalid aiState'))).toBe(true);
+      expect(rEncMeta.errors.some((e) => e.includes('invalid aggroRadius'))).toBe(true);
+      expect(
+        rEncMeta.errors.includes(
+          `Invalid isBossFloor: ${expectedFormatted} (expected boolean)`,
+        ),
+      ).toBe(true);
+      expect(
+        rEncMeta.errors.includes(
+          `Invalid stairsUnlocked: ${expectedFormatted} (expected boolean)`,
+        ),
+      ).toBe(true);
+      expect(
+        rEncMeta.errors.some(
+          (e) => e.startsWith('Boss floor') || e.startsWith('Non-boss floor'),
+        ),
+      ).toBe(false);
+
+      const hostilePositions: ReadonlyArray<{
+        readonly pos: Point;
+        readonly expectedCoord: string;
+      }> = [
+        { pos: { x: hostile as unknown as number, y: 2 }, expectedCoord: `(${expectedFormatted}, 2)` },
+        { pos: { x: 2, y: hostile as unknown as number }, expectedCoord: `(2, ${expectedFormatted})` },
+        {
+          pos: { x: hostile as unknown as number, y: hostile as unknown as number },
+          expectedCoord: `(${expectedFormatted}, ${expectedFormatted})`,
+        },
+      ];
+      for (const { pos: hostilePos, expectedCoord } of hostilePositions) {
+        const shrineRes = validateDungeonFloor({
+          ...base,
+          shrines: [{ ...shrine0, pos: hostilePos }, ...base.shrines.slice(1)],
+        });
+        expect(shrineRes.ok).toBe(false);
+        expect(
+          shrineRes.errors.includes(
+            `shrine "${shrine0.id}" position ${expectedCoord} is out of bounds`,
+          ),
+        ).toBe(true);
+        expect(
+          shrineRes.errors.includes(
+            `Shrine "${shrine0.id}" at ${expectedCoord} is not placed inside any shrine room`,
+          ),
+        ).toBe(true);
+
+        const sancRes = validateDungeonFloor({
+          ...base,
+          sanctuaries: [{ ...sanctuary0, pos: hostilePos }, ...sanctuaries.slice(1)],
+        });
+        expect(sancRes.ok).toBe(false);
+        expect(
+          sancRes.errors.includes(
+            `sanctuary "${sanctuary0.id}" position ${expectedCoord} is out of bounds`,
+          ),
+        ).toBe(true);
+
+        const vaultRes = validateDungeonFloor({
+          ...base,
+          vaults: [{ ...vault0, pos: hostilePos }, ...vaults.slice(1)],
+        });
+        expect(vaultRes.ok).toBe(false);
+        expect(
+          vaultRes.errors.includes(
+            `vault "${vault0.id}" position ${expectedCoord} is out of bounds`,
+          ),
+        ).toBe(true);
+        expect(
+          vaultRes.errors.includes(
+            `Vault "${vault0.id}" at ${expectedCoord} is not placed inside any vault room`,
+          ),
+        ).toBe(true);
+
+        const bossRes = validateDungeonFloor({
+          ...base,
+          encounters: base.encounters.map((e) =>
+            e.id === boss.id ? { ...e, pos: hostilePos } : e,
+          ),
+        });
+        expect(bossRes.ok).toBe(false);
+        expect(
+          bossRes.errors.includes(
+            `unresolved boss encounter "${boss.id}" position ${expectedCoord} is out of bounds`,
+          ),
+        ).toBe(true);
+        expect(
+          bossRes.errors.some(
+            (e) =>
+              e.includes(
+                `Unresolved boss encounter "${boss.id}" at ${expectedCoord} is outside stairs room #`,
+              ),
+          ),
+        ).toBe(true);
+      }
+    }
+
+    // 2. Mutating getters on entry.pos / pos.x / pos.y and top-level containers / isBossFloor / stairsUnlocked (TOCTOU)
+    let shrinePosReads = 0;
+    let shrineXReads = 0;
+    let shrineYReads = 0;
+    let sancPosReads = 0;
+    let vaultPosReads = 0;
+    let bossPosReads = 0;
+    const toctouFloor: DungeonFloor = {
+      ...base,
+      shrines: [
+        {
+          id: shrine0.id,
+          claimed: shrine0.claimed,
+          get pos(): Point {
+            shrinePosReads++;
+            if (shrinePosReads > 1) return null as unknown as Point;
+            return {
+              get x(): number {
+                shrineXReads++;
+                return shrineXReads === 1 ? shrine0.pos.x : (nullProto as unknown as number);
+              },
+              get y(): number {
+                shrineYReads++;
+                return shrineYReads === 1 ? shrine0.pos.y : (nullProto as unknown as number);
+              },
+            };
+          },
+        },
+        ...base.shrines.slice(1),
+      ],
+      sanctuaries: [
+        {
+          id: sanctuary0.id,
+          used: sanctuary0.used,
+          get pos(): Point {
+            sancPosReads++;
+            return sancPosReads === 1 ? sanctuary0.pos : (null as unknown as Point);
+          },
+        },
+        ...sanctuaries.slice(1),
+      ],
+      vaults: [
+        {
+          id: vault0.id,
+          opened: vault0.opened,
+          alertRadius: vault0.alertRadius,
+          get pos(): Point {
+            vaultPosReads++;
+            return vaultPosReads === 1 ? vault0.pos : (null as unknown as Point);
+          },
+        },
+        ...vaults.slice(1),
+      ],
+      encounters: base.encounters.map((e) =>
+        e.id === boss.id
+          ? {
+              ...boss,
+              get pos(): Point {
+                bossPosReads++;
+                return bossPosReads === 1 ? boss.pos : (null as unknown as Point);
+              },
+            }
+          : e,
+      ),
+    };
+    const toctouRes = validateDungeonFloor(toctouFloor);
+    expect(toctouRes.ok).toBe(true);
+    expect(shrinePosReads).toBe(1);
+    expect(shrineXReads).toBe(1);
+    expect(shrineYReads).toBe(1);
+    expect(sancPosReads).toBe(1);
+    expect(vaultPosReads).toBe(1);
+    expect(bossPosReads).toBe(1);
+
+    // Top-level container getters + isBossFloor / stairsUnlocked must each be snapshotted once
+    let shrinesReads = 0;
+    let sanctuariesReads = 0;
+    let vaultsReads = 0;
+    let encountersReads = 0;
+    let isBossFloorReads = 0;
+    let stairsUnlockedReads = 0;
+    const containerToctouFloor: DungeonFloor = {
+      ...base,
+      get shrines(): readonly ShrineNode[] {
+        shrinesReads++;
+        if (shrinesReads > 1) return null as unknown as readonly ShrineNode[];
+        return base.shrines;
+      },
+      get sanctuaries(): readonly SanctuaryNode[] | undefined {
+        sanctuariesReads++;
+        if (sanctuariesReads > 1) return null as unknown as readonly SanctuaryNode[];
+        return sanctuaries;
+      },
+      get vaults(): readonly VaultNode[] | undefined {
+        vaultsReads++;
+        if (vaultsReads > 1) return null as unknown as readonly VaultNode[];
+        return vaults;
+      },
+      get encounters(): readonly EncounterNode[] {
+        encountersReads++;
+        if (encountersReads > 1) return null as unknown as readonly EncounterNode[];
+        return base.encounters;
+      },
+      get isBossFloor(): boolean {
+        isBossFloorReads++;
+        return isBossFloorReads === 1 ? base.isBossFloor : !base.isBossFloor;
+      },
+      get stairsUnlocked(): boolean {
+        stairsUnlockedReads++;
+        return stairsUnlockedReads === 1 ? base.stairsUnlocked : !base.stairsUnlocked;
+      },
+    };
+    const containerToctouRes = validateDungeonFloor(containerToctouFloor);
+    expect(containerToctouRes.ok).toBe(true);
+    expect(shrinesReads).toBe(1);
+    expect(sanctuariesReads).toBe(1);
+    expect(vaultsReads).toBe(1);
+    expect(encountersReads).toBe(1);
+    expect(isBossFloorReads).toBe(1);
+    expect(stairsUnlockedReads).toBe(1);
+
+    // Also exercise the stairsUnlocked mismatch error-formatting path and requireBossHall check
+    let mismatchBossFloorReads = 0;
+    let mismatchStairsUnlockedReads = 0;
+    const bossContractToctouFloor: DungeonFloor = {
+      ...base,
+      get isBossFloor(): boolean {
+        mismatchBossFloorReads++;
+        return mismatchBossFloorReads === 1;
+      },
+      get stairsUnlocked(): boolean {
+        mismatchStairsUnlockedReads++;
+        return mismatchStairsUnlockedReads === 1;
+      },
+    };
+    const bossContractToctouRes = validateDungeonFloor(bossContractToctouFloor, {
+      requireBossHall: true,
+    });
+    expect(bossContractToctouRes.ok).toBe(false);
+    expect(mismatchBossFloorReads).toBe(1);
+    expect(mismatchStairsUnlockedReads).toBe(1);
+    expect(
+      bossContractToctouRes.errors.some((e) =>
+        e.includes('Boss floor stairsUnlocked is true, expected false'),
+      ),
+    ).toBe(true);
+    expect(
+      bossContractToctouRes.errors.some((e) => e.includes('Boss hall')),
+    ).toBe(true);
+    expect(
+      bossContractToctouRes.errors.some((e) => e.includes('Non-boss floor')),
+    ).toBe(false);
+
+    // Non-boss floor TOCTOU: exercises the Step 7 else-branch and undefined optional containers with single reads
+    const nonBossToctouBase = generateDungeonFloor(createTestRng(3031), { floorIndex: 1 });
+    expect(validateDungeonFloor(deepFreeze(nonBossToctouBase)).errors).toEqual([]);
+    let nonBossIsBossReads = 0;
+    let nonBossStairsReads = 0;
+    let nonBossSancReads = 0;
+    let nonBossVaultReads = 0;
+    const nonBossToctouRes = validateDungeonFloor({
+      ...nonBossToctouBase,
+      get isBossFloor(): boolean {
+        nonBossIsBossReads++;
+        return nonBossIsBossReads > 1;
+      },
+      get stairsUnlocked(): boolean {
+        nonBossStairsReads++;
+        return nonBossStairsReads > 1;
+      },
+      get sanctuaries(): readonly SanctuaryNode[] | undefined {
+        nonBossSancReads++;
+        return nonBossSancReads === 1
+          ? undefined
+          : ('bad' as unknown as readonly SanctuaryNode[]);
+      },
+      get vaults(): readonly VaultNode[] | undefined {
+        nonBossVaultReads++;
+        return nonBossVaultReads === 1
+          ? undefined
+          : ('bad' as unknown as readonly VaultNode[]);
+      },
+    });
+    expect(nonBossToctouRes.ok).toBe(false);
+    expect(nonBossIsBossReads).toBe(1);
+    expect(nonBossStairsReads).toBe(1);
+    expect(nonBossSancReads).toBe(1);
+    expect(nonBossVaultReads).toBe(1);
+    expect(nonBossToctouRes.errors).toEqual([
+      'Non-boss floor must have stairsUnlocked === true',
+    ]);
+
+    // Proxied containers whose .length mutates on subsequent reads must snapshot .length once
+    const makeMutatingLengthProxy = <T>(
+      items: readonly T[],
+      onLenRead: () => void,
+    ): readonly T[] => {
+      let reads = 0;
+      return new Proxy([...items], {
+        get(target, prop, receiver): unknown {
+          if (prop === 'length') {
+            reads++;
+            onLenRead();
+            return reads === 1 ? target.length : target.length + 1000;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+    };
+    let shrineLenReads = 0;
+    let sancLenReads = 0;
+    let vaultLenReads = 0;
+    let encLenReads = 0;
+    const proxyLenRes = validateDungeonFloor({
+      ...base,
+      shrines: makeMutatingLengthProxy(base.shrines, () => {
+        shrineLenReads++;
+      }),
+      sanctuaries: makeMutatingLengthProxy(sanctuaries, () => {
+        sancLenReads++;
+      }),
+      vaults: makeMutatingLengthProxy(vaults, () => {
+        vaultLenReads++;
+      }),
+      encounters: makeMutatingLengthProxy(base.encounters, () => {
+        encLenReads++;
+      }),
+    });
+    expect(proxyLenRes.ok).toBe(true);
+    expect(shrineLenReads).toBe(1);
+    expect(sancLenReads).toBe(1);
+    expect(vaultLenReads).toBe(1);
+    expect(encLenReads).toBe(1);
+
+    // 3. Untrimmed speciesId is rejected
+    const untrimmedSpeciesRes = validateDungeonFloor(
+      deepFreeze({
+        ...base,
+        encounters: base.encounters.map((e) =>
+          e.id === regularEnc.id ? { ...e, speciesId: ` ${e.speciesId} ` } : e,
+        ),
+      }),
+    );
+    expect(untrimmedSpeciesRes.ok).toBe(false);
+    expect(
+      untrimmedSpeciesRes.errors.some((e) => e.includes('empty or invalid speciesId')),
+    ).toBe(true);
+
+    // 4. Mixed arrays: malformed entries (null / pos: null) preceding duplicate IDs still report duplicates
+    const mixedDupRes = validateDungeonFloor({
+      ...base,
+      shrines: [
+        null as unknown as ShrineNode,
+        { ...shrine0, pos: null as unknown as Point },
+        shrine0,
+      ],
+      sanctuaries: [
+        undefined as unknown as SanctuaryNode,
+        { ...sanctuary0, pos: null as unknown as Point },
+        sanctuary0,
+      ],
+      vaults: [
+        42 as unknown as VaultNode,
+        { ...vault0, pos: null as unknown as Point },
+        vault0,
+      ],
+      encounters: [
+        [] as unknown as EncounterNode,
+        { ...regularEnc, pos: null as unknown as Point },
+        ...base.encounters,
+      ],
+    });
+    expect(mixedDupRes.ok).toBe(false);
+    expect(mixedDupRes.errors.some((e) => e.includes(`Duplicate shrine id: "${shrine0.id}"`))).toBe(true);
+    expect(mixedDupRes.errors.some((e) => e.includes(`Duplicate sanctuary id: "${sanctuary0.id}"`))).toBe(true);
+    expect(mixedDupRes.errors.some((e) => e.includes(`Duplicate vault id: "${vault0.id}"`))).toBe(true);
+    expect(mixedDupRes.errors.some((e) => e.includes(`Duplicate encounter id: "${regularEnc.id}"`))).toBe(true);
+
+    // 5. Encounter with corrupted non-boolean resolved overlapping shrine is rejected as BOTH non-boolean resolved and overlap
+    for (const badResolved of ['yes', undefined] as const) {
+      const overlapMidRun = validateDungeonFloor(
+        deepFreeze({
+          ...base,
+          encounters: base.encounters.map((e) =>
+            e.id === regularEnc.id
+              ? { ...e, pos: shrine0.pos, resolved: badResolved as unknown as boolean }
+              : e,
+          ),
+        }),
+        { allowPlayerOutsideSpawn: true },
+      );
+      expect(overlapMidRun.ok).toBe(false);
+      expect(overlapMidRun.errors.some((e) => e.includes('non-boolean resolved'))).toBe(true);
+      expect(
+        overlapMidRun.errors.some(
+          (e) => e.includes('Entity overlap') && e.includes(`encounter "${regularEnc.id}"`),
+        ),
+      ).toBe(true);
+
+      const overlapFreshSpent = validateDungeonFloor(
+        deepFreeze({
+          ...base,
+          shrines: [{ ...shrine0, claimed: true }, ...base.shrines.slice(1)],
+          encounters: base.encounters.map((e) =>
+            e.id === regularEnc.id
+              ? { ...e, pos: shrine0.pos, resolved: badResolved as unknown as boolean }
+              : e,
+          ),
+        }),
+      );
+      expect(overlapFreshSpent.ok).toBe(false);
+      expect(overlapFreshSpent.errors.some((e) => e.includes('non-boolean resolved'))).toBe(true);
+      expect(overlapFreshSpent.errors.some((e) => e.includes('Entity overlap'))).toBe(true);
+    }
+
+    // 6. Trap-free bypass violation formatting with non-string id (#0) and corrupted resolved='yes' boss
+    // Build a minimal 1-corridor floor where an active trap at (4, 2) seals off shrine, sanctuary, vault, and boss
+    const w = 13;
+    const h = 5;
+    const tiles: TileKind[] = new Array<TileKind>(w * h).fill('wall');
+    const rooms: Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 5, y: 1, width: 3, height: 3, center: { x: 6, y: 2 }, kind: 'shrine' },
+      { id: 2, x: 9, y: 1, width: 3, height: 3, center: { x: 10, y: 2 }, kind: 'stairs' },
+    ];
+    for (const r of rooms) {
+      for (let ry = r.y; ry < r.y + r.height; ry++) {
+        for (let rx = r.x; rx < r.x + r.width; rx++) {
+          tiles[ry * w + rx] = 'floor';
+        }
+      }
+    }
+    tiles[2 * w + 4] = 'corridor';
+    tiles[2 * w + 8] = 'corridor';
+    tiles[2 * w + 10] = 'stairs_down';
+    const trapSealedFloor: DungeonFloor = {
+      width: w,
+      height: h,
+      floorIndex: 3,
+      isBossFloor: true,
+      stairsUnlocked: false,
+      tiles,
+      rooms,
+      playerPos: { x: 2, y: 2 },
+      stairsPos: { x: 10, y: 2 },
+      shrines: [{ id: 123 as unknown as string, pos: { x: 6, y: 2 }, claimed: false }],
+      sanctuaries: [{ id: 456 as unknown as string, pos: { x: 7, y: 2 }, used: false }],
+      vaults: [{ id: 789 as unknown as string, pos: { x: 6, y: 1 }, opened: false, alertRadius: 4 }],
+      encounters: [
+        makeEncounter({
+          id: 999 as unknown as string,
+          pos: { x: 11, y: 2 },
+          tier: 'boss',
+          resolved: 'yes' as unknown as boolean,
+        }),
+      ],
+      traps: [
+        {
+          id: 'trap_gate',
+          pos: { x: 4, y: 2 },
+          kind: 'spike_plate',
+          triggered: false,
+          disarmed: false,
+          visible: true,
+        },
+      ],
+      visionRadius: 5,
+      visible: new Array<boolean>(w * h).fill(true),
+      explored: new Array<boolean>(w * h).fill(true),
+    };
+    const bypassRes = validateDungeonFloor(deepFreeze(trapSealedFloor));
+    expect(bypassRes.ok).toBe(false);
+    expect(bypassRes.errors.some((e) => e.includes('Trap-free bypass violation: shrine #0'))).toBe(true);
+    expect(bypassRes.errors.some((e) => e.includes('Trap-free bypass violation: sanctuary #0'))).toBe(true);
+    expect(bypassRes.errors.some((e) => e.includes('Trap-free bypass violation: vault #0'))).toBe(true);
+    expect(
+      bypassRes.errors.some((e) => e.includes('Trap-free bypass violation: unresolved boss encounter #0')),
+    ).toBe(true);
+
+    // Elite-room bypass violation formatting with non-string id (#0) and corrupted resolved='yes' boss
+    const eliteSealedFloor: DungeonFloor = {
+      ...trapSealedFloor,
+      rooms: rooms.map((r) => (r.id === 1 ? { ...r, kind: 'elite' as const } : r)),
+      traps: [],
+      shrines: [{ id: 123 as unknown as string, pos: { x: 9, y: 1 }, claimed: false }],
+      sanctuaries: [{ id: 456 as unknown as string, pos: { x: 10, y: 1 }, used: false }],
+      vaults: [{ id: 789 as unknown as string, pos: { x: 11, y: 1 }, opened: false, alertRadius: 4 }],
+      encounters: [
+        makeEncounter({
+          id: 999 as unknown as string,
+          pos: { x: 11, y: 2 },
+          tier: 'boss',
+          resolved: 'yes' as unknown as boolean,
+        }),
+      ],
+    };
+    const eliteBypassRes = validateDungeonFloor(deepFreeze(eliteSealedFloor));
+    expect(eliteBypassRes.ok).toBe(false);
+    expect(
+      eliteBypassRes.errors.some((e) => e.includes('Elite room #1 blocks') && e.includes('shrine #0')),
+    ).toBe(true);
+    expect(
+      eliteBypassRes.errors.some((e) => e.includes('Elite room #1 blocks') && e.includes('sanctuary #0')),
+    ).toBe(true);
+    expect(
+      eliteBypassRes.errors.some((e) => e.includes('Elite room #1 blocks') && e.includes('vault #0')),
+    ).toBe(true);
+    expect(
+      eliteBypassRes.errors.some(
+        (e) => e.includes('Elite room #1 blocks') && e.includes('unresolved boss encounter #0'),
+      ),
+    ).toBe(true);
+
+    // 7. Malformed containers/entries on a gridUsable=false frozen floor never throw or mutate
+    const unusableGridRes = validateDungeonFloor(
+      deepFreeze({
+        ...base,
+        width: 0,
+        shrines: [
+          null as unknown as ShrineNode,
+          { ...shrine0, pos: { x: nullProto as unknown as number, y: 2 } },
+        ],
+        sanctuaries: 'bad' as unknown as readonly SanctuaryNode[],
+        vaults: [
+          {
+            ...vault0,
+            pos: {
+              x: throwingObj as unknown as number,
+              y: nullProto as unknown as number,
+            },
+          },
+        ],
+        encounters: [
+          null as unknown as EncounterNode,
+          { ...boss, resolved: undefined as unknown as boolean },
+        ],
+      }),
+    );
+    expect(unusableGridRes.ok).toBe(false);
+    expect(unusableGridRes.errors.some((e) => e.includes('Invalid floor width'))).toBe(true);
+    expect(
+      unusableGridRes.errors.includes('floor.sanctuaries must be an array when defined'),
+    ).toBe(true);
+    expect(
+      unusableGridRes.errors.includes('Shrine at index 0 is not a valid object'),
+    ).toBe(true);
+    expect(
+      unusableGridRes.errors.includes('Encounter at index 0 is not a valid object'),
+    ).toBe(true);
+    expect(unusableGridRes.errors.some((e) => e.includes('non-boolean resolved'))).toBe(true);
+    expect(
+      unusableGridRes.errors.includes(
+        `Shrine "${shrine0.id}" at ([object], 2) is not placed inside any shrine room`,
+      ),
+    ).toBe(true);
+    expect(
+      unusableGridRes.errors.includes(
+        `Vault "${vault0.id}" at ([object], [object]) is not placed inside any vault room`,
+      ),
+    ).toBe(true);
+    expect(
+      unusableGridRes.errors.some((e) =>
+        e.includes('has no corresponding ShrineNode inside its bounds'),
+      ),
+    ).toBe(true);
+    expect(
+      unusableGridRes.errors.some((e) =>
+        e.includes('has no corresponding VaultNode inside its bounds'),
+      ),
+    ).toBe(true);
   });
 });

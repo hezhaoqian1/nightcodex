@@ -140,12 +140,13 @@ function scorePreview(before: RunState, after: RunState, profile: 'typical' | 'c
   }
   if (won) score += 1500;
   const afterEnemies = after.battle?.enemies ?? [];
+  const wantsClearAdds = profile === 'counter' && charging !== null && charging.interruptKinds.includes('clear_adds');
   for (const e of battle.enemies) {
     if (e.hp <= 0) continue;
     const ne = afterEnemies.find((x) => x.uid === e.uid);
     const hpLost = Math.max(0, e.hp - (ne?.hp ?? 0)), shLost = Math.max(0, e.shield - (ne?.shield ?? 0));
-    if (e.uid === bossUid) score += shLost * (charging !== null ? 28 : 8) + hpLost * 10;
-    else score += hpLost * (profile === 'counter' ? 7 : 5) + (profile === 'counter' && (ne?.hp ?? 0) <= 0 ? 260 : 0);
+    if (e.uid === bossUid) score += shLost * (charging !== null && !wantsClearAdds ? 28 : 8) + hpLost * 10;
+    else score += (wantsClearAdds ? shLost * 14 + hpLost * 14 : hpLost * (profile === 'counter' ? 7 : 5)) + (profile === 'counter' && (ne?.hp ?? 0) <= 0 ? 260 : 0);
   }
   let hpLost = 0, hpGained = 0, fainted = 0;
   before.party.members.forEach((m, i) => {

@@ -5405,7 +5405,15 @@ export class BattleVfxDirector {
         if (candX - effHalfW < 790 && botY > 424) {
           return true;
         }
-        // Never overlap foeBackSlots[0] (966, 334) `[J] 越排目标` pill (916..1016, 262..282), creature crown & shatter ring (256..382)
+        // Never overlap foeBackSlots[0] (966, 334) `[J]/[K] 越排满伤` pill (892..1040, 256..288) or creature crown & shatter ring (916..1016, 256..382)
+        if (
+          candX + effHalfW > 892 &&
+          candX - effHalfW < 1040 &&
+          botY > 256 &&
+          topY < 288
+        ) {
+          return true;
+        }
         if (
           candX + effHalfW > 916 &&
           candX - effHalfW < 1016 &&
@@ -5414,7 +5422,15 @@ export class BattleVfxDirector {
         ) {
           return true;
         }
-        // Never overlap foeBackSlots[1] (1156, 334) `[J]` pill, creature crown & shatter ring (1106..1206, 256..382)
+        // Never overlap foeBackSlots[1] (1156, 334) `[J]/[K] 越排满伤` pill (1082..1230, 256..288) or creature crown & shatter ring (1106..1206, 256..382)
+        if (
+          candX + effHalfW > 1082 &&
+          candX - effHalfW < 1230 &&
+          botY > 256 &&
+          topY < 288
+        ) {
+          return true;
+        }
         if (
           candX + effHalfW > 1106 &&
           candX - effHalfW < 1206 &&
@@ -5702,6 +5718,17 @@ export class BattleVfxDirector {
         }
         // Keep foeFront target-lock pill clear (712..848, 382..422)
         if (cx + checkHalfW > 712 && cx - checkHalfW < 848 && botY > 382 && topY < 422) {
+          return true;
+        }
+        // Keep allyFront below-plinth clan telemetry ribbon clear (270..590, 390..424)
+        if (cx + checkHalfW > 270 && cx - checkHalfW < 590 && botY > 390 && topY < 424) {
+          return true;
+        }
+        // Keep foeBack[0] & foeBack[1] `[J]/[K] 越排满伤` pills clear across full trajectory
+        if (cx + baseCrownHalfW > 892 && cx - baseCrownHalfW < 1040 && botY > 256 && topY < 288) {
+          return true;
+        }
+        if (cx + baseCrownHalfW > 1082 && cx - baseCrownHalfW < 1230 && botY > 256 && topY < 288) {
           return true;
         }
         // Keep back-ally [2]/[3] switch key badges clear across full trajectory

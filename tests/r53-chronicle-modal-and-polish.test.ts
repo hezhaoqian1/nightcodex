@@ -1110,7 +1110,7 @@ describe('R53-A Task 2: .nc-chronicle-* & .nc-basecamp-chronicle-btn Styles, CVD
     // Card dimensions fit 1280x720 cleanly
     const cardRule = extractStandaloneRuleBlock(css, '.nc-chronicle-card');
     expect(cardRule).toMatch(/max-width:\s*860px/);
-    expect(cardRule).toMatch(/max-height:\s*calc\(\s*100vh\s*-\s*34px\s*\)/);
+    expect(cardRule).toMatch(/max-height:\s*calc\(\s*100%\s*-\s*20px\s*\)/);
     expect(cardRule).toMatch(/overflow-y:\s*auto/);
 
     // Backdrop: above Base Camp (65), zero blur
