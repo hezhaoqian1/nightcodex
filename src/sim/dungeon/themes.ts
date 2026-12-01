@@ -486,18 +486,93 @@ export interface PatrolLanternNode {
   readonly lightRadius: number;
 }
 
-function findRoomWalkableAnchor(floor: DungeonFloor, room: Room): Point | null {
+function addStaticPoiIndex(
+  occupied: Set<number>,
+  width: number,
+  height: number,
+  point: Point | undefined,
+): void {
+  if (point !== undefined && isPointInBounds(width, height, point)) {
+    occupied.add(point.y * width + point.x);
+  }
+}
+
+function collectStaticPoiIndices(floor: DungeonFloor): ReadonlySet<number> {
+  const occupied = new Set<number>();
+  const width = floor.width;
+  const height = floor.height;
+
+  addStaticPoiIndex(occupied, width, height, floor.stairsPos);
+
+  if (Array.isArray(floor.shrines)) {
+    for (const shrine of floor.shrines) {
+      if (isNonArrayObject(shrine)) {
+        addStaticPoiIndex(occupied, width, height, shrine.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.sanctuaries)) {
+    for (const sanctuary of floor.sanctuaries) {
+      if (isNonArrayObject(sanctuary)) {
+        addStaticPoiIndex(occupied, width, height, sanctuary.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.vaults)) {
+    for (const vault of floor.vaults) {
+      if (isNonArrayObject(vault)) {
+        addStaticPoiIndex(occupied, width, height, vault.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.altars)) {
+    for (const altar of floor.altars) {
+      if (isNonArrayObject(altar)) {
+        addStaticPoiIndex(occupied, width, height, altar.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.eliteTrials)) {
+    for (const trial of floor.eliteTrials) {
+      if (isNonArrayObject(trial)) {
+        addStaticPoiIndex(occupied, width, height, trial.pos);
+      }
+    }
+  }
+
+  return occupied;
+}
+
+function findRoomWalkableAnchor(
+  floor: DungeonFloor,
+  room: Room,
+  occupiedPoiIndices: ReadonlySet<number>,
+  reachableDist: Int32Array | null = null,
+): Point | null {
   if (!isNonArrayObject(room)) {
     return null;
   }
-  if (
+  const isReachableIdx = (idx: number): boolean =>
+    reachableDist === null || (reachableDist[idx] ?? -1) >= 0;
+
+  const hasWalkableCenter =
     isPointInBounds(floor.width, floor.height, room.center) &&
-    isWalkableAt(floor, room.center.x, room.center.y)
-  ) {
+    isWalkableAt(floor, room.center.x, room.center.y);
+  const centerIdx = hasWalkableCenter
+    ? room.center.y * floor.width + room.center.x
+    : -1;
+  const centerReachable = hasWalkableCenter && isReachableIdx(centerIdx);
+  const centerIsPoi =
+    hasWalkableCenter &&
+    (occupiedPoiIndices.has(centerIdx) ||
+      floor.tiles[centerIdx] === 'stairs_down');
+  if (hasWalkableCenter && !centerIsPoi && centerReachable) {
     return { x: room.center.x + 0, y: room.center.y + 0 };
   }
   if (!hasFiniteRoomBounds(room)) {
-    return null;
+    return hasWalkableCenter
+      ? { x: room.center.x + 0, y: room.center.y + 0 }
+      : null;
   }
 
   const minX = Math.max(0, Math.floor(room.x));
@@ -505,7 +580,9 @@ function findRoomWalkableAnchor(floor: DungeonFloor, room: Room): Point | null {
   const minY = Math.max(0, Math.floor(room.y));
   const maxY = Math.min(floor.height - 1, Math.floor(room.y + room.height) - 1);
   if (!(minX <= maxX && minY <= maxY)) {
-    return null;
+    return hasWalkableCenter
+      ? { x: room.center.x + 0, y: room.center.y + 0 }
+      : null;
   }
 
   const centerX =
@@ -523,8 +600,23 @@ function findRoomWalkableAnchor(floor: DungeonFloor, room: Room): Point | null {
     ? centerY
     : minY + Math.floor((maxY - minY) / 2);
 
-  let best: Point | null = null;
-  let bestDist = Number.POSITIVE_INFINITY;
+  let bestReachableFree: Point | null = null;
+  let bestReachableFreeDist = Number.POSITIVE_INFINITY;
+  let bestReachableFallback: Point | null =
+    hasWalkableCenter && centerReachable
+      ? { x: room.center.x + 0, y: room.center.y + 0 }
+      : null;
+  let bestReachableFallbackDist = Number.POSITIVE_INFINITY;
+  let bestAnyFree: Point | null =
+    hasWalkableCenter && !centerIsPoi
+      ? { x: room.center.x + 0, y: room.center.y + 0 }
+      : null;
+  let bestAnyFreeDist =
+    hasWalkableCenter && !centerIsPoi ? 0 : Number.POSITIVE_INFINITY;
+  let bestAnyFallback: Point | null = hasWalkableCenter
+    ? { x: room.center.x + 0, y: room.center.y + 0 }
+    : null;
+  let bestAnyFallbackDist = Number.POSITIVE_INFINITY;
 
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {
@@ -532,14 +624,42 @@ function findRoomWalkableAnchor(floor: DungeonFloor, room: Room): Point | null {
         continue;
       }
       const d = Math.abs(x - targetX) + Math.abs(y - targetY);
-      if (d < bestDist) {
-        bestDist = d;
-        best = { x, y };
+      const idx = y * floor.width + x;
+      const isPoi =
+        occupiedPoiIndices.has(idx) || floor.tiles[idx] === 'stairs_down';
+      const reachable = isReachableIdx(idx);
+      if (reachable) {
+        if (!isPoi) {
+          if (d < bestReachableFreeDist) {
+            bestReachableFreeDist = d;
+            bestReachableFree = { x: x + 0, y: y + 0 };
+          }
+        } else if (
+          !(hasWalkableCenter && centerReachable) &&
+          d < bestReachableFallbackDist
+        ) {
+          bestReachableFallbackDist = d;
+          bestReachableFallback = { x: x + 0, y: y + 0 };
+        }
+      }
+      if (!isPoi) {
+        if (d < bestAnyFreeDist) {
+          bestAnyFreeDist = d;
+          bestAnyFree = { x: x + 0, y: y + 0 };
+        }
+      } else if (!hasWalkableCenter && d < bestAnyFallbackDist) {
+        bestAnyFallbackDist = d;
+        bestAnyFallback = { x: x + 0, y: y + 0 };
       }
     }
   }
 
-  return best;
+  return (
+    bestReachableFree ??
+    bestReachableFallback ??
+    bestAnyFree ??
+    bestAnyFallback
+  );
 }
 
 interface AnchorPairSelection {
@@ -755,12 +875,33 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         .sort(compareRoomsDeterministic)
     : [];
 
+  // Prefer room anchors reachable from `playerPos` so disconnected secret alcoves
+  // or walled-off interior room pockets cannot hijack patrol lantern placement away
+  // from the playable dungeon component.
+  const validPlayerPos = isPointInBounds(width, height, floor.playerPos)
+    ? floor.playerPos
+    : null;
+  const hasPlayablePlayerComponent =
+    validPlayerPos !== null &&
+    isWalkableAt(floor, validPlayerPos.x, validPlayerPos.y) &&
+    hasWalkableCardinalNeighbor(floor, validPlayerPos.x, validPlayerPos.y);
+  const playerDist =
+    sortedRooms.length > 0 && hasPlayablePlayerComponent && validPlayerPos !== null
+      ? runWalkableBfs(floor, validPlayerPos.y * width + validPlayerPos.x).dist
+      : null;
+
+  const occupiedPoiIndices = collectStaticPoiIndices(floor);
   const nonSpawnAnchors: number[] = [];
   const spawnAnchors: number[] = [];
   const seenAnchors = new Set<number>();
 
   for (const room of sortedRooms) {
-    const anchor = findRoomWalkableAnchor(floor, room);
+    const anchor = findRoomWalkableAnchor(
+      floor,
+      room,
+      occupiedPoiIndices,
+      playerDist,
+    );
     if (anchor === null) {
       continue;
     }
@@ -778,21 +919,9 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
 
   const allAnchors = [...nonSpawnAnchors, ...spawnAnchors];
 
-  // Prefer room anchors reachable from `playerPos` so disconnected secret alcoves
-  // cannot hijack patrol lantern placement away from the playable dungeon component.
-  const validPlayerPos = isPointInBounds(width, height, floor.playerPos)
-    ? floor.playerPos
-    : null;
-  const hasPlayablePlayerComponent =
-    validPlayerPos !== null &&
-    isWalkableAt(floor, validPlayerPos.x, validPlayerPos.y) &&
-    hasWalkableCardinalNeighbor(floor, validPlayerPos.x, validPlayerPos.y);
-
   let reachableNonSpawnAnchors = nonSpawnAnchors;
   let reachableAllAnchors = allAnchors;
-  if (hasPlayablePlayerComponent && validPlayerPos !== null) {
-    const playerIdx = validPlayerPos.y * width + validPlayerPos.x;
-    const playerDist = runWalkableBfs(floor, playerIdx).dist;
+  if (playerDist !== null) {
     reachableNonSpawnAnchors = nonSpawnAnchors.filter(
       (idx) => (playerDist[idx] ?? -1) >= 0,
     );
