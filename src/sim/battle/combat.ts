@@ -7,14 +7,14 @@ import {
   isBossReleasingUltimateThisTurn,
   resolveBossUltimateExecution,
 } from '../boss';
-import { applyPatrolLanternVisibility, computeFloorVisionRadius, markEncounterResolved, updateFloorVisibility } from '../dungeon';
+import { applyPatrolLanternVisibility, computeFloorVisionRadius, markEliteTrialResolved, markEncounterResolved, updateFloorVisibility } from '../dungeon';
 import { createRngCursor, nextUint32 } from '../rng';
 import type {
   AffixDef, BattleRow,
   BattleState, BossBattleState,
   Clan, CodexEntry,
   CodexSnapshot, ContentPack,
-  CreatureInstance, DungeonFloor, Element,
+  CreatureInstance, DungeonFloor, Element, EliteTrialKind, EliteTrialRewardKind,
   EncounterNode, EnemyIntent,
   FloorEncounterEnemySlot, FloorThemeRuntimeState, Input,
   PactConditionDef, PactFactors,
@@ -1856,7 +1856,7 @@ export function createInitialBattleState(
   party: PartyState,
   floorHostility: number,
   content?: ContentPack,
-  relics?: readonly RelicInstance[],
+  relics?: readonly RelicInstance[], relicSynergyMode?: boolean, extraPactBonusBp = 0,
 ): BattleState {
   const isBoss = encounter.tier === 'boss';
   const rawEnemies: readonly CreatureInstance[] = Array.isArray(enemyOrEnemies)
@@ -1867,7 +1867,7 @@ export function createInitialBattleState(
   const primaryEnemy = livingEnemies[0] ?? null;
   const activePlayer = party.members[party.activeIndex];
   const livingPartyCount = party.members.filter((member) => member.hp > 0).length;
-  const relicProfile = computeRelicCombatProfile(relics, party, content);
+  const relicProfile = computeRelicCombatProfile(relics, party, content, relicSynergyMode);
   return {
     turn: 1,
     encounterId: encounter.id,
@@ -1898,7 +1898,7 @@ export function createInitialBattleState(
       livingEnemies.length,
       content,
       0,
-      relicProfile.pactBonusBp,
+      relicProfile.pactBonusBp + extraPactBonusBp,
     ),
     awaitingAction: 'player',
     isBoss,
@@ -2017,7 +2017,7 @@ function resolveSpeedOrderedBattleTurn(
   const brokenEnemyUids = initBrokenEnemyUids(battle.brokenEnemyUids);
   const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(battle.enemyAdvantageHitsByUid);
   const events: SimEvent[] = [];
-  const relicProfile = computeRelicCombatProfile(state.relics, state.party, content);
+  const relicProfile = computeRelicCombatProfile(state.relics, state.party, content, state.relicSynergyMode);
   const cadenceTargetRow = resolveEnemyTargetRow(battle.turn);
   const turnQueue = buildSpeedTurnQueue(partyMembers, activeIndex, enemies);
   let bossState: BossBattleState | undefined = battle.bossState;
@@ -2037,7 +2037,7 @@ function resolveSpeedOrderedBattleTurn(
       damageDealt, damageTaken, creaturesLost, activeFainted: false, events,
       onHitTriggeredUids, relics: state.relics, battleTurn: battle.turn,
       triggeredOnceKeys, brokenEnemyUids, enemyAdvantageHitsByUid,
-      ...(bossHpFloor !== undefined ? { bossHpFloor } : {}),
+      ...(bossHpFloor !== undefined ? { bossHpFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
   };
 
@@ -2125,7 +2125,7 @@ function resolveSpeedOrderedBattleTurn(
           continue;
         }
         // Outgoing unit discharges any stored pending_echo before switching out
-        const switchEchoMod = resolveAttackerRelicModifiers(state.relics, currentActive, currentActive.element, content, triggeredOnceKeys);
+        const switchEchoMod = resolveAttackerRelicModifiers(state.relics, currentActive, currentActive.element, content, triggeredOnceKeys, state.relicSynergyMode);
         const switchEchoFloor = getBossHpFloor(bossState, enemies);
         const echoOut = dischargePendingEcho({
           sourceSide: 'player', sourceIndex: activeIndex, partyMembers, activeIndex, enemies,
@@ -2220,7 +2220,7 @@ function resolveSpeedOrderedBattleTurn(
           currentActive,
           skillSpec.element,
           content,
-          triggeredOnceKeys,
+          triggeredOnceKeys, state.relicSynergyMode,
         );
         const isRealStack = usesRealStackCost(skillSpec.cost);
         const chargeCost =
@@ -2349,7 +2349,7 @@ function resolveSpeedOrderedBattleTurn(
                         triggeredOnceKeys,
                         brokenEnemyUids,
                         enemyAdvantageHitsByUid,
-                        ...(cascadeFloor !== undefined ? { bossHpFloor: cascadeFloor } : {}),
+                        ...(cascadeFloor !== undefined ? { bossHpFloor: cascadeFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
                       },
                       attackerSide: 'player',
                       attackerIndex: activeIndex,
@@ -2749,7 +2749,7 @@ function resolveSpeedOrderedBattleTurn(
       const livePactBonusBp = computeRelicCombatProfile(
         state.relics,
         livePartyState,
-        content,
+        content, state.relicSynergyMode,
       ).pactBonusBp;
       const factors = computePactFactors(
         target,
@@ -2760,7 +2760,7 @@ function resolveSpeedOrderedBattleTurn(
         livingEnemyCount,
         content,
         enemyAdvantageHits,
-        livePactBonusBp,
+        livePactBonusBp + getEliteTrialPactBonusBp(battle),
         preserveLegacyShieldFallback ? undefined : serializeBrokenEnemyUids(brokenEnemyUids),
         preserveLegacyAdvantageFallback
           ? undefined
@@ -3495,7 +3495,7 @@ function resolveSpeedOrderedBattleTurn(
             eotActor,
             eotActor?.element,
             content,
-            triggeredOnceKeys,
+            triggeredOnceKeys, state.relicSynergyMode,
           );
           const eotEchoFloor = getBossHpFloor(bossState, enemies);
           const echoRes = dischargePendingEcho({
@@ -3764,7 +3764,7 @@ function resolveSpeedOrderedBattleTurn(
       });
       recoveredParty = bossWin.party; nextRelics = bossWin.relics;
       rngState = bossWin.rngState; floorHostility = bossWin.floorHostility; resolvedDungeon = bossWin.dungeon;
-    }
+    } else if (battle.eliteTrialId !== undefined) { const trialWin = resolveEliteTrialVictoryRewards({ battle, seed: state.seed, floor: state.floor, floorHostility, dungeon: resolvedDungeon, party: recoveredParty, relics: nextRelics, events, content, floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true }); resolvedDungeon = trialWin.dungeon; recoveredParty = trialWin.party; nextRelics = trialWin.relics; floorHostility = trialWin.floorHostility; }
     events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
     return {
       ...state,
@@ -3798,7 +3798,7 @@ function resolveSpeedOrderedBattleTurn(
   const activePlayer = nextParty.members[nextParty.activeIndex];
   const nextLivingPartyCount = nextParty.members.filter((member) => member.hp > 0).length;
   const nextTurn = battle.turn + 1;
-  const nextRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content);
+  const nextRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content, state.relicSynergyMode);
 
   const {
     triggeredOnceKeys: _prevBattleOnceKeys,
@@ -3818,7 +3818,7 @@ function resolveSpeedOrderedBattleTurn(
     enemyIntents: buildEnemyIntents(enemies, activePlayer, nextTurn, content, nextSkillCooldowns, nextLivingPartyCount, partyMembers, nextRelicProfile.defenseBp, bossState),
     enemyEnrageStacks, enemyShieldBroken, enemyAdvantageHits, skillCooldowns: nextSkillCooldowns,
     pactAttempts, pactTargetUid: primaryEnemy?.uid ?? null,
-    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp, serializedBrokenEnemyUids, serializedAdvantageHitsByUid),
+    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle), serializedBrokenEnemyUids, serializedAdvantageHitsByUid),
     awaitingAction: 'player',
     ...(serializedOnceKeys !== undefined ? { triggeredOnceKeys: serializedOnceKeys } : {}),
     ...(serializedBrokenEnemyUids !== undefined ? { brokenEnemyUids: serializedBrokenEnemyUids } : {}),
@@ -3930,7 +3930,7 @@ export function handleUseSkill(
     actor,
     skillSpec.element,
     content,
-    new Set<string>(battle.triggeredOnceKeys ?? []),
+    new Set<string>(battle.triggeredOnceKeys ?? []), state.relicSynergyMode,
   );
   const hpCost = computeSkillHpCost(actor, skillSpec.cost, useAttackerMod.selfHpCostDeltaBp);
   if (hpCost > 0 && actor.hp <= hpCost) {
@@ -3997,7 +3997,7 @@ export function handleAttemptPact(
   }
 
   const livingCount = battle.enemies.filter((enemy) => enemy.hp > 0).length;
-  const pactRelicProfile = computeRelicCombatProfile(state.relics, state.party, content);
+  const pactRelicProfile = computeRelicCombatProfile(state.relics, state.party, content, state.relicSynergyMode);
   const factors = computePactFactors(
     target,
     state.party,
@@ -4007,7 +4007,7 @@ export function handleAttemptPact(
     livingCount,
     content,
     battle.enemyAdvantageHits,
-    pactRelicProfile.pactBonusBp,
+    pactRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle),
     battle.brokenEnemyUids,
     battle.enemyAdvantageHitsByUid,
   );
@@ -4122,7 +4122,7 @@ export function handleBattleSwitch(
             triggeredOnceKeys: switchTriggeredOnceKeys,
             brokenEnemyUids: switchBrokenEnemyUids,
             enemyAdvantageHitsByUid: switchAdvantageHitsByUid,
-            ...(switchFloor !== undefined ? { bossHpFloor: switchFloor } : {}),
+            ...(switchFloor !== undefined ? { bossHpFloor: switchFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
           },
           ownerSide: 'player',
           ownerIndex: activeIndex,
@@ -4246,7 +4246,7 @@ export function handleBattleSwitch(
         rngState = bossWin.rngState;
         floorHostility = bossWin.floorHostility;
         resolvedDungeon = bossWin.dungeon;
-      }
+      } else if (state.battle.eliteTrialId !== undefined) { const trialWin = resolveEliteTrialVictoryRewards({ battle: state.battle, seed: state.seed, floor: state.floor, floorHostility, dungeon: resolvedDungeon, party: recoveredParty, relics: nextRelics, events, content, floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true }); resolvedDungeon = trialWin.dungeon; recoveredParty = trialWin.party; nextRelics = trialWin.relics; floorHostility = trialWin.floorHostility; }
       events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
       return {
         ...state,
@@ -4273,7 +4273,7 @@ export function handleBattleSwitch(
     const livingEnemies = enemies.filter((e) => e.hp > 0);
     const primaryEnemy = livingEnemies[0] ?? null;
     const livingPartyCount = partyMembers.filter((m) => m.hp > 0).length;
-    const switchRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content);
+    const switchRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content, state.relicSynergyMode);
     const {
       triggeredOnceKeys: _prevSwitchOnceKeys,
       brokenEnemyUids: _prevSwitchBrokenEnemyUids,
@@ -4324,7 +4324,7 @@ export function handleBattleSwitch(
           livingEnemies.length,
           content,
           enemyAdvantageHits,
-          switchRelicProfile.pactBonusBp,
+          switchRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(state.battle),
           serializedSwitchBrokenUids,
           serializedSwitchAdvantageHits,
         ),
@@ -5270,4 +5270,258 @@ function resolveBossBattleDeathCause(
   return typeof bossSpeciesId === 'string' && bossSpeciesId.trim().length > 0
     ? bossSpeciesId
     : fallbackCause;
+}
+
+export const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP = 1500;
+const ELITE_TRIAL_BOND_VICTORY_HEAL_BP = 2000;
+const ELITE_TRIAL_BOND_HOSTILITY_RELIEF = 15;
+
+export function getEliteTrialPactBonusBp(
+  battle: Pick<BattleState, 'eliteTrialId' | 'eliteTrialRewardKind'> | null | undefined,
+): number {
+  return battle !== undefined &&
+    battle !== null &&
+    typeof battle.eliteTrialId === 'string' &&
+    battle.eliteTrialId.length > 0 &&
+    battle.eliteTrialRewardKind === 'high_bond_sigil'
+    ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP
+    : 0;
+}
+
+function hashEliteTrialRelicUint32(
+  seed: number,
+  floor: number,
+  trialId: string,
+): number {
+  let h = 0x811c9dc5;
+  const mixUint32 = (value: number): void => {
+    const u = value >>> 0;
+    h = Math.imul(h ^ (u & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 8) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 16) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 24) & 0xff), 0x01000193) >>> 0;
+  };
+  const mixString = (text: string): void => {
+    mixUint32(text.length);
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      h = Math.imul(h ^ (code & 0xff), 0x01000193) >>> 0;
+      h = Math.imul(h ^ ((code >>> 8) & 0xff), 0x01000193) >>> 0;
+    }
+  };
+  mixUint32(Number.isFinite(seed) ? (seed | 0) >>> 0 : 0);
+  mixUint32(Number.isFinite(floor) ? (floor | 0) >>> 0 : 0);
+  mixString(`${trialId}:elite_trial_relic`);
+  mixString('elite_trial');
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function eliteTrialRelicRarityRank(rarity: RelicDef['rarity']): number {
+  switch (rarity) {
+    case 'boss':
+      return 3;
+    case 'rare':
+      return 2;
+    case 'uncommon':
+      return 1;
+    case 'common':
+    default:
+      return 0;
+  }
+}
+
+function selectEliteTrialRareRelicId(
+  seed: number,
+  floor: number,
+  trialId: string,
+  relics: readonly RelicInstance[],
+  content?: ContentPack,
+): string | undefined {
+  if (content === undefined || content.relics.length === 0) {
+    return undefined;
+  }
+  const heldIds = new Set(relics.map((relic) => relic.id.trim()));
+  const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
+  for (const relic of content.relics) {
+    if (typeof relic.id !== 'string') {
+      continue;
+    }
+    const trimmed = relic.id.trim();
+    if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || heldIds.has(trimmed)) {
+      continue;
+    }
+    rawEntries.push({ id: trimmed, rarity: relic.rarity });
+  }
+  if (rawEntries.length === 0) {
+    return undefined;
+  }
+  rawEntries.sort((a, b) => {
+    const idCmp = compareCodeUnits(a.id, b.id);
+    if (idCmp !== 0) {
+      return idCmp;
+    }
+    return eliteTrialRelicRarityRank(b.rarity) - eliteTrialRelicRarityRank(a.rarity);
+  });
+  const unowned: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
+  let lastId = '';
+  for (const entry of rawEntries) {
+    if (entry.id !== lastId) {
+      lastId = entry.id;
+      unowned.push(entry);
+    }
+  }
+  const rareBucket = unowned
+    .filter((r) => r.rarity === 'rare' || r.rarity === 'boss')
+    .map((r) => r.id);
+  const uncommonBucket = unowned.filter((r) => r.rarity === 'uncommon').map((r) => r.id);
+  const commonBucket = unowned.filter((r) => r.rarity === 'common').map((r) => r.id);
+  const chosenBucket =
+    rareBucket.length > 0
+      ? rareBucket
+      : uncommonBucket.length > 0
+        ? uncommonBucket
+        : commonBucket;
+  if (chosenBucket.length === 0) {
+    return undefined;
+  }
+  const roll = hashEliteTrialRelicUint32(seed, floor, trialId);
+  return chosenBucket[roll % chosenBucket.length];
+}
+
+export interface ResolveEliteTrialVictoryRewardsParams {
+  readonly battle: Pick<BattleState, 'eliteTrialId' | 'eliteTrialKind' | 'eliteTrialRewardKind'>;
+  readonly seed: number;
+  readonly floor: number;
+  readonly floorHostility: number;
+  readonly dungeon: DungeonFloor;
+  readonly party: PartyState;
+  readonly relics: readonly RelicInstance[];
+  readonly events: SimEvent[];
+  readonly content?: ContentPack;
+  readonly floorThemeMode: boolean;
+  readonly floorTheme?: FloorThemeRuntimeState;
+  readonly battleRewardMode?: boolean;
+  readonly altarMode?: boolean;
+}
+
+export interface ResolveEliteTrialVictoryRewardsResult {
+  readonly dungeon: DungeonFloor;
+  readonly party: PartyState;
+  readonly relics: readonly RelicInstance[];
+  readonly floorHostility: number;
+}
+
+export function resolveEliteTrialVictoryRewards(
+  params: ResolveEliteTrialVictoryRewardsParams,
+): ResolveEliteTrialVictoryRewardsResult {
+  const trialId = params.battle.eliteTrialId;
+  if (typeof trialId !== 'string' || trialId.trim().length === 0) {
+    return {
+      dungeon: params.dungeon,
+      party: params.party,
+      relics: params.relics,
+      floorHostility: params.floorHostility,
+    };
+  }
+  const matchedNode = params.dungeon.eliteTrials?.find((t) => t.id === trialId);
+  const kind: EliteTrialKind | undefined = params.battle.eliteTrialKind ?? matchedNode?.kind;
+  const rewardKind: EliteTrialRewardKind | undefined =
+    params.battle.eliteTrialRewardKind ?? matchedNode?.rewardKind;
+
+  let dungeon = markEliteTrialResolved(params.dungeon, trialId);
+  let party = params.party;
+  let relics = params.relics;
+  let floorHostility = params.floorHostility;
+
+  if (kind === undefined || rewardKind === undefined) {
+    return { dungeon, party, relics, floorHostility };
+  }
+
+  if (rewardKind === 'high_bond_sigil') {
+    const bonusRecovery = healLivingPartyByBp(
+      party,
+      ELITE_TRIAL_BOND_VICTORY_HEAL_BP,
+      params.events,
+    );
+    party = bonusRecovery.party;
+    const nextHostility = Math.max(0, floorHostility - ELITE_TRIAL_BOND_HOSTILITY_RELIEF);
+    const rawDelta = nextHostility - floorHostility;
+    const hostilityDelta = rawDelta === 0 ? 0 : rawDelta;
+    floorHostility = nextHostility;
+    params.events.push({
+      type: 'elite_trial_resolved',
+      eliteTrialId: trialId,
+      kind,
+      rewardKind: 'high_bond_sigil',
+      choice: 'accept',
+      healed: bonusRecovery.healed,
+      hostilityDelta,
+    });
+    return { dungeon, party, relics, floorHostility };
+  }
+
+  let awardedRelicId: string | undefined;
+  if (params.battleRewardMode !== true) {
+    const chosenId = selectEliteTrialRareRelicId(
+      params.seed,
+      params.floor,
+      trialId,
+      relics,
+      params.content,
+    );
+    if (chosenId !== undefined) {
+      awardedRelicId = chosenId;
+      relics = [
+        ...relics,
+        {
+          id: chosenId,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ];
+      party = applyRelicPickupMaxHpMod(party, chosenId, params.content);
+      const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
+      const usedSightAltars =
+        params.altarMode === true && Array.isArray(dungeon.altars)
+          ? dungeon.altars.filter((a) => a.used && a.kind === 'sight_pact').length
+          : 0;
+      const totalVisionDelta =
+        nextRelicProfile.visionRadiusDelta + usedSightAltars * 2;
+      const desiredVisionRadius = params.floorThemeMode
+        ? computeFloorVisionRadius(dungeon.floorIndex, totalVisionDelta)
+        : clampInt(
+            BOSS_BASE_VISION_RADIUS + totalVisionDelta,
+            BOSS_MIN_VISION_RADIUS,
+            BOSS_MAX_VISION_RADIUS,
+            BOSS_BASE_VISION_RADIUS,
+          );
+      if (desiredVisionRadius !== dungeon.visionRadius) {
+        const resizedDungeon = { ...dungeon, visionRadius: desiredVisionRadius };
+        dungeon =
+          params.floorThemeMode &&
+          params.floorTheme?.ruleId === 'patrol_lantern' &&
+          params.floorTheme.patrolLanterns !== undefined
+            ? applyPatrolLanternVisibility(resizedDungeon, params.floorTheme.patrolLanterns)
+            : updateFloorVisibility(resizedDungeon);
+      }
+    }
+  }
+
+  params.events.push({
+    type: 'elite_trial_resolved',
+    eliteTrialId: trialId,
+    kind,
+    rewardKind: 'rare_relic',
+    choice: 'accept',
+    ...(awardedRelicId !== undefined ? { relicId: awardedRelicId } : {}),
+  });
+
+  return { dungeon, party, relics, floorHostility };
 }

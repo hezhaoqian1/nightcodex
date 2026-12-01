@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('phaser', () => ({
@@ -45,8 +47,13 @@ import {
   type StorageLike,
 } from '../src/save/storage';
 import { ExploreScene } from '../src/scenes/ExploreScene';
+import {
+  collectActiveRelicSynergies,
+  mountEliteTrialAndSynergyOverlay,
+} from '../src/scenes/eliteTrialAndSynergyOverlay';
+import { evaluateRelicSynergies } from '../src/sim/battle/relicSynergy';
 import { createRun, stateHash } from '../src/sim/index';
-import type { RunState } from '../src/sim/types';
+import type { EliteTrialChoice, RunState } from '../src/sim/types';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -77,15 +84,41 @@ class FakeElement {
   innerHTML = '';
   textContent = '';
   className = '';
+  hidden = false;
   width = 1280;
   height = 720;
   disabled = false;
   tabIndex = 0;
   dataset: Record<string, string> = {};
   parentElement: FakeElement | null = null;
+  get parentNode(): FakeElement | null {
+    return this.parentElement;
+  }
+  focusedCount = 0;
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
+  }
+
+  focus(): void {
+    this.focusedCount += 1;
+    const doc = (globalThis as Record<string, unknown>)['document'] as
+      | { activeElement?: unknown }
+      | undefined;
+    if (doc) {
+      doc.activeElement = this;
+    }
+  }
+
+  closest(sel: string): FakeElement | null {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (sel === '[hidden]' && (cur.hidden === true || cur.attributes.has('hidden'))) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
   }
 
   appendChild(child: FakeElement): FakeElement {
@@ -131,13 +164,27 @@ class FakeElement {
     this.attributes.delete(name);
   }
 
+  getAttributeNames(): string[] {
+    return [...this.attributes.keys()];
+  }
+
   addEventListener(_type: string, _fn: unknown): void {}
   removeEventListener(_type: string, _fn: unknown): void {}
   querySelector(_sel: string): FakeElement | null {
     return null;
   }
-  querySelectorAll(_sel: string): FakeElement[] {
-    return [];
+  querySelectorAll(sel: string): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      for (const child of node.children) {
+        if (sel === '[role="dialog"]' && child.getAttribute('role') === 'dialog') {
+          out.push(child);
+        }
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
   }
   getBoundingClientRect(): {
     left: number;
@@ -192,7 +239,6 @@ class FakeElement {
       },
     );
   }
-  focus(): void {}
 }
 
 interface InstalledBrowserEnv {
@@ -267,7 +313,7 @@ afterEach(() => {
   activeEnv = null;
 });
 
-describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
+describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
   it('keeps pure sim createRun() default OFF (zero drift on sim layer)', () => {
     const simRun = createRun(42, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
@@ -281,12 +327,16 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
     expect('floorThemeMode' in simRun).toBe(false);
     expect('dedupeFloorEncounters' in simRun).toBe(false);
     expect('battleRewardMode' in simRun).toBe(false);
+    expect('relicSynergyMode' in simRun).toBe(false);
+    expect('eliteTrialMode' in simRun).toBe(false);
   });
 
-  it('resolves all 7 mature modes ON by default, turns all 7 OFF on ?legacy=1, and honors per-flag overrides & hash stripping', () => {
+  it('resolves all 9 mature modes ON by default, turns all 9 OFF on ?legacy=1, and honors per-flag overrides & hash stripping', () => {
     const defaultFlags = resolveBrowserRunModeFlags('');
     expect(defaultFlags.legacy).toBe(false);
     expect(defaultFlags.battleRewardMode).toBe(true);
+    expect(defaultFlags.relicSynergyMode).toBe(true);
+    expect(defaultFlags.eliteTrialMode).toBe(true);
     expect(buildBrowserRunModeLoadoutPatch(defaultFlags)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
@@ -295,44 +345,65 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       floorThemeMode: true,
       dedupeFloorEncounters: true,
       battleRewardMode: true,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
     });
 
     // Hash fragments & invalid boolean tokens never accidentally trigger legacy or opt-outs
-    const hashIgnored = resolveBrowserRunModeFlags('?seed=42&legacy=yes#legacy=1&trap=0&battleReward=0');
+    const hashIgnored = resolveBrowserRunModeFlags(
+      '?seed=42&legacy=yes#legacy=1&trap=0&battleReward=0&relicSynergy=0&eliteTrial=0',
+    );
     expect(hashIgnored.legacy).toBe(false);
     expect(hashIgnored.trapMode).toBe(true);
     expect(hashIgnored.battleRewardMode).toBe(true);
+    expect(hashIgnored.relicSynergyMode).toBe(true);
+    expect(hashIgnored.eliteTrialMode).toBe(true);
 
-    // ?legacy=1 / ?LEGACY=true disables all 7 mature modes cleanly (zero false keys emitted)
+    // ?legacy=1 / ?LEGACY=true disables all 9 mature modes cleanly (zero false keys emitted)
     const legacyFlags = resolveBrowserRunModeFlags('?LEGACY=1&seed=42');
     expect(legacyFlags.legacy).toBe(true);
     expect(legacyFlags.battleRewardMode).toBe(false);
+    expect(legacyFlags.relicSynergyMode).toBe(false);
+    expect(legacyFlags.eliteTrialMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(legacyFlags)).toEqual({});
 
-    // Individual opt-out on default URL (?trap=0&vault=false&dedupe=0&battleReward=0)
-    const partialOut = resolveBrowserRunModeFlags('?trap=0&vault=false&dedupe=0&battleReward=0');
+    // Individual opt-out on default URL (?trap=0&vault=false&dedupe=0&battleReward=0&relicSynergy=0&eliteTrial=0)
+    const partialOut = resolveBrowserRunModeFlags(
+      '?trap=0&vault=false&dedupe=0&battleReward=0&relicSynergy=0&eliteTrial=0',
+    );
     expect(partialOut.battleRewardMode).toBe(false);
+    expect(partialOut.relicSynergyMode).toBe(false);
+    expect(partialOut.eliteTrialMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(partialOut)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
       floorThemeMode: true,
     });
 
-    // Explicit ?battleReward=false / ?battleRewardMode=0 aliases also disable battleRewardMode
+    // Explicit ?battleReward=false / ?relicSynergy=false / ?eliteTrial=0 aliases disable individually
     const battleRewardFalse = resolveBrowserRunModeFlags('?battleReward=false');
     expect(battleRewardFalse.battleRewardMode).toBe(false);
     expect('battleRewardMode' in buildBrowserRunModeLoadoutPatch(battleRewardFalse)).toBe(false);
     const battleRewardModeZero = resolveBrowserRunModeFlags('?battleRewardMode=0');
     expect(battleRewardModeZero.battleRewardMode).toBe(false);
     expect('battleRewardMode' in buildBrowserRunModeLoadoutPatch(battleRewardModeZero)).toBe(false);
+    const synergyOff = resolveBrowserRunModeFlags('?synergy=0&trial=false');
+    expect(synergyOff.relicSynergyMode).toBe(false);
+    expect(synergyOff.eliteTrialMode).toBe(false);
+    expect('relicSynergyMode' in buildBrowserRunModeLoadoutPatch(synergyOff)).toBe(false);
+    expect('eliteTrialMode' in buildBrowserRunModeLoadoutPatch(synergyOff)).toBe(false);
 
-    // Individual opt-in on top of ?legacy=1 (?legacy=1&vault=1&floorTheme=true&battleReward=1)
-    const legacyOptIn = resolveBrowserRunModeFlags('?legacy=1&vault=1&floorTheme=true&battleReward=1');
+    // Individual opt-in on top of ?legacy=1
+    const legacyOptIn = resolveBrowserRunModeFlags(
+      '?legacy=1&vault=1&floorTheme=true&battleReward=1&relicSynergy=1&eliteTrial=true',
+    );
     expect(legacyOptIn.legacy).toBe(true);
     expect(buildBrowserRunModeLoadoutPatch(legacyOptIn)).toEqual({
       vaultMode: true,
       floorThemeMode: true,
       battleRewardMode: true,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
     });
 
     const legacyBattleRewardOnly = resolveBrowserRunModeFlags('?legacy=1&battleReward=1');
@@ -347,11 +418,15 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       trapMode: true,
       floorThemeMode: true,
       battleRewardMode: true,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
     });
     expect(restartFromLegacyResumed).toEqual({
       trapMode: true,
       floorThemeMode: true,
       battleRewardMode: true,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
     });
 
     const restartWithExplicitDisable = buildBrowserRunModeLoadoutPatch(partialOut, {
@@ -359,6 +434,8 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       vaultMode: true,
       dedupeFloorEncounters: true,
       battleRewardMode: true,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
     });
     expect(restartWithExplicitDisable).toEqual({
       shrineChoiceMode: true,
@@ -380,14 +457,18 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       floorThemeMode: true,
       dedupeFloorEncounters: true,
       battleRewardMode: true,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
     });
 
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.legacy).toBe(true);
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.battleRewardMode).toBe(false);
+    expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.relicSynergyMode).toBe(false);
+    expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.eliteTrialMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(BROWSER_PREVIEW_RUN_MODE_FLAGS)).toEqual({});
   });
 
-  it('boots ExploreScene on default URL with all 7 mature modes active (including battleRewardMode) and persists cleanly to storage', () => {
+  it('boots ExploreScene on default URL with all 9 mature modes active (including relicSynergyMode & eliteTrialMode) and persists cleanly to storage', () => {
     const storage = createMemoryStorage();
     activeEnv = installBrowserEnv('', storage);
 
@@ -398,6 +479,8 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       dispose(): void;
       runState: RunState | null;
       launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+      handleEliteTrialChoice(choice: 'accept' | 'leave'): void;
+      refreshViewModel(): void;
     };
     scene.create();
     try {
@@ -410,9 +493,13 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       expect(state.floorThemeMode).toBe(true);
       expect(state.dedupeFloorEncounters).toBe(true);
       expect(state.battleRewardMode).toBe(true);
-      // Real floor features generated
+      expect(state.relicSynergyMode).toBe(true);
+      expect(state.eliteTrialMode).toBe(true);
+      // Real floor features generated including Elite Trial Chamber
       expect(Array.isArray(state.dungeon.vaults)).toBe(true);
       expect(Array.isArray(state.dungeon.traps)).toBe(true);
+      expect(Array.isArray(state.dungeon.eliteTrials)).toBe(true);
+      expect(state.dungeon.eliteTrials!.length).toBeGreaterThanOrEqual(1);
       expect(state.floorTheme).toBeDefined();
 
       // Save & reload round-trip passes strict anti-tamper storage validation
@@ -424,7 +511,7 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
         expect(stateHash(loadRes.data.state)).toBe(stateHash(state));
       }
 
-      // Base-camp / hub launch keeps all 7 modes ON
+      // Base-camp / hub launch keeps all 9 modes ON
       scene.launchHubRun({ ensureMeta: false, seedOverride: 99 });
       expect(scene.runState?.shrineChoiceMode).toBe(true);
       expect(scene.runState?.sanctuaryMode).toBe(true);
@@ -433,12 +520,14 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       expect(scene.runState?.floorThemeMode).toBe(true);
       expect(scene.runState?.dedupeFloorEncounters).toBe(true);
       expect(scene.runState?.battleRewardMode).toBe(true);
+      expect(scene.runState?.relicSynergyMode).toBe(true);
+      expect(scene.runState?.eliteTrialMode).toBe(true);
     } finally {
       scene.dispose();
     }
   });
 
-  it('boots ExploreScene on default URL with existing MetaProgress (hub loadout path) with all 7 modes active', () => {
+  it('boots ExploreScene on default URL with existing MetaProgress (hub loadout path) with all 9 modes active', () => {
     const storage = createMemoryStorage();
     const meta = createDefaultMetaProgress(CONTENT_PACK);
     saveMetaProgress(meta, storage, undefined, { content: CONTENT_PACK });
@@ -461,6 +550,8 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       expect(state.floorThemeMode).toBe(true);
       expect(state.dedupeFloorEncounters).toBe(true);
       expect(state.battleRewardMode).toBe(true);
+      expect(state.relicSynergyMode).toBe(true);
+      expect(state.eliteTrialMode).toBe(true);
     } finally {
       scene.dispose();
     }
@@ -485,6 +576,8 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       expect('floorThemeMode' in state).toBe(false);
       expect('dedupeFloorEncounters' in state).toBe(false);
       expect('battleRewardMode' in state).toBe(false);
+      expect('relicSynergyMode' in state).toBe(false);
+      expect('eliteTrialMode' in state).toBe(false);
 
       const pureBaseline = createRun(42, {
         starterParty: [
@@ -502,9 +595,9 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
     }
   });
 
-  it('honors ?battleReward=0 opt-out even across restarts from prevState.battleRewardMode=true, and ?legacy=1&battleReward=1 opt-in', () => {
-    // 1. Explicit ?battleReward=0 turns battleRewardMode OFF on boot AND on restart from a saved run that had it ON
-    activeEnv = installBrowserEnv('?new=1&seed=42&battleReward=0');
+  it('honors ?battleReward=0 / ?relicSynergy=0 / ?eliteTrial=0 opt-outs across restarts and ?legacy=1 selective opt-ins', () => {
+    // 1. Explicit opt-outs turn each OFF on boot AND across restart from a saved run that had them ON
+    activeEnv = installBrowserEnv('?new=1&seed=42&battleReward=0&relicSynergy=0&eliteTrial=0');
     const optOutScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {
@@ -517,6 +610,8 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
     try {
       const state = optOutScene.runState!;
       expect('battleRewardMode' in state).toBe(false);
+      expect('relicSynergyMode' in state).toBe(false);
+      expect('eliteTrialMode' in state).toBe(false);
       expect(state.shrineChoiceMode).toBe(true);
       expect(state.sanctuaryMode).toBe(true);
       expect(state.vaultMode).toBe(true);
@@ -524,18 +619,24 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       expect(state.floorThemeMode).toBe(true);
       expect(state.dedupeFloorEncounters).toBe(true);
 
-      // Simulate resuming a run that had battleRewardMode: true, then restarting under ?battleReward=0
-      optOutScene.runState = { ...state, battleRewardMode: true };
+      optOutScene.runState = {
+        ...state,
+        battleRewardMode: true,
+        relicSynergyMode: true,
+        eliteTrialMode: true,
+      };
       optOutScene.launchHubRun({ ensureMeta: false, seedOverride: 43 });
       expect('battleRewardMode' in optOutScene.runState!).toBe(false);
+      expect('relicSynergyMode' in optOutScene.runState!).toBe(false);
+      expect('eliteTrialMode' in optOutScene.runState!).toBe(false);
       expect(optOutScene.runState!.trapMode).toBe(true);
     } finally {
       optOutScene.dispose();
     }
     activeEnv.restore();
 
-    // 2. ?legacy=1&battleReward=1 enables ONLY battleRewardMode and preserves it across restart
-    activeEnv = installBrowserEnv('?legacy=1&new=1&seed=42&battleReward=1');
+    // 2. ?legacy=1&relicSynergy=1&eliteTrial=1 enables ONLY those two modes and preserves across restart
+    activeEnv = installBrowserEnv('?legacy=1&new=1&seed=42&relicSynergy=1&eliteTrial=1');
     const optInScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {
@@ -547,7 +648,9 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
     optInScene.create();
     try {
       const state = optInScene.runState!;
-      expect(state.battleRewardMode).toBe(true);
+      expect(state.relicSynergyMode).toBe(true);
+      expect(state.eliteTrialMode).toBe(true);
+      expect('battleRewardMode' in state).toBe(false);
       expect('shrineChoiceMode' in state).toBe(false);
       expect('sanctuaryMode' in state).toBe(false);
       expect('vaultMode' in state).toBe(false);
@@ -556,10 +659,329 @@ describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
       expect('dedupeFloorEncounters' in state).toBe(false);
 
       optInScene.launchHubRun({ ensureMeta: false, seedOverride: 44 });
-      expect(optInScene.runState!.battleRewardMode).toBe(true);
+      expect(optInScene.runState!.relicSynergyMode).toBe(true);
+      expect(optInScene.runState!.eliteTrialMode).toBe(true);
       expect('trapMode' in optInScene.runState!).toBe(false);
     } finally {
       optInScene.dispose();
+    }
+  });
+
+  it('collectActiveRelicSynergies matches sim evaluateRelicSynergies across all 96 CONTENT_PACK relics, duplicates, and inactive relics', () => {
+    const sampleSlices = [
+      [],
+      [CONTENT_PACK.relics[0]!.id],
+      CONTENT_PACK.relics.slice(0, 6).map((r) => r.id),
+      CONTENT_PACK.relics.slice(10, 22).map((r) => r.id),
+      CONTENT_PACK.relics.map((r) => r.id),
+    ];
+
+    for (const ids of sampleSlices) {
+      const relics = ids.map((id, idx) => ({
+        id,
+        charges: 0,
+        maxCharges: null,
+        active: idx % 5 !== 4,
+        triggeredCount: 0,
+      }));
+      // Append duplicate active relic to confirm deduplication parity
+      if (ids.length > 0) {
+        relics.push({ id: ids[0]!, charges: 0, maxCharges: null, active: true, triggeredCount: 0 });
+      }
+      const simEval = evaluateRelicSynergies(relics, CONTENT_PACK);
+      const uiEval = collectActiveRelicSynergies(relics, CONTENT_PACK);
+      expect(uiEval).toEqual(simEval.activeTiers);
+    }
+  });
+
+  it('mounts eliteTrialAndSynergyOverlay cleanly: modal accept/leave, synergy HUD chips, prototype-key safety, and 0 listener/DOM leaks on destroy', () => {
+    activeEnv = installBrowserEnv('?new=1&seed=42');
+    const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const winObj = (globalThis as Record<string, unknown>)['window'] as Record<string, unknown>;
+    winObj['addEventListener'] = (type: string, fn: (...args: unknown[]) => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    };
+    winObj['removeEventListener'] = (type: string, fn: (...args: unknown[]) => void) => {
+      listeners.get(type)?.delete(fn);
+    };
+
+    const choices: EliteTrialChoice[] = [];
+    let blocked = false;
+    const ctrl = mountEliteTrialAndSynergyOverlay(activeEnv.host as unknown as HTMLElement, {
+      onChooseEliteTrial: (c) => choices.push(c),
+      isBlockedByOtherModal: () => blocked,
+    });
+
+    const baseRun = createRun(42, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
+    });
+
+    // Pick 3 relics sharing at least one synergy tag (e.g. 'corrode')
+    const corrodeRelics = CONTENT_PACK.relics
+      .filter((r) => r.synergyTags.includes('corrode'))
+      .slice(0, 3)
+      .map((r) => ({ id: r.id, charges: 0, maxCharges: null, active: true, triggeredCount: 0 }));
+    expect(corrodeRelics.length).toBe(3);
+
+    const syntheticTrial = {
+      id: 'trial_f1_0',
+      pos: { x: 1, y: 1 },
+      kind: 'ember_crucible' as const,
+      rewardKind: 'rare_relic' as const,
+      resolved: false,
+    };
+
+    const pendingState: RunState = {
+      ...baseRun,
+      phase: 'explore',
+      relics: corrodeRelics,
+      pendingEliteTrialId: syntheticTrial.id,
+      dungeon: {
+        ...baseRun.dungeon,
+        eliteTrials: [syntheticTrial],
+      },
+    };
+
+    ctrl.update(pendingState, CONTENT_PACK, false);
+    expect(ctrl.isEliteTrialOpen()).toBe(true);
+    expect(listeners.get('keydown')?.size ?? 0).toBe(1);
+
+    // Inspect mounted DOM nodes
+    const children = (activeEnv.host as unknown as { children: FakeElement[] }).children;
+    const backdrop = children.find((c) => c.className === 'nc-elite-trial-backdrop');
+    const synergyHost = children.find((c) => c.className === 'nc-relic-synergy-hud');
+    expect(backdrop?.getAttribute('data-elite-trial-modal')).toBe('open');
+    expect(synergyHost?.getAttribute('data-relic-synergy-hud')).toBe('active');
+    expect(synergyHost?.children.some((c) => c.getAttribute('data-synergy-tag') === 'corrode')).toBe(true);
+
+    // Dispatch [1] while blocked -> ignored; unblocked -> 'accept'; [Esc] -> 'leave'
+    const fireKey = (code: string, key: string, repeat = false): void => {
+      for (const fn of [...(listeners.get('keydown') ?? [])]) {
+        fn({
+          code,
+          key,
+          repeat,
+          preventDefault: () => {},
+          stopPropagation: () => {},
+        });
+      }
+    };
+    blocked = true;
+    fireKey('Digit1', '1');
+    expect(choices).toEqual([]);
+    blocked = false;
+    fireKey('Digit1', '1', true); // repeat ignored
+    expect(choices).toEqual([]);
+    fireKey('Digit1', '1');
+    fireKey('Escape', 'Escape');
+    expect(choices).toEqual(['accept', 'leave']);
+
+    // Prototype-key safety (malformed kind='toString', rewardKind='constructor')
+    const malformedState: RunState = {
+      ...pendingState,
+      dungeon: {
+        ...pendingState.dungeon,
+        eliteTrials: [
+          {
+            ...syntheticTrial,
+            id: 'trial_proto',
+            kind: 'toString' as unknown as 'iron_gauntlet',
+            rewardKind: 'constructor' as unknown as 'rare_relic',
+          },
+        ],
+      },
+      pendingEliteTrialId: 'trial_proto',
+    };
+    ctrl.update(malformedState, CONTENT_PACK, false);
+    expect(ctrl.isEliteTrialOpen()).toBe(true);
+
+    // Clearing pending trial detaches window keydown immediately
+    ctrl.update({ ...baseRun, relics: corrodeRelics, pendingEliteTrialId: undefined }, CONTENT_PACK, false);
+    expect(ctrl.isEliteTrialOpen()).toBe(false);
+    expect(listeners.get('keydown')?.size ?? 0).toBe(0);
+
+    // Terminal phase hides synergy HUD
+    ctrl.update({ ...baseRun, phase: 'gameover', relics: corrodeRelics }, CONTENT_PACK, false);
+    expect(synergyHost?.getAttribute('data-relic-synergy-hud')).toBe('empty');
+
+    // Destroy cleans up DOM nodes and leaves 0 listeners
+    ctrl.destroy();
+    expect(ctrl.isEliteTrialOpen()).toBe(false);
+    expect(listeners.get('keydown')?.size ?? 0).toBe(0);
+    expect(children.some((c) => c.className === 'nc-elite-trial-backdrop')).toBe(false);
+    expect(children.some((c) => c.className === 'nc-relic-synergy-hud')).toBe(false);
+  });
+
+  it('closes RedTeam P0/P1/P2 audit defects: backdrop.hidden contract, Enter on leaveBtn, modifier/IME guards, focus trap & NaN/null safety', () => {
+    activeEnv = installBrowserEnv('?new=1&seed=42');
+    const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const winObj = (globalThis as Record<string, unknown>)['window'] as Record<string, unknown>;
+    const docObj = (globalThis as Record<string, unknown>)['document'] as Record<string, unknown>;
+    winObj['addEventListener'] = (type: string, fn: (...args: unknown[]) => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    };
+    winObj['removeEventListener'] = (type: string, fn: (...args: unknown[]) => void) => {
+      listeners.get(type)?.delete(fn);
+    };
+
+    const priorTrigger = new FakeElement('button');
+    activeEnv.host.appendChild(priorTrigger);
+    priorTrigger.focus();
+    expect(docObj['activeElement']).toBe(priorTrigger);
+
+    const choices: EliteTrialChoice[] = [];
+    const ctrl = mountEliteTrialAndSynergyOverlay(activeEnv.host as unknown as HTMLElement, {
+      onChooseEliteTrial: (c) => choices.push(c),
+    });
+
+    const hostChildren = (activeEnv.host as unknown as { children: FakeElement[] }).children;
+    const backdrop = hostChildren.find((c) => c.className === 'nc-elite-trial-backdrop')!;
+    expect(backdrop).toBeDefined();
+
+    // [P0] Closed dialog MUST have hidden = true so BaseCamp/Altar/Shrine/Sanctuary/Vault/Settlement
+    // querySelectorAll('[role="dialog"]') scans see 0 visible higher dialogs!
+    expect(backdrop.hidden).toBe(true);
+    const visibleDialogsOnMount = activeEnv.host
+      .querySelectorAll('[role="dialog"]')
+      .filter((dlg) => !dlg.hidden && dlg.closest('[hidden]') === null);
+    expect(visibleDialogsOnMount).toEqual([]);
+
+    const baseRun = createRun(42, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
+    });
+    const trialNode = {
+      id: 'trial_f1_0',
+      pos: { x: 2, y: 2 },
+      kind: 'iron_gauntlet' as const,
+      rewardKind: 'high_bond_sigil' as const,
+      resolved: false,
+    };
+    const pendingState: RunState = {
+      ...baseRun,
+      floor: Number.NaN, // [P2] malformed floor must degrade to 第 1 层, never 第 NaN 层
+      phase: 'explore',
+      pendingEliteTrialId: trialNode.id,
+      dungeon: {
+        ...baseRun.dungeon,
+        eliteTrials: [trialNode],
+      },
+    };
+
+    // [P2] null content must never throw
+    ctrl.update(pendingState, null as unknown as undefined, false);
+    expect(backdrop.hidden).toBe(false);
+    const card = backdrop.children[0]!;
+    const kicker = card.children[0]!;
+    const actions = card.children[4]!;
+    const acceptBtn = actions.children[0]!;
+    const leaveBtn = actions.children[1]!;
+
+    // [P2] floor NaN sanitized
+    expect(kicker.textContent).toContain('第 1 层');
+    expect(kicker.textContent).not.toContain('NaN');
+
+    // [P1] Opening dialog moves focus to acceptBtn
+    expect(docObj['activeElement']).toBe(acceptBtn);
+
+    let immediateStopped = 0;
+    let prevented = 0;
+    const fireKey = (opts: Record<string, unknown>): void => {
+      for (const fn of [...(listeners.get('keydown') ?? [])]) {
+        fn({
+          code: '',
+          key: '',
+          repeat: false,
+          defaultPrevented: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          isComposing: false,
+          target: docObj['activeElement'],
+          preventDefault: () => {
+            prevented += 1;
+          },
+          stopPropagation: () => {},
+          stopImmediatePropagation: () => {
+            immediateStopped += 1;
+          },
+          ...opts,
+        });
+      }
+    };
+
+    // [P1] Modifier keys, IME composition, and defaultPrevented must be ignored
+    fireKey({ code: 'KeyS', key: 's', ctrlKey: true });
+    fireKey({ code: 'Digit1', key: '1', ctrlKey: true });
+    fireKey({ code: 'Digit2', key: '2', altKey: true });
+    fireKey({ code: 'Digit1', key: '1', metaKey: true });
+    fireKey({ code: 'Digit1', key: '1', defaultPrevented: true });
+    fireKey({ code: 'Digit1', key: '1', isComposing: true });
+    fireKey({ code: 'Digit1', key: 'Process' });
+    expect(choices).toEqual([]);
+    expect(prevented).toBe(0);
+
+    // [P1] Tab traps focus strictly between acceptBtn and leaveBtn
+    fireKey({ code: 'Tab', key: 'Tab' });
+    expect(docObj['activeElement']).toBe(leaveBtn);
+    fireKey({ code: 'Tab', key: 'Tab' });
+    expect(docObj['activeElement']).toBe(acceptBtn);
+    fireKey({ code: 'Tab', key: 'Tab', shiftKey: true });
+    expect(docObj['activeElement']).toBe(leaveBtn);
+
+    // [P1] Enter / NumpadEnter while focused on leaveBtn MUST dispatch 'leave', NOT 'accept'!
+    fireKey({ code: 'Enter', key: 'Enter', target: leaveBtn });
+    fireKey({ code: 'NumpadEnter', key: 'Enter', target: leaveBtn });
+    expect(choices).toEqual(['leave', 'leave']);
+    expect(immediateStopped).toBeGreaterThanOrEqual(2);
+
+    // Enter while focused on acceptBtn dispatches 'accept'
+    acceptBtn.focus();
+    fireKey({ code: 'Enter', key: 'Enter', target: acceptBtn });
+    expect(choices).toEqual(['leave', 'leave', 'accept']);
+
+    // [P0 + P1] Closing dialog restores backdrop.hidden = true and returns focus to priorTrigger
+    ctrl.update({ ...baseRun, pendingEliteTrialId: undefined }, CONTENT_PACK, false);
+    expect(backdrop.hidden).toBe(true);
+    const visibleAfterClose = activeEnv.host
+      .querySelectorAll('[role="dialog"]')
+      .filter((dlg) => !dlg.hidden && dlg.closest('[hidden]') === null);
+    expect(visibleAfterClose).toEqual([]);
+    expect(docObj['activeElement']).toBe(priorTrigger);
+
+    ctrl.destroy();
+  });
+
+  it('keeps eliteTrialAndSynergyOverlay free of forbidden terms and deep src/sim/* imports', () => {
+    const filePath = path.resolve(process.cwd(), 'src/scenes/eliteTrialAndSynergyOverlay.ts');
+    const src = fs.readFileSync(filePath, 'utf8');
+    expect(src).not.toMatch(/from\s+['"][^'"]*sim\/(?!index['"])/);
+    const forbidden = [
+      '野兽',
+      '收服',
+      '驯兽',
+      '捕兽',
+      '精灵',
+      '捕获',
+      '捕捉',
+      '抓捕',
+      '图鉴',
+      '道馆',
+      '训练家',
+      '训练师',
+    ];
+    for (const term of forbidden) {
+      expect(src.includes(term), `unexpected forbidden term "${term}"`).toBe(false);
     }
   });
 });

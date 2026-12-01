@@ -1,0 +1,609 @@
+/**
+ * Standalone Accessible Blood-Pact Altar Choice Modal (血契古坛) for Nightcodex (夜谱).
+ *
+ * Strictly presentation-only:
+ * - Consumes immutable `AltarOfferModalView | null` snapshots; zero game logic or state mutation.
+ * - Renders two equal-height tactical options (`[1] 献血立契` vs `[2] 暂离保留`) plus
+ *   `[0]/[S]/[Esc]` footer leave button with live per-member HP sacrifice previews.
+ * - Uses flat string render signatures (zero serialization overhead), works headlessly even when
+ *   `globalThis.HTMLElement` is undefined, traps `Tab`/`Shift+Tab` and `Arrow*` in capture phase
+ *   (stopping immediate propagation on both wrapping and non-wrapping Tab), swallows repeat
+ *   shortcut events cleanly, and cleans up every DOM node & listener in `destroy()`.
+ */
+
+export type AltarModalKind = 'vitality_pact' | 'charge_pact' | 'sight_pact';
+
+export interface AltarOfferMemberCostPreview {
+  readonly name: string;
+  readonly currentHp: number;
+  readonly maxHp: number;
+  readonly hpLoss: number;
+  readonly hpAfter: number;
+}
+
+export interface AltarOfferModalView {
+  readonly altarId: string;
+  readonly floor: number;
+  readonly kind: AltarModalKind;
+  readonly hpCostPct: number;
+  readonly livingCount: number;
+  readonly totalHpSacrificed: number;
+  readonly anyClampedToOneHp: boolean;
+  readonly memberPreviews: readonly AltarOfferMemberCostPreview[];
+  readonly blessingHeadline: string;
+  readonly blessingDetail: string;
+  readonly fallbackNote?: string | null;
+}
+
+export interface AltarOfferModalCallbacks {
+  readonly onChoose: (choice: 'offer' | 'leave') => void;
+}
+
+export interface AltarOfferModalController {
+  readonly root: HTMLElement;
+  update(offer: AltarOfferModalView | null): void;
+  isOpen(): boolean;
+  destroy(): void;
+}
+
+interface FocusableLike {
+  focus?: () => void;
+  readonly isConnected?: boolean;
+}
+
+interface AltarKindMeta {
+  readonly title: string;
+  readonly tag: string;
+}
+
+const ALTAR_KIND_META: Readonly<Record<AltarModalKind, AltarKindMeta>> = {
+  vitality_pact: { title: '命脉血契', tag: '命脉增幅' },
+  charge_pact: { title: '灵势血契', tag: '灵势涌动' },
+  sight_pact: { title: '夜瞳血契', tag: '夜瞳破雾' },
+};
+
+const SIG_FIELD = '\u001f';
+const SIG_RECORD = '\u001e';
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLElement !== 'undefined') {
+    return value instanceof HTMLElement;
+  }
+  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) {
+    el.className = className;
+  }
+  if (text !== undefined) {
+    el.textContent = text;
+  }
+  return el;
+}
+
+function safeInt(value: number, min = 0): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  return Math.max(min, Math.round(value));
+}
+
+function buildOfferSignature(offer: AltarOfferModalView): string {
+  const parts: string[] = [
+    offer.altarId,
+    String(offer.floor),
+    offer.kind,
+    String(offer.hpCostPct),
+    String(offer.livingCount),
+    String(offer.totalHpSacrificed),
+    offer.anyClampedToOneHp ? '1' : '0',
+    offer.blessingHeadline,
+    offer.blessingDetail,
+    offer.fallbackNote ?? '',
+    String(offer.memberPreviews.length),
+  ];
+  for (let i = 0; i < offer.memberPreviews.length; i += 1) {
+    const m = offer.memberPreviews[i];
+    if (!m) {
+      continue;
+    }
+    parts.push(
+      `${m.name}${SIG_RECORD}${m.currentHp}${SIG_RECORD}${m.maxHp}${SIG_RECORD}${m.hpLoss}${SIG_RECORD}${m.hpAfter}`,
+    );
+  }
+  return parts.join(SIG_FIELD);
+}
+
+let nextAltarModalTitleId = 1;
+
+export function mountAltarOfferModal(
+  container: HTMLElement,
+  callbacks: AltarOfferModalCallbacks,
+): AltarOfferModalController {
+  let destroyed = false;
+  let openState = false;
+  let lastRenderSignature: string | null = null;
+  let optionListenerCleanups: (() => void)[] = [];
+  let currentOptionButtons: HTMLButtonElement[] = [];
+  let previouslyFocused: FocusableLike | null = null;
+
+  const restoreFocus = (): void => {
+    const target = previouslyFocused;
+    previouslyFocused = null;
+    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
+      target.focus?.();
+    }
+  };
+
+  const clearOptionListeners = (): void => {
+    for (const cleanup of optionListenerCleanups) {
+      cleanup();
+    }
+    optionListenerCleanups = [];
+    currentOptionButtons = [];
+  };
+
+  const getModalFocusables = (): readonly HTMLButtonElement[] => {
+    const out: HTMLButtonElement[] = [];
+    for (const btn of currentOptionButtons) {
+      if (!btn.disabled && !btn.hidden) {
+        out.push(btn);
+      }
+    }
+    if (!leaveBtn.disabled && !leaveBtn.hidden) {
+      out.push(leaveBtn);
+    }
+    return out;
+  };
+
+  const backdrop = createEl('div', 'nc-altar-backdrop');
+  backdrop.hidden = true;
+
+  const titleId = `nc-altar-title-${nextAltarModalTitleId++}`;
+  const dialog = createEl('section', 'nc-altar-card nc-panel-frame');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', titleId);
+  dialog.tabIndex = -1;
+
+  const eyebrowEl = createEl('span', 'nc-altar-eyebrow', '❖ 血契古坛 · 以血换赐');
+  const titleEl = createEl('h2', 'nc-altar-title', '血契古坛');
+  titleEl.id = titleId;
+  const subtitleEl = createEl(
+    'p',
+    'nc-altar-subtitle',
+    '古老血契石坛残印犹温，献出存活全队部分气血即可换取本局强力赐福，或暂离古坛保留未启。',
+  );
+  const metaEl = createEl('p', 'nc-altar-meta nc-num', '');
+
+  dialog.appendChild(eyebrowEl);
+  dialog.appendChild(titleEl);
+  dialog.appendChild(subtitleEl);
+  dialog.appendChild(metaEl);
+
+  const optionsWrap = createEl('div', 'nc-altar-options');
+  dialog.appendChild(optionsWrap);
+
+  const leaveBtn = createEl(
+    'button',
+    'nc-btn nc-altar-leave-btn',
+    '[0] / [S] / [Esc] 暂离古坛（保留未启，稍后可回）',
+  );
+  leaveBtn.type = 'button';
+  dialog.appendChild(leaveBtn);
+
+  backdrop.appendChild(dialog);
+
+  const invokeChoice = (choice: 'offer' | 'leave'): void => {
+    if (destroyed || !openState) {
+      return;
+    }
+    callbacks.onChoose(choice);
+  };
+
+  const onLeaveClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
+    leaveBtn.blur();
+    invokeChoice('leave');
+  };
+
+  function isEditableEventTarget(target: EventTarget | null): boolean {
+    if (target === null || typeof target !== 'object') {
+      return false;
+    }
+    const el = target as { tagName?: string; isContentEditable?: boolean };
+    if (el.isContentEditable === true) {
+      return true;
+    }
+    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  function hasHigherOpenDialog(): boolean {
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && typeof (active as Element).closest === 'function') {
+      const activeDialog = (active as Element).closest('[role="dialog"]');
+      if (activeDialog !== null && activeDialog !== dialog) {
+        return true;
+      }
+    }
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      let seenSelf = false;
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg) {
+          continue;
+        }
+        if (dlg === dialog) {
+          seenSelf = true;
+          continue;
+        }
+        if (!seenSelf) {
+          continue;
+        }
+        const hiddenAncestor =
+          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+        if (!dlg.hidden && hiddenAncestor === null) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (!openState || destroyed || event.defaultPrevented) {
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing === true) {
+      return;
+    }
+    if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
+      return;
+    }
+
+    const code = event.code ?? '';
+    const key = event.key ?? '';
+
+    if (key === 'Tab' || code === 'Tab') {
+      // Stop propagation on BOTH wrapping and non-wrapping Tab so battle/stage listeners never intercept it.
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const focusables = getModalFocusables();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus?.();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        return;
+      }
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const activeIndex = focusables.indexOf(active as HTMLButtonElement);
+      const insideModal = activeIndex >= 0 || active === dialog;
+      if (event.shiftKey) {
+        if (!insideModal || active === first || active === dialog) {
+          event.preventDefault();
+          last.focus?.();
+        }
+      } else if (!insideModal || active === last) {
+        event.preventDefault();
+        first.focus?.();
+      }
+      return;
+    }
+
+    if (
+      code === 'ArrowLeft' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowDown' ||
+      key === 'ArrowLeft' ||
+      key === 'ArrowUp' ||
+      key === 'ArrowRight' ||
+      key === 'ArrowDown'
+    ) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const focusables = getModalFocusables();
+      if (focusables.length === 0) {
+        return;
+      }
+      const delta =
+        code === 'ArrowLeft' || code === 'ArrowUp' || key === 'ArrowLeft' || key === 'ArrowUp'
+          ? -1
+          : 1;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const curIdx = focusables.indexOf(active as HTMLButtonElement);
+      const nextIdx =
+        curIdx === -1 ? 0 : (curIdx + delta + focusables.length) % focusables.length;
+      focusables[nextIdx]?.focus?.();
+      return;
+    }
+
+    if (code === 'Digit1' || code === 'Numpad1' || key === '1') {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('offer');
+      }
+      return;
+    }
+
+    if (
+      code === 'Digit2' ||
+      code === 'Numpad2' ||
+      key === '2' ||
+      code === 'Digit0' ||
+      code === 'Numpad0' ||
+      key === '0' ||
+      code === 'KeyS' ||
+      key === 's' ||
+      key === 'S' ||
+      code === 'Escape' ||
+      key === 'Escape'
+    ) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('leave');
+      }
+    }
+  };
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
+
+  leaveBtn.addEventListener('click', onLeaveClick);
+  container.appendChild(backdrop);
+
+  function bindOptionClick(btn: HTMLButtonElement, choice: 'offer' | 'leave'): void {
+    const handleClick = (): void => {
+      if (destroyed || !openState) {
+        return;
+      }
+      btn.blur();
+      invokeChoice(choice);
+    };
+    btn.addEventListener('click', handleClick);
+    optionListenerCleanups.push(() => {
+      btn.removeEventListener('click', handleClick);
+    });
+  }
+
+  function buildOfferCard(offer: AltarOfferModalView, kindMeta: AltarKindMeta): HTMLButtonElement {
+    const btn = createEl('button', 'nc-altar-option nc-altar-option--offer');
+    btn.type = 'button';
+    btn.dataset.choice = 'offer';
+
+    const head = createEl('div', 'nc-altar-option-head');
+    head.appendChild(createEl('span', 'nc-altar-option-key nc-num', '[1]'));
+    head.appendChild(createEl('span', 'nc-altar-option-tag', kindMeta.tag));
+    btn.appendChild(head);
+
+    btn.appendChild(createEl('div', 'nc-altar-option-name', `献血立契 · ${kindMeta.title}`));
+
+    const upsideBox = createEl('div', 'nc-altar-upside');
+    upsideBox.appendChild(
+      createEl('span', 'nc-altar-section-label nc-altar-section-label--upside', '▲ 契约赐福'),
+    );
+    upsideBox.appendChild(
+      createEl('p', 'nc-altar-blessing-headline', offer.blessingHeadline),
+    );
+    upsideBox.appendChild(
+      createEl('p', 'nc-altar-blessing-detail', offer.blessingDetail),
+    );
+    const trimmedFallback =
+      typeof offer.fallbackNote === 'string' ? offer.fallbackNote.trim() : '';
+    if (trimmedFallback.length > 0) {
+      upsideBox.appendChild(createEl('p', 'nc-altar-fallback-note', trimmedFallback));
+    }
+    btn.appendChild(upsideBox);
+
+    const safeLiving = safeInt(offer.livingCount, 0);
+    const safePct = safeInt(offer.hpCostPct, 0);
+    const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
+
+    const downsideBox = createEl('div', 'nc-altar-downside');
+    downsideBox.appendChild(
+      createEl('span', 'nc-altar-section-label nc-altar-section-label--downside', '▼ 血祭代价'),
+    );
+    const clampSuffix = offer.anyClampedToOneHp ? '；已有夜兽触发 1 气血保底。' : '。';
+    downsideBox.appendChild(
+      createEl(
+        'p',
+        'nc-altar-cost-summary',
+        `全队存活 ${safeLiving} 兽各献最大气血 ${safePct}%（共损 ${safeTotalSacrificed} 气血，保底留 1 气血不致死）${clampSuffix}`,
+      ),
+    );
+
+    if (offer.memberPreviews.length > 0) {
+      const stripParts: string[] = [];
+      const tooltipParts: string[] = [];
+      for (let i = 0; i < offer.memberPreviews.length; i += 1) {
+        const member = offer.memberPreviews[i];
+        if (!member) {
+          continue;
+        }
+        const curHp = safeInt(member.currentHp, 0);
+        const maxHp = safeInt(member.maxHp, 1);
+        const loss = safeInt(member.hpLoss, 0);
+        const afterHp = safeInt(member.hpAfter, 0);
+        const desiredLoss = Math.max(1, Math.floor((maxHp * safePct) / 100));
+        const clampTag =
+          afterHp === 1 && curHp > 0 && (curHp === 1 || desiredLoss >= curHp) ? '(保底)' : '';
+        stripParts.push(`${member.name} ${curHp}→${afterHp}${clampTag}`);
+        tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}（-${loss}）`);
+      }
+      if (stripParts.length > 0) {
+        const stripEl = createEl('p', 'nc-altar-member-strip nc-num', stripParts.join(' · '));
+        stripEl.title = tooltipParts.join('；');
+        downsideBox.appendChild(stripEl);
+      }
+    }
+    btn.appendChild(downsideBox);
+
+    btn.appendChild(createEl('div', 'nc-altar-cta nc-num', '按 [1] 或点击献血立契'));
+    bindOptionClick(btn, 'offer');
+    return btn;
+  }
+
+  function buildLeaveCard(): HTMLButtonElement {
+    const btn = createEl('button', 'nc-altar-option nc-altar-option--leave');
+    btn.type = 'button';
+    btn.dataset.choice = 'leave';
+
+    const head = createEl('div', 'nc-altar-option-head');
+    head.appendChild(createEl('span', 'nc-altar-option-key nc-num', '[2]'));
+    head.appendChild(createEl('span', 'nc-altar-option-tag', '稳妥留存'));
+    btn.appendChild(head);
+
+    btn.appendChild(createEl('div', 'nc-altar-option-name', '暂离保留'));
+
+    const upsideBox = createEl('div', 'nc-altar-upside nc-altar-upside--leave');
+    upsideBox.appendChild(
+      createEl('span', 'nc-altar-section-label nc-altar-section-label--upside', '▲ 稳妥前行'),
+    );
+    upsideBox.appendChild(
+      createEl('p', 'nc-altar-blessing-detail', '不消耗气血，保持当前队列状态继续探图。'),
+    );
+    btn.appendChild(upsideBox);
+
+    const downsideBox = createEl('div', 'nc-altar-downside nc-altar-downside--leave');
+    downsideBox.appendChild(
+      createEl('span', 'nc-altar-section-label nc-altar-section-label--tradeoff', '▼ 权衡'),
+    );
+    downsideBox.appendChild(
+      createEl(
+        'p',
+        'nc-altar-cost-summary',
+        '暂不启封本座血契古坛，稍后重返此格可按 [E] 再次抉择。',
+      ),
+    );
+    downsideBox.appendChild(
+      createEl(
+        'p',
+        'nc-altar-leave-note',
+        '当前存活全员气血保持不变，可先探图补血或整备后再折返立契。',
+      ),
+    );
+    btn.appendChild(downsideBox);
+
+    btn.appendChild(createEl('div', 'nc-altar-cta nc-num', '按 [2] 或点击暂离保留'));
+    bindOptionClick(btn, 'leave');
+    return btn;
+  }
+
+  function update(offer: AltarOfferModalView | null): void {
+    if (destroyed) {
+      return;
+    }
+    const wasOpen = openState;
+    if (offer === null) {
+      if (openState || lastRenderSignature !== null) {
+        clearOptionListeners();
+        optionsWrap.replaceChildren();
+      }
+      openState = false;
+      backdrop.hidden = true;
+      lastRenderSignature = null;
+      if (wasOpen) {
+        restoreFocus();
+      }
+      return;
+    }
+
+    const signature = buildOfferSignature(offer);
+
+    if (!wasOpen && typeof document !== 'undefined') {
+      const active: unknown = document.activeElement;
+      previouslyFocused = isFocusableLike(active) ? active : null;
+    }
+
+    openState = true;
+    backdrop.hidden = false;
+
+    if (signature === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = signature;
+
+    const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
+    const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
+    const hadFocusOnLeave = activeBeforeRender === leaveBtn;
+
+    const kindMeta = ALTAR_KIND_META[offer.kind] ?? ALTAR_KIND_META.vitality_pact;
+    const safeFloor = safeInt(offer.floor, 1);
+    const safePct = safeInt(offer.hpCostPct, 0);
+    const safeLiving = safeInt(offer.livingCount, 0);
+    const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
+    const clampMeta = offer.anyClampedToOneHp ? ' · 含保底留 1 血' : '';
+
+    titleEl.textContent = `第 ${safeFloor} 层 · 血契古坛（${kindMeta.title}）`;
+    metaEl.textContent = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血${clampMeta}`;
+
+    clearOptionListeners();
+    optionsWrap.replaceChildren();
+
+    const offerBtn = buildOfferCard(offer, kindMeta);
+    const leaveCardBtn = buildLeaveCard();
+    currentOptionButtons = [offerBtn, leaveCardBtn];
+    optionsWrap.appendChild(offerBtn);
+    optionsWrap.appendChild(leaveCardBtn);
+
+    if (!wasOpen) {
+      (currentOptionButtons[0] ?? leaveBtn).focus?.();
+    } else if (!hadFocusOnLeave) {
+      const clampedIdx =
+        prevFocusedIdx >= 0
+          ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
+          : 0;
+      (currentOptionButtons[clampedIdx] ?? leaveBtn).focus?.();
+    }
+  }
+
+  function isOpen(): boolean {
+    return openState && !destroyed;
+  }
+
+  function destroy(): void {
+    if (destroyed) {
+      return;
+    }
+    const wasOpen = openState;
+    destroyed = true;
+    openState = false;
+    lastRenderSignature = null;
+    clearOptionListeners();
+    leaveBtn.removeEventListener('click', onLeaveClick);
+    if (hasWindowListeners && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    }
+    backdrop.remove();
+    if (wasOpen) {
+      restoreFocus();
+    }
+  }
+
+  return { root: backdrop, update, isOpen, destroy };
+}

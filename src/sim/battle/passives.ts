@@ -45,6 +45,7 @@ export interface PassiveExecutionState {
   readonly brokenEnemyUids?: Set<string>;
   readonly enemyAdvantageHitsByUid?: Map<string, number>;
   readonly bossHpFloor?: BossHpFloor;
+  readonly relicSynergyMode?: boolean;
 }
 
 export interface TriggerPassiveParams {
@@ -262,7 +263,12 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       }
     }
 
-    const passiveRelicProfile = computeRelicCombatProfile(cur.relics, undefined, params.content);
+    const passiveRelicProfile = computeRelicCombatProfile(
+      cur.relics,
+      undefined,
+      params.content,
+      cur.relicSynergyMode,
+    );
     const passiveAttackerMod =
       params.ownerSide === 'player'
         ? resolveAttackerRelicModifiers(
@@ -271,6 +277,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             skillDef.element,
             params.content,
             cur.triggeredOnceKeys,
+            cur.relicSynergyMode,
           )
         : undefined;
 
@@ -347,6 +354,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
               ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
               : {}),
             ...(cur.bossHpFloor !== undefined ? { bossHpFloor: cur.bossHpFloor } : {}),
+            ...(cur.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
           },
           attackerSide: params.ownerSide,
           attackerIndex: params.ownerIndex,

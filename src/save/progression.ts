@@ -1115,6 +1115,8 @@ export interface HubRunLoadoutOptions {
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
   readonly battleRewardMode?: boolean;
+  readonly relicSynergyMode?: boolean;
+  readonly eliteTrialMode?: boolean;
   readonly rollStarterAffixes?: boolean;
 }
 
@@ -1176,6 +1178,8 @@ export function buildHubRunLoadout(
     ...(options?.floorThemeMode === true ? { floorThemeMode: true } : {}),
     ...(options?.dedupeFloorEncounters === true ? { dedupeFloorEncounters: true } : {}),
     ...(options?.battleRewardMode === true ? { battleRewardMode: true } : {}),
+    ...(options?.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
+    ...(options?.eliteTrialMode === true ? { eliteTrialMode: true } : {}),
   };
 }
 

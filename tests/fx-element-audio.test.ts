@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AUDIO_GAIN_DEFAULTS,
   CombatBurstLimiter,
@@ -2093,16 +2093,19 @@ describe('5. Fault rollback, lifecycle guards, OfflineAudioContext, and dispose(
     expect(ambienceGain.gain.evaluateAt(17.5)).toBeCloseTo(base, 6);
 
     // 6. Out-of-order delayed overlaps during an active duck preserve continuity on the live prefix
+    //    AND preserve the later overlapping 20.8..21.8 fire-crit trough/recovery tail ([P1-5])
     mockCtx.advanceTime(4.0); // t = 20.0
     expect(audio.playCue('boss-gong')).toBe(true); // 20.0..21.0
-    expect(audio.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.8 })).toBe(true); // splices at 20.8
+    expect(audio.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.8 })).toBe(true); // splices at 20.8 (trough 21.0, recovery 21.8)
     const expectedAt20_4 = ambienceGain.gain.evaluateAt(20.4);
     expect(expectedAt20_4).toBeCloseTo(deepDuck + (base - deepDuck) * (0.2 / 0.8), 6);
     expect(audio.playElementalCombatSfx({ element: 'metal', isCrit: true, delaySec: 0.4 })).toBe(true); // splices earlier at 20.4
     expect(ambienceGain.gain.evaluateAt(20.4 - 1e-4)).toBeCloseTo(expectedAt20_4, 3);
     expect(ambienceGain.gain.evaluateAt(20.4)).toBeCloseTo(expectedAt20_4, 6);
     expect(ambienceGain.gain.evaluateAt(20.6)).toBeCloseTo(expectedAt20_4, 6); // < 0.18, so holds floor without rising
-    expect(ambienceGain.gain.evaluateAt(21.4)).toBeCloseTo(base, 6);
+    expect(ambienceGain.gain.evaluateAt(21.0)).toBeCloseTo(expectedAt20_4, 6); // holds floor through later fire-crit trough
+    expect(ambienceGain.gain.evaluateAt(21.4)).toBeLessThan(base - 0.04); // does not erase fire-crit recovery tail
+    expect(ambienceGain.gain.evaluateAt(21.8)).toBeCloseTo(base, 6);
 
     audio.dispose();
   });
@@ -3734,5 +3737,311 @@ describe('9. Audit 289ff54a audio fixes (post-stagger limiter, cross-cue symmetr
     // Combined peak across gong + delayed level-up stays cleanly within headroom
     expect(measureSummedPeakIntoBus(lateCtx, [lateGong.snapshot, lateLevel.snapshot])).toBeLessThan(0.55);
     lateAudio.dispose();
+  });
+});
+
+describe('10. 5-category audit audio fixes ([P1-5] shallower future duck preservation, [P1-6] intrinsic AudioParam init, [P2-2] unit-swap anti-stacking)', () => {
+  it('[P1-5] preserves later shallower scheduled duck troughs and recovery tails when a deeper duck fires mid-trough (standard & Safari fallback)', () => {
+    const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+    const deepDuck = base * 0.5; // 0.125
+
+    for (const omitCancelAndHold of [false, true]) {
+      // Case 1: Beat-0 deep duck at t=1.0 (trough 0.125 at 1.2), Beat-2 shallower crit duck at t=1.6
+      // (trough 0.18 at 1.8, recovery to 0.25 at 2.6), then second deep cue at t=1.2 (gain=0.125 < 0.18).
+      const ctx1 = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 1.0,
+        omitCancelAndHold,
+      });
+      const audio1 = new NightcodexAudio({ createContext: () => ctx1.asAudioContext() });
+      expect(audio1.unlock()).toBe(true);
+      const { ambienceGain: amb1 } = ctx1.getBusNodes();
+
+      expect(audio1.playCue('boss-gong')).toBe(true);
+      expect(
+        audio1.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.6 }),
+      ).toBe(true);
+      expect(amb1.gain.evaluateAt(1.2)).toBeCloseTo(deepDuck, 6);
+      expect(amb1.gain.evaluateAt(1.8)).toBeCloseTo(base * 0.72, 6);
+      expect(amb1.gain.evaluateAt(2.6)).toBeCloseTo(base, 6);
+
+      ctx1.advanceTime(0.2); // t = 1.2 (mid-trough, gain = 0.125)
+      expect(audio1.playCue('unit-defeat')).toBe(true);
+
+      // Must keep -6dB floor across Beat-2 trough (1.8s) and preserve Beat-2 recovery tail through 2.6s
+      expect(amb1.gain.evaluateAt(1.2), `case1 omit=${omitCancelAndHold} t=1.2`).toBeCloseTo(deepDuck, 6);
+      expect(amb1.gain.evaluateAt(1.4), `case1 omit=${omitCancelAndHold} t=1.4`).toBeCloseTo(deepDuck, 6);
+      expect(amb1.gain.evaluateAt(1.8), `case1 omit=${omitCancelAndHold} t=1.8`).toBeCloseTo(deepDuck, 6);
+      expect(amb1.gain.evaluateAt(2.2), `case1 omit=${omitCancelAndHold} t=2.2`).toBeLessThan(base - 0.05);
+      expect(amb1.gain.evaluateAt(2.6), `case1 omit=${omitCancelAndHold} t=2.6`).toBeCloseTo(base, 6);
+
+      // Verify piecewise-linear continuity (zero step clicks) across 1.0..2.7
+      const dt = 0.005;
+      let prev1 = amb1.gain.evaluateAt(1.0);
+      for (let t = 1.0 + dt; t <= 2.7 + 1e-9; t += dt) {
+        const cur = amb1.gain.evaluateAt(t);
+        expect(Math.abs(cur - prev1), `case1 continuity omit=${omitCancelAndHold} t=${t}`).toBeLessThanOrEqual(
+          0.75 * dt + 1e-6,
+        );
+        prev1 = cur;
+      }
+      audio1.dispose();
+
+      // Case 2: Beat-2 shallower crit scheduled at delaySec=0.4 (1.4..1.6 flat plateau at 0.15625, recovery at 2.4),
+      // then deep cue fires at t=1.2 (gain=0.125 < 0.15625).
+      const ctx2 = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 1.0,
+        omitCancelAndHold,
+      });
+      const audio2 = new NightcodexAudio({ createContext: () => ctx2.asAudioContext() });
+      expect(audio2.unlock()).toBe(true);
+      const { ambienceGain: amb2 } = ctx2.getBusNodes();
+
+      expect(audio2.playCue('boss-gong')).toBe(true);
+      expect(
+        audio2.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.4 }),
+      ).toBe(true);
+      ctx2.advanceTime(0.2); // t = 1.2
+      expect(audio2.playCue('unit-defeat')).toBe(true);
+
+      expect(amb2.gain.evaluateAt(1.6), `case2 omit=${omitCancelAndHold} t=1.6`).toBeCloseTo(deepDuck, 6);
+      expect(amb2.gain.evaluateAt(2.2), `case2 omit=${omitCancelAndHold} t=2.2`).toBeLessThan(base - 0.02);
+      expect(amb2.gain.evaluateAt(2.4), `case2 omit=${omitCancelAndHold} t=2.4`).toBeCloseTo(base, 6);
+      audio2.dispose();
+
+      // Case 3: Future-scheduled deep duck at delaySec=0.25 (t=1.25, gain=0.1328125 < 0.18) while Beat-2 crit at 1.6..2.6 is pending
+      const ctx3 = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 1.0,
+        omitCancelAndHold,
+      });
+      const audio3 = new NightcodexAudio({ createContext: () => ctx3.asAudioContext() });
+      expect(audio3.unlock()).toBe(true);
+      const { ambienceGain: amb3 } = ctx3.getBusNodes();
+
+      expect(audio3.playCue('boss-gong')).toBe(true);
+      expect(
+        audio3.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.6 }),
+      ).toBe(true);
+      expect(audio3.playCue('unit-defeat', { delaySec: 0.25 })).toBe(true);
+
+      expect(amb3.gain.evaluateAt(1.8), `case3 omit=${omitCancelAndHold} t=1.8`).toBeCloseTo(deepDuck, 6);
+      expect(amb3.gain.evaluateAt(2.25), `case3 omit=${omitCancelAndHold} t=2.25`).toBeLessThan(base - 0.04);
+      expect(amb3.gain.evaluateAt(2.6), `case3 omit=${omitCancelAndHold} t=2.6`).toBeCloseTo(base, 6);
+      audio3.dispose();
+    }
+  });
+
+  it('[P1-6] initializes intrinsic AudioParam.value before setParamValue in startAmbience, playBossGong, and playAmbienceGuqinHarmonic', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+      // 1. startAmbience at currentTime = 2.0: pre-start intrinsic values (t = 0) must match scheduled start values
+      const ambCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const ambAudio = new NightcodexAudio({ createContext: () => ambCtx.asAudioContext() });
+      expect(ambAudio.unlock()).toBe(true);
+      const { ambienceGain } = ambCtx.getBusNodes();
+
+      const gainsBeforeAmb = ambCtx.gains.length;
+      const filtersBeforeAmb = ambCtx.biquadFilters.length;
+      const oscsBeforeAmb = ambCtx.oscillators.length;
+      expect(ambAudio.startAmbience('normal')).toBe(true);
+
+      const bedFilter = requireDefined(ambCtx.biquadFilters[filtersBeforeAmb], 'ambience bedFilter');
+      const lfo = requireDefined(ambCtx.oscillators[oscsBeforeAmb], 'ambience lfo');
+      const ambGains = ambCtx.gains.slice(gainsBeforeAmb);
+      const lfoGain = requireDefined(
+        ambGains.find((g) => g.activeConnections.has(bedFilter.frequency)),
+        'ambience lfoGain',
+      );
+      const bedGain = requireDefined(
+        ambGains.find((g) => g.activeConnections.has(ambienceGain)),
+        'ambience bedGain',
+      );
+
+      expect(bedFilter.frequency.evaluateAt(0), 'startAmbience filter.frequency intrinsic').toBeCloseTo(300, 6);
+      expect(bedFilter.Q.evaluateAt(0), 'startAmbience filter.Q intrinsic').toBeCloseTo(1.4, 6);
+      expect(lfo.frequency.evaluateAt(0), 'startAmbience lfo.frequency intrinsic').toBeCloseTo(1 / 14, 8);
+      expect(lfoGain.gain.evaluateAt(0), 'startAmbience lfoGain.gain intrinsic').toBeCloseTo(120, 6);
+      expect(bedGain.gain.evaluateAt(0), 'startAmbience bedGain.gain intrinsic').toBeCloseTo(0.0001, 6);
+
+      // 2. playAmbienceGuqinHarmonic across multiple timer cycles: verify pre-start intrinsic values at t = 0
+      for (let cycle = 0; cycle < 3; cycle++) {
+        const gBefore = ambCtx.gains.length;
+        const fBefore = ambCtx.biquadFilters.length;
+        const oBefore = ambCtx.oscillators.length;
+        vi.advanceTimersToNextTimer();
+
+        const lp = requireDefined(ambCtx.biquadFilters[fBefore], `guqin[${cycle}] lp`);
+        const guqinOscs = ambCtx.oscillators.slice(oBefore);
+        const guqinGains = ambCtx.gains.slice(gBefore);
+        expect(guqinOscs).toHaveLength(2);
+        expect(guqinGains).toHaveLength(2);
+
+        const fund = requireDefined(guqinOscs[0], `guqin[${cycle}] fund`);
+        const harm = requireDefined(guqinOscs[1], `guqin[${cycle}] harm`);
+        const fundGain = requireDefined(guqinGains[0], `guqin[${cycle}] fundGain`);
+        const harmGain = requireDefined(guqinGains[1], `guqin[${cycle}] harmGain`);
+        const scheduledFreq = fund.frequency.evaluateAt(ambCtx.currentTime);
+
+        expect(lp.frequency.evaluateAt(0), `guqin[${cycle}] lp.frequency intrinsic`).toBeCloseTo(1800, 6);
+        expect(lp.Q.evaluateAt(0), `guqin[${cycle}] lp.Q intrinsic`).toBeCloseTo(0.7, 6);
+        expect(fund.frequency.evaluateAt(0), `guqin[${cycle}] fund.frequency intrinsic`).toBeCloseTo(
+          scheduledFreq,
+          6,
+        );
+        expect(harm.frequency.evaluateAt(0), `guqin[${cycle}] harm.frequency intrinsic`).toBeCloseTo(
+          scheduledFreq * 2,
+          6,
+        );
+        expect(fundGain.gain.evaluateAt(0), `guqin[${cycle}] fundGain.gain intrinsic`).toBeCloseTo(
+          0.0001,
+          6,
+        );
+        expect(harmGain.gain.evaluateAt(0), `guqin[${cycle}] harmGain.gain intrinsic`).toBeCloseTo(
+          0.0001,
+          6,
+        );
+        ambCtx.advanceTime(2.0);
+      }
+      ambAudio.dispose();
+
+      // 3. playBossGong with delaySec = 0.3 at currentTime = 2.0 (t = 2.3): partialGain.gain.value must equal partial.weight before t = 2.3
+      const gongCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const gongAudio = new NightcodexAudio({ createContext: () => gongCtx.asAudioContext() });
+      expect(gongAudio.unlock()).toBe(true);
+
+      const gong = captureVoice(gongCtx, () => gongAudio.playCue('boss-gong', { delaySec: 0.3 }));
+      expect(gong.played).toBe(true);
+
+      const gongLp = requireDefined(gong.snapshot.filters[0], 'gongLp');
+      expect(gongLp.frequency.value, 'gongLp.frequency intrinsic').toBeCloseTo(240, 6);
+      expect(gongLp.Q.value, 'gongLp.Q intrinsic').toBeCloseTo(1.2, 6);
+
+      const gongGain = requireDefined(gong.snapshot.gains[0], 'gongGain');
+      expect(gongGain.gain.value, 'gongGain.gain intrinsic').toBeCloseTo(0.0001, 6);
+
+      const expectedWeights = [0.36, 0.26, 0.18, 0.12, 0.08];
+      const expectedRatios = [1.0, 1.41, 2.13, 2.91, 3.85];
+      const partialGains = gong.snapshot.gains.slice(1);
+      expect(partialGains).toHaveLength(5);
+      expect(gong.snapshot.oscs).toHaveLength(5);
+      for (let i = 0; i < expectedWeights.length; i++) {
+        const pg = requireDefined(partialGains[i], `gong partialGain[${i}]`);
+        const po = requireDefined(gong.snapshot.oscs[i], `gong partialOsc[${i}]`);
+        expect(pg.gain.value, `gong partialGain[${i}] intrinsic`).toBeCloseTo(
+          expectedWeights[i]!,
+          6,
+        );
+        expect(po.frequency.value, `gong partialOsc[${i}] intrinsic`).toBeCloseTo(
+          PENTATONIC_D_HZ.D2 * expectedRatios[i]!,
+          4,
+        );
+      }
+      gongAudio.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('[P2-2] applies anti-stacking (micro-stagger +45ms, gain [1.0, 0.72, 0.56], detune [1.0, 1.014, 0.986], cap 3 in 220ms, cross-cue stagger) to unit-swap without throttling', () => {
+    // 1. Concurrent boss_summoned burst: 4 simultaneous unit-swap calls at identical timestamp t = 5.0
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+
+    const swaps: VoiceSnapshot[] = [];
+    for (let i = 0; i < 3; i++) {
+      const res = captureVoice(mockCtx, () => audio.playCue('unit-swap'));
+      expect(res.played, `unit-swap[${i}] accepted`).toBe(true);
+      swaps.push(res.snapshot);
+    }
+
+    // 4th simultaneous unit-swap within 220ms capWindowSec is dropped cleanly with 0 nodes spawned
+    const nodesBefore4th = mockCtx.allNodes.length;
+    expect(audio.playCue('unit-swap')).toBe(false);
+    expect(mockCtx.allNodes.length).toBe(nodesBefore4th);
+
+    // Zero ambience ducking side effects
+    expect(ambienceGain.gain.events).toHaveLength(0);
+
+    const expectedStarts = [5.0, 5.045, 5.09];
+    const expectedGainScales = [1.0, 0.72, 0.56];
+    const expectedDetuneRatios = [1.0, 1.014, 0.986];
+
+    for (let i = 0; i < 3; i++) {
+      const snap = requireDefined(swaps[i], `swap[${i}]`);
+      const buf = requireDefined(snap.bufs[0], `swap[${i}] sweep buf`);
+      const osc = requireDefined(snap.oscs[0], `swap[${i}] chime osc`);
+      const sweepGain = requireDefined(snap.gains[0], `swap[${i}] sweepGain`);
+      const chimeGain = requireDefined(snap.gains[1], `swap[${i}] chimeGain`);
+
+      expect(buf.startTime, `swap[${i}] startTime`).toBeCloseTo(expectedStarts[i]!, 6);
+      expect(osc.startTime, `swap[${i}] chime startTime`).toBeCloseTo(expectedStarts[i]! + 0.028, 6);
+
+      const expectedFreq = PENTATONIC_D_HZ.G4 * expectedDetuneRatios[i]!;
+      expect(osc.frequency.evaluateAt(expectedStarts[i]! + 0.028), `swap[${i}] detuned G4`).toBeCloseTo(
+        expectedFreq,
+        4,
+      );
+
+      const sweepPeak = Math.max(...sweepGain.gain.events.map((e) => e.value ?? 0));
+      const chimePeak = Math.max(...chimeGain.gain.events.map((e) => e.value ?? 0));
+      expect(sweepPeak, `swap[${i}] sweepPeak`).toBeCloseTo(0.036 * expectedGainScales[i]!, 6);
+      expect(chimePeak, `swap[${i}] chimePeak`).toBeCloseTo(0.042 * expectedGainScales[i]!, 6);
+    }
+
+    // Window reopens cleanly after capWindowSec (0.22s) past last staggered onset (5.09 + 0.22 = 5.31)
+    mockCtx.advanceTime(0.32); // t = 5.32
+    const reopened = captureVoice(mockCtx, () => audio.playCue('unit-swap'));
+    expect(reopened.played).toBe(true);
+    expect(reopened.snapshot.bufs[0]?.startTime).toBeCloseTo(5.32, 6);
+    expect(reopened.snapshot.oscs[0]?.frequency.evaluateAt(5.348)).toBeCloseTo(PENTATONIC_D_HZ.G4, 4);
+    expect(reopened.snapshot.maxPeakGain).toBeCloseTo(0.042, 6);
+    audio.dispose();
+
+    // 2. Cross-cue stagger (participatesInCrossCueStagger: true) and registersCombatAccent: false
+    const crossCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 6.0 });
+    const crossAudio = new NightcodexAudio({ createContext: () => crossCtx.asAudioContext() });
+    expect(crossAudio.unlock()).toBe(true);
+
+    const elem = captureVoice(crossCtx, () =>
+      crossAudio.playElementalCombatSfx({ element: 'metal', tier: 'light', relation: 'neutral' }),
+    );
+    const swapAfterElem = captureVoice(crossCtx, () => crossAudio.playCue('unit-swap'));
+    expect(elem.played).toBe(true);
+    expect(swapAfterElem.played).toBe(true);
+
+    const tElem = Math.min(...elem.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY));
+    const tSwap = Math.min(
+      ...swapAfterElem.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(tSwap - tElem, 'unit-swap cross-cue stagger off elemental onset').toBeGreaterThanOrEqual(
+      0.02 - 1e-6,
+    );
+    crossAudio.dispose();
+
+    // Verify registersCombatAccent: false (preceding unit-swap must not attenuate a hero accent 50ms later)
+    const soloDefeatCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 8.0 });
+    const soloDefeatAudio = new NightcodexAudio({
+      createContext: () => soloDefeatCtx.asAudioContext(),
+    });
+    expect(soloDefeatAudio.unlock()).toBe(true);
+    const soloDefeat = captureVoice(soloDefeatCtx, () => soloDefeatAudio.playCue('unit-defeat'));
+    expect(soloDefeat.played).toBe(true);
+    soloDefeatAudio.dispose();
+
+    const accentCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 8.0 });
+    const accentAudio = new NightcodexAudio({ createContext: () => accentCtx.asAudioContext() });
+    expect(accentAudio.unlock()).toBe(true);
+    expect(accentAudio.playCue('unit-swap')).toBe(true);
+    accentCtx.advanceTime(0.05); // Outside 20ms cross-cue stagger, inside 180ms combat accent window
+    const defeatAfterSwap = captureVoice(accentCtx, () => accentAudio.playCue('unit-defeat'));
+    expect(defeatAfterSwap.played).toBe(true);
+    expect(defeatAfterSwap.snapshot.maxPeakGain).toBeCloseTo(soloDefeat.snapshot.maxPeakGain, 6);
+    accentAudio.dispose();
   });
 });

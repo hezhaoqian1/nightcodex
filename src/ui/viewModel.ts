@@ -199,6 +199,7 @@ export interface FloorTelemetryView {
   readonly discoveredUnclaimedSanctuaries: number;
   readonly discoveredUnopenedVaults?: number;
   readonly discoveredActiveTraps?: number;
+  readonly altarUnspent?: number;
   readonly stairsStatus: FloorStairsStatus;
   readonly stairsLabel: string;
 }
@@ -292,6 +293,30 @@ export interface VaultPromptView {
   readonly hasUnownedCommonRelic: boolean;
   readonly plunderFallbackTotalHeal: number;
   readonly skimFallbackHeal: number;
+}
+
+export type AltarKindView = 'vitality_pact' | 'charge_pact' | 'sight_pact';
+
+export interface AltarOfferMemberCostPreview {
+  readonly name: string;
+  readonly currentHp: number;
+  readonly maxHp: number;
+  readonly hpLoss: number;
+  readonly hpAfter: number;
+}
+
+export interface AltarOfferView {
+  readonly altarId: string;
+  readonly floor: number;
+  readonly kind: AltarKindView;
+  readonly hpCostPct: number;
+  readonly livingCount: number;
+  readonly totalHpSacrificed: number;
+  readonly anyClampedToOneHp: boolean;
+  readonly memberPreviews: readonly AltarOfferMemberCostPreview[];
+  readonly blessingHeadline: string;
+  readonly blessingDetail: string;
+  readonly fallbackNote?: string | null;
 }
 
 export interface CodexBaseStatsView {
@@ -488,6 +513,7 @@ export interface UiViewModel {
   readonly shrineOffer?: ShrineOfferView | null;
   readonly sanctuaryPrompt?: SanctuaryPromptView | null;
   readonly pendingVault?: VaultPromptView | null;
+  readonly altarOffer?: AltarOfferView | null;
 }
 
 export interface UiViewModelSource {

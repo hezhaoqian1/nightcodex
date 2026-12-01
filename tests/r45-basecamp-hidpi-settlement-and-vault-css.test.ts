@@ -33,7 +33,11 @@ vi.mock('../src/render/emblems', async (importOriginal) => {
 });
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { findForbiddenTerm } from '../src/data/index';
+import {
+  SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+  SANCTUARY_UNLOCK_RULES,
+  findForbiddenTerm,
+} from '../src/data/index';
 import { VIEWPORT } from '../src/render/coords';
 import { PALETTE } from '../src/render/palette';
 import { createDefaultMetaProgress, type MetaProgress } from '../src/save/storage';
@@ -683,9 +687,16 @@ describe('R45-C Item 1: Base Camp offscreen-canvas cleanup & HiDPI dpr key', () 
     const harvestCards1x = activeEnv.host.findAllByClass('nc-basecamp-harvest-card');
     const harvestPortraits1x = harvestCards1x.map((c) => c.findByClass('nc-basecamp-harvest-portrait')!);
 
+    const expectedStarterPoolCount = new Set<string>([
+      ...SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+      ...SANCTUARY_UNLOCK_RULES.flatMap((rule) =>
+        rule.reward.kind === 'starter_species' ? [rule.reward.speciesId] : [],
+      ),
+    ]).size;
+
     expect(squadPortraits1x).toHaveLength(3);
     expect(squadEmblems1x).toHaveLength(6);
-    expect(rosterCards1x).toHaveLength(12);
+    expect(rosterCards1x).toHaveLength(expectedStarterPoolCount);
     expect(harvestCards1x.length).toBeGreaterThan(0);
 
     for (const c of squadPortraits1x) expect(c.width).toBe(44);

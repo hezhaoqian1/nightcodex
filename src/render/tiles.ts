@@ -35,7 +35,8 @@ export interface DungeonRenderCell {
   readonly hasLantern: boolean;
   /**
    * Optional explicit corridor hint (`false` = room/stairs forced to `'none'`,
-   * `true` = explicit corridor axis from known cardinal walls, `undefined` = infer with 8-neighbor isolated-pillar exclusion).
+   * `true` = explicit corridor axis from known cardinal walls or known cardinal corridor neighbors,
+   * `undefined` = infer with 8-neighbor isolated-pillar exclusion).
    */
   readonly isCorridor?: boolean;
 }
@@ -127,9 +128,18 @@ const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
 interface ResolvedPatrolLantern {
   x: number;
   y: number;
+  gridX: number;
+  gridY: number;
   lightRadius: number;
   phaseIndex: number;
+  hasMarker: boolean;
+  hasSconce: boolean;
 }
+
+/** Compact upper-right (or sconce-mirrored upper-left) hover placement over marked room-seal tiles. */
+const PATROL_LANTERN_MARKER_OFFSET_X = 0.81;
+const PATROL_LANTERN_MARKER_OFFSET_Y = 0.205;
+const PATROL_LANTERN_MARKER_SCALE = 0.48;
 
 /** Reusable scratch pool and active list for 3F visible patrol lanterns (zero per-frame heap allocations). */
 const SCRATCH_PATROL_LANTERN_POOL: ResolvedPatrolLantern[] = [];
@@ -860,6 +870,13 @@ function drawThemedRuinWall(
   }
 }
 
+function hasKnownRoomMarkerStyle(marker: RoomMarker): marker is ActiveRoomMarker {
+  return (
+    marker !== 'none' &&
+    Object.prototype.hasOwnProperty.call(MARKER_SEAL_STYLES, marker)
+  );
+}
+
 function drawFloorRoomSeal(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
@@ -868,7 +885,7 @@ function drawFloorRoomSeal(
   size: number,
   timeSec: number,
 ): void {
-  if (tile.marker === 'none') {
+  if (!hasKnownRoomMarkerStyle(tile.marker)) {
     return;
   }
 
@@ -1838,10 +1855,12 @@ const CELL_STATE_LANTERN_MASK = 0x80;
 const CELL_STATE_FOG_MASK = 0x06;
 const CELL_STATE_WALKABLE_MASK = 0x01;
 const CELL_STATE_NEIGHBOR_MASK =
-  CELL_STATE_PRESENT | CELL_STATE_FOG_MASK | CELL_STATE_WALKABLE_MASK; // 0x107: present | fog | walkable (all fields read by Pass 1 resolveTileCorridorAxis & Pass 2 drawCorridorDepthPass)
+  CELL_STATE_PRESENT | CELL_STATE_FOG_MASK | CELL_STATE_WALKABLE_MASK; // 0x107: present | fog | walkable (Pass 1 walls/walkables & Pass 2 depth; cardinal isCorridor flips handled via isKnownCorridorState)
 const CELL_STATE_PRESENT_WALKABLE = CELL_STATE_PRESENT | CELL_STATE_WALKABLE_MASK;
 const CELL_STATE_IMPLICIT_WALKABLE_MASK =
   CELL_STATE_CORRIDOR_MASK | CELL_STATE_PRESENT | CELL_STATE_WALKABLE_MASK;
+const CELL_STATE_EXPLICIT_CORRIDOR_WALKABLE =
+  (2 << CELL_STATE_CORRIDOR_SHIFT) | CELL_STATE_PRESENT_WALKABLE;
 const MAX_CACHED_GRID_CELLS = 65536;
 const INCREMENTAL_DIRTY_FLOOR_RATIO = 0.4;
 const INCREMENTAL_WALKABLE_DIFF_RATIO = 0.1;
@@ -1869,6 +1888,13 @@ function isKnownWallState(state: number): boolean {
 function isImplicitWalkableState(state: number): boolean {
   return (
     (state & CELL_STATE_IMPLICIT_WALKABLE_MASK) === CELL_STATE_PRESENT_WALKABLE &&
+    (state & CELL_STATE_FOG_MASK) !== 0
+  );
+}
+
+function isKnownCorridorState(state: number): boolean {
+  return (
+    (state & CELL_STATE_IMPLICIT_WALKABLE_MASK) === CELL_STATE_EXPLICIT_CORRIDOR_WALKABLE &&
     (state & CELL_STATE_FOG_MASK) !== 0
   );
 }
@@ -2064,6 +2090,15 @@ function isKnownWalkableCell(neighbor: DungeonRenderCell | undefined): boolean {
   return neighbor !== undefined && neighbor.walkable && neighbor.fog !== 'hidden';
 }
 
+function isKnownCorridorCell(neighbor: DungeonRenderCell | undefined): boolean {
+  return (
+    neighbor !== undefined &&
+    neighbor.walkable &&
+    neighbor.isCorridor === true &&
+    neighbor.fog !== 'hidden'
+  );
+}
+
 function resolveTileCorridorAxis(
   cell: DungeonRenderCell,
   gridCells: readonly (DungeonRenderCell | undefined)[] | null,
@@ -2102,6 +2137,38 @@ function resolveTileCorridorAxis(
   let hasNS = isKnownWallCell(north) && isKnownWallCell(south);
   let hasWE = isKnownWallCell(west) && isKnownWallCell(east);
   if (hasNS === hasWE) {
+    if (cell.isCorridor === true) {
+      const knownN = isKnownCorridorCell(north);
+      const knownS = isKnownCorridorCell(south);
+      const knownW = isKnownCorridorCell(west);
+      const knownE = isKnownCorridorCell(east);
+      const fullHoriz = knownW && knownE;
+      const fullVert = knownN && knownS;
+      if (fullHoriz && !fullVert) {
+        return 'horizontal';
+      }
+      if (fullVert && !fullHoriz) {
+        return 'vertical';
+      }
+      const hasHorizCorr = knownW || knownE;
+      const hasVertCorr = knownN || knownS;
+      if (
+        hasHorizCorr &&
+        !hasVertCorr &&
+        !isKnownWalkableCell(north) &&
+        !isKnownWalkableCell(south)
+      ) {
+        return 'horizontal';
+      }
+      if (
+        hasVertCorr &&
+        !hasHorizCorr &&
+        !isKnownWalkableCell(west) &&
+        !isKnownWalkableCell(east)
+      ) {
+        return 'vertical';
+      }
+    }
     return 'none';
   }
 
@@ -2364,6 +2431,24 @@ function tryIncrementalStaticPatch(
                 dirtyFlags[sIdx + 1] = 1;
               }
             }
+          }
+        } else if (isKnownCorridorState(prev) !== isKnownCorridorState(next)) {
+          // Only `isCorridor` changed on a known walkable tile: dirty any cardinal neighbor
+          // that is itself a known explicit corridor tile (`isCorridor === true`), matching
+          // `resolveTileCorridorAxis` cardinal `isKnownCorridorCell` reads with zero fog leakage.
+          const cy = Math.trunc(idx / gridWidth);
+          const cx = idx - cy * gridWidth;
+          if (cy > 0 && isKnownCorridorState(nextStates[idx - gridWidth] ?? 0)) {
+            dirtyFlags[idx - gridWidth] = 1;
+          }
+          if (cy + 1 < gridHeight && isKnownCorridorState(nextStates[idx + gridWidth] ?? 0)) {
+            dirtyFlags[idx + gridWidth] = 1;
+          }
+          if (cx > 0 && isKnownCorridorState(nextStates[idx - 1] ?? 0)) {
+            dirtyFlags[idx - 1] = 1;
+          }
+          if (cx + 1 < gridWidth && isKnownCorridorState(nextStates[idx + 1] ?? 0)) {
+            dirtyFlags[idx + 1] = 1;
           }
         }
       }
@@ -2860,13 +2945,26 @@ function collectVisiblePatrolLanterns(
     const slotIdx = SCRATCH_VISIBLE_PATROL_LANTERNS.length;
     let slot = SCRATCH_PATROL_LANTERN_POOL[slotIdx];
     if (slot === undefined) {
-      slot = { x: 0, y: 0, lightRadius: 3, phaseIndex: 0 };
+      slot = {
+        x: 0,
+        y: 0,
+        gridX: 0,
+        gridY: 0,
+        lightRadius: 3,
+        phaseIndex: 0,
+        hasMarker: false,
+        hasSconce: false,
+      };
       SCRATCH_PATROL_LANTERN_POOL.push(slot);
     }
     slot.x = item.x;
     slot.y = item.y;
+    slot.gridX = gx;
+    slot.gridY = gy;
     slot.lightRadius = clampedRadius;
     slot.phaseIndex = i;
+    slot.hasMarker = hasKnownRoomMarkerStyle(cell.marker);
+    slot.hasSconce = cell.hasLantern === true;
     SCRATCH_VISIBLE_PATROL_LANTERNS.push(slot);
   }
 }
@@ -2894,13 +2992,16 @@ function drawPatrolLanternBeacon(
   theme: FloorThemeSpec,
   t: number,
   idx: number,
+  beaconScale = 1,
 ): void {
   const p = theme.palette;
-  const scale = tileSize / TILE_METRICS.size;
-  const bob = Math.sin(t * 3.1 + idx * 1.7) * tileSize * 0.045;
+  const effSize = tileSize * beaconScale;
+  const scale = effSize / TILE_METRICS.size;
+  const bobAmp = effSize * 0.045;
+  const bob = Math.sin(t * 3.1 + idx * 1.7) * bobAmp;
   const breath = 0.5 + 0.5 * Math.sin(t * 2.6 + idx * 1.9);
   const ly = cy + bob;
-  const r = tileSize * 0.24;
+  const r = effSize * 0.24;
   const rx = r;
   const ry = r * 1.06;
 
@@ -2912,10 +3013,10 @@ function drawPatrolLanternBeacon(
     typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
 
   // 1. Ground contact shadow (shrinks subtly as the lantern bobs upward, i.e. negative bob in +Y-down Canvas2D).
-  const bobNorm = tileSize > 0 ? bob / (tileSize * 0.045) : 0;
+  const bobNorm = bobAmp > 0 ? bob / bobAmp : 0;
   const shadowScale = 1 + bobNorm * 0.12;
   ctx.fillStyle = withAlpha(p.abyssBg, 0.52);
-  fillScaledEllipse(ctx, cx, cy + tileSize * 0.3, r * 0.72 * shadowScale, r * 0.28 * shadowScale);
+  fillScaledEllipse(ctx, cx, cy + effSize * 0.3, r * 0.72 * shadowScale, r * 0.28 * shadowScale);
 
   // 2. Outer warm breathing aura disc (ctx.globalAlpha + PALETTE.amberPrimary -> zero withAlpha churn).
   ctx.save();
@@ -2929,14 +3030,14 @@ function drawPatrolLanternBeacon(
 
   // 3. Hanging bronze bail ring (top) & lower bronze finial drop (ink outline + antique bronze).
   const bailY = ly - ry * 1.12;
-  const bailR = Math.max(1.5, r * 0.22);
+  const bailR = Math.max(1.5 * beaconScale, r * 0.22);
   const finialTopY = ly + ry * 0.92;
   const finialBotY = ly + ry * 1.28;
 
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = p.abyssBg;
-  ctx.lineWidth = Math.max(2.2, 2.7 * scale);
+  ctx.lineWidth = Math.max(2.2 * beaconScale, 2.7 * scale);
   ctx.beginPath();
   ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
   ctx.moveTo(cx, finialTopY);
@@ -2944,7 +3045,7 @@ function drawPatrolLanternBeacon(
   ctx.stroke();
 
   ctx.strokeStyle = p.wallTrimStrong;
-  ctx.lineWidth = Math.max(1.15, 1.45 * scale);
+  ctx.lineWidth = Math.max(1.15 * beaconScale, 1.45 * scale);
   ctx.beginPath();
   ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
   ctx.moveTo(cx, finialTopY);
@@ -2953,7 +3054,7 @@ function drawPatrolLanternBeacon(
 
   ctx.fillStyle = p.wallTrimStrong;
   ctx.beginPath();
-  ctx.arc(cx, finialBotY, Math.max(1.1, r * 0.12), 0, Math.PI * 2);
+  ctx.arc(cx, finialBotY, Math.max(1.1 * beaconScale, r * 0.12), 0, Math.PI * 2);
   ctx.fill();
 
   // 4. Octagonal antique-bronze floating ritual lantern cage (dark backing + ink outline + bronze rim + amber filigree).
@@ -2961,33 +3062,33 @@ function drawPatrolLanternBeacon(
   ctx.fillStyle = withAlpha(p.abyssBg, 0.88);
   ctx.fill();
   ctx.strokeStyle = p.abyssBg;
-  ctx.lineWidth = Math.max(2.6, 3.2 * scale);
+  ctx.lineWidth = Math.max(2.6 * beaconScale, 3.2 * scale);
   ctx.lineJoin = 'miter';
   ctx.stroke();
 
   ctx.strokeStyle = p.wallTrimStrong;
-  ctx.lineWidth = Math.max(1.55, 1.95 * scale);
+  ctx.lineWidth = Math.max(1.55 * beaconScale, 1.95 * scale);
   ctx.stroke();
 
   traceOctagon(ctx, cx, ly, rx * 0.72, ry * 0.72);
   ctx.strokeStyle = PALETTE.amberPrimary;
-  ctx.lineWidth = Math.max(0.95, 1.15 * scale);
+  ctx.lineWidth = Math.max(0.95 * beaconScale, 1.15 * scale);
   ctx.stroke();
 
   // 5. Crisp warm ember core (amberPrimary -> amberBright -> parchment spark).
   ctx.fillStyle = PALETTE.amberPrimary;
   ctx.beginPath();
-  ctx.arc(cx, ly, Math.max(1.8, r * (0.44 + 0.05 * breath)), 0, Math.PI * 2);
+  ctx.arc(cx, ly, Math.max(1.8 * beaconScale, r * (0.44 + 0.05 * breath)), 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = PALETTE.amberBright;
   ctx.beginPath();
-  ctx.arc(cx, ly, Math.max(1.2, r * (0.26 + 0.03 * breath)), 0, Math.PI * 2);
+  ctx.arc(cx, ly, Math.max(1.2 * beaconScale, r * (0.26 + 0.03 * breath)), 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = PALETTE.textPrimary;
   ctx.beginPath();
-  ctx.arc(cx, ly, Math.max(0.85, r * 0.1), 0, Math.PI * 2);
+  ctx.arc(cx, ly, Math.max(0.85 * beaconScale, r * 0.1), 0, Math.PI * 2);
   ctx.fill();
 
   ctx.restore();
@@ -3595,9 +3696,19 @@ export function drawDungeonViewport(
     const beaconCullMargin = tileSize * 0.6;
     let hasOnScreenBeacon = false;
     for (let i = 0; i < SCRATCH_VISIBLE_PATROL_LANTERNS.length; i += 1) {
-      const lantern = SCRATCH_VISIBLE_PATROL_LANTERNS[i]!;
-      const lcx = originX + (lantern.x + 0.5) * tileSize;
-      const lcy = originY + (lantern.y + 0.5) * tileSize;
+      const lantern = SCRATCH_VISIBLE_PATROL_LANTERNS[i];
+      if (lantern === undefined) {
+        continue;
+      }
+      const markerOffsetX = lantern.hasSconce
+        ? 1 - PATROL_LANTERN_MARKER_OFFSET_X
+        : PATROL_LANTERN_MARKER_OFFSET_X;
+      const lcx = lantern.hasMarker
+        ? originX + (lantern.gridX + markerOffsetX) * tileSize
+        : originX + (lantern.x + 0.5) * tileSize;
+      const lcy = lantern.hasMarker
+        ? originY + (lantern.gridY + PATROL_LANTERN_MARKER_OFFSET_Y) * tileSize
+        : originY + (lantern.y + 0.5) * tileSize;
       if (
         lcx + beaconCullMargin > 0 &&
         lcx - beaconCullMargin < width &&
@@ -3612,21 +3723,42 @@ export function drawDungeonViewport(
       ctx.save();
       ctx.beginPath();
       for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-        const cell = visibleWalkableCells[j]!;
-        ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+        const cell = visibleWalkableCells[j];
+        if (cell !== undefined) {
+          ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+        }
       }
       ctx.clip();
       for (let i = 0; i < SCRATCH_VISIBLE_PATROL_LANTERNS.length; i += 1) {
-        const lantern = SCRATCH_VISIBLE_PATROL_LANTERNS[i]!;
-        const lcx = originX + (lantern.x + 0.5) * tileSize;
-        const lcy = originY + (lantern.y + 0.5) * tileSize;
+        const lantern = SCRATCH_VISIBLE_PATROL_LANTERNS[i];
+        if (lantern === undefined) {
+          continue;
+        }
+        const markerOffsetX = lantern.hasSconce
+          ? 1 - PATROL_LANTERN_MARKER_OFFSET_X
+          : PATROL_LANTERN_MARKER_OFFSET_X;
+        const lcx = lantern.hasMarker
+          ? originX + (lantern.gridX + markerOffsetX) * tileSize
+          : originX + (lantern.x + 0.5) * tileSize;
+        const lcy = lantern.hasMarker
+          ? originY + (lantern.gridY + PATROL_LANTERN_MARKER_OFFSET_Y) * tileSize
+          : originY + (lantern.y + 0.5) * tileSize;
         if (
           lcx + beaconCullMargin > 0 &&
           lcx - beaconCullMargin < width &&
           lcy + beaconCullMargin > 0 &&
           lcy - beaconCullMargin < height
         ) {
-          drawPatrolLanternBeacon(ctx, lcx, lcy, tileSize, theme, t, lantern.phaseIndex);
+          drawPatrolLanternBeacon(
+            ctx,
+            lcx,
+            lcy,
+            tileSize,
+            theme,
+            t,
+            lantern.phaseIndex,
+            lantern.hasMarker ? PATROL_LANTERN_MARKER_SCALE : 1,
+          );
         }
       }
       ctx.restore();
