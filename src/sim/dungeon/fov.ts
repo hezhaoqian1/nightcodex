@@ -62,20 +62,21 @@ function isSymmetric(
 type Quadrant = 0 | 1 | 2 | 3;
 
 function transformQuadrant(
-  origin: Point,
+  ox: number,
+  oy: number,
   quadrant: Quadrant,
   depth: number,
   col: number,
 ): Point {
   switch (quadrant) {
     case 0: // North
-      return { x: origin.x + col, y: origin.y - depth };
+      return { x: ox + col, y: oy - depth };
     case 1: // South
-      return { x: origin.x + col, y: origin.y + depth };
+      return { x: ox + col, y: oy + depth };
     case 2: // East
-      return { x: origin.x + depth, y: origin.y + col };
+      return { x: ox + depth, y: oy + col };
     case 3: // West
-      return { x: origin.x - depth, y: origin.y + col };
+      return { x: ox - depth, y: oy + col };
   }
 }
 
@@ -89,45 +90,78 @@ function isOpaqueAt(
   if (x < 0 || x >= width || y < 0 || y >= height) {
     return true;
   }
-  const tile = tiles[y * width + x];
-  return tile === undefined || tile === 'wall';
+  return (tiles[y * width + x] ?? 'wall') === 'wall';
 }
 
-/**
- * Computes a row-major visibility mask from `origin` up to Euclidean `radius`.
- *
- * Guarantees:
- * - Origin tile (if in bounds) is always visible.
- * - For any two non-wall tiles A and B within `radius`, A sees B iff B sees A.
- * - Opaque wall tiles hit by sight rays are themselves revealed, while tiles
- *   behind them remain hidden.
- */
-export function computeVisible(
+function isNonArrayObject(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidGrid(
+  width: number,
+  height: number,
+  tiles: readonly TileKind[],
+): boolean {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return false;
+  }
+  const total = width * height;
+  return (
+    total <= 0xffffffff &&
+    Array.isArray(tiles) &&
+    tiles.length === total
+  );
+}
+
+function isValidOriginCoords(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): boolean {
+  return (
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    x >= 0 &&
+    x < width &&
+    y >= 0 &&
+    y < height
+  );
+}
+
+function computeVisibleValidated(
   width: number,
   height: number,
   tiles: readonly TileKind[],
   origin: Point,
   radius: number,
+  total: number,
 ): boolean[] {
-  const total = Math.max(0, width) * Math.max(0, height);
   const visible: boolean[] = new Array<boolean>(total).fill(false);
 
-  if (
-    width <= 0 ||
-    height <= 0 ||
-    origin.x < 0 ||
-    origin.x >= width ||
-    origin.y < 0 ||
-    origin.y >= height
-  ) {
+  if (!isNonArrayObject(origin)) {
     return visible;
   }
 
-  visible[origin.y * width + origin.x] = true;
+  const rawX = origin.x;
+  const rawY = origin.y;
+  if (!isValidOriginCoords(rawX, rawY, width, height)) {
+    return visible;
+  }
 
-  const clampedRadius = Number.isNaN(radius)
-    ? 0
-    : Math.min(Math.max(0, Math.floor(radius)), width + height);
+  const ox = rawX + 0;
+  const oy = rawY + 0;
+  visible[oy * width + ox] = true;
+
+  const clampedRadius =
+    typeof radius === 'number' && !Number.isNaN(radius)
+      ? Math.min(Math.max(0, Math.floor(radius)), width + height)
+      : 0;
   if (clampedRadius === 0) {
     return visible;
   }
@@ -155,7 +189,7 @@ export function computeVisible(
       let prevOpaque = false;
 
       for (let col = minCol; col <= maxCol; col++) {
-        const pt = transformQuadrant(origin, quadrant, row.depth, col);
+        const pt = transformQuadrant(ox, oy, quadrant, row.depth, col);
         const opaque = isOpaqueAt(width, height, tiles, pt.x, pt.y);
 
         if (opaque || isSymmetric(row.depth, col, startSlope, endSlope)) {
@@ -202,20 +236,66 @@ export function computeVisible(
 }
 
 /**
+ * Computes a row-major visibility mask from `origin` up to Euclidean `radius`.
+ *
+ * Guarantees:
+ * - Origin tile (if in bounds) is always visible.
+ * - For any two non-wall tiles A and B within `radius`, A sees B iff B sees A.
+ * - Opaque wall tiles hit by sight rays are themselves revealed, while tiles
+ *   behind them remain hidden.
+ */
+export function computeVisible(
+  width: number,
+  height: number,
+  tiles: readonly TileKind[],
+  origin: Point,
+  radius: number,
+): boolean[] {
+  if (!isValidGrid(width, height, tiles)) {
+    return [];
+  }
+  return computeVisibleValidated(
+    width,
+    height,
+    tiles,
+    origin,
+    radius,
+    width * height,
+  );
+}
+
+/**
  * Purely recomputes `visible` from `floor.playerPos` and merges it into `explored`.
  * Never mutates the input `floor`.
  */
 export function updateFloorVisibility(floor: DungeonFloor): DungeonFloor {
-  const visible = computeVisible(
-    floor.width,
-    floor.height,
-    floor.tiles,
+  if (!isNonArrayObject(floor)) {
+    return floor;
+  }
+
+  const width = floor.width;
+  const height = floor.height;
+  const tiles = floor.tiles;
+  if (!isValidGrid(width, height, tiles)) {
+    return floor;
+  }
+
+  const total = width * height;
+  const visible = computeVisibleValidated(
+    width,
+    height,
+    tiles,
     floor.playerPos,
     floor.visionRadius,
+    total,
   );
-  const explored = new Array<boolean>(floor.width * floor.height);
-  for (let i = 0; i < explored.length; i++) {
-    explored[i] = (floor.explored[i] ?? false) || (visible[i] ?? false);
+  const prevExplored = Array.isArray(floor.explored) ? floor.explored : null;
+  const prevExploredLen = prevExplored !== null ? prevExplored.length : 0;
+  const explored = new Array<boolean>(total);
+  for (let i = 0; i < total; i++) {
+    explored[i] =
+      (prevExplored !== null && i < prevExploredLen && prevExplored[i] === true) ||
+      visible[i] === true;
   }
   return {
     ...floor,
