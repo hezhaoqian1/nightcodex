@@ -9446,10 +9446,12 @@ function formatWhisperForEvent(
         : `${prefix}启封遗物祭坛 · 回复并获遗物`;
     }
     case 'sanctuary_entered':
+      if (state.sanctuaryMode !== true) return null;
       return isFinitePoint(ev.pos)
         ? `${prefix}步入憩息火盆(${ev.pos.x},${ev.pos.y}) · 休整或暂留`
         : `${prefix}步入憩息火盆 · 择一休整或暂留`;
     case 'sanctuary_resolved':
+      if (state.sanctuaryMode !== true) return null;
       if (ev.choice === 'kindle') {
         return `${prefix}燃灯疗伤 · 全队回血复苏（敌意+${ev.hostilityDelta}）`;
       }
@@ -9460,10 +9462,12 @@ function formatWhisperForEvent(
       }
       return `${prefix}暂留火盆 · 旁按 [E] 可再启`;
     case 'vault_entered':
+      if (state.vaultMode !== true) return null;
       return isFinitePoint(ev.pos)
         ? `${prefix}步入宝库(${ev.pos.x},${ev.pos.y}) · 夺珍或慎启偏匣`
         : `${prefix}步入宝库 · 破印夺珍或慎启偏匣`;
     case 'vault_resolved': {
+      if (state.vaultMode !== true) return null;
       if (ev.choice === 'leave') {
         return `${prefix}暂离宝库 · 旁按 [E] 可重访`;
       }
@@ -9482,6 +9486,7 @@ function formatWhisperForEvent(
       return `${prefix}慎启偏匣 · ${skimGain}（零敌意）`;
     }
     case 'altar_entered': {
+      if (state.altarMode !== true) return null;
       const kindLabel =
         ev.kind === 'vitality_pact'
           ? '命脉血契'
@@ -9500,6 +9505,7 @@ function formatWhisperForEvent(
         : `${prefix}步入血契古坛 · ${kindLabel}${costSuffix}`;
     }
     case 'altar_resolved': {
+      if (state.altarMode !== true) return null;
       if (ev.effect === 'left' || ev.choice === 'leave') {
         return `${prefix}暂离血契古坛 · 旁按 [E] 可再启`;
       }
@@ -9531,6 +9537,7 @@ function formatWhisperForEvent(
       return `${prefix}夜瞳血契已成 · ${sacPart} · ${visionPart}${revealSuffix}`;
     }
     case 'elite_trial_entered': {
+      if (state.eliteTrialMode !== true) return null;
       const kindLabel =
         ev.kind === 'iron_gauntlet'
           ? '铁壁试炼'
@@ -9551,6 +9558,7 @@ function formatWhisperForEvent(
         : `${prefix}步入精锐试炼 · ${kindLabel}${rewardSuffix}`;
     }
     case 'elite_trial_resolved': {
+      if (state.eliteTrialMode !== true) return null;
       if (ev.choice === 'leave') {
         return `${prefix}暂离精锐试炼 · 旁按 [E] 可再启`;
       }
@@ -9591,6 +9599,7 @@ function formatWhisperForEvent(
         (relicId) => index.relicsById.get(relicId)?.name ?? relicId,
       );
     case 'trap_triggered': {
+      if (state.trapMode !== true) return null;
       const trapLabel =
         ev.kind === 'spike_plate'
           ? '断刃石板'
@@ -9698,15 +9707,25 @@ function formatWhisperForEvent(
         case 'target_fainted':
           return `${prefix}所选目标已退场，请切换目标`;
         case 'sanctuary_choice_pending':
-          return `${prefix}先择火盆 · [1]燃灯/[2]敛息/[0]暂留`;
+          return state.sanctuaryMode === true
+            ? `${prefix}先择火盆 · [1]燃灯/[2]敛息/[0]暂留`
+            : null;
         case 'vault_choice_pending':
-          return `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`;
+          return state.vaultMode === true
+            ? `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`
+            : null;
         case 'altar_choice_pending':
-          return `${prefix}先择血契古坛 · [1]献血立契 / [2]暂离保留`;
+          return state.altarMode === true
+            ? `${prefix}先择血契古坛 · [1]献血立契 / [2]暂离保留`
+            : null;
         case 'pending_elite_trial_choice':
-          return `${prefix}先择精锐试炼 · [1]迎战试炼 / [2]暂离保留`;
+          return state.eliteTrialMode === true
+            ? `${prefix}先择精锐试炼 · [1]迎战试炼 / [2]暂离保留`
+            : null;
         case 'cannot_flee_elite_trial':
-          return `${prefix}精锐试炼不可撤退`;
+          return state.eliteTrialMode === true
+            ? `${prefix}精锐试炼不可撤退`
+            : null;
         case 'battle_reward_pending':
           return `${prefix}先择战利遗物 · [1]/[2]/[3]取用或[0]跳过`;
         case 'stacks_lost_mid_turn':

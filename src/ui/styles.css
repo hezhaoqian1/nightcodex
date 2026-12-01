@@ -618,8 +618,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  margin-top: 6px;
+  gap: 3px;
+  margin-top: 4px;
   padding-top: 4px;
   border-top: 1px solid var(--nc-border-subtle);
 }
@@ -628,7 +628,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px 6px;
+  padding: 1px 4px;
   border-radius: 2px;
   border: 1px solid var(--nc-border-strong);
   background: var(--nc-ink-deep);
@@ -2930,9 +2930,9 @@
     padding: 1px 2px;
   }
 
-  /* R58-B Top-3 #3: airy 1440p minimap telemetry chip padding while preserving R52/R53 baseline above */
+  /* R58-B Top-3 #3 + AuditFix: single-row-safe 1440p minimap telemetry chip padding while preserving R52/R53 baseline above */
   .nc-floor-telemetry > .nc-floor-chip {
-    padding: 2px 6px;
+    padding: 1px 4px;
   }
 }
 
@@ -5367,6 +5367,10 @@
     align-self: start;
   }
 
+  .nc-altar-option > .nc-altar-downside {
+    margin-bottom: 0;
+  }
+
   .nc-altar-option > .nc-altar-cta {
     align-self: end;
   }
@@ -6990,16 +6994,20 @@
     gap: 1px;
   }
 
-  /* R58-B Top-3 #3: airy, scannable multi-chip floor telemetry at 1280x720 while preserving R26/R27/R51 baseline rules above */
+  /* R58-B Top-3 #3 + AuditFix [P2-3]: single-row 4-chip 720p telemetry & open explore relic popover clearance while preserving R26/R27/R51 baseline rules above */
   .nc-floor-telemetry {
-    gap: 4px;
-    margin-top: 6px;
+    gap: 3px;
+    margin-top: 2px;
     padding-top: 4px;
   }
 
   .nc-floor-telemetry > .nc-floor-chip {
-    padding: 2px 6px;
-    letter-spacing: 0;
+    padding: 1px 3px;
+    letter-spacing: -0.02em;
+  }
+
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
+    max-height: 196px;
   }
 }
 
@@ -7934,12 +7942,12 @@
   /* R58-B Top-3 #3: airy, scannable multi-chip floor telemetry at 1920x1080 while preserving R26/R44/R52/R53 baseline rules above */
   .nc-floor-telemetry {
     justify-content: flex-start;
-    gap: 4px;
-    margin-top: 6px;
+    gap: 3px;
+    margin-top: 4px;
   }
 
   .nc-floor-telemetry > .nc-floor-chip {
-    padding: 2px 6px;
+    padding: 1px 4px;
   }
 }
 

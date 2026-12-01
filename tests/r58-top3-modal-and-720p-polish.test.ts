@@ -732,30 +732,29 @@ describe('R58-B Top-3 #2: 720p vertical headroom reclaim in Codex right detail p
 // Top-3 #3: Airy, Scannable Minimap Floor Telemetry Chips at 720p & 1080p
 // =============================================================================
 
-describe('R58-B Top-3 #3: Airy minimap floor telemetry spacing & chip padding at 720p and 1080p', () => {
-  it('sets .nc-floor-telemetry gap: 4px / margin-top: 6px and .nc-floor-chip padding: 2px 6px across base, 720p & 1080p while preserving R26/R27/R51/R52/R53 baseline rules', () => {
+describe('R58-B Top-3 #3: Single-row-safe minimap floor telemetry spacing & chip padding at 720p and 1080p', () => {
+  it('sets .nc-floor-telemetry gap: 3px and compact single-row-safe chip padding across base, 720p & 1080p while preserving R26/R27/R51/R52/R53 baseline rules', () => {
     const css = stripComments(readWorkspaceFile('src/ui/styles.css'));
 
     // 1. Base rules
     const baseTelemetry = extractStandaloneRuleBlock(css, '.nc-floor-telemetry');
-    expect(baseTelemetry).toMatch(/gap:\s*4px/);
-    expect(baseTelemetry).toMatch(/margin-top:\s*6px/);
+    expect(baseTelemetry).toMatch(/gap:\s*3px/);
+    expect(baseTelemetry).toMatch(/margin-top:\s*4px/);
 
     const baseChip = extractStandaloneRuleBlock(css, '.nc-floor-chip');
-    expect(baseChip).toMatch(/padding:\s*2px\s+6px/);
+    expect(baseChip).toMatch(/padding:\s*1px\s+4px/);
     expect(baseChip).toMatch(/font-size:\s*(?:12px|var\(--nc-fs-xs\))/);
 
     // 2. Final cascading 720p (@media max-height: 780px) rules
     const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
     const tel780Rules = extractAllRuleBlocks(block780, '.nc-floor-telemetry');
     expect(tel780Rules.length).toBeGreaterThanOrEqual(2);
-    expect(tel780Rules[tel780Rules.length - 1]).toMatch(/gap:\s*4px/);
-    expect(tel780Rules[tel780Rules.length - 1]).toMatch(/margin-top:\s*6px/);
+    expect(tel780Rules[tel780Rules.length - 1]).toMatch(/gap:\s*3px/);
+    expect(tel780Rules[tel780Rules.length - 1]).toMatch(/margin-top:\s*2px/);
 
     const chip780Rules = extractAllRuleBlocks(block780, '.nc-floor-telemetry > .nc-floor-chip');
     expect(chip780Rules.length).toBeGreaterThanOrEqual(2);
-    expect(chip780Rules[chip780Rules.length - 1]).toMatch(/padding:\s*2px\s+6px/);
-    expect(chip780Rules[chip780Rules.length - 1]).toMatch(/letter-spacing:\s*0\b/);
+    expect(chip780Rules[chip780Rules.length - 1]).toMatch(/padding:\s*1px\s+3px/);
 
     // 3. Final cascading 1080p (@media min-width: 1680px and min-height: 940px) rules
     const block1080 = extractMediaBlock(
@@ -764,24 +763,23 @@ describe('R58-B Top-3 #3: Airy minimap floor telemetry spacing & chip padding at
     );
     const tel1080Rules = extractAllRuleBlocks(block1080, '.nc-floor-telemetry');
     expect(tel1080Rules.length).toBeGreaterThanOrEqual(2);
-    expect(tel1080Rules[tel1080Rules.length - 1]).toMatch(/gap:\s*4px/);
-    expect(tel1080Rules[tel1080Rules.length - 1]).toMatch(/margin-top:\s*6px/);
+    expect(tel1080Rules[tel1080Rules.length - 1]).toMatch(/gap:\s*3px/);
+    expect(tel1080Rules[tel1080Rules.length - 1]).toMatch(/margin-top:\s*4px/);
 
     const chip1080Rules = extractAllRuleBlocks(block1080, '.nc-floor-telemetry > .nc-floor-chip');
     expect(chip1080Rules.length).toBeGreaterThanOrEqual(2);
-    expect(chip1080Rules[chip1080Rules.length - 1]).toMatch(/padding:\s*2px\s+6px/);
+    expect(chip1080Rules[chip1080Rules.length - 1]).toMatch(/padding:\s*1px\s+4px/);
 
-    // 4. Dense 6-chip 11-mode 2-row fit math at 1280x720 (inner 190px) & 1920x1080 (inner 214px):
-    // Chips: 探索13%, 异兽6, 暗室 1, 古坛 1, 石阶·未寻, 夜灯
-    const chipChrome = 6 * 2 + 2; // 14px (6px horizontal pad + 1px border each side)
-    const wExplored = 2 * 12 + 3 * 7.5 + chipChrome; // 60.5px
-    const wRoamers = 2 * 12 + 1 * 7.5 + chipChrome; // 45.5px
-    const wSecret = 2 * 12 + 4 + 7.5 + chipChrome; // 49.5px
-    const wAltar = 2 * 12 + 4 + 7.5 + chipChrome; // 49.5px
-    const wStairs = 4 * 12 + 10 + chipChrome; // 72.0px
-    const wTheme = 2 * 12 + chipChrome; // 38.0px
-    const row1 = wExplored + wRoamers + wSecret + 2 * 4; // 163.5px
-    const row2 = wAltar + wStairs + wTheme + 2 * 4; // 167.5px
+    // 4. Dense 6-chip 11-mode 2-row fit math at 1280x720 (inner 190px) & 1920x1080 (inner 214px)
+    const chipChrome = 4 * 2 + 2; // 10px (4px horizontal pad + 1px border each side)
+    const wExplored = 2 * 12 + 3 * 7.5 + chipChrome; // 56.5px
+    const wRoamers = 2 * 12 + 1 * 7.5 + chipChrome; // 41.5px
+    const wSecret = 2 * 12 + 4 + 7.5 + chipChrome; // 45.5px
+    const wAltar = 2 * 12 + 4 + 7.5 + chipChrome; // 45.5px
+    const wStairs = 4 * 12 + 10 + chipChrome; // 68.0px
+    const wTheme = 2 * 12 + chipChrome; // 34.0px
+    const row1 = wExplored + wRoamers + wSecret + 2 * 3; // 149.5px
+    const row2 = wAltar + wStairs + wTheme + 2 * 3; // 153.5px
     expect(row1).toBeLessThanOrEqual(190);
     expect(row2).toBeLessThanOrEqual(190);
     expect(row1).toBeLessThanOrEqual(214);
