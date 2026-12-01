@@ -4,8 +4,13 @@ import {
   advanceEncounters,
   alertEncountersNear,
   computeVisible,
+  findPath,
   generateDungeonFloor,
   markEncounterResolved,
+  markSanctuaryUsed,
+  markShrineClaimed,
+  markTrapDisarmed,
+  markTrapTriggered,
   markVaultOpened,
   movePlayer,
   renderDungeonAscii,
@@ -14,6 +19,7 @@ import {
 } from '../src/sim/dungeon';
 import { countRoomDoorways } from '../src/sim/dungeon/generator';
 import type {
+  Direction,
   DungeonFloor,
   DungeonRng,
   EncounterAiState,
@@ -21,8 +27,10 @@ import type {
   EncounterTier,
   Point,
   Room,
+  SanctuaryNode,
   ShrineNode,
   TileKind,
+  TrapNode,
   VaultNode,
 } from '../src/sim/dungeon';
 
@@ -3486,5 +3494,1093 @@ describe('post-fix quality audit regression suite (shrine guards, sanctuary/ambu
     expect(compactNonF4WithinAggroCorridor).toBe(0);
     expect(compactF4UnnecessaryFallback).toBe(0);
     expect(compactF4ProfileZeroCorridor).toBe(0);
+  });
+});
+
+describe('audit 143d2654 [P2] regressions: mid-run player-on-POI occupancy & non-integer movement guards', () => {
+  const dirStep = (from: Point, to: Point): Direction => {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    if (dx === 1 && dy === 0) return 'right';
+    if (dx === -1 && dy === 0) return 'left';
+    if (dx === 0 && dy === 1) return 'down';
+    if (dx === 0 && dy === -1) return 'up';
+    throw new Error(`Points (${from.x},${from.y}) -> (${to.x},${to.y}) are not adjacent`);
+  };
+
+  const makeTrap = (
+    overrides: Partial<TrapNode> & { readonly id: string; readonly pos: Point },
+  ): TrapNode => ({
+    id: overrides.id,
+    pos: overrides.pos,
+    kind: overrides.kind ?? 'spike_plate',
+    triggered: overrides.triggered ?? false,
+    disarmed: overrides.disarmed ?? false,
+    visible: overrides.visible ?? true,
+  });
+
+  const walkPlayerTo = (
+    floor: DungeonFloor,
+    target: Point,
+    options?: { readonly avoidTraps?: boolean },
+  ): { readonly floor: DungeonFloor; readonly lastOutcome: string } => {
+    const path = findPath(floor, floor.playerPos, target, options);
+    expect(path).not.toBeNull();
+    let cur = floor;
+    let lastOutcome = 'moved';
+    for (let i = 1; i < path!.length; i++) {
+      const nextPt = path![i]!;
+      const dir = dirStep(cur.playerPos, nextPt);
+      let res = movePlayer(deepFreeze(cur), dir);
+      if (!res.moved && res.outcome === 'encounter' && res.encounterId !== undefined) {
+        cur = markEncounterResolved(cur, res.encounterId);
+        res = movePlayer(deepFreeze(cur), dir);
+      }
+      expect(res.moved).toBe(true);
+      cur = res.floor;
+      lastOutcome = res.outcome;
+    }
+    expect(cur.playerPos).toEqual(target);
+    return { floor: cur, lastOutcome };
+  };
+
+  it('[P2 #4] allows player standing on stairs, shrine, sanctuary, vault, or trap when allowPlayerOutsideSpawn: true while preserving default-mode & unresolved-encounter rejections', () => {
+    // 1. Procedural floor containing shrine, sanctuary, vault, active trap, and stairs
+    const procedural = generateDungeonFloor(createTestRng(20261130), {
+      floorIndex: 2,
+      includeSanctuary: true,
+      includeVault: true,
+      includeTraps: true,
+    });
+    expect(validateDungeonFloor(deepFreeze(procedural)).ok).toBe(true);
+    const shrine0 = procedural.shrines[0]!;
+    const sanctuary0 = procedural.sanctuaries![0]!;
+    const vault0 = procedural.vaults![0]!;
+    const trap0 = procedural.traps![0]!;
+
+    // Walk player via movePlayer onto shrine -> valid mid-run before & after claim, rejected in default mode
+    const onShrine = walkPlayerTo(procedural, shrine0.pos, { avoidTraps: true });
+    expect(onShrine.lastOutcome).toBe('shrine');
+    const shrineMidRun = validateDungeonFloor(deepFreeze(onShrine.floor), {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(shrineMidRun.errors).toEqual([]);
+    expect(shrineMidRun.ok).toBe(true);
+    expect(
+      validateDungeonFloor(deepFreeze(markShrineClaimed(onShrine.floor, shrine0.id)), {
+        allowPlayerOutsideSpawn: true,
+      }).ok,
+    ).toBe(true);
+    const shrineDefault = validateDungeonFloor(deepFreeze(onShrine.floor));
+    expect(shrineDefault.ok).toBe(false);
+    expect(
+      shrineDefault.errors.some(
+        (e) =>
+          e.includes('Entity overlap') &&
+          e.includes(`shrine "${shrine0.id}"`) &&
+          e.includes('collides with player'),
+      ),
+    ).toBe(true);
+
+    // Walk player via movePlayer onto sanctuary -> valid mid-run before & after use, rejected in default mode
+    const onSanctuary = walkPlayerTo(procedural, sanctuary0.pos, { avoidTraps: true });
+    expect(onSanctuary.lastOutcome).toBe('sanctuary');
+    const sanctuaryMidRun = validateDungeonFloor(deepFreeze(onSanctuary.floor), {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(sanctuaryMidRun.errors).toEqual([]);
+    expect(sanctuaryMidRun.ok).toBe(true);
+    expect(
+      validateDungeonFloor(
+        deepFreeze(markSanctuaryUsed(onSanctuary.floor, sanctuary0.id)),
+        { allowPlayerOutsideSpawn: true },
+      ).ok,
+    ).toBe(true);
+    const sanctuaryDefault = validateDungeonFloor(deepFreeze(onSanctuary.floor));
+    expect(sanctuaryDefault.ok).toBe(false);
+    expect(
+      sanctuaryDefault.errors.some(
+        (e) =>
+          e.includes('Entity overlap') &&
+          e.includes(`sanctuary "${sanctuary0.id}"`) &&
+          e.includes('collides with player'),
+      ),
+    ).toBe(true);
+
+    // Walk player via movePlayer onto vault -> valid mid-run before & after open, rejected in default mode
+    const onVault = walkPlayerTo(procedural, vault0.pos, { avoidTraps: true });
+    expect(onVault.lastOutcome).toBe('vault');
+    const vaultMidRun = validateDungeonFloor(deepFreeze(onVault.floor), {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(vaultMidRun.errors).toEqual([]);
+    expect(vaultMidRun.ok).toBe(true);
+    expect(
+      validateDungeonFloor(deepFreeze(markVaultOpened(onVault.floor, vault0.id)), {
+        allowPlayerOutsideSpawn: true,
+      }).ok,
+    ).toBe(true);
+    const vaultDefault = validateDungeonFloor(deepFreeze(onVault.floor));
+    expect(vaultDefault.ok).toBe(false);
+    expect(
+      vaultDefault.errors.some(
+        (e) =>
+          e.includes('Entity overlap') &&
+          e.includes(`vault "${vault0.id}"`) &&
+          e.includes('collides with player'),
+      ),
+    ).toBe(true);
+
+    // Walk player via movePlayer onto stairs -> valid mid-run with stairsDistance === 0, rejected in default mode
+    const onStairs = walkPlayerTo(procedural, procedural.stairsPos, { avoidTraps: true });
+    expect(onStairs.lastOutcome).toBe('stairs');
+    const stairsMidRun = validateDungeonFloor(deepFreeze(onStairs.floor), {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(stairsMidRun.errors).toEqual([]);
+    expect(stairsMidRun.ok).toBe(true);
+    expect(stairsMidRun.metrics.stairsDistance).toBe(0);
+    const stairsDefault = validateDungeonFloor(deepFreeze(onStairs.floor));
+    expect(stairsDefault.ok).toBe(false);
+    expect(
+      stairsDefault.errors.some(
+        (e) =>
+          e.includes('Entity overlap') &&
+          e.includes('stairs') &&
+          e.includes('collides with player'),
+      ),
+    ).toBe(true);
+
+    // Walk player via movePlayer onto locked boss-floor stairs -> allowed mid-run even while stairsUnlocked === false, rejected in default mode
+    const lockedBossFloor = generateDungeonFloor(createTestRng(3030), { floorIndex: 3 });
+    expect(lockedBossFloor.isBossFloor).toBe(true);
+    expect(lockedBossFloor.stairsUnlocked).toBe(false);
+    const lockedPath = findPath(lockedBossFloor, lockedBossFloor.playerPos, lockedBossFloor.stairsPos, {
+      avoidEncounters: true,
+    });
+    expect(lockedPath).not.toBeNull();
+    let walkedBoss = lockedBossFloor;
+    let bossLastOutcome = 'moved';
+    for (let i = 1; i < lockedPath!.length; i++) {
+      const nextPt = lockedPath![i]!;
+      const stepRes = movePlayer(deepFreeze(walkedBoss), dirStep(walkedBoss.playerPos, nextPt));
+      expect(stepRes.moved).toBe(true);
+      walkedBoss = stepRes.floor;
+      bossLastOutcome = stepRes.outcome;
+    }
+    expect(bossLastOutcome).toBe('stairs');
+    expect(walkedBoss.stairsUnlocked).toBe(false);
+    const lockedStairsMidRun = validateDungeonFloor(deepFreeze(walkedBoss), {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(lockedStairsMidRun.errors).toEqual([]);
+    expect(lockedStairsMidRun.ok).toBe(true);
+    expect(lockedStairsMidRun.metrics.stairsDistance).toBe(0);
+    const lockedStairsDefault = validateDungeonFloor(deepFreeze(walkedBoss));
+    expect(lockedStairsDefault.ok).toBe(false);
+    expect(
+      lockedStairsDefault.errors.some(
+        (e) =>
+          e.includes('Entity overlap') &&
+          e.includes('stairs') &&
+          e.includes('collides with player'),
+      ),
+    ).toBe(true);
+
+    // Walk player via movePlayer onto active trap -> valid mid-run before/after trigger & disarm, rejected in default mode
+    const onTrap = walkPlayerTo(procedural, trap0.pos, { avoidTraps: true });
+    expect(onTrap.lastOutcome).toBe('trap');
+    const trapMidRun = validateDungeonFloor(deepFreeze(onTrap.floor), {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(trapMidRun.errors).toEqual([]);
+    expect(trapMidRun.ok).toBe(true);
+    expect(
+      validateDungeonFloor(deepFreeze(markTrapTriggered(onTrap.floor, trap0.id)), {
+        allowPlayerOutsideSpawn: true,
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateDungeonFloor(deepFreeze(markTrapDisarmed(onTrap.floor, trap0.id)), {
+        allowPlayerOutsideSpawn: true,
+      }).ok,
+    ).toBe(true);
+    const trapDefault = validateDungeonFloor(deepFreeze(onTrap.floor));
+    expect(trapDefault.ok).toBe(false);
+    expect(
+      trapDefault.errors.some(
+        (e) =>
+          e.includes('Entity overlap') &&
+          e.includes(`trap "${trap0.id}"`) &&
+          e.includes('collides with player'),
+      ),
+    ).toBe(true);
+
+    // 1b. Synthetic active-trap bypass-origin branches under allowPlayerOutsideSpawn: true
+    // (a) player standing on a chokepoint active trap sealing off stairs must STILL fail bypass validation
+    const chokeTrapFloorBase = makeSyntheticFloor(
+      [
+        '###########',
+        '#...#.....#',
+        '#...,...>.#',
+        '#...#.....#',
+        '###########',
+      ],
+      { x: 4, y: 2 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 5, y: 1, width: 5, height: 3, center: { x: 7, y: 2 }, kind: 'stairs' },
+        ],
+      },
+    );
+    const chokeVisible = computeVisible(
+      chokeTrapFloorBase.width,
+      chokeTrapFloorBase.height,
+      chokeTrapFloorBase.tiles,
+      chokeTrapFloorBase.playerPos,
+      chokeTrapFloorBase.visionRadius,
+    );
+    const chokeRes = validateDungeonFloor(
+      deepFreeze({
+        ...chokeTrapFloorBase,
+        traps: [makeTrap({ id: 'trap_choke', pos: { x: 4, y: 2 } })],
+        visible: chokeVisible,
+        explored: chokeVisible.slice(),
+      }),
+      { allowPlayerOutsideSpawn: true },
+    );
+    expect(chokeRes.ok).toBe(false);
+    expect(
+      chokeRes.errors.some(
+        (e) => e.includes('Trap-free bypass violation') && e.includes('stairs'),
+      ),
+    ).toBe(true);
+
+    // (b) player standing on an active trap whose walkable neighbors are ALL active traps
+    // while a separate loop still connects spawn to stairs -> fails "has no trap-free exit"
+    const boxedPlayerBase = makeSyntheticFloor(
+      [
+        '###########',
+        '#...,,,...#',
+        '#...#,#.>.#',
+        '#...,,,...#',
+        '###########',
+      ],
+      { x: 5, y: 1 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 7, y: 1, width: 3, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+        ],
+      },
+    );
+    const boxedVisible = computeVisible(
+      boxedPlayerBase.width,
+      boxedPlayerBase.height,
+      boxedPlayerBase.tiles,
+      boxedPlayerBase.playerPos,
+      boxedPlayerBase.visionRadius,
+    );
+    const boxedRes = validateDungeonFloor(
+      deepFreeze({
+        ...boxedPlayerBase,
+        traps: [
+          makeTrap({ id: 'trap_box_center', pos: { x: 5, y: 1 } }),
+          makeTrap({ id: 'trap_box_left', pos: { x: 4, y: 1 } }),
+          makeTrap({ id: 'trap_box_right', pos: { x: 6, y: 1 } }),
+          makeTrap({ id: 'trap_box_down', pos: { x: 5, y: 2 } }),
+        ],
+        visible: boxedVisible,
+        explored: boxedVisible.slice(),
+      }),
+      { allowPlayerOutsideSpawn: true },
+    );
+    expect(boxedRes.ok).toBe(false);
+    expect(
+      boxedRes.errors.some(
+        (e) =>
+          e.includes('Trap-free bypass violation') &&
+          e.includes('has no trap-free exit'),
+      ),
+    ).toBe(true);
+
+    // (c) spawnRoom rectangle scan fallback when spawnRoom.center holds an active trap (1-room floor):
+    // finds another dry trap-free tile inside spawnRoom (e.g. (1,1)) and validates bypass cleanly.
+    const trappedCenterBase = makeSyntheticFloor(
+      [
+        '#######',
+        '#.....#',
+        '#...>.#',
+        '#.....#',
+        '#######',
+      ],
+      { x: 3, y: 2 },
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 5, height: 3, center: { x: 3, y: 2 }, kind: 'spawn' },
+        ],
+      },
+    );
+    const trappedCenterVisible = computeVisible(
+      trappedCenterBase.width,
+      trappedCenterBase.height,
+      trappedCenterBase.tiles,
+      trappedCenterBase.playerPos,
+      trappedCenterBase.visionRadius,
+    );
+    const trappedCenterRes = validateDungeonFloor(
+      deepFreeze({
+        ...trappedCenterBase,
+        traps: [makeTrap({ id: 'trap_on_spawn_center', pos: { x: 3, y: 2 } })],
+        visible: trappedCenterVisible,
+        explored: trappedCenterVisible.slice(),
+      }),
+      { allowPlayerOutsideSpawn: true },
+    );
+    // Single-room floor skips multi-room stairs/spawn-trap checks (rooms.length < 2);
+    // the spawnRoom rectangle scan locates trap-free tile (1, 1) as the bypass origin,
+    // so validation passes cleanly with zero errors.
+    expect(trappedCenterRes.errors).toEqual([]);
+    expect(trappedCenterRes.ok).toBe(true);
+
+    // 2. Resolved encounter under playerPos is allowed; UNRESOLVED encounter (common or boss) is ALWAYS rejected
+    const enc0 = procedural.encounters[0]!;
+    const onResolvedEnc = walkPlayerTo(
+      markEncounterResolved(procedural, enc0.id),
+      enc0.pos,
+      { avoidTraps: true },
+    );
+    expect(
+      validateDungeonFloor(deepFreeze(onResolvedEnc.floor), {
+        allowPlayerOutsideSpawn: true,
+      }).ok,
+    ).toBe(true);
+
+    const playerOnUnresolvedEnc: DungeonFloor = deepFreeze({
+      ...procedural,
+      playerPos: { ...enc0.pos },
+      visible: computeVisible(
+        procedural.width,
+        procedural.height,
+        procedural.tiles,
+        enc0.pos,
+        procedural.visionRadius,
+      ),
+      explored: procedural.tiles.map(() => true),
+    });
+    const encOverlapMidRun = validateDungeonFloor(playerOnUnresolvedEnc, {
+      allowPlayerOutsideSpawn: true,
+      allowEncountersInSpawn: true,
+    });
+    expect(encOverlapMidRun.ok).toBe(false);
+    expect(
+      encOverlapMidRun.errors.some(
+        (e) =>
+          e.includes('Entity overlap') &&
+          e.includes(`encounter "${enc0.id}"`) &&
+          e.includes('collides with player'),
+      ),
+    ).toBe(true);
+
+    // Unresolved boss encounter under playerPos is STILL rejected even with all relax flags enabled
+    const bossFloor = generateDungeonFloor(createTestRng(3030), { floorIndex: 3 });
+    const boss = bossFloor.encounters.find((e) => e.tier === 'boss')!;
+    const playerOnBoss: DungeonFloor = deepFreeze({
+      ...bossFloor,
+      playerPos: { ...boss.pos },
+      visible: computeVisible(
+        bossFloor.width,
+        bossFloor.height,
+        bossFloor.tiles,
+        boss.pos,
+        bossFloor.visionRadius,
+      ),
+      explored: bossFloor.tiles.map(() => true),
+    });
+    const bossOverlapMidRun = validateDungeonFloor(playerOnBoss, {
+      allowPlayerOutsideSpawn: true,
+      allowEncountersInSpawn: true,
+      allowBossOutsideStairs: true,
+    });
+    expect(bossOverlapMidRun.ok).toBe(false);
+    expect(
+      bossOverlapMidRun.errors.some(
+        (e) =>
+          e.includes('Entity overlap') &&
+          e.includes(`unresolved boss encounter "${boss.id}"`) &&
+          e.includes('collides with player'),
+      ),
+    ).toBe(true);
+
+    // 3. Default mode (allowPlayerOutsideSpawn: false) still rejects player colliding with EVERY entity type
+    // even when playerPos stays inside the spawn room (non-vacuous check on Entity overlap message).
+    const baseSpawnPos = procedural.playerPos;
+    const defaultCollisionCases: readonly (readonly [string, DungeonFloor, string])[] = [
+      [
+        'stairs',
+        {
+          ...procedural,
+          stairsPos: { ...baseSpawnPos },
+          tiles: procedural.tiles.map((t, i) => {
+            if (i === baseSpawnPos.y * procedural.width + baseSpawnPos.x) return 'stairs_down';
+            return t === 'stairs_down' ? 'floor' : t;
+          }),
+        },
+        'stairs collides with player',
+      ],
+      [
+        'shrine',
+        {
+          ...procedural,
+          shrines: [{ ...shrine0, pos: { ...baseSpawnPos } }, ...procedural.shrines.slice(1)],
+        },
+        `shrine "${shrine0.id}" collides with player`,
+      ],
+      [
+        'sanctuary',
+        {
+          ...procedural,
+          sanctuaries: [{ ...sanctuary0, pos: { ...baseSpawnPos } }],
+        },
+        `sanctuary "${sanctuary0.id}" collides with player`,
+      ],
+      [
+        'vault',
+        {
+          ...procedural,
+          vaults: [{ ...vault0, pos: { ...baseSpawnPos } }],
+        },
+        `vault "${vault0.id}" collides with player`,
+      ],
+      [
+        'encounter',
+        {
+          ...procedural,
+          encounters: [{ ...enc0, pos: { ...baseSpawnPos } }, ...procedural.encounters.slice(1)],
+        },
+        `encounter "${enc0.id}" collides with player`,
+      ],
+      [
+        'trap',
+        {
+          ...procedural,
+          traps: [makeTrap({ id: 'trap_on_spawn_player', pos: { ...baseSpawnPos } })],
+        },
+        'trap "trap_on_spawn_player" collides with player',
+      ],
+    ];
+    for (const [kind, mutatedFloor, expectedMsg] of defaultCollisionCases) {
+      const res = validateDungeonFloor(deepFreeze(mutatedFloor), {
+        allowSanctuaryInSpawn: true,
+        allowEncountersInSpawn: true,
+        allowTrapOnCriticalPath: true,
+      });
+      expect(res.ok, `default mode must reject player colliding with ${kind}`).toBe(false);
+      expect(
+        res.errors.some((e) => e.includes('Entity overlap') && e.includes(expectedMsg)),
+        `expected "${expectedMsg}" in errors: ${res.errors.join(' | ')}`,
+      ).toBe(true);
+    }
+  });
+
+  it('[P2 #4] never masks static-POI vs static-POI or POI vs encounter overlaps on playerPos under either allowPlayerOutsideSpawn mode', () => {
+    const base = generateDungeonFloor(createTestRng(20261130), {
+      floorIndex: 2,
+      includeSanctuary: true,
+      includeVault: true,
+      includeTraps: true,
+    });
+    const shrine0 = base.shrines[0]!;
+    const sanctuary0 = base.sanctuaries![0]!;
+    const vault0 = base.vaults![0]!;
+    const enc0 = base.encounters[0]!;
+    const trap0 = base.traps![0]!;
+
+    const withPlayerAt = (floor: DungeonFloor, pos: Point): DungeonFloor =>
+      deepFreeze({
+        ...floor,
+        playerPos: { ...pos },
+        visible: computeVisible(
+          floor.width,
+          floor.height,
+          floor.tiles,
+          pos,
+          floor.visionRadius,
+        ),
+        explored: floor.tiles.map(() => true),
+      });
+
+    // Helper: assert real POI-vs-POI (or POI-vs-encounter) overlap is reported in BOTH
+    // allowPlayerOutsideSpawn: false AND allowPlayerOutsideSpawn: true, with zero duplicate errors.
+    const expectUnmaskedOverlap = (
+      label: string,
+      floor: DungeonFloor,
+      expectedSecond: string,
+      expectedFirst: string,
+      expectPlayerCollisionWhenAllowed = false,
+    ): void => {
+      for (const allowPlayerOutsideSpawn of [false, true]) {
+        const res = validateDungeonFloor(floor, {
+          allowPlayerOutsideSpawn,
+          allowTrapOnCriticalPath: true,
+        });
+        expect(res.ok, `${label} (allowPlayerOutsideSpawn=${String(allowPlayerOutsideSpawn)})`).toBe(
+          false,
+        );
+        expect(
+          res.errors.some(
+            (e) =>
+              e.includes('Entity overlap') &&
+              e.includes(`${expectedSecond} collides with ${expectedFirst}`),
+          ),
+          `${label} (allow=${String(allowPlayerOutsideSpawn)}) missing "${expectedSecond} collides with ${expectedFirst}" in: ${res.errors.join(' | ')}`,
+        ).toBe(true);
+        // Zero duplicate error lines
+        expect(new Set(res.errors).size).toBe(res.errors.length);
+
+        const hasPlayerCollision = res.errors.some(
+          (e) => e.includes('Entity overlap') && e.includes('collides with player'),
+        );
+        if (!allowPlayerOutsideSpawn || expectPlayerCollisionWhenAllowed) {
+          expect(
+            hasPlayerCollision,
+            `${label} (allow=${String(allowPlayerOutsideSpawn)}) should report player collision`,
+          ).toBe(true);
+        } else {
+          expect(
+            hasPlayerCollision,
+            `${label} (allow=${String(allowPlayerOutsideSpawn)}) should NOT report spurious player collision`,
+          ).toBe(false);
+        }
+      }
+    };
+
+    // 1. Shrine + Vault stacked on playerPos
+    expectUnmaskedOverlap(
+      'shrine+vault on playerPos',
+      withPlayerAt(
+        { ...base, vaults: [{ ...vault0, pos: { ...shrine0.pos } }] },
+        shrine0.pos,
+      ),
+      `vault "${vault0.id}"`,
+      `shrine "${shrine0.id}"`,
+    );
+
+    // 2. Stairs + Shrine stacked on playerPos
+    expectUnmaskedOverlap(
+      'stairs+shrine on playerPos',
+      withPlayerAt(
+        {
+          ...base,
+          shrines: [{ ...shrine0, pos: { ...base.stairsPos } }, ...base.shrines.slice(1)],
+        },
+        base.stairsPos,
+      ),
+      `shrine "${shrine0.id}"`,
+      'stairs',
+    );
+
+    // 3. Sanctuary + Vault stacked on playerPos
+    expectUnmaskedOverlap(
+      'sanctuary+vault on playerPos',
+      withPlayerAt(
+        { ...base, vaults: [{ ...vault0, pos: { ...sanctuary0.pos } }] },
+        sanctuary0.pos,
+      ),
+      `vault "${vault0.id}"`,
+      `sanctuary "${sanctuary0.id}"`,
+    );
+
+    // 4. Shrine + Trap stacked on playerPos
+    expectUnmaskedOverlap(
+      'shrine+trap on playerPos',
+      withPlayerAt(
+        { ...base, traps: [makeTrap({ id: 'trap_on_shrine', pos: { ...shrine0.pos } })] },
+        shrine0.pos,
+      ),
+      'trap "trap_on_shrine"',
+      `shrine "${shrine0.id}"`,
+    );
+
+    // 5. Stairs + Trap stacked on playerPos
+    expectUnmaskedOverlap(
+      'stairs+trap on playerPos',
+      withPlayerAt(
+        { ...base, traps: [makeTrap({ id: 'trap_on_stairs', pos: { ...base.stairsPos } })] },
+        base.stairsPos,
+      ),
+      'trap "trap_on_stairs"',
+      'stairs',
+    );
+
+    // 6. Two traps stacked on playerPos
+    expectUnmaskedOverlap(
+      'trap+trap on playerPos',
+      withPlayerAt(
+        {
+          ...base,
+          traps: [trap0, makeTrap({ id: 'trap_dup_on_player', pos: { ...trap0.pos } })],
+        },
+        trap0.pos,
+      ),
+      'trap "trap_dup_on_player"',
+      `trap "${trap0.id}"`,
+    );
+
+    // 7. Two shrines stacked on playerPos
+    const extraShrine: ShrineNode = {
+      id: 'shrine_dup_on_player',
+      pos: { ...shrine0.pos },
+      claimed: false,
+    };
+    expectUnmaskedOverlap(
+      'shrine+shrine on playerPos',
+      withPlayerAt({ ...base, shrines: [...base.shrines, extraShrine] }, shrine0.pos),
+      'shrine "shrine_dup_on_player"',
+      `shrine "${shrine0.id}"`,
+    );
+
+    // 8. Shrine + unresolved encounter stacked on playerPos -> reports BOTH encounter-vs-shrine AND encounter-vs-player!
+    expectUnmaskedOverlap(
+      'shrine+encounter on playerPos',
+      withPlayerAt(
+        {
+          ...base,
+          encounters: [{ ...enc0, pos: { ...shrine0.pos } }, ...base.encounters.slice(1)],
+        },
+        shrine0.pos,
+      ),
+      `encounter "${enc0.id}"`,
+      `shrine "${shrine0.id}"`,
+      true,
+    );
+
+    // 9. Sanctuary + unresolved boss stacked on playerPos -> reports BOTH boss-vs-sanctuary AND boss-vs-player!
+    const bossFloor = generateDungeonFloor(createTestRng(3030), {
+      floorIndex: 3,
+      includeSanctuary: true,
+    });
+    const boss = bossFloor.encounters.find((e) => e.tier === 'boss')!;
+    const bossSanc: SanctuaryNode = {
+      id: 'sanc_under_boss',
+      pos: { ...boss.pos },
+      used: false,
+    };
+    expectUnmaskedOverlap(
+      'sanctuary+boss on playerPos',
+      withPlayerAt({ ...bossFloor, sanctuaries: [bossSanc] }, boss.pos),
+      `unresolved boss encounter "${boss.id}"`,
+      'sanctuary "sanc_under_boss"',
+      true,
+    );
+  });
+
+  it('[P2 #5] rejects fractional, NaN/Infinity, and invalid-dimension coordinate aliasing across findPath, movePlayer, alertEncountersNear, and advanceEncounters', () => {
+    // Odd-width grid (width = 11, height = 5):
+    // 1.5 * 11 + 1.5 = 18 -> exact integer index aliasing walkable tile (7, 1)!
+    // 1.5 * 11 + 2.5 = 19 -> exact integer index aliasing walkable tile (8, 1)!
+    const oddFloor = deepFreeze(
+      makeSyntheticFloor(
+        [
+          '###########',
+          '#.........#',
+          '#...###.>.#',
+          '#.........#',
+          '###########',
+        ],
+        { x: 1, y: 1 },
+        {
+          rooms: [
+            { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+            { id: 1, x: 7, y: 1, width: 3, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+          ],
+          encounters: [
+            makeEncounter({
+              id: 'enc_idle_target',
+              pos: { x: 7, y: 1 },
+              aiState: 'idle',
+              aggroRadius: 6,
+            }),
+          ],
+        },
+      ),
+    );
+    expect(oddFloor.width).toBe(11);
+    expect(oddFloor.tiles[1.5 * oddFloor.width + 1.5]).toBe('floor'); // idx 18 === (7, 1)
+    expect(oddFloor.tiles[1.5 * oddFloor.width + 2.5]).toBe('floor'); // idx 19 === (8, 1)
+
+    // Sanity: valid integer endpoints on the odd-width grid work normally
+    const validPath = findPath(oddFloor, { x: 1, y: 1 }, { x: 3, y: 1 });
+    expect(validPath).toEqual([
+      { x: 1, y: 1 },
+      { x: 2, y: 1 },
+      { x: 3, y: 1 },
+    ]);
+
+    // 1. findPath must return null for fractional / NaN / Infinity endpoints (even when y*width+x is an integer!)
+    const badPoints: readonly Point[] = [
+      { x: 1.5, y: 1.5 }, // 1.5 * 11 + 1.5 = 18 -> walkable (7, 1)
+      { x: 2.5, y: 1.5 }, // 1.5 * 11 + 2.5 = 19 -> walkable (8, 1)
+      { x: 1.5, y: 1 },
+      { x: 1, y: 1.5 },
+      { x: Number.NaN, y: 1 },
+      { x: 1, y: Number.NaN },
+      { x: Number.POSITIVE_INFINITY, y: 1 },
+      { x: 1, y: Number.NEGATIVE_INFINITY },
+    ];
+    for (const bad of badPoints) {
+      expect(findPath(oddFloor, bad, { x: 3, y: 1 })).toBeNull();
+      expect(findPath(oddFloor, { x: 3, y: 1 }, bad)).toBeNull();
+      expect(findPath(oddFloor, bad, bad)).toBeNull();
+      expect(
+        findPath(oddFloor, bad, { x: 3, y: 1 }, { avoidEncounters: true, avoidTraps: true }),
+      ).toBeNull();
+    }
+
+    // 2. findPath must return null for non-integer, non-positive, non-finite, or truncated grid dimensions
+    const badDimFloors: readonly DungeonFloor[] = [
+      { ...oddFloor, width: 0 },
+      { ...oddFloor, height: 0 },
+      { ...oddFloor, width: -11 },
+      { ...oddFloor, height: -5 },
+      { ...oddFloor, width: 11.5 },
+      { ...oddFloor, height: 5.5 },
+      { ...oddFloor, width: 4.5, height: 4.5 }, // 2 * 4.5 + 1 = 10 -> integer alias!
+      { ...oddFloor, width: Number.NaN },
+      { ...oddFloor, height: Number.POSITIVE_INFINITY },
+      { ...oddFloor, tiles: oddFloor.tiles.slice(0, 10) },
+      { ...oddFloor, width: 5 }, // shrunk stride: tiles.length (55) > 5 * 5 (25)
+      { ...oddFloor, tiles: [...oddFloor.tiles, 'wall'] }, // oversized tiles: 56 > 55
+      { ...oddFloor, width: 1_000_000, height: 1_000_000 },
+    ];
+    for (const badFloor of badDimFloors) {
+      expect(findPath(badFloor, { x: 1, y: 1 }, { x: 3, y: 1 })).toBeNull();
+      expect(findPath(badFloor, { x: 1, y: 2 }, { x: 1, y: 2 })).toBeNull();
+    }
+
+    // 3. movePlayer must reject fractional/non-finite playerPos & invalid dimensions without aliasing or throwing
+    const fractionalMoveFloors: readonly DungeonFloor[] = [
+      deepFreeze({ ...oddFloor, playerPos: { x: 0.5, y: 1.5 } }), // 'right' -> (1.5, 1.5) aliases idx 18!
+      deepFreeze({ ...oddFloor, playerPos: { x: 1.5, y: 1.5 } }), // 'right' -> (2.5, 1.5) aliases idx 19!
+      deepFreeze({ ...oddFloor, playerPos: { x: Number.NaN, y: 1 } }),
+      deepFreeze({ ...oddFloor, playerPos: { x: Number.POSITIVE_INFINITY, y: 1 } }),
+      deepFreeze({ ...oddFloor, width: 4.5, height: 4.5, playerPos: { x: 0, y: 2 } }),
+      deepFreeze({ ...oddFloor, width: 0, playerPos: { x: 1, y: 1 } }),
+      deepFreeze({ ...oddFloor, height: -5, playerPos: { x: 1, y: 1 } }),
+      deepFreeze({ ...oddFloor, width: Number.NaN, playerPos: { x: 1, y: 1 } }),
+      deepFreeze({ ...oddFloor, tiles: oddFloor.tiles.slice(0, 10), playerPos: { x: 1, y: 1 } }),
+    ];
+    for (const badMoveFloor of fractionalMoveFloors) {
+      const res = movePlayer(badMoveFloor, 'right');
+      expect(res.moved).toBe(false);
+      expect(res.outcome).toBe('blocked');
+      expect(res.floor).toBe(badMoveFloor);
+    }
+
+    // 3b. movePlayer must reject out-of-bounds integer playerPos even if the edge tile is walkable or holds an encounter
+    const openEdgeTiles = oddFloor.tiles.slice();
+    openEdgeTiles[1 * oddFloor.width + 0] = 'floor';
+    openEdgeTiles[1 * oddFloor.width + (oddFloor.width - 1)] = 'floor';
+    const oobPlayerLeft = deepFreeze({
+      ...oddFloor,
+      tiles: openEdgeTiles,
+      playerPos: { x: -1, y: 1 },
+    });
+    const oobMoveIn = movePlayer(oobPlayerLeft, 'right');
+    expect(oobMoveIn.moved).toBe(false);
+    expect(oobMoveIn.outcome).toBe('blocked');
+    expect(oobMoveIn.floor).toBe(oobPlayerLeft);
+
+    const oobPlayerRight = deepFreeze({
+      ...oddFloor,
+      tiles: openEdgeTiles,
+      playerPos: { x: oddFloor.width, y: 1 },
+    });
+    const oobMoveLeft = movePlayer(oobPlayerRight, 'left');
+    expect(oobMoveLeft.moved).toBe(false);
+    expect(oobMoveLeft.outcome).toBe('blocked');
+    expect(oobMoveLeft.floor).toBe(oobPlayerRight);
+
+    const oobPlayerBumpEnc = deepFreeze({
+      ...oddFloor,
+      tiles: openEdgeTiles,
+      playerPos: { x: -1, y: 1 },
+      encounters: [
+        makeEncounter({
+          id: 'enc_edge',
+          pos: { x: 0, y: 1 },
+          aiState: 'idle',
+        }),
+      ],
+    });
+    const oobBumpRes = movePlayer(oobPlayerBumpEnc, 'right');
+    expect(oobBumpRes.moved).toBe(false);
+    expect(oobBumpRes.outcome).toBe('blocked');
+    expect(oobBumpRes.floor).toBe(oobPlayerBumpEnc);
+
+    // 3c. findPath normalizes -0 endpoints to canonical +0 on BOTH same-tile and multi-step paths
+    // AND respects avoidEncounters: true on same-tile paths (from === to).
+    const zeroCornerTiles = openEdgeTiles.slice();
+    zeroCornerTiles[0 * oddFloor.width + 0] = 'floor';
+    zeroCornerTiles[0 * oddFloor.width + 1] = 'floor';
+    const zeroEdgeFloor = deepFreeze({ ...oddFloor, tiles: zeroCornerTiles });
+    const negZeroSame = findPath(zeroEdgeFloor, { x: -0, y: 1 }, { x: -0, y: 1 });
+    expect(negZeroSame).toEqual([{ x: 0, y: 1 }]);
+    expect(Object.is(negZeroSame?.[0]?.x, 0)).toBe(true);
+
+    const negZeroMulti = findPath(zeroEdgeFloor, { x: 1, y: 0 }, { x: -0, y: -0 });
+    expect(negZeroMulti).toEqual([
+      { x: 1, y: 0 },
+      { x: 0, y: 0 },
+    ]);
+    expect(Object.is(negZeroMulti?.[1]?.x, 0)).toBe(true);
+    expect(Object.is(negZeroMulti?.[1]?.y, 0)).toBe(true);
+
+    // Same-tile findPath with avoidEncounters: true must reject unresolved encounters unless ignored
+    const sameTileEncPos: Point = { x: 2, y: 1 };
+    const sameTileEncFloor = deepFreeze({
+      ...oddFloor,
+      encounters: [
+        makeEncounter({
+          id: 'enc_same_tile',
+          pos: sameTileEncPos,
+          aiState: 'idle',
+        }),
+      ],
+    });
+    expect(
+      findPath(sameTileEncFloor, sameTileEncPos, sameTileEncPos, {
+        avoidEncounters: true,
+      }),
+    ).toBeNull();
+    expect(
+      findPath(sameTileEncFloor, sameTileEncPos, sameTileEncPos, {
+        avoidEncounters: true,
+        ignoreEncounterId: 'enc_same_tile',
+      }),
+    ).toEqual([sameTileEncPos]);
+    expect(
+      findPath(sameTileEncFloor, sameTileEncPos, sameTileEncPos),
+    ).toEqual([sameTileEncPos]);
+
+    // Same-tile findPath allows resolved encounters under avoidEncounters: true
+    // and preserves passable-endpoint semantics under avoidTraps: true
+    const sameTileResolvedAndTrapFloor = deepFreeze({
+      ...oddFloor,
+      encounters: [
+        makeEncounter({
+          id: 'enc_same_tile_resolved',
+          pos: sameTileEncPos,
+          aiState: 'idle',
+          resolved: true,
+        }),
+      ],
+      traps: [makeTrap({ id: 'trap_same_tile', pos: sameTileEncPos })],
+    });
+    expect(
+      findPath(sameTileResolvedAndTrapFloor, sameTileEncPos, sameTileEncPos, {
+        avoidEncounters: true,
+      }),
+    ).toEqual([sameTileEncPos]);
+    expect(
+      findPath(sameTileResolvedAndTrapFloor, sameTileEncPos, sameTileEncPos, {
+        avoidTraps: true,
+      }),
+    ).toEqual([sameTileEncPos]);
+
+    // Non-vacuous shrunk-stride (width: 5 on 55-tile array) & oversized tiles (56 > 55) rejection:
+    // Under width: 5, {x:2,y:2}->idx 12 ('floor'), {x:3,y:2}->idx 13 ('floor'), {x:4,y:2}->idx 14 ('floor'),
+    // so every assertion below would FAIL if isValidGrid used `tiles.length >= width * height`.
+    const shrunkFindPathFloor = deepFreeze({
+      ...oddFloor,
+      width: 5,
+      encounters: [],
+    });
+    expect(shrunkFindPathFloor.tiles[2 * 5 + 2]).toBe('floor');
+    expect(shrunkFindPathFloor.tiles[2 * 5 + 3]).toBe('floor');
+    expect(shrunkFindPathFloor.tiles[2 * 5 + 4]).toBe('floor');
+    expect(findPath(shrunkFindPathFloor, { x: 2, y: 2 }, { x: 4, y: 2 })).toBeNull();
+    expect(findPath(shrunkFindPathFloor, { x: 2, y: 2 }, { x: 2, y: 2 })).toBeNull();
+
+    const shrunkMoveFloor = deepFreeze({
+      ...oddFloor,
+      width: 5,
+      playerPos: { x: 2, y: 2 },
+      encounters: [],
+    });
+    const shrunkMoveRes = movePlayer(shrunkMoveFloor, 'right');
+    expect(shrunkMoveRes.moved).toBe(false);
+    expect(shrunkMoveRes.outcome).toBe('blocked');
+    expect(shrunkMoveRes.floor).toBe(shrunkMoveFloor);
+
+    const shrunkAlertFloor = deepFreeze({
+      ...oddFloor,
+      width: 5,
+      encounters: [
+        makeEncounter({
+          id: 'enc_shrunk_in_bounds',
+          pos: { x: 3, y: 2 },
+          aiState: 'idle',
+        }),
+      ],
+    });
+    const shrunkAlertBfs = alertEncountersNear(shrunkAlertFloor, { x: 2, y: 2 }, 10);
+    expect(shrunkAlertBfs.alertedIds).toEqual([]);
+    expect(shrunkAlertBfs.floor).toBe(shrunkAlertFloor);
+    const shrunkAlertInf = alertEncountersNear(shrunkAlertFloor, { x: 2, y: 2 }, 10, {
+      maxWalkDistance: Number.POSITIVE_INFINITY,
+    });
+    expect(shrunkAlertInf.alertedIds).toEqual([]);
+    expect(shrunkAlertInf.floor).toBe(shrunkAlertFloor);
+
+    const shrunkAdvanceFloor = deepFreeze({
+      ...oddFloor,
+      width: 5,
+      playerPos: { x: 2, y: 2 },
+      encounters: [
+        makeEncounter({
+          id: 'enc_shrunk_chasing',
+          pos: { x: 3, y: 2 },
+          aiState: 'chasing',
+        }),
+      ],
+    });
+    const shrunkAdvRes = advanceEncounters(shrunkAdvanceFloor);
+    expect(shrunkAdvRes.triggeredEncounterId).toBeUndefined();
+    expect(shrunkAdvRes.movedEncounters).toEqual([]);
+    expect(shrunkAdvRes.floor).toBe(shrunkAdvanceFloor);
+
+    // Oversized tiles ([...oddFloor.tiles, 'wall'], 56 > 55) with in-bounds walkable tiles & encounters
+    const oversizedFloor: DungeonFloor = deepFreeze({
+      ...oddFloor,
+      tiles: [...oddFloor.tiles, 'wall' as const],
+      playerPos: { x: 1, y: 1 },
+    });
+    const oversizedMoveRes = movePlayer(oversizedFloor, 'right');
+    expect(oversizedMoveRes.moved).toBe(false);
+    expect(oversizedMoveRes.outcome).toBe('blocked');
+    expect(oversizedMoveRes.floor).toBe(oversizedFloor);
+
+    const oversizedAlertBfs = alertEncountersNear(oversizedFloor, { x: 1, y: 1 }, 10);
+    expect(oversizedAlertBfs.alertedIds).toEqual([]);
+    expect(oversizedAlertBfs.floor).toBe(oversizedFloor);
+    const oversizedAlertInf = alertEncountersNear(oversizedFloor, { x: 1, y: 1 }, 10, {
+      maxWalkDistance: Number.POSITIVE_INFINITY,
+    });
+    expect(oversizedAlertInf.alertedIds).toEqual([]);
+    expect(oversizedAlertInf.floor).toBe(oversizedFloor);
+
+    const oversizedAdvanceFloor: DungeonFloor = deepFreeze({
+      ...oddFloor,
+      tiles: [...oddFloor.tiles, 'wall' as const],
+      playerPos: { x: 1, y: 1 },
+      encounters: [
+        makeEncounter({
+          id: 'enc_oversized_chasing',
+          pos: { x: 2, y: 1 },
+          aiState: 'chasing',
+        }),
+      ],
+    });
+    const oversizedAdvRes = advanceEncounters(oversizedAdvanceFloor);
+    expect(oversizedAdvRes.triggeredEncounterId).toBeUndefined();
+    expect(oversizedAdvRes.movedEncounters).toEqual([]);
+    expect(oversizedAdvRes.floor).toBe(oversizedAdvanceFloor);
+
+    // 4. alertEncountersNear must reject fractional/out-of-bounds origins, fractional encounter coords,
+    // and invalid grid dimensions BOTH with BFS gating AND when BFS gating is disabled (Infinity)
+    const alertAliased = alertEncountersNear(oddFloor, { x: 1.5, y: 1.5 }, 10);
+    expect(alertAliased.alertedIds).toEqual([]);
+    expect(alertAliased.floor).toBe(oddFloor);
+
+    const alertAliasedInfRadius = alertEncountersNear(
+      oddFloor,
+      { x: 1.5, y: 1.5 },
+      Number.POSITIVE_INFINITY,
+    );
+    expect(alertAliasedInfRadius.alertedIds).toEqual([]);
+    expect(alertAliasedInfRadius.floor).toBe(oddFloor);
+
+    const alertAliasedNoBfs = alertEncountersNear(oddFloor, { x: 1.5, y: 1.5 }, 10, {
+      maxWalkDistance: Number.POSITIVE_INFINITY,
+    });
+    expect(alertAliasedNoBfs.alertedIds).toEqual([]);
+    expect(alertAliasedNoBfs.floor).toBe(oddFloor);
+
+    const alertOobOriginNoBfs = alertEncountersNear(oddFloor, { x: -1, y: 1 }, 20, {
+      maxWalkDistance: Number.POSITIVE_INFINITY,
+    });
+    expect(alertOobOriginNoBfs.alertedIds).toEqual([]);
+    expect(alertOobOriginNoBfs.floor).toBe(oddFloor);
+
+    const alertBadDims = alertEncountersNear(
+      deepFreeze({ ...oddFloor, width: 4.5, height: 4.5 }),
+      { x: 1, y: 2 },
+      10,
+    );
+    expect(alertBadDims.alertedIds).toEqual([]);
+
+    const badDimNoBfsFloor = deepFreeze({ ...oddFloor, width: 4.5, height: 4.5 });
+    const alertBadDimsNoBfs = alertEncountersNear(badDimNoBfsFloor, { x: 1, y: 2 }, 10, {
+      maxWalkDistance: Number.POSITIVE_INFINITY,
+    });
+    expect(alertBadDimsNoBfs.alertedIds).toEqual([]);
+    expect(alertBadDimsNoBfs.floor).toBe(badDimNoBfsFloor);
+
+    const fracEncAlertFloor = deepFreeze({
+      ...oddFloor,
+      encounters: [
+        makeEncounter({
+          id: 'enc_fractional_pos',
+          pos: { x: 1.5, y: 1.5 },
+          aiState: 'idle',
+        }),
+      ],
+    });
+    const alertFracEncNoBfs = alertEncountersNear(fracEncAlertFloor, { x: 1, y: 1 }, 10, {
+      maxWalkDistance: Number.POSITIVE_INFINITY,
+    });
+    expect(alertFracEncNoBfs.alertedIds).toEqual([]);
+    expect(alertFracEncNoBfs.floor).toBe(fracEncAlertFloor);
+
+    // 5. advanceEncounters must not falsely engage or crash on fractional playerPos/enc.pos or invalid dims
+    const chasingAtOrigin = makeEncounter({
+      id: 'enc_chaser',
+      pos: { x: 1, y: 1 },
+      aiState: 'chasing',
+      aggroRadius: 6,
+    });
+    const fracPlayerChaseFloor = deepFreeze({
+      ...oddFloor,
+      playerPos: { x: 1.5, y: 1.5 }, // manhattan((1,1), (1.5,1.5)) === 1 <= 1!
+      encounters: [chasingAtOrigin],
+    });
+    const advFracPlayer = advanceEncounters(fracPlayerChaseFloor);
+    expect(advFracPlayer.triggeredEncounterId).toBeUndefined();
+    expect(advFracPlayer.movedEncounters).toEqual([]);
+    expect(advFracPlayer.floor).toBe(fracPlayerChaseFloor);
+
+    const fracEncChaseFloor = deepFreeze({
+      ...oddFloor,
+      playerPos: { x: 1, y: 1 },
+      encounters: [{ ...chasingAtOrigin, pos: { x: 1.5, y: 1.5 } }],
+    });
+    const advFracEnc = advanceEncounters(fracEncChaseFloor);
+    expect(advFracEnc.triggeredEncounterId).toBeUndefined();
+    expect(advFracEnc.movedEncounters).toEqual([]);
+    expect(advFracEnc.floor).toBe(fracEncChaseFloor);
+
+    const badDimWithTrap = deepFreeze({
+      ...oddFloor,
+      width: 1_000_000,
+      height: 1_000_000,
+      encounters: [{ ...chasingAtOrigin, pos: { x: 5, y: 1 } }],
+      traps: [makeTrap({ id: 'trap_huge_grid', pos: { x: 3, y: 1 } })],
+    });
+    const advBadDim = advanceEncounters(badDimWithTrap);
+    expect(advBadDim.triggeredEncounterId).toBeUndefined();
+    expect(advBadDim.movedEncounters).toEqual([]);
+    expect(advBadDim.floor).toBe(badDimWithTrap);
   });
 });

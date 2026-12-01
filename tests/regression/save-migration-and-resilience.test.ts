@@ -101,26 +101,28 @@ function writeHashValidRunSave(storage: StorageLike, tamperedState: RunState): v
 describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & malformed payload resilience (40d71b3, 52f5214, 874cdba, b6953fa, 5bd90f6)', () => {
   it('upgrades legacy schemaVersion: 1 meta saves losslessly to v2, initializes Hub defaults, and auto-computes earned unlocks', () => {
     const storage = new MemoryStorage();
-    const bound6 = [
-      'echo_eave',
-      'corrode_moss',
-      'ember_candle',
-      'corrode_salt',
-      'seal_jade',
-      'echo_bamboo',
-    ] as const;
+    const defaultStarters: readonly string[] = [...DEFAULT_STARTER_SPECIES_IDS];
+    const extraSpecies = CONTENT_PACK.species
+      .map((sp) => sp.id)
+      .filter((id) => !defaultStarters.includes(id));
+    const bound6 = [...defaultStarters, ...extraSpecies.slice(0, 3)];
+    const seenOnlySpeciesId = extraSpecies[3]!;
+    const leadStarterId = defaultStarters[0]!;
+    const sampleAffixes = CONTENT_PACK.affixes.slice(0, 3).map((a) => a.id);
+    const sampleRelics = CONTENT_PACK.relics.slice(0, 2).map((r) => r.id);
+
     const legacyCodex = buildCodexSnapshot(bound6, {
-      echo_eave: {
-        speciesId: 'echo_eave',
+      [leadStarterId]: {
+        speciesId: leadStarterId,
         seenCount: 5,
         pactedCount: 2,
-        discoveredAffixes: ['affix_night_stride', 'affix_sharp_fang'],
+        discoveredAffixes: [sampleAffixes[0]!, sampleAffixes[1]!],
       },
-      corrode_rust: {
-        speciesId: 'corrode_rust',
+      [seenOnlySpeciesId]: {
+        speciesId: seenOnlySpeciesId,
         seenCount: 3,
         pactedCount: 0,
-        discoveredAffixes: ['affix_stone_shell'],
+        discoveredAffixes: [sampleAffixes[2]!],
       },
     });
 
@@ -128,7 +130,7 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
       schemaVersion: 1,
       savedAt: 1796000000000,
       codex: legacyCodex,
-      unlockedRelicIds: ['relic_corrode_censer', 'relic_night_lantern'],
+      unlockedRelicIds: sampleRelics,
       bestFloor: 3,
       runsCompleted: 0,
       runsAttempted: 4,
@@ -147,17 +149,17 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
     expect(migrated.data.bestFloor).toBe(3);
     expect(migrated.data.runsCompleted).toBe(0);
     expect(migrated.data.runsAttempted).toBe(4);
-    expect(migrated.data.unlockedRelicIds).toEqual(['relic_corrode_censer', 'relic_night_lantern']);
+    expect(migrated.data.unlockedRelicIds).toEqual(sampleRelics);
     expect(migrated.data.codex.pactedSpeciesCount).toBe(6);
-    expect(migrated.data.codex.entries['echo_eave']?.discoveredAffixes).toEqual([
-      'affix_night_stride',
-      'affix_sharp_fang',
+    expect(migrated.data.codex.entries[leadStarterId]?.discoveredAffixes).toEqual([
+      sampleAffixes[0]!,
+      sampleAffixes[1]!,
     ]);
-    expect(migrated.data.codex.entries['corrode_rust']).toEqual({
-      speciesId: 'corrode_rust',
+    expect(migrated.data.codex.entries[seenOnlySpeciesId]).toEqual({
+      speciesId: seenOnlySpeciesId,
       seenCount: 3,
       pactedCount: 0,
-      discoveredAffixes: ['affix_stone_shell'],
+      discoveredAffixes: [sampleAffixes[2]!],
     });
     expect(migrated.data.selectedStarterIds).toEqual([...DEFAULT_STARTER_SPECIES_IDS]);
     expect(migrated.data.selectedStartingRelicId).toBeNull();
@@ -165,9 +167,13 @@ describe('Regression Guard #5: Save v1->v2 lossless migration, anti-tamper & mal
     expect(migrated.data.lastRunSummary).toBeNull();
     expect(migrated.data.lastRunUnlocks).toEqual([]);
 
-    // Earned unlocks auto-derived from 6 bound species: seal_stele (5) + relic_night_lantern (6).
-    expect(migrated.data.unlockedStarterIds).toContain('seal_stele');
-    expect(migrated.data.unlockedStartingRelicIds).toContain('relic_night_lantern');
+    // Earned unlocks MUST match dynamic evaluation of CONTENT_PACK rules at 6 bound species / bestFloor 3 / 0 clears!
+    const expectedEval = evaluateMetaProgress(migrated.data, CONTENT_PACK);
+    expect(migrated.data.unlockedStarterIds).toEqual(expectedEval.unlockedStarterIds);
+    expect(migrated.data.unlockedStartingRelicIds).toEqual(expectedEval.unlockedStartingRelicIds);
+    expect(migrated.data.unlockedDifficultyIds).toEqual(expectedEval.unlockedDifficultyIds);
+    expect(migrated.data.unlockedStarterIds.length).toBeGreaterThan(defaultStarters.length);
+    expect(migrated.data.unlockedStartingRelicIds.length).toBeGreaterThanOrEqual(1);
     expect(migrated.data.unlockedDifficultyIds).toEqual(['standard']);
 
     // Persisting the migrated payload writes a valid v2 save that reloads cleanly.

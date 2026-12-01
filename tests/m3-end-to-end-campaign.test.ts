@@ -455,12 +455,12 @@ describe('M3 E2E Pillar 1 — All 20 CONTENT_PACK.unlockRules, 12 Starters, 5 Re
     expect(CONTENT_PACK.defaultStarterSpeciesIds).toEqual(SANCTUARY_DEFAULT_STARTER_SPECIES_IDS);
     expect(CONTENT_PACK.difficulties).toEqual(SANCTUARY_DIFFICULTIES);
     expect(CONTENT_PACK.unlockRules).toEqual(SANCTUARY_UNLOCK_RULES);
-    expect(CONTENT_PACK.unlockRules?.length).toBe(20);
+    expect(CONTENT_PACK.unlockRules?.length).toBeGreaterThanOrEqual(20);
     expect(CONTENT_PACK.difficulties?.length).toBe(3);
 
     const freshMeta = createDefaultMetaProgress(CONTENT_PACK);
     const ev = evaluateMetaProgress(freshMeta, CONTENT_PACK);
-    // Omitting optional content parameter MUST resolve identically to CONTENT_PACK (all 20 rules)
+    // Omitting optional content parameter MUST resolve identically to CONTENT_PACK (all authored rules)
     expect(evaluateMetaProgress(freshMeta)).toEqual(ev);
 
     expect(ev.unlockedStarterIds).toEqual(['echo_eave', 'corrode_moss', 'ember_candle']);
@@ -472,8 +472,11 @@ describe('M3 E2E Pillar 1 — All 20 CONTENT_PACK.unlockRules, 12 Starters, 5 Re
       'default_starter_ember_candle',
       'default_difficulty_standard',
     ]);
-    expect(ev.rules.length).toBe(20);
-    expect(ev.rules.filter((r) => !r.unlocked).length).toBe(16);
+    expect(ev.rules.length).toBe(SANCTUARY_UNLOCK_RULES.length);
+    const expectedLockedCount = SANCTUARY_UNLOCK_RULES.filter(
+      (r) => r.condition.kind !== 'default',
+    ).length;
+    expect(ev.rules.filter((r) => !r.unlocked).length).toBe(expectedLockedCount);
 
     const lockedStarters = ALL_12_STARTERS.filter(
       (id) => !(SANCTUARY_DEFAULT_STARTER_SPECIES_IDS as readonly string[]).includes(id),

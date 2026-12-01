@@ -65,6 +65,8 @@ interface CliOptions {
   readonly motion: MotionCliOption;
   readonly verifyDeterminism: boolean;
   readonly campaign: boolean;
+  readonly vault: boolean;
+  readonly trap: boolean;
   readonly gpu: boolean;
   readonly screenshotsDir: string | null;
   readonly port: number;
@@ -124,6 +126,8 @@ interface FullPlaytestReport {
   readonly environment: PlaytestEnvironmentInfo;
   readonly port: number;
   readonly floors: number;
+  readonly vaultMode?: boolean;
+  readonly trapMode?: boolean;
   readonly motionOption: MotionCliOption;
   readonly verifyDeterminism: boolean;
   readonly walkBursts: readonly WalkBurstReport[];
@@ -149,6 +153,8 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
   let motion: MotionCliOption = 'normal';
   let verifyDeterminism = false;
   let campaign = false;
+  let vault = false;
+  let trap = false;
   let gpu = false;
   let screenshotsDir: string | null = null;
   let port = DEFAULT_VITE_PORT;
@@ -163,6 +169,10 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
       verifyDeterminism = true;
     } else if (arg === '--campaign') {
       campaign = true;
+    } else if (arg === '--vault') {
+      vault = true;
+    } else if (arg === '--trap') {
+      trap = true;
     } else if (arg === '--gpu') {
       gpu = true;
     } else if (arg === '--json') {
@@ -215,6 +225,12 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
     }
   }
 
+  if (!help && campaign && (vault || trap)) {
+    throw new Error(
+      '--vault / --trap cannot be combined with --campaign (use --vault / --trap with --seed / --seeds)',
+    );
+  }
+
   return {
     seeds: seeds ?? [seed],
     floors,
@@ -223,6 +239,8 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
     motion,
     verifyDeterminism,
     campaign,
+    vault,
+    trap,
     gpu,
     screenshotsDir,
     port,
@@ -247,6 +265,8 @@ Options:
   --motion=<mode>              normal | os-reduced | ui-reduced | both (default: normal)
   --verify-determinism         Run each seed twice in fresh pages & verify identical finalStateHash
   --campaign                   Run full-night persistent 2-run Base Camp + F5 reload campaign
+  --vault                      Enable opt-in Treasure Vault (藏器宝库) mode (?vault=1)
+  --trap                       Enable opt-in Corridor Trap (廊道机关) mode (?trap=1)
   --gpu                        Enable hardware GPU compositor (default: --disable-gpu for canonical 60Hz)
   --screenshots=<dir>          Capture PNG screenshots at key moments
   --port=<int>                 Fixed Vite dev port (default: 16788)
@@ -262,12 +282,14 @@ async function openFreshGamePage(
   seed: number,
   floors: number,
   preset: MotionPreset,
+  vaultMode = false,
+  trapMode = false,
 ): Promise<{ readonly page: CdpPage; readonly motionVerification: MotionVerification }> {
   const page = await browser.createIsolatedPage({ width: 1280, height: 720 });
   try {
     await installPassiveProbe(page);
     await page.setReducedMotionMedia(preset === 'os-reduced');
-    const url = `${baseUrl}/?seed=${seed}&floors=${floors}`;
+    const url = `${baseUrl}/?seed=${seed}&floors=${floors}${vaultMode ? '&vault=1' : ''}${trapMode ? '&trap=1' : ''}`;
     await page.navigate(url);
     await waitForAppReady(page);
     const motionVerification = await configureMotionPreset(page, preset);
@@ -290,8 +312,10 @@ async function runWalkBurst(
   seed: number,
   floors: number,
   preset: MotionPreset,
+  vaultMode = false,
+  trapMode = false,
 ): Promise<WalkBurstReport> {
-  const initialShadow = createShadowRun(seed, floors);
+  const initialShadow = createShadowRun(seed, floors, { vaultMode, trapMode });
   const plan = findFloor1WalkCorridor(initialShadow);
   if (plan === null) {
     return {
@@ -315,6 +339,8 @@ async function runWalkBurst(
     seed,
     floors,
     preset,
+    vaultMode,
+    trapMode,
   );
   const desyncErrors: string[] = [];
   if (!motionVerification.passed) {
@@ -432,6 +458,7 @@ async function runWalkBurst(
           domNow.minimapHidden ||
           domNow.shrineOpen ||
           domNow.sanctuaryOpen ||
+          domNow.vaultOpen === true ||
           domNow.settlementOpen
         ) {
           break;
@@ -468,6 +495,7 @@ async function runWalkBurst(
         next.phase !== 'explore' ||
         next.pendingShrineOffer != null ||
         next.pendingSanctuaryId != null ||
+        next.pendingVaultId != null ||
         movedDist !== 1
       ) {
         break;
@@ -546,16 +574,22 @@ async function runPlaythrough(options: {
   readonly targetFloor: number | null;
   readonly maxSteps: number;
   readonly screenshotsDir: string | null;
+  readonly vaultMode?: boolean;
+  readonly trapMode?: boolean;
 }): Promise<PlaythroughSummary> {
+  const vaultMode = options.vaultMode === true;
+  const trapMode = options.trapMode === true;
   const { page, motionVerification } = await openFreshGamePage(
     options.browser,
     options.baseUrl,
     options.seed,
     options.floors,
     options.preset,
+    vaultMode,
+    trapMode,
   );
   try {
-    const initialShadow = createShadowRun(options.seed, options.floors);
+    const initialShadow = createShadowRun(options.seed, options.floors, { vaultMode, trapMode });
     return await playRunOnPage({
       page,
       initialShadow,
@@ -639,13 +673,18 @@ export function formatFramePacingLine(fp: FramePacingSummary): string {
 
 export function formatReloadSegmentsLine(
   segs: NonNullable<PlaythroughSummary['reloadSegments']>,
+  drift?: { readonly segmentHzDriftPct?: number; readonly segmentHzDriftWarning?: string },
 ): string {
   const pre = segs.preReload;
   const post = segs.postReload;
   const preLowHz = pre.effectiveHz > 0 && pre.effectiveHz < 50;
   const postLowHz = post.effectiveHz > 0 && post.effectiveHz < 50;
   const lowHzSuffix = preLowHz || postLowHz ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
-  return `  reloadSegments: preReload(frames=${pre.frames}, median=${pre.medianMs}ms/${pre.effectiveHz}Hz, p95=${pre.p95Ms}ms, p99=${pre.p99Ms}ms, >50ms=${pre.over50ms}, dropped=${pre.droppedFramesVsMedian}, max=${pre.maxFrameMs}ms, bootMax=${pre.bootMaxFrameMs}ms, lt=${pre.gameplayLongTasks}/${pre.bootLongTasks}) | postReload(frames=${post.frames}, median=${post.medianMs}ms/${post.effectiveHz}Hz, p95=${post.p95Ms}ms, p99=${post.p99Ms}ms, >50ms=${post.over50ms}, dropped=${post.droppedFramesVsMedian}, max=${post.maxFrameMs}ms, bootMax=${post.bootMaxFrameMs}ms, lt=${post.gameplayLongTasks}/${post.bootLongTasks})${lowHzSuffix}`;
+  const driftPart =
+    drift?.segmentHzDriftPct !== undefined ? ` | hzDrift=${drift.segmentHzDriftPct}%` : '';
+  const driftWarnPart =
+    drift?.segmentHzDriftWarning !== undefined ? ` | WARNING: ${drift.segmentHzDriftWarning}` : '';
+  return `  reloadSegments: preReload(frames=${pre.frames}, median=${pre.medianMs}ms/${pre.effectiveHz}Hz, p95=${pre.p95Ms}ms, p99=${pre.p99Ms}ms, >50ms=${pre.over50ms}, dropped=${pre.droppedFramesVsMedian}, max=${pre.maxFrameMs}ms, bootMax=${pre.bootMaxFrameMs}ms, lt=${pre.gameplayLongTasks}/${pre.bootLongTasks}) | postReload(frames=${post.frames}, median=${post.medianMs}ms/${post.effectiveHz}Hz, p95=${post.p95Ms}ms, p99=${post.p99Ms}ms, >50ms=${post.over50ms}, dropped=${post.droppedFramesVsMedian}, max=${post.maxFrameMs}ms, bootMax=${post.bootMaxFrameMs}ms, lt=${post.gameplayLongTasks}/${post.bootLongTasks})${lowHzSuffix}${driftPart}${driftWarnPart}`;
 }
 
 export function formatPlaythroughIntegrityLine(
@@ -691,17 +730,24 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
   );
   console.log(
-    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms`,
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms`,
   );
   console.log(formatFramePacingLine(r.framePacing));
   console.log(
-    `  battleEntry: count=${r.battleEntries.length} maxFrameMs=${r.battleEntryMaxFrameMs}ms >33.3ms=${r.battleEntryFramesOver33ms} >50ms=${r.battleEntryFramesOver50ms}${entryDurations ? ` | perBattle=[${entryDurations}]` : ''}`,
+    `  battleEntry: count=${r.battleEntries.length} maxFrameMs=${r.battleEntryMaxFrameMs}ms (coldB1=${r.battleEntryColdMaxFrameMs}ms steady=${r.battleEntrySteadyMaxFrameMs}ms) >33.3ms=${r.battleEntryFramesOver33ms} >50ms=${r.battleEntryFramesOver50ms}${entryDurations ? ` | perBattle=[${entryDurations}]` : ''}`,
   );
   console.log(
     `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
   );
   if (r.reloadSegments !== undefined) {
-    console.log(formatReloadSegmentsLine(r.reloadSegments));
+    console.log(
+      formatReloadSegmentsLine(r.reloadSegments, {
+        ...(r.segmentHzDriftPct !== undefined ? { segmentHzDriftPct: r.segmentHzDriftPct } : {}),
+        ...(r.segmentHzDriftWarning !== undefined
+          ? { segmentHzDriftWarning: r.segmentHzDriftWarning }
+          : {}),
+      }),
+    );
   }
   console.log(formatPlaythroughIntegrityLine(r));
   for (const err of r.errors) {
@@ -823,7 +869,7 @@ function printCampaignHumanReport(report: CampaignReport): void {
 function printHumanReport(report: FullPlaytestReport): void {
   console.log('\n================ NIGHTCODEX CDP PLAYTEST REPORT ================');
   console.log(
-    `Status: ${report.ok ? 'PASS' : 'FAIL'} | Port: ${report.port} | Floors: ${report.floors} | Motion: ${report.motionOption} | Determinism: ${report.verifyDeterminism}`,
+    `Status: ${report.ok ? 'PASS' : 'FAIL'} | Port: ${report.port} | Floors: ${report.floors}${report.vaultMode === true ? ' | Vault: true' : ''}${report.trapMode === true ? ' | Trap: true' : ''} | Motion: ${report.motionOption} | Determinism: ${report.verifyDeterminism}`,
   );
   console.log(formatEnvironmentLine(report.environment));
 
@@ -1096,7 +1142,15 @@ async function main(): Promise<void> {
         if (aborted) {
           break;
         }
-        const wb = await runWalkBurst(chrome.browser, vite.url, seed, opts.floors, preset);
+        const wb = await runWalkBurst(
+          chrome.browser,
+          vite.url,
+          seed,
+          opts.floors,
+          preset,
+          opts.vault,
+          opts.trap,
+        );
         walkBursts.push(wb);
         if (!wb.passed) {
           failureReasons.push(`Walk burst failed for seed=${seed} motion=${preset}`);
@@ -1121,6 +1175,8 @@ async function main(): Promise<void> {
           targetFloor: opts.targetFloor,
           maxSteps: opts.maxSteps,
           screenshotsDir: opts.screenshotsDir,
+          vaultMode: opts.vault,
+          trapMode: opts.trap,
         });
         runs.push(run1);
         seedRuns.push(run1);
@@ -1139,6 +1195,8 @@ async function main(): Promise<void> {
             targetFloor: opts.targetFloor,
             maxSteps: opts.maxSteps,
             screenshotsDir: null,
+            vaultMode: opts.vault,
+            trapMode: opts.trap,
           });
           runs.push(run2);
           seedRuns.push(run2);
@@ -1198,6 +1256,8 @@ async function main(): Promise<void> {
       environment: finalEnvironment,
       port: opts.port,
       floors: opts.floors,
+      ...(opts.vault ? { vaultMode: true } : {}),
+      ...(opts.trap ? { trapMode: true } : {}),
       motionOption: opts.motion,
       verifyDeterminism: opts.verifyDeterminism,
       walkBursts,

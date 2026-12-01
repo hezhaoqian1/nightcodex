@@ -18,7 +18,14 @@ export interface Point {
   readonly y: number;
 }
 
-export type RoomKind = 'spawn' | 'normal' | 'shrine' | 'stairs' | 'vault';
+export type RoomKind =
+  | 'spawn'
+  | 'normal'
+  | 'shrine'
+  | 'stairs'
+  | 'vault'
+  | 'altar'
+  | 'elite';
 
 export interface Room {
   readonly id: number;
@@ -63,6 +70,29 @@ export interface VaultNode {
   readonly alertRadius: number;
 }
 
+export type AltarKind = 'vitality_pact' | 'charge_pact' | 'sight_pact';
+
+export interface AltarNode {
+  readonly id: string;
+  readonly pos: Point;
+  readonly kind: AltarKind;
+  readonly used: boolean;
+  /** Percentage of current/max HP sacrificed on activation (integer 10..40). */
+  readonly hpCostPct: number;
+}
+
+export type EliteTrialKind = 'iron_gauntlet' | 'ember_crucible' | 'echo_duel';
+
+export type EliteTrialRewardKind = 'rare_relic' | 'high_bond_sigil';
+
+export interface EliteTrialNode {
+  readonly id: string;
+  readonly pos: Point;
+  readonly kind: EliteTrialKind;
+  readonly rewardKind: EliteTrialRewardKind;
+  readonly resolved: boolean;
+}
+
 export type TrapKind = 'spike_plate' | 'ember_vent' | 'corrode_snare';
 
 export interface TrapNode {
@@ -88,6 +118,8 @@ export interface DungeonFloor {
   readonly shrines: readonly ShrineNode[];
   readonly sanctuaries?: readonly SanctuaryNode[];
   readonly vaults?: readonly VaultNode[];
+  readonly altars?: readonly AltarNode[];
+  readonly eliteTrials?: readonly EliteTrialNode[];
   readonly traps?: readonly TrapNode[];
   readonly visionRadius: number;
   readonly visible: readonly boolean[];
@@ -103,6 +135,8 @@ export interface DungeonConfig {
   readonly isBossFloor?: boolean;
   readonly includeSanctuary?: boolean;
   readonly includeVault?: boolean;
+  readonly includeAltar?: boolean;
+  readonly includeEliteTrial?: boolean;
   readonly includeTraps?: boolean;
   readonly useFloorProfile?: boolean;
   readonly speciesPool?: readonly string[];
@@ -117,6 +151,8 @@ export type MoveOutcome =
   | 'shrine'
   | 'sanctuary'
   | 'vault'
+  | 'altar'
+  | 'elite_trial'
   | 'trap'
   | 'stairs';
 
@@ -128,6 +164,8 @@ export interface MoveResult {
   readonly shrineId?: string;
   readonly sanctuaryId?: string;
   readonly vaultId?: string;
+  readonly altarId?: string;
+  readonly eliteTrialId?: string;
   readonly trapId?: string;
 }
 

@@ -247,8 +247,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'boss',
     weight: 34,
     enemies: [
-      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.59, extraShield: 12 },
-      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.51, extraShield: 5 },
+      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.6, extraShield: 13 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.52, extraShield: 5 },
     ],
     allowEvade: false,
     rewardRelicChoices: 3,
@@ -447,8 +447,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 28,
     enemies: [
-      { speciesId: 'echo_knell', row: 'front', levelScale: 0.56, extraShield: 12 },
-      { speciesId: 'seal_slip', row: 'back', levelScale: 0.55, extraShield: 6 },
+      { speciesId: 'echo_knell', row: 'front', levelScale: 0.56, extraShield: 24 },
+      { speciesId: 'seal_slip', row: 'back', levelScale: 0.7, extraShield: 16 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -566,7 +566,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     weight: 25,
     enemies: [
       { speciesId: 'echo_knell', row: 'front', levelScale: 0.52 },
-      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.45 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.43 },
     ],
     allowEvade: true,
     rewardRelicChoices: 0,
@@ -1053,7 +1053,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     weight: 8,
     enemies: [
       { speciesId: 'corrode_loam', row: 'front', levelScale: 0.5 },
-      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.43 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.41 },
     ],
     allowEvade: true,
     rewardRelicChoices: 1,
@@ -1096,7 +1096,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'seal_jade', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'seal_jade', row: 'front', levelScale: 0.52, extraShield: 2 },
       { speciesId: 'corrode_soot', row: 'back', levelScale: 0.45 },
     ],
     allowEvade: true,
@@ -1182,8 +1182,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 26,
     enemies: [
-      { speciesId: 'ember_locust', row: 'front', levelScale: 0.59, extraShield: 5 },
-      { speciesId: 'echo_knell', row: 'back', levelScale: 0.51, extraShield: 2 },
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.57, extraShield: 2 },
+      { speciesId: 'echo_knell', row: 'back', levelScale: 0.49 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -1200,6 +1200,335 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     enemies: [
       { speciesId: 'echo_chime', row: 'front', levelScale: 0.54, extraShield: 5 },
       { speciesId: 'corrode_fume', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: false,
+    rewardRelicChoices: 0,
+  },
+
+  // =========================================================================
+  // Batch 5D-2 扩编遭遇（+16 组 → 96 遭遇总计：F2..3 +5 / F3 +2普+1双稀精锐 / F3..4 +1 / F4..5 +7）
+  // 零新增 F1 遭遇 / 零新增 F3 首领 / 零新增 F5 精锐 / 全 48 夜兽零跨层栖息漂移
+  // 严格遵循 R10 单调缩放阶梯（F2..3 0.50/0.43 · F3普 0.51/0.44 · F3精 0.58/0.50 · F3..4 0.52/0.45 · F4..5 0.54/0.46）
+  // 严守 R14/R15 奖励与撤退契约（覆 F2/F3 普 rewardRelicChoices=1、精=2；覆 F2/F3/F4 allowEvade=true；覆 F5 rewardRelicChoices=0）
+  // 稀有跨层普通房权重 3~4（不冲淡 F2/F4 原有稀有度与破盾梯队分布，且满足 R21 280 种子实机权比守卫）、后排零额外护盾、F4..5 前排 4 盾（玄玺硫瘴限 2 盾防 F4 断崖；铜炉暗汐以汐鸣代刺棘且零额外盾避免 R17 铜炉强化后的 F4 断崖）、F3 精锐 4/0 盾，16/16 独立主槽位 100% 实机 CONTENT_PACK 可达
+  // =========================================================================
+  // Floor 2..3 (5D-2): +5 bridging normals (claims all 5 remaining free lead slots in 2..3|common)
+  {
+    id: 'enc_f23_sheng_mirror',
+    name: '幽笙冰鉴',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'echo_sheng', row: 'front', levelScale: 0.5 },
+      { speciesId: 'seal_mirror', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_rime_rust',
+    name: '冰篆锈锋',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'seal_rime', row: 'front', levelScale: 0.5 },
+      { speciesId: 'corrode_rust', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_script_drum',
+    name: '石篆寒鼓',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'seal_script', row: 'front', levelScale: 0.5 },
+      { speciesId: 'echo_drum', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_shrine_forge',
+    name: '残龛古铸',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'ember_shrine', row: 'front', levelScale: 0.5 },
+      { speciesId: 'ember_forge', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_jade_rust',
+    name: '青圭蚀铁',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'seal_jade', row: 'front', levelScale: 0.5 },
+      { speciesId: 'corrode_rust', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+
+  // Floor 3 (5D-2): +2 single-floor normals + 1 double-rare F3 elite (ZERO new F3 bosses; completes 4-clan F3 elite diversity)
+  {
+    id: 'enc_f3_abyss_shrine',
+    name: '黑渊焦龛',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'corrode_abyss', row: 'front', levelScale: 0.51 },
+      { speciesId: 'ember_shrine', row: 'back', levelScale: 0.44 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_kiln_loam',
+    name: '龙窑封土',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.51 },
+      { speciesId: 'corrode_loam', row: 'back', levelScale: 0.44 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_elite_kiln_tide',
+    name: '龙窑暗汐',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'elite',
+    weight: 14,
+    enemies: [
+      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.58, extraShield: 4 },
+      { speciesId: 'echo_tide', row: 'back', levelScale: 0.5 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 3..4 (5D-2): +1 bridging normal (claims the remaining free lead slot in 3..4|common)
+  {
+    id: 'enc_f34_fume_mirror',
+    name: '赤瘴寒镜',
+    floorMin: 3,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.52, extraShield: 2 },
+      { speciesId: 'seal_mirror', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+
+  // Floor 4..5 (5D-2): +7 bridging normals (claims all 7 remaining free lead slots in 4..5|common; ZERO new F5 elites)
+  {
+    id: 'enc_f45_locust_ruin',
+    name: '枯槐颓墟',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 3,
+    enemies: [
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.54 },
+      { speciesId: 'corrode_ruin', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f45_fume_mercury',
+    name: '硫瘴沉汞',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 3,
+    enemies: [
+      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.54, extraShield: 4 },
+      { speciesId: 'corrode_mercury', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f45_jade_ruin',
+    name: '青圭颓垣',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 3,
+    enemies: [
+      { speciesId: 'seal_jade', row: 'front', levelScale: 0.54, extraShield: 4 },
+      { speciesId: 'corrode_ruin', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f45_edict_fume',
+    name: '玄玺硫瘴',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 3,
+    enemies: [
+      { speciesId: 'seal_edict', row: 'front', levelScale: 0.54 },
+      { speciesId: 'corrode_fume', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f45_beacon_thorn',
+    name: '断烽枯棘',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 3,
+    enemies: [
+      { speciesId: 'ember_beacon', row: 'front', levelScale: 0.54, extraShield: 4 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f45_brazier_tide',
+    name: '铜炉暗汐',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 3,
+    enemies: [
+      { speciesId: 'ember_brazier', row: 'front', levelScale: 0.54 },
+      { speciesId: 'echo_tide', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f45_brand_ruin',
+    name: '炽烙断阙',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 3,
+    enemies: [
+      { speciesId: 'seal_brand', row: 'front', levelScale: 0.54, extraShield: 4 },
+      { speciesId: 'corrode_ruin', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+
+  // =========================================================================
+  // Batch 6A 扩编遭遇（+6 组 → 102 遭遇总计：覆盖全部 12 只 Batch 6A 新兽，仅 F2–F5 普通房）
+  // 零改动 slice(0, 96) / 零新增 F1 遭遇 / 零新增 F3 首领 / 零新增 F5 精锐 / 全局 102/102 唯一双敌配对
+  // 严格遵循 R10 单调曲线（F2与F2..3 0.50/0.43 · F3 0.51/0.44 · F4 0.53/0.46 · F5 0.54/0.46）
+  // =========================================================================
+  {
+    id: 'enc_f2_clay_ash',
+    name: '窑坯灰雾',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'ember_clay', row: 'front', levelScale: 0.5 },
+      { speciesId: 'corrode_ash', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_nail_flint',
+    name: '铜钉燧响',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'seal_nail', row: 'front', levelScale: 0.5, extraShield: 2 },
+      { speciesId: 'echo_flint', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_tile_mire',
+    name: '青瓦冷泽',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'seal_tile', row: 'front', levelScale: 0.51 },
+      { speciesId: 'corrode_mire', row: 'back', levelScale: 0.44 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_vessel_lamp',
+    name: '陶瓮灯花',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'echo_vessel', row: 'front', levelScale: 0.5 },
+      { speciesId: 'ember_lamp', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f4_gnarl_kettle',
+    name: '朽瘤沸釜',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_gnarl', row: 'front', levelScale: 0.53, extraShield: 2 },
+      { speciesId: 'ember_kettle', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f5_cypress_gong',
+    name: '古柏鸣钲',
+    floorMin: 5,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 10,
+    enemies: [
+      { speciesId: 'seal_cypress', row: 'front', levelScale: 0.54 },
+      { speciesId: 'echo_gong', row: 'back', levelScale: 0.46 },
     ],
     allowEvade: false,
     rewardRelicChoices: 0,

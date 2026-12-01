@@ -72,7 +72,11 @@ const SPECIES_NAME_BY_ID: ReadonlyMap<string, string> = new Map(
   CONTENT_PACK.species.map((sp) => [sp.id, sp.name]),
 );
 
-export function createShadowRun(seed: number, maxFloors: number): RunState {
+export function createShadowRun(
+  seed: number,
+  maxFloors: number,
+  options?: { readonly vaultMode?: boolean; readonly trapMode?: boolean },
+): RunState {
   return createRun(seed, {
     starterParty: DEFAULT_STARTER_PARTY,
     maxFloors,
@@ -80,6 +84,8 @@ export function createShadowRun(seed: number, maxFloors: number): RunState {
     rollStarterAffixes: true,
     shrineChoiceMode: true,
     sanctuaryMode: true,
+    ...(options?.vaultMode === true ? { vaultMode: true } : {}),
+    ...(options?.trapMode === true ? { trapMode: true } : {}),
   });
 }
 
@@ -87,15 +93,18 @@ export function createShadowRunFromMeta(
   seed: number,
   maxFloors: number,
   meta: MetaProgress | null,
+  options?: { readonly vaultMode?: boolean; readonly trapMode?: boolean },
 ): RunState {
   if (meta === null) {
-    return createShadowRun(seed, maxFloors);
+    return createShadowRun(seed, maxFloors, options);
   }
   const loadout = buildHubRunLoadout(meta, CONTENT_PACK, {
     maxFloors,
     rollStarterAffixes: true,
     shrineChoiceMode: true,
     sanctuaryMode: true,
+    ...(options?.vaultMode === true ? { vaultMode: true } : {}),
+    ...(options?.trapMode === true ? { trapMode: true } : {}),
   });
   return createRun(seed, loadout);
 }
@@ -808,6 +817,42 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   const backLivingIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'back');
   const backLiving = backLivingIdx >= 0 ? battle.enemies[backLivingIdx] : undefined;
 
+  // 2b. Tactical retreat against lethal Floor 1 non-boss elites (capped by BOTH `floorHostility < 5`
+  // AND `state.stats.encountersAvoided === 0` so even with 0-cost evade `relic_shadow_compass` the
+  // bot flees at most once per floor and NEVER enters a flee-reengage oscillation loop!).
+  if (
+    state.floor === 1 &&
+    !battle.isBoss &&
+    (state.floorHostility ?? 0) < 5 &&
+    state.stats.encountersAvoided === 0
+  ) {
+    const encNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
+    if (encNode?.tier === 'elite') {
+      const hasNightLantern = state.relics.some((r) => r.id === 'relic_night_lantern');
+      const anyFainted = state.party.members.some((m) => m.hp <= 0);
+      const anyFoeCountersActive = livingIndices.some((idx) => {
+        const foe = battle.enemies[idx];
+        return foe !== undefined && getWuXingMatchup(foe.element, active.element) === 'advantage';
+      });
+      const shouldFleeF1Elite =
+        (hasNightLantern &&
+          livingIndices.length >= 2 &&
+          (anyFainted || activeHpRatio < 0.72 || anyFoeCountersActive)) ||
+        (anyFainted && activeHpRatio < 0.55);
+      if (shouldFleeF1Elite) {
+        const fleePreview = step(state, { type: 'flee' }, CONTENT_PACK);
+        if (!fleePreview.lastEvents.some((ev) => ev.type === 'action_ignored')) {
+          mirror.lastActionWasSwitch = false;
+          return {
+            keys: ['KeyF'],
+            simInput: { type: 'flee' },
+            reason: 'flee_floor1_elite_tactical',
+          };
+        }
+      }
+    }
+  }
+
   // Pre-evaluate active skills once so pact evaluation, bench setup switch, and skill selection stay aligned.
   const activeSlots = getActiveSkillSlots(active);
   const castableSlots: Array<{ readonly slot: ActiveSkillSlot; readonly preview: RunState }> = [];
@@ -1167,6 +1212,7 @@ export function bfsPath(
   from: Point,
   targets: ReadonlySet<string>,
   avoidEncounters: boolean,
+  avoidTraps = false,
 ): readonly Direction[] | null {
   if (targets.size === 0) {
     return null;
@@ -1181,6 +1227,16 @@ export function bfsPath(
     for (const enc of floor.encounters) {
       if (!enc.resolved) {
         const key = pointKey(enc.pos);
+        if (!targets.has(key)) {
+          blocked.add(key);
+        }
+      }
+    }
+  }
+  if (avoidTraps && Array.isArray(floor.traps)) {
+    for (const trap of floor.traps) {
+      if (!trap.triggered && !trap.disarmed && trap.visible !== false) {
+        const key = pointKey(trap.pos);
         if (!targets.has(key)) {
           blocked.add(key);
         }
@@ -1466,6 +1522,24 @@ export function decideExploreAction(
     };
   }
 
+  // 2b. Pending treasure vault modal (`?vault=1` / `vaultMode: true`)
+  if (state.pendingVaultId != null) {
+    const health = getPartyHealthSummary(state);
+    const floorHostility = state.floorHostility ?? 0;
+    if (health.faintedCount === 0 && health.avgHpRatio >= 0.65 && floorHostility < 40) {
+      return {
+        keys: ['Digit1'],
+        simInput: { type: 'choose_vault', choice: 'plunder' },
+        reason: 'vault_plunder',
+      };
+    }
+    return {
+      keys: ['Digit2'],
+      simInput: { type: 'choose_vault', choice: 'skim' },
+      reason: 'vault_skim',
+    };
+  }
+
   const dungeon = state.dungeon;
   const pos = dungeon.playerPos;
   const health = getPartyHealthSummary(state);
@@ -1521,9 +1595,21 @@ export function decideExploreAction(
     }
     const detourBudget =
       dungeon.stairsUnlocked &&
-      (state.floor === state.maxFloors || health.faintedCount > 0 || health.avgHpRatio < 0.55)
+      (state.floor === state.maxFloors ||
+        health.faintedCount > 0 ||
+        health.avgHpRatio < 0.55 ||
+        (state.floor === 1 &&
+          ((state.floorHostility ?? 0) >= 5 || state.stats.encountersAvoided > 0)))
         ? 16
         : 3;
+    const shouldAvoidTraps =
+      state.trapMode === true && (health.faintedCount > 0 || health.avgHpRatio < 0.72);
+    if (shouldAvoidTraps) {
+      const trapSafe = bfsPath(dungeon, pos, targets, true, true);
+      if (trapSafe !== null && trapSafe.length <= direct.length + Math.max(detourBudget, 6)) {
+        return trapSafe;
+      }
+    }
     const cautious = bfsPath(dungeon, pos, targets, true);
     if (cautious !== null && cautious.length <= direct.length + detourBudget) {
       return cautious;
@@ -1581,9 +1667,39 @@ export function decideExploreAction(
       };
     }
     const shrineTargets = new Set(unclaimedShrines.map((s) => pointKey(s.pos)));
-    const path = smartPath(shrineTargets);
+    const cautiousShrineOnFloor1 =
+      state.floor === 1 &&
+      unresolvedEncounters.some((e) => e.tier === 'elite') &&
+      (health.faintedCount > 0 ||
+        health.avgHpRatio < 0.72 ||
+        (state.floorHostility ?? 0) >= 5 ||
+        state.stats.encountersAvoided > 0 ||
+        state.relics.some((r) => r.id === 'relic_night_lantern'));
+    const path = cautiousShrineOnFloor1
+      ? bfsPath(dungeon, pos, shrineTargets, true)
+      : smartPath(shrineTargets);
     if (path !== null && path.length > 0 && path.length <= 28) {
       return moveStepFromPath(path, 'seek_shrine');
+    }
+  }
+
+  // 6b. Unopened treasure vaults when vaultMode is active (`?vault=1`)
+  if (state.vaultMode === true) {
+    const unopenedVaults = (dungeon.vaults ?? []).filter((v) => !v.opened);
+    if (unopenedVaults.length > 0) {
+      const onVault = unopenedVaults.some((v) => v.pos.x === pos.x && v.pos.y === pos.y);
+      if (onVault) {
+        return {
+          keys: ['Enter'],
+          simInput: { type: 'interact' },
+          reason: 'interact_vault',
+        };
+      }
+      const vaultTargets = new Set(unopenedVaults.map((v) => pointKey(v.pos)));
+      const path = smartPath(vaultTargets);
+      if (path !== null && path.length > 0 && path.length <= 28) {
+        return moveStepFromPath(path, 'seek_vault');
+      }
     }
   }
 
@@ -1709,7 +1825,9 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
       if (
         next.phase !== 'explore' ||
         next.pendingShrineOffer != null ||
-        next.pendingSanctuaryId != null
+        next.pendingSanctuaryId != null ||
+        next.pendingVaultId != null ||
+        next.lastEvents.some((ev) => ev.type === 'trap_triggered')
       ) {
         return { ok: false, state: cur, movedCount };
       }
@@ -1744,7 +1862,9 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
         const triggeredHazard =
           next.phase !== 'explore' ||
           next.pendingShrineOffer != null ||
-          next.pendingSanctuaryId != null;
+          next.pendingSanctuaryId != null ||
+          next.pendingVaultId != null ||
+          next.lastEvents.some((ev) => ev.type === 'trap_triggered');
         if (triggeredHazard) {
           overshootHazard = true;
           break;
@@ -1908,6 +2028,9 @@ export function verifyDomMatchesShadow(
     if (dom.shrineOpen || dom.sanctuaryOpen) {
       errors.push(`${prefix}unexpected shrine/sanctuary modal open during battle`);
     }
+    if (dom.vaultOpen === true) {
+      errors.push(`${prefix}unexpected vault modal open during battle`);
+    }
     if (dom.pactReplaceOpen) {
       errors.push(`${prefix}unexpected pactReplaceModal open during battle`);
     }
@@ -1919,6 +2042,9 @@ export function verifyDomMatchesShadow(
     }
     if (!dom.minimapHidden) {
       errors.push(`${prefix}expected .nc-minimap-panel hidden during battle`);
+    }
+    if (dom.floorTelemetryVisible === true) {
+      errors.push(`${prefix}unexpected .nc-floor-telemetry visible during battle`);
     }
     const hasLivingEnemy =
       shadow.battle !== null && shadow.battle.enemies.some((e) => e.hp > 0);
@@ -1998,6 +2124,16 @@ export function verifyDomMatchesShadow(
         `${prefix}sanctuary modal mismatch: DOM=${String(dom.sanctuaryOpen)} vs shadow=${String(expectSanctuary)}`,
       );
     }
+    const expectVault = shadow.pendingVaultId != null;
+    if (Boolean(dom.vaultOpen) !== expectVault) {
+      errors.push(
+        `${prefix}vault modal mismatch: DOM=${String(Boolean(dom.vaultOpen))} vs shadow=${String(expectVault)}`,
+      );
+    } else if (expectVault && dom.vaultOptionCount !== undefined && dom.vaultOptionCount !== 2) {
+      errors.push(
+        `${prefix}vault option count mismatch: DOM=${String(dom.vaultOptionCount)} vs expected 2`,
+      );
+    }
     if (dom.pactReplaceOpen) {
       errors.push(`${prefix}unexpected pactReplaceModal open during explore`);
     }
@@ -2006,14 +2142,59 @@ export function verifyDomMatchesShadow(
     }
     if (dom.minimapHidden) {
       errors.push(`${prefix}expected .nc-minimap-panel visible during explore`);
-    } else if (options?.checkCoords !== false) {
-      if (
-        dom.playerX !== shadow.dungeon.playerPos.x ||
-        dom.playerY !== shadow.dungeon.playerPos.y
-      ) {
-        errors.push(
-          `${prefix}player coord mismatch: DOM=(${String(dom.playerX)},${String(dom.playerY)}) vs shadow=(${shadow.dungeon.playerPos.x},${shadow.dungeon.playerPos.y})`,
-        );
+    } else {
+      if (options?.checkCoords !== false) {
+        if (
+          dom.playerX !== shadow.dungeon.playerPos.x ||
+          dom.playerY !== shadow.dungeon.playerPos.y
+        ) {
+          errors.push(
+            `${prefix}player coord mismatch: DOM=(${String(dom.playerX)},${String(dom.playerY)}) vs shadow=(${shadow.dungeon.playerPos.x},${shadow.dungeon.playerPos.y})`,
+          );
+        }
+      }
+      if (dom.floorTelemetryVisible !== undefined) {
+        if (!dom.floorTelemetryVisible) {
+          errors.push(`${prefix}expected .nc-floor-telemetry visible during explore`);
+        } else {
+          const width = shadow.dungeon.width;
+          const height = shadow.dungeon.height;
+          const explored = shadow.dungeon.explored;
+          const isTileExplored = (p: Point): boolean =>
+            Number.isInteger(p.x) &&
+            Number.isInteger(p.y) &&
+            p.x >= 0 &&
+            p.y >= 0 &&
+            p.x < width &&
+            p.y < height &&
+            explored[p.y * width + p.x] === true;
+          if (dom.floorTelemetryVaultCount !== undefined) {
+            let expectedVaults = 0;
+            for (const v of shadow.dungeon.vaults ?? []) {
+              if (!v.opened && isTileExplored(v.pos)) {
+                expectedVaults += 1;
+              }
+            }
+            if (dom.floorTelemetryVaultCount !== expectedVaults) {
+              errors.push(
+                `${prefix}floor telemetry vault count mismatch: DOM=${String(dom.floorTelemetryVaultCount)} vs shadow=${expectedVaults}`,
+              );
+            }
+          }
+          if (dom.floorTelemetryTrapCount !== undefined) {
+            let expectedTraps = 0;
+            for (const t of shadow.dungeon.traps ?? []) {
+              if (!t.triggered && !t.disarmed && t.visible !== false && isTileExplored(t.pos)) {
+                expectedTraps += 1;
+              }
+            }
+            if (dom.floorTelemetryTrapCount !== expectedTraps) {
+              errors.push(
+                `${prefix}floor telemetry trap count mismatch: DOM=${String(dom.floorTelemetryTrapCount)} vs shadow=${expectedTraps}`,
+              );
+            }
+          }
+        }
       }
     }
   }

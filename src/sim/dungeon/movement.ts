@@ -22,6 +22,31 @@ function manhattan(a: Point, b: Point): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 }
 
+function isValidGrid(floor: DungeonFloor): boolean {
+  return (
+    Number.isInteger(floor.width) &&
+    Number.isInteger(floor.height) &&
+    floor.width > 0 &&
+    floor.height > 0 &&
+    floor.tiles.length === floor.width * floor.height
+  );
+}
+
+function isIntegerPointInBounds(
+  p: Point,
+  width: number,
+  height: number,
+): boolean {
+  return (
+    Number.isInteger(p.x) &&
+    Number.isInteger(p.y) &&
+    p.x >= 0 &&
+    p.x < width &&
+    p.y >= 0 &&
+    p.y < height
+  );
+}
+
 const DIRECTION_DELTAS: Readonly<Record<Direction, Point>> = {
   up: { x: 0, y: -1 },
   right: { x: 1, y: 0 },
@@ -54,6 +79,12 @@ const BFS_NEIGHBORS: readonly Point[] = [
  * - Unopened treasure vault on target tile -> player steps onto the tile
  *   (`moved: true`, `outcome: 'vault'`, `vaultId`, FOV updated). Opened vaults
  *   are walked over freely as `'moved'`.
+ * - Unused blood-pact altar on target tile -> player steps onto the tile
+ *   (`moved: true`, `outcome: 'altar'`, `altarId`, FOV updated). Used altars
+ *   are walked over freely as `'moved'`.
+ * - Unresolved elite trial chamber on target tile -> player steps onto the tile
+ *   (`moved: true`, `outcome: 'elite_trial'`, `eliteTrialId`, FOV updated).
+ *   Resolved elite trials are walked over freely as `'moved'`.
  * - `'stairs_down'` on target tile -> player steps onto the tile (`moved: true`,
  *   `outcome: 'stairs'`, FOV updated).
  * - Active corridor trap (`!triggered && !disarmed`) on target tile -> player
@@ -63,11 +94,25 @@ const BFS_NEIGHBORS: readonly Point[] = [
  *   `outcome: 'moved'`, FOV updated).
  */
 export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
+  if (
+    !isValidGrid(floor) ||
+    !isIntegerPointInBounds(floor.playerPos, floor.width, floor.height)
+  ) {
+    return {
+      floor,
+      moved: false,
+      outcome: 'blocked',
+    };
+  }
+
   const delta = DIRECTION_DELTAS[dir];
   const targetX = floor.playerPos.x + delta.x;
   const targetY = floor.playerPos.y + delta.y;
 
-  if (!isWalkable(floor, targetX, targetY)) {
+  if (
+    !isIntegerPointInBounds({ x: targetX, y: targetY }, floor.width, floor.height) ||
+    !isWalkable(floor, targetX, targetY)
+  ) {
     return {
       floor,
       moved: false,
@@ -125,6 +170,53 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       moved: true,
       outcome: 'vault',
       vaultId: vault.id,
+    };
+  }
+
+  const altar = Array.isArray(movedFloor.altars)
+    ? movedFloor.altars.find(
+        (a) =>
+          a !== undefined &&
+          a !== null &&
+          !a.used &&
+          a.pos !== undefined &&
+          a.pos !== null &&
+          a.pos.x === targetX &&
+          a.pos.y === targetY,
+      )
+    : undefined;
+  if (altar !== undefined) {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'altar',
+      altarId: altar.id,
+    };
+  }
+
+  const eliteTrial = Array.isArray(movedFloor.eliteTrials)
+    ? movedFloor.eliteTrials.find(
+        (t) =>
+          t !== undefined &&
+          t !== null &&
+          typeof t === 'object' &&
+          !Array.isArray(t) &&
+          typeof t.id === 'string' &&
+          t.resolved === false &&
+          t.pos !== undefined &&
+          t.pos !== null &&
+          typeof t.pos === 'object' &&
+          !Array.isArray(t.pos) &&
+          t.pos.x === targetX &&
+          t.pos.y === targetY,
+      )
+    : undefined;
+  if (eliteTrial !== undefined) {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'elite_trial',
+      eliteTrialId: eliteTrial.id,
     };
   }
 
@@ -273,6 +365,74 @@ export function markVaultOpened(
 }
 
 /**
+ * Pure helper to mark a blood-pact altar used.
+ * Idempotent and never mutates the input floor.
+ */
+export function markAltarUsed(
+  floor: DungeonFloor,
+  altarId: string,
+): DungeonFloor {
+  const existingList = floor.altars;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (a) => a !== undefined && a !== null && a.id === altarId,
+  );
+  if (idx === -1) {
+    return floor;
+  }
+  const existing = existingList[idx];
+  if (existing === undefined || existing === null || existing.used) {
+    return floor;
+  }
+  const altars = existingList.map((a, i) =>
+    i === idx ? { ...a, used: true } : a,
+  );
+  return {
+    ...floor,
+    altars,
+  };
+}
+
+/**
+ * Pure helper to mark an elite trial chamber resolved.
+ * Idempotent and never mutates the input floor.
+ */
+export function markEliteTrialResolved(
+  floor: DungeonFloor,
+  eliteTrialId: string,
+): DungeonFloor {
+  if (typeof eliteTrialId !== 'string') {
+    return floor;
+  }
+  const existingList = floor.eliteTrials;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (t) =>
+      t !== undefined &&
+      t !== null &&
+      typeof t === 'object' &&
+      !Array.isArray(t) &&
+      typeof t.id === 'string' &&
+      t.id === eliteTrialId &&
+      t.resolved === false,
+  );
+  if (idx === -1) {
+    return floor;
+  }
+  const eliteTrials = existingList.map((t, i) =>
+    i === idx ? { ...t, resolved: true } : t,
+  );
+  return {
+    ...floor,
+    eliteTrials,
+  };
+}
+
+/**
  * Pure helper to mark a corridor trap triggered.
  * Idempotent and never mutates the input floor.
  */
@@ -338,13 +498,8 @@ function computeWalkDistances(
   const width = floor.width;
   const height = floor.height;
   if (
-    !Number.isInteger(width) ||
-    !Number.isInteger(height) ||
-    width <= 0 ||
-    height <= 0 ||
-    floor.tiles.length < width * height ||
-    !Number.isInteger(origin.x) ||
-    !Number.isInteger(origin.y) ||
+    !isValidGrid(floor) ||
+    !isIntegerPointInBounds(origin, width, height) ||
     !isWalkable(floor, origin.x, origin.y)
   ) {
     return new Int32Array(0);
@@ -418,8 +573,8 @@ export function alertEncountersNear(
 ): AlertEncountersResult {
   const rawMaxWalk = options?.maxWalkDistance;
   if (
-    !Number.isFinite(origin.x) ||
-    !Number.isFinite(origin.y) ||
+    !isValidGrid(floor) ||
+    !isIntegerPointInBounds(origin, floor.width, floor.height) ||
     Number.isNaN(radius) ||
     radius < 0 ||
     (rawMaxWalk !== undefined && (Number.isNaN(rawMaxWalk) || rawMaxWalk < 0))
@@ -447,32 +602,19 @@ export function alertEncountersNear(
       continue;
     }
     if (
-      !Number.isFinite(enc.pos.x) ||
-      !Number.isFinite(enc.pos.y) ||
+      !isIntegerPointInBounds(enc.pos, floor.width, floor.height) ||
       !(manhattan(enc.pos, origin) <= radius)
     ) {
       continue;
     }
     if (useBfsGate) {
-      const ex = enc.pos.x;
-      const ey = enc.pos.y;
-      if (
-        !Number.isInteger(ex) ||
-        !Number.isInteger(ey) ||
-        ex < 0 ||
-        ex >= floor.width ||
-        ey < 0 ||
-        ey >= floor.height
-      ) {
-        continue;
-      }
       if (walkDistMap === null) {
         walkDistMap = computeWalkDistances(floor, origin, maxWalkDistance);
       }
       if (walkDistMap.length === 0) {
         break;
       }
-      const walkDist = walkDistMap[ey * floor.width + ex] ?? -1;
+      const walkDist = walkDistMap[enc.pos.y * floor.width + enc.pos.x] ?? -1;
       if (walkDist < 0 || walkDist > maxWalkDistance) {
         continue;
       }
@@ -517,15 +659,42 @@ export function findPath(
   to: Point,
   options?: FindPathOptions,
 ): readonly Point[] | null {
-  if (!isWalkable(floor, from.x, from.y) || !isWalkable(floor, to.x, to.y)) {
+  if (!isValidGrid(floor)) {
     return null;
   }
 
   const width = floor.width;
   const height = floor.height;
+  if (
+    !isIntegerPointInBounds(from, width, height) ||
+    !isIntegerPointInBounds(to, width, height) ||
+    !isWalkable(floor, from.x, from.y) ||
+    !isWalkable(floor, to.x, to.y)
+  ) {
+    return null;
+  }
+
   const total = width * height;
-  const startIdx = from.y * width + from.x;
-  const goalIdx = to.y * width + to.x;
+  const startIdx = from.y * width + from.x + 0;
+  const goalIdx = to.y * width + to.x + 0;
+
+  if (startIdx === goalIdx) {
+    if (options?.avoidEncounters === true) {
+      const ignoreId = options.ignoreEncounterId;
+      for (const enc of floor.encounters) {
+        if (
+          !enc.resolved &&
+          enc.id !== ignoreId &&
+          isIntegerPointInBounds(enc.pos, width, height) &&
+          enc.pos.x === to.x &&
+          enc.pos.y === to.y
+        ) {
+          return null;
+        }
+      }
+    }
+    return [{ x: from.x + 0, y: from.y + 0 }];
+  }
 
   let blocked: Uint8Array | null = null;
   if (options?.avoidEncounters === true) {
@@ -535,24 +704,15 @@ export function findPath(
       if (
         !enc.resolved &&
         enc.id !== ignoreId &&
-        Number.isInteger(enc.pos.x) &&
-        Number.isInteger(enc.pos.y) &&
-        enc.pos.x >= 0 &&
-        enc.pos.x < width &&
-        enc.pos.y >= 0 &&
-        enc.pos.y < height
+        isIntegerPointInBounds(enc.pos, width, height)
       ) {
         const eIdx = enc.pos.y * width + enc.pos.x;
         blocked[eIdx] = 1;
       }
     }
-    if (goalIdx !== startIdx && blocked[goalIdx] === 1) {
+    if (blocked[goalIdx] === 1) {
       return null;
     }
-  }
-
-  if (startIdx === goalIdx) {
-    return [{ x: from.x, y: from.y }];
   }
 
   const traps = floor.traps;
@@ -561,12 +721,7 @@ export function findPath(
       if (
         !trap.triggered &&
         !trap.disarmed &&
-        Number.isInteger(trap.pos.x) &&
-        Number.isInteger(trap.pos.y) &&
-        trap.pos.x >= 0 &&
-        trap.pos.x < width &&
-        trap.pos.y >= 0 &&
-        trap.pos.y < height
+        isIntegerPointInBounds(trap.pos, width, height)
       ) {
         const tIdx = trap.pos.y * width + trap.pos.x;
         if (tIdx !== startIdx && tIdx !== goalIdx) {
@@ -667,34 +822,34 @@ export function findPath(
  * Pure function: never mutates the input floor.
  */
 export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult {
+  if (
+    !isValidGrid(floor) ||
+    !isIntegerPointInBounds(floor.playerPos, floor.width, floor.height)
+  ) {
+    return {
+      floor,
+      movedEncounters: [],
+    };
+  }
+
   const nextEncounters: EncounterNode[] = floor.encounters.slice();
   const movedEncounters: EncounterStepEvent[] = [];
   let changed = false;
   let triggeredEncounterId: string | undefined;
   let playerLos: readonly boolean[] | null = null;
 
-  const validGrid =
-    Number.isInteger(floor.width) &&
-    Number.isInteger(floor.height) &&
-    floor.width > 0 &&
-    floor.height > 0;
-  const validPlayerPos =
-    validGrid &&
-    Number.isInteger(floor.playerPos.x) &&
-    Number.isInteger(floor.playerPos.y) &&
-    floor.playerPos.x >= 0 &&
-    floor.playerPos.x < floor.width &&
-    floor.playerPos.y >= 0 &&
-    floor.playerPos.y < floor.height;
-
   const floorTraps = floor.traps;
   let activeTrapMask: Uint8Array | null = null;
   let activeTrapsChecked =
-    !validGrid || floorTraps === undefined || floorTraps.length === 0;
+    floorTraps === undefined || floorTraps.length === 0;
 
   for (let i = 0; i < nextEncounters.length; i++) {
     const enc = nextEncounters[i];
-    if (enc === undefined || enc.resolved) {
+    if (
+      enc === undefined ||
+      enc.resolved ||
+      !isIntegerPointInBounds(enc.pos, floor.width, floor.height)
+    ) {
       continue;
     }
 
@@ -702,17 +857,9 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     let aiState = enc.aiState;
 
     if (aiState === 'idle') {
-      const inBounds =
-        validGrid &&
-        Number.isInteger(enc.pos.x) &&
-        Number.isInteger(enc.pos.y) &&
-        enc.pos.x >= 0 &&
-        enc.pos.x < floor.width &&
-        enc.pos.y >= 0 &&
-        enc.pos.y < floor.height;
-      const encIdx = inBounds ? enc.pos.y * floor.width + enc.pos.x : -1;
-      const isVisible = encIdx >= 0 && floor.visible[encIdx] === true;
-      if (validPlayerPos && isVisible && dist <= enc.aggroRadius) {
+      const encIdx = enc.pos.y * floor.width + enc.pos.x;
+      const isVisible = floor.visible[encIdx] === true;
+      if (isVisible && dist <= enc.aggroRadius) {
         if (playerLos === null) {
           playerLos = computeVisible(
             floor.width,
@@ -742,12 +889,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
           if (
             !trap.triggered &&
             !trap.disarmed &&
-            Number.isInteger(trap.pos.x) &&
-            Number.isInteger(trap.pos.y) &&
-            trap.pos.x >= 0 &&
-            trap.pos.x < floor.width &&
-            trap.pos.y >= 0 &&
-            trap.pos.y < floor.height
+            isIntegerPointInBounds(trap.pos, floor.width, floor.height)
           ) {
             if (activeTrapMask === null) {
               activeTrapMask = new Uint8Array(floor.width * floor.height);
@@ -790,16 +932,10 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         );
         const occupiedByActiveTrap =
           activeTrapMask !== null &&
-          validGrid &&
-          Number.isInteger(nextStep.x) &&
-          Number.isInteger(nextStep.y) &&
-          nextStep.x >= 0 &&
-          nextStep.x < floor.width &&
-          nextStep.y >= 0 &&
-          nextStep.y < floor.height &&
+          isIntegerPointInBounds(nextStep, floor.width, floor.height) &&
           activeTrapMask[nextStep.y * floor.width + nextStep.x] === 1;
         if (!occupiedByOther && !occupiedByActiveTrap) {
-          const from: Point = { x: enc.pos.x, y: enc.pos.y };
+          const from: Point = { x: enc.pos.x + 0, y: enc.pos.y + 0 };
           const to: Point = { x: nextStep.x, y: nextStep.y };
           nextEncounters[i] = {
             ...enc,

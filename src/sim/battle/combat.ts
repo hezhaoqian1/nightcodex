@@ -979,11 +979,11 @@ function selectFullPartyReplacementSlot(
   replaceSlotIndex: number | undefined,
   content?: ContentPack,
 ): number {
+  if (replaceSlotIndex === -1) return -1;
   if (
     replaceSlotIndex !== undefined &&
     Number.isInteger(replaceSlotIndex) &&
-    replaceSlotIndex >= 0 &&
-    replaceSlotIndex < partyMembers.length
+    replaceSlotIndex >= 0 && replaceSlotIndex < partyMembers.length
   ) {
     const activeMember = partyMembers[activeIndex];
     if (replaceSlotIndex !== activeIndex || (activeMember !== undefined && activeMember.hp <= 0)) {
@@ -1784,10 +1784,10 @@ export function computePactFactors(
     hostility,
     chanceBp,
     breakdown: {
-      baseBp,
-      weaknessBp,
+      baseBp, weaknessBp,
       sameClanBp,
       hostilityPenaltyBp,
+      ...(safePactBonusBp !== 0 ? { bonusBp: safePactBonusBp } : {}),
     },
     bondCondition,
     conditionMet,
@@ -2226,8 +2226,8 @@ function resolveSpeedOrderedBattleTurn(
         }
         const liveTargetBefore = effectiveTargetIdx !== -1 ? enemies[effectiveTargetIdx] : undefined;
 
-        // If a faster enemy altered stacks before the player's speed slot, abort cleanly without deducting cost.
         if (usesRealStackCost(skillSpec.cost) && !hasRequiredStacks(currentActive, liveTargetBefore, skillSpec.cost)) {
+          events.push({ type: 'action_ignored', inputType: 'use_skill', reason: 'stacks_lost_mid_turn' });
           continue;
         }
 
@@ -2776,8 +2776,8 @@ function resolveSpeedOrderedBattleTurn(
           ? undefined
           : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid),
       );
-      // A faster enemy (e.g., self/ally heal) may have invalidated bondCondition before our speed slot.
       if (!factors.conditionMet) {
+        events.push({ type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_invalidated_mid_turn' });
         continue;
       }
       const cursor = createRngCursor(rngState);
