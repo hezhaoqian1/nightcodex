@@ -579,11 +579,31 @@ describe('[R56-A] secretRoomMode anti-spoiler minimap marker, FloorTelemetryView
     const overlapVm = projectRunStateToViewModel(bossOnSecretPos, { content: CONTENT_PACK });
     expect(cellAt(overlapVm, 6, 2).marker).toBe('boss');
 
-    // 7. secretRoomMode: false suppresses secret markers, and malformed secretRooms never throw
+    // 7. Strict opt-in: both secretRoomMode: false and secretRoomMode: undefined suppress secret markers, telemetry & whispers, and malformed secretRooms never throw
     const optedOutState: RunState = { ...seenWallState, secretRoomMode: false };
     const optedOutVm = projectRunStateToViewModel(optedOutState, { content: CONTENT_PACK });
     expect(cellAt(optedOutVm, 4, 2).marker).toBe('none');
     expect(optedOutVm.dungeon.floorTelemetry?.secretRoomUnclaimed).toBeUndefined();
+
+    const { secretRoomMode: _omittedSecretMode, ...undefinedSecretBase } = seenWallState;
+    const undefinedSecretState: RunState = {
+      ...undefinedSecretBase,
+      lastEvents: [
+        {
+          type: 'secret_room_revealed',
+          secretRoomId: 'secret_f1_01',
+          kind: 'relic_cache',
+          crackedWallPos: { x: 4, y: 2 },
+          pos: { x: 6, y: 2 },
+        },
+      ],
+    };
+    const undefinedSecretVm = projectRunStateToViewModel(undefinedSecretState, {
+      content: CONTENT_PACK,
+    });
+    expect(cellAt(undefinedSecretVm, 4, 2).marker).toBe('none');
+    expect(undefinedSecretVm.dungeon.floorTelemetry?.secretRoomUnclaimed).toBeUndefined();
+    expect(undefinedSecretVm.latestEventLine ?? '').not.toContain('暗室');
 
     // Cache invalidation in createLiveViewModelSource when secretRoomMode flips
     let toggleState: RunState = seenWallState;

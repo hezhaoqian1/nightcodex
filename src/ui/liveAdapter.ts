@@ -7176,7 +7176,7 @@ function projectDungeon(state: RunState): DungeonView {
   }
 
   const secretRooms =
-    state.secretRoomMode !== false &&
+    state.secretRoomMode === true &&
     rawDungeon !== null &&
     Array.isArray(rawDungeon.secretRooms)
       ? rawDungeon.secretRooms
@@ -9488,8 +9488,10 @@ function formatWhisperForEvent(
       return `${prefix}${kindLabel}告捷 · 秘藏试炼已破`;
     }
     case 'secret_room_revealed':
+      if (state.secretRoomMode !== true) return null;
       return `${prefix}石壁裂痕豁然崩开，现出一处隐秘暗室！`;
     case 'secret_room_claimed': {
+      if (state.secretRoomMode !== true) return null;
       const kindLabel =
         ev.kind === 'relic_cache'
           ? '暗室藏器'
