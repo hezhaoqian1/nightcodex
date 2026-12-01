@@ -1228,6 +1228,24 @@ function affixRarityWeight(rarity: Rarity): number {
  * Pure-integer deterministic affix roller mirroring `tools/balance/sim.ts` rarity weights
  * (`common: 10`, `uncommon: 6`, `rare: 3`, fallback `10`; 45% chance for 2 affixes when >= 2 exist).
  */
+function affixRarityTieRank(rarity: Rarity): number {
+  switch (rarity) {
+    case 'boss':
+      return 3;
+    case 'rare':
+      return 2;
+    case 'uncommon':
+      return 1;
+    case 'common':
+    default:
+      return 0;
+  }
+}
+
+function compareAffixCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function rollDeterministicAffixes(
   content: ContentPack | undefined,
   nextUint32: () => number,
@@ -1236,15 +1254,32 @@ export function rollDeterministicAffixes(
     return [];
   }
 
-  const pool: { readonly id: string; readonly rarity: Rarity }[] = [];
-  const seenIds = new Set<string>();
+  const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
   for (const affix of content.affixes as readonly AffixDef[]) {
     const trimmed = affix.id.trim();
-    if (trimmed.length === 0 || isUnsafeRecordKey(trimmed) || seenIds.has(trimmed)) {
+    if (trimmed.length === 0 || isUnsafeRecordKey(trimmed)) {
       continue;
     }
-    seenIds.add(trimmed);
-    pool.push({ id: trimmed, rarity: affix.rarity });
+    rawEntries.push({ id: trimmed, rarity: affix.rarity });
+  }
+  if (rawEntries.length === 0) {
+    return [];
+  }
+  rawEntries.sort((a, b) => {
+    const cmp = compareAffixCodeUnits(a.id, b.id);
+    if (cmp !== 0) {
+      return cmp;
+    }
+    return affixRarityTieRank(b.rarity) - affixRarityTieRank(a.rarity);
+  });
+
+  const pool: { readonly id: string; readonly rarity: Rarity }[] = [];
+  let lastId = '';
+  for (const entry of rawEntries) {
+    if (entry.id !== lastId) {
+      lastId = entry.id;
+      pool.push(entry);
+    }
   }
   if (pool.length === 0) {
     return [];

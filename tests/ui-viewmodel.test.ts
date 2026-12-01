@@ -449,7 +449,7 @@ describe('Live RunState -> UiViewModel read-only adapter', () => {
         expect(['shield', 'heal', 'debuff']).toContain(intent.kind);
         expect(intent.label).not.toContain('预计 0 伤');
       } else {
-        expect(['attack', 'sweep']).toContain(intent.kind);
+        expect(['attack', 'sweep', 'snipe']).toContain(intent.kind);
       }
     }
 

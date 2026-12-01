@@ -180,7 +180,7 @@ function simulateLiveEncountersAcrossSeeds(seedStart: number, seedCount: number)
 }
 
 describe('R21 P1: Multi-floor encounter reachability & weighted selection parity', () => {
-  const simSummary = simulateLiveEncountersAcrossSeeds(21001, 280);
+  const simSummary = simulateLiveEncountersAcrossSeeds(21001, 560);
 
   const pairKeyByEncounterId = new Map<string, string>();
   const encounterIdByPairKey = new Map<string, string>();
