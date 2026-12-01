@@ -92,6 +92,25 @@ const VALID_DIFFICULTY_RECORD_KEYS: ReadonlySet<string> = new Set([
   'fastestVictoryTurns',
 ]);
 
+const NON_SPECIES_DEATH_CAUSES: ReadonlySet<string> = new Set([
+  'party_defeated',
+  'battle_defeat',
+  'passive_counter',
+  'corrode',
+  'corrode_dot',
+  'ember_dot',
+  'ember_recoil',
+  'self_hp_cost',
+  'echo_dot',
+  'echo_discharge',
+  'pending_echo',
+  'burn',
+  'trap',
+  'hazard',
+]);
+
+const SPECIES_ID_ASCII_REGEX = /^[a-z0-9][a-z0-9_-]*$/i;
+
 // ---------------------------------------------------------------------------
 // Shared Pure Primitive Guards (Single Source of Truth)
 // ---------------------------------------------------------------------------
@@ -821,6 +840,7 @@ export function buildChronicleEntryFromRunState(
     readonly difficulty: DifficultyId;
     readonly floorReached: number;
     readonly recordedOrder?: number;
+    readonly knownSpeciesIds?: ReadonlySet<string>;
   },
 ): RunChronicleEntry {
   const rawStats = isPlainRecord(terminalState.stats) ? terminalState.stats : null;
@@ -891,6 +911,66 @@ export function buildChronicleEntryFromRunState(
       const trimmed = candidate.trim();
       if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
         finalFoeSpeciesId = trimmed;
+      }
+    }
+  }
+  if (
+    finalFoeSpeciesId === undefined &&
+    outcome === 'defeat' &&
+    rawStats !== null &&
+    typeof rawStats['deathCause'] === 'string'
+  ) {
+    const trimmed = rawStats['deathCause'].trim();
+    if (
+      isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN) &&
+      SPECIES_ID_ASCII_REGEX.test(trimmed) &&
+      !NON_SPECIES_DEATH_CAUSES.has(trimmed)
+    ) {
+      const knownInPack =
+        params.knownSpeciesIds === undefined || params.knownSpeciesIds.has(trimmed);
+      const seenInCodex =
+        isPlainRecord(terminalState.codex?.entries) &&
+        Object.prototype.hasOwnProperty.call(terminalState.codex.entries, trimmed);
+      const presentInFloor =
+        Array.isArray(terminalState.dungeon?.encounters) &&
+        terminalState.dungeon.encounters.some((enc) => enc?.speciesId === trimmed);
+      if (knownInPack || seenInCodex || presentInFloor) {
+        finalFoeSpeciesId = trimmed;
+      }
+    }
+  }
+  if (
+    finalFoeSpeciesId === undefined &&
+    outcome === 'defeat' &&
+    Array.isArray(terminalState.dungeon?.encounters) &&
+    terminalState.dungeon.playerPos !== undefined
+  ) {
+    const px = terminalState.dungeon.playerPos.x;
+    const py = terminalState.dungeon.playerPos.y;
+    if (isSafeInt(px) && isSafeInt(py)) {
+      let bestDist = 2;
+      let bestEnc: (typeof terminalState.dungeon.encounters)[number] | undefined;
+      for (let i = 0; i < terminalState.dungeon.encounters.length; i += 1) {
+        const enc = terminalState.dungeon.encounters[i];
+        if (
+          enc === undefined ||
+          enc.resolved ||
+          !isSafeInt(enc.pos?.x) ||
+          !isSafeInt(enc.pos?.y)
+        ) {
+          continue;
+        }
+        const dist = Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestEnc = enc;
+        }
+      }
+      if (bestEnc !== undefined && typeof bestEnc.speciesId === 'string') {
+        const trimmed = bestEnc.speciesId.trim();
+        if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
+          finalFoeSpeciesId = trimmed;
+        }
       }
     }
   }
