@@ -563,6 +563,7 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
       let outOfAlertRangeRelocations = 0;
       let sentinelTurn0Ambushes = 0;
       let sentinelSanctuaryViolations = 0;
+      let sentinelShrineViolations = 0;
       let aqueductCorridorRegressions = 0;
       const missedSamples: string[] = [];
 
@@ -598,9 +599,14 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
         const sanctuaryRooms = floor.rooms.filter((r) =>
           sanctuaries.some((s) => pointInRoom(s.pos, r)),
         );
+        const shrineRooms = floor.rooms.filter(
+          (r) =>
+            r.kind === 'shrine' ||
+            floor.shrines.some((s) => pointInRoom(s.pos, r)),
+        );
 
         // Verify ALL relocated sentinels (on EVERY vault floor, not just 0-guard floors)
-        // never violate sanctuary safety, Turn-0 ambush safety, or 4F sole aqueduct chokepoints.
+        // never violate sanctuary/shrine safety, Turn-0 ambush safety, or 4F sole aqueduct chokepoints.
         for (let idx = 0; idx < floor.encounters.length; idx++) {
           const after = floor.encounters[idx];
           const before = preVaultFloor.encounters[idx];
@@ -614,6 +620,12 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
             sanctuaryRooms.some((r) => pointInRoom(after.pos, r))
           ) {
             sentinelSanctuaryViolations++;
+          }
+          if (
+            floor.shrines.some((s) => manhattan(after.pos, s.pos) < 2) ||
+            shrineRooms.some((r) => pointInRoom(after.pos, r))
+          ) {
+            sentinelShrineViolations++;
           }
         }
         if (useFloorProfile && floorIndex === 4) {
@@ -703,7 +715,11 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
               }
             }
           }
-          if (encRoom !== undefined && encRoom.kind === 'shrine' && roomUnresolvedCount <= 1) {
+          if (
+            encRoom !== undefined &&
+            shrineRooms.some((r) => r.id === encRoom.id) &&
+            roomUnresolvedCount <= 1
+          ) {
             continue;
           }
 
@@ -736,7 +752,9 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
               }
               if (
                 sanctuaries.some((s) => manhattan(p, s.pos) < 3) ||
-                sanctuaryRooms.some((r) => pointInRoom(p, r))
+                sanctuaryRooms.some((r) => pointInRoom(p, r)) ||
+                floor.shrines.some((s) => manhattan(p, s.pos) < 2) ||
+                shrineRooms.some((r) => pointInRoom(p, r))
               ) {
                 continue;
               }
@@ -749,7 +767,8 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
                   (isOrthogonallyAdjacentToRoom(p, spawnRoom) ||
                     isOrthogonallyAdjacentToRoom(p, vaultRoom) ||
                     isOrthogonallyAdjacentToRoom(p, stairsRoom) ||
-                    sanctuaryRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r))))
+                    sanctuaryRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r)) ||
+                    shrineRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r))))
               ) {
                 continue;
               }
@@ -796,6 +815,7 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
           outOfAlertRangeRelocations,
           sentinelTurn0Ambushes,
           sentinelSanctuaryViolations,
+          sentinelShrineViolations,
           aqueductCorridorRegressions,
         },
         `Missed sentinel relocations: ${missedSamples.join('; ')}`,
@@ -804,6 +824,7 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
         outOfAlertRangeRelocations: 0,
         sentinelTurn0Ambushes: 0,
         sentinelSanctuaryViolations: 0,
+        sentinelShrineViolations: 0,
         aqueductCorridorRegressions: 0,
       });
     });
@@ -820,8 +841,11 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
         readonly config: DungeonConfig;
       }[] = [
         {
-          label: '28x22 F3 profile seed=1942',
-          seed: 1942,
+          // Replaced former seed=1942 whose only walkDist 10..13 tile lay inside an elite-guarded
+          // Relic Shrine room (now excluded by 3238219d Defect #1); seed=356 exercises walkDist=13
+          // on a legal non-doorway corridor tile with zero viable walkDist<=9 tiles.
+          label: '28x22 F3 profile seed=356',
+          seed: 356,
           config: {
             width: 28,
             height: 22,
@@ -1802,7 +1826,7 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
       });
     });
 
-    it('strictly tiers compact-map (width <= 24 && height <= 18) fallback so Vault and Sanctuary doorways are never chosen when cleaner options exist', () => {
+    it('strictly tiers compact-map (width <= 24 && height <= 18) fallback so Vault, Sanctuary, and Shrine doorways are never chosen when cleaner options exist', () => {
       const VAULT_ALERT_RADIUS = 9;
       const MAX_VAULT_ALERT_WALK_DIST = 13;
 
@@ -1827,6 +1851,16 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
           config: { width: 24, height: 18, floorIndex: 5, useFloorProfile: true, includeSanctuary: true, includeVault: true },
         },
         {
+          label: '24x18 F5 profile avoidable shrineDoor seed=1029487',
+          seed: 1029487,
+          config: { width: 24, height: 18, floorIndex: 5, useFloorProfile: true, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '24x18 F3 profile avoidable shrineDoor seed=1092839',
+          seed: 1092839,
+          config: { width: 24, height: 18, floorIndex: 3, useFloorProfile: true, includeSanctuary: true, includeVault: true },
+        },
+        {
           label: '18x14 F4 legacy avoidable vaultDoor seed=150478',
           seed: 150478,
           config: { width: 18, height: 14, floorIndex: 4, useFloorProfile: false, includeSanctuary: true, includeVault: true },
@@ -1841,6 +1875,11 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
           seed: 23780774,
           config: { width: 18, height: 14, floorIndex: 3, useFloorProfile: true, includeSanctuary: true, includeVault: true },
         },
+        {
+          label: '18x14 F3 legacy avoidable shrineDoor seed=3824978',
+          seed: 3824978,
+          config: { width: 18, height: 14, floorIndex: 3, useFloorProfile: false, includeSanctuary: true, includeVault: true },
+        },
       ];
 
       let compactRelocs = 0;
@@ -1848,6 +1887,7 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
       let avoidableAnyClean = 0;
       let avoidableVaultDoor = 0;
       let avoidableSancDoor = 0;
+      let avoidableShrineDoor = 0;
       const samples: string[] = [];
 
       const auditCompactSeed = (label: string, seed: number, cfg: DungeonConfig): void => {
@@ -1871,6 +1911,11 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
         const sancRooms = post.rooms.filter((r) =>
           sanctuaries.some((s) => pointInRoom(s.pos, r)),
         );
+        const shrineRooms = post.rooms.filter(
+          (r) =>
+            r.kind === 'shrine' ||
+            post.shrines.some((s) => pointInRoom(s.pos, r)),
+        );
 
         for (let idx = 0; idx < post.encounters.length; idx++) {
           const after = post.encounters[idx];
@@ -1883,9 +1928,10 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
           const hitSpawn = isOrthogonallyAdjacentToRoom(after.pos, spawnRoom);
           const hitVault = isOrthogonallyAdjacentToRoom(after.pos, vaultRoom);
           const hitSanc = sancRooms.some((r) => isOrthogonallyAdjacentToRoom(after.pos, r));
+          const hitShrine = shrineRooms.some((r) => isOrthogonallyAdjacentToRoom(after.pos, r));
           const hitStairs = isOrthogonallyAdjacentToRoom(after.pos, stairsRoom);
           if (hitSpawn) spawnDoorViolations++;
-          if (!hitVault && !hitSanc && !hitStairs) continue;
+          if (!hitVault && !hitSanc && !hitShrine && !hitStairs) continue;
 
           // Enumerate all legal sentinel destinations for this vault room on `pre`.
           const distFromVault = computeBfsDistances(pre, vault.pos, MAX_VAULT_ALERT_WALK_DIST);
@@ -1922,7 +1968,7 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
             const encRoom = pre.rooms.find((r) => pointInRoom(enc.pos, r));
             if (
               encRoom !== undefined &&
-              encRoom.kind === 'shrine' &&
+              shrineRooms.some((r) => r.id === encRoom.id) &&
               pre.encounters.filter((e) => !e.resolved && pointInRoom(e.pos, encRoom)).length <= 1
             ) {
               continue;
@@ -1953,7 +1999,9 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
                 }
                 if (
                   sanctuaries.some((s) => manhattan(p, s.pos) < 3) ||
-                  sancRooms.some((r) => pointInRoom(p, r))
+                  sancRooms.some((r) => pointInRoom(p, r)) ||
+                  pre.shrines.some((s) => manhattan(p, s.pos) < 2) ||
+                  shrineRooms.some((r) => pointInRoom(p, r))
                 ) {
                   continue;
                 }
@@ -1976,9 +2024,10 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
 
                 const ov = tile === 'corridor' && isOrthogonallyAdjacentToRoom(p, vaultRoom);
                 const osa = tile === 'corridor' && sancRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r));
+                const osh = tile === 'corridor' && shrineRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r));
                 const ost = tile === 'corridor' && isOrthogonallyAdjacentToRoom(p, stairsRoom);
-                if (!ov && !osa && !ost) hasClean = true;
-                if (!ov && !osa) hasStairsOnly = true;
+                if (!ov && !osa && !osh && !ost) hasClean = true;
+                if (!ov && !osa && !osh) hasStairsOnly = true;
                 if (!ov) hasNonVault = true;
               }
             }
@@ -1995,6 +2044,10 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
           if (!hitVault && hitSanc && hasStairsOnly) {
             avoidableSancDoor++;
             if (samples.length < 10) samples.push(`sanc-avoidable:${label}`);
+          }
+          if (!hitVault && hitShrine && hasStairsOnly) {
+            avoidableShrineDoor++;
+            if (samples.length < 10) samples.push(`shrine-avoidable:${label}`);
           }
         }
       };
@@ -2023,13 +2076,465 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
 
       expect(compactRelocs).toBeGreaterThanOrEqual(20);
       expect(
-        { spawnDoorViolations, avoidableAnyClean, avoidableVaultDoor, avoidableSancDoor },
+        {
+          spawnDoorViolations,
+          avoidableAnyClean,
+          avoidableVaultDoor,
+          avoidableSancDoor,
+          avoidableShrineDoor,
+        },
         `Avoidable compact doorway picks: ${samples.join('; ')}`,
       ).toEqual({
         spawnDoorViolations: 0,
         avoidableAnyClean: 0,
         avoidableVaultDoor: 0,
         avoidableSancDoor: 0,
+        avoidableShrineDoor: 0,
+      });
+    });
+  });
+
+  describe('3238219d Defect #1: Step 9 vault sentinel relocation avoids Relic Shrine rooms and shrine doorways', () => {
+    it('places 0 relocated vault sentinels inside Relic Shrine rooms, adjacent to shrines, or on shrine corridor doorways across concrete repro seeds, 1000 standard floors, 28x22/all-features/compact sweeps, and degenerate RNGs (zero RNG drift)', () => {
+      const concreteRepros: readonly {
+        readonly label: string;
+        readonly seed: number;
+        readonly expectGuarded: boolean;
+        readonly config: DungeonConfig;
+      }[] = [
+        {
+          label: '44x28 F4 legacy shrineRoom stacking seed=260141',
+          seed: 260141,
+          expectGuarded: true,
+          config: { floorIndex: 4, useFloorProfile: false, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '44x28 F3 legacy shrine manhattan=1 seed=1387319',
+          seed: 1387319,
+          expectGuarded: true,
+          config: { floorIndex: 3, useFloorProfile: false, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '44x28 F4 legacy shrine manhattan=1 seed=1536646',
+          seed: 1536646,
+          expectGuarded: true,
+          config: { floorIndex: 4, useFloorProfile: false, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '44x28 F2 profile shrine manhattan=1 seed=2112352',
+          seed: 2112352,
+          expectGuarded: true,
+          config: { floorIndex: 2, useFloorProfile: true, includeSanctuary: true, includeVault: true },
+        },
+        {
+          // Its sole walkDist 3..13 tile lay inside an elite-guarded Relic Shrine room,
+          // so rejecting shrine rooms leaves this vault unguarded rather than double-stacking.
+          label: '28x22 F3 profile shrineRoom elite-stacking seed=1942',
+          seed: 1942,
+          expectGuarded: false,
+          config: { width: 28, height: 22, floorIndex: 3, useFloorProfile: true, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '28x22 F2 profile shrine manhattan=1 seed=2708315',
+          seed: 2708315,
+          expectGuarded: true,
+          config: { width: 28, height: 22, floorIndex: 2, useFloorProfile: true, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '44x28 F2 legacy shrineDoor seed=81912',
+          seed: 81912,
+          expectGuarded: true,
+          config: { floorIndex: 2, useFloorProfile: false, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '44x28 F1 legacy shrineDoor seed=149350',
+          seed: 149350,
+          expectGuarded: true,
+          config: { floorIndex: 1, useFloorProfile: false, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '44x28 F4 profile shrineDoor seed=604631',
+          seed: 604631,
+          expectGuarded: true,
+          config: { floorIndex: 4, useFloorProfile: true, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '44x28 F3 profile shrineDoor seed=816579',
+          seed: 816579,
+          expectGuarded: true,
+          config: { floorIndex: 3, useFloorProfile: true, includeSanctuary: true, includeVault: true },
+        },
+      ];
+
+      let totalRelocs = 0;
+      let standardVaultFloors = 0;
+      let standardGuardedVaultFloors = 0;
+      let shrineRoomRelocations = 0;
+      let shrineAdjacentRelocations = 0;
+      let shrineDoorwayRelocations = 0;
+      let aqueductCorridorRegressions = 0;
+      const violationSamples: string[] = [];
+
+      const countExternalAlertedGuards = (floor: DungeonFloor): number => {
+        const vault = floor.vaults?.[0];
+        if (vault === undefined) return 0;
+        const vaultRoom = floor.rooms.find((r) => pointInRoom(vault.pos, r));
+        if (vaultRoom === undefined) return 0;
+        const alertRes = alertEncountersNear(floor, vault.pos, vault.alertRadius);
+        return alertRes.alertedIds.filter((id) => {
+          const enc = floor.encounters.find((e) => e.id === id);
+          return enc !== undefined && !pointInRoom(enc.pos, vaultRoom);
+        }).length;
+      };
+
+      const checkStandardSeed = (
+        label: string,
+        seed: number,
+        cfg: DungeonConfig,
+        trackStandardGuardability: boolean,
+        expectGuarded?: boolean,
+      ): void => {
+        const rngPre = createTestRng(seed);
+        const rngPost = createTestRng(seed);
+        const pre = generateDungeonFloor(rngPre, { ...cfg, includeVault: false });
+        const post = generateDungeonFloor(rngPost, { ...cfg, includeVault: true });
+
+        // Zero extra RNG drift
+        expect(rngPost.nextInt(0, 1_000_000), label).toBe(rngPre.nextInt(0, 1_000_000));
+        expect(
+          validateDungeonFloor(
+            post,
+            cfg.useFloorProfile === true ? { requireBossHall: true } : undefined,
+          ).errors,
+          label,
+        ).toEqual([]);
+
+        const externalGuards = countExternalAlertedGuards(post);
+        if (trackStandardGuardability && (post.vaults?.length ?? 0) > 0) {
+          standardVaultFloors++;
+          if (externalGuards > 0) standardGuardedVaultFloors++;
+        }
+        if (expectGuarded === true) {
+          expect(externalGuards, `${label}: expected still-guardable vault`).toBeGreaterThanOrEqual(1);
+        } else if (expectGuarded === false) {
+          expect(externalGuards, `${label}: expected unguarded vault after rejecting shrine room`).toBe(0);
+        }
+
+        if (cfg.useFloorProfile === true && cfg.floorIndex === 4) {
+          const preCorr = pre.encounters.filter(
+            (e) => !e.resolved && pre.tiles[e.pos.y * pre.width + e.pos.x] === 'corridor',
+          ).length;
+          const postCorr = post.encounters.filter(
+            (e) => !e.resolved && post.tiles[e.pos.y * post.width + e.pos.x] === 'corridor',
+          ).length;
+          if (preCorr > 0 && postCorr === 0) {
+            aqueductCorridorRegressions++;
+          }
+        }
+
+        const shrineRooms = post.rooms.filter(
+          (r) =>
+            r.kind === 'shrine' ||
+            post.shrines.some((s) => pointInRoom(s.pos, r)),
+        );
+
+        let seedRelocs = 0;
+        for (let idx = 0; idx < post.encounters.length; idx++) {
+          const after = post.encounters[idx];
+          const before = pre.encounters[idx];
+          if (after === undefined || before === undefined) continue;
+          if (after.pos.x === before.pos.x && after.pos.y === before.pos.y) continue;
+          totalRelocs++;
+          seedRelocs++;
+
+          const inShrineRoom = shrineRooms.some((r) => pointInRoom(after.pos, r));
+          const adjacentToShrine = post.shrines.some((s) => manhattan(after.pos, s.pos) < 2);
+          const tile = post.tiles[after.pos.y * post.width + after.pos.x];
+          const onShrineDoorway =
+            tile === 'corridor' &&
+            shrineRooms.some((r) => isOrthogonallyAdjacentToRoom(after.pos, r));
+
+          if (inShrineRoom) shrineRoomRelocations++;
+          if (adjacentToShrine) shrineAdjacentRelocations++;
+          if (onShrineDoorway) shrineDoorwayRelocations++;
+
+          if (
+            (inShrineRoom || adjacentToShrine || onShrineDoorway) &&
+            violationSamples.length < 10
+          ) {
+            violationSamples.push(
+              `${label} pos=(${after.pos.x},${after.pos.y}) inShrineRoom=${String(inShrineRoom)} adjShrine=${String(adjacentToShrine)} shrineDoor=${String(onShrineDoorway)}`,
+            );
+          }
+        }
+        if (expectGuarded === true) {
+          expect(seedRelocs, `${label}: expected sentinel relocation onto clean non-shrine tile`).toBeGreaterThanOrEqual(1);
+        }
+      };
+
+      for (const tc of concreteRepros) {
+        checkStandardSeed(tc.label, tc.seed, tc.config, false, tc.expectGuarded);
+      }
+
+      // 1000-seed standard 44x28 sweep (500 legacy + 500 five-floor profiles across 1F..5F)
+      for (let i = 0; i < 500; i++) {
+        const seed = (i + 1) * 4817 + 23;
+        const floorIndex = (i % 5) + 1;
+        checkStandardSeed(
+          `legacy seed=${seed} F${floorIndex}`,
+          seed,
+          {
+            floorIndex,
+            useFloorProfile: false,
+            includeSanctuary: true,
+            includeVault: true,
+          },
+          true,
+        );
+      }
+      for (let i = 0; i < 500; i++) {
+        const seed = (i + 1) * 4817 + 200003;
+        const floorIndex = (i % 5) + 1;
+        checkStandardSeed(
+          `profile seed=${seed} F${floorIndex}`,
+          seed,
+          {
+            floorIndex,
+            useFloorProfile: true,
+            includeSanctuary: true,
+            includeVault: true,
+          },
+          true,
+        );
+      }
+
+      // Non-compact 28x22 sweep (200 floors) covering includeSanctuary=false and all-features combos
+      for (let i = 0; i < 200; i++) {
+        const seed = (i + 1) * 4817 + 99;
+        const floorIndex = (i % 5) + 1;
+        const allFeatures = i % 2 === 0;
+        checkStandardSeed(
+          `28x22 seed=${seed} F${floorIndex}`,
+          seed,
+          {
+            width: 28,
+            height: 22,
+            floorIndex,
+            useFloorProfile: i >= 100,
+            includeSanctuary: i % 3 !== 0,
+            includeVault: true,
+            includeAltar: allFeatures,
+            includeEliteTrial: allFeatures,
+            includeTraps: allFeatures,
+          },
+          false,
+        );
+      }
+
+      // Compact maps (24x18 and 18x14): even under compact doorway fallback,
+      // sentinels must NEVER stack inside a Relic Shrine room or within manhattan < 2 of a shrine,
+      // while preserving compact vault guardability.
+      let compactRelocs = 0;
+      let compactVaultFloors = 0;
+      let compactGuardedVaultFloors = 0;
+      let compactShrineRoomRelocations = 0;
+      let compactShrineAdjacentRelocations = 0;
+      const compactViolationSamples: string[] = [];
+
+      const checkCompactShrineRoom = (
+        label: string,
+        seed: number,
+        cfg: DungeonConfig,
+        trackGuardability: boolean,
+        expectGuarded?: boolean,
+      ): void => {
+        const rngPre = createTestRng(seed);
+        const rngPost = createTestRng(seed);
+        const pre = generateDungeonFloor(rngPre, { ...cfg, includeVault: false });
+        const post = generateDungeonFloor(rngPost, { ...cfg, includeVault: true });
+
+        expect(rngPost.nextInt(0, 1_000_000), label).toBe(rngPre.nextInt(0, 1_000_000));
+        expect(
+          validateDungeonFloor(
+            post,
+            cfg.useFloorProfile === true ? { requireBossHall: true } : undefined,
+          ).errors,
+          label,
+        ).toEqual([]);
+
+        const externalGuards = countExternalAlertedGuards(post);
+        if (trackGuardability && (post.vaults?.length ?? 0) > 0) {
+          compactVaultFloors++;
+          if (externalGuards > 0) compactGuardedVaultFloors++;
+        }
+        if (expectGuarded === true) {
+          expect(externalGuards, `${label}: expected compact vault to remain guarded`).toBeGreaterThanOrEqual(1);
+        }
+
+        const shrineRooms = post.rooms.filter(
+          (r) =>
+            r.kind === 'shrine' ||
+            post.shrines.some((s) => pointInRoom(s.pos, r)),
+        );
+
+        for (let idx = 0; idx < post.encounters.length; idx++) {
+          const after = post.encounters[idx];
+          const before = pre.encounters[idx];
+          if (after === undefined || before === undefined) continue;
+          if (after.pos.x === before.pos.x && after.pos.y === before.pos.y) continue;
+          compactRelocs++;
+
+          const inShrineRoom = shrineRooms.some((r) => pointInRoom(after.pos, r));
+          const adjacentToShrine = post.shrines.some((s) => manhattan(after.pos, s.pos) < 2);
+          if (inShrineRoom) compactShrineRoomRelocations++;
+          if (adjacentToShrine) compactShrineAdjacentRelocations++;
+          if ((inShrineRoom || adjacentToShrine) && compactViolationSamples.length < 10) {
+            compactViolationSamples.push(
+              `${label} pos=(${after.pos.x},${after.pos.y}) inShrineRoom=${String(inShrineRoom)} adjShrine=${String(adjacentToShrine)}`,
+            );
+          }
+        }
+      };
+
+      checkCompactShrineRoom(
+        '24x18 F5 legacy shrineRoom seed=1069082',
+        1069082,
+        {
+          width: 24,
+          height: 18,
+          floorIndex: 5,
+          useFloorProfile: false,
+          includeSanctuary: true,
+          includeVault: true,
+        },
+        false,
+        true,
+      );
+      checkCompactShrineRoom(
+        '18x14 F5 profile shrineRoom seed=4434741',
+        4434741,
+        {
+          width: 18,
+          height: 14,
+          floorIndex: 5,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+        },
+        false,
+        true,
+      );
+      checkCompactShrineRoom(
+        '18x14 F4 legacy shrineRoom seed=5218722',
+        5218722,
+        {
+          width: 18,
+          height: 14,
+          floorIndex: 4,
+          useFloorProfile: false,
+          includeSanctuary: true,
+          includeVault: true,
+        },
+        false,
+        true,
+      );
+
+      for (const [w, h] of [
+        [24, 18],
+        [18, 14],
+      ] as const) {
+        for (let i = 0; i < 200; i++) {
+          const seed = (i + 1) * 7919 + 17;
+          const floorIndex = (i % 5) + 1;
+          checkCompactShrineRoom(
+            `${w}x${h} seed=${seed} F${floorIndex}`,
+            seed,
+            {
+              width: w,
+              height: h,
+              floorIndex,
+              useFloorProfile: i >= 100,
+              includeSanctuary: true,
+              includeVault: true,
+            },
+            true,
+          );
+        }
+      }
+
+      // Degenerate RNGs + asymmetric/compact all-features resilience
+      const zeroRng = (): DungeonRng => ({ nextFloat: () => 0, nextInt: (min) => min });
+      const maxRng = (): DungeonRng => ({ nextFloat: () => 0.999999, nextInt: (_min, max) => max });
+      for (const makeRng of [zeroRng, maxRng]) {
+        for (const [w, h] of [
+          [26, 14],
+          [18, 14],
+        ] as const) {
+          for (const floorIndex of [2, 4, 5] as const) {
+            const cfg: DungeonConfig = {
+              width: w,
+              height: h,
+              floorIndex,
+              useFloorProfile: true,
+              includeSanctuary: true,
+              includeVault: true,
+              includeAltar: true,
+              includeEliteTrial: true,
+              includeTraps: true,
+            };
+            const pre = generateDungeonFloor(makeRng(), { ...cfg, includeVault: false });
+            const post = generateDungeonFloor(makeRng(), cfg);
+            expect(validateDungeonFloor(post).errors).toEqual([]);
+            const shrineRooms = post.rooms.filter(
+              (r) => r.kind === 'shrine' || post.shrines.some((s) => pointInRoom(s.pos, r)),
+            );
+            const isCompact = w <= 24 && h <= 18;
+            for (let idx = 0; idx < post.encounters.length; idx++) {
+              const after = post.encounters[idx];
+              const before = pre.encounters[idx];
+              if (after === undefined || before === undefined) continue;
+              if (after.pos.x === before.pos.x && after.pos.y === before.pos.y) continue;
+              if (shrineRooms.some((r) => pointInRoom(after.pos, r))) {
+                compactShrineRoomRelocations++;
+              }
+              if (post.shrines.some((s) => manhattan(after.pos, s.pos) < 2)) {
+                compactShrineAdjacentRelocations++;
+              }
+              if (
+                !isCompact &&
+                post.tiles[after.pos.y * post.width + after.pos.x] === 'corridor' &&
+                shrineRooms.some((r) => isOrthogonallyAdjacentToRoom(after.pos, r))
+              ) {
+                shrineDoorwayRelocations++;
+              }
+            }
+          }
+        }
+      }
+
+      expect(totalRelocs).toBeGreaterThanOrEqual(200);
+      expect(compactRelocs).toBeGreaterThanOrEqual(20);
+      expect(standardVaultFloors).toBeGreaterThanOrEqual(990);
+      expect(standardGuardedVaultFloors / standardVaultFloors).toBeGreaterThanOrEqual(0.99);
+      expect(compactVaultFloors).toBeGreaterThanOrEqual(380);
+      expect(compactGuardedVaultFloors / compactVaultFloors).toBeGreaterThanOrEqual(0.93);
+      expect(
+        {
+          shrineRoomRelocations,
+          shrineAdjacentRelocations,
+          shrineDoorwayRelocations,
+          aqueductCorridorRegressions,
+          compactShrineRoomRelocations,
+          compactShrineAdjacentRelocations,
+        },
+        `Shrine sentinel violations: ${[...violationSamples, ...compactViolationSamples].join('; ')}`,
+      ).toEqual({
+        shrineRoomRelocations: 0,
+        shrineAdjacentRelocations: 0,
+        shrineDoorwayRelocations: 0,
+        aqueductCorridorRegressions: 0,
+        compactShrineRoomRelocations: 0,
+        compactShrineAdjacentRelocations: 0,
       });
     });
   });

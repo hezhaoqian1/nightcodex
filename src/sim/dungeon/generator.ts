@@ -3394,6 +3394,10 @@ export function generateDungeonFloor(
               sanctuaryList.some((s) => pointInRoom(s.pos, r)),
             )
           : [];
+      const protectedShrineRooms = finalizedRooms.filter(
+        (r) =>
+          r.kind === 'shrine' || shrines.some((s) => pointInRoom(s.pos, r)),
+      );
 
       interface GuardCandidate {
         readonly encIndex: number;
@@ -3623,7 +3627,7 @@ export function generateDungeonFloor(
           }
           const isSoleShrineGuard =
             encRoom !== undefined &&
-            encRoom.kind === 'shrine' &&
+            protectedShrineRooms.some((r) => r.id === encRoom.id) &&
             roomUnresolvedCount <= 1;
           if (isSoleShrineGuard) {
             continue;
@@ -3718,7 +3722,9 @@ export function generateDungeonFloor(
                 }
                 if (
                   sanctuaryList.some((s) => manhattan(p, s.pos) < 3) ||
-                  sanctuaryRooms.some((r) => pointInRoom(p, r))
+                  sanctuaryRooms.some((r) => pointInRoom(p, r)) ||
+                  shrines.some((s) => manhattan(p, s.pos) < 2) ||
+                  protectedShrineRooms.some((r) => pointInRoom(p, r))
                 ) {
                   continue;
                 }
@@ -3730,9 +3736,12 @@ export function generateDungeonFloor(
                       isOrthogonallyAdjacentToRoom(p, candidate.room)) ||
                     ((doorwayFallback === 'none' ||
                       doorwayFallback === 'stairs_only') &&
-                      sanctuaryRooms.some((r) =>
+                      (sanctuaryRooms.some((r) =>
                         isOrthogonallyAdjacentToRoom(p, r),
-                      )) ||
+                      ) ||
+                        protectedShrineRooms.some((r) =>
+                          isOrthogonallyAdjacentToRoom(p, r),
+                        ))) ||
                     (doorwayFallback === 'none' &&
                       isOrthogonallyAdjacentToRoom(p, stairsRoom)));
                 if (
@@ -3884,8 +3893,8 @@ export function generateDungeonFloor(
       // Compact-map last-resort tiered fallback (width <= 24 && height <= 18): when
       // 1-2 tile corridors leave zero non-doorway external sentinel tiles across all
       // top-tier candidates, relax doorway protection in strict severity order
-      // (stairs -> sanctuary -> vault, never spawn) so compact vaults stay guarded
-      // without placing sentinels on Vault/Sanctuary doorways when cleaner options exist.
+      // (stairs -> sanctuary/shrine -> vault, never spawn) so compact vaults stay guarded
+      // without placing sentinels on Vault/Sanctuary/Shrine doorways when cleaner options exist.
       if (!foundGuardable && width <= 24 && height <= 18) {
         const compactFallbacks: readonly CorridorDoorwayFallback[] = [
           'stairs_only',
