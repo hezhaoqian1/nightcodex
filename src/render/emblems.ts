@@ -747,24 +747,36 @@ export function drawRoomMarker(
         // Horned hexagonal ritual seal with inner eye/diamond core.
         ctx.lineCap = 'square';
         ctx.lineJoin = 'miter';
+        const isCompact = size < 12;
+
+        const hexTopX = (isCompact ? 0.56 : 0.44) * r;
+        const hexMidX = (isCompact ? 0.96 : 0.82) * r;
+        const topY = (isCompact ? -0.59 : -0.50) * r;
+        const midY = (isCompact ? 0.195 : 0.14) * r;
+        const botY = (isCompact ? 0.98 : 0.78) * r;
 
         // Hexagonal ritual frame centered slightly low to give horns vertical headroom
         ctx.beginPath();
-        ctx.moveTo(-0.44 * r, -0.50 * r);
-        ctx.lineTo(0.44 * r, -0.50 * r);
-        ctx.lineTo(0.82 * r, 0.14 * r);
-        ctx.lineTo(0.44 * r, 0.78 * r);
-        ctx.lineTo(-0.44 * r, 0.78 * r);
-        ctx.lineTo(-0.82 * r, 0.14 * r);
+        ctx.moveTo(-hexTopX, topY);
+        ctx.lineTo(hexTopX, topY);
+        ctx.lineTo(hexMidX, midY);
+        ctx.lineTo(hexTopX, botY);
+        ctx.lineTo(-hexTopX, botY);
+        ctx.lineTo(-hexMidX, midY);
         ctx.closePath();
         ctx.stroke();
 
         // Symmetrical ritual horns rising from the upper hexagonal corners
+        const hornX = (isCompact ? 0.84 : 0.76) * r;
+        const hornY = (isCompact ? -0.99 : -0.94) * r;
+        if (isCompact) {
+          ctx.lineCap = 'round';
+        }
         ctx.beginPath();
-        ctx.moveTo(-0.44 * r, -0.50 * r);
-        ctx.lineTo(-0.76 * r, -0.94 * r);
-        ctx.moveTo(0.44 * r, -0.50 * r);
-        ctx.lineTo(0.76 * r, -0.94 * r);
+        ctx.moveTo(-hexTopX, topY);
+        ctx.lineTo(-hornX, hornY);
+        ctx.moveTo(hexTopX, topY);
+        ctx.lineTo(hornX, hornY);
         ctx.stroke();
 
         // Inner eye/diamond core (amberPrimary by default, strictly 1-bit in monochrome)
@@ -772,7 +784,13 @@ export function drawRoomMarker(
           monochrome || options?.color !== undefined ? primary : PALETTE.amberPrimary;
         ctx.fillStyle = coreColor;
         ctx.beginPath();
-        traceDiamond(ctx, 0, 0.14 * r, 0.36 * r, 0.26 * r);
+        traceDiamond(
+          ctx,
+          0,
+          midY,
+          (isCompact ? 0.30 : 0.36) * r,
+          (isCompact ? 0.24 : 0.26) * r,
+        );
         ctx.fill();
         break;
       }

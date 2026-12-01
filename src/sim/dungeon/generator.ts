@@ -2764,6 +2764,32 @@ export function generateDungeonFloor(
     kind: r.kind,
   }));
 
+  // Shared POI placement helpers for Steps 8, 9, 9.5, and 9.6 (observes in-place `encounters` updates).
+  const minEncounterManhattan = (p: Point): number => {
+    let minDist = Number.MAX_SAFE_INTEGER;
+    for (const enc of encounters) {
+      if (enc.resolved) continue;
+      const d = manhattan(p, enc.pos);
+      if (d < minDist) {
+        minDist = d;
+      }
+    }
+    return minDist;
+  };
+  const isAdjacentToCorridor = (p: Point): boolean => {
+    for (const d of CARDINAL_DIRS) {
+      const nx = p.x + d.x;
+      const ny = p.y + d.y;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      if (tiles[ny * width + nx] === 'corridor') {
+        return true;
+      }
+    }
+    return false;
+  };
+
   // 8. Optional deterministic rest sanctuary placement (zero extra RNG; omitted unless opted in).
   let sanctuaries: readonly SanctuaryNode[] | undefined;
   if (config?.includeSanctuary === true) {
@@ -2792,11 +2818,11 @@ export function generateDungeonFloor(
           (r) => isRoomEncounterFree(r) && isPointSpacedFromEncounters(r.center, 3),
         );
         if (tier1.length > 0) return tier1;
-        const tier2 = candidates.filter((r) => isPointSpacedFromEncounters(r.center, 3));
-        if (tier2.length > 0) return tier2;
-        const tier3 = candidates.filter(
+        const tier2 = candidates.filter(
           (r) => isRoomEncounterFree(r) && isPointSpacedFromEncounters(r.center, 2),
         );
+        if (tier2.length > 0) return tier2;
+        const tier3 = candidates.filter((r) => isPointSpacedFromEncounters(r.center, 3));
         if (tier3.length > 0) return tier3;
         const tier4 = candidates.filter((r) => isPointSpacedFromEncounters(r.center, 2));
         if (tier4.length > 0) return tier4;
@@ -2818,17 +2844,41 @@ export function generateDungeonFloor(
         candidateRooms: readonly Room[],
         minDists: readonly number[],
       ): Point | undefined => {
-        const prioritizedRooms = [
-          ...candidateRooms.filter((r) => isRoomEncounterFree(r)),
-          ...candidateRooms.filter((r) => !isRoomEncounterFree(r)),
+        const roomGroups: readonly (readonly Room[])[] = [
+          candidateRooms.filter((r) => isRoomEncounterFree(r)),
+          candidateRooms.filter((r) => !isRoomEncounterFree(r)),
         ];
-        for (const minDist of minDists) {
-          for (const room of prioritizedRooms) {
-            for (let y = room.y; y < room.y + room.height; y += 1) {
-              for (let x = room.x; x < room.x + room.width; x += 1) {
-                const p: Point = { x, y };
-                if (isFreeSanctuaryTile(p) && isPointSpacedFromEncounters(p, minDist)) {
-                  return p;
+        for (const roomGroup of roomGroups) {
+          for (const minDist of minDists) {
+            for (const requireNonDoorway of [true, false] as const) {
+              for (const room of roomGroup) {
+                let bestPos: Point | undefined;
+                let bestCenterDist = Number.MAX_SAFE_INTEGER;
+                let bestEncDist = -1;
+                for (let y = room.y; y < room.y + room.height; y += 1) {
+                  for (let x = room.x; x < room.x + room.width; x += 1) {
+                    const p: Point = { x, y };
+                    if (!isFreeSanctuaryTile(p) || !isPointSpacedFromEncounters(p, minDist)) {
+                      continue;
+                    }
+                    if (requireNonDoorway && isAdjacentToCorridor(p)) {
+                      continue;
+                    }
+                    const centerDist = manhattan(p, room.center);
+                    const encDist = minEncounterManhattan(p);
+                    if (
+                      bestPos === undefined ||
+                      centerDist < bestCenterDist ||
+                      (centerDist === bestCenterDist && encDist > bestEncDist)
+                    ) {
+                      bestCenterDist = centerDist;
+                      bestEncDist = encDist;
+                      bestPos = p;
+                    }
+                  }
+                }
+                if (bestPos !== undefined) {
+                  return bestPos;
                 }
               }
             }
@@ -2866,27 +2916,35 @@ export function generateDungeonFloor(
         const nonNormalCenterCandidates = nonSpawnRoomsForSanctuary.filter(
           (r) => r.kind !== 'normal' && isFreeSanctuaryTile(r.center),
         );
-        if (nonNormalCenterCandidates.length > 0) {
-          const preferredNonNormal = selectPreferredRoomCenters(nonNormalCenterCandidates);
-          chosenPos = pickMedianRoomCenter(
-            preferredNonNormal.length > 0 ? preferredNonNormal : nonNormalCenterCandidates,
-          );
-        }
-      }
-
-      if (chosenPos === undefined) {
         const fallbackRooms = [
           ...nonSpawnRoomsForSanctuary.filter((r) => r.kind !== 'normal'),
           ...(finalizedRooms.length <= 1
             ? finalizedRooms.filter((r) => r.kind === 'spawn')
             : []),
         ];
-        chosenPos = scanRoomsForSanctuaryTile(fallbackRooms, [3, 2, 0]);
+        if (nonNormalCenterCandidates.length > 0) {
+          chosenPos = pickMedianRoomCenter(
+            selectPreferredRoomCenters(nonNormalCenterCandidates),
+          );
+        }
+        if (chosenPos === undefined && fallbackRooms.length > 0) {
+          chosenPos = scanRoomsForSanctuaryTile(fallbackRooms, [3, 2]);
+        }
+        if (chosenPos === undefined && nonNormalCenterCandidates.length > 0) {
+          chosenPos = pickMedianRoomCenter(nonNormalCenterCandidates);
+        }
+        if (chosenPos === undefined && fallbackRooms.length > 0) {
+          chosenPos = scanRoomsForSanctuaryTile(fallbackRooms, [0]);
+        }
       }
 
       if (chosenPos === undefined) {
         for (const minDist of [3, 2, 0] as const) {
-          for (const preferredTile of ['floor', 'corridor'] as const) {
+          for (const [preferredTile, requireNonDoorway] of [
+            ['floor', true],
+            ['floor', false],
+            ['corridor', false],
+          ] as const) {
             for (let y = 1; y < height - 1 && chosenPos === undefined; y += 1) {
               for (let x = 1; x < width - 1 && chosenPos === undefined; x += 1) {
                 const p: Point = { x, y };
@@ -2896,7 +2954,8 @@ export function generateDungeonFloor(
                 if (
                   tiles[y * width + x] === preferredTile &&
                   isFreeSanctuaryTile(p) &&
-                  isPointSpacedFromEncounters(p, minDist)
+                  isPointSpacedFromEncounters(p, minDist) &&
+                  (!requireNonDoorway || !isAdjacentToCorridor(p))
                 ) {
                   chosenPos = p;
                 }
@@ -2956,6 +3015,8 @@ export function generateDungeonFloor(
       readonly room: MutableRoom;
       readonly pos: Point;
       readonly centerFree: boolean;
+      readonly safeFromEnc: boolean;
+      readonly nonDoorway: boolean;
       readonly hasSanctuary: boolean;
       readonly isAdjacentToSpawn: boolean;
       readonly isBossAdjacent: boolean;
@@ -2970,26 +3031,58 @@ export function generateDungeonFloor(
         continue;
       }
 
+      const centerFreeTile = isFreeVaultTile(room.center);
+      const centerIdeal =
+        centerFreeTile &&
+        minEncounterManhattan(room.center) >= 2 &&
+        !isAdjacentToCorridor(room.center);
       let bestPos: Point | undefined;
       let centerFree = false;
-      if (isFreeVaultTile(room.center)) {
+      let candidateSafeFromEnc = false;
+      let candidateNonDoorway = false;
+      if (centerIdeal) {
         bestPos = { x: room.center.x, y: room.center.y };
         centerFree = true;
+        candidateSafeFromEnc = true;
+        candidateNonDoorway = true;
       } else {
+        let bestSafe = false;
+        let bestNonDoorway = false;
         let bestCenterDist = Number.MAX_SAFE_INTEGER;
+        let bestEncDist = -1;
         for (let y = room.y; y < room.y + room.height; y += 1) {
           for (let x = room.x; x < room.x + room.width; x += 1) {
             const p: Point = { x, y };
             if (!isFreeVaultTile(p)) {
               continue;
             }
-            const d = manhattan(p, room.center);
-            if (d < bestCenterDist) {
-              bestCenterDist = d;
+            const encDist = minEncounterManhattan(p);
+            const safeFromEnc = encDist >= 2;
+            const nonDoorway = !isAdjacentToCorridor(p);
+            const centerDist = manhattan(p, room.center);
+            if (
+              bestPos === undefined ||
+              (safeFromEnc && !bestSafe) ||
+              (safeFromEnc === bestSafe &&
+                ((nonDoorway && !bestNonDoorway) ||
+                  (nonDoorway === bestNonDoorway &&
+                    (centerDist < bestCenterDist ||
+                      (centerDist === bestCenterDist && encDist > bestEncDist)))))
+            ) {
+              bestSafe = safeFromEnc;
+              bestNonDoorway = nonDoorway;
+              bestCenterDist = centerDist;
+              bestEncDist = encDist;
               bestPos = p;
             }
           }
         }
+        candidateSafeFromEnc = bestSafe;
+        candidateNonDoorway = bestNonDoorway;
+        centerFree =
+          bestPos !== undefined &&
+          bestPos.x === room.center.x &&
+          bestPos.y === room.center.y;
       }
 
       if (bestPos === undefined) {
@@ -3035,6 +3128,8 @@ export function generateDungeonFloor(
         room,
         pos: candidatePos,
         centerFree,
+        safeFromEnc: candidateSafeFromEnc,
+        nonDoorway: candidateNonDoorway,
         hasSanctuary,
         isAdjacentToSpawn,
         isBossAdjacent,
@@ -3047,6 +3142,10 @@ export function generateDungeonFloor(
     candidates.sort((a, b) => {
       const sancDiff = (a.hasSanctuary ? 1 : 0) - (b.hasSanctuary ? 1 : 0);
       if (sancDiff !== 0) return sancDiff;
+      const safeDiff = (b.safeFromEnc ? 1 : 0) - (a.safeFromEnc ? 1 : 0);
+      if (safeDiff !== 0) return safeDiff;
+      const doorDiff = (b.nonDoorway ? 1 : 0) - (a.nonDoorway ? 1 : 0);
+      if (doorDiff !== 0) return doorDiff;
       const flankDiff =
         (b.realDegree >= 2 ? 1 : 0) - (a.realDegree >= 2 ? 1 : 0);
       if (flankDiff !== 0) return flankDiff;
@@ -3290,13 +3389,18 @@ export function generateDungeonFloor(
         return null;
       };
 
-      // Select the highest-priority candidate (within the top sanctuary-avoidance tier)
-      // that either already has an external nearby guard or can relocate a patrol sentinel;
-      // fall back to `candidates[0]` if none is guardable to preserve 100% vault placement.
+      // Select the highest-priority candidate (within the top sanctuary-avoidance,
+      // encounter-spacing, and non-doorway safety tier) that either already has an
+      // external nearby guard or can relocate a patrol sentinel; fall back to
+      // `candidates[0]` if none is guardable to preserve 100% vault placement.
       let chosen: VaultCandidate = firstCandidate;
       let chosenRelocation: VaultSentinelRelocation | null = null;
       for (const candidate of candidates) {
-        if (candidate.hasSanctuary && !firstCandidate.hasSanctuary) {
+        if (
+          (candidate.hasSanctuary && !firstCandidate.hasSanctuary) ||
+          (!candidate.safeFromEnc && firstCandidate.safeFromEnc) ||
+          (!candidate.nonDoorway && firstCandidate.nonDoorway)
+        ) {
           break;
         }
         if (candidate.hasExternalNearbyGuard) {
@@ -3365,32 +3469,6 @@ export function generateDungeonFloor(
         maxWalkDist = d;
       }
     }
-
-    const minEncounterManhattan = (p: Point): number => {
-      let minDist = Number.MAX_SAFE_INTEGER;
-      for (const enc of encounters) {
-        if (enc.resolved) continue;
-        const d = manhattan(p, enc.pos);
-        if (d < minDist) {
-          minDist = d;
-        }
-      }
-      return minDist;
-    };
-
-    const isAdjacentToCorridor = (p: Point): boolean => {
-      for (const d of CARDINAL_DIRS) {
-        const nx = p.x + d.x;
-        const ny = p.y + d.y;
-        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-          continue;
-        }
-        if (tiles[ny * width + nx] === 'corridor') {
-          return true;
-        }
-      }
-      return false;
-    };
 
     interface AltarCandidate {
       readonly room: Room;
@@ -3572,32 +3650,6 @@ export function generateDungeonFloor(
         maxWalkDist = d;
       }
     }
-
-    const minEncounterManhattan = (p: Point): number => {
-      let minDist = Number.MAX_SAFE_INTEGER;
-      for (const enc of encounters) {
-        if (enc.resolved) continue;
-        const d = manhattan(p, enc.pos);
-        if (d < minDist) {
-          minDist = d;
-        }
-      }
-      return minDist;
-    };
-
-    const isAdjacentToCorridor = (p: Point): boolean => {
-      for (const d of CARDINAL_DIRS) {
-        const nx = p.x + d.x;
-        const ny = p.y + d.y;
-        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-          continue;
-        }
-        if (tiles[ny * width + nx] === 'corridor') {
-          return true;
-        }
-      }
-      return false;
-    };
 
     const baseTargetSet = new Set<number>();
     const addBaseTarget = (p: Point): void => {
