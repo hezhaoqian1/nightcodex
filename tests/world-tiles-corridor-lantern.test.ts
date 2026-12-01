@@ -3563,4 +3563,292 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
     }
     expect(totalIncrementalPatches, '500-trial fuzz must exercise incremental patching heavily').toBeGreaterThanOrEqual(450);
   });
+
+  it('[Audit 3dea46a9 P1 #3] prevents phantom corridor paving on legacy (isCorridor=undefined) 6x5 pillared-room side-peeks across ALL 4 orientations & 5 floors with zero fog leakage and 100% StaticDungeonCache incremental parity', () => {
+    const ROOM_W = 8;
+    const ROOM_H = 7;
+    const { tileSize, originX, originY } = computeViewportGeometry(
+      ROOM_W,
+      ROOM_H,
+      VIEWPORT.width,
+      VIEWPORT.height,
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = originX + pad;
+    const drawOriginY = originY + pad;
+
+    const buildSidePeekView = (
+      floor: FloorNumber,
+      pillarX: number,
+      pillarY: number,
+      opts?: {
+        readonly fogOverride?: (x: number, y: number) => FogState | undefined;
+        readonly walkableOverride?: (x: number, y: number, base: boolean) => boolean;
+        readonly duplicateCornerCell?: boolean;
+      },
+    ): DungeonRenderView => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < ROOM_H; y += 1) {
+        for (let x = 0; x < ROOM_W; x += 1) {
+          const isOuterWall = x === 0 || y === 0 || x === ROOM_W - 1 || y === ROOM_H - 1;
+          const isPillar = x === pillarX && y === pillarY;
+          const baseWalkable = !isOuterWall && !isPillar;
+          const walkable = opts?.walkableOverride?.(x, y, baseWalkable) ?? baseWalkable;
+          const fog = opts?.fogOverride?.(x, y) ?? 'visible';
+          cells.push({
+            x,
+            y,
+            walkable,
+            fog,
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+      if (opts?.duplicateCornerCell === true) {
+        cells.push({ x: 0, y: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false });
+      }
+      return {
+        floor,
+        width: ROOM_W,
+        height: ROOM_H,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells,
+      };
+    };
+
+    const orientations: readonly {
+      readonly label: string;
+      readonly targetX: number;
+      readonly targetY: number;
+      readonly pillarX: number;
+      readonly pillarY: number;
+      readonly shadowFlankX: number;
+      readonly shadowFlankY: number;
+      readonly farCardX: number;
+      readonly farCardY: number;
+      readonly fallbackAxis: CorridorAxis;
+    }[] = [
+      {
+        label: 'south pillar (6x5 room side-peek)',
+        targetX: 5,
+        targetY: 1,
+        pillarX: 5,
+        pillarY: 2,
+        shadowFlankX: 6,
+        shadowFlankY: 2,
+        farCardX: 5,
+        farCardY: 3,
+        fallbackAxis: 'horizontal',
+      },
+      {
+        label: 'north pillar',
+        targetX: 5,
+        targetY: 5,
+        pillarX: 5,
+        pillarY: 4,
+        shadowFlankX: 6,
+        shadowFlankY: 4,
+        farCardX: 5,
+        farCardY: 3,
+        fallbackAxis: 'horizontal',
+      },
+      {
+        label: 'east pillar',
+        targetX: 1,
+        targetY: 3,
+        pillarX: 2,
+        pillarY: 3,
+        shadowFlankX: 2,
+        shadowFlankY: 4,
+        farCardX: 3,
+        farCardY: 3,
+        fallbackAxis: 'vertical',
+      },
+      {
+        label: 'west pillar',
+        targetX: 6,
+        targetY: 3,
+        pillarX: 5,
+        pillarY: 3,
+        shadowFlankX: 5,
+        shadowFlankY: 4,
+        farCardX: 4,
+        farCardY: 3,
+        fallbackAxis: 'vertical',
+      },
+    ];
+
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      for (const o of orientations) {
+        const targetTx = drawOriginX + o.targetX * tileSize;
+        const targetTy = drawOriginY + o.targetY * tileSize;
+        const roomRef = renderTileRef(floor, o.targetX, o.targetY, targetTx, targetTy, tileSize, 'none');
+        const corrRef = renderTileRef(
+          floor,
+          o.targetX,
+          o.targetY,
+          targetTx,
+          targetTy,
+          tileSize,
+          o.fallbackAxis,
+        );
+
+        // 1. Cold parity + zero fog leakage across both gridCells & cellLookup fallback:
+        for (const useMapFallback of [false, true] as const) {
+          const mode = useMapFallback ? 'cellLookup' : 'gridCells';
+          const hiddenFloorFlank = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+            fogOverride: (x, y) =>
+              x === o.shadowFlankX && y === o.shadowFlankY ? 'hidden' : 'visible',
+            duplicateCornerCell: useMapFallback,
+          });
+          const hiddenWallFlank = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+            fogOverride: (x, y) =>
+              x === o.shadowFlankX && y === o.shadowFlankY ? 'hidden' : 'visible',
+            walkableOverride: (x, y, base) =>
+              x === o.shadowFlankX && y === o.shadowFlankY ? false : base,
+            duplicateCornerCell: useMapFallback,
+          });
+          const visibleFloorFlank = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+            duplicateCornerCell: useMapFallback,
+          });
+          const visibleWallFlank = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+            walkableOverride: (x, y, base) =>
+              x === o.shadowFlankX && y === o.shadowFlankY ? false : base,
+            duplicateCornerCell: useMapFallback,
+          });
+
+          const opsHiddenFloor = renderColdAndExtract(hiddenFloorFlank, o.targetX, o.targetY);
+          const opsHiddenWall = renderColdAndExtract(hiddenWallFlank, o.targetX, o.targetY);
+          const opsVisibleFloor = renderColdAndExtract(visibleFloorFlank, o.targetX, o.targetY);
+          const opsVisibleWall = renderColdAndExtract(visibleWallFlank, o.targetX, o.targetY);
+
+          expect(
+            opsHiddenFloor,
+            `${floor}F [${mode}] ${o.label}: side-peek with hidden flank must render room paving ('none')`,
+          ).toEqual(roomRef);
+          expect(
+            opsHiddenWall,
+            `${floor}F [${mode}] ${o.label}: hidden floor vs hidden wall flank must be bit-identical (zero fog leakage)`,
+          ).toEqual(opsHiddenFloor);
+          expect(
+            opsVisibleFloor,
+            `${floor}F [${mode}] ${o.label}: revealing hidden flank as floor must have zero pop-in`,
+          ).toEqual(roomRef);
+          expect(
+            opsVisibleWall,
+            `${floor}F [${mode}] ${o.label}: revealing hidden flank as wall restores '${o.fallbackAxis}' paving`,
+          ).toEqual(corrRef);
+        }
+
+        // 2. StaticDungeonCache incremental-vs-cold bit-exact parity for ALL diagonal & distance-2 transitions:
+        const viewFlankHidden = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+          fogOverride: (x, y) =>
+            x === o.shadowFlankX && y === o.shadowFlankY ? 'hidden' : 'visible',
+        });
+        const viewFlankVisibleWall = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+          walkableOverride: (x, y, base) =>
+            x === o.shadowFlankX && y === o.shadowFlankY ? false : base,
+        });
+        const viewFlankVisibleFloor = buildSidePeekView(floor, o.pillarX, o.pillarY);
+        const viewFlankAndFarHidden = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+          fogOverride: (x, y) =>
+            (x === o.shadowFlankX && y === o.shadowFlankY) ||
+            (x === o.farCardX && y === o.farCardY)
+              ? 'hidden'
+              : 'visible',
+        });
+
+        const coldFlankAndFarHidden = renderColdAndExtract(viewFlankAndFarHidden, o.targetX, o.targetY);
+        expect(
+          coldFlankAndFarHidden,
+          `${floor}F ${o.label}: hiding BOTH flank and far cardinal falls back to '${o.fallbackAxis}' (zero fog leakage)`,
+        ).toEqual(corrRef);
+
+        disposeTileCaches();
+        if (activeDom !== null) activeDom.restore();
+        activeDom = installSpyDom();
+        const incMain = createRecordingCtx();
+        drawDungeonViewport(incMain.ctx, viewFlankHidden, VIEWPORT.width, VIEWPORT.height, 0.1, {
+          skipPlayerToken: true,
+        });
+        const incSc = activeDom.findStaticDungeonCanvas();
+        expect(incSc).toBeDefined();
+        if (incSc === undefined) return;
+        expect(extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize)).toEqual(roomRef);
+
+        // Step 1: shadowed flank hidden -> visible wall (dist2NonWallChanged ONLY on diagonal behind known wall)
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewFlankVisibleWall, VIEWPORT.width, VIEWPORT.height, 0.2, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${o.label}: incremental flank hidden->visible wall repaints to '${o.fallbackAxis}'`,
+        ).toEqual(corrRef);
+
+        // Step 2: shadowed flank visible wall -> hidden (dist2NonWallChanged ONLY on diagonal behind known wall)
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewFlankHidden, VIEWPORT.width, VIEWPORT.height, 0.3, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${o.label}: incremental flank visible wall->hidden repaints to 'none'`,
+        ).toEqual(roomRef);
+
+        // Step 3: shadowed flank hidden -> visible floor -> hidden
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewFlankVisibleFloor, VIEWPORT.width, VIEWPORT.height, 0.4, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${o.label}: incremental flank hidden->visible floor matches 'none'`,
+        ).toEqual(roomRef);
+
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewFlankHidden, VIEWPORT.width, VIEWPORT.height, 0.5, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${o.label}: incremental flank visible floor->hidden matches 'none'`,
+        ).toEqual(roomRef);
+
+        // Step 4: far cardinal visible floor -> hidden while flank stays hidden (diagWalkChanged ONLY on distance-2 behind known wall!)
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewFlankAndFarHidden, VIEWPORT.width, VIEWPORT.height, 0.6, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${o.label}: incremental far cardinal visible->hidden repaints to '${o.fallbackAxis}'`,
+        ).toEqual(corrRef);
+
+        // Step 5: far cardinal hidden -> visible floor while flank stays hidden (diagWalkChanged ONLY on distance-2 behind known wall!)
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewFlankHidden, VIEWPORT.width, VIEWPORT.height, 0.7, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${o.label}: incremental far cardinal hidden->visible repaints to 'none'`,
+        ).toEqual(roomRef);
+      }
+    }
+  });
 });

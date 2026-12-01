@@ -1296,6 +1296,163 @@ describe('Criterion 1: Doorway threshold mouth detection & zero false triggers',
       }
     }
   });
+
+  it('[Audit 3dea46a9 P1 #3] suppresses phantom doorway threshold sills when side-peeking a 1x1 interior room pillar across ALL 4 orientations & 5 floors with zero fog leakage', () => {
+    // 6x5 pillared room interior x in [1..6], y in [1..5] inside an 8x7 outer-walled shell.
+    const buildSidePeekRoom = (
+      pillarX: number,
+      pillarY: number,
+      opts?: {
+        readonly fogOverride?: (x: number, y: number) => FogState | undefined;
+        readonly walkableOverride?: (x: number, y: number, base: boolean) => boolean;
+      },
+    ) => {
+      const rows: string[] = [];
+      for (let y = 0; y < 7; y += 1) {
+        let row = '';
+        for (let x = 0; x < 8; x += 1) {
+          const isOuterWall = x === 0 || y === 0 || x === 7 || y === 6;
+          const isPillar = x === pillarX && y === pillarY;
+          const baseWalkable = !isOuterWall && !isPillar;
+          const walkable = opts?.walkableOverride?.(x, y, baseWalkable) ?? baseWalkable;
+          row += walkable ? '.' : '#';
+        }
+        rows.push(row);
+      }
+      return buildGridFromAscii(rows, {
+        legacyUndefined: true,
+        ...(opts?.fogOverride !== undefined ? { fogOverride: opts.fogOverride } : {}),
+      });
+    };
+
+    const sidePeekCases: readonly {
+      readonly label: string;
+      readonly targetX: number;
+      readonly targetY: number;
+      readonly pillarX: number;
+      readonly pillarY: number;
+      readonly shadowFlankX: number;
+      readonly shadowFlankY: number;
+      readonly altShadowFlankX: number;
+      readonly altShadowFlankY: number;
+    }[] = [
+      {
+        label: 'south pillar (exact 6x5 room side-peek)',
+        targetX: 5,
+        targetY: 1,
+        pillarX: 5,
+        pillarY: 2,
+        shadowFlankX: 6,
+        shadowFlankY: 2,
+        altShadowFlankX: 4,
+        altShadowFlankY: 2,
+      },
+      {
+        label: 'north pillar',
+        targetX: 5,
+        targetY: 5,
+        pillarX: 5,
+        pillarY: 4,
+        shadowFlankX: 6,
+        shadowFlankY: 4,
+        altShadowFlankX: 4,
+        altShadowFlankY: 4,
+      },
+      {
+        label: 'east pillar',
+        targetX: 1,
+        targetY: 3,
+        pillarX: 2,
+        pillarY: 3,
+        shadowFlankX: 2,
+        shadowFlankY: 4,
+        altShadowFlankX: 2,
+        altShadowFlankY: 2,
+      },
+      {
+        label: 'west pillar',
+        targetX: 6,
+        targetY: 3,
+        pillarX: 5,
+        pillarY: 3,
+        shadowFlankX: 5,
+        shadowFlankY: 4,
+        altShadowFlankX: 5,
+        altShadowFlankY: 2,
+      },
+    ];
+
+    for (const floor of ALL_FLOORS) {
+      for (const sc of sidePeekCases) {
+        const hiddenFloorFlank = buildSidePeekRoom(sc.pillarX, sc.pillarY, {
+          fogOverride: (x, y) =>
+            x === sc.shadowFlankX && y === sc.shadowFlankY ? 'hidden' : 'visible',
+        });
+        const hiddenWallFlank = buildSidePeekRoom(sc.pillarX, sc.pillarY, {
+          fogOverride: (x, y) =>
+            x === sc.shadowFlankX && y === sc.shadowFlankY ? 'hidden' : 'visible',
+          walkableOverride: (x, y, base) =>
+            x === sc.shadowFlankX && y === sc.shadowFlankY ? false : base,
+        });
+        const altHiddenFloorFlank = buildSidePeekRoom(sc.pillarX, sc.pillarY, {
+          fogOverride: (x, y) =>
+            x === sc.altShadowFlankX && y === sc.altShadowFlankY ? 'hidden' : 'visible',
+        });
+        const visibleWallFlank = buildSidePeekRoom(sc.pillarX, sc.pillarY, {
+          walkableOverride: (x, y, base) =>
+            x === sc.shadowFlankX && y === sc.shadowFlankY ? false : base,
+        });
+
+        for (const useMapLookup of [false, true] as const) {
+          const mode = useMapLookup ? 'cellLookup' : 'gridCells';
+          const resHiddenFloor = extractSingleCellThresholdPaints(
+            hiddenFloorFlank,
+            sc.targetX,
+            sc.targetY,
+            { floor, useMapLookup },
+          );
+          const resHiddenWall = extractSingleCellThresholdPaints(
+            hiddenWallFlank,
+            sc.targetX,
+            sc.targetY,
+            { floor, useMapLookup },
+          );
+          const resAltHidden = extractSingleCellThresholdPaints(
+            altHiddenFloorFlank,
+            sc.targetX,
+            sc.targetY,
+            { floor, useMapLookup },
+          );
+
+          expect(
+            resHiddenFloor.thresholdPaints.length,
+            `${floor}F [${mode}] ${sc.label}: side-peek with hidden flank must emit ZERO phantom doorway sills`,
+          ).toBe(0);
+          expect(
+            resHiddenWall.thresholdPaints,
+            `${floor}F [${mode}] ${sc.label}: hidden floor vs hidden wall flank must be bit-identical (zero fog leakage)`,
+          ).toEqual(resHiddenFloor.thresholdPaints);
+          expect(
+            resAltHidden.thresholdPaints.length,
+            `${floor}F [${mode}] ${sc.label}: opposite-side peek must emit ZERO phantom doorway sills`,
+          ).toBe(0);
+
+          // Sanity: when the shadowed flank reveals as a real visible wall, the wall is no longer an
+          // isolated 1x1 pillar so the doorway sill cleanly activates.
+          const resVisibleWall = extractSingleCellThresholdPaints(
+            visibleWallFlank,
+            sc.targetX,
+            sc.targetY,
+            { floor, useMapLookup },
+          );
+          expect(
+            resVisibleWall.thresholdPaints.length,
+            `${floor}F [${mode}] ${sc.label}: revealing shadowed flank as visible wall activates doorway sill`,
+          ).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
+  });
 });
 
 // =============================================================================
@@ -2224,6 +2381,238 @@ describe('Criterion 3: 100% StaticDungeonCache incremental-vs-cold parity & zero
         extractTileLocalizedPaints(sc.spy.paints, corrTx, corrTy, geom.tileSize),
         `pillared legacyAll=${String(legacyAll)} visible->hidden matches cold rebuild`,
       ).toEqual(coldHidden);
+    }
+  });
+
+  it('[Audit 3dea46a9 P1 #3] maintains 100% StaticDungeonCache incremental-vs-cold bit-exact parity across ALL 4 pillar side-peek orientations when shadowed flank flips hidden<->visible wall/floor and far cardinal flips hidden<->visible floor', () => {
+    const buildSidePeekView = (
+      floor: FloorNumber,
+      pillarX: number,
+      pillarY: number,
+      opts?: {
+        readonly fogOverride?: (x: number, y: number) => FogState | undefined;
+        readonly walkableOverride?: (x: number, y: number, base: boolean) => boolean;
+      },
+    ): DungeonRenderView => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < 7; y += 1) {
+        for (let x = 0; x < 8; x += 1) {
+          const isOuterWall = x === 0 || y === 0 || x === 7 || y === 6;
+          const isPillar = x === pillarX && y === pillarY;
+          const baseWalkable = !isOuterWall && !isPillar;
+          const walkable = opts?.walkableOverride?.(x, y, baseWalkable) ?? baseWalkable;
+          const fog = opts?.fogOverride?.(x, y) ?? 'visible';
+          cells.push({
+            x,
+            y,
+            walkable,
+            fog,
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+      return {
+        floor,
+        width: 8,
+        height: 7,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells,
+      };
+    };
+
+    const orientations: readonly {
+      readonly label: string;
+      readonly targetX: number;
+      readonly targetY: number;
+      readonly pillarX: number;
+      readonly pillarY: number;
+      readonly shadowFlankX: number;
+      readonly shadowFlankY: number;
+      readonly farCardX: number;
+      readonly farCardY: number;
+    }[] = [
+      {
+        label: 'south pillar',
+        targetX: 5,
+        targetY: 1,
+        pillarX: 5,
+        pillarY: 2,
+        shadowFlankX: 6,
+        shadowFlankY: 2,
+        farCardX: 5,
+        farCardY: 3,
+      },
+      {
+        label: 'north pillar',
+        targetX: 5,
+        targetY: 5,
+        pillarX: 5,
+        pillarY: 4,
+        shadowFlankX: 6,
+        shadowFlankY: 4,
+        farCardX: 5,
+        farCardY: 3,
+      },
+      {
+        label: 'east pillar',
+        targetX: 1,
+        targetY: 3,
+        pillarX: 2,
+        pillarY: 3,
+        shadowFlankX: 2,
+        shadowFlankY: 4,
+        farCardX: 3,
+        farCardY: 3,
+      },
+      {
+        label: 'west pillar',
+        targetX: 6,
+        targetY: 3,
+        pillarX: 5,
+        pillarY: 3,
+        shadowFlankX: 5,
+        shadowFlankY: 4,
+        farCardX: 4,
+        farCardY: 3,
+      },
+    ];
+
+    const geom = computeViewportGeometry(8, 7, VIEWPORT.width, VIEWPORT.height);
+    const pad = geom.tileSize * 2;
+
+    for (const floor of [1, 3, 5] as const) {
+      for (const o of orientations) {
+        const targetTx = geom.originX + pad + o.targetX * geom.tileSize;
+        const targetTy = geom.originY + pad + o.targetY * geom.tileSize;
+
+        // Views:
+        // 1. Flank hidden floor (side-peek -> room tile, zero sill)
+        const flankHiddenFloor = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+          fogOverride: (x, y) =>
+            x === o.shadowFlankX && y === o.shadowFlankY ? 'hidden' : 'visible',
+        });
+        // 2. Flank hidden wall (zero fog leakage -> identical to flankHiddenFloor)
+        const flankHiddenWall = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+          fogOverride: (x, y) =>
+            x === o.shadowFlankX && y === o.shadowFlankY ? 'hidden' : 'visible',
+          walkableOverride: (x, y, base) =>
+            x === o.shadowFlankX && y === o.shadowFlankY ? false : base,
+        });
+        // 3. Flank revealed as visible wall (diagonal isPresentNonWallState true -> false -> corridor + sill ON!)
+        const flankVisibleWall = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+          walkableOverride: (x, y, base) =>
+            x === o.shadowFlankX && y === o.shadowFlankY ? false : base,
+        });
+        // 4. Flank revealed as visible floor (room tile, zero sill)
+        const flankVisibleFloor = buildSidePeekView(floor, o.pillarX, o.pillarY);
+        // 5. Flank hidden AND far cardinal hidden (distance-2 isKnownWalkableState true -> false -> corridor + sill ON!)
+        const flankAndFarHidden = buildSidePeekView(floor, o.pillarX, o.pillarY, {
+          fogOverride: (x, y) =>
+            (x === o.shadowFlankX && y === o.shadowFlankY) ||
+            (x === o.farCardX && y === o.farCardY)
+              ? 'hidden'
+              : 'visible',
+        });
+
+        const coldFlankHiddenFloor = renderColdTilePaints(flankHiddenFloor, o.targetX, o.targetY);
+        const coldFlankHiddenWall = renderColdTilePaints(flankHiddenWall, o.targetX, o.targetY);
+        const coldFlankVisibleWall = renderColdTilePaints(flankVisibleWall, o.targetX, o.targetY);
+        const coldFlankVisibleFloor = renderColdTilePaints(flankVisibleFloor, o.targetX, o.targetY);
+        const coldFlankAndFarHidden = renderColdTilePaints(flankAndFarHidden, o.targetX, o.targetY);
+
+        // Zero fog leakage & exact room vs corridor+sill separation
+        expect(coldFlankHiddenWall).toEqual(coldFlankHiddenFloor);
+        expect(coldFlankVisibleFloor).toEqual(coldFlankHiddenFloor);
+        expect(coldFlankVisibleWall).not.toEqual(coldFlankHiddenFloor);
+        expect(coldFlankAndFarHidden).not.toEqual(coldFlankHiddenFloor);
+        expect(coldFlankVisibleWall).toEqual(coldFlankAndFarHidden);
+
+        // Incremental session exercising ALL diagonal & distance-2 transitions on StaticDungeonCache:
+        disposeTileCaches();
+        if (activeDom !== null) activeDom.restore();
+        activeDom = installSpyDom();
+        const main = createGeometrySpyCtx();
+        drawDungeonViewport(main.ctx, flankHiddenFloor, VIEWPORT.width, VIEWPORT.height, 0.1, {
+          skipPlayerToken: true,
+        });
+        const sc = activeDom.findStaticCanvas();
+        expect(sc).toBeDefined();
+        if (sc === undefined) return;
+
+        // A. Shadowed flank: hidden -> visible wall (dist2NonWallChanged ONLY on diagonal behind known wall)
+        sc.spy.reset();
+        drawDungeonViewport(main.ctx, flankVisibleWall, VIEWPORT.width, VIEWPORT.height, 0.2, {
+          skipPlayerToken: true,
+        });
+        expect(sc.spy.getSaveDepth()).toBe(0);
+        expect(sc.spy.counts.clearRect, `${floor}F ${o.label} flank hidden->visible wall incremental`).toBe(1);
+        expect(
+          extractTileLocalizedPaints(sc.spy.paints, targetTx, targetTy, geom.tileSize),
+          `${floor}F ${o.label} flank hidden->visible wall matches cold rebuild`,
+        ).toEqual(coldFlankVisibleWall);
+
+        // B. Shadowed flank: visible wall -> hidden floor (dist2NonWallChanged ONLY on diagonal behind known wall)
+        sc.spy.reset();
+        drawDungeonViewport(main.ctx, flankHiddenFloor, VIEWPORT.width, VIEWPORT.height, 0.3, {
+          skipPlayerToken: true,
+        });
+        expect(sc.spy.getSaveDepth()).toBe(0);
+        expect(sc.spy.counts.clearRect, `${floor}F ${o.label} flank visible wall->hidden incremental`).toBe(1);
+        expect(
+          extractTileLocalizedPaints(sc.spy.paints, targetTx, targetTy, geom.tileSize),
+          `${floor}F ${o.label} flank visible wall->hidden matches cold rebuild`,
+        ).toEqual(coldFlankHiddenFloor);
+
+        // C. Shadowed flank: hidden floor -> visible floor -> hidden floor (zero pop-in + incremental parity)
+        sc.spy.reset();
+        drawDungeonViewport(main.ctx, flankVisibleFloor, VIEWPORT.width, VIEWPORT.height, 0.4, {
+          skipPlayerToken: true,
+        });
+        expect(sc.spy.getSaveDepth()).toBe(0);
+        expect(sc.spy.counts.clearRect, `${floor}F ${o.label} flank hidden->visible floor incremental`).toBe(1);
+        expect(
+          extractTileLocalizedPaints(sc.spy.paints, targetTx, targetTy, geom.tileSize),
+          `${floor}F ${o.label} flank hidden->visible floor matches cold rebuild`,
+        ).toEqual(coldFlankVisibleFloor);
+
+        sc.spy.reset();
+        drawDungeonViewport(main.ctx, flankHiddenFloor, VIEWPORT.width, VIEWPORT.height, 0.5, {
+          skipPlayerToken: true,
+        });
+        expect(sc.spy.getSaveDepth()).toBe(0);
+        expect(sc.spy.counts.clearRect, `${floor}F ${o.label} flank visible floor->hidden incremental`).toBe(1);
+        expect(
+          extractTileLocalizedPaints(sc.spy.paints, targetTx, targetTy, geom.tileSize),
+          `${floor}F ${o.label} flank visible floor->hidden matches cold rebuild`,
+        ).toEqual(coldFlankHiddenFloor);
+
+        // D. Far cardinal (south2/north2/east2/west2) with shadowed flank hidden:
+        //    visible floor -> hidden (diagWalkChanged ONLY on distance-2 cardinal behind known wall!)
+        sc.spy.reset();
+        drawDungeonViewport(main.ctx, flankAndFarHidden, VIEWPORT.width, VIEWPORT.height, 0.6, {
+          skipPlayerToken: true,
+        });
+        expect(sc.spy.getSaveDepth()).toBe(0);
+        expect(sc.spy.counts.clearRect, `${floor}F ${o.label} far cardinal visible->hidden incremental`).toBe(1);
+        expect(
+          extractTileLocalizedPaints(sc.spy.paints, targetTx, targetTy, geom.tileSize),
+          `${floor}F ${o.label} far cardinal visible->hidden matches cold rebuild`,
+        ).toEqual(coldFlankAndFarHidden);
+
+        // E. Far cardinal: hidden -> visible floor (diagWalkChanged ONLY on distance-2 cardinal behind known wall!)
+        sc.spy.reset();
+        drawDungeonViewport(main.ctx, flankHiddenFloor, VIEWPORT.width, VIEWPORT.height, 0.7, {
+          skipPlayerToken: true,
+        });
+        expect(sc.spy.getSaveDepth()).toBe(0);
+        expect(sc.spy.counts.clearRect, `${floor}F ${o.label} far cardinal hidden->visible incremental`).toBe(1);
+        expect(
+          extractTileLocalizedPaints(sc.spy.paints, targetTx, targetTy, geom.tileSize),
+          `${floor}F ${o.label} far cardinal hidden->visible matches cold rebuild`,
+        ).toEqual(coldFlankHiddenFloor);
+      }
     }
   });
 });

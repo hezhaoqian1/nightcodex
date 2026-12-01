@@ -6240,9 +6240,9 @@ describe('Audit fixes: pillar/colonnade non-misfire, 8-neighbor incremental pari
     };
 
     for (const floor of [1, 2, 3, 4, 5] as const) {
-      const hiddenAllDiags = new Set<string>(['4,2', '6,2', '2,4', '2,6']);
-      const hiddenOnePerPillar = new Set<string>(['6,2', '2,6']);
-      const hiddenNone = new Set<string>();
+      const hiddenAllDiags = new Set<string>(['4,2', '6,2', '5,3', '2,4', '2,6', '3,5']);
+      const hiddenOnePerPillar = new Set<string>(['6,2', '5,3', '2,6', '3,5']);
+      const hiddenNone = new Set<string>(['5,3', '3,5']);
 
       const view0 = buildDiagRevealView(floor, hiddenAllDiags);
       const view1 = buildDiagRevealView(floor, hiddenOnePerPillar);
