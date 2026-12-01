@@ -73,6 +73,7 @@ export type BossSimEvent =
       readonly selfDamage: number;
       readonly weaknessApplied: number;
       readonly vulnerableApplied: number;
+      readonly phase?: 1 | 2 | 3;
     }
   | {
       readonly type: 'boss_ultimate_unleashed';
@@ -81,6 +82,8 @@ export type BossSimEvent =
       readonly element: Element;
       readonly totalDamage: number;
       readonly targetsHit: number;
+      readonly phase?: 1 | 2 | 3;
+      readonly targetRow?: BattleRow | 'all';
     }
   | {
       readonly type: 'boss_summoned';
