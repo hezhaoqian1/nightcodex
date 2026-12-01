@@ -415,10 +415,10 @@ export function mountVaultOfferModal(
         ? `预计回复 +${prompt.skimFallbackHeal} 气血`
         : '当前主战已满血';
     const skimUpside = prompt.hasUnownedCommonRelic
-      ? '▲ 增益：优先取用常品遗物（全拥则主战回血 +15%）。'
+      ? '▲ 增益：优先取用常品遗物（全拥则主战回血 +15%）。全程零敌意增幅，适合低血稳健探路。'
       : prompt.hasUnownedHighTierRelic
-        ? '▲ 增益：常品遗物已全拥，改取未持遗物（全拥则主战回血 +15%）。'
-        : `▲ 增益：遗物已尽收，主战回血 +15%（${skimHealNote}）。`;
+        ? '▲ 增益：常品遗物已全拥，改取未持遗物（全拥则主战回血 +15%）。稳健取珍而无敌意增幅。'
+        : `▲ 增益：遗物已尽收，主战回血 +15%（${skimHealNote}）。全程零敌意增幅，稳健休整。`;
 
     const skimDownside = prompt.hasUnownedCommonRelic
       ? '▼ 权衡：零敌意增幅、不惊动周边异兽，仅取偏匣常品而不启主匣稀珍；启封后宝匣即空。'

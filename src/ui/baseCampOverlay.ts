@@ -1712,8 +1712,23 @@ export function mountBaseCampOverlay(
     }
 
     if (relics.length > 0) {
+      const totalRelicCount = relics.length;
+      let unlockedRelicCount = 0;
+      for (let i = 0; i < relics.length; i += 1) {
+        if (relics[i]!.unlocked) {
+          unlockedRelicCount += 1;
+        }
+      }
+      const hasScrollHint = totalRelicCount > 6;
+      const relicHeaderText = hasScrollHint
+        ? `开局遗物（已解锁 ${unlockedRelicCount}/${totalRelicCount} · 可选 1 件 · 可下滑）`
+        : `开局遗物（已解锁 ${unlockedRelicCount}/${totalRelicCount} · 可选 1 件）`;
       const group = createEl('div', 'nc-basecamp-loadout-group');
-      group.appendChild(createEl('span', 'nc-basecamp-loadout-label', '开局遗物（可选 1 件）'));
+      const relicLabelEl = createEl('span', 'nc-basecamp-loadout-label', relicHeaderText);
+      relicLabelEl.title = hasScrollHint
+        ? `开局遗物：已解锁 ${unlockedRelicCount}/${totalRelicCount} 件，每局可选 1 件携行；下方列表可上下滑动查看全部遗物。`
+        : `开局遗物：已解锁 ${unlockedRelicCount}/${totalRelicCount} 件，每局可选 1 件携行。`;
+      group.appendChild(relicLabelEl);
       const chips = createEl('div', 'nc-basecamp-loadout-chips');
       chips.setAttribute('role', 'group');
       chips.setAttribute('aria-label', '开局遗物选择');

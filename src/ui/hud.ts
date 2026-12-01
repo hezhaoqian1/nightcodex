@@ -2750,12 +2750,25 @@ export function mountHud(
       return;
     }
 
+    let clearedStaleSynergy = false;
+    if (pinnedSynergyTag !== null && !active.some((b) => b.tag === pinnedSynergyTag)) {
+      pinnedSynergyTag = null;
+      clearedStaleSynergy = true;
+    }
+    if (hoveredSynergyTag !== null && !active.some((b) => b.tag === hoveredSynergyTag)) {
+      hoveredSynergyTag = null;
+      clearedStaleSynergy = true;
+    }
+
     let nextSig = String(active.length);
     for (let i = 0; i < active.length; i += 1) {
       const b = active[i]!;
       nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
     }
     if (nextSig === lastRelicSynergySignature) {
+      if (clearedStaleSynergy) {
+        syncRelicPopover();
+      }
       return;
     }
     lastRelicSynergySignature = nextSig;
@@ -2793,7 +2806,7 @@ export function mountHud(
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
-    if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
+    if (clearedStaleSynergy || hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
       syncRelicPopover();
     }
   }
