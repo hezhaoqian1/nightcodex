@@ -2792,7 +2792,7 @@ function resolveSpeedOrderedBattleTurn(
           enraged: false,
         });
 
-        const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
+        const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId) ?? (battle.eliteTrialId !== undefined ? { id: battle.eliteTrialId, speciesId: target.speciesId, pos: state.dungeon.playerPos, tier: 'elite' as const, aiState: 'idle' as const, aggroRadius: 0, resolved: false } : undefined);
         const allowAffixRoll = partyMembers.some((member) => Array.isArray(member.affixes) && member.affixes.length > 0);
         let recruited: CreatureInstance | null = null;
 
@@ -3546,7 +3546,7 @@ function resolveSpeedOrderedBattleTurn(
           );
         }
       }
-      if (playerEotBossSnap !== null) runBossPostAction(playerEotBossSnap);
+      if (playerEotBossSnap !== null) runBossPostAction(playerEotBossSnap, didSkillAttemptWeaknessOnBoss(bossState, enemies, undefined, [], undefined, relicProfile.breakWeaknessEnemyStacks, playerEotBossSnap, events, endActive !== undefined ? [endActive] : [], content));
     }
 
     if (enemies.some((enemy) => enemy.hp > 0)) {
@@ -3856,7 +3856,7 @@ export function handleUseSkill(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
-  if (!state.party.members.some((member) => member.hp > 0)) {
+  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && member.hp > 0)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
@@ -3956,7 +3956,7 @@ export function handleAttemptPact(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
-  if (!state.party.members.some((member) => member.hp > 0)) {
+  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && member.hp > 0)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
@@ -4049,7 +4049,7 @@ export function handleBattleSwitch(
     };
   }
 
-  if (!state.party.members.some((member) => member.hp > 0)) {
+  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && member.hp > 0)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
@@ -4181,7 +4181,7 @@ export function handleBattleSwitch(
       const forcedRelicProfile = computeRelicCombatProfile(
         state.relics,
         { ...state.party, members: partyMembers, activeIndex },
-        content,
+        content, state.relicSynergyMode,
       );
       const forcedWeakAttempted = didForcedSwitchAttemptWeaknessOnBoss(
         bossState,

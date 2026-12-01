@@ -3004,6 +3004,7 @@ export class ExploreScene extends Phaser.Scene {
         this.uiContainer,
         () => {
           this.audio.playCue('ui-click', { variant: 'focus' });
+          this.syncEliteTrialOverlay();
         },
         {
           onUiSound: (variant) => {
@@ -3020,6 +3021,7 @@ export class ExploreScene extends Phaser.Scene {
         onClose: () => {
           this.audio.playCue('ui-click', { variant: 'focus' });
           this.stageDirty = true;
+          this.syncEliteTrialOverlay();
         },
       });
 
@@ -4433,15 +4435,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.hasPendingEliteTrialOffer()) {
       this.clearHeldMovement();
     }
-    this.eliteTrialOverlay?.update(
-      this.runState,
-      CONTENT_PACK,
-      this.isPreview ||
-        this.baseCampOpen ||
-        this.codexModal?.isOpen() === true ||
-        this.chronicleModal?.isOpen() === true ||
-        this.settlementOverlay?.isOpen() === true,
-    );
+    this.syncEliteTrialOverlay();
     if (this.baseCampOpen) {
       this.settlementOverlay?.update(null, this.currentVm.codex, this.isPreview, {
         reducedMotion: this.reducedMotion,
@@ -4605,7 +4599,20 @@ export class ExploreScene extends Phaser.Scene {
       isPreview: this.isPreview,
       speciesNameById: SPECIES_NAME_BY_ID,
     });
+    this.syncEliteTrialOverlay();
     this.audio.playCue('ui-click', { variant: 'confirm' });
+  }
+
+  private syncEliteTrialOverlay(): void {
+    this.eliteTrialOverlay?.update(
+      this.runState,
+      CONTENT_PACK,
+      this.isPreview ||
+        this.baseCampOpen ||
+        this.codexModal?.isOpen() === true ||
+        this.chronicleModal?.isOpen() === true ||
+        this.settlementOverlay?.isOpen() === true,
+    );
   }
 
   public handleExportMetaBackup(): MetaBackupExportResult {
@@ -4985,11 +4992,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.codexModal.isOpen()) {
       this.codexModal.close();
-      this.eliteTrialOverlay?.update(
-        this.runState,
-        CONTENT_PACK,
-        this.isPreview || this.baseCampOpen || this.settlementOverlay?.isOpen() === true,
-      );
+      this.syncEliteTrialOverlay();
       return;
     }
     if (
@@ -5011,7 +5014,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
     this.codexModal.open(this.currentVm.codex);
-    this.eliteTrialOverlay?.update(this.runState, CONTENT_PACK, true);
+    this.syncEliteTrialOverlay();
     this.audio.playCue('ui-click', { variant: 'confirm' });
   }
 

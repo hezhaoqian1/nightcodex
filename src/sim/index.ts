@@ -3840,7 +3840,11 @@ function dedupeFloorEncountersOnFloor(
 }
 
 function hasLivingPartyMember(party: PartyState): boolean {
-  return party.members.some((member) => member.hp > 0);
+  return (
+    party != null &&
+    Array.isArray(party.members) &&
+    party.members.some((member) => member != null && member.hp > 0)
+  );
 }
 
 function transitionExploreToPartyDefeated(
@@ -5237,7 +5241,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (
         state.phase === 'battle' &&
         state.battle !== null &&
-        !state.party.members.some((member) => member.hp > 0)
+        !hasLivingPartyMember(state.party)
       ) {
         return handleBattleSwitch(state, input.memberIndex, nextTick, content);
       }
@@ -5280,7 +5284,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase !== 'battle' || state.battle === null) {
         return withIgnored(state, nextTick, input, 'not_in_battle_phase');
       }
-      if (!state.party.members.some((member) => member.hp > 0)) {
+      if (!hasLivingPartyMember(state.party)) {
         return {
           ...stripExplorePendingAndFalseFlags(state),
           tick: nextTick,
