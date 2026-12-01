@@ -28,6 +28,7 @@ import type { SkillVisualTier } from './fxSkillCatalog';
 import { ELEMENT_COLORS, PALETTE, withAlpha, type ElementId } from './palette';
 import {
   WARM_IVORY_GLOW,
+  drawAoeSweepEffect,
   drawCastSigil,
   drawEarthStrike,
   drawElementProjectile,
@@ -88,6 +89,16 @@ export interface VfxTriggerContext {
   readonly shieldAbsorbed?: number;
   /** Optional presentation flag indicating a shield-piercing hit bypassing an active shield. */
   readonly piercesShield?: boolean;
+  /** Optional 0-based hit index inside a multi-hit sequence. */
+  readonly multiHitIndex?: number;
+  /** Optional total hits in this cast; active when > 1. */
+  readonly multiHitTotal?: number;
+  /** Optional 0-based target index in an AoE hit batch. */
+  readonly aoeTargetIndex?: number;
+  /** Optional total targets hit by AoE; active when > 1. */
+  readonly aoeTargetCount?: number;
+  /** Optional farthest target anchor for cross-row AoE sweep geometry. */
+  readonly aoeSpanPos?: Point2D;
 }
 
 export interface VfxDirectorOptions {
@@ -148,6 +159,13 @@ const LUNGE_OUT_MS = 80;
 const LUNGE_RETURN_MS = 140;
 const LUNGE_TOTAL_MS = LUNGE_OUT_MS + LUNGE_RETURN_MS;
 const RECOIL_TOTAL_MS = 160;
+const MULTI_HIT_FOLLOWUP_RECOIL_PX = 8;
+const MULTI_HIT_FOLLOWUP_RECOIL_MS = 110;
+const MULTI_HIT_FOLLOWUP_SHAKE_SCALE = 0.55;
+const MULTI_HIT_FOLLOWUP_PARTICLE_SCALE = 0.55;
+const MAX_MULTI_HIT_ARC_CURVATURE = 46;
+const MULTI_HIT_ARC_MAGNITUDES = [18, 34, 38, 42, 46] as const;
+const MULTI_HIT_STRIKE_TILT_PATTERN = [0, 0.34, -0.34, 0.18, -0.18] as const;
 const MISS_TOTAL_MS = 140;
 const WEAKNESS_DROP_MS = 220;
 const WEAKNESS_TOTAL_MS = 340;
@@ -271,6 +289,7 @@ interface ParticleSlot {
 type StageEffectKind =
   | 'cast_sigil'
   | 'element_projectile'
+  | 'aoe_sweep'
   | 'strike_arc'
   | 'impact_flash'
   | 'element_residue'
@@ -310,6 +329,7 @@ interface StageEffect {
   seedPhase: number;
   bindChancePct: number;
   targetId: string | null;
+  sourceId?: string | null;
   label: string;
   isHeavy: boolean;
   element?: ElementId | null;
@@ -319,6 +339,11 @@ interface StageEffect {
   isBoss?: boolean;
   isCrit?: boolean;
   suppressCoreFlare?: boolean;
+  multiHitIndex?: number;
+  readonly arcCurvature?: number;
+  readonly strikeTiltOffsetRad?: number;
+  spanX?: number;
+  spanY?: number;
   cachedBadgeWidth?: number;
   cachedBadgeFont?: string;
   cachedBadgeCtx?: CanvasRenderingContext2D;
@@ -688,6 +713,7 @@ function getStageEffectPriority(kind: StageEffectKind): number {
     case 'impact_flash':
       return 1;
     case 'element_projectile':
+    case 'aoe_sweep':
     case 'miss_ghost':
     case 'weakness_glyph':
     case 'seal_stamp':
@@ -877,6 +903,24 @@ function getSkillTierRank(tier: SkillVisualTier | undefined, isDetonate: boolean
   if (tier === 'heavy') return 2;
   if (tier === undefined) return 1;
   return 0;
+}
+
+function computeMultiHitArcCurvature(hitIndex: number, hitTotal: number, calm: boolean): number {
+  if (calm || hitTotal <= 1 || !Number.isFinite(hitIndex) || hitIndex < 0) {
+    return 0;
+  }
+  const idx = Math.floor(hitIndex);
+  const sign = idx % 2 === 0 ? 1 : -1;
+  const mag = MULTI_HIT_ARC_MAGNITUDES[idx] ?? 34 + ((idx - 1) % 3) * 6;
+  return clamp(sign * mag, -MAX_MULTI_HIT_ARC_CURVATURE, MAX_MULTI_HIT_ARC_CURVATURE);
+}
+
+function computeMultiHitStrikeTilt(hitIndex: number, hitTotal: number, calm: boolean): number {
+  if (calm || hitTotal <= 1 || !Number.isFinite(hitIndex) || hitIndex < 0) {
+    return 0;
+  }
+  const idx = Math.floor(hitIndex);
+  return MULTI_HIT_STRIKE_TILT_PATTERN[idx % MULTI_HIT_STRIKE_TILT_PATTERN.length] ?? 0;
 }
 
 /**
@@ -1252,6 +1296,10 @@ export class BattleVfxDirector {
           if (existing.targetId === null && trackedId !== null) {
             existing.targetId = trackedId;
           }
+          const trackedSourceId = existing.sourceId ?? effect.sourceId ?? null;
+          if ((existing.sourceId === undefined || existing.sourceId === null) && trackedSourceId !== null) {
+            existing.sourceId = trackedSourceId;
+          }
           if (candidateAgeMs > prevAgeMs) {
             const candidateClockMs = this.elapsedClockMs + Math.max(0, -candidateAgeMs);
             if (this.canScheduleImpactFlashAt(candidateClockMs, trackedId, i, prevAgeMs)) {
@@ -1268,15 +1316,35 @@ export class BattleVfxDirector {
                       s.kind !== 'frost_ring' &&
                       s.kind !== 'cast_sigil' &&
                       s.kind !== 'element_projectile' &&
+                      s.kind !== 'aoe_sweep' &&
                       s.kind !== 'element_residue')
                   ) {
                     continue;
                   }
                   const sSameUnit =
                     trackedId !== null && s.targetId !== null && s.targetId === trackedId;
-                  const sdx = s.kind === 'cast_sigil' ? s.sourceX - existing.sourceX : s.x - existing.x;
-                  const sdy = s.kind === 'cast_sigil' ? s.sourceY - existing.sourceY : s.y - existing.y;
-                  const sNear = sdx * sdx + sdy * sdy <= 24 * 24;
+                  let sNear: boolean;
+                  if (s.kind === 'aoe_sweep') {
+                    const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+                    const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
+                    const efHasSrcId = effect.sourceId !== undefined && effect.sourceId !== null;
+                    const sameSourceId =
+                      sHasSrcId &&
+                      ((exHasSrcId && s.sourceId === existing.sourceId) ||
+                        (efHasSrcId && s.sourceId === effect.sourceId));
+                    const sourceIdConflict = sHasSrcId && (exHasSrcId || efHasSrcId) && !sameSourceId;
+                    const nearSourcePos =
+                      !sourceIdConflict &&
+                      ((Math.abs(s.sourceX - existing.sourceX) < 2 &&
+                        Math.abs(s.sourceY - existing.sourceY) < 2) ||
+                        (Math.abs(s.sourceX - effect.sourceX) < 2 &&
+                          Math.abs(s.sourceY - effect.sourceY) < 2));
+                    sNear = sameSourceId || nearSourcePos;
+                  } else {
+                    const sdx = s.kind === 'cast_sigil' ? s.sourceX - existing.sourceX : s.x - existing.x;
+                    const sdy = s.kind === 'cast_sigil' ? s.sourceY - existing.sourceY : s.y - existing.y;
+                    sNear = sdx * sdx + sdy * sdy <= 24 * 24;
+                  }
                   if (
                     (sSameUnit || sNear) &&
                     Math.abs(s.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
@@ -1326,6 +1394,13 @@ export class BattleVfxDirector {
         ) {
           continue;
         }
+        if (
+          effect.multiHitIndex !== undefined &&
+          existing.multiHitIndex !== undefined &&
+          effect.multiHitIndex !== existing.multiHitIndex
+        ) {
+          continue;
+        }
         const sameSource =
           Math.abs(existing.sourceX - effect.sourceX) <= 2 &&
           Math.abs(existing.sourceY - effect.sourceY) <= 2;
@@ -1357,6 +1432,135 @@ export class BattleVfxDirector {
           return;
         }
       }
+    } else if (effect.kind === 'aoe_sweep') {
+      for (let i = this.stageEffects.length - 1; i >= 0; i--) {
+        const existing = this.stageEffects[i];
+        if (
+          existing === undefined ||
+          existing.kind !== 'aoe_sweep' ||
+          (existing.element ?? null) !== (effect.element ?? null)
+        ) {
+          continue;
+        }
+        const sameSource =
+          effect.sourceId !== undefined &&
+          effect.sourceId !== null &&
+          existing.sourceId !== undefined &&
+          existing.sourceId !== null
+            ? existing.sourceId === effect.sourceId
+            : Math.abs(existing.sourceX - effect.sourceX) <= 2 &&
+              Math.abs(existing.sourceY - effect.sourceY) <= 2;
+        if (sameSource && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
+          const srcX = existing.sourceX;
+          const srcY = existing.sourceY;
+          let nearX = existing.x;
+          let nearY = existing.y;
+          let nearD2 = (nearX - srcX) * (nearX - srcX) + (nearY - srcY) * (nearY - srcY);
+          let farX = nearX;
+          let farY = nearY;
+          let farD2 = nearD2;
+
+          // Consider existing span endpoint, incoming anchor, and incoming span endpoint without allocating
+          if (
+            existing.spanX !== undefined &&
+            existing.spanY !== undefined &&
+            Number.isFinite(existing.spanX) &&
+            Number.isFinite(existing.spanY)
+          ) {
+            const d2 =
+              (existing.spanX - srcX) * (existing.spanX - srcX) +
+              (existing.spanY - srcY) * (existing.spanY - srcY);
+            if (d2 < nearD2) {
+              nearX = existing.spanX;
+              nearY = existing.spanY;
+              nearD2 = d2;
+            }
+            if (d2 > farD2 || (farX === nearX && farY === nearY)) {
+              farX = existing.spanX;
+              farY = existing.spanY;
+              farD2 = d2;
+            }
+          }
+          {
+            const d2 =
+              (effect.x - srcX) * (effect.x - srcX) + (effect.y - srcY) * (effect.y - srcY);
+            if (d2 < nearD2) {
+              nearX = effect.x;
+              nearY = effect.y;
+              nearD2 = d2;
+            }
+            if (
+              d2 > farD2 ||
+              (farX === nearX &&
+                farY === nearY &&
+                (effect.x - nearX) * (effect.x - nearX) +
+                  (effect.y - nearY) * (effect.y - nearY) >
+                  4)
+            ) {
+              farX = effect.x;
+              farY = effect.y;
+              farD2 = d2;
+            }
+          }
+          if (
+            effect.spanX !== undefined &&
+            effect.spanY !== undefined &&
+            Number.isFinite(effect.spanX) &&
+            Number.isFinite(effect.spanY)
+          ) {
+            const d2 =
+              (effect.spanX - srcX) * (effect.spanX - srcX) +
+              (effect.spanY - srcY) * (effect.spanY - srcY);
+            if (d2 < nearD2) {
+              nearX = effect.spanX;
+              nearY = effect.spanY;
+              nearD2 = d2;
+            }
+            if (
+              d2 > farD2 ||
+              (farX === nearX &&
+                farY === nearY &&
+                (effect.spanX - nearX) * (effect.spanX - nearX) +
+                  (effect.spanY - nearY) * (effect.spanY - nearY) >
+                  4)
+            ) {
+              farX = effect.spanX;
+              farY = effect.spanY;
+              farD2 = d2;
+            }
+          }
+
+          existing.x = nearX;
+          existing.y = nearY;
+          if ((farX - nearX) * (farX - nearX) + (farY - nearY) * (farY - nearY) > 4) {
+            existing.spanX = farX;
+            existing.spanY = farY;
+            existing.angle = Math.atan2(farY - nearY, farX - nearX);
+          }
+
+          const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
+          const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
+          if (incomingTier > existingTier) {
+            existing.skillTier = effect.skillTier;
+          }
+          if (
+            incomingTier > existingTier ||
+            effect.scale > existing.scale ||
+            (effect.scale === existing.scale && effect.durationMs > existing.durationMs)
+          ) {
+            existing.color = effect.color;
+            existing.secondaryColor = effect.secondaryColor;
+          }
+          existing.scale = Math.max(existing.scale, effect.scale);
+          existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
+          existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
+          existing.suppressCoreFlare =
+            existing.suppressCoreFlare === true && effect.suppressCoreFlare === true;
+          existing.ageMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          return;
+        }
+      }
     } else if (effect.kind === 'strike_arc') {
       for (let i = this.stageEffects.length - 1; i >= 0; i--) {
         const existing = this.stageEffects[i];
@@ -1364,6 +1568,13 @@ export class BattleVfxDirector {
           existing === undefined ||
           existing.kind !== 'strike_arc' ||
           (existing.element ?? null) !== (effect.element ?? null)
+        ) {
+          continue;
+        }
+        if (
+          effect.multiHitIndex !== undefined &&
+          existing.multiHitIndex !== undefined &&
+          effect.multiHitIndex !== existing.multiHitIndex
         ) {
           continue;
         }
@@ -1628,6 +1839,7 @@ export class BattleVfxDirector {
           fx.kind === 'frost_ring' ||
           fx.kind === 'cast_sigil' ||
           fx.kind === 'element_projectile' ||
+          fx.kind === 'aoe_sweep' ||
           fx.kind === 'element_residue')
       ) {
         const fxClockMs = this.elapsedClockMs - fx.ageMs;
@@ -1691,6 +1903,21 @@ export class BattleVfxDirector {
       ctx?.delayMs !== undefined && Number.isFinite(ctx.delayMs)
         ? clamp(ctx.delayMs, 0, 800)
         : 0;
+    const safeMultiHitTotal =
+      ctx?.multiHitTotal !== undefined && Number.isFinite(ctx.multiHitTotal)
+        ? Math.max(0, Math.floor(ctx.multiHitTotal))
+        : 0;
+    const safeMultiHitIndex =
+      safeMultiHitTotal > 1 &&
+      ctx?.multiHitIndex !== undefined &&
+      Number.isFinite(ctx.multiHitIndex)
+        ? Math.max(0, Math.floor(ctx.multiHitIndex))
+        : 0;
+    const safeAoeTargetCount =
+      ctx?.aoeTargetCount !== undefined && Number.isFinite(ctx.aoeTargetCount)
+        ? Math.max(0, Math.floor(ctx.aoeTargetCount))
+        : 0;
+    const safeAoeSpanPos = isFinitePoint(ctx?.aoeSpanPos) ? ctx.aoeSpanPos : undefined;
     const dir = normalizeDirection(sourcePos.x, sourcePos.y, targetPos.x, targetPos.y);
 
     switch (kind) {
@@ -1706,6 +1933,10 @@ export class BattleVfxDirector {
           skillTier,
           isAoe,
           isDetonate,
+          safeMultiHitIndex,
+          safeMultiHitTotal,
+          safeAoeTargetCount,
+          safeAoeSpanPos,
         );
         this.triggerShieldImpactOverlay(
           event,
@@ -1731,6 +1962,10 @@ export class BattleVfxDirector {
           skillTier,
           isAoe,
           isDetonate,
+          safeMultiHitIndex,
+          safeMultiHitTotal,
+          safeAoeTargetCount,
+          safeAoeSpanPos,
         );
         this.triggerShieldImpactOverlay(
           event,
@@ -2704,6 +2939,9 @@ export class BattleVfxDirector {
     isDisadvantage: boolean,
     baseSeedPhase: number,
     suppressCoreFlare: boolean,
+    isMultiHitFollowUp = false,
+    arcCurvature?: number,
+    multiHitIndex?: number,
   ): void {
     const angle = Math.atan2(dir.y, dir.x);
     const effectiveTier: SkillVisualTier | undefined = isDetonate ? 'ultimate' : skillTier;
@@ -2716,111 +2954,115 @@ export class BattleVfxDirector {
     const aoeMul = isAoe ? 0.8 : 1;
 
     // Phase 4 (pushed first to render cleanly beneath impact burst): Post-impact elemental residue
-    const residueDurationMs =
-      effectiveTier === 'ultimate'
-        ? 760
-        : effectiveTier === 'heavy'
-          ? 580
-          : effectiveTier === 'light'
-            ? 440
-            : isCrit
-              ? 580
-              : 440;
-    const residueScale = Math.min(
-      1.26,
-      (effectiveTier === 'ultimate'
-        ? 1.24
-        : effectiveTier === 'heavy'
-          ? 1.08
-          : effectiveTier === 'light'
-            ? 0.88
-            : isCrit
-              ? 1.06
-              : 0.96) *
-        damp *
-        aoeMul *
-        targetRowMul,
-    );
-    this.pushStageEffect({
-      kind: 'element_residue',
-      ageMs: startAge,
-      durationMs: residueDurationMs,
-      freezeDuringHitstop: true,
-      x: targetPos.x,
-      y: targetPos.y,
-      sourceX: sourcePos.x,
-      sourceY: sourcePos.y,
-      auxX: dir.x,
-      auxY: dir.y,
-      color: primaryColor,
-      secondaryColor,
-      angle,
-      scale: residueScale,
-      seedPhase: baseSeedPhase + 1.13,
-      bindChancePct: 0,
-      targetId,
-      label: '',
-      isHeavy: isUltimate || isCrit,
-      element,
-      skillTier: effectiveTier,
-      isDetonate,
-      isBackRow: targetBackRow,
-      suppressCoreFlare,
-    });
+    // Follow-up hits in a multi-hit sequence skip duplicate residue (hit #0 owns residue).
+    if (!isMultiHitFollowUp) {
+      const residueDurationMs =
+        effectiveTier === 'ultimate'
+          ? 760
+          : effectiveTier === 'heavy'
+            ? 580
+            : effectiveTier === 'light'
+              ? 440
+              : isCrit
+                ? 580
+                : 440;
+      const residueScale = Math.min(
+        1.26,
+        (effectiveTier === 'ultimate'
+          ? 1.24
+          : effectiveTier === 'heavy'
+            ? 1.08
+            : effectiveTier === 'light'
+              ? 0.88
+              : isCrit
+                ? 1.06
+                : 0.96) *
+          damp *
+          aoeMul *
+          targetRowMul,
+      );
+      this.pushStageEffect({
+        kind: 'element_residue',
+        ageMs: startAge,
+        durationMs: residueDurationMs,
+        freezeDuringHitstop: true,
+        x: targetPos.x,
+        y: targetPos.y,
+        sourceX: sourcePos.x,
+        sourceY: sourcePos.y,
+        auxX: dir.x,
+        auxY: dir.y,
+        color: primaryColor,
+        secondaryColor,
+        angle,
+        scale: residueScale,
+        seedPhase: baseSeedPhase + 1.13,
+        bindChancePct: 0,
+        targetId,
+        label: '',
+        isHeavy: isUltimate || isCrit,
+        element,
+        skillTier: effectiveTier,
+        isDetonate,
+        isBackRow: targetBackRow,
+        suppressCoreFlare,
+      });
 
-    // Phase 1 (出手): Caster launch sigil centered at sourcePos (coalesced across AoE/same-beat attacks)
-    const castDurationMs =
-      effectiveTier === 'ultimate'
-        ? 250
-        : effectiveTier === 'heavy'
-          ? 200
-          : effectiveTier === 'light'
-            ? 165
-            : isCrit
-              ? 200
-              : 165;
-    const castScale = Math.min(
-      1.3,
-      (effectiveTier === 'ultimate'
-        ? 1.26
-        : effectiveTier === 'heavy'
-          ? 1.08
-          : effectiveTier === 'light'
-            ? 0.85
-            : isCrit
-              ? 1.08
-              : 0.96) *
-        (isDetonate ? 1.05 : 1) *
-        (isAoe ? 1.06 : 1) *
-        damp *
-        sourceRowMul,
-    );
-    this.pushStageEffect({
-      kind: 'cast_sigil',
-      ageMs: startAge,
-      durationMs: castDurationMs,
-      freezeDuringHitstop: true,
-      x: sourcePos.x,
-      y: sourcePos.y,
-      sourceX: sourcePos.x,
-      sourceY: sourcePos.y,
-      auxX: dir.x,
-      auxY: dir.y,
-      color: primaryColor,
-      secondaryColor,
-      angle,
-      scale: castScale,
-      seedPhase: baseSeedPhase + 2.31,
-      bindChancePct: 0,
-      targetId,
-      label: '',
-      isHeavy: isUltimate || isCrit,
-      element,
-      skillTier: effectiveTier,
-      isDetonate,
-      isBackRow: sourceBackRow,
-      suppressCoreFlare,
-    });
+      // Phase 1 (出手): Caster launch sigil centered at sourcePos (coalesced across AoE/same-beat attacks)
+      // Follow-up hits in a multi-hit sequence skip duplicate cast_sigil (hit #0 owns cast sigil).
+      const castDurationMs =
+        effectiveTier === 'ultimate'
+          ? 250
+          : effectiveTier === 'heavy'
+            ? 200
+            : effectiveTier === 'light'
+              ? 165
+              : isCrit
+                ? 200
+                : 165;
+      const castScale = Math.min(
+        1.3,
+        (effectiveTier === 'ultimate'
+          ? 1.26
+          : effectiveTier === 'heavy'
+            ? 1.08
+            : effectiveTier === 'light'
+              ? 0.85
+              : isCrit
+                ? 1.08
+                : 0.96) *
+          (isDetonate ? 1.05 : 1) *
+          (isAoe ? 1.06 : 1) *
+          damp *
+          sourceRowMul,
+      );
+      this.pushStageEffect({
+        kind: 'cast_sigil',
+        ageMs: startAge,
+        durationMs: castDurationMs,
+        freezeDuringHitstop: true,
+        x: sourcePos.x,
+        y: sourcePos.y,
+        sourceX: sourcePos.x,
+        sourceY: sourcePos.y,
+        auxX: dir.x,
+        auxY: dir.y,
+        color: primaryColor,
+        secondaryColor,
+        angle,
+        scale: castScale,
+        seedPhase: baseSeedPhase + 2.31,
+        bindChancePct: 0,
+        targetId,
+        label: '',
+        isHeavy: isUltimate || isCrit,
+        element,
+        skillTier: effectiveTier,
+        isDetonate,
+        isBackRow: sourceBackRow,
+        suppressCoreFlare,
+      });
+    }
 
     // Phase 2 (弹道): Brisk elemental projectile sweeping cleanly into targetPos (145..185ms)
     const projDurationMs =
@@ -2873,6 +3115,104 @@ export class BattleVfxDirector {
       isDetonate,
       isBackRow: targetBackRow,
       suppressCoreFlare,
+      multiHitIndex,
+      arcCurvature,
+    });
+  }
+
+  /**
+   * Spawns a unified cross-row AoE sweeping wave (`aoe_sweep`, priority 2, 0 extra particles).
+   * Same-beat targets from the same caster & element coalesce in place, expanding `spanX`/`spanY`
+   * across front and back rows without overlapping waves.
+   */
+  private spawnAoeSweep(
+    sourceId: string | null,
+    sourcePos: Point2D,
+    targetPos: Point2D,
+    aoeSpanPos: Point2D | undefined,
+    dir: Point2D,
+    element: ElementId | null,
+    startAge: number,
+    primaryColor: string,
+    secondaryColor: string,
+    skillTier: SkillVisualTier | undefined,
+    isDetonate: boolean,
+    isCrit: boolean,
+    isDisadvantage: boolean,
+    seedPhase: number,
+    suppressCoreFlare: boolean,
+  ): void {
+    const effectiveTier: SkillVisualTier | undefined = isDetonate ? 'ultimate' : skillTier;
+    const isUltimate = effectiveTier === 'ultimate' || isDetonate;
+    const damp = isDisadvantage && !isCrit ? 0.85 : 1;
+    const durationMs =
+      effectiveTier === 'ultimate' ? 380 : effectiveTier === 'heavy' || isCrit ? 340 : 300;
+    const sweepScale = Math.min(
+      1.25,
+      (effectiveTier === 'ultimate' ? 1.18 : effectiveTier === 'heavy' || isCrit ? 1.06 : 0.94) *
+        damp,
+    );
+
+    let nearX = targetPos.x;
+    let nearY = targetPos.y;
+    let farX: number | undefined;
+    let farY: number | undefined;
+    if (aoeSpanPos !== undefined) {
+      const targetD2 =
+        (targetPos.x - sourcePos.x) * (targetPos.x - sourcePos.x) +
+        (targetPos.y - sourcePos.y) * (targetPos.y - sourcePos.y);
+      const spanD2 =
+        (aoeSpanPos.x - sourcePos.x) * (aoeSpanPos.x - sourcePos.x) +
+        (aoeSpanPos.y - sourcePos.y) * (aoeSpanPos.y - sourcePos.y);
+      const sepD2 =
+        (aoeSpanPos.x - targetPos.x) * (aoeSpanPos.x - targetPos.x) +
+        (aoeSpanPos.y - targetPos.y) * (aoeSpanPos.y - targetPos.y);
+      if (sepD2 > 4) {
+        if (spanD2 < targetD2) {
+          nearX = aoeSpanPos.x;
+          nearY = aoeSpanPos.y;
+          farX = targetPos.x;
+          farY = targetPos.y;
+        } else {
+          farX = aoeSpanPos.x;
+          farY = aoeSpanPos.y;
+        }
+      }
+    }
+
+    const sweepAngle =
+      farX !== undefined && farY !== undefined
+        ? Math.atan2(farY - nearY, farX - nearX)
+        : Math.atan2(dir.y, dir.x);
+
+    this.pushStageEffect({
+      kind: 'aoe_sweep',
+      ageMs: startAge,
+      durationMs,
+      freezeDuringHitstop: true,
+      x: nearX,
+      y: nearY,
+      sourceX: sourcePos.x,
+      sourceY: sourcePos.y,
+      auxX: dir.x,
+      auxY: dir.y,
+      color: primaryColor,
+      secondaryColor,
+      angle: sweepAngle,
+      scale: sweepScale,
+      seedPhase: seedPhase + 4.19,
+      bindChancePct: 0,
+      targetId: null,
+      sourceId,
+      label: '',
+      isHeavy: isUltimate || isCrit,
+      element,
+      skillTier: effectiveTier,
+      isDetonate,
+      isBackRow: false,
+      suppressCoreFlare,
+      spanX: farX,
+      spanY: farY,
     });
   }
 
@@ -3031,6 +3371,10 @@ export class BattleVfxDirector {
     skillTier?: SkillVisualTier,
     isAoe = false,
     isDetonate = false,
+    multiHitIndex = 0,
+    multiHitTotal = 0,
+    aoeTargetCount = 0,
+    aoeSpanPos?: Point2D,
   ): void {
     const isAdvantage = event.effectiveness === 'advantage';
     const isDisadvantage = event.effectiveness === 'disadvantage';
@@ -3039,9 +3383,22 @@ export class BattleVfxDirector {
     const hitstopMs = isAdvantage ? VFX_TIMING_MS.hitstopCrit : VFX_TIMING_MS.hitstopLight;
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
-    this.scheduleHitstop(hitstopMs, safeDelay);
+    const isMultiHit = multiHitTotal > 1;
+    const isMultiHitFollowUp = isMultiHit && multiHitIndex > 0;
+    const calm = this.reducedMotion || this.isReducedStimulus();
+    const isCalmMultiHit = isMultiHit && calm;
+    const arcCurvature = isMultiHit
+      ? computeMultiHitArcCurvature(multiHitIndex, multiHitTotal, calm)
+      : undefined;
+    const strikeTiltOffsetRad = isMultiHit
+      ? computeMultiHitStrikeTilt(multiHitIndex, multiHitTotal, calm)
+      : undefined;
 
-    if (event.sourceId) {
+    if (!isMultiHitFollowUp && !isCalmMultiHit) {
+      this.scheduleHitstop(hitstopMs, safeDelay);
+    }
+
+    if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
       this.pushUnitMotion({
         unitId: event.sourceId,
         kind: 'lunge',
@@ -3058,16 +3415,19 @@ export class BattleVfxDirector {
     }
 
     if (event.targetId) {
-      this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+      if (!isMultiHitFollowUp && !isCalmMultiHit) {
+        this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+      }
       this.pushUnitMotion({
         unitId: event.targetId,
         kind: 'recoil',
         ageMs: 0,
-        durationMs: RECOIL_TOTAL_MS,
+        durationMs:
+          isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_MS : RECOIL_TOTAL_MS,
         delayMs: safeDelay,
         dirX: dir.x,
         dirY: dir.y,
-        distance: 14,
+        distance: isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_PX : 14,
         arcHeight: 0,
         seedPhase: 0,
         freezeDuringHitstop: true,
@@ -3106,7 +3466,12 @@ export class BattleVfxDirector {
             : isAdvantage
               ? 160
               : 110;
-    this.addCameraShake(shakeAmp, shakeMs, rng, safeDelay);
+    if (!isCalmMultiHit) {
+      const scaledShakeAmp = isMultiHitFollowUp
+        ? shakeAmp * MULTI_HIT_FOLLOWUP_SHAKE_SCALE
+        : shakeAmp;
+      this.addCameraShake(scaledShakeAmp, shakeMs, rng, safeDelay);
+    }
 
     const safeElement: ElementId | null = isValidElementId(element) ? element : null;
     const primaryColor = isAdvantage
@@ -3119,12 +3484,16 @@ export class BattleVfxDirector {
     const secondaryColor = safeElement !== null ? ELEMENT_COLORS[safeElement] : PALETTE.jadeBright;
 
     // Target-localized warm ivory/elemental impact core burst across hitstop + initial recoil
-    // Skip on resisted (disadvantage) hits and explicit light neutral hits to prevent visual strobing
-    const emitImpactFlash = !isDisadvantage && (isAdvantage || effectiveTier !== 'light');
+    // Skip on resisted (disadvantage) hits, explicit light neutral hits, and multi-hit follow-ups to prevent visual strobing
+    const emitImpactFlash =
+      !isMultiHitFollowUp &&
+      !isCalmMultiHit &&
+      !isDisadvantage &&
+      (isAdvantage || effectiveTier !== 'light');
     const flashAllowed =
       emitImpactFlash &&
       this.isImpactFlashAllowedAt(targetPos.x, targetPos.y, event.targetId, startAge);
-    const suppressCoreFlare = !flashAllowed;
+    const suppressCoreFlare = isMultiHitFollowUp || isCalmMultiHit || !flashAllowed;
 
     const strikeSeedPhase = rng() * Math.PI * 2;
     if (safeElement !== null) {
@@ -3139,6 +3508,29 @@ export class BattleVfxDirector {
         event.targetId,
         effectiveTier,
         isAoe,
+        isDetonate,
+        false,
+        isDisadvantage,
+        strikeSeedPhase,
+        suppressCoreFlare,
+        isMultiHitFollowUp,
+        arcCurvature,
+        isMultiHit ? multiHitIndex : undefined,
+      );
+    }
+
+    if ((aoeTargetCount > 1 || aoeSpanPos !== undefined) && !isMultiHitFollowUp) {
+      this.spawnAoeSweep(
+        event.sourceId,
+        sourcePos,
+        targetPos,
+        aoeSpanPos,
+        dir,
+        safeElement,
+        startAge,
+        primaryColor,
+        secondaryColor,
+        effectiveTier,
         isDetonate,
         false,
         isDisadvantage,
@@ -3189,6 +3581,8 @@ export class BattleVfxDirector {
       isDetonate,
       isBackRow: targetBackRow,
       suppressCoreFlare,
+      multiHitIndex: isMultiHit ? multiHitIndex : undefined,
+      strikeTiltOffsetRad,
     });
 
     if (emitImpactFlash) {
@@ -3212,6 +3606,7 @@ export class BattleVfxDirector {
         seedPhase: rng() * Math.PI * 2,
         bindChancePct: 0,
         targetId: event.targetId,
+        sourceId: event.sourceId,
         label: '',
         isHeavy: isAdvantage,
         element: safeElement,
@@ -3219,7 +3614,7 @@ export class BattleVfxDirector {
       });
     }
 
-    // Crisp elemental particles escalating by tier (default neutral=8, heavy=11, ultimate=15, AoE 0.65x)
+    // Crisp elemental particles escalating by tier (default neutral=8, heavy=11, ultimate=15, AoE 0.65x, multi-hit follow-up 0.55x min 3)
     let particleCount =
       effectiveTier === 'ultimate'
         ? isAdvantage
@@ -3234,6 +3629,9 @@ export class BattleVfxDirector {
             : 8;
     if (isAoe) {
       particleCount = Math.max(4, Math.round(particleCount * 0.65));
+    }
+    if (isMultiHitFollowUp && particleCount > 0) {
+      particleCount = Math.max(3, Math.round(particleCount * MULTI_HIT_FOLLOWUP_PARTICLE_SCALE));
     }
     this.spawnElementalImpactParticles(
       targetPos,
@@ -3340,14 +3738,31 @@ export class BattleVfxDirector {
     skillTier?: SkillVisualTier,
     isAoe = false,
     isDetonate = false,
+    multiHitIndex = 0,
+    multiHitTotal = 0,
+    aoeTargetCount = 0,
+    aoeSpanPos?: Point2D,
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const effectiveTier: SkillVisualTier | undefined = isDetonate ? 'ultimate' : skillTier;
     const isUltimate = effectiveTier === 'ultimate' || isDetonate;
-    this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay);
+    const isMultiHit = multiHitTotal > 1;
+    const isMultiHitFollowUp = isMultiHit && multiHitIndex > 0;
+    const calm = this.reducedMotion || this.isReducedStimulus();
+    const isCalmMultiHit = isMultiHit && calm;
+    const arcCurvature = isMultiHit
+      ? computeMultiHitArcCurvature(multiHitIndex, multiHitTotal, calm)
+      : undefined;
+    const strikeTiltOffsetRad = isMultiHit
+      ? computeMultiHitStrikeTilt(multiHitIndex, multiHitTotal, calm)
+      : undefined;
 
-    if (event.sourceId) {
+    if (!isCalmMultiHit) {
+      this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay);
+    }
+
+    if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
       this.pushUnitMotion({
         unitId: event.sourceId,
         kind: 'lunge',
@@ -3364,16 +3779,19 @@ export class BattleVfxDirector {
     }
 
     if (event.targetId) {
-      this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+      if (!isMultiHitFollowUp && !isCalmMultiHit) {
+        this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+      }
       this.pushUnitMotion({
         unitId: event.targetId,
         kind: 'recoil',
         ageMs: 0,
-        durationMs: RECOIL_TOTAL_MS,
+        durationMs:
+          isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_MS : RECOIL_TOTAL_MS,
         delayMs: safeDelay,
         dirX: dir.x,
         dirY: dir.y,
-        distance: 20,
+        distance: isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_PX : 20,
         arcHeight: 0,
         seedPhase: 0,
         freezeDuringHitstop: true,
@@ -3396,17 +3814,20 @@ export class BattleVfxDirector {
           : effectiveTier === 'light'
             ? 190
             : 200;
-    this.addCameraShake(critShakeAmp, critShakeMs, rng, safeDelay);
+    if (!isCalmMultiHit) {
+      const scaledCritShakeAmp = isMultiHitFollowUp
+        ? critShakeAmp * MULTI_HIT_FOLLOWUP_SHAKE_SCALE
+        : critShakeAmp;
+      this.addCameraShake(scaledCritShakeAmp, critShakeMs, rng, safeDelay);
+    }
 
     const safeElement: ElementId | null = isValidElementId(element) ? element : null;
     const accentColor = safeElement !== null ? ELEMENT_COLORS[safeElement] : PALETTE.elFire;
-    const flashAllowed = this.isImpactFlashAllowedAt(
-      targetPos.x,
-      targetPos.y,
-      event.targetId,
-      startAge,
-    );
-    const suppressCoreFlare = !flashAllowed;
+    const emitImpactFlash = !isMultiHitFollowUp && !isCalmMultiHit;
+    const flashAllowed =
+      emitImpactFlash &&
+      this.isImpactFlashAllowedAt(targetPos.x, targetPos.y, event.targetId, startAge);
+    const suppressCoreFlare = isMultiHitFollowUp || isCalmMultiHit || !flashAllowed;
 
     const critSeedPhase = rng() * Math.PI * 2;
     if (safeElement !== null) {
@@ -3421,6 +3842,29 @@ export class BattleVfxDirector {
         event.targetId,
         effectiveTier,
         isAoe,
+        isDetonate,
+        true,
+        false,
+        critSeedPhase,
+        suppressCoreFlare,
+        isMultiHitFollowUp,
+        arcCurvature,
+        isMultiHit ? multiHitIndex : undefined,
+      );
+    }
+
+    if ((aoeTargetCount > 1 || aoeSpanPos !== undefined) && !isMultiHitFollowUp) {
+      this.spawnAoeSweep(
+        event.sourceId,
+        sourcePos,
+        targetPos,
+        aoeSpanPos,
+        dir,
+        safeElement,
+        startAge,
+        PALETTE.amberBright,
+        accentColor,
+        effectiveTier,
         isDetonate,
         true,
         false,
@@ -3467,34 +3911,39 @@ export class BattleVfxDirector {
       isBackRow: isBackRowX(targetPos.x),
       isCrit: true,
       suppressCoreFlare,
+      multiHitIndex: isMultiHit ? multiHitIndex : undefined,
+      strikeTiltOffsetRad,
     });
 
-    // Dramatic crit core impact flash burst across hitstop + initial recoil
-    this.pushStageEffect({
-      kind: 'impact_flash',
-      ageMs: startAge,
-      durationMs: 145,
-      freezeDuringHitstop: false,
-      x: targetPos.x,
-      y: targetPos.y,
-      sourceX: sourcePos.x,
-      sourceY: sourcePos.y,
-      auxX: dir.x,
-      auxY: dir.y,
-      color: PALETTE.amberBright,
-      secondaryColor: accentColor,
-      angle: Math.atan2(dir.y, dir.x),
-      scale: 1.5 * aoeMul * rowScale,
-      seedPhase: rng() * Math.PI * 2,
-      bindChancePct: 0,
-      targetId: event.targetId,
-      label: '',
-      isHeavy: true,
-      element: safeElement,
-      isBackRow: isBackRowX(targetPos.x),
-    });
+    // Dramatic crit core impact flash burst across hitstop + initial recoil (suppressed on multi-hit follow-ups / calm)
+    if (emitImpactFlash) {
+      this.pushStageEffect({
+        kind: 'impact_flash',
+        ageMs: startAge,
+        durationMs: 145,
+        freezeDuringHitstop: false,
+        x: targetPos.x,
+        y: targetPos.y,
+        sourceX: sourcePos.x,
+        sourceY: sourcePos.y,
+        auxX: dir.x,
+        auxY: dir.y,
+        color: PALETTE.amberBright,
+        secondaryColor: accentColor,
+        angle: Math.atan2(dir.y, dir.x),
+        scale: 1.5 * aoeMul * rowScale,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: event.targetId,
+        sourceId: event.sourceId,
+        label: '',
+        isHeavy: true,
+        element: safeElement,
+        isBackRow: isBackRowX(targetPos.x),
+      });
+    }
 
-    // 20 heavy elemental crit particles by default (18 light / 21 heavy / 24 ultimate, AoE 0.65x)
+    // 20 heavy elemental crit particles by default (18 light / 21 heavy / 24 ultimate, AoE 0.65x, multi-hit follow-up 0.55x min 3)
     let critParticles =
       effectiveTier === 'ultimate'
         ? 24
@@ -3505,6 +3954,9 @@ export class BattleVfxDirector {
             : 20;
     if (isAoe) {
       critParticles = Math.max(6, Math.round(critParticles * 0.65));
+    }
+    if (isMultiHitFollowUp && critParticles > 0) {
+      critParticles = Math.max(3, Math.round(critParticles * MULTI_HIT_FOLLOWUP_PARTICLE_SCALE));
     }
     this.spawnElementalImpactParticles(
       targetPos,
@@ -3867,6 +4319,7 @@ export class BattleVfxDirector {
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
+      sourceId: event.sourceId,
       label: '',
       isHeavy: true,
       isBackRow: backRow,
@@ -7411,6 +7864,9 @@ export class BattleVfxDirector {
       case 'element_projectile':
         drawElementProjectile(ctx, effect, elemOpts);
         break;
+      case 'aoe_sweep':
+        drawAoeSweepEffect(ctx, effect, elemOpts);
+        break;
       case 'strike_arc':
         this.drawStrikeArc(ctx, effect);
         break;
@@ -7541,8 +7997,12 @@ export class BattleVfxDirector {
         break;
       default: {
         // Fallback calligraphic dark-ink slash arc
+        const fallbackTilt =
+          effect.strikeTiltOffsetRad !== undefined && Number.isFinite(effect.strikeTiltOffsetRad)
+            ? effect.strikeTiltOffsetRad
+            : 0;
         ctx.save();
-        ctx.rotate((Number.isFinite(effect.angle) ? effect.angle : 0) - 0.45);
+        ctx.rotate((Number.isFinite(effect.angle) ? effect.angle : 0) - 0.45 + fallbackTilt);
         const radius = Math.min(backRow ? 60 : 84, (36 + 20 * e) * effect.scale);
         const sweep = Math.PI * (rm ? 0.72 : 0.72 + 0.14 * t);
 
