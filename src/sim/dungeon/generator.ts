@@ -3337,9 +3337,25 @@ export function generateDungeonFloor(
       return minDist;
     };
 
+    const isAdjacentToCorridor = (p: Point): boolean => {
+      for (const d of CARDINAL_DIRS) {
+        const nx = p.x + d.x;
+        const ny = p.y + d.y;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+          continue;
+        }
+        if (tiles[ny * width + nx] === 'corridor') {
+          return true;
+        }
+      }
+      return false;
+    };
+
     interface AltarCandidate {
       readonly room: Room;
       readonly pos: Point;
+      readonly safeFromEnc: boolean;
+      readonly nonDoorway: boolean;
       readonly tier: number;
       readonly targetDistDiff: number;
       readonly spatialHash: number;
@@ -3364,11 +3380,19 @@ export function generateDungeonFloor(
       }
 
       const centerFree = isFreeAltarTile(room.center);
+      const centerEncDist = centerFree ? minEncounterManhattan(room.center) : -1;
+      const centerNonDoor = centerFree && !isAdjacentToCorridor(room.center);
+      const centerIdeal = centerFree && centerEncDist >= 2 && centerNonDoor;
       let candidatePos: Point | undefined;
-      if (centerFree) {
+      let candidateSafeFromEnc = false;
+      let candidateNonDoorway = false;
+      if (centerIdeal) {
         candidatePos = { x: room.center.x, y: room.center.y };
+        candidateSafeFromEnc = true;
+        candidateNonDoorway = true;
       } else {
         let bestSafe = false;
+        let bestNonDoorway = false;
         let bestCenterDist = Number.MAX_SAFE_INTEGER;
         let bestEncDist = -1;
         for (let y = room.y; y < room.y + room.height; y++) {
@@ -3377,23 +3401,29 @@ export function generateDungeonFloor(
             if (!isFreeAltarTile(p)) {
               continue;
             }
-            const centerDist = manhattan(p, room.center);
             const encDist = minEncounterManhattan(p);
             const safeFromEnc = encDist >= 2;
+            const nonDoorway = !isAdjacentToCorridor(p);
+            const centerDist = manhattan(p, room.center);
             if (
               candidatePos === undefined ||
               (safeFromEnc && !bestSafe) ||
               (safeFromEnc === bestSafe &&
-                (centerDist < bestCenterDist ||
-                  (centerDist === bestCenterDist && encDist > bestEncDist)))
+                ((nonDoorway && !bestNonDoorway) ||
+                  (nonDoorway === bestNonDoorway &&
+                    (centerDist < bestCenterDist ||
+                      (centerDist === bestCenterDist && encDist > bestEncDist)))))
             ) {
               bestSafe = safeFromEnc;
+              bestNonDoorway = nonDoorway;
               bestCenterDist = centerDist;
               bestEncDist = encDist;
               candidatePos = p;
             }
           }
         }
+        candidateSafeFromEnc = bestSafe;
+        candidateNonDoorway = bestNonDoorway;
       }
 
       if (candidatePos === undefined) {
@@ -3401,7 +3431,7 @@ export function generateDungeonFloor(
       }
 
       const flankable = countRoomDoorways(tiles, width, height, room) >= 2;
-      const tier = centerFree ? (flankable ? 0 : 1) : flankable ? 2 : 3;
+      const tier = centerIdeal ? (flankable ? 0 : 1) : flankable ? 2 : 3;
       const walkDist = distFromSpawn[candidatePos.y * width + candidatePos.x] ?? 0;
       // Exact integer form of 5 * |walkDist - 0.60 * maxWalkDist|
       const targetDistDiff = Math.abs(walkDist * 5 - maxWalkDist * 3);
@@ -3414,6 +3444,8 @@ export function generateDungeonFloor(
       altarCandidates.push({
         room,
         pos: candidatePos,
+        safeFromEnc: candidateSafeFromEnc,
+        nonDoorway: candidateNonDoorway,
         tier,
         targetDistDiff,
         spatialHash,
@@ -3421,6 +3453,12 @@ export function generateDungeonFloor(
     }
 
     altarCandidates.sort((a, b) => {
+      if (a.safeFromEnc !== b.safeFromEnc) {
+        return a.safeFromEnc ? -1 : 1;
+      }
+      if (a.nonDoorway !== b.nonDoorway) {
+        return a.nonDoorway ? -1 : 1;
+      }
       if (a.tier !== b.tier) return a.tier - b.tier;
       if (a.targetDistDiff !== b.targetDistDiff) {
         return a.targetDistDiff - b.targetDistDiff;
