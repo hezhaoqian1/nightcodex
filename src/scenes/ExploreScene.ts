@@ -95,12 +95,20 @@ import {
   type StageBoxRect,
 } from './sceneHelpers';
 import {
+  exportMetaBackupCode,
+  summarizeMetaChronicle,
+  type MetaBackupExportResult,
+  type MetaBackupImportMode,
+  type MetaChronicleSummary,
+} from '../save/chronicle';
+import {
   RUN_STORAGE_KEY,
   buildHubRunLoadout,
   commitSettledRunToStorage,
   createDefaultMetaProgress,
   hasCodexChanged,
   hasNewRelics,
+  importMetaBackupToStorage,
   loadMetaSave,
   loadRunSave,
   mergeMetaFromRun,
@@ -113,6 +121,7 @@ import {
   settleRunToMeta,
   updateHubSelection,
   type BootSaveNotice,
+  type MetaBackupStorageImportResult,
   type MetaProgress,
   type RunPreRunBaseline,
 } from '../save/storage';
@@ -1582,6 +1591,12 @@ export function deriveEmbarkSeed(baseSeed: number, runsAttempted: number): numbe
   return 1 + ((baseOffset + runOffset) % span);
 }
 
+export function buildChronicleSummaryForMeta(
+  meta: MetaProgress | null | undefined,
+): MetaChronicleSummary {
+  return summarizeMetaChronicle(meta ?? null, CONTENT_PACK);
+}
+
 export function buildPreRunSettlementBaseline(
   currentMeta: MetaProgress | null,
   terminalState: RunState,
@@ -1819,8 +1834,8 @@ export class ExploreScene extends Phaser.Scene {
   private readonly boundOutroUnitIds = new Set<string>();
 
   private readonly persistRun: boolean;
-  private readonly persistMeta: boolean;
-  private readonly metaProtected: boolean;
+  private persistMeta: boolean;
+  private metaProtected: boolean;
   private readonly runProtected: boolean;
   private readonly browserRunModes: BrowserRunModeFlags;
   private readonly vaultModeEnabled: boolean;
@@ -2916,6 +2931,9 @@ export class ExploreScene extends Phaser.Scene {
           persistSkipState: !this.isPreview && this.persistMeta,
         },
       );
+
+      // R53 Integration Hook: mountChronicleModal(this.uiContainer, { onExportBackup: () => this.handleExportMetaBackup(),
+      // onImportBackup: (code, mode) => this.handleImportMetaBackup(code, mode) }) & bind BaseCampOverlay onOpenChronicle.
 
       this.uiContainer.addEventListener('pointerdown', this.handlePointerDown);
     }
@@ -4370,10 +4388,21 @@ export class ExploreScene extends Phaser.Scene {
 
   private buildCurrentBaseCampView(): BaseCampView {
     if (this.isPreview) {
-      return createPreviewBaseCampView();
+      const previewView = createPreviewBaseCampView();
+      const existingChronicle = (
+        previewView as BaseCampView & { readonly chronicle?: MetaChronicleSummary }
+      ).chronicle;
+      return (
+        existingChronicle !== undefined
+          ? previewView
+          : {
+              ...previewView,
+              chronicle: buildChronicleSummaryForMeta(null),
+            }
+      ) as BaseCampView;
     }
     const meta = this.ensureBaseCampMeta();
-    return buildLiveBaseCampView({
+    const liveView = buildLiveBaseCampView({
       content: CONTENT_PACK,
       meta,
       ...(this.lastRunPrevCodexCount !== null
@@ -4383,6 +4412,66 @@ export class ExploreScene extends Phaser.Scene {
         ? { relicsCollected: this.lastRunRelicsCollected }
         : {}),
     });
+    const existingChronicle = (
+      liveView as BaseCampView & { readonly chronicle?: MetaChronicleSummary }
+    ).chronicle;
+    return (
+      existingChronicle !== undefined
+        ? liveView
+        : {
+            ...liveView,
+            chronicle: buildChronicleSummaryForMeta(meta),
+          }
+    ) as BaseCampView;
+  }
+
+  public getCurrentChronicleSummary(): MetaChronicleSummary {
+    return buildChronicleSummaryForMeta(this.isPreview ? null : this.metaProgress);
+  }
+
+  public handleExportMetaBackup(): MetaBackupExportResult {
+    if (this.isPreview) {
+      return { ok: false, reason: 'invalid_meta' };
+    }
+    const meta = this.metaProgress ?? createDefaultMetaProgress(CONTENT_PACK);
+    const result = exportMetaBackupCode(meta, { content: CONTENT_PACK });
+    if (result.ok) {
+      this.audio.playCue('ui-click', { variant: 'confirm' });
+    } else {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+    }
+    return result;
+  }
+
+  public handleImportMetaBackup(
+    code: string,
+    mode: MetaBackupImportMode,
+  ): MetaBackupStorageImportResult {
+    if (this.isPreview) {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    const result = importMetaBackupToStorage(code, resolveDefaultStorage(), {
+      mode,
+      content: CONTENT_PACK,
+    });
+    if (result.ok) {
+      const wasMetaProtected = this.metaProtected;
+      this.metaProgress = result.meta;
+      this.metaProtected = false;
+      this.persistMeta = true;
+      this.hasSavedProgress = true;
+      this.saveWriteFailed = false;
+      this.lastRunPrevCodexCount = null;
+      this.lastRunRelicsCollected = null;
+      if (wasMetaProtected && !this.runProtected) {
+        this.saveNotice = null;
+      }
+      this.refreshViewModel();
+      this.audio.playCue('unlock-chime');
+    } else {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+    }
+    return result;
   }
 
   private openBaseCampFromSettlement(): void {
@@ -5945,7 +6034,6 @@ export class ExploreScene extends Phaser.Scene {
         (ev) =>
           ev.type === 'shrine_claimed' ||
           ev.type === 'vault_resolved' ||
-          ev.type === 'battle_reward_claimed' ||
           (ev.type === 'altar_resolved' && ev.effect === 'charge_and_relic') ||
           (ev.type === 'boss_defeated' && ev.relicRewardGranted),
       ) &&
@@ -11450,6 +11538,8 @@ export class ExploreScene extends Phaser.Scene {
 
     this.codexModal?.destroy();
     this.codexModal = null;
+    // R53 Integration Hook (handleSceneShutdown -> teardownResources):
+    // this.chronicleModal?.destroy(); this.chronicleModal = null;
     this.bossStageDirector.reset();
     this.battleEntrance.reset();
     this.battleEntranceExploreVm = null;
