@@ -259,6 +259,7 @@ export interface RelicView {
 
 export interface ShrineOfferView {
   readonly shrineId: string;
+  readonly source?: 'shrine' | 'elite' | 'boss';
   readonly options: readonly RelicView[];
 }
 
@@ -394,6 +395,7 @@ export interface TurnOrderSlotView {
   readonly isCurrent: boolean;
   readonly spd?: number;
   readonly sealSlow?: number;
+  readonly isBossUltimateDeferred?: boolean;
 }
 
 export interface BattleView {
@@ -436,6 +438,7 @@ export interface SettlementView {
   readonly deathCauseName?: string | null;
   readonly codexBoundCount?: number;
   readonly previousCodexBoundCount?: number;
+  readonly codexDiscoveredCount?: number;
   readonly codexTotalSpecies?: number;
   readonly nextRunBonusPct?: number;
   readonly nextRunBonusLabel?: string;

@@ -504,6 +504,12 @@ export function mountSettlementOverlay(
 
     const boundCount = safeInt(settlement.codexBoundCount ?? codex.boundSpeciesCount, 0);
     const totalSpecies = Math.max(1, safeInt(settlement.codexTotalSpecies ?? codex.totalSpecies, 1));
+    const hasExplicitDiscovered =
+      settlement.codexDiscoveredCount !== undefined &&
+      Number.isFinite(settlement.codexDiscoveredCount);
+    const discoveredCount = hasExplicitDiscovered
+      ? Math.max(boundCount, safeInt(settlement.codexDiscoveredCount!, boundCount))
+      : Math.max(boundCount, safeInt(codex.discoveredCount, boundCount));
     const missingCount = Math.max(0, totalSpecies - boundCount);
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
     const rawBonusPct = settlement.nextRunBonusPct ?? codex.globalBonusPct ?? 0;
@@ -561,7 +567,7 @@ export function mountSettlementOverlay(
     let signature =
       `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${maxFloor}${SIG_FIELD}${turns}` +
       `${SIG_FIELD}${battlesWon}${SIG_FIELD}${pactsSucc}${SIG_FIELD}${pactsAtt}${SIG_FIELD}${relics}` +
-      `${SIG_FIELD}${boundCount}${SIG_FIELD}${prevBoundCount}${SIG_FIELD}${totalSpecies}` +
+      `${SIG_FIELD}${boundCount}${SIG_FIELD}${prevBoundCount}${SIG_FIELD}${hasExplicitDiscovered ? discoveredCount : ''}${SIG_FIELD}${totalSpecies}` +
       `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
       `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}` +
       `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
@@ -613,8 +619,13 @@ export function mountSettlementOverlay(
     powerVal.title = fullPowerLabel;
     safeSetAttr(powerVal, 'aria-label', fullPowerLabel);
     powerBarFill.style.width = `${completionPct}%`;
-    powerSub.textContent =
-      totalCodexDelta > 0
+    powerSub.textContent = hasExplicitDiscovered
+      ? totalCodexDelta > 0
+        ? `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}）· 已目击 ${discoveredCount}/${totalSpecies}`
+        : missingCount > 0
+          ? `已结契 ${boundCount}/${totalSpecies}（${completionPct}%）· 已目击 ${discoveredCount}/${totalSpecies}`
+          : `全谱已结契 ${boundCount}/${totalSpecies} 已圆满收录！`
+      : totalCodexDelta > 0
         ? `兽谱 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}）`
         : missingCount > 0
           ? `兽谱 ${boundCount}/${totalSpecies}（${completionPct}%）· 尚缺 ${missingCount} 种`
@@ -625,9 +636,13 @@ export function mountSettlementOverlay(
       settlement.carryoverBullets && settlement.carryoverBullets.length > 0
         ? settlement.carryoverBullets
         : [
-            totalCodexDelta > 0
-              ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${totalCodexDelta} 种）`
-              : `兽谱进度永久保留：${boundCount}/${totalSpecies} 种，重开直接继承`,
+            hasExplicitDiscovered
+              ? totalCodexDelta > 0
+                ? `兽谱进度永久继承：已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${totalCodexDelta} 种）· 已目击 ${discoveredCount}/${totalSpecies}`
+                : `兽谱进度永久保留：已结契 ${boundCount}/${totalSpecies} · 已目击 ${discoveredCount}/${totalSpecies}，重开直接继承`
+              : totalCodexDelta > 0
+                ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${totalCodexDelta} 种）`
+                : `兽谱进度永久保留：${boundCount}/${totalSpecies} 种，重开直接继承`,
             `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}）` : ''}${settlement.nextMilestoneLabel ? ` · ${settlement.nextMilestoneLabel}` : ''}`,
           ];
     growthList.replaceChildren();
@@ -784,7 +799,7 @@ export function mountSettlementOverlay(
           unlockTitles.length > 0
             ? `✦ 解锁据点新内容：${unlockTitles.slice(0, 3).join('、')}${unlockTitles.length > 3 ? ` 等 ${unlockTitles.length} 项` : ''}${canReturnToBaseCamp ? ' · 返回据点即可整备出征' : ''}`
             : newlyBoundCount > 0
-              ? `✦ 新入谱夜兽 +${newlyBoundCount} 种 · 永久提升兽谱共鸣并推进据点解锁${canReturnToBaseCamp ? '（按 [B] 返回据点整备）' : ''}`
+              ? `✦ 新入谱夜兽 +${newlyBoundCount} 种 · 永久提升兽谱共鸣并推进据点解锁`
               : `✦ 兽谱共鸣提升 ${deltaLabel}`;
         unlockBanner.hidden = false;
 

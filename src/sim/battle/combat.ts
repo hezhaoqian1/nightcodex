@@ -2024,7 +2024,7 @@ function resolveSpeedOrderedBattleTurn(
   let bossUltPending = false; let bossPacted = false;
   let bossInterruptVulnProtected = 0;
   let nextRelics: readonly RelicInstance[] = state.relics;
-  const bossReleasingAtStart = isBossReleasingUltimateThisTurn(bossState, enemies);
+  const bossChargingAtStart = battle.bossState !== undefined && battle.bossState.charge !== null && enemies.some((e) => e.uid === battle.bossState?.bossUid && e.hp > 0);
   const runBossPostAction = (snap: BossActionSnapshot | null): void => {
     const res = resolveBossPostAction({ bossState, snap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content });
     bossState = res.bossState; enemies = res.enemies; rngState = res.rngState; codex = res.codex; damageDealt = res.damageDealt; bossInterruptVulnProtected += res.interruptVulnerableApplied;
@@ -2894,7 +2894,7 @@ function resolveSpeedOrderedBattleTurn(
     if (enemy === undefined || enemy.hp <= 0) {
       continue;
     }
-    if (bossState !== undefined && queueActor.uid === bossState.bossUid && bossReleasingAtStart) {
+    if (bossState !== undefined && queueActor.uid === bossState.bossUid && bossChargingAtStart) {
       if (isBossReleasingUltimateThisTurn(bossState, enemies)) bossUltPending = true;
       continue;
     }
@@ -3760,7 +3760,7 @@ function resolveSpeedOrderedBattleTurn(
         bossPacted: bossPacted || bossState.bossPacted === true,
         standardHealAmount: sumHealEventsSince(events, recEvIdx),
         events, content, dungeon: resolvedDungeon,
-        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true,
+        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true,
       });
       recoveredParty = bossWin.party; nextRelics = bossWin.relics;
       rngState = bossWin.rngState; floorHostility = bossWin.floorHostility; resolvedDungeon = bossWin.dungeon;
@@ -3808,7 +3808,7 @@ function resolveSpeedOrderedBattleTurn(
     ...battleBase
   } = battle;
   void _prevBattleOnceKeys; void _prevBrokenEnemyUids; void _prevAdvantageHitsByUid; void _prevBossState;
-  const serializedOnceKeys = serializeTriggeredOnceKeys(triggeredOnceKeys);
+  const serializedOnceKeys = serializeTriggeredOnceKeys(pruneTriggeredOnceKeysToParticipants(triggeredOnceKeys, nextParty.members, enemies));
   const serializedBrokenEnemyUids = preserveLegacyShieldFallback ? undefined : serializeBrokenEnemyUids(brokenEnemyUids);
   const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback ? undefined : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid);
   const nextBattle: BattleState = {
@@ -4209,6 +4209,7 @@ export function handleBattleSwitch(
           floorThemeMode: state.floorThemeMode === true,
           floorTheme: state.floorTheme,
           battleRewardMode: state.battleRewardMode === true,
+          altarMode: state.altarMode === true,
         });
         recoveredParty = bossWin.party;
         nextRelics = bossWin.relics;
@@ -4343,7 +4344,7 @@ interface BossActionSnapshot {
 
 function buildBossUltimateIntent(
   enemy: CreatureInstance,
-  enemies: readonly CreatureInstance[],
+  _enemies: readonly CreatureInstance[],
   activePlayer: CreatureInstance | undefined,
   partyMembers: readonly CreatureInstance[] | undefined,
   defenseBp: number,
@@ -4352,12 +4353,21 @@ function buildBossUltimateIntent(
   if (
     bossState === undefined ||
     enemy.uid !== bossState.bossUid ||
-    !isBossReleasingUltimateThisTurn(bossState, enemies) ||
+    enemy.hp <= 0 ||
     bossState.charge === null
   ) {
     return null;
   }
   const charge = bossState.charge;
+  if (charge.remainingTurns > 1) {
+    return {
+      actorUid: enemy.uid,
+      skillId: charge.ultimateId,
+      targetSide: 'player',
+      targetRow: charge.targetRow,
+      estimatedDamage: 0,
+    };
+  }
   let previewTarget: CreatureInstance | undefined;
   if (charge.targetRow === 'back') {
     previewTarget =
@@ -4712,6 +4722,7 @@ interface ResolveBossVictoryRewardsParams {
   readonly floorThemeMode: boolean;
   readonly floorTheme?: FloorThemeRuntimeState;
   readonly battleRewardMode?: boolean;
+  readonly altarMode?: boolean;
 }
 
 interface ResolveBossVictoryRewardsResult {
@@ -4761,10 +4772,16 @@ function resolveBossVictoryRewards(
           relicRewardGranted = true;
           awardedRelicId = chosenId;
           const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
+          const usedSightAltars =
+            params.altarMode === true && Array.isArray(dungeon.altars)
+              ? dungeon.altars.filter((a) => a.used && a.kind === 'sight_pact').length
+              : 0;
+          const totalVisionDelta =
+            nextRelicProfile.visionRadiusDelta + usedSightAltars * 2;
           const desiredVisionRadius = params.floorThemeMode
-            ? computeFloorVisionRadius(dungeon.floorIndex, nextRelicProfile.visionRadiusDelta)
+            ? computeFloorVisionRadius(dungeon.floorIndex, totalVisionDelta)
             : clampInt(
-                BOSS_BASE_VISION_RADIUS + nextRelicProfile.visionRadiusDelta,
+                BOSS_BASE_VISION_RADIUS + totalVisionDelta,
                 BOSS_MIN_VISION_RADIUS,
                 BOSS_MAX_VISION_RADIUS,
                 BOSS_BASE_VISION_RADIUS,
@@ -4843,6 +4860,51 @@ function pruneSkillCooldownsToParticipants(
       if (value !== undefined) {
         pruned[key] = value;
       }
+    }
+  }
+  return pruned;
+}
+
+function pruneTriggeredOnceKeysToParticipants(
+  keys: ReadonlySet<string>,
+  partyMembers: readonly CreatureInstance[],
+  enemies: readonly CreatureInstance[],
+): ReadonlySet<string> {
+  if (keys.size === 0) {
+    return keys;
+  }
+  const participantUids = new Set<string>();
+  for (const member of partyMembers) {
+    participantUids.add(member.uid);
+  }
+  for (const enemy of enemies) {
+    participantUids.add(enemy.uid);
+  }
+  let hasOrphan = false;
+  for (const key of keys) {
+    if (key.startsWith('relic:')) {
+      continue;
+    }
+    const sepIdx = key.indexOf(':');
+    const actorUid = sepIdx > 0 ? key.slice(0, sepIdx) : '';
+    if (!participantUids.has(actorUid)) {
+      hasOrphan = true;
+      break;
+    }
+  }
+  if (!hasOrphan) {
+    return keys;
+  }
+  const pruned = new Set<string>();
+  for (const key of keys) {
+    if (key.startsWith('relic:')) {
+      pruned.add(key);
+      continue;
+    }
+    const sepIdx = key.indexOf(':');
+    const actorUid = sepIdx > 0 ? key.slice(0, sepIdx) : '';
+    if (participantUids.has(actorUid)) {
+      pruned.add(key);
     }
   }
   return pruned;

@@ -4,7 +4,8 @@
  * Strictly presentation-only:
  * - Consumes immutable `PactReplaceRequest` snapshots; zero game logic, RNG, or state mutation.
  * - Matches `src/sim/battle/combat.ts` contract: living active slot is locked/disabled,
- *   while bench or fainted slots are selectable via `[1]`/`[2]`/`[3]` or click.
+ *   bench or fainted slots are selectable via `[1]`/`[2]`/`[3]` or click, and `[0]` selects
+ *   Codex-only bind (`replaceSlotIndex: -1`) keeping all 3 squad members untouched.
  * - Pre-highlights the engine's default recommended slot so `[Enter]` or `[P]` confirms in 1 keystroke.
  */
 
@@ -172,7 +173,7 @@ export function mountPactReplaceModal(
   const subtitleEl = createEl(
     'p',
     'nc-pact-replace-subtitle',
-    '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [Enter]/[P] 确认推荐位 · [Esc] 取消',
+    '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [0] 仅入谱不换阵 · [Enter]/[P] 确认推荐位 · [Esc] 取消',
   );
   header.appendChild(titleRow);
   header.appendChild(subtitleEl);
@@ -189,12 +190,25 @@ export function mountPactReplaceModal(
   const footerHint = createEl(
     'span',
     'nc-pact-replace-hint',
-    '提示：当前出战且存活之兽不可替换，点击或按对应数字键立即发起结契。',
+    '提示：出战存活之兽不可替换；按 [0] 仅入谱不换阵，按数字键立即结契。',
   );
+  const actions = createEl('div', 'nc-pact-replace-actions');
+  const codexOnlyBtn = createEl(
+    'button',
+    'nc-btn nc-pact-replace-codex-btn',
+    '[0] 仅结契入谱（保留当前三兽）',
+  );
+  codexOnlyBtn.type = 'button';
+  codexOnlyBtn.dataset.slotIndex = '-1';
+  codexOnlyBtn.dataset.action = 'codex-only';
+  codexOnlyBtn.title = '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（快捷键 [0]）';
+  codexOnlyBtn.setAttribute('aria-label', '仅结契入谱，保留当前三兽（快捷键 0）');
   const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
   cancelBtn.type = 'button';
+  actions.appendChild(codexOnlyBtn);
+  actions.appendChild(cancelBtn);
   footer.appendChild(footerHint);
-  footer.appendChild(cancelBtn);
+  footer.appendChild(actions);
   card.appendChild(footer);
 
   backdrop.appendChild(card);
@@ -233,6 +247,13 @@ export function mountPactReplaceModal(
     if (destroyed || !openState || currentRequest === null) {
       return;
     }
+    if (slotIndex === -1) {
+      const targetIndex = currentRequest.targetIndex;
+      closeInternal();
+      handlers.onUiSound?.('confirm');
+      handlers.onSelectSlot(targetIndex, -1);
+      return;
+    }
     const slot = currentRequest.slots.find((s) => s.slotIndex === slotIndex);
     if (!slot || slot.isLivingActive) {
       handlers.onUiSound?.('focus');
@@ -252,12 +273,15 @@ export function mountPactReplaceModal(
     handlers.onCancel?.();
   }
 
-  function getFocusableButtons(): HTMLButtonElement[] {
+  function getModalFocusables(): HTMLButtonElement[] {
     const out: HTMLButtonElement[] = [];
     for (const entry of renderedSlotButtons) {
       if (!entry.disabled) {
         out.push(entry.button);
       }
+    }
+    if (!codexOnlyBtn.disabled && !codexOnlyBtn.hidden) {
+      out.push(codexOnlyBtn);
     }
     out.push(cancelBtn);
     return out;
@@ -300,6 +324,11 @@ export function mountPactReplaceModal(
     }
   };
 
+  const onCodexOnlyClick = (): void => {
+    codexOnlyBtn.blur();
+    confirmSlot(-1);
+  };
+
   const onCancelClick = (): void => {
     cancelBtn.blur();
     cancelModal();
@@ -328,6 +357,16 @@ export function mountPactReplaceModal(
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
         cancelModal();
+      }
+      return;
+    }
+
+    if (code === 'Digit0' || code === 'Numpad0' || key === '0') {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        confirmSlot(-1);
       }
       return;
     }
@@ -379,6 +418,10 @@ export function mountPactReplaceModal(
         cancelModal();
         return;
       }
+      if (activeEl === codexOnlyBtn) {
+        confirmSlot(-1);
+        return;
+      }
       const focusedSlot = renderedSlotButtons.find(
         (entry) => !entry.disabled && entry.button === activeEl,
       );
@@ -393,7 +436,7 @@ export function mountPactReplaceModal(
     }
 
     if (code === 'Space' || key === ' ') {
-      const focusables = getFocusableButtons();
+      const focusables = getModalFocusables();
       const isFocusedDialogButton = focusables.some((btn) => btn === activeEl);
       if (isFocusedDialogButton) {
         // Preserve native Spacebar button activation (browser fires click on focused <button>).
@@ -407,7 +450,7 @@ export function mountPactReplaceModal(
     }
 
     if (code === 'Tab' || key === 'Tab') {
-      const focusables = getFocusableButtons();
+      const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
         event.stopPropagation?.();
@@ -456,7 +499,7 @@ export function mountPactReplaceModal(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      const focusables = getFocusableButtons();
+      const focusables = getModalFocusables();
       if (focusables.length === 0) {
         return;
       }
@@ -475,6 +518,7 @@ export function mountPactReplaceModal(
   };
 
   slotsGrid.addEventListener('click', onSlotsClick);
+  codexOnlyBtn.addEventListener('click', onCodexOnlyClick);
   cancelBtn.addEventListener('click', onCancelClick);
   backdrop.addEventListener('click', onBackdropClick);
   if (typeof window !== 'undefined') {
@@ -696,6 +740,7 @@ export function mountPactReplaceModal(
     releaseRenderedCanvases();
     previouslyFocused = null;
     slotsGrid.removeEventListener('click', onSlotsClick);
+    codexOnlyBtn.removeEventListener('click', onCodexOnlyClick);
     cancelBtn.removeEventListener('click', onCancelClick);
     backdrop.removeEventListener('click', onBackdropClick);
     if (typeof window !== 'undefined') {

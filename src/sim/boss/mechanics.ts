@@ -590,9 +590,57 @@ export function applyBossPhaseTransitionIfNeeded(
     }
   }
 
+  const existingCharge = bossState.charge;
+  const nextPhaseChargeSpec = spec.phaseCharges[toPhase];
+  const carriedCharge: BossChargeState | null =
+    existingCharge !== null && nextPhaseChargeSpec !== undefined
+      ? {
+          ultimateId: nextPhaseChargeSpec.ultimateId,
+          element: nextPhaseChargeSpec.element,
+          targetRow: nextPhaseChargeSpec.targetRow,
+          basePower: nextPhaseChargeSpec.basePower,
+          pierceShield: nextPhaseChargeSpec.pierceShield,
+          remainingTurns: Math.max(
+            1,
+            Math.min(existingCharge.remainingTurns, nextPhaseChargeSpec.chargeTurns),
+          ),
+          totalTurns: nextPhaseChargeSpec.chargeTurns,
+          interruptKinds: [...nextPhaseChargeSpec.interruptKinds],
+          ...(nextPhaseChargeSpec.interruptKinds.includes('min_weakness') &&
+          nextPhaseChargeSpec.interruptMinWeakness !== undefined &&
+          nextPhaseChargeSpec.interruptMinWeakness > 0
+            ? { interruptMinWeakness: nextPhaseChargeSpec.interruptMinWeakness }
+            : {}),
+          backlashDamageBp: nextPhaseChargeSpec.backlashDamageBp,
+          backlashWeakness: nextPhaseChargeSpec.backlashWeakness,
+          backlashVulnerable: nextPhaseChargeSpec.backlashVulnerable,
+          ...(nextPhaseChargeSpec.applyCorrode !== undefined && nextPhaseChargeSpec.applyCorrode > 0
+            ? { applyCorrode: nextPhaseChargeSpec.applyCorrode }
+            : {}),
+          ...(nextPhaseChargeSpec.applySeal !== undefined && nextPhaseChargeSpec.applySeal > 0
+            ? { applySeal: nextPhaseChargeSpec.applySeal }
+            : {}),
+          ...(nextPhaseChargeSpec.applyWeakness !== undefined &&
+          nextPhaseChargeSpec.applyWeakness > 0
+            ? { applyWeakness: nextPhaseChargeSpec.applyWeakness }
+            : {}),
+          ...(nextPhaseChargeSpec.applyVulnerable !== undefined &&
+          nextPhaseChargeSpec.applyVulnerable > 0
+            ? { applyVulnerable: nextPhaseChargeSpec.applyVulnerable }
+            : {}),
+          ...(nextPhaseChargeSpec.applySelfEmber !== undefined &&
+          nextPhaseChargeSpec.applySelfEmber > 0
+            ? { applySelfEmber: nextPhaseChargeSpec.applySelfEmber }
+            : {}),
+        }
+      : null;
+
   const targetShield = clampNonNegInt(transition.shieldGain, MAX_SAFE_BOSS_STAT);
   const spdDelta = clampNonNegInt(transition.spdDelta, MAX_SAFE_BOSS_STAT);
-  const nextBossShield = Math.min(MAX_SAFE_BOSS_STAT, Math.max(updatedBoss.shield, targetShield));
+  const nextBossShield =
+    existingCharge !== null && carriedCharge === null
+      ? Math.min(MAX_SAFE_BOSS_STAT, targetShield)
+      : Math.min(MAX_SAFE_BOSS_STAT, Math.max(updatedBoss.shield, targetShield));
   const nextBossSpd = Math.min(MAX_SAFE_BOSS_STAT, updatedBoss.spd + spdDelta);
   const actualSpdDelta = nextBossSpd - updatedBoss.spd;
 
@@ -682,9 +730,9 @@ export function applyBossPhaseTransitionIfNeeded(
   const nextBossState: BossBattleState = {
     ...bossState,
     phase: toPhase,
-    turnsSinceCharge: 0,
+    turnsSinceCharge: carriedCharge !== null ? bossState.turnsSinceCharge : 0,
     summonCount: nextSummonCount,
-    charge: null,
+    charge: carriedCharge,
   };
 
   return {

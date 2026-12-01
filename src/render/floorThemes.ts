@@ -1156,6 +1156,17 @@ function drawSealCourtCorridor(
   const mid = size * 0.5;
   const checker = (gridX + gridY) & 1;
 
+  // Deterministic per-tile RNG rolls (seeded by drawSealCourtFloor) for outer side-channel stonework
+  // variation, breaking strict 2-tile ABAB repetition while preserving continuous rails & central rhythm.
+  const curbJointRatioA = 0.54 + nextTileRng() * 0.3;
+  const curbJointRatioB = 0.16 + nextTileRng() * 0.3;
+  const curbSeamRoll = nextTileRng();
+  const curbSeamSide = nextTileRng() < 0.5 ? 0 : 1;
+  const patinaRoll = nextTileRng();
+  const patinaSide = nextTileRng() < 0.5 ? 0 : 1;
+  const patinaAxisRatio = 0.18 + nextTileRng() * 0.64;
+  const patinaCrossRatio = 0.045 + nextTileRng() * 0.055;
+
   // 1. Continuous recessed flanking side channels along both corridor walls (0..0.14 & 0.86..1.0).
   ctx.fillStyle = withAlpha(p.crackInk, 0.48);
   if (horiz) {
@@ -1278,6 +1289,69 @@ function drawSealCourtCorridor(
   }
   ctx.stroke();
 
+  // 5b. Staggered dark basalt curbstone cross-joints & occasional curb ledge seam strictly bounded
+  //     within the recessed outer side channels (0..0.14 & 0.86..1.0), strictly axis-aligned.
+  if (size >= 8) {
+    const curbJointA = size * curbJointRatioA;
+    const curbJointB = size * curbJointRatioB;
+    const curbLedgeA = sideW * 0.52;
+    const curbLedgeB = size - curbLedgeA;
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.6);
+    ctx.lineWidth = Math.max(0.85, mortarW * 0.85);
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x + curbJointA, y);
+      ctx.lineTo(x + curbJointA, y + sideW);
+      ctx.moveTo(x + curbJointB, y + size - sideW);
+      ctx.lineTo(x + curbJointB, y + size);
+      if (curbSeamRoll < 0.45) {
+        if (curbSeamSide === 0) {
+          ctx.moveTo(x + size * 0.25, y + curbLedgeA);
+          ctx.lineTo(x + curbJointA, y + curbLedgeA);
+        } else {
+          ctx.moveTo(x + curbJointB, y + curbLedgeB);
+          ctx.lineTo(x + size * 0.75, y + curbLedgeB);
+        }
+      }
+    } else {
+      ctx.moveTo(x, y + curbJointA);
+      ctx.lineTo(x + sideW, y + curbJointA);
+      ctx.moveTo(x + size - sideW, y + curbJointB);
+      ctx.lineTo(x + size, y + curbJointB);
+      if (curbSeamRoll < 0.45) {
+        if (curbSeamSide === 0) {
+          ctx.moveTo(x + curbLedgeA, y + size * 0.25);
+          ctx.lineTo(x + curbLedgeA, y + curbJointA);
+        } else {
+          ctx.moveTo(x + curbLedgeB, y + curbJointB);
+          ctx.lineTo(x + curbLedgeB, y + size * 0.75);
+        }
+      }
+    }
+    ctx.stroke();
+  }
+
+  // 5c. Restrained aged-bronze patina flecks tucked cleanly inside the dark outer side channels
+  //     (<= 0.13 or >= 0.87, ~32% of corridor tiles).
+  if (size >= 10 && patinaRoll < 0.32) {
+    const baseAxis = size * patinaAxisRatio;
+    const baseCross = patinaSide === 0 ? size * patinaCrossRatio : size * (1 - patinaCrossRatio);
+    const minCross = patinaSide === 0 ? size * 0.04 : size * 0.895;
+    const maxCross = patinaSide === 0 ? size * 0.105 : size * 0.96;
+    const fleckCount = 2 + (nextTileRng() < 0.45 ? 1 : 0);
+    for (let i = 0; i < fleckCount; i += 1) {
+      const fAxis = clampCoord(baseAxis + (nextTileRng() - 0.5) * size * 0.12, size * 0.08, size * 0.92);
+      const fCross = clampCoord(baseCross + (nextTileRng() - 0.5) * size * 0.03, minCross, maxCross);
+      const majorR = Math.max(0.7, size * (0.018 + nextTileRng() * 0.014));
+      const minorR = Math.min(Math.max(0.45, size * (0.01 + nextTileRng() * 0.006)), size * 0.022);
+      const isHighlight = i === fleckCount - 1;
+      const rx = (horiz ? majorR : minorR) * (isHighlight ? 0.78 : 1);
+      const ry = (horiz ? minorR : majorR) * (isHighlight ? 0.78 : 1);
+      ctx.fillStyle = isHighlight ? withAlpha(p.accentMid, 0.22) : withAlpha(p.accentDark, 0.4);
+      fillLocalEllipse(ctx, horiz ? x + fAxis : x + fCross, horiz ? y + fCross : y + fAxis, rx, ry);
+    }
+  }
+
   // 6. Restrained alternating antique-bronze corner brackets (even tiles) & center seal pin (odd tiles).
   if (size >= 10) {
     if (checker === 0) {
@@ -1331,11 +1405,15 @@ function drawSealCourtCorridor(
 
 /**
  * 3F · 镇碑古庭 (Warden's Seal Court — Mid Boss Floor):
- * - Rooms (`corridorAxis === 'none'`): Calm concentric square ceremonial seal-grid flagstones
- *   with restrained checkerboard bronze corner brackets (keeping warm accents well within <= 10%).
+ * - Rooms (`corridorAxis === 'none'`): Solemn concentric basalt-umber seal-grid flagstones with
+ *   restrained checkerboard bronze corner brackets, deterministic stepped Eastern seal-stamp
+ *   cartouche borders, ancient incised center seal glyphs / collared antique-bronze boss studs,
+ *   weathered outer-margin basalt hairline cracks, and quiet patina flecks (keeping warm accents
+ *   strictly <= 10% and worst-case luminance L <= 0.015).
  * - Corridors (`horizontal` | `vertical`): Ceremonial bronze processional causeway with flanking
- *   recessed channels, elevated basalt runner slabs, double-grooved central ritual track, and
- *   restrained alternating bronze corner brackets / center seal pins.
+ *   recessed channels (with staggered curbstone cross-joints and quiet patina flecks), elevated
+ *   basalt runner slabs, double-grooved central ritual track, and restrained alternating bronze
+ *   corner brackets / center seal pins.
  */
 function drawSealCourtFloor(
   ctx: CanvasRenderingContext2D,
@@ -1362,6 +1440,16 @@ function drawSealCourtFloor(
 
   const checker = (gridX + gridY) & 1;
   const wash = checker === 0 ? 0.34 : pickWashAlpha() * 0.5;
+  const cartoucheRoll = nextTileRng();
+  const cartoucheVariant = nextTileRng();
+  const centerMotifRoll = nextTileRng();
+  const centerGlyphVariant = nextTileRng();
+  const crackRoll = nextTileRng();
+  const crackEdge = Math.floor(nextTileRng() * 4);
+  const crackPosRatio = 0.3 + nextTileRng() * 0.4;
+  const crackDir = nextTileRng() < 0.5 ? -1 : 1;
+  const patinaRoll = nextTileRng();
+
   if (wash > 0) {
     ctx.fillStyle = withAlpha(p.floorWash, wash);
     ctx.fillRect(x, y, size, size);
@@ -1395,6 +1483,95 @@ function drawSealCourtFloor(
   ctx.rect(innerX, innerY, innerS, innerS);
   ctx.stroke();
 
+  // 1. Stepped Eastern seal-stamp cartouche frame variation (~42% of room stones, strictly axis-aligned).
+  if (size >= 12 && cartoucheRoll < 0.42) {
+    const framePad = innerS * 0.115;
+    const cX0 = innerX + framePad;
+    const cY0 = innerY + framePad;
+    const cX1 = innerX + innerS - framePad;
+    const cY1 = innerY + innerS - framePad;
+    const endPad = innerS * 0.135;
+    const step = innerS * 0.085;
+    const notch = innerS * 0.055;
+    const n0 = size * 0.4;
+    const n1 = size * 0.6;
+    const bevelOff = Math.min(Math.max(0.55, 0.75 * scale), framePad * 0.45);
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      const off = pass === 0 ? bevelOff : 0;
+      ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimSubtle, 0.32) : withAlpha(p.crackInk, 0.54);
+      ctx.lineWidth = pass === 0 ? Math.max(0.7, 0.8 * scale) : Math.max(0.8, 0.95 * scale);
+      ctx.beginPath();
+      if (cartoucheVariant < 0.36) {
+        // Horizontal stepped key-notch seal brackets along top & bottom of innerS.
+        const sx0 = innerX + endPad + off;
+        const sx1 = innerX + innerS - endPad + off;
+        const nyTop = cY0 + off;
+        const nyBot = cY1 + off;
+        ctx.moveTo(sx0, nyTop + step);
+        ctx.lineTo(sx0, nyTop);
+        ctx.lineTo(x + n0 + off, nyTop);
+        ctx.lineTo(x + n0 + off, nyTop + notch);
+        ctx.lineTo(x + n1 + off, nyTop + notch);
+        ctx.lineTo(x + n1 + off, nyTop);
+        ctx.lineTo(sx1, nyTop);
+        ctx.lineTo(sx1, nyTop + step);
+
+        ctx.moveTo(sx0, nyBot - step);
+        ctx.lineTo(sx0, nyBot);
+        ctx.lineTo(x + n0 + off, nyBot);
+        ctx.lineTo(x + n0 + off, nyBot - notch);
+        ctx.lineTo(x + n1 + off, nyBot - notch);
+        ctx.lineTo(x + n1 + off, nyBot);
+        ctx.lineTo(sx1, nyBot);
+        ctx.lineTo(sx1, nyBot - step);
+      } else if (cartoucheVariant < 0.72) {
+        // Vertical stepped key-notch seal brackets along left & right of innerS.
+        const sy0 = innerY + endPad + off;
+        const sy1 = innerY + innerS - endPad + off;
+        const nxLeft = cX0 + off;
+        const nxRight = cX1 + off;
+        ctx.moveTo(nxLeft + step, sy0);
+        ctx.lineTo(nxLeft, sy0);
+        ctx.lineTo(nxLeft, y + n0 + off);
+        ctx.lineTo(nxLeft + notch, y + n0 + off);
+        ctx.lineTo(nxLeft + notch, y + n1 + off);
+        ctx.lineTo(nxLeft, y + n1 + off);
+        ctx.lineTo(nxLeft, sy1);
+        ctx.lineTo(nxLeft + step, sy1);
+
+        ctx.moveTo(nxRight - step, sy0);
+        ctx.lineTo(nxRight, sy0);
+        ctx.lineTo(nxRight, y + n0 + off);
+        ctx.lineTo(nxRight - notch, y + n0 + off);
+        ctx.lineTo(nxRight - notch, y + n1 + off);
+        ctx.lineTo(nxRight, y + n1 + off);
+        ctx.lineTo(nxRight, sy1);
+        ctx.lineTo(nxRight - step, sy1);
+      } else {
+        // Full indented-corner orthogonal Eastern seal cartouche frame.
+        const lx = cX0 + off;
+        const rx = cX1 + off;
+        const ty = cY0 + off;
+        const by = cY1 + off;
+        ctx.moveTo(lx + step, ty);
+        ctx.lineTo(rx - step, ty);
+        ctx.lineTo(rx - step, ty + step);
+        ctx.lineTo(rx, ty + step);
+        ctx.lineTo(rx, by - step);
+        ctx.lineTo(rx - step, by - step);
+        ctx.lineTo(rx - step, by);
+        ctx.lineTo(lx + step, by);
+        ctx.lineTo(lx + step, by - step);
+        ctx.lineTo(lx, by - step);
+        ctx.lineTo(lx, ty + step);
+        ctx.lineTo(lx + step, ty + step);
+        ctx.closePath();
+      }
+      ctx.stroke();
+    }
+  }
+
   // Restrained antique bronze ritual corner brackets on alternating checkerboard ceremony stones only.
   if (checker === 0) {
     const tick = size * 0.1;
@@ -1416,11 +1593,195 @@ function drawSealCourtFloor(
     ctx.stroke();
   }
 
-  // Subtle center seal pin on alternating stones (~30%).
-  if (nextTileRng() < 0.3) {
-    const pinR = Math.max(1.1, size * 0.036);
-    ctx.fillStyle = withAlpha(p.accentMid, 0.32);
-    ctx.fillRect(x + size * 0.5 - pinR, y + size * 0.5 - pinR, pinR * 2, pinR * 2);
+  // 2. Deterministic ancient seal-glyph (~26%) / collared antique-bronze boss stud (~28%) / calm stone (~46%).
+  if (size >= 16) {
+    const cx = x + size * 0.5;
+    const cy = y + size * 0.5;
+    if (centerMotifRoll < 0.26) {
+      // Crisp symmetric incised mini seal-mark strictly inside [0.34..0.66].
+      const r = size * 0.105;
+      const gOff = Math.min(Math.max(0.5, 0.7 * scale), size * 0.018);
+      for (let pass = 0; pass < 2; pass += 1) {
+        const off = pass === 0 ? gOff : 0;
+        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimSubtle, 0.3) : withAlpha(p.crackInk, 0.56);
+        ctx.lineWidth = pass === 0 ? Math.max(0.7, 0.8 * scale) : Math.max(0.8, 0.95 * scale);
+        ctx.beginPath();
+        if (centerGlyphVariant < 0.36) {
+          // Warden ceremonial cross-bar seal mark.
+          ctx.moveTo(cx + off, cy - r + off);
+          ctx.lineTo(cx + off, cy + r + off);
+          ctx.moveTo(cx - r + off, cy + off);
+          ctx.lineTo(cx + r + off, cy + off);
+          ctx.moveTo(cx - r * 0.55 + off, cy - r + off);
+          ctx.lineTo(cx + r * 0.55 + off, cy - r + off);
+          ctx.moveTo(cx - r * 0.55 + off, cy + r + off);
+          ctx.lineTo(cx + r * 0.55 + off, cy + r + off);
+        } else if (centerGlyphVariant < 0.7) {
+          // Twin-pillar gate seal mark.
+          const barY = r * 0.65;
+          const colX = r * 0.55;
+          ctx.moveTo(cx - r + off, cy - barY + off);
+          ctx.lineTo(cx + r + off, cy - barY + off);
+          ctx.moveTo(cx - r + off, cy + barY + off);
+          ctx.lineTo(cx + r + off, cy + barY + off);
+          ctx.moveTo(cx - colX + off, cy - barY + off);
+          ctx.lineTo(cx - colX + off, cy + barY + off);
+          ctx.moveTo(cx + colX + off, cy - barY + off);
+          ctx.lineTo(cx + colX + off, cy + barY + off);
+        } else {
+          // Nested opposing clamp seal mark around a central horizontal bar.
+          const clampY = r * 0.85;
+          const legY = r * 0.35;
+          ctx.moveTo(cx - r * 0.55 + off, cy + off);
+          ctx.lineTo(cx + r * 0.55 + off, cy + off);
+          ctx.moveTo(cx - r + off, cy - legY + off);
+          ctx.lineTo(cx - r + off, cy - clampY + off);
+          ctx.lineTo(cx + r + off, cy - clampY + off);
+          ctx.lineTo(cx + r + off, cy - legY + off);
+          ctx.moveTo(cx - r + off, cy + legY + off);
+          ctx.lineTo(cx - r + off, cy + clampY + off);
+          ctx.lineTo(cx + r + off, cy + clampY + off);
+          ctx.lineTo(cx + r + off, cy + legY + off);
+        }
+        ctx.stroke();
+      }
+    } else if (centerMotifRoll < 0.54) {
+      // Antique bronze boss pin set inside a recessed basalt collar.
+      const pinR = Math.max(1.1, size * 0.036);
+      const collarR = pinR + Math.max(1.0, size * 0.032);
+      ctx.fillStyle = withAlpha(p.crackInk, 0.52);
+      ctx.fillRect(cx - collarR, cy - collarR, collarR * 2, collarR * 2);
+
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.52);
+      ctx.lineWidth = Math.max(0.75, 0.85 * scale);
+      ctx.beginPath();
+      ctx.moveTo(cx - collarR, cy - collarR);
+      ctx.lineTo(cx + collarR, cy - collarR);
+      ctx.lineTo(cx + collarR, cy + collarR);
+      ctx.lineTo(cx - collarR, cy + collarR);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.3);
+      ctx.lineWidth = Math.max(0.7, 0.8 * scale);
+      ctx.beginPath();
+      ctx.moveTo(cx - collarR, cy + collarR);
+      ctx.lineTo(cx + collarR, cy + collarR);
+      ctx.lineTo(cx + collarR, cy - collarR);
+      ctx.stroke();
+
+      ctx.fillStyle = withAlpha(p.accentMid, 0.32);
+      ctx.fillRect(cx - pinR, cy - pinR, pinR * 2, pinR * 2);
+    }
+  }
+
+  // 3a. Quiet weathered basalt hairline fracture along one outer margin seam (~20%),
+  //     strictly avoiding (0, 0) and tile corners so no diagonal X look ever appears.
+  if (size >= 12 && crackRoll < 0.2) {
+    const startIn = halfMortar;
+    const endIn = inset - halfMortar;
+    if (endIn > startIn + 0.4) {
+      const midIn = (startIn + endIn) * 0.5;
+      const pos = size * crackPosRatio;
+      const kinkA = crackDir * size * 0.032;
+      const kinkB = crackDir * size * 0.014;
+      const lipOff = Math.min(Math.max(0.5, 0.65 * scale), size * 0.02);
+
+      let p0x = 0;
+      let p0y = 0;
+      let p1x = 0;
+      let p1y = 0;
+      let p2x = 0;
+      let p2y = 0;
+      let lipX = 0;
+      let lipY = 0;
+
+      if (crackEdge === 0) {
+        p0x = x + pos;
+        p0y = y + startIn;
+        p1x = x + pos + kinkA;
+        p1y = y + midIn;
+        p2x = x + pos + kinkB;
+        p2y = y + endIn;
+        lipX = lipOff;
+      } else if (crackEdge === 1) {
+        p0x = x + pos;
+        p0y = y + size - startIn;
+        p1x = x + pos + kinkA;
+        p1y = y + size - midIn;
+        p2x = x + pos + kinkB;
+        p2y = y + size - endIn;
+        lipX = lipOff;
+      } else if (crackEdge === 2) {
+        p0x = x + startIn;
+        p0y = y + pos;
+        p1x = x + midIn;
+        p1y = y + pos + kinkA;
+        p2x = x + endIn;
+        p2y = y + pos + kinkB;
+        lipY = lipOff;
+      } else {
+        p0x = x + size - startIn;
+        p0y = y + pos;
+        p1x = x + size - midIn;
+        p1y = y + pos + kinkA;
+        p2x = x + size - endIn;
+        p2y = y + pos + kinkB;
+        lipY = lipOff;
+      }
+
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.22);
+      ctx.lineWidth = Math.max(0.7, 0.8 * scale);
+      ctx.beginPath();
+      ctx.moveTo(p0x + lipX, p0y + lipY);
+      ctx.lineTo(p1x + lipX, p1y + lipY);
+      ctx.lineTo(p2x + lipX, p2y + lipY);
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.54);
+      ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+      ctx.beginPath();
+      ctx.moveTo(p0x, p0y);
+      ctx.lineTo(p1x, p1y);
+      ctx.lineTo(p2x, p2y);
+      ctx.stroke();
+    }
+  }
+
+  // 3b. Quiet muted antique-patina / temple-dust flecks tucked along the concentric mortar groove (~26%).
+  if (size >= 12 && patinaRoll < 0.26) {
+    const patinaEdge = Math.floor(nextTileRng() * 4);
+    const anchorT = 0.24 + nextTileRng() * 0.52;
+    const fleckCount = 2 + (nextTileRng() < 0.5 ? 1 : 0);
+    const edgeHoriz = patinaEdge < 2;
+    const anchorX = edgeHoriz
+      ? innerX + innerS * anchorT
+      : patinaEdge === 2
+        ? innerX
+        : innerX + innerS;
+    const anchorY = edgeHoriz
+      ? patinaEdge === 0
+        ? innerY
+        : innerY + innerS
+      : innerY + innerS * anchorT;
+
+    for (let i = 0; i < fleckCount; i += 1) {
+      const alongJitter = (nextTileRng() - 0.5) * size * 0.1;
+      const crossJitter = (nextTileRng() - 0.5) * size * 0.025;
+      const fx = edgeHoriz
+        ? clampCoord(anchorX + alongJitter, innerX + innerS * 0.18, innerX + innerS * 0.82)
+        : clampCoord(anchorX + crossJitter, x + halfMortar, x + size - halfMortar);
+      const fy = edgeHoriz
+        ? clampCoord(anchorY + crossJitter, y + halfMortar, y + size - halfMortar)
+        : clampCoord(anchorY + alongJitter, innerY + innerS * 0.18, innerY + innerS * 0.82);
+      const majorR = Math.max(0.75, size * (0.018 + nextTileRng() * 0.015));
+      const minorR = Math.max(0.55, size * (0.012 + nextTileRng() * 0.011));
+      const isHighlight = i === fleckCount - 1;
+      const rx = (edgeHoriz ? majorR : minorR) * (isHighlight ? 0.78 : 1);
+      const ry = (edgeHoriz ? minorR : majorR) * (isHighlight ? 0.78 : 1);
+      ctx.fillStyle = isHighlight ? withAlpha(p.accentMid, 0.24) : withAlpha(p.accentDark, 0.42);
+      fillLocalEllipse(ctx, fx, fy, rx, ry);
+    }
   }
 }
 

@@ -1463,7 +1463,7 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     expect(css).toContain('@media (min-width: 2160px)');
     expect(css).toContain('@media (max-width: 1000px)');
     expect(css).toContain('.nc-relic-slot:active');
-    expect(css).toContain('transition: width 220ms var(--nc-ease-ink);');
+    expect(css).toContain('transition: transform 220ms var(--nc-ease-ink);');
   });
 
   it('projects Codex baseStats/skills & v1.3 flat-stat affix polarity, renders battle back-row tag + skill popover, and de-overlaps 8 back-foe burst callouts', () => {
