@@ -3638,4 +3638,101 @@ describe('9. Audit 289ff54a audio fixes (post-stagger limiter, cross-cue symmetr
     expect(secondDefeatStart).toBeLessThanOrEqual(5.85 + 1e-6);
     mixedHorizonAudio.dispose();
   });
+
+  it('[P1-4.3] deduplicates mid-ramp deep ducks (0.22s window) for boss-gong + playLevelUpCue(0.16) while attenuating gain, and cleanly schedules boss-gong + playLevelUpCue(0.42) within headroom', () => {
+    const baseAmbience = AUDIO_GAIN_DEFAULTS.ambience;
+    const deepDuck = baseAmbience * 0.5;
+
+    // Baseline solo level-up summed peak for exact attenuation verification
+    const soloCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const soloAudio = new NightcodexAudio({ createContext: () => soloCtx.asAudioContext() });
+    expect(soloAudio.unlock()).toBe(true);
+    const soloLevel = captureVoice(soloCtx, () => soloAudio.playLevelUpCue());
+    expect(soloLevel.played).toBe(true);
+    const soloLevelPeak = measureSummedPeakIntoBus(soloCtx, soloLevel.snapshot);
+    soloAudio.dispose();
+
+    // 1. boss-gong at t=0 followed by playLevelUpCue(0.16) (inside 0.18s accent coordination & 0.22s deep-duck dedupe windows):
+    //    must attenuate playLevelUpCue gain AND suppress duplicate mid-ramp duckAmbience()
+    const midCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const midAudio = new NightcodexAudio({ createContext: () => midCtx.asAudioContext() });
+    expect(midAudio.unlock()).toBe(true);
+    const { ambienceGain: midAmbience } = midCtx.getBusNodes();
+
+    const midGong = captureVoice(midCtx, () => midAudio.playCue('boss-gong'));
+    expect(midGong.played).toBe(true);
+    expect(midAmbience.gain.events).toHaveLength(4);
+
+    const midLevel = captureVoice(midCtx, () => midAudio.playLevelUpCue(0.16));
+    expect(midLevel.played).toBe(true);
+
+    const midLevelStart = Math.min(
+      ...midLevel.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(midLevelStart).toBeCloseTo(2.16, 6);
+
+    // Gain attenuated via shared 0.18s accent coordination window (1 / sqrt(1 + 1.65) ≈ 0.614)
+    const midLevelPeak = measureSummedPeakIntoBus(midCtx, midLevel.snapshot);
+    expect(midLevel.snapshot.maxPeakGain / soloLevel.snapshot.maxPeakGain).toBeCloseTo(
+      1 / Math.sqrt(1 + 1.65),
+      6,
+    );
+    expect(midLevelPeak).toBeLessThan(soloLevelPeak * 0.7);
+
+    // Duplicate mid-ramp duckAmbience() suppressed: ambience retains only boss-gong's single 4-event envelope
+    expect(midAmbience.gain.events).toHaveLength(4);
+    expect(midAmbience.gain.evaluateAt(2.2)).toBeCloseTo(deepDuck, 6);
+    expect(midAmbience.gain.evaluateAt(3.0)).toBeCloseTo(baseAmbience, 6);
+
+    // Combined peak stays strictly well within headroom
+    expect(measureSummedPeakIntoBus(midCtx, [midGong.snapshot, midLevel.snapshot])).toBeLessThan(0.65);
+    midAudio.dispose();
+
+    // 1b. Also verify 0.18s boss-floor follow-up stays inside the 0.22s deep-duck dedupe window
+    const bossFloorCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+    const bossFloorAudio = new NightcodexAudio({
+      createContext: () => bossFloorCtx.asAudioContext(),
+    });
+    expect(bossFloorAudio.unlock()).toBe(true);
+    const { ambienceGain: bossFloorAmbience } = bossFloorCtx.getBusNodes();
+    expect(bossFloorAudio.playCue('boss-gong')).toBe(true);
+    expect(bossFloorAmbience.gain.events).toHaveLength(4);
+    expect(bossFloorAudio.playLevelUpCue(0.18)).toBe(true);
+    expect(bossFloorAmbience.gain.events).toHaveLength(4);
+    bossFloorAudio.dispose();
+
+    // 2. boss-gong at t=0 followed by playLevelUpCue(0.42):
+    //    cleanly schedules level-up after the initial gong attack & deep-duck attack ramp, within headroom
+    const lateCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 6.0 });
+    const lateAudio = new NightcodexAudio({ createContext: () => lateCtx.asAudioContext() });
+    expect(lateAudio.unlock()).toBe(true);
+    const { ambienceGain: lateAmbience } = lateCtx.getBusNodes();
+
+    const lateGong = captureVoice(lateCtx, () => lateAudio.playCue('boss-gong'));
+    expect(lateGong.played).toBe(true);
+    expect(lateAmbience.gain.events).toHaveLength(4);
+    const expectedAt6_42 = lateAmbience.gain.evaluateAt(6.42);
+
+    const lateLevel = captureVoice(lateCtx, () => lateAudio.playLevelUpCue(0.42));
+    expect(lateLevel.played).toBe(true);
+
+    const lateLevelStart = Math.min(
+      ...lateLevel.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(lateLevelStart).toBeCloseTo(6.42, 6);
+
+    // Outside 0.18s accent window -> full canonical level-up voice peak
+    const lateLevelPeak = measureSummedPeakIntoBus(lateCtx, lateLevel.snapshot);
+    expect(lateLevelPeak).toBeCloseTo(soloLevelPeak, 4);
+
+    // Outside 0.22s deep-duck dedupe window -> smoothly extends ambience duck with zero click
+    expect(lateAmbience.gain.events.length).toBeGreaterThan(4);
+    expect(lateAmbience.gain.evaluateAt(6.42)).toBeCloseTo(expectedAt6_42, 6);
+    expect(lateAmbience.gain.evaluateAt(6.62)).toBeCloseTo(deepDuck, 6);
+    expect(lateAmbience.gain.evaluateAt(7.42)).toBeCloseTo(baseAmbience, 6);
+
+    // Combined peak across gong + delayed level-up stays cleanly within headroom
+    expect(measureSummedPeakIntoBus(lateCtx, [lateGong.snapshot, lateLevel.snapshot])).toBeLessThan(0.55);
+    lateAudio.dispose();
+  });
 });

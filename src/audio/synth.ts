@@ -168,6 +168,8 @@ function pruneTimestampListInPlace(list: number[], pruneRef: number, maxAgeSec: 
 
 /** Deduplication windows suppressing redundant `duckAmbience` ramps on overlapping elemental AoE bursts. */
 const ELEMENTAL_DUCK_DEDUPE_WINDOW_SEC = 0.09;
+/** Mid-ramp deduplication window covering the 0.20s deep-duck attack ramp for lookahead/staggered hero cues. */
+const DEEP_DUCK_DEDUPE_WINDOW_SEC = 0.22;
 const SAME_BEAT_DUCK_DEDUPE_WINDOW_SEC = 0.02;
 
 /** Rapid cues subjected to 45ms throttle and subtle ±3% pitch variation. */
@@ -1993,13 +1995,23 @@ export class NightcodexAudio {
     }
   }
 
+  private hasPrecedingDeepDuckInWindow(candidateSec: number, windowSec: number): boolean {
+    for (let i = 0; i < this.recentDeepDuckTimesSec.length; i++) {
+      const ts = this.recentDeepDuckTimesSec[i];
+      if (ts !== undefined && candidateSec >= ts - 1e-6 && candidateSec - ts + 1e-6 < windowSec) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private hasRecentDeepDuck(
     requestedSec: number,
     effectiveSec: number,
     nowCtx: number,
   ): boolean {
     this.syncAndPruneCombatOnsets(nowCtx, Math.min(requestedSec, effectiveSec));
-    return (
+    if (
       this.hasOnsetCollision(
         this.recentDeepDuckTimesSec,
         requestedSec,
@@ -2010,7 +2022,19 @@ export class NightcodexAudio {
         effectiveSec,
         ELEMENTAL_DUCK_DEDUPE_WINDOW_SEC,
       )
-    );
+    ) {
+      return true;
+    }
+    // Deduplicate future/lookahead-scheduled deep ducks (e.g. playLevelUpCue(0.16..0.20)
+    // after boss-gong) across the full 0.20s deep-duck attack ramp while preserving live
+    // real-time (!isFuture) mid-ramp re-ducks once AudioContext time advances.
+    if (requestedSec > nowCtx + 1e-6 || effectiveSec > nowCtx + 1e-6) {
+      return (
+        this.hasPrecedingDeepDuckInWindow(requestedSec, DEEP_DUCK_DEDUPE_WINDOW_SEC) ||
+        this.hasPrecedingDeepDuckInWindow(effectiveSec, DEEP_DUCK_DEDUPE_WINDOW_SEC)
+      );
+    }
+    return false;
   }
 
   private recordDeepDuckTime(duckSec: number, nowCtx: number): void {
