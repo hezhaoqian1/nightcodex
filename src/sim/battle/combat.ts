@@ -2087,7 +2087,7 @@ function resolveSpeedOrderedBattleTurn(
       const fromIndex = activeIndex;
       activeIndex = nextAliveIdx;
       partyMembers = syncPartyRows(partyMembers, activeIndex);
-      events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
+      if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
       if (enemies.some((enemy) => enemy.hp > 0)) {
         const enterState = triggerUnitPassives({
           state: buildPassiveState(),
@@ -2177,7 +2177,7 @@ function resolveSpeedOrderedBattleTurn(
         const fromIndex = activeIndex;
         activeIndex = playerAction.toIndex;
         partyMembers = syncPartyRows(partyMembers, activeIndex);
-        events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
+        if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
         if (enemies.some((enemy) => enemy.hp > 0)) {
           const enterState = triggerUnitPassives({
             state: buildPassiveState(),
@@ -4045,7 +4045,7 @@ export function handleBattleSwitch(
       ...state,
       tick: nextTick,
       party: switchedParty,
-      lastEvents: [{ type: 'active_switched', fromIndex, toIndex }],
+      lastEvents: Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length ? [{ type: 'active_switched', fromIndex, toIndex }] : [],
     };
   }
 
@@ -4060,7 +4060,7 @@ export function handleBattleSwitch(
     if (targetMember === undefined || targetMember.hp <= 0) {
       return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
     }
-    const events: SimEvent[] = [{ type: 'active_switched', fromIndex, toIndex }];
+    const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length ? [{ type: 'active_switched', fromIndex, toIndex }] : [];
     const switchTriggeredOnceKeys = new Set<string>(state.battle.triggeredOnceKeys ?? []);
     const preserveLegacySwitchShieldFallback =
       state.battle.enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
@@ -4159,7 +4159,7 @@ export function handleBattleSwitch(
         const prevIdx = activeIndex;
         activeIndex = nextAlive;
         partyMembers = syncPartyRows(partyMembers, activeIndex);
-        events.push({ type: 'active_switched', fromIndex: prevIdx, toIndex: activeIndex });
+        if (Number.isInteger(prevIdx) && prevIdx >= 0 && prevIdx < partyMembers.length) events.push({ type: 'active_switched', fromIndex: prevIdx, toIndex: activeIndex });
       }
     }
 

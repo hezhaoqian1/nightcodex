@@ -2566,6 +2566,30 @@ function isValidRngState(value: unknown): boolean {
   return combined !== 0;
 }
 
+const MAX_VISION_RADIUS_SAVE = 12;
+const MAX_SKILL_COOLDOWN_TURNS = 20;
+const CANONICAL_ONCE_EFFECT_INDEX_RE = /^(0|[1-9]\d?)$/;
+
+function isValidCanonicalOnceKeyFormat(key: string): boolean {
+  const parts = key.split(':');
+  if (parts.length === 3) {
+    return (
+      parts[0] === 'relic' &&
+      isValidNonEmptyId(parts[1]) &&
+      CANONICAL_ONCE_EFFECT_INDEX_RE.test(parts[2]!)
+    );
+  }
+  if (parts.length === 4) {
+    return (
+      isValidNonEmptyId(parts[0]) &&
+      parts[1] === 'affix' &&
+      isValidNonEmptyId(parts[2]) &&
+      CANONICAL_ONCE_EFFECT_INDEX_RE.test(parts[3]!)
+    );
+  }
+  return false;
+}
+
 function isValidCanonicalOnceKeys(value: unknown): boolean {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ONCE_KEYS) {
     return false;
@@ -2573,7 +2597,7 @@ function isValidCanonicalOnceKeys(value: unknown): boolean {
   let prev = '';
   for (let i = 0; i < value.length; i += 1) {
     const key = value[i];
-    if (!isValidNonEmptyId(key)) {
+    if (!isValidNonEmptyId(key) || !isValidCanonicalOnceKeyFormat(key)) {
       return false;
     }
     if (i > 0 && !(prev < key)) {
@@ -2976,7 +3000,10 @@ function computeReachableTileMask(
   return visited;
 }
 
-function isValidRunStateShape(value: unknown): value is RunState {
+function isValidRunStateShape(
+  value: unknown,
+  options?: { readonly requireExplicitPactBonusBp?: boolean },
+): value is RunState {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RUN_STATE_KEYS)) {
     return false;
   }
@@ -3067,6 +3094,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
     typeof dungeon['isBossFloor'] !== 'boolean' ||
     typeof dungeon['stairsUnlocked'] !== 'boolean' ||
     !isPositiveSafeInt(dungeon['visionRadius']) ||
+    (dungeon['visionRadius'] as number) > MAX_VISION_RADIUS_SAVE ||
     !Array.isArray(tiles) ||
     !Array.isArray(visible) ||
     !Array.isArray(explored) ||
@@ -3552,10 +3580,11 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
     const validatedRelics = relics as readonly { readonly id: string; readonly active: boolean }[];
     const expectedPactBonusBp = computeExpectedPactBonusBp(validatedRelics, activeBattleMember);
-    if (
-      pactFactors.breakdown.bonusBp !== undefined &&
-      pactFactors.breakdown.bonusBp !== expectedPactBonusBp
-    ) {
+    if (pactFactors.breakdown.bonusBp !== undefined) {
+      if (pactFactors.breakdown.bonusBp !== expectedPactBonusBp) {
+        return false;
+      }
+    } else if (options?.requireExplicitPactBonusBp === true && expectedPactBonusBp !== 0) {
       return false;
     }
     const rawExpectedChanceBp =
@@ -3585,8 +3614,30 @@ function isValidRunStateShape(value: unknown): value is RunState {
     if (cooldownKeys.length > MAX_SKILL_COOLDOWNS) {
       return false;
     }
+    const participantUids = new Set<string>();
+    for (const member of validatedPartyMembers) {
+      participantUids.add(member.uid);
+    }
+    for (const enemy of validatedEnemies) {
+      participantUids.add(enemy.uid);
+    }
     for (const key of cooldownKeys) {
-      if (!isValidNonEmptyId(key) || !isBoundedNonNegInt(cooldowns[key])) {
+      if (!isValidNonEmptyId(key)) {
+        return false;
+      }
+      const sepIdx = key.indexOf(':');
+      if (sepIdx <= 0 || sepIdx !== key.lastIndexOf(':')) {
+        return false;
+      }
+      const actorUid = key.slice(0, sepIdx);
+      const skillId = key.slice(sepIdx + 1);
+      const cdVal = cooldowns[key];
+      if (
+        !participantUids.has(actorUid) ||
+        !(skillId === 'basic_strike' || KNOWN_SKILLS_BY_ID.has(skillId)) ||
+        !isPositiveSafeInt(cdVal) ||
+        cdVal > MAX_SKILL_COOLDOWN_TURNS
+      ) {
         return false;
       }
     }
@@ -5710,7 +5761,10 @@ export function commitSettledRunToStorage(
   now?: () => number,
   options?: { readonly alreadyCountedAttempt?: boolean },
 ): CommitSettledRunResult {
-  if (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover') {
+  if (
+    !isPlainRecord(terminalState) ||
+    (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover')
+  ) {
     const normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, content, options);
     return {
       meta: normalizedPrevMeta,
@@ -5850,8 +5904,26 @@ export function saveRunState(
   options?: { readonly preRunBaseline?: RunPreRunBaseline },
 ): SaveWriteResult {
   const target = getStorage(storage);
+  if (
+    !isPlainRecord(state) ||
+    !hasOnlyAllowedKeys(state, VALID_RUN_STATE_KEYS) ||
+    state['version'] !== 1 ||
+    typeof state['phase'] !== 'string' ||
+    !VALID_RUN_PHASES.has(state['phase']) ||
+    !isPlainRecord(state['party']) ||
+    !Array.isArray(state['party']['members']) ||
+    !isPlainRecord(state['dungeon']) ||
+    !isPlainRecord(state['codex']) ||
+    !isPlainRecord(state['stats']) ||
+    !Array.isArray(state['rngState']) ||
+    !state['party']['members'].every(
+      (member) =>
+        isPlainRecord(member) && typeof member['hp'] === 'number' && Number.isFinite(member['hp']),
+    )
+  ) {
+    return { ok: false, reason: 'invalid_run_fields' };
+  }
   const hasLivingMember =
-    Array.isArray(state.party?.members) &&
     state.party.members.length >= 1 &&
     state.party.members.some((member) => member.hp > 0);
   if (!isResumablePhase(state.phase) || !hasLivingMember) {
@@ -5863,7 +5935,7 @@ export function saveRunState(
   if (target === null) {
     return { ok: false, reason: 'unavailable' };
   }
-  if (!isValidRunStateShape(state)) {
+  if (!isValidRunStateShape(state, { requireExplicitPactBonusBp: true })) {
     return { ok: false, reason: 'invalid_run_fields' };
   }
   try {
@@ -6091,9 +6163,11 @@ export function mergeMetaFromRun(
       }
     }
   }
-  if (Array.isArray(state.relics)) {
-    for (const relic of state.relics) {
-      const trimmed = typeof relic?.id === 'string' ? relic.id.trim() : '';
+  const safeState = isPlainRecord(state) ? state : null;
+  if (safeState !== null && Array.isArray(safeState['relics'])) {
+    for (const relic of safeState['relics']) {
+      const trimmed =
+        isPlainRecord(relic) && typeof relic['id'] === 'string' ? relic['id'].trim() : '';
       if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
         unlockedRelicIds.push(trimmed);
       }
@@ -6107,13 +6181,24 @@ export function mergeMetaFromRun(
       ? options.authoritativeTotalSpecies
       : null;
 
-  const mergedCodex = mergeCodexMonotonic(prev?.codex, state.codex, authoritativeTotal);
+  const stateCodex: CodexSnapshot =
+    safeState !== null && isPlainRecord(safeState['codex'])
+      ? (safeState['codex'] as unknown as CodexSnapshot)
+      : {
+          entries: {},
+          pactedSpeciesCount: 0,
+          totalSpeciesCount: authoritativeTotal ?? 0,
+          globalBonusBp: 0,
+        };
+  const stateStats =
+    safeState !== null && isPlainRecord(safeState['stats']) ? safeState['stats'] : null;
+  const mergedCodex = mergeCodexMonotonic(prev?.codex, stateCodex, authoritativeTotal);
   const nextBestFloor = Math.min(
     1000,
     Math.max(
       safeNonNegInt(prev?.bestFloor ?? 0),
-      safeNonNegInt(state.stats.maxFloorReached),
-      safeNonNegInt(state.floor),
+      safeNonNegInt(stateStats !== null ? stateStats['maxFloorReached'] : 0),
+      safeNonNegInt(safeState !== null ? safeState['floor'] : 0),
     ),
   );
   const prevCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(prev?.runsCompleted ?? 0));
@@ -6167,7 +6252,8 @@ export function mergeMetaFromRun(
 }
 
 export function parseBootQuery(search: string): BootQueryOptions {
-  const withoutHash = search.split('#', 1)[0] ?? '';
+  const safeSearch = typeof search === 'string' ? search : '';
+  const withoutHash = safeSearch.split('#', 1)[0] ?? '';
   const queryIndex = withoutHash.indexOf('?');
   const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
   const params = new URLSearchParams(rawQuery);

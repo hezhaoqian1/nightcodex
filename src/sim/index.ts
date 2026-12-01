@@ -3805,6 +3805,14 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
       }
+      if (
+        input.dir !== 'up' &&
+        input.dir !== 'down' &&
+        input.dir !== 'left' &&
+        input.dir !== 'right'
+      ) {
+        return withIgnored(state, nextTick, input, 'invalid_direction');
+      }
 
       const fromPos = state.dungeon.playerPos;
       const moveResult = movePlayer(state.dungeon, input.dir);
@@ -4466,9 +4474,21 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             })
           : (() => {
               rebuiltFromBaseFlags.push(true);
+              const validSpeciesIdSet = new Set<string>(
+                (content?.species ?? [])
+                  .map((sp) => sp.id.trim())
+                  .filter((id) => id.length > 0),
+              );
+              const defaultStarterFallback = (content?.defaultStarterSpeciesIds ?? [])
+                .map((id) => id.trim())
+                .find((id) => id.length > 0 && validSpeciesIdSet.has(id));
+              const canonicalFirstSpecies =
+                defaultStarterFallback ??
+                [...validSpeciesIdSet].sort(compareCodeUnits)[0] ??
+                'starter_echo';
               return [
                 createStarterCreature(
-                  { speciesId: content?.species[0]?.id ?? 'starter_echo' },
+                  { speciesId: canonicalFirstSpecies },
                   cursor.nextUint32(),
                   0,
                   content,

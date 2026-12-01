@@ -590,7 +590,8 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
   }
 
   if (hasSpeciesCatalog) {
-    const fromSpecies = pickFrom(pack.species.map((s) => s.id));
+    const sortedSpeciesIds = pack.species.map((s) => s.id).sort(compareCodeUnits);
+    const fromSpecies = pickFrom(sortedSpeciesIds);
     if (fromSpecies.length > 0) {
       return fromSpecies;
     }
@@ -1250,7 +1251,12 @@ export function settleRunToMeta(
   options?: { readonly alreadyCountedAttempt?: boolean },
 ): MetaProgress {
   const pack = content ?? CONTENT_PACK;
-  if (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover') {
+  if (
+    terminalState === null ||
+    terminalState === undefined ||
+    typeof terminalState !== 'object' ||
+    (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover')
+  ) {
     return normalizePrevMetaForNonTerminal(prevMeta, pack);
   }
 
