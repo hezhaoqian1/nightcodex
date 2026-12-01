@@ -544,6 +544,9 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       if (!cell.walkable) {
         ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
         ctx.fillRect(px, py, cellSize, cellSize);
+        if (cell.marker !== undefined && cell.marker !== 'none') {
+          minimapMarkedCellsScratch.push(cell);
+        }
         continue;
       }
 
@@ -1459,6 +1462,7 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
     case 'elite':
       return 10;
     case 'secret':
+    case 'secret_room':
       return 11;
     case 'relic':
       return 12;

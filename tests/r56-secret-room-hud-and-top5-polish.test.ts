@@ -5,7 +5,7 @@ import { findForbiddenTerm } from '../src/data/index';
 import { VIEWPORT } from '../src/render/coords';
 import { getFloorMinimapPalette, resolveFloorNumber } from '../src/render/floorThemes';
 import { PALETTE } from '../src/render/palette';
-import { mountHud } from '../src/ui/hud';
+import { encodeMinimapMarkerCode, mountHud } from '../src/ui/hud';
 import {
   mountPactReplaceModal,
   type PactReplaceRequest,
@@ -615,6 +615,7 @@ function buildMinimapDungeon(options?: {
     readonly y: number;
     readonly fog: MinimapCellView['fog'];
     readonly marker: string;
+    readonly walkable?: boolean;
   }>;
   readonly floorTelemetry?: SecretFloorTelemetry;
 }): DungeonView {
@@ -632,7 +633,7 @@ function buildMinimapDungeon(options?: {
       const special = options?.specials?.find((s) => s.x === x && s.y === y);
       if (special !== undefined) {
         fog = special.fog;
-        walkable = true;
+        walkable = special.walkable ?? true;
         marker = special.marker as RoomMarker;
       }
       cells.push({ x, y, walkable, fog, marker, hasLantern: false });
@@ -1164,5 +1165,80 @@ describe('R56-B Global Redlines & Preserved Cascade Contracts', () => {
         expect(src, `Math.random forbidden in ${rel}`).not.toMatch(/\bMath\.random\b/);
       }
     }
+  });
+});
+
+// =============================================================================
+// Audit f7da65d9 Regression Fixes (RED -> GREEN): Unrevealed Wall 'secret',
+// 'secret_room' Hash Alias Parity, and 1440..1920 Explore Coach/Whisper Clearance
+// =============================================================================
+
+describe('R56 Audit f7da65d9 Fixes (P1 cracked-wall minimap marker + P2 alias & whisper clearance)', () => {
+  it('[P1] renders PALETTE.jadeBright secret marker on minimap canvas for unrevealed walkable:false cracked walls', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    const baseVm = createPreviewViewModelSource().getSnapshot();
+
+    const crackedWallVm: UiViewModel = {
+      ...baseVm,
+      dungeon: buildMinimapDungeon({
+        floor: 2,
+        specials: [{ x: 6, y: 3, fog: 'visible', marker: 'secret', walkable: false }],
+        floorTelemetry: {
+          exploredPct: 30,
+          remainingRoamers: 2,
+          discoveredUnclaimedRelics: 0,
+          discoveredUnclaimedSanctuaries: 0,
+          secretRoomUnclaimed: 1,
+          stairsStatus: 'undiscovered',
+          stairsLabel: '石阶·未寻',
+        },
+      }),
+    };
+
+    hud.update(crackedWallVm);
+
+    const minimapCanvas = activeDom.host.findByClass('nc-minimap-canvas');
+    expect(minimapCanvas).not.toBeNull();
+    const spy = minimapCanvas!.canvasSpy;
+    expect(spy).not.toBeNull();
+
+    const jadeLower = PALETTE.jadeBright.toLowerCase();
+    const drewSecretOnWall =
+      spy!.strokePaths.some((p) => p.strokeStyle.toLowerCase() === jadeLower) ||
+      spy!.fillPaths.some((p) => p.fillStyle.toLowerCase() === jadeLower);
+    expect(drewSecretOnWall).toBe(true);
+
+    hud.destroy();
+  });
+
+  it('[P2] encodes secret_room alias identically to secret (11) instead of unknown fallback 31', () => {
+    expect(encodeMinimapMarkerCode('secret')).toBe(11);
+    expect(encodeMinimapMarkerCode('secret_room')).toBe(11);
+    expect(encodeMinimapMarkerCode('secret_room')).not.toBe(31);
+  });
+
+  it('[P2] tightens .nc-hud--explore-coach-open .nc-whisper-bar inside @media (min-width: 1440px) and (min-height: 900px) to clear widened 760px explore coach', () => {
+    const css = stripComments(readWorkspaceFile('src/ui/styles.css'));
+    const mqIdx = css.indexOf('@media (min-width: 1440px) and (min-height: 900px)');
+    expect(mqIdx).toBeGreaterThan(-1);
+    // Extract the balanced media query body
+    const openBrace = css.indexOf('{', mqIdx);
+    let depth = 0;
+    let closeBrace = openBrace;
+    for (let i = openBrace; i < css.length; i += 1) {
+      if (css[i] === '{') depth += 1;
+      else if (css[i] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          closeBrace = i;
+          break;
+        }
+      }
+    }
+    const mqBody = css.slice(openBrace + 1, closeBrace);
+    expect(mqBody).toMatch(
+      /\.nc-hud--explore-coach-open\s+\.nc-whisper-bar\s*\{[^}]*max-width:\s*min\(\s*500px\s*,\s*calc\(\s*50%\s*-\s*410px\s*\)\s*\)/,
+    );
   });
 });

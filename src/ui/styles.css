@@ -7828,6 +7828,10 @@
     max-width: min(760px, calc(100vw - 660px));
     padding: 5px 12px;
   }
+
+  .nc-hud--explore-coach-open .nc-whisper-bar {
+    max-width: min(500px, calc(50% - 410px));
+  }
 }
 
 /* R56-B Polish #4: taller 1920x1080 Codex modal so all 3 innate skills sit cleanly visible without scrolling */
