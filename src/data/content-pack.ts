@@ -321,6 +321,12 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
             primaryStatusStacks = stacks;
           } else if (primaryStatusId === eff.status.statusId) {
             primaryStatusStacks += stacks;
+          } else if (eff.status.statusId === 'charge_lock') {
+            // R34 [P1-4]: Always preserve signature hard control (`charge_lock`) in
+            // SimSkillDef.statusId regardless of effect order (e.g. seal_shatter_mark,
+            // echo_reverberate, echo_halt where clan status precedes charge_lock).
+            primaryStatusId = 'charge_lock';
+            primaryStatusStacks = stacks;
           } else if (
             CLAN_SET.has(eff.status.statusId) &&
             !CLAN_SET.has(primaryStatusId) &&
