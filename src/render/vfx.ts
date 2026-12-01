@@ -917,6 +917,13 @@ export class BattleVfxDirector {
   private readonly shakes: CameraShake[] = [];
   private readonly unitMotions: UnitMotion[] = [];
   private readonly hitFlashes: UnitHitFlash[] = [];
+  private readonly pendingExternalFlashClocksMs: number[] = [];
+
+  private hasRelicSynergyHudBounds = false;
+  private relicSynergyHudMinX = 0;
+  private relicSynergyHudMaxX = 0;
+  private relicSynergyHudMinY = 0;
+  private relicSynergyHudMaxY = 0;
 
   // Monotonic real-time clock & unified <3Hz flash-rate governor trackers (reset on clear()).
   private elapsedClockMs = 0;
@@ -933,6 +940,20 @@ export class BattleVfxDirector {
   private static readonly MAX_PENDING_BIND_CLEARS = 8;
   private static readonly MAX_HIT_FLASHES = 16;
   private static readonly MAX_UNIT_MOTIONS = 32;
+
+  private readonly calloutCacheX = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
+  private readonly calloutCacheHalfWPop = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
+  private readonly calloutCacheHalfHPop = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
+  private readonly calloutCacheHalfWBase = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
+  private readonly calloutCacheHalfHBase = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
+  private readonly calloutCacheSampleCount = new Uint8Array(BattleVfxDirector.MAX_CALLOUTS);
+  private readonly calloutCacheMinRefY = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
+  private readonly calloutCacheMaxRefY = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
+  private readonly calloutCacheRefY = new Float32Array(
+    BattleVfxDirector.MAX_CALLOUTS * CALLOUT_SAMPLE_OFFSETS.length,
+  );
+  private readonly hudSampleOffsetY = new Float32Array(CALLOUT_SAMPLE_OFFSETS.length);
+  private readonly hudSampleUsePop = new Uint8Array(CALLOUT_SAMPLE_OFFSETS.length);
 
   private recordFlashClock(map: Map<string, number>, key: string, clockMs: number): void {
     const prev = map.get(key);
@@ -1088,6 +1109,13 @@ export class BattleVfxDirector {
         return false;
       }
     }
+    for (let j = 0; j < this.pendingExternalFlashClocksMs.length; j++) {
+      const extClock = this.pendingExternalFlashClocksMs[j]!;
+      const diffMs = Math.abs(effectiveClockMs - extClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -1136,6 +1164,13 @@ export class BattleVfxDirector {
       }
       const otherClockMs = this.elapsedClockMs - other.ageMs;
       const diffMs = Math.abs(effectiveClockMs - otherClockMs);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.pendingExternalFlashClocksMs.length; j++) {
+      const extClock = this.pendingExternalFlashClocksMs[j]!;
+      const diffMs = Math.abs(effectiveClockMs - extClock);
       if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
         return false;
       }
@@ -1521,6 +1556,108 @@ export class BattleVfxDirector {
     this.bossHudActive = active === true;
   }
 
+  public setRelicSynergyHudBounds(
+    rect: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    } | null,
+  ): void {
+    if (
+      rect !== null &&
+      Number.isFinite(rect.x) &&
+      Number.isFinite(rect.y) &&
+      Number.isFinite(rect.width) &&
+      Number.isFinite(rect.height) &&
+      rect.width > 0 &&
+      rect.height > 0
+    ) {
+      this.hasRelicSynergyHudBounds = true;
+      this.relicSynergyHudMinX = rect.x;
+      this.relicSynergyHudMaxX = rect.x + rect.width;
+      this.relicSynergyHudMinY = rect.y;
+      this.relicSynergyHudMaxY = rect.y + rect.height;
+    } else {
+      this.hasRelicSynergyHudBounds = false;
+    }
+  }
+
+  /**
+   * Queries whether scheduling an external high-luminance flash (e.g. BossStageDirector unleash)
+   * at `delayMs` from now would exceed the unified <3Hz (>=334ms) global flash budget.
+   */
+  public wouldExceedFlashRateAt(delayMs = 0): boolean {
+    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const effectiveClockMs = this.elapsedClockMs + safeDelay;
+    return !this.canScheduleImpactFlashAt(effectiveClockMs, null, -1);
+  }
+
+  /**
+   * Registers an external high-luminance flash (e.g. BossStageDirector unleash) on the unified
+   * <3Hz (>=334ms) global flash clock and suppresses any already-queued unshown BattleVfxDirector
+   * flashes falling strictly inside the (30ms, 334ms) refractory band around it.
+   */
+  public recordExternalFlash(delayMs = 0): void {
+    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const flashClockMs = this.elapsedClockMs + safeDelay;
+    if (safeDelay <= 0) {
+      this.recordGlobalFlashClock(flashClockMs);
+    } else {
+      if (this.pendingExternalFlashClocksMs.length >= 8) {
+        this.pendingExternalFlashClocksMs.shift();
+      }
+      this.pendingExternalFlashClocksMs.push(flashClockMs);
+    }
+
+    // Retroactively prune unshown queued impact_flash & UnitHitFlash inside (30ms, 334ms) of this external flash
+    let stageWrite = 0;
+    for (let i = 0; i < this.stageEffects.length; i++) {
+      const fx = this.stageEffects[i];
+      if (fx === undefined) continue;
+      if (fx.kind === 'impact_flash' && fx.ageMs < 0) {
+        const fxClockMs = this.elapsedClockMs - fx.ageMs;
+        const diffMs = Math.abs(fxClockMs - flashClockMs);
+        if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          continue;
+        }
+      }
+      if (
+        fx.ageMs < 0 &&
+        (fx.kind === 'strike_arc' ||
+          fx.kind === 'frost_ring' ||
+          fx.kind === 'cast_sigil' ||
+          fx.kind === 'element_projectile' ||
+          fx.kind === 'element_residue')
+      ) {
+        const fxClockMs = this.elapsedClockMs - fx.ageMs;
+        const diffMs = Math.abs(fxClockMs - flashClockMs);
+        if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          fx.suppressCoreFlare = true;
+        }
+      }
+      this.stageEffects[stageWrite] = fx;
+      stageWrite += 1;
+    }
+    this.stageEffects.length = stageWrite;
+
+    let flashWrite = 0;
+    for (let i = 0; i < this.hitFlashes.length; i++) {
+      const hf = this.hitFlashes[i];
+      if (hf === undefined) continue;
+      if (hf.ageMs < 0) {
+        const hfClockMs = this.elapsedClockMs - hf.ageMs;
+        const diffMs = Math.abs(hfClockMs - flashClockMs);
+        if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          continue;
+        }
+      }
+      this.hitFlashes[flashWrite] = hf;
+      flashWrite += 1;
+    }
+    this.hitFlashes.length = flashWrite;
+  }
+
   public trigger(event: BattleEventView, ctx?: VfxTriggerContext): void {
     const rng = createVisualRng(hashVisualSeed(event.id));
     const kind: BattleEventKind = event.kind;
@@ -1678,6 +1815,19 @@ export class BattleVfxDirector {
     const realDtMs = dtSec * 1000;
     const frameStartClockMs = this.elapsedClockMs;
     this.elapsedClockMs += realDtMs;
+    if (this.pendingExternalFlashClocksMs.length > 0) {
+      let extWrite = 0;
+      for (let i = 0; i < this.pendingExternalFlashClocksMs.length; i++) {
+        const extClock = this.pendingExternalFlashClocksMs[i]!;
+        if (extClock <= this.elapsedClockMs + TIME_EPSILON_MS) {
+          this.recordGlobalFlashClock(extClock);
+        } else {
+          this.pendingExternalFlashClocksMs[extWrite] = extClock;
+          extWrite += 1;
+        }
+      }
+      this.pendingExternalFlashClocksMs.length = extWrite;
+    }
     this.frameFreezeStarts.length = 0;
     this.frameFreezeEnds.length = 0;
 
@@ -1791,12 +1941,14 @@ export class BattleVfxDirector {
 
   public clear(releaseCaches = false): void {
     this.bossHudActive = false;
+    this.hasRelicSynergyHudBounds = false;
     this.elapsedClockMs = 0;
     this.lastShownGlobalFlashClockMs = Number.NEGATIVE_INFINITY;
     this.globalFlashBeatAnchorMs = Number.NEGATIVE_INFINITY;
     this.lastShownImpactFlashClockMs = Number.NEGATIVE_INFINITY;
     this.lastShownImpactFlashByTargetMs.clear();
     this.lastShownUnitHitFlashMs.clear();
+    this.pendingExternalFlashClocksMs.length = 0;
     this.hitstopRemainingMs = 0;
     this.pendingHitstops.length = 0;
     this.frameFreezeStarts.length = 0;
@@ -2414,6 +2566,7 @@ export class BattleVfxDirector {
   public beginTurnStep(): void {
     this.pendingHitstops.length = 0;
     this.pendingBindClearTimers.length = 0;
+    this.pendingExternalFlashClocksMs.length = 0;
     compactInPlace(this.stageEffects, isStartedTimedItem);
     compactInPlace(this.shakes, isStartedTimedItem);
     compactInPlace(this.hitFlashes, isStartedTimedItem);
@@ -5308,6 +5461,18 @@ export class BattleVfxDirector {
     const plateRight = plate.cx + plate.width * 0.5;
     const rail = BATTLE_FIXED_ANCHORS.turnOrderRail;
 
+    const hudSampleOffsetY = this.hudSampleOffsetY;
+    const hudSampleUsePop = this.hudSampleUsePop;
+    const sampleCountLen = CALLOUT_SAMPLE_OFFSETS.length;
+    const refreshHudSampleCache = (popScale: number): void => {
+      for (let sIdx = 0; sIdx < sampleCountLen; sIdx += 1) {
+        const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
+        const clampedDt = dt < totalMs ? dt : totalMs;
+        hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, totalMs);
+        hudSampleUsePop[sIdx] = resolveScaleAtAge(clampedDt, popScale) > 1.12 ? 1 : 0;
+      }
+    };
+
     const intersectsHudExclusion = (
       candX: number,
       candY: number,
@@ -5315,15 +5480,12 @@ export class BattleVfxDirector {
       halfH: number,
       baseHalfW = halfW,
       baseHalfH = halfH,
-      popScale = 1,
     ): boolean => {
-      for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_OFFSETS.length; sIdx += 1) {
-        const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
-        const clampedDt = Math.min(dt, totalMs);
-        const drawY = candY + this.computeCalloutOffsetY(clampedDt, totalMs);
-        const curScale = resolveScaleAtAge(clampedDt, popScale);
-        const effHalfW = curScale > 1.12 ? halfW : baseHalfW;
-        const effHalfH = curScale > 1.12 ? halfH : baseHalfH;
+      for (let sIdx = 0; sIdx < sampleCountLen; sIdx += 1) {
+        const drawY = candY + hudSampleOffsetY[sIdx]!;
+        const usePop = hudSampleUsePop[sIdx] === 1;
+        const effHalfW = usePop ? halfW : baseHalfW;
+        const effHalfH = usePop ? halfH : baseHalfH;
         const topY = drawY - effHalfH;
         const botY = drawY + effHalfH;
         if (topY < 56 || botY > VIEWPORT.height - 148) {
@@ -5347,6 +5509,16 @@ export class BattleVfxDirector {
           candX - effHalfW < 946 &&
           botY > 96 &&
           topY < 192
+        ) {
+          return true;
+        }
+        // Never overlap active battle-mode .nc-relic-synergy-hud chips (top-right)
+        if (
+          this.hasRelicSynergyHudBounds &&
+          candX + effHalfW > this.relicSynergyHudMinX - 4 &&
+          candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
+          botY > this.relicSynergyHudMinY - 4 &&
+          topY < this.relicSynergyHudMaxY + 4
         ) {
           return true;
         }
@@ -5464,71 +5636,127 @@ export class BattleVfxDirector {
       return false;
     };
 
+    let cachedCalloutCount = 0;
+    const refreshCalloutCollisionCache = (candStartAge: number): void => {
+      const count = Math.min(this.callouts.length, BattleVfxDirector.MAX_CALLOUTS);
+      cachedCalloutCount = count;
+      const candStart = candStartAge < 0 ? -candStartAge : 0;
+      const candEnd = totalMs - candStartAge;
+      const refYBuf = this.calloutCacheRefY;
+      for (let i = 0; i < count; i++) {
+        const existing = this.callouts[i];
+        if (existing === undefined) {
+          this.calloutCacheSampleCount[i] = 0;
+          continue;
+        }
+        const existingEnd = existing.durationMs - existing.ageMs;
+        if (existingEnd <= 0) {
+          this.calloutCacheSampleCount[i] = 0;
+          continue;
+        }
+        const existingStart = existing.ageMs < 0 ? -existing.ageMs : 0;
+        const overlapStart = existingStart > candStart ? existingStart : candStart;
+        const overlapEnd = existingEnd < candEnd ? existingEnd : candEnd;
+        if (overlapEnd <= overlapStart) {
+          this.calloutCacheSampleCount[i] = 0;
+          continue;
+        }
+        const existingPopScale = resolveCalloutPopScale(
+          existing.tier,
+          existing.category,
+          existing.damageKind,
+          existing.effectiveness,
+          existing.fontSize,
+        );
+        const hasEl = existing.element !== null;
+        this.calloutCacheX[i] = existing.x;
+        this.calloutCacheHalfWPop[i] = estimateHalfW(
+          existing.text,
+          existing.fontSize,
+          hasEl,
+          existing.banner,
+          existingPopScale,
+        );
+        this.calloutCacheHalfHPop[i] = estimateHalfH(
+          existing.fontSize,
+          existing.banner,
+          existingPopScale,
+        );
+        this.calloutCacheHalfWBase[i] = estimateHalfW(
+          existing.text,
+          existing.fontSize,
+          hasEl,
+          existing.banner,
+          1,
+        );
+        this.calloutCacheHalfHBase[i] = estimateHalfH(existing.fontSize, existing.banner, 1);
+
+        const baseOffset = i * sampleCountLen;
+        let validSamples = 0;
+        let minRef = Number.POSITIVE_INFINITY;
+        let maxRef = Number.NEGATIVE_INFINITY;
+        const existingY = existing.y;
+        const existingAge = existing.ageMs;
+        const existingDur = existing.durationMs;
+        for (let sIdx = 0; sIdx < sampleCountLen; sIdx += 1) {
+          const dt = overlapStart + CALLOUT_SAMPLE_OFFSETS[sIdx]!;
+          if (dt > overlapEnd) {
+            break;
+          }
+          const refY =
+            existingY +
+            this.computeCalloutOffsetY(existingAge + dt, existingDur) -
+            this.computeCalloutOffsetY(candStartAge + dt, totalMs);
+          refYBuf[baseOffset + validSamples] = refY;
+          if (refY < minRef) minRef = refY;
+          if (refY > maxRef) maxRef = refY;
+          validSamples += 1;
+        }
+        this.calloutCacheSampleCount[i] = validSamples;
+        this.calloutCacheMinRefY[i] = minRef;
+        this.calloutCacheMaxRefY[i] = maxRef;
+      }
+    };
+
     const collidesWithExisting = (
       candX: number,
       candY: number,
       halfW: number,
       halfH: number,
       skipIdx = -1,
-      candStartAge = startAge,
       usePopScale = true,
     ): boolean => {
-      const candStart = Math.max(0, -candStartAge);
-      const candEnd = totalMs - candStartAge;
-      for (let i = 0; i < this.callouts.length; i++) {
+      const cacheX = this.calloutCacheX;
+      const cacheHalfW = usePopScale ? this.calloutCacheHalfWPop : this.calloutCacheHalfWBase;
+      const cacheHalfH = usePopScale ? this.calloutCacheHalfHPop : this.calloutCacheHalfHBase;
+      const cacheSamples = this.calloutCacheSampleCount;
+      const cacheMinRef = this.calloutCacheMinRefY;
+      const cacheMaxRef = this.calloutCacheMaxRefY;
+      const refYBuf = this.calloutCacheRefY;
+      for (let i = 0; i < cachedCalloutCount; i++) {
         if (i === skipIdx) {
           continue;
         }
-        const existing = this.callouts[i];
-        if (existing === undefined) {
+        const nSamples = cacheSamples[i]!;
+        if (nSamples === 0) {
           continue;
         }
-        const existingPopScale = usePopScale
-          ? resolveCalloutPopScale(
-              existing.tier,
-              existing.category,
-              existing.damageKind,
-              existing.effectiveness,
-              existing.fontSize,
-            )
-          : 1;
-        const existingHalfW = estimateHalfW(
-          existing.text,
-          existing.fontSize,
-          existing.element !== null,
-          existing.banner,
-          existingPopScale,
-        );
-        const existingHalfH = estimateHalfH(
-          existing.fontSize,
-          existing.banner,
-          existingPopScale,
-        );
-        if (Math.abs(existing.x - candX) >= existingHalfW + halfW + 8) {
+        if (Math.abs(cacheX[i]! - candX) >= cacheHalfW[i]! + halfW + 8) {
           continue;
         }
-        const existingStart = Math.max(0, -existing.ageMs);
-        const existingEnd = existing.durationMs - existing.ageMs;
-        if (existingEnd <= 0) {
+        const existingH = cacheHalfH[i]!;
+        const minGapY = existingH + halfH + 4 > 34 ? existingH + halfH + 4 : 34;
+        const minRef = cacheMinRef[i]!;
+        const maxRef = cacheMaxRef[i]!;
+        if (candY <= minRef - minGapY || candY >= maxRef + minGapY) {
           continue;
         }
-        const overlapStart = Math.max(existingStart, candStart);
-        const overlapEnd = Math.min(existingEnd, candEnd);
-        if (overlapEnd <= overlapStart) {
-          continue;
+        if (maxRef - minRef < minGapY * 2) {
+          return true;
         }
-        const minGapY = Math.max(34, existingHalfH + halfH + 4);
-        for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_OFFSETS.length; sIdx += 1) {
-          const dt = overlapStart + CALLOUT_SAMPLE_OFFSETS[sIdx]!;
-          if (dt > overlapEnd) {
-            break;
-          }
-          const existingDrawY =
-            existing.y +
-            this.computeCalloutOffsetY(existing.ageMs + dt, existing.durationMs);
-          const candDrawY =
-            candY + this.computeCalloutOffsetY(candStartAge + dt, totalMs);
-          if (Math.abs(existingDrawY - candDrawY) < minGapY) {
+        const baseOffset = i * sampleCountLen;
+        for (let sIdx = 0; sIdx < nSamples; sIdx += 1) {
+          if (Math.abs(refYBuf[baseOffset + sIdx]! - candY) < minGapY) {
             return true;
           }
         }
@@ -5556,6 +5784,10 @@ export class BattleVfxDirector {
       sideAnchorX = x,
       popScale = candPopScale,
     ): { x: number; y: number } => {
+      refreshHudSampleCache(popScale);
+      refreshCalloutCollisionCache(candStartAge);
+      const endOffsetY = this.computeCalloutOffsetY(totalMs, totalMs);
+      const settleOffsetY = this.computeCalloutOffsetY(140, totalMs);
       const boundMinX = Math.max(64, halfW + VIEWPORT.safePadding);
       const boundMaxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - halfW - VIEWPORT.safePadding);
       const clampedX = clamp(startX, boundMinX, boundMaxX);
@@ -5589,8 +5821,8 @@ export class BattleVfxDirector {
       const baseHalfH = estimateHalfH(candFs, candBanner, 1);
 
       const isClear = (candX: number, candY: number): boolean =>
-        !intersectsHudExclusion(candX, candY, halfW, halfH, baseHalfW, baseHalfH, popScale) &&
-        !collidesWithExisting(candX, candY, halfW, halfH, skipIdx, candStartAge);
+        !intersectsHudExclusion(candX, candY, halfW, halfH, baseHalfW, baseHalfH) &&
+        !collidesWithExisting(candX, candY, halfW, halfH, skipIdx);
       if (
         clampedX >= strictSideMinX &&
         clampedX <= strictSideMaxX &&
@@ -5662,6 +5894,15 @@ export class BattleVfxDirector {
           cx - checkHalfW < 946 &&
           botY > 96 &&
           topY < 192
+        ) {
+          return true;
+        }
+        if (
+          this.hasRelicSynergyHudBounds &&
+          cx + checkHalfW > this.relicSynergyHudMinX - 4 &&
+          cx - checkHalfW < this.relicSynergyHudMaxX + 4 &&
+          botY > this.relicSynergyHudMinY - 4 &&
+          topY < this.relicSynergyHudMaxY + 4
         ) {
           return true;
         }
@@ -5739,7 +5980,7 @@ export class BattleVfxDirector {
           return true;
         }
         // Keep core creature crowns clear across spawn (cy) and settled rise (cy + settleOffset)
-        const settleY = cy + this.computeCalloutOffsetY(140, totalMs);
+        const settleY = cy + settleOffsetY;
         for (let pass = 0; pass < 2; pass += 1) {
           const py = pass === 0 ? cy : settleY;
           const pTop = py - baseHalfH;
@@ -5761,7 +6002,7 @@ export class BattleVfxDirector {
       };
       for (let dyIdx = 0; dyIdx < CALLOUT_FALLBACK_DY_ORDER.length; dyIdx += 1) {
         const cy = startY + CALLOUT_FALLBACK_DY_ORDER[dyIdx]!;
-        const topY = cy + this.computeCalloutOffsetY(totalMs, totalMs) - baseHalfH;
+        const topY = cy + endOffsetY - baseHalfH;
         const botY = cy + baseHalfH;
         if (topY < 56 || botY > VIEWPORT.height - 148) {
           continue;
@@ -5774,14 +6015,14 @@ export class BattleVfxDirector {
           if (intersectsPhase3Hud(cx, cy, topY, botY)) {
             continue;
           }
-          if (!collidesWithExisting(cx, cy, halfW, halfH, skipIdx, candStartAge)) {
+          if (!collidesWithExisting(cx, cy, halfW, halfH, skipIdx)) {
             return setScratchPos(cx, cy);
           }
         }
       }
       // Single-pass deterministic fallback sweep (preserving creature crowns & mini-plates, zero heap allocations):
       // strictly prefers target-side strict -> target-side relaxed -> full-stage (only for legacy !calloutClarity bursts).
-      const minCy = Math.ceil(56 + baseHalfH - this.computeCalloutOffsetY(totalMs, totalMs));
+      const minCy = Math.ceil(56 + baseHalfH - endOffsetY);
       const maxCy = Math.floor(VIEWPORT.height - 148 - baseHalfH);
       const sweepMinX = this.calloutClarity ? sideMinX : boundMinX;
       const sweepMaxX = this.calloutClarity ? sideMaxX : boundMaxX;
@@ -5812,13 +6053,13 @@ export class BattleVfxDirector {
         if (cy < minCy || cy > maxCy) {
           return;
         }
-        const topY = cy + this.computeCalloutOffsetY(totalMs, totalMs) - baseHalfH;
+        const topY = cy + endOffsetY - baseHalfH;
         const botY = cy + baseHalfH;
         for (let cx = rowMinX; cx <= rowMaxX; cx += 24) {
           if (intersectsPhase3CoreHud(cx, topY, botY, checkW)) {
             continue;
           }
-          if (collidesWithExisting(cx, cy, checkW, checkH, skipIdx, candStartAge, usePop)) {
+          if (collidesWithExisting(cx, cy, checkW, checkH, skipIdx, usePop)) {
             continue;
           }
           const dx = cx - clampedX;
