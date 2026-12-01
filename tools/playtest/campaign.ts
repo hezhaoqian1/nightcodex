@@ -182,6 +182,7 @@ export interface RunBaseCampCampaignOptions {
   readonly maxSteps: number;
   readonly screenshotsDir: string | null;
   readonly browserModes?: BrowserRunModeFlags;
+  readonly altarMode?: boolean;
   readonly label?: string;
 }
 
@@ -770,11 +771,12 @@ export async function runBaseCampCampaign(
   const wallStart = Date.now();
   const label = options.label ?? 'campaign';
   const requestedModes = options.browserModes ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
+  const altarMode = options.altarMode === true;
   const queryParts: string[] = [];
   if (options.floors !== 5) {
     queryParts.push(`floors=${options.floors}`);
   }
-  const modeQuery = serializeBrowserRunModeQuery(requestedModes);
+  const modeQuery = serializeBrowserRunModeQuery(requestedModes, { altarMode });
   if (modeQuery.length > 0) {
     queryParts.push(modeQuery);
   }
@@ -853,6 +855,7 @@ export async function runBaseCampCampaign(
 
     const shadowRun1 = createShadowRun(DEFAULT_CAMPAIGN_SEED, options.floors, {
       browserModes: resolvedBrowserModes,
+      ...(altarMode ? { altarMode: true } : {}),
     });
     run1 = await playRunOnPage({
       page,
@@ -1321,6 +1324,7 @@ export async function runBaseCampCampaign(
     const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2, {
       browserModes: resolvedBrowserModes,
       prevState: shadowRun1,
+      ...(altarMode ? { altarMode: true } : {}),
     });
     const expectedRun2Hash = hashShadow(shadowRun2);
     const expectedPreRunBaseline = buildExpectedPreRunBaseline(

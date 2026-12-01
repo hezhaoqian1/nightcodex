@@ -318,7 +318,7 @@ const CUE_ANTI_STACK_POLICIES: Readonly<Partial<Record<AntiStackCueKey, CueAntiS
       maxDistinctElementVoicesInWindow: 2,
       overlapGainScales: Object.freeze([1.0, 0.64]),
       detuneRatios: Object.freeze([1.0, 1.014]),
-      registersCombatAccent: false,
+      registersCombatAccent: true,
       suppressesDuplicateDuck: true,
       participatesInCrossCueStagger: true,
     }),
