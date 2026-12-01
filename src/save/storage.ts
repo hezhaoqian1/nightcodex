@@ -5875,9 +5875,10 @@ function isValidRunStateShape(
           ): boolean =>
             Object.entries(spec.phaseCharges).some(([phaseKey, c]) => {
               const pNum = Number(phaseKey);
+              const maxAllowedPhase = Math.min(spec.maxPhases, maxPhaseLimit ?? spec.maxPhases);
               return (
                 c !== undefined &&
-                (maxPhaseLimit === undefined || pNum <= maxPhaseLimit) &&
+                pNum <= maxAllowedPhase &&
                 c.ultimateId === ev['ultimateId'] &&
                 c.element === ev['element'] &&
                 (evTargetRow === undefined || c.targetRow === evTargetRow)
@@ -5886,7 +5887,7 @@ function isValidRunStateShape(
           if (
             pinnedBossSpec !== undefined
               ? !matchesAnyUnleashPhase(pinnedBossSpec, pinnedMaxPhase)
-              : !floorBossSpecs.some((spec) => matchesAnyUnleashPhase(spec))
+              : !floorBossSpecs.some((spec) => matchesAnyUnleashPhase(spec, pinnedMaxPhase))
           ) {
             return false;
           }
