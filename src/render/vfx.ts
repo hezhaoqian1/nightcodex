@@ -84,6 +84,10 @@ export interface VfxTriggerContext {
   readonly isAoe?: boolean;
   /** Optional presentation flag indicating a status-detonation finisher skill. */
   readonly isDetonate?: boolean;
+  /** Optional shield damage absorbed on this hit (when shield survived unbroken). */
+  readonly shieldAbsorbed?: number;
+  /** Optional presentation flag indicating a shield-piercing hit bypassing an active shield. */
+  readonly piercesShield?: boolean;
 }
 
 export interface VfxDirectorOptions {
@@ -273,6 +277,8 @@ type StageEffectKind =
   | 'defeat_ring'
   | 'miss_ghost'
   | 'frost_ring'
+  | 'shield_absorb'
+  | 'shield_pierce'
   | 'weakness_glyph'
   | 'corrode_burst'
   | 'seal_stamp'
@@ -687,6 +693,8 @@ function getStageEffectPriority(kind: StageEffectKind): number {
     case 'seal_stamp':
       return 2;
     case 'strike_arc':
+    case 'shield_absorb':
+    case 'shield_pierce':
     case 'corrode_burst':
     case 'echo_wave':
     case 'ember_flare':
@@ -1402,6 +1410,32 @@ export class BattleVfxDirector {
           return;
         }
       }
+    } else if (effect.kind === 'shield_absorb' || effect.kind === 'shield_pierce') {
+      for (let i = this.stageEffects.length - 1; i >= 0; i--) {
+        const existing = this.stageEffects[i];
+        if (existing === undefined || existing.kind !== effect.kind) {
+          continue;
+        }
+        const sameTarget =
+          effect.targetId !== null && existing.targetId !== null
+            ? existing.targetId === effect.targetId
+            : Math.abs(existing.x - effect.x) <= 24 && Math.abs(existing.y - effect.y) <= 24;
+        if (sameTarget && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
+          if (
+            effect.scale > existing.scale ||
+            (effect.scale === existing.scale && effect.durationMs > existing.durationMs)
+          ) {
+            existing.color = effect.color;
+            existing.secondaryColor = effect.secondaryColor;
+            existing.angle = effect.angle;
+          }
+          existing.scale = Math.max(existing.scale, effect.scale);
+          existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
+          existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          existing.ageMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          return;
+        }
+      }
     }
 
     // 2. Strict monotonic priority-tiered eviction when at the 24-slot cap
@@ -1509,6 +1543,13 @@ export class BattleVfxDirector {
     const skillTier = ctx?.skillTier;
     const isAoe = ctx?.isAoe === true;
     const isDetonate = ctx?.isDetonate === true;
+    const safeShieldAbsorbed =
+      ctx?.shieldAbsorbed !== undefined &&
+      Number.isFinite(ctx.shieldAbsorbed) &&
+      ctx.shieldAbsorbed > 0
+        ? ctx.shieldAbsorbed
+        : 0;
+    const piercesShield = ctx?.piercesShield === true;
     const safeDelay =
       ctx?.delayMs !== undefined && Number.isFinite(ctx.delayMs)
         ? clamp(ctx.delayMs, 0, 800)
@@ -1529,6 +1570,17 @@ export class BattleVfxDirector {
           isAoe,
           isDetonate,
         );
+        this.triggerShieldImpactOverlay(
+          event,
+          sourcePos,
+          targetPos,
+          dir,
+          element,
+          rng,
+          safeDelay,
+          safeShieldAbsorbed,
+          piercesShield,
+        );
         break;
       case 'crit':
         this.triggerCrit(
@@ -1543,6 +1595,17 @@ export class BattleVfxDirector {
           isAoe,
           isDetonate,
         );
+        this.triggerShieldImpactOverlay(
+          event,
+          sourcePos,
+          targetPos,
+          dir,
+          element,
+          rng,
+          safeDelay,
+          safeShieldAbsorbed,
+          piercesShield,
+        );
         break;
       case 'miss':
         this.triggerMiss(event, targetPos, dir, rng, safeDelay);
@@ -1555,9 +1618,31 @@ export class BattleVfxDirector {
         break;
       case 'corrode_tick':
         this.triggerCorrodeTick(event, targetPos, rng, safeDelay);
+        this.triggerShieldImpactOverlay(
+          event,
+          sourcePos,
+          targetPos,
+          dir,
+          element,
+          rng,
+          safeDelay,
+          safeShieldAbsorbed,
+          false,
+        );
         break;
       case 'echo_discharge':
         this.triggerEchoDischarge(event, sourcePos, targetPos, dir, rng, safeDelay);
+        this.triggerShieldImpactOverlay(
+          event,
+          sourcePos,
+          targetPos,
+          dir,
+          element,
+          rng,
+          safeDelay,
+          safeShieldAbsorbed,
+          false,
+        );
         break;
       case 'ember_recoil':
         this.triggerEmberRecoil(event, targetPos, rng, safeDelay);
@@ -2636,6 +2721,150 @@ export class BattleVfxDirector {
       isBackRow: targetBackRow,
       suppressCoreFlare,
     });
+  }
+
+  /**
+   * R7: Spawns either a sheared-hexagon piercing lance (`shield_pierce`, takes precedence)
+   * when a shield-piercing skill bypasses an active shield, OR a crisp jade hexagonal
+   * deflection ripple + rebounding glancing sparks (`shield_absorb`) when an unbroken
+   * shield absorbs part/all of an attack.
+   */
+  private triggerShieldImpactOverlay(
+    event: BattleEventView,
+    sourcePos: Point2D,
+    targetPos: Point2D,
+    dir: Point2D,
+    element: ElementId | null,
+    rng: () => number,
+    delayMs: number,
+    shieldAbsorbed: number,
+    piercesShield: boolean,
+  ): void {
+    if (!piercesShield && shieldAbsorbed <= 0) {
+      return;
+    }
+    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const startAge = safeDelay > 0 ? -safeDelay : 0;
+    const targetBackRow = isBackRowX(targetPos.x);
+
+    if (piercesShield) {
+      const strikeAngle = Math.atan2(dir.y, dir.x);
+      const lanceScale = targetBackRow ? 0.84 : 1.0;
+      const elemColor = isValidElementId(element) ? ELEMENT_COLORS[element] : PALETTE.amberBright;
+      this.pushStageEffect({
+        kind: 'shield_pierce',
+        ageMs: startAge,
+        durationMs: 360,
+        freezeDuringHitstop: true,
+        x: targetPos.x,
+        y: targetPos.y,
+        sourceX: sourcePos.x,
+        sourceY: sourcePos.y,
+        auxX: dir.x,
+        auxY: dir.y,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.elWater,
+        angle: strikeAngle,
+        scale: lanceScale,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: event.targetId,
+        label: '',
+        isHeavy: true,
+        element,
+        isBackRow: targetBackRow,
+        suppressCoreFlare: true,
+      });
+
+      const sparkCount = this.resolveParticleBurstCount(4);
+      for (let i = 0; i < sparkCount; i += 1) {
+        const slot = this.acquireParticleSlot();
+        if (!slot) break;
+        const spread = (i % 2 === 0 ? 1 : -1) * (0.14 + rng() * 0.28);
+        const a = strikeAngle + spread;
+        const speed = (160 + rng() * 140) * lanceScale;
+        slot.kind = 'metal_gleam';
+        slot.ageMs = startAge;
+        slot.durationMs = 210 + Math.floor(rng() * 110);
+        slot.x = targetPos.x + dir.x * (16 * lanceScale);
+        slot.y = targetPos.y + dir.y * (16 * lanceScale);
+        slot.vx = Math.cos(a) * speed;
+        slot.vy = Math.sin(a) * speed;
+        slot.ay = 40;
+        slot.drag = 4.6;
+        slot.size = (3.0 + rng() * 2.0) * lanceScale;
+        slot.angle = a;
+        slot.spin = 0;
+        slot.color = i % 2 === 0 ? PALETTE.amberBright : elemColor;
+        slot.accentColor = PALETTE.inkDeep;
+        slot.alpha = 0.9;
+        slot.freezeDuringHitstop = true;
+        slot.suppressCoreFlare = true;
+      }
+      return;
+    }
+
+    const deflectAngle =
+      event.kind === 'corrode_tick'
+        ? targetPos.x > VIEWPORT.width * 0.5
+          ? Math.PI
+          : 0
+        : Math.atan2(-dir.y, -dir.x);
+    const absorbScale =
+      (targetBackRow ? 0.82 : 1.0) * clamp(0.88 + shieldAbsorbed * 0.012, 0.88, 1.18);
+    this.pushStageEffect({
+      kind: 'shield_absorb',
+      ageMs: startAge,
+      durationMs: 320,
+      freezeDuringHitstop: true,
+      x: targetPos.x,
+      y: targetPos.y,
+      sourceX: sourcePos.x,
+      sourceY: sourcePos.y,
+      auxX: -dir.x,
+      auxY: -dir.y,
+      color: PALETTE.elWater,
+      secondaryColor: PALETTE.jadeBright,
+      angle: deflectAngle,
+      scale: absorbScale,
+      seedPhase: rng() * Math.PI * 2,
+      bindChancePct: 0,
+      targetId: event.targetId,
+      label: '',
+      isHeavy: false,
+      element,
+      isBackRow: targetBackRow,
+      suppressCoreFlare: true,
+    });
+
+    const reboundCount = this.resolveParticleBurstCount(4);
+    const faceR = (targetBackRow ? 22 : 30) * absorbScale;
+    const faceCos = Math.cos(deflectAngle);
+    const faceSin = Math.sin(deflectAngle);
+    for (let i = 0; i < reboundCount; i += 1) {
+      const slot = this.acquireParticleSlot();
+      if (!slot) break;
+      const side = i % 2 === 0 ? 1 : -1;
+      const bounceAngle = deflectAngle + side * (0.48 + rng() * 0.52);
+      const speed = (135 + rng() * 115) * absorbScale;
+      slot.kind = 'shard';
+      slot.ageMs = startAge;
+      slot.durationMs = 190 + Math.floor(rng() * 100);
+      slot.x = targetPos.x + faceCos * faceR;
+      slot.y = targetPos.y + faceSin * faceR;
+      slot.vx = Math.cos(bounceAngle) * speed;
+      slot.vy = Math.sin(bounceAngle) * speed;
+      slot.ay = 60;
+      slot.drag = 5.0;
+      slot.size = (2.8 + rng() * 1.8) * absorbScale;
+      slot.angle = bounceAngle;
+      slot.spin = 0;
+      slot.color = i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright;
+      slot.accentColor = PALETTE.inkDeep;
+      slot.alpha = 0.88;
+      slot.freezeDuringHitstop = true;
+      slot.suppressCoreFlare = true;
+    }
   }
 
   private triggerHit(
@@ -6935,6 +7164,12 @@ export class BattleVfxDirector {
       case 'frost_ring':
         this.drawFrostRing(ctx, effect);
         break;
+      case 'shield_absorb':
+        this.drawShieldAbsorb(ctx, effect);
+        break;
+      case 'shield_pierce':
+        this.drawShieldPierce(ctx, effect);
+        break;
       case 'weakness_glyph':
         this.drawWeaknessGlyph(ctx, effect);
         break;
@@ -7618,6 +7853,157 @@ export class BattleVfxDirector {
       ctx.lineTo(slide, ly);
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  private drawShieldAbsorb(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const rm = this.reducedMotion;
+    const rs = !rm && this.isReducedStimulus();
+    const alphaScale = rm ? 0.52 : rs ? 0.72 : 1;
+    const rawAlpha = t < 0.16 ? 0.45 + 0.55 * (t / 0.16) : 1 - easeInOutQuad((t - 0.16) / 0.84);
+    const alpha = rawAlpha * alphaScale;
+    if (alpha <= 0.01) return;
+
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxHexR = backRow ? 46 : 64;
+    const s = effect.scale;
+    const e = rm || rs ? 0.48 : easeOutCubic(t);
+    const hexR = Math.min(maxHexR, (30 + 22 * e) * s);
+    const arcR = Math.min(maxHexR + 6, (34 + 18 * e) * s);
+
+    ctx.save();
+    ctx.translate(effect.x, effect.y);
+
+    // 1. Concentric hexagonal jade shield ripple (flat-top hex matching statusAura shield)
+    ctx.beginPath();
+    for (let v = 0; v < 6; v += 1) {
+      const a = (v / 6) * Math.PI * 2;
+      const vx = Math.cos(a) * hexR;
+      const vy = Math.sin(a) * hexR * 0.88;
+      if (v === 0) {
+        ctx.moveTo(vx, vy);
+      } else {
+        ctx.lineTo(vx, vy);
+      }
+    }
+    ctx.closePath();
+    if (!rm && !rs) {
+      ctx.fillStyle = withAlpha(effect.color, alpha * 0.08);
+      ctx.fill();
+    }
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.86);
+    ctx.lineWidth = Math.max(1.1, (rm ? 1.5 : 2.2) * (1 - t * 0.45));
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // 2. Directional facing deflection shield arc & rebounding chevron ticks toward attacker
+    ctx.rotate(effect.angle);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, arcR, -0.92, 0.92);
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.94);
+    ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 3.2) * (1 - t * 0.45));
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, arcR * 0.84, -0.68, 0.68);
+    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.78);
+    ctx.lineWidth = Math.max(1.0, (rm ? 1.2 : 1.8) * (1 - t * 0.4));
+    ctx.stroke();
+
+    if (!rm) {
+      const tickBaseR = arcR * 0.94;
+      const tickOutR = arcR + (rs ? 6 : 5 + 9 * e);
+      for (let sideIdx = 0; sideIdx < SIGN_PAIR.length; sideIdx += 1) {
+        const sign = SIGN_PAIR[sideIdx]!;
+        const ta = sign * 0.56;
+        const cA = Math.cos(ta);
+        const sA = Math.sin(ta);
+        ctx.beginPath();
+        ctx.moveTo(cA * tickBaseR, sA * tickBaseR);
+        ctx.lineTo(cA * tickOutR, sA * tickOutR);
+        ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.72);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawShieldPierce(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const rm = this.reducedMotion;
+    const rs = !rm && this.isReducedStimulus();
+    const alphaScale = rm ? 0.54 : rs ? 0.72 : 1;
+    const rawAlpha = t < 0.14 ? 0.5 + 0.5 * (t / 0.14) : 1 - easeInOutQuad((t - 0.14) / 0.86);
+    const alpha = rawAlpha * alphaScale;
+    if (alpha <= 0.01) return;
+
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxHexR = backRow ? 42 : 58;
+    const s = effect.scale;
+    const e = rm || rs ? 0.5 : easeOutCubic(t);
+    const hexR = Math.min(maxHexR, 34 * s);
+    const splitGap = (rm || rs ? 5 : 4 + 14 * e) * s;
+    const lanceHalf = Math.min(backRow ? 54 : 78, (44 + 24 * e) * s);
+
+    ctx.save();
+    ctx.translate(effect.x, effect.y);
+    ctx.rotate(effect.angle);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'miter';
+
+    // 1. Bisected jade hexagonal barrier halves parting perpendicular to the piercing lance
+    for (let sideIdx = 0; sideIdx < SIGN_PAIR.length; sideIdx += 1) {
+      const sign = SIGN_PAIR[sideIdx]!;
+      const yShift = sign * splitGap;
+      ctx.beginPath();
+      ctx.moveTo(-hexR, yShift);
+      ctx.lineTo(-hexR * 0.5, yShift + sign * hexR * 0.84);
+      ctx.lineTo(hexR * 0.5, yShift + sign * hexR * 0.84);
+      ctx.lineTo(hexR, yShift);
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.84);
+      ctx.lineWidth = Math.max(1.2, (rm ? 1.5 : 2.2) * (1 - t * 0.4));
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-hexR * 0.78, yShift);
+      ctx.lineTo(-hexR * 0.38, yShift + sign * hexR * 0.64);
+      ctx.lineTo(hexR * 0.38, yShift + sign * hexR * 0.64);
+      ctx.lineTo(hexR * 0.78, yShift);
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.56);
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+
+    // 2. Razor-sharp amber-gold piercing lance cleanly slicing through the split gap
+    ctx.beginPath();
+    ctx.moveTo(-lanceHalf * 0.92, 0);
+    ctx.lineTo(lanceHalf, 0);
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.96);
+    ctx.lineWidth = Math.max(1.4, (rm ? 2.0 : 3.4) * (1 - t * 0.45));
+    ctx.stroke();
+
+    // Entry notch + exit spearhead (stroke-only in reducedMotion, zero #FFF6DF/#FFFFFF)
+    const tipX = lanceHalf;
+    const tipBack = lanceHalf - 12 * s;
+    const tipWing = 5.5 * s;
+    ctx.beginPath();
+    ctx.moveTo(tipX, 0);
+    ctx.lineTo(tipBack, -tipWing);
+    ctx.lineTo(tipBack + 3 * s, 0);
+    ctx.lineTo(tipBack, tipWing);
+    ctx.closePath();
+    if (!rm) {
+      ctx.fillStyle = withAlpha(effect.color, alpha * (rs ? 0.5 : 0.82));
+      ctx.fill();
+    }
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.92);
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
     ctx.restore();
   }
 

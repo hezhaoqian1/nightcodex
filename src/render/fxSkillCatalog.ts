@@ -100,6 +100,29 @@ export function buildSkillVfxCatalog(
 }
 
 /**
+ * Resolves the numeric `SimEvent` array index for a `liveAdapter`-projected
+ * `BattleEventView.id` (`sim_${tick}_${index}`). Returns `-1` safely for non-sim IDs,
+ * malformed inputs, or out-of-bounds indices.
+ */
+export function resolveSimEventIndex(
+  battleEventId: string,
+  lastEvents: readonly SimEvent[],
+): number {
+  if (typeof battleEventId !== 'string' || !Array.isArray(lastEvents) || lastEvents.length === 0) {
+    return -1;
+  }
+  const match = SIM_BATTLE_EVENT_ID_RE.exec(battleEventId);
+  if (match === null || match[1] === undefined) {
+    return -1;
+  }
+  const index = Number.parseInt(match[1], 10);
+  if (!Number.isSafeInteger(index) || index < 0 || index >= lastEvents.length) {
+    return -1;
+  }
+  return index;
+}
+
+/**
  * Resolves the originating `skillId` for a `liveAdapter`-projected `BattleEventView.id`
  * (`sim_${tick}_${index}`) by inspecting `lastEvents[index]`.
  * Returns `null` safely for non-sim IDs, out-of-bounds indices, or non-attack events.
@@ -107,16 +130,18 @@ export function buildSkillVfxCatalog(
 export function resolveSimEventSkillId(
   battleEventId: string,
   lastEvents: readonly SimEvent[],
+  preResolvedIndex?: number,
 ): string | null {
-  if (typeof battleEventId !== 'string' || !Array.isArray(lastEvents) || lastEvents.length === 0) {
-    return null;
-  }
-  const match = SIM_BATTLE_EVENT_ID_RE.exec(battleEventId);
-  if (match === null || match[1] === undefined) {
-    return null;
-  }
-  const index = Number.parseInt(match[1], 10);
-  if (!Number.isSafeInteger(index) || index < 0 || index >= lastEvents.length) {
+  const index =
+    preResolvedIndex !== undefined
+      ? Number.isSafeInteger(preResolvedIndex) &&
+        Array.isArray(lastEvents) &&
+        preResolvedIndex >= 0 &&
+        preResolvedIndex < lastEvents.length
+        ? preResolvedIndex
+        : -1
+      : resolveSimEventIndex(battleEventId, lastEvents);
+  if (index < 0) {
     return null;
   }
   const ev = lastEvents[index];
@@ -131,4 +156,39 @@ export function resolveSimEventSkillId(
     return trimmed.length > 0 ? trimmed : null;
   }
   return null;
+}
+
+/**
+ * Resolves the positive integer `blockedByShield` absorbed by a defender's shield
+ * for a `liveAdapter`-projected `BattleEventView.id` (`sim_${tick}_${index}`).
+ * Returns `0` safely for non-sim IDs, out-of-bounds indices, or non-damage events.
+ */
+export function resolveSimEventBlockedByShield(
+  battleEventId: string,
+  lastEvents: readonly SimEvent[],
+  preResolvedIndex?: number,
+): number {
+  const index =
+    preResolvedIndex !== undefined
+      ? Number.isSafeInteger(preResolvedIndex) &&
+        Array.isArray(lastEvents) &&
+        preResolvedIndex >= 0 &&
+        preResolvedIndex < lastEvents.length
+        ? preResolvedIndex
+        : -1
+      : resolveSimEventIndex(battleEventId, lastEvents);
+  if (index < 0) {
+    return 0;
+  }
+  const ev = lastEvents[index];
+  if (ev === undefined || ev === null || typeof ev !== 'object') {
+    return 0;
+  }
+  if (ev.type === 'attack_resolved' || ev.type === 'status_damage') {
+    const blocked = ev.blockedByShield;
+    if (typeof blocked === 'number' && Number.isFinite(blocked) && blocked > 0) {
+      return Math.floor(blocked);
+    }
+  }
+  return 0;
 }
