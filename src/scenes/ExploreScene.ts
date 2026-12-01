@@ -452,6 +452,10 @@ const MAX_TRAIL_POINTS = 6;
 const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
 const MAX_DELTA_SEC = 0.05;
 const BATTLE_BACK_SPRITE_SIZE = 84;
+const ENCOUNTER_FLOOR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
+const BATTLE_ARRIVE_BANNER_SCALE = 0.88;
+const BATTLE_ARRIVE_BANNER_PEAK_SCALE = 1.18;
+const BATTLE_ARRIVE_BANNER_HALF_HEIGHT = 42;
 const RELIC_TOAST_DURATION_SEC = 5.0;
 const HOLD_MOVE_INTERVAL_SEC = 0.14;
 const PLAYER_STEP_GLIDE_SEC = 0.14;
@@ -830,6 +834,8 @@ function clamp(value: number, min: number, max: number): number {
 export interface BattleArriveBannerLayout {
   readonly boxLeft: number;
   readonly boxWidth: number;
+  readonly directorWidth: number;
+  readonly scale: number;
   readonly centerX: number;
   readonly centerY: number;
   readonly translateX: number;
@@ -847,32 +853,67 @@ function buildBattleArriveBannerLayout(
   const plate = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
   const rail = BATTLE_FIXED_ANCHORS.turnOrderRail;
   const plateLeft = plate.cx - plate.width * 0.5;
-  const rightLimit = Math.min(safeW - VIEWPORT.safePadding, plateLeft - 10);
-  const leftLimit = Math.max(VIEWPORT.safePadding, 212);
-  const boxWidth = Math.max(240, rightLimit - leftLimit);
+  // Position Round-1 / Boss-Entry arrive banner in the open upper-left sky clear of all 5 zones:
+  // 1) Top whisper bar (Y <= 84) & turnOrderRail (Y = 68±19 -> bottom 87, floor > 96)
+  // 2) [2] back-ally sprite top (allyBack.y=222, visual hull top ~185 / head Y>=190)
+  // 3) allyFront Round-1 on_enter floater column (X = 385..465, Y = 100..210)
+  // 4) foePrimaryPlate (X = 646..914, Y = 104..194)
+  // 5) Viewport safePadding (16px)
+  const allyFrontFloaterLeft = BATTLE_STAGE_SLOTS.allyFront.x - 45;
+  const rightLimit = Math.min(
+    safeW - VIEWPORT.safePadding,
+    plateLeft - 10,
+    allyFrontFloaterLeft - 7,
+  );
+  const leftLimit = VIEWPORT.safePadding + 2;
+  const boxWidth = Math.max(220, rightLimit - leftLimit);
   const boxLeft = Math.max(VIEWPORT.safePadding, rightLimit - boxWidth);
   const centerX = boxLeft + boxWidth * 0.5;
-  // Lift Round-1 / Boss-Entry banner into open upper stage sky:
-  // strictly below turnOrderRail (Y=68±19 -> safe floor 96), strictly above front sprites (Y=248),
-  // and strictly left of foePrimaryPlate (X=646..914, Y=104..194).
-  const minCenterY = Math.max(rail.y + 80, 148);
-  const maxCenterY = Math.min(
-    BATTLE_STAGE_SLOTS.foeFront.y - 164,
-    safeH - VIEWPORT.safePadding - 42,
+
+  const scale = BATTLE_ARRIVE_BANNER_SCALE;
+  const directorWidth = boxWidth / scale;
+  const peakHalfH =
+    BATTLE_ARRIVE_BANNER_HALF_HEIGHT * BATTLE_ARRIVE_BANNER_PEAK_SCALE * scale;
+  const topFloor = Math.max(rail.y + 28, 96);
+  const backAllyVisualTop = BATTLE_STAGE_SLOTS.allyBack.y - BATTLE_BACK_SPRITE_SIZE * 0.44;
+  const bottomCeiling = Math.min(
+    backAllyVisualTop,
+    186,
+    BATTLE_STAGE_SLOTS.allyFront.y - SPRITE_SIZES.portrait * 0.5 - 8,
   );
-  const centerY = minCenterY <= maxCenterY ? minCenterY : Math.round(safeH * 0.205);
+  const minCenterY = Math.ceil(topFloor + peakHalfH);
+  const maxCenterY = Math.min(
+    Math.floor(bottomCeiling - peakHalfH),
+    safeH - VIEWPORT.safePadding - BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+  );
+  const centerY =
+    minCenterY <= maxCenterY
+      ? minCenterY
+      : clamp(
+          Math.round((topFloor + bottomCeiling) * 0.5),
+          VIEWPORT.safePadding + BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+          Math.max(
+            VIEWPORT.safePadding + BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+            safeH - VIEWPORT.safePadding - BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+          ),
+        );
   const rawDirectorCy = clamp(
     safeH * 0.42,
-    VIEWPORT.safePadding + 42,
-    Math.max(VIEWPORT.safePadding + 42, safeH - VIEWPORT.safePadding - 42),
+    VIEWPORT.safePadding + BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+    Math.max(
+      VIEWPORT.safePadding + BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+      safeH - VIEWPORT.safePadding - BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+    ),
   );
   return {
     boxLeft,
     boxWidth,
+    directorWidth,
+    scale,
     centerX,
     centerY,
     translateX: boxLeft,
-    translateY: centerY - rawDirectorCy,
+    translateY: centerY - rawDirectorCy * scale,
   };
 }
 
@@ -890,7 +931,7 @@ export function computeBattleArriveBannerLayout(
   return buildBattleArriveBannerLayout(viewportWidth, viewportHeight);
 }
 
-function projectFallbackBattleRewardOffer(state: RunState | null): ShrineOfferView | null {
+export function projectFallbackBattleRewardOffer(state: RunState | null): ShrineOfferView | null {
   if (state === null || state.phase !== 'explore') {
     return null;
   }
@@ -928,7 +969,8 @@ function projectFallbackBattleRewardOffer(state: RunState | null): ShrineOfferVi
     return null;
   }
   return {
-    shrineId: `battle_reward:${offer.source}:${encounterId}`,
+    shrineId: `battle_reward:${encounterId}`,
+    source: offer.source === 'boss' ? 'boss' : 'elite',
     options,
   };
 }
@@ -3560,8 +3602,8 @@ export class ExploreScene extends Phaser.Scene {
           starterNewlyBound > 0 ? `，含首发首次入谱 ${starterNewlyBound} 种` : '';
         const bullet0 =
           effectiveNewlyBound > 0
-            ? `兽谱进度永久继承：${syncedPrev}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种${starterPart}，${isVictoryOutcome ? '跨局永久留存' : '战败不重置'}）`
-            : `兽谱进度永久保留：当前 ${boundCount}/${totalSpecies} 种，重开直接继承全部已录档案`;
+            ? `兽谱进度永久继承：已结契 ${syncedPrev}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种${starterPart}，${isVictoryOutcome ? '跨局永久留存' : '战败不重置'}）`
+            : `兽谱进度永久保留：已结契 ${boundCount}/${totalSpecies} 种，重开直接继承全部已录档案`;
         const nextStepTenths = bpToTenths(
           Math.min(1000, Math.floor(((boundCount + 1) * 1000) / simTotal)),
         );
@@ -6264,7 +6306,10 @@ export class ExploreScene extends Phaser.Scene {
           ctx.save();
           try {
             ctx.translate(bannerLayout.translateX, bannerLayout.translateY);
-            this.battleEntrance.drawOverlay(ctx, bannerLayout.boxWidth, h);
+            if (bannerLayout.scale !== 1) {
+              ctx.scale(bannerLayout.scale, bannerLayout.scale);
+            }
+            this.battleEntrance.drawOverlay(ctx, bannerLayout.directorWidth, h);
           } finally {
             ctx.restore();
           }
@@ -7657,6 +7702,13 @@ export class ExploreScene extends Phaser.Scene {
       ctx.beginPath();
       ctx.arc(cx, cy, tileSize * 0.44, 0, Math.PI * 2);
       ctx.fill();
+
+      // Dark-ink backing stroke lifts Protanopia/Deuteranopia floor-ring contrast over lit tiles
+      ctx.strokeStyle = ENCOUNTER_FLOOR_RING_INK_BACKING;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(cx, cy, tileSize * 0.42, 0, Math.PI * 2);
+      ctx.stroke();
 
       ctx.strokeStyle = withAlpha(
         tier === 'boss' ? PALETTE.amberBright : PALETTE.foeOchre,
