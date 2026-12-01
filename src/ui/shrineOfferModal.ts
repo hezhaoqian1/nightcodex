@@ -28,6 +28,32 @@ const RELIC_CATEGORY_LABELS: Readonly<Record<RelicCategory, string>> = {
   pact: '结契遗物',
 };
 
+type ShrineOfferSource = 'shrine' | 'elite' | 'boss';
+
+interface ShrineOfferHeaderCopy {
+  readonly badge: string;
+  readonly title: string;
+  readonly subtitle: string;
+}
+
+const OFFER_HEADER_COPY: Readonly<Record<ShrineOfferSource, ShrineOfferHeaderCopy>> = {
+  shrine: {
+    badge: '祭坛启封 · 择一留用',
+    title: '古坛择遗',
+    subtitle: '每件遗物皆含增益与代价，择一纳入行囊，或直接跳过以保稳妥。',
+  },
+  elite: {
+    badge: '精锐战利 · 择一留用',
+    title: '精锐战利择遗',
+    subtitle: '击败精锐异兽所得遗物，择一纳入行囊或跳过以保稳妥。',
+  },
+  boss: {
+    badge: '镇守战利 · 择一留用',
+    title: '镇守秘藏择遗',
+    subtitle: '踏破层中镇守所得秘宝，择一纳入行囊或跳过以保稳妥。',
+  },
+};
+
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 
@@ -349,8 +375,13 @@ export function mountShrineOfferModal(
       return;
     }
 
+    const rawSource =
+      (offer as { readonly source?: 'shrine' | 'elite' | 'boss' }).source ?? 'shrine';
+    const source: ShrineOfferSource =
+      rawSource === 'elite' || rawSource === 'boss' ? rawSource : 'shrine';
+
     const optionCount = Math.min(3, offer.options.length);
-    let signature = `${offer.shrineId}${SIG_RECORD}${optionCount}`;
+    let signature = `${offer.shrineId}${SIG_FIELD}${source}${SIG_RECORD}${optionCount}`;
     for (let i = 0; i < optionCount; i += 1) {
       const opt = offer.options[i];
       if (opt === undefined) {
@@ -379,7 +410,11 @@ export function mountShrineOfferModal(
     );
     const hadFocusOnSkip = activeBeforeRender === skipBtn;
 
-    titleEl.textContent = '古坛择遗';
+    const headerCopy = OFFER_HEADER_COPY[source];
+    badge.textContent = headerCopy.badge;
+    titleEl.textContent = headerCopy.title;
+    subtitleEl.textContent = headerCopy.subtitle;
+    dialog.dataset.offerSource = source;
     cardsRow.dataset.count = String(optionCount);
 
     clearCardListeners();

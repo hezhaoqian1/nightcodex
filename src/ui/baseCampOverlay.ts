@@ -827,10 +827,14 @@ export function mountBaseCampOverlay(
         return;
       }
       availabilityFilter = val;
+      if (typeof rosterGridEl.scrollTop === 'number') {
+        rosterGridEl.scrollTop = 0;
+      }
       syncFilterChipStates();
       if (currentView !== null) {
         renderRoster(currentView, currentIsPreview);
       }
+      queueRosterScrollCue();
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -857,10 +861,14 @@ export function mountBaseCampOverlay(
         return;
       }
       clanFilter = opt.value;
+      if (typeof rosterGridEl.scrollTop === 'number') {
+        rosterGridEl.scrollTop = 0;
+      }
       syncFilterChipStates();
       if (currentView !== null) {
         renderRoster(currentView, currentIsPreview);
       }
+      queueRosterScrollCue();
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -875,14 +883,89 @@ export function mountBaseCampOverlay(
   rosterGridEl.setAttribute('role', 'region');
   rosterGridEl.setAttribute('aria-label', '夜兽列表');
 
+  const rosterScrollCueEl = createEl('div', 'nc-basecamp-roster-scroll-cue', '↓ 下滑查看更多夜兽');
+  rosterScrollCueEl.setAttribute('aria-hidden', 'true');
+  rosterScrollCueEl.hidden = true;
+
   rosterCol.appendChild(rosterHead);
   rosterCol.appendChild(filterBar);
   rosterCol.appendChild(rosterGridEl);
+  rosterCol.appendChild(rosterScrollCueEl);
 
   body.appendChild(squadCol);
   body.appendChild(rosterCol);
   shell.appendChild(body);
   backdrop.appendChild(shell);
+
+  let rosterScrollRafId: number | null = null;
+  let lastRosterHasMoreBelow = false;
+
+  function cancelRosterScrollRaf(): void {
+    if (rosterScrollRafId !== null) {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rosterScrollRafId);
+      }
+      rosterScrollRafId = null;
+    }
+  }
+
+  function setRosterHasMoreBelow(hasMoreBelow: boolean): void {
+    lastRosterHasMoreBelow = hasMoreBelow;
+    rosterScrollCueEl.hidden = !hasMoreBelow;
+  }
+
+  function syncRosterScrollCue(): void {
+    if (destroyed || !openState) {
+      if (lastRosterHasMoreBelow || !rosterScrollCueEl.hidden) {
+        setRosterHasMoreBelow(false);
+      }
+      return;
+    }
+    const scrollHeight = rosterGridEl.scrollHeight;
+    const clientHeight = rosterGridEl.clientHeight;
+    const scrollTop = rosterGridEl.scrollTop;
+    const hasMoreBelow =
+      Number.isFinite(scrollHeight) &&
+      Number.isFinite(clientHeight) &&
+      Number.isFinite(scrollTop) &&
+      scrollHeight > clientHeight + 4 &&
+      scrollTop + clientHeight < scrollHeight - 4;
+    if (hasMoreBelow !== lastRosterHasMoreBelow || rosterScrollCueEl.hidden === hasMoreBelow) {
+      setRosterHasMoreBelow(hasMoreBelow);
+    }
+  }
+
+  function queueRosterScrollCue(): void {
+    if (destroyed || !openState) {
+      return;
+    }
+    syncRosterScrollCue();
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      rosterScrollRafId === null
+    ) {
+      let completedSync = false;
+      const id = window.requestAnimationFrame(() => {
+        completedSync = true;
+        rosterScrollRafId = null;
+        syncRosterScrollCue();
+      });
+      if (!completedSync) {
+        rosterScrollRafId = id;
+      }
+    }
+  }
+
+  const onRosterScroll = (): void => {
+    syncRosterScrollCue();
+  };
+
+  const onWindowResize = (): void => {
+    queueRosterScrollCue();
+  };
+
+  rosterGridEl.addEventListener('scroll', onRosterScroll);
 
   // =========================================================================
   // Static Button Handlers
@@ -1907,6 +1990,7 @@ export function mountBaseCampOverlay(
         );
       }
       reconcileChildren(rosterGridEl, [emptyRosterEl]);
+      queueRosterScrollCue();
       return;
     }
 
@@ -2052,6 +2136,7 @@ export function mountBaseCampOverlay(
     }
 
     reconcileChildren(rosterGridEl, desiredNodes);
+    queueRosterScrollCue();
   }
 
   // =========================================================================
@@ -2203,6 +2288,7 @@ export function mountBaseCampOverlay(
     typeof window !== 'undefined' && typeof window.addEventListener === 'function';
   if (hasWindowListeners) {
     window.addEventListener('keydown', onWindowKeyDown, true);
+    window.addEventListener('resize', onWindowResize);
   }
 
   container.appendChild(backdrop);
@@ -2236,6 +2322,8 @@ export function mountBaseCampOverlay(
       loadoutSectionEl.hidden = true;
       clearRosterCardCache();
       clearElementChildren(rosterGridEl);
+      cancelRosterScrollRaf();
+      setRosterHasMoreBelow(false);
       return;
     }
 
@@ -2310,6 +2398,7 @@ export function mountBaseCampOverlay(
     renderSquad(view, isPreview);
     renderLoadout(view, isPreview);
     renderRoster(view, isPreview);
+    queueRosterScrollCue();
 
     if (!wasOpen && openState) {
       if (!startBtn.disabled) {
@@ -2370,7 +2459,11 @@ export function mountBaseCampOverlay(
       typeof window.removeEventListener === 'function'
     ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
+      window.removeEventListener('resize', onWindowResize);
     }
+    cancelRosterScrollRaf();
+    setRosterHasMoreBelow(false);
+    rosterGridEl.removeEventListener('scroll', onRosterScroll);
     codexBtn.removeEventListener('click', onCodexClick);
     startBtn.removeEventListener('click', onStartClick);
     resetBtn.removeEventListener('click', onResetClick);

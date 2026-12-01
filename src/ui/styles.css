@@ -188,7 +188,8 @@
 .nc-vault-leave-btn:focus-visible,
 .nc-starter-card:focus-visible,
 .nc-basecamp-loadout-chip:focus-visible,
-.nc-pact-replace-slot:focus-visible {
+.nc-pact-replace-slot:focus-visible,
+.nc-pact-replace-codex-btn:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: 2px;
 }
@@ -2966,6 +2967,7 @@
 [data-nc-motion="reduced"] .nc-pact-replace-slot:hover:not(:disabled),
 [data-nc-motion="reduced"] .nc-pact-replace-slot:focus-visible:not(:disabled),
 [data-nc-motion="reduced"] .nc-pact-replace-slot:active:not(:disabled),
+[data-nc-motion="reduced"] .nc-pact-replace-codex-btn:active:not(:disabled),
 .nc-hud--reduced-motion .nc-btn:active:not(:disabled),
 .nc-hud--reduced-motion .nc-relic-slot:active,
 .nc-motion--reduced .nc-btn:active:not(:disabled),
@@ -2983,7 +2985,8 @@
 .nc-motion--reduced .nc-vault-leave-btn:active,
 .nc-motion--reduced .nc-pact-replace-slot:hover:not(:disabled),
 .nc-motion--reduced .nc-pact-replace-slot:focus-visible:not(:disabled),
-.nc-motion--reduced .nc-pact-replace-slot:active:not(:disabled) {
+.nc-motion--reduced .nc-pact-replace-slot:active:not(:disabled),
+.nc-motion--reduced .nc-pact-replace-codex-btn:active:not(:disabled) {
   transform: none !important;
 }
 
@@ -3046,7 +3049,8 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-leave-btn:active,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:hover:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:focus-visible:not(:disabled),
-  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:active:not(:disabled) {
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-codex-btn:active:not(:disabled) {
     transform: none !important;
   }
 }
@@ -4196,6 +4200,9 @@
   appearance: none;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
   gap: 10px;
   padding: 14px 15px 12px;
   text-align: left;
@@ -4307,6 +4314,7 @@
 
 .nc-vault-upside {
   margin: 0;
+  width: 100%;
   padding: 7px 9px;
   border-radius: var(--nc-radius);
   background: rgba(35, 78, 82, 0.34);
@@ -4318,6 +4326,9 @@
 
 .nc-vault-downside {
   margin: 0;
+  margin-bottom: auto;
+  width: 100%;
+  flex: 1 0 auto;
   padding: 7px 9px;
   border-radius: var(--nc-radius);
   background: rgba(42, 20, 28, 0.42);
@@ -4333,6 +4344,8 @@
 
 .nc-vault-cta {
   margin-top: auto;
+  width: 100%;
+  flex-shrink: 0;
   padding-top: 8px;
   border-top: 1px solid var(--nc-border-subtle);
   text-align: center;
@@ -5473,22 +5486,68 @@
 
 .nc-pact-replace-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
-  padding-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid var(--nc-border-subtle);
 }
 
 .nc-pact-replace-hint {
+  flex: 1 1 220px;
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-muted);
+  line-height: 1.35;
+}
+
+.nc-pact-replace-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.nc-pact-replace-codex-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 5px 14px;
+  border-radius: var(--nc-radius);
+  background: rgba(35, 78, 82, 0.56);
+  border: 1px solid var(--nc-jade-bright);
+  color: var(--nc-text-primary);
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-sm);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nc-pact-replace-codex-btn:hover:not(:disabled) {
+  background: rgba(35, 78, 82, 0.72);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-primary);
+  box-shadow: inset 0 0 0 1px rgba(122, 212, 200, 0.42);
+}
+
+.nc-pact-replace-codex-btn:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+}
+
+.nc-pact-replace-codex-btn:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .nc-pact-replace-cancel {
   min-height: 34px;
   padding: 5px 14px;
+  white-space: nowrap;
 }
 
 @media (max-width: 780px) {
@@ -5671,6 +5730,22 @@
   .nc-pact-replace-slot {
     padding: 8px 9px;
     gap: 6px;
+  }
+
+  .nc-pact-replace-footer {
+    gap: 6px 8px;
+    padding-top: 6px;
+  }
+
+  .nc-pact-replace-actions {
+    gap: 6px;
+  }
+
+  .nc-pact-replace-codex-btn,
+  .nc-pact-replace-cancel {
+    min-height: 30px;
+    padding: 4px 11px;
+    font-size: var(--nc-fs-xs);
   }
 
   .nc-vault-backdrop {
@@ -6927,6 +7002,24 @@
   scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
 }
 
+.nc-basecamp-roster-scroll-cue {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 14px;
+  background: var(--nc-bg-indigo);
+  border-top: 1px solid var(--nc-border-subtle);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  pointer-events: none;
+  user-select: none;
+}
+
 .nc-basecamp-empty {
   grid-column: 1 / -1;
   padding: 28px 16px;
@@ -7539,6 +7632,11 @@
     gap: 7px;
   }
 
+  .nc-basecamp-roster-scroll-cue {
+    height: 22px;
+    padding: 0 10px;
+  }
+
   .nc-starter-card {
     padding: 7px 8px;
     gap: 5px;
@@ -7567,6 +7665,10 @@
 
   .nc-basecamp-roster-grid {
     overflow-y: visible;
+  }
+
+  .nc-basecamp-roster-scroll-cue {
+    display: none;
   }
 }
 
