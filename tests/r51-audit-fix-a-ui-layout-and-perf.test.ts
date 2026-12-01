@@ -837,7 +837,7 @@ describe('R51-Fix-A Finding 3.1 [P1]: Pact Replace .nc-pact-replace-actions wrap
 
     // Concise 1-line 1280x720 footer hint
     expect(hint.textContent).toBe(
-      '提示：出战存活之兽不可替换；按 [0] 仅入谱不换阵，按数字键立即结契。',
+      '提示：出战存活兽不可换；按 [0] 仅入谱不换阵，按数字键立即结契。',
     );
     expect(findForbiddenTerm(hint.textContent)).toBeNull();
 

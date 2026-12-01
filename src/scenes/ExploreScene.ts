@@ -125,6 +125,8 @@ import {
 import {
   createRun,
   step,
+  type AltarChoice,
+  type AltarNode,
   type CodexSnapshot,
   type Direction,
   type DungeonFloor,
@@ -171,6 +173,10 @@ import {
   mountVaultOfferModal,
   type VaultOfferModalController,
 } from '../ui/vaultOfferModal';
+import {
+  mountAltarOfferModal,
+  type AltarOfferModalController,
+} from '../ui/altarOfferModal';
 import {
   createLiveViewModelSource,
   projectSimBattleEvents,
@@ -551,6 +557,19 @@ const TRAP_BURST_DURATION_SEC = 0.42;
 const TRAP_BURST_REDUCED_DURATION_SEC = 0.24;
 const TIDE_SURGE_BURST_DURATION_SEC = 0.46;
 const TIDE_SURGE_BURST_REDUCED_DURATION_SEC = 0.24;
+const ALTAR_BURST_DURATION_SEC = 0.5;
+const ALTAR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
+const ALTAR_RING_EXPLORED_STROKE = withAlpha(PALETTE.weaknessViolet, 0.78);
+const ALTAR_RING_INNER_AMBER_VIS = withAlpha(PALETTE.amberBright, 0.84);
+const ALTAR_RING_INNER_AMBER_EXP = withAlpha(PALETTE.amberPrimary, 0.78);
+const ALTAR_SPENT_DIM_FILL_VIS = withAlpha(PALETTE.inkDeep, 0.58);
+const ALTAR_SPENT_DIM_FILL_EXP = withAlpha(PALETTE.inkDeep, 0.48);
+const ALTAR_SPENT_RING_VIS = withAlpha(PALETTE.textMuted, 0.84);
+const ALTAR_SPENT_RING_EXP = withAlpha(PALETTE.textMuted, 0.76);
+const ALTAR_SPENT_PIP_INK = withAlpha(PALETTE.inkDeep, 0.88);
+const ALTAR_SPENT_PIP_VIS = withAlpha(PALETTE.textMuted, 0.88);
+const ALTAR_SPENT_PIP_EXP = withAlpha(PALETTE.textMuted, 0.8);
+const ALTAR_PROMPT_PILL_BG = withAlpha(PALETTE.bgAbyss, 0.94);
 const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy: number }>> = {
   up: { dx: 0, dy: -1 },
   down: { dx: 0, dy: 1 },
@@ -563,6 +582,7 @@ const DASH_RETICLE_WIDE: number[] = [6, 4];
 const DASH_STAIRS_LOCKED: number[] = [5, 3];
 const DASH_SANCTUARY_SPENT: number[] = [4, 3];
 const DASH_VAULT_OPENED: number[] = [3, 3];
+const DASH_ALTAR_SPENT: number[] = [4, 3];
 const DASH_WARMUP: number[] = [5, 4];
 const DASH_EMPTY: number[] = [];
 const STATUS_GLYPH_WEAKNESS_OPTS: EmblemOptions = { color: PALETTE.weaknessViolet };
@@ -696,6 +716,24 @@ export function parseBattleRewardModeQuery(search: string): boolean {
   const params = new URLSearchParams(rawQuery);
   for (const [key, value] of params.entries()) {
     if (key.toLowerCase() === 'battlereward') {
+      const normalized = value.trim().toLowerCase();
+      return normalized === '1' || normalized === 'true';
+    }
+  }
+  return false;
+}
+
+export function parseAltarModeQuery(search: string): boolean {
+  if (typeof search !== 'string' || search.length === 0) {
+    return false;
+  }
+  const withoutHash = search.split('#', 1)[0] ?? '';
+  const queryIndex = withoutHash.indexOf('?');
+  const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
+  const params = new URLSearchParams(rawQuery);
+  for (const [key, value] of params.entries()) {
+    const lowerKey = key.toLowerCase();
+    if (lowerKey === 'altar' || lowerKey === 'altarmode') {
       const normalized = value.trim().toLowerCase();
       return normalized === '1' || normalized === 'true';
     }
@@ -1738,6 +1776,12 @@ export class ExploreScene extends Phaser.Scene {
     elapsedSec: number;
     durationSec: number;
   } | null = null;
+  private altarBurst: {
+    x: number;
+    y: number;
+    elapsedSec: number;
+    durationSec: number;
+  } | null = null;
   private readonly encounterGlides = new Map<
     string,
     {
@@ -1783,6 +1827,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly trapModeEnabled: boolean;
   private readonly floorThemeModeEnabled: boolean;
   private readonly battleRewardModeEnabled: boolean;
+  private readonly altarModeEnabled: boolean;
   private readonly bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
   private preRunBestFloor: number | null = null;
@@ -1800,6 +1845,7 @@ export class ExploreScene extends Phaser.Scene {
   private shrineOfferModal: ShrineOfferModalController | null = null;
   private sanctuaryModal: SanctuaryModalController | null = null;
   private vaultOfferModal: VaultOfferModalController | null = null;
+  private altarOfferModal: AltarOfferModalController | null = null;
   private settlementOverlay: SettlementOverlayController | null = null;
   private baseCampOverlay: BaseCampOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
@@ -2163,6 +2209,7 @@ export class ExploreScene extends Phaser.Scene {
       this.shrineBurst = null;
       this.trapBurst = null;
       this.tideSurgeBurst = null;
+      this.altarBurst = null;
       if (
         this.battleEntrance.isActive() &&
         this.battleEntrance.getSnapshot().mode !== 'reduced'
@@ -2216,6 +2263,7 @@ export class ExploreScene extends Phaser.Scene {
       this.trapModeEnabled = false;
       this.floorThemeModeEnabled = false;
       this.battleRewardModeEnabled = false;
+      this.altarModeEnabled = false;
       this.bootSeedBase = DEFAULT_SEED;
       this.runState = null;
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
@@ -2226,6 +2274,7 @@ export class ExploreScene extends Phaser.Scene {
       this.trapModeEnabled = this.browserRunModes.trapMode;
       this.floorThemeModeEnabled = this.browserRunModes.floorThemeMode;
       this.battleRewardModeEnabled = this.browserRunModes.battleRewardMode;
+      this.altarModeEnabled = parseAltarModeQuery(search);
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
         !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
@@ -2321,6 +2370,7 @@ export class ExploreScene extends Phaser.Scene {
             maxFloors: bootPlan.maxFloors,
             rollStarterAffixes: true,
             ...initialModePatch,
+            ...(this.altarModeEnabled ? { altarMode: true } : {}),
           });
           this.preRunUnboundStarterIds = hubLoadout.starterParty
             .map((spec) => spec.speciesId)
@@ -2336,6 +2386,7 @@ export class ExploreScene extends Phaser.Scene {
             content: CONTENT_PACK,
             rollStarterAffixes: true,
             ...initialModePatch,
+            ...(this.altarModeEnabled ? { altarMode: true } : {}),
             ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
             ...(bootPlan.initialUnlockedRelicIds !== undefined
               ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
@@ -2423,6 +2474,7 @@ export class ExploreScene extends Phaser.Scene {
       this.shrineOfferModal !== null ||
       this.sanctuaryModal !== null ||
       this.vaultOfferModal !== null ||
+      this.altarOfferModal !== null ||
       this.settlementOverlay !== null ||
       this.baseCampOverlay !== null ||
       this.pactReplaceModal !== null ||
@@ -2484,13 +2536,17 @@ export class ExploreScene extends Phaser.Scene {
               codexOpen: this.codexModal?.isOpen() === true,
               shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
               sanctuaryOpen:
-                this.sanctuaryModal?.isOpen() === true || this.vaultOfferModal?.isOpen() === true,
+                this.sanctuaryModal?.isOpen() === true ||
+                this.vaultOfferModal?.isOpen() === true ||
+                this.altarOfferModal?.isOpen() === true,
               pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
               settlementOpen:
                 this.settlementOverlay?.isOpen() === true || this.isBaseCampBlocking(),
               hasPendingShrineOffer: this.hasPendingRewardOffer(),
               hasPendingSanctuary:
-                this.runState?.pendingSanctuaryId != null || this.runState?.pendingVaultId != null,
+                this.runState?.pendingSanctuaryId != null ||
+                this.runState?.pendingVaultId != null ||
+                this.hasPendingAltarOffer(),
               battleEntranceActive: this.isBattleEntranceInputLocked(),
               targetIndex: slotIndex,
               ...(this.runState !== null
@@ -2519,6 +2575,8 @@ export class ExploreScene extends Phaser.Scene {
             !this.hasPendingRewardOffer() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
+            !this.hasPendingAltarOffer() &&
             !this.pactReplaceModal?.isOpen()
           ) {
             this.toggleCodex();
@@ -2548,6 +2606,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2585,6 +2644,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2607,6 +2667,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2629,6 +2690,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2667,6 +2729,8 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
+            !this.hasPendingAltarOffer() &&
             !this.pactReplaceModal?.isOpen()
           ) {
             this.handleRestartRequest();
@@ -2733,6 +2797,10 @@ export class ExploreScene extends Phaser.Scene {
             this.dispatch({ type: 'choose_vault', choice });
           }
         },
+      });
+
+      this.altarOfferModal = mountAltarOfferModal(this.uiContainer, {
+        onChoose: (choice) => this.handleAltarOfferChoice(choice),
       });
 
       this.settlementOverlay = mountSettlementOverlay(this.uiContainer, {
@@ -3437,6 +3505,19 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    if (this.altarBurst !== null) {
+      if (this.reducedMotion) {
+        this.altarBurst = null;
+        this.stageDirty = true;
+      } else {
+        this.altarBurst.elapsedSec += dtSec;
+        if (this.altarBurst.elapsedSec >= this.altarBurst.durationSec) {
+          this.altarBurst = null;
+          this.stageDirty = true;
+        }
+      }
+    }
+
     if (this.encounterGlides.size > 0) {
       for (const [encId, glide] of this.encounterGlides.entries()) {
         glide.elapsedSec += dtSec;
@@ -3454,6 +3535,8 @@ export class ExploreScene extends Phaser.Scene {
       this.sanctuaryModal?.isOpen() === true || this.runState?.pendingSanctuaryId != null;
     const vaultActive =
       this.vaultOfferModal?.isOpen() === true || this.runState?.pendingVaultId != null;
+    const altarActive =
+      this.altarOfferModal?.isOpen() === true || this.hasPendingAltarOffer();
     const baseCampBlocking = this.isBaseCampBlocking();
     if (
       this.heldMoveDirs.length > 0 &&
@@ -3463,6 +3546,7 @@ export class ExploreScene extends Phaser.Scene {
       !shrineOfferActive &&
       !sanctuaryActive &&
       !vaultActive &&
+      !altarActive &&
       !this.codexModal?.isOpen() &&
       !this.settlementOverlay?.isOpen() &&
       !this.pactReplaceModal?.isOpen()
@@ -3482,7 +3566,8 @@ export class ExploreScene extends Phaser.Scene {
         baseCampBlocking ||
         shrineOfferActive ||
         sanctuaryActive ||
-        vaultActive)
+        vaultActive ||
+        altarActive)
     ) {
       this.clearHeldMovement();
     }
@@ -3616,6 +3701,7 @@ export class ExploreScene extends Phaser.Scene {
       (this.playerGlideFrom !== null && this.playerGlideTo !== null) ||
       this.playerWallBump !== null ||
       (!calmExploreBursts && this.shrineBurst !== null) ||
+      (!calmExploreBursts && this.altarBurst !== null) ||
       (!calmExploreBursts && this.trapBurst !== null) ||
       (!calmExploreBursts && this.tideSurgeBurst !== null) ||
       this.encounterGlides.size > 0;
@@ -3643,7 +3729,9 @@ export class ExploreScene extends Phaser.Scene {
         shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
         pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
         sanctuaryOpen:
-          this.sanctuaryModal?.isOpen() === true || this.vaultOfferModal?.isOpen() === true,
+          this.sanctuaryModal?.isOpen() === true ||
+          this.vaultOfferModal?.isOpen() === true ||
+          this.altarOfferModal?.isOpen() === true,
         reducedMotion: this.reducedMotion,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
@@ -4201,6 +4289,11 @@ export class ExploreScene extends Phaser.Scene {
       this.clearHeldMovement();
     }
     this.vaultOfferModal?.update(nextPendingVault);
+    const nextAltarOffer = this.currentVm.altarOffer ?? null;
+    if (nextAltarOffer !== null || this.hasPendingAltarOffer()) {
+      this.clearHeldMovement();
+    }
+    this.altarOfferModal?.update(nextAltarOffer);
     if (this.baseCampOpen) {
       this.settlementOverlay?.update(null, this.currentVm.codex, this.isPreview, {
         reducedMotion: this.reducedMotion,
@@ -4515,6 +4608,7 @@ export class ExploreScene extends Phaser.Scene {
       maxFloors,
       rollStarterAffixes: true,
       ...restartModePatch,
+      ...(this.altarModeEnabled || prevState?.altarMode === true ? { altarMode: true } : {}),
     });
     const loadout =
       meta === null && prevState !== null ? { ...baseLoadout, codex: prevState.codex } : baseLoadout;
@@ -4553,6 +4647,7 @@ export class ExploreScene extends Phaser.Scene {
     this.shrineBurst = null;
     this.trapBurst = null;
     this.tideSurgeBurst = null;
+    this.altarBurst = null;
     this.encounterGlides.clear();
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
@@ -4617,6 +4712,8 @@ export class ExploreScene extends Phaser.Scene {
       this.hasPendingRewardOffer() ||
       this.sanctuaryModal?.isOpen() ||
       this.vaultOfferModal?.isOpen() ||
+      this.altarOfferModal?.isOpen() ||
+      this.hasPendingAltarOffer() ||
       this.pactReplaceModal?.isOpen()
     ) {
       return;
@@ -4890,6 +4987,7 @@ export class ExploreScene extends Phaser.Scene {
     const shrineOfferOpen = this.shrineOfferModal?.isOpen() === true;
     const sanctuaryOpen = this.sanctuaryModal?.isOpen() === true;
     const vaultOpen = this.vaultOfferModal?.isOpen() === true;
+    const altarOpen = this.altarOfferModal?.isOpen() === true;
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
     const isInteractiveTarget =
       (typeof HTMLButtonElement !== 'undefined' &&
@@ -4903,6 +5001,27 @@ export class ExploreScene extends Phaser.Scene {
           event.target.tabIndex >= 0));
 
     const isKeyC = event.code === 'KeyC' || (typeof event.key === 'string' && event.key.toLowerCase() === 'c');
+
+    if (altarOpen) {
+      this.clearHeldMovement();
+      if (isKeyC) {
+        event.preventDefault();
+        return;
+      }
+      if (
+        shouldPreventStageKeyDefault(event.code, {
+          codexOpen,
+          settlementOpen,
+          shrineOfferOpen,
+          sanctuaryOpen: sanctuaryOpen || vaultOpen || altarOpen,
+          pactReplaceOpen,
+          isInteractiveTarget,
+        })
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
 
     if (vaultOpen) {
       this.clearHeldMovement();
@@ -5167,7 +5286,8 @@ export class ExploreScene extends Phaser.Scene {
       this.runState?.phase === 'explore' &&
       !this.hasPendingRewardOffer() &&
       this.runState.pendingSanctuaryId == null &&
-      this.runState.pendingVaultId == null
+      this.runState.pendingVaultId == null &&
+      !this.hasPendingAltarOffer()
     ) {
       event.preventDefault?.();
       // Ignore OS key-repeat events entirely; continuous walk is paced smoothly inside update()
@@ -5239,18 +5359,48 @@ export class ExploreScene extends Phaser.Scene {
     );
   }
 
+  private hasPendingAltarOffer(): boolean {
+    return (
+      this.runState !== null &&
+      this.runState.phase === 'explore' &&
+      this.runState.altarMode === true &&
+      typeof this.runState.pendingAltarId === 'string' &&
+      this.runState.pendingAltarId.trim().length > 0
+    );
+  }
+
+  public handleAltarOfferChoice(choice: AltarChoice): void {
+    this.unlockAudioIfNeeded();
+    if (
+      this.isPreview ||
+      this.runState === null ||
+      this.isBaseCampBlocking() ||
+      this.codexModal?.isOpen() === true ||
+      this.settlementOverlay?.isOpen() === true ||
+      !this.hasPendingAltarOffer()
+    ) {
+      return;
+    }
+    if (choice !== 'offer' && choice !== 'leave') {
+      return;
+    }
+    this.dispatch({ type: 'choose_altar', choice });
+  }
+
   private isAnyModalOrPendingChoiceOpen(): boolean {
     return (
       this.codexModal?.isOpen() === true ||
       this.shrineOfferModal?.isOpen() === true ||
       this.sanctuaryModal?.isOpen() === true ||
       this.vaultOfferModal?.isOpen() === true ||
+      this.altarOfferModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen() === true ||
       this.isBaseCampBlocking() ||
       this.pactReplaceModal?.isOpen() === true ||
       this.hasPendingRewardOffer() ||
       this.runState?.pendingSanctuaryId != null ||
-      this.runState?.pendingVaultId != null
+      this.runState?.pendingVaultId != null ||
+      this.hasPendingAltarOffer()
     );
   }
 
@@ -5334,12 +5484,16 @@ export class ExploreScene extends Phaser.Scene {
       codexOpen: this.codexModal?.isOpen() === true,
       shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
       sanctuaryOpen:
-        this.sanctuaryModal?.isOpen() === true || this.vaultOfferModal?.isOpen() === true,
+        this.sanctuaryModal?.isOpen() === true ||
+        this.vaultOfferModal?.isOpen() === true ||
+        this.altarOfferModal?.isOpen() === true,
       pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
       settlementOpen,
       hasPendingShrineOffer: this.hasPendingRewardOffer(),
       hasPendingSanctuary:
-        this.runState?.pendingSanctuaryId != null || this.runState?.pendingVaultId != null,
+        this.runState?.pendingSanctuaryId != null ||
+        this.runState?.pendingVaultId != null ||
+        this.hasPendingAltarOffer(),
       battleEntranceActive: this.isBattleEntranceInputLocked(),
     };
     const exploreActionAllowed = canDispatchExploreLeadSwap(exploreGuardBase);
@@ -5491,6 +5645,7 @@ export class ExploreScene extends Phaser.Scene {
           input.type === 'choose_reward' ||
           input.type === 'choose_sanctuary' ||
           input.type === 'choose_vault' ||
+          input.type === 'choose_altar' ||
           nextState.phase === 'battle' ||
           nextState.lastEvents.some(
             (ev) =>
@@ -5499,6 +5654,8 @@ export class ExploreScene extends Phaser.Scene {
               ev.type === 'sanctuary_resolved' ||
               ev.type === 'vault_entered' ||
               ev.type === 'vault_resolved' ||
+              ev.type === 'altar_entered' ||
+              ev.type === 'altar_resolved' ||
               ev.type === 'battle_reward_offered' ||
               ev.type === 'battle_reward_claimed' ||
               ev.type === 'battle_reward_skipped' ||
@@ -5639,6 +5796,11 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     const descended = nextState.lastEvents.some((ev) => ev.type === 'floor_descended');
+    const nextHasPendingAltar =
+      nextState.phase === 'explore' &&
+      nextState.altarMode === true &&
+      typeof nextState.pendingAltarId === 'string' &&
+      nextState.pendingAltarId.trim().length > 0;
     if (input.type === 'restart' || descended) {
       this.bossCoachDismissed = false;
       this.pactReplaceModal?.close();
@@ -5671,6 +5833,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.railSpriteCache.clear();
       this.tideSurgeBurst = null;
+      this.altarBurst = null;
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
@@ -5691,6 +5854,7 @@ export class ExploreScene extends Phaser.Scene {
       nextState.pendingBattleReward == null &&
       nextState.pendingSanctuaryId == null &&
       nextState.pendingVaultId == null &&
+      !nextHasPendingAltar &&
       manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
     ) {
       // Chain smoothly from the currently drawn visual position and lock velocity <= 1 / PLAYER_STEP_GLIDE_SEC
@@ -5716,6 +5880,7 @@ export class ExploreScene extends Phaser.Scene {
       nextState.pendingBattleReward != null ||
       nextState.pendingSanctuaryId != null ||
       nextState.pendingVaultId != null ||
+      nextHasPendingAltar ||
       !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
     ) {
       if (
@@ -5723,7 +5888,8 @@ export class ExploreScene extends Phaser.Scene {
         nextState.pendingShrineOffer != null ||
         nextState.pendingBattleReward != null ||
         nextState.pendingSanctuaryId != null ||
-        nextState.pendingVaultId != null
+        nextState.pendingVaultId != null ||
+        nextHasPendingAltar
       ) {
         this.clearHeldMovement();
         this.encounterGlides.clear();
@@ -5731,6 +5897,7 @@ export class ExploreScene extends Phaser.Scene {
         this.shrineBurst = null;
         this.trapBurst = null;
         this.tideSurgeBurst = null;
+        this.altarBurst = null;
       }
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
@@ -5785,6 +5952,7 @@ export class ExploreScene extends Phaser.Scene {
           ev.type === 'shrine_claimed' ||
           ev.type === 'vault_resolved' ||
           ev.type === 'battle_reward_claimed' ||
+          (ev.type === 'altar_resolved' && ev.effect === 'charge_and_relic') ||
           (ev.type === 'boss_defeated' && ev.relicRewardGranted),
       ) &&
       nextState.relics.length > prevState.relics.length
@@ -5796,8 +5964,16 @@ export class ExploreScene extends Phaser.Scene {
           typeof ev.relicId === 'string' &&
           ev.relicId.length > 0,
       );
+      const altarRelicEv = nextState.lastEvents.find(
+        (ev) =>
+          ev.type === 'altar_resolved' &&
+          ev.effect === 'charge_and_relic' &&
+          typeof ev.relicId === 'string' &&
+          ev.relicId.length > 0,
+      );
       const gainedId =
         (bossDefeatEv?.type === 'boss_defeated' ? bossDefeatEv.relicId : undefined) ??
+        (altarRelicEv?.type === 'altar_resolved' ? altarRelicEv.relicId : undefined) ??
         nextState.relics[nextState.relics.length - 1]?.id;
       if (gainedId !== undefined) {
         const def = CONTENT_PACK.relics.find((r) => r.id === gainedId);
@@ -6757,6 +6933,31 @@ export class ExploreScene extends Phaser.Scene {
               }
             }
             break;
+          case 'altar_entered':
+            this.audio.playCue('ui-click', { variant: 'focus' });
+            break;
+          case 'altar_resolved':
+            if (ev.effect === 'left') {
+              this.audio.playCue('ui-click', { variant: 'focus' });
+            } else {
+              this.audio.playCue('unlock-chime');
+              const altarNode = state.dungeon.altars?.find((a) => a.id === ev.altarId);
+              const burstPos = altarNode?.pos ?? state.dungeon.playerPos;
+              if (
+                !this.reducedMotion &&
+                state.phase === 'explore' &&
+                Number.isFinite(burstPos?.x) &&
+                Number.isFinite(burstPos?.y)
+              ) {
+                this.altarBurst = {
+                  x: burstPos.x,
+                  y: burstPos.y,
+                  elapsedSec: 0,
+                  durationSec: ALTAR_BURST_DURATION_SEC,
+                };
+              }
+            }
+            break;
           case 'trap_triggered': {
             if (ev.kind === 'spike_plate') {
               this.audio.playCue('hit-light', { element: 'metal' });
@@ -7158,6 +7359,15 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       }
+      if (!hasPlayerOnFloorLandmark && Array.isArray(d.altars)) {
+        for (let i = 0; i < d.altars.length; i += 1) {
+          const altar = d.altars[i];
+          if (altar != null && altar.pos != null && samePoint(altar.pos, playerPos)) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
       if (!hasPlayerOnFloorLandmark && Array.isArray(d.encounters)) {
         for (let i = 0; i < d.encounters.length; i += 1) {
           const enc = d.encounters[i];
@@ -7207,11 +7417,12 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass A0: Resolved encounter remnants (ash cross for defeated, jade seal ring for pacted), sanctuary hearths, vaults & corridor traps
+    // Pass A0: Resolved encounter remnants (ash cross for defeated, jade seal ring for pacted), sanctuary hearths, vaults, blood-pact altars & corridor traps
     if (this.runState !== null) {
       this.drawResolvedRemnants(ctx, this.runState.dungeon, metrics);
       this.drawSanctuaryHearths(ctx, this.runState.dungeon, metrics, animTime);
       this.drawVaultLandmark(ctx, this.runState.dungeon, metrics, animTime);
+      this.drawAltarLandmark(ctx, this.runState.dungeon, metrics, animTime);
       this.drawTrapLandmark(ctx, this.runState.dungeon, metrics, animTime);
     }
 
@@ -7523,7 +7734,54 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass D: Contextual stairs or unused sanctuary prompt pill
+    // Pass C5: Ceremonial violet-amber halo celebration when a blood-pact altar offering resolves (suppressed in reducedMotion)
+    if (!this.reducedMotion && this.altarBurst !== null) {
+      const ax = originX + (this.altarBurst.x + 0.5) * tileSize;
+      const ay = originY + (this.altarBurst.y + 0.5) * tileSize;
+      if (Number.isFinite(ax) && Number.isFinite(ay)) {
+        const p = clamp(
+          this.altarBurst.elapsedSec / Math.max(0.01, this.altarBurst.durationSec),
+          0,
+          1,
+        );
+        const easeOut = 1 - (1 - p) * (1 - p);
+        const alpha = (1 - p) * 0.9;
+        if (alpha > 0.02) {
+          const outerR = tileSize * (0.28 + easeOut * 0.8);
+          const innerR = tileSize * (0.18 + easeOut * 0.54);
+          ctx.save();
+          try {
+            ctx.setLineDash(DASH_EMPTY);
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 1.05));
+            ctx.lineWidth = 4.2;
+            ctx.beginPath();
+            ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, alpha);
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
+            ctx.lineWidth = 3.5;
+            ctx.beginPath();
+            ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.88);
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
+            ctx.stroke();
+          } finally {
+            ctx.setLineDash(DASH_EMPTY);
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    // Pass D: Contextual stairs, sanctuary, vault, or unused blood-pact altar prompt pill
     let hasBottomPromptPill = false;
     if (this.isPlayerOnStairs(vm)) {
       const unlocked =
@@ -7537,6 +7795,9 @@ export class ExploreScene extends Phaser.Scene {
       hasBottomPromptPill = true;
     } else if (this.isPlayerOnUnopenedVault(vm)) {
       this.drawVaultPromptPill(ctx, width);
+      hasBottomPromptPill = true;
+    } else if (this.isPlayerOnUnusedAltar(vm)) {
+      this.drawAltarPromptPill(ctx, width);
       hasBottomPromptPill = true;
     }
 
@@ -7986,6 +8247,215 @@ export class ExploreScene extends Phaser.Scene {
       ctx.setLineDash(DASH_EMPTY);
       ctx.restore();
     }
+  }
+
+  private isPlayerOnUnusedAltar(vm: UiViewModel): boolean {
+    if (
+      vm.phase !== 'explore' ||
+      this.altarOfferModal?.isOpen() === true ||
+      this.runState === null ||
+      this.runState.altarMode !== true ||
+      this.hasPendingAltarOffer()
+    ) {
+      return false;
+    }
+    const pos = this.runState.dungeon.playerPos;
+    return (
+      this.runState.dungeon.altars?.some(
+        (a) => a != null && !a.used && a.pos != null && a.pos.x === pos.x && a.pos.y === pos.y,
+      ) === true
+    );
+  }
+
+  private drawAltarLandmark(
+    ctx: CanvasRenderingContext2D,
+    dungeon: DungeonFloor,
+    metrics: ViewportMetrics,
+    animTime: number,
+  ): void {
+    const altars = dungeon.altars;
+    if (altars === undefined || altars.length === 0) {
+      return;
+    }
+    const { tileSize, originX, originY } = metrics;
+    if (
+      !Number.isFinite(tileSize) ||
+      tileSize <= 0 ||
+      !Number.isFinite(originX) ||
+      !Number.isFinite(originY)
+    ) {
+      return;
+    }
+    const safeTime = Number.isFinite(animTime) ? animTime : 0;
+    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 2.7);
+
+    ctx.save();
+    try {
+      ctx.setLineDash(DASH_EMPTY);
+
+      for (let i = 0; i < altars.length; i += 1) {
+        const altar: AltarNode | undefined = altars[i];
+        if (altar == null || altar.pos == null) {
+          continue;
+        }
+        const ax: number = altar.pos.x;
+        const ay: number = altar.pos.y;
+        if (
+          !Number.isInteger(ax) ||
+          !Number.isInteger(ay) ||
+          ax < 0 ||
+          ay < 0 ||
+          ax >= dungeon.width ||
+          ay >= dungeon.height
+        ) {
+          continue;
+        }
+        const idx = ay * dungeon.width + ax;
+        const vis = dungeon.visible[idx] === true;
+        const exp = dungeon.explored[idx] === true;
+        if (!vis && !exp) {
+          continue;
+        }
+        const cx = originX + (ax + 0.5) * tileSize;
+        const cy = originY + (ay + 0.5) * tileSize;
+        if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+          continue;
+        }
+
+        if (!altar.used) {
+          if (vis) {
+            // Soft pulsing ceremonial violet aura (zero per-frame allocations via Tier-1 palette table)
+            const auraR = tileSize * (0.48 + 0.03 * pulse);
+            ctx.fillStyle = withAlpha(PALETTE.weaknessViolet, 0.1 + 0.06 * pulse);
+            ctx.beginPath();
+            ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Dark-ink backing + crisp pulsing violet ceremonial outer ring (>= 3.5:1 CVD contrast on 1F-5F)
+            const outerR = tileSize * (0.42 + 0.025 * pulse);
+            ctx.strokeStyle = ALTAR_RING_INK_BACKING;
+            ctx.lineWidth = 3.8;
+            ctx.beginPath();
+            ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, 0.78 + 0.2 * pulse);
+            ctx.lineWidth = 1.9;
+            ctx.beginPath();
+            ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Inner amber offering ring over dark-ink backing
+            const innerR = tileSize * 0.33;
+            ctx.strokeStyle = ALTAR_RING_INK_BACKING;
+            ctx.lineWidth = 2.8;
+            ctx.beginPath();
+            ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = ALTAR_RING_INNER_AMBER_VIS;
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            // Explored fog-of-war memory: static dark-ink backed violet/amber rings
+            ctx.strokeStyle = ALTAR_RING_INK_BACKING;
+            ctx.lineWidth = 3.2;
+            ctx.beginPath();
+            ctx.arc(cx, cy, tileSize * 0.38, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = ALTAR_RING_EXPLORED_STROKE;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(cx, cy, tileSize * 0.38, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = ALTAR_RING_INNER_AMBER_EXP;
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.arc(cx, cy, tileSize * 0.3, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        } else {
+          // Spent blood-pact altar: quiet dimmed plinth indicator (>= 3.8:1 CVD contrast on 1F-5F)
+          ctx.fillStyle = vis ? ALTAR_SPENT_DIM_FILL_VIS : ALTAR_SPENT_DIM_FILL_EXP;
+          ctx.beginPath();
+          ctx.arc(cx, cy, tileSize * 0.29, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = ALTAR_RING_INK_BACKING;
+          ctx.lineWidth = 3.2;
+          ctx.setLineDash(DASH_EMPTY);
+          ctx.beginPath();
+          ctx.arc(cx, cy, tileSize * 0.31, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = vis ? ALTAR_SPENT_RING_VIS : ALTAR_SPENT_RING_EXP;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash(DASH_ALTAR_SPENT);
+          ctx.beginPath();
+          ctx.arc(cx, cy, tileSize * 0.31, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash(DASH_EMPTY);
+
+          const plinthW = tileSize * 0.16;
+          const plinthY = cy + tileSize * 0.11;
+          ctx.strokeStyle = ALTAR_SPENT_PIP_INK;
+          ctx.lineWidth = 3.0;
+          ctx.beginPath();
+          ctx.moveTo(cx - plinthW, plinthY);
+          ctx.lineTo(cx + plinthW, plinthY);
+          ctx.stroke();
+
+          ctx.strokeStyle = vis ? ALTAR_SPENT_PIP_VIS : ALTAR_SPENT_PIP_EXP;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(cx - plinthW, plinthY);
+          ctx.lineTo(cx + plinthW, plinthY);
+          ctx.stroke();
+
+          const pipR = Math.max(2, tileSize * 0.055);
+          ctx.fillStyle = ALTAR_SPENT_PIP_INK;
+          ctx.beginPath();
+          ctx.arc(cx, cy - tileSize * 0.03, pipR + 1, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = vis ? ALTAR_SPENT_PIP_VIS : ALTAR_SPENT_PIP_EXP;
+          ctx.beginPath();
+          ctx.arc(cx, cy - tileSize * 0.03, pipR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } finally {
+      ctx.setLineDash(DASH_EMPTY);
+      ctx.restore();
+    }
+  }
+
+  private drawAltarPromptPill(ctx: CanvasRenderingContext2D, width: number): void {
+    const label = '❖ 已立于血契古坛旁 · 按 [E] 或 [Enter] 启坛立契';
+    const accent = PALETTE.weaknessViolet;
+
+    ctx.save();
+    ctx.font = FONT_MONO_13;
+    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+    const pillH = 30;
+    const pillX = Math.round((width - pillW) * 0.5);
+    const pillY = 486 - Math.round(pillH * 0.5);
+
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+    ctx.fillStyle = ALTAR_PROMPT_PILL_BG;
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    ctx.restore();
   }
 
   private drawTrapLandmark(
@@ -10992,6 +11462,9 @@ export class ExploreScene extends Phaser.Scene {
     this.vaultOfferModal?.destroy();
     this.vaultOfferModal = null;
 
+    this.altarOfferModal?.destroy();
+    this.altarOfferModal = null;
+
     this.settlementOverlay?.destroy();
     this.settlementOverlay = null;
 
@@ -11064,6 +11537,7 @@ export class ExploreScene extends Phaser.Scene {
     this.shrineBurst = null;
     this.trapBurst = null;
     this.tideSurgeBurst = null;
+    this.altarBurst = null;
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
