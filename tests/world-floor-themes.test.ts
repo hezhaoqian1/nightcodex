@@ -1226,7 +1226,7 @@ describe('Floor 1 vs Floor 2 and all 5-floor procedural differentiation', () => 
     let verifiedThreeBarGrate = false;
     const p4 = FLOOR_THEMES[4].palette;
     const mortarStyle = withAlpha(p4.crackInk, 0.62);
-    const dampDarkStyle = withAlpha(p4.accentDark, 0.4);
+    const dampDarkStyle = withAlpha(p4.accentDark, 0.22);
     for (let gy = 0; gy < gridH; gy += 1) {
       for (let gx = 0; gx < gridW; gx += 1) {
         const rec = createRecordingCtx();
@@ -13049,7 +13049,9 @@ describe('Round 5.5B: 4F 蚀渊暗渠 (aqueduct) corridor visual variety, seamle
       expect(crackTiles16, `4F ${axis} 16-tile run must exercise flanking-curb hairline cracks`).toBeGreaterThanOrEqual(2);
     }
 
-    // 5. 4F room tiles (`corridorAxis === 'none'`) stay 100% bit-identical & untouched by corridor-only styles.
+    // 5. 4F room tiles (`corridorAxis === 'none'`) stay 100% deterministic & untouched by corridor-only styles.
+    //    (Note: Round 5.5C + Audit #2 aligned 4F room seepage/dampness to accentDark@0.22 & accentMid@0.08 for deltaL<=0.022;
+    //     shimmerBrightStyle = accentBright@0.12 remains strictly corridor-only alongside weir/collar/weep/crack styles.)
     const corridorOnlyStyles = [
       weirWashStyle,
       weirBevelStyle,
@@ -13058,7 +13060,7 @@ describe('Round 5.5B: 4F 蚀渊暗渠 (aqueduct) corridor visual variety, seamle
       collarBevelStyle,
       weepFillStyle,
       weepCheekStyle,
-      seepDarkStyle,
+      shimmerBrightStyle,
       crackInkStyle,
       crackLipStyle,
     ] as const;
@@ -13498,5 +13500,1188 @@ describe('Round 5.5B: 4F 蚀渊暗渠 (aqueduct) corridor visual variety, seamle
       expect(fnBody, `${fnSig} must not use ! non-null assertions`).not.toMatch(/[\w)\]]!\s*[.[,;)]/);
       expect(fnBody, `${fnSig} must not use any`).not.toMatch(/:\s*any\b|\bas\s+any\b/);
     }
+  });
+});
+
+// =============================================================================
+// 16. Round 5.5C: 4F 蚀渊暗渠 (Aqueduct) Room Floor Anchor Upgrade +
+//     4F Wall-Cap Variant-1 Sluice-Arch Relief
+// =============================================================================
+
+describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + sluice-valve catch-basins) & 4F wall-cap variant=1 sluice-arch relief', () => {
+  interface SegOp {
+    readonly x0: number;
+    readonly y0: number;
+    readonly x1: number;
+    readonly y1: number;
+    readonly lineWidth: number;
+    readonly lineCap: CanvasLineCap;
+    readonly style: string;
+  }
+
+  interface ArcOp {
+    readonly cx: number;
+    readonly cy: number;
+    readonly r: number;
+    readonly start: number;
+    readonly end: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly mode: 'fill' | 'stroke';
+    readonly lineWidth: number;
+    readonly style: string;
+    readonly prevMoveTo: readonly [number, number] | null;
+  }
+
+  interface RectOp {
+    readonly op: 'fillRect' | 'strokeRect';
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+    readonly lineWidth: number;
+    readonly style: string;
+  }
+
+  function requireValue<T>(value: T | null | undefined, label: string): T {
+    expect(value, label).toBeDefined();
+    expect(value, label).not.toBeNull();
+    if (value === null || value === undefined) {
+      throw new Error(`Expected defined value for ${label}`);
+    }
+    return value;
+  }
+
+  function parseSegments(ops: readonly RecordedOp[]): SegOp[] {
+    const out: SegOp[] = [];
+    let cmds: Array<
+      | { readonly t: 'M'; readonly x: number; readonly y: number }
+      | { readonly t: 'L'; readonly x: number; readonly y: number }
+      | { readonly t: 'Z' }
+    > = [];
+    for (const op of ops) {
+      if (op.op === 'beginPath') {
+        cmds = [];
+      } else if (op.op === 'moveTo' || op.op === 'lineTo') {
+        const m = /^(?:moveTo|lineTo)\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        if (m !== null) {
+          cmds.push({ t: op.op === 'moveTo' ? 'M' : 'L', x: Number(m[1]), y: Number(m[2]) });
+        }
+      } else if (op.op === 'closePath') {
+        cmds.push({ t: 'Z' });
+      } else if (op.op === 'stroke') {
+        const lw = op.lineWidth ?? 1;
+        const cap = op.lineCap ?? 'butt';
+        const style = op.style ?? '';
+        let mx = 0;
+        let my = 0;
+        let px = 0;
+        let py = 0;
+        let hasSub = false;
+        for (const cmd of cmds) {
+          if (cmd.t === 'M') {
+            mx = cmd.x;
+            my = cmd.y;
+            px = cmd.x;
+            py = cmd.y;
+            hasSub = true;
+          } else if (cmd.t === 'L') {
+            if (hasSub) {
+              out.push({ x0: px, y0: py, x1: cmd.x, y1: cmd.y, lineWidth: lw, lineCap: cap, style });
+            }
+            px = cmd.x;
+            py = cmd.y;
+          } else {
+            if (hasSub && (Math.abs(px - mx) > 1e-6 || Math.abs(py - my) > 1e-6)) {
+              out.push({ x0: px, y0: py, x1: mx, y1: my, lineWidth: lw, lineCap: cap, style });
+            }
+            px = mx;
+            py = my;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  function parseArcs(ops: readonly RecordedOp[]): ArcOp[] {
+    const out: ArcOp[] = [];
+    const scaleStack: Array<readonly [number, number]> = [];
+    let sx = 1;
+    let sy = 1;
+    let lastMove: readonly [number, number] | null = null;
+    let pending: Array<{
+      readonly cx: number;
+      readonly cy: number;
+      readonly r: number;
+      readonly start: number;
+      readonly end: number;
+      readonly rx: number;
+      readonly ry: number;
+      readonly prevMoveTo: readonly [number, number] | null;
+    }> = [];
+    for (const op of ops) {
+      if (op.op === 'save') {
+        scaleStack.push([sx, sy]);
+      } else if (op.op === 'restore') {
+        const prev = scaleStack.pop();
+        if (prev !== undefined) {
+          sx = prev[0];
+          sy = prev[1];
+        } else {
+          sx = 1;
+          sy = 1;
+        }
+      } else if (op.op === 'scale') {
+        const m = /^scale\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        if (m !== null) {
+          sx *= Number(m[1]);
+          sy *= Number(m[2]);
+        }
+      } else if (op.op === 'beginPath') {
+        pending = [];
+        lastMove = null;
+      } else if (op.op === 'moveTo') {
+        const m = /^moveTo\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        lastMove = m !== null ? [Number(m[1]), Number(m[2])] : null;
+      } else if (op.op === 'lineTo' || op.op === 'closePath' || op.op === 'rect') {
+        lastMove = null;
+      } else if (op.op === 'arc') {
+        const m = /^arc\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(
+          op.geometry,
+        );
+        if (m !== null) {
+          const r = Number(m[3]);
+          pending.push({
+            cx: Number(m[1]),
+            cy: Number(m[2]),
+            r,
+            start: Number(m[4]),
+            end: Number(m[5]),
+            rx: Math.abs(r * sx),
+            ry: Math.abs(r * sy),
+            prevMoveTo: lastMove,
+          });
+        }
+        lastMove = null;
+      } else if ((op.op === 'fill' || op.op === 'stroke') && pending.length > 0) {
+        const style = op.style ?? '';
+        const lw = op.op === 'stroke' ? (op.lineWidth ?? 1) : 0;
+        for (const a of pending) {
+          out.push({
+            cx: a.cx,
+            cy: a.cy,
+            r: a.r,
+            start: a.start,
+            end: a.end,
+            rx: a.rx,
+            ry: a.ry,
+            mode: op.op,
+            lineWidth: lw,
+            style,
+            prevMoveTo: a.prevMoveTo,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  function parseRects(ops: readonly RecordedOp[]): RectOp[] {
+    const out: RectOp[] = [];
+    for (const op of ops) {
+      if (op.op !== 'fillRect' && op.op !== 'strokeRect') continue;
+      const m = /^(?:fillRect|strokeRect)\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(
+        op.geometry,
+      );
+      if (m !== null) {
+        out.push({
+          op: op.op,
+          x: Number(m[1]),
+          y: Number(m[2]),
+          w: Number(m[3]),
+          h: Number(m[4]),
+          lineWidth: op.op === 'strokeRect' ? (op.lineWidth ?? 1) : 0,
+          style: op.style ?? '',
+        });
+      }
+    }
+    return out;
+  }
+
+  function assertStrictPaintedTileBounds(
+    ops: readonly RecordedOp[],
+    ox: number,
+    oy: number,
+    sz: number,
+    label: string,
+  ): void {
+    const eps = 0.08;
+    for (const op of ops) {
+      expect(/NaN|Infinity/i.test(op.geometry), `${label} non-finite op: ${op.geometry}`).toBe(false);
+      expect(op.op === 'setLineDash', `${label} must never call setLineDash`).toBe(false);
+    }
+
+    for (const r of parseRects(ops)) {
+      const hw = r.op === 'strokeRect' ? r.lineWidth * 0.5 : 0;
+      expect(r.w, `${label} ${r.op} w >= 0`).toBeGreaterThanOrEqual(0);
+      expect(r.h, `${label} ${r.op} h >= 0`).toBeGreaterThanOrEqual(0);
+      expect(r.x - hw, `${label} ${r.op} xMin >= ${ox}`).toBeGreaterThanOrEqual(ox - eps);
+      expect(r.x + r.w + hw, `${label} ${r.op} xMax <= ${ox + sz}`).toBeLessThanOrEqual(ox + sz + eps);
+      expect(r.y - hw, `${label} ${r.op} yMin >= ${oy}`).toBeGreaterThanOrEqual(oy - eps);
+      expect(r.y + r.h + hw, `${label} ${r.op} yMax <= ${oy + sz}`).toBeLessThanOrEqual(oy + sz + eps);
+    }
+
+    for (const s of parseSegments(ops)) {
+      const dx = s.x1 - s.x0;
+      const dy = s.y1 - s.y0;
+      const len = Math.hypot(dx, dy);
+      if (len <= 1e-6) continue;
+      const hw = s.lineWidth * 0.5;
+      const nx = (-dy / len) * hw;
+      const ny = (dx / len) * hw;
+      const capX = s.lineCap === 'round' || s.lineCap === 'square' ? (dx / len) * hw : 0;
+      const capY = s.lineCap === 'round' || s.lineCap === 'square' ? (dy / len) * hw : 0;
+      for (const [px, py] of [
+        [s.x0 + nx - capX, s.y0 + ny - capY],
+        [s.x0 - nx - capX, s.y0 - ny - capY],
+        [s.x1 + nx + capX, s.y1 + ny + capY],
+        [s.x1 - nx + capX, s.y1 - ny + capY],
+      ] as const) {
+        expect(px, `${label} painted seg x >= ${ox}`).toBeGreaterThanOrEqual(ox - eps);
+        expect(px, `${label} painted seg x <= ${ox + sz}`).toBeLessThanOrEqual(ox + sz + eps);
+        expect(py, `${label} painted seg y >= ${oy}`).toBeGreaterThanOrEqual(oy - eps);
+        expect(py, `${label} painted seg y <= ${oy + sz}`).toBeLessThanOrEqual(oy + sz + eps);
+      }
+    }
+
+    for (const a of parseArcs(ops)) {
+      const hw = a.mode === 'stroke' ? a.lineWidth * 0.5 : 0;
+      expect(a.r, `${label} arc r >= 0`).toBeGreaterThanOrEqual(0);
+      expect(a.cx - a.rx - hw, `${label} painted arc xMin >= ${ox}`).toBeGreaterThanOrEqual(ox - eps);
+      expect(a.cx + a.rx + hw, `${label} painted arc xMax <= ${ox + sz}`).toBeLessThanOrEqual(ox + sz + eps);
+      expect(a.cy - a.ry - hw, `${label} painted arc yMin >= ${oy}`).toBeGreaterThanOrEqual(oy - eps);
+      expect(a.cy + a.ry + hw, `${label} painted arc yMax <= ${oy + sz}`).toBeLessThanOrEqual(oy + sz + eps);
+    }
+  }
+
+  function assertReliefBoxBounds(
+    ops: readonly RecordedOp[],
+    style: string,
+    bx: number,
+    by: number,
+    bw: number,
+    bh: number,
+    label: string,
+    includeStrokeWidth: boolean,
+  ): void {
+    const eps = 0.12;
+    const segs = parseSegments(ops).filter((s) => s.style === style);
+    const arcs = parseArcs(ops).filter((a) => a.mode === 'stroke' && a.style === style);
+    expect(segs.length + arcs.length, `${label} must emit stroked geometry`).toBeGreaterThan(0);
+
+    for (const s of segs) {
+      const dx = s.x1 - s.x0;
+      const dy = s.y1 - s.y0;
+      const len = Math.hypot(dx, dy);
+      if (len <= 1e-6) continue;
+      const hw = includeStrokeWidth ? s.lineWidth * 0.5 : 0;
+      const capExt = includeStrokeWidth && (s.lineCap === 'square' || s.lineCap === 'round') ? hw : 0;
+      const nx = (-dy / len) * hw;
+      const ny = (dx / len) * hw;
+      const cx = (dx / len) * capExt;
+      const cy = (dy / len) * capExt;
+      for (const [px, py] of [
+        [s.x0 + nx - cx, s.y0 + ny - cy],
+        [s.x0 - nx - cx, s.y0 - ny - cy],
+        [s.x1 + nx + cx, s.y1 + ny + cy],
+        [s.x1 - nx + cx, s.y1 - ny + cy],
+      ] as const) {
+        expect(px, `${label} seg x >= ${bx.toFixed(2)}`).toBeGreaterThanOrEqual(bx - eps);
+        expect(px, `${label} seg x <= ${(bx + bw).toFixed(2)}`).toBeLessThanOrEqual(bx + bw + eps);
+        expect(py, `${label} seg y >= ${by.toFixed(2)}`).toBeGreaterThanOrEqual(by - eps);
+        expect(py, `${label} seg y <= ${(by + bh).toFixed(2)}`).toBeLessThanOrEqual(by + bh + eps);
+      }
+    }
+
+    for (const a of arcs) {
+      const hw = includeStrokeWidth ? a.lineWidth * 0.5 : 0;
+      const samplePts: Array<readonly [number, number]> = [
+        [a.cx + a.r * Math.cos(a.start), a.cy + a.r * Math.sin(a.start)],
+        [a.cx + a.r * Math.cos(a.end), a.cy + a.r * Math.sin(a.end)],
+      ];
+      if (Math.abs(a.start - Math.PI) < 0.05 && Math.abs(a.end) < 0.05) {
+        samplePts.push([a.cx, a.cy - a.r]);
+      }
+      for (const [px, py] of samplePts) {
+        expect(px - hw, `${label} arc xMin >= ${bx.toFixed(2)}`).toBeGreaterThanOrEqual(bx - eps);
+        expect(px + hw, `${label} arc xMax <= ${(bx + bw).toFixed(2)}`).toBeLessThanOrEqual(bx + bw + eps);
+        expect(py - hw, `${label} arc yMin >= ${by.toFixed(2)}`).toBeGreaterThanOrEqual(by - eps);
+        expect(py + hw, `${label} arc yMax <= ${(by + bh).toFixed(2)}`).toBeLessThanOrEqual(by + bh + eps);
+      }
+    }
+  }
+
+  function extractUniqueRgba(styles: readonly string[]): string[] {
+    const set = new Set<string>();
+    const re = /rgba\([^)]+\)/g;
+    for (const s of styles) {
+      const matches = s.match(re);
+      if (matches !== null) {
+        for (const m of matches) set.add(m);
+      }
+    }
+    return Array.from(set).sort();
+  }
+
+  it('upgrades 4F rooms with riveted/specular 3-bar grates + sparse even-parity sluice-valve catch-basins (0 cardinal adjacency, 0 strokeRect on valves, 0 corridor bleed, distinct from 1F/2F/3F/5F)', () => {
+    const p4 = FLOOR_THEMES[4].palette;
+    const size = 48;
+    const grateBarStyle = withAlpha(p4.wallTrimSubtle, 0.56);
+    const rivetSocketStyle = withAlpha(p4.crackInk, 0.72);
+    const rivetCapStyle = withAlpha(p4.wallTrimStrong, 0.2);
+    const waterSpecularStyle = withAlpha(p4.accentMid, 0.18);
+    const seepDarkStyle = withAlpha(p4.accentDark, 0.22);
+    const seepBrightStyle = withAlpha(p4.accentBright, 0.05);
+    const valveBedStyle = withAlpha(p4.crackInk, 0.56);
+    const valveRibShadowStyle = withAlpha(p4.abyssBg, 0.68);
+    const valveRibStyle = withAlpha(p4.wallTrimSubtle, 0.38);
+    const valveGrooveStyle = withAlpha(p4.crackInk, 0.76);
+    const valveCatchlightStyle = withAlpha(p4.wallTrimSubtle, 0.32);
+    const corridorForbiddenStyles = [
+      withAlpha(p4.floorWash, 0.42),
+      withAlpha(p4.floorWash, 0.44),
+      withAlpha(p4.abyssBg, 0.82),
+      withAlpha(p4.accentBright, 0.12),
+      withAlpha(p4.crackInk, 0.66),
+    ] as const;
+
+    const gridW = 8;
+    const gridH = 8;
+    const kindGrid: Array<Array<'plain' | 'grate' | 'valve'>> = Array.from({ length: gridH }, () =>
+      Array<'plain' | 'grate' | 'valve'>(gridW).fill('plain'),
+    );
+    let grateCount = 0;
+    let valveCount = 0;
+    let plainOddCount = 0;
+    let sampleGrateGeom = '';
+    let sampleValveGeom = '';
+    let sampleGrateCoord: readonly [number, number] | null = null;
+    let sampleValveCoord: readonly [number, number] | null = null;
+    let sampleOddPlainCoord: readonly [number, number] | null = null;
+
+    for (let gy = 0; gy < gridH; gy += 1) {
+      const row = requireValue(kindGrid[gy], `kindGrid[${gy}]`);
+      for (let gx = 0; gx < gridW; gx += 1) {
+        const rec = createRecordingCtx();
+        const recExplicit = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, size);
+        drawThemedFloorSurface(recExplicit.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, size, 'none');
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.ops).toEqual(recExplicit.ops);
+        assertStrictPaintedTileBounds(rec.ops, 0, 0, size, `4F room @48px (${gx},${gy})`);
+
+        for (const forbidden of corridorForbiddenStyles) {
+          expect(rec.styles.includes(forbidden), `4F room (${gx},${gy}) zero corridor bleed ${forbidden}`).toBe(false);
+        }
+
+        const isEven = ((gx + gy) & 1) === 0;
+        const isGrate = rec.counts.strokeRect > 0;
+        const isValve = rec.styles.includes(valveRibStyle);
+
+        if (isGrate) {
+          expect(isEven, `4F grate (${gx},${gy}) must be strictly even parity`).toBe(true);
+          expect(isValve, `4F grate (${gx},${gy}) must not overlap valve anchor`).toBe(false);
+          row[gx] = 'grate';
+          grateCount += 1;
+          if (sampleGrateCoord === null) {
+            sampleGrateCoord = [gx, gy];
+            sampleGrateGeom = rec.ops.map((o) => o.geometry).join('|');
+          }
+
+          const barSegs = parseSegments(rec.ops).filter((s) => s.style === grateBarStyle);
+          expect(barSegs.length, `4F grate (${gx},${gy}) keeps 3 iron bars`).toBe(3);
+
+          const rivetSockets = parseArcs(rec.ops).filter((a) => a.mode === 'fill' && a.style === rivetSocketStyle);
+          const rivetCaps = parseArcs(rec.ops).filter((a) => a.mode === 'fill' && a.style === rivetCapStyle);
+          expect(rivetSockets.length, `4F grate (${gx},${gy}) emits 4 corner rivet sockets`).toBe(4);
+          expect(rivetCaps.length, `4F grate (${gx},${gy}) emits 4 corner rivet caps`).toBe(4);
+          const frameRect = requireValue(
+            parseRects(rec.ops).find((r) => r.op === 'strokeRect'),
+            `4F grate (${gx},${gy}) strokeRect frame`,
+          );
+          const fxMin = frameRect.x - frameRect.lineWidth * 0.5;
+          const fxMax = frameRect.x + frameRect.w + frameRect.lineWidth * 0.5;
+          const fyMin = frameRect.y - frameRect.lineWidth * 0.5;
+          const fyMax = frameRect.y + frameRect.h + frameRect.lineWidth * 0.5;
+          for (const rv of rivetSockets) {
+            const outsideX = rv.cx + rv.r < fxMin || rv.cx - rv.r > fxMax;
+            const outsideY = rv.cy + rv.r < fyMin || rv.cy - rv.r > fyMax;
+            expect(outsideX && outsideY, `4F grate (${gx},${gy}) rivet (${rv.cx},${rv.cy}) clears strokeRect`).toBe(true);
+            expect(rv.cx - rv.r, `4F grate (${gx},${gy}) rivet clears left perimeter mortar`).toBeGreaterThan(2.0);
+            expect(rv.cy - rv.r, `4F grate (${gx},${gy}) rivet clears top perimeter mortar`).toBeGreaterThan(2.0);
+          }
+
+          const waterSegs = parseSegments(rec.ops).filter((s) => s.style === waterSpecularStyle);
+          expect(waterSegs.length, `4F grate (${gx},${gy}) emits 2 recessed basin water streaks`).toBe(2);
+
+          expect(rec.styles.includes(seepDarkStyle), `4F grate (${gx},${gy}) uses accentDark@0.22 seepage`).toBe(true);
+          expect(rec.styles.includes(seepBrightStyle), `4F grate (${gx},${gy}) uses accentBright@0.05 seepage`).toBe(true);
+          expect(rec.styles.includes(withAlpha(p4.accentDark, 0.48))).toBe(false);
+          expect(rec.styles.includes(withAlpha(p4.accentBright, 0.22))).toBe(false);
+        } else if (isValve) {
+          expect(isEven, `4F valve (${gx},${gy}) must be strictly even parity`).toBe(true);
+          expect(rec.counts.strokeRect, `4F valve (${gx},${gy}) must NEVER emit strokeRect`).toBe(0);
+          row[gx] = 'valve';
+          valveCount += 1;
+          if (sampleValveCoord === null) {
+            sampleValveCoord = [gx, gy];
+            sampleValveGeom = rec.ops.map((o) => o.geometry).join('|');
+          }
+
+          const arcs = parseArcs(rec.ops);
+          const bedArc = requireValue(
+            arcs.find((a) => a.mode === 'fill' && a.style === valveBedStyle),
+            `4F valve (${gx},${gy}) sunken well bed arc`,
+          );
+          const hubFillArc = requireValue(
+            arcs.find((a) => a.mode === 'fill' && a.style === p4.floorBase && a.r < size * 0.12),
+            `4F valve (${gx},${gy}) floorBase center hub arc`,
+          );
+          const patinaArc = arcs.find((a) => a.mode === 'stroke' && a.style === seepDarkStyle);
+          const grooveArcs = arcs.filter((a) => a.mode === 'stroke' && a.style === valveGrooveStyle);
+          const catchArc = arcs.find((a) => a.mode === 'stroke' && a.style === valveCatchlightStyle);
+          expect(patinaArc, `4F valve (${gx},${gy}) inner verdigris-patina ring`).toBeDefined();
+          expect(grooveArcs.length, `4F valve (${gx},${gy}) outer coping + hub collar grooves`).toBe(2);
+          expect(catchArc, `4F valve (${gx},${gy}) lower-right damp catchlight arc`).toBeDefined();
+          expect(Math.abs(bedArc.r - size * 0.27)).toBeLessThanOrEqual(0.15);
+          expect(Math.abs(hubFillArc.r - size * 0.085)).toBeLessThanOrEqual(0.15);
+
+          const ribSegs = parseSegments(rec.ops).filter((s) => s.style === valveRibStyle);
+          const shadowRibSegs = parseSegments(rec.ops).filter((s) => s.style === valveRibShadowStyle);
+          expect(ribSegs.length, `4F valve (${gx},${gy}) emits 4 orthogonal N/S/E/W radial ribs`).toBe(4);
+          expect(shadowRibSegs.length, `4F valve (${gx},${gy}) emits 4 drop-shadow radial ribs`).toBe(4);
+          for (const rb of ribSegs) {
+            const isOrtho = Math.abs(rb.x0 - rb.x1) < 0.05 || Math.abs(rb.y0 - rb.y1) < 0.05;
+            expect(isOrtho, `4F valve (${gx},${gy}) radial rib must be strictly orthogonal`).toBe(true);
+          }
+        } else {
+          row[gx] = 'plain';
+          if (!isEven) {
+            plainOddCount += 1;
+            if (sampleOddPlainCoord === null) sampleOddPlainCoord = [gx, gy];
+            expect(rec.counts.strokeRect).toBe(0);
+            expect(rec.styles.includes(valveBedStyle)).toBe(false);
+            expect(rec.styles.includes(rivetSocketStyle)).toBe(false);
+          }
+        }
+      }
+    }
+
+    const totalTiles = gridW * gridH;
+    const gratePct = grateCount / totalTiles;
+    const valvePct = valveCount / totalTiles;
+    expect(gratePct, `4F 8x8 grate share=${(gratePct * 100).toFixed(1)}% near ~34%`).toBeGreaterThanOrEqual(0.22);
+    expect(gratePct, `4F 8x8 grate share=${(gratePct * 100).toFixed(1)}% <= 44%`).toBeLessThanOrEqual(0.44);
+    expect(valveCount, `4F 8x8 valve count=${valveCount} >= 4`).toBeGreaterThanOrEqual(4);
+    expect(valvePct, `4F 8x8 valve share=${(valvePct * 100).toFixed(1)}% in [8%, 18%]`).toBeGreaterThanOrEqual(0.08);
+    expect(valvePct, `4F 8x8 valve share=${(valvePct * 100).toFixed(1)}% in [8%, 18%]`).toBeLessThanOrEqual(0.18);
+    expect(plainOddCount).toBe(32);
+
+    // ZERO cardinal adjacency between ANY grate and ANY valve ring (or same-kind anchor).
+    for (let gy = 0; gy < gridH; gy += 1) {
+      const row = requireValue(kindGrid[gy], `kindGrid[${gy}]`);
+      for (let gx = 0; gx < gridW; gx += 1) {
+        const k = requireValue(row[gx], `kindGrid[${gy}][${gx}]`);
+        if (k === 'plain') continue;
+        if (gx + 1 < gridW) {
+          expect(row[gx + 1], `4F (${gx},${gy})=${k} must not touch (${gx + 1},${gy})`).toBe('plain');
+        }
+        if (gy + 1 < gridH) {
+          const nextRow = requireValue(kindGrid[gy + 1], `kindGrid[${gy + 1}]`);
+          expect(nextRow[gx], `4F (${gx},${gy})=${k} must not touch (${gx},${gy + 1})`).toBe('plain');
+        }
+      }
+    }
+
+    // Distinctness from 1F/2F/3F/5F room anchors in pure geometry.
+    expect(sampleGrateCoord).not.toBeNull();
+    expect(sampleValveCoord).not.toBeNull();
+    expect(sampleOddPlainCoord).not.toBeNull();
+    expect(sampleGrateGeom).not.toBe(sampleValveGeom);
+
+    const otherFloorRoomGeoms = new Set<string>();
+    for (const otherFloor of [1, 2, 3, 5] as const) {
+      for (let gy = 0; gy < 4; gy += 1) {
+        for (let gx = 0; gx < 4; gx += 1) {
+          const r = createRecordingCtx();
+          drawThemedFloorSurface(r.ctx, FLOOR_THEMES[otherFloor], gx, gy, 0, 0, size);
+          otherFloorRoomGeoms.add(r.ops.map((o) => o.geometry).join('|'));
+        }
+      }
+    }
+    expect(otherFloorRoomGeoms.has(sampleGrateGeom), '4F grate anchor distinct from 1F/2F/3F/5F rooms').toBe(false);
+    expect(otherFloorRoomGeoms.has(sampleValveGeom), '4F valve catch-basin distinct from 1F/2F/3F/5F rooms').toBe(false);
+  });
+
+  it('enforces strict painted bounds across [6..64px] & (-96,-144), clean <16px LOD gating, polluted lineCap/lineJoin parity, L<=0.022 & parsed deltaL<=0.022, Normal & Machado CVD >=4.5:1, zero WITH_ALPHA_CACHE churn & zero-alloc static hygiene', () => {
+    const p4 = FLOOR_THEMES[4].palette;
+    const rivetSocketStyle = withAlpha(p4.crackInk, 0.72);
+    const rivetCapStyle = withAlpha(p4.wallTrimStrong, 0.2);
+    const waterSpecularStyle = withAlpha(p4.accentMid, 0.18);
+    const valveRibStyle = withAlpha(p4.wallTrimSubtle, 0.38);
+    const valveBedStyle = withAlpha(p4.crackInk, 0.56);
+    const valveGrooveStyle = withAlpha(p4.crackInk, 0.76);
+    const seepDarkStyle = withAlpha(p4.accentDark, 0.22);
+    const seepBrightStyle = withAlpha(p4.accentBright, 0.05);
+
+    let foundGrateCoord: readonly [number, number] | null = null;
+    let foundValveCoord: readonly [number, number] | null = null;
+    let foundOddCoord: readonly [number, number] | null = null;
+    for (let gy = 0; gy < 8; gy += 1) {
+      for (let gx = 0; gx < 8; gx += 1) {
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, 48);
+        if (foundGrateCoord === null && rec.counts.strokeRect > 0) foundGrateCoord = [gx, gy];
+        else if (foundValveCoord === null && rec.styles.includes(valveRibStyle)) foundValveCoord = [gx, gy];
+        else if (foundOddCoord === null && ((gx + gy) & 1) === 1) foundOddCoord = [gx, gy];
+      }
+    }
+    const grateCoord = requireValue(foundGrateCoord, '4F room grate coordinate');
+    const valveCoord = requireValue(foundValveCoord, '4F room valve coordinate');
+    const oddPlainCoord = requireValue(foundOddCoord, '4F room odd plain coordinate');
+
+    const probeCoords: readonly (readonly [number, number])[] = [
+      grateCoord,
+      valveCoord,
+      oddPlainCoord,
+      [-4, -6],
+      [-5, -8],
+    ];
+
+    const gated16Styles = [
+      rivetSocketStyle,
+      rivetCapStyle,
+      waterSpecularStyle,
+      valveBedStyle,
+      valveRibStyle,
+      valveGrooveStyle,
+    ] as const;
+
+    for (const sz of [6, 8, 10, 12, 15, 16, 24, 40, 48, 64] as const) {
+      for (const [ox, oy] of [
+        [0, 0],
+        [48, 96],
+        [-96, -144],
+      ] as const) {
+        for (const [gx, gy] of probeCoords) {
+          const recA = createRecordingCtx();
+          const recB = createRecordingCtx();
+          recA.ctx.lineCap = 'round';
+          recA.ctx.lineJoin = 'bevel';
+          recB.ctx.lineCap = 'square';
+          recB.ctx.lineJoin = 'round';
+          drawThemedFloorSurface(recA.ctx, FLOOR_THEMES[4], gx, gy, ox, oy, sz);
+          drawThemedFloorSurface(recB.ctx, FLOOR_THEMES[4], gx, gy, ox, oy, sz);
+
+          expect(recA.getSaveDepth()).toBe(0);
+          expect(recB.getSaveDepth()).toBe(0);
+          expect(recA.ctx.lineCap).toBe('butt');
+          expect(recA.ctx.lineJoin).toBe('miter');
+          expect(recA.ops, `4F room @${sz}px (${gx},${gy}) polluted lineCap/lineJoin parity`).toEqual(recB.ops);
+          assertStrictPaintedTileBounds(recA.ops, ox, oy, sz, `4F room @${sz}px (${gx},${gy})@(${ox},${oy})`);
+
+          if (sz < 16) {
+            for (const gs of gated16Styles) {
+              expect(recA.styles.includes(gs), `4F room @${sz}px (${gx},${gy}) must omit >=16px detail ${gs}`).toBe(false);
+            }
+          } else if (ox === 0 && oy === 0) {
+            // [RedTeam 72b1a52c P1 #1 & P2 #4] On grate tiles at 16..64px:
+            // - Both recessed water specular streaks must stay strictly inside strokeRect and have
+            //   positive X-clearance from all 3 vertical iron bars AND their drop shadows.
+            // - All 4 corner rivet sockets must clear perimeter mortar, slab bevel (> 0.05px),
+            //   inner strokeRect frame, and lower-right damp lip.
+            if (gx === grateCoord[0] && gy === grateCoord[1]) {
+              const segs = parseSegments(recA.ops);
+              const grateBarStyle = withAlpha(p4.wallTrimSubtle, 0.56);
+              const grateShadowStyle = withAlpha(p4.abyssBg, 0.72);
+              const waterSegs = segs.filter((s) => s.style === waterSpecularStyle);
+              const barSegs = segs.filter((s) => s.style === grateBarStyle);
+              const shadowSegs = segs.filter((s) => s.style === grateShadowStyle);
+              const frameRect = requireValue(
+                parseRects(recA.ops).find((r) => r.op === 'strokeRect'),
+                `4F grate @${sz}px strokeRect`,
+              );
+              const fxInMin = frameRect.x + frameRect.lineWidth * 0.5;
+              const fxInMax = frameRect.x + frameRect.w - frameRect.lineWidth * 0.5;
+              const fyInMin = frameRect.y + frameRect.lineWidth * 0.5;
+              const fyInMax = frameRect.y + frameRect.h - frameRect.lineWidth * 0.5;
+              expect(waterSegs.length, `4F grate @${sz}px emits 2 water streaks`).toBe(2);
+              expect(barSegs.length, `4F grate @${sz}px emits 3 iron bars`).toBe(3);
+              expect(shadowSegs.length, `4F grate @${sz}px emits 3 bar shadows`).toBe(3);
+              for (const ws of waterSegs) {
+                const wx0 = Math.min(ws.x0, ws.x1);
+                const wx1 = Math.max(ws.x0, ws.x1);
+                const wy = ws.y0;
+                expect(wx0, `4F grate @${sz}px water streak clears left frame`).toBeGreaterThan(fxInMin);
+                expect(wx1, `4F grate @${sz}px water streak clears right frame`).toBeLessThan(fxInMax);
+                expect(wy - ws.lineWidth * 0.5, `4F grate @${sz}px water streak inside top frame`).toBeGreaterThan(fyInMin);
+                expect(wy + ws.lineWidth * 0.5, `4F grate @${sz}px water streak inside bottom frame`).toBeLessThan(fyInMax);
+                for (const ob of [...barSegs, ...shadowSegs]) {
+                  const obMinX = Math.min(ob.x0, ob.x1) - ob.lineWidth * 0.5;
+                  const obMaxX = Math.max(ob.x0, ob.x1) + ob.lineWidth * 0.5;
+                  const disjointX = wx1 < obMinX || wx0 > obMaxX;
+                  expect(
+                    disjointX,
+                    `4F grate @${sz}px water streak [${wx0.toFixed(2)},${wx1.toFixed(2)}] must clear bar/shadow [${obMinX.toFixed(2)},${obMaxX.toFixed(2)}]`,
+                  ).toBe(true);
+                }
+              }
+
+              // Corner rivet clearances across 16..64px against mortar, slab bevel, strokeRect & lower-right lip.
+              const scaleSz = sz / 48;
+              const mortarWSz = Math.max(1, 1.5 * scaleSz);
+              const bevelInsetSz = mortarWSz * 0.9;
+              const bevelLWSz = Math.max(0.75, 0.85 * scaleSz);
+              const bevelEdge = bevelInsetSz + bevelLWSz * 0.5;
+              const fxOutMin = frameRect.x - frameRect.lineWidth * 0.5;
+              const fxOutMax = frameRect.x + frameRect.w + frameRect.lineWidth * 0.5;
+              const fyOutMin = frameRect.y - frameRect.lineWidth * 0.5;
+              const fyOutMax = frameRect.y + frameRect.h + frameRect.lineWidth * 0.5;
+              const lipLWSz = Math.max(0.8, 0.95 * scaleSz);
+              const lipOuterX = frameRect.x + frameRect.w + scaleSz * 0.5 + lipLWSz * 0.5;
+              const lipOuterY = frameRect.y + frameRect.h + scaleSz * 0.5 + lipLWSz * 0.5;
+              const rivetSockets = parseArcs(recA.ops).filter((a) => a.mode === 'fill' && a.style === rivetSocketStyle);
+              expect(rivetSockets.length, `4F grate @${sz}px 4 corner rivets`).toBe(4);
+              for (const rv of rivetSockets) {
+                expect(rv.cx - rv.r - bevelEdge, `4F grate @${sz}px rivet clears left bevel`).toBeGreaterThan(0.05);
+                expect(rv.cy - rv.r - bevelEdge, `4F grate @${sz}px rivet clears top bevel`).toBeGreaterThan(0.05);
+                expect(sz - bevelEdge - (rv.cx + rv.r), `4F grate @${sz}px rivet clears right bevel`).toBeGreaterThan(0.05);
+                expect(sz - bevelEdge - (rv.cy + rv.r), `4F grate @${sz}px rivet clears bottom bevel`).toBeGreaterThan(0.05);
+                const outsideX = rv.cx + rv.r < fxOutMin || rv.cx - rv.r > fxOutMax;
+                const outsideY = rv.cy + rv.r < fyOutMin || rv.cy - rv.r > fyOutMax;
+                expect(outsideX && outsideY, `4F grate @${sz}px rivet clears strokeRect`).toBe(true);
+                if (rv.cx > sz * 0.5 && rv.cy > sz * 0.5) {
+                  expect(rv.cx - rv.r, `4F grate @${sz}px BR rivet clears lower-right lip X`).toBeGreaterThan(lipOuterX);
+                  expect(rv.cy - rv.r, `4F grate @${sz}px BR rivet clears lower-right lip Y`).toBeGreaterThan(lipOuterY);
+                }
+              }
+            }
+
+            // [RedTeam 72b1a52c P1 #3] On valve tiles at 16..64px: strict radial ring clearances
+            // 0 < hubInner < hubOuter < patinaInner < patinaOuter < grooveInner < grooveOuter < catchlightInner < catchlightOuter <= sz*0.5.
+            if (gx === valveCoord[0] && gy === valveCoord[1]) {
+              const vArcs = parseArcs(recA.ops);
+              const hubRing = requireValue(
+                vArcs.find((a) => a.mode === 'stroke' && a.style === valveGrooveStyle && a.r < sz * 0.15),
+                `4F valve @${sz}px hub rim`,
+              );
+              const patinaRing = requireValue(
+                vArcs.find((a) => a.mode === 'stroke' && a.style === seepDarkStyle),
+                `4F valve @${sz}px inner patina ring`,
+              );
+              const outerGroove = requireValue(
+                vArcs.find((a) => a.mode === 'stroke' && a.style === valveGrooveStyle && a.r > sz * 0.2),
+                `4F valve @${sz}px outer coping groove`,
+              );
+              const catchArc = requireValue(
+                vArcs.find((a) => a.mode === 'stroke' && a.r > outerGroove.r),
+                `4F valve @${sz}px outer catchlight arc`,
+              );
+              const hubInner = hubRing.r - hubRing.lineWidth * 0.5;
+              const hubOuter = hubRing.r + hubRing.lineWidth * 0.5;
+              const patinaInner = patinaRing.r - patinaRing.lineWidth * 0.5;
+              const patinaOuter = patinaRing.r + patinaRing.lineWidth * 0.5;
+              const grooveInner = outerGroove.r - outerGroove.lineWidth * 0.5;
+              const grooveOuter = outerGroove.r + outerGroove.lineWidth * 0.5;
+              const catchInner = catchArc.r - catchArc.lineWidth * 0.5;
+              const catchOuter = catchArc.r + catchArc.lineWidth * 0.5;
+              expect(hubInner, `4F valve @${sz}px hubInner > 0`).toBeGreaterThan(0);
+              expect(patinaInner, `4F valve @${sz}px patina clears hub`).toBeGreaterThan(hubOuter);
+              expect(grooveInner, `4F valve @${sz}px outer groove clears patina`).toBeGreaterThan(patinaOuter);
+              expect(catchInner, `4F valve @${sz}px catchlight clears outer groove`).toBeGreaterThan(grooveOuter);
+              expect(catchOuter, `4F valve @${sz}px catchlight inside tile`).toBeLessThanOrEqual(sz * 0.5);
+            }
+          }
+        }
+      }
+    }
+
+    const blendOverRgb = (
+      fgHex: string,
+      bg: { readonly r: number; readonly g: number; readonly b: number },
+      a: number,
+    ) => {
+      const fg = hexToRgb(fgHex);
+      return {
+        r: fg.r * a + bg.r * (1 - a),
+        g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a),
+      };
+    };
+    const parseRgba = (style: string): { readonly r: number; readonly g: number; readonly b: number; readonly a: number } => {
+      const m = /^rgba\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/.exec(style);
+      if (m === null) throw new Error(`Expected rgba() style, got: ${style}`);
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: Number(m[4]) };
+    };
+    const compositeRgba = (
+      fg: { readonly r: number; readonly g: number; readonly b: number; readonly a: number },
+      bg: { readonly r: number; readonly g: number; readonly b: number },
+    ) => ({
+      r: fg.r * fg.a + bg.r * (1 - fg.a),
+      g: fg.g * fg.a + bg.g * (1 - fg.a),
+      b: fg.b * fg.a + bg.b * (1 - fg.a),
+    });
+
+    const baseRgb = hexToRgb(p4.floorBase);
+    const wash56Rgb = blendHex(p4.floorWash, p4.floorBase, 0.56);
+    const doubleWashRgb = blendOverRgb(p4.floorWash, wash56Rgb, 0.56 * 0.7);
+    const fullWashRgb = hexToRgb(p4.floorWash);
+    const grateBasinRgb = blendOverRgb(p4.crackInk, wash56Rgb, 0.62);
+    const valveWellRgb = blendOverRgb(p4.crackInk, baseRgb, 0.56);
+    const rivetSocketRgb = blendOverRgb(p4.crackInk, wash56Rgb, 0.72);
+    const wallCapRgb = hexToRgb(p4.wallCap);
+    const wallCapLum = rgbLuminance(wallCapRgb.r, wallCapRgb.g, wallCapRgb.b);
+
+    const anchorSubstrates = [
+      ['4F room floorBase', baseRgb],
+      ['4F room slab wash (floorWash@0.56)', wash56Rgb],
+      ['4F room double-washed half-slab', doubleWashRgb],
+      ['4F room full floorWash ceiling', fullWashRgb],
+      ['4F grate recessed basin bed (crackInk@0.62)', grateBasinRgb],
+      ['4F valve sunken culvert well (crackInk@0.56)', valveWellRgb],
+      ['4F grate rivet socket (crackInk@0.72)', rivetSocketRgb],
+    ] as const;
+
+    for (const [lbl, bg] of anchorSubstrates) {
+      const lum = rgbLuminance(bg.r, bg.g, bg.b);
+      expect(lum, `${lbl} L=${lum.toFixed(5)} <= 0.022`).toBeLessThanOrEqual(0.022);
+    }
+
+    // Parse ACTUAL rendered grate seepage layers directly from drawThemedFloorSurface fill() ops.
+    const recGrate = createRecordingCtx();
+    drawThemedFloorSurface(recGrate.ctx, FLOOR_THEMES[4], grateCoord[0], grateCoord[1], 0, 0, 48);
+    const grateSeepArcs = parseArcs(recGrate.ops).filter(
+      (a) => a.mode === 'fill' && (a.style === seepDarkStyle || a.style === seepBrightStyle),
+    );
+    expect(grateSeepArcs.length, '4F grate must emit 2 parsed seepage ellipse ops').toBe(2);
+    const seepL0 = parseRgba(requireValue(grateSeepArcs[0], 'grateSeepArcs[0]').style);
+    const seepL1 = parseRgba(requireValue(grateSeepArcs[1], 'grateSeepArcs[1]').style);
+
+    for (const [subName, subRgb] of [
+      ['floorBase', baseRgb],
+      ['wash56', wash56Rgb],
+      ['fullFloorWash', fullWashRgb],
+      ['grateBasin', grateBasinRgb],
+    ] as const) {
+      const subLum = rgbLuminance(subRgb.r, subRgb.g, subRgb.b);
+      const afterDark = compositeRgba(seepL0, subRgb);
+      const afterStack = compositeRgba(seepL1, afterDark);
+      for (const [lbl, rgb] of [
+        [`grate seepage ${subName}->dark`, afterDark],
+        [`grate seepage ${subName}->dark->bright`, afterStack],
+      ] as const) {
+        const lum = rgbLuminance(rgb.r, rgb.g, rgb.b);
+        const dL = Math.abs(lum - subLum);
+        expect(dL, `${lbl} deltaL=${dL.toFixed(5)} <= 0.022`).toBeLessThanOrEqual(0.022);
+        expect(lum, `${lbl} L=${lum.toFixed(5)} < wallCap L=${wallCapLum.toFixed(5)}`).toBeLessThan(wallCapLum);
+      }
+    }
+
+    // Parse ACTUAL rendered highlights & patina strokes/fills from grate and valve tiles.
+    const recValve = createRecordingCtx();
+    drawThemedFloorSurface(recValve.ctx, FLOOR_THEMES[4], valveCoord[0], valveCoord[1], 0, 0, 48);
+    const parsedRivetCap = parseRgba(
+      requireValue(
+        parseArcs(recGrate.ops).find((a) => a.mode === 'fill' && a.style === rivetCapStyle),
+        'parsed grate rivet cap',
+      ).style,
+    );
+    const parsedWaterStreak = parseRgba(
+      requireValue(
+        parseSegments(recGrate.ops).find((s) => s.style === waterSpecularStyle),
+        'parsed grate water streak',
+      ).style,
+    );
+    const parsedValvePatina = parseRgba(
+      requireValue(
+        parseArcs(recValve.ops).find((a) => a.mode === 'stroke' && a.style === seepDarkStyle),
+        'parsed valve patina ring',
+      ).style,
+    );
+    const parsedValveCatchlight = parseRgba(
+      requireValue(
+        parseArcs(recValve.ops).find((a) => a.mode === 'stroke' && a.r > 48 * 0.27),
+        'parsed valve catchlight arc',
+      ).style,
+    );
+    const parsedValveRib = parseRgba(
+      requireValue(
+        parseSegments(recValve.ops).find(
+          (s) => s.style.startsWith('rgba(') && s.style !== withAlpha(p4.abyssBg, 0.68) && s.style !== withAlpha(p4.crackInk, 0.62) && s.style !== withAlpha(p4.wallTrimSubtle, 0.28) && s.style !== withAlpha(p4.wallTrimStrong, 0.14),
+        ),
+        'parsed valve iron rib',
+      ).style,
+    );
+
+    const slabBevelRgbDouble = blendOverRgb(p4.wallTrimSubtle, doubleWashRgb, 0.28);
+    const slabBevelRgbFull = blendOverRgb(p4.wallTrimSubtle, fullWashRgb, 0.28);
+    const valvePatinaOverWell = compositeRgba(parsedValvePatina, valveWellRgb);
+
+    const highlightChecks = [
+      ['grate rivet cap over socket', compositeRgba(parsedRivetCap, rivetSocketRgb), rgbLuminance(rivetSocketRgb.r, rivetSocketRgb.g, rivetSocketRgb.b)],
+      ['grate rivet cap over fullFloorWash', compositeRgba(parsedRivetCap, fullWashRgb), rgbLuminance(fullWashRgb.r, fullWashRgb.g, fullWashRgb.b)],
+      ['grate water specular over basin', compositeRgba(parsedWaterStreak, grateBasinRgb), rgbLuminance(grateBasinRgb.r, grateBasinRgb.g, grateBasinRgb.b)],
+      ['valve inner patina over well', valvePatinaOverWell, rgbLuminance(valveWellRgb.r, valveWellRgb.g, valveWellRgb.b)],
+      ['valve inner patina over fullFloorWash', compositeRgba(parsedValvePatina, fullWashRgb), rgbLuminance(fullWashRgb.r, fullWashRgb.g, fullWashRgb.b)],
+      ['valve catchlight over doubleWash', compositeRgba(parsedValveCatchlight, doubleWashRgb), rgbLuminance(doubleWashRgb.r, doubleWashRgb.g, doubleWashRgb.b)],
+      ['valve catchlight over fullFloorWash', compositeRgba(parsedValveCatchlight, fullWashRgb), rgbLuminance(fullWashRgb.r, fullWashRgb.g, fullWashRgb.b)],
+      // [RedTeam 72b1a52c P1 #2] Actual stacked geometric intersections:
+      ['stacked doubleWash->slabBevel->valveCatchlight', compositeRgba(parsedValveCatchlight, slabBevelRgbDouble), rgbLuminance(doubleWashRgb.r, doubleWashRgb.g, doubleWashRgb.b)],
+      ['stacked fullFloorWash->slabBevel->valveCatchlight', compositeRgba(parsedValveCatchlight, slabBevelRgbFull), rgbLuminance(fullWashRgb.r, fullWashRgb.g, fullWashRgb.b)],
+      ['stacked valveWell->valvePatina->valveRib', compositeRgba(parsedValveRib, valvePatinaOverWell), rgbLuminance(valveWellRgb.r, valveWellRgb.g, valveWellRgb.b)],
+      ['valve iron rib over sunken well', compositeRgba(parsedValveRib, valveWellRgb), rgbLuminance(valveWellRgb.r, valveWellRgb.g, valveWellRgb.b)],
+    ] as const;
+
+    for (const [lbl, rgb, subLum] of highlightChecks) {
+      const lum = rgbLuminance(rgb.r, rgb.g, rgb.b);
+      const dL = Math.abs(lum - subLum);
+      expect(dL, `${lbl} deltaL=${dL.toFixed(5)} <= 0.022`).toBeLessThanOrEqual(0.022);
+      expect(lum, `${lbl} L=${lum.toFixed(5)} < wallCap L=${wallCapLum.toFixed(5)}`).toBeLessThan(wallCapLum);
+    }
+
+    // [Audit 5e7c7b42 #2 P1] Plain-slab 4F room seam dampness (parsed from actual rendered ellipses)
+    // must strictly satisfy stacked deltaL <= 0.022 AND L < L(p4.wallCap) even over double-washed slabs!
+    let plainDampLayers: Array<{ readonly r: number; readonly g: number; readonly b: number; readonly a: number }> = [];
+    for (let gy = 0; gy < 16 && plainDampLayers.length === 0; gy += 1) {
+      for (let gx = 0; gx < 16 && plainDampLayers.length === 0; gx += 1) {
+        if (((gx + gy) & 1) === 0) continue;
+        const recPlain = createRecordingCtx();
+        drawThemedFloorSurface(recPlain.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, 48);
+        const ellipses = parseArcs(recPlain.ops).filter((a) => a.mode === 'fill');
+        if (ellipses.length === 2) {
+          plainDampLayers = ellipses.map((e) => parseRgba(e.style));
+        }
+      }
+    }
+    expect(plainDampLayers.length, 'must locate plain-slab 4F room seam dampness ellipses').toBe(2);
+    const dampL0 = requireValue(plainDampLayers[0], 'plain damp dark layer');
+    const dampL1 = requireValue(plainDampLayers[1], 'plain damp mid layer');
+    for (const [subName, subRgb] of [
+      ['plain floorBase', baseRgb],
+      ['plain doubleWash', doubleWashRgb],
+      ['plain fullFloorWash', fullWashRgb],
+    ] as const) {
+      const subLum = rgbLuminance(subRgb.r, subRgb.g, subRgb.b);
+      const afterL0 = compositeRgba(dampL0, subRgb);
+      const afterStack = compositeRgba(dampL1, afterL0);
+      for (const [stackLbl, rgb] of [
+        [`${subName}->dampDark`, afterL0],
+        [`${subName}->dampDark->dampMid`, afterStack],
+      ] as const) {
+        const lum = rgbLuminance(rgb.r, rgb.g, rgb.b);
+        const dL = Math.abs(lum - subLum);
+        expect(dL, `4F plain seam dampness ${stackLbl} deltaL=${dL.toFixed(5)} <= 0.022`).toBeLessThanOrEqual(0.022);
+        expect(lum, `4F plain seam dampness ${stackLbl} L=${lum.toFixed(5)} < wallCap L=${wallCapLum.toFixed(5)}`).toBeLessThan(wallCapLum);
+      }
+    }
+
+    const cvdModes = [
+      ['Protanopia', MACHADO_PROTAN],
+      ['Deuteranopia', MACHADO_DEUTAN],
+      ['Tritanopia', MACHADO_TRITAN],
+    ] as const;
+    const allElevenMarkers: Readonly<Record<Exclude<RoomMarker, 'none'>, string>> = {
+      entrance: PALETTE.textPrimary,
+      encounter: PALETTE.foeOchre,
+      relic: PALETTE.jadeBright,
+      sanctuary: PALETTE.allyTeal,
+      exit: PALETTE.amberBright,
+      boss: PALETTE.dangerCoral,
+      vault: PALETTE.amberBright,
+      trap: PALETTE.dangerCoral,
+      altar: PALETTE.weaknessViolet,
+      elite: PALETTE.foeOchre,
+      secret: PALETTE.jadeBright,
+    };
+    const fgTokens: readonly (readonly [string, string])[] = [
+      ['textPrimary', PALETTE.textPrimary],
+      ['textSecondary', PALETTE.textSecondary],
+      ['textMuted', PALETTE.textMuted],
+      ['amberPrimary', PALETTE.amberPrimary],
+      ['amberBright', PALETTE.amberBright],
+      ['allyTeal', PALETTE.allyTeal],
+      ['foeOchre', PALETTE.foeOchre],
+      ['dangerCoral', PALETTE.dangerCoral],
+      ['jadeBright', PALETTE.jadeBright],
+      ['weaknessViolet', PALETTE.weaknessViolet],
+      ...Object.entries(allElevenMarkers).map(([k, v]) => [`marker:${k}`, v] as const),
+    ];
+
+    for (const [surfLabel, bgRgb] of anchorSubstrates) {
+      const bgLum = rgbLuminance(bgRgb.r, bgRgb.g, bgRgb.b);
+      for (const [fgLabel, fgHex] of fgTokens) {
+        const fgRgb = hexToRgb(fgHex);
+        const normalCr = lumContrastRatio(rgbLuminance(fgRgb.r, fgRgb.g, fgRgb.b), bgLum);
+        expect(normalCr, `${surfLabel} vs ${fgLabel} [Normal]=${normalCr.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+        for (const [modeName, matrix] of cvdModes) {
+          const cvdCr = lumContrastRatio(
+            simulatedLuminanceRgb(fgRgb.r, fgRgb.g, fgRgb.b, matrix),
+            simulatedLuminanceRgb(bgRgb.r, bgRgb.g, bgRgb.b, matrix),
+          );
+          expect(cvdCr, `${surfLabel} vs ${fgLabel} [${modeName}]=${cvdCr.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+
+    // Zero WITH_ALPHA_CACHE churn across two distant 100-tile 4F room windows.
+    const win1 = new Set<string>();
+    const win2 = new Set<string>();
+    for (let gy = 0; gy < 10; gy += 1) {
+      for (let gx = 0; gx < 10; gx += 1) {
+        const r1 = createRecordingCtx();
+        drawThemedFloorSurface(r1.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, 48);
+        for (const t of extractUniqueRgba(r1.styles)) win1.add(t);
+
+        const r2 = createRecordingCtx();
+        drawThemedFloorSurface(r2.ctx, FLOOR_THEMES[4], 320 + gx, 240 + gy, 0, 0, 48);
+        for (const t of extractUniqueRgba(r2.styles)) win2.add(t);
+      }
+    }
+    expect(win1.size, `4F room finite constant rgba set (got ${win1.size})`).toBeLessThanOrEqual(24);
+    expect(Array.from(win2).sort()).toEqual(Array.from(win1).sort());
+
+    // [RedTeam 72b1a52c P2 #5] Corridor non-bleed on room-anchor coordinates: rendering horizontal/vertical
+    // corridors on grateCoord & valveCoord must emit zero room-anchor strokeRect, rivets, or valve styles.
+    for (const [agx, agy] of [grateCoord, valveCoord] as const) {
+      for (const axis of ['horizontal', 'vertical'] as const) {
+        const cRec = createRecordingCtx();
+        drawThemedFloorSurface(cRec.ctx, FLOOR_THEMES[4], agx, agy, 0, 0, 48, axis);
+        expect(cRec.counts.strokeRect, `4F ${axis} corridor (${agx},${agy}) must emit 0 room strokeRect`).toBe(0);
+        expect(cRec.styles.includes(rivetSocketStyle), `4F ${axis} corridor (${agx},${agy}) must omit room rivet sockets`).toBe(false);
+        expect(cRec.styles.includes(rivetCapStyle), `4F ${axis} corridor (${agx},${agy}) must omit room rivet caps`).toBe(false);
+        expect(cRec.styles.includes(valveBedStyle), `4F ${axis} corridor (${agx},${agy}) must omit room valve bed`).toBe(false);
+        expect(cRec.styles.includes(valveGrooveStyle), `4F ${axis} corridor (${agx},${agy}) must omit room valve groove`).toBe(false);
+        expect(cRec.styles.includes(withAlpha(p4.wallTrimSubtle, 0.32)), `4F ${axis} corridor (${agx},${agy}) must omit room valve catchlight`).toBe(false);
+      }
+    }
+
+    // Static zero-alloc hygiene check for drawAqueductValveCatchBasin, drawAqueductFloor & traceThemedWallCapReliefPath.
+    const themesSrc = fs.readFileSync(path.resolve('src/render/floorThemes.ts'), 'utf8');
+    for (const fnSig of [
+      'function drawAqueductValveCatchBasin(',
+      'function drawAqueductFloor(',
+      'function traceThemedWallCapReliefPath(',
+    ] as const) {
+      const fnStart = themesSrc.indexOf(fnSig);
+      expect(fnStart, `src/render/floorThemes.ts must define ${fnSig}`).toBeGreaterThan(-1);
+      const fnEnd = themesSrc.indexOf('\n}\n', fnStart + 1);
+      expect(fnEnd).toBeGreaterThan(fnStart);
+      const fnBody = themesSrc.slice(fnStart, fnEnd + 2);
+      expect(fnBody, `${fnSig} must not use template literals`).not.toContain('`');
+      expect(fnBody, `${fnSig} must not allocate closures`).not.toContain('=>');
+      expect(fnBody, `${fnSig} must not allocate objects with new`).not.toContain('new ');
+      expect(fnBody, `${fnSig} must not allocate arrays`).not.toContain('Array(');
+      expect(fnBody, `${fnSig} must not call push`).not.toContain('.push(');
+      expect(fnBody, `${fnSig} must not call map`).not.toContain('.map(');
+      expect(fnBody, `${fnSig} must not call filter`).not.toContain('.filter(');
+      expect(fnBody, `${fnSig} must not call setLineDash`).not.toContain('setLineDash');
+      expect(fnBody, `${fnSig} must not call Math.random`).not.toContain('Math.random');
+      expect(fnBody, `${fnSig} must not use ! non-null assertions`).not.toMatch(/[\w)\]]!\s*[.[,;)]/);
+      expect(fnBody, `${fnSig} must not use any`).not.toMatch(/:\s*any\b|\bas\s+any\b/);
+    }
+  });
+
+  it('upgrades 4F wall-cap relief variant=1 to carved arched sluice-culvert gate + weir crossbar + twin outer flutes while preserving variant=0 bit-identically across 12..64px & extreme aspect ratios', () => {
+    const theme4 = FLOOR_THEMES[4];
+    const p4 = theme4.palette;
+    const highlightStyle = withAlpha(p4.wallTrimStrong, 0.3);
+    const shadowStyle = withAlpha(p4.wallShadowInk, 0.72);
+
+    const cases: readonly { readonly label: string; readonly sz: number; readonly capH: number; readonly scale: number }[] = [
+      { label: '12px', sz: 12, capH: 12 * 0.68, scale: 12 / 48 },
+      { label: '16px', sz: 16, capH: 16 * 0.68, scale: 16 / 48 },
+      { label: '32px', sz: 32, capH: 32 * 0.68, scale: 32 / 48 },
+      { label: '48px', sz: 48, capH: 48 * 0.68, scale: 1 },
+      { label: '64px', sz: 64, capH: 64 * 0.68, scale: 64 / 48 },
+      { label: '48x16', sz: 48, capH: 16, scale: 1 },
+      { label: '24x32', sz: 24, capH: 32, scale: 24 / 48 },
+      { label: '64x44', sz: 64, capH: 44, scale: 64 / 48 },
+      { label: 'min-thresh(6x4)', sz: 6.01 / 0.68, capH: 4.01 / 0.56, scale: 10 / 48 },
+      { label: 'wide(40x4)', sz: 40.01 / 0.68, capH: 4.01 / 0.56, scale: 1 },
+      { label: 'tall(6x40)', sz: 6.01 / 0.68, capH: 40.01 / 0.56, scale: 1 },
+    ];
+    const origins: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [-48, -32],
+    ];
+
+    for (const tc of cases) {
+      const { label, sz, capH, scale } = tc;
+      const padX = sz * 0.16;
+      const padY = capH * 0.22;
+      const rw = sz - padX * 2;
+      const rh = capH - padY * 2;
+      const grooveW = Math.max(0.9, 1.05 * scale);
+      const offset = 0.8 * scale;
+
+      for (const [ox, oy] of origins) {
+        const rx = ox + padX;
+        const ry = oy + padY;
+
+        const rec0 = createRecordingCtx();
+        const rec1 = createRecordingCtx();
+        const rec1Repeat = createRecordingCtx();
+        rec0.ctx.lineCap = 'round';
+        rec0.ctx.lineJoin = 'bevel';
+        rec1.ctx.lineCap = 'round';
+        rec1.ctx.lineJoin = 'bevel';
+
+        drawThemedWallCapRelief(rec0.ctx, theme4, ox, oy, sz, capH, scale, 0);
+        drawThemedWallCapRelief(rec1.ctx, theme4, ox, oy, sz, capH, scale, 1);
+        drawThemedWallCapRelief(rec1Repeat.ctx, theme4, ox, oy, sz, capH, scale, 1);
+
+        expect(rec0.getSaveDepth()).toBe(0);
+        expect(rec1.getSaveDepth()).toBe(0);
+        expect(rec0.ctx.lineCap).toBe('round');
+        expect(rec0.ctx.lineJoin).toBe('bevel');
+        expect(rec1.ctx.lineCap).toBe('round');
+        expect(rec1.ctx.lineJoin).toBe('bevel');
+        expect(rec1.ops).toEqual(rec1Repeat.ops);
+        expect(rec0.styles).toEqual([highlightStyle, shadowStyle]);
+        expect(rec1.styles).toEqual([highlightStyle, shadowStyle]);
+
+        const v0Segs = parseSegments(rec0.ops).filter((s) => s.style === shadowStyle);
+        const v0Arcs = parseArcs(rec0.ops).filter((a) => a.mode === 'stroke' && a.style === shadowStyle);
+        expect(v0Arcs.length, `4F v0 @${label} emits 0 arcs`).toBe(0);
+        expect(v0Segs.length, `4F v0 @${label} emits exactly 4 vertical flutes`).toBe(4);
+        const step0 = rw / 3;
+        for (let i = 0; i < 4; i += 1) {
+          const s = requireValue(v0Segs[i], `4F v0 @${label} flute[${i}]`);
+          expect(Math.abs(s.x0 - (rx + step0 * i))).toBeLessThanOrEqual(0.15);
+          expect(Math.abs(s.x1 - (rx + step0 * i))).toBeLessThanOrEqual(0.15);
+          expect(Math.abs(s.y0 - ry)).toBeLessThanOrEqual(0.15);
+          expect(Math.abs(s.y1 - (ry + rh))).toBeLessThanOrEqual(0.15);
+        }
+
+        const geom0 = rec0.ops.map((o) => o.geometry).join('|');
+        const geom1 = rec1.ops.map((o) => o.geometry).join('|');
+        expect(geom1, `4F v1 @${label} must differ from v0`).not.toBe(geom0);
+
+        for (const [vLabel, ops] of [
+          ['v0', rec0.ops],
+          ['v1', rec1.ops],
+        ] as const) {
+          assertReliefBoxBounds(ops, shadowStyle, rx, ry, rw, rh, `4F ${vLabel} @${label} base`, false);
+          assertReliefBoxBounds(ops, highlightStyle, rx + offset, ry + offset, rw, rh, `4F ${vLabel} @${label} highlight`, false);
+          assertReliefBoxBounds(ops, shadowStyle, ox, oy, sz, capH, `4F ${vLabel} @${label} painted-base`, true);
+          assertReliefBoxBounds(ops, highlightStyle, ox, oy, sz, capH, `4F ${vLabel} @${label} painted-highlight`, true);
+        }
+
+        const v1Segs = parseSegments(rec1.ops).filter((s) => s.style === shadowStyle);
+        const v1Arcs = parseArcs(rec1.ops).filter((a) => a.mode === 'stroke' && a.style === shadowStyle);
+        expect(v1Arcs.length, `4F v1 @${label} base pass emits 1 vaulted sluice arch`).toBe(1);
+        expect(v1Segs.length, `4F v1 @${label} base pass emits 2 outer flutes + 1 horizontal weir crossbar`).toBe(3);
+
+        const arch = requireValue(v1Arcs[0], `4F v1 @${label} arch`);
+        const expectedArchR = Math.min(rw * 0.24, rh * 0.52);
+        const expectedArchBaseY = ry + rh * 0.78;
+        const expectedCx = rx + rw * 0.5;
+        expect(Math.abs(arch.cx - expectedCx)).toBeLessThanOrEqual(0.15);
+        expect(Math.abs(arch.cy - expectedArchBaseY)).toBeLessThanOrEqual(0.15);
+        expect(Math.abs(arch.r - expectedArchR)).toBeLessThanOrEqual(0.15);
+        const archMove = requireValue(arch.prevMoveTo, `4F v1 @${label} arch matching moveTo`);
+        expect(Math.abs(archMove[0] - (arch.cx - arch.r))).toBeLessThanOrEqual(0.15);
+        expect(Math.abs(archMove[1] - arch.cy)).toBeLessThanOrEqual(0.15);
+
+        expect(arch.cx - arch.r, `4F v1 @${label} arch left >= rx + 0.22*rw`).toBeGreaterThanOrEqual(rx + rw * 0.22 - 0.12);
+        expect(arch.cx + arch.r, `4F v1 @${label} arch right <= rx + 0.78*rw`).toBeLessThanOrEqual(rx + rw * 0.78 + 0.12);
+        expect(arch.cy - arch.r, `4F v1 @${label} arch crown >= ry`).toBeGreaterThanOrEqual(ry - 0.12);
+        expect(arch.cy, `4F v1 @${label} arch base <= ry + rh`).toBeLessThanOrEqual(ry + rh + 0.12);
+
+        const vertFlutes = v1Segs.filter((s) => Math.abs(s.x0 - s.x1) < 0.05).sort((a, b) => a.x0 - b.x0);
+        const weirBar = requireValue(
+          v1Segs.find((s) => Math.abs(s.y0 - s.y1) < 0.05),
+          `4F v1 @${label} horizontal weir crossbar`,
+        );
+        expect(vertFlutes.length, `4F v1 @${label} has 2 outer vertical guide flutes`).toBe(2);
+        expect(Math.abs(weirBar.y0 - expectedArchBaseY)).toBeLessThanOrEqual(0.15);
+        expect(Math.abs(Math.min(weirBar.x0, weirBar.x1) - (expectedCx - expectedArchR))).toBeLessThanOrEqual(0.15);
+        expect(Math.abs(Math.max(weirBar.x0, weirBar.x1) - (expectedCx + expectedArchR))).toBeLessThanOrEqual(0.15);
+
+        const leftFlute = requireValue(vertFlutes[0], `4F v1 @${label} leftFlute`);
+        const rightFlute = requireValue(vertFlutes[1], `4F v1 @${label} rightFlute`);
+        const leftGap = arch.cx - arch.r - leftFlute.x0 - grooveW;
+        const rightGap = rightFlute.x0 - (arch.cx + arch.r) - grooveW;
+        const innerOpeningW = arch.r * 2 - grooveW;
+        expect(leftGap, `4F v1 @${label} left flute-to-arch clearance=${leftGap.toFixed(2)} > 0`).toBeGreaterThan(0);
+        expect(rightGap, `4F v1 @${label} right flute-to-arch clearance=${rightGap.toFixed(2)} > 0`).toBeGreaterThan(0);
+        expect(innerOpeningW, `4F v1 @${label} inner arch opening=${innerOpeningW.toFixed(2)} > 0`).toBeGreaterThan(0);
+        if (sz === 48) {
+          expect(leftGap, `4F v1 @${label} left flute-to-arch >= 1.5px`).toBeGreaterThanOrEqual(1.5);
+          expect(rightGap, `4F v1 @${label} right flute-to-arch >= 1.5px`).toBeGreaterThanOrEqual(1.5);
+        }
+      }
+    }
+
+    const refV1 = createRecordingCtx();
+    drawThemedWallCapRelief(refV1.ctx, theme4, 0, 0, 48, 48 * 0.68, 1, 1);
+    for (const nbVariant of [-1, 2, Number.NaN] as const) {
+      const nbRec = createRecordingCtx();
+      drawThemedWallCapRelief(nbRec.ctx, theme4, 0, 0, 48, 48 * 0.68, 1, nbVariant);
+      expect(nbRec.getSaveDepth()).toBe(0);
+      expect(nbRec.ops, `4F non-binary variant=${nbVariant} matches variant=1`).toEqual(refV1.ops);
+    }
+
+    const allEight = new Set<string>();
+    for (const floor of [2, 3, 4, 5] as const) {
+      for (const variant of [0, 1] as const) {
+        const rec = createRecordingCtx();
+        drawThemedWallCapRelief(rec.ctx, FLOOR_THEMES[floor], 0, 0, 48, 32, 1, variant);
+        allEight.add(rec.ops.map((o) => o.geometry).join('|'));
+      }
+    }
+    expect(allEight.size, 'All 8 wall-cap reliefs (2F..5F x v0/v1) must be mutually distinct').toBe(8);
+
+    const ref0 = createRecordingCtx();
+    const capH48 = 48 * 0.68;
+    drawThemedWallCapRelief(ref0.ctx, theme4, 0, 0, 48, capH48, 1, 0);
+    const extractShadowSig = (ops: readonly RecordedOp[]): string | null => {
+      let cur: string[] = [];
+      for (const op of ops) {
+        if (op.op === 'beginPath') cur = [];
+        else if (op.op === 'stroke') {
+          if (op.style === shadowStyle) return cur.join('|');
+        } else {
+          cur.push(op.geometry);
+        }
+      }
+      return null;
+    };
+    const sig0 = extractShadowSig(ref0.ops);
+    const sig1 = extractShadowSig(refV1.ops);
+    expect(sig0).not.toBeNull();
+    expect(sig1).not.toBeNull();
+    expect(sig1).not.toBe(sig0);
+
+    let sawV0 = 0;
+    let sawV1 = 0;
+    for (let gx = 0; gx < 24; gx += 1) {
+      const wRec = createRecordingCtx();
+      drawDungeonTile(
+        wRec.ctx,
+        { floor: 4, gridX: gx, gridY: 2, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
+        0,
+        0,
+        48,
+        0,
+      );
+      expect(wRec.getSaveDepth()).toBe(0);
+      const wSig = extractShadowSig(wRec.ops);
+      if (wSig === sig0) sawV0 += 1;
+      else if (wSig === sig1) sawV1 += 1;
+    }
+    expect(sawV0, '4F real walls must exercise variant=0 relief').toBeGreaterThanOrEqual(2);
+    expect(sawV1, '4F real walls must exercise variant=1 sluice-arch relief').toBeGreaterThanOrEqual(2);
   });
 });
