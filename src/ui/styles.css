@@ -7834,16 +7834,48 @@
   }
 }
 
-/* R56-B Polish #4: taller 1920x1080 Codex modal so all 3 innate skills sit cleanly visible without scrolling */
+/* R56-B Polish #4 + R57-B Top-3 #2: taller 1920x1080 Codex modal & tightened detail pane so all 3 innate skills sit cleanly visible without scrolling */
 @media (min-height: 920px) {
   .nc-codex-modal {
     height: min(860px, calc(100% - 36px));
     max-height: calc(100% - 36px);
   }
 
+  /* R57-B Top-3 #2: +64px height on 1080p while preserving R56 baseline rule above */
+  .nc-codex-modal {
+    height: min(924px, calc(100% - 28px));
+    max-height: calc(100% - 28px);
+  }
+
   .nc-codex-detail-pane {
-    padding: 14px 16px;
-    gap: 7px;
+    padding: 12px 15px;
+    gap: 6px;
+  }
+
+  .nc-detail-section {
+    gap: 5px;
+  }
+
+  .nc-codex-playstyle-card {
+    padding: 7px 10px;
+    gap: 4px;
+  }
+
+  .nc-codex-playstyle-text {
+    line-height: 1.38;
+  }
+
+  .nc-codex-skill-list {
+    gap: 5px;
+  }
+
+  .nc-codex-skill-card {
+    padding: 7px 10px;
+    gap: 2px;
+  }
+
+  .nc-codex-skill-desc {
+    line-height: 1.38;
   }
 }
 
@@ -8096,15 +8128,73 @@
   font-size: var(--nc-fs-base);
   font-weight: 700;
   letter-spacing: 0.03em;
+}
+
+.nc-settlement-basecamp-btn:not(:disabled) {
   box-shadow:
     inset 0 0 0 1px rgba(242, 197, 124, 0.45),
     0 4px 14px rgba(11, 15, 26, 0.48);
+}
+
+/* R57-B Top-3 #5: unmistakable #1 primary amber CTA hierarchy with WCAG AA >= 4.5:1 across CVD modes */
+.nc-btn.nc-settlement-cta--primary:not(:disabled) {
+  min-height: 38px;
+  padding: 6px 22px;
+  background: rgba(54, 39, 18, 0.96);
+  border: 2px solid var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 164, 79, 0.52),
+    0 4px 14px rgba(11, 15, 26, 0.56);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.nc-btn.nc-settlement-cta--primary:hover:not(:disabled) {
+  background: rgba(68, 48, 22, 0.96);
+  border-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-primary),
+    0 6px 16px rgba(11, 15, 26, 0.62);
+  color: var(--nc-amber-bright);
+}
+
+.nc-settlement-cta--primary:disabled,
+.nc-settlement-basecamp-btn:disabled {
+  background: var(--nc-bg-panel);
+  border: 1px dashed var(--nc-border-strong);
+  box-shadow: none;
+  color: var(--nc-text-secondary);
 }
 
 .nc-settlement-restart-btn {
   min-height: 36px;
   padding: 5px 16px;
   font-size: var(--nc-fs-sm);
+}
+
+.nc-settlement-cta--secondary:not(:disabled) {
+  min-height: 36px;
+  padding: 5px 16px;
+  background: var(--nc-bg-elevated);
+  border: 1px solid var(--nc-border-strong);
+  box-shadow: none;
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-sm);
+  font-weight: 500;
+}
+
+.nc-settlement-cta--secondary:hover:not(:disabled) {
+  background: var(--nc-ink-wash);
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+}
+
+.nc-settlement-codex-btn.nc-btn--amber:not(:disabled) {
+  min-height: 36px;
+  padding: 5px 16px;
+  font-weight: 600;
 }
 
 /* ==========================================================================
