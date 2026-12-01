@@ -1610,7 +1610,7 @@ describe('CodexDataset static validation', () => {
     ).toEqual([]);
   });
 
-  it('validates Sanctuary unlock table (12 balanced starters, 5 starting relics, 3 difficulties, zero forbidden terms/slang, monotonic pacing)', () => {
+  it('validates Sanctuary unlock table (24 balanced starters across 4x5 elements, 9 starting relics in 3x3 matrix, 3 difficulties, zero forbidden terms/slang/abbrs, numeric parity, monotonic pacing)', () => {
     const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
     const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
     const diffById = new Map(SANCTUARY_DIFFICULTIES.map((d) => [d.id, d]));
@@ -1636,15 +1636,79 @@ describe('CodexDataset static validation', () => {
     expect(SANCTUARY_DIFFICULTIES[1]!.enemyScaleBp).toBeGreaterThan(SANCTUARY_DIFFICULTIES[0]!.enemyScaleBp);
     expect(SANCTUARY_DIFFICULTIES[2]!.enemyScaleBp).toBeGreaterThan(SANCTUARY_DIFFICULTIES[1]!.enemyScaleBp);
 
-    // 2. 20 unique rules (4 defaults + 16 unlockables) with unique IDs, strictly increasing order, and unique reward targets
-    expect(SANCTUARY_UNLOCK_RULES).toHaveLength(20);
+    // 2. 36 unique rules (4 defaults + 32 unlockables) with unique IDs, strictly increasing order, and unique reward targets
+    expect(SANCTUARY_UNLOCK_RULES).toHaveLength(36);
     const seenIds = new Set<string>();
     const seenRewards = new Set<string>();
     let prevOrder = 0;
     const starterByClanRarity = new Map<string, number>();
+    const starterElementsByClan = new Map<string, Set<string>>();
+    const startingRelicByCatRarity = new Map<string, number>();
     let startingRelicRuleCount = 0;
     let difficultyRuleCount = 0;
     const codexRelicCounts: number[] = [];
+
+    const assertRelicModifierCited = (
+      ruleId: string,
+      detail: string,
+      mod: { readonly type: string; readonly value: number },
+      role: 'benefit' | 'drawback',
+    ): void => {
+      const boundedNum = (n: number): RegExp => new RegExp(`(?:^|[^\\d])${String(n)}(?:[^\\d]|$)`);
+      const boundedPct = (pct: number): RegExp => new RegExp(`(?:^|[^\\d])${String(pct)}%`);
+      switch (mod.type) {
+        case 'bond_rate_bonus':
+        case 'echo_ratio_bonus':
+        case 'heal_between_floors': {
+          const pct = Math.round(Math.abs(mod.value) * 100);
+          expect(
+            boundedPct(pct).test(detail),
+            `${ruleId} ${role} (${mod.type}=${String(mod.value)}) must cite exact ${String(pct)}% in detail: ${detail}`,
+          ).toBe(true);
+          break;
+        }
+        case 'damage_mult':
+        case 'max_hp_mult':
+        case 'incoming_damage_mult': {
+          const pct = Math.round(Math.abs(1 - mod.value) * 100);
+          expect(
+            boundedPct(pct).test(detail),
+            `${ruleId} ${role} (${mod.type}=${String(mod.value)}) must cite exact ${String(pct)}% in detail: ${detail}`,
+          ).toBe(true);
+          break;
+        }
+        case 'hostility_delta': {
+          const absVal = Math.abs(mod.value);
+          const sign = mod.value >= 0 ? '\\+' : '-';
+          const hostilityRe = new RegExp(`敌意\\s*(?:提高|降低|增加|减少)?\\s*(?:${sign})?\\s*${String(absVal)}(?:[^\\d]|$)`);
+          expect(
+            hostilityRe.test(detail),
+            `${ruleId} ${role} (${mod.type}=${String(mod.value)}) must cite exact hostility ${String(mod.value)} in detail: ${detail}`,
+          ).toBe(true);
+          break;
+        }
+        case 'start_shield':
+        case 'start_charge':
+        case 'clan_status_bonus': {
+          const absVal = Math.abs(mod.value);
+          expect(
+            boundedNum(absVal).test(detail),
+            `${ruleId} ${role} (${mod.type}=${String(mod.value)}) must cite exact ${String(absVal)} in detail: ${detail}`,
+          ).toBe(true);
+          break;
+        }
+        case 'evade_cost_delta': {
+          if (mod.value === -0.05) {
+            expect(detail, `${ruleId} ${role} (evade_cost_delta=-0.05) must cite 撤退敌意增幅减半`).toContain(
+              '撤退敌意增幅减半',
+            );
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    };
 
     for (const rule of SANCTUARY_UNLOCK_RULES) {
       expect(seenIds.has(rule.id), `duplicate unlock rule id ${rule.id}`).toBe(false);
@@ -1667,13 +1731,30 @@ describe('CodexDataset static validation', () => {
         expect(rule.title).toBe(sp!.name);
         const key = `${sp!.clan}:${sp!.rarity}`;
         starterByClanRarity.set(key, (starterByClanRarity.get(key) ?? 0) + 1);
+        const elems = starterElementsByClan.get(sp!.clan) ?? new Set<string>();
+        elems.add(sp!.element);
+        starterElementsByClan.set(sp!.clan, elems);
       } else if (rule.reward.kind === 'starting_relic') {
         const rel = relicById.get(rule.reward.relicId);
         expect(rel, `unknown starting relic ${rule.reward.relicId}`).toBeDefined();
         expect(rule.title).toBe(rel!.name);
         startingRelicRuleCount += 1;
+        const relKey = `${rel!.category}:${rel!.rarity}`;
+        startingRelicByCatRarity.set(relKey, (startingRelicByCatRarity.get(relKey) ?? 0) + 1);
         if (rule.condition.kind === 'codex_bound_count') {
           codexRelicCounts.push(rule.condition.count);
+        }
+        // Numeric parity guard: every starting_relic rule detail must accurately cite live benefit & drawback values
+        const detail = rule.detail ?? '';
+        assertRelicModifierCited(rule.id, detail, rel!.benefit, 'benefit');
+        assertRelicModifierCited(rule.id, detail, rel!.drawback, 'drawback');
+        // Starting relic copy accuracy for start_charge +1 & damage_mult drawbacks
+        if (rel!.benefit.type === 'start_charge' && rel!.benefit.value === 1) {
+          expect(detail, `${rule.id} (+1 start_charge) must note 归零 carry-over`).toContain('归零');
+          expect(detail, `${rule.id} (+1 start_charge) must not claim 满格`).not.toContain('满格');
+        }
+        if (rel!.drawback.type === 'damage_mult') {
+          expect(detail, `${rule.id} damage_mult drawback must note 引爆结算不受此减成`).toContain('引爆结算不受此减成');
         }
       } else {
         const diff = diffById.get(rule.reward.difficultyId);
@@ -1682,13 +1763,19 @@ describe('CodexDataset static validation', () => {
         difficultyRuleCount += 1;
       }
 
-      // Copy hygiene: zero forbidden terms & zero modern gaming slang
-      const slangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课)/;
+      // Copy hygiene: zero forbidden terms, zero modern gaming slang, zero English stat abbreviations, zero false 满能 wording
+      const slangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|拉满|面板|破防|真伤)/;
+      const enStatRegex = /\b(HP|ATK|DEF|SPD)\b/;
       const allTexts = [rule.title, rule.conditionLabel, rule.detail ?? ''];
       for (const text of allTexts) {
         expect(findForbiddenTerm(text), `forbidden term in ${rule.id}: ${text}`).toBeNull();
         expect(slangRegex.test(text), `modern slang in ${rule.id}: ${text}`).toBe(false);
+        expect(enStatRegex.test(text), `English stat abbreviation in ${rule.id}: ${text}`).toBe(false);
       }
+      expect(
+        rule.detail ?? '',
+        `${rule.id} must not use false 满能 wording (DEFAULT_MAX_CHARGE=4 while charge skills cost 2)`,
+      ).not.toContain('满能');
 
       // Starter detail accuracy: never claim solo 腐蚀引爆 without detonate_status or 破盾 without strip_shield
       if (rule.reward.kind === 'starter_species' && rule.detail !== undefined) {
@@ -1713,27 +1800,70 @@ describe('CodexDataset static validation', () => {
       }
     }
 
-    // 3. Exact 4 clans × (1 common + 1 uncommon + 1 rare) = 12 starters, 5 starting relics, 3 difficulties
+    // 3. Exact 4 clans × (2 common + 2 uncommon + 2 rare) = 24 starters with ALL 5 elements covered in every clan,
+    //    exact 3×3 (combat/dungeon/bond × common/uncommon/rare) = 9 starting relics, and 3 difficulties
     for (const clan of ['corrode', 'seal', 'echo', 'ember'] as const) {
       for (const rarity of ['common', 'uncommon', 'rare'] as const) {
         expect(
           starterByClanRarity.get(`${clan}:${rarity}`),
-          `expected exactly 1 ${clan} ${rarity} starter`,
+          `expected exactly 2 ${clan} ${rarity} starters`,
+        ).toBe(2);
+      }
+      expect(
+        starterElementsByClan.get(clan)?.size,
+        `expected all 5 elements covered in ${clan} starters`,
+      ).toBe(5);
+    }
+    expect(startingRelicRuleCount).toBe(9);
+    for (const cat of ['combat', 'dungeon', 'bond'] as const) {
+      for (const rarity of ['common', 'uncommon', 'rare'] as const) {
+        expect(
+          startingRelicByCatRarity.get(`${cat}:${rarity}`),
+          `expected exactly 1 ${cat} ${rarity} starting relic`,
         ).toBe(1);
       }
     }
-    expect(startingRelicRuleCount).toBe(5);
     expect(difficultyRuleCount).toBe(3);
 
-    // 4. Starting relic codex milestones strictly increasing & starting at >= 6 (no Run-1 dump)
-    expect(codexRelicCounts).toEqual([6, 10, 16, 20, 24]);
+    // 4. Starting relic codex milestones strictly increasing across 6..48 (half-codex = 36 of 72, endgame = 48 of 72)
+    expect(codexRelicCounts).toEqual([6, 10, 16, 20, 24, 30, 36, 42, 48]);
+    // 4b. M3 save-migration compatibility: first 20 rule IDs preserved verbatim in order; zero stale 60-species fraction labels
+    expect(SANCTUARY_UNLOCK_RULES.slice(0, 20).map((r) => r.id)).toEqual([
+      'default_starter_echo_eave',
+      'default_starter_corrode_moss',
+      'default_starter_ember_candle',
+      'default_difficulty_standard',
+      'starter_seal_stele',
+      'relic_start_night_lantern',
+      'starter_corrode_rust',
+      'starter_echo_well',
+      'starter_seal_vermilion',
+      'starter_ember_shrine',
+      'relic_start_vermilion_cord',
+      'difficulty_ashen',
+      'difficulty_abyssal',
+      'relic_start_bronze_ruler',
+      'relic_start_echo_bell',
+      'starter_corrode_abyss',
+      'starter_seal_script',
+      'starter_echo_chime',
+      'starter_ember_kiln',
+      'relic_start_obsidian_jade',
+    ]);
+    for (const rule of SANCTUARY_UNLOCK_RULES) {
+      expect(
+        /(?:四成|六成|七成|八成)入谱/.test(rule.conditionLabel),
+        `${rule.id} must not retain stale 60-species fraction label: ${rule.conditionLabel}`,
+      ).toBe(false);
+    }
 
-    // 5. All difficulty copy strings also clean of forbidden terms & slang
-    const diffSlangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课)/;
+    // 5. All difficulty copy strings also clean of forbidden terms, slang, and English stat abbrs
+    const diffSlangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|拉满|面板|破防|真伤)/;
     for (const d of SANCTUARY_DIFFICULTIES) {
       for (const text of [d.name, d.description, d.badgeLabel ?? '']) {
         expect(findForbiddenTerm(text), `forbidden term in difficulty ${d.id}: ${text}`).toBeNull();
         expect(diffSlangRegex.test(text), `modern slang in difficulty ${d.id}: ${text}`).toBe(false);
+        expect(/\b(HP|ATK|DEF|SPD)\b/.test(text), `English stat abbr in difficulty ${d.id}: ${text}`).toBe(false);
       }
     }
   });
