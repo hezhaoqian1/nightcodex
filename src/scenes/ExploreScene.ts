@@ -589,22 +589,46 @@ const DEFAULT_STARTER_PARTY: readonly StarterCreatureSpec[] = [
 const SPECIES_RARITY_BY_ID: ReadonlyMap<string, Rarity> = new Map(
   CONTENT_PACK.species.map((sp) => [sp.id, sp.rarity]),
 );
+interface StageHudRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
 const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
   CONTENT_PACK.skills
     .filter(
       (sk) =>
-        Array.isArray(sk.effects) &&
+        sk.effects !== undefined &&
         sk.effects.some(
           (eff) =>
-            eff !== undefined &&
-            eff !== null &&
-            (eff.kind === 'shield' ||
-              (eff.kind === 'detonate_status' && eff.detonate?.bonusEffect === 'shield')),
+            eff.kind === 'shield' ||
+            (eff.kind === 'detonate_status' && eff.bonusEffect === 'shield'),
         ),
     )
     .map((sk) => sk.id),
 );
+const PIERCE_HIT_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
+  const map = new Map<string, number>();
+  for (const sk of CONTENT_PACK.skills) {
+    if (sk.effects === undefined) continue;
+    let hasDetonate = false;
+    let pierceHits = 0;
+    for (const eff of sk.effects) {
+      if (eff.kind === 'detonate_status') {
+        hasDetonate = true;
+      } else if (eff.kind === 'damage' && eff.pierceShield === true) {
+        pierceHits += Math.max(1, Math.floor(eff.hits ?? 1));
+      }
+    }
+    if (hasDetonate && pierceHits > 0) {
+      map.set(sk.id, pierceHits);
+    }
+  }
+  return map;
+})();
 const RELIC_DEF_BY_ID = new Map(CONTENT_PACK.relics.map((relic) => [relic.id, relic] as const));
 const MAX_TRAIL_POINTS = 6;
 const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
@@ -1892,7 +1916,8 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchBossUltDelayByUid = new Map<string, number>();
   private readonly scratchBossUltSkillIds = new Set<string>();
   private readonly scratchWeaknessCueKeys = new Set<string>();
-  private readonly scratchSeenDetonateCastKeys = new Set<string>();
+  private readonly scratchPierceHitsSeenByCastKey = new Map<string, number>();
+  private readonly scratchSynergyHudRect = { x: 0, y: 0, width: 0, height: 0 };
   private pactReplacedMemberName: string | null = null;
   private exploreLeadSwapWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
@@ -4955,6 +4980,9 @@ export class ExploreScene extends Phaser.Scene {
     this.pactedEncounterIds.clear();
     this.selectedTargetIndex = 0;
     this.hasManualTargetSelection = false;
+    this.foeTrailHpByUid.clear();
+    this.foeTrailToneByUid.clear();
+    this.hasActiveFoeTrail = false;
     this.clearBattleOutroState();
     this.playerGlideFrom = null;
     this.playerGlideTo = null;
@@ -6388,6 +6416,10 @@ export class ExploreScene extends Phaser.Scene {
           ev.type === 'shrine_claimed' ||
           ev.type === 'vault_resolved' ||
           (ev.type === 'altar_resolved' && ev.effect === 'charge_and_relic') ||
+          (ev.type === 'elite_trial_resolved' &&
+            ev.choice === 'accept' &&
+            typeof ev.relicId === 'string' &&
+            ev.relicId.length > 0) ||
           (ev.type === 'boss_defeated' && ev.relicRewardGranted),
       ) &&
       nextState.relics.length > prevState.relics.length
@@ -6406,9 +6438,19 @@ export class ExploreScene extends Phaser.Scene {
           typeof ev.relicId === 'string' &&
           ev.relicId.length > 0,
       );
+      const eliteTrialRelicEv = nextState.lastEvents.find(
+        (ev) =>
+          ev.type === 'elite_trial_resolved' &&
+          ev.choice === 'accept' &&
+          typeof ev.relicId === 'string' &&
+          ev.relicId.length > 0,
+      );
       const gainedId =
         (bossDefeatEv?.type === 'boss_defeated' ? bossDefeatEv.relicId : undefined) ??
         (altarRelicEv?.type === 'altar_resolved' ? altarRelicEv.relicId : undefined) ??
+        (eliteTrialRelicEv?.type === 'elite_trial_resolved'
+          ? eliteTrialRelicEv.relicId
+          : undefined) ??
         nextState.relics[nextState.relics.length - 1]?.id;
       if (gainedId !== undefined) {
         const def = CONTENT_PACK.relics.find((r) => r.id === gainedId);
@@ -6541,19 +6583,29 @@ export class ExploreScene extends Phaser.Scene {
       nextState.battle !== null
     ) {
       const prevDungeon = prevState.dungeon;
+      const trialId = nextState.battle.eliteTrialId ?? this.activeBattleEncounterId;
+      const matchedTrial =
+        trialId !== null
+          ? prevDungeon.eliteTrials?.find((t) => t.id === trialId)
+          : undefined;
       const triggeredEnc =
-        (this.activeBattleEncounterId !== null
-          ? prevDungeon.encounters.find((e) => e.id === this.activeBattleEncounterId)
-          : undefined) ??
-        prevDungeon.encounters
-          .filter((e) => !e.resolved)
-          .sort(
-            (a, b) =>
-              manhattan(a.pos, prevDungeon.playerPos) - manhattan(b.pos, prevDungeon.playerPos),
-          )[0];
-      const enemyWorldPos: Point = triggeredEnc?.pos ?? nextState.dungeon.playerPos;
+        matchedTrial !== undefined
+          ? undefined
+          : (this.activeBattleEncounterId !== null
+              ? prevDungeon.encounters.find((e) => e.id === this.activeBattleEncounterId)
+              : undefined) ??
+            prevDungeon.encounters
+              .filter((e) => !e.resolved)
+              .sort(
+                (a, b) =>
+                  manhattan(a.pos, prevDungeon.playerPos) - manhattan(b.pos, prevDungeon.playerPos),
+              )[0];
+      const enemyWorldPos: Point =
+        matchedTrial?.pos ?? triggeredEnc?.pos ?? nextState.dungeon.playerPos;
       const leadSpeciesId =
-        triggeredEnc?.speciesId ?? nextState.battle.enemies[0]?.speciesId ?? '';
+        matchedTrial !== undefined
+          ? (nextState.battle.enemies[0]?.speciesId ?? '')
+          : (triggeredEnc?.speciesId ?? nextState.battle.enemies[0]?.speciesId ?? '');
       const leadSpecies = CONTENT_PACK.species.find((sp) => sp.id === leadSpeciesId);
       const exploreSprites: StageEncounterSprite[] = [];
       for (const enc of prevDungeon.encounters) {
@@ -6754,7 +6806,7 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchBossUltDelayByUid.clear();
     this.scratchBossUltSkillIds.clear();
     this.scratchWeaknessCueKeys.clear();
-    this.scratchSeenDetonateCastKeys.clear();
+    this.scratchPierceHitsSeenByCastKey.clear();
   }
 
   private populateBattleUnitScratch(
@@ -6809,6 +6861,9 @@ export class ExploreScene extends Phaser.Scene {
           resolveBattleUnits(feedbackBattle).primaryFoe === null ||
           resolveBattleUnits(feedbackBattle).primaryFoe?.isBoss === true);
       this.vfx.setBossHudActive(bossHudActiveForFeedback);
+      this.vfx.setRelicSynergyHudBounds(
+        feedbackBattle !== null ? this.resolveBattleRelicSynergyHudBounds() : null,
+      );
       let hasBattleFainted = false;
       let hasBossStageEvents = false;
       let hadPactSuccess = false;
@@ -7066,17 +7121,18 @@ export class ExploreScene extends Phaser.Scene {
             let isDetonateFollowupHit = false;
             if (
               (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
-              skillProfile?.isDetonate === true &&
-              !skillProfile.isMultiHit &&
-              skillProfile.piercesShield === true &&
+              skillProfile !== undefined &&
               battleEv.sourceId !== null &&
               battleEv.targetId !== null
             ) {
-              const detKey = `${battleEv.sourceId}|${battleEv.targetId}|${skillProfile.skillId}`;
-              if (this.scratchSeenDetonateCastKeys.has(detKey)) {
-                isDetonateFollowupHit = true;
-              } else {
-                this.scratchSeenDetonateCastKeys.add(detKey);
+              const maxPierceHits = PIERCE_HIT_COUNT_BY_SKILL_ID.get(skillProfile.skillId);
+              if (maxPierceHits !== undefined) {
+                const detKey = `${battleEv.sourceId}|${battleEv.targetId}|${skillProfile.skillId}`;
+                const seen = (this.scratchPierceHitsSeenByCastKey.get(detKey) ?? 0) + 1;
+                this.scratchPierceHitsSeenByCastKey.set(detKey, seen);
+                if (seen > maxPierceHits) {
+                  isDetonateFollowupHit = true;
+                }
               }
             }
 
@@ -7226,12 +7282,18 @@ export class ExploreScene extends Phaser.Scene {
                   BATTLE_STAGE_SLOTS.foeFront);
               const killerBeat = this.scratchLastHitBeatByUid.get(ev.uid) ?? 0;
               const beatDefeatDelayMs = Math.min(420, killerBeat * 200) + 35;
+              const directHitDelayMs = this.scratchLastHitDelayMsByUid.get(ev.uid);
+              const isInterruptBacklashDefeat =
+                directHitDelayMs === undefined &&
+                state.lastEvents.some(
+                  (e) => e.type === 'boss_charge_interrupted' && e.bossUid === ev.uid,
+                );
+              const baseHitDelayMs = isInterruptBacklashDefeat
+                ? maxStepMotionDelayMs
+                : (directHitDelayMs ?? 0);
               const defeatDelayMs = Math.min(
                 800,
-                Math.max(
-                  beatDefeatDelayMs,
-                  (this.scratchLastHitDelayMsByUid.get(ev.uid) ?? 0) + 35,
-                ),
+                Math.max(beatDefeatDelayMs, baseHitDelayMs + 35),
               );
               this.scratchDefeatDelayByUid.set(ev.uid, defeatDelayMs);
               if (defeatDelayMs > maxDefeatDelayMs) {
@@ -7295,14 +7357,30 @@ export class ExploreScene extends Phaser.Scene {
           this.pendingBattleStartFeedback = { state, vm, prevBattleView };
         }
       } else if (hasBossStageEvents) {
-        for (const ev of state.lastEvents) {
+        let lastBossInterruptDelayMs = 0;
+        let phaseChangedIdx = -1;
+        for (let i = 0; i < state.lastEvents.length; i += 1) {
+          if (state.lastEvents[i]?.type === 'boss_phase_changed') {
+            phaseChangedIdx = i;
+            break;
+          }
+        }
+        const phaseChangedEv =
+          phaseChangedIdx >= 0 ? state.lastEvents[phaseChangedIdx] : undefined;
+
+        for (let evIdx = 0; evIdx < state.lastEvents.length; evIdx += 1) {
+          const ev = state.lastEvents[evIdx];
+          if (ev === undefined) continue;
           switch (ev.type) {
             case 'boss_phase_changed': {
               const meta = getBossPresentationMeta(ev.archetypeId, ev.toPhase);
               const details: string[] = [];
               if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
               if (ev.spdDelta > 0) details.push(`速度 +${ev.spdDelta}`);
-              const bossPhaseDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const bossPhaseDelayMs = Math.max(
+                this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0,
+                lastBossInterruptDelayMs,
+              );
               const phasePayload = {
                 fromPhase: ev.fromPhase,
                 toPhase: ev.toPhase,
@@ -7345,7 +7423,6 @@ export class ExploreScene extends Phaser.Scene {
                 state.battle?.bossState?.archetypeId ??
                 prevBattleView?.bossStage?.archetypeId ??
                 'f3_abyss';
-              const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
               const phase =
                 prevBattleView?.bossStage?.phase ??
                 (phaseChangedEv?.type === 'boss_phase_changed'
@@ -7353,7 +7430,14 @@ export class ExploreScene extends Phaser.Scene {
                   : state.battle?.bossState?.phase) ??
                 1;
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
-              const interruptDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const directBossHitDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid);
+              const interruptDelayMs =
+                ev.reason === 'clear_adds' || directBossHitDelayMs === undefined
+                  ? Math.max(directBossHitDelayMs ?? 0, maxDefeatDelayMs, maxStepMotionDelayMs)
+                  : directBossHitDelayMs;
+              if (interruptDelayMs > lastBossInterruptDelayMs) {
+                lastBossInterruptDelayMs = interruptDelayMs;
+              }
               const interruptPayload = {
                 ultimateName: meta.ultimateName,
                 selfDamage: ev.selfDamage,
@@ -7377,7 +7461,7 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             case 'boss_ultimate_unleashed': {
-              const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
+              const phaseChangedBeforeUlt = phaseChangedIdx >= 0 && phaseChangedIdx < evIdx;
               const archId =
                 state.battle?.bossState?.archetypeId ??
                 (phaseChangedEv?.type === 'boss_phase_changed'
@@ -7390,13 +7474,13 @@ export class ExploreScene extends Phaser.Scene {
                     ? 'f3_kiln'
                     : 'f3_abyss');
               const phase =
-                state.battle?.bossState?.phase ??
-                (phaseChangedEv?.type === 'boss_phase_changed'
-                  ? phaseChangedEv.toPhase
-                  : undefined) ??
-                prevBattleView?.bossStage?.phase ??
-                1;
+                phaseChangedEv?.type === 'boss_phase_changed'
+                  ? phaseChangedBeforeUlt
+                    ? phaseChangedEv.toPhase
+                    : phaseChangedEv.fromPhase
+                  : (state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1);
               const ultTargetRow =
+                phaseChangedBeforeUlt &&
                 phaseChangedEv?.type === 'boss_phase_changed' &&
                 phaseChangedEv.toPhase === 2 &&
                 archId === 'f3_fume'
@@ -7406,6 +7490,9 @@ export class ExploreScene extends Phaser.Scene {
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
               const rawUltDelayMs = this.scratchBossUltDelayByUid.get(ev.bossUid) ?? 0;
               const ultVisualDelayMs = this.reducedMotion ? 0 : rawUltDelayMs;
+              if (!this.reducedMotion && !this.reducedStimulus) {
+                this.vfx.recordExternalFlash(ultVisualDelayMs);
+              }
               this.bossStageDirector.triggerUltimateUnleashed({
                 ultimateName: meta.ultimateName,
                 ultimateId: ev.ultimateId,
@@ -7443,7 +7530,10 @@ export class ExploreScene extends Phaser.Scene {
                 (slot0Occupied
                   ? BATTLE_STAGE_SLOTS.foeBackSlots[1]
                   : BATTLE_STAGE_SLOTS.foeBackSlots[0]);
-              const summonDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const summonDelayMs = Math.max(
+                this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0,
+                lastBossInterruptDelayMs,
+              );
               const summonPayload = {
                 speciesName: sp?.name ?? ev.speciesId,
                 slotPos: { x: slotPos.x, y: slotPos.y },
@@ -7461,7 +7551,10 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             case 'boss_element_shifted': {
-              const shiftDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const shiftDelayMs = Math.max(
+                this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0,
+                lastBossInterruptDelayMs,
+              );
               const shiftPayload = {
                 fromElement: ev.fromElement,
                 toElement: ev.toElement,
@@ -7570,6 +7663,21 @@ export class ExploreScene extends Phaser.Scene {
             break;
           case 'altar_entered':
             this.audio.playCue('ui-click', { variant: 'focus' });
+            break;
+          case 'elite_trial_entered':
+            this.audio.playCue('ui-click', { variant: 'confirm' });
+            break;
+          case 'elite_trial_resolved':
+            if (ev.choice === 'leave') {
+              this.audio.playCue('ui-click', { variant: 'focus' });
+            } else if (
+              ev.choice === 'accept' &&
+              !state.lastEvents.some((e) => e.type === 'battle_reward_claimed') &&
+              ((typeof ev.relicId === 'string' && ev.relicId.length > 0) ||
+                ev.rewardKind === 'high_bond_sigil')
+            ) {
+              this.audio.playCue('unlock-chime');
+            }
             break;
           case 'altar_resolved':
             if (ev.effect === 'left') {
@@ -10210,6 +10318,8 @@ export class ExploreScene extends Phaser.Scene {
       battle.bossStage !== undefined &&
       (battle.bossStage.hp > 0 || primaryFoe === null || primaryFoe.isBoss);
     this.vfx.setBossHudActive(showBossHudBar && !hidePrimaryFoePlate);
+    const activeSynergyHudRect = this.resolveBattleRelicSynergyHudBounds();
+    this.vfx.setRelicSynergyHudBounds(activeSynergyHudRect);
     if (drawStagePlates) {
       const allyBadgeAlpha = entrance !== null ? entrance.plateAlpha : 1;
       const allyBadgeSlideX = entrance !== null ? entrance.allyBackSlideX : 0;
@@ -10232,7 +10342,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.globalAlpha *= entrance.plateAlpha;
       }
       if (backSnipeEntry !== null) {
-        this.drawBackSnipePill(ctx, backSnipeEntry, backSnipeKeys);
+        this.drawBackSnipePill(ctx, backSnipeEntry, backSnipeKeys, activeSynergyHudRect);
       }
       if (frontTargetEntry !== null) {
         this.drawTargetLockPill(ctx, frontTargetEntry, backSnipeEntry !== null);
@@ -10526,10 +10636,58 @@ export class ExploreScene extends Phaser.Scene {
     ctx.restore();
   }
 
+  private resolveBattleRelicSynergyHudBounds(): StageHudRect | null {
+    const hudEl =
+      typeof this.uiContainer?.querySelector === 'function'
+        ? this.uiContainer.querySelector('.nc-relic-synergy-hud')
+        : null;
+    if (hudEl === null || hudEl.getAttribute('data-relic-synergy-hud') !== 'active') {
+      return null;
+    }
+    const hudRect =
+      typeof hudEl.getBoundingClientRect === 'function' ? hudEl.getBoundingClientRect() : undefined;
+    const canvasRect =
+      typeof this.game?.canvas?.getBoundingClientRect === 'function'
+        ? this.game.canvas.getBoundingClientRect()
+        : undefined;
+    if (
+      hudRect === undefined ||
+      canvasRect === undefined ||
+      hudRect.width <= 4 ||
+      hudRect.height <= 4 ||
+      canvasRect.width <= 0 ||
+      canvasRect.height <= 0
+    ) {
+      return null;
+    }
+    const scaleX = VIEWPORT.width / canvasRect.width;
+    const scaleY = VIEWPORT.height / canvasRect.height;
+    const x = (hudRect.left - canvasRect.left) * scaleX;
+    const y = (hudRect.top - canvasRect.top) * scaleY;
+    const width = hudRect.width * scaleX;
+    const height = hudRect.height * scaleY;
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width <= 4 ||
+      height <= 4
+    ) {
+      return null;
+    }
+    this.scratchSynergyHudRect.x = x;
+    this.scratchSynergyHudRect.y = y;
+    this.scratchSynergyHudRect.width = width;
+    this.scratchSynergyHudRect.height = height;
+    return this.scratchSynergyHudRect;
+  }
+
   private drawBackSnipePill(
     ctx: CanvasRenderingContext2D,
     entry: PositionedBattleUnit,
     backSnipeKeys?: readonly string[],
+    synergyHudRect?: StageHudRect | null,
   ): void {
     const { pos, size } = entry;
     // Compact `[J] 越排满伤` (or `[K]`/`[L]`/`[J]/[K]`) pill raised cleanly above back-row sprite crown/halo & rendered post-world-VFX (font >= 12px)
@@ -10544,17 +10702,30 @@ export class ExploreScene extends Phaser.Scene {
     ctx.font = FONT_MONO_12_BOLD;
     const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, label) + 14;
     const pillH = 20;
-    const pillX = clamp(
-      Math.round(pos.x - pillW * 0.5),
-      Math.max(VIEWPORT.safePadding, BATTLE_STAGE_SLOTS.foeFront.x + 80),
-      VIEWPORT.width - VIEWPORT.safePadding - pillW,
-    );
+    const minPillX = Math.max(VIEWPORT.safePadding, BATTLE_STAGE_SLOTS.foeFront.x + 80);
+    const maxPillX = VIEWPORT.width - VIEWPORT.safePadding - pillW;
+    let pillX = clamp(Math.round(pos.x - pillW * 0.5), minPillX, maxPillX);
     const minPillY = Math.max(
       VIEWPORT.safePadding,
       Math.round(BATTLE_FIXED_ANCHORS.turnOrderRail.y + 24),
     );
     const maxPillY = VIEWPORT.height - VIEWPORT.safePadding - pillH;
-    const pillY = clamp(Math.round(pos.y - size * 0.5 - pillH - 10), minPillY, maxPillY);
+    let pillY = clamp(Math.round(pos.y - size * 0.5 - pillH - 10), minPillY, maxPillY);
+    if (
+      synergyHudRect !== undefined &&
+      synergyHudRect !== null &&
+      pillX + pillW > synergyHudRect.x - 4 &&
+      pillX < synergyHudRect.x + synergyHudRect.width + 4 &&
+      pillY + pillH > synergyHudRect.y - 4 &&
+      pillY < synergyHudRect.y + synergyHudRect.height + 4
+    ) {
+      const shiftedX = Math.round(synergyHudRect.x - pillW - 6);
+      if (shiftedX >= minPillX) {
+        pillX = shiftedX;
+      } else {
+        pillY = clamp(Math.round(synergyHudRect.y + synergyHudRect.height + 6), minPillY, maxPillY);
+      }
+    }
 
     traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
     ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
