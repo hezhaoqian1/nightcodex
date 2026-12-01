@@ -41,6 +41,7 @@ import {
   generateDungeonFloor,
   getFloorStructuralProfile,
   isTileUnderCorrodeTide,
+  markAltarUsed,
   markEncounterResolved,
   markSanctuaryUsed,
   markShrineClaimed,
@@ -58,6 +59,7 @@ import { stateHash as computeStateHash } from './hash';
 import { createRngCursor, createRngState, nextUint32, normalizeSeed, type RngCursor } from './rng';
 import type {
   AffixDef,
+  AltarChoice,
   BattleRewardOffer,
   BattleRewardSource,
   CodexEntry,
@@ -71,6 +73,7 @@ import type {
   Input,
   Loadout,
   PartyState,
+  Point,
   Rarity,
   RelicInstance,
   RngState,
@@ -102,6 +105,11 @@ const VAULT_PLUNDER_FALLBACK_HEAL_BP = 2500;
 const VAULT_PLUNDER_FALLBACK_CHARGE_GAIN = 1;
 const VAULT_PLUNDER_HOSTILITY_DELTA = 8;
 const MAX_VAULT_FLOOR_HOSTILITY = 100;
+const ALTAR_VITALITY_MAX_HP_PCT = 15;
+const ALTAR_VITALITY_MIN_MAX_HP_BONUS = 4;
+const ALTAR_VITALITY_ATK_BONUS = 1;
+const ALTAR_CHARGE_FALLBACK_ATK_BONUS = 2;
+const ALTAR_SIGHT_VISION_BONUS = 2;
 const MAX_TRAP_FLOOR_HOSTILITY = 100;
 const TRAP_SPIKE_BASE_DAMAGE = 4;
 const TRAP_SPIKE_FLOOR_SCALE = 2;
@@ -179,6 +187,10 @@ export type {
   AffixDef,
   AffixStatMod,
   AlertEncountersResult,
+  AltarChoice,
+  AltarEffectKind,
+  AltarKind,
+  AltarNode,
   AtomicOp,
   BattleRewardOffer,
   BattleRewardSource,
@@ -628,6 +640,24 @@ function omitPendingVaultId(state: RunState): RunState {
   return rest;
 }
 
+function hasPendingAltar(state: RunState): state is RunState & {
+  readonly pendingAltarId: string;
+} {
+  return (
+    state.altarMode === true &&
+    typeof state.pendingAltarId === 'string' &&
+    state.pendingAltarId.trim().length > 0
+  );
+}
+
+function omitPendingAltarId(state: RunState): RunState {
+  if (!('pendingAltarId' in state)) {
+    return state;
+  }
+  const { pendingAltarId: _cleared, ...rest } = state;
+  return rest;
+}
+
 function hasPendingBattleReward(state: RunState): state is RunState & {
   readonly pendingBattleReward: BattleRewardOffer;
 } {
@@ -650,6 +680,7 @@ const OPT_IN_RUN_MODE_KEYS = [
   'shrineChoiceMode',
   'sanctuaryMode',
   'vaultMode',
+  'altarMode',
   'trapMode',
   'floorThemeMode',
   'dedupeFloorEncounters',
@@ -658,7 +689,9 @@ const OPT_IN_RUN_MODE_KEYS = [
 
 function stripExplorePendingAndFalseFlags(state: RunState): RunState {
   let cleaned = omitPendingBattleReward(
-    omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+    omitPendingAltarId(
+      omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+    ),
   );
   let hasFalseFlag = false;
   for (const key of OPT_IN_RUN_MODE_KEYS) {
@@ -865,7 +898,9 @@ function attachBattleRewardForVictory(
   };
   return {
     ...omitPendingBattleReward(
-      omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+      omitPendingAltarId(
+        omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+      ),
     ),
     pendingBattleReward: offer,
     lastEvents: [...state.lastEvents, offeredEvent],
@@ -925,6 +960,7 @@ function acquireExploreRelic(
     content,
     state.floorThemeMode === true,
     state.floorTheme,
+    state.altarMode === true,
   );
   return {
     dungeon: nextDungeon,
@@ -1272,6 +1308,9 @@ function handleChooseVault(
   if (hasPendingBattleReward(state)) {
     return withIgnored(state, nextTick, input, 'battle_reward_pending');
   }
+  if (hasPendingAltar(state)) {
+    return withIgnored(state, nextTick, input, 'altar_choice_pending');
+  }
   if (!hasPendingVault(state)) {
     return withIgnored(state, nextTick, input, 'no_pending_vault');
   }
@@ -1418,6 +1457,7 @@ function handleChooseVault(
       content,
       state.floorThemeMode === true,
       state.floorTheme,
+      state.altarMode === true,
     );
     events.push({
       type: 'vault_resolved',
@@ -1448,6 +1488,7 @@ function handleChooseVault(
     content,
     state.floorThemeMode === true,
     state.floorTheme,
+    state.altarMode === true,
   );
   const baseHostility = Math.max(0, state.floorHostility);
   const nextHostility =
@@ -1479,6 +1520,337 @@ function handleChooseVault(
   };
 }
 
+function handleChooseAltar(
+  state: RunState,
+  input: Extract<Input, { readonly type: 'choose_altar' }>,
+  nextTick: number,
+  content?: ContentPack,
+): RunState {
+  if (state.phase !== 'explore') {
+    return withIgnored(state, nextTick, input, 'not_in_explore_phase');
+  }
+  if (!hasLivingPartyMember(state.party)) {
+    return transitionExploreToPartyDefeated(state, nextTick);
+  }
+  if (hasPendingBattleReward(state)) {
+    return withIgnored(state, nextTick, input, 'battle_reward_pending');
+  }
+  if (hasPendingShrineOffer(state)) {
+    return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+  }
+  if (hasPendingSanctuary(state)) {
+    return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
+  }
+  if (hasPendingVault(state)) {
+    return withIgnored(state, nextTick, input, 'vault_choice_pending');
+  }
+  if (!hasPendingAltar(state)) {
+    return withIgnored(state, nextTick, input, 'no_pending_altar');
+  }
+  const altarId = state.pendingAltarId;
+  const altar = state.dungeon.altars?.find((a) => a.id === altarId);
+  if (
+    altar === undefined ||
+    altar.used ||
+    altar.pos.x !== state.dungeon.playerPos.x ||
+    altar.pos.y !== state.dungeon.playerPos.y
+  ) {
+    return withIgnored(state, nextTick, input, 'altar_not_found');
+  }
+
+  const choice: AltarChoice = input.choice;
+  if (choice !== 'offer' && choice !== 'leave') {
+    return withIgnored(state, nextTick, input, 'invalid_altar_choice');
+  }
+
+  if (choice === 'leave') {
+    return {
+      ...omitPendingAltarId(state),
+      tick: nextTick,
+      lastEvents: [
+        {
+          type: 'altar_resolved',
+          altarId,
+          kind: altar.kind,
+          choice: 'leave',
+          hpSacrificed: 0,
+          effect: 'left',
+        },
+      ],
+    };
+  }
+
+  const safeHpCostPct = safeFiniteInt(altar.hpCostPct, 10, 40);
+  let hpSacrificed = 0;
+  const sacrificedMembers = state.party.members.map((member) => {
+    if (member.hp <= 0) {
+      return member;
+    }
+    const rawLoss = Math.floor((member.maxHp * safeHpCostPct) / 100);
+    const desiredLoss = Math.max(1, rawLoss);
+    const nextHp = Math.max(1, member.hp - desiredLoss);
+    const actualLoss = Math.max(0, member.hp - nextHp);
+    hpSacrificed += actualLoss;
+    return actualLoss > 0 ? { ...member, hp: nextHp } : member;
+  });
+  const nextStats =
+    hpSacrificed > 0
+      ? {
+          ...state.stats,
+          damageTaken: state.stats.damageTaken + hpSacrificed,
+        }
+      : state.stats;
+  const usedDungeon = markAltarUsed(state.dungeon, altarId);
+
+  if (altar.kind === 'vitality_pact') {
+    let totalMaxHpBonus = 0;
+    let totalAtkBonus = 0;
+    const boostedMembers = sacrificedMembers.map((member) => {
+      if (member.hp <= 0) {
+        return member;
+      }
+      const rawBonus = Math.max(
+        ALTAR_VITALITY_MIN_MAX_HP_BONUS,
+        Math.floor((member.maxHp * ALTAR_VITALITY_MAX_HP_PCT) / 100),
+      );
+      const nextMaxHp = Math.min(MAX_SAFE_STAT, member.maxHp + rawBonus);
+      const actualMaxHpBonus = Math.max(0, nextMaxHp - member.maxHp);
+      const healBack = Math.floor(actualMaxHpBonus / 2);
+      const nextHp = Math.min(nextMaxHp, member.hp + healBack);
+      const nextAtk = Math.min(MAX_SAFE_STAT, member.atk + ALTAR_VITALITY_ATK_BONUS);
+      const actualAtkBonus = Math.max(0, nextAtk - member.atk);
+      totalMaxHpBonus += actualMaxHpBonus;
+      totalAtkBonus += actualAtkBonus;
+      return {
+        ...member,
+        hp: nextHp,
+        maxHp: nextMaxHp,
+        atk: nextAtk,
+      };
+    });
+    return {
+      ...omitPendingAltarId(state),
+      tick: nextTick,
+      dungeon: usedDungeon,
+      party: { ...state.party, members: boostedMembers },
+      stats: nextStats,
+      lastEvents: [
+        {
+          type: 'altar_resolved',
+          altarId,
+          kind: 'vitality_pact',
+          choice: 'offer',
+          hpSacrificed,
+          effect: 'vitality_boost',
+          maxHpBonus: totalMaxHpBonus,
+          atkBonus: totalAtkBonus,
+        },
+      ],
+    };
+  }
+
+  if (altar.kind === 'charge_pact') {
+    const chargedMembers = sacrificedMembers.map((member) => {
+      if (member.hp <= 0) {
+        return member;
+      }
+      return member.charge === member.maxCharge
+        ? member
+        : { ...member, charge: member.maxCharge };
+    });
+    let nextParty: PartyState = { ...state.party, members: chargedMembers };
+    const candidates = collectVaultRelicCandidates(state.relics, 'plunder', content);
+    if (candidates.length > 0) {
+      const drawHash = hashEncounterSelectionUint32(
+        state.seed,
+        state.floor,
+        `${altarId}:charge_pact`,
+        'altar',
+      );
+      const chosenId = candidates[drawHash % candidates.length];
+      if (chosenId !== undefined) {
+        const nextRelics: readonly RelicInstance[] = [
+          ...state.relics,
+          {
+            id: chosenId,
+            active: true,
+            charges: 0,
+            maxCharges: null,
+            triggeredCount: 0,
+          },
+        ];
+        nextParty = applyRelicPickupMaxHpMod(nextParty, chosenId, content);
+        const nextDungeon = applyRelicVisionRadius(
+          usedDungeon,
+          nextRelics,
+          nextParty,
+          content,
+          state.floorThemeMode === true,
+          state.floorTheme,
+          state.altarMode === true,
+        );
+        return {
+          ...omitPendingAltarId(state),
+          tick: nextTick,
+          dungeon: nextDungeon,
+          party: nextParty,
+          relics: nextRelics,
+          stats: nextStats,
+          lastEvents: [
+            {
+              type: 'altar_resolved',
+              altarId,
+              kind: 'charge_pact',
+              choice: 'offer',
+              hpSacrificed,
+              effect: 'charge_and_relic',
+              relicId: chosenId,
+            },
+          ],
+        };
+      }
+    }
+
+    let totalAtkBonus = 0;
+    const fallbackMembers = chargedMembers.map((member) => {
+      if (member.hp <= 0) {
+        return member;
+      }
+      const nextAtk = Math.min(MAX_SAFE_STAT, member.atk + ALTAR_CHARGE_FALLBACK_ATK_BONUS);
+      const actualAtkBonus = Math.max(0, nextAtk - member.atk);
+      totalAtkBonus += actualAtkBonus;
+      return actualAtkBonus > 0 ? { ...member, atk: nextAtk } : member;
+    });
+    return {
+      ...omitPendingAltarId(state),
+      tick: nextTick,
+      dungeon: usedDungeon,
+      party: { ...state.party, members: fallbackMembers },
+      stats: nextStats,
+      lastEvents: [
+        {
+          type: 'altar_resolved',
+          altarId,
+          kind: 'charge_pact',
+          choice: 'offer',
+          hpSacrificed,
+          effect: 'charge_and_atk',
+          atkBonus: totalAtkBonus,
+        },
+      ],
+    };
+  }
+
+  // altar.kind === 'sight_pact'
+  const currentVision = safeFiniteInt(usedDungeon.visionRadius, 1, MAX_SAFE_STAT);
+  const boostedVision =
+    currentVision >= MAX_VISION_RADIUS
+      ? currentVision
+      : Math.min(MAX_VISION_RADIUS, currentVision + ALTAR_SIGHT_VISION_BONUS);
+  const resizedFloor: DungeonFloor =
+    boostedVision !== usedDungeon.visionRadius
+      ? { ...usedDungeon, visionRadius: boostedVision }
+      : usedDungeon;
+  const litFloor: DungeonFloor =
+    state.floorThemeMode === true &&
+    state.floorTheme?.ruleId === 'patrol_lantern' &&
+    state.floorTheme.patrolLanterns !== undefined
+      ? applyPatrolLanternVisibility(resizedFloor, state.floorTheme.patrolLanterns)
+      : updateFloorVisibility(resizedFloor);
+
+  let revealedTraps = 0;
+  let trapsChanged = false;
+  const revealedTrapList =
+    litFloor.traps !== undefined
+      ? litFloor.traps.map((trap) => {
+          if (!trap.visible) {
+            revealedTraps += 1;
+            trapsChanged = true;
+            return { ...trap, visible: true };
+          }
+          return trap;
+        })
+      : undefined;
+
+  const width = litFloor.width;
+  const height = litFloor.height;
+  const totalTiles = width * height;
+  let nextExplored: boolean[] | null = null;
+  let revealedNodes = 0;
+  const markNodeExplored = (pos: Point): void => {
+    if (
+      !Number.isInteger(pos.x) ||
+      !Number.isInteger(pos.y) ||
+      pos.x < 0 ||
+      pos.x >= width ||
+      pos.y < 0 ||
+      pos.y >= height
+    ) {
+      return;
+    }
+    const idx = pos.y * width + pos.x;
+    if (idx < 0 || idx >= totalTiles) {
+      return;
+    }
+    const already =
+      nextExplored !== null ? nextExplored[idx] === true : litFloor.explored[idx] === true;
+    if (!already) {
+      if (nextExplored === null) {
+        nextExplored = [...litFloor.explored];
+      }
+      nextExplored[idx] = true;
+      revealedNodes += 1;
+    }
+  };
+
+  markNodeExplored(litFloor.stairsPos);
+  for (const shrine of litFloor.shrines) {
+    markNodeExplored(shrine.pos);
+  }
+  for (const sanctuary of litFloor.sanctuaries ?? []) {
+    markNodeExplored(sanctuary.pos);
+  }
+  for (const vault of litFloor.vaults ?? []) {
+    markNodeExplored(vault.pos);
+  }
+  for (const altarNode of litFloor.altars ?? []) {
+    markNodeExplored(altarNode.pos);
+  }
+  for (const trial of litFloor.eliteTrials ?? []) {
+    markNodeExplored(trial.pos);
+  }
+
+  const finalDungeon: DungeonFloor =
+    trapsChanged || nextExplored !== null
+      ? {
+          ...litFloor,
+          ...(trapsChanged && revealedTrapList !== undefined ? { traps: revealedTrapList } : {}),
+          ...(nextExplored !== null ? { explored: nextExplored } : {}),
+        }
+      : litFloor;
+
+  return {
+    ...omitPendingAltarId(state),
+    tick: nextTick,
+    dungeon: finalDungeon,
+    party: { ...state.party, members: sacrificedMembers },
+    stats: nextStats,
+    lastEvents: [
+      {
+        type: 'altar_resolved',
+        altarId,
+        kind: 'sight_pact',
+        choice: 'offer',
+        hpSacrificed,
+        effect: 'sight_reveal',
+        visionRadius: finalDungeon.visionRadius,
+        revealedTraps,
+        revealedNodes,
+      },
+    ],
+  };
+}
+
 function handleChooseSanctuary(
   state: RunState,
   input: Extract<Input, { readonly type: 'choose_sanctuary' }>,
@@ -1492,6 +1864,9 @@ function handleChooseSanctuary(
   }
   if (hasPendingBattleReward(state)) {
     return withIgnored(state, nextTick, input, 'battle_reward_pending');
+  }
+  if (hasPendingAltar(state)) {
+    return withIgnored(state, nextTick, input, 'altar_choice_pending');
   }
   if (!hasPendingSanctuary(state)) {
     return withIgnored(state, nextTick, input, 'no_pending_sanctuary');
@@ -1727,13 +2102,20 @@ function applyRelicVisionRadius(
   content?: ContentPack,
   floorThemeMode = false,
   floorTheme?: FloorThemeRuntimeState,
+  altarMode = false,
 ): DungeonFloor {
   const shrineRelicProfile = computeRelicCombatProfile(relics, party, content);
+  const usedSightAltars =
+    altarMode && Array.isArray(floor.altars)
+      ? floor.altars.filter((a) => a.used && a.kind === 'sight_pact').length
+      : 0;
+  const totalVisionDelta =
+    shrineRelicProfile.visionRadiusDelta + usedSightAltars * ALTAR_SIGHT_VISION_BONUS;
   const desiredVisionRadius = floorThemeMode
-    ? computeFloorVisionRadius(floor.floorIndex, shrineRelicProfile.visionRadiusDelta)
+    ? computeFloorVisionRadius(floor.floorIndex, totalVisionDelta)
     : Math.max(
         MIN_VISION_RADIUS,
-        Math.min(MAX_VISION_RADIUS, BASE_VISION_RADIUS + shrineRelicProfile.visionRadiusDelta),
+        Math.min(MAX_VISION_RADIUS, BASE_VISION_RADIUS + totalVisionDelta),
       );
   if (desiredVisionRadius !== floor.visionRadius) {
     const resizedFloor = {
@@ -1874,6 +2256,7 @@ function claimShrine(
     content,
     state.floorThemeMode === true,
     state.floorTheme,
+    state.altarMode === true,
   );
   return advanceEncountersAndMaybeEngage(
     shrineState,
@@ -2197,6 +2580,7 @@ function buildDungeonConfig(
   includeVault = false,
   includeTraps = false,
   useFloorProfile = false,
+  includeAltar = false,
 ): DungeonConfig {
   const isBossFloor = floorIndex % 3 === 0 || (maxFloors >= 5 && floorIndex === maxFloors);
   const visionRadius = useFloorProfile
@@ -2213,6 +2597,7 @@ function buildDungeonConfig(
       ...(visionRadius !== undefined ? { visionRadius } : {}),
       ...(includeSanctuary ? { includeSanctuary: true } : {}),
       ...(includeVault ? { includeVault: true } : {}),
+      ...(includeAltar ? { includeAltar: true } : {}),
       ...(includeTraps ? { includeTraps: true } : {}),
       ...(useFloorProfile ? { useFloorProfile: true } : {}),
     };
@@ -2312,6 +2697,7 @@ function buildDungeonConfig(
     ...(visionRadius !== undefined ? { visionRadius } : {}),
     ...(includeSanctuary ? { includeSanctuary: true } : {}),
     ...(includeVault ? { includeVault: true } : {}),
+    ...(includeAltar ? { includeAltar: true } : {}),
     ...(includeTraps ? { includeTraps: true } : {}),
     ...(useFloorProfile ? { useFloorProfile: true } : {}),
     ...(speciesPool.length > 0 ? { speciesPool } : {}),
@@ -3622,6 +4008,7 @@ function handleDescend(
       state.vaultMode === true,
       state.trapMode === true,
       useFloorTheme,
+      state.altarMode === true,
     ),
   );
   const dedupedNextDungeon = dedupeEncounters
@@ -3732,6 +4119,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       loadout.vaultMode === true,
       loadout.trapMode === true,
       useFloorTheme,
+      loadout.altarMode === true,
     ),
   );
   const dedupedDungeon = dedupeEncounters
@@ -3771,6 +4159,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     ...(loadout.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
     ...(loadout.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
     ...(loadout.vaultMode === true ? { vaultMode: true } : {}),
+    ...(loadout.altarMode === true ? { altarMode: true } : {}),
     ...(loadout.trapMode === true ? { trapMode: true } : {}),
     ...(initialThemed !== null
       ? { floorThemeMode: true, floorTheme: initialThemed.floorTheme }
@@ -3801,6 +4190,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (hasPendingVault(state)) {
         return withIgnored(state, nextTick, input, 'vault_choice_pending');
+      }
+      if (hasPendingAltar(state)) {
+        return withIgnored(state, nextTick, input, 'altar_choice_pending');
       }
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
@@ -3952,6 +4344,47 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
 
       if (
+        moveResult.outcome === 'altar' &&
+        state.altarMode === true &&
+        moveResult.altarId !== undefined
+      ) {
+        const matchedAltar = moveResult.floor.altars?.find(
+          (a) => a.id === moveResult.altarId && !a.used,
+        );
+        if (matchedAltar !== undefined) {
+          const movedEvent: SimEvent = {
+            type: 'moved',
+            dir: input.dir,
+            from: fromPos,
+            to: moveResult.floor.playerPos,
+            floor: state.floor,
+          };
+          const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+          return {
+            ...omitPendingAltarId(themeStep.state),
+            tick: nextTick,
+            dungeon: themeStep.dungeon,
+            pendingAltarId: matchedAltar.id,
+            stats: {
+              ...themeStep.state.stats,
+              stepsTaken: state.stats.stepsTaken + 1,
+            },
+            lastEvents: [
+              movedEvent,
+              ...themeStep.events,
+              {
+                type: 'altar_entered',
+                altarId: matchedAltar.id,
+                kind: matchedAltar.kind,
+                pos: themeStep.dungeon.playerPos,
+                hpCostPct: matchedAltar.hpCostPct,
+              },
+            ],
+          };
+        }
+      }
+
+      if (
         moveResult.outcome === 'trap' &&
         state.trapMode === true &&
         moveResult.trapId !== undefined
@@ -4028,6 +4461,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (hasPendingVault(state)) {
         return withIgnored(state, nextTick, input, 'vault_choice_pending');
       }
+      if (hasPendingAltar(state)) {
+        return withIgnored(state, nextTick, input, 'altar_choice_pending');
+      }
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
       }
@@ -4059,6 +4495,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (hasPendingVault(state)) {
         return withIgnored(state, nextTick, input, 'vault_choice_pending');
+      }
+      if (hasPendingAltar(state)) {
+        return withIgnored(state, nextTick, input, 'altar_choice_pending');
       }
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
@@ -4130,6 +4569,31 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           ],
         };
       }
+      const unusedAltarHere =
+        state.altarMode === true
+          ? state.dungeon.altars?.find(
+              (a) =>
+                !a.used &&
+                a.pos.x === state.dungeon.playerPos.x &&
+                a.pos.y === state.dungeon.playerPos.y,
+            )
+          : undefined;
+      if (unusedAltarHere !== undefined) {
+        return {
+          ...omitPendingAltarId(state),
+          tick: nextTick,
+          pendingAltarId: unusedAltarHere.id,
+          lastEvents: [
+            {
+              type: 'altar_entered',
+              altarId: unusedAltarHere.id,
+              kind: unusedAltarHere.kind,
+              pos: state.dungeon.playerPos,
+              hpCostPct: unusedAltarHere.hpCostPct,
+            },
+          ],
+        };
+      }
       return {
         ...state,
         tick: nextTick,
@@ -4159,6 +4623,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (hasPendingVault(state)) {
         return withIgnored(state, nextTick, input, 'vault_choice_pending');
       }
+      if (hasPendingAltar(state)) {
+        return withIgnored(state, nextTick, input, 'altar_choice_pending');
+      }
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
       }
@@ -4180,6 +4647,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (state.phase === 'explore' && hasPendingVault(state)) {
         return withIgnored(state, nextTick, input, 'vault_choice_pending');
+      }
+      if (state.phase === 'explore' && hasPendingAltar(state)) {
+        return withIgnored(state, nextTick, input, 'altar_choice_pending');
       }
       if (state.phase === 'explore' && hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
@@ -4311,6 +4781,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase === 'explore' && !hasLivingPartyMember(state.party)) {
         return transitionExploreToPartyDefeated(state, nextTick);
       }
+      if (state.phase === 'explore' && hasPendingAltar(state)) {
+        return withIgnored(state, nextTick, input, 'altar_choice_pending');
+      }
       if (hasPendingBattleReward(state)) {
         if (state.phase !== 'explore') {
           return withIgnored(state, nextTick, input, 'not_in_explore_phase');
@@ -4421,6 +4894,10 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
 
     case 'choose_vault': {
       return handleChooseVault(state, input, nextTick, content);
+    }
+
+    case 'choose_altar': {
+      return handleChooseAltar(state, input, nextTick, content);
     }
 
     case 'restart': {
@@ -4535,6 +5012,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           state.vaultMode === true,
           state.trapMode === true,
           useFloorTheme,
+          state.altarMode === true,
         ),
       );
       const dedupedDungeon = dedupeEncounters
@@ -4567,6 +5045,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         ...(state.shrineChoiceMode === true ? { shrineChoiceMode: true } : {}),
         ...(state.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
         ...(state.vaultMode === true ? { vaultMode: true } : {}),
+        ...(state.altarMode === true ? { altarMode: true } : {}),
         ...(state.trapMode === true ? { trapMode: true } : {}),
         ...(restartThemed !== null
           ? { floorThemeMode: true, floorTheme: restartThemed.floorTheme }
