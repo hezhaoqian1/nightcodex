@@ -1222,7 +1222,7 @@ function createRecruitedCreature(
   return {
     uid: `beast_${suffix}`,
     speciesId: target.speciesId,
-    element: target.element,
+    element: speciesDef?.element ?? target.element,
     clan: target.clan,
     row: 'back',
     level,
@@ -2025,8 +2025,8 @@ function resolveSpeedOrderedBattleTurn(
   let bossInterruptVulnProtected = 0;
   let nextRelics: readonly RelicInstance[] = state.relics;
   const bossChargingAtStart = battle.bossState !== undefined && battle.bossState.charge !== null && enemies.some((e) => e.uid === battle.bossState?.bossUid && e.hp > 0);
-  const runBossPostAction = (snap: BossActionSnapshot | null): void => {
-    const res = resolveBossPostAction({ bossState, snap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content });
+  const runBossPostAction = (snap: BossActionSnapshot | null, weaknessAttemptedOnBoss = false): void => {
+    const res = resolveBossPostAction({ bossState, snap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content, weaknessAttemptedOnBoss });
     bossState = res.bossState; enemies = res.enemies; rngState = res.rngState; codex = res.codex; damageDealt = res.damageDealt; bossInterruptVulnProtected += res.interruptVulnerableApplied;
   };
 
@@ -2166,7 +2166,7 @@ function resolveSpeedOrderedBattleTurn(
                 return over;
               }
             }
-            runBossPostAction(bossSnap);
+            runBossPostAction(bossSnap, didSkillAttemptWeaknessOnBoss(bossState, enemies, undefined, [], undefined, relicProfile.breakWeaknessEnemyStacks, bossSnap, events, [currentActive], content, echoFainted ? partyMembers[activeIndex] : undefined));
             if (!enemies.some((enemy) => enemy.hp > 0)) {
               break;
             }
@@ -2194,7 +2194,7 @@ function resolveSpeedOrderedBattleTurn(
             }
           }
         }
-        runBossPostAction(bossSnap);
+        runBossPostAction(bossSnap, didSkillAttemptWeaknessOnBoss(bossState, enemies, undefined, [], undefined, relicProfile.breakWeaknessEnemyStacks, bossSnap, events, [currentActive, partyMembers[activeIndex]], content, partyMembers[activeIndex]));
         if (!enemies.some((enemy) => enemy.hp > 0)) {
           break;
         }
@@ -2451,7 +2451,7 @@ function resolveSpeedOrderedBattleTurn(
             }
           }
 
-          runBossPostAction(bossSnap);
+          runBossPostAction(bossSnap, didSkillAttemptWeaknessOnBoss(bossState, enemies, skillSpec, structuredTargetIndices, res.consumedByDetonate, relicProfile.breakWeaknessEnemyStacks, bossSnap, events, [currentActive], content));
           if (!enemies.some((enemy) => enemy.hp > 0)) {
             break;
           }
@@ -2727,7 +2727,7 @@ function resolveSpeedOrderedBattleTurn(
           }
         }
 
-        runBossPostAction(bossSnap);
+        runBossPostAction(bossSnap, didSkillAttemptWeaknessOnBoss(bossState, enemies, skillSpec, [effectiveTargetIdx], undefined, relicProfile.breakWeaknessEnemyStacks, bossSnap, events, [currentActive], content));
         if (!enemies.some((enemy) => enemy.hp > 0)) {
           break;
         }
@@ -4339,6 +4339,9 @@ interface BossActionSnapshot {
   readonly bossHp: number;
   readonly bossShield: number;
   readonly advHits: number;
+  readonly bossWeakness: number;
+  readonly bossChargeLock: number;
+  readonly livingAdds: number;
   readonly eventsLen: number;
 }
 
@@ -4420,10 +4423,19 @@ function captureBossActionSnap(
     return null;
   }
   const boss = enemies.find((enemy) => enemy.uid === bossState.bossUid);
+  let livingAdds = 0;
+  for (const enemy of enemies) {
+    if (enemy.uid !== bossState.bossUid && enemy.hp > 0) {
+      livingAdds += 1;
+    }
+  }
   return {
     bossHp: boss?.hp ?? 0,
     bossShield: boss?.shield ?? 0,
     advHits: enemyAdvantageHitsByUid.get(bossState.bossUid) ?? 0,
+    bossWeakness: boss !== undefined ? getStatusStacks(boss, STATUS_WEAKNESS) : 0,
+    bossChargeLock: boss !== undefined ? getStatusStacks(boss, STATUS_CHARGE_LOCK) : 0,
+    livingAdds,
     eventsLen,
   };
 }
@@ -4436,6 +4448,40 @@ function hasShieldBrokenEventSince(
   for (let i = startIdx; i < events.length; i += 1) {
     const ev = events[i];
     if (ev?.type === 'shield_broken' && ev.targetUid === targetUid) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasWeaknessAppliedEventSince(
+  events: readonly SimEvent[],
+  startIdx: number,
+  targetUid: string,
+): boolean {
+  for (let i = startIdx; i < events.length; i += 1) {
+    const ev = events[i];
+    if (ev?.type === 'weakness_applied' && ev.targetUid === targetUid && ev.stacks > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasStatusAppliedEventSince(
+  events: readonly SimEvent[],
+  startIdx: number,
+  targetUid: string,
+  statusId: string,
+): boolean {
+  for (let i = startIdx; i < events.length; i += 1) {
+    const ev = events[i];
+    if (
+      ev?.type === 'status_applied' &&
+      ev.targetUid === targetUid &&
+      ev.statusId === statusId &&
+      ev.stacks > 0
+    ) {
       return true;
     }
   }
@@ -4469,6 +4515,131 @@ function recordSpeciesSeenInBattle(codex: CodexSnapshot, speciesId: string): Cod
   };
 }
 
+function didSkillAttemptWeaknessOnBoss(
+  bossState: BossBattleState | undefined,
+  enemies: readonly CreatureInstance[],
+  skillSpec: SkillSpec | undefined,
+  targetIndices: readonly number[],
+  consumedByDetonate:
+    | ReadonlyArray<{
+        readonly from: 'self' | 'target';
+        readonly targetIndex?: number;
+        readonly statusId: string;
+        readonly consumed: number;
+      }>
+    | undefined,
+  breakWeaknessEnemyStacks: number,
+  snap: BossActionSnapshot | null,
+  events: readonly SimEvent[],
+  onBreakUnits?: readonly (CreatureInstance | undefined)[],
+  content?: ContentPack,
+  enterUnit?: CreatureInstance,
+): boolean {
+  if (bossState === undefined || snap === null) {
+    return false;
+  }
+  const bossIdx = enemies.findIndex((enemy) => enemy.uid === bossState.bossUid);
+  const bossNow = bossIdx >= 0 ? enemies[bossIdx] : undefined;
+  if (bossNow === undefined || bossNow.hp <= 0) {
+    return false;
+  }
+  const hasPassiveWeaknessEffect = (
+    unit: CreatureInstance | undefined,
+    trigger: 'on_break' | 'on_enter',
+    checkBossRow: boolean,
+  ): boolean => {
+    if (unit === undefined || content === undefined) {
+      return false;
+    }
+    const hasLivingFrontEnemy = enemies.some((e) => e.hp > 0 && e.row === 'front');
+    const hasLivingBackEnemy = enemies.some((e) => e.hp > 0 && e.row === 'back');
+    for (const skillId of unit.skillIds) {
+      const pDef = content.skills.find((sk) => sk.id === skillId);
+      if (
+        pDef === undefined ||
+        pDef.trigger !== trigger ||
+        pDef.effects === undefined ||
+        pDef.effects.length === 0
+      ) {
+        continue;
+      }
+      const bossReachable =
+        !checkBossRow ||
+        pDef.target === 'enemy_all' ||
+        (pDef.rowTarget === 'back'
+          ? bossNow.row === 'back' || !hasLivingBackEnemy
+          : pDef.rowTarget === 'front'
+            ? bossNow.row === 'front' || !hasLivingFrontEnemy
+            : true);
+      for (const eff of pDef.effects) {
+        if (eff.kind === 'apply_status' && eff.statusId === STATUS_WEAKNESS && eff.stacks > 0) {
+          if (eff.target === 'enemy_all') {
+            return true;
+          }
+          if (eff.target !== 'self' && eff.target !== 'ally_all' && bossReachable) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  const bossBrokenThisAction =
+    (snap.bossShield > 0 && bossNow.shield === 0) ||
+    hasShieldBrokenEventSince(events, snap.eventsLen, bossState.bossUid);
+  if (bossBrokenThisAction) {
+    if (breakWeaknessEnemyStacks > 0) {
+      return true;
+    }
+    if (onBreakUnits !== undefined) {
+      for (const unit of onBreakUnits) {
+        if (hasPassiveWeaknessEffect(unit, 'on_break', false)) {
+          return true;
+        }
+      }
+    }
+  }
+  if (hasPassiveWeaknessEffect(enterUnit, 'on_enter', true)) {
+    return true;
+  }
+  if (skillSpec === undefined || skillSpec.trigger !== 'active') {
+    return false;
+  }
+  const bossTargeted = skillSpec.target === 'enemy_all' || targetIndices.includes(bossIdx);
+  if (Array.isArray(skillSpec.effects) && skillSpec.effects.length > 0) {
+    for (const eff of skillSpec.effects) {
+      if (eff.kind === 'apply_status' && eff.statusId === STATUS_WEAKNESS && eff.stacks > 0) {
+        if (eff.target === 'enemy_all') {
+          return true;
+        }
+        if (eff.target !== 'self' && eff.target !== 'ally_all' && bossTargeted) {
+          return true;
+        }
+      } else if (
+        eff.kind === 'detonate_status' &&
+        eff.bonusEffect === 'weakness' &&
+        consumedByDetonate !== undefined
+      ) {
+        const detonated = consumedByDetonate.some(
+          (item) =>
+            item.statusId === eff.statusId &&
+            item.consumed > 0 &&
+            (eff.from === 'self' ? bossTargeted : item.targetIndex === bossIdx),
+        );
+        if (detonated) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  return (
+    bossTargeted &&
+    (skillSpec.effect === 'apply_weakness' ||
+      (typeof skillSpec.weaknessStacks === 'number' && skillSpec.weaknessStacks > 0))
+  );
+}
+
 interface ResolveBossPostActionParams {
   readonly bossState: BossBattleState | undefined;
   readonly snap: BossActionSnapshot | null;
@@ -4480,6 +4651,7 @@ interface ResolveBossPostActionParams {
   readonly enemyAdvantageHitsByUid: ReadonlyMap<string, number>;
   readonly floor: number;
   readonly content?: ContentPack;
+  readonly weaknessAttemptedOnBoss?: boolean;
 }
 
 interface ResolveBossPostActionResult {
@@ -4511,6 +4683,29 @@ function resolveBossPostAction(params: ResolveBossPostActionParams): ResolveBoss
       hasShieldBrokenEventSince(params.events, snap.eventsLen, bossState.bossUid));
   const advHitsNow = params.enemyAdvantageHitsByUid.get(bossState.bossUid) ?? 0;
   const counterElementHitThisAction = snap !== null && advHitsNow > snap.advHits;
+  const bossWeaknessNow = bossNow !== undefined ? getStatusStacks(bossNow, STATUS_WEAKNESS) : 0;
+  const weaknessAppliedThisAction =
+    snap !== null &&
+    bossNow !== undefined &&
+    bossNow.hp > 0 &&
+    (bossWeaknessNow > snap.bossWeakness ||
+      hasWeaknessAppliedEventSince(params.events, snap.eventsLen, bossState.bossUid) ||
+      (bossWeaknessNow >= 5 && params.weaknessAttemptedOnBoss === true));
+  const bossChargeLockNow =
+    bossNow !== undefined ? getStatusStacks(bossNow, STATUS_CHARGE_LOCK) : 0;
+  const chargeLockAppliedThisAction =
+    snap !== null &&
+    bossNow !== undefined &&
+    bossNow.hp > 0 &&
+    (bossChargeLockNow > snap.bossChargeLock ||
+      hasStatusAppliedEventSince(params.events, snap.eventsLen, bossState.bossUid, STATUS_CHARGE_LOCK));
+  let livingAddsNow = 0;
+  for (const enemy of enemies) {
+    if (enemy.uid !== bossState.bossUid && enemy.hp > 0) {
+      livingAddsNow += 1;
+    }
+  }
+  const addDefeatedThisAction = snap !== null && snap.livingAdds > 0 && livingAddsNow === 0;
 
   const bossHpPreInterrupt = bossNow?.hp ?? 0;
   const interruptRes = evaluateBossChargeInterrupt({
@@ -4518,6 +4713,9 @@ function resolveBossPostAction(params: ResolveBossPostActionParams): ResolveBoss
     enemies,
     bossShieldBrokenThisAction,
     counterElementHitThisAction,
+    weaknessAppliedThisAction,
+    chargeLockAppliedThisAction,
+    addDefeatedThisAction,
   });
   bossState = interruptRes.bossState;
   enemies = interruptRes.enemies;

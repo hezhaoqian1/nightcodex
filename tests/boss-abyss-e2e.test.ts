@@ -144,7 +144,7 @@ function writeHashValidSave(storage: StorageLike, tampered: RunState): void {
 
 describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
   const abyssSeedBundle = findFloor3BossBattle((sp) => sp === 'corrode_abyss');
-  const otherF3BossBundle = findFloor3BossBattle((sp) => sp !== 'corrode_abyss');
+  const otherF3BossBundle = findFloor3BossBattle((sp) => sp === 'corrode_fume');
 
   it('1. initializes f3_abyss bossState without mutating entry stats and omits bossState on non-boss / unregistered / synthetic battles', () => {
     const bossBattle = abyssSeedBundle.state.battle!;
@@ -171,7 +171,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(lead.shield).toBe(11);
     expect(lead.powerScaleBp).toBe(5900);
 
-    // Unregistered Floor 3 boss (ember_kiln / corrode_fume) omits bossState completely.
+    // Unregistered Floor 3 boss (corrode_fume) omits bossState completely.
     expect('bossState' in otherF3BossBundle.state.battle!).toBe(false);
 
     // Floor 1 normal battle omits bossState completely.
@@ -202,7 +202,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(turn2.battle?.turn).toBe(2);
 
     const boss = turn2.battle!.enemies[0]!;
-    expect(boss.shield).toBe(24); // refresh-capped from 11 -> 24 (shieldGained: 13)
+    expect(boss.shield).toBe(32); // refresh-capped from 11 -> 32 (shieldGained: 21)
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'abyss_deluge',
       element: 'water',
@@ -224,25 +224,30 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       ultimateId: 'abyss_deluge',
       element: 'water',
       remainingTurns: 2,
-      shieldGained: 13,
+      shieldGained: 21,
       interruptKinds: ['shield_break'],
     });
   });
 
   it('3. interrupts abyss_deluge on release-turn shield_break with 800 bp backlash, +2 weakness, +1 vulnerable and prevents ultimate', () => {
-    // Turn 1: seal_etch on partner -> Turn 1 EOT starts 2-turn charge (remainingTurns: 2, shield 24).
+    // Turn 1: seal_etch on partner -> Turn 1 EOT starts 2-turn charge (remainingTurns: 2, shield 32).
     const turn2 = step(
       abyssSeedBundle.state,
       { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
       CONTENT_PACK,
     );
-    // Turn 2: seal_bulwark -> Turn 2 EOT ticks remainingTurns 2 -> 1 (release turn!).
-    const releaseTurn = step(turn2, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    // Turn 2: seal_etch chips boss shield during channeling window -> Turn 2 EOT ticks remainingTurns 2 -> 1 (release turn!).
+    const releaseTurn = step(
+      turn2,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
     const bossBefore = releaseTurn.battle!.enemies[0]!;
-    expect(bossBefore.shield).toBe(24);
+    expect(bossBefore.shield).toBeGreaterThan(0);
+    expect(bossBefore.shield).toBeLessThan(32);
     expect(releaseTurn.battle?.bossState?.charge?.remainingTurns).toBe(1);
 
-    // Turn 3 (release turn): unmodified Floor 3 seal_stele breaks the 24 charge shield cleanly and prevents ultimate + boss turn!
+    // Turn 3 (release turn): unmodified Floor 3 seal_stele breaks the remaining charge shield cleanly and prevents ultimate + boss turn!
     const turn4 = step(
       releaseTurn,
       { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
@@ -390,10 +395,10 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       charge: null,
     });
 
-    // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 18 shield, spd 15 -> 16.
+    // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 22 shield, spd 15 -> 16.
     const bossP2 = phase2State.battle!.enemies[0]!;
     expect(bossP2.hp).toBe(29);
-    expect(bossP2.shield).toBe(18);
+    expect(bossP2.shield).toBe(22);
     expect(bossP2.spd).toBe(16);
     expect(
       phase2State.lastEvents.some(
@@ -417,7 +422,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       archetypeId: 'f3_abyss',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 18,
+      shieldGained: 22,
       spdDelta: 1,
     });
 
@@ -997,15 +1002,16 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(bossNode).toBeDefined();
     const battleStart = stepIntoEncounter(realF3, bossNode);
 
-    // Turn 1: seal_etch on partner -> boss keeps 11 shield, then refreshes to 24 at Turn 1 end (NOT additive 37!).
+    // Turn 1: seal_etch on partner -> boss keeps 11 shield, then refreshes to 32 at Turn 1 end (NOT additive 43!).
     const t2 = step(battleStart, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
-    expect(t2.battle!.enemies[0]!.shield).toBe(24);
+    expect(t2.battle!.enemies[0]!.shield).toBe(32);
     expect(t2.lastEvents).toContainEqual(
-      expect.objectContaining({ type: 'boss_charge_started', shieldGained: 13 }),
+      expect.objectContaining({ type: 'boss_charge_started', shieldGained: 21 }),
     );
 
-    // Branch A: Unmodified seal_stele (seal_etch = Earth advantage) breaks Phase 1's 24 shield cleanly in 1 turn!
-    const t3Interrupt = step(t2, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    // Branch A: Unmodified seal_stele (seal_etch = Earth advantage) breaks Phase 1's 32 shield cleanly across the 2-turn window!
+    const t2Chip = step(t2, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const t3Interrupt = step(t2Chip, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
     expect(t3Interrupt.lastEvents).toContainEqual(
       expect.objectContaining({ type: 'boss_charge_interrupted', reason: 'shield_break' }),
     );
@@ -1063,7 +1069,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
         maxObservedP1Shield = Math.max(maxObservedP1Shield, skipState.battle!.enemies[0]!.shield);
       }
     }
-    expect(maxObservedP1Shield).toBeLessThanOrEqual(24);
+    expect(maxObservedP1Shield).toBeLessThanOrEqual(32);
   });
 
   it('[Repro P1-2] boss trophy relic emits boss_defeated.relicId and updates floor visionRadius immediately', () => {

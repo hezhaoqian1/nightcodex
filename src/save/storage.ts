@@ -24,6 +24,7 @@ import {
   type ContentPack,
   type CorrodeTidePhase,
   type CorrodeTideTileState,
+  type Element,
   type FloorRuleId,
   type FloorThemeRuntimeState,
   type PactConditionDef,
@@ -508,6 +509,7 @@ interface RegisteredBossSaveSpec {
   readonly maxPhases: 2 | 3;
   readonly phaseThresholdsBp: readonly number[];
   readonly maxSummonsByPhase: Readonly<Partial<Record<1 | 2 | 3, number>>>;
+  readonly phaseElements?: Readonly<Partial<Record<1 | 2 | 3, Element>>>;
   readonly phaseCharges: Readonly<Partial<Record<1 | 2 | 3, RegisteredBossPhaseChargeSaveSpec>>>;
 }
 
@@ -547,6 +549,46 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           backlashVulnerable: 1,
           applyCorrode: 2,
           applyWeakness: 1,
+        },
+      },
+    },
+    f3_kiln: {
+      floor: 3,
+      leadSpeciesIds: ['ember_kiln'],
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      maxSummonsByPhase: { 1: 0, 2: 0 },
+      phaseElements: { 1: 'earth', 2: 'fire' },
+      phaseCharges: {
+        1: {
+          ultimateId: 'kiln_inferno',
+          element: 'earth',
+          targetRow: 'all',
+          basePower: 38,
+          pierceShield: true,
+          chargeTurns: 2,
+          interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+          interruptMinWeakness: 2,
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyVulnerable: 2,
+          applySelfEmber: 2,
+        },
+        2: {
+          ultimateId: 'kiln_inferno',
+          element: 'fire',
+          targetRow: 'all',
+          basePower: 42,
+          pierceShield: true,
+          chargeTurns: 2,
+          interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+          interruptMinWeakness: 2,
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyVulnerable: 2,
+          applySelfEmber: 2,
         },
       },
     },
@@ -1132,6 +1174,7 @@ function isValidCreatureInstance(
   value: unknown,
   allowFallbackStarters = false,
   allowFallbackEncounters = false,
+  allowedElements?: ReadonlySet<string>,
 ): value is ValidatedCreatureShape {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_CREATURE_KEYS)) {
     return false;
@@ -1193,11 +1236,14 @@ function isValidCreatureInstance(
     return false;
   }
   const knownSpec = KNOWN_SPECIES_BY_ID.get(speciesId);
-  if (
-    knownSpec !== undefined &&
-    (value['element'] !== knownSpec.element || value['clan'] !== knownSpec.clan)
-  ) {
-    return false;
+  if (knownSpec !== undefined) {
+    const element = value['element'];
+    const elementAllowed =
+      element === knownSpec.element ||
+      (allowedElements !== undefined && allowedElements.has(element));
+    if (!elementAllowed || value['clan'] !== knownSpec.clan) {
+      return false;
+    }
   }
   const seenStatusIds = new Set<string>();
   for (const status of value['statuses']) {
@@ -1430,6 +1476,48 @@ function getRegisteredBossSpecsForFloor(floor: number): readonly RegisteredBossS
   return matched;
 }
 
+function isValidBossElementShiftForSpec(
+  spec: RegisteredBossSaveSpec,
+  ev: Record<string, unknown>,
+): boolean {
+  const phaseElements = spec.phaseElements;
+  if (phaseElements === undefined) {
+    return false;
+  }
+  const toPhase = ev['phase'];
+  if (toPhase !== 2 && toPhase !== 3) {
+    return false;
+  }
+  const fromPhase: 1 | 2 = toPhase === 2 ? 1 : 2;
+  const expectedFrom = phaseElements[fromPhase];
+  const expectedTo = phaseElements[toPhase];
+  return (
+    expectedFrom !== undefined &&
+    expectedTo !== undefined &&
+    expectedFrom !== expectedTo &&
+    ev['fromElement'] === expectedFrom &&
+    ev['toElement'] === expectedTo
+  );
+}
+
+function bossSpecHasUltimateId(spec: RegisteredBossSaveSpec, ultimateId: string): boolean {
+  for (const phaseCharge of Object.values(spec.phaseCharges)) {
+    if (phaseCharge !== undefined && phaseCharge.ultimateId === ultimateId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function bossSpecCanSummon(spec: RegisteredBossSaveSpec, maxPhase: number): boolean {
+  for (let p = 1; p <= maxPhase && p <= 3; p += 1) {
+    if ((spec.maxSummonsByPhase[p as 1 | 2 | 3] ?? 0) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isValidBossBattleStateForSave(
   value: unknown,
   enemyUidSet: ReadonlySet<string>,
@@ -1500,6 +1588,11 @@ function isValidBossBattleStateForSave(
     return false;
   }
 
+  const expectedPhaseElement = spec.phaseElements?.[phase as 1 | 2 | 3];
+  if (expectedPhaseElement !== undefined && bossEnemy.element !== expectedPhaseElement) {
+    return false;
+  }
+
   const maxAllowedSummons = spec.maxSummonsByPhase[phase as 1 | 2 | 3] ?? 0;
   let actualSummonCount = 0;
   for (const enemy of enemies) {
@@ -1518,12 +1611,16 @@ function isValidBossBattleStateForSave(
       ? Math.max(1, Math.floor((safeMaxHp * firstThresholdBp) / 10000))
       : null;
   if (thresholdHp !== null) {
+    if (phase === 1 && archetypeId === 'f3_kiln' && bossPacted === true) {
+      return false;
+    }
     if (phase === 1 && bossEnemy.hp === 0 && bossPacted !== true) {
       return false;
     }
     if (phase === 1 && bossEnemy.hp !== 0 && bossEnemy.hp <= thresholdHp) {
       return false;
     }
+    // Only enforce Phase 2 HP <= thresholdHp for bosses with no self/ally healing (f3_kiln heals via ember_kindle).
     if (archetypeId === 'f3_abyss' && phase === 2 && bossEnemy.hp > thresholdHp) {
       return false;
     }
@@ -3144,6 +3241,30 @@ function isValidRunStateShape(
   if (phase === 'battle') {
     const allowFallbackBattleEnemies =
       allowFallbackEncounters && hasFallbackEncounterSpecies && !hasKnownEncounterSpecies;
+    const battleFloor = value['floor'] as number;
+    let leadBossAllowedElements: ReadonlySet<string> | undefined;
+    if (
+      isPlainRecord(battle) &&
+      battle['isBoss'] === true &&
+      isPlainRecord(battle['bossState'])
+    ) {
+      const leadSpec = getRegisteredBossSaveSpec(battle['bossState']['archetypeId']);
+      if (
+        leadSpec !== undefined &&
+        bossSaveSpecMatchesFloor(leadSpec, battleFloor) &&
+        leadSpec.phaseElements !== undefined
+      ) {
+        const elems = new Set<string>();
+        for (const el of Object.values(leadSpec.phaseElements)) {
+          if (el !== undefined) {
+            elems.add(el);
+          }
+        }
+        if (elems.size > 0) {
+          leadBossAllowedElements = elems;
+        }
+      }
+    }
     if (
       !isPlainRecord(battle) ||
       !hasOnlyAllowedKeys(battle, VALID_BATTLE_KEYS) ||
@@ -3152,8 +3273,13 @@ function isValidRunStateShape(
       !Array.isArray(battle['enemies']) ||
       battle['enemies'].length < 1 ||
       battle['enemies'].length > MAX_BATTLE_ENEMIES ||
-      !battle['enemies'].every((enemy) =>
-        isValidCreatureInstance(enemy, false, allowFallbackBattleEnemies),
+      !battle['enemies'].every((enemy, idx) =>
+        isValidCreatureInstance(
+          enemy,
+          false,
+          allowFallbackBattleEnemies,
+          idx === 0 ? leadBossAllowedElements : undefined,
+        ),
       ) ||
       !(battle['enemies'] as readonly { readonly hp: number }[]).some((e) => e.hp > 0) ||
       !Array.isArray(battle['enemyIntents']) ||
@@ -3230,7 +3356,6 @@ function isValidRunStateShape(
       return false;
     }
     const rawBossState = battle['bossState'];
-    const battleFloor = value['floor'] as number;
     if (battle['isBoss'] === false) {
       if (rawBossState !== undefined) {
         return false;
@@ -4423,12 +4548,28 @@ function isValidRunStateShape(
       }
     }
   }
-  const defeatedBossUidsInEvents = new Set<string>();
+  const defeatedBossByUid = new Map<
+    string,
+    { readonly archetypeId: BossArchetypeId; readonly finalPhase: number }
+  >();
   for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
-    if (ev['type'] === 'boss_defeated' && typeof ev['bossUid'] === 'string') {
-      defeatedBossUidsInEvents.add(ev['bossUid']);
+    if (
+      ev['type'] === 'boss_defeated' &&
+      typeof ev['bossUid'] === 'string' &&
+      typeof ev['archetypeId'] === 'string' &&
+      VALID_BOSS_ARCHETYPE_IDS.has(ev['archetypeId']) &&
+      typeof ev['finalPhase'] === 'number'
+    ) {
+      defeatedBossByUid.set(ev['bossUid'], {
+        archetypeId: ev['archetypeId'] as BossArchetypeId,
+        finalPhase: ev['finalPhase'],
+      });
     }
   }
+  const activeBossSpec =
+    validatedBossState !== undefined
+      ? getRegisteredBossSaveSpec(validatedBossState.archetypeId)
+      : undefined;
   for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
     const evType = ev['type'];
     if (evType === 'boss_defeated') {
@@ -4451,6 +4592,7 @@ function isValidRunStateShape(
         (ev['archetypeId'] === 'f3_abyss' &&
           ev['outcome'] === 'slain' &&
           ev['finalPhase'] === 1) ||
+        (ev['archetypeId'] === 'f3_kiln' && ev['finalPhase'] === 1) ||
         dungeon['stairsUnlocked'] !== true ||
         !encounters.some(
           (enc) =>
@@ -4485,14 +4627,22 @@ function isValidRunStateShape(
       evType === 'boss_summoned' ||
       evType === 'boss_element_shifted'
     ) {
-      if (floorBossSpecs.length === 0 || evType === 'boss_element_shifted') {
+      if (floorBossSpecs.length === 0) {
         return false;
       }
       const evBossUid = ev['bossUid'];
+      let pinnedBossSpec: RegisteredBossSaveSpec | undefined;
+      let pinnedMaxPhase: number | undefined;
       if (phase === 'battle') {
-        if (validatedBossState === undefined || evBossUid !== validatedBossState.bossUid) {
+        if (
+          validatedBossState === undefined ||
+          activeBossSpec === undefined ||
+          evBossUid !== validatedBossState.bossUid
+        ) {
           return false;
         }
+        pinnedBossSpec = activeBossSpec;
+        pinnedMaxPhase = validatedBossState.phase;
         if (evType === 'boss_phase_changed' && ev['archetypeId'] !== validatedBossState.archetypeId) {
           return false;
         }
@@ -4500,12 +4650,38 @@ function isValidRunStateShape(
           evType === 'boss_summoned' &&
           (typeof ev['summonedUid'] !== 'string' ||
             validatedBattleEnemyUids === undefined ||
-            !validatedBattleEnemyUids.has(ev['summonedUid']))
+            !validatedBattleEnemyUids.has(ev['summonedUid']) ||
+            !bossSpecCanSummon(activeBossSpec, validatedBossState.phase))
         ) {
           return false;
         }
       } else if (phase === 'explore' || phase === 'victory') {
-        if (typeof evBossUid !== 'string' || !defeatedBossUidsInEvents.has(evBossUid)) {
+        const defeatedInfo =
+          typeof evBossUid === 'string' ? defeatedBossByUid.get(evBossUid) : undefined;
+        const defeatedSpec =
+          defeatedInfo !== undefined ? getRegisteredBossSaveSpec(defeatedInfo.archetypeId) : undefined;
+        if (defeatedInfo === undefined || defeatedSpec === undefined) {
+          return false;
+        }
+        pinnedBossSpec = defeatedSpec;
+        pinnedMaxPhase = defeatedInfo.finalPhase;
+        if (evType === 'boss_phase_changed' && ev['archetypeId'] !== defeatedInfo.archetypeId) {
+          return false;
+        }
+        if (evType === 'boss_summoned' && !bossSpecCanSummon(defeatedSpec, defeatedInfo.finalPhase)) {
+          return false;
+        }
+      }
+      if (evType === 'boss_element_shifted') {
+        const shiftPhase = ev['phase'] as number;
+        if (pinnedBossSpec !== undefined) {
+          if (
+            (pinnedMaxPhase !== undefined && shiftPhase > pinnedMaxPhase) ||
+            !isValidBossElementShiftForSpec(pinnedBossSpec, ev)
+          ) {
+            return false;
+          }
+        } else if (!floorBossSpecs.some((spec) => isValidBossElementShiftForSpec(spec, ev))) {
           return false;
         }
       }
@@ -4519,7 +4695,10 @@ function isValidRunStateShape(
         (evType === 'boss_charge_started' ||
           evType === 'boss_charge_interrupted' ||
           evType === 'boss_ultimate_unleashed') &&
-        (typeof ev['ultimateId'] !== 'string' || !floorBossUltimateIds.has(ev['ultimateId']))
+        (typeof ev['ultimateId'] !== 'string' ||
+          (pinnedBossSpec !== undefined
+            ? !bossSpecHasUltimateId(pinnedBossSpec, ev['ultimateId'])
+            : !floorBossUltimateIds.has(ev['ultimateId'])))
       ) {
         return false;
       }

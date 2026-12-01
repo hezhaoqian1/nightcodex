@@ -30,6 +30,7 @@ import {
   getCounterElement,
   getElementCounterLabel,
   resolveBossHudLayout,
+  resolveBossUltimateDisplayName,
   type BossStageHudView,
 } from '../src/render/bossStage';
 import { BATTLE_STAGE_SLOTS } from '../src/render/coords';
@@ -176,17 +177,38 @@ function assertArtCompliance(rec: MockCanvas): void {
   }
 }
 
-describe('Boss Stage Presentation (`f3_abyss` trimmed scope)', () => {
-  it('exposes only f3_abyss catalog metadata with safe fallback for unknown archetypeIds', () => {
-    expect(Object.keys(BOSS_PRESENTATION_CATALOG)).toEqual(['f3_abyss']);
+describe('Boss Stage Presentation (`f3_abyss` & `f3_kiln` Floor 3 bosses)', () => {
+  it('exposes f3_abyss and f3_kiln catalog metadata with safe fallback for unknown archetypeIds', () => {
+    expect(Object.keys(BOSS_PRESENTATION_CATALOG)).toEqual(['f3_abyss', 'f3_kiln']);
     const p1 = getBossPresentationMeta('f3_abyss', 1, 'abyss_deluge', 'water');
     const p2 = getBossPresentationMeta('f3_abyss', 2, 'abyss_deluge', 'water');
     expect(p1).toMatchObject({ bossTitle: '渊蚀守坛', bossName: '渊蚀兽', phaseTitle: '渊潮凝盾', ultimateName: '渊潮覆坛', elementCounterLabel: '惧土' });
     expect(p2.phaseTitle).toBe('浊渊唤潮');
+
+    const k1 = getBossPresentationMeta('f3_kiln', 1, 'kiln_inferno', 'earth');
+    const k2 = getBossPresentationMeta('f3_kiln', 2, 'kiln_inferno', 'fire');
+    expect(k1).toMatchObject({
+      archetypeId: 'f3_kiln',
+      floor: 3,
+      bossTitle: '古窑残主',
+      bossName: '窑烬兽',
+      entranceSubtitleTag: '第 3 层 · 古窑残主',
+      phaseTitle: '古窑封土',
+      ultimateName: '窑烬焚坛',
+      elementCounterLabel: '惧木',
+    });
+    expect(k1.warningSummary).toContain('半血转火');
+    expect(k1.warningSummary).toContain('窑烬焚坛');
+    expect(k2).toMatchObject({ phaseTitle: '开窑焚火', ultimateName: '窑烬焚坛', elementCounterLabel: '惧水' });
+    expect(resolveBossUltimateDisplayName('abyss_deluge')).toBe('渊潮覆坛');
+    expect(resolveBossUltimateDisplayName('kiln_inferno')).toBe('窑烬焚坛');
+
     expect(getCounterElement('water')).toBe('earth');
     expect(getElementCounterLabel('water')).toBe('惧土');
     expect(formatChargeTargetSummary('all')).toBe('全阵');
     expect(formatInterruptInstruction(['shield_break'], 'water')).toBe('打断：击破护盾');
+    expect(formatInterruptInstruction(['counter_element', 'min_weakness', 'charge_lock'], 'earth', 2)).toBe('任一打断：木行命中 或 施弱至≥2 或 施加封能');
+    expect(formatInterruptInstruction(['counter_element', 'min_weakness', 'charge_lock'], 'fire', 2)).toBe('任一打断：水行命中 或 施弱至≥2 或 施加封能');
     const fb = getBossPresentationMeta('unknown_boss', 2, 'unknown_ult', 'fire');
     expect(fb.bossTitle.length).toBeGreaterThan(0);
     expect(fb.elementCounterLabel).toBe('惧水');
@@ -742,5 +764,351 @@ describe('Boss Stage Presentation (`f3_abyss` trimmed scope)', () => {
 
     dir.update(400); // total 950ms -> 550ms into ceremony (still readable!)
     expect(dir.isActive()).toBe(true);
+  });
+
+  it('renders f3_kiln HUD bar, 穿盾 charge badge, dynamic earth->fire interrupt/counter switch, entrance banner, and zero withAlpha()', () => {
+    const base = makeBossRunFixture({ charging: false });
+    const makeKilnRun = (phase: 1 | 2): RunState => {
+      const el = phase === 1 ? ('earth' as const) : ('fire' as const);
+      const kilnBoss = {
+        ...base.battle!.enemies[0]!,
+        uid: 'foe_kiln',
+        speciesId: 'ember_kiln',
+        clan: 'ember' as const,
+        element: el,
+        hp: phase === 1 ? 110 : 62,
+        maxHp: 148,
+        shield: phase === 1 ? 12 : 14,
+        weakness: 1,
+      };
+      return {
+        ...base,
+        battle: {
+          ...base.battle!,
+          encounterId: 'enc_f3_boss_kiln',
+          enemies: [kilnBoss],
+          enemyIntents: [
+            { actorUid: 'foe_kiln', skillId: 'kiln_inferno', targetSide: 'player', targetRow: 'all', estimatedDamage: 28 },
+          ],
+          pactTargetUid: 'foe_kiln',
+          bossState: {
+            archetypeId: 'f3_kiln',
+            bossUid: 'foe_kiln',
+            phase,
+            maxPhases: 2,
+            phaseThresholdsBp: [5000],
+            turnsSinceCharge: 0,
+            summonCount: 0,
+            charge: {
+              ultimateId: 'kiln_inferno',
+              element: el,
+              targetRow: 'all',
+              basePower: 42,
+              pierceShield: true,
+              remainingTurns: 1,
+              totalTurns: 2,
+              interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+              interruptMinWeakness: 2,
+              backlashDamageBp: 900,
+              backlashWeakness: 2,
+              backlashVulnerable: 1,
+            },
+          },
+        },
+      };
+    };
+
+    // Phase 1 (earth -> 惧木, 木行命中, 穿盾)
+    const vmP1 = projectRunStateToViewModel(makeKilnRun(1), { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    const bsP1 = vmP1.battle!.bossStage!;
+    expect(bsP1.bossTitle).toBe('古窑残主');
+    expect(bsP1.phaseTitle).toBe('古窑封土');
+    expect(bsP1.charge?.pierceShield).toBe(true);
+    expect(bsP1.charge?.ultimateName).toBe('窑烬焚坛');
+    expect(bsP1.charge?.interruptLabel).toBe('任一打断：木行命中 或 施弱至≥2 或 施加封能');
+    expect(vmP1.battle!.enemyIntents?.find((i) => i.actorUid === 'foe_kiln')?.skillName).toBe('窑烬焚坛');
+
+    for (const vw of [1280, 1024] as const) {
+      const rec = createMockCanvas();
+      drawBossHudBar(rec.ctx, bsP1, 0.5, false, vw);
+      const labels = rec.texts.map((t) => t.text);
+      expect(labels).toContain('Ⅰ/Ⅱ');
+      expect(labels).toContain('惧木');
+      expect(labels).toContain('穿盾');
+      expect(labels).toContain('任一打断：木行命中 或 施弱至≥2 或 施加封能');
+      expect(labels.some((s) => s.includes('古窑残主'))).toBe(true);
+      expect(labels.some((s) => s.includes('窑烬焚坛') && s.includes('预计 28 伤'))).toBe(true);
+      assertArtCompliance(rec);
+
+      const afterFrame1 = rec.measureCalls;
+      drawBossHudBar(rec.ctx, bsP1, 0.55, false, vw);
+      expect(rec.measureCalls).toBe(afterFrame1);
+    }
+
+    // Non-pierce boss (`f3_abyss`) does NOT show 穿盾 badge
+    const recAbyss = createMockCanvas();
+    drawBossHudBar(recAbyss.ctx, makeAbyssHudView(), 0.5, false, 1280);
+    expect(recAbyss.texts.map((t) => t.text)).not.toContain('穿盾');
+
+    // Phase 2 (fire -> 惧水, 水行命中, 开窑焚火, 穿盾)
+    const vmP2 = projectRunStateToViewModel(makeKilnRun(2), { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    const bsP2 = vmP2.battle!.bossStage!;
+    expect(bsP2.phaseTitle).toBe('开窑焚火');
+    expect(bsP2.charge?.pierceShield).toBe(true);
+    expect(bsP2.charge?.interruptLabel).toBe('任一打断：水行命中 或 施弱至≥2 或 施加封能');
+
+    const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+    try {
+      const recP2 = createMockCanvas();
+      drawBossHudBar(recP2.ctx, bsP2, 0.8, false, 1280);
+      const labelsP2 = recP2.texts.map((t) => t.text);
+      expect(labelsP2).toContain('Ⅱ/Ⅱ');
+      expect(labelsP2).toContain('惧水');
+      expect(labelsP2).toContain('穿盾');
+      expect(labelsP2).toContain('任一打断：水行命中 或 施弱至≥2 或 施加封能');
+      expect(labelsP2.some((s) => s.includes('开窑焚火'))).toBe(true);
+      assertArtCompliance(recP2);
+
+      const recWarn = createMockCanvas();
+      drawBossEntranceWarning(recWarn.ctx, 'f3_kiln', 0.4, false, 1280, 720);
+      expect(recWarn.texts.some((t) => t.text.includes('古窑残主'))).toBe(true);
+      expect(recWarn.texts.some((t) => t.text.includes('窑烬焚坛'))).toBe(true);
+      assertArtCompliance(recWarn);
+
+      expect(withAlphaSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      withAlphaSpy.mockRestore();
+    }
+  });
+
+  it('runs BossStageDirector.triggerElementShift across normal, reducedStimulus, reducedMotion modes with zero withAlpha(), zero phase-card overlap, and clean reset()', () => {
+    const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+    try {
+      // Normal mode + simultaneous triggerPhaseChange overlap check at 1280x720 and 1024x640
+      const normal = new BossStageDirector();
+      normal.triggerPhaseChange({
+        fromPhase: 1,
+        toPhase: 2,
+        phaseTitle: '开窑焚火',
+        detailTag: '护盾 +14 · 速度 +1',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        seed: 19,
+      });
+      normal.triggerElementShift({
+        fromElement: 'earth',
+        toElement: 'fire',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        seed: 23,
+      });
+      expect(normal.isActive()).toBe(true);
+      expect(normal.getActiveShardCount()).toBeGreaterThan(0);
+      expect(normal.getActiveShardCount()).toBeLessThanOrEqual(24);
+      normal.update(120);
+      expect(Math.hypot(normal.getShakeOffset().x, normal.getShakeOffset().y)).toBeGreaterThan(0);
+
+      for (const [w, h] of [[1280, 720], [1024, 640]] as const) {
+        const rec = createMockCanvas();
+        normal.drawOverlay(rec.ctx, w, h);
+        const shiftText = rec.texts.find((t) => t.text === '五行转相 · 土→火（改惧水）');
+        const phaseText = rec.texts.find((t) => t.text.includes('开窑焚火'));
+        expect(shiftText).toBeDefined();
+        expect(phaseText).toBeDefined();
+        // Badge sits cleanly above phase card (phase card top = phaseCenterY - 39; badge bottom = shiftText.y + 14)
+        const phaseTop = h * 0.43 - 39;
+        expect(shiftText!.y + 14).toBeLessThanOrEqual(phaseTop - 8);
+        expect(rec.colors.some((c) => c.trim().toLowerCase() === '#fff6df')).toBe(false);
+        assertArtCompliance(rec);
+      }
+
+      normal.update(1000);
+      expect(normal.isActive()).toBe(false);
+
+      // reducedStimulus: soft ring, <= 6 shards, <= 1px shake, zero #FFF6DF fills
+      const stim = new BossStageDirector({ reducedStimulus: true });
+      stim.triggerElementShift({
+        fromElement: 'earth',
+        toElement: 'fire',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        seed: 29,
+      });
+      expect(stim.getActiveShardCount()).toBeLessThanOrEqual(6);
+      stim.update(80);
+      expect(Math.abs(stim.getShakeOffset().x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(stim.getShakeOffset().y)).toBeLessThanOrEqual(1);
+      const recStim = createMockCanvas();
+      stim.drawOverlay(recStim.ctx, 1280, 720);
+      expect(recStim.texts.some((t) => t.text === '五行转相 · 土→火（改惧水）')).toBe(true);
+      expect(recStim.colors.some((c) => c.trim().toLowerCase() === '#fff6df')).toBe(false);
+      assertArtCompliance(recStim);
+
+      // reducedMotion: static badge only (0 rings/arcs, 0 shards, 0 shake), clean reset()
+      const red = new BossStageDirector({ reducedMotion: true });
+      red.triggerElementShift({
+        fromElement: 'earth',
+        toElement: 'fire',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        seed: 31,
+      });
+      expect(red.isActive()).toBe(true);
+      expect(red.getActiveShardCount()).toBe(0);
+      expect(red.getShakeOffset()).toEqual({ x: 0, y: 0 });
+      const recRed = createMockCanvas();
+      const arcSpy = vi.spyOn(recRed.ctx, 'arc');
+      red.drawOverlay(recRed.ctx, 1280, 720);
+      expect(recRed.texts.some((t) => t.text === '五行转相 · 土→火（改惧水）')).toBe(true);
+      expect(arcSpy).toHaveBeenCalledTimes(0);
+      assertArtCompliance(recRed);
+      red.update(60);
+      expect(red.getShakeOffset()).toEqual({ x: 0, y: 0 });
+      red.reset();
+      expect(red.isActive()).toBe(false);
+
+      expect(withAlphaSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      withAlphaSpy.mockRestore();
+    }
+  });
+
+  it('formats boss_element_shifted & combined phase+shift whispers in liveAdapter and wires ExploreScene.triggerFeedbackForStep', () => {
+    const base = makeBossRunFixture({ charging: false });
+    const kilnBattleBase: RunState = {
+      ...base,
+      battle: {
+        ...base.battle!,
+        encounterId: 'enc_f3_boss_kiln',
+        enemies: [{ ...base.battle!.enemies[0]!, uid: 'foe_kiln', speciesId: 'ember_kiln', clan: 'ember', element: 'fire' }],
+        bossState: {
+          archetypeId: 'f3_kiln',
+          bossUid: 'foe_kiln',
+          phase: 2,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: null,
+        },
+      },
+    };
+
+    // Standalone boss_element_shifted whisper
+    const soloShiftVm = projectRunStateToViewModel({
+      ...kilnBattleBase,
+      lastEvents: [
+        { type: 'boss_element_shifted', bossUid: 'foe_kiln', fromElement: 'earth', toElement: 'fire', phase: 2 } satisfies BossSimEvent,
+      ],
+    }, { content: CONTENT_PACK });
+    expect(soloShiftVm.latestEventLine).toContain('「古窑残主」五行转相：土行 → 火行（现改惧水行）！');
+    expect(findForbiddenTerm(soloShiftVm.latestEventLine!)).toBeNull();
+
+    // Combined boss_phase_changed + boss_element_shifted whisper
+    const comboShiftState: RunState = {
+      ...kilnBattleBase,
+      lastEvents: [
+        { type: 'boss_phase_changed', bossUid: 'foe_kiln', archetypeId: 'f3_kiln', fromPhase: 1, toPhase: 2, shieldGained: 14, spdDelta: 1 } satisfies BossSimEvent,
+        { type: 'boss_element_shifted', bossUid: 'foe_kiln', fromElement: 'earth', toElement: 'fire', phase: 2 } satisfies BossSimEvent,
+      ],
+    };
+    const comboShiftVm = projectRunStateToViewModel(comboShiftState, { content: CONTENT_PACK });
+    expect(comboShiftVm.latestEventLine).toContain('古窑残主转入二阶段「开窑焚火」（护盾 +14 · 速度 +1），五行转为火行（改惧水行）！');
+    expect(findForbiddenTerm(comboShiftVm.latestEventLine!)).toBeNull();
+
+    // ExploreScene.triggerFeedbackForStep wiring for boss_element_shifted (standalone + combined + deferred entrance)
+    interface SceneShiftAccess {
+      bossStageDirector: BossStageDirector;
+      battleEntrance: { start(o: unknown): void };
+      pendingBattleStartFeedback: unknown;
+      audio: { playCue(cue: string, opts?: unknown): void };
+      triggerFeedbackForStep(state: RunState, vm: UiViewModel, prevBattle: BattleView | null, flush?: boolean): void;
+      dispose(): void;
+    }
+
+    const scene = new ExploreScene() as unknown as SceneShiftAccess;
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+
+      // Standalone boss_element_shifted deferred during battleEntrance alert, then flushed
+      const soloShiftState: RunState = {
+        ...kilnBattleBase,
+        lastEvents: [
+          { type: 'boss_element_shifted', bossUid: 'foe_kiln', fromElement: 'earth', toElement: 'fire', phase: 2 } satisfies BossSimEvent,
+        ],
+      };
+      scene.battleEntrance.start({ isBoss: true, reducedMotion: false, enemyWorldPos: { x: 2, y: 2 }, playerWorldPos: { x: 1, y: 2 }, seed: 2 });
+      scene.triggerFeedbackForStep(soloShiftState, soloShiftVm, null, false);
+      expect(scene.bossStageDirector.isActive()).toBe(false);
+      expect(scene.pendingBattleStartFeedback).not.toBeNull();
+
+      scene.triggerFeedbackForStep(soloShiftState, soloShiftVm, null, true);
+      expect(scene.bossStageDirector.isActive()).toBe(true);
+      expect(cueSpy.mock.calls.filter(([c]) => c === 'boss-gong')).toHaveLength(1);
+      scene.bossStageDirector.update(100);
+      const recSolo = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recSolo.ctx, 1280, 720);
+      expect(recSolo.texts.some((t) => t.text === '五行转相 · 土→火（改惧水）')).toBe(true);
+
+      // Combined boss_phase_changed + boss_element_shifted fires both ceremonies & deduplicates boss-gong to 1 call
+      cueSpy.mockClear();
+      scene.bossStageDirector.reset();
+      scene.triggerFeedbackForStep(comboShiftState, comboShiftVm, null, true);
+      expect(scene.bossStageDirector.isActive()).toBe(true);
+      expect(cueSpy.mock.calls.filter(([c]) => c === 'boss-gong')).toHaveLength(1);
+      scene.bossStageDirector.update(120);
+      const recCombo = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recCombo.ctx, 1280, 720);
+      const comboTexts = recCombo.texts.map((t) => t.text);
+      expect(comboTexts.some((t) => t.includes('开窑焚火'))).toBe(true);
+      expect(comboTexts).toContain('五行转相 · 土→火（改惧水）');
+
+      // Simultaneous interrupt + phase change + element shift keeps elemShift badge ABOVE interrupt card (zero occlusion!)
+      scene.bossStageDirector.reset();
+      scene.bossStageDirector.triggerChargeInterrupt({
+        ultimateName: '窑烬焚坛',
+        selfDamage: 5,
+        vulnerableApplied: 1,
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        seed: 176,
+      });
+      scene.bossStageDirector.triggerPhaseChange({
+        fromPhase: 1,
+        toPhase: 2,
+        phaseTitle: '开窑焚火',
+        detailTag: '护盾 +14 · 速度 +1',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        seed: 176,
+      });
+      scene.bossStageDirector.triggerElementShift({
+        fromElement: 'earth',
+        toElement: 'fire',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        seed: 176,
+      });
+      scene.bossStageDirector.update(180);
+      const recTriple = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recTriple.ctx, 1280, 720);
+      const shiftText = recTriple.texts.find((t) => t.text === '五行转相 · 土→火（改惧水）');
+      const intText = recTriple.texts.find((t) => t.text.includes('打断成功'));
+      const phaseText = recTriple.texts.find((t) => t.text.includes('开窑焚火'));
+      expect(shiftText).toBeDefined();
+      expect(intText).toBeDefined();
+      expect(phaseText).toBeDefined();
+      // Badge never clips Boss HP Bar (y - 14 >= 162) AND never overlaps interrupt card or phase card!
+      const shiftTop = shiftText!.y - 14;
+      const shiftBot = shiftText!.y + 14;
+      const intTop = intText!.y - 23;
+      const intBot = intText!.y + 43;
+      const phaseTop = phaseText!.y - 26;
+      const phaseBot = phaseText!.y + 52;
+      expect(shiftTop).toBeGreaterThanOrEqual(162);
+      expect(shiftBot <= intTop || shiftTop >= intBot).toBe(true);
+      expect(shiftBot <= phaseTop || shiftTop >= phaseBot).toBe(true);
+      expect(recTriple.texts.indexOf(shiftText!)).toBeGreaterThan(recTriple.texts.indexOf(intText!));
+      cueSpy.mockRestore();
+    } finally {
+      scene.dispose();
+    }
   });
 });

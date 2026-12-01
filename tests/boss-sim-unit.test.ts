@@ -98,6 +98,16 @@ function createF3AbyssEncounterEnemies(): readonly CreatureInstance[] {
   ];
 }
 
+function createF3KilnEncounterEnemies(): readonly CreatureInstance[] {
+  const f3Entry = CONTENT_PACK.encounters.find((enc) => enc.encounterId === 'enc_f3_boss_kiln');
+  expect(f3Entry?.enemySlots).toHaveLength(2);
+  const slots = f3Entry!.enemySlots!;
+  return [
+    createEnemyCreatureFromSlot(slots[0] as FloorEncounterEnemySlot, 3, 0x20000001, CONTENT_PACK),
+    createEnemyCreatureFromSlot(slots[1] as FloorEncounterEnemySlot, 3, 0x20000002, CONTENT_PACK),
+  ];
+}
+
 function createPartyMemberFromPack(
   speciesId: string,
   uid: string,
@@ -168,7 +178,7 @@ describe('sim/boss: registry & f3_abyss initialization', () => {
     expect(createInitialBossBattleState(3.5, 'enc_f3_boss_abyss', frozenLead)).toBeUndefined();
     expect(createInitialBossBattleState(Number.NaN, 'enc_f3_boss_abyss', frozenLead)).toBeUndefined();
     expect(resolveBossArchetype(Number.MAX_SAFE_INTEGER + 2, 'enc_f3_boss_abyss', 'corrode_abyss')).toBeUndefined();
-    expect(resolveBossArchetype(3, 'enc_f3_boss_kiln', 'ember_kiln')).toBeUndefined();
+    expect(resolveBossArchetype(3, 'enc_f3_boss_fume', 'corrode_fume')).toBeUndefined();
     expect(createInitialBossBattleState(3, 'enc_f3_boss_abyss', undefined)).toBeUndefined();
     expect(createInitialBossBattleState(3, 'synth', { ...frozenLead, speciesId: 'synth_boss' })).toBeUndefined();
     expect(createInitialBossBattleState(3, 'enc_f3_boss_abyss', { ...frozenLead, uid: ' enemy_padded ' })).toBeUndefined();
@@ -184,9 +194,9 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
     const partner = enemies[1]!;
     const init = deepFreeze(createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!);
 
-    // Turn 1 end refreshes 11 -> 24 (shieldGained: 13) with 2-turn telegraph (remainingTurns: 2 -> ticks to 1 at Turn 2 end).
+    // Turn 1 end refreshes 11 -> 32 (shieldGained: 21) with 2-turn telegraph (remainingTurns: 2 -> ticks to 1 at Turn 2 end).
     const t1 = advanceBossTurnEnd({ bossState: init, enemies, battleTurn: 1 });
-    expect(t1.enemies[0]!.shield).toBe(24);
+    expect(t1.enemies[0]!.shield).toBe(32);
     expect(isBossReleasingUltimateThisTurn(t1.bossState, t1.enemies)).toBe(false);
     expect(t1.bossState.charge).toEqual({
       ultimateId: 'abyss_deluge',
@@ -210,7 +220,7 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
         ultimateId: 'abyss_deluge',
         element: 'water',
         remainingTurns: 2,
-        shieldGained: 13,
+        shieldGained: 21,
         interruptKinds: ['shield_break'],
       },
     ]);
@@ -223,11 +233,11 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
       enemies: [{ ...boss, shield: 0 }, partner],
       battleTurn: 1,
     });
-    expect(t1FromZero.enemies[0]!.shield).toBe(24);
-    expect(t1FromZero.enemies[0]!.shield - 22).toBeGreaterThan(0);
-    expect(t1FromZero.enemies[0]!.shield - 24).toBeLessThanOrEqual(0);
+    expect(t1FromZero.enemies[0]!.shield).toBe(32);
+    expect(t1FromZero.enemies[0]!.shield - 30).toBeGreaterThan(0);
+    expect(t1FromZero.enemies[0]!.shield - 32).toBeLessThanOrEqual(0);
 
-    // Every-3-turn cadence: even if previous 24 shield remained unbroken, Turn 4 refresh stays capped at 24 (shieldGained: 0)!
+    // Every-3-turn cadence: even if previous 32 shield remained unbroken, Turn 4 refresh stays capped at 32 (shieldGained: 0)!
     const cleared: BossBattleState = { ...t1.bossState, charge: null, turnsSinceCharge: 0 };
     const t2End = advanceBossTurnEnd({ bossState: cleared, enemies: t1.enemies, battleTurn: 2 });
     const t3End = advanceBossTurnEnd({ bossState: t2End.bossState, enemies: t2End.enemies, battleTurn: 3 });
@@ -235,7 +245,7 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
     expect(t3End.bossState.turnsSinceCharge).toBe(2);
     const t4End = advanceBossTurnEnd({ bossState: t3End.bossState, enemies: t3End.enemies, battleTurn: 4 });
     expect(t4End.bossState.charge?.ultimateId).toBe('abyss_deluge');
-    expect(t4End.enemies[0]!.shield).toBe(24);
+    expect(t4End.enemies[0]!.shield).toBe(32);
     expect(t4End.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 0 });
 
     // Multi-turn & fractional remainingTurns normalize to safe integers; remainingTurns === 1 expires instead of wedging.
@@ -245,7 +255,7 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
       battleTurn: 5,
     });
     expect(fracTwo.bossState.charge?.remainingTurns).toBe(1);
-    expect(fracTwo.enemies[0]!.shield).toBe(24);
+    expect(fracTwo.enemies[0]!.shield).toBe(32);
     assertAllNumbersAreSafeIntegers(fracTwo.bossState, 'fracTwo.bossState');
 
     const expired = advanceBossTurnEnd({ bossState: t1Ticked.bossState, enemies: t1Ticked.enemies, battleTurn: 3 });
@@ -594,7 +604,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     expect(getNextBossPhaseThresholdHp({ ...boss, maxHp: 1, hp: 1 }, init)).toBeNull();
     expect(getNextBossPhaseThresholdHp(boss, { ...init, phaseThresholdsBp: [0.5] })).toBeNull();
     expect(getNextBossPhaseThresholdHp({ ...boss, maxHp: 1e13, hp: 1_000_000 }, init)).toBe(500_000);
-    expect(getNextBossPhaseThresholdHp(boss, { ...init, archetypeId: 'f3_kiln' })).toBeNull();
+    expect(getNextBossPhaseThresholdHp(boss, { ...init, archetypeId: 'f3_fume' })).toBeNull();
   });
 
   it('transitions to Phase 2 with refresh-capped 18 shield, +1 spd, cleanse preserving weakness/ember/echo/interrupt-vuln, 7200bp summon, and 26-shield 2-turn cadence', () => {
@@ -621,7 +631,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     expect(transitioned.summonedSpeciesId).toBe('corrode_silt');
 
     const p2Boss = transitioned.enemies[0]!;
-    expect(p2Boss.shield).toBe(18); // refresh-capped max(4, 18) = 18
+    expect(p2Boss.shield).toBe(22); // refresh-capped max(4, 22) = 22
     expect(p2Boss.spd).toBe(16);
     expect(p2Boss.weakness).toBe(3);
     expect(getStatusStacks(p2Boss, STATUS_VULNERABLE)).toBe(1);
@@ -648,7 +658,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
       type: 'boss_phase_changed',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 14,
+      shieldGained: 18,
       spdDelta: 1,
     });
 
@@ -664,12 +674,12 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     expect(highShieldP2.enemies[0]!.shield).toBe(25);
     expect(getStatusStacks(highShieldP2.enemies[0]!, STATUS_VULNERABLE)).toBe(0);
 
-    // Phase 2 charge tightens to every 2 turns and refreshes shield to 26 (NOT additive 44!).
+    // Phase 2 charge tightens to every 2 turns and refreshes shield to 36 (NOT additive 58!).
     const p2t1 = advanceBossTurnEnd({ bossState: transitioned.bossState, enemies: transitioned.enemies, battleTurn: 2 });
     const p2t2 = advanceBossTurnEnd({ bossState: p2t1.bossState, enemies: p2t1.enemies, battleTurn: 3 });
     expect(p2t2.bossState.charge).toMatchObject({ ultimateId: 'abyss_deluge', basePower: 48, remainingTurns: 2, totalTurns: 2 });
-    expect(p2t2.enemies[0]!.shield).toBe(26);
-    expect(p2t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 8 });
+    expect(p2t2.enemies[0]!.shield).toBe(36);
+    expect(p2t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 14 });
 
     // Repeat transition in Phase 2 is a no-op.
     expect(
@@ -704,7 +714,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     });
     expect(seedCalls).toBe(0);
     expect(fullBoard.summonedSpeciesId).toBeNull();
-    expect(fullBoard.enemies[0]!.shield).toBe(28);
+    expect(fullBoard.enemies[0]!.shield).toBe(32);
     expect(fullBoard.enemies[1]!.shield).toBe(add1!.shield + 10);
     expect(fullBoard.enemies[3]!.shield).toBe(0);
 
@@ -756,6 +766,302 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     });
     expect(tinyRes.enemies[2]).toMatchObject({ maxHp: 20, atk: 4, def: 2, spd: 2, powerScaleBp: 7200, level: 1_000_000 });
     assertAllNumbersAreSafeIntegers(tinyRes.enemies[2], 'tinySummon');
+  });
+});
+
+describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & multi-counter interrupts', () => {
+  it('initializes f3_kiln without stat mutation, telegraphs pierceShield kiln_inferno, and interrupts on counter_element, min_weakness, and charge_lock', () => {
+    expect(BOSS_ARCHETYPE_REGISTRY.f3_kiln).toBeDefined();
+    const enemies = deepFreeze(createF3KilnEncounterEnemies());
+    const boss = enemies[0]!;
+    const partner = enemies[1]!;
+
+    expect(boss).toMatchObject({
+      speciesId: 'ember_kiln',
+      element: 'earth',
+      maxHp: 71,
+      atk: 14,
+      def: 7,
+      spd: 8,
+      shield: 13,
+      powerScaleBp: 5900,
+    });
+    expect(partner.speciesId).toBe('seal_vermilion');
+
+    const leadHashBefore = stateHash(boss);
+    const init = deepFreeze(createInitialBossBattleState(3, 'enc_f3_boss_kiln', boss)!);
+    expect(init).toEqual({
+      archetypeId: 'f3_kiln',
+      bossUid: boss.uid,
+      phase: 1,
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      turnsSinceCharge: 0,
+      summonCount: 0,
+      charge: null,
+    });
+    expect(stateHash(boss)).toBe(leadHashBefore);
+    expect(createInitialBossBattleState(3, 'enc_f3_node_boss_1', boss)).toEqual(init);
+    expect(createInitialBossBattleState(5, 'enc_f5_kiln_thorn', boss)).toBeUndefined();
+    expect(getNextBossPhaseThresholdHp(boss, init)).toBe(35);
+
+    // Turn 1 EOT starts Phase 1 Earth kiln_inferno (remainingTurns: 2, pierceShield: true, refresh shield 13 -> 16).
+    const t1 = advanceBossTurnEnd({ bossState: init, enemies, battleTurn: 1 });
+    expect(t1.enemies[0]!.shield).toBe(16);
+    expect(t1.bossState.charge).toEqual({
+      ultimateId: 'kiln_inferno',
+      element: 'earth',
+      targetRow: 'all',
+      basePower: 38,
+      pierceShield: true,
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    });
+    expect(t1.events).toEqual([
+      {
+        type: 'boss_charge_started',
+        bossUid: boss.uid,
+        ultimateId: 'kiln_inferno',
+        element: 'earth',
+        remainingTurns: 2,
+        shieldGained: 3,
+        interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      },
+    ]);
+
+    // Shield-break alone does NOT interrupt f3_kiln!
+    const shieldBreakOnly = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: [{ ...t1.enemies[0]!, shield: 0 }, partner],
+      bossShieldBrokenThisAction: true,
+      counterElementHitThisAction: false,
+    });
+    expect(shieldBreakOnly.interrupted).toBe(false);
+    expect(shieldBreakOnly.bossState.charge).not.toBeNull();
+
+    // 1. counter_element interrupts with 800bp backlash (floor(71 * 800 / 10000) = 5), +2 weakness, +1 vulnerable.
+    const byCounter = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: t1.enemies,
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: true,
+    });
+    expect(byCounter.interrupted).toBe(true);
+    expect(byCounter.selfDamage).toBe(5);
+    expect(byCounter.enemies[0]!.hp).toBe(66);
+    expect(byCounter.enemies[0]!.weakness).toBe(2);
+    expect(getStatusStacks(byCounter.enemies[0]!, STATUS_VULNERABLE)).toBe(1);
+    expect(byCounter.events).toEqual([
+      {
+        type: 'boss_charge_interrupted',
+        bossUid: boss.uid,
+        ultimateId: 'kiln_inferno',
+        reason: 'counter_element',
+        selfDamage: 5,
+        weaknessApplied: 2,
+        vulnerableApplied: 1,
+      },
+    ]);
+
+    // 2. min_weakness >= 2 interrupts (1 weakness does NOT).
+    const weak1 = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: [{ ...t1.enemies[0]!, weakness: 1 }, partner],
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: false,
+    });
+    expect(weak1.interrupted).toBe(false);
+    const weak2 = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: [{ ...t1.enemies[0]!, weakness: 2 }, partner],
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: false,
+    });
+    expect(weak2.interrupted).toBe(true);
+    expect(weak2.events[0]).toMatchObject({ reason: 'min_weakness', selfDamage: 5, weaknessApplied: 2, vulnerableApplied: 1 });
+    expect(weak2.enemies[0]!.weakness).toBe(4);
+
+    // 3. charge_lock > 0 interrupts.
+    const locked = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: [addStatusStacks(t1.enemies[0]!, STATUS_CHARGE_LOCK, 1).updatedUnit, partner],
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: false,
+    });
+    expect(locked.interrupted).toBe(true);
+    expect(locked.events[0]).toMatchObject({ reason: 'charge_lock', selfDamage: 5 });
+
+    // Uninterrupted release-turn kiln_inferno pierces heavy party shields, grants boss +2 self ember, and applies +1 vulnerable.
+    const releaseReady = advanceBossTurnEnd({ bossState: t1.bossState, enemies: t1.enemies, battleTurn: 2 });
+    expect(isBossReleasingUltimateThisTurn(releaseReady.bossState, releaseReady.enemies)).toBe(true);
+    const shieldedTank = createPartyMemberFromPack('seal_stele', 'ally_tank', 'front', { hp: 100, maxHp: 104, shield: 30 });
+    const shieldedBench = createPartyMemberFromPack('echo_eave', 'ally_bench', 'back', { hp: 78, maxHp: 78, shield: 25 });
+    const ult = resolveBossUltimateExecution({
+      bossState: deepFreeze(releaseReady.bossState),
+      enemies: deepFreeze(releaseReady.enemies),
+      partyMembers: deepFreeze([shieldedTank, shieldedBench]),
+      activeIndex: 0,
+      defenseBp: BP_UNIT,
+    });
+    expect(ult.partyMembers[0]!.shield).toBe(30);
+    expect(ult.partyMembers[1]!.shield).toBe(25);
+    expect(ult.partyMembers[0]!.hp).toBeLessThan(100);
+    expect(ult.partyMembers[1]!.hp).toBeLessThan(78);
+    expect(ult.brokenTargetIndices).toEqual([]);
+    expect(ult.damagedTargetIndices).toEqual([0, 1]);
+    const atkEvents = ult.events.filter((ev) => ev.type === 'attack_resolved');
+    expect(atkEvents).toHaveLength(2);
+    for (const ev of atkEvents) {
+      expect(ev.blockedByShield).toBe(0);
+      expect(ev.damage).toBeGreaterThan(0);
+      expect(ev.skillId).toBe('kiln_inferno');
+    }
+    expect(getStatusStacks(ult.enemies[0]!, STATUS_EMBER)).toBe(2);
+    expect(getStatusStacks(ult.partyMembers[0]!, STATUS_VULNERABLE)).toBe(2);
+    expect(getStatusStacks(ult.partyMembers[1]!, STATUS_VULNERABLE)).toBe(2);
+    expect(ult.events).toContainEqual({
+      type: 'status_applied',
+      targetUid: boss.uid,
+      statusId: STATUS_EMBER,
+      stacks: 2,
+    });
+    expect(ult.events).toContainEqual({
+      type: 'boss_ultimate_unleashed',
+      bossUid: boss.uid,
+      ultimateId: 'kiln_inferno',
+      element: 'earth',
+      totalDamage: ult.damageTaken,
+      targetsHit: 2,
+    });
+  });
+
+  it('shifts earth -> fire on Phase 2 transition, grants +2 self ember (capped at 99), upgrades carriedCharge cleanly, and tightens Phase 2 charge to 2-turn fire cadence', () => {
+    const [rawBoss, partner] = createF3KilnEncounterEnemies();
+    let boss: CreatureInstance = { ...rawBoss!, hp: 35, shield: 4, weakness: 2 };
+    boss = addStatusStacks(boss, STATUS_CORRODE, 3).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_SEAL, 2).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_CHARGE_LOCK, 1).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_EMBER, 1).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_ECHO, 2).updatedUnit;
+
+    const init = createInitialBossBattleState(3, 'enc_f3_boss_kiln', boss)!;
+    // Start Phase 1 charge first to test Finding 1 carryover into Phase 2 Fire kiln_inferno!
+    const chargingP1 = advanceBossTurnEnd({ bossState: init, enemies: [boss, partner!], battleTurn: 1 });
+    expect(chargingP1.bossState.charge).toMatchObject({ ultimateId: 'kiln_inferno', element: 'earth', basePower: 38, remainingTurns: 2 });
+
+    const transitioned = applyBossPhaseTransitionIfNeeded({
+      bossState: deepFreeze(chargingP1.bossState),
+      enemies: deepFreeze([{ ...chargingP1.enemies[0]!, hp: 35, shield: 4 }, partner!]),
+      floor: 3,
+      content: CONTENT_PACK,
+      nextUidSeed: () => 0x12345678,
+      preserveVulnerableStacks: 1,
+    });
+    expect(transitioned.transitioned).toBe(true);
+    expect(transitioned.summonedSpeciesId).toBeNull();
+    expect(transitioned.enemies).toHaveLength(2);
+    expect(transitioned.bossState.phase).toBe(2);
+    expect(transitioned.bossState.summonCount).toBe(0);
+
+    const p2Boss = transitioned.enemies[0]!;
+    expect(p2Boss.element).toBe('fire');
+    expect(p2Boss.shield).toBe(22);
+    expect(p2Boss.spd).toBe(9);
+    expect(p2Boss.weakness).toBe(2);
+    expect(getStatusStacks(p2Boss, STATUS_EMBER)).toBe(3); // preserved 1 + 2 transition selfEmberGain
+    expect(getStatusStacks(p2Boss, STATUS_ECHO)).toBe(2);
+    expect(getStatusStacks(p2Boss, STATUS_VULNERABLE)).toBe(1);
+    expect(getStatusStacks(p2Boss, STATUS_CORRODE)).toBe(0);
+    expect(getStatusStacks(p2Boss, STATUS_SEAL)).toBe(0);
+    expect(getStatusStacks(p2Boss, STATUS_CHARGE_LOCK)).toBe(0);
+
+    // Emits both boss_phase_changed and boss_element_shifted (earth -> fire, phase: 2), zero summon event.
+    expect(transitioned.events).toEqual([
+      {
+        type: 'boss_phase_changed',
+        bossUid: boss.uid,
+        archetypeId: 'f3_kiln',
+        fromPhase: 1,
+        toPhase: 2,
+        shieldGained: 18,
+        spdDelta: 1,
+      },
+      {
+        type: 'boss_element_shifted',
+        bossUid: boss.uid,
+        fromElement: 'earth',
+        toElement: 'fire',
+        phase: 2,
+      },
+    ]);
+
+    // Carried charge upgrades seamlessly from Phase 1 Earth (38) -> Phase 2 Fire (42) while keeping remainingTurns!
+    expect(transitioned.bossState.charge).toEqual({
+      ultimateId: 'kiln_inferno',
+      element: 'fire',
+      targetRow: 'all',
+      basePower: 42,
+      pierceShield: true,
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    });
+
+    // Self-ember gain caps cleanly at 99 and never overflows; already-fire unit does not emit bogus self-shift.
+    const cappedEmberBoss = addStatusStacks({ ...rawBoss!, hp: 35, element: 'fire' }, STATUS_EMBER, 98).updatedUnit;
+    const cappedTransition = applyBossPhaseTransitionIfNeeded({
+      bossState: init,
+      enemies: [cappedEmberBoss, partner!],
+      floor: 3,
+      content: CONTENT_PACK,
+      nextUidSeed: () => 0x2,
+    });
+    expect(getStatusStacks(cappedTransition.enemies[0]!, STATUS_EMBER)).toBe(99);
+    expect(cappedTransition.events.some((ev) => ev.type === 'boss_element_shifted')).toBe(false);
+
+    // Phase 2 charge cadence tightens to every 2 turns with 18 refresh-capped shield and Fire basePower 42.
+    const p2NoCharge: BossBattleState = { ...transitioned.bossState, charge: null, turnsSinceCharge: 0 };
+    const p2t1 = advanceBossTurnEnd({ bossState: p2NoCharge, enemies: transitioned.enemies, battleTurn: 3 });
+    expect(p2t1.bossState.charge).toBeNull();
+    expect(p2t1.bossState.turnsSinceCharge).toBe(1);
+    const p2t2 = advanceBossTurnEnd({ bossState: p2t1.bossState, enemies: p2t1.enemies, battleTurn: 4 });
+    expect(p2t2.enemies[0]!.shield).toBe(22);
+    expect(p2t2.bossState.charge).toMatchObject({
+      ultimateId: 'kiln_inferno',
+      element: 'fire',
+      basePower: 42,
+      pierceShield: true,
+      remainingTurns: 2,
+      totalTurns: 2,
+    });
+    expect(p2t2.events).toEqual([
+      {
+        type: 'boss_charge_started',
+        bossUid: boss.uid,
+        ultimateId: 'kiln_inferno',
+        element: 'fire',
+        remainingTurns: 2,
+        shieldGained: 0,
+        interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      },
+    ]);
+
+    assertAllNumbersAreSafeIntegers(transitioned, 'kilnTransition');
+    assertNoCjkStrings(transitioned.bossState, 'kilnBossState');
+    assertNoCjkStrings(transitioned.events, 'kilnTransitionEvents');
   });
 });
 

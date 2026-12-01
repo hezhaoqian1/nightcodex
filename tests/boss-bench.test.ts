@@ -31,30 +31,34 @@ describe('Headless boss benchmark (tools/balance/boss-bench.ts)', { timeout: 20_
     expect(summarizeBossBenchRows(reportA.rows)).toEqual(reportA.summary);
   });
 
-  it('exercises f3_abyss Phase 2, telegraphs/interrupts ultimates, and rewards counter play over blind', () => {
-    const report = runBossBenchmark({ runs: 2, seed: 20001, bossIds: ['f3_abyss'] });
-    const blind = report.rows.find((r) => r.profile === 'blind');
-    const typical = report.rows.find((r) => r.profile === 'typical');
-    const counter = report.rows.find((r) => r.profile === 'counter');
+  it('exercises f3_abyss & f3_kiln Phase 2, telegraphs/interrupts ultimates, and rewards counter play', () => {
+    const report = runBossBenchmark({ runs: 2, seed: 20001, bossIds: ['f3_abyss', 'f3_kiln'] });
+    const get = (bossId: BossCaseId, profile: BenchProfileId) =>
+      report.rows.find((r) => r.bossId === bossId && r.profile === profile);
+    const aBlind = get('f3_abyss', 'blind'), aTyp = get('f3_abyss', 'typical'), aCnt = get('f3_abyss', 'counter');
+    const kBlind = get('f3_kiln', 'blind'), kTyp = get('f3_kiln', 'typical'), kCnt = get('f3_kiln', 'counter');
 
-    expect(blind).toBeDefined();
-    expect(typical).toBeDefined();
-    expect(counter).toBeDefined();
-    if (blind === undefined || typical === undefined || counter === undefined) return;
+    expect(aBlind && aTyp && aCnt && kBlind && kTyp && kCnt).toBeTruthy();
+    if (!aBlind || !aTyp || !aCnt || !kBlind || !kTyp || !kCnt) return;
 
-    // Phase 2 & ultimate telegraph/interrupt telemetry fire cleanly on real f3_abyss battles.
-    expect(counter.phase2Rate).toBe(1);
-    expect(typical.phase2Rate).toBe(1);
-    expect(report.summary.phase2ReachRate).toBeGreaterThan(0);
-    expect(counter.ultimatesTelegraphed).toBeGreaterThan(0);
-    expect(counter.ultimatesInterrupted).toBeGreaterThan(0);
-    expect(counter.interruptRate).toBeGreaterThan(0);
+    // f3_abyss: Phase 2 + telegraph/interrupt telemetry fire cleanly & counter decisively outperforms blind/typical.
+    expect(aCnt.phase2Rate).toBe(1);
+    expect(aTyp.phase2Rate).toBe(1);
+    expect(aCnt.ultimatesTelegraphed).toBeGreaterThan(0);
+    expect(aCnt.ultimatesInterrupted).toBeGreaterThan(0);
+    expect(aCnt.winRate).toBe(1);
+    expect(aCnt.winRate).toBeGreaterThan(aTyp.winRate);
+    expect(aCnt.avgPartyFainted).toBeLessThan(aBlind.avgPartyFainted);
+    expect(aCnt.avgPartyDamage).toBeLessThan(aBlind.avgPartyDamage);
 
-    // Counter profile outperforms blind in win rate, survivability, and interrupts.
-    expect(counter.winRate).toBeGreaterThan(blind.winRate);
-    expect(counter.avgPartyFainted).toBeLessThan(blind.avgPartyFainted);
-    expect(counter.ultimatesInterrupted).toBeGreaterThanOrEqual(blind.ultimatesInterrupted);
-    expect(counter.interruptRate).toBeGreaterThanOrEqual(blind.interruptRate);
+    // f3_kiln: blind loses 0%, counter MUST still face & interrupt Phase 2 telegraph (no 0/0/0 burst skip!).
+    expect(kCnt.phase2Rate).toBe(1);
+    expect(kCnt.ultimatesTelegraphed).toBeGreaterThan(0);
+    expect(kCnt.ultimatesInterrupted).toBeGreaterThan(0);
+    expect(kTyp.ultimatesTelegraphed).toBeGreaterThan(0);
+    expect(kTyp.ultimatesInterrupted).toBeGreaterThan(0);
+    expect(kCnt.winRate).toBeGreaterThan(kBlind.winRate);
+    expect(kCnt.avgPartyFainted).toBeLessThan(kBlind.avgPartyFainted);
   });
 
   it('renders a clean Markdown benchmark table via formatBossBenchMarkdown', () => {

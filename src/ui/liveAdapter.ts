@@ -14,6 +14,7 @@ import {
   formatChargeTargetSummary,
   formatInterruptInstruction,
   getBossPresentationMeta,
+  getElementCounterLabel,
   resolveBossUltimateDisplayName,
   type BossStageChargeView,
   type BossStageHudView,
@@ -3095,6 +3096,7 @@ function simulateUnitSwitchIncoming(
         ? { bossUid: battle.bossState.bossUid, charge: battle.bossState.charge }
         : null;
     let deferredBossUltimateEntry: QualifiedEnemyIntent | null = null;
+    let bossHitByCounterElementDuringTurn = false;
 
     for (const intent of battle.enemyIntents ?? []) {
       if (!intent) {
@@ -3214,6 +3216,19 @@ function simulateUnitSwitchIncoming(
       if (firstLiving !== undefined) {
         firstLiving.row = 'front';
       }
+    };
+
+    const getSimBossHpFloor = (simEnemy: SimEnemyState): number => {
+      const bs = battle.bossState;
+      if (bs === undefined || bs.phase >= bs.maxPhases || simEnemy.unit.uid !== bs.bossUid) {
+        return 0;
+      }
+      const thresholdBp = bs.phaseThresholdsBp[bs.phase - 1];
+      if (thresholdBp === undefined || simEnemy.maxHp <= 1) {
+        return 0;
+      }
+      const floor = Math.max(1, Math.floor((simEnemy.maxHp * thresholdBp) / BP_UNIT_VIEW));
+      return Math.min(simEnemy.hp, floor);
     };
 
     const resolveFirstLivingBackIdx = (frontIdx: number): number =>
@@ -3991,18 +4006,27 @@ function simulateUnitSwitchIncoming(
           attackerEmberStacks: ownerStatuses.get('ember') ?? 0,
           offenseBp: activeOffenseBp,
         }).totalDamage;
+        if (
+          hitDmg > 0 &&
+          releaseBossCharge !== null &&
+          targetEnemy.unit.uid === releaseBossCharge.bossUid &&
+          WUXING_ADVANTAGE_TARGET[skillElement] === targetEnemy.unit.element
+        ) {
+          bossHitByCounterElementDuringTurn = true;
+        }
 
         let shieldBroken = false;
         let hpDmg = 0;
+        const targetHpFloor = getSimBossHpFloor(targetEnemy);
         if (pierceShield) {
           hpDmg = hitDmg;
-          targetEnemy.hp = Math.max(0, targetEnemy.hp - hitDmg);
+          targetEnemy.hp = Math.max(targetHpFloor, targetEnemy.hp - hitDmg);
         } else {
           const prevShield = targetEnemy.shield;
           const blocked = Math.min(prevShield, hitDmg);
           hpDmg = hitDmg - blocked;
           targetEnemy.shield = prevShield - blocked;
-          targetEnemy.hp = Math.max(0, targetEnemy.hp - hpDmg);
+          targetEnemy.hp = Math.max(targetHpFloor, targetEnemy.hp - hpDmg);
           shieldBroken = prevShield > 0 && targetEnemy.shield === 0;
         }
         if (targetEnemy.hp <= 0) {
@@ -4365,7 +4389,10 @@ function simulateUnitSwitchIncoming(
       const prevShield = targetEnemy.shield;
       const blocked = Math.min(prevShield, effectivePending);
       targetEnemy.shield = prevShield - blocked;
-      targetEnemy.hp = Math.max(0, targetEnemy.hp - (effectivePending - blocked));
+      targetEnemy.hp = Math.max(
+        getSimBossHpFloor(targetEnemy),
+        targetEnemy.hp - (effectivePending - blocked),
+      );
       const shieldBroken = prevShield > 0 && targetEnemy.shield === 0;
       if (targetEnemy.hp <= 0) {
         syncSimEnemyRows();
@@ -5924,8 +5951,15 @@ function simulateUnitSwitchIncoming(
       promoteFrontIfFainted();
     };
 
-    const bossShieldBeforeTurn =
-      releaseBossCharge !== null ? (simEnemyByUid.get(releaseBossCharge.bossUid)?.shield ?? 0) : 0;
+    const bossBeforeTurn =
+      releaseBossCharge !== null ? simEnemyByUid.get(releaseBossCharge.bossUid) : undefined;
+    const bossShieldBeforeTurn = bossBeforeTurn?.shield ?? 0;
+    const bossWeaknessBeforeTurn = bossBeforeTurn?.statuses.get('weakness') ?? 0;
+    const bossChargeLockBeforeTurn = bossBeforeTurn?.statuses.get('charge_lock') ?? 0;
+    const livingAddsBeforeTurn =
+      releaseBossCharge !== null
+        ? simEnemies.filter((e) => e.unit.uid !== releaseBossCharge.bossUid && e.hp > 0).length
+        : 0;
 
     // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
     for (const entry of fasterIntents) {
@@ -5967,34 +6001,53 @@ function simulateUnitSwitchIncoming(
       }
     }
 
-    // 2.4. Check whether switch-out pending_echo, switch-in on_enter, or auto-promotion on_enter broke
-    // the releasing boss's shield (combat.ts:2092-2100, 2197, 3402), applying interrupt backlash weakness.
+    // 2.4. Check whether switch-out pending_echo, switch-in on_enter, or auto-promotion on_enter satisfied
+    // any action-scoped boss interrupt kind (combat.ts:4505-4520, mechanics.ts:420-455), applying backlash.
     let bossChargeInterruptedBySwitch = false;
     if (releaseBossCharge !== null) {
       const bossSimNow = simEnemyByUid.get(releaseBossCharge.bossUid);
       const ch = releaseBossCharge.charge;
-      if (
-        bossSimNow !== undefined &&
-        ch.interruptKinds.includes('shield_break') &&
-        bossShieldBeforeTurn > 0 &&
-        bossSimNow.shield <= 0
-      ) {
-        bossChargeInterruptedBySwitch = true;
-        if (ch.backlashWeakness > 0) {
-          bossSimNow.statuses.set(
-            'weakness',
-            Math.min(5, (bossSimNow.statuses.get('weakness') ?? 0) + ch.backlashWeakness),
-          );
+      if (bossSimNow !== undefined && bossSimNow.hp > 0) {
+        const bossBrokenDuringTurn = bossShieldBeforeTurn > 0 && bossSimNow.shield <= 0;
+        const projectedWeaknessNow = Math.min(5, bossSimNow.statuses.get('weakness') ?? 0);
+        const weaknessIncreasedDuringTurn = projectedWeaknessNow > bossWeaknessBeforeTurn;
+        const chargeLockNow = bossSimNow.statuses.get('charge_lock') ?? 0;
+        const chargeLockIncreasedDuringTurn = chargeLockNow > bossChargeLockBeforeTurn;
+        const livingAddsNow = simEnemies.filter(
+          (e) => e.unit.uid !== releaseBossCharge.bossUid && e.hp > 0,
+        ).length;
+        const addClearedDuringTurn = livingAddsBeforeTurn > 0 && livingAddsNow === 0;
+        const requiredWeakness = Math.max(
+          1,
+          Math.min(5, Math.floor(ch.interruptMinWeakness ?? 2)),
+        );
+        for (const kind of ch.interruptKinds) {
+          if (
+            (kind === 'shield_break' && bossBrokenDuringTurn) ||
+            (kind === 'counter_element' && bossHitByCounterElementDuringTurn) ||
+            (kind === 'min_weakness' &&
+              weaknessIncreasedDuringTurn &&
+              projectedWeaknessNow >= requiredWeakness) ||
+            (kind === 'charge_lock' && chargeLockIncreasedDuringTurn && chargeLockNow > 0) ||
+            (kind === 'clear_adds' && addClearedDuringTurn)
+          ) {
+            bossChargeInterruptedBySwitch = true;
+            break;
+          }
         }
-        if (ch.backlashDamageBp > 0 && bossSimNow.hp > 0) {
-          const backlashDmg = Math.floor((bossSimNow.maxHp * ch.backlashDamageBp) / BP_UNIT_VIEW);
-          if (backlashDmg > 0) {
-            const firstBp = battle.bossState?.phaseThresholdsBp?.[0];
-            const phase1Floor =
-              battle.bossState?.phase === 1 && firstBp !== undefined && bossSimNow.maxHp > 1
-                ? Math.max(1, Math.floor((bossSimNow.maxHp * firstBp) / BP_UNIT_VIEW))
-                : 0;
-            bossSimNow.hp = Math.max(phase1Floor, bossSimNow.hp - backlashDmg);
+        if (bossChargeInterruptedBySwitch) {
+          if (ch.backlashWeakness > 0) {
+            bossSimNow.statuses.set(
+              'weakness',
+              Math.min(5, (bossSimNow.statuses.get('weakness') ?? 0) + ch.backlashWeakness),
+            );
+          }
+          if (ch.backlashDamageBp > 0 && bossSimNow.hp > 0) {
+            const backlashDmg = Math.max(
+              1,
+              Math.floor((bossSimNow.maxHp * ch.backlashDamageBp) / BP_UNIT_VIEW),
+            );
+            bossSimNow.hp = Math.max(getSimBossHpFloor(bossSimNow), bossSimNow.hp - backlashDmg);
           }
         }
       }
@@ -6010,8 +6063,26 @@ function simulateUnitSwitchIncoming(
       const bossSim = simEnemyByUid.get(releaseBossCharge.bossUid);
       if (bossSim !== undefined && bossSim.hp > 0 && partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
         const ch = releaseBossCharge.charge;
+        // Mirror carriedCharge Phase 1 -> Phase 2 upgrade if non-interrupting damage crossed 50% HP on this turn
+        const firstBp = battle.bossState?.phaseThresholdsBp?.[0];
+        const crossedIntoPhase2 =
+          battle.bossState?.phase === 1 &&
+          firstBp !== undefined &&
+          bossSim.maxHp > 1 &&
+          bossSim.hp <= Math.max(1, Math.floor((bossSim.maxHp * firstBp) / BP_UNIT_VIEW));
+        const effElement: Element =
+          crossedIntoPhase2 && battle.bossState?.archetypeId === 'f3_kiln' ? 'fire' : ch.element;
+        const effBasePower =
+          crossedIntoPhase2 && battle.bossState?.archetypeId === 'f3_kiln'
+            ? 42
+            : crossedIntoPhase2 && battle.bossState?.archetypeId === 'f3_abyss'
+              ? 48
+              : ch.basePower;
+        if (crossedIntoPhase2 && battle.bossState?.archetypeId === 'f3_kiln') {
+          bossSim.statuses.set('ember', Math.min(99, (bossSim.statuses.get('ember') ?? 0) + 2));
+        }
         const synthEffects: Array<NonNullable<SkillDef['effects']>[number]> = [
-          { kind: 'damage', power: ch.basePower, ...(ch.pierceShield ? { pierceShield: true } : {}) },
+          { kind: 'damage', power: effBasePower, ...(ch.pierceShield ? { pierceShield: true } : {}) },
         ];
         if ((ch.applyCorrode ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'corrode', stacks: ch.applyCorrode!, target: 'target' });
         if ((ch.applySeal ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'seal', stacks: ch.applySeal!, target: 'target' });
@@ -6021,13 +6092,13 @@ function simulateUnitSwitchIncoming(
           id: ch.ultimateId,
           name: ch.ultimateId,
           clan: bossSim.unit.clan,
-          element: ch.element,
+          element: effElement,
           trigger: 'active',
           target: ch.targetRow === 'all' ? 'enemy_all' : 'enemy_active',
           ...(ch.targetRow === 'back' ? { rowTarget: 'back' as const } : {}),
           effect: 'damage',
           power: 100,
-          basePower: ch.basePower,
+          basePower: effBasePower,
           cost: { type: 'none', amount: 0 },
           effects: synthEffects,
           description: '',
@@ -6148,7 +6219,7 @@ function simulateUnitSwitchIncoming(
             const enemyDot = enemyCorrode * 3;
             const enemyBlocked = Math.min(simEnemy.shield, enemyDot);
             simEnemy.shield -= enemyBlocked;
-            simEnemy.hp = Math.max(0, simEnemy.hp - (enemyDot - enemyBlocked));
+            simEnemy.hp = Math.max(getSimBossHpFloor(simEnemy), simEnemy.hp - (enemyDot - enemyBlocked));
             simEnemy.statuses.set('corrode', Math.max(0, enemyCorrode - 1));
             if (simEnemy.hp <= 0) {
               continue;
@@ -7881,14 +7952,20 @@ function formatWhisperForEvent(
     }
     case 'boss_charge_started': {
       const bossState = state.battle?.bossState;
+      const bossEnemy = state.battle?.enemies.find((e) => e.uid === ev.bossUid);
+      const bossElement = bossEnemy?.element ?? ev.element;
       const meta = getBossPresentationMeta(
         bossState?.archetypeId ?? 'f3_abyss',
         bossState?.phase ?? 1,
         ev.ultimateId,
-        ev.element,
+        bossElement,
       );
       const shieldPart = ev.shieldGained > 0 ? ` · 凝盾 +${ev.shieldGained}` : '';
-      const interruptHint = formatInterruptInstruction(ev.interruptKinds, ev.element);
+      const interruptHint = formatInterruptInstruction(
+        ev.interruptKinds,
+        bossElement,
+        bossState?.charge?.interruptMinWeakness,
+      );
       return `${prefix}首领开始蓄力「${meta.ultimateName}」（剩余 ${ev.remainingTurns} 回合${shieldPart}）· ${interruptHint}`;
     }
     case 'boss_charge_interrupted': {
@@ -7918,9 +7995,15 @@ function formatWhisperForEvent(
       return `${prefix}镇守唤出增援「${name}」落位后排`;
     }
     case 'boss_element_shifted': {
+      const bossState = state.battle?.bossState;
+      const bossTitle =
+        bossState !== undefined
+          ? getBossPresentationMeta(bossState.archetypeId, ev.phase).bossTitle
+          : '镇守';
       const fromLabel = ELEMENT_LABELS[ev.fromElement] ?? ev.fromElement;
       const toLabel = ELEMENT_LABELS[ev.toElement] ?? ev.toElement;
-      return `${prefix}镇守转行 · 由${fromLabel}化${toLabel}`;
+      const counterLabel = getElementCounterLabel(ev.toElement);
+      return `${prefix}「${bossTitle}」五行转相：${fromLabel}行 → ${toLabel}行（现改${counterLabel}行）！`;
     }
     case 'boss_defeated': {
       const meta = getBossPresentationMeta(ev.archetypeId, ev.finalPhase);
@@ -8281,7 +8364,11 @@ function formatLatestWhisper(
       (ev): ev is Extract<SimEvent, { readonly type: 'boss_summoned' }> =>
         isRecord(ev) && ev.type === 'boss_summoned',
     );
-    if (phaseEv !== undefined && summonEvs.length > 0) {
+    const shiftEv = lastEvents.find(
+      (ev): ev is Extract<SimEvent, { readonly type: 'boss_element_shifted' }> =>
+        isRecord(ev) && ev.type === 'boss_element_shifted',
+    );
+    if (phaseEv !== undefined && (summonEvs.length > 0 || shiftEv !== undefined)) {
       const meta = getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase);
       const phaseNum = phaseEv.toPhase === 3 ? '三' : '二';
       const parts: string[] = [];
@@ -8291,6 +8378,12 @@ function formatLatestWhisper(
       const summonNames = summonEvs
         .map((s) => `「${resolveNameWithIndex(s.speciesId, index)}」`)
         .join('、');
+      if (shiftEv !== undefined) {
+        const toLabel = ELEMENT_LABELS[shiftEv.toElement] ?? shiftEv.toElement;
+        const counterLabel = getElementCounterLabel(shiftEv.toElement);
+        const summonClause = summonEvs.length > 0 ? `并召唤${summonNames}入阵` : '';
+        return `${prefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}行）！`;
+      }
       return `${prefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵！`;
     }
   }
@@ -9981,6 +10074,7 @@ function projectBossStageView(
           ),
           targetSummary: formatChargeTargetSummary(rawCharge.targetRow),
           estimatedPower: computedChargePower,
+          pierceShield: rawCharge.pierceShield === true,
         }
       : null;
   const rawStatuses = bossFoeView?.statuses ?? projectStatuses(bossEnemy.statuses);
