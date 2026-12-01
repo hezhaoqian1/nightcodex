@@ -5,7 +5,7 @@
  * evaluated purely in integers by `src/save/progression.ts` (`evaluateMetaProgress`), and
  * presented read-only by the Sanctuary Hub UI.
  *
- * Design & Pacing Targets (calibrated for the full 72-species / 156-skill / 96-relic / 108-encounter Codex; see `docs/UNLOCKS.md`):
+ * Design & Pacing Targets (calibrated for the full 72-species / 156-skill / 96-relic / 144-encounter Codex; see `docs/UNLOCKS.md`):
  * - 3 Run-1 default starters (echo_eave / corrode_moss / ember_candle) + 21 unlockable starters
  *   = 24 balanced starters across all 4 clans (exact 2 Common + 2 Uncommon + 2 Rare per clan,
  *   covering all 5 elements in every single clan and all 8 tactical roles).
