@@ -1419,6 +1419,19 @@ export function validateDungeonFloor(
             `Trap ${trapIdLabel} has non-boolean visible: ${String(trap.visible)}`,
           );
         }
+        if (trap.triggered === true && trap.disarmed === true) {
+          errors.push(
+            `Trap ${trapIdLabel} cannot be both triggered and disarmed`,
+          );
+        }
+        if (
+          (trap.triggered === true || trap.disarmed === true) &&
+          trap.visible === false
+        ) {
+          errors.push(
+            `Trap ${trapIdLabel} must be visible once triggered or disarmed`,
+          );
+        }
 
         const pos = trap.pos;
         if (

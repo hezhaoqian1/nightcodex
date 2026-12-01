@@ -527,27 +527,45 @@ export function markEliteTrialResolved(
 }
 
 /**
- * Pure helper to mark a corridor trap triggered.
- * Idempotent and never mutates the input floor.
+ * Pure helper to mark a corridor trap triggered and reveal it (`visible: true`).
+ * Enforces mutual exclusion against already-disarmed traps, fails closed on
+ * corrupted non-boolean `triggered`/`disarmed` flags, heals legacy
+ * `{ triggered: true, disarmed: false, visible: false }` entries, and is
+ * idempotent once triggered and visible. Safely returns `floor` on malformed
+ * inputs and never mutates input.
  */
 export function markTrapTriggered(
   floor: DungeonFloor,
   trapId: string,
 ): DungeonFloor {
-  const existingList = floor.traps;
-  if (existingList === undefined) {
+  if (!isPlainObject(floor) || typeof trapId !== 'string') {
     return floor;
   }
-  const idx = existingList.findIndex((t) => t.id === trapId);
+  const existingList = floor.traps;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (t) =>
+      isPlainObject(t) &&
+      typeof t.id === 'string' &&
+      t.id === trapId,
+  );
   if (idx === -1) {
     return floor;
   }
   const existing = existingList[idx];
-  if (existing === undefined || existing.triggered) {
+  if (
+    existing === undefined ||
+    !isPlainObject(existing) ||
+    existing.disarmed !== false ||
+    typeof existing.triggered !== 'boolean' ||
+    (existing.triggered === true && existing.visible === true)
+  ) {
     return floor;
   }
   const traps = existingList.map((t, i) =>
-    i === idx ? { ...t, triggered: true } : t,
+    i === idx ? { ...t, triggered: true, visible: true } : t,
   );
   return {
     ...floor,
@@ -556,27 +574,45 @@ export function markTrapTriggered(
 }
 
 /**
- * Pure helper to mark a corridor trap disarmed.
- * Idempotent and never mutates the input floor.
+ * Pure helper to mark a corridor trap disarmed and reveal it (`visible: true`).
+ * Enforces mutual exclusion against already-triggered traps, fails closed on
+ * corrupted non-boolean `triggered`/`disarmed` flags, heals legacy
+ * `{ triggered: false, disarmed: true, visible: false }` entries, and is
+ * idempotent once disarmed and visible. Safely returns `floor` on malformed
+ * inputs and never mutates input.
  */
 export function markTrapDisarmed(
   floor: DungeonFloor,
   trapId: string,
 ): DungeonFloor {
-  const existingList = floor.traps;
-  if (existingList === undefined) {
+  if (!isPlainObject(floor) || typeof trapId !== 'string') {
     return floor;
   }
-  const idx = existingList.findIndex((t) => t.id === trapId);
+  const existingList = floor.traps;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (t) =>
+      isPlainObject(t) &&
+      typeof t.id === 'string' &&
+      t.id === trapId,
+  );
   if (idx === -1) {
     return floor;
   }
   const existing = existingList[idx];
-  if (existing === undefined || existing.disarmed) {
+  if (
+    existing === undefined ||
+    !isPlainObject(existing) ||
+    existing.triggered !== false ||
+    typeof existing.disarmed !== 'boolean' ||
+    (existing.disarmed === true && existing.visible === true)
+  ) {
     return floor;
   }
   const traps = existingList.map((t, i) =>
-    i === idx ? { ...t, disarmed: true } : t,
+    i === idx ? { ...t, disarmed: true, visible: true } : t,
   );
   return {
     ...floor,
