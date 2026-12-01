@@ -1,11 +1,11 @@
 import type { Loadout, RunState } from '../sim';
 
 /**
- * The 7 mature opt-in gameplay modes enabled by default on browser entry.
+ * The 9 mature opt-in gameplay modes enabled by default on browser entry.
  *
  * Pure simulation `createRun()` intentionally keeps every opt-in flag OFF by default
  * to preserve zero-drift determinism across historical unit tests and `parity --strict`.
- * Browser entry enables all 7 modes below unless `?legacy=1` or explicit `=0`/`=false`
+ * Browser entry enables all 9 modes below unless `?legacy=1` or explicit `=0`/`=false`
  * query overrides are supplied.
  */
 export type BrowserMatureModeKey =
@@ -15,7 +15,9 @@ export type BrowserMatureModeKey =
   | 'trapMode'
   | 'floorThemeMode'
   | 'dedupeFloorEncounters'
-  | 'battleRewardMode';
+  | 'battleRewardMode'
+  | 'relicSynergyMode'
+  | 'eliteTrialMode';
 
 export type BrowserRunModePatch = Pick<Loadout, BrowserMatureModeKey>;
 
@@ -27,6 +29,8 @@ export interface BrowserRunModeOverrides {
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
   readonly battleRewardMode?: boolean;
+  readonly relicSynergyMode?: boolean;
+  readonly eliteTrialMode?: boolean;
 }
 
 export interface BrowserRunModeFlags {
@@ -38,6 +42,8 @@ export interface BrowserRunModeFlags {
   readonly floorThemeMode: boolean;
   readonly dedupeFloorEncounters: boolean;
   readonly battleRewardMode: boolean;
+  readonly relicSynergyMode: boolean;
+  readonly eliteTrialMode: boolean;
   readonly explicitOverrides: BrowserRunModeOverrides;
 }
 
@@ -50,6 +56,8 @@ export const DEFAULT_BROWSER_RUN_MODE_FLAGS: BrowserRunModeFlags = {
   floorThemeMode: true,
   dedupeFloorEncounters: true,
   battleRewardMode: true,
+  relicSynergyMode: true,
+  eliteTrialMode: true,
   explicitOverrides: {},
 };
 
@@ -62,6 +70,8 @@ export const BROWSER_PREVIEW_RUN_MODE_FLAGS: BrowserRunModeFlags = {
   floorThemeMode: false,
   dedupeFloorEncounters: false,
   battleRewardMode: false,
+  relicSynergyMode: false,
+  eliteTrialMode: false,
   explicitOverrides: {},
 };
 
@@ -86,6 +96,12 @@ const FLAG_ALIASES: ReadonlyMap<string, BrowserMatureModeKey> = new Map<
   ['dedupefloorencounters', 'dedupeFloorEncounters'],
   ['battlereward', 'battleRewardMode'],
   ['battlerewardmode', 'battleRewardMode'],
+  ['relicsynergy', 'relicSynergyMode'],
+  ['relicsynergymode', 'relicSynergyMode'],
+  ['synergy', 'relicSynergyMode'],
+  ['elitetrial', 'eliteTrialMode'],
+  ['elitetrialmode', 'eliteTrialMode'],
+  ['trial', 'eliteTrialMode'],
 ]);
 
 function parseStrictBooleanToken(rawValue: string): boolean | undefined {
@@ -111,14 +127,14 @@ function extractQueryString(search: string): string {
 /**
  * Resolves browser run-mode flags from `window.location.search` (or any query string).
  *
- * - Default (no `?legacy=1`): enables all 7 mature modes (`shrineChoiceMode`,
+ * - Default (no `?legacy=1`): enables all 9 mature modes (`shrineChoiceMode`,
  *   `sanctuaryMode`, `vaultMode`, `trapMode`, `floorThemeMode`, `dedupeFloorEncounters`,
- *   `battleRewardMode`).
- * - `?legacy=1` / `?legacy=true`: disables all 7 modes by default, returning to the
+ *   `battleRewardMode`, `relicSynergyMode`, `eliteTrialMode`).
+ * - `?legacy=1` / `?legacy=true`: disables all 9 modes by default, returning to the
  *   pure baseline run configuration.
  * - Individual query parameters (`?trap=0`, `?vault=false`, `?floorTheme=0`, `?shrine=0`,
- *   `?sanctuary=0`, `?dedupe=0`, `?battleReward=0`, or `=1`/`=true` on top of `?legacy=1`)
- *   always take precedence for their respective mode.
+ *   `?sanctuary=0`, `?dedupe=0`, `?battleReward=0`, `?relicSynergy=0`, `?eliteTrial=0`,
+ *   or `=1`/`=true` on top of `?legacy=1`) always take precedence for their respective mode.
  */
 export function resolveBrowserRunModeFlags(search: string): BrowserRunModeFlags {
   const params = new URLSearchParams(extractQueryString(search));
@@ -151,6 +167,8 @@ export function resolveBrowserRunModeFlags(search: string): BrowserRunModeFlags 
     floorThemeMode: overrides.floorThemeMode ?? baseDefault,
     dedupeFloorEncounters: overrides.dedupeFloorEncounters ?? baseDefault,
     battleRewardMode: overrides.battleRewardMode ?? baseDefault,
+    relicSynergyMode: overrides.relicSynergyMode ?? baseDefault,
+    eliteTrialMode: overrides.eliteTrialMode ?? baseDefault,
     explicitOverrides: overrides,
   };
 }
@@ -175,6 +193,8 @@ export function buildBrowserRunModeLoadoutPatch(
     | 'floorThemeMode'
     | 'dedupeFloorEncounters'
     | 'battleRewardMode'
+    | 'relicSynergyMode'
+    | 'eliteTrialMode'
   > | null,
 ): BrowserRunModePatch {
   const effectiveFlags = flags ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
@@ -196,5 +216,7 @@ export function buildBrowserRunModeLoadoutPatch(
     ...(resolveFlag('floorThemeMode') ? { floorThemeMode: true } : {}),
     ...(resolveFlag('dedupeFloorEncounters') ? { dedupeFloorEncounters: true } : {}),
     ...(resolveFlag('battleRewardMode') ? { battleRewardMode: true } : {}),
+    ...(resolveFlag('relicSynergyMode') ? { relicSynergyMode: true } : {}),
+    ...(resolveFlag('eliteTrialMode') ? { eliteTrialMode: true } : {}),
   };
 }

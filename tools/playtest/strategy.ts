@@ -89,6 +89,8 @@ export interface ShadowRunModeOptions {
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
   readonly battleRewardMode?: boolean;
+  readonly relicSynergyMode?: boolean;
+  readonly eliteTrialMode?: boolean;
 }
 
 const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = [
@@ -99,12 +101,14 @@ const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = 
   ['floorThemeMode', 'floorTheme'],
   ['dedupeFloorEncounters', 'dedupe'],
   ['battleRewardMode', 'battleReward'],
+  ['relicSynergyMode', 'relicSynergy'],
+  ['eliteTrialMode', 'eliteTrial'],
 ];
 
 /**
  * Serializes `BrowserRunModeFlags` into minimal URL query params (without leading `?`/`&`)
  * that round-trip 1:1 through `resolveBrowserRunModeFlags` in `ExploreScene.ts`.
- * Returns `""` for default 7-mode browser entry so `/` stays query-free.
+ * Returns `""` for default 9-mode browser entry so `/` stays query-free.
  */
 export function serializeBrowserRunModeQuery(flags: BrowserRunModeFlags): string {
   const parts: string[] = [];
@@ -146,6 +150,8 @@ function resolveEffectiveShadowModes(options?: ShadowRunModeOptions): BrowserRun
     floorThemeMode: overrides.floorThemeMode ?? base.floorThemeMode,
     dedupeFloorEncounters: overrides.dedupeFloorEncounters ?? base.dedupeFloorEncounters,
     battleRewardMode: overrides.battleRewardMode ?? base.battleRewardMode,
+    relicSynergyMode: overrides.relicSynergyMode ?? base.relicSynergyMode,
+    eliteTrialMode: overrides.eliteTrialMode ?? base.eliteTrialMode,
     explicitOverrides: overrides as BrowserRunModeOverrides,
   };
 }

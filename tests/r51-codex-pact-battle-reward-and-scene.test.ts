@@ -1293,6 +1293,8 @@ describe('R51-A Task 2: parseBattleRewardModeQuery, ?battleReward=1 Opt-In & pen
         floorThemeMode: true,
         dedupeFloorEncounters: true,
         battleRewardMode: true,
+        relicSynergyMode: true,
+        eliteTrialMode: true,
       });
       expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefault7Mode));
 
@@ -1366,6 +1368,8 @@ describe('R51-A Task 2: parseBattleRewardModeQuery, ?battleReward=1 Opt-In & pen
         trapMode: true,
         floorThemeMode: true,
         dedupeFloorEncounters: true,
+        relicSynergyMode: true,
+        eliteTrialMode: true,
       });
       expect(stateHash(optOutScene.runState!)).toBe(stateHash(expected6Mode));
 

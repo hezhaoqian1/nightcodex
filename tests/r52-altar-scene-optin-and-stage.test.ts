@@ -823,6 +823,8 @@ describe('R52-C Task 1: parseAltarModeQuery & ?altar=1 Opt-In Run Lifecycle', ()
         floorThemeMode: true,
         dedupeFloorEncounters: true,
         battleRewardMode: true,
+        relicSynergyMode: true,
+        eliteTrialMode: true,
       });
       expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefault));
 
