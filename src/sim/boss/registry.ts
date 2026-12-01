@@ -66,7 +66,7 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
       basePower: 44,
       pierceShield: false,
       chargeTurns: 2,
-      chargeShieldGain: 32,
+      chargeShieldGain: 36,
       chargeCadenceTurns: 3,
       firstChargeTurn: 1,
       interruptKinds: ['shield_break'],
@@ -83,7 +83,7 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
       basePower: 48,
       pierceShield: false,
       chargeTurns: 2,
-      chargeShieldGain: 36,
+      chargeShieldGain: 40,
       chargeCadenceTurns: 2,
       firstChargeTurn: 1,
       interruptKinds: ['shield_break'],
@@ -97,7 +97,7 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
   phaseTransitions: [
     {
       phase: 2,
-      shieldGain: 22,
+      shieldGain: 18,
       spdDelta: 1,
       cleanseDebuffs: true,
       summon: {
