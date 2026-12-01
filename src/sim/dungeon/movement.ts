@@ -1239,27 +1239,42 @@ export function findPath(
 /**
  * Deterministically advances all unresolved encounters on `floor` by one turn.
  *
- * Behavior (iterating unresolved encounters in array order):
- * - `'idle'` encounters check if they are visible (`floor.visible`), within
- *   Manhattan distance `<= enc.aggroRadius`, AND in direct symmetric player
- *   line-of-sight (`computeVisible` from `floor.playerPos` within
- *   `floor.visionRadius`) so external light sources (e.g. 3F patrol lanterns
- *   illuminating across a solid wall) never cause telepathic aggro. If spotted,
- *   they transition to `'chasing'`. When an `'idle'` encounter is exposed for
- *   the first time at Manhattan distance `<= 1` (e.g. around a blind corner or
- *   doorway chokepoint), it transitions to `'chasing'` to telegraph alert state
- *   without triggering same-turn enemy-initiated combat.
- * - `'chasing'` encounters that were already `'chasing'` engage immediately
- *   (`triggeredEncounterId`) when Manhattan distance to `floor.playerPos` is
- *   `<= 1`, stopping further encounter advancement for this turn. Otherwise
- *   they step 1 tile along the shortest 4-directional BFS path toward `floor.playerPos`, treating other unresolved
- *   encounters, active traps (`triggered === false && disarmed === false`), and
- *   active static POIs (`stairsPos`, unclaimed shrines, unused sanctuaries,
- *   unopened vaults, unused altars, unresolved elite trials, and revealed
- *   unclaimed secret rooms where `revealed === true && claimed === false`)
- *   as impassable so two beasts never occupy the same tile and chasing beasts
- *   never step onto armed traps or active interactive POIs. Spent traps and
- *   used/claimed/opened/resolved POIs remain freely traversable.
+ * Behavior (2-pass scan over unresolved encounters in array order):
+ * - **Pass 1 (Pre-movement immediate-engagement scan)**: Before moving or
+ *   mutating any other encounter, scans `floor.encounters` in order for any
+ *   valid unresolved encounter that will engage immediately on this turn:
+ *   - An encounter already in `'chasing'` state at Manhattan distance `<= 1`
+ *     to `floor.playerPos` engages immediately (`triggeredEncounterId`) with
+ *     `movedEncounters: []` and zero free steps for any preceding encounters.
+ *   - An `'idle'` encounter sharing the exact same tile (`dist === 0`) as
+ *     `floor.playerPos` that spots the player (`floor.visible`, valid
+ *     `aggroRadius >= 0`, and direct symmetric player LOS via `computeVisible`)
+ *     transitions to `'chasing'` and engages immediately (`triggeredEncounterId`)
+ *     with `movedEncounters: []` and zero free steps for any preceding
+ *     encounters.
+ *   - An `'idle'` encounter newly exposed at `dist === 1` does NOT trigger in
+ *     Pass 1 so the blind-corner adjacent wake telegraph is preserved.
+ * - **Pass 2 (Wakeup & 1-tile chase movement)**: Runs only when Pass 1 found
+ *   no immediate engagement:
+ *   - `'idle'` encounters check if they are visible (`floor.visible`), within
+ *     Manhattan distance `<= enc.aggroRadius`, AND in direct symmetric player
+ *     line-of-sight (`computeVisible` from `floor.playerPos` within
+ *     `floor.visionRadius`) so external light sources (e.g. 3F patrol lanterns
+ *     illuminating across a solid wall) never cause telepathic aggro. If
+ *     spotted, they transition to `'chasing'`. When an `'idle'` encounter is
+ *     exposed for the first time at Manhattan distance `=== 1` (e.g. around a
+ *     blind corner or doorway chokepoint), it transitions to `'chasing'` to
+ *     telegraph alert state without triggering same-turn enemy-initiated combat
+ *     or stepping onto the player.
+ *   - `'chasing'` encounters step 1 tile along the shortest 4-directional BFS
+ *     path toward `floor.playerPos`, treating other unresolved encounters,
+ *     active traps (`triggered === false && disarmed === false`), and active
+ *     static POIs (`stairsPos`, unclaimed shrines, unused sanctuaries, unopened
+ *     vaults, unused altars, unresolved elite trials, and revealed unclaimed
+ *     secret rooms where `revealed === true && claimed === false`) as impassable
+ *     so two beasts never occupy the same tile and chasing beasts never step
+ *     onto armed traps or active interactive POIs. Spent traps and
+ *     used/claimed/opened/resolved POIs remain freely traversable.
  *
  * Pure function: never mutates the input floor.
  */
@@ -1275,13 +1290,78 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     };
   }
 
+  const floorVisible = Array.isArray(floor.visible) ? floor.visible : null;
+  let playerLos: readonly boolean[] | null = null;
+
+  const canIdleEncounterSpotPlayer = (
+    enc: EncounterNode,
+    dist: number,
+  ): boolean => {
+    const encIdx = enc.pos.y * floor.width + enc.pos.x;
+    const isVisible = floorVisible !== null && floorVisible[encIdx] === true;
+    if (
+      !isVisible ||
+      typeof enc.aggroRadius !== 'number' ||
+      Number.isNaN(enc.aggroRadius) ||
+      dist > enc.aggroRadius
+    ) {
+      return false;
+    }
+    if (playerLos === null) {
+      playerLos = computeVisible(
+        floor.width,
+        floor.height,
+        floor.tiles,
+        floor.playerPos,
+        floor.visionRadius,
+      );
+    }
+    return playerLos[encIdx] === true;
+  };
+
+  // Pass 1: Pre-movement immediate-engagement scan so combat-trigger turns
+  // never grant free chase steps to earlier encounters in array order.
+  for (let i = 0; i < floor.encounters.length; i++) {
+    const enc = floor.encounters[i];
+    if (
+      enc === undefined ||
+      !isPlainObject(enc) ||
+      typeof enc.id !== 'string' ||
+      enc.resolved !== false ||
+      !isIntegerPointInBounds(enc.pos, floor.width, floor.height)
+    ) {
+      continue;
+    }
+
+    const dist = manhattan(enc.pos, floor.playerPos);
+    if (enc.aiState === 'chasing' && dist <= 1) {
+      return {
+        floor,
+        movedEncounters: [],
+        triggeredEncounterId: enc.id,
+      };
+    }
+
+    if (
+      enc.aiState === 'idle' &&
+      dist === 0 &&
+      canIdleEncounterSpotPlayer(enc, dist)
+    ) {
+      const nextEncounters: EncounterNode[] = floor.encounters.slice();
+      nextEncounters[i] = { ...enc, aiState: 'chasing' };
+      return {
+        floor: { ...floor, encounters: nextEncounters },
+        movedEncounters: [],
+        triggeredEncounterId: enc.id,
+      };
+    }
+  }
+
+  // Pass 2: No immediate engagement this turn — resolve wakeups and 1-tile chase steps.
   const nextEncounters: EncounterNode[] = floor.encounters.slice();
   const movedEncounters: EncounterStepEvent[] = [];
   let changed = false;
-  let triggeredEncounterId: string | undefined;
-  let playerLos: readonly boolean[] | null = null;
 
-  const floorVisible = Array.isArray(floor.visible) ? floor.visible : null;
   const floorTraps = floor.traps;
   let activeTrapMask: Uint8Array | null = null;
   let activeTrapsChecked =
@@ -1304,41 +1384,18 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
 
     const dist = manhattan(enc.pos, floor.playerPos);
     let aiState = enc.aiState;
-    const wasIdle = aiState === 'idle';
 
-    if (aiState === 'idle') {
-      const encIdx = enc.pos.y * floor.width + enc.pos.x;
-      const isVisible = floorVisible !== null && floorVisible[encIdx] === true;
-      if (
-        isVisible &&
-        typeof enc.aggroRadius === 'number' &&
-        !Number.isNaN(enc.aggroRadius) &&
-        dist <= enc.aggroRadius
-      ) {
-        if (playerLos === null) {
-          playerLos = computeVisible(
-            floor.width,
-            floor.height,
-            floor.tiles,
-            floor.playerPos,
-            floor.visionRadius,
-          );
-        }
-        if (playerLos[encIdx] === true) {
-          aiState = 'chasing';
-          nextEncounters[i] = { ...enc, aiState };
-          changed = true;
-        }
-      }
+    if (aiState === 'idle' && canIdleEncounterSpotPlayer(enc, dist)) {
+      aiState = 'chasing';
+      nextEncounters[i] = { ...enc, aiState };
+      changed = true;
     }
 
     if (aiState === 'chasing') {
+      // Blind-corner telegraph: newly awakened idle encounter at dist === 1
+      // alerts without triggering same-turn combat or stepping onto playerPos.
       if (dist <= 1) {
-        if (wasIdle && dist === 1) {
-          continue;
-        }
-        triggeredEncounterId = enc.id;
-        break;
+        continue;
       }
 
       if (!activeTrapsChecked && Array.isArray(floorTraps)) {
@@ -1445,14 +1502,6 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   const nextFloor: DungeonFloor = changed
     ? { ...floor, encounters: nextEncounters }
     : floor;
-
-  if (triggeredEncounterId !== undefined) {
-    return {
-      floor: nextFloor,
-      movedEncounters,
-      triggeredEncounterId,
-    };
-  }
 
   return {
     floor: nextFloor,
