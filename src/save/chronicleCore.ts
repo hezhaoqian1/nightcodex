@@ -96,6 +96,7 @@ const NON_SPECIES_DEATH_CAUSES: ReadonlySet<string> = new Set([
   'party_defeated',
   'battle_defeat',
   'passive_counter',
+  'boss_ultimate',
   'corrode',
   'corrode_dot',
   'ember_dot',
@@ -933,7 +934,9 @@ export function buildChronicleEntryFromRunState(
         Object.prototype.hasOwnProperty.call(terminalState.codex.entries, trimmed);
       const presentInFloor =
         Array.isArray(terminalState.dungeon?.encounters) &&
-        terminalState.dungeon.encounters.some((enc) => enc?.speciesId === trimmed);
+        terminalState.dungeon.encounters.some(
+          (enc) => isPlainRecord(enc) && enc['speciesId'] === trimmed,
+        );
       if (knownInPack || seenInCodex || presentInFloor) {
         finalFoeSpeciesId = trimmed;
       }
@@ -943,31 +946,32 @@ export function buildChronicleEntryFromRunState(
     finalFoeSpeciesId === undefined &&
     outcome === 'defeat' &&
     Array.isArray(terminalState.dungeon?.encounters) &&
-    terminalState.dungeon.playerPos !== undefined
+    isPlainRecord(terminalState.dungeon.playerPos)
   ) {
-    const px = terminalState.dungeon.playerPos.x;
-    const py = terminalState.dungeon.playerPos.y;
+    const px = terminalState.dungeon.playerPos['x'];
+    const py = terminalState.dungeon.playerPos['y'];
     if (isSafeInt(px) && isSafeInt(py)) {
       let bestDist = 2;
-      let bestEnc: (typeof terminalState.dungeon.encounters)[number] | undefined;
+      let bestSpeciesId: string | undefined;
       for (let i = 0; i < terminalState.dungeon.encounters.length; i += 1) {
         const enc = terminalState.dungeon.encounters[i];
         if (
-          enc === undefined ||
-          enc.resolved ||
-          !isSafeInt(enc.pos?.x) ||
-          !isSafeInt(enc.pos?.y)
+          !isPlainRecord(enc) ||
+          enc['resolved'] === true ||
+          !isPlainRecord(enc['pos']) ||
+          !isSafeInt(enc['pos']['x']) ||
+          !isSafeInt(enc['pos']['y'])
         ) {
           continue;
         }
-        const dist = Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py);
-        if (dist < bestDist) {
+        const dist = Math.abs(enc['pos']['x'] - px) + Math.abs(enc['pos']['y'] - py);
+        if (dist < bestDist && typeof enc['speciesId'] === 'string') {
           bestDist = dist;
-          bestEnc = enc;
+          bestSpeciesId = enc['speciesId'];
         }
       }
-      if (bestEnc !== undefined && typeof bestEnc.speciesId === 'string') {
-        const trimmed = bestEnc.speciesId.trim();
+      if (bestSpeciesId !== undefined) {
+        const trimmed = bestSpeciesId.trim();
         if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {
           finalFoeSpeciesId = trimmed;
         }
@@ -975,7 +979,9 @@ export function buildChronicleEntryFromRunState(
     }
   }
   if (finalFoeSpeciesId === undefined && Array.isArray(terminalState.dungeon?.encounters)) {
-    const bossEnc = terminalState.dungeon.encounters.find((enc) => enc.tier === 'boss');
+    const bossEnc = terminalState.dungeon.encounters.find(
+      (enc) => isPlainRecord(enc) && enc['tier'] === 'boss',
+    );
     if (bossEnc !== undefined && typeof bossEnc.speciesId === 'string') {
       const trimmed = bossEnc.speciesId.trim();
       if (isValidBoundedId(trimmed, MAX_CHRONICLE_ID_LEN)) {

@@ -363,5 +363,28 @@ describe('RedTeam R34 strict quality retrospective fixes', () => {
     };
     const f3Settled = settleRunToMeta(null, f3BossGameover, CONTENT_PACK);
     expect(f3Settled.chronicle?.[0]?.finalFoeSpeciesId).toBe(f3Boss.speciesId);
+
+    // [R34-R2] Malformed null playerPos / null encounter slots must never throw TypeError,
+    // and non-species simulator cause `'boss_ultimate'` must be skipped even without knownSpeciesIds.
+    const malformedNullPos = {
+      ...statusDotRun,
+      dungeon: {
+        ...statusDotRun.dungeon,
+        playerPos: null,
+        encounters: [null, ...statusDotRun.dungeon.encounters],
+      },
+    } as unknown as RunState;
+    expect(() => settleRunToMeta(null, malformedNullPos, CONTENT_PACK)).not.toThrow();
+    const bossUltimateRun: RunState = {
+      ...directKillRun,
+      stats: { ...directKillRun.stats, deathCause: 'boss_ultimate' },
+    };
+    const bossUltimateEntry = buildChronicleEntryFromRunState(bossUltimateRun, {
+      runNumber: 3,
+      difficulty: 'standard',
+      floorReached: 3,
+    });
+    expect(bossUltimateEntry.finalFoeSpeciesId).not.toBe('boss_ultimate');
+    expect(bossUltimateEntry.finalFoeSpeciesId).toBe(nonBossSpeciesId);
   });
 });
