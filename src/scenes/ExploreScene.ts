@@ -94,12 +94,20 @@ import {
   type StageBoxRect,
 } from './sceneHelpers';
 import {
+  exportMetaBackupCode,
+  summarizeMetaChronicle,
+  type MetaBackupExportResult,
+  type MetaBackupImportMode,
+  type MetaChronicleSummary,
+} from '../save/chronicle';
+import {
   RUN_STORAGE_KEY,
   buildHubRunLoadout,
   commitSettledRunToStorage,
   createDefaultMetaProgress,
   hasCodexChanged,
   hasNewRelics,
+  importMetaBackupToStorage,
   loadMetaSave,
   loadRunSave,
   mergeMetaFromRun,
@@ -112,6 +120,7 @@ import {
   settleRunToMeta,
   updateHubSelection,
   type BootSaveNotice,
+  type MetaBackupStorageImportResult,
   type MetaProgress,
   type RunPreRunBaseline,
 } from '../save/storage';
@@ -149,6 +158,10 @@ import {
   createPreviewBaseCampView,
   type BaseCampView,
 } from '../ui/baseCampView';
+import {
+  mountChronicleModal,
+  type ChronicleModalController,
+} from '../ui/chronicleModal';
 import { mountCodexModal, type CodexModalController } from '../ui/codexModal';
 import { mountHud, type HudController } from '../ui/hud';
 import {
@@ -1614,6 +1627,16 @@ export function deriveEmbarkSeed(baseSeed: number, runsAttempted: number): numbe
   return 1 + ((baseOffset + runOffset) % span);
 }
 
+export function buildChronicleSummaryForMeta(
+  meta: MetaProgress | null | undefined,
+): MetaChronicleSummary {
+  return summarizeMetaChronicle(meta ?? null, CONTENT_PACK);
+}
+
+const SPECIES_NAME_BY_ID: ReadonlyMap<string, string> = new Map(
+  CONTENT_PACK.species.map((sp) => [sp.id, sp.name]),
+);
+
 export function buildPreRunSettlementBaseline(
   currentMeta: MetaProgress | null,
   terminalState: RunState,
@@ -1853,8 +1876,8 @@ export class ExploreScene extends Phaser.Scene {
   private readonly boundOutroUnitIds = new Set<string>();
 
   private readonly persistRun: boolean;
-  private readonly persistMeta: boolean;
-  private readonly metaProtected: boolean;
+  private persistMeta: boolean;
+  private metaProtected: boolean;
   private readonly runProtected: boolean;
   private readonly browserRunModes: BrowserRunModeFlags;
   private readonly vaultModeEnabled: boolean;
@@ -1883,6 +1906,7 @@ export class ExploreScene extends Phaser.Scene {
   private settlementOverlay: SettlementOverlayController | null = null;
   private baseCampOverlay: BaseCampOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
+  private chronicleModal: ChronicleModalController | null = null;
   private pactReplaceModal: PactReplaceModalController | null = null;
   private baseCampOpen = false;
   private openBaseCampOnCreate = false;
@@ -2513,6 +2537,7 @@ export class ExploreScene extends Phaser.Scene {
       this.baseCampOverlay !== null ||
       this.pactReplaceModal !== null ||
       this.codexModal !== null ||
+      this.chronicleModal !== null ||
       this.uiContainer !== null ||
       this.reducedMotionMql !== null ||
       this.stageImage !== null ||
@@ -2898,6 +2923,10 @@ export class ExploreScene extends Phaser.Scene {
           this.unlockAudioIfNeeded();
           this.toggleCodex();
         },
+        onOpenChronicle: () => {
+          this.unlockAudioIfNeeded();
+          this.openChronicle();
+        },
         onCardReveal: (index) => {
           if ((this.reducedMotion || this.reducedStimulus) && index > 0) {
             return;
@@ -2950,6 +2979,15 @@ export class ExploreScene extends Phaser.Scene {
           persistSkipState: !this.isPreview && this.persistMeta,
         },
       );
+
+      this.chronicleModal = mountChronicleModal(this.uiContainer, {
+        onExportBackup: () => this.handleExportMetaBackup(),
+        onImportBackup: (code, mode) => this.handleImportMetaBackup(code, mode),
+        onClose: () => {
+          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.stageDirty = true;
+        },
+      });
 
       this.uiContainer.addEventListener('pointerdown', this.handlePointerDown);
     }
@@ -3583,6 +3621,7 @@ export class ExploreScene extends Phaser.Scene {
       !vaultActive &&
       !altarActive &&
       !this.codexModal?.isOpen() &&
+      !this.chronicleModal?.isOpen() &&
       !this.settlementOverlay?.isOpen() &&
       !this.pactReplaceModal?.isOpen()
     ) {
@@ -3781,7 +3820,8 @@ export class ExploreScene extends Phaser.Scene {
       shouldIdleRedrawStage({
         stageDirty: this.stageDirty,
         hasActiveVfx,
-        codexOpen: this.codexModal?.isOpen() === true,
+        codexOpen:
+          this.codexModal?.isOpen() === true || this.chronicleModal?.isOpen() === true,
         settlementOpen: settlementOpen && !bossStageActive,
         shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
         pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
@@ -4377,6 +4417,12 @@ export class ExploreScene extends Phaser.Scene {
     if (this.codexModal?.isOpen()) {
       this.codexModal.update(this.currentVm.codex);
     }
+    if (this.chronicleModal?.isOpen()) {
+      this.chronicleModal.update(this.getChronicleSummaryForModal(), {
+        isPreview: this.isPreview,
+        speciesNameById: SPECIES_NAME_BY_ID,
+      });
+    }
     this.syncBattleStageHoverValidity();
     this.stageDirty = true;
   }
@@ -4433,10 +4479,21 @@ export class ExploreScene extends Phaser.Scene {
 
   private buildCurrentBaseCampView(): BaseCampView {
     if (this.isPreview) {
-      return createPreviewBaseCampView();
+      const previewView = createPreviewBaseCampView();
+      const existingChronicle = (
+        previewView as BaseCampView & { readonly chronicle?: MetaChronicleSummary }
+      ).chronicle;
+      return (
+        existingChronicle !== undefined
+          ? previewView
+          : {
+              ...previewView,
+              chronicle: buildChronicleSummaryForMeta(null),
+            }
+      ) as BaseCampView;
     }
     const meta = this.ensureBaseCampMeta();
-    return buildLiveBaseCampView({
+    const liveView = buildLiveBaseCampView({
       content: CONTENT_PACK,
       meta,
       ...(this.lastRunPrevCodexCount !== null
@@ -4446,6 +4503,119 @@ export class ExploreScene extends Phaser.Scene {
         ? { relicsCollected: this.lastRunRelicsCollected }
         : {}),
     });
+    const existingChronicle = (
+      liveView as BaseCampView & { readonly chronicle?: MetaChronicleSummary }
+    ).chronicle;
+    return (
+      existingChronicle !== undefined
+        ? liveView
+        : {
+            ...liveView,
+            chronicle: buildChronicleSummaryForMeta(meta),
+          }
+    ) as BaseCampView;
+  }
+
+  public getCurrentChronicleSummary(): MetaChronicleSummary {
+    return buildChronicleSummaryForMeta(this.isPreview ? null : this.metaProgress);
+  }
+
+  private getChronicleSummaryForModal(): MetaChronicleSummary {
+    if (this.isPreview) {
+      return this.buildCurrentBaseCampView().chronicle ?? this.getCurrentChronicleSummary();
+    }
+    return this.getCurrentChronicleSummary();
+  }
+
+  private openChronicle(): void {
+    if (this.chronicleModal === null) {
+      return;
+    }
+    if (this.chronicleModal.isOpen()) {
+      return;
+    }
+    if (
+      this.codexModal?.isOpen() ||
+      this.shrineOfferModal?.isOpen() ||
+      this.hasPendingRewardOffer() ||
+      this.sanctuaryModal?.isOpen() ||
+      this.vaultOfferModal?.isOpen() ||
+      this.altarOfferModal?.isOpen() ||
+      this.hasPendingAltarOffer() ||
+      this.pactReplaceModal?.isOpen()
+    ) {
+      return;
+    }
+    this.hud?.clearSkillInspect?.();
+    this.clearHeldMovement();
+    this.clearBattleStageHover();
+    this.stageSwitchLockUntilMs = 0;
+    this.chronicleModal.open(this.getChronicleSummaryForModal(), {
+      isPreview: this.isPreview,
+      speciesNameById: SPECIES_NAME_BY_ID,
+    });
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+  }
+
+  public handleExportMetaBackup(): MetaBackupExportResult {
+    if (this.isPreview) {
+      return { ok: false, reason: 'invalid_meta' };
+    }
+    const meta = this.metaProgress ?? createDefaultMetaProgress(CONTENT_PACK);
+    const result = exportMetaBackupCode(meta, { content: CONTENT_PACK });
+    if (result.ok) {
+      this.audio.playCue('ui-click', { variant: 'confirm' });
+    } else {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+    }
+    return result;
+  }
+
+  public handleImportMetaBackup(
+    code: string,
+    mode: MetaBackupImportMode,
+  ): MetaBackupStorageImportResult {
+    if (this.isPreview) {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    if (!this.persistMeta && !this.metaProtected) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    const result = importMetaBackupToStorage(code, resolveDefaultStorage(), {
+      mode,
+      content: CONTENT_PACK,
+    });
+    if (result.ok) {
+      const wasMetaProtected = this.metaProtected;
+      this.metaProgress = result.meta;
+      this.metaProtected = false;
+      this.persistMeta = true;
+      this.hasSavedProgress = true;
+      this.saveWriteFailed = false;
+      this.lastRunPrevCodexCount = null;
+      this.lastRunRelicsCollected = null;
+      if (wasMetaProtected && !this.runProtected) {
+        this.saveNotice = null;
+      }
+      if (
+        this.runState !== null &&
+        (this.isBaseCampBlocking() ||
+          this.openBaseCampOnCreate ||
+          this.runState.phase === 'victory' ||
+          this.runState.phase === 'gameover')
+      ) {
+        this.runState = {
+          ...this.runState,
+          codex: result.meta.codex,
+        };
+      }
+      this.refreshViewModel();
+      this.audio.playCue('unlock-chime');
+    } else {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+    }
+    return result;
   }
 
   private openBaseCampFromSettlement(): void {
@@ -4608,6 +4778,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview) {
       return;
     }
+    this.chronicleModal?.close();
     const prevState = this.runState;
     const wasAwaitingBaseCampEmbark = this.openBaseCampOnCreate === true;
     const wasTerminal =
@@ -4766,6 +4937,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (
+      this.chronicleModal?.isOpen() ||
       this.shrineOfferModal?.isOpen() ||
       this.hasPendingRewardOffer() ||
       this.sanctuaryModal?.isOpen() ||
@@ -5056,6 +5228,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const codexOpen = this.codexModal?.isOpen() === true;
+    const chronicleOpen = this.chronicleModal?.isOpen() === true;
     const settlementOpen = this.settlementOverlay?.isOpen() === true;
     const shrineOfferOpen = this.shrineOfferModal?.isOpen() === true;
     const sanctuaryOpen = this.sanctuaryModal?.isOpen() === true;
@@ -5266,6 +5439,27 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
+    if (chronicleOpen) {
+      this.clearHeldMovement();
+      if (isKeyC) {
+        event.preventDefault();
+        return;
+      }
+      if (
+        shouldPreventStageKeyDefault(event.code, {
+          codexOpen: true,
+          settlementOpen,
+          shrineOfferOpen,
+          sanctuaryOpen,
+          pactReplaceOpen,
+          isInteractiveTarget,
+        })
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
+
     if (this.isBaseCampBlocking() && !codexOpen) {
       this.clearHeldMovement();
       if (
@@ -5449,6 +5643,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runState === null ||
       this.isBaseCampBlocking() ||
       this.codexModal?.isOpen() === true ||
+      this.chronicleModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen() === true ||
       !this.hasPendingAltarOffer()
     ) {
@@ -5463,6 +5658,7 @@ export class ExploreScene extends Phaser.Scene {
   private isAnyModalOrPendingChoiceOpen(): boolean {
     return (
       this.codexModal?.isOpen() === true ||
+      this.chronicleModal?.isOpen() === true ||
       this.shrineOfferModal?.isOpen() === true ||
       this.sanctuaryModal?.isOpen() === true ||
       this.vaultOfferModal?.isOpen() === true ||
@@ -6050,7 +6246,6 @@ export class ExploreScene extends Phaser.Scene {
         (ev) =>
           ev.type === 'shrine_claimed' ||
           ev.type === 'vault_resolved' ||
-          ev.type === 'battle_reward_claimed' ||
           (ev.type === 'altar_resolved' && ev.effect === 'charge_and_relic') ||
           (ev.type === 'boss_defeated' && ev.relicRewardGranted),
       ) &&
@@ -11598,6 +11793,9 @@ export class ExploreScene extends Phaser.Scene {
 
     this.codexModal?.destroy();
     this.codexModal = null;
+
+    this.chronicleModal?.destroy();
+    this.chronicleModal = null;
     this.bossStageDirector.reset();
     this.clearPendingBossCeremonies();
     this.battleEntrance.reset();

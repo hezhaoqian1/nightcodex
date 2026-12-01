@@ -1468,7 +1468,7 @@ describe('R51-A Task 2: parseBattleRewardModeQuery, ?battleReward=1 Opt-In & pen
       // Save pending snapshot for both claim & skip branches
       const pendingSnapshot = scene.runState!;
 
-      // Branch A: Claim option 0 via [1] -> resolves battle_reward_claimed, plays unlock-chime, shows relic toast, closes modal, unblocks explore
+      // Branch A: Claim option 0 via [1] -> resolves battle_reward_claimed, plays unlock-chime, omits redundant relicToast, closes modal, unblocks explore
       cueSpy.mockClear();
       activeEnv.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
       expect(scene.runState!.pendingBattleReward).toBeUndefined();
@@ -1476,7 +1476,8 @@ describe('R51-A Task 2: parseBattleRewardModeQuery, ?battleReward=1 Opt-In & pen
       expect(scene.runState!.relics.map((r) => r.id)).toContain(
         pendingSnapshot.pendingBattleReward!.relicIds[0],
       );
-      expect(scene.currentVm.relicToast?.id).toBe(pendingSnapshot.pendingBattleReward!.relicIds[0]);
+      expect(scene.currentVm.relicToast ?? null).toBeNull();
+      expect((scene as unknown as { relicToast: unknown }).relicToast).toBeNull();
       expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
 
       // Explore wait works again once resolved

@@ -33,7 +33,11 @@ vi.mock('../src/render/emblems', async (importOriginal) => {
 });
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { findForbiddenTerm } from '../src/data/index';
+import {
+  SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+  SANCTUARY_UNLOCK_RULES,
+  findForbiddenTerm,
+} from '../src/data/index';
 import { createDefaultMetaProgress, type MetaProgress } from '../src/save/storage';
 import { createRun, type RunState } from '../src/sim/index';
 import { mountBaseCampOverlay } from '../src/ui/baseCampOverlay';
@@ -796,9 +800,16 @@ describe('R42 Base Camp Overlay: R19 Finding 3 [P1] portrait & roster caching + 
       onOpenCodex: vi.fn(),
     });
 
-    // Initial render draws squad (3) + roster (12) = 15 creatures
+    const expectedStarterPoolCount = new Set<string>([
+      ...SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+      ...SANCTUARY_UNLOCK_RULES.flatMap((rule) =>
+        rule.reward.kind === 'starter_species' ? [rule.reward.speciesId] : [],
+      ),
+    ]).size;
+
+    // Initial render draws squad (3) + roster (expectedStarterPoolCount) creatures
     ctrl.update(makeView(), { reducedMotion: true });
-    expect(drawCreatureSpy).toHaveBeenCalledTimes(15);
+    expect(drawCreatureSpy).toHaveBeenCalledTimes(3 + expectedStarterPoolCount);
 
     const initialRosterCards = new Map<string, FakeElement>();
     const initialRosterCanvases = new Map<string, FakeElement>();
@@ -901,8 +912,8 @@ describe('R42 Base Camp Overlay: R19 Finding 3 [P1] portrait & roster caching + 
     expect(drawCreatureSpy).toHaveBeenCalledTimes(0);
 
     const rosterGrid = activeEnv.host.findByClass('nc-basecamp-roster-grid')!;
-    expect(rosterGrid.children).toHaveLength(12);
-    expect(new Set(rosterGrid.children).size).toBe(12);
+    expect(rosterGrid.children).toHaveLength(expectedStarterPoolCount);
+    expect(new Set(rosterGrid.children).size).toBe(expectedStarterPoolCount);
     for (const card of activeEnv.host.findAllByClass('nc-starter-card')) {
       expect(card).toBe(initialRosterCards.get(card.dataset.speciesId!));
     }
